@@ -1753,16 +1753,19 @@ private def persistOriginsSnapshot (st : LocaldState) : IO Unit := do
     let payload := (renderCompact (.arr arr) ++ "\n").toUTF8
     discard <| OrbBin.PosixExt.writeAtomicPrivate0600 path payload
 
+private def toLocalRunSummary (rs : OrbBin.ClaudeControl.LocalRunState) : LocalRunSummary :=
+  { done := rs.done
+    stopping := rs.stopping
+    exitCode? := rs.exitCode?
+    hasError := rs.error?.isSome }
+
 private def mkReattachedRunCallbacks (stRef : IO.Ref LocaldState) (targetMissionId : String) :
     OrbBin.ClaudeControl.HarnessCallbacks := {
   onOutputEvent := fun ev => do
     stRef.modify fun s => s.publishChannelEvent "local_agents" ev (some targetMissionId)
   onTurnFinished := fun finalRs => do
     let finIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
-    let termStatus :=
-      if finalRs.stopping || finalRs.exitCode? == some 137 || finalRs.exitCode? == some 143 then "interrupted"
-      else if finalRs.error?.isSome || (finalRs.exitCode?.isSome && finalRs.exitCode? != some 0) then "failed"
-      else "awaiting_user"
+    let termStatus := terminalStatusForRunSummary (toLocalRunSummary finalRs)
     let cleanTurnErr := finalRs.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
     let (stFin, bindChangedFin) ← stRef.modifyGet fun (s : LocaldState) =>
       let nextOrigins := s.localOrigins.map fun row =>
@@ -1799,12 +1802,6 @@ private def mkReattachedRunCallbacks (stRef : IO.Ref LocaldState) (targetMission
     persistOriginsSnapshot stFin
     if bindChangedFin then persistBindingsSnapshot stFin
 }
-
-private def toLocalRunSummary (rs : OrbBin.ClaudeControl.LocalRunState) : LocalRunSummary :=
-  { done := rs.done
-    stopping := rs.stopping
-    exitCode? := rs.exitCode?
-    hasError := rs.error?.isSome }
 
 def ensureWarmManager (stRef : IO.Ref LocaldState) : IO OrbBin.ClaudeControl.WarmHarnessManager := do
   let cur ← stRef.get
