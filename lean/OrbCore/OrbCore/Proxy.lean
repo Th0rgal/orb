@@ -227,6 +227,66 @@ def applyStripThinkingToChatBody (stripThinking : Bool) (relPath : String) (body
         | some _ => body
       | _ => body
 
+/-- True when a `/v1/chat/completions` JSON payload is an OpenCode auto-compaction
+    summary prompt (initial checkpoint or template-retry turn). -/
+def isOpenCodeCompactionChatRequest (obj : JVal) : Bool :=
+  match obj.fieldArr? "messages" with
+  | none => false
+  | some msgs =>
+    match msgs.back? with
+    | none => false
+    | some lastMsg =>
+      if (lastMsg.fieldStr? "role").getD "" != "user" then false
+      else
+        let text : String :=
+          match lastMsg.field? "content" with
+          | some (.str s) => s
+          | some (.arr parts) =>
+            String.intercalate "\n" (parts.toList.filterMap fun p => p.fieldStr? "text")
+          | _ => ""
+        let has (needle : String) : Bool := (text.splitOn needle).length > 1
+        let isTemplatePrompt :=
+          (has "You MUST summarize the conversation above into a structured summary" ||
+           has "Update the existing checkpoint in the conversation above into one consolidated summary.") &&
+          has "Do not continue the task or call tools."
+        let isRetryPrompt :=
+          has "The previous response did not fill in the required summary template." &&
+          has "Do not call tools."
+        isTemplatePrompt || isRetryPrompt
+
+/-- On OpenCode compaction requests to `/v1/chat/completions`, inject `"tool_choice": "none"`
+    (when `tools` are present and `tool_choice` is omitted) and `"reasoning_effort": "none"`
+    (when omitted) so tool/reasoning-capable models cannot drop the summary text while keeping
+    the `tools` prefix intact for KV-cache reuse. -/
+def applyCompactionGuardsToChatBody (relPath : String) (body : ByteArray) : ByteArray :=
+  if !(relPath == "/v1/chat/completions" || relPath.endsWith "/chat/completions") then body
+  else
+    match String.fromUTF8? body with
+    | none => body
+    | some raw =>
+      if (raw.splitOn "Do not continue the task or call tools.").length ≤ 1 &&
+         (raw.splitOn "The previous response did not fill in the required summary template.").length ≤ 1 then
+        body
+      else
+        match OrbBin.Json.parse raw with
+        | .ok obj@(.obj _) =>
+          if !isOpenCodeCompactionChatRequest obj then body
+          else
+            let obj := match obj.field? "reasoning_effort" with
+              | none | some .null => obj.setField "reasoning_effort" (.str "none")
+              | some _ => obj
+            let hasTools := match obj.fieldArr? "tools" with
+              | some ts => !ts.isEmpty
+              | none => false
+            let obj :=
+              if hasTools then
+                match obj.field? "tool_choice" with
+                | none | some .null => obj.setField "tool_choice" (.str "none")
+                | some _ => obj
+              else obj
+            (renderCompact obj).toUTF8
+        | _ => body
+
 /-- Model-routing chain configuration (`/api/model-routing/chains`). -/
 structure RoutingChain where
   id            : String
@@ -2898,6 +2958,7 @@ def forwardProxyChain
     (attemptClearSeq? : Option UInt64 := none) :
     IO ProxyOutcome := do
   let body := applyStripThinkingToChatBody chain.stripThinking relPath body
+  let body := applyCompactionGuardsToChatBody relPath body
   let wantsStream := requestWantsStream relPath body
   let effStreamLimits := streamLimits?.getD {}
   let callStartMs ← IO.monoMsNow
