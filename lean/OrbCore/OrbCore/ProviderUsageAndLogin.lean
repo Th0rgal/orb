@@ -604,9 +604,9 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
     | .ok rows => pure ((rows.extract 1 rows.size).filterMap (·[0]?))
     | .error _ => pure #[]
 
-  -- Collect auth files strictly claimed by any configured DB or legacy row so a
-  -- stale-filename display fallback on another row can never steal or collide with them.
-  let mut strictClaimedFiles : Array String := #[]
+  -- Collect auth files strictly claimed by any configured DB or legacy row (tagged with
+  -- claiming row id) so stale fallbacks and member rows can never steal another row's file.
+  let mut strictClaimedFiles : Array (String × String) := #[]
   let mut dbIds : Array String := #[]
   for p in dbProvs do
     dbIds := dbIds.push p.id
@@ -624,7 +624,8 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
         if p.enabled && !includeDisabledForAll then none
         else matchCredential? allTyped p.id memberAdded legAuthFile legRefreshFile legSandboxedId legEmail false
     if let some f := b? then
-      if !strictClaimedFiles.contains f.fileName then strictClaimedFiles := strictClaimedFiles.push f.fileName
+      if !strictClaimedFiles.any (fun (oid, fn) => oid == p.id && fn == f.fileName) then
+        strictClaimedFiles := strictClaimedFiles.push (p.id, f.fileName)
   let legacyOnlyArr := legacyArr.filter fun leg =>
     let lid := ((leg.fieldStr? "id").getD "").trimAscii.toString
     !lid.isEmpty && !dbIds.contains lid
@@ -643,7 +644,12 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
         if en && !includeDisabledForAll then none
         else matchCredential? allTyped lid false authFile refFile legSandboxedId email false
     if let some f := b? then
-      if !strictClaimedFiles.contains f.fileName then strictClaimedFiles := strictClaimedFiles.push f.fileName
+      if !strictClaimedFiles.any (fun (oid, fn) => oid == lid && fn == f.fileName) then
+        strictClaimedFiles := strictClaimedFiles.push (lid, f.fileName)
+  let fileClaimedByAny (fn : String) : Bool :=
+    strictClaimedFiles.any (fun (_, cfn) => cfn == fn)
+  let fileClaimedByOther (rowId fn : String) : Bool :=
+    strictClaimedFiles.any (fun (oid, cfn) => cfn == fn && oid != rowId)
 
   let countConfiguredOfType (pType : String) : Nat :=
     (dbProvs.filter (fun r => r.providerType.toLower == pType.toLower)).size +
@@ -672,8 +678,9 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
     let typed := allTyped.filter (fun f => !f.disabled)
     let singleton := plainKey == "cli-proxy-managed" && countConfiguredOfType p.providerType == 1
     let resolveIn := fun (fs : Array CliAuthFileInfo) =>
-      let b := matchCredential? fs p.id memberAdded legAuthFile legRefreshFile legSandboxedId legEmail false
-      let unclaimed := fs.filter (fun f => !strictClaimedFiles.contains f.fileName)
+      let avail := if memberAdded then fs.filter (fun f => !fileClaimedByOther p.id f.fileName) else fs
+      let b := matchCredential? avail p.id memberAdded legAuthFile legRefreshFile legSandboxedId legEmail false
+      let unclaimed := fs.filter (fun f => !fileClaimedByAny f.fileName)
       let m := b
         |>.orElse (fun _ => matchCredential? unclaimed p.id memberAdded legAuthFile legRefreshFile legSandboxedId legEmail false true)
         |>.orElse (fun _ => if singleton then matchCredential? unclaimed p.id memberAdded legAuthFile legRefreshFile legSandboxedId legEmail true else none)
@@ -782,7 +789,7 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
       let legSandboxedId := ((leg.fieldStr? "sandboxed_provider_id").orElse fun _ => leg.fieldStr? "account_id").getD ""
       let resolveLeg := fun (fs : Array CliAuthFileInfo) =>
         let b := matchCredential? fs lid false authFile refFile legSandboxedId email false
-        let unclaimed := fs.filter (fun f => !strictClaimedFiles.contains f.fileName)
+        let unclaimed := fs.filter (fun f => !fileClaimedByAny f.fileName)
         let m := b.orElse fun _ => matchCredential? unclaimed lid false authFile refFile legSandboxedId email false true
         (b, m)
       let (boundActive?, matchedActive?) := resolveLeg typed
@@ -2177,7 +2184,7 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
         extraFields := extraFields.push ("status_code", JVal.nat resp.status)
         if resp.status == 401 || resp.status == 403 then
           statusStr := "needs_reauth"
-        else if resp.status ≥ 400 then
+        else if resp.status < 200 || resp.status ≥ 300 then
           statusStr := "error"
           extraFields := extraFields.push ("error", .str s!"OpenAI API returned HTTP {resp.status}")
         if let some org := findHeaderCI? resp.headers "openai-organization" then
@@ -2219,7 +2226,7 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
         extraFields := extraFields.push ("status_code", JVal.nat resp.status)
         if resp.status == 401 || resp.status == 403 then
           statusStr := "needs_reauth"
-        else if resp.status ≥ 400 then
+        else if resp.status < 200 || resp.status ≥ 300 then
           msgProbeErr? := some s!"Anthropic API returned HTTP {resp.status}"
         if let some orgId := findHeaderCI? resp.headers "anthropic-organization-id" then
           extraFields := extraFields.push ("organization_id", .str orgId.trimAscii.toString)
@@ -2267,6 +2274,7 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
       -- Model-specific weekly limits (Opus, Sonnet, Fable, ...) and OAuth 5h/7d fallback when
       -- unified rate-limit headers were omitted or unreachable.
       let mut oauthUsageOk := false
+      let mut oauthUsageErr? : Option String := none
       if !hp.oauthToken.isEmpty then
         match ← http "GET" "https://api.anthropic.com/api/oauth/usage"
             (some hp.oauthToken) none #[("anthropic-beta", "oauth-2025-04-20")] 6000 65536 with
@@ -2297,22 +2305,33 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
               primaryWin := selectPrimaryOptimizeWindow optWindows
               let wins := anthropicModelWindows uJv
               if !wins.isEmpty then extraFields := extraFields.push ("anthropic_model_windows", .arr wins)
+            else
+              oauthUsageErr? := some "Unreadable Anthropic OAuth usage response"
           else if (code == 401 || code == 403) && statusStr != "needs_reauth" then
             statusStr := "needs_reauth"
-        | .error _ => pure ()
-      if let some errMsg := msgProbeErr? then
-        if statusStr != "needs_reauth" && !oauthUsageOk then
-          statusStr := "error"
-          extraFields := extraFields.push ("error", .str errMsg)
+          else
+            oauthUsageErr? := some s!"Anthropic OAuth usage endpoint returned HTTP {code}"
+        | .error _ =>
+          oauthUsageErr? := some "Failed to reach Anthropic OAuth usage API"
+      if statusStr != "needs_reauth" then
+        if let some errMsg := msgProbeErr? then
+          if !oauthUsageOk then
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str errMsg)
+        else if optWindows.isEmpty then
+          if let some oErr := oauthUsageErr? then
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str oErr)
 
-  -- 3. Kimi Coding Usage + Moonshot Cash Balance
+  -- 3. Kimi Coding Usage (OAuth) + Moonshot Cash Balance (API Key)
   else if pType == "kimi" then
-    let tok := if !hp.oauthToken.isEmpty then hp.oauthToken else hp.apiKey
-    if !tok.isEmpty then
-      match ← http "GET" "https://api.kimi.com/coding/v1/usages" (some tok) none #[("User-Agent", "KimiCLI/1.5")] 5000 262144 with
+    let mut kimiOAuthOk := false
+    if !hp.oauthToken.isEmpty then
+      match ← http "GET" "https://api.kimi.com/coding/v1/usages" (some hp.oauthToken) none #[("User-Agent", "KimiCLI/1.5")] 5000 262144 with
       | .ok (code, _, body?) =>
         if 200 ≤ code && code < 300 then
           if let some kJv := body? then
+            kimiOAuthOk := true
             let (fields, windows, primary) := projectKimiUsage kJv nowSec
             extraFields := extraFields ++ fields
             optWindows := windows
@@ -2330,15 +2349,31 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
         statusStr := "error"
         extraFields := extraFields.push ("error", .str "Failed to reach Kimi usage API")
     if !hp.apiKey.isEmpty then
-      if let .ok (bCode, _, some bJv) ← http "GET" "https://api.moonshot.ai/v1/users/me/balance" (some hp.apiKey) none #[] 5000 65536 then
+      match ← http "GET" "https://api.moonshot.ai/v1/users/me/balance" (some hp.apiKey) none #[] 5000 65536 with
+      | .ok (bCode, _, body?) =>
         if 200 ≤ bCode && bCode < 300 then
-          let dObj := (bJv.field? "data").getD bJv
-          if let some avail := (dObj.field? "available_balance").bind jvalNumRaw? then
-            extraFields := extraFields.push ("kimi_available_balance", .num avail)
-          if let some cash := (dObj.field? "cash_balance").bind jvalNumRaw? then
-            extraFields := extraFields.push ("kimi_cash_balance", .num cash)
-          if let some voucher := (dObj.field? "voucher_balance").bind jvalNumRaw? then
-            extraFields := extraFields.push ("kimi_voucher_balance", .num voucher)
+          if let some bJv := body? then
+            let dObj := (bJv.field? "data").getD bJv
+            if let some avail := (dObj.field? "available_balance").bind jvalNumRaw? then
+              extraFields := extraFields.push ("kimi_available_balance", .num avail)
+            if let some cash := (dObj.field? "cash_balance").bind jvalNumRaw? then
+              extraFields := extraFields.push ("kimi_cash_balance", .num cash)
+            if let some voucher := (dObj.field? "voucher_balance").bind jvalNumRaw? then
+              extraFields := extraFields.push ("kimi_voucher_balance", .num voucher)
+          else if !kimiOAuthOk && statusStr == "connected" then
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str "Unreadable Moonshot balance response")
+        else if bCode == 401 || bCode == 403 then
+          if !kimiOAuthOk && statusStr != "needs_reauth" then
+            statusStr := "needs_reauth"
+            extraFields := extraFields.push ("error", .str s!"Moonshot balance endpoint returned HTTP {bCode}")
+        else if !kimiOAuthOk && statusStr == "connected" then
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str s!"Moonshot balance endpoint returned HTTP {bCode}")
+      | .error _ =>
+        if !kimiOAuthOk && statusStr == "connected" then
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str "Failed to reach Moonshot balance API")
 
   -- 4. Z.ai Quota Monitor
   else if pType == "zai" && !hp.apiKey.isEmpty then
@@ -2350,6 +2385,9 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
           extraFields := fields
           optWindows := windows
           primaryWin := primary
+        else
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str "Unreadable Z.ai quota response")
       else if code == 401 || code == 403 then
         statusStr := "needs_reauth"
       else
@@ -2412,6 +2450,9 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
             extraFields := extraFields ++ fields
             optWindows := windows
             primaryWin := primary
+          else if statusStr != "needs_reauth" then
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str "Unreadable xAI billing response")
         else if bCode == 401 || bCode == 403 then
           statusStr := "needs_reauth"
         else if statusStr != "needs_reauth" then
@@ -2433,6 +2474,9 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
               if !tid.trimAscii.isEmpty then extraFields := extraFields.push ("xai_team_id", .str tid.trimAscii.toString)
             if let some rem := (kJv.field? "remainingCredits").bind jvalNumRaw? then
               extraFields := extraFields.push ("xai_prepaid_usd", .num rem)
+          else if statusStr != "needs_reauth" then
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str "Unreadable xAI API key response")
         else if kCode == 401 || kCode == 403 then
           statusStr := "needs_reauth"
         else if statusStr != "needs_reauth" then
@@ -2455,6 +2499,9 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
             extraFields := fields
             optWindows := windows
             primaryWin := primary
+          else
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str "Unreadable MiniMax usage response")
         else if code == 401 || code == 403 then
           statusStr := "needs_reauth"
         else
@@ -2477,7 +2524,7 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
       extraFields := extraFields.push ("status_code", JVal.nat resp.status)
       if resp.status == 401 || resp.status == 403 then
         statusStr := "needs_reauth"
-      else if resp.status ≥ 400 then
+      else if resp.status < 200 || resp.status ≥ 300 then
         statusStr := "error"
         extraFields := extraFields.push ("error", .str s!"Cerebras API returned HTTP {resp.status}")
       for (hName, fName) in #[
@@ -2758,8 +2805,9 @@ private def bindLegacyAIProviderAuthFile
       if ((item.fieldStr? "id").getD "").trimAscii.toString != pid then
         (false, item)
       else
+        let existingEmail := ((item.fieldStr? "account_email").getD "").trimAscii.toString
         let withFile := item.setField "cli_proxy_auth_file" (.str af)
-        let withEmail := if em.isEmpty then withFile else withFile.setField "account_email" (.str em)
+        let withEmail := if existingEmail.isEmpty && !em.isEmpty then withFile.setField "account_email" (.str em) else withFile
         (true, withEmail)
     let mut changed := false
     let updatedJv : JVal ←
@@ -2794,15 +2842,17 @@ private def bindLegacyAIProviderAuthFile
     | .error _ => return false
 
 private def getOrCreateAnthropicRotationHandle
-    (hub : ProviderRuntimeHub) (storeRoot providerId : String) : IO OrbCore.AuthSidecar.AuthRotationHandle := do
+    (hub : ProviderRuntimeHub) (storeRoot providerId tokFp : String) : IO OrbCore.AuthSidecar.AuthRotationHandle := do
+  let key := s!"{providerId}:{tokFp}"
   let cur ← hub.anthropicRotations.get
-  match cur.find? (fun (pid, _) => pid == providerId) with
+  match cur.find? (fun (k, _) => k == key) with
   | some (_, h) => return h
   | none =>
     let safeId := providerId.replace "/" "_" |>.replace ".." "_"
-    let targetPath := s!"{storeRoot}/oauth-rotations/{safeId}.json"
+    let safeFp := (tokFp.take 16).toString
+    let targetPath := s!"{storeRoot}/oauth-rotations/{safeId}-{safeFp}.json"
     let h ← OrbCore.AuthSidecar.newAuthRotationHandle targetPath
-    hub.anthropicRotations.modify (·.push (providerId, h))
+    hub.anthropicRotations.modify (·.push (key, h))
     return h
 
 /-- Owner-scoped, serialized, generation-fenced (`AuthSidecar`) Anthropic OAuth renewal for
@@ -2851,7 +2901,7 @@ def refreshLegacyAnthropicOAuthIfNeeded
     if let some expMs := curExpMs? then
       if !oauthTokenExpired expMs nowMs && !curAccess.isEmpty then
         return .ok { hp with oauthToken := curAccess, oauthRefreshToken := curRefresh, oauthExpiresAtMs? := some expMs, rejectedRefreshFingerprint := "" }
-    let rotHandle ← getOrCreateAnthropicRotationHandle hub store.rootDir hp.id
+    let rotHandle ← getOrCreateAnthropicRotationHandle hub store.rootDir hp.id tokFp
     let nonce : UInt64 := max 1 (hash s!"{hp.id}:{nowSec}:{tokFp}")
     let claimRes ← OrbCore.AuthSidecar.claimAuthRefreshLive rotHandle nonce nowSec (nowSec + 60)
     let claimedSt ← match claimRes with
@@ -2889,7 +2939,8 @@ def refreshLegacyAnthropicOAuthIfNeeded
         let newExpSec := nowSec + expiresIn
         let newExpMs := nowMs + expiresIn * 1000
         let safeId := hp.id.replace "/" "_" |>.replace ".." "_"
-        let recPath := s!"{store.rootDir}/oauth-rotations/{safeId}.gen-{candGen}.pending"
+        let safeFp := (tokFp.take 16).toString
+        let recPath := s!"{store.rootDir}/oauth-rotations/{safeId}-{safeFp}.gen-{candGen}.pending"
         let stagePayload := (renderCompact (.obj #[
           ("provider_id", .str hp.id), ("gen", JVal.uint64 candGen), ("expires_at_ms", JVal.uint64 newExpMs)
         ])).toUTF8
@@ -3062,22 +3113,28 @@ private def claimUsageRefresh (hub : ProviderRuntimeHub) (hp : HydratedProvider)
 
 /-- Probe a claimed provider and store the result, unless the cache was reset meanwhile.
     Always releases the claim and retains last-good data across transient failures (`PROV06`). -/
-private def finishUsageRefresh (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
-    (hp : HydratedProvider) (generation : Nat) : IO Unit := do
+private def finishUsageRefreshWithResult (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
+    (hp : HydratedProvider) (generation : Nat) (releaseClaim : Bool := true) : IO (JVal × CachedUsageEntry × UInt64) := do
   let fresh ← (try probeProviderUsage hub store workingDir hp catch _ =>
     pure (.obj #[("provider_type", .str hp.providerType), ("provider_name", .str hp.name), ("status", .str "error"), ("error", .str "Provider usage probe failed")]))
   let ts ← nowEpoch
   let tsIso := formatEpochIso8601Utc ts
-  hub.mu.atomically do
+  let merged ← hub.mu.atomically do
     let st ← get
-    let cleared := st.refreshingProviderIds.filter (· != hp.id)
+    let cleared := if releaseClaim then st.refreshingProviderIds.filter (· != hp.id) else st.refreshingProviderIds
+    let prev? := st.usageEntries.find? (fun e => e.providerId == hp.id)
+    let entry := mergeUsageRefreshResult prev? hp.id fresh ts tsIso
     if st.usageGeneration == generation then
-      let prev? := st.usageEntries.find? (fun e => e.providerId == hp.id)
       let others := st.usageEntries.filter (fun e => e.providerId != hp.id)
-      let entry := mergeUsageRefreshResult prev? hp.id fresh ts tsIso
       set { st with usageEntries := others.push entry, refreshingProviderIds := cleared }
-    else
+    else if releaseClaim then
       set { st with refreshingProviderIds := cleared }
+    return entry
+  return (fresh, merged, ts)
+
+private def finishUsageRefresh (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
+    (hp : HydratedProvider) (generation : Nat) : IO Unit := do
+  discard <| finishUsageRefreshWithResult hub store workingDir hp generation
 
 private def refreshProviderUsageAsync (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
     (hp : HydratedProvider) : IO Unit := do
@@ -3167,22 +3224,39 @@ def parseUsageWindow (raw? : Option String) (defaultWin : String := "24h") : Exc
     | _, _ =>
       .error s!"Invalid window `{raw}`: use all, or a positive integer followed by h, d, or w (e.g. 1h, 24h, 7d)"
 
-private def sqlStringLiteral (s : String) : String :=
-  "'" ++ s.replace "'" "''" ++ "'"
+/-- Parameterized SQL `AND ...` predicate fragment with positional `?N` bindings. -/
+private structure SqlFilter where
+  clause : String := ""
+  args   : Array String := #[]
 
-/-- Fail-closed caller scope predicate for `proxy_usage` (`PROV07`). -/
-private def callerUsageScope (callerUserId : String) (effAdmin : Bool) : String :=
-  if effAdmin then ""
-  else if callerUserId.trimAscii.isEmpty then " AND 1=0"
-  else s!" AND proxy_usage.mission_id IN (SELECT id FROM missions WHERE owner_user_id={sqlStringLiteral callerUserId})"
+private def SqlFilter.append (a b : SqlFilter) : SqlFilter :=
+  { clause := a.clause ++ b.clause, args := a.args ++ b.args }
 
-/-- Fail-closed caller scope predicate for `proxy_outcomes` (`HTTP-08`/`HTTP-09`). -/
-private def callerOutcomeScope (callerUserId : String) (effAdmin : Bool) : String :=
-  if effAdmin then ""
-  else if callerUserId.trimAscii.isEmpty then " AND 1=0"
+private def mkInPlaceholders (startIdx : Nat) (vals : Array String) : String :=
+  let parts := (List.range vals.size).map (fun i => s!"?{startIdx + i}")
+  "(" ++ String.intercalate "," parts ++ ")"
+
+/-- SQL expression classifying native harness usage (`account_id LIKE 'native:%'`) as `'harness'`
+    and proxied router usage as `'router'` (`PROV07`). -/
+private def usageSourceSqlExpr : String :=
+  "CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 'harness' ELSE 'router' END"
+
+/-- Fail-closed parameterized caller scope predicate for `proxy_usage` (`PROV07`).
+    Matches both direct member `/v1/*` requests (`owner_user_id`) and owned mission turns. -/
+private def callerUsageScope (callerUserId : String) (effAdmin : Bool) (startIdx : Nat) : SqlFilter :=
+  if effAdmin then {}
+  else if callerUserId.trimAscii.isEmpty then { clause := " AND 1=0" }
   else
-    let lit := sqlStringLiteral callerUserId
-    s!" AND (COALESCE(owner_user_id,'')={lit} OR (COALESCE(mission_id,'')<>'' AND mission_id IN (SELECT id FROM missions WHERE owner_user_id={lit})))"
+    { clause := s!" AND (COALESCE(proxy_usage.owner_user_id,'')=?{startIdx} OR (COALESCE(proxy_usage.mission_id,'')<>'' AND proxy_usage.mission_id IN (SELECT id FROM missions WHERE owner_user_id=?{startIdx})))"
+      args := #[callerUserId] }
+
+/-- Fail-closed parameterized caller scope predicate for `proxy_outcomes` (`HTTP-08`/`HTTP-09`). -/
+private def callerOutcomeScope (callerUserId : String) (effAdmin : Bool) (startIdx : Nat) : SqlFilter :=
+  if effAdmin then {}
+  else if callerUserId.trimAscii.isEmpty then { clause := " AND 1=0" }
+  else
+    { clause := s!" AND (COALESCE(owner_user_id,'')=?{startIdx} OR (COALESCE(mission_id,'')<>'' AND mission_id IN (SELECT id FROM missions WHERE owner_user_id=?{startIdx})))"
+      args := #[callerUserId] }
 
 /-- Parse a comma-separated, case-insensitive usage filter list (`PROV07`). -/
 private def parseFilterList (qMap : Array (String × String)) (key : String) : Array String :=
@@ -3193,35 +3267,59 @@ private def parseFilterList (qMap : Array (String × String)) (key : String) : A
       let t := part.trimAscii.toString.toLower
       if t.isEmpty then none else some t
 
-private def sqlInList (vals : Array String) : String :=
-  "(" ++ String.intercalate "," (vals.map sqlStringLiteral).toList ++ ")"
-
-/-- Build SQL `AND ...` predicates for all 7 documented `/api/ai/usage/summary` query filters
-    (`source`, `provider`, `backend`, `mission`, `api_key`, `model`, `caller_kind`, `PROV07`). -/
-private def buildUsageFilterSql (qMap : Array (String × String)) : String := Id.run do
-  let mut sql := ""
-  let sources := parseFilterList qMap "source"
-  if !sources.isEmpty && !(sources.contains "router" || sources.contains "proxy") then
-    return " AND 1=0"
+/-- Build parameterized SQL `AND ...` predicates for all 7 documented `/api/ai/usage/summary`
+    query filters (`source`, `provider`, `backend`, `mission`, `api_key`, `model`, `caller_kind`,
+    `PROV07`). All values are bound via positional `?N` parameters (never string-interpolated). -/
+private def buildUsageFilterSql (qMap : Array (String × String)) (startIdx : Nat) : SqlFilter := Id.run do
+  let mut clause := ""
+  let mut args : Array String := #[]
+  let rawSources := parseFilterList qMap "source"
+  if !rawSources.isEmpty then
+    let normSources := rawSources.map fun s => if s == "proxy" then "router" else s
+    let ph := mkInPlaceholders (startIdx + args.size) normSources
+    clause := clause ++ s!" AND {usageSourceSqlExpr} IN {ph}"
+    args := args ++ normSources
   let providers := parseFilterList qMap "provider"
   if !providers.isEmpty then
-    sql := sql ++ s!" AND LOWER(COALESCE(NULLIF(proxy_usage.provider,''),'unknown')) IN {sqlInList providers}"
+    let ph := mkInPlaceholders (startIdx + args.size) providers
+    clause := clause ++ s!" AND LOWER(COALESCE(NULLIF(proxy_usage.provider,''),'unknown')) IN {ph}"
+    args := args ++ providers
   let models := parseFilterList qMap "model"
   if !models.isEmpty then
-    sql := sql ++ s!" AND LOWER(COALESCE(NULLIF(proxy_usage.model,''),'unknown')) IN {sqlInList models}"
+    let ph := mkInPlaceholders (startIdx + args.size) models
+    clause := clause ++ s!" AND LOWER(COALESCE(NULLIF(proxy_usage.model,''),'unknown')) IN {ph}"
+    args := args ++ models
   let missions := parseFilterList qMap "mission"
   if !missions.isEmpty then
-    sql := sql ++ s!" AND LOWER(COALESCE(proxy_usage.mission_id,'')) IN {sqlInList missions}"
+    let ph := mkInPlaceholders (startIdx + args.size) missions
+    clause := clause ++ s!" AND LOWER(COALESCE(proxy_usage.mission_id,'')) IN {ph}"
+    args := args ++ missions
   let callerKinds := parseFilterList qMap "caller_kind"
   if !callerKinds.isEmpty then
-    sql := sql ++ s!" AND LOWER(COALESCE(NULLIF(proxy_usage.caller_kind,''),'mission')) IN {sqlInList callerKinds}"
+    let ph := mkInPlaceholders (startIdx + args.size) callerKinds
+    clause := clause ++ s!" AND LOWER(COALESCE(NULLIF(proxy_usage.caller_kind,''),'mission')) IN {ph}"
+    args := args ++ callerKinds
   let apiKeys := parseFilterList qMap "api_key"
   if !apiKeys.isEmpty then
-    sql := sql ++ s!" AND LOWER(COALESCE(proxy_usage.api_key_id,'')) IN {sqlInList apiKeys}"
+    let ph := mkInPlaceholders (startIdx + args.size) apiKeys
+    clause := clause ++ s!" AND LOWER(COALESCE(proxy_usage.api_key_id,'')) IN {ph}"
+    args := args ++ apiKeys
   let backends := parseFilterList qMap "backend"
   if !backends.isEmpty then
-    sql := sql ++ s!" AND LOWER(COALESCE((SELECT m.backend FROM missions m WHERE m.id = proxy_usage.mission_id LIMIT 1), 'proxy')) IN {sqlInList backends}"
-  return sql
+    let ph := mkInPlaceholders (startIdx + args.size) backends
+    clause := clause ++ s!" AND LOWER(COALESCE((SELECT NULLIF(m.backend,'') FROM missions m WHERE m.id = proxy_usage.mission_id LIMIT 1), 'proxy')) IN {ph}"
+    args := args ++ backends
+  return { clause, args }
+
+private def mkUsageWhere (sinceIso? : Option String) (callerUserId : String) (effAdmin : Bool)
+    (qMap : Array (String × String)) : String × Array String :=
+  let (baseWhere, baseArgs) := match sinceIso? with
+    | some s => ("WHERE proxy_usage.timestamp >= ?1", #[s])
+    | none => ("WHERE 1=1", #[])
+  let cScope := callerUsageScope callerUserId effAdmin (baseArgs.size + 1)
+  let qFilter := buildUsageFilterSql qMap (baseArgs.size + cScope.args.size + 1)
+  let combined := SqlFilter.append cScope qFilter
+  (baseWhere ++ combined.clause, baseArgs ++ combined.args)
 
 private def mkTotalsJv (ev inp outTok cRead cCreate reas costCents : Nat) : JVal :=
   let totalTok := inp + outTok + cRead + cCreate + reas
@@ -3240,38 +3338,35 @@ private def mkTotalsJv (ev inp outTok cRead cCreate reas costCents : Nat) : JVal
     ("estimated_cost_cents", JVal.nat costCents)
   ]
 
-private def queryTotalsSince (store : CoreStore) (sinceIso? : Option String) (scopeSql : String := "") : IO JVal := do
-  let (sql, args) :=
-    match sinceIso? with
-    | some s =>
-      (s!"SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cost_cents),0) FROM proxy_usage WHERE timestamp >= ?1{scopeSql};", #[s])
-    | none =>
-      (s!"SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cost_cents),0) FROM proxy_usage WHERE 1=1{scopeSql};", #[])
+private def queryTotalsSince (store : CoreStore) (sinceIso? : Option String)
+    (callerUserId : String) (effAdmin : Bool) (qMap : Array (String × String)) : IO (Except String JVal) := do
+  let (whereSql, args) := mkUsageWhere sinceIso? callerUserId effAdmin qMap
+  let sql := s!"SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cost_cents),0) FROM proxy_usage {whereSql};"
   match ← execParamQuery store.missionsDb sql args with
   | .ok rs =>
     if rs.size > 1 then
       let r := rs[1]!
       let n (i : Nat) := ((r[i]?).bind String.toNat?).getD 0
-      return mkTotalsJv (n 0) (n 1) (n 2) (n 3) (n 4) (n 5) (n 6)
-    return mkTotalsJv 0 0 0 0 0 0 0
-  | .error _ => return mkTotalsJv 0 0 0 0 0 0 0
+      return .ok (mkTotalsJv (n 0) (n 1) (n 2) (n 3) (n 4) (n 5) (n 6))
+    return .ok (mkTotalsJv 0 0 0 0 0 0 0)
+  | .error e => return .error e
 
 private def queryGroupedUsageBuckets (store : CoreStore) (colExpr : String) (sinceIso? : Option String) (limit : Nat)
+    (callerUserId : String) (effAdmin : Bool) (qMap : Array (String × String))
     (labelExpr? : Option String := none) (fromClause : String := "proxy_usage")
-    (nullKeyVal : Option String := some "unknown") (nullLabelVal : Option String := none)
-    (scopeSql : String := "") : IO (Array JVal) := do
-  let (whereSql, args) :=
-    match sinceIso? with
-    | some s => (s!"WHERE proxy_usage.timestamp >= ?1{scopeSql}", #[s, toString limit])
-    | none => (if scopeSql.isEmpty then "" else s!"WHERE 1=1{scopeSql}", #[toString limit])
-  let limParam := if sinceIso?.isSome then "?2" else "?1"
+    (nullKeyVal : Option String := some "unknown") (nullLabelVal : Option String := none) : IO (Except String (Array JVal)) := do
+  let (whereSql, baseArgs) := mkUsageWhere sinceIso? callerUserId effAdmin qMap
+  let limParam := s!"?{baseArgs.size + 1}"
+  let args := baseArgs.push (toString limit)
   let lblCol := labelExpr?.getD colExpr
   let sql :=
     s!"SELECT {colExpr} AS k, {lblCol} AS lbl, COUNT(*), COALESCE(SUM(proxy_usage.input_tokens),0), COALESCE(SUM(proxy_usage.output_tokens),0), " ++
     s!"COALESCE(SUM(proxy_usage.cache_read_tokens),0), COALESCE(SUM(proxy_usage.cache_creation_tokens),0), COALESCE(SUM(proxy_usage.reasoning_tokens),0), COALESCE(SUM(proxy_usage.cost_cents),0) " ++
     s!"FROM {fromClause} {whereSql} GROUP BY k ORDER BY SUM(proxy_usage.input_tokens + proxy_usage.output_tokens) DESC LIMIT {limParam};"
-  let mut out : Array JVal := #[]
-  if let .ok rs ← execParamQuery store.missionsDb sql args then
+  match ← execParamQuery store.missionsDb sql args with
+  | .error e => return .error e
+  | .ok rs =>
+    let mut out : Array JVal := #[]
     for i in [1:rs.size] do
       let r := rs[i]!
       let key := ((r[0]?).getD "").trimAscii.toString
@@ -3288,7 +3383,7 @@ private def queryGroupedUsageBuckets (store : CoreStore) (colExpr : String) (sin
       let totObj := mkTotalsJv (n 2) (n 3) (n 4) (n 5) (n 6) (n 7) (n 8)
       let totPairs := totObj.asObj?.getD #[]
       out := out.push (.obj (#[("key", keyJv), ("label", lblJv)] ++ totPairs))
-  return out
+    return .ok out
 
 /-- Walks `missions.parent_mission_id` to the root mission id, mirroring the bounded walk in
     `ResourcesAndSystem.resolveRootMission`: a depth cap of 8 plus a visited set means a parent
@@ -3353,180 +3448,190 @@ private def rollupByRootMission (store : CoreStore) (byMission : Array JVal) (li
   return sorted.toList.take (Nat.min limit sorted.size) |>.toArray |>.map (fun (_, _, jv) => jv)
 
 private def queryModelUsageBuckets (store : CoreStore) (sinceIso? : Option String) (limit : Nat)
-    (scopeSql : String := "") : IO (Array JVal) := do
-  let (whereSql, args) :=
-    match sinceIso? with
-    | some s => (s!"WHERE timestamp >= ?1{scopeSql}", #[s, toString limit])
-    | none => (if scopeSql.isEmpty then "" else s!"WHERE 1=1{scopeSql}", #[toString limit])
-  let limParam := if sinceIso?.isSome then "?2" else "?1"
+    (callerUserId : String) (effAdmin : Bool) (qMap : Array (String × String)) : IO (Except String (Array JVal)) := do
+  let (whereSql, baseArgs) := mkUsageWhere sinceIso? callerUserId effAdmin qMap
+  let limParam := s!"?{baseArgs.size + 1}"
+  let args := baseArgs.push (toString limit)
   let sql :=
     "SELECT COALESCE(NULLIF(model,''),'unknown') AS m, COALESCE(MAX(NULLIF(provider,'')),'unknown') AS p, " ++
+    s!"{usageSourceSqlExpr} AS src, " ++
     "COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), " ++
     "COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cost_cents),0) " ++
-    s!"FROM proxy_usage {whereSql} GROUP BY m ORDER BY SUM(input_tokens + output_tokens) DESC LIMIT {limParam};"
-  let mut out : Array JVal := #[]
-  if let .ok rs ← execParamQuery store.missionsDb sql args then
+    s!"FROM proxy_usage {whereSql} GROUP BY m, src ORDER BY SUM(input_tokens + output_tokens) DESC LIMIT {limParam};"
+  match ← execParamQuery store.missionsDb sql args with
+  | .error e => return .error e
+  | .ok rs =>
+    let mut out : Array JVal := #[]
     for i in [1:rs.size] do
       let r := rs[i]!
       let mdl := ((r[0]?).getD "unknown").trimAscii.toString
       let effMdl := if mdl.isEmpty then "unknown" else mdl
       let prov := ((r[1]?).getD "").trimAscii.toString
+      let src := ((r[2]?).getD "router").trimAscii.toString
       let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
-      let totObj := mkTotalsJv (n 2) (n 3) (n 4) (n 5) (n 6) (n 7) (n 8)
+      let totObj := mkTotalsJv (n 3) (n 4) (n 5) (n 6) (n 7) (n 8) (n 9)
       let totPairs := totObj.asObj?.getD #[]
       out := out.push (.obj (#[
         ("key", .str effMdl),
         ("label", .str effMdl),
         ("model", .str effMdl),
         ("provider", if prov.isEmpty || prov == "unknown" then .null else .str prov),
-        ("source", .str "router")
+        ("source", .str (if src.isEmpty then "router" else src))
       ] ++ totPairs))
-  return out
+    return .ok out
 
 def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String))
-    (callerUserId : String := "") (effAdmin : Bool := true) : IO (Except String JVal) := do
+    (callerUserId : String := "") (effAdmin : Bool := true) : IO (Except (Nat × String) JVal) := do
   let nowSec ← nowEpoch
   let nowIso := formatEpochIso8601Utc nowSec
   let (win, winSecs?) ← match parseUsageWindow (qParam? qMap "window") "24h" with
     | .ok pair => pure pair
-    | .error msg => return .error msg
+    | .error msg => return .error (400, msg)
   let compact := ((qParam? qMap "compact").getD "false") == "true"
   let topLimit := Nat.min 50 (Nat.max 1 (((qParam? qMap "top_limit").bind String.toNat?).getD 10))
   let winStartIso? := winSecs?.map (fun s => formatEpochIso8601Utc (if nowSec > s then nowSec - s else 0))
-  let scopeSql := callerUsageScope callerUserId effAdmin ++ buildUsageFilterSql qMap
   let sinceJv : JVal := match winStartIso? with | some s => .str s | none => .null
   let dayStartSec := (nowSec / 86400) * 86400
   let todayIso := formatEpochIso8601Utc dayStartSec
   let weekIso := formatEpochIso8601Utc (if nowSec > 604800 then nowSec - 604800 else 0)
+  let dbFail (e : String) : Except (Nat × String) JVal := .error (500, s!"Usage summary query failed: {e}")
 
-  let totals ← queryTotalsSince store winStartIso? scopeSql
-  let todayTotals ← queryTotalsSince store (some todayIso) scopeSql
-  let weekTotals ← queryTotalsSince store (some weekIso) scopeSql
-   let byProvider ← queryGroupedUsageBuckets store "COALESCE(NULLIF(provider,''),'unknown')" winStartIso? topLimit (scopeSql := scopeSql)
-  let byModel ← queryModelUsageBuckets store winStartIso? topLimit scopeSql
-   let byAccount ← queryGroupedUsageBuckets store "COALESCE(NULLIF(account_id,''),'unattributed')" winStartIso? topLimit (scopeSql := scopeSql)
-   let byCaller ← queryGroupedUsageBuckets store "COALESCE(NULLIF(caller_kind,''),'mission')" winStartIso? topLimit (scopeSql := scopeSql)
-   let byPurpose ← queryGroupedUsageBuckets store "COALESCE(NULLIF(purpose,''),'turn')" winStartIso? topLimit (scopeSql := scopeSql)
-  let byMissionAll ← queryGroupedUsageBuckets store "COALESCE(NULLIF(mission_id,''),'')" winStartIso? 1000
-    (nullKeyVal := none) (nullLabelVal := none) (scopeSql := scopeSql)
+  let .ok totals ← queryTotalsSince store winStartIso? callerUserId effAdmin qMap | return dbFail "totals"
+  let .ok todayTotals ← queryTotalsSince store (some todayIso) callerUserId effAdmin qMap | return dbFail "today"
+  let .ok weekTotals ← queryTotalsSince store (some weekIso) callerUserId effAdmin qMap | return dbFail "week"
+  let .ok bySource ← queryGroupedUsageBuckets store usageSourceSqlExpr winStartIso? topLimit callerUserId effAdmin qMap
+    (labelExpr? := some "CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 'Harness' ELSE 'Router' END")
+    | return dbFail "by_source"
+  let .ok byBackend ← queryGroupedUsageBuckets store "COALESCE(NULLIF(m.backend,''), 'proxy')" winStartIso? topLimit callerUserId effAdmin qMap
+    (fromClause := "proxy_usage LEFT JOIN missions m ON m.id = proxy_usage.mission_id")
+    | return dbFail "by_backend"
+  let .ok byProvider ← queryGroupedUsageBuckets store "COALESCE(NULLIF(proxy_usage.provider,''),'unknown')" winStartIso? topLimit callerUserId effAdmin qMap
+    | return dbFail "by_provider"
+  let .ok byModel ← queryModelUsageBuckets store winStartIso? topLimit callerUserId effAdmin qMap
+    | return dbFail "by_model"
+  let .ok byAccount ← queryGroupedUsageBuckets store "COALESCE(NULLIF(proxy_usage.account_id,''),'unattributed')" winStartIso? topLimit callerUserId effAdmin qMap
+    | return dbFail "by_account"
+  let .ok byCaller ← queryGroupedUsageBuckets store "COALESCE(NULLIF(proxy_usage.caller_kind,''),'mission')" winStartIso? topLimit callerUserId effAdmin qMap
+    | return dbFail "by_caller_kind"
+  let .ok byPurpose ← queryGroupedUsageBuckets store "COALESCE(NULLIF(proxy_usage.purpose,''),'turn')" winStartIso? topLimit callerUserId effAdmin qMap
+    | return dbFail "by_purpose"
+  let .ok byMissionAll ← queryGroupedUsageBuckets store "COALESCE(NULLIF(proxy_usage.mission_id,''),'')" winStartIso? 1000 callerUserId effAdmin qMap
+    (nullKeyVal := none) (nullLabelVal := none)
+    | return dbFail "by_mission"
   let byMission := byMissionAll.toList.take topLimit |>.toArray
   let byRootMission ← rollupByRootMission store byMissionAll topLimit
 
-  let (wSql, dArgs) := match winStartIso? with
-    | some s => (s!"WHERE timestamp >= ?1{scopeSql}", #[s])
-    | none => (if scopeSql.isEmpty then "" else s!"WHERE 1=1{scopeSql}", #[])
-  let effWhere := if winStartIso?.isSome then wSql else if scopeSql.isEmpty then "" else s!"WHERE 1=1{scopeSql}"
+  let (effWhere, dArgs) := mkUsageWhere winStartIso? callerUserId effAdmin qMap
   let dayLimit : Nat :=
     match winSecs? with
     | some s => Nat.min 366 (Nat.max 1 ((s.toNat + 86399) / 86400 + 1))
     | none => 14
   let mut dayCallers : Array (String × Array (String × JVal)) := #[]
-  if let .ok dcrs ← execParamQuery store.missionsDb
-      s!"SELECT substr(timestamp,1,10) AS d, COALESCE(NULLIF(caller_kind,''),'mission') AS ck, COUNT(*) FROM proxy_usage {effWhere} GROUP BY d, ck;"
-      dArgs then
-    for i in [1:dcrs.size] do
-      let r := dcrs[i]!
-      let d := ((r[0]?).getD "").trimAscii.toString
-      let ck := ((r[1]?).getD "mission").trimAscii.toString
-      let c := ((r[2]?).bind String.toNat?).getD 0
-      if !d.isEmpty && c > 0 then
-        match dayCallers.findIdx? (fun (dk, _) => dk == d) with
-        | some idx =>
-          let (_, cur) := dayCallers[idx]!
-          dayCallers := dayCallers.set! idx (d, cur.push (ck, JVal.nat c))
-        | none =>
-          dayCallers := dayCallers.push (d, #[(ck, JVal.nat c)])
+  let .ok dcrs ← execParamQuery store.missionsDb
+      s!"SELECT substr(proxy_usage.timestamp,1,10) AS d, COALESCE(NULLIF(proxy_usage.caller_kind,''),'mission') AS ck, COUNT(*) FROM proxy_usage {effWhere} GROUP BY d, ck;"
+      dArgs | return dbFail "day_callers"
+  for i in [1:dcrs.size] do
+    let r := dcrs[i]!
+    let d := ((r[0]?).getD "").trimAscii.toString
+    let ck := ((r[1]?).getD "mission").trimAscii.toString
+    let c := ((r[2]?).bind String.toNat?).getD 0
+    if !d.isEmpty && c > 0 then
+      match dayCallers.findIdx? (fun (dk, _) => dk == d) with
+      | some idx =>
+        let (_, cur) := dayCallers[idx]!
+        dayCallers := dayCallers.set! idx (d, cur.push (ck, JVal.nat c))
+      | none =>
+        dayCallers := dayCallers.push (d, #[(ck, JVal.nat c)])
 
   let mut byDay : Array JVal := #[]
-  if let .ok drs ← execParamQuery store.missionsDb
-      s!"SELECT substr(timestamp,1,10) AS d, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cost_cents),0) FROM proxy_usage {effWhere} GROUP BY d ORDER BY d DESC LIMIT {dayLimit};"
-      dArgs then
-    for i in [1:drs.size] do
-      let r := drs[i]!
-      let dKey := ((r[0]?).getD "")
-      let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
-      let dayTot := mkTotalsJv (n 1) (n 2) (n 3) (n 4) (n 5) (n 6) (n 7)
-      let dayPairs := dayTot.asObj?.getD #[]
-      let ckPairs := (dayCallers.find? (fun (dk, _) => dk == dKey)).map (·.2) |>.getD #[]
-      byDay := byDay.push (.obj (#[
-        ("day", .str dKey),
-        ("router_requests", JVal.nat (n 1)),
-        ("by_caller_kind", .obj ckPairs),
-        ("totals", dayTot)
-      ] ++ dayPairs))
+  let .ok drs ← execParamQuery store.missionsDb
+      s!"SELECT substr(proxy_usage.timestamp,1,10) AS d, COUNT(*), COALESCE(SUM(proxy_usage.input_tokens),0), COALESCE(SUM(proxy_usage.output_tokens),0), COALESCE(SUM(proxy_usage.cache_read_tokens),0), COALESCE(SUM(proxy_usage.cache_creation_tokens),0), COALESCE(SUM(proxy_usage.reasoning_tokens),0), COALESCE(SUM(proxy_usage.cost_cents),0) FROM proxy_usage {effWhere} GROUP BY d ORDER BY d DESC LIMIT ?{dArgs.size + 1};"
+      (dArgs.push (toString dayLimit)) | return dbFail "by_day"
+  for i in [1:drs.size] do
+    let r := drs[i]!
+    let dKey := ((r[0]?).getD "")
+    let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
+    let dayTot := mkTotalsJv (n 1) (n 2) (n 3) (n 4) (n 5) (n 6) (n 7)
+    let dayPairs := dayTot.asObj?.getD #[]
+    let ckPairs := (dayCallers.find? (fun (dk, _) => dk == dKey)).map (·.2) |>.getD #[]
+    byDay := byDay.push (.obj (#[
+      ("day", .str dKey),
+      ("router_requests", JVal.nat (n 1)),
+      ("by_caller_kind", .obj ckPairs),
+      ("totals", dayTot)
+    ] ++ dayPairs))
 
   let mut byHour : Array JVal := #[]
   let mut recent : Array JVal := #[]
   if !compact then
     let mut hourCallers : Array (String × Array (String × JVal)) := #[]
-    if let .ok hcrs ← execParamQuery store.missionsDb
-        s!"SELECT substr(timestamp,1,13) AS h, COALESCE(NULLIF(caller_kind,''),'mission') AS ck, COUNT(*) FROM proxy_usage {effWhere} GROUP BY h, ck;"
-        dArgs then
-      for i in [1:hcrs.size] do
-        let r := hcrs[i]!
-        let h := ((r[0]?).getD "").trimAscii.toString
-        let ck := ((r[1]?).getD "mission").trimAscii.toString
-        let c := ((r[2]?).bind String.toNat?).getD 0
-        if !h.isEmpty && c > 0 then
-          match hourCallers.findIdx? (fun (hk, _) => hk == h) with
-          | some idx =>
-            let (_, cur) := hourCallers[idx]!
-            hourCallers := hourCallers.set! idx (h, cur.push (ck, JVal.nat c))
-          | none =>
-            hourCallers := hourCallers.push (h, #[(ck, JVal.nat c)])
-    if let .ok hrs ← execParamQuery store.missionsDb
-        s!"SELECT substr(timestamp,1,13) AS h, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cost_cents),0) FROM proxy_usage {effWhere} GROUP BY h ORDER BY h DESC LIMIT 168;"
-        dArgs then
-      for i in [1:hrs.size] do
-        let r := hrs[i]!
-        let hKey := ((r[0]?).getD "")
-        let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
-        let hourTot := mkTotalsJv (n 1) (n 2) (n 3) (n 4) (n 5) (n 6) (n 7)
-        let hourPairs := hourTot.asObj?.getD #[]
-        let ckPairs := (hourCallers.find? (fun (hk, _) => hk == hKey)).map (·.2) |>.getD #[]
-        byHour := byHour.push (.obj (#[
-          ("hour", .str hKey),
-          ("router_requests", JVal.nat (n 1)),
-          ("by_caller_kind", .obj ckPairs)
-        ] ++ hourPairs))
-    if let .ok rrs ← execParamQuery store.missionsDb
-        s!"SELECT timestamp, COALESCE(mission_id,''), COALESCE(provider,''), COALESCE(account_id,''), model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, reasoning_tokens, cost_cents, COALESCE(caller_kind,''), COALESCE(purpose,'') FROM proxy_usage {effWhere} ORDER BY id DESC LIMIT 25;"
-        dArgs then
-      for i in [1:rrs.size] do
-        let r := rrs[i]!
-        let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
-        let inp := n 5; let outT := n 6; let cr := n 7; let cc := n 8; let re := n 9; let cost := n 10
-        let mid := (r[1]?).getD ""
-        let aid := (r[3]?).getD ""
-        recent := recent.push (.obj #[
-          ("timestamp", .str ((r[0]?).getD nowIso)),
-          ("source", .str "proxy"),
-          ("mission_id", if mid.isEmpty then .null else .str mid),
-          ("mission_title", .null),
-          ("backend", .str "proxy"),
-          ("provider", .str ((r[2]?).getD "unknown")),
-          ("account_id", if aid.isEmpty then .null else .str aid),
-          ("account_label", .null),
-          ("account_bound", .bool (!aid.isEmpty)),
-          ("model", .str ((r[4]?).getD "")),
-          ("api_key_id", .null),
-          ("api_key_name", .null),
-          ("caller_kind", .str ((r[11]?).getD "mission")),
-          ("purpose", .str ((r[12]?).getD "turn")),
-          ("input_tokens", JVal.nat inp),
-          ("output_tokens", JVal.nat outT),
-          ("cache_read_tokens", JVal.nat cr),
-          ("cache_creation_tokens", JVal.nat cc),
-          ("reasoning_tokens", JVal.nat re),
-          ("total_tokens", JVal.nat (inp + outT + cr + cc + re)),
-          ("recorded_cost_cents", JVal.nat cost),
-          ("estimated_cost_cents", JVal.nat cost)
-        ])
+    let .ok hcrs ← execParamQuery store.missionsDb
+        s!"SELECT substr(proxy_usage.timestamp,1,13) AS h, COALESCE(NULLIF(proxy_usage.caller_kind,''),'mission') AS ck, COUNT(*) FROM proxy_usage {effWhere} GROUP BY h, ck;"
+        dArgs | return dbFail "hour_callers"
+    for i in [1:hcrs.size] do
+      let r := hcrs[i]!
+      let h := ((r[0]?).getD "").trimAscii.toString
+      let ck := ((r[1]?).getD "mission").trimAscii.toString
+      let c := ((r[2]?).bind String.toNat?).getD 0
+      if !h.isEmpty && c > 0 then
+        match hourCallers.findIdx? (fun (hk, _) => hk == h) with
+        | some idx =>
+          let (_, cur) := hourCallers[idx]!
+          hourCallers := hourCallers.set! idx (h, cur.push (ck, JVal.nat c))
+        | none =>
+          hourCallers := hourCallers.push (h, #[(ck, JVal.nat c)])
+    let .ok hrs ← execParamQuery store.missionsDb
+        s!"SELECT substr(proxy_usage.timestamp,1,13) AS h, COUNT(*), COALESCE(SUM(proxy_usage.input_tokens),0), COALESCE(SUM(proxy_usage.output_tokens),0), COALESCE(SUM(proxy_usage.cache_read_tokens),0), COALESCE(SUM(proxy_usage.cache_creation_tokens),0), COALESCE(SUM(proxy_usage.reasoning_tokens),0), COALESCE(SUM(proxy_usage.cost_cents),0) FROM proxy_usage {effWhere} GROUP BY h ORDER BY h DESC LIMIT 168;"
+        dArgs | return dbFail "by_hour"
+    for i in [1:hrs.size] do
+      let r := hrs[i]!
+      let hKey := ((r[0]?).getD "")
+      let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
+      let hourTot := mkTotalsJv (n 1) (n 2) (n 3) (n 4) (n 5) (n 6) (n 7)
+      let hourPairs := hourTot.asObj?.getD #[]
+      let ckPairs := (hourCallers.find? (fun (hk, _) => hk == hKey)).map (·.2) |>.getD #[]
+      byHour := byHour.push (.obj (#[
+        ("hour", .str hKey),
+        ("router_requests", JVal.nat (n 1)),
+        ("by_caller_kind", .obj ckPairs)
+      ] ++ hourPairs))
+    let .ok rrs ← execParamQuery store.missionsDb
+        s!"SELECT proxy_usage.timestamp, COALESCE(proxy_usage.mission_id,''), COALESCE(proxy_usage.provider,''), COALESCE(proxy_usage.account_id,''), proxy_usage.model, proxy_usage.input_tokens, proxy_usage.output_tokens, proxy_usage.cache_read_tokens, proxy_usage.cache_creation_tokens, proxy_usage.reasoning_tokens, proxy_usage.cost_cents, COALESCE(proxy_usage.caller_kind,''), COALESCE(proxy_usage.purpose,''), COALESCE(NULLIF(m.backend,''), 'proxy') FROM proxy_usage LEFT JOIN missions m ON m.id = proxy_usage.mission_id {effWhere} ORDER BY proxy_usage.id DESC LIMIT 25;"
+        dArgs | return dbFail "recent"
+    for i in [1:rrs.size] do
+      let r := rrs[i]!
+      let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
+      let inp := n 5; let outT := n 6; let cr := n 7; let cc := n 8; let re := n 9; let cost := n 10
+      let mid := (r[1]?).getD ""
+      let aid := (r[3]?).getD ""
+      let bkd := ((r[13]?).getD "proxy").trimAscii.toString
+      let srcStr := if aid.startsWith "native:" then "harness" else "proxy"
+      recent := recent.push (.obj #[
+        ("timestamp", .str ((r[0]?).getD nowIso)),
+        ("source", .str srcStr),
+        ("mission_id", if mid.isEmpty then .null else .str mid),
+        ("mission_title", .null),
+        ("backend", .str (if bkd.isEmpty then "proxy" else bkd)),
+        ("provider", .str ((r[2]?).getD "unknown")),
+        ("account_id", if aid.isEmpty then .null else .str aid),
+        ("account_label", .null),
+        ("account_bound", .bool (!aid.isEmpty)),
+        ("model", .str ((r[4]?).getD "")),
+        ("api_key_id", .null),
+        ("api_key_name", .null),
+        ("caller_kind", .str ((r[11]?).getD "mission")),
+        ("purpose", .str ((r[12]?).getD "turn")),
+        ("input_tokens", JVal.nat inp),
+        ("output_tokens", JVal.nat outT),
+        ("cache_read_tokens", JVal.nat cr),
+        ("cache_creation_tokens", JVal.nat cc),
+        ("reasoning_tokens", JVal.nat re),
+        ("total_tokens", JVal.nat (inp + outT + cr + cc + re)),
+        ("recorded_cost_cents", JVal.nat cost),
+        ("estimated_cost_cents", JVal.nat cost)
+      ])
 
   let totPairs := totals.asObj?.getD #[]
-  let bySource : Array JVal :=
-    if totals.fieldNat? "events" == some 0 then #[]
-    else #[.obj (#[("key", .str "router"), ("label", .str "Router")] ++ totPairs)]
   let byRoute : Array JVal :=
     if totals.fieldNat? "events" == some 0 then #[]
     else #[.obj (#[("key", .str "proxy"), ("label", .str "Proxy")] ++ totPairs)]
@@ -3541,7 +3646,7 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
     ("this_week", weekTotals),
     ("by_source", .arr bySource),
     ("by_route", .arr byRoute),
-    ("by_backend", .arr #[]),
+    ("by_backend", .arr byBackend),
     ("by_provider", .arr byProvider),
     ("by_account", .arr byAccount),
     ("by_model", .arr byModel),
@@ -3554,7 +3659,7 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
     ("by_hour", .arr byHour),
     ("recent", .arr recent),
     ("filters_available", .obj #[
-      ("backends", .arr #[.str "claudecode", .str "codex", .str "opencode", .str "pi", .str "antigravity"]),
+      ("backends", .arr (byBackend.filterMap (fun b => b.field? "key"))),
       ("providers", .arr (byProvider.filterMap (fun b => b.field? "key"))),
       ("models", .arr (byModel.filterMap (fun b => b.field? "key"))),
       ("caller_kinds", .arr (byCaller.filterMap (fun b => b.field? "key"))),
@@ -3634,7 +3739,7 @@ private def latestProxyOutcomeId (store : CoreStore) : IO Nat := do
     aggregate vs latest-row snapshots (`HTTP-08`/`R8`). -/
 private def loadAccountOutcomeSummaries (store : CoreStore)
     (callerUserId : String := "") (effAdmin : Bool := true) : IO (Array AccountOutcomeSummary) := do
-  let scopeSql := callerOutcomeScope callerUserId effAdmin
+  let scope := callerOutcomeScope callerUserId effAdmin 1
   let .ok rows ← execParamQuery store.missionsDb
       ("WITH agg AS (" ++
        "  SELECT account_id, COUNT(*) AS cnt, " ++
@@ -3642,10 +3747,10 @@ private def loadAccountOutcomeSummaries (store : CoreStore)
        "    COALESCE(SUM(CASE WHEN status='rate_limited_or_quota' OR http_status=429 THEN 1 ELSE 0 END), 0) AS rl_cnt, " ++
        "    COALESCE(SUM(CASE WHEN status<>'ok' THEN 1 ELSE 0 END), 0) AS err_cnt, " ++
        "    MAX(id) AS max_id " ++
-       s!"  FROM proxy_outcomes WHERE COALESCE(account_id,'') <> ''{scopeSql} GROUP BY account_id" ++
+       s!"  FROM proxy_outcomes WHERE COALESCE(account_id,'') <> '' AND COALESCE(superseded,0)=0{scope.clause} GROUP BY account_id" ++
        ") " ++
        "SELECT a.account_id, a.cnt, a.ok_cnt, a.rl_cnt, a.err_cnt, a.max_id, COALESCE(p.status,''), COALESCE(p.http_status,0) " ++
-       "FROM agg a JOIN proxy_outcomes p ON p.id = a.max_id;") #[]
+       "FROM agg a JOIN proxy_outcomes p ON p.id = a.max_id;") scope.args
     | return #[]
   if rows.size ≤ 1 then return #[]
   let mut out : Array AccountOutcomeSummary := Array.mkEmpty (rows.size - 1)
@@ -3778,6 +3883,10 @@ def reconcileCliLoginCompletion
   let targetTypeUnique (hp : HydratedProvider) : Bool :=
     (files.filter (fun f => !f.disabled && !f.accessToken.isEmpty &&
       f.fileName != hp.oauthFile && providerTypeMatchesAuthType hp.providerType f.authType)).size == 1
+  let emailConflictFor (hp : HydratedProvider) (f : CliAuthFileInfo) : Bool :=
+    let exp := hp.accountEmail.trimAscii.toString.toLower
+    let got := f.email.trimAscii.toString.toLower
+    !exp.isEmpty && !got.isEmpty && exp != got
   let candidate (f : CliAuthFileInfo) : Bool :=
     f.authType == sess.authFileType && !f.disabled && !f.accessToken.isEmpty &&
     !(sess.beforeFiles.contains (f.fileName, f.fingerprint)) &&
@@ -3790,14 +3899,37 @@ def reconcileCliLoginCompletion
         let typeOk := providerTypeMatchesAuthType hp.providerType f.authType
         let idOk := f.prefixId == hp.id || f.sandboxedProviderId == hp.id || f.accountId == hp.id
         let emailOk := !hp.accountEmail.isEmpty && !f.email.isEmpty && hp.accountEmail.toLower == f.email.toLower
-        let emailConflict := !hp.accountEmail.isEmpty && !f.email.isEmpty && hp.accountEmail.toLower != f.email.toLower
-        let sidecarOk := !emailConflict && targetTypeUnique hp &&
+        let sidecarOk := targetTypeUnique hp &&
           (f.prefixId == s!"cliproxyapi:{hp.providerType}" || f.accountId == s!"cliproxyapi:{hp.providerType}" ||
             f.prefixId.isEmpty && f.accountId.isEmpty)
         typeOk && (idOk || emailOk || sidecarOk)
   let matchedFiles := files.filter candidate
+  let directFileConflict? : Option (HydratedProvider × CliAuthFileInfo) :=
+    target?.bind fun hp =>
+      (files.find? fun f =>
+        f.authType == sess.authFileType && !f.disabled && !f.accessToken.isEmpty &&
+        !(sess.beforeFiles.contains (f.fileName, f.fingerprint)) &&
+        emailConflictFor hp f &&
+        (match sess.routedFile? with
+         | some file => f.fileName == file
+         | none => f.fileName == hp.oauthFile || f.prefixId == hp.id || f.sandboxedProviderId == hp.id || f.accountId == hp.id)).map (fun f => (hp, f))
+  let conflictingTargetFile? : Option (HydratedProvider × CliAuthFileInfo) :=
+    directFileConflict?.orElse fun _ =>
+      target?.bind fun hp =>
+        (matchedFiles.find? (emailConflictFor hp)).map (fun f => (hp, f))
   let mut result := { sess with status := "completing", completionStartedSec? := some started }
-  if matchedFiles.size > 1 then
+  if let some (hp, badFile) := conflictingTargetFile? then
+    if sess.routedFile?.isNone && badFile.fileName != hp.oauthFile then
+      if let some mgmtKey ← resolveCliProxyMgmtKey? then
+        let mgmtBase ← resolveCliProxyBaseUrl
+        discard <| sendJsonRequest "PATCH" s!"{mgmtBase}/v0/management/auth-files/status"
+          (some mgmtKey) (some (.obj #[("name", .str badFile.fileName), ("disabled", .bool true)])) #[] 2000 65536
+    result := {
+      result with
+      status := "failed"
+      message? := some s!"Reconnected account email ({badFile.email}) does not match target account ({hp.accountEmail}); refusing to overwrite account binding."
+    }
+  else if matchedFiles.size > 1 then
     result := {
       result with
       status := "failed"
@@ -3817,7 +3949,9 @@ def reconcileCliLoginCompletion
     let mut bindingErr := ""
     match target? with
     | some hp =>
-      let cleanEmail := newFile.email.trimAscii.toString
+      let cleanEmail :=
+        if !hp.accountEmail.trimAscii.isEmpty then hp.accountEmail.trimAscii.toString
+        else newFile.email.trimAscii.toString
       let dbBound ←
         if (← getAIProvider? store hp.id).isSome then
           match ← bindAIProviderAuthFile store hp.id newFile.fileName cleanEmail (formatEpochIso8601Utc now) with
@@ -3841,7 +3975,7 @@ def reconcileCliLoginCompletion
           updatedAt := formatEpochIso8601Utc now
           createdByUserId := hp.createdByUserId
           cliProxyAuthFile := newFile.fileName
-          accountEmail := if cleanEmail.isEmpty then hp.accountEmail else cleanEmail
+          accountEmail := cleanEmail
         } with
         | .ok () => pure ()
         | .error e =>
@@ -4520,7 +4654,7 @@ def dispatchProviderAndAiRoute
   if method == "GET" && segs == ["api", "ai", "usage", "summary"] then
     match ← buildAiUsageSummaryJson store qMap callerUserId effAdmin with
     | .ok summary => return some (jsonResp 200 summary)
-    | .error msg => return some (jsonErr 400 msg)
+    | .error (code, msg) => return some (jsonErr code msg)
 
   if method == "GET" && segs == ["api", "ai", "proxy", "health"] then
     let nowSec ← nowEpoch
@@ -4531,13 +4665,14 @@ def dispatchProviderAndAiRoute
     let winStartSec? := winSecs?.map (fun s => if nowSec > s then nowSec - s else 0)
     let winStart? := winStartSec?.map formatEpochIso8601Utc
     let sinceJv : JVal := match winStart? with | some s => .str s | none => .null
-    let scopeSql := callerOutcomeScope callerUserId effAdmin
-    let (wSql, wArgs) := match winStart? with
-      | some s => (s!"WHERE timestamp >= ?1{scopeSql}", #[s])
-      | none => (if scopeSql.isEmpty then "" else s!"WHERE 1=1{scopeSql}", #[])
-    let errWhere := match winStart? with
-      | some _ => s!"WHERE timestamp >= ?1 AND status<>'ok'{scopeSql}"
-      | none => s!"WHERE status<>'ok'{scopeSql}"
+    let (baseWhere, baseArgs) := match winStart? with
+      | some s => ("WHERE timestamp >= ?1", #[s])
+      | none => ("WHERE 1=1", #[])
+    let outScope := callerOutcomeScope callerUserId effAdmin (baseArgs.size + 1)
+    let allWhere := baseWhere ++ outScope.clause
+    let wArgs := baseArgs ++ outScope.args
+    let wSql := allWhere ++ " AND COALESCE(superseded,0)=0"
+    let errWhere := wSql ++ " AND status<>'ok'"
     let mut totalReqs : Nat := 0
     let mut okReqs : Nat := 0
     let mut failReqs : Nat := 0
@@ -4550,6 +4685,10 @@ def dispatchProviderAndAiRoute
     let mut chains : Array JVal := #[]
     let mut totErrors : Array (String × JVal) := #[]
     let mut byStatusPairs : Array (String × JVal) := #[]
+    let parseOptNat (s? : Option String) : Option Nat :=
+      s?.bind fun raw =>
+        let t := raw.trimAscii.toString
+        if t.isEmpty then none else t.toNat?
     let errorKeyFor (status : String) (httpStatus : Nat) : String :=
       let s := status.trimAscii.toString
       if s == "timeout" || s == "stalled" || s == "empty_before_first_chunk" ||
@@ -4584,38 +4723,38 @@ def dispatchProviderAndAiRoute
       let p95 := (percentileOf sorted 95 100).map JVal.nat |>.getD .null
       let maxV := (sorted.back?).map JVal.nat |>.getD .null
       (.obj #[("samples", JVal.nat sorted.size), ("p50", p50), ("p95", p95), ("max", maxV)], p50, p95)
-    if let .ok ors ← execParamQuery store.missionsDb
-        s!"SELECT COUNT(*), COALESCE(SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN status<>'ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN retries>0 THEN 1 ELSE 0 END),0), COALESCE(SUM(retries),0), COALESCE(SUM(CASE WHEN fallback_depth>0 THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN superseded<>0 THEN 1 ELSE 0 END),0) FROM proxy_outcomes {wSql};"
-        wArgs then
-      if ors.size > 1 then
-        totalReqs := ((ors[1]![0]?).bind String.toNat?).getD 0
-        okReqs := ((ors[1]![1]?).bind String.toNat?).getD 0
-        failReqs := ((ors[1]![2]?).bind String.toNat?).getD 0
-        retriedReqs := ((ors[1]![3]?).bind String.toNat?).getD 0
-        totalRetries := ((ors[1]![4]?).bind String.toNat?).getD 0
-        fallbackReqs := ((ors[1]![5]?).bind String.toNat?).getD 0
-        supersededReqs := ((ors[1]![6]?).bind String.toNat?).getD 0
-    if let .ok srs ← execParamQuery store.missionsDb
+    let .ok ors ← execParamQuery store.missionsDb
+        s!"SELECT COALESCE(SUM(CASE WHEN COALESCE(superseded,0)=0 THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(superseded,0)=0 AND status='ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(superseded,0)=0 AND status<>'ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(superseded,0)=0 AND retries>0 THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(superseded,0)=0 THEN retries ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(superseded,0)=0 AND fallback_depth>0 THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(superseded,0)<>0 THEN 1 ELSE 0 END),0) FROM proxy_outcomes {allWhere};"
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    if ors.size > 1 then
+      totalReqs := ((ors[1]![0]?).bind String.toNat?).getD 0
+      okReqs := ((ors[1]![1]?).bind String.toNat?).getD 0
+      failReqs := ((ors[1]![2]?).bind String.toNat?).getD 0
+      retriedReqs := ((ors[1]![3]?).bind String.toNat?).getD 0
+      totalRetries := ((ors[1]![4]?).bind String.toNat?).getD 0
+      fallbackReqs := ((ors[1]![5]?).bind String.toNat?).getD 0
+      supersededReqs := ((ors[1]![6]?).bind String.toNat?).getD 0
+    let .ok srs ← execParamQuery store.missionsDb
         s!"SELECT COALESCE(NULLIF(status,''),'error'), COUNT(*) FROM proxy_outcomes {wSql} GROUP BY COALESCE(NULLIF(status,''),'error') ORDER BY COUNT(*) DESC;"
-        wArgs then
-      for i in [1:srs.size] do
-        let r := srs[i]!
-        let sk := ((r[0]?).getD "error").trimAscii.toString
-        let sc := ((r[1]?).bind String.toNat?).getD 0
-        if !sk.isEmpty && sc > 0 then
-          byStatusPairs := byStatusPairs.push (sk, JVal.nat sc)
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:srs.size] do
+      let r := srs[i]!
+      let sk := ((r[0]?).getD "error").trimAscii.toString
+      let sc := ((r[1]?).bind String.toNat?).getD 0
+      if !sk.isEmpty && sc > 0 then
+        byStatusPairs := byStatusPairs.push (sk, JVal.nat sc)
     if !byStatusPairs.any (fun (k, _) => k == "ok") then
       byStatusPairs := #[("ok", JVal.nat okReqs)] ++ byStatusPairs
-    if let .ok ers ← execParamQuery store.missionsDb
+    let .ok ers ← execParamQuery store.missionsDb
         s!"SELECT status, COALESCE(http_status,0), COUNT(*) FROM proxy_outcomes {errWhere} GROUP BY status, COALESCE(http_status,0);"
-        wArgs then
-      let mut errMap : Array (String × Nat) := #[]
-      for i in [1:ers.size] do
-        let r := ers[i]!
-        let k := errorKeyFor ((r[0]?).getD "error") (((r[1]?).bind String.toNat?).getD 0)
-        let c := ((r[2]?).bind String.toNat?).getD 0
-        errMap := addErrCount errMap k c
-      totErrors := errMap.map (fun (k, c) => (k, JVal.nat c))
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    let mut errMap : Array (String × Nat) := #[]
+    for i in [1:ers.size] do
+      let r := ers[i]!
+      let k := errorKeyFor ((r[0]?).getD "error") (((r[1]?).bind String.toNat?).getD 0)
+      let c := ((r[2]?).bind String.toNat?).getD 0
+      errMap := addErrCount errMap k c
+    totErrors := errMap.map (fun (k, c) => (k, JVal.nat c))
     let mut allTtft : Array Nat := #[]
     let mut allTotalMs : Array Nat := #[]
     let mut grpTtft : Array ((String × String × String) × Array Nat) := #[]
@@ -4629,143 +4768,148 @@ def dispatchProviderAndAiRoute
         | some (_, prev) => m.set! idx (k, prev.push v)
         | none => m.push (k, #[v])
       | none => m.push (k, #[v])
-    let mut seriesRows : Array (UInt64 × Bool × Nat × Bool) := #[]
-    if let .ok lrs ← execParamQuery store.missionsDb
-        s!"SELECT timestamp, COALESCE(chain_id,''), COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), status, COALESCE(ttft_ms,0), COALESCE(total_ms,0), COALESCE(retries,0) FROM proxy_outcomes {wSql};"
-        wArgs then
-      for i in [1:lrs.size] do
-        let r := lrs[i]!
-        let tsStr := ((r[0]?).getD "").trimAscii.toString
-        let cid := ((r[1]?).getD "").trimAscii.toString
-        let prov := ((r[2]?).getD "").trimAscii.toString
-        let mdl := ((r[3]?).getD "").trimAscii.toString
-        let acct := ((r[4]?).getD "").trimAscii.toString
-        let st := ((r[5]?).getD "").trimAscii.toString
-        let ttft := ((r[6]?).bind String.toNat?).getD 0
-        let totMs := ((r[7]?).bind String.toNat?).getD 0
-        let rets := ((r[8]?).bind String.toNat?).getD 0
-        if ttft > 0 then
+    let mut seriesRows : Array (UInt64 × Bool × Option Nat × Bool) := #[]
+    let .ok lrs ← execParamQuery store.missionsDb
+        s!"SELECT timestamp, COALESCE(chain_id,''), COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), status, COALESCE(CAST(ttft_ms AS TEXT),''), COALESCE(CAST(total_ms AS TEXT),''), COALESCE(retries,0) FROM proxy_outcomes {wSql};"
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:lrs.size] do
+      let r := lrs[i]!
+      let tsStr := ((r[0]?).getD "").trimAscii.toString
+      let cid := ((r[1]?).getD "").trimAscii.toString
+      let prov := ((r[2]?).getD "").trimAscii.toString
+      let mdl := ((r[3]?).getD "").trimAscii.toString
+      let acct := ((r[4]?).getD "").trimAscii.toString
+      let st := ((r[5]?).getD "").trimAscii.toString
+      let ttft? := parseOptNat r[6]?
+      let totMs? := parseOptNat r[7]?
+      let rets := ((r[8]?).bind String.toNat?).getD 0
+      let isOk := st == "ok"
+      if isOk then
+        if let some ttft := ttft? then
           allTtft := allTtft.push ttft
           grpTtft := pushSample grpTtft (prov, mdl, acct) ttft
           chnTtft := pushSample chnTtft cid ttft
-        if totMs > 0 then
+        if let some totMs := totMs? then
           allTotalMs := allTotalMs.push totMs
           grpTotalMs := pushSample grpTotalMs (prov, mdl, acct) totMs
           chnTotalMs := pushSample chnTotalMs cid totMs
-        if let some tsSec := parseIso8601EpochU64? tsStr then
-          seriesRows := seriesRows.push (tsSec, st == "ok", ttft, rets > 0)
+      if let some tsSec := parseIso8601EpochU64? tsStr then
+        seriesRows := seriesRows.push (tsSec, isOk, if isOk then ttft? else none, rets > 0)
     let (ttftObj, totTtftP50, totTtftP95) := quantilesObj allTtft
     let (totalMsObj, totLatP50, totLatP95) := quantilesObj allTotalMs
     let mut grpErrByKey : Array ((String × String × String) × Array (String × Nat)) := #[]
-    if let .ok gers ← execParamQuery store.missionsDb
+    let .ok gers ← execParamQuery store.missionsDb
         s!"SELECT COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), status, COALESCE(http_status,0), COUNT(*) FROM proxy_outcomes {errWhere} GROUP BY COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), status, COALESCE(http_status,0);"
-        wArgs then
-      for i in [1:gers.size] do
-        let r := gers[i]!
-        let gKey := (((r[0]?).getD "").trimAscii.toString, ((r[1]?).getD "").trimAscii.toString, ((r[2]?).getD "").trimAscii.toString)
-        let k := errorKeyFor ((r[3]?).getD "error") (((r[4]?).bind String.toNat?).getD 0)
-        let c := ((r[5]?).bind String.toNat?).getD 0
-        if c > 0 then
-          match grpErrByKey.findIdx? (fun (gk, _) => gk == gKey) with
-          | some idx =>
-            let (_, prevMap) := grpErrByKey[idx]!
-            grpErrByKey := grpErrByKey.set! idx (gKey, addErrCount prevMap k c)
-          | none =>
-            grpErrByKey := grpErrByKey.push (gKey, #[(k, c)])
-    if let .ok grs ← execParamQuery store.missionsDb
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:gers.size] do
+      let r := gers[i]!
+      let gKey := (((r[0]?).getD "").trimAscii.toString, ((r[1]?).getD "").trimAscii.toString, ((r[2]?).getD "").trimAscii.toString)
+      let k := errorKeyFor ((r[3]?).getD "error") (((r[4]?).bind String.toNat?).getD 0)
+      let c := ((r[5]?).bind String.toNat?).getD 0
+      if c > 0 then
+        match grpErrByKey.findIdx? (fun (gk, _) => gk == gKey) with
+        | some idx =>
+          let (_, prevMap) := grpErrByKey[idx]!
+          grpErrByKey := grpErrByKey.set! idx (gKey, addErrCount prevMap k c)
+        | none =>
+          grpErrByKey := grpErrByKey.push (gKey, #[(k, c)])
+    let .ok grs ← execParamQuery store.missionsDb
         s!"SELECT COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), COUNT(*), COALESCE(SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN retries>0 THEN 1 ELSE 0 END),0) FROM proxy_outcomes {wSql} GROUP BY COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,'') ORDER BY COUNT(*) DESC;"
-        wArgs then
-      for i in [1:grs.size] do
-        let r := grs[i]!
-        let prov := ((r[0]?).getD "").trimAscii.toString
-        let mdl := ((r[1]?).getD "").trimAscii.toString
-        let acct := ((r[2]?).getD "").trimAscii.toString
-        let gReqs := ((r[3]?).bind String.toNat?).getD 0
-        let gOk := ((r[4]?).bind String.toNat?).getD 0
-        let gRet := ((r[5]?).bind String.toNat?).getD 0
-        let gKey := (prov, mdl, acct)
-        let gErrMap :=
-          match grpErrByKey.find? (fun (gk, _) => gk == gKey) with
-          | some (_, em) => em
-          | none => #[]
-        let (_, gTtft50, gTtft95) := quantilesObj ((grpTtft.find? (fun (gk, _) => gk == gKey)).map Prod.snd |>.getD #[])
-        let (_, gLat50, gLat95) := quantilesObj ((grpTotalMs.find? (fun (gk, _) => gk == gKey)).map Prod.snd |>.getD #[])
-        groups := groups.push (.obj #[
-          ("provider", if prov.isEmpty then .null else .str prov),
-          ("model", if mdl.isEmpty then .null else .str mdl),
-          ("account_id", if acct.isEmpty then .null else .str acct),
-          ("requests", JVal.nat gReqs),
-          ("ok", JVal.nat gOk),
-          ("success_rate", rateOf gOk gReqs),
-          ("ttft_p50_ms", gTtft50),
-          ("ttft_p95_ms", gTtft95),
-          ("latency_p50_ms", gLat50),
-          ("latency_p95_ms", gLat95),
-          ("retried", JVal.nat gRet),
-          ("errors", .obj (gErrMap.map (fun (k, c) => (k, JVal.nat c)))),
-          ("flags", .arr #[])
-        ])
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:grs.size] do
+      let r := grs[i]!
+      let prov := ((r[0]?).getD "").trimAscii.toString
+      let mdl := ((r[1]?).getD "").trimAscii.toString
+      let acct := ((r[2]?).getD "").trimAscii.toString
+      let gReqs := ((r[3]?).bind String.toNat?).getD 0
+      let gOk := ((r[4]?).bind String.toNat?).getD 0
+      let gRet := ((r[5]?).bind String.toNat?).getD 0
+      let gKey := (prov, mdl, acct)
+      let gErrMap :=
+        match grpErrByKey.find? (fun (gk, _) => gk == gKey) with
+        | some (_, em) => em
+        | none => #[]
+      let (_, gTtft50, gTtft95) := quantilesObj ((grpTtft.find? (fun (gk, _) => gk == gKey)).map Prod.snd |>.getD #[])
+      let (_, gLat50, gLat95) := quantilesObj ((grpTotalMs.find? (fun (gk, _) => gk == gKey)).map Prod.snd |>.getD #[])
+      groups := groups.push (.obj #[
+        ("provider", if prov.isEmpty then .null else .str prov),
+        ("model", if mdl.isEmpty then .null else .str mdl),
+        ("account_id", if acct.isEmpty then .null else .str acct),
+        ("requests", JVal.nat gReqs),
+        ("ok", JVal.nat gOk),
+        ("success_rate", rateOf gOk gReqs),
+        ("ttft_p50_ms", gTtft50),
+        ("ttft_p95_ms", gTtft95),
+        ("latency_p50_ms", gLat50),
+        ("latency_p95_ms", gLat95),
+        ("retried", JVal.nat gRet),
+        ("errors", .obj (gErrMap.map (fun (k, c) => (k, JVal.nat c)))),
+        ("flags", .arr #[])
+      ])
     let mut chnErrByKey : Array (String × Array (String × Nat)) := #[]
-    if let .ok cers ← execParamQuery store.missionsDb
+    let .ok cers ← execParamQuery store.missionsDb
         s!"SELECT COALESCE(chain_id,''), status, COALESCE(http_status,0), COUNT(*) FROM proxy_outcomes {errWhere} GROUP BY COALESCE(chain_id,''), status, COALESCE(http_status,0);"
-        wArgs then
-      for i in [1:cers.size] do
-        let r := cers[i]!
-        let cidKey := ((r[0]?).getD "").trimAscii.toString
-        let k := errorKeyFor ((r[1]?).getD "error") (((r[2]?).bind String.toNat?).getD 0)
-        let c := ((r[3]?).bind String.toNat?).getD 0
-        if c > 0 then
-          match chnErrByKey.findIdx? (fun (ck, _) => ck == cidKey) with
-          | some idx =>
-            let (_, prevMap) := chnErrByKey[idx]!
-            chnErrByKey := chnErrByKey.set! idx (cidKey, addErrCount prevMap k c)
-          | none =>
-            chnErrByKey := chnErrByKey.push (cidKey, #[(k, c)])
-    if let .ok crs ← execParamQuery store.missionsDb
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:cers.size] do
+      let r := cers[i]!
+      let cidKey := ((r[0]?).getD "").trimAscii.toString
+      let k := errorKeyFor ((r[1]?).getD "error") (((r[2]?).bind String.toNat?).getD 0)
+      let c := ((r[3]?).bind String.toNat?).getD 0
+      if c > 0 then
+        match chnErrByKey.findIdx? (fun (ck, _) => ck == cidKey) with
+        | some idx =>
+          let (_, prevMap) := chnErrByKey[idx]!
+          chnErrByKey := chnErrByKey.set! idx (cidKey, addErrCount prevMap k c)
+        | none =>
+          chnErrByKey := chnErrByKey.push (cidKey, #[(k, c)])
+    let .ok crs ← execParamQuery store.missionsDb
         s!"SELECT COALESCE(chain_id,''), COUNT(*), COALESCE(SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN retries>0 THEN 1 ELSE 0 END),0) FROM proxy_outcomes {wSql} GROUP BY COALESCE(chain_id,'') ORDER BY COUNT(*) DESC;"
-        wArgs then
-      for i in [1:crs.size] do
-        let r := crs[i]!
-        let cid := ((r[0]?).getD "").trimAscii.toString
-        let cReqs := ((r[1]?).bind String.toNat?).getD 0
-        let cOk := ((r[2]?).bind String.toNat?).getD 0
-        let cRet := ((r[3]?).bind String.toNat?).getD 0
-        let cErrMap :=
-          match chnErrByKey.find? (fun (ck, _) => ck == cid) with
-          | some (_, em) => em
-          | none => #[]
-        let (_, cTtft50, cTtft95) := quantilesObj ((chnTtft.find? (fun (ck, _) => ck == cid)).map Prod.snd |>.getD #[])
-        let (_, cLat50, cLat95) := quantilesObj ((chnTotalMs.find? (fun (ck, _) => ck == cid)).map Prod.snd |>.getD #[])
-        chains := chains.push (.obj #[
-          ("chain_id", .str cid),
-          ("requests", JVal.nat cReqs),
-          ("ok", JVal.nat cOk),
-          ("success_rate", rateOf cOk cReqs),
-          ("ttft_p50_ms", cTtft50),
-          ("ttft_p95_ms", cTtft95),
-          ("latency_p50_ms", cLat50),
-          ("latency_p95_ms", cLat95),
-          ("retried", JVal.nat cRet),
-          ("errors", .obj (cErrMap.map (fun (k, c) => (k, JVal.nat c))))
-        ])
-    if let .ok frs ← execParamQuery store.missionsDb
-        s!"SELECT timestamp, chain_id, COALESCE(provider,''), COALESCE(account_id,''), COALESCE(model,''), status, COALESCE(http_status,0), retries, total_ms, fallback_depth FROM proxy_outcomes {errWhere} ORDER BY id DESC LIMIT 20;"
-        wArgs then
-      for i in [1:frs.size] do
-        let r := frs[i]!
-        let hs := ((r[6]?).bind String.toNat?).getD 0
-        recentFailures := recentFailures.push (.obj #[
-          ("timestamp", .str ((r[0]?).getD nowIso)),
-          ("chain_id", .str ((r[1]?).getD "")),
-          ("provider", .str ((r[2]?).getD "")),
-          ("account_id", .str ((r[3]?).getD "")),
-          ("model", .str ((r[4]?).getD "")),
-          ("status", .str ((r[5]?).getD "error")),
-          ("http_status", if hs == 0 then .null else JVal.nat hs),
-          ("retries", JVal.nat (((r[7]?).bind String.toNat?).getD 0)),
-          ("total_ms", JVal.nat (((r[8]?).bind String.toNat?).getD 0)),
-          ("fallback_depth", JVal.nat (((r[9]?).bind String.toNat?).getD 0))
-        ])
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:crs.size] do
+      let r := crs[i]!
+      let cid := ((r[0]?).getD "").trimAscii.toString
+      let cReqs := ((r[1]?).bind String.toNat?).getD 0
+      let cOk := ((r[2]?).bind String.toNat?).getD 0
+      let cRet := ((r[3]?).bind String.toNat?).getD 0
+      let cErrMap :=
+        match chnErrByKey.find? (fun (ck, _) => ck == cid) with
+        | some (_, em) => em
+        | none => #[]
+      let (_, cTtft50, cTtft95) := quantilesObj ((chnTtft.find? (fun (ck, _) => ck == cid)).map Prod.snd |>.getD #[])
+      let (_, cLat50, cLat95) := quantilesObj ((chnTotalMs.find? (fun (ck, _) => ck == cid)).map Prod.snd |>.getD #[])
+      chains := chains.push (.obj #[
+        ("chain_id", .str cid),
+        ("requests", JVal.nat cReqs),
+        ("ok", JVal.nat cOk),
+        ("success_rate", rateOf cOk cReqs),
+        ("ttft_p50_ms", cTtft50),
+        ("ttft_p95_ms", cTtft95),
+        ("latency_p50_ms", cLat50),
+        ("latency_p95_ms", cLat95),
+        ("retried", JVal.nat cRet),
+        ("errors", .obj (cErrMap.map (fun (k, c) => (k, JVal.nat c))))
+      ])
+    let .ok frs ← execParamQuery store.missionsDb
+        s!"SELECT timestamp, chain_id, COALESCE(provider,''), COALESCE(account_id,''), COALESCE(model,''), status, COALESCE(http_status,0), retries, COALESCE(CAST(total_ms AS TEXT),''), fallback_depth FROM proxy_outcomes {errWhere} ORDER BY id DESC LIMIT 20;"
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:frs.size] do
+      let r := frs[i]!
+      let hs := ((r[6]?).bind String.toNat?).getD 0
+      let failTotJv := match parseOptNat r[8]? with
+        | some ms => JVal.nat ms
+        | none => .null
+      recentFailures := recentFailures.push (.obj #[
+        ("timestamp", .str ((r[0]?).getD nowIso)),
+        ("chain_id", .str ((r[1]?).getD "")),
+        ("provider", .str ((r[2]?).getD "")),
+        ("account_id", .str ((r[3]?).getD "")),
+        ("model", .str ((r[4]?).getD "")),
+        ("status", .str ((r[5]?).getD "error")),
+        ("http_status", if hs == 0 then .null else JVal.nat hs),
+        ("retries", JVal.nat (((r[7]?).bind String.toNat?).getD 0)),
+        ("total_ms", failTotJv),
+        ("fallback_depth", JVal.nat (((r[9]?).bind String.toNat?).getD 0))
+      ])
     let mut seriesArr : Array JVal := #[]
     let mut bucketSecsJv : JVal := .null
     if let (some span, some startSec) := (winSecs?, winStartSec?) then
@@ -4776,13 +4920,13 @@ def dispatchProviderAndAiRoute
       let mut bOk : Array Nat := Array.replicate nBuckets 0
       let mut bRet : Array Nat := Array.replicate nBuckets 0
       let mut bTtft : Array (Array Nat) := Array.replicate nBuckets #[]
-      for (tsSec, isOk, ttft, isRet) in seriesRows do
+      for (tsSec, isOk, ttft?, isRet) in seriesRows do
         if tsSec >= startSec then
           let bi := Nat.min (nBuckets - 1) ((tsSec - startSec) / bSecs).toNat
           bReqs := bReqs.set! bi (bReqs[bi]! + 1)
           if isOk then bOk := bOk.set! bi (bOk[bi]! + 1)
           if isRet then bRet := bRet.set! bi (bRet[bi]! + 1)
-          if ttft > 0 then bTtft := bTtft.set! bi ((bTtft[bi]!).push ttft)
+          if let some ttft := ttft? then bTtft := bTtft.set! bi ((bTtft[bi]!).push ttft)
       for bi in [0:nBuckets] do
         let (_, bp50, bp95) := quantilesObj bTtft[bi]!
         seriesArr := seriesArr.push (.obj #[
@@ -4834,6 +4978,10 @@ def dispatchProviderAndAiRoute
     let winSecs : UInt64 := (mins * 60).toUInt64
     let sinceIso := formatEpochIso8601Utc (if nowSec > winSecs then nowSec - winSecs else 0)
     let nullQuant : JVal := .obj #[("p50", .null), ("p95", .null), ("p99", .null), ("max", .null)]
+    let parseOptNat (s? : Option String) : Option Nat :=
+      s?.bind fun raw =>
+        let t := raw.trimAscii.toString
+        if t.isEmpty then none else t.toNat?
     let timingQuantiles (samples : Array Nat) : JVal :=
       if samples.isEmpty then nullQuant
       else
@@ -4853,44 +5001,44 @@ def dispatchProviderAndAiRoute
     let mut allTotal : Array Nat := #[]
     let mut byProv : Array (String × Nat × Nat × Array Nat × Array Nat) := #[]
     let mut slowRows : Array (Nat × JVal) := #[]
-    if let .ok trs ← execParamQuery store.missionsDb
-        "SELECT timestamp, COALESCE(provider,''), COALESCE(model,''), status, COALESCE(ttft_ms,0), COALESCE(total_ms,0), COALESCE(http_status,0) FROM proxy_outcomes WHERE timestamp >= ?1 ORDER BY id DESC LIMIT 5000;"
-        #[sinceIso] then
-      for i in [1:trs.size] do
-        let r := trs[i]!
-        let tsStr := ((r[0]?).getD "").trimAscii.toString
-        let prov := ((r[1]?).getD "").trimAscii.toString
-        let mdl := ((r[2]?).getD "").trimAscii.toString
-        let st := ((r[3]?).getD "").trimAscii.toString
-        let ttfb := ((r[4]?).bind String.toNat?).getD 0
-        let totMs := ((r[5]?).bind String.toNat?).getD 0
-        let hs := ((r[6]?).bind String.toNat?).getD 0
-        let isErr := st != "ok"
-        totalCount := totalCount + 1
-        if isErr then errCount := errCount + 1
-        if ttfb > 0 then allTtfb := allTtfb.push ttfb
-        if totMs > 0 then allTotal := allTotal.push totMs
-        let pKey := if prov.isEmpty then "unknown" else prov
-        match byProv.findIdx? (fun (pk, _, _, _, _) => pk == pKey) with
-        | some idx =>
-          let (pk, c0, e0, tf0, tm0) := byProv[idx]!
-          byProv := byProv.set! idx (pk, c0 + 1, e0 + (if isErr then 1 else 0),
-            if ttfb > 0 then tf0.push ttfb else tf0,
-            if totMs > 0 then tm0.push totMs else tm0)
-        | none =>
-          byProv := byProv.push (pKey, 1, if isErr then 1 else 0,
-            if ttfb > 0 then #[ttfb] else #[],
-            if totMs > 0 then #[totMs] else #[])
-        if totMs > 0 then
-          slowRows := slowRows.push (totMs, .obj #[
-            ("timestamp", .str tsStr),
-            ("provider", .str pKey),
-            ("model", if mdl.isEmpty then .null else .str mdl),
-            ("status", .str st),
-            ("http_status", if hs == 0 then .null else JVal.nat hs),
-            ("ttfb_ms", if ttfb > 0 then JVal.nat ttfb else .null),
-            ("total_ms", JVal.nat totMs)
-          ])
+    let .ok trs ← execParamQuery store.missionsDb
+        "SELECT timestamp, COALESCE(provider,''), COALESCE(model,''), status, COALESCE(CAST(ttft_ms AS TEXT),''), COALESCE(CAST(total_ms AS TEXT),''), COALESCE(http_status,0) FROM proxy_outcomes WHERE timestamp >= ?1 AND COALESCE(superseded,0)=0 ORDER BY id DESC LIMIT 5000;"
+        #[sinceIso] | return some (jsonErr 500 "Proxy timing query failed")
+    for i in [1:trs.size] do
+      let r := trs[i]!
+      let tsStr := ((r[0]?).getD "").trimAscii.toString
+      let prov := ((r[1]?).getD "").trimAscii.toString
+      let mdl := ((r[2]?).getD "").trimAscii.toString
+      let st := ((r[3]?).getD "").trimAscii.toString
+      let ttfb? := parseOptNat r[4]?
+      let totMs? := parseOptNat r[5]?
+      let hs := ((r[6]?).bind String.toNat?).getD 0
+      let isErr := st != "ok"
+      totalCount := totalCount + 1
+      if isErr then errCount := errCount + 1
+      if let some ttfb := ttfb? then allTtfb := allTtfb.push ttfb
+      if let some totMs := totMs? then allTotal := allTotal.push totMs
+      let pKey := if prov.isEmpty then "unknown" else prov
+      match byProv.findIdx? (fun (pk, _, _, _, _) => pk == pKey) with
+      | some idx =>
+        let (pk, c0, e0, tf0, tm0) := byProv[idx]!
+        byProv := byProv.set! idx (pk, c0 + 1, e0 + (if isErr then 1 else 0),
+          match ttfb? with | some v => tf0.push v | none => tf0,
+          match totMs? with | some v => tm0.push v | none => tm0)
+      | none =>
+        byProv := byProv.push (pKey, 1, if isErr then 1 else 0,
+          match ttfb? with | some v => #[v] | none => #[],
+          match totMs? with | some v => #[v] | none => #[])
+      if let some totMs := totMs? then
+        slowRows := slowRows.push (totMs, .obj #[
+          ("timestamp", .str tsStr),
+          ("provider", .str pKey),
+          ("model", if mdl.isEmpty then .null else .str mdl),
+          ("status", .str st),
+          ("http_status", if hs == 0 then .null else JVal.nat hs),
+          ("ttfb_ms", match ttfb? with | some v => JVal.nat v | none => .null),
+          ("total_ms", JVal.nat totMs)
+        ])
     if totalCount == 0 then
       return some (jsonResp 200 (.obj #[
         ("available", .bool false),
@@ -5502,13 +5650,14 @@ def dispatchProviderAndAiRoute
         let nowSec ← nowEpoch
         let projectUsage (jv : JVal) : JVal :=
           if effAdmin || providerAddedBy hp callerUserId then jv else projectMemberProviderUsageJv jv (memberProviderDisplayName hps hp)
+        let hit? ← hub.mu.atomically do
+          let st ← get
+          return st.usageEntries.find? (fun e => e.providerId == hp.id)
         if !force then
-          let hit? ← hub.mu.atomically do
-            let st ← get
-            return st.usageEntries.find? (fun e => e.providerId == hp.id)
           if let some hit := hit? then
             let isStale := nowSec >= hit.fetchedSec + usageStaleAfterSecs
-            if !isStale || cachedOnly then
+            let inRetryCooldown := hit.lastAttemptSec > 0 && nowSec < hit.lastAttemptSec + usageRefreshAfterSecs
+            if !isStale || cachedOnly || inRetryCooldown then
               if !cachedOnly && nowSec >= max hit.fetchedSec hit.lastAttemptSec + usageRefreshAfterSecs then
                 refreshProviderUsageAsync hub store workingDir hp
               return some (jsonResp 200 (projectUsage (decorateCachedUsage hit nowSec)))
@@ -5520,18 +5669,29 @@ def dispatchProviderAndAiRoute
             ("status", .str "pending"),
             ("cached", .bool false)
           ])))
+        if !force then
+          match ← claimUsageRefresh hub hp with
+          | none =>
+            if let some hit := hit? then
+              return some (jsonResp 200 (projectUsage (decorateCachedUsage hit nowSec)))
+            let generation ← hub.mu.atomically (do return (← get).usageGeneration)
+            let (live, mergedEntry, ts) ← finishUsageRefreshWithResult hub store workingDir hp generation (releaseClaim := false)
+            let replyPayload :=
+              if mergedEntry.lastError?.isSome && mergedEntry.lastSuccessSec?.isSome then
+                decorateCachedUsage mergedEntry ts
+              else
+                live
+            return some (jsonResp 200 (projectUsage replyPayload))
+          | some generation =>
+            let (live, mergedEntry, ts) ← finishUsageRefreshWithResult hub store workingDir hp generation
+            let replyPayload :=
+              if mergedEntry.lastError?.isSome && mergedEntry.lastSuccessSec?.isSome then
+                decorateCachedUsage mergedEntry ts
+              else
+                live
+            return some (jsonResp 200 (projectUsage replyPayload))
         let generation ← hub.mu.atomically (do return (← get).usageGeneration)
-        let live ← probeProviderUsage hub store workingDir hp
-        let ts ← nowEpoch
-        let tsIso := formatEpochIso8601Utc ts
-        let mergedEntry ← hub.mu.atomically do
-          let st ← get
-          let prev? := st.usageEntries.find? (fun e => e.providerId == hp.id)
-          let merged := mergeUsageRefreshResult prev? hp.id live ts tsIso
-          if st.usageGeneration == generation then
-            let others := st.usageEntries.filter (fun e => e.providerId != hp.id)
-            set { st with usageEntries := others.push merged }
-          return merged
+        let (live, mergedEntry, ts) ← finishUsageRefreshWithResult hub store workingDir hp generation (releaseClaim := false)
         let replyPayload :=
           if mergedEntry.lastError?.isSome && mergedEntry.lastSuccessSec?.isSome then
             decorateCachedUsage mergedEntry ts
@@ -5712,16 +5872,13 @@ def dispatchProviderAndAiRoute
             (clearDisabledByProvider := false)
             (fallbackFence? := some hub.legacyClearFence)
         let generation ← hub.mu.atomically (do return (← get).usageGeneration)
-        let live ← probeProviderUsage hub store workingDir hp
-        let ts ← nowEpoch
-        let tsIso := formatEpochIso8601Utc ts
-        hub.mu.atomically do
-          let st ← get
-          if st.usageGeneration == generation then
-            let prev? := st.usageEntries.find? (fun e => e.providerId == hp.id)
-            let others := st.usageEntries.filter (fun e => e.providerId != hp.id)
-            set { st with usageEntries := others.push (mergeUsageRefreshResult prev? hp.id live ts tsIso) }
-        let projected := if effAdmin || providerAddedBy hp callerUserId then live else projectMemberProviderUsageJv live (memberProviderDisplayName hps hp)
+        let (live, mergedEntry, ts) ← finishUsageRefreshWithResult hub store workingDir hp generation (releaseClaim := false)
+        let replyPayload :=
+          if mergedEntry.lastError?.isSome && mergedEntry.lastSuccessSec?.isSome then
+            decorateCachedUsage mergedEntry ts
+          else
+            live
+        let projected := if effAdmin || providerAddedBy hp callerUserId then replyPayload else projectMemberProviderUsageJv replyPayload (memberProviderDisplayName hps hp)
         return some (jsonResp 200 projected)
 
       -- `GET /api/ai/providers/:id/auth/methods`

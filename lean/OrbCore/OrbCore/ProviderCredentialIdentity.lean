@@ -55,27 +55,68 @@ def authFileMatchesRowId (f : CliAuthFileInfo) (id : String) (member : Bool := f
 /-- Sidecar model namespace for an OAuth file that originally had no prefix. -/
 def vpnModelPrefix (file : String) : String := "orb-vpn-" ++ fileDigest file
 
+/-- True when an auth file carries an explicit per-row owner prefix or `sandboxed_provider_id`
+    that belongs to a different account row than `account`. Unprefixed shared files and generic
+    `cliproxyapi:<provider>` / `orb-vpn-<hash>` files are not owned by another row. -/
+def fileOwnedByOtherRow (f : CliAuthFileInfo) (account : String) : Bool :=
+  let spId := f.sandboxedProviderId.trimAscii.toString
+  let pfx := f.prefixId.trimAscii.toString
+  let provType := authTypeToProviderType f.authType
+  let genericPfx := s!"cliproxyapi:{provType}"
+  let orbPfx := if f.authType.isEmpty then "" else s!"orb-{f.authType}-{idWithoutHyphens account}"
+  let vpnPfx := vpnModelPrefix f.fileName
+  (!spId.isEmpty && spId != account) ||
+  (!pfx.isEmpty && pfx != account && pfx != genericPfx && pfx != orbPfx && pfx != vpnPfx)
+
 /-- Explicit metadata must resolve uniquely. In particular a stale filename
 or conflicting identity hints must never select the first login of the type. -/
 def matchCredential? (files : Array CliAuthFileInfo) (account : String) (member : Bool)
     (file refreshFile linkedId email : String) (legacySingleton : Bool)
     (allowStaleFileEmailFallback : Bool := false) : Option CliAuthFileInfo := Id.run do
   if account.isEmpty then return none
-  let named := if !file.isEmpty then file else if refreshFile.endsWith ".json" then refreshFile else ""
   let own := files.filter (fun f => authFileMatchesRowId f account member)
-  let mut possible := if own.isEmpty then files else own
-  if member then possible := own
-  else
-    if !named.isEmpty then
-      let byName := possible.filter (fun f => f.fileName == named)
-      if !byName.isEmpty then possible := byName
-      else if (legacySingleton || allowStaleFileEmailFallback) && own.isEmpty && !email.isEmpty && !files.any (fun f => f.fileName == named) then
-        possible := possible
+  let emailCompatible (exact : Bool) (f : CliAuthFileInfo) : Bool :=
+    if email.isEmpty then true
+    else if exact then f.email.isEmpty || f.email.toLower == email.toLower
+    else !f.email.isEmpty && f.email.toLower == email.toLower
+  if member then
+    -- Member rows only ever resolve their explicit SQLite `cli_proxy_auth_file` (when not
+    -- claimed by another row's prefix/sandboxed_provider_id) or their own row-id match;
+    -- legacy `refreshFile`, email, and singleton fallbacks remain disabled.
+    let mut possible : Array CliAuthFileInfo :=
+      if !file.isEmpty then
+        files.filter (fun f => f.fileName == file && !fileOwnedByOtherRow f account)
       else
-        possible := #[]
-    if !linkedId.isEmpty then possible := possible.filter (fun f => authFileMatchesRowId f linkedId false)
-    if !email.isEmpty then possible := possible.filter (fun f => f.email.toLower == email.toLower)
-    if own.isEmpty && named.isEmpty && linkedId.isEmpty && email.isEmpty && !legacySingleton then return none
+        own
+    possible := possible.filter (emailCompatible true)
+    if possible.size == 1 then return possible[0]? else return none
+  let named := if !file.isEmpty then file else if refreshFile.endsWith ".json" then refreshFile else ""
+  let mut possible : Array CliAuthFileInfo := #[]
+  let mut exactIdentity := false
+  if !named.isEmpty then
+    let byName := files.filter (fun f => f.fileName == named && (own.isEmpty || !fileOwnedByOtherRow f account))
+    if !byName.isEmpty then
+      possible := byName
+      exactIdentity := true
+    else if (legacySingleton || allowStaleFileEmailFallback) && own.isEmpty && !email.isEmpty && !files.any (fun f => f.fileName == named) then
+      possible := files
+      exactIdentity := false
+    else
+      return none
+  else if !own.isEmpty then
+    possible := own
+    exactIdentity := true
+  else if !linkedId.isEmpty then
+    possible := files.filter (fun f => authFileMatchesRowId f linkedId false)
+    exactIdentity := true
+  else if !email.isEmpty || legacySingleton then
+    possible := files
+    exactIdentity := false
+  else
+    return none
+  if !linkedId.isEmpty && file.isEmpty then
+    possible := possible.filter (fun f => authFileMatchesRowId f linkedId false)
+  possible := possible.filter (emailCompatible exactIdentity)
   if possible.size == 1 then return possible[0]? else return none
 
 end OrbCore.ProviderUsageAndLogin

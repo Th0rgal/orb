@@ -3767,14 +3767,15 @@ def estimateUsageCostCents (u : ProxyUsage) : UInt64 :=
 
 /-- Appends one `proxy_usage` row; calls that report no tokens are not recorded. -/
 def recordProxyUsage (store : CoreStore) (nowEpochSec : UInt64) (model provider accountId apiKeyName missionId callerKind : String)
-    (u : ProxyUsage) (requestedModel : String := "") : IO Unit := do
+    (u : ProxyUsage) (requestedModel : String := "") (ownerUserId : String := "") (apiKeyId : String := "") : IO Unit := do
   if u.total == 0 then return
   discard <| execParamQuery store.missionsDb
     ("INSERT INTO proxy_usage(timestamp,model,input_tokens,output_tokens,cache_creation_tokens,cache_read_tokens,cost_cents," ++
-     "provider,account_id,api_key_name,mission_id,caller_kind,reasoning_tokens,requested_model) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULLIF(?11,''),?12,?13,NULLIF(?14,''));")
+     "provider,account_id,api_key_id,api_key_name,mission_id,caller_kind,reasoning_tokens,requested_model,owner_user_id) " ++
+     "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,NULLIF(?10,''),?11,NULLIF(?12,''),?13,?14,NULLIF(?15,''),?16);")
     #[formatEpochIso8601Utc nowEpochSec, model, toString u.input, toString u.output, toString u.cacheCreate, toString u.cacheRead,
-      toString (estimateUsageCostCents u), provider, accountId, apiKeyName, missionId, callerKind, toString u.reasoning,
-      requestedModel]
+      toString (estimateUsageCostCents u), provider, accountId, apiKeyId, apiKeyName, missionId, callerKind, toString u.reasoning,
+      requestedModel, ownerUserId]
 
 /-- Records turn-level token usage from a native harness that did not pass through Core's HTTP proxy
     (such as direct Antigravity or Grok turns) so `GET /api/resources/overview` accounts for it without

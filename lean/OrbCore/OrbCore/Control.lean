@@ -2093,7 +2093,7 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
     if generate && response.status / 100 == 2 then
       recordProxyUsage st.store now grant.model hp.providerType hp.id "" mission.id
         (if mission.parentMissionId.isEmpty then "mission" else "subagent") (extractProxyUsage bytes)
-        (requestedModel := mission.modelOverride)
+        (requestedModel := mission.modelOverride) (ownerUserId := mission.ownerUserId)
   if let some pump := pump? then
     return { status := response.status, contentType := ctype, body := ByteArray.empty
              bodyStream? := some fun emit => do
@@ -2436,7 +2436,7 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
       recordProxyUsage st.store nowEpochSec
         ((usedTarget?.map (·.modelId)).getD requestedModel) ((usedTarget?.map (·.provider)).getD "")
         selectedAccount (execKey?.getD "") usedMissionId callerKind (extractProxyUsage body)
-        (requestedModel := rawRequestedModel)
+        (requestedModel := rawRequestedModel) (ownerUserId := proxyOwnerUserId?.getD "")
     if let (some program, some mid, some sel) := (expected?, boundMid?, selection?) then
       let text := String.fromUTF8? body |>.getD ""
       for line in text.splitOn "\n" do
@@ -2464,13 +2464,14 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
       "overloaded"
     else "error"
   let observedHeadMs := (← IO.monoMsNow) - proxyReqStartMs
+  let initTtftParam := if out.status ≥ 200 && out.status < 300 then toString observedHeadMs else ""
   let outcomeId? ← match ← execParamQuery st.store.missionsDb
-      ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,requested_model,status,http_status,retries,total_ms,stream,mission_id,owner_user_id) " ++
-       "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,CAST(?10 AS INTEGER),CAST(?11 AS INTEGER),?12,?13) RETURNING id;")
+      ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,requested_model,status,http_status,retries,ttft_ms,total_ms,stream,mission_id,owner_user_id) " ++
+       "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,CAST(NULLIF(?10,'') AS INTEGER),CAST(?11 AS INTEGER),CAST(?12 AS INTEGER),?13,?14) RETURNING id;")
       #[formatEpochIso8601Utc postAttemptEpoch, (if routeKind == "chain" then dispatchChain.id else routeKind),
         (servedTarget?.map (·.provider)).getD "", out.selectedAccount, effectiveModel, rawRequestedModel,
         initOutcomeStatus, toString out.status,
-        toString (out.attemptsUsed - 1), toString observedHeadMs,
+        toString (out.attemptsUsed - 1), initTtftParam, toString observedHeadMs,
         if out.stream?.isSome then "1" else "0",
         boundMid?.getD "", proxyOwnerUserId?.getD ""] with
     | .ok rows => pure ((rows[1]?.bind (·[0]?)).filter (!·.isEmpty))
@@ -2501,8 +2502,13 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
              body := ByteArray.empty, bodyStream? := some fun emit => do
                let streamCopyRef ← IO.mkRef ByteArray.empty
                let streamOkRef ← IO.mkRef false
+               let firstChunkMsRef ← IO.mkRef (none : Option Nat)
+               let timedEmit : ByteArray → IO Bool := fun chunk => do
+                 if !chunk.isEmpty && (← firstChunkMsRef.get).isNone then
+                   firstChunkMsRef.set (some ((← IO.monoMsNow) - proxyReqStartMs))
+                 emit chunk
                try
-                 let (copy, ok) ← pump emit
+                 let (copy, ok) ← pump timedEmit
                  streamCopyRef.set copy
                  streamOkRef.set ok
                  accountBody copy
@@ -2515,17 +2521,21 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
                  let finalAttempts ← attemptsAfterStream
                  let finalTarget? := dispatchChain.targets.find? (fun t => t.accountId == finalAccount)
                  let finalStreamMs := (← IO.monoMsNow) - proxyReqStartMs
+                 let firstChunkParam := match (← firstChunkMsRef.get) with
+                   | some ms => toString ms
+                   | none => ""
                  if let some oid := outcomeId? then
                    if finalAccount != out.selectedAccount || finalAttempts != out.attemptsUsed then
                      discard <| execParamQuery st.store.missionsDb
-                       ("UPDATE proxy_outcomes SET provider=?2,account_id=?3,model=?4,retries=?5,total_ms=CAST(?6 AS INTEGER) WHERE id=?1;")
+                       ("UPDATE proxy_outcomes SET provider=?2,account_id=?3,model=?4,retries=?5," ++
+                        "ttft_ms=COALESCE(CAST(NULLIF(?6,'') AS INTEGER),ttft_ms),total_ms=CAST(?7 AS INTEGER) WHERE id=?1;")
                        #[oid, (finalTarget?.map (·.provider)).getD "", finalAccount,
                          (finalTarget?.map (·.modelId)).getD rawRequestedModel,
-                         toString (finalAttempts - 1), toString finalStreamMs]
+                         toString (finalAttempts - 1), firstChunkParam, toString finalStreamMs]
                    else
                      discard <| execParamQuery st.store.missionsDb
-                       "UPDATE proxy_outcomes SET total_ms=CAST(?2 AS INTEGER) WHERE id=?1;"
-                       #[oid, toString finalStreamMs]
+                       "UPDATE proxy_outcomes SET ttft_ms=COALESCE(CAST(NULLIF(?2,'') AS INTEGER),ttft_ms),total_ms=CAST(?3 AS INTEGER) WHERE id=?1;"
+                       #[oid, firstChunkParam, toString finalStreamMs]
                  let streamStatus := classifyProxyStreamOutcome out.contentType wantsStreamReq copy ok timedOut
                  if streamStatus == "ok" then
                    if out.status ≥ 200 && out.status < 300 && !finalAccount.isEmpty then

@@ -3584,41 +3584,23 @@ private def r8DualStoreClearAndRequestEvidenceContract
     - SEC-12: `google_max_concurrency` > `PROXY_GOOGLE_MAX_CONCURRENCY` > default 10 (clamped `1..128`,
       never unbounded 0), coverage of `google`/`gemini`/`antigravity`, live `PUT /api/settings` hot update,
       and per-account slot acquisition isolation. -/
-private def r21ProviderUsageTruthContract
-    (app : CoreAppState) (store : CoreStore) (root adminJwt memberAJwt : String)
-    (memberAId : String) (now : UInt64) : IO (Array String) := do
-  let mut failures : Array String := #[]
-  let wallNow := now
-  let tsRecent := formatEpochIso8601Utc (wallNow - 60)
-  let tsOld := formatEpochIso8601Utc (wallNow - 48 * 3600)
-  let .ok memberB ← createUserRecord store "r21-member-b" "r21-member-b-pw" "member"
-      none none "2026-11-28T00:00:00Z"
-    | throw (IO.userError "r21: memberB creation failed")
-  let memberBJwt := mintSessionTokenV2 app.cfg.jwtSecret memberB.id memberB.role memberB.sessionEpoch (wallNow + 3600)
-  let getStatusJson (a : CoreAppState) (jwt target : String) : IO (Nat × JVal) := do
-    let raw := s!"GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {jwt}\r\n\r\n"
-    let .ok req := parseRequest raw.toUTF8 none
-      | throw (IO.userError s!"r21 GET {target}: request parse failed")
-    let .ok resp ← dispatchCoreRequest a req wallNow
-      | throw (IO.userError s!"r21 GET {target}: dispatch failed")
-    return (resp.status, (OrbBin.Json.parseBytes resp.body).toOption.getD .null)
-  let origAiProvs ← IO.FS.readFile s!"{root}/.sandboxed-sh/ai_providers.json"
-  let prevOwner ← IO.getEnv "SANDBOXED_OAUTH_OWNER"
-  let prevDisable ← IO.getEnv "CLAUDE_CODE_DISABLE_CLI_PROXY"
-  let prevMgmtKey ← IO.getEnv "CLI_PROXY_MANAGEMENT_KEY"
-  let prevGoogleEnv ← IO.getEnv "PROXY_GOOGLE_MAX_CONCURRENCY"
-  try
+private def r21GetStatusJson (wallNow : UInt64) (a : CoreAppState) (jwt target : String) : IO (Nat × JVal) := do
+  let raw := s!"GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {jwt}\r\n\r\n"
+  let .ok req := parseRequest raw.toUTF8 none
+    | throw (IO.userError s!"r21 GET {target}: request parse failed")
+  let .ok resp ← dispatchCoreRequest a req wallNow
+    | throw (IO.userError s!"r21 GET {target}: dispatch failed")
+  return (resp.status, (OrbBin.Json.parseBytes resp.body).toOption.getD .null)
+
+private def r21HttpAndUsageTruthContract
+    (r21App : CoreAppState) (r21Hub : ProviderRuntimeHub) (r21Tracker : ProviderHealthTracker)
+    (r21Cds : IO.Ref (Array AccountCooldown)) (store : CoreStore)
+    (root adminJwt memberAJwt memberBJwt memberAId memberBId acctH8 tsRecent tsOld : String)
+    (wallNow : UInt64) : IO (Array String) := do
+    let mut failures : Array String := #[]
+    let getStatusJson := r21GetStatusJson wallNow
+    let memberB : UserRecord := { (default : UserRecord) with id := memberBId }
     -- ===== HTTP-08 + HTTP-09 + HTTP-10 =====
-    let r21Hub ← newProviderRuntimeHub
-    let r21Tracker ← newProviderHealthTracker
-    let r21Cds ← IO.mkRef (#[] : Array AccountCooldown)
-    let r21App : CoreAppState := {
-      app with
-      providerHub? := some r21Hub
-      healthTracker? := some r21Tracker
-      proxyCooldownsRef := r21Cds
-    }
-    let acctH8 := "r21-http08-acct"
     discard <| upsertAIProvider store {
       id := acctH8, providerType := "anthropic", name := "R21 HTTP08 Account",
       enabled := true, apiKey := "sk-r21-fixture", updatedAt := tsRecent
@@ -3711,7 +3693,15 @@ private def r21ProviderUsageTruthContract
        h8RowB.fieldStr? "account_state" != some "unknown" then
       failures := failures.push s!"R21 HTTP-08 memberB leaked memberA outcomes: {renderCompact h8RowB}"
 
-    -- HTTP-09 two-user reliability isolation, all-failure 0.0 rate, windowed recent_failures, real latency & series!
+    -- Also insert a superseded=1 row (must be excluded from active counts/rates/timing, reported in totals.superseded)
+    -- and a 0ms ok row for memberB (must NOT be dropped as unobserved!).
+    discard <| execParamQuery store.missionsDb
+      ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,status,http_status,retries,ttft_ms,total_ms,fallback_depth,stream,superseded,mission_id,owner_user_id) VALUES" ++
+       "(?1,'chain-b','openai','r21-openai-b','gpt-5','ok',200,0,0,0,0,0,0,'r21-m-b',?2)," ++
+       "(?1,'chain-b','openai','r21-openai-b','gpt-5','error',502,0,NULL,9999,0,0,1,'r21-m-b',?2);")
+      #[tsRecent, memberB.id]
+    -- HTTP-09 two-user reliability isolation, all-failure 0.0 rate, windowed recent_failures,
+    -- ok-only latency quantiles, 0ms preservation, superseded exclusion, & series!
     let (_, h9A) ← getStatusJson r21App memberAJwt "/api/ai/proxy/health?window=1h"
     let (_, h9B) ← getStatusJson r21App memberBJwt "/api/ai/proxy/health?window=1h"
     let h9ATot := h9A.fieldOrNull "totals"
@@ -3722,20 +3712,24 @@ private def r21ProviderUsageTruthContract
        h9ATot.fieldNat? "ok" != some 0 ||
        h9ATot.fieldNat? "failed" != some 3 ||
        h9ATot.field? "success_rate" != some (.num "0.0") ||
+       (h9ATot.fieldOrNull "total_ms").fieldNat? "samples" != some 0 ||
        h9AFails.size != 3 ||
        ((renderCompact h9A).splitOn "chain-b").length > 1 then
-      failures := failures.push s!"R21 HTTP-09 memberA all-failure/windowed/scoped check failed: {renderCompact h9A}"
-    if h9BTot.fieldNat? "requests" != some 2 ||
-       h9BTot.fieldNat? "ok" != some 2 ||
+      failures := failures.push s!"R21 HTTP-09 memberA all-failure/ok-only-latency/windowed/scoped check failed: {renderCompact h9A}"
+    if h9BTot.fieldNat? "requests" != some 3 ||
+       h9BTot.fieldNat? "ok" != some 3 ||
+       h9BTot.fieldNat? "superseded" != some 1 ||
        h9BTot.field? "success_rate" != some (.num "1.0") ||
+       (h9BTot.fieldOrNull "ttft_ms").fieldNat? "samples" != some 3 ||
+       (h9BTot.fieldOrNull "total_ms").fieldNat? "samples" != some 3 ||
        h9BTot.fieldNat? "ttft_p50_ms" != some 120 ||
        h9BTot.fieldNat? "latency_p95_ms" != some 800 ||
        !h9BFails.isEmpty ||
        ((h9B.fieldArr? "series").getD #[]).size != 12 ||
        ((renderCompact h9B).splitOn "chain-a").length > 1 then
-      failures := failures.push s!"R21 HTTP-09 memberB scoped success/latency/series check failed: {renderCompact h9B}"
+      failures := failures.push s!"R21 HTTP-09 memberB 0ms/superseded/scoped check failed: {renderCompact h9B}"
 
-    -- HTTP-10 observed timing in single-tenant legacy mode (5 recent rows in 60m window; 48h row excluded!).
+    -- HTTP-10 observed timing in single-tenant legacy mode (6 active recent rows in 60m window; 48h & superseded excluded, 0ms preserved!).
     let some (t10ObsSt, _, t10ObsBytes) ← dispatchProviderAndAiRoute r21Hub store root 3000 none r21Cds
         "GET" "/api/ai/proxy/timing" "/api/ai/proxy/timing?minutes=60" ByteArray.empty "" false true (some r21Tracker)
       | throw (IO.userError "r21: observed timing dispatch missing")
@@ -3743,15 +3737,61 @@ private def r21ProviderUsageTruthContract
     let t10Ov := t10Obs.fieldOrNull "overall"
     if t10ObsSt != 200 ||
        t10Obs.fieldBool? "available" != some true ||
-       t10Obs.fieldNat? "samples" != some 5 ||
-       t10Ov.fieldNat? "count" != some 5 ||
+       t10Obs.fieldNat? "samples" != some 6 ||
+       t10Ov.fieldNat? "count" != some 6 ||
        t10Ov.fieldNat? "errors" != some 3 ||
        (t10Ov.fieldOrNull "auth_us").field? "p50" != some .null ||
        (t10Ov.fieldOrNull "ttfb_ms").fieldNat? "max" != some 240 ||
        (t10Ov.fieldOrNull "total_ms").fieldNat? "max" != some 800 ||
        ((t10Obs.fieldArr? "by_provider").getD #[]).size != 2 ||
-       ((t10Obs.fieldArr? "recent_slow").getD #[]).size != 5 then
+       ((t10Obs.fieldArr? "recent_slow").getD #[]).size != 6 then
       failures := failures.push s!"R21 HTTP-10 observed single-tenant timing mismatch: {renderCompact t10Obs}"
+
+    -- End-to-end `/v1/chat/completions` through `dispatchCoreRequest` verifies live `ttft_ms` & `total_ms`
+    -- recording in `proxy_outcomes` AND direct member `owner_user_id` attribution in `proxy_usage`!
+    discard <| execParamQuery store.missionsDb "DELETE FROM proxy_outcomes;" #[]
+    discard <| execParamQuery store.missionsDb "DELETE FROM proxy_usage;" #[]
+    let e2eChain : RoutingChain := {
+      id := "r21-e2e-chain"
+      name := "R21 E2E"
+      targets := #[{
+        provider := "openai", modelId := "gpt-5-e2e", accountId := "r21-e2e-acct",
+        baseUrl := "https://api.openai.com/v1", apiKey := "sk-e2e"
+      }]
+    }
+    let e2eChainsRef ← IO.mkRef #[e2eChain]
+    let e2eApp : CoreAppState := {
+      r21App with
+      chainsRef := e2eChainsRef
+      proxyMockTransport? := some fun _ =>
+        pure (.ok {
+          status := 200,
+          headers := #[("content-type", "application/json")],
+          body := "{\"id\":\"chatcmpl-r21\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":17,\"completion_tokens\":9}}".toUTF8
+        })
+    }
+    let e2eReqBody := "{\"model\":\"r21-e2e-chain\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+    let (e2eSt, _) ← postJson e2eApp memberAJwt "/v1/chat/completions" e2eReqBody wallNow
+    let (_, e2eH9A) ← getStatusJson e2eApp memberAJwt "/api/ai/proxy/health?window=1h"
+    let (_, e2eH9B) ← getStatusJson e2eApp memberBJwt "/api/ai/proxy/health?window=1h"
+    let (_, e2eUsageA) ← getStatusJson e2eApp memberAJwt "/api/ai/usage/summary?window=1h"
+    let (_, e2eUsageB) ← getStatusJson e2eApp memberBJwt "/api/ai/usage/summary?window=1h"
+    let some (e2eT10St, _, e2eT10Bytes) ← dispatchProviderAndAiRoute r21Hub store root 3000 none r21Cds
+        "GET" "/api/ai/proxy/timing" "/api/ai/proxy/timing?minutes=60" ByteArray.empty "" false true (some r21Tracker)
+      | throw (IO.userError "r21: e2e timing dispatch missing")
+    let e2eT10 := (OrbBin.Json.parseBytes e2eT10Bytes).toOption.getD .null
+    if e2eSt != 200 ||
+       ((e2eH9A.fieldOrNull "totals").fieldOrNull "ttft_ms").fieldNat? "samples" != some 1 ||
+       ((e2eH9A.fieldOrNull "totals").fieldOrNull "total_ms").fieldNat? "samples" != some 1 ||
+       (e2eH9B.fieldOrNull "totals").fieldNat? "requests" != some 0 ||
+       (e2eUsageA.fieldOrNull "totals").fieldNat? "requests" != some 1 ||
+       (e2eUsageB.fieldOrNull "totals").fieldNat? "requests" != some 0 ||
+       e2eT10St != 200 ||
+       ((e2eT10.fieldOrNull "overall").fieldOrNull "ttfb_ms").field? "p50" == some .null ||
+       ((e2eT10.fieldOrNull "overall").fieldOrNull "total_ms").field? "p50" == some .null then
+      failures := failures.push s!"R21 E2E /v1/chat/completions ttft_ms/total_ms/owner_user_id check failed: st={e2eSt} h9A={renderCompact e2eH9A} uA={renderCompact e2eUsageA} t10={renderCompact e2eT10}"
+    discard <| execParamQuery store.missionsDb "DELETE FROM proxy_outcomes;" #[]
+    discard <| execParamQuery store.missionsDb "DELETE FROM proxy_usage;" #[]
 
     -- ===== PROV06: Stale-demand >=600s, bulk cached_only, explicit error, last-good retention =====
     let p6Calls ← IO.mkRef (0 : Nat)
@@ -3803,21 +3843,78 @@ private def r21ProviderUsageTruthContract
     let (_, p6Reauth) ← getStatusJson p6App adminJwt s!"/api/ai/providers/{acctH8}/usage?force=true"
     if p6Reauth.fieldStr? "status" != some "needs_reauth" then
       failures := failures.push s!"R21 PROV06 needs_reauth must supersede last-good: {renderCompact p6Reauth}"
-    -- Explicit HTTP 500 error in fetchLiveProviderUsage must NOT silently fall through to "connected"!
-    let errFetch ← fetchLiveProviderUsage
+    -- Stale >=600s transient failure must NOT stampede on immediate subsequent ordinary GETs!
+    p6Hub.mu.atomically do
+      modify fun s => { s with usageEntries := #[{
+        providerId := acctH8, fetchedSec := staleSec, fetchedIso := staleIso,
+        lastAttemptSec := staleSec, lastSuccessSec? := some staleSec, lastSuccessIso? := some staleIso,
+        payload := .obj #[("status", .str "connected"), ("usage_percent", JVal.nat 42), ("status_code", JVal.nat 200)]
+      }] }
+    p6Calls.set 0
+    p6Mode.set "err"
+    let (_, p6StaleErr1) ← getStatusJson p6App adminJwt s!"/api/ai/providers/{acctH8}/usage"
+    let (_, p6StaleErr2) ← getStatusJson p6App adminJwt s!"/api/ai/providers/{acctH8}/usage"
+    if (← p6Calls.get) != 1 ||
+       p6StaleErr1.fieldStr? "status" != some "connected" ||
+       p6StaleErr2.fieldStr? "status" != some "connected" ||
+       p6StaleErr2.fieldBool? "stale" != some true ||
+       p6StaleErr2.fieldStr? "last_error" != some "upstream 503" then
+      failures := failures.push s!"R21 PROV06 stale >=600s transient failure stampede guard failed: calls={← p6Calls.get} r2={renderCompact p6StaleErr2}"
+    -- POST /api/ai/providers/:id/antigravity/recheck must return retained last-good + last_error on transient error!
+    let p6AgId := "r21-p6-ag-recheck"
+    discard <| upsertAIProvider store {
+      id := p6AgId, providerType := "antigravity", name := "R21 AG Recheck", enabled := true,
+      apiKey := "cli-proxy-managed", updatedAt := tsRecent
+    }
+    p6Hub.mu.atomically do
+      modify fun s => { s with usageEntries := s.usageEntries.push {
+        providerId := p6AgId, fetchedSec := wallNow - 30, fetchedIso := tsRecent,
+        lastAttemptSec := wallNow - 30, lastSuccessSec? := some (wallNow - 30), lastSuccessIso? := some tsRecent,
+        payload := .obj #[("status", .str "connected"), ("usage_percent", JVal.nat 33), ("status_code", JVal.nat 200)]
+      } }
+    p6Mode.set "err"
+    let (agRecSt, agRecDoc) ← postJson p6App adminJwt s!"/api/ai/providers/{p6AgId}/antigravity/recheck" "{}" wallNow
+    if agRecSt != 200 ||
+       agRecDoc.fieldStr? "status" != some "connected" ||
+       agRecDoc.fieldNat? "usage_percent" != some 33 ||
+       agRecDoc.fieldStr? "last_error" != some "upstream 503" then
+      failures := failures.push s!"R21 PROV06 antigravity/recheck must return retained last-good + last_error on transient error: st={agRecSt} doc={renderCompact agRecDoc}"
+    discard <| deleteAIProvider store p6AgId
+    -- Explicit errors across adapters must NEVER silently fall through to "connected"!
+    let errKimi ← fetchLiveProviderUsage
       { (default : HydratedProvider) with providerType := "kimi", hasOAuth := true, oauthToken := "tok" }
       (fun _ _ _ _ _ _ _ => pure (.ok (500, "boom", none)))
-    if errFetch.fieldStr? "status" != some "error" || (errFetch.fieldStr? "error").isNone then
-      failures := failures.push s!"R21 PROV06 HTTP 500 usage fetch must report status=error, got {renderCompact errFetch}"
+    let errMoonshot ← fetchLiveProviderUsage
+      { (default : HydratedProvider) with providerType := "kimi", hasApiKey := true, apiKey := "sk-moon" }
+      (fun _ _ _ _ _ _ _ => pure (.ok (502, "bad gw", none)))
+    let errZaiBadJson ← fetchLiveProviderUsage
+      { (default : HydratedProvider) with providerType := "zai", hasApiKey := true, apiKey := "sk-zai" }
+      (fun _ _ _ _ _ _ _ => pure (.ok (200, "not-json", none)))
+    let errOpenai302 ← fetchLiveProviderUsage
+      { (default : HydratedProvider) with providerType := "openai", hasApiKey := true, apiKey := "sk-oa" }
+      (fun _ _ _ _ _ _ _ => pure (.ok (200, "", none)))
+      none
+      (some fun _ _ _ _ _ _ => pure (.ok { status := 302, headers := #[], body := ByteArray.empty }))
+    let errAnthropicNoWin ← fetchLiveProviderUsage
+      { (default : HydratedProvider) with providerType := "anthropic", hasOAuth := true, oauthToken := "oa-tok" }
+      (fun _ _ _ _ _ _ _ => pure (.ok (503, "down", none)))
+      none
+      (some fun _ _ _ _ _ _ => pure (.ok { status := 200, headers := #[], body := "{}".toUTF8 }))
+    if errKimi.fieldStr? "status" != some "error" ||
+       errMoonshot.fieldStr? "status" != some "error" ||
+       errZaiBadJson.fieldStr? "status" != some "error" ||
+       errOpenai302.fieldStr? "status" != some "error" ||
+       errAnthropicNoWin.fieldStr? "status" != some "error" then
+      failures := failures.push s!"R21 PROV06 adapter failure fell through to connected: kimi={renderCompact errKimi} moon={renderCompact errMoonshot} zai={renderCompact errZaiBadJson} oa302={renderCompact errOpenai302} anth={renderCompact errAnthropicNoWin}"
 
-    -- ===== PROV07: Two-user usage summary isolation, fail-closed empty caller, all 7 filters, 400 window =====
+    -- ===== PROV07: Two-user usage summary isolation, fail-closed empty caller, native harness source, by_backend, all 7 filters, %00 safety, 400 window =====
     discard <| execParamQuery store.missionsDb "DELETE FROM proxy_usage;" #[]
     discard <| execParamQuery store.missionsDb
-      ("INSERT INTO proxy_usage(timestamp,model,input_tokens,output_tokens,cache_creation_tokens,cache_read_tokens,cost_cents,provider,account_id,api_key_id,api_key_name,mission_id,caller_kind,purpose,reasoning_tokens,account_bound) VALUES" ++
-       "(?1,'gpt-5',100,50,0,0,10,'openai','acct-oa','key-1','k1','r21-m-a','mission','turn',0,1)," ++
-       "(?1,'claude-sonnet-4-5',200,80,0,0,20,'anthropic','acct-an','key-2','k2','r21-m-a','subagent','turn',0,1)," ++
-       "(?1,'gemini-4-neon',300,90,0,0,30,'antigravity','acct-ag','key-3','k3','r21-m-b','mission','turn',0,1);")
-      #[tsRecent]
+      ("INSERT INTO proxy_usage(timestamp,model,input_tokens,output_tokens,cache_creation_tokens,cache_read_tokens,cost_cents,provider,account_id,api_key_id,api_key_name,mission_id,caller_kind,purpose,reasoning_tokens,account_bound,owner_user_id) VALUES" ++
+       "(?1,'gpt-5',100,50,0,0,10,'openai','acct-oa','key-1','k1','r21-m-a','mission','turn',0,1,?2)," ++
+       "(?1,'claude-sonnet-4-5',200,80,0,0,20,'anthropic','acct-an','key-2','k2','r21-m-a','subagent','turn',0,1,?2)," ++
+       "(?1,'gemini-4-neon',300,90,0,0,30,'antigravity','native:antigravity','key-3','k3','r21-m-b','mission','turn',0,1,?3);")
+      #[tsRecent, memberAId, memberB.id]
     let (uBadSt, _) ← getStatusJson r21App adminJwt "/api/ai/usage/summary?window=not-a-window"
     let (uZeroSt, _) ← getStatusJson r21App adminJwt "/api/ai/usage/summary?window=0d"
     if uBadSt != 400 || uZeroSt != 400 then
@@ -3834,22 +3931,38 @@ private def r21ProviderUsageTruthContract
     | .ok emptyCallerSum =>
       if (emptyCallerSum.fieldOrNull "totals").fieldNat? "requests" != some 0 then
         failures := failures.push s!"R21 PROV07 empty-userId non-admin must fail closed with 0 requests: {renderCompact emptyCallerSum}"
-    | .error e => failures := failures.push s!"R21 PROV07 empty-userId summary errored: {e}"
-    -- Query filters: provider, model, caller_kind, mission, source, backend, api_key
+    | .error (_, e) => failures := failures.push s!"R21 PROV07 empty-userId summary errored: {e}"
+    -- Query filters: provider, model, caller_kind, mission, source=harness & router, backend, api_key, by_backend, and %00/quote safety!
+    let (_, uAllAdmin) ← getStatusJson r21App adminJwt "/api/ai/usage/summary?window=24h"
     let (_, uProvOa) ← getStatusJson r21App adminJwt "/api/ai/usage/summary?window=24h&provider=OPENAI"
     let (_, uMdl) ← getStatusJson r21App adminJwt "/api/ai/usage/summary?window=24h&model=claude-sonnet-4-5"
     let (_, uCaller) ← getStatusJson r21App adminJwt "/api/ai/usage/summary?window=24h&caller_kind=subagent"
     let (_, uSrcHarness) ← getStatusJson r21App adminJwt "/api/ai/usage/summary?window=24h&source=harness"
+    let (_, uSrcRouter) ← getStatusJson r21App adminJwt "/api/ai/usage/summary?window=24h&source=router"
     let (_, uBackend) ← getStatusJson r21App adminJwt "/api/ai/usage/summary?window=24h&backend=claudecode"
     let (_, uApiKey) ← getStatusJson r21App adminJwt "/api/ai/usage/summary?window=24h&api_key=key-1,key-3"
+    let (uNulSt, uNulDoc) ← getStatusJson r21App adminJwt "/api/ai/usage/summary?window=24h&provider=foo'bar%00baz"
+    let allBySource := (uAllAdmin.fieldArr? "by_source").getD #[]
+    let allByBackend := (uAllAdmin.fieldArr? "by_backend").getD #[]
     if (uProvOa.fieldOrNull "totals").fieldNat? "requests" != some 1 ||
        (uMdl.fieldOrNull "totals").fieldNat? "requests" != some 1 ||
        (uCaller.fieldOrNull "totals").fieldNat? "requests" != some 1 ||
-       (uSrcHarness.fieldOrNull "totals").fieldNat? "requests" != some 0 ||
+       (uSrcHarness.fieldOrNull "totals").fieldNat? "requests" != some 1 ||
+       (uSrcRouter.fieldOrNull "totals").fieldNat? "requests" != some 2 ||
        (uBackend.fieldOrNull "totals").fieldNat? "requests" != some 1 ||
-       (uApiKey.fieldOrNull "totals").fieldNat? "requests" != some 2 then
-      failures := failures.push s!"R21 PROV07 query filters failed: prov={renderCompact (uProvOa.fieldOrNull "totals")} mdl={renderCompact (uMdl.fieldOrNull "totals")} caller={renderCompact (uCaller.fieldOrNull "totals")} src={renderCompact (uSrcHarness.fieldOrNull "totals")} bk={renderCompact (uBackend.fieldOrNull "totals")} key={renderCompact (uApiKey.fieldOrNull "totals")}"
+       (uApiKey.fieldOrNull "totals").fieldNat? "requests" != some 2 ||
+       !(allBySource.any (fun s => s.fieldStr? "key" == some "harness" && s.fieldNat? "requests" == some 1)) ||
+       !(allByBackend.any (fun b => b.fieldStr? "key" == some "claudecode" && b.fieldNat? "requests" == some 1)) ||
+       uNulSt != 200 || (uNulDoc.fieldOrNull "totals").fieldNat? "requests" != some 0 then
+      failures := failures.push s!"R21 PROV07 query filters/harness/by_backend/nul failed: srcH={renderCompact (uSrcHarness.fieldOrNull "totals")} srcR={renderCompact (uSrcRouter.fieldOrNull "totals")} bySrc={renderCompact (.arr allBySource)} byBk={renderCompact (.arr allByBackend)} nulSt={uNulSt}"
+    return failures
 
+private def r21CredentialAndConcurrencyContract
+    (r21App : CoreAppState) (r21Hub : ProviderRuntimeHub) (r21Tracker : ProviderHealthTracker)
+    (r21Cds : IO.Ref (Array AccountCooldown)) (store : CoreStore)
+    (root adminJwt memberAId acctH8 tsRecent : String) (wallNow : UInt64) : IO (Array String) := do
+    let mut failures : Array String := #[]
+    let getStatusJson := r21GetStatusJson wallNow
     -- ===== PROV09: Exact sandboxed_provider_id + cli_proxy_auth_file binding (SQLite & legacy) =====
     let p9UuidA := "21000000-0000-4000-8000-000000000001"
     let p9UuidB := "21000000-0000-4000-8000-000000000002"
@@ -3885,10 +3998,44 @@ private def r21ProviderUsageTruthContract
     let p9B2 := p9Hps2.find? (·.id == p9UuidB)
     if p9B2.map (·.oauthToken) != some "" then
       failures := failures.push s!"R21 PROV09 missing explicit binding must never borrow sibling token, got {p9B2.map (·.oauthToken)}"
+    -- Reconnected untargeted admin row (id = fileAccountId firstFile) with explicit cli_proxy_auth_file=secondFile
+    -- MUST still resolve secondFile even when firstFile remains on disk (includeDisabledForAll := true) AND
+    -- email-less sidecar files must match when bound explicitly!
+    let p9FirstFile := s!"{root}/auth-empty/claude-p9-first.json"
+    let p9SecondFile := s!"{root}/auth-empty/claude-p9-second.json"
+    IO.FS.writeFile p9FirstFile "{\"type\":\"claude\",\"email\":\"reconn@fixture.invalid\",\"access_token\":\"tok-old-1\",\"disabled\":true}"
+    IO.FS.writeFile p9SecondFile "{\"type\":\"claude\",\"access_token\":\"tok-new-2\"}"
+    let p9ReconnId := fileAccountId "anthropic" "claude-p9-first.json"
+    discard <| upsertAIProvider store {
+      id := p9ReconnId, providerType := "anthropic", name := "P9 Reconnected", enabled := true,
+      apiKey := "cli-proxy-managed", cliProxyAuthFile := "claude-p9-second.json",
+      accountEmail := "reconn@fixture.invalid", updatedAt := tsRecent
+    }
+    let p9MemId := fileAccountId "anthropic" "claude-p9-first.json" ++ "-mem"
+    let p9MemFile := s!"{root}/auth-empty/claude-p9-mem2.json"
+    IO.FS.writeFile p9MemFile "{\"type\":\"claude\",\"email\":\"mem@fixture.invalid\",\"access_token\":\"tok-mem-2\"}"
+    discard <| upsertAIProvider store {
+      id := p9MemId, providerType := "anthropic", name := "P9 Member Reconn", enabled := true,
+      apiKey := "cli-proxy-managed", createdByUserId := memberAId,
+      cliProxyAuthFile := "claude-p9-mem2.json", accountEmail := "mem@fixture.invalid", updatedAt := tsRecent
+    }
+    let p9Hps3 ← loadHydratedProviders store root (includeDisabledForAll := true)
+    let p9ReconnHit := p9Hps3.find? (·.id == p9ReconnId)
+    let p9MemHit := p9Hps3.find? (·.id == p9MemId)
+    if p9ReconnHit.map (·.oauthToken) != some "tok-new-2" ||
+       p9ReconnHit.map (·.boundOauthFile) != some "claude-p9-second.json" ||
+       p9MemHit.map (·.oauthToken) != some "tok-mem-2" ||
+       p9MemHit.map (·.boundOauthFile) != some "claude-p9-mem2.json" then
+      failures := failures.push s!"R21 PROV09 reconnect precedence/email-less/member hydration failed: reconn={p9ReconnHit.map (·.oauthToken)}/{p9ReconnHit.map (·.boundOauthFile)} mem={p9MemHit.map (·.oauthToken)}/{p9MemHit.map (·.boundOauthFile)}"
+    IO.FS.removeFile p9FirstFile
+    IO.FS.removeFile p9SecondFile
+    IO.FS.removeFile p9MemFile
     IO.FS.removeFile p9FileA
     IO.FS.removeFile p9FileLeg
     discard <| deleteAIProvider store p9UuidA
     discard <| deleteAIProvider store p9UuidB
+    discard <| deleteAIProvider store p9ReconnId
+    discard <| deleteAIProvider store p9MemId
 
     -- ===== PROV10: Owner-scoped legacy Anthropic OAuth renewal handoff in ordinary usage =====
     let p10Id := "21000000-0000-4000-8000-000000000010"
@@ -3986,6 +4133,16 @@ private def r21ProviderUsageTruthContract
        p10Rej2.fieldStr? "status" != some "needs_reauth" ||
        !(← p10Calls.get).isEmpty then
       failures := failures.push s!"R21 PROV10 invalid_grant circuit-breaker failed: rej1={renderCompact p10Rej1} rej2={renderCompact p10Rej2} calls2={← p10Calls.get}"
+    -- (f) Post-revocation recovery: writing a brand-new expired refresh token to ai_providers.json MUST lift
+    --     the sticky revocation circuit-breaker and succeed with HTTP 200 renewal!
+    IO.FS.writeFile s!"{root}/.sandboxed-sh/ai_providers.json"
+      s!"[\{\"id\":\"{p10Id}\",\"name\":\"Legacy Anthropic\",\"provider_type\":\"anthropic\",\"enabled\":true,\"account_email\":\"legacy@fixture.invalid\",\"oauth\":\{\"access_token\":\"old-3\",\"refresh_token\":\"rt-recovered-fresh\",\"expires_at\":{expiredMs}}}]"
+    p10Calls.set #[]
+    p10RawMode.set "rotate"
+    let (_, p10Recov) ← getStatusJson p10App adminJwt s!"/api/ai/providers/{p10Id}/usage?force=true"
+    if p10Recov.fieldStr? "status" != some "connected" ||
+       !(← p10Calls.get).any (fun c => (c.splitOn "/v1/oauth/token").length > 1) then
+      failures := failures.push s!"R21 PROV10 post-revocation fresh token recovery failed: calls={← p10Calls.get} resp={renderCompact p10Recov}"
 
     -- ===== PROV11: Target type mismatch 400, ambiguity refusal, email conflict refusal, durable binding =====
     let p11TargetId := "21000000-0000-4000-8000-000000000011"
@@ -3999,7 +4156,7 @@ private def r21ProviderUsageTruthContract
     if p11MisSt != 400 || p11MisDoc.fieldStr? "error" != some "provider_type_mismatch" then
       failures := failures.push s!"R21 PROV11 mismatched provider_id type must return 400: {p11MisSt} {renderCompact p11MisDoc}"
     let baseFiles11 := (← scanCliProxyAuthFiles).map (fun f => (f.fileName, f.fingerprint))
-    -- Email mismatch on targeted reconnect must NOT complete!
+    -- Email mismatch on targeted Direct reconnect MUST fail IMMEDIATELY (not hang 60s in "completing")!
     let bobFile := s!"{root}/auth-empty/claude-p11-bob.json"
     IO.FS.writeFile bobFile "{\"type\":\"claude\",\"email\":\"bob@fixture.invalid\",\"access_token\":\"tok-bob\"}"
     let p11EmailSess : CliLoginSession := {
@@ -4008,8 +4165,34 @@ private def r21ProviderUsageTruthContract
       createdSec := wallNow, beforeFiles := baseFiles11
     }
     let p11EmailRes ← reconcileCliLoginCompletion r21Hub store root r21Cds (some r21Tracker) p11EmailSess wallNow
-    if p11EmailRes.status == "completed" then
-      failures := failures.push "R21 PROV11 mismatching email must NOT complete targeted reconnect"
+    let p11AfterEmailErr? ← getAIProvider? store p11TargetId
+    if p11EmailRes.status != "failed" ||
+       p11AfterEmailErr?.map (·.accountEmail) != some "alice@fixture.invalid" then
+      failures := failures.push s!"R21 PROV11 direct email mismatch must fail immediately & preserve email: status={p11EmailRes.status} email={p11AfterEmailErr?.map (·.accountEmail)}"
+    -- Email mismatch on targeted routedFile? reconnect (Antigravity/Codex/VPN) MUST ALSO fail immediately & preserve email!
+    let p11RoutedId := "21000000-0000-4000-8000-000000000012"
+    let p11RoutedFile := s!"{root}/auth-empty/antigravity-p11-routed.json"
+    IO.FS.writeFile p11RoutedFile s!"\{\"type\":\"antigravity\",\"email\":\"alice@fixture.invalid\",\"access_token\":\"tok-ag-old\",\"sandboxed_provider_id\":\"{p11RoutedId}\"}"
+    discard <| upsertAIProvider store {
+      id := p11RoutedId, providerType := "antigravity", name := "P11 AG Alice", enabled := true,
+      apiKey := "cli-proxy-managed", cliProxyAuthFile := "antigravity-p11-routed.json",
+      accountEmail := "alice@fixture.invalid", updatedAt := tsRecent
+    }
+    let baseFilesRouted := (← scanCliProxyAuthFiles).map (fun f => (f.fileName, f.fingerprint))
+    IO.FS.writeFile p11RoutedFile s!"\{\"type\":\"antigravity\",\"email\":\"bob@fixture.invalid\",\"access_token\":\"tok-ag-bob\",\"sandboxed_provider_id\":\"{p11RoutedId}\"}"
+    let p11RoutedSess : CliLoginSession := {
+      sessionId := "p11-routed-email-mismatch", providerSlug := "antigravity", authFileType := "antigravity",
+      targetProvId? := some p11RoutedId, routedFile? := some "antigravity-p11-routed.json",
+      stateToken := "st-r1", authUrl := "u", flow := "redirect",
+      createdSec := wallNow, beforeFiles := baseFilesRouted
+    }
+    let p11RoutedRes ← reconcileCliLoginCompletion r21Hub store root r21Cds (some r21Tracker) p11RoutedSess wallNow
+    let p11RoutedAfter? ← getAIProvider? store p11RoutedId
+    if p11RoutedRes.status != "failed" ||
+       p11RoutedAfter?.map (·.accountEmail) != some "alice@fixture.invalid" then
+      failures := failures.push s!"R21 PROV11 routedFile email mismatch must fail immediately & preserve email: status={p11RoutedRes.status} email={p11RoutedAfter?.map (·.accountEmail)}"
+    IO.FS.removeFile p11RoutedFile
+    discard <| deleteAIProvider store p11RoutedId
     -- Ambiguity: TWO new untargeted files of same type -> MUST fail closed (never guess first)!
     let ambigFile2 := s!"{root}/auth-empty/claude-p11-carol.json"
     IO.FS.writeFile ambigFile2 "{\"type\":\"claude\",\"email\":\"carol@fixture.invalid\",\"access_token\":\"tok-carol\"}"
@@ -4090,6 +4273,37 @@ private def r21ProviderUsageTruthContract
     discard <| deleteAIProvider store s12Acct
     discard <| execParamQuery store.missionsDb "DELETE FROM model_routing_chains WHERE id=?1;" #[s12ChainId]
     discard <| deleteAIProvider store acctH8
+    return failures
+
+private def r21ProviderUsageTruthContract
+    (app : CoreAppState) (store : CoreStore) (root adminJwt memberAJwt : String)
+    (memberAId : String) (now : UInt64) : IO (Array String) := do
+  let wallNow := now
+  let tsRecent := formatEpochIso8601Utc (wallNow - 60)
+  let tsOld := formatEpochIso8601Utc (wallNow - 48 * 3600)
+  let .ok memberB ← createUserRecord store "r21-member-b" "r21-member-b-pw" "member"
+      none none "2026-11-28T00:00:00Z"
+    | throw (IO.userError "r21: memberB creation failed")
+  let memberBJwt := mintSessionTokenV2 app.cfg.jwtSecret memberB.id memberB.role memberB.sessionEpoch (wallNow + 3600)
+  let origAiProvs ← IO.FS.readFile s!"{root}/.sandboxed-sh/ai_providers.json"
+  let prevOwner ← IO.getEnv "SANDBOXED_OAUTH_OWNER"
+  let prevDisable ← IO.getEnv "CLAUDE_CODE_DISABLE_CLI_PROXY"
+  let prevMgmtKey ← IO.getEnv "CLI_PROXY_MANAGEMENT_KEY"
+  let prevGoogleEnv ← IO.getEnv "PROXY_GOOGLE_MAX_CONCURRENCY"
+  let r21Hub ← newProviderRuntimeHub
+  let r21Tracker ← newProviderHealthTracker
+  let r21Cds ← IO.mkRef (#[] : Array AccountCooldown)
+  let r21App : CoreAppState := {
+    app with
+    providerHub? := some r21Hub
+    healthTracker? := some r21Tracker
+    proxyCooldownsRef := r21Cds
+  }
+  let acctH8 := "r21-http08-acct"
+  let mut failures : Array String := #[]
+  try
+    failures := failures ++ (← r21HttpAndUsageTruthContract r21App r21Hub r21Tracker r21Cds store root adminJwt memberAJwt memberBJwt memberAId memberB.id acctH8 tsRecent tsOld wallNow)
+    failures := failures ++ (← r21CredentialAndConcurrencyContract r21App r21Hub r21Tracker r21Cds store root adminJwt memberAId acctH8 tsRecent wallNow)
   finally
     IO.FS.writeFile s!"{root}/.sandboxed-sh/ai_providers.json" origAiProvs
     discard <| execParamQuery store.missionsDb "DELETE FROM proxy_outcomes;" #[]
