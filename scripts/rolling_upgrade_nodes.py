@@ -557,7 +557,7 @@ def find_enabled_admin_id(db_path):
     return row[0]
 
 
-def discover_local_core_auth(service_binary="/usr/local/bin/orb-core", default_port="3000"):
+def discover_local_core_auth(service_binary="/usr/local/bin/orb-core", default_port="3000", ttl_secs=3600):
     # Anchor the match: a bare `-f /usr/local/bin/orb-core` also matches
     # `/usr/local/bin/orb-core-dev`, so the dev Core could be picked for prod.
     out = subprocess.run(["pgrep", "-f", f"^{re.escape(service_binary)}( |$)"], text=True, capture_output=True)
@@ -592,7 +592,7 @@ def discover_local_core_auth(service_binary="/usr/local/bin/orb-core", default_p
     if len(candidates) != 1:
         raise RuntimeError("could not uniquely locate Core missions database")
     db_path = candidates.pop()
-    return f"http://127.0.0.1:{port}", mint_hs256_jwt(jwt_secret, find_enabled_admin_id(db_path))
+    return f"http://127.0.0.1:{port}", mint_hs256_jwt(jwt_secret, find_enabled_admin_id(db_path), ttl_secs=ttl_secs)
 
 
 class HttpCoreApi:
@@ -2724,7 +2724,11 @@ def main(argv=None):
         if args.api_url and token:
             base_url, bearer = args.api_url, token
         else:
-            base_url, bearer = discover_local_core_auth()
+            auth_ttl = max(3600, int(args.drain_timeout_secs) + 900)
+            if "ttl_secs" in inspect.signature(discover_local_core_auth).parameters:
+                base_url, bearer = discover_local_core_auth(ttl_secs=auth_ttl)
+            else:
+                base_url, bearer = discover_local_core_auth()
 
         core_api = HttpCoreApi(base_url, bearer, timeout_secs=args.api_timeout_secs)
         ssh_cfg = args.ssh_config if args.ssh_config and Path(args.ssh_config).exists() else None
