@@ -2336,9 +2336,10 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
           if 200 ≤ code && code < 300 then
             if let some uJv := body? then
               oauthUsageOk := true
-              -- When `/api/oauth/usage` succeeds 200 OK, clear any failed `/v1/messages` status_code (`429`/`5xx`)
-              -- so `usageEntrySignals` does not misclassify the fallback observation as `usage_probe_error`.
-              extraFields := (extraFields.filter (·.1 != "status_code")).push ("status_code", JVal.nat code)
+              -- When `/api/oauth/usage` succeeds 200 OK after a non-429 `/v1/messages` failure (`5xx`/network),
+              -- clear the stale error `status_code`; preserve HTTP `429` rate-limit status (`HTTP-08`/`PROV06`).
+              if msgProbeErr?.isSome then
+                extraFields := (extraFields.filter (·.1 != "status_code")).push ("status_code", JVal.nat code)
               let has5h := extraFields.any (·.1 == "unified_5h_utilization")
               if !has5h then
                 if let some fh@(.obj _) := uJv.field? "five_hour" then
@@ -2537,6 +2538,8 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
         else if kCode == 401 || kCode == 403 then
           statusStr := "needs_reauth"
         else if kCode == 429 && statusStr != "needs_reauth" then
+          statusStr := "connected"
+          extraFields := extraFields.filter (·.1 != "error")
           if !optWindows.any (fun w => w.fieldNat? "pct_remaining" == some 0) then
             optWindows := optWindows.push (buildOptimizeWindow "rate_limit" "Rate Limit" "http_429" "xai_api" "100.0" 60 none)
             primaryWin := selectPrimaryOptimizeWindow optWindows
@@ -2949,17 +2952,21 @@ def refreshLegacyAnthropicOAuthIfNeeded
     (hp : HydratedProvider) (nowSec : UInt64) : IO (Except (Bool × String) HydratedProvider) := do
   if hp.providerType.toLower != "anthropic" || hp.hasApiKey || hp.oauthFromSidecar || hp.oauthRefreshToken.isEmpty then
     return .ok hp
+  let persistedRejected :=
+    !hp.rejectedRefreshFingerprint.isEmpty &&
+    hp.rejectedRefreshFingerprint == anthropicRefreshTokenFingerprint hp.oauthRefreshToken
   let nowMs := nowSec * 1000
   let isExpired := match hp.oauthExpiresAtMs? with
     | some expMs => oauthTokenExpired expMs nowMs
     | none => false
-  if !isExpired then return .ok hp
+  if !persistedRejected && !isExpired then return .ok hp
   let ownerEnv? ← IO.getEnv "SANDBOXED_OAUTH_OWNER"
   let disableEnv? ← IO.getEnv "CLAUDE_CODE_DISABLE_CLI_PROXY"
   let hasMgmtKey := (← resolveCliProxyMgmtKey?).isSome
   let hasLiveProxyClaude := (← scanCliProxyAuthFiles).any fun f =>
     !f.disabled && providerTypeMatchesAuthType "anthropic" f.authType && !f.accessToken.isEmpty
-  if !shouldCoreRenewAnthropic ownerEnv? disableEnv? hasMgmtKey hasLiveProxyClaude hp then
+  let coreCanRenew := shouldCoreRenewAnthropic ownerEnv? disableEnv? hasMgmtKey hasLiveProxyClaude hp
+  if !persistedRejected && !coreCanRenew then
     return .ok hp
   hub.anthropicRefreshMu.atomically do
     -- Re-read the legacy store record inside the serialized gate so a concurrent rotation
@@ -2983,9 +2990,13 @@ def refreshLegacyAnthropicOAuthIfNeeded
     let tokFp := anthropicRefreshTokenFingerprint curRefresh
     if !curRejFp.isEmpty && curRejFp == tokFp then
       return .error (true, "Anthropic OAuth refresh token was previously rejected; sign in again.")
-    if let some expMs := curExpMs? then
-      if !oauthTokenExpired expMs nowMs && !curAccess.isEmpty then
-        return .ok { hp with oauthToken := curAccess, oauthRefreshToken := curRefresh, oauthExpiresAtMs? := some expMs, rejectedRefreshFingerprint := "" }
+    if !coreCanRenew then
+      return .ok { hp with oauthToken := curAccess, oauthRefreshToken := curRefresh, oauthExpiresAtMs? := curExpMs?, rejectedRefreshFingerprint := "" }
+    let curStillExpired := match curExpMs? with
+      | some expMs => oauthTokenExpired expMs nowMs
+      | none => false
+    if !curStillExpired && !curAccess.isEmpty then
+      return .ok { hp with oauthToken := curAccess, oauthRefreshToken := curRefresh, oauthExpiresAtMs? := curExpMs?, rejectedRefreshFingerprint := "" }
     let rotHandle ← getOrCreateAnthropicRotationHandle hub store.rootDir hp.id tokFp
     let nonce : UInt64 := max 1 (hash s!"{hp.id}:{nowSec}:{tokFp}")
     let claimRes ← OrbCore.AuthSidecar.claimAuthRefreshLive rotHandle nonce nowSec (nowSec + 60)
@@ -4569,9 +4580,9 @@ private def usageEntrySignals (u? : Option CachedUsageEntry) : Bool × Bool × B
       (u.payload.field? "requests_remaining_day").isSome ||
       (u.payload.field? "tokens_remaining_minute").isSome
     let isReauth := usagePayloadIsReauth u.payload
-    let isRateLimited := !isReauth && statusCode == 429 && st == "connected" && errMsg.isEmpty
+    let isRateLimited := !isReauth && statusCode == 429
     let isHttpErr := statusCode >= 400 && !isRateLimited
-    let isError := !isReauth && (st == "error" || st == "needs_verification" || !errMsg.isEmpty || isHttpErr)
+    let isError := !isReauth && !isRateLimited && (st == "error" || st == "needs_verification" || !errMsg.isEmpty || isHttpErr)
     let hasOkStatusCode := 200 ≤ statusCode && statusCode < 300
     let verifiedProbe := st == "connected" && !isError && !isReauth && !isRateLimited && (hasWindows || hasOkStatusCode || hasUsageMetrics)
     (isReauth, isError, isRateLimited, verifiedProbe)

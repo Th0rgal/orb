@@ -4993,23 +4993,66 @@ private def r21Round4Contract
         ("enabled", .bool true), ("rejected_oauth_refresh_fingerprint", .str rejFp),
         ("oauth", .obj #[("access_token", .str "tok-old"), ("refresh_token", .str "revoked-refresh-r4")])
       ]]))
-    let freshHub ← newProviderRuntimeHub
+    let freshHubBase ← newProviderRuntimeHub
+    let rstCalls ← IO.mkRef (0 : Nat)
+    let freshHub : ProviderRuntimeHub := {
+      freshHubBase with
+      usageHttp := fun _ _ _ _ _ _ _ => do rstCalls.modify (· + 1); return .ok (200, "", some (.obj #[]))
+      rawUsageHttp? := some fun _ _ _ _ _ _ => do rstCalls.modify (· + 1); return .ok { status := 200, headers := #[], body := "{}".toUTF8 }
+    }
     let freshApp : CoreAppState := { r21App with providerHub? := some freshHub }
     let (_, rstList) ← getStatusJson freshApp adminJwt s!"/api/ai/providers/{p10RstId}"
     let (_, rstMr) ← getStatusJson freshApp adminJwt "/api/model-routing/health"
     let rstMrRow := ((rstMr.asArr?.getD #[]).find? (·.fieldStr? "account_id" == some p10RstId)).getD .null
     let (_, rstPost) ← postJson freshApp adminJwt s!"/api/ai/providers/{p10RstId}/health" "{}" wallNow
+    -- Round 5 PROV10: GET /usage on a persisted rejected refresh (even with omitted expires_at) MUST short-circuit to needs_reauth with 0 upstream calls!
+    let (_, rstUsage) ← getStatusJson freshApp adminJwt s!"/api/ai/providers/{p10RstId}/usage"
     if (rstList.fieldOrNull "status").fieldStr? "type" != some "needs_reauth" ||
        rstMrRow.fieldStr? "account_state" != some "auth_failed" || rstMrRow.fieldStr? "login_status" != some "needs_reauth" ||
-       rstPost.fieldStr? "status" != some "needs_reauth" || rstPost.fieldBool? "healthy" != some false then
-      failures := failures.push s!"R21 R4 PROV10 persisted rejected_oauth_refresh_fingerprint ignored post-restart: detail={renderCompact rstList} mr={renderCompact rstMrRow} post={renderCompact rstPost}"
+       rstPost.fieldStr? "status" != some "needs_reauth" || rstPost.fieldBool? "healthy" != some false ||
+       rstUsage.fieldStr? "status" != some "needs_reauth" || (← rstCalls.get) != 0 then
+      failures := failures.push s!"R21 R4/R5 PROV10 persisted rejected_oauth_refresh_fingerprint ignored post-restart: calls={← rstCalls.get} usage={renderCompact rstUsage} detail={renderCompact rstList} mr={renderCompact rstMrRow} post={renderCompact rstPost}"
     discard <| upsertAIProvider store {
       id := sbUuidB, providerType := "anthropic", name := "R4 SB B", enabled := true,
       updatedAt := tsRecent, cliProxyAuthFile := s!"claude-sandboxed-{sbUuidA}.json"
     }
     let hydSbB? := (← loadHydratedProviders store root).find? (·.id == sbUuidB)
-    if hydSbB?.any (fun h => !h.oauthToken.isEmpty || !h.boundOauthFile.isEmpty) then
-      failures := failures.push s!"R21 R4 PROV09 sandboxed-uuid file stolen by UUID B: {repr hydSbB?}"
+    -- Round 5 PROV09: member=true branch of matchCredential? must ALSO refuse `{authType}-sandboxed-{uuidA}.json`!
+    let sbFileInfo : CliAuthFileInfo := {
+      (default : CliAuthFileInfo) with
+      fileName := s!"claude-sandboxed-{sbUuidA}.json", authType := "claude", accessToken := "tok-r4-sandboxed"
+    }
+    let memberStolen? := matchCredential? #[sbFileInfo] sbUuidB true sbFileInfo.fileName "" "" "" false
+    if hydSbB?.any (fun h => !h.oauthToken.isEmpty || !h.boundOauthFile.isEmpty) || memberStolen?.isSome then
+      failures := failures.push s!"R21 R4/R5 PROV09 sandboxed-uuid file stolen by admin or member UUID B: hyd={repr hydSbB?} member={repr memberStolen?}"
+    -- Round 5 HTTP-08: Anthropic OAuth 429 on /v1/messages + 200 on /api/oauth/usage must retain status_code=429 & degraded rate_limited_or_quota!
+    let anthOa429Hp : HydratedProvider := {
+      (default : HydratedProvider) with
+      id := "r21-r5-anth-oa-429", providerType := "anthropic", name := "R5 Anth OA 429",
+      hasOAuth := true, oauthToken := "oa-r5-429"
+    }
+    let anthOa429Res ← fetchLiveProviderUsage anthOa429Hp
+      (managementHttp := fun _ url _ _ _ _ _ =>
+        if url == "https://api.anthropic.com/api/oauth/usage" then
+          pure (.ok (200, "", (OrbBin.Json.parse "{\"five_hour\":{\"utilization\":100,\"resets_at\":\"2026-11-29T00:00:00Z\"}}").toOption))
+        else pure (.ok (404, "", none)))
+      (rawHttp? := some fun _ _ _ _ _ _ =>
+        pure (.ok { status := 429, headers := #[("anthropic-ratelimit-unified-5h-utilization", "1.0")], body := "{\"error\":{\"type\":\"rate_limit_error\"}}".toUTF8 }))
+    -- Round 5 HTTP-08: Dual-credential xAI OAuth billing 500 + API-key 429 must agree on status_code=429 / connected / no error!
+    let xaiDualHp : HydratedProvider := {
+      (default : HydratedProvider) with
+      id := "r21-r5-xai-dual", providerType := "xai", name := "R5 xAI Dual",
+      hasOAuth := true, oauthToken := "xai-oa", hasApiKey := true, apiKey := "xai-key"
+    }
+    let xaiDualRes ← fetchLiveProviderUsage xaiDualHp
+      (managementHttp := fun _ url _ _ _ _ _ =>
+        if url == "https://api.x.ai/v1/api-key" then pure (.ok (429, "", none))
+        else pure (.ok (500, "billing down", none)))
+    if anthOa429Res.fieldNat? "status_code" != some 429 ||
+       xaiDualRes.fieldNat? "status_code" != some 429 ||
+       xaiDualRes.fieldStr? "status" != some "connected" ||
+       (xaiDualRes.field? "error").isSome then
+      failures := failures.push s!"R21 R5 HTTP-08 Anthropic OAuth 429 / dual xAI 429 mismatch: anth={renderCompact anthOa429Res} xai={renderCompact xaiDualRes}"
   finally
     IO.FS.writeFile s!"{root}/.sandboxed-sh/ai_providers.json" origAi
     try IO.FS.removeFile sbFile catch _ => pure ()

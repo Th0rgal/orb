@@ -82,8 +82,11 @@ def fileOwnedByOtherRow (f : CliAuthFileInfo) (account : String) : Bool :=
   let genericPfx := s!"cliproxyapi:{provType}"
   let orbPfx := if f.authType.isEmpty then "" else s!"orb-{f.authType}-{idWithoutHyphens account}"
   let vpnPfx := vpnModelPrefix f.fileName
+  let sandboxedPfx := if f.authType.isEmpty then "" else s!"{f.authType}-sandboxed-"
+  let sandboxedSelf := if f.authType.isEmpty then "" else s!"{f.authType}-sandboxed-{account}.json"
   (!spId.isEmpty && spId != account) ||
-  (!pfx.isEmpty && pfx != account && pfx != genericPfx && pfx != orbPfx && pfx != vpnPfx)
+  (!pfx.isEmpty && pfx != account && pfx != genericPfx && pfx != orbPfx && pfx != vpnPfx) ||
+  (!sandboxedPfx.isEmpty && f.fileName.startsWith sandboxedPfx && f.fileName.endsWith ".json" && f.fileName != sandboxedSelf)
 
 /-- Explicit metadata must resolve uniquely. In particular a stale filename
 or conflicting identity hints must never select the first login of the type. -/
@@ -98,11 +101,11 @@ def matchCredential? (files : Array CliAuthFileInfo) (account : String) (member 
     else !f.email.isEmpty && f.email.toLower == email.toLower
   if member then
     -- Member rows only ever resolve their explicit SQLite `cli_proxy_auth_file` (when not
-    -- claimed by another row's prefix/sandboxed_provider_id) or their own row-id match;
-    -- legacy `refreshFile`, email, and singleton fallbacks remain disabled.
+    -- claimed by another row's prefix/sandboxed_provider_id/`{authType}-sandboxed-{id}.json`)
+    -- or their own row-id match; legacy `refreshFile`, email, and singleton fallbacks remain disabled.
     let mut possible : Array CliAuthFileInfo :=
       if !file.isEmpty then
-        files.filter (fun f => f.fileName == file && !fileOwnedByOtherRow f account)
+        files.filter (fun f => f.fileName == file && !fileOwnedByOtherRow f account && !fileExplicitlyOwnedByOtherId f account)
       else
         own
     possible := possible.filter (emailCompatible true)
