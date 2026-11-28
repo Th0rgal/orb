@@ -462,6 +462,8 @@ export function FilePanelProvider(p: {
         path: ref.path,
       });
       if (g !== readGeneration) return;
+      if (client.currentSources().length !== sources().length)
+        setSources(client.currentSources());
       setContent(r as FileRead);
       requestAnimationFrame(() => {
         if (g !== readGeneration || !viewer) return;

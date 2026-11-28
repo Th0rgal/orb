@@ -99,7 +99,7 @@ export function createFileClient(scope: FileScope) {
     if (existing) return existing;
     const label = norm.split("/").filter(Boolean).at(-1) ?? norm;
     const root: FileSource = {
-      id: `local-path-${customLocalRoots.length + 1}`,
+      id: `local-path/${encodeURIComponent(norm)}`,
       label: labelOverride ?? `${label} · local`,
       path: norm,
       available: true,
@@ -189,7 +189,20 @@ export function createFileClient(scope: FileScope) {
     return sources;
   }
   async function call(source: string, op: FileOp): Promise<FileReply> {
-    const root = sources.find((s) => s.id === source);
+    let root = sources.find((s) => s.id === source);
+    if (!root && source.startsWith("local-path/")) {
+      try {
+        const dir = decodeURIComponent(source.slice("local-path/".length));
+        if ((dir.startsWith("/") || /^[a-z]:[/\\]/i.test(dir)) && nativeInvoke()) {
+          root = mountLocalRoot(
+            dir,
+            antigravityBrainReference(`${dir}/_`) ? "Artifacts · local" : undefined,
+          );
+        }
+      } catch {
+        /* malformed source id stays unavailable */
+      }
+    }
     if (!root?.available) throw new Error(unavailableReason(source, root));
     if (source === "artifacts") {
       const entries: FileEntry[] = [...artifacts.keys()].map((name) => ({
