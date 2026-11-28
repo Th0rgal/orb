@@ -2130,8 +2130,6 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
   record response.body
   return { status := response.status, contentType := ctype, body := response.body }
 
-/-- Gate `/v1/*` proxy requests against execution-bound mission Cyber selections (`#1497`)
-    and per-account cooldowns (`#1612`). -/
 /-- Enrich an upstream `GET /v1/models` JSON payload with configured routing chains
     (e.g. `obliterated`, `builtin/*`) and enabled provider `custom_models` along with
     their resolved `context_limit` and `output_limit` so OpenAI-compatible clients
@@ -2145,7 +2143,7 @@ def enrichProxyModelsResponse (chains : Array RoutingChain) (providers : Array A
     | .ok obj@(.obj _) =>
       match obj.fieldArr? "data" with
       | none => upstreamBody
-      | some items =>
+      | some items => Id.run do
         let enabledProvs := providers.filter (·.enabled)
         let customMeta : Array (String × CustomModelConfig × String) :=
           enabledProvs.foldl (init := #[]) fun acc p =>
@@ -2201,9 +2199,11 @@ def enrichProxyModelsResponse (chains : Array RoutingChain) (providers : Array A
               ("name", .str (cm.name?.getD mid))
             ]
             outItems := outItems.push (attachLimits base cm.contextLimit? cm.outputLimit?)
-        (renderCompact (obj.setField "data" (.arr outItems))).toUTF8
+        return (renderCompact (obj.setField "data" (.arr outItems))).toUTF8
     | _ => upstreamBody
 
+/-- Gate `/v1/*` proxy requests against execution-bound mission Cyber selections (`#1497`)
+    and per-account cooldowns (`#1612`). -/
 private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPath : String)
     (reqOrigin? : Option String) (nowEpochSec : UInt64) : IO CoreHttpResponse := do
   let reqStartMs ← IO.monoMsNow
