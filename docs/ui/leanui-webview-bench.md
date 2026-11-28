@@ -25,3 +25,9 @@ Measured on `m2air` (`ORB_LEANUI_GPU=1 --verify-repaint --bench 10`):
 - **Zero GTK / Zero Rust**: dynamically probes `libWPEWebKit-2.0` + `libWPEBackend-fdo-1.0` via `dlopen` with deterministic RGBA8 software fallback for headless CI.
 - **Portable ABI**: `wvBackendInfo`, `wvCreate`, `wvDestroy`, `wvResize`, `wvLoad`, `wvEvalJs`, `wvPostMessage`, `wvPollMessages`, `wvSendInput`, `wvAcquireFrame` (supports both RGBA8 SHM and zero-copy DMA-BUF descriptors).
 - **Self-test**: wired into `orb-desktop-native --self-test`.
+
+## Milestone 2: Dynamic WPE WebKit Backend (`lean_ui_webview_wpe.c`) & NixOS Packaging Note
+- Added `lean/OrbDesktop/c/lean_ui_webview_wpe.c` (**111 LOC ≤ 220**, `-std=gnu11 -O2 -Wall -Wextra -Werror -fPIC`) dynamically loading `libWPEWebKit-2.0`, `libWPEBackend-fdo-1.0`, `libwpe-1.0`, and `libglib-2.0` via `dlopen` with zero GTK dependency.
+- Added `lean/OrbDesktop/tests/test_leanui_webview.py` verifying the ≤ 220 LOC invariant, zero GTK headers, and `--self-test` execution.
+- **NixOS (`m2air`) finding**: `nixpkgs` provides `libwpe` and `libwpe-fdo` out of the box, but does **not** yet package `wpewebkit` (only `webkitgtk_4_1` / `webkitgtk_6_0`). Packaging `wpewebkit` in `omarchnix` / `orb/nix/` is the next step to activate zero-copy DMA-BUF → Vulkan WebView frames on `m2air` AGX.
+
