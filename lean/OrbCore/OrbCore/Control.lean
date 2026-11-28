@@ -5626,6 +5626,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         return .ok (mkJson 400 "{\"error\":\"unsupported_status\"}")
       let nowIso := formatEpochIso8601Utc nowEpochSec
       let fenceArchiveFor (targetId : String) : IO Bool := do
+        if !(← checkRemoteArchiveFenceUnlocked st.store targetId) then return false
         let some mgr := st.warmMgr? | return true
         mgr.registration.atomically do
           if (← mgr.stoppingGroupsRef.get).any (·.1 == targetId) then return false

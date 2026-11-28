@@ -795,6 +795,9 @@ structure RemoteTurnSpec where
   expectedGeneration?  : Option Nat := none
   -- Set only by poller/pump follow-up handoff after the prior turn's job and run have terminated.
   allowFollowupHandoff : Bool := false
+  -- Set only by fresh mission creation (`start_mission`/`consult_model`) when the newly inserted
+  -- mission row starts with `status='active'` before its first job/run row is created.
+  allowFreshInitialLaunch : Bool := false
   deriving Repr
 
 /-- Remote execution uses the stored tenant's Linux identity and a dedicated
@@ -2209,6 +2212,9 @@ def applyLateRemoteCancelFence
     unreaped `cancel_requested` stops (837f5a988), and `submitting`/`uncertain`/claimed pending
     turns (f7bec9812). -/
 def checkRemoteArchiveFenceUnlocked (store : CoreStore) (missionId : String) : IO Bool := do
+  let isMissingSchemaErr (e : String) : Bool :=
+    let low := e.toLower
+    (low.splitOn "no such table").length > 1 || (low.splitOn "no such column").length > 1
   let .ok mRows ← execParamQueryUnlocked store.missionsDb
       "SELECT COALESCE(status,'') FROM missions WHERE id=?1 LIMIT 1;" #[missionId]
     | return false
@@ -2230,23 +2236,26 @@ def checkRemoteArchiveFenceUnlocked (store : CoreStore) (missionId : String) : I
       #[missionId]
     | return false
   let liveDesc := if childRows.size > 1 then cellNat childRows[1]! 0 else 1
-  let .ok jobRows ← execParamQueryUnlocked store.missionsDb
+  let (liveJobs, unreapedStops, pendingSubmits) ← match ← execParamQueryUnlocked store.missionsDb
       (treeCte ++
        "SELECT " ++
        "COALESCE(SUM(CASE WHEN j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','submitting','uncertain','cancel_requested') THEN 1 ELSE 0 END), 0), " ++
        "COALESCE(SUM(CASE WHEN j.state='cancel_requested' THEN 1 ELSE 0 END), 0), " ++
        "COALESCE(SUM(CASE WHEN j.state IN ('submitting','uncertain') THEN 1 ELSE 0 END), 0) " ++
        "FROM remote_node_jobs j JOIN tree t ON j.mission_id=t.id;")
-      #[missionId]
-    | return false
-  let liveJobs := if jobRows.size > 1 then cellNat jobRows[1]! 0 else 1
-  let unreapedStops := if jobRows.size > 1 then cellNat jobRows[1]! 1 else 1
-  let pendingSubmits := if jobRows.size > 1 then cellNat jobRows[1]! 2 else 1
-  let .ok qRows ← execParamQueryUnlocked store.missionsDb
+      #[missionId] with
+    | .ok jobRows =>
+      if jobRows.size > 1 then
+        pure (cellNat jobRows[1]! 0, cellNat jobRows[1]! 1, cellNat jobRows[1]! 2)
+      else pure (1, 1, 1)
+    | .error e =>
+      if isMissingSchemaErr e then pure (0, 0, 0) else return false
+  let claimedQueue ← match ← execParamQueryUnlocked store.missionsDb
       (treeCte ++ "SELECT COUNT(*) FROM remote_message_queue q JOIN tree t ON q.mission_id=t.id WHERE COALESCE(q.phase,0)=1;")
-      #[missionId]
-    | return false
-  let claimedQueue := if qRows.size > 1 then cellNat qRows[1]! 0 else 1
+      #[missionId] with
+    | .ok qRows => pure (if qRows.size > 1 then cellNat qRows[1]! 0 else 1)
+    | .error e =>
+      if isMissingSchemaErr e then pure 0 else return false
   let liveChildrenCount := liveRuns + liveDesc + liveJobs
   let pendingTurnAccepted := pendingSubmits > 0 || claimedQueue > 0
   return Orb.LifecycleEffectFence.admitArchiveFence curStatus liveChildrenCount unreapedStops pendingTurnAccepted
@@ -3196,34 +3205,35 @@ partial def submitRemoteMissionTurn
         | .ok false => return .error "wakeup_claim_fenced"
         | .ok true => pure ()
       else
-        -- Fence ordinary turns against launching a competing second job while an
-        -- earlier submission for this mission is still `submitting` or `uncertain` (`FLT-05`),
-        -- or while a live job (`running`, `queued`, `cancel_requested`, etc.) / busy mission
-        -- is active (#2276), using the proved `Orb.LifecycleEffectFence.admitRemoteDispatch` gate.
-        let .ok inflight ← query
-          "SELECT job_id FROM remote_node_jobs WHERE mission_id=?1 AND state IN ('submitting','uncertain') LIMIT 1;"
-          #[spec.missionId] | return .error "remote_inflight_read_failed"
-        if inflight.size > 1 then
-          return .error s!"existing_uncertain_job:{cell inflight[1]! 0}"
+        -- Fence ordinary turns against launching a competing second job while any
+        -- non-terminal job (`submitting`, `uncertain`, `queued`, `running`, `cancel_requested`,
+        -- etc.) or busy/archived/missing mission is present (`FLT-05` / #2276), routing every
+        -- admission decision through the single proved `Orb.LifecycleEffectFence.admitRemoteDispatch` gate.
         let .ok active ← query
-          "SELECT job_id FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable','submitting','uncertain') LIMIT 1;"
+          ("SELECT job_id, state FROM remote_node_jobs WHERE mission_id=?1 " ++
+           "AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') " ++
+           "ORDER BY CASE WHEN state IN ('submitting','uncertain') THEN 0 ELSE 1 END LIMIT 1;")
           #[spec.missionId] | return .error "remote_inflight_read_failed"
         let activeJobId := if active.size > 1 then (cell active[1]! 0).trimAscii.toString else ""
+        let activeJobState := if active.size > 1 then (cell active[1]! 1).trimAscii.toString else ""
         let .ok mRows ← query
           ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1), COALESCE(m.placement_job_id,''), " ++
            "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted')), " ++
            "(SELECT COUNT(*) FROM remote_node_jobs j WHERE j.mission_id=m.id) " ++
            "FROM missions m WHERE m.id=?1 LIMIT 1;")
           #[spec.missionId] | return .error "remote_mission_read_failed"
-        let (mStatus, mGen, placementJobId, liveRuns, totalJobs) :=
-          if mRows.size > 1 then
-            ((cell mRows[1]! 0).trimAscii.toString, cellNat mRows[1]! 1,
-             (cell mRows[1]! 2).trimAscii.toString, cellNat mRows[1]! 3, cellNat mRows[1]! 4)
-          else ("", 1, "", 0, 0)
-        -- Fresh `start_mission` creation sets `status='active'` before inserting its first job/run,
-        -- and poller/pump follow-up handoffs reuse an `active` row only when zero live jobs/runs remain.
+        if mRows.size ≤ 1 then
+          return .error "mission_not_found"
+        let mStatus := (cell mRows[1]! 0).trimAscii.toString
+        let mGen := cellNat mRows[1]! 1
+        let placementJobId := (cell mRows[1]! 2).trimAscii.toString
+        let liveRuns := cellNat mRows[1]! 3
+        let totalJobs := cellNat mRows[1]! 4
+        -- Only explicitly authorized initial launches (`start_mission`/`consult_model`,
+        -- which insert `status='active'` before their first job/run) or poller/pump
+        -- follow-up handoffs may reuse an otherwise-clean `active` row with zero jobs/runs.
         let isFreshInitialLaunch :=
-          mStatus == "active" && liveRuns == 0 && activeJobId.isEmpty &&
+          spec.allowFreshInitialLaunch && mStatus == "active" && liveRuns == 0 && activeJobId.isEmpty &&
           totalJobs == 0 && placementJobId.isEmpty
         let isCleanFollowupHandoff :=
           spec.allowFollowupHandoff && mStatus == "active" && liveRuns == 0 && activeJobId.isEmpty
@@ -3232,7 +3242,10 @@ partial def submitRemoteMissionTurn
         let reqGen := spec.expectedGeneration?.getD mGen
         if !Orb.LifecycleEffectFence.admitRemoteDispatch effStatus activeJobId mGen reqGen then
           if !activeJobId.isEmpty then
-            return .error s!"existing_active_job:{activeJobId}"
+            if activeJobState == "submitting" || activeJobState == "uncertain" then
+              return .error s!"existing_uncertain_job:{activeJobId}"
+            else
+              return .error s!"existing_active_job:{activeJobId}"
           else if mGen != reqGen then
             return .error s!"dispatch_generation_mismatch:{mGen}:{reqGen}"
           else

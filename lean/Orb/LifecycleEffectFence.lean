@@ -27,7 +27,7 @@ def isBusyMissionStatus (status : String) : Bool :=
 def isArchivedMissionStatus (status : String) : Bool :=
   status == "acknowledged" || status == "archived"
 
-/-- Mission statuses whose turn is already settled or terminal and must never be
+/-- Mission statuses whose turn is already settled, parked, or terminal and must never be
     overwritten by a late remote cancellation (#2176). -/
 @[inline]
 def isSettledOrTerminalStatus (status : String) : Bool :=
@@ -38,15 +38,19 @@ def isSettledOrTerminalStatus (status : String) : Bool :=
   status == "cancelled" ||
   status == "interrupted" ||
   status == "failed" ||
-  status == "not_feasible"
+  status == "not_feasible" ||
+  status == "paused" ||
+  status == "blocked" ||
+  status == "waiting_rate_limit"
 
 /-- Pure fencing decision for remote turn dispatch (#2276).
-    Admits dispatch iff the mission is neither busy nor archived, no active
-    remote job ID is held (`activeJobId == ""`), and the requested generation
-    matches the durable mission generation (`missionGen == reqGen`). -/
+    Admits dispatch iff `missionStatus` is non-empty, the mission is neither busy
+    nor archived, no active remote job ID is held (`activeJobId == ""`), and the
+    requested generation matches the durable mission generation (`missionGen == reqGen`). -/
 @[inline]
 def admitRemoteDispatch
     (missionStatus : String) (activeJobId : String) (missionGen reqGen : Nat) : Bool :=
+  missionStatus != "" &&
   !isBusyMissionStatus missionStatus &&
   !isArchivedMissionStatus missionStatus &&
   activeJobId == "" &&
@@ -67,13 +71,14 @@ def admitLateRemoteCancel
   currentJobId == cancelJobId
 
 /-- Pure fencing decision for archiving a mission (837f5a988 / f7bec9812).
-    Admits archive iff the mission is not in a busy status, has zero live
-    children, zero unreaped Stop-claimed children, and no accepted-but-uninserted
-    turn pending. -/
+    Admits archive iff `missionStatus` is non-empty, the mission is not in a busy
+    status, has zero live children, zero unreaped Stop-claimed children, and no
+    accepted-but-uninserted turn pending. -/
 @[inline]
 def admitArchiveFence
     (missionStatus : String) (liveChildrenCount : Nat)
     (unreapedStopCount : Nat) (pendingTurnAccepted : Bool) : Bool :=
+  missionStatus != "" &&
   !isBusyMissionStatus missionStatus &&
   liveChildrenCount == 0 &&
   unreapedStopCount == 0 &&
