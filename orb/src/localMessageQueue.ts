@@ -538,7 +538,11 @@ export function startLocalQueueWorker(){
           await update(key,row.id,stored=>{if(stored.receipt?.run_id===attemptRunId)stored.userSynced=true;});
         }).catch(swallow("localQueue.syncUser", { mission: row.mission, message: row.id }));
     const result=await output;await userSync;if(!valid())return;
-    row={...row,result,resultId:crypto.randomUUID(),resultStatus:stopping.has(runKey)?'interrupted':undefined};
+    const runId = row.receipt?.run_id;
+    const stableResultId = (runId && !row.receipt?.legacy && runId !== '00000000-0000-0000-0000-000000000000' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runId)
+      ? runId
+      : crypto.randomUUID()) as ReturnType<typeof crypto.randomUUID>;
+    row={...row,result,resultId:stableResultId,resultStatus:stopping.has(runKey)?'interrupted':undefined};
     await update(key,row.id,stored=>{stored.result=result;stored.resultId=row.resultId;stored.resultStatus=row.resultStatus;});
     await persistResult(row);finished=true;
    }catch(error){
@@ -707,7 +711,12 @@ export function startLocalQueueWorker(){
      const localOnlyOrigin=nativeInvoke()?(await localOrigins(row.mission).catch(()=>[])).find(r=>r.id===row.mission&&r.local_sync_local_only):undefined;
      const mission=localOnlyOrigin??await getMission(row.mission,{includeHistory:false});
      if(!isClientPlacement(mission)||binding.cwd!==row.request.cwd)throw Error('This conversation changed machines or folders. Remove this message and send it again.');
-     if(isRunning(mission.status)||mission.status==='pending'&&!row.delegated)continue;
+     if(isRunning(mission.status)||mission.status==='pending'&&!row.delegated){
+      if(isRunning(mission.status)&&!localOnlyOrigin&&nativeInvoke()){
+       await recoverLocalLaunch(row.mission).catch(swallow('localQueue.reconcileOrphan',{mission:row.mission}));
+      }
+      continue;
+     }
      if(!valid())return;
      // Only the durable claim is locked: enqueue/cancel never waits for the network.
      const claimed=await locked(key,async()=>{const current=await read(key);const first=current.find(r=>r.mission===row.mission);if(first?.id!==row.id||first.state!=='queued'||current.some(r=>r.mission===row.mission&&held(r))||!valid()||stopping.has(runKey))return false;first.state='dispatching';first.claimedAt=Date.now();delete first.retryAfter;await write(key,current);return true;});

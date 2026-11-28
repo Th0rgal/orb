@@ -747,3 +747,34 @@ it('does not re-append user_message when re-attaching a persisted userSynced acc
  expect(mocks.launch).toHaveBeenCalledTimes(1);
  expect(queuedLocalMessages('mission')).toHaveLength(0);
 });
+
+it('recovers orphaned Core active status when pollLocal reports done so queued follow-ups do not deadlock', async () => {
+ mocks.active = true;
+ mocks.poll.mockResolvedValue({ done: true, exit_code: 0, text: 'Done' });
+ mocks.recover.mockImplementationOnce(async () => { mocks.active = false; });
+ (window as any).__TAURI_INTERNALS__ = {
+  invoke: vi.fn(async (cmd: string) => cmd === 'local_origins_list' ? [] : undefined),
+ };
+ try {
+  stop = startLocalQueueWorker();
+  await enqueueLocalMessage({ ...request, prompt: 'Check after reboot' }, 'Check after reboot');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(mocks.recover).toHaveBeenCalledWith('mission');
+  await vi.advanceTimersByTimeAsync(3100);
+  expect(mocks.launch).toHaveBeenCalledTimes(1);
+  expect(queuedLocalMessages('mission')).toHaveLength(0);
+ } finally {
+  delete (window as any).__TAURI_INTERNALS__;
+ }
+});
+
+it('uses receipt run_id as deterministic assistant transcript event id for deduplication', async () => {
+ mocks.active = false;
+ mocks.launch.mockResolvedValueOnce({ run_id: '11111111-2222-4333-8444-555555555555', generation: 2 });
+ mocks.follow.mockResolvedValueOnce({ done: true, text: 'Final answer', exit_code: 0 });
+ stop = startLocalQueueWorker();
+ await enqueueLocalMessage({ ...request, prompt: 'Go' }, 'Go');
+ await vi.advanceTimersByTimeAsync(100);
+ const assistantCall = mocks.append.mock.calls.find((call: unknown[]) => call[1] === 'assistant');
+ expect(assistantCall?.[3]).toBe('11111111-2222-4333-8444-555555555555');
+});

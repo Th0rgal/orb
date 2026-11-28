@@ -368,6 +368,42 @@ it('does not mark a local run settled when native recovery is blocked by a runni
   }
 });
 
+it('reconciles orphaned Core client-run receipts when pollLocal reports a finished run', async () => {
+  vi.resetModules();
+  const host = window as any;
+  const previousNative = host.__TAURI_INTERNALS__, previousTauri = host.__TAURI__;
+  const binding = { harness: 'antigravity', bin: '/bin/agy', cwd: '/work', sessionId: 'sess-done' };
+  const invoke = vi.fn(async (cmd: string, args: any) => {
+    if (cmd === 'local_bindings_subscribe') { args.onEvent.onmessage({ revision: 1, bindings: { 'done-orphan': binding } }); return 1; }
+    if (cmd === 'local_agents_poll') return { done: true, exit_code: 0, text: 'Ready for Daily Use', resumed: false };
+    if (cmd === 'local_run_reconcile') return true;
+  });
+  host.__TAURI__ = { core: { Channel: class { onmessage = (_value: any) => {}; } } };
+  host.__TAURI_INTERNALS__ = { invoke };
+  let refreshed = 0;
+  const onRefresh = () => { refreshed++; };
+  window.addEventListener('orb:refresh', onRefresh);
+  try {
+    const { restoreLocalBindings, reconcileLocalRun, localRunKnown, localRunActive } = await import('../src/localAgents');
+    await restoreLocalBindings();
+
+    await reconcileLocalRun('done-orphan');
+    expect(localRunKnown('done-orphan')).toBe(true);
+    expect(localRunActive('done-orphan')).toBe(false);
+    expect(invoke.mock.calls.filter((c: any) => c[0] === 'local_run_reconcile')).toHaveLength(1);
+    expect(refreshed).toBe(1);
+
+    // Already settled: second reconcile does not spam local_run_reconcile.
+    await reconcileLocalRun('done-orphan');
+    expect(invoke.mock.calls.filter((c: any) => c[0] === 'local_run_reconcile')).toHaveLength(1);
+  } finally {
+    window.removeEventListener('orb:refresh', onRefresh);
+    window.dispatchEvent(new Event('pagehide'));
+    host.__TAURI_INTERNALS__ = previousNative; host.__TAURI__ = previousTauri;
+    localStorage.removeItem('orb.localFailures');
+  }
+});
+
 describe('Local agents settings formatting', () => {
   it('strips redundant binary prefixes from CLI version strings and summarizes large OpenCode catalogs cleanly', async () => {
     const { formatLocalAgentVersion, formatLocalAgentModelSummary } = await import('../src/Settings');

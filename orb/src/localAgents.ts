@@ -571,6 +571,7 @@ async function reconcileRun(id: string): Promise<void> {
     } else if (state.error || (state.exit_code != null && state.exit_code !== 0)) {
       recordLocalFailure(id, state.error || `Local process exited with code ${state.exit_code}`);
     }
+    const wasKnownSettled = Object.hasOwn(running(), id) && running()[id] === false;
     setRunning(prev => ({ ...prev, [id]: !state.done }));
     if(!state.done&&!followers.has(id))void followLocal(id,()=>{}).catch(console.error);
     setLiveText(prev => ({ ...prev, [id]: state.text }));
@@ -578,6 +579,25 @@ async function reconcileRun(id: string): Promise<void> {
     if (state.session_id) {
       const binding = localBinding(id);
       if (binding) await rememberBinding(id, { ...binding, sessionId: state.session_id });
+    }
+    // A finished run kept in orb-locald's memory still needs Core client-run
+    // reconciliation if its turn completion did not reach Core.
+    if (state.done && localBinding(id) && !launching.has(id) && !followers.has(id) && !wasKnownSettled) {
+      try {
+        const settled = await nativeRecovery(id);
+        if (runVersions.get(id)!==version) return;
+        if (settled !== false) window.dispatchEvent(new Event("orb:refresh"));
+      } catch (recoveryError) {
+        if (runVersions.get(id)===version) {
+          recordLocalFailure(id, recoveryError);
+          setRunning(prev => {
+            if (!Object.hasOwn(prev, id)) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+        }
+      }
     }
   } catch (error) {
     // A transport error does not mean the process stopped.
