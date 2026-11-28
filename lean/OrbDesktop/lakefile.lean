@@ -17,7 +17,7 @@ lean_lib «LeanUISpec» where
   precompileModules := false
 
 lean_lib «LeanUIRuntime» where
-  roots := #[`LeanUI.FFI, `LeanUI.Wayland, `LeanUI.Text, `LeanUI.Shaders, `LeanUI.VulkanStructs, `LeanUI.VulkanDevice, `LeanUI.VulkanSwapchain, `LeanUI.VulkanPipeline, `LeanUI.Vulkan, `LeanUI.Runtime, `LeanUI.Canary, `OrbDesktop.EmbeddedSidebar, `OrbDesktop.Core, `OrbDesktop.RepaintCheck, `OrbDesktop.Main]
+  roots := #[`LeanUI.FFI, `LeanUI.WebView, `LeanUI.Wayland, `LeanUI.Text, `LeanUI.Shaders, `LeanUI.VulkanStructs, `LeanUI.VulkanDevice, `LeanUI.VulkanSwapchain, `LeanUI.VulkanPipeline, `LeanUI.Vulkan, `LeanUI.Runtime, `LeanUI.Canary, `OrbDesktop.EmbeddedSidebar, `OrbDesktop.Core, `OrbDesktop.RepaintCheck, `OrbDesktop.Main]
   precompileModules := false
 
 target lean_ui_wayland_o pkg : FilePath := do
@@ -61,13 +61,21 @@ target lean_ui_sidebar_o pkg : FilePath := do
   let cDir := pkg.dir / "c"
   buildO oFile srcJob #["-I", leanIncludeDir.toString, "-I", cDir.toString] #["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC"] ((← IO.getEnv "LEAN_CC").getD "cc")
 
+target lean_ui_webview_o pkg : FilePath := do
+  let oFile := pkg.buildDir / "c" / "lean_ui_webview.o"
+  let srcJob ← inputTextFile <| pkg.dir / "c" / "lean_ui_webview.c"
+  let leanIncludeDir ← getLeanIncludeDir
+  let cDir := pkg.dir / "c"
+  buildO oFile srcJob #["-I", leanIncludeDir.toString, "-I", cDir.toString] #["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC"] ((← IO.getEnv "LEAN_CC").getD "cc")
+
 extern_lib liblean_ui_c pkg := do
   let wlO ← lean_ui_wayland_o.fetch
   let txO ← lean_ui_text_o.fetch
   let vkO ← lean_ui_vulkan_o.fetch
   let vkBridgeO ← lean_ui_vk_bridge_o.fetch
   let sidebarO ← lean_ui_sidebar_o.fetch
-  buildStaticLib (pkg.staticLibDir / nameToStaticLib "lean_ui_c") #[wlO, txO, vkO, vkBridgeO, sidebarO]
+  let webviewO ← lean_ui_webview_o.fetch
+  buildStaticLib (pkg.staticLibDir / nameToStaticLib "lean_ui_c") #[wlO, txO, vkO, vkBridgeO, sidebarO, webviewO]
 
 lean_exe «orb-desktop-native» where
   root := `OrbDesktop.Main
