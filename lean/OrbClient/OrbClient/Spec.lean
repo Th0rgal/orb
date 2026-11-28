@@ -491,11 +491,14 @@ theorem mergeTitleUnstampedOverwriteMutant_not_contract :
 def filterQueuedAgainstTranscript (queuedIds transcriptIds : List String) : List String :=
   queuedIds.filter (fun id => !transcriptIds.contains id)
 
-/-- Observable contract for queue-vs-transcript deduplication: exact set difference. -/
+/-- Observable contract for queue-vs-transcript deduplication: exact membership difference
+    plus FIFO order and multiplicity preservation (`Sublist queuedIds`). -/
 def QueuedTranscriptDisjointContract
     (filterFn : List String → List String → List String) : Prop :=
-  ∀ queuedIds transcriptIds id,
-    id ∈ filterFn queuedIds transcriptIds ↔ id ∈ queuedIds ∧ id ∉ transcriptIds
+  (∀ queuedIds transcriptIds id,
+    id ∈ filterFn queuedIds transcriptIds ↔ id ∈ queuedIds ∧ id ∉ transcriptIds) ∧
+  (∀ queuedIds transcriptIds,
+    (filterFn queuedIds transcriptIds).Sublist queuedIds)
 
 theorem filterQueuedAgainstTranscript_mem_iff
     (queuedIds transcriptIds : List String) (id : String) :
@@ -521,6 +524,11 @@ theorem filterQueuedAgainstTranscript_mem_iff
       subst hEq
       exact False.elim (hNotInT hyMem)
 
+theorem filterQueuedAgainstTranscript_sublist
+    (queuedIds transcriptIds : List String) :
+    (filterQueuedAgainstTranscript queuedIds transcriptIds).Sublist queuedIds :=
+  List.filter_sublist
+
 theorem filterQueuedAgainstTranscript_disjoint
     (queuedIds transcriptIds : List String) (id : String)
     (hMem : id ∈ filterQueuedAgainstTranscript queuedIds transcriptIds) :
@@ -529,7 +537,7 @@ theorem filterQueuedAgainstTranscript_disjoint
 
 theorem filterQueuedAgainstTranscript_satisfies_contract :
     QueuedTranscriptDisjointContract filterQueuedAgainstTranscript :=
-  filterQueuedAgainstTranscript_mem_iff
+  ⟨filterQueuedAgainstTranscript_mem_iff, filterQueuedAgainstTranscript_sublist⟩
 
 theorem queuedTranscriptContract_blocks_duplicate
     (filterFn : List String → List String → List String)
@@ -538,7 +546,7 @@ theorem queuedTranscriptContract_blocks_duplicate
     (hInTranscript : id ∈ transcriptIds) :
     id ∉ filterFn queuedIds transcriptIds := by
   intro hInFiltered
-  exact ((hSpec queuedIds transcriptIds id).mp hInFiltered).2 hInTranscript
+  exact ((hSpec.1 queuedIds transcriptIds id).mp hInFiltered).2 hInTranscript
 
 /-- Realistic mutant (`#2269`/`#2231`): filters blank IDs but forgets to subtract
     `transcriptIds`, allowing an active transcript user turn to remain in the queue drawer. -/
@@ -556,8 +564,55 @@ theorem filterQueuedNoDedupeMutant_not_contract :
   have hDup : "msg-delivered-1" ∈ filterQueuedNoDedupeMutant ["msg-delivered-1", "draft-next"] ["msg-delivered-1"] := by
     decide
   have hNotIn : "msg-delivered-1" ∉ (["msg-delivered-1"] : List String) :=
-    ((hSpec ["msg-delivered-1", "draft-next"] ["msg-delivered-1"] "msg-delivered-1").mp hDup).2
+    ((hSpec.1 ["msg-delivered-1", "draft-next"] ["msg-delivered-1"] "msg-delivered-1").mp hDup).2
   exact hNotIn (by decide)
+
+/-- Realistic mutant: subtracts transcript IDs accurately but reverses the surviving queue,
+    violating FIFO order while keeping exact membership. -/
+def filterQueuedReverseMutant (queuedIds transcriptIds : List String) : List String :=
+  (filterQueuedAgainstTranscript queuedIds transcriptIds).reverse
+
+theorem filterQueuedReverseMutant_reverses_order :
+    filterQueuedReverseMutant ["q-1", "q-2"] [] = ["q-2", "q-1"] := by
+  rfl
+
+theorem filterQueuedReverseMutant_not_contract :
+    ¬ QueuedTranscriptDisjointContract filterQueuedReverseMutant := by
+  intro hSpec
+  have hSub := hSpec.2 ["q-1", "q-2"] []
+  change (["q-2", "q-1"] : List String).Sublist ["q-1", "q-2"] at hSub
+  generalize hL : (["q-2", "q-1"] : List String) = l₁ at hSub
+  generalize hR : (["q-1", "q-2"] : List String) = l₂ at hSub
+  cases hSub with
+  | slnil => cases hL
+  | cons _ hTail =>
+    injection hR with _ hR'
+    subst hL
+    subst hR'
+    have hLen := hTail.length_le
+    simp at hLen
+  | cons_cons _ _ =>
+    injection hL with h1 _
+    injection hR with h2 _
+    exact absurd (h1.trans h2.symm) (by decide)
+
+/-- Realistic mutant: subtracts transcript IDs accurately but duplicates surviving entries,
+    inflating multiplicity while keeping exact membership. -/
+def filterQueuedDuplicateMutant (queuedIds transcriptIds : List String) : List String :=
+  let kept := filterQueuedAgainstTranscript queuedIds transcriptIds
+  kept ++ kept
+
+theorem filterQueuedDuplicateMutant_inflates_multiplicity :
+    filterQueuedDuplicateMutant ["q-1"] [] = ["q-1", "q-1"] := by
+  rfl
+
+theorem filterQueuedDuplicateMutant_not_contract :
+    ¬ QueuedTranscriptDisjointContract filterQueuedDuplicateMutant := by
+  intro hSpec
+  have hSub := hSpec.2 ["q-1"] []
+  change (["q-1", "q-1"] : List String).Sublist ["q-1"] at hSub
+  have hLen := hSub.length_le
+  simp at hLen
 
 /-! #### 5.3 Transcript Block Settlement on Terminal / Stopped Missions (`#2212`) -/
 
@@ -601,21 +656,53 @@ def settleBlocksForStatus
   else
     blocks
 
+/-- Plain Lean 4 elementwise list relation (equivalent to `List.Forall₂`, defined directly
+    to keep `OrbClient.Spec` dependency-free with `0 import Lean`). -/
+inductive ListForall₂ {α β : Type} (R : α → β → Prop) : List α → List β → Prop where
+  | nil : ListForall₂ R [] []
+  | cons {a b l₁ l₂} : R a b → ListForall₂ R l₁ l₂ → ListForall₂ R (a :: l₁) (b :: l₂)
+
+private theorem ListForall₂.length_eq {α β : Type} {R : α → β → Prop} {xs : List α} {ys : List β}
+    (h : ListForall₂ R xs ys) : xs.length = ys.length := by
+  induction h with
+  | nil => rfl
+  | cons _ _ ih => simp [ih]
+
+private theorem ListForall₂.mem_right {α β : Type} {R : α → β → Prop} {xs : List α} {ys : List β}
+    (h : ListForall₂ R xs ys) {y : β} (hy : y ∈ ys) :
+    ∃ x, x ∈ xs ∧ R x y := by
+  induction h with
+  | nil => cases hy
+  | cons hab _ ih =>
+    cases hy with
+    | head => exact ⟨_, List.Mem.head _, hab⟩
+    | tail _ hy' =>
+      rcases ih hy' with ⟨x, hx, hxy⟩
+      exact ⟨x, List.Mem.tail _ hx, hxy⟩
+
 /-- Observable contract for transcript block settlement:
-    1. On any terminal/stopped status, every output block has `isOpen = false`.
-    2. Block count is preserved (cannot drop blocks to satisfy closure).
-    3. On non-terminal/live statuses, blocks are returned unchanged. -/
+    1. On any terminal/stopped status, every block is preserved elementwise (`id` and `kind`
+       unchanged, in order) with `isOpen = false`.
+    2. On non-terminal/live statuses, blocks are returned unchanged. -/
 def SettleBlocksContract
     (settleFn : String → List TranscriptBlock → List TranscriptBlock) : Prop :=
-  (∀ status blocks b,
-    isTerminalOrStoppedStatus status = true →
-    b ∈ settleFn status blocks →
-    b.isOpen = false) ∧
   (∀ status blocks,
-    (settleFn status blocks).length = blocks.length) ∧
+    isTerminalOrStoppedStatus status = true →
+    ListForall₂ (fun b b' => b'.id = b.id ∧ b'.kind = b.kind ∧ b'.isOpen = false)
+      blocks (settleFn status blocks)) ∧
   (∀ status blocks,
     isTerminalOrStoppedStatus status = false →
     settleFn status blocks = blocks)
+
+theorem settleBlocksForStatus_forall₂_on_terminal
+    (missionStatus : String) (blocks : List TranscriptBlock)
+    (hTerm : isTerminalOrStoppedStatus missionStatus = true) :
+    ListForall₂ (fun b b' => b'.id = b.id ∧ b'.kind = b.kind ∧ b'.isOpen = false) blocks
+      (settleBlocksForStatus missionStatus blocks) := by
+  simp only [settleBlocksForStatus, hTerm, ↓reduceIte]
+  induction blocks with
+  | nil => exact ListForall₂.nil
+  | cons b bs ih => exact ListForall₂.cons ⟨rfl, rfl, rfl⟩ ih
 
 theorem settleBlocksForStatus_closes_all_on_terminal
     (missionStatus : String) (blocks : List TranscriptBlock) (b : TranscriptBlock)
@@ -634,16 +721,22 @@ theorem settleBlocksForStatus_preserves_non_terminal
 
 theorem settleBlocksForStatus_satisfies_contract :
     SettleBlocksContract settleBlocksForStatus := by
-  refine ⟨?_, ?_, ?_⟩
-  · intro status blocks b hTerm hMem
-    exact settleBlocksForStatus_closes_all_on_terminal status blocks b hTerm hMem
-  · intro status blocks
-    unfold settleBlocksForStatus
-    split
-    · exact List.length_map _
-    · rfl
+  refine ⟨?_, ?_⟩
+  · intro status blocks hTerm
+    exact settleBlocksForStatus_forall₂_on_terminal status blocks hTerm
   · intro status blocks hLive
     exact settleBlocksForStatus_preserves_non_terminal status blocks hLive
+
+theorem settleBlocksContract_preserves_length
+    (settleFn : String → List TranscriptBlock → List TranscriptBlock)
+    (hSpec : SettleBlocksContract settleFn)
+    (status : String) (blocks : List TranscriptBlock) :
+    (settleFn status blocks).length = blocks.length := by
+  cases hTerm : isTerminalOrStoppedStatus status with
+  | true =>
+    exact (hSpec.1 status blocks hTerm).length_eq.symm
+  | false =>
+    rw [hSpec.2 status blocks hTerm]
 
 theorem settleBlocksContract_blocks_open_on_stopped
     (settleFn : String → List TranscriptBlock → List TranscriptBlock)
@@ -652,7 +745,8 @@ theorem settleBlocksContract_blocks_open_on_stopped
     (hTerm : isTerminalOrStoppedStatus status = true)
     (hMem : b ∈ settleFn status blocks) :
     b.isOpen ≠ true := by
-  have hClosed := hSpec.1 status blocks b hTerm hMem
+  have hForall := hSpec.1 status blocks hTerm
+  rcases hForall.mem_right hMem with ⟨_, _, _, _, hClosed⟩
   rw [hClosed]
   decide
 
@@ -678,12 +772,36 @@ theorem settleBlocksLeavesThinkingOpenOnStoppedMutant_not_contract :
     ¬ SettleBlocksContract settleBlocksLeavesThinkingOpenOnStoppedMutant := by
   intro hSpec
   have hTerm : isTerminalOrStoppedStatus "stopped" = true := by decide
-  have hOpen := hSpec.1 "stopped"
-    [{ id := "think-1", kind := .thinking, isOpen := true }]
-    { id := "think-1", kind := .thinking, isOpen := true }
-    hTerm
-    settleBlocksLeavesThinkingOpenOnStoppedMutant_leaves_thinking_open
-  cases hOpen
+  have hForall := hSpec.1 "stopped" [{ id := "think-1", kind := .thinking, isOpen := true }] hTerm
+  change ListForall₂ _ _ ([{ id := "think-1", kind := .thinking, isOpen := true }] : List TranscriptBlock) at hForall
+  cases hForall with
+  | cons hHead _ =>
+    cases hHead.2.2
+
+/-- Realistic mutant: closes every block on terminal/stopped status while keeping list length,
+    but wipes each block's `id` and `kind` into a generic closed placeholder. -/
+def settleBlocksWipesMetadataMutant
+    (missionStatus : String) (blocks : List TranscriptBlock) : List TranscriptBlock :=
+  if isTerminalOrStoppedStatus missionStatus then
+    blocks.map (fun _ => { id := "", kind := .text, isOpen := false })
+  else
+    blocks
+
+theorem settleBlocksWipesMetadataMutant_wipes_identity :
+    settleBlocksWipesMetadataMutant "stopped"
+      [{ id := "think-1", kind := .thinking, isOpen := true }] =
+      [{ id := "", kind := .text, isOpen := false }] := by
+  rfl
+
+theorem settleBlocksWipesMetadataMutant_not_contract :
+    ¬ SettleBlocksContract settleBlocksWipesMetadataMutant := by
+  intro hSpec
+  have hTerm : isTerminalOrStoppedStatus "stopped" = true := by decide
+  have hForall := hSpec.1 "stopped" [{ id := "think-1", kind := .thinking, isOpen := true }] hTerm
+  change ListForall₂ _ _ ([{ id := "", kind := .text, isOpen := false }] : List TranscriptBlock) at hForall
+  cases hForall with
+  | cons hHead _ =>
+    cases hHead.2.1
 
 /-! #### 5.4 Core Session vs. Upstream Provider 401 Disconnect Policy (`efbee9bf4`) -/
 

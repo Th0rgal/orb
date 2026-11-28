@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { render } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   filterQueuedAgainstTranscript,
@@ -15,6 +16,8 @@ import {
 import { api, clearConnection, getJwt, isConnected, setConnection, type Mission } from "../src/api";
 import { rememberCoreState } from "../src/localOrigins";
 import { mergeMission, resetMissionHierarchy } from "../src/missionHierarchy";
+import { withLiveExecution } from "../src/nativeChromeBridge";
+import { QueuedMessages } from "../src/QueuedMessages";
 import { buildTranscript, settleTranscriptForStoppedMission } from "../src/transcriptModel";
 
 interface MergeConfirmedTitleFixture {
@@ -260,10 +263,118 @@ describe("orb/src integration with proved C6 client projection contracts", () =>
     expect(isConnected()).toBe(true);
     expect(getJwt()).toBe("member-token");
 
+    // When /api/auth/me fails with 500 (Core expiry unconfirmed), stay connected.
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      url.endsWith("/api/auth/me")
+        ? new Response("Temporary backend error", { status: 500 })
+        : new Response("Upstream provider 401", { status: 401 }),
+    ));
+    await expect(api("/api/providers/antigravity-models")).rejects.toThrow("Upstream provider 401");
+    expect(shouldDisconnectOn401("coreSession", false)).toBe(false);
+    expect(isConnected()).toBe(true);
+
     // When /api/auth/me itself returns 401, Core session expiry is confirmed and disconnects.
     vi.stubGlobal("fetch", vi.fn(async () => new Response("Session expired", { status: 401 })));
     await expect(api("/api/auth/me")).rejects.toThrow(/401/);
     expect(shouldDisconnectOn401("coreSession", true)).toBe(true);
     expect(isConnected()).toBe(false);
+  });
+
+  it("buildTranscript closes open blocks on all terminal/stopped statuses including stopped, timed_out, error, errored, succeeded", () => {
+    for (const status of ["stopped", "timed_out", "error", "errored", "succeeded"] as const) {
+      const items = buildTranscript([
+        { type: "thinking", data: { content: `Thinking before ${status}` } },
+        { type: "tool_call", data: { tool_call_id: `tc-${status}`, name: "bash", args: { command: "echo ok" } } },
+        { type: "text_delta", data: { content: "Partial live output", mode: "delta" } },
+        { type: "mission_status_changed", data: { status } },
+      ]);
+      const think = items.find((it) => it.kind === "think");
+      const tool = items.find((it) => it.kind === "tool");
+      const text = items.find((it) => it.kind === "text");
+      expect(think?.kind === "think" && think.done, `${status}: thinking must be closed`).toBe(true);
+      expect(tool?.kind === "tool" && tool.done, `${status}: tool must be closed`).toBe(true);
+      expect(text?.kind === "text" && !text.live, `${status}: live text must be closed`).toBe(true);
+    }
+
+    // Live statuses must leave open tool and thinking blocks untouched.
+    const liveItems = buildTranscript([
+      { type: "tool_call", data: { tool_call_id: "tc-live", name: "bash", args: { command: "sleep 1" } } },
+      { type: "thinking", data: { content: "Still working" } },
+      { type: "mission_status_changed", data: { status: "active" } },
+    ]);
+    const liveThink = liveItems.find((it) => it.kind === "think");
+    const liveTool = liveItems.find((it) => it.kind === "tool");
+    expect(liveThink?.kind === "think" && liveThink.done).toBe(false);
+    expect(liveTool?.kind === "tool" && liveTool.done).toBe(false);
+  });
+
+  it("nativeChromeBridge.withLiveExecution uses numeric epoch timestamps (handling fractional seconds) and preserves confirmed empty titles", () => {
+    // Lexicographic string ">=" fails here because 'Z' > '.', even though .500Z is 500ms newer.
+    const newerRow: Mission = {
+      id: "m-frac",
+      title: "Half-second newer",
+      status: "awaiting_user",
+      metadata_updated_at: "2026-11-18T08:00:00.500Z",
+    };
+    const olderOwner: Mission = {
+      id: "m-frac",
+      title: "Whole-second older",
+      status: "active",
+      metadata_updated_at: "2026-11-18T08:00:00Z",
+    };
+    const [preservedNewer] = withLiveExecution([newerRow], new Map([[olderOwner.id, olderOwner]]));
+    expect(preservedNewer.title).toBe("Half-second newer");
+    expect(preservedNewer.metadata_updated_at).toBe("2026-11-18T08:00:00.500Z");
+    expect(preservedNewer.status).toBe("active");
+
+    // Reverse: .500Z on owner is strictly newer than Z on row and must win.
+    const [tookNewer] = withLiveExecution([olderOwner], new Map([[newerRow.id, newerRow]]));
+    expect(tookNewer.title).toBe("Half-second newer");
+    expect(tookNewer.metadata_updated_at).toBe("2026-11-18T08:00:00.500Z");
+
+    // Confirmed empty "" title on newer owner must overwrite stale title (not dropped by Boolean(owner.title)).
+    const confirmedEmptyOwner: Mission = {
+      id: "m-empty",
+      title: "",
+      status: "active",
+      metadata_updated_at: "2026-11-18T09:00:00Z",
+    };
+    const staleRow: Mission = {
+      id: "m-empty",
+      title: "Old non-empty title",
+      status: "awaiting_user",
+      metadata_updated_at: "2026-11-18T08:00:00Z",
+    };
+    const [cleared] = withLiveExecution([staleRow], new Map([[confirmedEmptyOwner.id, confirmedEmptyOwner]]));
+    expect(cleared.title).toBe("");
+    expect(cleared.metadata_updated_at).toBe("2026-11-18T09:00:00Z");
+
+    // Confirmed empty "" title on row must NOT be overwritten by an unstamped live owner.
+    const unstampedOwner: Mission = {
+      id: "m-empty",
+      title: "Stale draft",
+      status: "active",
+    };
+    const [keptEmpty] = withLiveExecution([confirmedEmptyOwner], new Map([[unstampedOwner.id, unstampedOwner]]));
+    expect(keptEmpty.title).toBe("");
+    expect(keptEmpty.metadata_updated_at).toBe("2026-11-18T09:00:00Z");
+  });
+
+  it("QueuedMessages filters active transcript IDs via filterQueuedAgainstTranscript while preserving FIFO order", () => {
+    const view = render(() =>
+      QueuedMessages({
+        mission: "m-queue-fifo",
+        delivered: ["msg-delivered-1", "msg-delivered-2"],
+        pending: [
+          { id: "msg-delivered-1", text: "Already in transcript" },
+          { id: "q-first", text: "First surviving follow-up" },
+          { id: "msg-delivered-2", text: "Also delivered" },
+          { id: "q-second", text: "Second surviving follow-up" },
+        ],
+      }),
+    );
+    const texts = Array.from(view.container.querySelectorAll(".queue-text")).map((el) => el.textContent);
+    expect(texts).toEqual(["First surviving follow-up", "Second surviving follow-up"]);
+    view.unmount();
   });
 });

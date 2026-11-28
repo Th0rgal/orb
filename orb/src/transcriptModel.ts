@@ -8,6 +8,7 @@ import {
   orbWireTranscriptSliceStep,
 } from "./orbKernel";
 import { projectTranscriptCounts } from "./clientCore";
+import { isTerminalOrStoppedStatus } from "./clientProjectionMerge";
 import { isCancellationRequestedNotice, isGeneratedRemoteJobStatus, transientNoticeNodeId, type StreamEvent } from "./stream";
 
 export type StreamItem =
@@ -602,7 +603,7 @@ export class TranscriptReducer {
       }
       case "mission_status_changed": {
         const status = str(d.status).toLowerCase();
-        if (["completed", "failed", "not_feasible", "interrupted", "cancelled", "canceled", "acknowledged", "archived"].includes(status)) {
+        if (isTerminalOrStoppedStatus(status)) {
           this.close();
           this.hoistTrailingThoughts();
         }

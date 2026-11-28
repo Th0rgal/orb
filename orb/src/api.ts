@@ -1,4 +1,5 @@
 import { observeCoreMissionTitle } from "./renames";
+import { shouldDisconnectOn401, type AuthErrorSource } from "./clientProjectionMerge";
 import projectHistoryRules from "./projectHistoryRules.json";
 import modelCatalogRules from "./modelSuccessors.json";
 import { nativeInvoke } from "./native";
@@ -1016,7 +1017,8 @@ async function sendRequestOnce<T>(
       normalizeEndpointKey(explicitBase) === normalizeEndpointKey() &&
       headerValue(headers, "Authorization") === `Bearer ${jwt}`;
     if (currentSession) {
-      if (path === "/api/auth/me") {
+      const authErrorSource: AuthErrorSource = path === "/api/auth/me" ? "coreSession" : "upstreamProvider";
+      if (shouldDisconnectOn401(authErrorSource, path === "/api/auth/me")) {
         clearConnection(accountHandoff() ? { persist: false } : undefined);
         throw new Error("401 Unauthorized — reconnect in Settings → Backend");
       }
