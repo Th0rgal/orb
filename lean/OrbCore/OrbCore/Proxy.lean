@@ -3782,7 +3782,7 @@ def recordProxyUsage (store : CoreStore) (nowEpochSec : UInt64) (model provider 
     double-counting proxied runs. -/
 def recordNativeHarnessUsage (store : CoreStore) (nowEpochSec : UInt64)
     (harness model missionId parentMissionId requestedModel : String)
-    (inputTokens outputTokens cacheReadTokens : Nat) : IO Unit := do
+    (inputTokens outputTokens cacheReadTokens : Nat) (ownerUserId : String := "") : IO Unit := do
   let h := harness.trimAscii.toString.toLower
   let provider := match h with
     | "antigravity" | "agy" => "antigravity"
@@ -3795,6 +3795,6 @@ def recordNativeHarnessUsage (store : CoreStore) (nowEpochSec : UInt64)
   let effModel := if model.trimAscii.toString.isEmpty then provider else model.trimAscii.toString
   recordProxyUsage store nowEpochSec effModel provider s!"native:{provider}" "" missionId callerKind
     { input := inputTokens, output := outputTokens, cacheRead := cacheReadTokens }
-    (requestedModel := requestedModel)
+    (requestedModel := requestedModel) (ownerUserId := ownerUserId)
 
 end OrbCore.Proxy

@@ -55,6 +55,20 @@ def authFileMatchesRowId (f : CliAuthFileInfo) (id : String) (member : Bool := f
 /-- Sidecar model namespace for an OAuth file that originally had no prefix. -/
 def vpnModelPrefix (file : String) : String := "orb-vpn-" ++ fileDigest file
 
+private def isUuidLike (s : String) : Bool :=
+  s.length == 36 && (s.splitOn "-").length == 5
+
+/-- True when an auth file carries a strong explicit per-row owner binding (`sandboxed_provider_id`,
+    `orb-<type>-<id>` prefix, or UUID prefix) belonging to a different account row than `account`.
+    Never bypassed even when `own.isEmpty` (`PROV09`). -/
+def fileExplicitlyOwnedByOtherId (f : CliAuthFileInfo) (account : String) : Bool :=
+  let spId := f.sandboxedProviderId.trimAscii.toString
+  let pfx := f.prefixId.trimAscii.toString
+  let orbPfx := if f.authType.isEmpty then "" else s!"orb-{f.authType}-{idWithoutHyphens account}"
+  (!spId.isEmpty && spId != account) ||
+  (!f.authType.isEmpty && pfx.startsWith s!"orb-{f.authType}-" && pfx != orbPfx) ||
+  (isUuidLike pfx && pfx != account)
+
 /-- True when an auth file carries an explicit per-row owner prefix or `sandboxed_provider_id`
     that belongs to a different account row than `account`. Unprefixed shared files and generic
     `cliproxyapi:<provider>` / `orb-vpn-<hash>` files are not owned by another row. -/
@@ -94,7 +108,10 @@ def matchCredential? (files : Array CliAuthFileInfo) (account : String) (member 
   let mut possible : Array CliAuthFileInfo := #[]
   let mut exactIdentity := false
   if !named.isEmpty then
-    let byName := files.filter (fun f => f.fileName == named && (own.isEmpty || !fileOwnedByOtherRow f account))
+    let byName := files.filter (fun f =>
+      f.fileName == named &&
+      !fileExplicitlyOwnedByOtherId f account &&
+      (own.isEmpty || !fileOwnedByOtherRow f account))
     if !byName.isEmpty then
       possible := byName
       exactIdentity := true

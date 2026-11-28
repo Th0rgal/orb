@@ -120,6 +120,7 @@ structure ProviderHubState where
   usageEntries    : Array CachedUsageEntry := #[]
   usageGeneration : Nat := 0
   refreshingProviderIds : Array String := #[]
+  inFlightUsageTasks : Array (String × Task (Except IO.Error (JVal × CachedUsageEntry × UInt64))) := #[]
   loginSessions   : Array CliLoginSession := #[]
   catalogRefreshedSec : UInt64 := 0
 
@@ -2182,13 +2183,9 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
       match ← rawReq "POST" "https://api.openai.com/v1/chat/completions" hdrs probeBody 6000 65536 with
       | .ok resp =>
         extraFields := extraFields.push ("status_code", JVal.nat resp.status)
-        if resp.status == 401 || resp.status == 403 then
-          statusStr := "needs_reauth"
-        else if resp.status < 200 || resp.status ≥ 300 then
-          statusStr := "error"
-          extraFields := extraFields.push ("error", .str s!"OpenAI API returned HTTP {resp.status}")
         if let some org := findHeaderCI? resp.headers "openai-organization" then
           extraFields := extraFields.push ("organization", .str org.trimAscii.toString)
+        let mut sawRateLimitHdrs := false
         for (hName, fName) in #[
           ("x-ratelimit-limit-requests", "requests_limit"),
           ("x-ratelimit-remaining-requests", "requests_remaining"),
@@ -2198,7 +2195,15 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
           ("x-ratelimit-reset-tokens", "tokens_reset")
         ] do
           if let some v := findHeaderCI? resp.headers hName then
+            sawRateLimitHdrs := true
             extraFields := extraFields.push (fName, .str v.trimAscii.toString)
+        if resp.status == 401 || resp.status == 403 then
+          statusStr := "needs_reauth"
+        else if resp.status == 429 && sawRateLimitHdrs then
+          pure ()
+        else if resp.status < 200 || resp.status ≥ 300 then
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str s!"OpenAI API returned HTTP {resp.status}")
       | .error _ =>
         statusStr := "error"
         extraFields := extraFields.push ("error", .str "Failed to reach OpenAI API")
@@ -2224,12 +2229,9 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
       match ← rawReq "POST" "https://api.anthropic.com/v1/messages" hdrs probeBody 6000 65536 with
       | .ok resp =>
         extraFields := extraFields.push ("status_code", JVal.nat resp.status)
-        if resp.status == 401 || resp.status == 403 then
-          statusStr := "needs_reauth"
-        else if resp.status < 200 || resp.status ≥ 300 then
-          msgProbeErr? := some s!"Anthropic API returned HTTP {resp.status}"
         if let some orgId := findHeaderCI? resp.headers "anthropic-organization-id" then
           extraFields := extraFields.push ("organization_id", .str orgId.trimAscii.toString)
+        let mut sawRateLimitHdrs := false
         for (hName, fName) in #[
           ("anthropic-ratelimit-unified-status", "unified_status"),
           ("anthropic-ratelimit-unified-reset", "unified_reset"),
@@ -2251,8 +2253,10 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
           ("anthropic-ratelimit-output-tokens-remaining", "output_tokens_remaining")
         ] do
           if let some v := findHeaderCI? resp.headers hName then
+            sawRateLimitHdrs := true
             extraFields := extraFields.push (fName, .str v.trimAscii.toString)
         if let some u5 := findHeaderCI? resp.headers "anthropic-ratelimit-unified-5h-utilization" then
+          sawRateLimitHdrs := true
           let u5Trim := u5.trimAscii.toString
           let pct5 := utilizationFractionToPercent u5Trim
           let r5 := (findHeaderCI? resp.headers "anthropic-ratelimit-unified-5h-reset").map (·.trimAscii.toString)
@@ -2261,6 +2265,7 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
           if let some rv := r5 then extraFields := extraFields.push ("unified_5h_reset", .str rv)
           optWindows := optWindows.push (buildOptimizeWindow "5h" "5-hour" "utilization_pct" "anthropic_unified_headers" pct5 18000 r5Iso)
         if let some u7 := findHeaderCI? resp.headers "anthropic-ratelimit-unified-7d-utilization" then
+          sawRateLimitHdrs := true
           let u7Trim := u7.trimAscii.toString
           let pct7 := utilizationFractionToPercent u7Trim
           let r7 := (findHeaderCI? resp.headers "anthropic-ratelimit-unified-7d-reset").map (·.trimAscii.toString)
@@ -2269,6 +2274,12 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
           if let some rv := r7 then extraFields := extraFields.push ("unified_7d_reset", .str rv)
           optWindows := optWindows.push (buildOptimizeWindow "7d" "7-day" "utilization_pct" "anthropic_unified_headers" pct7 604800 r7Iso)
         primaryWin := selectPrimaryOptimizeWindow optWindows
+        if resp.status == 401 || resp.status == 403 then
+          statusStr := "needs_reauth"
+        else if resp.status == 429 && (sawRateLimitHdrs || !optWindows.isEmpty) then
+          pure ()
+        else if resp.status < 200 || resp.status ≥ 300 then
+          msgProbeErr? := some s!"Anthropic API returned HTTP {resp.status}"
       | .error _ =>
         msgProbeErr? := some "Failed to reach Anthropic usage API"
       -- Model-specific weekly limits (Opus, Sonnet, Fable, ...) and OAuth 5h/7d fallback when
@@ -2522,11 +2533,7 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
     match ← rawReq "POST" "https://api.cerebras.ai/v1/chat/completions" hdrs probeBody 6000 65536 with
     | .ok resp =>
       extraFields := extraFields.push ("status_code", JVal.nat resp.status)
-      if resp.status == 401 || resp.status == 403 then
-        statusStr := "needs_reauth"
-      else if resp.status < 200 || resp.status ≥ 300 then
-        statusStr := "error"
-        extraFields := extraFields.push ("error", .str s!"Cerebras API returned HTTP {resp.status}")
+      let mut sawRateLimitHdrs := false
       for (hName, fName) in #[
         ("x-ratelimit-limit-requests-day", "requests_limit_day"),
         ("x-ratelimit-remaining-requests-day", "requests_remaining_day"),
@@ -2536,7 +2543,15 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
         ("x-ratelimit-reset-tokens-minute", "tokens_reset_minute")
       ] do
         if let some v := findHeaderCI? resp.headers hName then
+          sawRateLimitHdrs := true
           extraFields := extraFields.push (fName, .str v.trimAscii.toString)
+      if resp.status == 401 || resp.status == 403 then
+        statusStr := "needs_reauth"
+      else if resp.status == 429 && sawRateLimitHdrs then
+        pure ()
+      else if resp.status < 200 || resp.status ≥ 300 then
+        statusStr := "error"
+        extraFields := extraFields.push ("error", .str s!"Cerebras API returned HTTP {resp.status}")
     | .error _ =>
       statusStr := "error"
       extraFields := extraFields.push ("error", .str "Failed to reach Cerebras API")
@@ -3122,15 +3137,48 @@ private def finishUsageRefreshWithResult (hub : ProviderRuntimeHub) (store : Cor
   let merged ← hub.mu.atomically do
     let st ← get
     let cleared := if releaseClaim then st.refreshingProviderIds.filter (· != hp.id) else st.refreshingProviderIds
+    let clearedTasks := if releaseClaim then st.inFlightUsageTasks.filter (fun (pid, _) => pid != hp.id) else st.inFlightUsageTasks
     let prev? := st.usageEntries.find? (fun e => e.providerId == hp.id)
     let entry := mergeUsageRefreshResult prev? hp.id fresh ts tsIso
     if st.usageGeneration == generation then
       let others := st.usageEntries.filter (fun e => e.providerId != hp.id)
-      set { st with usageEntries := others.push entry, refreshingProviderIds := cleared }
+      set { st with usageEntries := others.push entry, refreshingProviderIds := cleared, inFlightUsageTasks := clearedTasks }
     else if releaseClaim then
-      set { st with refreshingProviderIds := cleared }
+      set { st with refreshingProviderIds := cleared, inFlightUsageTasks := clearedTasks }
     return entry
   return (fresh, merged, ts)
+
+/-- Singleflight task joiner for provider usage refreshes (`PROV06`). If a refresh for `hp.id` is
+    already running, returns its existing `Task` so callers await one upstream probe; otherwise
+    claims `hp.id`, spawns a single dedicated task, registers it atomically, and returns it. -/
+private def ensureUsageRefreshTask (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
+    (hp : HydratedProvider) : IO (Task (Except IO.Error (JVal × CachedUsageEntry × UInt64))) :=
+  hub.mu.atomically do
+    let st ← get
+    if let some (_, existing) := st.inFlightUsageTasks.find? (fun (pid, _) => pid == hp.id) then
+      return existing
+    let generation := st.usageGeneration
+    let updatedEntries := st.usageEntries.map (fun e => if e.providerId == hp.id then { e with refreshing := true } else e)
+    let nextIds := if st.refreshingProviderIds.contains hp.id then st.refreshingProviderIds else st.refreshingProviderIds.push hp.id
+    let task ← IO.asTask (prio := .dedicated) (finishUsageRefreshWithResult hub store workingDir hp generation (releaseClaim := true))
+    set { st with
+      usageEntries := updatedEntries
+      refreshingProviderIds := nextIds
+      inFlightUsageTasks := st.inFlightUsageTasks.push (hp.id, task)
+    }
+    return task
+
+private def awaitSingleflightUsageRefresh (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
+    (hp : HydratedProvider) : IO (JVal × CachedUsageEntry × UInt64) := do
+  let task ← ensureUsageRefreshTask hub store workingDir hp
+  match ← IO.wait task with
+  | .ok res => return res
+  | .error _ =>
+    let ts ← nowEpoch
+    let tsIso := formatEpochIso8601Utc ts
+    let errJv : JVal := .obj #[("provider_type", .str hp.providerType), ("provider_name", .str hp.name), ("status", .str "error"), ("error", .str "Provider usage probe failed")]
+    let entry := mergeUsageRefreshResult none hp.id errJv ts tsIso
+    return (errJv, entry, ts)
 
 private def finishUsageRefresh (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
     (hp : HydratedProvider) (generation : Nat) : IO Unit := do
@@ -3138,8 +3186,7 @@ private def finishUsageRefresh (hub : ProviderRuntimeHub) (store : CoreStore) (w
 
 private def refreshProviderUsageAsync (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
     (hp : HydratedProvider) : IO Unit := do
-  if let some generation ← claimUsageRefresh hub hp then
-    let _ ← IO.asTask (prio := .dedicated) (finishUsageRefresh hub store workingDir hp generation)
+  discard <| ensureUsageRefreshTask hub store workingDir hp
 
 /-- One pass of the background usage upkeep: refresh enabled observation-only adapters
     with credentials whose entry is missing or older than `refreshAfterSecs`, one at a time,
@@ -3354,7 +3401,8 @@ private def queryTotalsSince (store : CoreStore) (sinceIso? : Option String)
 private def queryGroupedUsageBuckets (store : CoreStore) (colExpr : String) (sinceIso? : Option String) (limit : Nat)
     (callerUserId : String) (effAdmin : Bool) (qMap : Array (String × String))
     (labelExpr? : Option String := none) (fromClause : String := "proxy_usage")
-    (nullKeyVal : Option String := some "unknown") (nullLabelVal : Option String := none) : IO (Except String (Array JVal)) := do
+    (nullKeyVal : Option String := some "unknown") (nullLabelVal : Option String := none)
+    (extraWhereSql : String := "") : IO (Except String (Array JVal)) := do
   let (whereSql, baseArgs) := mkUsageWhere sinceIso? callerUserId effAdmin qMap
   let limParam := s!"?{baseArgs.size + 1}"
   let args := baseArgs.push (toString limit)
@@ -3362,7 +3410,7 @@ private def queryGroupedUsageBuckets (store : CoreStore) (colExpr : String) (sin
   let sql :=
     s!"SELECT {colExpr} AS k, {lblCol} AS lbl, COUNT(*), COALESCE(SUM(proxy_usage.input_tokens),0), COALESCE(SUM(proxy_usage.output_tokens),0), " ++
     s!"COALESCE(SUM(proxy_usage.cache_read_tokens),0), COALESCE(SUM(proxy_usage.cache_creation_tokens),0), COALESCE(SUM(proxy_usage.reasoning_tokens),0), COALESCE(SUM(proxy_usage.cost_cents),0) " ++
-    s!"FROM {fromClause} {whereSql} GROUP BY k ORDER BY SUM(proxy_usage.input_tokens + proxy_usage.output_tokens) DESC LIMIT {limParam};"
+    s!"FROM {fromClause} {whereSql}{extraWhereSql} GROUP BY k ORDER BY SUM(proxy_usage.input_tokens + proxy_usage.output_tokens) DESC LIMIT {limParam};"
   match ← execParamQuery store.missionsDb sql args with
   | .error e => return .error e
   | .ok rs =>
@@ -3502,9 +3550,18 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
   let .ok bySource ← queryGroupedUsageBuckets store usageSourceSqlExpr winStartIso? topLimit callerUserId effAdmin qMap
     (labelExpr? := some "CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 'Harness' ELSE 'Router' END")
     | return dbFail "by_source"
+  let .ok byRoute ← queryGroupedUsageBuckets store
+    "CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 'harness_direct' ELSE 'proxy' END"
+    winStartIso? topLimit callerUserId effAdmin qMap
+    (labelExpr? := some "CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 'Harness direct' ELSE 'Proxy' END")
+    | return dbFail "by_route"
   let .ok byBackend ← queryGroupedUsageBuckets store "COALESCE(NULLIF(m.backend,''), 'proxy')" winStartIso? topLimit callerUserId effAdmin qMap
     (fromClause := "proxy_usage LEFT JOIN missions m ON m.id = proxy_usage.mission_id")
     | return dbFail "by_backend"
+  let .ok byApiKey ← queryGroupedUsageBuckets store "proxy_usage.api_key_id" winStartIso? topLimit callerUserId effAdmin qMap
+    (labelExpr? := some "COALESCE(NULLIF(proxy_usage.api_key_name,''), proxy_usage.api_key_id)")
+    (extraWhereSql := " AND COALESCE(proxy_usage.api_key_id,'')<>''")
+    | return dbFail "by_api_key"
   let .ok byProvider ← queryGroupedUsageBuckets store "COALESCE(NULLIF(proxy_usage.provider,''),'unknown')" winStartIso? topLimit callerUserId effAdmin qMap
     | return dbFail "by_provider"
   let .ok byModel ← queryModelUsageBuckets store winStartIso? topLimit callerUserId effAdmin qMap
@@ -3545,7 +3602,7 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
 
   let mut byDay : Array JVal := #[]
   let .ok drs ← execParamQuery store.missionsDb
-      s!"SELECT substr(proxy_usage.timestamp,1,10) AS d, COUNT(*), COALESCE(SUM(proxy_usage.input_tokens),0), COALESCE(SUM(proxy_usage.output_tokens),0), COALESCE(SUM(proxy_usage.cache_read_tokens),0), COALESCE(SUM(proxy_usage.cache_creation_tokens),0), COALESCE(SUM(proxy_usage.reasoning_tokens),0), COALESCE(SUM(proxy_usage.cost_cents),0) FROM proxy_usage {effWhere} GROUP BY d ORDER BY d DESC LIMIT ?{dArgs.size + 1};"
+      s!"SELECT substr(proxy_usage.timestamp,1,10) AS d, COUNT(*), COALESCE(SUM(proxy_usage.input_tokens),0), COALESCE(SUM(proxy_usage.output_tokens),0), COALESCE(SUM(proxy_usage.cache_read_tokens),0), COALESCE(SUM(proxy_usage.cache_creation_tokens),0), COALESCE(SUM(proxy_usage.reasoning_tokens),0), COALESCE(SUM(proxy_usage.cost_cents),0), COALESCE(SUM(CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 0 ELSE 1 END),0) FROM proxy_usage {effWhere} GROUP BY d ORDER BY d DESC LIMIT ?{dArgs.size + 1};"
       (dArgs.push (toString dayLimit)) | return dbFail "by_day"
   for i in [1:drs.size] do
     let r := drs[i]!
@@ -3556,7 +3613,7 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
     let ckPairs := (dayCallers.find? (fun (dk, _) => dk == dKey)).map (·.2) |>.getD #[]
     byDay := byDay.push (.obj (#[
       ("day", .str dKey),
-      ("router_requests", JVal.nat (n 1)),
+      ("router_requests", JVal.nat (n 8)),
       ("by_caller_kind", .obj ckPairs),
       ("totals", dayTot)
     ] ++ dayPairs))
@@ -3581,7 +3638,7 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
         | none =>
           hourCallers := hourCallers.push (h, #[(ck, JVal.nat c)])
     let .ok hrs ← execParamQuery store.missionsDb
-        s!"SELECT substr(proxy_usage.timestamp,1,13) AS h, COUNT(*), COALESCE(SUM(proxy_usage.input_tokens),0), COALESCE(SUM(proxy_usage.output_tokens),0), COALESCE(SUM(proxy_usage.cache_read_tokens),0), COALESCE(SUM(proxy_usage.cache_creation_tokens),0), COALESCE(SUM(proxy_usage.reasoning_tokens),0), COALESCE(SUM(proxy_usage.cost_cents),0) FROM proxy_usage {effWhere} GROUP BY h ORDER BY h DESC LIMIT 168;"
+        s!"SELECT substr(proxy_usage.timestamp,1,13) AS h, COUNT(*), COALESCE(SUM(proxy_usage.input_tokens),0), COALESCE(SUM(proxy_usage.output_tokens),0), COALESCE(SUM(proxy_usage.cache_read_tokens),0), COALESCE(SUM(proxy_usage.cache_creation_tokens),0), COALESCE(SUM(proxy_usage.reasoning_tokens),0), COALESCE(SUM(proxy_usage.cost_cents),0), COALESCE(SUM(CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 0 ELSE 1 END),0) FROM proxy_usage {effWhere} GROUP BY h ORDER BY h DESC LIMIT 168;"
         dArgs | return dbFail "by_hour"
     for i in [1:hrs.size] do
       let r := hrs[i]!
@@ -3592,11 +3649,11 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
       let ckPairs := (hourCallers.find? (fun (hk, _) => hk == hKey)).map (·.2) |>.getD #[]
       byHour := byHour.push (.obj (#[
         ("hour", .str hKey),
-        ("router_requests", JVal.nat (n 1)),
+        ("router_requests", JVal.nat (n 8)),
         ("by_caller_kind", .obj ckPairs)
       ] ++ hourPairs))
     let .ok rrs ← execParamQuery store.missionsDb
-        s!"SELECT proxy_usage.timestamp, COALESCE(proxy_usage.mission_id,''), COALESCE(proxy_usage.provider,''), COALESCE(proxy_usage.account_id,''), proxy_usage.model, proxy_usage.input_tokens, proxy_usage.output_tokens, proxy_usage.cache_read_tokens, proxy_usage.cache_creation_tokens, proxy_usage.reasoning_tokens, proxy_usage.cost_cents, COALESCE(proxy_usage.caller_kind,''), COALESCE(proxy_usage.purpose,''), COALESCE(NULLIF(m.backend,''), 'proxy') FROM proxy_usage LEFT JOIN missions m ON m.id = proxy_usage.mission_id {effWhere} ORDER BY proxy_usage.id DESC LIMIT 25;"
+        s!"SELECT proxy_usage.timestamp, COALESCE(proxy_usage.mission_id,''), COALESCE(proxy_usage.provider,''), COALESCE(proxy_usage.account_id,''), proxy_usage.model, proxy_usage.input_tokens, proxy_usage.output_tokens, proxy_usage.cache_read_tokens, proxy_usage.cache_creation_tokens, proxy_usage.reasoning_tokens, proxy_usage.cost_cents, COALESCE(proxy_usage.caller_kind,''), COALESCE(proxy_usage.purpose,''), COALESCE(NULLIF(m.backend,''), 'proxy'), COALESCE(proxy_usage.api_key_id,''), COALESCE(proxy_usage.api_key_name,'') FROM proxy_usage LEFT JOIN missions m ON m.id = proxy_usage.mission_id {effWhere} ORDER BY proxy_usage.id DESC LIMIT 25;"
         dArgs | return dbFail "recent"
     for i in [1:rrs.size] do
       let r := rrs[i]!
@@ -3605,7 +3662,9 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
       let mid := (r[1]?).getD ""
       let aid := (r[3]?).getD ""
       let bkd := ((r[13]?).getD "proxy").trimAscii.toString
-      let srcStr := if aid.startsWith "native:" then "harness" else "proxy"
+      let akId := ((r[14]?).getD "").trimAscii.toString
+      let akName := ((r[15]?).getD "").trimAscii.toString
+      let srcStr := if aid.startsWith "native:" then "harness" else "router"
       recent := recent.push (.obj #[
         ("timestamp", .str ((r[0]?).getD nowIso)),
         ("source", .str srcStr),
@@ -3617,8 +3676,8 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
         ("account_label", .null),
         ("account_bound", .bool (!aid.isEmpty)),
         ("model", .str ((r[4]?).getD "")),
-        ("api_key_id", .null),
-        ("api_key_name", .null),
+        ("api_key_id", if akId.isEmpty then .null else .str akId),
+        ("api_key_name", if akId.isEmpty || akName.isEmpty then .null else .str akName),
         ("caller_kind", .str ((r[11]?).getD "mission")),
         ("purpose", .str ((r[12]?).getD "turn")),
         ("input_tokens", JVal.nat inp),
@@ -3630,11 +3689,6 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
         ("recorded_cost_cents", JVal.nat cost),
         ("estimated_cost_cents", JVal.nat cost)
       ])
-
-  let totPairs := totals.asObj?.getD #[]
-  let byRoute : Array JVal :=
-    if totals.fieldNat? "events" == some 0 then #[]
-    else #[.obj (#[("key", .str "proxy"), ("label", .str "Proxy")] ++ totPairs)]
 
   return .ok (.obj #[
     ("window", .str win),
@@ -3650,7 +3704,7 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
     ("by_provider", .arr byProvider),
     ("by_account", .arr byAccount),
     ("by_model", .arr byModel),
-    ("by_api_key", .arr #[]),
+    ("by_api_key", .arr byApiKey),
     ("by_caller_kind", .arr byCaller),
     ("by_purpose", .arr byPurpose),
     ("by_mission", .arr byMission),
@@ -3663,7 +3717,7 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
       ("providers", .arr (byProvider.filterMap (fun b => b.field? "key"))),
       ("models", .arr (byModel.filterMap (fun b => b.field? "key"))),
       ("caller_kinds", .arr (byCaller.filterMap (fun b => b.field? "key"))),
-      ("api_keys", .arr #[])
+      ("api_keys", .arr (byApiKey.filterMap (fun b => b.field? "key")))
     ])
   ])
 
@@ -3880,9 +3934,9 @@ def reconcileCliLoginCompletion
   let files ← scanCliProxyAuthFiles
   let providers ← loadHydratedProviders store workingDir
   let target? := sess.targetProvId?.bind (fun id => providers.find? (fun hp => hp.id == id))
-  let targetTypeUnique (hp : HydratedProvider) : Bool :=
-    (files.filter (fun f => !f.disabled && !f.accessToken.isEmpty &&
-      f.fileName != hp.oauthFile && providerTypeMatchesAuthType hp.providerType f.authType)).size == 1
+  let newTypedFiles := files.filter fun f =>
+    f.authType == sess.authFileType && !f.disabled && !f.accessToken.isEmpty &&
+    !(sess.beforeFiles.contains (f.fileName, f.fingerprint))
   let emailConflictFor (hp : HydratedProvider) (f : CliAuthFileInfo) : Bool :=
     let exp := hp.accountEmail.trimAscii.toString.toLower
     let got := f.email.trimAscii.toString.toLower
@@ -3899,20 +3953,18 @@ def reconcileCliLoginCompletion
         let typeOk := providerTypeMatchesAuthType hp.providerType f.authType
         let idOk := f.prefixId == hp.id || f.sandboxedProviderId == hp.id || f.accountId == hp.id
         let emailOk := !hp.accountEmail.isEmpty && !f.email.isEmpty && hp.accountEmail.toLower == f.email.toLower
-        let sidecarOk := targetTypeUnique hp &&
+        let sidecarOk := newTypedFiles.size == 1 &&
           (f.prefixId == s!"cliproxyapi:{hp.providerType}" || f.accountId == s!"cliproxyapi:{hp.providerType}" ||
             f.prefixId.isEmpty && f.accountId.isEmpty)
         typeOk && (idOk || emailOk || sidecarOk)
   let matchedFiles := files.filter candidate
   let directFileConflict? : Option (HydratedProvider × CliAuthFileInfo) :=
     target?.bind fun hp =>
-      (files.find? fun f =>
-        f.authType == sess.authFileType && !f.disabled && !f.accessToken.isEmpty &&
-        !(sess.beforeFiles.contains (f.fileName, f.fingerprint)) &&
+      (newTypedFiles.find? fun f =>
         emailConflictFor hp f &&
         (match sess.routedFile? with
          | some file => f.fileName == file
-         | none => f.fileName == hp.oauthFile || f.prefixId == hp.id || f.sandboxedProviderId == hp.id || f.accountId == hp.id)).map (fun f => (hp, f))
+         | none => newTypedFiles.size == 1 || f.fileName == hp.oauthFile || f.prefixId == hp.id || f.sandboxedProviderId == hp.id || f.accountId == hp.id)).map (fun f => (hp, f))
   let conflictingTargetFile? : Option (HydratedProvider × CliAuthFileInfo) :=
     directFileConflict?.orElse fun _ =>
       target?.bind fun hp =>
@@ -5669,29 +5721,7 @@ def dispatchProviderAndAiRoute
             ("status", .str "pending"),
             ("cached", .bool false)
           ])))
-        if !force then
-          match ← claimUsageRefresh hub hp with
-          | none =>
-            if let some hit := hit? then
-              return some (jsonResp 200 (projectUsage (decorateCachedUsage hit nowSec)))
-            let generation ← hub.mu.atomically (do return (← get).usageGeneration)
-            let (live, mergedEntry, ts) ← finishUsageRefreshWithResult hub store workingDir hp generation (releaseClaim := false)
-            let replyPayload :=
-              if mergedEntry.lastError?.isSome && mergedEntry.lastSuccessSec?.isSome then
-                decorateCachedUsage mergedEntry ts
-              else
-                live
-            return some (jsonResp 200 (projectUsage replyPayload))
-          | some generation =>
-            let (live, mergedEntry, ts) ← finishUsageRefreshWithResult hub store workingDir hp generation
-            let replyPayload :=
-              if mergedEntry.lastError?.isSome && mergedEntry.lastSuccessSec?.isSome then
-                decorateCachedUsage mergedEntry ts
-              else
-                live
-            return some (jsonResp 200 (projectUsage replyPayload))
-        let generation ← hub.mu.atomically (do return (← get).usageGeneration)
-        let (live, mergedEntry, ts) ← finishUsageRefreshWithResult hub store workingDir hp generation (releaseClaim := false)
+        let (live, mergedEntry, ts) ← awaitSingleflightUsageRefresh hub store workingDir hp
         let replyPayload :=
           if mergedEntry.lastError?.isSome && mergedEntry.lastSuccessSec?.isSome then
             decorateCachedUsage mergedEntry ts
@@ -5871,8 +5901,7 @@ def dispatchProviderAndAiRoute
             (maxOutcomeId := 0)
             (clearDisabledByProvider := false)
             (fallbackFence? := some hub.legacyClearFence)
-        let generation ← hub.mu.atomically (do return (← get).usageGeneration)
-        let (live, mergedEntry, ts) ← finishUsageRefreshWithResult hub store workingDir hp generation (releaseClaim := false)
+        let (live, mergedEntry, ts) ← awaitSingleflightUsageRefresh hub store workingDir hp
         let replyPayload :=
           if mergedEntry.lastError?.isSome && mergedEntry.lastSuccessSec?.isSome then
             decorateCachedUsage mergedEntry ts
