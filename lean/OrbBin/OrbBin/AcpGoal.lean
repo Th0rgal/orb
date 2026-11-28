@@ -36,15 +36,21 @@ def hasAcpGoalCompletionMarker (text : String) : Bool := Id.run do
   if last != acpGoalCompletionMarker && last != acpGoalCompletionMarker ++ "\r" then return false
   let mut fence : Option (Char × Nat) := none
   for line in lines.pop do
-    let chars := line.trimAsciiStart.toString.toList
-    for c in ['`', '~'] do
-      let size := (chars.takeWhile (· == c)).length
-      if size >= 3 then
-        match fence with
-        | none => fence := some (c, size)
-        | some (opener, width) =>
-          if c == opener && size >= width && (chars.drop size).all Char.isWhitespace then
-            fence := none
+    let rawChars := line.toList
+    let leadingSpaces := (rawChars.takeWhile (· == ' ')).length
+    if leadingSpaces <= 3 then
+      let chars := rawChars.drop leadingSpaces
+      for c in ['`', '~'] do
+        let size := (chars.takeWhile (· == c)).length
+        if size >= 3 then
+          let rest := chars.drop size
+          match fence with
+          | none =>
+            if c != '`' || !rest.any (· == '`') then
+              fence := some (c, size)
+          | some (opener, width) =>
+            if c == opener && size >= width && rest.all Char.isWhitespace then
+              fence := none
   return fence.isNone
 
 /-- Format an OpenCode ACP Goal prompt so `opencode acp` executes a real turn instead of
@@ -72,7 +78,7 @@ def acpGoalEmptyOutputError : String :=
 
 /-- Pure state-machine transition at the end of an OpenCode ACP Goal round:
     1. Stop cleanly when the user requested stop or ACP returned `stopReason = "cancelled"`.
-    2. Fail closed when the round produced neither non-whitespace output nor tool/thought activity.
+    2. Fail closed when the round produced neither non-whitespace output nor tool activity.
     3. Finish cleanly when the completion marker appears on the standalone final line outside code fences.
     4. Finish cleanly when `round + 1 ≥ maxRounds` (hard continuation budget cap).
     5. Otherwise continue with `nextRound = round + 1`, `nextReqId = 100 + nextRound`,
@@ -101,11 +107,8 @@ def stepAcpGoalRound
     - Empty flag emits `#["--", prompt]` (POSIX end-of-options separator).
     - Separate flag (e.g. `"--"`, `"-p"`, `"--prompt"`) emits `#[flag, prompt]`. -/
 def bindFlagPromptArg (flag prompt : String) : Array String :=
-  if flag.endsWith '=' then
-    #[flag ++ prompt]
-  else if flag.isEmpty then
-    #["--", prompt]
-  else
-    #[flag, prompt]
+  if flag.endsWith '=' then #[flag ++ prompt]
+  else if flag.isEmpty then #["--", prompt]
+  else #[flag, prompt]
 
 end OrbBin.AcpGoal

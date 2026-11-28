@@ -1067,6 +1067,12 @@ def runOpenCodeAcpTests : IO Unit := do
     (hasAcpGoalCompletionMarker "All done.\r\n<!-- GOAL_COMPLETE -->\r\n")
   assertTrue "hasAcpGoalCompletionMarker rejects marker inside code fence"
     (!hasAcpGoalCompletionMarker "```md\n<!-- GOAL_COMPLETE -->\n")
+  assertTrue "hasAcpGoalCompletionMarker ignores 4-space-indented fence closer inside fence"
+    (!hasAcpGoalCompletionMarker "```md\n    ```\n<!-- GOAL_COMPLETE -->\n")
+  assertTrue "hasAcpGoalCompletionMarker accepts 3-space-indented fence closer"
+    (hasAcpGoalCompletionMarker "```md\n   ```\n<!-- GOAL_COMPLETE -->\n")
+  assertTrue "hasAcpGoalCompletionMarker ignores inline backtick code span at column 0"
+    (hasAcpGoalCompletionMarker "```<!-- GOAL_COMPLETE -->``` is the marker.\n<!-- GOAL_COMPLETE -->\n")
   assertTrue "hasAcpGoalCompletionMarker rejects mid-message marker"
     (!hasAcpGoalCompletionMarker "<!-- GOAL_COMPLETE -->\nmore text")
   assertTrue "formatAcpGoalPrompt round 0 never starts with /goal"
