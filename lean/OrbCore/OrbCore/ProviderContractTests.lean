@@ -4768,7 +4768,7 @@ private def r21Round3Contract
     IO.sleep 30
     upHub.mu.atomically do
       modify fun s => { s with
-        usageGeneration := s.usageGeneration + 1
+        usageGenerations := (s.usageGenerations.filter (·.1 != upId)).push (upId, 1)
         usageEntries := s.usageEntries.filter (·.providerId != upId)
         refreshingProviderIds := s.refreshingProviderIds.filter (· != upId)
         inFlightUsageTasks := s.inFlightUsageTasks.filter (fun (pid, _, _) => pid != upId)
@@ -4817,6 +4817,222 @@ private def r21Round3Contract
 
   return failures
 
+/-- Round 4 adversarial regression coverage for R21:
+    1) PROV11: Re-enrolling a previously deleted/disabled sidecar file completes immediately.
+    2) PROV06: Per-provider usageGenerations: login completion for A does NOT drop or duplicate
+       in-flight singleflight refresh for unrelated provider B.
+    3) HTTP-08/HTTP-09/PROV07: Cross-mission X-Sandboxed-Execution-Key spoofing by memberA targeting
+       memberB's mission neither exposes memberB's mission metadata nor pollutes memberB's views.
+    4) HTTP-08/PROV06: Headerless HTTP 429 supersedes stale 200 healthy cache with pct_remaining=0,
+       last_failure_reason=rate_limited_or_quota, and sample_count=1 on /api/model-routing/health.
+    5) PROV10/PROV09: Persisted rejected_oauth_refresh_fingerprint surfaces needs_reauth/auth_failed
+       on fresh hub (post-restart); `{authType}-sandboxed-{uuidA}.json` is protected from UUID row B.
+    6) SEC-12/Pacing: recordObservedHeaders + tryAcquireTargetSlot + renderResolvedChainJson align on
+       pacingAccountKey tgt when pacingAccountKey != tgt.accountId. -/
+private def r21Round4Contract
+    (r21App : CoreAppState) (r21Hub : ProviderRuntimeHub) (r21Tracker : ProviderHealthTracker)
+    (r21Cds : IO.Ref (Array AccountCooldown)) (store : CoreStore) (root adminJwt memberAJwt memberBJwt : String)
+    (memberBId : String) (tsRecent : String) (wallNow : UInt64) : IO (Array String) := do
+  let mut failures : Array String := #[]
+  let getStatusJson := fun (a : CoreAppState) (tok path : String) => do
+    let raw := s!"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {tok}\r\n\r\n"
+    let .ok req := parseRequest raw.toUTF8 none | throw (IO.userError s!"r21r4 parse failed: {path}")
+    let .ok resp ← dispatchCoreRequest a req wallNow | throw (IO.userError s!"r21r4 upgrade: {path}")
+    return (resp.status, (OrbBin.Json.parse (String.fromUTF8! resp.body)).toOption.getD .null)
+
+  -- 1. PROV11: Re-enrolling a previously disabled orphan file (not in enabled-only beforeFiles) completes!
+  let reEnrollFile := s!"{root}/auth-empty/kimi-r4-reenroll.json"
+  IO.FS.writeFile reEnrollFile "{\"type\":\"kimi\",\"email\":\"reenroll@fixture.invalid\",\"access_token\":\"tok-old\",\"disabled\":true}"
+  let expectedReId := fileAccountId "kimi" "kimi-r4-reenroll.json"
+  try
+    let beforeEn := ((← scanCliProxyAuthFiles).filter (fun af => !af.disabled)).map (fun af => (af.fileName, af.fingerprint))
+    IO.FS.writeFile reEnrollFile "{\"type\":\"kimi\",\"email\":\"reenroll@fixture.invalid\",\"access_token\":\"tok-new\",\"disabled\":false}"
+    let reSess : CliLoginSession := {
+      sessionId := "r4-reenroll", providerSlug := "kimi", authFileType := "kimi",
+      targetProvId? := none, stateToken := "st-re", authUrl := "u", flow := "device",
+      createdSec := wallNow, beforeFiles := beforeEn, userId := ""
+    }
+    let reRes ← reconcileCliLoginCompletion r21Hub store root r21Cds (some r21Tracker) reSess wallNow
+    if reRes.status != "completed" || (← getAIProvider? store expectedReId).isNone then
+      failures := failures.push s!"R21 R4 PROV11 re-enrollment of disabled file failed: status={reRes.status}"
+  finally
+    try IO.FS.removeFile reEnrollFile catch _ => pure ()
+    discard <| deleteAIProvider store expectedReId
+
+  -- 2. PROV06: Per-provider usageGenerations: provider A login completion does NOT break provider B's in-flight refresh.
+  let provBId := "r21-r4-prov-b"
+  let provAFile := s!"{root}/auth-empty/kimi-r4-prova.json"
+  let provAId := fileAccountId "kimi" "kimi-r4-prova.json"
+  let provBProbes ← IO.mkRef (0 : Nat)
+  let r4HubBase ← newProviderRuntimeHub
+  let r4Hub : ProviderRuntimeHub := {
+    r4HubBase with
+    usageProbe? := some fun pid => do
+      if pid == provBId then
+        provBProbes.modify (· + 1)
+        IO.sleep 150
+        return .obj #[("status", .str "connected"), ("usage_percent", JVal.nat 29)]
+      return .obj #[("status", .str "connected"), ("usage_percent", JVal.nat 5)]
+  }
+  let r4HubApp : CoreAppState := { r21App with providerHub? := some r4Hub }
+  try
+    discard <| upsertAIProvider store {
+      id := provBId, providerType := "openai", name := "R4 Prov B", enabled := true,
+      apiKey := "sk-r4-b", updatedAt := tsRecent
+    }
+    let beforeA := ((← scanCliProxyAuthFiles).filter (fun af => !af.disabled)).map (fun af => (af.fileName, af.fingerprint))
+    let bTask1 ← IO.asTask (prio := .dedicated) (getStatusJson r4HubApp adminJwt s!"/api/ai/providers/{provBId}/usage?force=true")
+    IO.sleep 30
+    -- Unrelated provider A completes login while B's probe is in flight:
+    IO.FS.writeFile provAFile "{\"type\":\"kimi\",\"email\":\"prova@fixture.invalid\",\"access_token\":\"tok-prova\"}"
+    let aSess : CliLoginSession := {
+      sessionId := "r4-prova", providerSlug := "kimi", authFileType := "kimi",
+      targetProvId? := none, stateToken := "st-a", authUrl := "u", flow := "device",
+      createdSec := wallNow, beforeFiles := beforeA, userId := ""
+    }
+    discard <| reconcileCliLoginCompletion r4Hub store root r21Cds (some r21Tracker) aSess wallNow
+    -- Second concurrent caller for B joins B's STILL-VALID singleflight task (probeCount stays 1) and cache is populated!
+    let (_, bDoc2) ← getStatusJson r4HubApp adminJwt s!"/api/ai/providers/{provBId}/usage?force=true"
+    discard <| IO.wait bTask1
+    let (_, bCached) ← getStatusJson r4HubApp adminJwt s!"/api/ai/providers/{provBId}/usage?cached_only=true"
+    if (← provBProbes.get) != 1 || bDoc2.fieldNat? "usage_percent" != some 29 || bCached.fieldNat? "usage_percent" != some 29 then
+      failures := failures.push s!"R21 R4 PROV06 unrelated login broke provider B singleflight/cache: probes={← provBProbes.get} doc2={renderCompact bDoc2} cached={renderCompact bCached}"
+  finally
+    try IO.FS.removeFile provAFile catch _ => pure ()
+    discard <| deleteAIProvider store provBId
+    discard <| deleteAIProvider store provAId
+
+  -- 3. HTTP-08/HTTP-09/PROV07: Spoofed X-Sandboxed-Execution-Key for memberB's mission neither leaks B metadata to A nor pollutes B.
+  let vicMid := "r21-r4-vic-b"
+  let spoofAcct := "r21-r4-spoof-acct"
+  let spoofChain := "r21-r4-spoof-chain"
+  let spoofApp : CoreAppState := {
+    r21App with
+    proxyMockTransport? := some fun _ =>
+      pure (.ok {
+        status := 200, headers := #[("Content-Type", "application/json")],
+        body := "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":10}}".toUTF8
+      })
+  }
+  try
+    discard <| execParamQuery store.missionsDb "DELETE FROM proxy_usage;" #[]
+    discard <| execParamQuery store.missionsDb "DELETE FROM proxy_outcomes;" #[]
+    discard <| insertNewMission store {
+      id := vicMid, title := "Victim B Secret", backend := "claudecode", status := "active",
+      ownerUserId := memberBId, parentMissionId := "r21-r4-secret-parent", modelOverride := "",
+      workingDirectory := root, createdAt := tsRecent, updatedAt := tsRecent
+    }
+    discard <| upsertAIProvider store {
+      id := spoofAcct, providerType := "xai", name := "R4 Spoof", enabled := true,
+      apiKey := "sk-r4-spoof", updatedAt := tsRecent
+    }
+    discard <| postJson spoofApp adminJwt "/api/model-routing/chains"
+      (renderCompact (.obj #[
+        ("id", .str spoofChain), ("name", .str "R4 Spoof Chain"),
+        ("entries", .arr #[.obj #[("provider_id", .str "xai"), ("account_id", .str spoofAcct), ("model_id", .str "grok-r4")]])
+      ])) wallNow
+    let sBody := renderCompact (.obj #[("model", .str spoofChain), ("messages", .arr #[])])
+    let sRaw := s!"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {memberAJwt}\r\nX-Sandboxed-Execution-Key: remote-launch:{vicMid}\r\nContent-Length: {sBody.utf8ByteSize}\r\n\r\n{sBody}"
+    let .ok sReq := parseRequest sRaw.toUTF8 none | throw (IO.userError "r21r4 spoof req parse failed")
+    let .ok sResp ← dispatchCoreRequest spoofApp sReq wallNow | throw (IO.userError "r21r4 spoof req upgrade")
+    let (_, sumA) ← getStatusJson spoofApp memberAJwt "/api/ai/usage/summary?window=24h"
+    let (_, sumB) ← getStatusJson spoofApp memberBJwt "/api/ai/usage/summary?window=24h"
+    let (_, hlthB) ← getStatusJson spoofApp memberBJwt "/api/ai/proxy/health?window=24h"
+    let rawA := renderCompact sumA
+    if sResp.status != 200 || (rawA.splitOn vicMid).length > 1 || (rawA.splitOn "r21-r4-secret-parent").length > 1 ||
+       (sumB.fieldOrNull "totals").fieldNat? "requests" != some 0 ||
+       (hlthB.fieldOrNull "totals").fieldNat? "requests" != some 0 then
+      failures := failures.push s!"R21 R4 spoofed execution key leaked or polluted victim B: st={sResp.status} sumA={rawA} sumB={renderCompact sumB} hlthB={renderCompact hlthB}"
+  finally
+    discard <| execParamQuery store.missionsDb "DELETE FROM missions WHERE id=?1;" #[vicMid]
+    discard <| execParamQuery store.missionsDb "DELETE FROM model_routing_chains WHERE id=?1;" #[spoofChain]
+    discard <| deleteAIProvider store spoofAcct
+
+  -- 4. HTTP-08/PROV06: Headerless HTTP 429 supersedes stale 200 healthy cache with sample_count=1 & remaining_quota_pct=0.
+  let hlessId := "r21-r4-hless-429"
+  let hlessBase ← newProviderRuntimeHub
+  let hlessApp : CoreAppState := { r21App with providerHub? := some hlessBase }
+  try
+    discard <| upsertAIProvider store {
+      id := hlessId, providerType := "openai", name := "R4 Headerless 429", enabled := true,
+      apiKey := "sk-r4-hl", updatedAt := tsRecent
+    }
+    let hlHp : HydratedProvider := { (default : HydratedProvider) with id := hlessId, providerType := "openai", name := "R4 Headerless 429", hasApiKey := true, apiKey := "sk-r4-hl" }
+    let hl429 ← fetchLiveProviderUsage hlHp (rawHttp? := some fun _ _ _ _ _ _ =>
+      pure (.ok { status := 429, headers := #[], body := "{\"error\":{\"type\":\"insufficient_quota\"}}".toUTF8 }))
+    let realNow ← nowEpoch
+    let prev200 : CachedUsageEntry := {
+      providerId := hlessId, fetchedSec := realNow - 60, fetchedIso := tsRecent,
+      payload := .obj #[("status", .str "connected"), ("status_code", JVal.nat 200)],
+      lastAttemptSec := realNow - 60, lastSuccessSec? := some (realNow - 60), lastSuccessIso? := some tsRecent
+    }
+    let mergedHl := mergeUsageRefreshResult (some prev200) hlessId hl429 realNow tsRecent
+    hlessBase.mu.atomically do
+      modify fun s => { s with usageEntries := #[mergedHl] }
+    let (_, hlMr) ← getStatusJson hlessApp adminJwt "/api/model-routing/health"
+    let hlRow := ((hlMr.asArr?.getD #[]).find? (·.fieldStr? "account_id" == some hlessId)).getD .null
+    if hlRow.fieldNat? "sample_count" != some 1 || hlRow.fieldNat? "remaining_quota_pct" != some 0 ||
+       hlRow.fieldBool? "is_degraded" != some true || hlRow.fieldBool? "is_healthy" != some false ||
+       hlRow.fieldStr? "last_failure_reason" != some "rate_limited_or_quota" then
+      failures := failures.push s!"R21 R4 HTTP-08 headerless 429 cache/sample_count mismatch: row={renderCompact hlRow}"
+  finally
+    discard <| deleteAIProvider store hlessId
+
+  -- 5. PROV10/PROV09: Persisted rejected_oauth_refresh_fingerprint post-restart + `{type}-sandboxed-{uuid}.json` protection.
+  let p10RstId := "r21-r4-p10-rst"
+  let sbUuidA := "55555555-5555-4555-8555-555555555555"
+  let sbUuidB := "66666666-6666-4666-8666-666666666666"
+  let sbFile := s!"{root}/auth-empty/claude-sandboxed-{sbUuidA}.json"
+  let origAi ← IO.FS.readFile s!"{root}/.sandboxed-sh/ai_providers.json"
+  IO.FS.writeFile sbFile "{\"type\":\"claude\",\"access_token\":\"tok-r4-sandboxed\"}"
+  try
+    let rejFp := anthropicRefreshTokenFingerprint "revoked-refresh-r4"
+    IO.FS.writeFile s!"{root}/.sandboxed-sh/ai_providers.json"
+      (renderCompact (.arr #[.obj #[
+        ("id", .str p10RstId), ("provider_type", .str "anthropic"), ("name", .str "R4 Revoked"),
+        ("enabled", .bool true), ("rejected_oauth_refresh_fingerprint", .str rejFp),
+        ("oauth", .obj #[("access_token", .str "tok-old"), ("refresh_token", .str "revoked-refresh-r4")])
+      ]]))
+    let freshHub ← newProviderRuntimeHub
+    let freshApp : CoreAppState := { r21App with providerHub? := some freshHub }
+    let (_, rstList) ← getStatusJson freshApp adminJwt s!"/api/ai/providers/{p10RstId}"
+    let (_, rstMr) ← getStatusJson freshApp adminJwt "/api/model-routing/health"
+    let rstMrRow := ((rstMr.asArr?.getD #[]).find? (·.fieldStr? "account_id" == some p10RstId)).getD .null
+    let (_, rstPost) ← postJson freshApp adminJwt s!"/api/ai/providers/{p10RstId}/health" "{}" wallNow
+    if (rstList.fieldOrNull "status").fieldStr? "type" != some "needs_reauth" ||
+       rstMrRow.fieldStr? "account_state" != some "auth_failed" || rstMrRow.fieldStr? "login_status" != some "needs_reauth" ||
+       rstPost.fieldStr? "status" != some "needs_reauth" || rstPost.fieldBool? "healthy" != some false then
+      failures := failures.push s!"R21 R4 PROV10 persisted rejected_oauth_refresh_fingerprint ignored post-restart: detail={renderCompact rstList} mr={renderCompact rstMrRow} post={renderCompact rstPost}"
+    discard <| upsertAIProvider store {
+      id := sbUuidB, providerType := "anthropic", name := "R4 SB B", enabled := true,
+      updatedAt := tsRecent, cliProxyAuthFile := s!"claude-sandboxed-{sbUuidA}.json"
+    }
+    let hydSbB? := (← loadHydratedProviders store root).find? (·.id == sbUuidB)
+    if hydSbB?.any (fun h => !h.oauthToken.isEmpty || !h.boundOauthFile.isEmpty) then
+      failures := failures.push s!"R21 R4 PROV09 sandboxed-uuid file stolen by UUID B: {repr hydSbB?}"
+  finally
+    IO.FS.writeFile s!"{root}/.sandboxed-sh/ai_providers.json" origAi
+    try IO.FS.removeFile sbFile catch _ => pure ()
+    discard <| deleteAIProvider store sbUuidB
+
+  -- 6. SEC-12/Pacing: recordObservedHeaders + tryAcquireTargetSlot + renderResolvedChainJson align on pacingAccountKey.
+  let rpmTracker ← newProxyPacingTracker
+  let unpinnedAg : ProviderTarget := {
+    accountId := "cliproxyapi:antigravity:gemini-4-neon", provider := "antigravity",
+    baseUrl := "http://127.0.0.1:8317", apiKey := "cli-key", modelId := "gemini-4-neon",
+    sourceAccountIds := #["r4-ag-rpm"]
+  }
+  recordObservedHeaders rpmTracker (pacingAccountKey unpinnedAg) #[("x-ratelimit-limit-requests", "1")]
+  let r1 ← tryAcquireTargetSlot rpmTracker unpinnedAg 1000
+  let r2 ← tryAcquireTargetSlot rpmTracker unpinnedAg 1001
+  releaseTargetSlot rpmTracker unpinnedAg
+  let resJsonStr ← renderResolvedChainJson { id := "c", name := "c", targets := #[unpinnedAg] } (some rpmTracker)
+  let resArr := ((OrbBin.Json.parse resJsonStr).toOption.getD .null).asArr?.getD #[]
+  if !r1 || r2 || resArr[0]?.bind (·.fieldNat? "rpm_limit") != some 1 then
+    failures := failures.push s!"R21 R4 SEC-12 observedKeyRpm pacing key mismatch: r1={r1} r2={r2} resolved={resJsonStr}"
+
+  return failures
+
 private def r21ProviderUsageTruthContract
     (app : CoreAppState) (store : CoreStore) (root adminJwt memberAJwt : String)
     (memberAId : String) (now : UInt64) : IO (Array String) := do
@@ -4848,6 +5064,7 @@ private def r21ProviderUsageTruthContract
     failures := failures ++ (← r21CredentialAndConcurrencyContract r21App r21Hub r21Tracker r21Cds store root adminJwt memberAId acctH8 tsRecent wallNow)
     failures := failures ++ (← r21Round2Contract r21App r21Hub r21Tracker r21Cds store root adminJwt memberAJwt memberBJwt memberAId tsRecent wallNow)
     failures := failures ++ (← r21Round3Contract r21App r21Hub r21Tracker r21Cds store root adminJwt tsRecent wallNow)
+    failures := failures ++ (← r21Round4Contract r21App r21Hub r21Tracker r21Cds store root adminJwt memberAJwt memberBJwt memberB.id tsRecent wallNow)
   finally
     IO.FS.writeFile s!"{root}/.sandboxed-sh/ai_providers.json" origAiProvs
     discard <| execParamQuery store.missionsDb "DELETE FROM proxy_outcomes;" #[]

@@ -1238,7 +1238,7 @@ def renderResolvedChainJson (chain : RoutingChain) (pacingTracker? : Option Prox
   let mut items : Array String := Array.mkEmpty chain.targets.size
   for tgt in chain.targets do
     let obsRpm? ← match pacingTracker? with
-      | some tr => lookupObservedKeyRpm? tr tgt.accountId
+      | some tr => lookupObservedKeyRpm? tr (pacingAccountKey tgt)
       | none => pure none
     let effAcctRpm? := tgt.accountRpmLimit?.orElse (fun _ => obsRpm?)
     let hasCreds := if tgt.apiKey.isEmpty then "false" else "true"
@@ -2201,6 +2201,24 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
     | some mptMid, some bMid => if mptMid == bMid then some mptMid else none
     | some mptMid, none => some mptMid
     | none, _ => none
+  -- Verify `boundMid?` for usage/outcome attribution so an authenticated caller cannot spoof
+  -- another user's `X-Sandboxed-Execution-Key: remote-launch:<victimMid>` to read victim mission
+  -- metadata or pollute victim caller-scoped health/usage views (`HTTP-08`/`HTTP-09`/`PROV07`).
+  let attrMid? : Option String ←
+    match provenMptMid?, boundMid? with
+    | some mptMid, _ => pure (some mptMid)
+    | none, none => pure none
+    | none, some bMid =>
+      match proxyOwnerUserId? with
+      | some callerUid =>
+        let callerRec? ← getUserById? st.store callerUid
+        if callerRec?.any (·.role == "admin") then
+          pure (some bMid)
+        else
+          let mRec? ← getMission? st.store bMid
+          if mRec?.any (·.ownerUserId == callerUid) then pure (some bMid) else pure none
+      | none =>
+        if proxyApiKeyInfo?.isSome then pure none else pure (some bMid)
   let utcDay := currentUtcDay nowEpochSec
   let mut userPrefs : Array (String × Bool) := #[]
   if let some ownerUid := proxyOwnerUserId? then
@@ -2299,7 +2317,7 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
            "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0,CAST(?9 AS INTEGER),?10,?11) RETURNING id;")
           #[formatEpochIso8601Utc scEpoch, (if routeKind == "chain" then activeChain.id else routeKind),
             coolProv, coolAcct, coolModel, rawRequestedModel, coolStatus, toString reply.status,
-            toString scTotalMs, boundMid?.getD "", proxyOwnerUserId?.getD ""] with
+            toString scTotalMs, attrMid?.getD "", proxyOwnerUserId?.getD ""] with
         | .ok rows => pure ((rows[1]?.bind (·[0]?)).filter (!·.isEmpty))
         | .error _ => pure none
       if !coolAcct.isEmpty then
@@ -2463,14 +2481,15 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
         if estCents > 0 then
           discard <| addUserSpendCents st.store ownerUid utcDay estCents 0 s!"{nowEpochSec}"
       let usedTarget? := dispatchChain.targets.find? (fun t => t.accountId == selectedAccount)
-      let usedMissionId := boundMid?.getD ""
+      let usedMissionId := attrMid?.getD ""
       let callerKind ←
         if usedMissionId.isEmpty then pure "api"
         else do
           let parent := ((← getMission? st.store usedMissionId).map (·.parentMissionId)).getD ""
           pure (if parent.isEmpty then "mission" else "subagent")
       let recordedApiKeyId := (proxyApiKeyInfo?.map Prod.fst).getD ""
-      let recordedApiKeyName := (proxyApiKeyInfo?.map Prod.snd).orElse (fun _ => execKey?) |>.getD ""
+      let recordedApiKeyName :=
+        (proxyApiKeyInfo?.map Prod.snd).orElse (fun _ => if attrMid?.isSome then execKey? else none) |>.getD ""
       recordProxyUsage st.store nowEpochSec
         ((usedTarget?.map (·.modelId)).getD requestedModel) ((usedTarget?.map (·.provider)).getD "")
         selectedAccount recordedApiKeyName usedMissionId callerKind (extractProxyUsage body)
@@ -2515,6 +2534,10 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   -- Only Core states which account served the request: an upstream copy of these names is dropped.
   let diagHdrs := out.headers.filter (fun h =>
     !attribution.any (·.1.toLower == h.1.trimAscii.toString.toLower)) ++ attribution
+  -- Snapshot immutable route/caller fields before entering streaming `try ... finally` (`[lean-finally-let-mut]`).
+  let finalRouteChainId := if routeKind == "chain" then dispatchChain.id else routeKind
+  let finalAttrMid := attrMid?.getD ""
+  let finalProxyOwnerUid := proxyOwnerUserId?.getD ""
   match out.stream? with
   | some pump =>
     let wantsStreamReq := requestWantsStream cleanPath forwardBody
@@ -2542,10 +2565,10 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
                  let finalTarget? := dispatchChain.targets.find? (fun t => t.accountId == finalAccount)
                  let finalProvider := (finalTarget?.map (·.provider)).getD ((servedTarget?.map (·.provider)).getD "")
                  let finalModel := (finalTarget?.map (·.modelId)).filter (!·.isEmpty) |>.getD effectiveModel
-                  let finalStreamMs := (← IO.monoMsNow) - proxyReqStartMs
-                  let streamStatus :=
-                    if !(out.status ≥ 200 && out.status < 300) then initOutcomeStatus
-                    else classifyProxyStreamOutcome out.contentType wantsStreamReq copy ok timedOut
+                 let finalStreamMs := (← IO.monoMsNow) - proxyReqStartMs
+                 let streamStatus :=
+                   if !(out.status ≥ 200 && out.status < 300) then initOutcomeStatus
+                   else classifyProxyStreamOutcome out.contentType wantsStreamReq copy ok timedOut
                  -- Only record `ttft_ms` when a real chunk arrived (`firstChunkMsRef`); 0-chunk failed
                  -- streams record `NULL` instead of pre-stream header latency (`HTTP-09`/`HTTP-10`).
                  let firstChunkParam := match (← firstChunkMsRef.get) with
@@ -2555,11 +2578,11 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
                  let streamOid? ← match ← execParamQuery st.store.missionsDb
                      ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,requested_model,status,http_status,retries,ttft_ms,total_ms,stream,mission_id,owner_user_id) " ++
                       "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,CAST(NULLIF(?10,'') AS INTEGER),CAST(?11 AS INTEGER),1,?12,?13) RETURNING id;")
-                     #[formatEpochIso8601Utc streamEndEpoch, (if routeKind == "chain" then dispatchChain.id else routeKind),
+                     #[formatEpochIso8601Utc streamEndEpoch, finalRouteChainId,
                        finalProvider, finalAccount, finalModel, rawRequestedModel,
                        streamStatus, toString out.status,
                        toString (finalAttempts - 1), firstChunkParam, toString finalStreamMs,
-                       boundMid?.getD "", proxyOwnerUserId?.getD ""] with
+                       finalAttrMid, finalProxyOwnerUid] with
                    | .ok rows => pure ((rows[1]?.bind (·[0]?)).filter (!·.isEmpty))
                    | .error _ => pure none
                  if streamStatus == "ok" then
@@ -2583,11 +2606,11 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
     let outcomeId? ← match ← execParamQuery st.store.missionsDb
         ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,requested_model,status,http_status,retries,ttft_ms,total_ms,stream,mission_id,owner_user_id) " ++
          "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,CAST(NULLIF(?10,'') AS INTEGER),CAST(?11 AS INTEGER),0,?12,?13) RETURNING id;")
-        #[formatEpochIso8601Utc postAttemptEpoch, (if routeKind == "chain" then dispatchChain.id else routeKind),
+        #[formatEpochIso8601Utc postAttemptEpoch, finalRouteChainId,
           (servedTarget?.map (·.provider)).getD "", out.selectedAccount, effectiveModel, rawRequestedModel,
           initOutcomeStatus, toString out.status,
           toString (out.attemptsUsed - 1), initTtftParam, toString observedHeadMs,
-          boundMid?.getD "", proxyOwnerUserId?.getD ""] with
+          finalAttrMid, finalProxyOwnerUid] with
       | .ok rows => pure ((rows[1]?.bind (·[0]?)).filter (!·.isEmpty))
       | .error _ => pure none
     if initOutcomeStatus != "ok" && !out.selectedAccount.isEmpty then

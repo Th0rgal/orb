@@ -3216,7 +3216,7 @@ def forwardProxyChain
       match respRes with
       | .ok (resp, pump?) =>
         if let some tracker := effPacing? then
-          recordObservedHeaders tracker tgt.accountId resp.headers
+          recordObservedHeaders tracker (pacingAccountKey tgt) resp.headers
         let respBodyStr := (String.fromUTF8? resp.body).getD ""
         if resp.status ≥ 200 && resp.status < 300 then
           let (nextSlice, vCode, _) ← match healthTracker? with
@@ -3299,7 +3299,7 @@ def forwardProxyChain
                     if let some ref := bodyTimedOutRef? then
                       ref.set false
                     if let some tracker := effPacing? then
-                      recordObservedHeaders tracker retryTarget.accountId retryResp.headers
+                      recordObservedHeaders tracker (pacingAccountKey retryTarget) retryResp.headers
                     streamSelectedAccountRef.set retryTarget.accountId
                     streamAttemptsRef.modify (· + 1)
                     pure (some fun emit => do

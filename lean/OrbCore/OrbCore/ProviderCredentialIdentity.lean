@@ -65,9 +65,12 @@ def fileExplicitlyOwnedByOtherId (f : CliAuthFileInfo) (account : String) : Bool
   let spId := f.sandboxedProviderId.trimAscii.toString
   let pfx := f.prefixId.trimAscii.toString
   let orbPfx := if f.authType.isEmpty then "" else s!"orb-{f.authType}-{idWithoutHyphens account}"
+  let sandboxedPfx := if f.authType.isEmpty then "" else s!"{f.authType}-sandboxed-"
+  let sandboxedSelf := if f.authType.isEmpty then "" else s!"{f.authType}-sandboxed-{account}.json"
   (!spId.isEmpty && spId != account) ||
   (!f.authType.isEmpty && pfx.startsWith s!"orb-{f.authType}-" && pfx != orbPfx) ||
-  (isUuidLike pfx && pfx != account)
+  (isUuidLike pfx && pfx != account) ||
+  (!sandboxedPfx.isEmpty && f.fileName.startsWith sandboxedPfx && f.fileName.endsWith ".json" && f.fileName != sandboxedSelf)
 
 /-- True when an auth file carries an explicit per-row owner prefix or `sandboxed_provider_id`
     that belongs to a different account row than `account`. Unprefixed shared files and generic
