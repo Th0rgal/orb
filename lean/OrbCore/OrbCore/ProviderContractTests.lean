@@ -3625,6 +3625,65 @@ private def c4ProviderCooldownAndEpochContract : IO (Array String) := do
     (nowEpoch? := some coolNow)
   if expiredMsOut.status != 200 || (← expiredMsHits.get) != 1 then
     failures := failures.push s!"C4-1: expired ms cooldown wedged forwardProxyChain into status={expiredMsOut.status} hits={← expiredMsHits.get}"
+  -- Regression: stepHealthAttemptPure with ms nowEpoch & ms rec0.cooldown?.untilEpoch must preserve active cooldown normalized to seconds
+  let stepMsNow : UInt64 := coolNow * 1000
+  let stepMsUntil : UInt64 := (coolNow + 180) * 1000
+  let stepMsAcct := "c4-step-ms"
+  let stepMsHst : ProviderHealthState := {
+    transientThreshold := 2
+    routeGeneration := 1
+    accounts := #[{
+      accountId := stepMsAcct
+      slotId := accountSlotId stepMsAcct
+      cooldown? := some { accountId := stepMsAcct, untilEpoch := stepMsUntil, reason := .rateLimit }
+    }]
+  }
+  let stepMsSlice : Orb.HarnessCloud.ProviderAttemptSliceState := {
+    firstByteCommitted := 0
+    pinnedAccountId := 0
+    attemptsUsed := 0
+    transientStreak := 0
+    routeGeneration := 1
+    cooldownUntilEpoch := 0
+  }
+  let (stepMsHst1, _, stepMsVerdict1, _) :=
+    stepHealthAttemptPure stepMsHst stepMsSlice stepMsAcct 500 #[] "" false 2 1 stepMsNow
+  let preservedCool? := (stepMsHst1.accounts.find? (·.accountId == stepMsAcct)).bind (·.cooldown?)
+  if stepMsVerdict1 != 2 || preservedCool?.map (·.untilEpoch) != some (coolNow + 180) then
+    failures := failures.push s!"C4-1: stepHealthAttemptPure dropped or failed to normalize active ms cooldown: verdict={stepMsVerdict1} until={preservedCool?.map (·.untilEpoch)}"
+  let (stepMsHst2, _, _, _) :=
+    stepHealthAttemptPure { stepMsHst with accounts := #[] } stepMsSlice stepMsAcct 429 #[("Retry-After", "60")] "" false 2 1 stepMsNow
+  let trippedCool? := (stepMsHst2.accounts.find? (·.accountId == stepMsAcct)).bind (·.cooldown?)
+  if trippedCool?.map (·.untilEpoch) != some (coolNow + 60) then
+    failures := failures.push s!"C4-1: stepHealthAttemptPure mixed ms nowEpoch with sec cooldown: got {trippedCool?.map (·.untilEpoch)}"
+  let (_, _, expiredSliceVerdict, _) :=
+    stepHealthAttemptPure { stepMsHst with accounts := #[] } { stepMsSlice with cooldownUntilEpoch := (coolNow - 10) * 1000 } stepMsAcct 200 #[] "" false 2 1 coolNow
+  if expiredSliceVerdict != 1 then
+    failures := failures.push s!"C4-1: stepHealthAttemptPure failed to normalize slice.cooldownUntilEpoch: verdict={expiredSliceVerdict}"
+  let (_, _, streamCutCool?) :=
+    stepStreamCutHealthPure { transientThreshold := 1, routeGeneration := 1, accounts := #[] } stepMsAcct 0 stepMsNow
+  match streamCutCool? with
+  | some c =>
+    if c.untilEpoch ≤ coolNow || c.untilEpoch ≥ Orb.HarnessCloudSpec.epochMsThreshold then
+      failures := failures.push s!"C4-1: stepStreamCutHealthPure mixed ms nowEpoch with sec cooldown: until={c.untilEpoch}"
+  | none =>
+    failures := failures.push "C4-1: stepStreamCutHealthPure failed to emit cooldown on threshold trip"
+  let msNowCoolTracker ← newProviderHealthTracker
+  msNowCoolTracker.health.atomically do
+    modify fun s => { s with accounts := #[{
+      accountId := stepMsAcct, slotId := accountSlotId stepMsAcct,
+      cooldown? := some { accountId := stepMsAcct, untilEpoch := coolNow + 90, reason := .rateLimit }
+    }] }
+  let msNowOut ← forwardProxyChain
+    { id := "c4-ms-now-chain", name := "c4-ms-now",
+      targets := #[{ accountId := stepMsAcct, provider := "openai",
+                     baseUrl := "http://127.0.0.1:1", apiKey := "k-ms", modelId := "gpt-5" }] }
+    "POST" "/v1/chat/completions" #[] "{}".toUTF8
+    (mockTransport? := some fun _ => pure (.ok { status := 200, headers := #[], body := "{}".toUTF8 }))
+    (healthTracker? := some msNowCoolTracker)
+    (nowEpoch? := some stepMsNow)
+  if msNowOut.status != 429 || lookupHeader? msNowOut.headers "retry-after" != some "90" then
+    failures := failures.push s!"C4-1: forwardProxyChain failed to normalize ms nowEpoch?: status={msNowOut.status} ra={lookupHeader? msNowOut.headers "retry-after"}"
 
   -- 2. Deleted/disabled explicit account pin never resolves sibling (`52e16ef9a`)
   let siblingHp : HydratedProvider := { (default : HydratedProvider) with

@@ -1106,6 +1106,7 @@ def stepHealthAttemptPure
     slice with
     transientStreak := rec0.transientStreak
     routeGeneration := hst.routeGeneration
+    cooldownUntilEpoch := (Orb.HarnessCloudSpec.normalizeEpochSec slice.cooldownUntilEpoch).val
   }
   let nextConsecutive := if rec0.consecutiveTrips < 0xFFFFFFFF then rec0.consecutiveTrips + 1 else rec0.consecutiveTrips
   let proposedCooldownSecs : UInt64 :=
@@ -1115,7 +1116,7 @@ def stepHealthAttemptPure
       let announced := (announcedRetryAfterSecs? respHeaders respBody).getD 0
       cooldownSecsFor reason announced (exponentialCooldownSecs reason nextConsecutive)
   let nextCooldownEpoch :=
-    if proposedCooldownSecs > 0 then nowEpoch + proposedCooldownSecs else activeCoolUntil
+    if proposedCooldownSecs > 0 then nowSec + proposedCooldownSecs else activeCoolUntil
   -- The generic attempt classifier treats a provider-disable like an account-level quota park;
   -- `breakerStep 6` below is what makes it terminal instead of a cooldown.
   let classifyCode : UInt8 := if failCode == 6 then 5 else failCode
@@ -1126,7 +1127,7 @@ def stepHealthAttemptPure
     maxRetries := maxRetries
     transientThreshold := hst.transientThreshold
     attemptGeneration := attemptGeneration
-    nowEpoch := nowEpoch
+    nowEpoch := nowSec
     nextCooldownEpoch := nextCooldownEpoch
   }
   let verdict := classifyProviderAttempt
@@ -1150,19 +1151,19 @@ def stepHealthAttemptPure
     let sliceTripped := effs.any (fun e => match e with | .tripAccountBreaker _ _ => true | _ => false)
     let tripped := sliceTripped || breakerCooldown
     let targetCoolUntil :=
-      if sliceTripped && sliceOut.cooldownUntilEpoch > nowEpoch then sliceOut.cooldownUntilEpoch
+      if sliceTripped && sliceOut.cooldownUntilEpoch > nowSec then sliceOut.cooldownUntilEpoch
       else nextCooldownEpoch
     let nextCool? : Option AccountCooldown :=
-      if tripped && targetCoolUntil > nowEpoch then
+      if tripped && targetCoolUntil > nowSec then
         match cooldownReasonFor status respBody with
         | some reason =>
           some { accountId := accountId, untilEpoch := targetCoolUntil, reason := reason, label := "" }
         | none =>
-          some { accountId := accountId, untilEpoch := nowEpoch + Orb.HarnessCloudSpec.clampRetryAfterSecs 15, reason := .serverError, label := "" }
+          some { accountId := accountId, untilEpoch := nowSec + Orb.HarnessCloudSpec.clampRetryAfterSecs 15, reason := .serverError, label := "" }
       else if verdict == 1 then
         none
-      else if activeCoolUntil > nowEpoch then
-        rec0.cooldown?
+      else if activeCoolUntil > nowSec then
+        rec0.cooldown?.map (fun c => { c with untilEpoch := activeCoolUntil })
       else
         none
     let nextTrips : UInt32 :=
@@ -1233,6 +1234,7 @@ def stepStreamCutHealthPure
     (hst, 0, none)
   else
     let rec0 := lookupAccountHealth hst.accounts accountId
+    let nowSec := (Orb.HarnessCloudSpec.normalizeEpochSec nowEpoch).val
     let baseStreak := max rec0.transientStreak prevTransientStreak
     let nextStreak := if baseStreak < 0xFFFFFFFF then baseStreak + 1 else baseStreak
     let breakerWord := Orb.Kernel.breakerStep 4 nextStreak hst.transientThreshold
@@ -1241,7 +1243,7 @@ def stepStreamCutHealthPure
     let coolSecs := exponentialCooldownSecs .serverError nextConsecutive
     let nextCool? : Option AccountCooldown :=
       if breakerCooldown then
-        some { accountId := accountId, untilEpoch := nowEpoch + Orb.HarnessCloudSpec.clampRetryAfterSecs coolSecs, reason := .serverError, label := "" }
+        some { accountId := accountId, untilEpoch := nowSec + Orb.HarnessCloudSpec.clampRetryAfterSecs coolSecs, reason := .serverError, label := "" }
       else
         rec0.cooldown?
     let nextTrips : UInt32 := if breakerCooldown then nextConsecutive else rec0.consecutiveTrips
@@ -2936,7 +2938,7 @@ def forwardProxyChain
   let streamHeadDeadlineMs? : Option Nat :=
     if wantsStream then some (callStartMs + effStreamLimits.preHeadBudgetMs) else none
   let nowSec ← match nowEpoch? with
-    | some ep => pure ep
+    | some ep => pure (Orb.HarnessCloudSpec.normalizeEpochSec ep).val
     | none => coreEpochSec
   let currentNowSec : IO UInt64 := do
     pure (nowSec + (((← IO.monoMsNow) - callStartMs) / 1000).toUInt64)
