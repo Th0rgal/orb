@@ -51,6 +51,8 @@ structure DesktopCliConfig where
   benchIterations : Option Nat := none
   benchLongIterations : Option Nat := none
   benchWsiIterations : Option Nat := none
+  benchWebviewIterations : Option Nat := none
+  webviewUrl : Option String := none
   verifyRepaint : Bool := false
   selfTest : Bool := false
   deriving Repr, Inhabited
@@ -79,6 +81,10 @@ def parseDesktopArgs (args : List String) : DesktopCliConfig :=
       loop rest { cfg with benchLongIterations := some (max 1 (nStr.toNat?.getD 60)) }
     | "--bench-wsi" :: nStr :: rest =>
       loop rest { cfg with benchWsiIterations := some (max 1 (nStr.toNat?.getD 20)) }
+    | "--bench-webview" :: nStr :: rest =>
+      loop rest { cfg with benchWebviewIterations := some (max 1 (nStr.toNat?.getD 20)) }
+    | "--webview-url" :: url :: rest =>
+      loop rest { cfg with webviewUrl := some url }
     | "--verify-repaint" :: rest => loop rest { cfg with verifyRepaint := true }
     | _ :: rest =>
       loop rest cfg
@@ -1896,6 +1902,39 @@ private def runningBadgeDamage (rt : Runtime.RuntimeState DesktopState) : Damage
   (runningRowRegions rt.app rt.hitRegions).foldl
     (fun damage (_, rect) => Damage.add damage (roundRect rt.wayland.scale120 rect)) none
 
+private def runWebviewBench (iters : Nat) (url : String) : IO UInt32 := do
+  let backend ← LeanUI.WebView.backendInfo
+  let t0 ← IO.monoNanosNow
+  let h ← LeanUI.WebView.create 1200 880 240
+  let mut times : Array Nat := #[]
+  let mut errCount : Nat := 0
+  try
+    LeanUI.WebView.loadURL h url
+    let tCold := (← IO.monoNanosNow) - t0
+    for i in [:iters] do
+      let f0 ← IO.monoNanosNow
+      LeanUI.WebView.sendInput h (.pointerMove (Int32.ofNat (10 + i)) 40)
+      LeanUI.WebView.sendInput h (.scroll 0 (-12))
+      LeanUI.WebView.postMessage h s!"echo:frame-{i}"
+      let msgs ← LeanUI.WebView.pollMessages h
+      if msgs != [s!"frame-{i}"] then errCount := errCount + 1
+      match (← LeanUI.WebView.acquireFrame h) with
+      | .none => errCount := errCount + 1
+      | _ => pure ()
+      times := times.push ((← IO.monoNanosNow) - f0)
+    let sorted := times.qsort (· < ·)
+    let p50 := sorted.getD (sorted.size / 2) 0
+    let p99 := sorted.getD ((sorted.size * 99) / 100) 0
+    let fmtMs (ns : Nat) : String :=
+      let tenths := ns / 100000
+      s!"{tenths / 10}.{tenths % 10}"
+    let bStr := match backend with
+      | .wpeDmabuf => "wpe-dmabuf" | .wpeShm => "wpe-shm" | .software => "software"
+    IO.println s!"\{\"backend\": \"{bStr}\", \"cold_ms\": {fmtMs tCold}, \"frame_p50_ms\": {fmtMs p50}, \"frame_p99_ms\": {fmtMs p99}, \"frames\": {iters}, \"error_count\": {errCount}}"
+    return (if errCount == 0 then 0 else 1)
+  finally
+    LeanUI.WebView.destroy h
+
 /-- Main entry point for `OrbDesktop`. -/
 def main (args : List String) : IO UInt32 := do
   if let ["--gtk-sidebar-host", path] := args then
@@ -1904,6 +1943,8 @@ def main (args : List String) : IO UInt32 := do
     return ← runEmbeddedSidebarBench (n.toNat?.getD 200) shapeWidgetTree
   let dcfg := parseDesktopArgs args
   let rcfg := dcfg.runtimeCfg
+  if let some wvIters := dcfg.benchWebviewIterations then
+    return (← runWebviewBench wvIters (dcfg.webviewUrl.getD "https://orb.local/mission"))
   if let some iters := dcfg.benchIterations then
     return (← runDesktopBench rcfg iters dcfg.verifyRepaint)
   if let some longIters := dcfg.benchLongIterations then

@@ -117,3 +117,25 @@ void lean_ui_wpe_pump(void *ptr) {
         for (int i = 0; i < 16 && iter(ctx); ++i) {}
     }
 }
+
+void lean_ui_wpe_send_input(void *ptr, uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mods) {
+    WpeSession *s = (WpeSession *)ptr;
+    if (!s || !s->wpe_backend || !s->lib_wpe) return;
+    uint32_t ev[8] = { kind, 0, (uint32_t)a, (uint32_t)b, c, mods, 0, 0 };
+    const char *sym = (kind <= 1) ? "wpe_view_backend_dispatch_pointer_event"
+                    : (kind == 2) ? "wpe_view_backend_dispatch_axis_event"
+                    : (kind == 3) ? "wpe_view_backend_dispatch_keyboard_event" : NULL;
+    if (sym) {
+        fn_v2 fn = (fn_v2)dlsym(s->lib_wpe, sym);
+        if (fn) fn(s->wpe_backend, ev);
+    }
+    s->dirty = 1;
+}
+
+void lean_ui_wpe_eval_js(void *ptr, const char *script) {
+    WpeSession *s = (WpeSession *)ptr;
+    if (!s || !s->web_view || !s->lib_webkit || !script) return;
+    typedef void (*fn_eval)(void *, const char *, ssize_t, const char *, const char *, void *, void *, void *);
+    fn_eval fn = (fn_eval)dlsym(s->lib_webkit, "webkit_web_view_evaluate_javascript");
+    if (fn) fn(s->web_view, script, -1, NULL, NULL, NULL, NULL, NULL);
+}

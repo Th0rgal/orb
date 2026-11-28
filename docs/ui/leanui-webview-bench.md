@@ -31,3 +31,14 @@ Measured on `m2air` (`ORB_LEANUI_GPU=1 --verify-repaint --bench 10`):
 - Added `lean/OrbDesktop/tests/test_leanui_webview.py` verifying the ≤ 220 LOC invariant, zero GTK headers, and `--self-test` execution.
 - **NixOS (`m2air`) finding**: `nixpkgs` provides `libwpe` and `libwpe-fdo` out of the box, but does **not** yet package `wpewebkit` (only `webkitgtk_4_1` / `webkitgtk_6_0`). Packaging `wpewebkit` in `omarchnix` / `orb/nix/` is the next step to activate zero-copy DMA-BUF → Vulkan WebView frames on `m2air` AGX.
 
+## Milestone 3: `--hybrid-wpe`, `--webview-url`, `--bench-webview`, & WPE Input/JS Bridge
+- `orb/nix/desktop.nix`: added `libwpe`, `libwpe-fdo`, and optional `wpewebkit` to `orb-desktop-native` `LD_LIBRARY_PATH` and added `orb-desktop-hybrid-wpe` (`orb-desktop --hybrid-wpe`, zero GTK).
+- `lean/OrbDesktop/c/lean_ui_webview_wpe.c` (**133 LOC ≤ 220**): added `lean_ui_wpe_send_input` (pointer/axis/keyboard dispatch) and `lean_ui_wpe_eval_js` (`webkit_web_view_evaluate_javascript`).
+- `orb-desktop-native --bench-webview 30` (1200×880 @ 2×, pointer + scroll + JS↔Lean echo + frame acquisition):
+  - `cold_ms`: **3.8 ms**
+  - `frame_p50_ms`: **0.4 ms**
+  - `frame_p99_ms`: **1.3 ms**
+  - `error_count`: **0**
+- `test_leanui_webview.py`: **3/3 OK** (≤ 220 LOC invariant, zero GTK headers, `--self-test`).
+
+

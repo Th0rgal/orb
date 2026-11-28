@@ -1,4 +1,4 @@
-{lib, stdenv, callPackage, clang, pkg-config, nodejs, pnpm, fetchPnpmDeps, pnpmConfigHook, gtk3, webkitgtk_4_1, wayland ? null, vulkan-loader ? null, makeBinaryWrapper, python3, pulseaudio, wl-clipboard, zenity, revision ? "local checkout", turbo-lean ? null}:
+{lib, stdenv, callPackage, clang, pkg-config, nodejs, pnpm, fetchPnpmDeps, pnpmConfigHook, gtk3, webkitgtk_4_1, wayland ? null, vulkan-loader ? null, libwpe ? null, libwpe-fdo ? null, wpewebkit ? null, makeBinaryWrapper, python3, pulseaudio, wl-clipboard, zenity, revision ? "local checkout", turbo-lean ? null}:
 
 let
   core = callPackage ./package.nix {inherit turbo-lean; buildDesktop = true;};
@@ -41,11 +41,16 @@ stdenv.mkDerivation {
     makeBinaryWrapper "${core}/bin/orb-desktop-native" "$out/bin/orb-desktop-native" \
       --set ORB_ACCOUNT_LAUNCHER "$out/bin/orb-desktop" \
       --prefix PATH : "${lib.makeBinPath [python3 pulseaudio wl-clipboard zenity]}" \
-      --suffix LD_LIBRARY_PATH : "${lib.optionalString (vulkan-loader != null) "${lib.makeLibraryPath [vulkan-loader]}:"}/run/opengl-driver/lib"
+      --suffix LD_LIBRARY_PATH : "${lib.makeLibraryPath (lib.filter (p: p != null) [vulkan-loader libwpe libwpe-fdo wpewebkit])}:/run/opengl-driver/lib"
     install -Dm0755 linux_shell/orb-sidebar-host.so "$out/lib/orb-sidebar-host.so"
     makeBinaryWrapper "${core}/bin/orb-desktop-native" "$out/bin/orb-desktop-hybrid" \
       --add-flags "--gtk-sidebar-host" --add-flags "$out/lib/orb-sidebar-host.so" \
       --set ORB_LOCALD_BIN "${core}/bin/orb-locald" --set ORB_UI_ROOT "${webUi}"
+    makeBinaryWrapper "${core}/bin/orb-desktop-native" "$out/bin/orb-desktop-hybrid-wpe" \
+      --add-flags "--webview-url" --add-flags "http://127.0.0.1:3000" \
+      --set ORB_LOCALD_BIN "${core}/bin/orb-locald" --set ORB_UI_ROOT "${webUi}" \
+      --prefix PATH : "${lib.makeBinPath [python3 pulseaudio wl-clipboard zenity]}" \
+      --suffix LD_LIBRARY_PATH : "${lib.makeLibraryPath (lib.filter (p: p != null) [vulkan-loader libwpe libwpe-fdo wpewebkit])}:/run/opengl-driver/lib"
     install -m 0755 orb-webkit "$out/bin/.orb-webkit"
     makeBinaryWrapper "$out/bin/.orb-webkit" "$out/bin/orb-webkit" \
       --set ORB_LOCALD_BIN "${core}/bin/orb-locald" --set ORB_UI_ROOT "${webUi}"
@@ -58,6 +63,7 @@ set -euo pipefail
 case "''${1:-}" in
   --leanui) shift; exec "$(dirname "$0")/orb-desktop-native" "$@" ;;
   --leanui-hybrid) shift; exec "$(dirname "$0")/orb-desktop-hybrid" "$@" ;;
+  --hybrid-wpe) shift; exec "$(dirname "$0")/orb-desktop-hybrid-wpe" "$@" ;;
   --webkit) shift ;;
 esac
 exec "$(dirname "$0")/orb-webkit" "$@"
