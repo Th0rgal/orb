@@ -124,8 +124,8 @@ if [[ $ROLLOUT_NODES == 1 ]]; then
   (cd lean/OrbBin && lake build sandboxed-mcp orb-privd -- -DwarningAsError=true) | tail -4
 fi
 say "self-test"
-./lean/OrbCore/.lake/build/bin/orb-core-test | tail -1
-./lean/OrbNode/.lake/build/bin/orb-node-test | tail -1
+HOME="/tmp/orb-selftest-home-$$" ./lean/OrbCore/.lake/build/bin/orb-core-test | tail -1
+HOME="/tmp/orb-selftest-home-$$" ./lean/OrbNode/.lake/build/bin/orb-node-test | tail -1
 BIN="$TREE/lean/OrbCore/.lake/build/bin/orb-core"
 NODE_BIN="$TREE/lean/OrbNode/.lake/build/bin/sandboxed-node"
 if [[ $ROLLOUT_NODES == 1 ]]; then
