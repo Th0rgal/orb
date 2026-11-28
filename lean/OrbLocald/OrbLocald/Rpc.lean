@@ -1800,6 +1800,12 @@ private def mkReattachedRunCallbacks (stRef : IO.Ref LocaldState) (targetMission
     if bindChangedFin then persistBindingsSnapshot stFin
 }
 
+private def toLocalRunSummary (rs : OrbBin.ClaudeControl.LocalRunState) : LocalRunSummary :=
+  { done := rs.done
+    stopping := rs.stopping
+    exitCode? := rs.exitCode?
+    hasError := rs.error?.isSome }
+
 def ensureWarmManager (stRef : IO.Ref LocaldState) : IO OrbBin.ClaudeControl.WarmHarnessManager := do
   let cur ← stRef.get
   let mgr ← match cur.warmMgr? with
@@ -1833,7 +1839,7 @@ def ensurePersistedOriginsLoaded (stRef : IO.Ref LocaldState) : IO Unit := do
           let provIds := provNames.map Prod.fst
           let mut repairedAny := false
           let rawParsed := xs.filterMap LocalOriginEntry.fromMissionJson?
-          let hasActivePersisted := rawParsed.any (·.localRunActive)
+          let hasActivePersisted := rawParsed.any (fun r => r.localRunActive || isLiveOriginStatus r.status)
           let mgr? ← if hasActivePersisted then pure (some (← ensureWarmManager stRef)) else pure none
           let mut parsed : Array LocalOriginEntry := Array.mkEmpty rawParsed.size
           for row0 in rawParsed do
@@ -1844,24 +1850,19 @@ def ensurePersistedOriginsLoaded (stRef : IO.Ref LocaldState) : IO Unit := do
                 if resolved != m then
                   repairedAny := true
                   row := { row with modelOverride := some resolved }
-            if row.localRunActive then
-              let rs? ← match mgr? with
-                | some mgr => OrbBin.ClaudeControl.getRunState? mgr row.id
+            let liveRun? ←
+              if row.localRunActive || isLiveOriginStatus row.status then
+                match mgr? with
+                | some mgr =>
+                  pure ((← OrbBin.ClaudeControl.getRunState? mgr row.id).map toLocalRunSummary)
                 | none => pure none
-              let stillRunning := (rs?.map (!·.done)).getD false
-              if !stillRunning then
-                repairedAny := true
-                let termStatus :=
-                  match rs? with
-                  | some rs =>
-                    if rs.stopping || rs.exitCode? == some 137 || rs.exitCode? == some 143 then "interrupted"
-                    else if rs.error?.isSome || (rs.exitCode?.isSome && rs.exitCode? != some 0) then "failed"
-                    else "awaiting_user"
-                  | none => "interrupted"
-                let nextStatus :=
-                  if row.status == "active" || row.status == "pending" || row.status == "starting" then termStatus
-                  else row.status
-                row := { row with localRunActive := false, status := nextStatus }
+              else
+                pure none
+            let (nextStatus, nextLocalRunActive, bootRepaired) :=
+              reconcileOriginOnBoot row.status row.localRunActive liveRun?
+            if bootRepaired then
+              repairedAny := true
+              row := { row with localRunActive := nextLocalRunActive, status := nextStatus }
             parsed := parsed.push row
           let stLoaded ← stRef.modifyGet fun s =>
             if s.originsLoaded then (none, s)
@@ -4589,9 +4590,7 @@ private def postCoreJson
   return .error s!"error sending request ({subPath}): {lastNetErr}"
 
 private def terminalStatusForLocalRun (rs : OrbBin.ClaudeControl.LocalRunState) : String :=
-  if rs.stopping || rs.exitCode? == some 137 || rs.exitCode? == some 143 then "interrupted"
-  else if rs.error?.isSome || (rs.exitCode?.isSome && rs.exitCode? != some 0) then "failed"
-  else "awaiting_user"
+  terminalStatusForRunSummary (toLocalRunSummary rs)
 
 private def settleCoreClientRunReceipt
     (st : LocaldState)
@@ -4680,12 +4679,17 @@ private def reconcileCoreClientRunIfSupported
         | .error e => return .error e
         | .ok () =>
           let (stSettled, originsChanged) ← stRef.modifyGet fun s =>
-            let changed := s.localOrigins.any fun r =>
-              r.id == missionId && (r.localRunActive || r.status == "active")
-            let nextOrigins := s.localOrigins.map fun r =>
-              if r.id == missionId && (r.localRunActive || r.status == "active") then
-                { r with localRunActive := false, status := settleStatus }
-              else r
+            let (nextOrigins, changed) := s.localOrigins.foldl (fun (acc, anyChanged) r =>
+              if r.id == missionId then
+                let (nextStatus, nextLocalRunActive, rowChanged) :=
+                  applyCoreSettleToOrigin r.status r.localRunActive settleStatus
+                let nextRow :=
+                  if rowChanged then
+                    { r with localRunActive := nextLocalRunActive, status := nextStatus }
+                  else r
+                (acc.push nextRow, anyChanged || rowChanged)
+              else
+                (acc.push r, anyChanged)) (Array.mkEmpty s.localOrigins.size, false)
             let s' :=
               if changed then
                 ({ s with localOrigins := nextOrigins }).enqueueNamedEvent

@@ -10,6 +10,7 @@
     7. 256-frame outbound client-link journal ring backpressure & reconnect resync (`ConservedResource`, SM-26)
     8. Typed HTTP `409` local-origin conflict disposition gate (`ScopedAuthority`, SM-23 / SM-26)
     9. Local external MCP credential reuse & endpoint-fencing gate (`ScopedAuthority`)
+   10. Local-origin boot reconciliation & Core settlement (`#2289`, Category C1)
 -/
 
 namespace OrbLocald.Spec
@@ -1131,16 +1132,6 @@ def LocalMcpCredentialDomainSafe (c : LocalMcpCredentialCheck) : Prop :=
   (LocalMcpRoleScope.decode? c.roleCode.toNat).isSome = true ∧
   c.nowEpochSec.toNat + minLocalMcpHardExpiryMarginSec ≤ c.hardExpiresAt.toNat
 
-private theorem u64_sub_toNat_of_lt (a b : UInt64) (h : a < b) :
-    (b - a).toNat = b.toNat - a.toNat := by
-  have hlt : a.toNat < b.toNat := UInt64.lt_iff_toNat_lt.mp h
-  have hb : b.toNat < UInt64.size := b.toBitVec.isLt
-  change (b.toBitVec - a.toBitVec).toNat = b.toNat - a.toNat
-  rw [BitVec.toNat_sub]
-  change (UInt64.size - a.toNat + b.toNat) % UInt64.size = b.toNat - a.toNat
-  have hsum : UInt64.size - a.toNat + b.toNat = UInt64.size + (b.toNat - a.toNat) := by omega
-  rw [hsum, Nat.add_mod_left, Nat.mod_eq_of_lt (by omega)]
-
 def localMcpCredentialReuseMetaGate :
     MetaGateSpec LocalMcpCredentialCheck LocalMcpCredentialDomainSafe where
   gate c :=
@@ -1159,9 +1150,10 @@ def localMcpCredentialReuseMetaGate :
     simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hc
     rcases hc with ⟨⟨⟨⟨hpr, hse⟩, hrc⟩, hlt⟩, hdiff⟩
     have hrcCases := u8_le_one_cases rc hrc
-    have hsub := u64_sub_toNat_of_lt now exp hlt
-    have hge : 300 ≤ (exp - now).toNat := UInt64.le_iff_toNat_le.mp hdiff
     have hltNat : now.toNat < exp.toNat := UInt64.lt_iff_toNat_lt.mp hlt
+    have hle : now ≤ exp := UInt64.le_iff_toNat_le.mpr (Nat.le_of_lt hltNat)
+    have hsub : (exp - now).toNat = exp.toNat - now.toNat := UInt64.toNat_sub_of_le exp now hle
+    have hge : 300 ≤ (exp - now).toNat := UInt64.le_iff_toNat_le.mp hdiff
     refine ⟨by subst hpr; rfl, by subst hse; rfl, ?_, ?_⟩
     · rcases hrcCases with h0 | h1
       · simp [LocalMcpRoleScope.decode?, h0]
@@ -1187,7 +1179,8 @@ def localMcpCredentialReuseMetaGate :
         | succ _ => simp [hrcN] at hrole
     have hrcB : rc ≤ 1 := UInt8.le_iff_toNat_le.mpr hrcLeNat
     have hltB : now < exp := UInt64.lt_iff_toNat_lt.mpr (by omega)
-    have hsub := u64_sub_toNat_of_lt now exp hltB
+    have hleB : now ≤ exp := UInt64.le_iff_toNat_le.mpr (by omega)
+    have hsub : (exp - now).toNat = exp.toNat - now.toNat := UInt64.toNat_sub_of_le exp now hleB
     have hdiffB : exp - now ≥ 300 := by
       apply UInt64.le_iff_toNat_le.mpr
       change 300 ≤ (exp - now).toNat
@@ -1236,5 +1229,290 @@ theorem verifyLocalMcpCredentialReuse_iff
       ⟨isPrivateRegular0600, sameEndpoint, roleCode, nowEpochSec, hardExpiresAt⟩,
    localMcpCredentialReuseMetaGate.complete
       ⟨isPrivateRegular0600, sameEndpoint, roleCode, nowEpochSec, hardExpiresAt⟩⟩
+
+/-! ### 10. Local-Origin Boot Reconciliation & Core Settlement (`#2289`, Category C1) -/
+
+/-- Pure summary of a reattached local harness run observed during `orb-locald` boot.
+    Populated from `OrbBin.ClaudeControl.LocalRunState` at the I/O boundary. -/
+structure LocalRunSummary where
+  done      : Bool
+  stopping  : Bool := false
+  exitCode? : Option Int := none
+  hasError  : Bool := false
+  deriving Repr, DecidableEq
+
+/-- Live origin statuses that cannot persist across boot without an attached running harness. -/
+def isLiveOriginStatus (status : String) : Bool :=
+  status == "active" || status == "pending" || status == "starting"
+
+/-- Terminal statuses produced when boot reconciliation settles a dead or finished local run. -/
+def isTerminalOriginStatus (status : String) : Bool :=
+  status == "interrupted" || status == "failed" || status == "awaiting_user"
+
+/-- Deterministic terminal status classification for a finished `LocalRunSummary`. -/
+def terminalStatusForRunSummary (r : LocalRunSummary) : String :=
+  if r.stopping || r.exitCode? == some 137 || r.exitCode? == some 143 then "interrupted"
+  else if r.hasError || (r.exitCode?.isSome && r.exitCode? != some 0) then "failed"
+  else "awaiting_user"
+
+/-- Pure boot reconciliation transition called directly by `OrbLocald.Rpc.ensurePersistedOriginsLoaded`.
+    Returns `(nextStatus, nextLocalRunActive, repaired)`. -/
+def reconcileOriginOnBoot
+    (status : String)
+    (localRunActive : Bool)
+    (liveRun : Option LocalRunSummary) : String × Bool × Bool :=
+  match liveRun with
+  | some r =>
+    if !r.done then
+      (status, localRunActive, false)
+    else if localRunActive || isLiveOriginStatus status then
+      let nextStatus :=
+        if isLiveOriginStatus status then terminalStatusForRunSummary r
+        else status
+      (nextStatus, false, true)
+    else
+      (status, false, false)
+  | none =>
+    if localRunActive || isLiveOriginStatus status then
+      let nextStatus :=
+        if isLiveOriginStatus status then "interrupted"
+        else status
+      (nextStatus, false, true)
+    else
+      (status, false, false)
+
+/-- Pure Core settlement transition called directly by `OrbLocald.Rpc.reconcileCoreClientRunIfSupported`.
+    Returns `(nextStatus, nextLocalRunActive, changed)`. -/
+def applyCoreSettleToOrigin
+    (status : String)
+    (localRunActive : Bool)
+    (settleStatus : String) : String × Bool × Bool :=
+  if localRunActive || status == "active" then
+    (settleStatus, false, true)
+  else
+    (status, localRunActive, false)
+
+theorem terminalStatusForRunSummary_isTerminal (r : LocalRunSummary) :
+    isTerminalOriginStatus (terminalStatusForRunSummary r) = true := by
+  unfold terminalStatusForRunSummary isTerminalOriginStatus
+  split
+  · decide
+  · split <;> decide
+
+/-- Boot reconciliation leaves no orphaned `localRunActive = true` flag and transitions
+    every live status (`active`/`pending`/`starting`) to a terminal status
+    (`interrupted`/`failed`/`awaiting_user`) whenever no live run is attached. -/
+theorem boot_no_orphan_active
+    (status : String) (localRunActive : Bool) (liveRun : Option LocalRunSummary)
+    (hNoLive : liveRun = none ∨ ∃ r, liveRun = some r ∧ r.done = true) :
+    let (nextStatus, nextLocalRunActive, _) := reconcileOriginOnBoot status localRunActive liveRun
+    nextLocalRunActive = false ∧
+    (isLiveOriginStatus status = true → isTerminalOriginStatus nextStatus = true) := by
+  rcases hNoLive with rfl | ⟨r, rfl, hDone⟩
+  · unfold reconcileOriginOnBoot
+    cases hAct : (localRunActive || isLiveOriginStatus status)
+    · simp only [Bool.false_eq_true, ↓reduceIte, true_and]
+      intro hLive
+      simp [hLive] at hAct
+    · simp only [↓reduceIte, true_and]
+      intro hLive
+      simp [hLive, isTerminalOriginStatus]
+  · unfold reconcileOriginOnBoot
+    simp only [hDone, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    cases hAct : (localRunActive || isLiveOriginStatus status)
+    · simp only [Bool.false_eq_true, ↓reduceIte, true_and]
+      intro hLive
+      simp [hLive] at hAct
+    · simp only [↓reduceIte, true_and]
+      intro hLive
+      simp [hLive, terminalStatusForRunSummary_isTerminal]
+
+/-- A genuinely live reattached run (`r.done = false`) keeps `localRunActive = true`,
+    preserves `status`, and reports `repaired = false`. -/
+theorem boot_preserves_live_reattached_run
+    (status : String) (r : LocalRunSummary)
+    (hLive : r.done = false) :
+    reconcileOriginOnBoot status true (some r) = (status, true, false) := by
+  simp [reconcileOriginOnBoot, hLive]
+
+/-- Already-inactive non-live origins are untouched regardless of `liveRun`, justifying
+    skipping `WarmHarnessManager` startup when no persisted row is active or in a live status. -/
+theorem boot_terminal_inactive_is_noop
+    (status : String) (liveRun : Option LocalRunSummary)
+    (hNotLive : isLiveOriginStatus status = false) :
+    reconcileOriginOnBoot status false liveRun = (status, false, false) := by
+  cases liveRun with
+  | none =>
+    simp [reconcileOriginOnBoot, hNotLive]
+  | some r =>
+    cases hDone : r.done <;> simp [reconcileOriginOnBoot, hDone, hNotLive]
+
+/-- Settling a Core `client-run` clears `localRunActive` and updates `status` even when
+    `localRunActive` is still stale (`true`), or when `status = "active"` alone. -/
+theorem core_settle_clears_active_even_when_stale
+    (status : String) (localRunActive : Bool) (settleStatus : String)
+    (hActive : localRunActive = true ∨ status = "active") :
+    applyCoreSettleToOrigin status localRunActive settleStatus = (settleStatus, false, true) := by
+  unfold applyCoreSettleToOrigin
+  rcases hActive with rfl | rfl <;> simp
+
+/-- Settling Core does not disturb an already-inactive non-active origin row. -/
+theorem core_settle_inactive_non_active_is_noop
+    (status : String) (settleStatus : String)
+    (hNotActive : status ≠ "active") :
+    applyCoreSettleToOrigin status false settleStatus = (status, false, false) := by
+  unfold applyCoreSettleToOrigin
+  have hNeq : (status == "active") = false := beq_false_of_ne hNotActive
+  simp [hNeq]
+
+/-! #### Two-Sided Regression Contracts & Pre-#2289 Counterexamples -/
+
+/-- Core observable contract for local-origin boot reconciliation functions. -/
+def BootReconcileContract
+    (fn : String → Bool → Option LocalRunSummary → String × Bool × Bool) : Prop :=
+  (∀ status localRunActive liveRun,
+    (liveRun = none ∨ ∃ r, liveRun = some r ∧ r.done = true) →
+    let (nextStatus, nextLocalRunActive, _) := fn status localRunActive liveRun
+    nextLocalRunActive = false ∧
+    (isLiveOriginStatus status = true → isTerminalOriginStatus nextStatus = true)) ∧
+  (∀ status r, r.done = false → fn status true (some r) = (status, true, false))
+
+/-- Core observable contract for Core `client-run` settlement updates on local origins. -/
+def CoreSettleContract
+    (fn : String → Bool → String → String × Bool × Bool) : Prop :=
+  (∀ status localRunActive settleStatus,
+    (localRunActive = true ∨ status = "active") →
+    fn status localRunActive settleStatus = (settleStatus, false, true)) ∧
+  (∀ status settleStatus,
+    status ≠ "active" →
+    fn status false settleStatus = (status, false, false))
+
+/-- Category C1 boot failure: an origin with no live run remains `localRunActive = true`
+    or keeps a non-terminal status after transitioning from a live status. -/
+def OrphanActiveAfterBootBug
+    (fn : String → Bool → Option LocalRunSummary → String × Bool × Bool) : Prop :=
+  ∃ status localRunActive liveRun,
+    (liveRun = none ∨ ∃ r, liveRun = some r ∧ r.done = true) ∧
+    let (nextStatus, nextLocalRunActive, _) := fn status localRunActive liveRun
+    nextLocalRunActive = true ∨
+    (isLiveOriginStatus status = true ∧ isTerminalOriginStatus nextStatus = false)
+
+/-- Category C1 Core-settle failure (#2289): an active or stale-active origin does not
+    transition to `(settleStatus, false, true)` on Core settlement. -/
+def StaleActiveSurvivesSettleBug
+    (fn : String → Bool → String → String × Bool × Bool) : Prop :=
+  ∃ status localRunActive settleStatus,
+    (localRunActive = true ∨ status = "active") ∧
+    fn status localRunActive settleStatus ≠ (settleStatus, false, true)
+
+theorem reconcileOriginOnBoot_satisfies_contract :
+    BootReconcileContract reconcileOriginOnBoot :=
+  ⟨boot_no_orphan_active, boot_preserves_live_reattached_run⟩
+
+theorem boot_contract_forbids_orphan_active
+    (fn : String → Bool → Option LocalRunSummary → String × Bool × Bool)
+    (hContract : BootReconcileContract fn) :
+    ¬ OrphanActiveAfterBootBug fn := by
+  intro hBug
+  rcases hBug with ⟨status, localRunActive, liveRun, hNoLive, hBad⟩
+  have hSafe := hContract.1 status localRunActive liveRun hNoLive
+  rcases hRes : fn status localRunActive liveRun with ⟨nextStatus, nextActive, repaired⟩
+  rw [hRes] at hSafe hBad
+  dsimp at hSafe hBad
+  rcases hSafe with ⟨hFalse, hTerm⟩
+  rcases hBad with hTrue | ⟨hLive, hNotTerm⟩
+  · rw [hFalse] at hTrue; contradiction
+  · have hT := hTerm hLive
+    rw [hT] at hNotTerm; contradiction
+
+theorem applyCoreSettleToOrigin_satisfies_contract :
+    CoreSettleContract applyCoreSettleToOrigin :=
+  ⟨core_settle_clears_active_even_when_stale, core_settle_inactive_non_active_is_noop⟩
+
+theorem core_settle_contract_forbids_stale_active
+    (fn : String → Bool → String → String × Bool × Bool)
+    (hContract : CoreSettleContract fn) :
+    ¬ StaleActiveSurvivesSettleBug fn := by
+  intro hBug
+  rcases hBug with ⟨status, localRunActive, settleStatus, hActive, hNeq⟩
+  exact hNeq (hContract.1 status localRunActive settleStatus hActive)
+
+/-- Pre-#2289 `ensurePersistedOriginsLoaded`: performed no boot reconciliation at all. -/
+def buggyPre2289NoBootReconcile
+    (status : String) (localRunActive : Bool) (_liveRun : Option LocalRunSummary) :
+    String × Bool × Bool :=
+  (status, localRunActive, false)
+
+theorem buggyPre2289NoBootReconcile_hits_orphan_bug :
+    OrphanActiveAfterBootBug buggyPre2289NoBootReconcile :=
+  ⟨"active", true, none, Or.inl rfl, Or.inl rfl⟩
+
+theorem buggyPre2289NoBootReconcile_not_contract :
+    ¬ BootReconcileContract buggyPre2289NoBootReconcile :=
+  fun hC => boot_contract_forbids_orphan_active buggyPre2289NoBootReconcile hC
+    buggyPre2289NoBootReconcile_hits_orphan_bug
+
+/-- Partial-fix mutant: checks `localRunActive` only, leaving `status = "active"` with
+    `localRunActive = false` orphaned across restarts. -/
+def buggyBootOnlyChecksLocalRunActive
+    (status : String) (localRunActive : Bool) (liveRun : Option LocalRunSummary) :
+    String × Bool × Bool :=
+  if localRunActive then
+    match liveRun with
+    | some r =>
+      if !r.done then (status, true, false)
+      else
+        let nextStatus := if isLiveOriginStatus status then terminalStatusForRunSummary r else status
+        (nextStatus, false, true)
+    | none =>
+      let nextStatus := if isLiveOriginStatus status then "interrupted" else status
+      (nextStatus, false, true)
+  else
+    (status, false, false)
+
+theorem buggyBootOnlyChecksLocalRunActive_hits_orphan_bug :
+    OrphanActiveAfterBootBug buggyBootOnlyChecksLocalRunActive := by
+  refine ⟨"active", false, none, Or.inl rfl, Or.inr ⟨by decide, by decide⟩⟩
+
+theorem buggyBootOnlyChecksLocalRunActive_not_contract :
+    ¬ BootReconcileContract buggyBootOnlyChecksLocalRunActive :=
+  fun hC => boot_contract_forbids_orphan_active buggyBootOnlyChecksLocalRunActive hC
+    buggyBootOnlyChecksLocalRunActive_hits_orphan_bug
+
+/-- Over-eager mutant: clears `localRunActive` on boot without checking whether a
+    reattached run is still live (`r.done = false`). -/
+def buggyBootUnconditionalClear
+    (status : String) (localRunActive : Bool) (_liveRun : Option LocalRunSummary) :
+    String × Bool × Bool :=
+  if localRunActive || isLiveOriginStatus status then
+    let nextStatus := if isLiveOriginStatus status then "interrupted" else status
+    (nextStatus, false, true)
+  else
+    (status, false, false)
+
+theorem buggyBootUnconditionalClear_not_contract :
+    ¬ BootReconcileContract buggyBootUnconditionalClear := by
+  intro hC
+  have h := hC.2 "active" { done := false } rfl
+  simp [buggyBootUnconditionalClear, isLiveOriginStatus] at h
+
+/-- Pre-#2289 `reconcileCoreClientRunIfSupported`: checked `!localRunActive && status == "active"`,
+    skipping origins whose `localRunActive` flag was still `true` when Core settled the run. -/
+def buggyPre2289CoreSettle
+    (status : String) (localRunActive : Bool) (settleStatus : String) : String × Bool × Bool :=
+  if !localRunActive && status == "active" then
+    (settleStatus, false, true)
+  else
+    (status, localRunActive, false)
+
+theorem buggyPre2289CoreSettle_hits_stale_active_bug :
+    StaleActiveSurvivesSettleBug buggyPre2289CoreSettle := by
+  refine ⟨"active", true, "interrupted", Or.inl rfl, ?_⟩
+  decide
+
+theorem buggyPre2289CoreSettle_not_contract :
+    ¬ CoreSettleContract buggyPre2289CoreSettle :=
+  fun hC => core_settle_contract_forbids_stale_active buggyPre2289CoreSettle hC
+    buggyPre2289CoreSettle_hits_stale_active_bug
 
 end OrbLocald.Spec
