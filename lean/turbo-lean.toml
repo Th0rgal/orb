@@ -13,6 +13,7 @@ allow = [
   "OrbBin.PosixExt=OrbBin.PosixExt.killSig=orb_bin_kill_sig",
   "OrbBin.PosixExt=OrbBin.PosixExt.nowEpoch=orb_bin_now_epoch",
   "OrbBin.PosixExt=OrbBin.PosixExt.getHostname=orb_bin_hostname",
+  "OrbBin.PosixExt=OrbBin.PosixExt.rawPipeNb=orb_bin_pipe_nb",
   "OrbBin.PosixExt=OrbBin.PosixExt.readFdChunk=orb_bin_read_fd_chunk",
   "OrbBin.PosixExt=OrbBin.PosixExt.writeFdAll=orb_bin_write_fd_all",
   "OrbBin.PosixExt=OrbBin.PosixExt.closeFdRaw=orb_bin_close_fd",
