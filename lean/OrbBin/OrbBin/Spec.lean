@@ -7,7 +7,11 @@
   `ConservedResource`) to an independent domain model over typed protocol ADTs and
   natural-number resource invariants rather than mirroring the gate's boolean formula.
 -/
+import OrbBin.AcpGoal
+
 namespace OrbBin.Spec
+
+open OrbBin.AcpGoal
 
 /-- Universal 4-property Meta-Gate specification bundle (`sound`, `complete`,
     `posWitness`, `negWitness`, `nonVacuous`, `tight`). -/
@@ -1037,5 +1041,432 @@ theorem privd_toctou_rejects_digest_swap (pk bk : UInt8) (t1 t2 : UInt32) (l1 l2
     ⟨pk, bk, (t1, t2, l1, l2), (n, e), (d, g), gp, ae⟩ hbad
   unfold privdToctouMetaGate at hf
   simpa [beq_eq_false_iff_ne] using hf
+
+/-! ### 7. OpenCode ACP Goal Continuation Loop & CLI Prompt Framing (`#2286`, `#1981`) -/
+
+/-- `formatAcpGoalPrompt` always wraps the objective in `[Goal mode]`, so raw `/goal` is never
+    sent on the ACP wire (`#2286`). -/
+theorem acp_wire_prompt_never_raw_goal (obj : String) (round : Nat) :
+    ¬ (formatAcpGoalPrompt obj round).startsWith "/goal" := by
+  intro h
+  rw [String.startsWith_string_iff] at h
+  unfold formatAcpGoalPrompt at h
+  split at h
+  · rcases h with ⟨t, ht⟩
+    have h0 := congrArg List.head? ht
+    simp only [String.toList_append] at h0
+    change some '/' = some '[' at h0
+    contradiction
+  · rcases h with ⟨t, ht⟩
+    have h0 := congrArg List.head? ht
+    simp only [String.toList_append] at h0
+    change some '/' = some '[' at h0
+    contradiction
+
+/-- When not stopping/cancelled and a goal round ends with empty trimmed text and zero tool/thought
+    activity, `stepAcpGoalRound` fails closed instead of looping infinitely. -/
+theorem acp_goal_fails_closed_on_empty
+    (objective : String) (round maxRounds : Nat)
+    (stopping : Bool) (stopReason roundText : String) (roundHadActivity : Bool)
+    (hNotStopping : stopping = false)
+    (hNotCancelled : stopReason ≠ "cancelled")
+    (hEmpty : roundText.trimAscii.toString.isEmpty = true)
+    (hNoActivity : roundHadActivity = false) :
+    ∃ reason, stepAcpGoalRound objective round maxRounds stopping stopReason roundText roundHadActivity =
+      .failClosed reason := by
+  refine ⟨acpGoalEmptyOutputError, ?_⟩
+  unfold stepAcpGoalRound
+  have hsc : (stopping || stopReason == "cancelled") = false := by
+    simp [hNotStopping, hNotCancelled]
+  rw [hsc, hEmpty, hNoActivity]
+  rfl
+
+/-- Once `round + 1 ≥ maxRounds`, `stepAcpGoalRound` never emits `.continueNext`. -/
+theorem acp_goal_terminates_at_budget
+    (objective : String) (round maxRounds : Nat)
+    (stopping : Bool) (stopReason roundText : String) (roundHadActivity : Bool)
+    (hBudget : round + 1 ≥ maxRounds)
+    (nextRound nextReqId : Nat) (nextPrompt : String) :
+    stepAcpGoalRound objective round maxRounds stopping stopReason roundText roundHadActivity ≠
+      .continueNext nextRound nextReqId nextPrompt := by
+  unfold stepAcpGoalRound
+  split
+  · intro h; contradiction
+  · split
+    · intro h; contradiction
+    · split
+      · intro h; contradiction
+      · intro h; contradiction
+
+/-- When a goal round produces non-empty output (or activity) and contains the standalone completion
+    marker outside code fences, `stepAcpGoalRound` returns `.finishOk`. -/
+theorem acp_goal_stops_on_marker
+    (objective : String) (round maxRounds : Nat)
+    (stopping : Bool) (stopReason roundText : String) (roundHadActivity : Bool)
+    (hNotEmpty : (roundText.trimAscii.toString.isEmpty && !roundHadActivity) = false)
+    (hMarker : hasAcpGoalCompletionMarker roundText = true) :
+    stepAcpGoalRound objective round maxRounds stopping stopReason roundText roundHadActivity = .finishOk := by
+  unfold stepAcpGoalRound
+  split
+  · rfl
+  · rw [hNotEmpty]; rfl
+
+/-- User stop (`stopping = true`) or ACP cancellation (`stopReason = "cancelled"`) immediately
+    finishes the goal loop cleanly. -/
+theorem acp_goal_stops_on_stopping_or_cancelled
+    (objective : String) (round maxRounds : Nat)
+    (stopping : Bool) (stopReason roundText : String) (roundHadActivity : Bool)
+    (hStop : stopping = true ∨ stopReason = "cancelled") :
+    stepAcpGoalRound objective round maxRounds stopping stopReason roundText roundHadActivity = .finishOk := by
+  unfold stepAcpGoalRound
+  rcases hStop with hs | hc
+  · simp [hs]
+  · simp [hc]
+
+/-- Reachable continuation step: active non-empty round without marker and strictly below `maxRounds`
+    advances to `round + 1` with `reqId = 100 + (round + 1)` and formatted continuation prompt. -/
+theorem acp_goal_continues_under_budget
+    (objective : String) (round maxRounds : Nat)
+    (stopping : Bool) (stopReason roundText : String) (roundHadActivity : Bool)
+    (hNotStopping : stopping = false)
+    (hNotCancelled : stopReason ≠ "cancelled")
+    (hNotEmpty : (roundText.trimAscii.toString.isEmpty && !roundHadActivity) = false)
+    (hNoMarker : hasAcpGoalCompletionMarker roundText = false)
+    (hUnderBudget : round + 1 < maxRounds) :
+    stepAcpGoalRound objective round maxRounds stopping stopReason roundText roundHadActivity =
+      .continueNext (round + 1) (100 + (round + 1)) (formatAcpGoalPrompt objective (round + 1)) := by
+  unfold stepAcpGoalRound
+  have hsc : (stopping || stopReason == "cancelled") = false := by
+    simp [hNotStopping, hNotCancelled]
+  have hlt : ¬ (round + 1 ≥ maxRounds) := Nat.not_le.mpr hUnderBudget
+  rw [hsc, hNotEmpty, hNoMarker]
+  simp [hlt]
+
+/-- Whenever `stepAcpGoalRound` continues, the round strictly increments under budget, the JSON-RPC
+    request ID advances monotonically (`100 + nextRound`), and the wire prompt never starts with `/goal`. -/
+theorem acp_goal_continue_prompt_never_raw_goal
+    (objective : String) (round maxRounds : Nat)
+    (stopping : Bool) (stopReason roundText : String) (roundHadActivity : Bool)
+    (nextRound nextReqId : Nat) (nextPrompt : String)
+    (hCont : stepAcpGoalRound objective round maxRounds stopping stopReason roundText roundHadActivity =
+      .continueNext nextRound nextReqId nextPrompt) :
+    nextRound = round + 1 ∧ nextReqId = 100 + nextRound ∧ nextRound < maxRounds ∧
+    ¬ nextPrompt.startsWith "/goal" := by
+  unfold stepAcpGoalRound at hCont
+  split at hCont
+  · contradiction
+  · split at hCont
+    · contradiction
+    · split at hCont
+      · contradiction
+      · split at hCont
+        · contradiction
+        · rename_i hNotGe
+          injection hCont with hNr hReq hNp
+          subst hNr; subst hReq; subst hNp
+          exact ⟨rfl, rfl, Nat.lt_of_not_ge hNotGe, acp_wire_prompt_never_raw_goal objective (round + 1)⟩
+
+/-- `bindFlagPromptArg` never emits a bare unguarded `#[prompt]` argv slice, so flag-shaped prompts
+    such as `-v`, `--help`, or `--model ...` cannot be parsed as standalone CLI options (`#1981`). -/
+theorem bindFlagPromptArg_never_bare_prompt (flag prompt : String) :
+    bindFlagPromptArg flag prompt ≠ #[prompt] := by
+  unfold bindFlagPromptArg
+  split
+  · rename_i hEq
+    intro hArr
+    have hStr : flag ++ prompt = prompt := by
+      have h0 := congrArg (fun a => a[0]?) hArr
+      simpa using h0
+    have hEx := String.endsWith_char_iff_exists_append.mp hEq
+    rcases hEx with ⟨pre, hPre⟩
+    have hLen := congrArg (fun s => s.toList.length) hStr
+    rw [String.toList_append, List.length_append, hPre, String.toList_append, List.length_append] at hLen
+    have hPos : (String.singleton '=').toList.length = 1 := by decide
+    rw [hPos] at hLen
+    omega
+  · split
+    · intro hArr
+      have hSz := congrArg Array.size hArr
+      simp at hSz
+    · intro hArr
+      have hSz := congrArg Array.size hArr
+      simp at hSz
+
+/-- Inline `=` binding (`"--print="`) attaches the prompt verbatim into a single flag token (`#1981`). -/
+theorem bindFlagPromptArg_antigravity_inline (prompt : String) :
+    bindFlagPromptArg "--print=" prompt = #["--print=" ++ prompt] := by
+  unfold bindFlagPromptArg
+  have hEq : ("--print=".endsWith '=') = true :=
+    String.endsWith_char_iff_exists_append.mpr ⟨"--print", rfl⟩
+  simp [hEq]
+
+/-- Empty flag falls back to the POSIX `"--"` end-of-options separator before the prompt. -/
+theorem bindFlagPromptArg_empty_uses_separator (prompt : String) :
+    bindFlagPromptArg "" prompt = #["--", prompt] := by
+  unfold bindFlagPromptArg
+  have hEq : ("".endsWith '=') = false := by
+    rw [String.endsWith_char_eq_false_iff_forall_append]
+    intro s h
+    have hlen := congrArg String.utf8ByteSize h
+    simp only [String.utf8ByteSize_append] at hlen
+    have h0 : "".utf8ByteSize = 0 := rfl
+    have h1 : (String.singleton '=').utf8ByteSize = 1 := rfl
+    omega
+  simp [hEq]
+
+/-- Non-empty flags without trailing `=` emit the typed two-element pair `#[flag, prompt]`. -/
+theorem bindFlagPromptArg_flag_pair (flag prompt : String)
+    (hNoEq : flag.endsWith '=' = false) (hNonEmpty : flag.isEmpty = false) :
+    bindFlagPromptArg flag prompt = #[flag, prompt] := by
+  unfold bindFlagPromptArg
+  simp [hNoEq, hNonEmpty]
+
+/-! #### Two-Sided Regression Contracts & Buggy Mutant Refutations (`#2286`, `#1981`) -/
+
+/-- Observable core contract for OpenCode ACP Goal formatting + round transitions. -/
+def AcpGoalContract
+    (formatFn : String → Nat → String)
+    (stepFn : String → Nat → Nat → Bool → String → String → Bool → AcpGoalDecision) : Prop :=
+  (∀ obj round, ¬ (formatFn obj round).startsWith "/goal") ∧
+  (∀ obj r m st sr txt act, (st = true ∨ sr = "cancelled") →
+    stepFn obj r m st sr txt act = .finishOk) ∧
+  (∀ obj r m sr txt, sr ≠ "cancelled" → txt.trimAscii.toString.isEmpty = true →
+    ∃ reason, stepFn obj r m false sr txt false = .failClosed reason) ∧
+  (∀ obj r m st sr txt act, (txt.trimAscii.toString.isEmpty && !act) = false →
+    hasAcpGoalCompletionMarker txt = true →
+    stepFn obj r m st sr txt act = .finishOk) ∧
+  (∀ obj r m st sr txt act nr nreq np, r + 1 ≥ m →
+    stepFn obj r m st sr txt act ≠ .continueNext nr nreq np) ∧
+  (∀ obj r m st sr txt act nr nreq np,
+    stepFn obj r m st sr txt act = .continueNext nr nreq np → ¬ np.startsWith "/goal")
+
+/-- The executable `OrbBin.AcpGoal` implementation satisfies `AcpGoalContract`. -/
+theorem acp_goal_impl_satisfies_contract :
+    AcpGoalContract formatAcpGoalPrompt stepAcpGoalRound := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · exact acp_wire_prompt_never_raw_goal
+  · intro obj r m st sr txt act hStop
+    exact acp_goal_stops_on_stopping_or_cancelled obj r m st sr txt act hStop
+  · intro obj r m sr txt hNotCan hEmpty
+    exact acp_goal_fails_closed_on_empty obj r m false sr txt false rfl hNotCan hEmpty rfl
+  · intro obj r m st sr txt act hNotEmpty hMarker
+    exact acp_goal_stops_on_marker obj r m st sr txt act hNotEmpty hMarker
+  · intro obj r m st sr txt act nr nreq np hBudget
+    exact acp_goal_terminates_at_budget obj r m st sr txt act hBudget nr nreq np
+  · intro obj r m st sr txt act nr nreq np hCont
+    exact (acp_goal_continue_prompt_never_raw_goal obj r m st sr txt act nr nreq np hCont).2.2.2
+
+/-- Bug class 1 (`#2286`): forwarding raw `/goal` on the ACP wire triggers silent empty `end_turn`. -/
+def AcpRawGoalWireBug (formatFn : String → Nat → String) : Prop :=
+  ∃ obj round, (formatFn obj round).startsWith "/goal" = true
+
+theorem acp_goal_contract_forbids_raw_goal
+    (formatFn : String → Nat → String)
+    (stepFn : String → Nat → Nat → Bool → String → String → Bool → AcpGoalDecision)
+    (hSpec : AcpGoalContract formatFn stepFn) :
+    ¬ AcpRawGoalWireBug formatFn := by
+  rintro ⟨obj, round, hRaw⟩
+  exact hSpec.1 obj round hRaw
+
+/-- Meaningful mutant 1 (`#2286`): forwards raw `"/goal " ++ objective` on round 0. -/
+def mutantFormatRawGoal (objective : String) (round : Nat) : String :=
+  if round == 0 then "/goal " ++ objective else formatAcpGoalPrompt objective round
+
+theorem mutant_raw_goal_hits_bug : AcpRawGoalWireBug mutantFormatRawGoal := by
+  refine ⟨"Ship the fix", 0, ?_⟩
+  rw [String.startsWith_string_iff]
+  exact ⟨" Ship the fix".toList, rfl⟩
+
+theorem mutant_raw_goal_rejected : ¬ AcpGoalContract mutantFormatRawGoal stepAcpGoalRound :=
+  fun h => acp_goal_contract_forbids_raw_goal mutantFormatRawGoal stepAcpGoalRound h mutant_raw_goal_hits_bug
+
+/-- Bug class 2: omitting the empty-output fail-closed check lets silent empty turns continue looping. -/
+def AcpEmptyOutputLoopBug
+    (stepFn : String → Nat → Nat → Bool → String → String → Bool → AcpGoalDecision) : Prop :=
+  ∃ obj r m sr txt nr nreq np,
+    sr ≠ "cancelled" ∧ txt.trimAscii.toString.isEmpty = true ∧
+    stepFn obj r m false sr txt false = .continueNext nr nreq np
+
+theorem acp_goal_contract_forbids_empty_loop
+    (formatFn : String → Nat → String)
+    (stepFn : String → Nat → Nat → Bool → String → String → Bool → AcpGoalDecision)
+    (hSpec : AcpGoalContract formatFn stepFn) :
+    ¬ AcpEmptyOutputLoopBug stepFn := by
+  rintro ⟨obj, r, m, sr, txt, nr, nreq, np, hNotCan, hEmpty, hCont⟩
+  rcases hSpec.2.2.1 obj r m sr txt hNotCan hEmpty with ⟨reason, hFail⟩
+  rw [hFail] at hCont
+  contradiction
+
+/-- Meaningful mutant 2: drops the empty-output + zero-activity fail-closed branch. -/
+def mutantStepOmitEmptyGuard
+    (objective : String) (round maxRounds : Nat)
+    (stopping : Bool) (stopReason roundText : String) (_roundHadActivity : Bool) : AcpGoalDecision :=
+  if stopping || stopReason == "cancelled" then
+    .finishOk
+  else if hasAcpGoalCompletionMarker roundText then
+    .finishOk
+  else if round + 1 >= maxRounds then
+    .finishOk
+  else
+    let nextRound := round + 1
+    .continueNext nextRound (100 + nextRound) (formatAcpGoalPrompt objective nextRound)
+
+theorem mutant_omit_empty_guard_hits_bug : AcpEmptyOutputLoopBug mutantStepOmitEmptyGuard := by
+  refine ⟨"Ship the fix", 0, 5, "end_turn", "", 1, 101, formatAcpGoalPrompt "Ship the fix" 1, ?_, ?_, ?_⟩
+  · decide
+  · change "".trimAscii.copy.isEmpty = true
+    rw [String.Slice.isEmpty_copy]
+    unfold String.trimAscii String.Slice.trimAscii String.Slice.trimAsciiStart String.Slice.trimAsciiEnd
+    have h1 : "".toSlice.dropWhile Char.isWhitespace = "".toSlice := by
+      apply String.Slice.dropWhile_eq_self
+      rw [String.Slice.startsWith_bool_eq_head?]
+      rfl
+    rw [h1]
+    have h2 : "".toSlice.dropEndWhile Char.isWhitespace = "".toSlice := by
+      apply String.Slice.dropEndWhile_eq_self
+      rw [String.Slice.endsWith_bool_eq_getLast?]
+      rfl
+    rw [h2]
+    rfl
+  · unfold mutantStepOmitEmptyGuard hasAcpGoalCompletionMarker
+    rfl
+
+theorem mutant_omit_empty_guard_rejected :
+    ¬ AcpGoalContract formatAcpGoalPrompt mutantStepOmitEmptyGuard :=
+  fun h => acp_goal_contract_forbids_empty_loop formatAcpGoalPrompt mutantStepOmitEmptyGuard h
+    mutant_omit_empty_guard_hits_bug
+
+/-- Bug class 3: omitting the `maxRounds` budget check allows unbounded goal continuations. -/
+def AcpBudgetOverrunBug
+    (stepFn : String → Nat → Nat → Bool → String → String → Bool → AcpGoalDecision) : Prop :=
+  ∃ obj r m st sr txt act nr nreq np,
+    r + 1 ≥ m ∧ stepFn obj r m st sr txt act = .continueNext nr nreq np
+
+theorem acp_goal_contract_forbids_budget_overrun
+    (formatFn : String → Nat → String)
+    (stepFn : String → Nat → Nat → Bool → String → String → Bool → AcpGoalDecision)
+    (hSpec : AcpGoalContract formatFn stepFn) :
+    ¬ AcpBudgetOverrunBug stepFn := by
+  rintro ⟨obj, r, m, st, sr, txt, act, nr, nreq, np, hBudget, hCont⟩
+  exact hSpec.2.2.2.2.1 obj r m st sr txt act nr nreq np hBudget hCont
+
+/-- Meaningful mutant 3: drops the `round + 1 >= maxRounds` continuation cap. -/
+def mutantStepOmitBudgetCap
+    (objective : String) (round _maxRounds : Nat)
+    (stopping : Bool) (stopReason roundText : String) (roundHadActivity : Bool) : AcpGoalDecision :=
+  if stopping || stopReason == "cancelled" then
+    .finishOk
+  else if roundText.trimAscii.toString.isEmpty && !roundHadActivity then
+    .failClosed acpGoalEmptyOutputError
+  else if hasAcpGoalCompletionMarker roundText then
+    .finishOk
+  else
+    let nextRound := round + 1
+    .continueNext nextRound (100 + nextRound) (formatAcpGoalPrompt objective nextRound)
+
+theorem mutant_omit_budget_cap_hits_bug : AcpBudgetOverrunBug mutantStepOmitBudgetCap := by
+  refine ⟨"Keep going", 1, 2, false, "end_turn", "Step 2.", false, 2, 102, formatAcpGoalPrompt "Keep going" 2, ?_, ?_⟩
+  · decide
+  · have hNonEmpty : "Step 2.".trimAscii.toString.isEmpty = false := by
+      change "Step 2.".trimAscii.copy.isEmpty = false
+      rw [String.Slice.isEmpty_copy]
+      unfold String.trimAscii String.Slice.trimAscii String.Slice.trimAsciiStart String.Slice.trimAsciiEnd
+      have h1 : "Step 2.".toSlice.dropWhile Char.isWhitespace = "Step 2.".toSlice := by
+        apply String.Slice.dropWhile_eq_self
+        rw [String.Slice.startsWith_bool_eq_head?]
+        rfl
+      rw [h1]
+      have h2 : "Step 2.".toSlice.dropEndWhile Char.isWhitespace = "Step 2.".toSlice := by
+        apply String.Slice.dropEndWhile_eq_self
+        rw [String.Slice.endsWith_bool_eq_getLast?]
+        rfl
+      rw [h2]
+      rfl
+    have hNoMarker : hasAcpGoalCompletionMarker "Step 2." = false := rfl
+    unfold mutantStepOmitBudgetCap
+    rw [hNonEmpty, hNoMarker]
+    rfl
+
+theorem mutant_omit_budget_cap_rejected :
+    ¬ AcpGoalContract formatAcpGoalPrompt mutantStepOmitBudgetCap :=
+  fun h => acp_goal_contract_forbids_budget_overrun formatAcpGoalPrompt mutantStepOmitBudgetCap h
+    mutant_omit_budget_cap_hits_bug
+
+/-- Observable core contract for CLI prompt argument binding (`#1981`). -/
+def PromptBindContract (bindFn : String → String → Array String) : Prop :=
+  (∀ flag prompt, bindFn flag prompt ≠ #[prompt]) ∧
+  (∀ prompt, bindFn "--print=" prompt = #["--print=" ++ prompt]) ∧
+  (∀ prompt, bindFn "" prompt = #["--", prompt])
+
+/-- `bindFlagPromptArg` satisfies `PromptBindContract`. -/
+theorem bind_flag_prompt_satisfies_contract : PromptBindContract bindFlagPromptArg :=
+  ⟨bindFlagPromptArg_never_bare_prompt,
+   bindFlagPromptArg_antigravity_inline,
+   bindFlagPromptArg_empty_uses_separator⟩
+
+/-- Bug class 4 (`#1981`): emitting a bare flag-shaped prompt (`-v`, `--model ...`) without a flag
+    or `--` separator allows the downstream CLI parser to treat prompt text as options. -/
+def FlagPromptBareTokenBug (bindFn : String → String → Array String) : Prop :=
+  ∃ flag prompt, prompt.startsWith "-" = true ∧ bindFn flag prompt = #[prompt]
+
+theorem prompt_bind_contract_forbids_bare_flag_prompt
+    (bindFn : String → String → Array String)
+    (hSpec : PromptBindContract bindFn) :
+    ¬ FlagPromptBareTokenBug bindFn := by
+  rintro ⟨flag, prompt, _, hBare⟩
+  exact hSpec.1 flag prompt hBare
+
+/-- Meaningful mutant 4 (`#1981`): omits the `"--"` separator when `flag` is empty, passing `-v` bare. -/
+def mutantBindPromptBare (flag prompt : String) : Array String :=
+  if flag.endsWith '=' then #[flag ++ prompt]
+  else if flag.isEmpty then #[prompt]
+  else #[flag, prompt]
+
+theorem mutant_bare_prompt_hits_bug : FlagPromptBareTokenBug mutantBindPromptBare := by
+  refine ⟨"", "--model evil", ?_, ?_⟩
+  · rw [String.startsWith_string_iff]
+    exact ⟨"-model evil".toList, rfl⟩
+  · unfold mutantBindPromptBare
+    have hEq : ("".endsWith '=') = false := by
+      rw [String.endsWith_char_eq_false_iff_forall_append]
+      intro s h
+      have hlen := congrArg String.utf8ByteSize h
+      simp only [String.utf8ByteSize_append] at hlen
+      have h0 : "".utf8ByteSize = 0 := rfl
+      have h1 : (String.singleton '=').utf8ByteSize = 1 := rfl
+      omega
+    simp [hEq]
+
+theorem mutant_bare_prompt_rejected : ¬ PromptBindContract mutantBindPromptBare :=
+  fun h => prompt_bind_contract_forbids_bare_flag_prompt mutantBindPromptBare h mutant_bare_prompt_hits_bug
+
+/-- Bug class 5 (`#1981` Antigravity split `--print`): splitting `--print` and a flag-shaped prompt
+    across two tokens lets `agy` parse `--model ...` inside the prompt as a CLI flag. -/
+def AgySplitPrintFlagBug (bindFn : String → String → Array String) : Prop :=
+  ∃ prompt, prompt.startsWith "-" = true ∧ bindFn "--print=" prompt = #["--print", prompt]
+
+theorem prompt_bind_contract_forbids_agy_split_flag
+    (bindFn : String → String → Array String)
+    (hSpec : PromptBindContract bindFn) :
+    ¬ AgySplitPrintFlagBug bindFn := by
+  rintro ⟨prompt, _, hSplit⟩
+  have hInline := hSpec.2.1 prompt
+  rw [hInline] at hSplit
+  have hSz := congrArg Array.size hSplit
+  simp at hSz
+
+/-- Meaningful mutant 5 (`#1981`): splits `"--print="` into separate `"--print"` and `prompt` tokens. -/
+def mutantBindAgySplitFlag (flag prompt : String) : Array String :=
+  if flag == "--print=" then #["--print", prompt]
+  else bindFlagPromptArg flag prompt
+
+theorem mutant_agy_split_flag_hits_bug : AgySplitPrintFlagBug mutantBindAgySplitFlag := by
+  refine ⟨"--model is part of this prompt", ?_, ?_⟩
+  · rw [String.startsWith_string_iff]
+    exact ⟨"-model is part of this prompt".toList, rfl⟩
+  · rfl
+
+theorem mutant_agy_split_flag_rejected : ¬ PromptBindContract mutantBindAgySplitFlag :=
+  fun h => prompt_bind_contract_forbids_agy_split_flag mutantBindAgySplitFlag h mutant_agy_split_flag_hits_bug
 
 end OrbBin.Spec

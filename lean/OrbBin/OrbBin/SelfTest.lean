@@ -1069,6 +1069,35 @@ def runOpenCodeAcpTests : IO Unit := do
     (!hasAcpGoalCompletionMarker "```md\n<!-- GOAL_COMPLETE -->\n")
   assertTrue "hasAcpGoalCompletionMarker rejects mid-message marker"
     (!hasAcpGoalCompletionMarker "<!-- GOAL_COMPLETE -->\nmore text")
+  assertTrue "formatAcpGoalPrompt round 0 never starts with /goal"
+    (!(formatAcpGoalPrompt "/goal nested" 0).startsWith "/goal")
+  assertTrue "formatAcpGoalPrompt round 1 never starts with /goal"
+    (!(formatAcpGoalPrompt "/goal nested" 1).startsWith "/goal")
+  assertEq "stepAcpGoalRound finishes cleanly when stopping=true"
+    (stepAcpGoalRound "Ship" 0 5 true "end_turn" "" false) .finishOk
+  assertEq "stepAcpGoalRound finishes cleanly when stopReason=cancelled"
+    (stepAcpGoalRound "Ship" 0 5 false "cancelled" "" false) .finishOk
+  assertEq "stepAcpGoalRound fails closed on empty text and no activity"
+    (stepAcpGoalRound "Ship" 0 5 false "end_turn" "   \n\t " false)
+    (.failClosed acpGoalEmptyOutputError)
+  assertEq "stepAcpGoalRound continues when empty text had tool activity"
+    (stepAcpGoalRound "Ship" 0 5 false "end_turn" "" true)
+    (.continueNext 1 101 (formatAcpGoalPrompt "Ship" 1))
+  assertEq "stepAcpGoalRound stops cleanly on standalone completion marker"
+    (stepAcpGoalRound "Ship" 0 5 false "end_turn" "Done\n<!-- GOAL_COMPLETE -->\n" false) .finishOk
+  assertEq "stepAcpGoalRound stops cleanly at maxGoalRounds budget"
+    (stepAcpGoalRound "Ship" 1 2 false "end_turn" "Step 2" false) .finishOk
+  assertEq "stepAcpGoalRound advances round and reqId under budget"
+    (stepAcpGoalRound "Ship" 0 3 false "end_turn" "Step 1" false)
+    (.continueNext 1 101 (formatAcpGoalPrompt "Ship" 1))
+  assertEq "bindFlagPromptArg binds Antigravity --print= inline for flag-shaped prompts"
+    (bindFlagPromptArg "--print=" "--help") #["--print=--help"]
+  assertEq "bindFlagPromptArg emits -- separator for empty flag on -v prompt"
+    (bindFlagPromptArg "" "-v") #["--", "-v"]
+  assertEq "bindFlagPromptArg emits flag pair for -p on --help prompt"
+    (bindFlagPromptArg "-p" "--help") #["-p", "--help"]
+  assertEq "bindFlagPromptArg emits -- pair for POSIX separator"
+    (bindFlagPromptArg "--" "--model foo") #["--", "--model foo"]
 
   let goalAcpBin := tmpDir / "mock-opencode-goal-acp.py"
   let goalPromptLog := tmpDir / "mock-goal-prompts.log"
@@ -1908,11 +1937,12 @@ def runAllTests : IO UInt32 := do
   let _ ← IO.Process.output { cmd := "git", args := #["-C", repoDir.toString, "commit", "-m", "initial"] }
 
   let warmMgr ← newWarmHarnessManager
+  let warmMissionId := s!"m-warm-{← IO.monoNanosNow}"
   let seenCtrlRef ← IO.mkRef (none : Option PendingControlRequest)
   let cbs : HarnessCallbacks := {
     onControlRequest := fun req => seenCtrlRef.set (some req)
   }
-  let launch1 ← startHarnessTurn warmMgr "m-warm-1" "claudecode" mockClaudeScript.toString repoDir.toString "Run ls"
+  let launch1 ← startHarnessTurn warmMgr warmMissionId "claudecode" mockClaudeScript.toString repoDir.toString "Run ls"
     1 none none none .supervised "local" #[] cbs
   assertTrue "Warm Claude turn 1 launches cleanly" launch1.toOption.isSome
 
@@ -1923,37 +1953,38 @@ def runAllTests : IO UInt32 := do
   let some pendingCtrl ← seenCtrlRef.get
     | throw <| IO.userError "Expected warm Claude control_request on turn 1"
   assertEq "Warm Claude emits Bash permission request" pendingCtrl.toolName "Bash"
-  let answered ← respondToControlRequest warmMgr "m-warm-1" pendingCtrl.requestId (.obj #[("action", .str "accept_session")])
+  let answered ← respondToControlRequest warmMgr warmMissionId pendingCtrl.requestId (.obj #[("action", .str "accept_session")])
   assertEq "respondToControlRequest succeeds over open stdin" answered true
 
   let mut waitedTurn1 := 0
   while waitedTurn1 < 3000 do
-    if let some st ← getRunState? warmMgr "m-warm-1" then
+    if let some st ← getRunState? warmMgr warmMissionId then
       if st.done then break
     IO.sleep 25
     waitedTurn1 := waitedTurn1 + 25
-  let st1 := (← getRunState? warmMgr "m-warm-1").get!
+  let st1 := (← getRunState? warmMgr warmMissionId).get!
   assertEq "Warm Claude turn 1 completes with allow response" st1.text "Turn 1 (allow)"
   assertEq "Warm Claude turn 1 binds session_id" st1.sessionId? (some "warm-sid-42")
 
   -- Mutate working tree between turns, then run Turn 2 on the SAME warm process (zero respawn!)
   IO.FS.writeFile (repoDir / "app.txt") "v2-modified\n"
   IO.FS.writeFile (repoDir / "extra.txt") "untracked-file\n"
-  let launch2 ← startHarnessTurn warmMgr "m-warm-1" "claudecode" mockClaudeScript.toString repoDir.toString "Second prompt"
+  let launch2 ← startHarnessTurn warmMgr warmMissionId "claudecode" mockClaudeScript.toString repoDir.toString "Second prompt"
     2 none none st1.sessionId? .acceptEdits "local" #[] cbs
   assertTrue "Warm Claude turn 2 reuses open process" launch2.toOption.isSome
   let mut waitedTurn2 := 0
   while waitedTurn2 < 3000 do
-    if let some st ← getRunState? warmMgr "m-warm-1" then
+    if let some st ← getRunState? warmMgr warmMissionId then
       if st.done then break
     IO.sleep 25
     waitedTurn2 := waitedTurn2 + 25
-  let st2 := (← getRunState? warmMgr "m-warm-1").get!
+  let st2 := (← getRunState? warmMgr warmMissionId).get!
   assertEq "Warm Claude turn 2 output" st2.text "Warm turn 2!"
-  stopHarnessRun warmMgr "m-warm-1"
+  stopHarnessRun warmMgr warmMissionId
+  try IO.FS.removeFile s!"/tmp/orb-claude-{warmMissionId}.stderr" catch _ => pure ()
 
   -- Verify hidden git checkpoints (`refs/orb/checkpoints/...`), diffing, and atomic rollback!
-  let cpsRes ← listCheckpoints repoDir.toString "m-warm-1"
+  let cpsRes ← listCheckpoints repoDir.toString warmMissionId
   let cps := cpsRes.toOption.getD #[]
   assertTrue "Hidden git checkpoints captured automatically across turns (Turn 0, 1, 2)" (cps.size == 3)
   assertEq "Checkpoint 0 turn_index == 0" cps[0]!.turnIndex 0
@@ -1970,7 +2001,7 @@ def runAllTests : IO UInt32 := do
 
   -- Restore to turn 1 pre-checkpoint (`app.txt == "v1\n"` and `extra.txt` removed!)
   let firstCp := cps[0]!
-  let restoreRes ← restoreCheckpoint repoDir.toString "m-warm-1" firstCp.ref
+  let restoreRes ← restoreCheckpoint repoDir.toString warmMissionId firstCp.ref
   assertTrue "restoreCheckpoint succeeds" restoreRes.toOption.isSome
   let restoredContent ← IO.FS.readFile (repoDir / "app.txt")
   assertEq "restoreCheckpoint reverts tracked file to v1" restoredContent "v1\n"

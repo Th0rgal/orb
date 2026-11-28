@@ -10,12 +10,25 @@ import Orb.Kernel
 import OrbBin.Json
 import OrbBin.PosixExt
 import OrbBin.GitWorkspace
+import OrbBin.AcpGoal
 
 namespace OrbBin.ClaudeControl
 
 open OrbBin.Json
 open OrbBin.PosixExt
 open OrbBin.GitWorkspace
+open OrbBin.AcpGoal
+
+export OrbBin.AcpGoal (
+  acpGoalCompletionMarker
+  acpGoalEmptyOutputError
+  parseGoalPrompt?
+  hasAcpGoalCompletionMarker
+  formatAcpGoalPrompt
+  AcpGoalDecision
+  stepAcpGoalRound
+  bindFlagPromptArg
+)
 
 /-- Supported native Claude Code permission modes over stdio control protocol. -/
 inductive ClaudePermissionMode where
@@ -1723,9 +1736,9 @@ def buildOneShotHarnessArgs
       let cleanImg := img.trimAscii.toString
       if !cleanImg.isEmpty then args := args ++ #["-i", cleanImg]
     if let some s := sid? then
-      args := args ++ #["resume", s, "--", prompt]
+      args := args ++ #["resume", s] ++ bindFlagPromptArg "--" prompt
     else
-      args := args ++ #["--", prompt]
+      args := args ++ bindFlagPromptArg "--" prompt
     return args
   else if harness == "opencode" then
     let mut args := #["run", "--format", "json", "--auto"]
@@ -1743,15 +1756,16 @@ def buildOneShotHarnessArgs
       if !cleanImg.isEmpty then
         args := args ++ #["--file", cleanImg]
     let delivered := if isPlanPrompt && trimmedPrompt.length > 6 then (trimmedPrompt.drop 6).trimAscii.toString else prompt
-    args := args ++ #["--", delivered]
+    args := args ++ bindFlagPromptArg "--" delivered
     return args
   else if harness == "antigravity" then
-    return (antigravityCliOptions (mdl?.getD "") eff? sid? (skipPermissions := permissionMode != .plan)).push ("--print=" ++ prompt)
+    return (antigravityCliOptions (mdl?.getD "") eff? sid? (skipPermissions := permissionMode != .plan)) ++
+      bindFlagPromptArg "--print=" prompt
   else if harness == "grok" then
     let mut args := #["--always-approve", "--no-plan", "--output-format", "streaming-json"]
     if let some m := mdl? then args := args ++ #["--model", m]
     if let some s := sid? then args := args ++ #["--resume", s]
-    args := args ++ #["-p", prompt]
+    args := args ++ bindFlagPromptArg "-p" prompt
     return args
   else if harness == "pi" then
     let mut args := #["--mode", "json", "-p"]
@@ -1771,7 +1785,7 @@ def buildOneShotHarnessArgs
     return args
   else
     -- `vibe` or custom CLI
-    return #["--prompt", prompt]
+    return bindFlagPromptArg "--prompt" prompt
 
 /-- Bounded error text of a failed tool call: an explicit error string, else the first text block of `content`. -/
 def toolErrorText? (errField? : Option String) (content : JVal) : Option String :=
@@ -2251,48 +2265,9 @@ def parseOneShotHarnessEvent (harness : String) (rawLine : String) : OneShotLine
 
 `opencode run --format json` prints a text part only once it is finished, so a reply
 appears all at once. `opencode acp` (Agent Client Protocol, JSON-RPC over stdio) streams
-`agent_message_chunk` / `agent_thought_chunk` / `tool_call` updates as they happen. -/
-
-/-- Completion marker for OpenCode ACP Goal loops (matches `OrbCore.RemoteGoal.completionMarker`). -/
-def acpGoalCompletionMarker : String := "<!-- GOAL_COMPLETE -->"
-
-/-- Parse a `/goal` prefix. Returns `some ""` for an empty `/goal` and `some objective`
-    when followed by whitespace + objective; returns `none` for non-goal prompts (`/goals`, plain text). -/
-def parseGoalPrompt? (prompt : String) : Option String :=
-  let t := prompt.trimAscii.toString
-  if t == "/goal" then some ""
-  else if t.startsWith "/goal" then
-    let rest := (t.drop 5).toString
-    match rest.toList.head? with
-    | some c => if c == ' ' || c == '\t' || c == '\n' || c == '\r' then some rest.trimAscii.toString else none
-    | none => some ""
-  else none
-
-/-- A standalone final `<!-- GOAL_COMPLETE -->` line outside a Markdown code fence. -/
-def hasAcpGoalCompletionMarker (text : String) : Bool := Id.run do
-  let lines := (text.trimAsciiEnd.toString.splitOn "\n").toArray
-  let some last := lines.back? | return false
-  if last != acpGoalCompletionMarker && last != acpGoalCompletionMarker ++ "\r" then return false
-  let mut fence : Option (Char × Nat) := none
-  for line in lines.pop do
-    let chars := line.trimAsciiStart.toString.toList
-    for c in ['`', '~'] do
-      let size := (chars.takeWhile (· == c)).length
-      if size >= 3 then
-        match fence with
-        | none => fence := some (c, size)
-        | some (opener, width) =>
-          if c == opener && size >= width && (chars.drop size).all Char.isWhitespace then
-            fence := none
-  return fence.isNone
-
-/-- Format an OpenCode ACP Goal prompt so `opencode acp` executes a real turn instead of
-    intercepting `/goal` as its async TUI slash command. -/
-def formatAcpGoalPrompt (objective : String) (round : Nat) : String :=
-  if round == 0 then
-    s!"[Goal mode]\nObjective: {objective}\n\nTake the next concrete step. Report progress during ongoing work. When the objective is fully achieved, give the final result once and end that same message with {acpGoalCompletionMarker} on its own final line."
-  else
-    s!"[Goal mode — continuation {round + 1}]\nObjective: {objective}\n\nContinue from your previous step. Take the next concrete step toward the objective. When the objective is fully achieved, give the final result once and end that same message with {acpGoalCompletionMarker} on its own final line."
+`agent_message_chunk` / `agent_thought_chunk` / `tool_call` updates as they happen.
+Pure `/goal` parsing, prompt framing, completion-marker detection, and round decisions live in
+`OrbBin.AcpGoal` and are proved in `OrbBin.Spec`. -/
 
 /-- One OpenCode turn (or Goal continuation loop) driven over ACP. -/
 structure OpenCodeAcpTurn where
@@ -2457,24 +2432,21 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
                 match ← sp.state.get with
                 | .running => return false
                 | _ => return true
-              if stopping || stopReason == "cancelled" then
+              match stepAcpGoalRound obj goalRound turn.maxGoalRounds stopping stopReason roundText roundHadActivity with
+              | .finishOk =>
                 finished := true
-              else if roundText.trimAscii.toString.isEmpty && !roundHadActivity then
+              | .failClosed reason =>
                 failed := true
-                report "OpenCode goal turn ended with empty output"
+                report reason
                 finished := true
-              else if hasAcpGoalCompletionMarker roundText then
-                finished := true
-              else if goalRound + 1 >= turn.maxGoalRounds then
-                finished := true
-              else
-                goalRound := goalRound + 1
-                activePromptId := 100 + goalRound
+              | .continueNext nextRound nextReqId nextPrompt =>
+                goalRound := nextRound
+                activePromptId := nextReqId
                 roundText := ""
                 roundHadActivity := false
                 send (acpRequest activePromptId "session/prompt" (.obj #[
                   ("sessionId", .str sid),
-                  ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str (formatAcpGoalPrompt obj goalRound))]])]))
+                  ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str nextPrompt)]])]))
       | none, none => pure ()
       if finished then break
   -- The agent stays up for further prompts: closing stdin ends it; after a 3 s grace
