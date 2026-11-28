@@ -32,14 +32,13 @@ int orb_sidebar_host(OrbSidebarPaint callback, void *context) {
 
 static gboolean render_frame(OrbSidebar *s) {
     if (s->width < 2 || s->height < 2 || !gtk_widget_get_mapped(s->overlay)) return FALSE;
-    guint phase = (guint)(g_get_monotonic_time() / 16667 % 60);
-    gboolean moved = FALSE;
+    guint phase = (guint)((g_get_monotonic_time() / 83333 % 12) * 5); gboolean moved = FALSE;
     if (!s->gpu_disabled && orb_wl_subsurface_ensure(&s->wl, s->canvas, &moved)) {
+        if (s->animation) orb_wl_subsurface_arm_frame(&s->wl);
         char *req = g_strdup_printf("%d\t%d\t%d\t%d\t%d\t%u\t%" PRIuPTR "\t%" PRIuPTR "\n%s",
             s->width, s->height, s->scale, s->light, s->scroll, phase,
             (uintptr_t)s->wl.display, (uintptr_t)s->wl.surface, s->rows->str);
-        int rc = paint(renderer, req, NULL, 0, orb_sidebar_hits, s);
-        g_free(req);
+        int rc = paint(renderer, req, NULL, 0, orb_sidebar_hits, s); g_free(req);
         if (rc == 2) {
             if (!s->gpu_active || moved) {
                 s->gpu_active = TRUE;
@@ -48,9 +47,9 @@ static gboolean render_frame(OrbSidebar *s) {
             }
             return FALSE;
         }
+        orb_wl_subsurface_cancel_frame(&s->wl);
         if (rc == 0) return TRUE;
-        s->gpu_disabled = TRUE;
-        detach_gpu(s);
+        s->gpu_disabled = TRUE; detach_gpu(s);
     }
     int w = s->width * s->scale, h = s->height * s->scale;
     if (!s->surface || cairo_image_surface_get_width(s->surface) != w || cairo_image_surface_get_height(s->surface) != h) {

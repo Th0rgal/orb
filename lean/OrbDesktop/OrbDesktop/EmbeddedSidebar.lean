@@ -639,7 +639,7 @@ structure EmbeddedSidebarCache where
   /-- Inputs that, with `body` and the spinner phase, determine the tree up to scroll:
       `(w, h, scale, light)`. -/
   treeKey : Nat × Nat × Nat × Bool := (0, 0, 0, false)
-  /-- Shaped trees for `treeKey` and `body` by spinner phase (at most 12, the spinner period),
+  /-- Shaped trees for `treeKey` and `body` by spinner phase (up to 60 phases across the spinner period),
       valid for `atlasGen` at `scale`. Scroll and spinner frames after the first cycle reuse one. -/
   shapedPhases : List (Nat × WidgetNode) := []
   atlasGen : UInt64 := 0
@@ -732,7 +732,7 @@ def prepareSidebarFrame (request : String) (atlas : IO.Ref Text.GlyphAtlasCache)
             let (t, (ac', memo', n', m')) ← (shapeWithRowMemo shape {} sc root).run (ac, {}, 0, 0)
             pure (ac', t, memo', n', m')
           else pure (ac, tree, memo, reused, reshaped)
-        let phases := if treesValid && ac.generation == ac0.generation then (c1.shapedPhases.take 11) else []
+        let phases := if treesValid && ac.generation == ac0.generation then (c1.shapedPhases.take 59) else []
         pure (ac, tree, { c1 with
           treeKey := key, shapedPhases := (phaseN, tree) :: phases, atlasGen := ac.generation, memoScale := sc, rowMemo := memo
           rowReuses := c1.rowReuses + reused, rowShapes := c1.rowShapes + reshaped })

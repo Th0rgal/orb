@@ -129,4 +129,18 @@ lean_obj_res lean_ui_shape(size_t face, uint32_t size64, b_lean_obj_arg text,
  *   their native strike size and scaled by the renderer). */
 lean_obj_res lean_ui_rasterize(size_t face, uint32_t size64, uint32_t glyph, uint32_t subpx,
                                lean_obj_arg w);
+
+/* ---- lean_ui_webview.c : portable WebView leaf shim (WPE WebKit via dlopen + SW) --- */
+lean_obj_res lean_ui_wv_backend_info(lean_obj_arg w);
+lean_obj_res lean_ui_wv_create(uint32_t width, uint32_t height, uint32_t scale120, lean_obj_arg w);
+lean_obj_res lean_ui_wv_destroy(size_t handle, lean_obj_arg w);
+lean_obj_res lean_ui_wv_resize(size_t handle, uint32_t width, uint32_t height, uint32_t scale120,
+                               lean_obj_arg w);
+lean_obj_res lean_ui_wv_load(size_t handle, uint8_t is_html, b_lean_obj_arg payload, lean_obj_arg w);
+lean_obj_res lean_ui_wv_eval_js(size_t handle, b_lean_obj_arg script, lean_obj_arg w);
+lean_obj_res lean_ui_wv_post_message(size_t handle, b_lean_obj_arg msg, lean_obj_arg w);
+lean_obj_res lean_ui_wv_poll_messages(size_t handle, lean_obj_arg w);
+lean_obj_res lean_ui_wv_send_input(size_t handle, uint32_t kind, int32_t a, int32_t b,
+                                   uint32_t c, uint32_t mods, lean_obj_arg w);
+lean_obj_res lean_ui_wv_acquire_frame(size_t handle, lean_obj_arg w);
 #endif

@@ -10,6 +10,7 @@ import LeanUI.Widgets.MermaidSvg
 import LeanUI.Widgets.Overlays
 import LeanUI.Widgets.Composer
 import LeanUI.FFI
+import LeanUI.WebView
 import LeanUI.Wayland
 import LeanUI.Text
 import LeanUI.Vulkan
@@ -1853,6 +1854,11 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     u7CacheParitySelfTest cfg
   catch e =>
     IO.eprintln s!"orb-desktop self-test: U7 cache parity regression: {e}"
+    return 1
+  try
+    LeanUI.WebView.selfTest
+  catch e =>
+    IO.eprintln s!"orb-desktop self-test: webview regression: {e}"
     return 1
   let rt0Raw ← Runtime.initRuntime { cfg with headless := true } initSt
   let rt0 := { rt0Raw with focus := initSt.initialFocusState }

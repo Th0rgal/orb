@@ -1891,12 +1891,14 @@ private def runLocalOpenCodeE2eChecks (validTok tmpStateDir : String) : IO (Nat 
   IO.FS.writeFile (ocRepairDir / "local-bindings.json")
     ("{\"revision\":1,\"bindings\":{\"m-legacy-oc\":{\"harness\":\"opencode\",\"bin\":\"" ++ slowOcBin.toString ++ "\",\"cwd\":\"" ++ ocRepairDir.toString ++ "\",\"model\":\"builtin/smart\",\"sessionId\":\"ses_leg\"}}}")
   IO.FS.writeFile (ocRepairDir / "local-origins.json")
-    ("[{\"id\":\"m-legacy-oc\",\"endpoint\":\"https://core-oc.example\",\"title\":\"Legacy OC\",\"status\":\"failed\",\"backend\":\"opencode\",\"working_directory\":\"" ++ ocRepairDir.toString ++ "\",\"delivered_prompt\":\"hi\",\"local_sync_pending\":true,\"local_run_active\":false,\"project\":\"orb\",\"model_override\":\"builtin/smart\",\"history\":[{\"role\":\"user\",\"content\":\"hi\"}]}]")
+    ("[{\"id\":\"m-legacy-oc\",\"endpoint\":\"https://core-oc.example\",\"title\":\"Legacy OC\",\"status\":\"failed\",\"backend\":\"opencode\",\"working_directory\":\"" ++ ocRepairDir.toString ++ "\",\"delivered_prompt\":\"hi\",\"local_sync_pending\":true,\"local_run_active\":false,\"project\":\"orb\",\"model_override\":\"builtin/smart\",\"history\":[{\"role\":\"user\",\"content\":\"hi\"}]}," ++
+     "{\"id\":\"m-orphan-oc\",\"endpoint\":\"https://core-oc.example\",\"title\":\"Orphan Active OC\",\"status\":\"active\",\"backend\":\"opencode\",\"working_directory\":\"" ++ ocRepairDir.toString ++ "\",\"delivered_prompt\":\"keep going\",\"local_sync_pending\":false,\"local_run_active\":true,\"project\":\"orb\",\"model_override\":\"orbrouter/builtin/smart\",\"history\":[{\"role\":\"user\",\"content\":\"keep going\"}]}]")
   let ocRepairRef ← IO.mkRef ({ launchToken := validTok, orbStateDir := ocRepairDir.toString, homeDir := ocRepairDir.toString } : LocaldState)
   let fastProbeRes ← dispatchRpcCommand ocRepairRef "local_opencode_models" (.obj #[("path", .str slowOcBin.toString)])
   let fastScanRes ← dispatchRpcCommand ocRepairRef "local_agents_scan" (.obj #[("request", .obj #[("overrides", .obj #[("opencode", .str slowOcBin.toString)])])])
   let repairedBindsRes ← dispatchRpcCommand ocRepairRef "local_bindings_refresh" (.obj #[])
   let repairedOriginsRes ← dispatchRpcCommand ocRepairRef "local_origin_list" (.obj #[("connection", .obj #[("api_url", .str "https://core-oc.example")])])
+  let repairedOriginsDisk ← IO.FS.readFile (ocRepairDir / "local-origins.json")
   let ocInstantAndRepairOk :=
     (match fastProbeRes with
      | .ok (.arr ms) => hasModelPair ms "orbrouter/builtin/smart" "Routing — Smart" && hasModelPair ms "orbrouter/builtin/fast" "Routing — Fast"
@@ -1912,10 +1914,20 @@ private def runLocalOpenCodeE2eChecks (validTok tmpStateDir : String) : IO (Nat 
      | _ => false) &&
     (match repairedOriginsRes with
      | .ok (.arr rows) =>
-       match rows.find? (fun r => r.fieldStr? "id" == some "m-legacy-oc") with
-       | some r => r.fieldStr? "model_override" == some "orbrouter/builtin/smart"
-       | none => false
-     | _ => false)
+       let legacyOk :=
+         match rows.find? (fun r => r.fieldStr? "id" == some "m-legacy-oc") with
+         | some r => r.fieldStr? "model_override" == some "orbrouter/builtin/smart"
+         | none => false
+       let orphanOk :=
+         match rows.find? (fun r => r.fieldStr? "id" == some "m-orphan-oc") with
+         | some r =>
+           r.fieldStr? "status" == some "interrupted" &&
+           r.fieldBool? "local_run_active" == some false
+         | none => false
+       legacyOk && orphanOk
+     | _ => false) &&
+    (repairedOriginsDisk.splitOn "\"id\":\"m-orphan-oc\"").length > 1 &&
+    (repairedOriginsDisk.splitOn "\"local_run_active\":true").length == 1
   let ocRunOk :=
     ocInstantAndRepairOk && ocDone && ocDone2 &&
     (match ocPollFinal with
@@ -2556,6 +2568,98 @@ private def runPostParityTailChecks (validTok tmpStateDir : String) : IO (Nat ×
 
   return (passed + e2ePassed + ncPassed, total + e2eTotal + ncTotal)
 
+private def runBootReconcileAndSettleChecks (validTok tmpStateDir : String) : IO (Nat × Nat) := do
+  let mut passed := 0
+  let mut total := 0
+
+  -- 1. Pure proved transitions (`reconcileOriginOnBoot` & `applyCoreSettleToOrigin`) and pre-#2289 contrast
+  total := total + 1
+  let pureSpecOk :=
+    reconcileOriginOnBoot "active" true none == ("interrupted", false, true) &&
+    reconcileOriginOnBoot "active" false none == ("interrupted", false, true) &&
+    reconcileOriginOnBoot "pending" true none == ("interrupted", false, true) &&
+    reconcileOriginOnBoot "starting" false none == ("interrupted", false, true) &&
+    reconcileOriginOnBoot "awaiting_user" true none == ("awaiting_user", false, true) &&
+    reconcileOriginOnBoot "awaiting_user" false none == ("awaiting_user", false, false) &&
+    reconcileOriginOnBoot "active" true (some { done := false }) == ("active", true, false) &&
+    reconcileOriginOnBoot "active" true (some { done := true, exitCode? := some 0 }) == ("awaiting_user", false, true) &&
+    reconcileOriginOnBoot "active" true (some { done := true, exitCode? := some 1 }) == ("failed", false, true) &&
+    reconcileOriginOnBoot "active" true (some { done := true, hasError := true }) == ("failed", false, true) &&
+    reconcileOriginOnBoot "active" true (some { done := true, stopping := true }) == ("interrupted", false, true) &&
+    reconcileOriginOnBoot "active" true (some { done := true, exitCode? := some 143 }) == ("interrupted", false, true) &&
+    applyCoreSettleToOrigin "active" true "interrupted" == ("interrupted", false, true) &&
+    applyCoreSettleToOrigin "interrupted" true "awaiting_user" == ("awaiting_user", false, true) &&
+    applyCoreSettleToOrigin "active" false "awaiting_user" == ("awaiting_user", false, true) &&
+    applyCoreSettleToOrigin "awaiting_user" false "interrupted" == ("awaiting_user", false, false) &&
+    buggyPre2289CoreSettle "active" true "interrupted" == ("active", true, false) &&
+    buggyPre2289NoBootReconcile "active" true none == ("active", true, false)
+  if (← assertTrue "boot_reconcile_and_core_settle_pure_spec_transitions" pureSpecOk) then
+    passed := passed + 1
+
+  -- 2. End-to-end `ensurePersistedOriginsLoaded`: repairs all orphan combinations, preserves live reattached run,
+  --    classifies finished reattached run, leaves clean terminal untouched, and persists repaired snapshot to disk.
+  let bootDir := System.FilePath.mk tmpStateDir / "boot-reconcile-e2e"
+  IO.FS.createDirAll bootDir
+  let mkRow (id status : String) (active : Bool) : String :=
+    "{\"id\":\"" ++ id ++ "\",\"endpoint\":\"https://core-boot.example\",\"title\":\"" ++ id ++
+    "\",\"status\":\"" ++ status ++ "\",\"backend\":\"opencode\",\"working_directory\":\"" ++ bootDir.toString ++
+    "\",\"delivered_prompt\":\"go\",\"local_sync_pending\":false,\"local_run_active\":" ++
+    (if active then "true" else "false") ++ ",\"project\":\"orb\",\"history\":[]}"
+  let originsJson :=
+    "[" ++
+    mkRow "m-orphan-active-true" "active" true ++ "," ++
+    mkRow "m-orphan-active-false" "active" false ++ "," ++
+    mkRow "m-orphan-pending" "pending" false ++ "," ++
+    mkRow "m-orphan-flag-only" "awaiting_user" true ++ "," ++
+    mkRow "m-clean-terminal" "awaiting_user" false ++ "," ++
+    mkRow "m-live-reattached" "active" true ++ "," ++
+    mkRow "m-done-reattached" "active" true ++
+    "]"
+  IO.FS.writeFile (bootDir / "local-origins.json") originsJson
+  let mgr ← OrbBin.ClaudeControl.newWarmHarnessManager none
+  let liveRunRef ← IO.mkRef ({
+    runId := "run-live-1", generation := 1, harness := "opencode", cwd := bootDir.toString, done := false
+  } : OrbBin.ClaudeControl.LocalRunState)
+  let doneRunRef ← IO.mkRef ({
+    runId := "run-done-1", generation := 1, harness := "opencode", cwd := bootDir.toString,
+    done := true, exitCode? := some 0
+  } : OrbBin.ClaudeControl.LocalRunState)
+  mgr.runsRef.set #[("m-live-reattached", liveRunRef), ("m-done-reattached", doneRunRef)]
+  let bootRef ← IO.mkRef ({
+    launchToken := validTok,
+    orbStateDir := bootDir.toString,
+    homeDir := bootDir.toString,
+    warmMgr? := some mgr
+  } : LocaldState)
+  let listed ← dispatchRpcCommand bootRef "local_origin_list" (.obj #[
+    ("connection", .obj #[("api_url", .str "https://core-boot.example")])
+  ])
+  let diskAfter ← IO.FS.readFile (bootDir / "local-origins.json")
+  let hasRow (rows : Array JVal) (id expectedStatus : String) (expectedActive : Bool) : Bool :=
+    match rows.find? (fun r => r.fieldStr? "id" == some id) with
+    | some r =>
+      r.fieldStr? "status" == some expectedStatus &&
+      r.fieldBool? "local_run_active" == some expectedActive
+    | none => false
+  total := total + 1
+  let e2eBootOk :=
+    (match listed with
+     | .ok (.arr rows) =>
+       hasRow rows "m-orphan-active-true" "interrupted" false &&
+       hasRow rows "m-orphan-active-false" "interrupted" false &&
+       hasRow rows "m-orphan-pending" "interrupted" false &&
+       hasRow rows "m-orphan-flag-only" "awaiting_user" false &&
+       hasRow rows "m-clean-terminal" "awaiting_user" false &&
+       hasRow rows "m-live-reattached" "active" true &&
+       hasRow rows "m-done-reattached" "awaiting_user" false
+     | _ => false) &&
+    -- Exactly one `local_run_active:true` remains on disk: `m-live-reattached`.
+    (diskAfter.splitOn "\"local_run_active\":true").length == 2
+  if (← assertTrue "ensure_persisted_origins_loaded_uses_proved_reconcile_and_preserves_live" e2eBootOk) then
+    passed := passed + 1
+
+  return (passed, total)
+
 def main : IO UInt32 := do
   let mut passed := 0
   let mut total := 0
@@ -3037,6 +3141,10 @@ def main : IO UInt32 := do
     (match graceAfterCancel with | .ok (.num "0") => true | _ => false) &&
     spawnCount == 1
   if (← assertTrue "orb_signer_serve_reuses_persistent_helper_and_propagates_grace_and_cancel" signerServeOk) then passed := passed + 1
+
+  let (bootPassed, bootTotal) ← runBootReconcileAndSettleChecks validTok tmpStateDir
+  passed := passed + bootPassed
+  total := total + bootTotal
 
   let (tailPassed, tailTotal) ← runPostParityTailChecks validTok tmpStateDir
   passed := passed + tailPassed

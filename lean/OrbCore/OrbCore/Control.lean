@@ -2132,6 +2132,78 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
 
 /-- Gate `/v1/*` proxy requests against execution-bound mission Cyber selections (`#1497`)
     and per-account cooldowns (`#1612`). -/
+/-- Enrich an upstream `GET /v1/models` JSON payload with configured routing chains
+    (e.g. `obliterated`, `builtin/*`) and enabled provider `custom_models` along with
+    their resolved `context_limit` and `output_limit` so OpenAI-compatible clients
+    such as OpenCode configure real context windows instead of falling back to 200k. -/
+def enrichProxyModelsResponse (chains : Array RoutingChain) (providers : Array AIProviderRecord)
+    (upstreamBody : ByteArray) : ByteArray :=
+  match String.fromUTF8? upstreamBody with
+  | none => upstreamBody
+  | some raw =>
+    match OrbBin.Json.parse raw with
+    | .ok obj@(.obj _) =>
+      match obj.fieldArr? "data" with
+      | none => upstreamBody
+      | some items =>
+        let enabledProvs := providers.filter (·.enabled)
+        let customMeta : Array (String × CustomModelConfig × String) :=
+          enabledProvs.foldl (init := #[]) fun acc p =>
+            let slug := providerSlugOf p.name
+            let owner := if slug.isEmpty then p.providerType else slug
+            p.customModels.foldl (init := acc) fun acc2 cm =>
+              acc2.push (cm.id, cm, owner)
+        let lookupLimits (mid : String) : Option UInt32 × Option UInt32 :=
+          match customMeta.find? (fun (id, _, _) => id == mid) with
+          | some (_, cm, _) => (cm.contextLimit?, cm.outputLimit?)
+          | none => (none, none)
+        let attachLimits (it : JVal) (ctx? out? : Option UInt32) : JVal :=
+          let it := match ctx?, it.field? "context_limit" with
+            | some c, none | some c, some .null =>
+              if c > 0 then it.setField "context_limit" (.nat c.toNat) else it
+            | _, _ => it
+          match out?, it.field? "output_limit" with
+          | some o, none | some o, some .null =>
+            if o > 0 then it.setField "output_limit" (.nat o.toNat) else it
+          | _, _ => it
+        let mut outItems : Array JVal := #[]
+        let mut seenIds : Array String := #[]
+        for it in items do
+          match it.fieldStr? "id" with
+          | some mid =>
+            seenIds := seenIds.push mid
+            let (ctx?, out?) := lookupLimits mid
+            outItems := outItems.push (attachLimits it ctx? out?)
+          | none =>
+            outItems := outItems.push it
+        for c in chains do
+          if !c.id.isEmpty && !seenIds.contains c.id then
+            seenIds := seenIds.push c.id
+            let first? := c.targets[0]?
+            let (mCtx?, mOut?) := match first? with
+              | some t => lookupLimits t.modelId
+              | none => (none, none)
+            let ctx? := mCtx?.orElse (fun _ => first?.bind fun t => if t.contextLimit > 0 then some t.contextLimit else none)
+            let base : JVal := .obj #[
+              ("id", .str c.id),
+              ("object", .str "model"),
+              ("owned_by", .str "orbrouter"),
+              ("name", .str (if c.name.isEmpty then c.id else c.name))
+            ]
+            outItems := outItems.push (attachLimits base ctx? mOut?)
+        for (mid, cm, owner) in customMeta do
+          if !mid.isEmpty && !seenIds.contains mid then
+            seenIds := seenIds.push mid
+            let base : JVal := .obj #[
+              ("id", .str mid),
+              ("object", .str "model"),
+              ("owned_by", .str owner),
+              ("name", .str (cm.name?.getD mid))
+            ]
+            outItems := outItems.push (attachLimits base cm.contextLimit? cm.outputLimit?)
+        (renderCompact (obj.setField "data" (.arr outItems))).toUTF8
+    | _ => upstreamBody
+
 private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPath : String)
     (reqOrigin? : Option String) (nowEpochSec : UInt64) : IO CoreHttpResponse := do
   let reqStartMs ← IO.monoMsNow
@@ -2621,7 +2693,15 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
         | none, some hub => advanceLegacyClearedOutcomeIfFenced hub.legacyClearFence out.selectedAccount s oidNat
         | none, none => pure ()
     accountBody out.body
-    return { status := out.status, contentType := out.contentType, corsOrigin? := reqOrigin?, extraHdrs := diagHdrs, body := out.body }
+    let (finalBody, finalHdrs) ←
+      if req.method == "GET" && cleanPath == "/v1/models" && out.status ≥ 200 && out.status < 300 then do
+        let providers ← listAIProviders st.store
+        let enriched := enrichProxyModelsResponse chains providers out.body
+        let hdrs := diagHdrs.filter (fun h => h.1.trimAscii.toString.toLower != "content-length")
+        pure (enriched, hdrs)
+      else
+        pure (out.body, diagHdrs)
+    return { status := out.status, contentType := out.contentType, corsOrigin? := reqOrigin?, extraHdrs := finalHdrs, body := finalBody }
 
 /-- Observe local harness processes (both one-shot `activeGroupsRef` and warm Claude
     `warmProcsRef`) independently of the HTTP accept loop (`RUN-02`).
@@ -5715,6 +5795,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         return .ok (mkJson 400 "{\"error\":\"unsupported_status\"}")
       let nowIso := formatEpochIso8601Utc nowEpochSec
       let fenceArchiveFor (targetId : String) : IO Bool := do
+        if !(← checkRemoteArchiveFenceUnlocked st.store targetId) then return false
         let some mgr := st.warmMgr? | return true
         mgr.registration.atomically do
           if (← mgr.stoppingGroupsRef.get).any (·.1 == targetId) then return false

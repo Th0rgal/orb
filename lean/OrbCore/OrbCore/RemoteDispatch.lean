@@ -3,6 +3,7 @@
   Live NDJSON Event Streaming Poller, Startup Run Re-Attachment, Legacy `automations`
   Migration, and Background Wakeup Continuation Scheduler (`0 import Lean`, `0 sorryAx`).
 -/
+import Orb.LifecycleEffectFence
 import OrbBin.Json
 import OrbBin.PosixExt
 import OrbBin.HttpClient
@@ -493,19 +494,21 @@ private def remoteOpenCodeConfigJson (modelKey proxyBaseUrl : String) (mcpRpcUrl
   ]
   let baseFields : Array (String × JVal) := #[
     ("$schema", .str "https://opencode.ai/config.json"),
-    ("update", .str "disable"),
     ("permission", .obj #[
       ("*", .str "allow"),
       ("external_directory", .obj #[("*", .str "allow")]),
       ("doom_loop", .str "allow"),
       ("read", .obj #[("*", .str "allow")])
     ]),
-    ("providers", .obj #[
+    -- Keep the v1 `provider`/`npm`/`options` schema (and omit v2-only `update: "disable"`):
+    -- OpenCode v2 accepts it cleanly, while OpenCode v1.19.x on fleet workers rejects v2-only
+    -- keys and drops the entire `OPENCODE_CONFIG_CONTENT` (breaking `builtin/smart` & `/btw`).
+    ("provider", .obj #[
       ("builtin", .obj #[
-        ("package", .str "@opencode/ai/providers/openai-compatible"),
+        ("npm", .str "@ai-sdk/openai-compatible"),
         ("name", .str "Builtin"),
         ("models", .obj #[(modelKey, modelEntry)]),
-        ("settings", .obj #[
+        ("options", .obj #[
           ("baseURL", .str s!"{proxyBaseUrl}/v1"),
           ("apiKey", .str "{env:SANDBOXED_PROXY_API_KEY}"),
           ("timeout", .nat 900000)
@@ -788,8 +791,15 @@ structure RemoteTurnSpec where
   coordinatorPrio    : Bool := false
   rawCommandOverride?: Option String := none
   -- Empty claim ID is the initial Goal launch; otherwise it is a durable continuation UUID.
-  goalDispatch?      : Option (String × UInt64) := none
-  wakeupClaim?       : Option WakeupClaim := none
+  goalDispatch?        : Option (String × UInt64) := none
+  wakeupClaim?         : Option WakeupClaim := none
+  -- Optional generation fence for ordinary dispatches (default: current mission generation).
+  expectedGeneration?  : Option Nat := none
+  -- Set only by poller/pump follow-up handoff after the prior turn's job and run have terminated.
+  allowFollowupHandoff : Bool := false
+  -- Set only by fresh mission creation (`start_mission`/`consult_model`) when the newly inserted
+  -- mission row starts with `status='active'` before its first job/run row is created.
+  allowFreshInitialLaunch : Bool := false
   deriving Repr
 
 /-- Remote execution uses the stored tenant's Linux identity and a dedicated
@@ -2146,6 +2156,125 @@ private def canCheckpointRemotePage (offset next : Nat) (chunk : String) : Bool 
   -- unambiguous at the end of a record, or when no record closed on this page.
   !chunk.contains '\n' || chunk.endsWith "\n" || next == offset + chunk.utf8ByteSize
 
+/-! ## Category C2 Proved Effect-Fencing Helpers (`Orb.LifecycleEffectFence`) -/
+
+private def readMissionCancelFenceRowUnlocked
+    (db : SqliteDb) (missionId : String) : IO (Except String (Option (String × Nat × String))) := do
+  let res ← execParamQueryUnlocked db
+    ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1), " ++
+     "COALESCE(NULLIF(m.placement_job_id,''), " ++
+     "(SELECT r.remote_job_id FROM mission_runs r WHERE r.mission_id=m.id " ++
+     " AND r.generation=COALESCE(m.run_generation,1) AND COALESCE(r.remote_job_id,'')<>'' " ++
+     " ORDER BY r.rowid DESC LIMIT 1), '') " ++
+     "FROM missions m WHERE m.id=?1 LIMIT 1;")
+    #[missionId]
+  match res with
+  | .error e => return .error e
+  | .ok rows =>
+    if rows.size ≤ 1 then return .ok none
+    return .ok (some ((cell rows[1]! 0).trimAscii.toString, cellNat rows[1]! 1, (cell rows[1]! 2).trimAscii.toString))
+
+/-- Apply a remote-cancel status transition onto `missions` only if
+    `Orb.LifecycleEffectFence.admitLateRemoteCancel` admits it inside an immediate
+    SQLite transaction (#2176). Prevents late remote cancels from overwriting
+    settled/terminal turns, newer generations, or mismatched job IDs. -/
+def applyLateRemoteCancelFence
+    (store : CoreStore)
+    (broadcastHub? : Option BroadcastHub)
+    (missionId cancelJobId nextStatus reason finalText nowIso : String)
+    (cancelGen : Nat) : IO (Except String Bool) := do
+  let txRes ← withImmediateTx store.missionsDb do
+    let rowRes ← readMissionCancelFenceRowUnlocked store.missionsDb missionId
+    let row? ← match rowRes with
+      | .ok r => pure r
+      | .error e => return .error e
+    let some (curStatus, curGen, curJobId) := row? | return .ok false
+    if !Orb.LifecycleEffectFence.admitLateRemoteCancel curStatus curGen cancelGen curJobId cancelJobId then
+      return .ok false
+    let .ok updated ← execParamQueryUnlocked store.missionsDb
+      ("UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4 " ++
+       "WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER) AND status IN ('active','pending','waiting_background') RETURNING id;")
+      #[missionId, nextStatus, reason, nowIso, s!"{cancelGen}"]
+      | return .error "late_cancel_mission_write_failed"
+    return .ok (updated.size > 1)
+  match txRes with
+  | .error e => return .error e
+  | .ok false => return .ok false
+  | .ok true =>
+    let fields : Array (String × JVal) :=
+      if finalText.isEmpty then #[("status", .str nextStatus), ("reason", .str reason)]
+      else #[("status", .str nextStatus), ("content", .str finalText)]
+    emitMissionEventAndBroadcast store broadcastHub? missionId "mission_status_changed"
+      (renderCompact (.obj fields)) nowIso
+    return .ok true
+
+/-- Proved-gate-backed archive fence for remote missions (caller already holds `store.missionsDb`
+    write lock, e.g. as the `fenceArchiveFor` callback of `setMissionStatusFromClientCascade`).
+    Calls `Orb.LifecycleEffectFence.admitArchiveFence` over durable mission status, live children,
+    unreaped `cancel_requested` stops (837f5a988), and `submitting`/`uncertain`/claimed pending
+    turns (f7bec9812). -/
+def checkRemoteArchiveFenceUnlocked (store : CoreStore) (missionId : String) : IO Bool := do
+  let isMissingSchemaErr (e : String) : Bool :=
+    let low := e.toLower
+    (low.splitOn "no such table").length > 1 || (low.splitOn "no such column").length > 1
+  let .ok mRows ← execParamQueryUnlocked store.missionsDb
+      "SELECT COALESCE(status,'') FROM missions WHERE id=?1 LIMIT 1;" #[missionId]
+    | return false
+  if mRows.size ≤ 1 then return false
+  let curStatus := (cell mRows[1]! 0).trimAscii.toString
+  let treeCte :=
+    "WITH RECURSIVE tree(id) AS (" ++
+    "SELECT id FROM missions WHERE id=?1 " ++
+    "UNION ALL SELECT m.id FROM missions m JOIN tree t ON m.parent_mission_id=t.id) "
+  let .ok runRows ← execParamQueryUnlocked store.missionsDb
+      (treeCte ++ "SELECT COUNT(*) FROM mission_runs r JOIN tree t ON r.mission_id=t.id " ++
+       "WHERE r.execution_state NOT IN ('terminal','completed','failed','aborted');")
+      #[missionId]
+    | return false
+  let liveRuns := if runRows.size > 1 then cellNat runRows[1]! 0 else 1
+  let .ok childRows ← execParamQueryUnlocked store.missionsDb
+      (treeCte ++ "SELECT COUNT(*) FROM missions m JOIN tree t ON m.id=t.id " ++
+       "WHERE m.id<>?1 AND m.status IN ('active','pending','waiting_background');")
+      #[missionId]
+    | return false
+  let liveDesc := if childRows.size > 1 then cellNat childRows[1]! 0 else 1
+  let (liveJobs, unreapedStops, pendingSubmits) ← match ← execParamQueryUnlocked store.missionsDb
+      (treeCte ++
+       "SELECT " ++
+       "COALESCE(SUM(CASE WHEN j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','submitting','uncertain','cancel_requested') THEN 1 ELSE 0 END), 0), " ++
+       "COALESCE(SUM(CASE WHEN j.state='cancel_requested' THEN 1 ELSE 0 END), 0), " ++
+       "COALESCE(SUM(CASE WHEN j.state IN ('submitting','uncertain') THEN 1 ELSE 0 END), 0) " ++
+       "FROM remote_node_jobs j JOIN tree t ON j.mission_id=t.id;")
+      #[missionId] with
+    | .ok jobRows =>
+      if jobRows.size > 1 then
+        pure (cellNat jobRows[1]! 0, cellNat jobRows[1]! 1, cellNat jobRows[1]! 2)
+      else pure (1, 1, 1)
+    | .error e =>
+      if isMissingSchemaErr e then pure (0, 0, 0) else return false
+  let claimedQueue ← match ← execParamQueryUnlocked store.missionsDb
+      (treeCte ++ "SELECT COUNT(*) FROM remote_message_queue q JOIN tree t ON q.mission_id=t.id WHERE COALESCE(q.phase,0)=1;")
+      #[missionId] with
+    | .ok qRows => pure (if qRows.size > 1 then cellNat qRows[1]! 0 else 1)
+    | .error e =>
+      if isMissingSchemaErr e then pure 0 else return false
+  let liveChildrenCount := liveRuns + liveDesc + liveJobs
+  let pendingTurnAccepted := pendingSubmits > 0 || claimedQueue > 0
+  return Orb.LifecycleEffectFence.admitArchiveFence curStatus liveChildrenCount unreapedStops pendingTurnAccepted
+
+/-- Standalone (mutex-acquiring) wrapper around `checkRemoteArchiveFenceUnlocked`. -/
+def checkRemoteArchiveFence (store : CoreStore) (missionId : String) : IO Bool := do
+  match ← withImmediateTx store.missionsDb (return .ok (← checkRemoteArchiveFenceUnlocked store missionId)) with
+  | .ok ok => return ok
+  | .error _ => return false
+
+/-- Archive a remote mission and its stopped descendants only when `admitArchiveFence`
+    allows every mission in the cascade. -/
+def archiveRemoteMissionFenced
+    (store : CoreStore) (missionId updatedAt : String) : IO (Except String (Array String)) :=
+  setMissionStatusFromClientCascade store missionId "acknowledged" updatedAt
+    (checkRemoteArchiveFenceUnlocked store)
+
 /-! ## Remote Job Cancellation, Submission, Polling & Queued Follow-Up Drain -/
 
 /-- Send `POST /jobs/:id/cancel` to the remote `OrbNode` for any live remote job on `missionId`. -/
@@ -2656,15 +2785,10 @@ partial def spawnRemoteJobPoller
               discard <| execParamQuery store.missionsDb
                 "UPDATE mission_runs SET execution_state='terminal', terminal_reason=?2, updated_at=?3 WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
                 #[missionId, reason, nowIso, jobId, s!"{capturedGen}"]
-              if let .ok updated ← execParamQuery store.missionsDb
-                  "UPDATE missions SET status='failed', terminal_reason=?2, state_revision=state_revision+1, updated_at=?3 WHERE id=?1 AND run_generation=CAST(?4 AS INTEGER) AND status IN ('active','pending') RETURNING id;"
-                  #[missionId, reason, nowIso, s!"{capturedGen}"] then
-                if updated.size > 1 then
-                  emitMissionEventAndBroadcast store broadcastHub? missionId "error"
-                    (renderCompact (.obj #[("message", .str (s!"{backend} produced no output for {firstEventSecs / 60} min and was stopped." ++
-                      (if detail.isEmpty then "" else s!" Last log: {detail}")))])) nowIso
-                  emitMissionEventAndBroadcast store broadcastHub? missionId "mission_status_changed"
-                    (renderCompact (.obj #[("status", .str "failed"), ("reason", .str reason)])) nowIso
+              if let .ok true ← applyLateRemoteCancelFence store broadcastHub? missionId jobId "failed" reason "" nowIso capturedGen.toNat then
+                emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+                  (renderCompact (.obj #[("message", .str (s!"{backend} produced no output for {firstEventSecs / 60} min and was stopped." ++
+                    (if detail.isEmpty then "" else s!" Last log: {detail}")))])) nowIso
             else if terminal then
               let nowSec ← nowEpoch
               let nowIso := formatEpochIso8601Utc nowSec
@@ -2784,9 +2908,11 @@ partial def spawnRemoteJobPoller
                   placementKind    := mr.placementKind
                   reservedDiskGib  := mr.reservedDiskGib
                   tagsJson         := mr.tagsJson
-                  prompt           := effNextPrompt
-                  resumeSessionId? := curSid?
-                  goalDispatch?    := nextGoalDispatch?
+                  prompt               := effNextPrompt
+                  resumeSessionId?     := curSid?
+                  goalDispatch?        := nextGoalDispatch?
+                  expectedGeneration?  := some effGen.toNat
+                  allowFollowupHandoff := true
                 }
                 match ← submitRemoteMissionTurn store mc? relayHub? broadcastHub? sup coreWorkDir followSpec nowSec with
                 | .ok _ =>
@@ -2912,7 +3038,10 @@ partial def spawnRemoteJobPoller
                 -- Only the observer that owns the current generation may settle
                 -- the mission. A stale poller still closes its own job ledger,
                 -- but cannot overwrite a newer turn's status or an already-settled turn.
-                if let .ok updated ← execParamQuery store.missionsDb
+                if jState == "cancelled" then
+                  discard <| applyLateRemoteCancelFence store broadcastHub? missionId jobId
+                    nextMissionStatus nextTermReason finalText nowIso capturedGen.toNat
+                else if let .ok updated ← execParamQuery store.missionsDb
                   ("UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4 " ++
                    "WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER) AND status NOT IN ('completed','awaiting_user','acknowledged','archived','cancelled','interrupted') RETURNING id;")
                   #[missionId, nextMissionStatus, nextTermReason, nowIso, s!"{capturedGen}"] then
@@ -3030,14 +3159,18 @@ partial def submitRemoteMissionTurn
   let intentRes ← match spec.goalDispatch? with
     | some (cid, gen) => withImmediateTx store.missionsDb do
       let query := execParamQueryUnlocked store.missionsDb
-      let .ok owners ← query ("SELECT 1 FROM missions m WHERE " ++ remoteGoalDispatchOwnerSql ++ ";")
+      let .ok owners ← query ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1) FROM missions m WHERE " ++ remoteGoalDispatchOwnerSql ++ ";")
         #[spec.missionId, s!"{gen}", if cid.isEmpty then "1" else "0"]
         | return .error "remote_goal_owner_read_failed"
       if owners.size ≤ 1 then return .error "remote_goal_dispatch_fenced"
+      let mStatus := (cell owners[1]! 0).trimAscii.toString
+      let mGen := cellNat owners[1]! 1
       let .ok liveGoal ← query
-        "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') LIMIT 1;"
+        "SELECT job_id FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') LIMIT 1;"
         #[spec.missionId] | return .error "remote_inflight_read_failed"
-      if liveGoal.size > 1 then return .error "remote_goal_dispatch_fenced"
+      let activeJobId := if liveGoal.size > 1 then (cell liveGoal[1]! 0).trimAscii.toString else ""
+      if !Orb.LifecycleEffectFence.admitRemoteDispatch mStatus activeJobId mGen gen.toNat then
+        return .error "remote_goal_dispatch_fenced"
       if !cid.isEmpty then
         let .ok claimed ← query
           ("UPDATE mission_continuations SET job_id=?4 WHERE id=?1 AND mission_id=?2 AND phase=2 " ++
@@ -3051,6 +3184,18 @@ partial def submitRemoteMissionTurn
     | none => withImmediateTx store.missionsDb do
       let query := execParamQueryUnlocked store.missionsDb
       if let some claim := spec.wakeupClaim? then
+        let .ok mRows ← query
+          "SELECT COALESCE(status,''), COALESCE(run_generation,1) FROM missions WHERE id=?1 LIMIT 1;"
+          #[spec.missionId] | return .error "wakeup_mission_read_failed"
+        if mRows.size ≤ 1 then return .error "wakeup_claim_fenced"
+        let mStatus := (cell mRows[1]! 0).trimAscii.toString
+        let mGen := cellNat mRows[1]! 1
+        let .ok liveWake ← query
+          "SELECT job_id FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') LIMIT 1;"
+          #[spec.missionId] | return .error "remote_inflight_read_failed"
+        let activeJobId := if liveWake.size > 1 then (cell liveWake[1]! 0).trimAscii.toString else ""
+        if !Orb.LifecycleEffectFence.admitRemoteDispatch mStatus activeJobId mGen claim.generation.toNat then
+          return .error "wakeup_claim_fenced"
         let .ok rows ← query
           ("UPDATE mission_continuations SET dispatch_job_id=?5 WHERE id=?1 AND request_id=?2 AND mission_id=?3 " ++
            "AND phase=2 AND run_generation=CAST(?4 AS INTEGER) AND dispatch_job_id='' " ++
@@ -3063,19 +3208,51 @@ partial def submitRemoteMissionTurn
         | .ok false => return .error "wakeup_claim_fenced"
         | .ok true => pure ()
       else
-        -- Fence ordinary turns against launching a competing second job while an
-        -- earlier submission for this mission is still `submitting` or `uncertain` (`FLT-05`),
-        -- or while a live job (`running`, `queued`, `cancel_requested`, etc.) is active.
-        let .ok inflight ← query
-          "SELECT job_id FROM remote_node_jobs WHERE mission_id=?1 AND state IN ('submitting','uncertain') LIMIT 1;"
-          #[spec.missionId] | return .error "remote_inflight_read_failed"
-        if inflight.size > 1 then
-          return .error s!"existing_uncertain_job:{cell inflight[1]! 0}"
+        -- Fence ordinary turns against launching a competing second job while any
+        -- non-terminal job (`submitting`, `uncertain`, `queued`, `running`, `cancel_requested`,
+        -- etc.) or busy/archived/missing mission is present (`FLT-05` / #2276), routing every
+        -- admission decision through the single proved `Orb.LifecycleEffectFence.admitRemoteDispatch` gate.
         let .ok active ← query
-          "SELECT job_id FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable','submitting','uncertain') LIMIT 1;"
+          ("SELECT job_id, state FROM remote_node_jobs WHERE mission_id=?1 " ++
+           "AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') " ++
+           "ORDER BY CASE WHEN state IN ('submitting','uncertain') THEN 0 ELSE 1 END LIMIT 1;")
           #[spec.missionId] | return .error "remote_inflight_read_failed"
-        if active.size > 1 then
-          return .error s!"existing_active_job:{cell active[1]! 0}"
+        let activeJobId := if active.size > 1 then (cell active[1]! 0).trimAscii.toString else ""
+        let activeJobState := if active.size > 1 then (cell active[1]! 1).trimAscii.toString else ""
+        let .ok mRows ← query
+          ("SELECT COALESCE(m.status,''), COALESCE(m.run_generation,1), COALESCE(m.placement_job_id,''), " ++
+           "(SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted')), " ++
+           "(SELECT COUNT(*) FROM remote_node_jobs j WHERE j.mission_id=m.id) " ++
+           "FROM missions m WHERE m.id=?1 LIMIT 1;")
+          #[spec.missionId] | return .error "remote_mission_read_failed"
+        if mRows.size ≤ 1 then
+          return .error "mission_not_found"
+        let mStatus := (cell mRows[1]! 0).trimAscii.toString
+        let mGen := cellNat mRows[1]! 1
+        let placementJobId := (cell mRows[1]! 2).trimAscii.toString
+        let liveRuns := cellNat mRows[1]! 3
+        let totalJobs := cellNat mRows[1]! 4
+        -- Only explicitly authorized initial launches (`start_mission`/`consult_model`,
+        -- which insert `status='active'` before their first job/run) or poller/pump
+        -- follow-up handoffs may reuse an otherwise-clean `active` row with zero jobs/runs.
+        let isFreshInitialLaunch :=
+          spec.allowFreshInitialLaunch && mStatus == "active" && liveRuns == 0 && activeJobId.isEmpty &&
+          totalJobs == 0 && placementJobId.isEmpty
+        let isCleanFollowupHandoff :=
+          spec.allowFollowupHandoff && mStatus == "active" && liveRuns == 0 && activeJobId.isEmpty
+        let effStatus :=
+          if isFreshInitialLaunch || isCleanFollowupHandoff then "awaiting_user" else mStatus
+        let reqGen := spec.expectedGeneration?.getD mGen
+        if !Orb.LifecycleEffectFence.admitRemoteDispatch effStatus activeJobId mGen reqGen then
+          if !activeJobId.isEmpty then
+            if activeJobState == "submitting" || activeJobState == "uncertain" then
+              return .error s!"existing_uncertain_job:{activeJobId}"
+            else
+              return .error s!"existing_active_job:{activeJobId}"
+          else if mGen != reqGen then
+            return .error s!"dispatch_generation_mismatch:{mGen}:{reqGen}"
+          else
+            return .error s!"existing_active_job:mission_{mStatus}"
       query
         ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) " ++
          "VALUES(?1,?2,?3,'submitting',COALESCE((SELECT json_set(?4,'$.completed_goal_generation',run_generation, " ++
@@ -3487,11 +3664,14 @@ def reattachActiveRemoteJobsOnStartup
         discard <| execParamQuery store.missionsDb
           "UPDATE mission_runs SET execution_state='terminal', terminal_reason=?2, updated_at=?3 WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
           #[omid, reason, nowIso, ojid, s!"{ogen}"]
-        discard <| execParamQuery store.missionsDb
-          "UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4 WHERE id=?1 AND placement_job_id=?5 AND run_generation=CAST(?6 AS INTEGER) AND status IN ('active','pending');"
-          #[omid, nextStatus, reason, nowIso, ojid, s!"{ogen}"]
-        emitMissionEventAndBroadcast store broadcastHub? omid "mission_status_changed"
-          (renderCompact (.obj #[("status", .str nextStatus), ("reason", .str reason)])) nowIso
+        if ojstate == "cancelled" then
+          discard <| applyLateRemoteCancelFence store broadcastHub? omid ojid nextStatus reason "" nowIso ogen
+        else
+          discard <| execParamQuery store.missionsDb
+            "UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4 WHERE id=?1 AND placement_job_id=?5 AND run_generation=CAST(?6 AS INTEGER) AND status IN ('active','pending');"
+            #[omid, nextStatus, reason, nowIso, ojid, s!"{ogen}"]
+          emitMissionEventAndBroadcast store broadcastHub? omid "mission_status_changed"
+            (renderCompact (.obj #[("status", .str nextStatus), ("reason", .str reason)])) nowIso
   let qRes ← execParamQuery store.missionsDb
     ("SELECT r.mission_id, COALESCE(NULLIF(r.remote_job_id,''), NULLIF(m.placement_job_id,''), ''), COALESCE(r.owner_actor_id,''), COALESCE(r.scope_unit,''), " ++
      "COALESCE(m.backend,'codex'), COALESCE(r.generation, COALESCE(m.run_generation,1)) " ++
@@ -3618,6 +3798,8 @@ def tickRemoteFollowupPump
       placementKind := mr.placementKind, reservedDiskGib := mr.reservedDiskGib
       tagsJson := mr.tagsJson, prompt := effNextPrompt, resumeSessionId? := sid?
       goalDispatch? := nextGoalDispatch?
+      expectedGeneration? := some effGen.toNat
+      allowFollowupHandoff := true
     }
     match ← submitRemoteMissionTurn store mc? relayHub? broadcastHub? sup coreWorkDir spec nowSec with
     | .ok _ =>

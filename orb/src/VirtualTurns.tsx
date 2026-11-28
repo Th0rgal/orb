@@ -1,4 +1,4 @@
-import {For,createEffect,createMemo,createSignal,onCleanup,onMount,type JSX} from 'solid-js';
+import {For,createEffect,createMemo,createSelector,createSignal,onCleanup,onMount,type JSX} from 'solid-js';
 import {matchOffsets} from './searchIndex';
 import { timed } from "./diagnostics";
 import { isScrollPinned, markScrollIntent, scrollKeeper } from "./mission/scrollPolicy";
@@ -138,6 +138,8 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
    else{if(!gap)gapStart=row.item.key;gap+=row.height;}
   });spacer();setSegments(out);
  }));
+ const lastKey=createMemo(()=>{const list=p.items;return list.length?list[list.length-1]?.key:undefined;});
+ const isLast=createSelector(lastKey);
  function Row(props:{segment:Segment}){
   let element!:HTMLDivElement;
   onMount(()=>{
@@ -153,7 +155,7 @@ export function VirtualTurns<T extends {key:string}>(p:{items:T[];text:(item:T)=
    resizes.observe(element);
    onCleanup(()=>{resizes.unobserve(element);nodes.delete(key);measureQueue.delete(key);});
   });
-  return props.segment.item?<div ref={element} data-turn-key={props.segment.key} style={{display:'flow-root'}}>{p.children(props.segment.item)}</div>:<div aria-hidden="true" style={{height:`${spacerHeights().get(props.segment.key)??props.segment.height}px`}}/>;
+  return props.segment.item?<div ref={element} data-turn-key={props.segment.key} data-turn-gap={isLast(props.segment.key)?undefined:''} style={{display:'flow-root'}}>{p.children(props.segment.item)}</div>:<div aria-hidden="true" style={{height:`${spacerHeights().get(props.segment.key)??props.segment.height}px`}}/>;
  }
  createEffect(()=>{p.items.length;queueMicrotask(schedule);});
  onMount(()=>{

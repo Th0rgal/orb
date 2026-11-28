@@ -2245,6 +2245,53 @@ def run : IO Unit := do
     check (keepJv.fieldStr? "reasoning_effort" == some "high") "strip_thinking preserves explicit reasoning_effort"
     check (applyStripThinkingToChatBody false "/v1/chat/completions" stripSample == stripSample) "strip_thinking=false leaves payload untouched"
     check (applyStripThinkingToChatBody true "/v1/messages" stripSample == stripSample) "strip_thinking does not alter /v1/messages"
+    -- Compaction guards inject `tool_choice="none"` (when tools present) and `reasoning_effort="none"` on OpenCode compaction prompts.
+    let compactInit := ("{\"model\":\"obliterated\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"bash\"}}]," ++
+      "\"messages\":[{\"role\":\"user\",\"content\":\"You MUST summarize the conversation above into a structured summary.\\n\\nDo not continue the task or call tools.\"}]}").toUTF8
+    let compactInitOut := applyCompactionGuardsToChatBody "/v1/chat/completions" compactInit
+    let compactInitJv := (String.fromUTF8? compactInitOut).bind (fun s => (OrbBin.Json.parse s).toOption) |>.getD .null
+    check (compactInitJv.fieldStr? "reasoning_effort" == some "none" && compactInitJv.fieldStr? "tool_choice" == some "none")
+      "compaction guard injects reasoning_effort=none and tool_choice=none on initial prompt"
+    let compactRetry := ("{\"model\":\"obliterated\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"bash\"}}]," ++
+      "\"messages\":[{\"role\":\"user\",\"content\":\"The previous response did not fill in the required summary template. Do not call tools.\"}]}").toUTF8
+    let compactRetryOut := applyCompactionGuardsToChatBody "/v1/chat/completions" compactRetry
+    let compactRetryJv := (String.fromUTF8? compactRetryOut).bind (fun s => (OrbBin.Json.parse s).toOption) |>.getD .null
+    check (compactRetryJv.fieldStr? "reasoning_effort" == some "none" && compactRetryJv.fieldStr? "tool_choice" == some "none")
+      "compaction guard injects reasoning_effort=none and tool_choice=none on retry prompt"
+    let compactExplicit := ("{\"model\":\"obliterated\",\"reasoning_effort\":\"low\",\"tool_choice\":\"auto\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"bash\"}}]," ++
+      "\"messages\":[{\"role\":\"user\",\"content\":\"You MUST summarize the conversation above into a structured summary.\\n\\nDo not continue the task or call tools.\"}]}").toUTF8
+    let compactExplicitOut := applyCompactionGuardsToChatBody "/v1/chat/completions" compactExplicit
+    let compactExplicitJv := (String.fromUTF8? compactExplicitOut).bind (fun s => (OrbBin.Json.parse s).toOption) |>.getD .null
+    check (compactExplicitJv.fieldStr? "reasoning_effort" == some "low" && compactExplicitJv.fieldStr? "tool_choice" == some "auto")
+      "compaction guard preserves explicit reasoning_effort and tool_choice"
+    let normalChat := "{\"model\":\"obliterated\",\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"bash\"}}],\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}".toUTF8
+    check (applyCompactionGuardsToChatBody "/v1/chat/completions" normalChat == normalChat)
+      "compaction guard leaves normal chat turns untouched"
+    check (applyCompactionGuardsToChatBody "/v1/messages" compactInit == compactInit)
+      "compaction guard does not alter /v1/messages"
+    -- GET /v1/models enrichment adds routing chains + enabled custom models with context_limit/output_limit.
+    let sampleModelsUpstream := "{\"object\":\"list\",\"data\":[{\"id\":\"claude-sonnet-4-6\",\"object\":\"model\",\"owned_by\":\"anthropic\"}]}".toUTF8
+    let efProv : AIProviderRecord := {
+      id := "ef-1", providerType := "custom", name := "Ethereum Foundation", enabled := true,
+      customModels := #[{ id := "glm-5.3-flash-uncensored", name? := some "EF GLM 5.3 Flash Uncensored",
+                          contextLimit? := some 1048576, outputLimit? := some 32768 }]
+    }
+    let oblitChain : RoutingChain := {
+      id := "obliterated", name := "Obliterated",
+      targets := #[{ accountId := "ef-1", provider := "ethereumfoundation", baseUrl := "https://inference.ethereum.foundation/v1",
+                     apiKey := "fixture-only", modelId := "glm-5.3-flash-uncensored", contextLimit := 1048576 }]
+    }
+    let enrichedModels := enrichProxyModelsResponse #[oblitChain] #[efProv] sampleModelsUpstream
+    let enrichedJv := (String.fromUTF8? enrichedModels).bind (fun s => (OrbBin.Json.parse s).toOption) |>.getD .null
+    let enrichedData := (enrichedJv.fieldArr? "data").getD #[]
+    let findModel (mid : String) : Option JVal := enrichedData.find? (fun m => m.fieldStr? "id" == some mid)
+    check (findModel "claude-sonnet-4-6" |>.isSome) "enriched /v1/models preserves upstream entries"
+    check ((findModel "obliterated").bind (·.fieldNat? "context_limit") == some 1048576 &&
+           (findModel "obliterated").bind (·.fieldNat? "output_limit") == some 32768)
+      "enriched /v1/models exposes obliterated chain with 1M context_limit and 32768 output_limit"
+    check ((findModel "glm-5.3-flash-uncensored").bind (·.fieldNat? "context_limit") == some 1048576 &&
+           (findModel "glm-5.3-flash-uncensored").bind (·.fieldNat? "output_limit") == some 32768)
+      "enriched /v1/models exposes enabled custom provider models with limits"
     for (provider, entry, upstream) in #[("kimi", "k3", "kimi-k3"), ("kimi", "kimi-for-coding", "kimi-k3"),
         ("kimi", "kimi-for-coding-highspeed", "kimi-k2.7-code-highspeed"), ("kimi", "kimi-k3.1-pro", "kimi-k3.1-pro"),
         ("xai", "grok-4.6-latest", "grok-4.6"), ("minimax", "MiniMax-M3", "MiniMax-M3")] do

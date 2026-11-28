@@ -147,4 +147,34 @@ opaque rasterize (face : USize) (size64 : UInt32) (glyph : UInt32)
 @[extern "lean_ui_sidebar_host"]
 opaque sidebarHost (path : @& String) (paint : @& (String → IO (String × ByteArray))) : IO UInt32
 
+@[extern "lean_ui_wv_backend_info"]
+opaque wvBackendInfo : IO String
+
+@[extern "lean_ui_wv_create"]
+opaque wvCreate (width height scale120 : UInt32) : IO USize
+
+@[extern "lean_ui_wv_destroy"]
+opaque wvDestroy (handle : USize) : IO Unit
+
+@[extern "lean_ui_wv_resize"]
+opaque wvResize (handle : USize) (width height scale120 : UInt32) : IO Unit
+
+@[extern "lean_ui_wv_load"]
+opaque wvLoad (handle : USize) (isHtml : UInt8) (payload : @& String) : IO Unit
+
+@[extern "lean_ui_wv_eval_js"]
+opaque wvEvalJs (handle : USize) (script : @& String) : IO String
+
+@[extern "lean_ui_wv_post_message"]
+opaque wvPostMessage (handle : USize) (msg : @& String) : IO Unit
+
+@[extern "lean_ui_wv_poll_messages"]
+opaque wvPollMessages (handle : USize) : IO String
+
+@[extern "lean_ui_wv_send_input"]
+opaque wvSendInput (handle : USize) (kind : UInt32) (a b : Int32) (c mods : UInt32) : IO Unit
+
+@[extern "lean_ui_wv_acquire_frame"]
+opaque wvAcquireFrame (handle : USize) : IO ByteArray
+
 end LeanUI.FFI

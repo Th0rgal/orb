@@ -58,6 +58,10 @@ if [[ $NODES_STATUS == 1 || $NODES_DRY_RUN == 1 ]]; then
       fi
     done
   fi
+  REL_AARCH64_BIN_DIR="/usr/local/share/orb/releases/$SHA/bin-aarch64"
+  if [[ -n "$SHA" && -d "$REL_AARCH64_BIN_DIR" ]]; then
+    ROLLOUT_ARGS+=(--stage-from-arch-dir "aarch64=$REL_AARCH64_BIN_DIR")
+  fi
   if [[ $NODES_STATUS == 1 ]]; then
     exec python3 "$TREE/scripts/rolling_upgrade_nodes.py" --status "${ROLLOUT_ARGS[@]}"
   else
@@ -120,8 +124,8 @@ if [[ $ROLLOUT_NODES == 1 ]]; then
   (cd lean/OrbBin && lake build sandboxed-mcp orb-privd -- -DwarningAsError=true) | tail -4
 fi
 say "self-test"
-./lean/OrbCore/.lake/build/bin/orb-core-test | tail -1
-./lean/OrbNode/.lake/build/bin/orb-node-test | tail -1
+HOME="/tmp/orb-selftest-home-$$" ./lean/OrbCore/.lake/build/bin/orb-core-test | tail -1
+HOME="/tmp/orb-selftest-home-$$" ./lean/OrbNode/.lake/build/bin/orb-node-test | tail -1
 BIN="$TREE/lean/OrbCore/.lake/build/bin/orb-core"
 NODE_BIN="$TREE/lean/OrbNode/.lake/build/bin/sandboxed-node"
 if [[ $ROLLOUT_NODES == 1 ]]; then
@@ -460,11 +464,134 @@ for spec in "${OPS_TARGETS[@]}"; do
   IFS=: read -r dst _ _ <<< "$spec"
   ls -1t "$dst".pre-deploy-* 2>/dev/null | tail -n +6 | xargs -r rm -f
 done
+build_and_stage_aarch64_release() {
+  local sha="$1"
+  local host="${ORB_DEPLOY_AARCH64_HOST:-dgx-spark}"
+  local min_free_mb="${ORB_DEPLOY_AARCH64_MIN_FREE_MB:-4096}"
+  local remote_tree="${ORB_DEPLOY_AARCH64_TREE:-/var/tmp/orb-aarch64-build}"
+  local ssh_cfg="${ORB_DEPLOY_SSH_CONFIG:-/root/.config/sandboxed-sh/development-identity/current/ssh/config}"
+  local -a ssh_cmd=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=6)
+  if [[ -f "$ssh_cfg" ]]; then
+    ssh_cmd+=(-F "$ssh_cfg")
+  fi
+  local remote_out="/var/tmp/orb-aarch64-release-$sha"
+  say "aarch64 build on $host for $sha (min_free_mb=$min_free_mb)"
+
+  local manifest
+  if ! manifest="$("${ssh_cmd[@]}" "$host" bash -s -- "$sha" "$min_free_mb" "$remote_tree" "$remote_out" <<'REMOTE_BUILD'
+set -euo pipefail
+SHA="$1"
+MIN_FREE_MB="$2"
+REQ_TREE="$3"
+OUT_DIR="$4"
+
+arch="$(uname -m)"
+if [[ "$arch" != "aarch64" && "$arch" != "arm64" ]]; then
+  echo "aarch64 builder check failed: host is $arch" >&2
+  exit 10
+fi
+if pgrep -lx 'lean|lake|turbo-lean' >/dev/null 2>&1; then
+  echo "aarch64 builder busy: another Lean build is active" >&2
+  exit 11
+fi
+avail_kb="$(awk '/^MemAvailable:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
+avail_mb="$(( avail_kb / 1024 ))"
+if (( avail_mb < MIN_FREE_MB )); then
+  echo "aarch64 builder low RAM: ${avail_mb} MiB available < ${MIN_FREE_MB} MiB required" >&2
+  exit 12
+fi
+
+export PATH="$HOME/.elan/bin:/usr/local/bin:$PATH"
+if [[ -n "$REQ_TREE" ]]; then
+  TREE="$REQ_TREE"
+else
+  TREE="/var/tmp/orb-aarch64-build"
+fi
+if [[ ! -d "$TREE/.git" ]]; then
+  mkdir -p "$(dirname "$TREE")"
+  git clone --quiet https://github.com/Th0rgal/orb.git "$TREE" >&2
+fi
+cd "$TREE"
+git fetch --quiet origin master >&2
+if ! git cat-file -e "$SHA^{commit}" 2>/dev/null; then
+  git fetch --quiet --no-tags origin "$SHA" >&2
+fi
+git checkout --quiet --force --detach "$SHA" >&2
+rm -rf "$OUT_DIR"
+mkdir -p "$OUT_DIR"
+ORB_TURBO_LEAN_JOBS=2 ORB_TURBO_LEAN_MAX_MB=6144 \
+  scripts/build_orb_bins.sh --target-arch aarch64 --ensure-lean --no-telemetry \
+    --only sandboxed-node --only sandboxed-mcp --only orb-privd \
+    --out-dir "$OUT_DIR" >&2
+
+for comp in sandboxed-node sandboxed-mcp orb-privd; do
+  if [[ ! -s "$OUT_DIR/$comp" ]]; then
+    echo "missing or empty aarch64 binary: $OUT_DIR/$comp" >&2
+    exit 13
+  fi
+  printf 'SHA256:%s:%s\n' "$comp" "$(sha256sum "$OUT_DIR/$comp" | cut -d' ' -f1)"
+done
+REMOTE_BUILD
+  )"; then
+    return 1
+  fi
+
+  local aarch64_dir="/usr/local/share/orb/releases/$sha/bin-aarch64"
+  local aarch64_ts="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  local aarch64_target="/usr/local/share/orb/releases/$sha/bin-aarch64.$aarch64_ts"
+  local aarch64_staging="$aarch64_target.new"
+  rm -rf "$aarch64_staging" "$aarch64_target"
+  mkdir -p "$aarch64_staging"
+
+  if ! "${ssh_cmd[@]}" "$host" tar -C "$remote_out" -cf - sandboxed-node sandboxed-mcp orb-privd \
+      | tar -C "$aarch64_staging" -xf -; then
+    rm -rf "$aarch64_staging"
+    return 1
+  fi
+
+  local comp exp_hash got_hash
+  for comp in sandboxed-node sandboxed-mcp orb-privd; do
+    exp_hash="$(printf '%s\n' "$manifest" | awk -F: -v c="$comp" '$1=="SHA256" && $2==c {print $3; exit}')"
+    if [[ -z "$exp_hash" || ! -s "$aarch64_staging/$comp" ]]; then
+      say "aarch64 staging verification failed for $comp"
+      rm -rf "$aarch64_staging"
+      return 1
+    fi
+    got_hash="$(sha256sum "$aarch64_staging/$comp" | cut -d' ' -f1)"
+    if [[ "$got_hash" != "$exp_hash" ]]; then
+      say "aarch64 checksum mismatch for $comp: expected $exp_hash, got $got_hash"
+      rm -rf "$aarch64_staging"
+      return 1
+    fi
+    chmod 755 "$aarch64_staging/$comp"
+  done
+
+  mv "$aarch64_staging" "$aarch64_target"
+  ln -sfn "bin-aarch64.$aarch64_ts" "$aarch64_dir.link.$aarch64_ts"
+  atomic_select "$aarch64_dir.link.$aarch64_ts" "$aarch64_dir"
+  RELEASE_AARCH64_BIN_DIR="$aarch64_dir"
+  say "aarch64 release staged at $aarch64_dir"
+  return 0
+}
+
 if [[ $ROLLOUT_NODES == 1 ]]; then
+  RELEASE_AARCH64_BIN_DIR=""
+  EXTRA_ROLLOUT_ARGS=()
+  if [[ "${ORB_DEPLOY_SKIP_AARCH64:-0}" != "1" ]]; then
+    if build_and_stage_aarch64_release "$SHA"; then
+      EXTRA_ROLLOUT_ARGS+=(--stage-from-arch-dir "aarch64=$RELEASE_AARCH64_BIN_DIR")
+    elif [[ "${ORB_DEPLOY_REQUIRE_AARCH64:-0}" == "1" ]]; then
+      say "aarch64 build failed and ORB_DEPLOY_REQUIRE_AARCH64=1; aborting rollout"
+      exit 1
+    else
+      say "WARNING: aarch64 build on ${ORB_DEPLOY_AARCH64_HOST:-dgx-spark} failed; continuing x86_64 rollout (aarch64 nodes will be skipped)"
+    fi
+  fi
   say "rollout fleet nodes to $SHA"
   ORB_DEPLOY_LOCK_FD=9 python3 "$TREE/scripts/rolling_upgrade_nodes.py" --apply \
     --expected-build-sha "$SHA" \
     --stage-from-dir "$RELEASE_BIN_DIR" \
+    "${EXTRA_ROLLOUT_ARGS[@]}" \
     --drain-timeout-secs "${ORB_DEPLOY_DRAIN_TIMEOUT_SECS:-900}" \
     --max-concurrent-cordons 1
 fi
