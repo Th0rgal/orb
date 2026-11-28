@@ -1053,6 +1053,89 @@ def runOpenCodeAcpTests : IO Unit := do
   assertEq "ACP model maps another provider prefix" (resolveAcpModel "opencode/builtin/smart" #["x/a", "orbrouter/builtin/smart"]) (some "orbrouter/builtin/smart")
   assertEq "ACP model maps a bare name" (resolveAcpModel "builtin/smart" #["orbrouter/builtin/smart"]) (some "orbrouter/builtin/smart")
   assertEq "ACP model unknown to the agent" (resolveAcpModel "nope/zzz" #["orbrouter/builtin/smart"]) none
+
+  -- OpenCode ACP Goal loop: parsing, completion marker, multi-turn continuation, empty-output guard, and budget cap.
+  assertEq "parseGoalPrompt? extracts objective" (parseGoalPrompt? "/goal ship it") (some "ship it")
+  assertEq "parseGoalPrompt? handles newline after /goal" (parseGoalPrompt? "  /goal\nship it  ") (some "ship it")
+  assertEq "parseGoalPrompt? returns empty string on bare /goal" (parseGoalPrompt? "/goal") (some "")
+  assertEq "parseGoalPrompt? returns empty string on whitespace /goal" (parseGoalPrompt? "/goal   ") (some "")
+  assertEq "parseGoalPrompt? ignores /goals" (parseGoalPrompt? "/goals foo") none
+  assertEq "parseGoalPrompt? ignores plain prompt" (parseGoalPrompt? "ship it") none
+  assertTrue "hasAcpGoalCompletionMarker accepts standalone final marker"
+    (hasAcpGoalCompletionMarker "All done.\n<!-- GOAL_COMPLETE -->\n")
+  assertTrue "hasAcpGoalCompletionMarker accepts CRLF final marker"
+    (hasAcpGoalCompletionMarker "All done.\r\n<!-- GOAL_COMPLETE -->\r\n")
+  assertTrue "hasAcpGoalCompletionMarker rejects marker inside code fence"
+    (!hasAcpGoalCompletionMarker "```md\n<!-- GOAL_COMPLETE -->\n")
+  assertTrue "hasAcpGoalCompletionMarker rejects mid-message marker"
+    (!hasAcpGoalCompletionMarker "<!-- GOAL_COMPLETE -->\nmore text")
+
+  let goalAcpBin := tmpDir / "mock-opencode-goal-acp.py"
+  let goalPromptLog := tmpDir / "mock-goal-prompts.log"
+  let goalPy :=
+    "#!/usr/bin/env python3\n" ++
+    "import sys, json, os\n" ++
+    s!"log = open('{goalPromptLog}', 'w')\n" ++
+    "mode = os.environ.get('MOCK_GOAL_MODE', 'complete_on_2')\n" ++
+    "round_idx = 0\n" ++
+    "def out(o):\n    print(json.dumps(o), flush=True)\n" ++
+    "def upd(u):\n    out({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'ses_goal','update':u}})\n" ++
+    "for line in sys.stdin:\n" ++
+    "    m = json.loads(line)\n" ++
+    "    meth = m.get('method')\n" ++
+    "    if meth == 'initialize': out({'jsonrpc':'2.0','id':m['id'],'result':{'protocolVersion':1}})\n" ++
+    "    elif meth == 'session/new': out({'jsonrpc':'2.0','id':m['id'],'result':{'sessionId':'ses_goal'}})\n" ++
+    "    elif meth == 'session/prompt':\n" ++
+    "        round_idx += 1\n" ++
+    "        txt = m['params']['prompt'][0]['text']\n" ++
+    "        log.write(json.dumps({'id': m['id'], 'round': round_idx, 'text': txt}, ensure_ascii=False) + '\\n'); log.flush()\n" ++
+    "        if mode == 'empty':\n" ++
+    "            out({'jsonrpc':'2.0','id':m['id'],'result':{'stopReason':'end_turn'}})\n" ++
+    "        elif mode == 'never_complete':\n" ++
+    "            upd({'sessionUpdate':'agent_message_chunk','messageId':f'gm_{round_idx}','content':{'type':'text','text':f'Step {round_idx}.'}})\n" ++
+    "            out({'jsonrpc':'2.0','id':m['id'],'result':{'stopReason':'end_turn'}})\n" ++
+    "        else:\n" ++
+    "            if round_idx == 1:\n" ++
+    "                upd({'sessionUpdate':'agent_message_chunk','messageId':'gm_1','content':{'type':'text','text':'Working on step 1.'}})\n" ++
+    "            else:\n" ++
+    "                upd({'sessionUpdate':'agent_message_chunk','messageId':'gm_2','content':{'type':'text','text':'Finished!\\n<!-- GOAL_COMPLETE -->'}})\n" ++
+    "            out({'jsonrpc':'2.0','id':m['id'],'result':{'stopReason':'end_turn'}})\n"
+  IO.FS.writeFile goalAcpBin goalPy
+  let _ ← chmod goalAcpBin.toString 0o755
+
+  -- 1. Multi-turn goal completes on round 2 without ever sending raw `/goal`.
+  let goalLinesRef ← IO.mkRef (#[] : Array String)
+  let goalCode ← runOpenCodeAcpTurn goalAcpBin.toString (acpEnv.push "MOCK_GOAL_MODE=complete_on_2")
+    { cwd := tmpDir.toString, prompt := "/goal Ship the fix", goalObjective? := some "Ship the fix", maxGoalRounds := 5 }
+    (fun ln => goalLinesRef.modify (·.push ln))
+  let goalPrompts ← IO.FS.readFile goalPromptLog
+  let goalPromptLines := (goalPrompts.splitOn "\n").filter (!·.trimAscii.toString.isEmpty)
+  assertEq "OpenCode ACP goal loop exits 0 when marker arrives" goalCode 0
+  assertEq "OpenCode ACP goal loop runs 2 rounds until completion marker" goalPromptLines.length 2
+  assertTrue "OpenCode ACP goal loop formats round 0 and continuation without raw /goal"
+    ((goalPrompts.splitOn "[Goal mode]").length > 1 &&
+     (goalPrompts.splitOn "[Goal mode — continuation 2]").length > 1 &&
+     (goalPrompts.splitOn "\"/goal ").length == 1)
+
+  -- 2. Empty output fails closed instead of looping infinitely.
+  let emptyLinesRef ← IO.mkRef (#[] : Array String)
+  let emptyCode ← runOpenCodeAcpTurn goalAcpBin.toString (acpEnv.push "MOCK_GOAL_MODE=empty")
+    { cwd := tmpDir.toString, prompt := "/goal Ship the fix", goalObjective? := some "Ship the fix", maxGoalRounds := 5 }
+    (fun ln => emptyLinesRef.modify (·.push ln))
+  let emptyLines ← emptyLinesRef.get
+  assertEq "OpenCode ACP goal loop fails closed on empty output" emptyCode 1
+  assertTrue "OpenCode ACP goal loop reports empty output error"
+    (emptyLines.any (fun ln => (ln.splitOn "OpenCode goal turn ended with empty output").length > 1))
+
+  -- 3. Budget cap stops cleanly after maxGoalRounds.
+  let capCode ← runOpenCodeAcpTurn goalAcpBin.toString (acpEnv.push "MOCK_GOAL_MODE=never_complete")
+    { cwd := tmpDir.toString, prompt := "/goal Keep going", goalObjective? := some "Keep going", maxGoalRounds := 2 }
+    (fun _ => pure ())
+  let capPrompts ← IO.FS.readFile goalPromptLog
+  let capPromptLines := (capPrompts.splitOn "\n").filter (!·.trimAscii.toString.isEmpty)
+  assertEq "OpenCode ACP goal loop exits 0 at maxGoalRounds cap" capCode 0
+  assertEq "OpenCode ACP goal loop respects maxGoalRounds cap" capPromptLines.length 2
+
   IO.FS.removeDirAll tmpDir
 
 open OrbBin.ClaudeControl in

@@ -1137,15 +1137,7 @@ def validateLocalCodexLaunch (prompt model cyberMode : String) (hasImages : Bool
     else if mode == "daybreak" then
       bare == "gpt-6-sol" || bare == "gpt-6.1-sol" || bare == "gpt-6-astra" || bare == "gpt-5.6-sol" || bare == "gpt-5.6-cyber"
     else mode.isEmpty || mode == "automatic"
-  let t := prompt.trimAscii.toString
-  let goalObj? : Option String :=
-    if t == "/goal" then some ""
-    else if t.startsWith "/goal" then
-      let rest := (t.drop 5).toString
-      match rest.toList.head? with
-      | some c => if c == ' ' || c == '\t' || c == '\n' || c == '\r' then some rest.trimAscii.toString else none
-      | none => some ""
-    else none
+  let goalObj? : Option String := OrbBin.ClaudeControl.parseGoalPrompt? prompt
   let verdict := Orb.Kernel.codexGoalLaunchStep
     (if goalObj?.isSome then 1 else 0)
     (if (goalObj?.map (fun o => !o.isEmpty)).getD false then 1 else 0)

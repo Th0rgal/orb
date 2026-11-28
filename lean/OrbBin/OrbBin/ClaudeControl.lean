@@ -2253,14 +2253,57 @@ def parseOneShotHarnessEvent (harness : String) (rawLine : String) : OneShotLine
 appears all at once. `opencode acp` (Agent Client Protocol, JSON-RPC over stdio) streams
 `agent_message_chunk` / `agent_thought_chunk` / `tool_call` updates as they happen. -/
 
-/-- One OpenCode turn driven over ACP. -/
+/-- Completion marker for OpenCode ACP Goal loops (matches `OrbCore.RemoteGoal.completionMarker`). -/
+def acpGoalCompletionMarker : String := "<!-- GOAL_COMPLETE -->"
+
+/-- Parse a `/goal` prefix. Returns `some ""` for an empty `/goal` and `some objective`
+    when followed by whitespace + objective; returns `none` for non-goal prompts (`/goals`, plain text). -/
+def parseGoalPrompt? (prompt : String) : Option String :=
+  let t := prompt.trimAscii.toString
+  if t == "/goal" then some ""
+  else if t.startsWith "/goal" then
+    let rest := (t.drop 5).toString
+    match rest.toList.head? with
+    | some c => if c == ' ' || c == '\t' || c == '\n' || c == '\r' then some rest.trimAscii.toString else none
+    | none => some ""
+  else none
+
+/-- A standalone final `<!-- GOAL_COMPLETE -->` line outside a Markdown code fence. -/
+def hasAcpGoalCompletionMarker (text : String) : Bool := Id.run do
+  let lines := (text.trimAsciiEnd.toString.splitOn "\n").toArray
+  let some last := lines.back? | return false
+  if last != acpGoalCompletionMarker && last != acpGoalCompletionMarker ++ "\r" then return false
+  let mut fence : Option (Char × Nat) := none
+  for line in lines.pop do
+    let chars := line.trimAsciiStart.toString.toList
+    for c in ['`', '~'] do
+      let size := (chars.takeWhile (· == c)).length
+      if size >= 3 then
+        match fence with
+        | none => fence := some (c, size)
+        | some (opener, width) =>
+          if c == opener && size >= width && (chars.drop size).all Char.isWhitespace then
+            fence := none
+  return fence.isNone
+
+/-- Format an OpenCode ACP Goal prompt so `opencode acp` executes a real turn instead of
+    intercepting `/goal` as its async TUI slash command. -/
+def formatAcpGoalPrompt (objective : String) (round : Nat) : String :=
+  if round == 0 then
+    s!"[Goal mode]\nObjective: {objective}\n\nTake the next concrete step. Report progress during ongoing work. When the objective is fully achieved, give the final result once and end that same message with {acpGoalCompletionMarker} on its own final line."
+  else
+    s!"[Goal mode — continuation {round + 1}]\nObjective: {objective}\n\nContinue from your previous step. Take the next concrete step toward the objective. When the objective is fully achieved, give the final result once and end that same message with {acpGoalCompletionMarker} on its own final line."
+
+/-- One OpenCode turn (or Goal continuation loop) driven over ACP. -/
 structure OpenCodeAcpTurn where
-  cwd        : String
-  prompt     : String
-  model?     : Option String := none
-  effort?    : Option String := none
-  sessionId? : Option String := none
-  plan       : Bool := false
+  cwd            : String
+  prompt         : String
+  model?         : Option String := none
+  effort?        : Option String := none
+  sessionId?     : Option String := none
+  plan           : Bool := false
+  goalObjective? : Option String := none
+  maxGoalRounds  : Nat := 20
   deriving Repr, Inhabited
 
 private def acpFrame (fields : Array (String × JVal)) : ByteArray :=
@@ -2322,11 +2365,18 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
   let cwdJ := JVal.str turn.cwd
   let resumeSid? := turn.sessionId?.filter (fun s => s.startsWith "ses_")
   let newSession := acpRequest 2 "session/new" (.obj #[("cwd", cwdJ), ("mcpServers", .arr #[])])
+  let initialPrompt := match turn.goalObjective? with
+    | some obj => formatAcpGoalPrompt obj 0
+    | none => turn.prompt
   let mut sid := ""
   let mut steps := acpConfigSteps turn
   let mut failed := false
   let mut finished := false
   let mut resuming := resumeSid?.isSome
+  let mut activePromptId : Nat := 3
+  let mut goalRound : Nat := 0
+  let mut roundText := ""
+  let mut roundHadActivity := false
   let mut buf := ByteArray.empty
   send (acpRequest 1 "initialize" (.obj #[("protocolVersion", .nat 1), ("clientCapabilities", .obj #[])]))
   let report := fun (msg : String) =>
@@ -2347,7 +2397,12 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
       let method? := m.fieldStr? "method"
       let id? := (m.field? "id").bind (fun v => match v with | .num r => r.toNat? | _ => none)
       match method?, id? with
-      | some "session/update", _ => onLine ln
+      | some "session/update", _ =>
+        onLine ln
+        if turn.goalObjective?.isSome then
+          let upd := parseOpenCodeAcpUpdate ((m.fieldOrNull "params").fieldOrNull "update")
+          if !upd.textDelta.isEmpty then roundText := roundText ++ upd.textDelta
+          if upd.activity?.isSome then roundHadActivity := true
       | some _, some _ => send (acpClientReply m)
       | some _, none => pure ()
       | none, some rid =>
@@ -2377,8 +2432,8 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
               match steps with
               | (cfg, v) :: _ => send (acpRequest 10 "session/set_config_option"
                   (.obj #[("sessionId", .str sid), ("configId", .str cfg), ("value", .str v)]))
-              | [] => send (acpRequest 3 "session/prompt" (.obj #[("sessionId", .str sid),
-                  ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str turn.prompt)]])]))
+              | [] => send (acpRequest activePromptId "session/prompt" (.obj #[("sessionId", .str sid),
+                  ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str initialPrompt)]])]))
         else if rid == 10 then
           if let some e := err? then
             if (steps.head?.map Prod.fst) == some "model" then
@@ -2388,12 +2443,38 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
             match steps with
             | (cfg, v) :: _ => send (acpRequest 10 "session/set_config_option"
                 (.obj #[("sessionId", .str sid), ("configId", .str cfg), ("value", .str v)]))
-            | [] => send (acpRequest 3 "session/prompt" (.obj #[("sessionId", .str sid),
-                ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str turn.prompt)]])]))
-        else if rid == 3 then
+            | [] => send (acpRequest activePromptId "session/prompt" (.obj #[("sessionId", .str sid),
+                ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str initialPrompt)]])]))
+        else if rid == activePromptId then
           if let some e := err? then
-            failed := true; report e
-          finished := true
+            failed := true; report e; finished := true
+          else
+            match turn.goalObjective? with
+            | none => finished := true
+            | some obj =>
+              let stopReason := ((m.fieldOrNull "result").fieldStr? "stopReason").getD ""
+              let stopping ← sp.lock.atomically do
+                match ← sp.state.get with
+                | .running => return false
+                | _ => return true
+              if stopping || stopReason == "cancelled" then
+                finished := true
+              else if roundText.trimAscii.toString.isEmpty && !roundHadActivity then
+                failed := true
+                report "OpenCode goal turn ended with empty output"
+                finished := true
+              else if hasAcpGoalCompletionMarker roundText then
+                finished := true
+              else if goalRound + 1 >= turn.maxGoalRounds then
+                finished := true
+              else
+                goalRound := goalRound + 1
+                activePromptId := 100 + goalRound
+                roundText := ""
+                roundHadActivity := false
+                send (acpRequest activePromptId "session/prompt" (.obj #[
+                  ("sessionId", .str sid),
+                  ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str (formatAcpGoalPrompt obj goalRound))]])]))
       | none, none => pure ()
       if finished then break
   -- The agent stays up for further prompts: closing stdin ends it; after a 3 s grace
@@ -2822,11 +2903,16 @@ def startHarnessTurn
 
     if harness == "opencode" && imagePaths.isEmpty then
       let trimmedPrompt := prompt.trimAscii.toString
+      let goalObj? := parseGoalPrompt? trimmedPrompt
+      if goalObj? == some "" then
+        stRef.modify fun s => { s with done := true, exitCode? := some 1, error? := some "/goal requires a non-empty objective." }
+        return .error "/goal requires a non-empty objective."
       let isPlanPrompt := trimmedPrompt == "/plan" || trimmedPrompt.startsWith "/plan "
       let delivered := if isPlanPrompt && trimmedPrompt.length > 6 then (trimmedPrompt.drop 6).trimAscii.toString else prompt
       let turn : OpenCodeAcpTurn := {
         cwd := effectiveCwd, prompt := delivered, model? := resolvedModel?, effort? := effort?,
-        sessionId? := effSid?, plan := permissionMode == .plan || isPlanPrompt }
+        sessionId? := effSid?, plan := permissionMode == .plan || isPlanPrompt,
+        goalObjective? := goalObj? }
       let .ok sp ← (spawnRegistered (spawnAcp actualBin envStrs turn)).toBaseIO
         | return .error "acp_launch_failed_or_fenced"
       discard <| IO.asTask (prio := .dedicated) do
