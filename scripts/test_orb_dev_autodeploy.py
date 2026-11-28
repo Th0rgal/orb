@@ -2,6 +2,7 @@
 import importlib.machinery
 import importlib.util
 import hashlib
+import shutil
 import subprocess
 from pathlib import Path
 import unittest
@@ -316,11 +317,12 @@ class DeployGateTests(unittest.TestCase):
             ),
         }
         if fail_restore:
+            real_cp = shutil.which("cp") or "/bin/cp"
             stubs["cp"] = (
                 "#!/bin/sh\n"
                 "case \"$3\" in\n"
                 "  *.restoring) exit 73 ;;\n"
-                "  *) exec /bin/cp \"$@\" ;;\n"
+                f"  *) exec {real_cp} \"$@\" ;;\n"
                 "esac\n"
             )
         for name, body in stubs.items():
@@ -332,7 +334,7 @@ class DeployGateTests(unittest.TestCase):
         # selected by each service restart, rather than just its invocation.
         systemctl = bin_dir / "systemctl"
         systemctl.write_text(
-            '#!/bin/bash\n'
+            '#!/usr/bin/env bash\n'
             f'root={str(root)!r}\n'
             'if [[ "$*" == "restart sandboxed-sh-dev" ]]; then bin=orb-core-dev; '
             'elif [[ "$*" == "restart sandboxed-sh-prod" ]]; then bin=orb-core; else exit 0; fi\n'
@@ -346,6 +348,7 @@ class DeployGateTests(unittest.TestCase):
             **os.environ,
             "ORB_DEPLOY_TREE": str(tree),
             "ORB_DEPLOY_LOG": str(root / "deploy.log"),
+            "ORB_DEPLOY_SKIP_AARCH64": "1",
             "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
             "FAIL_COMMAND": fail_command,
         }
@@ -814,6 +817,106 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             self.assertEqual((root / "usr/local/bin/sandboxed-mcp").read_text(), targets["usr/local/bin/sandboxed-mcp"][0])
             self.assertEqual((root / "usr/local/sbin/orb-privd").read_text(), targets["usr/local/sbin/orb-privd"][0])
             self.assertFalse((root / f"usr/local/share/orb/releases/{SHA}/bin").exists())
+
+    def test_rollout_builds_and_stages_aarch64_release_and_handles_builder_failure(self):
+        import json
+        import os
+        import tempfile
+
+        def _fake_aarch64_elf(label: bytes) -> bytes:
+            hdr = bytearray(20)
+            hdr[0:4] = b"\x7fELF"
+            hdr[4] = 2
+            hdr[5] = 1
+            hdr[18:20] = (183).to_bytes(2, "little")
+            return bytes(hdr) + label
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._seed_existing_targets(root)
+            arm_src = root / "remote-arm-out"
+            arm_src.mkdir()
+            expected_hashes = {}
+            for comp in ("sandboxed-node", "sandboxed-mcp", "orb-privd"):
+                data = _fake_aarch64_elf(f"arm-{comp}".encode())
+                (arm_src / comp).write_bytes(data)
+                expected_hashes[comp] = hashlib.sha256(data).hexdigest()
+
+            argv_log = root / "rollout-argv.json"
+            rollout_prog = f"import json, sys\nopen({str(argv_log)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+            # Run once with fake ssh returning the built aarch64 manifest and tar stream.
+            fake_ssh = root / "fake-bin/ssh"
+            fake_ssh.parent.mkdir(parents=True, exist_ok=True)
+            manifest_lines = "\n".join(f"SHA256:{c}:{h}" for c, h in expected_hashes.items())
+            fake_ssh.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'if [[ "$*" == *"tar -C"* ]]; then\n'
+                f'  exec tar -C {str(arm_src)!r} -cf - sandboxed-node sandboxed-mcp orb-privd\n'
+                "fi\n"
+                "cat >/dev/null\n"
+                f"cat <<'EOF'\n{manifest_lines}\nEOF\n"
+            )
+            fake_ssh.chmod(0o755)
+
+            orig_env_val = os.environ.get("ORB_DEPLOY_SKIP_AARCH64")
+            try:
+                # Patch _run_staged_deploy env by invoking the generated script directly via a wrapper test
+                script = (Path(__file__).parent / "ops/orb-deploy").read_text()
+                for prefix in ("/usr/local", "/etc/systemd", "/run/lock"):
+                    script = script.replace(prefix, str(root) + prefix)
+                fake_script = root / "orb-deploy-test"
+                fake_script.write_text(script)
+                fake_script.chmod(0o755)
+
+                # Seed tree + stubs via _run_staged_deploy(rollout_nodes=False) then re-run with rollout_nodes
+                res_prep = self._run_staged_deploy(root, rollout_nodes=False, rollout_program=rollout_prog)
+                self.assertEqual(res_prep.returncode, 0, res_prep.stdout + res_prep.stderr)
+
+                env = {
+                    **os.environ,
+                    "ORB_DEPLOY_TREE": str(root / "tree"),
+                    "ORB_DEPLOY_LOG": str(root / "deploy-arm.log"),
+                    "ORB_DEPLOY_SKIP_AARCH64": "0",
+                    "ORB_DEPLOY_AARCH64_HOST": "fake-spark",
+                    "ORB_DEPLOY_SSH_CONFIG": str(root / "nonexistent-ssh-cfg"),
+                    "PATH": str(root / "fake-bin") + os.pathsep + os.environ["PATH"],
+                    "FAIL_COMMAND": "",
+                }
+                res = subprocess.run(["bash", str(fake_script), SHA, "--rollout-nodes"], env=env, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                arm_rel = root / f"usr/local/share/orb/releases/{SHA}/bin-aarch64"
+                self.assertTrue(arm_rel.is_dir())
+                for comp, exp_h in expected_hashes.items():
+                    self.assertEqual(hashlib.sha256((arm_rel / comp).read_bytes()).hexdigest(), exp_h)
+                passed_argv = json.loads(argv_log.read_text())
+                self.assertIn("--stage-from-arch-dir", passed_argv)
+                self.assertIn(f"aarch64={arm_rel}", passed_argv)
+
+                # Verify --nodes-status forwards the staged aarch64 dir as well.
+                res_status = subprocess.run(["bash", str(fake_script), SHA, "--nodes-status"], env=env, capture_output=True, text=True)
+                self.assertEqual(res_status.returncode, 0, res_status.stdout + res_status.stderr)
+                status_argv = json.loads(argv_log.read_text())
+                self.assertIn("--status", status_argv)
+                self.assertIn("--stage-from-arch-dir", status_argv)
+                self.assertIn(f"aarch64={arm_rel}", status_argv)
+
+                # Now simulate an unavailable aarch64 builder: rollout must still succeed for x86_64.
+                fake_ssh.write_text("#!/usr/bin/env bash\necho 'low RAM' >&2\nexit 12\n")
+                fake_ssh.chmod(0o755)
+                argv_log.unlink()
+                res_fallback = subprocess.run(["bash", str(fake_script), SHA, "--rollout-nodes"], env=env, capture_output=True, text=True)
+                self.assertEqual(res_fallback.returncode, 0, res_fallback.stdout + res_fallback.stderr)
+                fallback_argv = json.loads(argv_log.read_text())
+                self.assertNotIn("--stage-from-arch-dir", fallback_argv)
+
+                # When ORB_DEPLOY_REQUIRE_AARCH64=1, builder failure must fail closed.
+                env_req = {**env, "ORB_DEPLOY_REQUIRE_AARCH64": "1"}
+                res_req = subprocess.run(["bash", str(fake_script), SHA, "--rollout-nodes"], env=env_req, capture_output=True, text=True)
+                self.assertNotEqual(res_req.returncode, 0)
+            finally:
+                if orig_env_val is not None:
+                    os.environ["ORB_DEPLOY_SKIP_AARCH64"] = orig_env_val
 
 
 if __name__ == "__main__":

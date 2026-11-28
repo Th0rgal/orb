@@ -5788,30 +5788,61 @@ fun OrbAgentPickerSheet(
             val showLocalSideSystemRow = sideSystemAvailable && (workspaceQuery.isBlank() ||
                 "local computer nixos sidesystem phone".contains(workspaceQuery.trim(), ignoreCase = true))
             if ((!existing || cloudHandoff) && !isCloudService && (sideSystemAvailable || sortedNodes.isNotEmpty() || workspaces.isNotEmpty() || usableCloudProviders.isNotEmpty())) {
+                var machinePickerExpanded by remember { mutableStateOf(false) }
+                val selectedMachineLabel = when {
+                    selectedNodeId == OrbSideSystem.LOCAL_NODE_ID -> OrbSideSystem.LOCAL_LABEL
+                    selectedWorkspaceId.isNotEmpty() -> workspaces.firstOrNull { (it.str("id") ?: it.id) == selectedWorkspaceId }?.str("name") ?: selectedWorkspaceId
+                    selectedNodeId.isEmpty() || selectedNodeId == "core" -> "Orb Core"
+                    else -> selectedNodeId
+                }
+                val selHint = selectedMachineLabel.lowercase()
+                val selDeviceIcon = when {
+                    listOf("razr", "phone", "sidesystem", "android").any { it in selHint } -> Icons.Default.PhoneAndroid
+                    listOf("m2air", "mac", "laptop").any { it in selHint } -> Icons.Default.Laptop
+                    else -> Icons.Default.Dns
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "MACHINE",
+                        color = OrbStyle.textMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.7.sp
+                    )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(OrbStyle.surface)
+                            .border(1.dp, OrbStyle.border, RoundedCornerShape(12.dp))
+                            .orbPressClickable { machinePickerExpanded = !machinePickerExpanded }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "MACHINE / WORKSPACE",
-                            color = OrbStyle.textMuted,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.7.sp,
-                            modifier = Modifier.weight(1f)
+                        Icon(
+                            imageVector = selDeviceIcon,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
                         )
-                        val totalMachines = (if (sortedNodes.isNotEmpty() || usableCloudProviders.isNotEmpty()) 1 else 0) + sortedNodes.size + workspaces.size
-                        val matchedMachines = (if (showCoreRow) 1 else 0) + filteredNodes.size + filteredWorkspaces.size
-                        if (totalMachines > 6) {
-                            Text(
-                                text = "$matchedMachines/$totalMachines",
-                                color = OrbStyle.textMuted,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
+                        Text(
+                            text = selectedMachineLabel,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = if (machinePickerExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            tint = OrbStyle.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
+                    if (machinePickerExpanded) {
                     if ((sortedNodes.size + workspaces.size) > 6) {
                         Row(
                             modifier = Modifier
@@ -6313,6 +6344,7 @@ fun OrbAgentPickerSheet(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

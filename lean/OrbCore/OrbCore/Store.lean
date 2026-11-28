@@ -9,6 +9,7 @@ import Std.Data.HashMap
 import LeanSys
 import Orb.Kernel
 import Orb.Lifecycle
+import Orb.LifecycleEffectFence
 import OrbBin.Json
 import OrbBin.PosixExt
 import OrbBin.Sqlite
@@ -3516,7 +3517,7 @@ def setMissionStatusFromClientCascade
           let curStatus := (row[1]?).getD ""
           let liveRuns := ((row[2]?).bind String.toNat?).getD 0
           -- Turn acceptance can mark a mission live before its run row is inserted.
-          if liveRuns > 0 || isLiveMissionStatus curStatus then
+          if !Orb.LifecycleEffectFence.admitArchiveFence curStatus.trimAscii.toString liveRuns 0 false then
             return .error "mission_running"
           if !id.isEmpty && curStatus != "acknowledged" then
             toArchive := toArchive.push id

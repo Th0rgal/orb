@@ -36,13 +36,25 @@ export function formatElapsed(ms: number): string {
 
 type Clock = { now: Accessor<number>; set: (value: number) => void; users: number; timer?: ReturnType<typeof setInterval> };
 const clocks = new Map<number, Clock>();
+let visibilityBound = false;
+
+function bindClockVisibility() {
+  if (visibilityBound || typeof document === "undefined") return;
+  visibilityBound = true;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    const t = Date.now();
+    for (const c of clocks.values()) if (c.users > 0) c.set(t);
+  });
+}
 
 /**
- * The current time, refreshed every `resolutionMs`. Components that ask for
- * the same resolution share one timer, which stops when the last of them is
- * disposed. Outside a reactive owner the clock keeps running.
+ * The current time, refreshed every `resolutionMs` while the page is visible.
+ * Components that ask for the same resolution share one timer, which stops when
+ * the last of them is disposed. Outside a reactive owner the clock keeps running.
  */
 export function useNow(resolutionMs: number): Accessor<number> {
+  bindClockVisibility();
   let clock = clocks.get(resolutionMs);
   if (!clock) {
     const [now, set] = createSignal(Date.now());
@@ -51,7 +63,10 @@ export function useNow(resolutionMs: number): Accessor<number> {
   }
   const c = clock;
   c.set(Date.now());
-  if (c.users++ === 0) c.timer = setInterval(() => c.set(Date.now()), resolutionMs);
+  if (c.users++ === 0) c.timer = setInterval(() => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    c.set(Date.now());
+  }, resolutionMs);
   if (getOwner()) onCleanup(() => {
     if (--c.users > 0) return;
     clearInterval(c.timer);

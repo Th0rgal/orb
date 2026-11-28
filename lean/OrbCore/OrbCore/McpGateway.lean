@@ -1598,6 +1598,7 @@ def dispatchMcpToolCall
           prompt           := prompt
           sideQuestion     := toolName == "consult_model"
           companionOf?     := if toolName == "consult_model" && !parentMid.isEmpty then some parentMid else none
+          allowFreshInitialLaunch := true
         }
         if let .error dispErr ← submitRemoteMissionTurn store mc? relayHub? broadcastHub? sup workingDir spec nowEpochSec then
           if dispErr.startsWith "remote_dispatch_uncertain:" || dispErr.startsWith "remote_accept_persist_failed:" then
@@ -1893,11 +1894,15 @@ def dispatchMcpToolCall
       -- The cancellation helper rewrites job ledgers even when transport fails.
       -- Capture evidence before calling it; rewritten rows are not acknowledgement.
       let .ok pendingJobs ← execParamQuery store.missionsDb
-          "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');" #[mid]
+          ("SELECT job_id FROM remote_node_jobs WHERE mission_id=?1 " ++
+           "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost') LIMIT 1;") #[mid]
         | return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "remote cancellation state unavailable" nowIso
-      if pendingJobs.size ≤ 1 then
-        return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "remote cancellation state unavailable" nowIso
-      let hadPendingRemoteJob := cellNat pendingJobs[1]! 0 > 0
+      let pendingJobId := if pendingJobs.size > 1 then (cell pendingJobs[1]! 0).trimAscii.toString else ""
+      let hadPendingRemoteJob := !pendingJobId.isEmpty
+      let .ok mPreRows ← execParamQuery store.missionsDb
+          "SELECT COALESCE(status,''), COALESCE(run_generation,1) FROM missions WHERE id=?1 LIMIT 1;" #[mid]
+        | return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "mission cancellation state unavailable" nowIso
+      let preGen := if mPreRows.size > 1 then cellNat mPreRows[1]! 1 else 1
       let .ok _ ← revokeContinuations store mid nowIso true
         | return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "continuation revocation failed" nowIso
       let remoteCancelled ← cancelActiveRemoteJobForMission store mc? relayHub? mid "Cancelled via MCP"
@@ -1907,14 +1912,39 @@ def dispatchMcpToolCall
         "UPDATE mission_runs SET execution_state='terminal', terminal_reason='cancelled', updated_at=?2 WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');"
         #[mid, nowIso]
         | return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "run cancellation write failed" nowIso
-      let .ok _ ← execParamQuery store.missionsDb
-        "UPDATE missions SET status='cancelled', terminal_reason='cancelled', updated_at=?2, state_revision=state_revision+1 WHERE id=?1;"
-        #[mid, nowIso]
-        | return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "mission cancellation write failed" nowIso
-      discard <| appendMissionEvent store mid "mission_status_changed"
-        (renderCompact (.obj #[("status", .str "cancelled"), ("mission_id", .str mid)])) nowIso
+      let finalStatus ←
+        if hadPendingRemoteJob then
+          -- Guard remote cancel status transition with the proved `admitLateRemoteCancel` gate (#2176)
+          -- so a late cancel never overwrites an already-settled or newer-generation turn.
+          match ← applyLateRemoteCancelFence store broadcastHub? mid pendingJobId "cancelled" "cancelled" "" nowIso preGen with
+          | .error _ =>
+            return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "mission cancellation write failed" nowIso
+          | .ok true => pure "cancelled"
+          | .ok false =>
+            let curSt :=
+              match ← execParamQuery store.missionsDb "SELECT COALESCE(status,'') FROM missions WHERE id=?1 LIMIT 1;" #[mid] with
+              | .ok rs => if rs.size > 1 then (cell rs[1]! 0).trimAscii.toString else ""
+              | .error _ => ""
+            pure (if curSt.isEmpty then "cancelled" else curSt)
+        else
+          -- Guard fallback cancel against overwriting already-completed/archived/terminal missions.
+          let .ok updRows ← execParamQuery store.missionsDb
+            ("UPDATE missions SET status='cancelled', terminal_reason='cancelled', updated_at=?2, state_revision=state_revision+1 " ++
+             "WHERE id=?1 AND status NOT IN ('completed','acknowledged','archived','failed','not_feasible') RETURNING status;")
+            #[mid, nowIso]
+            | return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "mission cancellation write failed" nowIso
+          if updRows.size > 1 then
+            discard <| appendMissionEvent store mid "mission_status_changed"
+              (renderCompact (.obj #[("status", .str "cancelled"), ("mission_id", .str mid)])) nowIso
+            pure "cancelled"
+          else
+            let curSt :=
+              match ← execParamQuery store.missionsDb "SELECT COALESCE(status,'') FROM missions WHERE id=?1 LIMIT 1;" #[mid] with
+              | .ok rs => if rs.size > 1 then (cell rs[1]! 0).trimAscii.toString else ""
+              | .error _ => ""
+            pure (if curSt.isEmpty then "cancelled" else curSt)
       let .ok settled ← recordSettledMcpAction store claims callerUserId toolName args
-        (.obj #[("ok", .bool true), ("mission_id", .str mid), ("status", .str "cancelled")]) nowIso mid
+        (.obj #[("ok", .bool true), ("mission_id", .str mid), ("status", .str finalStatus)]) nowIso mid
         | return mcpErr "receipt_record_failed" "The mutation completed but its receipt could not be recorded. Reconcile the action." false
       return mcpOk settled
     else if toolName == "resume_mission" then

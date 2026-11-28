@@ -21,8 +21,8 @@ import java.util.concurrent.TimeUnit
  */
 object OrbSideSystem {
     const val LOCAL_NODE_ID = "local"
-    const val LOCAL_LABEL = "Local computer"
-    private const val SIDESYSTEM_PKG = "com.th0rgal.sidesystem"
+    const val LOCAL_LABEL = "SideSystem (Local)"
+    private val SIDESYSTEM_PKGS = listOf("md.thomas.sidesystem", "com.th0rgal.sidesystem")
     private const val CTL_BIN = "/data/local/nixos/bin/sidesystem-ctl"
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
@@ -55,12 +55,12 @@ object OrbSideSystem {
     /** Fast non-root check: only enables SideSystem integration when the companion app is present. */
     fun isInstalled(context: Context): Boolean {
         cachedInstalled?.let { return it }
-        val present = runCatching {
-            context.packageManager.getPackageInfo(SIDESYSTEM_PKG, PackageManager.PackageInfoFlags.of(0))
-            true
-        }.getOrElse {
-            File(CTL_BIN).exists()
-        }
+        val present = SIDESYSTEM_PKGS.any { pkg ->
+            runCatching {
+                context.packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+                true
+            }.getOrDefault(false)
+        } || File(CTL_BIN).exists()
         cachedInstalled = present
         return present
     }
@@ -77,6 +77,9 @@ object OrbSideSystem {
         }
         if (proc.exitValue() != 0) {
             val detail = stderr.trim().ifEmpty { stdout.trim() }.ifEmpty { "exit ${proc.exitValue()}" }
+            if (detail.contains("permission denied", ignoreCase = true) || proc.exitValue() == 13) {
+                throw OrbError("Root permission denied for Orb. Grant superuser access to Orb in Magisk, or select 'razr' / 'Orb Core' in Machine.")
+            }
             throw OrbError("SideSystem failed: $detail")
         }
         return stdout.trim()

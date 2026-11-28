@@ -274,3 +274,30 @@ it('mounts only the tail window on initial open when initialBottom is set in a b
   else Reflect.deleteProperty(document.documentElement,'clientHeight');
  }
 });
+
+it('sets data-turn-gap on the previous last turn immediately when a follow-up appends', () => {
+ const initial: StreamItem[] = [
+  { kind: 'user', key: 'u1', text: 'First prompt' },
+  { kind: 'text', key: 'a1', text: 'First answer', live: false },
+  { kind: 'user', key: 'u2', text: 'Second prompt' },
+  { kind: 'text', key: 'a2', text: 'Second answer', live: false },
+ ];
+ const [items, setItems] = createSignal<StreamItem[]>(initial);
+ const { container } = render(() => <Transcript items={items()} />);
+ const turn = (key: string) => container.querySelector(`[data-turn-key="${key}"]`) as HTMLElement | null;
+ const prevLast = turn('u2');
+ expect(turn('u1')?.hasAttribute('data-turn-gap')).toBe(true);
+ expect(prevLast?.hasAttribute('data-turn-gap')).toBe(false);
+
+ // Appending a freshly sent follow-up must mutate data-turn-gap directly on the
+ // existing previous-last turn node (so WebKit invalidates its bottom padding
+ // even under `contain: layout style`).
+ setItems([...initial, { kind: 'user', key: 'user:opt-1', messageId: 'opt-1', text: 'Tu peux y aller' }]);
+ expect(turn('u2')).toBe(prevLast);
+ expect(prevLast?.hasAttribute('data-turn-gap')).toBe(true);
+ expect(turn('user:opt-1')?.hasAttribute('data-turn-gap')).toBe(false);
+
+ // Removing the trailing turn clears data-turn-gap on the new last turn.
+ setItems(initial);
+ expect(prevLast?.hasAttribute('data-turn-gap')).toBe(false);
+});

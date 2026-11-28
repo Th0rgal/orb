@@ -96,11 +96,15 @@ def clear_cordon_owner(node_id, ledger_path=DEFAULT_CORDON_LEDGER_PATH):
     return removed
 
 
-def _elf_arch_mismatch(path):
-    """Return an error if the ELF binary at `path` is for another CPU than this host.
+def _normalize_arch(raw):
+    if not raw:
+        return None
+    val = str(raw).strip().lower()
+    return {"arm64": "aarch64", "amd64": "x86_64"}.get(val, val or None)
 
-    The rollout stages one build for the whole fleet; an aarch64 node (dgx-spark)
-    given an x86-64 binary must be refused before any service is stopped."""
+
+def _detect_elf_arch(path):
+    """Return normalized ELF architecture ('x86_64' or 'aarch64'), or None if not an ELF binary."""
     machines = {62: "x86_64", 183: "aarch64"}
     try:
         with open(path, "rb") as fh:
@@ -111,10 +115,17 @@ def _elf_arch_mismatch(path):
         return None
     little = head[5] == 1
     e_machine = int.from_bytes(head[18:20], "little" if little else "big")
-    binary_arch = machines.get(e_machine)
-    host_arch = os.uname().machine
-    host_arch = {"arm64": "aarch64", "amd64": "x86_64"}.get(host_arch, host_arch)
-    if binary_arch and binary_arch != host_arch:
+    return machines.get(e_machine)
+
+
+def _elf_arch_mismatch(path):
+    """Return an error if the ELF binary at `path` is for another CPU than this host.
+
+    An aarch64 node (dgx-spark) given an x86-64 binary must be refused before
+    any service is stopped."""
+    binary_arch = _detect_elf_arch(path)
+    host_arch = _normalize_arch(os.uname().machine)
+    if binary_arch and host_arch and binary_arch != host_arch:
         return f"built for {binary_arch}, but this node is {host_arch}"
     return None
 
@@ -1039,6 +1050,7 @@ def probe_worker_state(
         "running": max(db_running, runtime_running),
         "healthy": healthy,
         "quarantined": quarantined,
+        "arch": _normalize_arch(os.uname().machine),
     }
     if swap_journal_pending:
         res["swap_journal_pending"] = True
@@ -1538,6 +1550,8 @@ def _remote_worker_prelude():
     parts = [
         "import hashlib, inspect, json, os, pathlib, shutil, sqlite3, subprocess, sys, time, urllib.error, urllib.request",
         "from pathlib import Path",
+        inspect.getsource(_normalize_arch),
+        inspect.getsource(_detect_elf_arch),
         inspect.getsource(_elf_arch_mismatch),
         inspect.getsource(compute_file_sha256),
         inspect.getsource(_resolve_companion_paths),
@@ -1585,6 +1599,7 @@ class SshNodeOps:
         verify_delay_secs=2.0,
         expected_build_sha=None,
         expected_sha256=None,
+        expected_sha256_by_arch=None,
         ssh_timeout_secs=30.0,
     ):
         self.ssh_config = ssh_config
@@ -1593,6 +1608,11 @@ class SshNodeOps:
         self.verify_delay_secs = float(verify_delay_secs)
         self.expected_build_sha = expected_build_sha
         self.expected_sha256 = dict(expected_sha256) if expected_sha256 else None
+        self.expected_sha256_by_arch = (
+            {_normalize_arch(k): dict(v) for k, v in expected_sha256_by_arch.items() if _normalize_arch(k) and v}
+            if expected_sha256_by_arch
+            else None
+        )
         self.ssh_timeout_secs = max(1.0, float(ssh_timeout_secs))
 
     def _ssh_base_cmd(self, host):
@@ -1672,25 +1692,27 @@ class SshNodeOps:
                 raise RuntimeError(f"staging {comp_name} on {host} failed: {err}")
 
     def probe_remote(self, host, db_path, binary_path="/usr/local/bin/sandboxed-node", include_metadata=False):
-        inc = bool(include_metadata or self.expected_build_sha or self.expected_sha256)
+        probe_sha = None if self.expected_sha256_by_arch else self.expected_sha256
+        inc = bool(include_metadata or self.expected_build_sha or self.expected_sha256 or self.expected_sha256_by_arch)
         code = (
             _remote_worker_prelude()
             + "\nprint(json.dumps(probe_worker_state("
             + f"{db_path!r}, binary_path={binary_path!r}, staged_suffix={self.staged_suffix!r}, "
-            + f"expected_build_sha={self.expected_build_sha!r}, expected_sha256={self.expected_sha256!r}, "
+            + f"expected_build_sha={self.expected_build_sha!r}, expected_sha256={probe_sha!r}, "
             + f"include_metadata={inc!r}"
             + ")))\n"
         )
         out = self._ssh_python(host, code)
         return json.loads(out.splitlines()[-1])
 
-    def upgrade_remote(self, host, db_path, binary_path="/usr/local/bin/sandboxed-node"):
+    def upgrade_remote(self, host, db_path, binary_path="/usr/local/bin/sandboxed-node", expected_sha256=None):
+        exp_sha = expected_sha256 if expected_sha256 is not None else self.expected_sha256
         code = (
             _remote_worker_prelude()
             + "\nprint(perform_fenced_upgrade("
             + f"{db_path!r}, binary_path={binary_path!r}, staged_suffix={self.staged_suffix!r}, "
             + f"backup_suffix={self.backup_suffix!r}, verify_delay_secs={self.verify_delay_secs!r}, "
-            + f"expected_build_sha={self.expected_build_sha!r}, expected_sha256={self.expected_sha256!r}"
+            + f"expected_build_sha={self.expected_build_sha!r}, expected_sha256={exp_sha!r}"
             + "))\n"
         )
         out = self._ssh_python(host, code, timeout=max(45, int(self.verify_delay_secs) + 30))
@@ -1739,7 +1761,8 @@ def _normalize_probe_result(raw, expected_build_sha=None, expected_sha256=None):
         running = int(raw["running"])
         healthy = bool(raw.get("healthy", True))
         quarantined = bool(raw.get("quarantined", False))
-        if "on_target" in raw:
+        rep_bins = raw.get("binary_sha256")
+        if "on_target" in raw and not (expected_sha256 and isinstance(rep_bins, dict)):
             on_target = bool(raw["on_target"])
         elif expected_build_sha is not None or expected_sha256 is not None:
             rep_sha = _normalize_reported_build_sha(raw.get("build_sha") or raw.get("build"))
@@ -1747,7 +1770,6 @@ def _normalize_probe_result(raw, expected_build_sha=None, expected_sha256=None):
                 (expected_build_sha is None) or (rep_sha == expected_build_sha)
             )
             bins_ok = True
-            rep_bins = raw.get("binary_sha256")
             if expected_sha256:
                 if not isinstance(rep_bins, dict):
                     bins_ok = False
@@ -1768,6 +1790,48 @@ def _normalize_probe_result(raw, expected_build_sha=None, expected_sha256=None):
     return staged, running, healthy, quarantined, on_target
 
 
+def _resolve_arch_targets(
+    node_arch,
+    stage_artifacts=None,
+    expected_sha256=None,
+    stage_artifacts_by_arch=None,
+    expected_sha256_by_arch=None,
+):
+    """Resolve (artifacts, expected_sha256, arch_unsupported, available_arches) for a node architecture."""
+    norm_arch = _normalize_arch(node_arch)
+    arch_art_map = {
+        _normalize_arch(k): v
+        for k, v in (stage_artifacts_by_arch or {}).items()
+        if _normalize_arch(k) and v
+    }
+    arch_sha_map = {
+        _normalize_arch(k): v
+        for k, v in (expected_sha256_by_arch or {}).items()
+        if _normalize_arch(k) and v
+    }
+    available = sorted(set(arch_art_map.keys()) | set(arch_sha_map.keys()))
+
+    if arch_art_map or arch_sha_map:
+        if norm_arch is None:
+            return stage_artifacts, expected_sha256, False, available
+        art = arch_art_map.get(norm_arch)
+        sha = arch_sha_map.get(norm_arch)
+        if art is None and sha is None:
+            return None, None, True, available
+        return art, sha, False, available
+
+    if norm_arch and stage_artifacts:
+        detected = set()
+        for _comp, (local_src, _dst) in stage_artifacts.items():
+            a = _detect_elf_arch(local_src)
+            if a:
+                detected.add(a)
+        if detected and norm_arch not in detected:
+            return None, None, True, sorted(detected)
+
+    return stage_artifacts, expected_sha256, False, available
+
+
 def collect_fleet_rollout_status(
     core_api,
     node_ops,
@@ -1775,6 +1839,8 @@ def collect_fleet_rollout_status(
     local_jobs_db=None,
     expected_build_sha=None,
     expected_sha256=None,
+    expected_sha256_by_arch=None,
+    stage_artifacts_by_arch=None,
     cordon_ledger_path=DEFAULT_CORDON_LEDGER_PATH,
 ):
     """Return per-node reported build/checksums vs target build/checksums."""
@@ -1834,13 +1900,24 @@ def collect_fleet_rollout_status(
             or core_info.get("cordoned_by")
         )
 
+        node_arch = _normalize_arch(
+            probe_data.get("arch") or hb.get("arch") or core_info.get("arch")
+        )
+        _arch_art, node_expected_sha256, arch_unsupported, _avail_arches = _resolve_arch_targets(
+            node_arch,
+            stage_artifacts=None,
+            expected_sha256=expected_sha256,
+            stage_artifacts_by_arch=stage_artifacts_by_arch,
+            expected_sha256_by_arch=expected_sha256_by_arch,
+        )
+
         sha_matches = (reported_build != "unknown") and (
             (expected_build_sha is None) or (reported_build == expected_build_sha)
         )
         bins_match = True
         mismatched_components = []
-        if expected_sha256:
-            for comp_name, exp_h in expected_sha256.items():
+        if not arch_unsupported and node_expected_sha256:
+            for comp_name, exp_h in node_expected_sha256.items():
                 if not exp_h:
                     continue
                 got_h = reported_bins.get(comp_name) if isinstance(reported_bins, dict) else None
@@ -1850,7 +1927,8 @@ def collect_fleet_rollout_status(
 
         on_target = bool(
             probe_err is None
-            and (expected_build_sha is not None or expected_sha256 is not None)
+            and not arch_unsupported
+            and (expected_build_sha is not None or node_expected_sha256 is not None)
             and sha_matches
             and bins_match
             and healthy
@@ -1859,6 +1937,8 @@ def collect_fleet_rollout_status(
         )
         if probe_err is not None:
             state = "probe_error"
+        elif arch_unsupported:
+            state = "unsupported_arch"
         elif quarantined:
             state = "quarantined"
         elif not healthy:
@@ -1869,13 +1949,14 @@ def collect_fleet_rollout_status(
             state = "draining"
         elif staged:
             state = "staged"
-        elif expected_build_sha is not None or expected_sha256 is not None:
+        elif expected_build_sha is not None or node_expected_sha256 is not None:
             state = "outdated"
         else:
             state = "healthy"
 
         row = {
             "node": host,
+            "arch": node_arch,
             "state": state,
             "cordoned": cordoned,
             "cordoned_by": cordoned_by if cordoned else None,
@@ -1886,7 +1967,7 @@ def collect_fleet_rollout_status(
             "reported_build_sha": reported_build,
             "target_build_sha": expected_build_sha,
             "reported_binary_sha256": reported_bins,
-            "target_binary_sha256": expected_sha256 or {},
+            "target_binary_sha256": (node_expected_sha256 or {}) if not arch_unsupported else {},
             "mismatched_components": mismatched_components,
             "on_target": on_target,
         }
@@ -1958,6 +2039,8 @@ def rolling_upgrade_step(
     stage_artifacts=None,
     expected_build_sha=None,
     expected_sha256=None,
+    stage_artifacts_by_arch=None,
+    expected_sha256_by_arch=None,
     cordon_owner=DEFAULT_CORDON_OWNER,
     cordon_ledger_path=DEFAULT_CORDON_LEDGER_PATH,
 ):
@@ -1975,11 +2058,17 @@ def rolling_upgrade_step(
     currently_cordoned_pending = []
     probe_errors = 0
     upgrade_failures = 0
+    node_expected_sha256_by_host = {}
 
     def try_upgrade_remote(host, db_path):
         nonlocal upgrade_failures
+        node_exp_sha = node_expected_sha256_by_host.get(host, expected_sha256)
         try:
-            outcome = node_ops.upgrade_remote(host, db_path)
+            sig = inspect.signature(node_ops.upgrade_remote).parameters
+            if "expected_sha256" in sig:
+                outcome = node_ops.upgrade_remote(host, db_path, expected_sha256=node_exp_sha)
+            else:
+                outcome = node_ops.upgrade_remote(host, db_path)
         except Exception as error:
             upgrade_failures += 1
             emit("upgrade_failed", node=host, error=str(error))
@@ -2001,8 +2090,25 @@ def rolling_upgrade_step(
     for host, db_path in remote_nodes:
         try:
             raw_probe = node_ops.probe_remote(host, db_path)
+            node_arch = _normalize_arch(raw_probe.get("arch")) if isinstance(raw_probe, dict) else None
+            node_stage_artifacts, node_expected_sha256, arch_unsupported, available_arches = _resolve_arch_targets(
+                node_arch,
+                stage_artifacts=stage_artifacts,
+                expected_sha256=expected_sha256,
+                stage_artifacts_by_arch=stage_artifacts_by_arch,
+                expected_sha256_by_arch=expected_sha256_by_arch,
+            )
+            if arch_unsupported:
+                emit(
+                    "skipped_unsupported_arch",
+                    node=host,
+                    arch=node_arch,
+                    available_arches=available_arches,
+                )
+                continue
+            node_expected_sha256_by_host[host] = node_expected_sha256
             staged, running, healthy, quarantined, on_target = _normalize_probe_result(
-                raw_probe, expected_build_sha=expected_build_sha, expected_sha256=expected_sha256
+                raw_probe, expected_build_sha=expected_build_sha, expected_sha256=node_expected_sha256
             )
         except Exception as error:
             probe_errors += 1
@@ -2037,7 +2143,7 @@ def rolling_upgrade_step(
 
         if (
             not staged
-            and stage_artifacts
+            and node_stage_artifacts
             and not quarantined
             and healthy
             and upgrade_failures == 0
@@ -2048,11 +2154,11 @@ def rolling_upgrade_step(
                 try:
                     sig = inspect.signature(node_ops.stage_remote).parameters
                     if "expected_sha256" in sig:
-                        node_ops.stage_remote(host, stage_artifacts, expected_sha256=expected_sha256)
+                        node_ops.stage_remote(host, node_stage_artifacts, expected_sha256=node_expected_sha256)
                     else:
-                        node_ops.stage_remote(host, stage_artifacts)
+                        node_ops.stage_remote(host, node_stage_artifacts)
                     staged = True
-                    emit("staged_remote", node=host, components=sorted(stage_artifacts.keys()))
+                    emit("staged_remote", node=host, components=sorted(node_stage_artifacts.keys()))
                 except Exception as stage_err:
                     upgrade_failures += 1
                     pending_remotes.append((host, db_path, -1))
@@ -2060,8 +2166,8 @@ def rolling_upgrade_step(
                     continue
             elif not apply:
                 staged = True
-                emit("would_stage_remote", node=host, components=sorted(stage_artifacts.keys()))
-        elif not staged and stage_artifacts and not quarantined and healthy:
+                emit("would_stage_remote", node=host, components=sorted(node_stage_artifacts.keys()))
+        elif not staged and node_stage_artifacts and not quarantined and healthy:
             pending_remotes.append((host, db_path, running))
             emit("pending_wave", node=host, running_jobs=running)
             continue
@@ -2251,6 +2357,8 @@ def run_governed_rollout(
     stage_artifacts=None,
     expected_build_sha=None,
     expected_sha256=None,
+    stage_artifacts_by_arch=None,
+    expected_sha256_by_arch=None,
     drain_timeout_secs=0.0,
     poll_interval_secs=2.0,
     sleep_fn=time.sleep,
@@ -2274,6 +2382,8 @@ def run_governed_rollout(
             stage_artifacts=stage_artifacts,
             expected_build_sha=expected_build_sha,
             expected_sha256=expected_sha256,
+            stage_artifacts_by_arch=stage_artifacts_by_arch,
+            expected_sha256_by_arch=expected_sha256_by_arch,
             cordon_owner=cordon_owner,
             cordon_ledger_path=cordon_ledger_path,
         )
@@ -2355,6 +2465,133 @@ def build_stage_artifacts_from_dir(stage_dir, expected_sha256=None):
     return artifacts, computed
 
 
+def parse_arch_dir_spec(raw):
+    if "=" not in raw:
+        raise ValueError(f"invalid --stage-from-arch-dir value (expected ARCH=DIR): {raw}")
+    arch_raw, dir_raw = raw.split("=", 1)
+    arch = _normalize_arch(arch_raw)
+    dir_path = dir_raw.strip()
+    if arch not in ("x86_64", "aarch64") or not dir_path:
+        raise ValueError(f"invalid --stage-from-arch-dir value (expected x86_64|aarch64=DIR): {raw}")
+    return arch, dir_path
+
+
+def _infer_artifacts_arch(artifacts):
+    detected = set()
+    for _comp, (local_src, _dst) in (artifacts or {}).items():
+        arch = _detect_elf_arch(local_src)
+        if arch:
+            detected.add(arch)
+    if len(detected) > 1:
+        raise RuntimeError(f"mixed ELF architectures in stage directory: {sorted(detected)}")
+    return next(iter(detected), None)
+
+
+def build_multiarch_stage_artifacts(stage_from_dir=None, arch_dirs=None, expected_sha256=None):
+    """Load flat and/or per-arch staged binaries and SHA-256 maps.
+
+    Supports:
+    - flat `--stage-from-dir DIR` (auto-detecting ELF arch when present)
+    - structured `--stage-from-dir DIR` containing `DIR/x86_64` and/or `DIR/aarch64`
+    - explicit `--stage-from-arch-dir ARCH=DIR` overrides/additions
+    """
+    flat_artifacts = None
+    flat_inferred = None
+    flat_expected = dict(expected_sha256 or {})
+    artifacts_by_arch = {}
+    sha256_by_arch = {}
+
+    if stage_from_dir:
+        base = Path(stage_from_dir)
+        has_flat = (base / "sandboxed-node").is_file() or (base / "orb-node").is_file()
+        if has_flat:
+            flat_artifacts, computed = build_stage_artifacts_from_dir(base, flat_expected)
+            for k, v in computed.items():
+                flat_expected.setdefault(k, v)
+            flat_inferred = _infer_artifacts_arch(flat_artifacts)
+            if flat_inferred:
+                artifacts_by_arch[flat_inferred] = flat_artifacts
+                sha256_by_arch[flat_inferred] = dict(computed)
+        for sub_arch in ("x86_64", "aarch64"):
+            sub_dir = base / sub_arch
+            if (sub_dir / "sandboxed-node").is_file() or (sub_dir / "orb-node").is_file():
+                sub_art, sub_sha = build_stage_artifacts_from_dir(sub_dir)
+                inferred = _infer_artifacts_arch(sub_art)
+                if inferred and inferred != sub_arch:
+                    raise RuntimeError(
+                        f"stage directory {sub_dir} declared for {sub_arch} contains {inferred} binaries"
+                    )
+                artifacts_by_arch[sub_arch] = sub_art
+                sha256_by_arch[sub_arch] = sub_sha
+        if not has_flat and not artifacts_by_arch:
+            raise RuntimeError(f"stage directory {base} is missing sandboxed-node (or orb-node)")
+
+    for arch, dir_path in (arch_dirs or []):
+        norm_arch = _normalize_arch(arch)
+        sub_art, sub_sha = build_stage_artifacts_from_dir(dir_path)
+        inferred = _infer_artifacts_arch(sub_art)
+        if inferred and inferred != norm_arch:
+            raise RuntimeError(
+                f"stage directory {dir_path} declared for {norm_arch} contains {inferred} binaries"
+            )
+        artifacts_by_arch[norm_arch] = sub_art
+        sha256_by_arch[norm_arch] = sub_sha
+
+    # If flat_artifacts were non-ELF (e.g. unit test fixtures) and extra arch_dirs were added,
+    # also register them under host arch so multi-arch resolution still finds them.
+    if flat_artifacts and flat_inferred is None and artifacts_by_arch:
+        host_arch = _normalize_arch(os.uname().machine)
+        if host_arch and host_arch not in artifacts_by_arch:
+            artifacts_by_arch[host_arch] = flat_artifacts
+            sha256_by_arch[host_arch] = {
+                k: flat_expected[k] for k in flat_artifacts if flat_expected.get(k)
+            }
+
+    return flat_artifacts, flat_expected, (artifacts_by_arch or None), (sha256_by_arch or None)
+
+
+def _ssh_config_hosts(ssh_config_path):
+    """Return the set of explicit Host aliases declared in an SSH config file."""
+    hosts = set()
+    if not ssh_config_path:
+        return hosts
+    p = Path(ssh_config_path)
+    if not p.is_file():
+        return hosts
+    try:
+        for raw_line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) >= 2 and parts[0].lower() == "host":
+                for tok in parts[1:]:
+                    if "*" not in tok and "?" not in tok:
+                        hosts.add(tok)
+    except OSError:
+        return hosts
+    return hosts
+
+
+def _filter_sibling_node_aliases(nodes, ssh_config_path=None):
+    """Drop sibling service node IDs (e.g. 'dgx-spark-admin') sharing a host with their primary node.
+
+    When a host runs a sibling systemd unit (e.g. sandboxed-node-admin.service on dgx-spark),
+    `_discover_sibling_units` drains and restarts both units together during the primary host's
+    upgrade. Trying to SSH directly to '<base>-admin' fails DNS when it is not a separate Host.
+    """
+    node_ids = {host for host, _db in nodes}
+    ssh_hosts = _ssh_config_hosts(ssh_config_path)
+    filtered = []
+    for host, db_path in nodes:
+        if host.endswith("-admin"):
+            base = host[: -len("-admin")]
+            if base in node_ids and (not ssh_hosts or (base in ssh_hosts and host not in ssh_hosts)):
+                continue
+        filtered.append((host, db_path))
+    return filtered
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Zero-disruption rolling upgrade for sandboxed-node fleet.")
     parser.add_argument(
@@ -2385,6 +2622,12 @@ def main(argv=None):
     parser.add_argument(
         "--stage-from-dir",
         help="Directory holding built sandboxed-node, sandboxed-mcp, and orb-privd binaries to stage",
+    )
+    parser.add_argument(
+        "--stage-from-arch-dir",
+        action="append",
+        default=[],
+        help="Per-architecture binary directory as ARCH=DIR (e.g. aarch64=/path/to/bin-aarch64; repeatable)",
     )
     parser.add_argument("--preserve-cordon", action="append", default=[], help="Node IDs to keep cordoned after upgrade")
     parser.add_argument(
@@ -2417,18 +2660,39 @@ def main(argv=None):
             parser.error(str(err))
         expected_sha256[k] = v
 
+    arch_dirs = []
+    for item in args.stage_from_arch_dir:
+        try:
+            arch_dirs.append(parse_arch_dir_spec(item))
+        except ValueError as err:
+            parser.error(str(err))
+
     stage_artifacts = None
-    if args.stage_from_dir:
-        stage_artifacts, computed_shas = build_stage_artifacts_from_dir(args.stage_from_dir, expected_sha256)
-        for k, v in computed_shas.items():
-            expected_sha256.setdefault(k, v)
+    stage_artifacts_by_arch = None
+    expected_sha256_by_arch = None
+    if args.stage_from_dir or arch_dirs:
+        stage_artifacts, expected_sha256, stage_artifacts_by_arch, expected_sha256_by_arch = (
+            build_multiarch_stage_artifacts(
+                stage_from_dir=args.stage_from_dir,
+                arch_dirs=arch_dirs,
+                expected_sha256=expected_sha256,
+            )
+        )
 
     remote_nodes = [parse_node_spec(item) for item in args.node]
 
     if args.apply and not args.recover_nodes:
-        missing = [name for name, _ in DEFAULT_ROLLOUT_BINARIES if not expected_sha256.get(name)]
-        if missing:
-            parser.error("apply requires expected SHA-256 digests for: " + ", ".join(missing))
+        if expected_sha256_by_arch:
+            for arch_name, arch_map in sorted(expected_sha256_by_arch.items()):
+                missing = [name for name, _ in DEFAULT_ROLLOUT_BINARIES if not arch_map.get(name)]
+                if missing:
+                    parser.error(
+                        f"apply requires expected SHA-256 digests for {arch_name}: " + ", ".join(missing)
+                    )
+        else:
+            missing = [name for name, _ in DEFAULT_ROLLOUT_BINARIES if not expected_sha256.get(name)]
+            if missing:
+                parser.error("apply requires expected SHA-256 digests for: " + ", ".join(missing))
 
     lock_handle = None
     if (args.apply or args.recover_nodes) and args.lock_file:
@@ -2463,6 +2727,7 @@ def main(argv=None):
             base_url, bearer = discover_local_core_auth()
 
         core_api = HttpCoreApi(base_url, bearer, timeout_secs=args.api_timeout_secs)
+        ssh_cfg = args.ssh_config if args.ssh_config and Path(args.ssh_config).exists() else None
         if not remote_nodes and not args.local_jobs_db and not args.recover_nodes:
             discovered = [
                 (n["id"], None)
@@ -2471,14 +2736,13 @@ def main(argv=None):
                 # (no SSH alias) and get their node binary from Core at boot.
                 if n.get("id") and not n.get("ephemeral", False) and not n["id"].startswith("managed-")
             ]
-            remote_nodes = discovered
+            remote_nodes = _filter_sibling_node_aliases(discovered, ssh_cfg)
             colocated = [n.get("id") for n in core_api.list_nodes() if n.get("id") and n.get("core_colocated")]
             if colocated:
                 raise RuntimeError(", ".join(colocated) + ": refusing core_colocated node(s)")
             if not remote_nodes and not args.status:
                 parser.error("provide at least one --node or --local-jobs-db (no static nodes discovered)")
 
-        ssh_cfg = args.ssh_config if args.ssh_config and Path(args.ssh_config).exists() else None
         node_ops = SshNodeOps(
             ssh_config=ssh_cfg,
             staged_suffix=args.staged_suffix,
@@ -2486,6 +2750,7 @@ def main(argv=None):
             verify_delay_secs=args.verify_delay_secs,
             expected_build_sha=args.expected_build_sha,
             expected_sha256=expected_sha256 or None,
+            expected_sha256_by_arch=expected_sha256_by_arch,
             ssh_timeout_secs=args.ssh_timeout_secs,
         )
         if args.recover_nodes:
@@ -2518,6 +2783,8 @@ def main(argv=None):
                 local_jobs_db=args.local_jobs_db,
                 expected_build_sha=args.expected_build_sha,
                 expected_sha256=expected_sha256 or None,
+                expected_sha256_by_arch=expected_sha256_by_arch,
+                stage_artifacts_by_arch=stage_artifacts_by_arch,
                 cordon_ledger_path=args.cordon_ledger,
             )
             output = "".join(json.dumps(row, sort_keys=True) + "\n" for row in status_rows)
@@ -2536,6 +2803,8 @@ def main(argv=None):
             stage_artifacts=stage_artifacts,
             expected_build_sha=args.expected_build_sha,
             expected_sha256=expected_sha256 or None,
+            stage_artifacts_by_arch=stage_artifacts_by_arch,
+            expected_sha256_by_arch=expected_sha256_by_arch,
             drain_timeout_secs=args.drain_timeout_secs,
             poll_interval_secs=args.poll_interval_secs,
             cordon_owner=args.cordon_owner,
