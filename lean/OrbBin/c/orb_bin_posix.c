@@ -185,24 +185,24 @@ LEAN_EXPORT lean_obj_res orb_bin_waitpid_block(int64_t pid, lean_obj_arg w) {
 }
 
 LEAN_EXPORT lean_obj_res orb_bin_waitpid_wnohang(int64_t pid, lean_obj_arg w) {
-    (void)w;
-    int status = 0;
-    pid_t rc; do { rc = waitpid((pid_t)pid, &status, WNOHANG); } while (rc < 0 && errno == EINTR);
+    (void)w; int status = 0; pid_t rc;
+    do { rc = waitpid((pid_t)pid, &status, WNOHANG); } while (rc < 0 && errno == EINTR);
     if (rc == 0) return lean_io_result_mk_ok(lean_box_uint32(0xFFFFFFFFu));
     if (rc < 0) return lean_io_result_mk_ok(lean_box_uint32(1u));
-    if (WIFEXITED(status)) return lean_io_result_mk_ok(lean_box_uint32((uint32_t)WEXITSTATUS(status)));
-    if (WIFSIGNALED(status)) return lean_io_result_mk_ok(lean_box_uint32((uint32_t)(128 + WTERMSIG(status))));
-    return lean_io_result_mk_ok(lean_box_uint32(1u));
+    return lean_io_result_mk_ok(lean_box_uint32(WIFEXITED(status) ? (uint32_t)WEXITSTATUS(status) : (WIFSIGNALED(status) ? (uint32_t)(128 + WTERMSIG(status)) : 1u)));
 }
-
 LEAN_EXPORT lean_obj_res orb_bin_environ_list(lean_obj_arg w) {
-    (void)w;
-    extern char **environ;
-    size_t cnt = 0;
+    (void)w; extern char **environ; size_t cnt = 0;
     if (environ) while (environ[cnt] != NULL) cnt++;
     lean_object *arr = lean_alloc_array(0, cnt);
     for (size_t i = 0; i < cnt; i++) arr = lean_array_push(arr, lean_mk_string(environ[i]));
     return lean_io_result_mk_ok(arr);
+}
+LEAN_EXPORT lean_obj_res orb_bin_pipe_nb(lean_obj_arg w) {
+    (void)w; int fds[2];
+    if (pipe(fds) != 0) return lean_io_result_mk_ok(lean_box_uint64(0xFFFFFFFFFFFFFFFFULL));
+    for (int i = 0; i < 2; i++) { fcntl(fds[i], F_SETFD, FD_CLOEXEC); int fl = fcntl(fds[i], F_GETFL, 0); if (fl >= 0) fcntl(fds[i], F_SETFL, fl | O_NONBLOCK); }
+    return lean_io_result_mk_ok(lean_box_uint64(((uint64_t)(uint32_t)fds[0] << 32) | (uint64_t)(uint32_t)fds[1]));
 }
 
 LEAN_EXPORT lean_obj_res orb_bin_setenv(b_lean_obj_arg key, b_lean_obj_arg val, lean_obj_arg w) { (void)w; setenv(lean_string_cstr(key), lean_string_cstr(val), 1); return lean_io_result_mk_ok(lean_box(0)); }

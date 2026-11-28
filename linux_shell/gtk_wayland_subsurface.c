@@ -22,6 +22,28 @@ static void reg_remove(void *data, struct wl_registry *reg, uint32_t name) {
 
 static const struct wl_registry_listener reg_listener = { reg_global, reg_remove };
 
+static void frame_done(void *data, struct wl_callback *cb, uint32_t ts) {
+    (void)ts;
+    OrbWlSubsurface *sub = data;
+    if (sub->frame_cb == cb) sub->frame_cb = NULL;
+    wl_callback_destroy(cb);
+    sub->frame_pending = FALSE;
+}
+static const struct wl_callback_listener frame_listener = { frame_done };
+
+void orb_wl_subsurface_arm_frame(OrbWlSubsurface *sub) {
+    if (!sub || !sub->surface || sub->frame_cb) return;
+    sub->frame_cb = wl_surface_frame(sub->surface);
+    if (!sub->frame_cb) return;
+    wl_callback_add_listener(sub->frame_cb, &frame_listener, sub);
+    sub->frame_pending = TRUE;
+}
+void orb_wl_subsurface_cancel_frame(OrbWlSubsurface *sub) {
+    if (!sub) return;
+    if (sub->frame_cb) { wl_callback_destroy(sub->frame_cb); sub->frame_cb = NULL; }
+    sub->frame_pending = FALSE;
+}
+
 gboolean orb_wl_subsurface_ensure(OrbWlSubsurface *sub, GtkWidget *canvas, gboolean *moved) {
     if (moved) *moved = FALSE;
     const char *gpu_env = getenv("ORB_LEANUI_GPU");
@@ -89,6 +111,7 @@ gboolean orb_wl_subsurface_ensure(OrbWlSubsurface *sub, GtkWidget *canvas, gbool
 
 void orb_wl_subsurface_detach(OrbWlSubsurface *sub) {
     if (!sub) return;
+    orb_wl_subsurface_cancel_frame(sub);
     if (sub->subsurface) { wl_subsurface_destroy(sub->subsurface); sub->subsurface = NULL; }
     if (sub->surface) { wl_surface_destroy(sub->surface); sub->surface = NULL; }
     if (sub->subcompositor) { wl_subcompositor_destroy(sub->subcompositor); sub->subcompositor = NULL; }
@@ -112,6 +135,8 @@ gboolean orb_wl_subsurface_ensure(OrbWlSubsurface *sub, GtkWidget *canvas, gbool
 void orb_wl_subsurface_detach(OrbWlSubsurface *sub) {
     (void)sub;
 }
+void orb_wl_subsurface_arm_frame(OrbWlSubsurface *sub) { (void)sub; }
+void orb_wl_subsurface_cancel_frame(OrbWlSubsurface *sub) { (void)sub; }
 
 #endif
 

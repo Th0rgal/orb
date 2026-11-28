@@ -1,5 +1,6 @@
 /* linux_shell/main.c — Hardened GTK3 + WebKitGTK 4.1 shell for Orb (<= 220 LOC). */
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #include <errno.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -11,6 +12,10 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#endif
 #include "gtk_chrome.h"
 #if defined(ORB_HAS_WEBKITGTK)
 #include <gtk/gtk.h>
@@ -154,6 +159,14 @@ int main(int argc, char **argv) {
     }
     pid_t parent_pid = getpid(), locald_pid = -1; const char *locald_bin = getenv("ORB_LOCALD_BIN");
     if (locald_bin && *locald_bin && (locald_pid = fork()) == 0) {
+#ifdef __linux__
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() != parent_pid) _exit(0);
+#ifdef SYS_close_range
+        if (syscall(SYS_close_range, 3u, ~0u, 0u) != 0)
+#endif
+        { long mx = sysconf(_SC_OPEN_MAX); for (int fd = 3; fd < (mx > 0 && mx <= 4096 ? (int)mx : 4096); ++fd) close(fd); }
+#endif
         static const char *const keep[] = { "HOME", "PATH", "TMPDIR", "USER", "LANG", "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "XDG_DATA_DIRS", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "BROWSER", "HF_HUB_CACHE", "ORB_STATE_DIR", "ORB_SIGNER_BIN", "ORB_APPROVAL_KEY_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY", "ORB_VOICE_FAKE", "ORB_VOICE_WORKER", "ORB_VOICE_PYTHON", "ORB_VOICE_MODEL_DIR", "ORB_VOICE_SOCKET", "VOICED_SOCKET", "VOICED_HOME", "VOICED_COHERE_LIB", "VK_ICD_FILENAMES", "VK_DRIVER_FILES" };
         enum { KEEP_N = sizeof(keep) / sizeof(keep[0]) }; static char kv[KEEP_N][32768]; char pkv[40], ppkv[40], tkv[4200], *envp[KEEP_N + 4]; size_t n = 0;
         snprintf(pkv, sizeof(pkv), "ORB_LOCALD_PORT=%u", port); envp[n++] = pkv; snprintf(ppkv, sizeof(ppkv), "ORB_PARENT_PID=%ld", (long)parent_pid); envp[n++] = ppkv; snprintf(tkv, sizeof(tkv), "ORB_LOCALD_TOKEN=%s", token); envp[n++] = tkv;

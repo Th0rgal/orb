@@ -43,6 +43,18 @@ opaque nowEpoch : IO UInt64
 @[extern "orb_bin_hostname"]
 opaque getHostname : IO String
 
+@[extern "orb_bin_pipe_nb"]
+private opaque rawPipeNb : IO UInt64
+
+/-- Create a non-blocking, `FD_CLOEXEC` pipe returning `(readFd, writeFd)`. -/
+def createWakePipe : IO (Option (LeanSys.Posix.Fd × LeanSys.Posix.Fd)) := do
+  let packed ← rawPipeNb
+  if packed == 0xFFFFFFFFFFFFFFFF then
+    return none
+  let rfd : LeanSys.Posix.Fd := { raw := (packed >>> 32).toUInt32 }
+  let wfd : LeanSys.Posix.Fd := { raw := (packed &&& 0xFFFFFFFF).toUInt32 }
+  return some (rfd, wfd)
+
 @[extern "orb_bin_read_fd_chunk"]
 opaque readFdChunk (fd : Int32) (maxBytes : USize) : IO ByteArray
 

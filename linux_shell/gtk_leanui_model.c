@@ -106,7 +106,7 @@ static void add_row(OrbSidebar *s, JSCValue *row) {
 
 static gboolean animate(gpointer data) {
     OrbSidebar *s = data;
-    if (gtk_widget_get_mapped(s->overlay)) orb_sidebar_invalidate(s);
+    if (gtk_widget_get_mapped(s->overlay) && !s->wl.frame_pending) orb_sidebar_invalidate(s);
     return G_SOURCE_CONTINUE;
 }
 void orb_leanui_rows(GtkWidget *view, JSCValue *rows, JSCValue *footer, const char *scope) {
@@ -209,8 +209,8 @@ void orb_sidebar_hits(void *view, const char *regions) {
     }
     gboolean animations = TRUE;
     g_object_get(gtk_widget_get_settings(s->overlay),"gtk-enable-animations",&animations,NULL);
-    if (running && animations && !s->animation) s->animation = g_timeout_add(16,animate,s);
-    if ((!running || !animations) && s->animation) { g_source_remove(s->animation); s->animation = 0; }
+    if (running && animations && !s->animation) s->animation = g_timeout_add(83,animate,s);
+    if ((!running || !animations) && s->animation) { g_source_remove(s->animation); s->animation = 0; orb_wl_subsurface_cancel_frame(&s->wl); }
 }
 void orb_sidebar_model_free(OrbSidebar *s) {
     g_hash_table_destroy(s->buttons);
