@@ -120,7 +120,7 @@ structure ProviderHubState where
   usageEntries    : Array CachedUsageEntry := #[]
   usageGeneration : Nat := 0
   refreshingProviderIds : Array String := #[]
-  inFlightUsageTasks : Array (String × Task (Except IO.Error (JVal × CachedUsageEntry × UInt64))) := #[]
+  inFlightUsageTasks : Array (String × Nat × Task (Except IO.Error (JVal × CachedUsageEntry × UInt64))) := #[]
   loginSessions   : Array CliLoginSession := #[]
   catalogRefreshedSec : UInt64 := 0
 
@@ -606,8 +606,16 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
     | .error _ => pure #[]
 
   -- Collect auth files strictly claimed by any configured DB or legacy row (tagged with
-  -- claiming row id) so stale fallbacks and member rows can never steal another row's file.
+  -- claiming row id) so stale fallbacks, member rows, and unverified stale admin rows can
+  -- never steal another row's verified credential (`PROV09`).
+  let isStrongFileClaim (rowId email : String) (f : CliAuthFileInfo) : Bool :=
+    let orbPfx := if f.authType.isEmpty then "" else s!"orb-{f.authType}-{rowId.replace "-" ""}"
+    (!email.isEmpty && !f.email.isEmpty && email.toLower == f.email.toLower) ||
+    (!f.sandboxedProviderId.isEmpty && f.sandboxedProviderId == rowId) ||
+    (!orbPfx.isEmpty && f.prefixId == orbPfx) ||
+    (isUuidLike rowId && f.prefixId == rowId)
   let mut strictClaimedFiles : Array (String × String) := #[]
+  let mut strongClaimedFiles : Array (String × String) := #[]
   let mut dbIds : Array String := #[]
   for p in dbProvs do
     dbIds := dbIds.push p.id
@@ -627,6 +635,8 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
     if let some f := b? then
       if !strictClaimedFiles.any (fun (oid, fn) => oid == p.id && fn == f.fileName) then
         strictClaimedFiles := strictClaimedFiles.push (p.id, f.fileName)
+      if isStrongFileClaim p.id legEmail f && !strongClaimedFiles.any (fun (oid, fn) => oid == p.id && fn == f.fileName) then
+        strongClaimedFiles := strongClaimedFiles.push (p.id, f.fileName)
   let legacyOnlyArr := legacyArr.filter fun leg =>
     let lid := ((leg.fieldStr? "id").getD "").trimAscii.toString
     !lid.isEmpty && !dbIds.contains lid
@@ -647,10 +657,14 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
     if let some f := b? then
       if !strictClaimedFiles.any (fun (oid, fn) => oid == lid && fn == f.fileName) then
         strictClaimedFiles := strictClaimedFiles.push (lid, f.fileName)
+      if isStrongFileClaim lid email f && !strongClaimedFiles.any (fun (oid, fn) => oid == lid && fn == f.fileName) then
+        strongClaimedFiles := strongClaimedFiles.push (lid, f.fileName)
   let fileClaimedByAny (fn : String) : Bool :=
     strictClaimedFiles.any (fun (_, cfn) => cfn == fn)
   let fileClaimedByOther (rowId fn : String) : Bool :=
     strictClaimedFiles.any (fun (oid, cfn) => cfn == fn && oid != rowId)
+  let fileStrongClaimedByOther (rowId fn : String) : Bool :=
+    strongClaimedFiles.any (fun (oid, cfn) => cfn == fn && oid != rowId)
 
   let countConfiguredOfType (pType : String) : Nat :=
     (dbProvs.filter (fun r => r.providerType.toLower == pType.toLower)).size +
@@ -679,7 +693,9 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
     let typed := allTyped.filter (fun f => !f.disabled)
     let singleton := plainKey == "cli-proxy-managed" && countConfiguredOfType p.providerType == 1
     let resolveIn := fun (fs : Array CliAuthFileInfo) =>
-      let avail := if memberAdded then fs.filter (fun f => !fileClaimedByOther p.id f.fileName) else fs
+      let avail :=
+        if memberAdded then fs.filter (fun f => !fileClaimedByOther p.id f.fileName)
+        else fs.filter (fun f => !fileStrongClaimedByOther p.id f.fileName || isStrongFileClaim p.id legEmail f)
       let b := matchCredential? avail p.id memberAdded legAuthFile legRefreshFile legSandboxedId legEmail false
       let unclaimed := fs.filter (fun f => !fileClaimedByAny f.fileName)
       let m := b
@@ -789,7 +805,8 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
       let authFile := ((leg.fieldStr? "cli_proxy_auth_file").orElse fun _ => leg.fieldStr? "auth_file").getD ""
       let legSandboxedId := ((leg.fieldStr? "sandboxed_provider_id").orElse fun _ => leg.fieldStr? "account_id").getD ""
       let resolveLeg := fun (fs : Array CliAuthFileInfo) =>
-        let b := matchCredential? fs lid false authFile refFile legSandboxedId email false
+        let avail := fs.filter (fun f => !fileStrongClaimedByOther lid f.fileName || isStrongFileClaim lid email f)
+        let b := matchCredential? avail lid false authFile refFile legSandboxedId email false
         let unclaimed := fs.filter (fun f => !fileClaimedByAny f.fileName)
         let m := b.orElse fun _ => matchCredential? unclaimed lid false authFile refFile legSandboxedId email false true
         (b, m)
@@ -2197,6 +2214,25 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
           if let some v := findHeaderCI? resp.headers hName then
             sawRateLimitHdrs := true
             extraFields := extraFields.push (fName, .str v.trimAscii.toString)
+        let pushRlWin (key label : String) (winSecs : Nat) (limH remH rstH : String) (wins : Array JVal) : Array JVal :=
+          let lim? := (findHeaderCI? resp.headers limH).bind (fun s => s.trimAscii.toString.toNat?)
+          let rem? := (findHeaderCI? resp.headers remH).bind (fun s => s.trimAscii.toString.toNat?)
+          let rst? := (findHeaderCI? resp.headers rstH).map (·.trimAscii.toString)
+          match lim?, rem? with
+          | some lim, some rem =>
+            if lim > 0 then
+              let used := if rem ≥ lim then 0 else lim - rem
+              let tenths := Nat.min 1000 ((used * 1000 + lim / 2) / lim)
+              wins.push (buildOptimizeWindow key label "rate_limit_headers" "openai_headers" (formatTenthsPct tenths) winSecs rst?)
+            else if rem == 0 then
+              wins.push (buildOptimizeWindow key label "rate_limit_headers" "openai_headers" "100.0" winSecs rst?)
+            else wins
+          | none, some 0 =>
+            wins.push (buildOptimizeWindow key label "rate_limit_headers" "openai_headers" "100.0" winSecs rst?)
+          | _, _ => wins
+        optWindows := pushRlWin "requests" "Requests" 60 "x-ratelimit-limit-requests" "x-ratelimit-remaining-requests" "x-ratelimit-reset-requests" optWindows
+        optWindows := pushRlWin "tokens" "Tokens" 60 "x-ratelimit-limit-tokens" "x-ratelimit-remaining-tokens" "x-ratelimit-reset-tokens" optWindows
+        primaryWin := selectPrimaryOptimizeWindow optWindows
         if resp.status == 401 || resp.status == 403 then
           statusStr := "needs_reauth"
         else if resp.status == 429 && sawRateLimitHdrs then
@@ -2293,6 +2329,9 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
           if 200 ≤ code && code < 300 then
             if let some uJv := body? then
               oauthUsageOk := true
+              -- When `/api/oauth/usage` succeeds 200 OK, clear any failed `/v1/messages` status_code (`429`/`5xx`)
+              -- so `usageEntrySignals` does not misclassify the fallback observation as `usage_probe_error`.
+              extraFields := (extraFields.filter (·.1 != "status_code")).push ("status_code", JVal.nat code)
               let has5h := extraFields.any (·.1 == "unified_5h_utilization")
               if !has5h then
                 if let some fh@(.obj _) := uJv.field? "five_hour" then
@@ -2545,6 +2584,25 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
         if let some v := findHeaderCI? resp.headers hName then
           sawRateLimitHdrs := true
           extraFields := extraFields.push (fName, .str v.trimAscii.toString)
+      let pushCbWin (key label : String) (winSecs : Nat) (limH remH rstH : String) (wins : Array JVal) : Array JVal :=
+        let lim? := (findHeaderCI? resp.headers limH).bind (fun s => s.trimAscii.toString.toNat?)
+        let rem? := (findHeaderCI? resp.headers remH).bind (fun s => s.trimAscii.toString.toNat?)
+        let rst? := (findHeaderCI? resp.headers rstH).map (·.trimAscii.toString)
+        match lim?, rem? with
+        | some lim, some rem =>
+          if lim > 0 then
+            let used := if rem ≥ lim then 0 else lim - rem
+            let tenths := Nat.min 1000 ((used * 1000 + lim / 2) / lim)
+            wins.push (buildOptimizeWindow key label "rate_limit_headers" "cerebras_headers" (formatTenthsPct tenths) winSecs rst?)
+          else if rem == 0 then
+            wins.push (buildOptimizeWindow key label "rate_limit_headers" "cerebras_headers" "100.0" winSecs rst?)
+          else wins
+        | none, some 0 =>
+          wins.push (buildOptimizeWindow key label "rate_limit_headers" "cerebras_headers" "100.0" winSecs rst?)
+        | _, _ => wins
+      optWindows := pushCbWin "requests_day" "Requests · Day" 86400 "x-ratelimit-limit-requests-day" "x-ratelimit-remaining-requests-day" "x-ratelimit-reset-requests-day" optWindows
+      optWindows := pushCbWin "tokens_minute" "Tokens · Min" 60 "x-ratelimit-limit-tokens-minute" "x-ratelimit-remaining-tokens-minute" "x-ratelimit-reset-tokens-minute" optWindows
+      primaryWin := selectPrimaryOptimizeWindow optWindows
       if resp.status == 401 || resp.status == 403 then
         statusStr := "needs_reauth"
       else if resp.status == 429 && sawRateLimitHdrs then
@@ -3109,25 +3167,8 @@ def mergeUsageRefreshResult (prev? : Option CachedUsageEntry) (providerId : Stri
       lastErrorIso? := none
     }
 
-/-- Claim the refresh of one provider's cached usage. `none` when a refresh already holds it;
-    otherwise the cache generation the result must still match to be stored. -/
-private def claimUsageRefresh (hub : ProviderRuntimeHub) (hp : HydratedProvider) : IO (Option Nat) :=
-  hub.mu.atomically do
-    let st ← get
-    if st.refreshingProviderIds.contains hp.id then
-      return none
-    match st.usageEntries.find? (fun e => e.providerId == hp.id) with
-    | some existing =>
-      if existing.refreshing then return none
-      let updated := st.usageEntries.map (fun e => if e.providerId == hp.id then { e with refreshing := true } else e)
-      set { st with usageEntries := updated, refreshingProviderIds := st.refreshingProviderIds.push hp.id }
-      return some st.usageGeneration
-    | none =>
-      set { st with refreshingProviderIds := st.refreshingProviderIds.push hp.id }
-      return some st.usageGeneration
-
 /-- Probe a claimed provider and store the result, unless the cache was reset meanwhile.
-    Always releases the claim and retains last-good data across transient failures (`PROV06`). -/
+    Always releases the claim for its own `(providerId, generation)` and retains last-good data across transient failures (`PROV06`). -/
 private def finishUsageRefreshWithResult (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
     (hp : HydratedProvider) (generation : Nat) (releaseClaim : Bool := true) : IO (JVal × CachedUsageEntry × UInt64) := do
   let fresh ← (try probeProviderUsage hub store workingDir hp catch _ =>
@@ -3136,8 +3177,13 @@ private def finishUsageRefreshWithResult (hub : ProviderRuntimeHub) (store : Cor
   let tsIso := formatEpochIso8601Utc ts
   let merged ← hub.mu.atomically do
     let st ← get
-    let cleared := if releaseClaim then st.refreshingProviderIds.filter (· != hp.id) else st.refreshingProviderIds
-    let clearedTasks := if releaseClaim then st.inFlightUsageTasks.filter (fun (pid, _) => pid != hp.id) else st.inFlightUsageTasks
+    let clearedTasks :=
+      if releaseClaim then st.inFlightUsageTasks.filter (fun (pid, gen, _) => !(pid == hp.id && gen == generation))
+      else st.inFlightUsageTasks
+    let stillInFlight := clearedTasks.any (fun (pid, _, _) => pid == hp.id)
+    let cleared :=
+      if releaseClaim && !stillInFlight then st.refreshingProviderIds.filter (· != hp.id)
+      else st.refreshingProviderIds
     let prev? := st.usageEntries.find? (fun e => e.providerId == hp.id)
     let entry := mergeUsageRefreshResult prev? hp.id fresh ts tsIso
     if st.usageGeneration == generation then
@@ -3148,14 +3194,15 @@ private def finishUsageRefreshWithResult (hub : ProviderRuntimeHub) (store : Cor
     return entry
   return (fresh, merged, ts)
 
-/-- Singleflight task joiner for provider usage refreshes (`PROV06`). If a refresh for `hp.id` is
-    already running, returns its existing `Task` so callers await one upstream probe; otherwise
-    claims `hp.id`, spawns a single dedicated task, registers it atomically, and returns it. -/
+/-- Singleflight task joiner for provider usage refreshes (`PROV06`). If a refresh for `hp.id` at
+    the current `usageGeneration` is already running, returns its existing `Task` so callers await
+    one upstream probe; otherwise claims `hp.id`, spawns a single dedicated task, registers it
+    atomically with the current generation, and returns it. -/
 private def ensureUsageRefreshTask (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
     (hp : HydratedProvider) : IO (Task (Except IO.Error (JVal × CachedUsageEntry × UInt64))) :=
   hub.mu.atomically do
     let st ← get
-    if let some (_, existing) := st.inFlightUsageTasks.find? (fun (pid, _) => pid == hp.id) then
+    if let some (_, _, existing) := st.inFlightUsageTasks.find? (fun (pid, gen, _) => pid == hp.id && gen == st.usageGeneration) then
       return existing
     let generation := st.usageGeneration
     let updatedEntries := st.usageEntries.map (fun e => if e.providerId == hp.id then { e with refreshing := true } else e)
@@ -3164,7 +3211,7 @@ private def ensureUsageRefreshTask (hub : ProviderRuntimeHub) (store : CoreStore
     set { st with
       usageEntries := updatedEntries
       refreshingProviderIds := nextIds
-      inFlightUsageTasks := st.inFlightUsageTasks.push (hp.id, task)
+      inFlightUsageTasks := st.inFlightUsageTasks.push (hp.id, generation, task)
     }
     return task
 
@@ -3180,19 +3227,15 @@ private def awaitSingleflightUsageRefresh (hub : ProviderRuntimeHub) (store : Co
     let entry := mergeUsageRefreshResult none hp.id errJv ts tsIso
     return (errJv, entry, ts)
 
-private def finishUsageRefresh (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
-    (hp : HydratedProvider) (generation : Nat) : IO Unit := do
-  discard <| finishUsageRefreshWithResult hub store workingDir hp generation
-
 private def refreshProviderUsageAsync (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
     (hp : HydratedProvider) : IO Unit := do
   discard <| ensureUsageRefreshTask hub store workingDir hp
 
 /-- One pass of the background usage upkeep: refresh enabled observation-only adapters
     with credentials whose entry is missing or older than `refreshAfterSecs`, one at a time,
-    `spreadMs` apart. It runs with no client open, so a login the vendor rejects is reported as
-    `needs_reauth` before anyone looks. It only reads usage: renewing a login stays with
-    CLIProxyAPI. Returns the ids it refreshed. -/
+    `spreadMs` apart, through the shared singleflight task table (`PROV06`). It runs with no
+    client open, so a login the vendor rejects is reported as `needs_reauth` before anyone looks.
+    It only reads usage: renewing a login stays with CLIProxyAPI. Returns the ids it refreshed. -/
 def runProviderUsageUpkeepPass (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
     (spreadMs : UInt32 := 2000) (refreshAfterSecs : UInt64 := usageRefreshAfterSecs) : IO (Array String) := do
   let hps ← loadHydratedProviders store workingDir
@@ -3202,15 +3245,17 @@ def runProviderUsageUpkeepPass (hub : ProviderRuntimeHub) (store : CoreStore) (w
     -- key or send billable inference even though their caller asks for usage.
     if hp.enabled && (hp.hasApiKey || hp.hasOAuth) &&
         #["antigravity", "kimi", "zai", "minimax", "xai"].contains hp.providerType.toLower then
+      if !refreshed.isEmpty && spreadMs > 0 then IO.sleep spreadMs
       let nowSec ← nowEpoch
-      let isFresh ← hub.mu.atomically do
-        return (← get).usageEntries.any (fun e =>
+      let shouldStart ← hub.mu.atomically do
+        let st ← get
+        let isFresh := st.usageEntries.any (fun e =>
           e.providerId == hp.id && nowSec < max e.fetchedSec e.lastAttemptSec + refreshAfterSecs)
-      if !isFresh then
-        if let some generation ← claimUsageRefresh hub hp then
-          if !refreshed.isEmpty && spreadMs > 0 then IO.sleep spreadMs
-          finishUsageRefresh hub store workingDir hp generation
-          refreshed := refreshed.push hp.id
+        let isInFlight := st.inFlightUsageTasks.any (fun (pid, gen, _) => pid == hp.id && gen == st.usageGeneration)
+        return !isFresh && !isInFlight
+      if shouldStart then
+        discard <| awaitSingleflightUsageRefresh hub store workingDir hp
+        refreshed := refreshed.push hp.id
   return refreshed
 
 /-- The background usage upkeep duty of a serving Core: first pass after 20 s, then one every
@@ -3934,9 +3979,24 @@ def reconcileCliLoginCompletion
   let files ← scanCliProxyAuthFiles
   let providers ← loadHydratedProviders store workingDir
   let target? := sess.targetProvId?.bind (fun id => providers.find? (fun hp => hp.id == id))
+  let beforeFileNames := sess.beforeFiles.map Prod.fst
+  let otherBoundFileNames : Array String :=
+    let isOtherConfigured (p : HydratedProvider) : Bool :=
+      !p.oauthFile.isEmpty &&
+      (beforeFileNames.contains p.oauthFile || !p.id.startsWith "cliproxyapi:")
+    match target? with
+    | some hp =>
+      providers.filterMap fun p =>
+        if p.id != hp.id && isOtherConfigured p then some p.oauthFile else none
+    | none =>
+      providers.filterMap fun p => if isOtherConfigured p then some p.oauthFile else none
   let newTypedFiles := files.filter fun f =>
     f.authType == sess.authFileType && !f.disabled && !f.accessToken.isEmpty &&
     !(sess.beforeFiles.contains (f.fileName, f.fingerprint))
+  let newlyCreatedUnownedFiles := newTypedFiles.filter fun f =>
+    !beforeFileNames.contains f.fileName && !otherBoundFileNames.contains f.fileName
+  let unownedChangedFiles := newTypedFiles.filter fun f =>
+    !otherBoundFileNames.contains f.fileName
   let emailConflictFor (hp : HydratedProvider) (f : CliAuthFileInfo) : Bool :=
     let exp := hp.accountEmail.trimAscii.toString.toLower
     let got := f.email.trimAscii.toString.toLower
@@ -3947,31 +4007,38 @@ def reconcileCliLoginCompletion
     match sess.routedFile?, target? with
     | some file, some hp => f.fileName == file && accountRoutingFile providers hp == file
     | some _, none => false
-    | none, none => sess.targetProvId?.isNone
+    | none, none => sess.targetProvId?.isNone && !otherBoundFileNames.contains f.fileName
     | none, some hp =>
       if sess.authFileType == "codex" then accountRoutingFile providers hp == f.fileName else
         let typeOk := providerTypeMatchesAuthType hp.providerType f.authType
         let idOk := f.prefixId == hp.id || f.sandboxedProviderId == hp.id || f.accountId == hp.id
         let emailOk := !hp.accountEmail.isEmpty && !f.email.isEmpty && hp.accountEmail.toLower == f.email.toLower
-        let sidecarOk := newTypedFiles.size == 1 &&
+        let sidecarOk := unownedChangedFiles.size == 1 && !otherBoundFileNames.contains f.fileName &&
           (f.prefixId == s!"cliproxyapi:{hp.providerType}" || f.accountId == s!"cliproxyapi:{hp.providerType}" ||
             f.prefixId.isEmpty && f.accountId.isEmpty)
         typeOk && (idOk || emailOk || sidecarOk)
   let matchedFiles := files.filter candidate
   let directFileConflict? : Option (HydratedProvider × CliAuthFileInfo) :=
     target?.bind fun hp =>
-      (newTypedFiles.find? fun f =>
-        emailConflictFor hp f &&
-        (match sess.routedFile? with
-         | some file => f.fileName == file
-         | none => newTypedFiles.size == 1 || f.fileName == hp.oauthFile || f.prefixId == hp.id || f.sandboxedProviderId == hp.id || f.accountId == hp.id)).map (fun f => (hp, f))
+      match sess.routedFile? with
+      | some file =>
+        (newTypedFiles.find? (fun f => f.fileName == file && emailConflictFor hp f)).map (fun f => (hp, f))
+      | none =>
+        let ownConflict? := newTypedFiles.find? fun f =>
+          emailConflictFor hp f &&
+          (f.fileName == hp.oauthFile || f.prefixId == hp.id || f.sandboxedProviderId == hp.id || f.accountId == hp.id)
+        let createdConflict? := newlyCreatedUnownedFiles.find? (emailConflictFor hp)
+        (ownConflict?.orElse (fun _ => createdConflict?)).map (fun f => (hp, f))
   let conflictingTargetFile? : Option (HydratedProvider × CliAuthFileInfo) :=
     directFileConflict?.orElse fun _ =>
       target?.bind fun hp =>
         (matchedFiles.find? (emailConflictFor hp)).map (fun f => (hp, f))
   let mut result := { sess with status := "completing", completionStartedSec? := some started }
   if let some (hp, badFile) := conflictingTargetFile? then
-    if sess.routedFile?.isNone && badFile.fileName != hp.oauthFile then
+    -- Only disable a brand-new unowned conflicting file created during this session; NEVER disable
+    -- any pre-existing file or any sibling account's live credential (`PROV11`).
+    if sess.routedFile?.isNone && badFile.fileName != hp.oauthFile &&
+        !beforeFileNames.contains badFile.fileName && !otherBoundFileNames.contains badFile.fileName then
       if let some mgmtKey ← resolveCliProxyMgmtKey? then
         let mgmtBase ← resolveCliProxyBaseUrl
         discard <| sendJsonRequest "PATCH" s!"{mgmtBase}/v0/management/auth-files/status"
@@ -4070,6 +4137,8 @@ def reconcileCliLoginCompletion
         modify fun st => { st with
           usageGeneration := st.usageGeneration + 1
           usageEntries := (st.usageEntries.filter (fun e => !ids.contains e.providerId)).map (fun e => { e with refreshing := false })
+          refreshingProviderIds := st.refreshingProviderIds.filter (fun pid => !ids.contains pid)
+          inFlightUsageTasks := st.inFlightUsageTasks.filter (fun (pid, _, _) => !ids.contains pid)
         }
       if let (some hp, some nf) := (target?, matchedFile?) then
         if !hp.oauthFile.isEmpty && nf.fileName != hp.oauthFile &&
@@ -4410,6 +4479,7 @@ private structure ProviderHealthEvidence where
   authFailureCode? : Option String := none
   usageRejected : Bool := false
   usageErrorActive : Bool := false
+  usageRateLimitedActive : Bool := false
   usageVerifiedProbe : Bool := false
   disabledByProvider : Bool := false
   disabledMessage : String := ""
@@ -4437,21 +4507,19 @@ private structure ProviderHealthEvidence where
   latestOutcomeFailedActive : Bool := false
   deriving Inhabited
 
-/-- Classify a cached usage probe into `(isReauth, isError, isVerifiedProbe)`.
+/-- Classify a cached usage probe into `(isReauth, isError, isRateLimited, isVerifiedProbe)`.
     No-op adapters that return bare `{"status":"connected"}` without windows, HTTP status,
-    or vendor quota/usage metrics are NOT treated as verified upstream probes. -/
-private def usageEntrySignals (u? : Option CachedUsageEntry) : Bool × Bool × Bool :=
+    or vendor quota/usage metrics are NOT treated as verified upstream probes. HTTP 429 probes
+    with observed rate-limit headers are classified as `isRateLimited` (degraded with
+    `rate_limited_or_quota`), never healthy and never mislabeled `usage_probe_error`. -/
+private def usageEntrySignals (u? : Option CachedUsageEntry) : Bool × Bool × Bool × Bool :=
   match u? with
-  | none => (false, false, false)
+  | none => (false, false, false, false)
   | some u =>
     let st := ((u.payload.fieldStr? "status").getD "").trimAscii.toString.toLower
     let errMsg := ((u.payload.fieldStr? "error").getD "").trimAscii.toString
     let statusCode := (u.payload.fieldNat? "status_code").getD 0
-    let isHttpErr := statusCode >= 400
-    let isReauth := usagePayloadIsReauth u.payload
-    let isError := !isReauth && (st == "error" || st == "needs_verification" || !errMsg.isEmpty || isHttpErr)
     let hasWindows := !(((u.payload.fieldOrNull "optimize").fieldArr? "windows").getD #[]).isEmpty
-    let hasOkStatusCode := 200 ≤ statusCode && statusCode < 300
     let hasUsageMetrics :=
       (u.payload.field? "usage_percent").isSome ||
       (u.payload.field? "unified_5h_utilization").isSome ||
@@ -4461,9 +4529,18 @@ private def usageEntrySignals (u? : Option CachedUsageEntry) : Bool × Bool × B
       (u.payload.field? "total_balance").isSome ||
       (u.payload.field? "balance_usd").isSome ||
       (u.payload.field? "credits_remaining").isSome ||
-      (u.payload.field? "quota_remaining").isSome
-    let verifiedProbe := st == "connected" && !isError && !isReauth && (hasWindows || hasOkStatusCode || hasUsageMetrics)
-    (isReauth, isError, verifiedProbe)
+      (u.payload.field? "quota_remaining").isSome ||
+      (u.payload.field? "requests_remaining").isSome ||
+      (u.payload.field? "tokens_remaining").isSome ||
+      (u.payload.field? "requests_remaining_day").isSome ||
+      (u.payload.field? "tokens_remaining_minute").isSome
+    let isReauth := usagePayloadIsReauth u.payload
+    let isRateLimited := !isReauth && statusCode == 429 && st == "connected" && errMsg.isEmpty
+    let isHttpErr := statusCode >= 400 && !isRateLimited
+    let isError := !isReauth && (st == "error" || st == "needs_verification" || !errMsg.isEmpty || isHttpErr)
+    let hasOkStatusCode := 200 ≤ statusCode && statusCode < 300
+    let verifiedProbe := st == "connected" && !isError && !isReauth && !isRateLimited && (hasWindows || hasOkStatusCode || hasUsageMetrics)
+    (isReauth, isError, isRateLimited, verifiedProbe)
 
 private def isQuotaReasonSlug (s : String) : Bool :=
   s == "credential_quota" || s == "quota_exhausted" || s == "usage_limit" ||
@@ -4525,8 +4602,9 @@ private def evaluateProviderHealthEvidence
   let latestOutcomeOk := observedOkRequests > 0 && latestOutcomeStatus == "ok"
   let latestOutcomeFailedActive :=
     observedRequests > 0 && latestOutcomeStatus != "ok" && latestOutcomeId > clearedOutcomeId
-  let (usageRejected, usageError, usageVerifiedProbe) := usageEntrySignals usageEntry?
+  let (usageRejected, usageError, usageRateLimited, usageVerifiedProbe) := usageEntrySignals usageEntry?
   let usageErrorActive := usageError && !latestOutcomeOk
+  let usageRateLimitedActive := usageRateLimited && !latestOutcomeOk
   let authMatch? := authHealthRows.find? (fun (k, _) => matchesProviderHealthKey hps hp k)
   let authRejectedByRequest := authMatch?.isSome
   let authFailureCode? := authMatch?.map (fun (_, code) => if code.trimAscii.toString.isEmpty then "auth_failure" else code.trimAscii.toString)
@@ -4561,6 +4639,7 @@ private def evaluateProviderHealthEvidence
       | none =>
         if usageRejected then .str "needs_reauth"
         else if latestOutcomeFailedActive && !latestOutcomeStatus.isEmpty then .str latestOutcomeStatus
+        else if usageRateLimitedActive then .str "rate_limited_or_quota"
         else if usageErrorActive then .str "usage_probe_error"
         else .null
   let trackerFails : Nat :=
@@ -4568,9 +4647,9 @@ private def evaluateProviderHealthEvidence
   let parkedOrPoisoned : Bool :=
     loginUnavailable || disabledByProvider || sidecarDisabled || cdRem > 0 || parkedQuota || poisonedSub
   let failCnt : Nat :=
-    max trackerFails (if parkedOrPoisoned || latestOutcomeFailedActive || usageErrorActive then 1 else 0)
+    max trackerFails (if parkedOrPoisoned || latestOutcomeFailedActive || usageErrorActive || usageRateLimitedActive then 1 else 0)
   let isDegraded : Bool :=
-    parkedOrPoisoned || latestOutcomeFailedActive || usageErrorActive || failCnt > 0
+    parkedOrPoisoned || latestOutcomeFailedActive || usageErrorActive || usageRateLimitedActive || failCnt > 0
   let isQuotaParked : Bool :=
     parkedQuota ||
     (match parkedReasonJv with | .str s => isQuotaReasonSlug s | _ => false)
@@ -4585,7 +4664,7 @@ private def evaluateProviderHealthEvidence
   return {
     coreRem, coreReason?, sidecarDisabled, sidecarNeedsReauth, sidecarLoginReason,
     sidecarRem, sidecarRetryAt?, sidecarReason?, authRejectedByRequest, authFailureCode?,
-    usageRejected, usageErrorActive, usageVerifiedProbe,
+    usageRejected, usageErrorActive, usageRateLimitedActive, usageVerifiedProbe,
     disabledByProvider, disabledMessage, parkedQuota, poisonedSub, trackerFails,
     cdRem, parkedUntilJv, parkedReasonJv, parkedSourceJv, lastFailureReasonJv,
     loginUnavailable, failCnt, isDegraded, accountState, observedRequests, observedOkRequests,
@@ -5023,7 +5102,10 @@ def dispatchProviderAndAiRoute
     ]))
 
   if method == "GET" && segs == ["api", "ai", "proxy", "timing"] then
-    if !isLegacyUnscoped then
+    let multiUserMode : Bool ← match ← execParamQuery store.missionsDb "SELECT COUNT(*) FROM users WHERE disabled=0;" #[] with
+      | .ok rows => pure ((((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0) > 1)
+      | .error _ => pure true
+    if !isLegacyUnscoped && (multiUserMode || !isAdmin) then
       return some (jsonErr 403 "timing_unavailable_in_multi_user_mode")
     let nowSec ← nowEpoch
     let mins := Nat.min 1440 (Nat.max 1 (((qParam? qMap "minutes").bind String.toNat?).getD 60))
@@ -5053,9 +5135,10 @@ def dispatchProviderAndAiRoute
     let mut allTotal : Array Nat := #[]
     let mut byProv : Array (String × Nat × Nat × Array Nat × Array Nat) := #[]
     let mut slowRows : Array (Nat × JVal) := #[]
+    let timingScope := callerOutcomeScope callerUserId (isAdmin || isLegacyUnscoped) 2
     let .ok trs ← execParamQuery store.missionsDb
-        "SELECT timestamp, COALESCE(provider,''), COALESCE(model,''), status, COALESCE(CAST(ttft_ms AS TEXT),''), COALESCE(CAST(total_ms AS TEXT),''), COALESCE(http_status,0) FROM proxy_outcomes WHERE timestamp >= ?1 AND COALESCE(superseded,0)=0 ORDER BY id DESC LIMIT 5000;"
-        #[sinceIso] | return some (jsonErr 500 "Proxy timing query failed")
+        s!"SELECT timestamp, COALESCE(provider,''), COALESCE(model,''), status, COALESCE(CAST(ttft_ms AS TEXT),''), COALESCE(CAST(total_ms AS TEXT),''), COALESCE(http_status,0) FROM proxy_outcomes WHERE timestamp >= ?1 AND COALESCE(superseded,0)=0{timingScope.clause} ORDER BY id DESC LIMIT 5000;"
+        (#[sinceIso] ++ timingScope.args) | return some (jsonErr 500 "Proxy timing query failed")
     for i in [1:trs.size] do
       let r := trs[i]!
       let tsStr := ((r[0]?).getD "").trimAscii.toString
@@ -5831,6 +5914,16 @@ def dispatchProviderAndAiRoute
             ("status_code", JVal.nat ev.latestOutcomeHttp),
             ("sample_count", JVal.nat ev.observedRequests),
             ("evidence_source", .str "request_evidence")
+          ]))
+        if ev.usageRateLimitedActive then
+          return some (jsonResp 200 (.obj #[
+            ("healthy", .bool false),
+            ("status", .str "degraded"),
+            ("message", .str "Provider rate limit or quota exhausted (HTTP 429)"),
+            ("last_failure_reason", .str "rate_limited_or_quota"),
+            ("status_code", JVal.nat 429),
+            ("sample_count", JVal.nat 1),
+            ("evidence_source", .str "usage_probe")
           ]))
         if ev.usageErrorActive then
           return some (jsonResp 200 (.obj #[

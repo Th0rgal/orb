@@ -507,7 +507,7 @@ def authenticateProxyRequest (st : CoreAppState) (hdrs : Array (String × String
     if !st.cfg.proxySecret.isEmpty &&
        ctEqSlice (ByteSlice.ofString pTok) (ByteSlice.ofString st.cfg.proxySecret) then
       return true
-    if pTok.startsWith "orb-jwt-v2:" || pTok.startsWith "eyJ" then
+    if pTok.startsWith "orb-jwt-v2:" || pTok.startsWith "eyJ" || pTok.startsWith OrbCore.DevOperator.tokenPrefix then
       let synthHdrs := #[("Authorization", s!"Bearer {pTok}")]
       return (← resolveCallerPrincipal? st synthHdrs nowEpochSec).isSome
     if (← verifyProxyApiKeyFile st.store.rootDir pTok (formatEpochIso8601Utc nowEpochSec)) then
@@ -945,6 +945,7 @@ def parseChainTargetsJson
                 contextLimit           := inlineContextLimit
                 sourceAccountIds       := #[hp.id]
                 sourceCredentials      := #[(hp.id, cred)]
+                sourceAccountCaps      := match effAcctConc? with | some c => #[(hp.id, c)] | none => #[]
               }
             else
               let url :=
@@ -969,6 +970,7 @@ def parseChainTargetsJson
                   modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
                   contextLimit           := inlineContextLimit
                   sourceAccountIds       := #[hp.id]
+                  sourceAccountCaps      := match effAcctConc? with | some c => #[(hp.id, c)] | none => #[]
                 }
               else
                 {
@@ -984,6 +986,7 @@ def parseChainTargetsJson
                   modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
                   contextLimit           := inlineContextLimit
                   sourceAccountIds       := #[hp.id]
+                  sourceAccountCaps      := match effAcctConc? with | some c => #[(hp.id, c)] | none => #[]
                 }
           match entryTargets.findIdx? (fun t => t.accountId == target.accountId && t.baseUrl == target.baseUrl && t.modelId == target.modelId) with
           | none => entryTargets := entryTargets.push target
@@ -991,7 +994,18 @@ def parseChainTargetsJson
             let prev := entryTargets[idx]!
             let mergedIds := target.sourceAccountIds.foldl (fun acc sid => if acc.contains sid then acc else acc.push sid) prev.sourceAccountIds
             let mergedCreds := target.sourceCredentials.foldl (fun acc pair => if acc.any (·.1 == pair.1) then acc else acc.push pair) prev.sourceCredentials
-            entryTargets := entryTargets.set! idx { prev with sourceAccountIds := mergedIds, sourceCredentials := mergedCreds }
+            let mergedCaps := target.sourceAccountCaps.foldl (fun acc pair => if acc.any (·.1 == pair.1) then acc else acc.push pair) prev.sourceAccountCaps
+            let pooledCap? : Option UInt32 :=
+              if !mergedIds.isEmpty && mergedCaps.size == mergedIds.size then
+                some (mergedCaps.foldl (fun acc (_, c) => acc + c) 0)
+              else none
+            entryTargets := entryTargets.set! idx {
+              prev with
+              sourceAccountIds := mergedIds
+              sourceCredentials := mergedCreds
+              sourceAccountCaps := mergedCaps
+              accountMaxConcurrency? := pooledCap?
+            }
         out := out ++ entryTargets
       else if inlineKey?.isNone && inlineUrl?.isNone && matchedHydratedList.isEmpty && !matchedRows.isEmpty then
         let mut entryTargets : Array ProviderTarget := #[]
@@ -1021,6 +1035,7 @@ def parseChainTargetsJson
                 modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
                 contextLimit           := inlineContextLimit
                 sourceAccountIds       := #[p.id]
+                sourceAccountCaps      := match effAcctConc? with | some c => #[(p.id, c)] | none => #[]
               }
             else
               {
@@ -1036,6 +1051,7 @@ def parseChainTargetsJson
                 modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
                 contextLimit           := inlineContextLimit
                 sourceAccountIds       := #[p.id]
+                sourceAccountCaps      := match effAcctConc? with | some c => #[(p.id, c)] | none => #[]
               }
           match entryTargets.findIdx? (fun t => t.accountId == target.accountId && t.baseUrl == target.baseUrl && t.modelId == target.modelId) with
           | none => entryTargets := entryTargets.push target
@@ -1043,7 +1059,18 @@ def parseChainTargetsJson
             let prev := entryTargets[idx]!
             let mergedIds := target.sourceAccountIds.foldl (fun acc sid => if acc.contains sid then acc else acc.push sid) prev.sourceAccountIds
             let mergedCreds := target.sourceCredentials.foldl (fun acc pair => if acc.any (·.1 == pair.1) then acc else acc.push pair) prev.sourceCredentials
-            entryTargets := entryTargets.set! idx { prev with sourceAccountIds := mergedIds, sourceCredentials := mergedCreds }
+            let mergedCaps := target.sourceAccountCaps.foldl (fun acc pair => if acc.any (·.1 == pair.1) then acc else acc.push pair) prev.sourceAccountCaps
+            let pooledCap? : Option UInt32 :=
+              if !mergedIds.isEmpty && mergedCaps.size == mergedIds.size then
+                some (mergedCaps.foldl (fun acc (_, c) => acc + c) 0)
+              else none
+            entryTargets := entryTargets.set! idx {
+              prev with
+              sourceAccountIds := mergedIds
+              sourceCredentials := mergedCreds
+              sourceAccountCaps := mergedCaps
+              accountMaxConcurrency? := pooledCap?
+            }
         out := out ++ entryTargets
       else
       let effProvType :=
@@ -2160,7 +2187,7 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
     else if !st.cfg.proxySecret.isEmpty &&
             ctEqSlice (ByteSlice.ofString pTok) (ByteSlice.ofString st.cfg.proxySecret) then
       pure ()
-    else if pTok.startsWith "orb-jwt-v2:" || pTok.startsWith "eyJ" then
+    else if pTok.startsWith "orb-jwt-v2:" || pTok.startsWith "eyJ" || pTok.startsWith OrbCore.DevOperator.tokenPrefix then
       let synthHdrs := #[("Authorization", s!"Bearer {pTok}")]
       if let some p ← resolveCallerPrincipal? st synthHdrs nowEpochSec then
         if !p.userId.isEmpty then proxyOwnerUserId? := some p.userId

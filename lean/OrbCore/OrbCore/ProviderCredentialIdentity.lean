@@ -55,7 +55,7 @@ def authFileMatchesRowId (f : CliAuthFileInfo) (id : String) (member : Bool := f
 /-- Sidecar model namespace for an OAuth file that originally had no prefix. -/
 def vpnModelPrefix (file : String) : String := "orb-vpn-" ++ fileDigest file
 
-private def isUuidLike (s : String) : Bool :=
+def isUuidLike (s : String) : Bool :=
   s.length == 36 && (s.splitOn "-").length == 5
 
 /-- True when an auth file carries a strong explicit per-row owner binding (`sandboxed_provider_id`,

@@ -2749,6 +2749,7 @@ partial def spawnRemoteJobPoller
                 OrbCore.Proxy.recordNativeHarnessUsage store nowSec normHarness effModel missionId
                   ((mRec?.map MissionRecord.parentMissionId).getD "") ((mRec?.map MissionRecord.modelOverride).getD "")
                   (acc.inputTokens?.getD 0).toNat (acc.outputTokens?.getD 0).toNat (acc.cacheReadTokens?.getD 0).toNat
+                  (ownerUserId := (mRec?.map MissionRecord.ownerUserId).getD "")
 
               let nextQueued? ←
                 if jState == "cancelled" || !(← pollerOwnsGeneration) || (isGoal && jState == "succeeded" && !finalDrained) then pure none
