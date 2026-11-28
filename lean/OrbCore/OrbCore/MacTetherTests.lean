@@ -335,7 +335,7 @@ def run (root : String) : IO Unit := do
     check (arAppCode == 200) "approve armed pending tether succeeds after turn pause"
     check ((← sql "SELECT trigger_kind, phase FROM mission_continuations WHERE mission_id='admin-mission' AND job_id=?1;" #[arApproveId])[1]? == some #["time", "1"])
       "approving armed tether promotes continuation to due-now time wakeup"
-    check ((← sql "SELECT COUNT(*) FROM mission_events WHERE mission_id='admin-mission' AND event_type='mac_tether_decided' AND payload LIKE '%\"decision\":\"approved\"%';")[1]? == some #["1"])
+    check ((← sql "SELECT COUNT(*) FROM mission_events WHERE mission_id='admin-mission' AND event_type='mac_tether_decided' AND payload LIKE '%\"decision\":\"approved\"%' AND payload LIKE '%' || ?1 || '%';" #[arApproveId])[1]? == some #["1"])
       "approving armed tether records mac_tether_decided event"
     discard <| sql "UPDATE missions SET status='active' WHERE id='admin-mission';"
     let arDeny ← call adminMission "request_macbook_tether" requestArgs
