@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
  */
 object OrbSideSystem {
     const val LOCAL_NODE_ID = "local"
-    const val LOCAL_LABEL = "Local computer"
+    const val LOCAL_LABEL = "SideSystem (Local)"
     private const val SIDESYSTEM_PKG = "com.th0rgal.sidesystem"
     private const val CTL_BIN = "/data/local/nixos/bin/sidesystem-ctl"
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
