@@ -1891,12 +1891,14 @@ private def runLocalOpenCodeE2eChecks (validTok tmpStateDir : String) : IO (Nat 
   IO.FS.writeFile (ocRepairDir / "local-bindings.json")
     ("{\"revision\":1,\"bindings\":{\"m-legacy-oc\":{\"harness\":\"opencode\",\"bin\":\"" ++ slowOcBin.toString ++ "\",\"cwd\":\"" ++ ocRepairDir.toString ++ "\",\"model\":\"builtin/smart\",\"sessionId\":\"ses_leg\"}}}")
   IO.FS.writeFile (ocRepairDir / "local-origins.json")
-    ("[{\"id\":\"m-legacy-oc\",\"endpoint\":\"https://core-oc.example\",\"title\":\"Legacy OC\",\"status\":\"failed\",\"backend\":\"opencode\",\"working_directory\":\"" ++ ocRepairDir.toString ++ "\",\"delivered_prompt\":\"hi\",\"local_sync_pending\":true,\"local_run_active\":false,\"project\":\"orb\",\"model_override\":\"builtin/smart\",\"history\":[{\"role\":\"user\",\"content\":\"hi\"}]}]")
+    ("[{\"id\":\"m-legacy-oc\",\"endpoint\":\"https://core-oc.example\",\"title\":\"Legacy OC\",\"status\":\"failed\",\"backend\":\"opencode\",\"working_directory\":\"" ++ ocRepairDir.toString ++ "\",\"delivered_prompt\":\"hi\",\"local_sync_pending\":true,\"local_run_active\":false,\"project\":\"orb\",\"model_override\":\"builtin/smart\",\"history\":[{\"role\":\"user\",\"content\":\"hi\"}]}," ++
+     "{\"id\":\"m-orphan-oc\",\"endpoint\":\"https://core-oc.example\",\"title\":\"Orphan Active OC\",\"status\":\"active\",\"backend\":\"opencode\",\"working_directory\":\"" ++ ocRepairDir.toString ++ "\",\"delivered_prompt\":\"keep going\",\"local_sync_pending\":false,\"local_run_active\":true,\"project\":\"orb\",\"model_override\":\"orbrouter/builtin/smart\",\"history\":[{\"role\":\"user\",\"content\":\"keep going\"}]}]")
   let ocRepairRef ← IO.mkRef ({ launchToken := validTok, orbStateDir := ocRepairDir.toString, homeDir := ocRepairDir.toString } : LocaldState)
   let fastProbeRes ← dispatchRpcCommand ocRepairRef "local_opencode_models" (.obj #[("path", .str slowOcBin.toString)])
   let fastScanRes ← dispatchRpcCommand ocRepairRef "local_agents_scan" (.obj #[("request", .obj #[("overrides", .obj #[("opencode", .str slowOcBin.toString)])])])
   let repairedBindsRes ← dispatchRpcCommand ocRepairRef "local_bindings_refresh" (.obj #[])
   let repairedOriginsRes ← dispatchRpcCommand ocRepairRef "local_origin_list" (.obj #[("connection", .obj #[("api_url", .str "https://core-oc.example")])])
+  let repairedOriginsDisk ← IO.FS.readFile (ocRepairDir / "local-origins.json")
   let ocInstantAndRepairOk :=
     (match fastProbeRes with
      | .ok (.arr ms) => hasModelPair ms "orbrouter/builtin/smart" "Routing — Smart" && hasModelPair ms "orbrouter/builtin/fast" "Routing — Fast"
@@ -1912,10 +1914,20 @@ private def runLocalOpenCodeE2eChecks (validTok tmpStateDir : String) : IO (Nat 
      | _ => false) &&
     (match repairedOriginsRes with
      | .ok (.arr rows) =>
-       match rows.find? (fun r => r.fieldStr? "id" == some "m-legacy-oc") with
-       | some r => r.fieldStr? "model_override" == some "orbrouter/builtin/smart"
-       | none => false
-     | _ => false)
+       let legacyOk :=
+         match rows.find? (fun r => r.fieldStr? "id" == some "m-legacy-oc") with
+         | some r => r.fieldStr? "model_override" == some "orbrouter/builtin/smart"
+         | none => false
+       let orphanOk :=
+         match rows.find? (fun r => r.fieldStr? "id" == some "m-orphan-oc") with
+         | some r =>
+           r.fieldStr? "status" == some "interrupted" &&
+           r.fieldBool? "local_run_active" == some false
+         | none => false
+       legacyOk && orphanOk
+     | _ => false) &&
+    (repairedOriginsDisk.splitOn "\"id\":\"m-orphan-oc\"").length > 1 &&
+    (repairedOriginsDisk.splitOn "\"local_run_active\":true").length == 1
   let ocRunOk :=
     ocInstantAndRepairOk && ocDone && ocDone2 &&
     (match ocPollFinal with

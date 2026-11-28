@@ -1747,56 +1747,6 @@ private def persistBindingsSnapshot (st : LocaldState) : IO Unit := do
     let payload := (renderCompact st.bindingsSnapshotJson ++ "\n").toUTF8
     discard <| OrbBin.PosixExt.writeAtomicPrivate0600 path payload
 
-def ensurePersistedOriginsLoaded (stRef : IO.Ref LocaldState) : IO Unit := do
-  let st ← stRef.get
-  if st.originsLoaded then return ()
-  match originsFilePath? st with
-  | none =>
-    stRef.modify fun s => { s with originsLoaded := true }
-  | some path =>
-    if !(← path.pathExists) then
-      stRef.modify fun s => { s with originsLoaded := true }
-    else
-      try
-        let raw ← IO.FS.readFile path
-        match OrbBin.Json.parse raw.trimAscii.toString with
-        | .ok (.arr xs) =>
-          let homeOv? := if st.homeDir.trimAscii.toString.isEmpty then none else some st.homeDir.trimAscii.toString
-          let (defModel?, provNames, cfgModels) ← OrbBin.ClaudeControl.readLocalOpenCodeConfigInfo homeOv?
-          let provIds := provNames.map Prod.fst
-          let mut repairedAny := false
-          let rawParsed := xs.filterMap LocalOriginEntry.fromMissionJson?
-          let mut parsed : Array LocalOriginEntry := Array.mkEmpty rawParsed.size
-          for row in rawParsed do
-            if row.backend == "opencode" then
-              match row.modelOverride with
-              | some m =>
-                let resolved := (OrbBin.ClaudeControl.resolveOpenCodeModelForLocal (some m) defModel? provIds cfgModels).getD m
-                if resolved != m then
-                  repairedAny := true
-                  parsed := parsed.push { row with modelOverride := some resolved }
-                else
-                  parsed := parsed.push row
-              | none =>
-                parsed := parsed.push row
-            else
-              parsed := parsed.push row
-          let stLoaded ← stRef.modifyGet fun s =>
-            if s.originsLoaded then (none, s)
-            else
-              let merged := parsed.foldl (fun acc row =>
-                if acc.any (fun r => r.id == row.id) then acc else acc.push row) s.localOrigins
-              let s' := { s with originsLoaded := true, localOrigins := merged }
-              (if repairedAny then some s' else none, s')
-          if let some stToSave := stLoaded then
-            let arr := stToSave.localOrigins.map LocalOriginEntry.toMissionJson
-            let payload := (renderCompact (.arr arr) ++ "\n").toUTF8
-            discard <| OrbBin.PosixExt.writeAtomicPrivate0600 path payload
-        | _ =>
-          stRef.modify fun s => { s with originsLoaded := true }
-      catch _ =>
-        stRef.modify fun s => { s with originsLoaded := true }
-
 private def persistOriginsSnapshot (st : LocaldState) : IO Unit := do
   if let some path := originsFilePath? st then
     let arr := st.localOrigins.map LocalOriginEntry.toMissionJson
@@ -1863,6 +1813,71 @@ def ensureWarmManager (stRef : IO.Ref LocaldState) : IO OrbBin.ClaudeControl.War
         | none => (fresh, { s with warmMgr? := some fresh })
   OrbBin.ClaudeControl.ensurePersistedRunsReattached mgr (mkReattachedRunCallbacks stRef)
   return mgr
+
+def ensurePersistedOriginsLoaded (stRef : IO.Ref LocaldState) : IO Unit := do
+  let st ← stRef.get
+  if st.originsLoaded then return ()
+  match originsFilePath? st with
+  | none =>
+    stRef.modify fun s => { s with originsLoaded := true }
+  | some path =>
+    if !(← path.pathExists) then
+      stRef.modify fun s => { s with originsLoaded := true }
+    else
+      try
+        let raw ← IO.FS.readFile path
+        match OrbBin.Json.parse raw.trimAscii.toString with
+        | .ok (.arr xs) =>
+          let homeOv? := if st.homeDir.trimAscii.toString.isEmpty then none else some st.homeDir.trimAscii.toString
+          let (defModel?, provNames, cfgModels) ← OrbBin.ClaudeControl.readLocalOpenCodeConfigInfo homeOv?
+          let provIds := provNames.map Prod.fst
+          let mut repairedAny := false
+          let rawParsed := xs.filterMap LocalOriginEntry.fromMissionJson?
+          let hasActivePersisted := rawParsed.any (·.localRunActive)
+          let mgr? ← if hasActivePersisted then pure (some (← ensureWarmManager stRef)) else pure none
+          let mut parsed : Array LocalOriginEntry := Array.mkEmpty rawParsed.size
+          for row0 in rawParsed do
+            let mut row := row0
+            if row.backend == "opencode" then
+              if let some m := row.modelOverride then
+                let resolved := (OrbBin.ClaudeControl.resolveOpenCodeModelForLocal (some m) defModel? provIds cfgModels).getD m
+                if resolved != m then
+                  repairedAny := true
+                  row := { row with modelOverride := some resolved }
+            if row.localRunActive then
+              let rs? ← match mgr? with
+                | some mgr => OrbBin.ClaudeControl.getRunState? mgr row.id
+                | none => pure none
+              let stillRunning := (rs?.map (!·.done)).getD false
+              if !stillRunning then
+                repairedAny := true
+                let termStatus :=
+                  match rs? with
+                  | some rs =>
+                    if rs.stopping || rs.exitCode? == some 137 || rs.exitCode? == some 143 then "interrupted"
+                    else if rs.error?.isSome || (rs.exitCode?.isSome && rs.exitCode? != some 0) then "failed"
+                    else "awaiting_user"
+                  | none => "interrupted"
+                let nextStatus :=
+                  if row.status == "active" || row.status == "pending" || row.status == "starting" then termStatus
+                  else row.status
+                row := { row with localRunActive := false, status := nextStatus }
+            parsed := parsed.push row
+          let stLoaded ← stRef.modifyGet fun s =>
+            if s.originsLoaded then (none, s)
+            else
+              let merged := parsed.foldl (fun acc row =>
+                if acc.any (fun r => r.id == row.id) then acc else acc.push row) s.localOrigins
+              let s' := { s with originsLoaded := true, localOrigins := merged }
+              (if repairedAny then some s' else none, s')
+          if let some stToSave := stLoaded then
+            let arr := stToSave.localOrigins.map LocalOriginEntry.toMissionJson
+            let payload := (renderCompact (.arr arr) ++ "\n").toUTF8
+            discard <| OrbBin.PosixExt.writeAtomicPrivate0600 path payload
+        | _ =>
+          stRef.modify fun s => { s with originsLoaded := true }
+      catch _ =>
+        stRef.modify fun s => { s with originsLoaded := true }
 
 private def isSafeHttpUrl (raw : String) : Bool :=
   let u := raw.trimAscii.toString
@@ -4666,12 +4681,17 @@ private def reconcileCoreClientRunIfSupported
         | .ok () =>
           let (stSettled, originsChanged) ← stRef.modifyGet fun s =>
             let changed := s.localOrigins.any fun r =>
-              r.id == missionId && !r.localRunActive && r.status == "active"
+              r.id == missionId && (r.localRunActive || r.status == "active")
             let nextOrigins := s.localOrigins.map fun r =>
-              if r.id == missionId && !r.localRunActive && r.status == "active" then
-                { r with status := settleStatus }
+              if r.id == missionId && (r.localRunActive || r.status == "active") then
+                { r with localRunActive := false, status := settleStatus }
               else r
-            let s' := { s with localOrigins := nextOrigins }
+            let s' :=
+              if changed then
+                ({ s with localOrigins := nextOrigins }).enqueueNamedEvent
+                  "orb-local-origins-changed" (.obj #[("id", .str missionId)])
+              else
+                { s with localOrigins := nextOrigins }
             ((s', changed), s')
           if originsChanged then persistOriginsSnapshot stSettled
           return .ok (some true)
