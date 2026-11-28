@@ -11,6 +11,7 @@ import Std.Sync.Mutex
 import LeanSys.Posix
 import Orb.Kernel
 import Orb.HarnessCloud
+import Orb.HarnessCloudSpec
 import OrbBin.Json
 import OrbCore.Spec
 import OrbCore.Store
@@ -312,10 +313,13 @@ def cooldownSecsFor (reason : CooldownReason) (announced computed : UInt64) : UI
   | .usageLimit | .authFailure => secs
 
 def AccountCooldown.remainingSecs (c : AccountCooldown) (now : UInt64) : UInt64 :=
-  if c.untilEpoch > now then c.untilEpoch - now else 0
+  let untilSec := (Orb.HarnessCloudSpec.normalizeEpochSec c.untilEpoch).val
+  let nowSec := (Orb.HarnessCloudSpec.normalizeEpochSec now).val
+  if untilSec > nowSec then untilSec - nowSec else 0
 
 def activeCooldowns (cooldowns : Array AccountCooldown) (now : UInt64) : Array AccountCooldown :=
-  cooldowns.filter (fun c => c.untilEpoch > now)
+  let nowSec := (Orb.HarnessCloudSpec.normalizeEpochSec now).val
+  cooldowns.filter (fun c => (Orb.HarnessCloudSpec.normalizeEpochSec c.untilEpoch).val > nowSec)
 
 def coolingFor (targets : Array ProviderTarget) (cooldowns : Array AccountCooldown) : Array AccountCooldown :=
   cooldowns.filter (fun c => targets.any (fun t => t.accountId == c.accountId))
@@ -351,6 +355,26 @@ def planChain (chain : RoutingChain) (cooldowns : Array AccountCooldown) (now : 
 
 def ChainPlan.retryAfterSecs? (plan : ChainPlan) (now : UInt64) : Option UInt64 :=
   (soonestCooldown? plan.cooling).map (fun c => clampCooldownRetryAfter (c.remainingSecs now))
+
+/-- Classify a `ChainPlan`'s dispatch/fail-fast decision via the proved
+    `Orb.HarnessCloudSpec.classifyCooldownRetry` (`#2260`). -/
+def ChainPlan.retryDecision (plan : ChainPlan) (now : UInt64) :
+    Orb.HarnessCloudSpec.CooldownRetryDecision :=
+  let soonestRem := (soonestCooldown? plan.cooling).map (fun c => c.remainingSecs now) |>.getD 0
+  Orb.HarnessCloudSpec.classifyCooldownRetry plan.eligible.size plan.cooling.size soonestRem
+
+/-- Resolve an explicit account pin against `targets` via the proved
+    `Orb.HarnessCloudSpec.resolvePinnedAccount`, never falling back to a sibling when the
+    pinned account is deleted or disabled (`52e16ef9a`). -/
+def resolvePinnedTarget (pinId providerType : String) (targets : Array ProviderTarget)
+    (disabledIds : Array String := #[]) : Option ProviderTarget :=
+  let cands := targets.toList.map fun t =>
+    ({ accountId := t.accountId
+       providerType := t.provider
+       enabled := !disabledIds.any (· == t.accountId) } : Orb.HarnessCloudSpec.AccountCandidate)
+  match Orb.HarnessCloudSpec.resolvePinnedAccount pinId providerType cands with
+  | some chosen => targets.find? (fun t => t.accountId == chosen.accountId)
+  | none => none
 
 def ChainPlan.allUsageLimited (plan : ChainPlan) : Bool :=
   !plan.cooling.isEmpty &&
@@ -884,6 +908,18 @@ def clearAccountHealthWhere (tracker : ProviderHealthTracker) (pick : String →
       else r
     set { st with clearSeq := nextClearSeq, accounts := nextAccounts }
 
+/-- Filter a secondary `AccountCooldown` array through the proved
+    `Orb.HarnessCloudSpec.clearAccountCooldowns` transition (`#2282` / `#2159`). -/
+private def filterSecondaryCooldownsViaSpec (cs : Array AccountCooldown) (pick : String → Bool) :
+    Array AccountCooldown :=
+  let dualCleared := Orb.HarnessCloudSpec.clearAccountCooldowns
+    { primary := []
+      secondary := cs.toList.map fun c =>
+        { accountId := c.accountId
+          untilEpoch := Orb.HarnessCloudSpec.normalizeEpochSec c.untilEpoch } }
+    pick
+  cs.filter fun c => dualCleared.secondary.any (fun e => e.accountId == c.accountId)
+
 /-- Atomically clear matching account health records from BOTH `ProviderHealthTracker` and legacy
     `proxyCooldownsRef` under `tracker.health`'s mutex (when present), advancing `clearSeq` so
     pre-clear in-flight proxy requests cannot resurrect cleared cooldowns, streaks, bans, or
@@ -903,15 +939,29 @@ def clearAccountCooldowns
   | some tracker =>
     tracker.health.atomically do
       let st ← get
+      let prevLegacy ← cooldownsRef.get
+      let dualBefore : Orb.HarnessCloudSpec.DualCooldownStore := {
+        primary := st.accounts.toList.filterMap fun r =>
+          r.cooldown?.map fun c =>
+            { accountId := r.accountId
+              untilEpoch := Orb.HarnessCloudSpec.normalizeEpochSec c.untilEpoch }
+        secondary := prevLegacy.toList.map fun c =>
+          { accountId := c.accountId
+            untilEpoch := Orb.HarnessCloudSpec.normalizeEpochSec c.untilEpoch }
+      }
+      let dualAfter := Orb.HarnessCloudSpec.clearAccountCooldowns dualBefore pick
       let nextClearSeq := if st.clearSeq < 0xFFFFFFFFFFFFFFFF then st.clearSeq + 1 else st.clearSeq
       let mut nextAccounts : Array AccountHealthRecord := Array.mkEmpty st.accounts.size
       let mut clearedExact : Array String := #[]
       for r in st.accounts do
         if pick r.accountId then
           if !clearedExact.contains r.accountId then clearedExact := clearedExact.push r.accountId
+          let remainingPrimary? :=
+            if dualAfter.primary.any (fun e => e.accountId == r.accountId) then r.cooldown? else none
           nextAccounts := nextAccounts.push {
             accountId := r.accountId
             slotId := r.slotId
+            cooldown? := remainingPrimary?
             disabledByProvider := if clearDisabledByProvider then false else r.disabledByProvider
             disabledMessage := if clearDisabledByProvider then "" else r.disabledMessage
             clearedAtSeq := nextClearSeq
@@ -921,7 +971,6 @@ def clearAccountCooldowns
           }
         else
           nextAccounts := nextAccounts.push r
-      let prevLegacy ← cooldownsRef.get
       for c in prevLegacy do
         if pick c.accountId then
           if !clearedExact.contains c.accountId then clearedExact := clearedExact.push c.accountId
@@ -960,7 +1009,11 @@ def clearAccountCooldowns
         if nextEventsRaw.size > 64 then nextEventsRaw.extract (nextEventsRaw.size - 64) nextEventsRaw.size
         else nextEventsRaw
       set { st with clearSeq := nextClearSeq, accounts := nextAccounts, clearEvents := nextEvents }
-      cooldownsRef.modify (fun cs => cs.filter (fun c => !pick c.accountId))
+      cooldownsRef.modify fun cs =>
+        let postSecondary := filterSecondaryCooldownsViaSpec cs pick
+        postSecondary.filter fun c =>
+          !prevLegacy.any (·.accountId == c.accountId) ||
+          dualAfter.secondary.any (fun e => e.accountId == c.accountId)
   | none =>
     match fallbackFence? with
     | some fence =>
@@ -995,9 +1048,9 @@ def clearAccountCooldowns
           for k in clearedExact do
             nextCleared := upsertClearedOutcomePair nextCleared k maxOutcomeId
         set ({ clearSeq := nextClearSeq, events := nextEvents, clearedOutcomes := nextCleared } : LegacyClearFenceState)
-        cooldownsRef.modify (fun cs => cs.filter (fun c => !pick c.accountId))
+        cooldownsRef.modify (fun cs => filterSecondaryCooldownsViaSpec cs pick)
     | none =>
-      cooldownsRef.modify (fun cs => cs.filter (fun c => !pick c.accountId))
+      cooldownsRef.modify (fun cs => filterSecondaryCooldownsViaSpec cs pick)
 
 /-- Atomically expire elapsed cooldowns in `ProviderHealthTracker` and mirror the active set into
     `proxyCooldownsRef` under `tracker.health`'s mutex, preserving active legacy-only cooldowns
@@ -1371,7 +1424,9 @@ def classifyProxyStreamOutcome
   return "ok"
 
 def cooldownReply (chainId : String) (retryAfterSecs : UInt64) : ProxyHttpReply :=
-  let secs := clampCooldownRetryAfter retryAfterSecs
+  let secs := match Orb.HarnessCloudSpec.classifyCooldownRetry 0 1 retryAfterSecs with
+    | .failFast429 r => r
+    | _ => clampCooldownRetryAfter retryAfterSecs
   { status := 429
     headers := #[("Retry-After", toString secs)]
     body :=
@@ -2908,25 +2963,38 @@ def forwardProxyChain
     | none => coreEpochSec
   let currentNowSec : IO UInt64 := do
     pure (nowSec + (((← IO.monoMsNow) - callStartMs) / 1000).toUInt64)
-  let healthCooldownIds ← match healthTracker? with
+  let healthActiveCooldowns ← match healthTracker? with
     | none => pure #[]
     | some htr => do
       if headersAlreadyCommitted then
         pure #[]
       else
-        let active ← snapshotActiveHealthCooldowns htr nowSec
-        pure (active.map (fun c => c.accountId))
+        snapshotActiveHealthCooldowns htr nowSec
+  let healthCooldownIds := healthActiveCooldowns.map (fun c => c.accountId)
   let disabledIds ← match healthTracker? with
     | none => pure #[]
     | some htr =>
       if headersAlreadyCommitted then pure #[] else snapshotDisabledHealthAccountIds htr
-  let targets := capProxyTargets (chain.targets.filter (fun t =>
+  let explicitPin? : Option String :=
+    pinnedAccount?.map (·.trimAscii.toString)
+  let unpinnedTargets := capProxyTargets (chain.targets.filter (fun t =>
     !skipAccountIds.any (fun id => id == t.accountId) &&
     !healthCooldownIds.any (fun id => id == t.accountId) &&
     !disabledIds.any (fun id => id == t.accountId)))
+  let targets :=
+    if !headersAlreadyCommitted then
+      match explicitPin? with
+      | some pinId =>
+        if Orb.HarnessCloudSpec.isExplicitAccountPin pinId then
+          match resolvePinnedTarget pinId "" unpinnedTargets with
+          | some t => #[t]
+          | none => #[]
+        else
+          unpinnedTargets
+      | none => unpinnedTargets
+    else
+      unpinnedTargets
   let n := targets.size
-  let explicitPin? : Option String :=
-    pinnedAccount?.map (·.trimAscii.toString)
   let routeGen ← match healthTracker? with
     | some htr => currentRouteGeneration htr
     | none => pure 1
@@ -2997,17 +3065,38 @@ def forwardProxyChain
         pinnedAccountId := pinSlot0
         verdictCode := ProviderAttemptVerdict.encode .rejectStaleOrPin
       }
-    let (st, errCode, errMsg) := classifyExhaustionOutcome 0 0 0 0 0 false
-    return {
-      status := st
-      contentType := "application/json"
-      headers := #[("X-Orb-Exhaustion-Class", errCode)]
-      body := s!"\{\"error\":{jsonEscape errCode},\"message\":{jsonEscape errMsg}}".toUTF8
-      selectedAccount := ""
-      attemptsUsed := 0
-      exhaustionClass := errCode
-      firstByteCommitted := headersAlreadyCommitted
-    }
+    let enabledTargetsForCool := chain.targets.filter (fun t =>
+      !disabledIds.any (fun id => id == t.accountId) &&
+      (match explicitPin? with
+       | some p => !Orb.HarnessCloudSpec.isExplicitAccountPin p || t.accountId == p
+       | none => true))
+    let chainCooling := coolingFor enabledTargetsForCool healthActiveCooldowns
+    let soonestRem := (soonestCooldown? chainCooling).map (fun c => c.remainingSecs nowSec) |>.getD 0
+    match Orb.HarnessCloudSpec.classifyCooldownRetry 0 chainCooling.size soonestRem with
+    | .failFast429 retryAfter =>
+      let reply := cooldownReply chain.id retryAfter
+      return {
+        status := reply.status
+        contentType := "application/json"
+        headers := reply.headers.push ("X-Orb-Exhaustion-Class", "rate_limited_or_quota")
+        body := reply.body.toUTF8
+        selectedAccount := ""
+        attemptsUsed := 0
+        exhaustionClass := "rate_limited_or_quota"
+        firstByteCommitted := headersAlreadyCommitted
+      }
+    | .failFastUnconfigured | .dispatchEligible =>
+      let (st, errCode, errMsg) := classifyExhaustionOutcome 0 0 0 0 0 false
+      return {
+        status := st
+        contentType := "application/json"
+        headers := #[("X-Orb-Exhaustion-Class", errCode)]
+        body := s!"\{\"error\":{jsonEscape errCode},\"message\":{jsonEscape errMsg}}".toUTF8
+        selectedAccount := ""
+        attemptsUsed := 0
+        exhaustionClass := errCode
+        firstByteCommitted := headersAlreadyCommitted
+      }
   let effPacing? : Option ProxyPacingTracker :=
     pacingTracker?.orElse (fun _ => healthTracker?.map (fun h => h.pacing))
   let initPin : UInt32 :=

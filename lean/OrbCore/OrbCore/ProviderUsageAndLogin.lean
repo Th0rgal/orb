@@ -21,6 +21,7 @@
 -/
 import Std.Sync.Mutex
 import Orb.ProviderLogin
+import Orb.HarnessCloudSpec
 import OrbCore.NativeCanary
 import OrbCore.ProviderCredentialIdentity
 import OrbCore.AccountVpnRoutes
@@ -1117,21 +1118,55 @@ private def jvalNatFlex? (v : JVal) : Option Nat :=
     | _ => none
   | _ => none
 
-/-- Parse epoch seconds from integer/float (seconds or ms if > 10^11), numeric string, or RFC3339 string. -/
-private def jvalEpochSec? (v : JVal) : Option UInt64 :=
+private def natToSaturatedUInt64 (n : Nat) : UInt64 :=
+  if n ≥ 0xFFFFFFFFFFFFFFFF then 0xFFFFFFFFFFFFFFFF else n.toUInt64
+
+/-- Resolve a routable provider account pin via the proved `Orb.HarnessCloudSpec.resolvePinnedAccount`,
+    ensuring deleted or disabled explicit pins never fall back to a provider sibling (`52e16ef9a`). -/
+def resolveRoutablePinnedProvider (pinId providerType : String)
+    (hps : Array HydratedProvider) : Option HydratedProvider :=
+  let cands := hps.toList.map fun hp =>
+    ({ accountId := hp.id
+       providerType := hp.providerType.toLower
+       enabled := hp.enabled && (hp.hasApiKey || hp.hasOAuth) } : Orb.HarnessCloudSpec.AccountCandidate)
+  match Orb.HarnessCloudSpec.resolvePinnedAccount pinId providerType.toLower cands with
+  | some chosen => hps.find? (fun hp => hp.id == chosen.accountId)
+  | none => none
+
+/-- Apply a member preference edit onto a provider's governance projection via the proved
+    `Orb.HarnessCloudSpec.mergeMemberAccountEdit`, strictly preserving `globalEnabled` and `ownerRole` (`85ba29c22`). -/
+def projectMemberGovernanceState (hp : HydratedProvider) (userEnabled? : Option Bool)
+    (requestedGlobalEnabled? : Option Bool := none)
+    (requestedOwnerRole? : Option String := none)
+    (displayName? : Option String := none) : Orb.HarnessCloudSpec.AccountGovernanceState :=
+  let cur : Orb.HarnessCloudSpec.AccountGovernanceState := {
+    accountId := hp.id
+    globalEnabled := hp.enabled
+    ownerRole := if hp.createdByUserId.isEmpty then "admin" else "member"
+    userEnabled := true
+    displayName := hp.name
+  }
+  Orb.HarnessCloudSpec.mergeMemberAccountEdit cur {
+    requestedGlobalEnabled? := requestedGlobalEnabled?
+    requestedOwnerRole? := requestedOwnerRole?
+    userEnabled? := userEnabled?
+    displayName? := displayName?
+  }
+
+/-- Parse epoch seconds from integer/float (seconds or ms via proved `Orb.HarnessCloudSpec.normalizeEpochSec`),
+    numeric string, or RFC3339 string (`#2148`). -/
+def jvalEpochSec? (v : JVal) : Option UInt64 :=
   match v with
   | .num raw =>
     let n? := ((raw.trimAscii.toString.splitOn ".").headD "").toNat?
     n?.bind fun n =>
       if n == 0 then none
-      else if n > 100000000000 then some (n / 1000).toUInt64
-      else some n.toUInt64
+      else some (Orb.HarnessCloudSpec.normalizeEpochSec (natToSaturatedUInt64 n)).val
   | .str s =>
     let t := s.trimAscii.toString
     if let some n := t.toNat? then
       if n == 0 then none
-      else if n > 100000000000 then some (n / 1000).toUInt64
-      else some n.toUInt64
+      else some (Orb.HarnessCloudSpec.normalizeEpochSec (natToSaturatedUInt64 n)).val
     else
       parseIso8601EpochU64? t
   | _ => none
@@ -4242,7 +4277,10 @@ def dispatchProviderAndAiRoute
             | none => pure none
           let row := renderHydratedProviderForCaller hps hp effAdmin callerUserId usernames uEn? obs? rejected statusOverride?
           let row := match uEn? with
-            | some ue => (row.setField "globally_enabled" (.bool hp.enabled)).setField "effective_enabled" (.bool (hp.enabled && ue))
+            | some ue =>
+              let gov := projectMemberGovernanceState hp (some ue)
+              (row.setField "globally_enabled" (.bool gov.globalEnabled)).setField
+                "effective_enabled" (.bool (gov.globalEnabled && gov.userEnabled))
             | none => row
           arr := arr.push row
       return some (jsonResp 200 (.arr arr))
@@ -4291,7 +4329,7 @@ def dispatchProviderAndAiRoute
       let bid := segs[4]!.toLower
       if bid == "claudecode" then
         let hps ← loadHydratedProviders store workingDir
-        match hps.find? (fun p => p.enabled && p.providerType.toLower == "anthropic" && (p.hasApiKey || p.hasOAuth)) with
+        match resolveRoutablePinnedProvider "" "anthropic" hps with
         | some p =>
           let pName := if effAdmin then p.name else memberProviderDisplayName hps p
           return some (jsonResp 200 (.obj #[
