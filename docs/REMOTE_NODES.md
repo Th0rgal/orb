@@ -73,12 +73,15 @@ orb-deploy <40-char-sha> --nodes-status
 # 2. Dry-run the rollout plan (no cordon, copy, or restart):
 orb-deploy <40-char-sha> --nodes-dry-run
 
-# 3. Promote Core (dev -> prod) and roll out node binaries 1 node at a time:
+# 3. Promote Core (dev -> prod) and roll out node binaries 1 node at a time
+#    (also builds & stages aarch64 binaries on dgx-spark unless ORB_DEPLOY_SKIP_AARCH64=1):
 orb-deploy --detach <40-char-sha> --rollout-nodes
 
-# 4. Target an explicit node inventory (repeatable --node HOST or --node HOST:/path/to/jobs.db):
+# 4. Target an explicit node inventory (repeatable --node HOST or --node HOST:/path/to/jobs.db;
+#    pass --stage-from-arch-dir ARCH=DIR for mixed x86_64 / aarch64 fleets):
 python3 scripts/rolling_upgrade_nodes.py \
   --stage-from-dir /usr/local/share/orb/releases/<40-char-sha>/bin \
+  --stage-from-arch-dir aarch64=/usr/local/share/orb/releases/<40-char-sha>/bin-aarch64 \
   --expected-build-sha <40-char-sha> \
   --node ashur --node nippur:/var/lib/sandboxed-node/work/jobs.db \
   --apply
