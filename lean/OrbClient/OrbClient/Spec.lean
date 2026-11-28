@@ -548,10 +548,11 @@ theorem queuedTranscriptContract_blocks_duplicate
   intro hInFiltered
   exact ((hSpec.1 queuedIds transcriptIds id).mp hInFiltered).2 hInTranscript
 
-/-- Realistic mutant (`#2269`/`#2231`): filters blank IDs but forgets to subtract
-    `transcriptIds`, allowing an active transcript user turn to remain in the queue drawer. -/
-def filterQueuedNoDedupeMutant (queuedIds _transcriptIds : List String) : List String :=
-  queuedIds.filter (fun id => id != "")
+/-- Realistic mutant (`#2269`/`#2231`): inspects `transcriptIds` emptiness before filtering
+    blank IDs, but forgets to subtract the delivered `transcriptIds` themselves, allowing an
+    active transcript user turn to remain in the queue drawer. -/
+def filterQueuedNoDedupeMutant (queuedIds transcriptIds : List String) : List String :=
+  if transcriptIds.isEmpty then queuedIds else queuedIds.filter (fun id => id != "")
 
 theorem filterQueuedNoDedupeMutant_duplicates_transcript_turn :
     "msg-delivered-1" ∈ filterQueuedNoDedupeMutant ["msg-delivered-1", "draft-next"] ["msg-delivered-1"] ∧
