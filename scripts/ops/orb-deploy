@@ -490,7 +490,7 @@ if [[ "$arch" != "aarch64" && "$arch" != "arm64" ]]; then
   echo "aarch64 builder check failed: host is $arch" >&2
   exit 10
 fi
-if pgrep -lx 'lean|lake|turbo-lean' >/dev/null 2>&1; then
+if pgrep -x 'lean|lake' >/dev/null 2>&1 || pgrep -f 'turbo-lean[[:space:]].*build' >/dev/null 2>&1; then
   echo "aarch64 builder busy: another Lean build is active" >&2
   exit 11
 fi
