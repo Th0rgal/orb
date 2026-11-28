@@ -2034,6 +2034,22 @@ if os.environ['FAILURE'] == 'swap':
                 roll.build_multiarch_stage_artifacts(arch_dirs=[("aarch64", str(bad_dir))])
             self.assertIn("declared for aarch64 contains x86_64", str(ctx.exception))
 
+    def test_filter_sibling_node_aliases_skips_colocated_admin_alias(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "ssh_config"
+            cfg.write_text("Host dgx-spark 10.88.0.2\n  User th0rgal\nHost ashur 10.88.0.11\n")
+            nodes = [("ashur", None), ("dgx-spark", None), ("dgx-spark-admin", None)]
+            self.assertEqual(
+                roll._filter_sibling_node_aliases(nodes, str(cfg)),
+                [("ashur", None), ("dgx-spark", None)],
+            )
+            # If dgx-spark-admin IS explicitly configured as a separate SSH Host, keep it.
+            cfg.write_text("Host dgx-spark 10.88.0.2\nHost dgx-spark-admin 10.88.0.99\n")
+            self.assertEqual(
+                roll._filter_sibling_node_aliases(nodes, str(cfg)),
+                nodes,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
