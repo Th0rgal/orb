@@ -855,8 +855,20 @@ def parseChainTargetsJson
       -- A chain can name one account among several of the same provider type.
       -- A saved identity stays pinned across deletion. Only a default selector
       -- may search siblings. A standalone inline entry supplies its own route.
-      let pinned := hasExplicitAcct && (!acctRaw.isEmpty && acctRaw != "default" ||
-        providers.any (fun p => p.id == acctRaw) || hydratedProvs.any (fun hp => hp.id == acctRaw))
+      let isExplicitPin := hasExplicitAcct && Orb.HarnessCloudSpec.isExplicitAccountPin acctRaw
+      let acctRaw := if isExplicitPin then Orb.HarnessCloudSpec.normalizePinSelector acctRaw else acctRaw
+      let pinned := isExplicitPin || (hasExplicitAcct &&
+        (providers.any (fun p => p.id == acctRaw) || hydratedProvs.any (fun hp => hp.id == acctRaw)))
+      if isExplicitPin then
+        let pinCands : List Orb.HarnessCloudSpec.AccountCandidate :=
+          (providers.toList.map fun p =>
+            { accountId := p.id, providerType := p.providerType, enabled := p.enabled }) ++
+          (hydratedProvs.toList.map fun hp =>
+            { accountId := hp.id, providerType := hp.providerType, enabled := hp.enabled })
+        if (Orb.HarnessCloudSpec.resolvePinnedAccount acctRaw "" pinCands).isNone then
+          let knownPinned :=
+            providers.any (fun p => p.id == acctRaw) || hydratedProvs.any (fun hp => hp.id == acctRaw)
+          if knownPinned || (inlineUrl?.isNone && inlineKey?.isNone) then continue
       let eligibleRows := if pinned then providers.filter (fun p => p.id == acctRaw) else providers
       let eligibleHydrated := if pinned then hydratedProvs.filter (fun p => p.id == acctRaw) else hydratedProvs
       if pinned && eligibleRows.isEmpty && eligibleHydrated.isEmpty &&
@@ -2230,9 +2242,13 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
     | none, some hub => some <$> currentLegacyClearSeq hub.legacyClearFence
     | none, none => pure none
   let plan ← planChainState st activeChain nowEpochSec
-  if !headersAlreadyCommitted && plan.eligible.isEmpty then
-    stopMissionTurnForUnavailableChain st stopMid? chains cleanPath activeChain.id plan.cooling nowEpochSec
-    if !plan.cooling.isEmpty then
+  if !headersAlreadyCommitted then
+    match plan.retryDecision nowEpochSec with
+    | .dispatchEligible => pure ()
+    | .failFastUnconfigured =>
+      stopMissionTurnForUnavailableChain st stopMid? chains cleanPath activeChain.id plan.cooling nowEpochSec
+    | .failFast429 retryAfter =>
+      stopMissionTurnForUnavailableChain st stopMid? chains cleanPath activeChain.id plan.cooling nowEpochSec
       let chosenCd? := (soonestCooldown? plan.cooling).orElse (fun _ => plan.cooling[0]?)
       let coolTarget? := (chosenCd?.bind fun c => activeChain.targets.find? (fun t => t.accountId == c.accountId)).orElse
         (fun _ => activeChain.targets[0]?)
@@ -2245,7 +2261,6 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
             { accountId := "", untilEpoch := nowEpochSec + 60, reason := .usageLimit, label := "" }
           usageLimitReply activeChain.id limit nowEpochSec
         else
-          let retryAfter := (plan.retryAfterSecs? nowEpochSec).getD 60
           cooldownReply activeChain.id retryAfter
       let coolStatus := match chosenCd?.map (·.reason) with
         | some .usageLimit | some .rateLimit => "rate_limited_or_quota"
@@ -2394,7 +2409,7 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
             chainCooldownStopReason? activeChain.id postPlan.cooling postAttemptEpoch (allowUnconfigured := false)
           else none).orElse fun _ =>
             let rawWait := (announcedRetryAfterSecs? out.headers rawOutBodyStr).getD 0
-            let waitSecs := if rawWait == 0 then 0 else clampCooldownRetryAfter rawWait
+            let waitSecs := if rawWait == 0 then 0 else Orb.HarnessCloudSpec.clampRetryAfterSecs rawWait
             if waitSecs > 60 then
               let returnIso := formatEpochIso8601Utc (postAttemptEpoch + waitSecs)
               let exhaustedModelCooldown := lookupHeader? out.headers "x-orb-retry-reason" == some "model_cooldown"
@@ -7200,8 +7215,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
               (some (memberProviderDisplayName accounts account))))
           let response := if isAdm then renderHydratedProviderJv account (some userEn)
             else renderMemberHydratedProviderJv account (memberProviderDisplayName accounts account) (some userEn)
-          return .ok (mkJson 200 (renderCompact ((response.setField "globally_enabled" (.bool account.enabled)).setField
-            "effective_enabled" (.bool (account.enabled && userEn)))))
+          return .ok (mkJson 200 (renderCompact (withMemberGovernanceFields account (some userEn) response)))
     if req.method == "GET" && cleanPath == "/api/ai/providers/audit" then
       if !caller.isLegacyUnscoped then
         if let some (cCode, cBody) := requireAdminPrincipal caller then
@@ -7306,10 +7320,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           let updatedHp := { hp with enabled := newEnabled }
           let uPrefs ← if caller.isLegacyUnscoped then pure #[] else getUserProviderPrefs st.store caller.userId
           let uEn? := if caller.isLegacyUnscoped then none else some (isUserProviderEnabled uPrefs pid)
-          let row := renderHydratedProviderForCaller hps updatedHp true caller.userId #[] uEn? none false
-          let row := match uEn? with
-            | some ue => (row.setField "globally_enabled" (.bool newEnabled)).setField "effective_enabled" (.bool (newEnabled && ue))
-            | none => row
+          let row := withMemberGovernanceFields updatedHp uEn?
+            (renderHydratedProviderForCaller hps updatedHp true caller.userId #[] uEn? none false)
           return .ok (mkJson 200 (renderCompact row))
         let some existing := existing?
           | return .ok (mkJson 404 "{\"error\":\"provider_not_found\"}")
@@ -7328,10 +7340,24 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
             if nb != existing.baseUrl then
               if !own || existing.providerType != "custom" || (!nb.isEmpty && !memberProviderBaseUrlAllowed nb) then
                 return .ok (mkJson 403 "{\"error\":\"base_url_not_allowed\",\"field\":\"base_url\"}")
-        let nm := match jv.fieldStr? "name" with
-          | some s => let t := s.trimAscii.toString; if t.isEmpty then existing.name else t
-          | none => existing.name
-        let enabled := (jv.fieldBool? "enabled").getD existing.enabled
+        let (nm, enabled) :=
+          if !isAdm && !own then
+            let merged := Orb.HarnessCloudSpec.mergeMemberAccountEdit
+              { accountId := existing.id
+                globalEnabled := existing.enabled
+                ownerRole := if existing.createdByUserId.isEmpty then "admin" else "member"
+                userEnabled := true
+                displayName := existing.name }
+              { requestedGlobalEnabled? := jv.fieldBool? "enabled"
+                requestedOwnerRole? := jv.fieldStr? "owner_role"
+                userEnabled? := none
+                displayName? := jv.fieldStr? "name" }
+            (merged.displayName, merged.globalEnabled)
+          else
+            let nm := match jv.fieldStr? "name" with
+              | some s => let t := s.trimAscii.toString; if t.isEmpty then existing.name else t
+              | none => existing.name
+            (nm, (jv.fieldBool? "enabled").getD existing.enabled)
         let baseUrl := match jv.field? "base_url" with
           | none => existing.baseUrl
           | some .null => ""

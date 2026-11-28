@@ -917,13 +917,43 @@ def memberProviderDisplayName (hps : Array HydratedProvider) (hp : HydratedProvi
   let idx := (sameType.findIdx? (fun p => p.id == hp.id)).getD 0
   return s!"{metaInfo.name} {idx + 1}"
 
+/-- Apply a member preference/display edit onto a provider's governance projection via the proved
+    `Orb.HarnessCloudSpec.mergeMemberAccountEdit`, strictly preserving `globalEnabled` and `ownerRole` (`85ba29c22`). -/
+def projectMemberGovernanceState (hp : HydratedProvider) (userEnabled? : Option Bool)
+    (requestedGlobalEnabled? : Option Bool := none)
+    (requestedOwnerRole? : Option String := none)
+    (displayName? : Option String := none) : Orb.HarnessCloudSpec.AccountGovernanceState :=
+  let cur : Orb.HarnessCloudSpec.AccountGovernanceState := {
+    accountId := hp.id
+    globalEnabled := hp.enabled
+    ownerRole := if hp.createdByUserId.isEmpty then "admin" else "member"
+    userEnabled := true
+    displayName := hp.name
+  }
+  Orb.HarnessCloudSpec.mergeMemberAccountEdit cur {
+    requestedGlobalEnabled? := requestedGlobalEnabled?
+    requestedOwnerRole? := requestedOwnerRole?
+    userEnabled? := userEnabled?
+    displayName? := displayName?
+  }
+
+/-- Attach `globally_enabled` and `effective_enabled` derived from `projectMemberGovernanceState`
+    onto a rendered provider JSON row when a member preference (`userEnabled?`) is present. -/
+def withMemberGovernanceFields (hp : HydratedProvider) (userEnabled? : Option Bool) (row : JVal) : JVal :=
+  match userEnabled? with
+  | some ue =>
+    let gov := projectMemberGovernanceState hp (some ue)
+    (row.setField "globally_enabled" (.bool gov.globalEnabled)).setField
+      "effective_enabled" (.bool (gov.globalEnabled && gov.userEnabled))
+  | none => row
+
 def renderMemberHydratedProviderJv (hp : HydratedProvider) (displayName : String)
     (userEnabled? : Option Bool := none) (rejected : Bool := false)
     (statusOverride? : Option (String × String) := none) : JVal := Id.run do
   let metaInfo := lookupProviderMeta hp.providerType
   let hasCreds := hp.hasApiKey || hp.hasOAuth
-  let uEn := userEnabled?.getD true
-  let effEn := hp.enabled && uEn
+  let gov := projectMemberGovernanceState hp userEnabled? (displayName? := some displayName)
+  let effEn := gov.globalEnabled && gov.userEnabled
   let statusObj : JVal :=
     if !hasCreds then
       .obj #[
@@ -948,13 +978,13 @@ def renderMemberHydratedProviderJv (hp : HydratedProvider) (displayName : String
             ("message", .str (if hp.hasOAuth then "Connected via OAuth" else "API key configured"))
           ]
   .obj #[
-    ("id", .str hp.id),
-    ("name", .str displayName),
+    ("id", .str gov.accountId),
+    ("name", .str gov.displayName),
     ("provider_type", .str hp.providerType),
     ("provider_type_name", .str metaInfo.name),
-    ("enabled", .bool hp.enabled),
-    ("globally_enabled", .bool hp.enabled),
-    ("user_enabled", .bool uEn),
+    ("enabled", .bool gov.globalEnabled),
+    ("globally_enabled", .bool gov.globalEnabled),
+    ("user_enabled", .bool gov.userEnabled),
     ("effective_enabled", .bool effEn),
     ("has_credentials", .bool hasCreds),
     ("has_api_key", .bool hp.hasApiKey),
@@ -1118,57 +1148,30 @@ private def jvalNatFlex? (v : JVal) : Option Nat :=
     | _ => none
   | _ => none
 
-private def natToSaturatedUInt64 (n : Nat) : UInt64 :=
-  if n ≥ 0xFFFFFFFFFFFFFFFF then 0xFFFFFFFFFFFFFFFF else n.toUInt64
+/-- Parse an unsigned integer or decimal fractional timestamp string (`"1795450000"` or `"1795450000.5"`)
+    into a normalized non-zero `UInt64` epoch second, returning `none` on zero, invalid syntax,
+    or `UInt64` overflow (`n ≥ 2^64`). -/
+private def parseUnsignedDecimalEpochU64? (raw : String) : Option UInt64 :=
+  let t := raw.trimAscii.toString
+  let whole? : Option Nat :=
+    match t.splitOn "." with
+    | [whole] => whole.toNat?
+    | [whole, frac] =>
+      if !frac.isEmpty && frac.all Char.isDigit then whole.toNat? else none
+    | _ => none
+  whole?.bind fun n =>
+    if n == 0 || n ≥ UInt64.size then none
+    else some (Orb.HarnessCloudSpec.normalizeEpochSec n.toUInt64).val
 
-/-- Resolve a routable provider account pin via the proved `Orb.HarnessCloudSpec.resolvePinnedAccount`,
-    ensuring deleted or disabled explicit pins never fall back to a provider sibling (`52e16ef9a`). -/
-def resolveRoutablePinnedProvider (pinId providerType : String)
-    (hps : Array HydratedProvider) : Option HydratedProvider :=
-  let cands := hps.toList.map fun hp =>
-    ({ accountId := hp.id
-       providerType := hp.providerType.toLower
-       enabled := hp.enabled && (hp.hasApiKey || hp.hasOAuth) } : Orb.HarnessCloudSpec.AccountCandidate)
-  match Orb.HarnessCloudSpec.resolvePinnedAccount pinId providerType.toLower cands with
-  | some chosen => hps.find? (fun hp => hp.id == chosen.accountId)
-  | none => none
-
-/-- Apply a member preference edit onto a provider's governance projection via the proved
-    `Orb.HarnessCloudSpec.mergeMemberAccountEdit`, strictly preserving `globalEnabled` and `ownerRole` (`85ba29c22`). -/
-def projectMemberGovernanceState (hp : HydratedProvider) (userEnabled? : Option Bool)
-    (requestedGlobalEnabled? : Option Bool := none)
-    (requestedOwnerRole? : Option String := none)
-    (displayName? : Option String := none) : Orb.HarnessCloudSpec.AccountGovernanceState :=
-  let cur : Orb.HarnessCloudSpec.AccountGovernanceState := {
-    accountId := hp.id
-    globalEnabled := hp.enabled
-    ownerRole := if hp.createdByUserId.isEmpty then "admin" else "member"
-    userEnabled := true
-    displayName := hp.name
-  }
-  Orb.HarnessCloudSpec.mergeMemberAccountEdit cur {
-    requestedGlobalEnabled? := requestedGlobalEnabled?
-    requestedOwnerRole? := requestedOwnerRole?
-    userEnabled? := userEnabled?
-    displayName? := displayName?
-  }
-
-/-- Parse epoch seconds from integer/float (seconds or ms via proved `Orb.HarnessCloudSpec.normalizeEpochSec`),
-    numeric string, or RFC3339 string (`#2148`). -/
+/-- Parse epoch seconds from integer/decimal number or string (normalizing ms/sub-second units via
+    proved `Orb.HarnessCloudSpec.normalizeEpochSec`, rejecting `n ≥ 2^64` overflow), or RFC3339 string (`#2148`). -/
 def jvalEpochSec? (v : JVal) : Option UInt64 :=
   match v with
-  | .num raw =>
-    let n? := ((raw.trimAscii.toString.splitOn ".").headD "").toNat?
-    n?.bind fun n =>
-      if n == 0 then none
-      else some (Orb.HarnessCloudSpec.normalizeEpochSec (natToSaturatedUInt64 n)).val
+  | .num raw => parseUnsignedDecimalEpochU64? raw
   | .str s =>
-    let t := s.trimAscii.toString
-    if let some n := t.toNat? then
-      if n == 0 then none
-      else some (Orb.HarnessCloudSpec.normalizeEpochSec (natToSaturatedUInt64 n)).val
-    else
-      parseIso8601EpochU64? t
+    match parseUnsignedDecimalEpochU64? s with
+    | some ep => some ep
+    | none => parseIso8601EpochU64? s.trimAscii.toString
   | _ => none
 
 /-- Format tenths of a percent (`375` -> `"37.5"`, `750` -> `"75"`). -/
@@ -4275,13 +4278,8 @@ def dispatchProviderAndAiRoute
           let obs? ← match pacingTracker? with
             | some tr => if effAdmin then lookupObservedKeyRpm? tr hp.id else pure none
             | none => pure none
-          let row := renderHydratedProviderForCaller hps hp effAdmin callerUserId usernames uEn? obs? rejected statusOverride?
-          let row := match uEn? with
-            | some ue =>
-              let gov := projectMemberGovernanceState hp (some ue)
-              (row.setField "globally_enabled" (.bool gov.globalEnabled)).setField
-                "effective_enabled" (.bool (gov.globalEnabled && gov.userEnabled))
-            | none => row
+          let row := withMemberGovernanceFields hp uEn?
+            (renderHydratedProviderForCaller hps hp effAdmin callerUserId usernames uEn? obs? rejected statusOverride?)
           arr := arr.push row
       return some (jsonResp 200 (.arr arr))
 
@@ -4329,7 +4327,9 @@ def dispatchProviderAndAiRoute
       let bid := segs[4]!.toLower
       if bid == "claudecode" then
         let hps ← loadHydratedProviders store workingDir
-        match resolveRoutablePinnedProvider "" "anthropic" hps with
+        match hps.find? (fun p =>
+            Orb.HarnessCloudSpec.normalizeProviderType p.providerType == "anthropic" &&
+            p.enabled && (p.hasApiKey || p.hasOAuth)) with
         | some p =>
           let pName := if effAdmin then p.name else memberProviderDisplayName hps p
           return some (jsonResp 200 (.obj #[
@@ -4591,7 +4591,9 @@ def dispatchProviderAndAiRoute
         else
           let uPrefs ← if isLegacyUnscoped then pure #[] else getUserProviderPrefs store callerUserId
           let uEn? := if isLegacyUnscoped then none else some (isUserProviderEnabled uPrefs hp.id)
-          return some (jsonResp 200 (renderHydratedProviderForCaller hps hp false callerUserId usernames uEn? none rejected statusOverride?))
+          let row := withMemberGovernanceFields hp uEn?
+            (renderHydratedProviderForCaller hps hp false callerUserId usernames uEn? none rejected statusOverride?)
+          return some (jsonResp 200 row)
 
       -- `GET /api/ai/providers/:id/usage`
       if method == "GET" && segs.length == 5 && segs[4]? == some "usage" then
