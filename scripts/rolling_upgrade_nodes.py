@@ -2550,6 +2550,48 @@ def build_multiarch_stage_artifacts(stage_from_dir=None, arch_dirs=None, expecte
     return flat_artifacts, flat_expected, (artifacts_by_arch or None), (sha256_by_arch or None)
 
 
+def _ssh_config_hosts(ssh_config_path):
+    """Return the set of explicit Host aliases declared in an SSH config file."""
+    hosts = set()
+    if not ssh_config_path:
+        return hosts
+    p = Path(ssh_config_path)
+    if not p.is_file():
+        return hosts
+    try:
+        for raw_line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) >= 2 and parts[0].lower() == "host":
+                for tok in parts[1:]:
+                    if "*" not in tok and "?" not in tok:
+                        hosts.add(tok)
+    except OSError:
+        return hosts
+    return hosts
+
+
+def _filter_sibling_node_aliases(nodes, ssh_config_path=None):
+    """Drop sibling service node IDs (e.g. 'dgx-spark-admin') sharing a host with their primary node.
+
+    When a host runs a sibling systemd unit (e.g. sandboxed-node-admin.service on dgx-spark),
+    `_discover_sibling_units` drains and restarts both units together during the primary host's
+    upgrade. Trying to SSH directly to '<base>-admin' fails DNS when it is not a separate Host.
+    """
+    node_ids = {host for host, _db in nodes}
+    ssh_hosts = _ssh_config_hosts(ssh_config_path)
+    filtered = []
+    for host, db_path in nodes:
+        if host.endswith("-admin"):
+            base = host[: -len("-admin")]
+            if base in node_ids and (not ssh_hosts or (base in ssh_hosts and host not in ssh_hosts)):
+                continue
+        filtered.append((host, db_path))
+    return filtered
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Zero-disruption rolling upgrade for sandboxed-node fleet.")
     parser.add_argument(
@@ -2685,6 +2727,7 @@ def main(argv=None):
             base_url, bearer = discover_local_core_auth()
 
         core_api = HttpCoreApi(base_url, bearer, timeout_secs=args.api_timeout_secs)
+        ssh_cfg = args.ssh_config if args.ssh_config and Path(args.ssh_config).exists() else None
         if not remote_nodes and not args.local_jobs_db and not args.recover_nodes:
             discovered = [
                 (n["id"], None)
@@ -2693,14 +2736,13 @@ def main(argv=None):
                 # (no SSH alias) and get their node binary from Core at boot.
                 if n.get("id") and not n.get("ephemeral", False) and not n["id"].startswith("managed-")
             ]
-            remote_nodes = discovered
+            remote_nodes = _filter_sibling_node_aliases(discovered, ssh_cfg)
             colocated = [n.get("id") for n in core_api.list_nodes() if n.get("id") and n.get("core_colocated")]
             if colocated:
                 raise RuntimeError(", ".join(colocated) + ": refusing core_colocated node(s)")
             if not remote_nodes and not args.status:
                 parser.error("provide at least one --node or --local-jobs-db (no static nodes discovered)")
 
-        ssh_cfg = args.ssh_config if args.ssh_config and Path(args.ssh_config).exists() else None
         node_ops = SshNodeOps(
             ssh_config=ssh_cfg,
             staged_suffix=args.staged_suffix,

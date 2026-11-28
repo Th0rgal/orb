@@ -468,7 +468,7 @@ build_and_stage_aarch64_release() {
   local sha="$1"
   local host="${ORB_DEPLOY_AARCH64_HOST:-dgx-spark}"
   local min_free_mb="${ORB_DEPLOY_AARCH64_MIN_FREE_MB:-4096}"
-  local remote_tree="${ORB_DEPLOY_AARCH64_TREE:-}"
+  local remote_tree="${ORB_DEPLOY_AARCH64_TREE:-/var/tmp/orb-aarch64-build}"
   local ssh_cfg="${ORB_DEPLOY_SSH_CONFIG:-/root/.config/sandboxed-sh/development-identity/current/ssh/config}"
   local -a ssh_cmd=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=6)
   if [[ -f "$ssh_cfg" ]]; then
