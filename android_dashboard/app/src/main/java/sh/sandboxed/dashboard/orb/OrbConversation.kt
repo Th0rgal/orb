@@ -553,6 +553,19 @@ fun orbSlotWaitInfo(row: OrbRow?): OrbSlotWaitInfo? {
     return null
 }
 
+private class OrbConvUiFlags {
+    var isStopping by mutableStateOf<Boolean>(false)
+    var previewFilePath by mutableStateOf<String?>(null)
+    var showFiles by mutableStateOf<Boolean>(false)
+    var showChanges by mutableStateOf<Boolean>(false)
+    var showAgentPicker by mutableStateOf<Boolean>(false)
+    var showRenameDialog by mutableStateOf<Boolean>(false)
+    var showShareDialog by mutableStateOf<Boolean>(false)
+    var showMissionSettingsDialog by mutableStateOf<Boolean>(false)
+    var renameDraft by mutableStateOf<String>("")
+    var commandBanner by mutableStateOf<String?>(null)
+}
+
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun OrbConversationPage(
@@ -662,23 +675,14 @@ fun OrbConversationPage(
     val pendingAttachments = remember { mutableStateListOf<OrbPendingAttachment>() }
 
     var isSending by remember { mutableStateOf(false) }
-    var isStopping by remember { mutableStateOf(false) }
+    val uiFlags = remember { OrbConvUiFlags() }
     var isForcingSlot by remember(missionId) { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var previewFilePath by remember { mutableStateOf<String?>(null) }
     // Shared files: chip previews, the Files tab, and shared_files metadata (size, url).
     var fileRef by remember { mutableStateOf<OrbFileRef?>(null) }
-    var showFiles by remember { mutableStateOf(false) }
-    var showChanges by remember { mutableStateOf(false) }
     var sharedFiles by remember(missionId) { mutableStateOf<List<OrbSharedFile>>(emptyList()) }
-    var showAgentPicker by remember { mutableStateOf(false) }
     var initialHandoffBackend by remember(missionId) { mutableStateOf<String?>(null) }
-    var showRenameDialog by remember { mutableStateOf(false) }
-    var showShareDialog by remember { mutableStateOf(false) }
-    var showMissionSettingsDialog by remember { mutableStateOf(false) }
-    var renameDraft by remember { mutableStateOf("") }
     var sideAgentSession by remember(initialMission?.id) { mutableStateOf<OrbSideAgentSession?>(null) }
-    var commandBanner by remember { mutableStateOf<String?>(null) }
 
     var userExplicitlyPickedAgent by remember(currentMission?.id) { mutableStateOf(false) }
     // Agent configuration state
@@ -703,7 +707,7 @@ fun OrbConversationPage(
     var selectedCyber by remember(currentMission?.id) { mutableStateOf(OrbCyberMode.Automatic) }
     var cyberSelection by remember(currentMission?.id) { mutableStateOf<OrbCyberSelection?>(null) }
     var cyberLoading by remember(currentMission?.id) { mutableStateOf(currentMission != null) }
-    LaunchedEffect(currentMission?.id, showAgentPicker, currentMission?.str("status")) {
+    LaunchedEffect(currentMission?.id, uiFlags.showAgentPicker, currentMission?.str("status")) {
         val id = currentMission?.id ?: return@LaunchedEffect
         if (!OrbCyberAccess.nativeCodex(currentMission?.str("backend"), currentMission?.dict("cloud"))) {
             cyberLoading = false
@@ -752,8 +756,8 @@ fun OrbConversationPage(
     val offersGoal = !remoteGoalTarget || (missionId == null && defaultOpenCodeOnCore) || (missionId == null && OrbRemoteGoal.supports(launchFleet, selectedBackend))
     var allow24hCommitment by remember(currentMission?.id) { mutableStateOf(false) }
     var managedCatalog by remember { mutableStateOf<ManagedMachinesResponse?>(null) }
-    LaunchedEffect(showAgentPicker, currentMission?.id) {
-        if (currentMission == null && (showAgentPicker || managedCatalog == null)) {
+    LaunchedEffect(uiFlags.showAgentPicker, currentMission?.id) {
+        if (currentMission == null && (uiFlags.showAgentPicker || managedCatalog == null)) {
             val raw = orbTry(OrbLog.Category.Network, OrbManagedMachines.PATH) {
                 core.fetchDict(OrbManagedMachines.PATH)
             }.getOrNull()
@@ -932,9 +936,8 @@ fun OrbConversationPage(
     LaunchedEffect(effectiveProjectSlug, selectedWorkspaceId, isCloudComposer) {
         ensureSkillCatalog()
     }
-    val availableSkillNames = remember(skillItems) { skillItems.mapTo(LinkedHashSet()) { it.name } }
-    val selectedSkillNames = remember(inputText, availableSkillNames, isCloudComposer) {
-        if (isCloudComposer) emptyList() else OrbSkillSlash.selectedSkillNames(inputText, availableSkillNames)
+    val selectedSkillNames = remember(inputText, skillItems, isCloudComposer) {
+        if (isCloudComposer) emptyList() else OrbSkillSlash.selectedSkillNames(inputText, skillItems.mapTo(LinkedHashSet()) { it.name })
     }
     suspend fun validateComposerSkills(content: String): String? {
         if (isCloudComposer || OrbSkillSlash.skillTokens(content).isEmpty()) return null
@@ -1313,13 +1316,13 @@ fun OrbConversationPage(
                                 if ((confirmedRemoteStale || pendingLocal) && settingsSaveJob == null) {
                                     core.upsertMissionInMemory(updatedRow)
                                 }
-                                if (!showAgentPicker && !settingsChangedDuringLoad && updatedRow.str("backend")?.startsWith("cloud_") != true) {
+                                if (!uiFlags.showAgentPicker && !settingsChangedDuringLoad && updatedRow.str("backend")?.startsWith("cloud_") != true) {
                                     val rowBackend = updatedRow.str("backend", "harness", "backend_id").orEmpty()
                                     if (rowBackend.isEmpty() || selectedBackend == rowBackend) {
                                         selectedModel = updatedRow.str("model_override", "model", "model_id") ?: ""
                                     }
                                 }
-                                if (cloudExec != null && !showAgentPicker) {
+                                if (cloudExec != null && !uiFlags.showAgentPicker) {
                                     cloudState.hydrateFromCloudExec(cid, cloudExec) { hydratedModel ->
                                         selectedModel = hydratedModel
                                     }
@@ -1463,7 +1466,7 @@ fun OrbConversationPage(
                             settingsRemoteRevision += 1
                             currentMission = updatedRow
                             core.upsertMissionInMemory(updatedRow)
-                            if (!showAgentPicker && updatedRow.str("backend")?.startsWith("cloud_") != true) {
+                            if (!uiFlags.showAgentPicker && updatedRow.str("backend")?.startsWith("cloud_") != true) {
                                 val rowBackend = updatedRow.str("backend", "harness", "backend_id").orEmpty()
                                 if (rowBackend.isEmpty() || selectedBackend == rowBackend) {
                                     selectedModel = updatedRow.str("model_override") ?: ""
@@ -1636,7 +1639,7 @@ fun OrbConversationPage(
                             ?: throw OrbError("Fork failed.")
                         core.refreshMissionsQuietly()
                         currentMission = OrbRow(created)
-                        commandBanner = if (isCloudMission) "Continued in workspace" else "Forked into a new conversation"
+                        uiFlags.commandBanner = if (isCloudMission) "Continued in workspace" else "Forked into a new conversation"
                         UsageTelemetry.trackAction(UsageTelemetry.Action.Fork, "composer")
                     }
                     OrbMissionCommand.Clone -> {
@@ -1650,13 +1653,13 @@ fun OrbConversationPage(
                             ?: throw OrbError("Clone failed.")
                         core.refreshMissionsQuietly()
                         currentMission = OrbRow(created)
-                        commandBanner = "Cloned into a new conversation"
+                        uiFlags.commandBanner = "Cloned into a new conversation"
                     }
                     OrbMissionCommand.Pause -> {
                         core.request("$base/pause", method = "POST", body = mapOf("actor" to "orb-android"))
                         core.refreshMissionsQuietly()
                         loadHistory(id)
-                        commandBanner = "Agent paused"
+                        uiFlags.commandBanner = "Agent paused"
                     }
                 }
             } catch (e: Throwable) {
@@ -2107,7 +2110,7 @@ fun OrbConversationPage(
 
     fun stopMission() {
         val id = missionId ?: return
-        isStopping = true
+        uiFlags.isStopping = true
         handoff = null
         scope.launch {
             try {
@@ -2124,7 +2127,7 @@ fun OrbConversationPage(
             } catch (e: Throwable) {
                 errorMessage = e.message
             } finally {
-                isStopping = false
+                uiFlags.isStopping = false
             }
         }
     }
@@ -2520,22 +2523,22 @@ fun OrbConversationPage(
             isParticipant = isParticipant,
             isCloudMission = isCloudMission,
             onBack = onBack,
-            onOpenFiles = { showFiles = true },
-            onOpenChanges = { showChanges = true },
-            onOpenMissionSettings = { showMissionSettingsDialog = true },
-            onOpenShare = { showShareDialog = true },
+            onOpenFiles = { uiFlags.showFiles = true },
+            onOpenChanges = { uiFlags.showChanges = true },
+            onOpenMissionSettings = { uiFlags.showMissionSettingsDialog = true },
+            onOpenShare = { uiFlags.showShareDialog = true },
             onOpenRename = { draft ->
-                renameDraft = draft
-                showRenameDialog = true
+                uiFlags.renameDraft = draft
+                uiFlags.showRenameDialog = true
             },
             onOpenDocuments = onOpenDocuments,
             onStartSideAgent = { session -> sideAgentSession = session },
             onOpenCloudHandoff = { fallbackBackend ->
                 initialHandoffBackend = fallbackBackend
-                showAgentPicker = true
+                uiFlags.showAgentPicker = true
             },
             onRunCommand = { cmd -> runMissionCommand(cmd, "") },
-            onSetCommandBanner = { commandBanner = it },
+            onSetCommandBanner = { uiFlags.commandBanner = it },
             onStopMission = { stopMission() },
             onRefreshAfterStatus = { id ->
                 core.refreshMissionsQuietly()
@@ -2653,7 +2656,7 @@ fun OrbConversationPage(
                             turn = turn,
                             workspaceId = selectedWorkspaceId.takeIf { it.isNotEmpty() },
                             core = core,
-                            onPreviewFile = { previewFilePath = it }
+                            onPreviewFile = { uiFlags.previewFilePath = it }
                         )
                     }
                     is OrbTurn.Assistant -> {
@@ -2685,7 +2688,7 @@ fun OrbConversationPage(
                         ) {
                             OrbWorkFoldView(
                                 fold = turn,
-                                onPreviewFile = { previewFilePath = it },
+                                onPreviewFile = { uiFlags.previewFilePath = it },
                                 onForceSlot = if (turn.isLive && canForceSlot) ({ forceSlotNow() }) else null,
                                 forceSlotPending = isForcingSlot
                             )
@@ -2703,7 +2706,7 @@ fun OrbConversationPage(
                     OrbTurnChangesCard(
                         files = changedFiles,
                         prUrl = prUrl,
-                        onPreviewFile = { previewFilePath = it },
+                        onPreviewFile = { uiFlags.previewFilePath = it },
                         onOpenPr = { url ->
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                         }
@@ -2952,7 +2955,7 @@ fun OrbConversationPage(
             selectedSkillNames = selectedSkillNames,
             skillCatalogError = skillCatalogError,
             onRunMissionCommand = { cmd -> runMissionCommand(cmd, "") },
-            commandBanner = commandBanner,
+            commandBanner = uiFlags.commandBanner,
             followUps = followUps,
             editingQueuedId = editingQueuedId,
             onEditingQueuedIdChange = { editingQueuedId = it },
@@ -2979,18 +2982,18 @@ fun OrbConversationPage(
             selectedModel = selectedModel,
             onOpenAgentPicker = {
                 initialHandoffBackend = null
-                showAgentPicker = true
+                uiFlags.showAgentPicker = true
             },
             isLive = isLive,
             remoteGoalPhase = remoteGoalPhase,
-            isStopping = isStopping,
+            isStopping = uiFlags.isStopping,
             onStopMission = { stopMission() },
             onSendTurn = { sendTurn() }
         )
     }
 
     OrbConversationAgentSheetHost(
-        showAgentPicker = showAgentPicker,
+        showAgentPicker = uiFlags.showAgentPicker,
         initialHandoffBackend = initialHandoffBackend,
         core = core,
         scope = scope,
@@ -3055,7 +3058,7 @@ fun OrbConversationPage(
         onUserExplicitlyPickedAgent = { userExplicitlyPickedAgent = true },
         onPersistMissionModel = { persistMissionModelIfNeeded(it) },
         onDismiss = {
-            showAgentPicker = false
+            uiFlags.showAgentPicker = false
             initialHandoffBackend = null
         }
     )
@@ -3074,31 +3077,31 @@ fun OrbConversationPage(
             currentMission = child
         },
         onDismissSideAgent = { sideAgentSession = null },
-        commandBanner = commandBanner,
-        onClearCommandBanner = { commandBanner = null },
+        commandBanner = uiFlags.commandBanner,
+        onClearCommandBanner = { uiFlags.commandBanner = null },
         fileRef = fileRef,
         onDismissFileRef = { fileRef = null },
-        showFiles = showFiles,
-        onDismissFiles = { showFiles = false },
-        showChanges = showChanges,
+        showFiles = uiFlags.showFiles,
+        onDismissFiles = { uiFlags.showFiles = false },
+        showChanges = uiFlags.showChanges,
         onRestoredChanges = { if (missionId != null) scope.launch { loadHistory(missionId) } },
-        onDismissChanges = { showChanges = false },
-        showShareDialog = showShareDialog,
-        onDismissShareDialog = { showShareDialog = false },
-        showMissionSettingsDialog = showMissionSettingsDialog,
-        onDismissMissionSettingsDialog = { showMissionSettingsDialog = false },
-        showRenameDialog = showRenameDialog,
-        renameDraft = renameDraft,
-        onRenameDraftChange = { renameDraft = it },
-        onDismissRenameDialog = { showRenameDialog = false },
+        onDismissChanges = { uiFlags.showChanges = false },
+        showShareDialog = uiFlags.showShareDialog,
+        onDismissShareDialog = { uiFlags.showShareDialog = false },
+        showMissionSettingsDialog = uiFlags.showMissionSettingsDialog,
+        onDismissMissionSettingsDialog = { uiFlags.showMissionSettingsDialog = false },
+        showRenameDialog = uiFlags.showRenameDialog,
+        renameDraft = uiFlags.renameDraft,
+        onRenameDraftChange = { uiFlags.renameDraft = it },
+        onDismissRenameDialog = { uiFlags.showRenameDialog = false },
         onRenamedTitle = { next ->
             currentMission?.let { cur ->
                 currentMission = OrbRow(cur.id, cur.raw.toMutableMap().apply { put("title", next) })
             }
         },
         onErrorMessageChanged = { errorMessage = it },
-        previewFilePath = previewFilePath,
-        onDismissPreviewFile = { previewFilePath = null }
+        previewFilePath = uiFlags.previewFilePath,
+        onDismissPreviewFile = { uiFlags.previewFilePath = null }
     )
 }
 
