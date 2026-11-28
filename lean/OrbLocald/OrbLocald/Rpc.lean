@@ -4581,6 +4581,11 @@ private def postCoreJson
       | .error e => lastNetErr := e
   return .error s!"error sending request ({subPath}): {lastNetErr}"
 
+private def terminalStatusForLocalRun (rs : OrbBin.ClaudeControl.LocalRunState) : String :=
+  if rs.stopping || rs.exitCode? == some 137 || rs.exitCode? == some 143 then "interrupted"
+  else if rs.error?.isSome || (rs.exitCode?.isSome && rs.exitCode? != some 0) then "failed"
+  else "awaiting_user"
+
 private def settleCoreClientRunReceipt
     (st : LocaldState)
     (missionId : String)
@@ -4588,13 +4593,31 @@ private def settleCoreClientRunReceipt
     (tok : String)
     (runId : String)
     (gen : UInt64)
+    (status : String := "interrupted")
+    (assistantText : String := "")
     : IO (Except String Unit) := do
+  let trimmedText := assistantText.trimAscii.toString
+  if !trimmedText.isEmpty then
+    let txPayload : JVal := .obj #[
+      ("id", .str runId),
+      ("role", .str "assistant"),
+      ("content", .str assistantText),
+      ("run_id", .str runId),
+      ("generation", JVal.uint64 gen)
+    ]
+    let txHdr := #[("Idempotency-Key", s!"tx:{missionId}:{runId}")]
+    match ← postCoreJson st apiUrl tok s!"/api/control/missions/{missionId}/client-transcript" txPayload txHdr with
+    | .error e => return .error e
+    | .ok (txStatus, txBody) =>
+      if !(200 ≤ txStatus && txStatus < 300) then
+        let det := ((String.fromUTF8? txBody).getD "").trimAscii.toString.take 240 |>.toString
+        return .error s!"Could not deliver finished local transcript ({txStatus}): {det}"
   let settlePayload : JVal := .obj #[
-    ("status", .str "interrupted"),
+    ("status", .str status),
     ("run_id", .str runId),
     ("generation", JVal.uint64 gen)
   ]
-  let idemHdr := #[("Idempotency-Key", s!"cstatus:{missionId}:{runId}:interrupted")]
+  let idemHdr := #[("Idempotency-Key", s!"cstatus:{missionId}:{runId}:{status}")]
   match ← postCoreJson st apiUrl tok s!"/api/control/missions/{missionId}/client-status" settlePayload idemHdr with
   | .error e => return .error e
   | .ok (setStatus, setBody) =>
@@ -4638,9 +4661,28 @@ private def reconcileCoreClientRunIfSupported
           | return .error "Invalid previous run receipt"
         let some prevGen := inspJv.fieldUInt64? "generation"
           | return .error "Invalid previous run receipt"
-        match ← settleCoreClientRunReceipt st missionId apiUrl tok prevRunId prevGen with
+        let mgr ← ensureWarmManager stRef
+        let (settleStatus, settleText) ← match ← OrbBin.ClaudeControl.getRunState? mgr missionId with
+          | some rs =>
+            if rs.done && rs.generation == prevGen then
+              pure (terminalStatusForLocalRun rs, rs.text)
+            else
+              pure ("interrupted", "")
+          | none => pure ("interrupted", "")
+        match ← settleCoreClientRunReceipt st missionId apiUrl tok prevRunId prevGen settleStatus settleText with
         | .error e => return .error e
-        | .ok () => return .ok (some true)
+        | .ok () =>
+          let (stSettled, originsChanged) ← stRef.modifyGet fun s =>
+            let changed := s.localOrigins.any fun r =>
+              r.id == missionId && !r.localRunActive && r.status == "active"
+            let nextOrigins := s.localOrigins.map fun r =>
+              if r.id == missionId && !r.localRunActive && r.status == "active" then
+                { r with status := settleStatus }
+              else r
+            let s' := { s with localOrigins := nextOrigins }
+            ((s', changed), s')
+          if originsChanged then persistOriginsSnapshot stSettled
+          return .ok (some true)
     let det := ((String.fromUTF8? inspBody).getD "").trimAscii.toString.take 240 |>.toString
     if inspStatus == 409 && (det.splitOn "No active run on this computer").length > 1 then
       return .ok (some false)
@@ -7425,6 +7467,9 @@ def dispatchRpcCommand (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
         { s with bindingsEntries := kept.push (targetMissionId, preVal) }
     if shouldSpawnProcess && !harness.isEmpty then
       let mgr ← ensureWarmManager stRef
+      let settledAcquired := acquiredCoreReceipt
+      let settledRunId := runReceiptId
+      let settledGen := nextGen
       let cbs : OrbBin.ClaudeControl.HarnessCallbacks := {
         onOutputEvent := fun ev => do
           stRef.modify fun s => s.publishChannelEvent "local_agents" ev (some targetMissionId)
@@ -7442,10 +7487,7 @@ def dispatchRpcCommand (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
             | .error _ => s
         onTurnFinished := fun finalRs => do
           let finIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
-          let termStatus :=
-            if finalRs.stopping || finalRs.exitCode? == some 137 || finalRs.exitCode? == some 143 then "interrupted"
-            else if finalRs.error?.isSome || (finalRs.exitCode?.isSome && finalRs.exitCode? != some 0) then "failed"
-            else "awaiting_user"
+          let termStatus := terminalStatusForLocalRun finalRs
           let cleanTurnErr := finalRs.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
           let (stFin, bindChangedFin) ← stRef.modifyGet fun (s : LocaldState) =>
             let nextOrigins := s.localOrigins.map fun row =>
@@ -7489,6 +7531,11 @@ def dispatchRpcCommand (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
           if needsCoreSync then
             discard <| IO.asTask do
               syncLocalOriginToCore stRef targetMissionId epRaw tokRaw 2
+          else if settledAcquired && !tokRaw.trimAscii.toString.isEmpty && epRaw.trimAscii.toString.startsWith "https://" then
+            discard <| IO.asTask do
+              discard <| settleCoreClientRunReceipt
+                stFin targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString
+                settledRunId settledGen termStatus finalRs.text
       }
       match ← OrbBin.ClaudeControl.startHarnessTurn
           mgr targetMissionId harness binPath cwd deliveredPrompt nextGen
