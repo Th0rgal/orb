@@ -22,11 +22,13 @@
        the 5 slices over `R3WorldState`.
 -/
 import Orb.Lifecycle
+import Orb.LifecycleEffectFence
 
 namespace Orb.LifecycleSpec
 
 open Orb.Spec
 open Orb.Lifecycle
+open Orb.LifecycleEffectFence
 
 private theorem u8_eq_of_toNat (a : UInt8) (n : Nat) (hn : n < 256) (h : a.toNat = n) :
     a = UInt8.ofNat n := by
@@ -1474,5 +1476,359 @@ theorem r3_specBlocks_pairwise_commute
     · intro w0 _; cases w0; rfl
     · intro w0 _; cases w0; rfl
     · intro w0 _ _; cases w0; rfl
+
+/-! ## 7. Category C2: Pure Lifecycle Effect Fencing (#2176, #2276, 837f5a988, f7bec9812) -/
+
+export Orb.LifecycleEffectFence
+  (isBusyMissionStatus isArchivedMissionStatus isSettledOrTerminalStatus
+   admitRemoteDispatch admitLateRemoteCancel admitArchiveFence)
+
+/-- Busy/live mission statuses and settled/terminal mission statuses are strictly disjoint. -/
+theorem settled_status_not_busy (status : String)
+    (hSettled : isSettledOrTerminalStatus status = true) :
+    isBusyMissionStatus status = false := by
+  unfold isSettledOrTerminalStatus at hSettled
+  simp only [Bool.or_eq_true, beq_iff_eq] at hSettled
+  rcases hSettled with ((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl <;> decide
+
+/-- Observable admission contract for `admitRemoteDispatch`. -/
+def RemoteDispatchAllowed
+    (missionStatus activeJobId : String) (missionGen reqGen : Nat) : Prop :=
+  isBusyMissionStatus missionStatus = false ∧
+  isArchivedMissionStatus missionStatus = false ∧
+  activeJobId = "" ∧
+  missionGen = reqGen
+
+/-- Observable admission contract for `admitLateRemoteCancel`. -/
+def LateRemoteCancelAllowed
+    (missionStatus : String) (missionGen cancelGen : Nat)
+    (currentJobId cancelJobId : String) : Prop :=
+  isBusyMissionStatus missionStatus = true ∧
+  missionGen = cancelGen ∧
+  cancelJobId ≠ "" ∧
+  currentJobId = cancelJobId
+
+/-- Observable admission contract for `admitArchiveFence`. -/
+def ArchiveFenceAllowed
+    (missionStatus : String) (liveChildrenCount unreapedStopCount : Nat)
+    (pendingTurnAccepted : Bool) : Prop :=
+  isBusyMissionStatus missionStatus = false ∧
+  liveChildrenCount = 0 ∧
+  unreapedStopCount = 0 ∧
+  pendingTurnAccepted = false
+
+theorem admitRemoteDispatch_iff
+    (missionStatus activeJobId : String) (missionGen reqGen : Nat) :
+    admitRemoteDispatch missionStatus activeJobId missionGen reqGen = true ↔
+      RemoteDispatchAllowed missionStatus activeJobId missionGen reqGen := by
+  unfold admitRemoteDispatch RemoteDispatchAllowed
+  simp [Bool.and_eq_true, beq_iff_eq, and_assoc]
+
+theorem admitLateRemoteCancel_iff
+    (missionStatus : String) (missionGen cancelGen : Nat)
+    (currentJobId cancelJobId : String) :
+    admitLateRemoteCancel missionStatus missionGen cancelGen currentJobId cancelJobId = true ↔
+      LateRemoteCancelAllowed missionStatus missionGen cancelGen currentJobId cancelJobId := by
+  unfold admitLateRemoteCancel LateRemoteCancelAllowed
+  simp [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, and_assoc]
+
+theorem admitArchiveFence_iff
+    (missionStatus : String) (liveChildrenCount unreapedStopCount : Nat)
+    (pendingTurnAccepted : Bool) :
+    admitArchiveFence missionStatus liveChildrenCount unreapedStopCount pendingTurnAccepted = true ↔
+      ArchiveFenceAllowed missionStatus liveChildrenCount unreapedStopCount pendingTurnAccepted := by
+  unfold admitArchiveFence ArchiveFenceAllowed
+  simp [Bool.and_eq_true, beq_iff_eq, and_assoc]
+
+/-- Category C2 (#2276): `admitRemoteDispatch` never admits a second concurrent job
+    when `activeJobId` is non-empty, when `missionStatus` is busy/archived, or when
+    `missionGen ≠ reqGen`. -/
+theorem remote_dispatch_unique_live_job
+    (missionStatus activeJobId : String) (missionGen reqGen : Nat)
+    (h : activeJobId ≠ "" ∨ isBusyMissionStatus missionStatus = true ∨
+         isArchivedMissionStatus missionStatus = true ∨ missionGen ≠ reqGen) :
+    admitRemoteDispatch missionStatus activeJobId missionGen reqGen = false := by
+  apply Bool.eq_false_iff.mpr
+  intro hadm
+  rcases (admitRemoteDispatch_iff missionStatus activeJobId missionGen reqGen).mp hadm with
+    ⟨hNotBusy, hNotArch, hEmpty, hGen⟩
+  rcases h with hNonEmpty | hBusy | hArch | hNeGen
+  · exact hNonEmpty hEmpty
+  · rw [hBusy] at hNotBusy; contradiction
+  · rw [hArch] at hNotArch; contradiction
+  · exact hNeGen hGen
+
+/-- Category C2 (#2176): `admitLateRemoteCancel` returns `false` on any terminal/settled
+    mission status, any stale generation (`cancelGen < missionGen`), or any mismatched
+    job ID (`cancelJobId ≠ currentJobId`). -/
+theorem late_cancel_never_overwrites_settled_or_newer_gen
+    (missionStatus : String) (missionGen cancelGen : Nat)
+    (currentJobId cancelJobId : String)
+    (h : isSettledOrTerminalStatus missionStatus = true ∨
+         cancelGen < missionGen ∨
+         cancelJobId ≠ currentJobId) :
+    admitLateRemoteCancel missionStatus missionGen cancelGen currentJobId cancelJobId = false := by
+  apply Bool.eq_false_iff.mpr
+  intro hadm
+  rcases (admitLateRemoteCancel_iff missionStatus missionGen cancelGen currentJobId cancelJobId).mp hadm with
+    ⟨hBusy, hGen, _, hJob⟩
+  rcases h with hSettled | hLt | hNeJob
+  · have hNotBusy := settled_status_not_busy missionStatus hSettled
+    rw [hBusy] at hNotBusy
+    contradiction
+  · omega
+  · exact hNeJob hJob.symm
+
+/-- Category C2 (837f5a988 / f7bec9812): `admitArchiveFence` returns `false` whenever
+    the mission status is busy, live children exist (`liveChildrenCount > 0`), Stop still
+    has unreaped children (`unreapedStopCount > 0`), or an accepted-but-uninserted turn
+    exists (`pendingTurnAccepted = true`). -/
+theorem archive_fence_blocks_live_or_unreaped
+    (missionStatus : String) (liveChildrenCount unreapedStopCount : Nat)
+    (pendingTurnAccepted : Bool)
+    (h : isBusyMissionStatus missionStatus = true ∨
+         liveChildrenCount > 0 ∨
+         unreapedStopCount > 0 ∨
+         pendingTurnAccepted = true) :
+    admitArchiveFence missionStatus liveChildrenCount unreapedStopCount pendingTurnAccepted = false := by
+  apply Bool.eq_false_iff.mpr
+  intro hadm
+  rcases (admitArchiveFence_iff missionStatus liveChildrenCount unreapedStopCount pendingTurnAccepted).mp hadm with
+    ⟨hNotBusy, hLive0, hUnreaped0, hPendFalse⟩
+  rcases h with hBusy | hLive | hUnreaped | hPend
+  · rw [hBusy] at hNotBusy; contradiction
+  · omega
+  · omega
+  · rw [hPend] at hPendFalse; contradiction
+
+/-- Reachable positive witnesses confirming each Category C2 gate is non-vacuous. -/
+theorem c2_fencing_positive_witnesses :
+    admitRemoteDispatch "awaiting_user" "" 1 1 = true ∧
+    admitLateRemoteCancel "active" 2 2 "job-2" "job-2" = true ∧
+    admitArchiveFence "completed" 0 0 false = true := by
+  decide
+
+/-! ### Two-Sided Regressions & Meaningful Mutants (Category C2) -/
+
+/-- Plain Lean contract for any remote-dispatch admission gate. -/
+def RemoteDispatchContract (fn : String → String → Nat → Nat → Bool) : Prop :=
+  ∀ status activeJobId mGen reqGen,
+    fn status activeJobId mGen reqGen = true →
+    RemoteDispatchAllowed status activeJobId mGen reqGen
+
+/-- Exploit predicate: a dispatch gate admits a concurrent job on a busy mission or with
+    an already-live job ID (#2276). -/
+def ConcurrentRemoteDispatchBug (fn : String → String → Nat → Nat → Bool) : Prop :=
+  ∃ status activeJobId mGen reqGen,
+    (activeJobId ≠ "" ∨ isBusyMissionStatus status = true) ∧
+    fn status activeJobId mGen reqGen = true
+
+theorem admitRemoteDispatch_satisfies_contract :
+    RemoteDispatchContract admitRemoteDispatch := fun s j mg rg h =>
+  (admitRemoteDispatch_iff s j mg rg).mp h
+
+theorem remote_dispatch_contract_forbids_concurrent_job
+    (fn : String → String → Nat → Nat → Bool)
+    (hSpec : RemoteDispatchContract fn) :
+    ¬ ConcurrentRemoteDispatchBug fn := by
+  rintro ⟨s, j, mg, rg, hBad, hAdm⟩
+  rcases hSpec s j mg rg hAdm with ⟨hNotBusy, _, hEmpty, _⟩
+  rcases hBad with hNe | hBusy
+  · exact hNe hEmpty
+  · rw [hBusy] at hNotBusy; contradiction
+
+/-- Buggy mutant 1 (exact pre-#2276 regression): only fences an `"uncertain"` job tag,
+    allowing a second concurrent remote job to launch while a live running job is active. -/
+def admitRemoteDispatchMutantOnlyUncertainJob
+    (missionStatus : String) (activeJobId : String) (missionGen reqGen : Nat) : Bool :=
+  !isBusyMissionStatus missionStatus &&
+  !isArchivedMissionStatus missionStatus &&
+  activeJobId != "uncertain" &&
+  missionGen == reqGen
+
+theorem admitRemoteDispatchMutantOnlyUncertainJob_hits_bug :
+    ConcurrentRemoteDispatchBug admitRemoteDispatchMutantOnlyUncertainJob := by
+  refine ⟨"awaiting_user", "job-live-1", 1, 1, Or.inl (by decide), ?_⟩
+  decide
+
+theorem admitRemoteDispatchMutantOnlyUncertainJob_not_contract :
+    ¬ RemoteDispatchContract admitRemoteDispatchMutantOnlyUncertainJob :=
+  fun hSpec =>
+    remote_dispatch_contract_forbids_concurrent_job
+      admitRemoteDispatchMutantOnlyUncertainJob hSpec
+      admitRemoteDispatchMutantOnlyUncertainJob_hits_bug
+
+/-- Buggy mutant 2 (#2276): omits checking `!isBusyMissionStatus missionStatus`, allowing
+    concurrent dispatch onto an already-active mission before its job row is recorded. -/
+def admitRemoteDispatchMutantDropBusyStatus
+    (missionStatus : String) (activeJobId : String) (missionGen reqGen : Nat) : Bool :=
+  !isArchivedMissionStatus missionStatus &&
+  activeJobId == "" &&
+  missionGen == reqGen
+
+theorem admitRemoteDispatchMutantDropBusyStatus_hits_bug :
+    ConcurrentRemoteDispatchBug admitRemoteDispatchMutantDropBusyStatus := by
+  refine ⟨"active", "", 1, 1, Or.inr (by decide), ?_⟩
+  decide
+
+theorem admitRemoteDispatchMutantDropBusyStatus_not_contract :
+    ¬ RemoteDispatchContract admitRemoteDispatchMutantDropBusyStatus :=
+  fun hSpec =>
+    remote_dispatch_contract_forbids_concurrent_job
+      admitRemoteDispatchMutantDropBusyStatus hSpec
+      admitRemoteDispatchMutantDropBusyStatus_hits_bug
+
+/-- Plain Lean contract for any late-remote-cancel admission gate. -/
+def LateRemoteCancelContract (fn : String → Nat → Nat → String → String → Bool) : Prop :=
+  ∀ status mGen cGen curJob canJob,
+    fn status mGen cGen curJob canJob = true →
+    LateRemoteCancelAllowed status mGen cGen curJob canJob
+
+/-- Exploit predicate: a late-cancel gate admits overwriting a settled/terminal mission,
+    a newer generation (`cancelGen < missionGen`), or a mismatched job ID (#2176). -/
+def LateCancelOverwriteBug (fn : String → Nat → Nat → String → String → Bool) : Prop :=
+  ∃ status mGen cGen curJob canJob,
+    (isSettledOrTerminalStatus status = true ∨ cGen < mGen ∨ canJob ≠ curJob) ∧
+    fn status mGen cGen curJob canJob = true
+
+theorem admitLateRemoteCancel_satisfies_contract :
+    LateRemoteCancelContract admitLateRemoteCancel := fun s mg cg cj kj h =>
+  (admitLateRemoteCancel_iff s mg cg cj kj).mp h
+
+theorem late_cancel_contract_forbids_overwrite
+    (fn : String → Nat → Nat → String → String → Bool)
+    (hSpec : LateRemoteCancelContract fn) :
+    ¬ LateCancelOverwriteBug fn := by
+  rintro ⟨s, mg, cg, cj, kj, hBad, hAdm⟩
+  rcases hSpec s mg cg cj kj hAdm with ⟨hBusy, hGen, _, hJob⟩
+  rcases hBad with hSettled | hLt | hNeJob
+  · have hNotBusy := settled_status_not_busy s hSettled
+    rw [hBusy] at hNotBusy
+    contradiction
+  · omega
+  · exact hNeJob hJob.symm
+
+/-- Buggy mutant 3 (#2176): checks `cancelGen ≤ missionGen` instead of exact generation
+    equality, allowing a delayed cancel from an older generation (`cancelGen < missionGen`)
+    to clobber a newer active turn. -/
+def admitLateRemoteCancelMutantAllowOlderGen
+    (missionStatus : String) (missionGen cancelGen : Nat)
+    (currentJobId cancelJobId : String) : Bool :=
+  isBusyMissionStatus missionStatus &&
+  cancelGen ≤ missionGen &&
+  cancelJobId != "" &&
+  currentJobId == cancelJobId
+
+theorem admitLateRemoteCancelMutantAllowOlderGen_hits_bug :
+    LateCancelOverwriteBug admitLateRemoteCancelMutantAllowOlderGen := by
+  refine ⟨"active", 2, 1, "job-2", "job-2", Or.inr (Or.inl (by decide)), ?_⟩
+  decide
+
+theorem admitLateRemoteCancelMutantAllowOlderGen_not_contract :
+    ¬ LateRemoteCancelContract admitLateRemoteCancelMutantAllowOlderGen :=
+  fun hSpec =>
+    late_cancel_contract_forbids_overwrite
+      admitLateRemoteCancelMutantAllowOlderGen hSpec
+      admitLateRemoteCancelMutantAllowOlderGen_hits_bug
+
+/-- Buggy mutant 4 (exact pre-#2176 regression): rejects only `"cancelled"`/`"interrupted"`
+    instead of all settled/terminal statuses, allowing a late remote cancel to overwrite a
+    `"completed"` turn. -/
+def admitLateRemoteCancelMutantPre2176
+    (missionStatus : String) (missionGen cancelGen : Nat)
+    (currentJobId cancelJobId : String) : Bool :=
+  missionStatus != "cancelled" &&
+  missionStatus != "interrupted" &&
+  missionGen == cancelGen &&
+  cancelJobId != "" &&
+  currentJobId == cancelJobId
+
+theorem admitLateRemoteCancelMutantPre2176_hits_bug :
+    LateCancelOverwriteBug admitLateRemoteCancelMutantPre2176 := by
+  refine ⟨"completed", 1, 1, "job-1", "job-1", Or.inl (by decide), ?_⟩
+  decide
+
+theorem admitLateRemoteCancelMutantPre2176_not_contract :
+    ¬ LateRemoteCancelContract admitLateRemoteCancelMutantPre2176 :=
+  fun hSpec =>
+    late_cancel_contract_forbids_overwrite
+      admitLateRemoteCancelMutantPre2176 hSpec
+      admitLateRemoteCancelMutantPre2176_hits_bug
+
+/-- Plain Lean contract for any archive fencing gate. -/
+def ArchiveFenceContract (fn : String → Nat → Nat → Bool → Bool) : Prop :=
+  ∀ status live unreaped pending,
+    fn status live unreaped pending = true →
+    ArchiveFenceAllowed status live unreaped pending
+
+/-- Exploit predicate: an archive gate admits archiving while the mission is busy,
+    while live or unreaped-stop children exist (837f5a988), or while a turn is accepted
+    but not yet inserted (f7bec9812). -/
+def ArchiveRaceBug (fn : String → Nat → Nat → Bool → Bool) : Prop :=
+  ∃ status live unreaped pending,
+    (isBusyMissionStatus status = true ∨ live > 0 ∨ unreaped > 0 ∨ pending = true) ∧
+    fn status live unreaped pending = true
+
+theorem admitArchiveFence_satisfies_contract :
+    ArchiveFenceContract admitArchiveFence := fun s l u p h =>
+  (admitArchiveFence_iff s l u p).mp h
+
+theorem archive_fence_contract_forbids_race
+    (fn : String → Nat → Nat → Bool → Bool)
+    (hSpec : ArchiveFenceContract fn) :
+    ¬ ArchiveRaceBug fn := by
+  rintro ⟨s, l, u, p, hBad, hAdm⟩
+  rcases hSpec s l u p hAdm with ⟨hNotBusy, hLive0, hUnreaped0, hPendFalse⟩
+  rcases hBad with hBusy | hLive | hUnreaped | hPend
+  · rw [hBusy] at hNotBusy; contradiction
+  · omega
+  · omega
+  · rw [hPend] at hPendFalse; contradiction
+
+/-- Buggy mutant 5 (exact 837f5a988 regression): bypasses `unreapedStopCount == 0` once
+    the mission status flips to `"interrupted"`, allowing Archive before Stop reaps its
+    claimed children. -/
+def admitArchiveFenceMutantIgnoreUnreapedOnStop
+    (missionStatus : String) (liveChildrenCount : Nat)
+    (unreapedStopCount : Nat) (pendingTurnAccepted : Bool) : Bool :=
+  !isBusyMissionStatus missionStatus &&
+  liveChildrenCount == 0 &&
+  (unreapedStopCount == 0 || missionStatus == "interrupted") &&
+  !pendingTurnAccepted
+
+theorem admitArchiveFenceMutantIgnoreUnreapedOnStop_hits_bug :
+    ArchiveRaceBug admitArchiveFenceMutantIgnoreUnreapedOnStop := by
+  refine ⟨"interrupted", 0, 1, false, Or.inr (Or.inr (Or.inl (by decide))), ?_⟩
+  decide
+
+theorem admitArchiveFenceMutantIgnoreUnreapedOnStop_not_contract :
+    ¬ ArchiveFenceContract admitArchiveFenceMutantIgnoreUnreapedOnStop :=
+  fun hSpec =>
+    archive_fence_contract_forbids_race
+      admitArchiveFenceMutantIgnoreUnreapedOnStop hSpec
+      admitArchiveFenceMutantIgnoreUnreapedOnStop_hits_bug
+
+/-- Buggy mutant 6 (exact f7bec9812 regression): only blocks a pending accepted turn when
+    a live run row has already been inserted (`liveChildrenCount > 0`), allowing a stale
+    Archive to race between turn acceptance and run insertion. -/
+def admitArchiveFenceMutantPendingOnlyIfLiveRun
+    (missionStatus : String) (liveChildrenCount : Nat)
+    (unreapedStopCount : Nat) (pendingTurnAccepted : Bool) : Bool :=
+  !isBusyMissionStatus missionStatus &&
+  liveChildrenCount == 0 &&
+  unreapedStopCount == 0 &&
+  !(pendingTurnAccepted && liveChildrenCount > 0)
+
+theorem admitArchiveFenceMutantPendingOnlyIfLiveRun_hits_bug :
+    ArchiveRaceBug admitArchiveFenceMutantPendingOnlyIfLiveRun := by
+  refine ⟨"awaiting_user", 0, 0, true, Or.inr (Or.inr (Or.inr rfl)), ?_⟩
+  decide
+
+theorem admitArchiveFenceMutantPendingOnlyIfLiveRun_not_contract :
+    ¬ ArchiveFenceContract admitArchiveFenceMutantPendingOnlyIfLiveRun :=
+  fun hSpec =>
+    archive_fence_contract_forbids_race
+      admitArchiveFenceMutantPendingOnlyIfLiveRun hSpec
+      admitArchiveFenceMutantPendingOnlyIfLiveRun_hits_bug
 
 end Orb.LifecycleSpec

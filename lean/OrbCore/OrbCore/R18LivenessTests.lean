@@ -1,3 +1,4 @@
+import Orb.LifecycleEffectFence
 import OrbCore.Control
 import OrbCore.Managed
 import OrbCore.Store
@@ -1475,6 +1476,137 @@ def testMcpAndQueueContracts (root : String) : IO Unit := do
     closeCoreStore store
     discard <| (IO.FS.removeDirAll workDir).toBaseIO
 
+/-- Category C2 runtime fencing regressions (#2176, #2276, 837f5a988, f7bec9812):
+    exercises `admitRemoteDispatch`, `admitLateRemoteCancel`, and `admitArchiveFence`
+    both directly and through `RemoteDispatch` SQLite transactions. -/
+def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
+  -- 1. Pure executable gate sanity (positive + negative boundaries)
+  check (Orb.LifecycleEffectFence.admitRemoteDispatch "awaiting_user" "" 1 1)
+    "C2: admitRemoteDispatch admits idle mission with empty activeJobId and matching gen"
+  check (!Orb.LifecycleEffectFence.admitRemoteDispatch "active" "" 1 1)
+    "C2: admitRemoteDispatch rejects busy mission"
+  check (!Orb.LifecycleEffectFence.admitRemoteDispatch "awaiting_user" "job-live" 1 1)
+    "C2: admitRemoteDispatch rejects non-empty activeJobId"
+  check (!Orb.LifecycleEffectFence.admitRemoteDispatch "awaiting_user" "" 2 1)
+    "C2: admitRemoteDispatch rejects mismatched generation"
+  check (Orb.LifecycleEffectFence.admitLateRemoteCancel "active" 2 2 "job-2" "job-2")
+    "C2: admitLateRemoteCancel admits matching live job and generation"
+  check (!Orb.LifecycleEffectFence.admitLateRemoteCancel "completed" 2 2 "job-2" "job-2")
+    "C2: admitLateRemoteCancel rejects settled completed mission (#2176)"
+  check (!Orb.LifecycleEffectFence.admitLateRemoteCancel "awaiting_user" 2 2 "job-2" "job-2")
+    "C2: admitLateRemoteCancel rejects settled awaiting_user mission (#2176)"
+  check (!Orb.LifecycleEffectFence.admitLateRemoteCancel "active" 3 2 "job-2" "job-2")
+    "C2: admitLateRemoteCancel rejects stale generation cancelGen < missionGen"
+  check (!Orb.LifecycleEffectFence.admitLateRemoteCancel "active" 2 2 "job-new" "job-old")
+    "C2: admitLateRemoteCancel rejects mismatched jobId"
+  check (Orb.LifecycleEffectFence.admitArchiveFence "completed" 0 0 false)
+    "C2: admitArchiveFence admits settled mission with zero live/unreaped children and no pending turn"
+  check (!Orb.LifecycleEffectFence.admitArchiveFence "active" 0 0 false)
+    "C2: admitArchiveFence rejects busy mission status (f7bec9812)"
+  check (!Orb.LifecycleEffectFence.admitArchiveFence "completed" 1 0 false)
+    "C2: admitArchiveFence rejects live children"
+  check (!Orb.LifecycleEffectFence.admitArchiveFence "interrupted" 0 1 false)
+    "C2: admitArchiveFence rejects unreaped Stop-claimed children (837f5a988)"
+  check (!Orb.LifecycleEffectFence.admitArchiveFence "awaiting_user" 0 0 true)
+    "C2: admitArchiveFence rejects accepted-but-uninserted turn (f7bec9812)"
+
+  -- 2. End-to-end SQLite + RemoteDispatch decision-site enforcement
+  let workDir := s!"{root}/c2-fencing"
+  IO.FS.createDirAll workDir
+  let .ok store ← openCoreStore s!"{workDir}/store" 0 "prod"
+    | throw (IO.userError "C2: open store failed")
+  try
+    let .ok () ← ensureQueueContSchema store
+      | throw (IO.userError "C2: ensureQueueContSchema failed")
+    let nowSec ← coreEpochSec
+    let nowIso := formatEpochIso8601Utc nowSec
+    let remSup ← newRemoteJobSupervisor "c2-fence-jwt-secret-0123456789abcdef" false
+    OrbBin.PosixExt.setenvVar "SANDBOXED_REMOTE_NODES" "mockc2=http://127.0.0.1:9|SANDBOXED_REMOTE_NODE_MOCKC2_TOKEN"
+    OrbBin.PosixExt.setenvVar "SANDBOXED_REMOTE_NODE_MOCKC2_TOKEN" "c2-secret"
+    OrbBin.PosixExt.setenvVar "SANDBOXED_PUBLIC_URL" "http://127.0.0.1:13000"
+    try
+      -- (a) Concurrent remote dispatch fenced on busy mission & generation mismatch (#2276)
+      missionSql store.missionsDb "m-c2-busy" "active" "remote" 2
+      discard <| require (← execParamQuery store.missionsDb
+        "UPDATE missions SET placement_job_id='job-c2-live', tags='[\"remote-node:mockc2\"]' WHERE id='m-c2-busy';" #[])
+      discard <| require (← execParamQuery store.missionsDb
+        ("CREATE TABLE IF NOT EXISTS remote_node_jobs (job_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL DEFAULT '', " ++
+         "node_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'queued', payload_json TEXT NOT NULL DEFAULT '{}', " ++
+         "created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');") #[])
+      discard <| require (← execParamQuery store.missionsDb
+        "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) VALUES('job-c2-live','m-c2-busy','mockc2','running','{}',?1,?1);" #[nowIso])
+      match ← submitRemoteMissionTurn store none none none remSup workDir
+          { missionId := "m-c2-busy", targetNodeId := "mockc2", backend := "codex", prompt := "competing" } nowSec with
+      | .ok j => throw (IO.userError s!"C2: competing dispatch bypassed activeJobId fence: {j}")
+      | .error e =>
+        check (e.startsWith "remote_dispatch_busy:existing_active_job:job-c2-live")
+          s!"C2: active job fenced with remote_dispatch_busy (got {e})"
+
+      -- Generation mismatch on an idle mission also fenced by admitRemoteDispatch
+      missionSql store.missionsDb "m-c2-gen" "awaiting_user" "remote" 3
+      discard <| require (← execParamQuery store.missionsDb
+        "UPDATE missions SET tags='[\"remote-node:mockc2\"]' WHERE id='m-c2-gen';" #[])
+      match ← submitRemoteMissionTurn store none none none remSup workDir
+          { missionId := "m-c2-gen", targetNodeId := "mockc2", backend := "codex",
+            prompt := "stale gen", expectedGeneration? := some 2 } nowSec with
+      | .ok j => throw (IO.userError s!"C2: stale generation dispatch admitted: {j}")
+      | .error e =>
+        check (e.contains "dispatch_generation_mismatch:3:2")
+          s!"C2: stale generation fenced (got {e})"
+
+      -- (b) Late remote cancel never overwrites settled turn, newer gen, or mismatched jobId (#2176)
+      missionSql store.missionsDb "m-c2-settled" "completed" "remote" 2
+      discard <| require (← execParamQuery store.missionsDb
+        "UPDATE missions SET placement_job_id='job-c2-done', terminal_reason='completed' WHERE id='m-c2-settled';" #[])
+      let appliedSettled ← require (← applyLateRemoteCancelFence store none "m-c2-settled" "job-c2-done" "cancelled" "remote_job_cancelled" "" nowIso 2)
+      check (!appliedSettled) "C2: late cancel refused on completed mission (#2176)"
+      check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-settled';") == "completed")
+        "C2: completed mission status untouched after late cancel"
+
+      -- Stale generation & mismatched jobId refused on active mission
+      let appliedStaleGen ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 1)
+      check (!appliedStaleGen) "C2: late cancel refused on stale generation (1 < 2)"
+      let appliedWrongJob ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-old" "cancelled" "remote_job_cancelled" "" nowIso 2)
+      check (!appliedWrongJob) "C2: late cancel refused on mismatched jobId"
+      check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-busy';") == "active")
+        "C2: active mission untouched by stale gen or wrong job cancel"
+
+      -- Matching active job + generation IS admitted
+      let appliedExact ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 2)
+      check appliedExact "C2: matching live cancel admitted"
+      check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-busy';") == "cancelled")
+        "C2: matching live cancel transitioned mission to cancelled"
+
+      -- (c) Archive fence blocks unreaped cancel_requested (837f5a988) and submitting/uncertain pending turn (f7bec9812)
+      missionSql store.missionsDb "m-c2-arch" "interrupted" "remote" 1
+      discard <| require (← execParamQuery store.missionsDb
+        "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) VALUES('job-c2-stop','m-c2-arch','mockc2','cancel_requested','{}',?1,?1);" #[nowIso])
+      match ← archiveRemoteMissionFenced store "m-c2-arch" nowIso with
+      | .ok _ => throw (IO.userError "C2: archive bypassed unreaped cancel_requested stop (837f5a988)")
+      | .error e => check (e == "mission_running") s!"C2: archive blocked by unreaped cancel_requested (got {e})"
+
+      -- Pending submitting/uncertain turn before run insertion also blocks archive (f7bec9812)
+      discard <| require (← execParamQuery store.missionsDb
+        "UPDATE remote_node_jobs SET state='submitting' WHERE job_id='job-c2-stop';" #[])
+      match ← archiveRemoteMissionFenced store "m-c2-arch" nowIso with
+      | .ok _ => throw (IO.userError "C2: archive bypassed pending submitting turn (f7bec9812)")
+      | .error e => check (e == "mission_running") s!"C2: archive blocked by submitting turn (got {e})"
+
+      -- Once the stop is reaped (`cancelled`) and no live/pending turns remain, archive succeeds
+      discard <| require (← execParamQuery store.missionsDb
+        "UPDATE remote_node_jobs SET state='cancelled' WHERE job_id='job-c2-stop';" #[])
+      let archived ← require (← archiveRemoteMissionFenced store "m-c2-arch" nowIso)
+      check (archived.contains "m-c2-arch") "C2: archive succeeds once unreaped stop and pending turn clear"
+      check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-arch';") == "acknowledged")
+        "C2: archived mission transitioned cleanly to acknowledged"
+    finally
+      OrbBin.PosixExt.unsetenvVar "SANDBOXED_REMOTE_NODES"
+      OrbBin.PosixExt.unsetenvVar "SANDBOXED_REMOTE_NODE_MOCKC2_TOKEN"
+      OrbBin.PosixExt.unsetenvVar "SANDBOXED_PUBLIC_URL"
+  finally
+    closeCoreStore store
+    discard <| (IO.FS.removeDirAll workDir).toBaseIO
+
 /-- Run the complete R18 runtime liveness deterministic test suite across all 16 items. -/
 def runAll (root : String) : IO Unit := do
   recoveryAndOrphanReaping s!"{root}/r18-recovery"
@@ -1484,6 +1616,7 @@ def runAll (root : String) : IO Unit := do
   testLiveSseAndWebSocketTransports s!"{root}/r18-transports"
   testContinuationsAndTelemetry s!"{root}/r18-cont-telem"
   testMcpAndQueueContracts s!"{root}/r18-mcp-queue"
+  testCategoryC2LifecycleFencing s!"{root}/r18-c2-fencing"
   IO.println "[PASS] R18LivenessTests: all 16 R18 runtime liveness checks passed"
 
 end OrbCore.R18LivenessTests
