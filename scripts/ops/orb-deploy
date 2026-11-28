@@ -501,10 +501,9 @@ if (( avail_mb < MIN_FREE_MB )); then
   exit 12
 fi
 
+export PATH="$HOME/.elan/bin:/usr/local/bin:$PATH"
 if [[ -n "$REQ_TREE" ]]; then
   TREE="$REQ_TREE"
-elif [[ -d "$HOME/work/orb/.git" ]]; then
-  TREE="$HOME/work/orb"
 else
   TREE="/var/tmp/orb-aarch64-build"
 fi
