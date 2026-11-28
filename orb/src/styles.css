@@ -1803,16 +1803,18 @@ button.fork-trigger:hover { color: var(--fg); }
 .error-notice-icon { flex: none; color: var(--red); margin-top: 2.5px; }
 /* One vertical rhythm for the transcript, measured between what the reader sees.
    Each turn is its own flow-root box that starts with the user bubble. Placing the
-   inter-turn gap below every turn before the last (`:last-child` is always mounted by
-   VirtualTurns) keeps the top of every turn stable at 0px even when older history
-   prepends above it, while giving every following turn the exact same 22px separation
-   whatever ended the turn before it (an answer, a tool group or an error card). Inside
-   a turn every block is one block gap from the next. An answer's own padding (6px
+   inter-turn gap below every turn before the last via an explicit `data-turn-gap`
+   attribute (instead of `:not(:last-child)`, which WebKit can fail to invalidate on
+   the previous last turn under `contain: layout style` when a follow-up appends)
+   keeps the top of every turn stable at 0px even when older history prepends above
+   it, while giving every following turn the exact same 22px separation whatever
+   ended the turn before it (an answer, a tool group or an error card). Inside a
+   turn every block is one block gap from the next. An answer's own padding (6px
    above, 10px below its text) is counted, not added. */
 :root { --tx-turn-gap: 22px; --tx-block-gap: 12px; --tx-tight-gap: 4px; }
 [data-turn-key] > .user { margin-bottom: var(--tx-block-gap); }
 [data-turn-key] > .user:first-child { margin-top: 0; }
-[data-turn-key]:not(:last-child) { padding-bottom: var(--tx-turn-gap); }
+[data-turn-key][data-turn-gap] { padding-bottom: var(--tx-turn-gap); }
 [data-turn-key] > .st-text:last-child > .md { padding-bottom: 0; }
 [data-turn-key] > .st-text:last-child > .md > .md-code-block:last-child { margin-bottom: 0; }
 [data-turn-key] > .st-text:last-child:has(> .md > .md-code-block:last-child) > .response-actions { bottom: -26px; }

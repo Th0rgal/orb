@@ -74,3 +74,41 @@ for (const theme of ["dark", "light"] as const) {
     expect(within.filter((g) => g.gap !== BLOCK_GAP)).toEqual([]);
   });
 }
+
+test("newly sent follow-up immediately gets the 22px inter-turn gap while sending", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await openConversation(page, "dark", [
+    ev(1, "user_message", { content: "Propose a plan" }),
+    ev(2, "assistant_message", { content: "Here is the final plan ready to start." }),
+  ], "completed");
+  await expect(page.getByText("Here is the final plan ready to start.")).toBeVisible({ timeout: 20_000 });
+
+  // Hold the follow-up POST in flight so we inspect the optimistic "Sending…" state.
+  let releasePost!: () => void;
+  await page.route("**/api/control/missions/*/message", async (route) => {
+    await new Promise<void>((resolve) => { releasePost = resolve; });
+    await route.fulfill({ json: { ok: true } });
+  });
+
+  const input = page.getByPlaceholder("Send follow-up");
+  await input.fill("Tu peux y aller");
+  await input.press("Enter");
+  await expect(page.getByText("Tu peux y aller")).toBeVisible({ timeout: 10_000 });
+
+  const state = await page.evaluate(() => {
+    const turns = Array.from(document.querySelectorAll<HTMLElement>("[data-turn-key]"));
+    const prev = turns[turns.length - 2];
+    const next = turns[turns.length - 1];
+    const prevText = prev?.querySelector<HTMLElement>(".st-text .md > *:last-child");
+    const nextBubble = next?.querySelector<HTMLElement>(".user");
+    return {
+      turnCount: turns.length,
+      prevHasGapAttr: prev?.hasAttribute("data-turn-gap") ?? false,
+      nextHasGapAttr: next?.hasAttribute("data-turn-gap") ?? false,
+      gap: prevText && nextBubble ? Math.round(nextBubble.getBoundingClientRect().top - prevText.getBoundingClientRect().bottom) : -1,
+    };
+  });
+
+  releasePost?.();
+  expect(state).toEqual({ turnCount: 2, prevHasGapAttr: true, nextHasGapAttr: false, gap: TURN_GAP });
+});
