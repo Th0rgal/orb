@@ -18,6 +18,12 @@ def run : IO Unit := do
   check (envOf oc "SANDBOXED_PROXY_API_KEY" == some "tok") "opencode gets the mission proxy token"
   let ocCfg := (envOf oc "OPENCODE_CONFIG_CONTENT").getD ""
   check ((ocCfg.splitOn s!"{base}/v1").length > 1) "opencode config points at Core's router"
+  check ((ocCfg.splitOn "\"provider\":").length > 1 &&
+         (ocCfg.splitOn "\"npm\":\"@ai-sdk/openai-compatible\"").length > 1 &&
+         (ocCfg.splitOn "\"options\":").length > 1 &&
+         (ocCfg.splitOn "\"providers\":").length == 1 &&
+         (ocCfg.splitOn "\"update\":").length == 1)
+    "opencode config uses v1/v2-compatible provider/npm/options schema (accepted by both 1.19.x and 2.x)"
   check ((harnessProxySetup "opencode" "" base "tok").model == some "builtin/smart") "opencode defaults to smart"
   check ((harnessProxySetup "opencode" "openai/gpt-6-astra" base "tok").model == some "builtin/openai/gpt-6-astra")
     "a provider model goes through the router, not the host's provider login"

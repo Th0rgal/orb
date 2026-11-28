@@ -493,19 +493,21 @@ private def remoteOpenCodeConfigJson (modelKey proxyBaseUrl : String) (mcpRpcUrl
   ]
   let baseFields : Array (String × JVal) := #[
     ("$schema", .str "https://opencode.ai/config.json"),
-    ("update", .str "disable"),
     ("permission", .obj #[
       ("*", .str "allow"),
       ("external_directory", .obj #[("*", .str "allow")]),
       ("doom_loop", .str "allow"),
       ("read", .obj #[("*", .str "allow")])
     ]),
-    ("providers", .obj #[
+    -- Keep the v1 `provider`/`npm`/`options` schema (and omit v2-only `update: "disable"`):
+    -- OpenCode v2 accepts it cleanly, while OpenCode v1.19.x on fleet workers rejects v2-only
+    -- keys and drops the entire `OPENCODE_CONFIG_CONTENT` (breaking `builtin/smart` & `/btw`).
+    ("provider", .obj #[
       ("builtin", .obj #[
-        ("package", .str "@opencode/ai/providers/openai-compatible"),
+        ("npm", .str "@ai-sdk/openai-compatible"),
         ("name", .str "Builtin"),
         ("models", .obj #[(modelKey, modelEntry)]),
-        ("settings", .obj #[
+        ("options", .obj #[
           ("baseURL", .str s!"{proxyBaseUrl}/v1"),
           ("apiKey", .str "{env:SANDBOXED_PROXY_API_KEY}"),
           ("timeout", .nat 900000)
