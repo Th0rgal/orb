@@ -68,6 +68,7 @@ import {
 } from "../missionCache";
 import { ConversationSkeleton, DelayedTranscriptSkeleton, ActivitySkeleton } from "../Skeleton";
 import { hasOpenTranscriptItems, projectCompletedGoal, settleTranscriptForStoppedMission, stripGoalCompletionMarkers, visibleTranscript, removeUsers, mapUsers, reuseUnchanged } from "../transcriptModel";
+import { isTerminalOrStoppedStatus } from "../clientProjectionMerge";
 import { isFleetNodeOnline } from "../machineLoad";
 import { pollWhileVisible } from "../poll";
 import { contextPct, contextWindow, estimateTokens, formatTokens } from "../missionContext";
@@ -1460,7 +1461,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       }
     }
     const status = mission()?.status?.toLowerCase() ?? "";
-    if (status && !working() && !missionPhase(mission(), false).moving && ["completed", "failed", "not_feasible", "interrupted", "cancelled", "canceled", "acknowledged", "archived"].includes(status)) {
+    if (status && !working() && !missionPhase(mission(), false).moving && isTerminalOrStoppedStatus(status)) {
       return settleTranscriptForStoppedMission(filtered);
     }
     return filtered;

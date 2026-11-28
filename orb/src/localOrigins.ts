@@ -1,5 +1,6 @@
 import { isLive } from "./missionStatus";
 import {getApiUrl,getJwt,connectionVersion,currentCapabilityEpochKey,type Mission} from './api';
+import { mergeConfirmedTitle, parseMetadataUpdatedAt } from "./clientProjectionMerge";
 import {nativeInvoke} from './clientRuns';
 import {note} from './diagnostics';
 // Concurrent list, queue and transcript reads share one native journal scan.
@@ -78,9 +79,19 @@ export function rememberCoreState(local:Mission[],remote:Mission[],observedAt:nu
  const known=new Map(remote.map(mission=>[mission.id,mission]));
  return confirmLocalOrigins(local.flatMap(mission=>{
   const core=known.get(mission.id);
-  if(!core||localPending(mission)||(core.status===mission.status&&(core.title??"")===(mission.title??"")))return [];
+  if(!core||localPending(mission))return [];
+  const mergedTitle=typeof core.title==="string"
+   ? mergeConfirmedTitle(
+       mission.title??"",
+       parseMetadataUpdatedAt(mission.metadata_updated_at),
+       core.title,
+       parseMetadataUpdatedAt(core.metadata_updated_at),
+     ).title
+   : undefined;
+  const titleChanged=mergedTitle!==undefined&&mergedTitle!==(mission.title??"");
+  if(core.status===mission.status&&!titleChanged)return [];
   // An emptied title is a title: dropping it would bring the old name back offline.
-  return [{id:mission.id,status:core.status,...(typeof core.title==="string"?{title:core.title}:{}),observed_at:observedAt}];
+  return [{id:mission.id,status:core.status,...(mergedTitle!==undefined?{title:mergedTitle}:{}),observed_at:observedAt}];
  }));
 }
 /** Lists leave out archived rows. Ask Core about synchronized journal missions it did not list. */

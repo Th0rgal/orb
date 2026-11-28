@@ -16,6 +16,7 @@
  */
 
 import type { Mission, ProjectSummary } from "./api";
+import { mergeConfirmedTitle, parseMetadataUpdatedAt } from "./clientProjectionMerge";
 import type { PendingMove } from "./moves";
 import { isBtwMission } from "./missionHierarchy";
 import { isArchived } from "./missionStatus";
@@ -133,13 +134,25 @@ export function withLiveExecution(rows: readonly Mission[], live: ReadonlyMap<st
   return rows.map((row) => {
     const owner = live.get(row.id);
     if (!owner || owner === row) return row;
-    const takeTitle =
-      Boolean(owner.title) &&
-      (!row.metadata_updated_at ||
-        (!!owner.metadata_updated_at && owner.metadata_updated_at >= row.metadata_updated_at));
+    let titlePatch: { title: string; metadata_updated_at?: string | null } | undefined;
+    if (typeof owner.title === "string") {
+      const rowTs = parseMetadataUpdatedAt(row.metadata_updated_at);
+      const ownerTs = parseMetadataUpdatedAt(owner.metadata_updated_at);
+      const merged = mergeConfirmedTitle(row.title ?? "", rowTs, owner.title, ownerTs);
+      const nextMetadataUpdatedAt =
+        merged.updatedAt === null
+          ? undefined
+          : ownerTs !== null && merged.updatedAt === ownerTs && (rowTs === null || ownerTs >= rowTs)
+            ? owner.metadata_updated_at
+            : row.metadata_updated_at;
+      titlePatch = {
+        title: merged.title,
+        ...(nextMetadataUpdatedAt !== undefined ? { metadata_updated_at: nextMetadataUpdatedAt } : {}),
+      };
+    }
     return {
       ...row,
-      ...(takeTitle ? { title: owner.title, metadata_updated_at: owner.metadata_updated_at } : {}),
+      ...(titlePatch ?? {}),
       status: owner.status,
       updated_at: owner.updated_at,
       remote_job: owner.remote_job,

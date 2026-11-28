@@ -1,0 +1,255 @@
+{
+  "version": 1,
+  "specModule": "OrbClient.Spec",
+  "description": "Shared Category C6 client projection and merge fixtures matching lean/OrbClient/OrbClient/Spec.lean (mergeConfirmedTitle, filterQueuedAgainstTranscript, settleBlocksForStatus, shouldDisconnectOn401).",
+  "mergeConfirmedTitle": [
+    {
+      "name": "confirmed_title_preserved_against_unstamped_response",
+      "curTitle": "Final title",
+      "curUpdatedAt": 1763452800000,
+      "incomingTitle": "Draft title",
+      "incomingUpdatedAt": null,
+      "expectedTitle": "Final title",
+      "expectedUpdatedAt": 1763452800000
+    },
+    {
+      "name": "confirmed_title_preserved_against_older_response",
+      "curTitle": "Final title",
+      "curUpdatedAt": 1763452800000,
+      "incomingTitle": "Draft title",
+      "incomingUpdatedAt": 1763449200000,
+      "expectedTitle": "Final title",
+      "expectedUpdatedAt": 1763452800000
+    },
+    {
+      "name": "confirmed_title_updated_by_strictly_newer_stamped_response",
+      "curTitle": "Final title",
+      "curUpdatedAt": 1763452800000,
+      "incomingTitle": "Renamed again",
+      "incomingUpdatedAt": 1763456400000,
+      "expectedTitle": "Renamed again",
+      "expectedUpdatedAt": 1763456400000
+    },
+    {
+      "name": "confirmed_title_accepts_equal_timestamp_response",
+      "curTitle": "Final title",
+      "curUpdatedAt": 1763452800000,
+      "incomingTitle": "Final title v2",
+      "incomingUpdatedAt": 1763452800000,
+      "expectedTitle": "Final title v2",
+      "expectedUpdatedAt": 1763452800000
+    },
+    {
+      "name": "unstamped_title_upgraded_by_stamped_response",
+      "curTitle": "Draft title",
+      "curUpdatedAt": null,
+      "incomingTitle": "Confirmed title",
+      "incomingUpdatedAt": 1763452800000,
+      "expectedTitle": "Confirmed title",
+      "expectedUpdatedAt": 1763452800000
+    },
+    {
+      "name": "unstamped_title_accepts_unstamped_legacy_update",
+      "curTitle": "Legacy draft",
+      "curUpdatedAt": null,
+      "incomingTitle": "Legacy rename",
+      "incomingUpdatedAt": null,
+      "expectedTitle": "Legacy rename",
+      "expectedUpdatedAt": null
+    },
+    {
+      "name": "confirmed_empty_title_preserved_against_unstamped_response",
+      "curTitle": "",
+      "curUpdatedAt": 1763452800000,
+      "incomingTitle": "Stale draft",
+      "incomingUpdatedAt": null,
+      "expectedTitle": "",
+      "expectedUpdatedAt": 1763452800000
+    },
+    {
+      "name": "stamped_epoch_zero_preserved_against_unstamped",
+      "curTitle": "Epoch zero title",
+      "curUpdatedAt": 0,
+      "incomingTitle": "Unstamped title",
+      "incomingUpdatedAt": null,
+      "expectedTitle": "Epoch zero title",
+      "expectedUpdatedAt": 0
+    }
+  ],
+  "filterQueuedAgainstTranscript": [
+    {
+      "name": "removes_delivered_transcript_turn_and_keeps_genuinely_queued",
+      "queuedIds": ["msg-delivered-1", "draft-next"],
+      "transcriptIds": ["msg-delivered-1"],
+      "expected": ["draft-next"]
+    },
+    {
+      "name": "all_queued_already_in_transcript_yields_empty",
+      "queuedIds": ["u-1", "u-2"],
+      "transcriptIds": ["u-0", "u-1", "u-2"],
+      "expected": []
+    },
+    {
+      "name": "disjoint_lists_preserve_exact_order",
+      "queuedIds": ["q-3", "q-1", "q-2"],
+      "transcriptIds": ["t-1", "t-2"],
+      "expected": ["q-3", "q-1", "q-2"]
+    },
+    {
+      "name": "empty_transcript_keeps_all_queued",
+      "queuedIds": ["q-1", "q-2"],
+      "transcriptIds": [],
+      "expected": ["q-1", "q-2"]
+    },
+    {
+      "name": "empty_queue_stays_empty",
+      "queuedIds": [],
+      "transcriptIds": ["t-1"],
+      "expected": []
+    },
+    {
+      "name": "repeated_queued_id_in_transcript_removed_everywhere",
+      "queuedIds": ["dup-1", "keep-1", "dup-1", "keep-2"],
+      "transcriptIds": ["dup-1"],
+      "expected": ["keep-1", "keep-2"]
+    }
+  ],
+  "settleBlocksForStatus": [
+    {
+      "name": "stopped_closes_open_thinking_and_tool_blocks",
+      "missionStatus": "stopped",
+      "blocks": [
+        { "id": "think-1", "kind": "thinking", "isOpen": true },
+        { "id": "tool-1", "kind": "tool", "isOpen": true },
+        { "id": "text-1", "kind": "text", "isOpen": false }
+      ],
+      "expected": [
+        { "id": "think-1", "kind": "thinking", "isOpen": false },
+        { "id": "tool-1", "kind": "tool", "isOpen": false },
+        { "id": "text-1", "kind": "text", "isOpen": false }
+      ]
+    },
+    {
+      "name": "interrupted_closes_all_open_blocks",
+      "missionStatus": "interrupted",
+      "blocks": [
+        { "id": "think-1", "kind": "thinking", "isOpen": true },
+        { "id": "tool-1", "kind": "tool", "isOpen": true }
+      ],
+      "expected": [
+        { "id": "think-1", "kind": "thinking", "isOpen": false },
+        { "id": "tool-1", "kind": "tool", "isOpen": false }
+      ]
+    },
+    {
+      "name": "failed_closes_all_open_blocks",
+      "missionStatus": "failed",
+      "blocks": [
+        { "id": "think-1", "kind": "thinking", "isOpen": true },
+        { "id": "tool-1", "kind": "tool", "isOpen": false }
+      ],
+      "expected": [
+        { "id": "think-1", "kind": "thinking", "isOpen": false },
+        { "id": "tool-1", "kind": "tool", "isOpen": false }
+      ]
+    },
+    {
+      "name": "completed_closes_all_open_blocks",
+      "missionStatus": "completed",
+      "blocks": [
+        { "id": "think-1", "kind": "thinking", "isOpen": true },
+        { "id": "text-1", "kind": "text", "isOpen": true }
+      ],
+      "expected": [
+        { "id": "think-1", "kind": "thinking", "isOpen": false },
+        { "id": "text-1", "kind": "text", "isOpen": false }
+      ]
+    },
+    {
+      "name": "cancelled_and_canceled_close_all_open_blocks",
+      "missionStatus": "cancelled",
+      "blocks": [
+        { "id": "think-1", "kind": "thinking", "isOpen": true }
+      ],
+      "expected": [
+        { "id": "think-1", "kind": "thinking", "isOpen": false }
+      ]
+    },
+    {
+      "name": "timed_out_closes_all_open_blocks",
+      "missionStatus": "timed_out",
+      "blocks": [
+        { "id": "tool-1", "kind": "tool", "isOpen": true }
+      ],
+      "expected": [
+        { "id": "tool-1", "kind": "tool", "isOpen": false }
+      ]
+    },
+    {
+      "name": "archived_and_acknowledged_close_all_open_blocks",
+      "missionStatus": "acknowledged",
+      "blocks": [
+        { "id": "think-1", "kind": "thinking", "isOpen": true }
+      ],
+      "expected": [
+        { "id": "think-1", "kind": "thinking", "isOpen": false }
+      ]
+    },
+    {
+      "name": "active_preserves_open_streaming_blocks",
+      "missionStatus": "active",
+      "blocks": [
+        { "id": "think-1", "kind": "thinking", "isOpen": true },
+        { "id": "tool-1", "kind": "tool", "isOpen": true },
+        { "id": "text-1", "kind": "text", "isOpen": false }
+      ],
+      "expected": [
+        { "id": "think-1", "kind": "thinking", "isOpen": true },
+        { "id": "tool-1", "kind": "tool", "isOpen": true },
+        { "id": "text-1", "kind": "text", "isOpen": false }
+      ]
+    },
+    {
+      "name": "running_preserves_open_streaming_blocks",
+      "missionStatus": "running",
+      "blocks": [
+        { "id": "think-1", "kind": "thinking", "isOpen": true }
+      ],
+      "expected": [
+        { "id": "think-1", "kind": "thinking", "isOpen": true }
+      ]
+    },
+    {
+      "name": "empty_blocks_on_stopped_stays_empty",
+      "missionStatus": "stopped",
+      "blocks": [],
+      "expected": []
+    }
+  ],
+  "shouldDisconnectOn401": [
+    {
+      "name": "core_session_confirmed_expired_disconnects",
+      "source": "coreSession",
+      "coreSessionConfirmedExpired": true,
+      "expected": true
+    },
+    {
+      "name": "core_session_unconfirmed_does_not_disconnect",
+      "source": "coreSession",
+      "coreSessionConfirmedExpired": false,
+      "expected": false
+    },
+    {
+      "name": "upstream_provider_401_never_disconnects_when_unconfirmed",
+      "source": "upstreamProvider",
+      "coreSessionConfirmedExpired": false,
+      "expected": false
+    },
+    {
+      "name": "upstream_provider_401_never_disconnects_even_with_flag_true",
+      "source": "upstreamProvider",
+      "coreSessionConfirmedExpired": true,
+      "expected": false
+    }
+  ]
+}
