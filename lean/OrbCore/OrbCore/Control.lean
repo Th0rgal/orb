@@ -2109,8 +2109,6 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
   record response.body
   return { status := response.status, contentType := ctype, body := response.body }
 
-/-- Gate `/v1/*` proxy requests against execution-bound mission Cyber selections (`#1497`)
-    and per-account cooldowns (`#1612`). -/
 /-- Enrich an upstream `GET /v1/models` JSON payload with configured routing chains
     (e.g. `obliterated`, `builtin/*`) and enabled provider `custom_models` along with
     their resolved `context_limit` and `output_limit` so OpenAI-compatible clients
@@ -2145,44 +2143,47 @@ def enrichProxyModelsResponse (chains : Array RoutingChain) (providers : Array A
           | some o, none | some o, some .null =>
             if o > 0 then it.setField "output_limit" (.nat o.toNat) else it
           | _, _ => it
-        let mut outItems : Array JVal := #[]
-        let mut seenIds : Array String := #[]
-        for it in items do
-          match it.fieldStr? "id" with
-          | some mid =>
-            seenIds := seenIds.push mid
-            let (ctx?, out?) := lookupLimits mid
-            outItems := outItems.push (attachLimits it ctx? out?)
-          | none =>
-            outItems := outItems.push it
-        for c in chains do
-          if !c.id.isEmpty && !seenIds.contains c.id then
-            seenIds := seenIds.push c.id
-            let first? := c.targets[0]?
-            let (mCtx?, mOut?) := match first? with
-              | some t => lookupLimits t.modelId
-              | none => (none, none)
-            let ctx? := mCtx?.orElse (fun _ => first?.bind fun t => if t.contextLimit > 0 then some t.contextLimit else none)
-            let base : JVal := .obj #[
-              ("id", .str c.id),
-              ("object", .str "model"),
-              ("owned_by", .str "orbrouter"),
-              ("name", .str (if c.name.isEmpty then c.id else c.name))
-            ]
-            outItems := outItems.push (attachLimits base ctx? mOut?)
-        for (mid, cm, owner) in customMeta do
-          if !mid.isEmpty && !seenIds.contains mid then
-            seenIds := seenIds.push mid
-            let base : JVal := .obj #[
-              ("id", .str mid),
-              ("object", .str "model"),
-              ("owned_by", .str owner),
-              ("name", .str (cm.name?.getD mid))
-            ]
-            outItems := outItems.push (attachLimits base cm.contextLimit? cm.outputLimit?)
-        (renderCompact (obj.setField "data" (.arr outItems))).toUTF8
+        Id.run do
+          let mut outItems : Array JVal := #[]
+          let mut seenIds : Array String := #[]
+          for it in items do
+            match it.fieldStr? "id" with
+            | some mid =>
+              seenIds := seenIds.push mid
+              let (ctx?, out?) := lookupLimits mid
+              outItems := outItems.push (attachLimits it ctx? out?)
+            | none =>
+              outItems := outItems.push it
+          for c in chains do
+            if !c.id.isEmpty && !seenIds.contains c.id then
+              seenIds := seenIds.push c.id
+              let first? := c.targets[0]?
+              let (mCtx?, mOut?) := match first? with
+                | some t => lookupLimits t.modelId
+                | none => (none, none)
+              let ctx? := mCtx?.orElse (fun _ => first?.bind fun t => if t.contextLimit > 0 then some t.contextLimit else none)
+              let base : JVal := .obj #[
+                ("id", .str c.id),
+                ("object", .str "model"),
+                ("owned_by", .str "orbrouter"),
+                ("name", .str (if c.name.isEmpty then c.id else c.name))
+              ]
+              outItems := outItems.push (attachLimits base ctx? mOut?)
+          for (mid, cm, owner) in customMeta do
+            if !mid.isEmpty && !seenIds.contains mid then
+              seenIds := seenIds.push mid
+              let base : JVal := .obj #[
+                ("id", .str mid),
+                ("object", .str "model"),
+                ("owned_by", .str owner),
+                ("name", .str (cm.name?.getD mid))
+              ]
+              outItems := outItems.push (attachLimits base cm.contextLimit? cm.outputLimit?)
+          return (renderCompact (obj.setField "data" (.arr outItems))).toUTF8
     | _ => upstreamBody
 
+/-- Gate `/v1/*` proxy requests against execution-bound mission Cyber selections (`#1497`)
+    and per-account cooldowns (`#1612`). -/
 private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPath : String)
     (reqOrigin? : Option String) (nowEpochSec : UInt64) : IO CoreHttpResponse := do
   let reqStartMs ← IO.monoMsNow
