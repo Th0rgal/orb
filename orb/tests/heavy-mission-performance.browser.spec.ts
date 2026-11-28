@@ -1,5 +1,5 @@
-import {test, expect} from '@playwright/test';
-import {startCore, JWT, LONG} from './appPerfCore';
+import {test, expect, type Browser, type Page} from '@playwright/test';
+import {startCore, JWT} from './appPerfCore';
 test.setTimeout(180000);
 // ~3000 events, 7.7 MB: big tool outputs like the prod mission 26f2518c.
 function heavy() {
@@ -12,30 +12,59 @@ function heavy() {
  }
  return out;
 }
-const seen: Record<string, {ms: number; kb: number}> = {};
-for (const mode of ['full', 'max_payload']) test(`heavy mission open (${mode})`, async ({page}) => {
- const events = heavy();
+
+const EVENTS_KEY = '/api/control/missions/:id/events';
+
+async function openHeavy(
+ browser: Browser,
+ contextOptions: {baseURL?: string; viewport?: {width: number; height: number} | null},
+ events: Record<string, unknown>[],
+ mode: 'full' | 'max_payload',
+ afterOpen?: (page: Page, measured: {ms: number; kb: number; pages: number}) => Promise<void>,
+) {
  const core = await startCore(events);
- await page.route('**/events?**', route => { const u = new URL(route.request().url()); if (mode === 'full') u.searchParams.delete('max_payload'); return route.continue({url: u.toString()}); });
- let bytes = 0; page.on('response', async r => { if (r.url().includes(`${LONG}/events`)) bytes += (await r.body().catch(() => Buffer.alloc(0))).length; });
- await page.addInitScript(a => { localStorage.setItem('orb.apiUrl', a.url); localStorage.setItem('orb.jwt', a.jwt); }, {url: core.url, jwt: JWT});
- const t0 = Date.now();
- await page.goto('/');
- await page.getByRole('button', {name: 'Project 0', exact: true}).click();
- await page.locator('button.row.agent').filter({hasText: 'Long mission'}).first().click();
- await expect(page.getByText('Turn 39', {exact: true})).toBeVisible({timeout: 60000});
- const firstRender = Date.now() - t0;
- await page.waitForTimeout(2000);
- console.log('HEAVY', mode, 'first_render_ms', firstRender, 'event_kb', Math.round(bytes / 1024), 'pages', core.counts.get('/api/control/missions/:id/events'));
- seen[mode] = {ms: firstRender, kb: bytes / 1024};
- if (mode === 'max_payload') {
+ const context = await browser.newContext(contextOptions);
+ try {
+  const page = await context.newPage();
+  await page.route('**/events?**', route => {
+   const u = new URL(route.request().url());
+   if (mode === 'full') u.searchParams.delete('max_payload');
+   return route.continue({url: u.toString()});
+  });
+  await page.addInitScript(a => { localStorage.setItem('orb.apiUrl', a.url); localStorage.setItem('orb.jwt', a.jwt); }, {url: core.url, jwt: JWT});
+  const t0 = Date.now();
+  await page.goto('/');
+  await page.getByRole('button', {name: 'Project 0', exact: true}).click();
+  await page.locator('button.row.agent').filter({hasText: 'Long mission'}).first().click();
+  await expect(page.getByText('Turn 39', {exact: true})).toBeVisible({timeout: 60000});
+  const firstRender = Date.now() - t0;
+  await page.waitForTimeout(2000);
+  const bytes = core.bytes.get(EVENTS_KEY) ?? 0;
+  const pages = core.counts.get(EVENTS_KEY) ?? 0;
+  const measured = {ms: firstRender, kb: bytes / 1024, pages};
+  console.log('HEAVY', mode, 'first_render_ms', firstRender, 'event_kb', Math.round(measured.kb), 'pages', pages);
+  if (afterOpen) await afterOpen(page, measured);
+  return measured;
+ } finally {
+  await context.close();
+  await core.close();
+ }
+}
+
+test('heavy mission open (full vs max_payload)', async ({browser, baseURL, viewport}) => {
+ const events = heavy();
+ const contextOptions = {baseURL, viewport};
+ const full = await openHeavy(browser, contextOptions, events, 'full');
+ expect(full.pages).toBeGreaterThan(0);
+ expect(full.kb).toBeGreaterThan(0);
+ await openHeavy(browser, contextOptions, events, 'max_payload', async (page, maxPayload) => {
+  expect(maxPayload.pages).toBeGreaterThan(0);
   // Shortened rows: far fewer bytes, and an opened row shows its whole output.
-  expect(seen.max_payload.kb).toBeLessThan(seen.full.kb * 0.6);
+  expect(maxPayload.kb).toBeLessThan(full.kb * 0.6);
   await page.locator('.st-work-head').last().click();
   await page.locator('.st-tool-head').filter({hasText: 'file_0.rs'}).last().click();
   const detail = page.locator('.st-tool-detail').last();
   await expect(detail).toContainText('line 0 of a large file');
   await expect(detail).not.toContainText('bytes omitted');
- }
- await core.close();
+ });
 });
