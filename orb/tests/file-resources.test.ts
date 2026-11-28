@@ -215,6 +215,23 @@ describe("file references", () => {
       });
       expect(second.results?.[0]?.matches).toEqual([]);
       expect(invokes.slice(before).every((c) => c.args.root === "/home/thomas/work/nixos")).toBe(true);
+      // A fresh file client (e.g. after connectionVersion bump, mission switch, or saved-tab reload)
+      // must remount the self-describing local-path source on demand instead of failing with
+      // "That file is outside this mission's workspaces".
+      const freshClient = createFileClient({
+        mission: { id: "a90cca7c-d2b3-4512-9adc-6b32f135aef8" } as never,
+      });
+      await freshClient.roots();
+      const freshReply = await freshClient.call(mountedBrain!.id, {
+        action: "resolve",
+        paths: ["razr_bonsai_demo.mp4"],
+      });
+      expect(freshReply.results?.[0]?.matches?.[0]?.path).toBe("razr_bonsai_demo.mp4");
+      expect(
+        freshClient
+          .currentSources()
+          .some((s) => s.id === mountedBrain!.id && s.label === "Artifacts · local"),
+      ).toBe(true);
     } finally {
       (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = origTauri;
       globalThis.fetch = origFetch;
