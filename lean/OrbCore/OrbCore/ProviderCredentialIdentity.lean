@@ -15,6 +15,7 @@ structure CliAuthFileInfo where
   nativeOnly : Bool := false
   fingerprint : UInt64 := 0
   deviceToken : String := ""
+  sandboxedProviderId : String := ""
   deriving Repr, Inhabited
 
 def authTypeToProviderType (authType : String) : String :=
@@ -46,8 +47,8 @@ def fileAccountId (provider file : String) : String := s!"cliproxyapi:{provider}
 def authFileMatchesRowId (f : CliAuthFileInfo) (id : String) (member : Bool := false) : Bool :=
   !id.isEmpty && (
     let fileId := fileAccountId (authTypeToProviderType f.authType) f.fileName
-    if member then f.prefixId == id || id == fileId else
-      f.prefixId == id || f.accountId == id || id == fileId ||
+    if member then f.prefixId == id || f.sandboxedProviderId == id || id == fileId else
+      f.prefixId == id || f.sandboxedProviderId == id || f.accountId == id || id == fileId ||
       (!f.authType.isEmpty && f.prefixId == s!"orb-{f.authType}-{idWithoutHyphens id}") ||
       (!f.authType.isEmpty && f.fileName == s!"{f.authType}-sandboxed-{id}.json"))
 
