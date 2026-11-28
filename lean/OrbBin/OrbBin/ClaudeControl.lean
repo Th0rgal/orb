@@ -2325,6 +2325,57 @@ def acpConfigSteps (turn : OpenCodeAcpTurn) : List (String × String) :=
   (turn.effort?.filter (!·.isEmpty) |>.map (("effort", ·)) |>.toList) ++
   (if turn.plan then [("mode", "plan")] else [])
 
+/-- Extract `(childSessionId, status)` from an OpenCode ACP child-session status notification
+    (`_opencode/session/child_update` or `opencode/session/child_update`). -/
+def parseOpenCodeAcpChildStatus? (m : JVal) : Option (String × String) := do
+  let method ← m.fieldStr? "method"
+  if method != "_opencode/session/child_update" && method != "opencode/session/child_update" then none
+  let params := m.fieldOrNull "params"
+  if (params.fieldStr? "type").getD "" != "status" then none
+  let childId ← (params.fieldStr? "childSessionId").filter (!·.isEmpty)
+  let status ← (params.fieldStr? "status").filter (!·.isEmpty)
+  return (childId, status)
+
+/-- Update the set of live OpenCode background child subagent sessions from a child status event. -/
+def updateOpenCodeAcpChildren (openChildren : Array String) (childId status : String) : Array String :=
+  if status == "completed" || status == "interrupted" || status == "failed" then
+    openChildren.filter (· != childId)
+  else if status == "created" || status == "running" then
+    if openChildren.contains childId then openChildren else openChildren.push childId
+  else
+    openChildren
+
+/-- Extract the OpenCode background shell ID (`sh_...`) when a `shell` tool_call_update moves a
+    command to the background (`Command moved to the background (shell ID: sh_...)`). -/
+def extractOpenCodeBgShellId? (u : JVal) : Option String :=
+  let kind := (u.fieldStr? "sessionUpdate").getD ""
+  if kind != "tool_call_update" && kind != "tool_call" then none
+  else
+    let marker := "Command moved to the background (shell ID: "
+    let extractFrom := fun (txt : String) =>
+      match txt.splitOn marker with
+      | _ :: rest :: _ =>
+        let raw := ((rest.splitOn ")").headD "").trimAscii.toString
+        if raw.startsWith "sh_" then some raw else none
+      | _ => none
+    let rawOut := u.fieldOrNull "rawOutput"
+    (rawOut.fieldStr? "shellID" |>.filter (·.startsWith "sh_"))
+      |>.orElse (fun _ => (rawOut.fieldStr? "output").bind extractFrom)
+      |>.orElse (fun _ =>
+        match u.field? "content" with
+        | some (.arr items) =>
+          items.findSome? fun it =>
+            let txt := (it.fieldStr? "text").getD ((it.fieldOrNull "content").fieldStr? "text" |>.getD "")
+            extractFrom txt
+        | _ => none)
+
+private def acpBgChildrenResumePrompt : String :=
+  "All background subagents have finished and delivered their results to your session inbox. Incorporate their results and complete the user's request."
+
+private def acpBgShellsNoticePrompt (shells : Array String) : String :=
+  let list := String.intercalate ", " shells.toList
+  s!"Background shell(s) ({list}) are still running. Ending this turn closes the OpenCode ACP process and cancels background shell notifications. Wait for them to finish before completing your response (or summarize and stop if you intentionally want to leave them)."
+
 /-- Run one turn of `bin acp` in `turn.cwd`. Every `session/update` line is passed to `onLine`
     unchanged; the session id is reported as `{"type":"acp_session","sessionId":…}` and a
     failed request as `{"type":"error",…}`, so `parseOneShotHarnessEvent "opencode"` reads
@@ -2352,8 +2403,19 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
   let mut goalRound : Nat := 0
   let mut roundText := ""
   let mut roundHadActivity := false
+  let mut openChildren : Array String := #[]
+  let mut bgShells : Array String := #[]
+  let mut waitingChildren := false
+  let mut bgFollowupRounds : Nat := 0
   let mut buf := ByteArray.empty
-  send (acpRequest 1 "initialize" (.obj #[("protocolVersion", .nat 1), ("clientCapabilities", .obj #[])]))
+  let initCaps : JVal := .obj #[("_meta", .obj #[("opencode/child-session-updates", .bool true)])]
+  send (acpRequest 1 "initialize" (.obj #[("protocolVersion", .nat 1), ("clientCapabilities", initCaps)]))
+  let isStopping := do
+    sp.lock.atomically do
+      match ← sp.state.get with
+      | .running => return false
+      | _ => return true
+  let nextBgPromptId := fun (cur : Nat) => if cur < 200 then 200 else cur + 1
   let report := fun (msg : String) =>
     onLine (renderCompact (.obj #[("type", .str "error"), ("error", .obj #[("message", .str ((msg.take 1000).toString))])]))
   while !finished do
@@ -2362,8 +2424,10 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
       | .error _ => pure ByteArray.empty
     if chunk.isEmpty then
       if !finished then
-        failed := true
-        report "OpenCode ACP process ended before the turn finished"
+        let stopping ← isStopping
+        if !stopping then
+          failed := true
+          report "OpenCode ACP process ended before the turn finished"
       break
     let (lines, rem) := drainNewlineByteLines (buf ++ chunk)
     buf := rem
@@ -2374,12 +2438,30 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
       match method?, id? with
       | some "session/update", _ =>
         onLine ln
+        let rawUpd := (m.fieldOrNull "params").fieldOrNull "update"
+        if let some shId := extractOpenCodeBgShellId? rawUpd then
+          if !bgShells.contains shId then bgShells := bgShells.push shId
         if turn.goalObjective?.isSome then
-          let upd := parseOpenCodeAcpUpdate ((m.fieldOrNull "params").fieldOrNull "update")
+          let upd := parseOpenCodeAcpUpdate rawUpd
           if !upd.textDelta.isEmpty then roundText := roundText ++ upd.textDelta
           if upd.activity?.isSome then roundHadActivity := true
       | some _, some _ => send (acpClientReply m)
-      | some _, none => pure ()
+      | some _, none =>
+        if let some (childId, childStatus) := parseOpenCodeAcpChildStatus? m then
+          openChildren := updateOpenCodeAcpChildren openChildren childId childStatus
+          if waitingChildren && openChildren.isEmpty then
+            waitingChildren := false
+            let stopping ← isStopping
+            if stopping || bgFollowupRounds ≥ 16 then
+              finished := true
+            else
+              bgFollowupRounds := bgFollowupRounds + 1
+              activePromptId := nextBgPromptId activePromptId
+              roundText := ""
+              roundHadActivity := false
+              send (acpRequest activePromptId "session/prompt" (.obj #[
+                ("sessionId", .str sid),
+                ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str acpBgChildrenResumePrompt)]])]))
       | none, some rid =>
         let err? := (m.field? "error").map (fun e => (e.fieldStr? "message").getD (renderCompact e))
         if rid == 1 then
@@ -2424,29 +2506,43 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
           if let some e := err? then
             failed := true; report e; finished := true
           else
-            match turn.goalObjective? with
-            | none => finished := true
-            | some obj =>
-              let stopReason := ((m.fieldOrNull "result").fieldStr? "stopReason").getD ""
-              let stopping ← sp.lock.atomically do
-                match ← sp.state.get with
-                | .running => return false
-                | _ => return true
-              match stepAcpGoalRound obj goalRound turn.maxGoalRounds stopping stopReason roundText roundHadActivity with
-              | .finishOk =>
-                finished := true
-              | .failClosed reason =>
-                failed := true
-                report reason
-                finished := true
-              | .continueNext nextRound nextReqId nextPrompt =>
-                goalRound := nextRound
-                activePromptId := nextReqId
-                roundText := ""
-                roundHadActivity := false
-                send (acpRequest activePromptId "session/prompt" (.obj #[
-                  ("sessionId", .str sid),
-                  ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str nextPrompt)]])]))
+            let stopReason := ((m.fieldOrNull "result").fieldStr? "stopReason").getD ""
+            let stopping ← isStopping
+            if stopping || stopReason == "cancelled" then
+              finished := true
+            else if !openChildren.isEmpty && bgFollowupRounds < 16 then
+              -- Keep `opencode acp` alive while background subagents run so `cli.acp.turn.background`
+              -- finishes them and delivers their results into `session_inbox`.
+              waitingChildren := true
+            else if !bgShells.isEmpty && bgFollowupRounds < 16 then
+              let pendingShells := bgShells
+              bgShells := #[]
+              bgFollowupRounds := bgFollowupRounds + 1
+              activePromptId := nextBgPromptId activePromptId
+              roundText := ""
+              roundHadActivity := false
+              send (acpRequest activePromptId "session/prompt" (.obj #[
+                ("sessionId", .str sid),
+                ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str (acpBgShellsNoticePrompt pendingShells))]])]))
+            else
+              match turn.goalObjective? with
+              | none => finished := true
+              | some obj =>
+                match stepAcpGoalRound obj goalRound turn.maxGoalRounds stopping stopReason roundText roundHadActivity with
+                | .finishOk =>
+                  finished := true
+                | .failClosed reason =>
+                  failed := true
+                  report reason
+                  finished := true
+                | .continueNext nextRound nextReqId nextPrompt =>
+                  goalRound := nextRound
+                  activePromptId := nextReqId
+                  roundText := ""
+                  roundHadActivity := false
+                  send (acpRequest activePromptId "session/prompt" (.obj #[
+                    ("sessionId", .str sid),
+                    ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str nextPrompt)]])]))
       | none, none => pure ()
       if finished then break
   -- The agent stays up for further prompts: closing stdin ends it; after a 3 s grace
