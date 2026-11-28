@@ -163,9 +163,9 @@ class RollingUpgradeNodesTest(unittest.TestCase):
                 running = root / "running"
                 running.write_text("old-sandboxed-node")
                 scripts = {
-                    "ssh": '#!/bin/bash\nexec /bin/bash -c "${@: -1}"\n',
+                    "ssh": '#!/usr/bin/env bash\nexec bash -c "${@: -1}"\n',
                     "sudo": '#!/bin/sh\nexec "$@"\n',
-                    "systemctl": '#!/bin/bash\n'
+                    "systemctl": '#!/usr/bin/env bash\n'
                         'case "$1" in\n'
                         'is-active) test -f "$FAKE_ROOT/running";;\n'
                         'stop) rm -f "$FAKE_ROOT/running";;\n'
@@ -1843,6 +1843,196 @@ if os.environ['FAILURE'] == 'swap':
             finally:
                 server.shutdown()
                 server.server_close()
+
+    def test_multiarch_rollout_stages_matching_arch_per_node(self):
+        def _fake_elf(e_machine, payload):
+            # Minimal 20-byte little-endian ELF64 header + payload
+            hdr = bytearray(20)
+            hdr[0:4] = b"\x7fELF"
+            hdr[4] = 2  # ELFCLASS64
+            hdr[5] = 1  # ELFDATA2LSB
+            hdr[18:20] = e_machine.to_bytes(2, "little")
+            return bytes(hdr) + payload
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            x86_dir = root / "bin-x86_64"
+            arm_dir = root / "bin-aarch64"
+            x86_dir.mkdir()
+            arm_dir.mkdir()
+            for comp in ("sandboxed-node", "sandboxed-mcp", "orb-privd"):
+                (x86_dir / comp).write_bytes(_fake_elf(62, f"x86-{comp}".encode()))
+                (arm_dir / comp).write_bytes(_fake_elf(183, f"arm-{comp}".encode()))
+
+            flat_art, flat_sha, art_by_arch, sha_by_arch = roll.build_multiarch_stage_artifacts(
+                stage_from_dir=str(x86_dir),
+                arch_dirs=[("aarch64", str(arm_dir))],
+            )
+            self.assertIsNotNone(art_by_arch)
+            self.assertEqual(sorted(art_by_arch.keys()), ["aarch64", "x86_64"])
+
+            cordoned = {"ashur": False, "dgx-spark": False}
+
+            class _Api:
+                def list_nodes(self):
+                    return [{"id": k, "cordoned": v} for k, v in cordoned.items()]
+
+                def set_cordon(self, nid, val):
+                    cordoned[nid] = bool(val)
+
+            api = _Api()
+
+            staged_by_host = {}
+            upgraded_sha_by_host = {}
+            node_state = {
+                "ashur": {"arch": "x86_64", "staged": False, "running": 0, "healthy": True, "quarantined": False, "build_sha": "0" * 40, "binary_sha256": {}},
+                "dgx-spark": {"arch": "aarch64", "staged": False, "running": 0, "healthy": True, "quarantined": False, "build_sha": "0" * 40, "binary_sha256": {}},
+            }
+
+            class MultiArchOps:
+                def probe_remote(self, host, _db_path, include_metadata=False):
+                    return dict(node_state[host])
+
+                def stage_remote(self, host, artifacts, expected_sha256=None):
+                    staged_by_host[host] = (dict(artifacts), dict(expected_sha256 or {}))
+                    node_state[host]["staged"] = True
+
+                def upgrade_remote(self, host, _db_path, expected_sha256=None):
+                    upgraded_sha_by_host[host] = dict(expected_sha256 or {})
+                    node_state[host]["staged"] = False
+                    node_state[host]["build_sha"] = "a" * 40
+                    node_state[host]["binary_sha256"] = dict(expected_sha256 or {})
+                    return "UPGRADED"
+
+            events, done = roll.run_governed_rollout(
+                core_api=api,
+                node_ops=MultiArchOps(),
+                remote_nodes=[("ashur", None), ("dgx-spark", None)],
+                max_concurrent_cordons=1,
+                apply=True,
+                stage_artifacts=flat_art,
+                expected_build_sha="a" * 40,
+                expected_sha256=flat_sha,
+                stage_artifacts_by_arch=art_by_arch,
+                expected_sha256_by_arch=sha_by_arch,
+                drain_timeout_secs=10.0,
+                poll_interval_secs=0.01,
+                sleep_fn=lambda _s: None,
+                cordon_ledger_path=str(root / "ledger.json"),
+            )
+            self.assertTrue(done, events)
+            self.assertEqual(staged_by_host["ashur"][0]["sandboxed-node"][0], str(x86_dir / "sandboxed-node"))
+            self.assertEqual(staged_by_host["dgx-spark"][0]["sandboxed-node"][0], str(arm_dir / "sandboxed-node"))
+            self.assertEqual(upgraded_sha_by_host["ashur"], sha_by_arch["x86_64"])
+            self.assertEqual(upgraded_sha_by_host["dgx-spark"], sha_by_arch["aarch64"])
+            self.assertFalse(cordoned["ashur"])
+            self.assertFalse(cordoned["dgx-spark"])
+
+    def test_multiarch_rollout_skips_unsupported_arch_before_cordon(self):
+        def _fake_elf(e_machine, payload):
+            hdr = bytearray(20)
+            hdr[0:4] = b"\x7fELF"
+            hdr[4] = 2
+            hdr[5] = 1
+            hdr[18:20] = e_machine.to_bytes(2, "little")
+            return bytes(hdr) + payload
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            x86_dir = root / "bin-x86_64"
+            x86_dir.mkdir()
+            for comp in ("sandboxed-node", "sandboxed-mcp", "orb-privd"):
+                (x86_dir / comp).write_bytes(_fake_elf(62, f"x86-{comp}".encode()))
+
+            flat_art, flat_sha, art_by_arch, sha_by_arch = roll.build_multiarch_stage_artifacts(
+                stage_from_dir=str(x86_dir),
+            )
+            cordoned = {"ashur": False, "dgx-spark": False}
+            cordon_calls = []
+
+            class _Api:
+                def list_nodes(self):
+                    return [{"id": k, "cordoned": v} for k, v in cordoned.items()]
+
+                def set_cordon(self, nid, val):
+                    cordon_calls.append((nid, bool(val)))
+                    cordoned[nid] = bool(val)
+
+            api = _Api()
+            staged_hosts = []
+            node_state = {
+                "ashur": {"arch": "x86_64", "staged": False, "running": 0, "healthy": True, "quarantined": False, "build_sha": "0" * 40, "binary_sha256": {}},
+                "dgx-spark": {"arch": "aarch64", "staged": False, "running": 0, "healthy": True, "quarantined": False, "build_sha": "0" * 40, "binary_sha256": {}},
+            }
+
+            class OnlyX86Ops:
+                def probe_remote(self, host, _db_path, include_metadata=False):
+                    return dict(node_state[host])
+
+                def stage_remote(self, host, _artifacts, expected_sha256=None):
+                    staged_hosts.append(host)
+                    node_state[host]["staged"] = True
+
+                def upgrade_remote(self, host, _db_path, expected_sha256=None):
+                    node_state[host]["staged"] = False
+                    node_state[host]["build_sha"] = "a" * 40
+                    node_state[host]["binary_sha256"] = dict(expected_sha256 or {})
+                    return "UPGRADED"
+
+            events, done = roll.run_governed_rollout(
+                core_api=api,
+                node_ops=OnlyX86Ops(),
+                remote_nodes=[("ashur", None), ("dgx-spark", None)],
+                max_concurrent_cordons=1,
+                apply=True,
+                stage_artifacts=flat_art,
+                expected_build_sha="a" * 40,
+                expected_sha256=flat_sha,
+                stage_artifacts_by_arch=art_by_arch,
+                expected_sha256_by_arch=sha_by_arch,
+                cordon_ledger_path=str(root / "ledger.json"),
+            )
+            self.assertTrue(done, events)
+            self.assertEqual(staged_hosts, ["ashur"])
+            self.assertNotIn("dgx-spark", [h for h, _ in cordon_calls])
+            self.assertTrue(
+                any(
+                    ev["action"] == "skipped_unsupported_arch"
+                    and ev["node"] == "dgx-spark"
+                    and ev["arch"] == "aarch64"
+                    for ev in events
+                )
+            )
+            rows = roll.collect_fleet_rollout_status(
+                core_api=api,
+                node_ops=OnlyX86Ops(),
+                remote_nodes=[("ashur", None), ("dgx-spark", None)],
+                expected_build_sha="a" * 40,
+                expected_sha256=flat_sha,
+                expected_sha256_by_arch=sha_by_arch,
+                stage_artifacts_by_arch=art_by_arch,
+                cordon_ledger_path=str(root / "ledger.json"),
+            )
+            by_node = {r["node"]: r for r in rows}
+            self.assertEqual(by_node["ashur"]["state"], "on_target")
+            self.assertEqual(by_node["ashur"]["arch"], "x86_64")
+            self.assertEqual(by_node["dgx-spark"]["state"], "unsupported_arch")
+            self.assertEqual(by_node["dgx-spark"]["arch"], "aarch64")
+
+    def test_build_multiarch_stage_artifacts_rejects_mismatched_elf_arch(self):
+        hdr = bytearray(20)
+        hdr[0:4] = b"\x7fELF"
+        hdr[4] = 2
+        hdr[5] = 1
+        hdr[18:20] = (62).to_bytes(2, "little")  # x86_64
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_dir = Path(tmp) / "wrong"
+            bad_dir.mkdir()
+            for comp in ("sandboxed-node", "sandboxed-mcp", "orb-privd"):
+                (bad_dir / comp).write_bytes(bytes(hdr) + comp.encode())
+            with self.assertRaises(RuntimeError) as ctx:
+                roll.build_multiarch_stage_artifacts(arch_dirs=[("aarch64", str(bad_dir))])
+            self.assertIn("declared for aarch64 contains x86_64", str(ctx.exception))
 
 
 if __name__ == "__main__":
