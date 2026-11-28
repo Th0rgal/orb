@@ -2361,8 +2361,8 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   let postAttemptEpoch ← currentProxyEpoch
   for (accountKey, code) in (← authEvidence.get) do
     let fenced ← match st.healthTracker?, st.providerHub?, startClearSeq? with
-      | some htr, _, some s => accountClearedSince htr accountKey s (bansOrAuth := true)
-      | none, some hub, some s => legacyAccountClearedSince hub.legacyClearFence accountKey s (bansOrAuth := true)
+      | some htr, _, some s => accountClearedSince htr accountKey s .auth
+      | none, some hub, some s => legacyAccountClearedSince hub.legacyClearFence accountKey s .auth
       | _, _, _ => pure false
     if !fenced then
       discard <| execParamQuery st.store.missionsDb
@@ -2377,12 +2377,13 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   | none =>
     let legacyCd? := cooldownForOutcome out postAttemptEpoch
     let legacyFailCode := providerFailureReasonCode out.status rawOutBodyStr
-    let isLegacyBanOrAuth :=
-      (legacyCd?.map (·.reason) == some .authFailure) ||
-      legacyFailCode == 6 || legacyFailCode == 5
+    let legacyFenceScope : ClearFenceScope :=
+      if legacyFailCode == 6 then .ban
+      else if legacyFailCode == 5 || (legacyCd?.map (·.reason) == some .authFailure) then .auth
+      else .cooldown
     applyLegacyCooldownIfNotFenced
       (st.providerHub?.map (·.legacyClearFence))
-      st.proxyCooldownsRef out.selectedAccount startClearSeq? isLegacyBanOrAuth
+      st.proxyCooldownsRef out.selectedAccount startClearSeq? legacyFenceScope
       postAttemptEpoch legacyCd?
   if let some mid := stopMid? then
     if out.status ≥ 400 && !out.firstByteCommitted && out.stream?.isNone then

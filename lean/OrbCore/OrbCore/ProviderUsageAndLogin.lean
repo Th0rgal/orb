@@ -3060,17 +3060,17 @@ def clearRequestAuthEvidenceForAccount
             !(clearIds.contains e.providerId && usagePayloadIsReauth e.payload)
         }
     else if activePoolMatches.size > 1 then
-      -- In a multi-account routable OAuth pool, if every probed routable member is marked
-      -- `needs_reauth` / `401` in `usageEntries` (no known-healthy sibling exists), a real 200 OK
-      -- through that shared pool proves those stale auth-rejection cache rows must be cleared.
+      -- In a multi-account routable OAuth pool, a shared-pool 200 OK only contradicts cached
+      -- `needs_reauth`/`401` state when EVERY routable pool member is marked reauth; if any
+      -- routable sibling is healthy or unprobed, it may have served the 200 OK so broken siblings
+      -- must retain their `needs_reauth` cache entry.
       let poolIds := activePoolMatches.map (·.id)
       hub.mu.atomically do
         let st ← get
-        let probedEntries := st.usageEntries.filter (fun e => poolIds.contains e.providerId)
-        let allProbedMarkedReauth :=
-          !probedEntries.isEmpty &&
-          probedEntries.all (fun e => usagePayloadIsReauth e.payload)
-        if allProbedMarkedReauth then
+        let allMarkedReauth :=
+          poolIds.all fun pid =>
+            st.usageEntries.any fun e => e.providerId == pid && usagePayloadIsReauth e.payload
+        if allMarkedReauth then
           set {
             st with
             usageEntries := st.usageEntries.filter fun e =>
@@ -3236,7 +3236,12 @@ def reconcileCliLoginCompletion
       clearAccountCooldowns tracker? cooldowns isSharedPoolKey
         (explicitKeys := #[typeKey]) (explicitPrefixes := explicitLoginPrefixes)
         (excludedIds := otherRowIds) (maxOutcomeId := 0)
-        (clearDisabledByProvider := false) (fallbackFence? := some hub.legacyClearFence)
+        (clearDisabledByProvider := false)
+        (fenceAuthAndOutcomes := true)
+        (fallbackFence? := some hub.legacyClearFence)
+      let poolMaxOutcomeId ← latestProxyOutcomeId store
+      advanceClearedOutcomeWatermarks tracker? isSharedPoolKey #[typeKey] poolMaxOutcomeId
+        (fallbackFence? := some hub.legacyClearFence)
     -- A verified new auth file on disk recovers the shared pool's auth-rejection status too
     -- (for both admin and member logins), while never touching other tenants' dedicated rows.
     let existingAuthKeys := (← loadProviderAuthHealthRows store).map Prod.fst

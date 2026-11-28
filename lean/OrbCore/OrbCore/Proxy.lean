@@ -581,18 +581,30 @@ structure AccountHealthRecord where
   disabledByProvider  : Bool   := false
   disabledMessage     : String := ""
   clearedAtSeq        : UInt64 := 0
-  banAuthClearedAtSeq : UInt64 := 0
+  authClearedAtSeq    : UInt64 := 0
+  banClearedAtSeq     : UInt64 := 0
   clearedOutcomeId    : Nat    := 0
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Scope checked against clear/reconnect fence events:
+    - `.cooldown`: transient cooldowns, streaks, and stream cuts
+    - `.auth`: HTTP 401 auth rejections, `provider_auth_health`, and `proxy_outcomes` watermarks
+    - `.ban`: terminal `403 TOS_VIOLATION` (`disabledByProvider`) bans -/
+inductive ClearFenceScope where
+  | cooldown
+  | auth
+  | ban
   deriving Repr, DecidableEq, Inhabited
 
 /-- Recorded clear/reconnect fence event used to prevent pre-clear in-flight requests from
     resurrecting cleared cooldowns, streaks, bans, or auth-rejection evidence. -/
 structure ClearFenceEvent where
-  seq            : UInt64
-  exactKeys      : Array String := #[]
-  prefixes       : Array String := #[]
-  excludedIds    : Array String := #[]
-  fencesBansAuth : Bool := true
+  seq         : UInt64
+  exactKeys   : Array String := #[]
+  prefixes    : Array String := #[]
+  excludedIds : Array String := #[]
+  fencesAuth  : Bool := true
+  fencesBans  : Bool := true
   deriving Repr, Inhabited
 
 /-- Fallback fence state used when `CoreAppState.healthTracker? = none` (legacy cooldown-ref mode). -/
@@ -698,40 +710,48 @@ private def isHex64 (s : String) : Bool :=
   s.length == 64 && s.toList.all (fun c => ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'f'))
 
 private def clearEventMatchesAccount
-    (ev : ClearFenceEvent) (accountId : String) (seq : UInt64) (bansOrAuth : Bool) : Bool :=
+    (ev : ClearFenceEvent) (accountId : String) (seq : UInt64) (scope : ClearFenceScope := .cooldown) : Bool :=
+  let scopeAllowed :=
+    match scope with
+    | .cooldown => true
+    | .auth => ev.fencesAuth
+    | .ban => ev.fencesBans
   ev.seq > seq &&
-  (!bansOrAuth || ev.fencesBansAuth) &&
+  scopeAllowed &&
   (ev.exactKeys.contains accountId ||
     (!ev.excludedIds.contains accountId &&
       ev.prefixes.any (fun p =>
         accountId.startsWith p && !isHex64 (accountId.drop p.length).toString)))
 
 private def accountClearedSincePure
-    (hst : ProviderHealthState) (accountId : String) (seq : UInt64) (bansOrAuth : Bool := false) : Bool :=
+    (hst : ProviderHealthState) (accountId : String) (seq : UInt64) (scope : ClearFenceScope := .cooldown) : Bool :=
   let rec0 := lookupAccountHealth hst.accounts accountId
-  let recSeq := if bansOrAuth then rec0.banAuthClearedAtSeq else rec0.clearedAtSeq
+  let recSeq :=
+    match scope with
+    | .cooldown => rec0.clearedAtSeq
+    | .auth => rec0.authClearedAtSeq
+    | .ban => rec0.banClearedAtSeq
   if recSeq > seq then
     true
   else
-    hst.clearEvents.any (fun ev => clearEventMatchesAccount ev accountId seq bansOrAuth)
+    hst.clearEvents.any (fun ev => clearEventMatchesAccount ev accountId seq scope)
 
-/-- Whether `accountId` was cleared (directly or via matching non-excluded prefix) after `seq`.
-    When `bansOrAuth` is true, only clears authorized to reset bans/auth (admin `/clear`,
-    admin `antigravity/recheck`, or OAuth reconnect of the owned account) match. -/
+/-- Whether `accountId` was cleared (directly or via matching non-excluded prefix) after `seq`
+    for `scope` (`.cooldown`, `.auth`, or `.ban`). -/
 def accountClearedSince
     (tracker : ProviderHealthTracker) (accountId : String) (seq : UInt64)
-    (bansOrAuth : Bool := false) : IO Bool :=
+    (scope : ClearFenceScope := .cooldown) : IO Bool :=
   tracker.health.atomically do
-    return accountClearedSincePure (← get) accountId seq bansOrAuth
+    return accountClearedSincePure (← get) accountId seq scope
 
 /-- Legacy fallback equivalent of `accountClearedSince` when `healthTracker? = none`. -/
 def legacyAccountClearedSince
     (fence : Std.Mutex LegacyClearFenceState) (accountId : String) (seq : UInt64)
-    (bansOrAuth : Bool := false) : IO Bool :=
+    (scope : ClearFenceScope := .cooldown) : IO Bool :=
   fence.atomically do
-    return (← get).events.any (fun ev => clearEventMatchesAccount ev accountId seq bansOrAuth)
+    return (← get).events.any (fun ev => clearEventMatchesAccount ev accountId seq scope)
 
-/-- If `accountId` was cleared by an authorized clear/reconnect after `attemptClearSeq`,
+/-- If `accountId` was cleared by an auth/outcome-authorized clear or reconnect after `attemptClearSeq`,
     advance its `clearedOutcomeId` watermark to at least `outcomeId` so a pre-clear failure
     written to `proxy_outcomes` after the clear cannot resurrect degraded health. -/
 def advanceClearedOutcomeIfFenced
@@ -740,7 +760,7 @@ def advanceClearedOutcomeIfFenced
   else
     tracker.health.atomically do
       let hst ← get
-      if accountClearedSincePure hst accountId attemptClearSeq (bansOrAuth := true) then
+      if accountClearedSincePure hst accountId attemptClearSeq .auth then
         let rec0 := lookupAccountHealth hst.accounts accountId
         let rec1 := { rec0 with clearedOutcomeId := max rec0.clearedOutcomeId outcomeId }
         set { hst with accounts := upsertAccountHealth hst.accounts rec1 }
@@ -758,7 +778,7 @@ def advanceLegacyClearedOutcomeIfFenced
   else
     fence.atomically do
       let st ← get
-      if st.events.any (fun ev => clearEventMatchesAccount ev accountId attemptClearSeq (bansOrAuth := true)) then
+      if st.events.any (fun ev => clearEventMatchesAccount ev accountId attemptClearSeq .auth) then
         set { st with clearedOutcomes := upsertClearedOutcomePair st.clearedOutcomes accountId outcomeId }
 
 /-- Read the highest `clearedOutcomeId` watermark in `LegacyClearFenceState` matching `pick`. -/
@@ -776,7 +796,7 @@ def applyLegacyCooldownIfNotFenced
     (cooldownsRef : IO.Ref (Array AccountCooldown))
     (accountId : String)
     (attemptClearSeq? : Option UInt64)
-    (bansOrAuth : Bool)
+    (scope : ClearFenceScope)
     (nowEpoch : UInt64)
     (newCooldown? : Option AccountCooldown) : IO Unit :=
   let updateRef (fenced : Bool) : IO Unit :=
@@ -793,7 +813,7 @@ def applyLegacyCooldownIfNotFenced
       let st ← get
       let fenced :=
         if accountId.isEmpty then false
-        else st.events.any (fun ev => clearEventMatchesAccount ev accountId s bansOrAuth)
+        else st.events.any (fun ev => clearEventMatchesAccount ev accountId s scope)
       updateRef fenced
   | _, _ => updateRef false
 
@@ -824,7 +844,7 @@ def advanceClearedOutcomeWatermarks
               accountId := ck
               slotId := accountSlotId ck
               clearedAtSeq := st.clearSeq
-              banAuthClearedAtSeq := st.clearSeq
+              authClearedAtSeq := st.clearSeq
               clearedOutcomeId := maxOutcomeId
             }
         set { st with accounts := nextAccounts }
@@ -859,7 +879,7 @@ def clearAccountHealthWhere (tracker : ProviderHealthTracker) (pick : String →
     let nextAccounts := st.accounts.map fun r =>
       if pick r.accountId then
         { accountId := r.accountId, slotId := r.slotId,
-          clearedAtSeq := nextClearSeq, banAuthClearedAtSeq := nextClearSeq,
+          clearedAtSeq := nextClearSeq, authClearedAtSeq := nextClearSeq, banClearedAtSeq := nextClearSeq,
           clearedOutcomeId := r.clearedOutcomeId }
       else r
     set { st with clearSeq := nextClearSeq, accounts := nextAccounts }
@@ -877,6 +897,7 @@ def clearAccountCooldowns
     (excludedIds : Array String := #[])
     (maxOutcomeId : Nat := 0)
     (clearDisabledByProvider : Bool := true)
+    (fenceAuthAndOutcomes : Bool := clearDisabledByProvider)
     (fallbackFence? : Option (Std.Mutex LegacyClearFenceState) := none) : IO Unit :=
   match tracker? with
   | some tracker =>
@@ -894,8 +915,9 @@ def clearAccountCooldowns
             disabledByProvider := if clearDisabledByProvider then false else r.disabledByProvider
             disabledMessage := if clearDisabledByProvider then "" else r.disabledMessage
             clearedAtSeq := nextClearSeq
-            banAuthClearedAtSeq := if clearDisabledByProvider then nextClearSeq else r.banAuthClearedAtSeq
-            clearedOutcomeId := if clearDisabledByProvider then max r.clearedOutcomeId maxOutcomeId else r.clearedOutcomeId
+            authClearedAtSeq := if fenceAuthAndOutcomes then nextClearSeq else r.authClearedAtSeq
+            banClearedAtSeq := if clearDisabledByProvider then nextClearSeq else r.banClearedAtSeq
+            clearedOutcomeId := if fenceAuthAndOutcomes then max r.clearedOutcomeId maxOutcomeId else r.clearedOutcomeId
           }
         else
           nextAccounts := nextAccounts.push r
@@ -908,8 +930,9 @@ def clearAccountCooldowns
               accountId := c.accountId
               slotId := accountSlotId c.accountId
               clearedAtSeq := nextClearSeq
-              banAuthClearedAtSeq := if clearDisabledByProvider then nextClearSeq else 0
-              clearedOutcomeId := if clearDisabledByProvider then maxOutcomeId else 0
+              authClearedAtSeq := if fenceAuthAndOutcomes then nextClearSeq else 0
+              banClearedAtSeq := if clearDisabledByProvider then nextClearSeq else 0
+              clearedOutcomeId := if fenceAuthAndOutcomes then maxOutcomeId else 0
             }
       for k in explicitKeys do
         let ck := k.trimAscii.toString
@@ -920,15 +943,17 @@ def clearAccountCooldowns
               accountId := ck
               slotId := accountSlotId ck
               clearedAtSeq := nextClearSeq
-              banAuthClearedAtSeq := if clearDisabledByProvider then nextClearSeq else 0
-              clearedOutcomeId := if clearDisabledByProvider then maxOutcomeId else 0
+              authClearedAtSeq := if fenceAuthAndOutcomes then nextClearSeq else 0
+              banClearedAtSeq := if clearDisabledByProvider then nextClearSeq else 0
+              clearedOutcomeId := if fenceAuthAndOutcomes then maxOutcomeId else 0
             }
       let ev : ClearFenceEvent := {
         seq := nextClearSeq
         exactKeys := clearedExact
         prefixes := explicitPrefixes
         excludedIds := excludedIds
-        fencesBansAuth := clearDisabledByProvider
+        fencesAuth := fenceAuthAndOutcomes
+        fencesBans := clearDisabledByProvider
       }
       let nextEventsRaw := st.clearEvents.push ev
       let nextEvents :=
@@ -956,14 +981,15 @@ def clearAccountCooldowns
           exactKeys := clearedExact
           prefixes := explicitPrefixes
           excludedIds := excludedIds
-          fencesBansAuth := clearDisabledByProvider
+          fencesAuth := fenceAuthAndOutcomes
+          fencesBans := clearDisabledByProvider
         }
         let nextEventsRaw := st.events.push ev
         let nextEvents :=
           if nextEventsRaw.size > 64 then nextEventsRaw.extract (nextEventsRaw.size - 64) nextEventsRaw.size
           else nextEventsRaw
         let mut nextCleared := st.clearedOutcomes
-        if clearDisabledByProvider && maxOutcomeId > 0 then
+        if fenceAuthAndOutcomes && maxOutcomeId > 0 then
           nextCleared := nextCleared.map fun (k, oid) =>
             if pick k || clearedExact.contains k then (k, max oid maxOutcomeId) else (k, oid)
           for k in clearedExact do
@@ -1150,10 +1176,13 @@ def recordHealthAttempt
       stepHealthAttemptPure hst slice accountId status respHeaders respBody
         chunkCommits maxRetries attemptGeneration nowEpoch
     let failCode := providerFailureReasonCode status respBody
-    let isBanOrAuth := failCode == 6 || failCode == 5
+    let fenceScope : ClearFenceScope :=
+      if failCode == 6 then .ban
+      else if failCode == 5 then .auth
+      else .cooldown
     let clearedDuringAttempt :=
       match attemptClearSeq? with
-      | some s => accountClearedSincePure hst accountId s (bansOrAuth := isBanOrAuth)
+      | some s => accountClearedSincePure hst accountId s fenceScope
       | none => false
     if clearedDuringAttempt && !(status ≥ 200 && status < 300) then
       return (slice', v, effs)

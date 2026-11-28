@@ -3265,8 +3265,10 @@ private def r8DualStoreClearAndRequestEvidenceContract
       false 0 curGen wallNow (some seqBeforeMemRecheck)
     if !(← lookupAccountHealthRecord tracker acctMemberAg).disabledByProvider then
       failures := failures.push "r8: member antigravity/recheck must NOT suppress concurrent in-flight 403 TOS_VIOLATION ban"
-    if ← accountClearedSince tracker acctMemberAg seqBeforeMemRecheck (bansOrAuth := true) then
-      failures := failures.push "r8: member antigravity/recheck must NOT set bansOrAuth clear fence"
+    if ← accountClearedSince tracker acctMemberAg seqBeforeMemRecheck .auth then
+      failures := failures.push "r8: member antigravity/recheck must NOT set auth clear fence"
+    if ← accountClearedSince tracker acctMemberAg seqBeforeMemRecheck .ban then
+      failures := failures.push "r8: member antigravity/recheck must NOT set ban clear fence"
     -- Cleanup shared pool cooldown seeded for member test
     discard <| postJson r8App jwt "/api/model-routing/health/cliproxyapi%3Aantigravity/clear" "{}" wallNow
     discard <| postJson r8App jwt s!"/api/model-routing/health/{acctMemberAg}/clear" "{}" wallNow
@@ -3508,12 +3510,29 @@ private def r8DualStoreClearAndRequestEvidenceContract
         targetProvId? := none, stateToken := "r8-mem-add-state", authUrl := "fixture", flow := "redirect",
         createdSec := wallNow, beforeFiles := agLoginBase, userId := memberId
       }
+      let memLoginSeqBefore ← currentClearSeq tracker
       let memLoginDone ← reconcileCliLoginCompletion hub store root cooldownsRef (some tracker) memLoginSess wallNow
       let authAfterMemLogin ← loadProviderAuthHealthRows store
+      let poolAuthFenced ← accountClearedSince tracker agModelKey memLoginSeqBefore .auth
+      let poolBanFenced ← accountClearedSince tracker agModelKey memLoginSeqBefore .ban
       if memLoginDone.status != "completed" ||
          !(← lookupAccountHealthRecord tracker acctMemberAg).disabledByProvider ||
-         authAfterMemLogin.any (fun (k, _) => k == agModelKey) then
-        failures := failures.push s!"r8: untargeted member login must keep existing TOS ban and clear shared-pool auth health: status={memLoginDone.status} banned={(← lookupAccountHealthRecord tracker acctMemberAg).disabledByProvider} auth={authAfterMemLogin.map Prod.fst}"
+         authAfterMemLogin.any (fun (k, _) => k == agModelKey) ||
+         !poolAuthFenced || poolBanFenced then
+        failures := failures.push s!"r8: untargeted member login must keep existing TOS ban, clear/fence shared-pool auth health, and NOT fence shared-pool bans: status={memLoginDone.status} banned={(← lookupAccountHealthRecord tracker acctMemberAg).disabledByProvider} auth={authAfterMemLogin.map Prod.fst} authFenced={poolAuthFenced} banFenced={poolBanFenced}"
+      -- Multi-account routable OAuth pool: if sibling `agUuid` is unprobed while `agNewProvId` is cached `needs_reauth`,
+      -- a shared-pool 200 OK must NOT erase `agNewProvId`'s genuine `needs_reauth` cache entry.
+      hub.mu.atomically do
+        modify fun s => { s with usageEntries := (s.usageEntries.filter (fun e => e.providerId != agUuid && e.providerId != agNewProvId)).push {
+          providerId := agNewProvId, fetchedSec := wallNow, fetchedIso := formatEpochIso8601Utc wallNow,
+          payload := .obj #[("status", .str "needs_reauth")]
+        } }
+      clearRequestAuthEvidenceForAccount (some hub) store root agModelKey
+      let stillReauth ← loginRejected hub agNewProvId
+      if !stillReauth then
+        failures := failures.push "r8: shared-pool 200 OK with unprobed healthy sibling must NOT wipe broken sibling's needs_reauth cache"
+      hub.mu.atomically do
+        modify fun s => { s with usageEntries := s.usageEntries.filter (·.providerId != agNewProvId) }
     finally
       discard <| (IO.FS.removeFile agNewFile).toBaseIO
       discard <| deleteAIProvider store agNewProvId
