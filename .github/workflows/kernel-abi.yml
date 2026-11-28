@@ -111,6 +111,9 @@ jobs:
           LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/Lifecycle.lean \
             -o .lake/build/lib/lean/Orb/Lifecycle.olean \
             -i .lake/build/lib/lean/Orb/Lifecycle.ilean
+          LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/LifecycleEffectFence.lean \
+            -o .lake/build/lib/lean/Orb/LifecycleEffectFence.olean \
+            -i .lake/build/lib/lean/Orb/LifecycleEffectFence.ilean
           LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/LifecycleSpec.lean \
             -o .lake/build/lib/lean/Orb/LifecycleSpec.olean \
             -i .lake/build/lib/lean/Orb/LifecycleSpec.ilean
