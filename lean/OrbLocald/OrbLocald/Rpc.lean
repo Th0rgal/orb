@@ -785,6 +785,7 @@ structure LocaldState where
   subscriptions        : Array SubscriptionEntry := #[]
   queuedChannelEvents  : Array (Nat × JVal) := #[]
   nextSseSubId         : Nat := 1
+  sseSeq               : Nat := 0
   sseSubscribers       : Array (Nat × Array JVal) := #[]
   bindingsLoaded       : Bool := false
   bindingsRevision     : Nat := 0
@@ -891,12 +892,13 @@ def LocaldState.enqueueTokenEvent (st : LocaldState) (tok : Nat) (payload : JVal
   let nextSse := st.sseSubscribers.map fun (sid, q) => (sid, q.push evObj)
   { st with
       queuedChannelEvents := st.queuedChannelEvents.push (tok, payload)
+      sseSeq := st.sseSeq + 1
       sseSubscribers := nextSse }
 
 def LocaldState.enqueueNamedEvent (st : LocaldState) (eventName : String) (payload : JVal) : LocaldState :=
   let evObj : JVal := .obj #[("event", .str eventName), ("payload", payload)]
   let nextSse := st.sseSubscribers.map fun (sid, q) => (sid, q.push evObj)
-  { st with sseSubscribers := nextSse }
+  { st with sseSeq := st.sseSeq + 1, sseSubscribers := nextSse }
 
 def LocaldState.publishChannelEvent (st : LocaldState) (channel : String) (payload : JVal) (target? : Option String := none) : LocaldState :=
   let matching := st.subscriptions.filter fun e =>
@@ -947,6 +949,13 @@ def LocaldState.drainSseSubscriber (st : LocaldState) (sid : Nat) : (Array JVal 
     else
       let nextSubs := st.sseSubscribers.map fun (id, cur) => if id == sid then (id, #[]) else (id, cur)
       (q, { st with sseSubscribers := nextSubs })
+
+private initialize sseWakeFds : IO.Ref (Array (Nat × LeanSys.Posix.Fd)) ← IO.mkRef #[]
+
+def notifySseWakeups : IO Unit := do
+  let fds ← sseWakeFds.get
+  for (_, wfd) in fds do
+    discard <| LeanSys.Posix.writeAll wfd (ByteArray.mk #[1]) false
 
 /-- Validate loopback host + ≥32-byte non-placeholder per-launch bearer token via `verifyLocaldRpcAuth`. -/
 def checkRpcAuth (remoteHost : String) (providedToken : String) (expectedToken : String) : Bool :=
@@ -1763,6 +1772,7 @@ private def mkReattachedRunCallbacks (stRef : IO.Ref LocaldState) (targetMission
     OrbBin.ClaudeControl.HarnessCallbacks := {
   onOutputEvent := fun ev => do
     stRef.modify fun s => s.publishChannelEvent "local_agents" ev (some targetMissionId)
+    notifySseWakeups
   onTurnFinished := fun finalRs => do
     let finIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
     let termStatus := terminalStatusForRunSummary (toLocalRunSummary finalRs)
@@ -1801,6 +1811,7 @@ private def mkReattachedRunCallbacks (stRef : IO.Ref LocaldState) (targetMission
       ((s', bChanged), s')
     persistOriginsSnapshot stFin
     if bindChangedFin then persistBindingsSnapshot stFin
+    notifySseWakeups
 }
 
 def ensureWarmManager (stRef : IO.Ref LocaldState) : IO OrbBin.ClaudeControl.WarmHarnessManager := do
@@ -4552,6 +4563,7 @@ private def syncLocalOriginToCore (stRef : IO.Ref LocaldState) (missionId : Stri
       persistOriginsSnapshot stErr
   finally
     stRef.modify fun s => { s with syncingOriginIds := s.syncingOriginIds.filter (· != missionId) }
+    notifySseWakeups
   if shouldRetryNext then
     syncLocalOriginToCore stRef missionId apiUrl tok remainingPasses
 
@@ -5083,7 +5095,7 @@ private def pendingRequests (stRef : IO.Ref LocaldState) (approve : Bool) (args 
     return result
   try run.run catch _ => return .error "Pending request operation failed"
 
-def dispatchRpcCommand (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
+private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
     (pendingIO? : Option PendingRequestIO := none) : IO (Except String JVal) := do
   let st ← stRef.get
   match cmd with
@@ -7486,6 +7498,7 @@ def dispatchRpcCommand (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
       let cbs : OrbBin.ClaudeControl.HarnessCallbacks := {
         onOutputEvent := fun ev => do
           stRef.modify fun s => s.publishChannelEvent "local_agents" ev (some targetMissionId)
+          notifySseWakeups
         onControlRequest := fun ctrlReq => do
           let payload := JVal.obj #[
             ("id", .str ctrlReq.requestId),
@@ -7498,6 +7511,7 @@ def dispatchRpcCommand (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
             | .ok (_, _, nextHub) =>
               ({ s with toolHub := nextHub }).publishInteractionSnapshot targetMissionId
             | .error _ => s
+          notifySseWakeups
         onTurnFinished := fun finalRs => do
           let finIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
           let termStatus := terminalStatusForLocalRun finalRs
@@ -7538,6 +7552,7 @@ def dispatchRpcCommand (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
             ((s', bChanged), s')
           persistOriginsSnapshot stFin
           if bindChangedFin then persistBindingsSnapshot stFin
+          notifySseWakeups
           let needsCoreSync :=
             !tokRaw.trimAscii.toString.isEmpty &&
             stFin.localOrigins.any (fun r => r.id == targetMissionId && r.localSyncPending && r.ackedSeq < r.syncSeq)
@@ -7722,6 +7737,14 @@ def dispatchRpcCommand (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
       return .error s!"{cmd} is not supported in this local runtime"
     else
       return .error s!"unknown desktop command: {cmd}"
+
+def dispatchRpcCommand (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
+    (pendingIO? : Option PendingRequestIO := none) : IO (Except String JVal) := do
+  let seqBefore := (← stRef.get).sseSeq
+  let res ← dispatchRpcCommandCore stRef cmd args pendingIO?
+  if (← stRef.get).sseSeq != seqBefore then
+    notifySseWakeups
+  return res
 
 /-- Escape a string safely as a JSON string literal (`"..."`) for JS embedding. -/
 def jsStringLiteral (s : String) : String :=
@@ -8057,38 +8080,72 @@ def streamLocalEventsSse (stRef : IO.Ref LocaldState) (clientFd : LeanSys.Posix.
     "Cache-Control: no-cache\r\n" ++
     "Connection: close\r\n\r\n: ready\n\n"
   let sid ← stRef.modifyGet LocaldState.registerSseSubscriber
+  let wakePipe? ← OrbBin.PosixExt.createWakePipe
+  if let some (_, wfd) := wakePipe? then
+    sseWakeFds.modify (·.push (sid, wfd))
   try
     match ← LeanSys.Posix.writeAll clientFd head.toUTF8 false with
     | .error _ => return ()
     | .ok _ =>
       let mut alive := true
-      let mut idleTicks : Nat := 0
+      let mut idleSecs : Nat := 0
       while alive do
         if (← OrbBin.PosixExt.pollTermTrap) != 0 then
           alive := false
         else
           let evs ← stRef.modifyGet (·.drainSseSubscriber sid)
           if !evs.isEmpty then
-            idleTicks := 0
+            idleSecs := 0
             let frame := "data: " ++ renderCompact (.arr evs) ++ "\n\n"
             match ← LeanSys.Posix.writeAll clientFd frame.toUTF8 false with
             | .ok _ => pure ()
             | .error _ => alive := false
           else
-            match ← LeanSys.Posix.pollReadable clientFd 20 with
-            | .ok () =>
-              let chunk ← LeanSys.Posix.readStreamChunk clientFd 64
-              if chunk.isEmpty then alive := false
-            | .error .eagain =>
-              idleTicks := idleTicks + 1
-              if idleTicks ≥ 750 then
-                idleTicks := 0
-                match ← LeanSys.Posix.writeAll clientFd ": keepalive\n\n".toUTF8 false with
-                | .ok _ => pure ()
-                | .error _ => alive := false
-            | .error _ =>
-              alive := false
+            match wakePipe? with
+            | some (rfd, _) =>
+              match ← LeanSys.Posix.pollFdSet #[clientFd, rfd] 1000 0 with
+              | .ok ready =>
+                if ready.isEmpty then
+                  idleSecs := idleSecs + 1
+                  if idleSecs ≥ 15 then
+                    idleSecs := 0
+                    match ← LeanSys.Posix.writeAll clientFd ": keepalive\n\n".toUTF8 false with
+                    | .ok _ => pure ()
+                    | .error _ => alive := false
+                else
+                  if ready.contains 1 then
+                    discard <| LeanSys.Posix.readStreamChunk rfd 64
+                  if ready.contains 0 then
+                    let chunk ← LeanSys.Posix.readStreamChunk clientFd 64
+                    if chunk.isEmpty then alive := false
+              | .error .eagain =>
+                idleSecs := idleSecs + 1
+                if idleSecs ≥ 15 then
+                  idleSecs := 0
+                  match ← LeanSys.Posix.writeAll clientFd ": keepalive\n\n".toUTF8 false with
+                  | .ok _ => pure ()
+                  | .error _ => alive := false
+              | .error _ =>
+                alive := false
+            | none =>
+              match ← LeanSys.Posix.pollReadable clientFd 250 with
+              | .ok () =>
+                let chunk ← LeanSys.Posix.readStreamChunk clientFd 64
+                if chunk.isEmpty then alive := false
+              | .error .eagain =>
+                idleSecs := idleSecs + 1
+                if idleSecs ≥ 60 then
+                  idleSecs := 0
+                  match ← LeanSys.Posix.writeAll clientFd ": keepalive\n\n".toUTF8 false with
+                  | .ok _ => pure ()
+                  | .error _ => alive := false
+              | .error _ =>
+                alive := false
   finally
+    if let some (rfd, wfd) := wakePipe? then
+      sseWakeFds.modify (·.filter fun (id, _) => id != sid)
+      discard <| LeanSys.Posix.closeFd rfd
+      discard <| LeanSys.Posix.closeFd wfd
     stRef.modify (·.unregisterSseSubscriber sid)
 
 end OrbLocald.Rpc

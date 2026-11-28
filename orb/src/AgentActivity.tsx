@@ -2,6 +2,7 @@ import {anchoredDisclosure} from "./anchoredDisclosure";
 import {For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX} from 'solid-js';
 import {BranchIcon, DotsIcon, FileIcon, SearchIcon, PencilIcon, GearIcon} from './icons';
 import type {LocalActivity} from './localAgents';
+import {useNow} from './time';
 
 /** A successful turn can await a follow-up without completing the conversation.
  * Native work still in flight always wins over a stale server status. */
@@ -27,9 +28,8 @@ export function activityDuration(item: LocalActivity, now: number, running: bool
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 export function AgentActivity(p: {items: LocalActivity[]; running: boolean; completed?: boolean}) {
-  const [now, setNow] = createSignal(Date.now());
-  const timer = setInterval(() => { if (p.running) setNow(Date.now()); }, 1000);
-  onCleanup(() => clearInterval(timer));
+  const clockNow = useNow(1000);
+  const now = () => (p.running ? clockNow() : Date.now());
   const tasks = createMemo(() => p.items.filter(a => a.background || a.id.startsWith('task:')));
   const tools = createMemo(() => {
     const spawned = new Set(tasks().map(a => a.tool_use_id).filter(Boolean));
