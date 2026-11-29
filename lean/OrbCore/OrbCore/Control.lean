@@ -6222,9 +6222,101 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       | .error (code, msg) =>
         return .ok (mkJson code s!"\{\"error\":{jsonEscape msg}}")
       | .ok out =>
+        let cleanupUnbornFork : IO Unit := do
+          discard <| execParamQuery st.store.missionsDb "DELETE FROM mission_events WHERE mission_id=?1;" #[out.missionId]
+          discard <| execParamQuery st.store.missionsDb "DELETE FROM mission_runs WHERE mission_id=?1;" #[out.missionId]
+          discard <| execParamQuery st.store.missionsDb "DELETE FROM missions WHERE id=?1;" #[out.missionId]
+        let dispatchPrompt? : Option String :=
+          match forkReq.replacement?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) with
+          | some r => some r
+          | none => forkReq.sidePrompt?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
+        let mut effStatus := "awaiting_user"
+        let mut effStateRev : Nat := 1
+        let mut effRemoteNodeId? := out.remoteNodeId?
+        let mut effTagsJson := out.tagsJson
+        if let some promptText := dispatchPrompt? then
+          if out.placementKind != "client" then
+            if let some tSink := st.telemetrySink? then
+              let actorUid? := if caller.isLegacyUnscoped || caller.userId.isEmpty then none else some caller.userId
+              let actorUname? := if caller.isLegacyUnscoped || caller.username.isEmpty then none else some caller.username
+              observeControlUserPrompt tSink (caller.isLegacyUnscoped || caller.role == "admin") actorUid? actorUname? out.missionId promptText nowEpochSec
+            match st.remoteSup?, out.remoteNodeId? with
+            | some sup, some targetNode =>
+              let targetLower := targetNode.trimAscii.toString.toLower
+              let isAutoManagedTarget := targetLower == "auto-managed" || targetLower.startsWith "auto-managed:"
+              if isAutoManagedTarget && st.managedStore?.isSome then
+                let (_, proxyBase) ← resolveRemoteCallbackUrls sup targetNode
+                if let .error pErr := validateRemoteLaunchPlan out.backend promptText proxyBase then
+                  cleanupUnbornFork
+                  return .ok (mkJson (remoteDispatchHttpStatus pErr) s!"\{\"error\":{jsonEscape pErr}}")
+              let (resolvedNode, rentedVmId) ← match ← resolveOrProvisionAutoManagedTarget st caller out.missionId out.ownerUserId out.project targetNode jv nowEpochSec with
+                | .ok pair => pure pair
+                | .error (errCode, errBody) =>
+                  cleanupUnbornFork
+                  return .ok (mkJson errCode errBody)
+              let resolvedNode ← match ← resolveDirectTargetOrHungError st out.missionId resolvedNode with
+                | .ok n => pure n
+                | .error (errCode, errBody) =>
+                  if !rentedVmId.isEmpty then
+                    if let some mst := st.managedStore? then
+                      let mf0 ← st.managedRef.get
+                      discard <| runConfiguredManagedLifecycle mst
+                        { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
+                  cleanupUnbornFork
+                  return .ok (mkJson errCode errBody)
+              if !rentedVmId.isEmpty then
+                effRemoteNodeId? := some resolvedNode
+                effTagsJson ← updateMissionBoundManagedNode st.store out.missionId resolvedNode nowIso
+              let effModel :=
+                if (out.backend == "opencode" || out.backend == "pi") && out.modelOverride.trimAscii.toString.isEmpty then "builtin/smart"
+                else out.modelOverride
+              let spec : RemoteTurnSpec := {
+                missionId        := out.missionId
+                targetNodeId     := resolvedNode
+                backend          := out.backend
+                modelOverride    := effModel
+                modelEffort      := out.modelEffort
+                workingDirectory := out.workingDirectory
+                project          := out.project
+                ownerUserId      := out.ownerUserId
+                authorityMode    := out.authorityMode
+                placementKind    := out.placementKind
+                tagsJson         := effTagsJson
+                prompt           := promptText
+                resumeSessionId? := none
+                sideQuestion     := sideQ
+              }
+              match ← submitRemoteMissionTurn st.store st.managedStore? st.relayHub? st.broadcastHub? sup st.cfg.workingDir spec nowEpochSec with
+              | .ok _ =>
+                effStatus := "active"
+                effStateRev := 2
+              | .error dispErr =>
+                if dispErr.startsWith "remote_dispatch_uncertain:" || dispErr.startsWith "remote_accept_persist_failed:" then
+                  discard <| execParamQuery st.store.missionsDb
+                    "UPDATE missions SET status='pending',updated_at=?2 WHERE id=?1 AND status='awaiting_user';"
+                    #[out.missionId, nowIso]
+                  effStatus := "pending"
+                else
+                  if !rentedVmId.isEmpty then
+                    if let some mst := st.managedStore? then
+                      let mf0 ← st.managedRef.get
+                      discard <| runConfiguredManagedLifecycle mst
+                        { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
+                  cleanupUnbornFork
+                  return .ok (mkJson (remoteDispatchHttpStatus dispErr) s!"\{\"error\":{jsonEscape dispErr}}")
+            | _, none =>
+              let effModel :=
+                if (out.backend == "opencode" || out.backend == "pi") && out.modelOverride.trimAscii.toString.isEmpty then "builtin/smart"
+                else out.modelOverride
+              let spawned? ← maybeSpawnWarmHarnessTurn
+                st caller out.placementKind out.missionId out.backend out.workingDirectory
+                promptText effModel out.modelEffort "supervised" "" false
+              if spawned?.isSome then
+                effStatus := "active"
+            | none, some _ => pure ()
         if let some sIdx := st.searchIdx? then
           discard <| indexConversation sIdx out.missionId out.title
-        let rnJson := match out.remoteNodeId? with | some rn => jsonEscape rn | none => "null"
+        let rnJson := match effRemoteNodeId? with | some rn => jsonEscape rn | none => "null"
         let modOvJson := if out.modelOverride.isEmpty then "null" else jsonEscape out.modelOverride
         let effJson := if out.modelEffort.isEmpty then "null" else jsonEscape out.modelEffort
         let cloudTurnsStr := if out.usedCloudTurns then "true" else "false"
@@ -6235,14 +6327,14 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           else if out.project.startsWith (caller.userId ++ ":") then jsonEscape (out.project.drop (caller.userId.length + 1)).toString
           else jsonEscape out.project
         let body :=
-          s!"\{\"id\":{jsonEscape out.missionId},\"title\":{jsonEscape out.title},\"status\":\"awaiting_user\"," ++
+          s!"\{\"id\":{jsonEscape out.missionId},\"title\":{jsonEscape out.title},\"status\":{jsonEscape effStatus}," ++
           s!"\"backend\":{jsonEscape out.backend},\"model_override\":{modOvJson},\"model_effort\":{effJson}," ++
           s!"\"project\":{dispForkProj},\"folder\":{jsonEscape out.folder},\"placement_revision\":1," ++
           s!"\"working_directory\":{jsonEscape out.workingDirectory},\"remote_node_id\":{rnJson}," ++
           s!"\"placement_kind\":{jsonEscape out.placementKind}," ++
           s!"\"forked_from\":{jsonEscape out.forkedFrom},\"turns_copied\":{out.turnsCopied}," ++
           s!"\"used_cloud_turns\":{cloudTurnsStr},\"fresh_workspace\":{freshWsStr}," ++
-          s!"\"state_revision\":1,\"tags\":{out.tagsJson}}"
+          s!"\"state_revision\":{effStateRev},\"tags\":{effTagsJson}}"
         return .ok (mkJson 201 body)
 
   -- Mission Machine Transfer (`GET|POST /api/control/missions/:id/machine-transfer`)

@@ -937,6 +937,8 @@ structure ForkMissionOutcome where
   sharedSourceWorkdir : Bool
   freshWorkspace      : Bool
   tagsJson            : String
+  ownerUserId         : String := ""
+  authorityMode       : String := "writer"
   deriving Repr, DecidableEq
 
 /-- Synthesize canonical `(role, content)` turns from `cloud_executions`, `mission_events`, or `missions.history_json` fallback.
@@ -1005,6 +1007,11 @@ def loadCanonicalMissionTurns (st : CoreStore) (missionId : String) (preferCloud
                   turns := turns.push ("user", content)
                 else if evType == "assistant_message" || evType == "agent_message" then
                   turns := turns.push ("assistant", content)
+        if !replaceTarget.isEmpty && !replaced then
+          if let some rep := replacement? then
+            let trimmedRep := rep.trimAscii.toString
+            if !trimmedRep.isEmpty then
+              turns := turns.push ("user", trimmedRep)
   if turns.isEmpty then
     if let .ok hRows ← execParamQuery st.missionsDb
         "SELECT history_json FROM missions WHERE id=?1;" #[missionId] then
@@ -1219,6 +1226,8 @@ def forkOrHandoffMission
       sharedSourceWorkdir := shareSourceWs
       freshWorkspace := freshWs
       tagsJson := initTagsJson
+      ownerUserId := mRec.ownerUserId
+      authorityMode := nextAuthMode
     }
 
 end OrbCore.MemoryAndCloud
