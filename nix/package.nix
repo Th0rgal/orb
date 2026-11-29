@@ -261,7 +261,7 @@
           ${buildEnv}
           ${restoreLake deps}
           mkdir -p "$TMPDIR/orb-bins"
-          ./scripts/build_orb_bins.sh --out-dir "$TMPDIR/orb-bins" ${lib.concatMapStringsSep " " (b: "--only ${b}") bins}
+          ORB_ALLOW_RAW_LAKE_FALLBACK=1 ./scripts/build_orb_bins.sh --out-dir "$TMPDIR/orb-bins" ${lib.concatMapStringsSep " " (b: "--only ${b}") bins}
           runHook postBuild
         '';
         installPhase = ''
