@@ -89,7 +89,7 @@ const ApprovalTransferDialog = lazy(() => import("./ApprovalTransferDialog"));
 import { createProjectTree, missionFolder, missionIdFromTreeId, type Node, type RowData } from "./tree/TreeView";
 import { MachineBadge, missionMachine, missionCopyId, rowDetail, ROW_TIP_ID, launchedToggle as launchedToggleView, type RowTipContent } from "./tree/missionRow";
 import { FileSkeleton } from "./Skeleton";
-import { excludeBtwMissions, isBtwMission, isPartialList, mergeMission, type Misses, type PlacementCommitItem, reconcileMissionList, resolvedParents, withHierarchy } from "./missionHierarchy";
+import { excludeBtwMissions, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, type Misses, type PlacementCommitItem, reconcileMissionList, resolvedParents, withHierarchy } from "./missionHierarchy";
 import { forkLeaders, missionParent, missionSubtree, missionTreeRows, archiveOnlyRows, isSupersededInTree, ARCHIVE_DAY_MS, ARCHIVE_WEEK_MS, filterArchivedMissionsByAge, expandMissionDescendants } from "./missionTree";
 
 export { isMissionDeleting } from "./tree/selection";
@@ -1225,10 +1225,11 @@ export function LiveProjectsSection(p: {
         const existing = missions[slug];
         const incoming = incomingByProject.get(slug);
         const unseen = incoming?.length ? unseenActivity(slug, incoming, existing) : [];
-        if (existing && incoming?.length) {
-          const byId = new Map(incoming.map(item => [item.id, item]));
-          let changed = unseen.length > 0;
-          const patched = existing.map(row => {
+        if (existing) {
+          const byId = new Map((incoming ?? []).map(item => [item.id, item]));
+          const kept = existing.filter(row => !isOptimisticMissionId(row.id) || byId.has(row.id));
+          let changed = unseen.length > 0 || kept.length !== existing.length;
+          const patched = kept.map(row => {
             const inc = byId.get(row.id);
             if (!inc || hiddenInSession(row.id)) return row;
             const withArch = withArchiving(mergeMission(row, inc, "partial"));
@@ -1241,7 +1242,8 @@ export function LiveProjectsSection(p: {
             p.onProjectMissions?.(slug, next);
           }
         }
-        if ((warmed.has(slug) || expanded[slug] || p.headless) && (unseen.length > 0 || (activityInitialized && !existing))) {
+        const hasRealUnseen = unseen.some(m => !isOptimisticMissionId(m.id));
+        if ((warmed.has(slug) || expanded[slug] || p.headless) && (hasRealUnseen || (activityInitialized && !existing))) {
           void loadMissions(slug, { transcripts: false, background: true });
         }
       }
@@ -2127,7 +2129,7 @@ export function LiveProjectsSection(p: {
   const onMissionContext = (e: MouseEvent, mission: Mission, treeId = `m:${mission.id}`, slug = mission.project ?? "", folder = missionFolder(mission)) => {
     e.preventDefault();
     e.stopPropagation();
-    if (deletingIds().has(mission.id)) return;
+    if (deletingIds().has(mission.id) || isOptimisticMissionId(mission.id)) return;
     setActionMenu(null);
     setArchiveMenu(null);
 

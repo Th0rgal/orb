@@ -701,6 +701,12 @@ export function partitionArchivedMissions<M extends { id: string; status?: strin
   return { open, archived };
 }
 
+export const OPTIMISTIC_MISSION_PREFIX = "pending:";
+
+export function isOptimisticMissionId(id: string | null | undefined): boolean {
+  return Boolean(id && id.startsWith(OPTIMISTIC_MISSION_PREFIX));
+}
+
 export function reconcileMissionList<M extends HierarchyFields>(prev: readonly M[], next: readonly M[], misses: Misses, partial = isPartialList(next), now = Date.now()): M[] {
   const prevById = new Map(prev.map(m => [m.id, m]));
   const fresh = new Set(next.map(m => m.id));
@@ -713,7 +719,7 @@ export function reconcileMissionList<M extends HierarchyFields>(prev: readonly M
   });
   for (const m of prev) {
     if (fresh.has(m.id)) continue;
-    if (partial) { out.push(m); continue; }
+    if (partial || isOptimisticMissionId(m.id)) { out.push(m); continue; }
     const miss = misses.get(m.id) ?? { n: 0, since: now };
     miss.n++;
     if (miss.n >= MISSES_TO_REMOVE && now - miss.since >= MISS_WINDOW_MS) { misses.delete(m.id); continue; }
