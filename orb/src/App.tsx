@@ -30,7 +30,7 @@ import { connectClientLink, reportClientHarnesses, type RemoteStart } from "./cl
 import {requireSpeedSupport} from './CodexSpeedPicker';
 import { Menu } from "./Menu";
 import { missionParent } from "./missionTree";
-import { btwParentId, isBtwMission, isPartialList, mergeMission, normalizeMissionFolder, partitionArchivedMissions, reconcileMissionList, type Misses, type PlacementCommitItem, resetMissionHierarchy, resolvedParent } from "./missionHierarchy";
+import { btwParentId, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, normalizeMissionFolder, OPTIMISTIC_MISSION_PREFIX, partitionArchivedMissions, reconcileMissionList, type Misses, type PlacementCommitItem, resetMissionHierarchy, resolvedParent } from "./missionHierarchy";
 import { hintSideQuestionOpen, sideQuestionKey } from "./sideQuestionStorage";
 import { draftCyber, setDraftCyber, requireCyberSupport } from "./cyberAccess";
 import {
@@ -1073,6 +1073,21 @@ export default function App() {
   let navigationVersion = 0;
   const open = (id: string | null, push = true) => {
     if (id?.startsWith("m:") && isMissionDeleting(id.slice(2))) return false;
+    if (id?.startsWith("m:") && isOptimisticMissionId(id.slice(2))) {
+      if (!launchPreview()) return false;
+      navigationVersion++;
+      if (narrowSidebar()) setSidebar(false);
+      batch(() => {
+        setSelected(null);
+        if (push) {
+          const h = history().slice(0, hIdx() + 1);
+          h.push(null);
+          setHistory(h);
+          setHIdx(h.length - 1);
+        }
+      });
+      return true;
+    }
     if (id === "inbox" && !inboxConfig().inboxEnabled) id = null;
     if(id===null){
       setLaunchPreview(null);setLaunchViewKey('');
@@ -1458,23 +1473,49 @@ export default function App() {
       const projectSlug = newProject();
       const pick = effectivePick(machine);
       const selectedCyber = draftCyber();
+      const optimisticId = `${OPTIMISTIC_MISSION_PREFIX}${activeViewKey}`;
+      const optimisticFolder = newFolderPath(projectSlug);
+      const dropOptimistic = () => {
+        setMissions(prev => prev.some(old => old.id === optimisticId) ? prev.filter(old => old.id !== optimisticId) : prev);
+      };
       setCreating(true); setCreateError(null); setCreateRefusal(null); setLaunchPreview(receipt);
       try {
         if (!pick || !harnessChoices(machine).some(c => c.backend.id === pick.backend && c.models.some(m => m.value === pick.model))) throw new Error("Choose an available harness and model before starting. Your draft is kept.");
-        if (projectSlug === DEFAULT_PROJECT.slug && !liveProjects().some(project => project.slug === projectSlug)) {
-          const version = connectionVersion();
-          const project = await ensureDefaultProject();
-          if (connectionVersion() !== version) throw new Error("The backend changed. Try again; your draft is kept.");
-          setLiveProjects(current => [...current.filter(item => item.slug !== projectSlug), { ...DEFAULT_PROJECT, ...project } as ProjectSummary]);
-          bumpProjects();
-        } else if (projectSlug !== DEFAULT_PROJECT.slug) {
-          await requireLaunchProject(projectSlug);
-        }
+        const nowIso = new Date().toISOString();
+        const optimisticMission: Mission = {
+          id: optimisticId,
+          title,
+          status: "pending",
+          project: projectSlug,
+          ...(optimisticFolder ? { folder: optimisticFolder } : {}),
+          backend: pick.backend,
+          model_override: pick.model,
+          ...(machine !== "core" && machine !== "local" ? { remote_node_id: machine } : {}),
+          created_at: nowIso,
+          updated_at: nowIso,
+          history: [],
+          tags: [],
+        };
+        setMissions(prev => [optimisticMission, ...prev.filter(old => old.id !== optimisticId)]);
+        const ensureProject = async () => {
+          if (projectSlug === DEFAULT_PROJECT.slug && !liveProjects().some(project => project.slug === projectSlug)) {
+            const version = connectionVersion();
+            const project = await ensureDefaultProject();
+            if (connectionVersion() !== version) throw new Error("The backend changed. Try again; your draft is kept.");
+            setLiveProjects(current => [...current.filter(item => item.slug !== projectSlug), { ...DEFAULT_PROJECT, ...project } as ProjectSummary]);
+            bumpProjects();
+          } else if (projectSlug !== DEFAULT_PROJECT.slug) {
+            await requireLaunchProject(projectSlug);
+          }
+        };
         if (machine === "local") {
+          await ensureProject();
           await launchLocal(text, prompt, title, projectSlug, pick, images, launchNavigation);
+          dropOptimistic();
           return true;
         }
-        if (machine !== "core") {
+        const checkFleet = async () => {
+          if (machine === "core") return;
           // Fresh capability read every time: the server decides which
           // harnesses a node can run. A read failure refuses rather than guesses.
           let fleet: RemoteNodesResponse;
@@ -1487,14 +1528,26 @@ export default function App() {
             const goalRefusal = remoteGoalPreflight(fleet, machine, pick.backend);
             if (goalRefusal) throw new Error(goalRefusal);
           }
-        }
+        };
         // `effectivePick` already dropped an effort this harness can't take, so
         // an omitted field means "backend default" rather than a stale level.
-        if(pick.backend === "codex") { await Promise.all([requireCyberSupport({model:pick.model,mode:selectedCyber,remote:machine !== "core",goal:goal.kind === "goal"}), requireSpeedSupport(pick.model,pick.service_tier??"standard")]); }
+        const checkCodex = async () => {
+          if (pick.backend !== "codex") return;
+          await Promise.all([
+            requireCyberSupport({model:pick.model,mode:selectedCyber,remote:machine !== "core",goal:goal.kind === "goal"}),
+            requireSpeedSupport(pick.model,pick.service_tier??"standard"),
+          ]);
+        };
+        const [, , , stagedImages] = await Promise.all([
+          ensureProject(),
+          checkFleet(),
+          checkCodex(),
+          images.length ? stageRemoteImages(images, undefined, machine) : Promise.resolve([] as string[]),
+        ]);
         const effort = normalizeEffort(pick.effort, pick.backend);
         const attachments = attachChips().map(chipToAttachment);
-        const sentPrompt = imagePrompt(prompt, await stageRemoteImages(images, undefined, machine), images);
-        const folder = newFolderPath(projectSlug);
+        const sentPrompt = imagePrompt(prompt, stagedImages, images);
+        const folder = optimisticFolder;
         const autoTarget = parseAutoManagedTarget(machine);
         const allow24h = autoTarget
           ? confirmed24hTarget() === machine ||
@@ -1514,11 +1567,21 @@ export default function App() {
         rememberLaunch(m.id, {...receipt,nodeId:resolvedNode,destination:nodeLabel(resolvedNode === machine ? machine : resolvedNode),prompt:sentPrompt});
         if (machine === "dgx-spark-admin") chooseMachine("core");
         launchedViewKeys.set(m.id, activeViewKey);
-        setMissions(prev => [m, ...prev.filter(old => old.id !== m.id)]);
+        setMissions(prev => {
+          const withoutDup = prev.filter(old => old.id !== m.id);
+          const idx = withoutDup.findIndex(old => old.id === optimisticId);
+          if (idx >= 0) {
+            const next = withoutDup.slice();
+            next[idx] = m;
+            return next;
+          }
+          return [m, ...withoutDup];
+        });
         if (selected() === null && navigationVersion === launchNavigation) open(`m:${m.id}`);
         void refreshMissions();
         return true;
       } catch (e) {
+        dropOptimistic();
         // The idempotency key is deliberately *not* cleared here: a retry of
         // the same draft reuses it, so a request the server actually accepted
         // before failing the response cannot become a second mission.

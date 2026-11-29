@@ -8,6 +8,7 @@ function connectionVersionSafe(): number {
     : 0;
 }
 import { historyScope } from "./resourceCache";
+import { isOptimisticMissionId } from "./missionHierarchy";
 import {
   MAX_WARM_MISSIONS,
   isBackgroundSyncActive,
@@ -1571,6 +1572,7 @@ function pumpPrefetch(){
 onBackgroundSyncActiveChange(()=>pumpPrefetch());
 onLinkBudgetChange(()=>pumpPrefetch());
 export function prefetchTranscript(id:string){
+ if(isOptimisticMissionId(id))return;
  const scope=key(id);
  if(peekReadyTranscript(id)||jobs.has(scope)||prefetchTasks.has(scope))return;
  const until=prefetchPaused.get(scope);if(until!==undefined&&until>Date.now())return;
