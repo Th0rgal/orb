@@ -350,11 +350,6 @@ prebuild_external_dep() {
   shift
   if [[ -f "$dep_dir/lakefile.toml" || -f "$dep_dir/lakefile.lean" ]]; then
     (cd "$dep_dir" && lake build "$@")
-    # Lake skips rewriting .olean files when content hashes match, leaving mtimes older
-    # than freshly checked-out .lean sources; turbo-lean uses mtime to detect staleness.
-    if [[ -d "$dep_dir/.lake/build/lib/lean" ]]; then
-      find "$dep_dir/.lake/build/lib/lean" -name '*.olean*' -exec touch {} +
-    fi
   fi
 }
 
@@ -362,7 +357,7 @@ if [[ ${#ORB_BIN_TARGETS[@]} -gt 0 ]]; then
   prebuild_external_dep "$ROOT_DIR/lean/lean-sys" LeanSys
   prebuild_external_dep "$ROOT_DIR/lean" Orb
   prebuild_external_dep "$ROOT_DIR/lean/LeanMesh" LeanMesh
-  prebuild_external_dep "$ROOT_DIR/lean/OrbNetLeaf" OrbNetLeaf OrbNetLeaf.Spec
+  prebuild_external_dep "$ROOT_DIR/lean/OrbNetLeaf" OrbNetLeaf orb-net-leaf-test
   run_lean_pkg_build "$ROOT_DIR/lean/OrbBin" "${ORB_BIN_TARGETS[@]}"
 fi
 
