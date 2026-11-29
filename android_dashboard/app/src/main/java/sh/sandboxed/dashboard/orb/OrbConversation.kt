@@ -5674,46 +5674,525 @@ fun OrbAgentPickerSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = OrbStyle.background,
-        contentColor = Color.White
+    var activeSubPage by remember { mutableStateOf<String?>(null) }
+    val pickerContext = LocalContext.current
+    val sideSystemAvailable = remember(pickerContext) { OrbSideSystem.isInstalled(pickerContext) }
+    val showLocalSideSystemRow = sideSystemAvailable && (workspaceQuery.isBlank() ||
+        "local computer nixos sidesystem phone".contains(workspaceQuery.trim(), ignoreCase = true))
+    val selectedMachineLabel = when {
+        selectedNodeId == OrbSideSystem.LOCAL_NODE_ID -> OrbSideSystem.LOCAL_LABEL
+        selectedWorkspaceId.isNotEmpty() -> workspaces.firstOrNull { (it.str("id") ?: it.id) == selectedWorkspaceId }?.str("name") ?: selectedWorkspaceId
+        selectedNodeId.isEmpty() || selectedNodeId == "core" -> "Orb Core"
+        else -> selectedNodeId
+    }
+    fun deviceIconFor(label: String): ImageVector {
+        val h = label.lowercase()
+        return when {
+            listOf("razr", "phone", "sidesystem", "android").any { it in h } -> Icons.Default.PhoneAndroid
+            listOf("m2air", "mac", "laptop").any { it in h } -> Icons.Default.Laptop
+            else -> Icons.Default.Dns
+        }
+    }
+    val selectedModelLabel = when {
+        selectedModel == "ternary-bonsai-2.5-27b" -> "Bonsai 27B · Local NPU"
+        selectedModel.isBlank() -> "Service default"
+        else -> modelChoices.firstOrNull { it.value == selectedModel }?.label ?: selectedModel
+    }
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = { if (activeSubPage != null) activeSubPage = null else onDismiss() },
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = true
+        )
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 640.dp)
+                .fillMaxSize()
+                .background(OrbStyle.background)
                 .navigationBarsPadding()
                 .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
+            // Sticky full-page top bar
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (activeSubPage != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .orbPressClickable { activeSubPage = null }
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text("Back", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    }
+                } else {
+                    Text(
+                        text = "Cancel",
+                        color = OrbStyle.textSecondary,
+                        fontSize = 15.sp,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .orbPressClickable { onDismiss() }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                }
                 Text(
-                    text = "Agent Configuration",
+                    text = when (activeSubPage) {
+                        "harness" -> "Harness"
+                        "model" -> "Model"
+                        "machine" -> "Machine"
+                        else -> "Agent Configuration"
+                    },
                     color = Color.White,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
                     text = "Done",
-                    color = Color.White,
-                    fontSize = 15.sp,
+                    color = Color.Black,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false,
                     modifier = Modifier
                         .clip(CircleShape)
+                        .background(Color.White)
                         .orbPressClickable { onDismiss() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
                 )
             }
+            HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                if (activeSubPage == "harness") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(OrbStyle.surface)
+                            .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
+                    ) {
+                        backendOptions.forEachIndexed { idx, b ->
+                            if (idx > 0) HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+                            val active = selectedBackend == b
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .orbPressClickable {
+                                        if (!locked) {
+                                            onSelectBackend(b)
+                                            activeSubPage = null
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = OrbAgentCatalog.backendLabel(b, backends),
+                                    color = Color.White,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (active) {
+                                    Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                } else if (activeSubPage == "model") {
+                    val showBonsai = selectedBackend in setOf("opencode", "pi")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(OrbStyle.surface)
+                            .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
+                    ) {
+                        if (showBonsai) {
+                            val active = selectedModel == "ternary-bonsai-2.5-27b"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .orbPressClickable {
+                                        onSelectModel("ternary-bonsai-2.5-27b")
+                                        activeSubPage = null
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(Color(0xFF4ADE80)))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Bonsai 27B · Local NPU", color = Color(0xFF4ADE80), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("On-device · Hexagon V79 · Free", color = OrbStyle.textMuted, fontSize = 12.sp)
+                                }
+                                if (active) {
+                                    Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+                        }
+                        val defaultActive = selectedModel.isBlank()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .orbPressClickable {
+                                    onSelectModel("")
+                                    activeSubPage = null
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Service default", color = Color.White, fontSize = 15.sp, fontWeight = if (defaultActive) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                            if (defaultActive) {
+                                Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        modelChoices.forEach { choice ->
+                            if (choice.value == "ternary-bonsai-2.5-27b") return@forEach
+                            HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+                            val active = selectedModel == choice.value
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .orbPressClickable {
+                                        onSelectModel(choice.value)
+                                        activeSubPage = null
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(choice.label, color = Color.White, fontSize = 15.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                                if (active) {
+                                    Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                } else if (activeSubPage == "machine") {
+                    if ((sortedNodes.size + workspaces.size) > 6) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(OrbStyle.surface)
+                                .border(1.dp, OrbStyle.border, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = OrbStyle.textMuted, modifier = Modifier.size(16.dp))
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (workspaceQuery.isEmpty()) Text("Filter machines…", color = OrbStyle.textMuted, fontSize = 14.sp)
+                                BasicTextField(
+                                    value = workspaceQuery,
+                                    onValueChange = { workspaceQuery = it },
+                                    textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+                                    cursorBrush = SolidColor(Color.White),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                    if (showLocalSideSystemRow) {
+                        Text("THIS DEVICE", color = OrbStyle.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(OrbStyle.surface)
+                                .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
+                        ) {
+                            val localSelected = selectedWorkspaceId.isEmpty() && selectedNodeId == OrbSideSystem.LOCAL_NODE_ID
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .orbPressClickable {
+                                        if (!locked) {
+                                            onSelectNodeId(OrbSideSystem.LOCAL_NODE_ID, true)
+                                            activeSubPage = null
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(20.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(OrbSideSystem.LOCAL_LABEL, color = Color.White, fontSize = 15.sp, fontWeight = if (localSelected) FontWeight.SemiBold else FontWeight.Medium)
+                                    Text("NixOS SideSystem · On-device NPU", color = OrbStyle.textMuted, fontSize = 12.sp)
+                                }
+                                if (localSelected) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    val personalNodes = staticFilteredNodes.filter { n ->
+                        val id = (n.str("id") ?: n.id).lowercase()
+                        listOf("m2air", "razr", "mac", "phone", "laptop").any { it in id }
+                    }
+                    val serverNodes = staticFilteredNodes.filterNot { it in personalNodes }
+                    if (personalNodes.isNotEmpty()) {
+                        Text("MY DEVICES", color = OrbStyle.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(OrbStyle.surface)
+                                .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
+                        ) {
+                            personalNodes.forEachIndexed { idx, node ->
+                                if (idx > 0) HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+                                val nid = node.str("id") ?: node.id
+                                val nName = node.str("display_name", "name") ?: nid
+                                val nStatus = (node.str("status") ?: "online").lowercase()
+                                val active = selectedWorkspaceId.isEmpty() && selectedNodeId == nid
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .orbPressClickable {
+                                            if (!locked) {
+                                                onSelectNodeId(nid, true)
+                                                activeSubPage = null
+                                            }
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(deviceIconFor(nName), contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(nName, color = Color.White, fontSize = 15.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (nStatus == "online") Color(0xFF4ADE80) else OrbStyle.textMuted))
+                                            Text(nStatus, color = OrbStyle.textMuted, fontSize = 12.sp)
+                                        }
+                                    }
+                                    if (active) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                    if (showCoreRow || serverNodes.isNotEmpty()) {
+                        Text("FLEET SERVERS", color = OrbStyle.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(OrbStyle.surface)
+                                .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
+                        ) {
+                            var first = true
+                            if (showCoreRow) {
+                                first = false
+                                val coreSelected = selectedWorkspaceId.isEmpty() && (selectedNodeId.isEmpty() || selectedNodeId == "core")
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .orbPressClickable {
+                                            if (!locked) {
+                                                onSelectNodeId("core", true)
+                                                activeSubPage = null
+                                            }
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(Icons.Default.Dns, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Orb Core", color = Color.White, fontSize = 15.sp, fontWeight = if (coreSelected) FontWeight.SemiBold else FontWeight.Medium)
+                                        Text("Cloud host", color = OrbStyle.textMuted, fontSize = 12.sp)
+                                    }
+                                    if (coreSelected) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            serverNodes.forEach { node ->
+                                if (!first) HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+                                first = false
+                                val nid = node.str("id") ?: node.id
+                                val nName = node.str("display_name", "name") ?: nid
+                                val nStatus = (node.str("status") ?: "online").lowercase()
+                                val active = selectedWorkspaceId.isEmpty() && selectedNodeId == nid
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .orbPressClickable {
+                                            if (!locked) {
+                                                onSelectNodeId(nid, true)
+                                                activeSubPage = null
+                                            }
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(Icons.Default.Dns, contentDescription = null, tint = OrbStyle.textSecondary, modifier = Modifier.size(20.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(nName, color = Color.White, fontSize = 15.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (nStatus == "online") Color(0xFF4ADE80) else OrbStyle.textMuted))
+                                            Text("remote · $nStatus", color = OrbStyle.textMuted, fontSize = 12.sp)
+                                        }
+                                    }
+                                    if (active) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Root iOS-style grouped configuration page
+                    if (!existing && !isCloudService) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (sideSystemAvailable) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selectedNodeId == OrbSideSystem.LOCAL_NODE_ID && selectedModel == "ternary-bonsai-2.5-27b") Color(0xFF1A3A2A) else OrbStyle.surface)
+                                        .border(1.dp, if (selectedNodeId == OrbSideSystem.LOCAL_NODE_ID && selectedModel == "ternary-bonsai-2.5-27b") Color(0xFF4ADE80) else OrbStyle.border, RoundedCornerShape(12.dp))
+                                        .orbPressClickable {
+                                            onSelectBackend("opencode")
+                                            onSelectModel("ternary-bonsai-2.5-27b")
+                                            onSelectNodeId(OrbSideSystem.LOCAL_NODE_ID, true)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(15.dp))
+                                    Text("Local NPU", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                            }
+                            if (sortedNodes.any { (it.str("id") ?: it.id) == "m2air" }) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selectedNodeId == "m2air") Color.White.copy(alpha = 0.14f) else OrbStyle.surface)
+                                        .border(1.dp, if (selectedNodeId == "m2air") Color.White else OrbStyle.border, RoundedCornerShape(12.dp))
+                                        .orbPressClickable {
+                                            onSelectNodeId("m2air", true)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Default.Laptop, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                    Text("m2air", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (selectedNodeId.isEmpty() || selectedNodeId == "core") Color.White.copy(alpha = 0.14f) else OrbStyle.surface)
+                                    .border(1.dp, if (selectedNodeId.isEmpty() || selectedNodeId == "core") Color.White else OrbStyle.border, RoundedCornerShape(12.dp))
+                                    .orbPressClickable {
+                                        onSelectNodeId("core", true)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.Dns, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                Text("Orb Core", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    Text("CORE", color = OrbStyle.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(OrbStyle.surface)
+                            .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
+                    ) {
+                        // Harness row
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .orbPressClickable { activeSubPage = "harness" }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("Harness", color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                            Text(OrbAgentCatalog.backendLabel(selectedBackend, backends), color = OrbStyle.textSecondary, fontSize = 14.sp, maxLines = 1)
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = OrbStyle.textMuted, modifier = Modifier.size(18.dp))
+                        }
+                        HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+                        // Model row
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .orbPressClickable { activeSubPage = "model" }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Model", color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                            if (selectedModel == "ternary-bonsai-2.5-27b") {
+                                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF4ADE80)))
+                            }
+                            Text(
+                                text = selectedModelLabel,
+                                color = if (selectedModel == "ternary-bonsai-2.5-27b") Color(0xFF4ADE80) else OrbStyle.textSecondary,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = OrbStyle.textMuted, modifier = Modifier.size(18.dp))
+                        }
+                        if ((!existing || cloudHandoff) && !isCloudService) {
+                            HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+                            // Machine row
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .orbPressClickable { activeSubPage = "machine" }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Machine", color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                Icon(
+                                    imageVector = deviceIconFor(selectedMachineLabel),
+                                    contentDescription = null,
+                                    tint = if (selectedNodeId == OrbSideSystem.LOCAL_NODE_ID) Color(0xFF4ADE80) else OrbStyle.textSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(selectedMachineLabel, color = OrbStyle.textSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = OrbStyle.textMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
 
             if (onTransfer != null) {
                 Text(
@@ -5730,631 +6209,6 @@ fun OrbAgentPickerSheet(
                     )
                 }
                 if (!transferError.isNullOrEmpty()) Text(transferError, color = OrbStyle.textMuted)
-            }
-
-            // Service Type (Harness vs Cloud)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "HARNESS / SERVICE",
-                    color = OrbStyle.textMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.7.sp
-                )
-                val harnessScrollState = rememberScrollState()
-                val showRightFade = harnessScrollState.canScrollForward
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .drawWithContent {
-                            drawContent()
-                            if (showRightFade) {
-                                val fadeWidth = 28.dp.toPx()
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        colors = listOf(Color.Transparent, OrbStyle.background),
-                                        startX = size.width - fadeWidth,
-                                        endX = size.width
-                                    ),
-                                    topLeft = Offset(size.width - fadeWidth, 0f),
-                                    size = Size(fadeWidth, size.height)
-                                )
-                            }
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(harnessScrollState),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        backendOptions.forEach { b ->
-                            val active = selectedBackend == b
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (active) Color.White else OrbStyle.surface)
-                                    .border(1.dp, if (active) Color.Transparent else OrbStyle.border, CircleShape)
-                                    .orbPressClickable { if (!locked) onSelectBackend(b) }
-                                    .padding(horizontal = 13.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = OrbAgentCatalog.backendLabel(b, backends),
-                                    color = if (active) Color.Black else Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Machine / Workspace
-            val pickerContext = LocalContext.current
-            val sideSystemAvailable = remember(pickerContext) { OrbSideSystem.isInstalled(pickerContext) }
-            val showLocalSideSystemRow = sideSystemAvailable && (workspaceQuery.isBlank() ||
-                "local computer nixos sidesystem phone".contains(workspaceQuery.trim(), ignoreCase = true))
-            if ((!existing || cloudHandoff) && !isCloudService && (sideSystemAvailable || sortedNodes.isNotEmpty() || workspaces.isNotEmpty() || usableCloudProviders.isNotEmpty())) {
-                var machinePickerExpanded by remember { mutableStateOf(false) }
-                val selectedMachineLabel = when {
-                    selectedNodeId == OrbSideSystem.LOCAL_NODE_ID -> OrbSideSystem.LOCAL_LABEL
-                    selectedWorkspaceId.isNotEmpty() -> workspaces.firstOrNull { (it.str("id") ?: it.id) == selectedWorkspaceId }?.str("name") ?: selectedWorkspaceId
-                    selectedNodeId.isEmpty() || selectedNodeId == "core" -> "Orb Core"
-                    else -> selectedNodeId
-                }
-                val selHint = selectedMachineLabel.lowercase()
-                val selDeviceIcon = when {
-                    listOf("razr", "phone", "sidesystem", "android").any { it in selHint } -> Icons.Default.PhoneAndroid
-                    listOf("m2air", "mac", "laptop").any { it in selHint } -> Icons.Default.Laptop
-                    else -> Icons.Default.Dns
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "MACHINE",
-                        color = OrbStyle.textMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.7.sp
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(OrbStyle.surface)
-                            .border(1.dp, OrbStyle.border, RoundedCornerShape(12.dp))
-                            .orbPressClickable { machinePickerExpanded = !machinePickerExpanded }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = selDeviceIcon,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = selectedMachineLabel,
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Icon(
-                            imageVector = if (machinePickerExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = null,
-                            tint = OrbStyle.textMuted,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    if (machinePickerExpanded) {
-                    if ((sortedNodes.size + workspaces.size) > 6) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(OrbStyle.surface)
-                                .border(1.dp, OrbStyle.border, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = OrbStyle.textMuted,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Box(modifier = Modifier.weight(1f)) {
-                                if (workspaceQuery.isEmpty()) {
-                                    Text("Filter machines…", color = OrbStyle.textMuted, fontSize = 13.sp)
-                                }
-                                BasicTextField(
-                                    value = workspaceQuery,
-                                    onValueChange = { workspaceQuery = it },
-                                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
-                                    cursorBrush = SolidColor(Color.White),
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            if (workspaceQuery.isNotEmpty()) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Clear filter",
-                                    tint = OrbStyle.textMuted,
-                                    modifier = Modifier
-                                        .size(15.dp)
-                                        .orbPressClickable { workspaceQuery = "" }
-                                )
-                            }
-                        }
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(OrbStyle.surface)
-                            .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
-                    ) {
-                        val visibleStaticNodes = staticFilteredNodes
-                        val hasBelowStatic = filteredWorkspaces.isNotEmpty() || userManagedNodes.isNotEmpty() || agentManagedNodes.isNotEmpty()
-                        if (!showLocalSideSystemRow && !showCoreRow && visibleStaticNodes.isEmpty() && !hasBelowStatic && usableCloudProviders.isEmpty()) {
-                            Text(
-                                text = "No matching workspaces",
-                                color = OrbStyle.textMuted,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                            )
-                        } else {
-                            if (showLocalSideSystemRow) {
-                                val localSelected = selectedWorkspaceId.isEmpty() && selectedNodeId == OrbSideSystem.LOCAL_NODE_ID
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .orbPressClickable { if (!locked) onSelectNodeId(OrbSideSystem.LOCAL_NODE_ID, true) }
-                                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = OrbSideSystem.LOCAL_LABEL,
-                                            color = Color.White,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "NixOS SideSystem · headless",
-                                            color = OrbStyle.textMuted,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (localSelected) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = "Selected",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                                if (showCoreRow || visibleStaticNodes.isNotEmpty() || hasBelowStatic || usableCloudProviders.isNotEmpty()) {
-                                    HorizontalDivider(color = OrbStyle.border, thickness = 0.5.dp)
-                                }
-                            }
-                            if (showCoreRow) {
-                                val coreSelected = selectedWorkspaceId.isEmpty() && (selectedNodeId == "core" || selectedNodeId.isEmpty())
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .orbPressClickable { if (!locked) onSelectNodeId("core", false) }
-                                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Core",
-                                            color = Color.White,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "host",
-                                            color = OrbStyle.textMuted,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (coreSelected) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                                if (visibleStaticNodes.isNotEmpty() || hasBelowStatic) {
-                                    HorizontalDivider(color = OrbStyle.border)
-                                }
-                            }
-                            visibleStaticNodes.forEachIndexed { idx, node ->
-                                val nid = node.str("id") ?: node.id
-                                val nName = node.str("name")?.takeIf { it.isNotEmpty() } ?: nid
-                                val nStatus = node.str("status") ?: "online"
-                                val selected = selectedWorkspaceId.isEmpty() && selectedNodeId == nid
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .orbPressClickable { if (!locked) onSelectNodeId(nid, false) }
-                                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = nName,
-                                            color = Color.White,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "remote · $nStatus",
-                                            color = OrbStyle.textMuted,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (selected) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                                if (idx < visibleStaticNodes.size - 1 || hasBelowStatic) {
-                                    HorizontalDivider(color = OrbStyle.border)
-                                }
-                            }
-                            filteredWorkspaces.forEachIndexed { idx, ws ->
-                                val wid = ws.str("id") ?: ws.id
-                                val wName = ws.str("name", "title", "slug") ?: wid.take(8)
-                                val wType = ws.str("workspace_type", "type") ?: "host"
-                                val selected = selectedWorkspaceId == wid
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .orbPressClickable { if (!locked) onSelectWorkspaceId(wid) }
-                                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = wName,
-                                            color = Color.White,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = wType,
-                                            color = OrbStyle.textMuted,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (selected) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                                if (idx < filteredWorkspaces.size - 1 || userManagedNodes.isNotEmpty() || agentManagedNodes.isNotEmpty()) {
-                                    HorizontalDivider(color = OrbStyle.border)
-                                }
-                            }
-                            if (userManagedNodes.isNotEmpty()) {
-                                Text(
-                                    text = "YOUR VMS",
-                                    color = OrbStyle.textMuted,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.6.sp,
-                                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp)
-                                )
-                                userManagedNodes.forEachIndexed { idx, node ->
-                                    val nid = node.str("id") ?: node.id
-                                    val nName = OrbManagedMachines.nodeTitle(nid, node)
-                                    val nStatus = node.str("status") ?: "online"
-                                    val provLabel = OrbManagedMachines.nodeProvider(OrbManagedMachines.nodeLabels(node))
-                                        ?.let { OrbManagedMachines.providerLabel(it) }
-                                    val selected = selectedWorkspaceId.isEmpty() && selectedNodeId == nid
-                                    val deviceHint = "$nid $nName".lowercase()
-                                    val deviceIcon = when {
-                                        listOf("razr", "phone", "android", "pixel", "mobile").any { it in deviceHint } -> Icons.Default.PhoneAndroid
-                                        listOf("m2air", "mac", "laptop", "book").any { it in deviceHint } -> Icons.Default.Laptop
-                                        else -> Icons.Default.Dns
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .orbPressClickable { if (!locked) onSelectNodeId(nid, false) }
-                                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = deviceIcon,
-                                            contentDescription = null,
-                                            tint = if (selected) Color.White else OrbStyle.textSecondary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = nName,
-                                                color = Color.White,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = listOfNotNull(provLabel, nStatus).joinToString(" · "),
-                                                color = OrbStyle.textMuted,
-                                                fontSize = 11.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        if (selected) {
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                    if (idx < userManagedNodes.size - 1 || agentManagedNodes.isNotEmpty()) {
-                                        HorizontalDivider(color = OrbStyle.border)
-                                    }
-                                }
-                            }
-                            if (agentManagedNodes.isNotEmpty()) {
-                                val expanded = agentVmsExpanded || workspaceQuery.isNotBlank()
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .orbPressClickable { agentVmsExpanded = !agentVmsExpanded }
-                                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "Agent-spawned VMs (${agentManagedNodes.size})",
-                                        color = OrbStyle.textSecondary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Icon(
-                                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                        contentDescription = null,
-                                        tint = OrbStyle.textMuted,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                if (expanded) {
-                                    HorizontalDivider(color = OrbStyle.border)
-                                    agentManagedNodes.forEachIndexed { idx, node ->
-                                        val nid = node.str("id") ?: node.id
-                                        val nName = OrbManagedMachines.nodeTitle(nid, node)
-                                        val nStatus = node.str("status") ?: "online"
-                                        val provLabel = OrbManagedMachines.nodeProvider(OrbManagedMachines.nodeLabels(node))
-                                            ?.let { OrbManagedMachines.providerLabel(it) }
-                                        val selected = selectedWorkspaceId.isEmpty() && selectedNodeId == nid
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .orbPressClickable { if (!locked) onSelectNodeId(nid, false) }
-                                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = nName,
-                                                    color = Color.White,
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = listOfNotNull(provLabel, nStatus).joinToString(" · "),
-                                                    color = OrbStyle.textMuted,
-                                                    fontSize = 11.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            if (selected) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = null,
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-                                        if (idx < agentManagedNodes.size - 1) {
-                                            HorizontalDivider(color = OrbStyle.border)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (usableCloudProviders.isNotEmpty() && workspaceQuery.isBlank()) {
-                        Text(
-                            text = "CLOUD VMS (START ON SEND)",
-                            color = OrbStyle.textMuted,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.7.sp,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(OrbStyle.surface)
-                                .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
-                        ) {
-                            val parsedAuto = OrbManagedMachines.parseAutoManagedTarget(selectedNodeId)
-                            usableCloudProviders.forEachIndexed { pIdx, prov ->
-                                val provKey = OrbManagedMachines.machineProviderKey(prov.provider)
-                                val sizes = OrbManagedMachines.allowedSizes(prov.sizes, managedCatalog?.budget?.maxSize)
-                                val isExpanded = expandedCloudProvider == provKey
-                                val selectedSizeForProv = if (selectedWorkspaceId.isEmpty() && parsedAuto?.provider == provKey) parsedAuto.size else null
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .orbPressClickable {
-                                            expandedCloudProvider = if (isExpanded) null else provKey
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Cloud,
-                                        contentDescription = null,
-                                        tint = OrbStyle.textSecondary,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = OrbManagedMachines.providerDisplayLabel(prov.provider, usableCloudProviders),
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (!selectedSizeForProv.isNullOrEmpty()) {
-                                        Text(
-                                            text = OrbManagedMachines.sizeLabel(selectedSizeForProv),
-                                            color = OrbStyle.textSecondary,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ChevronRight,
-                                        contentDescription = null,
-                                        tint = OrbStyle.textMuted,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                if (isExpanded) {
-                                    HorizontalDivider(color = OrbStyle.border)
-                                    sizes.forEachIndexed { sIdx, s ->
-                                        val target = OrbManagedMachines.formatAutoManagedTarget(prov.provider, s.size)
-                                        val sizeSelected = selectedWorkspaceId.isEmpty() && selectedNodeId.equals(target, ignoreCase = true)
-                                        val is24h = OrbManagedMachines.is24hCommitmentSize(s)
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .orbPressClickable {
-                                                    if (!locked) {
-                                                        if (is24h) {
-                                                            pending24hPick = prov to s
-                                                        } else {
-                                                            onSelectNodeId(target, false)
-                                                        }
-                                                    }
-                                                }
-                                                .padding(start = 36.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    Text(
-                                                        text = OrbManagedMachines.sizeLabel(s.size),
-                                                        color = Color.White,
-                                                        fontSize = 13.sp,
-                                                        fontWeight = FontWeight.Medium
-                                                    )
-                                                    if (is24h) {
-                                                        Text(
-                                                            text = "24h min",
-                                                            color = OrbStyle.textSecondary,
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            modifier = Modifier
-                                                                .clip(CircleShape)
-                                                                .background(OrbStyle.elevated)
-                                                                .border(1.dp, OrbStyle.border, CircleShape)
-                                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Text(
-                                                    text = OrbManagedMachines.compactSizeSpec(s),
-                                                    color = OrbStyle.textMuted,
-                                                    fontSize = 11.sp
-                                                )
-                                            }
-                                            Text(
-                                                text = OrbManagedMachines.usdPerHour(s.usdPerHour),
-                                                color = OrbStyle.textSecondary,
-                                                fontSize = 12.sp,
-                                                fontFamily = FontFamily.Monospace
-                                            )
-                                            if (sizeSelected) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = null,
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                            }
-                                        }
-                                        if (sIdx < sizes.size - 1) {
-                                            HorizontalDivider(color = OrbStyle.border)
-                                        }
-                                    }
-                                }
-                                if (pIdx < usableCloudProviders.size - 1) {
-                                    HorizontalDivider(color = OrbStyle.border)
-                                }
-                            }
-                        }
-                    }
-                    }
-                }
             }
 
             var showAdvanced by remember { mutableStateOf(false) }
@@ -6680,6 +6534,8 @@ fun OrbAgentPickerSheet(
             }
 
             Spacer(modifier = Modifier.height(24.dp))
+                }
+            }
         }
     }
 
