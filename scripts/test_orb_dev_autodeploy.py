@@ -273,6 +273,10 @@ class DeployGateTests(unittest.TestCase):
         (tree / "scripts/rolling_upgrade_nodes.py").write_text(
             rollout_program or "import sys, json\nprint(json.dumps({'rollout_argv': sys.argv[1:]}))\n"
         )
+        lake_log = root / "lake-invocations.log"
+        build_bins_stub = tree / "scripts/build_orb_bins.sh"
+        build_bins_stub.write_text(f'#!/bin/sh\necho "$PWD:$*" >> "{lake_log}"\necho built\n')
+        build_bins_stub.chmod(0o755)
         for rel, content in {
             "lean/OrbCore/.lake/build/bin/orb-core": "new-orb-core\n",
             "lean/OrbCore/.lake/build/bin/orb-core-test": "#!/bin/sh\necho ok\n",
@@ -502,7 +506,8 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             res = self._run_staged_deploy(root, dev_ok=True, prod_ok=True, rollout_nodes=False)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             lake_invocations = (root / "lake-invocations.log").read_text()
-            self.assertNotIn("OrbBin", lake_invocations)
+            self.assertNotIn("--only sandboxed-mcp", lake_invocations)
+            self.assertNotIn("--only orb-privd", lake_invocations)
             self.assertEqual((root / "usr/local/bin/sandboxed-mcp").read_text(), "old-sandboxed-mcp\n")
             self.assertEqual((root / "usr/local/sbin/orb-privd").read_text(), "old-orb-privd\n")
             rel_bin = root / f"usr/local/share/orb/releases/{SHA}/bin"
@@ -514,7 +519,8 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             res = self._run_staged_deploy(root, dev_ok=True, prod_ok=True, rollout_nodes=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             lake_invocations = (root / "lake-invocations.log").read_text()
-            self.assertIn("OrbBin", lake_invocations)
+            self.assertIn("--only sandboxed-mcp", lake_invocations)
+            self.assertIn("--only orb-privd", lake_invocations)
             self.assertEqual((root / "usr/local/bin/sandboxed-mcp").read_text(), "new-sandboxed-mcp\n")
             self.assertEqual((root / "usr/local/sbin/orb-privd").read_text(), "new-orb-privd\n")
             rel_bin = root / f"usr/local/share/orb/releases/{SHA}/bin"
@@ -596,6 +602,10 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             (tree / "catalog/snapshots").mkdir(parents=True, exist_ok=True)
             (tree / "scripts/ops").mkdir(parents=True, exist_ok=True)
             (tree / "catalog/providers.json").write_text("{}\n")
+            lake_log = root / "lake-invocations.log"
+            build_bins_stub = tree / "scripts/build_orb_bins.sh"
+            build_bins_stub.write_text(f'#!/bin/sh\necho "$PWD:$*" >> "{lake_log}"\necho built\n')
+            build_bins_stub.chmod(0o755)
             for rel, content in {
                 "lean/OrbCore/.lake/build/bin/orb-core": "new-orb-core\n",
                 "lean/OrbCore/.lake/build/bin/orb-core-test": "#!/bin/sh\necho ok\n",
@@ -681,6 +691,10 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             (tree / "catalog/snapshots").mkdir(parents=True, exist_ok=True)
             (tree / "scripts/ops").mkdir(parents=True, exist_ok=True)
             (tree / "catalog/providers.json").write_text("{}\n")
+            lake_log = root / "lake-invocations.log"
+            build_bins_stub = tree / "scripts/build_orb_bins.sh"
+            build_bins_stub.write_text(f'#!/bin/sh\necho "$PWD:$*" >> "{lake_log}"\necho built\n')
+            build_bins_stub.chmod(0o755)
             for rel, content in {
                 "lean/OrbCore/.lake/build/bin/orb-core": "new-orb-core\n",
                 "lean/OrbCore/.lake/build/bin/orb-core-test": "#!/bin/sh\necho ok\n",
@@ -763,6 +777,10 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             (tree / "catalog/snapshots").mkdir(parents=True, exist_ok=True)
             (tree / "scripts/ops").mkdir(parents=True, exist_ok=True)
             (tree / "catalog/providers.json").write_text("{}\n")
+            lake_log = root / "lake-invocations.log"
+            build_bins_stub = tree / "scripts/build_orb_bins.sh"
+            build_bins_stub.write_text(f'#!/bin/sh\necho "$PWD:$*" >> "{lake_log}"\necho built\n')
+            build_bins_stub.chmod(0o755)
             for rel, content in {
                 "lean/OrbCore/.lake/build/bin/orb-core": "new-orb-core\n",
                 "lean/OrbCore/.lake/build/bin/orb-core-test": "#!/bin/sh\necho ok\n",

@@ -933,7 +933,7 @@ private def runDesktopReliabilityParityChecksPart1 (pDir : System.FilePath) (val
     (match invRes with
      | .ok jv =>
        (jv.fieldNat? "checked_at").isSome &&
-       (jv.fieldArr? "components").map (fun c => c.size == 6) == some true &&
+       (jv.fieldArr? "components").map (fun c => c.size == 7) == some true &&
        (jv.field? "runtime").isSome &&
        (jv.fieldArr? "jobs").isSome
      | _ => false) &&
