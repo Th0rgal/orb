@@ -273,19 +273,19 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
                 for call in builds:
                     self.assertEqual([f for f in OPTIONAL if f in call['args']], supported)
 
-    def test_turbo_failure_is_fatal_without_raw_fallback(self):
-        result = self.build('--only', 'sandboxed-mcp', FAKE_FAIL='OrbBin')
-        self.assertEqual(result.returncode, 42, result.stderr)
-        self.assertIn('ORB_ALLOW_RAW_LAKE_FALLBACK=1', result.stderr)
-        self.assertFalse(any(c['tool'] == 'lake' for c in self.calls()))
-
-    def test_explicit_raw_fallback_preserves_warning_as_error_and_telemetry(self):
-        result = self.build('--only', 'sandboxed-mcp', FAKE_FAIL='OrbBin', ORB_ALLOW_RAW_LAKE_FALLBACK='1')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        raw = [c for c in self.calls() if c['tool'] == 'lake']
-        self.assertEqual(len(raw), 1)
-        self.assertIn('-DwarningAsError=true', raw[0]['args'])
-        self.assertEqual((raw[0]['telemetry'], raw[0]['native']), ('off', 'off'))
+    def test_turbo_failure_falls_back_and_preserves_warning_as_error_and_telemetry(self):
+        self._enable_lakefiles()
+        for package, target in (('lean', 'Orb'), ('OrbBin', 'sandboxed-mcp')):
+            with self.subTest(package=package):
+                self.log.unlink(missing_ok=True)
+                result = self.build('--only', 'sandboxed-mcp', FAKE_FAIL=package)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'turbo-lean build failed in {package} (exit 42)', result.stderr)
+                raw = [c for c in self.calls() if c['tool'] == 'lake']
+                self.assertEqual(len(raw), 1)
+                self.assertEqual(raw[0]['package'], package)
+                self.assertEqual(raw[0]['args'], ['build', target, '--', '-DwarningAsError=true'])
+                self.assertEqual((raw[0]['telemetry'], raw[0]['native']), ('off', 'off'))
 
     def test_skip_does_not_silently_bypass_installed_turbo(self):
         result = self.build('--only', 'sandboxed-mcp', ORB_SKIP_TURBO_LEAN='1')
@@ -358,6 +358,95 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
                     tokens = set(line.split())
                     self.assertNotIn('cargo', tokens, f'{label} must not install unversioned apt cargo')
                     self.assertNotIn('rustc', tokens, f'{label} must not install unversioned apt rustc')
+
+    def _enable_lakefiles(self):
+        (self.root / 'lean' / 'LeanMesh').mkdir(parents=True, exist_ok=True)
+        for rel in ('lean/lakefile.lean', 'lean/LeanMesh/lakefile.lean',
+                    'lean/OrbNetLeaf/lakefile.lean', 'lean/OrbBin/lakefile.lean',
+                    'lean/OrbNode/lakefile.lean', 'lean/OrbCore/lakefile.lean',
+                    'lean/OrbLocald/lakefile.lean', 'lean/OrbDesktop/lakefile.lean'):
+            (self.root / rel).write_text('-- stub\n')
+
+    def test_upstream_path_deps_built_in_topological_order_and_manifests_cleared(self):
+        self._enable_lakefiles()
+        # Seed dummy workspace-scoped manifests that must be removed after upstream builds.
+        for manifest in (
+            self.root / 'lean/.lake/build/.turbo_verified_sources.json',
+            self.root / 'lean/LeanMesh/.lake/build/.turbo_verified_sources.json',
+            self.root / 'lean/OrbNetLeaf/.lake/build/.turbo_verified_sources.json',
+            self.root / 'lean/OrbNetLeaf/.lake/packages/lean-sys/.lake/build/.turbo_verified_sources.json',
+            self.root / 'lean/OrbBin/.lake/build/.turbo_verified_sources.json',
+            self.root / 'lean/OrbNode/.lake/build/.turbo_verified_sources.json',
+        ):
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text('{}\n')
+
+        result = self.build('--only', 'orb-core')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        builds = [
+            (c['package'], c['args'][c['args'].index('build') + 1:])
+            for c in self.calls()
+            if c['tool'] == 'turbo-lean' and 'build' in c['args']
+        ]
+        self.assertEqual(builds, [
+            ('lean', ['Orb']),
+            ('LeanMesh', ['LeanMesh']),
+            ('OrbNetLeaf', ['LeanSys', 'OrbNetLeaf']),
+            ('OrbBin', ['OrbBin']),
+            ('OrbNode', ['OrbNode']),
+            ('OrbCore', ['orb-core']),
+        ])
+        for rel in (
+            'lean/.lake/build/.turbo_verified_sources.json',
+            'lean/LeanMesh/.lake/build/.turbo_verified_sources.json',
+            'lean/OrbNetLeaf/.lake/build/.turbo_verified_sources.json',
+            'lean/OrbNetLeaf/.lake/packages/lean-sys/.lake/build/.turbo_verified_sources.json',
+            'lean/OrbBin/.lake/build/.turbo_verified_sources.json',
+            'lean/OrbNode/.lake/build/.turbo_verified_sources.json',
+        ):
+            self.assertFalse((self.root / rel).exists(), f'{rel} should be cleared for downstream adoption')
+
+    def test_desktop_only_prebuilds_orb_spec_without_unrelated_deps(self):
+        self._enable_lakefiles()
+        result = self.build('--only', 'orb-desktop-native')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        builds = [
+            (c['package'], c['args'][c['args'].index('build') + 1:])
+            for c in self.calls()
+            if c['tool'] == 'turbo-lean' and 'build' in c['args']
+        ]
+        self.assertEqual(builds, [
+            ('lean', ['Orb']),
+            ('OrbDesktop', ['orb-desktop-native']),
+        ])
+
+    def test_nix_layer_env_controls_package_libs_and_upstream_skip(self):
+        self._enable_lakefiles()
+        base = self.build('--only', 'sandboxed-mcp', ORB_BUILD_PACKAGE_LIBS='1')
+        self.assertEqual(base.returncode, 0, base.stderr)
+        base_builds = [
+            (c['package'], c['args'][c['args'].index('build') + 1:])
+            for c in self.calls()
+            if c['tool'] == 'turbo-lean' and 'build' in c['args']
+        ]
+        self.assertEqual(base_builds, [
+            ('lean', ['Orb']),
+            ('LeanMesh', ['LeanMesh']),
+            ('OrbNetLeaf', ['LeanSys', 'OrbNetLeaf']),
+            ('OrbBin', ['OrbBin', 'sandboxed-mcp']),
+        ])
+
+        self.log.unlink(missing_ok=True)
+        node = self.build('--only', 'sandboxed-node', ORB_BUILD_PACKAGE_LIBS='1', ORB_SKIP_UPSTREAM_DEP_BUILDS='1')
+        self.assertEqual(node.returncode, 0, node.stderr)
+        node_builds = [
+            (c['package'], c['args'][c['args'].index('build') + 1:])
+            for c in self.calls()
+            if c['tool'] == 'turbo-lean' and 'build' in c['args']
+        ]
+        self.assertEqual(node_builds, [
+            ('OrbNode', ['OrbNode', 'orb-node']),
+        ])
 
 
 
