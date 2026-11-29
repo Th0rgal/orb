@@ -4246,7 +4246,7 @@ private def handleLocalWakeupsList (st : CoreAppState) (caller : CallerPrincipal
     "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id " ++
     "WHERE c.phase=1 AND COALESCE(m.placement_kind,'')='client' " ++
     (if scopeAll then "" else "AND m.owner_user_id=?1 ") ++
-    "ORDER BY c.due_epoch ASC, c.id ASC LIMIT 128;"
+    "ORDER BY CASE WHEN c.trigger_kind IN ('child_mission_terminal','durable_job_terminal','job') THEN 0 ELSE 1 END ASC, c.due_epoch ASC, c.id ASC LIMIT 256;"
   let qRes ← execParamQuery st.store.missionsDb sql (if scopeAll then #[] else #[caller.userId])
   match qRes with
   | .error e => return mkJson 500 s!"\{\"error\":{jsonEscape e}}"
