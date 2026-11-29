@@ -332,10 +332,10 @@ if [[ "$WITH_TESTS" == "1" ]]; then
 fi
 
 if [[ ${#ORB_BIN_TARGETS[@]} -gt 0 ]]; then
-  [[ -d "$ROOT_DIR/lean/lean-sys" ]] && (cd "$ROOT_DIR/lean/lean-sys" && lake build LeanSys)
-  [[ -d "$ROOT_DIR/lean/Orb" ]] && (cd "$ROOT_DIR/lean/Orb" && lake build Orb)
-  [[ -d "$ROOT_DIR/lean/LeanMesh" ]] && (cd "$ROOT_DIR/lean/LeanMesh" && lake build LeanMesh)
-  [[ -d "$ROOT_DIR/lean/OrbNetLeaf" ]] && (cd "$ROOT_DIR/lean/OrbNetLeaf" && lake build OrbNetLeaf)
+  [[ -f "$ROOT_DIR/lean/lean-sys/lakefile.toml" || -f "$ROOT_DIR/lean/lean-sys/lakefile.lean" ]] && (cd "$ROOT_DIR/lean/lean-sys" && lake build LeanSys)
+  [[ -f "$ROOT_DIR/lean/lakefile.toml" || -f "$ROOT_DIR/lean/lakefile.lean" ]] && (cd "$ROOT_DIR/lean" && lake build Orb)
+  [[ -f "$ROOT_DIR/lean/LeanMesh/lakefile.toml" || -f "$ROOT_DIR/lean/LeanMesh/lakefile.lean" ]] && (cd "$ROOT_DIR/lean/LeanMesh" && lake build LeanMesh)
+  [[ -f "$ROOT_DIR/lean/OrbNetLeaf/lakefile.toml" || -f "$ROOT_DIR/lean/OrbNetLeaf/lakefile.lean" ]] && (cd "$ROOT_DIR/lean/OrbNetLeaf" && lake build OrbNetLeaf)
   run_lean_pkg_build "$ROOT_DIR/lean/OrbBin" "${ORB_BIN_TARGETS[@]}"
 fi
 
