@@ -35,10 +35,10 @@ def leanciProfiles : Array LeanciProfile := #[
     runnerLabel := "lean-2vcpu-ubuntu-2604" },
   { size := { name := "default", cpu := 4, ramGb := 16, diskGb := 75, milliCentsPerHour := 0 },
     aliases := #["medium"], runnerLabel := "lean-4vcpu-ubuntu-2604" },
-  { size := { name := "large", cpu := 8, ramGb := 32, diskGb := 100, milliCentsPerHour := 0 },
-    runnerLabel := "lean-8vcpu-ubuntu-2604" },
-  { size := { name := "xlarge", cpu := 16, ramGb := 64, diskGb := 150, milliCentsPerHour := 0 },
-    runnerLabel := "lean-16vcpu-ubuntu-2604" },
+  { size := { name := "large", cpu := 8, ramGb := 16, diskGb := 100, milliCentsPerHour := 0 },
+    runnerLabel := "lean-8vcpu-ubuntu-2604", memoryMiB := some 16384 },
+  { size := { name := "xlarge", cpu := 16, ramGb := 32, diskGb := 150, milliCentsPerHour := 0 },
+    runnerLabel := "lean-16vcpu-ubuntu-2604", memoryMiB := some 32768 },
   { size := { name := "lean-24vcpu", cpu := 24, ramGb := 96, diskGb := 175, milliCentsPerHour := 0 },
     runnerLabel := "lean-24vcpu-ubuntu-2604" },
   { size := { name := "2xlarge", cpu := 32, ramGb := 96, diskGb := 200, milliCentsPerHour := 0 },
@@ -119,7 +119,17 @@ def leanciAvailabilityOf (spec : SpawnSpec) (body : JVal) : Availability :=
       | some profile =>
         let bootable := (effective.field? "largest_bootable_vm").getD .null
         let memory := (spec.memoryMiB.orElse (fun _ => profile.memoryMiB)).getD (profile.size.ramGb.toUInt64 * 1024)
-        let entry := ((body.fieldArr? "profiles").getD #[]).find? (·.fieldStr? "runner_label" == some profile.runnerLabel)
+        let (entry, memoryField) := match body.field? "managed_sizes" with
+          | some _ =>
+            let item := ((body.fieldArr? "managed_sizes").getD #[]).find? (fun (item : JVal) =>
+              item.fieldStr? "size" == some profile.size.name &&
+              item.fieldStr? "runner_label" == some profile.runnerLabel &&
+              item.fieldUInt64? "vcpus" == some profile.size.cpu.toUInt64 &&
+              item.fieldUInt64? "memory_mib" == some (profile.size.ramGb.toUInt64 * 1024))
+            (item, "memory_mib")
+          | none =>
+            (((body.fieldArr? "profiles").getD #[]).find? (·.fieldStr? "runner_label" == some profile.runnerLabel),
+              "default_memory_mib")
         let memoryCeiling := min leanciMaxBootableMemoryMiB
           (((body.fieldUInt64? "largest_bootable_memory_mib").orElse
             (fun _ => effective.fieldUInt64? "largest_bootable_memory_mib")).getD leanciMaxBootableMemoryMiB)
@@ -134,7 +144,7 @@ def leanciAvailabilityOf (spec : SpawnSpec) (body : JVal) : Availability :=
             else match item.fieldUInt64? "max_launchable_now" with
               | some 0 => { status := .saturated, reason }
               | some _ =>
-                let defaultMemory := (item.fieldUInt64? "default_memory_mib").getD (profile.size.ramGb.toUInt64 * 1024)
+                let defaultMemory := (item.fieldUInt64? memoryField).getD (profile.size.ramGb.toUInt64 * 1024)
                 if memory ≤ defaultMemory then { status := .available }
                 else match bootable.fieldUInt64? "vcpus", bootable.fieldUInt64? "memory_mib" with
                   | some cpu, some ram =>
