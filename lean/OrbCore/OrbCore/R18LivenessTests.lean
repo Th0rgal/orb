@@ -653,6 +653,46 @@ def testRemoteFaultsAndFollowupPump (root : String) : IO Unit := do
     check (gModeAfter200 == "1" && gQPhaseAfter200 == "2" && gQDelivSeq != "0" && !gQDelivSeq.isEmpty)
       s!"RUN-10 /goal activated goal_mode=1 and transitioned queue item to phase=2 with delivered_seq>0 (goal={gModeAfter200} phase={gQPhaseAfter200} seq={gQDelivSeq})"
     IO.sleep 150
+
+    -- === Fork Edit & Resend (`POST /api/control/missions/:id/fork` with `replace_message_id` + `replacement`) ===
+    missionSql store.missionsDb "m-fork-src" "awaiting_user" "remote" 1
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET owner_user_id=?1, backend='codex', tags='[\"remote-node:mockr18\"]' WHERE id='m-fork-src';" #[adminId])
+    discard <| require (← appendMissionEvent store "m-fork-src" "user_message"
+      "{\"type\":\"user_message\",\"id\":\"msg-u1\",\"role\":\"user\",\"content\":\"first question\"}" nowIso)
+    discard <| require (← appendMissionEvent store "m-fork-src" "assistant_message"
+      "{\"type\":\"assistant_message\",\"id\":\"msg-a1\",\"role\":\"assistant\",\"content\":\"first answer\"}" nowIso)
+    discard <| require (← appendMissionEvent store "m-fork-src" "user_message"
+      "{\"type\":\"user_message\",\"id\":\"msg-u2\",\"role\":\"user\",\"content\":\"original second\"}" nowIso)
+
+    -- 1. Edit & Resend with healthy remote node dispatches turn immediately (`status=active`, 1 remote job, no duplicate user_message)
+    postModeRef.set "200"
+    pollModeRef.set "running"
+    let (fkSt, fkBody) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
+      "{\"id\":\"m-fork-edit-ok\",\"backend\":\"codex\",\"replace_message_id\":\"msg-u2\",\"replacement\":\"edited second\"}"
+      (some (nowSec + 5))
+    let fkJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-fork-edit-ok';"
+    let fkUserEvs ← count store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-fork-edit-ok' AND event_type='user_message';"
+    check (fkSt == 201 && fkBody.contains "\"status\":\"active\"" && fkJobs == 1 && fkUserEvs == 2)
+      s!"Fork Edit & Resend must dispatch remote turn without duplicate user_message (st={fkSt} jobs={fkJobs} userEvs={fkUserEvs} body={fkBody})"
+
+    -- 2. Definite dispatch failure on Edit & Resend cleans up unborn fork row and returns error
+    postModeRef.set "400"
+    let (fkErrSt, _) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
+      "{\"id\":\"m-fork-edit-fail\",\"backend\":\"codex\",\"replace_message_id\":\"msg-u2\",\"replacement\":\"edited fail\"}"
+      (some (nowSec + 6))
+    let fkFailRows ← count store.missionsDb "SELECT COUNT(*) FROM missions WHERE id='m-fork-edit-fail';"
+    check (fkErrSt != 201 && fkFailRows == 0)
+      s!"Fork Edit & Resend definite dispatch failure must clean up unborn fork (st={fkErrSt} rows={fkFailRows})"
+
+    -- 3. Plain fork without replacement/prompt stays `awaiting_user` with 0 remote jobs
+    postModeRef.set "200"
+    let (fkPlainSt, fkPlainBody) ← sendRest app jwt "POST" "/api/control/missions/m-fork-src/fork"
+      "{\"id\":\"m-fork-plain\",\"backend\":\"codex\"}" (some (nowSec + 7))
+    let fkPlainJobs ← count store.missionsDb "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id='m-fork-plain';"
+    check (fkPlainSt == 201 && fkPlainBody.contains "\"status\":\"awaiting_user\"" && fkPlainJobs == 0)
+      s!"Plain fork without prompt must stay awaiting_user with 0 remote jobs (st={fkPlainSt} jobs={fkPlainJobs} body={fkPlainBody})"
+    IO.sleep 150
   finally
     closeCoreStore store
     stopRef.set true
