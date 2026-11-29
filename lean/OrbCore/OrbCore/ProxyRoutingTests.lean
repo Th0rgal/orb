@@ -104,12 +104,14 @@ where
   try
     check ((← receive delta.utf8ByteSize) == delta.toUTF8) "client sees choices delta before upstream release"
   finally release.resolve ()
-  let suffix ← receive (tool.utf8ByteSize + finish.utf8ByteSize + 1)
+  let suffix ← receive (tool.utf8ByteSize + finish.utf8ByteSize + (streamCutErrorFrame false).utf8ByteSize + 1)
   discard <| closeFd client
   let (copy, complete) ← IO.ofExcept relay.get
   if let .ok wake ← tcpConnect "127.0.0.1" port then discard <| closeFd wake
   IO.ofExcept upstream.get
-  let expected := if withTool then tool ++ finish else ""
+  -- Without a complete tool call the reply cannot be closed cleanly: the client gets one explicit
+  -- cut error after the text it already saw, never a silent end it could take for a finished reply.
+  let expected := if withTool then tool ++ finish else streamCutErrorFrame false
   check (complete == withTool && suffix == expected.toUTF8 && copy == (delta ++ expected).toUTF8)
     s!"cut after visible text never mixes attempts and closes only a complete tool call: {withTool}"
   let some attempts := out.streamAttemptsRef? | throw (IO.userError "missing stream attempt count")

@@ -2694,6 +2694,15 @@ private def committingPrefixBoundary (body : ByteArray) (alreadyCommitted : Bool
       flushEnd := e
   return (flushEnd, sawCommit, sawModel)
 
+/-- The one SSE frame that tells a Chat Completions client its reply was cut. -/
+def streamCutErrorFrame (timedOut : Bool) : String :=
+  let (code, message) :=
+    if timedOut then
+      ("upstream_idle_timeout", "upstream_idle_timeout: the upstream provider stopped sending data before the reply finished")
+    else
+      ("stream_incomplete", "stream_incomplete: upstream stream ended without a finish_reason")
+  s!"data: \{\"error\":\{\"message\":{jsonEscape message},\"type\":\"upstream_error\",\"code\":{jsonEscape code}}}\n\n"
+
 /-- Tail sent to the client when a streamed reply ends without recovery (`stream_incomplete` or
     `upstream_idle_timeout`).
 
@@ -2736,12 +2745,7 @@ def streamCutTail (contentType : String) (emitted buffered : ByteArray) (timedOu
       | none => false
     if !isDone then
       kept := kept ++ buffered.extract s e
-  let (code, message) :=
-    if timedOut then
-      ("upstream_idle_timeout", "upstream_idle_timeout: the upstream provider stopped sending data before the reply finished")
-    else
-      ("stream_incomplete", "stream_incomplete: upstream stream ended without a finish_reason")
-  kept ++ (s!"data: \{\"error\":\{\"message\":{jsonEscape message},\"type\":\"upstream_error\",\"code\":{jsonEscape code}}}\n\n").toUTF8
+  kept ++ (streamCutErrorFrame timedOut).toUTF8
 
 def recoverBufferedStream
     (contentType : String)
