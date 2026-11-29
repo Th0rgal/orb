@@ -70,7 +70,11 @@ class OrbConversationOpenCrashTest {
     fun openCompletedMissionContentDoesNotCrash() = openMission("completed")
 
     @Test
-    fun openActiveMissionContentDoesNotCrash() = openMission("active")
+    fun openActiveMissionContentDoesNotCrash() {
+        // The running dots request another frame continuously, including during setContent's idle wait.
+        rule.mainClock.autoAdvance = false
+        openMission("active")
+    }
 
     @Test
     fun openProjectPageWithSubfolders() {
