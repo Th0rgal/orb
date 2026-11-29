@@ -291,6 +291,17 @@ def run (root : String) : IO Unit := do
     check ((← rest invalid) == 400 && (← call claims "mcp" invalid).fieldBool? "ok" == some false)
       "invalid effort rejected on both paths"
     check ((← snapshot "mcp") == retained && (← snapshot "rest") == retained) "invalid patch is atomic"
+    -- An existing mission can move to the Pi harness (e.g. off a quota-exhausted subscription
+    -- onto a routed custom-provider model) through the same settings path as every other backend.
+    let toPi : JVal := .obj #[("backend", .str "Pi"), ("model_override", .str "infistar/gemini-4-neon"),
+      ("model_effort", .str "high")]
+    check ((← rest toPi) == 200 && (← call claims "mcp" toPi).fieldBool? "ok" == some true) "switch to pi accepted on both paths"
+    let onPi ← snapshot "mcp"
+    check (onPi[1]! == "pi" && onPi[2]! == "infistar/gemini-4-neon" && onPi[3]! == "high" &&
+      onPi[4]! == "" && onPi[5]! == "0" && (← snapshot "rest") == onPi) "pi switch clears the foreign session"
+    let piBadEffort : JVal := .obj #[("backend", .str "pi"), ("model_effort", .str "max")]
+    check ((← rest piBadEffort) == 400 && (← call claims "mcp" piBadEffort).fieldBool? "ok" == some false)
+      "pi rejects an effort it does not support"
     check ((← call claims "grandchild" same).fieldBool? "ok" == some true) "descendant mutation allowed"
     check ((← call { claims with missionId := "mcp" } "mcp" same).fieldBool? "ok" == some true) "self mutation allowed"
     for mid in #["unrelated", "foreign", "other-project", "missing"] do

@@ -2806,7 +2806,7 @@ def r27_stream_cut_truth_fixtures_and_breaker : IO Unit := do
   let .ok fixture := OrbBin.Json.parse fixtureRaw
     | throw (IO.userError "r27: failed to parse shared/orb-spec/fixtures/stream-cut-truth.json")
   let cases := (fixture.fieldArr? "cases").getD #[]
-  check (cases.size == 5) s!"r27: expected 5 stream-cut-truth fixture cases, got {cases.size}"
+  check (cases.size == 6) s!"r27: expected 6 stream-cut-truth fixture cases, got {cases.size}"
   let r27Root := s!"/tmp/orb-r27-stream-cut-{← newUuidV4}"
   let .ok r27Store ← openCoreStore r27Root
     | throw (IO.userError "r27: openCoreStore failed")
@@ -2820,7 +2820,7 @@ def r27_stream_cut_truth_fixtures_and_breaker : IO Unit := do
       proxySecret := "r27-stream-cut-secret-0123456789"
       jwtSecret := "r27-stream-cut-jwt-secret-0123456789"
     }
-    -- 1. Replay all 5 fixtures through live loopback HTTP streaming & `ProviderHealthTracker`:
+    -- 1. Replay all 6 fixtures through live loopback HTTP streaming & `ProviderHealthTracker`:
     --    Each fixture must classify as `stream_incomplete`, record `status = 'stream_incomplete'` in `proxy_outcomes`,
     --    and step `ProviderHealthTracker` (`orb_breaker_step` reason 4).
     for c in cases do
@@ -2864,6 +2864,7 @@ def r27_stream_cut_truth_fixtures_and_breaker : IO Unit := do
         discard <| closeFd cLfd
       let reqBody := s!"\{\"model\":\"chain-{cid}\",\"stream\":true}"
       let reqWire := s!"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {r27Cfg.proxySecret}\r\nContent-Length: {reqBody.utf8ByteSize}\r\n\r\n{reqBody}"
+      let mut clientBytes := ByteArray.empty
       if let .ok cfd ← tcpConnect "127.0.0.1" cPort then
         discard <| writeAll cfd reqWire.toUTF8 false
         let mut done := false
@@ -2872,10 +2873,22 @@ def r27_stream_cut_truth_fixtures_and_breaker : IO Unit := do
           | .ok () =>
             let part ← readStreamChunk cfd 65536
             if part.isEmpty then done := true
+            else clientBytes := clientBytes ++ part
           | .error _ => done := true
         discard <| closeFd cfd
       let _ := cSrv.get
       let _ := uTask.get
+      -- A reply that committed visible text and was then cut must reach the client as an explicit
+      -- error, never as `[DONE]`: otherwise the harness accepts truncated output as a finished turn.
+      let clientText := (String.fromUTF8? clientBytes).getD ""
+      if cid == "cut_mid_text" || cid == "done_without_finish_reason" || cid == "done_then_error_frame" then
+        check (containsSubstring clientText "\"code\":\"stream_incomplete\"")
+          s!"r27 fixture {cid}: client must receive a stream_incomplete error frame, got {clientText}"
+        check (!containsSubstring clientText "[DONE]")
+          s!"r27 fixture {cid}: client must not receive [DONE] for a cut reply, got {clientText}"
+      if cid == "cut_after_complete_tool_call" then
+        check (containsSubstring clientText "[DONE]" && !containsSubstring clientText "stream_incomplete")
+          s!"r27 fixture {cid}: a cleanly closed tool call keeps [DONE] and carries no error frame, got {clientText}"
       let .ok oRows ← execParamQuery r27Store.missionsDb
           "SELECT status, http_status FROM proxy_outcomes WHERE chain_id=?1 ORDER BY id DESC LIMIT 1;" #[s!"chain-{cid}"]
         | throw (IO.userError s!"r27 fixture {cid}: query proxy_outcomes failed")
