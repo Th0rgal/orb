@@ -1623,7 +1623,12 @@ private def runMultiWindowAndMissingRunChecks (validTok : String) : IO (Nat × N
     sseDrain1.size == 2 && sseDrain2.size == 2 &&
     (match pollOnlyA, pollOnlyB with
      | .ok (.arr #[evA]), .ok (.arr #[evB]) =>
+       let seqA := (evA.fieldNat? "seq").getD 0
+       let seqB := (evB.fieldNat? "seq").getD 0
        evA.fieldNat? "token" == some tA &&
+       seqA > 0 && seqB > seqA &&
+       sseDrain1[0]!.fieldNat? "seq" == some seqA &&
+       sseDrain1[1]!.fieldNat? "seq" == some seqB &&
        ((evA.field? "payload").bind (·.fieldStr? "text")) == some "delta-A" &&
        evB.fieldNat? "token" == some tB &&
        ((evB.field? "payload").bind (·.fieldStr? "text")) == some "delta-B"
@@ -2944,6 +2949,8 @@ def main : IO UInt32 := do
     (js.splitOn "__TAURI_INTERNALS__").length > 1 &&
     (js.splitOn "/__orb_events").length > 1 &&
     (js.splitOn "Channel").length > 1 &&
+    (js.splitOn "const chanSeq = new Map();").length > 1 &&
+    (js.splitOn "void drain([body.result]);").length > 1 &&
     (js.splitOn "const _fetch = window.fetch.bind(window);").length > 1 &&
     (js.splitOn "\\\"quote").length > 1
   if (← assertTrue "webview_init_script_globals_and_escaping" hasGlobals) then passed := passed + 1

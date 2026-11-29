@@ -10,6 +10,8 @@
 -/
 import Std.Sync.Mutex
 import LeanSys.Auth
+import LeanSys.Posix
+import OrbNetLeaf.TlsHttp
 import OrbBin.PosixExt
 import OrbBin.Json
 import OrbBin.HttpClient
@@ -440,6 +442,21 @@ def resolveInstallTarget (stateDir : String) : IO (String × Bool) := do
     discard <| (IO.FS.createDirAll par).toBaseIO
   return (staged.toString, true)
 
+private def streamCopyFile (src dst : System.FilePath) : IO (Except String Unit) := do
+  let .ok hIn ← (IO.FS.Handle.mk src .read).toBaseIO
+    | return .error s!"open source file {src} failed"
+  let .ok hOut ← (IO.FS.Handle.mk dst .write).toBaseIO
+    | return .error s!"open destination file {dst} failed"
+  while true do
+    let .ok chunk ← (hIn.read 65536).toBaseIO
+      | return .error s!"read source file {src} failed"
+    if chunk.isEmpty then break
+    let .ok () ← (hOut.write chunk).toBaseIO
+      | return .error s!"write destination file {dst} failed"
+  let .ok () ← (hOut.flush).toBaseIO
+    | return .error s!"flush destination file {dst} failed"
+  return .ok ()
+
 /-- Atomically write `bytes` with mode `0755` to `dstPath`, backing up any existing `dstPath` to `prevPath`. -/
 def atomicSwapExecutable (dstPath prevPath : String) (bytes : ByteArray) : IO (Except String Unit) := do
   let dst := System.FilePath.mk dstPath
@@ -462,6 +479,37 @@ def atomicSwapExecutable (dstPath prevPath : String) (bytes : ByteArray) : IO (E
           discard <| (IO.FS.removeFile tmpPrev).toBaseIO
           discard <| (IO.FS.removeFile tmpNew).toBaseIO
           return .error s!"backup .prev rename failed: {e}"
+  match ← (IO.FS.rename tmpNew dst).toBaseIO with
+  | .ok () => return .ok ()
+  | .error e =>
+    discard <| (IO.FS.removeFile tmpNew).toBaseIO
+    return .error s!"atomic binary swap failed: {e}"
+
+/-- Atomically install executable file `srcPath` with mode `0755` to `dstPath` in constant memory,
+    backing up any existing `dstPath` to `prevPath`. -/
+def atomicSwapExecutableFromFile (dstPath prevPath srcPath : String) : IO (Except String Unit) := do
+  let dst := System.FilePath.mk dstPath
+  let prev := System.FilePath.mk prevPath
+  if let some par := dst.parent then
+    if let .error e ← (IO.FS.createDirAll par).toBaseIO then
+      return .error s!"createDirAll failed: {e}"
+  let nonce ← newUuidV4
+  let tmpNew := System.FilePath.mk s!"{dstPath}.new.{nonce}"
+  if let .error e ← streamCopyFile (System.FilePath.mk srcPath) tmpNew then
+    discard <| (IO.FS.removeFile tmpNew).toBaseIO
+    return .error s!"write staged binary failed: {e}"
+  let _ ← chmod tmpNew.toString 0o755
+  -- Preserve previous binary as `.prev` backup before replacing `dst`.
+  if ← dst.pathExists then
+    let tmpPrev := System.FilePath.mk s!"{prevPath}.tmp.{nonce}"
+    if let .ok () ← streamCopyFile dst tmpPrev then
+      let _ ← chmod tmpPrev.toString 0o755
+      if let .error e ← (IO.FS.rename tmpPrev prev).toBaseIO then
+        discard <| (IO.FS.removeFile tmpPrev).toBaseIO
+        discard <| (IO.FS.removeFile tmpNew).toBaseIO
+        return .error s!"backup .prev rename failed: {e}"
+    else
+      discard <| (IO.FS.removeFile tmpPrev).toBaseIO
   match ← (IO.FS.rename tmpNew dst).toBaseIO with
   | .ok () => return .ok ()
   | .error e =>
@@ -554,6 +602,270 @@ private def resolveUrlAgainstCore (coreUrl url : String) : String :=
     let path := if url.startsWith "/" then url else "/" ++ url
     base ++ path
 
+/-- Maximum streamed download budget for `sandboxed-node` binary updates (`256 MiB`). -/
+def binaryDownloadMaxBytes : Nat := 256 * 1024 * 1024
+
+/-- Maximum streamed download budget for harness CLI bundles such as `claude` (`512 MiB`). -/
+def cliDownloadMaxBytes : Nat := 512 * 1024 * 1024
+
+private inductive StreamReadChunk where
+  | data (bytes : ByteArray)
+  | cleanEof
+  | unauthEof
+  | timeout
+  | err (msg : String)
+
+private def isRedirectStatus (status : Nat) : Bool :=
+  status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+
+private def streamHttpResponseToFile
+    (readNext : UInt32 → IO StreamReadChunk)
+    (destPath : String)
+    (timeoutMs : UInt32)
+    (maxBodyBytes : Nat) : IO (Except String (Nat × Array (String × String) × Nat)) := do
+  let totalMs := if timeoutMs == 0 then 30000 else timeoutMs.toNat
+  let deadlineMs := (← IO.monoMsNow) + totalMs
+  let nextStepTimeout : IO (Option UInt32) := do
+    let now ← IO.monoMsNow
+    if now ≥ deadlineMs then return none
+    let rem := deadlineMs - now
+    let clamped := Nat.min rem 60000
+    return some (Nat.max 1 clamped).toUInt32
+  let mut hdrAcc := ByteArray.empty
+  let mut parsedHead? : Option (Nat × Array (String × String) × Bool × Option Nat × ByteArray) := none
+  while parsedHead?.isNone do
+    let some stepTmo ← nextStepTimeout
+      | return .error s!"download timed out after {totalMs}ms waiting for response headers"
+    match ← readNext stepTmo with
+    | .data chunk =>
+      if !chunk.isEmpty then
+        hdrAcc := hdrAcc ++ chunk
+        match OrbNetLeaf.TlsHttp.extractStreamingResponseHeadEx? hdrAcc with
+        | .error e => return .error e
+        | .ok none => pure ()
+        | .ok (some head) => parsedHead? := some head
+    | .cleanEof | .unauthEof =>
+      return .error "truncated HTTP download response headers"
+    | .timeout =>
+      return .error "download timed out waiting for response headers"
+    | .err msg =>
+      return .error msg
+  let some (statusNat, parsedHdrs, isChunked, contentLen?, bodyTail) := parsedHead?
+    | return .error "missing parsed HTTP download response headers"
+  if isRedirectStatus statusNat &&
+      parsedHdrs.any (fun (k, _) => k.toLower == "location") then
+    return .ok (statusNat, parsedHdrs, 0)
+  if statusNat < 200 || statusNat ≥ 300 then
+    return .ok (statusNat, parsedHdrs, 0)
+  if statusNat == 204 || statusNat == 304 then
+    return .ok (statusNat, parsedHdrs, 0)
+  if !isChunked then
+    if let some cl := contentLen? then
+      if cl > maxBodyBytes then
+        return .error s!"download response exceeded maxRespBytes budget ({maxBodyBytes})"
+  let .ok hOut ← (IO.FS.Handle.mk destPath .write).toBaseIO
+    | return .error s!"failed to open download destination `{destPath}`"
+  let mut written : Nat := 0
+  if isChunked then
+    let mut chunkSt : OrbNetLeaf.TlsHttp.ChunkedStreamState := .readSizeLine ByteArray.empty
+    let mut done := false
+    if !bodyTail.isEmpty then
+      match OrbNetLeaf.TlsHttp.stepChunkedStream chunkSt bodyTail with
+      | .error e => return .error e
+      | .ok (dec, st', fin) =>
+        chunkSt := st'
+        done := fin
+        if written + dec.size > maxBodyBytes then
+          return .error s!"download response exceeded maxRespBytes budget ({maxBodyBytes})"
+        if !dec.isEmpty then
+          if let .error e ← (hOut.write dec).toBaseIO then
+            return .error s!"write download file failed: {e}"
+          written := written + dec.size
+    while !done do
+      let some stepTmo ← nextStepTimeout
+        | return .error s!"download timed out after {totalMs}ms"
+      match ← readNext stepTmo with
+      | .data chunk =>
+        if !chunk.isEmpty then
+          match OrbNetLeaf.TlsHttp.stepChunkedStream chunkSt chunk with
+          | .error e => return .error e
+          | .ok (dec, st', fin) =>
+            chunkSt := st'
+            done := fin
+            if written + dec.size > maxBodyBytes then
+              return .error s!"download response exceeded maxRespBytes budget ({maxBodyBytes})"
+            if !dec.isEmpty then
+              if let .error e ← (hOut.write dec).toBaseIO then
+                return .error s!"write download file failed: {e}"
+              written := written + dec.size
+      | .cleanEof | .unauthEof =>
+        return .error "truncated chunked download response"
+      | .timeout =>
+        return .error "download read timed out"
+      | .err msg =>
+        return .error msg
+  else
+    match contentLen? with
+    | some cl =>
+      if !bodyTail.isEmpty && written < cl then
+        let take := Nat.min (cl - written) bodyTail.size
+        let slice := bodyTail.extract 0 take
+        if let .error e ← (hOut.write slice).toBaseIO then
+          return .error s!"write download file failed: {e}"
+        written := written + slice.size
+      while written < cl do
+        let some stepTmo ← nextStepTimeout
+          | return .error s!"download timed out after {totalMs}ms"
+        match ← readNext stepTmo with
+        | .data chunk =>
+          if !chunk.isEmpty then
+            let take := Nat.min (cl - written) chunk.size
+            let slice := chunk.extract 0 take
+            if let .error e ← (hOut.write slice).toBaseIO then
+              return .error s!"write download file failed: {e}"
+            written := written + slice.size
+        | .cleanEof | .unauthEof =>
+          return .error s!"truncated download response ({written}/{cl} bytes)"
+        | .timeout =>
+          return .error "download read timed out"
+        | .err msg =>
+          return .error msg
+    | none =>
+      if !bodyTail.isEmpty then
+        if written + bodyTail.size > maxBodyBytes then
+          return .error s!"download response exceeded maxRespBytes budget ({maxBodyBytes})"
+        if let .error e ← (hOut.write bodyTail).toBaseIO then
+          return .error s!"write download file failed: {e}"
+        written := written + bodyTail.size
+      let mut done := false
+      while !done do
+        let some stepTmo ← nextStepTimeout
+          | return .error s!"download timed out after {totalMs}ms"
+        match ← readNext stepTmo with
+        | .data chunk =>
+          if !chunk.isEmpty then
+            if written + chunk.size > maxBodyBytes then
+              return .error s!"download response exceeded maxRespBytes budget ({maxBodyBytes})"
+            if let .error e ← (hOut.write chunk).toBaseIO then
+              return .error s!"write download file failed: {e}"
+            written := written + chunk.size
+        | .cleanEof =>
+          done := true
+        | .unauthEof =>
+          return .error "unauthenticated TLS EOF on close-delimited download response"
+        | .timeout =>
+          return .error "download read timed out"
+        | .err msg =>
+          return .error msg
+  if let .error e ← (hOut.flush).toBaseIO then
+    return .error s!"flush download file failed: {e}"
+  return .ok (statusNat, parsedHdrs, written)
+
+private def downloadToFileOnce
+    (rawUrl : String)
+    (headers : Array (String × String))
+    (destPath : String)
+    (timeoutMs : UInt32)
+    (maxBodyBytes : Nat) : IO (Except String (Nat × Array (String × String) × Nat)) := do
+  let parsed ← match parseUrl rawUrl with
+    | .ok p => pure p
+    | .error e => return .error e
+  if parsed.isHttps then
+    let connectTimeoutMs : UInt32 := if timeoutMs == 0 || timeoutMs > 15000 then 15000 else timeoutMs
+    let sess ← match ← OrbNetLeaf.TlsHttp.openHttps11Stream "GET" parsed.host parsed.port parsed.pathQuery headers ByteArray.empty true connectTimeoutMs with
+      | .ok s => pure s
+      | .error e => return .error e
+    let lastTmoRef ← IO.mkRef (0 : UInt32)
+    let readNext : UInt32 → IO StreamReadChunk := fun stepTmo => do
+      let prevTmo ← lastTmoRef.get
+      let argTmo : UInt32 :=
+        if prevTmo == 0 || stepTmo + 1000 < prevTmo || stepTmo > prevTmo then stepTmo else 0
+      if argTmo != 0 then lastTmoRef.set stepTmo
+      match ← OrbNetLeaf.TlsHttp.readTlsSessionChunk sess 65536 argTmo with
+      | .chunk c => return .data c
+      | .closeNotify => return .cleanEof
+      | .tcpEof => return .unauthEof
+      | .timeout => return .timeout
+      | .transportError => return .err s!"TLS read failed from {parsed.host}:{parsed.port}"
+    try
+      let res ← streamHttpResponseToFile readNext destPath timeoutMs maxBodyBytes
+      if res.isOk then return res
+      discard <| (IO.FS.removeFile destPath).toBaseIO
+      return res
+    finally
+      OrbNetLeaf.TlsHttp.closeTlsSession sess
+  else
+    let reqWire ← match OrbNetLeaf.TlsHttp.buildOutboundHttp11Request "GET" parsed.hostHeader parsed.pathQuery headers ByteArray.empty with
+      | .ok w => pure w
+      | .error e => return .error e
+    let connectTimeoutMs : UInt32 := if timeoutMs > 0 && timeoutMs < 10000 then timeoutMs else 10000
+    let fd ← match ← OrbNetLeaf.TlsHttp.tcpConnectTimed parsed.connectHost parsed.port connectTimeoutMs with
+      | .ok f => pure f
+      | .error .eagain =>
+        return .error s!"HTTP connect timed out after {connectTimeoutMs}ms to {parsed.connectHost}:{parsed.port}"
+      | .error e =>
+        return .error s!"HTTP connect failed to {parsed.connectHost}:{parsed.port}: {e}"
+    try
+      match ← LeanSys.Posix.writeAll fd reqWire with
+      | .error e =>
+        return .error s!"HTTP write failed to {parsed.connectHost}:{parsed.port}: {e}"
+      | .ok _ => pure ()
+      let readNext : UInt32 → IO StreamReadChunk := fun stepTmo => do
+        match ← OrbBin.PosixExt.readSocketTimed fd 65536 stepTmo with
+        | .bytes c => return .data c
+        | .eof => return .cleanEof
+        | .timeout => return .timeout
+        | .fatal code => return .err s!"HTTP read error ({code}) from {parsed.connectHost}:{parsed.port}"
+      let res ← streamHttpResponseToFile readNext destPath timeoutMs maxBodyBytes
+      if res.isOk then return res
+      discard <| (IO.FS.removeFile destPath).toBaseIO
+      return res
+    finally
+      discard <| LeanSys.Posix.closeFd fd
+
+/-- Stream an HTTP/1.1 or HTTPS `GET` response directly to `destPath` while enforcing `maxBodyBytes`
+    and following up to `maxRedirects` (`301/302/303/307/308`) hops. Cross-origin hops strip
+    `Authorization` and `Cookie`. Unlike buffered `httpsRequest` (capped at 64 MiB by
+    `verifyOutboundRequest`), this streams chunks over `openHttps11Stream` in constant memory so
+    large harness CLI archives (e.g. `claude` > 64 MiB) succeed over HTTPS while keeping small
+    buffered API JSON caps tight. -/
+def downloadToFileFollowingRedirects
+    (rawUrl : String)
+    (headers : Array (String × String) := #[])
+    (destPath : String)
+    (timeoutMs : UInt32 := 180000)
+    (maxBodyBytes : Nat := cliDownloadMaxBytes)
+    (maxRedirects : Nat := 5) : IO (Except String (Nat × Array (String × String) × Nat)) := do
+  let mut curUrl := rawUrl
+  let mut curHeaders := headers
+  for _ in [0 : maxRedirects + 1] do
+    let prevParsed ← match parseUrl curUrl with
+      | .ok p => pure p
+      | .error e => return .error e
+    match ← downloadToFileOnce curUrl curHeaders destPath timeoutMs maxBodyBytes with
+    | .error e => return .error e
+    | .ok (status, respHdrs, written) =>
+      if !isRedirectStatus status then
+        return .ok (status, respHdrs, written)
+      let some (_, locVal) := respHdrs.find? (fun (k, _) => k.toLower == "location")
+        | return .ok (status, respHdrs, written)
+      let nextUrl ← match resolveRedirectUrl curUrl locVal with
+        | .ok u => pure u
+        | .error e => return .error e
+      let nextParsed ← match parseUrl nextUrl with
+        | .ok p => pure p
+        | .error e => return .error e
+      let sameOrigin :=
+        prevParsed.isHttps == nextParsed.isHttps &&
+        prevParsed.host.toLower == nextParsed.host.toLower &&
+        prevParsed.port == nextParsed.port
+      if !sameOrigin then
+        curHeaders := curHeaders.filter fun (k, _) =>
+          let kl := k.toLower
+          kl != "authorization" && kl != "cookie"
+      curUrl := nextUrl
+  return .error s!"Too many HTTP redirects (> {maxRedirects}) fetching `{rawUrl}`"
+
 /-- Download `spec` from Core, verify `sha256` and ELF arch, atomically swap keeping `.prev`,
     and persist `PendingUpdate`. Returns `.ok true` when swap succeeded and restart is needed. -/
 def downloadAndStageBinaryUpdate
@@ -570,77 +882,76 @@ def downloadAndStageBinaryUpdate
   let mut hdrs : Array (String × String) := #[("Authorization", s!"Bearer {nodeToken}")]
   if let some mid := machineId? then
     if !mid.isEmpty then hdrs := hdrs.push ("x-orb-machine-id", mid)
-  let maxBytes := if dlUrl.startsWith "https://" then 64 * 1024 * 1024 else 128 * 1024 * 1024
-  match ← sendRequest "GET" dlUrl hdrs ByteArray.empty 60000 maxBytes with
-  | .error e => return .error s!"binary download failed: {e}"
-  | .ok resp =>
-    if resp.status < 200 || resp.status ≥ 300 then
-      return .error s!"binary download HTTP {resp.status}"
-    if resp.body.isEmpty then
-      return .error "downloaded binary is empty"
-    let actualSha := bytesToHexLower (sha256Bytes resp.body)
-    if actualSha != spec.sha256.toLower then
-      return .error s!"sha256 mismatch: expected {spec.sha256}, got {actualSha}"
-    let skipElf := ((← IO.getEnv "SANDBOXED_NODE_UPDATE_SKIP_ELF_CHECK").getD "") == "1"
-    if !skipElf && !System.Platform.isOSX then
-      if !verifyLinuxElfArch resp.body arch then
-        return .error s!"downloaded binary is not a valid Linux {arch} ELF"
-    let (targetBin, stagedMode) ← resolveInstallTarget stateDir
-    let prevBin := targetBin ++ ".prev"
-    match ← atomicSwapExecutable targetBin prevBin resp.body with
-    | .error e => return .error e
-    | .ok () =>
-      let nowSec ← OrbNode.Posix.nowEpoch
-      let curSt ← loadAutoUpdateState stateDir
-      let pending : PendingUpdate := {
-        targetSha256 := actualSha
-        prevSha256 := currentSha
-        binaryPath := targetBin
-        prevBinaryPath := prevBin
-        stagedMode := stagedMode
-        startedAt := nowSec
-        startupWindowSecs := max 10 startupWindowSecs
-        bootAttempts := 0
-      }
-      let nextSt : AutoUpdateState := {
-        curSt with
-        pending? := some pending
-        lastError? := none
-      }
-      saveAutoUpdateState stateDir nextSt
-      IO.eprintln s!"[sandboxed-node] auto-update staged target={actualSha} path={targetBin} staged_mode={stagedMode}"
-      return .ok true
+  discard <| (IO.FS.createDirAll (System.FilePath.mk stateDir)).toBaseIO
+  let tmpDownload := (System.FilePath.mk stateDir / s!".bin-dl-{← newUuidV4}.tmp").toString
+  try
+    match ← downloadToFileFollowingRedirects dlUrl hdrs tmpDownload 120000 binaryDownloadMaxBytes 5 with
+    | .error e => return .error s!"binary download failed: {e}"
+    | .ok (status, _, written) =>
+      if status < 200 || status ≥ 300 then
+        return .error s!"binary download HTTP {status}"
+      if written == 0 then
+        return .error "downloaded binary is empty"
+      let actualSha := (← sha256FileFast tmpDownload).getD ""
+      if actualSha != spec.sha256.toLower then
+        return .error s!"sha256 mismatch: expected {spec.sha256}, got {actualSha}"
+      let skipElf := ((← IO.getEnv "SANDBOXED_NODE_UPDATE_SKIP_ELF_CHECK").getD "") == "1"
+      if !skipElf && !System.Platform.isOSX then
+        if !(← verifyLinuxElfArchFile tmpDownload arch) then
+          return .error s!"downloaded binary is not a valid Linux {arch} ELF"
+      let (targetBin, stagedMode) ← resolveInstallTarget stateDir
+      let prevBin := targetBin ++ ".prev"
+      match ← atomicSwapExecutableFromFile targetBin prevBin tmpDownload with
+      | .error e => return .error e
+      | .ok () =>
+        let nowSec ← OrbNode.Posix.nowEpoch
+        let curSt ← loadAutoUpdateState stateDir
+        let pending : PendingUpdate := {
+          targetSha256 := actualSha
+          prevSha256 := currentSha
+          binaryPath := targetBin
+          prevBinaryPath := prevBin
+          stagedMode := stagedMode
+          startedAt := nowSec
+          startupWindowSecs := max 10 startupWindowSecs
+          bootAttempts := 0
+        }
+        let nextSt : AutoUpdateState := {
+          curSt with
+          pending? := some pending
+          lastError? := none
+        }
+        saveAutoUpdateState stateDir nextSt
+        IO.eprintln s!"[sandboxed-node] auto-update staged target={actualSha} path={targetBin} staged_mode={stagedMode}"
+        return .ok true
+  finally
+    discard <| (IO.FS.removeFile tmpDownload).toBaseIO
 
 /-! ### Declarative Harness CLI Bundle Resync -/
 
-private def installDownloadedHarness
-    (toolsRoot toolsBin : String) (spec : CliHarnessSpec) (archiveBytes : ByteArray) : IO (Except String Unit) := do
+private def installDownloadedHarnessFromFile
+    (toolsRoot toolsBin : String) (spec : CliHarnessSpec) (archivePath : String) : IO (Except String Unit) := do
   let destDir := System.FilePath.mk toolsRoot / spec.name / spec.version
   let binDir := System.FilePath.mk toolsBin
   if let .error e ← (IO.FS.createDirAll destDir).toBaseIO then
     return .error s!"mkdir {destDir} failed: {e}"
   if let .error e ← (IO.FS.createDirAll binDir).toBaseIO then
     return .error s!"mkdir {binDir} failed: {e}"
-  let nonce ← newUuidV4
   let targetLink := (binDir / spec.bin).toString
   if spec.format == "raw" then
     let binDest := (destDir / spec.bin).toString
-    match ← atomicSwapExecutable binDest (binDest ++ ".prev") archiveBytes with
+    match ← atomicSwapExecutableFromFile binDest (binDest ++ ".prev") archivePath with
     | .error e => return .error e
     | .ok () =>
       let _ ← IO.Process.output { cmd := "ln", args := #["-sfn", binDest, targetLink] }
       return .ok ()
   else
-    let tmpTar := (destDir / s!".dl-{nonce}.tgz").toString
-    if let .error e ← (IO.FS.writeBinFile tmpTar archiveBytes).toBaseIO then
-      return .error s!"write archive failed: {e}"
-    let mut tarArgs : Array String := #["-xzf", tmpTar, "-C", destDir.toString, "--no-same-owner"]
+    let mut tarArgs : Array String := #["-xzf", archivePath, "-C", destDir.toString, "--no-same-owner"]
     if spec.format == "npm-tgz" || spec.format == "codex-npm-tgz" || spec.format == "pi-tar.gz" then
       tarArgs := tarArgs.push "--strip-components=1"
     if !spec.entry.isEmpty then
       tarArgs := tarArgs.push spec.entry
     let res ← (IO.Process.output { cmd := "tar", args := tarArgs }).toBaseIO
-    discard <| (IO.FS.removeFile tmpTar).toBaseIO
     match res with
     | .error e => return .error s!"tar extract failed: {e}"
     | .ok out =>
@@ -661,6 +972,34 @@ private def installDownloadedHarness
       let _ ← IO.Process.output { cmd := "ln", args := #["-sfn", binFile, targetLink] }
       return .ok ()
 
+private def syncOneCliHarness
+    (stateDir coreUrl nodeToken : String)
+    (machineId? : Option String)
+    (toolsRoot toolsBin : String)
+    (spec : CliHarnessSpec) : IO (Except String Unit) := do
+  let dlUrl := resolveUrlAgainstCore coreUrl spec.url
+  let mut hdrs : Array (String × String) := #[]
+  if dlUrl.startsWith (stripTrailingSlash coreUrl) then
+    hdrs := hdrs.push ("Authorization", s!"Bearer {nodeToken}")
+    if let some mid := machineId? then
+      if !mid.isEmpty then hdrs := hdrs.push ("x-orb-machine-id", mid)
+  discard <| (IO.FS.createDirAll (System.FilePath.mk stateDir)).toBaseIO
+  let tmpDownload := (System.FilePath.mk stateDir / s!".cli-dl-{← newUuidV4}.tmp").toString
+  try
+    match ← downloadToFileFollowingRedirects dlUrl hdrs tmpDownload 180000 cliDownloadMaxBytes 5 with
+    | .error e => return .error s!"cli {spec.name} download failed: {e}"
+    | .ok (status, _, _) =>
+      if status < 200 || status ≥ 300 then
+        return .error s!"cli {spec.name} download HTTP {status}"
+      let gotSha := (← sha256FileFast tmpDownload).getD ""
+      if gotSha != spec.sha256.toLower then
+        return .error s!"cli {spec.name} sha256 mismatch: expected {spec.sha256}, got {gotSha}"
+      match ← installDownloadedHarnessFromFile toolsRoot toolsBin spec tmpDownload with
+      | .error e => return .error s!"cli {spec.name} install failed: {e}"
+      | .ok () => return .ok ()
+  finally
+    discard <| (IO.FS.removeFile tmpDownload).toBaseIO
+
 /-- Resync drifted harness CLIs from Core's declarative `CliBundleManifest` when idle. -/
 def syncCliBundleIfDrifted
     (stateDir coreUrl nodeToken : String)
@@ -678,33 +1017,9 @@ def syncCliBundleIfDrifted
   let mut updated : Nat := 0
   for spec in drifted do
     if !spec.url.isEmpty && isValidSha256Hex spec.sha256 then
-      let dlUrl := resolveUrlAgainstCore coreUrl spec.url
-      let mut hdrs : Array (String × String) := #[]
-      if dlUrl.startsWith (stripTrailingSlash coreUrl) then
-        hdrs := hdrs.push ("Authorization", s!"Bearer {nodeToken}")
-        if let some mid := machineId? then
-          if !mid.isEmpty then hdrs := hdrs.push ("x-orb-machine-id", mid)
-      let cliMaxBytes := if dlUrl.startsWith "https://" then 64 * 1024 * 1024 else 512 * 1024 * 1024
-      match ← sendRequestFollowingRedirects "GET" dlUrl hdrs ByteArray.empty 180000 cliMaxBytes 5 with
-      | .error e => return .error s!"cli {spec.name} download failed: {e}"
-      | .ok resp =>
-        if resp.status < 200 || resp.status ≥ 300 then
-          return .error s!"cli {spec.name} download HTTP {resp.status}"
-        let gotSha ←
-          if resp.body.size ≤ 16 * 1024 * 1024 then
-            pure (bytesToHexLower (sha256Bytes resp.body))
-          else
-            let tmpHash := (System.FilePath.mk stateDir / s!".cli-hash-{← newUuidV4}.tmp").toString
-            discard <| (IO.FS.createDirAll (System.FilePath.mk stateDir)).toBaseIO
-            discard <| (IO.FS.writeBinFile tmpHash resp.body).toBaseIO
-            let h? ← sha256FileFast tmpHash
-            discard <| (IO.FS.removeFile tmpHash).toBaseIO
-            pure (h?.getD "")
-        if gotSha != spec.sha256.toLower then
-          return .error s!"cli {spec.name} sha256 mismatch: expected {spec.sha256}, got {gotSha}"
-        match ← installDownloadedHarness toolsRoot toolsBin spec resp.body with
-        | .error e => return .error s!"cli {spec.name} install failed: {e}"
-        | .ok () => updated := updated + 1
+      match ← syncOneCliHarness stateDir coreUrl nodeToken machineId? toolsRoot toolsBin spec with
+      | .error e => return .error e
+      | .ok () => updated := updated + 1
   if updated > 0 then
     invalidateCliVersionCache
     let st ← loadAutoUpdateState stateDir

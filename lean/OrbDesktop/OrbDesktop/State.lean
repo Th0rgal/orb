@@ -835,6 +835,7 @@ def resetSelection (st : DesktopState) (card : Option MissionSummaryCard) : Desk
   let st := cloud.elim st fun c => st.openCloud c.missionId
   let mid := if cloud.isSome then none else card.map (·.missionId)
   { st with
+    selectionAnchor := card.map (fun c => "mission:" ++ c.missionId)
     unconfirmedSend := none, writeError := "", imeResetGen := st.imeResetGen + 1
     voicePhase := .idle, voiceGeneration := st.voiceGeneration + 1, openMission := mid, missionMenu := none, stream := { shown := [], pending := [], renders := 1 }, liveTurns := [], liveTurnIds := [], unmatchedCanonicalTexts := [], livePersistedCount := 0, historyHasMore := false, historyNextCursor := none, historyLoading := false, historyLoadError := false, scroll := {}
     composer := { isRunning := card.any (·.isRunning) }
@@ -1904,15 +1905,19 @@ def sidebarTreeBranches (rows : List ChromeSidebarRow) :
     if isSidebarTreeRow row && row.depth > 0 && !last then rails := row.depth :: rails
   return result.toList
 
-def toggleSelection (st : DesktopState) (row : ChromeSidebarRow) (extend : Bool) : DesktopState := Id.run do
-  let ids := (st.visibleProjectRows.filter (fun r => selectableRow r && (st.archivesOpen || !r.archiveOnly))).map (·.rowId)
+def toggleSelection (st : DesktopState) (row : ChromeSidebarRow) (extend : Bool)
+    (additive : Bool := false) : DesktopState := Id.run do
   if extend then
-    if let some anchor := st.selectionAnchor then
-      let a := ids.idxOf anchor
-      let b := ids.idxOf row.rowId
-      if a < ids.length && b < ids.length then
-        let range := (ids.drop (min a b)).take ((max a b) - (min a b) + 1)
-        return { st with multiRows := (st.multiRows ++ range).eraseDups }
+    let visible := st.visibleProjectRows.filter (fun r => selectableRow r && (st.archivesOpen || !r.archiveOnly))
+    let ids := visible.map (·.rowId)
+    let anchor := ((st.selectionAnchor.filter ids.contains).orElse fun _ =>
+      (visible.find? (·.selected)).map (·.rowId)).getD row.rowId
+    let a := ids.idxOf anchor
+    let b := ids.idxOf row.rowId
+    if b < ids.length then
+      let range := (ids.drop (min a b)).take ((max a b) - (min a b) + 1)
+      let rows := if additive then (st.multiRows ++ range).eraseDups else range
+      return { st with multiRows := rows, selectionAnchor := some anchor }
   let rows := if st.multiRows.contains row.rowId then st.multiRows.filter (· != row.rowId) else row.rowId :: st.multiRows
   return { st with multiRows := rows, selectionAnchor := some row.rowId }
 
@@ -2388,7 +2393,10 @@ def stepDesktopEvent (scale120 : Nat) (viewport : Rect) (st : DesktopState) (ev 
           return ({ st with expandedMissions := expanded }, some viewport)
       if let some row := st.sidebarRows.find? (fun r => r.widgetId == id && selectableRow r) then
         if !st.heldSelectionKeys.isEmpty then
-          return (toggleSelection st row (st.heldSelectionKeys.any fun k => k == 0xffe1 || k == 0xffe2), some viewport)
+          let isShift := fun (key : UInt32) => key == 0xffe1 || key == 0xffe2
+          let extend := st.heldSelectionKeys.any isShift
+          let additive := st.heldSelectionKeys.any (fun key => !isShift key)
+          return (toggleSelection st row extend additive, some viewport)
       if let some project := st.sidebarRows.find? (fun r => r.widgetId == id && r.kind == "project") then
         let slug := (project.rowId.drop 8).toString
         let expanded := if st.expandedProjects.contains slug then st.expandedProjects.erase slug else slug :: st.expandedProjects
@@ -2420,8 +2428,10 @@ def stepDesktopEvent (scale120 : Nat) (viewport : Rect) (st : DesktopState) (ev 
           else none
         return ({ st with writeRequest := request }, none)
       if let some card := st.missionCards.find? (·.widgetId == id) then
-        if st.openMission == some card.missionId then return ({ st with multiRows := [], selectionAnchor := none }, some viewport)
-        return (resetSelection (pushNavScreen { st with multiRows := [], selectionAnchor := none } .missionTranscript (some card.missionId)) (some card), some viewport)
+        let cleared := { st with multiRows := [] }
+        if st.openMission == some card.missionId then
+          return ({ cleared with selectionAnchor := some ("mission:" ++ card.missionId) }, some viewport)
+        return (resetSelection (pushNavScreen cleared .missionTranscript (some card.missionId)) (some card), some viewport)
   return stepDesktopInput scale120 viewport st ev
 
 /-- Queue a streamed text delta without requesting a redraw. The next display tick flushes all

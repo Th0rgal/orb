@@ -111,6 +111,37 @@ private def group : DesktopState :=
 #guard (contextSelection group "mission:b").selectionAnchor.isNone
 #guard (contextSelection group "mission:b").openMission == some "a"
 
+-- Range selection follows the expanded tree, including nested and unassigned missions.
+private def rangeSidebar : DesktopState :=
+  let cards : List MissionSummaryCard :=
+    [{ (default : MissionSummaryCard) with widgetId := 1001, missionId := "a", project := "p" },
+     { (default : MissionSummaryCard) with widgetId := 1003, missionId := "c", project := "p" },
+     { (default : MissionSummaryCard) with widgetId := 1002, missionId := "b", project := "p", parentMissionId := "a" },
+     { (default : MissionSummaryCard) with widgetId := 1004, missionId := "d" }]
+  { liveNewAgent with
+    missionCards := cards
+    sidebarRows := { widgetId := 130, rowId := "project:p", kind := "project", title := "Project" } ::
+      cards.map (fun c => { widgetId := c.widgetId, rowId := "mission:" ++ c.missionId, kind := "mission", title := c.missionId })
+    expandedProjects := ["p"]
+    expandedMissions := ["mission:a"] }
+
+private def openedA := step rangeSidebar (.activate 1001)
+private def holdingShift := step openedA (.key 0xffe1 0 .pressed)
+private def throughC := step holdingShift (.activate 1003)
+private def throughD := step throughC (.activate 1004)
+
+#guard openedA.openMission == some "a" && openedA.selectionAnchor == some "mission:a"
+#guard throughC.multiRows == ["mission:a", "mission:b", "mission:c"]
+#guard throughD.multiRows == ["mission:a", "mission:b", "mission:c", "mission:d"]
+#guard throughD.openMission == some "a" && throughD.selectionAnchor == some "mission:a"
+#guard (step throughD (.activate 1003)).multiRows == throughC.multiRows
+#guard (step (step throughD (.key 0xffe3 1 .pressed)) (.activate 1003)).multiRows == throughD.multiRows
+#guard (step (step { openedA with selectionAnchor := none } (.key 0xffe2 0 .pressed))
+  (.activate 1003)).multiRows == throughC.multiRows
+#guard (step { holdingShift with expandedMissions := [] } (.activate 1003)).multiRows ==
+  ["mission:a", "mission:c"]
+#guard (step (step throughD (.key 0xffe1 1 .released)) (.activate 1001)).multiRows.isEmpty
+
 private def refused := { menuState with missionMenu := none, writeError := "Stop or finish this agent before archiving it." }
 #guard refused.headerTitle == menuState.headerTitle
 #guard (step refused (.activate 914)).writeError.isEmpty

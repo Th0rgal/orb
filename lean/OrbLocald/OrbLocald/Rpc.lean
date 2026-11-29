@@ -783,7 +783,7 @@ structure LocaldState where
   bridge               : TransportBridgeState := {}
   nextSubToken         : Nat := 1
   subscriptions        : Array SubscriptionEntry := #[]
-  queuedChannelEvents  : Array (Nat × JVal) := #[]
+  queuedChannelEvents  : Array (Nat × Nat × JVal) := #[]
   nextSseSubId         : Nat := 1
   sseSeq               : Nat := 0
   sseSubscribers       : Array (Nat × Array JVal) := #[]
@@ -888,11 +888,14 @@ def LocaldState.activeInteractionJson (st : LocaldState) (runId : String) : JVal
     | none      => .null
 
 def LocaldState.enqueueTokenEvent (st : LocaldState) (tok : Nat) (payload : JVal) : LocaldState :=
-  let evObj : JVal := .obj #[("token", JVal.nat tok), ("payload", payload)]
+  let nextSeq := st.sseSeq + 1
+  let evObj : JVal := .obj #[("token", JVal.nat tok), ("seq", JVal.nat nextSeq), ("payload", payload)]
   let nextSse := st.sseSubscribers.map fun (sid, q) => (sid, q.push evObj)
+  let q0 := st.queuedChannelEvents.push (tok, nextSeq, payload)
+  let q := if q0.size > 4096 then q0.extract (q0.size - 2048) q0.size else q0
   { st with
-      queuedChannelEvents := st.queuedChannelEvents.push (tok, payload)
-      sseSeq := st.sseSeq + 1
+      queuedChannelEvents := q
+      sseSeq := nextSeq
       sseSubscribers := nextSse }
 
 def LocaldState.enqueueNamedEvent (st : LocaldState) (eventName : String) (payload : JVal) : LocaldState :=
@@ -929,7 +932,7 @@ def LocaldState.subscribe (st : LocaldState) (channel : String) (initialEvent? :
 def LocaldState.unsubscribe (st : LocaldState) (tok : Nat) : LocaldState :=
   { st with
       subscriptions := st.subscriptions.filter (fun e => e.token != tok && e.active),
-      queuedChannelEvents := st.queuedChannelEvents.filter (fun (t, _) => t != tok) }
+      queuedChannelEvents := st.queuedChannelEvents.filter (fun (t, _, _) => t != tok) }
 
 def LocaldState.clearAllSubscriptions (st : LocaldState) : LocaldState :=
   { st with subscriptions := #[], queuedChannelEvents := #[] }
@@ -5279,13 +5282,13 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
     let evs ← stRef.modifyGet fun s =>
       match tokFilter? with
       | none =>
-        let items := s.queuedChannelEvents.map fun (tok, payload) =>
-          JVal.obj #[("token", JVal.nat tok), ("payload", payload)]
+        let items := s.queuedChannelEvents.map fun (tok, seq, payload) =>
+          JVal.obj #[("token", JVal.nat tok), ("seq", JVal.nat seq), ("payload", payload)]
         (JVal.arr items, { s with queuedChannelEvents := #[] })
       | some wanted =>
-        let (matched, remaining) := s.queuedChannelEvents.partition (fun (tok, _) => wanted.contains tok)
-        let items := matched.map fun (tok, payload) =>
-          JVal.obj #[("token", JVal.nat tok), ("payload", payload)]
+        let (matched, remaining) := s.queuedChannelEvents.partition (fun (tok, _, _) => wanted.contains tok)
+        let items := matched.map fun (tok, seq, payload) =>
+          JVal.obj #[("token", JVal.nat tok), ("seq", JVal.nat seq), ("payload", payload)]
         (JVal.arr items, { s with queuedChannelEvents := remaining })
     return .ok evs
   | "desktop_connection_load" =>
@@ -7987,6 +7990,7 @@ def renderWebviewInitScript (rpcPort : UInt16) (launchToken : String) : String :
   s!"  const ORB_TOKEN = {tokLit};\n" ++
   "  const listeners = new Map();\n" ++
   "  const channels = new Map();\n" ++
+  "  const chanSeq = new Map();\n" ++
   "  let streamCtrl = null;\n" ++
   "  class Channel {\n" ++
   "    constructor() { this.onmessage = () => {}; }\n" ++
@@ -8002,7 +8006,13 @@ def renderWebviewInitScript (rpcPort : UInt16) (launchToken : String) : String :
   "  function dispatchSseItem(ev) {\n" ++
   "    if (!ev || typeof ev !== 'object') return;\n" ++
   "    if (typeof ev.event === 'string') emitLocalEvent(ev.event, ev.payload);\n" ++
-  "    else if (typeof ev.token === 'number') channels.get(ev.token)?.onmessage(ev.payload);\n" ++
+  "    else if (typeof ev.token === 'number') {\n" ++
+  "      if (typeof ev.seq === 'number') {\n" ++
+  "        if (ev.seq <= (chanSeq.get(ev.token) || 0)) return;\n" ++
+  "        chanSeq.set(ev.token, ev.seq);\n" ++
+  "      }\n" ++
+  "      channels.get(ev.token)?.onmessage(ev.payload);\n" ++
+  "    }\n" ++
   "  }\n" ++
   "  function bytesToBase64(u8) {\n" ++
   "    let bin = '';\n" ++
@@ -8011,10 +8021,10 @@ def renderWebviewInitScript (rpcPort : UInt16) (launchToken : String) : String :
   "    }\n" ++
   "    return _btoa(bin);\n" ++
   "  }\n" ++
-  "  async function drain() {\n" ++
-  "    if (!channels.size) return;\n" ++
+  "  async function drain(onlyTokens) {\n" ++
+  "    const tokens = Array.isArray(onlyTokens) ? onlyTokens : Array.from(channels.keys());\n" ++
+  "    if (!tokens.length) return;\n" ++
   "    try {\n" ++
-  "      const tokens = Array.from(channels.keys());\n" ++
   "      const r = await _fetch(ORB_LOCALD_URL, {\n" ++
   "        method: 'POST',\n" ++
   "        headers: { 'Content-Type': 'application/json', 'X-Orb-Token': ORB_TOKEN },\n" ++
@@ -8088,6 +8098,7 @@ def renderWebviewInitScript (rpcPort : UInt16) (launchToken : String) : String :
   "    }\n" ++
   "    if (command.endsWith('_unsubscribe') && typeof cleanArgs.token === 'number') {\n" ++
   "      channels.delete(cleanArgs.token);\n" ++
+  "      chanSeq.delete(cleanArgs.token);\n" ++
   "      if (!channels.size && !listeners.size) stopStream();\n" ++
   "    }\n" ++
   "    let res = await (async () => {\n" ++
@@ -8108,7 +8119,7 @@ def renderWebviewInitScript (rpcPort : UInt16) (launchToken : String) : String :
   "    if (!res.ok || body.error) throw new Error(body.error || `RPC ${command} failed`);\n" ++
   "    if (boundChan && typeof body.result === 'number') {\n" ++
   "      channels.set(body.result, boundChan);\n" ++
-  "      void drain();\n" ++
+  "      void drain([body.result]);\n" ++
   "      ensureStream();\n" ++
   "    }\n" ++
   "    return body.result;\n" ++
