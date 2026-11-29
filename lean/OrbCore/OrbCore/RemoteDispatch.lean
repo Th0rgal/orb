@@ -1020,6 +1020,13 @@ def recordAntigravityQuotaExhaustion
               try IO.FS.writeFile fp (renderCompact updated) catch _ => pure ()
           break
 
+/-- Node login slot of one Antigravity account (`managed-auth/antigravity/accounts/<slot>`): the last
+    32 lowercase alphanumerics of its id. A VPN-routed account never shares the node's default login
+    file, so a turn of another account running without the VPN proxy can never pick up its token. -/
+def antigravityLoginSlot (accountId : String) : String :=
+  let keep := accountId.toLower.toList.filter fun c => ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c ≤ '9')
+  String.ofList (keep.drop (keep.length - 32))
+
 /-- Determine whether an admin-owned Antigravity CLI turn on `effNodeId` may run through
     the node's `managed_auth` (`agy` with full workspace & MCP tools, provisioned via
     `PUT /managed-auth/antigravity`) because:
@@ -1030,8 +1037,9 @@ def recordAntigravityQuotaExhaustion
        - an ephemeral `managed-*` VM owned exclusively by `bootstrapAdminId` (verified against
          `ManagedComputeStore`; non-admin/member callers and member-owned VMs never qualify);
     3. at least one admin-owned Antigravity provider is enabled (including caller prefs) and routed
-       `Direct` (`country == ""` in `account_vpn_routes`). VPN-routed accounts are never candidates,
-       so this path cannot bypass a configured VPN exit.
+       `Direct` (`country == ""` in `account_vpn_routes`), or VPN-routed with `allowVpn` on a static
+       node. Without `allowVpn` VPN-routed accounts are never candidates, and with it the caller must
+       run them through the account relay, so this path cannot bypass a configured VPN exit.
     Selects the highest-priority enabled credential (`provider_order.json` / `sort_order`) that
     is not currently quota-exhausted or auth-rejected, falling back to the top bound credential
     if all enabled accounts are exhausted. -/
@@ -1040,7 +1048,7 @@ def adminDirectAntigravityStaticTarget?
     (bound? : Option String) (rollout : NativeCanary.Scope)
     (holderPresent : Bool) (staticNodes : Array StaticRemoteNode)
     (hub? : Option ProviderRuntimeHub := none) (nowSec : UInt64 := 0)
-    (mc? : Option ManagedComputeStore := none) : IO (Option String) := do
+    (mc? : Option ManagedComputeStore := none) (allowVpn : Bool := false) : IO (Option String) := do
   unless !bootstrapAdminId.isEmpty && ownerUserId == bootstrapAdminId && bound?.isNone do
     return none
   if rollout.reserves effNodeId || holderPresent then
@@ -1063,15 +1071,17 @@ def adminDirectAntigravityStaticTarget?
   let prefs ← getUserProviderPrefs store ownerUserId
   let allAdminAg := hydrated.filter fun hp =>
     hp.providerType == "antigravity"
-  -- Only `Direct` accounts are candidates. A VPN-routed account is never served from the node's
-  -- shared `managed_auth` login, so it is left out rather than disabling this path for every other
-  -- account (one VPN route used to fail all admin Antigravity turns with
-  -- `native_subscription_disabled`). An unreadable route store still fails closed.
+  -- `Direct` accounts are always candidates. A VPN-routed account is a candidate only when the
+  -- caller can serve it through its VPN exit (`allowVpn`: a static mesh node with the account relay
+  -- configured; the caller then uses a per-account login slot and proxy environment). Otherwise it
+  -- is left out, rather than disabling this path for every other account (one VPN route used to
+  -- fail all admin Antigravity turns with `native_subscription_disabled`). An unreadable route
+  -- store still fails closed.
   let mut directAg : Array HydratedProvider := #[]
   for hp in allAdminAg do
     match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb hp.id with
     | .ok (.direct _) => directAg := directAg.push hp
-    | .ok _ => pure ()
+    | .ok _ => if allowVpn && isStaticEligible then directAg := directAg.push hp
     | .error _ => return none
   let activeAdminAg := directAg.filter fun hp => hp.enabled && isUserProviderEnabled prefs hp.id
   if activeAdminAg.isEmpty then
@@ -1427,9 +1437,32 @@ def prepareRemoteHarnessCommand
       if legacyAdmin then pure none
       else
         adminDirectAntigravityStaticTarget? store coreWorkDir effNodeId spec.ownerUserId bootstrapAdminId bound? rollout holder?.isSome staticNodes sup.providerHub? nowSec mc?
+          (allowVpn := sup.vpnPool?.isSome && sup.vpnMeshRelayUrl?.isSome)
+    -- A VPN-routed account runs from its own login slot and only through the account relay.
+    let mut vpnSlot? : Option String := none
     if let some oauthFile := adminDirectOauth? then
-      if let some payload ← readAdminAntigravitySyncPayload? oauthFile then
-        discard <| (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT" "/managed-auth/antigravity" (some payload) #[] 8000).toBaseIO
+      if !oauthFile.isEmpty then
+        if let some hp := (← loadHydratedProviders store coreWorkDir).find? (fun hp =>
+            hp.providerType == "antigravity" && hp.enabled && hp.boundOauthFile == oauthFile) then
+          match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb hp.id with
+          | .ok (.direct _) => pure ()
+          | .ok _ => vpnSlot? := some (antigravityLoginSlot hp.id)
+          | .error _ => return .error "antigravity_vpn_route_store_unavailable"
+    if let some oauthFile := adminDirectOauth? then
+      match vpnSlot? with
+      | none =>
+        if let some payload ← readAdminAntigravitySyncPayload? oauthFile then
+          discard <| (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT" "/managed-auth/antigravity" (some payload) #[] 8000).toBaseIO
+      | some slot =>
+        -- Fail closed: without its own slot on the node this account must not run at all.
+        if slot.isEmpty then return .error "antigravity_vpn_login_unavailable"
+        let some payload ← readAdminAntigravitySyncPayload? oauthFile
+          | return .error "antigravity_vpn_login_unavailable"
+        match ← (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT"
+            s!"/managed-auth/antigravity?slot={slot}&default=false" (some payload) #[] 8000).toBaseIO with
+        | .ok (.ok (code, _, _, _, _)) =>
+          unless 200 ≤ code && code < 300 do return .error "antigravity_vpn_login_sync_failed"
+        | _ => return .error "antigravity_vpn_login_sync_failed"
     if !legacyAdmin && adminDirectOauth?.isNone then
       let some hub := sup.providerHub? | return .error "native_subscription_disabled"
       unless (← NativeSharedWorkspace.executionEnabled) && !sup.devMode do return .error "native_subscription_disabled"
@@ -1468,12 +1501,16 @@ def prepareRemoteHarnessCommand
     let vpnEnvs ← match ← resolveAntigravityVpnProxyEnvs store sup agyAcctId? apiBase with
       | .ok es => pure es
       | .error e => return .error e
+    if vpnSlot?.isSome && vpnEnvs.isEmpty then return .error "antigravity_vpn_relay_unconfigured"
     let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++
       "command -v agy >/dev/null 2>&1 || { echo 'agy is not installed on this node' >&2; exit 127; }; " ++
       readPrompt ++ invocation spec.modelOverride
     let envs := skillEnvs ++ promptEnvs ++ mcpEnvs ++ vpnEnvs ++ #[("NO_COLOR", "1")]
     return .ok {
-      command := cmd, envPairs := envs, managedAuth := #["antigravity"], proxyToken := "",
+      command := cmd, envPairs := envs, proxyToken := "",
+      managedAuth := match vpnSlot? with
+        | some slot => #[s!"antigravity:{slot}"]
+        | none => #["antigravity"],
       antigravityAccountId? := agyAcctId?, antigravityOauthFile? := adminDirectOauth?
     }
 
