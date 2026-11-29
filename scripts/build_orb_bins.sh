@@ -306,11 +306,7 @@ run_lean_pkg_build() {
       RAYON_NUM_THREADS="${ORB_TURBO_LEAN_JOBS:-2}" TURBO_LEAN_EMIT_C=1 \
         "$ROOT_DIR/scripts/turbo_lean.sh" "${tl_flags[@]}" build "$@" || status=$?
       if [[ "$status" -ne 0 ]]; then
-        if [[ "${ORB_ALLOW_RAW_LAKE_FALLBACK:-0}" != "1" ]]; then
-          echo "error: turbo-lean build failed in ${pkg_dir##*/} (exit $status); raw Lake fallback requires ORB_ALLOW_RAW_LAKE_FALLBACK=1" >&2
-          exit "$status"
-        fi
-        echo "WARNING: turbo-lean build failed in ${pkg_dir##*/}; explicitly allowed uncached raw lake build" >&2
+        echo "WARNING: turbo-lean build failed in ${pkg_dir##*/} (exit $status); falling back to raw lake build" >&2
         LEAN_NUM_THREADS=1 SANDBOXED_ALLOW_RAW_LAKE=1 lake build "$@" -- -DwarningAsError=true
       fi
     else

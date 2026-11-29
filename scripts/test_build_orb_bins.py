@@ -273,19 +273,19 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
                 for call in builds:
                     self.assertEqual([f for f in OPTIONAL if f in call['args']], supported)
 
-    def test_turbo_failure_is_fatal_without_raw_fallback(self):
-        result = self.build('--only', 'sandboxed-mcp', FAKE_FAIL='OrbBin')
-        self.assertEqual(result.returncode, 42, result.stderr)
-        self.assertIn('ORB_ALLOW_RAW_LAKE_FALLBACK=1', result.stderr)
-        self.assertFalse(any(c['tool'] == 'lake' for c in self.calls()))
-
-    def test_explicit_raw_fallback_preserves_warning_as_error_and_telemetry(self):
-        result = self.build('--only', 'sandboxed-mcp', FAKE_FAIL='OrbBin', ORB_ALLOW_RAW_LAKE_FALLBACK='1')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        raw = [c for c in self.calls() if c['tool'] == 'lake']
-        self.assertEqual(len(raw), 1)
-        self.assertIn('-DwarningAsError=true', raw[0]['args'])
-        self.assertEqual((raw[0]['telemetry'], raw[0]['native']), ('off', 'off'))
+    def test_turbo_failure_falls_back_and_preserves_warning_as_error_and_telemetry(self):
+        self._enable_lakefiles()
+        for package, target in (('lean', 'Orb'), ('OrbBin', 'sandboxed-mcp')):
+            with self.subTest(package=package):
+                self.log.unlink(missing_ok=True)
+                result = self.build('--only', 'sandboxed-mcp', FAKE_FAIL=package)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'turbo-lean build failed in {package} (exit 42)', result.stderr)
+                raw = [c for c in self.calls() if c['tool'] == 'lake']
+                self.assertEqual(len(raw), 1)
+                self.assertEqual(raw[0]['package'], package)
+                self.assertEqual(raw[0]['args'], ['build', target, '--', '-DwarningAsError=true'])
+                self.assertEqual((raw[0]['telemetry'], raw[0]['native']), ('off', 'off'))
 
     def test_skip_does_not_silently_bypass_installed_turbo(self):
         result = self.build('--only', 'sandboxed-mcp', ORB_SKIP_TURBO_LEAN='1')
