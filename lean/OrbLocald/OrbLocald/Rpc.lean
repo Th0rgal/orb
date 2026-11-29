@@ -3299,6 +3299,7 @@ private def localHarnessSpecs : Array (String × String × String × Bool × Str
   ("claudecode", "Claude Code", "claude", true, "npm install -g @anthropic-ai/claude-code"),
   ("codex", "Codex", "codex", false, "npm install -g @openai/codex"),
   ("grok", "Grok", "grok", false, "Install the Grok CLI in ~/.local/bin or /opt/homebrew/bin"),
+  ("pi", "Pi", "pi", true, "bun add -g @mariozechner/pi-coding-agent"),
   ("opencode", "OpenCode", "opencode", true, "curl -fsSL https://opencode.ai/install | bash"),
   ("antigravity", "Antigravity CLI", "agy", false, "Install Google Antigravity (`agy`)"),
   ("vibe", "Mistral Vibe", "vibe", true, "uv tool install mistral-vibe")
