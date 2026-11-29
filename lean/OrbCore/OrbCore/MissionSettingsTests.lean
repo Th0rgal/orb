@@ -302,6 +302,12 @@ def run (root : String) : IO Unit := do
     let piBadEffort : JVal := .obj #[("backend", .str "pi"), ("model_effort", .str "max")]
     check ((← rest piBadEffort) == 400 && (← call claims "mcp" piBadEffort).fieldBool? "ok" == some false)
       "pi rejects an effort it does not support"
+    -- Put both fixtures back on Codex with their session, as the checks below expect.
+    let backToCodex : JVal := same.setField "model_effort" (.str "xhigh")
+    check ((← rest backToCodex) == 200 && (← call claims "mcp" backToCodex).fieldBool? "ok" == some true)
+      "switch back from pi accepted on both paths"
+    for mid in #["rest", "mcp"] do
+      discard <| sql "UPDATE missions SET session_id='codex-session',resumable=1 WHERE id=?1;" #[mid]
     check ((← call claims "grandchild" same).fieldBool? "ok" == some true) "descendant mutation allowed"
     check ((← call { claims with missionId := "mcp" } "mcp" same).fieldBool? "ok" == some true) "self mutation allowed"
     for mid in #["unrelated", "foreign", "other-project", "missing"] do
