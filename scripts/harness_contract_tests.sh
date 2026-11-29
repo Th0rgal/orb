@@ -4,8 +4,12 @@ set -euo pipefail
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "== Harness contract tests: building pure-Lean orb-core =="
-./scripts/build_orb_bins.sh --ensure-lean --out-dir target/debug --only orb-core
+if [[ "${ORB_PREBUILT_BINS:-0}" == "1" && -x target/debug/orb-core ]]; then
+  echo "== Harness contract tests: using prebuilt target/debug/orb-core =="
+else
+  echo "== Harness contract tests: building pure-Lean orb-core =="
+  ./scripts/build_orb_bins.sh --ensure-lean --out-dir target/debug --only orb-core
+fi
 
 echo "== Harness contract tests: shared CLI, OpenCode SSE, event parser & native Vibe ACP =="
 ./target/debug/orb-core --harness-contract-tests

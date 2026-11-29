@@ -128,6 +128,15 @@ jobs:
             elab_syms=$(nm -u "target/debug/$bin" | grep -c lean_elab || true)
             test "$elab_syms" -eq 0
           done
+          cp lean/OrbCore/.lake/build/bin/orb-airvpn-sidecar-test target/debug/orb-airvpn-sidecar-test
+
+      - name: Upload prebuilt Lean binaries for downstream CI jobs
+        if: env.ORB_COLD_PROJECT != '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lean-bins
+          path: target/debug
+          retention-days: 1
 
       - name: Replay delayed remote ACP logs against mixed-format mission history
         run: python3 scripts/test_remote_acp_ingest.py target/debug/orb-core
@@ -178,19 +187,31 @@ jobs:
     name: Harness Contract Tests
     runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-4vcpu-ubuntu-2604' || 'ubuntu-latest' }}
     # Skip CI on draft PRs unless explicitly requested
-    needs: plan
-    if: (needs.plan.outputs.run_harness_contract == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [plan, test]
+    if: always() && (needs.plan.outputs.run_harness_contract == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     steps:
       - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-turbo-lean
-
+      - name: Download prebuilt Lean binaries from Test
+        if: needs.plan.outputs.run_test == 'true' && env.ORB_COLD_PROJECT != '1'
+        uses: actions/download-artifact@v4
+        with:
+          name: lean-bins
+          path: target/debug
+      - name: Setup turbo-lean (fallback when Test did not run)
+        if: needs.plan.outputs.run_test != 'true' || env.ORB_COLD_PROJECT == '1'
+        uses: ./.github/actions/setup-turbo-lean
       - name: Install native build dependencies
+        if: needs.plan.outputs.run_test != 'true' || env.ORB_COLD_PROJECT == '1'
         run: |
           ./scripts/ci_harden_ubuntu_apt.sh
           sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev libsqlite3-dev zstd
 
       - name: Run harness contract tests
-        run: scripts/harness_contract_tests.sh
+        env:
+          ORB_PREBUILT_BINS: ${{ needs.plan.outputs.run_test == 'true' && env.ORB_COLD_PROJECT != '1' && '1' || '0' }}
+        run: |
+          if [[ -f target/debug/orb-core ]]; then chmod +x target/debug/orb-core; fi
+          scripts/harness_contract_tests.sh
 
   capability-matrix:
     name: Capability Matrix Contract Check
@@ -553,11 +574,19 @@ jobs:
     name: Docker image
     # Hosted only: builds and runs Docker images; lean.ci guests have no Docker (docs/ci-lean-runners.md).
     runs-on: ubuntu-latest
-    needs: plan
-    if: (needs.plan.outputs.run_docker == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [plan, test]
+    if: always() && (needs.plan.outputs.run_docker == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     steps:
       - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-turbo-lean
+      - name: Download prebuilt Lean binaries from Test
+        if: needs.plan.outputs.run_test == 'true' && env.ORB_COLD_PROJECT != '1'
+        uses: actions/download-artifact@v4
+        with:
+          name: lean-bins
+          path: docker/prebuilt
+      - name: Setup turbo-lean (fallback when Test did not run)
+        if: needs.plan.outputs.run_test != 'true' || env.ORB_COLD_PROJECT == '1'
+        uses: ./.github/actions/setup-turbo-lean
       - name: Verify Docker entrypoint with Windows line-ending settings
         run: |
           mkdir -p "$RUNNER_TEMP/orb-crlf-check"
@@ -567,15 +596,23 @@ jobs:
             echo "Docker entrypoint contains CRLF line endings" >&2
             exit 1
           fi
-      - name: Build native Lean binaries for Docker via cached turbo-lean
+      - name: Prepare native Lean binaries and WireGuard tools for Docker
         run: |
+          set -euo pipefail
           ./scripts/ci_harden_ubuntu_apt.sh
           sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev libsqlite3-dev wireguard-tools iproute2 iptables
           sudo modprobe wireguard
           sudo unshare --net sh -ec 'ip link add wg-probe type wireguard; iptables -t nat -S >/dev/null; ip6tables -t nat -S >/dev/null'
-          ./scripts/build_orb_bins.sh --out-dir docker/prebuilt \
-            --only orb-core --only desktop-mcp --only workspace-mcp \
-            --only automation-manager-mcp --only sandboxed-mcp --only orb-airvpn-sidecar-test
+          if [[ "${{ needs.plan.outputs.run_test }}" == "true" && "${ORB_COLD_PROJECT:-0}" != "1" ]]; then
+            for bin in orb-core desktop-mcp workspace-mcp automation-manager-mcp sandboxed-mcp orb-airvpn-sidecar-test; do
+              chmod +x "docker/prebuilt/$bin"
+              test -x "docker/prebuilt/$bin"
+            done
+          else
+            ./scripts/build_orb_bins.sh --out-dir docker/prebuilt \
+              --only orb-core --only desktop-mcp --only workspace-mcp \
+              --only automation-manager-mcp --only sandboxed-mcp --only orb-airvpn-sidecar-test
+          fi
       - name: Verify WireGuard allocation, restart and exit collisions
         run: |
           set -euo pipefail

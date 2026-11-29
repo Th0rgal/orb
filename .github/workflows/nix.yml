@@ -8,8 +8,10 @@ on:
       - '.github/workflows/nix.yml'
       - 'flake.*'
       - 'nix/**'
-      - 'lean/**'
-      - '!lean/OrbDesktop/**'
+      - 'lean/lean-toolchain'
+      - 'lean/turbo-lean-revision'
+      - 'lean/**/lakefile.lean'
+      - 'lean/**/lake-manifest.json'
       - 'scripts/build_orb_bins.sh'
       - 'scripts/turbo_lean.sh'
       - 'scripts/ensure_lean_sys.sh'
@@ -53,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           unset ORB_SKIP_TURBO_LEAN ORB_ALLOW_RAW_LAKE_FALLBACK
-          out=$(nix build .#orb-core --max-jobs 1 --cores 2 --no-link --print-out-paths -L)
+          out=$(nix build .#orb-core --max-jobs 1 --cores "$(nproc)" --no-link --print-out-paths -L)
           for bin in fido-agent-proxy orb-privd orb-sudo lean-mesh palomactl sandboxed-mcp workspace-mcp desktop-mcp automation-manager-mcp sandboxed-node orb-core orb-locald; do
             test -x "$out/bin/$bin"
           done
