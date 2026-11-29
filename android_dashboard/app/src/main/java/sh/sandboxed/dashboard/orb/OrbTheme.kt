@@ -42,7 +42,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -192,18 +194,21 @@ fun OrbRunningDots(
     val delays = remember {
         floatArrayOf(0.0f, 0.15f, 0.30f, 0.20f, 0.35f, 0.50f, 0.40f, 0.55f, 0.70f)
     }
-    val transition = rememberInfiniteTransition(label = "orbRunningDots")
-    val basePhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "orbRunningDotsPhase"
-    )
+    val basePhaseState = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        val periodMs = 1100.0
+        var startNanos = -1L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (startNanos < 0L) startNanos = frameNanos
+                val elapsedMs = (frameNanos - startNanos) / 1_000_000.0
+                basePhaseState.floatValue = ((elapsedMs % periodMs) / periodMs).toFloat()
+            }
+        }
+    }
     val totalSide = dotSize * 3 + spacing * 2
     Canvas(modifier = modifier.size(totalSide)) {
+        val basePhase = basePhaseState.floatValue
         val dotPx = dotSize.toPx()
         val gapPx = spacing.toPx()
         val step = dotPx + gapPx
@@ -213,10 +218,11 @@ fun OrbRunningDots(
                 val idx = row * 3 + col
                 val phase = ((basePhase + delays[idx]) % 1.0f).toDouble()
                 val wave = (0.5 - 0.5 * cos(phase * 2.0 * PI)).toFloat()
-                val alpha = (0.18f + 0.72f * wave).coerceIn(0f, 1f)
+                val alpha = (0.14f + 0.86f * wave).coerceIn(0f, 1f)
+                val radius = r * (0.65f + 0.35f * wave)
                 drawCircle(
                     color = color.copy(alpha = alpha),
-                    radius = r,
+                    radius = radius,
                     center = Offset(col * step + r, row * step + r)
                 )
             }

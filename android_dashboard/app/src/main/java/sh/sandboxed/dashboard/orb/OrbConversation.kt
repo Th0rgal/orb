@@ -390,13 +390,18 @@ object OrbTimelineBuilder {
             }
         }
 
+        val turnStartedAt = deduplicatedMessages
+            .lastOrNull { (it.str("role", "sender", "author") ?: "").lowercase() in setOf("user", "operator", "human") }
+            ?.str("created_at", "timestamp", "time")
+            ?: startedAt
+
         val cappedWork = if (pendingWork.size > 40) pendingWork.takeLast(40) else pendingWork.toList()
         if (cappedWork.isNotEmpty()) {
             val fold = OrbTurn.WorkFold(
                 id = "work-fold-main",
                 steps = cappedWork,
                 isLive = isLive,
-                startedAt = startedAt,
+                startedAt = turnStartedAt,
                 narration = narrationTexts
             )
             // Place completed work fold right before the final assistant response (or at bottom when live)
@@ -412,7 +417,7 @@ object OrbTimelineBuilder {
                     id = "work-live-placeholder",
                     steps = emptyList(),
                     isLive = true,
-                    startedAt = startedAt
+                    startedAt = turnStartedAt
                 )
             )
         }
