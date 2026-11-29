@@ -226,6 +226,9 @@ private def isHermeticTestMode : IO Bool := do
     return tv == "1" || tv == "true" || tv == "yes"
   | none => return false
 
+/-- Sidecar base URL used by hermetic tests that set no `CLI_PROXY_API_BASE_URL`: a closed loopback port. -/
+def hermeticCliProxyBaseUrl : String := "http://127.0.0.1:1"
+
 def lookupEnvWithFiles? (key : String) : IO (Option String) := do
   if let some v ← IO.getEnv key then
     let tv := v.trimAscii.toString
@@ -270,6 +273,12 @@ def resolveCliProxyBaseUrl : IO String := do
     if let some v ← lookupEnvWithFiles? k then
       let stripped := if v.endsWith "/v1" then (v.dropEnd 3).toString else if v.endsWith "/v1/" then (v.dropEnd 4).toString else v
       return stripped
+  -- In hermetic tests the default must never reach a real sidecar. `orb-deploy` runs the suite on
+  -- the production host, where CLIProxyAPI listens on 8317: fixture management keys sent there
+  -- earned 401s, and after five of them the sidecar banned 127.0.0.1, locking production Core out of
+  -- logins and auth-file management for 30 minutes. Port 1 refuses at once, like a host with no sidecar.
+  if ← isHermeticTestMode then
+    return hermeticCliProxyBaseUrl
   return "http://127.0.0.1:8317"
 
 def resolveCliProxyMgmtKey? : IO (Option String) :=
