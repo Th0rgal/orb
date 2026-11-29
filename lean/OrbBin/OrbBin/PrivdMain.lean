@@ -1276,6 +1276,42 @@ private def tearDownMacTetherState (iface : String) (stateDir : System.FilePath)
     try IO.FS.removeFile (stateDir / fname) catch _ => pure ()
   try IO.FS.removeDir stateDir catch _ => pure ()
 
+private def verifyTetherForPrivd (cfg : PrivdConfig) (reqId leaseTok mid : String)
+    (desktop : Bool) : IO (Except String JVal) := do
+  if !leaseTok.startsWith "tether1." || mid.isEmpty then
+    return .error "A tether lease token and mission ID are required"
+  let verifyUrl := stripTrailingSlash cfg.apiUrl ++ "/api/mac-tether/verify-lease"
+  let fields : Array (String × JVal) := #[
+    ("request_id", .str reqId), ("lease_token", .str leaseTok), ("mission_id", .str mid)
+  ]
+  let body := JVal.obj (if desktop then fields.push ("scope", .str "desktop_control") else fields)
+  let timeout := if desktop then 2000 else 10000
+  match ← sendJsonRequest "POST" verifyUrl cfg.apiToken (some body) #[("User-Agent", "orb-privd/1.3")] timeout with
+  | .error _ => return .error "Failed contacting Core to verify tether lease"
+  | .ok (status, _, j?) =>
+    let some j := j? | return .error "Invalid Core tether verification response"
+    if status != 200 || j.fieldBool? "allowed" != some true || j.fieldNat? "bunker_state" != some 0 then
+      return .error "Core denied tether lease"
+    let tether := j.fieldOrNull "tether"
+    if desktop != (tether.fieldStr? "effective_scope" == some "desktop_control") then
+      return .error "Tether scope mismatch"
+    return .ok tether
+
+private def handleDesktopControlVerify (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (req : JVal) : IO Unit := do
+  let some reqId := (req.fieldStr? "request_id").bind parseUuidCanonical?
+    | return (← replyError cfd "Invalid or missing canonical UUID `request_id`" 2)
+  let some mission := req.fieldStr? "mission_id"
+    | return (← replyError cfd "Missing mission ID" 2)
+  match ← verifyTetherForPrivd cfg reqId ((req.fieldStr? "lease_token").getD "") mission true with
+  | .error e => replyError cfd e 126
+  | .ok tether =>
+    let some expires := tether.fieldNat? "expires_at"
+      | return (← replyError cfd "Tether expiry is required" 126)
+    if tether.fieldStr? "id" != some reqId || tether.fieldStr? "mission_id" != some mission ||
+        tether.fieldBool? "session_scoped" != some true || expires ≤ (← nowEpoch).toNat then
+      return (← replyError cfd "Invalid desktop control lease" 126)
+    replyJson cfd (.obj #[("ok", .bool true), ("expires_at", .nat expires)])
+
 def handleMacTetherUp (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (peer : PeerCred) (req : JVal) : IO Unit := do
   let some reqId := (req.fieldStr? "request_id").bind parseUuidCanonical?
     | return (← replyError cfd "Invalid or missing canonical UUID `request_id`" 2)
@@ -1289,22 +1325,9 @@ def handleMacTetherUp (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (peer : PeerC
   let some pskBytes := base64Decode? pskB64 | return (← replyError cfd "Invalid psk_b64 Base64" 2)
   if wgPrivBytes.size != 32 || pskBytes.size != 32 then
     return (← replyError cfd "wg_private_key and psk_b64 must each decode to 32 bytes" 2)
-  let verifyUrl := stripTrailingSlash cfg.apiUrl ++ "/api/mac-tether/verify-lease"
-  let verifyBody := JVal.obj #[
-    ("request_id", .str reqId),
-    ("lease_token", .str leaseTok),
-    ("mission_id", .str mid)
-  ]
-  let verifiedTether ← match ← sendJsonRequest "POST" verifyUrl cfg.apiToken (some verifyBody) #[("User-Agent", "orb-privd/1.3")] 10000 with
-    | .error err =>
-      return (← replyError cfd s!"Failed contacting Core /api/mac-tether/verify-lease: {err}" 126)
-    | .ok (status, text, j?) =>
-      if !(200 ≤ status && status < 300) then
-        return (← replyError cfd s!"Core rejected mac_tether_up ({status}): {text}" 126)
-      let some j := j? | return (← replyError cfd "Non-JSON response from Core /api/mac-tether/verify-lease" 126)
-      if (j.fieldBool? "allowed") != some true || ((j.fieldNat? "bunker_state").getD 1) != 0 then
-        return (← replyError cfd "Core denied mac_tether_up lease" 126)
-      pure (j.fieldOrNull "tether")
+  let verifiedTether ← match ← verifyTetherForPrivd cfg reqId leaseTok mid false with
+    | .ok tether => pure tether
+    | .error e => return (← replyError cfd e 126)
   let overlayIp := ((verifiedTether.fieldStr? "overlay_ip").getD "").trimAscii.toString
   let some ovU32 := parseIpv4U32? overlayIp | return (← replyError cfd s!"Invalid verified overlay_ip `{overlayIp}`" 126)
   if (ovU32 &&& 0xFFFFFF00) != 0x0A58C800 || (ovU32 &&& 0xFF) < 10 || (ovU32 &&& 0xFF) > 250 then
@@ -1393,13 +1416,16 @@ def handleMacTetherDown (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (peer : Pee
     | return (← replyError cfd "Invalid or missing canonical UUID `request_id`" 2)
   let iface := (← getEnvNonEmpty "ORB_MAC_TETHER_IFACE").getD "wg-macmesh0"
   let rootBase := System.FilePath.mk ((← getEnvNonEmpty "ORB_MAC_TETHER_RUN_DIR").getD "/run/orb-mac-tether")
-  let dryRun := (← getEnvNonEmpty "ORB_PRIVD_MAC_TETHER_DRY_RUN") == some "1"
-  if !dryRun then
-    tearDownMacTetherState iface (rootBase / reqId)
-  else
-    for fname in ["wg.key", "peer.psk", "lease.json"] do
-      try IO.FS.removeFile ((rootBase / reqId) / fname) catch _ => pure ()
-    try IO.FS.removeDir (rootBase / reqId) catch _ => pure ()
+  let stateDir := rootBase / reqId
+  -- Desktop control and unactivated requests have no WireGuard state.
+  if (← statPath stateDir.toString).isDir then
+    let dryRun := (← getEnvNonEmpty "ORB_PRIVD_MAC_TETHER_DRY_RUN") == some "1"
+    if !dryRun then
+      tearDownMacTetherState iface stateDir
+    else
+      for fname in ["wg.key", "peer.psk", "lease.json"] do
+        try IO.FS.removeFile (stateDir / fname) catch _ => pure ()
+      try IO.FS.removeDir stateDir catch _ => pure ()
   let ts ← nowEpoch
   appendAuditLine cfg.auditLog <| JVal.obj #[
     ("ts", .uint64 ts),
@@ -1450,6 +1476,8 @@ def handleConnection (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) : IO Unit := d
         handleControlUserJob cfd cfg peer req
       else if action == "user_fs_op" then
         handleUserFsOp cfd cfg peer req
+      else if action == "desktop_control_verify" then
+        handleDesktopControlVerify cfd cfg req
       else if action == "mac_tether_up" then
         handleMacTetherUp cfd cfg peer req
       else if action == "mac_tether_down" then

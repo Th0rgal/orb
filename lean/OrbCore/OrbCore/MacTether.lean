@@ -79,7 +79,7 @@ structure WgRelayPairRecord where
   deriving Repr, BEq
 
 def isValidTetherScope (s : String) : Bool :=
-  s == "preview" || s == "sandbox_ssh" || s == "host_ssh"
+  s == "preview" || s == "sandbox_ssh" || s == "host_ssh" || s == "desktop_control"
 
 def isValidTetherTarget (s : String) : Bool :=
   s == "sandbox" || s == "thomas"
@@ -705,7 +705,7 @@ def createMacTetherRequest
     return .error "MacBook tether requests are limited to the server owner's missions"
   let reqScope := ((body.fieldStr? "scope").orElse (fun _ => body.fieldStr? "requested_scope")).getD "sandbox_ssh"
   if !isValidTetherScope reqScope then
-    return .error s!"Invalid tether scope `{reqScope}` (expected preview, sandbox_ssh, or host_ssh)"
+    return .error s!"Invalid tether scope `{reqScope}` (expected preview, sandbox_ssh, host_ssh, or desktop_control)"
   let reason := ((body.fieldStr? "reason").getD "").trimAscii.toString
   if reason.isEmpty || reason.length > 500 then
     return .error "Tether `reason` is required (1..500 chars)"
@@ -721,20 +721,23 @@ def createMacTetherRequest
   if ttlMinutes < 1 || ttlMinutes > 240 then
     return .error "ttl_minutes must be between 1 and 240"
   let sessionScoped := (body.fieldBool? "session_scoped").getD true
-  let wgPub := ((body.fieldStr? "agent_wg_pubkey").getD "").trimAscii.toString
-  if (decodeWgPub32? wgPub).isNone then
+  let desktop := reqScope == "desktop_control"
+  if desktop && (missionId.isEmpty || !sessionScoped || !agentPorts.isEmpty || !macPorts.isEmpty) then
+    return .error "desktop_control requires a session-scoped mission and takes no forwarded ports"
+  let wgPub := if desktop then "" else ((body.fieldStr? "agent_wg_pubkey").getD "").trimAscii.toString
+  if !desktop && (decodeWgPub32? wgPub).isNone then
     return .error "Valid 32-byte Base64 `agent_wg_pubkey` is required"
-  let kemPub := ((body.fieldStr? "agent_kem_pubkey").getD "").trimAscii.toString
+  let kemPub := if desktop then "" else ((body.fieldStr? "agent_kem_pubkey").getD "").trimAscii.toString
   if !kemPub.isEmpty && (decodeWgPub32? kemPub).isNone then
     return .error "Invalid `agent_kem_pubkey` (expected 32-byte Base64 X25519 key)"
-  let sshPub := ((body.fieldStr? "agent_ssh_pubkey").getD "").trimAscii.toString
+  let sshPub := if desktop then "" else ((body.fieldStr? "agent_ssh_pubkey").getD "").trimAscii.toString
   if (reqScope == "sandbox_ssh" || reqScope == "host_ssh") && !sshPub.startsWith "ssh-ed25519 " then
     return .error "SSH tether scopes require an `ssh-ed25519` public key in `agent_ssh_pubkey`"
-  let signHex := ((body.fieldStr? "agent_sign_pubkey_hex").getD "").trimAscii.toString
-  let directEp := ((body.fieldStr? "agent_direct_endpoint").getD "").trimAscii.toString
+  let signHex := if desktop then "" else ((body.fieldStr? "agent_sign_pubkey_hex").getD "").trimAscii.toString
+  let directEp := if desktop then "" else ((body.fieldStr? "agent_direct_endpoint").getD "").trimAscii.toString
   let reqId ← newUuidV4
   let defTarget := if reqScope == "host_ssh" then "thomas" else "sandbox"
-  let relayEp := match rt? with | some rt => rt.relayEndpoint | none => ""
+  let relayEp := if desktop then "" else (rt?.map (·.relayEndpoint)).getD ""
   let ins ← queryMissionsDb st
     ("INSERT INTO mac_tether_requests(" ++
      "id,mission_id,requester_label,host_id,is_managed_vm,requested_scope,effective_scope,effective_target," ++
@@ -766,57 +769,66 @@ def approveMacTetherRequest
   if cur.state != "pending" then
     return .error s!"Request is already in `{cur.state}` state"
   let bioOk : UInt8 := if (body.fieldBool? "biometric_verified") == some true then 1 else 0
-  let effScope := ((body.fieldStr? "effective_scope").filter (!·.isEmpty)).getD cur.requestedScope
+  let desktop := cur.requestedScope == "desktop_control"
+  let explicitScope := (body.fieldStr? "effective_scope").filter (!·.isEmpty)
+  let explicitScope := if desktop then explicitScope.orElse (fun _ => body.fieldStr? "scope") else explicitScope
+  let effScope := explicitScope.getD cur.requestedScope
+  if (desktop && explicitScope != some "desktop_control") || (!desktop && effScope == "desktop_control") then
+    return .error "desktop_control must be explicitly requested and explicitly approved"
   if !isValidTetherScope effScope then
     return .error s!"Invalid effective_scope `{effScope}`"
   let effTarget :=
     let rawT := ((body.fieldStr? "effective_target").filter (!·.isEmpty)).getD
       (if effScope == "host_ssh" then "thomas" else "sandbox")
-    if effScope == "preview" then "sandbox" else rawT
+    if effScope == "preview" || desktop then "sandbox" else rawT
   if !isValidTetherTarget effTarget then
     return .error s!"Invalid effective_target `{effTarget}`"
   let ttlMins := (body.fieldNat? "ttl_minutes").getD cur.ttlMinutes
   if ttlMins < 1 || ttlMins > 240 then
     return .error "ttl_minutes must be between 1 and 240"
   let sessScoped := (body.fieldBool? "session_scoped").getD cur.sessionScoped
+  if desktop && !sessScoped then
+    return .error "desktop_control approvals must be session-scoped"
   let expiresAt := nowSec + (ttlMins * 60).toUInt64
   -- Formal kernel gate (`LeanMesh.Kernel.jitLeaseStep`: MissionSandbox=0 -> ReservedProd=3, maxJitTtlSecs=14400)
   let jitVerdict :=
     LeanMesh.Kernel.jitLeaseStep bioOk 1 1 0 bunkerState 0 3 nowSec nowSec expiresAt maxTetherTtlSecs
   if jitVerdict != 1 then
     return .error s!"Biometric JIT lease gate rejected approval (verdict={jitVerdict}, bunker={bunkerState})"
-  let macWgPub := ((body.fieldStr? "mac_wg_pubkey").getD "").trimAscii.toString
-  if (decodeWgPub32? macWgPub).isNone then
+  let macWgPub := if desktop then "" else ((body.fieldStr? "mac_wg_pubkey").getD "").trimAscii.toString
+  if !desktop && (decodeWgPub32? macWgPub).isNone then
     return .error "Valid 32-byte Base64 `mac_wg_pubkey` is required on approval"
-  let macKemPub := ((body.fieldStr? "mac_kem_pubkey").getD "").trimAscii.toString
+  let macKemPub := if desktop then "" else ((body.fieldStr? "mac_kem_pubkey").getD "").trimAscii.toString
   if !cur.agentKemPubkey.isEmpty && (decodeWgPub32? macKemPub).isNone then
     return .error "`mac_kem_pubkey` is required to seal per-lease WireGuard PSK"
-  let sealedPsk := ((body.fieldStr? "sealed_psk_b64").getD "").trimAscii.toString
+  let sealedPsk := if desktop then "" else ((body.fieldStr? "sealed_psk_b64").getD "").trimAscii.toString
   if !cur.agentKemPubkey.isEmpty && sealedPsk.isEmpty then
     return .error "`sealed_psk_b64` is required when `agent_kem_pubkey` is present"
-  let placement := ((← getMission? st cur.missionId).map (·.placementKind)).getD ""
-  let remote := cur.isManagedVm || placement == "remote" || placement == "remote_node" ||
-    (← OrbCore.RemoteDispatch.resolveMissionRemoteNode? st none cur.missionId).isSome
-  -- Store the reachable direct candidate once; both agent and privd consume this lease.
-  let field := if remote then "mac_wan_endpoint" else "mac_direct_endpoint"
-  let macDirectEp := ((body.fieldStr? field).getD "").trimAscii.toString
-  let reqOverlay := ((body.fieldStr? "overlay_ip").getD "").trimAscii.toString
-  let overlayIp ←
-    if !reqOverlay.isEmpty then
-      let some candU32 := parseIpv4U32? reqOverlay
-        | return .error s!"Invalid overlay_ip `{reqOverlay}`"
-      if LeanMesh.Kernel.overlayIpStep 1 2 0x0A58C801 candU32 32 32 != 1 then
-        return .error s!"overlay_ip `{reqOverlay}` rejected by LeanMesh.Kernel.overlayIpStep"
-      pure reqOverlay
-    else
-      match ← allocateMacMeshOverlayIp? st nowSec with
-      | some ip => pure ip
-      | none => return .error "No free overlay IPs remaining in 10.88.200.10..250"
+  let (macDirectEp, overlayIp) ← if desktop then pure ("", "") else do
+    let placement := ((← getMission? st cur.missionId).map (·.placementKind)).getD ""
+    let remote := cur.isManagedVm || placement == "remote" || placement == "remote_node" ||
+      (← OrbCore.RemoteDispatch.resolveMissionRemoteNode? st none cur.missionId).isSome
+    -- Store the reachable direct candidate once; both agent and privd consume this lease.
+    let field := if remote then "mac_wan_endpoint" else "mac_direct_endpoint"
+    let macDirectEp := ((body.fieldStr? field).getD "").trimAscii.toString
+    let reqOverlay := ((body.fieldStr? "overlay_ip").getD "").trimAscii.toString
+    let overlayIp ←
+      if !reqOverlay.isEmpty then
+        let some candU32 := parseIpv4U32? reqOverlay
+          | return .error s!"Invalid overlay_ip `{reqOverlay}`"
+        if LeanMesh.Kernel.overlayIpStep 1 2 0x0A58C801 candU32 32 32 != 1 then
+          return .error s!"overlay_ip `{reqOverlay}` rejected by LeanMesh.Kernel.overlayIpStep"
+        pure reqOverlay
+      else
+        match ← allocateMacMeshOverlayIp? st nowSec with
+        | some ip => pure ip
+        | none => return .error "No free overlay IPs remaining in 10.88.200.10..250"
+    pure (macDirectEp, overlayIp)
   let tokBytes ← match ← OrbNetLeaf.Crypto.randBytes 24 with
     | .ok b => pure b
     | .error e => return .error e
   let leaseToken := "tether1." ++ bytesToHexLower tokBytes
-  let relayEp := match rt? with | some rt => rt.relayEndpoint | none => cur.relayEndpoint
+  let relayEp := if desktop then "" else (rt?.map (·.relayEndpoint)).getD cur.relayEndpoint
   let upd ← queryMissionsDb st
     ("UPDATE mac_tether_requests SET " ++
      "effective_scope=?2, effective_target=?3, ttl_minutes=?4, session_scoped=?5, " ++
@@ -861,7 +873,10 @@ def armMacTetherApprovalWakeup
   let cid ← newUuidV4
   let nowIso := formatEpochIso8601Utc nowEpochSec
   let effScope := if scope.trimAscii.toString.isEmpty then "sandbox_ssh" else scope.trimAscii.toString
-  let prompt := s!"MacBook tether approval update for request `{rid}` (scope `{effScope}`). Call `request_macbook_tether(request_id=\"{rid}\", wait_secs=0)` to activate the local tunnel and continue."
+  let prompt := if effScope == "desktop_control" then
+    s!"Desktop control approval update for request `{rid}`. Check the tether decision before activating the live desktop."
+  else
+    s!"MacBook tether approval update for request `{rid}` (scope `{effScope}`). Call `request_macbook_tether(request_id=\"{rid}\", wait_secs=0)` to activate the local tunnel and continue."
   let ins ← execParamQuery st.missionsDb
     ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
      "VALUES(?1,?2,CAST(?3 AS INTEGER),1,CAST(?4 AS INTEGER),'mac_tether_approval','mac_tether_approval',?5,?6,?7,'mac-tether-approval','','',1,?8,?8);")
@@ -884,7 +899,9 @@ def notifyMacTetherApprovalDecision
   let effScope := if !rec.effectiveScope.isEmpty then rec.effectiveScope else rec.requestedScope
   let effTarget := if !rec.effectiveTarget.isEmpty then rec.effectiveTarget else "sandbox"
   let prompt :=
-    if decision == "approved" then
+    if decision == "approved" && effScope == "desktop_control" then
+      s!"Desktop control request `{rid}` was approved for {rec.ttlMinutes}m. Activate it on the desktop session using the approved lease."
+    else if decision == "approved" then
       s!"MacBook tether request `{rid}` was approved (scope `{effScope}`, target `{effTarget}`, ttl {rec.ttlMinutes}m). Call `request_macbook_tether(request_id=\"{rid}\", wait_secs=0)` once to activate the local tunnel and get `local_tether.ssh_command`, then continue."
     else
       let reasonPart := if rec.denyReason.trimAscii.toString.isEmpty then "" else s!" ({rec.denyReason.trimAscii.toString})"
@@ -1023,6 +1040,10 @@ def verifyLeaseHttp (st : CoreStore) (bunkerState : UInt8) (bodyBytes : ByteArra
       ((body.fieldStr? "lease_token").getD "") mission nowEpochSec with
   | .error e => return refuse e
   | .ok r =>
+    let desktop := body.fieldStr? "scope" == some "desktop_control"
+    if desktop != (r.effectiveScope == "desktop_control") ||
+        (desktop && (r.requestedScope != "desktop_control" || r.missionId != mission || !r.sessionScoped)) then
+      return refuse "scope_mismatch"
     return (200, renderCompact (.obj #[("allowed", .bool true), ("bunker_state", .nat bunkerState.toNat),
       ("tether", renderMacTetherRequestJson r)]))
 
@@ -1165,11 +1186,19 @@ def executeMacTetherMcpTool
   let effMid := if direct then ((args.fieldStr? "mission_id").getD "").trimAscii.toString else callerMissionId
   let owns (r : MacTetherRequestRecord) : Bool := direct || r.missionId == effMid
   let reply (r : MacTetherRequestRecord) (autoResume? : Option Bool := none) : JVal :=
+    let desktop := r.effectiveScope == "desktop_control"
+    let approved := r.state == "approved" && !r.leaseToken.isEmpty
     let base : Array (String × JVal) := #[
       ("status", .str r.state),
       ("request_id", .str r.id),
-      ("tether", renderMacTetherRequestJson r (r.state == "approved"))
+      ("tether", renderMacTetherRequestJson r (approved && !desktop))
     ]
+    let base := if approved && desktop then
+        base.push ("desktop_control", .obj #[
+          ("mode", .str "desktop_control"), ("request_id", .str r.id),
+          ("mission_id", .str r.missionId), ("lease_token", .str r.leaseToken)
+        ])
+      else base
     match autoResume? with
     | some armed => .obj (base.push ("auto_resume", .bool armed))
     | none => .obj base
@@ -1199,7 +1228,7 @@ def executeMacTetherMcpTool
     let stateFilter? := ((args.fieldStr? "state").map (·.trimAscii.toString)).filter (!·.isEmpty)
     let midFilter? : Option String := if effMid.isEmpty then none else some effMid
     let rows ← listMacTetherRequests st midFilter? stateFilter? nowEpochSec
-    return .ok (.obj #[("tethers", .arr (rows.map fun r => renderMacTetherRequestJson r (r.state == "approved" && owns r)))])
+    return .ok (.obj #[("tethers", .arr (rows.map fun r => renderMacTetherRequestJson r (r.state == "approved" && r.effectiveScope != "desktop_control" && owns r)))])
   else if toolName == "revoke_macbook_tether" then
     let reqId := (((args.fieldStr? "request_id").orElse (fun _ => args.fieldStr? "id")).getD "").trimAscii.toString
     if reqId.isEmpty then
