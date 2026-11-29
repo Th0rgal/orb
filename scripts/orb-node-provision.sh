@@ -193,6 +193,23 @@ if [[ -n $leanci_env ]]; then
   chmod 0644 /etc/profile.d/zz-orb-leanci.sh
 fi
 
+# Google Colab GPU runtimes keep libcuda.so.1 and libnvidia-ml.so.1 in
+# /usr/lib64-nvidia outside /etc/ld.so.conf.d/. Register it in the system
+# dynamic linker cache with 0644 permissions so nvidia-smi, PyTorch, JAX, and
+# harness subprocesses find the NVIDIA driver libraries even when
+# LD_LIBRARY_PATH is cleared.
+if [[ -d /usr/lib64-nvidia ]]; then
+  (
+    umask 022
+    mkdir -p /etc/ld.so.conf.d
+    printf '%s\n' '/usr/lib64-nvidia' > /etc/ld.so.conf.d/99-colab-nvidia.conf
+    chmod 0644 /etc/ld.so.conf.d/99-colab-nvidia.conf
+    if command -v ldconfig >/dev/null 2>&1; then
+      ldconfig
+    fi
+  )
+fi
+
 if [[ ! -d /run/systemd/system ]]; then
   # No systemd (a Colab runtime): run the node under a small restart loop,
   # detached from the provider's exec call. The enrolment file stays root-only;
@@ -215,9 +232,24 @@ while IFS= read -r line; do
   [[ $line =~ ^([A-Z0-9_]+)=\"([^\"\\]*)\"$ ]] && node_env+=("${BASH_REMATCH[1]}=${BASH_REMATCH[2]}")
 done < /etc/orb/enroll.env
 # Accelerator settings only; nothing else from the runtime's environment.
+# Fall back to PID 1's environment when sudo env_reset stripped them.
+accel_re='^(NVIDIA_|CUDA_|TPU_|PJRT_|XRT_TPU_CONFIG$|LD_LIBRARY_PATH$|COLAB_GPU$|COLAB_TPU_ADDR$)'
+declare -A seen_accel=()
 while IFS= read -r name; do
-  [[ $name =~ ^(NVIDIA_|CUDA_|TPU_|PJRT_|LD_LIBRARY_PATH$|COLAB_GPU$) ]] && node_env+=("$name=${!name}")
+  if [[ $name =~ $accel_re ]]; then
+    node_env+=("$name=${!name}")
+    seen_accel["$name"]=1
+  fi
 done < <(compgen -e)
+if [[ -r /proc/1/environ ]]; then
+  while IFS= read -r -d '' entry; do
+    name=${entry%%=*}
+    if [[ -n $name && $name != "$entry" && -z ${seen_accel["$name"]+x} && $name =~ $accel_re ]]; then
+      node_env+=("$entry")
+      seen_accel["$name"]=1
+    fi
+  done < /proc/1/environ
+fi
 cd /var/lib/orb-node || exit 1
 while :; do
   (

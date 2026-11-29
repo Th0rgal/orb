@@ -121,6 +121,23 @@ def resolveElanHome (workDir : String) : IO System.FilePath := do
     return wElan
   return wElan
 
+/-- Non-secret accelerator runtime environment variables inherited by mission jobs
+    when the node daemon runs on a GPU/TPU host (for example, Google Colab). -/
+def inheritedAcceleratorEnvKeys : Array String := #[
+  "CUDA_HOME",
+  "CUDA_PATH",
+  "CUDA_VERSION",
+  "CUDA_VISIBLE_DEVICES",
+  "NVIDIA_VISIBLE_DEVICES",
+  "NVIDIA_DRIVER_CAPABILITIES",
+  "COLAB_GPU",
+  "COLAB_TPU_ADDR",
+  "TPU_NAME",
+  "TPU_LOAD_LIBRARY",
+  "PJRT_DEVICE",
+  "XRT_TPU_CONFIG"
+]
+
 /-- Prepare `<workDir>/caches/{elan,turbo-lean,bin/lake}` and return baseline cleared-env pairs. -/
 def prepareSharedMissionEnv (workDir cwd : String) : IO (Array (String × String)) := do
   let root := System.FilePath.mk workDir
@@ -163,6 +180,9 @@ def prepareSharedMissionEnv (workDir cwd : String) : IO (Array (String × String
   ]
   if hasRustup then
     envs := envs.push ("RUSTUP_HOME", rustup.toString) |>.push ("CARGO_HOME", cargo.toString)
+  for key in inheritedAcceleratorEnvKeys do
+    if let some val ← getEnvNonEmpty key then
+      envs := envs.push (key, val)
   return envs
 
 def isLowerHex (s : String) (expectedLen : Nat) : Bool :=
