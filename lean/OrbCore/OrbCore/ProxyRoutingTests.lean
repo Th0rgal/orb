@@ -2999,8 +2999,8 @@ def r27_stream_cut_truth_fixtures_and_breaker : IO Unit := do
     let totOk := (totals.fieldNat? "ok").getD 0
     let totFailed := (totals.fieldNat? "failed").getD 0
     let streamIncCnt := ((totals.fieldOrNull "errors").fieldNat? "stream_incomplete").getD 0
-    check (totReqs == 8 && totOk == 2 && totFailed == 6 && streamIncCnt == 6)
-      s!"r27: /api/ai/proxy/health expected requests=8 ok=2 failed=6 stream_incomplete=6, got reqs={totReqs} ok={totOk} failed={totFailed} stream_incomplete={streamIncCnt}"
+    check (totReqs == 9 && totOk == 2 && totFailed == 7 && streamIncCnt == 7)
+      s!"r27: /api/ai/proxy/health expected requests=9 ok=2 failed=7 stream_incomplete=7, got reqs={totReqs} ok={totOk} failed={totFailed} stream_incomplete={streamIncCnt}"
   finally
     closeCoreStore r27Store
     discard <| (IO.FS.removeDirAll r27Root).toBaseIO
