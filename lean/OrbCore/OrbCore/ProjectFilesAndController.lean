@@ -932,10 +932,19 @@ def dispatchProjectAndControllerRoutes?
         else if act == "delete" then "deleted"
         else if act == "pause" then "paused"
         else "active"
-      discard <| upsertProjectRecord store scopedSlug clientSlug "" "" nextStatus "" nowIso
-        (if isLegacyUnscoped then none else some callerUserId)
-      discard <| execParamQuery store.projectsDb
-        "UPDATE projects SET status=?2, updated_at=?3 WHERE slug=?1;" #[scopedSlug, nextStatus, nowIso]
+      let ownerUid? := if isLegacyUnscoped then none else some callerUserId
+      discard <| withImmediateTx store.projectsDb do
+        discard <| execParamQueryUnlocked store.projectsDb
+          ("INSERT INTO projects(slug,id,name,title,objective,status,color,created_at,updated_at) " ++
+           "VALUES(?1,?1,?1,?1,'',?2,'',?3,?3) " ++
+           "ON CONFLICT(slug) DO UPDATE SET status=?2, updated_at=?3;")
+          #[scopedSlug, nextStatus, nowIso]
+        if let some uid := ownerUid? then
+          if !uid.isEmpty then
+            discard <| execParamQueryUnlocked store.projectsDb
+              "INSERT OR IGNORE INTO project_owners(slug,owner_user_id,created_at) VALUES(?1,?2,?3);"
+              #[scopedSlug, uid, nowIso]
+        pure (.ok ())
       if let some hDir ← resolveHermesProjectsDir? then
         let curOv ← readJsonStringMapFile (hDir / "board-overrides.json")
         let filtered := curOv.filter (fun (k, _) => k != clientSlug)

@@ -1844,12 +1844,17 @@ const archivedSlugs = new Set<string>();
 
 /** Retire a project from the live roster without deleting its conversations. */
 export async function retireProject(slug: string, action: "archive" | "delete"): Promise<void> {
-  await api(`/api/projects/${encodeURIComponent(slug)}/action`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action }),
-  });
   archivedSlugs.add(slug);
+  try {
+    await api(`/api/projects/${encodeURIComponent(slug)}/action`, withIdempotencyKey({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    }));
+  } catch (e) {
+    archivedSlugs.delete(slug);
+    throw e;
+  }
 }
 
 export function peekCachedProjects(): ProjectSummary[] | null {

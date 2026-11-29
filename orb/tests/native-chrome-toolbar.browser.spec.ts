@@ -126,7 +126,7 @@ test("native project menu confirms deletion before retiring the project", async 
   expect(writes).toEqual([]);
   await dialog.getByRole("button", { name: "Delete project" }).click();
   await expect(dialog).toHaveCount(0);
-  expect(writes).toEqual([{ action: "delete" }]);
+  await expect.poll(() => writes).toEqual([{ action: "delete" }]);
 });
 
 test("native project action bridge executes all project actions in hybrid mode", async ({ page }) => {
@@ -186,9 +186,50 @@ test("native project action bridge executes all project actions in hybrid mode",
   await expect(deleteDialog).toBeVisible();
   await deleteDialog.getByRole("button", { name: "Delete project" }).click();
   await expect(deleteDialog).toHaveCount(0);
-  expect(actions).toContainEqual({ action: "delete" });
+  await expect.poll(() => actions).toContainEqual({ action: "delete" });
 
   // archive calls retire endpoint directly
   expect(await invokeProjectAction("archive", "verity")).toBe(true);
   await expect.poll(() => actions).toContainEqual({ action: "archive" });
+});
+
+test("project delete closes dialog optimistically, sends Idempotency-Key, and rolls back with Retry on failure", async ({ page }) => {
+  await openHybridApp(page);
+  let releaseFirst!: () => void;
+  const firstPending = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const idemKeys: Array<string | null> = [];
+  let attempt = 0;
+  await page.route("**/api/projects/verity/action", async (route) => {
+    attempt += 1;
+    idemKeys.push(route.request().headers()["idempotency-key"] ?? null);
+    if (attempt === 1) {
+      await firstPending;
+      return route.fulfill({ status: 504, json: { error: "upstream_timeout" } });
+    }
+    return route.fulfill({ json: { ok: true } });
+  });
+
+  await expect(async () => {
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("orb:native-project-menu", {
+      detail: { slug: "verity", y: 80 },
+    })));
+    await expect(page.getByRole("menuitem", { name: "Delete project…" })).toBeVisible({ timeout: 500 });
+  }).toPass();
+  await page.getByRole("menuitem", { name: "Delete project…" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Delete Verity?");
+  await dialog.getByRole("button", { name: "Delete project" }).click();
+
+  // Dialog must dismiss immediately without waiting for the stalled server response.
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => idemKeys.length).toBe(1);
+  expect(idemKeys[0]).toBeTruthy();
+
+  // Fail the request and verify Retry is surfaced in the non-blocking toast.
+  releaseFirst();
+  const retryButton = page.getByRole("button", { name: "Retry" });
+  await expect(retryButton).toBeVisible();
+  await retryButton.click();
+  await expect.poll(() => idemKeys.length).toBe(2);
+  expect(idemKeys[1]).toBeTruthy();
 });

@@ -53,6 +53,7 @@ import {
   deleteProjectFile,
   readProjectFile,
   writeProjectFile,
+  withIdempotencyKey,
   type Mission,
   type HarnessChoice,
   type ProjectFileEntry,
@@ -231,7 +232,7 @@ export function LiveProjectsSection(p: {
   const [dirs, setDirs] = createStore<Record<string, ProjectFileEntry[]>>({});
   const [actionMenu, setActionMenu] = createSignal<{ x: number; y: number; slug: string; path: string } | null>(null);
   const [deleteProjectSlug, setDeleteProjectSlug] = createSignal<string | null>(null);
-  const [projectDeleteBusy, setProjectDeleteBusy] = createSignal(false);
+  const [actionRetry, setActionRetry] = createSignal<(() => void) | null>(null);
   const [newFolder, setNewFolder] = createSignal<{ slug: string; path: string } | null>(null);
   const [folderName, setFolderName] = createSignal("");
   const [folderError, setFolderError] = createSignal<string | null>(null);
@@ -427,7 +428,7 @@ export function LiveProjectsSection(p: {
         // Core refuses to delete descendants unless asked: only a delete whose
         // confirmation listed them opts in.
         const cascade = descendantsConfirmed.has(id) ? "?include_descendants=true" : "";
-        return await api<{deleted_ids?: string[]}>(`/api/control/missions/${id}${cascade}`, {method: "DELETE"});
+        return await api<{deleted_ids?: string[]}>(`/api/control/missions/${id}${cascade}`, withIdempotencyKey({method: "DELETE"}));
       } catch (error) {
         if (error instanceof ApiError && error.status === 409) {
           if (requiresDescendantOptIn(error.detail)) {
@@ -607,7 +608,9 @@ export function LiveProjectsSection(p: {
     const freshTargets = targets.filter(id => !queuedDeletes.has(id) && !deletedInSession.has(id));
     for (const id of freshTargets) queuedDeletes.add(id);
     deleteQueue.unshift(...freshTargets);
-    const desiredWorkers = deleteQueue.length + activeDeleteWorkers > 4 ? 6 : 1;
+    // Cap concurrent deletes at 2 so bulk deletions never saturate WebKit's
+    // 6-connection-per-origin HTTP/1.1 pool and starve navigation or mutations.
+    const desiredWorkers = deleteQueue.length + activeDeleteWorkers > 1 ? 2 : 1;
     while (activeDeleteWorkers < desiredWorkers && deleteQueue.length > 0) {
       void runDeleteWorker(version);
     }
@@ -893,7 +896,7 @@ export function LiveProjectsSection(p: {
     deletedInSession.clear(); deleteQueue.length = 0; queuedDeletes.clear(); deletingDescendants.clear(); deleteFailures.length = 0; descendantOptInTargets.length = 0; pendingRemoved = new Set(); pendingUnmark = new Set();
     setDeletingIds(new Set<string>());
     resetPendingArchives();
-    setDeleteProjectSlug(null); setProjectDeleteBusy(false);
+    setDeleteProjectSlug(null); setActionRetry(null);
     setRename(null); setActionMenu(null); setFileMenu(null); setFileAction(null); setFileClipboard(""); setArchiveMenu(null);
       setMultiSelectMenu(null);
     setSelectionActive(false); setSelectedAgents([]); setSelectionAnchor(null); setPendingMoves([]); setDeleteTargets([]); setMissionMenu(null);
@@ -1456,20 +1459,37 @@ export function LiveProjectsSection(p: {
   };
   const removeProject = async (slug: string, action: "archive" | "delete") => {
     const version = connectionVersion();
-    if (action === "delete") setProjectDeleteBusy(true);
-    setActionError(null);
+    const currentList = projects();
+    const removedIdx = currentList.findIndex((x) => x.slug === slug);
+    const removed = removedIdx >= 0 ? currentList[removedIdx] : undefined;
+    batch(() => {
+      // Optimistic: dismiss the dialog and hide the project immediately; if Core
+      // fails, restore the project in place and surface an ErrorToast with Retry.
+      if (action === "delete") setDeleteProjectSlug(null);
+      setActionError(null);
+      setActionRetry(null);
+      if (removed) setProjects((list) => list.filter((x) => x.slug !== slug));
+      const sel = p.selected();
+      if (sel === `ps:${slug}` || sel?.startsWith(`pf:${slug}:`)) p.open(null);
+    });
     try {
       await retireProject(slug, action);
       if (!currentConnection(version)) return;
-      if (action === "delete") setDeleteProjectSlug(null);
-      setProjects((list) => list.filter((x) => x.slug !== slug));
       bumpProjects();
-      const sel = p.selected();
-      if (sel === `ps:${slug}` || sel?.startsWith(`pf:${slug}:`)) p.open(null);
     } catch (e) {
-      if (currentConnection(version)) setActionError(e instanceof Error ? e.message : String(e));
-    } finally {
-      if (action === "delete" && currentConnection(version)) setProjectDeleteBusy(false);
+      if (!currentConnection(version)) return;
+      batch(() => {
+        if (removed) {
+          setProjects((list) => {
+            if (list.some((x) => x.slug === slug)) return list;
+            const next = list.slice();
+            next.splice(Math.min(removedIdx, next.length), 0, removed);
+            return next;
+          });
+        }
+        setActionError(e instanceof Error ? e.message : String(e));
+        setActionRetry(() => () => void removeProject(slug, action));
+      });
     }
   };
   const findNodeById = (id: string, nodes: Node[] = [...tree(), ...(archivesOpen() ? archiveNodes() : [])]): RowData | undefined => {
@@ -2671,7 +2691,12 @@ export function LiveProjectsSection(p: {
 
   return (
     <>
-      <ErrorToast error={!deleteTargets().length && !deleteProjectSlug() ? actionError() : null} title="This action couldn’t be completed" onDismiss={() => setActionError(null)} />
+      <ErrorToast
+        error={!deleteTargets().length && !deleteProjectSlug() ? actionError() : null}
+        title="This action couldn’t be completed"
+        action={actionRetry() ? { label: "Retry", run: () => { const retry = actionRetry(); setActionRetry(null); setActionError(null); retry?.(); } } : undefined}
+        onDismiss={() => { setActionError(null); setActionRetry(null); }}
+      />
       <Show when={!p.headless}>
       <Show when={sharedWithMeMissions().length > 0}>
         <div class="section" data-testid="shared-with-me-section">Shared with me</div>
@@ -2780,8 +2805,8 @@ export function LiveProjectsSection(p: {
       <Show when={deleteProjectSlug()}>{slug => (
         <ConfirmDialog title={`Delete ${projects().find(project => project.slug === slug())?.title || slug()}?`}
           description="This removes the project from the roster. Its conversations are kept."
-          action="Delete project" destructive busy={projectDeleteBusy()} error={actionError()}
-          onConfirm={() => void removeProject(slug(), "delete")} onClose={() => { setDeleteProjectSlug(null); setActionError(null); }} />
+          action="Delete project" destructive busy={false} error={null}
+          onConfirm={() => void removeProject(slug(), "delete")} onClose={() => { setDeleteProjectSlug(null); setActionError(null); setActionRetry(null); }} />
       )}</Show>
       <Show when={stopPrompt()}>{prompt => (
         <ConfirmDialog title={`${prompt().workers} worker${prompt().workers === 1 ? " is" : "s are"} still running`} destructive action="Stop and delete"
