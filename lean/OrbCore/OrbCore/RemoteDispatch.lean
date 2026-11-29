@@ -1029,9 +1029,9 @@ def recordAntigravityQuotaExhaustion
          `NativeSharedWorkspace.holderFor?`, OR
        - an ephemeral `managed-*` VM owned exclusively by `bootstrapAdminId` (verified against
          `ManagedComputeStore`; non-admin/member callers and member-owned VMs never qualify);
-    3. at least one admin-owned Antigravity provider is enabled (including caller prefs), and
-       every enabled admin Antigravity provider is routed `Direct` (`country == ""` in
-       `account_vpn_routes`), never bypassing a configured VPN exit.
+    3. at least one admin-owned Antigravity provider is enabled (including caller prefs) and routed
+       `Direct` (`country == ""` in `account_vpn_routes`). VPN-routed accounts are never candidates,
+       so this path cannot bypass a configured VPN exit.
     Selects the highest-priority enabled credential (`provider_order.json` / `sort_order`) that
     is not currently quota-exhausted or auth-rejected, falling back to the top bound credential
     if all enabled accounts are exhausted. -/
@@ -1063,11 +1063,17 @@ def adminDirectAntigravityStaticTarget?
   let prefs ← getUserProviderPrefs store ownerUserId
   let allAdminAg := hydrated.filter fun hp =>
     hp.providerType == "antigravity"
+  -- Only `Direct` accounts are candidates. A VPN-routed account is never served from the node's
+  -- shared `managed_auth` login, so it is left out rather than disabling this path for every other
+  -- account (one VPN route used to fail all admin Antigravity turns with
+  -- `native_subscription_disabled`). An unreadable route store still fails closed.
+  let mut directAg : Array HydratedProvider := #[]
   for hp in allAdminAg do
     match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb hp.id with
-    | .ok (.direct _) => pure ()
-    | _ => return none
-  let activeAdminAg := allAdminAg.filter fun hp => hp.enabled && isUserProviderEnabled prefs hp.id
+    | .ok (.direct _) => directAg := directAg.push hp
+    | .ok _ => pure ()
+    | .error _ => return none
+  let activeAdminAg := directAg.filter fun hp => hp.enabled && isUserProviderEnabled prefs hp.id
   if activeAdminAg.isEmpty then
     return none
   let withOauth := activeAdminAg.filter fun h => !h.boundOauthFile.isEmpty
