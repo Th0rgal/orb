@@ -183,6 +183,14 @@ def run : IO Unit := do
     (leanciCatalogProfiles (capabilities 3 96 32 107520 0)).isEmpty &&
     (leanciCatalogProfiles (capabilities 0 96 32 107520 4)).isEmpty &&
     (leanciCatalogProfiles (.obj #[])).isEmpty) "catalog uses live bootable capacity, not aggregate pool memory"
+  let managed := live.setField "managed_sizes" (.arr #[.obj #[
+    ("size", .str "xlarge"), ("runner_label", .str "lean-16vcpu-ubuntu-2604"),
+    ("vcpus", .nat 16), ("memory_mib", .nat 32768), ("max_launchable_now", .nat 1)]])
+  let .ok xlarge := leanciSpawnBody { spec with size := "xlarge" } | throw (IO.userError "xlarge body")
+  let .ok large := leanciSpawnBody { spec with size := "large" } | throw (IO.userError "large body")
+  check ((leanciCatalogProfiles managed).map (·.size.name) == #["xlarge"] &&
+    xlarge.fieldUInt64? "memory_mib" == some 32768 && large.fieldUInt64? "memory_mib" == some 16384)
+    "managed catalog takes precedence and launches with the advertised RAM"
   let heterogeneous (ceiling : Option Nat) (slot : JVal) : JVal := .obj (
     (ceiling.map (fun value => #[("largest_bootable_memory_mib", JVal.nat value)])).getD #[] ++ #[
     ("pool", .obj #[("online_engines", .nat 2)]),
@@ -197,7 +205,7 @@ def run : IO Unit := do
   let withoutSlotMemory := heterogeneous (some 107520) (.obj #[("vcpus", .nat 32)])
   check ((leanciAvailabilityOf { spec with size := "xlarge" } withoutSlotMemory).status == .available &&
     (leanciAvailabilityOf { spec with size := "xlarge" }
-      (heterogeneous (some 32768) .null)).status == .saturated &&
+      (heterogeneous (some 16384) .null)).status == .saturated &&
     (leanciAvailabilityOf { spec with size := "xlarge" }
       (heterogeneous none .null)).status == .available &&
     (leanciAvailabilityOf { spec with size := "xlarge", memoryMiB := some 108544 }
