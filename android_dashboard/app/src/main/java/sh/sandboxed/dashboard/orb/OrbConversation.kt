@@ -3916,18 +3916,22 @@ fun OrbWorkFoldView(
 ) {
     var expanded by remember { mutableStateOf(false) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var localLlm by remember { mutableStateOf<OrbSideSystem.LocalLlmStatus?>(null) }
     val workingOverride = LocalOrbWorkingLabel.current
 
     LaunchedEffect(fold.isLive) {
         while (fold.isLive && isActive) {
             nowMs = System.currentTimeMillis()
-            delay(1000L)
+            val health = OrbSideSystem.pollBonsaiHealth()
+            localLlm = health?.takeIf { !it.phase.equals("idle", ignoreCase = true) }
+            delay(700L)
         }
+        if (!fold.isLive) localLlm = null
     }
 
-    val summary = remember(fold.steps, fold.isLive, workingOverride) {
+    val summary = remember(fold.steps, fold.isLive, workingOverride, localLlm) {
         if (fold.isLive) {
-            workingOverride ?: fold.steps.lastOrNull()?.title ?: "Working…"
+            workingOverride ?: localLlm?.formatWorkingLabel() ?: fold.steps.lastOrNull()?.title ?: "Working…"
         } else {
             val reads = fold.steps.count { it.kind == OrbWorkStep.Kind.Read }
             val edits = fold.steps.count { it.kind == OrbWorkStep.Kind.Edit }
@@ -4058,6 +4062,22 @@ fun OrbWorkFoldView(
                         softWrap = false
                     )
                 }
+            }
+            if (fold.isLive && localLlm != null) {
+                Text(
+                    text = localLlm!!.formatTelemetryBadge(),
+                    color = Color(0xFF4ADE80),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0xFF4ADE80).copy(alpha = 0.14f))
+                        .border(1.dp, Color(0xFF4ADE80).copy(alpha = 0.35f), CircleShape)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                )
             }
             if (elapsedText != null) {
                 Text(

@@ -49,6 +49,53 @@ object OrbSideSystem {
         val authError: String?
     )
 
+    data class LocalLlmStatus(
+        val phase: String,
+        val tokPerSec: Double,
+        val backend: String,
+        val battC: Int?,
+        val thermalTier: String?
+    ) {
+        fun formatWorkingLabel(): String = when (phase.lowercase()) {
+            "prefill", "prefilling" -> "Prefilling prompt on NPU…"
+            "decode", "decoding", "generating", "stream" ->
+                if (tokPerSec > 0.1) "Generating · %.1f tok/s".format(tokPerSec) else "Generating on NPU…"
+            "loading", "starting" -> "Loading Bonsai 27B on NPU…"
+            else -> "Running on Local NPU…"
+        }
+
+        fun formatTelemetryBadge(): String {
+            val parts = mutableListOf<String>()
+            parts.add(if (backend.contains("npu", ignoreCase = true)) "NPU" else backend.uppercase().ifBlank { "LOCAL" })
+            if (tokPerSec > 0.1) parts.add("%.1f t/s".format(tokPerSec))
+            if (battC != null && battC > 0) parts.add("${battC}°C")
+            return parts.joinToString(" · ")
+        }
+    }
+
+    private val healthClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(800, TimeUnit.MILLISECONDS)
+            .readTimeout(800, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    suspend fun pollBonsaiHealth(): LocalLlmStatus? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("http://127.0.0.1:8090/health").get().build()
+            healthClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val obj = JSONObject(resp.body?.string().orEmpty())
+                val phase = obj.optString("phase", "idle").ifBlank { "idle" }
+                val tokS = obj.optDouble("tok_s", 0.0).let { if (it.isNaN()) 0.0 else it }
+                val backend = obj.optString("backend", "npu-v8")
+                val batt = if (obj.has("batt_c") && !obj.isNull("batt_c")) obj.optInt("batt_c") else null
+                val tier = obj.optString("thermal_tier", "").takeIf { it.isNotBlank() }
+                LocalLlmStatus(phase = phase, tokPerSec = tokS, backend = backend, battC = batt, thermalTier = tier)
+            }
+        }.getOrNull()
+    }
+
     @Volatile
     private var cachedInstalled: Boolean? = null
 
