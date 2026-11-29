@@ -333,7 +333,7 @@ fi
 
 if [[ ${#ORB_BIN_TARGETS[@]} -gt 0 ]]; then
   if [[ -d "$ROOT_DIR/lean/LeanMesh" ]]; then
-    run_lean_pkg_build "$ROOT_DIR/lean/LeanMesh" "LeanMesh"
+    (cd "$ROOT_DIR/lean/LeanMesh" && lake build LeanMesh)
   fi
   run_lean_pkg_build "$ROOT_DIR/lean/OrbBin" "${ORB_BIN_TARGETS[@]}"
 fi
