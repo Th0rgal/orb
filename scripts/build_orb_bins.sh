@@ -328,29 +328,117 @@ run_lean_pkg_build() {
   )
 }
 
+use_turbo_lean() {
+  [[ "${ORB_SKIP_TURBO_LEAN:-0}" != "1" ]] && command -v turbo-lean >/dev/null 2>&1
+}
+
+# turbo-lean writes a workspace-scoped `lake_inputs_digest` (including the root
+# project's `canonical_config_digest` whenever any package declares `extern_libs`)
+# into `.lake/build/.turbo_verified_sources.json`. When a downstream package
+# imports an upstream path dependency read-only, a mismatched manifest entry
+# blocks warm adoption before Lake `.trace` verification runs. Clearing those
+# manifests after building an upstream package lets downstream builds verify and
+# adopt the freshly emitted Lake `.trace`/`.hash` sidecars directly.
+clear_turbo_verified_manifests() {
+  local pkg_dir="$1"
+  if [[ -d "$pkg_dir/.lake" ]]; then
+    find "$pkg_dir/.lake" -name .turbo_verified_sources.json -delete
+  fi
+}
+
+run_lean_dep_build() {
+  local pkg_dir="$1"
+  shift
+  if use_turbo_lean && [[ -f "$pkg_dir/lakefile.lean" ]]; then
+    run_lean_pkg_build "$pkg_dir" "$@"
+    clear_turbo_verified_manifests "$pkg_dir"
+  fi
+}
+
 # With --with-tests, each package builds its binaries and its test executables in one
 # turbo-lean run: a second run with a different target set rebuilds the whole package.
 if [[ "$WITH_TESTS" == "1" ]]; then
+  ORB_NET_LEAF_TARGETS+=("orb-net-leaf-test")
   ORB_BIN_TARGETS+=("orb-bin-test")
   ORB_NODE_TARGETS+=("orb-node-test")
   ORB_CORE_TARGETS+=("orb-core-test" "orb-spec-runner" "orb-airvpn-sidecar-test")
   ORB_LOCALD_TARGETS+=("orb-locald-test")
 fi
 
+# turbo-lean never compiles or publishes into outside-project path dependencies
+# (`require ... from ".."` / `"../..."`). Pre-build required upstream libraries
+# in topological order before any package that imports them.
+NEED_ORB_SPEC=0
+NEED_ORB_NET_LEAF=0
+NEED_LEAN_MESH=0
+NEED_ORB_BIN_LIB=0
+NEED_ORB_NODE_LIB=0
+if [[ "${ORB_SKIP_UPSTREAM_DEP_BUILDS:-0}" != "1" ]] && use_turbo_lean; then
+  if [[ ${#ORB_BIN_TARGETS[@]} -gt 0 || ${#ORB_NODE_TARGETS[@]} -gt 0 || ${#ORB_CORE_TARGETS[@]} -gt 0 || ${#ORB_LOCALD_TARGETS[@]} -gt 0 || ${#ORB_DESKTOP_TARGETS[@]} -gt 0 ]]; then
+    NEED_ORB_SPEC=1
+  fi
+  if [[ ${#ORB_BIN_TARGETS[@]} -gt 0 || ${#ORB_NODE_TARGETS[@]} -gt 0 || ${#ORB_CORE_TARGETS[@]} -gt 0 || ${#ORB_LOCALD_TARGETS[@]} -gt 0 ]]; then
+    NEED_ORB_NET_LEAF=1
+    NEED_LEAN_MESH=1
+  fi
+  if [[ ${#ORB_NODE_TARGETS[@]} -gt 0 || ${#ORB_CORE_TARGETS[@]} -gt 0 || ${#ORB_LOCALD_TARGETS[@]} -gt 0 ]]; then
+    NEED_ORB_BIN_LIB=1
+  fi
+  if [[ ${#ORB_CORE_TARGETS[@]} -gt 0 ]]; then
+    NEED_ORB_NODE_LIB=1
+  fi
+fi
+
+if [[ "$NEED_ORB_SPEC" == "1" ]]; then
+  run_lean_dep_build "$ROOT_DIR/lean" Orb
+fi
+
+if [[ "$NEED_LEAN_MESH" == "1" ]]; then
+  run_lean_dep_build "$ROOT_DIR/lean/LeanMesh" LeanMesh
+fi
+
+if [[ "$NEED_ORB_NET_LEAF" == "1" && -f "$ROOT_DIR/lean/OrbNetLeaf/lakefile.lean" ]]; then
+  # Build full `LeanSys` (including `LeanSys` / `LeanSys.Store` imported by
+  # OrbNode/OrbCore/OrbLocald) alongside `OrbNetLeaf` in one invocation.
+  if [[ ${#ORB_NET_LEAF_TARGETS[@]} -gt 0 ]]; then
+    ORB_NET_LEAF_TARGETS=("LeanSys" "OrbNetLeaf" "${ORB_NET_LEAF_TARGETS[@]}")
+  else
+    ORB_NET_LEAF_TARGETS=("LeanSys" "OrbNetLeaf")
+  fi
+fi
 if [[ ${#ORB_NET_LEAF_TARGETS[@]} -gt 0 ]]; then
   run_lean_pkg_build "$ROOT_DIR/lean/OrbNetLeaf" "${ORB_NET_LEAF_TARGETS[@]}"
+  if [[ "$NEED_ORB_NET_LEAF" == "1" ]]; then
+    clear_turbo_verified_manifests "$ROOT_DIR/lean/OrbNetLeaf"
+  fi
 fi
 
 if [[ ${#ORB_CLIENT_TARGETS[@]} -gt 0 ]]; then
   run_lean_pkg_build "$ROOT_DIR/lean/OrbClient" "${ORB_CLIENT_TARGETS[@]}"
 fi
 
+if [[ ( "$NEED_ORB_BIN_LIB" == "1" || "${ORB_BUILD_PACKAGE_LIBS:-0}" == "1" ) && ${#ORB_BIN_TARGETS[@]} -gt 0 && -f "$ROOT_DIR/lean/OrbBin/lakefile.lean" ]] && use_turbo_lean; then
+  ORB_BIN_TARGETS=("OrbBin" "${ORB_BIN_TARGETS[@]}")
+elif [[ "$NEED_ORB_BIN_LIB" == "1" && ${#ORB_BIN_TARGETS[@]} -eq 0 && -f "$ROOT_DIR/lean/OrbBin/lakefile.lean" ]] && use_turbo_lean; then
+  ORB_BIN_TARGETS=("OrbBin")
+fi
 if [[ ${#ORB_BIN_TARGETS[@]} -gt 0 ]]; then
   run_lean_pkg_build "$ROOT_DIR/lean/OrbBin" "${ORB_BIN_TARGETS[@]}"
+  if [[ "$NEED_ORB_BIN_LIB" == "1" || "${ORB_BUILD_PACKAGE_LIBS:-0}" == "1" ]]; then
+    clear_turbo_verified_manifests "$ROOT_DIR/lean/OrbBin"
+  fi
 fi
 
+if [[ ( "$NEED_ORB_NODE_LIB" == "1" || "${ORB_BUILD_PACKAGE_LIBS:-0}" == "1" ) && ${#ORB_NODE_TARGETS[@]} -gt 0 && -f "$ROOT_DIR/lean/OrbNode/lakefile.lean" ]] && use_turbo_lean; then
+  ORB_NODE_TARGETS=("OrbNode" "${ORB_NODE_TARGETS[@]}")
+elif [[ "$NEED_ORB_NODE_LIB" == "1" && ${#ORB_NODE_TARGETS[@]} -eq 0 && -f "$ROOT_DIR/lean/OrbNode/lakefile.lean" ]] && use_turbo_lean; then
+  ORB_NODE_TARGETS=("OrbNode")
+fi
 if [[ ${#ORB_NODE_TARGETS[@]} -gt 0 ]]; then
   run_lean_pkg_build "$ROOT_DIR/lean/OrbNode" "${ORB_NODE_TARGETS[@]}"
+  if [[ "$NEED_ORB_NODE_LIB" == "1" || "${ORB_BUILD_PACKAGE_LIBS:-0}" == "1" ]]; then
+    clear_turbo_verified_manifests "$ROOT_DIR/lean/OrbNode"
+  fi
 fi
 
 if [[ ${#ORB_CORE_TARGETS[@]} -gt 0 ]]; then
@@ -422,7 +510,6 @@ for out_dir in "${OUT_DIRS[@]}"; do
 done
 
 if [[ "$WITH_TESTS" == "1" ]]; then
-  run_lean_pkg_build "$ROOT_DIR/lean/OrbNetLeaf" orb-net-leaf-test
   "$ROOT_DIR/lean/OrbNetLeaf/.lake/build/bin/orb-net-leaf-test"
   "$ROOT_DIR/lean/OrbBin/.lake/build/bin/orb-bin-test"
   "$ROOT_DIR/lean/OrbNode/.lake/build/bin/orb-node-test"

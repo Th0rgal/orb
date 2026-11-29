@@ -159,10 +159,17 @@
     export CPATH="${lib.makeSearchPathOutput "dev" "include" [openssl sqlite]}''${CPATH:+:$CPATH}"
     export LIBRARY_PATH="${leanToolchain}/lib:${lib.makeLibraryPath [openssl sqlite]}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
 
-    # Stage pinned `lean-sys` as a sibling path package so `turbo-lean` and Lake 4.35
-    # build strictly offline inside the Nix sandbox without `.git` network fetches.
-    cp -R "${pinnedLeanSys}" lean/lean-sys
-    chmod -R u+w lean/lean-sys
+    # Stage pinned `lean-sys` inside `lean/OrbNetLeaf/.lake/packages/lean-sys` so
+    # `turbo-lean` and Lake 4.35 build strictly offline inside the Nix sandbox
+    # without `.git` network fetches. Keeping `lean-sys` inside `OrbNetLeaf`
+    # (rather than at a sibling `../lean-sys` outside the project) lets
+    # `turbo-lean` compile `LeanSys` as an in-tree dependency of `OrbNetLeaf`
+    # while downstream packages reuse its built `.lake` tree read-only.
+    if [ ! -f lean/OrbNetLeaf/.lake/packages/lean-sys/lakefile.lean ]; then
+      mkdir -p lean/OrbNetLeaf/.lake/packages
+      cp -R "${pinnedLeanSys}" lean/OrbNetLeaf/.lake/packages/lean-sys
+      chmod -R u+w lean/OrbNetLeaf/.lake/packages/lean-sys
+    fi
     python3 - <<'PY'
     import glob, json, pathlib, re
 
@@ -170,7 +177,7 @@
     lf.write_text(
         re.sub(
             r'require\s+«lean-sys»\s+from\s+git\s+"[^"]+"\s*@\s*"[^"]+"',
-            'require «lean-sys» from "../lean-sys"',
+            'require «lean-sys» from ".lake/packages/lean-sys"',
             lf.read_text(),
         )
     )
@@ -178,6 +185,11 @@
     for path in glob.glob("lean/*/lake-manifest.json"):
         p = pathlib.Path(path)
         data = json.loads(p.read_text())
+        lean_sys_dir = (
+            ".lake/packages/lean-sys"
+            if p.parent.name == "OrbNetLeaf"
+            else "../OrbNetLeaf/.lake/packages/lean-sys"
+        )
         new_pkgs = []
         for entry in data.get("packages", []):
             if entry.get("name") in ("«lean-sys»", "lean-sys"):
@@ -187,7 +199,7 @@
                     "name": entry["name"],
                     "manifestFile": entry.get("manifestFile", "lake-manifest.json"),
                     "inherited": entry.get("inherited", False),
-                    "dir": "../lean-sys",
+                    "dir": lean_sys_dir,
                     "copy": False,
                     "configFile": entry.get("configFile", "lakefile.lean"),
                 })
@@ -261,10 +273,12 @@
         inherit pname src;
         buildPhase = ''
           runHook preBuild
-          ${buildEnv}
           ${restoreLake deps}
+          ${buildEnv}
           mkdir -p "$TMPDIR/orb-bins"
-          ORB_SKIP_TURBO_LEAN=1 ./scripts/build_orb_bins.sh --out-dir "$TMPDIR/orb-bins" ${lib.concatMapStringsSep " " (b: "--only ${b}") bins}
+          ${lib.optionalString keepLake "export ORB_BUILD_PACKAGE_LIBS=1"}
+          ${lib.optionalString (deps != []) "export ORB_SKIP_UPSTREAM_DEP_BUILDS=1"}
+          ORB_SKIP_TURBO_LEAN=1 ORB_ALLOW_RAW_LAKE_FALLBACK=1 ./scripts/build_orb_bins.sh --out-dir "$TMPDIR/orb-bins" ${lib.concatMapStringsSep " " (b: "--only ${b}") bins}
           runHook postBuild
         '';
         installPhase = ''
@@ -274,6 +288,7 @@
           ${lib.optionalString keepLake ''
             mkdir -p "$out/lake"
             (cd lean && find . -name .lake -type d -prune -exec cp -a --parents {} "$out/lake/" \;)
+            find "$out/lake" -name .turbo_verified_sources.json -delete
           ''}
           runHook postInstall
         '';
