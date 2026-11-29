@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import sh.sandboxed.dashboard.MainActivity
 import sh.sandboxed.dashboard.R
@@ -45,7 +46,7 @@ object OrbNotifications {
     var pendingInboxFocus by mutableStateOf<OrbInboxFocusTarget?>(null)
         private set
 
-    fun init(context: Context) {
+    fun init(context: Context, startBridge: Boolean = true) {
         if (appContext != null) return
         val ctx = context.applicationContext
         appContext = ctx
@@ -59,13 +60,26 @@ object OrbNotifications {
             }
         }
         ensureChannels(ctx)
+        if (startBridge && notificationsEnabled) startBridgeIfPossible(ctx)
+    }
+
+    /** Starts the background SSE bridge once an account is configured and notifications are allowed. */
+    private fun startBridgeIfPossible(ctx: Context) {
+        if (!canPostNotifications(ctx)) return
+        if (!OrbCore.getInstance(ctx).isConfigured) return
+        OrbNotificationService.start(ctx)
     }
 
     fun setEnabled(enabled: Boolean) {
         notificationsEnabled = enabled
         prefs?.edit()?.putBoolean(KEY_ENABLED, enabled)?.apply()
         if (!enabled) {
-            appContext?.let { NotificationManagerCompat.from(it).cancelAll() }
+            appContext?.let {
+                OrbNotificationService.stop(it)
+                NotificationManagerCompat.from(it).cancelAll()
+            }
+        } else {
+            appContext?.let { startBridgeIfPossible(it) }
         }
     }
 
@@ -139,6 +153,7 @@ object OrbNotifications {
     private fun notificationIdFor(missionId: String): Int =
         ("orb.inbox.$missionId").hashCode()
 
+    @Synchronized
     fun reconcile(items: List<OrbInboxItem>, workingMissions: List<OrbRow>) {
         val ctx = appContext ?: return
         val core = OrbCore.shared
@@ -265,18 +280,30 @@ object OrbNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val replyUri = Uri.parse("orb://inbox/${Uri.encode(item.id)}?peek=1&reply=1")
-        val replyIntent = Intent(context, MainActivity::class.java).apply {
-            action = Intent.ACTION_VIEW
-            data = replyUri
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        // Direct reply from the shade / Razr cover screen. Quick-answer choices come from the
+        // pending interaction (decision) or the item's suggested options.
+        val choices = (item.pendingInteraction?.options?.map { it.label } ?: item.quickOptions)
+            .filter { it.isNotBlank() }.take(5)
+        val remoteInput = RemoteInput.Builder(OrbNotificationReplyReceiver.KEY_REPLY)
+            .setLabel(if (item.pendingInteraction != null) "Answer" else "Reply")
+            .apply { if (choices.isNotEmpty()) setChoices(choices.toTypedArray()) }
+            .build()
+        val replyBroadcast = Intent(context, OrbNotificationReplyReceiver::class.java).apply {
+            putExtra(OrbNotificationReplyReceiver.EXTRA_MISSION_ID, item.id)
         }
-        val replyPendingIntent = PendingIntent.getActivity(
+        // RemoteInput needs a MUTABLE PendingIntent; the intent is explicit so it cannot be hijacked.
+        val replyPendingIntent = PendingIntent.getBroadcast(
             context,
             notificationIdFor(item.id) + 1,
-            replyIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            replyBroadcast,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         )
+        val replyAction = NotificationCompat.Action.Builder(0, "Reply", replyPendingIntent)
+            .addRemoteInput(remoteInput)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setShowsUserInterface(false)
+            .setAllowGeneratedReplies(false)
+            .build()
 
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
@@ -291,7 +318,7 @@ object OrbNotifications {
             .setPriority(if (isUrgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(contentPendingIntent)
             .addAction(0, "Inspect Summary", contentPendingIntent)
-            .addAction(0, "Reply", replyPendingIntent)
+            .addAction(replyAction)
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             OrbLog.w(OrbLog.Category.Notify, "notification for ${item.id} skipped: permission not granted")
@@ -301,6 +328,40 @@ object OrbNotifications {
             nm.notify(notificationIdFor(item.id), builder.build())
         } catch (e: SecurityException) {
             OrbLog.w(OrbLog.Category.Notify, "post notification failed", e)
+        }
+    }
+
+    /**
+     * Resolves a shade reply: clears the notification on success (so the inline spinner stops),
+     * or replaces it with a tap-to-open failure notice so the answer is never silently lost.
+     */
+    fun finishReply(context: Context, missionId: String, ok: Boolean) {
+        val nm = NotificationManagerCompat.from(context)
+        val id = notificationIdFor(missionId)
+        if (ok) {
+            nm.cancel(id)
+            return
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val open = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = Uri.parse("orb://inbox/${Uri.encode(missionId)}?peek=1&reply=1")
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(context, id, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        try {
+            nm.notify(
+                id,
+                NotificationCompat.Builder(context, CHANNEL_NEEDS_YOU)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle("Reply not sent")
+                    .setContentText("Tap to open the Inbox and try again.")
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .build()
+            )
+        } catch (e: SecurityException) {
+            OrbLog.w(OrbLog.Category.Notify, "reply failure notice failed", e)
         }
     }
 }
