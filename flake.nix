@@ -1,6 +1,7 @@
 # Orb Core (the sandboxed-sh backend and its companion binaries) for Nix.
 #
 #   nix build .#sandboxed-sh        # or just `nix build`
+#   nix build .#orb-desktop-bins    # desktop Lean binaries only (omits OrbCore and OrbNode)
 #   nix develop                     # Lean 4, turbo-lean, OpenSSL, SQLite and native build inputs
 #
 # A NixOS or home-manager configuration takes the package from
@@ -23,21 +24,29 @@
     overlays.default = final: prev: rec {
       turbo-lean = prev.turbo-lean or (final.callPackage ./nix/turbo-lean.nix {});
       orb-core = final.callPackage ./nix/package.nix {inherit turbo-lean;};
+      orb-desktop-bins = final.callPackage ./nix/package.nix {
+        inherit turbo-lean;
+        desktopOnly = true;
+      };
       sandboxed-sh = orb-core;
     };
 
     packages = forAllSystems (pkgs: let
       turbo-lean = pkgs.callPackage ./nix/turbo-lean.nix {};
       orb-core = pkgs.callPackage ./nix/package.nix {inherit turbo-lean;};
+      orb-desktop-bins = pkgs.callPackage ./nix/package.nix {
+        inherit turbo-lean;
+        desktopOnly = true;
+      };
     in {
-      inherit turbo-lean orb-core;
+      inherit turbo-lean orb-core orb-desktop-bins;
       sandboxed-sh = orb-core;
       default = orb-core;
     } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
       # `turbo-lean` must come from the let above: a `rec` set does not reach
       # across `//`, which left this attribute undefined (U4).
       orb-desktop = pkgs.callPackage ./nix/desktop.nix {
-        inherit turbo-lean;
+        inherit turbo-lean orb-desktop-bins;
         revision = self.rev or (self.dirtyRev or "local checkout");
       };
     });

@@ -1,14 +1,21 @@
-{lib, stdenv, callPackage, clang, pkg-config, nodejs, pnpm, fetchPnpmDeps, pnpmConfigHook, gtk3, webkitgtk_4_1, wayland ? null, vulkan-loader ? null, makeBinaryWrapper, python3, pulseaudio, wl-clipboard, zenity, revision ? "local checkout", turbo-lean ? null}:
+{lib, stdenv, callPackage, clang, pkg-config, nodejs, pnpm, fetchPnpmDeps, pnpmConfigHook, gtk3, webkitgtk_4_1, wayland ? null, vulkan-loader ? null, makeBinaryWrapper, python3, pulseaudio, wl-clipboard, zenity, revision ? "local checkout", turbo-lean ? null, orb-desktop-bins ? null}:
 
 let
-  core = callPackage ./package.nix {inherit turbo-lean; buildDesktop = true;};
+  desktopBins =
+    if orb-desktop-bins != null
+    then orb-desktop-bins
+    else callPackage ./package.nix {inherit turbo-lean; desktopOnly = true;};
+  # Lazily retained in passthru for CI (`.github/workflows/nix.yml` builds
+  # `.#orb-desktop.core` for live sidebar tests); building `orb-desktop`
+  # itself never evaluates or compiles `OrbCore` or `OrbNode`.
+  core = callPackage ./package.nix {inherit turbo-lean;};
   webUi = stdenv.mkDerivation {
     pname = "orb-ui";
-    inherit (core) version;
+    inherit (desktopBins) version;
     src = ../orb;
     pnpmDeps = fetchPnpmDeps {
       pname = "orb-desktop";
-      inherit (core) version;
+      inherit (desktopBins) version;
       src = ../orb;
       fetcherVersion = 5;
       hash = "sha256-Dd/+Hxbe0bef8hp/37aIfpVgqYuf0XXPspotz8rW5fw=";
@@ -21,9 +28,9 @@ let
 in
 stdenv.mkDerivation {
   pname = "orb-desktop";
-  version = core.version;
+  version = desktopBins.version;
   src = ../.;
-  passthru = {inherit core webUi;};
+  passthru = {inherit core desktopBins webUi;};
   dontConfigure = true;
   nativeBuildInputs = [clang pkg-config makeBinaryWrapper];
   buildInputs = [gtk3 webkitgtk_4_1] ++ lib.optional (wayland != null) wayland;
@@ -38,17 +45,17 @@ stdenv.mkDerivation {
   '';
   installPhase = ''
     mkdir -p "$out/bin" "$out/share/applications" "$out/share/orb-desktop"
-    makeBinaryWrapper "${core}/bin/orb-desktop-native" "$out/bin/orb-desktop-native" \
+    makeBinaryWrapper "${desktopBins}/bin/orb-desktop-native" "$out/bin/orb-desktop-native" \
       --set ORB_ACCOUNT_LAUNCHER "$out/bin/orb-desktop" \
       --prefix PATH : "${lib.makeBinPath [python3 pulseaudio wl-clipboard zenity]}" \
       --suffix LD_LIBRARY_PATH : "${lib.optionalString (vulkan-loader != null) "${lib.makeLibraryPath [vulkan-loader]}:"}/run/opengl-driver/lib"
     install -Dm0755 linux_shell/orb-sidebar-host.so "$out/lib/orb-sidebar-host.so"
-    makeBinaryWrapper "${core}/bin/orb-desktop-native" "$out/bin/orb-desktop-hybrid" \
+    makeBinaryWrapper "${desktopBins}/bin/orb-desktop-native" "$out/bin/orb-desktop-hybrid" \
       --add-flags "--gtk-sidebar-host" --add-flags "$out/lib/orb-sidebar-host.so" \
-      --set ORB_LOCALD_BIN "${core}/bin/orb-locald" --set ORB_UI_ROOT "${webUi}"
+      --set ORB_LOCALD_BIN "${desktopBins}/bin/orb-locald" --set ORB_UI_ROOT "${webUi}"
     install -m 0755 orb-webkit "$out/bin/.orb-webkit"
     makeBinaryWrapper "$out/bin/.orb-webkit" "$out/bin/orb-webkit" \
-      --set ORB_LOCALD_BIN "${core}/bin/orb-locald" --set ORB_UI_ROOT "${webUi}"
+      --set ORB_LOCALD_BIN "${desktopBins}/bin/orb-locald" --set ORB_UI_ROOT "${webUi}"
     install -m 0644 "$src/nix/orb-desktop.hyprland.conf" "$out/share/orb-desktop/hyprland.conf"
     install -m 0644 "$src/nix/orb-desktop.hyprland.lua" "$out/share/orb-desktop/hyprland.lua"
     cat > "$out/bin/orb-desktop" <<'SH'

@@ -37,6 +37,7 @@
   libGL ? null,
   vulkan-loader ? null,
   buildDesktop ? false,
+  desktopOnly ? false,
   turbo-lean ? null,
 }: let
   orbPackageJson = lib.importJSON ../orb/package.json;
@@ -112,11 +113,13 @@
   # The Lean build is split into one derivation per Lake package layer, so Nix
   # caches each layer and a change rebuilds only the packages that depend on it:
   #
-  #   orb-lean-base   lean-sys, orb-spec (lean/Orb), LeanMesh, OrbNetLeaf, OrbBin
-  #   orb-lean-node   OrbNode   (sandboxed-node)
-  #   orb-lean-core   OrbCore   (orb-core)
-  #   orb-lean-locald OrbLocald (orb-locald)
-  #   orb-core        assembles every layer's binaries (no compilation)
+  #   orb-lean-base    lean-sys, orb-spec (lean/Orb), LeanMesh, OrbNetLeaf, OrbBin
+  #   orb-lean-node    OrbNode   (sandboxed-node)
+  #   orb-lean-core    OrbCore   (orb-core)
+  #   orb-lean-locald  OrbLocald (orb-locald)
+  #   orb-lean-desktop OrbDesktop (orb-desktop-native)
+  #   orb-core         assembles every layer's binaries (no compilation)
+  #   orb-desktop-bins (`desktopOnly = true`) assembles only [leanBase leanLocald leanDesktop]
   #
   # Each later layer copies the earlier layer's `.lake` build trees into place, so
   # turbo-lean can reuse them. Every source set below holds only the
@@ -334,12 +337,16 @@
     deps = [leanBase];
   };
 
-  layers = [leanBase leanNode leanCore leanLocald] ++ lib.optionals (buildDesktop && stdenv.hostPlatform.isLinux) [leanDesktop];
+  includeDesktop = (buildDesktop || desktopOnly) && stdenv.hostPlatform.isLinux;
+  layers =
+    (if desktopOnly then [leanBase leanLocald] else [leanBase leanNode leanCore leanLocald])
+    ++ lib.optionals includeDesktop [leanDesktop];
 in
-  # Node, Core and Locald build in parallel on top of the base layer; this
-  # derivation only gathers their binaries and fixes their runtime paths.
+  # Node, Core, Locald and Desktop build in parallel on top of the base layer;
+  # this derivation only gathers the selected layers' binaries and fixes their
+  # runtime paths.
   stdenv.mkDerivation {
-      pname = "orb-core";
+      pname = if desktopOnly then "orb-desktop-bins" else "orb-core";
       inherit (orbPackageJson) version;
       dontUnpack = true;
       dontConfigure = true;
@@ -352,7 +359,7 @@ in
       runtimeDependencies = lib.optionals stdenv.hostPlatform.isLinux ([
         (lib.getLib openssl)
         (lib.getLib sqlite)
-      ] ++ lib.optionals (buildDesktop && vulkan-loader != null) [
+      ] ++ lib.optionals (includeDesktop && vulkan-loader != null) [
         (lib.getLib vulkan-loader)
       ]);
 
@@ -378,7 +385,7 @@ in
       postFixup = lib.optionalString stdenv.hostPlatform.isLinux ''
         for f in "$out/bin"/*; do
           if [ ! -L "$f" ] && [ -f "$f" ]; then
-            patchelf --add-rpath "${lib.makeLibraryPath ([openssl sqlite] ++ lib.optionals (buildDesktop && vulkan-loader != null) [vulkan-loader])}" "$f"
+            patchelf --add-rpath "${lib.makeLibraryPath ([openssl sqlite] ++ lib.optionals (includeDesktop && vulkan-loader != null) [vulkan-loader])}" "$f"
           fi
         done
       '';
@@ -386,26 +393,42 @@ in
       # Fail the build if a binary cannot resolve the libraries it dlopen()s.
       doInstallCheck = stdenv.hostPlatform.isLinux;
       installCheckPhase = ''
-        for b in orb-locald orb-core; do
+        for b in ${if desktopOnly then "orb-locald" else "orb-locald orb-core"}; do
           if [ -f "$out/bin/$b" ]; then
             patchelf --print-rpath "$out/bin/$b" | grep -q "${lib.getLib sqlite}/lib" \
               || { echo "$b: sqlite missing from DT_RUNPATH" >&2; exit 1; }
           fi
         done
-        ${lib.optionalString (buildDesktop && vulkan-loader != null) ''
+        ${lib.optionalString (includeDesktop && vulkan-loader != null) ''
         if [ -f "$out/bin/orb-desktop-native" ]; then
           patchelf --print-rpath "$out/bin/orb-desktop-native" | grep -q "${lib.getLib vulkan-loader}/lib" \
             || { echo "orb-desktop-native: vulkan-loader missing from DT_RUNPATH" >&2; exit 1; }
         fi
+        ''}${lib.optionalString desktopOnly ''
+        for forbidden in orb-core sandboxed-sh sandboxed-node; do
+          if [ -e "$out/bin/$forbidden" ]; then
+            echo "$forbidden: must not be present in desktopOnly output" >&2
+            exit 1
+          fi
+        done
+        test -x "$out/bin/orb-locald" || { echo "orb-locald missing from desktopOnly output" >&2; exit 1; }
+        ${lib.optionalString stdenv.hostPlatform.isLinux ''
+        test -x "$out/bin/orb-desktop-native" || { echo "orb-desktop-native missing from desktopOnly output" >&2; exit 1; }
+        ''}
         ''}
       '';
 
-      passthru = {inherit leanBase leanNode leanCore leanLocald leanDesktop;};
+      passthru =
+        {inherit leanBase leanLocald leanDesktop;}
+        // lib.optionalAttrs (!desktopOnly) {inherit leanNode leanCore;};
 
       meta = {
-        description = "Self-hosted orchestrator for AI coding agents";
+        description =
+          if desktopOnly
+          then "Orb desktop Lean binaries (orb-locald, orb-desktop-native, and companion tools)"
+          else "Self-hosted orchestrator for AI coding agents";
         homepage = "https://orb.thomas.md";
-        mainProgram = "orb-core";
+        mainProgram = if desktopOnly then "orb-locald" else "orb-core";
         platforms = lib.platforms.linux ++ lib.platforms.darwin;
       };
     }
