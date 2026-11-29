@@ -5127,6 +5127,297 @@ private def r21ProviderUsageTruthContract
     | none => unsetenvVar "PROXY_GOOGLE_MAX_CONCURRENCY"
   return failures
 
+/-- Category C4 proved-helper contract tests covering all 5 invariants wired directly into
+    `ProviderUsageAndLogin` and `Proxy`:
+    1. ms-vs-sec OAuth epoch normalization & idempotence (`#2148`)
+    2. Deleted/disabled explicit account pin never resolving a sibling (`52e16ef9a`)
+    3. Member account edit strictly preserving `globalEnabled` and `ownerRole` (`85ba29c22`)
+    4. Single-cooling-target 429 immediate fail-fast (`#2260`)
+    5. Atomic dual-store cooldown clear leaving zero cooling views (`#2282` / `#2159`). -/
+private def c4ProviderCooldownAndEpochContract : IO (Array String) := do
+  let mut failures : Array String := #[]
+  -- 1. OAuth ms-vs-sec timestamp normalization (`#2148`)
+  if jvalEpochSec? (.num "1795450000000") != some 1795450000 ||
+     jvalEpochSec? (.str "1795450000000") != some 1795450000 ||
+     jvalEpochSec? (.num "1795450000") != some 1795450000 then
+    failures := failures.push "C4-1: jvalEpochSec? must normalize ms and preserve sec timestamps"
+  if jvalEpochSec? (.num "10000000000") != some 10000000 ||
+     jvalEpochSec? (.num "9999999999") != some 9999999999 then
+    failures := failures.push "C4-1: jvalEpochSec? must enforce exact 10_000_000_000 threshold"
+  if jvalEpochSec? (.num "18446744073709551616") != none ||
+     jvalEpochSec? (.str "99999999999999999999999") != none then
+    failures := failures.push "C4-1: jvalEpochSec? must return none on UInt64 overflow (n >= 2^64)"
+  if jvalEpochSec? (.num "1795450000.5") != some 1795450000 ||
+     jvalEpochSec? (.str "1795450000.5") != some 1795450000 ||
+     jvalEpochSec? (.str "1795450000000.25") != some 1795450000 ||
+     jvalEpochSec? (.str "1795450000.abc") != none then
+    failures := failures.push "C4-1: jvalEpochSec? must handle fractional .num and .str consistently"
+  let normOnce := Orb.HarnessCloudSpec.normalizeEpochSec 1795450000000
+  let normTwice := Orb.HarnessCloudSpec.normalizeEpochSec normOnce.val
+  if normOnce != normTwice || normOnce.val != 1795450000 then
+    failures := failures.push s!"C4-1: normalizeEpochSec must be idempotent, got {normOnce.val} vs {normTwice.val}"
+  let coolNow : UInt64 := 1795450000
+  let msCooldown : AccountCooldown := {
+    accountId := "acct-ms", untilEpoch := 1795453600000, reason := .rateLimit
+  }
+  if msCooldown.remainingSecs coolNow != 3600 then
+    failures := failures.push s!"C4-1: AccountCooldown.remainingSecs must normalize ms epoch, got {msCooldown.remainingSecs coolNow}"
+  -- Regression: soonestCooldown? must order mixed sec/ms cooldowns properly
+  let secLater : AccountCooldown := { accountId := "acct-sec-later", untilEpoch := coolNow + 300, reason := .rateLimit }
+  let msSooner : AccountCooldown := { accountId := "acct-ms-sooner", untilEpoch := (coolNow + 60) * 1000, reason := .rateLimit }
+  if (soonestCooldown? #[secLater, msSooner]).map (·.accountId) != some "acct-ms-sooner" then
+    failures := failures.push "C4-1: soonestCooldown? must order mixed sec/ms cooldowns by normalized epoch seconds"
+  -- Regression: expired ms cooldown must NOT wedge snapshotActiveHealthCooldowns, syncCooldownsFromHealthTracker, or forwardProxyChain into 429
+  let expiredMsTracker ← newProviderHealthTracker
+  let expiredMsLegacyRef ← IO.mkRef #[
+    { accountId := "c4-expired-ms-legacy", untilEpoch := (coolNow - 15) * 1000, reason := .rateLimit }
+  ]
+  expiredMsTracker.health.atomically do
+    modify fun s => { s with accounts := #[{
+      accountId := "c4-expired-ms", slotId := accountSlotId "c4-expired-ms",
+      cooldown? := some { accountId := "c4-expired-ms", untilEpoch := (coolNow - 10) * 1000, reason := .rateLimit }
+    }] }
+  syncCooldownsFromHealthTracker expiredMsTracker expiredMsLegacyRef coolNow
+  if !(← expiredMsLegacyRef.get).isEmpty || !(← snapshotActiveHealthCooldowns expiredMsTracker coolNow).isEmpty then
+    failures := failures.push "C4-1: expired ms cooldown must expire in both tracker and legacy mirror"
+  expiredMsTracker.health.atomically do
+    modify fun s => { s with accounts := #[{
+      accountId := "c4-expired-ms", slotId := accountSlotId "c4-expired-ms",
+      cooldown? := some { accountId := "c4-expired-ms", untilEpoch := (coolNow - 10) * 1000, reason := .rateLimit }
+    }] }
+  let expiredMsHits ← IO.mkRef (0 : Nat)
+  let expiredMsOut ← forwardProxyChain
+    { id := "c4-expired-ms-chain", name := "c4-expired-ms",
+      targets := #[{ accountId := "c4-expired-ms", provider := "openai",
+                     baseUrl := "http://127.0.0.1:1", apiKey := "k-exp", modelId := "gpt-5" }] }
+    "POST" "/v1/chat/completions" #[] "{}".toUTF8
+    (mockTransport? := some fun _ => do
+      expiredMsHits.modify (· + 1)
+      return .ok { status := 200, headers := #[], body := "{}".toUTF8 })
+    (healthTracker? := some expiredMsTracker)
+    (nowEpoch? := some coolNow)
+  if expiredMsOut.status != 200 || (← expiredMsHits.get) != 1 then
+    failures := failures.push s!"C4-1: expired ms cooldown wedged forwardProxyChain into status={expiredMsOut.status} hits={← expiredMsHits.get}"
+  -- Regression: stepHealthAttemptPure with ms nowEpoch & ms rec0.cooldown?.untilEpoch must preserve active cooldown normalized to seconds
+  let stepMsNow : UInt64 := coolNow * 1000
+  let stepMsUntil : UInt64 := (coolNow + 180) * 1000
+  let stepMsAcct := "c4-step-ms"
+  let stepMsHst : ProviderHealthState := {
+    transientThreshold := 2
+    routeGeneration := 1
+    accounts := #[{
+      accountId := stepMsAcct
+      slotId := accountSlotId stepMsAcct
+      cooldown? := some { accountId := stepMsAcct, untilEpoch := stepMsUntil, reason := .rateLimit }
+    }]
+  }
+  let stepMsSlice : Orb.HarnessCloud.ProviderAttemptSliceState := {
+    firstByteCommitted := 0
+    pinnedAccountId := 0
+    attemptsUsed := 0
+    transientStreak := 0
+    routeGeneration := 1
+    cooldownUntilEpoch := 0
+  }
+  let (stepMsHst1, _, stepMsVerdict1, _) :=
+    stepHealthAttemptPure stepMsHst stepMsSlice stepMsAcct 500 #[] "" false 2 1 stepMsNow
+  let preservedCool? := (stepMsHst1.accounts.find? (·.accountId == stepMsAcct)).bind (·.cooldown?)
+  if stepMsVerdict1 != 2 || preservedCool?.map (·.untilEpoch) != some (coolNow + 180) then
+    failures := failures.push s!"C4-1: stepHealthAttemptPure dropped or failed to normalize active ms cooldown: verdict={stepMsVerdict1} until={preservedCool?.map (·.untilEpoch)}"
+  let (stepMsHst2, _, _, _) :=
+    stepHealthAttemptPure { stepMsHst with accounts := #[] } stepMsSlice stepMsAcct 429 #[("Retry-After", "60")] "" false 2 1 stepMsNow
+  let trippedCool? := (stepMsHst2.accounts.find? (·.accountId == stepMsAcct)).bind (·.cooldown?)
+  if trippedCool?.map (·.untilEpoch) != some (coolNow + 60) then
+    failures := failures.push s!"C4-1: stepHealthAttemptPure mixed ms nowEpoch with sec cooldown: got {trippedCool?.map (·.untilEpoch)}"
+  let (_, _, expiredSliceVerdict, _) :=
+    stepHealthAttemptPure { stepMsHst with accounts := #[] } { stepMsSlice with cooldownUntilEpoch := (coolNow - 10) * 1000 } stepMsAcct 200 #[] "" false 2 1 coolNow
+  if expiredSliceVerdict != 1 then
+    failures := failures.push s!"C4-1: stepHealthAttemptPure failed to normalize slice.cooldownUntilEpoch: verdict={expiredSliceVerdict}"
+  let (_, _, streamCutCool?) :=
+    stepStreamCutHealthPure { transientThreshold := 1, routeGeneration := 1, accounts := #[] } stepMsAcct 0 stepMsNow
+  match streamCutCool? with
+  | some c =>
+    if c.untilEpoch ≤ coolNow || c.untilEpoch ≥ Orb.HarnessCloudSpec.epochMsThreshold then
+      failures := failures.push s!"C4-1: stepStreamCutHealthPure mixed ms nowEpoch with sec cooldown: until={c.untilEpoch}"
+  | none =>
+    failures := failures.push "C4-1: stepStreamCutHealthPure failed to emit cooldown on threshold trip"
+  let msNowCoolTracker ← newProviderHealthTracker
+  msNowCoolTracker.health.atomically do
+    modify fun s => { s with accounts := #[{
+      accountId := stepMsAcct, slotId := accountSlotId stepMsAcct,
+      cooldown? := some { accountId := stepMsAcct, untilEpoch := coolNow + 90, reason := .rateLimit }
+    }] }
+  let msNowOut ← forwardProxyChain
+    { id := "c4-ms-now-chain", name := "c4-ms-now",
+      targets := #[{ accountId := stepMsAcct, provider := "openai",
+                     baseUrl := "http://127.0.0.1:1", apiKey := "k-ms", modelId := "gpt-5" }] }
+    "POST" "/v1/chat/completions" #[] "{}".toUTF8
+    (mockTransport? := some fun _ => pure (.ok { status := 200, headers := #[], body := "{}".toUTF8 }))
+    (healthTracker? := some msNowCoolTracker)
+    (nowEpoch? := some stepMsNow)
+  if msNowOut.status != 429 || lookupHeader? msNowOut.headers "retry-after" != some "90" then
+    failures := failures.push s!"C4-1: forwardProxyChain failed to normalize ms nowEpoch?: status={msNowOut.status} ra={lookupHeader? msNowOut.headers "retry-after"}"
+
+  -- 2. Deleted/disabled explicit account pin never resolves sibling (`52e16ef9a`)
+  let siblingHp : HydratedProvider := { (default : HydratedProvider) with
+    id := "c4-sibling", providerType := "openai", enabled := true, hasApiKey := true, apiKey := "k-sib" }
+  let disabledPinHp : HydratedProvider := { siblingHp with id := "c4-disabled-pin", enabled := false }
+  let activePinHp : HydratedProvider := { siblingHp with id := "c4-active-pin", enabled := true }
+  let deletedPinChainJson := renderCompact (.arr #[.obj #[
+    ("provider_id", .str "openai"), ("account_id", .str "c4-deleted-pin"), ("model_id", .str "gpt-5")]])
+  let disabledPinChainJson := renderCompact (.arr #[.obj #[
+    ("provider_id", .str "openai"), ("account_id", .str "c4-disabled-pin"), ("model_id", .str "gpt-5")]])
+  let activePinChainJson := renderCompact (.arr #[.obj #[
+    ("provider_id", .str "openai"), ("account_id", .str " c4-active-pin "), ("model_id", .str "gpt-5")]])
+  let defaultPinChainJson := renderCompact (.arr #[.obj #[
+    ("provider_id", .str "openai"), ("account_id", .str "  DEFAULT  "), ("model_id", .str "gpt-5")]])
+  if !(parseChainTargetsJson deletedPinChainJson #[] #[siblingHp]).isEmpty then
+    failures := failures.push "C4-2: deleted explicit pin in saved chain must never fall back to provider sibling"
+  if !(parseChainTargetsJson disabledPinChainJson #[] #[disabledPinHp, siblingHp]).isEmpty then
+    failures := failures.push "C4-2: disabled explicit pin in saved chain must never fall back to provider sibling"
+  if (parseChainTargetsJson activePinChainJson #[] #[activePinHp, siblingHp]).map (·.accountId) != #["c4-active-pin"] then
+    failures := failures.push "C4-2: trimmed enabled explicit pin in saved chain must resolve its own account"
+  if (parseChainTargetsJson defaultPinChainJson #[] #[siblingHp]).isEmpty then
+    failures := failures.push "C4-2: case-insensitive default selector in saved chain must resolve enabled provider sibling"
+  let pinTargets : Array ProviderTarget := #[
+    { accountId := "c4-disabled-pin", provider := "OpenAI", baseUrl := "http://127.0.0.1:1", apiKey := "k-dis", modelId := "gpt-5" },
+    { accountId := "c4-sibling", provider := "OpenAI", baseUrl := "http://127.0.0.1:1", apiKey := "k-sib", modelId := "gpt-5" }
+  ]
+  if (resolvePinnedTarget "c4-deleted-pin" "openai" pinTargets).isSome then
+    failures := failures.push "C4-2: Proxy.resolvePinnedTarget must return none for deleted pin"
+  if (resolvePinnedTarget "c4-disabled-pin" "openai" pinTargets #["c4-disabled-pin"]).isSome then
+    failures := failures.push "C4-2: Proxy.resolvePinnedTarget must return none for disabled pin without sibling fallback"
+  if (resolvePinnedTarget "  DEFAULT " "openai" pinTargets #["c4-disabled-pin"]).map (·.accountId) != some "c4-sibling" then
+    failures := failures.push "C4-2: Proxy.resolvePinnedTarget must match providerType case-insensitively for default selector"
+  if (resolvePinnedTarget "c4-active-pin" "openai" #[]).isSome ||
+     (resolvePinnedTarget "default" "openai" #[]).isSome then
+    failures := failures.push "C4-2: Proxy.resolvePinnedTarget must return none on empty candidate array"
+  let pinHits ← IO.mkRef (0 : Nat)
+  let pinOut ← forwardProxyChain { id := "c4-pin-chain", name := "c4-pin", targets := pinTargets }
+    "POST" "/v1/chat/completions" #[] "{}".toUTF8
+    (mockTransport? := some fun _ => do
+      pinHits.modify (· + 1)
+      return .ok { status := 200, headers := #[], body := "{}".toUTF8 })
+    (pinnedAccount? := some "c4-deleted-pin")
+  if pinOut.status != 503 || (← pinHits.get) != 0 then
+    failures := failures.push s!"C4-2: forwardProxyChain with deleted explicit pin must fail closed with 0 hits, got status={pinOut.status} hits={← pinHits.get}"
+  -- Regression: explicit pin at index >= 16 must NOT be dropped by capProxyTargets
+  let mut deepTargets : Array ProviderTarget := #[]
+  for i in [0:20] do
+    deepTargets := deepTargets.push {
+      accountId := s!"c4-deep-{i}", provider := "openai",
+      baseUrl := "http://127.0.0.1:1", apiKey := "k-deep", modelId := "gpt-5"
+    }
+  let deepHitAcct ← IO.mkRef ""
+  let deepOut ← forwardProxyChain { id := "c4-deep-chain", name := "c4-deep", targets := deepTargets }
+    "POST" "/v1/chat/completions" #[] "{}".toUTF8
+    (mockTransport? := some fun tgt => do
+      deepHitAcct.set tgt.accountId
+      return .ok { status := 200, headers := #[], body := "{}".toUTF8 })
+    (pinnedAccount? := some "c4-deep-18")
+  if deepOut.status != 200 || (← deepHitAcct.get) != "c4-deep-18" then
+    failures := failures.push s!"C4-2: explicit pin at index 18 must resolve before capProxyTargets, got status={deepOut.status} acct={← deepHitAcct.get}"
+  -- Regression: explicit pin disabled in healthTracker must fail closed (503), never sibling fallback
+  let disabledPinTracker ← newProviderHealthTracker
+  disabledPinTracker.health.atomically do
+    modify fun s => { s with accounts := #[{
+      accountId := "c4-disabled-pin", slotId := accountSlotId "c4-disabled-pin", disabledByProvider := true
+    }] }
+  let disPinHits ← IO.mkRef (0 : Nat)
+  let disPinOut ← forwardProxyChain { id := "c4-dis-pin-chain", name := "c4-dis-pin", targets := pinTargets }
+    "POST" "/v1/chat/completions" #[] "{}".toUTF8
+    (mockTransport? := some fun _ => do
+      disPinHits.modify (· + 1)
+      return .ok { status := 200, headers := #[], body := "{}".toUTF8 })
+    (healthTracker? := some disabledPinTracker)
+    (pinnedAccount? := some "c4-disabled-pin")
+  if disPinOut.status != 503 || (← disPinHits.get) != 0 then
+    failures := failures.push s!"C4-2: disabled explicit pin must fail closed 503 with 0 hits, got status={disPinOut.status} hits={← disPinHits.get}"
+
+  -- 3. Member account edit strictly preserves `globalEnabled` and `ownerRole` (`85ba29c22`)
+  let govDisabled := projectMemberGovernanceState disabledPinHp (some true)
+    (requestedGlobalEnabled? := some true) (requestedOwnerRole? := some "member") (displayName? := some " Member Alias ")
+  if govDisabled.globalEnabled != false || govDisabled.ownerRole != "admin" ||
+     govDisabled.userEnabled != true || govDisabled.displayName != "Member Alias" then
+    failures := failures.push s!"C4-3: member edit overwrote globalEnabled/ownerRole on disabled account: {repr govDisabled}"
+  let govEnabled := projectMemberGovernanceState siblingHp (some false)
+    (requestedGlobalEnabled? := some false) (requestedOwnerRole? := some "member")
+  if govEnabled.globalEnabled != true || govEnabled.ownerRole != "admin" || govEnabled.userEnabled != false then
+    failures := failures.push s!"C4-3: member opt-out overwrote globalEnabled/ownerRole: {repr govEnabled}"
+  let memberRendered := renderMemberHydratedProviderJv disabledPinHp "OpenAI 1" (some true)
+  if memberRendered.fieldBool? "globally_enabled" != some false ||
+     memberRendered.fieldBool? "user_enabled" != some true ||
+     memberRendered.fieldBool? "effective_enabled" != some false ||
+     memberRendered.fieldStr? "name" != some "OpenAI 1" then
+    failures := failures.push "C4-3: renderMemberHydratedProviderJv must derive governance fields via projectMemberGovernanceState"
+
+  -- 4. Single-cooling-target 429 immediate fail-fast (`#2260`)
+  let singleTarget : ProviderTarget := {
+    accountId := "c4-single-cool", provider := "anthropic",
+    baseUrl := "http://127.0.0.1:1", apiKey := "k-cool", modelId := "claude-opus-5-5"
+  }
+  let singleChain : RoutingChain := { id := "c4-single", name := "c4-single", targets := #[singleTarget] }
+  let coolPlan := planChain singleChain #[{ accountId := "c4-single-cool", untilEpoch := coolNow + 120, reason := .rateLimit }] coolNow
+  if coolPlan.retryDecision coolNow != .failFast429 120 then
+    failures := failures.push s!"C4-4: single cooling target must classify as failFast429 120, got {repr (coolPlan.retryDecision coolNow)}"
+  let coolTracker ← newProviderHealthTracker
+  coolTracker.health.atomically do
+    modify fun s => { s with accounts := #[{
+      accountId := "c4-single-cool", slotId := accountSlotId "c4-single-cool",
+      cooldown? := some { accountId := "c4-single-cool", untilEpoch := coolNow + 90, reason := .rateLimit }
+    }] }
+  let singleHits ← IO.mkRef (0 : Nat)
+  let coolOut ← forwardProxyChain singleChain "POST" "/v1/messages" #[] "{}".toUTF8
+    (mockTransport? := some fun _ => do
+      singleHits.modify (· + 1)
+      return .ok { status := 200, headers := #[], body := "{}".toUTF8 })
+    (healthTracker? := some coolTracker)
+    (nowEpoch? := some coolNow)
+  if coolOut.status != 429 || (← singleHits.get) != 0 ||
+     lookupHeader? coolOut.headers "retry-after" != some "90" then
+    failures := failures.push s!"C4-4: single cooling target forwardProxyChain must fail fast 429 with Retry-After=90 and 0 hits, got status={coolOut.status} hits={← singleHits.get} ra={lookupHeader? coolOut.headers "retry-after"}"
+  -- Regression: when all cooling targets have .usageLimit, forwardProxyChain preserves usageLimitReply
+  let usageLimitTracker ← newProviderHealthTracker
+  usageLimitTracker.health.atomically do
+    modify fun s => { s with accounts := #[{
+      accountId := "c4-single-cool", slotId := accountSlotId "c4-single-cool",
+      cooldown? := some { accountId := "c4-single-cool", untilEpoch := coolNow + 600, reason := .usageLimit, label := "5-hour window" }
+    }] }
+  let ulOut ← forwardProxyChain singleChain "POST" "/v1/messages" #[] "{}".toUTF8
+    (mockTransport? := some fun _ => pure (.ok { status := 200, headers := #[], body := "{}".toUTF8 }))
+    (healthTracker? := some usageLimitTracker)
+    (nowEpoch? := some coolNow)
+  let ulBodyStr := String.fromUTF8? ulOut.body |>.getD ""
+  if ulOut.status != 429 || lookupHeader? ulOut.headers "retry-after" != some "600" ||
+     !containsSubstring ulBodyStr "usage_limit_reached" then
+    failures := failures.push s!"C4-4: forwardProxyChain must preserve usageLimitReply when all cooling targets are usageLimit, got status={ulOut.status} body={ulBodyStr}"
+
+  -- 5. Dual-store atomic cooldown clear (`#2282` / `#2159`)
+  let dualTracker ← newProviderHealthTracker
+  let dualLegacyRef ← IO.mkRef #[
+    { accountId := "c4-dual-target", untilEpoch := coolNow + 600, reason := .rateLimit },
+    { accountId := "c4-dual-other", untilEpoch := coolNow + 600, reason := .rateLimit }
+  ]
+  dualTracker.health.atomically do
+    modify fun s => { s with accounts := #[
+      { accountId := "c4-dual-target", slotId := accountSlotId "c4-dual-target", parkedQuota := true,
+        cooldown? := some { accountId := "c4-dual-target", untilEpoch := coolNow + 600, reason := .rateLimit } },
+      { accountId := "c4-dual-other", slotId := accountSlotId "c4-dual-other",
+        cooldown? := some { accountId := "c4-dual-other", untilEpoch := coolNow + 600, reason := .rateLimit } }
+    ] }
+  clearAccountCooldowns (some dualTracker) dualLegacyRef (· == "c4-dual-target")
+  let postPrimary ← snapshotActiveHealthCooldowns dualTracker coolNow
+  let postSecondary ← dualLegacyRef.get
+  let postDual : Orb.HarnessCloudSpec.DualCooldownStore := {
+    primary := postPrimary.toList.map fun c => { accountId := c.accountId, untilEpoch := Orb.HarnessCloudSpec.normalizeEpochSec c.untilEpoch }
+    secondary := postSecondary.toList.map fun c => { accountId := c.accountId, untilEpoch := Orb.HarnessCloudSpec.normalizeEpochSec c.untilEpoch }
+  }
+  if Orb.HarnessCloudSpec.hasCoolingEntry postDual (· == "c4-dual-target") then
+    failures := failures.push "C4-5: clearAccountCooldowns left a stale cooling entry in primary or secondary store"
+  if !postPrimary.any (·.accountId == "c4-dual-other") || !postSecondary.any (·.accountId == "c4-dual-other") then
+    failures := failures.push "C4-5: clearAccountCooldowns must preserve unrelated account cooldowns in both stores"
+  return failures
+
 def run : IO Unit := do
   checkNativeCanary
   let fixtureRaw ← IO.FS.readFile "shared/orb-spec/fixtures/provider-response-contract.json"
@@ -5425,6 +5716,7 @@ def run : IO Unit := do
       failures := failures ++ (← routingCatalogContract app root jwt now)
       failures := failures ++ (← routingChainProbeContract app jwt now)
       failures := failures ++ (← customDiscoveryContract app jwt now)
+      failures := failures ++ (← c4ProviderCooldownAndEpochContract)
       let r8Now ← nowEpoch
       let r8Jwt := mintSessionTokenV2 cfg.jwtSecret admin.id admin.role admin.sessionEpoch (r8Now + 3600)
       let r8MemberJwt := mintSessionTokenV2 cfg.jwtSecret member.id member.role member.sessionEpoch (r8Now + 3600)

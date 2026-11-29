@@ -53,13 +53,16 @@ function shorten(e: Record<string, unknown>, max: number) {
  return {...e, content: `${content.slice(0, head)}\n… ${content.length - max} bytes omitted …\n${content.slice(-tail)}`, metadata: {truncated: true, full_bytes: content.length}};
 }
 type Stream = {res: http.ServerResponse};
-export type Core = {url: string; counts: Map<string, number>; unknown: Set<string>; push: (event: string, data: unknown) => void; close: () => Promise<void>};
+export type Core = {url: string; counts: Map<string, number>; bytes: Map<string, number>; unknown: Set<string>; push: (event: string, data: unknown) => void; close: () => Promise<void>};
 
 export async function startCore(events = longEvents(), port = 0): Promise<Core> {
- const counts = new Map<string, number>(), unknown = new Set<string>(), streams: Stream[] = [];
+ const counts = new Map<string, number>(), bytes = new Map<string, number>(), unknown = new Set<string>(), streams: Stream[] = [];
  const ms = missions(), ps = projects();
- const json = (res: http.ServerResponse, body: unknown, headers: Record<string, string> = {}) => {
-  res.writeHead(200, {'Content-Type': 'application/json', ...headers}); res.end(JSON.stringify(body));
+ const json = (res: http.ServerResponse, body: unknown, headers: Record<string, string> = {}, key?: string) => {
+  const payload = Buffer.from(JSON.stringify(body));
+  if (key) bytes.set(key, (bytes.get(key) ?? 0) + payload.length);
+  res.writeHead(200, {'Content-Type': 'application/json', 'Content-Length': String(payload.length), ...headers});
+  res.end(payload);
  };
  const server = http.createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -70,6 +73,7 @@ export async function startCore(events = longEvents(), port = 0): Promise<Core> 
   const url = new URL(req.url!, 'http://x'), path = url.pathname;
   const key = path.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, ':id');
   counts.set(key, (counts.get(key) ?? 0) + 1);
+  const reply = (body: unknown, headers: Record<string, string> = {}) => json(res, body, headers, key);
   if (path === '/api/control/stream') {
    res.writeHead(200, {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache'});
    res.write(': open\n\n');
@@ -90,25 +94,25 @@ export async function startCore(events = longEvents(), port = 0): Promise<Core> 
    const seqs = page.map(e => e.sequence as number);
    const headers: Record<string, string> = {'X-Orb-Events-Protocol': '1', 'X-Has-More': String(more), 'X-Max-Sequence': String(rows.length)};
    if (seqs.length) { headers['X-Page-Max-Sequence'] = String(Math.max(...seqs)); headers['X-Next-Cursor'] = String(since === null ? Math.min(...seqs) : Math.max(...seqs)); }
-   return json(res, page, headers);
+   return reply(page, headers);
   }
   const call = path.match(/\/tool-calls\/([^/]+)$/);
-  if (call) return json(res, events.filter(e => e.tool_call_id === decodeURIComponent(call[1])));
+  if (call) return reply(events.filter(e => e.tool_call_id === decodeURIComponent(call[1])));
   const project = url.searchParams.get('project');
-  if (path === '/api/projects') return json(res, {projects: ps});
-  if (path === '/api/control/missions') return json(res, project ? ms.filter(m => m.project === project) : ms);
-  if (path.startsWith('/api/control/missions/') && path.split('/').length === 5) return json(res, ms.find(m => m.id === path.split('/')[4]) ?? ms[0]);
-  if (path.endsWith('/files')) return json(res, {entries: []});
-  if (path.endsWith('/crons')) return json(res, {jobs: []});
-  if (path.includes('/controller')) return json(res, {job: null, runs: []});
-  if (path === '/api/providers/backend-models') return json(res, {backends: {}});
-  if (/queue|backends|remote-nodes|automations|approval/.test(path)) return json(res, path.includes('approval') ? {items: []} : []);
+  if (path === '/api/projects') return reply({projects: ps});
+  if (path === '/api/control/missions') return reply(project ? ms.filter(m => m.project === project) : ms);
+  if (path.startsWith('/api/control/missions/') && path.split('/').length === 5) return reply(ms.find(m => m.id === path.split('/')[4]) ?? ms[0]);
+  if (path.endsWith('/files')) return reply({entries: []});
+  if (path.endsWith('/crons')) return reply({jobs: []});
+  if (path.includes('/controller')) return reply({job: null, runs: []});
+  if (path === '/api/providers/backend-models') return reply({backends: {}});
+  if (/queue|backends|remote-nodes|automations|approval/.test(path)) return reply(path.includes('approval') ? {items: []} : []);
   unknown.add(key);
-  return json(res, {});
+  return reply({});
  });
  await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
  return {
-  url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, counts, unknown,
+  url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, counts, bytes, unknown,
   push: (event, data) => { for (const s of streams) s.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); },
   close: () => { for (const s of streams) s.res.end(); server.closeAllConnections(); return new Promise(r => server.close(() => r())); },
  };

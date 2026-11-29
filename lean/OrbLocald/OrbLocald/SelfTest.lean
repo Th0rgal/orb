@@ -1267,6 +1267,7 @@ private def runDesktopReliabilityParityChecksPart1 (pDir : System.FilePath) (val
             let tStart ← IO.monoMsNow
             stSseLive.modify fun s =>
               s.publishChannelEvent "local_interaction" (.obj #[("text", .str "fast-ping")]) (some "live-sse")
+            notifySseWakeups
             if let .ok () ← LeanSys.Posix.pollReadable cfd 200 then
               let rx ← LeanSys.Posix.readStreamChunk cfd 1024
               let elapsed := (← IO.monoMsNow) - tStart

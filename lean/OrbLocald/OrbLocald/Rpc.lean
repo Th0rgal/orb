@@ -950,12 +950,13 @@ def LocaldState.drainSseSubscriber (st : LocaldState) (sid : Nat) : (Array JVal 
       let nextSubs := st.sseSubscribers.map fun (id, cur) => if id == sid then (id, #[]) else (id, cur)
       (q, { st with sseSubscribers := nextSubs })
 
-private initialize sseWakeFds : IO.Ref (Array (Nat × LeanSys.Posix.Fd)) ← IO.mkRef #[]
+private initialize sseWakeFds : Std.Mutex (Array (Nat × LeanSys.Posix.Fd)) ← Std.Mutex.new #[]
 
-def notifySseWakeups : IO Unit := do
-  let fds ← sseWakeFds.get
-  for (_, wfd) in fds do
-    discard <| LeanSys.Posix.writeAll wfd (ByteArray.mk #[1]) false
+def notifySseWakeups : IO Unit :=
+  sseWakeFds.atomically do
+    let fds ← get
+    for (_, wfd) in fds do
+      discard <| LeanSys.Posix.writeAll wfd (ByteArray.mk #[1]) false
 
 /-- Validate loopback host + ≥32-byte non-placeholder per-launch bearer token via `verifyLocaldRpcAuth`. -/
 def checkRpcAuth (remoteHost : String) (providedToken : String) (expectedToken : String) : Bool :=
@@ -8081,9 +8082,10 @@ def streamLocalEventsSse (stRef : IO.Ref LocaldState) (clientFd : LeanSys.Posix.
     "Connection: close\r\n\r\n: ready\n\n"
   let sid ← stRef.modifyGet LocaldState.registerSseSubscriber
   let wakePipe? ← OrbBin.PosixExt.createWakePipe
-  if let some (_, wfd) := wakePipe? then
-    sseWakeFds.modify (·.push (sid, wfd))
   try
+    if let some (_, wfd) := wakePipe? then
+      sseWakeFds.atomically do
+        modify (·.push (sid, wfd))
     match ← LeanSys.Posix.writeAll clientFd head.toUTF8 false with
     | .error _ => return ()
     | .ok _ =>
@@ -8143,9 +8145,10 @@ def streamLocalEventsSse (stRef : IO.Ref LocaldState) (clientFd : LeanSys.Posix.
                 alive := false
   finally
     if let some (rfd, wfd) := wakePipe? then
-      sseWakeFds.modify (·.filter fun (id, _) => id != sid)
-      discard <| LeanSys.Posix.closeFd rfd
-      discard <| LeanSys.Posix.closeFd wfd
+      sseWakeFds.atomically do
+        modify (·.filter fun (id, _) => id != sid)
+        discard <| LeanSys.Posix.closeFd wfd
+        discard <| LeanSys.Posix.closeFd rfd
     stRef.modify (·.unregisterSseSubscriber sid)
 
 end OrbLocald.Rpc
