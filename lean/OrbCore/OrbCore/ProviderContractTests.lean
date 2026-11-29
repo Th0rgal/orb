@@ -5418,7 +5418,23 @@ private def c4ProviderCooldownAndEpochContract : IO (Array String) := do
     failures := failures.push "C4-5: clearAccountCooldowns must preserve unrelated account cooldowns in both stores"
   return failures
 
+/-- `orb-deploy` runs this suite on the production host. A test that sets a fixture management key
+    without its own sidecar URL must not reach the real CLIProxyAPI on 8317 (five wrong keys ban
+    127.0.0.1 and lock production Core out of the sidecar). -/
+def checkHermeticSidecarDefault : IO Unit := do
+  let prior ← IO.getEnv "CLI_PROXY_API_BASE_URL"
+  unsetenvVar "CLI_PROXY_API_BASE_URL"
+  try
+    let base ← resolveCliProxyBaseUrl
+    if base != hermeticCliProxyBaseUrl then
+      throw (IO.userError s!"hermetic tests must not default to a live CLIProxyAPI sidecar, got {base}")
+  finally
+    match prior with
+    | some v => setenvVar "CLI_PROXY_API_BASE_URL" v
+    | none => unsetenvVar "CLI_PROXY_API_BASE_URL"
+
 def run : IO Unit := do
+  checkHermeticSidecarDefault
   checkNativeCanary
   let fixtureRaw ← IO.FS.readFile "shared/orb-spec/fixtures/provider-response-contract.json"
   let .ok fixture := OrbBin.Json.parse fixtureRaw
