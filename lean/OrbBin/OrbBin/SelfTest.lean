@@ -1104,6 +1104,42 @@ def runOpenCodeAcpTests : IO Unit := do
     (bindFlagPromptArg "-p" "--help") #["-p", "--help"]
   assertEq "bindFlagPromptArg emits -- pair for POSIX separator"
     (bindFlagPromptArg "--" "--model foo") #["--", "--model foo"]
+  assertEq "parseOpenCodeAcpChildStatus? parses _opencode/session/child_update created"
+    (parseOpenCodeAcpChildStatus? (.obj #[
+      ("method", .str "_opencode/session/child_update"),
+      ("params", .obj #[("type", .str "status"), ("childSessionId", .str "ses_c1"), ("status", .str "created")])]))
+    (some ("ses_c1", "created"))
+  assertEq "parseOpenCodeAcpChildStatus? parses unprefixed opencode/session/child_update completed"
+    (parseOpenCodeAcpChildStatus? (.obj #[
+      ("method", .str "opencode/session/child_update"),
+      ("params", .obj #[("type", .str "status"), ("childSessionId", .str "ses_c1"), ("status", .str "completed")])]))
+    (some ("ses_c1", "completed"))
+  assertEq "parseOpenCodeAcpChildStatus? ignores non-status child updates"
+    (parseOpenCodeAcpChildStatus? (.obj #[
+      ("method", .str "_opencode/session/child_update"),
+      ("params", .obj #[("type", .str "update"), ("childSessionId", .str "ses_c1")])]))
+    none
+  let oc1 := updateOpenCodeAcpChildren #[] "ses_c1" "created"
+  let oc2 := updateOpenCodeAcpChildren (updateOpenCodeAcpChildren oc1 "ses_c2" "created") "ses_c1" "running"
+  assertEq "updateOpenCodeAcpChildren tracks deduplicated live children" oc2 #["ses_c1", "ses_c2"]
+  assertEq "updateOpenCodeAcpChildren drains completed and failed children"
+    (updateOpenCodeAcpChildren (updateOpenCodeAcpChildren oc2 "ses_c1" "completed") "ses_c2" "failed") #[]
+  assertEq "extractOpenCodeBgShellId? extracts shell ID from content text"
+    (extractOpenCodeBgShellId? (.obj #[
+      ("sessionUpdate", .str "tool_call_update"),
+      ("content", .arr #[.obj #[("type", .str "text"),
+        ("text", .str "Command moved to the background (shell ID: sh_22417a659001Fc1WhMzzPd49an).\nOutput is streaming to: /tmp/out")]])]))
+    (some "sh_22417a659001Fc1WhMzzPd49an")
+  assertEq "extractOpenCodeBgShellId? extracts shell ID from rawOutput.shellID"
+    (extractOpenCodeBgShellId? (.obj #[
+      ("sessionUpdate", .str "tool_call_update"),
+      ("rawOutput", .obj #[("shellID", .str "sh_abc123")])]))
+    (some "sh_abc123")
+  assertEq "extractOpenCodeBgShellId? returns none for foreground shell output"
+    (extractOpenCodeBgShellId? (.obj #[
+      ("sessionUpdate", .str "tool_call_update"),
+      ("content", .arr #[.obj #[("type", .str "text"), ("text", .str "BUILD SUCCESSFUL")]])]))
+    none
 
   let goalAcpBin := tmpDir / "mock-opencode-goal-acp.py"
   let goalPromptLog := tmpDir / "mock-goal-prompts.log"
