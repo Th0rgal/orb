@@ -321,8 +321,8 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
   discard <| tickContinuationScheduler store none none none sup none root (some countChildParentLaunch) (some (t + 6))
   check (← childParentFired.get) "child_mission_terminal fires once child mission settles to awaiting_user"
   -- Client-placed parent with `child_mission_terminal` is exposed via `/api/control/local-wakeups` and claimed atomically.
-  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,working_directory,run_generation,created_at,updated_at) " ++
-    "VALUES('m-parent-client','local-parent','awaiting_user','opencode','client','/tmp/local-ws',1,'t0','t0');")
+  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,working_directory,owner_user_id,run_generation,created_at,updated_at) " ++
+    "VALUES('m-parent-client','local-parent','awaiting_user','opencode','client','/tmp/local-ws','admin',1,'t0','t0');")
   sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,parent_mission_id,run_generation,created_at,updated_at) " ++
     "VALUES('m-child-for-client','child','active','opencode','managed','m-parent-client',1,'t0','t0');")
   let .ok _ ← registerContinuation store
