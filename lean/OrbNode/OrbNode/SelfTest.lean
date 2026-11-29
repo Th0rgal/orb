@@ -2060,6 +2060,32 @@ def runTests : IO UInt32 := do
   let randN ← IO.rand 100000 999999
   let tmpRoot := s!"/tmp/orb-node-selftest-{randN}-{nowEp}"
   IO.FS.createDirAll tmpRoot
+  do
+    let accelRoot := s!"{tmpRoot}/accel-env"
+    IO.FS.createDirAll accelRoot
+    setenvVar "CUDA_HOME" "/usr/local/cuda"
+    setenvVar "COLAB_GPU" "1"
+    setenvVar "COLAB_TPU_ADDR" "10.0.0.2:8470"
+    setenvVar "PJRT_DEVICE" "TPU"
+    setenvVar "LD_LIBRARY_PATH" "/tmp/should-not-propagate"
+    setenvVar "ORB_UNRELATED_TEST_VAR" "secret-value"
+    try
+      let envs ← prepareSharedMissionEnv accelRoot accelRoot
+      let lookup (k : String) : Option String := (envs.find? (fun (ek, _) => ek == k)).map Prod.snd
+      check "prepareSharedMissionEnv propagates allowlisted CUDA/Colab/TPU accelerator env vars"
+        (lookup "CUDA_HOME" == some "/usr/local/cuda" &&
+         lookup "COLAB_GPU" == some "1" &&
+         lookup "COLAB_TPU_ADDR" == some "10.0.0.2:8470" &&
+         lookup "PJRT_DEVICE" == some "TPU")
+      check "prepareSharedMissionEnv does not propagate LD_LIBRARY_PATH or unrelated env vars"
+        ((lookup "LD_LIBRARY_PATH").isNone && (lookup "ORB_UNRELATED_TEST_VAR").isNone)
+    finally
+      unsetenvVar "CUDA_HOME"
+      unsetenvVar "COLAB_GPU"
+      unsetenvVar "COLAB_TPU_ADDR"
+      unsetenvVar "PJRT_DEVICE"
+      unsetenvVar "LD_LIBRARY_PATH"
+      unsetenvVar "ORB_UNRELATED_TEST_VAR"
   runO12CapacityConfigTests check tmpRoot
   let .ok l0 ← openLedger tmpRoot
     | throw (IO.userError "openLedger l0 failed")

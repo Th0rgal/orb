@@ -204,6 +204,12 @@ def run (root : String) : IO Unit := do
         (scriptText.splitOn "/opt/elan/toolchains").length > 1 &&
         (scriptText.splitOn "PATH=/opt/orb/bin:/opt/elan/bin:").length > 1)
         "orb-node-provision.sh provisions pinned harnesses and /opt/elan for bare lean.ci/Colab guests"
+      check ((scriptText.splitOn "/usr/lib64-nvidia").length > 1 &&
+        (scriptText.splitOn "/etc/ld.so.conf.d/99-colab-nvidia.conf").length > 1 &&
+        (scriptText.splitOn "ldconfig").length > 1 &&
+        (scriptText.splitOn "COLAB_TPU_ADDR").length > 1 &&
+        (scriptText.splitOn "/proc/1/environ").length > 1)
+        "orb-node-provision.sh registers /usr/lib64-nvidia via ldconfig and preserves Colab accelerator env"
   finally
     closeManagedComputeStore mc
 
