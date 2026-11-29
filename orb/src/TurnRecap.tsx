@@ -70,16 +70,29 @@ export function TurnRecap(p: { mission?: Mission; items: StreamItem[]; busy: boo
     if (!p.mission || p.busy || !answered() || !ts || !shouldRequestInboxDigest(cfg, "recap", false, ts)) return;
     requestInboxDigest(p.mission, p.items, ts, 20, "recap");
   });
+  const decisions = createMemo(() => p.mission?.autonomous_decisions ?? []);
+  const summary = createMemo(() => enabled() && answered() ? current() : undefined);
   return (
-    <Show when={enabled() && !p.busy && answered() && current()}>{(d) => (
+    <Show when={!p.busy && (summary() || decisions().length > 0)}>
       <aside class={`turn-recap verdict-${verdict()}`} aria-label="Turn summary">
         <div class="turn-recap-head"><span class="turn-recap-dot" aria-hidden="true" />{tone[verdict()] ?? verdict()}</div>
-        <Show when={outcome()}>{text => <p>{text()}</p>}</Show>
-        <Show when={d().unresolved || d().decision}><p class="dim">{d().decision || d().unresolved}</p></Show>
-        <Show when={verdict() !== "failed" && verdict() !== "interrupted" && d().suggestions?.length}>
-          <div class="turn-recap-actions"><For each={d().suggestions!.slice(0, 2)}>{(s) => <button type="button" class="s-btn sm" title="Put in the message box" onClick={() => p.onDraft(s)}>{s}</button>}</For></div>
+        <Show when={decisions().length > 0}>
+          <ul aria-label="Autonomous decisions">
+            <For each={decisions()}>{decision =>
+              <li>{decision.question} <strong>{decision.chosen}</strong> <span class="dim">({decision.reason === "afk" ? "AFK mode" : "timed out"})</span></li>
+            }</For>
+          </ul>
         </Show>
+        <Show when={summary()}>{d => (
+          <>
+            <Show when={outcome()}>{text => <p>{text()}</p>}</Show>
+            <Show when={d().unresolved || d().decision}><p class="dim">{d().decision || d().unresolved}</p></Show>
+            <Show when={verdict() !== "failed" && verdict() !== "interrupted" && d().suggestions?.length}>
+              <div class="turn-recap-actions"><For each={d().suggestions!.slice(0, 2)}>{(s) => <button type="button" class="s-btn sm" title="Put in the message box" onClick={() => p.onDraft(s)}>{s}</button>}</For></div>
+            </Show>
+          </>
+        )}</Show>
       </aside>
-    )}</Show>
+    </Show>
   );
 }

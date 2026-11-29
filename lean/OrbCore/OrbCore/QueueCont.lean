@@ -40,6 +40,7 @@ def continuationsSchemaSql : String :=
   "trigger_kind TEXT NOT NULL DEFAULT 'time', reason TEXT NOT NULL DEFAULT '', " ++
   "prompt TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL DEFAULT '', " ++
   "job_id TEXT NOT NULL DEFAULT '', dispatch_job_id TEXT NOT NULL DEFAULT '', " ++
+  "decision_payload TEXT NOT NULL DEFAULT '{}', decision_resolution TEXT NOT NULL DEFAULT '{}', " ++
   "source TEXT NOT NULL DEFAULT '', " ++
   "error TEXT NOT NULL DEFAULT '', recurrence TEXT NOT NULL DEFAULT '', " ++
   "stop_after_first INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', " ++
@@ -57,6 +58,8 @@ def queueContAdditiveAlters : Array String := #[
   "ALTER TABLE missions ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE missions ADD COLUMN resume_intent INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE mission_continuations ADD COLUMN dispatch_job_id TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE mission_continuations ADD COLUMN decision_payload TEXT NOT NULL DEFAULT '{}';",
+  "ALTER TABLE mission_continuations ADD COLUMN decision_resolution TEXT NOT NULL DEFAULT '{}';",
   "ALTER TABLE remote_message_queue ADD COLUMN phase INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE remote_message_queue ADD COLUMN claimed_generation INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE remote_message_queue ADD COLUMN claim_boot_epoch INTEGER NOT NULL DEFAULT 0;",
@@ -959,7 +962,7 @@ def carryArmedWakeupsForward
     (missionId : String) (nextGen : Nat) (nowIso : String) : IO Unit := do
   discard <| query
     ("UPDATE mission_continuations SET run_generation=CAST(?2 AS INTEGER), updated_at=?3 WHERE mission_id=?1 AND phase=1 " ++
-     "AND COALESCE(source,'') NOT IN ('empty-turn-retry','transient-turn-retry','antigravity-quota-failover') AND run_generation<CAST(?2 AS INTEGER) " ++
+     "AND COALESCE(source,'') NOT IN ('empty-turn-retry','transient-turn-retry','antigravity-quota-failover','user-decision') AND run_generation<CAST(?2 AS INTEGER) " ++
      "AND run_generation=(SELECT COALESCE(run_generation,1) FROM missions WHERE id=?1);")
     #[missionId, s!"{nextGen}", nowIso]
   discard <| query
@@ -972,7 +975,7 @@ def actOnContinuation
   withImmediateTx st.missionsDb do
     let isoNow := normalizeContinuationIso8601 nowAt nowEpoch
     let rows ← execParamQueryUnlocked st.missionsDb
-      "SELECT c.phase,c.run_generation,c.due_epoch,c.mission_id,m.status,COALESCE(m.run_generation,1),c.request_id FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE c.id=?1;"
+      "SELECT c.phase,c.run_generation,c.due_epoch,c.mission_id,m.status,COALESCE(m.run_generation,1),c.request_id,c.trigger_kind FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE c.id=?1;"
       #[contId]
     let .ok rs := rows | return .error "continuation_select_failed"
     if rs.size ≤ 1 then return .error "continuation_not_found"
@@ -1000,6 +1003,9 @@ def actOnContinuation
       if changesOf crs == 0 then return .error "continuation_cancel_race"
       return .ok (.ok mid)
     else if action == "resume" then
+      let trigger := cell row 7
+      if trigger == "decision_pending" || (trigger.startsWith "decision_" && expectedSnapshot?.isNone) then
+        return .error "decision_choice_required"
       if status == "acknowledged" then return .error "continuation_resume_rejected"
       if phase == 1 && armed < runGen then
         let supAdmit := verifyWakeupContinuationAdmit phase 3 (ownerTerminalOfStatus status) (ownerBusyOfStatus status) armed runGen due nowEpoch
@@ -1257,7 +1263,8 @@ def missionDetailJson
     "COALESCE(m.workspace_name,''),COALESCE(m.agent,''),COALESCE(m.config_profile,''),COALESCE(m.resumable,0)," ++
     "COALESCE(m.history_json,'[]')," ++
     liveChildrenCountSql ++ " AS live_children_count,COALESCE(m.goal_mode,0),COALESCE(m.goal_objective,'')," ++
-    "(SELECT COUNT(*) FROM mission_continuations c WHERE c.mission_id=m.id AND c.source='remote-goal') " ++
+    "(SELECT COUNT(*) FROM mission_continuations c WHERE c.mission_id=m.id AND c.source='remote-goal')," ++
+    autonomousDecisionsSql ++ " AS autonomous_decisions " ++
     "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id=m.id WHERE m.id=?1;"
   let rows ← execParamQuery st.missionsDb sql #[missionId]
   match rows with
@@ -1377,6 +1384,7 @@ def missionDetailJson
       s!"\"state_revision\":{cellNat r 14},\"not_before\":{cellNat r 17},\"resume_intent\":{cellNat r 18}," ++
       s!"\"run_generation\":{cellNat r 19},\"health_verdict\":{jsonEscape verdict}," ++
       s!"\"terminal_evidence\":{evJson},\"continuation\":{contJson},\"tags\":{tagsOut},\"history\":{histOut}," ++
+      s!"\"autonomous_decisions\":{cell r 52}," ++
       s!"\"goal_mode\":{if goalMode then "true" else "false"},\"goal_objective\":{jsonEscape goalObjective},\"goal_iteration\":{cellNat r 51}" ++
       (if goalMode || (!mReason.isEmpty && (status == "interrupted" || status == "failed" || status == "cancelled" || status == "canceled" || status == "not_feasible"))
        then s!",\"terminal_reason\":{jsonEscape mReason}" else "") ++ "}"))

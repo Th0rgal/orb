@@ -1030,6 +1030,8 @@ def McpClient.handleRpc (c : McpClient) (req : JVal) (cancelled : IO.Ref Bool) :
       let isMutating :=
         OrbBin.McpCatalog.isMutatingControlTool toolName ||
         (enrichedArgs.field? "idempotency_key").isSome
+      -- Decision requests return a pending receipt straight away. Core owns the
+      -- continuation, so stdio forwards it without waiting for the user's choice.
       let callBody := JVal.obj #[("name", .str toolName), ("arguments", enrichedArgs)]
       let (transportDropped, reply) ← match (← c.requestDetailed "/api/mcp/call" (some callBody) (some cancelled)) with
         | .ok r => pure (false, r)

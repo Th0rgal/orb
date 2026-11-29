@@ -4,6 +4,7 @@
   (`0 import Lean`, `0 sorryAx`). Never logs or echoes plaintext secret values.
 -/
 import LeanSys
+import Orb.Spec
 import OrbBin.Json
 import OrbBin.PosixExt
 import OrbCore.Store
@@ -1293,6 +1294,180 @@ def mcpRevokePrivilegedAccess (st : CoreStore) (dataRoot : String) (idOrGrantId 
     discard <| writeDataJsonObj dataRoot "privilege_access.json" (doc.setField "requests" (.arr nextReqs))
   return revokedOut?
 
+/-! ## Asynchronous mission decisions -/
+
+private def decisionPreferences (st : CoreStore) (owner : String) : IO JVal := do
+  let rows ← execParamQuery st.askDb
+    ("SELECT value_json FROM inbox_state WHERE user_id='default' AND entry_key='preferences' " ++
+     "UNION ALL SELECT payload_json FROM user_inbox_state WHERE user_id=?1 AND entry_key='preferences';")
+    #[owner]
+  let mut prefs := JVal.obj #[]
+  if let .ok rs := rows then
+    for row in rs.toList.drop 1 do
+      if let .ok j := parse ((row[0]?.getD "")) then
+        for key in ["decisionAutoMode", "decisionTimeoutSeconds"] do
+          if let some value := j.field? key then
+            prefs := prefs.setField key value
+  return prefs
+
+private def decisionMode (prefs : JVal) : String :=
+  if prefs.fieldStr? "decisionAutoMode" == some "afk" then "afk" else "focus"
+
+private def decisionModeView (prefs : JVal) : JVal :=
+  let mode := decisionMode prefs
+  .obj #[("decisionAutoMode", .str mode), ("decisionTimeoutSeconds",
+    if mode == "afk" then JVal.nat 0 else (prefs.field? "decisionTimeoutSeconds").getD (JVal.nat 300))]
+
+private def maxDecisionEpoch : Nat := 9223372036854775807
+
+private def setDecisionMode (st : CoreStore) (owner : String) (args : JVal) : IO (Except String JVal) := do
+  let some mode := args.fieldStr? "decisionAutoMode" | return .error "invalid_decision_mode"
+  if mode != "focus" && mode != "afk" then return .error "invalid_decision_mode"
+  let timeout := if mode == "afk" then 0 else (args.fieldNat? "decisionTimeoutSeconds").getD 300
+  if timeout > maxDecisionEpoch || (mode == "focus" &&
+      (args.field? "decisionTimeoutSeconds").isSome && (args.fieldNat? "decisionTimeoutSeconds").isNone) then
+    return .error "invalid_decision_timeout"
+  let uid? := if owner.isEmpty then none else some owner
+  let .ok body ← readInboxStateJson st uid? | return .error "decision_preferences_read_failed"
+  let .ok state := parse body | return .error "decision_preferences_read_failed"
+  let prefs := (state.field? "preferences").getD (.obj #[])
+  let updated := (prefs.setField "decisionAutoMode" (.str mode)).setField "decisionTimeoutSeconds" (JVal.nat timeout)
+  let client ← newUuidV4
+  let (code, _) ← putInboxState st {
+    key := "preferences", kind := "preferences", payload := renderCompact updated, stamp := 0,
+    clientId := client, mutationSeq := 1,
+    expected := ((state.fieldOrNull "_versions").fieldNat? "preferences").getD 0
+  } uid?
+  if code != 200 then return .error "decision_preferences_write_failed"
+  return .ok (decisionModeView updated)
+
+def requestUserDecision (st : CoreStore) (missionId owner : String) (generation : UInt64)
+    (args : JVal) (now : UInt64) : IO (Except String JVal) := do
+  let some question := args.fieldStr? "question" | return .error "invalid_decision_question"
+  if question.trimAscii.isEmpty then return .error "invalid_decision_question"
+  let some rawOptions := args.fieldArr? "options" | return .error "invalid_decision_options"
+  let mut options : Array String := #[]
+  for value in rawOptions do
+    let some option := value.asStr? | return .error "invalid_decision_options"
+    if option.trimAscii.isEmpty || options.contains option then
+      return .error "invalid_decision_options"
+    options := options.push option
+  let some defaultChoice := args.fieldStr? "default_choice" | return .error "invalid_decision_default"
+  if !options.contains defaultChoice then return .error "invalid_decision_default"
+  let timeout := (args.fieldNat? "timeout_seconds").getD 300
+  if timeout > maxDecisionEpoch || ((args.field? "timeout_seconds").isSome && (args.fieldNat? "timeout_seconds").isNone) then
+    return .error "invalid_decision_timeout"
+  if (args.field? "reversible").isSome && (args.fieldBool? "reversible").isNone then
+    return .error "invalid_decision_reversible"
+  let reversible := (args.fieldBool? "reversible").getD true
+  let prefs ← decisionPreferences st owner
+  let mode := decisionMode prefs
+  let seconds := if mode == "afk" && reversible then 0 else (prefs.fieldNat? "decisionTimeoutSeconds").getD timeout
+  let due := now.toNat + seconds
+  if due > maxDecisionEpoch then return .error "invalid_decision_timeout"
+  let id ← newUuidV4
+  let nowIso := formatEpochIso8601Utc now
+  let payload := JVal.obj #[
+    ("id", .str id), ("kind", .str "decision"), ("mission_id", .str missionId),
+    ("question", .str question), ("options", .arr rawOptions), ("default_choice", .str defaultChoice),
+    ("reversible", .bool reversible), ("due_epoch", JVal.nat due), ("created_at", .str nowIso),
+    ("auto_mode", .str mode), ("status", .str "pending")
+  ]
+  let .ok rows ← execParamQuery st.missionsDb
+    ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,request_id,source,created_at,updated_at,decision_payload) " ++
+     "SELECT ?1,id,run_generation,1,CAST(?2 AS INTEGER),'decision_pending','user_decision',?1,'user-decision',?3,?3,?4 FROM missions " ++
+     "WHERE id=?5 AND owner_user_id=?6 AND run_generation=CAST(?7 AS INTEGER) " ++
+     "AND placement_kind<>'client' AND authority_mode='writer' AND status IN ('active','pending','waiting_background','awaiting_user') " ++
+     "AND NOT EXISTS (SELECT 1 FROM mission_continuations c WHERE c.mission_id=missions.id AND c.run_generation=missions.run_generation " ++
+     "AND c.source='user-decision' AND c.phase IN (1,2)) RETURNING id;")
+    #[id, toString due, nowIso, renderCompact payload, missionId, owner, toString generation]
+    | return .error "decision_store_failed"
+  if rows.size ≤ 1 then return .error "decision_mission_not_eligible"
+  return .ok (.obj #[("id", .str id), ("status", .str "pending"),
+    ("due_epoch", JVal.nat due), ("instruction", .str "Yield this turn. The mission will resume with the selected option.")])
+
+private def pendingDecisionFence : String :=
+  "c.phase=1 AND c.trigger_kind='decision_pending' AND c.run_generation=m.run_generation " ++
+  "AND m.placement_kind<>'client' AND m.status NOT IN ('cancelled','failed','not_feasible','acknowledged','interrupted')"
+
+private def decisionDigest (payload : String) (generation : String) : String :=
+  bytesToHexLower (sha256Bytes (generation ++ ":" ++ payload).toUTF8)
+
+private def listPendingDecisions (st : CoreStore) (owner : String) (operator : Bool) :
+    IO (Except String (Array JVal)) := do
+  let .ok rows ← execParamQuery st.missionsDb
+    ("SELECT c.decision_payload,c.run_generation FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE " ++
+     pendingDecisionFence ++ " AND (?2='1' OR (m.owner_user_id=?1 AND ?1<>'') OR " ++
+     "EXISTS(SELECT 1 FROM mission_shares s WHERE s.mission_id=m.id AND s.user_id=?1 AND ?1<>'')) " ++
+     "ORDER BY c.due_epoch,c.id;") #[owner, if operator then "1" else "0"]
+    | return .error "decision_store_failed"
+  return .ok <| (rows.extract 1 rows.size).filterMap fun row =>
+    let payload := row[0]?.getD ""
+    (parse payload).toOption.map fun j => j.setField "digest" (.str (decisionDigest payload (row[1]?.getD "")))
+
+private def resolveDecisionSql : String :=
+  "UPDATE mission_continuations SET trigger_kind=?2,due_epoch=CAST(?3 AS INTEGER),updated_at=?4," ++
+  "decision_resolution=?5,prompt=?6 WHERE id=?1 AND phase=1 AND trigger_kind='decision_pending' RETURNING id;"
+
+private def resolveDecisionUnlocked (st : CoreStore) (id trigger : String) (now : UInt64)
+    (payload : JVal) (chosen reason : String) : IO (Except String Unit) := do
+  let question := (payload.fieldStr? "question").getD ""
+  let nowIso := formatEpochIso8601Utc now
+  let result := JVal.obj #[("question", .str question), ("chosen", .str chosen),
+    ("reason", .str reason), ("timestamp", .str nowIso)]
+  let prompt := "The pending mission decision was resolved. Continue with this choice:\n" ++ renderCompact result
+  let .ok rows ← execParamQueryUnlocked st.missionsDb resolveDecisionSql
+    #[id, trigger, toString now, nowIso, renderCompact result, prompt] | return .error "decision_store_failed"
+  if rows.size ≤ 1 then return .error "decision_not_pending"
+  return .ok ()
+
+private def answerDecision (st : CoreStore) (owner : String) (operator : Bool)
+    (id : String) (args : JVal) (now : UInt64) : IO (Except String JVal) :=
+  withImmediateTx st.missionsDb do
+    let .ok rows ← execParamQueryUnlocked st.missionsDb
+      ("SELECT c.decision_payload,c.run_generation,c.due_epoch FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE " ++
+       pendingDecisionFence ++ " AND c.id=?1 AND (?3='1' OR (m.owner_user_id=?2 AND ?2<>''));")
+      #[id, owner, if operator then "1" else "0"] | return .error "decision_store_failed"
+    let some row := rows[1]? | return .error "decision_not_pending"
+    let raw := row[0]?.getD ""
+    let .ok payload := parse raw | return .error "decision_store_failed"
+    if (args.field? "expected_digest").isSome &&
+        args.fieldStr? "expected_digest" != some (decisionDigest raw (row[1]?.getD "")) then
+      return .error "decision_digest_mismatch"
+    let reversible := payload.fieldBool? "reversible" == some true
+    if (args.field? "proceed_now").isSome && (args.fieldBool? "proceed_now").isNone then
+      return .error "decision_choice_rejected"
+    let proceed := args.fieldBool? "proceed_now" == some true
+    if proceed && !reversible then return .error "decision_irreversible"
+    let defaultChoice := (payload.fieldStr? "default_choice").getD ""
+    let chosen := if proceed then defaultChoice else (args.fieldStr? "choice").getD ""
+    let options := ((payload.fieldArr? "options").getD #[]).toList.filterMap JVal.asStr?
+    match Orb.Spec.userDecisionOutcome reversible now.toNat ((row[2]?.bind String.toNat?).getD 0) options defaultChoice (.answer chosen) with
+    | .answered choice =>
+      if let .error err ← resolveDecisionUnlocked st id "decision_answer" now payload choice "human" then
+        return .error err
+      return .ok (.obj #[("ok", .bool true), ("id", .str id), ("chosen", .str choice)])
+    | _ => return .error "decision_choice_rejected"
+
+/-- Commit the default before attempting to claim a launch, including while the
+    originating turn is still running. An explicit answer competes for the same row. -/
+def resolveDueUserDecisions (st : CoreStore) (now : UInt64) : IO (Except String Unit) :=
+  withImmediateTx st.missionsDb do
+    let .ok rows ← execParamQueryUnlocked st.missionsDb
+      ("SELECT c.id,c.decision_payload,c.due_epoch FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE " ++
+       pendingDecisionFence ++ " AND json_extract(c.decision_payload,'$.reversible')=1 AND c.due_epoch<=CAST(?1 AS INTEGER) " ++
+       "ORDER BY c.due_epoch,c.id LIMIT 256;") #[toString now] | return .error "decision_store_failed"
+    for row in rows.toList.drop 1 do
+      if let .ok payload := parse (row[1]?.getD "") then
+        let defaultChoice := (payload.fieldStr? "default_choice").getD ""
+        let reversible := payload.fieldBool? "reversible" == some true
+        let due := (row[2]?.bind String.toNat?).getD 0
+        if let .autonomous chosen := Orb.Spec.userDecisionOutcome reversible now.toNat due [] defaultChoice .tick then
+          let reason := if payload.fieldStr? "auto_mode" == some "afk" then "afk" else "timeout"
+          if let .error err ← resolveDecisionUnlocked st (row[0]?.getD "") "decision_timeout" now payload chosen reason then
+            return .error err
+    return .ok ()
+
 /-! ## HTTP Route Dispatcher (`/api/approvals*`, `/api/secrets*`, `/api/bitwarden*`, `/api/mission-access*`, `/api/privilege-access*`) -/
 
 set_option maxHeartbeats 800000 in
@@ -1305,7 +1480,8 @@ def dispatchSecretAndApprovalRoutes?
     (bodyBytes : ByteArray)
     (nowEpochSec : UInt64)
     (approvalHeader : String := "")
-    (onMissionEvent? : Option (String → String → String → IO Unit) := none) : IO (Option (Nat × String × String)) := do
+    (onMissionEvent? : Option (String → String → String → IO Unit) := none)
+    (decisionOwner : String := "") (decisionOperator : Bool := false) : IO (Option (Nat × String × String)) := do
   -- Returns `Option (statusCode × contentType × bodyString)`
   let nowIso := formatEpochIso8601Utc nowEpochSec
   let okJson (code : Nat) (s : String) : Option (Nat × String × String) :=
@@ -1319,7 +1495,7 @@ def dispatchSecretAndApprovalRoutes?
       (cleanPath.startsWith "/api/mission-access/" && cleanPath.endsWith "/approve") ||
       (cleanPath.startsWith "/api/bitwarden/requests/" && cleanPath.endsWith "/approve")) ||
     (method == "DELETE" && cleanPath.startsWith "/api/approvals/devices/") ||
-    (method == "PUT" && cleanPath == "/api/approvals/mode")
+    (method == "PUT" && (cleanPath == "/api/approvals/mode" || cleanPath == "/api/approvals/decision-mode"))
   if needsSignature then
     if !isAdmin then return okJson 403 "{\"error\":\"admin_required\"}"
     let [nonce, deviceId, signature] := approvalHeader.splitOn "."
@@ -1332,6 +1508,35 @@ def dispatchSecretAndApprovalRoutes?
         ((device.fieldStr? "public_key").getD "") signature method _rawTarget bodyBytes nowEpochSec with
     | .error err => return okJson 403 (renderCompact (.obj #[("error", .str err)]))
     | .ok () => pure ()
+
+  if cleanPath == "/api/approvals/decision-mode" then
+    if decisionOwner.isEmpty && !decisionOperator then
+      return okJson 403 "{\"error\":\"decision_access_required\"}"
+    if method == "GET" then
+      return okJson 200 (renderCompact (decisionModeView (← decisionPreferences st decisionOwner)))
+    if method == "PUT" then
+      let .ok args := parseBytes bodyBytes | return okJson 400 "{\"error\":\"invalid_json\"}"
+      match ← setDecisionMode st decisionOwner args with
+      | .ok result => return okJson 200 (renderCompact result)
+      | .error err =>
+        let code := if err == "decision_preferences_write_failed" then 409 else 400
+        return okJson code (renderCompact (.obj #[("error", .str err)]))
+
+  if method == "POST" then
+    if let ["", "api", "approvals", "decisions", id, "answer"] := cleanPath.splitOn "/" then
+      let .ok args := parseBytes bodyBytes | return okJson 400 "{\"error\":\"invalid_json\"}"
+      match ← answerDecision st decisionOwner decisionOperator id args nowEpochSec with
+      | .ok result => return okJson 200 (renderCompact result)
+      | .error err =>
+        let code := if err == "decision_store_failed" then 500 else 409
+        return okJson code (renderCompact (.obj #[("error", .str err)]))
+
+  if method == "GET" && cleanPath == "/api/approvals/queue" && !isAdmin then
+    if decisionOwner.isEmpty then return okJson 403 "{\"error\":\"decision_access_required\"}"
+    let .ok decisions ← listPendingDecisions st decisionOwner false
+      | return okJson 500 "{\"error\":\"decision_store_failed\"}"
+    return okJson 200 (renderCompact (.obj #[("items", .arr decisions),
+      ("preferences", decisionModeView (← decisionPreferences st decisionOwner))]))
 
   -- 1. `/api/approvals/*`
   if cleanPath == "/api/approvals" || cleanPath.startsWith "/api/approvals/" then
@@ -1409,9 +1614,12 @@ def dispatchSecretAndApprovalRoutes?
       let secItems := secPendingRaw.map buildSecretApprovalItem
       let maItems := maPendingRaw.map (fun r => buildMissionAccessApprovalItem r nowIso)
       let paItems := paPendingNorm.map buildPrivilegeApprovalItem
-      let items := paItems ++ secItems ++ maItems
+      let .ok decisionItems ← listPendingDecisions st decisionOwner decisionOperator
+        | return okJson 500 "{\"error\":\"decision_store_failed\"}"
+      let items := paItems ++ secItems ++ maItems ++ decisionItems
       return okJson 200 (renderCompact (.obj #[
         ("items", .arr items),
+        ("preferences", decisionModeView (← decisionPreferences st decisionOwner)),
         ("mode", .str mode)
       ]))
     if method == "POST" && cleanPath == "/api/approvals/approve-all" then

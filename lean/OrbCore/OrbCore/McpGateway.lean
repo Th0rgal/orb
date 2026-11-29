@@ -485,15 +485,17 @@ def dispatchMcpToolCall
   let mut callerWorkDir := workingDir
   let mut callerProj := claims.project
   let mut callerUserId := ""
+  let mut callerMission? : Option (String × UInt64) := none
   if !callerMid.isEmpty then
     if let .ok mRows ← execParamQuery store.missionsDb
-        "SELECT COALESCE(working_directory,''), COALESCE(project,''), COALESCE(owner_user_id,'') FROM missions WHERE id=?1;" #[callerMid] then
+        "SELECT COALESCE(working_directory,''), COALESCE(project,''), COALESCE(owner_user_id,''), COALESCE(run_generation,1) FROM missions WHERE id=?1;" #[callerMid] then
       if mRows.size > 1 then
         let wd := cell mRows[1]! 0
         let pj := cell mRows[1]! 1
         if !wd.isEmpty then callerWorkDir := wd
         if callerProj.isEmpty || toolName == "read_project_board" || toolName == "write_project_board" then callerProj := pj
         callerUserId := cell mRows[1]! 2
+        callerMission? := (cell mRows[1]! 3).toNat? |>.map (fun gen => (callerUserId, gen.toUInt64))
 
   if claims.isExternal then
     -- Never fall back to a mission or request-body identity for an external session.
@@ -2682,6 +2684,17 @@ def dispatchMcpToolCall
 
   | "start_workspace_job" | "get_workspace_job" | "cancel_workspace_job" =>
     return mcpErr "not_implemented" s!"`{toolName}` is not implemented; use start_mission or durable jobs instead"
+
+  | "request_user_decision" =>
+    if claims.isExternal || callerMid.isEmpty then
+      return mcpErr "forbidden" "A mission-scoped session is required"
+    let some (owner, generation) := callerMission?
+      | return mcpErr "not_found" "Mission not found"
+    if callerUserId != owner then
+      return mcpErr "not_found" "Mission not found"
+    match ← requestUserDecision store callerMid owner generation args nowEpochSec with
+    | .ok result => return mcpOk result
+    | .error e => return mcpErr "decision_request_rejected" e
 
   -- Bitwarden Secret Broker, Mission Access & Privilege Broker
   | "secret_list" =>

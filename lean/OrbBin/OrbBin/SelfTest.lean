@@ -1499,6 +1499,14 @@ def runAllTests : IO UInt32 := do
       for name in ["read_project_board", "write_project_board"] do
         assertTrue s!"Catalog {role} includes {name}" (tools.any (·.fieldStr? "name" == some name))
       assertTrue "Project board writes are mutating" (OrbBin.McpCatalog.isMutatingControlTool "write_project_board")
+      let some requestDecision := tools.find? (·.fieldStr? "name" == some "request_user_decision")
+        | throw <| IO.userError s!"Missing request_user_decision for {role}"
+      let decisionProps := (requestDecision.fieldOrNull "inputSchema").fieldOrNull "properties"
+      assertEq s!"Catalog {role} decision timeout defaults to 300 seconds"
+        ((decisionProps.fieldOrNull "timeout_seconds").fieldNat? "default") (some 300)
+      assertEq s!"Catalog {role} decision defaults to reversible"
+        ((decisionProps.fieldOrNull "reversible").fieldBool? "default") (some true)
+      assertTrue "Decision requests are mutating" (OrbBin.McpCatalog.isMutatingControlTool "request_user_decision")
       let remote := ((start.fieldOrNull "inputSchema").fieldOrNull "properties").fieldOrNull "remote_node_id"
       assertTrue s!"Catalog {role} provider-qualified managed placement"
         ((((remote.fieldStr? "description").getD "").splitOn "auto-managed:<provider>:<size>").length > 1)

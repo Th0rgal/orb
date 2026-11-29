@@ -3042,6 +3042,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
         "UPDATE missions SET session_id=?2, resumable=1 WHERE id=?1 AND run_generation=CAST(?3 AS INTEGER);" #[missionId, sid, s!"{finalSnap.generation}"]
     let isErr := finalSnap.error?.isSome || (finalSnap.exitCode?.getD 0) != 0
     let mut armedWakeups : Nat := 0
+    let mut decisionArmed := false
     let mut isSideQ := false
     if let .ok tRows ← execParamQuery st.store.missionsDb
         "SELECT COALESCE(tags,'[]') FROM missions WHERE id=?1;" #[missionId] then
@@ -3049,11 +3050,14 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       isSideQ := (tRaw.splitOn "\"side-question\"").length > 1
     if !isErr then
       if let .ok cRows ← execParamQuery st.store.missionsDb
-          "SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1 AND phase=1;" #[missionId] then
-        if cRows.size > 1 then armedWakeups := ((cRows[1]?.bind (·[0]?)).bind String.toNat?).getD 0
+          ("SELECT COUNT(*),COUNT(CASE WHEN source='user-decision' AND run_generation=CAST(?2 AS INTEGER) THEN 1 END) " ++
+           "FROM mission_continuations WHERE mission_id=?1 AND phase=1;") #[missionId, toString finalSnap.generation] then
+        if cRows.size > 1 then
+          armedWakeups := ((cRows[1]?.bind (·[0]?)).bind String.toNat?).getD 0
+          decisionArmed := ((cRows[1]?.bind (·[1]?)).bind String.toNat?).getD 0 > 0
     -- Exit 0 with no text and no tool call is not a finished turn: retry, then fail.
     let emptyVerdict? ←
-      if !isErr && finalSnap.text.trimAscii.toString.isEmpty then
+      if !isErr && finalSnap.text.trimAscii.toString.isEmpty && !decisionArmed then
         OrbCore.RemoteDispatch.settleEmptyTurn st.store st.broadcastHub? missionId ts nowSec (retryable := !isSideQ)
       else pure none
     let transientVerdict? ←
@@ -5932,7 +5936,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         return .ok (mkJson 409 "{\"error\":\"continuation_conflict\"}")
       | .error "continuation_not_found" =>
         return .ok (mkJson 404 "{\"error\":\"continuation_not_found\"}")
-      | .error "continuation_cancel_race" | .error "stale_run_generation" | .error "continuation_resume_rejected" =>
+      | .error "continuation_cancel_race" | .error "stale_run_generation" | .error "continuation_resume_rejected"
+      | .error "decision_choice_required" =>
         return .ok (mkJson 409 "{\"error\":\"continuation_conflict\"}")
       | .error e =>
         return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
@@ -9836,7 +9841,9 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         |> String.intercalate ",")
       (some (fun mid evTy payload => do
         if !(← isBroadcastHubBridged st.broadcastHub?) then
-          publishControlEvent st.broadcastHub? evTy payload (some mid))) then
+          publishControlEvent st.broadcastHub? evTy payload (some mid)))
+      (if caller.isLegacyUnscoped || caller.isDevOperator then "" else caller.userId)
+      (isAdmCaller && !caller.isDevOperator) then
     return .ok { status := sCode, contentType := sCtype, corsOrigin? := reqOrigin?, body := sBody.toUTF8 }
 
   if let some mst := st.managedStore? then

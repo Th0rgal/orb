@@ -15075,4 +15075,86 @@ def unixUsernameGrammarConfinement : GrammarConfinement String String UInt8 wher
     · simp [hr]
     · simp [hr]
 
+/-! ## Async user decisions -/
+
+inductive UserDecisionEvent where
+  | answer (choice : String)
+  | tick
+
+inductive UserDecisionOutcome where
+  | pending
+  | rejected
+  | answered (choice : String)
+  | autonomous (choice : String)
+  deriving DecidableEq
+
+/-- Resolve one validated pending item. Core supplies the time and handles the
+    durable claim. An irreversible item remains answerable after its deadline. -/
+def userDecisionOutcome (reversible : Bool) (nowEpoch dueEpoch : Nat)
+    (options : List String) (defaultChoice : String) :
+    UserDecisionEvent → UserDecisionOutcome
+  | .answer choice =>
+    if choice ∈ options ∧ (reversible = false ∨ nowEpoch < dueEpoch) then
+      .answered choice
+    else
+      .rejected
+  | .tick =>
+    if reversible = true ∧ dueEpoch ≤ nowEpoch then
+      .autonomous defaultChoice
+    else
+      .pending
+
+theorem irreversibleDecisionNeverAutonomous
+    (nowEpoch dueEpoch : Nat) (options : List String) (defaultChoice : String) :
+    userDecisionOutcome false nowEpoch dueEpoch options defaultChoice .tick = .pending := by
+  simp [userDecisionOutcome]
+
+theorem userDecisionAnswerBeforeDue
+    (reversible : Bool) (nowEpoch dueEpoch : Nat) (options : List String)
+    (defaultChoice choice : String) (offered : choice ∈ options) (early : nowEpoch < dueEpoch) :
+    userDecisionOutcome reversible nowEpoch dueEpoch options defaultChoice (.answer choice) =
+      .answered choice := by
+  simp [userDecisionOutcome, offered, early]
+
+theorem userDecisionTimeoutAtDue
+    (nowEpoch dueEpoch : Nat) (options : List String) (defaultChoice : String)
+    (due : dueEpoch ≤ nowEpoch) :
+    userDecisionOutcome true nowEpoch dueEpoch options defaultChoice .tick =
+      .autonomous defaultChoice := by
+  simp [userDecisionOutcome, due]
+
+theorem reversibleDecisionRejectsLateAnswer
+    (nowEpoch dueEpoch : Nat) (options : List String) (defaultChoice choice : String)
+    (due : dueEpoch ≤ nowEpoch) :
+    userDecisionOutcome true nowEpoch dueEpoch options defaultChoice (.answer choice) =
+      .rejected := by
+  simp [userDecisionOutcome, Nat.not_lt.mpr due]
+
+theorem userDecisionRejectsUnofferedAnswer
+    (reversible : Bool) (nowEpoch dueEpoch : Nat) (options : List String)
+    (defaultChoice choice : String) (unoffered : choice ∉ options) :
+    userDecisionOutcome reversible nowEpoch dueEpoch options defaultChoice (.answer choice) =
+      .rejected := by
+  simp [userDecisionOutcome, unoffered]
+
+theorem userDecisionTickBeforeDue
+    (reversible : Bool) (nowEpoch dueEpoch : Nat) (options : List String)
+    (defaultChoice : String) (early : nowEpoch < dueEpoch) :
+    userDecisionOutcome reversible nowEpoch dueEpoch options defaultChoice .tick = .pending := by
+  simp [userDecisionOutcome, Nat.not_le.mpr early]
+
+theorem irreversibleDecisionAcceptsOfferedAnswer
+    (nowEpoch dueEpoch : Nat) (options : List String) (defaultChoice choice : String)
+    (offered : choice ∈ options) :
+    userDecisionOutcome false nowEpoch dueEpoch options defaultChoice (.answer choice) =
+      .answered choice := by
+  simp [userDecisionOutcome, offered]
+
+example :
+    userDecisionOutcome true 99 100 ["retry", "pause"] "pause" (.answer "retry") =
+      .answered "retry" ∧
+    userDecisionOutcome true 100 100 ["retry", "pause"] "pause" .tick =
+      .autonomous "pause" := by
+  decide
+
 end Orb.Spec

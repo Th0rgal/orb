@@ -113,17 +113,27 @@ def folderAndImportToolsJson : String :=
   "{\"name\":\"update_mission_metadata\",\"description\":\"Update a mission's title, project, and/or folder without restarting it.\",\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"mission_id\"],\"properties\":{\"mission_id\":{\"type\":\"string\",\"format\":\"uuid\",\"description\":\"Full mission UUID.\"},\"title\":{\"type\":\"string\",\"description\":\"New mission title.\"},\"project\":{\"type\":\"string\",\"description\":\"Target project slug.\"},\"slug\":{\"type\":\"string\",\"description\":\"Alias for project.\"},\"folder\":{\"type\":\"string\",\"description\":\"Target relative folder inside the project (empty string for root).\"},\"idempotency_key\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":200}}}}," ++
   "{\"name\":\"import_mission\",\"description\":\"Import an external local session (e.g. Antigravity Hub conversation) into Orb as a resumable mission in awaiting_user state, binding its session_id and optionally ingesting prior conversation history.\",\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"title\",\"session_id\",\"idempotency_key\"],\"properties\":{\"title\":{\"type\":\"string\",\"description\":\"Mission title in Orb.\"},\"session_id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":200,\"description\":\"External session/conversation ID to bind for resume.\"},\"backend\":{\"type\":\"string\",\"enum\":[\"opencode\",\"claudecode\",\"codex\",\"grok\",\"antigravity\",\"vibe\"],\"description\":\"Backend harness (defaults to antigravity).\"},\"project\":{\"type\":\"string\",\"description\":\"Target project slug (e.g. 'perso').\"},\"folder\":{\"type\":\"string\",\"description\":\"Target relative folder inside the project (e.g. 'rzr').\"},\"working_directory\":{\"type\":\"string\",\"description\":\"Local working directory for the imported mission.\"},\"model_override\":{\"type\":\"string\",\"description\":\"Optional model override.\"},\"model_effort\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]},\"tags\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"history\":{\"type\":\"array\",\"description\":\"Optional prior conversation turns (up to 200) to ingest into mission_events.\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"role\",\"content\"],\"properties\":{\"role\":{\"type\":\"string\",\"enum\":[\"user\",\"assistant\"]},\"content\":{\"type\":\"string\"},\"timestamp\":{\"type\":\"string\"}}}},\"idempotency_key\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":200}}}}"
 
-private def appendMacTetherTools (baseJson : String) : String :=
+private def userDecisionToolJson : String :=
+  "{\"name\":\"request_user_decision\"," ++
+  "\"description\":\"Ask the user to choose an option for this mission. End your turn when the pending receipt arrives. Orb resumes the mission with the user's choice, or uses the default at the deadline if the decision is reversible.\"," ++
+  "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"question\",\"options\",\"default_choice\"],\"properties\":{" ++
+  "\"question\":{\"type\":\"string\",\"minLength\":1}," ++
+  "\"options\":{\"type\":\"array\",\"minItems\":1,\"uniqueItems\":true,\"items\":{\"type\":\"string\",\"minLength\":1}}," ++
+  "\"default_choice\":{\"type\":\"string\",\"description\":\"An exact member of options.\"}," ++
+  "\"timeout_seconds\":{\"type\":\"integer\",\"minimum\":0,\"default\":300}," ++
+  "\"reversible\":{\"type\":\"boolean\",\"default\":true}}}}"
+
+private def appendSharedTools (baseJson : String) : String :=
   if baseJson.endsWith "\n]" then
-    (baseJson.dropEnd 2).toString ++ ",\n" ++ macTetherToolsPrettyJson ++ ",\n" ++ missionBoardToolsJson ++ ",\n" ++ folderAndImportToolsJson ++ "\n]"
+    (baseJson.dropEnd 2).toString ++ ",\n" ++ macTetherToolsPrettyJson ++ ",\n" ++ missionBoardToolsJson ++ ",\n" ++ folderAndImportToolsJson ++ ",\n" ++ userDecisionToolJson ++ "\n]"
   else
     baseJson
 
 def catalogPrettyJsonForRole (role : String) : Option String :=
   match role with
-  | "executor" => some (appendMacTetherTools executorCatalogPrettyJson)
-  | "coordinator" => some (appendMacTetherTools coordinatorCatalogPrettyJson)
-  | "operator" => some (appendMacTetherTools operatorCatalogPrettyJson)
+  | "executor" => some (appendSharedTools executorCatalogPrettyJson)
+  | "coordinator" => some (appendSharedTools coordinatorCatalogPrettyJson)
+  | "operator" => some (appendSharedTools operatorCatalogPrettyJson)
   | _ => none
 
 private def catalogForRole (role : String) : String :=
@@ -152,7 +162,7 @@ def mutatingControlToolNames : Array String := #[
   "adopt_mission", "answer_mission_question", "ask_mission", "cancel_action", "cancel_mission", "cancel_workspace_job",
   "consult_model", "create_project_folder", "create_workspace", "create_worktree", "delete_managed_snapshot",
   "deploy_dev", "delete_workspace", "delete_workspace_template", "deploy_sandboxed_sh", "destroy_managed_machine",
-  "extend_managed_machine", "fork_managed_machine", "import_mission", "link_mission_to_project", "merge_branch", "rebuild_workspace_from_template", "reconcile_action", "remove_worktree", "rename_project_folder", "resume_managed_machine", "resume_mission",
+  "extend_managed_machine", "fork_managed_machine", "import_mission", "link_mission_to_project", "merge_branch", "rebuild_workspace_from_template", "reconcile_action", "remove_worktree", "rename_project_folder", "request_user_decision", "resume_managed_machine", "resume_mission",
   "save_workspace_template", "schedule_job_wakeup", "schedule_wakeup", "secret_delete", "secret_move", "secret_put",
   "send_message_to_mission", "set_project_grant", "snapshot_managed_machine",
   "spawn_managed_machine", "start_mission", "start_workspace_job", "stop_managed_machine",

@@ -1224,6 +1224,7 @@ export interface Mission {
   recovery?: { kind: "transient" | "background" | "quota" | "output_limit"; reason: string; resume_at: string; attempt: number; max_attempts: number } | null;
   scheduling?: { owner: "sandboxed"; durable: boolean; native_schedule_wakeup: boolean; native_cron: boolean; transport: "mcp" | "acp_mcp" | "local_command" | "unavailable" };
   continuation?: import("./continuations").ContinuationSummary | null;
+  autonomous_decisions?: { question: string; chosen: string; reason: "timeout" | "afk"; timestamp: string }[];
   /** Authoritative pending direct children, including those absent from the sidebar. */
   live_children_count?: number;
   /** The mission that launched this one through the MCP, if any. */
