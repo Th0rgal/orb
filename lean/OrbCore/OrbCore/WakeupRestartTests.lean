@@ -335,11 +335,13 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
       prompt := "discard me", reason := "test", source := "mcp",
       triggerKind := "time", jobId := "", dueEpoch := t + 9000 } t "t0"
     | throw (IO.userError "client discard registration")
+  sql db "INSERT OR IGNORE INTO users(id,username,password_hash,role) VALUES('admin','admin','synthetic-hash','admin');"
+  let localApp : CoreAppState := { app with bootstrapAdminId := "admin", cfg := { app.cfg with devMode := true } }
   let dispatchLocalReq := fun (method target : String) (nowTs : UInt64) => do
     let raw := s!"{method} {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
     let .ok req := parseRequest raw.toUTF8 none
       | throw (IO.userError s!"failed to parse test request {method} {target}")
-    dispatchCoreRequest app req nowTs
+    dispatchCoreRequest localApp req nowTs
   let rNotDue ← dispatchLocalReq "POST" "/api/control/local-wakeups/c-child-client/claim" (t + 6)
   check (match rNotDue with | .ok resp => resp.status == 409 | .error _ => false)
     "client local-wakeups claim rejects child_mission_terminal while child is active"
