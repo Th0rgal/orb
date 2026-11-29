@@ -202,6 +202,7 @@ def detectTransferHarnesses (ma : ManagedAuthConfig) : IO (Array String) := do
     ("grok", "grok", grokOk),
     ("codex", "codex", true),
     ("opencode", "opencode", true),
+    ("pi", "pi", true),
     ("claude", "claudecode", true),
     ("agy", "antigravity", agOk),
     ("vibe-acp", "vibe", pyOk)

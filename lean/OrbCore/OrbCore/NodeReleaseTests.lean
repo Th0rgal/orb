@@ -139,6 +139,7 @@ def run : IO Unit := do
     let privdBinSha := ((man.field? "binaries").bind (·.field? "orb-privd")).bind (·.fieldStr? "sha256")
     let cliHarnesses := ((man.field? "cli_bundle").bind (·.field? "harnesses"))
     let agyEntry := cliHarnesses.bind (·.field? "agy")
+    let piEntry := cliHarnesses.bind (·.field? "pi")
     assertTrue "heartbeat response exposes sandboxed-node & orb-privd sha256 + 5-harness cli_bundle with hydrated agy URL"
       (hbJv.fieldStr? "node_id" == some "uruk-test" &&
        nodeBinSha == some nodeSha &&
@@ -148,7 +149,8 @@ def run : IO Unit := do
        (cliHarnesses.bind (·.field? "claude")).isSome &&
        (cliHarnesses.bind (·.field? "codex")).isSome &&
        (cliHarnesses.bind (·.field? "opencode")).isSome &&
-       (cliHarnesses.bind (·.field? "pi")).isSome)
+       piEntry.bind (·.fieldStr? "version") == some "1.7.0" &&
+       piEntry.bind (·.fieldStr? "url") == some "https://github.com/earendil-works/pi/releases/download/v1.7.0/pi-linux-x64.tar.gz")
 
     -- 3. Rollback report persisted in node_update_status.json
     let reports ← OrbCore.NodeRelease.loadNodeUpdateReports root
@@ -189,8 +191,10 @@ def run : IO Unit := do
       | throw (IO.userError "aarch64 manifest JSON parse failed")
     let armNodeBin := (armJv.field? "binaries").bind (·.field? "sandboxed-node")
     let armAgyUrl := (((armJv.field? "cli_bundle").bind (·.field? "harnesses")).bind (·.field? "agy")).bind (·.fieldStr? "url")
-    assertTrue "aarch64 manifest does not leak host binaries when ORB_NODE_RELEASE_DIR lacks aarch64"
-      (armNodeBin == some .null && armAgyUrl == some "")
+    let armPiUrl := (((armJv.field? "cli_bundle").bind (·.field? "harnesses")).bind (·.field? "pi")).bind (·.fieldStr? "url")
+    assertTrue "aarch64 manifest does not leak host binaries when ORB_NODE_RELEASE_DIR lacks aarch64 and hydrates arm64 pi URL"
+      (armNodeBin == some .null && armAgyUrl == some "" &&
+       armPiUrl == some "https://github.com/earendil-works/pi/releases/download/v1.7.0/pi-linux-arm64.tar.gz")
 
     -- 6. Default host fallback paths remain intact when ORB_NODE_RELEASE_DIR is unset
     unsetenvVar "ORB_NODE_RELEASE_DIR"

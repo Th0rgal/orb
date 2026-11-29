@@ -1133,7 +1133,8 @@ private def runRound3RegressionTests
   check "GET /software matches Core Inventory schema and GET /machine-transfer/capabilities advertises bulk_copy"
     (rSoft.status == 200 &&
      (softJson.fieldUInt64? "checked_at").isSome &&
-     comps.size == 6 &&
+     comps.size == 7 &&
+     comps.any (fun c => c.fieldStr? "id" == some "pi") &&
      (comps[0]!.fieldStr? "owner").isSome &&
      (comps[0]!.fieldBool? "update_supported").isSome &&
      ((softJson.field? "runtime").bind (·.fieldStr? "name")) == some "sandboxed-node" &&

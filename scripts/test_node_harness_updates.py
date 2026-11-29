@@ -59,14 +59,38 @@ class UpdateSafety(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'contract'):
                 updater.probe('/usr/local/bin/vibe-acp', 'vibe', '2.19.1', 'sandboxed-node')
 
-    def test_pi_resolves_pinned_release_and_checks_rpc_contract(self):
-        self.assertEqual(updater.resolve('pi', {}), '0.73.1')
-        self.assertEqual(updater.resolve('pi', {'pi': '0.74.0'}), '0.74.0')
-        with patch.object(updater, 'run_probe', side_effect=['0.73.1', '--mode <mode> --session <path> --extension <path> --model <pattern>']):
-            self.assertEqual(updater.probe('/usr/local/bin/pi', 'pi', '0.73.1', 'sandboxed-node'), '0.73.1')
-        with patch.object(updater, 'run_probe', side_effect=['0.73.1', '--model only']):
+    def test_pi_resolves_latest_or_pinned_release_and_checks_rpc_contract(self):
+        with patch.object(updater, 'metadata', return_value={'tag_name': 'v1.7.0'}):
+            self.assertEqual(updater.resolve('pi', {}), '1.7.0')
+        self.assertEqual(updater.resolve('pi', {'pi': '1.7.0'}), '1.7.0')
+        with patch.object(updater, 'run_probe', side_effect=['1.7.0', '--mode <mode> --session <path> --extension <path> --model <pattern>']):
+            self.assertEqual(updater.probe('/usr/local/bin/pi', 'pi', '1.7.0', 'sandboxed-node'), '1.7.0')
+        with patch.object(updater, 'run_probe', side_effect=['1.7.0', '--model only']):
             with self.assertRaisesRegex(ValueError, 'contract'):
-                updater.probe('/usr/local/bin/pi', 'pi', '0.73.1', 'sandboxed-node')
+                updater.probe('/usr/local/bin/pi', 'pi', '1.7.0', 'sandboxed-node')
+
+    def test_pi_digest_mismatch_and_symlink_archive_are_rejected(self):
+        fake_release = {
+            'tag_name': 'v1.7.0',
+            'assets': [{
+                'name': 'pi-linux-x64.tar.gz',
+                'browser_download_url': 'https://github.com/earendil-works/pi/releases/download/v1.7.0/pi-linux-x64.tar.gz',
+                'digest': 'sha256:0000',
+            }],
+        }
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(updater, 'ROOT', Path(directory)), \
+             patch.object(updater.platform, 'machine', return_value='x86_64'), \
+             patch.object(updater, 'metadata', return_value=fake_release), \
+             patch.object(updater, 'fetch', return_value=b'tampered'):
+            with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+                updater.reconcile_pi('1.7.0', 'sandboxed-node')
+        blob = io.BytesIO()
+        with tarfile.open(fileobj=blob, mode='w:gz') as archive:
+            entry = tarfile.TarInfo('pi/evil'); entry.type = tarfile.SYMTYPE; entry.linkname = '/etc/passwd'; archive.addfile(entry)
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, 'Unexpected archive member'):
+                updater.extract_strip_archive(blob.getvalue(), Path(directory))
 
     def test_uv_digest_mismatch_is_rejected(self):
         fake_release = {

@@ -43,12 +43,13 @@ For every remote or proxied Pi mission, OrbCore stages a per-mission `PI_CODING_
 
 ### Fleet rollout & verification commands (`uruk`, `ashur`, `dgx-spark`)
 
-1. **Install/reconcile pinned `pi` (`0.73.1`) via the fleet harness updater (as root):**
+1. **Install/reconcile standalone `pi` (`1.7.0` or latest) via the fleet harness updater (as root):**
    ```bash
    install -m 755 scripts/update-node-harnesses.py /usr/local/sbin/update-node-harnesses
-   python3 /usr/local/sbin/update-node-harnesses --only pi --version 0.73.1
+   install -m 755 scripts/orb-update-harness.py /usr/local/sbin/orb-update-harness
+   python3 /usr/local/sbin/update-node-harnesses --only pi --version 1.7.0
    ```
-   This installs `@mariozechner/pi-coding-agent@0.73.1` into `/opt/sandboxed-tools/pi/0.73.1/`, probes `pi --version` and `pi --help` (`--mode`, `--session`, `--extension`, `--model`) as `sandboxed-node`, and atomically swaps `/usr/local/bin/pi`.
+   This downloads and SHA-256-verifies the official standalone `earendil-works/pi` Linux release (`pi-linux-x64.tar.gz` or `pi-linux-arm64.tar.gz`) into `/opt/sandboxed-tools/pi/1.7.0/`, probes `pi --version` and `pi --help` (`--mode`, `--session`, `--extension`, `--model`) as `sandboxed-node`, and atomically swaps `/usr/local/bin/pi` (zero npm dependency).
 
 2. **Install/stage the Orb Pi extension on each node:**
    ```bash

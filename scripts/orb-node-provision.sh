@@ -92,9 +92,9 @@ CLAUDE_SHA256=3cc175d82980c20ab66057d345bd2d913244f8cf1791d10722a1225214b57219
 CODEX_VERSION=0.166.0
 CODEX_URL=https://registry.npmjs.org/@openai/codex/-/codex-$CODEX_VERSION-linux-x64.tgz
 CODEX_SHA256=cbc00a26d3d0e2ceefc4be8891f8a81ef1e349b3b175bc0ae308762bc001fd93
-PI_VERSION=0.73.1
+PI_VERSION=1.7.0
 PI_URL=https://github.com/earendil-works/pi/releases/download/v$PI_VERSION/pi-linux-x64.tar.gz
-PI_SHA256=00f0db9e93f6ba33deb1bb4d75b4eafede9fa5379b635a908cf967d5b37e366d
+PI_SHA256=42f7ed67e83f727fe51dd2746d50dc45c7d1784159a9518296a282402ac68f4a
 
 verify_sha256() {
   local got

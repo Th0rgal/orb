@@ -51,6 +51,9 @@ GEMINI_SHA256=97f1f7f1e7e189054d27edfb9c62c6a45cec15b678840dfdde3c0ccd87fab376
 OPENCODE_VERSION=1.19.3
 OPENCODE_URL=https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_VERSION/opencode-linux-x64-baseline.tar.gz
 OPENCODE_SHA256=531cff2441129c30f0edd5878af494108ad07f5feb46d7ee29a2a5b830a5765d
+PI_VERSION=1.7.0
+PI_URL=https://github.com/earendil-works/pi/releases/download/v$PI_VERSION/pi-linux-x64.tar.gz
+PI_SHA256=42f7ed67e83f727fe51dd2746d50dc45c7d1784159a9518296a282402ac68f4a
 NODEJS_VERSION=22.20.0
 NODEJS_URL=https://nodejs.org/dist/v$NODEJS_VERSION/node-v$NODEJS_VERSION-linux-x64.tar.xz
 NODEJS_SHA256=00bbd05e306ea68b6e13e17360d0e2f680b493ef95f2fea1c4296ff7437530bc
@@ -191,6 +194,17 @@ if [ ! -x "$d/opencode" ]; then
   sudo chmod 755 "$d/opencode"
 fi
 sudo ln -sfn "$d/opencode" $ORB_BIN/opencode
+
+log "harness: pi $PI_VERSION (standalone Linux x64 bundle)"
+d=$TOOLS/pi/$PI_VERSION
+if [ ! -x "$d/pi" ]; then
+  fetch "$PI_URL" "$PI_SHA256" "$DL/pi.tgz"
+  sudo mkdir -p "$d"
+  sudo tar -xzf "$DL/pi.tgz" -C "$d" --strip-components=1 --no-same-owner
+  sudo chmod -R a+rX,go-w "$d"
+  sudo chmod 755 "$d/pi"
+fi
+sudo ln -sfn "$d/pi" $ORB_BIN/pi
 
 log "fleet tools: agy, turbo-lean, lean-native, research-governor (pinned sha256)"
 mkdir -p "$DL/fleet"
@@ -371,6 +385,7 @@ m = {
     "claude": "$(ver as_node $ORB_BIN/claude --version)",
     "codex": "$(ver as_node $ORB_BIN/codex --version)",
     "opencode": "$(ver as_node $ORB_BIN/opencode --version)",
+    "pi": "$(ver as_node $ORB_BIN/pi --version)",
     "gemini": "$(ver as_node $ORB_BIN/gemini --version)",
     "agy": "$(ver as_node $ORB_BIN/agy --version)",
   },
@@ -388,7 +403,7 @@ m = {
   },
   "pins_sha256": {
     "claude": "$CLAUDE_SHA256", "codex": "$CODEX_SHA256", "gemini": "$GEMINI_SHA256",
-    "opencode": "$OPENCODE_SHA256", "nodejs": "$NODEJS_SHA256", "elan": "$ELAN_SHA256",
+    "opencode": "$OPENCODE_SHA256", "pi": "$PI_SHA256", "nodejs": "$NODEJS_SHA256", "elan": "$ELAN_SHA256",
     "lean": "$LEAN_SHA256", "rustup-init": "$RUSTUP_SHA256", "certified-search": "$CERTIFIED_SEARCH_SHA256",
     $(for b in "${!FLEET_SHA256[@]}"; do printf '"%s": "%s", ' "$b" "${FLEET_SHA256[$b]}"; done)
   },
