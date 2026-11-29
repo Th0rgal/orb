@@ -442,9 +442,13 @@ private def buildJobStreamSseResp (jobId stateStr : String) (sl : LogSliceResult
       ("X-Next-Offset", s!"{sl.nextOffset}")
     ] }
 
-private def resolveToolPath? (bin : String) : IO (Option String) := do
+private def resolveToolPath? (bin : String) (autoUpdateStateDir : String := "") : IO (Option String) := do
+  let mut dirs : Array String := #[]
+  if !autoUpdateStateDir.isEmpty then
+    dirs := dirs.push (OrbNode.AutoUpdate.managedToolsBinDir autoUpdateStateDir)
   let envPath := (← IO.getEnv "PATH").getD "/usr/local/bin:/usr/bin:/bin"
-  let mut dirs : Array String := (envPath.splitOn ":").toArray.filter (fun s => !s.isEmpty)
+  for d in envPath.splitOn ":" do
+    if !d.isEmpty && !dirs.contains d then dirs := dirs.push d
   if let some home ← IO.getEnv "HOME" then
     dirs := dirs ++ #[s!"{home}/.local/bin", s!"{home}/.bun/bin", s!"{home}/.cargo/bin"]
   dirs := dirs ++ #["/opt/orb/bin", "/opt/sandboxed-tools/bin", "/opt/orb-tools/bin", "/usr/local/bin", "/usr/bin", "/bin"]
@@ -454,11 +458,15 @@ private def resolveToolPath? (bin : String) : IO (Option String) := do
       return some candPath.toString
   return none
 
-private def classifyComponentOwner (path? : Option String) : String :=
+private def classifyComponentOwner (path? : Option String) (autoUpdateStateDir : String := "") : String :=
   match path? with
   | none => "External"
   | some p =>
-    if p.startsWith "/opt/orb/" || p.startsWith "/opt/sandboxed-tools/" || p.startsWith "/opt/orb-tools/" || p.startsWith "/usr/local/bin/" then
+    let managedPrefix :=
+      if autoUpdateStateDir.isEmpty then ""
+      else OrbNode.AutoUpdate.managedToolsBinDir autoUpdateStateDir ++ "/"
+    if (!managedPrefix.isEmpty && p.startsWith managedPrefix) ||
+        p.startsWith "/opt/orb/" || p.startsWith "/opt/sandboxed-tools/" || p.startsWith "/opt/orb-tools/" || p.startsWith "/usr/local/bin/" then
       "Fleet installer"
     else if (p.splitOn "/.bun/").length > 1 then
       "Bun"
@@ -472,7 +480,7 @@ private def classifyComponentOwner (path? : Option String) : String :=
       "External"
 
 /-- Build the `shared/agent_software.rs::Inventory` payload expected by `GET /api/agent-software` on Core! -/
-def scanSoftwareInventory : IO JVal := do
+def scanSoftwareInventory (autoUpdateStateDir : String := "") : IO JVal := do
   let nowEp ← OrbNode.Posix.nowEpoch
   let exePathJson ← match ← (IO.appPath).toBaseIO with
     | .ok p => pure (JVal.str p.toString)
@@ -484,13 +492,14 @@ def scanSoftwareInventory : IO JVal := do
     ("claudecode", "Claude Code", "claude"),
     ("codex", "Codex", "codex"),
     ("opencode", "OpenCode", "opencode"),
+    ("pi", "Pi", "pi"),
     ("grok", "Grok", "grok"),
     ("antigravity", "Antigravity", "agy"),
     ("vibe", "Mistral Vibe", "vibe-acp")
   ]
   let mut comps : Array JVal := #[]
   for (cid, cname, bin) in tools do
-    let path? ← resolveToolPath? bin
+    let path? ← resolveToolPath? bin autoUpdateStateDir
     let mut ver? : Option String := none
     if let some binPath := path? then
       let probeArgs := if hasTimeout then #["5s", binPath, "--version"] else #["--version"]
@@ -502,7 +511,7 @@ def scanSoftwareInventory : IO JVal := do
           if !clean.isEmpty then
             ver? := some clean
     let isInstalled := path?.isSome
-    let owner := classifyComponentOwner path?
+    let owner := classifyComponentOwner path? autoUpdateStateDir
     let verJson := match ver? with | some v => JVal.str v | none => JVal.null
     let pathJson := match path? with | some p => JVal.str p | none => JVal.null
     comps := comps.push (.obj #[
@@ -1135,7 +1144,7 @@ def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
     | .ok res => return (rt, jsonResp 200 res, preLaunches, #[])
     | .error (code, msg) => return (rt, textResp code msg, preLaunches, #[])
   | "GET", ["software"] =>
-    let inv ← scanSoftwareInventory
+    let inv ← scanSoftwareInventory rt.cfg.autoUpdateStateDir
     return (rt, jsonResp 200 inv, preLaunches, #[])
   | "POST", ["software", "updates"] =>
     return (rt, jsonResp 501 (.obj #[
@@ -1580,12 +1589,13 @@ def handleRequestConcurrent
       let tail? ← readLogTail64K rec.logPath?
       return jsonResp 200 (rec.toStatusJson tail?)
   else if req.method == "GET" && segs == ["software"] then
-    let authOk ← mtx.atomically do
+    let (authOk, stateDir) ← mtx.atomically do
       let rt ← get
-      return verifyBearerHeader (req.header? "authorization") rt.cfg.token rt.cfg.tokenPrevious?
+      return (verifyBearerHeader (req.header? "authorization") rt.cfg.token rt.cfg.tokenPrevious?,
+        rt.cfg.autoUpdateStateDir)
     if !authOk then
       return textResp 401 "invalid node token"
-    let inv ← scanSoftwareInventory
+    let inv ← scanSoftwareInventory stateDir
     return jsonResp 200 inv
   else if req.method == "GET" && segs == ["machine-transfer", "capabilities"] then
     let maCheck ← mtx.atomically do

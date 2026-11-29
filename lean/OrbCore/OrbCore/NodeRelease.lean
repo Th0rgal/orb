@@ -152,9 +152,9 @@ def defaultCliBundleManifestJVal : JVal :=
     ]),
     ("pi", .obj #[
       ("bin", .str "pi"),
-      ("version", .str "0.73.1"),
-      ("url", .str "https://github.com/earendil-works/pi/releases/download/v0.73.1/pi-linux-x64.tar.gz"),
-      ("sha256", .str "00f0db9e93f6ba33deb1bb4d75b4eafede9fa5379b635a908cf967d5b37e366d"),
+      ("version", .str "1.7.0"),
+      ("url", .str "https://github.com/earendil-works/pi/releases/download/v1.7.0/pi-linux-x64.tar.gz"),
+      ("sha256", .str "42f7ed67e83f727fe51dd2746d50dc45c7d1784159a9518296a282402ac68f4a"),
       ("format", .str "pi-tar.gz")
     ])
   ]
@@ -239,14 +239,14 @@ private def hydrateArchPiCliBundleSpec (normArch : String) (cliBundle : JVal) : 
     | .obj bFields, some (.obj hFields) =>
       let piEntry? := (hFields.find? (fun p => p.1 == "pi")).map Prod.snd
       let curUrl := (piEntry?.bind (·.fieldStr? "url")).getD ""
-      if curUrl != "https://github.com/earendil-works/pi/releases/download/v0.73.1/pi-linux-x64.tar.gz" then
+      if curUrl != "https://github.com/earendil-works/pi/releases/download/v1.7.0/pi-linux-x64.tar.gz" then
         cliBundle
       else
         let armPi := JVal.obj #[
           ("bin", .str "pi"),
-          ("version", .str "0.73.1"),
-          ("url", .str "https://github.com/earendil-works/pi/releases/download/v0.73.1/pi-linux-arm64.tar.gz"),
-          ("sha256", .str "f47455b6a7ff6e43752a37c7c0a08b8054efd82cae1efc06d007c94f06a56318"),
+          ("version", .str "1.7.0"),
+          ("url", .str "https://github.com/earendil-works/pi/releases/download/v1.7.0/pi-linux-arm64.tar.gz"),
+          ("sha256", .str "cd209cfc90fb94fb4b00ccd785a8d64a4a154f924e52f88febeb6cf36d5c9a24"),
           ("format", .str "pi-tar.gz")
         ]
         let updatedHFields := (hFields.filter (fun p => p.1 != "pi")).push ("pi", armPi)

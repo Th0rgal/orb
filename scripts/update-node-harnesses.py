@@ -26,11 +26,13 @@ import urllib.request
 ROOT = Path('/opt/sandboxed-tools')
 HARNESS_TOOLS_ROOT = Path('/opt/sandboxed-harnesses')
 DEFAULT_VIBE_VERSION = '2.19.1'
-DEFAULT_PI_VERSION = '0.73.1'
+DEFAULT_PI_VERSION = '1.7.0'
 ORIGINS = (
     'https://registry.npmjs.org/',
     'https://api.github.com/repos/anomalyco/opencode/',
     'https://github.com/anomalyco/opencode/releases/download/',
+    'https://api.github.com/repos/earendil-works/pi/',
+    'https://github.com/earendil-works/pi/releases/download/',
     'https://api.github.com/repos/astral-sh/uv/',
     'https://github.com/astral-sh/uv/releases/download/',
     'https://x.ai/cli/',
@@ -122,7 +124,7 @@ def resolve(name, pins):
     if name == 'vibe':
         return DEFAULT_VIBE_VERSION
     if name == 'pi':
-        return DEFAULT_PI_VERSION
+        return stable(metadata('https://api.github.com/repos/earendil-works/pi/releases/latest')['tag_name'].removeprefix('v'))
     if name == 'opencode':
         return stable(metadata('https://api.github.com/repos/anomalyco/opencode/releases/latest')['tag_name'].removeprefix('v'))
     if name == 'grok':
@@ -193,37 +195,68 @@ def reconcile_vibe(version, user):
     return {'version': version, 'observed': observed, 'path': str(link)}
 
 
+def extract_strip_archive(blob, destination):
+    """Safely unpack a top-level-prefixed .tar.gz bundle (no symlinks, hardlinks, or traversal)."""
+    root_resolved = destination.resolve()
+    total_bytes = 0
+    with tarfile.open(fileobj=io.BytesIO(blob), mode='r:gz') as archive:
+        for member in archive.getmembers():
+            parts = [p for p in Path(member.name).parts if p not in ('', '.')]
+            if len(parts) < 2:
+                continue
+            rel_parts = parts[1:]
+            if any(p in ('..', '/') or p.startswith('/') for p in rel_parts):
+                raise ValueError('Unsafe archive member path')
+            target = (destination / Path(*rel_parts)).resolve()
+            if root_resolved != target and root_resolved not in target.parents:
+                raise ValueError('Archive member escapes destination')
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                target.chmod(0o755)
+            elif member.isfile():
+                total_bytes += member.size
+                if member.size > 512 * 1024 * 1024 or total_bytes > 512 * 1024 * 1024:
+                    raise ValueError('Expanded archive exceeds 512 MiB cap')
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.extractfile(member) as src, target.open('wb') as dst:
+                    shutil.copyfileobj(src, dst)
+                target.chmod(0o755 if (member.mode & 0o111) else 0o644)
+            else:
+                raise ValueError(f'Unexpected archive member type: {member.name}')
+
+
 def reconcile_pi(version, user):
     if shutil.disk_usage(ROOT).free < 2 * 1024**3:
         raise ValueError('Need 2 GiB free for safe staging')
-    npm = shutil.which('npm')
-    if not npm:
-        raise ValueError('npm is required to install @mariozechner/pi-coding-agent')
+    arch = {'x86_64': 'x64', 'aarch64': 'arm64'}[platform.machine()]
     root = ROOT / 'pi'
     root.mkdir(parents=True, exist_ok=True)
     destination = root / version
-    binary = destination / 'node_modules' / '.bin' / 'pi'
+    binary = destination / 'pi'
     if not binary.exists():
+        release = metadata(f'https://api.github.com/repos/earendil-works/pi/releases/tags/v{version}')
+        asset_name = f'pi-linux-{arch}.tar.gz'
+        asset = next(a for a in release['assets'] if a['name'] == asset_name)
+        blob = fetch(asset['browser_download_url'])
+        sha = hashlib.sha256(blob).hexdigest()
+        if asset.get('digest') != 'sha256:' + sha:
+            raise ValueError('pi GitHub release digest mismatch')
         old_umask = os.umask(0o022)
         try:
             with tempfile.TemporaryDirectory(prefix='.stage-', dir=root) as temporary:
                 stage = Path(temporary)
                 stage.chmod(0o755)
-                subprocess.run(
-                    [npm, 'install', '--no-audit', '--no-fund', '--prefix', str(stage),
-                     f'@mariozechner/pi-coding-agent@{version}'],
-                    check=True,
-                    timeout=300,
-                    env={**os.environ, 'HOME': '/root', 'NO_COLOR': '1'},
-                )
-                candidate = stage / 'node_modules' / '.bin' / 'pi'
-                if not candidate.exists():
-                    raise ValueError('pi binary missing after npm install')
+                extract_strip_archive(blob, stage)
+                candidate = stage / 'pi'
+                if not candidate.is_file():
+                    raise ValueError('pi binary missing after release extraction')
+                candidate.chmod(0o755)
                 observed = probe(candidate, 'pi', version, user)
                 (stage / 'receipt.json').write_text(json.dumps({
                     'name': 'pi',
-                    'package': '@mariozechner/pi-coding-agent',
+                    'asset': asset_name,
                     'version': version,
+                    'sha256': sha,
                     'observed': observed,
                     'verified_at': time.time(),
                 }))
