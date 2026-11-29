@@ -208,15 +208,15 @@ runs:
           echo "LEAN_CC=$RUNNER_TEMP/orb-cc/clang"
           if [[ ( "$GITHUB_JOB" == test || "$GITHUB_JOB" == kernel-abi ) && "$RUNNER_NAME" == boost-jit-* ]]; then
             # Lake fans out native object builds independently of turbo-lean's
-            # module budget. Serialize cache misses; hits still run in parallel.
-            printf '%s\n' '#!/bin/sh' 'exec flock -F "$RUNNER_TEMP/orb-cc/compile.lock" "$@"' > "$RUNNER_TEMP/orb-cc/compile-one"
+            # module budget. Bound concurrent clang cache misses to 2 slots so
+            # giant C files cannot OOM while still using 2 cores; hits run in parallel.
+            printf '%s\n' '#!/bin/sh' 'slot=$(($$ % 2))' 'exec flock -F "$RUNNER_TEMP/orb-cc/compile.$slot.lock" "$@"' > "$RUNNER_TEMP/orb-cc/compile-one"
             chmod 755 "$RUNNER_TEMP/orb-cc/compile-one"
             echo "CCACHE_PREFIX=$RUNNER_TEMP/orb-cc/compile-one"
           fi
-          # lean.ci may serve a different cache partition on each runner.
-          # Restore the object cache alongside the matching Lean build, rather
-          # than depending on two independent fallback lookups there.
-          if [[ "${ORB_COLD_PROJECT:-0}" == 1 || "$RUNNER_NAME" == boost-jit-* ]]; then
+          # Keep ccache outside TURBO_LEAN_HOME (except cold runs) so lakefile.lean
+          # edits never wipe compiled C objects and all Lean jobs share ccache hits.
+          if [[ "${ORB_COLD_PROJECT:-0}" == 1 ]]; then
             echo "CCACHE_DIR=$TURBO_LEAN_HOME/orb-native-objects"
           else
             echo "CCACHE_DIR=$HOME/.cache/orb-native-objects"
@@ -225,13 +225,24 @@ runs:
           echo 'CCACHE_NODIRECT=1'
           echo 'CCACHE_MAXSIZE=512M'
         } >> "$GITHUB_ENV"
-    - name: Restore native C compiler cache
-      if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && !startsWith(runner.name, 'boost-jit-')
+    - name: Restore native C compiler cache (read-only PRs on hosted runners)
+      if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && !startsWith(runner.name, 'boost-jit-') && (github.event_name != 'push' || github.ref != 'refs/heads/master')
+      uses: actions/cache/restore@v5
+      with:
+        path: ~/.cache/orb-native-objects
+        key: orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-${{ github.sha }}
+        restore-keys: |
+          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
+          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-
+    - name: Restore and save native C compiler cache
+      if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && (startsWith(runner.name, 'boost-jit-') || (github.event_name == 'push' && github.ref == 'refs/heads/master'))
       uses: actions/cache@v5
       with:
         path: ~/.cache/orb-native-objects
-        key: orb-cc-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ github.sha }}
-        restore-keys: orb-cc-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-
+        key: orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-${{ github.sha }}
+        restore-keys: |
+          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
+          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-
     - name: Restore Lean CAS and Lake artifacts (pull requests and read-only events)
       if: env.ORB_COLD_PROJECT != '1' && (github.event_name != 'push' || github.ref != 'refs/heads/master') && !startsWith(runner.name, 'boost-jit-') && !(github.job == 'docker' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/restore@v5
@@ -240,10 +251,10 @@ runs:
           ~/.cache/turbo-lean/cas
           lean/**/.lake/build
           lean/**/.lake/packages
-        key: lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision', 'lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean', 'lean/**/*.c', 'c/**/*.c', 'c/**/*.h') }}-${{ github.job }}
+        key: lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean', 'lean/**/*.c', 'c/**/*.c', 'c/**/*.h') }}-${{ github.job }}
         restore-keys: |
-          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision', 'lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean', 'lean/**/*.c', 'c/**/*.c', 'c/**/*.h') }}-
-          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision', 'lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-
+          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-
+          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-
     # Hosted Docker cannot use lean.ci's cache service. Keep its latest native
     # build on the same-repository PR's merge ref; a later push can restore it
     # without publishing anything to master or trusting another PR's binaries.
@@ -255,11 +266,11 @@ runs:
           ~/.cache/turbo-lean/cas
           lean/**/.lake/build
           lean/**/.lake/packages
-        key: lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision', 'lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-${{ startsWith(runner.name, 'boost-jit-') && env.CCACHE_DIR != '' && 'cc1-' || '' }}${{ hashFiles('lean/**/*.lean', 'lean/**/*.c', 'c/**/*.c', 'c/**/*.h') }}
+        key: lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-${{ hashFiles('lean/**/*.lean', 'lean/**/*.c', 'c/**/*.c', 'c/**/*.h') }}
         restore-keys: |
-          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision', 'lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-${{ startsWith(runner.name, 'boost-jit-') && env.CCACHE_DIR != '' && 'cc1-' || '' }}
-          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision', 'lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-
-          ${{ github.job != 'test' && format('lean-build-{0}-{1}-{2}-', runner.os, runner.arch, hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision', 'lean/**/lakefile.lean', 'lean/**/lake-manifest.json')) || '' }}
+          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-
+          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-
+          lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-
     - name: Report Test archive contents before compilation
       if: github.job == 'test' && env.CCACHE_DIR != ''
       shell: bash
