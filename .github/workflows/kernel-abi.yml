@@ -280,7 +280,8 @@ jobs:
           done
           # Wave 1/2/4 binaries & self-tests (and zero lean_elab checks) run in CI/Test;
           # here we only build OrbClient for its axiom audit and client-core fixture diff.
-          ./scripts/build_orb_bins.sh --with-tests --only orb-client-test --out-dir target/debug
+          ./scripts/build_orb_bins.sh --only orb-client-test --out-dir target/debug
+          ./lean/OrbClient/.lake/build/bin/orb-client-test
           elab_syms=$(nm -u lean/OrbClient/.lake/build/bin/orb-client-test | grep -c lean_elab || true)
           test "$elab_syms" -eq 0
           ax_out=$(printf 'import OrbClient.Reducers\n#print axioms OrbClient.Reducers.parse_encode_orb_client_patch_roundtrip\n' | LEAN_PATH="lean/OrbClient/.lake/build/lib/lean:$(lean --print-prefix)/lib/lean" lean --stdin)

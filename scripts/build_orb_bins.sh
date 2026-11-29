@@ -210,13 +210,19 @@ else
   BINS_TO_STAGE=("${ALL_BINS[@]}")
 fi
 
+ORB_NET_LEAF_TARGETS=()
+ORB_CLIENT_TARGETS=()
 ORB_BIN_TARGETS=()
 ORB_NODE_TARGETS=()
 ORB_CORE_TARGETS=()
 ORB_LOCALD_TARGETS=()
 ORB_DESKTOP_TARGETS=()
 for bin in "${BINS_TO_STAGE[@]}"; do
-  if [[ "$bin" == "sandboxed-node" ]]; then
+  if [[ "$bin" == "orb-net-leaf-test" ]]; then
+    ORB_NET_LEAF_TARGETS+=("orb-net-leaf-test")
+  elif [[ "$bin" == "orb-client-test" ]]; then
+    ORB_CLIENT_TARGETS+=("orb-client-test")
+  elif [[ "$bin" == "sandboxed-node" ]]; then
     ORB_NODE_TARGETS+=("orb-node")
   elif [[ "$bin" == "orb-node-test" ]]; then
     ORB_NODE_TARGETS+=("orb-node-test")
@@ -331,6 +337,14 @@ if [[ "$WITH_TESTS" == "1" ]]; then
   ORB_LOCALD_TARGETS+=("orb-locald-test")
 fi
 
+if [[ ${#ORB_NET_LEAF_TARGETS[@]} -gt 0 ]]; then
+  run_lean_pkg_build "$ROOT_DIR/lean/OrbNetLeaf" "${ORB_NET_LEAF_TARGETS[@]}"
+fi
+
+if [[ ${#ORB_CLIENT_TARGETS[@]} -gt 0 ]]; then
+  run_lean_pkg_build "$ROOT_DIR/lean/OrbClient" "${ORB_CLIENT_TARGETS[@]}"
+fi
+
 if [[ ${#ORB_BIN_TARGETS[@]} -gt 0 ]]; then
   [[ -f "$ROOT_DIR/lean/lean-sys/lakefile.toml" || -f "$ROOT_DIR/lean/lean-sys/lakefile.lean" ]] && (cd "$ROOT_DIR/lean/lean-sys" && lake build LeanSys)
   [[ -f "$ROOT_DIR/lean/lakefile.toml" || -f "$ROOT_DIR/lean/lakefile.lean" ]] && (cd "$ROOT_DIR/lean" && lake build Orb)
@@ -352,6 +366,7 @@ if [[ ${#ORB_LOCALD_TARGETS[@]} -gt 0 ]]; then
 fi
 
 if [[ ${#ORB_DESKTOP_TARGETS[@]} -gt 0 ]]; then
+  [[ -f "$ROOT_DIR/lean/lakefile.toml" || -f "$ROOT_DIR/lean/lakefile.lean" ]] && (cd "$ROOT_DIR/lean" && lake build Orb)
   (
     cd "$ROOT_DIR/lean/OrbDesktop"
     if [[ -z "${LEAN_CC:-}" && -x /usr/bin/clang ]]; then
@@ -366,6 +381,8 @@ if [[ ${#OUT_DIRS[@]} -eq 0 ]]; then
   OUT_DIRS=("$target_base/debug" "$target_base/release")
 fi
 
+LAKE_NET_LEAF_BIN_DIR="$ROOT_DIR/lean/OrbNetLeaf/.lake/build/bin"
+LAKE_CLIENT_BIN_DIR="$ROOT_DIR/lean/OrbClient/.lake/build/bin"
 LAKE_DESKTOP_BIN_DIR="$ROOT_DIR/lean/OrbDesktop/.lake/build/bin"
 LAKE_BIN_DIR="$ROOT_DIR/lean/OrbBin/.lake/build/bin"
 LAKE_NODE_BIN_DIR="$ROOT_DIR/lean/OrbNode/.lake/build/bin"
@@ -374,7 +391,11 @@ LAKE_LOCALD_BIN_DIR="$ROOT_DIR/lean/OrbLocald/.lake/build/bin"
 for out_dir in "${OUT_DIRS[@]}"; do
   mkdir -p "$out_dir"
   for bin in "${BINS_TO_STAGE[@]}"; do
-    if [[ "$bin" == "sandboxed-node" || "$bin" == "orb-node-test" ]]; then
+    if [[ "$bin" == "orb-net-leaf-test" ]]; then
+      src="$LAKE_NET_LEAF_BIN_DIR/$bin"
+    elif [[ "$bin" == "orb-client-test" ]]; then
+      src="$LAKE_CLIENT_BIN_DIR/$bin"
+    elif [[ "$bin" == "sandboxed-node" || "$bin" == "orb-node-test" ]]; then
       src="$LAKE_NODE_BIN_DIR/$bin"
     elif [[ "$bin" == "orb-core" || "$bin" == "orb-core-test" || "$bin" == "orb-spec-runner" || "$bin" == "orb-airvpn-sidecar-test" ]]; then
       src="$LAKE_CORE_BIN_DIR/$bin"
