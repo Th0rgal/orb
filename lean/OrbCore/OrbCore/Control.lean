@@ -4234,7 +4234,9 @@ private def collectResourcesPoolHealthHints
           }
   return hints
 
-private def handleLocalWakeupsList (st : CoreAppState) (caller : CallerPrincipal) (nowEpochSec : UInt64) : IO CoreHttpResponse := do
+private def handleLocalWakeupsList (st : CoreAppState) (caller : CallerPrincipal) (nowEpochSec : UInt64) (reqOrigin? : Option String := none) : IO CoreHttpResponse := do
+  let mkJson (code : Nat) (b : String) : CoreHttpResponse := jsonResponse code b #[] reqOrigin?
+  let cellNat (r : Array String) (idx : Nat) : Nat := (cell r idx).trimAscii.toString.toNat?.getD 0
   let scopeAll := caller.role == "admin" || caller.isLegacyUnscoped
   let sql :=
     "SELECT c.id, c.mission_id, COALESCE(c.request_id,''), COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), " ++
@@ -4314,7 +4316,9 @@ private def handleLocalWakeupsList (st : CoreAppState) (caller : CallerPrincipal
       ])
     return mkJson 200 (renderCompact (.obj #[("items", .arr items)]))
 
-private def handleLocalWakeupClaim (st : CoreAppState) (caller : CallerPrincipal) (cid : String) (nowEpochSec : UInt64) : IO CoreHttpResponse := do
+private def handleLocalWakeupClaim (st : CoreAppState) (caller : CallerPrincipal) (cid : String) (nowEpochSec : UInt64) (reqOrigin? : Option String := none) : IO CoreHttpResponse := do
+  let mkJson (code : Nat) (b : String) : CoreHttpResponse := jsonResponse code b #[] reqOrigin?
+  let cellNat (r : Array String) (idx : Nat) : Nat := (cell r idx).trimAscii.toString.toNat?.getD 0
   let cRows ← execParamQuery st.store.missionsDb
     ("SELECT c.mission_id, COALESCE(c.request_id,''), COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), " ++
      "COALESCE(c.trigger_kind,'time'), COALESCE(c.prompt,''), COALESCE(c.job_id,''), " ++
@@ -4390,10 +4394,11 @@ private def handleLocalWakeupClaim (st : CoreAppState) (caller : CallerPrincipal
     | .error "continuation_not_found" => return mkJson 404 "{\"error\":\"continuation_not_found\"}"
     | .error e => return mkJson 409 s!"\{\"error\":{jsonEscape e}}"
 
-private def handleLocalWakeupDiscard (st : CoreAppState) (caller : CallerPrincipal) (cid : String) (nowEpochSec : UInt64) : IO CoreHttpResponse := do
+private def handleLocalWakeupDiscard (st : CoreAppState) (caller : CallerPrincipal) (cid : String) (nowEpochSec : UInt64) (reqOrigin? : Option String := none) : IO CoreHttpResponse := do
+  let mkJson (code : Nat) (b : String) : CoreHttpResponse := jsonResponse code b #[] reqOrigin?
   let cRows ← execParamQuery st.store.missionsDb
     "SELECT mission_id FROM mission_continuations WHERE id=?1 OR request_id=?1 LIMIT 1;" #[cid]
-  let cMid? := match cRows with | .ok rs => (rs[1]?.bind (·[0]?)).filter (!·.isEmpty) | .error _ => none
+  let cMid? := match cRows with | .ok rs => (rs[1]?.bind (·[0]?)).filter (fun s : String => !s.isEmpty) | .error _ => none
   match cMid? with
   | none => return mkJson 404 "{\"error\":\"continuation_not_found\"}"
   | some cMid =>
@@ -5944,15 +5949,15 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
 
   -- Client-Owned Local Wakeups (`GET /api/control/local-wakeups`, `POST /api/control/local-wakeups/:id/{claim,discard}`)
   if rawTarget == "/api/control/local-wakeups" && req.method == "GET" then
-    return .ok (← handleLocalWakeupsList st caller nowEpochSec)
+    return .ok (← handleLocalWakeupsList st caller nowEpochSec reqOrigin?)
   if let some params := matchRoutePattern? "/api/control/local-wakeups/:id/claim" rawTarget then
     if req.method == "POST" then
       let cid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
-      return .ok (← handleLocalWakeupClaim st caller cid nowEpochSec)
+      return .ok (← handleLocalWakeupClaim st caller cid nowEpochSec reqOrigin?)
   if let some params := matchRoutePattern? "/api/control/local-wakeups/:id/discard" rawTarget then
     if req.method == "POST" then
       let cid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
-      return .ok (← handleLocalWakeupDiscard st caller cid nowEpochSec)
+      return .ok (← handleLocalWakeupDiscard st caller cid nowEpochSec reqOrigin?)
 
   -- Hosted Stop / Cancel vs Local Interrupt (`POST /api/control/missions/:id/stop`, `/cancel`, `/interrupt`, `SM-07`)
   if let some params := (matchRoutePattern? "/api/control/missions/:id/stop" rawTarget).orElse
