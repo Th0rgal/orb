@@ -163,6 +163,7 @@ object OrbSideSystem {
         val effectiveBackend = backend.ifBlank { "claudecode" }
         val agent = agents.firstOrNull { it.id == effectiveBackend }
         val binPath = agent?.path?.takeIf { agent.installed }
+            ?: (if (effectiveBackend == "pi") "/home/thomas/.local/bin/pi" else null)
             ?: throw OrbError("$effectiveBackend CLI is not installed in NixOS SideSystem.")
 
         val slug = projectSlug.ifBlank { "default" }
