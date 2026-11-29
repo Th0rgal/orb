@@ -271,7 +271,7 @@ ensure_lean_sys_pkg() {
     "$ROOT_DIR/lean/OrbLocald/.lake/packages/lean-sys" \
     "${common_root:+$common_root/lean/.lake/packages/lean-sys}" \
     "${common_root:+$common_root/lean/OrbCore/.lake/packages/lean-sys}"; do
-    if [[ -n "$cand" && -d "$cand/.git" ]]; then
+    if [[ -n "$cand" && -d "$cand/.git" && -f "$cand/lakefile.lean" ]]; then
       seed="$cand"
       break
     fi
@@ -357,7 +357,7 @@ if [[ ${#ORB_BIN_TARGETS[@]} -gt 0 ]]; then
   prebuild_external_dep "$ROOT_DIR/lean/lean-sys" LeanSys
   prebuild_external_dep "$ROOT_DIR/lean" Orb
   prebuild_external_dep "$ROOT_DIR/lean/LeanMesh" LeanMesh
-  prebuild_external_dep "$ROOT_DIR/lean/OrbNetLeaf" OrbNetLeaf orb-net-leaf-test
+  run_lean_pkg_build "$ROOT_DIR/lean/OrbNetLeaf"
   run_lean_pkg_build "$ROOT_DIR/lean/OrbBin" "${ORB_BIN_TARGETS[@]}"
 fi
 
