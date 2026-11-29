@@ -47,7 +47,7 @@ structure Settings where
   githubPr? : Option String
 
 def supportedMissionBackends : Array String :=
-  #["opencode", "claudecode", "codex", "grok", "antigravity", "vibe"]
+  #["opencode", "pi", "claudecode", "codex", "grok", "antigravity", "vibe"]
 
 def retiredMissionSettingsFields : Array String :=
   #["agent", "config_profile", "fast_mode"]

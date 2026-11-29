@@ -2635,6 +2635,8 @@ private def scanOversizedFrameChunk (chunk : ByteArray) : Bool × Bool × (Nat �
 /-- Compute `(flushEnd, sawCommit, sawModel)` across complete SSE events in `body`:
     - Stops before the first tool-call frame so tool-call suffixes stay in the
       recovery buffer for R30 clean close or pre-commit retry.
+    - Stops before a `[DONE]` frame, which is released only by the end-of-stream
+      classification (`recoverBufferedStream`).
     - Flushes complete visible output deltas (OpenAI Chat, Anthropic Messages,
       OpenAI Responses, Gemini) immediately without waiting for upstream EOF.
     - Once already committed (`alreadyCommitted || sawCommit`), flushes subsequent
@@ -2655,6 +2657,7 @@ private def committingPrefixBoundary (body : ByteArray) (alreadyCommitted : Bool
     let mut frameHasTool := false
     let mut frameCommits := false
     let mut frameIsModel := false
+    let mut frameIsDone := false
     let frameIsPing := sseFrameIsPingOnly frame
     for rawLine in frame.splitOn "\n" do
       let trimmed := rawLine.trimAscii.toString
@@ -2668,6 +2671,7 @@ private def committingPrefixBoundary (body : ByteArray) (alreadyCommitted : Bool
       if payload.isEmpty then continue
       if payload == "[DONE]" || payload.startsWith "[DONE]" then
         frameIsModel := true
+        frameIsDone := true
         continue
       if let .ok jv := OrbBin.Json.parse payload then
         if jsonEventIsStructuredModelPayload jv then
@@ -2678,7 +2682,10 @@ private def committingPrefixBoundary (body : ByteArray) (alreadyCommitted : Bool
           frameCommits := true
     if frameIsModel || frameIsPing then
       sawModel := true
-    if frameHasTool then
+    -- `[DONE]` tells the client the reply is complete. It stays in the recovery buffer until the
+    -- end-of-stream classification confirms a terminal finish, so a relay that closes a truncated
+    -- reply with `[DONE]` cannot make the client accept partial output as a finished turn.
+    if frameHasTool || frameIsDone then
       break
     if frameCommits then
       sawCommit := true
@@ -2686,6 +2693,55 @@ private def committingPrefixBoundary (body : ByteArray) (alreadyCommitted : Bool
     else if alreadyCommitted || sawCommit then
       flushEnd := e
   return (flushEnd, sawCommit, sawModel)
+
+/-- Tail sent to the client when a streamed reply ends without recovery (`stream_incomplete` or
+    `upstream_idle_timeout`).
+
+    For an OpenAI Chat Completions stream it forwards the held complete frames without `[DONE]`,
+    drops a trailing partial frame, and appends one explicit error frame naming the cause. The
+    client then reports a failed request instead of treating truncated output as a finished reply,
+    and the mission-level transient classifier (`stream_incomplete` / `idle_timeout`) can retry the
+    turn. Other protocols (Anthropic Messages, OpenAI Responses, Gemini) mark completion with their
+    own terminal events, so their held bytes are forwarded unchanged. -/
+def streamCutTail (contentType : String) (emitted buffered : ByteArray) (timedOut : Bool) : ByteArray := Id.run do
+  if containsSubstring contentType.toLower "anthropic" then return buffered
+  let mut sawChat := false
+  let mut otherProtocol := false
+  for part in #[emitted, buffered] do
+    for (s, e) in sseCompleteFrameRanges part do
+      let some frame := String.fromUTF8? (part.extract s e)
+        | continue
+      for rawLine in frame.splitOn "\n" do
+        let trimmed := rawLine.trimAscii.toString
+        if !trimmed.startsWith "data:" then continue
+        let payload := (trimmed.drop 5).toString.trimAscii.toString
+        if payload.isEmpty || payload.startsWith "[DONE]" then continue
+        if let .ok jv := OrbBin.Json.parse payload then
+          let typ := (jv.fieldStr? "type").getD ""
+          if (jv.field? "choices").isSome then
+            sawChat := true
+          if typ.startsWith "response." || typ.startsWith "message_" || typ.startsWith "content_block_" ||
+              (jv.field? "candidates").isSome then
+            otherProtocol := true
+  if !sawChat || otherProtocol then return buffered
+  -- A reply that already carries its terminal finish is complete for the client even when the
+  -- transport framing ended uncleanly; forward it as received.
+  if classifyProxyStreamOutcome contentType true (emitted ++ buffered) true false == "ok" then return buffered
+  let mut kept := ByteArray.empty
+  for (s, e) in sseCompleteFrameRanges buffered do
+    let isDone := match String.fromUTF8? (buffered.extract s e) with
+      | some frame => (frame.splitOn "\n").any fun rawLine =>
+          let trimmed := rawLine.trimAscii.toString
+          trimmed.startsWith "data:" && ((trimmed.drop 5).toString.trimAscii.toString).startsWith "[DONE]"
+      | none => false
+    if !isDone then
+      kept := kept ++ buffered.extract s e
+  let (code, message) :=
+    if timedOut then
+      ("upstream_idle_timeout", "upstream_idle_timeout: the upstream provider stopped sending data before the reply finished")
+    else
+      ("stream_incomplete", "stream_incomplete: upstream stream ended without a finish_reason")
+  kept ++ (s!"data: \{\"error\":\{\"message\":{jsonEscape message},\"type\":\"upstream_error\",\"code\":{jsonEscape code}}}\n\n").toUTF8
 
 def recoverBufferedStream
     (contentType : String)
@@ -2904,6 +2960,11 @@ def recoverBufferedStream
     let committed ← committedRef.get
     let streamStatus := classifyProxyStreamOutcome contentType true
       (emitted ++ buffered) complete false
+    let cutTail (sent held : ByteArray) : IO ByteArray := do
+      let timedOut ← match bodyTimedOutRef? with
+        | some ref => ref.get
+        | none => pure false
+      return streamCutTail contentType sent held timedOut
     if complete && streamStatus == "ok" then
       discard <| recordEmit buffered
       if let some ref := bodyTimedOutRef? then
@@ -2949,10 +3010,10 @@ def recoverBufferedStream
               retriesUsed := retriesUsed + 1
               pump := nextPump
             | none =>
-              discard <| recordEmit buffered
+              discard <| recordEmit (← cutTail emitted buffered)
               result := some (← readEmittedCopy, false)
           else
-            discard <| recordEmit buffered
+            discard <| recordEmit (← cutTail emitted buffered)
             result := some (← readEmittedCopy, false)
       else if code == 2 && (ending &&& 256) != 0 then
         match ← retry 1 with
@@ -2960,10 +3021,10 @@ def recoverBufferedStream
           retriesUsed := retriesUsed + 1
           pump := nextPump
         | none =>
-          discard <| recordEmit buffered
+          discard <| recordEmit (← cutTail emitted buffered)
           result := some (← readEmittedCopy, false)
       else
-        discard <| recordEmit buffered
+        discard <| recordEmit (← cutTail emitted buffered)
         result := some (← readEmittedCopy, false)
   return result.get!
 
@@ -2984,7 +3045,11 @@ private def openAccountRequest (resolve : ResolveAccountTransport) (target : Pro
     return ← streamingUpstreamRequest tls method host port path headers body
       limits.idleMs limits.totalMs deadline timedOut socksPort?
   if tls then
-    return (← httpsRequest method host port path headers body (socksPort? := socksPort?)).map (·, none)
+    -- A non-streamed reply arrives in one piece after the whole generation, so the 30 s transport
+    -- default would cut any upstream slower than that. Wait as long as a streamed call may stay idle.
+    let firstByteMs := (Nat.min (Nat.max 30000 limits.idleMs) 3600000).toUInt32
+    return (← httpsRequest method host port path headers body (timeoutMs := firstByteMs)
+      (socksPort? := socksPort?)).map (·, none)
   return (← loopbackHttpRequest method host port path headers body).map (·, none)
 
 /- Execute a bounded `/v1/*` proxy forward across `chain.targets` with proactive pacing spillover,

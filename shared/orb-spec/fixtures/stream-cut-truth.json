@@ -52,6 +52,18 @@
         "data: [DONE]data: {\"error\":{\"message\":\"upstream stream reset\",\"type\":\"server_error\"}}\n\n"
       ],
       "clean_framing": true
+    },
+    {
+      "id": "done_without_finish_reason",
+      "description": "Relay truncates a reply but still closes it cleanly: text deltas, then [DONE], with no finish_reason and no error frame.",
+      "expected_status": "stream_incomplete",
+      "expected_breaker_reason": 4,
+      "chunks": [
+        "data: {\"id\":\"chatcmpl-cut-6\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"The handshake has \"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-cut-6\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"three steps\"},\"finish_reason\":null}]}\n\n",
+        "data: [DONE]\n\n"
+      ],
+      "clean_framing": true
     }
   ]
 }
