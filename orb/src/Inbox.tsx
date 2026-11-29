@@ -71,6 +71,7 @@ import {
   type InboxItem,
   type InboxOption,
   hiddenAutonomousWorking,
+  readyArchiveCandidateIds,
 } from "./inboxModel";
 import { inboxConfig } from "./inboxSettings";
 import { formatInboxSummaryBadge, shouldRequestInboxDigest } from "./inboxPolicy";
@@ -776,8 +777,7 @@ export function InboxPage(p: {
     }
   };
 
-  const markAllReadyDone = async () => {
-    const readyItems = filteredReady();
+  const archiveReadyItems = async (readyItems: InboxItem[]) => {
     if (!readyItems.length) return;
     setError(null);
     markMissionsRead(readyItems.map((i) => i.mission));
@@ -802,6 +802,15 @@ export function InboxPage(p: {
       });
       setError(e instanceof Error ? e.message : String(e));
     }
+  };
+
+  const markAllReadyDone = () => archiveReadyItems(filteredReady());
+
+  /** One-click cleanup: acknowledge Ready conversations the user has already seen. */
+  const archiveReadReady = () => {
+    const ready = filteredReady();
+    const readIds = new Set(readyArchiveCandidateIds(ready));
+    return archiveReadyItems(ready.filter((i) => readIds.has(i.id)));
   };
 
   const undoLastDone = async () => {
@@ -2003,6 +2012,16 @@ export function InboxPage(p: {
                 <div class="inbox-sec-head">
                   <h3>Ready for review</h3>
                   <span class="inbox-sec-count">{filteredReadyIds().length}</span>
+                  <Show when={readyArchiveCandidateIds(filteredReady()).length > 0}>
+                    <button
+                      type="button"
+                      class="inbox-clear-btn"
+                      title="Archive Ready conversations you have already read"
+                      onClick={() => void archiveReadReady()}
+                    >
+                      Archive read
+                    </button>
+                  </Show>
                   <Show when={filteredReadyIds().length > 1}>
                     <button
                       type="button"

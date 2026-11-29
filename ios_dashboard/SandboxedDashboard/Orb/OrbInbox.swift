@@ -372,6 +372,11 @@ final class OrbInboxSettings: @unchecked Sendable {
             label: "Fast Router (builtin/fast)",
             subtitle: "Lowest latency router"
         ),
+        OrbInboxModelPreset(
+            id: "spark/qwen3.8-flash-next",
+            label: "Spark Flash (spark/qwen3.8-flash-next)",
+            subtitle: "Fast self-hosted model; falls back to builtin/smart"
+        ),
     ]
 
     private let inboxEnabledKey = "orb.inbox.enabled.v1"
@@ -1246,18 +1251,34 @@ enum OrbInboxModel {
         return false
     }
 
-    static func classify(row: OrbRow, interaction: OrbInboxInteraction?, includeAutonomous: Bool = false) -> OrbInboxCategory {
+    /// A finished turn only needs the user when its latest assistant text asks something.
+    static func isExplicitQuestion(_ summary: String) -> Bool {
+        summary.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+    }
+
+    /// Needs You is reserved for real blockers (pending interaction, blocked, failed,
+    /// not_feasible, or an explicit question). Ordinary finished turns are Ready.
+    /// Mirrors `classifyInboxMission` and `shared/orb-spec/fixtures/inbox-classification.json`.
+    static func classify(row: OrbRow, interaction: OrbInboxInteraction?, includeAutonomous: Bool = false, summary: String = "") -> OrbInboxCategory {
         guard row.mobile else { return .hidden }
         let status = row.state
         if hiddenStatuses.contains(status) { return .hidden }
         if isSubagent(row: row, includeAutonomous: includeAutonomous) { return .hidden }
         if interaction != nil { return .needsYou }
         if workingStatuses.contains(status) { return .working }
+        if status == "awaiting_user" || status == "waiting_user" {
+            return isExplicitQuestion(summary) ? .needsYou : .ready
+        }
         switch MissionState(rawValue: status)?.inboxSection {
         case .needsYou: return .needsYou
         case .ready: return .ready
         default: return .hidden
         }
+    }
+
+    /// Ids acknowledged by "Archive read": Ready items that are not unread.
+    static func archiveReadCandidateIDs(_ items: [OrbInboxItem]) -> [String] {
+        items.filter { $0.category == .ready && !$0.unread }.map(\.id)
     }
 
     static func extractSummary(
@@ -1422,9 +1443,9 @@ enum OrbInboxModel {
         case "not_feasible":
             return ("Not feasible", .red)
         case "awaiting_user", "waiting_user":
-            return summary.trimmingCharacters(in: .whitespaces).hasSuffix("?")
+            return isExplicitQuestion(summary)
                 ? ("Question", .blue)
-                : ("Waiting", .blue)
+                : ("Completed", .green)
         case "completed", "succeeded":
             return ("Completed", .green)
         case "paused", "interrupted":
@@ -1507,7 +1528,10 @@ enum OrbInboxModel {
         includePeekTurns: Bool = false
     ) -> OrbInboxItem? {
         let interaction = extractInteraction(row: row, events: events, answered: answered)
-        let category = classify(row: row, interaction: interaction, includeAutonomous: OrbInboxSettings.shared.includeAutonomous)
+        let awaitingSummary = (row.state == "awaiting_user" || row.state == "waiting_user") && interaction == nil
+            ? extractSummary(row: row, events: events, interaction: nil)
+            : ""
+        let category = classify(row: row, interaction: interaction, includeAutonomous: OrbInboxSettings.shared.includeAutonomous, summary: awaitingSummary)
         guard category != .hidden else { return nil }
 
         let slug = row.raw["project"].text.isEmpty ? "default" : row.raw["project"].text
@@ -1532,7 +1556,7 @@ enum OrbInboxModel {
         }()
         let workReceipt = (includePeekTurns && !isWorking) ? extractWorkReceipt(events: events) : nil
 
-        let (badge, tone) = resolveBadgeAndTone(row: row, summary: summary, interaction: interaction)
+        let (badge, tone) = resolveBadgeAndTone(row: row, summary: rawSummary, interaction: interaction)
         let isGoal = row.raw["goal_mode"].flag || OrbStyle.goalObjective(row.raw["title"].text) != nil
         let unread = OrbMissionUnreadStore.shared.isUnread(row: row, hasInteraction: interaction != nil)
         let attention = interaction != nil || row.missionState?.isProblem == true
@@ -1951,6 +1975,18 @@ struct OrbInboxView: View {
                                 HStack {
                                     sectionHeader(title: "Ready for review", count: filteredReady.count)
                                     Spacer()
+                                    if !OrbInboxModel.archiveReadCandidateIDs(filteredReady).isEmpty {
+                                        Button {
+                                            OrbHaptics.success()
+                                            Task { await archiveReadReady() }
+                                        } label: {
+                                            Text("Archive read")
+                                                .font(.caption.weight(.medium))
+                                                .foregroundStyle(OrbStyle.textSecondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityIdentifier("inbox.archiveRead")
+                                    }
                                     Button {
                                         OrbHaptics.success()
                                         Task { await markAllReadyDone() }
@@ -3054,7 +3090,16 @@ struct OrbInboxView: View {
     }
 
     private func markAllReadyDone() async {
-        let items = filteredReady
+        await archiveReadyItems(filteredReady)
+    }
+
+    /// One-click cleanup: acknowledge Ready conversations that are already read.
+    private func archiveReadReady() async {
+        let readIDs = Set(OrbInboxModel.archiveReadCandidateIDs(filteredReady))
+        await archiveReadyItems(filteredReady.filter { readIDs.contains($0.id) })
+    }
+
+    private func archiveReadyItems(_ items: [OrbInboxItem]) async {
         guard !items.isEmpty else { return }
         let ids = items.map(\.id)
         withAnimation(.snappy(duration: 0.22)) {

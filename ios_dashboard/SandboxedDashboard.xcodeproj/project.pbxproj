@@ -64,6 +64,7 @@
 		5C0006CACB18652C8A332338 /* OrbSecretRequests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 884A33B3C040821BDB103A97 /* OrbSecretRequests.swift */; };
 		5FDEC627ECCFEF97570A171F /* OrbResourcesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10F4D10279965BBF0B0CE1FE /* OrbResourcesTests.swift */; };
 		60D510167C4656444027AFC6 /* OrbConversation+Menu.swift in Sources */ = {isa = PBXBuildFile; fileRef = BFA9AF87C230C7A8BAFB1E26 /* OrbConversation+Menu.swift */; };
+		6183B52ECCF28219374FC51B /* OrbInboxClassificationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98BAA0A0768AF942626198D8 /* OrbInboxClassificationTests.swift */; };
 		66E208F9D4759B79ED653374 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B74AB5DF6829813AE79229D /* ContentView.swift */; };
 		6846AB79778CDF4CC216B7D1 /* SandboxedDashboardApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8080D5ADF84794AFE484FE17 /* SandboxedDashboardApp.swift */; };
 		6910CB167E64FEF98032B70B /* OrbFidoApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DFB584F067682DA1324F346 /* OrbFidoApproval.swift */; };
@@ -261,6 +262,7 @@
 		9520D674E8D20FA4BBD0A260 /* OrbApprovalQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbApprovalQueue.swift; sourceTree = "<group>"; };
 		9641872E4E77458F5D955428 /* OrbChangesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbChangesTests.swift; sourceTree = "<group>"; };
 		985657C4A8D7B5A23C05B9EC /* OrbAgentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbAgentPicker.swift; sourceTree = "<group>"; };
+		98BAA0A0768AF942626198D8 /* OrbInboxClassificationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbInboxClassificationTests.swift; sourceTree = "<group>"; };
 		98CD2374A807C1FF479EFE74 /* OrbDictationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbDictationTests.swift; sourceTree = "<group>"; };
 		9988836186A90C53BA0E03C9 /* OrbManagedMachinesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbManagedMachinesTests.swift; sourceTree = "<group>"; };
 		9C4DE6851EA58D711F1CD73A /* OrbFileRefs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbFileRefs.swift; sourceTree = "<group>"; };
@@ -508,6 +510,7 @@
 				E9B49541166F5206D07B991A /* OrbDesktopParityTests.swift */,
 				98CD2374A807C1FF479EFE74 /* OrbDictationTests.swift */,
 				3BFFBD04FCC178FC78D9FCCD /* OrbFileRefTests.swift */,
+				98BAA0A0768AF942626198D8 /* OrbInboxClassificationTests.swift */,
 				9988836186A90C53BA0E03C9 /* OrbManagedMachinesTests.swift */,
 				6F526F4756A22E75CD4F94C2 /* OrbMissionBudgetTests.swift */,
 				AC6DD2AB1561B02E9E7D2A27 /* OrbNarrationFoldTests.swift */,
@@ -808,6 +811,7 @@
 				D88BAEAA28DF9920DCABF1A0 /* OrbDesktopParityTests.swift in Sources */,
 				382AC983DA8881DF18A6F5A6 /* OrbDictationTests.swift in Sources */,
 				0185E800C657153F3FC1D91D /* OrbFileRefTests.swift in Sources */,
+				6183B52ECCF28219374FC51B /* OrbInboxClassificationTests.swift in Sources */,
 				480B0F5C7FF0C910CAF24912 /* OrbManagedMachinesTests.swift in Sources */,
 				C60896D7D6FAD14C0A2C630F /* OrbMissionBudgetTests.swift in Sources */,
 				4AE0D482C73514CDD1AB8ED4 /* OrbNarrationFoldTests.swift in Sources */,
@@ -912,7 +916,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2026112802;
+				CURRENT_PROJECT_VERSION = 2026112901;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -932,7 +936,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.88.0;
+				MARKETING_VERSION = 1.89.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -1063,7 +1067,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2026112802;
+				CURRENT_PROJECT_VERSION = 2026112901;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_PREVIEWS = YES;
@@ -1077,7 +1081,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.88.0;
+				MARKETING_VERSION = 1.89.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

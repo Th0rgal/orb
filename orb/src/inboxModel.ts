@@ -422,11 +422,25 @@ export function extractInboxInteraction(
   return undefined;
 }
 
+const AWAITING_USER_STATUSES: ReadonlySet<string> = new Set(["awaiting_user", "waiting_user"]);
+
+/** A finished turn only needs the user when its latest assistant text asks something. */
+export function isExplicitInboxQuestion(summary: string | null | undefined): boolean {
+  return (summary ?? "").trim().endsWith("?");
+}
+
+/**
+ * Needs You is reserved for real blockers: a pending interaction, blocked,
+ * failed, not_feasible, or a finished turn whose summary is an explicit
+ * question. Ordinary finished turns (including awaiting_user/waiting_user
+ * without a question) are Ready. See docs/specs/inbox-and-summaries.md.
+ */
 export function classifyInboxMission(
   mission: Mission,
   interaction?: InboxInteraction,
   scope: InboxScope = {},
   byId?: ReadonlyMap<string, Mission>,
+  summary?: string,
 ): InboxCategory {
   if (isBtwMission(mission, byId) || !isInInboxScope(mission, scope)) return "hidden";
   const status = mission.status || "";
@@ -434,19 +448,23 @@ export function classifyInboxMission(
   // An active mission with a live pending interaction immediately surfaces in Needs You
   if (interaction) return "needs_you";
   if (WORKING_STATUSES.has(status) || isRecoveryScheduled(mission)) return "working";
-  if (
-    status === "blocked" ||
-    status === "failed" ||
-    status === "not_feasible" ||
-    status === "awaiting_user" ||
-    status === "waiting_user"
-  ) {
+  if (status === "blocked" || status === "failed" || status === "not_feasible") {
     return "needs_you";
+  }
+  if (AWAITING_USER_STATUSES.has(status)) {
+    return isExplicitInboxQuestion(summary) ? "needs_you" : "ready";
   }
   if (status === "completed" || status === "succeeded" || status === "paused" || status === "interrupted") {
     return "ready";
   }
   return "hidden";
+}
+
+/** Ids acknowledged by "Archive read": Ready items the user has already seen. */
+export function readyArchiveCandidateIds(
+  items: ReadonlyArray<Pick<InboxItem, "id" | "category" | "unread">>,
+): string[] {
+  return items.filter((i) => i.category === "ready" && !i.unread).map((i) => i.id);
 }
 
 function humanizeStatusText(raw: string | null | undefined): string {
@@ -589,9 +607,9 @@ function resolveBadgeAndTone(
       return { badge: "Not feasible", tone: "red" };
     case "awaiting_user":
     case "waiting_user":
-      return summary.trim().endsWith("?")
+      return isExplicitInboxQuestion(summary)
         ? { badge: "Question", tone: "blue" }
-        : { badge: "Waiting", tone: "blue" };
+        : { badge: "Completed", tone: "green" };
     case "completed":
     case "succeeded":
       return { badge: "Completed", tone: "green" };
@@ -704,7 +722,7 @@ function resolveVerdict(
     return "failed";
   }
   if (mission.status === "awaiting_user" || mission.status === "waiting_user") {
-    return summary.trim().endsWith("?") ? "needs_input" : "waiting";
+    return isExplicitInboxQuestion(summary) ? "needs_input" : "succeeded";
   }
   if (WORKING_STATUSES.has(mission.status)) return "waiting";
   return "succeeded";
@@ -1292,7 +1310,15 @@ export function buildInboxItem(
   byId?: ReadonlyMap<string, Mission>,
 ): InboxItem | null {
   const interaction = extractInboxInteraction(mission, items, observed);
-  const category = classifyInboxMission(mission, interaction, scope, byId);
+  const category = classifyInboxMission(
+    mission,
+    interaction,
+    scope,
+    byId,
+    AWAITING_USER_STATUSES.has(mission.status || "") && !interaction
+      ? extractSummary(mission, items, interaction)
+      : undefined,
+  );
   if (category === "hidden") return null;
 
   const projectSlug = mission.project || DEFAULT_PROJECT.slug;
@@ -1481,7 +1507,7 @@ function urgencyScore(item: InboxItem): number {
   if (item.mission.status === "blocked") return 2;
   if (item.mission.status === "failed" || item.mission.status === "not_feasible") return 3;
   if (item.mission.status === "awaiting_user" || item.mission.status === "waiting_user") {
-    return item.summary.endsWith("?") ? 4 : 5;
+    return isExplicitInboxQuestion(item.summary) ? 4 : 5;
   }
   if (item.childSummary && item.childSummary.failed > 0) return 5.5;
   return 6;

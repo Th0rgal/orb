@@ -162,7 +162,7 @@ describe("classifyInboxMission & buildInboxSections", () => {
     );
 
     expect(sections.working.map((i) => i.id)).toEqual(["m-running"]);
-    expect(sections.needsYou.map((i) => i.id)).toEqual(["m-perm", "m-wait"]);
+    expect(sections.needsYou.map((i) => i.id)).toEqual(["m-perm", "m-wait"]); // m-wait asks a question
     expect(sections.ready.map((i) => i.id)).toEqual(["m-done"]);
     expect(sections.totalActionable).toBe(3);
     expect(sections.needsYou[1].badge).toBe("Question");
@@ -231,10 +231,11 @@ describe("classifyInboxMission & buildInboxSections", () => {
 
     // Subagent worker and unassigned probe are excluded
     const allIds = [...sections.needsYou, ...sections.ready].map((i) => i.id);
+    // m-unread is an ordinary finished turn (no question): Ready, not Needs You.
     expect(allIds).toEqual(["m-rust-err", "m-unread", "m-read"]);
 
     // Unread vs read tracking
-    const unreadItem = sections.needsYou.find((i) => i.id === "m-unread")!;
+    const unreadItem = sections.ready.find((i) => i.id === "m-unread")!;
     const readItem = sections.ready.find((i) => i.id === "m-read")!;
     expect(unreadItem.unread).toBe(true);
     expect(readItem.unread).toBe(false);

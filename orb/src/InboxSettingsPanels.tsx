@@ -24,6 +24,11 @@ const PRESET_MODELS: Array<{ id: string; name: string; detail: string }> = [
     name: "builtin/fast",
     detail: "Low-latency routing chain for rapid summaries",
   },
+  {
+    id: "spark/qwen3.8-flash-next",
+    name: "spark/qwen3.8-flash-next",
+    detail: "Fast self-hosted Spark model; falls back to builtin/smart when unavailable",
+  },
 ];
 
 const SUMMARY_MODE_DESCRIPTIONS: Record<InboxSummaryMode, string> = {

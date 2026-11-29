@@ -405,6 +405,7 @@ object OrbInboxSettings {
     val modelPresets: List<OrbInboxModelPreset> = listOf(
         OrbInboxModelPreset("builtin/smart", "Smart Router (builtin/smart)", "Default router for crisp 2-3 sentence AI Overviews"),
         OrbInboxModelPreset("builtin/fast", "Fast Router (builtin/fast)", "Lowest latency router"),
+        OrbInboxModelPreset("spark/qwen3.8-flash-next", "Spark Flash (spark/qwen3.8-flash-next)", "Fast self-hosted model; falls back to builtin/smart"),
     )
 
     private var prefs: SharedPreferences? = null
@@ -929,6 +930,30 @@ object OrbInboxModel {
         }
     }
 
+    /** A finished turn only needs the user when its latest assistant text asks something. */
+    fun isExplicitQuestion(summary: String): Boolean = summary.trim().endsWith("?")
+
+    /**
+     * Section for a status per `shared/orb-spec/fixtures/inbox-classification.json`:
+     * "needs_you", "ready", "working" or "hidden".
+     */
+    fun sectionFor(status: String, hasInteraction: Boolean, summary: String): String {
+        val st = status.lowercase()
+        if (st == "acknowledged" || st == "archived") return "hidden"
+        if (hasInteraction) return "needs_you"
+        if (MissionState.of(st)?.live == true) return "working"
+        return when (st) {
+            "blocked", "failed", "not_feasible" -> "needs_you"
+            "awaiting_user", "waiting_user" -> if (isExplicitQuestion(summary)) "needs_you" else "ready"
+            "completed", "succeeded", "paused", "interrupted" -> "ready"
+            else -> "hidden"
+        }
+    }
+
+    /** Ids acknowledged by "Archive read": Ready items that are not unread. */
+    fun archiveReadCandidates(items: List<OrbInboxItem>): List<OrbInboxItem> =
+        items.filter { it.kind == OrbInboxKind.Finished && !it.isUnread }
+
     fun dismissAll(items: List<OrbInboxItem>) {
         val editor = prefs?.edit()
         val core = runCatching { OrbCore.shared }.getOrNull()
@@ -1388,10 +1413,19 @@ object OrbInboxModel {
                 quickOptions = emptyList(),
                 pendingInteraction = null
             )
-            "awaiting_user", "waiting_user" -> Classification(
+            // Needs You is reserved for real blockers; an ordinary finished turn is Ready.
+            "awaiting_user", "waiting_user" -> if (isExplicitQuestion(summaryText)) Classification(
                 kind = OrbInboxKind.NeedsInput,
                 tone = OrbInboxTone.Blue,
-                badge = if (summaryText.trim().endsWith("?")) "Question" else "Waiting",
+                badge = "Question",
+                summary = summaryText,
+                commandPreview = null,
+                quickOptions = emptyList(),
+                pendingInteraction = null
+            ) else Classification(
+                kind = OrbInboxKind.Finished,
+                tone = OrbInboxTone.Green,
+                badge = "Completed",
                 summary = summaryText,
                 commandPreview = null,
                 quickOptions = emptyList(),
@@ -2478,6 +2512,20 @@ fun OrbInboxView(
                                     count = finishedItems.size
                                 )
                                 Spacer(modifier = Modifier.weight(1f))
+                                val readItems = OrbInboxModel.archiveReadCandidates(finishedItems)
+                                if (readItems.isNotEmpty()) {
+                                    Text(
+                                        text = "Archive read",
+                                        color = OrbStyle.textSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .padding(end = 12.dp)
+                                            .orbPressClickable { OrbInboxModel.dismissAll(readItems) }
+                                    )
+                                }
                                 Text(
                                     text = "Mark all done",
                                     color = OrbStyle.textSecondary,
