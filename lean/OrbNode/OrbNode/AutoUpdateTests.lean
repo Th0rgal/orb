@@ -47,6 +47,19 @@ private def writeHttpResp (cfd : UInt32) (status : Nat) (ctype : String) (body :
   let hdr := s!"HTTP/1.1 {status} OK\r\nContent-Type: {ctype}\r\nContent-Length: {body.size}\r\nConnection: close\r\n\r\n"
   let _ ← OrbNode.Posix.fdWriteAll cfd (hdr.toUTF8 ++ body)
 
+private def writeHttpRedirect (cfd : UInt32) (location : String) : IO Unit := do
+  let hdr := s!"HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+  let _ ← OrbNode.Posix.fdWriteAll cfd hdr.toUTF8
+
+private def writeHttpChunkedResp (cfd : UInt32) (ctype : String) (chunks : Array ByteArray) : IO Unit := do
+  let hdr := s!"HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+  let _ ← OrbNode.Posix.fdWriteAll cfd hdr.toUTF8
+  for c in chunks do
+    if !c.isEmpty then
+      let hexLen := String.ofList (Nat.toDigits 16 c.size)
+      let _ ← OrbNode.Posix.fdWriteAll cfd (s!"{hexLen}\r\n".toUTF8 ++ c ++ "\r\n".toUTF8)
+  let _ ← OrbNode.Posix.fdWriteAll cfd "0\r\n\r\n".toUTF8
+
 def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
   let shaA := bytesToHexLower (sha256Bytes "binary-A".toUTF8)
   let shaB := bytesToHexLower (sha256Bytes "binary-B".toUTF8)
@@ -256,5 +269,88 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
     stopRef.set true
     let _ ← IO.wait srvTask
     OrbNode.Posix.fdClose lfd
+
+  -- 6. Streaming file download budgets, chunked decoding, cross-origin redirect auth stripping,
+  --    and bounded-cap fail-closed cleanup
+  check "CLI and binary streaming download budgets exceed 64 MiB while staying strictly bounded"
+    (cliDownloadMaxBytes == 512 * 1024 * 1024 && binaryDownloadMaxBytes == 256 * 1024 * 1024)
+
+  let bigChunk := ByteArray.mk (Array.replicate 49152 (0x61 : UInt8))
+  let bigPayload := bigChunk ++ bigChunk ++ bigChunk -- 147,456 bytes (> 2 * 64 KiB read chunks)
+  let bigSha := bytesToHexLower (sha256Bytes bigPayload)
+  let dlPort1 : UInt16 := 19538
+  let dlPort2 : UInt16 := 19539
+  let lfd1 ← OrbNode.Posix.tcpListen "127.0.0.1" dlPort1
+  let lfd2 ← OrbNode.Posix.tcpListen "127.0.0.1" dlPort2
+  let dlStopRef ← IO.mkRef false
+  let port2SawAuthRef ← IO.mkRef false
+  let srv1 ← IO.asTask (prio := Task.Priority.dedicated) do
+    while !(← dlStopRef.get) do
+      let cfd ← OrbNode.Posix.tcpAccept lfd1 100
+      if cfd != 0xFFFFFFFF then
+        try
+          let rawReq ← readAllReq cfd
+          let firstLine := (rawReq.splitOn "\r\n").headD ""
+          let path := ((firstLine.splitOn " ")[1]?).getD "/"
+          if path == "/redirect-chunked" then
+            writeHttpRedirect cfd s!"http://127.0.0.1:{dlPort2}/chunked-payload"
+          else if path == "/fixed-large" then
+            writeHttpResp cfd 200 "application/octet-stream" bigPayload
+          else
+            writeHttpResp cfd 404 "text/plain" "not found".toUTF8
+        finally
+          OrbNode.Posix.fdClose cfd
+  let srv2 ← IO.asTask (prio := Task.Priority.dedicated) do
+    while !(← dlStopRef.get) do
+      let cfd ← OrbNode.Posix.tcpAccept lfd2 100
+      if cfd != 0xFFFFFFFF then
+        try
+          let rawReq ← readAllReq cfd
+          if (rawReq.toLower.splitOn "authorization:").length > 1 then
+            port2SawAuthRef.set true
+          let firstLine := (rawReq.splitOn "\r\n").headD ""
+          let path := ((firstLine.splitOn " ")[1]?).getD "/"
+          if path == "/chunked-payload" then
+            writeHttpChunkedResp cfd "application/octet-stream" #[bigChunk, bigChunk, bigChunk]
+          else
+            writeHttpResp cfd 404 "text/plain" "not found".toUTF8
+        finally
+          OrbNode.Posix.fdClose cfd
+  try
+    let dlDestOk := s!"{testDir}/stream-ok.bin"
+    let okRes ← downloadToFileFollowingRedirects
+      s!"http://127.0.0.1:{dlPort1}/redirect-chunked"
+      #[("Authorization", "Bearer top-secret-token")]
+      dlDestOk 10000 (256 * 1024) 5
+    let okSha := (← sha256FileFast dlDestOk).getD ""
+    let leakedAuth ← port2SawAuthRef.get
+    check "downloadToFileFollowingRedirects streams multi-chunk redirected payload and strips cross-origin auth"
+      (match okRes with
+       | .ok (200, _, written) => written == bigPayload.size && okSha == bigSha && !leakedAuth
+       | _ => false)
+
+    let dlDestOverCl := s!"{testDir}/stream-over-cl.bin"
+    let overClRes ← downloadToFileFollowingRedirects
+      s!"http://127.0.0.1:{dlPort1}/fixed-large" #[] dlDestOverCl 10000 (64 * 1024) 5
+    let overClExists ← (System.FilePath.mk dlDestOverCl).pathExists
+    check "downloadToFileFollowingRedirects rejects Content-Length over budget and leaves no partial file"
+      (match overClRes with
+       | .error e => (e.splitOn "maxRespBytes budget").length > 1 && !overClExists
+       | .ok _ => false)
+
+    let dlDestOverChunk := s!"{testDir}/stream-over-chunk.bin"
+    let overChunkRes ← downloadToFileFollowingRedirects
+      s!"http://127.0.0.1:{dlPort2}/chunked-payload" #[] dlDestOverChunk 10000 (64 * 1024) 5
+    let overChunkExists ← (System.FilePath.mk dlDestOverChunk).pathExists
+    check "downloadToFileFollowingRedirects rejects chunked payload over budget and removes partial file"
+      (match overChunkRes with
+       | .error e => (e.splitOn "maxRespBytes budget").length > 1 && !overChunkExists
+       | .ok _ => false)
+  finally
+    dlStopRef.set true
+    let _ ← IO.wait srv1
+    let _ ← IO.wait srv2
+    OrbNode.Posix.fdClose lfd1
+    OrbNode.Posix.fdClose lfd2
 
 end OrbNode.AutoUpdateTests
