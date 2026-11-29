@@ -1141,6 +1141,25 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
         store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none 1000
       check (preferBen == some "antigravity-ben.json")
         s!"expected priority-0 account antigravity-ben.json, got {reprStr preferBen}"
+      -- 5b-i. A VPN route on the priority-0 account leaves the Direct account usable: the VPN account
+      --       is skipped (never served from the node's shared login), not a reason to refuse everyone.
+      execute "INSERT INTO account_vpn_routes(account_id,country,generation) VALUES('ag-ben','NL',7) ON CONFLICT(account_id) DO UPDATE SET country='NL', generation=7;"
+      let skipVpnBen ← OrbCore.RemoteDispatch.adminDirectAntigravityStaticTarget?
+        store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none 1000
+      check (skipVpnBen == some "antigravity-admin.json")
+        s!"a VPN-routed priority-0 account must be skipped for the Direct one, got {reprStr skipVpnBen}"
+      -- 5b-i'. Where the caller can serve it through its VPN exit (static mesh node, relay configured),
+      --        the VPN-routed priority-0 account is selected again, to run from its own login slot.
+      let vpnBenAllowed ← OrbCore.RemoteDispatch.adminDirectAntigravityStaticTarget?
+        store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none 1000 (allowVpn := true)
+      check (vpnBenAllowed == some "antigravity-ben.json")
+        s!"with the account relay available the VPN-routed priority-0 account must be selected, got {reprStr vpnBenAllowed}"
+      let slotA := OrbCore.RemoteDispatch.antigravityLoginSlot "cliproxyapi:antigravity:97f0d738b610be9f288f402bcb431aaacf677667c077c620850cc039a21005ce"
+      let slotB := OrbCore.RemoteDispatch.antigravityLoginSlot "6DB8666D-1d0a-4935-b562-4a35fa9e0847"
+      check (slotA == "cf677667c077c620850cc039a21005ce" && slotA.length == 32 &&
+          slotB == "6db8666d1d0a4935b5624a35fa9e0847" && OrbCore.RemoteDispatch.antigravityLoginSlot "::" == "")
+        s!"login slots are the last 32 lowercase alphanumerics of the account id, got {slotA} {slotB}"
+      execute "UPDATE account_vpn_routes SET country='', generation=8 WHERE account_id='ag-ben';"
       IO.FS.writeFile s!"{authDir}/antigravity-ben.json" (renderCompact (.obj #[
         ("type", .str "antigravity"), ("prefix", .str "ag-ben"),
         ("access_token", .str "tok-ben"), ("refresh_token", .str "ref-ben"),

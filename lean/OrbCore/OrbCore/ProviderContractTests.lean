@@ -1755,6 +1755,25 @@ private def r21aAdapterReplays (store : CoreStore) (root : String) : IO Unit := 
       winsAi[1]!.field? "used_percent" == some (.num "14.6") &&
       (quotaAi.fieldOrNull "optimize").fieldStr? "primary_window" == some "gemini_5h" do
     throw (IO.userError s!"r21aGoogleAicode: expected real AICode Gemini 5h/Weekly quotas, got {renderCompact quotaAi}")
+  -- Incident 2026-11-29: AICode and the production host reported Gemini at 100% remaining while every
+  -- request got `429 Individual quota reached`. The daily host's `retrieveUserQuota` had the metered
+  -- figure (1.8% remaining). It must override the untouched weekly window and leave the others alone.
+  let googleDaily : UsageHttp := fun method url bearer body hdrs t m => do
+    if method == "POST" && url == "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota" then
+      return reply "{\"buckets\":[{\"modelId\":\"claude-sonnet-4-6\",\"remainingFraction\":1,\"resetTime\":\"2099-01-01T00:00:00Z\"},{\"modelId\":\"gemini-3.8-flash\",\"remainingFraction\":0.018453317,\"resetTime\":\"2099-01-01T00:00:00Z\"},{\"modelId\":\"gemini-2.5-flash\",\"remainingFraction\":0.018453317,\"resetTime\":\"2099-01-01T00:00:00Z\"}]}"
+    googleAicode method url bearer body hdrs t m
+  let winsDaily := ((← fetchLiveProviderUsage hp googleDaily).fieldArr? "antigravity_windows").getD #[]
+  unless winsDaily.size == 4 &&
+      winsDaily[0]!.fieldStr? "label" == some "Gemini · 5h" && winsDaily[0]!.field? "used_percent" == some (.num "15.7") &&
+      winsDaily[1]!.fieldStr? "label" == some "Gemini · Weekly" && winsDaily[1]!.field? "used_percent" == some (.num "98.2") &&
+      (winsDaily[1]!.field? "reset_at").isSome do
+    throw (IO.userError s!"r21aGoogleDaily: daily-host Gemini usage must replace the untouched weekly window, got {renderCompact (.arr winsDaily)}")
+  let w (label used : String) : JVal := .obj #[("label", .str label), ("used_percent", .num used)]
+  unless tightenAntigravityWindow #[w "Gemini · Weekly" "40.0"] (w "Gemini · Weekly" "0.0") == #[w "Gemini · Weekly" "40.0"] &&
+      tightenAntigravityWindow #[w "Gemini · Weekly" "40.0"] (w "Gemini · Weekly" "12.5") == #[w "Gemini · Weekly" "40.0"] &&
+      tightenAntigravityWindow #[w "Claude & GPT · 5h" "3.0"] (w "Gemini · 5h" "0.0") == #[w "Claude & GPT · 5h" "3.0"] &&
+      tightenAntigravityWindow #[w "Claude & GPT · 5h" "3.0"] (w "Gemini · 5h" "60.0") == #[w "Gemini · 5h" "60.0", w "Claude & GPT · 5h" "3.0"] do
+    throw (IO.userError "r21aGoogleDaily: a second quota source may only raise or add used quota, never lower it or add 0%")
   -- When AICode returns 403 (`ACCESS_TOKEN_SCOPE_INSUFFICIENT`), unused legacy `gemini-2.5` buckets must NOT fabricate `Gemini · 5h: 0.0%`.
   let googleScopeMissing : UsageHttp := fun method url _ _ _ _ _ => do
     if method == "POST" && url.endsWith ":loadCodeAssist" then
