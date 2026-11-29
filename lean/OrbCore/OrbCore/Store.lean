@@ -258,8 +258,9 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS deferred_message_batches (mission_id TEXT NOT NULL, batch_seq INTEGER NOT NULL, message_id TEXT NOT NULL, content TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', unpacked INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(mission_id, batch_seq, message_id));" ++
   "CREATE UNIQUE INDEX IF NOT EXISTS deferred_message_batches_uuid ON deferred_message_batches(mission_id, message_id);" ++
   "CREATE TABLE IF NOT EXISTS queue_item_receipts (message_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, phase INTEGER NOT NULL DEFAULT 0, claimed_generation INTEGER NOT NULL DEFAULT 0, claim_boot_epoch INTEGER NOT NULL DEFAULT 0, delivered_seq INTEGER NOT NULL DEFAULT 0, edit_revision INTEGER NOT NULL DEFAULT 0, content TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" ++
-  "CREATE TABLE IF NOT EXISTS mission_continuations (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, run_generation INTEGER NOT NULL, phase INTEGER NOT NULL DEFAULT 1, due_epoch INTEGER NOT NULL DEFAULT 0, trigger_kind TEXT NOT NULL DEFAULT 'time', reason TEXT NOT NULL DEFAULT '', prompt TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '', dispatch_job_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', recurrence TEXT NOT NULL DEFAULT '', stop_after_first INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', UNIQUE(mission_id, request_id));" ++
+  "CREATE TABLE IF NOT EXISTS mission_continuations (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, run_generation INTEGER NOT NULL, phase INTEGER NOT NULL DEFAULT 1, due_epoch INTEGER NOT NULL DEFAULT 0, trigger_kind TEXT NOT NULL DEFAULT 'time', reason TEXT NOT NULL DEFAULT '', prompt TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL DEFAULT '', job_id TEXT NOT NULL DEFAULT '', dispatch_job_id TEXT NOT NULL DEFAULT '', decision_payload TEXT NOT NULL DEFAULT '{}', decision_resolution TEXT NOT NULL DEFAULT '{}', source TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', recurrence TEXT NOT NULL DEFAULT '', stop_after_first INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', UNIQUE(mission_id, request_id));" ++
   "CREATE TABLE IF NOT EXISTS mission_supervision (mission_id TEXT PRIMARY KEY, bg_wait_arms INTEGER NOT NULL DEFAULT 0, stall_consecutive_arms INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '');" ++
+  "CREATE INDEX IF NOT EXISTS idx_pending_decision_due ON mission_continuations(due_epoch,id) WHERE phase=1 AND trigger_kind='decision_pending';" ++
   "CREATE TABLE IF NOT EXISTS mac_tether_requests (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL DEFAULT '', requester_label TEXT NOT NULL DEFAULT '', host_id TEXT NOT NULL DEFAULT '', is_managed_vm INTEGER NOT NULL DEFAULT 0, requested_scope TEXT NOT NULL DEFAULT 'sandbox_ssh', effective_scope TEXT NOT NULL DEFAULT '', effective_target TEXT NOT NULL DEFAULT 'sandbox', agent_ports_json TEXT NOT NULL DEFAULT '[]', mac_ports_json TEXT NOT NULL DEFAULT '[]', ttl_minutes INTEGER NOT NULL DEFAULT 60, session_scoped INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '', agent_wg_pubkey TEXT NOT NULL DEFAULT '', agent_kem_pubkey TEXT NOT NULL DEFAULT '', agent_sign_pubkey_hex TEXT NOT NULL DEFAULT '', agent_ssh_pubkey TEXT NOT NULL DEFAULT '', agent_direct_endpoint TEXT NOT NULL DEFAULT '', mac_wg_pubkey TEXT NOT NULL DEFAULT '', mac_kem_pubkey TEXT NOT NULL DEFAULT '', mac_direct_endpoint TEXT NOT NULL DEFAULT '', relay_endpoint TEXT NOT NULL DEFAULT '', sealed_psk_b64 TEXT NOT NULL DEFAULT '', overlay_ip TEXT NOT NULL DEFAULT '', lease_token TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'pending', deny_reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER NOT NULL DEFAULT 0);" ++
   "CREATE INDEX IF NOT EXISTS idx_mac_tether_state ON mac_tether_requests(state, updated_at);" ++
   "CREATE INDEX IF NOT EXISTS idx_mac_tether_mission ON mac_tether_requests(mission_id, state);" ++
@@ -363,6 +364,8 @@ def idempotencySchemaSql : String :=
 def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE node_api_hangs ADD COLUMN strikes INTEGER NOT NULL DEFAULT 2;",
   "ALTER TABLE mission_continuations ADD COLUMN dispatch_job_id TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE mission_continuations ADD COLUMN decision_payload TEXT NOT NULL DEFAULT '{}';",
+  "ALTER TABLE mission_continuations ADD COLUMN decision_resolution TEXT NOT NULL DEFAULT '{}';",
   -- NULL means "never set": the stock default applies (see `chainResponse`).
   "ALTER TABLE model_routing_chains ADD COLUMN is_default INTEGER;",
   "ALTER TABLE model_routing_chains ADD COLUMN strip_thinking INTEGER;",
@@ -1327,6 +1330,17 @@ def openCoreStore (rootDir : String) (bootEpoch : UInt64 := 0) (singleTenantUser
     sqliteCloseRaw mDb.handle; sqliteCloseRaw pDb.handle; sqliteCloseRaw aDb.handle; sqliteCloseRaw iDb.handle
     return .error s!"core_store_lease_recovery_failed:{recErr}"
   | .ok () =>
+    -- A scheduler claim can survive a crash before any local launch or remote
+    -- submission was bound. Only rearm it if the originating generation is
+    -- still idle. Bound remote submissions use their existing reconciliation.
+    let recoverDecisionClaims ← mDb.mu.atomically <| sqliteExecRaw mDb.handle
+      ("UPDATE mission_continuations SET phase=1 WHERE phase=2 AND dispatch_job_id='' " ++
+       "AND trigger_kind IN ('decision_answer','decision_timeout') " ++
+       "AND EXISTS(SELECT 1 FROM missions m WHERE m.id=mission_continuations.mission_id " ++
+       "AND m.run_generation=mission_continuations.run_generation AND m.status='awaiting_user');")
+    if let .error err := recoverDecisionClaims then
+      sqliteCloseRaw mDb.handle; sqliteCloseRaw pDb.handle; sqliteCloseRaw aDb.handle; sqliteCloseRaw iDb.handle
+      return .error s!"core_store_decision_claim_recovery_failed:{err}"
     match ← runStartupAndHealthReconcile mDb effBoot "" with
     | .error pendErr =>
       sqliteCloseRaw mDb.handle; sqliteCloseRaw pDb.handle; sqliteCloseRaw aDb.handle; sqliteCloseRaw iDb.handle
@@ -2332,6 +2346,14 @@ def liveChildrenCountSql : String :=
   "child.status IN ('active','running','starting','resuming','working','in_progress','processing','streaming','pending','queued','waiting_background') " ++
   "OR EXISTS (SELECT 1 FROM mission_continuations cc WHERE cc.mission_id=child.id AND cc.phase=1)))"
 
+/-- Ordered autonomous choices for the mission at alias `m`. Resolved rows retain
+    their resolution through claim, retry, and completion. -/
+def autonomousDecisionsSql : String :=
+  "(SELECT json_group_array(json(decision_resolution)) FROM (" ++
+  "SELECT c.decision_resolution FROM mission_continuations c WHERE c.mission_id=m.id " ++
+  "AND json_extract(c.decision_resolution,'$.reason') IN ('timeout','afk') " ++
+  "ORDER BY json_extract(c.decision_resolution,'$.timestamp'), c.rowid))"
+
 /-- Query filter options for `GET /api/control/missions` (`listMissionsJson`). -/
 structure MissionListFilter where
   limit?           : Option Nat := none
@@ -2500,7 +2522,8 @@ def listMissionsJson
     "COALESCE(m.origin_session_id,'') AS origin_session_id," ++
     "COALESCE(m.agent,'') AS agent," ++
     "COALESCE(m.resumable,0) AS resumable," ++
-    liveChildrenCountSql ++ " AS live_children_count " ++
+    liveChildrenCountSql ++ " AS live_children_count," ++
+    autonomousDecisionsSql ++ " AS autonomous_decisions " ++
     "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id = m.id " ++
     selection
   let rows ← execParamQuery st.missionsDb sql params
@@ -2692,6 +2715,7 @@ def listMissionsJson
             s!"\"superseded_by_mission_id\":{jsonEscape superBy},\"orphaned_at\":{jsonEscape orphAt}," ++
             s!"\"reserved_disk_gib\":{diskGib},\"state_revision\":{stateRev}," ++
             s!"\"viewer_role\":{jsonEscape viewerRole},\"owner_username\":{jsonEscape ownerUname},\"shared_with\":{sharedWithJson}," ++
+            s!"\"autonomous_decisions\":{r[44]?.getD "[]"}," ++
             s!"\"health_verdict\":{jsonEscape verdict},\"terminal_evidence\":{evJson},\"continuation\":{contJson},\"tags\":{tagsOut}}"
           )
     return "[" ++ String.intercalate "," items.toList ++ "]"

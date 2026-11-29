@@ -2074,7 +2074,8 @@ def handleMissionInboxDigest
     return jsonErr 400 "Invalid summary model"
 
   let mrs ← execParamQuery store.missionsDb
-    "SELECT title, status, updated_at, COALESCE(short_description,''), COALESCE(history_json,'[]') FROM missions WHERE id=?1 LIMIT 1;"
+    ("SELECT title, status, updated_at, COALESCE(short_description,''), COALESCE(history_json,'[]')," ++
+     autonomousDecisionsSql ++ " FROM missions m WHERE id=?1 LIMIT 1;")
     #[missionId]
   let .ok rs := mrs | return jsonErr 500 "Database error"
   if rs.size ≤ 1 then return jsonErr 404 "Mission is not synced to Core"
@@ -2084,13 +2085,16 @@ def handleMissionInboxDigest
   let updatedAt := (r[2]?).getD ""
   let shortDesc := (r[3]?).getD ""
   let histRaw := (r[4]?).getD "[]"
+  let decisionsRaw := (r[5]?).getD "[]"
+  let .ok (.arr autonomousDecisions) := OrbBin.Json.parse decisionsRaw
+    | return jsonErr 500 "Database error"
 
   -- If mission is actively running, settle first (`409` settling status expected by clients)
   if status == "active" || status == "running" then
     return jsonErr 409 "Summary waits until the run settles"
 
   let cacheKey := s!"{effUid}:{missionId}:7:{modelStr}"
-  let srcRev := bytesToHexLower (sha256Bytes s!"7\n{updatedAt}\n{title}\n{histRaw}".toUTF8)
+  let srcRev := bytesToHexLower (sha256Bytes s!"7\n{updatedAt}\n{title}\n{histRaw}\n{decisionsRaw}".toUTF8)
 
   if let .ok cRows ← execParamQuery store.askDb
       "SELECT source_revision, digest_json FROM inbox_digests WHERE cache_key=?1 LIMIT 1;"
@@ -2135,7 +2139,7 @@ def handleMissionInboxDigest
         else if role == "user" && lastUser.isEmpty && !c.isEmpty then lastUser := c
 
   let baseText := if !lastAssistant.isEmpty then lastAssistant else if !lastUser.isEmpty then lastUser else title
-  if baseText.trimAscii.toString.length < 12 then
+  if baseText.trimAscii.toString.length < 12 && autonomousDecisions.isEmpty then
     return jsonErr 409 "Conversation is not synced yet"
 
   let trunc (s : String) (maxLen : Nat) : String :=
@@ -2153,6 +2157,7 @@ def handleMissionInboxDigest
     ("outcome", .str (if outcomeStr.isEmpty then "Completed turn." else outcomeStr)),
     ("unresolved", .str (if status == "failed" then "Run ended with an error." else "")),
     ("decision", .str (if status == "awaiting_user" then "Review the latest reply and follow up if needed." else "")),
+    ("autonomous_decisions", .arr autonomousDecisions),
     ("suggestions", .arr #[]),
     ("sources", .arr #[.obj #[("quote", .str quoteRaw), ("eventSequence", JVal.nat lastSeq)]]),
     ("model", .str modelStr),

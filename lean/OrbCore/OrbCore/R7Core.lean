@@ -373,10 +373,10 @@ def putInboxState (st : CoreStore) (p : InboxPut) (userId? : Option String := no
       match userId? with
       | none =>
         sqliteQueryRowsRaw st.askDb.handle
-          "SELECT version,client_id,mutation_seq FROM inbox_state WHERE entry_key=?1;" #[p.key]
+          "SELECT version,client_id,mutation_seq,payload_json FROM inbox_state WHERE entry_key=?1;" #[p.key]
       | some uid =>
         sqliteQueryRowsRaw st.askDb.handle
-          "SELECT version,client_id,mutation_seq FROM user_inbox_state WHERE user_id=?1 AND entry_key=?2;" #[uid, p.key]
+          "SELECT version,client_id,mutation_seq,payload_json FROM user_inbox_state WHERE user_id=?1 AND entry_key=?2;" #[uid, p.key]
     match q with
     | .error e =>
       discard <| sqliteExecRaw st.askDb.handle "ROLLBACK;"
@@ -400,8 +400,19 @@ def putInboxState (st : CoreStore) (p : InboxPut) (userId? : Option String := no
         return (409, s!"\{\"_versions\":\{{vers}}}")
       else
         let next := stored + 1
+        let payload :=
+          if p.kind != "preferences" then p.payload
+          else Id.run do
+            let .ok nextPrefs := OrbBin.Json.parse p.payload | return p.payload
+            let .ok prevPrefs := OrbBin.Json.parse (cell (rs[1]?.getD #[]) 3) | return p.payload
+            let mut merged := nextPrefs
+            for key in ["decisionAutoMode", "decisionTimeoutSeconds"] do
+              if (merged.field? key).isNone then
+                if let some value := prevPrefs.field? key then
+                  merged := merged.setField key value
+            return renderCompact merged
         let valJson :=
-          if !p.payload.isEmpty then p.payload
+          if !payload.isEmpty then payload
           else s!"\{\"kind\":{jsonEscape p.kind},\"stamp\":{p.stamp},\"version\":{next},\"client_id\":{jsonEscape p.clientId},\"mutation_seq\":{p.mutationSeq}}"
         let wr ←
           match userId? with
@@ -410,12 +421,12 @@ def putInboxState (st : CoreStore) (p : InboxPut) (userId? : Option String := no
               sqliteQueryRowsRaw st.askDb.handle
                 ("UPDATE inbox_state SET kind=?2,payload_json=?3,value_json=?4,stamp=CAST(?5 AS INTEGER),version=CAST(?6 AS INTEGER),client_id=?7,mutation_seq=CAST(?8 AS INTEGER) " ++
                  "WHERE entry_key=?1 AND COALESCE(version,0)=CAST(?9 AS INTEGER);")
-                #[p.key, p.kind, p.payload, valJson, s!"{p.stamp}", s!"{next}", p.clientId, s!"{p.mutationSeq}", s!"{stored}"]
+                #[p.key, p.kind, payload, valJson, s!"{p.stamp}", s!"{next}", p.clientId, s!"{p.mutationSeq}", s!"{stored}"]
             else
               sqliteQueryRowsRaw st.askDb.handle
                 ("INSERT INTO inbox_state(user_id,entry_key,value_json,kind,payload_json,stamp,version,client_id,mutation_seq) " ++
                  "VALUES('default',?1,?2,?3,?4,CAST(?5 AS INTEGER),CAST(?6 AS INTEGER),?7,CAST(?8 AS INTEGER));")
-                #[p.key, valJson, p.kind, p.payload, s!"{p.stamp}", s!"{next}", p.clientId, s!"{p.mutationSeq}"]
+                #[p.key, valJson, p.kind, payload, s!"{p.stamp}", s!"{next}", p.clientId, s!"{p.mutationSeq}"]
           | some uid =>
             sqliteQueryRowsRaw st.askDb.handle
               ("INSERT INTO user_inbox_state(user_id,entry_key,kind,payload_json,stamp,version,client_id,mutation_seq,updated_at) " ++
@@ -423,7 +434,7 @@ def putInboxState (st : CoreStore) (p : InboxPut) (userId? : Option String := no
                "ON CONFLICT(user_id,entry_key) DO UPDATE SET kind=excluded.kind,payload_json=excluded.payload_json," ++
                "stamp=excluded.stamp,version=excluded.version,client_id=excluded.client_id,mutation_seq=excluded.mutation_seq " ++
                "WHERE COALESCE(user_inbox_state.version,0)=CAST(?9 AS INTEGER);")
-              #[uid, p.key, p.kind, p.payload, s!"{p.stamp}", s!"{next}", p.clientId, s!"{p.mutationSeq}", s!"{stored}"]
+              #[uid, p.key, p.kind, payload, s!"{p.stamp}", s!"{next}", p.clientId, s!"{p.mutationSeq}", s!"{stored}"]
         match wr with
         | .error e =>
           discard <| sqliteExecRaw st.askDb.handle "ROLLBACK;"

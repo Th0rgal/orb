@@ -2667,20 +2667,60 @@ def main : IO UInt32 := do
 
   -- Pending requests must reach a real fail-closed handler, not unknown-command.
   let pendingState ← IO.mkRef ({ launchToken := "test", hostOs := "unsupported-test" } : LocaldState)
-  for cmd in #["pending_requests_list", "pending_requests_approve"] do
+  for cmd in #["pending_requests_list", "pending_requests_approve", "pending_decide",
+      "pending_decision_answer", "decision_mode", "decision_mode_get", "decision_mode_set"] do
     let result ← dispatchRpcCommand pendingState cmd (.obj #[])
     total := total + 1
     if (← assertTrue s!"{cmd}_registered_fail_closed" (supportedDesktopCommands.contains cmd &&
         match result with | .error e => !(e.startsWith "Unknown") | _ => false)) then passed := passed + 1
 
-  -- 1. Command table size (109 desktop commands + plugin:app|version = 110)
   total := total + 1
-  if (← assertEq "desktop_command_count" supportedDesktopCommands.size 110) then passed := passed + 1
+  if (← assertEq "desktop_command_count" supportedDesktopCommands.size 115) then passed := passed + 1
 
   -- Replay the entire dispatcher flow with effects recorded at the I/O boundary.
   let requestId := "550e8400-e29b-41d4-a716-446655440000"
   let deviceId := "550e8400-e29b-41d4-a716-446655440001"
   let digest := String.ofList (List.replicate 64 'a')
+  for scenario in #["answer", "proceed", "irreversible", "relocked", "stale", "get_mode", "set_mode"] do
+    let calls ← IO.mkRef (#[] : Array String)
+    let posted ← IO.mkRef false
+    let mode := JVal.obj #[("decisionAutoMode", .str "afk"), ("decisionTimeoutSeconds", JVal.nat 0)]
+    let fx : PendingRequestIO := {
+      unlocked := return scenario != "relocked" || (← calls.get).isEmpty
+      publicKey := return .error "unexpected signer"
+      sign := fun _ => return .error "unexpected signer"
+      request := fun method path body _ => do
+        calls.modify (·.push (method ++ " " ++ path))
+        if method == "GET" && path == "/api/approvals/queue" then
+          return .ok (.obj #[("items", .arr #[.obj #[("kind", .str "decision"), ("id", .str requestId),
+            ("mission_id", .str "mission-1"), ("digest", .str digest), ("default_choice", .str "pause"),
+            ("options", .arr #[.str "pause", .str "retry"]), ("reversible", .bool (scenario != "irreversible"))]])])
+        if method == "POST" && path == s!"/api/approvals/decisions/{requestId}/answer" then
+          posted.set true
+          let .ok req := OrbBin.Json.parse body | return .error "Invalid decision body"
+          if req.fieldStr? "choice" != some (if scenario == "proceed" then "pause" else "retry") ||
+              req.fieldStr? "expected_digest" != some digest ||
+              req.fieldBool? "proceed_now" != some (scenario == "proceed") then
+            return .error "Decision payload mismatch"
+          return .ok (.obj #[])
+        if path == "/api/approvals/decision-mode" then
+          if method == "GET" || (method == "PUT" && body == renderCompact mode) then return .ok mode
+        return .error "Unexpected route"
+    }
+    let cmd := if scenario == "get_mode" then "decision_mode_get" else if scenario == "set_mode" then
+      "decision_mode_set" else "pending_decision_answer"
+    let proceed := #["proceed", "irreversible"].contains scenario
+    let args := if scenario == "set_mode" then mode else .obj #[("id", .str requestId),
+      ("choice", .str (if proceed then "pause" else "retry")), ("proceed_now", .bool proceed),
+      ("expected_digest", .str (if scenario == "stale" then "stale" else digest))]
+    let result ← dispatchRpcCommand pendingState cmd args (some fx)
+    let correct := match result with
+      | .ok value => if cmd == "pending_decision_answer" then #["answer", "proceed"].contains scenario
+        else value.fieldStr? "decisionAutoMode" == some "afk"
+      | .error _ => #["irreversible", "relocked", "stale"].contains scenario
+    total := total + 1
+    if (← assertTrue s!"pending_decision_{scenario}" (correct && (← posted.get) == #["answer", "proceed"].contains scenario)) then
+      passed := passed + 1
   for scenario in #["list", "success", "privilege", "mission_access", "critical", "locked", "relocked", "changed", "switch_back",
       "challenge_changed", "malformed_queue", "missing_item", "stale", "cancelled", "unenrolled", "bad_challenge", "http_error", "bad_kind", "bad_id", "bad_digest", "missing_digest",
       "write", "delete", "move", "unknown_tier", "multi_units", "malformed_units", "wrong_summary"] do

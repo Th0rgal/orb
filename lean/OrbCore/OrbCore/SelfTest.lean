@@ -6825,6 +6825,30 @@ private def runProdParityAndMissionMoveTests (_baseCfg : CoreConfig) : IO UInt32
      ndSt != 200 || (ndBody.splitOn "\"name\":\"orb-core\"").length < 2 then
     return (← fail s!"inbox-digest / nodes failed: id={idSt}:{idBody} nd={ndSt}:{ndBody}")
 
+  let digestMissionId := "8a349331-41cf-4223-a25f-459c00cd0d98"
+  let digestResolution (question chosen reason timestamp : String) : OrbBin.Json.JVal :=
+    .obj #[("question", .str question), ("chosen", .str chosen), ("reason", .str reason), ("timestamp", .str timestamp)]
+  let laterDecision := digestResolution "Keep the report?" "keep" "timeout" "2026-11-10T10:02:00Z"
+  let firstDecision := digestResolution "Run the audit?" "run" "afk" "2026-11-10T10:01:00Z"
+  let humanDecision := digestResolution "Review the patch?" "review" "human" "2026-11-10T10:03:00Z"
+  let .ok _ ← execParamQuery store.missionsDb
+    ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,request_id,decision_resolution) VALUES " ++
+     "('digest-later',?1,1,3,'digest-later',?2),('digest-first',?1,1,4,'digest-first',?3)," ++
+     "('digest-human',?1,1,3,'digest-human',?4),('digest-pending',?1,1,4,'digest-pending','{}');")
+    #[digestMissionId, OrbBin.Json.renderCompact laterDecision, OrbBin.Json.renderCompact firstDecision, OrbBin.Json.renderCompact humanDecision]
+    | return (← fail "inbox-digest decision fixture failed")
+  let (recapSt, recapBody) ← sendJson "POST" s!"/api/control/missions/{digestMissionId}/inbox-digest" hsJwt "{}"
+  let (decisionDetailSt, decisionDetailBody) ← sendJson "GET" s!"/api/control/missions/{digestMissionId}" hsJwt ""
+  let priorDigest := (OrbBin.Json.parse idBody).toOption.getD (.obj #[])
+  let recap := (OrbBin.Json.parse recapBody).toOption.getD (.obj #[])
+  let decisionDetail := (OrbBin.Json.parse decisionDetailBody).toOption.getD (.obj #[])
+  let orderedDecisions := some #[firstDecision, laterDecision]
+  if recapSt != 200 || decisionDetailSt != 200 || (priorDigest.fieldArr? "autonomous_decisions").map Array.size != some 0 ||
+      recap.fieldStr? "sourceRevision" == priorDigest.fieldStr? "sourceRevision" ||
+      (recap.fieldArr? "autonomous_decisions").map (·.map OrbBin.Json.renderCompact) != orderedDecisions.map (·.map OrbBin.Json.renderCompact) ||
+      (decisionDetail.fieldArr? "autonomous_decisions").map (·.map OrbBin.Json.renderCompact) != orderedDecisions.map (·.map OrbBin.Json.renderCompact) then
+    return (← fail "inbox-digest and mission metadata must retain ordered autonomous decisions and refresh the cache")
+
   -- Verify `GET /api/remote-nodes` includes static fleet nodes, flattened heartbeat fields,
   -- `enabled: true`, `remote_launch.typed: true`, and persisted `node_state.json` cordons.
   let .ok fleetMember ← createUserRecord store "fleet-reader" "fleet-reader-passphrase-1234" "member" none none "t"

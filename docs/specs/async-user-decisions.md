@@ -17,7 +17,8 @@ The effective preferences come from the mission owner's existing Inbox
 `preferences` entry, with the global `default` entry supplying missing fields.
 `decisionAutoMode` accepts `focus` and `afk` and defaults to `focus`.
 `decisionTimeoutSeconds`, when present, overrides the tool timeout. Zero
-makes a reversible choice due immediately. Core snapshots the effective settings
+makes a reversible choice due immediately. AFK mode makes reversible choices
+due immediately even when a nonzero tool timeout was supplied. Core snapshots the effective settings
 at creation and uses its own clock to calculate `due_epoch`. Autonomous decisions
 record `afk` in AFK mode and `timeout` in Focus mode.
 
@@ -81,5 +82,5 @@ covered file `lean/Orb/Spec.lean`.
 - Runtime integration spans the queue and MCP handlers, the scheduler in
   `RemoteDispatch.lean`, Core dispatch wiring in `Control.lean`, and the digest
   in `ResourcesAndSystem.lean`. The mission metadata projection lives in
-  `Store.lean`. Client-placed missions require a client claim
-  and wakeup path. This spec does not enable the tool.
+  `Store.lean`. The runtime accepts Core and remote placements. Client placement requires a
+  durable client wakeup path before it can accept requests.

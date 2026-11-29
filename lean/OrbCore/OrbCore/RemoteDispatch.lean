@@ -14,6 +14,7 @@ import OrbCore.Spec
 import OrbCore.Managed
 import OrbCore.MemoryAndCloud
 import OrbCore.QueueCont
+import OrbCore.SecretAndApproval
 import OrbCore.Cyber
 import OrbCore.RemoteGoal
 import OrbCore.R7Core
@@ -2984,13 +2985,16 @@ partial def spawnRemoteJobPoller
                 -- Check if mission has an armed wakeup continuation (`phase = 1`):
                 -- `verifyWakeupContinuationAdmit` (`op=2`) requires `ownerTerminal == 0 && ownerBusy == 0` (`awaiting_user`).
                 let mut armedWakeups : Nat := 0
+                let mut decisionArmed := false
                 if let .ok cRows ← execParamQuery store.missionsDb
-                    "SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1 AND phase=1;" #[missionId] then
+                    ("SELECT COUNT(*),COUNT(CASE WHEN source='user-decision' AND run_generation=CAST(?2 AS INTEGER) THEN 1 END) " ++
+                     "FROM mission_continuations WHERE mission_id=?1 AND phase=1;") #[missionId, toString capturedGen] then
                   if cRows.size > 1 then
                     armedWakeups := cellNat cRows[1]! 0
+                    decisionArmed := cellNat cRows[1]! 1 > 0
                 -- A "succeeded" job with no text and no tool call did no work.
                 let emptyVerdict? ←
-                  if jState == "succeeded" && finalText.isEmpty && (← pollerOwnsGeneration) then
+                  if jState == "succeeded" && finalText.isEmpty && !decisionArmed && (← pollerOwnsGeneration) then
                     settleEmptyTurn store broadcastHub? missionId nowIso nowSec
                   else pure none
                 let transientErrHint? :=
@@ -4090,6 +4094,7 @@ def tickContinuationScheduler
   let nowSec ← match nowOverride? with | some t => pure t | none => nowEpoch
   let nowIso := formatEpochIso8601Utc nowSec
   discard <| migrateLegacyAutomations store nowSec
+  discard <| OrbCore.SecretAndApproval.resolveDueUserDecisions store nowSec
   ensureDurableJobsTableLocal store
   -- Query ONLY job IDs actively watched by armed `durable_job_terminal` continuations
   -- against `projectsDb.remote_jobs` (chunked), so arbitrary numbers of historical terminal
@@ -4131,7 +4136,7 @@ def tickContinuationScheduler
      "AND NOT (COALESCE(m.status,'') IN ('active','pending','waiting_background','paused','blocked','waiting_rate_limit') AND COALESCE(m.run_generation,1)=COALESCE(c.run_generation,1)) " ++
      "AND NOT EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=c.mission_id " ++
      "AND j.state IN ('submitting','uncertain') AND " ++ fencedSubmissionSql "j.payload_json" ++ ") AND (" ++
-     "  (c.trigger_kind = 'time' AND c.due_epoch <= CAST(? AS INTEGER)) OR " ++
+     "  (c.trigger_kind IN ('time','decision_answer','decision_timeout') AND c.due_epoch <= CAST(? AS INTEGER)) OR " ++
      "  (c.trigger_kind IN ('durable_job_terminal','job') AND (c.due_epoch <= CAST(? AS INTEGER) OR " ++
      "     (COALESCE(c.error,'') NOT LIKE 'launch_retry:%' AND (" ++
      "       EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.job_id=c.job_id AND j.state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted')) " ++

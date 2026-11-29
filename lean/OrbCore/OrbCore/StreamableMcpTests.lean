@@ -146,6 +146,76 @@ def run : IO Unit := do
     assertTrue "operator tools/call list_missions succeeds"
       (stOpList == 200 && resOpList.fieldBool? "isError" == some false)
 
+    assertTrue "tools/list exposes request_user_decision"
+      (toolsArr.any (·.fieldStr? "name" == some "request_user_decision"))
+    let decisionArgs := JVal.obj #[
+      ("question", .str "Which test option?"),
+      ("options", .arr #[.str "first", .str "second"]),
+      ("default_choice", .str "second")
+    ]
+    let (stNoMission, resNoMission) ← callRpc opHdrs 8 "request_user_decision" decisionArgs
+    assertTrue "request_user_decision requires a mission-scoped credential"
+      (stNoMission == 200 && resNoMission.fieldBool? "isError" == some true)
+    let (stDecision, resDecision) ← callRpc execHdrs 9 "request_user_decision" decisionArgs
+    let pending := resDecision.fieldOrNull "structuredContent"
+    assertTrue "request_user_decision returns an immediate pending receipt with the default deadline"
+      (stDecision == 200 && resDecision.fieldBool? "isError" == some false &&
+       pending.fieldStr? "status" == some "pending" && pending.fieldNat? "due_epoch" == some (nowSec.toNat + 300))
+
+    let parseBody := fun (body : ByteArray) => (parseBytes body).toOption.getD (.obj #[])
+    let pendingId := (pending.fieldStr? "id").getD ""
+    let answerPath := fun id => "/api/approvals/decisions/" ++ id ++ "/answer"
+    let queue ← dispatch "GET" "/api/approvals/queue" opHdrs ""
+    assertTrue "decision appears in unified approval queue"
+      (((parseBody queue.body).fieldArr? "items").getD #[] |>.any fun item =>
+        item.fieldStr? "id" == some pendingId && item.fieldStr? "kind" == some "decision")
+    let wrongChoice ← dispatch "POST" (answerPath pendingId) opHdrs "{\"choice\":\"wrong\"}"
+    assertTrue "answer rejects an option that was not offered" (wrongChoice.status == 409)
+    let human ← dispatch "POST" (answerPath pendingId) opHdrs "{\"choice\":\"first\"}"
+    let duplicate ← dispatch "POST" (answerPath pendingId) opHdrs "{\"choice\":\"second\"}"
+    assertTrue "explicit answer wins once" (human.status == 200 && duplicate.status == 409)
+    discard <| execParamQuery store.missionsDb
+      "UPDATE mission_continuations SET phase=4 WHERE id=?1;" #[pendingId]
+    let (_, optIrreversible) ← callRpc execHdrs 12 "request_user_decision"
+      ((decisionArgs.setField "reversible" (.bool false)).setField "timeout_seconds" (.nat 0))
+    let irreversible := optIrreversible.fieldOrNull "structuredContent"
+    let irreversibleId := (irreversible.fieldStr? "id").getD ""
+    let forbiddenProceed ← dispatch "POST" (answerPath irreversibleId) opHdrs "{\"proceed_now\":true}"
+    assertTrue "irreversible decision rejects proceed-now" (forbiddenProceed.status == 409)
+    discard <| tickContinuationScheduler store none none none sup none root none (some nowSec)
+    let afterTick ← dispatch "GET" "/api/approvals/queue" opHdrs ""
+    assertTrue "irreversible decision stays in the queue at its deadline"
+      (((parseBody afterTick.body).fieldArr? "items").getD #[] |>.any
+        (·.fieldStr? "id" == some irreversibleId))
+    let lateHuman ← dispatch "POST" (answerPath irreversibleId) opHdrs "{\"choice\":\"first\"}"
+    assertTrue "irreversible decision accepts an explicit late choice" (lateHuman.status == 200)
+    discard <| execParamQuery store.missionsDb
+      "UPDATE mission_continuations SET phase=4 WHERE id=?1;" #[irreversibleId]
+    let afk ← dispatch "PUT" "/api/approvals/decision-mode" opHdrs "{\"decisionAutoMode\":\"afk\",\"decisionTimeoutSeconds\":0}"
+    assertTrue "AFK mode saves owner preference" (afk.status == 200)
+    let (_, afkRequest) ← callRpc execHdrs 13 "request_user_decision" decisionArgs
+    let afkPending := afkRequest.fieldOrNull "structuredContent"
+    let afkId := (afkPending.fieldStr? "id").getD ""
+    assertTrue "AFK timeout is due on creation" (afkPending.fieldNat? "due_epoch" == some nowSec.toNat)
+    let late ← dispatch "POST" (answerPath afkId) opHdrs "{\"choice\":\"first\"}"
+    assertTrue "reversible answer is rejected on the deadline" (late.status == 409)
+    discard <| tickContinuationScheduler store none none none sup none root none (some nowSec)
+    let .ok rows ← execParamQuery store.missionsDb
+      "SELECT trigger_kind,phase,json_extract(decision_resolution,'$.chosen'),json_extract(decision_resolution,'$.reason') FROM mission_continuations WHERE id=?1;"
+      #[afkId] | throw (IO.userError "decision resolution query failed")
+    assertTrue "scheduler records AFK default while the originating turn is active"
+      (rows[1]? == some #["decision_timeout", "1", "second", "afk"])
+
+    discard <| execParamQuery store.missionsDb
+      "UPDATE missions SET status='awaiting_user' WHERE id=?1;" #[testMid]
+    let resumePrompt ← IO.mkRef ""
+    let launched ← tickContinuationScheduler store none none none sup none root
+      (some (fun _ prompt _ _ => resumePrompt.set prompt *> pure true)) (some nowSec)
+    assertTrue "scheduler launches resolved continuation after turn yields"
+      (launched == 1 && (← resumePrompt.get).contains "second")
+    discard <| execParamQuery store.missionsDb
+      "UPDATE missions SET status='active' WHERE id=?1;" #[testMid]
+
     -- 5. Batch + error handling
     let rBatch ← dispatch "POST" "/api/mcp/rpc" execHdrs
       "[{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"},{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"unknown/method\"}]"
