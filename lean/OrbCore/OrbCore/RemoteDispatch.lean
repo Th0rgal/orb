@@ -4135,14 +4135,17 @@ def tickContinuationScheduler
      "  (c.trigger_kind IN ('durable_job_terminal','job') AND (c.due_epoch <= CAST(? AS INTEGER) OR " ++
      "     (COALESCE(c.error,'') NOT LIKE 'launch_retry:%' AND (" ++
      "       EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.job_id=c.job_id AND j.state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted')) " ++
-     "       OR (" ++ projTermClause ++ ")))))" ++
+     "       OR (" ++ projTermClause ++ "))))) OR " ++
+     "  (c.trigger_kind = 'child_mission_terminal' AND (c.due_epoch <= CAST(? AS INTEGER) OR " ++
+     "     (COALESCE(c.error,'') NOT LIKE 'launch_retry:%' AND " ++
+     "       EXISTS(SELECT 1 FROM missions ch WHERE ch.id=c.job_id AND ch.status IN ('awaiting_user','completed','failed','cancelled','not_feasible','acknowledged')))))" ++
      ")) OR (c.phase=2 AND c.reason='remote_goal' AND COALESCE(c.job_id,'')='' " ++
      "AND COALESCE(m.placement_kind,'') <> 'client' " ++
      "AND m.run_generation=c.run_generation AND m.status='awaiting_user' AND m.terminal_reason='remote_goal_continuation' " ++
      "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=c.mission_id " ++
      "AND j.state IN ('submitting','uncertain') AND instr(j.payload_json,'\"goal_generation\":'||c.run_generation||',')>0)) " ++
      "ORDER BY c.due_epoch ASC, c.id ASC LIMIT 256;")
-    (#[s!"{nowSec}", s!"{nowSec}"] ++ projTerminalJobIds)
+    (#[s!"{nowSec}", s!"{nowSec}"] ++ projTerminalJobIds ++ #[s!"{nowSec}"])
   let .ok rows := dueRes | return 0
   if rows.size ≤ 1 then return 0
   let mut fired : Nat := 0
@@ -4162,17 +4165,23 @@ def tickContinuationScheduler
     let recoverClaim := cellNat r 10 == 2
     let tries := wakeupRetryCount rowErr
     let claim : WakeupClaim := ⟨cid, requestId, cGen⟩
-    let isJobTrigKind := trigKind == "durable_job_terminal" || trigKind == "job"
+    let isChildTrigKind := trigKind == "child_mission_terminal"
+    let isJobTrigKind := trigKind == "durable_job_terminal" || trigKind == "job" || isChildTrigKind
     let mut jobDue := !isJobTrigKind || dueEp ≤ nowSec
-    -- A wake-up waiting out its retry backoff is not due early, even if its job is terminal.
+    -- A wake-up waiting out its retry backoff is not due early, even if its job/child is terminal.
     if !jobDue && !jobId.isEmpty && tries == 0 then
-      if let .ok jr1 ← execParamQuery store.missionsDb
-          "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
-        if jr1.size > 1 then jobDue := true
-      if !jobDue then
-        if let .ok jr2 ← execParamQuery store.projectsDb
-            "SELECT 1 FROM remote_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
-          if jr2.size > 1 then jobDue := true
+      if isChildTrigKind then
+        if let .ok chRes ← execParamQuery store.missionsDb
+            "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
+          if chRes.size > 1 then jobDue := true
+      else
+        if let .ok jr1 ← execParamQuery store.missionsDb
+            "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
+          if jr1.size > 1 then jobDue := true
+        if !jobDue then
+          if let .ok jr2 ← execParamQuery store.projectsDb
+              "SELECT 1 FROM remote_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
+            if jr2.size > 1 then jobDue := true
     if jobDue then
       if let some mr ← getMission? store mid then
         if mr.status == "cancelled" || mr.status == "failed" || mr.status == "not_feasible" || mr.status == "acknowledged" then

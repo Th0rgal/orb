@@ -5766,6 +5766,185 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       | .ok n => return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"cancelled\":{n}}")
       | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
 
+  -- Client-Owned Local Wakeups (`GET /api/control/local-wakeups`, `POST /api/control/local-wakeups/:id/{claim,discard}`)
+  if rawTarget == "/api/control/local-wakeups" && req.method == "GET" then
+    let scopeAll := caller.isAdmin || caller.isLegacyUnscoped
+    let sql :=
+      "SELECT c.id, c.mission_id, COALESCE(c.request_id,''), COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), " ++
+      "COALESCE(c.trigger_kind,'time'), COALESCE(c.reason,''), COALESCE(c.prompt,''), COALESCE(c.job_id,''), " ++
+      "COALESCE(m.status,'awaiting_user'), COALESCE(m.run_generation,1), COALESCE(m.backend,''), " ++
+      "COALESCE(m.working_directory,''), COALESCE(m.model_override,''), COALESCE(m.model_effort,''), COALESCE(m.session_id,'') " ++
+      "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id " ++
+      "WHERE c.phase=1 AND COALESCE(m.placement_kind,'')='client' " ++
+      (if scopeAll then "" else "AND m.owner_user_id=?1 ") ++
+      "ORDER BY c.due_epoch ASC, c.id ASC LIMIT 128;"
+    let qRes ← execParamQuery st.store.missionsDb sql (if scopeAll then #[] else #[caller.userId])
+    match qRes with
+    | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
+    | .ok rows =>
+      let mut items : Array JVal := #[]
+      for i in [1:rows.size] do
+        let r := rows[i]!
+        let cid := (cell r 0).trimAscii.toString
+        let mid := (cell r 1).trimAscii.toString
+        let reqId := (cell r 2).trimAscii.toString
+        let cGen := (cellNat r 3).toUInt64
+        let dueEp := (cellNat r 4).toUInt64
+        let trigKind := (cell r 5).trimAscii.toString
+        let reason := cell r 6
+        let prompt := cell r 7
+        let jobId := (cell r 8).trimAscii.toString
+        let mStatus := (cell r 9).trimAscii.toString
+        let mGen := (cellNat r 10).toUInt64
+        let backend := (cell r 11).trimAscii.toString
+        let workDir := (cell r 12).trimAscii.toString
+        let modelOv := (cell r 13).trimAscii.toString
+        let modelEff := (cell r 14).trimAscii.toString
+        let sessionId := (cell r 15).trimAscii.toString
+        let isIdle := mStatus == "awaiting_user" || mStatus == "completed" || mStatus == "interrupted"
+        let mut triggerDue := dueEp ≤ nowEpochSec
+        if !triggerDue && !jobId.isEmpty then
+          if trigKind == "child_mission_terminal" then
+            if let .ok chRes ← execParamQuery st.store.missionsDb
+                "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
+              if chRes.size > 1 then triggerDue := true
+          else if trigKind == "durable_job_terminal" || trigKind == "job" then
+            if let .ok jr1 ← execParamQuery st.store.missionsDb
+                "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
+              if jr1.size > 1 then triggerDue := true
+            if !triggerDue then
+              if let .ok jr2 ← execParamQuery st.store.projectsDb
+                  "SELECT 1 FROM remote_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
+                if jr2.size > 1 then triggerDue := true
+        let isDue := triggerDue && isIdle && cGen == mGen
+        let dueAtJv : JVal :=
+          if trigKind == "job" || trigKind == "durable_job_terminal" || trigKind == "child_mission_terminal" || dueEp == 0 then .null
+          else .str (formatEpochIso8601Utc dueEp)
+        let trigUi :=
+          if trigKind == "durable_job_terminal" then "job"
+          else if trigKind == "child_mission_terminal" then "child_mission"
+          else trigKind
+        items := items.push (.obj #[
+          ("id", .str cid),
+          ("mission_id", .str mid),
+          ("mission", .str mid),
+          ("request_id", .str reqId),
+          ("run_generation", JVal.uint64 cGen),
+          ("due_epoch", JVal.uint64 dueEp),
+          ("due_at", dueAtJv),
+          ("trigger", .str trigUi),
+          ("trigger_kind", .str trigKind),
+          ("reason", .str reason),
+          ("prompt", .str prompt),
+          ("job_id", .str jobId),
+          ("due", .bool isDue),
+          ("mission_status", .str mStatus),
+          ("backend", .str backend),
+          ("working_directory", .str workDir),
+          ("model_override", .str modelOv),
+          ("model_effort", .str modelEff),
+          ("session_id", .str sessionId)
+        ])
+      return .ok (mkJson 200 (renderCompact (.obj #[("items", .arr items)])))
+
+  if let some params := matchRoutePattern? "/api/control/local-wakeups/:id/claim" rawTarget then
+    if req.method == "POST" then
+      let cid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
+      let cRows ← execParamQuery st.store.missionsDb
+        ("SELECT c.mission_id, COALESCE(c.request_id,''), COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), " ++
+         "COALESCE(c.trigger_kind,'time'), COALESCE(c.prompt,''), COALESCE(c.job_id,''), " ++
+         "COALESCE(m.placement_kind,''), COALESCE(m.status,'awaiting_user') " ++
+         "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE c.id=?1 LIMIT 1;") #[cid]
+      match cRows with
+      | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
+      | .ok rs =>
+        if rs.size ≤ 1 then return .ok (mkJson 404 "{\"error\":\"continuation_not_found\"}")
+        let r := rs[1]!
+        let cMid := (cell r 0).trimAscii.toString
+        let reqId := (cell r 1).trimAscii.toString
+        let cGen := (cellNat r 2).toUInt64
+        let dueEp := (cellNat r 3).toUInt64
+        let trigKind := (cell r 4).trimAscii.toString
+        let rawPrompt := cell r 5
+        let jobId := (cell r 6).trimAscii.toString
+        let placement := (cell r 7).trimAscii.toString
+        let mStatus := (cell r 8).trimAscii.toString
+        if let some (cCode, cBody) := (← authorizeMissionOp st caller cMid true) then
+          return .ok (mkJson cCode cBody)
+        if placement != "client" then
+          return .ok (mkJson 409 "{\"error\":\"not_client_mission\"}")
+        let nowIso := formatEpochIso8601Utc nowEpochSec
+        let isEventTrig := trigKind == "child_mission_terminal" || trigKind == "durable_job_terminal" || trigKind == "job"
+        let mut isDue := dueEp ≤ nowEpochSec
+        if !isDue && isEventTrig && !jobId.isEmpty then
+          if trigKind == "child_mission_terminal" then
+            if let .ok chRes ← execParamQuery st.store.missionsDb
+                "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
+              if chRes.size > 1 then isDue := true
+          else
+            if let .ok jr1 ← execParamQuery st.store.missionsDb
+                "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
+              if jr1.size > 1 then isDue := true
+            if !isDue then
+              if let .ok jr2 ← execParamQuery st.store.projectsDb
+                  "SELECT 1 FROM remote_jobs WHERE job_id=?1 AND state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') LIMIT 1;" #[jobId] then
+                if jr2.size > 1 then isDue := true
+        if !isDue then
+          return .ok (mkJson 409 "{\"error\":\"continuation_not_due\"}")
+        if mStatus == "completed" then
+          discard <| execParamQuery st.store.missionsDb
+            "UPDATE missions SET status='awaiting_user', terminal_reason='awaiting_wakeup', state_revision=state_revision+1, updated_at=?2 WHERE id=?1 AND status='completed';"
+            #[cMid, nowIso]
+        if isEventTrig && dueEp > nowEpochSec then
+          discard <| execParamQuery st.store.missionsDb
+            "UPDATE mission_continuations SET due_epoch=CAST(?2 AS INTEGER) WHERE id=?1 AND phase=1 AND request_id=?3 AND run_generation=CAST(?4 AS INTEGER);"
+            #[cid, s!"{nowEpochSec}", reqId, s!"{cGen}"]
+        match ← actOnContinuation st.store cid "resume" nowIso nowEpochSec (some (reqId, cGen)) with
+        | .ok (.ok _) =>
+          let effPrompt :=
+            if !rawPrompt.trimAscii.toString.isEmpty then rawPrompt
+            else if trigKind == "child_mission_terminal" && !jobId.isEmpty then
+              s!"Child mission `{jobId}` has settled. Inspect its result and continue."
+            else "Scheduled wakeup triggered. Inspect current status and continue."
+          emitMissionEventAndBroadcast st.store st.broadcastHub? cMid "user_message"
+            (renderCompact (.obj #[
+              ("type", .str "user_message"),
+              ("content", .str effPrompt),
+              ("source", .str "wakeup"),
+              ("continuation_id", .str cid)
+            ])) nowIso
+          return .ok (mkJson 200 (renderCompact (.obj #[
+            ("ok", .bool true),
+            ("id", .str cid),
+            ("mission_id", .str cMid),
+            ("prompt", .str effPrompt)
+          ])))
+        | .ok .superseded => return .ok (mkJson 409 "{\"error\":\"continuation_conflict\"}")
+        | .error "continuation_not_found" => return .ok (mkJson 404 "{\"error\":\"continuation_not_found\"}")
+        | .error e => return .ok (mkJson 409 s!"\{\"error\":{jsonEscape e}}")
+
+  if let some params := matchRoutePattern? "/api/control/local-wakeups/:id/discard" rawTarget then
+    if req.method == "POST" then
+      let cid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
+      let cRows ← execParamQuery st.store.missionsDb
+        "SELECT mission_id FROM mission_continuations WHERE id=?1 OR request_id=?1 LIMIT 1;" #[cid]
+      let cMid? := match cRows with | .ok rs => (rs[1]?.bind (·[0]?)).filter (!·.isEmpty) | .error _ => none
+      match cMid? with
+      | none => return .ok (mkJson 404 "{\"error\":\"continuation_not_found\"}")
+      | some cMid =>
+        if let some (cCode, cBody) := (← authorizeMissionOp st caller cMid true) then
+          return .ok (mkJson cCode cBody)
+        let actualId ← do
+          match ← execParamQuery st.store.missionsDb
+              "SELECT id FROM mission_continuations WHERE (id=?1 OR request_id=?1) AND mission_id=?2 LIMIT 1;" #[cid, cMid] with
+          | .ok rs => pure ((rs[1]?.bind (·[0]?)).getD cid)
+          | .error _ => pure cid
+        match ← actOnContinuation st.store actualId "cancel" (formatEpochIso8601Utc nowEpochSec) nowEpochSec with
+        | .ok (.ok mid) => return .ok (mkJson 200 s!"\{\"ok\":true,\"id\":{jsonEscape actualId},\"mission_id\":{jsonEscape mid}}")
+        | .ok .superseded => return .ok (mkJson 409 "{\"error\":\"continuation_conflict\"}")
+        | .error "continuation_not_found" => return .ok (mkJson 404 "{\"error\":\"continuation_not_found\"}")
+        | .error e => return .ok (mkJson 409 s!"\{\"error\":{jsonEscape e}}")
+
   -- Hosted Stop / Cancel vs Local Interrupt (`POST /api/control/missions/:id/stop`, `/cancel`, `/interrupt`, `SM-07`)
   if let some params := (matchRoutePattern? "/api/control/missions/:id/stop" rawTarget).orElse
        (fun _ => matchRoutePattern? "/api/control/missions/:id/cancel" rawTarget) then

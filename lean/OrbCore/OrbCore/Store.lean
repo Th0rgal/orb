@@ -2318,12 +2318,12 @@ def normalizeContinuationIso8601 (raw : String) (fallbackEpoch : UInt64 := 0) : 
 /-- Format continuation `next_at` JSON field value (`null` when job-triggered or `due == 0`,
     otherwise JSON-escaped ISO-8601 UTC `YYYY-MM-DDTHH:MM:SSZ`). -/
 def renderContinuationNextAtJson (triggerKind : String) (dueEpoch : UInt64) : String :=
-  if triggerKind == "job" || triggerKind == "durable_job_terminal" || dueEpoch == 0 then "null"
+  if triggerKind == "job" || triggerKind == "durable_job_terminal" || triggerKind == "child_mission_terminal" || dueEpoch == 0 then "null"
   else jsonEscape (formatEpochIso8601Utc dueEpoch)
 
 /-- Map stored continuation `trigger_kind` to the client UI wire contract (`"time" | "job" | "delivery"`). -/
 def renderContinuationApiTrigger (triggerKind : String) : String :=
-  if triggerKind == "durable_job_terminal" then "job" else triggerKind
+  if triggerKind == "durable_job_terminal" then "job" else if triggerKind == "child_mission_terminal" then "child_mission" else triggerKind
 
 /-- Direct children executing, queued, waiting for background work, or holding an armed
     continuation, independent of the list response's filters and pagination. Uses parent alias `m`. -/

@@ -4600,6 +4600,45 @@ private def postCoreJson
       | .error e => lastNetErr := e
   return .error s!"error sending request ({subPath}): {lastNetErr}"
 
+private def getCoreJson
+    (st : LocaldState)
+    (apiUrl : String)
+    (tok : String)
+    (subPath : String)
+    : IO (Except String (Nat × ByteArray)) := do
+  let reqHdrs : Array (String × String) := #[
+    ("Authorization", s!"Bearer {tok}"),
+    ("Accept", "application/json")
+  ]
+  let origins := candidateOriginsFor apiUrl
+  let mut lastNetErr := "no candidate HTTPS origin"
+  for orig in origins do
+    if let some (true, host, port, pfx) := parseOriginHostPort orig then
+      let relPath := pfx ++ subPath
+      let res ←
+        match st.h2Pool? with
+        | some pool =>
+          match ← pool.request 1 "GET" host port relPath reqHdrs ByteArray.empty (2 * 1024 * 1024) true 8000 15000 with
+          | .ok pooled => pure (.ok pooled.response)
+          | .error e => pure (.error e)
+        | none =>
+          OrbNetLeaf.TlsHttp.httpsRequest "GET" host port relPath reqHdrs ByteArray.empty (2 * 1024 * 1024) true 15000
+      match res with
+      | .ok up => return .ok (up.status, up.body)
+      | .error e => lastNetErr := e
+  return .error s!"error sending request ({subPath}): {lastNetErr}"
+
+private def defaultBinaryForLocalHarness (harness : String) : String :=
+  match harness.trimAscii.toString.toLower with
+  | "claudecode" | "claude" => "claude"
+  | "codex" => "codex"
+  | "pi" => "pi"
+  | "opencode" => "opencode"
+  | "antigravity" | "agy" => "agy"
+  | "grok" => "grok"
+  | "vibe" => "vibe-acp"
+  | other => other
+
 private def terminalStatusForLocalRun (rs : OrbBin.ClaudeControl.LocalRunState) : String :=
   terminalStatusForRunSummary (toLocalRunSummary rs)
 
@@ -7105,8 +7144,36 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
     return res
   | "local_wakeups_sync" =>
     return .ok (.obj #[("pending", .arr #[]), ("changed", .bool false), ("cancelled", .arr #[])])
-  | "local_wakeups_cancel" | "local_wakeups_discard" =>
-    return .ok .null
+  | "local_wakeups_cancel" =>
+    let cur ← stRef.get
+    let connObj := (args.field? "connection").getD args
+    let apiUrl := ((connObj.fieldStr? "api_url").orElse (fun _ => connObj.fieldStr? "apiUrl")).getD cur.bridge.configuredTarget
+    let tok := ((connObj.fieldStr? "token").orElse (fun _ => connObj.fieldStr? "jwt")).getD cur.bridge.token
+    let mid := ((args.fieldStr? "mission").orElse (fun _ => args.fieldStr? "mission_id")).getD ""
+    let cancelTok := ((args.fieldStr? "cancelToken").orElse (fun _ => args.fieldStr? "cancel_token")).getD ""
+    if mid.trimAscii.toString.isEmpty || apiUrl.trimAscii.toString.isEmpty || tok.trimAscii.toString.isEmpty then
+      return .ok (.obj #[("cancelled", .arr #[])])
+    match ← postCoreJson cur apiUrl tok s!"/api/control/missions/{mid}/continuations/cancel" (.obj #[]) with
+    | .ok (status, _) =>
+      if status >= 200 && status < 300 then
+        let entry := .obj #[("mission", .str mid), ("token", .str cancelTok)]
+        return .ok (.obj #[("cancelled", .arr (if cancelTok.isEmpty then #[] else #[entry]))])
+      return .error s!"local_wakeups_cancel failed with status {status}"
+    | .error e => return .error e
+  | "local_wakeups_discard" =>
+    let cur ← stRef.get
+    let connObj := (args.field? "connection").getD args
+    let apiUrl := ((connObj.fieldStr? "api_url").orElse (fun _ => connObj.fieldStr? "apiUrl")).getD cur.bridge.configuredTarget
+    let tok := ((connObj.fieldStr? "token").orElse (fun _ => connObj.fieldStr? "jwt")).getD cur.bridge.token
+    let reqId := ((args.fieldStr? "requestId").orElse (fun _ => (args.fieldStr? "request_id").orElse (fun _ => args.fieldStr? "id"))).getD ""
+    if reqId.trimAscii.toString.isEmpty || apiUrl.trimAscii.toString.isEmpty || tok.trimAscii.toString.isEmpty then
+      return .ok .null
+    match ← postCoreJson cur apiUrl tok s!"/api/control/local-wakeups/{reqId}/discard" (.obj #[]) with
+    | .ok (status, _) =>
+      if status >= 200 && status < 300 || status == 404 then
+        return .ok .null
+      return .error s!"local_wakeups_discard failed with status {status}"
+    | .error e => return .error e
   | "local_origin_confirm" =>
     ensurePersistedOriginsLoaded stRef
     let cur ← stRef.get
@@ -7740,10 +7807,96 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
     else
       return .error s!"unknown desktop command: {cmd}"
 
+private def handleLocalWakeupsSync (stRef : IO.Ref LocaldState) (args : JVal) : IO (Except String JVal) := do
+  ensurePersistedOriginsLoaded stRef
+  let cur ← stRef.get
+  let connObj := (args.field? "connection").getD args
+  let apiUrl := ((connObj.fieldStr? "api_url").orElse (fun _ => connObj.fieldStr? "apiUrl")).getD cur.bridge.configuredTarget
+  let tok := ((connObj.fieldStr? "token").orElse (fun _ => connObj.fieldStr? "jwt")).getD cur.bridge.token
+  if apiUrl.trimAscii.toString.isEmpty || tok.trimAscii.toString.isEmpty then
+    return .ok (.obj #[("pending", .arr #[]), ("changed", .bool false), ("cancelled", .arr #[])])
+  let .ok (status, body) ← getCoreJson cur apiUrl tok "/api/control/local-wakeups"
+    | return .ok (.obj #[("pending", .arr #[]), ("changed", .bool false), ("cancelled", .arr #[])])
+  if status < 200 || status >= 300 then
+    return .ok (.obj #[("pending", .arr #[]), ("changed", .bool false), ("cancelled", .arr #[])])
+  let .ok parsed := OrbBin.Json.parseBytes body
+    | return .ok (.obj #[("pending", .arr #[]), ("changed", .bool false), ("cancelled", .arr #[])])
+  let items := (parsed.fieldArr? "items").getD #[]
+  let mut pending : Array JVal := #[]
+  let mut changed := false
+  for item in items do
+    let cid := (item.fieldStr? "id").getD ""
+    let mid := ((item.fieldStr? "mission_id").orElse (fun _ => item.fieldStr? "mission")).getD ""
+    let isDue := (item.fieldBool? "due").getD false
+    let backend := (item.fieldStr? "backend").getD ""
+    let workDir := (item.fieldStr? "working_directory").getD ""
+    let modelOv := (item.fieldStr? "model_override").getD ""
+    let modelEff := (item.fieldStr? "model_effort").getD ""
+    let sessionId := (item.fieldStr? "session_id").getD ""
+    let reason := (item.fieldStr? "reason").getD ""
+    let prompt := (item.fieldStr? "prompt").getD ""
+    let trig := (item.fieldStr? "trigger").getD "time"
+    let dueAt := (item.field? "due_at").getD .null
+    let curNow ← stRef.get
+    let alreadyRunningLocally := curNow.localOrigins.any (fun r => r.id == mid && r.localRunActive)
+    let mut fired := false
+    if isDue && !cid.isEmpty && !mid.isEmpty && !backend.isEmpty && !alreadyRunningLocally then
+      let defBin := defaultBinaryForLocalHarness backend
+      if let some binPath ← OrbBin.ClaudeControl.resolveHarnessBinary? defBin none then
+        match ← postCoreJson curNow apiUrl tok s!"/api/control/local-wakeups/{cid}/claim" (.obj #[]) with
+        | .ok (claimSt, claimBody) =>
+          if claimSt >= 200 && claimSt < 300 then
+            let claimPrompt :=
+              match OrbBin.Json.parseBytes claimBody with
+              | .ok cj =>
+                let cp := (cj.fieldStr? "prompt").getD ""
+                if cp.trimAscii.toString.isEmpty then prompt else cp
+              | .error _ => prompt
+            let effCwd :=
+              if !workDir.trimAscii.toString.isEmpty then workDir
+              else (curNow.localOrigins.find? (fun o => o.id == mid)).map (·.workingDirectory) |>.getD "."
+            let launchReq : JVal := .obj #[
+              ("id", .str mid),
+              ("harness", .str backend),
+              ("bin", .str binPath),
+              ("cwd", .str effCwd),
+              ("prompt", .str claimPrompt),
+              ("model", .str modelOv),
+              ("effort", .str modelEff),
+              ("session_id", .str sessionId),
+              ("spawn", .bool true),
+              ("connection", connObj)
+            ]
+            match ← dispatchRpcCommandCore stRef "local_run_launch" (.obj #[("request", launchReq), ("connection", connObj)]) none with
+            | .ok _ =>
+              fired := true
+              changed := true
+            | .error _ => pure ()
+        | .error _ => pure ()
+    if !fired then
+      pending := pending.push (.obj #[
+        ("id", .str cid),
+        ("mission", .str mid),
+        ("due_at", dueAt),
+        ("trigger", .str trig),
+        ("reason", .str reason),
+        ("prompt", .str prompt),
+        ("status", .str "armed")
+      ])
+  return .ok (.obj #[
+    ("pending", .arr pending),
+    ("changed", .bool changed),
+    ("cancelled", .arr #[])
+  ])
+
 def dispatchRpcCommand (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
     (pendingIO? : Option PendingRequestIO := none) : IO (Except String JVal) := do
   let seqBefore := (← stRef.get).sseSeq
-  let res ← dispatchRpcCommandCore stRef cmd args pendingIO?
+  let res ←
+    if cmd == "local_wakeups_sync" then
+      handleLocalWakeupsSync stRef args
+    else
+      dispatchRpcCommandCore stRef cmd args pendingIO?
   if (← stRef.get).sseSeq != seqBefore then
     notifySseWakeups
   return res

@@ -1616,12 +1616,36 @@ def dispatchMcpToolCall
     if controller then
       if let .error e ← nominateCreatedProjectController store effProj effProj mid nowIso callerUserId then
         return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" e nowIso
+    let notifyParentReq := (args.fieldBool? "notify_parent").getD false
+    let mut notifyParentArmed := false
+    let mut notifyContId? : Option String := none
+    if notifyParentReq && !parentMid.isEmpty && parentMid != mid then
+      let contUuid ← newUuidV4
+      let childLabel := if title.trimAscii.toString.isEmpty then mid else s!"{title} ({mid})"
+      let wakePrompt :=
+        s!"Child mission `{childLabel}` has settled. Inspect its result (`get_mission` / `get_consult_result` / `get_mission_events`) and continue."
+      let wakeData : ContinuationArmData := {
+        id := contUuid
+        missionId := parentMid
+        requestId := s!"notify-parent:{mid}"
+        dueEpoch := nowEpochSec + 86400
+        triggerKind := "child_mission_terminal"
+        reason := "child_mission_completed"
+        prompt := wakePrompt
+        jobId := mid
+        source := "notify-parent"
+        recurrence := ""
+        stopAfterFirst := true
+      }
+      if let .ok armedId ← armContinuation store wakeData nowIso nowEpochSec then
+        notifyParentArmed := true
+        notifyContId? := some armedId
     publishControlEvent broadcastHub? "mission_created" (renderCompact (.obj #[
       ("mission_id", .str mid),
       ("project", if effProj.isEmpty then .null else .str effProj),
       ("folder", .str folder)
     ])) (some mid)
-    let resObj := JVal.obj #[
+    let mut resFields : Array (String × JVal) := #[
       ("mission_id", .str mid),
       ("id", .str mid),
       ("status", .str initStatus),
@@ -1640,8 +1664,16 @@ def dispatchMcpToolCall
       -- Set when the instance default provider could not take the rental and another did.
       ("provider_fallback", ((providerChoice.annotate (.obj #[])).field? "provider_fallback").getD .null),
       ("managed_machine_expires_at_sec",
-        match reused? with | some claimed => JVal.uint64 claimed.machine.expiresAtSec | none => .null)
+        match reused? with | some claimed => JVal.uint64 claimed.machine.expiresAtSec | none => .null),
+      ("notify_parent", .bool notifyParentArmed),
+      ("notify_parent_continuation_id", match notifyContId? with | some cid => .str cid | none => .null)
     ]
+    if !notifyParentArmed then
+      resFields := resFields.push (
+        "delivery_note",
+        .str "No automatic completion callback is armed. Poll with get_mission / get_consult_result, or pass notify_parent=true / arm schedule_wakeup."
+      )
+    let resObj := JVal.obj resFields
     let .ok settled ← recordSettledMcpAction store claims callerUserId toolName args resObj nowIso mid
       | return mcpErr "receipt_record_failed" "The mutation completed but its receipt could not be recorded. Reconcile the action." false
     return mcpOk settled

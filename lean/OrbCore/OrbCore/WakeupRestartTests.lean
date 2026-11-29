@@ -301,6 +301,59 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
   let .ok listJson ← listMissionsJson store | throw (IO.userError "listMissionsJson failed")
   check (hasSubstr listJson "\"id\":\"c-job-kind\"" && !hasSubstr listJson "\"trigger\":\"durable_job_terminal\"")
     "listMissionsJson preserves the client UI wire contract for durable_job_terminal"
+  -- `child_mission_terminal` wake-ups fire for remote/hosted parents as soon as the child settles.
+  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,run_generation,created_at,updated_at) " ++
+    "VALUES('m-parent-remote','parent','awaiting_user','opencode','managed',1,'t0','t0');")
+  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,parent_mission_id,run_generation,created_at,updated_at) " ++
+    "VALUES('m-child-remote','child','active','opencode','managed','m-parent-remote',1,'t0','t0');")
+  let .ok _ ← registerContinuation store
+    { id := "c-child-remote", missionId := "m-parent-remote", requestId := "notify-parent:m-child-remote",
+      prompt := "child done", reason := "child_mission_completed", source := "notify-parent",
+      triggerKind := "child_mission_terminal", jobId := "m-child-remote", dueEpoch := t + 86400 } t "t0"
+    | throw (IO.userError "child_mission_terminal registration")
+  let childParentFired ← IO.mkRef false
+  let countChildParentLaunch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun mr _ _ _ => do
+    if mr.id == "m-parent-remote" then childParentFired.set true
+    return true
+  discard <| tickContinuationScheduler store none none none sup none root (some countChildParentLaunch) (some (t + 5))
+  check (!(← childParentFired.get)) "child_mission_terminal does not fire while child mission is active"
+  sql db "UPDATE missions SET status='awaiting_user', updated_at='t1' WHERE id='m-child-remote';"
+  discard <| tickContinuationScheduler store none none none sup none root (some countChildParentLaunch) (some (t + 6))
+  check (← childParentFired.get) "child_mission_terminal fires once child mission settles to awaiting_user"
+  -- Client-placed parent with `child_mission_terminal` is exposed via `/api/control/local-wakeups` and claimed atomically.
+  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,working_directory,run_generation,created_at,updated_at) " ++
+    "VALUES('m-parent-client','local-parent','awaiting_user','opencode','client','/tmp/local-ws',1,'t0','t0');")
+  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,parent_mission_id,run_generation,created_at,updated_at) " ++
+    "VALUES('m-child-for-client','child','active','opencode','managed','m-parent-client',1,'t0','t0');")
+  let .ok _ ← registerContinuation store
+    { id := "c-child-client", missionId := "m-parent-client", requestId := "notify-parent:m-child-for-client",
+      prompt := "local child done", reason := "child_mission_completed", source := "notify-parent",
+      triggerKind := "child_mission_terminal", jobId := "m-child-for-client", dueEpoch := t + 86400 } t "t0"
+    | throw (IO.userError "client child_mission_terminal registration")
+  let .ok _ ← registerContinuation store
+    { id := "c-client-discard", missionId := "m-parent-client", requestId := "req-client-discard",
+      prompt := "discard me", reason := "test", source := "mcp",
+      triggerKind := "time", jobId := "", dueEpoch := t + 9000 } t "t0"
+    | throw (IO.userError "client discard registration")
+  let mkReq := fun (method target : String) =>
+    ({ method := method, target := target, headers := #[], bodySlice := ByteArray.empty.toSubarray } : LeanSys.Http.Request)
+  let rNotDue ← handleControlRequest app (mkReq "POST" "/api/control/local-wakeups/c-child-client/claim") (t + 6)
+  check (match rNotDue with | .ok resp => resp.status == 409 | .error _ => false)
+    "client local-wakeups claim rejects child_mission_terminal while child is active"
+  sql db "UPDATE missions SET status='awaiting_user', updated_at='t2' WHERE id='m-child-for-client';"
+  let rList ← handleControlRequest app (mkReq "GET" "/api/control/local-wakeups") (t + 7)
+  let listBody := match rList with | .ok resp => String.fromUTF8! resp.body | .error _ => ""
+  check (hasSubstr listBody "\"id\":\"c-child-client\"" && hasSubstr listBody "\"due\":true")
+    "GET /api/control/local-wakeups reports due=true once child settles"
+  let rClaim1 ← handleControlRequest app (mkReq "POST" "/api/control/local-wakeups/c-child-client/claim") (t + 7)
+  check (match rClaim1 with | .ok resp => resp.status == 200 | .error _ => false)
+    "POST /api/control/local-wakeups/:id/claim succeeds once child settles"
+  let rClaim2 ← handleControlRequest app (mkReq "POST" "/api/control/local-wakeups/c-child-client/claim") (t + 7)
+  check (match rClaim2 with | .ok resp => resp.status == 409 | .error _ => false)
+    "second POST /api/control/local-wakeups/:id/claim is rejected with 409"
+  let rDiscard ← handleControlRequest app (mkReq "POST" "/api/control/local-wakeups/c-client-discard/discard") (t + 7)
+  check (match rDiscard with | .ok resp => resp.status == 200 | .error _ => false)
+    "POST /api/control/local-wakeups/:id/discard cancels armed client continuation"
 
 def run : IO Unit := do
   let root := s!"/tmp/orb-wakeup-restart-{← newUuidV4}"
