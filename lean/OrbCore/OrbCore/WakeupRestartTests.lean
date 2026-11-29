@@ -7,7 +7,7 @@ import OrbCore.Control
 namespace OrbCore.WakeupRestartTests
 open OrbBin.Sqlite OrbBin.PosixExt
 open OrbCore.Store OrbCore.RemoteDispatch
-open OrbCore.QueueCont OrbCore.Control
+open OrbCore.QueueCont OrbCore.Control LeanSys.Http
 
 private def check (ok : Bool) (label : String) : IO Unit := do
   unless ok do throw (IO.userError s!"wakeup restart: {label}")
@@ -335,23 +335,26 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
       prompt := "discard me", reason := "test", source := "mcp",
       triggerKind := "time", jobId := "", dueEpoch := t + 9000 } t "t0"
     | throw (IO.userError "client discard registration")
-  let mkReq := fun (method target : String) =>
-    ({ method := method, target := target, headers := #[], bodySlice := ByteArray.empty.toSubarray } : LeanSys.Http.Request)
-  let rNotDue ← handleControlRequest app (mkReq "POST" "/api/control/local-wakeups/c-child-client/claim") (t + 6)
+  let dispatchLocalReq := fun (method target : String) (nowTs : UInt64) => do
+    let raw := s!"{method} {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+    let .ok req := parseRequest raw.toUTF8 none
+      | throw (IO.userError s!"failed to parse test request {method} {target}")
+    dispatchCoreRequest app req nowTs
+  let rNotDue ← dispatchLocalReq "POST" "/api/control/local-wakeups/c-child-client/claim" (t + 6)
   check (match rNotDue with | .ok resp => resp.status == 409 | .error _ => false)
     "client local-wakeups claim rejects child_mission_terminal while child is active"
   sql db "UPDATE missions SET status='awaiting_user', updated_at='t2' WHERE id='m-child-for-client';"
-  let rList ← handleControlRequest app (mkReq "GET" "/api/control/local-wakeups") (t + 7)
+  let rList ← dispatchLocalReq "GET" "/api/control/local-wakeups" (t + 7)
   let listBody := match rList with | .ok resp => String.fromUTF8! resp.body | .error _ => ""
   check (hasSubstr listBody "\"id\":\"c-child-client\"" && hasSubstr listBody "\"due\":true")
     "GET /api/control/local-wakeups reports due=true once child settles"
-  let rClaim1 ← handleControlRequest app (mkReq "POST" "/api/control/local-wakeups/c-child-client/claim") (t + 7)
+  let rClaim1 ← dispatchLocalReq "POST" "/api/control/local-wakeups/c-child-client/claim" (t + 7)
   check (match rClaim1 with | .ok resp => resp.status == 200 | .error _ => false)
     "POST /api/control/local-wakeups/:id/claim succeeds once child settles"
-  let rClaim2 ← handleControlRequest app (mkReq "POST" "/api/control/local-wakeups/c-child-client/claim") (t + 7)
+  let rClaim2 ← dispatchLocalReq "POST" "/api/control/local-wakeups/c-child-client/claim" (t + 7)
   check (match rClaim2 with | .ok resp => resp.status == 409 | .error _ => false)
     "second POST /api/control/local-wakeups/:id/claim is rejected with 409"
-  let rDiscard ← handleControlRequest app (mkReq "POST" "/api/control/local-wakeups/c-client-discard/discard") (t + 7)
+  let rDiscard ← dispatchLocalReq "POST" "/api/control/local-wakeups/c-client-discard/discard" (t + 7)
   check (match rDiscard with | .ok resp => resp.status == 200 | .error _ => false)
     "POST /api/control/local-wakeups/:id/discard cancels armed client continuation"
 
