@@ -610,7 +610,7 @@ export function LiveProjectsSection(p: {
     deleteQueue.unshift(...freshTargets);
     // Cap concurrent deletes at 2 so bulk deletions never saturate WebKit's
     // 6-connection-per-origin HTTP/1.1 pool and starve navigation or mutations.
-    const desiredWorkers = deleteQueue.length + activeDeleteWorkers > 1 ? 2 : 1;
+    const desiredWorkers = deleteQueue.length + activeDeleteWorkers > 4 ? 2 : 1;
     while (activeDeleteWorkers < desiredWorkers && deleteQueue.length > 0) {
       void runDeleteWorker(version);
     }
