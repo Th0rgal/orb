@@ -649,7 +649,7 @@ def registerContinuation
         return .ok prevId
     else if !d.jobId.isEmpty then
       let prior ← execParamQueryUnlocked st.missionsDb
-        "SELECT id,phase,run_generation FROM mission_continuations WHERE mission_id=?1 AND job_id=?2 AND phase=1 AND trigger_kind IN ('job','durable_job_terminal') ORDER BY id ASC;"
+        "SELECT id,phase,run_generation FROM mission_continuations WHERE mission_id=?1 AND job_id=?2 AND phase=1 AND trigger_kind IN ('job','durable_job_terminal','child_mission_terminal') ORDER BY id ASC;"
         #[d.missionId, d.jobId]
       let .ok prs := prior | return .error "continuation_job_prior_failed"
       if prs.size > 1 then
