@@ -7148,7 +7148,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
     let cur ← stRef.get
     let connObj := (args.field? "connection").getD args
     let apiUrl := ((connObj.fieldStr? "api_url").orElse (fun _ => connObj.fieldStr? "apiUrl")).getD cur.bridge.configuredTarget
-    let tok := ((connObj.fieldStr? "token").orElse (fun _ => connObj.fieldStr? "jwt")).getD cur.bridge.token
+    let tok := ((connObj.fieldStr? "token").orElse (fun _ => connObj.fieldStr? "jwt")).getD ""
     let mid := ((args.fieldStr? "mission").orElse (fun _ => args.fieldStr? "mission_id")).getD ""
     let cancelTok := ((args.fieldStr? "cancelToken").orElse (fun _ => args.fieldStr? "cancel_token")).getD ""
     if mid.trimAscii.toString.isEmpty || apiUrl.trimAscii.toString.isEmpty || tok.trimAscii.toString.isEmpty then
@@ -7164,7 +7164,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
     let cur ← stRef.get
     let connObj := (args.field? "connection").getD args
     let apiUrl := ((connObj.fieldStr? "api_url").orElse (fun _ => connObj.fieldStr? "apiUrl")).getD cur.bridge.configuredTarget
-    let tok := ((connObj.fieldStr? "token").orElse (fun _ => connObj.fieldStr? "jwt")).getD cur.bridge.token
+    let tok := ((connObj.fieldStr? "token").orElse (fun _ => connObj.fieldStr? "jwt")).getD ""
     let reqId := ((args.fieldStr? "requestId").orElse (fun _ => (args.fieldStr? "request_id").orElse (fun _ => args.fieldStr? "id"))).getD ""
     if reqId.trimAscii.toString.isEmpty || apiUrl.trimAscii.toString.isEmpty || tok.trimAscii.toString.isEmpty then
       return .ok .null
@@ -7812,7 +7812,7 @@ private def handleLocalWakeupsSync (stRef : IO.Ref LocaldState) (args : JVal) : 
   let cur ← stRef.get
   let connObj := (args.field? "connection").getD args
   let apiUrl := ((connObj.fieldStr? "api_url").orElse (fun _ => connObj.fieldStr? "apiUrl")).getD cur.bridge.configuredTarget
-  let tok := ((connObj.fieldStr? "token").orElse (fun _ => connObj.fieldStr? "jwt")).getD cur.bridge.token
+  let tok := ((connObj.fieldStr? "token").orElse (fun _ => connObj.fieldStr? "jwt")).getD ""
   if apiUrl.trimAscii.toString.isEmpty || tok.trimAscii.toString.isEmpty then
     return .ok (.obj #[("pending", .arr #[]), ("changed", .bool false), ("cancelled", .arr #[])])
   let .ok (status, body) ← getCoreJson cur apiUrl tok "/api/control/local-wakeups"

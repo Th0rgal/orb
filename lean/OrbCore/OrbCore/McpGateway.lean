@@ -1624,7 +1624,7 @@ def dispatchMcpToolCall
       let childLabel := if title.trimAscii.toString.isEmpty then mid else s!"{title} ({mid})"
       let wakePrompt :=
         s!"Child mission `{childLabel}` has settled. Inspect its result (`get_mission` / `get_consult_result` / `get_mission_events`) and continue."
-      let wakeData : ContinuationArmData := {
+      let wakeData : ContinuationDraft := {
         id := contUuid
         missionId := parentMid
         requestId := s!"notify-parent:{mid}"
@@ -1637,7 +1637,7 @@ def dispatchMcpToolCall
         recurrence := ""
         stopAfterFirst := true
       }
-      if let .ok armedId ← armContinuation store wakeData nowIso nowEpochSec then
+      if let .ok armedId ← registerContinuation store wakeData nowEpochSec nowIso then
         notifyParentArmed := true
         notifyContId? := some armedId
     publishControlEvent broadcastHub? "mission_created" (renderCompact (.obj #[
