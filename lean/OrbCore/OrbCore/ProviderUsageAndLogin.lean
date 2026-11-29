@@ -1552,6 +1552,18 @@ def antigravityGeminiWindow? (payload : JVal) (nowSec : UInt64) : Option JVal :=
     | none => "5h"
   return some (antigravityWindowJv s!"Gemini · {window}" (antigravityUsedTenths rem) reset)
 
+/-- Replace or add a quota window when another source reports the same pool as more used.
+    A source that reports the pool untouched (`0%`) never overrides or adds anything, so an
+    endpoint that does not track the pool cannot hide or invent usage. -/
+def tightenAntigravityWindow (windows : Array JVal) (w : JVal) : Array JVal :=
+  let used (j : JVal) : Nat := match j.field? "used_percent" with
+    | some (.num raw) => (parseNumTenths? raw).getD 0
+    | _ => 0
+  if used w == 0 then windows
+  else match windows.findIdx? (fun x => x.fieldStr? "label" == w.fieldStr? "label") with
+    | some i => if used windows[i]! < used w then windows.set! i w else windows
+    | none => #[w] ++ windows
+
 private def antigravityFamily? (model : String) : Option String :=
   let m := model.toLower
   if (m.splitOn "claude").length > 1 then some "Claude"
@@ -2150,6 +2162,24 @@ private def antigravityCall (http : UsageHttp) (token method : String) (body : J
     else if code == 401 || code == 403 then return .unauthorized
     else return .unavailable s!"Antigravity quota returned HTTP {code}"
   | .error _ => return .unavailable "Antigravity quota unreachable"
+
+/-- `retrieveUserQuota` on the daily Cloud Code host, the one the Antigravity app and `agy` call.
+    It is where Gemini usage is actually metered: the production host and AICode kept reporting the
+    Gemini pool as untouched while requests were refused with `429 Individual quota reached`.
+    A transport failure is reported as unavailable, never thrown. -/
+private def antigravityDailyQuotaCall (http : UsageHttp) (token : String) (body : JVal) : IO AntigravityCall := do
+  try
+    match ← http "POST" "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota" (some token) (some body)
+        #[("User-Agent", "antigravity")] 10000 1048576 with
+    | .ok (code, _, body?) =>
+      if 200 ≤ code && code < 300 then
+        match body? with
+        | some jv => return .ok jv
+        | none => return .unavailable "Unreadable Antigravity daily quota"
+      else if code == 401 || code == 403 then return .unauthorized
+      else return .unavailable s!"Antigravity daily quota returned HTTP {code}"
+    | .error _ => return .unavailable "Antigravity daily quota unreachable"
+  catch _ => return .unavailable "Antigravity daily quota unreachable"
 
 /-- Antigravity 2.0 / Gemini 4 quota summary endpoint (`GET https://aicode.googleapis.com/v1alpha:fetchQuotaStatus`). -/
 private def antigravityAicodeQuotaCall (http : UsageHttp) (token : String) : IO AntigravityCall := do
@@ -2768,6 +2798,13 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
             | .ok qJv => windows? := some (parseAntigravityQuota qJv)
             | .unauthorized => unauthorized := true
             | .unavailable reason => failure? := some reason
+        -- The views above can report the Gemini pool as untouched while Google refuses requests.
+        -- The daily host carries the metered figure; it may only raise what is shown, never lower it.
+        if !unauthorized then
+          if let some wins := windows? then
+            if let .ok dJv ← antigravityDailyQuotaCall http hp.oauthToken quotaBody then
+              if let some g := antigravityGeminiWindow? dJv (← nowEpoch) then
+                windows? := some (tightenAntigravityWindow wins g)
         if unauthorized then
           statusStr := "error"
           extraFields := extraFields.push refreshNote
