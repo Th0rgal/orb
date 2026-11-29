@@ -236,6 +236,27 @@ if os.environ['FAILURE'] == 'swap':
                 roll.main(["--dry-run"])
             ssh.assert_not_called()
 
+    def test_auto_discovery_skips_core_colocated_when_flag_enabled(self):
+        from unittest.mock import Mock
+        api = Mock()
+        api.list_nodes.return_value = [
+            {"id": "razr", "core_colocated": True},
+            {"id": "ashur", "core_colocated": False},
+        ]
+        captured = {}
+
+        def _fake_rollout(**kwargs):
+            captured["remote_nodes"] = kwargs["remote_nodes"]
+            return [], True
+
+        with patch.object(roll, "discover_local_core_auth", return_value=("http://fake", "token")), \
+             patch.object(roll, "HttpCoreApi", return_value=api), \
+             patch.object(roll, "SshNodeOps", return_value=Mock()), \
+             patch.object(roll, "run_governed_rollout", side_effect=_fake_rollout):
+            rc = roll.main(["--dry-run", "--skip-core-colocated"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(captured["remote_nodes"], [("ashur", None)])
+
     def test_auto_discovery_skips_managed_vms(self):
         from unittest.mock import Mock
         api = Mock()

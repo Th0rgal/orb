@@ -2631,6 +2631,11 @@ def main(argv=None):
     )
     parser.add_argument("--preserve-cordon", action="append", default=[], help="Node IDs to keep cordoned after upgrade")
     parser.add_argument(
+        "--skip-core-colocated",
+        action="store_true",
+        help="Skip core_colocated nodes (e.g. tethered/relay devices) during auto-discovery instead of aborting",
+    )
+    parser.add_argument(
         "--recover-node",
         "--uncordon",
         dest="recover_nodes",
@@ -2733,17 +2738,22 @@ def main(argv=None):
         core_api = HttpCoreApi(base_url, bearer, timeout_secs=args.api_timeout_secs)
         ssh_cfg = args.ssh_config if args.ssh_config and Path(args.ssh_config).exists() else None
         if not remote_nodes and not args.local_jobs_db and not args.recover_nodes:
+            all_nodes = core_api.list_nodes()
             discovered = [
                 (n["id"], None)
-                for n in core_api.list_nodes()
+                for n in all_nodes
                 # Managed VMs are listed as nodes too, but they are not fleet hosts
                 # (no SSH alias) and get their node binary from Core at boot.
-                if n.get("id") and not n.get("ephemeral", False) and not n["id"].startswith("managed-")
+                if n.get("id")
+                and not n.get("ephemeral", False)
+                and not n["id"].startswith("managed-")
+                and not (args.skip_core_colocated and n.get("core_colocated"))
             ]
             remote_nodes = _filter_sibling_node_aliases(discovered, ssh_cfg)
-            colocated = [n.get("id") for n in core_api.list_nodes() if n.get("id") and n.get("core_colocated")]
-            if colocated:
-                raise RuntimeError(", ".join(colocated) + ": refusing core_colocated node(s)")
+            if not args.skip_core_colocated:
+                colocated = [n.get("id") for n in all_nodes if n.get("id") and n.get("core_colocated")]
+                if colocated:
+                    raise RuntimeError(", ".join(colocated) + ": refusing core_colocated node(s)")
             if not remote_nodes and not args.status:
                 parser.error("provide at least one --node or --local-jobs-db (no static nodes discovered)")
 

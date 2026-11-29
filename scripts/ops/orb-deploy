@@ -63,9 +63,9 @@ if [[ $NODES_STATUS == 1 || $NODES_DRY_RUN == 1 ]]; then
     ROLLOUT_ARGS+=(--stage-from-arch-dir "aarch64=$REL_AARCH64_BIN_DIR")
   fi
   if [[ $NODES_STATUS == 1 ]]; then
-    exec python3 "$TREE/scripts/rolling_upgrade_nodes.py" --status "${ROLLOUT_ARGS[@]}"
+    exec python3 "$TREE/scripts/rolling_upgrade_nodes.py" --status --skip-core-colocated "${ROLLOUT_ARGS[@]}"
   else
-    exec python3 "$TREE/scripts/rolling_upgrade_nodes.py" --dry-run "${ROLLOUT_ARGS[@]}"
+    exec python3 "$TREE/scripts/rolling_upgrade_nodes.py" --dry-run --skip-core-colocated "${ROLLOUT_ARGS[@]}"
   fi
 fi
 
@@ -519,7 +519,7 @@ fi
 git checkout --quiet --force --detach "$SHA" >&2
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
-ORB_TURBO_LEAN_JOBS=2 ORB_TURBO_LEAN_MAX_MB=6144 \
+ORB_ALLOW_RAW_LAKE_FALLBACK=1 ORB_TURBO_LEAN_JOBS=2 ORB_TURBO_LEAN_MAX_MB=6144 \
   scripts/build_orb_bins.sh --target-arch aarch64 --ensure-lean --no-telemetry \
     --only sandboxed-node --only sandboxed-mcp --only orb-privd \
     --out-dir "$OUT_DIR" >&2
@@ -589,6 +589,7 @@ if [[ $ROLLOUT_NODES == 1 ]]; then
   fi
   say "rollout fleet nodes to $SHA"
   ORB_DEPLOY_LOCK_FD=9 python3 "$TREE/scripts/rolling_upgrade_nodes.py" --apply \
+    --skip-core-colocated \
     --expected-build-sha "$SHA" \
     --stage-from-dir "$RELEASE_BIN_DIR" \
     "${EXTRA_ROLLOUT_ARGS[@]}" \
