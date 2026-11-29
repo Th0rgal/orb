@@ -53,6 +53,9 @@ structure ProviderTarget where
   /-- Per-source-account sidecar credentials (`(accountId, SidecarCredential)`) so partial per-user
       opt-outs on a pooled `cliproxyapi:*` target can narrow routing strictly to the user-enabled accounts. -/
   sourceCredentials       : Array (String × SidecarCredential) := #[]
+  /-- Per-source-account effective concurrency limits (`(accountId, maxConcurrency)`) so pooled
+      `cliproxyapi:*` targets sum caps across accounts and restore each account's own cap on opt-out (`SEC-12`). -/
+  sourceAccountCaps       : Array (String × UInt32) := #[]
   deriving Repr, DecidableEq, Inhabited
 
 /-- In-memory sliding-window RPM, active in-flight concurrency & learned upstream header state. -/
@@ -120,17 +123,34 @@ def recordObservedHeaders (tracker : ProxyPacingTracker) (accountId : String) (h
 private def clampLoadU32 (n : Nat) : UInt32 :=
   if n > 4000000000 then 4000000000 else n.toUInt32
 
+/-- Canonical per-account (or per-pool) pacing bucket key (`SEC-12`).
+    Unpinned Antigravity targets share one bucket across all models on the same account/pool
+    instead of multiplying the concurrency cap by the number of distinct models. -/
+def pacingAccountKey (tgt : ProviderTarget) : String :=
+  if tgt.sourceAccountIds.size == 1 then
+    let only := tgt.sourceAccountIds[0]!.trimAscii.toString
+    if !only.isEmpty then only else tgt.accountId
+  else if tgt.sourceAccountIds.size > 1 then
+    let sorted := (tgt.sourceAccountIds.filter (!·.trimAscii.isEmpty)).qsort (· < ·)
+    if sorted.isEmpty then tgt.accountId
+    else "pool:" ++ String.intercalate "," sorted.toList
+  else if tgt.accountId.startsWith "cliproxyapi:antigravity:" then
+    "cliproxyapi:antigravity"
+  else
+    tgt.accountId
+
 /-- Atomically check `verifyProviderPacingAdmission` (`OrbCore.Spec`) against live RPM windows and
     active in-flight slots; when admitted (`1`), records the timestamp and increments in-flight counters. -/
 def tryAcquireTargetSlot (tracker : ProxyPacingTracker) (tgt : ProviderTarget) (nowMs : UInt64) : IO Bool :=
   tracker.atomically do
     let st ← get
-    let mKey := modelSlotKey tgt.accountId tgt.modelId
-    let acctWin := pruneWindowMs ((lookupAssoc st.accountWindows tgt.accountId).getD #[]) nowMs
+    let acctKey := pacingAccountKey tgt
+    let mKey := modelSlotKey acctKey tgt.modelId
+    let acctWin := pruneWindowMs ((lookupAssoc st.accountWindows acctKey).getD #[]) nowMs
     let mdlWin := pruneWindowMs ((lookupAssoc st.modelWindows mKey).getD #[]) nowMs
-    let acctInf := (lookupAssoc st.accountInflight tgt.accountId).getD 0
+    let acctInf := (lookupAssoc st.accountInflight acctKey).getD 0
     let mdlInf := (lookupAssoc st.modelInflight mKey).getD 0
-    let effAcctRpm := (tgt.accountRpmLimit?.orElse (fun _ => lookupAssoc st.observedKeyRpm tgt.accountId)).getD 0
+    let effAcctRpm := (tgt.accountRpmLimit?.orElse (fun _ => lookupAssoc st.observedKeyRpm acctKey)).getD 0
     let effAcctConc := tgt.accountMaxConcurrency?.getD 0
     let effMdlRpm := tgt.modelRpmLimit?.getD 0
     let effMdlConc := tgt.modelMaxConcurrency?.getD 0
@@ -142,16 +162,16 @@ def tryAcquireTargetSlot (tracker : ProxyPacingTracker) (tgt : ProviderTarget) (
     if !admitted then
       set {
         st with
-        accountWindows := upsertAssoc st.accountWindows tgt.accountId acctWin
+        accountWindows := upsertAssoc st.accountWindows acctKey acctWin
         modelWindows   := upsertAssoc st.modelWindows mKey mdlWin
       }
       return false
     else
       set {
         st with
-        accountWindows  := upsertAssoc st.accountWindows tgt.accountId (acctWin.push nowMs)
+        accountWindows  := upsertAssoc st.accountWindows acctKey (acctWin.push nowMs)
         modelWindows    := upsertAssoc st.modelWindows mKey (mdlWin.push nowMs)
-        accountInflight := upsertAssoc st.accountInflight tgt.accountId (acctInf + 1)
+        accountInflight := upsertAssoc st.accountInflight acctKey (acctInf + 1)
         modelInflight   := upsertAssoc st.modelInflight mKey (mdlInf + 1)
       }
       return true
@@ -160,12 +180,13 @@ def tryAcquireTargetSlot (tracker : ProxyPacingTracker) (tgt : ProviderTarget) (
 def releaseTargetSlot (tracker : ProxyPacingTracker) (tgt : ProviderTarget) : IO Unit :=
   tracker.atomically do
     let st ← get
-    let mKey := modelSlotKey tgt.accountId tgt.modelId
-    let acctInf := (lookupAssoc st.accountInflight tgt.accountId).getD 0
+    let acctKey := pacingAccountKey tgt
+    let mKey := modelSlotKey acctKey tgt.modelId
+    let acctInf := (lookupAssoc st.accountInflight acctKey).getD 0
     let mdlInf := (lookupAssoc st.modelInflight mKey).getD 0
     set {
       st with
-      accountInflight := upsertAssoc st.accountInflight tgt.accountId (if acctInf > 0 then acctInf - 1 else 0)
+      accountInflight := upsertAssoc st.accountInflight acctKey (if acctInf > 0 then acctInf - 1 else 0)
       modelInflight   := upsertAssoc st.modelInflight mKey (if mdlInf > 0 then mdlInf - 1 else 0)
     }
 
@@ -3340,7 +3361,7 @@ def forwardProxyChain
       match respRes with
       | .ok (resp, pump?) =>
         if let some tracker := effPacing? then
-          recordObservedHeaders tracker tgt.accountId resp.headers
+          recordObservedHeaders tracker (pacingAccountKey tgt) resp.headers
         let respBodyStr := (String.fromUTF8? resp.body).getD ""
         if resp.status ≥ 200 && resp.status < 300 then
           let (nextSlice, vCode, _) ← match healthTracker? with
@@ -3423,7 +3444,7 @@ def forwardProxyChain
                     if let some ref := bodyTimedOutRef? then
                       ref.set false
                     if let some tracker := effPacing? then
-                      recordObservedHeaders tracker retryTarget.accountId retryResp.headers
+                      recordObservedHeaders tracker (pacingAccountKey retryTarget) retryResp.headers
                     streamSelectedAccountRef.set retryTarget.accountId
                     streamAttemptsRef.modify (· + 1)
                     pure (some fun emit => do
@@ -3806,13 +3827,16 @@ def filterChainTargetsForUserPrefs (chain : RoutingChain) (userPrefs : Array (St
                   let routedModel :=
                     if tgt.modelId.isEmpty || tgt.modelId.startsWith (cred.modelPrefix ++ "/") then tgt.modelId
                     else cred.modelPrefix ++ "/" ++ tgt.modelId
+                  let eidCap? := (tgt.sourceAccountCaps.find? (fun (aid, _) => aid == eid)).map Prod.snd
                   out := out.push {
                     tgt with
                     accountId := eid
                     modelId := routedModel
                     sidecarCredential? := some cred
+                    accountMaxConcurrency? := eidCap?.orElse (fun _ => if tgt.sourceAccountCaps.isEmpty then tgt.accountMaxConcurrency? else none)
                     sourceAccountIds := #[eid]
                     sourceCredentials := #[(eid, cred)]
+                    sourceAccountCaps := match eidCap? with | some c => #[(eid, c)] | none => #[]
                   }
       return out
     { chain with targets := narrowed }
@@ -3912,21 +3936,22 @@ def estimateUsageCostCents (u : ProxyUsage) : UInt64 :=
 
 /-- Appends one `proxy_usage` row; calls that report no tokens are not recorded. -/
 def recordProxyUsage (store : CoreStore) (nowEpochSec : UInt64) (model provider accountId apiKeyName missionId callerKind : String)
-    (u : ProxyUsage) (requestedModel : String := "") : IO Unit := do
+    (u : ProxyUsage) (requestedModel : String := "") (ownerUserId : String := "") (apiKeyId : String := "") : IO Unit := do
   if u.total == 0 then return
   discard <| execParamQuery store.missionsDb
     ("INSERT INTO proxy_usage(timestamp,model,input_tokens,output_tokens,cache_creation_tokens,cache_read_tokens,cost_cents," ++
-     "provider,account_id,api_key_name,mission_id,caller_kind,reasoning_tokens,requested_model) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULLIF(?11,''),?12,?13,NULLIF(?14,''));")
+     "provider,account_id,api_key_id,api_key_name,mission_id,caller_kind,reasoning_tokens,requested_model,owner_user_id) " ++
+     "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,NULLIF(?10,''),?11,NULLIF(?12,''),?13,?14,NULLIF(?15,''),?16);")
     #[formatEpochIso8601Utc nowEpochSec, model, toString u.input, toString u.output, toString u.cacheCreate, toString u.cacheRead,
-      toString (estimateUsageCostCents u), provider, accountId, apiKeyName, missionId, callerKind, toString u.reasoning,
-      requestedModel]
+      toString (estimateUsageCostCents u), provider, accountId, apiKeyId, apiKeyName, missionId, callerKind, toString u.reasoning,
+      requestedModel, ownerUserId]
 
 /-- Records turn-level token usage from a native harness that did not pass through Core's HTTP proxy
     (such as direct Antigravity or Grok turns) so `GET /api/resources/overview` accounts for it without
     double-counting proxied runs. -/
 def recordNativeHarnessUsage (store : CoreStore) (nowEpochSec : UInt64)
     (harness model missionId parentMissionId requestedModel : String)
-    (inputTokens outputTokens cacheReadTokens : Nat) : IO Unit := do
+    (inputTokens outputTokens cacheReadTokens : Nat) (ownerUserId : String := "") : IO Unit := do
   let h := harness.trimAscii.toString.toLower
   let provider := match h with
     | "antigravity" | "agy" => "antigravity"
@@ -3939,6 +3964,6 @@ def recordNativeHarnessUsage (store : CoreStore) (nowEpochSec : UInt64)
   let effModel := if model.trimAscii.toString.isEmpty then provider else model.trimAscii.toString
   recordProxyUsage store nowEpochSec effModel provider s!"native:{provider}" "" missionId callerKind
     { input := inputTokens, output := outputTokens, cacheRead := cacheReadTokens }
-    (requestedModel := requestedModel)
+    (requestedModel := requestedModel) (ownerUserId := ownerUserId)
 
 end OrbCore.Proxy

@@ -237,8 +237,8 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS cloud_executions (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'hermes', prompt TEXT NOT NULL DEFAULT '', response_text TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', request_key TEXT, revision INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS cloud_events (mission_id TEXT NOT NULL, run_id TEXT NOT NULL, event_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(mission_id, run_id, event_id, kind));" ++
   "CREATE TABLE IF NOT EXISTS local_origins (mission_id TEXT PRIMARY KEY, origin TEXT NOT NULL, sequence INTEGER NOT NULL DEFAULT 0, terminal INTEGER NOT NULL DEFAULT 0);" ++
-  "CREATE TABLE IF NOT EXISTS proxy_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cost_cents INTEGER NOT NULL DEFAULT 0, provider TEXT, account_id TEXT, api_key_id TEXT, api_key_name TEXT, mission_id TEXT, caller_kind TEXT, purpose TEXT, reasoning_tokens INTEGER NOT NULL DEFAULT 0, account_bound INTEGER NOT NULL DEFAULT 0);" ++
-  "CREATE TABLE IF NOT EXISTS proxy_outcomes (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, chain_id TEXT NOT NULL, provider TEXT, account_id TEXT, model TEXT, status TEXT NOT NULL, http_status INTEGER, retries INTEGER NOT NULL DEFAULT 0, ttft_ms INTEGER, total_ms INTEGER NOT NULL DEFAULT 0, fallback_depth INTEGER NOT NULL DEFAULT 0, stream INTEGER NOT NULL DEFAULT 0, superseded INTEGER NOT NULL DEFAULT 0);" ++
+  "CREATE TABLE IF NOT EXISTS proxy_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cost_cents INTEGER NOT NULL DEFAULT 0, provider TEXT, account_id TEXT, api_key_id TEXT, api_key_name TEXT, mission_id TEXT, caller_kind TEXT, purpose TEXT, reasoning_tokens INTEGER NOT NULL DEFAULT 0, account_bound INTEGER NOT NULL DEFAULT 0, owner_user_id TEXT NOT NULL DEFAULT '');" ++
+  "CREATE TABLE IF NOT EXISTS proxy_outcomes (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, chain_id TEXT NOT NULL, provider TEXT, account_id TEXT, model TEXT, status TEXT NOT NULL, http_status INTEGER, retries INTEGER NOT NULL DEFAULT 0, ttft_ms INTEGER, total_ms INTEGER, fallback_depth INTEGER NOT NULL DEFAULT 0, stream INTEGER NOT NULL DEFAULT 0, superseded INTEGER NOT NULL DEFAULT 0, mission_id TEXT NOT NULL DEFAULT '', owner_user_id TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS usage_rollup_1m (bucket_unix_min INTEGER NOT NULL, pool_id TEXT NOT NULL, root_mission_id TEXT NOT NULL DEFAULT '', mission_id TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', total_tokens INTEGER NOT NULL DEFAULT 0, billable_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, request_count INTEGER NOT NULL DEFAULT 0, rate_limit_429_count INTEGER NOT NULL DEFAULT 0, est_cost_millicents INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bucket_unix_min, pool_id, root_mission_id, mission_id, model));" ++
   "CREATE TABLE IF NOT EXISTS compute_rollup_1m (bucket_unix_min INTEGER NOT NULL, machine_class TEXT NOT NULL, node_id TEXT NOT NULL DEFAULT '', root_mission_id TEXT NOT NULL DEFAULT '', mission_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '', vcpu_allocated REAL NOT NULL DEFAULT 0, vcpu_busy REAL NOT NULL DEFAULT 0, ram_gb_allocated REAL NOT NULL DEFAULT 0, cost_millicents INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bucket_unix_min, machine_class, node_id, root_mission_id, mission_id, state));" ++
   "CREATE TABLE IF NOT EXISTS mission_orchestration_meta (mission_id TEXT PRIMARY KEY, root_mission_id TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT '', wave_label TEXT NOT NULL DEFAULT '', depends_on_json TEXT NOT NULL DEFAULT '[]', queued_at TEXT NOT NULL DEFAULT '', first_started_at TEXT NOT NULL DEFAULT '', completed_at TEXT NOT NULL DEFAULT '', active_run_ms INTEGER NOT NULL DEFAULT 0, estimated_duration_ms INTEGER NOT NULL DEFAULT 0, placement_node_id TEXT NOT NULL DEFAULT '', allocated_vcpu REAL NOT NULL DEFAULT 0, stall_kind TEXT NOT NULL DEFAULT '');" ++
@@ -252,7 +252,7 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS legacy_state_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS remote_message_queue (sequence INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, message_id TEXT NOT NULL, mission_id TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', UNIQUE(user_id,message_id));" ++
   "CREATE INDEX IF NOT EXISTS remote_message_pending ON remote_message_queue(state,sequence);" ++
-  "CREATE TABLE IF NOT EXISTS ai_providers (id TEXT PRIMARY KEY, provider_type TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '', rpm_limit INTEGER, max_concurrency INTEGER, custom_models_json TEXT NOT NULL DEFAULT '[]', sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', created_by_user_id TEXT NOT NULL DEFAULT '');" ++
+  "CREATE TABLE IF NOT EXISTS ai_providers (id TEXT PRIMARY KEY, provider_type TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '', rpm_limit INTEGER, max_concurrency INTEGER, custom_models_json TEXT NOT NULL DEFAULT '[]', sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', created_by_user_id TEXT NOT NULL DEFAULT '', cli_proxy_auth_file TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS account_vpn_routes (account_id TEXT PRIMARY KEY, country TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 1 CHECK(generation > 0), preferred_server TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS provider_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, role TEXT NOT NULL, action TEXT NOT NULL, provider_id TEXT NOT NULL, fields TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);" ++
   "CREATE TABLE IF NOT EXISTS deferred_message_batches (mission_id TEXT NOT NULL, batch_seq INTEGER NOT NULL, message_id TEXT NOT NULL, content TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', unpacked INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(mission_id, batch_seq, message_id));" ++
@@ -368,7 +368,15 @@ def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE model_routing_chains ADD COLUMN strip_thinking INTEGER;",
   "ALTER TABLE model_routing_chains ADD COLUMN created_at TEXT;",
   "ALTER TABLE proxy_usage ADD COLUMN requested_model TEXT;",
+  "ALTER TABLE proxy_usage ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT '';",
+  "CREATE INDEX IF NOT EXISTS idx_proxy_usage_owner ON proxy_usage(owner_user_id);",
   "ALTER TABLE proxy_outcomes ADD COLUMN requested_model TEXT;",
+  "ALTER TABLE proxy_outcomes ADD COLUMN mission_id TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE proxy_outcomes ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE ai_providers ADD COLUMN cli_proxy_auth_file TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE ai_providers ADD COLUMN account_email TEXT NOT NULL DEFAULT '';",
+  "CREATE INDEX IF NOT EXISTS idx_proxy_outcomes_owner ON proxy_outcomes(owner_user_id);",
+  "CREATE INDEX IF NOT EXISTS idx_proxy_outcomes_mission ON proxy_outcomes(mission_id);",
   "ALTER TABLE native_shared_workspace_bindings ADD COLUMN route_kind TEXT NOT NULL DEFAULT 'vpn';",
   "ALTER TABLE missions ADD COLUMN project TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE missions ADD COLUMN folder TEXT NOT NULL DEFAULT '';",
@@ -3173,7 +3181,11 @@ structure AIProviderRecord where
   customModels    : Array CustomModelConfig := #[]
   updatedAt       : String := ""
   /-- User who added the account (`''` for operator/legacy rows). Set once on insert, never updated. -/
-  createdByUserId : String := ""
+  createdByUserId  : String := ""
+  /-- Explicit CLIProxyAPI auth filename bound to this row (`PROV09`/`PROV11`). -/
+  cliProxyAuthFile : String := ""
+  /-- Account email bound to this row (`PROV09`/`PROV11`). -/
+  accountEmail     : String := ""
   deriving Repr, DecidableEq, Inhabited
 
 /-- Validate account-level and per-model RPM (`1..=100000`), concurrency (`1..=1024`),
@@ -3313,23 +3325,25 @@ private def rowToAIProviderRecord (r : Array String) : AIProviderRecord :=
   let rpm? := ((r[6]?).bind String.toNat?).filter (fun n => n ≥ 1 && n ≤ 100000) |>.map (·.toUInt32)
   let conc? := ((r[7]?).bind String.toNat?).filter (fun n => n ≥ 1 && n ≤ 1024) |>.map (·.toUInt32)
   {
-    id              := (r[0]?).getD ""
-    providerType    := (r[1]?).getD "custom"
-    name            := (r[2]?).getD ""
-    enabled         := ((r[3]?).getD "1") != "0"
-    baseUrl         := (r[4]?).getD ""
-    apiKey          := (r[5]?).getD ""
-    rpmLimit?       := rpm?
-    maxConcurrency? := conc?
-    customModels    := parseCustomModelsStored ((r[8]?).getD "[]")
-    updatedAt       := (r[9]?).getD ""
-    createdByUserId := (r[10]?).getD ""
+    id               := (r[0]?).getD ""
+    providerType     := (r[1]?).getD "custom"
+    name             := (r[2]?).getD ""
+    enabled          := ((r[3]?).getD "1") != "0"
+    baseUrl          := (r[4]?).getD ""
+    apiKey           := (r[5]?).getD ""
+    rpmLimit?        := rpm?
+    maxConcurrency?  := conc?
+    customModels     := parseCustomModelsStored ((r[8]?).getD "[]")
+    updatedAt        := (r[9]?).getD ""
+    createdByUserId  := (r[10]?).getD ""
+    cliProxyAuthFile := (r[11]?).getD ""
+    accountEmail     := (r[12]?).getD ""
   }
 
 /-- List all persisted `AIProviderRecord` rows ordered by `updated_at ASC, id ASC`. -/
 def listAIProviders (st : CoreStore) : IO (Array AIProviderRecord) := do
   match ← execParamQuery st.missionsDb
-    "SELECT id,provider_type,name,enabled,base_url,api_key,COALESCE(CAST(rpm_limit AS TEXT),''),COALESCE(CAST(max_concurrency AS TEXT),''),custom_models_json,updated_at,created_by_user_id FROM ai_providers ORDER BY id ASC;" #[] with
+    "SELECT id,provider_type,name,enabled,base_url,api_key,COALESCE(CAST(rpm_limit AS TEXT),''),COALESCE(CAST(max_concurrency AS TEXT),''),custom_models_json,updated_at,created_by_user_id,COALESCE(cli_proxy_auth_file,''),COALESCE(account_email,'') FROM ai_providers ORDER BY id ASC;" #[] with
   | .error _ => return #[]
   | .ok rows =>
     if rows.size ≤ 1 then return #[]
@@ -3342,7 +3356,7 @@ def listAIProviders (st : CoreStore) : IO (Array AIProviderRecord) := do
 def getAIProvider? (st : CoreStore) (pid : String) : IO (Option AIProviderRecord) := do
   if pid.isEmpty then return none
   match ← execParamQuery st.missionsDb
-    "SELECT id,provider_type,name,enabled,base_url,api_key,COALESCE(CAST(rpm_limit AS TEXT),''),COALESCE(CAST(max_concurrency AS TEXT),''),custom_models_json,updated_at,created_by_user_id FROM ai_providers WHERE id=?1;" #[pid] with
+    "SELECT id,provider_type,name,enabled,base_url,api_key,COALESCE(CAST(rpm_limit AS TEXT),''),COALESCE(CAST(max_concurrency AS TEXT),''),custom_models_json,updated_at,created_by_user_id,COALESCE(cli_proxy_auth_file,''),COALESCE(account_email,'') FROM ai_providers WHERE id=?1;" #[pid] with
   | .error _ => return none
   | .ok rows =>
     if rows.size ≤ 1 then return none
@@ -3357,7 +3371,8 @@ def upsertAIProvider (st : CoreStore) (p : AIProviderRecord) (memberEdit : Bool 
     let rpmParam := match p.rpmLimit? with | some v => s!"{v}" | none => ""
     let concParam := match p.maxConcurrency? with | some v => s!"{v}" | none => ""
     let params := #[p.id, p.providerType, p.name, if p.enabled then "1" else "0", p.baseUrl, p.apiKey,
-      rpmParam, concParam, renderCustomModelsJson p.customModels, p.updatedAt, p.createdByUserId]
+      rpmParam, concParam, renderCustomModelsJson p.customModels, p.updatedAt, p.createdByUserId,
+      p.cliProxyAuthFile.trimAscii.toString, p.accountEmail.trimAscii.toString]
     if memberEdit then
       -- A stale settings edit must never restore an account disabled or deleted since authorization.
       let res ← execParamQuery st.missionsDb
@@ -3365,11 +3380,31 @@ def upsertAIProvider (st : CoreStore) (p : AIProviderRecord) (memberEdit : Bool 
          "max_concurrency=NULLIF(?8,''),custom_models_json=?9,updated_at=?10 " ++
          "WHERE id=?1 AND provider_type=?2 AND enabled=?4 AND created_by_user_id=?11 " ++
          "AND (?12='1' OR (base_url=?5 AND api_key=?6)) RETURNING id;")
-        (params.push (if credentialOwner then "1" else "0"))
+        (#[p.id, p.providerType, p.name, if p.enabled then "1" else "0", p.baseUrl, p.apiKey,
+          rpmParam, concParam, renderCustomModelsJson p.customModels, p.updatedAt, p.createdByUserId,
+          if credentialOwner then "1" else "0"])
       return res.bind fun rows => if rows.size == 2 then .ok () else .error "provider_changed"
     let res ← execParamQuery st.missionsDb
-      "INSERT INTO ai_providers(id,provider_type,name,enabled,base_url,api_key,rpm_limit,max_concurrency,custom_models_json,sort_order,updated_at,created_by_user_id) VALUES(?1,?2,?3,?4,?5,?6,NULLIF(?7,''),NULLIF(?8,''),?9,COALESCE((SELECT MAX(sort_order)+1 FROM ai_providers WHERE provider_type=?2),0),?10,?11) ON CONFLICT(id) DO UPDATE SET provider_type=excluded.provider_type,name=excluded.name,enabled=excluded.enabled,base_url=excluded.base_url,api_key=excluded.api_key,rpm_limit=excluded.rpm_limit,max_concurrency=excluded.max_concurrency,custom_models_json=excluded.custom_models_json,updated_at=excluded.updated_at;" params
+      ("INSERT INTO ai_providers(id,provider_type,name,enabled,base_url,api_key,rpm_limit,max_concurrency,custom_models_json,sort_order,updated_at,created_by_user_id,cli_proxy_auth_file,account_email) " ++
+       "VALUES(?1,?2,?3,?4,?5,?6,NULLIF(?7,''),NULLIF(?8,''),?9,COALESCE((SELECT MAX(sort_order)+1 FROM ai_providers WHERE provider_type=?2),0),?10,?11,?12,?13) " ++
+       "ON CONFLICT(id) DO UPDATE SET provider_type=excluded.provider_type,name=excluded.name,enabled=excluded.enabled,base_url=excluded.base_url,api_key=excluded.api_key,rpm_limit=excluded.rpm_limit,max_concurrency=excluded.max_concurrency,custom_models_json=excluded.custom_models_json,updated_at=excluded.updated_at," ++
+       "cli_proxy_auth_file=CASE WHEN excluded.cli_proxy_auth_file<>'' THEN excluded.cli_proxy_auth_file ELSE ai_providers.cli_proxy_auth_file END," ++
+       "account_email=CASE WHEN excluded.account_email<>'' THEN excluded.account_email ELSE ai_providers.account_email END;") params
     return res.map (fun _ => ())
+
+/-- Durably bind a verified CLIProxyAPI auth file (and optional email) to an existing SQLite provider row. -/
+def bindAIProviderAuthFile (st : CoreStore) (providerId authFile email updatedAt : String) : IO (Except String Bool) := do
+  let pid := providerId.trimAscii.toString
+  let af := authFile.trimAscii.toString
+  let em := email.trimAscii.toString
+  if pid.isEmpty || af.isEmpty then return .error "invalid_provider_binding"
+  let res ← execParamQuery st.missionsDb
+    ("UPDATE ai_providers SET cli_proxy_auth_file=?2," ++
+     "account_email=CASE WHEN account_email='' AND ?3<>'' THEN ?3 ELSE account_email END," ++
+     "updated_at=CASE WHEN ?4<>'' THEN ?4 ELSE updated_at END " ++
+     "WHERE id=?1 RETURNING id;")
+    #[pid, af, em, updatedAt]
+  return res.map fun rows => rows.size == 2
 
 /-- Append a provider-account audit entry. `fields` names the changed fields only; values
     (keys, URLs, names) are never recorded. -/

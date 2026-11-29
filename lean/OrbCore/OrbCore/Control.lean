@@ -507,7 +507,7 @@ def authenticateProxyRequest (st : CoreAppState) (hdrs : Array (String × String
     if !st.cfg.proxySecret.isEmpty &&
        ctEqSlice (ByteSlice.ofString pTok) (ByteSlice.ofString st.cfg.proxySecret) then
       return true
-    if pTok.startsWith "orb-jwt-v2:" || pTok.startsWith "eyJ" then
+    if pTok.startsWith "orb-jwt-v2:" || pTok.startsWith "eyJ" || pTok.startsWith OrbCore.DevOperator.tokenPrefix then
       let synthHdrs := #[("Authorization", s!"Bearer {pTok}")]
       return (← resolveCallerPrincipal? st synthHdrs nowEpochSec).isSome
     if (← verifyProxyApiKeyFile st.store.rootDir pTok (formatEpochIso8601Utc nowEpochSec)) then
@@ -831,6 +831,12 @@ private def renderProviderCatalogJson (st : CoreStore) (workingDir : String) (ca
 /-- Parse `models_json` array into `ProviderTarget` list for `RoutingChain` hydration,
     enriching targets with account & per-model pacing limits from `ai_providers` (and routing
     OAuth/CLIProxy-backed targets through `cliProxyUrl` when `cliProxyKey` is present). -/
+private def isGoogleConcurrencyProvider (provType provRaw : String) : Bool :=
+  let pt := provType.trimAscii.toString.toLower
+  let pr := provRaw.trimAscii.toString.toLower
+  pt == "google" || pt == "gemini" || pt == "antigravity" ||
+  pr == "google" || pr == "gemini" || pr == "antigravity" || pr.startsWith "antigravity:"
+
 def parseChainTargetsJson
     (rawJson : String)
     (providers : Array AIProviderRecord := #[])
@@ -921,7 +927,7 @@ def parseChainTargetsJson
           let inlineContextLimit := inlineCtxLimit?.orElse (fun _ => matchedModel?.bind (·.contextLimit?)) |>.getD 128000
           let effAcctRpm? := inlineAcctRpm?.orElse (fun _ => hp.rpmLimit?.orElse (fun _ => row?.bind (·.rpmLimit?)))
           let effAcctConc? := (inlineAcctConc?.orElse (fun _ => hp.maxConcurrency?.orElse (fun _ => row?.bind (·.maxConcurrency?)))).orElse
-            (fun _ => if effProvType == "google" || effProvType == "antigravity" then googleMaxConcurrency? else none)
+            (fun _ => if isGoogleConcurrencyProvider effProvType provRaw then googleMaxConcurrency? else none)
           let useCliProxy := !cliProxyKey.isEmpty && !cliProxyUrl.isEmpty && (isAg || (!hp.hasApiKey && hp.hasOAuth))
           let target : ProviderTarget :=
             if useCliProxy then
@@ -951,6 +957,7 @@ def parseChainTargetsJson
                 contextLimit           := inlineContextLimit
                 sourceAccountIds       := #[hp.id]
                 sourceCredentials      := #[(hp.id, cred)]
+                sourceAccountCaps      := match effAcctConc? with | some c => #[(hp.id, c)] | none => #[]
               }
             else
               let url :=
@@ -975,6 +982,7 @@ def parseChainTargetsJson
                   modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
                   contextLimit           := inlineContextLimit
                   sourceAccountIds       := #[hp.id]
+                  sourceAccountCaps      := match effAcctConc? with | some c => #[(hp.id, c)] | none => #[]
                 }
               else
                 {
@@ -990,6 +998,7 @@ def parseChainTargetsJson
                   modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
                   contextLimit           := inlineContextLimit
                   sourceAccountIds       := #[hp.id]
+                  sourceAccountCaps      := match effAcctConc? with | some c => #[(hp.id, c)] | none => #[]
                 }
           match entryTargets.findIdx? (fun t => t.accountId == target.accountId && t.baseUrl == target.baseUrl && t.modelId == target.modelId) with
           | none => entryTargets := entryTargets.push target
@@ -997,7 +1006,18 @@ def parseChainTargetsJson
             let prev := entryTargets[idx]!
             let mergedIds := target.sourceAccountIds.foldl (fun acc sid => if acc.contains sid then acc else acc.push sid) prev.sourceAccountIds
             let mergedCreds := target.sourceCredentials.foldl (fun acc pair => if acc.any (·.1 == pair.1) then acc else acc.push pair) prev.sourceCredentials
-            entryTargets := entryTargets.set! idx { prev with sourceAccountIds := mergedIds, sourceCredentials := mergedCreds }
+            let mergedCaps := target.sourceAccountCaps.foldl (fun acc pair => if acc.any (·.1 == pair.1) then acc else acc.push pair) prev.sourceAccountCaps
+            let pooledCap? : Option UInt32 :=
+              if !mergedIds.isEmpty && mergedCaps.size == mergedIds.size then
+                some (mergedCaps.foldl (fun acc (_, c) => acc + c) 0)
+              else none
+            entryTargets := entryTargets.set! idx {
+              prev with
+              sourceAccountIds := mergedIds
+              sourceCredentials := mergedCreds
+              sourceAccountCaps := mergedCaps
+              accountMaxConcurrency? := pooledCap?
+            }
         out := out ++ entryTargets
       else if inlineKey?.isNone && inlineUrl?.isNone && matchedHydratedList.isEmpty && !matchedRows.isEmpty then
         let mut entryTargets : Array ProviderTarget := #[]
@@ -1009,7 +1029,7 @@ def parseChainTargetsJson
           let inlineContextLimit := inlineCtxLimit?.orElse (fun _ => matchedModel?.bind (·.contextLimit?)) |>.getD 128000
           let effAcctRpm? := inlineAcctRpm?.orElse (fun _ => p.rpmLimit?)
           let effAcctConc? := (inlineAcctConc?.orElse (fun _ => p.maxConcurrency?)).orElse
-            (fun _ => if effProvType == "google" || effProvType == "antigravity" then googleMaxConcurrency? else none)
+            (fun _ => if isGoogleConcurrencyProvider effProvType provRaw then googleMaxConcurrency? else none)
           let url := if p.baseUrl.isEmpty then defaultProviderBaseUrl effProvType else p.baseUrl
           let key := p.apiKey
           let target : ProviderTarget :=
@@ -1027,6 +1047,7 @@ def parseChainTargetsJson
                 modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
                 contextLimit           := inlineContextLimit
                 sourceAccountIds       := #[p.id]
+                sourceAccountCaps      := match effAcctConc? with | some c => #[(p.id, c)] | none => #[]
               }
             else
               {
@@ -1042,6 +1063,7 @@ def parseChainTargetsJson
                 modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
                 contextLimit           := inlineContextLimit
                 sourceAccountIds       := #[p.id]
+                sourceAccountCaps      := match effAcctConc? with | some c => #[(p.id, c)] | none => #[]
               }
           match entryTargets.findIdx? (fun t => t.accountId == target.accountId && t.baseUrl == target.baseUrl && t.modelId == target.modelId) with
           | none => entryTargets := entryTargets.push target
@@ -1049,7 +1071,18 @@ def parseChainTargetsJson
             let prev := entryTargets[idx]!
             let mergedIds := target.sourceAccountIds.foldl (fun acc sid => if acc.contains sid then acc else acc.push sid) prev.sourceAccountIds
             let mergedCreds := target.sourceCredentials.foldl (fun acc pair => if acc.any (·.1 == pair.1) then acc else acc.push pair) prev.sourceCredentials
-            entryTargets := entryTargets.set! idx { prev with sourceAccountIds := mergedIds, sourceCredentials := mergedCreds }
+            let mergedCaps := target.sourceAccountCaps.foldl (fun acc pair => if acc.any (·.1 == pair.1) then acc else acc.push pair) prev.sourceAccountCaps
+            let pooledCap? : Option UInt32 :=
+              if !mergedIds.isEmpty && mergedCaps.size == mergedIds.size then
+                some (mergedCaps.foldl (fun acc (_, c) => acc + c) 0)
+              else none
+            entryTargets := entryTargets.set! idx {
+              prev with
+              sourceAccountIds := mergedIds
+              sourceCredentials := mergedCreds
+              sourceAccountCaps := mergedCaps
+              accountMaxConcurrency? := pooledCap?
+            }
         out := out ++ entryTargets
       else
       let effProvType :=
@@ -1104,7 +1137,7 @@ def parseChainTargetsJson
             sidecarCredential?     := credential?
             accountRpmLimit?       := inlineAcctRpm?.orElse (fun _ => matchedHydrated?.bind (·.rpmLimit?))
             accountMaxConcurrency? := (inlineAcctConc?.orElse (fun _ => matchedHydrated?.bind (·.maxConcurrency?))).orElse
-               (fun _ => if effProvType == "google" || effProvType == "antigravity" then googleMaxConcurrency? else none)
+               (fun _ => if isGoogleConcurrencyProvider effProvType provRaw then googleMaxConcurrency? else none)
             modelRpmLimit?         := inlineMdlRpm?.orElse (fun _ => matchedModel?.bind (·.rpmLimit?))
             modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
             modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
@@ -1136,7 +1169,7 @@ def parseChainTargetsJson
               modelId                := if isAg then mdl else OrbCore.ProxyModelRouting.cliProxyModelId effProvType mdl
               accountRpmLimit?       := inlineAcctRpm?.orElse (fun _ => matchedProv?.bind (·.rpmLimit?))
               accountMaxConcurrency? := (inlineAcctConc?.orElse (fun _ => matchedProv?.bind (·.maxConcurrency?))).orElse
-                 (fun _ => if effProvType == "google" || effProvType == "antigravity" then googleMaxConcurrency? else none)
+                 (fun _ => if isGoogleConcurrencyProvider effProvType provRaw then googleMaxConcurrency? else none)
               modelRpmLimit?         := inlineMdlRpm?.orElse (fun _ => matchedModel?.bind (·.rpmLimit?))
               modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
               modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
@@ -1152,7 +1185,7 @@ def parseChainTargetsJson
               modelId                := mdl
               accountRpmLimit?       := inlineAcctRpm?.orElse (fun _ => matchedProv?.bind (·.rpmLimit?))
               accountMaxConcurrency? := (inlineAcctConc?.orElse (fun _ => matchedProv?.bind (·.maxConcurrency?))).orElse
-                (fun _ => if effProvType == "google" || effProvType == "antigravity" then googleMaxConcurrency? else none)
+                (fun _ => if isGoogleConcurrencyProvider effProvType provRaw then googleMaxConcurrency? else none)
               modelRpmLimit?         := inlineMdlRpm?.orElse (fun _ => matchedModel?.bind (·.rpmLimit?))
               modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
               modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
@@ -1217,7 +1250,7 @@ def renderResolvedChainJson (chain : RoutingChain) (pacingTracker? : Option Prox
   let mut items : Array String := Array.mkEmpty chain.targets.size
   for tgt in chain.targets do
     let obsRpm? ← match pacingTracker? with
-      | some tr => lookupObservedKeyRpm? tr tgt.accountId
+      | some tr => lookupObservedKeyRpm? tr (pacingAccountKey tgt)
       | none => pure none
     let effAcctRpm? := tgt.accountRpmLimit?.orElse (fun _ => obsRpm?)
     let hasCreds := if tgt.apiKey.isEmpty then "false" else "true"
@@ -2099,7 +2132,7 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
     if generate && response.status / 100 == 2 then
       recordProxyUsage st.store now grant.model hp.providerType hp.id "" mission.id
         (if mission.parentMissionId.isEmpty then "mission" else "subagent") (extractProxyUsage bytes)
-        (requestedModel := mission.modelOverride)
+        (requestedModel := mission.modelOverride) (ownerUserId := mission.ownerUserId)
   if let some pump := pump? then
     return { status := response.status, contentType := ctype, body := ByteArray.empty
              bodyStream? := some fun emit => do
@@ -2229,22 +2262,48 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
     | none => pure none
   let mut proxyOwnerUserId? : Option String := none
   let mut provenMptMid? : Option String := none
+  let mut proxyApiKeyInfo? : Option (String × String) := none
   if let some pTok := extractProxyToken? req.headers nowEpochSec then
     if pTok.startsWith "orb-mpt-v1_" then
       if let some (mptMid, mptOwnerUid) ← resolveMissionProxyToken? st.store pTok nowEpochSec then
         if !mptOwnerUid.isEmpty then proxyOwnerUserId? := some mptOwnerUid
         provenMptMid? := some mptMid
         if boundMid?.isNone then boundMid? := some mptMid
-    else if pTok.startsWith "orb-jwt-v2:" then
-      if let some (uid, _, tokEp, _) := verifySessionTokenV2 (effectiveJwtSecret st.cfg) pTok nowEpochSec then
-        if let some u ← getUserById? st.store uid then
-          if !u.disabled && u.sessionEpoch == tokEp then
-            proxyOwnerUserId? := some u.id
+    else if !st.cfg.proxySecret.isEmpty &&
+            ctEqSlice (ByteSlice.ofString pTok) (ByteSlice.ofString st.cfg.proxySecret) then
+      pure ()
+    else if pTok.startsWith "orb-jwt-v2:" || pTok.startsWith "eyJ" || pTok.startsWith OrbCore.DevOperator.tokenPrefix then
+      let synthHdrs := #[("Authorization", s!"Bearer {pTok}")]
+      if let some p ← resolveCallerPrincipal? st synthHdrs nowEpochSec then
+        if !p.userId.isEmpty then proxyOwnerUserId? := some p.userId
+    else
+      proxyApiKeyInfo? ← resolveProxyApiKey? st.store.rootDir pTok ""
+  else if st.cfg.proxySecret.isEmpty then
+    if let some p ← resolveCallerPrincipal? st req.headers nowEpochSec then
+      if !p.userId.isEmpty then proxyOwnerUserId? := some p.userId
   let stopMid? : Option String :=
     match provenMptMid?, boundMid? with
     | some mptMid, some bMid => if mptMid == bMid then some mptMid else none
     | some mptMid, none => some mptMid
     | none, _ => none
+  -- Verify `boundMid?` for usage/outcome attribution so an authenticated caller cannot spoof
+  -- another user's `X-Sandboxed-Execution-Key: remote-launch:<victimMid>` to read victim mission
+  -- metadata or pollute victim caller-scoped health/usage views (`HTTP-08`/`HTTP-09`/`PROV07`).
+  let attrMid? : Option String ←
+    match provenMptMid?, boundMid? with
+    | some mptMid, _ => pure (some mptMid)
+    | none, none => pure none
+    | none, some bMid =>
+      match proxyOwnerUserId? with
+      | some callerUid =>
+        let callerRec? ← getUserById? st.store callerUid
+        if callerRec?.any (·.role == "admin") then
+          pure (some bMid)
+        else
+          let mRec? ← getMission? st.store bMid
+          if mRec?.any (·.ownerUserId == callerUid) then pure (some bMid) else pure none
+      | none =>
+        if proxyApiKeyInfo?.isSome then pure none else pure (some bMid)
   let utcDay := currentUtcDay nowEpochSec
   let mut userPrefs : Array (String × Bool) := #[]
   if let some ownerUid := proxyOwnerUserId? then
@@ -2340,11 +2399,13 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
         | some .overloaded => "overloaded"
         | _ => "error"
       let scEpoch ← currentProxyEpoch
+      let scTotalMs := (← IO.monoMsNow) - reqStartMs
       let scOid? ← match ← execParamQuery st.store.missionsDb
-          ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,requested_model,status,http_status,retries) " ++
-           "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0) RETURNING id;")
+          ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,requested_model,status,http_status,retries,total_ms,mission_id,owner_user_id) " ++
+           "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0,CAST(?9 AS INTEGER),?10,?11) RETURNING id;")
           #[formatEpochIso8601Utc scEpoch, (if routeKind == "chain" then activeChain.id else routeKind),
-            coolProv, coolAcct, coolModel, rawRequestedModel, coolStatus, toString reply.status] with
+            coolProv, coolAcct, coolModel, rawRequestedModel, coolStatus, toString reply.status,
+            toString scTotalMs, attrMid?.getD "", proxyOwnerUserId?.getD ""] with
         | .ok rows => pure ((rows[1]?.bind (·[0]?)).filter (!·.isEmpty))
         | .error _ => pure none
       if !coolAcct.isEmpty then
@@ -2389,6 +2450,7 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
         let r ← lookupAccountHealthRecord htr t.accountId
         pure (t.accountId, r.transientStreak))
     | none => pure #[]
+  let proxyReqStartMs ← IO.monoMsNow
   let out ← forwardProxyChain dispatchChain req.method cleanPath #[] forwardBody
     st.proxyMockTransport? headersAlreadyCommitted st.pacingTracker?
     (skipAccountIds := skipAccountIds)
@@ -2507,16 +2569,20 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
         if estCents > 0 then
           discard <| addUserSpendCents st.store ownerUid utcDay estCents 0 s!"{nowEpochSec}"
       let usedTarget? := dispatchChain.targets.find? (fun t => t.accountId == selectedAccount)
-      let usedMissionId := boundMid?.getD ""
+      let usedMissionId := attrMid?.getD ""
       let callerKind ←
         if usedMissionId.isEmpty then pure "api"
         else do
           let parent := ((← getMission? st.store usedMissionId).map (·.parentMissionId)).getD ""
           pure (if parent.isEmpty then "mission" else "subagent")
+      let recordedApiKeyId := (proxyApiKeyInfo?.map Prod.fst).getD ""
+      let recordedApiKeyName :=
+        (proxyApiKeyInfo?.map Prod.snd).orElse (fun _ => if attrMid?.isSome then execKey? else none) |>.getD ""
       recordProxyUsage st.store nowEpochSec
         ((usedTarget?.map (·.modelId)).getD requestedModel) ((usedTarget?.map (·.provider)).getD "")
-        selectedAccount (execKey?.getD "") usedMissionId callerKind (extractProxyUsage body)
-        (requestedModel := rawRequestedModel)
+        selectedAccount recordedApiKeyName usedMissionId callerKind (extractProxyUsage body)
+        (requestedModel := rawRequestedModel) (ownerUserId := proxyOwnerUserId?.getD "")
+        (apiKeyId := recordedApiKeyId)
     if let (some program, some mid, some sel) := (expected?, boundMid?, selection?) then
       let text := String.fromUTF8? body |>.getD ""
       for line in text.splitOn "\n" do
@@ -2543,22 +2609,7 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
     else if out.status == 503 && cooldownReasonFor out.status rawOutBodyForStatus == some .overloaded then
       "overloaded"
     else "error"
-  let outcomeId? ← match ← execParamQuery st.store.missionsDb
-      ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,requested_model,status,http_status,retries) " ++
-       "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) RETURNING id;")
-      #[formatEpochIso8601Utc postAttemptEpoch, (if routeKind == "chain" then dispatchChain.id else routeKind),
-        (servedTarget?.map (·.provider)).getD "", out.selectedAccount, effectiveModel, rawRequestedModel,
-        initOutcomeStatus, toString out.status,
-        toString (out.attemptsUsed - 1)] with
-    | .ok rows => pure ((rows[1]?.bind (·[0]?)).filter (!·.isEmpty))
-    | .error _ => pure none
-  if initOutcomeStatus != "ok" && !out.selectedAccount.isEmpty then
-    if let (some s, some oid) := (startClearSeq?, outcomeId?) then
-      let oidNat := oid.toNat?.getD 0
-      match st.healthTracker?, st.providerHub? with
-      | some htr, _ => advanceClearedOutcomeIfFenced htr out.selectedAccount s oidNat
-      | none, some hub => advanceLegacyClearedOutcomeIfFenced hub.legacyClearFence out.selectedAccount s oidNat
-      | none, none => pure ()
+  let observedHeadMs := (← IO.monoMsNow) - proxyReqStartMs
   let attribution := #[
     ("X-Orb-Requested-Model", rawRequestedModel),
     ("X-Orb-Effective-Model", effectiveModel),
@@ -2571,6 +2622,10 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   -- Only Core states which account served the request: an upstream copy of these names is dropped.
   let diagHdrs := out.headers.filter (fun h =>
     !attribution.any (·.1.toLower == h.1.trimAscii.toString.toLower)) ++ attribution
+  -- Snapshot immutable route/caller fields before entering streaming `try ... finally` (`[lean-finally-let-mut]`).
+  let finalRouteChainId := if routeKind == "chain" then dispatchChain.id else routeKind
+  let finalAttrMid := attrMid?.getD ""
+  let finalProxyOwnerUid := proxyOwnerUserId?.getD ""
   match out.stream? with
   | some pump =>
     let wantsStreamReq := requestWantsStream cleanPath forwardBody
@@ -2578,8 +2633,13 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
              body := ByteArray.empty, bodyStream? := some fun emit => do
                let streamCopyRef ← IO.mkRef ByteArray.empty
                let streamOkRef ← IO.mkRef false
+               let firstChunkMsRef ← IO.mkRef (none : Option Nat)
+               let timedEmit : ByteArray → IO Bool := fun chunk => do
+                 if !chunk.isEmpty && (← firstChunkMsRef.get).isNone then
+                   firstChunkMsRef.set (some ((← IO.monoMsNow) - proxyReqStartMs))
+                 emit chunk
                try
-                 let (copy, ok) ← pump emit
+                 let (copy, ok) ← pump timedEmit
                  streamCopyRef.set copy
                  streamOkRef.set ok
                  accountBody copy
@@ -2591,35 +2651,63 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
                  let finalAccount ← selectedAccountAfterStream
                  let finalAttempts ← attemptsAfterStream
                  let finalTarget? := dispatchChain.targets.find? (fun t => t.accountId == finalAccount)
-                 if let some oid := outcomeId? then
-                   if finalAccount != out.selectedAccount || finalAttempts != out.attemptsUsed then
-                     discard <| execParamQuery st.store.missionsDb
-                       ("UPDATE proxy_outcomes SET provider=?2,account_id=?3,model=?4,retries=?5 WHERE id=?1;")
-                       #[oid, (finalTarget?.map (·.provider)).getD "", finalAccount,
-                         (finalTarget?.map (·.modelId)).getD rawRequestedModel,
-                         toString (finalAttempts - 1)]
-                 let streamStatus := classifyProxyStreamOutcome out.contentType wantsStreamReq copy ok timedOut
+                 let finalProvider := (finalTarget?.map (·.provider)).getD ((servedTarget?.map (·.provider)).getD "")
+                 let finalModel := (finalTarget?.map (·.modelId)).filter (!·.isEmpty) |>.getD effectiveModel
+                 let finalStreamMs := (← IO.monoMsNow) - proxyReqStartMs
+                 let streamStatus :=
+                   if !(out.status ≥ 200 && out.status < 300) then initOutcomeStatus
+                   else classifyProxyStreamOutcome out.contentType wantsStreamReq copy ok timedOut
+                 -- Only record `ttft_ms` when a real chunk arrived (`firstChunkMsRef`); 0-chunk failed
+                 -- streams record `NULL` instead of pre-stream header latency (`HTTP-09`/`HTTP-10`).
+                 let firstChunkParam := match (← firstChunkMsRef.get) with
+                   | some ms => toString ms
+                   | none => ""
+                 let streamEndEpoch ← currentProxyEpoch
+                 let streamOid? ← match ← execParamQuery st.store.missionsDb
+                     ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,requested_model,status,http_status,retries,ttft_ms,total_ms,stream,mission_id,owner_user_id) " ++
+                      "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,CAST(NULLIF(?10,'') AS INTEGER),CAST(?11 AS INTEGER),1,?12,?13) RETURNING id;")
+                     #[formatEpochIso8601Utc streamEndEpoch, finalRouteChainId,
+                       finalProvider, finalAccount, finalModel, rawRequestedModel,
+                       streamStatus, toString out.status,
+                       toString (finalAttempts - 1), firstChunkParam, toString finalStreamMs,
+                       finalAttrMid, finalProxyOwnerUid] with
+                   | .ok rows => pure ((rows[1]?.bind (·[0]?)).filter (!·.isEmpty))
+                   | .error _ => pure none
                  if streamStatus == "ok" then
                    if out.status ≥ 200 && out.status < 300 && !finalAccount.isEmpty then
                      clearRequestAuthEvidenceForAccount st.providerHub? st.store st.cfg.workingDir finalAccount
                  else
-                   if let some oid := outcomeId? then
-                     discard <| execParamQuery st.store.missionsDb
-                       "UPDATE proxy_outcomes SET status=?2 WHERE id=?1;" #[oid, streamStatus]
                    if !finalAccount.isEmpty then
-                     if let (some s, some oid) := (startClearSeq?, outcomeId?) then
+                     if let (some s, some oid) := (startClearSeq?, streamOid?) then
                        let oidNat := oid.toNat?.getD 0
                        match st.healthTracker?, st.providerHub? with
                        | some htr, _ => advanceClearedOutcomeIfFenced htr finalAccount s oidNat
                        | none, some hub => advanceLegacyClearedOutcomeIfFenced hub.legacyClearFence finalAccount s oidNat
                        | none, none => pure ()
                      if let some htr := st.healthTracker? then
-                       let streamEndEpoch ← currentProxyEpoch
                        let finalPrevStreak :=
                          (prevStreaks.find? (fun (aid, _) => aid == finalAccount)).map Prod.snd |>.getD prevSelectedStreak
                        discard <| recordStreamCutHealth htr finalAccount finalPrevStreak streamEndEpoch startClearSeq?
                        syncCooldownsFromHealthTracker htr st.proxyCooldownsRef streamEndEpoch }
   | none =>
+    let initTtftParam := if out.status ≥ 200 && out.status < 300 then toString observedHeadMs else ""
+    let outcomeId? ← match ← execParamQuery st.store.missionsDb
+        ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,requested_model,status,http_status,retries,ttft_ms,total_ms,stream,mission_id,owner_user_id) " ++
+         "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,CAST(NULLIF(?10,'') AS INTEGER),CAST(?11 AS INTEGER),0,?12,?13) RETURNING id;")
+        #[formatEpochIso8601Utc postAttemptEpoch, finalRouteChainId,
+          (servedTarget?.map (·.provider)).getD "", out.selectedAccount, effectiveModel, rawRequestedModel,
+          initOutcomeStatus, toString out.status,
+          toString (out.attemptsUsed - 1), initTtftParam, toString observedHeadMs,
+          finalAttrMid, finalProxyOwnerUid] with
+      | .ok rows => pure ((rows[1]?.bind (·[0]?)).filter (!·.isEmpty))
+      | .error _ => pure none
+    if initOutcomeStatus != "ok" && !out.selectedAccount.isEmpty then
+      if let (some s, some oid) := (startClearSeq?, outcomeId?) then
+        let oidNat := oid.toNat?.getD 0
+        match st.healthTracker?, st.providerHub? with
+        | some htr, _ => advanceClearedOutcomeIfFenced htr out.selectedAccount s oidNat
+        | none, some hub => advanceLegacyClearedOutcomeIfFenced hub.legacyClearFence out.selectedAccount s oidNat
+        | none, none => pure ()
     accountBody out.body
     let (finalBody, finalHdrs) ←
       if req.method == "GET" && cleanPath == "/v1/models" && out.status ≥ 200 && out.status < 300 then do
@@ -3028,6 +3116,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       recordNativeHarnessUsage st.store nowSec normHarness effModel missionId
         ((mRec?.map (·.parentMissionId)).getD "") ((mRec?.map (·.modelOverride)).getD "")
         (finalSnap.inputTokens?.getD 0).toNat (finalSnap.outputTokens?.getD 0).toNat (finalSnap.cacheReadTokens?.getD 0).toNat
+        (ownerUserId := (mRec?.map (·.ownerUserId)).getD "")
     let stPl := renderCompact (.obj #[("status", .str nextStatus), ("content", .str finalSnap.text)])
     discard <| appendMissionEvent st.store missionId "mission_status_changed" stPl ts
     if !(← isBroadcastHubBridged st.broadcastHub?) then

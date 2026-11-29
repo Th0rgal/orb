@@ -260,12 +260,13 @@ private def loadRawProxyKeys (dataRoot : String) : IO (Array JVal) := do
 private def saveRawProxyKeys (dataRoot : String) (xs : Array JVal) : IO (Except String Unit) :=
   writeAtomicPrivate0600 (proxyKeysFilePath dataRoot) ((renderPretty (.arr xs)) ++ "\n").toUTF8
 
-/-- Constant-time SHA-256 verification against `.sandboxed-sh/proxy_api_keys.json`. -/
-def verifyProxyApiKeyFile (dataRoot rawKey : String) (nowIso : String := "") : IO Bool := do
+/-- Constant-time SHA-256 verification against `.sandboxed-sh/proxy_api_keys.json`, returning
+    `some (id, name)` when matched (`PROV07`). -/
+def resolveProxyApiKey? (dataRoot rawKey : String) (nowIso : String := "") : IO (Option (String × String)) := do
   let clean := rawKey.trimAscii.toString
-  if clean.isEmpty then return false
+  if clean.isEmpty then return none
   let items ← loadRawProxyKeys dataRoot
-  if items.isEmpty then return false
+  if items.isEmpty then return none
   let candHash := bytesToHexLower (sha256Bytes clean.toUTF8)
   let mut matchedIdx? : Option Nat := none
   for i in [0:items.size] do
@@ -273,13 +274,20 @@ def verifyProxyApiKeyFile (dataRoot rawKey : String) (nowIso : String := "") : I
     if !kh.isEmpty && ctEqString candHash kh then
       matchedIdx? := some i
   match matchedIdx? with
-  | none => return false
+  | none => return none
   | some idx =>
+    let item := items[idx]!
+    let keyId := ((item.fieldStr? "id").getD "").trimAscii.toString
+    let keyName := ((item.fieldStr? "name").getD "API Key").trimAscii.toString
     if !nowIso.isEmpty then
       let updated := items.mapIdx fun i it =>
         if i == idx then it.setField "last_used_at" (.str nowIso) else it
       discard <| saveRawProxyKeys dataRoot updated
-    return true
+    return some (keyId, keyName)
+
+/-- Constant-time SHA-256 verification against `.sandboxed-sh/proxy_api_keys.json`. -/
+def verifyProxyApiKeyFile (dataRoot rawKey : String) (nowIso : String := "") : IO Bool := do
+  return (← resolveProxyApiKey? dataRoot rawKey nowIso).isSome
 
 def listProxyApiKeysJson (dataRoot : String) : IO String := do
   let items ← loadRawProxyKeys dataRoot
@@ -715,10 +723,13 @@ def hydrateLegacyDataDir
                       maxConcurrency? := (cm.fieldNat? "max_concurrency").map Nat.toUInt32
                     }
                 | none => #[]
+              let authFile := (((p.fieldStr? "cli_proxy_auth_file").orElse (fun _ => p.fieldStr? "auth_file")).getD "").trimAscii.toString
+              let accEmail := ((p.fieldStr? "account_email").getD "").trimAscii.toString
               discard <| upsertAIProvider st {
                 id := pid, providerType := pType, name := nm, enabled := en,
                 baseUrl := bUrl, apiKey := aKey, rpmLimit? := rpm?, maxConcurrency? := conc?,
-                customModels := cModels, updatedAt := nowIso
+                customModels := cModels, updatedAt := nowIso,
+                cliProxyAuthFile := authFile, accountEmail := accEmail
               }
 
   -- 3. Hydrate `model_chains.json` / `routing_chains.json` -> `model_routing_chains`

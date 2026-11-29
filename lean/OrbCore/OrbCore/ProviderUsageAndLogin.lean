@@ -38,6 +38,7 @@ import OrbCore.Proxy
 import OrbCore.ProxyModelRouting
 import OrbCore.R7Core
 import OrbCore.LegacyHydrate
+import OrbCore.AuthSidecar
 
 namespace OrbCore.ProviderUsageAndLogin
 
@@ -73,11 +74,19 @@ def configuredOpenCodeOptions (store : CoreStore) (userId : String) (admin : Boo
 /-! ## Runtime Caches (`ProviderRuntimeHub`) -/
 
 structure CachedUsageEntry where
-  providerId  : String
-  fetchedSec  : UInt64
-  fetchedIso  : String
-  payload     : JVal
-  refreshing  : Bool := false
+  providerId     : String
+  fetchedSec     : UInt64
+  fetchedIso     : String
+  payload        : JVal
+  refreshing     : Bool := false
+  /-- Epoch of the most recent refresh attempt (including transient failures that retained last-good). -/
+  lastAttemptSec : UInt64 := 0
+  /-- Epoch / ISO timestamp of the last verified non-error upstream observation (`PROV06`). -/
+  lastSuccessSec? : Option UInt64 := none
+  lastSuccessIso? : Option String := none
+  /-- Sanitized transient error from the latest failed refresh when last-good data is retained (`PROV06`). -/
+  lastError?     : Option String := none
+  lastErrorIso?  : Option String := none
   deriving Repr, Inhabited
 
 structure CliLoginSession where
@@ -110,8 +119,9 @@ structure ProviderHubState where
   agyModelsCache? : Option (UInt64 × Array (String × String)) := none
   memberAgyCatalogs : Array NativeCatalogRead := #[]
   usageEntries    : Array CachedUsageEntry := #[]
-  usageGeneration : Nat := 0
+  usageGenerations : Array (String × Nat) := #[]
   refreshingProviderIds : Array String := #[]
+  inFlightUsageTasks : Array (String × Nat × Task (Except IO.Error (JVal × CachedUsageEntry × UInt64))) := #[]
   loginSessions   : Array CliLoginSession := #[]
   catalogRefreshedSec : UInt64 := 0
 
@@ -127,19 +137,33 @@ def liveUsageHttp : UsageHttp :=
   fun method url bearer body headers timeoutMs maxBytes =>
     sendJsonRequest method url bearer body headers timeoutMs maxBytes
 
+/-- Raw HTTP transport hook (`method, url, headers, body, timeoutMs, maxBytes`) used by
+    header-probing usage adapters and legacy OAuth token renewal. Tests may replace it. -/
+abbrev RawUsageHttp :=
+  String → String → Array (String × String) → ByteArray → UInt32 → Nat →
+    IO (Except String OrbNetLeaf.TlsHttp.HttpsResponse)
+
 structure ProviderRuntimeHub where
   mu : Std.Mutex ProviderHubState
   legacyClearFence : Std.Mutex LegacyClearFenceState
+  /-- Serializes legacy Core-owned Anthropic OAuth refreshes (`PROV10`). -/
+  anthropicRefreshMu : Std.Mutex Unit
+  /-- Per-account generation-fenced `AuthSidecar` rotation handles (`PROV10`). -/
+  anthropicRotations : IO.Ref (Array (String × OrbCore.AuthSidecar.AuthRotationHandle))
   usageProbe? : Option (String → IO JVal) := none
   resolveTransport? : Option (String → String → ResolveTransport) := none
   accountRelayUrl? : Option (String → String → Option String) := none
-  /-- Vendor transport of the usage adapters. Only tests replace it. -/
+  /-- Vendor JSON transport of the usage adapters. Only tests replace it. -/
   usageHttp : UsageHttp := liveUsageHttp
+  /-- Optional raw HTTP transport override for Anthropic probes & legacy OAuth renewal tests. -/
+  rawUsageHttp? : Option RawUsageHttp := none
 
 def newProviderRuntimeHub : IO ProviderRuntimeHub := do
   let mu ← Std.Mutex.new ({} : ProviderHubState)
   let legacyClearFence ← Std.Mutex.new ({} : LegacyClearFenceState)
-  return { mu, legacyClearFence }
+  let anthropicRefreshMu ← Std.Mutex.new ()
+  let anthropicRotations ← IO.mkRef (#[] : Array (String × OrbCore.AuthSidecar.AuthRotationHandle))
+  return { mu, legacyClearFence, anthropicRefreshMu, anthropicRotations }
 
 /-! ## Shared Helpers -/
 
@@ -296,6 +320,7 @@ def scanCliProxyAuthFiles : IO (Array CliAuthFileInfo) := do
                 let email := ((jv.fieldStr? "email").orElse (fun _ => jv.fieldStr? "account_email") |>.getD "").trimAscii.toString
                 let tok := ((jv.fieldStr? "access_token").orElse (fun _ => jv.fieldStr? "token") |>.getD "").trimAscii.toString
                 let acctId := ((jv.fieldStr? "account_id").getD "").trimAscii.toString
+                let sandboxedId := ((jv.fieldStr? "sandboxed_provider_id").getD "").trimAscii.toString
                 let pfx := ((jv.fieldStr? "prefix").getD "").trimAscii.toString
                 let dis := (jv.fieldBool? "disabled").getD false
                 let deviceTok := if inferredType == "meta" then ((jv.fieldStr? "dca_token").getD "").trimAscii.toString else ""
@@ -314,6 +339,7 @@ def scanCliProxyAuthFiles : IO (Array CliAuthFileInfo) := do
                     ((AccountVpnSidecar.credentialModelExclusions? jv).map (·.contains "*")).getD true
                   fingerprint := hash raw
                   deviceToken := deviceTok
+                  sandboxedProviderId := sandboxedId
                 }
   return out
 
@@ -449,7 +475,30 @@ structure HydratedProvider where
   /-- Muse Code device credential (`dca_token` in the CLIProxyAPI auth file). The vendor quota
       endpoint accepts this credential, not the minted `access_token`. Never rendered. -/
   deviceToken     : String := ""
+  /-- Legacy Core-owned OAuth refresh token (`ai_providers.json` `oauth.refresh_token` when not a
+      `.json` filename). Used only by owner-scoped legacy Anthropic renewal (`PROV10`). Never rendered. -/
+  oauthRefreshToken : String := ""
+  /-- Legacy Core-owned OAuth access-token expiry in Unix milliseconds (`PROV10`). Never rendered. -/
+  oauthExpiresAtMs? : Option UInt64 := none
+  /-- True iff the live OAuth credential came from a CLIProxyAPI auth file (`PROV10`). -/
+  oauthFromSidecar  : Bool := false
+  /-- Persisted SHA-256 fingerprint of a permanently rejected legacy refresh token (`PROV10`). -/
+  rejectedRefreshFingerprint : String := ""
   deriving Repr, Inhabited
+
+/-- Parse an OAuth `expires_at` JSON value (Unix seconds, Unix milliseconds, or RFC3339 string) into Unix ms. -/
+def parseOAuthExpiresAtMs? (v? : Option JVal) : Option UInt64 :=
+  match v? with
+  | some (.num raw) =>
+    let clean := ((raw.trimAscii.toString).splitOn ".").headD ""
+    if clean.startsWith "-" then some 0
+    else clean.toNat?.map fun n => if n < 100000000000 then (n * 1000).toUInt64 else n.toUInt64
+  | some (.str s) =>
+    let t := s.trimAscii.toString
+    match t.toNat? with
+    | some n => some (if n < 100000000000 then (n * 1000).toUInt64 else n.toUInt64)
+    | none => (parseIso8601EpochU64? t).map (· * 1000)
+  | _ => none
 
 /-- Muse Code device credential of a row: the matched CLIProxyAPI file's `dca_token`, else the
     legacy `oauth.refresh_token` when that holds a token and not an auth-file name. Empty for
@@ -557,18 +606,27 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
     | .ok rows => pure ((rows.extract 1 rows.size).filterMap (·[0]?))
     | .error _ => pure #[]
 
-  -- Collect auth files strictly claimed by any configured DB or legacy row so a
-  -- stale-filename display fallback on another row can never steal or collide with them.
-  let mut strictClaimedFiles : Array String := #[]
+  -- Collect auth files strictly claimed by any configured DB or legacy row (tagged with
+  -- claiming row id) so stale fallbacks, member rows, and unverified stale admin rows can
+  -- never steal another row's verified credential (`PROV09`).
+  let isStrongFileClaim (rowId email : String) (f : CliAuthFileInfo) : Bool :=
+    let orbPfx := if f.authType.isEmpty then "" else s!"orb-{f.authType}-{rowId.replace "-" ""}"
+    (!email.isEmpty && !f.email.isEmpty && email.toLower == f.email.toLower) ||
+    (!f.sandboxedProviderId.isEmpty && f.sandboxedProviderId == rowId) ||
+    (!orbPfx.isEmpty && f.prefixId == orbPfx) ||
+    (isUuidLike rowId && f.prefixId == rowId) ||
+    (!f.authType.isEmpty && f.fileName == s!"{f.authType}-sandboxed-{rowId}.json")
+  let mut strictClaimedFiles : Array (String × String) := #[]
+  let mut strongClaimedFiles : Array (String × String) := #[]
   let mut dbIds : Array String := #[]
   for p in dbProvs do
     dbIds := dbIds.push p.id
     let memberAdded := !p.createdByUserId.isEmpty && memberIds.contains p.createdByUserId
     let leg? := if memberAdded then none else legacyArr.find? (fun j => (j.fieldStr? "id") == some p.id)
-    let legEmail := (leg?.bind (fun j => j.fieldStr? "account_email")).getD ""
+    let legEmail := if !p.accountEmail.trimAscii.isEmpty then p.accountEmail.trimAscii.toString else (leg?.bind (fun j => j.fieldStr? "account_email")).getD ""
     let legOauthObj? := leg?.bind (fun j => j.field? "oauth")
     let legRefreshFile := (legOauthObj?.bind (fun o => o.fieldStr? "refresh_token")).getD ""
-    let legAuthFile := (leg?.bind (fun j => (j.fieldStr? "cli_proxy_auth_file").orElse (fun _ => j.fieldStr? "auth_file"))).getD ""
+    let legAuthFile := if !p.cliProxyAuthFile.trimAscii.isEmpty then p.cliProxyAuthFile.trimAscii.toString else (leg?.bind (fun j => (j.fieldStr? "cli_proxy_auth_file").orElse (fun _ => j.fieldStr? "auth_file"))).getD ""
     let legSandboxedId := (leg?.bind (fun j => (j.fieldStr? "sandboxed_provider_id").orElse (fun _ => j.fieldStr? "account_id"))).getD ""
     let allTyped := authFiles.filter (fun f => providerTypeMatchesAuthType p.providerType f.authType)
     let typed := allTyped.filter (fun f => !f.disabled)
@@ -577,23 +635,42 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
         if p.enabled && !includeDisabledForAll then none
         else matchCredential? allTyped p.id memberAdded legAuthFile legRefreshFile legSandboxedId legEmail false
     if let some f := b? then
-      if !strictClaimedFiles.contains f.fileName then strictClaimedFiles := strictClaimedFiles.push f.fileName
-  for leg in legacyArr do
+      if !strictClaimedFiles.any (fun (oid, fn) => oid == p.id && fn == f.fileName) then
+        strictClaimedFiles := strictClaimedFiles.push (p.id, f.fileName)
+      if isStrongFileClaim p.id legEmail f && !strongClaimedFiles.any (fun (oid, fn) => oid == p.id && fn == f.fileName) then
+        strongClaimedFiles := strongClaimedFiles.push (p.id, f.fileName)
+  let legacyOnlyArr := legacyArr.filter fun leg =>
     let lid := ((leg.fieldStr? "id").getD "").trimAscii.toString
-    if !lid.isEmpty && !dbIds.contains lid then
-      let pType := ((leg.fieldStr? "provider_type").getD "custom").trimAscii.toString
-      let en := (leg.fieldBool? "enabled").getD true
-      let email := ((leg.fieldStr? "account_email").getD "").trimAscii.toString
-      let refFile := ((leg.field? "oauth").bind (fun o => o.fieldStr? "refresh_token")).getD ""
-      let authFile := ((leg.fieldStr? "cli_proxy_auth_file").orElse fun _ => leg.fieldStr? "auth_file").getD ""
-      let allTyped := authFiles.filter (fun f => providerTypeMatchesAuthType pType f.authType)
-      let typed := allTyped.filter (fun f => !f.disabled)
-      let b? := (matchCredential? typed lid false authFile refFile "" email false)
-        |>.orElse fun _ =>
-          if en && !includeDisabledForAll then none
-          else matchCredential? allTyped lid false authFile refFile "" email false
-      if let some f := b? then
-        if !strictClaimedFiles.contains f.fileName then strictClaimedFiles := strictClaimedFiles.push f.fileName
+    !lid.isEmpty && !dbIds.contains lid
+  for leg in legacyOnlyArr do
+    let lid := ((leg.fieldStr? "id").getD "").trimAscii.toString
+    let pType := ((leg.fieldStr? "provider_type").getD "custom").trimAscii.toString
+    let en := (leg.fieldBool? "enabled").getD true
+    let email := ((leg.fieldStr? "account_email").getD "").trimAscii.toString
+    let refFile := ((leg.field? "oauth").bind (fun o => o.fieldStr? "refresh_token")).getD ""
+    let authFile := ((leg.fieldStr? "cli_proxy_auth_file").orElse fun _ => leg.fieldStr? "auth_file").getD ""
+    let legSandboxedId := ((leg.fieldStr? "sandboxed_provider_id").orElse fun _ => leg.fieldStr? "account_id").getD ""
+    let allTyped := authFiles.filter (fun f => providerTypeMatchesAuthType pType f.authType)
+    let typed := allTyped.filter (fun f => !f.disabled)
+    let b? := (matchCredential? typed lid false authFile refFile legSandboxedId email false)
+      |>.orElse fun _ =>
+        if en && !includeDisabledForAll then none
+        else matchCredential? allTyped lid false authFile refFile legSandboxedId email false
+    if let some f := b? then
+      if !strictClaimedFiles.any (fun (oid, fn) => oid == lid && fn == f.fileName) then
+        strictClaimedFiles := strictClaimedFiles.push (lid, f.fileName)
+      if isStrongFileClaim lid email f && !strongClaimedFiles.any (fun (oid, fn) => oid == lid && fn == f.fileName) then
+        strongClaimedFiles := strongClaimedFiles.push (lid, f.fileName)
+  let fileClaimedByAny (fn : String) : Bool :=
+    strictClaimedFiles.any (fun (_, cfn) => cfn == fn)
+  let fileClaimedByOther (rowId fn : String) : Bool :=
+    strictClaimedFiles.any (fun (oid, cfn) => cfn == fn && oid != rowId)
+  let fileStrongClaimedByOther (rowId fn : String) : Bool :=
+    strongClaimedFiles.any (fun (oid, cfn) => cfn == fn && oid != rowId)
+
+  let countConfiguredOfType (pType : String) : Nat :=
+    (dbProvs.filter (fun r => r.providerType.toLower == pType.toLower)).size +
+    (legacyOnlyArr.filter (fun j => ((j.fieldStr? "provider_type").getD "custom").trimAscii.toString.toLower == pType.toLower)).size
 
   let mut out : Array HydratedProvider := #[]
   let mut seenIds : Array String := #[]
@@ -604,20 +681,25 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
     let memberAdded := !p.createdByUserId.isEmpty && memberIds.contains p.createdByUserId
     let leg? := if memberAdded then none else legacyArr.find? (fun j => (j.fieldStr? "id") == some p.id)
     let plainKey ← match ← decryptEnvValue key32? p.apiKey with | .ok s => pure s.trimAscii.toString | .error _ => pure p.apiKey.trimAscii.toString
-    let legEmail := (leg?.bind (fun j => j.fieldStr? "account_email")).getD ""
+    let legEmail := if !p.accountEmail.trimAscii.isEmpty then p.accountEmail.trimAscii.toString else (leg?.bind (fun j => j.fieldStr? "account_email")).getD ""
     let legGoogleProj := (leg?.bind (fun j => j.fieldStr? "google_project_id")).getD ""
     let legOauthObj? := leg?.bind (fun j => j.field? "oauth")
-     let legRefreshFile := (legOauthObj?.bind (fun o => o.fieldStr? "refresh_token")).getD ""
-     let legAuthFile := (leg?.bind (fun j => (j.fieldStr? "cli_proxy_auth_file").orElse (fun _ => j.fieldStr? "auth_file"))).getD ""
-     let legSandboxedId := (leg?.bind (fun j => (j.fieldStr? "sandboxed_provider_id").orElse (fun _ => j.fieldStr? "account_id"))).getD ""
+    let legRefreshFile := (legOauthObj?.bind (fun o => o.fieldStr? "refresh_token")).getD ""
+    let legAuthFile := if !p.cliProxyAuthFile.trimAscii.isEmpty then p.cliProxyAuthFile.trimAscii.toString else (leg?.bind (fun j => (j.fieldStr? "cli_proxy_auth_file").orElse (fun _ => j.fieldStr? "auth_file"))).getD ""
+    let legSandboxedId := (leg?.bind (fun j => (j.fieldStr? "sandboxed_provider_id").orElse (fun _ => j.fieldStr? "account_id"))).getD ""
     let legAccessTok := (legOauthObj?.bind (fun o => o.fieldStr? "access_token")).getD ""
+    let legExpiresAtMs? := parseOAuthExpiresAtMs? (legOauthObj?.bind (fun o => o.field? "expires_at"))
+    let legRejectedFp := (leg?.bind (fun j => j.fieldStr? "rejected_oauth_refresh_fingerprint")).getD ""
 
     let allTyped := authFiles.filter (fun f => providerTypeMatchesAuthType p.providerType f.authType)
     let typed := allTyped.filter (fun f => !f.disabled)
-    let singleton := plainKey == "cli-proxy-managed" && (dbProvs.filter (fun r => r.providerType == p.providerType)).size == 1
+    let singleton := plainKey == "cli-proxy-managed" && countConfiguredOfType p.providerType == 1
     let resolveIn := fun (fs : Array CliAuthFileInfo) =>
-      let b := matchCredential? fs p.id memberAdded legAuthFile legRefreshFile legSandboxedId legEmail false
-      let unclaimed := fs.filter (fun f => !strictClaimedFiles.contains f.fileName)
+      let avail :=
+        if memberAdded then fs.filter (fun f => !fileClaimedByOther p.id f.fileName)
+        else fs.filter (fun f => !fileStrongClaimedByOther p.id f.fileName || isStrongFileClaim p.id legEmail f)
+      let b := matchCredential? avail p.id memberAdded legAuthFile legRefreshFile legSandboxedId legEmail false
+      let unclaimed := fs.filter (fun f => !fileClaimedByAny f.fileName)
       let m := b
         |>.orElse (fun _ => matchCredential? unclaimed p.id memberAdded legAuthFile legRefreshFile legSandboxedId legEmail false true)
         |>.orElse (fun _ => if singleton then matchCredential? unclaimed p.id memberAdded legAuthFile legRefreshFile legSandboxedId legEmail true else none)
@@ -646,6 +728,9 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
         else ""
     let effOauthFile := (matchedAuth?.map (·.fileName)).getD (if !legAuthFile.isEmpty then legAuthFile else legRefreshFile)
     let effDeviceTok := museDeviceToken p.providerType matchedAuth? legRefreshFile
+    let effOauthRefresh :=
+      if matchedAuth?.isSome || legRefreshFile.endsWith ".json" then ""
+      else legRefreshFile.trimAscii.toString
 
     let bksFromFile : Array String :=
       match backendsJv.fieldArr? p.id with
@@ -694,10 +779,14 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
       updatedAt := updatedStr
       createdByUserId := p.createdByUserId
       deviceToken := effDeviceTok
+      oauthRefreshToken := effOauthRefresh
+      oauthExpiresAtMs? := if matchedAuth?.isSome then none else legExpiresAtMs?
+      oauthFromSidecar := matchedAuth?.isSome
+      rejectedRefreshFingerprint := legRejectedFp.trimAscii.toString
     }
 
   -- Include any entries present in `.sandboxed-sh/ai_providers.json` not yet in SQLite
-  for leg in legacyArr do
+  for leg in legacyOnlyArr do
     let lid := ((leg.fieldStr? "id").getD "").trimAscii.toString
     if !lid.isEmpty && !seenIds.contains lid then
       seenIds := seenIds.push lid
@@ -711,13 +800,17 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
       let oauthObj? := leg.field? "oauth"
       let refFile := (oauthObj?.bind (fun o => o.fieldStr? "refresh_token")).getD ""
       let accTok := (oauthObj?.bind (fun o => o.fieldStr? "access_token")).getD ""
+      let legExpiresAtMs? := parseOAuthExpiresAtMs? (oauthObj?.bind (fun o => o.field? "expires_at"))
+      let legRejectedFp := ((leg.fieldStr? "rejected_oauth_refresh_fingerprint").getD "").trimAscii.toString
       let allTyped := authFiles.filter (fun f => providerTypeMatchesAuthType pType f.authType)
       let typed := allTyped.filter (fun f => !f.disabled)
       let authFile := ((leg.fieldStr? "cli_proxy_auth_file").orElse fun _ => leg.fieldStr? "auth_file").getD ""
+      let legSandboxedId := ((leg.fieldStr? "sandboxed_provider_id").orElse fun _ => leg.fieldStr? "account_id").getD ""
       let resolveLeg := fun (fs : Array CliAuthFileInfo) =>
-        let b := matchCredential? fs lid false authFile refFile "" email false
-        let unclaimed := fs.filter (fun f => !strictClaimedFiles.contains f.fileName)
-        let m := b.orElse fun _ => matchCredential? unclaimed lid false authFile refFile "" email false true
+        let avail := fs.filter (fun f => !fileStrongClaimedByOther lid f.fileName || isStrongFileClaim lid email f)
+        let b := matchCredential? avail lid false authFile refFile legSandboxedId email false
+        let unclaimed := fs.filter (fun f => !fileClaimedByAny f.fileName)
+        let m := b.orElse fun _ => matchCredential? unclaimed lid false authFile refFile legSandboxedId email false true
         (b, m)
       let (boundActive?, matchedActive?) := resolveLeg typed
       let (boundAuth?, matchedAuth?) :=
@@ -729,6 +822,9 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
         if !accTok.isEmpty then accTok
         else if pType.toLower == "muse-code" && !refFile.isEmpty && !refFile.endsWith ".json" then refFile
         else ""
+      let effLegRefresh :=
+        if matchedAuth?.isSome || refFile.endsWith ".json" then ""
+        else refFile.trimAscii.toString
       out := out.push {
         id := lid
         name := nm
@@ -756,6 +852,10 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
         createdAt := (leg.fieldStr? "created_at").getD nowIso
         updatedAt := (leg.fieldStr? "updated_at").getD nowIso
         deviceToken := museDeviceToken pType matchedAuth? refFile
+        oauthRefreshToken := effLegRefresh
+        oauthExpiresAtMs? := if matchedAuth?.isSome then none else legExpiresAtMs?
+        oauthFromSidecar := matchedAuth?.isSome
+        rejectedRefreshFingerprint := legRejectedFp
       }
 
   -- Any sidecar login may precede creation of a Core provider row. Unmatched sidecar files
@@ -2075,11 +2175,16 @@ private def matchingHostAgyToken? (hp : HydratedProvider) : IO (Option String) :
 /-- Read one provider account's usage from its vendor. `http` is the only way out to the vendor
     for the Kimi, Muse Code and Antigravity adapters (and the sidecar row Antigravity joins). -/
 def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp := liveUsageHttp)
-    (resolveTransport? : Option ResolveTransport := none) : IO JVal := do
+    (resolveTransport? : Option ResolveTransport := none)
+    (rawHttp? : Option RawUsageHttp := none) : IO JVal := do
   let http : UsageHttp := match resolveTransport? with
     | none => managementHttp
     | some resolve => fun method url bearer body headers timeoutMs maxBytes =>
       sendJsonRequest method url bearer body headers timeoutMs maxBytes (some resolve)
+  let rawReq : RawUsageHttp := match rawHttp? with
+    | some rh => rh
+    | none => fun method url hdrs body timeoutMs maxBytes =>
+      sendRequest (resolveTransport? := resolveTransport?) method url hdrs body timeoutMs maxBytes
   let nowSec ← nowEpoch
   let nowIso := formatEpochIso8601Utc nowSec
   let pType := hp.providerType.toLower
@@ -2103,14 +2208,30 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
   -- 1. OpenAI Codex OAuth (`wham/usage`) or OpenAI API Key rate-limit probe
   if pType == "openai" then
     if hp.hasOAuth && !hp.oauthToken.isEmpty then
-      if let .ok (code, _, some wham) ← http "GET" "https://chatgpt.com/backend-api/wham/usage" (some hp.oauthToken) none #[] 6000 262144 then
+      match ← http "GET" "https://chatgpt.com/backend-api/wham/usage" (some hp.oauthToken) none #[] 6000 262144 with
+      | .ok (code, _, body?) =>
+        extraFields := extraFields.push ("status_code", JVal.nat code)
         if 200 ≤ code && code < 300 then
-          let (fields, windows, primary) := projectCodexUsage wham
-          extraFields := fields
-          optWindows := windows
-          primaryWin := primary
+          if let some wham := body? then
+            let (fields, windows, primary) := projectCodexUsage wham
+            extraFields := extraFields ++ fields
+            optWindows := windows
+            primaryWin := primary
+          else
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str "Unreadable OpenAI usage response")
         else if code == 401 || code == 403 then
           statusStr := "needs_reauth"
+          extraFields := extraFields.push ("error", .str s!"OpenAI usage endpoint returned HTTP {code}")
+        else if code == 429 then
+          optWindows := optWindows.push (buildOptimizeWindow "rate_limit" "Rate Limit" "http_429" "openai_wham" "100.0" 60 none)
+          primaryWin := selectPrimaryOptimizeWindow optWindows
+        else
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str s!"OpenAI usage endpoint returned HTTP {code}")
+      | .error _ =>
+        statusStr := "error"
+        extraFields := extraFields.push ("error", .str "Failed to reach OpenAI usage API")
     else if !hp.apiKey.isEmpty then
       let hdrs := #[("Authorization", s!"Bearer {hp.apiKey}"), ("Content-Type", "application/json")]
       let probeBody := (renderCompact (.obj #[
@@ -2118,10 +2239,9 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
         ("max_tokens", JVal.nat 1),
         ("messages", .arr #[.obj #[("role", .str "user"), ("content", .str "hi")]])
       ])).toUTF8
-      if let .ok resp ← sendRequest (resolveTransport? := resolveTransport?) "POST" "https://api.openai.com/v1/chat/completions" hdrs probeBody 6000 65536 then
+      match ← rawReq "POST" "https://api.openai.com/v1/chat/completions" hdrs probeBody 6000 65536 with
+      | .ok resp =>
         extraFields := extraFields.push ("status_code", JVal.nat resp.status)
-        if resp.status == 401 || resp.status == 403 then
-          statusStr := "needs_reauth"
         if let some org := findHeaderCI? resp.headers "openai-organization" then
           extraFields := extraFields.push ("organization", .str org.trimAscii.toString)
         for (hName, fName) in #[
@@ -2134,6 +2254,41 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
         ] do
           if let some v := findHeaderCI? resp.headers hName then
             extraFields := extraFields.push (fName, .str v.trimAscii.toString)
+        let pushRlWin (key label : String) (winSecs : Nat) (limH remH rstH : String) (wins : Array JVal) : Array JVal :=
+          let lim? := (findHeaderCI? resp.headers limH).bind (fun s => s.trimAscii.toString.toNat?)
+          let rem? := (findHeaderCI? resp.headers remH).bind (fun s => s.trimAscii.toString.toNat?)
+          let rst? := (findHeaderCI? resp.headers rstH).map (·.trimAscii.toString)
+          match lim?, rem? with
+          | some lim, some rem =>
+            if lim > 0 then
+              let used := if rem ≥ lim then 0 else lim - rem
+              let tenths := Nat.min 1000 ((used * 1000 + lim / 2) / lim)
+              wins.push (buildOptimizeWindow key label "rate_limit_headers" "openai_headers" (formatTenthsPct tenths) winSecs rst?)
+            else if rem == 0 then
+              wins.push (buildOptimizeWindow key label "rate_limit_headers" "openai_headers" "100.0" winSecs rst?)
+            else wins
+          | none, some 0 =>
+            wins.push (buildOptimizeWindow key label "rate_limit_headers" "openai_headers" "100.0" winSecs rst?)
+          | _, _ => wins
+        optWindows := pushRlWin "requests" "Requests" 60 "x-ratelimit-limit-requests" "x-ratelimit-remaining-requests" "x-ratelimit-reset-requests" optWindows
+        optWindows := pushRlWin "tokens" "Tokens" 60 "x-ratelimit-limit-tokens" "x-ratelimit-remaining-tokens" "x-ratelimit-reset-tokens" optWindows
+        primaryWin := selectPrimaryOptimizeWindow optWindows
+        if resp.status == 401 || resp.status == 403 then
+          statusStr := "needs_reauth"
+        else if resp.status == 429 then
+          -- Even when HTTP 429 omits `x-ratelimit-remaining=0` (e.g., billing hard-cap, Retry-After only,
+          -- or daily/budget exhaustion while minute RPM/TPM headers still show >0), record an explicit 0%
+          -- exhausted window so health surfaces `remaining_quota_pct=0` and `rate_limited_or_quota`.
+          if !optWindows.any (fun w => w.fieldNat? "pct_remaining" == some 0) then
+            let retryRst? := (findHeaderCI? resp.headers "retry-after").map (·.trimAscii.toString)
+            optWindows := optWindows.push (buildOptimizeWindow "rate_limit" "Rate Limit" "http_429" "openai_headers" "100.0" 60 retryRst?)
+            primaryWin := selectPrimaryOptimizeWindow optWindows
+        else if resp.status < 200 || resp.status ≥ 300 then
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str s!"OpenAI API returned HTTP {resp.status}")
+      | .error _ =>
+        statusStr := "error"
+        extraFields := extraFields.push ("error", .str "Failed to reach OpenAI API")
 
   -- 2. Anthropic OAuth or API Key
   else if pType == "anthropic" then
@@ -2152,10 +2307,10 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
           ("messages", .arr #[.obj #[("role", .str "user"), ("content", .str "hi")]])
         ]
       let probeBody := (renderCompact (.obj probeObj)).toUTF8
-      if let .ok resp ← sendRequest (resolveTransport? := resolveTransport?) "POST" "https://api.anthropic.com/v1/messages" hdrs probeBody 6000 65536 then
+      let mut msgProbeErr? : Option String := none
+      match ← rawReq "POST" "https://api.anthropic.com/v1/messages" hdrs probeBody 6000 65536 with
+      | .ok resp =>
         extraFields := extraFields.push ("status_code", JVal.nat resp.status)
-        if resp.status == 401 || resp.status == 403 then
-          statusStr := "needs_reauth"
         if let some orgId := findHeaderCI? resp.headers "anthropic-organization-id" then
           extraFields := extraFields.push ("organization_id", .str orgId.trimAscii.toString)
         for (hName, fName) in #[
@@ -2197,75 +2352,146 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
           if let some rv := r7 then extraFields := extraFields.push ("unified_7d_reset", .str rv)
           optWindows := optWindows.push (buildOptimizeWindow "7d" "7-day" "utilization_pct" "anthropic_unified_headers" pct7 604800 r7Iso)
         primaryWin := selectPrimaryOptimizeWindow optWindows
+        if resp.status == 401 || resp.status == 403 then
+          statusStr := "needs_reauth"
+        else if resp.status == 429 then
+          if !optWindows.any (fun w => w.fieldNat? "pct_remaining" == some 0) then
+            let retryRst? := (findHeaderCI? resp.headers "retry-after").map (·.trimAscii.toString)
+            optWindows := optWindows.push (buildOptimizeWindow "rate_limit" "Rate Limit" "http_429" "anthropic_headers" "100.0" 60 retryRst?)
+            primaryWin := selectPrimaryOptimizeWindow optWindows
+        else if resp.status < 200 || resp.status ≥ 300 then
+          msgProbeErr? := some s!"Anthropic API returned HTTP {resp.status}"
+      | .error _ =>
+        msgProbeErr? := some "Failed to reach Anthropic usage API"
       -- Model-specific weekly limits (Opus, Sonnet, Fable, ...) and OAuth 5h/7d fallback when
       -- unified rate-limit headers were omitted or unreachable.
+      let mut oauthUsageOk := false
+      let mut oauthUsageErr? : Option String := none
       if !hp.oauthToken.isEmpty then
-        if let .ok (code, _, some uJv) ← http "GET" "https://api.anthropic.com/api/oauth/usage"
-            (some hp.oauthToken) none #[("anthropic-beta", "oauth-2025-04-20")] 6000 65536 then
+        match ← http "GET" "https://api.anthropic.com/api/oauth/usage"
+            (some hp.oauthToken) none #[("anthropic-beta", "oauth-2025-04-20")] 6000 65536 with
+        | .ok (code, _, body?) =>
           if 200 ≤ code && code < 300 then
-            let has5h := extraFields.any (·.1 == "unified_5h_utilization")
-            if !has5h then
-              if let some fh@(.obj _) := uJv.field? "five_hour" then
-                if let some pctRaw := (fh.field? "utilization").bind jvalNumRaw? then
-                  if let some fracStr := percentToFractionStr? pctRaw then
-                    extraFields := extraFields.push ("unified_5h_utilization", .num fracStr)
-                    let rstSec? := (fh.fieldStr? "resets_at").bind parseIso8601EpochU64?
-                    if let some rs := rstSec? then extraFields := extraFields.push ("unified_5h_reset", .str (toString rs))
-                    optWindows := optWindows.push (buildOptimizeWindow "5h" "5-hour" "utilization_pct" "anthropic_oauth_usage"
-                      (formatTenthsPct ((parseNumTenths? pctRaw).getD 0)) 18000 (rstSec?.map formatEpochIso8601Utc))
-            let has7d := extraFields.any (·.1 == "unified_7d_utilization")
-            if !has7d then
-              if let some sd@(.obj _) := uJv.field? "seven_day" then
-                if let some pctRaw := (sd.field? "utilization").bind jvalNumRaw? then
-                  if let some fracStr := percentToFractionStr? pctRaw then
-                    extraFields := extraFields.push ("unified_7d_utilization", .num fracStr)
-                    let rstSec? := (sd.fieldStr? "resets_at").bind parseIso8601EpochU64?
-                    if let some rs := rstSec? then extraFields := extraFields.push ("unified_7d_reset", .str (toString rs))
-                    optWindows := optWindows.push (buildOptimizeWindow "7d" "7-day" "utilization_pct" "anthropic_oauth_usage"
-                      (formatTenthsPct ((parseNumTenths? pctRaw).getD 0)) 604800 (rstSec?.map formatEpochIso8601Utc))
-            primaryWin := selectPrimaryOptimizeWindow optWindows
-            let wins := anthropicModelWindows uJv
-            if !wins.isEmpty then extraFields := extraFields.push ("anthropic_model_windows", .arr wins)
+            if let some uJv := body? then
+              oauthUsageOk := true
+              -- When `/api/oauth/usage` succeeds 200 OK after a non-429 `/v1/messages` failure (`5xx`/network),
+              -- clear the stale error `status_code`; preserve HTTP `429` rate-limit status (`HTTP-08`/`PROV06`).
+              if msgProbeErr?.isSome then
+                extraFields := (extraFields.filter (·.1 != "status_code")).push ("status_code", JVal.nat code)
+              let has5h := extraFields.any (·.1 == "unified_5h_utilization")
+              if !has5h then
+                if let some fh@(.obj _) := uJv.field? "five_hour" then
+                  if let some pctRaw := (fh.field? "utilization").bind jvalNumRaw? then
+                    if let some fracStr := percentToFractionStr? pctRaw then
+                      extraFields := extraFields.push ("unified_5h_utilization", .num fracStr)
+                      let rstSec? := (fh.fieldStr? "resets_at").bind parseIso8601EpochU64?
+                      if let some rs := rstSec? then extraFields := extraFields.push ("unified_5h_reset", .str (toString rs))
+                      optWindows := optWindows.push (buildOptimizeWindow "5h" "5-hour" "utilization_pct" "anthropic_oauth_usage"
+                        (formatTenthsPct ((parseNumTenths? pctRaw).getD 0)) 18000 (rstSec?.map formatEpochIso8601Utc))
+              let has7d := extraFields.any (·.1 == "unified_7d_utilization")
+              if !has7d then
+                if let some sd@(.obj _) := uJv.field? "seven_day" then
+                  if let some pctRaw := (sd.field? "utilization").bind jvalNumRaw? then
+                    if let some fracStr := percentToFractionStr? pctRaw then
+                      extraFields := extraFields.push ("unified_7d_utilization", .num fracStr)
+                      let rstSec? := (sd.fieldStr? "resets_at").bind parseIso8601EpochU64?
+                      if let some rs := rstSec? then extraFields := extraFields.push ("unified_7d_reset", .str (toString rs))
+                      optWindows := optWindows.push (buildOptimizeWindow "7d" "7-day" "utilization_pct" "anthropic_oauth_usage"
+                        (formatTenthsPct ((parseNumTenths? pctRaw).getD 0)) 604800 (rstSec?.map formatEpochIso8601Utc))
+              primaryWin := selectPrimaryOptimizeWindow optWindows
+              let wins := anthropicModelWindows uJv
+              if !wins.isEmpty then extraFields := extraFields.push ("anthropic_model_windows", .arr wins)
+            else
+              oauthUsageErr? := some "Unreadable Anthropic OAuth usage response"
+          else if (code == 401 || code == 403) && statusStr != "needs_reauth" then
+            statusStr := "needs_reauth"
+          else
+            oauthUsageErr? := some s!"Anthropic OAuth usage endpoint returned HTTP {code}"
+        | .error _ =>
+          oauthUsageErr? := some "Failed to reach Anthropic OAuth usage API"
+      if statusStr != "needs_reauth" then
+        if let some errMsg := msgProbeErr? then
+          if !oauthUsageOk then
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str errMsg)
+        else if optWindows.isEmpty then
+          if let some oErr := oauthUsageErr? then
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str oErr)
 
-  -- 3. Kimi Coding Usage + Moonshot Cash Balance
+  -- 3. Kimi Coding Usage (OAuth) + Moonshot Cash Balance (API Key)
   else if pType == "kimi" then
-    let tok := if !hp.oauthToken.isEmpty then hp.oauthToken else hp.apiKey
-    if !tok.isEmpty then
-      match ← http "GET" "https://api.kimi.com/coding/v1/usages" (some tok) none #[("User-Agent", "KimiCLI/1.5")] 5000 262144 with
+    let mut kimiOAuthOk := false
+    if !hp.oauthToken.isEmpty then
+      match ← http "GET" "https://api.kimi.com/coding/v1/usages" (some hp.oauthToken) none #[("User-Agent", "KimiCLI/1.5")] 5000 262144 with
       | .ok (code, _, body?) =>
         if 200 ≤ code && code < 300 then
           if let some kJv := body? then
+            kimiOAuthOk := true
             let (fields, windows, primary) := projectKimiUsage kJv nowSec
             extraFields := extraFields ++ fields
             optWindows := windows
             primaryWin := primary
+          else
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str "Unreadable Kimi usage response")
         else if code == 401 || code == 403 then
           statusStr := "needs_reauth"
           extraFields := extraFields.push ("error", .str s!"Kimi Code usage endpoint returned HTTP {code}")
+        else
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str s!"Kimi Code usage endpoint returned HTTP {code}")
       | .error _ =>
+        statusStr := "error"
         extraFields := extraFields.push ("error", .str "Failed to reach Kimi usage API")
     if !hp.apiKey.isEmpty then
-      if let .ok (bCode, _, some bJv) ← http "GET" "https://api.moonshot.ai/v1/users/me/balance" (some hp.apiKey) none #[] 5000 65536 then
+      match ← http "GET" "https://api.moonshot.ai/v1/users/me/balance" (some hp.apiKey) none #[] 5000 65536 with
+      | .ok (bCode, _, body?) =>
         if 200 ≤ bCode && bCode < 300 then
-          let dObj := (bJv.field? "data").getD bJv
-          if let some avail := (dObj.field? "available_balance").bind jvalNumRaw? then
-            extraFields := extraFields.push ("kimi_available_balance", .num avail)
-          if let some cash := (dObj.field? "cash_balance").bind jvalNumRaw? then
-            extraFields := extraFields.push ("kimi_cash_balance", .num cash)
-          if let some voucher := (dObj.field? "voucher_balance").bind jvalNumRaw? then
-            extraFields := extraFields.push ("kimi_voucher_balance", .num voucher)
+          if let some bJv := body? then
+            let dObj := (bJv.field? "data").getD bJv
+            if let some avail := (dObj.field? "available_balance").bind jvalNumRaw? then
+              extraFields := extraFields.push ("kimi_available_balance", .num avail)
+            if let some cash := (dObj.field? "cash_balance").bind jvalNumRaw? then
+              extraFields := extraFields.push ("kimi_cash_balance", .num cash)
+            if let some voucher := (dObj.field? "voucher_balance").bind jvalNumRaw? then
+              extraFields := extraFields.push ("kimi_voucher_balance", .num voucher)
+          else if !kimiOAuthOk && statusStr == "connected" then
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str "Unreadable Moonshot balance response")
+        else if bCode == 401 || bCode == 403 then
+          if !kimiOAuthOk && statusStr != "needs_reauth" then
+            statusStr := "needs_reauth"
+            extraFields := extraFields.push ("error", .str s!"Moonshot balance endpoint returned HTTP {bCode}")
+        else if !kimiOAuthOk && statusStr == "connected" then
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str s!"Moonshot balance endpoint returned HTTP {bCode}")
+      | .error _ =>
+        if !kimiOAuthOk && statusStr == "connected" then
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str "Failed to reach Moonshot balance API")
 
   -- 4. Z.ai Quota Monitor
   else if pType == "zai" && !hp.apiKey.isEmpty then
-    if let .ok (code, _, body?) ← http "GET" "https://api.z.ai/api/monitor/usage/quota/limit" none none #[("Authorization", hp.apiKey)] 5000 262144 then
+    match ← http "GET" "https://api.z.ai/api/monitor/usage/quota/limit" none none #[("Authorization", hp.apiKey)] 5000 262144 with
+    | .ok (code, _, body?) =>
       if 200 ≤ code && code < 300 then
         if let some zJv := body? then
           let (fields, windows, primary) := projectZaiUsage zJv
           extraFields := fields
           optWindows := windows
           primaryWin := primary
+        else
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str "Unreadable Z.ai quota response")
       else if code == 401 || code == 403 then
         statusStr := "needs_reauth"
+      else
+        statusStr := "error"
+        extraFields := extraFields.push ("error", .str s!"Z.ai quota endpoint returned HTTP {code}")
+    | .error _ =>
+      statusStr := "error"
+      extraFields := extraFields.push ("error", .str "Failed to reach Z.ai quota API")
 
   -- 5. Muse Code subscription quota & Muse pay-as-you-go note
   else if pType == "muse-code" then
@@ -2285,14 +2511,21 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
             extraFields := fields
             optWindows := windows
             primaryWin := primary
-          | none => extraFields := extraFields.push (unavailable "Unreadable Muse Code quota")
+          | none =>
+            statusStr := "error"
+            extraFields := extraFields.push (unavailable "Unreadable Muse Code quota")
+            extraFields := extraFields.push ("error", .str "Unreadable Muse Code quota")
         else if code == 401 || code == 403 then
           statusStr := "needs_reauth"
           extraFields := extraFields.push ("error", .str "Muse Code rejected the saved login")
         else
+          statusStr := "error"
           extraFields := extraFields.push (unavailable s!"Muse Code quota returned HTTP {code}")
+          extraFields := extraFields.push ("error", .str s!"Muse Code quota returned HTTP {code}")
       | .error _ =>
+        statusStr := "error"
         extraFields := extraFields.push (unavailable "Muse Code quota unreachable")
+        extraFields := extraFields.push ("error", .str "Muse Code quota unreachable")
 
   else if pType == "muse" then
     extraFields := extraFields.push ("usage_note", .str "This API key uses pay-as-you-go billing. Muse Code subscription quota requires a separate Muse Code account connection.")
@@ -2305,17 +2538,29 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
       if let .ok (sCode, _, some sJv) ← http "GET" "https://cli-chat-proxy.grok.com/v1/settings" (some hp.oauthToken) none xHdrs 5000 65536 then
         if 200 ≤ sCode && sCode < 300 then settingsJv? := some sJv
         else if sCode == 401 || sCode == 403 then statusStr := "needs_reauth"
-      if let .ok (bCode, _, body?) ← http "GET" "https://cli-chat-proxy.grok.com/v1/billing?format=credits" (some hp.oauthToken) none xHdrs 5000 262144 then
+      match ← http "GET" "https://cli-chat-proxy.grok.com/v1/billing?format=credits" (some hp.oauthToken) none xHdrs 5000 262144 with
+      | .ok (bCode, _, body?) =>
         if 200 ≤ bCode && bCode < 300 then
           if let some bJv := body? then
             let (fields, windows, primary) := projectXaiBillingUsage bJv settingsJv?
             extraFields := extraFields ++ fields
             optWindows := windows
             primaryWin := primary
+          else if statusStr != "needs_reauth" then
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str "Unreadable xAI billing response")
         else if bCode == 401 || bCode == 403 then
           statusStr := "needs_reauth"
+        else if statusStr != "needs_reauth" then
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str s!"xAI billing endpoint returned HTTP {bCode}")
+      | .error _ =>
+        if statusStr != "needs_reauth" then
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str "Failed to reach xAI billing API")
     if !hp.apiKey.isEmpty then
-      if let .ok (kCode, _, body?) ← http "GET" "https://api.x.ai/v1/api-key" (some hp.apiKey) none #[] 5000 65536 then
+      match ← http "GET" "https://api.x.ai/v1/api-key" (some hp.apiKey) none #[] 5000 65536 with
+      | .ok (kCode, _, body?) =>
         extraFields := extraFields.push ("status_code", JVal.nat kCode)
         if 200 ≤ kCode && kCode < 300 then
           if let some kJv := body? then
@@ -2325,22 +2570,48 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
               if !tid.trimAscii.isEmpty then extraFields := extraFields.push ("xai_team_id", .str tid.trimAscii.toString)
             if let some rem := (kJv.field? "remainingCredits").bind jvalNumRaw? then
               extraFields := extraFields.push ("xai_prepaid_usd", .num rem)
+          else if statusStr != "needs_reauth" then
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str "Unreadable xAI API key response")
         else if kCode == 401 || kCode == 403 then
           statusStr := "needs_reauth"
+        else if kCode == 429 && statusStr != "needs_reauth" then
+          statusStr := "connected"
+          extraFields := extraFields.filter (·.1 != "error")
+          if !optWindows.any (fun w => w.fieldNat? "pct_remaining" == some 0) then
+            optWindows := optWindows.push (buildOptimizeWindow "rate_limit" "Rate Limit" "http_429" "xai_api" "100.0" 60 none)
+            primaryWin := selectPrimaryOptimizeWindow optWindows
+        else if statusStr != "needs_reauth" then
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str s!"xAI API key endpoint returned HTTP {kCode}")
+      | .error _ =>
+        if statusStr != "needs_reauth" then
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str "Failed to reach xAI API")
 
   -- 7. MiniMax Coding Plan / Token Plan remains
   else if pType == "minimax" then
     let tok := if !hp.apiKey.isEmpty then hp.apiKey else hp.oauthToken
     if !tok.isEmpty then
-      if let .ok (code, _, body?) ← http "GET" "https://www.minimax.io/v1/api/openplatform/coding_plan/remains" (some tok) none #[] 6000 262144 then
+      match ← http "GET" "https://www.minimax.io/v1/api/openplatform/coding_plan/remains" (some tok) none #[] 6000 262144 with
+      | .ok (code, _, body?) =>
         if 200 ≤ code && code < 300 then
           if let some mJv := body? then
             let (fields, windows, primary) := projectMinimaxUsage mJv
             extraFields := fields
             optWindows := windows
             primaryWin := primary
+          else
+            statusStr := "error"
+            extraFields := extraFields.push ("error", .str "Unreadable MiniMax usage response")
         else if code == 401 || code == 403 then
           statusStr := "needs_reauth"
+        else
+          statusStr := "error"
+          extraFields := extraFields.push ("error", .str s!"MiniMax usage endpoint returned HTTP {code}")
+      | .error _ =>
+        statusStr := "error"
+        extraFields := extraFields.push ("error", .str "Failed to reach MiniMax usage API")
 
   -- 8. Cerebras rate-limit headers probe
   else if pType == "cerebras" && !hp.apiKey.isEmpty then
@@ -2350,10 +2621,9 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
       ("max_tokens", JVal.nat 1),
       ("messages", .arr #[.obj #[("role", .str "user"), ("content", .str "hi")]])
     ])).toUTF8
-    if let .ok resp ← sendRequest (resolveTransport? := resolveTransport?) "POST" "https://api.cerebras.ai/v1/chat/completions" hdrs probeBody 6000 65536 then
+    match ← rawReq "POST" "https://api.cerebras.ai/v1/chat/completions" hdrs probeBody 6000 65536 with
+    | .ok resp =>
       extraFields := extraFields.push ("status_code", JVal.nat resp.status)
-      if resp.status == 401 || resp.status == 403 then
-        statusStr := "needs_reauth"
       for (hName, fName) in #[
         ("x-ratelimit-limit-requests-day", "requests_limit_day"),
         ("x-ratelimit-remaining-requests-day", "requests_remaining_day"),
@@ -2364,6 +2634,38 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
       ] do
         if let some v := findHeaderCI? resp.headers hName then
           extraFields := extraFields.push (fName, .str v.trimAscii.toString)
+      let pushCbWin (key label : String) (winSecs : Nat) (limH remH rstH : String) (wins : Array JVal) : Array JVal :=
+        let lim? := (findHeaderCI? resp.headers limH).bind (fun s => s.trimAscii.toString.toNat?)
+        let rem? := (findHeaderCI? resp.headers remH).bind (fun s => s.trimAscii.toString.toNat?)
+        let rst? := (findHeaderCI? resp.headers rstH).map (·.trimAscii.toString)
+        match lim?, rem? with
+        | some lim, some rem =>
+          if lim > 0 then
+            let used := if rem ≥ lim then 0 else lim - rem
+            let tenths := Nat.min 1000 ((used * 1000 + lim / 2) / lim)
+            wins.push (buildOptimizeWindow key label "rate_limit_headers" "cerebras_headers" (formatTenthsPct tenths) winSecs rst?)
+          else if rem == 0 then
+            wins.push (buildOptimizeWindow key label "rate_limit_headers" "cerebras_headers" "100.0" winSecs rst?)
+          else wins
+        | none, some 0 =>
+          wins.push (buildOptimizeWindow key label "rate_limit_headers" "cerebras_headers" "100.0" winSecs rst?)
+        | _, _ => wins
+      optWindows := pushCbWin "requests_day" "Requests · Day" 86400 "x-ratelimit-limit-requests-day" "x-ratelimit-remaining-requests-day" "x-ratelimit-reset-requests-day" optWindows
+      optWindows := pushCbWin "tokens_minute" "Tokens · Min" 60 "x-ratelimit-limit-tokens-minute" "x-ratelimit-remaining-tokens-minute" "x-ratelimit-reset-tokens-minute" optWindows
+      primaryWin := selectPrimaryOptimizeWindow optWindows
+      if resp.status == 401 || resp.status == 403 then
+        statusStr := "needs_reauth"
+      else if resp.status == 429 then
+        if !optWindows.any (fun w => w.fieldNat? "pct_remaining" == some 0) then
+          let retryRst? := (findHeaderCI? resp.headers "retry-after").map (·.trimAscii.toString)
+          optWindows := optWindows.push (buildOptimizeWindow "rate_limit" "Rate Limit" "http_429" "cerebras_headers" "100.0" 60 retryRst?)
+          primaryWin := selectPrimaryOptimizeWindow optWindows
+      else if resp.status < 200 || resp.status ≥ 300 then
+        statusStr := "error"
+        extraFields := extraFields.push ("error", .str s!"Cerebras API returned HTTP {resp.status}")
+    | .error _ =>
+      statusStr := "error"
+      extraFields := extraFields.push ("error", .str "Failed to reach Cerebras API")
 
   -- 9. Antigravity Cloud Code: eligibility and plan from `loadCodeAssist`, then the shared
   -- 5h/weekly windows from `retrieveUserQuotaSummary`, falling back to per-model
@@ -2379,8 +2681,14 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
       ("ideType", .str "ANTIGRAVITY"), ("platform", .str "PLATFORM_UNSPECIFIED"), ("pluginType", .str "GEMINI")])]
     let mut verifyNoted := false
     match ← antigravityCall http hp.oauthToken "loadCodeAssist" assistBody 262144 with
-    | .unauthorized => extraFields := extraFields.push refreshNote
-    | .unavailable reason => extraFields := extraFields.push (unavailable reason)
+    | .unauthorized =>
+      statusStr := "error"
+      extraFields := extraFields.push refreshNote
+      extraFields := extraFields.push ("error", .str "Antigravity access token awaiting refresh")
+    | .unavailable reason =>
+      statusStr := "error"
+      extraFields := extraFields.push (unavailable reason)
+      extraFields := extraFields.push ("error", .str reason)
     | .ok aJv =>
       let (plan?, needsVerif) := projectAntigravityAssist aJv
       if needsVerif then
@@ -2451,7 +2759,10 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
             | .ok qJv => windows? := some (parseAntigravityQuota qJv)
             | .unauthorized => unauthorized := true
             | .unavailable reason => failure? := some reason
-        if unauthorized then extraFields := extraFields.push refreshNote
+        if unauthorized then
+          statusStr := "error"
+          extraFields := extraFields.push refreshNote
+          extraFields := extraFields.push ("error", .str "Antigravity access token awaiting refresh")
         else
           match windows? with
           | some windows =>
@@ -2460,7 +2771,11 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
             optWindows := agOptWins
             primaryWin := agPrimary
           -- Neither quota view answered: say so instead of reporting an empty quota.
-          | none => extraFields := extraFields.push (unavailable (failure?.getD "Antigravity quota unreachable"))
+          | none =>
+            statusStr := "error"
+            let reason := failure?.getD "Antigravity quota unreachable"
+            extraFields := extraFields.push (unavailable reason)
+            extraFields := extraFields.push ("error", .str reason)
     -- Google can accept the login and still refuse every request until its owner verifies the
     -- account. That refusal, and its link, exist only on the sidecar's row for this auth file.
     if !hp.oauthFile.isEmpty then
@@ -2486,67 +2801,513 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
   ]
   return .obj baseFields
 
-private def probeProviderUsage (hub : ProviderRuntimeHub) (hp : HydratedProvider) : IO JVal :=
+/-! ### Owner-Scoped Legacy Anthropic OAuth Renewal Handoff (`PROV10`) -/
+
+def anthropicOAuthClientId : String := "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+
+/-- True when an OAuth access token is expired or within the 5-minute renewal buffer (`PROV10`). -/
+def oauthTokenExpired (expiresAtMs nowMs : UInt64) : Bool :=
+  expiresAtMs < nowMs + 300000
+
+/-- SHA-256 fingerprint of a refresh token for dead-letter circuit breaking (`PROV10`). -/
+def anthropicRefreshTokenFingerprint (tok : String) : String :=
+  bytesToHexLower (sha256Bytes tok.trimAscii.toString.toUTF8)
+
+/-- Pure OAuth ownership decision matching `docs/CREDENTIAL_OWNERSHIP.md` (`PROV10`).
+    Core renews ONLY legacy Core-owned Anthropic logins (`!oauthFromSidecar`, `!hasApiKey`,
+    non-empty `oauthRefreshToken`) when CLIProxyAPI does not own Anthropic OAuth. -/
+def shouldCoreRenewAnthropic
+    (ownerModeEnv? disableCliProxyEnv? : Option String)
+    (hasMgmtKey hasLiveProxyClaude : Bool)
+    (hp : HydratedProvider) : Bool :=
+  if hp.providerType.toLower != "anthropic" || hp.hasApiKey || hp.oauthFromSidecar || hp.oauthRefreshToken.isEmpty then
+    false
+  else
+    let cliProxyDisabled :=
+      match disableCliProxyEnv? with
+      | some v =>
+        let t := v.trimAscii.toString.toLower
+        t == "1" || t == "true" || t == "yes"
+      | none => false
+    let legacyMode :=
+      cliProxyDisabled ||
+      match ownerModeEnv? with
+      | some v =>
+        let t := v.trimAscii.toString.toLower
+        t == "legacy" || t == "self" || t == "sandboxed"
+      | none => false
+    if legacyMode then true
+    else !(hasMgmtKey || hasLiveProxyClaude)
+
+private def resolveLegacyAiProvidersPath (workingDir storeRoot : String) : IO System.FilePath := do
+  let p1 := System.FilePath.mk s!"{workingDir}/.sandboxed-sh/ai_providers.json"
+  if ← p1.pathExists then return p1
+  let p2 := System.FilePath.mk s!"{storeRoot}/ai_providers.json"
+  if ← p2.pathExists then return p2
+  return p1
+
+/-- Atomically update a legacy `ai_providers.json` entry's OAuth credentials or rejected-refresh
+    fingerprint (preserving AES-256-GCM encryption at rest when `private_key` exists). -/
+private def updateLegacyAnthropicOAuthRecord
+    (workingDir storeRoot providerId : String)
+    (accessTok refreshTok : String) (expiresAtMs : UInt64)
+    (rejectedFp? : Option String) : IO (Except String Unit) := do
+  legacyAiProvidersJsonMu.atomically do
+    let fp ← resolveLegacyAiProvidersPath workingDir storeRoot
+    if !(← fp.pathExists) then return .error "legacy_providers_file_missing"
+    let raw ← try IO.FS.readFile fp catch e => return .error s!"read_failed:{e}"
+    let .ok jv := OrbBin.Json.parse raw | return .error "legacy_providers_parse_failed"
+    let key32? ← loadPrivateKeyBytes? workingDir storeRoot
+    let encVal (plain : String) : IO String := do
+      match key32? with
+      | some k32 =>
+        match ← encryptEnvValue k32 plain with
+        | .ok c => pure c
+        | .error _ => pure plain
+      | none => pure plain
+    let patchItem (item : JVal) : IO (Bool × JVal) := do
+      if ((item.fieldStr? "id").getD "").trimAscii.toString != providerId then
+        return (false, item)
+      match rejectedFp? with
+      | some fpStr =>
+        return (true, item.setField "rejected_oauth_refresh_fingerprint" (.str fpStr))
+      | none =>
+        let encAccess ← encVal accessTok
+        let encRefresh ← encVal refreshTok
+        let prevOauth := match item.field? "oauth" with | some o@(.obj _) => o | _ => .obj #[]
+        let nextOauth :=
+          ((prevOauth.setField "access_token" (.str encAccess))
+            |>.setField "refresh_token" (.str encRefresh))
+            |>.setField "expires_at" (JVal.uint64 expiresAtMs)
+        let stripped : JVal :=
+          match item with
+          | .obj kvs => .obj (kvs.filter (fun (k, _) => k != "rejected_oauth_refresh_fingerprint"))
+          | other => other
+        return (true, stripped.setField "oauth" nextOauth)
+    let mut changed := false
+    let updatedJv : JVal ←
+      match jv with
+      | .arr xs =>
+        let mut out : Array JVal := Array.mkEmpty xs.size
+        for x in xs do
+          let (c, nx) ← patchItem x
+          if c then changed := true
+          out := out.push nx
+        pure (.arr out)
+      | .obj kvs =>
+        let mut outKvs : Array (String × JVal) := Array.mkEmpty kvs.size
+        for (k, v) in kvs do
+          if k == "providers" || k == "items" then
+            match v with
+            | .arr xs =>
+              let mut out : Array JVal := Array.mkEmpty xs.size
+              for x in xs do
+                let (c, nx) ← patchItem x
+                if c then changed := true
+                out := out.push nx
+              outKvs := outKvs.push (k, .arr out)
+            | _ => outKvs := outKvs.push (k, v)
+          else
+            outKvs := outKvs.push (k, v)
+        pure (.obj outKvs)
+      | other => pure other
+    if !changed then return .error "provider_record_not_found"
+    writeAtomicPrivate0600 fp ((renderPretty updatedJv) ++ "\n").toUTF8
+
+/-- Durably update `cli_proxy_auth_file` and `account_email` inside legacy `ai_providers.json`
+    when a targeted CLIProxy reconnect binds a legacy-stored provider row (`PROV11`). -/
+private def bindLegacyAIProviderAuthFile
+    (workingDir storeRoot providerId authFile email : String) : IO Bool := do
+  let pid := providerId.trimAscii.toString
+  let af := authFile.trimAscii.toString
+  let em := email.trimAscii.toString
+  if pid.isEmpty || af.isEmpty then return false
+  legacyAiProvidersJsonMu.atomically do
+    let fp ← resolveLegacyAiProvidersPath workingDir storeRoot
+    if !(← fp.pathExists) then return false
+    let some raw ← (try some <$> IO.FS.readFile fp catch _ => pure none) | return false
+    let .ok jv := OrbBin.Json.parse raw | return false
+    let patchItem (item : JVal) : Bool × JVal :=
+      if ((item.fieldStr? "id").getD "").trimAscii.toString != pid then
+        (false, item)
+      else
+        let existingEmail := ((item.fieldStr? "account_email").getD "").trimAscii.toString
+        let withFile := item.setField "cli_proxy_auth_file" (.str af)
+        let withEmail := if existingEmail.isEmpty && !em.isEmpty then withFile.setField "account_email" (.str em) else withFile
+        (true, withEmail)
+    let mut changed := false
+    let updatedJv : JVal ←
+      match jv with
+      | .arr xs =>
+        let mut out : Array JVal := Array.mkEmpty xs.size
+        for x in xs do
+          let (c, nx) := patchItem x
+          if c then changed := true
+          out := out.push nx
+        pure (.arr out)
+      | .obj kvs =>
+        let mut outKvs : Array (String × JVal) := Array.mkEmpty kvs.size
+        for (k, v) in kvs do
+          if k == "providers" || k == "items" then
+            match v with
+            | .arr xs =>
+              let mut out : Array JVal := Array.mkEmpty xs.size
+              for x in xs do
+                let (c, nx) := patchItem x
+                if c then changed := true
+                out := out.push nx
+              outKvs := outKvs.push (k, .arr out)
+            | _ => outKvs := outKvs.push (k, v)
+          else
+            outKvs := outKvs.push (k, v)
+        pure (.obj outKvs)
+      | other => pure other
+    if !changed then return false
+    match ← writeAtomicPrivate0600 fp ((renderPretty updatedJv) ++ "\n").toUTF8 with
+    | .ok () => return true
+    | .error _ => return false
+
+private def getOrCreateAnthropicRotationHandle
+    (hub : ProviderRuntimeHub) (storeRoot providerId tokFp : String) : IO OrbCore.AuthSidecar.AuthRotationHandle := do
+  let key := s!"{providerId}:{tokFp}"
+  let cur ← hub.anthropicRotations.get
+  match cur.find? (fun (k, _) => k == key) with
+  | some (_, h) => return h
+  | none =>
+    let safeId := providerId.replace "/" "_" |>.replace ".." "_"
+    let safeFp := (tokFp.take 16).toString
+    let targetPath := s!"{storeRoot}/oauth-rotations/{safeId}-{safeFp}.json"
+    let h ← OrbCore.AuthSidecar.newAuthRotationHandle targetPath
+    hub.anthropicRotations.modify (·.push (key, h))
+    return h
+
+/-- Owner-scoped, serialized, generation-fenced (`AuthSidecar`) Anthropic OAuth renewal for
+    expired legacy Core-owned logins (`PROV10`).
+    Returns `.ok hp'` with fresh credentials (or unchanged `hp` when CLIProxy owns renewal or
+    token is not expired), or `.error (isPermanentReauth, sanitizedMessage)`. -/
+def refreshLegacyAnthropicOAuthIfNeeded
+    (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
+    (hp : HydratedProvider) (nowSec : UInt64) : IO (Except (Bool × String) HydratedProvider) := do
+  if hp.providerType.toLower != "anthropic" || hp.hasApiKey || hp.oauthFromSidecar || hp.oauthRefreshToken.isEmpty then
+    return .ok hp
+  let persistedRejected :=
+    !hp.rejectedRefreshFingerprint.isEmpty &&
+    hp.rejectedRefreshFingerprint == anthropicRefreshTokenFingerprint hp.oauthRefreshToken
+  let nowMs := nowSec * 1000
+  let isExpired := match hp.oauthExpiresAtMs? with
+    | some expMs => oauthTokenExpired expMs nowMs
+    | none => false
+  if !persistedRejected && !isExpired then return .ok hp
+  let ownerEnv? ← IO.getEnv "SANDBOXED_OAUTH_OWNER"
+  let disableEnv? ← IO.getEnv "CLAUDE_CODE_DISABLE_CLI_PROXY"
+  let hasMgmtKey := (← resolveCliProxyMgmtKey?).isSome
+  let hasLiveProxyClaude := (← scanCliProxyAuthFiles).any fun f =>
+    !f.disabled && providerTypeMatchesAuthType "anthropic" f.authType && !f.accessToken.isEmpty
+  let coreCanRenew := shouldCoreRenewAnthropic ownerEnv? disableEnv? hasMgmtKey hasLiveProxyClaude hp
+  if !persistedRejected && !coreCanRenew then
+    return .ok hp
+  hub.anthropicRefreshMu.atomically do
+    -- Re-read the legacy store record inside the serialized gate so a concurrent rotation
+    -- is reused instead of re-consuming a rotated single-use refresh token.
+    let key32? ← loadPrivateKeyBytes? workingDir store.rootDir
+    let rawLegacy ← readDataJsonFile workingDir store.rootDir "ai_providers.json"
+    let decLegacy ← decryptJsonTree key32? rawLegacy
+    let legacyArr : Array JVal :=
+      match decLegacy with
+      | .arr xs => xs
+      | .obj _ => (decLegacy.fieldArr? "providers").orElse (fun _ => decLegacy.fieldArr? "items") |>.getD #[]
+      | _ => #[]
+    let freshLeg? := legacyArr.find? (fun j => ((j.fieldStr? "id").getD "").trimAscii.toString == hp.id)
+    let freshOauth? := freshLeg?.bind (fun j => j.field? "oauth")
+    let curAccess := (freshOauth?.bind (fun o => o.fieldStr? "access_token")).filter (!·.trimAscii.isEmpty) |>.getD hp.oauthToken
+    let curRefresh := (freshOauth?.bind (fun o => o.fieldStr? "refresh_token")).filter (fun s => !s.trimAscii.isEmpty && !s.endsWith ".json") |>.getD hp.oauthRefreshToken
+    let curExpMs? := (parseOAuthExpiresAtMs? (freshOauth?.bind (fun o => o.field? "expires_at"))).orElse (fun _ => hp.oauthExpiresAtMs?)
+    let curRejFp := ((freshLeg?.bind (fun j => j.fieldStr? "rejected_oauth_refresh_fingerprint")).getD hp.rejectedRefreshFingerprint).trimAscii.toString
+    if curRefresh.isEmpty then
+      return .error (true, "Anthropic OAuth refresh token missing; sign in again.")
+    let tokFp := anthropicRefreshTokenFingerprint curRefresh
+    if !curRejFp.isEmpty && curRejFp == tokFp then
+      return .error (true, "Anthropic OAuth refresh token was previously rejected; sign in again.")
+    if !coreCanRenew then
+      return .ok { hp with oauthToken := curAccess, oauthRefreshToken := curRefresh, oauthExpiresAtMs? := curExpMs?, rejectedRefreshFingerprint := "" }
+    let curStillExpired := match curExpMs? with
+      | some expMs => oauthTokenExpired expMs nowMs
+      | none => false
+    if !curStillExpired && !curAccess.isEmpty then
+      return .ok { hp with oauthToken := curAccess, oauthRefreshToken := curRefresh, oauthExpiresAtMs? := curExpMs?, rejectedRefreshFingerprint := "" }
+    let rotHandle ← getOrCreateAnthropicRotationHandle hub store.rootDir hp.id tokFp
+    let nonce : UInt64 := max 1 (hash s!"{hp.id}:{nowSec}:{tokFp}")
+    let claimRes ← OrbCore.AuthSidecar.claimAuthRefreshLive rotHandle nonce nowSec (nowSec + 60)
+    let claimedSt ← match claimRes with
+      | .ok st => pure st
+      | .error _ =>
+        let snap ← OrbCore.AuthSidecar.snapshotRotationLedger rotHandle
+        if snap.rotation.phaseCode == 3 then
+          return .error (true, "Anthropic OAuth credential was revoked; sign in again.")
+        return .error (false, "Anthropic OAuth refresh already in progress")
+    let candGen := claimedSt.durableAuthGeneration
+    let formBody :=
+      s!"grant_type=refresh_token&refresh_token={urlEncodeComponent curRefresh}&client_id={urlEncodeComponent anthropicOAuthClientId}"
+    let hdrs := #[("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/json")]
+    let rawReq : RawUsageHttp := match hub.rawUsageHttp? with
+      | some rh => rh
+      | none => fun method url hs body timeoutMs maxBytes =>
+        sendRequest method url hs body timeoutMs maxBytes
+    match ← rawReq "POST" "https://console.anthropic.com/v1/oauth/token" hdrs formBody.toUTF8 8000 65536 with
+    | .error _ =>
+      discard <| OrbCore.AuthSidecar.abortAuthRefreshLive rotHandle candGen nowSec
+      return .error (false, "Anthropic OAuth token endpoint unreachable")
+    | .ok resp =>
+      let respText := (String.fromUTF8? resp.body).getD ""
+      if 200 ≤ resp.status && resp.status < 300 then
+        let .ok jv := OrbBin.Json.parse respText
+          | do
+              discard <| OrbCore.AuthSidecar.abortAuthRefreshLive rotHandle candGen nowSec
+              return .error (false, "Unreadable Anthropic OAuth refresh response")
+        let newAccess := ((jv.fieldStr? "access_token").getD "").trimAscii.toString
+        let newRefresh := ((jv.fieldStr? "refresh_token").getD "").trimAscii.toString
+        if newAccess.isEmpty || newRefresh.isEmpty then
+          discard <| OrbCore.AuthSidecar.abortAuthRefreshLive rotHandle candGen nowSec
+          return .error (false, "Anthropic OAuth refresh response missing rotated tokens")
+        let expiresIn : UInt64 := ((jv.fieldNat? "expires_in").filter (· > 0)).map Nat.toUInt64 |>.getD 3600
+        let newExpSec := nowSec + expiresIn
+        let newExpMs := nowMs + expiresIn * 1000
+        let safeId := hp.id.replace "/" "_" |>.replace ".." "_"
+        let safeFp := (tokFp.take 16).toString
+        let recPath := s!"{store.rootDir}/oauth-rotations/{safeId}-{safeFp}.gen-{candGen}.pending"
+        let stagePayload := (renderCompact (.obj #[
+          ("provider_id", .str hp.id), ("gen", JVal.uint64 candGen), ("expires_at_ms", JVal.uint64 newExpMs)
+        ])).toUTF8
+        match ← OrbCore.AuthSidecar.stageAuthRotationLive rotHandle candGen nonce nowSec recPath (some stagePayload) with
+        | .error e =>
+          discard <| OrbCore.AuthSidecar.abortAuthRefreshLive rotHandle candGen nowSec
+          return .error (false, s!"Failed to stage Anthropic OAuth rotation ({e})")
+        | .ok (stagedRot, stagedWriter) =>
+          match ← updateLegacyAnthropicOAuthRecord workingDir store.rootDir hp.id newAccess newRefresh newExpMs none with
+          | .error e =>
+            discard <| OrbCore.AuthSidecar.abortAuthRefreshLive rotHandle candGen nowSec
+            return .error (false, s!"Failed to persist rotated Anthropic OAuth credentials ({e})")
+          | .ok () =>
+            match ← OrbCore.AuthSidecar.commitAndDrainRotation stagedRot stagedWriter candGen nowSec newExpSec
+                (live? := some rotHandle) with
+            | .error e =>
+              discard <| OrbCore.AuthSidecar.abortAuthRefreshLive rotHandle candGen nowSec
+              return .error (false, s!"Failed to commit Anthropic OAuth rotation ({e})")
+            | .ok _ =>
+              return .ok { hp with
+                oauthToken := newAccess
+                oauthRefreshToken := newRefresh
+                oauthExpiresAtMs? := some newExpMs
+                rejectedRefreshFingerprint := ""
+              }
+      else
+        let lowBody := respText.toLower
+        let isPermanent :=
+          (resp.status == 400 || resp.status == 401 || resp.status == 403) &&
+          ((lowBody.splitOn "invalid_grant").length > 1 || (lowBody.splitOn "refresh token not found").length > 1)
+        if isPermanent then
+          discard <| OrbCore.AuthSidecar.revokeAuthCredentialLive rotHandle candGen nowSec
+          discard <| updateLegacyAnthropicOAuthRecord workingDir store.rootDir hp.id "" "" 0 (some tokFp)
+          return .error (true, "Anthropic OAuth refresh token was rejected; sign in again.")
+        else
+          discard <| OrbCore.AuthSidecar.abortAuthRefreshLive rotHandle candGen nowSec
+          return .error (false, s!"Anthropic OAuth token refresh failed (HTTP {resp.status})")
+
+private def probeProviderUsage (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
+    (hp : HydratedProvider) : IO JVal := do
   match hub.usageProbe? with
   | some probe => probe hp.id
-  | none => fetchLiveProviderUsage hp hub.usageHttp (hub.resolveTransport?.map (fun resolve => resolve hp.providerType hp.id))
+  | none =>
+    let nowSec ← nowEpoch
+    match ← refreshLegacyAnthropicOAuthIfNeeded hub store workingDir hp nowSec with
+    | .error (true, msg) =>
+      let nowIso := formatEpochIso8601Utc nowSec
+      let emailJv : JVal := if hp.accountEmail.isEmpty then .null else .str hp.accountEmail
+      return .obj #[
+        ("provider_type", .str hp.providerType),
+        ("provider_name", .str hp.name),
+        ("account_email", emailJv),
+        ("status", .str "needs_reauth"),
+        ("error", .str msg),
+        ("optimize", .obj #[("as_of", .str nowIso), ("primary_window", .null), ("windows", .arr #[])])
+      ]
+    | .error (false, msg) =>
+      let nowIso := formatEpochIso8601Utc nowSec
+      let emailJv : JVal := if hp.accountEmail.isEmpty then .null else .str hp.accountEmail
+      return .obj #[
+        ("provider_type", .str hp.providerType),
+        ("provider_name", .str hp.name),
+        ("account_email", emailJv),
+        ("status", .str "error"),
+        ("error", .str msg),
+        ("optimize", .obj #[("as_of", .str nowIso), ("primary_window", .null), ("windows", .arr #[])])
+      ]
+    | .ok hp' =>
+      fetchLiveProviderUsage hp' hub.usageHttp (hub.resolveTransport?.map (fun resolve => resolve hp'.providerType hp'.id)) hub.rawUsageHttp?
 
 /-- Seconds after which a cached usage entry is refreshed again. -/
 def usageRefreshAfterSecs : UInt64 := 120
+
+/-- Seconds after which a cached usage entry is stale and ordinary demand waits for a live fetch (`PROV06`). -/
+def usageStaleAfterSecs : UInt64 := 600
 
 /-- The Codex OAuth usage read is never polled on a timer: only an explicit request reads it. -/
 private def usageProbeOnDemandOnly (hp : HydratedProvider) : Bool :=
   hp.providerType.toLower == "openai" && !hp.hasApiKey && hp.hasOAuth
 
-/-- Claim the refresh of one provider's cached usage. `none` when a refresh already holds it;
-    otherwise the cache generation the result must still match to be stored. -/
-private def claimUsageRefresh (hub : ProviderRuntimeHub) (hp : HydratedProvider) : IO (Option Nat) :=
-  hub.mu.atomically do
-    let st ← get
-    if st.refreshingProviderIds.contains hp.id then
-      return none
-    match st.usageEntries.find? (fun e => e.providerId == hp.id) with
-    | some existing =>
-      if existing.refreshing then return none
-      let updated := st.usageEntries.map (fun e => if e.providerId == hp.id then { e with refreshing := true } else e)
-      set { st with usageEntries := updated, refreshingProviderIds := st.refreshingProviderIds.push hp.id }
-      return some st.usageGeneration
+/-- Merge a fresh usage probe into cache while preserving last-good quota data across transient
+    errors and surfacing explicit `last_success_at` / `last_error` / `last_error_at` (`PROV06`).
+    Auth/verification refusals (`needs_reauth`, `needs_verification`) always supersede last-good. -/
+def mergeUsageRefreshResult (prev? : Option CachedUsageEntry) (providerId : String)
+    (fresh : JVal) (ts : UInt64) (tsIso : String) : CachedUsageEntry :=
+  let st := ((fresh.fieldStr? "status").getD "").trimAscii.toString.toLower
+  let errMsg := ((fresh.fieldStr? "error").getD "").trimAscii.toString
+  let statusCode := (fresh.fieldNat? "status_code").getD 0
+  let isAuthOrVerify := st == "needs_reauth" || st == "needs_verification"
+  let isRateLimited := !isAuthOrVerify && statusCode == 429
+  let isTransientErr := !isAuthOrVerify && !isRateLimited && (st == "error" || !errMsg.isEmpty)
+  if isAuthOrVerify then
+    {
+      providerId := providerId
+      fetchedSec := ts
+      fetchedIso := tsIso
+      payload := fresh
+      refreshing := false
+      lastAttemptSec := ts
+      lastSuccessSec? := prev?.bind (·.lastSuccessSec?)
+      lastSuccessIso? := prev?.bind (·.lastSuccessIso?)
+      lastError? := if errMsg.isEmpty then none else some errMsg
+      lastErrorIso? := if errMsg.isEmpty then none else some tsIso
+    }
+  else if isTransientErr then
+    let reason := if errMsg.isEmpty then "Provider usage refresh failed" else errMsg
+    match prev? with
+    | some prev =>
+      if prev.lastSuccessSec?.isSome then
+        { prev with
+          refreshing := false
+          lastAttemptSec := ts
+          lastError? := some reason
+          lastErrorIso? := some tsIso
+        }
+      else
+        {
+          providerId := providerId
+          fetchedSec := ts
+          fetchedIso := tsIso
+          payload := fresh
+          refreshing := false
+          lastAttemptSec := ts
+          lastSuccessSec? := none
+          lastSuccessIso? := none
+          lastError? := some reason
+          lastErrorIso? := some tsIso
+        }
     | none =>
-      set { st with refreshingProviderIds := st.refreshingProviderIds.push hp.id }
-      return some st.usageGeneration
-
-/-- Probe a claimed provider and store the result, unless the cache was reset meanwhile.
-    Always releases the claim. -/
-private def finishUsageRefresh (hub : ProviderRuntimeHub) (hp : HydratedProvider) (generation : Nat) : IO Unit := do
-  let fresh ← (try probeProviderUsage hub hp catch _ =>
-    pure (.obj #[("provider_type", .str hp.providerType), ("provider_name", .str hp.name), ("status", .str "error")]))
-  let ts ← nowEpoch
-  let tsIso := formatEpochIso8601Utc ts
-  hub.mu.atomically do
-    let st ← get
-    let cleared := st.refreshingProviderIds.filter (· != hp.id)
-    if st.usageGeneration == generation then
-      let others := st.usageEntries.filter (fun e => e.providerId != hp.id)
-      let entry : CachedUsageEntry := {
-        providerId := hp.id
+      {
+        providerId := providerId
         fetchedSec := ts
         fetchedIso := tsIso
         payload := fresh
         refreshing := false
+        lastAttemptSec := ts
+        lastSuccessSec? := none
+        lastSuccessIso? := none
+        lastError? := some reason
+        lastErrorIso? := some tsIso
       }
-      set { st with usageEntries := others.push entry, refreshingProviderIds := cleared }
-    else
-      set { st with refreshingProviderIds := cleared }
+  else
+    {
+      providerId := providerId
+      fetchedSec := ts
+      fetchedIso := tsIso
+      payload := fresh
+      refreshing := false
+      lastAttemptSec := ts
+      lastSuccessSec? := some ts
+      lastSuccessIso? := some tsIso
+      lastError? := none
+      lastErrorIso? := none
+    }
 
-private def refreshProviderUsageAsync (hub : ProviderRuntimeHub) (hp : HydratedProvider) : IO Unit := do
-  if let some generation ← claimUsageRefresh hub hp then
-    let _ ← IO.asTask (prio := .dedicated) (finishUsageRefresh hub hp generation)
+private def providerUsageGen (st : ProviderHubState) (pid : String) : Nat :=
+  (st.usageGenerations.find? (fun (id, _) => id == pid)).map Prod.snd |>.getD 0
+
+private def bumpProviderUsageGens (gens : Array (String × Nat)) (ids : Array String) : Array (String × Nat) :=
+  ids.foldl (fun acc pid =>
+    let cur := (acc.find? (fun (id, _) => id == pid)).map Prod.snd |>.getD 0
+    (acc.filter (fun (id, _) => id != pid)).push (pid, cur + 1)) gens
+
+/-- Probe a claimed provider and store the result, unless that provider's cache generation was reset
+    meanwhile. Always releases the claim for its own `(providerId, generation)` and retains last-good
+    data across transient failures (`PROV06`). -/
+private def finishUsageRefreshWithResult (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
+    (hp : HydratedProvider) (generation : Nat) (releaseClaim : Bool := true) : IO (JVal × CachedUsageEntry × UInt64) := do
+  let fresh ← (try probeProviderUsage hub store workingDir hp catch _ =>
+    pure (.obj #[("provider_type", .str hp.providerType), ("provider_name", .str hp.name), ("status", .str "error"), ("error", .str "Provider usage probe failed")]))
+  let ts ← nowEpoch
+  let tsIso := formatEpochIso8601Utc ts
+  let merged ← hub.mu.atomically do
+    let st ← get
+    let clearedTasks :=
+      if releaseClaim then st.inFlightUsageTasks.filter (fun (pid, gen, _) => !(pid == hp.id && gen == generation))
+      else st.inFlightUsageTasks
+    let stillInFlight := clearedTasks.any (fun (pid, _, _) => pid == hp.id)
+    let cleared :=
+      if releaseClaim && !stillInFlight then st.refreshingProviderIds.filter (· != hp.id)
+      else st.refreshingProviderIds
+    let prev? := st.usageEntries.find? (fun e => e.providerId == hp.id)
+    let entry := mergeUsageRefreshResult prev? hp.id fresh ts tsIso
+    if providerUsageGen st hp.id == generation then
+      let others := st.usageEntries.filter (fun e => e.providerId != hp.id)
+      set { st with usageEntries := others.push entry, refreshingProviderIds := cleared, inFlightUsageTasks := clearedTasks }
+    else if releaseClaim then
+      set { st with refreshingProviderIds := cleared, inFlightUsageTasks := clearedTasks }
+    return entry
+  return (fresh, merged, ts)
+
+/-- Singleflight task joiner for provider usage refreshes (`PROV06`). If a refresh for `hp.id` at
+    its current per-provider generation is already running, returns its existing `Task` so callers
+    await one upstream probe; otherwise claims `hp.id`, spawns a single dedicated task, registers it
+    atomically with its per-provider generation, and returns it. -/
+private def ensureUsageRefreshTask (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
+    (hp : HydratedProvider) : IO (Task (Except IO.Error (JVal × CachedUsageEntry × UInt64))) :=
+  hub.mu.atomically do
+    let st ← get
+    let generation := providerUsageGen st hp.id
+    if let some (_, _, existing) := st.inFlightUsageTasks.find? (fun (pid, gen, _) => pid == hp.id && gen == generation) then
+      return existing
+    let updatedEntries := st.usageEntries.map (fun e => if e.providerId == hp.id then { e with refreshing := true } else e)
+    let nextIds := if st.refreshingProviderIds.contains hp.id then st.refreshingProviderIds else st.refreshingProviderIds.push hp.id
+    let task ← IO.asTask (prio := .dedicated) (finishUsageRefreshWithResult hub store workingDir hp generation (releaseClaim := true))
+    set { st with
+      usageEntries := updatedEntries
+      refreshingProviderIds := nextIds
+      inFlightUsageTasks := st.inFlightUsageTasks.push (hp.id, generation, task)
+    }
+    return task
+
+private def awaitSingleflightUsageRefresh (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
+    (hp : HydratedProvider) : IO (JVal × CachedUsageEntry × UInt64) := do
+  let task ← ensureUsageRefreshTask hub store workingDir hp
+  match ← IO.wait task with
+  | .ok res => return res
+  | .error _ =>
+    let ts ← nowEpoch
+    let tsIso := formatEpochIso8601Utc ts
+    let errJv : JVal := .obj #[("provider_type", .str hp.providerType), ("provider_name", .str hp.name), ("status", .str "error"), ("error", .str "Provider usage probe failed")]
+    let entry := mergeUsageRefreshResult none hp.id errJv ts tsIso
+    return (errJv, entry, ts)
+
+private def refreshProviderUsageAsync (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
+    (hp : HydratedProvider) : IO Unit := do
+  discard <| ensureUsageRefreshTask hub store workingDir hp
 
 /-- One pass of the background usage upkeep: refresh enabled observation-only adapters
     with credentials whose entry is missing or older than `refreshAfterSecs`, one at a time,
-    `spreadMs` apart. It runs with no client open, so a login the vendor rejects is reported as
-    `needs_reauth` before anyone looks. It only reads usage: renewing a login stays with
-    CLIProxyAPI. Returns the ids it refreshed. -/
+    `spreadMs` apart, through the shared singleflight task table (`PROV06`). It runs with no
+    client open, so a login the vendor rejects is reported as `needs_reauth` before anyone looks.
+    It only reads usage: renewing a login stays with CLIProxyAPI. Returns the ids it refreshed. -/
 def runProviderUsageUpkeepPass (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
     (spreadMs : UInt32 := 2000) (refreshAfterSecs : UInt64 := usageRefreshAfterSecs) : IO (Array String) := do
   let hps ← loadHydratedProviders store workingDir
@@ -2556,14 +3317,18 @@ def runProviderUsageUpkeepPass (hub : ProviderRuntimeHub) (store : CoreStore) (w
     -- key or send billable inference even though their caller asks for usage.
     if hp.enabled && (hp.hasApiKey || hp.hasOAuth) &&
         #["antigravity", "kimi", "zai", "minimax", "xai"].contains hp.providerType.toLower then
+      if !refreshed.isEmpty && spreadMs > 0 then IO.sleep spreadMs
       let nowSec ← nowEpoch
-      let isFresh ← hub.mu.atomically do
-        return (← get).usageEntries.any (fun e => e.providerId == hp.id && nowSec < e.fetchedSec + refreshAfterSecs)
-      if !isFresh then
-        if let some generation ← claimUsageRefresh hub hp then
-          if !refreshed.isEmpty && spreadMs > 0 then IO.sleep spreadMs
-          finishUsageRefresh hub hp generation
-          refreshed := refreshed.push hp.id
+      let shouldStart ← hub.mu.atomically do
+        let st ← get
+        let curGen := providerUsageGen st hp.id
+        let isFresh := st.usageEntries.any (fun e =>
+          e.providerId == hp.id && nowSec < max e.fetchedSec e.lastAttemptSec + refreshAfterSecs)
+        let isInFlight := st.inFlightUsageTasks.any (fun (pid, gen, _) => pid == hp.id && gen == curGen)
+        return !isFresh && !isInFlight
+      if shouldStart then
+        discard <| awaitSingleflightUsageRefresh hub store workingDir hp
+        refreshed := refreshed.push hp.id
   return refreshed
 
 /-- The background usage upkeep duty of a serving Core: first pass after 20 s, then one every
@@ -2577,31 +3342,150 @@ def providerUsageUpkeepLoop (hub : ProviderRuntimeHub) (store : CoreStore) (work
     IO.sleep (usageRefreshAfterSecs * 1000).toUInt32
 
 private def decorateCachedUsage (entry : CachedUsageEntry) (nowSec : UInt64) : JVal :=
-  let withCached := (entry.payload.setField "cached" (.bool true)).setField "fetched_at" (.str entry.fetchedIso)
-  if nowSec >= entry.fetchedSec + 600 then
-    withCached.setField "stale" (.bool true)
+  let base := (entry.payload.setField "cached" (.bool true)).setField "fetched_at" (.str entry.fetchedIso)
+  let withSuccess := match entry.lastSuccessIso? with
+    | some iso => base.setField "last_success_at" (.str iso)
+    | none => base
+  let withErr := match entry.lastError?, entry.lastErrorIso? with
+    | some msg, some iso =>
+      (withSuccess.setField "last_error" (.str msg)).setField "last_error_at" (.str iso)
+    | some msg, none =>
+      withSuccess.setField "last_error" (.str msg)
+    | none, _ => withSuccess
+  if nowSec >= entry.fetchedSec + usageStaleAfterSecs then
+    withErr.setField "stale" (.bool true)
   else
-    withCached
+    withErr
 
 /-! ## Fast Indexed `GET /api/ai/usage/summary` over `proxy_usage` -/
 
-private def parseWindowSeconds? (win : String) : Option UInt64 := Id.run do
-  let w := win.trimAscii.toString.toLower
-  if w.isEmpty || w == "all" then return none
-  if w.endsWith "h" then
-    return ((w.dropEnd 1).toString.toNat?).map (fun n => (n * 3600).toUInt64)
-  if w.endsWith "d" then
-    return ((w.dropEnd 1).toString.toNat?).map (fun n => (n * 86400).toUInt64)
-  if w.endsWith "w" then
-    return ((w.dropEnd 1).toString.toNat?).map (fun n => (n * 604800).toUInt64)
-  return some 86400
+/-- Strictly parse `window` (`all`, `Nh`, `Nd`, `Nw` with `N >= 1` and at most 10 years).
+    Returns `.error` on invalid values so callers return HTTP 400 (`PROV07`/`HTTP-09`). -/
+def parseUsageWindow (raw? : Option String) (defaultWin : String := "24h") : Except String (String × Option UInt64) :=
+  let raw := (raw?.map (·.trimAscii.toString)).filter (!·.isEmpty) |>.getD defaultWin
+  let w := raw.toLower
+  if w == "all" then .ok ("all", none)
+  else if w.length < 2 then
+    .error s!"Invalid window `{raw}`: use all, or a positive integer followed by h, d, or w (e.g. 1h, 24h, 7d)"
+  else
+    let unit := (w.drop (w.length - 1)).toString
+    let digits := (w.dropEnd 1).toString
+    let perUnitHours? : Option Nat :=
+      match unit with
+      | "h" => some 1
+      | "d" => some 24
+      | "w" => some 168
+      | _ => none
+    match perUnitHours?, digits.toNat? with
+    | some perHr, some n =>
+      if n == 0 || !digits.toList.all Char.isDigit then
+        .error s!"Invalid window `{raw}`: duration must be a positive integer"
+      else
+        let hours := n * perHr
+        if hours > 24 * 366 * 10 then
+          .error s!"Invalid window `{raw}`: exceeds maximum 10-year span"
+        else
+          .ok (s!"{n}{unit}", some (hours * 3600).toUInt64)
+    | _, _ =>
+      .error s!"Invalid window `{raw}`: use all, or a positive integer followed by h, d, or w (e.g. 1h, 24h, 7d)"
 
-private def sqlStringLiteral (s : String) : String :=
-  "'" ++ s.replace "'" "''" ++ "'"
+/-- Parameterized SQL `AND ...` predicate fragment with positional `?N` bindings. -/
+private structure SqlFilter where
+  clause : String := ""
+  args   : Array String := #[]
 
-private def callerUsageScope (callerUserId : String) (effAdmin : Bool) : String :=
-  if effAdmin || callerUserId.isEmpty then ""
-  else s!" AND proxy_usage.mission_id IN (SELECT id FROM missions WHERE owner_user_id={sqlStringLiteral callerUserId})"
+private def SqlFilter.append (a b : SqlFilter) : SqlFilter :=
+  { clause := a.clause ++ b.clause, args := a.args ++ b.args }
+
+private def mkInPlaceholders (startIdx : Nat) (vals : Array String) : String :=
+  let parts := (List.range vals.size).map (fun i => s!"?{startIdx + i}")
+  "(" ++ String.intercalate "," parts ++ ")"
+
+/-- SQL expression classifying native harness usage (`account_id LIKE 'native:%'`) as `'harness'`
+    and proxied router usage as `'router'` (`PROV07`). -/
+private def usageSourceSqlExpr : String :=
+  "CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 'harness' ELSE 'router' END"
+
+/-- Fail-closed parameterized caller scope predicate for `proxy_usage` (`PROV07`).
+    Matches direct caller `owner_user_id` rows and legacy empty-owner mission-owned rows
+    (never letting a spoofed `mission_id` pull another user's `owner_user_id` rows into view). -/
+private def callerUsageScope (callerUserId : String) (effAdmin : Bool) (startIdx : Nat) : SqlFilter :=
+  if effAdmin then {}
+  else if callerUserId.trimAscii.isEmpty then { clause := " AND 1=0" }
+  else
+    { clause := s!" AND (COALESCE(proxy_usage.owner_user_id,'')=?{startIdx} OR (COALESCE(proxy_usage.owner_user_id,'')='' AND COALESCE(proxy_usage.mission_id,'')<>'' AND proxy_usage.mission_id IN (SELECT id FROM missions WHERE owner_user_id=?{startIdx})))"
+      args := #[callerUserId] }
+
+/-- Fail-closed parameterized caller scope predicate for `proxy_outcomes` (`HTTP-08`/`HTTP-09`). -/
+private def callerOutcomeScope (callerUserId : String) (effAdmin : Bool) (startIdx : Nat) : SqlFilter :=
+  if effAdmin then {}
+  else if callerUserId.trimAscii.isEmpty then { clause := " AND 1=0" }
+  else
+    { clause := s!" AND (COALESCE(owner_user_id,'')=?{startIdx} OR (COALESCE(owner_user_id,'')='' AND COALESCE(mission_id,'')<>'' AND mission_id IN (SELECT id FROM missions WHERE owner_user_id=?{startIdx})))"
+      args := #[callerUserId] }
+
+/-- Parse a comma-separated, case-insensitive usage filter list (`PROV07`). -/
+private def parseFilterList (qMap : Array (String × String)) (key : String) : Array String :=
+  match qParam? qMap key with
+  | none => #[]
+  | some raw =>
+    (raw.splitOn ",").toArray.filterMap fun part =>
+      let t := part.trimAscii.toString.toLower
+      if t.isEmpty then none else some t
+
+/-- Build parameterized SQL `AND ...` predicates for all 7 documented `/api/ai/usage/summary`
+    query filters (`source`, `provider`, `backend`, `mission`, `api_key`, `model`, `caller_kind`,
+    `PROV07`). All values are bound via positional `?N` parameters (never string-interpolated). -/
+private def buildUsageFilterSql (qMap : Array (String × String)) (startIdx : Nat) : SqlFilter := Id.run do
+  let mut clause := ""
+  let mut args : Array String := #[]
+  let rawSources := parseFilterList qMap "source"
+  if !rawSources.isEmpty then
+    let normSources := rawSources.map fun s => if s == "proxy" then "router" else s
+    let ph := mkInPlaceholders (startIdx + args.size) normSources
+    clause := clause ++ s!" AND {usageSourceSqlExpr} IN {ph}"
+    args := args ++ normSources
+  let providers := parseFilterList qMap "provider"
+  if !providers.isEmpty then
+    let ph := mkInPlaceholders (startIdx + args.size) providers
+    clause := clause ++ s!" AND LOWER(COALESCE(NULLIF(proxy_usage.provider,''),'unknown')) IN {ph}"
+    args := args ++ providers
+  let models := parseFilterList qMap "model"
+  if !models.isEmpty then
+    let ph := mkInPlaceholders (startIdx + args.size) models
+    clause := clause ++ s!" AND LOWER(COALESCE(NULLIF(proxy_usage.model,''),'unknown')) IN {ph}"
+    args := args ++ models
+  let missions := parseFilterList qMap "mission"
+  if !missions.isEmpty then
+    let ph := mkInPlaceholders (startIdx + args.size) missions
+    clause := clause ++ s!" AND LOWER(COALESCE(proxy_usage.mission_id,'')) IN {ph}"
+    args := args ++ missions
+  let callerKinds := parseFilterList qMap "caller_kind"
+  if !callerKinds.isEmpty then
+    let ph := mkInPlaceholders (startIdx + args.size) callerKinds
+    clause := clause ++ s!" AND LOWER(COALESCE(NULLIF(proxy_usage.caller_kind,''),'mission')) IN {ph}"
+    args := args ++ callerKinds
+  let apiKeys := parseFilterList qMap "api_key"
+  if !apiKeys.isEmpty then
+    let ph := mkInPlaceholders (startIdx + args.size) apiKeys
+    clause := clause ++ s!" AND LOWER(COALESCE(proxy_usage.api_key_id,'')) IN {ph}"
+    args := args ++ apiKeys
+  let backends := parseFilterList qMap "backend"
+  if !backends.isEmpty then
+    let ph := mkInPlaceholders (startIdx + args.size) backends
+    clause := clause ++ s!" AND LOWER(COALESCE((SELECT NULLIF(m.backend,'') FROM missions m WHERE m.id = proxy_usage.mission_id LIMIT 1), 'proxy')) IN {ph}"
+    args := args ++ backends
+  return { clause, args }
+
+private def mkUsageWhere (sinceIso? : Option String) (callerUserId : String) (effAdmin : Bool)
+    (qMap : Array (String × String)) : String × Array String :=
+  let (baseWhere, baseArgs) := match sinceIso? with
+    | some s => ("WHERE proxy_usage.timestamp >= ?1", #[s])
+    | none => ("WHERE 1=1", #[])
+  let cScope := callerUsageScope callerUserId effAdmin (baseArgs.size + 1)
+  let qFilter := buildUsageFilterSql qMap (baseArgs.size + cScope.args.size + 1)
+  let combined := SqlFilter.append cScope qFilter
+  (baseWhere ++ combined.clause, baseArgs ++ combined.args)
 
 private def mkTotalsJv (ev inp outTok cRead cCreate reas costCents : Nat) : JVal :=
   let totalTok := inp + outTok + cRead + cCreate + reas
@@ -2620,38 +3504,36 @@ private def mkTotalsJv (ev inp outTok cRead cCreate reas costCents : Nat) : JVal
     ("estimated_cost_cents", JVal.nat costCents)
   ]
 
-private def queryTotalsSince (store : CoreStore) (sinceIso? : Option String) (scopeSql : String := "") : IO JVal := do
-  let (sql, args) :=
-    match sinceIso? with
-    | some s =>
-      (s!"SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cost_cents),0) FROM proxy_usage WHERE timestamp >= ?1{scopeSql};", #[s])
-    | none =>
-      (s!"SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cost_cents),0) FROM proxy_usage WHERE 1=1{scopeSql};", #[])
+private def queryTotalsSince (store : CoreStore) (sinceIso? : Option String)
+    (callerUserId : String) (effAdmin : Bool) (qMap : Array (String × String)) : IO (Except String JVal) := do
+  let (whereSql, args) := mkUsageWhere sinceIso? callerUserId effAdmin qMap
+  let sql := s!"SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cost_cents),0) FROM proxy_usage {whereSql};"
   match ← execParamQuery store.missionsDb sql args with
   | .ok rs =>
     if rs.size > 1 then
       let r := rs[1]!
       let n (i : Nat) := ((r[i]?).bind String.toNat?).getD 0
-      return mkTotalsJv (n 0) (n 1) (n 2) (n 3) (n 4) (n 5) (n 6)
-    return mkTotalsJv 0 0 0 0 0 0 0
-  | .error _ => return mkTotalsJv 0 0 0 0 0 0 0
+      return .ok (mkTotalsJv (n 0) (n 1) (n 2) (n 3) (n 4) (n 5) (n 6))
+    return .ok (mkTotalsJv 0 0 0 0 0 0 0)
+  | .error e => return .error e
 
 private def queryGroupedUsageBuckets (store : CoreStore) (colExpr : String) (sinceIso? : Option String) (limit : Nat)
+    (callerUserId : String) (effAdmin : Bool) (qMap : Array (String × String))
     (labelExpr? : Option String := none) (fromClause : String := "proxy_usage")
     (nullKeyVal : Option String := some "unknown") (nullLabelVal : Option String := none)
-    (scopeSql : String := "") : IO (Array JVal) := do
-  let (whereSql, args) :=
-    match sinceIso? with
-    | some s => (s!"WHERE proxy_usage.timestamp >= ?1{scopeSql}", #[s, toString limit])
-    | none => (if scopeSql.isEmpty then "" else s!"WHERE 1=1{scopeSql}", #[toString limit])
-  let limParam := if sinceIso?.isSome then "?2" else "?1"
+    (extraWhereSql : String := "") : IO (Except String (Array JVal)) := do
+  let (whereSql, baseArgs) := mkUsageWhere sinceIso? callerUserId effAdmin qMap
+  let limParam := s!"?{baseArgs.size + 1}"
+  let args := baseArgs.push (toString limit)
   let lblCol := labelExpr?.getD colExpr
   let sql :=
     s!"SELECT {colExpr} AS k, {lblCol} AS lbl, COUNT(*), COALESCE(SUM(proxy_usage.input_tokens),0), COALESCE(SUM(proxy_usage.output_tokens),0), " ++
     s!"COALESCE(SUM(proxy_usage.cache_read_tokens),0), COALESCE(SUM(proxy_usage.cache_creation_tokens),0), COALESCE(SUM(proxy_usage.reasoning_tokens),0), COALESCE(SUM(proxy_usage.cost_cents),0) " ++
-    s!"FROM {fromClause} {whereSql} GROUP BY k ORDER BY SUM(proxy_usage.input_tokens + proxy_usage.output_tokens) DESC LIMIT {limParam};"
-  let mut out : Array JVal := #[]
-  if let .ok rs ← execParamQuery store.missionsDb sql args then
+    s!"FROM {fromClause} {whereSql}{extraWhereSql} GROUP BY k ORDER BY SUM(proxy_usage.input_tokens + proxy_usage.output_tokens) DESC LIMIT {limParam};"
+  match ← execParamQuery store.missionsDb sql args with
+  | .error e => return .error e
+  | .ok rs =>
+    let mut out : Array JVal := #[]
     for i in [1:rs.size] do
       let r := rs[i]!
       let key := ((r[0]?).getD "").trimAscii.toString
@@ -2668,7 +3550,7 @@ private def queryGroupedUsageBuckets (store : CoreStore) (colExpr : String) (sin
       let totObj := mkTotalsJv (n 2) (n 3) (n 4) (n 5) (n 6) (n 7) (n 8)
       let totPairs := totObj.asObj?.getD #[]
       out := out.push (.obj (#[("key", keyJv), ("label", lblJv)] ++ totPairs))
-  return out
+    return .ok out
 
 /-- Walks `missions.parent_mission_id` to the root mission id, mirroring the bounded walk in
     `ResourcesAndSystem.resolveRootMission`: a depth cap of 8 plus a visited set means a parent
@@ -2733,184 +3615,201 @@ private def rollupByRootMission (store : CoreStore) (byMission : Array JVal) (li
   return sorted.toList.take (Nat.min limit sorted.size) |>.toArray |>.map (fun (_, _, jv) => jv)
 
 private def queryModelUsageBuckets (store : CoreStore) (sinceIso? : Option String) (limit : Nat)
-    (scopeSql : String := "") : IO (Array JVal) := do
-  let (whereSql, args) :=
-    match sinceIso? with
-    | some s => (s!"WHERE timestamp >= ?1{scopeSql}", #[s, toString limit])
-    | none => (if scopeSql.isEmpty then "" else s!"WHERE 1=1{scopeSql}", #[toString limit])
-  let limParam := if sinceIso?.isSome then "?2" else "?1"
+    (callerUserId : String) (effAdmin : Bool) (qMap : Array (String × String)) : IO (Except String (Array JVal)) := do
+  let (whereSql, baseArgs) := mkUsageWhere sinceIso? callerUserId effAdmin qMap
+  let limParam := s!"?{baseArgs.size + 1}"
+  let args := baseArgs.push (toString limit)
   let sql :=
     "SELECT COALESCE(NULLIF(model,''),'unknown') AS m, COALESCE(MAX(NULLIF(provider,'')),'unknown') AS p, " ++
+    s!"{usageSourceSqlExpr} AS src, " ++
     "COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), " ++
     "COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cost_cents),0) " ++
-    s!"FROM proxy_usage {whereSql} GROUP BY m ORDER BY SUM(input_tokens + output_tokens) DESC LIMIT {limParam};"
-  let mut out : Array JVal := #[]
-  if let .ok rs ← execParamQuery store.missionsDb sql args then
+    s!"FROM proxy_usage {whereSql} GROUP BY m, src ORDER BY SUM(input_tokens + output_tokens) DESC LIMIT {limParam};"
+  match ← execParamQuery store.missionsDb sql args with
+  | .error e => return .error e
+  | .ok rs =>
+    let mut out : Array JVal := #[]
     for i in [1:rs.size] do
       let r := rs[i]!
       let mdl := ((r[0]?).getD "unknown").trimAscii.toString
       let effMdl := if mdl.isEmpty then "unknown" else mdl
       let prov := ((r[1]?).getD "").trimAscii.toString
+      let src := ((r[2]?).getD "router").trimAscii.toString
       let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
-      let totObj := mkTotalsJv (n 2) (n 3) (n 4) (n 5) (n 6) (n 7) (n 8)
+      let totObj := mkTotalsJv (n 3) (n 4) (n 5) (n 6) (n 7) (n 8) (n 9)
       let totPairs := totObj.asObj?.getD #[]
       out := out.push (.obj (#[
         ("key", .str effMdl),
         ("label", .str effMdl),
         ("model", .str effMdl),
         ("provider", if prov.isEmpty || prov == "unknown" then .null else .str prov),
-        ("source", .str "router")
+        ("source", .str (if src.isEmpty then "router" else src))
       ] ++ totPairs))
-  return out
+    return .ok out
 
 def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String))
-    (callerUserId : String := "") (effAdmin : Bool := true) : IO JVal := do
+    (callerUserId : String := "") (effAdmin : Bool := true) : IO (Except (Nat × String) JVal) := do
   let nowSec ← nowEpoch
   let nowIso := formatEpochIso8601Utc nowSec
-  let win := ((qParam? qMap "window").getD "24h").trimAscii.toString
+  let (win, winSecs?) ← match parseUsageWindow (qParam? qMap "window") "24h" with
+    | .ok pair => pure pair
+    | .error msg => return .error (400, msg)
   let compact := ((qParam? qMap "compact").getD "false") == "true"
   let topLimit := Nat.min 50 (Nat.max 1 (((qParam? qMap "top_limit").bind String.toNat?).getD 10))
-  let winSecs? := parseWindowSeconds? win
   let winStartIso? := winSecs?.map (fun s => formatEpochIso8601Utc (if nowSec > s then nowSec - s else 0))
-  let scopeSql := callerUsageScope callerUserId effAdmin
   let sinceJv : JVal := match winStartIso? with | some s => .str s | none => .null
   let dayStartSec := (nowSec / 86400) * 86400
   let todayIso := formatEpochIso8601Utc dayStartSec
   let weekIso := formatEpochIso8601Utc (if nowSec > 604800 then nowSec - 604800 else 0)
+  let dbFail (e : String) : Except (Nat × String) JVal := .error (500, s!"Usage summary query failed: {e}")
 
-  let totals ← queryTotalsSince store winStartIso? scopeSql
-  let todayTotals ← queryTotalsSince store (some todayIso) scopeSql
-  let weekTotals ← queryTotalsSince store (some weekIso) scopeSql
-   let byProvider ← queryGroupedUsageBuckets store "COALESCE(NULLIF(provider,''),'unknown')" winStartIso? topLimit (scopeSql := scopeSql)
-  let byModel ← queryModelUsageBuckets store winStartIso? topLimit scopeSql
-   let byAccount ← queryGroupedUsageBuckets store "COALESCE(NULLIF(account_id,''),'unattributed')" winStartIso? topLimit (scopeSql := scopeSql)
-   let byCaller ← queryGroupedUsageBuckets store "COALESCE(NULLIF(caller_kind,''),'mission')" winStartIso? topLimit (scopeSql := scopeSql)
-   let byPurpose ← queryGroupedUsageBuckets store "COALESCE(NULLIF(purpose,''),'turn')" winStartIso? topLimit (scopeSql := scopeSql)
-  let byMissionAll ← queryGroupedUsageBuckets store "COALESCE(NULLIF(mission_id,''),'')" winStartIso? 1000
-    (nullKeyVal := none) (nullLabelVal := none) (scopeSql := scopeSql)
+  let .ok totals ← queryTotalsSince store winStartIso? callerUserId effAdmin qMap | return dbFail "totals"
+  let .ok todayTotals ← queryTotalsSince store (some todayIso) callerUserId effAdmin qMap | return dbFail "today"
+  let .ok weekTotals ← queryTotalsSince store (some weekIso) callerUserId effAdmin qMap | return dbFail "week"
+  let .ok bySource ← queryGroupedUsageBuckets store usageSourceSqlExpr winStartIso? topLimit callerUserId effAdmin qMap
+    (labelExpr? := some "CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 'Harness' ELSE 'Router' END")
+    | return dbFail "by_source"
+  let .ok byRoute ← queryGroupedUsageBuckets store
+    "CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 'harness_direct' ELSE 'proxy' END"
+    winStartIso? topLimit callerUserId effAdmin qMap
+    (labelExpr? := some "CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 'Harness direct' ELSE 'Proxy' END")
+    | return dbFail "by_route"
+  let .ok byBackend ← queryGroupedUsageBuckets store "COALESCE(NULLIF(m.backend,''), 'proxy')" winStartIso? topLimit callerUserId effAdmin qMap
+    (fromClause := "proxy_usage LEFT JOIN missions m ON m.id = proxy_usage.mission_id")
+    | return dbFail "by_backend"
+  let .ok byApiKey ← queryGroupedUsageBuckets store "proxy_usage.api_key_id" winStartIso? topLimit callerUserId effAdmin qMap
+    (labelExpr? := some "COALESCE(NULLIF(proxy_usage.api_key_name,''), proxy_usage.api_key_id)")
+    (extraWhereSql := " AND COALESCE(proxy_usage.api_key_id,'')<>''")
+    | return dbFail "by_api_key"
+  let .ok byProvider ← queryGroupedUsageBuckets store "COALESCE(NULLIF(proxy_usage.provider,''),'unknown')" winStartIso? topLimit callerUserId effAdmin qMap
+    | return dbFail "by_provider"
+  let .ok byModel ← queryModelUsageBuckets store winStartIso? topLimit callerUserId effAdmin qMap
+    | return dbFail "by_model"
+  let .ok byAccount ← queryGroupedUsageBuckets store "COALESCE(NULLIF(proxy_usage.account_id,''),'unattributed')" winStartIso? topLimit callerUserId effAdmin qMap
+    | return dbFail "by_account"
+  let .ok byCaller ← queryGroupedUsageBuckets store "COALESCE(NULLIF(proxy_usage.caller_kind,''),'mission')" winStartIso? topLimit callerUserId effAdmin qMap
+    | return dbFail "by_caller_kind"
+  let .ok byPurpose ← queryGroupedUsageBuckets store "COALESCE(NULLIF(proxy_usage.purpose,''),'turn')" winStartIso? topLimit callerUserId effAdmin qMap
+    | return dbFail "by_purpose"
+  let .ok byMissionAll ← queryGroupedUsageBuckets store "COALESCE(NULLIF(proxy_usage.mission_id,''),'')" winStartIso? 1000 callerUserId effAdmin qMap
+    (nullKeyVal := none) (nullLabelVal := none)
+    | return dbFail "by_mission"
   let byMission := byMissionAll.toList.take topLimit |>.toArray
   let byRootMission ← rollupByRootMission store byMissionAll topLimit
 
-  let (wSql, dArgs) := match winStartIso? with
-    | some s => (s!"WHERE timestamp >= ?1{scopeSql}", #[s])
-    | none => (if scopeSql.isEmpty then "" else s!"WHERE 1=1{scopeSql}", #[])
-  let effWhere := if winStartIso?.isSome then wSql else if scopeSql.isEmpty then "" else s!"WHERE 1=1{scopeSql}"
+  let (effWhere, dArgs) := mkUsageWhere winStartIso? callerUserId effAdmin qMap
   let dayLimit : Nat :=
     match winSecs? with
     | some s => Nat.min 366 (Nat.max 1 ((s.toNat + 86399) / 86400 + 1))
     | none => 14
   let mut dayCallers : Array (String × Array (String × JVal)) := #[]
-  if let .ok dcrs ← execParamQuery store.missionsDb
-      s!"SELECT substr(timestamp,1,10) AS d, COALESCE(NULLIF(caller_kind,''),'mission') AS ck, COUNT(*) FROM proxy_usage {effWhere} GROUP BY d, ck;"
-      dArgs then
-    for i in [1:dcrs.size] do
-      let r := dcrs[i]!
-      let d := ((r[0]?).getD "").trimAscii.toString
-      let ck := ((r[1]?).getD "mission").trimAscii.toString
-      let c := ((r[2]?).bind String.toNat?).getD 0
-      if !d.isEmpty && c > 0 then
-        match dayCallers.findIdx? (fun (dk, _) => dk == d) with
-        | some idx =>
-          let (_, cur) := dayCallers[idx]!
-          dayCallers := dayCallers.set! idx (d, cur.push (ck, JVal.nat c))
-        | none =>
-          dayCallers := dayCallers.push (d, #[(ck, JVal.nat c)])
+  let .ok dcrs ← execParamQuery store.missionsDb
+      s!"SELECT substr(proxy_usage.timestamp,1,10) AS d, COALESCE(NULLIF(proxy_usage.caller_kind,''),'mission') AS ck, COUNT(*) FROM proxy_usage {effWhere} GROUP BY d, ck;"
+      dArgs | return dbFail "day_callers"
+  for i in [1:dcrs.size] do
+    let r := dcrs[i]!
+    let d := ((r[0]?).getD "").trimAscii.toString
+    let ck := ((r[1]?).getD "mission").trimAscii.toString
+    let c := ((r[2]?).bind String.toNat?).getD 0
+    if !d.isEmpty && c > 0 then
+      match dayCallers.findIdx? (fun (dk, _) => dk == d) with
+      | some idx =>
+        let (_, cur) := dayCallers[idx]!
+        dayCallers := dayCallers.set! idx (d, cur.push (ck, JVal.nat c))
+      | none =>
+        dayCallers := dayCallers.push (d, #[(ck, JVal.nat c)])
 
   let mut byDay : Array JVal := #[]
-  if let .ok drs ← execParamQuery store.missionsDb
-      s!"SELECT substr(timestamp,1,10) AS d, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cost_cents),0) FROM proxy_usage {effWhere} GROUP BY d ORDER BY d DESC LIMIT {dayLimit};"
-      dArgs then
-    for i in [1:drs.size] do
-      let r := drs[i]!
-      let dKey := ((r[0]?).getD "")
-      let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
-      let dayTot := mkTotalsJv (n 1) (n 2) (n 3) (n 4) (n 5) (n 6) (n 7)
-      let dayPairs := dayTot.asObj?.getD #[]
-      let ckPairs := (dayCallers.find? (fun (dk, _) => dk == dKey)).map (·.2) |>.getD #[]
-      byDay := byDay.push (.obj (#[
-        ("day", .str dKey),
-        ("router_requests", JVal.nat (n 1)),
-        ("by_caller_kind", .obj ckPairs),
-        ("totals", dayTot)
-      ] ++ dayPairs))
+  let .ok drs ← execParamQuery store.missionsDb
+      s!"SELECT substr(proxy_usage.timestamp,1,10) AS d, COUNT(*), COALESCE(SUM(proxy_usage.input_tokens),0), COALESCE(SUM(proxy_usage.output_tokens),0), COALESCE(SUM(proxy_usage.cache_read_tokens),0), COALESCE(SUM(proxy_usage.cache_creation_tokens),0), COALESCE(SUM(proxy_usage.reasoning_tokens),0), COALESCE(SUM(proxy_usage.cost_cents),0), COALESCE(SUM(CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 0 ELSE 1 END),0) FROM proxy_usage {effWhere} GROUP BY d ORDER BY d DESC LIMIT ?{dArgs.size + 1};"
+      (dArgs.push (toString dayLimit)) | return dbFail "by_day"
+  for i in [1:drs.size] do
+    let r := drs[i]!
+    let dKey := ((r[0]?).getD "")
+    let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
+    let dayTot := mkTotalsJv (n 1) (n 2) (n 3) (n 4) (n 5) (n 6) (n 7)
+    let dayPairs := dayTot.asObj?.getD #[]
+    let ckPairs := (dayCallers.find? (fun (dk, _) => dk == dKey)).map (·.2) |>.getD #[]
+    byDay := byDay.push (.obj (#[
+      ("day", .str dKey),
+      ("router_requests", JVal.nat (n 8)),
+      ("by_caller_kind", .obj ckPairs),
+      ("totals", dayTot)
+    ] ++ dayPairs))
 
   let mut byHour : Array JVal := #[]
   let mut recent : Array JVal := #[]
   if !compact then
     let mut hourCallers : Array (String × Array (String × JVal)) := #[]
-    if let .ok hcrs ← execParamQuery store.missionsDb
-        s!"SELECT substr(timestamp,1,13) AS h, COALESCE(NULLIF(caller_kind,''),'mission') AS ck, COUNT(*) FROM proxy_usage {effWhere} GROUP BY h, ck;"
-        dArgs then
-      for i in [1:hcrs.size] do
-        let r := hcrs[i]!
-        let h := ((r[0]?).getD "").trimAscii.toString
-        let ck := ((r[1]?).getD "mission").trimAscii.toString
-        let c := ((r[2]?).bind String.toNat?).getD 0
-        if !h.isEmpty && c > 0 then
-          match hourCallers.findIdx? (fun (hk, _) => hk == h) with
-          | some idx =>
-            let (_, cur) := hourCallers[idx]!
-            hourCallers := hourCallers.set! idx (h, cur.push (ck, JVal.nat c))
-          | none =>
-            hourCallers := hourCallers.push (h, #[(ck, JVal.nat c)])
-    if let .ok hrs ← execParamQuery store.missionsDb
-        s!"SELECT substr(timestamp,1,13) AS h, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cost_cents),0) FROM proxy_usage {effWhere} GROUP BY h ORDER BY h DESC LIMIT 168;"
-        dArgs then
-      for i in [1:hrs.size] do
-        let r := hrs[i]!
-        let hKey := ((r[0]?).getD "")
-        let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
-        let hourTot := mkTotalsJv (n 1) (n 2) (n 3) (n 4) (n 5) (n 6) (n 7)
-        let hourPairs := hourTot.asObj?.getD #[]
-        let ckPairs := (hourCallers.find? (fun (hk, _) => hk == hKey)).map (·.2) |>.getD #[]
-        byHour := byHour.push (.obj (#[
-          ("hour", .str hKey),
-          ("router_requests", JVal.nat (n 1)),
-          ("by_caller_kind", .obj ckPairs)
-        ] ++ hourPairs))
-    if let .ok rrs ← execParamQuery store.missionsDb
-        s!"SELECT timestamp, COALESCE(mission_id,''), COALESCE(provider,''), COALESCE(account_id,''), model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, reasoning_tokens, cost_cents, COALESCE(caller_kind,''), COALESCE(purpose,'') FROM proxy_usage {effWhere} ORDER BY id DESC LIMIT 25;"
-        dArgs then
-      for i in [1:rrs.size] do
-        let r := rrs[i]!
-        let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
-        let inp := n 5; let outT := n 6; let cr := n 7; let cc := n 8; let re := n 9; let cost := n 10
-        let mid := (r[1]?).getD ""
-        let aid := (r[3]?).getD ""
-        recent := recent.push (.obj #[
-          ("timestamp", .str ((r[0]?).getD nowIso)),
-          ("source", .str "proxy"),
-          ("mission_id", if mid.isEmpty then .null else .str mid),
-          ("mission_title", .null),
-          ("backend", .str "proxy"),
-          ("provider", .str ((r[2]?).getD "unknown")),
-          ("account_id", if aid.isEmpty then .null else .str aid),
-          ("account_label", .null),
-          ("account_bound", .bool (!aid.isEmpty)),
-          ("model", .str ((r[4]?).getD "")),
-          ("api_key_id", .null),
-          ("api_key_name", .null),
-          ("caller_kind", .str ((r[11]?).getD "mission")),
-          ("purpose", .str ((r[12]?).getD "turn")),
-          ("input_tokens", JVal.nat inp),
-          ("output_tokens", JVal.nat outT),
-          ("cache_read_tokens", JVal.nat cr),
-          ("cache_creation_tokens", JVal.nat cc),
-          ("reasoning_tokens", JVal.nat re),
-          ("total_tokens", JVal.nat (inp + outT + cr + cc + re)),
-          ("recorded_cost_cents", JVal.nat cost),
-          ("estimated_cost_cents", JVal.nat cost)
-        ])
+    let .ok hcrs ← execParamQuery store.missionsDb
+        s!"SELECT substr(proxy_usage.timestamp,1,13) AS h, COALESCE(NULLIF(proxy_usage.caller_kind,''),'mission') AS ck, COUNT(*) FROM proxy_usage {effWhere} GROUP BY h, ck;"
+        dArgs | return dbFail "hour_callers"
+    for i in [1:hcrs.size] do
+      let r := hcrs[i]!
+      let h := ((r[0]?).getD "").trimAscii.toString
+      let ck := ((r[1]?).getD "mission").trimAscii.toString
+      let c := ((r[2]?).bind String.toNat?).getD 0
+      if !h.isEmpty && c > 0 then
+        match hourCallers.findIdx? (fun (hk, _) => hk == h) with
+        | some idx =>
+          let (_, cur) := hourCallers[idx]!
+          hourCallers := hourCallers.set! idx (h, cur.push (ck, JVal.nat c))
+        | none =>
+          hourCallers := hourCallers.push (h, #[(ck, JVal.nat c)])
+    let .ok hrs ← execParamQuery store.missionsDb
+        s!"SELECT substr(proxy_usage.timestamp,1,13) AS h, COUNT(*), COALESCE(SUM(proxy_usage.input_tokens),0), COALESCE(SUM(proxy_usage.output_tokens),0), COALESCE(SUM(proxy_usage.cache_read_tokens),0), COALESCE(SUM(proxy_usage.cache_creation_tokens),0), COALESCE(SUM(proxy_usage.reasoning_tokens),0), COALESCE(SUM(proxy_usage.cost_cents),0), COALESCE(SUM(CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 0 ELSE 1 END),0) FROM proxy_usage {effWhere} GROUP BY h ORDER BY h DESC LIMIT 168;"
+        dArgs | return dbFail "by_hour"
+    for i in [1:hrs.size] do
+      let r := hrs[i]!
+      let hKey := ((r[0]?).getD "")
+      let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
+      let hourTot := mkTotalsJv (n 1) (n 2) (n 3) (n 4) (n 5) (n 6) (n 7)
+      let hourPairs := hourTot.asObj?.getD #[]
+      let ckPairs := (hourCallers.find? (fun (hk, _) => hk == hKey)).map (·.2) |>.getD #[]
+      byHour := byHour.push (.obj (#[
+        ("hour", .str hKey),
+        ("router_requests", JVal.nat (n 8)),
+        ("by_caller_kind", .obj ckPairs)
+      ] ++ hourPairs))
+    let .ok rrs ← execParamQuery store.missionsDb
+        s!"SELECT proxy_usage.timestamp, COALESCE(proxy_usage.mission_id,''), COALESCE(proxy_usage.provider,''), COALESCE(proxy_usage.account_id,''), proxy_usage.model, proxy_usage.input_tokens, proxy_usage.output_tokens, proxy_usage.cache_read_tokens, proxy_usage.cache_creation_tokens, proxy_usage.reasoning_tokens, proxy_usage.cost_cents, COALESCE(proxy_usage.caller_kind,''), COALESCE(proxy_usage.purpose,''), COALESCE(NULLIF(m.backend,''), 'proxy'), COALESCE(proxy_usage.api_key_id,''), COALESCE(proxy_usage.api_key_name,'') FROM proxy_usage LEFT JOIN missions m ON m.id = proxy_usage.mission_id {effWhere} ORDER BY proxy_usage.id DESC LIMIT 25;"
+        dArgs | return dbFail "recent"
+    for i in [1:rrs.size] do
+      let r := rrs[i]!
+      let n (idx : Nat) := ((r[idx]?).bind String.toNat?).getD 0
+      let inp := n 5; let outT := n 6; let cr := n 7; let cc := n 8; let re := n 9; let cost := n 10
+      let mid := (r[1]?).getD ""
+      let aid := (r[3]?).getD ""
+      let bkd := ((r[13]?).getD "proxy").trimAscii.toString
+      let akId := ((r[14]?).getD "").trimAscii.toString
+      let akName := ((r[15]?).getD "").trimAscii.toString
+      let srcStr := if aid.startsWith "native:" then "harness" else "router"
+      recent := recent.push (.obj #[
+        ("timestamp", .str ((r[0]?).getD nowIso)),
+        ("source", .str srcStr),
+        ("mission_id", if mid.isEmpty then .null else .str mid),
+        ("mission_title", .null),
+        ("backend", .str (if bkd.isEmpty then "proxy" else bkd)),
+        ("provider", .str ((r[2]?).getD "unknown")),
+        ("account_id", if aid.isEmpty then .null else .str aid),
+        ("account_label", .null),
+        ("account_bound", .bool (!aid.isEmpty)),
+        ("model", .str ((r[4]?).getD "")),
+        ("api_key_id", if akId.isEmpty then .null else .str akId),
+        ("api_key_name", if akId.isEmpty || akName.isEmpty then .null else .str akName),
+        ("caller_kind", .str ((r[11]?).getD "mission")),
+        ("purpose", .str ((r[12]?).getD "turn")),
+        ("input_tokens", JVal.nat inp),
+        ("output_tokens", JVal.nat outT),
+        ("cache_read_tokens", JVal.nat cr),
+        ("cache_creation_tokens", JVal.nat cc),
+        ("reasoning_tokens", JVal.nat re),
+        ("total_tokens", JVal.nat (inp + outT + cr + cc + re)),
+        ("recorded_cost_cents", JVal.nat cost),
+        ("estimated_cost_cents", JVal.nat cost)
+      ])
 
-  let totPairs := totals.asObj?.getD #[]
-  let bySource : Array JVal :=
-    if totals.fieldNat? "events" == some 0 then #[]
-    else #[.obj (#[("key", .str "router"), ("label", .str "Router")] ++ totPairs)]
-  let byRoute : Array JVal :=
-    if totals.fieldNat? "events" == some 0 then #[]
-    else #[.obj (#[("key", .str "proxy"), ("label", .str "Proxy")] ++ totPairs)]
-
-  return .obj #[
+  return .ok (.obj #[
     ("window", .str win),
     ("window_start", sinceJv),
     ("since", sinceJv),
@@ -2920,11 +3819,11 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
     ("this_week", weekTotals),
     ("by_source", .arr bySource),
     ("by_route", .arr byRoute),
-    ("by_backend", .arr #[]),
+    ("by_backend", .arr byBackend),
     ("by_provider", .arr byProvider),
     ("by_account", .arr byAccount),
     ("by_model", .arr byModel),
-    ("by_api_key", .arr #[]),
+    ("by_api_key", .arr byApiKey),
     ("by_caller_kind", .arr byCaller),
     ("by_purpose", .arr byPurpose),
     ("by_mission", .arr byMission),
@@ -2933,13 +3832,13 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
     ("by_hour", .arr byHour),
     ("recent", .arr recent),
     ("filters_available", .obj #[
-      ("backends", .arr #[.str "claudecode", .str "codex", .str "opencode", .str "pi", .str "antigravity"]),
+      ("backends", .arr (byBackend.filterMap (fun b => b.field? "key"))),
       ("providers", .arr (byProvider.filterMap (fun b => b.field? "key"))),
       ("models", .arr (byModel.filterMap (fun b => b.field? "key"))),
       ("caller_kinds", .arr (byCaller.filterMap (fun b => b.field? "key"))),
-      ("api_keys", .arr #[])
+      ("api_keys", .arr (byApiKey.filterMap (fun b => b.field? "key")))
     ])
-  ]
+  ])
 
 /-! ## CLIProxy Login Flow (`/api/ai/providers/cli-proxy-login*`) -/
 
@@ -2982,11 +3881,13 @@ def matchesProviderHealthKey (hps : Array HydratedProvider) (hp : HydratedProvid
     !hps.any (fun other => other.id == k && other.id != hp.id))
 
 private structure AccountOutcomeSummary where
-  accountId : String
-  totalCount : Nat := 0
-  okCount : Nat := 0
-  latestId : Nat := 0
-  latestStatus : String := ""
+  accountId        : String
+  totalCount       : Nat := 0
+  okCount          : Nat := 0
+  rateLimitCount   : Nat := 0
+  errorCount       : Nat := 0
+  latestId         : Nat := 0
+  latestStatus     : String := ""
   latestHttpStatus : Nat := 0
   deriving Inhabited
 
@@ -3006,18 +3907,23 @@ private def latestProxyOutcomeId (store : CoreStore) : IO Nat := do
   | .ok rows => return ((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0
   | .error _ => return 0
 
-/-- Atomically load per-account request-outcome counts and latest outcome status from `proxy_outcomes`
-    in a single SQLite statement so concurrent inserts cannot split aggregate vs latest-row snapshots. -/
-private def loadAccountOutcomeSummaries (store : CoreStore) : IO (Array AccountOutcomeSummary) := do
+/-- Atomically load caller-scoped per-account request-outcome counts and latest outcome status
+    from `proxy_outcomes` in a single SQLite statement so concurrent inserts cannot split
+    aggregate vs latest-row snapshots (`HTTP-08`/`R8`). -/
+private def loadAccountOutcomeSummaries (store : CoreStore)
+    (callerUserId : String := "") (effAdmin : Bool := true) : IO (Array AccountOutcomeSummary) := do
+  let scope := callerOutcomeScope callerUserId effAdmin 1
   let .ok rows ← execParamQuery store.missionsDb
       ("WITH agg AS (" ++
        "  SELECT account_id, COUNT(*) AS cnt, " ++
        "    COALESCE(SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END), 0) AS ok_cnt, " ++
+       "    COALESCE(SUM(CASE WHEN status='rate_limited_or_quota' OR http_status=429 THEN 1 ELSE 0 END), 0) AS rl_cnt, " ++
+       "    COALESCE(SUM(CASE WHEN status<>'ok' THEN 1 ELSE 0 END), 0) AS err_cnt, " ++
        "    MAX(id) AS max_id " ++
-       "  FROM proxy_outcomes WHERE COALESCE(account_id,'') <> '' GROUP BY account_id" ++
+       s!"  FROM proxy_outcomes WHERE COALESCE(account_id,'') <> '' AND COALESCE(superseded,0)=0{scope.clause} GROUP BY account_id" ++
        ") " ++
-       "SELECT a.account_id, a.cnt, a.ok_cnt, a.max_id, COALESCE(p.status,''), COALESCE(p.http_status,0) " ++
-       "FROM agg a JOIN proxy_outcomes p ON p.id = a.max_id;") #[]
+       "SELECT a.account_id, a.cnt, a.ok_cnt, a.rl_cnt, a.err_cnt, a.max_id, COALESCE(p.status,''), COALESCE(p.http_status,0) " ++
+       "FROM agg a JOIN proxy_outcomes p ON p.id = a.max_id;") scope.args
     | return #[]
   if rows.size ≤ 1 then return #[]
   let mut out : Array AccountOutcomeSummary := Array.mkEmpty (rows.size - 1)
@@ -3027,11 +3933,14 @@ private def loadAccountOutcomeSummaries (store : CoreStore) : IO (Array AccountO
     if !aid.isEmpty then
       let tot := ((r[1]?).bind String.toNat?).getD 0
       let okc := ((r[2]?).bind String.toNat?).getD 0
-      let lid := ((r[3]?).bind String.toNat?).getD 0
-      let lst := ((r[4]?).getD "").trimAscii.toString
-      let lhttp := ((r[5]?).bind String.toNat?).getD 0
+      let rlc := ((r[3]?).bind String.toNat?).getD 0
+      let errc := ((r[4]?).bind String.toNat?).getD 0
+      let lid := ((r[5]?).bind String.toNat?).getD 0
+      let lst := ((r[6]?).getD "").trimAscii.toString
+      let lhttp := ((r[7]?).bind String.toNat?).getD 0
       out := out.push {
         accountId := aid, totalCount := tot, okCount := okc,
+        rateLimitCount := rlc, errorCount := errc,
         latestId := lid, latestStatus := lst, latestHttpStatus := lhttp
       }
   return out
@@ -3121,13 +4030,21 @@ def loginRejected (hub : ProviderRuntimeHub) (providerId : String) : IO Bool := 
   return (entries.find? (fun e => e.providerId == providerId)).any
     (fun e => usagePayloadIsReauth e.payload)
 
-/-- The login of this provider is known to be refused: by its last usage probe, or by the
-    last real request the proxy sent with it. When CLIProxyAPI holds the login the proxy's
-    evidence is per provider type (`cliproxyapi:<type>` or `cliproxyapi:antigravity:<model>`):
-    it reports a refusal only when no login of that type could serve, and one success clears it. -/
+/-- True when a legacy Core-owned OAuth refresh token was permanently rejected (`invalid_grant`)
+    and persisted via `rejected_oauth_refresh_fingerprint`, surviving Core restarts (`PROV10`). -/
+def hasPersistedRejectedRefresh (hp : HydratedProvider) : Bool :=
+  !hp.rejectedRefreshFingerprint.isEmpty && !hp.oauthRefreshToken.isEmpty &&
+  hp.rejectedRefreshFingerprint == anthropicRefreshTokenFingerprint hp.oauthRefreshToken
+
+/-- The login of this provider is known to be refused: by its last usage probe, by a persisted
+    permanently rejected OAuth refresh fingerprint, or by the last real request the proxy sent
+    with it. When CLIProxyAPI holds the login the proxy's evidence is per provider type
+    (`cliproxyapi:<type>` or `cliproxyapi:antigravity:<model>`): it reports a refusal only when
+    no login of that type could serve, and one success clears it. -/
 def loginRejectedFor (hub : ProviderRuntimeHub) (store : CoreStore) (hp : HydratedProvider)
     (hps? : Option (Array HydratedProvider) := none)
     (authHealthRows? : Option (Array (String × String)) := none) : IO Bool := do
+  if hasPersistedRejectedRefresh hp then return true
   if ← loginRejected hub hp.id then return true
   let rows ← match authHealthRows? with
     | some rs => pure rs
@@ -3144,160 +4061,267 @@ def reconcileCliLoginCompletion
   let files ← scanCliProxyAuthFiles
   let providers ← loadHydratedProviders store workingDir
   let target? := sess.targetProvId?.bind (fun id => providers.find? (fun hp => hp.id == id))
-  let targetTypeUnique (hp : HydratedProvider) : Bool :=
-    (files.filter (fun f => !f.disabled && !f.accessToken.isEmpty &&
-      f.fileName != hp.oauthFile && providerTypeMatchesAuthType hp.providerType f.authType)).size == 1
+  let beforeFileNames := sess.beforeFiles.map Prod.fst
+  let otherBoundFileNames : Array String :=
+    let isOtherConfigured (p : HydratedProvider) : Bool :=
+      !p.oauthFile.isEmpty &&
+      (beforeFileNames.contains p.oauthFile || !p.id.startsWith "cliproxyapi:")
+    match target? with
+    | some hp =>
+      providers.filterMap fun p =>
+        if p.id != hp.id && isOtherConfigured p then some p.oauthFile else none
+    | none =>
+      providers.filterMap fun p => if isOtherConfigured p then some p.oauthFile else none
+  let newTypedFiles := files.filter fun f =>
+    f.authType == sess.authFileType && !f.disabled && !f.accessToken.isEmpty &&
+    !(sess.beforeFiles.contains (f.fileName, f.fingerprint))
+  let newlyCreatedUnownedFiles := newTypedFiles.filter fun f =>
+    !beforeFileNames.contains f.fileName && !otherBoundFileNames.contains f.fileName
+  let unownedChangedFiles := newTypedFiles.filter fun f =>
+    !otherBoundFileNames.contains f.fileName
+  let emailConflictFor (hp : HydratedProvider) (f : CliAuthFileInfo) : Bool :=
+    let exp := hp.accountEmail.trimAscii.toString.toLower
+    let got := f.email.trimAscii.toString.toLower
+    !exp.isEmpty && !got.isEmpty && exp != got
   let candidate (f : CliAuthFileInfo) : Bool :=
     f.authType == sess.authFileType && !f.disabled && !f.accessToken.isEmpty &&
     !(sess.beforeFiles.contains (f.fileName, f.fingerprint)) &&
     match sess.routedFile?, target? with
     | some file, some hp => f.fileName == file && accountRoutingFile providers hp == file
     | some _, none => false
-    | none, none => sess.targetProvId?.isNone
+    | none, none => sess.targetProvId?.isNone && !otherBoundFileNames.contains f.fileName
     | none, some hp =>
       if sess.authFileType == "codex" then accountRoutingFile providers hp == f.fileName else
         let typeOk := providerTypeMatchesAuthType hp.providerType f.authType
-        let idOk := f.prefixId == hp.id || f.accountId == hp.id
+        let idOk := f.prefixId == hp.id || f.sandboxedProviderId == hp.id || f.accountId == hp.id
         let emailOk := !hp.accountEmail.isEmpty && !f.email.isEmpty && hp.accountEmail.toLower == f.email.toLower
-        let sidecarOk := targetTypeUnique hp &&
+        let sidecarOk := unownedChangedFiles.size == 1 && !otherBoundFileNames.contains f.fileName &&
           (f.prefixId == s!"cliproxyapi:{hp.providerType}" || f.accountId == s!"cliproxyapi:{hp.providerType}" ||
             f.prefixId.isEmpty && f.accountId.isEmpty)
         typeOk && (idOk || emailOk || sidecarOk)
-  let visible := files.any candidate
+  let matchedFiles := files.filter candidate
+  let directFileConflict? : Option (HydratedProvider × CliAuthFileInfo) :=
+    target?.bind fun hp =>
+      match sess.routedFile? with
+      | some file =>
+        (newTypedFiles.find? (fun f => f.fileName == file && emailConflictFor hp f)).map (fun f => (hp, f))
+      | none =>
+        let ownConflict? := newTypedFiles.find? fun f =>
+          emailConflictFor hp f &&
+          (f.fileName == hp.oauthFile || f.prefixId == hp.id || f.sandboxedProviderId == hp.id || f.accountId == hp.id)
+        let createdConflict? := newlyCreatedUnownedFiles.find? (emailConflictFor hp)
+        (ownConflict?.orElse (fun _ => createdConflict?)).map (fun f => (hp, f))
+  let conflictingTargetFile? : Option (HydratedProvider × CliAuthFileInfo) :=
+    directFileConflict?.orElse fun _ =>
+      target?.bind fun hp =>
+        (matchedFiles.find? (emailConflictFor hp)).map (fun f => (hp, f))
   let mut result := { sess with status := "completing", completionStartedSec? := some started }
-  if visible then
+  if let some (hp, badFile) := conflictingTargetFile? then
+    -- Only disable a brand-new unowned conflicting file created during this session; NEVER disable
+    -- any pre-existing file or any sibling account's live credential (`PROV11`).
+    if sess.routedFile?.isNone && badFile.fileName != hp.oauthFile &&
+        !beforeFileNames.contains badFile.fileName && !otherBoundFileNames.contains badFile.fileName then
+      if let some mgmtKey ← resolveCliProxyMgmtKey? then
+        let mgmtBase ← resolveCliProxyBaseUrl
+        discard <| sendJsonRequest "PATCH" s!"{mgmtBase}/v0/management/auth-files/status"
+          (some mgmtKey) (some (.obj #[("name", .str badFile.fileName), ("disabled", .bool true)])) #[] 2000 65536
+    result := {
+      result with
+      status := "failed"
+      message? := some s!"Reconnected account email ({badFile.email}) does not match target account ({hp.accountEmail}); refusing to overwrite account binding."
+    }
+  else if matchedFiles.size > 1 then
+    result := {
+      result with
+      status := "failed"
+      message? := some "Multiple new credentials appeared for this provider; refusing ambiguous account binding. Try reconnecting again."
+    }
+  else if matchedFiles.size == 1 then
+    let newFile := matchedFiles[0]!
     let affected := match target? with
       | some hp => #[hp]
       | none => providers.filter (fun hp => providerTypeMatchesAuthType hp.providerType sess.authFileType)
     let ids := affected.map (·.id)
-    hub.mu.atomically do
-      modify fun st => { st with
-        usageGeneration := st.usageGeneration + 1
-        usageEntries := (st.usageEntries.filter (fun e => !ids.contains e.providerId)).map (fun e => { e with refreshing := false })
-      }
     let providerType := (affected[0]?.map (·.providerType)).getD
       (if sess.authFileType == "claude" then "anthropic" else if sess.authFileType == "codex" then "openai" else sess.authFileType)
-    let matchedFile? := files.find? candidate
-    if let (some hp, some newFile) := (target?, matchedFile?) then
-      if !hp.oauthFile.isEmpty && newFile.fileName != hp.oauthFile &&
-          files.any (fun f => f.fileName == hp.oauthFile && !f.disabled) then
-        if let some mgmtKey ← resolveCliProxyMgmtKey? then
-          let mgmtBase ← resolveCliProxyBaseUrl
-          discard <| sendJsonRequest "PATCH" s!"{mgmtBase}/v0/management/auth-files/status"
-            (some mgmtKey) (some (.obj #[("name", .str hp.oauthFile), ("disabled", .bool true)])) #[] 2000 65536
+    let matchedFile? := some newFile
     let mut completedProvId := sess.targetProvId?.getD ""
-    if sess.targetProvId?.isNone && sess.authFileType == "antigravity" then
-      if let some newFile := matchedFile? then
+    let mut bindingOk := true
+    let mut bindingErr := ""
+    match target? with
+    | some hp =>
+      let cleanEmail :=
+        if !hp.accountEmail.trimAscii.isEmpty then hp.accountEmail.trimAscii.toString
+        else newFile.email.trimAscii.toString
+      let dbBound ←
+        if (← getAIProvider? store hp.id).isSome then
+          match ← bindAIProviderAuthFile store hp.id newFile.fileName cleanEmail (formatEpochIso8601Utc now) with
+          | .ok ok => pure ok
+          | .error e =>
+            bindingOk := false
+            bindingErr := s!"Failed to persist provider credential binding ({e})."
+            pure false
+        else
+          pure false
+      let legBound ← bindLegacyAIProviderAuthFile workingDir store.rootDir hp.id newFile.fileName cleanEmail
+      if bindingOk && !dbBound && !legBound && hp.id != fileAccountId providerType newFile.fileName then
+        -- Row is a synthetic/unpersisted row or missing from both stores; persist a durable SQLite binding.
+        match ← upsertAIProvider store {
+          id := hp.id
+          providerType := hp.providerType
+          name := hp.name
+          enabled := hp.enabled
+          baseUrl := hp.baseUrl
+          apiKey := if hp.hasApiKey then hp.apiKey else "cli-proxy-managed"
+          updatedAt := formatEpochIso8601Utc now
+          createdByUserId := hp.createdByUserId
+          cliProxyAuthFile := newFile.fileName
+          accountEmail := cleanEmail
+        } with
+        | .ok () => pure ()
+        | .error e =>
+          bindingOk := false
+          bindingErr := s!"Failed to persist provider credential binding ({e})."
+    | none =>
+      let newProvId := fileAccountId providerType newFile.fileName
+      completedProvId := newProvId
+      let baseName := (lookupProviderMeta providerType).name
+      let cleanEmail := newFile.email.trimAscii.toString
+      let dispName := if cleanEmail.isEmpty then baseName else s!"{baseName} ({cleanEmail})"
+      match ← getAIProvider? store newProvId with
+      | some _ =>
+        match ← bindAIProviderAuthFile store newProvId newFile.fileName cleanEmail (formatEpochIso8601Utc now) with
+        | .ok _ => pure ()
+        | .error e =>
+          bindingOk := false
+          bindingErr := s!"Failed to update provider credential binding ({e})."
+      | none =>
+        match ← upsertAIProvider store {
+          id := newProvId
+          providerType := providerType
+          name := dispName
+          enabled := !newFile.disabled
+          baseUrl := ""
+          apiKey := "cli-proxy-managed"
+          updatedAt := formatEpochIso8601Utc now
+          createdByUserId := sess.userId
+          cliProxyAuthFile := newFile.fileName
+          accountEmail := cleanEmail
+        } with
+        | .ok () => pure ()
+        | .error e =>
+          bindingOk := false
+          bindingErr := s!"Failed to persist new provider account ({e})."
+    if !bindingOk then
+      result := { result with status := "failed", message? := some bindingErr }
+    else
+      let evictIds := if !completedProvId.isEmpty && !ids.contains completedProvId then ids.push completedProvId else ids
+      hub.mu.atomically do
+        modify fun st => { st with
+          usageGenerations := bumpProviderUsageGens st.usageGenerations evictIds
+          usageEntries := st.usageEntries.filter (fun e => !evictIds.contains e.providerId)
+          refreshingProviderIds := st.refreshingProviderIds.filter (fun pid => !evictIds.contains pid)
+          inFlightUsageTasks := st.inFlightUsageTasks.filter (fun (pid, _, _) => !evictIds.contains pid)
+        }
+      if let (some hp, some nf) := (target?, matchedFile?) then
+        if !hp.oauthFile.isEmpty && nf.fileName != hp.oauthFile &&
+            files.any (fun f => f.fileName == hp.oauthFile && !f.disabled) then
+          if let some mgmtKey ← resolveCliProxyMgmtKey? then
+            let mgmtBase ← resolveCliProxyBaseUrl
+            discard <| sendJsonRequest "PATCH" s!"{mgmtBase}/v0/management/auth-files/status"
+              (some mgmtKey) (some (.obj #[("name", .str hp.oauthFile), ("disabled", .bool true)])) #[] 2000 65536
+      if sess.targetProvId?.isNone && sess.authFileType == "antigravity" then
         if let some mgmtKey ← resolveCliProxyMgmtKey? then
           let mgmtBase ← resolveCliProxyBaseUrl
           discard <| AccountVpnSidecar.alternativeRouterAccess mgmtBase mgmtKey newFile.fileName (some false)
-    if sess.targetProvId?.isNone && !sess.userId.isEmpty then
-      if let some newFile := matchedFile? then
-        let newProvId := fileAccountId providerType newFile.fileName
-        completedProvId := newProvId
-        if (← getAIProvider? store newProvId).isNone then
-          let baseName := (lookupProviderMeta providerType).name
-          let cleanEmail := newFile.email.trimAscii.toString
-          let dispName := if cleanEmail.isEmpty then baseName else s!"{baseName} ({cleanEmail})"
-          discard <| upsertAIProvider store {
-            id := newProvId
-            providerType := providerType
-            name := dispName
-            enabled := !newFile.disabled
-            baseUrl := ""
-            apiKey := "cli-proxy-managed"
-            updatedAt := formatEpochIso8601Utc now
-            createdByUserId := sess.userId
-          }
-    let sessIsAdmin : Bool ←
-      if sess.userId.isEmpty then pure true
-      else match ← getUserById? store sess.userId with
-        | some u => pure (u.role == "admin")
-        | none => pure false
-    let typeKey := s!"cliproxyapi:{providerType}"
-    let typePrefix := s!"{typeKey}:"
-    -- On targeted reconnects, clear only the reconnected row; on untargeted "Add subscription"
-    -- logins, clear ONLY the newly created/matched file's row (never sweeping unrelated existing
-    -- accounts, 64-hex `fileAccountId` rows, or `TOS_VIOLATION`-banned sibling accounts).
-    let mut oauthRowIds : Array String :=
-      match target? with
-      | some hp =>
-        if hp.hasOAuth && !hp.hasApiKey then #[hp.id] else #[]
-      | none =>
-        match matchedFile? with
-        | some nf =>
-          let linked := providers.filter (fun hp =>
-            hp.hasOAuth && !hp.hasApiKey &&
-            (hp.oauthFile == nf.fileName || hp.boundOauthFile == nf.fileName))
-          let linkedIds := linked.map (·.id)
-          let nfId := fileAccountId providerType nf.fileName
-          if linkedIds.contains nfId then linkedIds else linkedIds.push nfId
-        | none => #[]
-    if !completedProvId.isEmpty && !oauthRowIds.contains completedProvId then
-      oauthRowIds := oauthRowIds.push completedProvId
-    let targetedCodex := sess.authFileType == "codex" && sess.targetProvId?.isSome
-    if targetedCodex then
-      if let some file := matchedFile? then
-        let fId := fileAccountId providerType file.fileName
+      let sessIsAdmin : Bool ←
+        if sess.userId.isEmpty then pure true
+        else match ← getUserById? store sess.userId with
+          | some u => pure (u.role == "admin")
+          | none => pure false
+      let typeKey := s!"cliproxyapi:{providerType}"
+      let typePrefix := s!"{typeKey}:"
+      -- On targeted reconnects, clear only the reconnected row; on untargeted "Add subscription"
+      -- logins, clear ONLY the newly created/matched file's row (never sweeping unrelated existing
+      -- accounts, 64-hex `fileAccountId` rows, or `TOS_VIOLATION`-banned sibling accounts).
+      let mut oauthRowIds : Array String :=
+        match target? with
+        | some hp =>
+          if hp.hasOAuth && !hp.hasApiKey then #[hp.id] else #[]
+        | none =>
+          match matchedFile? with
+          | some nf =>
+            let linked := providers.filter (fun hp =>
+              hp.hasOAuth && !hp.hasApiKey &&
+              (hp.oauthFile == nf.fileName || hp.boundOauthFile == nf.fileName))
+            let linkedIds := linked.map (·.id)
+            let nfId := fileAccountId providerType nf.fileName
+            if linkedIds.contains nfId then linkedIds else linkedIds.push nfId
+          | none => #[]
+      if !completedProvId.isEmpty && !oauthRowIds.contains completedProvId then
+        oauthRowIds := oauthRowIds.push completedProvId
+      let targetedCodex := sess.authFileType == "codex" && sess.targetProvId?.isSome
+      if targetedCodex then
+        let fId := fileAccountId providerType newFile.fileName
         if !oauthRowIds.contains fId then oauthRowIds := oauthRowIds.push fId
-    let otherRowIds := (providers.filter (fun p => !oauthRowIds.contains p.id)).map (·.id)
-    -- Only non-hash shared pool keys (e.g. `cliproxyapi:antigravity:<model>`) match the shared pool;
-    -- dedicated 64-hex per-file hashes and other providers' row IDs are never wiped cross-tenant.
-    let isSharedPoolKey (k : String) : Bool :=
-      k == typeKey ||
-      (!targetedCodex &&
-        k.startsWith typePrefix &&
-        !isFileAccountHash (k.drop typePrefix.length).toString &&
-        !otherRowIds.contains k)
-    let matchesLoginKey (k : String) : Bool :=
-      oauthRowIds.contains k || isSharedPoolKey k
-    let explicitLoginPrefixes := if targetedCodex then #[] else #[typePrefix]
-    -- Dekker-linearizable fencing: bump `clearSeq` & clear stores FIRST, then sample
-    -- `latestProxyOutcomeId` and advance outcome watermarks, then wipe persisted auth rejections.
-    if sessIsAdmin then
-      let explicitLoginKeys := if oauthRowIds.contains typeKey then oauthRowIds else oauthRowIds.push typeKey
-      clearAccountCooldowns tracker? cooldowns matchesLoginKey
-        (explicitKeys := explicitLoginKeys) (explicitPrefixes := explicitLoginPrefixes)
-        (excludedIds := otherRowIds) (maxOutcomeId := 0)
-        (clearDisabledByProvider := true) (fallbackFence? := some hub.legacyClearFence)
-      let maxOutcomeId ← latestProxyOutcomeId store
-      advanceClearedOutcomeWatermarks tracker? matchesLoginKey explicitLoginKeys maxOutcomeId
-        (fallbackFence? := some hub.legacyClearFence)
-    else
-      if !oauthRowIds.isEmpty then
-        clearAccountCooldowns tracker? cooldowns (fun k => oauthRowIds.contains k)
-          (explicitKeys := oauthRowIds) (maxOutcomeId := 0)
+      let otherRowIds := (providers.filter (fun p => !oauthRowIds.contains p.id)).map (·.id)
+      -- Only non-hash shared pool keys (e.g. `cliproxyapi:antigravity:<model>`) match the shared pool;
+      -- dedicated 64-hex per-file hashes and other providers' row IDs are never wiped cross-tenant.
+      let isSharedPoolKey (k : String) : Bool :=
+        k == typeKey ||
+        (!targetedCodex &&
+          k.startsWith typePrefix &&
+          !isFileAccountHash (k.drop typePrefix.length).toString &&
+          !otherRowIds.contains k)
+      let matchesLoginKey (k : String) : Bool :=
+        oauthRowIds.contains k || isSharedPoolKey k
+      let explicitLoginPrefixes := if targetedCodex then #[] else #[typePrefix]
+      -- Dekker-linearizable fencing: bump `clearSeq` & clear stores FIRST, then sample
+      -- `latestProxyOutcomeId` and advance outcome watermarks, then wipe persisted auth rejections.
+      if sessIsAdmin then
+        let explicitLoginKeys := if oauthRowIds.contains typeKey then oauthRowIds else oauthRowIds.push typeKey
+        clearAccountCooldowns tracker? cooldowns matchesLoginKey
+          (explicitKeys := explicitLoginKeys) (explicitPrefixes := explicitLoginPrefixes)
+          (excludedIds := otherRowIds) (maxOutcomeId := 0)
           (clearDisabledByProvider := true) (fallbackFence? := some hub.legacyClearFence)
         let maxOutcomeId ← latestProxyOutcomeId store
-        advanceClearedOutcomeWatermarks tracker? (fun k => oauthRowIds.contains k) oauthRowIds maxOutcomeId
+        advanceClearedOutcomeWatermarks tracker? matchesLoginKey explicitLoginKeys maxOutcomeId
           (fallbackFence? := some hub.legacyClearFence)
-      clearAccountCooldowns tracker? cooldowns isSharedPoolKey
-        (explicitKeys := #[typeKey]) (explicitPrefixes := explicitLoginPrefixes)
-        (excludedIds := otherRowIds) (maxOutcomeId := 0)
-        (clearDisabledByProvider := false)
-        (fenceAuthAndOutcomes := true)
-        (fallbackFence? := some hub.legacyClearFence)
-      let poolMaxOutcomeId ← latestProxyOutcomeId store
-      advanceClearedOutcomeWatermarks tracker? isSharedPoolKey #[typeKey] poolMaxOutcomeId
-        (fallbackFence? := some hub.legacyClearFence)
-    -- A verified new auth file on disk recovers the shared pool's auth-rejection status too
-    -- (for both admin and member logins), while never touching other tenants' dedicated rows.
-    let existingAuthKeys := (← loadProviderAuthHealthRows store).map Prod.fst
-    for k in existingAuthKeys do
-      if matchesLoginKey k then
+      else
+        if !oauthRowIds.isEmpty then
+          clearAccountCooldowns tracker? cooldowns (fun k => oauthRowIds.contains k)
+            (explicitKeys := oauthRowIds) (maxOutcomeId := 0)
+            (clearDisabledByProvider := true) (fallbackFence? := some hub.legacyClearFence)
+          let maxOutcomeId ← latestProxyOutcomeId store
+          advanceClearedOutcomeWatermarks tracker? (fun k => oauthRowIds.contains k) oauthRowIds maxOutcomeId
+            (fallbackFence? := some hub.legacyClearFence)
+        clearAccountCooldowns tracker? cooldowns isSharedPoolKey
+          (explicitKeys := #[typeKey]) (explicitPrefixes := explicitLoginPrefixes)
+          (excludedIds := otherRowIds) (maxOutcomeId := 0)
+          (clearDisabledByProvider := false)
+          (fenceAuthAndOutcomes := true)
+          (fallbackFence? := some hub.legacyClearFence)
+        let poolMaxOutcomeId ← latestProxyOutcomeId store
+        advanceClearedOutcomeWatermarks tracker? isSharedPoolKey #[typeKey] poolMaxOutcomeId
+          (fallbackFence? := some hub.legacyClearFence)
+      -- A verified new auth file on disk recovers the shared pool's auth-rejection status too
+      -- (for both admin and member logins), while never touching other tenants' dedicated rows.
+      let existingAuthKeys := (← loadProviderAuthHealthRows store).map Prod.fst
+      for k in existingAuthKeys do
+        if matchesLoginKey k then
+          discard <| execParamQuery store.missionsDb "DELETE FROM provider_auth_health WHERE account_key=?1;" #[k]
+      for k in oauthRowIds do
         discard <| execParamQuery store.missionsDb "DELETE FROM provider_auth_health WHERE account_key=?1;" #[k]
-    for k in oauthRowIds do
-      discard <| execParamQuery store.missionsDb "DELETE FROM provider_auth_health WHERE account_key=?1;" #[k]
-    discard <| execParamQuery store.missionsDb "DELETE FROM provider_auth_health WHERE account_key=?1;" #[typeKey]
-    let freshProviders ← loadHydratedProviders store workingDir
-    let freshAffected :=
-      let byId := freshProviders.filter (fun hp => ids.contains hp.id || (!completedProvId.isEmpty && hp.id == completedProvId))
-      if byId.isEmpty then affected else byId
-    for hp in freshAffected do
-      refreshProviderUsageAsync hub hp
-    result := { result with status := "completed", message? := some "Connected" }
-    appendProviderAuditLog store sess.userId "" "login_complete" completedProvId
-      #[s!"provider_type:{sess.providerSlug}"] (formatEpochIso8601Utc now)
+      discard <| execParamQuery store.missionsDb "DELETE FROM provider_auth_health WHERE account_key=?1;" #[typeKey]
+      let freshProviders ← loadHydratedProviders store workingDir
+      let freshAffected :=
+        let byId := freshProviders.filter (fun hp => ids.contains hp.id || (!completedProvId.isEmpty && hp.id == completedProvId))
+        if byId.isEmpty then affected else byId
+      for hp in freshAffected do
+        refreshProviderUsageAsync hub store workingDir hp
+      result := { result with status := "completed", message? := some "Connected" }
+      appendProviderAuditLog store sess.userId "" "login_complete" completedProvId
+        #[s!"provider_type:{sess.providerSlug}"] (formatEpochIso8601Utc now)
   else if now >= started + 60 then
     result := { result with status := "failed", message? := some "Authentication completed but the new auth file was not visible within 60 seconds. Try reconnecting again." }
   hub.mu.atomically do
@@ -3538,6 +4562,7 @@ private structure ProviderHealthEvidence where
   authFailureCode? : Option String := none
   usageRejected : Bool := false
   usageErrorActive : Bool := false
+  usageRateLimitedActive : Bool := false
   usageVerifiedProbe : Bool := false
   disabledByProvider : Bool := false
   disabledMessage : String := ""
@@ -3552,9 +4577,11 @@ private structure ProviderHealthEvidence where
   loginUnavailable : Bool := false
   failCnt : Nat := 0
   isDegraded : Bool := false
-  accountState : String := "healthy"
+  accountState : String := "unknown"
   observedRequests : Nat := 0
   observedOkRequests : Nat := 0
+  observedRateLimits : Nat := 0
+  observedErrors : Nat := 0
   latestOutcomeId : Nat := 0
   clearedOutcomeId : Nat := 0
   latestOutcomeStatus : String := ""
@@ -3563,21 +4590,19 @@ private structure ProviderHealthEvidence where
   latestOutcomeFailedActive : Bool := false
   deriving Inhabited
 
-/-- Classify a cached usage probe into `(isReauth, isError, isVerifiedProbe)`.
+/-- Classify a cached usage probe into `(isReauth, isError, isRateLimited, isVerifiedProbe)`.
     No-op adapters that return bare `{"status":"connected"}` without windows, HTTP status,
-    or vendor quota/usage metrics are NOT treated as verified upstream probes. -/
-private def usageEntrySignals (u? : Option CachedUsageEntry) : Bool × Bool × Bool :=
+    or vendor quota/usage metrics are NOT treated as verified upstream probes. HTTP 429 probes
+    with observed rate-limit headers are classified as `isRateLimited` (degraded with
+    `rate_limited_or_quota`), never healthy and never mislabeled `usage_probe_error`. -/
+private def usageEntrySignals (u? : Option CachedUsageEntry) : Bool × Bool × Bool × Bool :=
   match u? with
-  | none => (false, false, false)
+  | none => (false, false, false, false)
   | some u =>
     let st := ((u.payload.fieldStr? "status").getD "").trimAscii.toString.toLower
     let errMsg := ((u.payload.fieldStr? "error").getD "").trimAscii.toString
     let statusCode := (u.payload.fieldNat? "status_code").getD 0
-    let isHttpErr := statusCode >= 400
-    let isReauth := usagePayloadIsReauth u.payload
-    let isError := !isReauth && (st == "error" || st == "needs_verification" || !errMsg.isEmpty || isHttpErr)
     let hasWindows := !(((u.payload.fieldOrNull "optimize").fieldArr? "windows").getD #[]).isEmpty
-    let hasOkStatusCode := 200 ≤ statusCode && statusCode < 300
     let hasUsageMetrics :=
       (u.payload.field? "usage_percent").isSome ||
       (u.payload.field? "unified_5h_utilization").isSome ||
@@ -3587,9 +4612,18 @@ private def usageEntrySignals (u? : Option CachedUsageEntry) : Bool × Bool × B
       (u.payload.field? "total_balance").isSome ||
       (u.payload.field? "balance_usd").isSome ||
       (u.payload.field? "credits_remaining").isSome ||
-      (u.payload.field? "quota_remaining").isSome
-    let verifiedProbe := st == "connected" && !isError && !isReauth && (hasWindows || hasOkStatusCode || hasUsageMetrics)
-    (isReauth, isError, verifiedProbe)
+      (u.payload.field? "quota_remaining").isSome ||
+      (u.payload.field? "requests_remaining").isSome ||
+      (u.payload.field? "tokens_remaining").isSome ||
+      (u.payload.field? "requests_remaining_day").isSome ||
+      (u.payload.field? "tokens_remaining_minute").isSome
+    let isReauth := usagePayloadIsReauth u.payload
+    let isRateLimited := !isReauth && statusCode == 429
+    let isHttpErr := statusCode >= 400 && !isRateLimited
+    let isError := !isReauth && !isRateLimited && (st == "error" || st == "needs_verification" || !errMsg.isEmpty || isHttpErr)
+    let hasOkStatusCode := 200 ≤ statusCode && statusCode < 300
+    let verifiedProbe := st == "connected" && !isError && !isReauth && !isRateLimited && (hasWindows || hasOkStatusCode || hasUsageMetrics)
+    (isReauth, isError, isRateLimited, verifiedProbe)
 
 private def isQuotaReasonSlug (s : String) : Bool :=
   s == "credential_quota" || s == "quota_exhausted" || s == "usage_limit" ||
@@ -3639,6 +4673,8 @@ private def evaluateProviderHealthEvidence
   let matchedOutcomes := outcomeSummaries.filter (fun o => matchesProviderHealthKey hps hp o.accountId)
   let observedRequests := matchedOutcomes.foldl (fun acc o => acc + o.totalCount) 0
   let observedOkRequests := matchedOutcomes.foldl (fun acc o => acc + o.okCount) 0
+  let observedRateLimits := matchedOutcomes.foldl (fun acc o => acc + o.rateLimitCount) 0
+  let observedErrors := matchedOutcomes.foldl (fun acc o => acc + o.errorCount) 0
   let latestOutcome? := matchedOutcomes.foldl (fun (best? : Option AccountOutcomeSummary) o =>
     match best? with
     | none => some o
@@ -3649,8 +4685,10 @@ private def evaluateProviderHealthEvidence
   let latestOutcomeOk := observedOkRequests > 0 && latestOutcomeStatus == "ok"
   let latestOutcomeFailedActive :=
     observedRequests > 0 && latestOutcomeStatus != "ok" && latestOutcomeId > clearedOutcomeId
-  let (usageRejected, usageError, usageVerifiedProbe) := usageEntrySignals usageEntry?
+  let (usageRejectedCache, usageError, usageRateLimited, usageVerifiedProbe) := usageEntrySignals usageEntry?
+  let usageRejected := usageRejectedCache || hasPersistedRejectedRefresh hp
   let usageErrorActive := usageError && !latestOutcomeOk
+  let usageRateLimitedActive := usageRateLimited && !latestOutcomeOk
   let authMatch? := authHealthRows.find? (fun (k, _) => matchesProviderHealthKey hps hp k)
   let authRejectedByRequest := authMatch?.isSome
   let authFailureCode? := authMatch?.map (fun (_, code) => if code.trimAscii.toString.isEmpty then "auth_failure" else code.trimAscii.toString)
@@ -3685,6 +4723,7 @@ private def evaluateProviderHealthEvidence
       | none =>
         if usageRejected then .str "needs_reauth"
         else if latestOutcomeFailedActive && !latestOutcomeStatus.isEmpty then .str latestOutcomeStatus
+        else if usageRateLimitedActive then .str "rate_limited_or_quota"
         else if usageErrorActive then .str "usage_probe_error"
         else .null
   let trackerFails : Nat :=
@@ -3692,9 +4731,9 @@ private def evaluateProviderHealthEvidence
   let parkedOrPoisoned : Bool :=
     loginUnavailable || disabledByProvider || sidecarDisabled || cdRem > 0 || parkedQuota || poisonedSub
   let failCnt : Nat :=
-    max trackerFails (if parkedOrPoisoned || latestOutcomeFailedActive || usageErrorActive then 1 else 0)
+    max trackerFails (if parkedOrPoisoned || latestOutcomeFailedActive || usageErrorActive || usageRateLimitedActive then 1 else 0)
   let isDegraded : Bool :=
-    parkedOrPoisoned || latestOutcomeFailedActive || usageErrorActive || failCnt > 0
+    parkedOrPoisoned || latestOutcomeFailedActive || usageErrorActive || usageRateLimitedActive || failCnt > 0
   let isQuotaParked : Bool :=
     parkedQuota ||
     (match parkedReasonJv with | .str s => isQuotaReasonSlug s | _ => false)
@@ -3704,14 +4743,16 @@ private def evaluateProviderHealthEvidence
     else if authRejectedByRequest || usageRejected || coreReason? == some "auth_failure" then "auth_failed"
     else if isQuotaParked then "quota_exhausted"
     else if isDegraded then "degraded"
-    else "healthy"
+    else if latestOutcomeOk || usageVerifiedProbe then "healthy"
+    else "unknown"
   return {
     coreRem, coreReason?, sidecarDisabled, sidecarNeedsReauth, sidecarLoginReason,
     sidecarRem, sidecarRetryAt?, sidecarReason?, authRejectedByRequest, authFailureCode?,
-    usageRejected, usageErrorActive, usageVerifiedProbe,
+    usageRejected, usageErrorActive, usageRateLimitedActive, usageVerifiedProbe,
     disabledByProvider, disabledMessage, parkedQuota, poisonedSub, trackerFails,
     cdRem, parkedUntilJv, parkedReasonJv, parkedSourceJv, lastFailureReasonJv,
     loginUnavailable, failCnt, isDegraded, accountState, observedRequests, observedOkRequests,
+    observedRateLimits, observedErrors,
     latestOutcomeId, clearedOutcomeId, latestOutcomeStatus, latestOutcomeHttp,
     latestOutcomeOk, latestOutcomeFailedActive
   }
@@ -3826,23 +4867,31 @@ def dispatchProviderAndAiRoute
 
   -- 3. `GET /api/ai/usage/summary`, `GET /api/ai/proxy/health`, `GET /api/ai/proxy/timing`
   if method == "GET" && segs == ["api", "ai", "usage", "summary"] then
-    let summary ← buildAiUsageSummaryJson store qMap callerUserId effAdmin
-    return some (jsonResp 200 summary)
+    match ← buildAiUsageSummaryJson store qMap callerUserId effAdmin with
+    | .ok summary => return some (jsonResp 200 summary)
+    | .error (code, msg) => return some (jsonErr code msg)
 
   if method == "GET" && segs == ["api", "ai", "proxy", "health"] then
     let nowSec ← nowEpoch
     let nowIso := formatEpochIso8601Utc nowSec
-    let win := ((qParam? qMap "window").getD "24h").trimAscii.toString
-    let winSecs? := parseWindowSeconds? win
-    let winStart? := winSecs?.map (fun s => formatEpochIso8601Utc (if nowSec > s then nowSec - s else 0))
+    let (win, winSecs?) ← match parseUsageWindow (qParam? qMap "window") "24h" with
+      | .ok pair => pure pair
+      | .error msg => return some (jsonErr 400 msg)
+    let winStartSec? := winSecs?.map (fun s => if nowSec > s then nowSec - s else 0)
+    let winStart? := winStartSec?.map formatEpochIso8601Utc
     let sinceJv : JVal := match winStart? with | some s => .str s | none => .null
-    let scopeSql := ""
-    let (wSql, wArgs) := match winStart? with
-      | some s => (s!"WHERE timestamp >= ?1{scopeSql}", #[s])
-      | none => (if scopeSql.isEmpty then "" else s!"WHERE 1=1{scopeSql}", #[])
+    let (baseWhere, baseArgs) := match winStart? with
+      | some s => ("WHERE timestamp >= ?1", #[s])
+      | none => ("WHERE 1=1", #[])
+    let outScope := callerOutcomeScope callerUserId effAdmin (baseArgs.size + 1)
+    let allWhere := baseWhere ++ outScope.clause
+    let wArgs := baseArgs ++ outScope.args
+    let wSql := allWhere ++ " AND COALESCE(superseded,0)=0"
+    let errWhere := wSql ++ " AND status<>'ok'"
     let mut totalReqs : Nat := 0
     let mut okReqs : Nat := 0
     let mut failReqs : Nat := 0
+    let mut supersededReqs : Nat := 0
     let mut retriedReqs : Nat := 0
     let mut totalRetries : Nat := 0
     let mut fallbackReqs : Nat := 0
@@ -3850,6 +4899,11 @@ def dispatchProviderAndAiRoute
     let mut groups : Array JVal := #[]
     let mut chains : Array JVal := #[]
     let mut totErrors : Array (String × JVal) := #[]
+    let mut byStatusPairs : Array (String × JVal) := #[]
+    let parseOptNat (s? : Option String) : Option Nat :=
+      s?.bind fun raw =>
+        let t := raw.trimAscii.toString
+        if t.isEmpty then none else t.toNat?
     let errorKeyFor (status : String) (httpStatus : Nat) : String :=
       let s := status.trimAscii.toString
       if s == "timeout" || s == "stalled" || s == "empty_before_first_chunk" ||
@@ -3859,8 +4913,8 @@ def dispatchProviderAndAiRoute
       else if httpStatus >= 500 then s!"server_error:{httpStatus}"
       else if s.isEmpty || s == "error" then "server_error:502"
       else s
-    let rateOf (okCnt reqCnt : Nat) (zeroJv : JVal) : JVal :=
-      if reqCnt == 0 then zeroJv
+    let rateOf (okCnt reqCnt : Nat) : JVal :=
+      if reqCnt == 0 then .null
       else if okCnt == reqCnt then .num "1.0"
       else if okCnt == 0 then .num "0.0"
       else .num (toString (Float.ofNat okCnt / Float.ofNat reqCnt))
@@ -3873,133 +4927,230 @@ def dispatchProviderAndAiRoute
           m.set! idx (k, prev + c)
         | none =>
           m.push (k, c)
-    if effAdmin then
-      if let .ok ors ← execParamQuery store.missionsDb
-          s!"SELECT COUNT(*), COALESCE(SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN status<>'ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN retries>0 THEN 1 ELSE 0 END),0), COALESCE(SUM(retries),0), COALESCE(SUM(CASE WHEN fallback_depth>0 THEN 1 ELSE 0 END),0) FROM proxy_outcomes {wSql};"
-          wArgs then
-        if ors.size > 1 then
-          totalReqs := ((ors[1]![0]?).bind String.toNat?).getD 0
-          okReqs := ((ors[1]![1]?).bind String.toNat?).getD 0
-          failReqs := ((ors[1]![2]?).bind String.toNat?).getD 0
-          retriedReqs := ((ors[1]![3]?).bind String.toNat?).getD 0
-          totalRetries := ((ors[1]![4]?).bind String.toNat?).getD 0
-          fallbackReqs := ((ors[1]![5]?).bind String.toNat?).getD 0
-      let errWhere := match winStart? with | some _ => "WHERE timestamp >= ?1 AND status<>'ok'" | none => "WHERE status<>'ok'"
-      if let .ok ers ← execParamQuery store.missionsDb
-          s!"SELECT status, COALESCE(http_status,0), COUNT(*) FROM proxy_outcomes {errWhere} GROUP BY status, COALESCE(http_status,0);"
-          wArgs then
-        let mut errMap : Array (String × Nat) := #[]
-        for i in [1:ers.size] do
-          let r := ers[i]!
-          let k := errorKeyFor ((r[0]?).getD "error") (((r[1]?).bind String.toNat?).getD 0)
-          let c := ((r[2]?).bind String.toNat?).getD 0
-          errMap := addErrCount errMap k c
-        totErrors := errMap.map (fun (k, c) => (k, JVal.nat c))
-      let mut grpErrByKey : Array ((String × String × String) × Array (String × Nat)) := #[]
-      if let .ok gers ← execParamQuery store.missionsDb
-          s!"SELECT COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), status, COALESCE(http_status,0), COUNT(*) FROM proxy_outcomes {errWhere} GROUP BY COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), status, COALESCE(http_status,0);"
-          wArgs then
-        for i in [1:gers.size] do
-          let r := gers[i]!
-          let gKey := (((r[0]?).getD "").trimAscii.toString, ((r[1]?).getD "").trimAscii.toString, ((r[2]?).getD "").trimAscii.toString)
-          let k := errorKeyFor ((r[3]?).getD "error") (((r[4]?).bind String.toNat?).getD 0)
-          let c := ((r[5]?).bind String.toNat?).getD 0
-          if c > 0 then
-            match grpErrByKey.findIdx? (fun (gk, _) => gk == gKey) with
-            | some idx =>
-              let (_, prevMap) := grpErrByKey[idx]!
-              grpErrByKey := grpErrByKey.set! idx (gKey, addErrCount prevMap k c)
-            | none =>
-              grpErrByKey := grpErrByKey.push (gKey, #[(k, c)])
-      if let .ok grs ← execParamQuery store.missionsDb
-          s!"SELECT COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), COUNT(*), COALESCE(SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN retries>0 THEN 1 ELSE 0 END),0) FROM proxy_outcomes {wSql} GROUP BY COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,'') ORDER BY COUNT(*) DESC;"
-          wArgs then
-        for i in [1:grs.size] do
-          let r := grs[i]!
-          let prov := ((r[0]?).getD "").trimAscii.toString
-          let mdl := ((r[1]?).getD "").trimAscii.toString
-          let acct := ((r[2]?).getD "").trimAscii.toString
-          let gReqs := ((r[3]?).bind String.toNat?).getD 0
-          let gOk := ((r[4]?).bind String.toNat?).getD 0
-          let gRet := ((r[5]?).bind String.toNat?).getD 0
-          let gErrMap :=
-            match grpErrByKey.find? (fun (gk, _) => gk == (prov, mdl, acct)) with
-            | some (_, em) => em
-            | none => #[]
-          groups := groups.push (.obj #[
-            ("provider", if prov.isEmpty then .null else .str prov),
-            ("model", if mdl.isEmpty then .null else .str mdl),
-            ("account_id", if acct.isEmpty then .null else .str acct),
-            ("requests", JVal.nat gReqs),
-            ("ok", JVal.nat gOk),
-            ("success_rate", rateOf gOk gReqs (.num "1.0")),
-            ("ttft_p50_ms", .null),
-            ("ttft_p95_ms", .null),
-            ("latency_p50_ms", .null),
-            ("latency_p95_ms", .null),
-            ("retried", JVal.nat gRet),
-            ("errors", .obj (gErrMap.map (fun (k, c) => (k, JVal.nat c)))),
-            ("flags", .arr #[])
-          ])
-      let mut chnErrByKey : Array (String × Array (String × Nat)) := #[]
-      if let .ok cers ← execParamQuery store.missionsDb
-          s!"SELECT COALESCE(chain_id,''), status, COALESCE(http_status,0), COUNT(*) FROM proxy_outcomes {errWhere} GROUP BY COALESCE(chain_id,''), status, COALESCE(http_status,0);"
-          wArgs then
-        for i in [1:cers.size] do
-          let r := cers[i]!
-          let cidKey := ((r[0]?).getD "").trimAscii.toString
-          let k := errorKeyFor ((r[1]?).getD "error") (((r[2]?).bind String.toNat?).getD 0)
-          let c := ((r[3]?).bind String.toNat?).getD 0
-          if c > 0 then
-            match chnErrByKey.findIdx? (fun (ck, _) => ck == cidKey) with
-            | some idx =>
-              let (_, prevMap) := chnErrByKey[idx]!
-              chnErrByKey := chnErrByKey.set! idx (cidKey, addErrCount prevMap k c)
-            | none =>
-              chnErrByKey := chnErrByKey.push (cidKey, #[(k, c)])
-      if let .ok crs ← execParamQuery store.missionsDb
-          s!"SELECT COALESCE(chain_id,''), COUNT(*), COALESCE(SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN retries>0 THEN 1 ELSE 0 END),0) FROM proxy_outcomes {wSql} GROUP BY COALESCE(chain_id,'') ORDER BY COUNT(*) DESC;"
-          wArgs then
-        for i in [1:crs.size] do
-          let r := crs[i]!
-          let cid := ((r[0]?).getD "").trimAscii.toString
-          let cReqs := ((r[1]?).bind String.toNat?).getD 0
-          let cOk := ((r[2]?).bind String.toNat?).getD 0
-          let cRet := ((r[3]?).bind String.toNat?).getD 0
-          let cErrMap :=
-            match chnErrByKey.find? (fun (ck, _) => ck == cid) with
-            | some (_, em) => em
-            | none => #[]
-          chains := chains.push (.obj #[
-            ("chain_id", .str cid),
-            ("requests", JVal.nat cReqs),
-            ("ok", JVal.nat cOk),
-            ("success_rate", rateOf cOk cReqs (.num "1.0")),
-            ("ttft_p50_ms", .null),
-            ("ttft_p95_ms", .null),
-            ("latency_p50_ms", .null),
-            ("latency_p95_ms", .null),
-            ("retried", JVal.nat cRet),
-            ("errors", .obj (cErrMap.map (fun (k, c) => (k, JVal.nat c))))
-          ])
-      if let .ok frs ← execParamQuery store.missionsDb
-          "SELECT timestamp, chain_id, COALESCE(provider,''), COALESCE(account_id,''), COALESCE(model,''), status, COALESCE(http_status,0), retries, total_ms, fallback_depth FROM proxy_outcomes WHERE status<>'ok' ORDER BY id DESC LIMIT 20;"
-          #[] then
-        for i in [1:frs.size] do
-          let r := frs[i]!
-          recentFailures := recentFailures.push (.obj #[
-            ("timestamp", .str ((r[0]?).getD nowIso)),
-            ("chain_id", .str ((r[1]?).getD "")),
-            ("provider", .str ((r[2]?).getD "")),
-            ("account_id", .str ((r[3]?).getD "")),
-            ("model", .str ((r[4]?).getD "")),
-            ("status", .str ((r[5]?).getD "error")),
-            ("http_status", JVal.nat (((r[6]?).bind String.toNat?).getD 502)),
-            ("retries", JVal.nat (((r[7]?).bind String.toNat?).getD 0)),
-            ("total_ms", JVal.nat (((r[8]?).bind String.toNat?).getD 0)),
-            ("fallback_depth", JVal.nat (((r[9]?).bind String.toNat?).getD 0))
-          ])
-    let emptyPct : JVal := .obj #[("samples", JVal.nat 0), ("p50", .null), ("p95", .null), ("max", .null)]
+    let percentileOf (sorted : Array Nat) (num den : Nat) : Option Nat :=
+      if sorted.isEmpty || den == 0 then none
+      else
+        let rank := Nat.max 1 (Nat.min sorted.size ((sorted.size * num + den - 1) / den))
+        sorted[rank - 1]?
+    let quantilesObj (samples : Array Nat) : JVal × JVal × JVal :=
+      let sorted := samples.qsort (· < ·)
+      let p50 := (percentileOf sorted 50 100).map JVal.nat |>.getD .null
+      let p95 := (percentileOf sorted 95 100).map JVal.nat |>.getD .null
+      let maxV := (sorted.back?).map JVal.nat |>.getD .null
+      (.obj #[("samples", JVal.nat sorted.size), ("p50", p50), ("p95", p95), ("max", maxV)], p50, p95)
+    let .ok ors ← execParamQuery store.missionsDb
+        s!"SELECT COALESCE(SUM(CASE WHEN COALESCE(superseded,0)=0 THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(superseded,0)=0 AND status='ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(superseded,0)=0 AND status<>'ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(superseded,0)=0 AND retries>0 THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(superseded,0)=0 THEN retries ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(superseded,0)=0 AND fallback_depth>0 THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN COALESCE(superseded,0)<>0 THEN 1 ELSE 0 END),0) FROM proxy_outcomes {allWhere};"
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    if ors.size > 1 then
+      totalReqs := ((ors[1]![0]?).bind String.toNat?).getD 0
+      okReqs := ((ors[1]![1]?).bind String.toNat?).getD 0
+      failReqs := ((ors[1]![2]?).bind String.toNat?).getD 0
+      retriedReqs := ((ors[1]![3]?).bind String.toNat?).getD 0
+      totalRetries := ((ors[1]![4]?).bind String.toNat?).getD 0
+      fallbackReqs := ((ors[1]![5]?).bind String.toNat?).getD 0
+      supersededReqs := ((ors[1]![6]?).bind String.toNat?).getD 0
+    let .ok srs ← execParamQuery store.missionsDb
+        s!"SELECT COALESCE(NULLIF(status,''),'error'), COUNT(*) FROM proxy_outcomes {wSql} GROUP BY COALESCE(NULLIF(status,''),'error') ORDER BY COUNT(*) DESC;"
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:srs.size] do
+      let r := srs[i]!
+      let sk := ((r[0]?).getD "error").trimAscii.toString
+      let sc := ((r[1]?).bind String.toNat?).getD 0
+      if !sk.isEmpty && sc > 0 then
+        byStatusPairs := byStatusPairs.push (sk, JVal.nat sc)
+    if !byStatusPairs.any (fun (k, _) => k == "ok") then
+      byStatusPairs := #[("ok", JVal.nat okReqs)] ++ byStatusPairs
+    let .ok ers ← execParamQuery store.missionsDb
+        s!"SELECT status, COALESCE(http_status,0), COUNT(*) FROM proxy_outcomes {errWhere} GROUP BY status, COALESCE(http_status,0);"
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    let mut errMap : Array (String × Nat) := #[]
+    for i in [1:ers.size] do
+      let r := ers[i]!
+      let k := errorKeyFor ((r[0]?).getD "error") (((r[1]?).bind String.toNat?).getD 0)
+      let c := ((r[2]?).bind String.toNat?).getD 0
+      errMap := addErrCount errMap k c
+    totErrors := errMap.map (fun (k, c) => (k, JVal.nat c))
+    let mut allTtft : Array Nat := #[]
+    let mut allTotalMs : Array Nat := #[]
+    let mut grpTtft : Array ((String × String × String) × Array Nat) := #[]
+    let mut grpTotalMs : Array ((String × String × String) × Array Nat) := #[]
+    let mut chnTtft : Array (String × Array Nat) := #[]
+    let mut chnTotalMs : Array (String × Array Nat) := #[]
+    let pushSample {κ : Type} [BEq κ] (m : Array (κ × Array Nat)) (k : κ) (v : Nat) : Array (κ × Array Nat) :=
+      match m.findIdx? (fun (ek, _) => ek == k) with
+      | some idx =>
+        match m[idx]? with
+        | some (_, prev) => m.set! idx (k, prev.push v)
+        | none => m.push (k, #[v])
+      | none => m.push (k, #[v])
+    let mut seriesRows : Array (UInt64 × Bool × Option Nat × Bool) := #[]
+    let .ok lrs ← execParamQuery store.missionsDb
+        s!"SELECT timestamp, COALESCE(chain_id,''), COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), status, COALESCE(CAST(ttft_ms AS TEXT),''), COALESCE(CAST(total_ms AS TEXT),''), COALESCE(retries,0) FROM proxy_outcomes {wSql};"
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:lrs.size] do
+      let r := lrs[i]!
+      let tsStr := ((r[0]?).getD "").trimAscii.toString
+      let cid := ((r[1]?).getD "").trimAscii.toString
+      let prov := ((r[2]?).getD "").trimAscii.toString
+      let mdl := ((r[3]?).getD "").trimAscii.toString
+      let acct := ((r[4]?).getD "").trimAscii.toString
+      let st := ((r[5]?).getD "").trimAscii.toString
+      let ttft? := parseOptNat r[6]?
+      let totMs? := parseOptNat r[7]?
+      let rets := ((r[8]?).bind String.toNat?).getD 0
+      let isOk := st == "ok"
+      if isOk then
+        if let some ttft := ttft? then
+          allTtft := allTtft.push ttft
+          grpTtft := pushSample grpTtft (prov, mdl, acct) ttft
+          chnTtft := pushSample chnTtft cid ttft
+        if let some totMs := totMs? then
+          allTotalMs := allTotalMs.push totMs
+          grpTotalMs := pushSample grpTotalMs (prov, mdl, acct) totMs
+          chnTotalMs := pushSample chnTotalMs cid totMs
+      if let some tsSec := parseIso8601EpochU64? tsStr then
+        seriesRows := seriesRows.push (tsSec, isOk, if isOk then ttft? else none, rets > 0)
+    let (ttftObj, totTtftP50, totTtftP95) := quantilesObj allTtft
+    let (totalMsObj, totLatP50, totLatP95) := quantilesObj allTotalMs
+    let mut grpErrByKey : Array ((String × String × String) × Array (String × Nat)) := #[]
+    let .ok gers ← execParamQuery store.missionsDb
+        s!"SELECT COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), status, COALESCE(http_status,0), COUNT(*) FROM proxy_outcomes {errWhere} GROUP BY COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), status, COALESCE(http_status,0);"
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:gers.size] do
+      let r := gers[i]!
+      let gKey := (((r[0]?).getD "").trimAscii.toString, ((r[1]?).getD "").trimAscii.toString, ((r[2]?).getD "").trimAscii.toString)
+      let k := errorKeyFor ((r[3]?).getD "error") (((r[4]?).bind String.toNat?).getD 0)
+      let c := ((r[5]?).bind String.toNat?).getD 0
+      if c > 0 then
+        match grpErrByKey.findIdx? (fun (gk, _) => gk == gKey) with
+        | some idx =>
+          let (_, prevMap) := grpErrByKey[idx]!
+          grpErrByKey := grpErrByKey.set! idx (gKey, addErrCount prevMap k c)
+        | none =>
+          grpErrByKey := grpErrByKey.push (gKey, #[(k, c)])
+    let .ok grs ← execParamQuery store.missionsDb
+        s!"SELECT COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,''), COUNT(*), COALESCE(SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN retries>0 THEN 1 ELSE 0 END),0) FROM proxy_outcomes {wSql} GROUP BY COALESCE(provider,''), COALESCE(model,''), COALESCE(account_id,'') ORDER BY COUNT(*) DESC;"
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:grs.size] do
+      let r := grs[i]!
+      let prov := ((r[0]?).getD "").trimAscii.toString
+      let mdl := ((r[1]?).getD "").trimAscii.toString
+      let acct := ((r[2]?).getD "").trimAscii.toString
+      let gReqs := ((r[3]?).bind String.toNat?).getD 0
+      let gOk := ((r[4]?).bind String.toNat?).getD 0
+      let gRet := ((r[5]?).bind String.toNat?).getD 0
+      let gKey := (prov, mdl, acct)
+      let gErrMap :=
+        match grpErrByKey.find? (fun (gk, _) => gk == gKey) with
+        | some (_, em) => em
+        | none => #[]
+      let (_, gTtft50, gTtft95) := quantilesObj ((grpTtft.find? (fun (gk, _) => gk == gKey)).map Prod.snd |>.getD #[])
+      let (_, gLat50, gLat95) := quantilesObj ((grpTotalMs.find? (fun (gk, _) => gk == gKey)).map Prod.snd |>.getD #[])
+      groups := groups.push (.obj #[
+        ("provider", if prov.isEmpty then .null else .str prov),
+        ("model", if mdl.isEmpty then .null else .str mdl),
+        ("account_id", if acct.isEmpty then .null else .str acct),
+        ("requests", JVal.nat gReqs),
+        ("ok", JVal.nat gOk),
+        ("success_rate", rateOf gOk gReqs),
+        ("ttft_p50_ms", gTtft50),
+        ("ttft_p95_ms", gTtft95),
+        ("latency_p50_ms", gLat50),
+        ("latency_p95_ms", gLat95),
+        ("retried", JVal.nat gRet),
+        ("errors", .obj (gErrMap.map (fun (k, c) => (k, JVal.nat c)))),
+        ("flags", .arr #[])
+      ])
+    let mut chnErrByKey : Array (String × Array (String × Nat)) := #[]
+    let .ok cers ← execParamQuery store.missionsDb
+        s!"SELECT COALESCE(chain_id,''), status, COALESCE(http_status,0), COUNT(*) FROM proxy_outcomes {errWhere} GROUP BY COALESCE(chain_id,''), status, COALESCE(http_status,0);"
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:cers.size] do
+      let r := cers[i]!
+      let cidKey := ((r[0]?).getD "").trimAscii.toString
+      let k := errorKeyFor ((r[1]?).getD "error") (((r[2]?).bind String.toNat?).getD 0)
+      let c := ((r[3]?).bind String.toNat?).getD 0
+      if c > 0 then
+        match chnErrByKey.findIdx? (fun (ck, _) => ck == cidKey) with
+        | some idx =>
+          let (_, prevMap) := chnErrByKey[idx]!
+          chnErrByKey := chnErrByKey.set! idx (cidKey, addErrCount prevMap k c)
+        | none =>
+          chnErrByKey := chnErrByKey.push (cidKey, #[(k, c)])
+    let .ok crs ← execParamQuery store.missionsDb
+        s!"SELECT COALESCE(chain_id,''), COUNT(*), COALESCE(SUM(CASE WHEN status='ok' THEN 1 ELSE 0 END),0), COALESCE(SUM(CASE WHEN retries>0 THEN 1 ELSE 0 END),0) FROM proxy_outcomes {wSql} GROUP BY COALESCE(chain_id,'') ORDER BY COUNT(*) DESC;"
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:crs.size] do
+      let r := crs[i]!
+      let cid := ((r[0]?).getD "").trimAscii.toString
+      let cReqs := ((r[1]?).bind String.toNat?).getD 0
+      let cOk := ((r[2]?).bind String.toNat?).getD 0
+      let cRet := ((r[3]?).bind String.toNat?).getD 0
+      let cErrMap :=
+        match chnErrByKey.find? (fun (ck, _) => ck == cid) with
+        | some (_, em) => em
+        | none => #[]
+      let (_, cTtft50, cTtft95) := quantilesObj ((chnTtft.find? (fun (ck, _) => ck == cid)).map Prod.snd |>.getD #[])
+      let (_, cLat50, cLat95) := quantilesObj ((chnTotalMs.find? (fun (ck, _) => ck == cid)).map Prod.snd |>.getD #[])
+      chains := chains.push (.obj #[
+        ("chain_id", .str cid),
+        ("requests", JVal.nat cReqs),
+        ("ok", JVal.nat cOk),
+        ("success_rate", rateOf cOk cReqs),
+        ("ttft_p50_ms", cTtft50),
+        ("ttft_p95_ms", cTtft95),
+        ("latency_p50_ms", cLat50),
+        ("latency_p95_ms", cLat95),
+        ("retried", JVal.nat cRet),
+        ("errors", .obj (cErrMap.map (fun (k, c) => (k, JVal.nat c))))
+      ])
+    let .ok frs ← execParamQuery store.missionsDb
+        s!"SELECT timestamp, chain_id, COALESCE(provider,''), COALESCE(account_id,''), COALESCE(model,''), status, COALESCE(http_status,0), retries, COALESCE(CAST(total_ms AS TEXT),''), fallback_depth FROM proxy_outcomes {errWhere} ORDER BY id DESC LIMIT 20;"
+        wArgs | return some (jsonErr 500 "Proxy health query failed")
+    for i in [1:frs.size] do
+      let r := frs[i]!
+      let hs := ((r[6]?).bind String.toNat?).getD 0
+      let failTotJv := match parseOptNat r[8]? with
+        | some ms => JVal.nat ms
+        | none => .null
+      recentFailures := recentFailures.push (.obj #[
+        ("timestamp", .str ((r[0]?).getD nowIso)),
+        ("chain_id", .str ((r[1]?).getD "")),
+        ("provider", .str ((r[2]?).getD "")),
+        ("account_id", .str ((r[3]?).getD "")),
+        ("model", .str ((r[4]?).getD "")),
+        ("status", .str ((r[5]?).getD "error")),
+        ("http_status", if hs == 0 then .null else JVal.nat hs),
+        ("retries", JVal.nat (((r[7]?).bind String.toNat?).getD 0)),
+        ("total_ms", failTotJv),
+        ("fallback_depth", JVal.nat (((r[9]?).bind String.toNat?).getD 0))
+      ])
+    let mut seriesArr : Array JVal := #[]
+    let mut bucketSecsJv : JVal := .null
+    if let (some span, some startSec) := (winSecs?, winStartSec?) then
+      let nBuckets : Nat := 12
+      let bSecs : UInt64 := max 1 (span / nBuckets.toUInt64)
+      bucketSecsJv := JVal.uint64 bSecs
+      let mut bReqs : Array Nat := Array.replicate nBuckets 0
+      let mut bOk : Array Nat := Array.replicate nBuckets 0
+      let mut bRet : Array Nat := Array.replicate nBuckets 0
+      let mut bTtft : Array (Array Nat) := Array.replicate nBuckets #[]
+      for (tsSec, isOk, ttft?, isRet) in seriesRows do
+        if tsSec >= startSec then
+          let bi := Nat.min (nBuckets - 1) ((tsSec - startSec) / bSecs).toNat
+          bReqs := bReqs.set! bi (bReqs[bi]! + 1)
+          if isOk then bOk := bOk.set! bi (bOk[bi]! + 1)
+          if isRet then bRet := bRet.set! bi (bRet[bi]! + 1)
+          if let some ttft := ttft? then bTtft := bTtft.set! bi ((bTtft[bi]!).push ttft)
+      for bi in [0:nBuckets] do
+        let (_, bp50, bp95) := quantilesObj bTtft[bi]!
+        seriesArr := seriesArr.push (.obj #[
+          ("requests", JVal.nat bReqs[bi]!),
+          ("ok", JVal.nat bOk[bi]!),
+          ("ttft_p50_ms", bp50),
+          ("ttft_p95_ms", bp95),
+          ("retried", JVal.nat bRet[bi]!)
+        ])
     return some (jsonResp 200 (.obj #[
       ("window", .str win),
       ("window_start", sinceJv),
@@ -4010,45 +5161,142 @@ def dispatchProviderAndAiRoute
         ("succeeded", JVal.nat okReqs),
         ("ok", JVal.nat okReqs),
         ("failed", JVal.nat failReqs),
-        ("superseded", JVal.nat 0),
+        ("superseded", JVal.nat supersededReqs),
         ("retried_requests", JVal.nat retriedReqs),
         ("total_retries", JVal.nat totalRetries),
         ("retried", JVal.nat retriedReqs),
         ("fallback_requests", JVal.nat fallbackReqs),
-        ("success_rate", rateOf okReqs totalReqs (.num "1.0")),
-        ("by_status", .obj #[("ok", JVal.nat okReqs)]),
+        ("success_rate", rateOf okReqs totalReqs),
+        ("by_status", .obj byStatusPairs),
         ("errors", .obj totErrors),
-        ("ttft_ms", emptyPct),
-        ("total_ms", emptyPct),
-        ("ttft_p50_ms", .null),
-        ("ttft_p95_ms", .null),
-        ("latency_p50_ms", .null),
-        ("latency_p95_ms", .null)
+        ("ttft_ms", ttftObj),
+        ("total_ms", totalMsObj),
+        ("ttft_p50_ms", totTtftP50),
+        ("ttft_p95_ms", totTtftP95),
+        ("latency_p50_ms", totLatP50),
+        ("latency_p95_ms", totLatP95)
       ]),
       ("groups", .arr groups),
       ("chains", .arr chains),
+      ("series", .arr seriesArr),
+      ("bucket_secs", bucketSecsJv),
       ("by_chain", .arr chains),
       ("by_provider", .arr groups),
       ("recent_failures", .arr recentFailures)
     ]))
 
   if method == "GET" && segs == ["api", "ai", "proxy", "timing"] then
-    if !isLegacyUnscoped && !callerUserId.isEmpty then
+    let multiUserMode : Bool ← match ← execParamQuery store.missionsDb "SELECT COUNT(*) FROM users WHERE disabled=0;" #[] with
+      | .ok rows => pure ((((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0) > 1)
+      | .error _ => pure true
+    if !isLegacyUnscoped && (multiUserMode || !isAdmin) then
       return some (jsonErr 403 "timing_unavailable_in_multi_user_mode")
+    let nowSec ← nowEpoch
     let mins := Nat.min 1440 (Nat.max 1 (((qParam? qMap "minutes").bind String.toNat?).getD 60))
-    let zeroQuant : JVal := .obj #[("p50", .null), ("p95", .null), ("p99", .null), ("max", .null)]
-    return some (jsonResp 200 (.obj #[
-      ("window_seconds", JVal.nat (mins * 60)),
-      ("samples", .null),
-      ("overall", .obj #[
-        ("count", .null), ("errors", .null),
-        ("auth_us", zeroQuant), ("resolve_ms", zeroQuant),
-        ("connect_ms", zeroQuant), ("ttfb_ms", zeroQuant), ("total_ms", zeroQuant)
-      ]),
-      ("by_provider", .arr #[]),
-      ("by_caller", .arr #[]),
-      ("recent_slow", .arr #[])
-    ]))
+    let winSecs : UInt64 := (mins * 60).toUInt64
+    let sinceIso := formatEpochIso8601Utc (if nowSec > winSecs then nowSec - winSecs else 0)
+    let nullQuant : JVal := .obj #[("p50", .null), ("p95", .null), ("p99", .null), ("max", .null)]
+    let parseOptNat (s? : Option String) : Option Nat :=
+      s?.bind fun raw =>
+        let t := raw.trimAscii.toString
+        if t.isEmpty then none else t.toNat?
+    let timingQuantiles (samples : Array Nat) : JVal :=
+      if samples.isEmpty then nullQuant
+      else
+        let sorted := samples.qsort (· < ·)
+        let pct (num : Nat) : JVal :=
+          let rank := Nat.max 1 (Nat.min sorted.size ((sorted.size * num + 99) / 100))
+          (sorted[rank - 1]?).map JVal.nat |>.getD .null
+        .obj #[
+          ("p50", pct 50),
+          ("p95", pct 95),
+          ("p99", pct 99),
+          ("max", (sorted.back?).map JVal.nat |>.getD .null)
+        ]
+    let mut totalCount : Nat := 0
+    let mut errCount : Nat := 0
+    let mut allTtfb : Array Nat := #[]
+    let mut allTotal : Array Nat := #[]
+    let mut byProv : Array (String × Nat × Nat × Array Nat × Array Nat) := #[]
+    let mut slowRows : Array (Nat × JVal) := #[]
+    let timingScope := callerOutcomeScope callerUserId (isAdmin || isLegacyUnscoped) 2
+    let .ok trs ← execParamQuery store.missionsDb
+        s!"SELECT timestamp, COALESCE(provider,''), COALESCE(model,''), status, COALESCE(CAST(ttft_ms AS TEXT),''), COALESCE(CAST(total_ms AS TEXT),''), COALESCE(http_status,0) FROM proxy_outcomes WHERE timestamp >= ?1 AND COALESCE(superseded,0)=0{timingScope.clause} ORDER BY id DESC LIMIT 5000;"
+        (#[sinceIso] ++ timingScope.args) | return some (jsonErr 500 "Proxy timing query failed")
+    for i in [1:trs.size] do
+      let r := trs[i]!
+      let tsStr := ((r[0]?).getD "").trimAscii.toString
+      let prov := ((r[1]?).getD "").trimAscii.toString
+      let mdl := ((r[2]?).getD "").trimAscii.toString
+      let st := ((r[3]?).getD "").trimAscii.toString
+      let ttfb? := parseOptNat r[4]?
+      let totMs? := parseOptNat r[5]?
+      let hs := ((r[6]?).bind String.toNat?).getD 0
+      let isErr := st != "ok"
+      totalCount := totalCount + 1
+      if isErr then errCount := errCount + 1
+      if let some ttfb := ttfb? then allTtfb := allTtfb.push ttfb
+      if let some totMs := totMs? then allTotal := allTotal.push totMs
+      let pKey := if prov.isEmpty then "unknown" else prov
+      match byProv.findIdx? (fun (pk, _, _, _, _) => pk == pKey) with
+      | some idx =>
+        let (pk, c0, e0, tf0, tm0) := byProv[idx]!
+        byProv := byProv.set! idx (pk, c0 + 1, e0 + (if isErr then 1 else 0),
+          match ttfb? with | some v => tf0.push v | none => tf0,
+          match totMs? with | some v => tm0.push v | none => tm0)
+      | none =>
+        byProv := byProv.push (pKey, 1, if isErr then 1 else 0,
+          match ttfb? with | some v => #[v] | none => #[],
+          match totMs? with | some v => #[v] | none => #[])
+      if let some totMs := totMs? then
+        slowRows := slowRows.push (totMs, .obj #[
+          ("timestamp", .str tsStr),
+          ("provider", .str pKey),
+          ("model", if mdl.isEmpty then .null else .str mdl),
+          ("status", .str st),
+          ("http_status", if hs == 0 then .null else JVal.nat hs),
+          ("ttfb_ms", match ttfb? with | some v => JVal.nat v | none => .null),
+          ("total_ms", JVal.nat totMs)
+        ])
+    if totalCount == 0 then
+      return some (jsonResp 200 (.obj #[
+        ("available", .bool false),
+        ("status", .str "unavailable"),
+        ("window_seconds", JVal.nat (mins * 60)),
+        ("samples", .null),
+        ("overall", .obj #[
+          ("count", .null), ("errors", .null),
+          ("auth_us", nullQuant), ("resolve_ms", nullQuant),
+          ("connect_ms", nullQuant), ("ttfb_ms", nullQuant), ("total_ms", nullQuant)
+        ]),
+        ("by_provider", .arr #[]),
+        ("by_caller", .arr #[]),
+        ("recent_slow", .arr #[])
+      ]))
+    else
+      let provJv := byProv.map fun (pk, c, e, tf, tm) =>
+        .obj #[
+          ("provider", .str pk),
+          ("count", JVal.nat c),
+          ("errors", JVal.nat e),
+          ("ttfb_ms", timingQuantiles tf),
+          ("total_ms", timingQuantiles tm)
+        ]
+      let topSlow := ((slowRows.qsort (fun a b => a.1 > b.1)).toList.take 10).toArray.map Prod.snd
+      return some (jsonResp 200 (.obj #[
+        ("available", .bool true),
+        ("status", .str "ok"),
+        ("window_seconds", JVal.nat (mins * 60)),
+        ("samples", JVal.nat totalCount),
+        ("overall", .obj #[
+          ("count", JVal.nat totalCount), ("errors", JVal.nat errCount),
+          ("auth_us", nullQuant), ("resolve_ms", nullQuant),
+          ("connect_ms", nullQuant), ("ttfb_ms", timingQuantiles allTtfb), ("total_ms", timingQuantiles allTotal)
+        ]),
+        ("by_provider", .arr provJv),
+        ("by_caller", .arr #[]),
+        ("recent_slow", .arr topSlow)
+      ]))
 
   -- 4. Model Routing Health & Chain Test (`/api/model-routing/health*`, `/api/model-routing/chains/:id/test`)
   if method == "GET" && segs == ["api", "model-routing", "health"] then
@@ -4062,7 +5310,7 @@ def dispatchProviderAndAiRoute
     let cooldowns := (← proxyCooldownsRef.get) ++ tracked
     let sidecarFiles ← fetchSidecarAuthFiles
     let authHealthRows ← loadProviderAuthHealthRows store
-    let outcomeSummaries ← if effAdmin then loadAccountOutcomeSummaries store else pure #[]
+    let outcomeSummaries ← loadAccountOutcomeSummaries store callerUserId effAdmin
     let usageCached ← hub.mu.atomically (do return (← get).usageEntries)
     let visibleHps := if effAdmin then hps else hps.filter (fun hp => hp.enabled && (hp.hasApiKey || hp.hasOAuth))
     let mut snaps : Array JVal := #[]
@@ -4080,11 +5328,15 @@ def dispatchProviderAndAiRoute
       let sampleCountJv : JVal :=
         if ev.isDegraded then
           if ev.observedRequests > 0 then JVal.nat ev.observedRequests
-          else if ev.usageVerifiedProbe || ev.usageRejected || ev.usageErrorActive then JVal.nat 1
+          else if ev.usageVerifiedProbe || ev.usageRejected || ev.usageErrorActive || ev.usageRateLimitedActive then JVal.nat 1
           else .null
         else if ev.latestOutcomeOk then JVal.nat ev.observedRequests
         else if ev.usageVerifiedProbe then JVal.nat 1
         else .null
+      let totalReqJv : JVal := if ev.observedRequests > 0 then JVal.nat ev.observedRequests else .null
+      let totalOkJv : JVal := if ev.observedRequests > 0 then JVal.nat ev.observedOkRequests else .null
+      let totalRlJv : JVal := if ev.observedRequests > 0 then JVal.nat ev.observedRateLimits else .null
+      let totalErrJv : JVal := if ev.observedRequests > 0 then JVal.nat ev.observedErrors else .null
       let disabledMsgJv : JVal :=
         if ev.disabledByProvider then
           .str (if effAdmin || providerAddedBy hp callerUserId then ev.disabledMessage else "Provider disabled this account")
@@ -4123,6 +5375,10 @@ def dispatchProviderAndAiRoute
         ("login_reason_code", JVal.nat ev.sidecarLoginReason.toNat),
         ("login_message", if ev.loginUnavailable then .str "Sign in again" else .null),
         ("sample_count", sampleCountJv),
+        ("total_requests", totalReqJv),
+        ("total_successes", totalOkJv),
+        ("total_rate_limits", totalRlJv),
+        ("total_errors", totalErrJv),
         ("antigravity_refusal", .null)
       ])
     return some (jsonResp 200 (.arr snaps))
@@ -4286,11 +5542,12 @@ def dispatchProviderAndAiRoute
     -- 5b. `GET /api/ai/providers/usage`
     if method == "GET" && segs == ["api", "ai", "providers", "usage"] then
       let nowSec ← nowEpoch
+      let cachedOnly := ((qParam? qMap "cached_only").getD "false") == "true"
       let hps ← loadHydratedProviders store workingDir
       let cached ← hub.mu.atomically (do return (← get).usageEntries)
       let mut entryPairs : Array (String × JVal) := #[]
       for hp in hps do
-        if hp.enabled && (hp.hasApiKey || hp.hasOAuth) then
+        if hp.enabled && (hp.hasApiKey || hp.hasOAuth) && providerVisibleTo hp effAdmin callerUserId then
           match cached.find? (fun e => e.providerId == hp.id) with
           | some hit =>
             let rawUsage := decorateCachedUsage hit nowSec
@@ -4298,14 +5555,14 @@ def dispatchProviderAndAiRoute
               if effAdmin || providerAddedBy hp callerUserId then rawUsage
               else projectMemberProviderUsageJv rawUsage (memberProviderDisplayName hps hp)
             entryPairs := entryPairs.push (hp.id, projectedUsage)
-            -- Refresh in background if >= 120s old (skip OpenAI OAuth-only unless forced)
+            -- Refresh in background if >= 120s old (skip OpenAI OAuth-only and `cached_only=true`)
             let isCodexOAuthOnly := usageProbeOnDemandOnly hp
-            if nowSec >= hit.fetchedSec + usageRefreshAfterSecs && !isCodexOAuthOnly then
-              refreshProviderUsageAsync hub hp
+            if !cachedOnly && nowSec >= max hit.fetchedSec hit.lastAttemptSec + usageRefreshAfterSecs && !isCodexOAuthOnly then
+              refreshProviderUsageAsync hub store workingDir hp
           | none =>
             let isCodexOAuthOnly := usageProbeOnDemandOnly hp
-            if !isCodexOAuthOnly then
-              refreshProviderUsageAsync hub hp
+            if !cachedOnly && !isCodexOAuthOnly then
+              refreshProviderUsageAsync hub store workingDir hp
       return some (jsonResp 200 (.obj #[
         ("entries", .obj entryPairs),
         ("refresh_after_seconds", JVal.nat usageRefreshAfterSecs.toNat)
@@ -4385,13 +5642,23 @@ def dispatchProviderAndAiRoute
         let some (slug, authType, flow) := mapLoginSlug rawProv
           | return some (jsonErr 400 s!"Unsupported CLIProxy login provider `{rawProv}`")
         let targetProvId? := reqJv.fieldStr? "provider_id"
-        if !effAdmin then
-          if let some tid := targetProvId? then
+        if let some tid := targetProvId? then
+          if !effAdmin then
             let some trow ← getAIProvider? store tid
               | return some (jsonErr 403 "not_account_owner")
             unless !callerUserId.isEmpty && trow.createdByUserId == callerUserId do
               return some (jsonErr 403 "not_account_owner")
-        let beforeFiles := (← scanCliProxyAuthFiles).map (fun af => (af.fileName, af.fingerprint))
+            unless providerTypeMatchesAuthType trow.providerType authType do
+              return some (jsonErr 400 "provider_type_mismatch")
+          else
+            let accounts ← loadHydratedProviders store workingDir
+            let some thp := accounts.find? (fun p => p.id == tid)
+              | return some (jsonErr 404 "provider_not_found")
+            unless providerTypeMatchesAuthType thp.providerType authType do
+              return some (jsonErr 400 "provider_type_mismatch")
+        -- Snapshot only enabled (`!disabled`) auth files before login starts so a previously deleted/disabled
+        -- sidecar file re-enabled by CLIProxyAPI is not mistaken for an active sibling account (`PROV11`).
+        let beforeFiles := ((← scanCliProxyAuthFiles).filter (fun af => !af.disabled)).map (fun af => (af.fileName, af.fingerprint))
         let mut routedRequest? : Option JVal := none
         let mut routeGeneration : Nat := 0
         if let some account := targetProvId? then
@@ -4606,14 +5873,17 @@ def dispatchProviderAndAiRoute
         let nowSec ← nowEpoch
         let projectUsage (jv : JVal) : JVal :=
           if effAdmin || providerAddedBy hp callerUserId then jv else projectMemberProviderUsageJv jv (memberProviderDisplayName hps hp)
+        let hit? ← hub.mu.atomically do
+          let st ← get
+          return st.usageEntries.find? (fun e => e.providerId == hp.id)
         if !force then
-          let hit? ← hub.mu.atomically do
-            let st ← get
-            return st.usageEntries.find? (fun e => e.providerId == hp.id)
           if let some hit := hit? then
-            if nowSec >= hit.fetchedSec + usageRefreshAfterSecs && !cachedOnly then
-              refreshProviderUsageAsync hub hp
-            return some (jsonResp 200 (projectUsage (decorateCachedUsage hit nowSec)))
+            let isStale := nowSec >= hit.fetchedSec + usageStaleAfterSecs
+            let inRetryCooldown := hit.lastAttemptSec > 0 && nowSec < hit.lastAttemptSec + usageRefreshAfterSecs
+            if !isStale || cachedOnly || inRetryCooldown then
+              if !cachedOnly && nowSec >= max hit.fetchedSec hit.lastAttemptSec + usageRefreshAfterSecs then
+                refreshProviderUsageAsync hub store workingDir hp
+              return some (jsonResp 200 (projectUsage (decorateCachedUsage hit nowSec)))
         if cachedOnly then
           return some (jsonResp 200 (projectUsage (.obj #[
             ("provider_type", .str hp.providerType),
@@ -4622,16 +5892,13 @@ def dispatchProviderAndAiRoute
             ("status", .str "pending"),
             ("cached", .bool false)
           ])))
-        let generation ← hub.mu.atomically (do return (← get).usageGeneration)
-        let live ← probeProviderUsage hub hp
-        let ts ← nowEpoch
-        let tsIso := formatEpochIso8601Utc ts
-        hub.mu.atomically do
-          let st ← get
-          if st.usageGeneration == generation then
-            let others := st.usageEntries.filter (fun e => e.providerId != hp.id)
-            set { st with usageEntries := others.push { providerId := hp.id, fetchedSec := ts, fetchedIso := tsIso, payload := live, refreshing := false } }
-        return some (jsonResp 200 (projectUsage live))
+        let (live, mergedEntry, ts) ← awaitSingleflightUsageRefresh hub store workingDir hp
+        let replyPayload :=
+          if mergedEntry.lastError?.isSome && mergedEntry.lastSuccessSec?.isSome then
+            decorateCachedUsage mergedEntry ts
+          else
+            live
+        return some (jsonResp 200 (projectUsage replyPayload))
 
       -- `POST /api/ai/providers/:id/default`
       if method == "POST" && segs.length == 5 && segs[4]? == some "default" then
@@ -4662,7 +5929,7 @@ def dispatchProviderAndAiRoute
         let cooldowns := (← proxyCooldownsRef.get) ++ tracked
         let sidecarFiles ← fetchSidecarAuthFiles
         let authHealthRows ← loadProviderAuthHealthRows store
-        let outcomeSummaries ← if effAdmin then loadAccountOutcomeSummaries store else pure #[]
+        let outcomeSummaries ← loadAccountOutcomeSummaries store callerUserId effAdmin
         let usageHit? ← hub.mu.atomically (do return (← get).usageEntries.find? (fun u => u.providerId == hp.id))
         let ev ← evaluateProviderHealthEvidence hps hp nowSec cooldowns
           healthTracker? sidecarFiles authHealthRows outcomeSummaries usageHit? (some hub.legacyClearFence)
@@ -4736,6 +6003,16 @@ def dispatchProviderAndAiRoute
             ("sample_count", JVal.nat ev.observedRequests),
             ("evidence_source", .str "request_evidence")
           ]))
+        if ev.usageRateLimitedActive then
+          return some (jsonResp 200 (.obj #[
+            ("healthy", .bool false),
+            ("status", .str "degraded"),
+            ("message", .str "Provider rate limit or quota exhausted (HTTP 429)"),
+            ("last_failure_reason", .str "rate_limited_or_quota"),
+            ("status_code", JVal.nat 429),
+            ("sample_count", JVal.nat 1),
+            ("evidence_source", .str "usage_probe")
+          ]))
         if ev.usageErrorActive then
           return some (jsonResp 200 (.obj #[
             ("healthy", .bool false),
@@ -4805,16 +6082,13 @@ def dispatchProviderAndAiRoute
             (maxOutcomeId := 0)
             (clearDisabledByProvider := false)
             (fallbackFence? := some hub.legacyClearFence)
-        let generation ← hub.mu.atomically (do return (← get).usageGeneration)
-        let live ← probeProviderUsage hub hp
-        let ts ← nowEpoch
-        let tsIso := formatEpochIso8601Utc ts
-        hub.mu.atomically do
-          let st ← get
-          if st.usageGeneration == generation then
-            let others := st.usageEntries.filter (fun e => e.providerId != hp.id)
-            set { st with usageEntries := others.push { providerId := hp.id, fetchedSec := ts, fetchedIso := tsIso, payload := live, refreshing := false } }
-        let projected := if effAdmin || providerAddedBy hp callerUserId then live else projectMemberProviderUsageJv live (memberProviderDisplayName hps hp)
+        let (live, mergedEntry, ts) ← awaitSingleflightUsageRefresh hub store workingDir hp
+        let replyPayload :=
+          if mergedEntry.lastError?.isSome && mergedEntry.lastSuccessSec?.isSome then
+            decorateCachedUsage mergedEntry ts
+          else
+            live
+        let projected := if effAdmin || providerAddedBy hp callerUserId then replyPayload else projectMemberProviderUsageJv replyPayload (memberProviderDisplayName hps hp)
         return some (jsonResp 200 projected)
 
       -- `GET /api/ai/providers/:id/auth/methods`
