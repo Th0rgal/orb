@@ -345,19 +345,7 @@ if [[ ${#ORB_CLIENT_TARGETS[@]} -gt 0 ]]; then
   run_lean_pkg_build "$ROOT_DIR/lean/OrbClient" "${ORB_CLIENT_TARGETS[@]}"
 fi
 
-prebuild_external_dep() {
-  local dep_dir="$1"
-  shift
-  if [[ -f "$dep_dir/lakefile.toml" || -f "$dep_dir/lakefile.lean" ]]; then
-    (cd "$dep_dir" && lake build "$@")
-  fi
-}
-
 if [[ ${#ORB_BIN_TARGETS[@]} -gt 0 ]]; then
-  prebuild_external_dep "$ROOT_DIR/lean/lean-sys" LeanSys
-  prebuild_external_dep "$ROOT_DIR/lean" Orb
-  prebuild_external_dep "$ROOT_DIR/lean/LeanMesh" LeanMesh
-  run_lean_pkg_build "$ROOT_DIR/lean/OrbNetLeaf"
   run_lean_pkg_build "$ROOT_DIR/lean/OrbBin" "${ORB_BIN_TARGETS[@]}"
 fi
 
@@ -374,7 +362,6 @@ if [[ ${#ORB_LOCALD_TARGETS[@]} -gt 0 ]]; then
 fi
 
 if [[ ${#ORB_DESKTOP_TARGETS[@]} -gt 0 ]]; then
-  prebuild_external_dep "$ROOT_DIR/lean" Orb
   (
     cd "$ROOT_DIR/lean/OrbDesktop"
     if [[ -z "${LEAN_CC:-}" && -x /usr/bin/clang ]]; then
