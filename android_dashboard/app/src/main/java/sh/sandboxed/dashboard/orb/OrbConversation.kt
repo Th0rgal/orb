@@ -5753,6 +5753,7 @@ fun OrbAgentPickerSheet(
                     text = when (activeSubPage) {
                         "harness" -> "Harness"
                         "model" -> "Model"
+                        "effort" -> "Reasoning Effort"
                         "machine" -> "Machine"
                         else -> "Agent Configuration"
                     },
@@ -5889,6 +5890,46 @@ fun OrbAgentPickerSheet(
                                 if (active) {
                                     Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                                 }
+                            }
+                        }
+                    }
+                } else if (activeSubPage == "effort") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(OrbStyle.surface)
+                            .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
+                    ) {
+                        val defaultActive = selectedEffort.isBlank()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .orbPressClickable {
+                                    onSelectEffort("")
+                                    activeSubPage = null
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Default", color = Color.White, fontSize = 15.sp, fontWeight = if (defaultActive) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                            if (defaultActive) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                        effortChoices.forEach { choice ->
+                            HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+                            val active = selectedEffort == choice.value
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .orbPressClickable {
+                                        onSelectEffort(choice.value)
+                                        activeSubPage = null
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(choice.label, color = Color.White, fontSize = 15.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                                if (active) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -6171,6 +6212,22 @@ fun OrbAgentPickerSheet(
                             )
                             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = OrbStyle.textMuted, modifier = Modifier.size(18.dp))
                         }
+                        if (effortChoices.isNotEmpty()) {
+                            HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+                            val effortLabel = effortChoices.firstOrNull { it.value == selectedEffort }?.label ?: "Default"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .orbPressClickable { activeSubPage = "effort" }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("Reasoning Effort", color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                                Text(effortLabel, color = OrbStyle.textSecondary, fontSize = 14.sp, maxLines = 1)
+                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = OrbStyle.textMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
                         if ((!existing || cloudHandoff) && !isCloudService) {
                             HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
                             // Machine row
@@ -6322,156 +6379,6 @@ fun OrbAgentPickerSheet(
                     if (!cyberRemote || selectedModel.isNotBlank()) {
                         OrbCyberAccess.compatibility(cyberMode, selectedModel)?.let {
                             Text(it, color = OrbStyle.textMuted, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-
-            // Model override
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "MODEL (OPTIONAL)",
-                    color = OrbStyle.textMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.7.sp
-                )
-                val supportsLocalLlm = selectedBackend in setOf("opencode", "pi")
-                if (supportsLocalLlm || modelChoices.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (supportsLocalLlm) {
-                            val bonsaiId = "bonsai-local/ternary-bonsai-2.5-27b"
-                            val bonsaiActive = selectedModel == bonsaiId
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (bonsaiActive) OrbStyle.success else OrbStyle.success.copy(alpha = 0.14f))
-                                    .border(1.dp, OrbStyle.success, CircleShape)
-                                    .orbPressClickable { if (!locked) onSelectModel(bonsaiId) }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (bonsaiActive) Color.Black else OrbStyle.success)
-                                )
-                                Text(
-                                    text = "Bonsai 27B · Local NPU",
-                                    color = if (bonsaiActive) Color.Black else Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                        val defaultActive = selectedModel.isEmpty()
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (defaultActive) Color.White else OrbStyle.surface)
-                                .border(1.dp, if (defaultActive) Color.Transparent else OrbStyle.border, CircleShape)
-                                .orbPressClickable { if (!locked) onSelectModel("") }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = "Service default",
-                                color = if (defaultActive) Color.Black else Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                        modelChoices.forEach { choice ->
-                            val active = selectedModel == choice.value
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (active) Color.White else OrbStyle.surface)
-                                    .border(1.dp, if (active) Color.Transparent else OrbStyle.border, CircleShape)
-                                    .orbPressClickable { if (!locked) onSelectModel(choice.value) }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp)
-                            ) {
-                                Text(
-                                    text = choice.label.substringAfterLast("—").trim(),
-                                    color = if (active) Color.Black else Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(OrbStyle.surface)
-                        .border(1.dp, OrbStyle.border, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 11.dp)
-                ) {
-                    if (selectedModel.isEmpty()) {
-                        Text(
-                            text = "Default model for ${OrbAgentCatalog.backendLabel(selectedBackend, backends)}",
-                            color = OrbStyle.textMuted,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    BasicTextField(
-                        value = selectedModel,
-                        onValueChange = { if (!locked) onSelectModel(it) },
-                        textStyle = TextStyle(color = Color.White, fontSize = 14.sp, fontFamily = FontFamily.Monospace),
-                        cursorBrush = SolidColor(Color.White),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-
-            if (selectedBackend == "hermes" && effortChoices.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "REASONING EFFORT",
-                        color = OrbStyle.textMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.7.sp
-                    )
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        effortChoices.forEach { choice ->
-                            val active = selectedEffort == choice.value
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (active) Color.White else OrbStyle.surface)
-                                    .border(1.dp, if (active) Color.Transparent else OrbStyle.border, CircleShape)
-                                    .orbPressClickable { if (!locked) onSelectEffort(choice.value) }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp)
-                            ) {
-                                Text(
-                                    text = choice.label,
-                                    color = if (active) Color.Black else Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
                         }
                     }
                 }
