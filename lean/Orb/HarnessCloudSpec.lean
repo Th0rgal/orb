@@ -1561,4 +1561,840 @@ theorem r4_specBlocks_pairwise_commute
     · intro w0 _; cases w0; rfl
     · intro w0 _ _; cases w0; rfl
 
+/-! ## 6. Category C4: Typed Time Units, Pin Resolution, Member Edit Isolation,
+       Single-Cooling-Target Fail-Fast & Atomic Dual-Store Cooldown Clear -/
+
+/-! ### 6.1 Typed Epoch Seconds & Idempotent Normalization (`#2148`) -/
+
+/-- Threshold separating Unix epoch seconds (`< 10_000_000_000`, up to year 2286)
+    from millisecond and finer sub-second timestamps (`≥ 10_000_000_000`). -/
+def epochMsThreshold : UInt64 := 10000000000
+
+/-- Upper bound of Unix millisecond timestamps whose single `/ 1000` lands strictly
+    below `epochMsThreshold` (`10_000_000_000_000` = year 2286 in milliseconds). -/
+def epochMsUpperBound : UInt64 := 10000000000000
+
+/-- Typed Unix epoch seconds, preventing accidental mixing of seconds and milliseconds. -/
+structure EpochSec where
+  val : UInt64
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Normalize a raw Unix timestamp (`seconds`, `milliseconds`, or finer decimal-thousand
+    sub-second units) into `EpochSec`:
+    - Second timestamps `< 10_000_000_000` are returned unchanged.
+    - Millisecond timestamps `10_000_000_000 ≤ raw < 10_000_000_000_000` divide by `1000` once.
+    - Larger sub-second timestamps (`μs`/`ns`) reduce at most 4 decimal-thousand steps so the
+      result is unconditionally `< 10_000_000_000` and idempotent for every `raw : UInt64`. -/
+def normalizeEpochSec (raw : UInt64) : EpochSec :=
+  let s1 := if raw ≥ epochMsThreshold then raw / 1000 else raw
+  let s2 := if s1 ≥ epochMsThreshold then s1 / 1000 else s1
+  let s3 := if s2 ≥ epochMsThreshold then s2 / 1000 else s2
+  let s4 := if s3 ≥ epochMsThreshold then s3 / 1000 else s3
+  ⟨s4⟩
+
+private theorem u64_div_thousand_toNat (x : UInt64) : (x / 1000).toNat = x.toNat / 1000 := by
+  exact UInt64.toNat_div x 1000
+
+private theorem normalizeEpochSec_lt_threshold (raw : UInt64) :
+    (normalizeEpochSec raw).val < epochMsThreshold := by
+  unfold normalizeEpochSec
+  apply UInt64.lt_iff_toNat_lt.mpr
+  have hrawLt : raw.toNat < 18446744073709551616 := raw.toBitVec.isLt
+  have hthr : epochMsThreshold.toNat = 10000000000 := rfl
+  have hstep : ∀ x : UInt64,
+      (if x ≥ epochMsThreshold then x / 1000 else x).toNat =
+      if 10000000000 ≤ x.toNat then x.toNat / 1000 else x.toNat := by
+    intro x
+    by_cases h : epochMsThreshold ≤ x
+    · have hN : 10000000000 ≤ x.toNat := by
+        simpa [hthr] using UInt64.le_iff_toNat_le.mp h
+      simp [h, hN]
+    · have hN : ¬ (10000000000 ≤ x.toNat) := fun hle =>
+        h (UInt64.le_iff_toNat_le.mpr (by simpa [hthr] using hle))
+      simp [h, hN]
+  dsimp only
+  rw [hstep, hstep, hstep, hstep, hthr]
+  repeat (first | split | omega)
+
+theorem normalizeEpochSec_preserves_sec (raw : UInt64) (hsec : raw < epochMsThreshold) :
+    (normalizeEpochSec raw).val = raw := by
+  have hnot : ¬ (epochMsThreshold ≤ raw) := by
+    intro hle
+    have a := UInt64.lt_iff_toNat_lt.mp hsec
+    have b := UInt64.le_iff_toNat_le.mp hle
+    omega
+  unfold normalizeEpochSec
+  dsimp only
+  simp [hnot]
+
+theorem normalizeEpochSec_converts_ms (raw : UInt64)
+    (hlo : epochMsThreshold ≤ raw) (hhi : raw < epochMsUpperBound) :
+    (normalizeEpochSec raw).val = raw / 1000 := by
+  have hdivLt : ¬ (epochMsThreshold ≤ raw / 1000) := by
+    intro hle
+    have hleN := UInt64.le_iff_toNat_le.mp hle
+    have hhiN := UInt64.lt_iff_toNat_lt.mp hhi
+    rw [u64_div_thousand_toNat] at hleN
+    have hthr : epochMsThreshold.toNat = 10000000000 := rfl
+    have hup : epochMsUpperBound.toNat = 10000000000000 := rfl
+    omega
+  unfold normalizeEpochSec
+  dsimp only
+  simp [hlo, hdivLt]
+
+theorem normalizeEpochSec_step_div (raw : UInt64) (hlo : epochMsThreshold ≤ raw) :
+    normalizeEpochSec raw = normalizeEpochSec (raw / 1000) := by
+  unfold normalizeEpochSec
+  dsimp only
+  congr 1
+  apply u64_eq_of_toNat_eq
+  have hrawLt : raw.toNat < 18446744073709551616 := raw.toBitVec.isLt
+  have hthr : epochMsThreshold.toNat = 10000000000 := rfl
+  have hloN : 10000000000 ≤ raw.toNat := by
+    simpa [hthr] using UInt64.le_iff_toNat_le.mp hlo
+  have hstep : ∀ x : UInt64,
+      (if x ≥ epochMsThreshold then x / 1000 else x).toNat =
+      if 10000000000 ≤ x.toNat then x.toNat / 1000 else x.toNat := by
+    intro x
+    by_cases h : epochMsThreshold ≤ x
+    · have hN : 10000000000 ≤ x.toNat := by
+        simpa [hthr] using UInt64.le_iff_toNat_le.mp h
+      simp [h, hN]
+    · have hN : ¬ (10000000000 ≤ x.toNat) := fun hle =>
+        h (UInt64.le_iff_toNat_le.mpr (by simpa [hthr] using hle))
+      simp [h, hN]
+  rw [hstep, hstep, hstep, hstep, hstep, hstep, hstep, hstep, u64_div_thousand_toNat]
+  repeat (first | split | omega)
+
+theorem normalizeEpochSec_idempotent (raw : UInt64) :
+    normalizeEpochSec (normalizeEpochSec raw).val = normalizeEpochSec raw := by
+  cases h : normalizeEpochSec raw with
+  | mk v =>
+    have hlt : v < epochMsThreshold := by
+      have := normalizeEpochSec_lt_threshold raw
+      simpa [h] using this
+    have hpres := normalizeEpochSec_preserves_sec v hlt
+    cases h2 : normalizeEpochSec v with
+    | mk v2 =>
+      have : v2 = v := by simpa [h2] using hpres
+      subst this
+      rfl
+
+/-- Observable contract for epoch timestamp normalization (`#2148`):
+    - Second-range inputs (`< 10^10`) are preserved unchanged.
+    - Every sub-second input (`≥ 10^10`, including ms `10^10..10^13` and μs/ns `≥ 10^13`)
+      scales by `/ 1000` inductively until in second range, rejecting both ms-passthrough
+      and zero-above-`10^13` stubs. -/
+def EpochNormalizeSpec (fn : UInt64 → EpochSec) : Prop :=
+  (∀ raw, raw < epochMsThreshold → (fn raw).val = raw) ∧
+  (∀ raw, epochMsThreshold ≤ raw → fn raw = fn (raw / 1000))
+
+theorem normalizeEpochSec_satisfies_spec : EpochNormalizeSpec normalizeEpochSec :=
+  ⟨normalizeEpochSec_preserves_sec, normalizeEpochSec_step_div⟩
+
+theorem epoch_spec_converts_ms (fn : UInt64 → EpochSec) (hSpec : EpochNormalizeSpec fn)
+    (raw : UInt64) (hlo : epochMsThreshold ≤ raw) (hhi : raw < epochMsUpperBound) :
+    (fn raw).val = raw / 1000 := by
+  have hstep := hSpec.2 raw hlo
+  have hdivLt : raw / 1000 < epochMsThreshold := by
+    apply UInt64.lt_iff_toNat_lt.mpr
+    have hhiN := UInt64.lt_iff_toNat_lt.mp hhi
+    rw [u64_div_thousand_toNat]
+    have hthr : epochMsThreshold.toNat = 10000000000 := rfl
+    have hup : epochMsUpperBound.toNat = 10000000000000 := rfl
+    omega
+  rw [hstep]
+  exact hSpec.1 (raw / 1000) hdivLt
+
+/-- Exploit predicate (`#2148`): a millisecond timestamp fails to normalize to seconds. -/
+def MsTimestampDriftBug (fn : UInt64 → EpochSec) : Prop :=
+  ∃ raw, epochMsThreshold ≤ raw ∧ raw < epochMsUpperBound ∧ (fn raw).val ≠ raw / 1000
+
+theorem epoch_spec_forbids_ms_drift (fn : UInt64 → EpochSec) (hSpec : EpochNormalizeSpec fn) :
+    ¬ MsTimestampDriftBug fn := by
+  intro ⟨raw, hlo, hhi, hbad⟩
+  exact hbad (epoch_spec_converts_ms fn hSpec raw hlo hhi)
+
+/-- Meaningful mutant reproducing `#2148`: mistakes millisecond timestamps for seconds
+    by placing the normalization threshold at microsecond scale (`10^14`). -/
+def normalizeEpochSecMutantMsPassthrough (raw : UInt64) : EpochSec :=
+  if raw ≥ 100000000000000 then ⟨raw / 1000⟩ else ⟨raw⟩
+
+theorem epoch_mutant_hits_ms_drift :
+    MsTimestampDriftBug normalizeEpochSecMutantMsPassthrough := by
+  refine ⟨1795450000000, by decide, by decide, ?_⟩
+  decide
+
+theorem epoch_mutant_not_spec :
+    ¬ EpochNormalizeSpec normalizeEpochSecMutantMsPassthrough :=
+  fun h => epoch_spec_forbids_ms_drift normalizeEpochSecMutantMsPassthrough h epoch_mutant_hits_ms_drift
+
+/-- Stub that handles `< 10^13` correctly but collapses `raw ≥ epochMsUpperBound` (`≥ 10^13`)
+    to `0`, rejected by `EpochNormalizeSpec`. -/
+def normalizeEpochSecStubZeroAboveUpper (raw : UInt64) : EpochSec :=
+  if raw ≥ epochMsUpperBound then ⟨0⟩
+  else if raw ≥ epochMsThreshold then ⟨raw / 1000⟩
+  else ⟨raw⟩
+
+theorem epoch_spec_rejects_zero_above_upper_stub :
+    ¬ EpochNormalizeSpec normalizeEpochSecStubZeroAboveUpper := by
+  intro hSpec
+  have hEq := hSpec.2 1795450000000000 (by decide)
+  revert hEq
+  decide
+
+/-! ### 6.2 Pinned Account Resolution Without Sibling Fallback (`52e16ef9a`) -/
+
+/-- Minimal account projection used for pinned-account resolution. -/
+structure AccountCandidate where
+  accountId    : String
+  providerType : String
+  enabled      : Bool
+  deriving Repr, DecidableEq, Inhabited
+
+private def isAsciiSpace (c : Char) : Bool :=
+  c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0b' || c == '\x0c'
+
+private def dropAsciiSpaces : List Char → List Char
+  | [] => []
+  | c :: cs => if isAsciiSpace c then dropAsciiSpaces cs else c :: cs
+
+/-- Pure kernel-reducible ASCII whitespace trim. -/
+def trimAsciiPure (s : String) : String :=
+  String.ofList ((dropAsciiSpaces (dropAsciiSpaces s.toList).reverse).reverse)
+
+private def asciiToLowerChar (c : Char) : Char :=
+  if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
+
+/-- Pure kernel-reducible ASCII lowercasing. -/
+def toLowerAsciiPure (s : String) : String :=
+  String.ofList (s.toList.map asciiToLowerChar)
+
+/-- Normalize a pin selector by stripping surrounding ASCII whitespace. -/
+def normalizePinSelector (pinId : String) : String :=
+  trimAsciiPure pinId
+
+/-- Normalize a provider type identifier for case-insensitive trimmed matching. -/
+def normalizeProviderType (providerType : String) : String :=
+  toLowerAsciiPure (trimAsciiPure providerType)
+
+/-- Whether a selector names an explicit pinned account (non-empty after ASCII trim and not
+    case-insensitive `"default"`). -/
+def isExplicitAccountPin (pinId : String) : Bool :=
+  let trimmed := normalizePinSelector pinId
+  !trimmed.isEmpty && toLowerAsciiPure trimmed != "default"
+
+/-- Resolve a pinned account ID against `candidates`:
+    - Explicit pins (`isExplicitAccountPin pinId = true`) resolve ONLY when an enabled
+      candidate with `c.accountId == normalizePinSelector pinId` exists and no matching row
+      for that pin is disabled. Deleted or disabled pins return `none` and NEVER fall back to
+      a provider sibling.
+    - Empty / `"default"` selectors pick the first enabled candidate matching `providerType`
+      case-insensitively (or any enabled candidate when trimmed `providerType` is empty). -/
+def resolvePinnedAccount (pinId providerType : String) (candidates : List AccountCandidate) :
+    Option AccountCandidate :=
+  let trimmedPin := normalizePinSelector pinId
+  let normProv := normalizeProviderType providerType
+  if isExplicitAccountPin pinId then
+    if candidates.any (fun c => c.accountId == trimmedPin && !c.enabled) then
+      none
+    else
+      candidates.find? (fun c => c.accountId == trimmedPin && c.enabled)
+  else
+    candidates.find? (fun c => c.enabled && (normProv.isEmpty || normalizeProviderType c.providerType == normProv))
+
+theorem disabled_or_deleted_pin_never_resolves_sibling
+    (pinId providerType : String) (candidates : List AccountCandidate)
+    (hPin : isExplicitAccountPin pinId = true)
+    (hDisabledOrDeleted : ∀ c ∈ candidates, c.accountId = normalizePinSelector pinId → c.enabled = false) :
+    resolvePinnedAccount pinId providerType candidates = none := by
+  unfold resolvePinnedAccount
+  simp only [hPin, ↓reduceIte]
+  split
+  · rfl
+  · cases hfind : candidates.find? (fun c => c.accountId == normalizePinSelector pinId && c.enabled) with
+    | none => rfl
+    | some c =>
+      have hmem : c ∈ candidates := List.mem_of_find?_eq_some hfind
+      have hpred := List.find?_some hfind
+      simp only [Bool.and_eq_true, beq_iff_eq] at hpred
+      have hdis := hDisabledOrDeleted c hmem hpred.1
+      rw [hdis] at hpred
+      exact False.elim (Bool.false_ne_true hpred.2)
+
+/-- Observable contract for explicit & default account pin resolution (`52e16ef9a`):
+    1. Explicit pin soundness: resolves only an enabled matching candidate with no disabled row.
+    2. Explicit pin positive resolution: resolves when an enabled matching candidate exists and no matching row is disabled.
+    3. Unpinned/default soundness: resolves only an enabled candidate matching `providerType` (or any when empty).
+    4. Unpinned/default positive resolution: resolves when a matching enabled candidate exists. -/
+def PinResolveSpec (fn : String → String → List AccountCandidate → Option AccountCandidate) : Prop :=
+  (∀ pinId prov cands res,
+    isExplicitAccountPin pinId = true →
+    fn pinId prov cands = some res →
+    res ∈ cands ∧ res.accountId = normalizePinSelector pinId ∧ res.enabled = true ∧
+    (∀ c ∈ cands, c.accountId = normalizePinSelector pinId → c.enabled = true)) ∧
+  (∀ pinId prov cands,
+    isExplicitAccountPin pinId = true →
+    (∃ c ∈ cands, c.accountId = normalizePinSelector pinId ∧ c.enabled = true) →
+    (∀ c ∈ cands, c.accountId = normalizePinSelector pinId → c.enabled = true) →
+    ∃ res, fn pinId prov cands = some res) ∧
+  (∀ pinId prov cands res,
+    isExplicitAccountPin pinId = false →
+    fn pinId prov cands = some res →
+    res ∈ cands ∧ res.enabled = true ∧
+    ((normalizeProviderType prov).isEmpty = true ∨
+      normalizeProviderType res.providerType = normalizeProviderType prov)) ∧
+  (∀ pinId prov cands,
+    isExplicitAccountPin pinId = false →
+    (∃ c ∈ cands, c.enabled = true ∧
+      ((normalizeProviderType prov).isEmpty = true ∨
+        normalizeProviderType c.providerType = normalizeProviderType prov)) →
+    ∃ res, fn pinId prov cands = some res)
+
+theorem resolvePinnedAccount_satisfies_spec : PinResolveSpec resolvePinnedAccount := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro pinId prov cands res hPin hRes
+    unfold resolvePinnedAccount at hRes
+    simp only [hPin, ↓reduceIte] at hRes
+    split at hRes
+    · contradiction
+    · rename_i hNoDis
+      have hmem : res ∈ cands := List.mem_of_find?_eq_some hRes
+      have hpred := List.find?_some hRes
+      simp only [Bool.and_eq_true, beq_iff_eq] at hpred
+      refine ⟨hmem, hpred.1, hpred.2, ?_⟩
+      intro c hc hEq
+      cases hen : c.enabled with
+      | true => rfl
+      | false =>
+        have hany : cands.any (fun x => x.accountId == normalizePinSelector pinId && !x.enabled) = true := by
+          refine List.any_eq_true.mpr ⟨c, hc, ?_⟩
+          simp [hEq, hen]
+        exact absurd hany hNoDis
+  · intro pinId prov cands hPin ⟨c, hcMem, hcId, hcEn⟩ hAllEn
+    unfold resolvePinnedAccount
+    simp only [hPin, ↓reduceIte]
+    have hNoDis : cands.any (fun x => x.accountId == normalizePinSelector pinId && !x.enabled) = false := by
+      refine List.any_eq_false.mpr ?_
+      intro x hx
+      cases hId : (x.accountId == normalizePinSelector pinId) with
+      | false => simp
+      | true =>
+        have hEq : x.accountId = normalizePinSelector pinId := beq_iff_eq.mp hId
+        have hxEn := hAllEn x hx hEq
+        simp [hxEn]
+    simp only [hNoDis, Bool.false_eq_true, ↓reduceIte]
+    cases hfind : cands.find? (fun x => x.accountId == normalizePinSelector pinId && x.enabled) with
+    | some res => exact ⟨res, rfl⟩
+    | none =>
+      have hnone := List.find?_eq_none.mp hfind c hcMem
+      simp [hcId, hcEn] at hnone
+  · intro pinId prov cands res hNotPin hRes
+    unfold resolvePinnedAccount at hRes
+    simp only [hNotPin, Bool.false_eq_true, ↓reduceIte] at hRes
+    have hmem : res ∈ cands := List.mem_of_find?_eq_some hRes
+    have hpred := List.find?_some hRes
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hpred
+    exact ⟨hmem, hpred.1, hpred.2⟩
+  · intro pinId prov cands hNotPin ⟨c, hcMem, hcEn, hcProv⟩
+    unfold resolvePinnedAccount
+    simp only [hNotPin, Bool.false_eq_true, ↓reduceIte]
+    cases hfind : cands.find? (fun x => x.enabled &&
+        ((normalizeProviderType prov).isEmpty || normalizeProviderType x.providerType == normalizeProviderType prov)) with
+    | some res => exact ⟨res, rfl⟩
+    | none =>
+      have hnone := List.find?_eq_none.mp hfind c hcMem
+      rcases hcProv with hEmp | hMatch
+      · simp [hcEn, hEmp] at hnone
+      · simp [hcEn, hMatch] at hnone
+
+theorem pin_spec_empty_candidates_none
+    (fn : String → String → List AccountCandidate → Option AccountCandidate)
+    (hSpec : PinResolveSpec fn) (pinId prov : String) :
+    fn pinId prov [] = none := by
+  cases hPin : isExplicitAccountPin pinId with
+  | true =>
+    cases hRes : fn pinId prov [] with
+    | none => rfl
+    | some res =>
+      have hmem := (hSpec.1 pinId prov [] res hPin hRes).1
+      exact False.elim (List.not_mem_nil hmem)
+  | false =>
+    cases hRes : fn pinId prov [] with
+    | none => rfl
+    | some res =>
+      have hmem := (hSpec.2.2.1 pinId prov [] res hPin hRes).1
+      exact False.elim (List.not_mem_nil hmem)
+
+theorem resolvePinnedAccount_empty_none (pinId prov : String) :
+    resolvePinnedAccount pinId prov [] = none :=
+  pin_spec_empty_candidates_none resolvePinnedAccount resolvePinnedAccount_satisfies_spec pinId prov
+
+theorem pin_spec_rejects_none_stub :
+    ¬ PinResolveSpec (fun _ _ _ => none) := by
+  intro hSpec
+  let active : AccountCandidate :=
+    { accountId := "acct-active", providerType := "openai", enabled := true }
+  have hPos := hSpec.2.1 "acct-active" "openai" [active] (by decide)
+    ⟨active, List.mem_singleton_self active, rfl, rfl⟩
+    (fun c hc _ => by simp only [List.mem_singleton] at hc; subst hc; rfl)
+  rcases hPos with ⟨_, hEq⟩
+  contradiction
+
+/-- Exploit predicate (`52e16ef9a`): an explicit pin whose target account is deleted or disabled
+    still resolves some candidate (such as a sibling account). -/
+def SiblingFallbackBug (fn : String → String → List AccountCandidate → Option AccountCandidate) : Prop :=
+  ∃ pinId prov cands res,
+    isExplicitAccountPin pinId = true ∧
+    (∀ c ∈ cands, c.accountId = normalizePinSelector pinId → c.enabled = false) ∧
+    fn pinId prov cands = some res
+
+theorem pin_spec_forbids_sibling_fallback
+    (fn : String → String → List AccountCandidate → Option AccountCandidate)
+    (hSpec : PinResolveSpec fn) :
+    ¬ SiblingFallbackBug fn := by
+  intro ⟨pinId, prov, cands, res, hPin, hDis, hRes⟩
+  rcases hSpec.1 pinId prov cands res hPin hRes with ⟨hmem, hId, hEn, _⟩
+  have hFalse := hDis res hmem hId
+  rw [hFalse] at hEn
+  exact Bool.false_ne_true hEn
+
+/-- Meaningful mutant reproducing `52e16ef9a` (deleted pin): only activates pin isolation when
+    the pinned ID is still present in `candidates`, so deleting the pinned account silently
+    falls back to an enabled sibling of the same provider type. -/
+def resolvePinnedAccountMutantFallbackOnDeleted
+    (pinId providerType : String) (candidates : List AccountCandidate) : Option AccountCandidate :=
+  let trimmedPin := normalizePinSelector pinId
+  let normProv := normalizeProviderType providerType
+  let pinned := isExplicitAccountPin pinId && candidates.any (fun c => c.accountId == trimmedPin)
+  if pinned then
+    if candidates.any (fun c => c.accountId == trimmedPin && !c.enabled) then none
+    else candidates.find? (fun c => c.accountId == trimmedPin && c.enabled)
+  else
+    candidates.find? (fun c => c.enabled && (normProv.isEmpty || normalizeProviderType c.providerType == normProv))
+
+theorem pin_mutant_resolves_sibling_on_deleted :
+    SiblingFallbackBug resolvePinnedAccountMutantFallbackOnDeleted := by
+  let sibling : AccountCandidate :=
+    { accountId := "acct-sibling", providerType := "openai", enabled := true }
+  refine ⟨"acct-deleted", "openai", [sibling], sibling, by decide, ?_, by decide⟩
+  intro c hc hEq
+  simp only [List.mem_singleton] at hc
+  subst hc
+  exact absurd hEq (by decide)
+
+theorem pin_mutant_not_spec :
+    ¬ PinResolveSpec resolvePinnedAccountMutantFallbackOnDeleted :=
+  fun h => pin_spec_forbids_sibling_fallback
+    resolvePinnedAccountMutantFallbackOnDeleted h pin_mutant_resolves_sibling_on_deleted
+
+/-- Meaningful mutant reproducing disabled-pin sibling fallback: looks for an enabled candidate
+    with the pinned ID, and when the pinned row is disabled falls back to an enabled provider sibling. -/
+def resolvePinnedAccountMutantFallbackOnDisabled
+    (pinId providerType : String) (candidates : List AccountCandidate) : Option AccountCandidate :=
+  let trimmedPin := normalizePinSelector pinId
+  let normProv := normalizeProviderType providerType
+  if isExplicitAccountPin pinId then
+    match candidates.find? (fun c => c.accountId == trimmedPin && c.enabled) with
+    | some c => some c
+    | none =>
+      candidates.find? (fun c => c.enabled && (normProv.isEmpty || normalizeProviderType c.providerType == normProv))
+  else
+    candidates.find? (fun c => c.enabled && (normProv.isEmpty || normalizeProviderType c.providerType == normProv))
+
+theorem pin_mutant_resolves_sibling_on_disabled :
+    SiblingFallbackBug resolvePinnedAccountMutantFallbackOnDisabled := by
+  let disabledPin : AccountCandidate :=
+    { accountId := "acct-disabled", providerType := "openai", enabled := false }
+  let sibling : AccountCandidate :=
+    { accountId := "acct-sibling", providerType := "openai", enabled := true }
+  refine ⟨"acct-disabled", "openai", [disabledPin, sibling], sibling, by decide, ?_, by decide⟩
+  intro c hc hEq
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hc
+  rcases hc with rfl | rfl
+  · rfl
+  · exact absurd hEq (by decide)
+
+theorem pin_mutant_disabled_not_spec :
+    ¬ PinResolveSpec resolvePinnedAccountMutantFallbackOnDisabled :=
+  fun h => pin_spec_forbids_sibling_fallback
+    resolvePinnedAccountMutantFallbackOnDisabled h pin_mutant_resolves_sibling_on_disabled
+
+/-! ### 6.3 Member Account Edit Isolation (`85ba29c22`) -/
+
+/-- Minimal account governance projection separating operator-owned state (`globalEnabled`,
+    `ownerRole`) from member-editable preference/display fields. -/
+structure AccountGovernanceState where
+  accountId     : String
+  globalEnabled : Bool
+  ownerRole     : String
+  userEnabled   : Bool
+  displayName   : String
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Candidate patch submitted by a member (may include stale or crafted global/role fields). -/
+structure MemberAccountPatch where
+  requestedGlobalEnabled? : Option Bool := none
+  requestedOwnerRole?     : Option String := none
+  userEnabled?            : Option Bool := none
+  displayName?            : Option String := none
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Merge a member preference/display edit onto `cur`, strictly preserving `accountId`,
+    `globalEnabled`, and `ownerRole` regardless of what `patch` requests, while applying
+    member-owned `userEnabled?` and non-empty trimmed `displayName?`. -/
+def mergeMemberAccountEdit (cur : AccountGovernanceState) (patch : MemberAccountPatch) :
+    AccountGovernanceState :=
+  { cur with
+    userEnabled := patch.userEnabled?.getD cur.userEnabled
+    displayName := match patch.displayName? with
+      | some name =>
+        let trimmed := trimAsciiPure name
+        if trimmed.isEmpty then cur.displayName else trimmed
+      | none => cur.displayName }
+
+theorem member_edit_preserves_global_enabled
+    (cur : AccountGovernanceState) (patch : MemberAccountPatch) :
+    (mergeMemberAccountEdit cur patch).globalEnabled = cur.globalEnabled ∧
+    (mergeMemberAccountEdit cur patch).ownerRole = cur.ownerRole ∧
+    (mergeMemberAccountEdit cur patch).accountId = cur.accountId := by
+  exact ⟨rfl, rfl, rfl⟩
+
+/-- Observable contract for member account edits (`85ba29c22`):
+    - Strictly preserves operator-owned `globalEnabled`, `ownerRole`, and `accountId`.
+    - Applies member-owned `userEnabled?` and non-empty trimmed `displayName?`, rejecting
+      an identity no-op stub `fun cur _ => cur`. -/
+def MemberAccountEditSpec
+    (fn : AccountGovernanceState → MemberAccountPatch → AccountGovernanceState) : Prop :=
+  ∀ cur patch,
+    (fn cur patch).globalEnabled = cur.globalEnabled ∧
+    (fn cur patch).ownerRole = cur.ownerRole ∧
+    (fn cur patch).accountId = cur.accountId ∧
+    (∀ b, patch.userEnabled? = some b → (fn cur patch).userEnabled = b) ∧
+    (patch.userEnabled? = none → (fn cur patch).userEnabled = cur.userEnabled) ∧
+    (∀ name, patch.displayName? = some name →
+      if (trimAsciiPure name).isEmpty then
+        (fn cur patch).displayName = cur.displayName
+      else
+        (fn cur patch).displayName = trimAsciiPure name) ∧
+    (patch.displayName? = none → (fn cur patch).displayName = cur.displayName)
+
+theorem mergeMemberAccountEdit_satisfies_spec :
+    MemberAccountEditSpec mergeMemberAccountEdit := by
+  intro cur patch
+  refine ⟨rfl, rfl, rfl, ?_, ?_, ?_, ?_⟩
+  · intro b hb
+    simp [mergeMemberAccountEdit, hb]
+  · intro hnone
+    simp [mergeMemberAccountEdit, hnone]
+  · intro name hname
+    by_cases hEmp : (trimAsciiPure name).isEmpty = true
+    · simp [mergeMemberAccountEdit, hname, hEmp]
+    · simp [mergeMemberAccountEdit, hname, hEmp]
+  · intro hnone
+    simp [mergeMemberAccountEdit, hnone]
+
+theorem member_edit_spec_rejects_identity_stub :
+    ¬ MemberAccountEditSpec (fun cur _ => cur) := by
+  intro hSpec
+  have h := hSpec
+    { accountId := "acct-1", globalEnabled := true, ownerRole := "admin",
+      userEnabled := true, displayName := "OpenAI" }
+    { userEnabled? := some false, displayName? := some "Team OpenAI" }
+  have hUser := h.2.2.2.1 false rfl
+  exact Bool.false_ne_true hUser.symm
+
+/-- Exploit predicate (`85ba29c22`): a member edit mutates `globalEnabled` or `ownerRole`. -/
+def MemberGlobalOverwriteBug
+    (fn : AccountGovernanceState → MemberAccountPatch → AccountGovernanceState) : Prop :=
+  ∃ cur patch,
+    (fn cur patch).globalEnabled ≠ cur.globalEnabled ∨
+    (fn cur patch).ownerRole ≠ cur.ownerRole
+
+theorem member_edit_spec_forbids_global_overwrite
+    (fn : AccountGovernanceState → MemberAccountPatch → AccountGovernanceState)
+    (hSpec : MemberAccountEditSpec fn) :
+    ¬ MemberGlobalOverwriteBug fn := by
+  intro ⟨cur, patch, hbad⟩
+  have h := hSpec cur patch
+  rcases hbad with hg | hr
+  · exact hg h.1
+  · exact hr h.2.1
+
+/-- Meaningful mutant reproducing `85ba29c22`: writes back the member payload's stale
+    `requestedGlobalEnabled?`, allowing a concurrent member edit to overwrite an operator's
+    global disable. -/
+def mergeMemberAccountEditMutantOverwriteGlobal
+    (cur : AccountGovernanceState) (patch : MemberAccountPatch) : AccountGovernanceState :=
+  { cur with
+    globalEnabled := patch.requestedGlobalEnabled?.getD cur.globalEnabled
+    userEnabled := patch.userEnabled?.getD cur.userEnabled }
+
+theorem member_edit_mutant_overwrites_global :
+    MemberGlobalOverwriteBug mergeMemberAccountEditMutantOverwriteGlobal := by
+  refine ⟨{ accountId := "acct-1", globalEnabled := false, ownerRole := "admin",
+            userEnabled := true, displayName := "OpenAI" },
+          { requestedGlobalEnabled? := some true, userEnabled? := some false },
+          Or.inl (by decide)⟩
+
+theorem member_edit_mutant_not_spec :
+    ¬ MemberAccountEditSpec mergeMemberAccountEditMutantOverwriteGlobal :=
+  fun h => member_edit_spec_forbids_global_overwrite
+    mergeMemberAccountEditMutantOverwriteGlobal h member_edit_mutant_overwrites_global
+
+/-! ### 6.4 Single-Cooling-Target 429 Immediate Fail-Fast (`#2260`) -/
+
+/-- Upper bound (1 hour) for announced cooldown `Retry-After` delays. -/
+def maxCooldownRetryAfterSecs : UInt64 := 3600
+
+/-- Clamp a cooldown `Retry-After` duration (seconds) into `[1, 3600]`. -/
+def clampRetryAfterSecs (secs : UInt64) : UInt64 :=
+  if secs == 0 then 1
+  else if secs > maxCooldownRetryAfterSecs then maxCooldownRetryAfterSecs
+  else secs
+
+theorem clampRetryAfterSecs_toNat (rem : UInt64) :
+    (clampRetryAfterSecs rem).toNat = max 1 (min 3600 rem.toNat) := by
+  unfold clampRetryAfterSecs maxCooldownRetryAfterSecs
+  by_cases hz : (rem == 0) = true
+  · have hr0 : rem = 0 := beq_iff_eq.mp hz
+    subst hr0
+    decide
+  · have hzF : (rem == 0) = false := Bool.eq_false_iff.mpr hz
+    have hnz : rem ≠ 0 := fun h => hz (beq_iff_eq.mpr h)
+    have hpos : 0 < rem.toNat := u64_pos_of_ne_zero hnz
+    simp only [hzF, Bool.false_eq_true, ↓reduceIte]
+    by_cases hgt : (3600 : UInt64) < rem
+    · have hgtN : 3600 < rem.toNat := UInt64.lt_iff_toNat_lt.mp hgt
+      simp only [hgt, ↓reduceIte]
+      have h3600 : (3600 : UInt64).toNat = 3600 := rfl
+      omega
+    · have hleN : rem.toNat ≤ 3600 := Nat.le_of_not_lt fun h =>
+        hgt (UInt64.lt_iff_toNat_lt.mpr (by change 3600 < rem.toNat; exact h))
+      simp only [hgt, ↓reduceIte]
+      omega
+
+/-- Routing decision when evaluating eligible vs. cooling targets in a chain. -/
+inductive CooldownRetryDecision where
+  | dispatchEligible
+  | failFast429 (retryAfterSecs : UInt64)
+  | failFastUnconfigured
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Classify whether a routing chain may dispatch an eligible non-cooling target or must
+    fail fast immediately (`#2260`):
+    - `eligibleCount > 0` → `.dispatchEligible`.
+    - `eligibleCount = 0` and `coolingCount > 0` (including the single-cooling-target case
+      `coolingCount = 1`) → immediate `.failFast429 (clampRetryAfterSecs soonestRemainingSecs)`.
+    - `eligibleCount = 0` and `coolingCount = 0` → `.failFastUnconfigured`. -/
+def classifyCooldownRetry (eligibleCount coolingCount : Nat) (soonestRemainingSecs : UInt64) :
+    CooldownRetryDecision :=
+  if eligibleCount > 0 then
+    .dispatchEligible
+  else if coolingCount > 0 then
+    .failFast429 (clampRetryAfterSecs soonestRemainingSecs)
+  else
+    .failFastUnconfigured
+
+theorem all_cooling_targets_fail_fast (coolingCount : Nat) (soonestRemainingSecs : UInt64)
+    (hCool : 0 < coolingCount) :
+    ∃ retryAfter,
+      classifyCooldownRetry 0 coolingCount soonestRemainingSecs = .failFast429 retryAfter ∧
+      retryAfter.toNat = max 1 (min 3600 soonestRemainingSecs.toNat) := by
+  unfold classifyCooldownRetry
+  simp only [Nat.not_lt_zero, ↓reduceIte, hCool]
+  exact ⟨clampRetryAfterSecs soonestRemainingSecs, rfl, clampRetryAfterSecs_toNat soonestRemainingSecs⟩
+
+theorem single_cooling_target_fails_fast (soonestRemainingSecs : UInt64) :
+    ∃ retryAfter,
+      classifyCooldownRetry 0 1 soonestRemainingSecs = .failFast429 retryAfter ∧
+      retryAfter.toNat = max 1 (min 3600 soonestRemainingSecs.toNat) :=
+  all_cooling_targets_fail_fast 1 soonestRemainingSecs (by omega)
+
+/-- Observable contract for cooldown retry classification (`#2260`), tying `retryAfter`
+    directly to `max 1 (min 3600 rem.toNat)` so constant-1 stubs are rejected. -/
+def CooldownRetrySpec (fn : Nat → Nat → UInt64 → CooldownRetryDecision) : Prop :=
+  (∀ elig cool rem, 0 < elig → fn elig cool rem = .dispatchEligible) ∧
+  (∀ cool rem, 0 < cool →
+    ∃ r, fn 0 cool rem = .failFast429 r ∧ r.toNat = max 1 (min 3600 rem.toNat)) ∧
+  (∀ rem, fn 0 0 rem = .failFastUnconfigured)
+
+theorem classifyCooldownRetry_satisfies_spec : CooldownRetrySpec classifyCooldownRetry := by
+  refine ⟨?_, all_cooling_targets_fail_fast, ?_⟩
+  · intro elig cool rem helig
+    unfold classifyCooldownRetry
+    simp [helig]
+  · intro rem
+    rfl
+
+theorem cooldown_retry_spec_rejects_const1_stub :
+    ¬ CooldownRetrySpec (fun elig cool _ =>
+      if elig > 0 then .dispatchEligible
+      else if cool > 0 then .failFast429 1
+      else .failFastUnconfigured) := by
+  intro hSpec
+  rcases hSpec.2.1 1 120 (by omega) with ⟨r, hEq, hClamp⟩
+  simp at hEq
+  subst hEq
+  revert hClamp
+  decide
+
+/-- Exploit predicate (`#2260`): a single cooling target with zero eligible targets enters a
+    retry/dispatch loop instead of failing fast with 429. -/
+def SingleCoolingTargetHangBug (fn : Nat → Nat → UInt64 → CooldownRetryDecision) : Prop :=
+  ∃ rem, fn 0 1 rem = .dispatchEligible
+
+theorem cooldown_retry_spec_forbids_single_target_hang
+    (fn : Nat → Nat → UInt64 → CooldownRetryDecision) (hSpec : CooldownRetrySpec fn) :
+    ¬ SingleCoolingTargetHangBug fn := by
+  intro ⟨rem, hloop⟩
+  rcases hSpec.2.1 1 rem (by omega) with ⟨r, hff, _⟩
+  rw [hff] at hloop
+  contradiction
+
+/-- Meaningful mutant reproducing `#2260`: requires `coolingCount > 1` before failing fast,
+    keeping a single cooling target in a retry loop. -/
+def classifyCooldownRetryMutantRetrySingle (eligibleCount coolingCount : Nat)
+    (soonestRemainingSecs : UInt64) : CooldownRetryDecision :=
+  if eligibleCount > 0 || coolingCount == 1 then
+    .dispatchEligible
+  else if coolingCount > 1 then
+    .failFast429 (clampRetryAfterSecs soonestRemainingSecs)
+  else
+    .failFastUnconfigured
+
+theorem cooldown_retry_mutant_hangs_on_single_target :
+    SingleCoolingTargetHangBug classifyCooldownRetryMutantRetrySingle :=
+  ⟨120, rfl⟩
+
+theorem cooldown_retry_mutant_not_spec :
+    ¬ CooldownRetrySpec classifyCooldownRetryMutantRetrySingle :=
+  fun h => cooldown_retry_spec_forbids_single_target_hang
+    classifyCooldownRetryMutantRetrySingle h cooldown_retry_mutant_hangs_on_single_target
+
+/-! ### 6.5 Atomic Dual-Store Cooldown Clear (`#2282` / `#2159`) -/
+
+/-- One recorded cooldown entry keyed by account ID with typed `EpochSec` expiry. -/
+structure DualCooldownEntry where
+  accountId  : String
+  untilEpoch : EpochSec
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Dual-store cooldown view pairing the primary store (`ProviderHealthTracker`) and the
+    secondary store (`proxyCooldownsRef`). -/
+structure DualCooldownStore where
+  primary   : List DualCooldownEntry
+  secondary : List DualCooldownEntry
+  deriving Repr, DecidableEq, Inhabited
+
+/-- Single-pass O(N) dual-store clearer parameterized over primary record clearing (`clearPrimary`)
+    and secondary cooldown filtering, directly wired into `OrbCore.Proxy.clearAccountCooldowns`. -/
+def clearDualCooldownRecords {α β : Type}
+    (keyPrimary : α → String) (keySecondary : β → String)
+    (clearPrimary : α → α)
+    (primary : List α) (secondary : List β) (pick : String → Bool) :
+    List α × List β :=
+  (primary.map (fun r => if pick (keyPrimary r) then clearPrimary r else r),
+   secondary.filter (fun c => !pick (keySecondary c)))
+
+theorem clearDualCooldownRecords_clears_and_preserves {α β : Type}
+    (keyPrimary : α → String) (keySecondary : β → String)
+    (clearPrimary : α → α) (hasCool : α → Bool)
+    (hClearClears : ∀ r, hasCool (clearPrimary r) = false)
+    (primary : List α) (secondary : List β) (pick : String → Bool) :
+    (∀ r ∈ (clearDualCooldownRecords keyPrimary keySecondary clearPrimary primary secondary pick).1,
+      pick (keyPrimary r) = true → hasCool r = false) ∧
+    (∀ c ∈ (clearDualCooldownRecords keyPrimary keySecondary clearPrimary primary secondary pick).2,
+      pick (keySecondary c) = false) ∧
+    (∀ c, pick (keySecondary c) = false →
+      (c ∈ (clearDualCooldownRecords keyPrimary keySecondary clearPrimary primary secondary pick).2 ↔
+        c ∈ secondary)) := by
+  unfold clearDualCooldownRecords
+  refine ⟨?_, ?_, ?_⟩
+  · intro r hr hpick
+    rcases List.mem_map.mp hr with ⟨x, _, rfl⟩
+    cases hpx : pick (keyPrimary x) with
+    | true =>
+      simp only [↓reduceIte]
+      exact hClearClears x
+    | false =>
+      simp [hpx] at hpick
+  · intro c hc
+    have hfilt := (List.mem_filter.mp hc).2
+    simpa using hfilt
+  · intro c hUnmatched
+    simp [List.mem_filter, hUnmatched]
+
+/-- Whether any cooldown entry matching `pick` remains in either the primary or secondary store. -/
+def hasCoolingEntry (st : DualCooldownStore) (pick : String → Bool) : Bool :=
+  st.primary.any (fun e => pick e.accountId) || st.secondary.any (fun e => pick e.accountId)
+
+/-- Atomically clear every cooldown entry matching `pick` from BOTH primary and secondary stores. -/
+def clearAccountCooldowns (st : DualCooldownStore) (pick : String → Bool) : DualCooldownStore :=
+  { primary   := st.primary.filter (fun e => !pick e.accountId)
+    secondary := st.secondary.filter (fun e => !pick e.accountId) }
+
+theorem clear_cooldowns_leaves_no_cooling_entry
+    (st : DualCooldownStore) (pick : String → Bool) :
+    hasCoolingEntry (clearAccountCooldowns st pick) pick = false := by
+  unfold hasCoolingEntry clearAccountCooldowns
+  simp only [Bool.or_eq_false_iff, List.any_eq_false, List.mem_filter, Bool.not_eq_true']
+  constructor
+  · intro e ⟨_, hnot⟩
+    exact Bool.eq_false_iff.mp hnot
+  · intro e ⟨_, hnot⟩
+    exact Bool.eq_false_iff.mp hnot
+
+theorem clear_cooldowns_preserves_unmatched
+    (st : DualCooldownStore) (pick : String → Bool) (e : DualCooldownEntry)
+    (hUnmatched : pick e.accountId = false) :
+    (e ∈ (clearAccountCooldowns st pick).primary ↔ e ∈ st.primary) ∧
+    (e ∈ (clearAccountCooldowns st pick).secondary ↔ e ∈ st.secondary) := by
+  unfold clearAccountCooldowns
+  simp [List.mem_filter, hUnmatched]
+
+/-- Observable contract for atomic dual-store cooldown clearing (`#2282` / `#2159`). -/
+def DualCooldownClearSpec
+    (fn : DualCooldownStore → (String → Bool) → DualCooldownStore) : Prop :=
+  (∀ st pick, hasCoolingEntry (fn st pick) pick = false) ∧
+  (∀ st pick e, pick e.accountId = false →
+    (e ∈ (fn st pick).primary ↔ e ∈ st.primary) ∧
+    (e ∈ (fn st pick).secondary ↔ e ∈ st.secondary))
+
+theorem clearAccountCooldowns_satisfies_spec :
+    DualCooldownClearSpec clearAccountCooldowns :=
+  ⟨clear_cooldowns_leaves_no_cooling_entry, clear_cooldowns_preserves_unmatched⟩
+
+/-- Exploit predicate (`#2282` / `#2159`): clearing an account leaves a stale cooling entry
+    in at least one of the two cooldown stores. -/
+def DualStoreCooldownDriftBug
+    (fn : DualCooldownStore → (String → Bool) → DualCooldownStore) : Prop :=
+  ∃ st pick, hasCoolingEntry (fn st pick) pick = true
+
+theorem clear_cooldowns_spec_forbids_drift
+    (fn : DualCooldownStore → (String → Bool) → DualCooldownStore)
+    (hSpec : DualCooldownClearSpec fn) :
+    ¬ DualStoreCooldownDriftBug fn := by
+  intro ⟨st, pick, hdrift⟩
+  have hclear := hSpec.1 st pick
+  rw [hclear] at hdrift
+  exact Bool.false_ne_true hdrift
+
+/-- Meaningful mutant reproducing `#2282` / `#2159`: clears only the primary tracker store
+    and leaves the secondary legacy cooldown list stale. -/
+def clearAccountCooldownsMutantPrimaryOnly
+    (st : DualCooldownStore) (pick : String → Bool) : DualCooldownStore :=
+  { primary   := st.primary.filter (fun e => !pick e.accountId)
+    secondary := st.secondary }
+
+theorem clear_cooldowns_mutant_leaves_stale_secondary :
+    DualStoreCooldownDriftBug clearAccountCooldownsMutantPrimaryOnly := by
+  let entry : DualCooldownEntry := { accountId := "cliproxyapi:anthropic", untilEpoch := ⟨2400⟩ }
+  refine ⟨{ primary := [entry], secondary := [entry] }, (· == "cliproxyapi:anthropic"), by decide⟩
+
+theorem clear_cooldowns_mutant_not_spec :
+    ¬ DualCooldownClearSpec clearAccountCooldownsMutantPrimaryOnly :=
+  fun h => clear_cooldowns_spec_forbids_drift
+    clearAccountCooldownsMutantPrimaryOnly h clear_cooldowns_mutant_leaves_stale_secondary
+
 end Orb.HarnessCloudSpec
