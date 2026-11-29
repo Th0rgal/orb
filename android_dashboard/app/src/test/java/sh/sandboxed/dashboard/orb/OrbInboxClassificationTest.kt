@@ -1,0 +1,23 @@
+package sh.sandboxed.dashboard.orb
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Mirrors orb/tests/inboxClassification.test.ts against the same shared fixture. */
+class OrbInboxClassificationTest {
+    @Test fun classificationMatchesSharedFixture() {
+        val spec = OrbSpec.dict("fixtures/inbox-classification.json")
+        val cases = OrbJSON.dictList(spec["classification"])
+        assertTrue(cases.isNotEmpty())
+        for (c in cases) {
+            val got = OrbInboxModel.sectionFor(c["status"] as String, c["interaction"] as Boolean, c["summary"] as String)
+            assertEquals(c["name"] as String, c["expected"], got)
+        }
+    }
+
+    @Test fun sparkFlashPresetIsSelectableAndDefaultStaysSmart() {
+        assertTrue(OrbInboxSettings.modelPresets.any { it.id == "spark/qwen3.8-flash-next" })
+        assertEquals("builtin/smart", OrbInboxSettings.DEFAULT_MODEL)
+    }
+}

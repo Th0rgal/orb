@@ -1,0 +1,33 @@
+{
+  "description": "Cross-client Inbox section classification (Desktop orb/src/inboxModel.ts, iOS OrbInbox.swift, Android OrbInbox.kt). Needs You is reserved for real blockers: a pending interaction, blocked, failed, not_feasible, or an awaiting_user/waiting_user turn whose latest assistant summary is an explicit question (trimmed text ends with '?'). Ordinary finished turns are Ready. 'archiveRead' lists the ids 'Archive read' acknowledges: Ready items that are not unread.",
+  "classification": [
+    { "name": "plain finished turn is ready", "status": "awaiting_user", "interaction": false, "summary": "Fixed the scroll container height.", "expected": "ready" },
+    { "name": "waiting_user plain turn is ready", "status": "waiting_user", "interaction": false, "summary": "Finished the turn and is waiting for your follow-up.", "expected": "ready" },
+    { "name": "empty summary awaiting_user is ready", "status": "awaiting_user", "interaction": false, "summary": "", "expected": "ready" },
+    { "name": "explicit question needs you", "status": "awaiting_user", "interaction": false, "summary": "Should we expose the route under /api/control?", "expected": "needs_you" },
+    { "name": "question with trailing space needs you", "status": "waiting_user", "interaction": false, "summary": "Which layout do you prefer?  ", "expected": "needs_you" },
+    { "name": "question mark mid-text is not a question", "status": "awaiting_user", "interaction": false, "summary": "Renamed foo? to foo and verified.", "expected": "ready" },
+    { "name": "pending interaction on awaiting_user needs you", "status": "awaiting_user", "interaction": true, "summary": "Done.", "expected": "needs_you" },
+    { "name": "pending interaction on running needs you", "status": "running", "interaction": true, "summary": "", "expected": "needs_you" },
+    { "name": "blocked needs you", "status": "blocked", "interaction": false, "summary": "Blocked.", "expected": "needs_you" },
+    { "name": "failed needs you", "status": "failed", "interaction": false, "summary": "Stopped.", "expected": "needs_you" },
+    { "name": "not_feasible needs you", "status": "not_feasible", "interaction": false, "summary": "Stopped.", "expected": "needs_you" },
+    { "name": "completed is ready", "status": "completed", "interaction": false, "summary": "Done?", "expected": "ready" },
+    { "name": "running is working", "status": "running", "interaction": false, "summary": "", "expected": "working" },
+    { "name": "acknowledged is hidden", "status": "acknowledged", "interaction": false, "summary": "", "expected": "hidden" }
+  ],
+  "archiveRead": [
+    {
+      "name": "archives only read ready items",
+      "items": [
+        { "id": "a", "category": "ready", "unread": false },
+        { "id": "b", "category": "ready", "unread": true },
+        { "id": "c", "category": "needs_you", "unread": false },
+        { "id": "d", "category": "working", "unread": false },
+        { "id": "e", "category": "ready", "unread": false }
+      ],
+      "expected": ["a", "e"]
+    },
+    { "name": "nothing read means nothing archived", "items": [{ "id": "a", "category": "ready", "unread": true }], "expected": [] }
+  ]
+}

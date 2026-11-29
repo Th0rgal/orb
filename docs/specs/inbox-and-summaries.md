@@ -23,6 +23,12 @@ settings icon inside Inbox opens **Agents → Inbox & summaries** directly.
 | `summaryMode` | `"standard" \| "on_open" \| "eco"` | `"standard"` | When and how eagerly Orb spends tokens on AI summaries. |
 | `model` | `string` | `"builtin/smart"` | Trimmed non-empty routing chain or `provider/model` ID. |
 
+The model picker offers `builtin/smart` (default), `builtin/fast` and
+`spark/qwen3.8-flash-next` as presets on every client. Choosing a preset only
+writes `model`; the default stays `builtin/smart`, and any model that is
+unavailable falls back through the routing chain as before. The choice rules
+are checked by `shared/orb-spec/fixtures/inbox-summary-choice.json`.
+
 ### Backward Compatibility & Single-Owner State Rules
 
 1. Missing fields from legacy local storage or older clients normalize to their
@@ -33,6 +39,32 @@ settings icon inside Inbox opens **Agents → Inbox & summaries** directly.
    or `summaryMode`.
 3. Turning `inboxEnabled` off never overwrites `includeAutonomous`, `aiSummary`,
    `summaryMode`, or `model`; re-enabling Inbox restores the user's prior setup.
+
+## Inbox Sections (Zero Noise)
+
+Checked on every client against `shared/orb-spec/fixtures/inbox-classification.json`
+(`classifyInboxMission` in `orb/src/inboxModel.ts`, `OrbInboxModel.classify` in
+`OrbInbox.swift`, `classify` in `OrbInbox.kt`).
+
+**Needs You is reserved for real blockers.** A mission is in Needs You only when:
+
+1. it has a pending interaction (permission, plan, or question tool call), or
+2. its status is `blocked`, `failed` or `not_feasible`, or
+3. its status is `awaiting_user` / `waiting_user` **and** its latest assistant
+   summary is an explicit question (trimmed text ends with `?`).
+
+An ordinary finished turn (`awaiting_user` / `waiting_user` without a pending
+interaction or explicit question) is **Ready**, exactly like `completed`,
+`succeeded`, `paused` and `interrupted`. Its badge is `Completed` (green); the
+`Question` badge appears only for explicit questions. Running missions stay
+`Working`; `acknowledged` and other archived states are hidden. Unread counts
+and attention follow the section, so a normal reply no longer raises attention.
+
+**Archive read.** The Ready header offers one-click `Archive read`, which
+acknowledges (archives) every Ready item that is not unread, with the same
+optimistic update, rollback and undo as `Mark all done`. It never touches Needs
+You, Working, or unread Ready items. The set is defined by
+`readyArchiveCandidateIds` and the `archiveRead` cases in the fixture.
 
 ## Disabling Inbox (`inboxEnabled = false`)
 

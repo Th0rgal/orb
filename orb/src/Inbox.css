@@ -57,6 +57,7 @@
 .inbox-sec-head h3 { margin: 0; font-size: 12px; font-weight: 500; color: var(--fg-2); }
 .inbox-sec-note { margin-left: auto; font-size: 12px; color: var(--inbox-muted); }
 .inbox-clear-btn { margin-left: auto; }
+.inbox-clear-btn + .inbox-clear-btn { margin-left: 4px; }
 .inbox-list { display: flex; flex-direction: column; gap: 8px; background: transparent; }
 .inbox-row {
   position: relative; padding: 10px 12px; background: transparent; border-radius: var(--radius-xl);
