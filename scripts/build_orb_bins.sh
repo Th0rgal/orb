@@ -332,9 +332,10 @@ if [[ "$WITH_TESTS" == "1" ]]; then
 fi
 
 if [[ ${#ORB_BIN_TARGETS[@]} -gt 0 ]]; then
-  if [[ -d "$ROOT_DIR/lean/LeanMesh" ]]; then
-    (cd "$ROOT_DIR/lean/LeanMesh" && lake build LeanMesh)
-  fi
+  [[ -d "$ROOT_DIR/lean/lean-sys" ]] && (cd "$ROOT_DIR/lean/lean-sys" && lake build LeanSys)
+  [[ -d "$ROOT_DIR/lean/Orb" ]] && (cd "$ROOT_DIR/lean/Orb" && lake build Orb)
+  [[ -d "$ROOT_DIR/lean/LeanMesh" ]] && (cd "$ROOT_DIR/lean/LeanMesh" && lake build LeanMesh)
+  [[ -d "$ROOT_DIR/lean/OrbNetLeaf" ]] && (cd "$ROOT_DIR/lean/OrbNetLeaf" && lake build OrbNetLeaf)
   run_lean_pkg_build "$ROOT_DIR/lean/OrbBin" "${ORB_BIN_TARGETS[@]}"
 fi
 
