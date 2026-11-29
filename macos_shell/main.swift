@@ -2042,6 +2042,7 @@ final class OrbAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
           class Channel { constructor() { this.onmessage = () => {}; } }
           const listeners = new Map();
           const channels = new Map();
+          const chanSeq = new Map();
           const nativePending = new Map();
           let nextNativeId = 1;
           let streamCtrl = null;
@@ -2129,15 +2130,24 @@ final class OrbAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
               y: Number(drop?.y) || 0
             });
           };
-          async function drain() {
-            if (!channels.size) return;
+          function dispatchEvent(ev) {
+            if (!ev || typeof ev !== 'object') return;
+            if (typeof ev.event === 'string') emitEvent(ev.event, ev.payload);
+            else if (typeof ev.token === 'number') {
+              if (typeof ev.seq === 'number') {
+                if (ev.seq <= (chanSeq.get(ev.token) || 0)) return;
+                chanSeq.set(ev.token, ev.seq);
+              }
+              channels.get(ev.token)?.onmessage(ev.payload);
+            }
+          }
+          async function drain(onlyTokens) {
+            const tokens = Array.isArray(onlyTokens) ? onlyTokens : Array.from(channels.keys());
+            if (!tokens.length) return;
             try {
-              const res = await callLocald('__orb_poll_events', { tokens: Array.from(channels.keys()) });
+              const res = await callLocald('__orb_poll_events', { tokens });
               if (Array.isArray(res)) {
-                for (const ev of res) {
-                  if (typeof ev.event === 'string') emitEvent(ev.event, ev.payload);
-                  else channels.get(ev.token)?.onmessage(ev.payload);
-                }
+                for (const ev of res) dispatchEvent(ev);
               }
             } catch {}
           }
@@ -2174,10 +2184,7 @@ final class OrbAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
                         if (ln.startsWith('data: ')) {
                           const arr = JSON.parse(ln.slice(6));
                           if (Array.isArray(arr)) {
-                            for (const ev of arr) {
-                              if (typeof ev.event === 'string') emitEvent(ev.event, ev.payload);
-                              else channels.get(ev.token)?.onmessage(ev.payload);
-                            }
+                            for (const ev of arr) dispatchEvent(ev);
                           }
                         }
                       }
@@ -2242,12 +2249,13 @@ final class OrbAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, W
             if (!isBinary && clean.onEvent instanceof Channel) { bound = clean.onEvent; delete clean.onEvent; }
             if (command.endsWith('_unsubscribe') && typeof clean.token === 'number') {
               channels.delete(clean.token);
+              chanSeq.delete(clean.token);
               if (!hasActiveStreams()) stopStream();
             }
             const result = await callLocald(command, clean);
             if (bound && typeof result === 'number') {
               channels.set(result, bound);
-              void drain();
+              void drain([result]);
               ensureStream();
             }
             return result;
