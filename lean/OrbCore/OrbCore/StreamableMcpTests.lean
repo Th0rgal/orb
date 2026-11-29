@@ -11,6 +11,7 @@ import LeanSys.Http
 import OrbBin.Json
 import OrbBin.PosixExt
 import OrbCore.Control
+import OrbCore.ApprovalSignatureTests
 
 namespace OrbCore.StreamableMcpTests
 
@@ -191,8 +192,25 @@ def run : IO Unit := do
     assertTrue "irreversible decision accepts an explicit late choice" (lateHuman.status == 200)
     discard <| execParamQuery store.missionsDb
       "UPDATE mission_continuations SET phase=4 WHERE id=?1;" #[irreversibleId]
-    let afk ← dispatch "PUT" "/api/approvals/decision-mode" opHdrs "{\"decisionAutoMode\":\"afk\",\"decisionTimeoutSeconds\":0}"
-    assertTrue "AFK mode saves owner preference" (afk.status == 200)
+    let modePath := "/api/approvals/decision-mode"
+    let modeBody := "{\"decisionAutoMode\":\"afk\",\"decisionTimeoutSeconds\":0}"
+    let unsigned ← dispatch "PUT" modePath opHdrs modeBody
+    assertTrue "unsigned decision mode mutation is refused" (unsigned.status == 403)
+    let (pk, sign) ← OrbCore.ApprovalSignatureTests.makeSigner (root ++ "/decision-signer")
+    IO.FS.writeFile (store.rootDir ++ "/approval_enrollment_code") "decision-test-code\n"
+    let enrolled ← dispatch "POST" "/api/approvals/devices" opHdrs (renderCompact (.obj #[
+      ("id", .str "test-device"), ("public_key", .str pk), ("enrollment_code", .str "decision-test-code")]))
+    assertTrue "approval device enrolled for decision mode updates" (enrolled.status == 201)
+    let signed ← OrbCore.ApprovalSignatureTests.header store sign modePath modeBody nowSec "PUT"
+    let signedHdrs := opHdrs.push ("X-Paloma-Approval", signed)
+    let tampered ← dispatch "PUT" modePath signedHdrs (modeBody ++ " ")
+    assertTrue "decision mode signature binds the request body" (tampered.status == 403)
+    let fresh ← OrbCore.ApprovalSignatureTests.header store sign modePath modeBody nowSec "PUT"
+    let freshHdrs := opHdrs.push ("X-Paloma-Approval", fresh)
+    let afk ← dispatch "PUT" modePath freshHdrs modeBody
+    assertTrue "signed AFK mode saves owner preference" (afk.status == 200)
+    let replay ← dispatch "PUT" modePath freshHdrs modeBody
+    assertTrue "decision mode signature cannot be replayed" (replay.status == 403)
     let (_, afkRequest) ← callRpc execHdrs 13 "request_user_decision" decisionArgs
     let afkPending := afkRequest.fieldOrNull "structuredContent"
     let afkId := (afkPending.fieldStr? "id").getD ""

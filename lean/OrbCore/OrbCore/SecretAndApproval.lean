@@ -1495,7 +1495,7 @@ def dispatchSecretAndApprovalRoutes?
       (cleanPath.startsWith "/api/mission-access/" && cleanPath.endsWith "/approve") ||
       (cleanPath.startsWith "/api/bitwarden/requests/" && cleanPath.endsWith "/approve")) ||
     (method == "DELETE" && cleanPath.startsWith "/api/approvals/devices/") ||
-    (method == "PUT" && cleanPath == "/api/approvals/mode")
+    (method == "PUT" && (cleanPath == "/api/approvals/mode" || cleanPath == "/api/approvals/decision-mode"))
   if needsSignature then
     if !isAdmin then return okJson 403 "{\"error\":\"admin_required\"}"
     let [nonce, deviceId, signature] := approvalHeader.splitOn "."

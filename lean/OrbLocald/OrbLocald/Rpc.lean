@@ -5062,6 +5062,41 @@ private def withPendingRequestIO (stRef : IO.Ref LocaldState) (effects? : Option
       renderCompact now.connectionJson == renderCompact origin.connectionJson
   try (run fx unchanged).run catch _ => return .error "Pending request operation failed"
 
+private def sendSignedApproval (stRef : IO.Ref LocaldState) (fx : PendingRequestIO)
+    (unchanged : IO Bool) (method path body summary : String) : ExceptT String IO JVal := do
+  let pk ← ExceptT.mk fx.publicKey
+  unless !pk.isEmpty do throw "Approval key unavailable"
+  unless ← unchanged do throw "Connection changed during approval"
+  let devices ← ExceptT.mk (fx.request "GET" "/api/approvals/devices" "" #[])
+  let matching := ((devices.fieldArr? "devices").getD #[]).filter (fun d => d.fieldStr? "public_key" == some pk)
+  unless matching.size == 1 do throw "Approval key is not uniquely enrolled"
+  let device := (matching[0]!.fieldStr? "id").getD ""
+  unless isCanonicalUuid device do throw "Invalid approval device"
+  unless ← unchanged do throw "Connection changed during approval"
+  let challenge ← ExceptT.mk (fx.request "POST" "/api/approvals/challenge"
+    (renderCompact (.obj #[("method", .str method), ("path", .str path), ("body", .str body),
+       ("summary", .str summary)])) #[])
+  unless ← unchanged do throw "Connection changed during approval"
+  let cid := (challenge.fieldStr? "challenge_id").getD ""
+  let payload := (challenge.fieldStr? "payload").getD ""
+  let lines := payload.splitOn "\n" |>.toArray
+  let hash := LeanSys.Auth.bytesToHexLower (LeanSys.Auth.sha256Bytes body.toUTF8)
+  unless !cid.isEmpty && cid.toList.all (fun c => c.isAlphanum || c == '-') && lines.size == 6 &&
+      lines[0]! == "paloma-approval-v1" && lines[1]! == cid && lines[2]! == method ++ " " ++ path &&
+      lines[3]! == hash && lines[4]!.toNat?.isSome && lines[5]! == summary do
+    throw "Malformed or mismatched approval challenge"
+  unless ← fx.unlocked do throw "Session locked or lock state unavailable"
+  unless ← unchanged do throw "Connection changed during approval"
+  let signature ← ExceptT.mk (fx.sign payload)
+  stRef.modify fun s => { s with approvalGraceUntil := 0 }
+  unless ← fx.unlocked do throw "Session locked or lock state unavailable"
+  unless ← unchanged do throw "Connection changed during approval"
+  unless !signature.isEmpty && signature.toList.all (fun c => c.isAlphanum || c == '+' || c == '/' || c == '=' || c == '-' || c == '_') do
+    throw "Invalid approval signature"
+  let result ← ExceptT.mk (fx.request method path body #[("X-Paloma-Approval", s!"{cid}.{device}.{signature}")])
+  unless ← unchanged do throw "Connection changed during approval"
+  return result
+
 private def pendingRequests (stRef : IO.Ref LocaldState) (approve : Bool) (args : JVal)
     (effects? : Option PendingRequestIO) : IO (Except String JVal) :=
   withPendingRequestIO stRef effects? fun fx unchanged => do
@@ -5106,39 +5141,7 @@ private def pendingRequests (stRef : IO.Ref LocaldState) (approve : Bool) (args 
     unless #["routine", "elevated", "critical"].contains risk do throw "Malformed approval risk"
     let body := renderCompact (.obj #[("items", .arr #[.obj #[("kind", .str kind), ("id", .str id), ("digest", .str digest)]]),
       ("confirm_critical", .bool (risk == "critical"))])
-    let pk ← ExceptT.mk fx.publicKey
-    unless !pk.isEmpty do throw "Approval key unavailable"
-    unless ← unchanged do throw "Connection changed during approval"
-    let devices ← ExceptT.mk (fx.request "GET" "/api/approvals/devices" "" #[])
-    let matching := ((devices.fieldArr? "devices").getD #[]).filter (fun d => d.fieldStr? "public_key" == some pk)
-    unless matching.size == 1 do throw "Approval key is not uniquely enrolled"
-    let device := (matching[0]!.fieldStr? "id").getD ""
-    unless isCanonicalUuid device do throw "Invalid approval device"
-    unless ← unchanged do throw "Connection changed during approval"
-    let path := "/api/approvals/approve-all"
-    let challenge ← ExceptT.mk (fx.request "POST" "/api/approvals/challenge"
-      (renderCompact (.obj #[("method", .str "POST"), ("path", .str path), ("body", .str body),
-         ("summary", .str summary)])) #[])
-    unless ← unchanged do throw "Connection changed during approval"
-    let cid := (challenge.fieldStr? "challenge_id").getD ""
-    let payload := (challenge.fieldStr? "payload").getD ""
-    let lines := payload.splitOn "\n" |>.toArray
-    let hash := LeanSys.Auth.bytesToHexLower (LeanSys.Auth.sha256Bytes body.toUTF8)
-    unless !cid.isEmpty && cid.toList.all (fun c => c.isAlphanum || c == '-') && lines.size == 6 &&
-        lines[0]! == "paloma-approval-v1" && lines[1]! == cid && lines[2]! == "POST " ++ path &&
-        lines[3]! == hash && lines[4]!.toNat?.isSome && lines[5]! == summary do
-      throw "Malformed or mismatched approval challenge"
-    unless ← fx.unlocked do throw "Session locked or lock state unavailable"
-    unless ← unchanged do throw "Connection changed during approval"
-    let signature ← ExceptT.mk (fx.sign payload)
-    stRef.modify fun s => { s with approvalGraceUntil := 0 }
-    unless ← fx.unlocked do throw "Session locked or lock state unavailable"
-    unless ← unchanged do throw "Connection changed during approval"
-    unless !signature.isEmpty && signature.toList.all (fun c => c.isAlphanum || c == '+' || c == '/' || c == '=' || c == '-' || c == '_') do
-      throw "Invalid approval signature"
-    let result ← ExceptT.mk (fx.request "POST" path body #[("X-Paloma-Approval", s!"{cid}.{device}.{signature}")])
-    unless ← unchanged do throw "Connection changed during approval"
-    return result
+    sendSignedApproval stRef fx unchanged "POST" "/api/approvals/approve-all" body summary
 
 private def pendingDecisionAnswer (stRef : IO.Ref LocaldState) (args : JVal)
     (effects? : Option PendingRequestIO) : IO (Except String JVal) :=
@@ -5188,7 +5191,7 @@ private def pendingDecisionMode (stRef : IO.Ref LocaldState) (setMode : Bool) (a
       unless mode == "focus" || mode == "afk" do throw "Invalid decision mode"
       let some timeout := args.fieldNat? "decisionTimeoutSeconds" | throw "Invalid decision timeout"
       let body := renderCompact (.obj #[("decisionAutoMode", .str mode), ("decisionTimeoutSeconds", JVal.nat timeout)])
-      ExceptT.mk (fx.request "PUT" path body #[])
+      sendSignedApproval stRef fx unchanged "PUT" path body s!"Set decision mode to {mode} ({timeout} seconds)"
     else
       ExceptT.mk (fx.request "GET" path "" #[])
     unless ← fx.unlocked do throw "Session locked or lock state unavailable"

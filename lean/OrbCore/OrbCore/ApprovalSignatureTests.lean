@@ -26,8 +26,8 @@ def makeSigner (dir : String) : IO (String × (String → IO String)) := do
   return (publicKey, sign)
 
 def header (store : CoreStore) (sign : String → IO String) (path body : String)
-    (now : UInt64) : IO String := do
-  let request := renderCompact (.obj #[("method", .str "POST"), ("path", .str path), ("body", .str body)])
+    (now : UInt64) (method : String := "POST") : IO String := do
+  let request := renderCompact (.obj #[("method", .str method), ("path", .str path), ("body", .str body)])
   let some (200, _, reply) ← dispatchSecretAndApprovalRoutes? store "" store.rootDir none true
     "POST" "/api/approvals/challenge" "/api/approvals/challenge" request.toUTF8 now
     | throw (IO.userError "approval challenge fixture")

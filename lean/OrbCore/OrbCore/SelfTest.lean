@@ -6832,9 +6832,10 @@ private def runProdParityAndMissionMoveTests (_baseCfg : CoreConfig) : IO UInt32
   let firstDecision := digestResolution "Run the audit?" "run" "afk" "2026-11-10T10:01:00Z"
   let humanDecision := digestResolution "Review the patch?" "review" "human" "2026-11-10T10:03:00Z"
   let .ok _ ← execParamQuery store.missionsDb
-    ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,request_id,decision_resolution) VALUES " ++
-     "('digest-later',?1,1,3,'digest-later',?2),('digest-first',?1,1,4,'digest-first',?3)," ++
-     "('digest-human',?1,1,3,'digest-human',?4),('digest-pending',?1,1,4,'digest-pending','{}');")
+    ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,request_id,decision_resolution,error) VALUES " ++
+     "('digest-later',?1,1,3,'digest-later',?2,''),('digest-first',?1,1,4,'digest-first',?3,'')," ++
+     "('digest-human',?1,1,3,'digest-human',?4,''),('digest-pending',?1,1,4,'digest-pending','{}','')," ++
+     "('digest-stale',?1,1,3,'digest-stale',?2,'stale_run_generation');")
     #[digestMissionId, OrbBin.Json.renderCompact laterDecision, OrbBin.Json.renderCompact firstDecision, OrbBin.Json.renderCompact humanDecision]
     | return (← fail "inbox-digest decision fixture failed")
   let (recapSt, recapBody) ← sendJson "POST" s!"/api/control/missions/{digestMissionId}/inbox-digest" hsJwt "{}"

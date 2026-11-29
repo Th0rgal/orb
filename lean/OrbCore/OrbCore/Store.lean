@@ -2351,6 +2351,7 @@ def liveChildrenCountSql : String :=
 def autonomousDecisionsSql : String :=
   "(SELECT json_group_array(json(decision_resolution)) FROM (" ++
   "SELECT c.decision_resolution FROM mission_continuations c WHERE c.mission_id=m.id " ++
+  "AND c.error<>'stale_run_generation' " ++
   "AND json_extract(c.decision_resolution,'$.reason') IN ('timeout','afk') " ++
   "ORDER BY json_extract(c.decision_resolution,'$.timestamp'), c.rowid))"
 

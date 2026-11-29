@@ -22,6 +22,11 @@ due immediately even when a nonzero tool timeout was supplied. Core snapshots th
 at creation and uses its own clock to calculate `due_epoch`. Autonomous decisions
 record `afk` in AFK mode and `timeout` in Focus mode.
 
+`PUT /api/approvals/decision-mode` requires administrator authentication and
+a one-use signature from an enrolled approval device. The challenge binds the
+HTTP method, request path, and exact body. The desktop bridge gets and signs
+the challenge before sending the update.
+
 ## Queue and continuation
 
 Store the pending decision payload on the existing `mission_continuations`
@@ -54,7 +59,7 @@ Expose `autonomous_decisions` as an ordered array in mission metadata. Each
 timeout resolution contributes one entry with `question`, `chosen`, `reason`
 (`timeout` or `afk`) and `timestamp`. Derive the array from durable resolved
 continuation data so the log survives Core restarts and launch retries. Human
-answers contribute no entries. Unresolved and older missions with no autonomous
+answers and continuations dropped with `stale_run_generation` contribute no entries. Unresolved and older missions with no autonomous
 choices return an empty array.
 
 Include the array in `inbox-digest` input and its source revision. Surface the

@@ -2681,15 +2681,21 @@ def main : IO UInt32 := do
   let requestId := "550e8400-e29b-41d4-a716-446655440000"
   let deviceId := "550e8400-e29b-41d4-a716-446655440001"
   let digest := String.ofList (List.replicate 64 'a')
-  for scenario in #["answer", "proceed", "irreversible", "relocked", "stale", "get_mode", "set_mode"] do
+  for scenario in #["answer", "proceed", "irreversible", "relocked", "stale", "get_mode", "set_mode", "unsigned_mode"] do
     let calls ← IO.mkRef (#[] : Array String)
     let posted ← IO.mkRef false
     let mode := JVal.obj #[("decisionAutoMode", .str "afk"), ("decisionTimeoutSeconds", JVal.nat 0)]
+    let modeWrite := scenario == "set_mode" || scenario == "unsigned_mode"
+    let modePath := "/api/approvals/decision-mode"
+    let modeBody := renderCompact mode
+    let summary := "Set decision mode to afk (0 seconds)"
+    let hash := LeanSys.Auth.bytesToHexLower (LeanSys.Auth.sha256Bytes modeBody.toUTF8)
+    let payload := s!"paloma-approval-v1\nmode-challenge\nPUT {modePath}\n{hash}\n9999999999\n{summary}"
     let fx : PendingRequestIO := {
       unlocked := return scenario != "relocked" || (← calls.get).isEmpty
-      publicKey := return .error "unexpected signer"
-      sign := fun _ => return .error "unexpected signer"
-      request := fun method path body _ => do
+      publicKey := return if modeWrite then .ok "mode-key" else .error "unexpected signer"
+      sign := fun text => return if scenario == "set_mode" && text == payload then .ok "signature" else .error "signing refused"
+      request := fun method path body headers => do
         calls.modify (·.push (method ++ " " ++ path))
         if method == "GET" && path == "/api/approvals/queue" then
           return .ok (.obj #[("items", .arr #[.obj #[("kind", .str "decision"), ("id", .str requestId),
@@ -2703,23 +2709,35 @@ def main : IO UInt32 := do
               req.fieldBool? "proceed_now" != some (scenario == "proceed") then
             return .error "Decision payload mismatch"
           return .ok (.obj #[])
-        if path == "/api/approvals/decision-mode" then
-          if method == "GET" || (method == "PUT" && body == renderCompact mode) then return .ok mode
+        if method == "GET" && path == "/api/approvals/devices" && modeWrite then
+          return .ok (.obj #[("devices", .arr #[.obj #[("id", .str deviceId), ("public_key", .str "mode-key")]])])
+        if method == "POST" && path == "/api/approvals/challenge" && modeWrite then
+          let .ok request := OrbBin.Json.parse body | return .error "Invalid mode challenge"
+          if request.fieldStr? "method" != some "PUT" || request.fieldStr? "path" != some modePath ||
+              request.fieldStr? "body" != some modeBody || request.fieldStr? "summary" != some summary then
+            return .error "Mode challenge mismatch"
+          return .ok (.obj #[("challenge_id", .str "mode-challenge"), ("payload", .str payload)])
+        if path == modePath then
+          if method == "GET" then return .ok mode
+          if method == "PUT" && body == modeBody &&
+              headers == #[("X-Paloma-Approval", s!"mode-challenge.{deviceId}.signature")] then
+            posted.set true
+            return .ok mode
         return .error "Unexpected route"
     }
-    let cmd := if scenario == "get_mode" then "decision_mode_get" else if scenario == "set_mode" then
+    let cmd := if scenario == "get_mode" then "decision_mode_get" else if modeWrite then
       "decision_mode_set" else "pending_decision_answer"
     let proceed := #["proceed", "irreversible"].contains scenario
-    let args := if scenario == "set_mode" then mode else .obj #[("id", .str requestId),
+    let args := if modeWrite then mode else .obj #[("id", .str requestId),
       ("choice", .str (if proceed then "pause" else "retry")), ("proceed_now", .bool proceed),
       ("expected_digest", .str (if scenario == "stale" then "stale" else digest))]
     let result ← dispatchRpcCommand pendingState cmd args (some fx)
     let correct := match result with
       | .ok value => if cmd == "pending_decision_answer" then #["answer", "proceed"].contains scenario
         else value.fieldStr? "decisionAutoMode" == some "afk"
-      | .error _ => #["irreversible", "relocked", "stale"].contains scenario
+      | .error _ => #["irreversible", "relocked", "stale", "unsigned_mode"].contains scenario
     total := total + 1
-    if (← assertTrue s!"pending_decision_{scenario}" (correct && (← posted.get) == #["answer", "proceed"].contains scenario)) then
+    if (← assertTrue s!"pending_decision_{scenario}" (correct && (← posted.get) == #["answer", "proceed", "set_mode"].contains scenario)) then
       passed := passed + 1
   for scenario in #["list", "success", "privilege", "mission_access", "critical", "locked", "relocked", "changed", "switch_back",
       "challenge_changed", "malformed_queue", "missing_item", "stale", "cancelled", "unenrolled", "bad_challenge", "http_error", "bad_kind", "bad_id", "bad_digest", "missing_digest",
