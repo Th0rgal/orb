@@ -4066,17 +4066,11 @@ fun OrbWorkFoldView(
             if (fold.isLive && localLlm != null) {
                 Text(
                     text = localLlm!!.formatTelemetryBadge(),
-                    color = Color(0xFF4ADE80),
+                    color = OrbStyle.textMuted,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color(0xFF4ADE80).copy(alpha = 0.14f))
-                        .border(1.dp, Color(0xFF4ADE80).copy(alpha = 0.35f), CircleShape)
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                    softWrap = false
                 )
             }
             if (elapsedText != null) {

@@ -57,11 +57,10 @@ object OrbSideSystem {
         val thermalTier: String?
     ) {
         fun formatWorkingLabel(): String = when (phase.lowercase()) {
-            "prefill", "prefilling" -> "Prefilling prompt on NPU…"
-            "decode", "decoding", "generating", "stream" ->
-                if (tokPerSec > 0.1) "Generating · %.1f tok/s".format(tokPerSec) else "Generating on NPU…"
-            "loading", "starting" -> "Loading Bonsai 27B on NPU…"
-            else -> "Running on Local NPU…"
+            "prefill", "prefilling" -> "Prefilling…"
+            "decode", "decoding", "generating", "stream" -> "Generating…"
+            "loading", "starting" -> "Loading model…"
+            else -> "Working…"
         }
 
         fun formatTelemetryBadge(): String {
