@@ -4637,6 +4637,10 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     let (vCode, vBody) ← verifyLeaseHttp st.store leaseBunker req.bodySlice.toByteArray nowEpochSec
     return .ok (mkJson vCode vBody)
 
+  if req.method == "POST" && cleanPath == "/api/mac-tether/revoke-desktop-lease" then
+    let (code, body) ← revokeDesktopLeaseHttp st.store st.macTether? req.bodySlice.toByteArray nowEpochSec
+    return .ok (mkJson code body)
+
   if req.method == "POST" && cleanPath == "/api/auth/login" then
     let tape := JsonTape.indexJsonObject req.bodySlice
     let user? := JsonTape.lookupString? tape "username"
@@ -5053,6 +5057,22 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
 
     if req.method == "GET" && cleanPath == "/api/mcp/capabilities" then
       return .ok (mkJson 200 (buildMcpCapabilitiesJson activeClaims))
+
+    if req.method == "POST" && cleanPath == "/api/mcp/desktop-control-credential" then
+      let some claims := scopedClaims? | return .ok (mkJson 403 "{\"error\":\"mission_required\"}")
+      let some uid ← OrbCore.McpGateway.scopedCallerUserId? st.store claims nowEpochSec
+        | return .ok (mkJson 403 "{\"error\":\"owner_required\"}")
+      if !(← userIsServerOwner st.store uid) ||
+          !OrbBin.McpCatalog.rolePermitsCatalogTool (normalizeMcpRole claims.role) "request_macbook_tether" then
+        return .ok (mkJson 403 "{\"error\":\"owner_required\"}")
+      let .ok body := OrbBin.Json.parseBytes req.bodySlice.toByteArray
+        | return .ok (mkJson 400 "{\"error\":\"invalid_json\"}")
+      let bunker ← match st.bunkerStateRef? with | some r => r.get | none => pure 0
+      let some token ← desktopControlCredential st.store bunker ((body.fieldStr? "request_id").getD "")
+          claims.missionId nowEpochSec
+        | return .ok (mkJson 403 "{\"error\":\"desktop_lease_unavailable\"}")
+      return .ok { (mkJson 200 (renderCompact (.obj #[("lease_token", .str token)]))) with
+        extraHdrs := #[("Cache-Control", "no-store")] }
 
     if cleanPath == "/api/mcp/call" || cleanPath == "/api/mcp/rpc" then
       let runAuthorizedMcpTool : String → JVal → IO (Nat × String) := fun toolName args => do
@@ -9824,6 +9844,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
 
   let isAdmCaller := caller.isLegacyUnscoped || caller.role == "admin"
   let nowIsoDisp := formatEpochIso8601Utc nowEpochSec
+  let approvalHeader := String.intercalate "," <|
+    ((req.headers.filter (fun h => h.1.toLower == "x-paloma-approval")).toList.map (·.2))
 
   -- MacBook tether broker (`/api/mac-tether/*`): laptop daemon, `orb-privd` and operator; never a dev pass.
   let tetherBunker ← match st.bunkerStateRef? with | some r => r.get | none => pure (0 : UInt8)
@@ -9831,19 +9853,24 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       tetherBunker (isAdmCaller && !caller.isDevOperator) req.method rawTarget cleanPath req.bodySlice.toByteArray nowEpochSec
       (some (fun mid evTy payload => do
         if !(← isBroadcastHubBridged st.broadcastHub?) then
-          publishControlEvent st.broadcastHub? evTy payload (some mid))) then
+          publishControlEvent st.broadcastHub? evTy payload (some mid))) approvalHeader then
     return .ok (mkJson tCode tBody)
 
   if let some (sCode, sCtype, sBody) ← dispatchSecretAndApprovalRoutes?
       st.store st.cfg.workingDir st.store.rootDir st.bunkerStateRef? isAdmCaller
       req.method rawTarget cleanPath req.bodySlice.toByteArray nowEpochSec
-      (((req.headers.filter (fun h => h.1.toLower == "x-paloma-approval")).toList.map (·.2))
-        |> String.intercalate ",")
+      approvalHeader
       (some (fun mid evTy payload => do
         if !(← isBroadcastHubBridged st.broadcastHub?) then
           publishControlEvent st.broadcastHub? evTy payload (some mid)))
       (if caller.isLegacyUnscoped || caller.isDevOperator then "" else caller.userId)
       (isAdmCaller && !caller.isDevOperator) then
+    let sBody ← if isAdmCaller && !caller.isDevOperator && sCode == 200 &&
+        req.method == "GET" && cleanPath == "/api/approvals/queue" then do
+        let items ← desktopApprovalItems st.store nowEpochSec
+        let doc := (OrbBin.Json.parse sBody).toOption
+        pure <| (doc.map (fun j => renderCompact (j.setField "desktop_controls" (.arr items)))).getD sBody
+      else pure sBody
     return .ok { status := sCode, contentType := sCtype, corsOrigin? := reqOrigin?, body := sBody.toUTF8 }
 
   if let some mst := st.managedStore? then

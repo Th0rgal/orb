@@ -26,6 +26,7 @@ final class OrbApprovalQueue {
     static func title(_ i: OrbJSON) -> String {
         let r = i["request"]
         switch i["kind"].text {
+        case "desktop_control": return "Control live desktop"
         case "privilege": return OrbPrivilegeAccessMonitor.title(r)
         case "mission_access":
             let verb = (i["tier"].text == "control_mission" || r["scope"].text == "control") ? "Control" : "Read"
@@ -57,6 +58,8 @@ final class OrbApprovalQueue {
             case "write": return from.isEmpty ? "" : "Into \(from)"
             default: return ""
             }
+        case "desktop_control":
+            return "Allows screenshots and input · \(Int(r["ttl_minutes"].doubleValue ?? 0)) min maximum"
         case "privilege": return "Allows \(OrbPrivilegeAccessMonitor.unlocks(r)) · \(OrbPrivilegeAccessMonitor.lifetime(r))"
         case "mission_access":
             let hrs = Int(r["ttl_hours"].doubleValue ?? 0)
@@ -127,6 +130,9 @@ final class OrbApprovalQueue {
     static func legacyApprove(_ i: OrbJSON) -> (String, OrbJSON) {
         let id = OrbCore.escape(i["id"].text), r = i["request"]
         switch i["kind"].text {
+        case "desktop_control":
+            return ("/api/mac-tether/requests/\(id)/approve",
+                    .object(["effective_scope": .string("desktop_control"), "ttl_minutes": r["ttl_minutes"]]))
         case "privilege":
             return ("/api/privilege-access/\(id)/approve", .object(["ttl_minutes": r["ttl_minutes"], "session_scoped": .bool(r["session_scoped"].flag)]))
         case "mission_access":
@@ -139,6 +145,7 @@ final class OrbApprovalQueue {
     static func denyPath(_ i: OrbJSON) -> String {
         let id = OrbCore.escape(i["id"].text)
         switch i["kind"].text {
+        case "desktop_control": return "/api/mac-tether/requests/\(id)/deny"
         case "privilege": return "/api/privilege-access/\(id)/deny"
         case "mission_access": return "/api/mission-access/\(id)/deny"
         default: return "/api/bitwarden/requests/\(id)/reject"
@@ -192,7 +199,8 @@ final class OrbApprovalQueue {
         if current != endpoint { items = []; endpoint = current }
         let next: [OrbJSON]
         do {
-            next = try await OrbCore.shared.call("/api/approvals/queue")["items"].items
+            let response = try await OrbCore.shared.call("/api/approvals/queue")
+            next = response["items"].items + response["desktop_controls"].items
         } catch let error as OrbHTTPError where error.status == 404 || error.status == 405 {
             // Core predates /api/approvals: read the per-kind lists instead.
             async let privilege = Log.attempt(.network, "privilege access", { try await OrbCore.shared.call("/api/privilege-access") })
@@ -217,21 +225,24 @@ final class OrbApprovalQueue {
 
     func approve(_ items: [OrbJSON]) async throws {
         let reason = Self.signingReason(items)
-        // An enrolled device signs (and prompts for Face ID / Touch ID itself);
-        // otherwise ask here. Core still requires a signature to approve.
         let enrolled = OrbApprovalKey.deviceId != nil && OrbApprovalKey.publicKey != nil
+        let hasDesktop = items.contains { $0["kind"].text == "desktop_control" }
+        if hasDesktop && !enrolled {
+            throw NSError(domain: "orb.approvals", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Enroll this biometric device to approve desktop control"])
+        }
         if !enrolled, let message = await OrbBiometric.authenticate(reason: reason) {
             throw NSError(domain: "orb.approvals", code: 1, userInfo: [NSLocalizedDescriptionKey: message.isEmpty ? "Cancelled" : message])
         }
-        if items.contains(where: { $0["legacy"].flag }) {
-            // No batch route on this Core: each request through its kind's own
-            // signed route, with the lifetime it asked for.
-            for i in items {
-                let (path, body) = Self.legacyApprove(i)
-                _ = try await OrbApprovalKey.signedCall(path, method: "POST", body: body, summary: Self.signingReason([i]))
-            }
-        } else {
-            _ = try await OrbApprovalKey.signedCall("/api/approvals/approve-all", method: "POST", body: Self.batchBody(items), summary: reason)
+        let individual = items.filter { $0["legacy"].flag || $0["kind"].text == "desktop_control" }
+        let batch = items.filter { !$0["legacy"].flag && $0["kind"].text != "desktop_control" }
+        for i in individual {
+            let (path, body) = Self.legacyApprove(i)
+            _ = try await OrbApprovalKey.signedCall(path, method: "POST", body: body, summary: Self.signingReason([i]))
+        }
+        if !batch.isEmpty {
+            _ = try await OrbApprovalKey.signedCall("/api/approvals/approve-all", method: "POST",
+                                                   body: Self.batchBody(batch), summary: Self.signingReason(batch))
         }
         await refresh()
     }

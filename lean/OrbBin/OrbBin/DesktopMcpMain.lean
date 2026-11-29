@@ -1,5 +1,5 @@
 /-
-  OrbBin.DesktopMcpMain: Headless Wayland / Sway Desktop Automation MCP Server (`desktop-mcp`).
+  OrbBin.DesktopMcpMain: Wayland Desktop Automation MCP Server (`desktop-mcp`).
   Replaces `src/bin/desktop_mcp.rs` in native Lean 4.
   Exposes `desktop_start_session`, `desktop_stop_session`, `desktop_screenshot`, `desktop_type`,
   `desktop_click`, `desktop_mouse_move`, `desktop_scroll`, `desktop_i3_command`, and `desktop_get_text`.
@@ -17,10 +17,185 @@ open OrbBin.StdioMcpServer
 
 def appVersion : String := "1.3.0"
 
+private def liveDisplay : String := "desktop_control"
+
+structure LiveDesktop where
+  runtime : System.FilePath
+  display : String
+  signature : String
+  sockets : Array (System.FilePath × StatIdentity)
+  marker : String
+  lockFd : Int32
+  expiresAt : UInt64
+  active : IO.Ref Bool
+  revocationAck : IO.Ref Bool
+  commands : Std.Mutex Unit
+  lease : JVal
+
+private def signalPath (runtime : System.FilePath) : System.FilePath :=
+  runtime / "orb-desktop-control.json"
+
+private def hasLiveSignal (live : LiveDesktop) : IO Bool := do
+  let path := signalPath live.runtime
+  if !(← statPath path.toString).isReg then return false
+  try return (← IO.FS.readFile path) == live.marker catch _ => return false
+
+private def liveIsActive (live : LiveDesktop) : IO Bool := do
+  if !(← live.active.get) || (← nowEpoch) ≥ live.expiresAt || !(← hasLiveSignal live) then
+    return false
+  for (path, original) in live.sockets do
+    let current ← statIdentity path.toString
+    if !current.exists_ || current.dev != original.dev || current.ino != original.ino then
+      return false
+  return true
+
+private def clearLiveSignal (live : LiveDesktop) : IO Unit := do
+  live.active.set false
+  if ← hasLiveSignal live then
+    try IO.FS.removeFile (signalPath live.runtime) catch _ => pure ()
+
+private def callDesktopBroker (payload : JVal) : IO (Except String JVal) := do
+  let socket := "/run/orb-privd.sock"
+  let st ← statPath socket
+  if !st.ownedByRoot || st.isSymlink then return .error "The system orb-privd socket is unavailable"
+  let .ok fd ← LeanSys.Posix.unixConnect socket | return .error "Could not connect to orb-privd"
+  try
+    if let .error _ ← LeanSys.Posix.writeAll fd ((renderCompact payload ++ "\n").toUTF8) then
+      return .error "Could not send desktop lease to orb-privd"
+    let mut response := ByteArray.empty
+    let deadline := (← IO.monoMsNow) + 2500
+    while response.size < 4096 do
+      let remaining := deadline - (← IO.monoMsNow)
+      if remaining == 0 then break
+      match ← readSocketTimed fd 4096 remaining.toUInt32 with
+      | .bytes chunk =>
+        response := response ++ chunk
+        if chunk.data.any (· == 10) then break
+      | _ => break
+    if let .ok body := Json.parseBytes response then
+      if body.fieldBool? "ok" == some true then return .ok body
+    return .error "orb-privd refused the desktop lease operation"
+  catch _ =>
+    return .error "Desktop lease operation failed"
+  finally
+    discard <| LeanSys.Posix.closeFd fd
+
+private def checkDesktopLease (lease : JVal) (action : String) : IO (Except String UInt64) := do
+  let .ok reply ← callDesktopBroker (lease.setField "action" (.str action))
+    | return .error "orb-privd did not verify an active desktop_control lease"
+  let some expiry := reply.fieldUInt64? "expires_at" | return .error "Invalid desktop control expiry"
+  if expiry ≤ (← nowEpoch) then return .error "Desktop lease expired"
+  return .ok expiry
+
+private def stopLiveDesktop (live : LiveDesktop) : IO (Except String Unit) := do
+  clearLiveSignal live
+  if ← live.revocationAck.get then return .ok ()
+  let stopped ← callDesktopBroker (live.lease.setField "action" (.str "desktop_control_revoke"))
+  if stopped.isOk then
+    live.revocationAck.set true
+  return stopped.map (fun _ => ())
+
+private def closeLiveDesktop (live : LiveDesktop) : IO Unit := do
+  try discard <| stopLiveDesktop live
+  finally live.commands.atomically (closeFdRaw live.lockFd)
+
+private def watchLiveDesktop (slot : Std.Mutex (Option LiveDesktop)) (live : LiveDesktop) : IO Unit := do
+  try
+    let mut nextVerify := (← IO.monoMsNow) + 1000
+    while ← liveIsActive live do
+      if (← IO.monoMsNow) ≥ nextVerify then
+        if (← checkDesktopLease live.lease "desktop_control_verify").toOption != some live.expiresAt then break
+        nextVerify ← (· + 1000) <$> IO.monoMsNow
+      IO.sleep 50
+  finally
+    slot.atomically do
+      if let some current ← get then
+        if current.marker == live.marker then
+          closeLiveDesktop current
+          set (none : Option LiveDesktop)
+
+private def openLiveDesktop (slot : Std.Mutex (Option LiveDesktop)) (args : JVal) :
+    IO (Except String String) := slot.atomically do
+  if (← get).isSome then return .error "A desktop_control session is already active"
+  let some reqId := (args.fieldStr? "request_id").bind parseUuidCanonical?
+    | return .error "A canonical request_id is required"
+  let some mission := (args.fieldStr? "mission_id").filter (fun s => !s.isEmpty && s.length ≤ 256)
+    | return .error "A mission_id is required"
+  let uid ← geteuid
+  let some runtimeName ← getEnvNonEmpty "XDG_RUNTIME_DIR" | return .error "XDG_RUNTIME_DIR is required"
+  let runtime := System.FilePath.mk runtimeName
+  let st ← statPath runtimeName
+  if uid == 0 || !runtime.isAbsolute || !st.isDir || !st.ownedByEuid || st.mode != 0o700 then
+    return .error "desktop_control needs the login user's private Wayland runtime directory"
+  let some display ← getEnvNonEmpty "WAYLAND_DISPLAY" | return .error "WAYLAND_DISPLAY is required"
+  let some signature ← getEnvNonEmpty "HYPRLAND_INSTANCE_SIGNATURE"
+    | return .error "HYPRLAND_INSTANCE_SIGNATURE is required"
+  if !(display.startsWith "wayland-" && display.all (fun c => c.isAlphanum || c == '-')) ||
+      !signature.all (fun c => c.isAlphanum || c == '_' || c == '-') then
+    return .error "Invalid Wayland display or Hyprland instance"
+  let mut sockets := #[]
+  for path in #[runtime / display, runtime / "hypr" / signature / ".socket.sock"] do
+    let identity ← statIdentity path.toString
+    if identity.uid != uid || identity.mode &&& 0o170000 != 0o140000 then
+      return .error "The configured Hyprland session is unavailable"
+    sockets := sockets.push (path, identity)
+  let credentialsDir := System.FilePath.mk "/dev/shm" / s!"orb-mac-tether-{reqId}"
+  let credential := credentialsDir / "desktop.lease"
+  let dirStat ← statPath credentialsDir.toString
+  let credStat ← statPath credential.toString
+  if !dirStat.isDir || !dirStat.ownedByEuid || dirStat.mode != 0o700 ||
+      !credStat.isReg || !credStat.ownedByEuid || credStat.mode != 0o600 then
+    return .error "Poll the desktop tether using the native MCP to prepare its private credential"
+  let token ← try IO.FS.readFile credential catch _ => pure ""
+  if !token.startsWith "tether1." || token.length != 56 then
+    return .error "Invalid desktop lease credential"
+  let activation ← newUuidV4
+  let lease := JVal.obj #[
+    ("request_id", .str reqId), ("mission_id", .str mission), ("lease_token", .str token),
+    ("activation_id", .str activation)
+  ]
+  let lock ← flockExclusiveNb (runtime / "orb-desktop-control.lock").toString
+  if lock ≥ 0xFFFFFFFE then return .error "Could not acquire the desktop_control runtime lock"
+  let lockFd := Int32.ofBitVec (BitVec.ofNat 32 lock.toNat)
+  let verified ← checkDesktopLease lease "desktop_control_activate"
+  let .ok expiresAt := verified | do
+    closeFdRaw lockFd
+    return .error "The desktop_control lease could not be activated"
+  let opened : Except String LiveDesktop ← try
+    IO.FS.removeFile credential
+    try IO.FS.removeDir credentialsDir catch _ => pure ()
+    let marker := renderCompact (.obj #[
+      ("scope", .str liveDisplay), ("request_id", .str reqId),
+      ("pid", .nat (← getpid).toNat), ("expires_at", .nat expiresAt.toNat)
+    ])
+    let active ← IO.mkRef true
+    let revocationAck ← IO.mkRef false
+    let commands ← Std.Mutex.new ()
+    let live : LiveDesktop := {
+      runtime, display, signature, sockets, marker, lockFd, expiresAt, active, revocationAck, commands, lease
+    }
+    if let .error e ← writeAtomicPrivate0600 (signalPath runtime) marker.toUTF8 then
+      throw (IO.userError e)
+    pure (.ok live)
+  catch e => pure (.error e.toString)
+  match opened with
+  | .error e =>
+    discard <| callDesktopBroker (lease.setField "action" (.str "desktop_control_revoke"))
+    closeFdRaw lockFd
+    return .error e
+  | .ok live =>
+    set (some live)
+    discard <| IO.asTask (prio := .dedicated) (watchLiveDesktop slot live)
+    return .ok (renderCompact (.obj #[
+      ("success", .bool true), ("display", .str liveDisplay), ("compositor", .str "hyprland"),
+      ("expires_at", .nat live.expiresAt.toNat)
+    ]))
+
 structure WaylandEnv where
   xdgRuntimeDir  : System.FilePath
   waylandDisplay : String
   swaySocket     : System.FilePath
+  live?          : Option LiveDesktop := none
 
 private def getWorkingDir : IO System.FilePath := do
   match (← getEnvNonEmpty "WORKING_DIR") with
@@ -48,6 +223,15 @@ private def waylandEnvForDisplay (display : String) : IO (Except String WaylandE
       swaySocket := xdg / "sway-ipc.sock"
     }
 
+private def resolveWaylandEnv (display : String) (live? : Option LiveDesktop) : IO (Except String WaylandEnv) := do
+  if display != liveDisplay then return ← waylandEnvForDisplay display
+  let some live := live? | return .error "No active desktop_control session"
+  if !(← liveIsActive live) then return .error "The desktop_control session ended"
+  return .ok {
+    xdgRuntimeDir := live.runtime, waylandDisplay := live.display
+    swaySocket := System.FilePath.mk "", live? := some live
+  }
+
 private def waylandEnvPairs (env : WaylandEnv) : Array (String × Option String) := #[
   ("XDG_RUNTIME_DIR", some env.xdgRuntimeDir.toString),
   ("WAYLAND_DISPLAY", some env.waylandDisplay),
@@ -60,16 +244,42 @@ private def waylandEnvPairs (env : WaylandEnv) : Array (String × Option String)
 private def runWithWayland
     (env : WaylandEnv) (prog : String) (args : Array String) : IO (Except String (String × String × UInt32)) := do
   try
-    let out ← IO.Process.output {
-      cmd := prog
-      args := args
-      env := waylandEnvPairs env
+    let pairs := waylandEnvPairs env
+    let some live := env.live? | do
+      let out ← IO.Process.output { cmd := prog, args := args, env := pairs }
+      return .ok (out.stdout, out.stderr, out.exitCode)
+    if !(← liveIsActive live) then return .error "The desktop_control session ended"
+    let child ← IO.Process.spawn {
+      cmd := prog, args := args, setsid := true, stdin := .null, stdout := .piped, stderr := .piped
+      env := pairs.push ("HYPRLAND_INSTANCE_SIGNATURE", some live.signature)
     }
-    return .ok (out.stdout, out.stderr, out.exitCode)
+    let stdout ← IO.asTask (prio := .dedicated) child.stdout.readToEnd
+    let stderr ← IO.asTask (prio := .dedicated) child.stderr.readToEnd
+    let deadline := (← IO.monoMsNow) + 30000
+    repeat
+      if let some code ← child.tryWait then
+        if !(← liveIsActive live) then return .error "The desktop_control session ended"
+        return .ok (← IO.ofExcept stdout.get, ← IO.ofExcept stderr.get, code)
+      if !(← liveIsActive live) || (← IO.monoMsNow) ≥ deadline then
+        discard <| killSig (-(Int64.ofNat child.pid.toNat)) 9
+        discard <| child.wait
+        return .error "The desktop_control command was stopped or timed out"
+      IO.sleep 20
   catch e =>
     return .error s!"Failed to execute {prog}: {e}"
 
-private def wlrctlMoveAbsolute (env : WaylandEnv) (x y : Int) : IO (Except String Unit) := do
+private def runHyprctl (env : WaylandEnv) (args : Array String) : IO (Except String String) := do
+  match ← runWithWayland env "hyprctl" args with
+  | .error e => return .error e
+  | .ok (stdout, stderr, code) =>
+    let out := stdout.trimAscii.toString
+    if code != 0 || (args[0]? == some "dispatch" && out != "ok") then
+      return .error s!"hyprctl failed: {out} {stderr}"
+    return .ok out
+
+private def moveAbsolute (env : WaylandEnv) (x y : Int) : IO (Except String Unit) := do
+  if env.live?.isSome then
+    return (← runHyprctl env #["dispatch", "--", "movecursor", s!"{x} {y}"]).map (fun _ => ())
   match (← runWithWayland env "wlrctl" #["pointer", "move", "-20000", "-20000"]) with
   | .error e => return .error e
   | .ok (_, stderr, code) =>
@@ -407,57 +617,79 @@ def validateScreenshotArgs (args : JVal) : Except String (String × Nat × Optio
   return (displayId, waitMs, region?)
 
 private def toolScreenshotWithValidated
-    (args : JVal) (displayId : String) (region? : Option (Int × Int × Int × Int)) :
+    (args : JVal) (live? : Option LiveDesktop) (displayId : String) (region? : Option (Int × Int × Int × Int)) :
     IO (Except String (String × Option String)) := do
+  let wenv ← match (← resolveWaylandEnv displayId live?) with
+    | .ok e => pure e
+    | .error err => return .error err
   let epoch ← nowEpoch
   let shotId ← newUuidV4
   let filename := (args.fieldStr? "filename").getD s!"screenshot_{epoch}_{shotId}.png"
-  let wd ← getWorkingDir
-  let screenshotsDir := wd / "screenshots"
-  try IO.FS.createDirAll screenshotsDir catch e => return .error s!"Failed to create screenshots dir: {e}"
-  let filepath := screenshotsDir / filename
-  let wenv ← match (← waylandEnvForDisplay displayId) with
-    | .ok e => pure e
-    | .error err => return .error err
-  let mut grimArgs : Array String := #[]
+  let filepath ← if let some live := wenv.live? then do
+      if filename.isEmpty || filename == "." || filename == ".." || filename.contains '/' then
+        return .error "Expected a screenshot filename without directory components"
+      let path := live.runtime / s!"orb-{shotId}-{filename}"
+      if let .error e ← OrbNetLeaf.TlsHttp.createExclFile0600 path then return .error e
+      pure path
+    else
+      let screenshotsDir := (← getWorkingDir) / "screenshots"
+      try IO.FS.createDirAll screenshotsDir catch e => return .error s!"Failed to create screenshots dir: {e}"
+      pure (screenshotsDir / filename)
+  let mut grimArgs := if wenv.live?.isSome then #["-s", "1"] else #[]
   if let some (rx, ry, rw, rh) := region? then
     grimArgs := grimArgs ++ #["-g", s!"{rx},{ry} {rw}x{rh}"]
   grimArgs := grimArgs.push filepath.toString
-  match (← runWithWayland wenv "grim" grimArgs) with
-  | .error e => return .error e
-  | .ok (_, stderr, code) =>
-    if code != 0 then return .error s!"Screenshot failed. grim error: {stderr}"
-    if !(← statPath filepath.toString).exists_ then
-      return .error "Screenshot file was not created"
-    let rawBytes ← try IO.FS.readBinFile filepath catch e => return .error s!"Failed to read screenshot: {e}"
-    let retImg := (args.fieldBool? "return_image").getD false
-    let imgB64? := if retImg then some (base64Encode rawBytes false true) else none
-    let resText := s!"\{\"success\": true, \"path\": {escapeJsonString filepath.toString}, \"size_bytes\": {rawBytes.size}}"
-    return .ok (resText, imgB64?)
+  try
+    match ← runWithWayland wenv "grim" grimArgs with
+    | .error e => return .error e
+    | .ok (_, stderr, code) =>
+      if code != 0 then return .error s!"Screenshot failed. grim error: {stderr}"
+      if !(← statPath filepath.toString).exists_ then
+        return .error "Screenshot file was not created"
+      let rawBytes ← try IO.FS.readBinFile filepath catch e => return .error s!"Failed to read screenshot: {e}"
+      let live := wenv.live?.isSome
+      let retImg := (args.fieldBool? "return_image").getD live
+      let imgB64? := if retImg then some (base64Encode rawBytes false true) else none
+      let fields := #[("success", JVal.bool true), ("size_bytes", .nat rawBytes.size)]
+      let fields := if live then fields else fields.push ("path", .str filepath.toString)
+      return .ok (renderCompact (.obj fields), imgB64?)
+  finally
+    if wenv.live?.isSome then
+      try IO.FS.removeFile filepath catch _ => pure ()
 
-private def toolTypeText (args : JVal) : IO (Except String String) := do
+private def toolTypeText (args : JVal) (live? : Option LiveDesktop) : IO (Except String String) := do
   let some displayId := args.fieldStr? "display" | return .error "Missing 'display' argument"
   let delayMs := (args.fieldNat? "delay_ms").getD 12
   let (cmdKind, inputVal) ←
     if let some txt := args.fieldStr? "text" then pure ("type", txt)
     else if let some k := args.fieldStr? "key" then pure ("key", k)
     else return .error "Either 'text' or 'key' must be provided"
-  let wenv ← match (← waylandEnvForDisplay displayId) with
+  let wenv ← match (← resolveWaylandEnv displayId live?) with
     | .ok e => pure e
     | .error err => return .error err
   let dStr := toString delayMs
-  let wArgs :=
-    if cmdKind == "type" then #["-d", dStr, inputVal]
+  let wArgs ←
+    if wenv.live?.isNone then
+      pure (if cmdKind == "type" then #["-d", dStr, inputVal]
+        else let kw := keyForWtype inputVal; #["-d", dStr, "-P", kw, "-p", kw])
+    else if cmdKind == "type" then
+      pure #["-d", dStr, "--", inputVal]
     else
-      let kw := keyForWtype inputVal
-      #["-d", dStr, "-P", kw, "-p", kw]
+      match (inputVal.splitOn "+").reverse with
+      | key :: modifiers =>
+        if key.isEmpty || !modifiers.all (fun m => ["ctrl", "alt", "shift", "logo"].contains m || m == "super") then
+          return .error "Invalid key combination"
+        let modifiers := modifiers.reverse.map (fun m => if m == "super" then "logo" else m)
+        pure (modifiers.toArray.flatMap (fun m => #["-M", m]) ++ #["-k", key] ++
+          modifiers.reverse.toArray.flatMap (fun m => #["-m", m]))
+      | [] => return .error "Invalid key combination"
   match (← runWithWayland wenv "wtype" wArgs) with
   | .error e => return .error e
   | .ok (_, stderr, code) =>
     if code != 0 then return .error s!"wtype failed: {stderr}"
     return .ok s!"\{\"success\": true, \"command\": {escapeJsonString cmdKind}, \"input\": {escapeJsonString inputVal}}"
 
-private def toolClick (args : JVal) : IO (Except String String) := do
+private def toolClick (args : JVal) (live? : Option LiveDesktop) : IO (Except String String) := do
   let some displayId := args.fieldStr? "display" | return .error "Missing 'display' argument"
   let some x := args.fieldInt? "x" | return .error "Missing 'x' argument"
   let some y := args.fieldInt? "y" | return .error "Missing 'y' argument"
@@ -465,54 +697,76 @@ private def toolClick (args : JVal) : IO (Except String String) := do
   if !(button == "left" || button == "middle" || button == "right") then
     return .error s!"Invalid button: {button}"
   let dbl := (args.fieldBool? "double").getD false
-  let wenv ← match (← waylandEnvForDisplay displayId) with
+  let wenv ← match (← resolveWaylandEnv displayId live?) with
     | .ok e => pure e
     | .error err => return .error err
-  if let .error e ← wlrctlMoveAbsolute wenv x y then
+  if let .error e ← moveAbsolute wenv x y then
     return .error e
   IO.sleep 50
   let clicks := if dbl then 2 else 1
+  let (prog, clickArgs) := if wenv.live?.isSome then
+      ("ydotool", #["click", "--next-delay=0", if button == "left" then "0xC0" else if button == "right" then "0xC1" else "0xC2"])
+    else ("wlrctl", #["pointer", "click", button])
   for _ in [0:clicks] do
-    match (← runWithWayland wenv "wlrctl" #["pointer", "click", button]) with
+    match (← runWithWayland wenv prog clickArgs) with
     | .error e => return .error e
     | .ok (_, stderr, code) =>
-      if code != 0 then return .error s!"wlrctl pointer click failed: {stderr}"
+      if code != 0 then return .error s!"{prog} pointer click failed: {stderr}"
   return .ok s!"\{\"success\": true, \"x\": {x}, \"y\": {y}, \"button\": {escapeJsonString button}, \"double\": {if dbl then "true" else "false"}}"
 
-private def toolMouseMove (args : JVal) : IO (Except String String) := do
+private def toolMouseMove (args : JVal) (live? : Option LiveDesktop) : IO (Except String String) := do
   let some displayId := args.fieldStr? "display" | return .error "Missing 'display' argument"
   let some x := args.fieldInt? "x" | return .error "Missing 'x' argument"
   let some y := args.fieldInt? "y" | return .error "Missing 'y' argument"
-  let wenv ← match (← waylandEnvForDisplay displayId) with
+  let wenv ← match (← resolveWaylandEnv displayId live?) with
     | .ok e => pure e
     | .error err => return .error err
-  if let .error e ← wlrctlMoveAbsolute wenv x y then
+  if let .error e ← moveAbsolute wenv x y then
     return .error e
   return .ok s!"\{\"success\": true, \"x\": {x}, \"y\": {y}}"
 
-private def toolScroll (args : JVal) : IO (Except String String) := do
+private def toolScroll (args : JVal) (live? : Option LiveDesktop) : IO (Except String String) := do
   let some displayId := args.fieldStr? "display" | return .error "Missing 'display' argument"
   let some amount := args.fieldInt? "amount" | return .error "Missing 'amount' argument"
-  let wenv ← match (← waylandEnvForDisplay displayId) with
+  let wenv ← match (← resolveWaylandEnv displayId live?) with
     | .ok e => pure e
     | .error err => return .error err
   if let (some x, some y) := (args.fieldInt? "x", args.fieldInt? "y") then
-    if let .error e ← wlrctlMoveAbsolute wenv x y then
+    if let .error e ← moveAbsolute wenv x y then
       return .error e
     IO.sleep 50
-  match (← runWithWayland wenv "wlrctl" #["pointer", "scroll", toString amount, "0"]) with
+  let (prog, scrollArgs) := if wenv.live?.isSome then
+      ("ydotool", #["mousemove", "--wheel", "--", "0", toString (-amount)])
+    else ("wlrctl", #["pointer", "scroll", toString amount, "0"])
+  match (← runWithWayland wenv prog scrollArgs) with
   | .error e => return .error e
   | .ok (_, stderr, code) =>
-    if code != 0 then return .error s!"wlrctl scroll failed: {stderr}"
+    if code != 0 then return .error s!"{prog} scroll failed: {stderr}"
     let dir := if amount ≥ 0 then "down" else "up"
     return .ok s!"\{\"success\": true, \"amount\": {amount}, \"direction\": {escapeJsonString dir}}"
 
-private def toolI3Command (args : JVal) : IO (Except String String) := do
+private def toolI3Command (args : JVal) (live? : Option LiveDesktop) : IO (Except String String) := do
   let some displayId := args.fieldStr? "display" | return .error "Missing 'display' argument"
   let some command := args.fieldStr? "command" | return .error "Missing 'command' argument"
-  let wenv ← match (← waylandEnvForDisplay displayId) with
+  let wenv ← match (← resolveWaylandEnv displayId live?) with
     | .ok e => pure e
     | .error err => return .error err
+  if wenv.live?.isSome then
+    if command.any (fun c => c == ';' || c.toNat < 32) then
+      return .error "Expected a single Hyprland command"
+    let words := (command.splitOn " ").filter (!·.isEmpty)
+    match words with
+    | [query] =>
+      if ["clients", "activewindow", "workspaces", "activeworkspace", "monitors"].contains query then
+        return ← runHyprctl wenv #["-j", query]
+      if ["togglefloating", "fullscreen"].contains query then
+        return (← runHyprctl wenv #["dispatch", "--", query]).map (fun _ => "{\"success\":true}")
+      return .error "Unsupported Hyprland command"
+    | dispatcher :: params =>
+      if !["workspace", "movetoworkspace", "movefocus", "focuswindow", "togglefloating", "fullscreen"].contains dispatcher then
+        return .error "Unsupported Hyprland dispatcher"
+      return (← runHyprctl wenv #["dispatch", "--", dispatcher, String.intercalate " " params]).map (fun _ => "{\"success\":true}")
+    | [] => return .error "Missing Hyprland command"
   match (← runWithWayland wenv "swaymsg" #[command]) with
   | .error e => return .error e
   | .ok (stdout, stderr, code) =>
@@ -540,18 +794,22 @@ def validateGetTextArgs (args : JVal) : Except String Unit := do
   | some _ =>
     throw "unsupported desktop_get_text method: expected 'ocr'; only 'ocr' is implemented"
 
-private def toolGetText (args : JVal) : IO (Except String String) := do
+private def toolGetText (args : JVal) (live? : Option LiveDesktop) : IO (Except String String) := do
   let some displayId := args.fieldStr? "display" | return .error "Missing 'display' argument"
   if let .error e := validateGetTextArgs args then
     return .error e
-  let wd ← getWorkingDir
-  let screenshotsDir := wd / "screenshots"
-  try IO.FS.createDirAll screenshotsDir catch e => return .error s!"Failed to create screenshots dir: {e}"
-  let reqId ← newUuidV4
-  let tmpPng := screenshotsDir / s!"_ocr_temp_{reqId}.png"
-  let wenv ← match (← waylandEnvForDisplay displayId) with
+  let wenv ← match (← resolveWaylandEnv displayId live?) with
     | .ok e => pure e
     | .error err => return .error err
+  let reqId ← newUuidV4
+  let tmpPng ← if let some live := wenv.live? then do
+      let path := live.runtime / s!"orb-ocr-{reqId}.png"
+      if let .error e ← OrbNetLeaf.TlsHttp.createExclFile0600 path then return .error e
+      pure path
+    else
+      let screenshotsDir := (← getWorkingDir) / "screenshots"
+      try IO.FS.createDirAll screenshotsDir catch e => return .error s!"Failed to create screenshots dir: {e}"
+      pure (screenshotsDir / s!"_ocr_temp_{reqId}.png")
   match (← runWithWayland wenv "grim" #[tmpPng.toString]) with
   | .error e =>
     try IO.FS.removeFile tmpPng catch _ => pure ()
@@ -560,15 +818,13 @@ private def toolGetText (args : JVal) : IO (Except String String) := do
     if code != 0 then
       try IO.FS.removeFile tmpPng catch _ => pure ()
       return .error s!"Failed to take screenshot for OCR: {stderr}"
-    let out ←
-      try IO.Process.output { cmd := "tesseract", args := #[tmpPng.toString, "stdout", "-l", "eng"] }
-      catch e =>
-        try IO.FS.removeFile tmpPng catch _ => pure ()
-        return .error s!"Failed to run tesseract: {e}"
+    let out ← runWithWayland wenv "tesseract" #[tmpPng.toString, "stdout", "-l", "eng"]
     try IO.FS.removeFile tmpPng catch _ => pure ()
-    if out.exitCode != 0 then
-      return .error s!"Tesseract failed: {out.stderr}"
-    return .ok s!"--- OCR Text ---\n{out.stdout.trimAscii}"
+    match out with
+    | .error e => return .error e
+    | .ok (stdout, stderr, code) =>
+      if code != 0 then return .error s!"Tesseract failed: {stderr}"
+      return .ok s!"--- OCR Text ---\n{stdout.trimAscii}"
 
 /-! ### Tool Schema Definitions -/
 
@@ -578,10 +834,13 @@ private def mkProp (ty desc : String) : JVal :=
 def toolDefinitions : Array JVal := #[
   .obj #[
     ("name", .str "desktop_start_session"),
-    ("description", .str "Start a virtual desktop session (Xvfb + i3 window manager). Returns the DISPLAY identifier (e.g., ':99') needed for other desktop_* tools. Call this before using any other desktop tools. Optionally launches Chromium browser."),
+    ("description", .str "Start a headless Sway session or activate a biometrically approved desktop_control lease for this Hyprland session. Returns the display identifier for other desktop tools."),
     ("inputSchema", .obj #[
       ("type", .str "object"),
       ("properties", .obj #[
+        ("mode", .obj #[("type", .str "string"), ("enum", .arr #[.str "headless", .str liveDisplay])]),
+        ("request_id", mkProp "string" "Approved tether request ID for desktop_control"),
+        ("mission_id", mkProp "string" "Mission ID for desktop_control"),
         ("launch_browser", mkProp "boolean" "If true, automatically launch Chromium browser after starting the session (default: false)"),
         ("url", mkProp "string" "Optional URL to open in Chromium (only used if launch_browser is true)")
       ]),
@@ -590,20 +849,20 @@ def toolDefinitions : Array JVal := #[
   ],
   .obj #[
     ("name", .str "desktop_stop_session"),
-    ("description", .str "Stop a virtual desktop session. Kills Xvfb and all associated processes."),
+    ("description", .str "Stop a headless session or end the live desktop_control session."),
     ("inputSchema", .obj #[
       ("type", .str "object"),
-      ("properties", .obj #[("display", mkProp "string" "The display identifier (e.g., ':99') returned by desktop_start_session")]),
+      ("properties", .obj #[("display", mkProp "string" "The display identifier (e.g., ':99' or 'desktop_control') returned by desktop_start_session")]),
       ("required", .arr #[.str "display"])
     ])
   ],
   .obj #[
     ("name", .str "desktop_screenshot"),
-    ("description", .str "Take a screenshot of the virtual desktop. Use wait_seconds (3-5s recommended) after launching apps to let them render."),
+    ("description", .str "Take a screenshot of the selected desktop. Use wait_seconds (3-5s recommended) after launching apps to let them render."),
     ("inputSchema", .obj #[
       ("type", .str "object"),
       ("properties", .obj #[
-        ("display", mkProp "string" "The display identifier (e.g., ':99')"),
+        ("display", mkProp "string" "The display identifier (e.g., ':99' or 'desktop_control')"),
         ("wait_seconds", .obj #[
           ("type", .str "number"),
           ("minimum", .nat 0),
@@ -632,7 +891,7 @@ def toolDefinitions : Array JVal := #[
     ("inputSchema", .obj #[
       ("type", .str "object"),
       ("properties", .obj #[
-        ("display", mkProp "string" "The display identifier (e.g., ':99')"),
+        ("display", mkProp "string" "The display identifier (e.g., ':99' or 'desktop_control')"),
         ("text", mkProp "string" "Text to type (provide either 'text' OR 'key', not both)"),
         ("key", mkProp "string" "Key combination (e.g., 'Return', 'ctrl+a', 'alt+F4')"),
         ("delay_ms", mkProp "integer" "Delay between keystrokes in milliseconds (default: 12)")
@@ -646,7 +905,7 @@ def toolDefinitions : Array JVal := #[
     ("inputSchema", .obj #[
       ("type", .str "object"),
       ("properties", .obj #[
-        ("display", mkProp "string" "The display identifier (e.g., ':99')"),
+        ("display", mkProp "string" "The display identifier (e.g., ':99' or 'desktop_control')"),
         ("x", mkProp "integer" "X coordinate in pixels"),
         ("y", mkProp "integer" "Y coordinate in pixels"),
         ("button", .obj #[
@@ -665,7 +924,7 @@ def toolDefinitions : Array JVal := #[
     ("inputSchema", .obj #[
       ("type", .str "object"),
       ("properties", .obj #[
-        ("display", mkProp "string" "The display identifier (e.g., ':99')"),
+        ("display", mkProp "string" "The display identifier (e.g., ':99' or 'desktop_control')"),
         ("x", mkProp "integer" "X coordinate"),
         ("y", mkProp "integer" "Y coordinate")
       ]),
@@ -678,7 +937,7 @@ def toolDefinitions : Array JVal := #[
     ("inputSchema", .obj #[
       ("type", .str "object"),
       ("properties", .obj #[
-        ("display", mkProp "string" "The display identifier (e.g., ':99')"),
+        ("display", mkProp "string" "The display identifier (e.g., ':99' or 'desktop_control')"),
         ("amount", mkProp "integer" "Scroll amount (positive = down, negative = up)"),
         ("x", mkProp "integer" "Optional: X coordinate to scroll at"),
         ("y", mkProp "integer" "Optional: Y coordinate to scroll at")
@@ -688,12 +947,12 @@ def toolDefinitions : Array JVal := #[
   ],
   .obj #[
     ("name", .str "desktop_i3_command"),
-    ("description", .str "Execute i3 window manager commands. Use 'exec chromium --no-sandbox' to launch apps, 'split h/v' for layout, 'focus left/right/up/down' for navigation."),
+    ("description", .str "Run a Sway command or a Hyprland window/workspace query or dispatcher on desktop_control."),
     ("inputSchema", .obj #[
       ("type", .str "object"),
       ("properties", .obj #[
-        ("display", mkProp "string" "The display identifier (e.g., ':99')"),
-        ("command", mkProp "string" "The i3 command (e.g., 'exec chromium --no-sandbox', 'split h', 'focus right')")
+        ("display", mkProp "string" "The display identifier (e.g., ':99' or 'desktop_control')"),
+        ("command", mkProp "string" "Sway command (e.g. 'focus right') or Hyprland command (e.g. 'clients', 'workspace 2', 'movefocus r')")
       ]),
       ("required", .arr #[.str "display", .str "command"])
     ])
@@ -704,7 +963,7 @@ def toolDefinitions : Array JVal := #[
     ("inputSchema", .obj #[
       ("type", .str "object"),
       ("properties", .obj #[
-        ("display", mkProp "string" "The display identifier (e.g., ':99')"),
+        ("display", mkProp "string" "The display identifier (e.g., ':99' or 'desktop_control')"),
         ("method", .obj #[
           ("type", .str "string"),
           ("enum", .arr #[.str "ocr"]),
@@ -744,7 +1003,7 @@ private def withDisplayLock {α : Type}
 def dispatchTool
     (counterLock : Std.Mutex Nat)
     (displayLocks : Std.Mutex (Array (Nat × Std.Mutex Unit)))
-    (name : String) (args : JVal) : IO JVal := do
+    (name : String) (args : JVal) (live? : Option LiveDesktop := none) : IO JVal := do
   if name == "desktop_screenshot" then
     let (displayId, waitMs, region?) ← match validateScreenshotArgs args with
       | .ok v => pure v
@@ -753,9 +1012,13 @@ def dispatchTool
           ("content", .arr #[.obj #[("type", .str "text"), ("text", .str e)]]),
           ("isError", .bool true)
         ]
-    -- Wait outside the display mutex so bounded waits never wedge concurrent display calls.
-    if waitMs > 0 then IO.sleep waitMs.toUInt32
-    match (← withDisplayLock displayLocks args (toolScreenshotWithValidated args displayId region?)) with
+    -- Wait outside the headless display mutex. Live waits also observe the stop signal.
+    if let some live := live? then
+      let deadline := (← IO.monoMsNow) + waitMs
+      while (← IO.monoMsNow) < deadline && (← liveIsActive live) do
+        IO.sleep 20
+    else if waitMs > 0 then IO.sleep waitMs.toUInt32
+    match (← withDisplayLock displayLocks args (toolScreenshotWithValidated args live? displayId region?)) with
     | .ok (txt, some b64) =>
       return .obj #[
         ("content", .arr #[
@@ -778,12 +1041,12 @@ def dispatchTool
     match name with
     | "desktop_start_session" => toolStartSession counterLock args
     | "desktop_stop_session"  => withDisplayLock displayLocks args (toolStopSession args)
-    | "desktop_type"          => withDisplayLock displayLocks args (toolTypeText args)
-    | "desktop_click"         => withDisplayLock displayLocks args (toolClick args)
-    | "desktop_mouse_move"    => withDisplayLock displayLocks args (toolMouseMove args)
-    | "desktop_scroll"        => withDisplayLock displayLocks args (toolScroll args)
-    | "desktop_i3_command"    => withDisplayLock displayLocks args (toolI3Command args)
-    | "desktop_get_text"      => withDisplayLock displayLocks args (toolGetText args)
+    | "desktop_type"          => withDisplayLock displayLocks args (toolTypeText args live?)
+    | "desktop_click"         => withDisplayLock displayLocks args (toolClick args live?)
+    | "desktop_mouse_move"    => withDisplayLock displayLocks args (toolMouseMove args live?)
+    | "desktop_scroll"        => withDisplayLock displayLocks args (toolScroll args live?)
+    | "desktop_i3_command"    => withDisplayLock displayLocks args (toolI3Command args live?)
+    | "desktop_get_text"      => withDisplayLock displayLocks args (toolGetText args live?)
     | _ => pure (.error s!"Unknown tool: {name}")
   match res with
   | .ok txt =>
@@ -797,7 +1060,7 @@ def dispatchTool
       ("isError", .bool true)
     ]
 
-def runMain (_args : List String) : IO UInt32 := do
+def runMain (cliArgs : List String) : IO UInt32 := do
   IO.eprintln "[desktop-mcp] Starting MCP server for desktop tools..."
   let seedDisplay ← match (← getEnvNonEmpty "DISPLAY") with
     | some d =>
@@ -807,6 +1070,7 @@ def runMain (_args : List String) : IO UInt32 := do
     | none => pure 99
   let counterLock ← Std.Mutex.new seedDisplay
   let displayLocks ← Std.Mutex.new (#[] : Array (Nat × Std.Mutex Unit))
+  let liveSlot ← Std.Mutex.new (none : Option LiveDesktop)
   serveStdio fun req _cancelRef => do
     let idVal := req.fieldOrNull "id"
     let method := (req.fieldStr? "method").getD ""
@@ -825,10 +1089,42 @@ def runMain (_args : List String) : IO UInt32 := do
       let params := req.fieldOrNull "params"
       let name := (params.fieldStr? "name").getD ""
       let args := (params.field? "arguments").getD (.obj #[])
-      let res ← dispatchTool counterLock displayLocks name args
+      let result (res : Except String String) : JVal :=
+        let (text, failed) := match res with
+          | .ok text => (text, false)
+          | .error text => (text, true)
+        .obj #[("content", .arr #[.obj #[("type", .str "text"), ("text", .str text)]]), ("isError", .bool failed)]
+      let res ← if cliArgs == ["--desktop-control"] then do
+          if name == "desktop_start_session" then
+            if args.fieldStr? "mode" != some liveDisplay then
+              pure (result (.error "Set mode to desktop_control"))
+            else
+              result <$> openLiveDesktop liveSlot args
+          else if args.fieldStr? "display" != some liveDisplay then
+            pure (result (.error "Set display to desktop_control"))
+          else if name == "desktop_stop_session" then
+            liveSlot.atomically do
+              if let some live ← get then
+                if let .error e ← stopLiveDesktop live then
+                  return result (.error e)
+              return result (.ok "{\"success\":true}")
+          else
+            let live? ← liveSlot.atomically get
+            match live? with
+            | none => pure (result (.error "No active desktop_control session"))
+            | some live =>
+              live.commands.atomically (dispatchTool counterLock displayLocks name args (some live))
+        else if (args.fieldStr? "mode" == some liveDisplay) || (args.fieldStr? "display" == some liveDisplay) then
+          pure (result (.error "This desktop-mcp instance is configured for headless sessions"))
+        else
+          dispatchTool counterLock displayLocks name args
       return jsonRpcSuccess idVal res
     | _ =>
       return jsonRpcError idVal (-32601) s!"Method not found: {method}"
+  liveSlot.atomically do
+    if let some live ← get then
+      closeLiveDesktop live
+      set (none : Option LiveDesktop)
   IO.eprintln "[desktop-mcp] Server shutting down"
   return 0
 

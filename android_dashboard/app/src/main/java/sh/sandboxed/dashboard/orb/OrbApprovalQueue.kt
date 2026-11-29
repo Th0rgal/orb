@@ -18,6 +18,9 @@ object OrbApprovalQueue {
 
     @Suppress("UNCHECKED_CAST")
     private fun request(i: Map<String, Any?>): Map<String, Any?> = (i["request"] as? Map<String, Any?>).orEmpty()
+    fun queueItems(response: Map<String, Any?>): List<Map<String, Any?>> =
+        OrbJSON.dictList(response["items"]) + OrbJSON.dictList(response["desktop_controls"])
+
     private fun str(m: Map<String, Any?>, k: String): String = (m[k] as? String).orEmpty()
 
     private fun mission(title: String, id: String) = title.ifBlank { "Mission ${id.take(8)}" }
@@ -113,6 +116,7 @@ object OrbApprovalQueue {
     fun title(i: Map<String, Any?>): String {
         val r = request(i)
         return when (i["kind"]) {
+            "desktop_control" -> "Control live desktop"
             "privilege" -> OrbPrivilegeAccess.title(r)
             "mission_access" -> {
                 val verb = if (i["tier"] == "control_mission" || str(r, "scope") == "control") "Control" else "Read"
@@ -139,6 +143,7 @@ object OrbApprovalQueue {
         val r = request(i)
         fun project(k: String) = str(r, k).let { if (it.isEmpty()) "" else projectName(it) }
         return when (i["kind"]) {
+            "desktop_control" -> "Allows screenshots and input · ${r["ttl_minutes"]} min maximum"
             "privilege" -> "Allows ${OrbPrivilegeAccess.unlocks(r)} · ${OrbPrivilegeAccess.lifetime(r)}"
             "mission_access" -> {
                 val hrs = (r["ttl_hours"] as? Number)?.toInt() ?: 0
@@ -204,6 +209,7 @@ object OrbApprovalQueue {
     fun denyPath(i: Map<String, Any?>, encode: (String) -> String): String {
         val id = encode(str(i, "id"))
         return when (i["kind"]) {
+            "desktop_control" -> "/api/mac-tether/requests/$id/deny"
             "privilege" -> "/api/privilege-access/$id/deny"
             "mission_access" -> "/api/mission-access/$id/deny"
             else -> "/api/bitwarden/requests/$id/reject"
@@ -262,6 +268,8 @@ object OrbApprovalQueue {
         val id = encode(str(i, "id"))
         val r = request(i)
         return when (i["kind"]) {
+            "desktop_control" -> "/api/mac-tether/requests/$id/approve" to
+                mapOf("effective_scope" to "desktop_control", "ttl_minutes" to r["ttl_minutes"])
             "privilege" -> "/api/privilege-access/$id/approve" to OrbPrivilegeAccess.approveBody(r)
             "mission_access" -> "/api/mission-access/$id/approve" to mapOf("ttl_hours" to (r["ttl_hours"] as? Number)?.toInt())
             else -> "/api/bitwarden/requests/$id/approve" to emptyMap()

@@ -1,4 +1,5 @@
 import OrbCore.Control
+import OrbCore.ApprovalSignatureTests
 
 namespace OrbCore.MacTetherTests
 
@@ -98,9 +99,11 @@ def run (root : String) : IO Unit := do
     let adminMission := missionToken "admin-mission" "11111111-1111-4111-8111-111111111111"
     let otherMission := missionToken "admin-other" "22222222-2222-4222-8222-222222222222"
     let memberMission := missionToken "member-mission" "33333333-3333-4333-8333-333333333333"
-    let send (method target bearer : String) (body : JVal := .obj #[]) : IO (Nat × JVal) := do
+    let send (method target bearer : String) (body : JVal := .obj #[])
+        (approvalHeader : String := "") : IO (Nat × JVal) := do
       let payload := renderCompact body
-      let wire := s!"{method} {target} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {payload.utf8ByteSize}\r\n\r\n{payload}"
+      let signatureLine := if approvalHeader.isEmpty then "" else s!"X-Paloma-Approval: {approvalHeader}\r\n"
+      let wire := s!"{method} {target} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {bearer}\r\n{signatureLine}Content-Type: application/json\r\nContent-Length: {payload.utf8ByteSize}\r\n\r\n{payload}"
       let .ok request := parseRequest wire.toUTF8 none | throw (IO.userError "mac tether: request")
       let .ok response ← dispatchCoreRequest st request now | throw (IO.userError "mac tether: dispatch")
       return (response.status, (parseBytes response.body).toOption.getD .null)
@@ -349,6 +352,62 @@ def run (root : String) : IO Unit := do
     discard <| sql "UPDATE missions SET status='cancelled' WHERE id='admin-mission';"
     check ((← sql "SELECT state FROM mac_tether_requests WHERE id=?1;" #[arCancelId])[1]? == some #["revoked"])
       "cancelling mission still revokes armed pending tether"
+    discard <| sql "UPDATE missions SET status='active' WHERE id='admin-mission';"
+    let (pubKey, sign) ← OrbCore.ApprovalSignatureTests.makeSigner (path ++ "/desktop-test-signer")
+    IO.FS.writeFile (System.FilePath.mk path / "approval_devices.json") (renderCompact (.obj #[
+      ("devices", .arr #[.obj #[("id", .str "test-device"), ("public_key", .str pubKey)]])
+    ]))
+    let desktop ← call adminMission "request_macbook_tether" (.obj #[
+      ("scope", .str "desktop_control"), ("reason", .str "Check the live desktop"), ("wait_secs", .nat 0)
+    ])
+    let some desktopId := (desktop.fieldOrNull "result").fieldStr? "request_id"
+      | throw (IO.userError "desktop request fixture")
+    let (_, queue) ← send "GET" "/api/approvals/queue" admin
+    check ((queue.fieldArr? "desktop_controls").getD #[] |>.any (fun row =>
+      row.fieldStr? "id" == some desktopId && row.fieldStr? "risk" == some "critical"))
+      "an enrolled mobile client can discover the desktop request"
+    let (memberQueueStatus, memberQueue) ← send "GET" "/api/approvals/queue" member
+    check (memberQueueStatus == 200 && (memberQueue.fieldArr? "desktop_controls").isNone)
+      "a member can read their decision queue without seeing pending desktop requests"
+    let desktopPath := s!"/api/mac-tether/requests/{desktopId}/approve"
+    let signedBody := JVal.obj #[("effective_scope", .str "desktop_control"), ("ttl_minutes", .nat 5)]
+    check ((← send "POST" desktopPath admin (signedBody.setField "biometric_verified" (.bool true))).1 == 403)
+      "unsigned biometric flag cannot approve desktop control"
+    let signed ← OrbCore.ApprovalSignatureTests.header store sign desktopPath (renderCompact signedBody) now
+    check ((← send "POST" desktopPath admin signedBody (signed.replace ".test-device." ".unknown.")).1 == 403)
+      "an unenrolled device cannot approve desktop control"
+    check ((← send "POST" desktopPath admin (signedBody.setField "ttl_minutes" (.nat 6)) signed).1 == 403)
+      "the enrolled signature covers the exact approval body"
+    check ((← send "POST" desktopPath admin signedBody signed).1 == 200) "enrolled biometric device can approve remotely"
+    check ((← send "POST" desktopPath admin signedBody signed).1 == 403) "desktop approval challenge cannot replay"
+    let requestIdOnly := JVal.obj #[("request_id", .str desktopId)]
+    let desktopPoll ← call adminMission "request_macbook_tether" (requestIdOnly.setField "wait_secs" (.nat 0))
+    check (!has desktopPoll "lease_token" &&
+      ((desktopPoll.fieldOrNull "result").fieldOrNull "desktop_control").fieldStr? "request_id" == some desktopId)
+      "desktop poll returns activation metadata without credentials"
+    let credentialPath := "/api/mcp/desktop-control-credential"
+    check ((← send "POST" credentialPath memberMission requestIdOnly).1 == 403) "member cannot retrieve credentials"
+    let (credentialStatus, credential) ← send "POST" credentialPath adminMission requestIdOnly
+    let some token := credential.fieldStr? "lease_token" | throw (IO.userError "native desktop credential fixture")
+    check (credentialStatus == 200 && token.startsWith "tether1.") "owning native client can retrieve desktop credential"
+    let activation := JVal.obj #[
+      ("request_id", .str desktopId), ("mission_id", .str "admin-mission"), ("lease_token", .str token),
+      ("scope", .str "desktop_control"), ("activation_id", .str "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    ]
+    let verify := "/api/mac-tether/verify-lease"
+    let activate := activation.setField "activate" (.bool true)
+    check ((← send "POST" verify "" activation).1 == 403) "verification requires prior activation"
+    check ((← send "POST" verify "" activate).1 == 200) "first activation succeeds"
+    check ((← send "POST" verify "" activate).1 == 403) "Core rejects activation replay"
+    check ((← send "POST" verify "" activation).1 == 200) "active lease verifies"
+    check ((← send "POST" credentialPath adminMission requestIdOnly).1 == 403) "used lease cannot be delivered again"
+    let revoke := "/api/mac-tether/revoke-desktop-lease"
+    check ((← send "POST" revoke "" (activation.setField "lease_token" (.str "wrong"))).1 == 403)
+      "revoke requires the lease credential"
+    check ((← send "POST" revoke "" activation).1 == 200 && (← send "POST" revoke "" activation).1 == 200)
+      "broker revocation is authenticated and idempotent"
+    check ((← send "POST" verify "" activation).1 == 403 && (← send "POST" verify "" activate).1 == 403)
+      "a revoked lease cannot verify or reactivate"
     check failures.isEmpty s!"tether regressions: {repr failures}"
   finally
     stopMacTetherRuntime rt
