@@ -17,6 +17,7 @@ import OrbBin.PosixExt
 import OrbNetLeaf.Crypto
 import OrbCore.Store
 import OrbCore.RemoteDispatch
+import OrbCore.ApprovalSignature
 
 namespace OrbCore.MacTether
 
@@ -757,19 +758,21 @@ def createMacTetherRequest
   | some r => return .ok r
   | none => return .error "Persisted tether request not found"
 
-def approveMacTetherRequest
+private def approveMacTetherRequest
     (st : CoreStore)
     (rt? : Option MacTetherRuntime)
     (bunkerState : UInt8)
     (reqId : String)
     (body : JVal)
-    (nowSec : UInt64) : IO (Except String MacTetherRequestRecord) := do
+    (nowSec : UInt64)
+    (deviceVerified : Bool := false) : IO (Except String MacTetherRequestRecord) := do
   let some cur ← getMacTetherRequest? st reqId nowSec
     | return .error "not_found"
   if cur.state != "pending" then
     return .error s!"Request is already in `{cur.state}` state"
-  let bioOk : UInt8 := if (body.fieldBool? "biometric_verified") == some true then 1 else 0
   let desktop := cur.requestedScope == "desktop_control"
+  let bioOk : UInt8 :=
+    if (if desktop then deviceVerified else body.fieldBool? "biometric_verified" == some true) then 1 else 0
   let explicitScope := (body.fieldStr? "effective_scope").filter (!·.isEmpty)
   let explicitScope := if desktop then explicitScope.orElse (fun _ => body.fieldStr? "scope") else explicitScope
   let effScope := explicitScope.getD cur.requestedScope
@@ -780,8 +783,8 @@ def approveMacTetherRequest
   let effTarget :=
     let rawT := ((body.fieldStr? "effective_target").filter (!·.isEmpty)).getD
       (if effScope == "host_ssh" then "thomas" else "sandbox")
-    if effScope == "preview" || desktop then "sandbox" else rawT
-  if !isValidTetherTarget effTarget then
+    if desktop then "desktop" else if effScope == "preview" then "sandbox" else rawT
+  if !desktop && !isValidTetherTarget effTarget then
     return .error s!"Invalid effective_target `{effTarget}`"
   let ttlMins := (body.fieldNat? "ttl_minutes").getD cur.ttlMinutes
   if ttlMins < 1 || ttlMins > 240 then
@@ -1025,6 +1028,65 @@ def verifyMacTetherLease
     return .error "mission_mismatch"
   return .ok rec
 
+private def desktopActivationTable (st : CoreStore) : IO Bool :=
+  (·.isOk) <$> queryMissionsDb st
+    "CREATE TABLE IF NOT EXISTS desktop_control_activations (request_id TEXT PRIMARY KEY, activation_id TEXT NOT NULL);" #[]
+
+private def verifyDesktopActivation (st : CoreStore) (r : MacTetherRequestRecord) (body : JVal)
+    (nowSec : UInt64) : IO Bool := do
+  let some activation := (body.fieldStr? "activation_id").bind parseUuidCanonical? | return false
+  if !(← desktopActivationTable st) then return false
+  if body.fieldBool? "activate" == some true then
+    let .ok rows ← queryMissionsDb st
+      ("INSERT OR IGNORE INTO desktop_control_activations(request_id, activation_id) " ++
+       "SELECT id, ?2 FROM mac_tether_requests WHERE id=?1 AND lease_token=?3 AND state='approved' " ++
+       "AND expires_at>?4 RETURNING request_id;") #[r.id, activation, r.leaseToken, toString nowSec]
+      | return false
+    return rows.size == 2
+  let .ok rows ← queryMissionsDb st
+    ("SELECT a.request_id FROM desktop_control_activations a JOIN mac_tether_requests r ON r.id=a.request_id " ++
+     "WHERE a.request_id=?1 AND a.activation_id=?2 AND r.lease_token=?3 AND r.state='approved' AND r.expires_at>?4;")
+    #[r.id, activation, r.leaseToken, toString nowSec] | return false
+  return rows.size == 2
+
+/-- Deliver desktop credentials over the authenticated native-client path. -/
+def desktopControlCredential (st : CoreStore) (bunker : UInt8)
+    (id mission : String) (nowSec : UInt64) : IO (Option String) := do
+  if bunker != 0 || mission.isEmpty || !(← missionMayRequestMacTether st mission) then return none
+  let some r ← getMacTetherRequest? st id nowSec | return none
+  if r.missionId != mission || r.effectiveScope != "desktop_control" || r.effectiveTarget != "desktop" ||
+      r.state != "approved" || r.revokedAt != 0 || r.expiresAt ≤ nowSec || r.leaseToken.isEmpty then return none
+  if !(← desktopActivationTable st) then return none
+  let .ok rows ← queryMissionsDb st "SELECT request_id FROM desktop_control_activations WHERE request_id=?1;" #[id]
+    | return none
+  return if rows.size == 1 then some r.leaseToken else none
+
+/-- The lease itself authorizes stopping this exact desktop grant, including during Bunker Mode. -/
+def revokeDesktopLeaseHttp (st : CoreStore) (rt? : Option MacTetherRuntime) (bytes : ByteArray)
+    (nowSec : UInt64) : IO (Nat × String) := do
+  let .ok body := OrbBin.Json.parseBytes bytes | return (400, "{\"ok\":false}")
+  let id := (body.fieldStr? "request_id").getD ""
+  let mission := (body.fieldStr? "mission_id").getD ""
+  let token := (body.fieldStr? "lease_token").getD ""
+  let activation := (body.fieldStr? "activation_id").getD ""
+  if token.isEmpty || mission.isEmpty || activation.isEmpty then return (403, "{\"ok\":false}")
+  if !(← desktopActivationTable st) then return (503, "{\"ok\":false}")
+  let .ok rows ← queryMissionsDb st
+    ("UPDATE mac_tether_requests SET state='revoked', lease_token='', revoked_at=?4, updated_at=?4 " ++
+     "WHERE id=?1 AND mission_id=?2 AND lease_token=?3 AND effective_scope='desktop_control' " ++
+     "AND state='approved' AND EXISTS (SELECT 1 FROM desktop_control_activations " ++
+     "WHERE request_id=?1 AND activation_id=?5) RETURNING id;")
+    #[id, mission, token, toString nowSec, activation] | return (503, "{\"ok\":false}")
+  if rows.size == 2 then
+    discard <| bumpTetherGen rt?
+    return (200, "{\"ok\":true}")
+  -- Core or the mission lifecycle may already have ended this exact activation.
+  let .ok inactive ← queryMissionsDb st
+    ("SELECT r.id FROM mac_tether_requests r JOIN desktop_control_activations a ON a.request_id=r.id " ++
+     "WHERE r.id=?1 AND r.mission_id=?2 AND a.activation_id=?3 AND r.state IN ('revoked','expired');")
+    #[id, mission, activation] | return (503, "{\"ok\":false}")
+  return if inactive.size == 2 then (200, "{\"ok\":true}") else (403, "{\"ok\":false}")
+
 /-- `POST /api/mac-tether/verify-lease`, called by `orb-privd` on a node before it brings the
     interface up. A node holds no admin bearer, so the caller is authenticated by the lease itself:
     the 256-bit lease token is handed only to the owning mission, and the mission id must match. -/
@@ -1042,8 +1104,11 @@ def verifyLeaseHttp (st : CoreStore) (bunkerState : UInt8) (bodyBytes : ByteArra
   | .ok r =>
     let desktop := body.fieldStr? "scope" == some "desktop_control"
     if desktop != (r.effectiveScope == "desktop_control") ||
-        (desktop && (r.requestedScope != "desktop_control" || r.missionId != mission || !r.sessionScoped)) then
+        (desktop && (r.requestedScope != "desktop_control" || r.effectiveTarget != "desktop" ||
+          r.missionId != mission || !r.sessionScoped)) then
       return refuse "scope_mismatch"
+    if desktop && !(← verifyDesktopActivation st r body nowEpochSec) then
+      return refuse "desktop_activation_denied"
     return (200, renderCompact (.obj #[("allowed", .bool true), ("bunker_state", .nat bunkerState.toNat),
       ("tether", renderMacTetherRequestJson r)]))
 
@@ -1196,7 +1261,7 @@ def executeMacTetherMcpTool
     let base := if approved && desktop then
         base.push ("desktop_control", .obj #[
           ("mode", .str "desktop_control"), ("request_id", .str r.id),
-          ("mission_id", .str r.missionId), ("lease_token", .str r.leaseToken)
+          ("mission_id", .str r.missionId)
         ])
       else base
     match autoResume? with
@@ -1257,6 +1322,24 @@ private def queryParam? (rawTarget key : String) : Option String :=
       | _ => none
   | _ => none
 
+def desktopApprovalItems (st : CoreStore) (nowSec : UInt64) : IO (Array JVal) := do
+  let rows ← listMacTetherRequests st none (some "pending") nowSec
+  return (rows.filter (·.requestedScope == "desktop_control")).map fun r =>
+    .obj #[("kind", .str "desktop_control"), ("id", .str r.id), ("risk", .str "critical"),
+      ("requester_mission_id", .str r.missionId), ("requester_label", .str r.requesterLabel),
+      ("reason", .str r.reason), ("request", renderMacTetherRequestJson r)]
+
+private def verifyDesktopApproval (st : CoreStore) (header method path : String)
+    (bytes : ByteArray) (nowSec : UInt64) : IO (Except String Unit) := do
+  let [nonce, deviceId, signature] := header.splitOn "." | return .error "device_approval_required"
+  let devicesPath := System.FilePath.mk st.rootDir / "approval_devices.json"
+  let devices ← try IO.FS.readFile devicesPath catch _ => pure ""
+  let some device := ((OrbBin.Json.parse devices).toOption.bind (·.fieldArr? "devices")).getD #[] |>.find?
+      (fun d => d.fieldStr? "id" == some deviceId)
+    | return .error "approval_device_unknown"
+  OrbCore.ApprovalSignature.consume st nonce ((device.fieldStr? "public_key").getD "") signature
+    method path bytes nowSec
+
 /-- Returns `some (status, jsonBody)` for every `/api/mac-tether` path, `none` otherwise.
     Responses never include a lease token. -/
 def dispatchMacTetherRoutes?
@@ -1268,7 +1351,8 @@ def dispatchMacTetherRoutes?
     (method rawTarget cleanPath : String)
     (bodyBytes : ByteArray)
     (nowEpochSec : UInt64)
-    (onMissionEvent? : Option (String → String → String → IO Unit) := none) : IO (Option (Nat × String)) := do
+    (onMissionEvent? : Option (String → String → String → IO Unit) := none)
+    (approvalHeader : String := "") : IO (Option (Nat × String)) := do
   if cleanPath != "/api/mac-tether" && !cleanPath.startsWith "/api/mac-tether/" then
     return none
   if !isAdmin then
@@ -1315,7 +1399,12 @@ def dispatchMacTetherRoutes?
     | some r => return some (200, renderCompact (.obj #[("tether", renderMacTetherRequestJson r)]))
     | none => return err 404 "not_found"
   | "POST", ["requests", rid, "approve"] =>
-    match ← approveMacTetherRequest st rt? bunkerState rid body nowEpochSec with
+    let some row ← getMacTetherRequest? st rid nowEpochSec | return err 404 "not_found"
+    let desktop := row.requestedScope == "desktop_control"
+    if desktop then
+      if let .error e ← verifyDesktopApproval st approvalHeader method rawTarget bodyBytes nowEpochSec then
+        return err 403 e
+    match ← approveMacTetherRequest st rt? bunkerState rid body nowEpochSec desktop with
     | .ok r =>
       notifyMacTetherApprovalDecision st r "approved" nowEpochSec onMissionEvent?
       return tetherOk 200 r

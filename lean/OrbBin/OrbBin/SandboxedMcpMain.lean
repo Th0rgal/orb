@@ -859,6 +859,9 @@ private def cleanupMacTetherLocal (reqId : String) : IO Unit := do
   let _ ← callPrivdJson (JVal.obj #[("action", .str "mac_tether_down"), ("request_id", .str reqId)])
   let base ← macTetherBaseDir
   let dir := base / s!"orb-mac-tether-{reqId}"
+  let desktopDir := System.FilePath.mk "/dev/shm" / s!"orb-mac-tether-{reqId}"
+  try IO.FS.removeFile (desktopDir / "desktop.lease") catch _ => pure ()
+  try IO.FS.removeDir desktopDir catch _ => pure ()
   for f in ["wg.key", "kem.key", "peer.psk", "id_ed25519", "id_ed25519.pub", "ssh_config", "known_hosts", "wg-macmesh0.conf"] do
     try IO.FS.removeFile (dir / f) catch _ => pure ()
   try IO.FS.removeDir dir catch _ => pure ()
@@ -867,7 +870,8 @@ private def prepareMacTetherCallArgs
     (c : McpClient)
     (toolName : String)
     (args : JVal) : IO (Except String (JVal × Option PendingMacTetherKeys)) := do
-  if toolName != "request_macbook_tether" then
+  if toolName != "request_macbook_tether" ||
+      ((args.fieldStr? "scope").orElse (fun _ => args.fieldStr? "requested_scope")) == some "desktop_control" then
     return .ok (args, none)
   if ((args.fieldStr? "request_id").filter (!·.trimAscii.isEmpty)).isSome then
     return .ok (args, none)
@@ -896,6 +900,16 @@ private def prepareMacTetherCallArgs
     sshPrivPem := sshPriv, sshPubLine := sshPub
   })
 
+private def prepareDesktopCredential (c : McpClient) (reqId : String) : IO Bool := do
+  let .ok response ← c.requestDetailed "/api/mcp/desktop-control-credential"
+      (some (.obj #[("request_id", .str reqId)])) | return false
+  let some token := response.fieldStr? "lease_token" | return false
+  let dir := System.FilePath.mk "/dev/shm" / s!"orb-mac-tether-{reqId}"
+  try
+    if !(← ensurePrivateDir0700 dir).isOk then return false
+    return (← writeAtomicPrivate0600 (dir / "desktop.lease") token.toUTF8).isOk
+  catch _ => return false
+
 private def postProcessMacTetherPayload
     (c : McpClient)
     (toolName : String)
@@ -904,6 +918,10 @@ private def postProcessMacTetherPayload
   if toolName == "request_macbook_tether" then
     let some reqId := (payload.fieldStr? "request_id").bind parseUuidCanonical?
       | return payload
+    let desktop := payload.fieldOrNull "desktop_control"
+    if desktop.fieldStr? "mode" == some "desktop_control" then
+      let ready ← prepareDesktopCredential c reqId
+      return payload.setField "desktop_control" (desktop.removeField "lease_token" |>.setField "ready" (.bool ready))
     if let some pk := pendingKeys? then
       let base ← macTetherBaseDir
       let dir := base / s!"orb-mac-tether-{reqId}"
@@ -927,7 +945,7 @@ private def postProcessMacTetherPayload
       let stStr := (item.fieldStr? "state").getD ""
       match rid? with
       | some rid =>
-        if stStr == "approved" then
+        if stStr == "approved" && item.fieldStr? "effective_scope" != some "desktop_control" then
           out := out.push (← finalizeApprovedMacTether rid c.missionId? item)
         else
           if stStr == "revoked" || stStr == "expired" || stStr == "denied" then

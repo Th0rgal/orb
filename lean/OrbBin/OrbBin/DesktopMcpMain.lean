@@ -28,7 +28,9 @@ structure LiveDesktop where
   lockFd : Int32
   expiresAt : UInt64
   active : IO.Ref Bool
+  revocationAck : IO.Ref Bool
   commands : Std.Mutex Unit
+  lease : JVal
 
 private def signalPath (runtime : System.FilePath) : System.FilePath :=
   runtime / "orb-desktop-control.json"
@@ -47,16 +49,12 @@ private def liveIsActive (live : LiveDesktop) : IO Bool := do
       return false
   return true
 
-private def stopLiveDesktop (live : LiveDesktop) : IO Unit := do
+private def clearLiveSignal (live : LiveDesktop) : IO Unit := do
   live.active.set false
   if ← hasLiveSignal live then
     try IO.FS.removeFile (signalPath live.runtime) catch _ => pure ()
 
-private def closeLiveDesktop (live : LiveDesktop) : IO Unit := do
-  stopLiveDesktop live
-  live.commands.atomically (closeFdRaw live.lockFd)
-
-private def verifyDesktopLease (payload : JVal) : IO (Except String UInt64) := do
+private def callDesktopBroker (payload : JVal) : IO (Except String JVal) := do
   let socket := "/run/orb-privd.sock"
   let st ← statPath socket
   if !st.ownedByRoot || st.isSymlink then return .error "The system orb-privd socket is unavailable"
@@ -75,25 +73,41 @@ private def verifyDesktopLease (payload : JVal) : IO (Except String UInt64) := d
         if chunk.data.any (· == 10) then break
       | _ => break
     if let .ok body := Json.parseBytes response then
-      if body.fieldBool? "ok" == some true then
-        if let some expiry := body.fieldNat? "expires_at" then
-          if expiry ≤ 18446744073709551615 && expiry.toUInt64 > (← nowEpoch) then
-            return .ok expiry.toUInt64
-    return .error "orb-privd did not verify an active desktop_control lease"
+      if body.fieldBool? "ok" == some true then return .ok body
+    return .error "orb-privd refused the desktop lease operation"
+  catch _ =>
+    return .error "Desktop lease operation failed"
   finally
     discard <| LeanSys.Posix.closeFd fd
 
-private def watchLiveDesktop (slot : Std.Mutex (Option LiveDesktop)) (live : LiveDesktop)
-    (payload : JVal) : IO Unit := do
+private def checkDesktopLease (lease : JVal) (action : String) : IO (Except String UInt64) := do
+  let .ok reply ← callDesktopBroker (lease.setField "action" (.str action))
+    | return .error "orb-privd did not verify an active desktop_control lease"
+  let some expiry := reply.fieldUInt64? "expires_at" | return .error "Invalid desktop control expiry"
+  if expiry ≤ (← nowEpoch) then return .error "Desktop lease expired"
+  return .ok expiry
+
+private def stopLiveDesktop (live : LiveDesktop) : IO (Except String Unit) := do
+  clearLiveSignal live
+  if ← live.revocationAck.get then return .ok ()
+  let stopped ← callDesktopBroker (live.lease.setField "action" (.str "desktop_control_revoke"))
+  if stopped.isOk then
+    live.revocationAck.set true
+  return stopped.map (fun _ => ())
+
+private def closeLiveDesktop (live : LiveDesktop) : IO Unit := do
+  try discard <| stopLiveDesktop live
+  finally live.commands.atomically (closeFdRaw live.lockFd)
+
+private def watchLiveDesktop (slot : Std.Mutex (Option LiveDesktop)) (live : LiveDesktop) : IO Unit := do
   try
     let mut nextVerify := (← IO.monoMsNow) + 1000
     while ← liveIsActive live do
       if (← IO.monoMsNow) ≥ nextVerify then
-        if (← verifyDesktopLease payload).toOption != some live.expiresAt then break
+        if (← checkDesktopLease live.lease "desktop_control_verify").toOption != some live.expiresAt then break
         nextVerify ← (· + 1000) <$> IO.monoMsNow
       IO.sleep 50
   finally
-    live.active.set false
     slot.atomically do
       if let some current ← get then
         if current.marker == live.marker then
@@ -107,8 +121,6 @@ private def openLiveDesktop (slot : Std.Mutex (Option LiveDesktop)) (args : JVal
     | return .error "A canonical request_id is required"
   let some mission := (args.fieldStr? "mission_id").filter (fun s => !s.isEmpty && s.length ≤ 256)
     | return .error "A mission_id is required"
-  let some token := (args.fieldStr? "lease_token").filter (fun s => s.startsWith "tether1." && s.length == 56)
-    | return .error "A desktop_control lease_token is required"
   let uid ← geteuid
   let some runtimeName ← getEnvNonEmpty "XDG_RUNTIME_DIR" | return .error "XDG_RUNTIME_DIR is required"
   let runtime := System.FilePath.mk runtimeName
@@ -127,49 +139,56 @@ private def openLiveDesktop (slot : Std.Mutex (Option LiveDesktop)) (args : JVal
     if identity.uid != uid || identity.mode &&& 0o170000 != 0o140000 then
       return .error "The configured Hyprland session is unavailable"
     sockets := sockets.push (path, identity)
-  let payload := JVal.obj #[
-    ("action", .str "desktop_control_verify"), ("request_id", .str reqId),
-    ("mission_id", .str mission), ("lease_token", .str token)
+  let credentialsDir := System.FilePath.mk "/dev/shm" / s!"orb-mac-tether-{reqId}"
+  let credential := credentialsDir / "desktop.lease"
+  let dirStat ← statPath credentialsDir.toString
+  let credStat ← statPath credential.toString
+  if !dirStat.isDir || !dirStat.ownedByEuid || dirStat.mode != 0o700 ||
+      !credStat.isReg || !credStat.ownedByEuid || credStat.mode != 0o600 then
+    return .error "Poll the desktop tether using the native MCP to prepare its private credential"
+  let token ← try IO.FS.readFile credential catch _ => pure ""
+  if !token.startsWith "tether1." || token.length != 56 then
+    return .error "Invalid desktop lease credential"
+  let activation ← newUuidV4
+  let lease := JVal.obj #[
+    ("request_id", .str reqId), ("mission_id", .str mission), ("lease_token", .str token),
+    ("activation_id", .str activation)
   ]
-  let .ok expiresAt ← verifyDesktopLease payload
-    | return .error "The desktop_control lease could not be verified"
   let lock ← flockExclusiveNb (runtime / "orb-desktop-control.lock").toString
   if lock ≥ 0xFFFFFFFE then return .error "Could not acquire the desktop_control runtime lock"
   let lockFd := Int32.ofBitVec (BitVec.ofNat 32 lock.toNat)
+  let verified ← checkDesktopLease lease "desktop_control_activate"
+  let .ok expiresAt := verified | do
+    closeFdRaw lockFd
+    return .error "The desktop_control lease could not be activated"
   let opened : Except String LiveDesktop ← try
-    let used := runtime / "orb-desktop-control-used"
-    IO.FS.createDirAll used
-    let usedStat ← statPath used.toString
-    if !usedStat.isDir || !usedStat.ownedByEuid then
-      throw (IO.userError "Invalid desktop_control activation directory")
+    IO.FS.removeFile credential
+    try IO.FS.removeDir credentialsDir catch _ => pure ()
     let marker := renderCompact (.obj #[
       ("scope", .str liveDisplay), ("request_id", .str reqId),
       ("pid", .nat (← getpid).toNat), ("expires_at", .nat expiresAt.toNat)
     ])
     let active ← IO.mkRef true
+    let revocationAck ← IO.mkRef false
     let commands ← Std.Mutex.new ()
-    let live : LiveDesktop := { runtime, display, signature, sockets, marker, lockFd, expiresAt, active, commands }
-    let usedPath := used / reqId
-    if let .error _ ← OrbNetLeaf.TlsHttp.createExclFile0600 usedPath then
-      throw (IO.userError "The desktop_control lease was already activated or could not be recorded")
-    try
-      if let .error e ← writeAtomicPrivate0600 (signalPath runtime) marker.toUTF8 then
-        throw (IO.userError e)
-    catch e =>
-      try IO.FS.removeFile usedPath catch _ => pure ()
-      throw e
+    let live : LiveDesktop := {
+      runtime, display, signature, sockets, marker, lockFd, expiresAt, active, revocationAck, commands, lease
+    }
+    if let .error e ← writeAtomicPrivate0600 (signalPath runtime) marker.toUTF8 then
+      throw (IO.userError e)
     pure (.ok live)
   catch e => pure (.error e.toString)
   match opened with
   | .error e =>
+    discard <| callDesktopBroker (lease.setField "action" (.str "desktop_control_revoke"))
     closeFdRaw lockFd
     return .error e
   | .ok live =>
     set (some live)
-    discard <| IO.asTask (prio := .dedicated) (watchLiveDesktop slot live payload)
+    discard <| IO.asTask (prio := .dedicated) (watchLiveDesktop slot live)
     return .ok (renderCompact (.obj #[
       ("success", .bool true), ("display", .str liveDisplay), ("compositor", .str "hyprland"),
-      ("expires_at", .nat expiresAt.toNat)
+      ("expires_at", .nat live.expiresAt.toNat)
     ]))
 
 structure WaylandEnv where
@@ -260,7 +279,7 @@ private def runHyprctl (env : WaylandEnv) (args : Array String) : IO (Except Str
 
 private def moveAbsolute (env : WaylandEnv) (x y : Int) : IO (Except String Unit) := do
   if env.live?.isSome then
-    return (← runHyprctl env #["dispatch", "movecursor", s!"{x} {y}"]).map (fun _ => ())
+    return (← runHyprctl env #["dispatch", "--", "movecursor", s!"{x} {y}"]).map (fun _ => ())
   match (← runWithWayland env "wlrctl" #["pointer", "move", "-20000", "-20000"]) with
   | .error e => return .error e
   | .ok (_, stderr, code) =>
@@ -620,20 +639,23 @@ private def toolScreenshotWithValidated
   if let some (rx, ry, rw, rh) := region? then
     grimArgs := grimArgs ++ #["-g", s!"{rx},{ry} {rw}x{rh}"]
   grimArgs := grimArgs.push filepath.toString
-  let result ← runWithWayland wenv "grim" grimArgs
-  if wenv.live?.isSome && (result.toOption.map (fun (_, _, code) => code) != some 0) then
-    try IO.FS.removeFile filepath catch _ => pure ()
-  match result with
-  | .error e => return .error e
-  | .ok (_, stderr, code) =>
-    if code != 0 then return .error s!"Screenshot failed. grim error: {stderr}"
-    if !(← statPath filepath.toString).exists_ then
-      return .error "Screenshot file was not created"
-    let rawBytes ← try IO.FS.readBinFile filepath catch e => return .error s!"Failed to read screenshot: {e}"
-    let retImg := (args.fieldBool? "return_image").getD false
-    let imgB64? := if retImg then some (base64Encode rawBytes false true) else none
-    let resText := s!"\{\"success\": true, \"path\": {escapeJsonString filepath.toString}, \"size_bytes\": {rawBytes.size}}"
-    return .ok (resText, imgB64?)
+  try
+    match ← runWithWayland wenv "grim" grimArgs with
+    | .error e => return .error e
+    | .ok (_, stderr, code) =>
+      if code != 0 then return .error s!"Screenshot failed. grim error: {stderr}"
+      if !(← statPath filepath.toString).exists_ then
+        return .error "Screenshot file was not created"
+      let rawBytes ← try IO.FS.readBinFile filepath catch e => return .error s!"Failed to read screenshot: {e}"
+      let live := wenv.live?.isSome
+      let retImg := (args.fieldBool? "return_image").getD live
+      let imgB64? := if retImg then some (base64Encode rawBytes false true) else none
+      let fields := #[("success", JVal.bool true), ("size_bytes", .nat rawBytes.size)]
+      let fields := if live then fields else fields.push ("path", .str filepath.toString)
+      return .ok (renderCompact (.obj fields), imgB64?)
+  finally
+    if wenv.live?.isSome then
+      try IO.FS.removeFile filepath catch _ => pure ()
 
 private def toolTypeText (args : JVal) (live? : Option LiveDesktop) : IO (Except String String) := do
   let some displayId := args.fieldStr? "display" | return .error "Missing 'display' argument"
@@ -738,12 +760,12 @@ private def toolI3Command (args : JVal) (live? : Option LiveDesktop) : IO (Excep
       if ["clients", "activewindow", "workspaces", "activeworkspace", "monitors"].contains query then
         return ← runHyprctl wenv #["-j", query]
       if ["togglefloating", "fullscreen"].contains query then
-        return (← runHyprctl wenv #["dispatch", query]).map (fun _ => "{\"success\":true}")
+        return (← runHyprctl wenv #["dispatch", "--", query]).map (fun _ => "{\"success\":true}")
       return .error "Unsupported Hyprland command"
     | dispatcher :: params =>
       if !["workspace", "movetoworkspace", "movefocus", "focuswindow", "togglefloating", "fullscreen"].contains dispatcher then
         return .error "Unsupported Hyprland dispatcher"
-      return (← runHyprctl wenv #["dispatch", dispatcher, String.intercalate " " params]).map (fun _ => "{\"success\":true}")
+      return (← runHyprctl wenv #["dispatch", "--", dispatcher, String.intercalate " " params]).map (fun _ => "{\"success\":true}")
     | [] => return .error "Missing Hyprland command"
   match (← runWithWayland wenv "swaymsg" #[command]) with
   | .error e => return .error e
@@ -819,7 +841,6 @@ def toolDefinitions : Array JVal := #[
         ("mode", .obj #[("type", .str "string"), ("enum", .arr #[.str "headless", .str liveDisplay])]),
         ("request_id", mkProp "string" "Approved tether request ID for desktop_control"),
         ("mission_id", mkProp "string" "Mission ID for desktop_control"),
-        ("lease_token", mkProp "string" "Approved desktop_control lease token"),
         ("launch_browser", mkProp "boolean" "If true, automatically launch Chromium browser after starting the session (default: false)"),
         ("url", mkProp "string" "Optional URL to open in Chromium (only used if launch_browser is true)")
       ]),
@@ -1084,7 +1105,8 @@ def runMain (cliArgs : List String) : IO UInt32 := do
           else if name == "desktop_stop_session" then
             liveSlot.atomically do
               if let some live ← get then
-                stopLiveDesktop live
+                if let .error e ← stopLiveDesktop live then
+                  return result (.error e)
               return result (.ok "{\"success\":true}")
           else
             let live? ← liveSlot.atomically get

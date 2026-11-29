@@ -423,7 +423,7 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
         val accessTask = async { runCatching { OrbJSON.dictList(dictOf(core.request("/api/mission-access"))["requests"]) } }
         val privTask = async { runCatching { dictOf(core.request("/api/privilege-access")) } }
         val meshTask = async { runCatching { dictOf(core.request("/api/mesh/status")) } }
-        val queueTask = async { runCatching { OrbJSON.dictList(dictOf(core.request("/api/approvals/queue"))["items"]) } }
+        val queueTask = async { runCatching { OrbApprovalQueue.queueItems(dictOf(core.request("/api/approvals/queue"))) } }
         val devicesTask = async { runCatching { dictOf(core.request("/api/approvals/devices")) } }
         val brokerTask = async { runCatching { dictOf(core.request("/api/bitwarden/broker")) } }
         val projectsTask = if (needProjects) {
@@ -516,17 +516,20 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
         }
     }
 
-    /** One signed approve-all, or, on a Core without the queue, each request through its kind's own route. */
+    /** Desktop control is signed against its own approval route and body. */
     suspend fun approveQueue(items: List<Map<String, Any?>>) {
-        if (items.any { it["legacy"] == true }) {
-            for (i in items) {
-                val (path, body) = OrbApprovalQueue.legacyApprove(i) { core.encodeComponent(it) }
-                OrbApprovalKey.signedRequest(core, activity, "POST", path, body, OrbApprovalQueue.signingReason(listOf(i)))
-            }
-        } else {
+        if (items.any { it["kind"] == "desktop_control" }) {
+            check(enrolledHere) { "Enroll this biometric device to approve desktop control" }
+        }
+        val (individual, batch) = items.partition { it["legacy"] == true || it["kind"] == "desktop_control" }
+        for (i in individual) {
+            val (path, body) = OrbApprovalQueue.legacyApprove(i) { core.encodeComponent(it) }
+            OrbApprovalKey.signedRequest(core, activity, "POST", path, body, OrbApprovalQueue.signingReason(listOf(i)))
+        }
+        if (batch.isNotEmpty()) {
             OrbApprovalKey.signedRequest(
                 core, activity, "POST", "/api/approvals/approve-all",
-                OrbApprovalQueue.batchBody(items), OrbApprovalQueue.signingReason(items)
+                OrbApprovalQueue.batchBody(batch), OrbApprovalQueue.signingReason(batch)
             )
         }
     }

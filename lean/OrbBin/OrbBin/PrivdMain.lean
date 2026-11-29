@@ -12,6 +12,7 @@ import OrbBin.PosixExt
 import OrbBin.Json
 import OrbBin.HttpClient
 import OrbBin.PrivdShared
+import Std.Sync.Mutex
 
 namespace OrbBin.Privd
 
@@ -1277,14 +1278,16 @@ private def tearDownMacTetherState (iface : String) (stateDir : System.FilePath)
   try IO.FS.removeDir stateDir catch _ => pure ()
 
 private def verifyTetherForPrivd (cfg : PrivdConfig) (reqId leaseTok mid : String)
-    (desktop : Bool) : IO (Except String JVal) := do
+    (desktop : Bool) (activationId : String := "") (activate : Bool := false) : IO (Except String JVal) := do
   if !leaseTok.startsWith "tether1." || mid.isEmpty then
     return .error "A tether lease token and mission ID are required"
   let verifyUrl := stripTrailingSlash cfg.apiUrl ++ "/api/mac-tether/verify-lease"
   let fields : Array (String × JVal) := #[
     ("request_id", .str reqId), ("lease_token", .str leaseTok), ("mission_id", .str mid)
   ]
-  let body := JVal.obj (if desktop then fields.push ("scope", .str "desktop_control") else fields)
+  let body := JVal.obj (if desktop then fields ++ #[
+      ("scope", .str "desktop_control"), ("activation_id", .str activationId), ("activate", .bool activate)
+    ] else fields)
   let timeout := if desktop then 2000 else 10000
   match ← sendJsonRequest "POST" verifyUrl cfg.apiToken (some body) #[("User-Agent", "orb-privd/1.3")] timeout with
   | .error _ => return .error "Failed contacting Core to verify tether lease"
@@ -1297,20 +1300,77 @@ private def verifyTetherForPrivd (cfg : PrivdConfig) (reqId leaseTok mid : Strin
       return .error "Tether scope mismatch"
     return .ok tether
 
-private def handleDesktopControlVerify (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (req : JVal) : IO Unit := do
-  let some reqId := (req.fieldStr? "request_id").bind parseUuidCanonical?
-    | return (← replyError cfd "Invalid or missing canonical UUID `request_id`" 2)
-  let some mission := req.fieldStr? "mission_id"
-    | return (← replyError cfd "Missing mission ID" 2)
-  match ← verifyTetherForPrivd cfg reqId ((req.fieldStr? "lease_token").getD "") mission true with
+initialize desktopLeaseLock : Std.Mutex Unit ← Std.Mutex.new ()
+
+private def handleDesktopControl (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (peer : PeerCred)
+    (req : JVal) (action : String) : IO Unit := do
+  let result ← runDesktopControl cfg peer req action
+  appendAuditLine cfg.auditLog (.obj #[
+    ("ts", .uint64 (← nowEpoch)), ("action", .str action), ("allowed", .bool result.isOk),
+    ("request_id", match (req.fieldStr? "request_id").bind parseUuidCanonical? with
+      | some id => .str id | none => .null),
+    ("peer_uid", match peer.uid with | some uid => .nat uid.toNat | none => .null)
+  ])
+  match result with
   | .error e => replyError cfd e 126
-  | .ok tether =>
-    let some expires := tether.fieldNat? "expires_at"
-      | return (← replyError cfd "Tether expiry is required" 126)
-    if tether.fieldStr? "id" != some reqId || tether.fieldStr? "mission_id" != some mission ||
-        tether.fieldBool? "session_scoped" != some true || expires ≤ (← nowEpoch).toNat then
-      return (← replyError cfd "Invalid desktop control lease" 126)
-    replyJson cfd (.obj #[("ok", .bool true), ("expires_at", .nat expires)])
+  | .ok j => replyJson cfd j
+where
+  runDesktopControl (cfg : PrivdConfig) (peer : PeerCred) (req : JVal) (action : String) :
+      IO (Except String JVal) := do
+    let some id := (req.fieldStr? "request_id").bind parseUuidCanonical?
+      | return .error "Invalid or missing request ID"
+    let some activation := (req.fieldStr? "activation_id").bind parseUuidCanonical?
+      | return .error "Invalid or missing activation ID"
+    let some uid := peer.uid | return .error "Missing local peer credentials"
+    let mission := (req.fieldStr? "mission_id").getD ""
+    let token := (req.fieldStr? "lease_token").getD ""
+    let root := System.FilePath.mk ((← getEnvNonEmpty "ORB_MAC_TETHER_RUN_DIR").getD "/run/orb-mac-tether")
+    let dir := root / "desktop-control"
+    if let .error _ ← ensurePrivateDir0700 root then return .error "Desktop lease root unavailable"
+    if let .error _ ← ensurePrivateDir0700 dir then return .error "Desktop lease state unavailable"
+    let record := dir / id
+    let proof := renderCompact (.arr #[.str mission, .str token])
+    let expected := s!"{uid}:{activation}:{LeanSys.Auth.bytesToHexLower (LeanSys.Auth.sha256Bytes proof.toUTF8)}"
+    let recordMatches : IO Bool := do
+      try return (← IO.FS.readFile record) == expected catch _ => return false
+    if action == "desktop_control_revoke" then
+      let stopped ← desktopLeaseLock.atomically do
+        if !(← recordMatches) then return false
+        (·.isOk) <$> writeAtomicPrivate0600 record "revoked".toUTF8
+      if !stopped then return .error "Desktop lease is already stopped or unavailable"
+      let url := stripTrailingSlash cfg.apiUrl ++ "/api/mac-tether/revoke-desktop-lease"
+      let body := req.removeField "action"
+      let revoke : IO Bool := do
+        match ← sendJsonRequest "POST" url cfg.apiToken (some body) #[] 2000 with
+        | .ok (status, _, _) => return status == 200
+        | .error _ => return false
+      unless ← revoke do
+        let deadline := (← nowEpoch) + 14400
+        discard <| IO.asTask (prio := .dedicated) do
+          repeat
+            IO.sleep 2000
+            if (← nowEpoch) ≥ deadline || (← revoke) then break
+        return .error "Desktop control stopped locally; Core revocation is retrying"
+      return .ok (.obj #[("ok", .bool true)])
+    let activate := action == "desktop_control_activate"
+    if activate then
+      if (← statPath record.toString).exists_ then return .error "Desktop lease was already activated"
+    else if !(← recordMatches) then
+      return .error "Desktop lease is not active for this connection"
+    let .ok tether ← verifyTetherForPrivd cfg id token mission true activation activate
+      | return .error "Core denied desktop lease"
+    let some expiry := tether.fieldNat? "expires_at" | return .error "Tether expiry is required"
+    if tether.fieldStr? "id" != some id || tether.fieldStr? "mission_id" != some mission ||
+        tether.fieldBool? "session_scoped" != some true || expiry ≤ (← nowEpoch).toNat then
+      return .error "Invalid desktop lease"
+    desktopLeaseLock.atomically do
+      if activate then
+        if (← statPath record.toString).exists_ then return .error "Desktop lease was already activated"
+        if let .error _ ← writeAtomicPrivate0600 record expected.toUTF8 then
+          return .error "Unable to record desktop activation"
+      else if !(← recordMatches) then
+        return .error "Desktop lease stopped during verification"
+      return .ok (.obj #[("ok", .bool true), ("expires_at", .nat expiry)])
 
 def handleMacTetherUp (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (peer : PeerCred) (req : JVal) : IO Unit := do
   let some reqId := (req.fieldStr? "request_id").bind parseUuidCanonical?
@@ -1476,8 +1536,8 @@ def handleConnection (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) : IO Unit := d
         handleControlUserJob cfd cfg peer req
       else if action == "user_fs_op" then
         handleUserFsOp cfd cfg peer req
-      else if action == "desktop_control_verify" then
-        handleDesktopControlVerify cfd cfg req
+      else if #["desktop_control_activate", "desktop_control_verify", "desktop_control_revoke"].contains action then
+        handleDesktopControl cfd cfg peer req action
       else if action == "mac_tether_up" then
         handleMacTetherUp cfd cfg peer req
       else if action == "mac_tether_down" then
