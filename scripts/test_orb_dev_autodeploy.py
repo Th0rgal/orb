@@ -2,6 +2,7 @@
 import importlib.machinery
 import importlib.util
 import hashlib
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -69,6 +70,30 @@ class DeployGateTests(unittest.TestCase):
                 result = subprocess.run(["bash", str(script), *args], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 64)
                 self.assertIn("usage:", result.stderr)
+
+    def test_detach_forwards_orb_deploy_knobs_to_the_transient_unit(self):
+        # `--detach` re-execs through systemd-run, whose unit does not inherit this shell's
+        # environment: ORB_DEPLOY_CANARY=warn must reach the unit, not silently become block.
+        import tempfile
+        script = Path(__file__).parent / "ops/orb-deploy"
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = Path(directory)
+            record = bin_dir / "systemd-run.args"
+            (bin_dir / "systemd-run").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {record}\n')
+            (bin_dir / "systemctl").write_text("#!/bin/sh\nexit 0\n")
+            for stub in ("systemd-run", "systemctl"):
+                (bin_dir / stub).chmod(0o755)
+            env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "ORB_DEPLOY_CANARY": "warn",
+                   "ORB_DEPLOY_BUILD": "1", "ORB_DEPLOY_LOCK_FD": "9", "UNRELATED": "x"}
+            result = subprocess.run(["bash", str(script), "--detach", SHA, "--dev-only"],
+                                    capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            args = record.read_text().splitlines()
+            self.assertIn("--setenv=ORB_DEPLOY_CANARY=warn", args)
+            self.assertIn("--setenv=ORB_DEPLOY_BUILD=1", args)
+            self.assertFalse(any("ORB_DEPLOY_LOCK_FD" in a or "UNRELATED" in a for a in args), args)
+            self.assertEqual(args[-2:], [SHA, "--dev-only"])
+            self.assertNotIn("--detach", args)
 
     def test_dev_only_resolves_a_branch_commit_missing_from_build_clone(self):
         import tempfile
