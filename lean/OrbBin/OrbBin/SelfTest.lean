@@ -1311,6 +1311,14 @@ def runAllTests : IO UInt32 := do
   let authMessage := (agEvent authLine).errorMsg?
   assertEq "Antigravity login challenge gives an actionable, redacted error"
     (authMessage.any fun m => m.contains "native Google sign-in" && !m.contains "test-marker") true
+  let verifyLine := "error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\n\nPlease verify your account in your browser to continue:\nhttps://accounts.google.com/v3/signin/continue?plt=test-marker"
+  let verifyMessage := (agEvent (renderCompact (.obj #[("event", .str "result"),
+    ("result", .obj #[("status", .str "ERROR"), ("error", .str verifyLine)])]))).errorMsg?
+  assertEq "Antigravity verification request is named and redacted"
+    (verifyMessage.any fun m => m.contains "verify this Antigravity account" && !m.contains "test-marker") true
+  assertEq "The published verification diagnostic is still recognized"
+    (verifyMessage.any OrbBin.ClaudeControl.isAntigravityVerificationError,
+     OrbBin.ClaudeControl.isAntigravityVerificationError "Antigravity account quota reached (429 RESOURCE_EXHAUSTED).") (true, false)
   let authFailure := agEvent (renderCompact (.obj #[("event", .str "result"),
     ("result", .obj #[("status", .str "ERROR"), ("error", .str authLine)])]))
   assertEq "Structured Antigravity login failures use the same diagnostic" authFailure.errorMsg? authMessage
