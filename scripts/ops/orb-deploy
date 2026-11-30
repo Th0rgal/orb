@@ -137,9 +137,10 @@ TREE_HASH="$(git rev-parse "$SHA^{tree}")"
 RELEASE_DIR="${ORB_DEPLOY_RELEASES:-/var/lib/orb-deploy/releases}/$TREE_HASH"
 FROM_CI=0
 if [[ "${ORB_DEPLOY_BUILD:-0}" != 1 ]]; then
-  install -d -m 700 "$(dirname "$RELEASE_DIR")"   # root-only: verified binaries are run as root
   say "fetch CI release for tree $TREE_HASH"
-  if release_json="$(python3 "$TREE/scripts/orb_release.py" fetch --tree "$TREE_HASH" --dest "$RELEASE_DIR")"; then
+  # Root-only directory: the verified binaries are run as root.
+  if install -d -m 700 "$(dirname "$RELEASE_DIR")" &&
+     release_json="$(python3 "$TREE/scripts/orb_release.py" fetch --tree "$TREE_HASH" --dest "$RELEASE_DIR")"; then
     FROM_CI=1
     say "CI release $(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("commit","?")[:12], d.get("source_run",""))' "$release_json")"
   else
@@ -181,7 +182,7 @@ else
   fi
 fi
 # Keep the last few fetched releases; one is about 150 MB.
-ls -1dt "${ORB_DEPLOY_RELEASES:-/var/lib/orb-deploy/releases}"/*/ 2>/dev/null | tail -n +6 | xargs -r rm -rf
+ls -1dt "${ORB_DEPLOY_RELEASES:-/var/lib/orb-deploy/releases}"/*/ 2>/dev/null | tail -n +6 | xargs -r rm -rf || true
 require_nonempty_file() {
   if [[ ! -s "$1" ]]; then
     say "required built binary missing or empty: $1"

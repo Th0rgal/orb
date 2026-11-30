@@ -6,7 +6,7 @@ checked out. This script turns that build into two artifacts keyed by the tree
 hash, so the same tree is never compiled again on agent-core or spark:
 
   orb-release-x86_64-<tree>   the binaries `orb-deploy` installs (tar + manifest)
-  lean-cas-<tree>             a portable turbo-lean CAS pack (.olean/.ilean/.c)
+  lean-cas-<tree>             the portable turbo-lean CAS (.olean/.ilean/.c)
 
 Commands:
 
@@ -148,18 +148,27 @@ def package(out: Path, tree: str, commit: str, root: Path = ROOT,
     return manifest
 
 
-def pack_cas(out: Path, tree: str, commit: str, cache_dir: str | None,
-             root: Path = ROOT, cone: str = "OrbCore.SelfTest") -> dict:
+def turbo_lean(root: Path = ROOT) -> str:
+    return str(root / "scripts" / "turbo_lean.sh")
+
+
+def supported_flags(sub: str, flags: list[str], root: Path = ROOT) -> list[str]:
+    """turbo-lean differs across hosts (agent-core's lacks import's trust flags)."""
+    res = subprocess.run([turbo_lean(root), sub, "--help"], capture_output=True, text=True)
+    return [f for f in flags if f.split("=", 1)[0] in res.stdout]
+
+
+def pack_cas(out: Path, tree: str, commit: str, cache_dir: str | None, root: Path = ROOT) -> dict:
+    # The whole CAS: `--cone` refuses packages with dynamic Lake recipes (OrbCore's extern_lib).
     out.mkdir(parents=True, exist_ok=True)
     pack = out / PACK_NAME
-    cmd = [str(root / "scripts" / "turbo_lean.sh"), "export", "--portable-only",
-           "--cone", cone, "--project-dir", str(root / "lean" / "OrbCore"), "--output", str(pack)]
+    cmd = [turbo_lean(root), "export", "--portable-only", "--output", str(pack)]
     if cache_dir:
         cmd += ["--cache-dir", cache_dir]
     subprocess.run(cmd, check=True)
     manifest = {
         "schema": SCHEMA, "kind": "lean-cas", "tree": tree, "commit": commit,
-        "pack_sha256": sha256_file(pack), "cone": cone,
+        "pack_sha256": sha256_file(pack),
         **toolchain_key(root), **run_metadata(),
     }
     write_json(out / MANIFEST, manifest)
@@ -363,11 +372,15 @@ def cache_pull(gh: GitHub, rev: str, max_ancestors: int, root: Path = ROOT,
             digest = sha256_file(work / PACK_NAME)
             if digest != manifest.get("pack_sha256"):
                 raise ReleaseError("lean-cas pack checksum mismatch")
-            cmd = [str(root / "scripts" / "turbo_lean.sh"), "import",
-                   "--expected-sha256", digest, "--trust-domain", "trusted",
-                   "--allow-unattested-trusted", str(work / PACK_NAME)]
+            # Our own SHA-256 check above is what authenticates the pack (same-repo CI run).
+            opts = {"--expected-sha256": [digest], "--trust-domain": ["trusted"],
+                    "--allow-unattested-trusted": [], "--no-daemon": []}
+            cmd = [turbo_lean(root), "import"]
+            for flag in supported_flags("import", list(opts), root):
+                cmd += [flag, *opts[flag]]
             if cache_dir:
-                cmd[2:2] = ["--cache-dir", cache_dir]
+                cmd += ["--cache-dir", cache_dir]
+            cmd.append(str(work / PACK_NAME))
             if not dry_run:
                 subprocess.run(cmd, check=True, env={**os.environ, "TURBO_LEAN_NO_DAEMON": "1"})
         return {"commit": commit, "tree": tree, "distance": distance, "imported": not dry_run}

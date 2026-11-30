@@ -18,7 +18,7 @@ runs `scripts/orb_release.py`:
 | Artifact | Contents | Kept |
 | --- | --- | --- |
 | `orb-release-x86_64-<tree>` | `release.tar` (`orb-core`, `orb-core-test`, `orb-spec-runner`, `sandboxed-node`, `orb-node-test`, `sandboxed-mcp`, `orb-privd`) and `manifest.json` with each binary's SHA-256, the tree, commit and run | 14 days |
-| `lean-cas-<tree>` | portable turbo-lean CAS pack (`.olean`, `.ilean`, `.c`) of the `OrbCore.SelfTest` cone, with toolchain and turbo-lean revision | 7 days |
+| `lean-cas-<tree>` | the runner's turbo-lean CAS, portable artifacts only (`.olean`, `.ilean`, `.c`), with toolchain and turbo-lean revision | 7 days |
 
 `<tree>` is the Git tree hash, not the commit: a squash merge onto an unchanged
 master has exactly the tree its PR's merge ref was tested with, so the PR's
