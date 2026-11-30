@@ -1283,7 +1283,9 @@ private def findMatchingRoutingChain? (chains : Array RoutingChain) (m : String)
   OrbCore.ProxyModelRouting.storedChain? chains m
 
 /-- Resolve direct model ids through the same account/limit hydration as saved
-    chains. Unknown bare names do not become CLIProxy model ids or default routes. -/
+    chains. Unknown bare names do not become CLIProxy model ids or default routes.
+    A custom-provider model that is the first target of a saved chain resolves to that
+    chain (`customModelChain?`). -/
 private def directRoutingChain? (st : CoreAppState) (chains : Array RoutingChain)
     (requested path : String) : IO (Option RoutingChain) := do
   let providers ← listAIProviders st.store
@@ -1325,6 +1327,11 @@ private def directRoutingChain? (st : CoreAppState) (chains : Array RoutingChain
       (chains.flatMap (·.targets)).filter (fun t =>
         t.provider == provider && t.modelId == model && !t.apiKey.isEmpty)
     else targets
+  -- A custom model that leads a saved chain runs on that chain, so its fallback applies
+  -- (`docs/INFERENCE_PROTOCOLS.md`, "Direct custom-provider models").
+  if let some led := OrbCore.ProxyModelRouting.customModelChain? chains provider model
+      (targets.map (·.accountId)) then
+    return some led
   -- Structural guarantee: a direct route can only carry the requested model.
   let keep := fun (t : ProviderTarget) =>
     t.modelId == model || t.modelId == canonicalAntigravityProxyModelId model
@@ -2325,8 +2332,10 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   let mut chains ← st.chainsRef.get
   -- A named model is served by its saved chain or by the provider owning that
   -- exact model. It is NEVER rewritten to another model: only a chain the caller
-  -- named may fall back across models. Only a request with no `model` field
-  -- keeps the default chain.
+  -- named may fall back across models. The one exception is a custom-provider model
+  -- that is the first target of a saved chain: it runs on that chain, the fallback its
+  -- operator declared for it (`customModelChain?`). Only a request with no `model`
+  -- field keeps the default chain.
   let mut routed? : Option RoutingChain := none
   let mut routeKind := "chain"
   if (bodyJv.fieldStr? "model").isNone then

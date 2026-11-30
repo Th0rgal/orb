@@ -4,6 +4,7 @@
   Migration, and Background Wakeup Continuation Scheduler (`0 import Lean`, `0 sorryAx`).
 -/
 import Orb.LifecycleEffectFence
+import Orb.PiHarness
 import OrbBin.Json
 import OrbBin.PosixExt
 import OrbBin.HttpClient
@@ -1881,35 +1882,60 @@ def settleEmptyTurn (store : CoreStore) (broadcastHub? : Option BroadcastHub)
       ("code", .str "empty_turn"), ("retryable", .bool false)])) nowIso
   return some "failed"
 
-/-- Retries a turn gets after a transient stream-cut (`stream_incomplete` / `idle_timeout`) before the mission is `failed`. -/
+/-- Retries a turn gets after a transient failure (stream cut, idle timeout, provider outage,
+    harness exit) before the mission is `failed`. -/
 def maxTransientTurnRetries : Nat := 2
 
-/-- Classify an error message or proxy outcome status into a transient turn failure reason (`1 = stream_incomplete`, `2 = idle_timeout`). -/
+/-- Provider refusals that name a configuration problem, not an outage: retrying cannot help. -/
+private def nonTransientProviderCodes : Array String :=
+  #["no_provider_for_model", "skipped_configuration", "model_not_found", "no_user_enabled_providers",
+    "no_cyber_access_account", "context_length_exceeded", "out_of_credit", "client_or_auth_error",
+    "usage_limit_reached", "insufficient_quota"]
+
+/-- The one classifier of transient turn failures, shared by every harness (Core-hosted turns in
+    `Control.lean` and remote node jobs). It reads the harness's own error text, which carries the
+    Orb proxy's error code: Pi and other OpenAI-SDK clients report a proxy refusal as
+    `"<status> <error.message or JSON error>"` and a cut stream by the proxy's SSE error frame
+    message (`streamCutErrorFrame`).
+    - `stream_incomplete`: the stream ended without a finish.
+    - `idle_timeout`: the upstream stopped sending (`upstream_idle_timeout`).
+    - `provider_unavailable`: every reachable target answered 503/504/529, "overloaded" or
+      "no available channel" (new-api/one-api gateways such as Infistar) before any byte, unless
+      the refusal names a configuration problem (`nonTransientProviderCodes`).
+    - `harness_exited`: the harness process died before reporting the end of its turn. -/
 def classifyTransientTurnFailureText? (raw : String) : Option TransientTurnFailureReason :=
   let low := raw.trimAscii.toString.toLower
+  let has := fun (k : String) => (low.splitOn k).length > 1
   if low.isEmpty then none
-  else if (low.splitOn "stream_incomplete").length > 1 ||
-          (low.splitOn "upstream stream ended without a finish_reason").length > 1 ||
-          (low.splitOn "[done]data:").length > 1 then
+  else if has "stream_incomplete" || has "upstream stream ended without a finish_reason" || has "[done]data:" then
     some .streamIncomplete
-  else if (low.splitOn "idle_timeout").length > 1 ||
-          (low.splitOn "upstream_idle_timeout").length > 1 then
+  else if has "idle_timeout" then
     some .idleTimeout
+  else if nonTransientProviderCodes.any has then
+    none
+  else if has "no available channel" || has "overloaded" || has "server_unavailable" ||
+      has "model_cooldown" || has "service unavailable" ||
+      low.startsWith "503 " || low.startsWith "504 " || low.startsWith "529 " then
+    some .providerUnavailable
+  else if has Orb.Kernel.piRpcEndedBeforeAgentEnd.toLower then
+    some .harnessExited
   else none
 
-/-- Encode `TransientTurnFailureReason` as its kernel gate reason code (`1` or `2`). -/
+/-- Encode `TransientTurnFailureReason` as its kernel gate reason code (`1..4`). -/
 def transientTurnFailureReasonCode : TransientTurnFailureReason → UInt8
-  | .streamIncomplete => 1
-  | .idleTimeout      => 2
+  | .streamIncomplete    => 1
+  | .idleTimeout         => 2
+  | .providerUnavailable => 3
+  | .harnessExited       => 4
 
-/-- Settle a failed turn when the failure is caused by a transient stream cut (`stream_incomplete` or `idle_timeout`).
+/-- Settle a failed turn when `classifyTransientTurnFailureText?` calls its failure transient.
     Consults `verifyTransientTurnRecovery` (`OrbCore.Spec`):
     - At most `maxTransientTurnRetries` (`2`) times per user instruction, emits a visible `recovered` event,
       arms a durable one-shot `mission_continuations` row with `20 * (prior + 1)` seconds backoff, and returns
       `some ("awaiting_user", "transient_turn_retry")`.
     - On the 3rd consecutive cut (`prior >= 2`) or when `retryable = false`, emits a terminal `error` event and
       returns `some ("failed", reasonString)`.
-    - Returns `none` when the turn failure is not a transient stream cut / idle timeout. -/
+    - Returns `none` when the turn failure is not transient. -/
 def settleTransientTurnFailure
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
@@ -1946,11 +1972,11 @@ def settleTransientTurnFailure
       ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
        "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time',?4,?5,?1,'','transient-turn-retry','','',1,?6,?6 FROM missions WHERE id=?2;")
       #[cid, missionId, s!"{nowSec + backoffSec}", s!"transient_turn_retry:{prior + 1}:{reasonStr}",
-        s!"Your previous turn was interrupted by a transient upstream stream cut ({reasonStr}). Continue the task from where you left off.", nowIso]
+        s!"Your previous turn was interrupted by a transient upstream failure ({reasonStr}). Continue the task from where you left off.", nowIso]
     if armed.isOk then
       emitMissionEventAndBroadcast store broadcastHub? missionId "recovered"
         (renderCompact (.obj #[
-          ("message", .str s!"Transient upstream stream cut ({reasonStr}); recovering turn ({prior + 1} of {maxTransientTurnRetries})."),
+          ("message", .str s!"Transient upstream failure ({reasonStr}); recovering turn ({prior + 1} of {maxTransientTurnRetries})."),
           ("reason", .str reasonStr),
           ("code", .str reasonStr),
           ("attempt", .num s!"{prior + 1}"),
@@ -1962,7 +1988,7 @@ def settleTransientTurnFailure
       return some ("awaiting_user", "transient_turn_retry")
   emitMissionEventAndBroadcast store broadcastHub? missionId "error"
     (renderCompact (.obj #[
-      ("message", .str s!"Turn failed after {prior + 1} transient upstream stream cut attempt(s) ({reasonStr})."),
+      ("message", .str s!"Turn failed after {prior + 1} transient upstream failure(s) ({reasonStr})."),
       ("reason", .str reasonStr),
       ("code", .str reasonStr),
       ("retryable", .bool false)

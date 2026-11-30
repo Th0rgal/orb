@@ -198,6 +198,50 @@ Each lane requires an actual-shape preflight, native tool-call probe,
 verifier-backed Lean canary, separate provenance, and infrastructure-invalid
 retry exclusion before a full cohort is launched.
 
+## Direct custom-provider models
+
+A request names either a saved chain (`builtin/smart`, `infistar-neon`, …) or a
+`provider/model` id. A named model is never rewritten to another model: only a
+chain may fall back across models.
+
+The one exception is a custom (DB-configured, OpenAI-compatible) provider's
+model that is the **first target of a saved chain**. A request for
+`infistar/gemini-4-neon` runs on the first such chain (by id) instead of a
+one-target route, so the fallback its operator saved behind it (for example
+Codex `gpt-6.1-sol`) applies to missions that name the model directly. The
+chain's first target must be that exact model, on the same provider account
+the direct route resolves or under the same provider name
+(`OrbCore.ProxyModelRouting.customModelChain?`). Built-in providers
+(`openai/…`, `anthropic/…`, `google/…`) never match, and a custom model that
+appears only later in some chain keeps its one-target route.
+
+To give a flaky custom model a fallback, save a chain whose first entry is
+that model, and set its `first_byte_timeout_secs` (see
+[pacing](#provider-rate-limit-and-concurrency-pacing)) so a silent gateway
+hands over to the next target in about a minute instead of after the 20 min
+shared pre-head budget. For Infistar models we recommend **60 s**. The limit
+applies only until the response head arrives (and to the whole reply of a
+non-streamed call), so it leaves a slow but working channel room while
+cutting a stuck one off. Raise it if `proxy_outcomes` show healthy Infistar
+heads close to it. Core does not default it: for a non-streamed call the same
+value bounds the whole reply, which would cut long generations.
+
+## Turn-level recovery
+
+When a harness turn still fails, Core's one classifier
+(`OrbCore.RemoteDispatch.classifyTransientTurnFailureText?`, shared by
+Core-hosted turns and remote node jobs for every harness) reads the harness's
+error text. `stream_incomplete`, `idle_timeout`, `provider_unavailable`
+(503/504/529, "overloaded", "no available channel", `server_unavailable`,
+`model_cooldown`) and `harness_exited` (for example Pi ending before its final
+`agent_end`) arm a durable retry continuation, at most twice per user
+message, after 20 s and 40 s (`verifyTransientTurnRecovery`). Refusals that
+name a configuration problem (`no_provider_for_model`,
+`skipped_configuration`, `context_length_exceeded`, `client_or_auth_error`,
+`out_of_credit`, …) are not retried. Every exhausted-chain body has the shape
+`{"error":"<code>","message":"…"}`, so an OpenAI-SDK client such as Pi
+reports `"<status> \"<code>\""` and the code reaches the classifier.
+
 ## Mid-stream contract (`/v1/chat/completions`, streaming)
 
 This is the canonical contract for what the router does after a stream's

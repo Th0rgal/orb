@@ -3702,6 +3702,47 @@ def runTests : IO UInt32 := do
      piLines.any (fun l => (l.splitOn "\"type\":\"pi_session\"").length > 1) &&
      piLines.any (fun l => (l.splitOn "PI_RPC_OK").length > 1))
 
+  -- Core owns transient retry: the driver turns Pi's auto-retry off, and an `agent_end` with
+  -- `willRetry: true` (compaction retry, or a Pi that ignored the command) does not end the turn.
+  let retryPiScript := s!"{tmpRoot}/mock-pi-retry.sh"
+  let retryStdin := s!"{tmpRoot}/mock-pi-retry.stdin"
+  IO.FS.writeFile retryPiScript
+    ("#!/bin/sh\n" ++
+     "while IFS= read -r line; do\n" ++
+     "  printf '%s\\n' \"$line\" >> \"$0.stdin\"\n" ++
+     "  case \"$line\" in\n" ++
+     "    *set_auto_retry*) printf '%s\\n' '{\"id\":\"orb-auto-retry\",\"type\":\"response\",\"command\":\"set_auto_retry\",\"success\":false,\"error\":\"Unknown command\"}' ;;\n" ++
+     "    *prompt*)\n" ++
+     "      printf '%s\\n' '{\"type\":\"agent_end\",\"willRetry\":true,\"messages\":[{\"role\":\"assistant\",\"stopReason\":\"error\",\"errorMessage\":\"503 No available channel\"}]}'\n" ++
+     "      printf '%s\\n' '{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"PI_RETRY_OK\"}}'\n" ++
+     "      printf '%s\\n' '{\"type\":\"agent_end\",\"messages\":[{\"role\":\"assistant\",\"stopReason\":\"stop\"}]}'\n" ++
+     "      exit 0 ;;\n" ++
+     "  esac\n" ++
+     "done\n")
+  let _ ← IO.Process.output { cmd := "chmod", args := #["755", retryPiScript] }
+  let retryLinesRef ← IO.mkRef (#[] : Array String)
+  let retryRc ← OrbNode.PiRpc.runPiRpcTurn {
+    cwd := tmpRoot, prompt := "hello pi", binPath := retryPiScript,
+    provider? := some "orb", model? := some "infistar/gemini-4-neon"
+  } #[] (fun ln => retryLinesRef.modify (·.push ln))
+  let retryLines ← retryLinesRef.get
+  let sentStdin ← (try IO.FS.readFile retryStdin catch _ => pure "")
+  check "pi-rpc disables Pi auto-retry, ignores an unknown-command reply, and waits past agent_end willRetry"
+    (retryRc == 0 &&
+     (sentStdin.splitOn "\"type\":\"set_auto_retry\",\"enabled\":false").length > 1 &&
+     retryLines.any (fun l => (l.splitOn "PI_RETRY_OK").length > 1) &&
+     !retryLines.any (fun l => (l.splitOn "willRetry").length > 1 || (l.splitOn "Unknown command").length > 1))
+  -- A Pi that dies before its final `agent_end` reports the shared text Core classifies as transient.
+  let deadPiScript := s!"{tmpRoot}/mock-pi-dead.sh"
+  IO.FS.writeFile deadPiScript "#!/bin/sh\nread -r a\nread -r b\nread -r c\nexit 3\n"
+  let _ ← IO.Process.output { cmd := "chmod", args := #["755", deadPiScript] }
+  let deadLinesRef ← IO.mkRef (#[] : Array String)
+  let deadRc ← OrbNode.PiRpc.runPiRpcTurn {
+    cwd := tmpRoot, prompt := "hello pi", binPath := deadPiScript, model? := some "builtin/smart"
+  } #[] (fun ln => deadLinesRef.modify (·.push ln))
+  check "pi-rpc reports a Pi exit before agent_end with the shared harness_exited text"
+    (deadRc != 0 && (← deadLinesRef.get).any (fun l => (l.splitOn Orb.Kernel.piRpcEndedBeforeAgentEnd).length > 1))
+
   let _ ← IO.Process.output { cmd := "rm", args := #["-rf", tmpRoot] }
   let passed ← passedRef.get
   IO.println s!"OrbNode self-test: {passed}/{passed} assertions PASSED"

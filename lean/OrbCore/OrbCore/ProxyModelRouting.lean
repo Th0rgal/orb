@@ -78,6 +78,21 @@ def directEntry? (requested _path : String)
       return some ("google", googleModel model)
     return none
 
+/-- The saved chain a direct custom-provider request runs on: the first chain (by id) whose
+    first target is exactly the requested custom model, on the same account the direct route
+    resolved (`directAccounts`) or under the same provider name. Such a chain is the operator's
+    declared fallback for that model (e.g. `infistar/gemini-4-neon` → Codex `gpt-6.1-sol`), so
+    naming the model alone still gets its failover. Known providers (`providerId?`) never match:
+    a request naming `openai/…` or `anthropic/…` stays on that exact model. -/
+def customModelChain? (chains : Array RoutingChain) (provider model : String)
+    (directAccounts : Array String) : Option RoutingChain :=
+  if (providerId? provider).isSome then none
+  else
+    let sorted := chains.qsort (fun a b => a.id < b.id)
+    sorted.find? fun c => match c.targets[0]? with
+      | some t => t.modelId == model && (t.provider == provider || directAccounts.contains t.accountId)
+      | none => false
+
 /-- Antigravity serves every Google account through one CLIProxyAPI pool, and CLIProxyAPI
     tracks quota per account and per model: accounts offer different models (one may serve
     only Claude 4.6) and a spent Opus 5.5 quota says nothing about Opus 4.6 or Gemini.

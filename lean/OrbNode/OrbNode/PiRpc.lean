@@ -102,6 +102,10 @@ def encodePiSetModel (reqId provider modelId : String) : ByteArray :=
 def encodePiSetThinking (reqId level : String) : ByteArray :=
   encodePiRpcLine #[("id", .str reqId), ("type", .str "set_thinking_level"), ("level", .str level)]
 
+/-- Turn Pi's in-process auto-retry off for this session (`set_auto_retry`). -/
+def encodePiSetAutoRetry (reqId : String) (enabled : Bool) : ByteArray :=
+  encodePiRpcLine #[("id", .str reqId), ("type", .str "set_auto_retry"), ("enabled", .bool enabled)]
+
 def encodePiAbort (reqId : String) : ByteArray :=
   encodePiRpcLine #[("id", .str reqId), ("type", .str "abort")]
 
@@ -207,6 +211,12 @@ def runPiRpcTurn
 
   -- 1. Probe session state first so Core captures sessionId/sessionFile immediately.
   send (encodePiGetState "orb-state")
+  -- Core owns transient retry: the proxy fails over within the routing chain before the first
+  -- byte, and Core re-runs a failed turn with a durable, visible continuation
+  -- (`settleTransientTurnFailure`). Pi's own auto-retry would stack a third, invisible retry
+  -- loop on top and keep a node slot busy through its backoff, so it is off. A Pi that does not
+  -- know the command answers `success:false`, which is ignored below.
+  send (encodePiSetAutoRetry "orb-auto-retry" false)
 
   -- 2. Apply optional explicit mid-session model switch before prompt, tracked via `piRpcStep`.
   let switchReqNum : Nat := 2
@@ -233,7 +243,7 @@ def runPiRpcTurn
       sess := sClosed
       if !finished then
         failed := true
-        reportError "Pi RPC process ended before agent_end"
+        reportError piRpcEndedBeforeAgentEnd
       break
     let (lines, rem) := drainLfLines (buf ++ chunk)
     buf := rem
@@ -249,7 +259,9 @@ def runPiRpcTurn
         let cmd := (jv.fieldStr? "command").getD ""
         let ok := (jv.fieldBool? "success").getD false
         let err := (jv.fieldStr? "error").getD "pi_rpc_command_failed"
-        if rid == "orb-state" && ok then
+        if rid == "orb-auto-retry" then
+          pure ()
+        else if rid == "orb-state" && ok then
           let data := jv.fieldOrNull "data"
           let sid := (data.fieldStr? "sessionId").getD ""
           let sfile := (data.fieldStr? "sessionFile").getD ""
@@ -311,6 +323,11 @@ def runPiRpcTurn
             onLine clean
         else
           onLine clean
+      else if evTy == "agent_end" && (jv.fieldBool? "willRetry") == some true then
+        -- Pi closed one low-level run but continues on its own (context-overflow compaction,
+        -- or auto-retry on a Pi that ignored `set_auto_retry`): the turn is not over yet. The line
+        -- is not forwarded, so Core never reads this intermediate run's error as the turn's result.
+        pure ()
       else if evTy == "agent_end" then
         onLine clean
         let (sNext, _) := piRpcStep sess .turnEnd

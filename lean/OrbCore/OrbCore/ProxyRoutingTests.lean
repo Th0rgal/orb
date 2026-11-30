@@ -1968,8 +1968,160 @@ def r26ProviderDisabledIsTerminal : IO Unit := do
     s!"a provider-disabled account must make zero further upstream attempts, got status={second.status} hits={← hits.get}"
 
 /-- Actual request routing, including unknown errors and no default/name/suffix aliasing. -/
+/-- What a new-api/one-api gateway such as Infistar answers when no upstream channel can serve. -/
+private def infistarNoChannelBody (model : String) : ByteArray :=
+  (renderCompact (.obj #[("error", .obj #[
+    ("message", .str s!"No available channel for model {model} under group default (request id: 2026fixture)"),
+    ("type", .str "new_api_error"), ("code", .str "")])])).toUTF8
+
+/-- The error text an OpenAI-SDK client (Pi's `openai-completions` provider) reports, per the
+    SDK's `APIError.makeMessage`: `"<status> <error.message>"`, or `"<status> <JSON of error>"`
+    when `error` has no string `message`. An SSE error frame has no status: `error.message` alone. -/
+private def openAiSdkErrorMessage (status? : Option Nat) (json : String) : String :=
+  let err := match OrbBin.Json.parse json with
+    | .ok jv => jv.fieldOrNull "error"
+    | .error _ => .null
+  let msg := (err.fieldStr? "message").getD (if err.isNull then json else renderCompact err)
+  match status? with
+  | some st => s!"{st} {msg}"
+  | none => msg
+
+/-- The SSE error frame in a relayed stream, as JSON. -/
+private def sseErrorFrame? (wire : String) : Option String :=
+  (wire.splitOn "\n").findSome? fun ln =>
+    let t := ln.trimAscii.toString
+    if t.startsWith "data:" && (t.splitOn "\"error\"").length > 1 then
+      some ((t.drop 5).toString.trimAscii.toString)
+    else none
+
+/-- Infistar-style provider failures end to end: a fake upstream that answers 503 "No available
+    channel", stays silent past its first-byte limit, or cuts a stream mid-reply. Each one either
+    fails over inside the chain or reaches the client (Pi) as an error that Core's one transient
+    classifier recognises, and the mission then arms a durable retry instead of failing. -/
+def infistarRecoveryFixture : IO Unit := do
+  let classify := OrbCore.RemoteDispatch.classifyTransientTurnFailureText?
+  -- (1) Slow first byte: the Infistar target never sends its head within its own
+  --     `first_byte_timeout`; the chain moves to the Codex target, which answers.
+  let .ok (lfd, port) ← tcpListen "127.0.0.1" 0 4
+    | throw (IO.userError "infistar fixture: listen failed")
+  let up ← IO.asTask (prio := .dedicated) do
+    if let .ok slow ← tcpAcceptPoll lfd 5000 then
+      discard <| IO.asTask (prio := .dedicated) do
+        discard <| pollReadable slow 2000
+        discard <| readStreamChunk slow 65536
+        IO.sleep 2000
+        discard <| closeFd slow
+    if let .ok fast ← tcpAcceptPoll lfd 5000 then
+      discard <| pollReadable fast 2000
+      discard <| readStreamChunk fast 65536
+      let sse := "data: {\"choices\":[{\"delta\":{\"content\":\"codex answer\"}}]}\n\n" ++
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+      discard <| writeAll fast (("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").toUTF8 ++
+        encodeHttpChunk sse.toUTF8 ++ encodeHttpChunk ByteArray.empty) false
+      discard <| closeFd fast
+    discard <| closeFd lfd
+  let slowChain : RoutingChain := { id := "infistar-neon", name := "Infistar Neon", targets := #[
+    { accountId := "prov-infistar", provider := "infistar", baseUrl := s!"http://127.0.0.1:{port}",
+      apiKey := "k1", modelId := "gemini-4-neon", firstByteTimeoutMs? := some 300 },
+    { accountId := "codex-fixture", provider := "openai", baseUrl := s!"http://127.0.0.1:{port}",
+      apiKey := "k2", modelId := "gpt-6.1-sol" }] }
+  let t0 ← IO.monoMsNow
+  let slowOut ← forwardProxyChain slowChain "POST" "/v1/chat/completions" #[]
+    "{\"model\":\"infistar/gemini-4-neon\",\"stream\":true}".toUTF8
+  let slowMs := (← IO.monoMsNow) - t0
+  let relayed ← IO.mkRef ByteArray.empty
+  if let some pump := slowOut.stream? then
+    discard <| pump (fun piece => do relayed.modify (· ++ piece); pure true)
+  let _ := up.get
+  let slowWire := (String.fromUTF8? (← relayed.get)).getD ""
+  check (slowOut.status == 200 && slowOut.attemptsUsed == 2 && slowOut.selectedAccount == "codex-fixture" &&
+      (slowWire.splitOn "codex answer").length > 1)
+    s!"infistar slow first byte fails over to Codex: status={slowOut.status} attempts={slowOut.attemptsUsed} acct={slowOut.selectedAccount}"
+  check (slowMs < 1800) s!"infistar slow first byte gives up at its own limit, not the 20 min budget: {slowMs}ms"
+
+  -- (2) Cut mid-stream after visible text: no transparent replay is possible, so the client gets
+  --     the proxy's `stream_incomplete` frame; Pi reports its message and Core retries the turn.
+  let .ok (cutLfd, cutPort) ← tcpListen "127.0.0.1" 0 4
+    | throw (IO.userError "infistar fixture: cut listen failed")
+  let cutUp ← IO.asTask (prio := .dedicated) do
+    if let .ok ufd ← tcpAcceptPoll cutLfd 5000 then
+      discard <| pollReadable ufd 2000
+      discard <| readStreamChunk ufd 65536
+      discard <| writeAll ufd (("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").toUTF8 ++
+        encodeHttpChunk "data: {\"choices\":[{\"delta\":{\"content\":\"partial neon\"}}]}\n\n".toUTF8) false
+      discard <| closeFd ufd
+    discard <| closeFd cutLfd
+  let cutChain : RoutingChain := { id := "infistar-cut", name := "cut", targets := #[
+    { accountId := "prov-infistar", provider := "infistar", baseUrl := s!"http://127.0.0.1:{cutPort}",
+      apiKey := "k1", modelId := "gemini-4-neon" }] }
+  let cutOut ← forwardProxyChain cutChain "POST" "/v1/chat/completions" #[]
+    "{\"model\":\"infistar/gemini-4-neon\",\"stream\":true}".toUTF8
+  let cutBytes ← IO.mkRef ByteArray.empty
+  if let some pump := cutOut.stream? then
+    discard <| pump (fun piece => do cutBytes.modify (· ++ piece); pure true)
+  let _ := cutUp.get
+  let cutWire := (String.fromUTF8? (← cutBytes.get)).getD ""
+  let some cutFrame := sseErrorFrame? cutWire
+    | throw (IO.userError s!"infistar mid-stream cut: no error frame reached the client: {cutWire}")
+  let cutPiMsg := openAiSdkErrorMessage none cutFrame
+  check (classify cutPiMsg == some .streamIncomplete)
+    s!"infistar mid-stream cut is a transient stream_incomplete for Pi: {cutPiMsg}"
+
+  -- (3) Exhaustion bodies keep the proxy's code in Pi's error text.
+  let refused ← forwardProxyChain { id := "dead", name := "dead", targets := #[
+      { accountId := "prov-infistar", provider := "infistar", baseUrl := "http://127.0.0.1:1",
+        apiKey := "k1", modelId := "gemini-4-neon" }] }
+    "POST" "/v1/chat/completions" #[] "{\"model\":\"infistar/gemini-4-neon\"}".toUTF8
+  let refusedMsg := openAiSdkErrorMessage (some refused.status) ((String.fromUTF8? refused.body).getD "")
+  check (classify refusedMsg == some .providerUnavailable)
+    s!"a single unreachable target reports server_unavailable to Pi: {refusedMsg}"
+  for (msg, expected) in #[
+      ("503 No available channel for model gemini-4-neon under group default", some OrbCore.Spec.TransientTurnFailureReason.providerUnavailable),
+      ("502 \"server_unavailable\"", some .providerUnavailable),
+      ("503 \"model_cooldown\"", some .providerUnavailable),
+      ("529 Overloaded", some .providerUnavailable),
+      ("504 \"upstream_idle_timeout\"", some .idleTimeout),
+      (Orb.Kernel.piRpcEndedBeforeAgentEnd, some .harnessExited),
+      ("503 No configured provider account can serve model 'x'. (no_provider_for_model)", none),
+      ("503 \"skipped_configuration\"", none),
+      ("502 \"client_or_auth_error\"", none),
+      ("400 Prompt exceeds context window (context_length_exceeded)", none),
+      ("tool failed: permission denied", none)] do
+    check (classify msg == expected) s!"transient classifier on {msg}"
+
+  -- (4) The mission continues: Core arms a durable retry for the Pi-reported failure.
+  let root := s!"/tmp/orb-infistar-recovery-{← newUuidV4}"
+  let .ok store ← openCoreStore root
+    | throw (IO.userError "infistar fixture: store failed")
+  try
+    let nowSec : UInt64 := 1700002000
+    let nowIso := formatEpochIso8601Utc nowSec
+    for mid in #["m-inf-503", "m-inf-exit", "m-inf-cfg"] do
+      let .ok _ ← execParamQuery store.missionsDb
+        ("INSERT INTO missions(id,title,status,backend,model_override,working_directory,owner_user_id,run_generation,state_revision,created_at,updated_at) " ++
+         "VALUES(?1,?1,'active','pi','infistar/gemini-4-neon',?2,'',1,1,?3,?3);") #[mid, root, nowIso]
+        | throw (IO.userError s!"infistar fixture: seed {mid}")
+    let noChannel := openAiSdkErrorMessage (some 503) ((String.fromUTF8? (infistarNoChannelBody "gemini-4-neon")).getD "")
+    let v503 ← OrbCore.RemoteDispatch.settleTransientTurnFailure store none "m-inf-503" nowIso nowSec (some noChannel)
+    let vExit ← OrbCore.RemoteDispatch.settleTransientTurnFailure store none "m-inf-exit" nowIso nowSec
+      (some Orb.Kernel.piRpcEndedBeforeAgentEnd)
+    let vCfg ← OrbCore.RemoteDispatch.settleTransientTurnFailure store none "m-inf-cfg" nowIso nowSec
+      (some "503 No configured provider account can serve model 'infistar/x' (no_provider_for_model)")
+    check (v503 == some ("awaiting_user", "transient_turn_retry") && vExit == some ("awaiting_user", "transient_turn_retry") &&
+        vCfg.isNone)
+      s!"Infistar 503 and a Pi exit before agent_end arm a retry; a configuration refusal does not: {v503} {vExit} {vCfg}"
+    let .ok rows ← execParamQuery store.missionsDb
+      "SELECT mission_id, reason FROM mission_continuations WHERE phase=1 ORDER BY mission_id;" #[]
+      | throw (IO.userError "infistar fixture: continuations query")
+    check (rows.drop 1 == #[#["m-inf-503", "transient_turn_retry:1:provider_unavailable"],
+        #["m-inf-exit", "transient_turn_retry:1:harness_exited"]])
+      s!"durable retry continuations: {rows}"
+  finally
+    discard <| IO.Process.output { cmd := "rm", args := #["-rf", root] }
+
 def run : IO Unit := do
   runStreaming
+  infistarRecoveryFixture
   runStreamingPumpContracts
   r26ProviderDisabledIsTerminal
   -- A spent Antigravity quota cools only that model: Opus 4.6 and Gemini stay eligible.
@@ -2059,6 +2211,12 @@ def run : IO Unit := do
             status := 401
             headers := #[("content-type", "application/json")]
             body := "{\"error\":{\"type\":\"auth_unavailable\",\"message\":\"account someone@example.test: invalid_grant\"}}".toUTF8
+          }
+        if target.modelId.startsWith "fail503-" then
+          return .ok {
+            status := 503
+            headers := #[("content-type", "application/json")]
+            body := infistarNoChannelBody target.modelId
           }
         if target.modelId.startsWith "claude-" then
           return .ok {
@@ -2372,6 +2530,47 @@ def run : IO Unit := do
         attempts.set #[]
         let response ← post alias
         check (response.status == 200 && !(← attempts.get).isEmpty) s!"stock alias {alias}"
+
+    -- A direct custom-provider model that leads a saved chain runs on that chain, so Infistar's
+    -- 503 "No available channel" fails over to the chain's Codex target. A custom model without
+    -- such a chain stays a one-target route, and a known provider's model is never redirected.
+    let .ok () ← upsertAIProvider store {
+      id := "prov-infistar", providerType := "custom", name := "Infistar", enabled := true,
+      baseUrl := "http://127.0.0.1:9", apiKey := "sk-infistar-fixture",
+      customModels := #[{ id := "fail503-neon" }, { id := "lone-neon" }]
+    } | throw (IO.userError "infistar provider fixture")
+    let infChain : RoutingChain := { id := "infistar-neon-fallback", name := "Infistar Neon", targets := #[
+      { accountId := "prov-infistar", provider := "infistar", baseUrl := "http://127.0.0.1:9",
+        apiKey := "sk-infistar-fixture", modelId := "fail503-neon" },
+      { accountId := "codex-fixture", provider := "openai", baseUrl := "http://127.0.0.1:9",
+        apiKey := "k", modelId := "gpt-6.1-sol" }] }
+    let codexLed : RoutingChain := { id := "codex-led", name := "Codex led", targets := #[
+      { accountId := "codex-fixture", provider := "openai", baseUrl := "http://127.0.0.1:9",
+        apiKey := "k", modelId := "gpt-6.1-sol" },
+      { accountId := "prov-infistar", provider := "infistar", baseUrl := "http://127.0.0.1:9",
+        apiKey := "sk-infistar-fixture", modelId := "lone-neon" }] }
+    chainsRef.modify fun cs => (cs.push infChain).push codexLed
+    attempts.set #[]
+    let infResp ← post "infistar/fail503-neon"
+    check (infResp.status == 200 && (← attempts.get) == #["fail503-neon", "gpt-6.1-sol"])
+      s!"direct Infistar model uses its saved chain and fails over to Codex: {infResp.status} {← attempts.get}"
+    attempts.set #[]
+    let loneResp ← post "infistar/lone-neon"
+    check (loneResp.status == 200 && (← attempts.get) == #["lone-neon"])
+      s!"a custom model that only appears later in a chain keeps its one-target route: {← attempts.get}"
+    check ((OrbCore.ProxyModelRouting.customModelChain? #[codexLed] "openai" "gpt-6.1-sol" #["codex-fixture"]).isNone)
+      "a known provider's model is never moved onto a chain"
+    check ((OrbCore.ProxyModelRouting.customModelChain? #[infChain] "infistar" "fail503-neon" #[]).map (·.id) ==
+        some "infistar-neon-fallback")
+      "the chain is found by provider name when the account differs"
+    chainsRef.modify fun cs => cs.filter (fun c => c.id != infChain.id && c.id != codexLed.id)
+    attempts.set #[]
+    let soloResp ← post "infistar/fail503-neon"
+    let soloMsg := openAiSdkErrorMessage (some soloResp.status) ((String.fromUTF8? soloResp.body).getD "")
+    check (soloResp.status == 503 && (← attempts.get) == #["fail503-neon"] &&
+        OrbCore.RemoteDispatch.classifyTransientTurnFailureText? soloMsg == some .providerUnavailable)
+      s!"without a chain, Infistar's own 503 reaches Pi and is a transient failure: {soloResp.status} {soloMsg}"
+    discard <| execParamQuery store.missionsDb "DELETE FROM ai_providers WHERE id='prov-infistar';" #[]
 
     -- Cooling-chain & unconfigured-chain mission turn termination (`wip/h-cooling-chain-ends-turn`):
     -- When a mission-bound proxy request hits a chain with no eligible target and the soonest
