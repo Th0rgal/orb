@@ -136,8 +136,7 @@ row; matching an earlier repeated prompt is not sufficient.
 
 ## Warm background sync and low-bandwidth policy
 
-Desktop (`orb/src/backgroundSync.ts`), iOS (`OrbBackgroundSync.swift`), and
-Android (`OrbBackgroundSync.kt`) share one per-device **Background sync** policy
+Desktop (`orb/src/backgroundSync.ts`) and Android (`OrbBackgroundSync.kt`) share one per-device **Background sync** policy
 (`Auto` | `On` | `Off`, default `Auto`) in `Settings → Account`, verified against
 `shared/orb-spec/fixtures/background-sync-policy.json`:
 

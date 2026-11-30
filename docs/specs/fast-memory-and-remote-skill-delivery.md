@@ -85,6 +85,6 @@ Deterministically partitions terminal chain exhaustion outcomes across attempted
 3. **Proxy `402` Failover & `out_of_credit` Diagnostics (`lean/OrbCore/OrbCore/Spec.lean`, `lean/OrbCore/OrbCore/Proxy.lean`):**
    - Pre-header `HTTP 402` fails over cleanly to fallback entries in chains such as `builtin/fast`, and terminal chain exhaustion classifies `paymentRequiredCount` via `Orb.Kernel.proxyExhaustionStep` (`out_of_credit`).
 
-4. **Instant Paloma Wakeup, Incremental SSE Reducer, and Cloud-to-Workspace Handoff (`lean/OrbCore/OrbCore/MemoryAndCloud.lean`, `lean/OrbCore/OrbCore/Control.lean`, `orb/src/`, `ios_dashboard/`, `android_dashboard/`):**
+4. **Instant Paloma Wakeup, Incremental SSE Reducer, and Cloud-to-Workspace Handoff (`lean/OrbCore/OrbCore/MemoryAndCloud.lean`, `lean/OrbCore/OrbCore/Control.lean`, `orb/src/`, `android_dashboard/`):**
    - `OrbCore.MemoryAndCloud` provides immediate wakeup notification (`notifyWake`), a `300 s` `/v1/capabilities` cache, monotone incremental SSE turn reduction (`reduceHermesSseChunk`), and `POST /api/control/missions/:id/fork` transcript synthesis gated by `Orb.Kernel.cloudHandoffStep`.
-   - Desktop (`orb/src/App.tsx`, `orb/src/CloudAgents.tsx`, `orb/src/ForkMission.tsx`), iOS (`OrbConversation.swift`, `OrbForkSheet.swift`, `OrbAgentPicker.swift`), and Android (`OrbConversation.kt`, `OrbHarnessTransfer.kt`) share `composerDefaultStep` and `cloudHandoffStep` (`"Continue in workspace"`).
+   - Desktop (`orb/src/App.tsx`, `orb/src/CloudAgents.tsx`, `orb/src/ForkMission.tsx`) and Android (`OrbConversation.kt`, `OrbHarnessTransfer.kt`) share `composerDefaultStep` and `cloudHandoffStep` (`"Continue in workspace"`).

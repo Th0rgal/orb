@@ -26,22 +26,24 @@ These come first. When a change trades one of them away, say so in the PR.
    anything rendered from agent output, and keep authorization checks in Core.
    Fix review findings before merging.
 
-## Clients: desktop, iOS, Android
+## Clients: desktop and Android
+
+The iOS app is discontinued and its code was removed; do not add iOS code or
+iOS mirrors.
 
 ### Feature parity
 
-- **iOS and Android stay at feature parity.** A user-visible feature or fix on
-  one ships on the other in the same PR, or in a follow-up PR opened at the
-  same time and linked from the first. If a platform genuinely cannot do it,
-  write why in the PR.
-- **Mobile tracks desktop.** Aim for the same features as Orb desktop,
-  adapted to the platform's UX (sheets instead of side panels, long-press
-  instead of hover, share sheet instead of file dialogs), not copied pixel for
-  pixel. When a desktop feature lands without mobile, note the gap in the PR.
+- **Desktop and Android stay at feature parity.** A user-visible feature or
+  fix on one ships on the other in the same PR, or in a follow-up PR opened at
+  the same time and linked from the first. If a platform genuinely cannot do
+  it, write why in the PR.
+- **Android tracks desktop**, adapted to the platform's UX (sheets instead of
+  side panels, long-press instead of hover, share sheet instead of file
+  dialogs), not copied pixel for pixel. When a desktop feature lands without
+  Android, note the gap in the PR.
 - Platform code mirrors the shared model: when desktop adds a model in
-  `orb/src` (for example a parser or a state derivation), the iOS
-  (`ios_dashboard/SandboxedDashboard/Orb`) and Android
-  (`android_dashboard`) versions use the same names, cases and test fixtures.
+  `orb/src` (for example a parser or a state derivation), the Android
+  (`android_dashboard`) version uses the same names, cases and test fixtures.
   Shared fixtures live in `shared/orb-spec/`.
 
 ### UX and performance
@@ -79,24 +81,12 @@ The app must feel instant and calm. Treat these as requirements, not polish:
 - Check light and dark mode, large text sizes on mobile, and keyboard use on
   desktop.
 
-### Mobile releases
+### Android releases
 
-Every change under `ios_dashboard/` or `android_dashboard/` that users can see
-ships to testers:
-
-- **iOS:** bump `CURRENT_PROJECT_VERSION` (format `YYYYMMDDNN`) in
-  `ios_dashboard/project.yml`, and **always bump `MARKETING_VERSION` (e.g.
-  `1.7.0` -> `1.8.0`) when releasing a feature or big change** so it visibly
-  surfaces as a new version train in TestFlight instead of staying under the
-  old version number. Run `xcodegen generate` (or update `project.pbxproj` in
-  lockstep) so the project stays in sync (the iOS Build job checks it). Merging
-  to `master` triggers Xcode Cloud, which uploads to TestFlight; confirm the
-  build reaches `VALID`. `ios_dashboard/scripts/testflight-local.sh` uploads
-  from a Mac when Xcode Cloud is unavailable.
-- **Android:** bump `orbVersionCode` (and always bump `orbVersionName` for a
-  feature or big change) in `android_dashboard/gradle.properties`. Keep
-  `orbVersionName` aligned with the iOS `MARKETING_VERSION`.
-- One version bump per PR is enough; do not bump in every commit.
+Every change under `android_dashboard/` that users can see ships to testers:
+bump `orbVersionCode` (and always bump `orbVersionName` for a feature or big
+change) in `android_dashboard/gradle.properties`. One version bump per PR is
+enough; do not bump in every commit.
 
 ## Repository map
 
@@ -105,7 +95,6 @@ ships to testers:
 | `lean/OrbCore/`, `lean/OrbNode/`, `lean/OrbLocald/`, `lean/OrbBin/` | Native Lean 4 (`v4.35.0`) backend (`orb-core` API server, `sandboxed-node` remote runner, `orb-locald` desktop RPC/transport daemon, MCP & CLI binaries; zero Rust files remain in the repo) |
 | `lean/Orb/Kernel.lean`, `lean/Orb/Spec.lean`, `lean/LeanSys/` | Formal Lean 4 (`v4.35.0`) orchestration, proxy, mission lifecycle & cross-client projection kernel (`0 import Lean`, `0 sorryAx`, exports recorded in `shared/orb-spec/kernel_abi.json`, extracted to `shared/orb-spec/cabi/orb_kernel_unboxed.c` and `orb/src/assets/orb_kernel.wasm`) |
 | `orb/`, `macos_shell/`, `linux_shell/` | Orb desktop client: SolidJS + Vite in `orb/src`, native AppKit + `WKWebView` shell in `macos_shell/main.swift` (serving bundled `dist/` via `tauri://localhost` `WKURLSchemeHandler`), native GTK3 + WebKitGTK shell in `linux_shell/main.c`, and Lean 4 `orb-locald` |
-| `ios_dashboard/` | iOS app (SwiftUI, generated with XcodeGen from `project.yml`); the Orb UI lives in `SandboxedDashboard/Orb` |
 | `android_dashboard/` | Android app (Jetpack Compose + shared JNI kernel) |
 | `docs-site/` | Nextra documentation site |
 | `shared/orb-spec/` | Shared kernel ABI manifest, C-ABI translation unit, and cross-client JSON test fixtures |
@@ -165,15 +154,34 @@ scripts/check-capability-matrix.sh
 
 Never push to `master` directly: open a PR and merge only when every check is
 green (pending counts as not green). Things CI checks that are easy to miss:
-zero `.rs` files remain in the repo and every C shim stays `<= 220` LOC;
-the iOS project must be regenerated with the pinned xcodegen (2.46.0); Lean
+zero `.rs` files remain in the repo and every C shim stays `<= 220` LOC; Lean
 must pass `turbo-lean --json audit-spec` with no horizontal-packing warnings;
 Android unit tests load the JNI kernel once per JVM, so tests fork per class.
 
-For mobile changes, also run the iOS unit tests (`xcodebuild test` on the
-`SandboxedDashboard` scheme with a simulator) and `./gradlew :app:testDebugUnitTest
-:app:assembleDebug` in `android_dashboard/`. Boot simulators or emulators only
-for the check and shut them down afterwards.
+For Android changes, also run `./gradlew :app:testDebugUnitTest
+:app:assembleDebug` in `android_dashboard/`. Boot emulators only for the check
+and shut them down afterwards.
+
+### Which CI jobs a change runs
+
+`ci/domains.toml` decides, through `scripts/ci_plan.py`, which jobs a pull
+request runs; the `plan` job of `ci.yml`, `kernel-abi.yml`,
+`leanui-parity.yml` and `android-apk.yml` reads it. The rule, enforced by
+`scripts/test_ci_plan.py`:
+
+- Docs-only, Android-only and desktop-UI-only (`orb/src/**`) changes never run
+  the Lean `Test` job or LeanUI `parity`.
+- LeanUI `parity` runs only for `lean/OrbDesktop/**` (LeanUI), the shared Lean
+  kernel (`lean/Orb/**`) and the scripts and reference files the job reads.
+- The Android APK builds only for `android_dashboard/**` and the
+  `shared/orb-spec` fixtures its unit tests read.
+- A path no domain claims, or a change to CI itself, runs everything (fail
+  safe). Pushes to `master` run everything their workflow's push `paths`
+  select; for parity and the APK those filters must match the overlays in
+  `domains.toml`, and the test checks they do.
+
+When you add a directory or a file a job reads, add it to `ci/domains.toml`
+(the planner test fails on any tracked file no domain claims).
 
 ## Execution architecture
 
@@ -185,8 +193,8 @@ missions.
 
 ## Local build resource budget
 
-- Before starting a heavy Lean (`lean`, `lake`, `turbo-lean`) or native mobile (`xcodebuild`, `gradle`) build, check for active builds across **all worktrees**, not just this checkout:
-  `pgrep -lx "lean|lake|turbo-lean|xcodebuild|java"` (`pgrep -f` with the pattern inside your own command line matches itself).
+- Before starting a heavy Lean (`lean`, `lake`, `turbo-lean`) or native Android (`gradle`) build, check for active builds across **all worktrees**, not just this checkout:
+  `pgrep -lx "lean|lake|turbo-lean|java"` (`pgrep -f` with the pattern inside your own command line matches itself).
 - Run one heavy build at a time on this 16 GB Mac. Wait for an existing build; do not terminate another agent's work or silently offload it remotely.
 - Prefer `turbo-lean build --project-dir <pkg> --jobs 2` (via `scripts/build_orb_bins.sh --only <bin>`) over raw `lake build`: `turbo-lean` caches module artifacts across incremental edits and bounds peak memory. Keep Lakefiles parseable by `turbo-lean` (keep `moreLinkArgs` expressions single-line).
 - For routine UI-only desktop updates, use `./scripts/orb_desktop_dev.sh` (HMR) or `./scripts/orb_desktop_dev.sh --ui-only --install` (`~10 s`) instead of rebuilding Lean binaries.
@@ -490,7 +498,7 @@ Orb follows the **"Lean Decides, Rust Does"** boundary across the control plane,
    - `crates/orb-spec/build.rs` compiles the verified unboxed C-ABI artifact `shared/orb-spec/cabi/orb_kernel_unboxed.c` directly with `cc -O3 -fPIC` into `liborb_spec_cabi.a` (zero `lean`, `lake`, or `elan` invocation during `cargo build` or Docker image builds), and verifies via `nm` that all `orb_*` and `leansys_*` exports recorded in `shared/orb-spec/kernel_abi.json` are defined (`T`) with `0` undefined runtime symbols. Setting `ORB_VERIFY_LEAN=1` additionally triggers source verification via `turbo-lean build --project-dir lean` (native Rust module DAG builder) or direct `lean` invocation.
    - When modifying `lean/Orb/Kernel.lean`, `lean/Orb/Spec.lean`, or `crates/orb-spec/src/lib.rs`, regenerate the unboxed C artifact via `python3 scripts/gen_orb_kernel_unboxed.py` (which uses `turbo-lean build --project-dir lean` and `lean-sys` at `v4.35.0`), check ABI bindings via `python3 scripts/gen_kernel_bindings.py --check`, and verify `turbo-lean --json audit-spec lean/Orb/Spec.lean` reports `vacuous_specs == 0`, `trivial_specs == 0`, and `horizontal_packing_warnings == []`; use the audit output as the current spec inventory.
    - Conversation scrolling in Orb Desktop (main missions, cloud conversations, and `/btw` side conversations) follows `lean/Orb/Scroll.lean` (follow the bottom when pinned, keep the top-of-viewport anchor otherwise, passive `scrollEvent`s during geometry changes never flip pinning, idempotent anchor correction), compiled into the shared C-ABI / WASM surface (`orb_scroll_policy_gap`, `orb_scroll_policy_correct`, `orb_scroll_policy_step`, and `orb_wire_scroll_slice_step`): `orb/src/mission/scrollPolicy.ts` routes scroll decisions through `orb_kernel.wasm` and is checked against `shared/orb-spec/fixtures/scroll-policy.json`, generated from the Lean definitions by `python3 scripts/gen_scroll_fixtures.py` (`--check` in CI). `pinnedScroll.ts` is the only owner of a conversation's scroll position; other layout code (`VirtualTurns`, `FilePanel` divider drags) queries `scrollKeeper(el)` / `isScrollPinned(el)` instead of moving `scrollTop`.
-   - Streaming replies follow `lean/Orb/Stream.lean`: deltas are coalesced to one render per frame without loss, and the Markdown block parser re-parses only the open tail after the committed prefix (the last blank line outside every code fence; proved stable under appends and resumable) with bounded open-tail checkpointing (`orb_stream_bounded_commit_step`, `orb_wire_stream_slice_step` in `orb_kernel.wasm` / `liborb_spec_cabi.a`). iOS mirrors block scanning in `OrbStreamText.swift`, checked against `shared/orb-spec/fixtures/stream-commit.json` (`python3 scripts/gen_stream_fixtures.py`, `--check` in CI). Cost specs (§3-4) bound the work: bytes re-parsed per stream = committed length + tails (`incCost_eq`, linear), the parse cache is a text-keyed LRU that evicts only its oldest entry (`OrbTextCache`), at most one render per frame; their counters are checked on iOS and Android against `stream-cost.json` (`python3 scripts/gen_stream_cost_fixtures.py`).
+   - Streaming replies follow `lean/Orb/Stream.lean`: deltas are coalesced to one render per frame without loss, and the Markdown block parser re-parses only the open tail after the committed prefix (the last blank line outside every code fence; proved stable under appends and resumable) with bounded open-tail checkpointing (`orb_stream_bounded_commit_step`, `orb_wire_stream_slice_step` in `orb_kernel.wasm` / `liborb_spec_cabi.a`). Android mirrors block scanning in `OrbStreamText.kt`, checked against `shared/orb-spec/fixtures/stream-commit.json` (`python3 scripts/gen_stream_fixtures.py`, `--check` in CI). Cost specs (§3-4) bound the work: bytes re-parsed per stream = committed length + tails (`incCost_eq`, linear), the parse cache is a text-keyed LRU that evicts only its oldest entry (`OrbTextCache`), at most one render per frame; their counters are checked on Android against `stream-cost.json` (`python3 scripts/gen_stream_cost_fixtures.py`).
 
 ## Debugging deployed instances
 

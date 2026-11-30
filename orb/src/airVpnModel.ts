@@ -1,5 +1,5 @@
-/** Shared AirVPN settings model mirrored on iOS (`OrbAirVpnModel` in
- * `OrbAdminSettings.swift`) and Android (`OrbAirVpnModel` in `OrbAdminSettings.kt`),
+/** Shared AirVPN settings model mirrored on Android (`OrbAirVpnModel` in
+ * `OrbAdminSettings.kt`),
  * tested against `shared/orb-spec/fixtures/airvpn-settings.json`. */
 
 export interface AirVpnTunnelSummary {

@@ -6,9 +6,6 @@
     "class": "sh.sandboxed.dashboard.orb.OrbKernel",
     "include": "../../../shared/orb-spec/cabi/orb_kernel.h"
   },
-  "swift": {
-    "path": "ios_dashboard/SandboxedDashboard/Orb/OrbKernelGenerated.swift"
-  },
   "kotlin": {
     "path": "android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbKernel.kt"
   },

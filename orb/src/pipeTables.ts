@@ -5,7 +5,7 @@
  * rows into one paragraph. `normalizeLoosePipeTables` rewrites such blocks
  * into GFM tables before parsing.
  *
- * Shared with iOS (OrbPipeTables.swift) and Android (OrbPipeTables.kt); the
+ * Shared with Android (OrbPipeTables.kt); the
  * rules and cases live in shared/orb-spec/fixtures/loose-pipe-tables.json.
  *
  * - Outside code fences, a candidate row has no `|` inside an inline code

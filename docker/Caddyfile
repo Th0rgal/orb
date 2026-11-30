@@ -6,7 +6,7 @@
 :80 {
 	handle / {
 		header Content-Type "text/plain; charset=utf-8"
-		respond "Orb Core API is running. Connect with Orb on desktop, iOS, or Android." 200
+		respond "Orb Core API is running. Connect with Orb on desktop or Android." 200
 	}
 
 	# API, /v1 proxy, WebSocket, and remote-access endpoints → Rust backend

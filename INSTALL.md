@@ -2,7 +2,7 @@
 
 > **Note:** **Orb** (`orb.thomas.md`) is the new name of the project. `sandboxed.sh` (formerly Open Agent) is the former name and is now the Rust backend (`sandboxed-sh`, `sandboxed-node`, `sandboxed-mcp`) to the Orb clients.
 
-There are two ways to install the `sandboxed.sh` backend server, which powers **Orb Desktop** (`orb/`), **Orb iOS** (`ios_dashboard/`), and **Orb Android** (`android_dashboard/`):
+There are two ways to install the `sandboxed.sh` backend server, which powers **Orb Desktop** (`orb/`) and **Orb Android** (`android_dashboard/`):
 
 ## 1. Docker (Recommended for Quick Start)
 

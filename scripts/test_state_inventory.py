@@ -406,7 +406,7 @@ class StateInventoryTests(unittest.TestCase):
 
 PERSISTENCE_PATH = ROOT / "docs/specs/client-persistence.md"
 
-# A minimal three-platform client tree: each rule file and one choke point that filters.
+# A minimal two-platform client tree: each rule file and one choke point that filters.
 _MINI_SOURCES = {
     "orb/src/persistableState.ts": "export function persistableMissionRows<T>(rows: T[]): T[] { return rows; }\n",
     "orb/src/persistentCache.ts": (
@@ -414,17 +414,6 @@ _MINI_SOURCES = {
         "export async function savePersistedSidebar(scope: string, payload: { missions: unknown[] }): Promise<void> {\n"
         "  const missions = persistableMissionRows(payload.missions);\n"
         "  await invoke('ui_cache_put', { key: scope, raw: JSON.stringify(missions) });\n"
-        "}\n"
-    ),
-    "ios_dashboard/SandboxedDashboard/Orb/OrbCore.swift": (
-        "enum OrbPersistable {\n"
-        "    static func persistableMissionRows(_ rows: [OrbJSON]) -> [OrbJSON] { rows }\n"
-        "}\n"
-        "enum OrbDisk {\n"
-        "    static func save(_ value: OrbJSON, key: String) throws {\n"
-        "        let rows = OrbPersistable.persistableMissionRows(value.items)\n"
-        "        try data(rows).write(to: url(key))\n"
-        "    }\n"
         "}\n"
     ),
     "android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbPersistable.kt": (
@@ -445,7 +434,6 @@ _MINI_SOURCES = {
 _MINI_TABLE = """| platform | file | store | mission_rows | writer | filter |
 | --- | --- | --- | --- | --- | --- |
 | desktop | `orb/src/persistentCache.ts` | sidebar | yes | `savePersistedSidebar` | `persistableMissionRows` |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbCore.swift` | disk | yes | `OrbDisk.save` | `persistableMissionRows` |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbCore.kt` | disk | yes | `OrbDisk.write` | `persistableMissionRows` |
 """
 
@@ -467,7 +455,7 @@ class ClientPersistenceInventoryTests(unittest.TestCase):
 
     def test_mini_repository_passes(self) -> None:
         root = self._mini_repo(_MINI_SOURCES)
-        self.assertEqual(len(checker.validate_persistence_inventory(_MINI_TABLE, root)), 3)
+        self.assertEqual(len(checker.validate_persistence_inventory(_MINI_TABLE, root)), 2)
 
     def test_rejects_a_mission_row_writer_that_skips_the_filter(self) -> None:
         # The PR #2354 shape: the sidebar is written with rows nobody filtered.
@@ -517,10 +505,10 @@ class ClientPersistenceInventoryTests(unittest.TestCase):
 
     def test_owner_qualified_writer_finds_the_right_definition(self) -> None:
         source = (
-            "enum Keychain { static func save(_ d: Data) { SecItemAdd(d) } }\n"
-            "enum OrbDisk { static func save(_ v: OrbJSON) { let r = OrbPersistable.persistableMissionRows(v.items); try r.write(to: u) } }\n"
+            "object Keychain { fun save(d: ByteArray) { store(d) } }\n"
+            "object OrbDisk { fun save(v: List<Any?>) { val r = OrbPersistable.persistableMissionRows(v); f.writeText(r) } }\n"
         )
-        scan = checker.PERSISTENCE_PLATFORMS["ios"]
+        scan = checker.PERSISTENCE_PLATFORMS["android"]
         self.assertNotIn("persistableMissionRows", checker.writer_body(source, scan.def_re, "save") or "")
         self.assertIn("persistableMissionRows", checker.writer_body(source, scan.def_re, "OrbDisk.save") or "")
 

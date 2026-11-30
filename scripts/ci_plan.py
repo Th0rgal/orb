@@ -38,6 +38,8 @@ def load_domains(path=DOMAINS):
     for d in domains:
         if not d.get("full") and "jobs" not in d:
             raise ValueError(f"domain {d['name']!r} needs `jobs` or `full = true`")
+        if d.get("overlay") and (d.get("full") or not d.get("jobs")):
+            raise ValueError(f"overlay domain {d['name']!r} needs `jobs` and cannot be `full`")
     return domains
 
 
@@ -48,11 +50,21 @@ def all_jobs(domains):
     return sorted(jobs)
 
 
+def _matches(path, domain):
+    return any(fnmatch.fnmatchcase(path, pat) for pat in domain["paths"])
+
+
 def claim(path, domains):
+    """The first non-overlay domain matching `path`: the one that owns it."""
     for d in domains:
-        if any(fnmatch.fnmatchcase(path, pat) for pat in d["paths"]):
+        if not d.get("overlay") and _matches(path, d):
             return d
     return None
+
+
+def overlays(path, domains):
+    """Overlay domains add their jobs to any path they match, owned or not."""
+    return [d for d in domains if d.get("overlay") and _matches(path, d)]
 
 
 def plan(paths, domains, event="pull_request", ref="", force_reason=None):
@@ -65,8 +77,11 @@ def plan(paths, domains, event="pull_request", ref="", force_reason=None):
     if event == "push" and ref in FULL_REFS:
         reasons.append(f"push to {ref} runs everything")
 
-    claimed, unclaimed, jobs = {}, [], set(ALWAYS)
+    claimed, overlaid, unclaimed, jobs = {}, {}, [], set(ALWAYS)
     for p in paths:
+        for o in overlays(p, domains):
+            overlaid.setdefault(o["name"], []).append(p)
+            jobs.update(o["jobs"])
         d = claim(p, domains)
         if d is None:
             unclaimed.append(p)
@@ -86,6 +101,7 @@ def plan(paths, domains, event="pull_request", ref="", force_reason=None):
         "jobs": selected,
         "skipped": sorted(set(all_jobs(domains)) - set(selected)),
         "domains": {k: sorted(v) for k, v in sorted(claimed.items())},
+        "overlays": {k: sorted(v) for k, v in sorted(overlaid.items())},
         "unclaimed": sorted(unclaimed),
         "changed": len(paths),
     }
@@ -122,7 +138,7 @@ def tree_inputs(head="HEAD", domains=None, root=ROOT):
     tree = subprocess.check_output(
         ["git", "rev-parse", f"{head}^{{tree}}"], cwd=root, text=True).strip()
     entries = subprocess.check_output(["git", "ls-tree", "-rz", tree], cwd=root)
-    grouped = {d["name"]: [] for d in domains}
+    grouped = {d["name"]: [] for d in domains if not d.get("overlay")}
     build = []
     desktop_build = []
     for entry in entries.split(b"\0"):
@@ -322,6 +338,9 @@ def summary_markdown(result, report_only):
     if result["domains"]:
         lines += ["", "Domains: " + ", ".join(
             f"`{k}` ({len(v)})" for k, v in result["domains"].items())]
+    if result.get("overlays"):
+        lines += ["", "Overlays: " + ", ".join(
+            f"`{k}` ({len(v)})" for k, v in result["overlays"].items())]
     if result["unclaimed"]:
         lines += ["", "Unclaimed (add them to `ci/domains.toml`):", ""]
         lines += [f"- `{p}`" for p in result["unclaimed"][:50]]

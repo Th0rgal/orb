@@ -2,7 +2,7 @@
 """Validate docs/specs/state-machine-inventory.md, .sandboxed/validation.toml and the
 client persistence inventory (docs/specs/client-persistence.md).
 
-The persistence check scans desktop (orb/src), iOS and Android sources for writes
+The persistence check scans desktop (orb/src) and Android sources for writes
 to persistent storage. Every file that writes must be inventoried, and every
 writer that can hold mission rows must call the shared `persistableMissionRows`
 rule (directly or through a filter that does), so optimistic client state (a
@@ -578,13 +578,6 @@ PERSISTENCE_PLATFORMS: dict[str, PlatformScan] = {
         writes=(r"\.setItem\(", r"indexedDB\.open\(", r"[\"']ui_cache_put"),
         def_re=r"\bfunction\s+{name}\b",
         rule_file="orb/src/persistableState.ts",
-    ),
-    "ios": PlatformScan(
-        roots=("ios_dashboard/SandboxedDashboard", "ios_dashboard/OrbLiveActivity"),
-        exts=(".swift",),
-        writes=(r"\.write\(to:", r"UserDefaults[^\n]*\.set\(", r"\.set\([^\n]*forKey:", r"createFile\(atPath"),
-        def_re=r"\bfunc\s+{name}\b",
-        rule_file="ios_dashboard/SandboxedDashboard/Orb/OrbCore.swift",
     ),
     "android": PlatformScan(
         roots=("android_dashboard/app/src/main",),

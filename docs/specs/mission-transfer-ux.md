@@ -131,7 +131,7 @@ when the source was woken again) is specified in
 ## Client parity
 
 - **Orb desktop (`orb/`)**: implemented in this change.
-- **iOS (`ios_dashboard/`) & Android (`android_dashboard/`)**: tracked gap for
+- **Android (`android_dashboard/`)**: tracked gap for
   follow-up parity on deferred source archiving and process-launch error
   classification; backend `stdin` prompt transport (`PR #1406`) already protects
   mobile-initiated OpenCode transfers from `E2BIG` on updated Core servers.

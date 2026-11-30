@@ -9,20 +9,13 @@ export function ArchitectureDiagram() {
           <span className="orb-arch-badge orb-arch-badge-blue">Clients &amp; Coordinator</span>
           <span className="orb-arch-tier-sub">Every surface shares the same project roster and live event stream</span>
         </div>
-        <div className="orb-arch-grid orb-arch-grid-4">
+        <div className="orb-arch-grid orb-arch-grid-3">
           <div className="orb-arch-node">
             <div className="orb-arch-node-title">
               <span className="orb-arch-dot orb-arch-dot-blue" />
               Orb Desktop
             </div>
             <div className="orb-arch-node-meta">macOS · Tauri + SolidJS</div>
-          </div>
-          <div className="orb-arch-node">
-            <div className="orb-arch-node-title">
-              <span className="orb-arch-dot orb-arch-dot-blue" />
-              Orb iOS
-            </div>
-            <div className="orb-arch-node-meta">iPhone &amp; iPad · SwiftUI</div>
           </div>
           <div className="orb-arch-node">
             <div className="orb-arch-node-title">
@@ -76,7 +69,7 @@ export function ArchitectureDiagram() {
               <code>opencode</code>, or <code>grok</code> directly in your repo
             </li>
             <li>
-              <strong>Durable Outbox:</strong> Queues turns offline and mirrors transcripts to Core so iOS stays in sync
+              <strong>Durable Outbox:</strong> Queues turns offline and mirrors transcripts to Core so Android stays in sync
             </li>
             <li>
               <strong>Shared Context:</strong> Syncs <code>@context</code> files and native{" "}
@@ -132,40 +125,6 @@ export function ArchitectureDiagram() {
           </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-export function IosShowcase() {
-  return (
-    <div className="orb-ios-showcase">
-      <figure className="orb-ios-card">
-        <div className="orb-ios-frame">
-          <img
-            src="/images/orb-ios-projects.webp"
-            alt="Orb iOS Projects list"
-            loading="lazy"
-          />
-        </div>
-        <figcaption>
-          <strong>Projects &amp; Unread Activity</strong>
-          <span>Jump between active repositories, controllers, and unread turns on iPhone.</span>
-        </figcaption>
-      </figure>
-
-      <figure className="orb-ios-card">
-        <div className="orb-ios-frame">
-          <img
-            src="/images/orb-ios.webp"
-            alt="Orb iOS live mission transcript"
-            loading="lazy"
-          />
-        </div>
-        <figcaption>
-          <strong>Live Mission Transcript</strong>
-          <span>Inspect tool folds, file links, and send follow-up instructions from anywhere.</span>
-        </figcaption>
-      </figure>
     </div>
   );
 }

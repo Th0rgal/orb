@@ -5,7 +5,7 @@
  * line-initial fence checks (`trimmed.startsWith("```")`) to miss the opening
  * fence and treat the closing ` ``` ` as opening a new unclosed code block.
  *
- * Shared with iOS (OrbCodeFences.swift) and Android (OrbCodeFences.kt); rules
+ * Shared with Android (OrbCodeFences.kt); rules
  * and test cases live in shared/orb-spec/fixtures/glued-code-fences.json.
  */
 

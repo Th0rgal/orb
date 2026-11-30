@@ -25,7 +25,7 @@ class CoverageRegistryTests(unittest.TestCase):
             "theorems": ["LeanSys.Spec.invented_sound"],
             "model": "Orb.Kernel.invented",
             "authoritative_callers": ["src/comment_only.rs"],
-            "adapter_tests": ["generated_wrapper.swift"],
+            "adapter_tests": ["generated_wrapper.kt"],
             "status": "authoritative",
             "blockers": [],
         }.items():

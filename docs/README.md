@@ -4,24 +4,18 @@
 
 ![Orb on macOS](../screenshots/orb-desktop.webp)
 
-<p align="center">
-  <img src="../screenshots/orb-ios-projects.webp" width="240" alt="Orb on iOS Projects" />
-  &nbsp;&nbsp;&nbsp;
-  <img src="../screenshots/orb-ios.webp" width="240" alt="Orb on iOS Conversation" />
-</p>
-
 ---
 
 ## 1. Quick Start & Installation
 
-- **[Getting Started](getting-started.md)** — Connect Orb (desktop, iOS & Android) to your backend, configure subscriptions/harnesses, and launch your first agent.
+- **[Getting Started](getting-started.md)** — Connect Orb (desktop & Android) to your backend, configure subscriptions/harnesses, and launch your first agent.
 - **[Docker Installation](install-docker.md)** — Run the Core backend and pre-installed CLIs in a single container.
 - **[Native Ubuntu 24.04 Installation](install-native.md)** — Bare-metal systemd setup with `systemd-nspawn` containers, `missions.slice` cgroups, and optional private networking. See [Lean-Mesh](LEAN_MESH.md) for the deployed fleet.
 
 ## 2. Orb Client & Mission Capabilities
 
 - **[Orb Desktop (`../orb/README.md`)](../orb/README.md)** — Tauri v2 + SolidJS macOS app, keyboard shortcuts, local voice input, and browser tests.
-- **[Orb iOS (`../ios_dashboard/README.md`)](../ios_dashboard/README.md)** — Native SwiftUI iOS client (`SandboxedDashboard/Orb`), synced project colors, transcripts, and settings.
+- **[Orb Android (`../android_dashboard/README.md`)](../android_dashboard/README.md)** — Native Jetpack Compose Android client. The iOS app is discontinued.
 - **[Shared Project Context & Offline Local Starts](ORB_PROJECT_CONTEXT.md)** — Bi-directionally synced `@context` directories and offline local mission creation (`~/.orb/local-origins/`).
 - **[Project Skills](PROJECT_SKILLS.md)** — Synchronized per-project `skills/<name>/SKILL.md` discovery across Codex, Claude Code, Antigravity, OpenCode, and Grok.
 - **[Native Plan Mode (`/plan`)](ORB_PLAN_MODE.md)** — Interactive planning with native question/approval cards and checklist progress tracking.
@@ -70,7 +64,7 @@
 - **[Streaming Contract](STREAMING.md)** — Canonical SSE, WebSocket, and historical event replay contract.
 - **[Workspace API](WORKSPACE_API.md)** — Workspace CRUD, container builds, command execution, and diagnostics.
 - **[Backend API](BACKEND_API.md)** — Harness discovery and configuration endpoints.
-- **[Capability Matrix](CAPABILITY_MATRIX.md)** — CI-enforced feature parity across API, Orb Desktop, iOS, and Android (`capabilities/matrix.v1.json`).
+- **[Capability Matrix](CAPABILITY_MATRIX.md)** — CI-enforced feature parity across API, Orb Desktop, and Android (`capabilities/matrix.v1.json`).
 
 ---
 

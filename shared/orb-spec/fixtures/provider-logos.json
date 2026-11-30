@@ -1,5 +1,5 @@
 {
-  "description": "resolveProviderBrand(type, name): maps an inference or cloud provider (type + optional display name) to its bundled brand mark key across Orb desktop (orb/src/ProviderLogo.tsx), iOS (OrbProviderLogo.assetName in OrbProvidersSettings.swift), and Android (resolveProviderBrandKey in OrbSfIcons.kt). Custom OpenAI-compatible gateways (type = 'custom') resolve known brands from their display name (such as Ethereum Foundation / EF -> 'ethereum' and Particle / Particle AI -> 'particle') while keeping unknown custom endpoints on the generic plug/CPU fallback (null).",
+  "description": "resolveProviderBrand(type, name): maps an inference or cloud provider (type + optional display name) to its bundled brand mark key across Orb desktop (orb/src/ProviderLogo.tsx) and Android (resolveProviderBrandKey in OrbSfIcons.kt). Custom OpenAI-compatible gateways (type = 'custom') resolve known brands from their display name (such as Ethereum Foundation / EF -> 'ethereum' and Particle / Particle AI -> 'particle') while keeping unknown custom endpoints on the generic plug/CPU fallback (null).",
   "cases": [
     { "name": "Ethereum Foundation custom provider", "type": "custom", "providerName": "Ethereum Foundation", "expected": "ethereum" },
     { "name": "EF shorthand custom provider", "type": "custom", "providerName": "EF", "expected": "ethereum" },

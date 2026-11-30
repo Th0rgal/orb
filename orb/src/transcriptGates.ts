@@ -2,8 +2,7 @@
  * Verified cross-client transcript safety gates (`lean/Orb/Transcript.lean`,
  * checked against `shared/orb-spec/fixtures/transcript-gates.json`).
  *
- * Mirrored on iOS (`OrbTranscriptGates` in `OrbPipeTables.swift`) and Android
- * (`OrbTranscriptGates.kt`).
+ * Mirrored on Android (`OrbTranscriptGates.kt`).
  */
 
 export const MAX_LATEX_SPAN_CHARS = 8192;

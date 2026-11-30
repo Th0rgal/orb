@@ -1,7 +1,7 @@
 import { useMDXComponents as getDocsMDXComponents } from "nextra-theme-docs";
 import type { ReactNode } from "react";
 import { OrbHero } from "./components/OrbHero";
-import { ArchitectureDiagram, IosShowcase, DesktopShowcase } from "./components/DocVisuals";
+import { ArchitectureDiagram, DesktopShowcase } from "./components/DocVisuals";
 
 const docsComponents = getDocsMDXComponents();
 
@@ -41,7 +41,6 @@ export const useMDXComponents = (components?: Record<string, unknown>) => ({
   Badge,
   OrbHero,
   ArchitectureDiagram,
-  IosShowcase,
   DesktopShowcase,
   ...(components || {}),
 });

@@ -1,5 +1,5 @@
 {
-  "description": "Cross-client Background Sync policy shared by Desktop (orb/src/backgroundSync.ts), iOS (OrbBackgroundSync.swift), and Android (OrbBackgroundSync.kt).",
+  "description": "Cross-client Background Sync policy shared by Desktop (orb/src/backgroundSync.ts) and Android (OrbBackgroundSync.kt).",
   "constants": {
     "maxWarmMissions": 12,
     "maxPayloadBytes": 4096,

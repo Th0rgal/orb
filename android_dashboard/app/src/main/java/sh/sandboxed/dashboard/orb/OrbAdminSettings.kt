@@ -85,7 +85,7 @@ import kotlin.math.roundToInt
 
 /**
  * Android parity for Models (`Fallback Chains`, `API Keys`) and Agents (`Skills`, `Assistant`)
- * matching `OrbAdminSettings.swift` and desktop settings panels.
+ * matching the desktop settings panels.
  */
 object OrbAdminFormatting {
     fun cleanKeyTitle(raw: String): String {

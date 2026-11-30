@@ -2,7 +2,7 @@
 # For AI Agents and LLMs
 # https://orb.thomas.md (formerly https://sandboxed.sh)
 
-> Orb: All your AI providers, machines, and agent harnesses in one place. Connect subscriptions, API keys, and your own hardware to your machines and orchestrate AI coding agents (Claude Code, Codex, Antigravity (`agy`), OpenCode, and Grok) and cloud agents (Hermes, Grok Bot, Cursor Cloud) on macOS, iOS, and Web.
+> Orb: All your AI providers, machines, and agent harnesses in one place. Connect subscriptions, API keys, and your own hardware to your machines and orchestrate AI coding agents (Claude Code, Codex, Antigravity (`agy`), OpenCode, and Grok) and cloud agents (Hermes, Grok Bot, Cursor Cloud) on macOS, Linux, Android, and Web.
 > Note: `sandboxed.sh` is the former name of the project and is now the Rust backend (`sandboxed-sh`) to the Orb clients.
 
 ## How to Access Documentation as Raw Markdown
@@ -18,7 +18,7 @@ All pages are available as raw markdown:
 
 ### Getting Started
 - `/index.md`: Overview of Orb + sandboxed.sh, the three execution modes, and architecture
-- `/getting-started.md`: Connecting Orb on macOS and iOS, scanning local agents, and configuring CLIProxyAPI subscriptions
+- `/getting-started.md`: Connecting Orb on desktop and Android, scanning local agents, and configuring CLIProxyAPI subscriptions
 - `/setup.md`: Native Ubuntu 24.04 and Docker server deployment
 - `/install-docker.md`: Docker Compose quick start and `systemd-nspawn` container setup
 - `/first-mission.md`: Live mission steering, `/plan`, `/goal`, `/btw` side agents, wake-ups, and machine transfer

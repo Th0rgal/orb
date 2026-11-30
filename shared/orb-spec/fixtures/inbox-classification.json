@@ -1,5 +1,5 @@
 {
-  "description": "Cross-client Inbox section classification (Desktop orb/src/inboxModel.ts, iOS OrbInbox.swift, Android OrbInbox.kt). Needs You is reserved for real blockers: a pending interaction, blocked, failed, not_feasible, or an awaiting_user/waiting_user turn whose latest assistant summary is an explicit question (trimmed text ends with '?'). Ordinary finished turns are Ready. 'archiveRead' lists the ids 'Archive read' acknowledges: Ready items that are not unread.",
+  "description": "Cross-client Inbox section classification (Desktop orb/src/inboxModel.ts, Android OrbInbox.kt). Needs You is reserved for real blockers: a pending interaction, blocked, failed, not_feasible, or an awaiting_user/waiting_user turn whose latest assistant summary is an explicit question (trimmed text ends with '?'). Ordinary finished turns are Ready. 'archiveRead' lists the ids 'Archive read' acknowledges: Ready items that are not unread.",
   "classification": [
     { "name": "plain finished turn is ready", "status": "awaiting_user", "interaction": false, "summary": "Fixed the scroll container height.", "expected": "ready" },
     { "name": "waiting_user plain turn is ready", "status": "waiting_user", "interaction": false, "summary": "Finished the turn and is waiting for your follow-up.", "expected": "ready" },

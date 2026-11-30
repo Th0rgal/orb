@@ -3,8 +3,8 @@
 ## Scope
 
 Moving one or more missions (conversations), folders, or subfolders inside a
-project or across projects across Core (`src/`), Orb desktop (`orb/`), iOS
-(`ios_dashboard/`), and Android (`android_dashboard/`).
+project or across projects across Core (`src/`), Orb desktop (`orb/`), and Android
+(`android_dashboard/`).
 
 Machine transfers (`POST /api/control/missions/:id/machine-transfer`) are
 separate and governed by [ORB_MISSION_TRANSFER.md](../ORB_MISSION_TRANSFER.md).

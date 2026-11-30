@@ -1,6 +1,8 @@
 # CI & test refactor proposal
 
-Status: proposal (2026-11-12). Nothing implemented yet.
+Status: proposal (2026-11-12). Nothing implemented yet. Since then the iOS
+client and `ios-build.yml` were removed (2026-11-30); the iOS rows below are
+history.
 
 ## What CI does today (and wastes)
 
@@ -38,12 +40,12 @@ changed. Unknown paths ⇒ full (fail closed).
 | Domain | Paths (sketch) | Jobs |
 | --- | --- | --- |
 | `docs` | `docs/**/*.md`, `*.md`, `docs-site/**` | docs-site build only |
-| `kernel` | `lean/Orb/**`, `lean/audit/**`, `lean/LeanMesh/**`, `shared/orb-spec/cabi/**`, `scripts/gen_*`, `scripts/*kernel*` | kernel-abi, + downstream `lean_bins`, `orb_web`, `ios`, `android` |
+| `kernel` | `lean/Orb/**`, `lean/audit/**`, `lean/LeanMesh/**`, `shared/orb-spec/cabi/**`, `scripts/gen_*`, `scripts/*kernel*` | kernel-abi, + downstream `lean_bins`, `orb_web`, `android` |
 | `lean_bins` | `lean/Orb{Core,Node,Bin,Client,Locald,NetLeaf}/**`, `scripts/build_orb_bins.sh` | lean-test, harness-contract, policy-lint, desktop-shell, docker |
-| `fixtures` | `shared/orb-spec/fixtures/**` | lean-test (spec-runner), orb-unit, ios, android |
+| `fixtures` | `shared/orb-spec/fixtures/**` | lean-test (spec-runner), orb-unit, android |
 | `orb_web` | `orb/**` (excl. `orb/scripts/build-signer.py`) | orb-unit, orb-browser, orb-performance (perf only if `orb/src/**` or perf config) |
 | `desktop_native` | `linux_shell/**`, `macos_shell/**`, `orb/scripts/build-signer.py` | desktop-shell; macos-shell only for `macos_shell/**` |
-| `ios` / `android` | `ios_dashboard/**` / `android_dashboard/**` | existing mobile jobs |
+| `android` | `android_dashboard/**` | existing mobile jobs |
 | `policy` | `scripts/**` (non-gen), `capabilities/**`, `catalog/**`, `deploy/**`, `docker/**` | policy-lint, capability-matrix, docker |
 
 `fmt` (zero `.rs`, C shim ≤ 220 LOC, call-site lint) always runs; it is seconds.

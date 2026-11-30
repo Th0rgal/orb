@@ -76,7 +76,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Agents › Resources (desktop: Resources.tsx & resourcesModel.ts; iOS: OrbResources.swift).
+ * Agents › Resources (desktop: Resources.tsx & resourcesModel.ts).
  * Conserved Fleet Sankey (Machines / Quota Pools -> Missions) + 1-tap Mission Fast-DAG drilldown,
  * synchronized consumption curve, bottom Timeline bar, and [vCPU / B tok/h | $] unit toggle.
  */

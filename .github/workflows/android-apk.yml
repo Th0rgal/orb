@@ -6,29 +6,48 @@ on:
     tags:
       - "android-v*"
       - "v*"
+    # Pushes: the `android_apk` overlay in ci/domains.toml (checked by
+    # scripts/test_ci_plan.py). Pull requests go through the plan job instead.
     paths:
       - ".github/workflows/android-apk.yml"
       - "android_dashboard/**"
-      - "shared/orb-spec/**"
-      - "lean/Orb/**"
+      - "shared/orb-spec/fixtures/**"
+      - "shared/orb-spec/file-references.json"
+      - "shared/orb-spec/mission-states.json"
+      - "shared/orb-spec/svg-images.json"
   pull_request:
     branches: [master, main]
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - ".github/workflows/android-apk.yml"
-      - "android_dashboard/**"
-      - "shared/orb-spec/**"
-      - "lean/Orb/**"
   workflow_dispatch:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  # Selects this workflow from ci/domains.toml (overlay `android_apk`), like ci.yml's
+  # plan: unknown paths and CI changes still run it (fail safe).
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.plan.outputs.run_wf_android_apk }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - id: plan
+        run: |
+          python3 scripts/ci_plan.py \
+            --event "${{ github.event_name }}" --ref "${{ github.ref }}" \
+            --base "${{ github.event.pull_request.base.sha || github.event.before }}" \
+            --head "${{ github.sha }}" \
+            --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
   build-debug-apk:
     name: Build Debug APK
     runs-on: ubuntu-latest
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    needs: plan
+    if: ${{ !startsWith(github.ref, 'refs/tags/') && needs.plan.outputs.run == 'true' }}
     permissions:
       contents: read
     defaults:

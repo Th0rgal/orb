@@ -36,17 +36,15 @@ Projects organize missions, per-project colors, native skills (`skills/<name>/SK
 - **Keep long work moving**: schedule durable mission wake-ups (`schedule_wakeup`), automatically recover interrupted runs, and **transfer missions across machines** (`Change machine…`) with SHA-256 verified file manifests and Git bundles.
 - **Rich output**: Markdown, syntax-highlighted code, tables, KaTeX math, interactive quizzes, inline images, and clickable workspace file links (`⌘J` / `⌘P`).
 
-Orb for **iOS** connects to the same server: browse projects with synced colors, inspect mission transcripts and activity folds, send follow-ups, edit shared Markdown context, and manage your backend, machines (with a shared SSH address book), and providers.
-
-<IosShowcase />
+The iOS app is discontinued; use Orb Desktop or Orb Android.
 
 ## Bring your subscriptions
 
-Sign in to supported subscription accounts directly from **Providers** in Orb (macOS, web, and iOS) or connect them through **CLIProxyAPI Plus**. When `SANDBOXED_OAUTH_OWNER=cli-proxy` is enabled, CLIProxyAPI owns OAuth token refresh for Anthropic, OpenAI, xAI, Kimi, and Google Antigravity, preventing refresh-token race conditions across processes while Orb lets you inspect live plan and quota status and route model inference.
+Sign in to supported subscription accounts directly from **Providers** in Orb (macOS, web, and Android) or connect them through **CLIProxyAPI Plus**. When `SANDBOXED_OAUTH_OWNER=cli-proxy` is enabled, CLIProxyAPI owns OAuth token refresh for Anthropic, OpenAI, xAI, Kimi, and Google Antigravity, preventing refresh-token race conditions across processes while Orb lets you inspect live plan and quota status and route model inference.
 
 ## Next steps
 
-1. **[Getting Started](/getting-started)**: Connect Orb on macOS and iOS, configure providers, and launch your first agent.
+1. **[Getting Started](/getting-started)**: Connect Orb on desktop and Android, configure providers, and launch your first agent.
 2. **[Server Setup](/setup)** or **[Docker Install](/install-docker)**: Deploy the backend on Linux or Docker.
 3. **[Machines & Workspaces](/workspaces)**: Understand local runs, remote fleet nodes, `systemd-nspawn` containers, and mission transfers.
 4. **[Skills, Context & Library](/library)**: Synchronize project skills, `@context` files, and the Git-backed Library.

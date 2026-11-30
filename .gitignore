@@ -74,13 +74,6 @@ library-template/
 # Local experiments
 vllm-gb10-dgx-spark/
 
-# iOS build artifacts
-ios_dashboard/.build/
-ios_dashboard/build/
-ios_dashboard/**/xcuserdata/
-ios_dashboard/SandboxedDashboard.xcodeproj/*
-!ios_dashboard/SandboxedDashboard.xcodeproj/project.pbxproj
-
 # Android simulator run artifacts
 android_dashboard/test-artifacts/
 .sandboxed-sh/
@@ -93,7 +86,6 @@ orb/playwright-report/
 __pycache__/
 *.pyc
 .env*.local
-/ios_dashboard/OrbModelPackage/.build/
 
 # CI-staged native Lean binaries for Docker's prebuilt builder.
 /docker/prebuilt/

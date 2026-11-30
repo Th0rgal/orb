@@ -96,8 +96,7 @@ data class OrbSoftwareStatus(
 )
 
 /**
- * Pure fleet software inventory & readiness model mirroring `orb/src/softwareInventory.ts`
- * and `ios_dashboard/SandboxedDashboard/Orb/OrbAgentSoftware.swift`.
+ * Pure fleet software inventory & readiness model mirroring `orb/src/softwareInventory.ts`.
  */
 object OrbAgentSoftware {
     fun parseInventory(d: OrbDict): OrbSoftwareInventory? {

@@ -12,7 +12,6 @@ crates/**/.lake/
 docs/
 docs-site/
 orb/
-ios_dashboard/
 android_dashboard/
 *.md
 LICENSE

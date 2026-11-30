@@ -102,8 +102,8 @@ the same call.
 ## Clients
 
 One model and one queue component per platform, with the same names:
-`approvalQueue.ts` + `approvalQueueNotices.tsx` (desktop),
-`OrbApprovalQueue.swift` (iOS), `OrbApprovalQueue.kt` (Android). They label
+`approvalQueue.ts` + `approvalQueueNotices.tsx` (desktop) and
+`OrbApprovalQueue.kt` (Android). They label
 items from `shared/orb-spec/fixtures/approvals.json` (`labels`, `summaries`),
 poll `GET /api/approvals/queue`, approve through `approve-all` (one item is
 its own confirmation; a batch includes critical items only when ticked) and

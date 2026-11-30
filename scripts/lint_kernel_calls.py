@@ -31,14 +31,13 @@ KOTLIN_KERNEL = ROOT / "android_dashboard/app/src/main/java/sh/sandboxed/dashboa
 SCAN_DIRS = [
     "orb/src",
     "android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb",
-    "ios_dashboard/SandboxedDashboard/Orb",
 ]
-SUFFIXES = {".ts", ".tsx", ".kt", ".swift"}
+SUFFIXES = {".ts", ".tsx", ".kt"}
 
 PIPE_FNS = ("gfmPipeRowAdmitted", "leansysGfmPipeRowAdmitted")
 TAG_FNS = ("richTagAdmitted", "leansysRichTagAdmitted")
 CALL = re.compile(r"\b(" + "|".join(PIPE_FNS + TAG_FNS) + r")\s*\(")
-DECL_BEFORE = re.compile(r"(?:\bfun|\bfunc|\bfunction)\s+$")
+DECL_BEFORE = re.compile(r"(?:\bfun|\bfunction)\s+$")
 COUNT = re.compile(r"^([\w.\[\]]+)\.(size|length|count)$")
 SYNTHETIC = re.compile(r"\+\s*\d+\s*$|\b(?:Math\.max|maxOf|max)\s*\(\s*1\s*,")
 STALE_KIND = [
@@ -89,12 +88,6 @@ def split_args(text: str, start: int) -> tuple[list[str], int]:
     return args, i
 
 
-def strip_label(arg: str) -> str:
-    """Drop Swift argument labels (`rowLen: x` -> `x`)."""
-    m = re.match(r"^[A-Za-z_]\w*\s*:\s*(?!:)(.*)$", arg, re.S)
-    return m.group(1).strip() if m else arg
-
-
 def lint_source(rel: str, text: str) -> list[Finding]:
     out: list[Finding] = []
     for m in CALL.finditer(text):
@@ -102,7 +95,7 @@ def lint_source(rel: str, text: str) -> list[Finding]:
             continue
         line = text.count("\n", 0, m.start()) + 1
         raw, _ = split_args(text, m.end())
-        args = [strip_label(a) for a in raw]
+        args = raw
         fn = m.group(1)
         for a in args:
             if SYNTHETIC.search(a):

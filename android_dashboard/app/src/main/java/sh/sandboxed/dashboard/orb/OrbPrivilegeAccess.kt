@@ -7,8 +7,7 @@ import java.time.Instant
  * root, a service deploy or read-only ops on a host, usually for the rest of
  * its session. Approving needs a device signature (BiometricPrompt via
  * [OrbApprovalKey.signedRequest]); Core checks the grant on every command.
- * Labels match desktop `privilegeAccessApi.ts`, iOS `OrbPrivilegeAccess.swift`
- * and `shared/orb-spec/fixtures/privilege-access.json`.
+ * Labels match desktop `privilegeAccessApi.ts` and `shared/orb-spec/fixtures/privilege-access.json`.
  */
 object OrbPrivilegeAccess {
     fun scopeLabel(scope: String?): String = when (scope) {

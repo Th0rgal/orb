@@ -1,7 +1,7 @@
 # Sidebar hierarchy and list membership
 
 Status: normative. Applies to the desktop Orb (`orb/`), and in reduced form to
-iOS (`ios_dashboard/`) and Android (`android_dashboard/`).
+Android (`android_dashboard/`).
 
 **A confirmed rename survives stale reads.** The open conversation and
 project roster can deliver their copies in either order. Once a row has a
@@ -66,7 +66,7 @@ clusters, the restart pattern.
 ### Root causes (with evidence, 2026-10-29 — fork version inversion & idle-worker resurrection)
 
 - **Fork-group leader chosen purely by raw `updated_at`.** `forkLeaders`
-  (`orb/src/missionTree.ts`, `OrbCore.swift`, `OrbCore.kt`) elected the leader
+  (`orb/src/missionTree.ts`, `OrbCore.kt`) elected the leader
   of a `fork-of:` group solely by `activity(m) > activity(best)`, ignoring
   archival/supersession status, live execution status, and fork lineage depth:
   1. During a harness transfer (for example Codex `86d91cc3` -> OpenCode

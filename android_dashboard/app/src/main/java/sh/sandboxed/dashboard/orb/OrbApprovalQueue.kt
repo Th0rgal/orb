@@ -9,7 +9,7 @@ import java.security.MessageDigest
  * `{kind, id, digest}` for each item with one BiometricPrompt; Core admits
  * the batch only when every item is still pending, unchanged and, if
  * critical, confirmed (the Lean `orb_verify_approval` gate). Same names as
- * desktop `approvalQueue.ts` and iOS `OrbApprovalQueue.swift`, checked
+ * desktop `approvalQueue.ts`, checked
  * against `shared/orb-spec/fixtures/approvals.json`.
  */
 object OrbApprovalQueue {

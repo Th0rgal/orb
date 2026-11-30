@@ -27,8 +27,8 @@ form works if Core ever stores it there.
 
 ## Display
 
-One helper set, with the same names on desktop (`orb/src/missionTree.ts`),
-Android (`OrbRow` in `OrbCore.kt`) and iOS (`OrbRow` in `OrbCore.swift`):
+One helper set, with the same names on desktop (`orb/src/missionTree.ts`) and
+Android (`OrbRow` in `OrbCore.kt`):
 
 - `clientPlacementDevice(mission)`: the device id and label, or none for a
   mission that does not run on a client.

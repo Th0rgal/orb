@@ -2,8 +2,8 @@ package sh.sandboxed.dashboard.orb
 
 /**
  * Rewrites loose `a | b | c` pipe rows into GFM tables before Markdown parsing.
- * Desktop parity: orb/src/pipeTables.ts (rules documented there); iOS:
- * OrbPipeTables.swift; cases in shared/orb-spec/fixtures/loose-pipe-tables.json.
+ * Desktop parity: orb/src/pipeTables.ts (rules documented there); cases in
+ * shared/orb-spec/fixtures/loose-pipe-tables.json.
  */
 object OrbPipeTables {
     private val numeric = Regex("^[+\\-−]?[$€£]?[0-9][0-9   ,.']*%?$")

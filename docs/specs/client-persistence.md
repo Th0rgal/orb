@@ -1,14 +1,14 @@
 # Client persistence: optimistic state never reaches disk
 
 Status: enforced by `scripts/check_state_inventory.py` (CI) and the
-`persistable-missions.json` fixture on desktop, iOS and Android.
+`persistable-missions.json` fixture on desktop and Android.
 
 ## Why
 
 PR #2354: an optimistic `pending:` sidebar row was written to the desktop's
 persistent cache by a refresh during a create, restored after a restart, and
 kept forever. The fix filtered at one call site; nothing stopped the next
-caller, or the mobile apps, from writing the same kind of row.
+caller, or the Android app, from writing the same kind of row.
 
 ## Rule
 
@@ -29,11 +29,10 @@ One pure function per platform, same names everywhere:
 | Platform | Rule | Disk choke point |
 | --- | --- | --- |
 | Desktop | `persistableMissionRows`, `isEphemeralMissionRow` in `orb/src/persistableState.ts` | `persistentCache.ts`: `savePersistedSidebar` (and the reader, for rows an older build stored), `savePersistedTranscript` (skips a placeholder id) |
-| iOS | `OrbPersistable.persistableMissionRows` in `OrbCore.swift` | `OrbDisk.save` / `OrbDisk.saveAsync` via `OrbPersistable.persistablePayload` |
 | Android | `OrbPersistable.persistableMissionRows` in `OrbPersistable.kt` | `OrbDisk.write` via `OrbPersistable.persistablePayload` |
 
 The filter sits *inside* the choke point, not at its callers: a caller that
-forgets to filter still writes nothing ephemeral. The mobile payload filter
+forgets to filter still writes nothing ephemeral. The Android payload filter
 handles both shapes a mission list is saved in, a list and Core's
 `{ "missions": [...] }` answer.
 
@@ -43,16 +42,13 @@ next list answer from Core replaces them. Removal of a real row comes only from
 an explicit event (`mission_deleted`) or repeated misses, never from a cache.
 
 Shared fixture: `shared/orb-spec/fixtures/persistable-missions.json` (rows in,
-ids persisted out), read by `orb/tests/client-persistence.test.ts`,
-`ios_dashboard/SandboxedDashboardTests/OrbSharedSpecTests.swift`
-(`OrbPersistableTests`) and
+ids persisted out), read by `orb/tests/client-persistence.test.ts` and
 `android_dashboard/app/src/test/java/sh/sandboxed/dashboard/orb/OrbPersistableTest.kt`.
 
 ## Inventory (checked in CI)
 
 `scripts/check_state_inventory.py` scans the client sources for persistent
-writes (desktop `setItem`, `indexedDB.open`, `ui_cache_put`; iOS
-`.write(to:`, `UserDefaults…set`, `createFile`; Android `.edit()`,
+writes (desktop `setItem`, `indexedDB.open`, `ui_cache_put`; Android `.edit()`,
 `writeText`, `writeBytes`, `FileOutputStream`) and fails when:
 
 - a file that writes is not in the table below (a new persistence site);
@@ -94,25 +90,6 @@ point instead of writing directly.
 | desktop | `orb/src/storage.ts` | generic key/value helper | no | - | - |
 | desktop | `orb/src/theme.ts` | theme preference (localStorage) | no | - | - |
 | desktop | `orb/src/voice.ts` | dictation language (localStorage) | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbCore.swift` | `OrbDisk` read cache and bootstrap lists (Application Support) | yes | `OrbDisk.saveAsync` | `persistablePayload` |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbCore.swift` | `OrbDisk` synchronous writes (Application Support) | yes | `OrbDisk.save` | `persistablePayload` |
-| ios | `ios_dashboard/SandboxedDashboard/ContentView.swift` | last username (UserDefaults) | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbApprovalEnrollment.swift` | enrollment prompt dismissal (UserDefaults) | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbAttachments.swift` | attachment preview temp file | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbBackgroundSync.swift` | sync mode, side-question session ids (UserDefaults) | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbBitwardenSettings.swift` | Bitwarden device id and key | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbClient.swift` | server URL (UserDefaults) | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbConversation+Sync.swift` | file preview temp file | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbDictation.swift` | dictation recording | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbFileService.swift` | downloaded files | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbGitHubSignIn.swift` | GitHub sign-in attempt (UserDefaults) | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbInbox.swift` | Inbox settings, outbox, seen markers (UserDefaults) | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbLegacyCleanup.swift` | one-time purge flag (UserDefaults) | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbLog.swift` | crash and activity markers (UserDefaults) | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbNotifications.swift` | notification settings and signatures (UserDefaults) | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbProjectAppearance.swift` | project colors (UserDefaults) | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbSideQuestion.swift` | side-question harness, model, session (UserDefaults) | no | - | - |
-| ios | `ios_dashboard/SandboxedDashboard/Services/FidoApprovalState.swift` | FIDO approval rules (UserDefaults) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbCore.kt` | `OrbDisk` read cache and bootstrap lists (filesDir) | yes | `OrbDisk.write` | `persistablePayload` |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbApprovals.kt` | approval device id, grants panel state (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbAttachmentsAndImages.kt` | shared file temp copy | no | - | - |

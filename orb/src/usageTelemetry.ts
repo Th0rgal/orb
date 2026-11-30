@@ -3,8 +3,7 @@
  * hub namespace. Nothing is queued unless Core reports telemetry `active`.
  * Events carry identifiers only, never prompts, payloads or secrets; the
  * schemas and enums are `shared/orb-spec/fixtures/usage-telemetry.json`, and
- * iOS (`OrbUsageTelemetry.swift`) and Android (`UsageTelemetry.kt`) use the
- * same names. */
+ * Android (`UsageTelemetry.kt`) uses the same names. */
 import { api } from "./api";
 import { signedApi } from "./deviceApproval";
 

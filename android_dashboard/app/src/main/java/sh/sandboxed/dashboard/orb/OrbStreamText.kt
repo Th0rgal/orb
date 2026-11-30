@@ -14,7 +14,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Streaming reply text, specified by lean/Orb/Stream.lean (checked against
- * shared/orb-spec/fixtures/stream-commit.json in OrbStreamTextTest). iOS: OrbStreamText.swift.
+ * shared/orb-spec/fixtures/stream-commit.json in OrbStreamTextTest).
  *
  * A reply arrives as thousands of 4-character deltas. [OrbLiveText] turns them into one
  * state change per display frame; [OrbStreamCommit] finds the committed Markdown prefix so
@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Pure reducer for the active turn's live intermediate text (`text_op` and `text_delta`),
- * shared with `OrbTurnText` in `OrbStreamText.swift` and desktop `TranscriptReducer`.
+ * shared with desktop `TranscriptReducer`.
  */
 class OrbTurnText {
     data class Bubble(

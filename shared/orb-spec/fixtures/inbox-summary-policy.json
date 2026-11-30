@@ -1,5 +1,5 @@
 {
-  "description": "Cross-client Inbox & AI summary policy shared by Desktop (orb/src/inboxSettings.tsx), iOS (OrbInbox.swift), Android (OrbInbox.kt), and Core (src/api/ask/inbox.rs). Eco quiet period is 3600000 ms (1 hour).",
+  "description": "Cross-client Inbox & AI summary policy shared by Desktop (orb/src/inboxSettings.tsx), Android (OrbInbox.kt), and Core (src/api/ask/inbox.rs). Eco quiet period is 3600000 ms (1 hour).",
   "ecoQuietMs": 3600000,
   "normalization": [
     {

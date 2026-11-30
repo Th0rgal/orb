@@ -2,8 +2,7 @@ import { nativeInvoke } from "./native";
 import { probeHealth, setConnection, transportFetch } from "./api";
 
 /**
- * Shared-model GitHub OAuth sign-in state machine (mirrors `OrbGitHubSignIn.kt`
- * and `OrbGitHubSignIn.swift`).
+ * Shared-model GitHub OAuth sign-in state machine (mirrors `OrbGitHubSignIn.kt`).
  *
  * Binds every callback to the exact server origin and client-generated `state`
  * nonce that initiated it, and verifies the returned JWT against

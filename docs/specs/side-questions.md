@@ -406,13 +406,6 @@ Two invariants prevent both the orphaned recovery answer and the `409` conflict:
   bounded parent delta reads, bounded 20-turn transcript windowing with
   `Load earlier side questions`, cold-load `SideQuestionSkeleton`, conversational-only
   historical terminal thread fetches, and incremental live `view=history` caching).
-- **iOS (`ios_dashboard/SandboxedDashboard/Orb/OrbSideQuestion.swift`, `OrbMermaid.swift`)**:
-  `OrbSideQuestionSheet` shares `OrbFollowUpQueue` (`queue_followup: true`,
-  `Edit`, `Send now`, `Remove`), toolbar `New side session`, automatic
-  `OrbBtwThreads.shouldRotateSession` rotation, bounded 20-turn transcript
-  windowing (`btw.loadEarlier`), `admitMount`-budgeted Mermaid `WKWebView`s,
-  4-way conversational-only terminal thread loading, incremental `sinceSeq` live
-  polling, queued `user_message` isolation, and OpenCode compaction stripping.
 - **Android (`android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbSideAgent.kt`)**:
   `OrbSideAgentSheet` renders multi-turn `/btw` threads with bounded 20-turn
   windowing (`Load earlier side questions`), 4-way conversational-only terminal

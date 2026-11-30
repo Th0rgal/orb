@@ -1,11 +1,11 @@
 ---
 title: Getting Started
-description: Connect Orb on macOS or iOS, configure providers, and launch your first agent
+description: Connect Orb on desktop or Android, configure providers, and launch your first agent
 ---
 
 # Getting Started with Orb
 
-This guide walks you through connecting **Orb** (macOS and iOS) to your **Core** backend, configuring your subscriptions and harnesses, and launching your first coding agent.
+This guide walks you through connecting **Orb** (desktop and Android) to your **Core** backend, configuring your subscriptions and harnesses, and launching your first coding agent.
 
 ## 1. Prerequisites
 
@@ -14,8 +14,8 @@ This guide walks you through connecting **Orb** (macOS and iOS) to your **Core**
    - **Remote Linux server**: e.g., `https://orb.thomas.md` or `https://agent-backend.example.com` (see [Server Setup](/setup))
 2. **Orb Client**:
    - **Desktop (`orb/`)**: Tauri v2 + SolidJS native app (`pnpm install && pnpm tauri dev`)
-   - **iOS App (`ios_dashboard/`)**: SwiftUI app generated via XcodeGen (`xcodegen generate && open SandboxedDashboard.xcodeproj`)
    - **Android App (`android_dashboard/`)**: Jetpack Compose app (`./gradlew :app:assembleDebug`)
+   - The iOS app is discontinued; use Orb Desktop or Orb Android.
 
 <DesktopShowcase
   src="/images/orb-desktop.webp"
@@ -30,14 +30,6 @@ This guide walks you through connecting **Orb** (macOS and iOS) to your **Core**
 1. Open **Settings** (`⌘,`) → **Client**.
 2. Under **Backend**, enter your server URL and dashboard password (or username + password in multi-user mode).
 3. Click **Connect**. Orb stores the connection in local storage and synchronizes your projects, machines, and model catalog.
-
-### On iOS (Orb iOS)
-
-1. Launch **Orb** on your iPhone or iPad.
-2. Enter your **Server URL** and **Password** in the connection sheet, then tap **Connect**.
-3. Tap the profile icon in the top bar at any time to switch servers or inspect **Backend**, **Providers**, and **Machines**.
-
-<IosShowcase />
 
 ## 3. Configure Harnesses & Subscriptions
 
@@ -55,7 +47,7 @@ Local runs use the credentials and sessions already configured on your Mac witho
 
 ### Subscriptions & Inference Providers
 
-Open **Providers** (`⌘4` on macOS, or **Settings → Providers** on iOS) to manage model inference for server and fleet runs:
+Open **Providers** (`⌘4` on macOS) to manage model inference for server and fleet runs:
 
 - **OAuth Subscriptions (CLIProxyAPI Plus)**: Sign in to Anthropic (Claude), OpenAI (Codex/ChatGPT), xAI, Kimi, or Google Antigravity. When `SANDBOXED_OAUTH_OWNER=cli-proxy` is active, CLIProxyAPI owns token refresh and multi-account rotation so parallel missions never race on refresh tokens.
 - **API Keys**: Add standard API keys for OpenRouter, Anthropic, OpenAI, xAI, MiniMax, Z.AI, or Google.

@@ -1,8 +1,7 @@
 /** Settings navigation: five goal-oriented sections, each made of one or more
  * tabs. Tab ids are the page ids `open(...)` has always used, so existing deep
  * links (`routing`, `bitwarden-settings`, …) keep landing on the same panel.
- * iOS (`OrbSettingsNav.swift`) and Android (`SettingsNav.kt`) use the same
- * ids, names and order. */
+ * Android (`SettingsNav.kt`) uses the same ids, names and order. */
 export type SettingsSectionId = "account" | "models" | "agents" | "security" | "notifications";
 export type SettingsTab = { id: string; label: string };
 export type SettingsSection = { id: SettingsSectionId; label: string; subtitle: string; tabs: SettingsTab[] };

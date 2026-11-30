@@ -56,7 +56,7 @@ So: Daybreak was assumed globally. Nothing recorded it per account.
 ### 2. There was no notion of CVP
 
 A case-insensitive search for `cvp`, `cyber verification`, `trusted access` and
-`verified access` in `lean/`, `orb/src`, `docs/`, `ios_dashboard/` and
+`verified access` in `lean/`, `orb/src`, `docs/` and
 `android_dashboard/` finds nothing. The nearest thing is the catalog text for
 `claude-mythos-5-2`: "requires verified organization access"
 (`Control.lean` model catalog, `catalog/snapshots/anthropic-oauth.json`).
@@ -110,8 +110,6 @@ under another: on Core-run missions the token never leaves Core or the sidecar.
 - Desktop: `orb/src/Providers.tsx`, `LiveRow`; row type `AIProvider` in
   `orb/src/api.ts`. Quiet pills use `.p-rank`; per-account settings sit in
   `.p-acc-settings` as `SettingsRow`s (`AlternativeRouterSettings.tsx`).
-- iOS: `OrbProvidersSettings.swift` keeps each row as untyped `OrbJSON` and
-  joins its badges into one subtitle in `status(_:accountHint:)`.
 - Android: `OrbProvidersSettings.kt` keeps each row as `OrbRow` and builds the
   same subtitle in `providerStatusSubtitle`.
 - `GET /api/ai/providers` returns, per account: `id`, `name`, `provider_type`,
@@ -260,13 +258,12 @@ Desktop (`orb/src/accountCyberAccess.ts`, `AccountCyberAccessSetting.tsx`,
 The wording and the view model are fixed by
 `shared/orb-spec/fixtures/account-cyber-access.json`.
 
-iOS and Android (follow-up, not implemented): add the badge word to the
-account subtitle (`status(_:accountHint:)`, `providerStatusSubtitle`) and the
+Android (follow-up, not implemented): add the badge word to the
+account subtitle (`providerStatusSubtitle`) and the
 same row with a switch in the expanded account, mirroring
 `accountCyberAccessView` under the same name and checked against the same
-fixture. It was left out because it needs a build and a version bump on both
-platforms (`CURRENT_PROJECT_VERSION`, `MARKETING_VERSION`, `orbVersionCode`),
-and neither could be built or tested here. Until then a mark set on desktop
+fixture. It was left out because it needs a build and a version bump
+(`orbVersionCode`), and it could not be built or tested here. Until then a mark set on desktop
 takes effect for missions started from mobile, but mobile does not show it.
 
 ## Tests

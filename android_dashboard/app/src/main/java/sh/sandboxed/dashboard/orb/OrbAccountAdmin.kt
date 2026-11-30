@@ -46,7 +46,7 @@ import java.util.UUID
 
 /**
  * Deterministic multipart archive builder and cleanup retention parser, matching
- * desktop `orb/src/accountAdmin.ts` and iOS `OrbBackupArchive` in `OrbGitHubSignIn.swift`.
+ * desktop `orb/src/accountAdmin.ts`.
  */
 object OrbBackupArchive {
     /** Matches `src/api/mission_workspace_gc.rs::DEFAULT_RETENTION_DAYS`. */

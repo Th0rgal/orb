@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerate shared/orb-spec/cabi/orb_kernel_unboxed.c from lean/Orb/Kernel.lean.
 
-The vendored C (Android JNI, iOS, desktop) is the Lean compiler output for
+The vendored C (Android JNI, desktop) is the Lean compiler output for
 Orb.Kernel with the boxed wrappers, forward declarations and module
 initializer removed, and the lean.h scalar primitives replaced by plain C
 macros so it compiles without the Lean runtime.

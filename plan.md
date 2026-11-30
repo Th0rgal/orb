@@ -7,7 +7,7 @@ Status: executable campaign plan grounded in `AGENTS.md`, `docs/TRUSTWORTHY_SHAR
 ## 0. Campaign Mandate & Constraints
 
 ### Primary objective
-Eliminate split-brain state, ad-hoc flag/string protocols, TOCTOU races, and shadow-only formalization across `Th0rgal/orb` (`src/`, `crates/orb-spec/`, `lean/Orb/`, `orb/`, `orb/src-tauri/`, `ios_dashboard/`, `android_dashboard/`) by establishing:
+Eliminate split-brain state, ad-hoc flag/string protocols, TOCTOU races, and shadow-only formalization across `Th0rgal/orb` (`src/`, `crates/orb-spec/`, `lean/Orb/`, `orb/`, `orb/src-tauri/`, `android_dashboard/`) by establishing:
 
 1. **One canonical owner per state** (no competing in-memory maps, duplicate runners, or magic string tags acting as authority).
 2. **One authoritative pure transition function** (`Lean Decides, Rust/Client Does` where pure protocol logic applies; clean single-owner Rust/platform adapters for pure I/O mechanics).
@@ -33,7 +33,7 @@ Eliminate split-brain state, ad-hoc flag/string protocols, TOCTOU races, and sha
 - Cross-client follow-up queue reconciliation, optimistic send retirement by `(id, seq)`, transport epoch/fallback state, transcript patching, scroll policy, and stream block commit.
 - Resource conservation (`ConservedResource`), clock discipline (`ClockDiscipline`), scoped authority (`ScopedAuthority`), and cross-client determinism (`ProjectionStability`).
 
-#### Stays in Rust & platform adapters (`src/`, `orb/`, `orb/src-tauri/`, `ios_dashboard/`, `android_dashboard/`)
+#### Stays in Rust & platform adapters (`src/`, `orb/`, `orb/src-tauri/`, `android_dashboard/`)
 - SQLite transactions, WAL checkpoints, schema migrations, and CAS queries.
 - Filesystem `fsync`/atomic rename, `flock`, process spawning, `systemd-run`/`systemd-nspawn` scopes, and signals.
 - HTTP/WS/SSE sockets, upstream LLM/cloud-provider requests, Bitwarden/OAuth/FIDO/crypto I/O.
@@ -129,7 +129,7 @@ At the boundary of **every** task and wave:
 1. **Worker branch:** Branch off current `origin/master` as `feat/state-<wave>-<shard>`. Commit logically scoped changes (`cargo fmt --all` clean, zero secrets/logs). Push immediately (`git push -u origin feat/state-<wave>-<shard>`).
 2. **Pre-PR rebase & conflict resolution:** Fetch `origin/master`; if `origin/master` advanced, rebase (or merge) onto exact `origin/master`, resolve conflicts cleanly, and re-run the shard's `verification_command` on the resolved head.
 3. **Adversarial review (`writer: false`):** Dispatch an independent `opencode` (`builtin/smart`) read-only reviewer on a distinct track against the exact PR head SHA + diff. Address every concrete finding on the branch and re-verify.
-4. **Integrator merge:** Open PR against `master` (`gh pr create`), wait for **all** required GitHub checks to turn green (`pending` is not green; regenerate `ios_dashboard` with pinned `xcodegen` 2.46.0 and bump mobile versions once per user-visible mobile PR per `AGENTS.md`), merge cleanly (`gh pr merge --squash` or repo convention), pull fresh `master`, refresh warm snapshot if dependencies/hubs changed, and immediately unlock dependent DAG nodes.
+4. **Integrator merge:** Open PR against `master` (`gh pr create`), wait for **all** required GitHub checks to turn green (`pending` is not green; bump the Android version once per user-visible mobile PR per `AGENTS.md`), merge cleanly (`gh pr merge --squash` or repo convention), pull fresh `master`, refresh warm snapshot if dependencies/hubs changed, and immediately unlock dependent DAG nodes.
 
 ---
 
@@ -162,9 +162,9 @@ Every item below must be tracked in `docs/specs/state-machine-inventory.md` (cre
 | **SM-21** | Proxy Pre-Commit, CLIProxy Diff & OAuth Sidecar (`proxy.rs:525-715,3410-4075`, `provider_health.rs:21-216`, `account_limits.rs:26-216`, `cli_proxy_login.rs:18-650`, `oauth_reconcile.rs:73-165`, `concurrency.rs:295-315`) | `first_byte_locked` + 3 health/cooldown layers + directory set-diff login + unlocked `anthropic_rotation_pending.json` + `CoalescedAsyncWriter` | **Critical bugs:** `oauth_reconcile::drain_pending` unlinks newly written rotation file across `await`; `CoalescedAsyncWriter` drops `dirty` flag on transient I/O error; concurrent CLIProxy logins misattribute accounts | **R1**, R4 |
 | **SM-22** | Uploads, Workspaces, MCP Registry, Control MCP & Brokers (`uploads.rs:456-530`, `workspaces.rs:920-961`, `mcp/registry.rs:246-360,1291-1425`, `control_mcp/actions.rs:10-232,531-615`, `approvals.rs`, `secret_broker.rs`, `system.rs:3455-3614`) | Unlocked upload finalization; `ArcSwap` build check-then-set; `McpRegistry` `stdio_processes` vs `states`; `mcp_actions_v1` `reconciliation_required` | **Critical bugs:** `uploads.rs:509-529` deletes `payload.part`/`bitmap.bin` before durable `meta.json`; `workspaces.rs:920-961` TOCTOU admits duplicate builds; `mcp/registry.rs` leaves dead stdio servers `Connected` and leaks children on `tools/list` error | **R1**, R7 |
 | **SM-23** | Desktop Durable Local Message Queue (`orb/src/localMessageQueue.ts:15-95,120-555`) | IndexedDB `QueuedLocalMessage` (`4` states $\times$ 14 optional flags) + tab-local `optimisticallyRemoved` + `WakeupFence` + regex `CONNECTION` retry | Tab-local `optimisticallyRemoved` diverges across multi-window/reload; composite optional flags permit unreachable/stuck combinations | R6 |
-| **SM-24** | Cross-Client Follow-Up Queue & Send Flow (`orb/src/RemoteQueue.tsx:200-251`, `MissionView.tsx:858-869,1085-1280`, `CloudAgents.tsx:226-290`, `OrbSendFlow.swift:35-105`, `OrbSendFlow.kt:26-91`) | Server queue merged with client `pending`/`edits`/`hidden`/`delivered`; 3050ms handover timer; turn-count cloud retirement | **Critical bugs:** `RemoteQueue.tsx:226-244` `DELETE`s tail rows before re-POSTing (data loss on disconnect); `OrbSendFlow.kt` lacks `postedAt`/`seenAfter` guard so `"yes"`/`"continue"` prematurely retires against old turns | **R1**, R6 |
-| **SM-25** | Transcript Reducer & Streaming Renderers (`orb/src/transcriptModel.ts:32-65,285-425`, `missionCache.ts:24-697`, `OrbStreamText.swift`, `OrbStreamText.kt:341-468`) | `WeakMap<StreamItem[], TranscriptReducer>`; dual `pendingReplace`+`pending` in Kotlin (legacy `dashboard/` retired in #1559) | Cloning `StreamItem[]` silently resets reducer dedup/tool state; dual Kotlin stream buffers risk out-of-order block replacement | R6 |
-| **SM-26** | Sticky Client Transport & Tauri Link Latches (`orb/src/stream.ts:349,565`, `orb/src-tauri/src/client_link.rs:94,404,668`, `local_origin.rs:43,312`, `OrbClient.swift:370-423`, `OrbCore.kt:2085,2280-2285`) | 3-strike permanent mobile WS disable; desktop `everReady` WS lock; Tauri process-lifetime `unsupported` & 256-frame ring drop | Transient captive portal/restart permanently disables mobile WS or Tauri journaling until app kill; `local_origin` matches `"409"` prose | R6 |
+| **SM-24** | Cross-Client Follow-Up Queue & Send Flow (`orb/src/RemoteQueue.tsx:200-251`, `MissionView.tsx:858-869,1085-1280`, `CloudAgents.tsx:226-290`, `OrbSendFlow.kt:26-91`) | Server queue merged with client `pending`/`edits`/`hidden`/`delivered`; 3050ms handover timer; turn-count cloud retirement | **Critical bugs:** `RemoteQueue.tsx:226-244` `DELETE`s tail rows before re-POSTing (data loss on disconnect); `OrbSendFlow.kt` lacks `postedAt`/`seenAfter` guard so `"yes"`/`"continue"` prematurely retires against old turns | **R1**, R6 |
+| **SM-25** | Transcript Reducer & Streaming Renderers (`orb/src/transcriptModel.ts:32-65,285-425`, `missionCache.ts:24-697`, `OrbStreamText.kt:341-468`) | `WeakMap<StreamItem[], TranscriptReducer>`; dual `pendingReplace`+`pending` in Kotlin (legacy `dashboard/` retired in #1559) | Cloning `StreamItem[]` silently resets reducer dedup/tool state; dual Kotlin stream buffers risk out-of-order block replacement | R6 |
+| **SM-26** | Sticky Client Transport & Tauri Link Latches (`orb/src/stream.ts:349,565`, `orb/src-tauri/src/client_link.rs:94,404,668`, `local_origin.rs:43,312`, `OrbCore.kt:2085,2280-2285`) | 3-strike permanent mobile WS disable; desktop `everReady` WS lock; Tauri process-lifetime `unsupported` & 256-frame ring drop | Transient captive portal/restart permanently disables mobile WS or Tauri journaling until app kill; `local_origin` matches `"409"` prose | R6 |
 | **SM-27** | Inbox Outbox, Dictation, FIDO & UI Overlays (`orb/src/inboxState.ts:41-91`, `NativeInteraction.tsx:26-86`, `overlayLayer.ts:6-45`, `OrbDictation.kt:95-129`, `OrbFido.kt:154-165`) | Serialized localStorage outbox (`pending` blocks `readInboxState`); unjoined `OrbDictation` thread; `OrbFido` unconditional `finally { resolve }`; flat `inerted` map | **Critical bugs:** `inboxState.ts` 409 starves `_versions` refresh; `OrbFido.kt:163` drops unanswered FIDO request on transient network error; `OrbDictation.kt:126` races shared `pcm` buffer on restart | **R1**, R6 |
 
 ---
@@ -232,7 +232,7 @@ All 10 shards below touch **disjoint file footprints** and can run concurrently 
 | **R1-05** (`SM-22b`) | `src/api/workspaces.rs` | Replace `ArcSwap` read-check-write TOCTOU in workspace build admission (`920-961`) with a single mutex/CAS build-generation claim + cross-process lock guard. | Two simultaneous `POST /api/workspaces/:id/build` calls admit exactly 1 build and reject the second with `409`. |
 | **R1-06** (`SM-22c`) | `src/mcp/registry.rs` | On unexpected stdio child exit (`246-360`), transition `states[id]` to `Disconnected`/`Error` if the exiting process matches the active generation; in `refresh_stdio` (`1317-1375`), kill and remove `stdio_processes[id]` when `tools/list` or parse fails. | Killed MCP child updates status immediately; failing `tools/list` leaves 0 orphan child processes and 0 stale `stdio_processes` entries. |
 | **R1-07** (`SM-18a`) | `src/api/ask/mod.rs`, `src/api/runners/midturn.rs` | Eagerly initialize `ASK_STORE` on Core startup (`ask/mod.rs:81-103`) and add startup GC for orphaned `/tmp/ask-sandbox-*` worktrees; in `midturn.rs:8-55`, mark `flushed_at` **after** confirmed injection (preserving original note UUID/timestamp on failure). | Pre-restart queued `operator_notes` drain on first runner turn without prior HTTP Ask hit; failed RPC injection preserves note ID and ordering. |
-| **R1-08** (`SM-24a`) | `src/api/control/` (atomic queue edit endpoint), `orb/src/RemoteQueue.tsx`, `ios_dashboard/.../OrbSendFlow.swift`, `android_dashboard/.../OrbSendFlow.kt` | Add/wire atomic server-side in-place queue edit/reorder with revision check so `RemoteQueue.tsx:226-244` never `DELETE`s trailing rows before re-sending; port `postedAt`/`seenAfter` sequence guard to `OrbSendFlow.kt:26-91` for iOS/Android parity. | Network drop mid-edit loses 0 trailing queued messages; sending `"yes"` on Android while history already contains `"yes"` keeps row pending until a post-send turn arrives (shared fixture). |
+| **R1-08** (`SM-24a`) | `src/api/control/` (atomic queue edit endpoint), `orb/src/RemoteQueue.tsx`, `android_dashboard/.../OrbSendFlow.kt` | Add/wire atomic server-side in-place queue edit/reorder with revision check so `RemoteQueue.tsx:226-244` never `DELETE`s trailing rows before re-sending; port `postedAt`/`seenAfter` sequence guard to `OrbSendFlow.kt:26-91` for Android parity. | Network drop mid-edit loses 0 trailing queued messages; sending `"yes"` on Android while history already contains `"yes"` keeps row pending until a post-send turn arrives (shared fixture). |
 | **R1-09** (`SM-27a`) | `orb/src/inboxState.ts` | Decouple authoritative `readInboxState()` `_versions` refresh from non-conflicting outbox retries; on `409`, refresh `_versions` and rebase/resolve per entry instead of permanently starving `readInboxState()`. | Forced `409` on one preference/seen entry refreshes `_versions` and converges on next cycle without blocking reads. |
 | **R1-10** (`SM-27b`) | `android_dashboard/.../OrbFido.kt`, `android_dashboard/.../OrbDictation.kt` (plus iOS parity check) | In `OrbFido.kt:154-165`, call `resolve(requestId)` only on `2xx` or terminal `404/410` (keep prompt retryable on network/5xx error); in `OrbDictation.kt:95-129`, allocate per-session `ByteArrayOutputStream` + generation token and `join` worker thread on `cancel()`. | Offline FIDO tap keeps approval card actionable for retry; rapid cancel+restart dictation never interleaves audio bytes. |
 
@@ -328,7 +328,7 @@ All 10 shards below touch **disjoint file footprints** and can run concurrently 
 
 ### Phase R6 — Cross-Client Reconciliation, Transport & Shared WASM/C-ABI Projections
 
-**Goal:** Converge Orb Desktop (`orb/`), Tauri (`orb/src-tauri/`), iOS (`ios_dashboard/`), and Android (`android_dashboard/`) onto single-owner state models backed by shared Lean kernel exports and cross-platform fixtures in `shared/orb-spec/fixtures/` (note: legacy Next.js `dashboard/` was retired on `master` in #1559).
+**Goal:** Converge Orb Desktop (`orb/`), Tauri (`orb/src-tauri/`), and Android (`android_dashboard/`) onto single-owner state models backed by shared Lean kernel exports and cross-platform fixtures in `shared/orb-spec/fixtures/` (note: legacy Next.js `dashboard/` was retired on `master` in #1559).
 
 - **DAG Shards (parallel after R1 + R2):**
   - **R6-A (Lean Client Queue, Transport Epoch & Transcript Fold Specs + `P2` WASM Dedup — Maxwell Gate):**
@@ -340,15 +340,15 @@ All 10 shards below touch **disjoint file footprints** and can run concurrently 
     - Refactor `orb/src/localMessageQueue.ts` (`QueuedLocalMessage`) from 14 coupled optional flags + tab-local `optimisticallyRemoved` into an explicit discriminated union persisted in IndexedDB with cross-tab lock/broadcast fencing; remove `3050ms` magic `queueHandover` timer (`MissionView.tsx:858-869`) and turn-count cloud retirement (`CloudAgents.tsx:226-234`) in favor of `client_msg_id` receipts.
     - Fix `orb/src/stream.ts:565` so WS drops after `everReady === true` can fall back to cursor-preserving SSE and reprobe WS.
     - Fix `orb/src-tauri/src/client_link.rs` (`404,668`) & `local_origin.rs` (`43`): scope `unsupported` to `(endpoint, server_build)` rather than process lifetime, replace silent 256-frame `outbound` ring eviction with explicit backpressure + resync handshake, and replace `"409"` string-prefix matching with typed error codes.
-  - **R6-C (iOS & Android Parity: Transport Reprobe, Queue Fixtures & Stream Reducer — `SM-24, SM-25, SM-26`, depends on R6-A):**
-    - Ship iOS + Android in lockstep (`AGENTS.md` feature-parity & single version bump rule + `xcodegen` 2.46.0 check):
-      - Replace permanent session-long 3-strike WS disable (`OrbClient.swift:370-423`, `OrbCore.kt:2085,2280-2285`) with the R6-A cooldown reprobe stepper.
-      - Wire `OrbSendFlow.swift` and `OrbSendFlow.kt` against the shared R6-A queue-reconciliation fixture suite.
+  - **R6-C (Android Parity: Transport Reprobe, Queue Fixtures & Stream Reducer — `SM-24, SM-25, SM-26`, depends on R6-A):**
+    - Ship Android (`AGENTS.md` feature-parity & single version bump rule):
+      - Replace permanent session-long 3-strike WS disable (`OrbCore.kt:2085,2280-2285`) with the R6-A cooldown reprobe stepper.
+      - Wire `OrbSendFlow.kt` against the shared R6-A queue-reconciliation fixture suite.
       - Collapse `OrbStreamText.kt`'s dual `pendingReplace` + `pending` buffers into one canonical state transitions tested against `stream-commit.json` and `stream-cost.json`.
   - **R6-D (Transcript Identity, Native Prompts & UI Overlays — `SM-25, SM-27`, depends on R6-A):**
     - Key `TranscriptReducer` (`orb/src/transcriptModel.ts:32`) by stable conversation/session key rather than `WeakMap<StreamItem[], ...>` array reference identity.
     - Persist answered native-interaction IDs per `(mission_id, tool_call_id)` (`NativeInteraction.tsx:40`) and make `overlayLayer.ts` (`inerted`) stack/ref-counted across nested modals (`tests/overlays.html` + `playwright.overlays.config.ts`).
-- **Merge checkpoint:** Run `orb` (`pnpm build && pnpm test && pnpm test:browser`), Android (`./gradlew :app:testDebugUnitTest :app:assembleDebug`), and iOS checks (or document `BLOCKED_HOST_UNREACHABLE` / CI Xcode check honestly if running on Linux Boat workers, letting GitHub Actions macOS CI gate the PR before merge).
+- **Merge checkpoint:** Run `orb` (`pnpm build && pnpm test && pnpm test:browser`) and Android (`./gradlew :app:testDebugUnitTest :app:assembleDebug`) checks.
 
 ---
 
@@ -384,7 +384,7 @@ All 10 shards below touch **disjoint file footprints** and can run concurrently 
      - `cargo test --locked --workspace`
      - `scripts/harness_contract_tests.sh && scripts/check-capability-matrix.sh`
      - `(cd orb && pnpm install --frozen-lockfile && pnpm build && pnpm test && pnpm test:browser)`
-     - Android unit + debug assemble (`./gradlew :app:testDebugUnitTest :app:assembleDebug`) and GitHub Actions iOS build/test green on exact `master` HEAD (preserving honest `BLOCKED_PHYSICAL_DEVICE` notes where physical hardware is unattached).
+     - Android unit + debug assemble (`./gradlew :app:testDebugUnitTest :app:assembleDebug`) green on exact `master` HEAD (preserving honest `BLOCKED_PHYSICAL_DEVICE` notes where physical hardware is unattached).
   4. **Fleet cleanup:** Destroy all remaining campaign Boat VMs (`destroy_managed_machine`) and prune temporary snapshots once `master` is merged and green.
 
 ---
