@@ -4,6 +4,19 @@ import Combine
 @testable import sandboxed_sh
 
 final class OrbDictationTests: XCTestCase {
+    func testLivePartialRevisionsAndOutstandingSegmentAtStop() {
+        var segments = OrbDictationSegments()
+        XCTAssertFalse(segments.shouldCommit(bytes: 6400, final: false))
+        XCTAssertEqual(segments.preview(partial: "hel"), "hel")
+        XCTAssertEqual(segments.preview(partial: "hello"), "hello")
+        XCTAssertTrue(segments.shouldCommit(bytes: 24 * 32_000 - 6400, final: false))
+        XCTAssertTrue(segments.shouldCommit(bytes: 2560, final: true))
+        XCTAssertFalse(segments.acknowledge("hello"))
+        XCTAssertEqual(segments.preview(partial: "world"), "hello world")
+        XCTAssertTrue(segments.acknowledge("world"))
+        XCTAssertEqual(segments.preview(partial: ""), "hello world")
+    }
+
     func testAudioNotificationsFromSystemThreadAreDeliveredOnMainThread() async {
         for name in [AVAudioSession.routeChangeNotification, AVAudioSession.interruptionNotification] {
             let delivered = expectation(description: name.rawValue)

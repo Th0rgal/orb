@@ -116,8 +116,16 @@ fun OrbDictationSettingsPage(onBack: () -> Unit) {
             )
             Spacer(modifier = Modifier.width(38.dp))
         }
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Live transcription with ElevenLabs", color = Color.White, modifier = Modifier.weight(1f))
+            androidx.compose.material3.Switch(
+                checked = !OrbDictationSettings.sparkOnly,
+                onCheckedChange = { OrbDictationSettings.useSparkOnly(!it) }
+            )
+        }
         Text(
-            "Speech is transcribed on Spark in this language, with the on-device recognizer as a fallback. You can also change it by touching and holding the microphone.",
+            if (OrbDictationSettings.sparkOnly) "Spark transcribes your recording when you finish."
+            else "Words appear as you speak. If the live connection fails, Spark transcribes the same recording.",
             color = OrbStyle.textMuted,
             fontSize = 12.sp
         )

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Record a message to transcribe on your Orb server and insert into your draft.</string>
+    <string>Stream your voice to ElevenLabs for live words, or use Spark transcription on your Orb server.</string>
     <key>NSFaceIDUsageDescription</key>
     <string>Authenticate with Face ID to unlock and manage project secrets in Bitwarden Secrets Manager.</string>
     <key>CFBundleDevelopmentRegion</key>

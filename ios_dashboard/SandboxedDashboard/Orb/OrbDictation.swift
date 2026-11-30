@@ -1,7 +1,132 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import SwiftUI
 import Observation
 import Combine
+
+/// The input tap runs on AVAudioEngine's audio thread. Keep its PCM until the
+/// user accepts or cancels, so the exact same samples can go to Spark on failure.
+private final class OrbDictationCapture: @unchecked Sendable {
+    static let bytesPerSecond = 32_000
+    private let engine = AVAudioEngine()
+    private let lock = NSLock()
+    private var pcm = Data()
+    private var amplitude: CGFloat = 0.05
+    private var captureFailed = false
+    private var installed = false
+
+    // AVAudioConverter may ask for input more than once per conversion.
+    // Each input block is synchronous and belongs to a single tap callback.
+    private final class Input: @unchecked Sendable {
+        var buffer: AVAudioPCMBuffer?
+        init(_ buffer: AVAudioPCMBuffer) { self.buffer = buffer }
+    }
+
+    func start() throws {
+        let node = engine.inputNode
+        let source = node.outputFormat(forBus: 0)
+        guard source.sampleRate > 0, source.channelCount > 0,
+              let output = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
+                                         channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: source, to: output) else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        pcm.reserveCapacity(Self.bytesPerSecond * 120)
+        node.installTap(onBus: 0, bufferSize: 2048, format: source) { [weak self] input, _ in
+            guard let self else { return }
+            let capacity = AVAudioFrameCount(ceil(Double(input.frameLength) * output.sampleRate / source.sampleRate)) + 64
+            guard let converted = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: capacity) else {
+                self.lock.withLock { self.captureFailed = true }; return
+            }
+            let chunk = Input(input)
+            var error: NSError?
+            let status = converter.convert(to: converted, error: &error) { _, state in
+                guard let buffer = chunk.buffer else { state.pointee = .noDataNow; return nil }
+                chunk.buffer = nil
+                state.pointee = .haveData
+                return buffer
+            }
+            guard status != .error, error == nil else {
+                self.lock.withLock { self.captureFailed = true }; return
+            }
+            guard let samples = converted.int16ChannelData?[0], converted.frameLength > 0 else { return }
+            let count = Int(converted.frameLength)
+            var peak = 0
+            for index in stride(from: 0, to: count, by: 8) { peak = max(peak, abs(Int(samples[index]))) }
+            self.lock.withLock {
+                let room = Self.bytesPerSecond * 120 - self.pcm.count
+                if room > 0 {
+                    self.pcm.append(UnsafeRawPointer(samples).assumingMemoryBound(to: UInt8.self),
+                                    count: min(room, count * 2))
+                }
+                self.amplitude = max(0.05, CGFloat(peak) / 32_768)
+            }
+        }
+        installed = true
+        engine.prepare()
+        do { try engine.start() } catch { stop(); throw error }
+    }
+
+    func stop() {
+        engine.stop()
+        if installed { engine.inputNode.removeTap(onBus: 0); installed = false }
+    }
+
+    var meter: (elapsed: Double, amplitude: CGFloat, healthy: Bool) {
+        lock.withLock { (Double(pcm.count) / Double(Self.bytesPerSecond), amplitude, !captureFailed && engine.isRunning) }
+    }
+
+    // Hold 80 ms back so the final commit carries microphone audio.
+    func chunk(offset: Int, finishing: Bool) -> (audio: Data, final: Bool)? {
+        lock.withLock {
+            let available = pcm.count - offset - (finishing ? 0 : 2560)
+            guard available > 0 else { return nil }
+            let length = min(available, 6400)
+            return (pcm.subdata(in: offset..<(offset + length)), finishing && length == available)
+        }
+    }
+
+    func wav() -> Data {
+        let samples = lock.withLock { pcm }
+        var data = Data("RIFF".utf8)
+        func integer<T: FixedWidthInteger>(_ value: T) {
+            var little = value.littleEndian
+            withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
+        }
+        integer(UInt32(36 + samples.count))
+        data.append(Data("WAVEfmt ".utf8)); integer(UInt32(16)); integer(UInt16(1)); integer(UInt16(1))
+        integer(UInt32(16_000)); integer(UInt32(Self.bytesPerSecond)); integer(UInt16(2)); integer(UInt16(16))
+        data.append(Data("data".utf8)); integer(UInt32(samples.count)); data.append(samples)
+        return data
+    }
+}
+
+/// Match each ordered manual commit to one acknowledgement. A previous segment
+/// can still be in flight when the user taps Stop.
+struct OrbDictationSegments {
+    private var segmentBytes = 0
+    private var outstanding = 0
+    private var sentFinal = false
+    private var segments = [String]()
+
+    mutating func shouldCommit(bytes: Int, final: Bool) -> Bool {
+        segmentBytes += bytes
+        guard final || segmentBytes >= 24 * 32_000 else { return false }
+        sentFinal = final
+        segmentBytes = 0
+        outstanding += 1
+        return true
+    }
+
+    func preview(partial: String) -> String {
+        (segments + [partial]).filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    mutating func acknowledge(_ text: String) -> Bool {
+        if !text.isEmpty { segments.append(text) }
+        outstanding = max(0, outstanding - 1)
+        return sentFinal && outstanding == 0
+    }
+}
 
 /// One short recording at a time. Cancellation fences permission and network callbacks.
 @Observable
@@ -39,7 +164,20 @@ final class OrbDictation {
     init(requestPermission: @escaping @MainActor () async -> Bool = { await AVAudioApplication.requestRecordPermission() }) {
         self.requestPermission = requestPermission
     }
-    private var recorder: AVAudioRecorder?
+    static let sparkOnlyKey = "orb.dictationSparkOnly"
+    private(set) var preview = ""
+    private var capture: OrbDictationCapture?
+    private var streamSession: URLSession?
+    private var socket: URLSessionWebSocketTask?
+    private var liveTask: Task<Void, Never>?
+    private var senderTask: Task<Void, Never>?
+    private var finalTimeout: Task<Void, Never>?
+    private var segments = OrbDictationSegments()
+    private(set) var usingSpark = false
+    private var connectionGeneration = 0
+    private var sameConnection: Bool {
+        endpoint == OrbCore.shared.endpoint && connectionGeneration == OrbCore.shared.connectionGeneration
+    }
     private var file: URL?
     private var meterTask: Task<Void, Never>?
     private var requestTask: Task<Void, Never>?
@@ -54,6 +192,7 @@ final class OrbDictation {
         self.language = language
         self.accept = accept
         endpoint = OrbCore.shared.endpoint
+        connectionGeneration = OrbCore.shared.connectionGeneration
         #if DEBUG
         // Deterministic recorder fixture, available only in debug builds against loopback.
         if UserDefaults.standard.bool(forKey: "orb_dictation_fixture"),
@@ -84,27 +223,32 @@ final class OrbDictation {
                 try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
                 try session.setActive(true)
                 self.ownsAudioSession = true
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("orb-dictation-\(UUID()).wav")
-                self.file = url
-                let recorder = try AVAudioRecorder(url: url, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16000.0, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false])
-                recorder.isMeteringEnabled = true
-                guard recorder.prepareToRecord(), recorder.record(forDuration: 120) else { throw URLError(.cannotCreateFile) }
-                self.recorder = recorder
+                let capture = OrbDictationCapture()
+                try capture.start()
+                self.capture = capture
                 self.phase = .recording
+                self.usingSpark = UserDefaults.standard.bool(forKey: Self.sparkOnlyKey)
+                if !self.usingSpark {
+                    self.startStream(capture, generation: current)
+                }
                 OrbHaptics.selection()
                 self.meterTask = Task { [weak self] in
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .milliseconds(80))
-                        guard let self, self.generation == current, self.phase == .recording, let recorder = self.recorder else { return }
-                        guard recorder.isRecording else {
-                            if self.elapsed >= 119 { self.finish() }
-                            else { self.fail("Recording was interrupted. Please try again."); self.releaseRecorder() }
+                        guard let self, self.generation == current, self.phase == .recording else { return }
+                        guard self.sameConnection else { self.cancel(); return }
+                        let meter = capture.meter
+                        guard meter.healthy else {
+                            self.closeStream(); self.releaseRecorder(); self.capture = nil
+                            self.fail("Recording was interrupted. Please try again.")
                             return
                         }
-                        recorder.updateMeters()
-                        self.elapsed = recorder.currentTime
+                        self.elapsed = meter.elapsed
+                        if self.elapsed >= 10, self.liveTask != nil, self.senderTask == nil {
+                            self.streamUnavailable()
+                        }
                         self.levels.removeFirst()
-                        self.levels.append(CGFloat(max(0.05, min(1, pow(10, recorder.averagePower(forChannel: 0) / 35)))))
+                        self.levels.append(meter.amplitude)
                         if self.elapsed >= 120 { self.finish(); return }
                     }
                 }
@@ -116,35 +260,158 @@ final class OrbDictation {
         }
     }
 
+    private func startStream(_ capture: OrbDictationCapture, generation current: Int) {
+        liveTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let response = try await OrbCore.shared.call("/api/voice/realtime-token", method: "POST")
+                guard self.generation == current, !Task.isCancelled else { return }
+                guard self.sameConnection else { self.cancel(); return }
+                let token = response["token"].text
+                var url = URLComponents()
+                url.scheme = "wss"
+                url.host = "api.elevenlabs.io"
+                url.path = "/v1/speech-to-text/realtime"
+                url.queryItems = [
+                    URLQueryItem(name: "model_id", value: "scribe_v2_realtime"),
+                    URLQueryItem(name: "token", value: token),
+                    URLQueryItem(name: "audio_format", value: "pcm_16000"),
+                    URLQueryItem(name: "language_code", value: self.language),
+                    URLQueryItem(name: "commit_strategy", value: "manual")
+                ]
+                guard !token.isEmpty, let endpoint = url.url else { throw URLError(.badServerResponse) }
+                let session = URLSession(configuration: .ephemeral)
+                self.streamSession = session
+                let connection = session.webSocketTask(with: endpoint)
+                self.socket = connection
+                connection.resume()
+                while !Task.isCancelled {
+                    let message = try await connection.receive()
+                    guard self.generation == current, self.socket === connection, !Task.isCancelled else { return }
+                    guard self.sameConnection else { self.cancel(); return }
+                    let payload: Data
+                    switch message {
+                    case .data(let data): payload = data
+                    case .string(let string): payload = Data(string.utf8)
+                    @unknown default: throw URLError(.cannotParseResponse)
+                    }
+                    guard let event = try JSONSerialization.jsonObject(with: payload) as? [String: Any],
+                          let type = event["message_type"] as? String else { throw URLError(.cannotParseResponse) }
+                    let text = (event["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    switch type {
+                    case "session_started":
+                        if self.senderTask == nil { self.sendAudio(capture, on: connection, generation: current) }
+                    case "partial_transcript":
+                        self.preview = self.segments.preview(partial: text)
+                    case "committed_transcript":
+                        let complete = self.segments.acknowledge(text)
+                        self.preview = self.segments.preview(partial: "")
+                        if complete {
+                            guard !self.preview.isEmpty else { throw URLError(.zeroByteResource) }
+                            self.complete(self.preview)
+                            return
+                        }
+                    case "warning": break
+                    default: throw URLError(.badServerResponse)
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled, self.generation == current else { return }
+                self.streamUnavailable()
+            }
+        }
+    }
+
+    private func sendAudio(_ capture: OrbDictationCapture, on connection: URLSessionWebSocketTask, generation current: Int) {
+        senderTask = Task { [weak self] in
+            var offset = 0
+            do {
+                while !Task.isCancelled {
+                    guard let self, self.generation == current, self.socket === connection else { return }
+                    guard self.sameConnection else { self.cancel(); return }
+                    if let chunk = capture.chunk(offset: offset, finishing: self.phase == .transcribing) {
+                        let commit = self.segments.shouldCommit(bytes: chunk.audio.count, final: chunk.final)
+                        let payload: [String: Any] = ["message_type": "input_audio_chunk", "sample_rate": 16_000,
+                                                     "audio_base_64": chunk.audio.base64EncodedString(), "commit": commit]
+                        let data = try JSONSerialization.data(withJSONObject: payload)
+                        try await connection.send(.string(String(decoding: data, as: UTF8.self)))
+                        offset += chunk.audio.count
+                        if chunk.final { return }
+                    } else {
+                        try await Task.sleep(for: .milliseconds(80))
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled, let self, self.generation == current, self.socket === connection else { return }
+                self.streamUnavailable()
+            }
+        }
+    }
+
+    private func closeStream() {
+        finalTimeout?.cancel(); finalTimeout = nil
+        senderTask?.cancel(); senderTask = nil
+        liveTask?.cancel(); liveTask = nil
+        socket?.cancel(with: .goingAway, reason: nil); socket = nil
+        streamSession?.invalidateAndCancel(); streamSession = nil
+        segments = OrbDictationSegments()
+        preview = ""
+    }
+
+    private func streamUnavailable() {
+        closeStream()
+        usingSpark = true
+        if phase == .transcribing { transcribe() }
+    }
+
+    private func complete(_ text: String) {
+        guard sameConnection else { cancel(); return }
+        let insert = accept
+        cancel()
+        insert?(text)
+        OrbHaptics.selection()
+    }
+
     func finish() {
         guard phase == .recording else { return }
-        elapsed = max(elapsed, recorder?.currentTime ?? 0)
         releaseRecorder()
+        elapsed = max(elapsed, capture?.meter.elapsed ?? 0)
         guard elapsed >= 0.2 else {
-            removeFile()
+            closeStream(); capture = nil; removeFile()
             fail("Recording was too short. Cancel and record a longer message.")
             return
         }
-        transcribe()
+        if liveTask != nil {
+            phase = .transcribing
+            let current = generation
+            finalTimeout = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !Task.isCancelled, self.generation == current, self.phase == .transcribing else { return }
+                self.streamUnavailable()
+            }
+        } else {
+            transcribe()
+        }
     }
-    func retry() { guard phase == .failed, file != nil else { return }; transcribe() }
+    func retry() { guard canRetry else { return }; transcribe() }
     private func transcribe() {
-        guard let file else { return }
+        guard file != nil || capture != nil else { return }
         phase = .transcribing
         error = ""
         let current = generation
         requestTask = Task { [weak self] in
             guard let self else { return }
             do {
-                guard self.endpoint == OrbCore.shared.endpoint else { throw CancellationError() }
-                let audio = try Data(contentsOf: file)
+                guard self.sameConnection else { throw CancellationError() }
+                let audio: Data
+                if let capture = self.capture { audio = capture.wav() }
+                else if let file = self.file { audio = try Data(contentsOf: file) }
+                else { throw CancellationError() }
                 let result = try await OrbCore.shared.transcribe(audio, language: self.language)
-                guard !Task.isCancelled, self.generation == current, self.endpoint == OrbCore.shared.endpoint else { return }
+                guard !Task.isCancelled, self.generation == current else { return }
+                guard self.sameConnection else { self.cancel(); return }
                 guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { self.fail("No speech detected. Cancel and try a new recording."); return }
-                let accept = self.accept
-                self.cancel()
-                accept?(result)
-                OrbHaptics.selection()
+                self.complete(result)
             } catch {
                 guard !Task.isCancelled, self.generation == current else { return }
                 if error is CancellationError { self.cancel(); return }
@@ -155,7 +422,7 @@ final class OrbDictation {
     private func fail(_ message: String) { error = message; phase = .failed }
     private func releaseRecorder() {
         meterTask?.cancel(); meterTask = nil
-        recorder?.stop(); recorder = nil
+        capture?.stop()
         if ownsAudioSession {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             ownsAudioSession = false
@@ -165,12 +432,12 @@ final class OrbDictation {
     func cancel() {
         generation += 1
         requestTask?.cancel(); requestTask = nil
-        releaseRecorder(); removeFile()
-        phase = .idle; elapsed = 0; error = ""; microphoneDenied = false
+        closeStream(); releaseRecorder(); capture = nil; removeFile()
+        phase = .idle; elapsed = 0; error = ""; microphoneDenied = false; usingSpark = false
         levels = Array(repeating: 0.05, count: 36)
         accept = nil
     }
-    var canRetry: Bool { phase == .failed && file != nil }
+    var canRetry: Bool { phase == .failed && (file != nil || capture != nil) }
 }
 
 struct OrbDictationCapsule: View {
@@ -186,6 +453,20 @@ struct OrbDictationCapsule: View {
             }
         }()
         VStack(spacing: 6) {
+            if !dictation.preview.isEmpty {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        Text(dictation.preview)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("dictation.preview")
+                            .id("live-transcript")
+                    }
+                    .frame(maxHeight: 100)
+                    .onChange(of: dictation.preview) { _, _ in
+                        reader.scrollTo("live-transcript", anchor: .bottom)
+                    }
+                }
+            }
             HStack(spacing: 10) {
                 Button { dictation.cancel() } label: {
                     Image(systemName: "xmark")
@@ -286,6 +567,10 @@ struct OrbDictationCapsule: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dictation.capsule")
 
+            if isRecording && dictation.usingSpark {
+                Text("Spark will transcribe when you stop.")
+                    .font(.caption).foregroundStyle(OrbStyle.textSecondary)
+            }
             if !dictation.error.isEmpty {
                 Text(dictation.error).font(.caption).foregroundStyle(OrbStyle.textSecondary)
                 if dictation.microphoneDenied {
@@ -333,8 +618,14 @@ struct OrbDictationButton: View {
 /// Settings → Dictation: device language by default, or a fixed override.
 struct OrbDictationSettingsView: View {
     @AppStorage(OrbDictation.languageKey) private var language = ""
+    @AppStorage(OrbDictation.sparkOnlyKey) private var sparkOnly = false
     var body: some View {
         List {
+            Section {
+                Toggle("Use Spark only", isOn: $sparkOnly)
+            } footer: {
+                Text("Live dictation streams audio to ElevenLabs. Spark can transcribe the same recording if the connection fails. With Spark only, words appear after you stop.")
+            }
             Section {
                 Picker("Language", selection: $language) {
                     Text("Device language (\(OrbDictation.name(OrbDictation.deviceLanguage)))").tag("")

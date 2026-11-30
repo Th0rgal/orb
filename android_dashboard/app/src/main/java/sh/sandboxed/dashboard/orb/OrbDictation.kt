@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -45,10 +46,19 @@ object OrbDictationSettings {
     var stored by mutableStateOf("")
         private set
 
+    var sparkOnly by mutableStateOf(false)
+        private set
+
+    fun useSparkOnly(enabled: Boolean) {
+        sparkOnly = enabled
+        prefs?.edit()?.putBoolean("sparkOnly", enabled)?.apply()
+    }
+
     fun init(context: Context) {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs = p
+        sparkOnly = p.getBoolean("sparkOnly", false)
         stored = p.getString(KEY, "") ?: ""
     }
 
@@ -191,7 +201,7 @@ class OrbSparkRecorder(
         return true
     }
 
-    fun start(): Boolean {
+    fun start(onPcm: ((ByteArray) -> Unit)? = null): Boolean {
         val (previous, myGen) = synchronized(stateLock) {
             val prev = activeSession
             activeSession = null
@@ -231,18 +241,14 @@ class OrbSparkRecorder(
                         val n = runCatching { source.read(buf, 0, buf.size) }.getOrDefault(-1)
                         if (!running.get() || generationCounter.get() != myGen) break
                         if (n > 0) {
-                            synchronized(pcmBuffer) {
-                                if (!running.get() || generationCounter.get() != myGen || session.completed.get()) return@synchronized
-                                val room = limit - pcmBuffer.size()
-                                if (room <= 0) {
-                                    running.set(false)
-                                } else {
-                                    pcmBuffer.write(buf, 0, minOf(n, room))
-                                    if (pcmBuffer.size() >= limit) {
-                                        running.set(false)
-                                    }
-                                }
+                            val count = synchronized(pcmBuffer) {
+                                if (!running.get() || generationCounter.get() != myGen || session.completed.get()) return@synchronized 0
+                                val count = minOf(n, limit - pcmBuffer.size())
+                                pcmBuffer.write(buf, 0, count)
+                                if (pcmBuffer.size() >= limit) running.set(false)
+                                count
                             }
+                            if (count > 0 && onPcm != null) onPcm(buf.copyOf(count))
                         } else if (n < 0) {
                             running.set(false)
                         }
@@ -342,17 +348,19 @@ class OrbSparkRecorder(
 
 object OrbSparkTranscriber {
     /** `POST /api/voice/transcribe?language=` with raw WAV bytes; returns `text`. */
-    suspend fun transcribe(core: OrbCore, wav: ByteArray, language: String): String = withContext(Dispatchers.IO) {
+    suspend fun transcribe(
+        core: OrbCore, wav: ByteArray, language: String, endpoint: String = core.baseURL, token: String? = core.token,
+    ): String = withContext(Dispatchers.IO) {
         if (wav.size > OrbSparkRecorder.MAX_BYTES) throw OrbError("Recording is too long.")
         val client = core.httpClient.newBuilder()
             .callTimeout(100, TimeUnit.SECONDS)
             .readTimeout(100, TimeUnit.SECONDS)
             .build()
         val req = Request.Builder()
-            .url(core.makeURL("/api/voice/transcribe?language=${core.encodeComponent(language)}"))
+            .url(core.makeURL("/api/voice/transcribe?language=${core.encodeComponent(language)}", endpoint))
             .post(wav.toRequestBody("audio/wav".toMediaType()))
             .header("Accept", "application/json")
-            .apply { core.token?.trim()?.takeIf { it.isNotEmpty() }?.let { header("Authorization", "Bearer $it") } }
+            .apply { token?.trim()?.takeIf { it.isNotEmpty() }?.let { header("Authorization", "Bearer $it") } }
             .build()
         client.newCall(req).execute().use { resp ->
             val bytes = resp.body?.bytes() ?: ByteArray(0)
@@ -392,6 +400,50 @@ class OrbComposerDraftStore(initialMissionId: String? = null) {
     }
 }
 
+interface OrbDictationStream {
+    fun offerPcm(bytes: ByteArray)
+    suspend fun finish(): String?
+    fun cancel()
+}
+
+/** Capture starts immediately. The transport buffers the first chunks while Core issues the token. */
+class OrbLiveDictation(
+    scope: CoroutineScope,
+    core: OrbCore,
+    language: String,
+    onPreview: (String) -> Unit,
+    private val onUnavailable: () -> Unit,
+) : OrbDictationStream {
+    private val endpoint = core.baseURL
+    private val bearer = core.token.orEmpty()
+    private val stream = OrbRealtimeStream(onPreview, onUnavailable)
+    private val connect = scope.launch {
+        try {
+            val token = withTimeoutOrNull(5_000) {
+                val result = core.request("/api/voice/realtime-token", method = "POST", explicitBaseURL = endpoint, explicitToken = bearer, allowAuthRetry = false)
+                OrbJSON.str(OrbJSON.dict(result), "token")
+            }
+            if (token.isNullOrBlank()) stream.failed() else stream.start(token, language)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            stream.failed()
+        }
+    }
+
+    override fun offerPcm(bytes: ByteArray) = stream.offerPcm(bytes)
+
+    override suspend fun finish(): String? {
+        if (withTimeoutOrNull(1_500) { connect.join(); true } != true) return null
+        return stream.finish()
+    }
+
+    override fun cancel() {
+        connect.cancel()
+        stream.cancel()
+    }
+}
+
 class OrbSparkDictationSessionCoordinator(
     val recorder: OrbSparkRecorder = OrbSparkRecorder(),
     private val isSparkAvailable: () -> Boolean = { true },
@@ -400,12 +452,17 @@ class OrbSparkDictationSessionCoordinator(
     private val onAppendTranscript: (String) -> Unit,
     private val onFallbackSystemSpeech: () -> Unit,
     private val onError: (String?) -> Unit = {},
+    private val openStream: (((String) -> Unit, () -> Unit) -> OrbDictationStream?)? = null,
+    private val onSparkBackup: () -> Unit = {},
+    private val onPreview: (String) -> Unit = {},
 ) {
     companion object {
         const val MIC_FAILURE_MESSAGE = "Could not start the microphone. Please try again."
     }
 
     private val coordinatorLock = Any()
+    private var activeStream: OrbDictationStream? = null
+    private var retryAudio: Pair<Long, ByteArray>? = null
     private val coordinatorGeneration = AtomicLong(0L)
     private val transcribeJobRef = AtomicReference<Job?>(null)
 
@@ -435,11 +492,15 @@ class OrbSparkDictationSessionCoordinator(
         }
     }
 
-    fun startRecording(): Boolean {
+    fun startRecording(scope: CoroutineScope? = null): Boolean {
         val mySessionGen = synchronized(coordinatorLock) {
             coordinatorGeneration.incrementAndGet()
         }
         cancelActiveTranscription()
+        activeStream?.cancel()
+        activeStream = null
+        retryAudio = null
+        onPreview("")
         if (!isSparkAvailable()) {
             synchronized(coordinatorLock) {
                 if (!isCurrentCoordinatorGeneration(mySessionGen)) return false
@@ -449,7 +510,21 @@ class OrbSparkDictationSessionCoordinator(
             return false
         }
         val startedGenBefore = recorder.currentGeneration
-        if (!recorder.start()) {
+        val stream = scope?.let { ui ->
+            openStream?.invoke(
+                { partial -> ui.launch {
+                    if (isCurrentCoordinatorGeneration(mySessionGen) && activeStream != null) onPreview(partial)
+                } },
+                { ui.launch {
+                    if (isCurrentCoordinatorGeneration(mySessionGen)) onSparkBackup()
+                } }
+            )
+        }
+        activeStream = stream
+        if (stream == null) onSparkBackup()
+        if (!recorder.start(stream?.let { it::offerPcm })) {
+            stream?.cancel()
+            activeStream = null
             val failedGen = recorder.currentGeneration
             if (failedGen > startedGenBefore) {
                 runIfSessionCurrent(failedGen, mySessionGen) {
@@ -465,6 +540,7 @@ class OrbSparkDictationSessionCoordinator(
             onPhaseChange(OrbAndroidDictationPhase.Recording)
         }
         if (!activated) {
+            stream?.cancel()
             recorder.cancel()
         }
         return activated
@@ -476,13 +552,29 @@ class OrbSparkDictationSessionCoordinator(
         val genAtStop = recorder.currentGeneration
         val session = recorder.stopSession()
         if (session == null) {
+            activeStream?.cancel()
+            activeStream = null
+            onPreview("")
             runIfSessionCurrent(genAtStop, sessionGen) {
                 onError(null)
                 onPhaseChange(OrbAndroidDictationPhase.Idle)
             }
             return
         }
-        val (generation, wavBytes) = session
+        transcribeCaptured(scope, sessionGen, session, activeStream)
+    }
+
+    fun retry(scope: CoroutineScope): Boolean {
+        val audio = retryAudio ?: return false
+        retryAudio = null
+        transcribeCaptured(scope, coordinatorGeneration.get(), audio, null)
+        return true
+    }
+
+    private fun transcribeCaptured(
+        scope: CoroutineScope, sessionGen: Long, audio: Pair<Long, ByteArray>, stream: OrbDictationStream?,
+    ) {
+        val (generation, wavBytes) = audio
         if (!runIfSessionCurrent(generation, sessionGen) {
                 onError(null)
                 onPhaseChange(OrbAndroidDictationPhase.Transcribing)
@@ -495,7 +587,21 @@ class OrbSparkDictationSessionCoordinator(
             recorder.transcribeSession(
                 generation = generation,
                 wav = wavBytes,
-                transcribe = transcribeWav,
+                transcribe = { wav ->
+                    val final = try {
+                        stream?.finish()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        stream?.cancel()
+                    }
+                    if (!isCurrentCoordinatorGeneration(sessionGen)) throw CancellationException()
+                    activeStream = null
+                    onPreview("")
+                    final ?: transcribeWav(wav)
+                },
                 onResult = { text ->
                     runIfSessionCurrent(generation, sessionGen) {
                         val trimmed = text?.trim().orEmpty()
@@ -503,9 +609,13 @@ class OrbSparkDictationSessionCoordinator(
                             onError(null)
                             onAppendTranscript(trimmed)
                             onPhaseChange(OrbAndroidDictationPhase.Idle)
+                        } else if (text != null) {
+                            onError("No speech detected.")
+                            onPhaseChange(OrbAndroidDictationPhase.Failed)
                         } else {
-                            onError(null)
-                            onFallbackSystemSpeech()
+                            retryAudio = audio
+                            onError("Transcription failed. Retry to use the same recording.")
+                            onPhaseChange(OrbAndroidDictationPhase.Failed)
                         }
                     }
                 },
@@ -532,6 +642,10 @@ class OrbSparkDictationSessionCoordinator(
             coordinatorGeneration.incrementAndGet()
         }
         cancelActiveTranscription()
+        activeStream?.cancel()
+        activeStream = null
+        retryAudio = null
+        onPreview("")
         recorder.cancel()
         onError(null)
         if (resetPhase) {

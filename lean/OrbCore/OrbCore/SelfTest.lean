@@ -5947,6 +5947,21 @@ private def runMultiUserCoreTests (prodValid : CoreConfig) : IO UInt32 := do
      (turn2.fieldUInt64? "latency_ms").isNone then
     return (← fail s!"orb.turn.v1 emission/resent mismatch: turn1={OrbBin.Json.renderCompact turn1} turn2={OrbBin.Json.renderCompact turn2}")
 
+  let tokenRoute := "/api/voice/realtime-token"
+  let (anonToken, _, _) ← sendReq "POST" tokenRoute "" ""
+  let (tokenParams, _, tokenHeaders) ← sendReq "POST" tokenRoute bobTok "{\"endpoint\":\"other\"}"
+  if anonToken != 401 || tokenParams != 400 || !tokenHeaders.any (fun h => h.1.toLower == "cache-control" && h.2 == "no-store") then
+    return (← fail "voice token requires a session and rejects provider overrides")
+  let fakeToken := "{\"token\":\"sutkn_test\",\"extra\":\"private\"}".toUTF8
+  if voiceTokenResponse 200 fakeToken != (200, "{\"token\":\"sutkn_test\"}") ||
+     (voiceTokenResponse 401 fakeToken).1 != 503 || (voiceTokenResponse 200 "{}".toUTF8).1 != 503 then
+    return (← fail "voice token extraction must redact upstream responses")
+  let limiter ← newVoiceRelaySlots
+  for _ in [0:12] do
+    unless ← admitVoiceToken limiter "one" 100 do return (← fail "unexpected voice rate limit")
+  if (← admitVoiceToken limiter "one" 159) || !(← admitVoiceToken limiter "two" 159) ||
+     !(← admitVoiceToken limiter "one" 160) then return (← fail "voice rate-limit window or caller isolation failed")
+
   -- 7e. `POST /api/voice/transcribe?language=fr` validates WAV and stamps `X-Spark-Speaker-Id: bob` + `X-Orb-Username: bob` + `X-Orb-User-Id`
   let .ok (mockAsrFd, mockAsrPort) ← tcpListen "127.0.0.1" 0 8
     | return (← fail "tcpListen mock ASR failed")

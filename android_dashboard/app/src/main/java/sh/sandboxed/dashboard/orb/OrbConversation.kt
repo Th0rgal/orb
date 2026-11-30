@@ -2316,10 +2316,13 @@ fun OrbConversationPage(
         }
     }
 
-    // Spark dictation (iOS OrbDictation): record 16 kHz WAV, transcribe on Core,
-    // and fall back to the system recognizer if recording or transcription fails.
+    // Keep provisional speech outside the editable draft until dictation finishes.
     remember(context) { OrbDictationSettings.init(context); OrbBtwSettings.init(context); true }
-    val sparkRecorder = remember { OrbSparkRecorder() }
+    val dictationEndpoint by core.baseURLFlow.collectAsState()
+    val dictationBearer by core.tokenFlow.collectAsState()
+    val sparkRecorder = remember(missionId, dictationEndpoint, dictationBearer) { OrbSparkRecorder() }
+    var recordingForSpark by remember(sparkRecorder) { mutableStateOf(false) }
+    var dictationPreview by remember(sparkRecorder) { mutableStateOf("") }
     var dictationElapsed by remember { mutableIntStateOf(0) }
 
     fun appendTranscript(spoken: String) {
@@ -2342,31 +2345,49 @@ fun OrbConversationPage(
     }
 
     val sparkDictation = remember(sparkRecorder, core, missionId) {
+        val endpoint = dictationEndpoint
+        val bearer = dictationBearer
+        var language = OrbDictationSettings.resolve()
+        fun isOrigin() = missionId == composerDraftStore.activeMissionId && core.baseURL == endpoint && core.token == bearer
         OrbSparkDictationSessionCoordinator(
             recorder = sparkRecorder,
+            openStream = { preview, unavailable ->
+                language = OrbDictationSettings.resolve()
+                recordingForSpark = false
+                if (OrbDictationSettings.sparkOnly) null
+                else OrbLiveDictation(scope, core, language, preview, unavailable)
+            },
+            onPreview = { dictationPreview = it },
+            onSparkBackup = { recordingForSpark = true },
             isSparkAvailable = { core.isConfigured },
-            transcribeWav = { wav -> OrbSparkTranscriber.transcribe(core, wav, OrbDictationSettings.resolve()) },
+            transcribeWav = { wav ->
+                if (!isOrigin()) throw CancellationException("Dictation connection changed")
+                OrbSparkTranscriber.transcribe(core, wav, language, endpoint, bearer)
+            },
             onPhaseChange = { phase ->
-                if (missionId == composerDraftStore.activeMissionId) mState.dictationPhase = phase
+                if (isOrigin()) mState.dictationPhase = phase
             },
             onAppendTranscript = { spoken ->
-                if (missionId == composerDraftStore.activeMissionId) appendTranscript(spoken)
+                if (isOrigin()) appendTranscript(spoken)
             },
             onFallbackSystemSpeech = {
-                if (missionId == composerDraftStore.activeMissionId) launchSystemSpeech()
+                if (isOrigin()) launchSystemSpeech()
             },
             onError = { message ->
-                if (missionId == composerDraftStore.activeMissionId) {
+                if (isOrigin()) {
                     errorMessage = message?.takeIf { it.isNotEmpty() }
                 }
             },
         )
     }
 
+    LaunchedEffect(sparkDictation) {
+        mState.dictationPhase = OrbAndroidDictationPhase.Idle
+    }
     var permissionTargetMissionId by remember { mutableStateOf(missionId) }
 
     fun startSparkRecording() {
-        if (sparkDictation.startRecording()) {
+        if (sparkDictation.startRecording(scope)) {
             dictationElapsed = 0
         }
     }
@@ -2980,12 +3001,14 @@ fun OrbConversationPage(
             onRemoveQueued = { id -> removeQueued(id) },
             dictationPhase = mState.dictationPhase,
             dictationElapsed = dictationElapsed,
+            dictationPreview = dictationPreview,
+            recordingForSpark = recordingForSpark,
             onCancelDictation = { sparkDictation.cancel() },
             onFinishDictation = {
                 if (mState.dictationPhase == OrbAndroidDictationPhase.Recording) finishSparkRecording()
                 else if (mState.dictationPhase != OrbAndroidDictationPhase.Transcribing) sparkDictation.cancel()
             },
-            onLaunchSpeech = { launchSpeech() },
+            onLaunchSpeech = { if (!sparkDictation.retry(scope)) launchSpeech() },
             pendingAttachments = pendingAttachments,
             onLaunchPhotoPicker = { photoPickerLauncher.launch("image/*") },
             onLaunchFilePicker = { filePickerLauncher.launch("*/*") },
@@ -4667,6 +4690,8 @@ private fun OrbConversationComposerArea(
     onRemoveQueued: (String) -> Unit,
     dictationPhase: OrbAndroidDictationPhase,
     dictationElapsed: Int,
+    dictationPreview: String,
+    recordingForSpark: Boolean,
     onCancelDictation: () -> Unit,
     onFinishDictation: () -> Unit,
     onLaunchSpeech: () -> Unit,
@@ -4818,9 +4843,22 @@ private fun OrbConversationComposerArea(
         }
 
         if (dictationPhase != OrbAndroidDictationPhase.Idle) {
+            if (dictationPreview.isNotBlank()) {
+                val scroll = rememberScrollState()
+                LaunchedEffect(dictationPreview, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+                Text(
+                    text = dictationPreview,
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 140.dp)
+                        .verticalScroll(scroll).padding(horizontal = 12.dp, vertical = 6.dp)
+                        .testTag("dictation.preview")
+                )
+            }
             OrbAndroidDictationCapsule(
                 phase = dictationPhase,
                 elapsedSeconds = dictationElapsed,
+                recordingLabel = if (recordingForSpark) "Recording for Spark" else "Listening",
                 onCancel = onCancelDictation,
                 onFinish = onFinishDictation,
                 onRetry = onLaunchSpeech

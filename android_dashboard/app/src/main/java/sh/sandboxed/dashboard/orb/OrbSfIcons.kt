@@ -390,12 +390,13 @@ fun OrbAndroidDictationCapsule(
     onCancel: () -> Unit,
     onFinish: () -> Unit,
     onRetry: () -> Unit,
+    recordingLabel: String = "Listening",
     modifier: Modifier = Modifier
 ) {
     val isListening = phase == OrbAndroidDictationPhase.Listening || phase == OrbAndroidDictationPhase.Recording
     val statusText = when (phase) {
         OrbAndroidDictationPhase.Listening -> "Microphone"
-        OrbAndroidDictationPhase.Recording -> "Listening"
+        OrbAndroidDictationPhase.Recording -> recordingLabel
         OrbAndroidDictationPhase.Transcribing -> "Transcribing"
         OrbAndroidDictationPhase.Failed -> "Try again"
         OrbAndroidDictationPhase.Idle -> "Microphone"
@@ -434,7 +435,7 @@ fun OrbAndroidDictationCapsule(
         ) {
             Text(
                 text = if (isListening && elapsedSeconds > 0) {
-                    "Listening · ${elapsedSeconds / 60}:${"%02d".format(elapsedSeconds % 60)}"
+                    "$statusText · ${elapsedSeconds / 60}:${"%02d".format(elapsedSeconds % 60)}"
                 } else {
                     statusText
                 },

@@ -57,6 +57,69 @@ class OrbDictationTest {
     }
 
     @Test
+    fun streamsPcmAndShowsWordsBeforeStopThenUsesTheSameAudioOnFailure() = runBlocking {
+        val frames = mutableListOf<Byte>()
+        val sawPreview = CompletableDeferred<Unit>()
+        val partials = mutableListOf<String>()
+        val accepted = mutableListOf<String>()
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val source = FakeAudioSource { call, buffer, _ ->
+            if (call > 2) -1 else {
+                buffer[0] = call.toByte()
+                buffer[1] = 0
+                2
+            }
+        }
+        var previewCallback: ((String) -> Unit)? = null
+        var fallbackAttempts = 0
+        val phases = mutableListOf<OrbAndroidDictationPhase>()
+        val coordinator = OrbSparkDictationSessionCoordinator(
+            recorder = OrbSparkRecorder({ source }),
+            openStream = { preview, _ ->
+                previewCallback = preview
+                object : OrbDictationStream {
+                    override fun offerPcm(bytes: ByteArray) {
+                        frames.addAll(bytes.asList())
+                        if (frames.size == 4) preview("bonj")
+                    }
+                    override suspend fun finish(): String? = null
+                    override fun cancel() {}
+                }
+            },
+            transcribeWav = { wav ->
+                assertArrayEquals(byteArrayOf(1, 0, 2, 0), extractWavPcm(wav))
+                fallbackAttempts++
+                if (fallbackAttempts == 1) throw java.io.IOException("Offline")
+                "Bonjour"
+            },
+            onPhaseChange = { phases.add(it) },
+            onPreview = { partials.add(it); if (it.isNotEmpty()) sawPreview.complete(Unit) },
+            onAppendTranscript = { accepted.add(it) },
+            onFallbackSystemSpeech = { error("Already have audio") },
+        )
+        try {
+            assertTrue(coordinator.startRecording(scope))
+            kotlinx.coroutines.withTimeout(2000) { sawPreview.await() }
+            assertEquals(listOf<Byte>(1, 0, 2, 0), frames)
+            assertEquals(OrbAndroidDictationPhase.Recording, phases.last())
+            assertTrue(accepted.isEmpty())
+            coordinator.finishRecording(scope)
+            coordinator.activeTranscribeJob?.join()
+            assertEquals(OrbAndroidDictationPhase.Failed, phases.last())
+            assertTrue(coordinator.retry(scope))
+            coordinator.activeTranscribeJob?.join()
+            previewCallback?.invoke("stale")
+            kotlinx.coroutines.yield()
+            assertEquals("", partials.last())
+            assertEquals(listOf("Bonjour"), accepted)
+            assertFalse(coordinator.retry(scope))
+        } finally {
+            coordinator.cancel()
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun rapidCancelAndRestartNeverLeaksGen1BytesIntoGen2AndIgnoresLateGen1Callbacks() = runBlocking {
         val gen1FirstChunkWritten = CountDownLatch(1)
         val gen1EnteredSecondRead = CountDownLatch(1)

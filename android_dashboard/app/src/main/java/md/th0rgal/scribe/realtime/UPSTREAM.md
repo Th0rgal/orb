@@ -1,0 +1,1 @@
+Scribe owns the shared WebSocket protocol in `android/app/src/main/java/md/th0rgal/scribe/realtime/ScribeRealtimeSocket.kt`. Orb vendors that source so a standalone checkout builds offline. The imported revision of `Th0rgal/scribe` is `ce9ba97d9601d6a349655cd6f6d93a4b029a701d`. To update it, copy the file from a reviewed Scribe revision and update the revision recorded here.

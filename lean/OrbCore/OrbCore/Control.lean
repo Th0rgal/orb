@@ -9718,6 +9718,23 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           discard <| IO.asTask (prio := .dedicated) (do discard <| flushTelemetryOnce tSink nowEpochSec)
       return .ok (mkJson 202 s!"\{\"enabled\":{if enabled then "true" else "false"},\"accepted\":{accepted}}")
 
+  if cleanPath == "/api/voice/realtime-token" then
+    let reply := fun (status : Nat) (body : String) => mkJsonHdr status body #[("Cache-Control", "no-store")]
+    if req.method != "POST" then return .ok (reply 405 "{\"error\":\"method_not_allowed\"}")
+    -- Even a dev-mode Core must receive a verified login before minting a paid provider credential.
+    if (extractBearerToken? req.headers nowEpochSec).isNone then
+      return .ok (reply 401 "{\"error\":\"unauthorized\"}")
+    if req.bodySlice.len > 64 then return .ok (reply 400 "{\"error\":\"unexpected_parameters\"}")
+    if req.bodySlice.len > 0 then
+      let .ok (.obj fields) := OrbBin.Json.parseBytes req.bodySlice.toByteArray
+        | return .ok (reply 400 "{\"error\":\"unexpected_parameters\"}")
+      unless fields.isEmpty do return .ok (reply 400 "{\"error\":\"unexpected_parameters\"}")
+    let some slots := st.voiceSlots? | return .ok (reply 503 "{\"error\":\"voice_unavailable\"}")
+    unless ← admitVoiceToken slots caller.userId nowEpochSec do
+      return .ok (reply 429 "{\"error\":\"dictation_rate_limited\"}")
+    let (code, body) ← mintRealtimeVoiceToken
+    return .ok (reply code body)
+
   -- Authenticated Speaker-Attributed Voice Transcription Relay (`POST /api/voice/transcribe?language=<lang>`)
   if cleanPath == "/api/voice/transcribe" && req.method == "POST" then
     let qParams := parseQueryParams rawTarget

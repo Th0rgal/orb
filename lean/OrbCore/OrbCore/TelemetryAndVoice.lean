@@ -959,10 +959,55 @@ private def buildVoiceMultipartBody
 
 structure VoiceRelaySlots where
   active : Std.Mutex Nat
+  tokenRequests : Std.Mutex (Array (String × UInt64))
 
 def newVoiceRelaySlots : IO VoiceRelaySlots := do
   let m ← Std.Mutex.new 0
-  return { active := m }
+  return { active := m, tokenRequests := ← Std.Mutex.new #[] }
+
+/-- Bound paid session creation separately from the WAV fallback's upload slots. -/
+def admitVoiceToken (slots : VoiceRelaySlots) (uid : String) (now : UInt64) : IO Bool :=
+  slots.tokenRequests.atomically do
+    let recent := (← get).filter (fun r => now.toNat < r.2.toNat + 60)
+    if recent.size ≥ 120 || (recent.filter (fun r => r.1 == uid)).size ≥ 12 then
+      return false
+    set (recent.push (uid, now))
+    return true
+
+private def elevenLabsKey? : IO (Option String) := do
+  if let some path ← getEnvNonEmpty "ELEVENLABS_API_KEY_FILE" then
+    try
+      let b ← IO.FS.withFile path .read (fun h => h.read 4097)
+      if b.size > 4096 then return none
+      return (String.fromUTF8? b).map (fun s => s.trimAscii.toString)
+    catch _ => return none
+  return ← getEnvNonEmpty "ELEVENLABS_API_KEY"
+
+private def validVoiceCredential (s : String) : Bool :=
+  !s.isEmpty && s.utf8ByteSize ≤ 4096 && s.all (fun (c : Char) => 32 < c.toNat && c.toNat < 127)
+
+private def realtimeVoiceUnavailable : Nat × String :=
+  (503, "{\"error\":\"Realtime dictation is unavailable.\"}")
+
+/-- Expose only the short-lived credential, even when the upstream returns extra fields or an error. -/
+def voiceTokenResponse (status : Nat) (body : ByteArray) : Nat × String := Id.run do
+  if status != 200 || body.size > 8192 then return realtimeVoiceUnavailable
+  let token? := (OrbBin.Json.parseBytes body).toOption.bind (fun j => j.fieldStr? "token")
+  match token? with
+  | some token =>
+    if validVoiceCredential token then
+      return (200, OrbBin.Json.renderCompact (JVal.obj #[("token", .str token)]))
+    return realtimeVoiceUnavailable
+  | none => return realtimeVoiceUnavailable
+
+def mintRealtimeVoiceToken : IO (Nat × String) := do
+  let some key ← elevenLabsKey? | return realtimeVoiceUnavailable
+  unless validVoiceCredential key do return realtimeVoiceUnavailable
+  -- Orb records up to 120 s. Leave room for the final provider commit.
+  let endpoint := "https://api.elevenlabs.io/v1/single-use-token/realtime_scribe?max_session_duration_seconds=150"
+  match ← OrbBin.HttpClient.sendRequest "POST" endpoint #[("xi-api-key", key)] ByteArray.empty 6000 8192 with
+  | .ok resp => return voiceTokenResponse resp.status resp.body
+  | .error _ => return realtimeVoiceUnavailable
 
 /-- Validate and forward a mobile dictation WAV to `SANDBOXED_VOICE_TRANSCRIPTION_URL`
     with bounded concurrency (`2` slots) and speaker attribution headers + form fields. -/
