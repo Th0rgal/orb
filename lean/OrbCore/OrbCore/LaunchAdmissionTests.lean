@@ -137,8 +137,8 @@ def run : IO Unit := do
     | .error e => failures := failures.push s!"regression {c.label}: {e}"
   if cells < 600 then failures := failures.push s!"matrix too small: {cells} cells"
   unless failures.isEmpty do
-    throw (IO.userError s!"launch admission matrix: {failures.size} failure(s):\n" ++
-      String.intercalate "\n" (failures.toList.take 40))
+    throw (IO.userError (s!"launch admission matrix: {failures.size} failure(s):\n" ++
+      String.intercalate "\n" (failures.toList.take 40)))
   IO.println s!"launch admission matrix: {cells} cells, {rules.size} rules OK"
 
 end OrbCore.LaunchAdmissionTests
