@@ -2707,6 +2707,21 @@ fun OrbConversationPage(
                 }
             }
 
+            val failedStatusMessage = if (!isLive && currentMission?.str("status", "state") == "failed") {
+                currentMission?.str("status_message")?.trim()?.takeIf { it.isNotEmpty() }
+            } else null
+            if (failedStatusMessage != null) {
+                item(key = "mission_failed_status") {
+                    OrbRemoteLog(
+                        title = failedStatusMessage,
+                        log = null,
+                        onRetry = {
+                            missionId?.let { scope.launch { loadHistory(it) } }
+                        }
+                    )
+                }
+            }
+
             if (!isLive && changedFiles.isNotEmpty()) {
                 item(key = "turn_changes") {
                     OrbTurnChangesCard(
