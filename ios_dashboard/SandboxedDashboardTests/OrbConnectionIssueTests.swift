@@ -39,7 +39,7 @@ final class OrbConnectionIssueTests: XCTestCase {
     }
 
     func testDefaultServerFailureOffersNoUseDefault() throws {
-        let issue = try XCTUnwrap(OrbConnection.issue(serverURL: "https://agent-backend.thomas.md/", error: "timed out", defaultReachable: true))
+        let issue = try XCTUnwrap(OrbConnection.issue(serverURL: "\(OrbConnection.defaultBaseURL)/", error: "timed out", defaultReachable: true))
         XCTAssertFalse(issue.offerUseDefault)
         XCTAssertFalse(issue.recommendDefault)
     }

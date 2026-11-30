@@ -883,7 +883,7 @@ export function BackendTab(p: { standalone?: boolean } = {}) {
             autocorrect="off"
             spellcheck={false}
             value={url()}
-            placeholder="https://agent-backend.thomas.md"
+            placeholder="https://orbcore.thomas.md"
             onInput={(e) => setUrl(e.currentTarget.value)}
           />
         </Row>
