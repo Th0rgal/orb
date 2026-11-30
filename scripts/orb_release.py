@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""Build Orb's Lean binaries once: CI packages them, deploys and agents fetch them.
+
+CI's Test job builds and tests the native binaries for the exact Git tree it
+checked out. This script turns that build into two artifacts keyed by the tree
+hash, so the same tree is never compiled again on agent-core or spark:
+
+  orb-release-x86_64-<tree>   the binaries `orb-deploy` installs (tar + manifest)
+  lean-cas-<tree>             a portable turbo-lean CAS pack (.olean/.ilean/.c)
+
+Commands:
+
+  package  --out DIR [--tree T] [--commit C]      (CI) tar the built binaries
+  pack-cas --out DIR [--tree T] [--commit C]      (CI) export the turbo-lean CAS
+  fetch    --tree T --dest DIR                    download, verify, unpack binaries
+  cache-pull [--rev REV]                          import the nearest ancestor's CAS pack
+
+Trust: only artifacts uploaded by `.github/workflows/ci.yml` runs of this
+repository from one of its own branches are accepted (fork PRs never are).
+CI uploads them as the Test job's last steps, so they exist only when that
+job's build and every test step passed. Pushing such a branch already requires write
+access to the repository. The GitHub token is sent to api.github.com only,
+never to the blob storage the download redirects to.
+
+Tree, not commit: a squash merge onto an unchanged master has exactly the tree
+the PR's merge ref was tested with, so its artifact serves the master commit.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO = os.environ.get("ORB_RELEASE_REPO", "Th0rgal/orb")
+API = "https://api.github.com"
+WORKFLOW_PATH = ".github/workflows/ci.yml"
+SCHEMA = 1
+MAX_ZIP_BYTES = 2 << 30
+DEFAULT_TOKEN_FILES = (
+    "/root/.config/sandboxed-sh/development-identity/current/github-token",
+)
+
+# Binaries `orb-deploy` needs, plus the test binaries so a deploy or an agent
+# can re-run the suites against exactly what CI tested.
+RELEASE_BINS = {
+    "orb-core": "lean/OrbCore/.lake/build/bin/orb-core",
+    "orb-core-test": "lean/OrbCore/.lake/build/bin/orb-core-test",
+    "orb-spec-runner": "lean/OrbCore/.lake/build/bin/orb-spec-runner",
+    "sandboxed-node": "lean/OrbNode/.lake/build/bin/sandboxed-node",
+    "orb-node-test": "lean/OrbNode/.lake/build/bin/orb-node-test",
+    "sandboxed-mcp": "lean/OrbBin/.lake/build/bin/sandboxed-mcp",
+    "orb-privd": "lean/OrbBin/.lake/build/bin/orb-privd",
+}
+TAR_NAME = "release.tar"
+PACK_NAME = "lean-cas.tlpack"
+MANIFEST = "manifest.json"
+
+
+class ReleaseError(Exception):
+    pass
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def machine_arch() -> str:
+    m = platform.machine().lower()
+    return {"amd64": "x86_64", "arm64": "aarch64"}.get(m, m)
+
+
+def git(*args: str, cwd: Path = ROOT) -> str:
+    return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+
+def tree_of(rev: str, cwd: Path = ROOT) -> str:
+    return git("rev-parse", f"{rev}^{{tree}}", cwd=cwd)
+
+
+def release_name(tree: str, arch: str) -> str:
+    return f"orb-release-{arch}-{tree}"
+
+
+def cas_name(tree: str) -> str:
+    return f"lean-cas-{tree}"
+
+
+def toolchain_key(root: Path = ROOT) -> dict:
+    lean = root / "lean"
+    return {
+        "lean_toolchain": (lean / "lean-toolchain").read_text().strip(),
+        "turbo_lean_revision": (lean / "turbo-lean-revision").read_text().strip(),
+    }
+
+
+def run_metadata() -> dict:
+    return {k: os.environ[v] for k, v in (
+        ("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT"),
+        ("event", "GITHUB_EVENT_NAME"), ("ref", "GITHUB_REF")) if os.environ.get(v)}
+
+
+def write_json(path: Path, doc: dict) -> None:
+    path.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+
+
+# --------------------------------------------------------------------------- package
+
+def package(out: Path, tree: str, commit: str, root: Path = ROOT,
+            bins: dict[str, str] = RELEASE_BINS, arch: str | None = None) -> dict:
+    arch = arch or machine_arch()
+    out.mkdir(parents=True, exist_ok=True)
+    digests = {}
+    tar_path = out / TAR_NAME
+    with tarfile.open(tar_path, "w") as tar:
+        for name, rel in sorted(bins.items()):
+            src = root / rel
+            if not src.is_file() or src.stat().st_size == 0:
+                raise ReleaseError(f"missing built binary {rel}")
+            digests[name] = sha256_file(src)
+            info = tar.gettarinfo(str(src), arcname=name)
+            info.mode, info.uid, info.gid, info.uname, info.gname = 0o755, 0, 0, "", ""
+            info.mtime = 0
+            with open(src, "rb") as f:
+                tar.addfile(info, f)
+    manifest = {
+        "schema": SCHEMA, "kind": "release", "tree": tree, "commit": commit, "arch": arch,
+        "tar_sha256": sha256_file(tar_path), "binaries": digests,
+        **toolchain_key(root), **run_metadata(),
+    }
+    write_json(out / MANIFEST, manifest)
+    return manifest
+
+
+def pack_cas(out: Path, tree: str, commit: str, cache_dir: str | None,
+             root: Path = ROOT, cone: str = "OrbCore.SelfTest") -> dict:
+    out.mkdir(parents=True, exist_ok=True)
+    pack = out / PACK_NAME
+    cmd = [str(root / "scripts" / "turbo_lean.sh"), "export", "--portable-only",
+           "--cone", cone, "--project-dir", str(root / "lean" / "OrbCore"), "--output", str(pack)]
+    if cache_dir:
+        cmd += ["--cache-dir", cache_dir]
+    subprocess.run(cmd, check=True)
+    manifest = {
+        "schema": SCHEMA, "kind": "lean-cas", "tree": tree, "commit": commit,
+        "pack_sha256": sha256_file(pack), "cone": cone,
+        **toolchain_key(root), **run_metadata(),
+    }
+    write_json(out / MANIFEST, manifest)
+    return manifest
+
+
+# --------------------------------------------------------------------------- GitHub
+
+def read_token(token_file: str | None) -> str | None:
+    for var in ("ORB_RELEASE_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
+        if os.environ.get(var):
+            return os.environ[var].strip()
+    for path in ([token_file] if token_file else []) + list(DEFAULT_TOKEN_FILES):
+        try:
+            value = Path(path).read_text().strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    return None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):  # noqa: D401 - urllib hook
+        return None
+
+
+class GitHub:
+    def __init__(self, token: str, repo: str = REPO, opener=None):
+        self.token, self.repo = token, repo
+        self.opener = opener or urllib.request.build_opener(_NoRedirect)
+
+    def _request(self, url: str, auth: bool):
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "orb-release",
+                   "X-GitHub-Api-Version": "2022-11-28"}
+        if auth:
+            if urllib.parse.urlsplit(url).netloc != "api.github.com":
+                raise ReleaseError(f"refusing to send the token to {url}")
+            headers["Authorization"] = f"Bearer {self.token}"
+        return self.opener.open(urllib.request.Request(url, headers=headers), timeout=60)
+
+    def get_json(self, path: str) -> dict:
+        with self._request(f"{API}{path}", auth=True) as resp:
+            return json.load(resp)
+
+    def download(self, url: str, dest: Path, limit: int = MAX_ZIP_BYTES) -> None:
+        """GitHub answers 302 to a signed blob URL. Follow it without the token."""
+        try:
+            resp = self._request(url, auth=True)
+        except urllib.error.HTTPError as e:
+            if e.code not in (301, 302, 303, 307, 308):
+                raise
+            location = e.headers.get("Location")
+            if not location or urllib.parse.urlsplit(location).scheme != "https":
+                raise ReleaseError("artifact redirect without an https Location")
+            resp = self._request(location, auth=False)
+        with resp, open(dest, "wb") as f:
+            total = 0
+            for chunk in iter(lambda: resp.read(1 << 20), b""):
+                total += len(chunk)
+                if total > limit:
+                    raise ReleaseError("artifact larger than the download limit")
+                f.write(chunk)
+
+    def trusted_run(self, run_id: int) -> dict | None:
+        run = self.get_json(f"/repos/{self.repo}/actions/runs/{run_id}")
+        head = (run.get("head_repository") or {}).get("full_name")
+        if (run.get("path") == WORKFLOW_PATH and head == self.repo
+                and (run.get("repository") or {}).get("full_name") == self.repo):
+            return run
+        return None
+
+    def artifacts(self, name: str | None = None, pages: int = 1) -> list[dict]:
+        out = []
+        for page in range(1, pages + 1):
+            query = {"per_page": "100", "page": str(page)}
+            if name:
+                query["name"] = name
+            doc = self.get_json(f"/repos/{self.repo}/actions/artifacts?{urllib.parse.urlencode(query)}")
+            batch = doc.get("artifacts") or []
+            out += batch
+            if len(batch) < 100:
+                break
+        return out
+
+
+def usable(artifact: dict) -> bool:
+    run = artifact.get("workflow_run") or {}
+    return (not artifact.get("expired")
+            and run.get("head_repository_id") is not None
+            and run.get("head_repository_id") == run.get("repository_id"))
+
+
+def newest_first(artifacts: list[dict]) -> list[dict]:
+    return sorted((a for a in artifacts if usable(a)), key=lambda a: a.get("created_at", ""), reverse=True)
+
+
+def unzip_members(zip_path: Path, allowed: set[str], dest: Path) -> None:
+    with zipfile.ZipFile(zip_path) as z:
+        names = set(z.namelist())
+        if not names <= allowed or MANIFEST not in names:
+            raise ReleaseError(f"unexpected artifact contents: {sorted(names)}")
+        for name in names:
+            with z.open(name) as src, open(dest / name, "wb") as out:
+                shutil.copyfileobj(src, out)
+
+
+def load_manifest(path: Path, kind: str, tree: str | None) -> dict:
+    doc = json.loads(path.read_text())
+    if doc.get("schema") != SCHEMA or doc.get("kind") != kind:
+        raise ReleaseError(f"unexpected manifest {doc.get('schema')}/{doc.get('kind')}")
+    if tree is not None and doc.get("tree") != tree:
+        raise ReleaseError(f"manifest tree {doc.get('tree')} != {tree}")
+    return doc
+
+
+# --------------------------------------------------------------------------- fetch
+
+def verify_and_unpack(work: Path, dest: Path, tree: str, arch: str) -> dict:
+    manifest = load_manifest(work / MANIFEST, "release", tree)
+    if manifest.get("arch") != arch:
+        raise ReleaseError(f"release arch {manifest.get('arch')} != {arch}")
+    if sha256_file(work / TAR_NAME) != manifest.get("tar_sha256"):
+        raise ReleaseError("release.tar checksum mismatch")
+    expected = manifest.get("binaries") or {}
+    if set(expected) != set(RELEASE_BINS):
+        raise ReleaseError(f"release binaries {sorted(expected)} != {sorted(RELEASE_BINS)}")
+    staging = Path(tempfile.mkdtemp(prefix=".fetch-", dir=dest.parent))
+    try:
+        with tarfile.open(work / TAR_NAME) as tar:
+            for member in tar.getmembers():
+                if member.name not in expected or not member.isfile():
+                    raise ReleaseError(f"unexpected tar member {member.name!r}")
+                src = tar.extractfile(member)
+                target = staging / member.name
+                with src, open(target, "wb") as out:
+                    shutil.copyfileobj(src, out)
+                target.chmod(0o755)
+        for name, digest in expected.items():
+            if sha256_file(staging / name) != digest:
+                raise ReleaseError(f"{name} checksum mismatch")
+        shutil.copy2(work / MANIFEST, staging / MANIFEST)
+        if dest.exists():
+            shutil.rmtree(dest)
+        staging.rename(dest)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return manifest
+
+
+def fetch(gh: GitHub, tree: str, dest: Path, arch: str) -> dict:
+    name = release_name(tree, arch)
+    candidates = newest_first(gh.artifacts(name))
+    if not candidates:
+        raise ReleaseError(f"no artifact {name}")
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    errors = []
+    for artifact in candidates[:3]:
+        run_id = artifact["workflow_run"]["id"]
+        run = gh.trusted_run(run_id)
+        if run is None:
+            errors.append(f"run {run_id} is not this repository's {WORKFLOW_PATH}")
+            continue
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            work = Path(tmp)
+            try:
+                gh.download(artifact["archive_download_url"], work / "a.zip")
+                unzip_members(work / "a.zip", {TAR_NAME, MANIFEST}, work)
+                manifest = verify_and_unpack(work, dest, tree, arch)
+            except (ReleaseError, zipfile.BadZipFile, tarfile.TarError, OSError) as e:
+                errors.append(f"run {run_id}: {e}")
+                continue
+        manifest["source_run"] = run.get("html_url")
+        return manifest
+    raise ReleaseError("; ".join(errors) or f"no usable artifact {name}")
+
+
+# --------------------------------------------------------------------------- cache-pull
+
+def cache_pull(gh: GitHub, rev: str, max_ancestors: int, root: Path = ROOT,
+               cache_dir: str | None = None, dry_run: bool = False) -> dict:
+    want = toolchain_key(root)
+    trees = []
+    for commit in git("rev-list", "--first-parent", f"--max-count={max_ancestors}", rev, cwd=root).split():
+        trees.append((commit, tree_of(commit, cwd=root)))
+    by_tree: dict[str, dict] = {}
+    for a in newest_first(gh.artifacts(pages=3)):
+        if a.get("name", "").startswith("lean-cas-"):
+            by_tree.setdefault(a["name"][len("lean-cas-"):], a)
+    for distance, (commit, tree) in enumerate(trees):
+        artifact = by_tree.get(tree)
+        if not artifact or gh.trusted_run(artifact["workflow_run"]["id"]) is None:
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            gh.download(artifact["archive_download_url"], work / "a.zip")
+            unzip_members(work / "a.zip", {PACK_NAME, MANIFEST}, work)
+            manifest = load_manifest(work / MANIFEST, "lean-cas", tree)
+            if {k: manifest.get(k) for k in want} != want:
+                continue  # another toolchain: its modules can never hit
+            digest = sha256_file(work / PACK_NAME)
+            if digest != manifest.get("pack_sha256"):
+                raise ReleaseError("lean-cas pack checksum mismatch")
+            cmd = [str(root / "scripts" / "turbo_lean.sh"), "import",
+                   "--expected-sha256", digest, "--trust-domain", "trusted",
+                   "--allow-unattested-trusted", str(work / PACK_NAME)]
+            if cache_dir:
+                cmd[2:2] = ["--cache-dir", cache_dir]
+            if not dry_run:
+                subprocess.run(cmd, check=True, env={**os.environ, "TURBO_LEAN_NO_DAEMON": "1"})
+        return {"commit": commit, "tree": tree, "distance": distance, "imported": not dry_run}
+    raise ReleaseError(f"no lean-cas pack within {max_ancestors} first-parent commits of {rev}")
+
+
+# --------------------------------------------------------------------------- CLI
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for cmd in ("package", "pack-cas"):
+        s = sub.add_parser(cmd)
+        s.add_argument("--out", required=True, type=Path)
+        s.add_argument("--tree")
+        s.add_argument("--commit")
+        if cmd == "pack-cas":
+            s.add_argument("--cache-dir", default=os.environ.get("TURBO_LEAN_HOME"))
+    s = sub.add_parser("fetch")
+    s.add_argument("--tree", required=True)
+    s.add_argument("--dest", required=True, type=Path)
+    s.add_argument("--arch", default=machine_arch())
+    s.add_argument("--token-file")
+    s = sub.add_parser("cache-pull")
+    s.add_argument("--rev", default="HEAD")
+    s.add_argument("--max-ancestors", type=int, default=30)
+    s.add_argument("--cache-dir", default=os.environ.get("TURBO_LEAN_HOME"))
+    s.add_argument("--token-file")
+    s.add_argument("--dry-run", action="store_true")
+    args = p.parse_args(argv)
+
+    try:
+        if args.cmd in ("package", "pack-cas"):
+            tree = args.tree or tree_of("HEAD")
+            commit = args.commit or git("rev-parse", "HEAD")
+            doc = (package(args.out, tree, commit) if args.cmd == "package"
+                   else pack_cas(args.out, tree, commit, args.cache_dir))
+            name = release_name(tree, doc.get("arch", machine_arch())) if args.cmd == "package" else cas_name(tree)
+            print(json.dumps({"artifact": name, **doc}))
+            gh_out = os.environ.get("GITHUB_OUTPUT")
+            if gh_out:
+                with open(gh_out, "a") as f:
+                    f.write(f"artifact={name}\n")
+            return 0
+        token = read_token(args.token_file)
+        if not token:
+            print("orb_release: no GitHub token (GH_TOKEN or a token file)", file=sys.stderr)
+            return 3
+        gh = GitHub(token)
+        if args.cmd == "fetch":
+            doc = fetch(gh, args.tree, args.dest, args.arch)
+        else:
+            doc = cache_pull(gh, args.rev, args.max_ancestors, cache_dir=args.cache_dir, dry_run=args.dry_run)
+        print(json.dumps(doc))
+        return 0
+    except (ReleaseError, urllib.error.URLError, subprocess.CalledProcessError, OSError) as e:
+        print(f"orb_release: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

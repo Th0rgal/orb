@@ -1,0 +1,70 @@
+# Build Lean once per change
+
+Before this, one Orb change compiled its Lean binaries three times: the agent
+built and tested on spark or uruk, CI's Test job built and tested again, and
+`orb-deploy` on agent-core built and tested a third time before promoting prod.
+A change to `Control.lean` or `RemoteDispatch.lean` cost each of them 15–25
+minutes; on 30 Nov the deploy of `f4b5c46` spent 17 min building on agent-core
+after CI had already built and tested the same tree.
+
+Now CI is the only place that compiles a change.
+
+## CI publishes what it tested
+
+The Test job (`.github/workflows/ci.yml`) builds every native binary and runs
+every Lean self-test suite. As its last steps, after every test step passed, it
+runs `scripts/orb_release.py`:
+
+| Artifact | Contents | Kept |
+| --- | --- | --- |
+| `orb-release-x86_64-<tree>` | `release.tar` (`orb-core`, `orb-core-test`, `orb-spec-runner`, `sandboxed-node`, `orb-node-test`, `sandboxed-mcp`, `orb-privd`) and `manifest.json` with each binary's SHA-256, the tree, commit and run | 14 days |
+| `lean-cas-<tree>` | portable turbo-lean CAS pack (`.olean`, `.ilean`, `.c`) of the `OrbCore.SelfTest` cone, with toolchain and turbo-lean revision | 7 days |
+
+`<tree>` is the Git tree hash, not the commit: a squash merge onto an unchanged
+master has exactly the tree its PR's merge ref was tested with, so the PR's
+artifact serves the master commit (whose push then skips the Test job by the
+verified-tree receipt). Only pushes and PRs from this repository's own branches
+publish; fork PRs never do, and `fetch` rejects artifacts from any other run.
+
+The CI binaries need glibc 2.34 at most (the Lean toolchain links against its own
+old sysroot), so binaries built on the 26.04 lean.ci runners run on agent-core's
+Ubuntu 24.04.
+
+## orb-deploy installs them
+
+`orb-deploy <sha>` checks out the commit, computes its tree and runs
+`orb_release.py fetch`:
+
+1. finds the newest unexpired `orb-release-x86_64-<tree>` uploaded by a
+   `.github/workflows/ci.yml` run whose head repository is this repository;
+2. downloads it with the development-identity GitHub token, which is sent only to
+   `api.github.com` and not to the blob storage the download redirects to;
+3. checks the manifest's tree and arch, the tar's SHA-256 and every binary's
+   SHA-256, and unpacks into root-only `/var/lib/orb-deploy/releases/<tree>`;
+4. checks each binary resolves its libraries on this host and `orb-core --version` runs.
+
+Then it continues unchanged: dev, health check on the exact SHA, prod with a
+backup and automatic rollback. CI ran every suite against these exact files, so
+the host self-test is skipped (`ORB_DEPLOY_SELFTEST=1` runs it anyway).
+
+With no release for the tree (CI still running, a docs-only push that skipped
+the Test job, no token) it falls back to the previous path: it imports the
+nearest ancestor's `lean-cas` pack, builds with `build_orb_bins.sh` and runs
+`orb-core-test` and `orb-node-test`. `ORB_DEPLOY_BUILD=1` forces this path.
+
+## Shared Lean cache
+
+`python3 scripts/orb_release.py cache-pull [--rev REV]` walks first-parent
+history from `REV` (default `HEAD`, up to 30 commits), picks the nearest commit
+whose tree has a `lean-cas` pack built with the same Lean toolchain and
+turbo-lean revision, verifies its SHA-256 and imports it into the local
+turbo-lean CAS (`$TURBO_LEAN_HOME` or `~/.cache/turbo-lean`). The pack holds
+only architecture-independent artifacts, so it serves agent-core (x86_64) and
+spark (aarch64) alike; native objects are still compiled locally. Run it before
+a local build on a new checkout; `orb-deploy`'s fallback build runs it itself.
+CI runners keep sharing their CAS through the Actions cache as before.
+
+## When to build locally
+
+Only to debug a compile error or iterate on a failing test. Otherwise push and
+let CI build; see AGENTS.md.
