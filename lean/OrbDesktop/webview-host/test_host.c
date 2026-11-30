@@ -80,6 +80,7 @@ static const char *page =
     "document.getElementById('t').addEventListener('input', e => post('typed:' + e.target.value));"
     "document.getElementById('t').addEventListener('focus', () => post('focused'));"
     "document.addEventListener('keydown', e => post('kd:' + e.key));"
+    "document.addEventListener('mousedown', e => post('md:' + e.clientX + ',' + e.clientY + ',' + e.target.id + ',' + e.button));"
     "post('ready');</script></body></html>";
 
 int main(int argc, char **argv) {
@@ -117,7 +118,14 @@ int main(int argc, char **argv) {
     input(h, ORB_WV_IN_MOVE, 200, 30, 0);
     input(h, ORB_WV_IN_BUTTON, 200, 30, 0x110 | 0x10000);
     input(h, ORB_WV_IN_BUTTON, 200, 30, 0x110);
-    check(wait_msg(h, "focused\n", 10), "clicking the input focuses it");
+    if (!wait_msg(h, "focused\n", 10)) {
+        r = lean_ui_wvh_eval(h, "const r = document.getElementById('t').getBoundingClientRect(); "
+                                "(document.elementFromPoint(200, 30) || {}).id + ' ' + JSON.stringify(r) + ' hasFocus=' + document.hasFocus()",
+                             5000, &ok, on_msg, NULL);
+        printf("     at (200,30): %s\n", r ? r : "(none)");
+        free(r);
+        check(0, "clicking the input focuses it");
+    } else check(1, "clicking the input focuses it");
     const int keys[] = {35, 18, 38, 38, 24}; /* evdev h e l l o */
     for (int i = 0; i < 5; i++) input(h, ORB_WV_IN_KEY, keys[i], 1, 0), input(h, ORB_WV_IN_KEY, keys[i], 0, 0);
     if (!wait_msg(h, "typed:hello\n", 10)) {
