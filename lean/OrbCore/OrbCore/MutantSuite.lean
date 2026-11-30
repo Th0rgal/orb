@@ -110,7 +110,8 @@ def verifyDeployRecheckMutantStaleLease
 /-- Mutant 12: Allows a 3rd automatic recovery (`priorRetries <= 2`) after two consecutive stream cuts! -/
 def verifyTransientTurnRecoveryMutantUnboundedThirdRetry
     (reasonCode priorRetries retryable : UInt8) : UInt8 :=
-  if (reasonCode == 1 || reasonCode == 2) && priorRetries ≤ 2 && retryable == 1 then 1 else 0
+  if (reasonCode == 1 || reasonCode == 2 || reasonCode == 3 || reasonCode == 4) &&
+      priorRetries ≤ 2 && retryable == 1 then 1 else 0
 
 /-- Theorem 1: `verifyCoreStartupConfig` kills the non-loopback `DEV_MODE=true` remote exposure mutant
     AND agrees on valid production config. -/

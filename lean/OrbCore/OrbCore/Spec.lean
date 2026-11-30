@@ -1362,21 +1362,29 @@ theorem library_scope_explicit (sameOwner : UInt8) :
     orbLibraryScopeGate sameOwner 1 = 1 := by
   simp [orbLibraryScopeGate]
 
-/-! ### 13. Transient Turn Recovery Gate (`R28` stream_incomplete / idle_timeout) -/
+/-! ### 13. Transient Turn Recovery Gate (`R28` stream cuts, idle timeouts, provider outages, harness exits) -/
 
 inductive TransientTurnFailureReason where
   | streamIncomplete
   | idleTimeout
+  /-- Every reachable provider answered 503 / overloaded / "no available channel" before any byte. -/
+  | providerUnavailable
+  /-- The harness process died before reporting the end of its turn (e.g. Pi before `agent_end`). -/
+  | harnessExited
   deriving Repr, DecidableEq
 
 def TransientTurnFailureReason.decode? : Nat → Option TransientTurnFailureReason
   | 1 => some .streamIncomplete
   | 2 => some .idleTimeout
+  | 3 => some .providerUnavailable
+  | 4 => some .harnessExited
   | _ => none
 
 def TransientTurnFailureReason.reasonString : TransientTurnFailureReason → String
-  | .streamIncomplete => "stream_incomplete"
-  | .idleTimeout      => "idle_timeout"
+  | .streamIncomplete    => "stream_incomplete"
+  | .idleTimeout         => "idle_timeout"
+  | .providerUnavailable => "provider_unavailable"
+  | .harnessExited       => "harness_exited"
 
 structure TransientTurnRecoveryCheck where
   reasonCode   : UInt8
@@ -1385,10 +1393,11 @@ structure TransientTurnRecoveryCheck where
   deriving Repr, DecidableEq
 
 /-- Independent transient turn recovery domain specification (`R28`):
-    the turn failed with a recognized transient stream-cut reason (`1 = stream_incomplete`,
-    `2 = idle_timeout`), the mission is eligible for automatic turn recovery (`retryable = 1`,
-    i.e. not a one-shot side question), and fewer than 2 automatic recoveries have already run
-    for the current user instruction (`priorRetries < 2`). -/
+    the turn failed with a recognized transient reason (`1 = stream_incomplete`,
+    `2 = idle_timeout`, `3 = provider_unavailable`, `4 = harness_exited`), the mission is
+    eligible for automatic turn recovery (`retryable = 1`, i.e. not a one-shot side question),
+    and fewer than 2 automatic recoveries have already run for the current user instruction
+    (`priorRetries < 2`). -/
 def TransientTurnRecoveryDomainSafe (c : TransientTurnRecoveryCheck) : Prop :=
   (TransientTurnFailureReason.decode? c.reasonCode.toNat).isSome = true ∧
   c.priorRetries.toNat < 2 ∧
@@ -1396,7 +1405,8 @@ def TransientTurnRecoveryDomainSafe (c : TransientTurnRecoveryCheck) : Prop :=
 
 @[inline, export orb_core_verify_transient_turn_recovery]
 def verifyTransientTurnRecovery (reasonCode priorRetries retryable : UInt8) : UInt8 :=
-  if (reasonCode == 1 || reasonCode == 2) && priorRetries < 2 && retryable == 1 then 1 else 0
+  if (reasonCode == 1 || reasonCode == 2 || reasonCode == 3 || reasonCode == 4) &&
+      priorRetries < 2 && retryable == 1 then 1 else 0
 
 def transientTurnRecoveryMetaGate : MetaGateSpec TransientTurnRecoveryCheck TransientTurnRecoveryDomainSafe where
   gate c := verifyTransientTurnRecovery c.reasonCode c.priorRetries c.retryable == 1
@@ -1405,22 +1415,22 @@ def transientTurnRecoveryMetaGate : MetaGateSpec TransientTurnRecoveryCheck Tran
     change (verifyTransientTurnRecovery rc pr rt == 1) = true at h
     dsimp [TransientTurnRecoveryDomainSafe]
     unfold verifyTransientTurnRecovery at h
-    have hc : ((rc == 1 || rc == 2) && pr < 2 && rt == 1) = true := by
-      cases hb : ((rc == 1 || rc == 2) && pr < 2 && rt == 1)
+    have hc : ((rc == 1 || rc == 2 || rc == 3 || rc == 4) && pr < 2 && rt == 1) = true := by
+      cases hb : ((rc == 1 || rc == 2 || rc == 3 || rc == 4) && pr < 2 && rt == 1)
       · rw [hb] at h; contradiction
       · rfl
-    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, or_assoc] at hc
     rcases hc with ⟨⟨hrc, hpr⟩, hrt⟩
     have hprNat : pr.toNat < 2 := UInt8.lt_iff_toNat_lt.mp hpr
     refine ⟨?_, hprNat, by subst hrt; rfl⟩
-    rcases hrc with rfl | rfl <;> rfl
+    rcases hrc with rfl | rfl | rfl | rfl <;> rfl
   complete c h := by
     rcases c with ⟨rc, pr, rt⟩
     change (verifyTransientTurnRecovery rc pr rt == 1) = true
     dsimp [TransientTurnRecoveryDomainSafe] at h
     rcases h with ⟨hrc, hpr, hrt⟩
     unfold verifyTransientTurnRecovery
-    have hrcB : (rc == 1 || rc == 2) = true := by
+    have hrcB : (rc == 1 || rc == 2 || rc == 3 || rc == 4) = true := by
       unfold TransientTurnFailureReason.decode? at hrc
       split at hrc
       · rename_i h1
@@ -1428,6 +1438,12 @@ def transientTurnRecoveryMetaGate : MetaGateSpec TransientTurnRecoveryCheck Tran
         subst heq; rfl
       · rename_i h2
         have heq : rc = 2 := u8_eq_of_toNat rc 2 (by omega) h2
+        subst heq; rfl
+      · rename_i h3
+        have heq : rc = 3 := u8_eq_of_toNat rc 3 (by omega) h3
+        subst heq; rfl
+      · rename_i h4
+        have heq : rc = 4 := u8_eq_of_toNat rc 4 (by omega) h4
         subst heq; rfl
       · contradiction
     have hprLt : pr < 2 := UInt8.lt_iff_toNat_lt.mpr hpr

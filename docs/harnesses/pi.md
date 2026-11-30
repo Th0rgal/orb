@@ -14,6 +14,21 @@ Pi (`@mariozechner/pi-coding-agent`) is Orb's FV-first coding harness successor 
   - Enables Pi's built-in read-only search tools (`grep`, `find`, `ls`) alongside `read`/`bash`/`edit`/`write` (or read-only subset `read`/`grep`/`find`/`ls` in `/plan` or `readonly` mode).
   - Applies Orb policy guards: blocks mutating tools (`write`, `edit`, non-readonly `bash`) in `readonly`/`plan` mode, and guards raw `lake build` invocations in Lean workspaces unless `SANDBOXED_ALLOW_RAW_LAKE=1` is set (directing agents to `turbo-lean` / `turbo_lean__*` MCP tools).
 
+## Retries and provider failures
+
+Core owns transient retry for Pi missions. The proxy fails over inside the
+routing chain before the first byte, and Core re-runs a failed turn with a
+durable, visible continuation ([turn-level recovery](../INFERENCE_PROTOCOLS.md#turn-level-recovery)).
+`sandboxed-node pi-rpc` therefore sends `{"type":"set_auto_retry","enabled":false}`
+before the prompt: Pi's own retry would add a third, invisible retry loop and
+hold the node slot through its backoff. A Pi that does not know the command
+answers `success:false`, which the driver ignores. An `agent_end` with
+`willRetry: true` (Pi continuing after context-overflow compaction) does not
+end the turn; the driver waits for the final `agent_end`. If Pi exits before
+it, the driver reports `Pi RPC process ended before agent_end`
+(`Orb.Kernel.piRpcEndedBeforeAgentEnd`), which Core classifies as
+`harness_exited` and retries.
+
 ## Skills & Context Parity
 
 - `OrbCore.Skills.nativeDirectory "pi"` maps to `.pi/skills`.

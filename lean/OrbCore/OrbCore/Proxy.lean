@@ -3876,11 +3876,14 @@ def forwardProxyChain
           let (st, errCode, _) :=
             classifyExhaustionOutcome rateLimitCount paymentRequiredCount clientAuthErrorCount
               serverErrorCount transportValidationCount hasContextOverflow
+          -- Same shape as every other exhausted chain: `error` carries the code, so an OpenAI-SDK
+          -- client (Pi) reports `"<status> \"server_unavailable\""` and Core's transient-failure
+          -- classifier can match it; the transport detail stays in `message`.
           return {
             status := st
             contentType := "application/json"
             headers := #[("X-Orb-Exhaustion-Class", errCode)]
-            body := s!"\{\"error\":{jsonEscape errMsg},\"exhaustion_class\":{jsonEscape errCode}}".toUTF8
+            body := chainExhaustedBody errCode errMsg failures
             selectedAccount := tgt.accountId
             attemptsUsed := idx + 1
             exhaustionClass := errCode

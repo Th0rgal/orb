@@ -61,6 +61,11 @@ def piRpcIsFenced (s : PiRpcSession) : Bool :=
   | .aborted | .closed => true
   | _ => false
 
+/-- Error the `sandboxed-node pi-rpc` driver reports when Pi's stdout closes before the turn's
+    final `agent_end`. Core's transient-failure classifier matches this exact text
+    (`harness_exited`), so both sides share the one definition. -/
+def piRpcEndedBeforeAgentEnd : String := "Pi RPC process ended before agent_end"
+
 /-- True iff an outcome emits assistant text or tool events downstream. -/
 def piRpcOutcomeEmitsOutput : PiRpcOutcome → Bool
   | .emitDelta _ | .emitToolStart _ | .emitToolEnd _ => true
