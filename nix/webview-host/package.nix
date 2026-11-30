@@ -10,6 +10,7 @@
   stdenv,
   pkg-config,
   wpewebkit,
+  libxkbcommon,
   runCommand,
   makeFontsConf,
   dejavu_fonts,
@@ -29,7 +30,8 @@
     version = "0.1.0";
     inherit src;
     nativeBuildInputs = [pkg-config];
-    buildInputs = [wpewebkit];
+    # WPEPlatform's public headers include xkbcommon, which wpe-platform-2.0.pc does not require.
+    buildInputs = [wpewebkit libxkbcommon];
     buildPhase = ''
       runHook preBuild
       flags="-std=gnu11 -O2 -Wall -Wextra -Werror -Ic"
