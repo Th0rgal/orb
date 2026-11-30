@@ -3,7 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { verifyBundleBudget } from "../src/clientCore.ts";
 
-const BUDGET_KB = 1150;
+// 1151 (was 1150, master sat 21 bytes under it): +0.6 kB for the persistence guard that keeps
+// optimistic rows out of the sidebar cache (docs/specs/client-persistence.md, #2362).
+const BUDGET_KB = 1151;
 const BUDGET_BYTES = BUDGET_KB * 1024;
 const LAZY = ["katex", "mermaid", "pdfjs-dist", "cytoscape"];
 const dist = path.resolve(process.argv[2] ?? "dist");

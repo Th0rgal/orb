@@ -2757,28 +2757,18 @@ private def v1LocalHarnessAndChainRefreshContract
       if !hasBase || !hasKey || setup.model != some "grok-4" then
         failures := failures.push s!"v1 local grok setup mismatch: env={setup.env} model={setup.model}"
       if let some t := tok? then revokeSingleMissionProxyToken store t
-    -- With a VPN route configured, `boundPort == 0` fails closed for a harness that could reach
-    -- that account's provider without the router, and only for it. Replays the refusal order of
-    -- 30 Nov 2026: an xAI route used to refuse every local Claude Code and Codex mission.
+    -- `boundPort == 0` goes through the launch admission decision with the stored routes. The
+    -- whole harness x VPN state table is the matrix (`LaunchAdmissionTests`); here, one replay of
+    -- 30 Nov 2026 end to end: an xAI route stops Grok but no longer every Claude Code mission.
     let localNoRouter := fun (h : String) => do
       tokRef.set none
       resolveLocalCoreHarnessSetup app "v1-mid" "" h "" 0 now tokRef
     IO.ofExcept (← AccountVpnRoutes.set store.missionsDb xaiId (some "NL"))
-    for h in #["Grok", "opencode", "pi"] do
-      match ← localNoRouter h with
-      | .error "local_harness_vpn_requires_router" => pure ()
-      | other => failures := failures.push s!"v1 local {h} boundPort=0 with an xAI VPN must fail closed, got {other.isOk}"
-    for h in #["claudecode", "codex"] do
-      unless (← localNoRouter h).isOk do
-        failures := failures.push s!"v1 local {h} boundPort=0 must not be refused for an xAI account's VPN"
-    -- A ChatGPT route then stops Codex, still not Claude Code.
-    IO.ofExcept (← AccountVpnRoutes.set store.missionsDb liveCodexId (some "NL"))
-    match ← localNoRouter "codex" with
+    match ← localNoRouter "Grok" with
     | .error "local_harness_vpn_requires_router" => pure ()
-    | other => failures := failures.push s!"v1 local codex boundPort=0 with a ChatGPT VPN must fail closed, got {other.isOk}"
+    | other => failures := failures.push s!"v1 local Grok boundPort=0 with an xAI VPN must fail closed, got {other.isOk}"
     unless (← localNoRouter "claudecode").isOk do
-      failures := failures.push "v1 local claudecode boundPort=0 must not be refused for a ChatGPT account's VPN"
-    IO.ofExcept (← AccountVpnRoutes.set store.missionsDb liveCodexId none)
+      failures := failures.push "v1 local claudecode boundPort=0 must not be refused for an xAI account's VPN"
     IO.ofExcept (← AccountVpnRoutes.set store.missionsDb xaiId none)
     -- Bound local `antigravity` mission + unbound with 1 enabled VPN login alongside a disabled login.
     let boundJob ← startNativeFixtureJob store boundMid

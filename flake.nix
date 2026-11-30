@@ -61,6 +61,10 @@
       orb-desktop = pkgs.callPackage ./nix/desktop.nix {
         inherit turbo-lean orb-desktop-bins;
         revision = self.rev or (self.dirtyRev or "local checkout");
+        # Commit time and count for the version-skew notice (docs/specs/version-skew.md);
+        # `github:` inputs have no revCount, so the notice then uses the 24 h rule only.
+        buildTime = toString (self.lastModified or "");
+        buildCommits = toString (self.revCount or "");
       };
     }));
 

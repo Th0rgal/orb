@@ -171,6 +171,17 @@ fun OrbAppRoot(
             OrbPresentation.monitor(core)
         }
     }
+    // Version-skew notice (docs/specs/version-skew.md): Core's build stamp while visible.
+    val serverBuild by OrbBuildSkew.serverBuild.collectAsState()
+    var skewDismissedBuild by remember(baseURL) { mutableStateOf<String?>(null) }
+    val buildSkew = serverBuild?.takeIf { it.sha != skewDismissedBuild }?.let { OrbBuildSkew.buildSkew(OrbBuildStamp.app, it) }
+    LaunchedEffect(lifecycleOwner, baseURL) {
+        OrbBuildSkew.clear()
+        if (baseURL.trim().isEmpty()) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            OrbBuildSkew.monitor(core)
+        }
+    }
 
 
     // Poll the Bitwarden broker every 10 s while the app is visible (Orb App.tsx),
@@ -413,7 +424,7 @@ fun OrbAppRoot(
                                 push(OrbNavScreen.Conversation(proj, if (mission.id.isBlank()) null else mission))
                             },
                             bannerContent = {
-                                if (showBunkerBanner || totalWaitingApprovals > 0 || showEnrollBanner) {
+                                if (showBunkerBanner || totalWaitingApprovals > 0 || showEnrollBanner || buildSkew != null) {
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -497,6 +508,9 @@ fun OrbAppRoot(
                                                     }
                                                 )
                                             }
+                                        }
+                                        buildSkew?.let { skew ->
+                                            OrbBuildSkewBanner(skew) { skewDismissedBuild = serverBuild?.sha }
                                         }
                                     }
                                 }

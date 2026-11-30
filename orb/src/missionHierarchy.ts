@@ -21,6 +21,7 @@ import { isArchivedMission } from "./missionStatus";
 import { forkSource, hasTypedSuperseded } from "./missionTree";
 import { orbHierarchyMergeStep, orbPlacementMergeStep, type PlacementSourceKind } from "./orbKernel";
 import { shallowEqual } from "./poll";
+import { isOptimisticMissionId, persistableMissionRows } from "./persistableState";
 
 export type HierarchyFields = {
   id: string;
@@ -701,11 +702,7 @@ export function partitionArchivedMissions<M extends { id: string; status?: strin
   return { open, archived };
 }
 
-export const OPTIMISTIC_MISSION_PREFIX = "pending:";
-
-export function isOptimisticMissionId(id: string | null | undefined): boolean {
-  return Boolean(id && id.startsWith(OPTIMISTIC_MISSION_PREFIX));
-}
+export { isOptimisticMissionId, OPTIMISTIC_MISSION_PREFIX } from "./persistableState";
 
 /**
  * Placeholders whose create is still running (docs/specs/refused-launch.md,
@@ -725,11 +722,12 @@ export function trackOptimisticCreate(id: string): () => void {
  * The sidebar rows the persistent cache holds, on write and on read: what Core
  * knows, without transcripts and without client placeholders. A `pending:`
  * row belongs to a create in this tab; restored after a restart it would sit
- * in the sidebar unclickable and never start. Returns the same array when
- * there is nothing to drop.
+ * in the sidebar unclickable and never start. `savePersistedSidebar` applies
+ * the same `persistableMissionRows` rule itself (docs/specs/client-persistence.md).
+ * Returns the same array when there is nothing to drop.
  */
 export function sidebarCacheRows<M extends { id: string; history?: readonly unknown[] | null }>(all: M[]): M[] {
-  const rows = all.some(m => isOptimisticMissionId(m.id)) ? all.filter(m => !isOptimisticMissionId(m.id)) : all;
+  const rows = persistableMissionRows(all);
   return rows.some(m => m.history?.length) ? rows.map(m => (m.history?.length ? { ...m, history: undefined } : m)) : rows;
 }
 

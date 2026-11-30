@@ -439,3 +439,115 @@ struct OrbDebugInfoView: View {
         }
     }
 }
+
+// MARK: - Version skew (docs/specs/version-skew.md)
+
+/// Commit stamp of a build; nil means unknown, and unknown never shows a notice.
+struct OrbBuildStamp: Equatable, Sendable {
+    var sha: String?
+    var time: Int?
+    var commits: Int?
+
+    /// This app's stamp, written into Info.plist at archive time (ci_scripts/ci_pre_xcodebuild.sh).
+    static var app: OrbBuildStamp {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let sha = (info["OrbBuildSHA"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+        return OrbBuildStamp(
+            sha: sha.isEmpty ? nil : sha,
+            time: OrbBuildSkew.stampNumber(info["OrbBuildTime"]),
+            commits: OrbBuildSkew.stampNumber(info["OrbBuildCommits"])
+        )
+    }
+}
+
+struct OrbBuildSkewResult: Equatable, Sendable {
+    enum Reason: String, Sendable { case commits, age }
+    let reason: Reason
+    let commitsBehind: Int?
+    let hoursBehind: Int?
+}
+
+/// Is this app far behind the Core it talks to? Same rule and names as desktop
+/// `buildSkew.ts` and Android `OrbBuildSkew`, checked against
+/// shared/orb-spec/fixtures/version-skew.json.
+enum OrbBuildSkew {
+    static let commitsThreshold = 5
+    static let ageThresholdSeconds = 24 * 60 * 60
+
+    nonisolated static func buildSkew(client: OrbBuildStamp, core: OrbBuildStamp) -> OrbBuildSkewResult? {
+        let a = (client.sha ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        let b = (core.sha ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+        guard isSha(a), isSha(b), !a.hasPrefix(b), !b.hasPrefix(a) else { return nil }
+        var commitsBehind: Int?
+        if let mine = client.commits, let theirs = core.commits { commitsBehind = theirs - mine }
+        var age: Int?
+        if let mine = client.time, let theirs = core.time { age = theirs - mine }
+        let hoursBehind = age.flatMap { $0 >= 0 ? $0 / 3600 : nil }
+        if let commitsBehind, commitsBehind >= commitsThreshold {
+            return OrbBuildSkewResult(reason: .commits, commitsBehind: commitsBehind, hoursBehind: hoursBehind)
+        }
+        if let age, age >= ageThresholdSeconds {
+            return OrbBuildSkewResult(reason: .age, commitsBehind: commitsBehind, hoursBehind: hoursBehind)
+        }
+        return nil
+    }
+
+    nonisolated static func buildSkewMessage(_ skew: OrbBuildSkewResult) -> String {
+        let days = max(1, (skew.hoursBehind ?? 24) / 24)
+        let behind = skew.reason == .commits
+            ? "\(skew.commitsBehind ?? 0) commits behind"
+            : "about \(days) \(days == 1 ? "day" : "days") older than"
+        return "This app is \(behind) Orb on the server. Update it to get the latest fixes."
+    }
+
+    /// A positive integer from Info.plist or a health field; anything else is unknown.
+    nonisolated static func stampNumber(_ value: Any?) -> Int? {
+        let n: Int?
+        switch value {
+        case let v as Int: n = v
+        case let v as Double: n = v.rounded() == v && abs(v) < 9e15 ? Int(v) : nil
+        case let v as NSNumber: n = Double(truncating: v).rounded() == Double(truncating: v) ? v.intValue : nil
+        case let v as String: n = Int(v.trimmingCharacters(in: .whitespaces))
+        default: n = nil
+        }
+        guard let n, n > 0 else { return nil }
+        return n
+    }
+
+    private nonisolated static func isSha(_ s: String) -> Bool {
+        (7...40).contains(s.count) && s.allSatisfy { $0.isASCII && $0.isHexDigit }
+    }
+}
+
+/// A calm home-screen note when this app is far behind Core (never a modal);
+/// dismissed until Core's build changes.
+struct OrbBuildSkewBanner: View {
+    private let api = OrbCore.shared
+    @State private var dismissedBuild: String?
+
+    var body: some View {
+        if let core = api.serverBuild, core.sha != dismissedBuild,
+           let skew = OrbBuildSkew.buildSkew(client: .app, core: core) {
+            HStack(spacing: 8) {
+                Circle().fill(OrbStyle.warning).frame(width: 6, height: 6)
+                Text(OrbBuildSkew.buildSkewMessage(skew))
+                    .font(.caption)
+                    .foregroundStyle(OrbStyle.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button { dismissedBuild = core.sha } label: {
+                    Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(OrbStyle.textSecondary)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss")
+                .accessibilityIdentifier("home.build-skew.dismiss")
+            }
+            .accessibilityIdentifier("home.build-skew")
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(OrbStyle.elevated, in: RoundedRectangle(cornerRadius: OrbStyle.panelRadius))
+            .overlay(RoundedRectangle(cornerRadius: OrbStyle.panelRadius).stroke(OrbStyle.borderStrong))
+            .padding(.horizontal, 12).padding(.vertical, 4)
+        }
+    }
+}

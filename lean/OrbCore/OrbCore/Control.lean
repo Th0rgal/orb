@@ -43,6 +43,7 @@ import OrbCore.AutoPlacement
 import OrbCore.RemoteDispatch
 import OrbCore.ErrorClass
 import OrbCore.FaultUpstream
+import OrbCore.LaunchAdmission
 import OrbCore.MachineTransfer
 import OrbCore.ProjectFilesAndController
 import OrbCore.CloudHttpAndWorker
@@ -2373,17 +2374,14 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   let cyberRows ← match ← listAccountAccess st.store with
     | .ok rows => pure rows
     | .error _ => return mkJson 503 "{\"error\":\"cyber_access_store_unavailable\"}"
-  let activeChain := applyCyberAccountPolicy prefsChain (accountAccessPairs cyberRows) cyberNeed?
-    (reservedAccountIds cyberRows)
-  if !prefsChain.targets.isEmpty && activeChain.targets.isEmpty then
-    match cyberNeed? with
-    | some need =>
-      return mkJson 403 (renderCompact (.obj #[
-        ("error", .str "no_cyber_access_account"),
-        ("message", .str (noCompatibleAccountMessage need (cyberRows.any (·.access == need))))]))
-    | none =>
-      return mkJson 403 (renderCompact (.obj #[
-        ("error", .str "only_reserved_accounts"), ("message", .str onlyReservedAccountsMessage)]))
+  let activeChain ← match OrbCore.LaunchAdmission.admitRequest prefsChain (accountAccessPairs cyberRows)
+      (reservedAccountIds cyberRows) cyberNeed? with
+    | .ok chain => pure chain
+    | .error code =>
+      let message := match cyberNeed? with
+        | some need => noCompatibleAccountMessage need (cyberRows.any (·.access == need))
+        | none => onlyReservedAccountsMessage
+      return mkJson 403 (renderCompact (.obj #[("error", .str code), ("message", .str message)]))
   let proxySecretBearer :=
     !st.cfg.proxySecret.isEmpty &&
     match extractBearerToken? req.headers nowEpochSec with
@@ -3189,7 +3187,7 @@ def resolveLocalCoreHarnessSetup
   let normHarness := if hLow == "claude" then "claudecode" else hLow
   let cleanModel := rawModel.trimAscii.toString
   let model? := if cleanModel.isEmpty then none else some cleanModel
-  if normHarness == "opencode" || normHarness == "pi" || normHarness == "claudecode" || normHarness == "codex" || normHarness == "grok" then
+  if Orb.LaunchAdmission.coreRouterHarnesses.contains normHarness then
     if boundPort > 0 then
       match ← mintMissionProxyToken st.store missionId ownerUserId (nowSec + 86400) with
       | .error e => return .error s!"failed to mint mission proxy token: {e}"
@@ -3213,11 +3211,11 @@ def resolveLocalCoreHarnessSetup
     else
       -- Without the router the harness uses Core's own login of its provider: only a VPN route
       -- on an account of that provider stops it (any account for OpenCode and Pi).
-      match ← OrbCore.RemoteDispatch.anyVpnConfiguredFor? st.store st.cfg.workingDir
-          (OrbCore.RemoteDispatch.harnessVpnCategory? normHarness) with
-      | .error _ => return .error "local_harness_vpn_route_store_unavailable"
-      | .ok true => return .error "local_harness_vpn_requires_router"
-      | .ok false => return .ok { model := model? }
+      let .ok accounts ← OrbCore.RemoteDispatch.launchAccounts st.store st.cfg.workingDir
+        | return .error "local_harness_vpn_route_store_unavailable"
+      match Orb.LaunchAdmission.harnessRoute .core normHarness false accounts with
+      | .error e => return .error e
+      | .ok _ => return .ok { model := model? }
   else if normHarness == "antigravity" then
     let .ok bound? ← nativeMissionAccount? st.store missionId
       | return .error "antigravity_binding_unavailable"
@@ -3230,8 +3228,7 @@ def resolveLocalCoreHarnessSetup
         AccountVpnPool.allocate pool st.store.rootDir st.vpnCoordinatorDir st.store.missionsDb acctId "antigravity" pref
     let allocateSocks := fun (acctId : String) (pref : AccountVpnRoutes.Preference) => do
       match ← allocate acctId pref with
-      | .error e =>
-        return .error (if e.startsWith "antigravity_" then e else s!"antigravity_vpn_unavailable:{e}")
+      | .error e => return .error (Orb.LaunchAdmission.vpnExitRefusal e)
       | .ok _ =>
         let some proxyUrl := st.vpnRelayPort?.bind (fun port =>
           AccountVpnRelay.proxyUrl (effectiveJwtSecret st.cfg) port "antigravity" acctId "127.0.0.1" "socks5h")
@@ -3257,28 +3254,27 @@ def resolveLocalCoreHarnessSetup
       | .ok none => return .ok { model := model? }
       | .ok (some pref) => allocateSocks acctId pref
     | none =>
-      let hydrated ← loadHydratedProviders st.store st.cfg.workingDir
-      let agAccounts := hydrated.filter (·.providerType == "antigravity")
-      let mut anyVpn := false
-      for hp in agAccounts do
-        match ← AccountVpnRoutes.snapshot st.store.missionsDb hp.id with
-        | .error _ => return .error "antigravity_vpn_route_store_unavailable"
-        | .ok (.vpn _) => anyVpn := true
-        | .ok (.direct _) => pure ()
-      if !anyVpn then
-        return .ok { model := model? }
       -- With a VPN route on any account, the host's own login could be that account (or another
       -- one) reaching Google from Core's address. Choose the account as node dispatch does, in
       -- priority order, passing over one whose route cannot be had now, and run as that account
       -- with its own login and, when VPN-routed, only through its exit.
-      let prefs ← getUserProviderPrefs st.store ownerUserId
-      let candidates := agAccounts.filter fun hp => hp.enabled && isUserProviderEnabled prefs hp.id
-      let vpnBlocked := fun (acctId : String) => do
-        match ← AccountVpnRoutes.read st.store.missionsDb acctId with
-        | .ok (some pref) => return (← allocate acctId pref).toOption.isNone
+      let .ok accounts ← OrbCore.RemoteDispatch.launchAccounts st.store st.cfg.workingDir ownerUserId
+        | return .error "antigravity_vpn_route_store_unavailable"
+      let hydrated ← loadHydratedProviders st.store st.cfg.workingDir
+      let agAccounts := hydrated.filter (·.providerType == "antigravity")
+      let usable := fun (a : Orb.LaunchAdmission.Account) => do
+        match agAccounts.find? (·.id == a.id) with
+        | some hp => OrbCore.RemoteDispatch.antigravityAccountUsable st.store st.providerHub? hp nowSec
+        | none => return false
+      let vpnBlocked := fun (a : Orb.LaunchAdmission.Account) => do
+        match ← AccountVpnRoutes.read st.store.missionsDb a.id with
+        | .ok (some pref) => return (← allocate a.id pref).toOption.isNone
         | _ => return false
-      let some hp ← OrbCore.RemoteDispatch.chooseAntigravityAccount? st.store st.providerHub? nowSec
-          candidates vpnBlocked
+      let chosenId ← match ← Orb.LaunchAdmission.antigravityHostRoute accounts usable vpnBlocked with
+        | .error e => return .error e
+        | .ok (.account id) => pure id
+        | .ok _ => return .ok { model := model? }
+      let some hp := agAccounts.find? (·.id == chosenId)
         | return .error "antigravity_vpn_requires_account_binding"
       let route ← match ← AccountVpnRoutes.read st.store.missionsDb hp.id with
         | .ok r => pure r
@@ -4741,12 +4737,21 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
   if req.method == "GET" && cleanPath == "/api/health" then
     let multiDb ← hasMultipleActiveUsers st.store
     -- `ORB_BUILD_SHA` is set by the deploy step, so a caller can tell which commit a service runs.
+    -- `ORB_BUILD_TIME` (commit epoch seconds) and `ORB_BUILD_COMMITS` let clients tell how far
+    -- behind their own build is (docs/specs/version-skew.md); emitted only when numeric.
     let buildSha := ((← IO.getEnv "ORB_BUILD_SHA").getD "").trimAscii.toString
+    let rawBuildTime := ((← IO.getEnv "ORB_BUILD_TIME").getD "").trimAscii.toString
+    let rawBuildCommits := ((← IO.getEnv "ORB_BUILD_COMMITS").getD "").trimAscii.toString
+    let buildTime := if rawBuildTime.toNat?.isSome then rawBuildTime else ""
+    let buildCommits := if rawBuildCommits.toNat?.isSome then rawBuildCommits else ""
     -- Public health has no principal: never disclose the owner-only Library remote.
     let health := renderHealthJson { st.cfg with libraryRemote := "" } multiDb
     let body :=
       if buildSha.isEmpty || !health.endsWith "}" then health
-      else (health.dropEnd 1).toString ++ s!",\"build\":{jsonEscape buildSha}}"
+      else
+        (health.dropEnd 1).toString ++ s!",\"build\":{jsonEscape buildSha}"
+          ++ (if buildTime.isEmpty then "" else s!",\"build_time\":{buildTime}")
+          ++ (if buildCommits.isEmpty then "" else s!",\"build_commits\":{buildCommits}") ++ "}"
     return .ok (mkJsonHdr 200 body #[("Cache-Control", "private, max-age=5")])
 
   -- This capability authenticates only a dev grant, never a production API
@@ -6219,10 +6224,13 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           return .ok (mkJson 404 "{\"error\":\"successor_not_found\"}")
       let nowIso := formatEpochIso8601Utc nowEpochSec
       let blockedRef ← IO.mkRef (#[] : Array String)
-      let fenceArchiveFor (targetId : String) : IO Bool := do
-        if !(← checkRemoteArchiveFenceUnlocked st.store targetId transfer) then return false
-        let some mgr := st.warmMgr? | return true
-        mgr.registration.atomically do
+      -- The missions that block archiving `targetId`: the remote fence names the descendants
+      -- that hold live work; a local harness still running names `targetId` itself.
+      let fenceArchiveFor (targetId : String) : IO (Array String) := do
+        let blockers ← remoteArchiveFenceBlockersUnlocked st.store targetId transfer
+        if !blockers.isEmpty then return blockers
+        let some mgr := st.warmMgr? | return #[]
+        let admitted ← mgr.registration.atomically do
           if (← mgr.stoppingGroupsRef.get).any (·.1 == targetId) then return false
           if (← mgr.activeGroupsRef.get).any (·.1 == targetId) then return false
           if let some (_, entry) := (← mgr.warmProcsRef.get).find? (·.1 == targetId) then
@@ -6230,6 +6238,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
             if (← OrbBin.ClaudeControl.getRunState? mgr targetId).any (!·.done) then return false
           mgr.launchGenerations.modify (·.erase targetId)
           return true
+        return if admitted then #[] else #[targetId]
       match ← setMissionStatusFromClientCascade st.store mid nextStatus nowIso fenceArchiveFor successorId (some blockedRef) with
       | .ok changedIds =>
         if !changedIds.isEmpty then

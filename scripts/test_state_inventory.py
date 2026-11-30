@@ -403,5 +403,126 @@ class StateInventoryTests(unittest.TestCase):
             self.assertEqual(rc, 0)
 
 
+
+PERSISTENCE_PATH = ROOT / "docs/specs/client-persistence.md"
+
+# A minimal three-platform client tree: each rule file and one choke point that filters.
+_MINI_SOURCES = {
+    "orb/src/persistableState.ts": "export function persistableMissionRows<T>(rows: T[]): T[] { return rows; }\n",
+    "orb/src/persistentCache.ts": (
+        "import { persistableMissionRows } from './persistableState';\n"
+        "export async function savePersistedSidebar(scope: string, payload: { missions: unknown[] }): Promise<void> {\n"
+        "  const missions = persistableMissionRows(payload.missions);\n"
+        "  await invoke('ui_cache_put', { key: scope, raw: JSON.stringify(missions) });\n"
+        "}\n"
+    ),
+    "ios_dashboard/SandboxedDashboard/Orb/OrbCore.swift": (
+        "enum OrbPersistable {\n"
+        "    static func persistableMissionRows(_ rows: [OrbJSON]) -> [OrbJSON] { rows }\n"
+        "}\n"
+        "enum OrbDisk {\n"
+        "    static func save(_ value: OrbJSON, key: String) throws {\n"
+        "        let rows = OrbPersistable.persistableMissionRows(value.items)\n"
+        "        try data(rows).write(to: url(key))\n"
+        "    }\n"
+        "}\n"
+    ),
+    "android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbPersistable.kt": (
+        "object OrbPersistable {\n"
+        "    fun <T> persistableMissionRows(rows: List<T>): List<T> =\n"
+        "        rows\n"
+        "}\n"
+    ),
+    "android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbCore.kt": (
+        "object OrbDisk {\n"
+        "    fun write(key: String, value: List<Any?>) {\n"
+        "        file(key).writeText(stringify(OrbPersistable.persistableMissionRows(value)))\n"
+        "    }\n"
+        "}\n"
+    ),
+}
+
+_MINI_TABLE = """| platform | file | store | mission_rows | writer | filter |
+| --- | --- | --- | --- | --- | --- |
+| desktop | `orb/src/persistentCache.ts` | sidebar | yes | `savePersistedSidebar` | `persistableMissionRows` |
+| ios | `ios_dashboard/SandboxedDashboard/Orb/OrbCore.swift` | disk | yes | `OrbDisk.save` | `persistableMissionRows` |
+| android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbCore.kt` | disk | yes | `OrbDisk.write` | `persistableMissionRows` |
+"""
+
+
+class ClientPersistenceInventoryTests(unittest.TestCase):
+    def _mini_repo(self, sources: dict[str, str]) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for rel, text in sources.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return root
+
+    def test_live_repository_persistence_inventory_passes(self) -> None:
+        rows = checker.validate_persistence_inventory(PERSISTENCE_PATH.read_text(encoding="utf-8"), ROOT)
+        self.assertTrue(any(checker.strip_code(row["mission_rows"]) == "yes" for row in rows))
+
+    def test_mini_repository_passes(self) -> None:
+        root = self._mini_repo(_MINI_SOURCES)
+        self.assertEqual(len(checker.validate_persistence_inventory(_MINI_TABLE, root)), 3)
+
+    def test_rejects_a_mission_row_writer_that_skips_the_filter(self) -> None:
+        # The PR #2354 shape: the sidebar is written with rows nobody filtered.
+        sources = dict(_MINI_SOURCES)
+        sources["orb/src/persistentCache.ts"] = (
+            "export async function savePersistedSidebar(scope: string, payload: { missions: unknown[] }): Promise<void> {\n"
+            "  await invoke('ui_cache_put', { key: scope, raw: JSON.stringify(payload.missions) });\n"
+            "}\n"
+        )
+        root = self._mini_repo(sources)
+        with self.assertRaisesRegex(ValueError, "must call 'persistableMissionRows'"):
+            checker.validate_persistence_inventory(_MINI_TABLE, root)
+
+    def test_rejects_an_uninventoried_persistence_site(self) -> None:
+        sources = dict(_MINI_SOURCES)
+        sources["orb/src/newCache.ts"] = "localStorage.setItem('orb.missions', JSON.stringify(rows));\n"
+        root = self._mini_repo(sources)
+        with self.assertRaisesRegex(ValueError, r"persistent writes not in .*orb/src/newCache\.ts"):
+            checker.validate_persistence_inventory(_MINI_TABLE, root)
+
+    def test_rejects_a_filter_that_does_not_apply_the_rule(self) -> None:
+        sources = dict(_MINI_SOURCES)
+        sources["orb/src/persistentCache.ts"] = (
+            "function looksFiltered<T>(rows: T[]): T[] { return rows; }\n"
+            "export async function savePersistedSidebar(scope: string, payload: { missions: unknown[] }): Promise<void> {\n"
+            "  await invoke('ui_cache_put', { key: scope, raw: JSON.stringify(looksFiltered(payload.missions)) });\n"
+            "}\n"
+        )
+        root = self._mini_repo(sources)
+        table = _MINI_TABLE.replace("`savePersistedSidebar` | `persistableMissionRows`", "`savePersistedSidebar` | `looksFiltered`")
+        with self.assertRaisesRegex(ValueError, "must apply persistableMissionRows"):
+            checker.validate_persistence_inventory(table, root)
+
+    def test_rejects_stale_rows_bad_columns_and_a_platform_without_choke_point(self) -> None:
+        root = self._mini_repo({**_MINI_SOURCES, "orb/src/quiet.ts": "export const x = 1;\n"})
+        stale = _MINI_TABLE + "| desktop | `orb/src/quiet.ts` | nothing | no | - | - |\n"
+        with self.assertRaisesRegex(ValueError, "no persistent write left"):
+            checker.validate_persistence_inventory(stale, root)
+        maybe = _MINI_TABLE.replace("| sidebar | yes |", "| sidebar | maybe |")
+        with self.assertRaisesRegex(ValueError, "mission_rows must be"):
+            checker.validate_persistence_inventory(maybe, root)
+        no_android = "\n".join(line for line in _MINI_TABLE.splitlines() if not line.startswith("| android"))
+        sources = dict(_MINI_SOURCES)
+        sources["android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbCore.kt"] = "object OrbDisk {}\n"
+        with self.assertRaisesRegex(ValueError, r"no mission-row choke point inventoried for \['android'\]"):
+            checker.validate_persistence_inventory(no_android, self._mini_repo(sources))
+
+    def test_owner_qualified_writer_finds_the_right_definition(self) -> None:
+        source = (
+            "enum Keychain { static func save(_ d: Data) { SecItemAdd(d) } }\n"
+            "enum OrbDisk { static func save(_ v: OrbJSON) { let r = OrbPersistable.persistableMissionRows(v.items); try r.write(to: u) } }\n"
+        )
+        scan = checker.PERSISTENCE_PLATFORMS["ios"]
+        self.assertNotIn("persistableMissionRows", checker.writer_body(source, scan.def_re, "save") or "")
+        self.assertIn("persistableMissionRows", checker.writer_body(source, scan.def_re, "OrbDisk.save") or "")
+
 if __name__ == "__main__":
     unittest.main()

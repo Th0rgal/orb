@@ -1750,19 +1750,19 @@ def run : IO Unit := do
 
       -- (2) Third consecutive cut (`stream_incomplete` / `idle_timeout`) ends `failed` with the reason.
       newMission "m-r28-three-cuts" "[]"
-      finishStreamCut "m-r28-three-cuts" "upstream stream ended without a finish_reason (stream_incomplete)"
+      finishStreamCut "m-r28-three-cuts" "stream_incomplete: upstream stream ended without a finish_reason [orb:stream_incomplete]"
       check ((← retries "m-r28-three-cuts") == "transient_turn_retry:1:stream_incomplete/1" && (← recoveredEvents "m-r28-three-cuts") == "1")
         "r28 cut #1 arms retry 1 and emits recovered #1"
       let dueEpCut1 := ((← cellOf db "SELECT COALESCE(due_epoch,0) FROM mission_continuations WHERE mission_id='m-r28-three-cuts' ORDER BY rowid DESC LIMIT 1;").toNat?).getD 0
       tick (dueEpCut1.toUInt64 + 10)
-      finishStreamCut "m-r28-three-cuts" "upstream_idle_timeout: stream stalled"
+      finishStreamCut "m-r28-three-cuts" "upstream_idle_timeout: stream stalled [orb:upstream_idle_timeout]"
       check ((← retries "m-r28-three-cuts") == "transient_turn_retry:1:stream_incomplete/4,transient_turn_retry:2:idle_timeout/1" &&
              (← recoveredEvents "m-r28-three-cuts") == "2" && (← statusOf "m-r28-three-cuts") == "awaiting_user")
         s!"r28 cut #2 arms retry 2 and emits recovered #2, got retries='{← retries "m-r28-three-cuts"}'"
       let dueEpCut2 := ((← cellOf db "SELECT COALESCE(due_epoch,0) FROM mission_continuations WHERE mission_id='m-r28-three-cuts' ORDER BY rowid DESC LIMIT 1;").toNat?).getD 0
       tick (dueEpCut2.toUInt64 + 10)
       let launchesBeforeThirdCut ← launches.get
-      finishStreamCut "m-r28-three-cuts" "upstream stream ended without a finish_reason (stream_incomplete)"
+      finishStreamCut "m-r28-three-cuts" "stream_incomplete: upstream stream ended without a finish_reason [orb:stream_incomplete]"
       check ((← statusOf "m-r28-three-cuts") == "failed" && (← termReasonOf "m-r28-three-cuts") == "stream_incomplete")
         s!"r28 third consecutive cut ends failed with reason stream_incomplete, got status='{← statusOf "m-r28-three-cuts"}' reason='{← termReasonOf "m-r28-three-cuts"}'"
       check ((← retries "m-r28-three-cuts") == "transient_turn_retry:1:stream_incomplete/4,transient_turn_retry:2:idle_timeout/4" &&
