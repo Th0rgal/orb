@@ -48,9 +48,11 @@ backup and automatic rollback. CI ran every suite against these exact files, so
 the host self-test is skipped (`ORB_DEPLOY_SELFTEST=1` runs it anyway).
 
 With no release for the tree (CI still running, a docs-only push that skipped
-the Test job, no token) it falls back to the previous path: it imports the
-nearest ancestor's `lean-cas` pack, builds with `build_orb_bins.sh` and runs
-`orb-core-test` and `orb-node-test`. `ORB_DEPLOY_BUILD=1` forces this path.
+the Test job, no token) it falls back to the previous path: it builds with
+`build_orb_bins.sh` in its persistent, already-warm tree and runs
+`orb-core-test` and `orb-node-test`. `ORB_DEPLOY_BUILD=1` forces this path. It
+does not import a `lean-cas` pack: on 30 Nov that import took 11 min on
+agent-core for no measured gain over the warm tree.
 
 ## Shared Lean cache
 
@@ -61,7 +63,7 @@ turbo-lean revision, verifies its SHA-256 and imports it into the local
 turbo-lean CAS (`$TURBO_LEAN_HOME` or `~/.cache/turbo-lean`). The pack holds
 only architecture-independent artifacts, so it serves agent-core (x86_64) and
 spark (aarch64) alike; native objects are still compiled locally. Run it before
-a local build on a new checkout; `orb-deploy`'s fallback build runs it itself.
+a local build on a new checkout. Whether it saves time is not yet measured.
 CI runners keep sharing their CAS through the Actions cache as before.
 
 ## When to build locally

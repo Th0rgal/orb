@@ -253,6 +253,7 @@ class DeployGateTests(unittest.TestCase):
         node_binary_content="new-sandboxed-node\n",
         include_node_binary=True,
         ci_release=False,
+        unset_home=False,
     ):
         import os
         script = script_text or (Path(__file__).parent / "ops/orb-deploy").read_text()
@@ -293,7 +294,8 @@ class DeployGateTests(unittest.TestCase):
         )
         lake_log = root / "lake-invocations.log"
         build_bins_stub = tree / "scripts/build_orb_bins.sh"
-        build_bins_stub.write_text(f'#!/bin/sh\necho "$PWD:$*" >> "{lake_log}"\necho built\n')
+        # Like build_orb_bins.sh, the stub needs HOME under `set -u` (systemd-run sets none).
+        build_bins_stub.write_text(f'#!/bin/sh\nset -u\n: "$HOME"\necho "$PWD:$*:HOME=$HOME" >> "{lake_log}"\necho built\n')
         build_bins_stub.chmod(0o755)
         for rel, content in {
             "lean/OrbCore/.lake/build/bin/orb-core": "new-orb-core\n",
@@ -379,6 +381,8 @@ class DeployGateTests(unittest.TestCase):
             "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
             "FAIL_COMMAND": fail_command,
         }
+        if unset_home:
+            env.pop("HOME", None)
         if dev_only:
             args = [SHA, "--dev-only"]
         elif rollout_nodes:
@@ -434,6 +438,16 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             self.assertIn("no usable CI release", log)
             self.assertIn("self-test", log)
             self.assertEqual((root / "usr/local/bin/orb-core").read_text(), "new-orb-core\n")
+
+    def test_local_build_runs_without_home_as_under_systemd_run(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._seed_existing_targets(root)
+            result = self._run_staged_deploy(root, unset_home=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("HOME=/root", (root / "lake-invocations.log").read_text())
+            self.assertNotIn("cache-pull", result.stderr)
 
     def test_plain_deploy_executed_commands_match_master(self):
         import tempfile

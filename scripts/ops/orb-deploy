@@ -12,11 +12,14 @@
 # untouched (or restored).
 #
 # Without a CI release for the tree (CI still running, a docs-only push, no
-# GitHub token) it falls back to the CI-parity local build and Core self-test,
-# seeded from the nearest CI Lean cache pack. ORB_DEPLOY_BUILD=1 forces the
-# local build; ORB_DEPLOY_SELFTEST=1 also re-runs the self-tests on CI binaries.
+# GitHub token) it falls back to the CI-parity local build and Core self-test.
+# ORB_DEPLOY_BUILD=1 forces the local build; ORB_DEPLOY_SELFTEST=1 also re-runs
+# the self-tests on CI binaries.
 # One run at a time; a local build refuses to start while another Lean build runs.
 set -euo pipefail
+# `--detach` runs under systemd-run, which sets no HOME; the build script, Lean
+# and turbo-lean resolve their toolchains and caches from it.
+export HOME="${HOME:-/root}"
 
 TREE="${ORB_DEPLOY_TREE:-/var/tmp/orbcore-lean-build}"
 LOG="${ORB_DEPLOY_LOG:-/var/log/orb-deploy.log}"
@@ -171,8 +174,8 @@ if [[ $FROM_CI == 1 ]]; then
   fi
 else
   if lean_build_running; then say "a Lean build is already running on this host; not starting"; exit 3; fi
-  # Seed turbo-lean from CI's nearest Lean cache pack; a miss only costs time.
-  python3 "$TREE/scripts/orb_release.py" cache-pull --rev "$SHA" 2>&1 | tail -1 || say "no CI Lean cache pack imported"
+  # No `orb_release.py cache-pull` here: this build tree's CAS is persistent and
+  # warm, and importing a pack took 11 min on 30 Nov for no measured gain.
   say "build"
   BUILD_ONLY=(--only orb-core --only orb-core-test --only orb-spec-runner --only sandboxed-node --only orb-node-test)
   if [[ $ROLLOUT_NODES == 1 ]]; then
