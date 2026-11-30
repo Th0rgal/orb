@@ -1967,7 +1967,6 @@ def r26ProviderDisabledIsTerminal : IO Unit := do
   check (second.status == 503 && (← hits.get) == 1)
     s!"a provider-disabled account must make zero further upstream attempts, got status={second.status} hits={← hits.get}"
 
-/-- Actual request routing, including unknown errors and no default/name/suffix aliasing. -/
 /-- What a new-api/one-api gateway such as Infistar answers when no upstream channel can serve. -/
 private def infistarNoChannelBody (model : String) : ByteArray :=
   (renderCompact (.obj #[("error", .obj #[
@@ -2119,6 +2118,51 @@ def infistarRecoveryFixture : IO Unit := do
   finally
     discard <| IO.Process.output { cmd := "rm", args := #["-rf", root] }
 
+/-- A direct custom-provider model that leads a saved chain runs on that chain (`run` fixture). -/
+private def infistarDirectRouting (store : CoreStore) (chainsRef : IO.Ref (Array RoutingChain))
+    (attempts : IO.Ref (Array String)) (post : String → IO CoreHttpResponse) : IO Unit := do
+  -- A direct custom-provider model that leads a saved chain runs on that chain, so Infistar's
+  -- 503 "No available channel" fails over to the chain's Codex target. A custom model without
+  -- such a chain stays a one-target route, and a known provider's model is never redirected.
+  let .ok () ← upsertAIProvider store {
+    id := "prov-infistar", providerType := "custom", name := "Infistar", enabled := true,
+    baseUrl := "http://127.0.0.1:9", apiKey := "sk-infistar-fixture",
+    customModels := #[{ id := "fail503-neon" }, { id := "lone-neon" }]
+  } | throw (IO.userError "infistar provider fixture")
+  let infChain : RoutingChain := { id := "infistar-neon-fallback", name := "Infistar Neon", targets := #[
+    { accountId := "prov-infistar", provider := "infistar", baseUrl := "http://127.0.0.1:9",
+      apiKey := "sk-infistar-fixture", modelId := "fail503-neon" },
+    { accountId := "codex-fixture", provider := "openai", baseUrl := "http://127.0.0.1:9",
+      apiKey := "k", modelId := "gpt-6.1-sol" }] }
+  let codexLed : RoutingChain := { id := "codex-led", name := "Codex led", targets := #[
+    { accountId := "codex-fixture", provider := "openai", baseUrl := "http://127.0.0.1:9",
+      apiKey := "k", modelId := "gpt-6.1-sol" },
+    { accountId := "prov-infistar", provider := "infistar", baseUrl := "http://127.0.0.1:9",
+      apiKey := "sk-infistar-fixture", modelId := "lone-neon" }] }
+  chainsRef.modify fun cs => (cs.push infChain).push codexLed
+  attempts.set #[]
+  let infResp ← post "infistar/fail503-neon"
+  check (infResp.status == 200 && (← attempts.get) == #["fail503-neon", "gpt-6.1-sol"])
+    s!"direct Infistar model uses its saved chain and fails over to Codex: {infResp.status} {← attempts.get}"
+  attempts.set #[]
+  let loneResp ← post "infistar/lone-neon"
+  check (loneResp.status == 200 && (← attempts.get) == #["lone-neon"])
+    s!"a custom model that only appears later in a chain keeps its one-target route: {← attempts.get}"
+  check ((OrbCore.ProxyModelRouting.customModelChain? #[codexLed] "openai" "gpt-6.1-sol" #["codex-fixture"]).isNone)
+    "a known provider's model is never moved onto a chain"
+  check ((OrbCore.ProxyModelRouting.customModelChain? #[infChain] "infistar" "fail503-neon" #[]).map (·.id) ==
+      some "infistar-neon-fallback")
+    "the chain is found by provider name when the account differs"
+  chainsRef.modify fun cs => cs.filter (fun c => c.id != infChain.id && c.id != codexLed.id)
+  attempts.set #[]
+  let soloResp ← post "infistar/fail503-neon"
+  let soloMsg := openAiSdkErrorMessage (some soloResp.status) ((String.fromUTF8? soloResp.body).getD "")
+  check (soloResp.status == 503 && (← attempts.get) == #["fail503-neon"] &&
+      OrbCore.RemoteDispatch.classifyTransientTurnFailureText? soloMsg == some .providerUnavailable)
+    s!"without a chain, Infistar's own 503 reaches Pi and is a transient failure: {soloResp.status} {soloMsg}"
+  discard <| execParamQuery store.missionsDb "DELETE FROM ai_providers WHERE id='prov-infistar';" #[]
+
+/-- Actual request routing, including unknown errors and no default/name/suffix aliasing. -/
 def run : IO Unit := do
   runStreaming
   infistarRecoveryFixture
@@ -2531,46 +2575,7 @@ def run : IO Unit := do
         let response ← post alias
         check (response.status == 200 && !(← attempts.get).isEmpty) s!"stock alias {alias}"
 
-    -- A direct custom-provider model that leads a saved chain runs on that chain, so Infistar's
-    -- 503 "No available channel" fails over to the chain's Codex target. A custom model without
-    -- such a chain stays a one-target route, and a known provider's model is never redirected.
-    let .ok () ← upsertAIProvider store {
-      id := "prov-infistar", providerType := "custom", name := "Infistar", enabled := true,
-      baseUrl := "http://127.0.0.1:9", apiKey := "sk-infistar-fixture",
-      customModels := #[{ id := "fail503-neon" }, { id := "lone-neon" }]
-    } | throw (IO.userError "infistar provider fixture")
-    let infChain : RoutingChain := { id := "infistar-neon-fallback", name := "Infistar Neon", targets := #[
-      { accountId := "prov-infistar", provider := "infistar", baseUrl := "http://127.0.0.1:9",
-        apiKey := "sk-infistar-fixture", modelId := "fail503-neon" },
-      { accountId := "codex-fixture", provider := "openai", baseUrl := "http://127.0.0.1:9",
-        apiKey := "k", modelId := "gpt-6.1-sol" }] }
-    let codexLed : RoutingChain := { id := "codex-led", name := "Codex led", targets := #[
-      { accountId := "codex-fixture", provider := "openai", baseUrl := "http://127.0.0.1:9",
-        apiKey := "k", modelId := "gpt-6.1-sol" },
-      { accountId := "prov-infistar", provider := "infistar", baseUrl := "http://127.0.0.1:9",
-        apiKey := "sk-infistar-fixture", modelId := "lone-neon" }] }
-    chainsRef.modify fun cs => (cs.push infChain).push codexLed
-    attempts.set #[]
-    let infResp ← post "infistar/fail503-neon"
-    check (infResp.status == 200 && (← attempts.get) == #["fail503-neon", "gpt-6.1-sol"])
-      s!"direct Infistar model uses its saved chain and fails over to Codex: {infResp.status} {← attempts.get}"
-    attempts.set #[]
-    let loneResp ← post "infistar/lone-neon"
-    check (loneResp.status == 200 && (← attempts.get) == #["lone-neon"])
-      s!"a custom model that only appears later in a chain keeps its one-target route: {← attempts.get}"
-    check ((OrbCore.ProxyModelRouting.customModelChain? #[codexLed] "openai" "gpt-6.1-sol" #["codex-fixture"]).isNone)
-      "a known provider's model is never moved onto a chain"
-    check ((OrbCore.ProxyModelRouting.customModelChain? #[infChain] "infistar" "fail503-neon" #[]).map (·.id) ==
-        some "infistar-neon-fallback")
-      "the chain is found by provider name when the account differs"
-    chainsRef.modify fun cs => cs.filter (fun c => c.id != infChain.id && c.id != codexLed.id)
-    attempts.set #[]
-    let soloResp ← post "infistar/fail503-neon"
-    let soloMsg := openAiSdkErrorMessage (some soloResp.status) ((String.fromUTF8? soloResp.body).getD "")
-    check (soloResp.status == 503 && (← attempts.get) == #["fail503-neon"] &&
-        OrbCore.RemoteDispatch.classifyTransientTurnFailureText? soloMsg == some .providerUnavailable)
-      s!"without a chain, Infistar's own 503 reaches Pi and is a transient failure: {soloResp.status} {soloMsg}"
-    discard <| execParamQuery store.missionsDb "DELETE FROM ai_providers WHERE id='prov-infistar';" #[]
+    infistarDirectRouting store chainsRef attempts post
 
     -- Cooling-chain & unconfigured-chain mission turn termination (`wip/h-cooling-chain-ends-turn`):
     -- When a mission-bound proxy request hits a chain with no eligible target and the soonest
