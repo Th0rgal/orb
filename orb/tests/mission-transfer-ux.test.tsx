@@ -162,11 +162,11 @@ describe("unified executionPhaseLabel & TurnRecap", () => {
 
   it("shows the Uruk launch from submission through the first Antigravity tool call", () => {
     const pending = { id: "uruk-launch", status: "pending", backend: "antigravity" };
-    const accepted = { ...pending, status: "active", terminal_reason: "remote_node_job" };
+    const accepted = { ...pending, status: "active", tags: ["remote-node:uruk"] };
     expect(executionPhaseLabel(null, { remoteTarget: true })).toBe("Preparing launch");
     expect(executionPhaseLabel(pending, { remoteTarget: true })).toBe("Preparing launch");
-    expect(executionPhaseLabel(accepted)).toBe("Waiting for Antigravity output");
-    expect(executionPhaseLabel(accepted, { activity: true })).toBe("Working");
+    expect(executionPhaseLabel(accepted, { remoteTarget: true })).toBe("Waiting for Antigravity output");
+    expect(executionPhaseLabel(accepted, { remoteTarget: true, activity: true })).toBe("Working");
   });
 
   it("removes the terminal protocol marker from a flattened cached Goal recap", () => {

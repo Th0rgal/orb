@@ -361,9 +361,9 @@ export function executionPhaseLabel(
   const remoteConfirmedRunning = mission?.remote_job?.node_state === "running";
   const isTransferred = !!mission?.tags?.some(tag => tag.startsWith("fork-of:"));
   if (!opts.activity) {
-    // Core commits this reason after the node accepts POST /jobs. Compact
-    // snapshots can carry that receipt without a remote_job object.
-    if (remoteConfirmedRunning || (mission?.status === "active" && mission.terminal_reason === "remote_node_job")) {
+    // An active remote mission can omit the job ledger in Core snapshots.
+    // Only transcript activity establishes that the harness produced output.
+    if (remoteConfirmedRunning || (opts.remoteTarget && mission?.status === "active" && !opts.transferStarting && !isTransferred)) {
       return harness ? `Waiting for ${harness} output` : "Waiting for agent output";
     }
     if (opts.remoteTarget && (!mission || isQueued(mission.status))) return "Preparing launch";
