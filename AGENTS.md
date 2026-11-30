@@ -500,7 +500,8 @@ settings between them and give missions a dev pass is
 Deploy with `/usr/local/sbin/orb-deploy [--detach] <sha|master> [--dev-only]` on
 `agent-core` (`scripts/ops/orb-deploy`): it builds that exact commit with the
 CI-parity Lean command (`orb-core`, `sandboxed-node`, `sandboxed-mcp`), runs both
-`orb-core-test` and `orb-node-test`, installs and health-checks `dev`, stages
+`orb-core-test` and `orb-node-test`, installs and health-checks `dev`, runs the dev
+canaries (`scripts/ops/orb-deploy-canary`, [docs/operations/deploy-canaries.md](docs/operations/deploy-canaries.md)), stages
 the guest `sandboxed-node` release served by Core's `NodeRelease` endpoint, then
 promotes `prod` with a backup and automatic rollback; `--detach` runs it as a
 transient unit (`journalctl -u orb-deploy`, log `/var/log/orb-deploy.log`).

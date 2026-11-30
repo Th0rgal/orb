@@ -6,8 +6,8 @@
 #                                            (survives the SSH session; `journalctl -u orb-deploy`)
 #
 # Steps: fetch, check out exactly that commit, CI-parity build, Core self-test,
-# install to dev and health-check, then prod with a backup and automatic
-# rollback. A failed step stops the run and leaves prod untouched (or restored).
+# install to dev and health-check, run the dev canaries (orb-deploy-canary), then
+# prod with a backup and automatic rollback. A failed step stops the run and leaves prod untouched (or restored).
 # One run at a time; refuses to start while another Lean build is running.
 set -euo pipefail
 
@@ -386,6 +386,14 @@ else
   install -m 755 "$BIN" /usr/local/bin/orb-core-dev.new
   mv /usr/local/bin/orb-core-dev.new /usr/local/bin/orb-core-dev
 fi
+# Dev only: Core's fault-injection upstream (`docs/specs/fault-upstream.md`) for the canaries.
+# Prod never gets this key, so `/__fault/*` does not exist there.
+FAULT_ENV=/etc/orb/fault-upstream.env
+if [[ ! -s "$FAULT_ENV" ]]; then
+  (umask 077; printf 'ORB_FAULT_UPSTREAM_KEY=%s\n' "$(head -c 32 /dev/urandom | sha256sum | cut -c1-48)" > "$FAULT_ENV")
+fi
+printf '%s\n' "[Service]" "EnvironmentFile=$FAULT_ENV" > /etc/systemd/system/sandboxed-sh-dev.service.d/32-fault-upstream.conf
+systemctl daemon-reload
 if [[ $ROLLOUT_NODES == 1 ]]; then DEV_TOUCHED=1; fi
 systemctl restart sandboxed-sh-dev
 if ! healthy 3002 30 "$SHA"; then
@@ -401,6 +409,24 @@ if ! healthy 3002 30 "$SHA"; then
 fi
 say "dev healthy on $SHA"
 [[ $DEV_ONLY == 1 ]] && { STAGE_COMMITTED=1; say "done (dev only)"; exit 0; }
+
+# Canaries on dev before prod (`docs/operations/deploy-canaries.md`): restart dev and launch at
+# once, one mission per harness and placement on the fault upstream, a 503 that must recover,
+# Mythos refusal, no ghost missions. The result goes to the Orb monitor either way.
+# ORB_DEPLOY_CANARY=warn promotes despite a failure; =skip does not run them.
+CANARY_MODE="${ORB_DEPLOY_CANARY:-block}"
+if [[ "$CANARY_MODE" != skip ]]; then
+  say "canaries on dev"
+  if ORB_CANARY_ENV_FILES="/etc/orb/environments/core.env:/etc/orb/environments/dev.env:$FAULT_ENV" \
+      "$TREE/scripts/ops/orb-deploy-canary" --sha "$SHA" --report; then
+    say "canaries passed"
+  elif [[ "$CANARY_MODE" == warn ]]; then
+    say "canaries FAILED; ORB_DEPLOY_CANARY=warn, promoting anyway"
+  else
+    say "canaries failed; prod untouched, dev stays on $SHA for debugging"
+    exit 1
+  fi
+fi
 
 BACKUP="/usr/local/bin/orb-core.pre-deploy-$TS"
 OLD_SHA="$(sed -n 's/^Environment=ORB_BUILD_SHA=//p' /etc/systemd/system/sandboxed-sh-prod.service.d/30-build.conf 2>/dev/null || true)"

@@ -4,6 +4,8 @@
   scalar kernel (`Orb.Kernel` / `shared/orb-spec/kernel_abi.json`) remains bit-exact untouched.
 -/
 
+import Orb.ErrorCode
+
 namespace Orb.Kernel
 
 /-! ## Pi Harness RPC Session State Machine & MCP Policy Gate (`#2258`) -/
@@ -62,9 +64,10 @@ def piRpcIsFenced (s : PiRpcSession) : Bool :=
   | _ => false
 
 /-- Error the `sandboxed-node pi-rpc` driver reports when Pi's stdout closes before the turn's
-    final `agent_end`. Core's transient-failure classifier matches this exact text
-    (`harness_exited`), so both sides share the one definition. -/
-def piRpcEndedBeforeAgentEnd : String := "Pi RPC process ended before agent_end"
+    final `agent_end`. It carries the typed code `harness_exited` (`Orb.ErrorCode`), which Core's
+    turn settlement reads to retry the turn. -/
+def piRpcEndedBeforeAgentEnd : String :=
+  s!"Pi RPC process ended before agent_end {Orb.ErrorCode.tag "harness_exited"}"
 
 /-- True iff an outcome emits assistant text or tool events downstream. -/
 def piRpcOutcomeEmitsOutput : PiRpcOutcome → Bool

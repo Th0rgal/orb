@@ -230,17 +230,20 @@ value bounds the whole reply, which would cut long generations.
 
 When a harness turn still fails, Core's one classifier
 (`OrbCore.RemoteDispatch.classifyTransientTurnFailureText?`, shared by
-Core-hosted turns and remote node jobs for every harness) reads the harness's
-error text. `stream_incomplete`, `idle_timeout`, `provider_unavailable`
-(503/504/529, "overloaded", "no available channel", `server_unavailable`,
-`model_cooldown`) and `harness_exited` (for example Pi ending before its final
+Core-hosted turns and remote node jobs for every harness) reads the typed
+error code in the harness's error text, never phrases
+([specs/typed-errors.md](specs/typed-errors.md)): the `[orb:<code>]` tag the
+proxy adds to every error message whose body names a registered code, the
+error JSON's code fields, or else the HTTP status (503/504/529 is
+`provider_unavailable`). `stream_incomplete`, `idle_timeout`,
+`provider_unavailable` (`server_unavailable`, `model_cooldown`,
+`overloaded_error`) and `harness_exited` (Pi ending before its final
 `agent_end`) arm a durable retry continuation, at most twice per user
-message, after 20 s and 40 s (`verifyTransientTurnRecovery`). Refusals that
-name a configuration problem (`no_provider_for_model`,
-`skipped_configuration`, `context_length_exceeded`, `client_or_auth_error`,
-`out_of_credit`, …) are not retried. Every exhausted-chain body has the shape
-`{"error":"<code>","message":"…"}`, so an OpenAI-SDK client such as Pi
-reports `"<status> \"<code>\""` and the code reaches the classifier.
+message, after 20 s and 40 s (`verifyTransientTurnRecovery`). Registered
+permanent codes (`no_provider_for_model`, `skipped_configuration`,
+`context_length_exceeded`, `client_or_auth_error`, `out_of_credit`,
+`no_cyber_access_account`, …) are not retried. The registry and its test
+vectors are `shared/orb-spec/fixtures/error-classes.json`.
 
 ## Mid-stream contract (`/v1/chat/completions`, streaming)
 

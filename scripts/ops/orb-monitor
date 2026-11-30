@@ -399,7 +399,25 @@ def notify(text, opened=(), cleared=()):
         print("report reached neither Paloma nor the Inbox", file=sys.stderr)
 
 
+def load_monitor_env(path="/etc/orb/monitor.env"):
+    """The unit's EnvironmentFile, for `--report` runs started outside the unit (orb-deploy)."""
+    try:
+        for line in open(path):
+            k, sep, v = line.strip().partition("=")
+            if sep and k and not k.startswith("#") and k not in os.environ:
+                os.environ[k] = v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+
+
 def main():
+    if "--report" in sys.argv:
+        # One message from another tool (orb-deploy's canaries), sent the way alerts are sent.
+        load_monitor_env()
+        text = sys.argv[sys.argv.index("--report") + 1] if len(sys.argv) > sys.argv.index("--report") + 1 else ""
+        if text:
+            notify(text[:1800])
+        return 0
     problems, info = {}, {}
     try:
         with open(STATE) as state_file:

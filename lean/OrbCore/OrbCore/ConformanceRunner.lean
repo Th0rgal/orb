@@ -5,6 +5,7 @@
 import Orb.Kernel
 import LeanSys.Spec
 import OrbBin.Json
+import OrbCore.ErrorClass
 
 namespace OrbCore.ConformanceRunner
 
@@ -727,6 +728,38 @@ private def evalUsageLimitLabel (usage : JVal) (nowSec : UInt64) : Option (Strin
       label := label ++ s!" · resets in {resetVal}{unitStr}"
     return some (tone, label)
 
+/-- `"transient:<reason>"`, `"permanent"` or `"none"`: an error class as `error-classes.json` writes it. -/
+private def errorClassLabel : Option Orb.ErrorCode.ErrorClass → String
+  | some (.transient r) => s!"transient:{r.reasonString}"
+  | some .permanent => "permanent"
+  | none => "none"
+
+/-- Replay `error-classes.json` (`docs/specs/typed-errors.md`): the registry matches the fixture
+    both ways, every text case classifies as written, and error bodies are tagged as written. -/
+def errorClassFixture (doc : JVal) : IO UInt32 := do
+  let codes := (doc.fieldOrNull "codes").asObj?.getD #[]
+  for (code, v) in codes do
+    let got := errorClassLabel (Orb.ErrorCode.classOf? code)
+    if some got != v.asStr? then
+      IO.eprintln s!"[orb-spec-runner] FAIL: error code {code}: registry {got}, fixture {v.asStr?}"
+      return 1
+  for (code, _) in Orb.ErrorCode.registry do
+    if !(codes.any (·.1 == code)) then
+      IO.eprintln s!"[orb-spec-runner] FAIL: registry code {code} missing from error-classes.json"
+      return 1
+  for c in (doc.fieldArr? "text_cases").getD #[] do
+    let got := errorClassLabel (OrbCore.ErrorClass.classifyText? ((c.fieldStr? "text").getD ""))
+    if some got != c.fieldStr? "expected" then
+      IO.eprintln s!"[orb-spec-runner] FAIL: error text case {(c.fieldStr? "name").getD ""}: got {got}"
+      return 1
+  for c in (doc.fieldArr? "tag_body_cases").getD #[] do
+    let tagged? := OrbCore.ErrorClass.tagErrorBody? ((c.fieldStr? "body").getD "")
+    let msg? := tagged?.bind fun t => (parse t).toOption.bind fun v => (v.fieldOrNull "error").fieldStr? "message"
+    if msg? != c.fieldStr? "message" then
+      IO.eprintln s!"[orb-spec-runner] FAIL: error tag case {(c.fieldStr? "name").getD ""}: got {msg?}"
+      return 1
+  return 0
+
 /-- Replay all `shared/orb-spec/fixtures/{projection-invariants,relative-time,usage-limit-status,r6a-client-kernel}.json` cases
     against `Orb.Kernel` exports (`--fixtures <dir>`). -/
 def runSharedFixtures (fixturesDir : String) : IO UInt32 := do
@@ -1043,7 +1076,11 @@ def runSharedFixtures (fixturesDir : String) : IO UInt32 := do
       IO.eprintln s!"[orb-spec-runner] FAIL: multiuser privd_exec mismatch {cname}"
       return 1
 
-  IO.println "test result: ok. 5 passed; 0 failed; 0 ignored"
+  let ecRaw ← IO.FS.readFile s!"{fixturesDir}/error-classes.json"
+  let .ok ecDoc := parse ecRaw
+    | do IO.eprintln "[orb-spec-runner] FAIL: parse error-classes.json"; return 1
+  if (← errorClassFixture ecDoc) != 0 then return 1
+  IO.println "test result: ok. 6 passed; 0 failed; 0 ignored"
   return 0
 
 /-- Execute a `cases.txt` batch (`id:symbol:arg0,arg1,...`) and print `id:value`. -/

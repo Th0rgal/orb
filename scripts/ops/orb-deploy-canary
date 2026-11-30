@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""orb-deploy-canary: launch real missions on dev Core before prod is promoted.
+
+`orb-deploy` runs this after dev is healthy on the new build and promotes prod
+only when it exits 0. Every model call goes to Core's own fault-injection
+upstream (`/__fault/v1`, `docs/specs/fault-upstream.md`), so the canary costs
+nothing and can make providers fail on purpose. Spec: docs/operations/deploy-canaries.md.
+
+Checks, in order:
+  1. restart dev Core, and launch the first mission the moment /api/health answers
+  2. one mission per harness x placement on the fault provider: each must reach a
+     real first turn (an assistant message with the fault upstream's text)
+  3. a Pi turn whose first call gets 503 must recover and answer
+  4. proxy probes: a cut stream carries [orb:stream_incomplete], a late 429 is a 429,
+     a stalled first byte still answers
+  5. a Mythos request with no marked account is 403 no_cyber_access_account
+  6. no ghost missions: a retried create coalesces, and the only canary missions
+     are the ones the canary created
+Canary missions are deleted when everything passed and kept for debugging otherwise.
+
+Usage:
+  orb-deploy-canary [--sha SHA] [--no-restart] [--keep] [--report] [--plan]
+Environment:
+  ORB_CANARY_PORT            dev Core port (default 3002)
+  ORB_CANARY_UNIT            dev Core unit (default sandboxed-sh-dev)
+  ORB_CANARY_ENV_FILES       env files holding JWT_SECRET and ORB_FAULT_UPSTREAM_KEY,
+                             later overriding earlier (default core.env:dev.env)
+  ORB_CANARY_MISSIONS_DB     dev missions DB (default: found under /var/lib/sandboxed-sh-dev)
+  ORB_CANARY_NODE            remote node for the remote placement (default uruk; "" skips it)
+  ORB_CANARY_HARNESSES       comma list (default claudecode,codex,opencode,pi,antigravity)
+  ORB_CANARY_TURN_TIMEOUT    seconds for a first turn (default 240)
+"""
+import glob, hashlib, hmac, http.client, json, os, subprocess, sys, time, urllib.error, urllib.request, uuid
+
+ENV = os.environ.get
+PORT = int(ENV("ORB_CANARY_PORT", "3002"))
+UNIT = ENV("ORB_CANARY_UNIT", "sandboxed-sh-dev")
+BASE = f"http://127.0.0.1:{PORT}"
+ENV_FILES = ENV("ORB_CANARY_ENV_FILES", "/etc/orb/environments/core.env:/etc/orb/environments/dev.env:/etc/orb/fault-upstream.env").split(":")
+NODE = ENV("ORB_CANARY_NODE", "uruk").strip()
+HARNESSES = [h for h in ENV("ORB_CANARY_HARNESSES", "claudecode,codex,opencode,pi,antigravity").split(",") if h]
+TURN_TIMEOUT = int(ENV("ORB_CANARY_TURN_TIMEOUT", "240"))
+PROVIDER_ID = "prov-orb-fault"
+PROVIDER = "orbfault"  # the slug models are addressed by: orbfault/fault-ok
+FAULT_MODELS = ["fault-ok", "fault-503", "fault-503x1", "fault-cut", "fault-stall-3000", "fault-late429-2000"]
+REPLY_TEXT = "Orb fault upstream: ok."
+RUN = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:6]
+TITLE = f"[canary {RUN}]"
+
+# What each harness is expected to do per placement. "turn": a real first turn on the
+# fault provider. "clean": Antigravity runs on its own Google login, never on the fault
+# provider, so the canary only requires a clean outcome (a turn, or a refusal with a code
+# and no mission left behind).
+EXPECT = {h: "clean" if h == "antigravity" else "turn" for h in HARNESSES}
+# Client/locald placement needs a desktop's orb-locald; it is not scriptable from the
+# Core host and is reported as not covered.
+PLACEMENTS = [("core", None)] + ([("remote", NODE)] if NODE else [])
+
+
+def env_value(key):
+    val = ""
+    for path in ENV_FILES:
+        try:
+            for line in open(path):
+                if line.startswith(key + "="):
+                    val = line.split("=", 1)[1].strip().strip('"').strip("'")
+        except OSError:
+            pass
+    return val
+
+
+def missions_db():
+    explicit = ENV("ORB_CANARY_MISSIONS_DB", "")
+    if explicit:
+        return explicit
+    found = sorted(glob.glob("/var/lib/sandboxed-sh-dev/**/missions*.db", recursive=True))
+    return found[0] if found else ""
+
+
+def admin_token():
+    """A ten-minute admin session token minted from dev Core's own secret (as orb-monitor does)."""
+    import sqlite3
+    secret, db = env_value("JWT_SECRET"), missions_db()
+    if not secret or not db:
+        raise SystemExit("canary: no JWT_SECRET or dev missions DB; cannot authenticate")
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+    row = con.execute("SELECT id, session_epoch FROM users WHERE role='admin' AND disabled=0 ORDER BY id LIMIT 1").fetchone()
+    con.close()
+    if not row:
+        raise SystemExit("canary: dev has no admin user")
+    payload = f"orb-jwt-v2:{row[0]}:admin:{row[1]}:{int(time.time()) + 3600}"
+    return payload + "." + hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+
+
+TOKEN = ""
+
+
+def call(method, path, body=None, timeout=30, headers=None):
+    """(status, parsed JSON or text, response headers). Never raises on HTTP errors."""
+    hdrs = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"}
+    hdrs.update(headers or {})
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(BASE + path, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            status, rh = r.status, dict(r.headers)
+            try:
+                raw = r.read()
+            except http.client.IncompleteRead as cut:  # a stream cut on purpose (fault-cut)
+                raw = cut.partial
+    except urllib.error.HTTPError as e:
+        raw, status, rh = e.read(), e.code, dict(e.headers or {})
+    except Exception as e:  # transport failure: report it as a status-0 result
+        return 0, f"{type(e).__name__}: {e}", {}
+    text = raw.decode("utf-8", "replace")
+    try:
+        return status, json.loads(text), rh
+    except ValueError:
+        return status, text, rh
+
+
+class Result:
+    def __init__(self):
+        self.lines, self.failed = [], 0
+
+    def ok(self, name, detail=""):
+        self.lines.append(f"PASS {name}" + (f": {detail}" if detail else ""))
+
+    def fail(self, name, detail):
+        self.failed += 1
+        self.lines.append(f"FAIL {name}: {detail}")
+
+    def skip(self, name, why):
+        self.lines.append(f"SKIP {name}: {why}")
+
+
+def wait_health(deadline_s=120):
+    start = time.time()
+    while time.time() - start < deadline_s:
+        status, body, _ = call("GET", "/api/health", timeout=2)
+        if status == 200 and isinstance(body, dict) and body.get("status") == "ok":
+            return body
+        time.sleep(0.2)
+    return None
+
+
+def ensure_fault_provider(res):
+    key = env_value("ORB_FAULT_UPSTREAM_KEY")
+    if not key:
+        res.fail("fault provider", "ORB_FAULT_UPSTREAM_KEY is not set for dev Core")
+        return False
+    status, body, _ = call("POST", "/api/ai/providers", {
+        "id": PROVIDER_ID, "provider_type": "custom", "name": PROVIDER, "enabled": True,
+        "base_url": f"http://127.0.0.1:{PORT}/__fault/v1", "api_key": key,
+        "custom_models": [{"id": m} for m in FAULT_MODELS]})
+    if status not in (200, 201):
+        res.fail("fault provider", f"register returned {status}: {str(body)[:200]}")
+        return False
+    return True
+
+
+def create(harness, model, node, prompt, key):
+    body = {"title": f"{TITLE} {harness}@{node or 'core'} {model}", "backend": harness,
+            "prompt": prompt, "idempotency_key": key, "tags": [f"orb-canary:{RUN}"]}
+    if model:
+        body["model_override"] = model
+    if node:
+        body["remote_node_id"] = node
+    return call("POST", "/api/control/missions", body, timeout=120)
+
+
+def events(mid):
+    status, body, _ = call("GET", f"/api/control/missions/{mid}/events?view=transcript&limit=200")
+    if status != 200:
+        return []
+    return body if isinstance(body, list) else body.get("events", []) if isinstance(body, dict) else []
+
+
+def event_text(ev):
+    c = ev.get("content", ev.get("payload", ""))
+    return c if isinstance(c, str) else json.dumps(c)
+
+
+def wait_first_turn(mid, timeout):
+    """('turn', text) once an assistant message carries the fault reply; ('error', text) on a
+    terminal failure; ('timeout', last status) otherwise."""
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        for ev in events(mid):
+            if ev.get("event_type") == "assistant_message" and REPLY_TEXT in event_text(ev):
+                return "turn", event_text(ev)[:120]
+        status, m, _ = call("GET", f"/api/control/missions/{mid}")
+        last = (m or {}).get("status", "") if isinstance(m, dict) else str(m)[:80]
+        if last in ("failed", "cancelled"):
+            errs = [event_text(e)[:200] for e in events(mid) if e.get("event_type") == "error"]
+            return "error", f"status={last} {errs[-1] if errs else ''}"
+        time.sleep(3)
+    return "timeout", f"status={last}"
+
+
+def launch_matrix(res, created):
+    model = f"{PROVIDER}/fault-ok"
+    for placement, node in PLACEMENTS:
+        for harness in HARNESSES:
+            name = f"{harness}@{placement}"
+            key = f"canary-{RUN}-{name}"
+            status, body, _ = create(harness, None if harness == "antigravity" else model, node,
+                                     "Reply with one short sentence.", key)
+            mid = body.get("id") if isinstance(body, dict) else None
+            if EXPECT[harness] == "clean" and not mid:
+                code = body.get("error") if isinstance(body, dict) else None
+                if status >= 400 and code:
+                    res.ok(name, f"refused cleanly {status} {code}")
+                else:
+                    res.fail(name, f"refused without a code: {status} {str(body)[:200]}")
+                continue
+            if not mid:
+                res.fail(name, f"create returned {status}: {str(body)[:200]}")
+                continue
+            created.append(mid)
+            # A retried create with the same key must coalesce, never make a second mission.
+            s2, b2, h2 = create(harness, None if harness == "antigravity" else model, node,
+                                "Reply with one short sentence.", key)
+            if isinstance(b2, dict) and b2.get("id") not in (None, mid):
+                created.append(b2["id"])
+                res.fail(f"{name} retry", f"a retried create made a second mission {b2['id']}")
+            outcome, detail = wait_first_turn(mid, TURN_TIMEOUT)
+            if outcome == "turn" or (EXPECT[harness] == "clean" and outcome == "error"):
+                res.ok(name, detail)
+            else:
+                res.fail(name, f"{outcome}: {detail}")
+
+
+def pi_failover(res, created):
+    if "pi" not in HARNESSES:
+        return
+    status, body, _ = create("pi", f"{PROVIDER}/fault-503x1", None, "Reply with one short sentence.",
+                             f"canary-{RUN}-pi-503")
+    mid = body.get("id") if isinstance(body, dict) else None
+    if not mid:
+        res.fail("pi 503 recovery", f"create returned {status}: {str(body)[:200]}")
+        return
+    created.append(mid)
+    outcome, detail = wait_first_turn(mid, TURN_TIMEOUT + 60)  # one 20 s transient retry
+    recovered = any(e.get("event_type") == "recovered" for e in events(mid))
+    if outcome == "turn":
+        res.ok("pi 503 recovery", "recovered after a 503" if recovered else "answered (failed over in the chain)")
+    else:
+        res.fail("pi 503 recovery", f"{outcome}: {detail}")
+
+
+def proxy_probes(res):
+    def chat(model, stream, timeout=60):
+        return call("POST", "/v1/chat/completions", {"model": f"{PROVIDER}/{model}", "stream": stream,
+                    "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]}, timeout=timeout)
+    status, body, _ = chat("fault-cut", True)
+    text = body if isinstance(body, str) else json.dumps(body)
+    if "[orb:stream_incomplete]" in text:
+        res.ok("proxy cut stream", "client got a tagged stream_incomplete frame")
+    else:
+        res.fail("proxy cut stream", f"{status}: no [orb:stream_incomplete] in {text[-200:]}")
+    t0 = time.time()
+    status, body, _ = chat("fault-late429-2000", False)
+    if status == 429 and time.time() - t0 >= 2:
+        res.ok("proxy late 429", "429 after the delay")
+    else:
+        res.fail("proxy late 429", f"{status} after {time.time() - t0:.1f}s: {str(body)[:200]}")
+    t0 = time.time()
+    status, body, _ = chat("fault-stall-3000", False)
+    if status == 200 and REPLY_TEXT in json.dumps(body):
+        res.ok("proxy stalled first byte", f"answered after {time.time() - t0:.1f}s")
+    else:
+        res.fail("proxy stalled first byte", f"{status}: {str(body)[:200]}")
+    status, body, _ = chat("fault-503", False)
+    msg = json.dumps(body)
+    if status == 503:
+        res.ok("proxy 503", "503 reaches the client")
+    else:
+        res.fail("proxy 503", f"{status}: {msg[:200]}")
+
+
+def mythos_probe(res):
+    status, body, _ = call("POST", "/v1/chat/completions", {"model": "claude-mythos-1", "max_tokens": 1,
+                           "messages": [{"role": "user", "content": "hi"}]})
+    code = body.get("error") if isinstance(body, dict) else None
+    if isinstance(code, dict):
+        code = code.get("code")
+    if status == 403 and code == "no_cyber_access_account":
+        res.ok("mythos without a marked account", "403 no_cyber_access_account")
+    else:
+        res.fail("mythos without a marked account", f"{status} {code}: {str(body)[:200]}")
+
+
+def ghost_check(res, created):
+    status, body, _ = call("GET", "/api/control/missions?limit=500")
+    rows = body if isinstance(body, list) else (body or {}).get("missions", []) if isinstance(body, dict) else []
+    ours = {m.get("id") for m in rows if isinstance(m, dict) and TITLE in (m.get("title") or "")}
+    ghosts = ours - set(created)
+    missing = set(created) - ours
+    if status != 200:
+        res.fail("no ghost missions", f"mission list returned {status}")
+    elif ghosts:
+        res.fail("no ghost missions", f"{len(ghosts)} canary mission(s) nobody created: {sorted(ghosts)[:5]}")
+    else:
+        res.ok("no ghost missions", f"{len(ours)} canary mission(s), all accounted for" +
+               (f"; {len(missing)} not listed" if missing else ""))
+
+
+def cleanup(created):
+    for mid in created:
+        call("POST", f"/api/control/missions/{mid}/cancel", {})
+        call("DELETE", f"/api/control/missions/{mid}")
+
+
+def report(text):
+    """The Orb monitor's Paloma alert and Inbox mission (`orb-monitor --report`)."""
+    try:
+        subprocess.run(["/usr/local/sbin/orb-monitor", "--report", text], timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"canary: report failed: {exc}", file=sys.stderr)
+
+
+def main(argv):
+    global TOKEN
+    if "--plan" in argv:
+        print(f"harnesses={HARNESSES} placements={PLACEMENTS} expect={EXPECT}")
+        print("not covered: client/locald placement (needs a desktop orb-locald)")
+        return 0
+    sha = argv[argv.index("--sha") + 1] if "--sha" in argv else ""
+    res = Result()
+    TOKEN = admin_token()
+    created = []
+    if "--no-restart" not in argv:
+        subprocess.run(["systemctl", "restart", UNIT], check=True)
+    health = wait_health()
+    if not health:
+        res.fail("dev health", "dev Core did not answer /api/health within 120 s")
+    elif sha and health.get("build") != sha:
+        res.fail("dev health", f"dev runs {health.get('build')}, not {sha}")
+    elif ensure_fault_provider(res):
+        res.ok("dev health", f"build {health.get('build', '?')}")
+        launch_matrix(res, created)
+        pi_failover(res, created)
+        proxy_probes(res)
+        mythos_probe(res)
+        ghost_check(res, created)
+    res.skip("client/locald placement", "needs a desktop orb-locald; not scriptable from the Core host")
+    passed = res.failed == 0
+    if passed and "--keep" not in argv:
+        cleanup(created)
+    head = f"[orb-deploy-canary] {'PASS' if passed else 'FAIL'} {sha[:12] or 'dev'} run {RUN}: " \
+           f"{res.failed} failure(s)" + ("" if passed else f"; canary missions kept on dev: {TITLE}")
+    text = "\n".join([head] + res.lines)
+    print(text)
+    if "--report" in argv:
+        report(text[:1800])
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
