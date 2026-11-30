@@ -4090,6 +4090,10 @@ select.orb-select-native:disabled { cursor: default; }
 /* Chapters: floating jump list for long conversations. */
 /* The pills live in the title-bar row (#tb-tools), centred with the title and its
    icons; the title flexes and truncates before them. */
+/* Version-skew note (docs/specs/version-skew.md): calm, never a modal. */
+.build-skew { flex: none; display: flex; align-items: center; gap: 6px; margin-right: 6px; padding-left: 8px; height: 22px; border: 1px solid var(--stroke); border-radius: var(--radius-sm); font-size: 12px; color: var(--fg-2); -webkit-app-region: no-drag; white-space: nowrap; }
+.build-skew-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--amber); flex: none; }
+.build-skew .icon-btn { -webkit-app-region: no-drag; }
 .tb-tools { flex: none; display: flex; align-items: center; position: relative; z-index: 7; margin-right: -4px; }
 .tb-tools:empty { display: none; }
 .tb-tools > div { display: contents; }

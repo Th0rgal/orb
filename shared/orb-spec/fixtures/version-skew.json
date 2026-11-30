@@ -1,0 +1,90 @@
+{
+  "description": "When the app shows the version-skew notice (docs/specs/version-skew.md). `buildSkew(client, core)` compares the app's own build stamp with Core's `GET /api/health` (`build`, `build_time`, `build_commits`); `buildSkewMessage(skew)` is the notice text. A stamp is { sha, time (commit epoch seconds), commits (commits on its history) }; null means unknown. Unknown never shows a notice. Every platform checks these cases.",
+  "commits_threshold": 5,
+  "age_threshold_seconds": 86400,
+  "cases": [
+    {
+      "name": "same build: no notice",
+      "client": { "sha": "f4b5c4668", "time": 1764500000, "commits": 2359 },
+      "core": { "sha": "f4b5c4668aa0e3d1b9b0c2f6e1d2a3b4c5d6e7f8", "time": 1764500000, "commits": 2359 },
+      "skew": null
+    },
+    {
+      "name": "same sha even if the stamps disagree",
+      "client": { "sha": "F4B5C4668AA0", "time": 1764000000, "commits": 2300 },
+      "core": { "sha": "f4b5c4668aa0e3d1b9b0c2f6e1d2a3b4c5d6e7f8", "time": 1764500000, "commits": 2359 },
+      "skew": null
+    },
+    {
+      "name": "several PRs behind within a day: commits rule",
+      "client": { "sha": "3a8abb76d", "time": 1764500000, "commits": 2353 },
+      "core": { "sha": "f4b5c4668aa0e3d1b9b0c2f6e1d2a3b4c5d6e7f8", "time": 1764507200, "commits": 2359 },
+      "skew": { "reason": "commits", "commits_behind": 6, "hours_behind": 2 },
+      "message": "This app is 6 commits behind Orb on the server. Update it to get the latest fixes."
+    },
+    {
+      "name": "exactly the commits threshold shows the notice",
+      "client": { "sha": "3a8abb76d", "time": 1764500000, "commits": 2354 },
+      "core": { "sha": "f4b5c4668aa0", "time": 1764503600, "commits": 2359 },
+      "skew": { "reason": "commits", "commits_behind": 5, "hours_behind": 1 },
+      "message": "This app is 5 commits behind Orb on the server. Update it to get the latest fixes."
+    },
+    {
+      "name": "a few commits and a few hours: no notice",
+      "client": { "sha": "3a8abb76d", "time": 1764500000, "commits": 2355 },
+      "core": { "sha": "f4b5c4668aa0", "time": 1764507200, "commits": 2359 },
+      "skew": null
+    },
+    {
+      "name": "few commits but more than a day: age rule",
+      "client": { "sha": "3a8abb76d", "time": 1764400000, "commits": 2356 },
+      "core": { "sha": "f4b5c4668aa0", "time": 1764508000, "commits": 2359 },
+      "skew": { "reason": "age", "commits_behind": 3, "hours_behind": 30 },
+      "message": "This app is about 1 day older than Orb on the server. Update it to get the latest fixes."
+    },
+    {
+      "name": "exactly 24 hours shows the notice",
+      "client": { "sha": "3a8abb76d", "time": 1764400000, "commits": null },
+      "core": { "sha": "f4b5c4668aa0", "time": 1764486400, "commits": 2359 },
+      "skew": { "reason": "age", "commits_behind": null, "hours_behind": 24 },
+      "message": "This app is about 1 day older than Orb on the server. Update it to get the latest fixes."
+    },
+    {
+      "name": "counts unknown, several days: age rule",
+      "client": { "sha": "3a8abb76d", "time": 1764000000, "commits": null },
+      "core": { "sha": "f4b5c4668aa0", "time": 1764300000, "commits": null },
+      "skew": { "reason": "age", "commits_behind": null, "hours_behind": 83 },
+      "message": "This app is about 3 days older than Orb on the server. Update it to get the latest fixes."
+    },
+    {
+      "name": "counts unknown, under a day: no notice",
+      "client": { "sha": "3a8abb76d", "time": 1764400000, "commits": null },
+      "core": { "sha": "f4b5c4668aa0", "time": 1764482800, "commits": null },
+      "skew": null
+    },
+    {
+      "name": "the app is newer than Core: no notice",
+      "client": { "sha": "3a8abb76d", "time": 1764600000, "commits": 2370 },
+      "core": { "sha": "f4b5c4668aa0", "time": 1764500000, "commits": 2359 },
+      "skew": null
+    },
+    {
+      "name": "Core reports no build (older server): no notice",
+      "client": { "sha": "3a8abb76d", "time": 1764000000, "commits": 2300 },
+      "core": { "sha": null, "time": null, "commits": null },
+      "skew": null
+    },
+    {
+      "name": "a dev build has no sha: no notice",
+      "client": { "sha": "dev", "time": 1764000000, "commits": 2300 },
+      "core": { "sha": "f4b5c4668aa0", "time": 1764500000, "commits": 2359 },
+      "skew": null
+    },
+    {
+      "name": "shas differ but nothing else is known: no notice",
+      "client": { "sha": "3a8abb76d", "time": null, "commits": null },
+      "core": { "sha": "f4b5c4668aa0", "time": null, "commits": null },
+      "skew": null
+    }
+  ]
+}

@@ -46,3 +46,19 @@ for plist in "${ROOT}/SandboxedDashboard/Info.plist" "${ROOT}/OrbLiveActivity/In
   fi
 done
 echo "=== CURRENT_PROJECT_VERSION ${BUILD} (${COUNT} configurations) ==="
+
+# Build stamp for the version-skew notice (docs/specs/version-skew.md): the commit,
+# its time and, unless the clone is shallow (a shallow count is wrong), its count.
+# Empty values mean unknown, and the app then shows no notice.
+REPO="${CI_PRIMARY_REPOSITORY_PATH}"
+STAMP_SHA="${CI_COMMIT:-$(git -C "${REPO}" rev-parse HEAD 2>/dev/null || true)}"
+STAMP_TIME="$(git -C "${REPO}" show -s --format=%ct "${STAMP_SHA:-HEAD}" 2>/dev/null || true)"
+STAMP_COMMITS=""
+if [[ "$(git -C "${REPO}" rev-parse --is-shallow-repository 2>/dev/null || true)" == "false" ]]; then
+  STAMP_COMMITS="$(git -C "${REPO}" rev-list --count "${STAMP_SHA:-HEAD}" 2>/dev/null || true)"
+fi
+APP_PLIST="${ROOT}/SandboxedDashboard/Info.plist"
+[[ -n "${STAMP_SHA}" ]] && /usr/libexec/PlistBuddy -c "Set :OrbBuildSHA ${STAMP_SHA}" "${APP_PLIST}"
+[[ -n "${STAMP_TIME}" ]] && /usr/libexec/PlistBuddy -c "Set :OrbBuildTime ${STAMP_TIME}" "${APP_PLIST}"
+[[ -n "${STAMP_COMMITS}" ]] && /usr/libexec/PlistBuddy -c "Set :OrbBuildCommits ${STAMP_COMMITS}" "${APP_PLIST}"
+echo "=== Build stamp ${STAMP_SHA:-unknown} time=${STAMP_TIME:-unknown} commits=${STAMP_COMMITS:-unknown} ==="

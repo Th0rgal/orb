@@ -69,6 +69,8 @@ import { ErrorToast, SlotActiveContext, notify } from "./toast";
 import { copyText } from "./clipboard";
 import type { ApprovalConfirmationPrompt } from "./tree/moves";
 const ApprovalTransferDialog = lazy(() => import("./ApprovalTransferDialog"));
+// Version-skew note (docs/specs/version-skew.md): not needed to paint, so kept out of startup JS.
+const BuildSkewNotice = lazy(() => import("./BuildSkewNotice").then(m => ({ default: m.BuildSkewNotice })));
 import { runsOnThisDevice } from "./thisDevice";
 import { rememberLaunch, recalledLaunch, missionDestination, nativeLaunchWarning, launchDeadline, launchRefusal, isAdministrationNode, remoteLaunchPreflight, remoteGoalPreflight, remoteHarnessSupport, remoteLaunchUnconfirmed, missionGoal, type LaunchReceipt, type LaunchRefusal, type RemoteSupport } from "./missionLaunch";
 import { goalDraft, goalPrompt, planObjective, missionTitle, displayTitle, EMPTY_GOAL_ERROR, remoteGoalSupport, REMOTE_GOAL_UNSUPPORTED } from "./goal";
@@ -2227,6 +2229,7 @@ export default function App() {
           </Switch>
         </div>
         {/* A mission view portals its Chapters navigation here, beside the title-bar icons. */}
+        <Suspense><BuildSkewNotice /></Suspense>
         <div class="tb-tools" id="tb-tools" />
         <FilePanelButton />
       </header>

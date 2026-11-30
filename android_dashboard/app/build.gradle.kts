@@ -6,6 +6,21 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Build stamp for the version-skew notice (docs/specs/version-skew.md): commit, commit time
+// and, unless the clone is shallow (a shallow count is wrong), commit count. CI may pass
+// ORB_BUILD_SHA / ORB_BUILD_TIME / ORB_BUILD_COMMITS; empty means unknown (no notice).
+fun gitOut(vararg args: String): String = runCatching {
+    providers.exec {
+        commandLine("git", *args)
+        isIgnoreExitValue = true
+    }.standardOutput.asText.get().trim()
+}.getOrDefault("")
+fun stampEnv(name: String): String? = System.getenv(name)?.trim()?.takeIf { it.isNotEmpty() }
+val orbBuildSha = stampEnv("ORB_BUILD_SHA") ?: gitOut("rev-parse", "HEAD")
+val orbBuildTime = stampEnv("ORB_BUILD_TIME") ?: gitOut("show", "-s", "--format=%ct", "HEAD")
+val orbBuildCommits = stampEnv("ORB_BUILD_COMMITS")
+    ?: if (gitOut("rev-parse", "--is-shallow-repository") == "false") gitOut("rev-list", "--count", "HEAD") else ""
+
 android {
     namespace = "sh.sandboxed.dashboard"
     compileSdk = 36
@@ -21,6 +36,9 @@ android {
             ?: error("orbVersionCode missing from gradle.properties")).toInt()
         versionName = providers.gradleProperty("orbVersionName").get()
         manifestPlaceholders["orbAppLabel"] = "@string/app_name"
+        buildConfigField("String", "ORB_BUILD_SHA", "\"${orbBuildSha.filter { it.isLetterOrDigit() }}\"")
+        buildConfigField("String", "ORB_BUILD_TIME", "\"${orbBuildTime.filter { it.isDigit() }}\"")
+        buildConfigField("String", "ORB_BUILD_COMMITS", "\"${orbBuildCommits.filter { it.isDigit() }}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
     }

@@ -45,12 +45,29 @@ function buildId(): string {
   if (process.env.ORB_BUILD_ID) return process.env.ORB_BUILD_ID;
   try { return execSync("git rev-parse --short HEAD", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim() || "dev"; } catch { return "dev"; }
 }
+const git = (args: string): string => {
+  try { return execSync(`git ${args}`, { stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch { return ""; }
+};
+/** Commit time (epoch seconds) of this build, for the version-skew notice
+ * (docs/specs/version-skew.md); "" when unknown. A build with a pinned
+ * ORB_BUILD_ID (CI input hash, Nix) stays reproducible: it reads only the env. */
+function buildTime(): string {
+  if (process.env.ORB_BUILD_TIME !== undefined || process.env.ORB_BUILD_ID) return process.env.ORB_BUILD_TIME?.trim() ?? "";
+  return git("show -s --format=%ct HEAD");
+}
+/** Commits on this build's history; "" when unknown or the clone is shallow (a shallow count lies). */
+function buildCommits(): string {
+  if (process.env.ORB_BUILD_COMMITS !== undefined || process.env.ORB_BUILD_ID) return process.env.ORB_BUILD_COMMITS?.trim() ?? "";
+  return git("rev-parse --is-shallow-repository") === "false" ? git("rev-list --count HEAD") : "";
+}
 const pkg = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string };
 
 export default defineConfig({
   define: {
     "import.meta.env.VITE_ORB_VERSION": JSON.stringify(pkg.version),
     "import.meta.env.VITE_ORB_BUILD": JSON.stringify(buildId()),
+    "import.meta.env.VITE_ORB_BUILD_TIME": JSON.stringify(buildTime()),
+    "import.meta.env.VITE_ORB_BUILD_COMMITS": JSON.stringify(buildCommits()),
   },
   plugins: [solid(), palomaPub(), testFixtureKernelBootstrap()],
   clearScreen: false,

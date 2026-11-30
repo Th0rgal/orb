@@ -1531,11 +1531,12 @@ object OrbDisk {
         return isPrunableReadCacheKey(keyPart)
     }
 
+    /** Every disk write goes through `OrbPersistable.persistablePayload` (docs/specs/client-persistence.md). */
     fun write(key: String, value: Any?) {
         try {
             val f = file(key)
             val tmp = File(f.parentFile, "${f.name}.tmp.${System.nanoTime()}")
-            tmp.writeText(OrbJSON.stringify(value))
+            tmp.writeText(OrbJSON.stringify(OrbPersistable.persistablePayload(value)))
             if (!tmp.renameTo(f)) {
                 tmp.copyTo(f, overwrite = true)
                 tmp.delete()
