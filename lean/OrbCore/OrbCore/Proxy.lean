@@ -3916,6 +3916,29 @@ def forwardProxyChain
     pinnedAccountId := attemptSlice.pinnedAccountId
   }
 
+/-- One backing account of a pooled `cliproxyapi:*` target, addressed alone through its sidecar
+    model prefix. `none` when the account has no routing prefix and so cannot be addressed alone. -/
+def narrowPooledTarget? (tgt : ProviderTarget) (eid : String) : Option ProviderTarget :=
+  match tgt.sourceCredentials.find? (fun (aid, _) => aid == eid) with
+  | none => none
+  | some (_, cred) =>
+    if cred.modelPrefix.isEmpty then none
+    else
+      let routedModel :=
+        if tgt.modelId.isEmpty || tgt.modelId.startsWith (cred.modelPrefix ++ "/") then tgt.modelId
+        else cred.modelPrefix ++ "/" ++ tgt.modelId
+      let eidCap? := (tgt.sourceAccountCaps.find? (fun (aid, _) => aid == eid)).map Prod.snd
+      some {
+        tgt with
+        accountId := eid
+        modelId := routedModel
+        sidecarCredential? := some cred
+        accountMaxConcurrency? := eidCap?.orElse (fun _ => if tgt.sourceAccountCaps.isEmpty then tgt.accountMaxConcurrency? else none)
+        sourceAccountIds := #[eid]
+        sourceCredentials := #[(eid, cred)]
+        sourceAccountCaps := match eidCap? with | some c => #[(eid, c)] | none => #[]
+      }
+
 /-- Filter `chain.targets` according to a user's `user_provider_prefs` (`(providerId, enabled)` pairs;
     providers omitted from `prefs` default to `true`). Matches strictly by account identity
     (`tgt.accountId`, `tgt.sourceAccountIds`, and `custom:<id>`), never bare provider-type slugs shared
@@ -3949,24 +3972,112 @@ def filterChainTargetsForUserPrefs (chain : RoutingChain) (userPrefs : Array (St
           else
             -- Partial opt-out on a pooled target: steer strictly to enabled accounts via their modelPrefix.
             for eid in enabledIds do
-              if let some (_, cred) := tgt.sourceCredentials.find? (fun (aid, _) => aid == eid) then
-                if !cred.modelPrefix.isEmpty then
-                  let routedModel :=
-                    if tgt.modelId.isEmpty || tgt.modelId.startsWith (cred.modelPrefix ++ "/") then tgt.modelId
-                    else cred.modelPrefix ++ "/" ++ tgt.modelId
-                  let eidCap? := (tgt.sourceAccountCaps.find? (fun (aid, _) => aid == eid)).map Prod.snd
-                  out := out.push {
-                    tgt with
-                    accountId := eid
-                    modelId := routedModel
-                    sidecarCredential? := some cred
-                    accountMaxConcurrency? := eidCap?.orElse (fun _ => if tgt.sourceAccountCaps.isEmpty then tgt.accountMaxConcurrency? else none)
-                    sourceAccountIds := #[eid]
-                    sourceCredentials := #[(eid, cred)]
-                    sourceAccountCaps := match eidCap? with | some c => #[(eid, c)] | none => #[]
-                  }
+              if let some pinnedTgt := narrowPooledTarget? tgt eid then
+                out := out.push pinnedTgt
       return out
     { chain with targets := narrowed }
+
+/-! ## Subscription cyber access (`docs/specs/subscription-cyber-access.md`)
+
+`caps` lists `(accountId, access)` for the subscription accounts recorded with special cyber
+access (`"daybreak"` on Codex/ChatGPT, `"cvp"` on Claude). An account that is not listed has none. -/
+
+/-- Recorded special access of an account; `"none"` when nothing is recorded. -/
+def subscriptionCyberAccessOf (caps : Array (String × String)) (accountId : String) : String :=
+  ((caps.find? (fun (aid, _) => aid == accountId)).map Prod.snd).getD "none"
+
+/-- Core account ids behind a target: the pooled sources, else the target's own account. -/
+def targetBackingAccountIds (tgt : ProviderTarget) : Array String :=
+  if tgt.sourceAccountIds.isEmpty then #[tgt.accountId] else tgt.sourceAccountIds
+
+/-- A target served by a subscription login through the sidecar, not by an API key. -/
+def targetUsesSubscription (tgt : ProviderTarget) : Bool :=
+  tgt.sidecarCredential?.isSome || !tgt.sourceCredentials.isEmpty || tgt.accountId.startsWith "cliproxyapi"
+
+/-- The target's model without the sidecar prefix that pins it to one account. -/
+def targetUnpinnedModel (tgt : ProviderTarget) : String :=
+  match tgt.sidecarCredential? with
+  | some cred =>
+    if !cred.modelPrefix.isEmpty && tgt.modelId.startsWith (cred.modelPrefix ++ "/") then
+      (tgt.modelId.drop (cred.modelPrefix.length + 1)).toString
+    else tgt.modelId
+  | none => tgt.modelId
+
+/-- The one place subscription accounts are ordered or excluded by cyber access.
+
+    * `need? = some access` (the request asks for that access): once any account is recorded with
+      it, subscription targets keep only the accounts recorded with it. A pooled target is narrowed
+      to those accounts; one that cannot be narrowed is dropped. API-key targets are left alone.
+      While no account is recorded with it, the chain is unchanged: Orb then knows nothing and the
+      provider decides.
+    * `need? = none` (an ordinary request): accounts without special access are tried first and
+      the special ones last, inside each run of consecutive targets for the same provider and
+      model, so the request never changes model or provider earlier than it did before. A pooled
+      target mixing both kinds is split; if its accounts cannot be addressed one by one it stays
+      pooled. A chain with no recorded account is returned unchanged.
+
+    The proxy walks the result in order and skips cooled accounts, so quota failover follows the
+    same rule. -/
+def applyCyberAccountPolicy (chain : RoutingChain) (caps : Array (String × String))
+    (need? : Option String) : RoutingChain :=
+  let isSpecial (accountId : String) : Bool := subscriptionCyberAccessOf caps accountId != "none"
+  match need? with
+  | some need =>
+    if !caps.any (fun (_, access) => access == need) then chain
+    else
+      let kept : Array ProviderTarget := Id.run do
+        let mut out : Array ProviderTarget := #[]
+        for tgt in chain.targets do
+          if !targetUsesSubscription tgt then
+            out := out.push tgt
+          else
+            let ids := targetBackingAccountIds tgt
+            let okIds := ids.filter (fun aid => subscriptionCyberAccessOf caps aid == need)
+            if okIds.size == ids.size then
+              out := out.push tgt
+            else
+              out := out ++ okIds.filterMap (narrowPooledTarget? tgt)
+        return out
+      { chain with targets := kept }
+  | none =>
+    if !chain.targets.any (fun tgt => (targetBackingAccountIds tgt).any isSpecial) then chain
+    else
+      let tagged : Array (ProviderTarget × Bool) := Id.run do
+        let mut out : Array (ProviderTarget × Bool) := #[]
+        for tgt in chain.targets do
+          let ids := targetBackingAccountIds tgt
+          let specialIds := ids.filter isSpecial
+          if specialIds.isEmpty then
+            out := out.push (tgt, false)
+          else if specialIds.size == ids.size then
+            out := out.push (tgt, true)
+          else
+            let ordinaryIds := ids.filter (fun aid => !isSpecial aid)
+            let ordinaryTargets := ordinaryIds.filterMap (narrowPooledTarget? tgt)
+            let specialTargets := specialIds.filterMap (narrowPooledTarget? tgt)
+            if ordinaryTargets.size == ordinaryIds.size && specialTargets.size == specialIds.size then
+              out := out ++ ordinaryTargets.map (fun t => (t, false)) ++ specialTargets.map (fun t => (t, true))
+            else
+              out := out.push (tgt, false)
+        return out
+      let ordered : Array ProviderTarget := Id.run do
+        let mut out : Array ProviderTarget := #[]
+        let mut runKey : Option (String × String) := none
+        let mut ordinaryRun : Array ProviderTarget := #[]
+        let mut specialRun : Array ProviderTarget := #[]
+        for (tgt, special) in tagged do
+          let key := (tgt.provider, targetUnpinnedModel tgt)
+          if runKey != some key then
+            out := out ++ ordinaryRun ++ specialRun
+            ordinaryRun := #[]
+            specialRun := #[]
+            runKey := some key
+          if special then
+            specialRun := specialRun.push tgt
+          else
+            ordinaryRun := ordinaryRun.push tgt
+        return out ++ ordinaryRun ++ specialRun
+      { chain with targets := ordered }
 
 /-- Estimate inference cost in USD cents from a `2xx` upstream JSON response body or explicit
     `X-Orb-Cost-Cents` header (`minimum 1 cent` whenever positive token usage is reported). -/

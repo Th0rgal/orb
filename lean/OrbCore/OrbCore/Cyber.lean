@@ -389,6 +389,94 @@ def observeSseData? (data expectedProgram : String) : Option (String × String) 
   if model.isEmpty then none
   some (program, model)
 
+/-! ## Per-account subscription access (`docs/specs/subscription-cyber-access.md`)
+
+A subscription account can hold special cyber access: Daybreak on a Codex/ChatGPT login, the
+Cyber Verification Program (CVP) on a Claude login. Orb records it per account, with how it
+was learned. A row exists only for an account that has it; no row means none. -/
+
+/-- The special access a provider family's subscription can hold. -/
+def providerAccountAccess? (providerType : String) : Option String :=
+  match providerType.trimAscii.toString.toLower with
+  | "openai" | "codex" => some "daybreak"
+  | "anthropic" | "claude" => some "cvp"
+  | _ => none
+
+def parseAccountAccess? (raw : String) : Option String :=
+  match raw.trimAscii.toString.toLower with
+  | "none" => some "none"
+  | "daybreak" => some "daybreak"
+  | "cvp" => some "cvp"
+  | _ => none
+
+/-- The access a request needs from the account serving it, if any. `program?` is the enforced
+    Codex program (`Mode.program`). Daybreak: an explicit Daybreak program or a Daybreak-only
+    model. CVP: a Claude model the catalog lists as needing verified access. -/
+def requiredAccountAccess? (model : String) (program? : Option String) : Option String :=
+  let bare := bareModel model
+  if program?.any (fun p => p.startsWith "daybreak_") || bare == "gpt-5.6-cyber" ||
+      bare.startsWith "gpt-daybreak-" then
+    some "daybreak"
+  else if bare.startsWith "claude-mythos-" then
+    some "cvp"
+  else
+    none
+
+def accountAccessLabel (access : String) : String :=
+  if access == "cvp" then "CVP" else if access == "daybreak" then "Daybreak" else access
+
+/-- Shown when a request needs an access no usable account is recorded with. -/
+def noCompatibleAccountMessage (access : String) : String :=
+  s!"This request needs {accountAccessLabel access} access, and no enabled subscription account recorded with {accountAccessLabel access} is available to you. Mark the account in Settings, Inference, or choose another model. Nothing was sent to another account."
+
+structure AccountAccessRow where
+  accountId : String
+  access    : String
+  source    : String
+  updatedAt : String
+  deriving Repr, DecidableEq, Inhabited
+
+def listAccountAccess (st : CoreStore) : IO (Except String (Array AccountAccessRow)) := do
+  match ← execParamQuery st.missionsDb
+      "SELECT account_id, access, source, updated_at FROM account_cyber_access;" #[] with
+  | .error e => return .error e
+  | .ok rows =>
+    let mut out : Array AccountAccessRow := #[]
+    for i in [1:rows.size] do
+      let r := rows[i]!
+      out := out.push {
+        accountId := (r[0]?).getD "", access := (r[1]?).getD "",
+        source := (r[2]?).getD "", updatedAt := (r[3]?).getD "" }
+    return .ok out
+
+/-- `(accountId, access)` pairs in the shape `OrbCore.Proxy.applyCyberAccountPolicy` reads. -/
+def accountAccessPairs (rows : Array AccountAccessRow) : Array (String × String) :=
+  rows.map (fun r => (r.accountId, r.access))
+
+/-- Record or clear (`access = "none"`) an account's access. `source` is `operator` or `detected`. -/
+def setAccountAccess (st : CoreStore) (accountId access source updatedAt : String) :
+    IO (Except String Unit) := do
+  let res ←
+    if access == "none" then
+      execParamQuery st.missionsDb "DELETE FROM account_cyber_access WHERE account_id=?1;" #[accountId]
+    else
+      execParamQuery st.missionsDb
+        ("INSERT INTO account_cyber_access(account_id,access,source,updated_at) VALUES(?1,?2,?3,?4) " ++
+         "ON CONFLICT(account_id) DO UPDATE SET access=excluded.access, source=excluded.source, updated_at=excluded.updated_at;")
+        #[accountId, access, source, updatedAt]
+  return res.map (fun _ => ())
+
+/-- The `cyber_access` object of a provider row. `available` is the access this account's
+    provider family can hold, so a client knows which mark to offer. -/
+def accountAccessJv (available : String) (row? : Option AccountAccessRow) : JVal :=
+  match row? with
+  | some r =>
+    .obj #[("access", .str r.access), ("available", .str available),
+      ("source", .str r.source), ("updated_at", .str r.updatedAt)]
+  | none =>
+    .obj #[("access", .str "none"), ("available", .str available),
+      ("source", .null), ("updated_at", .null)]
+
 /-- Validate Codex `/goal` prompt shape (`non-empty objective` and `no images`) via `orb_codex_goal_launch_step`. -/
 def validateGoalMessage (prompt : String) (hasImages : Bool) : Except String Unit := do
   if let some obj := parseGoalPrefix? prompt then

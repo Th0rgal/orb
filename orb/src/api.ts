@@ -10,6 +10,7 @@ import { swallow } from "./log";
 import { sharedRead, invalidateReads } from "./sharedReads";
 import { cacheReset } from "./pageCache";
 import type { ClientRunReceipt } from "./clientRuns";
+import type { AccountCyberAccess } from "./accountCyberAccess";
 import { createSignal } from "solid-js";
 import { applyProjectRoster } from "./projectAppearance";
 import { note, requestDone } from "./diagnostics";
@@ -1192,6 +1193,8 @@ export interface AIProvider {
   /** Who added the account; shown to admins and to the member who added it. */
   created_by_user_id?: string | null;
   created_by_username?: string | null;
+  /** Daybreak (Codex) or CVP (Claude) access of a subscription account; absent when not applicable. */
+  cyber_access?: AccountCyberAccess | null;
   status: { type: string; reason?: string; message?: string };
 }
 
@@ -1512,6 +1515,13 @@ export async function setProviderUserPreference(id: string, enabled: boolean): P
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ enabled }),
+  });
+}
+
+/** Record (or clear with "none") that a subscription account has Daybreak or CVP access. Admin only. */
+export async function setProviderCyberAccess(id: string, access: AccountCyberAccess["access"]): Promise<AccountCyberAccess> {
+  return api<AccountCyberAccess>(`/api/ai/providers/${encodeURIComponent(id)}/cyber-access`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ access }),
   });
 }
 
