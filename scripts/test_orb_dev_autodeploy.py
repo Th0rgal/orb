@@ -252,6 +252,7 @@ class DeployGateTests(unittest.TestCase):
         rollout_program=None,
         node_binary_content="new-sandboxed-node\n",
         include_node_binary=True,
+        ci_release=False,
     ):
         import os
         script = script_text or (Path(__file__).parent / "ops/orb-deploy").read_text()
@@ -272,6 +273,23 @@ class DeployGateTests(unittest.TestCase):
         (tree / "catalog/providers.json").write_text("{}\n")
         (tree / "scripts/rolling_upgrade_nodes.py").write_text(
             rollout_program or "import sys, json\nprint(json.dumps({'rollout_argv': sys.argv[1:]}))\n"
+        )
+        # scripts/orb_release.py: by default CI has no release for the tree, so
+        # orb-deploy takes the local build path; `ci_release` publishes one.
+        release_names = ["orb-core", "orb-core-test", "orb-spec-runner", "sandboxed-node",
+                         "orb-node-test", "sandboxed-mcp", "orb-privd"]
+        (tree / "scripts/orb_release.py").write_text(
+            "import json, os, sys\n"
+            f"if sys.argv[1] != 'fetch' or not {ci_release!r}:\n"
+            "    sys.exit(1)\n"
+            "dest = sys.argv[sys.argv.index('--dest') + 1]\n"
+            "os.makedirs(dest, exist_ok=True)\n"
+            f"for name in {release_names!r}:\n"
+            "    path = os.path.join(dest, name)\n"
+            "    with open(path, 'w') as f:\n"
+            "        f.write('#!/bin/sh\\necho ci-' + name + '\\n')\n"
+            "    os.chmod(path, 0o755)\n"
+            "print(json.dumps({'commit': 'c' * 40, 'source_run': 'https://example.invalid/run'}))\n"
         )
         lake_log = root / "lake-invocations.log"
         build_bins_stub = tree / "scripts/build_orb_bins.sh"
@@ -310,6 +328,7 @@ class DeployGateTests(unittest.TestCase):
             "lake": f'#!/bin/sh\necho "$PWD:$*" >> "{lake_log}"\necho built\n',
             "systemctl": "#!/bin/sh\nexit 0\n",
             "sleep": "#!/bin/sh\nexit 0\n",
+            "ldd": "#!/bin/sh\nexit 0\n",
             "date": '#!/bin/sh\necho "20261115T120000Z"\n',
             "curl": (
                 "#!/bin/sh\n"
@@ -353,6 +372,7 @@ class DeployGateTests(unittest.TestCase):
             "ORB_DEPLOY_TREE": str(tree),
             "ORB_DEPLOY_LOG": str(root / "deploy.log"),
             "ORB_DEPLOY_SKIP_AARCH64": "1",
+            "ORB_DEPLOY_RELEASES": str(root / "releases"),
             "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
             "FAIL_COMMAND": fail_command,
         }
@@ -384,6 +404,32 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             result = self._run_staged_deploy(root, rollout_nodes=True, rollout_program=program)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_ci_release_is_installed_without_building_or_self_testing(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._seed_existing_targets(root)
+            result = self._run_staged_deploy(root, ci_release=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse((root / "lake-invocations.log").exists(), "CI release must not trigger a build")
+            self.assertNotIn("self-test", (root / "deploy.log").read_text())
+            for installed in ("usr/local/bin/orb-core", "usr/local/bin/orb-core-dev",
+                              "usr/local/lib/orb/guest/sandboxed-node"):
+                self.assertIn("echo ci-", (root / installed).read_text(), installed)
+
+    def test_missing_ci_release_falls_back_to_local_build_and_self_test(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._seed_existing_targets(root)
+            result = self._run_staged_deploy(root)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((root / "lake-invocations.log").exists())
+            log = (root / "deploy.log").read_text()
+            self.assertIn("no usable CI release", log)
+            self.assertIn("self-test", log)
+            self.assertEqual((root / "usr/local/bin/orb-core").read_text(), "new-orb-core\n")
+
     def test_plain_deploy_executed_commands_match_master(self):
         import tempfile
         import re
@@ -404,6 +450,9 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 for line in result.stderr.splitlines():
                     line = re.sub(r'^\++ ', '', line).replace(temp, '<ROOT>')
                     if re.match(r'^(git |lake |install |cp |mv |rm |systemctl |curl |python3 |flock |mkdir |ls |tail |xargs |sha256sum )', line):
+                        # Added by build-once: the CI release probe and a private self-test HOME.
+                        if re.search(r"orb_release\.py|orb-selftest-home|<ROOT>/releases|git rev-parse \S+\^\{tree\}", line):
+                            continue
                         commands.append(line)
                 traces.append(commands)
         baseline_trace, current_trace = traces
