@@ -33,9 +33,10 @@ lean_lib «OrbCore» where
   roots := #[`OrbCore]
   precompileModules := false
 
-/-- Test-only modules, compiled with clang `-O1` instead of `-O3`: the generated C of
-    `SelfTest` and the large `*Tests` modules dominated native build time (`SelfTest.c`
-    alone took 7 min at `-O3` on agent-core) and none of it ships in `orb-core`.
+/-- Test-only modules, compiled with clang `-O0` instead of `-O3`: the generated C of
+    `SelfTest` and the large `*Tests` modules dominated native build time and none of
+    it ships in `orb-core`. On agent-core `SelfTest.c` took 421 s at `-O3`, 293 s at
+    `-O1` and 20 s at `-O0`.
     Declared after «OrbCore» because Lake resolves a module to the last library that
     claims it. `HostTests` stays in «OrbCore»: `OrbCore.lean` imports it. -/
 lean_lib «OrbCoreTests» where
@@ -93,7 +94,7 @@ lean_lib «OrbCoreTests» where
     .one `OrbCore.WakeupRestartTests
   ]
   precompileModules := false
-  moreLeancArgs := #["-O1"]
+  moreLeancArgs := #["-O0"]
 
 @[default_target]
 lean_exe «orb-core» where
@@ -106,7 +107,7 @@ lean_exe «orb-core» where
 lean_exe «orb-core-test» where
   moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   -- The executable's root module is compiled with the executable's own flags.
-  moreLeancArgs := #["-O1"]
+  moreLeancArgs := #["-O0"]
   root := `OrbCore.SelfTest
   supportInterpreter := false
 
