@@ -263,6 +263,34 @@ the waiting account is kept, so the refusal names its route: the answer is
 `409` with the `error` code, a `message` in plain words and
 `retry_after_secs`. See [refused-launch.md](refused-launch.md).
 
+A turn that runs on the Core host itself (`Control.resolveLocalCoreHarnessSetup`)
+uses the same choice, `RemoteDispatch.chooseAntigravityAccount?`. While no
+Antigravity account is VPN-routed it keeps the host's own `agy` login. Once one
+is, the host login could belong to any of them, so the turn runs as the chosen
+account: its login is written to a private home of the mission
+(`<root>/core-turns/agy-home/<mission>`, `HOME` for that turn), and a
+VPN-routed account goes only through its relay. Until 30 Nov 2026 this path
+accepted exactly one enabled VPN account and otherwise failed with
+`antigravity_vpn_requires_account_binding`.
+
+A local Claude Code, Codex or Grok turn without Core's router uses the host's
+login of its own provider. Only a VPN route on an account of that provider
+(`RemoteDispatch.harnessVpnCategory?`, `anyVpnConfiguredFor?`) refuses it with
+`local_harness_vpn_requires_router`; OpenCode and Pi, which can reach any
+provider, are refused by a route on any account. Until 30 Nov 2026 any route
+refused every local harness.
+
+### Exits needed against exits configured
+
+Two accounts of one provider category never share an exit, so a country needs
+one server per VPN-routed account of the category. Allocation walks every
+running and configured profile of the country before refusing; when a profile
+exists but its exit is held by another account of the category, the answer is
+`vpn_exit_in_use` (it used to be `vpn_no_compatible_profile`, which account
+selection does not pass over). When the accounts routed to a country outnumber
+its distinct configured servers, the refusal says so in numbers, in the account
+row and in a refused launch (`AccountVpnPool.exitDemand`, `exitShortageNote`).
+
 The WireGuard test changes the actual source address using SNAT inside the
 test namespace. Each tunnel has IPv4 and IPv6 addresses. An IPv6-only
 collision forces one ChatGPT account onto a verified third peer even though

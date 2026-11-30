@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { beforeEach, expect, it, vi } from "vitest";
 import fixture from "../../shared/orb-spec/fixtures/account-cyber-access.json";
-import { accountCyberAccessRule, accountCyberAccessView, type AccountCyberAccess } from "../src/accountCyberAccess";
+import { accountCyberAccessReservedRule, accountCyberAccessRule, accountCyberAccessView, type AccountCyberAccess } from "../src/accountCyberAccess";
 import { AccountCyberAccessSetting } from "../src/AccountCyberAccessSetting";
 import { setProviderCyberAccess } from "../src/api";
 
@@ -17,6 +17,7 @@ beforeEach(() => vi.mocked(setProviderCyberAccess).mockReset());
 
 it("matches the shared account cyber access fixture", () => {
   expect(accountCyberAccessRule).toBe(fixture.rule);
+  expect(accountCyberAccessReservedRule).toBe(fixture.reserved_rule);
   for (const c of fixture.views) {
     expect(accountCyberAccessView(c.payload as AccountCyberAccess | null), c.name).toEqual(c.view);
   }
@@ -62,4 +63,33 @@ it("shows a member the mark without a switch, and nothing for an unmarked accoun
   first.unmount();
   render(() => <AccountCyberAccessSetting account="a" value={off} canManage={false} onChanged={() => {}} />);
   expect(screen.queryByText("Daybreak access")).toBeNull();
+});
+
+it("keeps a marked account for its missions, and an admin can release it", async () => {
+  const kept: AccountCyberAccess = { ...on, reserved: true };
+  vi.mocked(setProviderCyberAccess).mockResolvedValueOnce(kept).mockRejectedValueOnce(new Error("offline"));
+  const [value, setValue] = createSignal(on);
+  const changed = vi.fn(() => setValue(kept));
+  render(() => <AccountCyberAccessSetting account="a" value={value()} canManage onChanged={changed} />);
+  const keep = screen.getByRole("switch", { name: "Keep for Daybreak missions" });
+  expect(keep.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(keep);
+  expect(keep.getAttribute("aria-checked")).toBe("true");
+  await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+  expect(setProviderCyberAccess).toHaveBeenCalledWith("a", "daybreak", true);
+  await screen.findByText(/never fall back to it\.$/);
+  // A refused release returns to the listed state with the reason.
+  fireEvent.click(keep);
+  await screen.findByRole("alert");
+  expect(keep.getAttribute("aria-checked")).toBe("true");
+  expect(setProviderCyberAccess).toHaveBeenLastCalledWith("a", "daybreak", false);
+});
+
+it("offers no reserve on an unmarked account, nor to a member", () => {
+  const first = render(() => <AccountCyberAccessSetting account="a" value={off} canManage onChanged={() => {}} />);
+  expect(screen.queryByRole("switch", { name: /^Keep for/ })).toBeNull();
+  first.unmount();
+  render(() => <AccountCyberAccessSetting account="a" value={{ ...on, reserved: true }} canManage={false} onChanged={() => {}} />);
+  expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.getByText(/never fall back to it\.$/)).toBeTruthy();
 });

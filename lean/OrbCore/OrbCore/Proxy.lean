@@ -4005,47 +4005,54 @@ def targetUnpinnedModel (tgt : ProviderTarget) : String :=
 
 /-- The one place subscription accounts are ordered or excluded by cyber access.
 
-    * `need? = some access` (the request asks for that access): once any account is recorded with
-      it, subscription targets keep only the accounts recorded with it. A pooled target is narrowed
-      to those accounts; one that cannot be narrowed is dropped. API-key targets are left alone.
-      While no account is recorded with it, the chain is unchanged: Orb then knows nothing and the
-      provider decides.
-    * `need? = none` (an ordinary request): accounts without special access are tried first and
-      the special ones last, inside each run of consecutive targets for the same provider and
-      model, so the request never changes model or provider earlier than it did before. A pooled
-      target mixing both kinds is split; if its accounts cannot be addressed one by one it stays
-      pooled. A chain with no recorded account is returned unchanged.
+    * `need? = some access` (the request asks for that access): subscription targets keep only
+      the accounts recorded with it. A pooled target is narrowed to those accounts; one that
+      cannot be narrowed is dropped. API-key targets are left alone. While no account is recorded
+      with it, every subscription target is dropped: an unmarked account may lack the access, and
+      the caller answers `403 no_cyber_access_account` rather than guessing.
+    * `need? = none` (an ordinary request): an account in `reserved` that holds a special access
+      is never used. Of the others, accounts without special access are tried first and the
+      special ones last, inside each run of consecutive targets for the same provider and model,
+      so the request never changes model or provider earlier than it did before. A pooled target
+      mixing both kinds is split; if its accounts cannot be addressed one by one it stays pooled,
+      unless one of them is reserved: then it is dropped, since the pool could pick that login.
+      A chain with no recorded account is returned unchanged.
 
     The proxy walks the result in order and skips cooled accounts, so quota failover follows the
     same rule. -/
 def applyCyberAccountPolicy (chain : RoutingChain) (caps : Array (String × String))
-    (need? : Option String) : RoutingChain :=
+    (need? : Option String) (reserved : Array String := #[]) : RoutingChain :=
   let isSpecial (accountId : String) : Bool := subscriptionCyberAccessOf caps accountId != "none"
+  let isReserved (accountId : String) : Bool := isSpecial accountId && reserved.contains accountId
   match need? with
   | some need =>
-    if !caps.any (fun (_, access) => access == need) then chain
-    else
-      let kept : Array ProviderTarget := Id.run do
-        let mut out : Array ProviderTarget := #[]
-        for tgt in chain.targets do
-          if !targetUsesSubscription tgt then
+    let kept : Array ProviderTarget := Id.run do
+      let mut out : Array ProviderTarget := #[]
+      for tgt in chain.targets do
+        if !targetUsesSubscription tgt then
+          out := out.push tgt
+        else
+          let ids := targetBackingAccountIds tgt
+          let okIds := ids.filter (fun aid => subscriptionCyberAccessOf caps aid == need)
+          if okIds.size == ids.size then
             out := out.push tgt
           else
-            let ids := targetBackingAccountIds tgt
-            let okIds := ids.filter (fun aid => subscriptionCyberAccessOf caps aid == need)
-            if okIds.size == ids.size then
-              out := out.push tgt
-            else
-              out := out ++ okIds.filterMap (narrowPooledTarget? tgt)
-        return out
-      { chain with targets := kept }
+            out := out ++ okIds.filterMap (narrowPooledTarget? tgt)
+      return out
+    { chain with targets := kept }
   | none =>
     if !chain.targets.any (fun tgt => (targetBackingAccountIds tgt).any isSpecial) then chain
     else
       let tagged : Array (ProviderTarget × Bool) := Id.run do
         let mut out : Array (ProviderTarget × Bool) := #[]
         for tgt in chain.targets do
-          let ids := targetBackingAccountIds tgt
+          let allIds := targetBackingAccountIds tgt
+          let ids := allIds.filter (fun aid => !isReserved aid)
+          if ids.size < allIds.size then
+            -- Some account behind this target is reserved: keep only the others, one by one.
+            let narrowed := ids.filterMap (fun aid => (narrowPooledTarget? tgt aid).map (·, isSpecial aid))
+            if narrowed.size == ids.size then out := out ++ narrowed
+            continue
           let specialIds := ids.filter isSpecial
           if specialIds.isEmpty then
             out := out.push (tgt, false)

@@ -11,6 +11,8 @@ export interface AccountCyberAccess {
   available: AccountCyberAccessKind;
   source?: "operator" | "detected" | null;
   updated_at?: string | null;
+  /** Ordinary missions never use this account, not even as the last resort. */
+  reserved?: boolean;
 }
 
 export interface AccountCyberAccessView {
@@ -22,6 +24,10 @@ export interface AccountCyberAccessView {
   on: boolean;
   /** How it was learned and what it changes, in one or two sentences. */
   detail: string;
+  /** The account is kept only for missions that ask for the access. */
+  reserved: boolean;
+  /** Title of the reserve switch, "" when the account is not marked. */
+  reserveTitle: string;
 }
 
 const labels: Record<AccountCyberAccessKind, string> = { daybreak: "Daybreak", cvp: "CVP" };
@@ -29,15 +35,22 @@ const labels: Record<AccountCyberAccessKind, string> = { daybreak: "Daybreak", c
 export const accountCyberAccessRule =
   "Kept for missions that ask for it; other missions use this account only when no other account is available.";
 
+export const accountCyberAccessReservedRule =
+  "Only missions that ask for it use this account; other missions never fall back to it.";
+
 export function accountCyberAccessView(value: AccountCyberAccess | null | undefined): AccountCyberAccessView {
   const name = value ? labels[value.available] : undefined;
-  if (!value || !name) return { offered: false, badge: "", title: "", on: false, detail: "" };
+  if (!value || !name) return { offered: false, badge: "", title: "", on: false, detail: "", reserved: false, reserveTitle: "" };
   const title = `${name} access`;
   if (value.access !== value.available) {
     return { offered: true, badge: "", title, on: false,
-      detail: `Turn on if this account has ${name}. Orb then keeps it for missions that ask for ${name} and uses your other accounts first.` };
+      detail: `Turn on if this account has ${name}. Orb then keeps it for missions that ask for ${name} and uses your other accounts first.`,
+      reserved: false, reserveTitle: "" };
   }
   const day = /^\d{4}-\d{2}-\d{2}/.exec(value.updated_at ?? "")?.[0];
   const learned = `${value.source === "detected" ? "Detected" : "Set manually"}${day ? ` on ${day}` : ""}.`;
-  return { offered: true, badge: name, title, on: true, detail: `${learned} ${accountCyberAccessRule}` };
+  const reserved = value.reserved === true;
+  return { offered: true, badge: name, title, on: true,
+    detail: `${learned} ${reserved ? accountCyberAccessReservedRule : accountCyberAccessRule}`,
+    reserved, reserveTitle: `Keep for ${name} missions` };
 }

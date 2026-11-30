@@ -2459,11 +2459,25 @@ private def v2RoutingEndToEndContract
       -- Request that needs Daybreak: only the recorded account, pinned; the API-key fallback stays.
       ids cyberTrio == #["oa-1", "or-1"] &&
       (cyberTrio.targets[0]?.bind (·.sidecarCredential?)) == some oaCred1 &&
-      -- Nothing recorded, or nothing recorded with the needed access: unchanged.
+      -- Nothing recorded: an ordinary request is unchanged.
       applyCyberAccountPolicy oaTrio #[] none == oaTrio &&
-      applyCyberAccountPolicy oaTrio #[] (some "daybreak") == oaTrio &&
-      applyCyberAccountPolicy oaTrio #[("claude-1", "cvp")] (some "daybreak") == oaTrio &&
       applyCyberAccountPolicy oaTrio #[("claude-1", "cvp")] none == oaTrio &&
+      -- Nothing recorded with the needed access: no subscription account is guessed (the caller
+      -- answers `403 no_cyber_access_account`); the API-key target of another provider stays.
+      ids (applyCyberAccountPolicy oaTrio #[] (some "daybreak")) == #["or-1"] &&
+      ids (applyCyberAccountPolicy oaTrio #[("claude-1", "cvp")] (some "daybreak")) == #["or-1"] &&
+      (applyCyberAccountPolicy { oaTrio with targets := #[oaTarget3] } #[] (some "daybreak")).targets.isEmpty &&
+      -- Reserved for marked requests: an ordinary request never reaches the reserved account,
+      -- even as the last resort; a request that needs the access still gets it.
+      ids (applyCyberAccountPolicy oaTrio daybreakOnFirst none #["oa-1"]) == #["oa-2", "oa-3", "or-1"] &&
+      ids (applyCyberAccountPolicy oaTrio daybreakOnFirst (some "daybreak") #["oa-1"]) == #["oa-1", "or-1"] &&
+      -- A reserve on an unmarked account means nothing.
+      applyCyberAccountPolicy oaTrio #[] none #["oa-1"] == oaTrio &&
+      -- Every account reserved: nothing is left for an ordinary request (the caller answers 403).
+      (applyCyberAccountPolicy { oaTrio with targets := #[oaTarget3] }
+        #[("oa-1", "daybreak"), ("oa-2", "daybreak"), ("oa-3", "daybreak")] none #["oa-1", "oa-2", "oa-3"]).targets.isEmpty &&
+      -- A pool that cannot be split while one login is reserved is dropped, never sent whole.
+      (applyCyberAccountPolicy oaUnprefixedChain daybreakOnFirst none #["oa-1"]).targets.isEmpty &&
       -- Every account is special: an ordinary request falls back to them rather than failing.
       ids (applyCyberAccountPolicy oaTrio #[("oa-1", "daybreak"), ("oa-2", "daybreak"), ("oa-3", "daybreak")] none)
         == #["cliproxyapi:openai", "or-1"] &&
@@ -2666,6 +2680,8 @@ private def v1LocalHarnessAndChainRefreshContract
   let agId := "v1-refresh-ag"
   let agFile := "antigravity-v1-refresh.json"
   let agPath := s!"{root}/auth-empty/{agFile}"
+  let agId2 := "v1-second-ag"
+  let agFile2 := "antigravity-v1-second.json"
   let staleLegId := "v1-stale-legacy-openai"
   let liveCodexFile := "codex-live-v1.json"
   let liveCodexPath := s!"{root}/auth-empty/{liveCodexFile}"
@@ -2692,8 +2708,17 @@ private def v1LocalHarnessAndChainRefreshContract
     -- alongside a disabled Antigravity row (verifying unbound local turns resolve enabled logins).
     let updatedOrig := origArr.map fun row =>
       if row.fieldStr? "provider_type" == some "antigravity" then row.setField "enabled" (.bool false) else row
-    IO.FS.writeFile s!"{root}/.sandboxed-sh/ai_providers.json"
-      (renderCompact (.arr ((updatedOrig.push agLegacy).push staleLegacy)))
+    -- A second Antigravity login, disabled until the account-choice replay below enables it.
+    IO.FS.writeFile s!"{root}/auth-empty/{agFile2}"
+      "{\"type\":\"antigravity\",\"email\":\"v1-second@fixture.invalid\",\"access_token\":\"fixture-tok-2\",\"refresh_token\":\"fixture-refresh-2\",\"timestamp\":1700000000000,\"expires_in\":3600}"
+    let agLegacy2 := fun (enabled : Bool) => JVal.obj #[
+      ("id", .str agId2), ("provider_type", .str "antigravity"), ("name", .str "V1 Second AG"),
+      ("enabled", .bool enabled), ("cli_proxy_auth_file", .str agFile2)
+    ]
+    let writeProviders := fun (secondEnabled : Bool) =>
+      IO.FS.writeFile s!"{root}/.sandboxed-sh/ai_providers.json"
+        (renderCompact (.arr (((updatedOrig.push agLegacy).push staleLegacy).push (agLegacy2 secondEnabled))))
+    writeProviders false
     IO.ofExcept (← upsertAIProvider store {
       id := agId, providerType := "antigravity", name := "V1 Refresh AG", enabled := true,
       apiKey := "cli-proxy-managed", updatedAt := "1700001000"
@@ -2732,13 +2757,28 @@ private def v1LocalHarnessAndChainRefreshContract
       if !hasBase || !hasKey || setup.model != some "grok-4" then
         failures := failures.push s!"v1 local grok setup mismatch: env={setup.env} model={setup.model}"
       if let some t := tok? then revokeSingleMissionProxyToken store t
-    -- With a VPN route configured, `boundPort == 0` fails closed for router-backed harnesses.
-    IO.ofExcept (← AccountVpnRoutes.set store.missionsDb xaiId (some "NL"))
-    for h in #["Grok", "claudecode", "codex", "opencode"] do
+    -- With a VPN route configured, `boundPort == 0` fails closed for a harness that could reach
+    -- that account's provider without the router, and only for it. Replays the refusal order of
+    -- 30 Nov 2026: an xAI route used to refuse every local Claude Code and Codex mission.
+    let localNoRouter := fun (h : String) => do
       tokRef.set none
-      match ← resolveLocalCoreHarnessSetup app "v1-mid" "" h "" 0 now tokRef with
+      resolveLocalCoreHarnessSetup app "v1-mid" "" h "" 0 now tokRef
+    IO.ofExcept (← AccountVpnRoutes.set store.missionsDb xaiId (some "NL"))
+    for h in #["Grok", "opencode", "pi"] do
+      match ← localNoRouter h with
       | .error "local_harness_vpn_requires_router" => pure ()
-      | other => failures := failures.push s!"v1 local {h} boundPort=0 with VPN must fail closed, got {other.isOk}"
+      | other => failures := failures.push s!"v1 local {h} boundPort=0 with an xAI VPN must fail closed, got {other.isOk}"
+    for h in #["claudecode", "codex"] do
+      unless (← localNoRouter h).isOk do
+        failures := failures.push s!"v1 local {h} boundPort=0 must not be refused for an xAI account's VPN"
+    -- A ChatGPT route then stops Codex, still not Claude Code.
+    IO.ofExcept (← AccountVpnRoutes.set store.missionsDb liveCodexId (some "NL"))
+    match ← localNoRouter "codex" with
+    | .error "local_harness_vpn_requires_router" => pure ()
+    | other => failures := failures.push s!"v1 local codex boundPort=0 with a ChatGPT VPN must fail closed, got {other.isOk}"
+    unless (← localNoRouter "claudecode").isOk do
+      failures := failures.push "v1 local claudecode boundPort=0 must not be refused for a ChatGPT account's VPN"
+    IO.ofExcept (← AccountVpnRoutes.set store.missionsDb liveCodexId none)
     IO.ofExcept (← AccountVpnRoutes.set store.missionsDb xaiId none)
     -- Bound local `antigravity` mission + unbound with 1 enabled VPN login alongside a disabled login.
     let boundJob ← startNativeFixtureJob store boundMid
@@ -2768,6 +2808,42 @@ private def v1LocalHarnessAndChainRefreshContract
       if !okRelay || setup.env.any (fun kv => (kv.2.splitOn ":39999").length > 1) then
         failures := failures.push s!"v1 bound local antigravity must use authenticated socks5h AccountVpnRelay URL, got {setup.env}"
     revokeSingleMissionProxyToken store boundTok
+    -- (e) Refusal order of 30 Nov 2026, unbound Core-host turn with two enabled Antigravity accounts:
+    --     the first is VPN-routed and its exit is in use. It used to fail with
+    --     `antigravity_vpn_requires_account_binding`; the next account takes the turn, with its own
+    --     login in the mission's private home and no proxy (it is Direct).
+    writeProviders true
+    let busyFirst : String → AccountVpnRoutes.Preference → IO (Except String UInt16) := fun acct _ =>
+      pure (if acct == agId then .error "vpn_exit_in_use" else .ok 39999)
+    let agyHome := s!"{store.rootDir}/core-turns/agy-home/v1-unbound-mid"
+    match ← resolveLocalCoreHarnessSetup { app with vpnRelayPort? := some 43210 } "v1-unbound-mid" "" "antigravity"
+        "gemini-4-carbon" 3123 now tokRef (some busyFirst) with
+    | .error e => failures := failures.push s!"v1 local antigravity must pass over a busy VPN account, got {e}"
+    | .ok setup =>
+      let token ← IO.FS.readFile s!"{agyHome}/.gemini/antigravity-cli/antigravity-oauth-token"
+      unless setup.env.contains ("HOME", agyHome) && !setup.env.any (·.1 == "HTTPS_PROXY") &&
+          (token.splitOn "fixture-refresh-2").length == 2 && (token.splitOn "fixture-tok\"").length == 1 do
+        failures := failures.push s!"v1 local antigravity must run as the next account with its own login: {setup.env}"
+    -- (f) Both VPN-routed and both exits in use: refused, naming the first account's route.
+    IO.ofExcept (← AccountVpnRoutes.set store.missionsDb agId2 (some "CH"))
+    let allBusy : String → AccountVpnRoutes.Preference → IO (Except String UInt16) := fun _ _ =>
+      pure (.error "vpn_exit_in_use")
+    match ← resolveLocalCoreHarnessSetup { app with vpnRelayPort? := some 43210 } "v1-unbound-mid" "" "antigravity"
+        "gemini-4-carbon" 3123 now tokRef (some allBusy) with
+    | .error "antigravity_vpn_unavailable:vpn_exit_in_use" => pure ()
+    | other => failures := failures.push s!"v1 local antigravity with every exit in use must be refused with the route, got {other.isOk}"
+    -- (g) The second account's exit is free: it runs through its own relay URL, as itself.
+    let busyFirstOnly : String → AccountVpnRoutes.Preference → IO (Except String UInt16) := fun acct _ =>
+      pure (if acct == agId then .error "airvpn_device_in_use" else .ok 39999)
+    let expectedRelay2? := AccountVpnRelay.proxyUrl app.cfg.jwtSecret 43210 "antigravity" agId2 "127.0.0.1" "socks5h"
+    match ← resolveLocalCoreHarnessSetup { app with vpnRelayPort? := some 43210 } "v1-unbound-mid" "" "antigravity"
+        "gemini-4-carbon" 3123 now tokRef (some busyFirstOnly) with
+    | .error e => failures := failures.push s!"v1 local antigravity must use the next VPN account, got {e}"
+    | .ok setup =>
+      unless expectedRelay2?.any (fun u => setup.env.contains ("HTTPS_PROXY", u)) && setup.env.contains ("HOME", agyHome) do
+        failures := failures.push s!"v1 local antigravity next VPN account must use its own relay and login: {setup.env}"
+    IO.ofExcept (← AccountVpnRoutes.set store.missionsDb agId2 none)
+    writeProviders false
     IO.ofExcept (← AccountVpnRoutes.set store.missionsDb agId none)
     -- When all routes are Direct, local `grok` (boundPort=0) and `antigravity` succeed.
     discard <| execParamQuery store.missionsDb "DELETE FROM account_vpn_routes;" #[]
@@ -2892,6 +2968,7 @@ private def v1LocalHarnessAndChainRefreshContract
     discard <| deleteAIProvider store xaiId
     IO.FS.writeFile s!"{root}/.sandboxed-sh/ai_providers.json" origProvidersRaw
     discard <| (IO.FS.removeFile agPath).toBaseIO
+    discard <| (IO.FS.removeFile s!"{root}/auth-empty/{agFile2}").toBaseIO
     discard <| (IO.FS.removeFile liveCodexPath).toBaseIO
   return failures
 
@@ -5646,6 +5723,46 @@ def run : IO Unit := do
       unless memberCode == 200 && saved.fieldStr? "country" == some "NL" &&
           adminView.fieldStr? "country" == some "NL" do
         failures := failures.push "An administrator must see the shared country saved by a member"
+      -- `/api/ai/providers/:id/cyber-access` (`docs/specs/subscription-cyber-access.md`): anyone
+      -- who sees the account reads the mark; only an admin sets it or reserves the account.
+      let subRow : AIProviderRecord := {
+        id := "cyber-sub-fixture", name := "Codex subscription fixture", providerType := "openai",
+        enabled := true, apiKey := "cli-proxy-managed" }
+      IO.ofExcept (← upsertAIProvider store subRow)
+      let cyberRoute := s!"/api/ai/providers/{subRow.id}/cyber-access"
+      let unmarked ← getJson app memberJwt cyberRoute now
+      unless unmarked.fieldStr? "access" == some "none" && unmarked.fieldStr? "available" == some "daybreak" &&
+          unmarked.fieldBool? "reserved" == some false && (unmarked.field? "source") == some .null do
+        failures := failures.push s!"cyber-access GET of an unmarked account: {renderCompact unmarked}"
+      let (memberPut, _) ← putJson app memberJwt cyberRoute "{\"access\":\"daybreak\"}" now
+      let (wrongFamily, wrongBody) ← putJson app jwt cyberRoute "{\"access\":\"cvp\"}" now
+      let (badBody, _) ← putJson app jwt cyberRoute "{\"access\":\"maybe\"}" now
+      let (reserveUnmarked, _) ← putJson app jwt cyberRoute "{\"access\":\"none\",\"reserved\":true}" now
+      let (apiKeyPut, _) ← putJson app jwt s!"/api/ai/providers/{ownerRow.id}/cyber-access" "{\"access\":\"daybreak\"}" now
+      let (missingPut, _) ← putJson app jwt "/api/ai/providers/missing-account/cyber-access" "{\"access\":\"daybreak\"}" now
+      let (anonPut, _) ← putJson app "" cyberRoute "{\"access\":\"daybreak\"}" now
+      unless memberPut == 403 && wrongFamily == 400 && wrongBody.fieldStr? "error" == some "cyber_access_not_applicable" &&
+          badBody == 400 && reserveUnmarked == 400 && apiKeyPut == 409 && missingPut == 404 && anonPut == 401 do
+        failures := failures.push s!"cyber-access PUT refusals: member={memberPut} family={wrongFamily} bad={badBody} reserveUnmarked={reserveUnmarked} apiKey={apiKeyPut} missing={missingPut} anon={anonPut}"
+      let (markCode, marked) ← putJson app jwt cyberRoute "{\"access\":\"daybreak\",\"reserved\":true}" now
+      let (remarkCode, remarked) ← putJson app jwt cyberRoute "{\"access\":\"daybreak\"}" now
+      let memberView ← getJson app memberJwt cyberRoute now
+      let listed := (((← getJson app memberJwt "/api/ai/providers" now).asArr?.getD #[]).find?
+        (·.fieldStr? "id" == some subRow.id)).bind (·.field? "cyber_access")
+      unless markCode == 200 && marked.fieldStr? "access" == some "daybreak" && marked.fieldStr? "source" == some "operator" &&
+          marked.fieldBool? "reserved" == some true &&
+          -- A PUT without `reserved` keeps the saved choice.
+          remarkCode == 200 && remarked.fieldBool? "reserved" == some true &&
+          memberView == remarked && listed == some remarked do
+        failures := failures.push s!"cyber-access mark/reserve round trip: {markCode} {renderCompact marked} {remarkCode} {renderCompact remarked} list={listed.map renderCompact}"
+      let (clearCode, cleared) ← putJson app jwt cyberRoute "{\"access\":\"none\"}" now
+      let (remark2, again) ← putJson app jwt cyberRoute "{\"access\":\"daybreak\"}" now
+      unless clearCode == 200 && cleared.fieldStr? "access" == some "none" && cleared.fieldBool? "reserved" == some false &&
+          -- Clearing the mark also clears the reserve: marking again starts unreserved.
+          remark2 == 200 && again.fieldBool? "reserved" == some false do
+        failures := failures.push s!"cyber-access clear: {clearCode} {renderCompact cleared} {remark2} {renderCompact again}"
+      discard <| putJson app jwt cyberRoute "{\"access\":\"none\"}" now
+      IO.ofExcept (← deleteAIProvider store subRow.id)
       let configuredIdentities := fun (session : String) => do
         let rows := (← getJson app session "/api/ai/providers" now).asArr?.getD #[]
         return (rows.filter (·.fieldBool? "has_credentials" == some true)).map fun row =>
