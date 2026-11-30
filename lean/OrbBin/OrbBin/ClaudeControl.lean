@@ -11,6 +11,7 @@ import OrbBin.Json
 import OrbBin.PosixExt
 import OrbBin.GitWorkspace
 import OrbBin.AcpGoal
+import OrbBin.Redact
 
 namespace OrbBin.ClaudeControl
 
@@ -1810,6 +1811,23 @@ def buildOneShotHarnessArgs
     -- `vibe` or custom CLI
     return bindFlagPromptArg "--prompt" prompt
 
+/-- Where a spooled one-shot run keeps its stderr: next to its `<id>.jsonl` spool. -/
+def oneShotStderrPath (spoolPath : String) : String :=
+  (if spoolPath.endsWith ".jsonl" then (spoolPath.dropEnd 6).toString else spoolPath) ++ ".stderr"
+
+/-- The error of a one-shot harness turn that exited non-zero: its code and the scrubbed, bounded
+    tail of its stderr (`OrbBin.Redact.stderrTail`), so a failed turn never reads only "exited with
+    code 1". The stderr file is removed once read. -/
+def oneShotExitError (harness : String) (code : UInt32) (errPath? : Option String) : IO (Option String) := do
+  let tail ← match errPath? with
+    | some p => do
+      let t ← try pure (OrbBin.Redact.stderrTail (← IO.FS.readFile p)) catch _ => pure ""
+      discard <| (IO.FS.removeFile p).toBaseIO
+      pure t
+    | none => pure ""
+  if code == 0 then return none
+  return some (if tail.isEmpty then s!"{harness} exited with code {code}" else s!"{harness} exited with code {code}: {tail}")
+
 /-- Bounded error text of a failed tool call: an explicit error string, else the first text block of `content`. -/
 def toolErrorText? (errField? : Option String) (content : JVal) : Option String :=
   let fromContent? := (content.asArr?.getD #[]).findSome? fun blk =>
@@ -2974,7 +2992,7 @@ def startHarnessTurn
       registerGroup sp
       return sp
     let handleLine : String → IO Unit := makeOneShotLineHandler mgr id harness stRef lastMsgRef true
-    let finishTurn : HarnessProcessGroup → UInt32 → IO Unit := fun g code => do
+    let finishTurn : HarnessProcessGroup → UInt32 → Option String → IO Unit := fun g code errPath? => do
       let owned ← mgr.mu.atomically do
         let pids ← mgr.activeGroupsRef.get
         let live ← pids.filterM fun (_, h) => return !(← g.state.ptrEq h.state)
@@ -2986,7 +3004,8 @@ def startHarnessTurn
       discard <| captureCheckpoint effectiveCwd id postTurnIdx s!"post-{generation}" s!"Turn {postTurnIdx}"
       if !(← launchAllowed) then return
       let priorErr? := (← stRef.get).error?
-      let err? := priorErr?.orElse (fun _ => if code == 0 then none else some s!"{harness} exited with code {code}")
+      let exitErr? ← oneShotExitError harness code errPath?
+      let err? := priorErr?.orElse (fun _ => exitErr?)
       stRef.modify fun s => {
         s with
         done := true
@@ -3026,7 +3045,7 @@ def startHarnessTurn
           catch e => do
             handleLine (renderCompact (.obj #[("type", .str "error"), ("error", .obj #[("message", .str s!"Failed to start opencode: {e}")])]))
             pure 1
-        finishTurn sp code
+        finishTurn sp code none
       return .ok (← stRef.get)
 
     if let (some spoolDir, some safeId) := (mgr.spoolDir?, sanitizeSpoolId? id) then
@@ -3041,8 +3060,9 @@ def startHarnessTurn
         pure (spoolPath, exitPath, spoolHandle)).toBaseIO
       if let .ok (spoolPath, exitPath, spoolHandle) := spoolPrepared then
         let shScript :=
-          "spool=\"$2\"; exitf=\"$3\"; if cd \"$1\"; then shift 3; \"$@\" >> \"$spool\" 2>/dev/null; ec=$?; else ec=$?; fi; printf '%s\\n' \"$ec\" > \"$exitf.tmp\" && mv -f \"$exitf.tmp\" \"$exitf\"; exit \"$ec\""
-        let shArgs := #["-c", shScript, "sh", effectiveCwd, spoolPath.toString, exitPath.toString, actualBin] ++ cliArgs
+          "spool=\"$2\"; exitf=\"$3\"; errf=\"$4\"; if cd \"$1\"; then shift 4; (umask 077; : > \"$errf\"); \"$@\" >> \"$spool\" 2>> \"$errf\"; ec=$?; else ec=$?; fi; printf '%s\\n' \"$ec\" > \"$exitf.tmp\" && mv -f \"$exitf.tmp\" \"$exitf\"; exit \"$ec\""
+        let errPath := oneShotStderrPath spoolPath.toString
+        let shArgs := #["-c", shScript, "sh", effectiveCwd, spoolPath.toString, exitPath.toString, errPath, actualBin] ++ cliArgs
         let spawned ← match ← (spawnRegistered (spawnPgrp "/bin/sh" shArgs envStrs (pipeStdin := false) (nullStdio := true) (pipeStdout := false))).toBaseIO with
           | .error e =>
             stRef.modify fun s => { s with done := true, exitCode? := some 1, error? := some s!"{e}" }
@@ -3069,10 +3089,13 @@ def startHarnessTurn
         discard <| (writePersistedRunManifest spoolDir safeId manifest).toBaseIO
         discard <| IO.asTask (prio := .dedicated) do
           let code ← tailSpoolUntilExit spoolHandle exitPath spawned ByteArray.empty handleLine
-          finishTurn spawned code
+          finishTurn spawned code (some errPath)
         return .ok (← stRef.get)
 
-    let shArgs := #["-c", "cd \"$1\" && shift && exec \"$@\"", "sh", effectiveCwd, actualBin] ++ cliArgs
+    -- Keep stderr (otherwise discarded) in a private mkstemp file for the failure message.
+    let (_, errFp) ← IO.FS.createTempFile
+    let shArgs := #["-c", "f=\"$1\"; shift; cd \"$1\" && shift && exec \"$@\" 2>\"$f\"", "sh", errFp.toString,
+      effectiveCwd, actualBin] ++ cliArgs
     let spawned ← match ← (spawnRegistered (spawnPgrp "/bin/sh" shArgs envStrs (pipeStdin := false) (nullStdio := true) (pipeStdout := true))).toBaseIO with
       | .error e =>
         stRef.modify fun s => { s with done := true, exitCode? := some 1, error? := some s!"{e}" }
@@ -3093,7 +3116,7 @@ def startHarnessTurn
             for ln in lines do
               handleLine ln
       closeFdRaw spawned.stdoutFd
-      finishTurn spawned (← spawned.waitExit)
+      finishTurn spawned (← spawned.waitExit) (some errFp.toString)
     return .ok (← stRef.get)
 
 /-- Reattach to any persisted file-spooled one-shot runs left behind by a previous `orb-locald`
@@ -3165,7 +3188,8 @@ def ensurePersistedRunsReattached
               replayLine tail
         let code := (← readExitCodeFile? exitPath).getD 137
         let priorErr? := (← stRef.get).error?
-        let err? := priorErr?.orElse (fun _ => if code == 0 then none else some s!"{m.harness} exited with code {code}")
+        let exitErr? ← oneShotExitError m.harness code (some (oneShotStderrPath m.spoolPath))
+        let err? := priorErr?.orElse (fun _ => exitErr?)
         stRef.modify fun s => {
           s with
           done := true
@@ -3188,7 +3212,8 @@ def ensurePersistedRunsReattached
             return true
           if !owned then return ()
           let priorErr? := (← stRef.get).error?
-          let err? := priorErr?.orElse (fun _ => if code == 0 then none else some s!"{m.harness} exited with code {code}")
+          let exitErr? ← oneShotExitError m.harness code (some (oneShotStderrPath m.spoolPath))
+          let err? := priorErr?.orElse (fun _ => exitErr?)
           stRef.modify fun s => {
             s with
             done := true

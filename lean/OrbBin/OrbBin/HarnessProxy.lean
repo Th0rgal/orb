@@ -100,6 +100,68 @@ def normalizePiModelKey (rawModel : String) : String :=
     else raw
   if unprefixed.isEmpty then "builtin/smart" else unprefixed
 
+/-- Default Orb Core routable model catalog exposed in Pi's `models.json` so mid-session
+    `set_model` can switch to any Orb routing chain or curated provider model without restart. -/
+def defaultPiCatalogEntries : Array (String × String) := #[
+  ("builtin/smart", "Routing — Smart"),
+  ("builtin/fast", "Routing — Fast"),
+  ("builtin/research", "Routing — Research"),
+  ("builtin/best", "Routing — Best"),
+  ("anthropic/claude-opus-5-5", "Anthropic — Claude Opus 5.5"),
+  ("anthropic/claude-opus-5", "Anthropic — Claude Opus 5"),
+  ("anthropic/claude-fable-5-2", "Anthropic — Claude Fable 5.2"),
+  ("anthropic/claude-mythos-5-2", "Anthropic — Claude Mythos 5.2"),
+  ("anthropic/claude-sonnet-5-5", "Anthropic — Claude Sonnet 5.5"),
+  ("anthropic/claude-sonnet-4-6", "Anthropic — Claude Sonnet 4.6"),
+  ("openai/gpt-6.2-sol", "OpenAI — GPT-6.2 Sol"),
+  ("openai/gpt-6.1-sol", "OpenAI — GPT-6.1 Sol"),
+  ("openai/gpt-6-astra", "OpenAI — GPT-6 Astra"),
+  ("xai/grok-4.7", "xAI — Grok 4.7"),
+  ("muse/muse-wonder-1.0", "Meta Muse — Muse Wonder 1.0"),
+  ("muse/muse-ember-1.0", "Meta Muse — Muse Ember 1.0"),
+  ("muse/muse-spark-1.3-contributor", "Meta Muse — Muse Spark 1.3 Contributor"),
+  ("muse/muse-spark-1.3", "Meta Muse — Muse Spark 1.3")
+]
+
+/-- Render Pi's `models.json` exposing the full Orb Core routable catalog under provider `"orb"`.
+    One implementation for node turns (`RemoteDispatch`), Core-host turns and `orb-locald`.
+    Uses `"apiKey": "SANDBOXED_PROXY_API_KEY"` (environment variable indirection) so no literal
+    secret is ever written to `models.json` or passed via `argv`. -/
+def piModelsJson (proxyBaseUrl : String) (extraModels : Array (String × String) := #[]) : String := Id.run do
+  let mut seen : Array String := #[]
+  let mut entries : Array JVal := #[]
+  let allPairs := defaultPiCatalogEntries ++ extraModels
+  for (rawId, rawLabel) in allPairs do
+    let cleanId := rawId.trimAscii.toString
+    if !cleanId.isEmpty && !seen.contains cleanId then
+      seen := seen.push cleanId
+      let low := cleanId.toLower
+      let ctxWindow : Nat :=
+        if (low.splitOn "claude-").length > 1 then 1000000
+        else if (low.splitOn "gpt-").length > 1 then 272000
+        else 200000
+      let lbl := if rawLabel.trimAscii.toString.isEmpty then cleanId else rawLabel.trimAscii.toString
+      entries := entries.push (.obj #[
+        ("id", .str cleanId),
+        ("name", .str lbl),
+        ("reasoning", .bool true),
+        ("input", .arr #[.str "text", .str "image"]),
+        ("contextWindow", .nat ctxWindow),
+        ("maxTokens", .nat 32000),
+        ("cost", .obj #[("input", .nat 0), ("output", .nat 0), ("cacheRead", .nat 0), ("cacheWrite", .nat 0)])
+      ])
+  return renderCompact (.obj #[
+    ("providers", .obj #[
+      ("orb", .obj #[
+        ("baseUrl", .str s!"{proxyBaseUrl}/v1"),
+        ("api", .str "openai-completions"),
+        ("apiKey", .str "SANDBOXED_PROXY_API_KEY"),
+        ("authHeader", .bool true),
+        ("models", .arr entries)
+      ])
+    ])
+  ])
+
 /-- Environment, arguments and model for `harness` to use Core's router at `proxyBase`
     (an origin such as `https://core.example` or `http://127.0.0.1:3000`, no `/v1`)
     with a mission proxy token. Harnesses outside `routerHarnesses` are left unchanged. -/
@@ -150,16 +212,37 @@ def codexMissionHomeEnv (root missionId : String) : IO (Except String (Array (St
   IO.FS.createDirAll dir
   return .ok #[("CODEX_HOME", dir)]
 
-/-- `harnessProxySetup` plus the per-host environment both Core and `orb-locald` add:
-    a per-mission `CODEX_HOME` under `stateRoot` for Codex. -/
-def harnessProxySetupWithHome (harness rawModel proxyBase proxyToken stateRoot missionId : String) :
-    IO (Except String HarnessProxySetup) := do
+/-- Pi reads its providers and models from `PI_CODING_AGENT_DIR`. A routed Pi gets a directory of
+    its own per mission under `root` (`0700`) whose `models.json` (`piModelsJson`, no secret: the
+    key stays in `SANDBOXED_PROXY_API_KEY`) declares provider `orb` at Core's router, the same
+    file node turns stage. Without it Pi knows no `orb/...` model and exits 1. -/
+def piMissionAgentDirEnv (root missionId proxyBase : String) (catalog : Array (String × String)) :
+    IO (Except String (Array (String × String))) := do
+  let safe := !missionId.isEmpty && missionId.length ≤ 128 &&
+    missionId.all (fun c => c.isAlphanum || c == '-' || c == '_')
+  unless safe do return .error "invalid_mission_id"
+  let dir := s!"{root}/pi-home/{missionId}"
+  IO.FS.createDirAll s!"{dir}/sessions"
+  let owner : IO.AccessRight := { read := true, write := true, execution := true }
+  IO.setAccessRights dir { user := owner }
+  IO.FS.writeFile s!"{dir}/models.json" (piModelsJson proxyBase catalog)
+  IO.setAccessRights s!"{dir}/models.json" { user := { read := true, write := true } }
+  return .ok #[("PI_CODING_AGENT_DIR", dir)]
+
+/-- `harnessProxySetup` plus the per-host environment both Core and `orb-locald` add: a
+    per-mission `CODEX_HOME` for Codex and `PI_CODING_AGENT_DIR` for Pi, under `stateRoot`.
+    `piCatalog` adds models to Pi's default catalog (Core passes everything the owner can route). -/
+def harnessProxySetupWithHome (harness rawModel proxyBase proxyToken stateRoot missionId : String)
+    (piCatalog : Array (String × String) := #[]) : IO (Except String HarnessProxySetup) := do
   let s := harnessProxySetup harness rawModel proxyBase proxyToken
-  if harness == "codex" then
-    match ← codexMissionHomeEnv stateRoot missionId with
-    | .error e => return .error e
-    | .ok home => return .ok { s with env := s.env ++ home }
-  return .ok s
+  let key := normalizePiModelKey rawModel
+  let home : Except String (Array (String × String)) ←
+    if harness == "codex" then codexMissionHomeEnv stateRoot missionId
+    else if harness == "pi" then piMissionAgentDirEnv stateRoot missionId proxyBase (#[(key, key)] ++ piCatalog)
+    else pure (.ok #[])
+  match home with
+  | .error e => return .error e
+  | .ok env => return .ok { s with env := s.env ++ env }
 
 /-! ## Antigravity on a Core grant
 
