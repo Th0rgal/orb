@@ -3685,6 +3685,11 @@ private def r8DualStoreClearAndRequestEvidenceContract
         failures := failures.push s!"r8: untargeted member login must keep existing TOS ban, clear/fence shared-pool auth health, and NOT fence shared-pool bans: status={memLoginDone.status} banned={(← lookupAccountHealthRecord tracker acctMemberAg).disabledByProvider} auth={authAfterMemLogin.map Prod.fst} authFenced={poolAuthFenced} banFenced={poolBanFenced}"
       -- Multi-account routable OAuth pool: if sibling `agUuid` is unprobed while `agNewProvId` is cached `needs_reauth`,
       -- a shared-pool 200 OK must NOT erase `agNewProvId`'s genuine `needs_reauth` cache entry.
+      -- The login above started background usage probes (`refreshProviderUsageAsync`); one landing
+      -- after the seed below overwrote it about one run in six. Let them finish first.
+      let probes ← hub.mu.atomically do return (← get).inFlightUsageTasks
+      for (_, _, task) in probes do
+        discard <| IO.wait task
       hub.mu.atomically do
         modify fun s => { s with usageEntries := (s.usageEntries.filter (fun e => e.providerId != agUuid && e.providerId != agNewProvId)).push {
           providerId := agNewProvId, fetchedSec := wallNow, fetchedIso := formatEpochIso8601Utc wallNow,

@@ -33,6 +33,68 @@ lean_lib «OrbCore» where
   roots := #[`OrbCore]
   precompileModules := false
 
+/-- Test-only modules, compiled with clang `-O1` instead of `-O3`: the generated C of
+    `SelfTest` and the large `*Tests` modules dominated native build time (`SelfTest.c`
+    alone took 7 min at `-O3` on agent-core) and none of it ships in `orb-core`.
+    Declared after «OrbCore» because Lake resolves a module to the last library that
+    claims it. `HostTests` stays in «OrbCore»: `OrbCore.lean` imports it. -/
+lean_lib «OrbCoreTests» where
+  roots := #[]
+  globs := #[
+    .andSubmodules `OrbCore.SelfTest,
+    .one `OrbCore.AccountVpnRelayTests,
+    .one `OrbCore.AccountVpnSidecarTestMain,
+    .one `OrbCore.AccountVpnWireGuardTests,
+    .one `OrbCore.AirVpnSettingsTests,
+    .one `OrbCore.ApprovalSignatureTests,
+    .one `OrbCore.AutoPlacementTests,
+    .one `OrbCore.CloudHttpAndWorkerTests,
+    .one `OrbCore.ComputeRollupTests,
+    .one `OrbCore.DevOperatorTests,
+    .one `OrbCore.DevSpendingTests,
+    .one `OrbCore.FileResourcesTests,
+    .one `OrbCore.HarnessProxyTests,
+    .one `OrbCore.LegacyMigrationTests,
+    .one `OrbCore.LocalOriginTests,
+    .one `OrbCore.MacTetherTests,
+    .one `OrbCore.MachineTransferTests,
+    .one `OrbCore.ManagedAccessTests,
+    .one `OrbCore.ManagedBudgetTests,
+    .one `OrbCore.ManagedHarvestTests,
+    .one `OrbCore.ManagedProviderAvailabilityTests,
+    .one `OrbCore.ManagedProviderColabTests,
+    .one `OrbCore.ManagedProviderLeanciTests,
+    .one `OrbCore.ManagedProviderSealingTests,
+    .one `OrbCore.ManagedProviderTestMain,
+    .one `OrbCore.ManagedProviderTests,
+    .one `OrbCore.ManagedProvisioningTests,
+    .one `OrbCore.ManagedResumeTests,
+    .one `OrbCore.ManagedReuseTests,
+    .one `OrbCore.ManagedSnapshotCatalogTests,
+    .one `OrbCore.ManagedSnapshotLifecycleTests,
+    .one `OrbCore.ManagedSpawnActionsTests,
+    .one `OrbCore.ManagedTtlTests,
+    .one `OrbCore.MissionEventsToolTests,
+    .one `OrbCore.MissionSettingsTests,
+    .one `OrbCore.NodeLivenessTests,
+    .one `OrbCore.NodeReleaseTests,
+    .one `OrbCore.PrivdNodeAuthTests,
+    .one `OrbCore.ProviderContractTests,
+    .one `OrbCore.ProxyRoutingTests,
+    .one `OrbCore.R16aSecretTests,
+    .one `OrbCore.R17Tests,
+    .one `OrbCore.R18LivenessTests,
+    .one `OrbCore.RemoteGoalTests,
+    .one `OrbCore.SettingsDocumentTests,
+    .one `OrbCore.SettingsTransferTests,
+    .one `OrbCore.StreamableMcpTests,
+    .one `OrbCore.TenantIsolationTests,
+    .one `OrbCore.TurnOutcomeTests,
+    .one `OrbCore.WakeupRestartTests
+  ]
+  precompileModules := false
+  moreLeancArgs := #["-O1"]
+
 @[default_target]
 lean_exe «orb-core» where
   moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
@@ -43,6 +105,8 @@ lean_exe «orb-core» where
 @[default_target]
 lean_exe «orb-core-test» where
   moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
+  -- The executable's root module is compiled with the executable's own flags.
+  moreLeancArgs := #["-O1"]
   root := `OrbCore.SelfTest
   supportInterpreter := false
 
