@@ -22,6 +22,73 @@ private class PumpOutcome (α : Type) where
 private instance : PumpOutcome ByteArray := ⟨(·, true)⟩
 private instance : PumpOutcome (ByteArray × Bool) := ⟨id⟩
 
+/-- A slow or silent provider (Infistar, Nov 2026: 10 s to 5 min before the first byte, then a
+    `429`): its own first-byte limit hands the call to the next target, a late `429` is not this
+    account's rate limit, and the provider's request id is kept for its support. -/
+def slowProviderPolicy : IO Unit := do
+  -- A quick 429 is a rate limit; one that took a minute with no retry time or quota wording is not.
+  check (!isLateUpstreamRateLimit 429 200 #[] "{\"error\":\"too many requests\"}") "quick 429 stays a rate limit"
+  check (isLateUpstreamRateLimit 429 300000 #[] "{\"error\":\"upstream error\"}") "late bare 429 is an upstream timeout"
+  check (!isLateUpstreamRateLimit 429 300000 #[("Retry-After", "30")] "{}") "late 429 with Retry-After stays a rate limit"
+  check (!isLateUpstreamRateLimit 429 300000 #[] "{\"error\":{\"message\":\"You exceeded your current quota\"}}")
+    "late 429 with quota wording stays a quota answer"
+  check (!isLateUpstreamRateLimit 502 300000 #[] "") "only 429 is rescored"
+  check (cooldownReasonFor 504 "" == some .serverError && cooldownReasonFor 429 "" == some .rateLimit)
+    "rescored status is a transient server failure"
+  -- Request id: first known header, trimmed to printable ASCII and 128 characters.
+  check (upstreamRequestId #[("Content-Type", "x"), ("X-Oneapi-Request-Id", " 2026abc ")] == "2026abc") "oneapi request id"
+  check (upstreamRequestId #[("x-request-id", "a b\tc")] == "abc" && upstreamRequestId #[] == "") "request id sanitized"
+  check ((upstreamRequestId #[("request-id", String.ofList (List.replicate 300 'x'))]).length == 128) "request id bounded"
+  -- The per-model setting survives storage and is bounded.
+  let parsed := match OrbBin.Json.parse "[{\"id\":\"m\",\"first_byte_timeout_secs\":90}]" with
+    | .ok (.arr a) => parseCustomModelsStrict a
+    | _ => .error "fixture"
+  match parsed with
+  | .ok models =>
+    check ((models[0]?.bind (·.firstByteTimeoutSecs?)) == some 90) "first_byte_timeout_secs parsed"
+    check (parseCustomModelsStored (renderCustomModelsJson models) == models) "first_byte_timeout_secs round trip"
+  | .error e => check false s!"first_byte_timeout_secs parse: {e}"
+  let tooShort := match OrbBin.Json.parse "[{\"id\":\"m\",\"first_byte_timeout_secs\":1}]" with
+    | .ok (.arr a) => (parseCustomModelsStrict a).isOk
+    | _ => true
+  check (!tooShort) "first_byte_timeout_secs below 5 s is refused"
+  -- A silent first target with a 300 ms limit: the second target answers well before the
+  -- shared 20 min pre-head budget.
+  let .ok (silentFd, silentPort) ← tcpListen "127.0.0.1" 0 4 | throw (IO.userError "slow provider: listen")
+  let .ok (okFd, okPort) ← tcpListen "127.0.0.1" 0 4 | throw (IO.userError "slow provider: listen")
+  let done ← IO.Promise.new
+  let silent ← IO.asTask (prio := .dedicated) do
+    if let .ok cfd ← tcpAcceptPoll silentFd 5000 then
+      discard <| IO.wait done.result?
+      discard <| closeFd cfd
+    discard <| closeFd silentFd
+  let answering ← IO.asTask (prio := .dedicated) do
+    if let .ok cfd ← tcpAcceptPoll okFd 10000 then
+      discard <| pollReadable cfd 2000
+      discard <| readStreamChunk cfd 65536
+      let sse := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+      discard <| writeAll cfd (s!"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Request-Id: req-second\r\nContent-Length: {sse.utf8ByteSize}\r\n\r\n" ++ sse).toUTF8 false
+      discard <| closeFd cfd
+    discard <| closeFd okFd
+  let slowChain : RoutingChain := {
+    id := "slow", name := "slow",
+    targets := #[
+      { accountId := "silent", provider := "custom", baseUrl := s!"http://127.0.0.1:{silentPort}", apiKey := "k",
+        modelId := "m", firstByteTimeoutMs? := some 300 },
+      { accountId := "answers", provider := "custom", baseUrl := s!"http://127.0.0.1:{okPort}", apiKey := "k", modelId := "m" }] }
+  let t0 ← IO.monoMsNow
+  let out ← try
+      forwardProxyChain slowChain "POST" "/v1/chat/completions" #[] "{\"model\":\"m\",\"stream\":true}".toUTF8
+    finally done.resolve ()
+  let waited := (← IO.monoMsNow) - t0
+  if let some pump := out.stream? then discard <| pump (fun _ => pure true)
+  discard <| IO.wait silent
+  discard <| IO.wait answering
+  check (out.status == 200 && out.selectedAccount == "answers" && out.attemptsUsed == 2)
+    s!"silent target hands over to the next one: status {out.status} account {out.selectedAccount} attempts {out.attemptsUsed}"
+  check (waited ≥ 300 && waited < 4000) s!"hand-over follows the target's own limit, waited {waited} ms"
+  check (out.upstreamRequestId == "req-second") s!"request id of the answering target: {out.upstreamRequestId}"
+
 /-- A streamed reply reaches the client while the upstream is still producing it
     (regression: every `/v1/*` reply used to be buffered until its last byte). -/
 def runStreaming : IO Unit := do
@@ -45,6 +112,7 @@ def runStreaming : IO Unit := do
   runPinnedStreamNoFailover
   runLargeIncrementalStreamBeyondCap
   runR30ContextSizeAndReasoningStrip
+  slowProviderPolicy
 where
  runRelayCut (withTool : Bool) : IO Unit := do
   -- The test client alone releases the upstream. A buffered relay cannot

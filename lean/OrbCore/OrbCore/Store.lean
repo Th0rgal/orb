@@ -376,6 +376,7 @@ def missionsAdditiveAlters : Array String := #[
   "ALTER TABLE proxy_outcomes ADD COLUMN requested_model TEXT;",
   "ALTER TABLE proxy_outcomes ADD COLUMN mission_id TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE proxy_outcomes ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE proxy_outcomes ADD COLUMN upstream_request_id TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE ai_providers ADD COLUMN cli_proxy_auth_file TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE ai_providers ADD COLUMN account_email TEXT NOT NULL DEFAULT '';",
   "CREATE INDEX IF NOT EXISTS idx_proxy_outcomes_owner ON proxy_outcomes(owner_user_id);",
@@ -3192,6 +3193,9 @@ structure CustomModelConfig where
   rpmLimit?       : Option UInt32 := none
   tpmLimit?       : Option UInt64 := none
   maxConcurrency? : Option UInt32 := none
+  /-- Longest wait for this model's response head before the proxy gives up on the target and
+      tries the next one in the chain. Unset keeps the proxy defaults. -/
+  firstByteTimeoutSecs? : Option UInt32 := none
   deriving Repr, DecidableEq, Inhabited
 
 /-- Persisted AI provider account record (`ai_providers` in `missions.db`). -/
@@ -3279,6 +3283,7 @@ def parseCustomModelsStrict (arr : Array JVal) : Except String (Array CustomMode
     let rpm? ← parseOptionalBoundedU32 it "rpm_limit" 1 100000
     let tpm? ← parseOptionalBoundedU64 it "tpm_limit" 1 1000000000
     let conc? ← parseOptionalBoundedU32 it "max_concurrency" 1 1024
+    let firstByte? ← parseOptionalBoundedU32 it "first_byte_timeout_secs" 5 3600
     out := out.push {
       id := mid
       name? := nm?
@@ -3287,6 +3292,7 @@ def parseCustomModelsStrict (arr : Array JVal) : Except String (Array CustomMode
       rpmLimit? := rpm?
       tpmLimit? := tpm?
       maxConcurrency? := conc?
+      firstByteTimeoutSecs? := firstByte?
     }
   return out
 
@@ -3313,6 +3319,8 @@ def renderCustomModelsJson (models : Array CustomModelConfig) : String := Id.run
       kvs := kvs.push s!"\"tpm_limit\":{tpm}"
     if let some conc := m.maxConcurrency? then
       kvs := kvs.push s!"\"max_concurrency\":{conc}"
+    if let some secs := m.firstByteTimeoutSecs? then
+      kvs := kvs.push s!"\"first_byte_timeout_secs\":{secs}"
     items := items.push ("{" ++ String.intercalate "," kvs.toList ++ "}")
   return "[" ++ String.intercalate "," items.toList ++ "]"
 
