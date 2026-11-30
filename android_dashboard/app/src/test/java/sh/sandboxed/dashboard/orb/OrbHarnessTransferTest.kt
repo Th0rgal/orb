@@ -77,4 +77,21 @@ class OrbHarnessTransferTest {
             models
         )
     }
+
+    /** An unset effort runs at medium (desktop: orb/tests/effort.test.ts, iOS: OrbDesktopParityTests). */
+    @Test fun effortDefaultsMatchSharedFixture() {
+        val spec = OrbSpec.dict("fixtures/effort-defaults.json")
+        assertEquals(spec["default_effort"], OrbEffort.DEFAULT_EFFORT)
+        val cases = OrbJSON.dictList(spec["cases"])
+        assertTrue(cases.isNotEmpty())
+        for (c in cases) {
+            val backend = c["backend"] as String
+            val model = c["model"] as String
+            assertEquals("$backend $model", c["effort"], OrbEffort.defaultEffort(backend, model))
+            assertEquals("$backend $model", c["label"], OrbEffort.defaultEffortLabel(backend, model))
+        }
+        assertEquals(listOf("low", "medium", "high", "xhigh"), OrbEffort.supportedEfforts("pi"))
+        assertEquals(emptyList<String>(), OrbEffort.supportedEfforts("opencode"))
+        assertEquals("XHigh", OrbEffort.effortLabel("xhigh"))
+    }
 }

@@ -3,7 +3,11 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   antigravityBaseModel,
+  canonicalAntigravityModelId,
+  DEFAULT_EFFORT,
   DEFAULT_EFFORT_LABEL,
+  defaultEffort,
+  defaultEffortLabel,
   EFFORT_BY_HARNESS,
   EFFORT_LADDER,
   effortLabel,
@@ -11,9 +15,49 @@ import {
   normalizeEffort,
   supportedEfforts,
 } from "../src/effort";
+import effortDefaults from "../../shared/orb-spec/fixtures/effort-defaults.json";
 
 // vitest runs with `orb/` as the cwd; the core lives one level up.
 const SETTINGS_LEAN = resolve(__dirname, "../../lean/OrbCore/OrbCore/MissionSettings.lean");
+const CONTROL_LEAN = resolve(__dirname, "../../lean/OrbBin/OrbBin/ClaudeControl.lean");
+
+describe("an unset effort runs at the shared default", () => {
+  it("mirrors Core's single definition", () => {
+    const source = readFileSync(CONTROL_LEAN, "utf8");
+    expect(source.match(/^def defaultModelEffort : String := "(\w+)"$/m)?.[1]).toBe(DEFAULT_EFFORT);
+    expect(effortDefaults.default_effort).toBe(DEFAULT_EFFORT);
+    // The harnesses Core resolves an empty effort on are the ones offered the default here.
+    const resolved = source.slice(source.indexOf("def resolveModelEffort"), source.indexOf("def buildWarmClaudeArgs"));
+    const coreBackends = [...resolved.matchAll(/backend == "(\w+)"/g)].map((m) => m[1]);
+    expect(coreBackends.sort()).toEqual(["claudecode", "codex", "pi"]);
+    for (const backend of coreBackends) expect(defaultEffort(backend)).toBe(DEFAULT_EFFORT);
+  });
+
+  it("replays shared/orb-spec/fixtures/effort-defaults.json", () => {
+    for (const c of effortDefaults.cases) {
+      expect(defaultEffort(c.backend, c.model), `${c.backend} ${c.model}`).toBe(c.effort);
+      expect(defaultEffortLabel(c.backend, c.model), `${c.backend} ${c.model}`).toBe(c.label);
+      expect(effortLabel("", c.backend, c.model)).toBe(c.label);
+    }
+  });
+
+  it("keeps an explicit effort as chosen", () => {
+    expect(effortLabel("high", "codex", "gpt-6-astra")).toBe("High");
+    expect(effortLabel("high", "antigravity", "gemini-4-neon")).toBe("High");
+    expect(effortLabel("xhigh", "claudecode")).toBe("XHigh");
+  });
+
+  it("resolves Antigravity chain model ids the way Core's proxy does", () => {
+    expect(canonicalAntigravityModelId("gemini-4-neon")).toBe("gemini-4-neon-medium");
+    expect(canonicalAntigravityModelId(" antigravity/gemini-4-neon-eap ")).toBe("gemini-4-neon-medium");
+    expect(canonicalAntigravityModelId("agy-model")).toBe("gemini-4-carbon-medium");
+    expect(canonicalAntigravityModelId("agy-demo")).toBe("gemini-4-argon-medium");
+    expect(canonicalAntigravityModelId("gemini-4-neon-high")).toBe("gemini-4-neon-high");
+    expect(canonicalAntigravityModelId("agy-model-high")).toBe("gemini-4-carbon-high");
+    expect(canonicalAntigravityModelId("agy-demo-low")).toBe("gemini-4-argon-low");
+    expect(canonicalAntigravityModelId("antigravity/claude-opus-5-5")).toBe("antigravity/claude-opus-5-5");
+  });
+});
 
 /**
  * Re-derive the accepted ladder from the core's own gate,
@@ -86,11 +130,11 @@ describe("normalizeEffort keeps an invalid selection out of a payload", () => {
 it("Antigravity offers only native efforts and makes the required default explicit",()=>{
  expect(supportedEfforts("antigravity")).toEqual(["low","medium","high"]);
  expect(normalizeEffort("xhigh","antigravity")).toBeNull();
- expect(effortLabel(null,"antigravity","gemini-4-argon")).toBe("Default (High)");
- expect(effortLabel(null,"antigravity","agy-demo")).toBe("Default (High)");
+ expect(effortLabel(null,"antigravity","gemini-4-argon")).toBe("Default (Medium)");
+ expect(effortLabel(null,"antigravity","agy-demo")).toBe("Default (Medium)");
  expect(effortLabel("low","antigravity","gemini-4-argon")).toBe("Low");
- expect(effortLabel(null,"antigravity","agy-model")).toBe("Default (High)");
- expect(effortLabel(null,"antigravity","gemini-4-carbon")).toBe("Default (High)");
+ expect(effortLabel(null,"antigravity","agy-model")).toBe("Default (Medium)");
+ expect(effortLabel(null,"antigravity","gemini-4-carbon")).toBe("Default (Medium)");
  expect(effortLabel(null,"antigravity","gemini-4-carbon-medium")).toBe("Default (Medium)");
  expect(effortLabel(null,"antigravity","agy-model-medium")).toBe("Default (Medium)");
  expect(antigravityBaseModel("gemini-4-carbon-high")).toBe("gemini-4-carbon");
@@ -98,8 +142,8 @@ it("Antigravity offers only native efforts and makes the required default explic
  expect(antigravityBaseModel("gemini-4-carbon-eap")).toBe("gemini-4-carbon");
  expect(antigravityBaseModel("gemini-4-argon-low")).toBe("gemini-4-argon");
  expect(antigravityBaseModel("agy-demo-low")).toBe("gemini-4-argon");
- expect(effortLabel(null,"antigravity","gemini-4-neon")).toBe("Default (High)");
- expect(effortLabel(null,"antigravity","gemini-4-neon-eap")).toBe("Default (High)");
+ expect(effortLabel(null,"antigravity","gemini-4-neon")).toBe("Default (Medium)");
+ expect(effortLabel(null,"antigravity","gemini-4-neon-eap")).toBe("Default (Medium)");
  expect(effortLabel(null,"antigravity","gemini-4-neon-medium")).toBe("Default (Medium)");
  expect(effortLabel("low","antigravity","gemini-4-neon")).toBe("Low");
  expect(antigravityBaseModel("gemini-4-neon")).toBe("gemini-4-neon");

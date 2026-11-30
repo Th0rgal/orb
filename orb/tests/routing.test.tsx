@@ -532,7 +532,7 @@ describe("Routing settings", () => {
       if (path.endsWith("/resolve")) {
         return new Response(
           JSON.stringify([
-            { provider_id: "antigravity", model_id: "orb-ag-1/gemini-4-neon-high", account_id: "account-one", has_credentials: true, auth_kind: "oauth", has_base_url: true },
+            { provider_id: "antigravity", model_id: "orb-ag-1/gemini-4-neon-medium", account_id: "account-one", has_credentials: true, auth_kind: "oauth", has_base_url: true },
             { provider_id: "antigravity", model_id: "gemini-4-argon-medium", account_id: "account-one", has_credentials: true, auth_kind: "oauth", has_base_url: true },
             { provider_id: "kimi", model_id: "kimi-k3", account_id: "account-two", has_credentials: true, auth_kind: "oauth", has_base_url: true },
           ]),

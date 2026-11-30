@@ -2802,14 +2802,14 @@ private def v1LocalHarnessAndChainRefreshContract
       let (vpnOnSt, _) ← putJson vpnApp jwt s!"/api/ai/providers/{agId}/vpn" "{\"mode\":\"vpn\",\"country\":\"NL\"}" now
       let afterOn? ← chainTarget? ()
       let hasVpnPrefix := afterOn?.any fun t =>
-        t.modelId == s!"{expectedPrefix}/gemini-4-neon-high" &&
+        t.modelId == s!"{expectedPrefix}/gemini-4-neon-medium" &&
         t.sidecarCredential?.any (fun c => c.modelPrefix == expectedPrefix)
       if vpnOnSt != 200 || !hasVpnPrefix then
         failures := failures.push s!"v1: PUT /vpn enable must immediately refresh sidecar orb-vpn-* prefix in chainsRef (status={vpnOnSt}, target={afterOn?.map (·.modelId)})"
       let (vpnOffSt, _) ← putJson vpnApp jwt s!"/api/ai/providers/{agId}/vpn" "{\"mode\":\"direct\"}" now
       let afterOff? ← chainTarget? ()
       let clearedPrefix := afterOff?.any fun t =>
-        t.modelId == "gemini-4-neon-high" &&
+        t.modelId == "gemini-4-neon-medium" &&
         t.sidecarCredential?.any (fun c => c.modelPrefix.isEmpty)
       if vpnOffSt != 200 || !clearedPrefix then
         failures := failures.push s!"v1: PUT /vpn direct must immediately clear sidecar orb-vpn-* prefix in chainsRef (status={vpnOffSt}, target={afterOff?.map (·.modelId)})"
