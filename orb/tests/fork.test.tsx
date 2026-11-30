@@ -35,7 +35,7 @@ it("stops the source before transferring and archives only after destination sta
   fireEvent.click(screen.getByRole("menuitem", { name: "Codex" }));
   fireEvent.click(screen.getByRole("menuitem", { name: /GPT-6 Astra/ }));
   expect(fork).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Default" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Default (Medium)" }));
   await waitFor(() => expect(opened).toHaveBeenCalledWith(expect.objectContaining({ id: "fork" })));
   // Premature archiving is forbidden while the destination has not produced output yet.
   expect(calls).toEqual(["stop", "fork"]);
@@ -229,7 +229,7 @@ it("hands off a completed Paloma cloud conversation into a chosen workspace mach
   fireEvent.click(screen.getByRole("menuitemradio", { name: "babylon" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Codex" }));
   fireEvent.click(screen.getByRole("menuitem", { name: /GPT-6 Astra/ }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Default" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Default (Medium)" }));
   await waitFor(() => expect(opened).toHaveBeenCalledWith(expect.objectContaining({ id: "ws-child" })));
   expect(stop).not.toHaveBeenCalled();
   expect(fork).toHaveBeenCalledWith(

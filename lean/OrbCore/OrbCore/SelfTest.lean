@@ -5091,9 +5091,13 @@ private def runMultiUserCoreTests (prodValid : CoreConfig) : IO UInt32 := do
      agyGrouped != #[("gemini-4-carbon", "Carbon"), ("gemini-4-argon", "Argon"), ("gemini-4-neon", "Neon")] ||
      agyCliMdl != "gemini-4-carbon-medium" || agyCliEff != none ||
      neonCliMdl != "gemini-4-neon-low" || neonCliEff != none ||
-     neonEapMdl != "gemini-4-neon-high" || neonEapEff != none ||
-     canonicalAntigravityProxyModelId "gemini-4-neon" != "gemini-4-neon-high" ||
-     canonicalAntigravityProxyModelId "gemini-4-neon-eap" != "gemini-4-neon-high" ||
+     neonEapMdl != "gemini-4-neon-medium" || neonEapEff != none ||
+     canonicalAntigravityProxyModelId "gemini-4-neon" != "gemini-4-neon-medium" ||
+     canonicalAntigravityProxyModelId "gemini-4-neon-eap" != "gemini-4-neon-medium" ||
+     canonicalAntigravityProxyModelId "gemini-4-carbon" != "gemini-4-carbon-medium" ||
+     canonicalAntigravityProxyModelId "agy-demo" != "gemini-4-argon-medium" ||
+     canonicalAntigravityProxyModelId "gemini-4-neon-high" != "gemini-4-neon-high" ||
+     canonicalAntigravityProxyModelId "agy-model-high" != "gemini-4-carbon-high" ||
      canonicalAntigravityProxyModelId "gemini-4-neon-medium" != "gemini-4-neon-medium" ||
      canonicalAntigravityProxyModelId "gemini-4-neon-low" != "gemini-4-neon-low" ||
      !agyDefaultOpts.contains "--dangerously-skip-permissions" ||

@@ -1212,6 +1212,8 @@ def prepareRemoteHarnessCommand
     else
       none
 
+  -- An unset effort runs at the shared default on the harnesses that take one.
+  let modelEffort := (OrbBin.ClaudeControl.resolveModelEffort harness (some spec.modelEffort)).getD ""
   if harness == "pi" then
     if proxyBase.isEmpty then
       return .error "SANDBOXED_PUBLIC_URL (or SANDBOXED_PROXY_PUBLIC_URL) must be configured for remote pi turns"
@@ -1231,7 +1233,7 @@ def prepareRemoteHarnessCommand
     let modelsJson := remotePiModelsJson proxyBase extraCatalog
     let modelsB64 := base64Encode modelsJson.toUTF8
     let extB64 := base64Encode embeddedPiOrbExtensionTs.toUTF8
-    let effClean := spec.modelEffort.trimAscii.toString
+    let effClean := modelEffort
     let effArg := if effClean.isEmpty then "" else s!" --thinking {shellSingleQuote effClean}"
     let readOnlyFlag := isPlanPrompt || spec.authorityMode == "readonly"
     let planArg := if readOnlyFlag then " --plan" else ""
@@ -1323,8 +1325,8 @@ def prepareRemoteHarnessCommand
     let bareModel := if rawModel.startsWith "anthropic/" then (rawModel.drop 10).toString else rawModel
     let modelArg := if bareModel.isEmpty then "" else s!" --model {shellSingleQuote bareModel}"
     let effArg :=
-      if spec.modelEffort.trimAscii.toString.isEmpty then ""
-      else s!" --effort {shellSingleQuote spec.modelEffort.trimAscii.toString}"
+      if modelEffort.isEmpty then ""
+      else s!" --effort {shellSingleQuote modelEffort}"
     let permArg := if isPlanPrompt then " --permission-mode plan" else ""
     let resArg := match resumeSid? with | some sid => s!" --resume {shellSingleQuote sid}" | none => ""
     let (mcpPrelude, mcpFlag, useWrapper) := claudeMcpParts mcpRpcUrl?
@@ -1355,7 +1357,7 @@ def prepareRemoteHarnessCommand
     let rawModel := spec.modelOverride.trimAscii.toString
     let bareModel := if rawModel.startsWith "openai/" then (rawModel.drop 7).toString else rawModel
     let modelArg := if bareModel.isEmpty then "" else s!" -m {shellSingleQuote bareModel}"
-    let effClean := spec.modelEffort.trimAscii.toString
+    let effClean := modelEffort
     let effArg :=
       if effClean.isEmpty then ""
       else s!" -c {shellSingleQuote s!"model_reasoning_effort=\"{effClean}\""}"

@@ -186,8 +186,8 @@ test('Antigravity effort saves, survives reopening and retains the previous valu
  await expect(page.getByRole('alert').first()).toBeVisible();
  await expect(trigger()).toHaveAccessibleName('Reasoning effort: High');
  fail=false;
- await trigger().click();await page.getByRole('option',{name:'Default (High)',exact:true}).click();
- await expect(trigger()).toHaveAccessibleName('Reasoning effort: Default (High)');
+ await trigger().click();await page.getByRole('option',{name:'Default (Medium)',exact:true}).click();
+ await expect(trigger()).toHaveAccessibleName('Reasoning effort: Default (Medium)');
  expect(patches.at(-1)).toEqual({model_effort:'',resume:false});
 });
 

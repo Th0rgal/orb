@@ -34,7 +34,7 @@ curl -X POST "https://orb.thomas.md/api/auth/login" \
 ```
 - `backend`: `"claudecode"`, `"codex"`, `"antigravity"`, `"opencode"`, `"grok"`, or cloud adapters (`"hermes"`, `"cursor_cloud"`, `"grok_bot"`).
 - `placement`: Omit for server/fleet execution, or set `"client"` when Orb Desktop executes the CLI locally.
-- `model_effort`: `"low"`, `"medium"`, `"high"`, or `"xhigh"`.
+- `model_effort`: `"low"`, `"medium"`, `"high"`, or `"xhigh"`. Omitted or empty runs at `"medium"` on `claudecode`, `codex`, `pi` and Antigravity Carbon/Argon/Neon; other harnesses use their own default.
 
 ### Send Message / Steer
 `POST /api/control/message`

@@ -13,6 +13,7 @@ import Orb.Kernel
 import Orb.HarnessCloud
 import Orb.HarnessCloudSpec
 import OrbBin.Json
+import OrbBin.ClaudeControl
 import OrbCore.Spec
 import OrbCore.Store
 import OrbNetLeaf.TlsHttp
@@ -195,23 +196,31 @@ def releaseTargetSlot (tracker : ProxyPacingTracker) (tgt : ProviderTarget) : IO
     }
 
 /-- Canonicalize Antigravity proxy model IDs so retired `agy-model*` / `agy-demo*` and base
-    `gemini-4-{carbon,argon,neon}` identifiers resolve to CLIProxyAPI's effort-baked IDs. -/
+    `gemini-4-{carbon,argon,neon}` identifiers resolve to CLIProxyAPI's effort-baked IDs.
+    A base identifier names no effort and takes `OrbBin.ClaudeControl.defaultModelEffort`. -/
 def canonicalAntigravityProxyModelId (raw : String) : String :=
   let m0 := raw.trimAscii.toString
   let m := if m0.startsWith "antigravity/" then (m0.drop 12).toString else m0
-  if m == "agy-model" || m == "agy-model-high" || m == "gemini-4-carbon" || m == "gemini-4-carbon-eap" || m == "gemini-4-carbon-high" then
+  let dflt := OrbBin.ClaudeControl.defaultModelEffort
+  if m == "agy-model" || m == "gemini-4-carbon" || m == "gemini-4-carbon-eap" then
+    s!"gemini-4-carbon-{dflt}"
+  else if m == "agy-model-high" || m == "gemini-4-carbon-high" then
     "gemini-4-carbon-high"
   else if m == "agy-model-medium" || m == "gemini-4-carbon-medium" then
     "gemini-4-carbon-medium"
   else if m == "agy-model-low" || m == "gemini-4-carbon-low" then
     "gemini-4-carbon-low"
-  else if m == "agy-demo" || m == "agy-demo-high" || m == "gemini-4-argon" || m == "gemini-4-argon-eap" || m == "gemini-4-argon-high" then
+  else if m == "agy-demo" || m == "gemini-4-argon" || m == "gemini-4-argon-eap" then
+    s!"gemini-4-argon-{dflt}"
+  else if m == "agy-demo-high" || m == "gemini-4-argon-high" then
     "gemini-4-argon-high"
   else if m == "agy-demo-medium" || m == "gemini-4-argon-medium" then
     "gemini-4-argon-medium"
   else if m == "agy-demo-low" || m == "gemini-4-argon-low" then
     "gemini-4-argon-low"
-  else if m == "gemini-4-neon" || m == "gemini-4-neon-eap" || m == "gemini-4-neon-high" then
+  else if m == "gemini-4-neon" || m == "gemini-4-neon-eap" then
+    s!"gemini-4-neon-{dflt}"
+  else if m == "gemini-4-neon-high" then
     "gemini-4-neon-high"
   else if m == "gemini-4-neon-medium" then
     "gemini-4-neon-medium"

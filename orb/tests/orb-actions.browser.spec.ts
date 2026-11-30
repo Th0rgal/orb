@@ -285,11 +285,11 @@ test("new file: traversal is refused and an existing name is never overwritten",
 test("composer effort: shown after harness and model for Codex, and sent on create", async ({ page }) => {
   const { posts } = await setup(page);
   const picks = page.locator(".picks .model:not(.cyber-pill)");
-  await expect(picks).toHaveText(["Codex", "GPT-6 Astra", "Default", "Standard"]);
+  await expect(picks).toHaveText(["Codex", "GPT-6 Astra", "Default (Medium)", "Standard"]);
 
   await picks.nth(2).click();
   const menu = page.locator(".picker");
-  await expect(menu.locator(".picker-row-copy > span")).toHaveText(["Default", "Low", "Medium", "High", "XHigh", "Max"]);
+  await expect(menu.locator(".picker-row-copy > span")).toHaveText(["Default (Medium)", "Low", "Medium", "High", "XHigh", "Max"]);
   await menu.getByRole("option", { name: /High/ }).first().click();
   await expect(picks.nth(2)).toHaveText(/High/);
 

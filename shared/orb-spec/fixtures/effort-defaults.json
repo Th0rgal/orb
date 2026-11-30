@@ -1,0 +1,29 @@
+{
+  "description": "What an unset reasoning effort runs at, and the label clients show for it. Core: defaultModelEffort / resolveModelEffort / normalizeAntigravityCliModel in lean/OrbBin/OrbBin/ClaudeControl.lean. effort null = the harness picks its own level.",
+  "default_effort": "medium",
+  "cases": [
+    {"backend": "claudecode", "model": "claude-fable-5-2", "effort": "medium", "label": "Default (Medium)"},
+    {"backend": "claudecode", "model": "", "effort": "medium", "label": "Default (Medium)"},
+    {"backend": "codex", "model": "gpt-6-astra", "effort": "medium", "label": "Default (Medium)"},
+    {"backend": "pi", "model": "builtin/smart", "effort": "medium", "label": "Default (Medium)"},
+    {"backend": "antigravity", "model": "gemini-4-neon", "effort": "medium", "label": "Default (Medium)"},
+    {"backend": "antigravity", "model": "gemini-4-neon-eap", "effort": "medium", "label": "Default (Medium)"},
+    {"backend": "antigravity", "model": "gemini-4-carbon", "effort": "medium", "label": "Default (Medium)"},
+    {"backend": "antigravity", "model": "gemini-4-carbon-eap", "effort": "medium", "label": "Default (Medium)"},
+    {"backend": "antigravity", "model": "agy-model", "effort": "medium", "label": "Default (Medium)"},
+    {"backend": "antigravity", "model": "gemini-4-argon", "effort": "medium", "label": "Default (Medium)"},
+    {"backend": "antigravity", "model": "gemini-4-argon-eap", "effort": "medium", "label": "Default (Medium)"},
+    {"backend": "antigravity", "model": "agy-demo", "effort": "medium", "label": "Default (Medium)"},
+    {"backend": "antigravity", "model": "gemini-4-neon-high", "effort": "high", "label": "Default (High)"},
+    {"backend": "antigravity", "model": "gemini-4-carbon-medium", "effort": "medium", "label": "Default (Medium)"},
+    {"backend": "antigravity", "model": "agy-model-low", "effort": "low", "label": "Default (Low)"},
+    {"backend": "antigravity", "model": "agy-demo-high", "effort": "high", "label": "Default (High)"},
+    {"backend": "antigravity", "model": "claude-opus-5-5", "effort": null, "label": "Default"},
+    {"backend": "antigravity", "model": "gemini-4-neon-xhigh", "effort": null, "label": "Default"},
+    {"backend": "antigravity", "model": "", "effort": null, "label": "Default"},
+    {"backend": "opencode", "model": "builtin/smart", "effort": null, "label": "Default"},
+    {"backend": "grok", "model": "grok-4.6", "effort": null, "label": "Default"},
+    {"backend": "vibe", "model": "", "effort": null, "label": "Default"},
+    {"backend": "", "model": "", "effort": null, "label": "Default"}
+  ]
+}

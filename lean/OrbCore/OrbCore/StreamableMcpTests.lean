@@ -329,6 +329,16 @@ def run : IO Unit := do
          piMcpUrl == "https://orbcore.thomas.md/api/mcp/rpc" &&
          !piModelsB64.isEmpty && !piExtB64.isEmpty &&
          OrbCore.Skills.nativeDirectory "pi" == ".pi/skills")
+      -- No effort set on the mission: every harness that takes one launches at the shared default.
+      let .ok cxHighPrep ← prepareRemoteHarnessCommand store none none sup root "uruk" "j-cx-high"
+          { mkSpec "codex" with modelEffort := "high" } nowSec
+        | throw (IO.userError "prepare codex high failed")
+      assertTrue "an unset effort launches claudecode, codex and pi at medium; an explicit effort is kept"
+        ((clPrep.command.splitOn " --effort 'medium'").length > 1 &&
+         (cxPrep.command.splitOn "model_reasoning_effort=\"medium\"").length > 1 &&
+         (piPrep.command.splitOn " --thinking 'medium'").length > 1 &&
+         (cxHighPrep.command.splitOn "model_reasoning_effort=\"high\"").length > 1 &&
+         (cxHighPrep.command.splitOn "model_reasoning_effort=\"medium\"").length == 1)
       let piModelsJson := remotePiModelsJson "https://orbcore.thomas.md" #[("custom/model-x", "Custom — Model X")]
       let .ok piModelsJv := OrbBin.Json.parse piModelsJson | throw (IO.userError "parse remotePiModelsJson")
       let orbProv := (piModelsJv.fieldOrNull "providers").fieldOrNull "orb"
