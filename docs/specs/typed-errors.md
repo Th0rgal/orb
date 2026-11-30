@@ -1,0 +1,56 @@
+# Typed errors: transient or permanent
+
+**Rule.** Whether a failed turn is retried is decided by a typed error code, never by matching
+phrases in the error text. One registry, one parser, one fixture:
+
+| Piece | Where |
+| --- | --- |
+| Registry (code → transient reason or permanent) | `lean/Orb/ErrorCode.lean` |
+| Parser of a harness's error text, body tagger | `lean/OrbCore/OrbCore/ErrorClass.lean` |
+| Turn settlement (retry or fail) | `RemoteDispatch.classifyTransientTurnFailureText?` → `settleTransientTurnFailure` |
+| Shared test vectors (registry, texts, tagged bodies) | `shared/orb-spec/fixtures/error-classes.json`, replayed by `orb-spec-runner --fixtures` |
+
+## Why a tag
+
+Every harness reports a provider failure to its driver as text: the OpenAI SDK (Pi, OpenCode) as
+`"<status> <error.message>"`, or `"<status> <JSON of error>"` when `error` is a string; Claude
+Code as `API Error: <status> <body>`; an SSE error frame by its message alone. A code in a JSON
+field is lost when the SDK prints only the message. So the code also rides in the message as
+`[orb:<code>]`:
+
+- **Proxy responses.** Every `/v1/*` error response from Core whose `error` object names a
+  registered code (`error.code` or `error.type`) gets `[orb:<code>]` put at the start of
+  `error.message` (`tagProxyErrorResponse` in `Control.lean`). At the start, because harness
+  drivers cut error text to 1000 characters. Orb's own `{"error":"<code>"}` bodies need no tag:
+  the OpenAI SDK prints them as `<status> "<code>"`. Upstream bodies with unknown codes are left
+  alone.
+- **Stream cuts.** `streamCutErrorFrame` starts its message with `[orb:stream_incomplete]` or
+  `[orb:upstream_idle_timeout]`.
+- **Harness drivers.** The Pi driver's "ended before `agent_end`" error starts with
+  `[orb:harness_exited]` (`Orb.Kernel.piRpcEndedBeforeAgentEnd`).
+- **End to end.** `ProxyRoutingTests.piFailurePathsEndToEnd` runs each real failure (proxy cut,
+  idle cut, pre-head 504, upstream 503 with no Orb code, Anthropic 529, Pi process death) through
+  the text Pi reports, both Pi event parsers (Core host and node), and the classifier.
+
+## Classification
+
+`ErrorClass.classifyText?` reads, in order: `[orb:<code>]` tags; the error JSON's code fields
+(`error.code`, `error` string, `error.type`, top-level `code`, a bare JSON string); and the HTTP
+status at the head of the text (bare, or after `API Error:` / `unexpected status`). The first
+registered code decides. With no registered code, status 503, 504 or 529 means
+`provider_unavailable` (a new-api gateway's "No available channel", Anthropic overloaded).
+Anything else is not transient.
+
+A phrase is never a code: "overloaded" or "no available channel" in prose with no status means
+nothing. A number in prose is not a status.
+
+## Adding a code
+
+Add it to `Orb.ErrorCode.registry` and to `codes` in `error-classes.json` (the runner fails when
+they differ), with a `text_cases` vector. A refusal that retrying cannot fix is `permanent`.
+
+## History
+
+Replaces the substring classifier from #1880/#2358, which matched `stream_incomplete`,
+`overloaded`, `no available channel` and similar phrases anywhere in the text (Pi on Infistar,
+30 Nov 2026).

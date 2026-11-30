@@ -372,6 +372,8 @@ class DeployGateTests(unittest.TestCase):
             **os.environ,
             "ORB_DEPLOY_TREE": str(tree),
             "ORB_DEPLOY_LOG": str(root / "deploy.log"),
+            "ORB_DEPLOY_CANARY": "skip",
+            "ORB_DEPLOY_FAULT_ENV": str(root / "fault-upstream.env"),
             "ORB_DEPLOY_SKIP_AARCH64": "1",
             "ORB_DEPLOY_RELEASES": str(root / "releases"),
             "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
@@ -455,6 +457,9 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                     if re.match(r'^(git |lake |install |cp |mv |rm |systemctl |curl |python3 |flock |mkdir |ls |tail |xargs |sha256sum )', line):
                         # Added by build-once: the CI release probe and a private self-test HOME.
                         if re.search(r"orb_release\.py|orb-selftest-home|<ROOT>/releases|git rev-parse \S+\^\{tree\}", line):
+                            continue
+                        # Added by the deploy canaries: dev's fault-upstream key file.
+                        if "fault-upstream" in line:
                             continue
                         commands.append(line)
                 traces.append(commands)
@@ -606,6 +611,8 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 **os.environ,
                 "ORB_DEPLOY_TREE": str(tree),
                 "ORB_DEPLOY_LOG": str(root / "deploy.log"),
+                "ORB_DEPLOY_CANARY": "skip",
+                "ORB_DEPLOY_FAULT_ENV": str(root / "fault-upstream.env"),
             }
             for flag, expected_mode in [("--nodes-status", "--status"), ("--nodes-dry-run", "--dry-run")]:
                 res = subprocess.run(
@@ -701,6 +708,8 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 **os.environ,
                 "ORB_DEPLOY_TREE": str(tree),
                 "ORB_DEPLOY_LOG": str(root / "deploy.log"),
+                "ORB_DEPLOY_CANARY": "skip",
+                "ORB_DEPLOY_FAULT_ENV": str(root / "fault-upstream.env"),
                 "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
             }
             res = subprocess.run(
@@ -790,6 +799,8 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 **os.environ,
                 "ORB_DEPLOY_TREE": str(tree),
                 "ORB_DEPLOY_LOG": str(root / "deploy.log"),
+                "ORB_DEPLOY_CANARY": "skip",
+                "ORB_DEPLOY_FAULT_ENV": str(root / "fault-upstream.env"),
                 "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
             }
             res = subprocess.run(
@@ -874,6 +885,8 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 **os.environ,
                 "ORB_DEPLOY_TREE": str(tree),
                 "ORB_DEPLOY_LOG": str(root / "deploy.log"),
+                "ORB_DEPLOY_CANARY": "skip",
+                "ORB_DEPLOY_FAULT_ENV": str(root / "fault-upstream.env"),
                 "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
             }
             res = subprocess.run(
@@ -950,6 +963,8 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                     **os.environ,
                     "ORB_DEPLOY_TREE": str(root / "tree"),
                     "ORB_DEPLOY_LOG": str(root / "deploy-arm.log"),
+                    "ORB_DEPLOY_CANARY": "skip",
+                    "ORB_DEPLOY_FAULT_ENV": str(root / "fault-upstream.env"),
                     "ORB_DEPLOY_SKIP_AARCH64": "0",
                     "ORB_DEPLOY_AARCH64_HOST": "fake-spark",
                     "ORB_DEPLOY_SSH_CONFIG": str(root / "nonexistent-ssh-cfg"),

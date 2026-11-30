@@ -41,6 +41,8 @@ import OrbCore.AccountVpnRelay
 import OrbCore.NativeGoalApproval
 import OrbCore.AutoPlacement
 import OrbCore.RemoteDispatch
+import OrbCore.ErrorClass
+import OrbCore.FaultUpstream
 import OrbCore.LaunchAdmission
 import OrbCore.MachineTransfer
 import OrbCore.ProjectFilesAndController
@@ -4610,6 +4612,52 @@ private def handleLocalWakeupDiscard (st : CoreAppState) (caller : CallerPrincip
     | .error "continuation_not_found" => return mkJson 404 "{\"error\":\"continuation_not_found\"}"
     | .error e => return mkJson 409 s!"\{\"error\":{jsonEscape e}}"
 
+/-- Calls served so far per fault model, so `fault-503x<n>` fails only its first `n` calls. -/
+initialize faultUpstreamCalls : IO.Ref (Array (String × Nat)) ← IO.mkRef #[]
+
+/-- `/__fault/v1/*` (`OrbCore.FaultUpstream`, `docs/specs/fault-upstream.md`): served only when
+    `ORB_FAULT_UPSTREAM_KEY` is set (dev and tests, never prod) and the caller presents that key.
+    `none` when the fault upstream is off, so the path is an ordinary unknown route. -/
+def handleFaultUpstream? (key : String) (req : HttpRequest) (cleanPath : String) : IO (Option CoreHttpResponse) := do
+  if key.isEmpty || !cleanPath.startsWith "/__fault/v1/" then return none
+  let bearer := ((lookupHeaderCI req.headers "authorization").getD "").trimAscii.toString
+  let presented :=
+    if bearer.startsWith "Bearer " then (bearer.drop 7).toString.trimAscii.toString
+    else ((lookupHeaderCI req.headers "x-api-key").getD "").trimAscii.toString
+  if !ctEqSlice (ByteSlice.ofString presented) (ByteSlice.ofString key) then
+    return some (jsonResponse 401 "{\"error\":{\"message\":\"fault upstream: wrong key\",\"type\":\"authentication_error\"}}")
+  if req.method == "GET" && cleanPath.endsWith "/models" then
+    return some (jsonResponse 200 OrbCore.FaultUpstream.modelsBody)
+  let body := (String.fromUTF8? req.bodySlice.toByteArray).getD ""
+  let model := OrbCore.FaultUpstream.bareModel ((((OrbBin.Json.parse body).toOption.getD .null).fieldStr? "model").getD "")
+  let callIndex ← faultUpstreamCalls.modifyGet fun calls =>
+    let n := ((calls.find? (·.1 == model)).map (·.2)).getD 0
+    (n, (calls.filter (·.1 != model)).push (model, n + 1))
+  let r := OrbCore.FaultUpstream.reply cleanPath body callIndex
+  if r.delayMs > 0 then IO.sleep r.delayMs.toUInt32
+  if !r.streamed then
+    return some { status := r.status, contentType := r.contentType, extraHdrs := r.headers,
+                  body := (String.join r.pieces.toList).toUTF8 }
+  return some { status := r.status, contentType := r.contentType, extraHdrs := r.headers, body := ByteArray.empty,
+                bodyStream? := some fun emit => do
+                  for piece in r.pieces do
+                    if !(← emit piece.toUTF8) then return false
+                    IO.sleep 50
+                  return r.complete }
+
+/-- `handleFaultUpstream?` with the key from `ORB_FAULT_UPSTREAM_KEY`. -/
+def faultUpstreamRoute? (req : HttpRequest) (cleanPath : String) : IO (Option CoreHttpResponse) := do
+  if !cleanPath.startsWith "/__fault/" then return none
+  handleFaultUpstream? ((← IO.getEnv "ORB_FAULT_UPSTREAM_KEY").getD "").trimAscii.toString req cleanPath
+
+/-- Typed errors (`docs/specs/typed-errors.md`): a proxy error body's registered code also rides in
+    `error.message` as `[orb:<code>]`, since harnesses report a provider error by its message. -/
+def tagProxyErrorResponse (resp : CoreHttpResponse) : CoreHttpResponse :=
+  if resp.status < 400 || resp.bodyStream?.isSome then resp
+  else match (String.fromUTF8? resp.body).bind OrbCore.ErrorClass.tagErrorBody? with
+    | some tagged => { resp with body := tagged.toUTF8 }
+    | none => resp
+
 set_option maxHeartbeats 1600000 in
 private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowEpochSec : UInt64) : IO (Except ByteArray CoreHttpResponse) := do
   let legacyManagedPrefix := "/api/managed/machines"
@@ -4906,11 +4954,15 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     | some raw101 => return .error raw101
     | none => return .ok (mkJson 400 "{\"error\":\"invalid_websocket_upgrade\"}")
 
+  -- Fault-injection upstream for dev canaries and tests (off unless `ORB_FAULT_UPSTREAM_KEY` is set).
+  if let some faultResp ← faultUpstreamRoute? req cleanPath then
+    return .ok faultResp
+
   -- 4. Authenticated `/v1/*` LLM Proxy (`mission_proxy_token`, `SANDBOXED_PROXY_SECRET`, or Core Bearer Auth, `SM-21`)
   if cleanPath.startsWith "/v1/" then
     if !(← authenticateProxyRequest st req.headers nowEpochSec) then
       return .ok (mkJson 401 "{\"error\":\"unauthorized_proxy\"}")
-    return .ok (← handleProxyRequest st req cleanPath reqOrigin? nowEpochSec)
+    return .ok (tagProxyErrorResponse (← handleProxyRequest st req cleanPath reqOrigin? nowEpochSec))
 
   -- 5. Privilege Broker Verification & Audit Log (`POST /api/privilege-access/verify-and-log`)
   if req.method == "POST" && cleanPath == "/api/privilege-access/verify-and-log" then

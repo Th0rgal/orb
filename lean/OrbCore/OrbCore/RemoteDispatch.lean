@@ -27,6 +27,7 @@ import OrbCore.RemoteFleetAndRelay
 import OrbCore.Skills
 import OrbCore.AutoPlacement
 import OrbCore.Proxy
+import OrbCore.ErrorClass
 import OrbCore.TelemetryAndVoice
 import OrbCore.AccountVpnPool
 import OrbCore.AccountVpnRelay
@@ -1797,40 +1798,19 @@ def settleEmptyTurn (store : CoreStore) (broadcastHub? : Option BroadcastHub)
     harness exit) before the mission is `failed`. -/
 def maxTransientTurnRetries : Nat := 2
 
-/-- Provider refusals that name a configuration problem, not an outage: retrying cannot help. -/
-private def nonTransientProviderCodes : Array String :=
-  #["no_provider_for_model", "skipped_configuration", "model_not_found", "no_user_enabled_providers",
-    "no_cyber_access_account", "context_length_exceeded", "out_of_credit", "client_or_auth_error",
-    "usage_limit_reached", "insufficient_quota"]
-
 /-- The one classifier of transient turn failures, shared by every harness (Core-hosted turns in
-    `Control.lean` and remote node jobs). It reads the harness's own error text, which carries the
-    Orb proxy's error code: Pi and other OpenAI-SDK clients report a proxy refusal as
-    `"<status> <error.message or JSON error>"` and a cut stream by the proxy's SSE error frame
-    message (`streamCutErrorFrame`).
-    - `stream_incomplete`: the stream ended without a finish.
-    - `idle_timeout`: the upstream stopped sending (`upstream_idle_timeout`).
-    - `provider_unavailable`: every reachable target answered 503/504/529, "overloaded" or
-      "no available channel" (new-api/one-api gateways such as Infistar) before any byte, unless
-      the refusal names a configuration problem (`nonTransientProviderCodes`).
-    - `harness_exited`: the harness process died before reporting the end of its turn. -/
+    `Control.lean` and remote node jobs). It reads typed error codes, never phrases
+    (`docs/specs/typed-errors.md`, `OrbCore.ErrorClass.classifyText?`): the `[orb:<code>]` tag the
+    proxy and the harness drivers put in the error text, the error JSON's code fields, or else the
+    HTTP status (503/504/529 is `provider_unavailable`). Registered permanent codes
+    (`no_provider_for_model`, `no_cyber_access_account`, …) are never retried. -/
 def classifyTransientTurnFailureText? (raw : String) : Option TransientTurnFailureReason :=
-  let low := raw.trimAscii.toString.toLower
-  let has := fun (k : String) => (low.splitOn k).length > 1
-  if low.isEmpty then none
-  else if has "stream_incomplete" || has "upstream stream ended without a finish_reason" || has "[done]data:" then
-    some .streamIncomplete
-  else if has "idle_timeout" then
-    some .idleTimeout
-  else if nonTransientProviderCodes.any has then
-    none
-  else if has "no available channel" || has "overloaded" || has "server_unavailable" ||
-      has "model_cooldown" || has "service unavailable" ||
-      low.startsWith "503 " || low.startsWith "504 " || low.startsWith "529 " then
-    some .providerUnavailable
-  else if has Orb.Kernel.piRpcEndedBeforeAgentEnd.toLower then
-    some .harnessExited
-  else none
+  match OrbCore.ErrorClass.classifyText? raw with
+  | some (.transient .streamIncomplete)    => some .streamIncomplete
+  | some (.transient .idleTimeout)         => some .idleTimeout
+  | some (.transient .providerUnavailable) => some .providerUnavailable
+  | some (.transient .harnessExited)       => some .harnessExited
+  | some .permanent | none                 => none
 
 /-- Encode `TransientTurnFailureReason` as its kernel gate reason code (`1..4`). -/
 def transientTurnFailureReasonCode : TransientTurnFailureReason → UInt8

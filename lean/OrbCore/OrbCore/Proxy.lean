@@ -12,6 +12,7 @@ import LeanSys.Posix
 import Orb.Kernel
 import Orb.HarnessCloud
 import Orb.HarnessCloudSpec
+import Orb.ErrorCode
 import OrbBin.Json
 import OrbBin.ClaudeControl
 import OrbCore.Spec
@@ -2739,6 +2740,9 @@ def streamCutErrorFrame (timedOut : Bool) : String :=
       ("upstream_idle_timeout", "upstream_idle_timeout: the upstream provider stopped sending data before the reply finished")
     else
       ("stream_incomplete", "stream_incomplete: upstream stream ended without a finish_reason")
+  -- The tag carries the code to Core's turn settlement: clients report a stream error frame by
+  -- its message alone (`docs/specs/typed-errors.md`).
+  let message := s!"{Orb.ErrorCode.tag code} {message}"
   s!"data: \{\"error\":\{\"message\":{jsonEscape message},\"type\":\"upstream_error\",\"code\":{jsonEscape code}}}\n\n"
 
 /-- Tail sent to the client when a streamed reply ends without recovery (`stream_incomplete` or

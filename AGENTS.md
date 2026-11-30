@@ -516,7 +516,8 @@ published them (still running, docs-only push, no token) does it build with the
 CI-parity Lean command (`orb-core`, `sandboxed-node`, `sandboxed-mcp`) and run
 `orb-core-test` and `orb-node-test` itself; `ORB_DEPLOY_BUILD=1` forces that and
 `ORB_DEPLOY_SELFTEST=1` re-runs the tests on CI binaries. Wait for the PR's Test
-job before deploying a fresh merge. It then installs and health-checks `dev`, stages
+job before deploying a fresh merge. It then installs and health-checks `dev`, runs the dev
+canaries (`scripts/ops/orb-deploy-canary`, [docs/operations/deploy-canaries.md](docs/operations/deploy-canaries.md)), stages
 the guest `sandboxed-node` release served by Core's `NodeRelease` endpoint, then
 promotes `prod` with a backup and automatic rollback; `--detach` runs it as a
 transient unit (`journalctl -u orb-deploy`, log `/var/log/orb-deploy.log`).
