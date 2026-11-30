@@ -1918,21 +1918,41 @@ def isAntigravityQuotaError (diagnostic : String) : Bool :=
   lower.contains "quota_exhausted" ||
   (lower.contains "429" && (lower.contains "quota" || lower.contains "rate limit"))
 
+/-- Orb, not Google, refused one of `agy`'s calls: the loopback relay of
+    `antigravity_native_launch.py` (its `orb_local_relay_refused` marker, or Python's default
+    `Error response` page from relays before the marker), or Core's native gateway (its
+    `native_*` codes). Such a refusal says nothing about the Google account, so it is never
+    read as a verification request or a quota hit. -/
+def antigravityOrbRefusal? (diagnostic : String) : Option String :=
+  let lower := diagnostic.toLower
+  let coreCodes := ["invalid_native_grant", "native_vpn_route_required", "native_transport_unavailable",
+    "native_model_mismatch", "native_account_unavailable", "native_mission_unavailable",
+    "native_upstream_unavailable", "native_owner_unavailable"]
+  -- The decoder may see the text JSON-escaped, so the two words of the HTML page are matched apart.
+  if lower.contains "orb_local_relay_refused" || (lower.contains "html response" && lower.contains "error response") then
+    some ("Orb's local Antigravity relay refused agy's request: agy did not use the login Orb gave it " ++
+      "(it can pick up this computer's own Google sign-in). This is not a problem with the Google account; update Orb and retry.")
+  else match coreCodes.find? (fun c => lower.contains c) with
+    | some code => some s!"Orb Core refused this Antigravity request ({code}). This is not a problem with the Google account; retry, and check the account's VPN route in Inference if it persists."
+    | none => none
+
 /-- Google refuses the account until its owner completes a verification in a browser
     (`Eligibility check failed: Your current account is not eligible for Antigravity. Verify your
     account to continue.`). Also matches the published diagnostic, which is what Core sees after
     the transcript decoder. -/
 def isAntigravityVerificationError (diagnostic : String) : Bool :=
   let lower := diagnostic.toLower
-  lower.contains "not eligible for antigravity" || lower.contains "eligibility check failed" ||
-  lower.contains "verify this antigravity account"
+  (antigravityOrbRefusal? diagnostic).isNone &&
+  (lower.contains "not eligible for antigravity" || lower.contains "eligibility check failed" ||
+   lower.contains "verify this antigravity account")
 
 /-- Publish a stable account diagnostic without echoing Google account identifiers or OAuth URLs. -/
 def antigravityAccountError? (diagnostic : String) : Option String :=
   let lower := diagnostic.toLower
   let denied := lower.contains "permission_denied" || lower.contains "403 forbidden" ||
     lower.contains "http 403" || lower.contains "status code 403"
-  if denied && ["terms of service", "terms acceptance", "tos_violation"].any (fun marker => lower.contains marker) then
+  if let some refusal := antigravityOrbRefusal? diagnostic then some refusal
+  else if denied && ["terms of service", "terms acceptance", "tos_violation"].any (fun marker => lower.contains marker) then
     some "Google denied this Antigravity request and cited its terms of service. Review the account status with Google."
   else if denied then
     some "Google denied this Antigravity request. Check the account’s access to the selected model."

@@ -99,7 +99,13 @@ answers `403 local_antigravity_disabled` and the relay refuses local grants.
    secret is a random nonce into a private home per mission
    (`<orb state>/core-accounts/agy-home/<mission>`, `0700`; conversations stay
    there across turns), starts a loopback relay, points `agy` at it with
-   `CLOUD_CODE_URL`, and execs `agy` with `HOME` set to that home. The relay
+   `CLOUD_CODE_URL`, and execs `agy` with `HOME` set to that home. On a desktop
+   `agy` reads a Google login from the OS keyring (Secret Service over D-Bus) before
+   that file, so it would use the computer's own account (the relay refuses it). The
+   launcher therefore gives `agy` no session bus (`DBUS_SESSION_BUS_ADDRESS` and
+   `XDG_RUNTIME_DIR` point inside the private home) and its own `XDG_CONFIG_HOME`.
+   A relay refusal is a JSON error marked `orb_local_relay_refused`, which Orb reports
+   as Orb's refusal, never as Google asking to verify the account. The relay
    forwards only `/v1internal:` calls bearing the nonce, to Core's
    `/api/native/antigravity` over HTTPS, with the grant.
 5. Core (`handleNativeAntigravity`) checks the grant, the mission (still
