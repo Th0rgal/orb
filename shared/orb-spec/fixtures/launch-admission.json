@@ -1,0 +1,273 @@
+{
+  "spec": "docs/spec-cards/launch-admission.md",
+  "about": "Launch admission matrix. Every cell of harness x placement x router x vpn x mark x request is decided by OrbCore.LaunchAdmission.admitLaunch and must equal the first rule that matches it (a rule field that is absent matches anything; a list matches any of its values). Every rule must decide at least one cell. 'expect' is a route (router, own_login, account:<id>) or a refusal code.",
+  "axes": {
+    "harness": [
+      "claudecode",
+      "codex",
+      "opencode",
+      "pi",
+      "grok",
+      "antigravity"
+    ],
+    "placement": {
+      "core": "on the Core host",
+      "remote": "on a fleet node (admin node path for Antigravity)",
+      "client": "on the user's computer through orb-locald"
+    },
+    "router": "core: Core's router is bound; remote: Core's public proxy URL is set; client: the mission runs on Core accounts (false: Local login)",
+    "vpn": {
+      "none": "no account has a VPN route",
+      "configured": "the first account of the harness's provider has a route and its exit is free",
+      "exit_unavailable": "that account has a route and its exit is in use",
+      "other_category": "only an account of another provider has a route"
+    },
+    "mark": {
+      "none": "no account is marked",
+      "cyber": "the first account is marked with the provider's special access (CVP on Claude, Daybreak on ChatGPT)",
+      "reserved": "marked and kept for marked requests only"
+    },
+    "request": {
+      "ordinary": "an ordinary model",
+      "cyber": "a model that needs the special access (Mythos, Daybreak)"
+    }
+  },
+  "harness_family": {
+    "claudecode": "anthropic",
+    "codex": "openai",
+    "opencode": "anthropic",
+    "pi": "anthropic",
+    "grok": "xai",
+    "antigravity": "antigravity"
+  },
+  "family_marks": {
+    "anthropic": [
+      "none",
+      "cyber",
+      "reserved"
+    ],
+    "openai": [
+      "none",
+      "cyber",
+      "reserved"
+    ],
+    "xai": [
+      "none"
+    ],
+    "antigravity": [
+      "none"
+    ]
+  },
+  "family_requests": {
+    "anthropic": {
+      "ordinary": "claude-fable-5-2",
+      "cyber": "claude-mythos-5"
+    },
+    "openai": {
+      "ordinary": "gpt-6-astra",
+      "cyber": "gpt-5.6-cyber"
+    },
+    "xai": {
+      "ordinary": "grok-5"
+    },
+    "antigravity": {
+      "ordinary": "gemini-4-carbon"
+    }
+  },
+  "account_sets": {
+    "anthropic/none/none": [
+      {"id": "anthropic-1", "provider": "anthropic"},
+      {"id": "anthropic-2", "provider": "anthropic"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "anthropic/none/cyber": [
+      {"id": "anthropic-1", "provider": "anthropic", "access": "cvp"},
+      {"id": "anthropic-2", "provider": "anthropic"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "anthropic/none/reserved": [
+      {"id": "anthropic-1", "provider": "anthropic", "access": "cvp", "reserved": true},
+      {"id": "anthropic-2", "provider": "anthropic"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "anthropic/configured/none": [
+      {"id": "anthropic-1", "provider": "anthropic", "vpn": true},
+      {"id": "anthropic-2", "provider": "anthropic"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "anthropic/configured/cyber": [
+      {"id": "anthropic-1", "provider": "anthropic", "vpn": true, "access": "cvp"},
+      {"id": "anthropic-2", "provider": "anthropic"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "anthropic/configured/reserved": [
+      {"id": "anthropic-1", "provider": "anthropic", "vpn": true, "access": "cvp", "reserved": true},
+      {"id": "anthropic-2", "provider": "anthropic"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "anthropic/exit_unavailable/none": [
+      {"id": "anthropic-1", "provider": "anthropic", "vpn": true, "exit": "vpn_exit_in_use"},
+      {"id": "anthropic-2", "provider": "anthropic"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "anthropic/exit_unavailable/cyber": [
+      {"id": "anthropic-1", "provider": "anthropic", "vpn": true, "exit": "vpn_exit_in_use", "access": "cvp"},
+      {"id": "anthropic-2", "provider": "anthropic"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "anthropic/exit_unavailable/reserved": [
+      {"id": "anthropic-1", "provider": "anthropic", "vpn": true, "exit": "vpn_exit_in_use", "access": "cvp", "reserved": true},
+      {"id": "anthropic-2", "provider": "anthropic"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "anthropic/other_category/none": [
+      {"id": "anthropic-1", "provider": "anthropic"},
+      {"id": "anthropic-2", "provider": "anthropic"},
+      {"id": "xai-1", "provider": "xai", "vpn": true}
+    ],
+    "anthropic/other_category/cyber": [
+      {"id": "anthropic-1", "provider": "anthropic", "access": "cvp"},
+      {"id": "anthropic-2", "provider": "anthropic"},
+      {"id": "xai-1", "provider": "xai", "vpn": true}
+    ],
+    "anthropic/other_category/reserved": [
+      {"id": "anthropic-1", "provider": "anthropic", "access": "cvp", "reserved": true},
+      {"id": "anthropic-2", "provider": "anthropic"},
+      {"id": "xai-1", "provider": "xai", "vpn": true}
+    ],
+    "openai/none/none": [
+      {"id": "openai-1", "provider": "openai"},
+      {"id": "openai-2", "provider": "openai"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "openai/none/cyber": [
+      {"id": "openai-1", "provider": "openai", "access": "daybreak"},
+      {"id": "openai-2", "provider": "openai"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "openai/none/reserved": [
+      {"id": "openai-1", "provider": "openai", "access": "daybreak", "reserved": true},
+      {"id": "openai-2", "provider": "openai"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "openai/configured/none": [
+      {"id": "openai-1", "provider": "openai", "vpn": true},
+      {"id": "openai-2", "provider": "openai"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "openai/configured/cyber": [
+      {"id": "openai-1", "provider": "openai", "vpn": true, "access": "daybreak"},
+      {"id": "openai-2", "provider": "openai"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "openai/configured/reserved": [
+      {"id": "openai-1", "provider": "openai", "vpn": true, "access": "daybreak", "reserved": true},
+      {"id": "openai-2", "provider": "openai"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "openai/exit_unavailable/none": [
+      {"id": "openai-1", "provider": "openai", "vpn": true, "exit": "vpn_exit_in_use"},
+      {"id": "openai-2", "provider": "openai"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "openai/exit_unavailable/cyber": [
+      {"id": "openai-1", "provider": "openai", "vpn": true, "exit": "vpn_exit_in_use", "access": "daybreak"},
+      {"id": "openai-2", "provider": "openai"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "openai/exit_unavailable/reserved": [
+      {"id": "openai-1", "provider": "openai", "vpn": true, "exit": "vpn_exit_in_use", "access": "daybreak", "reserved": true},
+      {"id": "openai-2", "provider": "openai"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "openai/other_category/none": [
+      {"id": "openai-1", "provider": "openai"},
+      {"id": "openai-2", "provider": "openai"},
+      {"id": "xai-1", "provider": "xai", "vpn": true}
+    ],
+    "openai/other_category/cyber": [
+      {"id": "openai-1", "provider": "openai", "access": "daybreak"},
+      {"id": "openai-2", "provider": "openai"},
+      {"id": "xai-1", "provider": "xai", "vpn": true}
+    ],
+    "openai/other_category/reserved": [
+      {"id": "openai-1", "provider": "openai", "access": "daybreak", "reserved": true},
+      {"id": "openai-2", "provider": "openai"},
+      {"id": "xai-1", "provider": "xai", "vpn": true}
+    ],
+    "xai/none/none": [
+      {"id": "xai-1", "provider": "xai"},
+      {"id": "xai-2", "provider": "xai"},
+      {"id": "anthropic-1", "provider": "anthropic"}
+    ],
+    "xai/configured/none": [
+      {"id": "xai-1", "provider": "xai", "vpn": true},
+      {"id": "xai-2", "provider": "xai"},
+      {"id": "anthropic-1", "provider": "anthropic"}
+    ],
+    "xai/exit_unavailable/none": [
+      {"id": "xai-1", "provider": "xai", "vpn": true, "exit": "vpn_exit_in_use"},
+      {"id": "xai-2", "provider": "xai"},
+      {"id": "anthropic-1", "provider": "anthropic"}
+    ],
+    "xai/other_category/none": [
+      {"id": "xai-1", "provider": "xai"},
+      {"id": "xai-2", "provider": "xai"},
+      {"id": "anthropic-1", "provider": "anthropic", "vpn": true}
+    ],
+    "antigravity/none/none": [
+      {"id": "antigravity-1", "provider": "antigravity"},
+      {"id": "antigravity-2", "provider": "antigravity"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "antigravity/configured/none": [
+      {"id": "antigravity-1", "provider": "antigravity", "vpn": true},
+      {"id": "antigravity-2", "provider": "antigravity"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "antigravity/exit_unavailable/none": [
+      {"id": "antigravity-1", "provider": "antigravity", "vpn": true, "exit": "vpn_exit_in_use"},
+      {"id": "antigravity-2", "provider": "antigravity"},
+      {"id": "xai-1", "provider": "xai"}
+    ],
+    "antigravity/other_category/none": [
+      {"id": "antigravity-1", "provider": "antigravity"},
+      {"id": "antigravity-2", "provider": "antigravity"},
+      {"id": "xai-1", "provider": "xai", "vpn": true}
+    ]
+  },
+  "rules": [
+    {"placement": "client", "router": false, "why": "Local login: the harness uses this computer's sign-in; Core's accounts and routes are not involved.", "expect": "own_login"},
+    {"placement": "client", "harness": ["claudecode", "codex", "opencode"], "request": "cyber", "mark": "none", "why": "#2355/#2359: on Core accounts a Mythos/Daybreak request with no marked account is refused (403), never sent to an unmarked account.", "expect": "no_cyber_access_account"},
+    {"placement": "client", "harness": ["claudecode", "codex", "opencode"], "why": "#2359: on Core accounts the harness reaches Core's public /v1 with a mission token.", "expect": "router"},
+    {"placement": "client", "why": "Pi, Grok and Antigravity cannot run on Core accounts from this computer.", "expect": "core_accounts_harness_unavailable"},
+    {"placement": "core", "harness": "antigravity", "vpn": ["none", "other_category"], "why": "No route on any Antigravity account: the host's login cannot bypass an exit.", "expect": "own_login"},
+    {"placement": "core", "harness": "antigravity", "vpn": "configured", "why": "Runs as the first account, with its own login, through its exit.", "expect": "account:antigravity-1"},
+    {"placement": "core", "harness": "antigravity", "vpn": "exit_unavailable", "why": "#2355: the first account's exit is in use, so the next account takes the turn instead of a refusal.", "expect": "account:antigravity-2"},
+    {"placement": "core", "router": true, "request": "cyber", "mark": "none", "why": "#2355: Mythos/Daybreak with no marked account is refused (403).", "expect": "no_cyber_access_account"},
+    {"placement": "core", "router": true, "why": "Through Core's router; VPN routes apply per account inside the proxy.", "expect": "router"},
+    {"placement": "core", "harness": ["claudecode", "codex", "grok"], "vpn": ["configured", "exit_unavailable"], "why": "The host's own login of that provider would bypass the account's exit.", "expect": "local_harness_vpn_requires_router"},
+    {"placement": "core", "harness": ["opencode", "pi"], "vpn": ["configured", "exit_unavailable", "other_category"], "why": "OpenCode and Pi can reach any provider, so any route stops them.", "expect": "local_harness_vpn_requires_router"},
+    {"placement": "core", "why": "#2355: a route on another provider's account never blocks Claude Code, Codex or Grok.", "expect": "own_login"},
+    {"placement": "remote", "harness": "antigravity", "vpn": "exit_unavailable", "why": "Same account choice as the Core host: the busy exit is passed over.", "expect": "account:antigravity-2"},
+    {"placement": "remote", "harness": "antigravity", "why": "Admin node turn: the first enabled account, through its exit when routed.", "expect": "account:antigravity-1"},
+    {"placement": "remote", "router": false, "harness": ["claudecode", "codex", "opencode", "pi"], "why": "These harnesses run on a node only through Core's router.", "expect": "REMOTE_AUTH_REQUIRED"},
+    {"placement": "remote", "router": true, "request": "cyber", "mark": "none", "why": "Mythos/Daybreak with no marked account is refused (403).", "expect": "no_cyber_access_account"},
+    {"placement": "remote", "router": true, "why": "Through Core's public router.", "expect": "router"},
+    {"placement": "remote", "harness": "grok", "vpn": ["configured", "exit_unavailable"], "why": "The node's own xAI login would bypass the account's exit.", "expect": "grok_vpn_requires_proxy_base_url"},
+    {"placement": "remote", "harness": "grok", "why": "No xAI route: the node's own xAI login.", "expect": "own_login"}
+  ],
+  "regressions": [
+    {"pr": 2355, "harness": "claudecode", "placement": "core", "router": false, "vpn": "other_category", "mark": "none", "request": "ordinary", "expect": "own_login"},
+    {"pr": 2355, "harness": "codex", "placement": "core", "router": false, "vpn": "other_category", "mark": "none", "request": "ordinary", "expect": "own_login"},
+    {"pr": 2355, "harness": "antigravity", "placement": "core", "router": false, "vpn": "exit_unavailable", "mark": "none", "request": "ordinary", "expect": "account:antigravity-2"},
+    {"pr": 2355, "harness": "claudecode", "placement": "core", "router": true, "vpn": "none", "mark": "none", "request": "cyber", "expect": "no_cyber_access_account"},
+    {"pr": 2355, "harness": "claudecode", "placement": "core", "router": true, "vpn": "none", "mark": "cyber", "request": "cyber", "expect": "router"},
+    {"pr": 2355, "harness": "codex", "placement": "remote", "router": true, "vpn": "none", "mark": "reserved", "request": "ordinary", "expect": "router"},
+    {"pr": 2359, "harness": "claudecode", "placement": "client", "router": true, "vpn": "configured", "mark": "none", "request": "ordinary", "expect": "router"},
+    {"pr": 2359, "harness": "codex", "placement": "client", "router": true, "vpn": "exit_unavailable", "mark": "none", "request": "ordinary", "expect": "router"},
+    {"pr": 2359, "harness": "opencode", "placement": "client", "router": true, "vpn": "other_category", "mark": "none", "request": "ordinary", "expect": "router"},
+    {"pr": 2359, "harness": "claudecode", "placement": "client", "router": true, "vpn": "none", "mark": "none", "request": "cyber", "expect": "no_cyber_access_account"},
+    {"pr": 2359, "harness": "antigravity", "placement": "client", "router": true, "vpn": "none", "mark": "none", "request": "ordinary", "expect": "core_accounts_harness_unavailable"}
+  ]
+}

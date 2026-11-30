@@ -41,6 +41,7 @@ import OrbCore.AccountVpnRelay
 import OrbCore.NativeGoalApproval
 import OrbCore.AutoPlacement
 import OrbCore.RemoteDispatch
+import OrbCore.LaunchAdmission
 import OrbCore.MachineTransfer
 import OrbCore.ProjectFilesAndController
 import OrbCore.CloudHttpAndWorker
@@ -2371,17 +2372,14 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   let cyberRows ← match ← listAccountAccess st.store with
     | .ok rows => pure rows
     | .error _ => return mkJson 503 "{\"error\":\"cyber_access_store_unavailable\"}"
-  let activeChain := applyCyberAccountPolicy prefsChain (accountAccessPairs cyberRows) cyberNeed?
-    (reservedAccountIds cyberRows)
-  if !prefsChain.targets.isEmpty && activeChain.targets.isEmpty then
-    match cyberNeed? with
-    | some need =>
-      return mkJson 403 (renderCompact (.obj #[
-        ("error", .str "no_cyber_access_account"),
-        ("message", .str (noCompatibleAccountMessage need (cyberRows.any (·.access == need))))]))
-    | none =>
-      return mkJson 403 (renderCompact (.obj #[
-        ("error", .str "only_reserved_accounts"), ("message", .str onlyReservedAccountsMessage)]))
+  let activeChain ← match OrbCore.LaunchAdmission.admitRequest prefsChain (accountAccessPairs cyberRows)
+      (reservedAccountIds cyberRows) cyberNeed? with
+    | .ok chain => pure chain
+    | .error code =>
+      let message := match cyberNeed? with
+        | some need => noCompatibleAccountMessage need (cyberRows.any (·.access == need))
+        | none => onlyReservedAccountsMessage
+      return mkJson 403 (renderCompact (.obj #[("error", .str code), ("message", .str message)]))
   let proxySecretBearer :=
     !st.cfg.proxySecret.isEmpty &&
     match extractBearerToken? req.headers nowEpochSec with
@@ -3187,7 +3185,7 @@ def resolveLocalCoreHarnessSetup
   let normHarness := if hLow == "claude" then "claudecode" else hLow
   let cleanModel := rawModel.trimAscii.toString
   let model? := if cleanModel.isEmpty then none else some cleanModel
-  if normHarness == "opencode" || normHarness == "pi" || normHarness == "claudecode" || normHarness == "codex" || normHarness == "grok" then
+  if Orb.LaunchAdmission.coreRouterHarnesses.contains normHarness then
     if boundPort > 0 then
       match ← mintMissionProxyToken st.store missionId ownerUserId (nowSec + 86400) with
       | .error e => return .error s!"failed to mint mission proxy token: {e}"
@@ -3211,11 +3209,11 @@ def resolveLocalCoreHarnessSetup
     else
       -- Without the router the harness uses Core's own login of its provider: only a VPN route
       -- on an account of that provider stops it (any account for OpenCode and Pi).
-      match ← OrbCore.RemoteDispatch.anyVpnConfiguredFor? st.store st.cfg.workingDir
-          (OrbCore.RemoteDispatch.harnessVpnCategory? normHarness) with
-      | .error _ => return .error "local_harness_vpn_route_store_unavailable"
-      | .ok true => return .error "local_harness_vpn_requires_router"
-      | .ok false => return .ok { model := model? }
+      let .ok accounts ← OrbCore.RemoteDispatch.launchAccounts st.store st.cfg.workingDir
+        | return .error "local_harness_vpn_route_store_unavailable"
+      match Orb.LaunchAdmission.harnessRoute .core normHarness false accounts with
+      | .error e => return .error e
+      | .ok _ => return .ok { model := model? }
   else if normHarness == "antigravity" then
     let .ok bound? ← nativeMissionAccount? st.store missionId
       | return .error "antigravity_binding_unavailable"
@@ -3228,8 +3226,7 @@ def resolveLocalCoreHarnessSetup
         AccountVpnPool.allocate pool st.store.rootDir st.vpnCoordinatorDir st.store.missionsDb acctId "antigravity" pref
     let allocateSocks := fun (acctId : String) (pref : AccountVpnRoutes.Preference) => do
       match ← allocate acctId pref with
-      | .error e =>
-        return .error (if e.startsWith "antigravity_" then e else s!"antigravity_vpn_unavailable:{e}")
+      | .error e => return .error (Orb.LaunchAdmission.vpnExitRefusal e)
       | .ok _ =>
         let some proxyUrl := st.vpnRelayPort?.bind (fun port =>
           AccountVpnRelay.proxyUrl (effectiveJwtSecret st.cfg) port "antigravity" acctId "127.0.0.1" "socks5h")
@@ -3255,28 +3252,27 @@ def resolveLocalCoreHarnessSetup
       | .ok none => return .ok { model := model? }
       | .ok (some pref) => allocateSocks acctId pref
     | none =>
-      let hydrated ← loadHydratedProviders st.store st.cfg.workingDir
-      let agAccounts := hydrated.filter (·.providerType == "antigravity")
-      let mut anyVpn := false
-      for hp in agAccounts do
-        match ← AccountVpnRoutes.snapshot st.store.missionsDb hp.id with
-        | .error _ => return .error "antigravity_vpn_route_store_unavailable"
-        | .ok (.vpn _) => anyVpn := true
-        | .ok (.direct _) => pure ()
-      if !anyVpn then
-        return .ok { model := model? }
       -- With a VPN route on any account, the host's own login could be that account (or another
       -- one) reaching Google from Core's address. Choose the account as node dispatch does, in
       -- priority order, passing over one whose route cannot be had now, and run as that account
       -- with its own login and, when VPN-routed, only through its exit.
-      let prefs ← getUserProviderPrefs st.store ownerUserId
-      let candidates := agAccounts.filter fun hp => hp.enabled && isUserProviderEnabled prefs hp.id
-      let vpnBlocked := fun (acctId : String) => do
-        match ← AccountVpnRoutes.read st.store.missionsDb acctId with
-        | .ok (some pref) => return (← allocate acctId pref).toOption.isNone
+      let .ok accounts ← OrbCore.RemoteDispatch.launchAccounts st.store st.cfg.workingDir ownerUserId
+        | return .error "antigravity_vpn_route_store_unavailable"
+      let hydrated ← loadHydratedProviders st.store st.cfg.workingDir
+      let agAccounts := hydrated.filter (·.providerType == "antigravity")
+      let usable := fun (a : Orb.LaunchAdmission.Account) => do
+        match agAccounts.find? (·.id == a.id) with
+        | some hp => OrbCore.RemoteDispatch.antigravityAccountUsable st.store st.providerHub? hp nowSec
+        | none => return false
+      let vpnBlocked := fun (a : Orb.LaunchAdmission.Account) => do
+        match ← AccountVpnRoutes.read st.store.missionsDb a.id with
+        | .ok (some pref) => return (← allocate a.id pref).toOption.isNone
         | _ => return false
-      let some hp ← OrbCore.RemoteDispatch.chooseAntigravityAccount? st.store st.providerHub? nowSec
-          candidates vpnBlocked
+      let chosenId ← match ← Orb.LaunchAdmission.antigravityHostRoute accounts usable vpnBlocked with
+        | .error e => return .error e
+        | .ok (.account id) => pure id
+        | .ok _ => return .ok { model := model? }
+      let some hp := agAccounts.find? (·.id == chosenId)
         | return .error "antigravity_vpn_requires_account_binding"
       let route ← match ← AccountVpnRoutes.read st.store.missionsDb hp.id with
         | .ok r => pure r

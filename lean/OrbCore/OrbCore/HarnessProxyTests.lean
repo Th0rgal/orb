@@ -92,23 +92,22 @@ def run : IO Unit := do
           (retrySecs "vpn_exit_in_use").isSome && (retrySecs "vpn_no_compatible_profile").isNone &&
           (retrySecs "airvpn_session_limit").isNone)
         "only refusals that clear by themselves carry a retry time"
-      -- Grok direct fallback must refuse to run when any xAI account has AirVPN configured.
+      -- Which harness a route stops is the launch admission matrix (`LaunchAdmissionTests`); here,
+      -- that Core reads routes into it: a route left on an unlisted account still counts.
       IO.ofExcept (← OrbCore.Store.upsertAIProvider store {
         id := "xai-vpn-1", name := "xAI VPN", providerType := "xai", apiKey := "fixture-only"
       })
-      check ((← anyVpnConfiguredFor? store root (harnessVpnCategory? "grok")).toOption == some false)
-        "Direct xAI account allows fallback check"
+      check ((← vpnBlocksOwnLogin? store root "grok").toOption == some false) "Direct xAI account allows Grok's own login"
       IO.ofExcept (← OrbCore.AccountVpnRoutes.set store.missionsDb "xai-vpn-1" (some "NL"))
-      check ((← anyVpnConfiguredFor? store root (harnessVpnCategory? "grok")).toOption == some true)
-        "VPN-routed xAI account blocks direct Grok managedAuth fallback"
-      -- An xAI route blocks only harnesses that can reach xAI without the router.
-      check ((← anyVpnConfiguredFor? store root (harnessVpnCategory? "claudecode")).toOption == some false &&
-          (← anyVpnConfiguredFor? store root (harnessVpnCategory? "codex")).toOption == some false &&
-          (← anyVpnConfiguredFor? store root (harnessVpnCategory? "opencode")).toOption == some true)
-        "a VPN route of one provider does not block a harness of another provider"
+      check ((← vpnBlocksOwnLogin? store root "grok").toOption == some true &&
+          (← vpnBlocksOwnLogin? store root "claudecode").toOption == some false)
+        "a stored xAI route reaches the decision as that account's"
       IO.ofExcept (← OrbCore.AccountVpnRoutes.set store.missionsDb "xai-vpn-1" none)
-      check ((← anyVpnConfiguredFor? store root (harnessVpnCategory? "grok")).toOption == some false)
-        "Switching xAI account back to Direct clears VPN block"
+      IO.ofExcept (← OrbCore.AccountVpnRoutes.set store.missionsDb "unlisted-acct" (some "NL"))
+      check ((← vpnBlocksOwnLogin? store root "opencode").toOption == some true &&
+          (← vpnBlocksOwnLogin? store root "grok").toOption == some false)
+        "a route on an unlisted account stops OpenCode only"
+      IO.ofExcept (← OrbCore.AccountVpnRoutes.set store.missionsDb "unlisted-acct" none)
     finally
       OrbCore.Store.closeCoreStore store
 

@@ -1,6 +1,7 @@
 import Std.Sync.Mutex
 import LeanSys
 import Orb.Kernel
+import Orb.LaunchAdmission
 import OrbNetLeaf
 import OrbBin.Json
 import OrbBin.PosixExt
@@ -4657,9 +4658,6 @@ gives its own turns (`OrbBin.HarnessProxy`), pointed at Core's public `/v1`. The
 only in the harness's environment: it is never logged, persisted or put on a command line.
 Antigravity has no base-URL setting and always uses this computer's sign-in. -/
 
-/-- Harnesses a local mission can run on Core accounts. -/
-def localCoreAccountHarnesses : Array String := #["claudecode", "codex", "opencode"]
-
 /-- `"core"` or `"local"` (the default) from a request field or a stored binding. -/
 def parseAccountSource (raw : String) : String :=
   if raw.trimAscii.toString.toLower == "core" then "core" else "local"
@@ -4693,7 +4691,8 @@ def mintCoreProxyToken (post : CorePost) (missionId : String) : IO (Except Strin
 /-- Environment, arguments and model for one turn of `harness` on Core accounts. -/
 def coreAccountsSetup (post : CorePost) (harness model apiUrl stateRoot missionId : String) :
     IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
-  unless localCoreAccountHarnesses.contains harness do
+  -- `Orb.LaunchAdmission.harnessRoute` refuses with `core_accounts_harness_unavailable`.
+  if let .error _ := Orb.LaunchAdmission.harnessRoute .client harness true #[] then
     return .error s!"Core accounts are not available for {harness} on this computer; use Local login."
   let some base := coreRouterBase? apiUrl
     | return .error "Core accounts need an HTTPS connection to Orb Core."

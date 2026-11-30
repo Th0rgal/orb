@@ -11,6 +11,7 @@
   (`0 import Lean`, `0 sorryAx`).
 -/
 import Std.Sync.Mutex
+import Orb.LaunchAdmission
 import LeanSys.Auth
 import LeanSys.Http
 import OrbNetLeaf.Crypto
@@ -478,8 +479,9 @@ def setPersistedNodeCordoned (dataRoot nodeName : String) (cordoned : Bool) : IO
 def remoteSupportedHarnesses : Array String :=
   #["claudecode", "opencode", "pi", "grok", "codex", "antigravity"]
 
+/-- Harnesses a node turn runs only through Core's router (`Orb.LaunchAdmission`). -/
 def remoteRequiresProxyHarnesses : Array String :=
-  #["claudecode", "opencode", "pi", "codex"]
+  Orb.LaunchAdmission.remoteRouterOnlyHarnesses
 
 def remoteLaunchErrorPrefixes : Array String := #[
   "REMOTE_HARNESS_UNSUPPORTED",

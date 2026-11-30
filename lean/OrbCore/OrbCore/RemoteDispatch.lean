@@ -5,6 +5,7 @@
 -/
 import Orb.LifecycleEffectFence
 import Orb.PiHarness
+import Orb.LaunchAdmission
 import OrbBin.Json
 import OrbBin.PosixExt
 import OrbBin.HttpClient
@@ -581,31 +582,41 @@ def resolveAntigravityVpnProxyEnvs
     ("no_proxy", noProxy)
   ]
 
-/-- Provider category (`Orb.AccountVpn.canonicalCategory`) whose login a harness uses when it
-    runs without Core's router: Claude Code uses a Claude login, Codex a ChatGPT login, Grok an xAI
-    login. `none` for harnesses that can reach any provider (OpenCode, Pi). -/
+/-- Provider category whose login a harness uses without Core's router
+    (`Orb.LaunchAdmission.harnessVpnCategory?`). -/
 def harnessVpnCategory? (harness : String) : Option String :=
-  match harness.trimAscii.toString.toLower with
-  | "claudecode" | "claude" => some "anthropic"
-  | "codex" => some "openai"
-  | "grok" => some "xai"
-  | _ => none
+  Orb.LaunchAdmission.harnessVpnCategory? harness
 
-/-- Whether an account a harness could reach without Core's router has a VPN route: an account of
-    `category?` (`harnessVpnCategory?`), or any account at all when `none`. A harness that bypasses
-    the router must not run then, since it would reach the provider from Core's own address. An
-    account of another provider does not block it. Fails closed when a route cannot be read. -/
-def anyVpnConfiguredFor? (store : CoreStore) (coreWorkDir : String) (category? : Option String) :
-    IO (Except String Bool) := do
-  let some category := category?
-    | return (← OrbCore.AccountVpnRoutes.anyVpnConfigured store.missionsDb)
+/-- Core's accounts as a launch decision sees them (`Orb.LaunchAdmission.Account`): every listed
+    account with whether it has a VPN route. A route left on an account Core no longer lists is
+    kept as an account of no provider, so it still stops OpenCode and Pi on their own login.
+    Fails closed when a route cannot be read. -/
+def launchAccounts (store : CoreStore) (coreWorkDir : String) (ownerUserId : String := "") :
+    IO (Except String (Array Orb.LaunchAdmission.Account)) := do
+  let prefs ← if ownerUserId.isEmpty then pure #[] else getUserProviderPrefs store ownerUserId
+  let mut out : Array Orb.LaunchAdmission.Account := #[]
   for hp in ← loadHydratedProviders store coreWorkDir do
-    if Orb.AccountVpn.canonicalCategory hp.providerType == category then
-      match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb hp.id with
-      | .ok (.vpn _) => return .ok true
-      | .ok (.direct _) => pure ()
-      | .error e => return .error e
-  return .ok false
+    match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb hp.id with
+    | .error e => return .error e
+    | .ok route =>
+      out := out.push {
+        id := hp.id, provider := hp.providerType,
+        vpn := match route with | .vpn _ => true | .direct _ => false
+        enabled := hp.enabled && isUserProviderEnabled prefs hp.id
+        hasLogin := !hp.boundOauthFile.isEmpty }
+  if !out.any (·.vpn) then
+    match ← OrbCore.AccountVpnRoutes.anyVpnConfigured store.missionsDb with
+    | .error e => return .error e
+    | .ok true => out := out.push { id := "", provider := "", vpn := true, enabled := false, hasLogin := false }
+    | .ok false => pure ()
+  return .ok out
+
+/-- Whether `harness` must not run on its own login because an account it could reach that way
+    has a VPN route (`Orb.LaunchAdmission.vpnBlocksOwnLogin`). Fails closed. -/
+def vpnBlocksOwnLogin? (store : CoreStore) (coreWorkDir harness : String) : IO (Except String Bool) := do
+  match ← launchAccounts store coreWorkDir with
+  | .error e => return .error e
+  | .ok accounts => return .ok (Orb.LaunchAdmission.vpnBlocksOwnLogin harness accounts)
 
 private def wrapWithRemoteMcp (harness innerCmd : String) : String :=
   s!"if [ -x /usr/local/bin/sandboxed-mcp ]; then /usr/local/bin/sandboxed-mcp launch --harness {harness} -- {innerCmd}; else {innerCmd}; fi"
@@ -968,24 +979,25 @@ def antigravityVpnBlocked (store : CoreStore) (sup : RemoteJobSupervisor) (accou
   | .error e => return (OrbCore.AccountVpnPool.transientRetrySecs? e).isSome
   | .ok _ => return false
 
+/-- An Antigravity account is neither out of quota nor rejected now. -/
+def antigravityAccountUsable (store : CoreStore) (hub? : Option ProviderRuntimeHub) (hp : HydratedProvider)
+    (nowSec : UInt64) : IO Bool := do
+  return !(← antigravityAccountExhaustedOrRejected? store hub? hp nowSec)
+
 /-- The Antigravity account to run a turn on, among `candidates` (enabled and allowed, in priority
     order; only accounts with a login of their own count). The first one that is neither out of
     quota nor rejected and whose VPN route is not waiting (`vpnBlocked`) wins. `vpnBlocked` is asked
     in priority order and only for usable accounts, because the check starts the tunnel. When none
     qualifies: the first usable account whose route is waiting, so the refusal names its route and
     when it clears; else the first candidate. A waiting account never runs without its route: the
-    caller still resolves the route and fails closed. One rule for node dispatch
-    (`adminDirectAntigravityStaticTarget?`) and Core-host turns (`Control.resolveLocalCoreHarnessSetup`). -/
+    caller still resolves the route and fails closed. The rule is `Orb.LaunchAdmission.chooseAccount`,
+    which Core-host turns use too (`antigravityHostRoute`). -/
 def chooseAntigravityAccount? (store : CoreStore) (hub? : Option ProviderRuntimeHub) (nowSec : UInt64)
     (candidates : Array HydratedProvider) (vpnBlocked : String → IO Bool) :
-    IO (Option HydratedProvider) := do
-  let withOauth := candidates.filter fun h => !h.boundOauthFile.isEmpty
-  let mut waiting? : Option HydratedProvider := none
-  for hp in withOauth do
-    if !(← antigravityAccountExhaustedOrRejected? store hub? hp nowSec) then
-      if !(← vpnBlocked hp.id) then return some hp
-      if waiting?.isNone then waiting? := some hp
-  return waiting?.orElse (fun _ => withOauth[0]?)
+    IO (Option HydratedProvider) :=
+  Orb.LaunchAdmission.chooseAccount candidates (fun h => !h.boundOauthFile.isEmpty)
+    (fun hp => antigravityAccountUsable store hub? hp nowSec)
+    (fun hp => vpnBlocked hp.id)
 
 /-- Determine whether an admin-owned Antigravity CLI turn on `effNodeId` may run through
     the node's `managed_auth` (`agy` with full workspace & MCP tools, provisioned via
@@ -1040,13 +1052,18 @@ def adminDirectAntigravityStaticTarget?
   -- is left out, rather than disabling this path for every other account (one VPN route used to
   -- fail all admin Antigravity turns with `native_subscription_disabled`). An unreadable route
   -- store still fails closed.
-  let mut directAg : Array HydratedProvider := #[]
+  let mut accounts : Array Orb.LaunchAdmission.Account := #[]
   for hp in allAdminAg do
     match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb hp.id with
-    | .ok (.direct _) => directAg := directAg.push hp
-    | .ok _ => if allowVpn && isStaticEligible then directAg := directAg.push hp
+    | .ok route =>
+      accounts := accounts.push {
+        id := hp.id, provider := "antigravity"
+        vpn := match route with | .vpn _ => true | .direct _ => false
+        enabled := hp.enabled && isUserProviderEnabled prefs hp.id
+        hasLogin := !hp.boundOauthFile.isEmpty }
     | .error _ => return none
-  let activeAdminAg := directAg.filter fun hp => hp.enabled && isUserProviderEnabled prefs hp.id
+  let activeAdminAg := (Orb.LaunchAdmission.antigravityNodeCandidates accounts (allowVpn && isStaticEligible)).filterMap
+    fun a => allAdminAg.find? (·.id == a.id)
   if activeAdminAg.isEmpty then
     return none
   let chosen? ← chooseAntigravityAccount? store hub? nowSec activeAdminAg vpnBlocked
@@ -1369,10 +1386,12 @@ def prepareRemoteHarnessCommand
         ("NO_COLOR", "1")
       ]
       return .ok { command := cmd, envPairs := envs, managedAuth := #[], proxyToken := pTok }
-    match ← anyVpnConfiguredFor? store coreWorkDir (harnessVpnCategory? "grok") with
-    | .error _ => return .error "grok_vpn_route_store_unavailable"
-    | .ok true => return .error "grok_vpn_requires_proxy_base_url"
-    | .ok false =>
+    let accounts ← match ← launchAccounts store coreWorkDir with
+      | .ok a => pure a
+      | .error _ => return .error "grok_vpn_route_store_unavailable"
+    match Orb.LaunchAdmission.harnessRoute .remote "grok" false accounts with
+    | .error e => return .error e
+    | .ok _ =>
       let envs := skillEnvs ++ promptEnvs ++ mcpEnvs ++ #[("NO_COLOR", "1")]
       return .ok { command := cmd, envPairs := envs, managedAuth := #["grok"], proxyToken := "" }
 
