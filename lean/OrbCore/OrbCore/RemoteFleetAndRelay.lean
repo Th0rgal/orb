@@ -753,6 +753,8 @@ def nodeApiHangCause? (store : CoreStore) (node : String) : IO (Option String) :
 def ensureDurableJobsTable (store : CoreStore) : IO Unit := do
   discard <| execParamQuery store.missionsDb
     "CREATE TABLE IF NOT EXISTS remote_node_jobs (job_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL DEFAULT '', node_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'queued', payload_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" #[]
+  discard <| execParamQuery store.missionsDb
+    "CREATE INDEX IF NOT EXISTS idx_remote_node_jobs_mission ON remote_node_jobs(mission_id);" #[]
 
 /-- True when an active job observer on `node` recorded a successful HTTP status poll
     within the last 20 seconds, proving the node API is serving requests right now. -/
@@ -795,7 +797,7 @@ def observeNodeApi (store : CoreStore) (node status now : String) (ping : IO Boo
     -- The single monitor processes observations sequentially. The committed
     -- event is also its restart receipt; never flag twice for two live jobs.
     let pending ← query ("SELECT m.id,h.incident_id " ++
-      "FROM missions m JOIN node_api_hangs h ON h.node_id=?1 AND h.strikes>=2 WHERE EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.node_id=?1 COLLATE NOCASE AND j.mission_id=m.id " ++
+      "FROM missions m JOIN node_api_hangs h ON h.node_id=?1 AND h.strikes>=2 WHERE m.id IN (SELECT j.mission_id FROM remote_node_jobs j WHERE j.node_id=?1 COLLATE NOCASE " ++
       "AND j.state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost')) AND NOT EXISTS " ++
       "(SELECT 1 FROM mission_events e WHERE e.mission_id=m.id AND e.event_type='error' AND CASE WHEN json_valid(e.payload) THEN json_extract(e.payload,'$.incident_id') END=h.incident_id) " ++
       "AND COALESCE((SELECT CASE WHEN le.event_type='error' AND json_valid(le.payload) AND json_extract(le.payload,'$.reason')='hung_node' AND json_extract(le.payload,'$.node_id')=?1 COLLATE NOCASE THEN 1 ELSE 0 END FROM mission_events le WHERE le.mission_id=m.id ORDER BY le.id DESC LIMIT 1),0)=0") #[node]
