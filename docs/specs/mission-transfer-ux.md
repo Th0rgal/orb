@@ -52,6 +52,10 @@ preparing -> source_stopped -> destination_starting -> running
 | `running` | `destination` confirms startup: first non-error agent activity (`tool`, `think`, or assistant `text`), live `mission_activity`, or clean `awaiting_user`/`completed` settlement | Atomically transitions `archiveState: idle -> archiving` (at most one `archiveMission(sourceId)` call across SSE, poll, and watcher races), then dispatches `orb:mission-archived`. Archive errors transition to `archiveState: "failed"` with non-destructive `Retry archiving` (never re-forking). |
 | `failed` | `destination` enters terminal failure/cancellation (`failed`, `not_feasible`, `interrupted`, `cancelled`, terminal error item, or failed remote job) **before** any agent activity | **Retains `sourceId` unarchived** in Core and the sidebar. Preserves the transfer receipt so selecting the identical broken target opens `destination` rather than spawning a duplicate failed writer, while allowing selection of a different target agent from `sourceId`. |
 
+The archive step itself (successor, live child missions, wake-ups, the retry
+when the source was woken again) is specified in
+[harness-transfer-archive.md](harness-transfer-archive.md).
+
 ## 3. Process-launch classification & single failure card (P1)
 
 1. **Distinct launch failure classification (`ErrorNotice.tsx`)**:

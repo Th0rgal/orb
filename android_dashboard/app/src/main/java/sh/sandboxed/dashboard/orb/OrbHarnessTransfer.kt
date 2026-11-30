@@ -20,6 +20,44 @@ object OrbHarnessTransfer {
         }
         throw OrbError("The original agent has not stopped yet. Wait and retry the transfer.")
     }
+
+    /**
+     * What Core says is still running when it refuses to archive a conversation (`409 mission_running`),
+     * or null for any other answer. Same as desktop `transferArchiveRefusal`; cases in
+     * shared/orb-spec/fixtures/transfer-archive-refusal.json.
+     */
+    fun transferArchiveRefusal(status: Int?, detail: String?): String? {
+        if (status != 409) return null
+        val body = OrbJSON.dict(OrbJSON.parse(detail ?: "")) ?: return null
+        if (body["error"] != "mission_running") return null
+        val source = body["source_blocking"] == true
+        val children = ((body["blocking_count"] as? Number)?.toInt() ?: 0) - (if (source) 1 else 0)
+        val childText = if (children == 1) "1 child mission" else "$children child missions"
+        return when {
+            source && children > 0 -> "The original conversation and $childText are still running."
+            source -> "The original conversation is still running."
+            children > 0 -> "$childText of the original conversation ${if (children == 1) "is" else "are"} still running."
+            else -> "The original conversation or one of its child missions is still running."
+        }
+    }
+
+    /**
+     * Archives the conversation a transfer replaced, naming the fork that replaces it so Core hands
+     * it the live child missions and wake-ups (docs/specs/harness-transfer-archive.md). A child's
+     * completion or a reminder can wake the source between the stop and the archive: stop it again
+     * and retry once.
+     */
+    suspend fun archiveReplacedSource(core: OrbCore, base: String, successorId: String) {
+        val body = mutableMapOf<String, Any?>("status" to "acknowledged")
+        if (successorId.isNotEmpty()) body["successor_mission_id"] = successorId
+        try {
+            core.request("$base/status", method = "POST", body = body)
+        } catch (e: OrbError) {
+            if (transferArchiveRefusal(e.status, e.body) == null) throw e
+            stopSource(core, base)
+            core.request("$base/status", method = "POST", body = body)
+        }
+    }
 }
 
 /** Structured historical context, matching desktop forkContext.ts and iOS OrbForkContext. */

@@ -6075,9 +6075,18 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       let nextStatus := ((jv.fieldStr? "status").getD "").trimAscii.toString
       if encodeRollbackStatus nextStatus == 255 then
         return .ok (mkJson 400 "{\"error\":\"unsupported_status\"}")
+      -- Transfer-archive (`docs/specs/harness-transfer-archive.md`): the caller names the fork that replaces `mid`.
+      let successorId := ((jv.fieldStr? "successor_mission_id").getD "").trimAscii.toString
+      let transfer := !successorId.isEmpty
+      if transfer then
+        if nextStatus != "acknowledged" then
+          return .ok (mkJson 400 "{\"error\":\"successor_requires_archive\"}")
+        if (← authorizeMissionOp st caller successorId true).isSome then
+          return .ok (mkJson 404 "{\"error\":\"successor_not_found\"}")
       let nowIso := formatEpochIso8601Utc nowEpochSec
+      let blockedRef ← IO.mkRef (#[] : Array String)
       let fenceArchiveFor (targetId : String) : IO Bool := do
-        if !(← checkRemoteArchiveFenceUnlocked st.store targetId) then return false
+        if !(← checkRemoteArchiveFenceUnlocked st.store targetId transfer) then return false
         let some mgr := st.warmMgr? | return true
         mgr.registration.atomically do
           if (← mgr.stoppingGroupsRef.get).any (·.1 == targetId) then return false
@@ -6087,7 +6096,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
             if (← OrbBin.ClaudeControl.getRunState? mgr targetId).any (!·.done) then return false
           mgr.launchGenerations.modify (·.erase targetId)
           return true
-      match ← setMissionStatusFromClientCascade st.store mid nextStatus nowIso fenceArchiveFor with
+      match ← setMissionStatusFromClientCascade st.store mid nextStatus nowIso fenceArchiveFor successorId (some blockedRef) with
       | .ok changedIds =>
         if !changedIds.isEmpty then
           for changedId in changedIds do
@@ -6102,7 +6111,17 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"status\":{jsonEscape nextStatus}}")
       | .error "mission_not_found" => return .ok (mkJson 404 "{\"error\":\"mission_not_found\"}")
       | .error "mission_running" =>
-        return .ok (mkJson 409 "{\"error\":\"mission_running\",\"message\":\"Stop the mission before changing its status.\"}")
+        -- Which missions refused (the mission itself or descendants), so a client can say what to stop.
+        let blocked ← blockedRef.get
+        let idsJson := "[" ++ String.intercalate "," ((blocked.extract 0 20).toList.map jsonEscape) ++ "]"
+        let sourceBlocking := if blocked.contains mid then "true" else "false"
+        return .ok (mkJson 409 (
+          "{\"error\":\"mission_running\",\"message\":\"Stop the mission before changing its status.\"," ++
+          s!"\"blocking_mission_ids\":{idsJson},\"blocking_count\":{blocked.size},\"source_blocking\":{sourceBlocking}}"))
+      | .error "successor_not_found" => return .ok (mkJson 404 "{\"error\":\"successor_not_found\"}")
+      | .error "successor_owner_mismatch" => return .ok (mkJson 403 "{\"error\":\"successor_owner_mismatch\"}")
+      | .error "successor_not_fork" => return .ok (mkJson 400 "{\"error\":\"successor_not_fork\"}")
+      | .error "successor_archived" => return .ok (mkJson 409 "{\"error\":\"successor_archived\"}")
       | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
 
   if let some params := matchRoutePattern? "/api/control/missions/:id/interrupt" rawTarget then
