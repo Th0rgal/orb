@@ -1918,6 +1918,114 @@ private def nativeGatewayContract (app : CoreAppState) (owner root : String) (no
       throw (IO.userError "Gateway retained a revoked mission")
   finally IO.FS.removeFile file
 
+/-- Antigravity on Core accounts for a mission on the user's computer
+    (`POST /api/control/missions/:id/antigravity-grant`, docs/ANTIGRAVITY.md). Replays: the
+    account a turn used runs out of quota, so the next turn gets another; every account parked,
+    so a plain refusal; and a grant only for its own client mission and model. -/
+private def localAntigravityGrantContract (app : CoreAppState) (admin member : UserRecord)
+    (root : String) (now : UInt64) : IO Unit := do
+  let files := #["antigravity-local-a.json", "antigravity-local-b.json"]
+  for (f, tok) in files.zip #["fixture-local-a", "fixture-local-b"] do
+    IO.FS.writeFile s!"{root}/auth-empty/{f}"
+      (renderCompact (.obj #[("type", .str "antigravity"), ("access_token", .str tok)]))
+  let hub ← newProviderRuntimeHub
+  let upstream ← IO.mkRef 0
+  let hub := { hub with resolveTransport? := some fun _ _ => do
+    upstream.modify (· + 1)
+    return .error "fixture_offline" }
+  let on := { app with providerHub? := some hub,
+                       cfg := { app.cfg with localAntigravityEnabled := true, nativeSubscriptionEnabled := false, devMode := false } }
+  let jwt := mintSessionTokenV2 app.cfg.jwtSecret admin.id admin.role admin.sessionEpoch (now + 3600)
+  let memberJwt := mintSessionTokenV2 app.cfg.jwtSecret member.id member.role member.sessionEpoch (now + 3600)
+  let newMission := fun (placement : String) => do
+    let m : MissionRecord := {
+      id := ← newUuidV4, title := "Local Antigravity fixture", backend := "antigravity", status := "active"
+      ownerUserId := admin.id, modelOverride := "gemini-4-carbon", workingDirectory := root
+      placementKind := placement
+      createdAt := "2026-11-30T00:00:00Z", updatedAt := "2026-11-30T00:00:00Z" }
+    IO.ofExcept (← insertNewMission app.store m)
+    return m.id
+  let grantFor := fun (a : CoreAppState) (token mid : String) =>
+    postJson a token s!"/api/control/missions/{mid}/antigravity-grant" "{\"model\":\"gemini-4-carbon\"}" now
+  try
+    let mid ← newMission "client"
+    let cloud ← newMission "managed"
+    -- The setting is explicit: off, nothing is lent.
+    let (offStatus, offBody) ← grantFor app jwt mid
+    unless offStatus == 403 && offBody.fieldStr? "error" == some "local_antigravity_disabled" do
+      throw (IO.userError s!"A local Antigravity grant was issued with the setting off ({offStatus})")
+    -- Only the owner's own Antigravity mission on their computer.
+    let (memberStatus, _) ← grantFor on memberJwt mid
+    let (cloudStatus, cloudBody) ← grantFor on jwt cloud
+    unless (memberStatus == 403 || memberStatus == 404) && cloudStatus == 409 &&
+        cloudBody.fieldStr? "error" == some "not_local_antigravity_mission" do
+      throw (IO.userError "A grant was issued for another user's mission or a mission not on the user's computer")
+    -- Turn 1, then its account runs out of quota (as the relay records it): turn 2 gets another.
+    let (s1, g1) ← grantFor on jwt mid
+    let some tok1 := g1.fieldStr? "token" | throw (IO.userError s!"First local grant refused ({s1}): {renderCompact g1}")
+    let some acct1 := g1.fieldStr? "account_id" | throw (IO.userError "First local grant names no account")
+    unless s1 == 201 && tok1.startsWith "orb-agy-v1_" && !((g1.fieldStr? "account_label").getD "").isEmpty do
+      throw (IO.userError "First local grant is malformed")
+    let accounts := (← loadHydratedProviders app.store root).filter fun hp =>
+      hp.providerType == "antigravity" && hp.enabled && !hp.boundOauthFile.isEmpty
+    let park := fun (id : String) => do
+      let some hp := accounts.find? (·.id == id) | throw (IO.userError s!"unknown fixture account {id}")
+      let some secs := OrbCore.RemoteDispatch.antigravityRelayParkSecs? 429 "streamGenerateContent"
+          "{\"error\":{\"code\":429,\"message\":\"Individual quota reached. Your quota resets in 2h.\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+        | throw (IO.userError "An exhausted account answer did not park the account")
+      OrbCore.RemoteDispatch.recordAntigravityQuotaExhaustion (some hub) (some hp.id) (some hp.boundOauthFile) now (now + secs)
+    park acct1
+    let (s2, g2) ← grantFor on jwt mid
+    let some tok2 := g2.fieldStr? "token" | throw (IO.userError s!"Second local grant refused ({s2}): {renderCompact g2}")
+    unless g2.fieldStr? "account_id" != some acct1 do
+      throw (IO.userError "The next turn reused the exhausted account")
+    -- One live grant per mission, bound to its mission, account and model, and nothing else.
+    let expected : NativeAntigravityGrant := ⟨mid, admin.id, (g2.fieldStr? "account_id").getD "", "gemini-4-carbon"⟩
+    unless (← resolveLocalAntigravityGrant? app.store tok1 now).isNone &&
+        (← resolveLocalAntigravityGrant? app.store tok2 now) == some expected &&
+        (← resolveNativeAntigravityToken? app.store tok2 now).isNone &&
+        (← resolveMissionProxyToken? app.store tok2 now).isNone do
+      throw (IO.userError "A local grant outlived its successor or reached a node-job or model-router scope")
+    let call := fun (a : CoreAppState) (token rpc body : String) =>
+      postJson a token ("/api/native/antigravity/v1internal:" ++ rpc) body now
+    let (wrongModel, wrongBody) ← call on tok2 "streamGenerateContent" "{\"model\":\"gemini-4-neon\"}"
+    unless wrongModel == 403 && wrongBody.fieldStr? "error" == some "native_model_mismatch" && (← upstream.get) == 0 do
+      throw (IO.userError s!"A local grant reached another model ({wrongModel})")
+    unless (← call on tok2 "streamGenerateContent" "{\"model\":\"gemini-4-carbon\"}").1 == 503 && (← upstream.get) == 1 do
+      throw (IO.userError "A local grant did not go through its account's route")
+    unless (← call app tok2 "fetchUserInfo" "{}").1 == 404 do
+      throw (IO.userError "The relay accepted a local grant with the setting off")
+    discard <| IO.ofExcept (← execParamQuery app.store.missionsDb
+      "UPDATE missions SET placement_kind='managed' WHERE id=?1;" #[mid])
+    unless (← call on tok2 "fetchUserInfo" "{}").1 == 401 do
+      throw (IO.userError "A local grant kept working after its mission left the user's computer")
+    discard <| IO.ofExcept (← execParamQuery app.store.missionsDb
+      "UPDATE missions SET placement_kind='client' WHERE id=?1;" #[mid])
+    -- Every account out of quota or parked: a plain refusal, no grant.
+    for hp in accounts do park hp.id
+    let (s3, g3) ← grantFor on jwt mid
+    unless s3 == 409 && g3.fieldStr? "error" == some "antigravity_accounts_unavailable" &&
+        g3.fieldStr? "token" == none && !((g3.fieldStr? "message").getD "").isEmpty do
+      throw (IO.userError s!"All parked accounts did not refuse plainly ({s3}): {renderCompact g3}")
+    revokeMissionProxyTokensForMission app.store mid
+  finally
+    for f in files do discard <| (IO.FS.removeFile s!"{root}/auth-empty/{f}").toBaseIO
+
+/-- Which relayed Google answers park an Antigravity account (`antigravityRelayParkSecs?`). -/
+private def relayParkContract : IO Unit := do
+  let park := OrbCore.RemoteDispatch.antigravityRelayParkSecs?
+  let quota := "{\"error\":{\"code\":429,\"message\":\"Individual quota reached. Your quota resets in 1h.\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+  let cases : Array (String × Bool) := #[
+    ("quota with reset", (park 429 "streamGenerateContent" quota).any (· ≥ 60)),
+    ("quota without reset", park 429 "streamGenerateContent" "{\"error\":{\"status\":\"QUOTA_EXHAUSTED\"}}" == some 3600),
+    ("short rate limit", park 429 "streamGenerateContent" "Resource has been exhausted (e.g. check quota)." == none),
+    ("verification refusal", park 403 "fetchUserInfo" "Eligibility check failed: Your current account is not eligible for Antigravity." == some 21600),
+    ("verification in loadCodeAssist", park 200 "loadCodeAssist" "{\"ineligibleTiers\":[{\"reasonCode\":\"VERIFY\"}]}" == some 21600),
+    ("eligible account", park 200 "loadCodeAssist" "{\"currentTier\":{\"id\":\"standard\"},\"cloudaicompanionProject\":\"p\"}" == none),
+    ("ordinary answer", park 200 "streamGenerateContent" "{}" == none)]
+  for (name, ok) in cases do
+    unless ok do throw (IO.userError s!"relay park rule: {name}")
+
 /-- A member catalog is discovered by the native CLI using a private account profile.
     Use a fake executable to check the effective HOME and egress without a vendor call. -/
 private def memberNativeCatalog (store : CoreStore) (root : String) : IO Unit := do
@@ -5639,6 +5747,8 @@ def run : IO Unit := do
           none none "2026-11-16T00:00:00Z"
         | throw (IO.userError "VPN settings member creation failed")
       nativeGatewayContract app member.id root now
+      relayParkContract
+      localAntigravityGrantContract app admin member root now
       let memberJwt := mintSessionTokenV2 cfg.jwtSecret member.id member.role member.sessionEpoch (now + 3600)
       let a : HydratedProvider := { (default : HydratedProvider) with
         id := "fixture-a"

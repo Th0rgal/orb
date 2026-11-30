@@ -62,6 +62,8 @@ export interface LocalBinding {
   worktreeMode?: WorktreeLaunchMode;
   /** Set by orb-locald when the mission runs on Orb Core's provider accounts. */
   accountSource?: LocalAccountSource;
+  /** The Orb Core account the latest turn ran on (Antigravity on Core accounts). */
+  coreAccount?: string;
 }
 
 export interface LocalFile {

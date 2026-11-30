@@ -1906,6 +1906,29 @@ def settleTransientTurnFailure
     ])) nowIso
   return some ("failed", reasonStr)
 
+/-- How long Core parks an Antigravity account after relaying Google's answer to a Cloud Code
+    call (`Control.handleNativeAntigravity`, the path of local missions on Core accounts), or
+    `none` to leave it in rotation. Out of quota (`429` naming the account quota or when it
+    resets): until the reset, one hour when unstated. A plain `429` is a short rate limit the
+    CLI retries itself, so it parks nothing. Google wants the account verified (a `loadCodeAssist`
+    answer with only ineligible tiers, or a refusal saying so): six hours, as for a failed turn
+    (`settleAntigravityQuotaFailover`). The park is the same `cli_quota_429` marker, so the next
+    choice (`chooseAntigravityAccount?`) passes the account over. -/
+def antigravityRelayParkSecs? (status : Nat) (rpc body : String) : Option UInt64 :=
+  let lower := body.toLower
+  if status == 429 then
+    match OrbBin.ClaudeControl.parseAntigravityQuotaResetSecs? body with
+    | some secs => some (max secs 60)
+    | none =>
+      if lower.contains "individual quota reached" || lower.contains "quota_exhausted" then some 3600
+      else none
+  else if OrbBin.ClaudeControl.isAntigravityVerificationError body then some 21600
+  else if rpc == "loadCodeAssist" && status / 100 == 2 then
+    match OrbBin.Json.parse body with
+    | .ok jv => if (projectAntigravityAssist jv).2 then some 21600 else none
+    | .error _ => none
+  else none
+
 /-- Maximum automatic Antigravity account quota failovers per user turn. -/
 def maxAntigravityQuotaFailovers : Nat := 3
 

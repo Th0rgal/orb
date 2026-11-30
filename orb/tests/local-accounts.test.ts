@@ -44,10 +44,25 @@ it("with Core accounts, a local harness lists Core's catalog instead of probing 
   expect(models(pick.harnessChoices("core"), "claudecode")).toEqual(["claude-fable-5-2"]);
 });
 
-it("Antigravity always uses this computer's sign-in", async () => {
+it("Antigravity can run on Core accounts and then lists Core's Antigravity models", async () => {
   const accounts = await import("../src/localAccounts");
+  const pick = await import("../src/harnessPick");
+  expect(accounts.supportsCoreAccounts("antigravity")).toBe(true);
+  expect(models(pick.harnessChoices("local"), "antigravity")).toEqual(["agy-carbon"]);
   accounts.setLocalAccountSource("antigravity", "core");
-  expect(accounts.localAccountSource("antigravity")).toBe("local");
-  expect(accounts.supportsCoreAccounts("antigravity")).toBe(false);
-  expect(accounts.ANTIGRAVITY_LOCAL_ONLY).toMatch(/Google sign-in/);
+  expect(accounts.localAccountSource("antigravity")).toBe("core");
+  pick.setNodeAntigravityModels({ [`${(await import("../src/api")).connectionVersion()}:core`]: [["gemini-4-carbon", "Carbon"]] });
+  expect(models(pick.harnessChoices("local"), "antigravity")).toEqual(["gemini-4-carbon"]);
+});
+
+it("on macOS Antigravity keeps the local sign-in and says why", async () => {
+  const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  try {
+    const accounts = await import("../src/localAccounts");
+    accounts.setLocalAccountSource("antigravity", "core");
+    expect(accounts.supportsCoreAccounts("antigravity")).toBe(false);
+    expect(accounts.localAccountSource("antigravity")).toBe("local");
+    expect(accounts.ANTIGRAVITY_LINUX_ONLY).toMatch(/Linux/);
+    expect(accounts.supportsCoreAccounts("codex")).toBe(true);
+  } finally { platform.mockRestore(); }
 });

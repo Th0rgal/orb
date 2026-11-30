@@ -95,6 +95,9 @@ open OrbNetLeaf.TlsHttp
 structure CoreConfig where
   instanceName               : String := ""
   nativeSubscriptionEnabled  : Bool := false
+  /-- `ORB_LOCAL_ANTIGRAVITY_ENABLED=1`: missions placed on a user's computer may run
+      Antigravity on Core's accounts (`/api/control/missions/:id/antigravity-grant`). -/
+  localAntigravityEnabled    : Bool := false
   devGrantIssuerHost         : String := "orbcore.thomas.md"
   host                       : String := "127.0.0.1"
   port                       : UInt16 := 3000
@@ -284,6 +287,7 @@ def loadConfigFromEnv : IO CoreConfig := do
     allowInsecureRemoteDevAuth := allowRemote
     instanceName := (← IO.getEnv "ORB_INSTANCE").getD ""
     nativeSubscriptionEnabled := ← NativeSharedWorkspace.executionEnabled
+    localAntigravityEnabled := (← IO.getEnv "ORB_LOCAL_ANTIGRAVITY_ENABLED") == some "1"
     devGrantIssuerHost := (← IO.getEnv "ORB_DEV_GRANT_ISSUER_HOST").getD "orbcore.thomas.md"
     dashboardPassword := pwd
     jwtSecret := jwt
@@ -2065,6 +2069,63 @@ private def proxySpendDenial? (st : CoreAppState) (ownerRec : UserRecord) (utcDa
       return some s!"\{\"error\":\{\"type\":\"spend_cap_exceeded\",\"code\":\"daily_spend_cap_exceeded\",\"scope\":{jsonEscape scopeStr},\"message\":\"Daily spend cap reached\"}}"
   return none
 
+/-- `POST /api/control/missions/:id/antigravity-grant` (`{"model": …}`): a grant for one
+    Antigravity turn of the caller's own mission placed on their computer. The account is the one
+    `RemoteDispatch.chooseAntigravityAccountDetailed` picks among the Antigravity accounts the
+    caller may use, so the rule is the one Core's own and node turns follow. Refusals are `409`
+    with an `error` code and a plain `message`: no account, every account out of quota, parked
+    or signed out, or every usable account's VPN route waiting. See `docs/ANTIGRAVITY.md`. -/
+private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrincipal) (mid : String)
+    (req : HttpRequest) (now : UInt64) : IO (Nat × String) := do
+  let refuse := fun (status : Nat) (code msg : String) =>
+    (status, renderCompact (.obj #[("error", .str code), ("message", .str msg)]))
+  unless st.cfg.localAntigravityEnabled && !st.cfg.devMode do
+    return (refuse 403 "local_antigravity_disabled"
+      "This Orb Core does not lend Antigravity accounts to missions on your computer. Use Local login.")
+  if let some (code, body) ← authorizeMissionOp st caller mid true then
+    return (code, body)
+  let some mission ← getMission? st.store mid | return refuse 404 "mission_not_found" "Mission not found."
+  if caller.disabled || mission.ownerUserId != caller.userId then
+    return refuse 403 "owner_required" "Only the mission's owner can run it on Core accounts."
+  if mission.placementKind != "client" || mission.backend != "antigravity" then
+    return refuse 409 "not_local_antigravity_mission" "This mission is not an Antigravity mission on your computer."
+  let body := (OrbBin.Json.parseBytes req.bodySlice.toByteArray).toOption.getD (.obj #[])
+  let rawModel := ((body.fieldStr? "model").map (·.trimAscii.toString)).filter (!·.isEmpty) |>.getD mission.modelOverride
+  let (cliModel, _) := OrbBin.ClaudeControl.normalizeAntigravityCliModel rawModel none
+  let model := ((OrbBin.ClaudeControl.groupAntigravityModels #[(cliModel, cliModel)])[0]?.map Prod.fst).getD cliModel
+  if model.isEmpty then return refuse 400 "model_required" "Choose an Antigravity model."
+  let prefs ← getUserProviderPrefs st.store caller.userId
+  let isAdmin := caller.role == "admin"
+  let candidates := (← loadHydratedProviders st.store st.cfg.workingDir).filter fun hp =>
+    hp.providerType == "antigravity" && hp.enabled && isUserProviderEnabled prefs hp.id &&
+      (isAdmin || providerAddedBy hp caller.userId)
+  let vpnBlocked := fun (acct : String) => match st.remoteSup? with
+    | some sup => OrbCore.RemoteDispatch.antigravityVpnBlocked st.store sup acct
+    | none => pure false
+  match ← OrbCore.RemoteDispatch.chooseAntigravityAccountDetailed st.store st.providerHub? now candidates vpnBlocked with
+  | .noAccount =>
+    return (refuse 409 "no_antigravity_account"
+      "Orb Core has no signed-in Antigravity account you can use. Add one in Inference, or use Local login.")
+  | .noneUsable _ =>
+    return (refuse 409 "antigravity_accounts_unavailable"
+      ("Every Antigravity account Orb Core can lend is out of quota, waiting for Google verification, " ++
+       "or signed out. Try again after a quota resets, or use Local login."))
+  | .routeWaiting _ =>
+    return (refuse 409 "antigravity_vpn_route_waiting"
+      "The VPN route of every usable Antigravity account is busy. Try again in a minute.")
+  | .ready hp =>
+    let expires := now + 86400
+    match ← mintLocalAntigravityGrant st.store mid caller.userId hp.id model now expires with
+    | .error _ => return refuse 500 "native_grant_unavailable" "Orb Core could not issue an Antigravity grant."
+    | .ok token =>
+      let label :=
+        if isAdmin || providerAddedBy hp caller.userId then
+          (if hp.accountEmail.isEmpty then hp.name else hp.accountEmail)
+        else "Shared Antigravity account"
+      return (201, renderCompact (.obj #[
+        ("mission_id", .str mid), ("token", .str token), ("expires_at", JVal.uint64 expires),
+        ("account_id", .str hp.id), ("account_label", .str label), ("model", .str model)]))
+
 /-- Only native Cloud Code requests carrying this job's opaque bearer can use
     the subscription. Google owns model execution and policy responses. -/
 private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (rawTarget : String)
@@ -2072,7 +2133,13 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
   let deny := fun (status : Nat) (code : String) =>
     jsonResponse status (renderCompact (.obj #[("error", .str code)]))
   let token := (extractBearerToken? req.headers now).getD ""
-  let some grant ← resolveNativeAntigravityToken? st.store token now | return deny 401 "invalid_native_grant"
+  -- A node job's grant, or a local mission's (each only while its own setting is on).
+  let native? ← if st.cfg.nativeSubscriptionEnabled then resolveNativeAntigravityToken? st.store token now
+    else pure none
+  let grant? ← match native? with
+    | some g => pure (some g)
+    | none => if st.cfg.localAntigravityEnabled then resolveLocalAntigravityGrant? st.store token now else pure none
+  let some grant := grant? | return deny 401 "invalid_native_grant"
   let some mission ← getMission? st.store grant.mission | return deny 403 "native_mission_unavailable"
   let some owner ← getUserById? st.store grant.owner | return deny 403 "native_owner_unavailable"
   if owner.disabled || mission.ownerUserId != grant.owner || mission.backend != "antigravity" then
@@ -2115,17 +2182,19 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
     ("/v1internal:" ++ rpc ++ query) headers body (socksPort? := port?)
   let .ok (response, pump?) := upstream | return deny 502 "native_upstream_unavailable"
   let (ctype, _) := sanitizeUpstreamHeaders response.headers
+  -- A small answer, read whole (at most 64 KiB) instead of streamed.
+  let readSmall : IO (ByteArray × Bool) := match pump? with
+    | some pump => do
+      let size ← IO.mkRef 0
+      pump fun part => do
+        size.modify (· + part.size)
+        return (← size.get) ≤ 65536
+    | none => pure (response.body, true)
   if shared && (rpc == "fetchUserInfo" || rpc == "fetchAdminControls") then
     -- The CLI requires its eligibility check on every start. Forward its actual
     -- result while exposing only typed eligibility/privacy settings to a member.
     if response.status / 100 != 2 then return deny response.status "native_eligibility_denied"
-    let (bytes, complete) ← match pump? with
-      | some pump => do
-        let size ← IO.mkRef 0
-        pump fun part => do
-          size.modify (· + part.size)
-          return (← size.get) ≤ 65536
-      | none => pure (response.body, true)
+    let (bytes, complete) ← readSmall
     unless complete do return deny 502 "invalid_native_eligibility"
     let .ok (.obj fields) := OrbBin.Json.parseBytes bytes | return deny 502 "invalid_native_eligibility"
     let upstreamInfo := JVal.obj fields
@@ -2145,6 +2214,17 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
     if let some region := upstreamInfo.fieldStr? "regionCode" then
       if region.length == 2 && region.toList.all Char.isUpper then visible := visible.push ("regionCode", .str region)
     return jsonResponse response.status (renderCompact (.obj visible))
+  -- Out of quota, or Google wants the account verified: park it here, where Google's answer
+  -- passes, so the next turn's choice skips it (`RemoteDispatch.antigravityRelayParkSecs?`).
+  -- The answer still reaches the CLI unchanged.
+  if response.status == 429 || response.status == 403 || (rpc == "loadCodeAssist" && response.status / 100 == 2) then
+    let (bytes, complete) ← readSmall
+    if let some secs := OrbCore.RemoteDispatch.antigravityRelayParkSecs? response.status rpc
+        ((String.fromUTF8? bytes).getD "") then
+      OrbCore.RemoteDispatch.recordAntigravityQuotaExhaustion st.providerHub? (some hp.id)
+        (some hp.boundOauthFile) now (now + secs)
+    unless complete do return deny 502 "native_upstream_unavailable"
+    return { status := response.status, contentType := ctype, body := bytes }
   let record := fun (bytes : ByteArray) => do
     if generate && response.status / 100 == 2 then
       recordProxyUsage st.store now grant.model hp.providerType hp.id "" mission.id
@@ -4682,7 +4762,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     return .ok (mkJson 200 (renderCompact (.obj #[("expires", .str (cell row 0)), ("route_generation", .str (cell row 1))])))
 
   if cleanPath.startsWith "/api/native/antigravity/v1internal:" then
-    unless st.cfg.nativeSubscriptionEnabled && !st.cfg.devMode do return .ok (mkJson 404 "{}")
+    unless (st.cfg.nativeSubscriptionEnabled || st.cfg.localAntigravityEnabled) && !st.cfg.devMode do
+      return .ok (mkJson 404 "{}")
     return .ok (← handleNativeAntigravity st req rawTarget nowEpochSec)
 
   -- 1. Public Health Endpoint (`GET /api/health`)
@@ -6827,6 +6908,14 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
       | .ok pTok =>
         return .ok (mkJson 201 s!"\{\"mission_id\":{jsonEscape mid},\"token\":{jsonEscape pTok},\"expires_at\":{exp}}")
+
+  -- Antigravity on Core accounts for a mission on the user's computer (`orb-locald`). Each turn
+  -- asks for a grant; Core chooses the account then, so an exhausted or parked one is replaced.
+  if let some params := matchRoutePattern? "/api/control/missions/:id/antigravity-grant" rawTarget then
+    if req.method == "POST" then
+      let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
+      let (code, body) ← issueLocalAntigravityGrant st caller mid req nowEpochSec
+      return .ok (mkJson code body)
 
   -- Mission Messages & Files (`GET /api/control/missions/:id/messages`, `/files`; `/events` handled by cursor-paginated `X-Orb-Events-Protocol: 1` below)
   if let some params := matchRoutePattern? "/api/control/missions/:id/messages" rawTarget then

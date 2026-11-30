@@ -4658,7 +4658,13 @@ fresh 24-hour mission proxy token (`POST /api/control/missions/:id/proxy-token`,
 user's Core session) and launches the harness with the same environment and arguments Core
 gives its own turns (`OrbBin.HarnessProxy`), pointed at Core's public `/v1`. The token lives
 only in the harness's environment: it is never logged, persisted or put on a command line.
-Antigravity has no base-URL setting and always uses this computer's sign-in. -/
+
+Antigravity has no base-URL setting. Its turn instead asks Core for a grant
+(`POST /api/control/missions/:id/antigravity-grant`); Core chooses the account then, so an
+exhausted or parked account is replaced on the next turn. `agy` runs under Core's native
+launcher (`OrbBin.HarnessProxy.antigravityGrantSetup`) with a private home per mission: it only
+ever holds a loopback nonce, and its Cloud Code calls reach Google from Core, through the chosen
+account's route. -/
 
 /-- `"core"` or `"local"` (the default) from a request field or a stored binding. -/
 def parseAccountSource (raw : String) : String :=
@@ -4690,14 +4696,59 @@ def mintCoreProxyToken (post : CorePost) (missionId : String) : IO (Except Strin
       | return .error "Core accounts: Core sent no model token."
     return .ok (tok, (jv.fieldUInt64? "expires_at").getD 0)
 
-/-- Environment, arguments and model for one turn of `harness` on Core accounts. -/
-def coreAccountsSetup (post : CorePost) (harness model apiUrl stateRoot missionId : String) :
+/-- Ask Core for this turn's Antigravity grant and the account it chose. Like
+    `mintCoreProxyToken`, error text never contains the grant; a refusal quotes Core's message. -/
+def mintCoreAntigravityGrant (post : CorePost) (missionId model : String) :
+    IO (Except String (String × String)) := do
+  match ← post s!"/api/control/missions/{missionId}/antigravity-grant" (.obj #[("model", .str model)]) with
+  | .error e => return .error s!"Core accounts: could not reach Core for an Antigravity account ({e})."
+  | .ok (status, body) =>
+    if !(200 ≤ status && status < 300) then
+      if status == 404 then
+        return .error "Core accounts: this mission is not on Core, so Core cannot lend it an Antigravity account. Choose a project, or use Local login."
+      let msg := ((parseBytes body).toOption.bind (·.fieldStr? "message")).getD
+        (((String.fromUTF8? body).getD "").trimAscii.toString.take 240).toString
+      return .error s!"Core accounts: {msg}"
+    let some jv := (parseBytes body).toOption
+      | return .error "Core accounts: Core sent an unreadable Antigravity grant."
+    let some grant := (jv.fieldStr? "token").map (·.trimAscii.toString) |>.filter (·.startsWith "orb-agy-v1_")
+      | return .error "Core accounts: Core sent no Antigravity grant."
+    return .ok (grant, ((jv.fieldStr? "account_label").getD "").trimAscii.toString)
+
+/-- One Antigravity turn on Core accounts: a fresh grant, and `agy` under Core's launcher with
+    a private home per mission under `stateRoot` (`agy-home/<mission>`, `0700`). Linux only: the
+    launcher ties its relay to `agy`'s lifetime with the parent-death signal. -/
+def coreAntigravitySetup (post : CorePost) (model base stateRoot missionId agyBin : String) :
     IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
-  -- `Orb.LaunchAdmission.harnessRoute` refuses with `core_accounts_harness_unavailable`.
-  if let .error _ := Orb.LaunchAdmission.harnessRoute .client harness true #[] then
+  if System.Platform.isOSX || System.Platform.isWindows then
+    return .error "Core accounts for Antigravity run only on Linux for now; use Local login."
+  unless !missionId.isEmpty && missionId.length ≤ 128 && missionId.all (fun c => c.isAlphanum || c == '-' || c == '_') do
+    return .error "Core accounts: invalid mission id."
+  let some python ← OrbBin.ClaudeControl.resolveHarnessBinary? "python3"
+    | return .error "Core accounts for Antigravity need python3 on this computer."
+  let agy? ← if !agyBin.trimAscii.toString.isEmpty && (← System.FilePath.pathExists agyBin.trimAscii.toString) then
+      pure (some agyBin.trimAscii.toString)
+    else OrbBin.ClaudeControl.resolveHarnessBinary? "agy"
+  let some agy := agy? | return .error "CLI binary for antigravity is not installed"
+  let home := s!"{stateRoot}/agy-home/{missionId}"
+  if let .error e ← OrbBin.PosixExt.ensurePrivateDir0700 home then
+    return .error s!"Core accounts: could not prepare the private Antigravity home ({e})."
+  match ← mintCoreAntigravityGrant post missionId model with
+  | .error e => return .error e
+  | .ok (grant, account) =>
+    return .ok (OrbBin.HarnessProxy.antigravityGrantSetup python agy base grant home model account)
+
+/-- Environment, arguments and model for one turn of `harness` on Core accounts. -/
+def coreAccountsSetup (post : CorePost) (harness model apiUrl stateRoot missionId : String)
+    (harnessBin : String := "") :
+    IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
+  -- `Orb.LaunchAdmission.clientCoreAccountsAvailable`: the router harnesses, and Antigravity on a grant.
+  unless Orb.LaunchAdmission.clientCoreAccountsAvailable harness do
     return .error s!"Core accounts are not available for {harness} on this computer; use Local login."
   let some base := coreRouterBase? apiUrl
     | return .error "Core accounts need an HTTPS connection to Orb Core."
+  if harness == "antigravity" then
+    return ← coreAntigravitySetup post model base stateRoot missionId harnessBin
   match ← mintCoreProxyToken post missionId with
   | .error e => return .error e
   | .ok (tok, _) =>
@@ -4875,7 +4926,8 @@ private def beginCoreClientRunIfSupported
 /-- This turn's Core-accounts setup. Core scopes the token to a mission it knows, so a new
     mission is first recorded on Core (the same sync that would otherwise follow the launch). -/
 private def prepareCoreAccountsTurn
-    (stRef : IO.Ref LocaldState) (cmd missionId harness model apiUrlRaw tokenRaw : String) :
+    (stRef : IO.Ref LocaldState) (cmd missionId harness model apiUrlRaw tokenRaw : String)
+    (harnessBin : String := "") :
     IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
   let apiUrl := apiUrlRaw.trimAscii.toString
   let tok := tokenRaw.trimAscii.toString
@@ -4894,7 +4946,7 @@ private def prepareCoreAccountsTurn
     | none =>
       let h := if st.homeDir.trimAscii.toString.isEmpty then "/tmp" else st.homeDir.trimAscii.toString
       s!"{h}/.orb/core-accounts"
-  coreAccountsSetup (fun path body => postCoreJson st apiUrl tok path body) harness model apiUrl stateRoot missionId
+  coreAccountsSetup (fun path body => postCoreJson st apiUrl tok path body) harness model apiUrl stateRoot missionId harnessBin
 
 /-- A new mission whose Core-accounts setup failed. Once Core shows it, it is recorded there as
     failed (with the reason) instead of staying active; otherwise it is dropped as before. -/
@@ -7727,6 +7779,8 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
 
     let mut effectiveWorkingDir := cwd
     let mut activeSessionId? := sessionId?
+    -- The Core account this turn runs on (Antigravity on Core accounts), shown by the desktop.
+    let mut coreAccount? : Option String := none
     if !binPath.trimAscii.toString.isEmpty && !harness.isEmpty then
       let mut preFields : Array (String × JVal) := #[
         ("harness", .str harness),
@@ -7820,8 +7874,10 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
       }
       let mut proxySetup : OrbBin.HarnessProxy.HarnessProxySetup := {}
       if onCoreAccounts then
-        match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw with
-        | .ok setup => proxySetup := setup
+        match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath with
+        | .ok setup =>
+          proxySetup := setup
+          coreAccount? := setup.account?
         | .error e =>
           if acquiredCoreReceipt then
             let stSettle ← stRef.get
@@ -7832,7 +7888,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
           return .error e
       let turnModel? := if onCoreAccounts then proxySetup.model else (if model.isEmpty then none else some model)
       match ← OrbBin.ClaudeControl.startHarnessTurn
-          mgr targetMissionId harness binPath cwd deliveredPrompt nextGen
+          mgr targetMissionId harness (proxySetup.bin?.getD binPath) cwd deliveredPrompt nextGen
           turnModel? effort? sessionId?
           permMode worktreeMode imgPaths cbs none proxySetup.env proxySetup.args with
       | .error e =>
@@ -7861,6 +7917,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
       if !model.isEmpty then bindFields := bindFields.push ("model", .str model)
       if let some eff := effort? then bindFields := bindFields.push ("effort", .str eff)
       if onCoreAccounts then bindFields := bindFields.push ("accountSource", .str "core")
+      if let some acct := coreAccount? then bindFields := bindFields.push ("coreAccount", .str acct)
       let latestSid? ← do
         if let some s := activeSessionId? then pure (some s)
         else

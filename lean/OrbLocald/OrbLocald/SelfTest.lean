@@ -88,7 +88,7 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
 
   -- Refusals: clear reasons, no Core call when the setup cannot apply, never the token in text.
   callsRef.set #[]
-  let agy ← coreAccountsSetup lend "antigravity" "gemini-3-pro" base root "m-1"
+  let grok ← coreAccountsSetup lend "grok" "grok-5" base root "m-1"
   let plain ← coreAccountsSetup lend "codex" "gpt-6-astra" "http://core.example" root "m-1"
   let noCall := (← callsRef.get).isEmpty
   let missing ← coreAccountsSetup (fakeCore 404 "{\"error\":\"mission_not_found\"}") "codex" "gpt-6-astra" base root "m-1"
@@ -98,10 +98,63 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
     match r with
     | .error e => (e.splitOn needle).length > 1 && (e.splitOn tok).length == 1
     | .ok _ => false
-  let refusalsOk := noCall && isErr agy "Local login" && isErr plain "HTTPS" &&
+  let refusalsOk := noCall && isErr grok "Local login" && isErr plain "HTTPS" &&
     isErr missing "not on Core" && isErr badShape "no model token" && isErr badId "invalid_mission_id"
   total := total + 1
   if (← assertTrue "core_accounts_refusals_are_clear_and_never_carry_the_token" refusalsOk) then passed := passed + 1
+
+  -- Antigravity: a per-turn grant for the account Core chose, `agy` under Core's launcher with
+  -- a private home per mission; the grant only in the environment. On macOS it is refused.
+  let grant := "orb-agy-v1_fedcba9876543210"
+  let bodiesRef ← IO.mkRef (#[] : Array String)
+  let lendAgy : CorePost := fun path body => do
+    callsRef.modify (·.push path)
+    bodiesRef.modify (·.push (renderCompact body))
+    return .ok (201, s!"\{\"token\":\"{grant}\",\"expires_at\":1796132591,\"account_id\":\"acct-b\",\"account_label\":\"b@example.com\",\"model\":\"gemini-4-carbon\"}".toUTF8)
+  callsRef.set #[]
+  let agyBin := "/bin/sh"
+  let ag ← coreAccountsSetup lendAgy "antigravity" "gemini-4-carbon" base root "m-1" agyBin
+  let home := s!"{root}/agy-home/m-1"
+  let homeSt ← OrbBin.PosixExt.statPath home
+  let agyOk :=
+    if System.Platform.isOSX then
+      match ag with | .error e => (e.splitOn "Linux").length > 1 | .ok _ => false
+    else
+      match ag with
+      | .ok s =>
+        envOf s "ORB_NATIVE_ANTIGRAVITY_TOKEN" == some grant &&
+        envOf s "CLOUD_CODE_URL" == some s!"{base}/api/native/antigravity" &&
+        envOf s "ORB_NATIVE_ANTIGRAVITY_HOME" == some home &&
+        homeSt.isDir && (homeSt.mode &&& 0o077) == 0 &&
+        s.args.size == 4 && s.args[0]? == some "-I" && s.args[1]? == some "-c" &&
+        s.args[2]? == some OrbBin.HarnessProxy.antigravityRelayLauncher && s.args[3]? == some agyBin &&
+        (s.bin?.map (·.endsWith "python3")).getD false &&
+        s.account? == some "b@example.com" && s.model == some "gemini-4-carbon" &&
+        !s.args.any (fun a => (a.splitOn grant).length > 1)
+      | .error _ => false
+  let agyCalls ← callsRef.get
+  let agyBodies ← bodiesRef.get
+  total := total + 1
+  if (← assertTrue "core_accounts_antigravity_runs_agy_under_core_launcher_with_its_grant"
+      (agyOk && (System.Platform.isOSX ||
+        (agyCalls == #["/api/control/missions/m-1/antigravity-grant"] &&
+         agyBodies == #["{\"model\":\"gemini-4-carbon\"}"])))) then passed := passed + 1
+
+  -- Every account parked: Core's plain refusal reaches the user, without any secret.
+  let parked ← coreAccountsSetup
+    (fakeCore 409 "{\"error\":\"antigravity_accounts_unavailable\",\"message\":\"Every Antigravity account Orb Core can lend is out of quota.\"}")
+    "antigravity" "gemini-4-carbon" base root "m-1" agyBin
+  let wrongKind ← coreAccountsSetup (fakeCore 201 s!"\{\"token\":\"{tok}\"}") "antigravity" "gemini-4-carbon" base root "m-1" agyBin
+  let parkedOk := System.Platform.isOSX ||
+    ((match parked with
+      | .error e => (e.splitOn "out of quota").length > 1
+      | .ok _ => false) &&
+     (match wrongKind with
+      | .error e => (e.splitOn "no Antigravity grant").length > 1 && (e.splitOn tok).length == 1
+      | .ok _ => false))
+  total := total + 1
+  if (← assertTrue "core_accounts_antigravity_refusal_is_plain_and_a_router_token_is_not_a_grant" parkedOk) then
+    passed := passed + 1
   return (passed, total)
 
 private def runR7aInteractiveToolSlotChecks (assertTrue : String → Bool → IO Bool) : IO (Nat × Nat) := do

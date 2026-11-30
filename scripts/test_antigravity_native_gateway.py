@@ -28,7 +28,7 @@ VENDOR = "daily-cloudcode-pa.googleapis.com"
 NATIVE_PATH = "/api/native/antigravity"
 ACCOUNT = "fixture-account"
 MODELS = {"gemini-4-neon": "MODEL_PLACEHOLDER_M1", "gemini-4-carbon-high": "MODEL_PLACEHOLDER_M2"}
-LAUNCHER = Path(__file__).resolve().parents[1] / "lean/OrbCore/OrbCore/antigravity_native_launch.py"
+LAUNCHER = Path(__file__).resolve().parents[1] / "lean/OrbBin/OrbBin/antigravity_native_launch.py"
 
 
 class Subscription(BaseHTTPRequestHandler):

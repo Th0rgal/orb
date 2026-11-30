@@ -28,6 +28,7 @@ import { absorbGoalPrefix, goalDraft, composerModes, filterSlash, slashQuery, mo
 import { filterSkills, insertSkill, removeSkill, selectedSkillNames, skillPreview, skillQuery, validateSkillSelection, type SkillChoice } from "../skillSlash";
 import { getSkillDelivery } from "../skillsApi";
 import { localInvocableSkills, localBinding, localWorkspace } from "../localAgents";
+import { localAccountSource } from "../localAccounts";
 import { atQuery, browseAttachItems, filterAttach, folderPrefixFromQuery, insertMention, loadAttachItems, mentionedChips, type AttachChip, type AttachItem } from "../attach";
 import { hasOverlay } from "../overlayLayer";
 import { Lightbox } from "../Lightbox";
@@ -503,7 +504,11 @@ export function Composer(p: {
   createEffect(() => {
     if (p.sideQuestion) return;
     const target = harnessTarget();
-    if (target === "local") void refreshLocalAgents(false);
+    if (target === "local") {
+      void refreshLocalAgents(false);
+      // Antigravity on Core accounts offers the models Core's accounts reach.
+      if (localAccountSource("antigravity") === "core") void refreshNodeAntigravityModels("core");
+    }
     else if (target && target !== "side") void refreshNodeAntigravityModels(target);
   });
   const modes = createMemo(() => p.textOnly || p.imagesOnly || p.sideQuestion ? [] : [...composerModes(backend(), p.uploadTarget === "local" ? !!localInstalled().find(h=>h.id===backend())?.plan_supported : !!p.uploadTarget && !!harnessChoices(p.uploadTarget).find(h=>h.backend.id===backend())?.backend.native_plan).filter(item => item.id !== "goal" || !p.goalUnavailable), ...(p.onBtw ? [{id:"btw" as const, section:"Modes" as const,label:"Side question",title:"Ask without interrupting the agent"}] : [])]);
@@ -1007,6 +1012,14 @@ export function Composer(p: {
                 if (first) setHarnessPick({...cur, model: first});
               }
             }} />
+          </Show>
+          <Show when={p.missionId ? localBinding(p.missionId)?.coreAccount : undefined}>
+            {account => <>
+              <span class="picks-sep">·</span>
+              <span class="model under-model" title="The Orb Core account this mission's latest turn ran on">
+                {account()}
+              </span>
+            </>}
           </Show>
           {/* Effort, after harness and model. Only rendered for a harness the
               core actually accepts an effort for — everything else has

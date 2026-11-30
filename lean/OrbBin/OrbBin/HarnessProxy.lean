@@ -19,6 +19,11 @@ structure HarnessProxySetup where
   env   : Array (String × String) := #[]
   args  : Array String := #[]
   model : Option String := none
+  /-- Program to start instead of the harness's own binary; the harness binary is then the
+      last of `args` (Antigravity on a Core grant starts under `antigravityRelayLauncher`). -/
+  bin?  : Option String := none
+  /-- Display name of the Core account this turn runs on, when Core chose one. -/
+  account? : Option String := none
 
 /-- Harnesses that can take Core's router as their model endpoint. Antigravity (`agy`) has no
     base-URL setting, so it is not one of them. -/
@@ -155,5 +160,31 @@ def harnessProxySetupWithHome (harness rawModel proxyBase proxyToken stateRoot m
     | .error e => return .error e
     | .ok home => return .ok { s with env := s.env ++ home }
   return .ok s
+
+/-! ## Antigravity on a Core grant
+
+`agy` takes no base URL or API key, so it cannot use the router above. Instead it runs under
+the launcher Core's native holder uses (`antigravity_native_launch.py`): the launcher writes a
+login into a private home whose only secret is a random loopback nonce, points `agy` at a
+loopback relay (`CLOUD_CODE_URL`), and the relay forwards Cloud Code calls to Core's
+`/api/native/antigravity` with the grant (`orb-agy-v1_…`). Core attaches the chosen account's
+Google token and sends the call through that account's route (its VPN exit, or Direct from
+Core). The Google login never leaves Core. See `docs/ANTIGRAVITY.md` ("Local missions on Core
+accounts"). -/
+
+/-- The launcher, run as `python3 -I -c <launcher> <agy> <agy arguments…>`. -/
+def antigravityRelayLauncher : String := include_str "antigravity_native_launch.py"
+
+/-- Setup for one Antigravity turn on a Core grant: `python` runs the launcher, which starts
+    `agyBin` with `HOME = home`. `coreBase` must be Core's HTTPS origin (the launcher refuses
+    anything else); the grant travels only in `env`. -/
+def antigravityGrantSetup (python agyBin coreBase grant home model account : String) : HarnessProxySetup :=
+  { env := #[("ORB_NATIVE_ANTIGRAVITY_TOKEN", grant),
+             ("CLOUD_CODE_URL", coreBase ++ "/api/native/antigravity"),
+             ("ORB_NATIVE_ANTIGRAVITY_HOME", home)]
+    args := #["-I", "-c", antigravityRelayLauncher, agyBin]
+    model := if model.isEmpty then none else some model
+    bin? := some python
+    account? := if account.isEmpty then none else some account }
 
 end OrbBin.HarnessProxy

@@ -52,7 +52,7 @@ def run(model, consumer=False):
         settings.write_text(json.dumps(provider_settings))
         launch = [binary]
         if consumer:
-            private_launch = Path(__file__).resolve().parents[1] / "lean/OrbCore/OrbCore/antigravity_native_launch.py"
+            private_launch = Path(__file__).resolve().parents[1] / "lean/OrbBin/OrbBin/antigravity_native_launch.py"
             launch = [sys.executable, "-I", str(private_launch), binary]
         receipt = root / "fleet-receipt"
         mcp = root / ".agents/mcp_config.json"
