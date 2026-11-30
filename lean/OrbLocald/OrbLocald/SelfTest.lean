@@ -1964,9 +1964,10 @@ private def runLocalOpenCodeE2eChecks (validTok tmpStateDir : String) : IO (Nat 
     OrbBin.ClaudeControl.resolveOpenCodeModelForLocal (some "opencode/glm-5.3-flash-free") none #["opencode", "orbrouter"] #["opencode/glm-5.3-flash-free"] == some "opencode/glm-5.3-flash-free" &&
     -- Probe fallback: the first probed model belongs to `opencode`, the chain to `orbrouter`.
     OrbBin.ClaudeControl.resolveOpenCodeModelForLocal (some "builtin/smart") (some "opencode/glm-5.3-flash-free") #[] #["opencode/glm-5.3-flash-free", "orbrouter/builtin/smart"] == some "orbrouter/builtin/smart"
-  let ocArgs := OrbBin.ClaudeControl.buildOneShotHarnessArgs "opencode" "/plan - check flags" (some "orbrouter/builtin/fast") none (some "ses_prev") .bypassPermissions #["/tmp/a.png"]
+  let ocInv := OrbBin.ClaudeControl.buildOneShotHarnessInvocation "opencode" "/plan - check flags" (some "orbrouter/builtin/fast") none (some "ses_prev") .bypassPermissions #["/tmp/a.png"]
   let ocArgsOk :=
-    ocArgs == #["run", "--format", "json", "--auto", "--agent", "plan", "--model", "orbrouter/builtin/fast", "--session", "ses_prev", "--file", "/tmp/a.png", "--", "- check flags"]
+    ocInv.args == #["run", "--format", "json", "--auto", "--agent", "plan", "--model", "orbrouter/builtin/fast", "--session", "ses_prev", "--file", "/tmp/a.png"] &&
+    ocInv.stdinPrompt? == some "- check flags"
   let ocErrParsed := OrbBin.ClaudeControl.parseOneShotHarnessEvent "opencode" "{\"type\":\"error\",\"sessionID\":\"ses_err\",\"error\":{\"type\":\"provider.no-route\",\"message\":\"Model unavailable: builtin/fast\"}}"
   let ocErrOk := ocErrParsed.errorMsg? == some "Model unavailable: builtin/fast" && ocErrParsed.sessionId? == some "ses_err"
   let ocSubRes ← dispatchRpcCommand ocRef "local_bindings_subscribe" (.obj #[])

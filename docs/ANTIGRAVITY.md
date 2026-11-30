@@ -220,8 +220,9 @@ a coordinated upgrade.
 
 Orb discovers remote models from the selected node's managed login through
 an authenticated node endpoint; Core and local accounts are not substituted.
-Prompts are limited to 16 KiB before native launch to stay within command-line
-limits, including remote shell escaping. Put larger context in workspace files.
+`agy` reads the prompt from stdin (a piped prompt runs in print mode), never from
+`--print=<prompt>`, so a prompt of any size stays clear of Linux's 128 KiB
+per-argument limit ([specs/harness-prompt-transport.md](specs/harness-prompt-transport.md)).
 
 Core records native launch intent before starting the CLI. An ambiguous attempt
 without a persisted conversation ID requires reconciliation; a proven failure

@@ -5,7 +5,8 @@ argument. The script is carried in UTF-8-safe environment chunks of at most
 96 KiB each, reconstructed with the shell's builtin `printf` into a private
 `mktemp` file, opened on fd 4 and unlinked before execution. Chunk variables
 are unset before `sh` reads the script from fd 4. The descriptor is closed
-before launching the harness. Prompt delivery independently uses fd 3.
+before launching the harness. Prompt delivery independently uses fd 3, which
+every harness reads as stdin ([harness-prompt-transport.md](harness-prompt-transport.md)).
 
 The encoded bundle budget is 1 MiB, not an argv budget. Safe regular UTF-8
 files up to 64 KiB each are included, with SKILL.md files taking priority.
