@@ -66,10 +66,9 @@ def main(binary):
         threading.Thread(target=core.serve_forever, daemon=True).start()
         work = Path(temp)
         sock = work / "privd.sock"
-        env = dict(os.environ, ORB_MAC_TETHER_RUN_DIR=str(work / "journal"),
+        env = dict(PATH=os.environ["PATH"], HOME=str(work), ORB_MAC_TETHER_RUN_DIR=str(work / "journal"),
                    ORB_PRIVD_AUDIT_LOG=str(work / "audit"), ORB_NODE_NAME="fixture",
                    ORB_CORE_API_URL=f"http://127.0.0.1:{core.server_port}")
-        env.pop("ORB_PRIVD_MAC_TETHER_DRY_RUN", None)
 
         def start():
             p = subprocess.Popen([binary, "--socket", str(sock)], env=env)
@@ -145,32 +144,38 @@ def main(binary):
                     run("ping", "-q", "-c1", "-W3", "-I", ip, "10.88.200.1")
                     run(*peer, "ping", "-q", "-c1", "-W3", ip)
 
-                a, stop_a = lease(10)
-                b, stop_b = lease(11)
+                # A legacy lease keeps its original main-table route throughout rollout.
+                run("ip", "link", "add", "wg-macmesh0", "type", "wireguard")
+                run("ip", "addr", "add", "10.88.200.10/32", "dev", "wg-macmesh0")
+                run("ip", "link", "set", "wg-macmesh0", "up")
+                run("ip", "route", "add", "10.88.200.1/32", "dev", "wg-macmesh0")
+                a, stop_a = lease(11)
+                b, stop_b = lease(12)
                 alink, blink = activate(a), activate(b)
                 assert alink != blink and activate(a) == alink
-                reachable("10.88.200.10", alink)
-                reachable("10.88.200.11", blink)
+                reachable("10.88.200.11", alink)
+                reachable("10.88.200.12", blink)
                 assert not call(sock, dict(stop_b, release_proof=stop_a["release_proof"]))["ok"]
                 assert call(sock, stop_a)["ok"]
-                c, _ = lease(10, ttl=8)
+                c, _ = lease(11, ttl=15)
                 clink = activate(c)
                 assert call(sock, stop_a)["ok"]
-                reachable("10.88.200.10", clink)
-                reachable("10.88.200.11", blink)
+                reachable("10.88.200.11", clink)
+                reachable("10.88.200.12", blink)
                 broker.terminate()
                 broker.wait()
                 broker = start()
-                deadline = time.monotonic() + 15
+                deadline = time.monotonic() + 22
                 while time.monotonic() < deadline:
                     if not any(row["ifname"] == clink for row in json.loads(run("ip", "-j", "link"))):
                         break
                     time.sleep(.2)
                 else:
                     raise RuntimeError("restart did not expire the original journaled lease")
-                reachable("10.88.200.11", blink)
+                reachable("10.88.200.12", blink)
                 assert call(sock, stop_b)["ok"]
                 assert run("ip", "-4", "rule", "show", "priority", "18200") == ""
+                assert json.loads(run("ip", "-j", "route", "get", "10.88.200.1"))[0]["dev"] == "wg-macmesh0"
                 assert not call(sock, dict(b, action="mac_tether_up"))["ok"]
             finally:
                 if broker is not None:
