@@ -51,12 +51,19 @@ it("extracts data images without executing clipboard markup", async () => {
 });
 it("reports inaccessible embedded images instead of silently losing them", async () => {
  const {readImagePaste} = await import("../src/imageAttachments");
- await expect(readImagePaste('<img src="cid:missing">', '', [], 1)).rejects.toThrow('bytes');
+ // Reported, never thrown: an unreadable image must not cost the user the rest of the paste.
+ const missing = await readImagePaste('<p>kept</p><img src="cid:missing">', 'kept', [], 1);
+ expect(missing.text).toBe('kept');
+ expect(missing.images).toEqual([]);
+ expect(missing.skipped).toHaveLength(1);
+ expect(missing.skipped[0]).toContain('bytes');
 });
 it("recognizes Proton Mail placeholders from the real clipboard format", async () => {
  const {readImagePaste} = await import("../src/imageAttachments");
  const html = '<div>Before</div><div><span class="proton-image-anchor" data-proton-embedded="embedded-33741" style="max-width: 526px;"></span></div><div>After</div>';
- await expect(readImagePaste(html, 'Before\nAfter', [], 1)).rejects.toThrow('Proton Mail copied a placeholder');
+ const placeholder = await readImagePaste(html, 'Before\nAfter', [], 1);
+ expect(placeholder.text).toBe('Before\nAfter');
+ expect(placeholder.skipped[0]).toContain('Proton Mail copied a placeholder');
  const result = await readImagePaste(html, 'Before\nAfter', [new File(['image'], 'image.png', {type:'image/png'})], 1);
  expect(result.text).toBe('Before\n[Image #1]\nAfter');
  expect(result.images).toHaveLength(1);

@@ -66,6 +66,9 @@ export async function readImagePaste(html: string, plain: string, files: File[],
   doc.querySelectorAll("script,style,template").forEach(node => node.remove());
   const embedded = Array.from(doc.querySelectorAll("img, [data-proton-embedded]"));
   const images: DraftImage[] = [];
+  // Embedded images whose bytes could not be read. The paste still goes through without them:
+  // a web page's unreachable avatar must never cost the user the text they copied.
+  const skipped: string[] = [];
   const remaining = [...files];
   const add = async (file: File) => {
     if (images.length >= IMAGE_COUNT) throw new Error(`Attach up to ${IMAGE_COUNT} images at a time.`);
@@ -80,15 +83,28 @@ export async function readImagePaste(html: string, plain: string, files: File[],
     // Clipboard files accompany cid:/file: images; prefer those bytes when available.
     if (remaining.length) file = remaining.shift();
     else if (/^(data:image\/|https?:\/\/|blob:)/i.test(src)) {
-      const response = await fetch(src, {credentials: "omit", signal: AbortSignal.timeout(10000)});
-      if (!response.ok) throw new Error("Couldn’t read an embedded image. Copy the image itself or attach it separately.");
-      const blob = await response.blob();
-      file = new File([blob], "pasted-image", {type: blob.type});
+      // A remote image is often refused (CORS, offline, timeout): the fetch rejects with a bare
+      // "Load failed". That is a skipped image, not a failed paste.
+      try {
+        const response = await fetch(src, {credentials: "omit", signal: AbortSignal.timeout(10000)});
+        if (response.ok) {
+          const blob = await response.blob();
+          const type = blob.type || (response.headers.get("content-type") ?? "").split(";")[0].trim();
+          if (type.startsWith("image/")) file = new File([blob], "pasted-image", {type});
+        }
+      } catch { /* skipped below */ }
+      if (!file) skipped.push("Couldn’t read an embedded image. Copy the image itself or attach it separately.");
     }
-    if (!file) throw new Error(element.hasAttribute("data-proton-embedded")
-      ? "Proton Mail copied a placeholder instead of the image. Copy the image itself or attach it separately."
-      : "The clipboard didn’t include the embedded image’s bytes. Copy the image itself or attach it separately.");
-    element.replaceWith(doc.createTextNode(await add(file)));
+    if (!file) {
+      if (!/^(data:image\/|https?:\/\/|blob:)/i.test(src)) skipped.push(element.hasAttribute("data-proton-embedded")
+        ? "Proton Mail copied a placeholder instead of the image. Copy the image itself or attach it separately."
+        : "The clipboard didn’t include the embedded image’s bytes. Copy the image itself or attach it separately.");
+      element.remove();
+      continue;
+    }
+    // An embedded image of an unsupported kind or size (an SVG avatar, say) is skipped too.
+    try { element.replaceWith(doc.createTextNode(await add(file))); }
+    catch (e) { skipped.push(e instanceof Error ? e.message : String(e)); element.remove(); }
   }
   const render = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
@@ -97,7 +113,8 @@ export async function readImagePaste(html: string, plain: string, files: File[],
     const content = Array.from(node.childNodes).map(render).join("");
     return /^(P|DIV|LI|TR|H[1-6]|BLOCKQUOTE|PRE)$/.test(node.tagName) ? content + "\n" : content;
   };
-  let text = embedded.length ? render(doc.body).replace(/\n{3,}/g, "\n\n").trim() : plain;
+  // With no image read from the markup, the clipboard's own plain text is the faithful paste.
+  let text = embedded.length && (images.length || !plain) ? render(doc.body).replace(/\n{3,}/g, "\n\n").trim() : plain;
   if (images.length + remaining.length > IMAGE_COUNT) throw new Error(`Attach up to ${IMAGE_COUNT} images at a time.`);
   const trailing = await Promise.all(remaining.map(readImage));
   for (const image of trailing) {
@@ -105,5 +122,5 @@ export async function readImagePaste(html: string, plain: string, files: File[],
     images.push(image);
     text += `${text ? "\n" : ""}[Image #${image.reference}]`;
   }
-  return {text, images};
+  return {text, images, skipped};
 }

@@ -466,6 +466,9 @@ export function Composer(p: {
       setText(value); ta.value = value;
       ta.setSelectionRange(start + next.text.length, start + next.text.length);
       resize();
+      // The text is in; say which images did not come with it.
+      if (next.skipped.length) setImageError(next.skipped.length === 1 ? next.skipped[0]
+        : `${next.skipped.length} embedded images couldn’t be read; the text was pasted without them. Copy an image itself to attach it.`);
     } catch (e) { if (scope === p.scope) setImageError(e instanceof Error ? e.message : String(e)); }
     finally { setReadingImages(false); }
   };
