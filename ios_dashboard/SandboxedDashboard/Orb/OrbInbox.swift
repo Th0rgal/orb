@@ -1456,8 +1456,9 @@ enum OrbInboxModel {
     }
 
     static func resolveMachine(row: OrbRow) -> String {
-        if row.isClientPlacement {
-            return "This computer"
+        // iOS never runs client missions: name the device that does.
+        if let device = OrbRow.clientMachineLabel(row.raw, thisDeviceId: nil, hasLocalBinding: false) {
+            return device
         }
         if row.backend.hasPrefix("cloud_") {
             return OrbStyle.serviceName(row.backend)

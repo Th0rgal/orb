@@ -39,6 +39,8 @@ import { For, Show, createMemo, createEffect, createSignal, onCleanup, onMount }
 import { ErrorNotice } from "./ErrorNotice";
 import { cancelMission, getMission, isClientPlacement, type HarnessChoice, type Mission } from "./api";
 import { machineIdentity, nativeInvoke } from "./clientRuns";
+import { missionClientLabel, runsOnThisDevice } from "./thisDevice";
+import { clientPlacementDevice } from "./missionTree";
 import { localBinding, localRunActive, pollLocal, refreshLocalAgents, stopLocal } from "./localAgents";
 import { setClientMissionStatus } from "./api";
 import { deliverAssistantText } from "./clientLink";
@@ -125,11 +127,13 @@ export function ChangeMachine(p: { mission: Mission; choices: HarnessChoice[]; c
     const inspected = viewSource();
     if (inspected) return inspected.kind === "client" && inspected.id === "unknown" && client ? { kind: "client", id: client } : inspected;
     if (p.mission.machine_transfer?.destination) return p.mission.machine_transfer.destination;
-    if (isClientPlacement(p.mission) || recalledLaunch(p.mission.id)?.nodeId === "local") return { kind: "client", id: client ?? "unknown" };
+    if (runsOnThisDevice(p.mission) || recalledLaunch(p.mission.id)?.nodeId === "local") return { kind: "client", id: client ?? "unknown" };
+    if (isClientPlacement(p.mission)) return { kind: "client", id: clientPlacementDevice(p.mission)?.id ?? "another-device" };
     const node = missionNode(p.mission) ?? recalledRemoteNode() ?? lastMissionNode(p.mission.id);
     return node ? { kind: "node", id: node } : { kind: "core" };
   };
-  const sourceLabel = () => destinations().find(d => sameMachine(d.machine, current()))?.label ?? machineLabel(current());
+  const sourceLabel = () => destinations().find(d => sameMachine(d.machine, current()))?.label ??
+    (current().kind === "client" && !runsOnThisDevice(p.mission) ? missionClientLabel(p.mission) : null) ?? machineLabel(current());
   const running = () => localRunActive(p.mission.id) || ["active", "pending", "running", "starting"].includes(p.mission.status);
   createEffect(() => { const destination = selected()?.machine; if (destination) p.onDestination?.(destination); });
   const destinationChoices = () => selected() && p.choicesFor ? p.choicesFor(selected()!.machine) : p.choices;

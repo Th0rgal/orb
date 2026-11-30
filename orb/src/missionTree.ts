@@ -17,6 +17,36 @@ export function isClientPlacement(
   return mission?.origin === "orb-client" || Boolean(mission?.tags?.includes("placement:client"));
 }
 
+type ClientPlaced = Parameters<typeof isClientPlacement>[0];
+export const CLIENT_DEVICE_TAG = "client-device:";
+export const CLIENT_DEVICE_LABEL_TAG = "client-device-label:";
+export const ANOTHER_DEVICE_LABEL = "Another device";
+
+/** The device that runs a client-placed mission, as Core recorded it
+ * (docs/client-placement-device.md). Null for missions not on a client. */
+export function clientPlacementDevice(mission: ClientPlaced): { id: string | null; label: string | null } | null {
+  if (!isClientPlacement(mission)) return null;
+  const tag = (prefix: string) => mission?.tags?.find(t => t.startsWith(prefix))?.slice(prefix.length).trim() || null;
+  const pk = mission?.placement_kind?.trim() ?? "";
+  const id = (pk.startsWith("client:") ? pk.slice(7).trim() : "") || tag(CLIENT_DEVICE_TAG);
+  return { id: id || null, label: tag(CLIENT_DEVICE_LABEL_TAG) };
+}
+
+/** A client mission runs here when this device holds its local binding or
+ * Core recorded this device's machine id. Legacy missions without an id need the binding. */
+export function isOnThisDevice(mission: ClientPlaced, thisDeviceId: string | null | undefined, hasLocalBinding: boolean): boolean {
+  if (hasLocalBinding) return true;
+  const id = clientPlacementDevice(mission)?.id;
+  return !!id && !!thisDeviceId && id.toLowerCase() === thisDeviceId.trim().toLowerCase();
+}
+
+/** The machine label of a mission that runs on a device, or null when it runs on a server. */
+export function clientMachineLabel(mission: ClientPlaced, thisDeviceId: string | null | undefined, hasLocalBinding: boolean, thisDeviceLabel = "This computer"): string | null {
+  if (isOnThisDevice(mission, thisDeviceId, hasLocalBinding)) return thisDeviceLabel;
+  const device = clientPlacementDevice(mission);
+  return device ? device.label ?? ANOTHER_DEVICE_LABEL : null;
+}
+
 export function isMissionWriter(
   mission: { authority_mode?: string | null } | null | undefined,
 ): boolean {

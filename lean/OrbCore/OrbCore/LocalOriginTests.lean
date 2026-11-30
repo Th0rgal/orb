@@ -52,5 +52,19 @@ def run (root : String) : IO Unit := do
   check (runRows.size == 2 && (runRows[1]!)[0]? == some runId && (runRows[1]!)[1]? == some runId && (runRows[1]!)[2]? == some "terminal" && (runRows[1]!)[3]? == some "client_runner")
     "legacy mission_runs keeps run_id/id in sync and updates terminal state"
   IO.println "PASS local_origin_upsert_on_legacy_schema"
+  -- The mission records which device runs it (`docs/client-placement-device.md`).
+  let cid := "6b0f3c2a-1d2e-4f50-9a8b-7c6d5e4f3a21"
+  let tagsOf (xs : Array OrbBin.Json.JVal) := OrbCore.ResourcesAndSystem.localOriginTagsJson cid xs
+  check (tagsOf #[] == s!"[\"pr-writer\",\"placement:client\",\"client-device:{cid}\"]")
+    "a local mission is tagged with its client's machine id"
+  check (tagsOf #[.str "orb-folder:a", .str "client-device-label:  motorola razr 2025 "] ==
+      s!"[\"pr-writer\",\"placement:client\",\"client-device:{cid}\",\"client-device-label:motorola razr 2025\"]")
+    "the device label is kept, trimmed, and other origin tags are not copied"
+  check (tagsOf #[.str "client-device-label:\u0007   "] == s!"[\"pr-writer\",\"placement:client\",\"client-device:{cid}\"]")
+    "an empty or control-only label is dropped"
+  check ((tagsOf #[.str ("client-device-label:" ++ String.ofList (List.replicate 100 'x'))]).length ==
+      (tagsOf #[]).length + ",\"client-device-label:\"".length + 64)
+    "a long label is cut to 64 characters"
+  IO.println "PASS local_origin_records_client_device"
 
 end OrbCore.LocalOriginTests

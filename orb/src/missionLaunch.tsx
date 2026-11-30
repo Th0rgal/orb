@@ -5,6 +5,7 @@ import { REMOTE_PROXY_HARNESSES } from "./harnesses";
 import { canForceSlot, hasFailureTerminalReason, isQueued, missionActivity, missionPresentation, queueWaitLabel, remoteJobFailed } from "./missionStatus";
 import type { DraftImage } from "./imageAttachments";
 import { remoteContinuation } from "./remoteContinuation";
+import { missionClientLabel } from "./thisDevice";
 import { ErrorNotice, isNonResumableError } from "./ErrorNotice";
 import { Show, Suspense, lazy } from "solid-js";
 import { ApiError, getApiUrl, isClientPlacement, RequestTimeoutError, type Mission, type RemoteLaunchCapability, type RemoteNodesResponse } from "./api";
@@ -55,8 +56,9 @@ export function lastMissionNode(id: string | undefined): string | undefined {
 }
 export function missionDestination(mission: Mission | null, receipt?: LaunchReceipt) {
   const destination = mission?.machine_transfer?.destination;
-  if (destination) return destination.kind === "core" ? "Core" : destination.kind === "client" ? "This computer" : nodeLabel(destination.id);
-  if (isClientPlacement(mission) || receipt?.nodeId === "local") return "This computer";
+  if (destination) return destination.kind === "core" ? "Core" : destination.kind === "client" ? missionClientLabel({ id: mission?.id, placement_kind: `client:${destination.id}` }) ?? "This computer" : nodeLabel(destination.id);
+  if (receipt?.nodeId === "local") return "This computer";
+  if (isClientPlacement(mission)) return missionClientLabel(mission) ?? "This computer";
   // Server-owned remote placement or the accepted selection takes precedence
   // over workspace_name, which can still name the host's bookkeeping workspace.
   const node = missionNode(mission);
