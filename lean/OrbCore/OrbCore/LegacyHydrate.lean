@@ -721,6 +721,7 @@ def hydrateLegacyDataDir
                       rpmLimit? := (cm.fieldNat? "rpm_limit").map Nat.toUInt32
                       tpmLimit? := (cm.fieldNat? "tpm_limit").map Nat.toUInt64
                       maxConcurrency? := (cm.fieldNat? "max_concurrency").map Nat.toUInt32
+                      firstByteTimeoutSecs? := (cm.fieldNat? "first_byte_timeout_secs").map Nat.toUInt32
                     }
                 | none => #[]
               let authFile := (((p.fieldStr? "cli_proxy_auth_file").orElse (fun _ => p.fieldStr? "auth_file")).getD "").trimAscii.toString

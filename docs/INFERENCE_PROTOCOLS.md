@@ -270,6 +270,19 @@ directly in the proxy router (`src/ai_providers.rs`, `src/provider_health.rs`,
      `max_concurrency` (`1..=1024`).
    - Per-model level (`CustomModel`): optional `rpm_limit` (`1..=100_000`),
      `tpm_limit` (`> 0`), and `max_concurrency` (`1..=1024`).
+   - Per-model `first_byte_timeout_secs` (`5..=3600`) is not a pacing limit: it is
+     the longest wait for that model's response head. When it passes, the attempt
+     ends as `upstream_idle_timeout` and the chain moves to its next target. Unset
+     keeps the proxy defaults (20 min shared pre-head budget for streamed calls,
+     10 min for non-streamed ones). Use it for a provider that sometimes stays
+     silent for minutes, and never leave such a provider alone in a chain.
+   - A `429` whose head took 60 s or more, with no `Retry-After` and no quota or
+     cooldown wording, is scored as a transient server failure rather than a rate
+     limit: the account is not cooled down at once and the chain may fail over.
+   - Each row of `proxy_outcomes` keeps the provider's own request id
+     (`upstream_request_id`, from `x-request-id`, `request-id`,
+     `x-oneapi-request-id`, `openai-request-id`, `x-amzn-requestid` or `cf-ray`)
+     so a slow or failed request can be reported to the provider.
    - `GET /api/model-routing/chains/:id/resolve` surfaces both the account-level
      and resolved per-model caps on each chain entry.
 2. **Automatic header learning.**

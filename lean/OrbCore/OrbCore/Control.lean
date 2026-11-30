@@ -954,6 +954,7 @@ def parseChainTargetsJson
                 modelRpmLimit?         := inlineMdlRpm?.orElse (fun _ => matchedModel?.bind (·.rpmLimit?))
                 modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
                 modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
+                firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
                 contextLimit           := inlineContextLimit
                 sourceAccountIds       := #[hp.id]
                 sourceCredentials      := #[(hp.id, cred)]
@@ -980,6 +981,7 @@ def parseChainTargetsJson
                   modelRpmLimit?         := inlineMdlRpm?.orElse (fun _ => matchedModel?.bind (·.rpmLimit?))
                   modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
                   modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
+                  firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
                   contextLimit           := inlineContextLimit
                   sourceAccountIds       := #[hp.id]
                   sourceAccountCaps      := match effAcctConc? with | some c => #[(hp.id, c)] | none => #[]
@@ -996,6 +998,7 @@ def parseChainTargetsJson
                   modelRpmLimit?         := inlineMdlRpm?.orElse (fun _ => matchedModel?.bind (·.rpmLimit?))
                   modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
                   modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
+                  firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
                   contextLimit           := inlineContextLimit
                   sourceAccountIds       := #[hp.id]
                   sourceAccountCaps      := match effAcctConc? with | some c => #[(hp.id, c)] | none => #[]
@@ -1045,6 +1048,7 @@ def parseChainTargetsJson
                 modelRpmLimit?         := inlineMdlRpm?.orElse (fun _ => matchedModel?.bind (·.rpmLimit?))
                 modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
                 modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
+                firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
                 contextLimit           := inlineContextLimit
                 sourceAccountIds       := #[p.id]
                 sourceAccountCaps      := match effAcctConc? with | some c => #[(p.id, c)] | none => #[]
@@ -1061,6 +1065,7 @@ def parseChainTargetsJson
                 modelRpmLimit?         := inlineMdlRpm?.orElse (fun _ => matchedModel?.bind (·.rpmLimit?))
                 modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
                 modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
+                firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
                 contextLimit           := inlineContextLimit
                 sourceAccountIds       := #[p.id]
                 sourceAccountCaps      := match effAcctConc? with | some c => #[(p.id, c)] | none => #[]
@@ -1141,6 +1146,7 @@ def parseChainTargetsJson
             modelRpmLimit?         := inlineMdlRpm?.orElse (fun _ => matchedModel?.bind (·.rpmLimit?))
             modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
             modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
+            firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
             contextLimit          := inlineContextLimit
             sourceAccountIds      := fallbackSourceIds
           }
@@ -1173,6 +1179,7 @@ def parseChainTargetsJson
               modelRpmLimit?         := inlineMdlRpm?.orElse (fun _ => matchedModel?.bind (·.rpmLimit?))
               modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
               modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
+              firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
               contextLimit          := inlineContextLimit
               sourceAccountIds      := fallbackSourceIds
             }
@@ -1189,6 +1196,7 @@ def parseChainTargetsJson
               modelRpmLimit?         := inlineMdlRpm?.orElse (fun _ => matchedModel?.bind (·.rpmLimit?))
               modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
               modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
+              firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
               contextLimit          := inlineContextLimit
               sourceAccountIds      := fallbackSourceIds
             }
@@ -2664,13 +2672,13 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
                    | none => ""
                  let streamEndEpoch ← currentProxyEpoch
                  let streamOid? ← match ← execParamQuery st.store.missionsDb
-                     ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,requested_model,status,http_status,retries,ttft_ms,total_ms,stream,mission_id,owner_user_id) " ++
-                      "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,CAST(NULLIF(?10,'') AS INTEGER),CAST(?11 AS INTEGER),1,?12,?13) RETURNING id;")
+                     ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,requested_model,status,http_status,retries,ttft_ms,total_ms,stream,mission_id,owner_user_id,upstream_request_id) " ++
+                      "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,CAST(NULLIF(?10,'') AS INTEGER),CAST(?11 AS INTEGER),1,?12,?13,?14) RETURNING id;")
                      #[formatEpochIso8601Utc streamEndEpoch, finalRouteChainId,
                        finalProvider, finalAccount, finalModel, rawRequestedModel,
                        streamStatus, toString out.status,
                        toString (finalAttempts - 1), firstChunkParam, toString finalStreamMs,
-                       finalAttrMid, finalProxyOwnerUid] with
+                       finalAttrMid, finalProxyOwnerUid, out.upstreamRequestId] with
                    | .ok rows => pure ((rows[1]?.bind (·[0]?)).filter (!·.isEmpty))
                    | .error _ => pure none
                  if streamStatus == "ok" then
@@ -2692,13 +2700,13 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   | none =>
     let initTtftParam := if out.status ≥ 200 && out.status < 300 then toString observedHeadMs else ""
     let outcomeId? ← match ← execParamQuery st.store.missionsDb
-        ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,requested_model,status,http_status,retries,ttft_ms,total_ms,stream,mission_id,owner_user_id) " ++
-         "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,CAST(NULLIF(?10,'') AS INTEGER),CAST(?11 AS INTEGER),0,?12,?13) RETURNING id;")
+        ("INSERT INTO proxy_outcomes(timestamp,chain_id,provider,account_id,model,requested_model,status,http_status,retries,ttft_ms,total_ms,stream,mission_id,owner_user_id,upstream_request_id) " ++
+         "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,CAST(NULLIF(?10,'') AS INTEGER),CAST(?11 AS INTEGER),0,?12,?13,?14) RETURNING id;")
         #[formatEpochIso8601Utc postAttemptEpoch, finalRouteChainId,
           (servedTarget?.map (·.provider)).getD "", out.selectedAccount, effectiveModel, rawRequestedModel,
           initOutcomeStatus, toString out.status,
           toString (out.attemptsUsed - 1), initTtftParam, toString observedHeadMs,
-          finalAttrMid, finalProxyOwnerUid] with
+          finalAttrMid, finalProxyOwnerUid, out.upstreamRequestId] with
       | .ok rows => pure ((rows[1]?.bind (·[0]?)).filter (!·.isEmpty))
       | .error _ => pure none
     if initOutcomeStatus != "ok" && !out.selectedAccount.isEmpty then

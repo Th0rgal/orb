@@ -46,6 +46,10 @@ structure ProviderTarget where
   modelMaxConcurrency?  : Option UInt32 := none
   /-- Maximum input context accepted by this target, used before cross-target recovery. -/
   contextLimit            : UInt32 := 128000
+  /-- Longest wait for this target's response head. When it passes the attempt ends as
+      `upstream_idle_timeout` and the chain moves to its next target. Unset keeps the proxy
+      defaults (`StreamLimits`). -/
+  firstByteTimeoutMs?     : Option Nat := none
   sidecarCredential? : Option SidecarCredential := none
   /-- Underlying Core provider row IDs that map to this target (including pooled `cliproxyapi:*` targets)
       so per-user `user_provider_prefs` apply to OAuth/sidecar accounts as well as direct API-key accounts. -/
@@ -338,6 +342,9 @@ structure ProxyOutcome where
   firstByteCommitted : Bool := false
   pinnedAccountId    : UInt32 := 0
   verdictCode        : UInt8 := 0
+  /-- The upstream's own request identifier for the answer returned here (`upstreamRequestId`),
+      kept so a slow or failed request can be reported to the provider. -/
+  upstreamRequestId  : String := ""
   /-- Set for a committed 2xx streamed reply: `body` is empty and the pump relays it. -/
   stream?            : Option BodyPump := none
   /-- Mutable metadata updated if recovery opens a different target after headers are sent. -/
@@ -559,6 +566,28 @@ def defaultCooldownBaseSecs (reason : CooldownReason) : UInt64 :=
   | .authFailure => 15
   | .overloaded  => 15
   | .serverError => 15
+
+/-- A head that took at least this long is a slow upstream, not a quick refusal. -/
+def lateUpstreamFailureMs : Nat := 60000
+
+/-- A `429` that arrives after a long wait, with no quota or cooldown wording and no announced
+    retry time, is the provider's gateway giving up on its own upstream (Infistar answers `429`
+    after about five minutes of silence). It says nothing about this account's rate limit, so it is
+    scored as a transient server failure: no immediate cooldown, and the chain may fail over. -/
+def isLateUpstreamRateLimit (status headMs : Nat) (headers : Array (String × String))
+    (body : String) : Bool :=
+  status == 429 && headMs ≥ lateUpstreamFailureMs &&
+    !quotaHint body && !modelCooldownHint body &&
+    (announcedRetryAfterSecs? headers body).isNone
+
+/-- The provider's request identifier from its response headers, bounded and printable. -/
+def upstreamRequestId (headers : Array (String × String)) : String :=
+  let names := #["x-request-id", "request-id", "x-oneapi-request-id", "openai-request-id",
+    "x-amzn-requestid", "cf-ray"]
+  match names.findSome? (fun n => (lookupHeader? headers n).filter (!·.trimAscii.toString.isEmpty)) with
+  | some v =>
+    String.ofList ((v.trimAscii.toString.toList.filter fun c => c.val > 32 && c.val < 127).take 128)
+  | none => ""
 
 def defaultCooldownSecs (reason : CooldownReason) : UInt64 :=
   Orb.Kernel.accountCooldownSecs (defaultCooldownBaseSecs reason) maxCooldownRetryAfterSecs 1
@@ -3046,12 +3075,19 @@ private def openAccountRequest (resolve : ResolveAccountTransport) (target : Pro
     if socksPort?.isSome then return .error "vpn_requires_tls"
     if !isPrivatePlaintextHost host then return .error "plaintext_upstream_disabled"
   if stream then
+    -- A target with its own first-byte limit gives up sooner than the call's shared pre-head budget.
+    let deadline ← match target.firstByteTimeoutMs? with
+      | some ms => do
+        let own := (← IO.monoMsNow) + ms
+        pure (some (match deadline with | some d => Nat.min d own | none => own))
+      | none => pure deadline
     return ← streamingUpstreamRequest tls method host port path headers body
       limits.idleMs limits.totalMs deadline timedOut socksPort?
   if tls then
     -- A non-streamed reply arrives in one piece after the whole generation, so the 30 s transport
-    -- default would cut any upstream slower than that. Wait as long as a streamed call may stay idle.
-    let firstByteMs := (Nat.min (Nat.max 30000 limits.idleMs) 3600000).toUInt32
+    -- default would cut any upstream slower than that. Wait as long as a streamed call may stay idle,
+    -- unless the target sets its own first-byte limit.
+    let firstByteMs := (Nat.min (target.firstByteTimeoutMs?.getD (Nat.max 30000 limits.idleMs)) 3600000).toUInt32
     return (← httpsRequest method host port path headers body (timeoutMs := firstByteMs)
       (socksPort? := socksPort?)).map (·, none)
   return (← loopbackHttpRequest method host port path headers body).map (·, none)
@@ -3396,6 +3432,7 @@ def forwardProxyChain
         }
     else
       let (isTls, host, port, fullPath, reqHdrs, outBody) := upstreamRequest tgt relPath extraHeaders body
+      let attemptStartMs ← IO.monoMsNow
       let respRes : Except String (HttpsResponse × Option BodyPump) ←
         try
           match mockTransport? with
@@ -3574,6 +3611,7 @@ def forwardProxyChain
             headers := safeHdrs
             body := resp.body
             selectedAccount := tgt.accountId
+            upstreamRequestId := upstreamRequestId resp.headers
             attemptsUsed := idx + 1
             firstByteCommitted := nextSlice.firstByteCommitted == 1
             pinnedAccountId := nextSlice.pinnedAccountId
@@ -3582,6 +3620,13 @@ def forwardProxyChain
             streamSelectedAccountRef? := if recoveryPump?.isSome then some streamSelectedAccountRef else none
             streamAttemptsRef? := if recoveryPump?.isSome then some streamAttemptsRef else none
           }
+        -- A `429` that took minutes to arrive is the provider timing out, not this account's rate
+        -- limit: score it as a transient server failure so it neither cools the account down at
+        -- once nor counts as a rate limit when the chain is exhausted.
+        let headMs := (← IO.monoMsNow) - attemptStartMs
+        let lateRateLimit := isLateUpstreamRateLimit resp.status headMs resp.headers respBodyStr
+        let healthStatus := if lateRateLimit then 504 else resp.status
+        let healthBody := if lateRateLimit then "" else respBodyStr
         let upstreamCode := upstreamErrorCode respBodyStr
         failures := failures.push (tgt.provider, tgt.modelId, resp.status, upstreamCode)
         let isCooldownOrQuota := (resp.status == 503 || resp.status == 429) &&
@@ -3598,7 +3643,9 @@ def forwardProxyChain
         if let some evidence := authEvidence? then
           if isAuthRejection resp.status upstreamCode respBodyStr then
             evidence.modify (·.push (tgt.accountId, if upstreamCode.isEmpty then s!"http_{resp.status}" else upstreamCode))
-        if resp.status == 429 then
+        if lateRateLimit then
+          serverErrorCount := serverErrorCount + 1
+        else if resp.status == 429 then
           rateLimitCount := rateLimitCount + 1
         else if resp.status == 402 then
           paymentRequiredCount := paymentRequiredCount + 1
@@ -3608,13 +3655,13 @@ def forwardProxyChain
           clientAuthErrorCount := clientAuthErrorCount + 1
           if bodyIndicatesContextOverflow resp.body then
             hasContextOverflow := true
-        let failCode := providerFailureReasonCode resp.status respBodyStr
+        let failCode := providerFailureReasonCode healthStatus healthBody
         let (nextSlice, vCode, _) ← match healthTracker? with
           | some htr =>
             if failCode == 0 && !isCommitted then
               pure (attemptSlice, ProviderAttemptVerdict.encode .dispatchFresh, [])
             else
-              recordHealthAttempt htr attemptSlice tgt.accountId resp.status resp.headers respBodyStr
+              recordHealthAttempt htr attemptSlice tgt.accountId healthStatus resp.headers healthBody
                 false maxRetriesU32 attemptGen (← currentNowSec) attemptClearSeq?
           | none =>
             let curSec ← currentNowSec
@@ -3628,7 +3675,7 @@ def forwardProxyChain
               attemptGeneration := attemptGen
               nowEpoch := curSec
               nextCooldownEpoch :=
-                match cooldownReasonFor resp.status respBodyStr with
+                match cooldownReasonFor healthStatus healthBody with
                 | some r => curSec + defaultCooldownSecs r
                 | none => 0
             }
@@ -3673,7 +3720,7 @@ def forwardProxyChain
             pinnedAccountId := attemptSlice.pinnedAccountId
             verdictCode := vCode
           }
-        else if !budgetSpent1 && canFailoverUpstream idx n resp.status false then
+        else if !budgetSpent1 && canFailoverUpstream idx n healthStatus false then
           attemptSlice := { attemptSlice with cooldownUntilEpoch := 0 }
           idx := idx + 1
         else if paymentRequiredCount > 0 || failures.size > 1 ||
@@ -3702,6 +3749,7 @@ def forwardProxyChain
             headers := exhaustedHdrs
             body := chainExhaustedBody errCode errMsg failures
             selectedAccount := tgt.accountId
+            upstreamRequestId := upstreamRequestId resp.headers
             attemptsUsed := idx + 1
             exhaustionClass := errCode
             firstByteCommitted := attemptSlice.firstByteCommitted == 1
@@ -3716,6 +3764,7 @@ def forwardProxyChain
             headers := safeHdrs
             body := resp.body
             selectedAccount := tgt.accountId
+            upstreamRequestId := upstreamRequestId resp.headers
             attemptsUsed := idx + 1
             firstByteCommitted := attemptSlice.firstByteCommitted == 1
             pinnedAccountId := attemptSlice.pinnedAccountId
