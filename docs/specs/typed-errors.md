@@ -18,13 +18,19 @@ Code as `API Error: <status> <body>`; an SSE error frame by its message alone. A
 field is lost when the SDK prints only the message. So the code also rides in the message as
 `[orb:<code>]`:
 
-- **Proxy responses.** Every `/v1/*` error response from Core whose body names a registered code
-  (`error.code`, `error.type` or `error` as a string) gets `[orb:<code>]` appended to
-  `error.message` (`Control.lean`, around `handleProxyRequest`). Upstream bodies with unknown
-  codes are left alone.
-- **Stream cuts.** `streamCutErrorFrame` tags `stream_incomplete` / `upstream_idle_timeout`.
-- **Harness drivers.** The Pi driver's "ended before `agent_end`" error carries
+- **Proxy responses.** Every `/v1/*` error response from Core whose `error` object names a
+  registered code (`error.code` or `error.type`) gets `[orb:<code>]` put at the start of
+  `error.message` (`tagProxyErrorResponse` in `Control.lean`). At the start, because harness
+  drivers cut error text to 1000 characters. Orb's own `{"error":"<code>"}` bodies need no tag:
+  the OpenAI SDK prints them as `<status> "<code>"`. Upstream bodies with unknown codes are left
+  alone.
+- **Stream cuts.** `streamCutErrorFrame` starts its message with `[orb:stream_incomplete]` or
+  `[orb:upstream_idle_timeout]`.
+- **Harness drivers.** The Pi driver's "ended before `agent_end`" error starts with
   `[orb:harness_exited]` (`Orb.Kernel.piRpcEndedBeforeAgentEnd`).
+- **End to end.** `ProxyRoutingTests.piFailurePathsEndToEnd` runs each real failure (proxy cut,
+  idle cut, pre-head 504, upstream 503 with no Orb code, Anthropic 529, Pi process death) through
+  the text Pi reports, both Pi event parsers (Core host and node), and the classifier.
 
 ## Classification
 

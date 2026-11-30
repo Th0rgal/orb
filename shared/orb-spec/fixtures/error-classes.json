@@ -2,7 +2,11 @@
   "spec": "docs/specs/typed-errors.md",
   "source": "lean/Orb/ErrorCode.lean (registry), lean/OrbCore/OrbCore/ErrorClass.lean (parser)",
   "tag_format": "[orb:<code>]",
-  "transient_statuses": { "503": "provider_unavailable", "504": "provider_unavailable", "529": "provider_unavailable" },
+  "transient_statuses": {
+    "503": "provider_unavailable",
+    "504": "provider_unavailable",
+    "529": "provider_unavailable"
+  },
   "codes": {
     "stream_incomplete": "transient:stream_incomplete",
     "upstream_idle_timeout": "transient:idle_timeout",
@@ -28,31 +32,132 @@
     "cyber_access_store_unavailable": "permanent"
   },
   "text_cases": [
-    { "name": "new-api 503 no channel (status only)", "text": "503 No available channel for model gemini-4-neon under group default", "expected": "transient:provider_unavailable" },
-    { "name": "Orb exhaustion body, OpenAI SDK prints the bare code", "text": "502 \"server_unavailable\"", "expected": "transient:provider_unavailable" },
-    { "name": "model cooldown", "text": "503 \"model_cooldown\"", "expected": "transient:provider_unavailable" },
-    { "name": "Anthropic overloaded via Claude Code", "text": "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", "expected": "transient:provider_unavailable" },
-    { "name": "idle timeout code beats 504 status", "text": "504 \"upstream_idle_timeout\"", "expected": "transient:idle_timeout" },
-    { "name": "stream cut frame message", "text": "stream_incomplete: upstream stream ended without a finish_reason [orb:stream_incomplete]", "expected": "transient:stream_incomplete" },
-    { "name": "idle cut frame message", "text": "upstream_idle_timeout: the upstream provider stopped sending data before the reply finished [orb:upstream_idle_timeout]", "expected": "transient:idle_timeout" },
-    { "name": "Pi driver exit", "text": "Pi RPC process ended before agent_end [orb:harness_exited]", "expected": "transient:harness_exited" },
-    { "name": "tagged permanent beats 503", "text": "503 No configured provider account can serve model 'x'. It was not rerouted to another model. [orb:no_provider_for_model]", "expected": "permanent" },
-    { "name": "Orb shape-1 permanent", "text": "503 \"skipped_configuration\"", "expected": "permanent" },
-    { "name": "client/auth exhaustion", "text": "502 \"client_or_auth_error\"", "expected": "permanent" },
-    { "name": "Mythos without a marked account", "text": "403 \"no_cyber_access_account\"", "expected": "permanent" },
-    { "name": "context overflow", "text": "400 Prompt exceeds context window [orb:context_length_exceeded]", "expected": "permanent" },
-    { "name": "late 429 rate limit is not retried here", "text": "429 \"rate_limited_or_quota\"", "expected": "permanent" },
-    { "name": "mission error event payload", "text": "{\"message\":\"Transient upstream failure\",\"code\":\"provider_unavailable\",\"retryable\":true}", "expected": "transient:provider_unavailable" },
-    { "name": "phrase alone is not a code", "text": "the server said: overloaded, no available channel, service unavailable", "expected": "none" },
-    { "name": "a number in prose is not a status", "text": "tool failed: wrote 503 lines", "expected": "none" },
-    { "name": "plain tool failure", "text": "tool failed: permission denied", "expected": "none" },
-    { "name": "empty", "text": "", "expected": "none" }
+    {
+      "name": "new-api 503 no channel (status only)",
+      "text": "503 No available channel for model gemini-4-neon under group default",
+      "expected": "transient:provider_unavailable"
+    },
+    {
+      "name": "Orb exhaustion body, OpenAI SDK prints the bare code",
+      "text": "502 \"server_unavailable\"",
+      "expected": "transient:provider_unavailable"
+    },
+    {
+      "name": "model cooldown",
+      "text": "503 \"model_cooldown\"",
+      "expected": "transient:provider_unavailable"
+    },
+    {
+      "name": "Anthropic overloaded via Claude Code",
+      "text": "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}",
+      "expected": "transient:provider_unavailable"
+    },
+    {
+      "name": "idle timeout code beats 504 status",
+      "text": "504 \"upstream_idle_timeout\"",
+      "expected": "transient:idle_timeout"
+    },
+    {
+      "name": "stream cut frame message",
+      "text": "[orb:stream_incomplete] stream_incomplete: upstream stream ended without a finish_reason",
+      "expected": "transient:stream_incomplete"
+    },
+    {
+      "name": "idle cut frame message",
+      "text": "[orb:upstream_idle_timeout] upstream_idle_timeout: the upstream provider stopped sending data before the reply finished",
+      "expected": "transient:idle_timeout"
+    },
+    {
+      "name": "Pi driver exit",
+      "text": "[orb:harness_exited] Pi RPC process ended before agent_end",
+      "expected": "transient:harness_exited"
+    },
+    {
+      "name": "tagged permanent beats 503",
+      "text": "503 [orb:no_provider_for_model] No configured provider account can serve model 'x'. It was not rerouted to another model.",
+      "expected": "permanent"
+    },
+    {
+      "name": "Orb shape-1 permanent",
+      "text": "503 \"skipped_configuration\"",
+      "expected": "permanent"
+    },
+    {
+      "name": "client/auth exhaustion",
+      "text": "502 \"client_or_auth_error\"",
+      "expected": "permanent"
+    },
+    {
+      "name": "Mythos without a marked account",
+      "text": "403 \"no_cyber_access_account\"",
+      "expected": "permanent"
+    },
+    {
+      "name": "context overflow",
+      "text": "400 [orb:context_length_exceeded] Prompt exceeds context window",
+      "expected": "permanent"
+    },
+    {
+      "name": "late 429 rate limit is not retried here",
+      "text": "429 \"rate_limited_or_quota\"",
+      "expected": "permanent"
+    },
+    {
+      "name": "mission error event payload",
+      "text": "{\"message\":\"Transient upstream failure\",\"code\":\"provider_unavailable\",\"retryable\":true}",
+      "expected": "transient:provider_unavailable"
+    },
+    {
+      "name": "phrase alone is not a code",
+      "text": "the server said: overloaded, no available channel, service unavailable",
+      "expected": "none"
+    },
+    {
+      "name": "a number in prose is not a status",
+      "text": "tool failed: wrote 503 lines",
+      "expected": "none"
+    },
+    {
+      "name": "plain tool failure",
+      "text": "tool failed: permission denied",
+      "expected": "none"
+    },
+    {
+      "name": "empty",
+      "text": "",
+      "expected": "none"
+    },
+    {
+      "name": "a tagged message cut to 1000 characters by the harness driver keeps its code",
+      "text": "503 [orb:no_provider_for_model] xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "expected": "permanent"
+    }
   ],
   "tag_body_cases": [
-    { "name": "OpenAI-shaped Orb body gains the tag", "body": "{\"error\":{\"message\":\"No configured provider account can serve model 'x'.\",\"type\":\"service_unavailable\",\"code\":\"no_provider_for_model\"}}", "message": "No configured provider account can serve model 'x'. [orb:no_provider_for_model]" },
-    { "name": "Anthropic overloaded gains the tag", "body": "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}", "message": "Overloaded [orb:overloaded_error]" },
-    { "name": "unregistered code is left alone", "body": "{\"error\":{\"message\":\"No available channel\",\"type\":\"new_api_error\",\"code\":\"\"}}", "message": null },
-    { "name": "Orb shape-1 body already shows its code", "body": "{\"error\":\"server_unavailable\",\"message\":\"All providers failed\"}", "message": null },
-    { "name": "already tagged", "body": "{\"error\":{\"message\":\"x [orb:model_cooldown]\",\"code\":\"model_cooldown\"}}", "message": null }
+    {
+      "name": "OpenAI-shaped Orb body gains the tag",
+      "body": "{\"error\":{\"message\":\"No configured provider account can serve model 'x'.\",\"type\":\"service_unavailable\",\"code\":\"no_provider_for_model\"}}",
+      "message": "[orb:no_provider_for_model] No configured provider account can serve model 'x'."
+    },
+    {
+      "name": "Anthropic overloaded gains the tag",
+      "body": "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}",
+      "message": "[orb:overloaded_error] Overloaded"
+    },
+    {
+      "name": "unregistered code is left alone",
+      "body": "{\"error\":{\"message\":\"No available channel\",\"type\":\"new_api_error\",\"code\":\"\"}}",
+      "message": null
+    },
+    {
+      "name": "Orb shape-1 body already shows its code",
+      "body": "{\"error\":\"server_unavailable\",\"message\":\"All providers failed\"}",
+      "message": null
+    },
+    {
+      "name": "already tagged",
+      "body": "{\"error\":{\"message\":\"x [orb:model_cooldown]\",\"code\":\"model_cooldown\"}}",
+      "message": null
+    }
   ]
 }

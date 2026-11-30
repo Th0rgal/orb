@@ -2164,6 +2164,51 @@ private def infistarDirectRouting (store : CoreStore) (chainsRef : IO.Ref (Array
     s!"without a chain, Infistar's own 503 reaches Pi and is a transient failure: {soloResp.status} {soloMsg}"
   discard <| execParamQuery store.missionsDb "DELETE FROM ai_providers WHERE id='prov-infistar';" #[]
 
+/-- Every failure Pi recovers from (#2358) still reaches turn settlement with its typed code
+    (`docs/specs/typed-errors.md`): the body or frame the proxy really sends, through
+    `tagProxyErrorResponse`, the error text the OpenAI SDK makes of it, Pi's `agent_end` line, both
+    Pi event parsers (Core host: `Harness.stepPiJsonLine`; node: `ClaudeControl.parsePiRpcEvent`,
+    which cut the text to 1000 characters), then the classifier. Pi's process death goes through the
+    driver's own `error` line. -/
+def piFailurePathsEndToEnd : IO Unit := do
+  let tagged := fun (status : Nat) (body : String) =>
+    (String.fromUTF8? (tagProxyErrorResponse { status, body := body.toUTF8 }).body).getD ""
+  let frameMessage := fun (frame : String) =>
+    let json := ((frame.splitOn "data: ").getD 1 "").trimAscii.toString
+    (((OrbBin.Json.parse json).toOption.getD .null).fieldOrNull "error").fieldStr? "message" |>.getD ""
+  let longModel := "".pushn 'm' 1500
+  let cases : Array (String × String × Option OrbCore.Spec.TransientTurnFailureReason) := #[
+    ("proxy mid-stream cut", frameMessage (OrbCore.Proxy.streamCutErrorFrame false), some .streamIncomplete),
+    ("proxy mid-stream idle cut", frameMessage (OrbCore.Proxy.streamCutErrorFrame true), some .idleTimeout),
+    ("pre-head 504 idle timeout", openAiSdkErrorMessage (some 504) (tagged 504 "{\"error\":\"upstream_idle_timeout\"}"), some .idleTimeout),
+    ("chain exhausted 502", openAiSdkErrorMessage (some 502)
+      (tagged 502 (String.fromUTF8? (OrbCore.Proxy.chainExhaustedBody "server_unavailable" "all failed" #[])).get!), some .providerUnavailable),
+    ("upstream 503 with no Orb code (Infistar)", openAiSdkErrorMessage (some 503)
+      (tagged 503 ((String.fromUTF8? (infistarNoChannelBody "gemini-4-neon")).getD "")), some .providerUnavailable),
+    ("Anthropic 529 overloaded", s!"529 {tagged 529 "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}",
+      some .providerUnavailable),
+    ("no provider for a long model id stays permanent after the 1000-character cut", openAiSdkErrorMessage (some 503)
+      (tagged 503 (OrbCore.ProxyModelRouting.noProviderBody longModel)), none)]
+  for (name, sdkMsg, expected) in cases do
+    let agentEnd := renderCompact (.obj #[("type", .str "agent_end"), ("messages", .arr #[.obj #[
+      ("role", .str "assistant"), ("stopReason", .str "error"), ("errorMessage", .str sdkMsg)]])])
+    let coreText := ((OrbCore.Harness.stepPiJsonLine { missionId := "m-pi" } agentEnd).emittedEvents.findSome? fun
+      | .TurnResult _ true msg => some msg
+      | _ => none).getD ""
+    let nodeText := ((OrbBin.ClaudeControl.parsePiRpcEvent agentEnd).errorMsg?).getD ""
+    for (where_, text) in #[("core", coreText), ("node", nodeText)] do
+      check (OrbCore.RemoteDispatch.classifyTransientTurnFailureText? text == expected)
+        s!"Pi path '{name}' ({where_} parser) classifies as {repr expected}: {(text.take 160).toString}"
+  -- Pi's process death: the driver's own error line (`OrbNode.PiRpc`).
+  let death := renderCompact (.obj #[("type", .str "error"), ("error", .obj #[("message", .str Orb.Kernel.piRpcEndedBeforeAgentEnd)])])
+  let deathCore := ((OrbCore.Harness.stepPiJsonLine { missionId := "m-pi" } death).emittedEvents.findSome? fun
+    | .TurnResult _ true msg => some msg
+    | _ => none).getD ""
+  let deathNode := ((OrbBin.ClaudeControl.parsePiRpcEvent death).errorMsg?).getD ""
+  check (OrbCore.RemoteDispatch.classifyTransientTurnFailureText? deathCore == some .harnessExited &&
+      OrbCore.RemoteDispatch.classifyTransientTurnFailureText? deathNode == some .harnessExited)
+    s!"Pi process death is harness_exited on both parsers: {deathCore} | {deathNode}"
+
 /-- The fault upstream (`docs/specs/fault-upstream.md`): off without a key, refuses a wrong key,
     and each model id behaves as documented on every protocol. -/
 def faultUpstreamFixture : IO Unit := do
@@ -2220,6 +2265,7 @@ def faultUpstreamFixture : IO Unit := do
 def run : IO Unit := do
   runStreaming
   faultUpstreamFixture
+  piFailurePathsEndToEnd
   infistarRecoveryFixture
   runStreamingPumpContracts
   r26ProviderDisabledIsTerminal
@@ -2365,7 +2411,7 @@ def run : IO Unit := do
       -- Typed errors: the code also rides in the message, so a harness that prints only the
       -- message keeps it, and turn settlement calls it permanent.
       let sdkMsg := s!"400 {(error.fieldStr? "message").getD ""}"
-      if !(((error.fieldStr? "message").getD "").endsWith "[orb:model_not_found]") ||
+      if !(((error.fieldStr? "message").getD "").startsWith "[orb:model_not_found] ") ||
           OrbCore.ErrorClass.classifyText? sdkMsg != some .permanent then
         failures := failures.push s!"{model}: proxy error message lacks its [orb:model_not_found] tag"
     -- Exercise every saved id and its compatibility spelling, not an allowlist

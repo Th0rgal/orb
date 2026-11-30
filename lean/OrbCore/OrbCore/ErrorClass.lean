@@ -67,8 +67,9 @@ def classifyText? (raw : String) : Option ErrorClass :=
     let codes := taggedCodes raw ++ ((jsonPart? raw rest).map jsonCodes).getD []
     classify status? codes
 
-/-- `error.message` of an error body with `[orb:<code>]` appended, for a body whose code is in the
+/-- `error.message` of an error body with `[orb:<code>]` put first, for a body whose code is in the
     registry, so a harness that prints only the message (OpenAI SDK, Anthropic SDK) keeps the code.
+    First, not last: harness drivers cut error text to 1000 characters.
     `none` leaves the body as it is: not JSON, no registered code, no message string, or already tagged. -/
 def tagErrorBody? (body : String) : Option String :=
   match (parse body).toOption with
@@ -79,7 +80,7 @@ def tagErrorBody? (body : String) : Option String :=
       | some msg =>
         if (msg.splitOn "[orb:").length > 1 then none
         else
-          let ekvs' := ekvs.map fun (k, x) => if k == "message" then (k, .str s!"{msg} {tag code}") else (k, x)
+          let ekvs' := ekvs.map fun (k, x) => if k == "message" then (k, .str s!"{tag code} {msg}") else (k, x)
           some (renderCompact (.obj (kvs.map fun (k, x) => if k == "error" then (k, .obj ekvs') else (k, x))))
       | none => none
     | _, _ => none

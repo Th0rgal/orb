@@ -2742,7 +2742,7 @@ def streamCutErrorFrame (timedOut : Bool) : String :=
       ("stream_incomplete", "stream_incomplete: upstream stream ended without a finish_reason")
   -- The tag carries the code to Core's turn settlement: clients report a stream error frame by
   -- its message alone (`docs/specs/typed-errors.md`).
-  let message := s!"{message} {Orb.ErrorCode.tag code}"
+  let message := s!"{Orb.ErrorCode.tag code} {message}"
   s!"data: \{\"error\":\{\"message\":{jsonEscape message},\"type\":\"upstream_error\",\"code\":{jsonEscape code}}}\n\n"
 
 /-- Tail sent to the client when a streamed reply ends without recovery (`stream_incomplete` or

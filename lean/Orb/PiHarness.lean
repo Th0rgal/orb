@@ -67,7 +67,7 @@ def piRpcIsFenced (s : PiRpcSession) : Bool :=
     final `agent_end`. It carries the typed code `harness_exited` (`Orb.ErrorCode`), which Core's
     turn settlement reads to retry the turn. -/
 def piRpcEndedBeforeAgentEnd : String :=
-  s!"Pi RPC process ended before agent_end {Orb.ErrorCode.tag "harness_exited"}"
+  s!"{Orb.ErrorCode.tag "harness_exited"} Pi RPC process ended before agent_end"
 
 /-- True iff an outcome emits assistant text or tool events downstream. -/
 def piRpcOutcomeEmitsOutput : PiRpcOutcome → Bool
