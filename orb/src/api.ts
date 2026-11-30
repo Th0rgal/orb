@@ -1159,6 +1159,8 @@ export interface CustomModelConfig {
   rpm_limit?: number | null;
   tpm_limit?: number | null;
   max_concurrency?: number | null;
+  /** Longest wait for the model's response head before the chain tries its next target. */
+  first_byte_timeout_secs?: number | null;
 }
 
 export interface AIProvider {
