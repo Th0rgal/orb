@@ -2255,7 +2255,7 @@ def applyLateRemoteCancelFence
     Returns the missions that block (empty when the gate admits): the members of the tree whose
     own status, run, job, stop or claimed turn feeds a refusing input, so a refusal names the
     descendant that actually holds a live job rather than the mission being archived
-    (`docs/specs/harness-transfer-archive.md`, "Who blocks"). `missionId` itself appears only when
+    (`docs/specs/harness-transfer-archive.md`, T5). `missionId` itself appears only when
     its status refuses or it owns one of those rows, or when a read failed and nothing else
     can be named. -/
 def remoteArchiveFenceBlockersUnlocked
@@ -3541,7 +3541,7 @@ def reconcileUncertainRemoteSubmissions
     -- keeps timing out. Do not change their acceptance state on a failed probe.
     discard <| execParamQuery store.missionsDb
       "UPDATE remote_node_jobs SET updated_at=?2 WHERE job_id=?1 AND state='uncertain';" #[jid, nowIso]
-    -- Permanent-loss evidence (`docs/specs/harness-transfer-archive.md`, "Lost receipts"): the
+    -- Permanent-loss evidence (`docs/specs/harness-transfer-archive.md`, T8): the
     -- node is a destroyed/reaped managed VM or unknown to the fleet, so no probe can ever answer
     -- and no delayed POST can still be admitted. Skip the probe and settle the receipt `lost`.
     let gone? ← uncertainReceiptNodeGone? mc? node
@@ -3556,10 +3556,10 @@ def reconcileUncertainRemoteSubmissions
     -- acceptance cannot spend anything.
     let lostReason? : Option String :=
       match gone? with
-      | some r => some r
+      | some reason => some reason
       | none =>
         if probe.toOption.isSome then none
-        else match (cell r 4).trimAscii.toString |> parseIso8601EpochU64? with
+        else match parseIso8601EpochU64? (cell r 4).trimAscii.toString with
           | some created => if nowSec ≥ created + uncertainReceiptUnreachableSecs then some "remote_node_unreachable" else none
           | none => none
     let settleState := if lostReason?.isSome then "lost" else "failed"
