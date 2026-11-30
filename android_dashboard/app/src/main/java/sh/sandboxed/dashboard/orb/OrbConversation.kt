@@ -2013,6 +2013,21 @@ fun OrbConversationPage(
                     if (mode == OrbComposeMode.Goal) tags.add("orb-mode:goal")
                     val cleanFolder = OrbMissionTree.normalizeFolder(initialFolder)
 
+                    // Re-read fleet admission immediately before creating a remote
+                    // mission. The picker can outlive a heartbeat transition, so a
+                    // stale online row must never become a 503 at mission creation.
+                    if (selectedWorkspaceId.isEmpty() && selectedNodeId.isNotEmpty() &&
+                        selectedNodeId != "core" && selectedNodeId != OrbSideSystem.LOCAL_NODE_ID) {
+                        val fleet = core.fetchDict("/api/remote-nodes")
+                        val selected = OrbJSON.dictList(fleet["nodes"])
+                            .firstOrNull { (it["id"] ?: it["node_id"])?.toString() == selectedNodeId }
+                        val status = selected?.get("status")?.toString()?.lowercase()
+                        val cordoned = selected?.get("cordoned") as? Boolean ?: false
+                        if (selected == null || (status != "online" && status != "degraded") || cordoned) {
+                            throw OrbError("${selectedNodeId} is unavailable. Choose an online machine; your draft is kept.")
+                        }
+                    }
+
                     val isCloudService = selectedBackend in setOf("cursor_cloud", "grok_bot", "hermes")
                     val body = if (isCloudService) {
                         val accounts = if (cloudState.cloudAccounts.isNotEmpty()) {
@@ -5725,6 +5740,11 @@ fun OrbAgentPickerSheet(
     val staticFilteredNodes = remember(filteredNodes) {
         filteredNodes.filter { !OrbManagedMachines.isManagedNode(it) }
     }
+
+    fun nodeCanAcceptLaunch(node: OrbRow): Boolean {
+        val status = (node.str("status") ?: "unknown").lowercase()
+        return status == "online" || status == "degraded"
+    }
     val userManagedNodes = remember(filteredNodes, managedOwners) {
         filteredNodes.filter { OrbManagedMachines.isUserManagedNode(it, managedOwners) }
     }
@@ -6100,12 +6120,13 @@ fun OrbAgentPickerSheet(
                                 val nid = node.str("id") ?: node.id
                                 val nName = node.str("display_name", "name") ?: nid
                                 val nStatus = (node.str("status") ?: "online").lowercase()
+                                val selectable = nodeCanAcceptLaunch(node) && node.bool("cordoned") != true
                                 val active = selectedWorkspaceId.isEmpty() && selectedNodeId == nid
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .orbPressClickable {
-                                            if (!locked) {
+                                            if (!locked && selectable) {
                                                 onSelectNodeId(nid, true)
                                                 activeSubPage = null
                                             }
@@ -6114,12 +6135,12 @@ fun OrbAgentPickerSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Icon(deviceIconFor(nName), contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                    Icon(deviceIconFor(nName), contentDescription = null, tint = if (selectable) Color.White else OrbStyle.textMuted, modifier = Modifier.size(20.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(nName, color = Color.White, fontSize = 15.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
+                                        Text(nName, color = if (selectable) Color.White else OrbStyle.textMuted, fontSize = 15.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (nStatus == "online") Color(0xFF4ADE80) else OrbStyle.textMuted))
-                                            Text(nStatus, color = OrbStyle.textMuted, fontSize = 12.sp)
+                                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (selectable) Color(0xFF4ADE80) else Color(0xFFF59E0B)))
+                                            Text(if (node.bool("cordoned") == true) "cordoned" else nStatus, color = OrbStyle.textMuted, fontSize = 12.sp)
                                         }
                                     }
                                     if (active) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
@@ -6167,12 +6188,13 @@ fun OrbAgentPickerSheet(
                                 val nid = node.str("id") ?: node.id
                                 val nName = node.str("display_name", "name") ?: nid
                                 val nStatus = (node.str("status") ?: "online").lowercase()
+                                val selectable = nodeCanAcceptLaunch(node) && node.bool("cordoned") != true
                                 val active = selectedWorkspaceId.isEmpty() && selectedNodeId == nid
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .orbPressClickable {
-                                            if (!locked) {
+                                            if (!locked && selectable) {
                                                 onSelectNodeId(nid, true)
                                                 activeSubPage = null
                                             }
@@ -6181,12 +6203,12 @@ fun OrbAgentPickerSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Icon(Icons.Default.Dns, contentDescription = null, tint = OrbStyle.textSecondary, modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Default.Dns, contentDescription = null, tint = if (selectable) OrbStyle.textSecondary else OrbStyle.textMuted, modifier = Modifier.size(20.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(nName, color = Color.White, fontSize = 15.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
+                                        Text(nName, color = if (selectable) Color.White else OrbStyle.textMuted, fontSize = 15.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium)
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (nStatus == "online") Color(0xFF4ADE80) else OrbStyle.textMuted))
-                                            Text("remote · $nStatus", color = OrbStyle.textMuted, fontSize = 12.sp)
+                                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (selectable) Color(0xFF4ADE80) else Color(0xFFF59E0B)))
+                                            Text("remote · ${if (node.bool("cordoned") == true) "cordoned" else nStatus}", color = OrbStyle.textMuted, fontSize = 12.sp)
                                         }
                                     }
                                     if (active) Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
@@ -6209,7 +6231,7 @@ fun OrbAgentPickerSheet(
                                         .background(if (selectedNodeId == OrbSideSystem.LOCAL_NODE_ID && selectedModel == "ternary-bonsai-2.5-27b") Color(0xFF1A3A2A) else OrbStyle.surface)
                                         .border(1.dp, if (selectedNodeId == OrbSideSystem.LOCAL_NODE_ID && selectedModel == "ternary-bonsai-2.5-27b") Color(0xFF4ADE80) else OrbStyle.border, RoundedCornerShape(12.dp))
                                         .orbPressClickable {
-                                            onSelectBackend("opencode")
+                                            onSelectBackend("pi")
                                             onSelectModel("ternary-bonsai-2.5-27b")
                                             onSelectNodeId(OrbSideSystem.LOCAL_NODE_ID, true)
                                         }

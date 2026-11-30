@@ -1770,7 +1770,12 @@ def buildOneShotHarnessArgs
   else if harness == "pi" then
     let mut args := #["--mode", "json", "-p"]
     if let some m := mdl? then
-      let cleanM := if m.startsWith "orb/" then m else s!"orb/{m}"
+      -- On-device Pi providers own their model namespace.  Prefixing these
+      -- ids with `orb/` silently routes them through Orb's proxy and makes
+      -- local NPU models appear unavailable.  Orb-routed ids keep the
+      -- historical prefix for remote and cloud-backed Pi turns.
+      let isLocalModel := m.startsWith "ternary-bonsai-" || m.startsWith "local/"
+      let cleanM := if isLocalModel || m.startsWith "orb/" then m else s!"orb/{m}"
       args := args ++ #["--model", cleanM]
     if let some e := eff? then
       args := args ++ #["--thinking", e]

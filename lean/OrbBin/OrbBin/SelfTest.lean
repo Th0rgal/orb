@@ -1279,6 +1279,12 @@ def runAllTests : IO UInt32 := do
   assertEq "Antigravity plan mode omits --dangerously-skip-permissions"
     (OrbBin.ClaudeControl.buildOneShotHarnessArgs "antigravity" prompt (some "custom-model") none none .plan)
     #["--model", "custom-model", "--output-format", "stream-json", "--print=" ++ prompt]
+  assertEq "Pi keeps the on-device Bonsai model out of the Orb proxy namespace"
+    (OrbBin.ClaudeControl.buildOneShotHarnessArgs "pi" prompt (some "ternary-bonsai-2.5-27b") none none)
+    #["--mode", "json", "-p", "--model", "ternary-bonsai-2.5-27b", prompt]
+  assertEq "Pi still prefixes Orb-routed models"
+    (OrbBin.ClaudeControl.buildOneShotHarnessArgs "pi" prompt (some "builtin/smart") none none)
+    #["--mode", "json", "-p", "--model", "orb/builtin/smart", prompt]
 
   let agEvent := OrbBin.ClaudeControl.parseOneShotHarnessEvent "antigravity"
   let sid := "a0d4056b-b8c8-476b-937e-e87917513ec0"
