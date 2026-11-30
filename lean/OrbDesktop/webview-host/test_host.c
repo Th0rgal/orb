@@ -32,18 +32,21 @@ static void check(int ok, const char *what) {
     if (!ok) failures++;
 }
 
-/* Pumps until the page has posted a message containing `needle`. */
+static uint8_t *rgba;
+static size_t cap;
+static uint32_t fw, fh;
+
+/* Pumps until the page has posted a message containing `needle`. Frames are consumed meanwhile,
+ * as LeanUI's loop does: WebKit holds rendering, and the input events it dispatches with
+ * rendering updates, until the previous frame is acknowledged. */
 static int wait_msg(LeanUiWvHost *h, const char *needle, double timeout) {
     for (double end = now_s() + timeout; now_s() < end;) {
         if (strstr(inbox, needle)) return 1;
         if (lean_ui_wvh_pump(h, 50, on_msg, NULL) < 0) return 0;
+        lean_ui_wvh_take_frame(h, &rgba, &cap, &fw, &fh);
     }
     return strstr(inbox, needle) != NULL;
 }
-
-static uint8_t *rgba;
-static size_t cap;
-static uint32_t fw, fh;
 
 /* Pumps until a frame of the given size arrives whose pixel (x, y) is close to `want` (RGB). */
 static int wait_frame(LeanUiWvHost *h, uint32_t w, uint32_t ht, uint32_t x, uint32_t y, const uint8_t want[3], double timeout) {
