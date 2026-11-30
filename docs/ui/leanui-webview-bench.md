@@ -31,3 +31,9 @@ Measured on `m2air` (`ORB_LEANUI_GPU=1 --verify-repaint --bench 10`):
 - Added `lean/OrbDesktop/tests/test_leanui_webview.py` verifying the ≤ 220 LOC invariant, zero GTK headers, and `--self-test` execution.
 - **NixOS (`m2air`) finding**: `nixpkgs` provides `libwpe` and `libwpe-fdo` out of the box, but does **not** yet package `wpewebkit` (only `webkitgtk_4_1` / `webkitgtk_6_0`). Packaging `wpewebkit` in `omarchnix` / `orb/nix/` is the next step to activate zero-copy DMA-BUF → Vulkan WebView frames on `m2air` AGX.
 
+
+## Superseded (P1, 2026-11-30)
+
+`lean_ui_webview_wpe.c` and the libwpe/fdo `dlopen` probe are gone. WebKit now runs out of process
+in `orb-webview-host`, built from Orb's own pinned WPE WebKit (`nix/wpewebkit`); see
+[leanui-wpe.md](leanui-wpe.md).

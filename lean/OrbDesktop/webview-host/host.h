@@ -1,0 +1,32 @@
+/* orb-webview-host internals. The host is a separate process linked against the pinned WPE
+ * WebKit (nix/wpewebkit); LeanUI talks to it over lean_ui_webview_proto.h. */
+#ifndef ORB_WEBVIEW_HOST_H
+#define ORB_WEBVIEW_HOST_H
+#include "lean_ui_webview_proto.h"
+#include <stddef.h>
+#include <wpe/webkit.h>
+
+typedef struct {
+    int sock;              /* SOCK_SEQPACKET end shared with LeanUI */
+    GMainLoop *loop;
+    WebKitWebView *web;
+    WPEView *view;
+    WPEBuffer *shown;      /* last frame sent to LeanUI, not yet acknowledged */
+    uint32_t shown_id, next_id;
+    double scale;
+} OrbHost;
+
+extern OrbHost orb_host;
+
+/* host_main.c */
+int orb_host_send(uint32_t type, const void *a, size_t alen, const void *b, size_t blen, int fd);
+
+/* host_view.c */
+int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120);
+void orb_view_resize(uint32_t width, uint32_t height, uint32_t scale120);
+void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mods);
+void orb_view_frame_done(uint32_t id);
+void orb_view_eval(uint32_t id, const char *script);
+void orb_view_post(const char *message);
+
+#endif

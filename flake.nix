@@ -47,16 +47,22 @@
       inherit turbo-lean orb-core orb-desktop-bins;
       sandboxed-sh = orb-core;
       default = orb-core;
-    } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+    } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (let
+      # WPE WebKit (pinned) and its out-of-process host for LeanUI's web view, both from the
+      # pinned `nixpkgs-wpe` set; see nix/wpewebkit/package.nix and docs/ui/leanui-wpe.md.
+      wpePkgs = nixpkgs-wpe.legacyPackages.${pkgs.stdenv.hostPlatform.system};
+      wpewebkit = wpePkgs.callPackage ./nix/wpewebkit/package.nix {};
+    in {
+      inherit wpewebkit;
+      # `nix build .#orb-webview-host.tests.e2e` runs the end-to-end test in the build sandbox.
+      orb-webview-host = wpePkgs.callPackage ./nix/webview-host/package.nix {inherit wpewebkit;};
       # `turbo-lean` must come from the let above: a `rec` set does not reach
       # across `//`, which left this attribute undefined (U4).
-      # WPE WebKit (pinned) for LeanUI's out-of-process web view; see nix/wpewebkit/package.nix.
-      wpewebkit = nixpkgs-wpe.legacyPackages.${pkgs.stdenv.hostPlatform.system}.callPackage ./nix/wpewebkit/package.nix {};
       orb-desktop = pkgs.callPackage ./nix/desktop.nix {
         inherit turbo-lean orb-desktop-bins;
         revision = self.rev or (self.dirtyRev or "local checkout");
       };
-    });
+    }));
 
     devShells = forAllSystems (pkgs: let
       useTurboLeanShims = pkgs.runCommand "orb-use-turbo-lean-shims" {} ''

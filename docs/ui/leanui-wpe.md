@@ -17,7 +17,8 @@ WebKitGTK shell (`linux_shell/`) once it reaches parity.
   (`omarchnix-nix-cache-gra`) and builds and pushes it on dgx-spark when it is not. Dispatch it
   with a bump branch as `orb_ref` to build the bump before merging it. The m2air and every other
   aarch64 machine substitute it; none compiles WebKit. The x86_64-linux build (CI and VM tests)
-  is produced once per pinned version on a lean.ci VM and pushed to the same cache.
+  comes from the same workflow on a GitHub-hosted runner, once per pinned version (a managed VM
+  would have needed the cache's write credentials).
 - **Security bumps.** `.github/workflows/wpewebkit-watch.yml` compares the pin with the newest
   stable release (even minor version) every Monday and opens an issue when it is behind.
 - **Out of process.** WebKit and GLib live in a separate `orb-webview-host` process linked
@@ -54,16 +55,35 @@ Socket protocol (versioned, little-endian messages):
 - The web UI is served from `ORB_UI_ROOT` through a custom URI scheme with the same origin as the
   GTK shell's `tauri://localhost`, which keeps `localStorage`.
 
-`LeanUI.WebView` (from #2288) keeps its Lean API; its current C backend is a placeholder (it
-paints a colour derived from the URL and never creates a WebKit view) and is replaced by the
-socket client in P1.
+`LeanUI.WebView` (from #2288) keeps its Lean API. Since P1 its C backend
+(`lean/OrbDesktop/c/lean_ui_webview.c`) spawns `orb-webview-host` through
+`lean_ui_webview_ipc.c` when the host is installed (`$ORB_WEBVIEW_HOST`, or next to the
+executable), and otherwise keeps the deterministic software stand-in used by `--self-test`.
+
+## P1 as built
+
+- Wire format: `lean/OrbDesktop/c/lean_ui_webview_proto.h`, one `SOCK_SEQPACKET` socketpair, the
+  host's end passed as `--fd 3`. The host says `HELLO(version)` first; LeanUI falls back to software
+  when it does not.
+- Host (`lean/OrbDesktop/webview-host/`): a `WPEDisplayHeadless` whose `WPEViewHeadless`
+  `render_buffer` vfunc is replaced (the class struct is public ABI). Each buffer, SHM or DMA-BUF
+  (`wpe_buffer_import_to_pixels`), is copied into a sealed memfd and sent as a frame;
+  `wpe_view_buffer_rendered`/`released` wait for LeanUI's `FRAME_DONE`, so WebKit never runs
+  ahead of LeanUI. P2 replaces the copy with the DMA-BUF itself.
+- Sizes on the wire are buffer pixels; the host divides by `scale120 / 120` for WebKit's
+  logical sizes and pointer coordinates. Keys are evdev codes, translated with WPE's XKB keymap.
+- Test: `nix build .#orb-webview-host.tests.e2e` runs `test-webview-host` in the build sandbox
+  (no compositor, Mesa llvmpipe, WebKit's bubblewrap off because the Nix sandbox has no user
+  namespaces): page load, pixels, `orbNative` messages, `eval` and its errors,
+  `window.__orbReceive`, click coordinates, typing into a focused input, resize and scale 2.
+  The omarchnix nightly runs it on both architectures.
 
 ## Phases
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
 | P0 | `nix/wpewebkit` (2.54.3) + `nixpkgs-wpe` pin, omarchnix nightly + OVH cache, weekly watch | the aarch64 build is in the OVH cache and MiniBrowser renders a page |
-| P1 | `orb-webview-host`, socket protocol, SHM frames; replace the placeholder backend | CI under headless Weston + lavapipe: load a page, click, type, IME, JS round trip, pixels |
+| P1 | `orb-webview-host`, socket protocol, SHM frames; replace the placeholder backend | `orb-webview-host.tests.e2e` green on aarch64 and x86_64: load a page, click, type, JS round trip, pixels (IME moves to P3 with text-input-v3) |
 | P2 | DMA-BUF import in Vulkan; real `.image` prim | frame timings; pixel delta against the SHM path |
 | P3 | `--leanui-wpe`: native sidebar + web pane, URI scheme, `orb-locald` bootstrap | screenshot parity with the GTK shell; tested on the m2air |
 | P4 | remove the GTK3/WebKitGTK shell after parity | — |
