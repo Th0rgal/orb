@@ -6167,10 +6167,13 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           return .ok (mkJson 404 "{\"error\":\"successor_not_found\"}")
       let nowIso := formatEpochIso8601Utc nowEpochSec
       let blockedRef ← IO.mkRef (#[] : Array String)
-      let fenceArchiveFor (targetId : String) : IO Bool := do
-        if !(← checkRemoteArchiveFenceUnlocked st.store targetId transfer) then return false
-        let some mgr := st.warmMgr? | return true
-        mgr.registration.atomically do
+      -- The missions that block archiving `targetId`: the remote fence names the descendants
+      -- that hold live work; a local harness still running names `targetId` itself.
+      let fenceArchiveFor (targetId : String) : IO (Array String) := do
+        let blockers ← remoteArchiveFenceBlockersUnlocked st.store targetId transfer
+        if !blockers.isEmpty then return blockers
+        let some mgr := st.warmMgr? | return #[]
+        let admitted ← mgr.registration.atomically do
           if (← mgr.stoppingGroupsRef.get).any (·.1 == targetId) then return false
           if (← mgr.activeGroupsRef.get).any (·.1 == targetId) then return false
           if let some (_, entry) := (← mgr.warmProcsRef.get).find? (·.1 == targetId) then
@@ -6178,6 +6181,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
             if (← OrbBin.ClaudeControl.getRunState? mgr targetId).any (!·.done) then return false
           mgr.launchGenerations.modify (·.erase targetId)
           return true
+        return if admitted then #[] else #[targetId]
       match ← setMissionStatusFromClientCascade st.store mid nextStatus nowIso fenceArchiveFor successorId (some blockedRef) with
       | .ok changedIds =>
         if !changedIds.isEmpty then

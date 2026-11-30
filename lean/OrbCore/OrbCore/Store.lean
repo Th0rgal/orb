@@ -3676,7 +3676,8 @@ private def adoptTransferSuccessorUnlocked
 /-- Apply a status chosen by a client (archive, reopen, mark finished) to a mission that is not running.
     When `nextStatus == "acknowledged"`, atomically cascades to all `parent_mission_id` descendants,
     refusing with `mission_running` if the mission or any descendant has a live run or live status;
-    `blockedBy?` then receives the missions that refused.
+    `blockedBy?` then receives the missions that refused. `fenceArchiveFor id` returns the
+    missions that block archiving `id` (empty admits), which may be descendants of `id`.
     A non-empty `successorId` makes it a transfer-archive (`docs/specs/harness-transfer-archive.md`):
     `adoptTransferSuccessorUnlocked` runs first in the same transaction, and conversation forks
     (`fork-of:<parent>`) are neither archived with the mission nor able to block it.
@@ -3684,7 +3685,7 @@ private def adoptTransferSuccessorUnlocked
     Returns the array of mission IDs whose status actually changed. -/
 def setMissionStatusFromClientCascade
     (st : CoreStore) (missionId nextStatus updatedAt : String)
-    (fenceArchiveFor : String → IO Bool := fun _ => pure true)
+    (fenceArchiveFor : String → IO (Array String) := fun _ => pure #[])
     (successorId : String := "")
     (blockedBy? : Option (IO.Ref (Array String)) := none) : IO (Except String (Array String)) :=
   withImmediateTx st.missionsDb do
@@ -3747,8 +3748,9 @@ def setMissionStatusFromClientCascade
           return .error "mission_running"
         if toArchive.isEmpty then return .ok #[]
         for id in toArchive do
-          if !(← fenceArchiveFor id) then
-            if let some ref := blockedBy? then ref.set #[id]
+          let fenced ← fenceArchiveFor id
+          if !fenced.isEmpty then
+            if let some ref := blockedBy? then ref.set fenced
             return .error "mission_running"
         for id in toArchive do
           let upd ← execParamQueryUnlocked st.missionsDb
@@ -3764,7 +3766,8 @@ def setMissionStatusFromClientCascade
 def setMissionStatusFromClient
     (st : CoreStore) (missionId nextStatus updatedAt : String)
     (fenceArchive : IO Bool := pure true) : IO (Except String Bool) := do
-  match ← setMissionStatusFromClientCascade st missionId nextStatus updatedAt (fun _ => fenceArchive) with
+  match ← setMissionStatusFromClientCascade st missionId nextStatus updatedAt
+      (fun id => do return if ← fenceArchive then #[] else #[id]) with
   | .error e => return .error e
   | .ok changed => return .ok (!changed.isEmpty)
 

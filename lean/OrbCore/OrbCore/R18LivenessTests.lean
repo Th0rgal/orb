@@ -1802,6 +1802,121 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
       s!"reopening the archived source clears its transfer supersession (got {stReopen})"
   finally closeCoreStore store
 
+/-- Transfer-archive blocked by a receipt nobody settles (`docs/specs/harness-transfer-archive.md`,
+    T5 and T8), replaying production (30 Nov 2026): a worker of the source is dispatched to a
+    managed VM, the turn is left `uncertain`, the VM is destroyed, and the periodic reconcile
+    kept probing the gone node forever while the archive blamed the source. -/
+def testTransferArchiveLostReceipt (root : String) : IO Unit := do
+  IO.FS.createDirAll root
+  let .ok store ← openCoreStore s!"{root}/core"
+    | throw (IO.userError "r18 liveness: open lost-receipt store")
+  let .ok mc ← openManagedComputeStore s!"{root}/managed.db"
+    | throw (IO.userError "r18 liveness: open lost-receipt managed store")
+  try
+    let (app, adminId, jwt) ← mkTestApp store root (mc? := some mc)
+    let sup ← newRemoteJobSupervisor "r18-lost-receipt" false
+    discard <| fenceInterruptedRemoteSubmissions store
+    let db := store.missionsDb
+    let exec (sql : String) (params : Array String) : IO Unit := do
+      discard <| require (← execParamQuery db sql params)
+    let execMc (sql : String) : IO Unit := do
+      discard <| require (← execParamQuery mc.db sql #[])
+    let cellOf (sql : String) : IO String := queryCell db sql
+    let now ← coreEpochSec
+    let nowIso := formatEpochIso8601Utc now
+    let machineSql (id owner : String) : String :=
+      "INSERT INTO managed_machines(id,sandbox_name,provider,size,status,owner_mission,ttl_minutes,spent_cents," ++
+      "cordoned,node_boot_epoch,deletable_at_sec,owner_kind,requested_by_mission_id,phase_code,active_compute_eligible,provider_id) " ++
+      s!"VALUES('{id}','{id}','leanci','small','ready','{owner}',60,0,0,1,0,'mission','{owner}',1,1,'leanci-{id}');"
+    for (id, status) in #[("l-src", "cancelled"), ("l-dst", "active"), ("l-wkr", "active"), ("l-stray", "active")] do
+      missionSql db id status "managed" 1
+    exec "UPDATE missions SET owner_user_id=?1 WHERE id LIKE 'l-%';" #[adminId]
+    exec "UPDATE missions SET parent_mission_id='l-src' WHERE id IN ('l-dst','l-wkr');" #[]
+    exec "UPDATE missions SET parent_mission_id='l-wkr' WHERE id='l-stray';" #[]
+    exec "UPDATE missions SET tags=?1 WHERE id='l-dst';" #["[\"forked-from:l-src\",\"fork-of:l-src\"]"]
+    addRun db "l-dst-run" "l-dst" "1" "running"
+    execMc (machineSql "l-vm" "l-wkr")
+    -- The worker's POST never got a durable answer: Core keeps its claim `uncertain`, with a
+    -- submission lease far in the future. The worker is interrupted afterwards.
+    let payload := s!"\{\"backend\":\"opencode\",\"submit_lease_expires\":{now + 3600},\"proxy_token_sha256\":\"\"}"
+    let addJob (job mission node : String) : IO Unit :=
+      exec ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) " ++
+        "VALUES(?1,?2,?3,'uncertain',?4,?5,?5);") #[job, mission, node, payload, nowIso]
+    addJob "l-job" "l-wkr" "managed-l-vm"
+    exec "UPDATE missions SET status='interrupted' WHERE id IN ('l-wkr','l-stray');" #[]
+    let reconcile := fun (t : UInt64) =>
+      reconcileUncertainRemoteSubmissions store (some mc) none none sup root false (some t)
+    -- While the VM exists a failed probe is not evidence: the claim stays `uncertain`.
+    discard <| reconcile (now + 60)
+    check ((← cellOf "SELECT state FROM remote_node_jobs WHERE job_id='l-job';") == "uncertain")
+      "an unanswered probe of a live managed VM keeps the receipt uncertain"
+    let statusPath := "/api/control/missions/l-src/status"
+    let transfer := "{\"status\":\"acknowledged\",\"successor_mission_id\":\"l-dst\"}"
+    -- The refusal names the worker that holds the receipt, not the stopped source.
+    let (stBlocked, bodyBlocked) ← sendRest app jwt "POST" statusPath transfer
+    check (stBlocked == 409 && bodyBlocked.contains "mission_running" &&
+        bodyBlocked.contains "\"blocking_mission_ids\":[\"l-wkr\"]" &&
+        bodyBlocked.contains "\"blocking_count\":1" && bodyBlocked.contains "\"source_blocking\":false")
+      s!"a refused archive names the descendant holding the uncertain job (got {stBlocked}: {bodyBlocked})"
+    check ((← cellOf "SELECT status||'|'||COALESCE(superseded_by_mission_id,'') FROM missions WHERE id='l-src';") == "cancelled|")
+      "the refused archive leaves the source unchanged"
+    -- The provider destroys the VM. The next periodic reconcile settles the receipt `lost`
+    -- without probing and without waiting for its lease.
+    execMc "UPDATE managed_machines SET status='destroyed',phase_code=3,active_compute_eligible=0 WHERE id='l-vm';"
+    discard <| reconcile (now + 90)
+    check ((← cellOf "SELECT state FROM remote_node_jobs WHERE job_id='l-job';") == "lost")
+      "an uncertain receipt on a destroyed managed VM is settled lost"
+    let receipt ← cellOf
+      "SELECT payload FROM mission_events WHERE mission_id='l-wkr' AND event_type='recovery_receipt' ORDER BY id DESC LIMIT 1;"
+    check (receipt.contains "\"kind\":\"remote_job_lost\"" && receipt.contains "\"job_id\":\"l-job\"" &&
+        receipt.contains "\"reason\":\"managed_worker_lost\"")
+      s!"the owning mission records a lost-job receipt (got {receipt})"
+    let (stOk, bodyOk) ← sendRest app jwt "POST" statusPath transfer
+    check (stOk == 200) s!"transfer-archive succeeds once the gone node's receipt is lost (got {stOk}: {bodyOk})"
+    check ((← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='l-src';") == "acknowledged|l-dst" &&
+        (← cellOf "SELECT status FROM missions WHERE id='l-wkr';") == "acknowledged" &&
+        (← cellOf "SELECT status FROM missions WHERE id='l-dst';") == "active")
+      "the source and its settled worker are archived; the destination keeps running"
+    -- Blame reaches below the direct children, and only the source's own work blames it.
+    for (id, status) in #[("b-src", "interrupted"), ("b-mid", "completed"), ("b-leaf", "completed")] do
+      missionSql db id status "managed" 1
+    exec "UPDATE missions SET owner_user_id=?1 WHERE id LIKE 'b-%';" #[adminId]
+    exec "UPDATE missions SET parent_mission_id='b-src' WHERE id='b-mid';" #[]
+    exec "UPDATE missions SET parent_mission_id='b-mid' WHERE id='b-leaf';" #[]
+    exec ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,created_at,updated_at) " ++
+      "VALUES('b-job','b-leaf','lagash','cancel_requested',?1,?1);") #[nowIso]
+    let archiveB : IO (Nat × String) :=
+      sendRest app jwt "POST" "/api/control/missions/b-src/status" "{\"status\":\"acknowledged\"}"
+    let (stLeaf, bodyLeaf) ← archiveB
+    check (stLeaf == 409 && bodyLeaf.contains "\"blocking_mission_ids\":[\"b-leaf\"]" &&
+        bodyLeaf.contains "\"source_blocking\":false")
+      s!"a grandchild's unreaped stop blames the grandchild (got {stLeaf}: {bodyLeaf})"
+    exec ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,created_at,updated_at) " ++
+      "VALUES('b-own','b-src','lagash','submitting',?1,?1);") #[nowIso]
+    let (stOwn, bodyOwn) ← archiveB
+    check (stOwn == 409 && bodyOwn.contains "\"b-src\"" && bodyOwn.contains "\"b-leaf\"" &&
+        bodyOwn.contains "\"blocking_count\":2" && bodyOwn.contains "\"source_blocking\":true")
+      s!"the source's own pending submission blames the source too (got {stOwn}: {bodyOwn})"
+    -- A node known to neither the roster nor `managed_machines` is gone as well; a known node
+    -- that stays unprobeable past the window is settled lost, and the active owner interrupted.
+    for id in #["u-ghost", "u-slow"] do
+      missionSql db id "active" "managed" 1
+    execMc (machineSql "u-vm" "u-slow")
+    addJob "u-ghost-job" "u-ghost" "managed-u-missing"
+    addJob "u-slow-job" "u-slow" "managed-u-vm"
+    discard <| reconcile (now + 120)
+    check ((← cellOf "SELECT state FROM remote_node_jobs WHERE job_id='u-ghost-job';") == "lost" &&
+        (← cellOf "SELECT status||'|'||terminal_reason FROM missions WHERE id='u-ghost';") == "interrupted|remote_node_unknown")
+      "a receipt on a node unknown to the fleet is settled lost and its owner interrupted"
+    check ((← cellOf "SELECT state FROM remote_node_jobs WHERE job_id='u-slow-job';") == "uncertain")
+      "a recently submitted receipt on an unprobeable known node stays uncertain"
+    discard <| reconcile (now + uncertainReceiptUnreachableSecs + 1)
+    check ((← cellOf "SELECT state FROM remote_node_jobs WHERE job_id='u-slow-job';") == "lost" &&
+        (← cellOf "SELECT status||'|'||terminal_reason FROM missions WHERE id='u-slow';") == "interrupted|remote_node_unreachable")
+      "a receipt still unprobeable past the window is settled lost"
+  finally
+    closeCoreStore store
+
 /-- Run the complete R18 runtime liveness deterministic test suite across all 16 items. -/
 def runAll (root : String) : IO Unit := do
   recoveryAndOrphanReaping s!"{root}/r18-recovery"
@@ -1813,6 +1928,7 @@ def runAll (root : String) : IO Unit := do
   testMcpAndQueueContracts s!"{root}/r18-mcp-queue"
   testCategoryC2LifecycleFencing s!"{root}/r18-c2-fencing"
   testTransferArchiveSuccessor s!"{root}/r18-transfer-archive"
+  testTransferArchiveLostReceipt s!"{root}/r18-transfer-lost-receipt"
   IO.println "[PASS] R18LivenessTests: all 16 R18 runtime liveness checks passed"
 
 end OrbCore.R18LivenessTests

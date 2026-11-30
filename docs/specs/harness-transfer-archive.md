@@ -26,6 +26,19 @@ the destination, stored as a child, was live, (b) worker children were live,
 (c) the source had been re-woken. Had it not refused, it would have archived
 the destination with the source.
 
+### Second failure: a receipt nobody settles (30 Nov 2026)
+
+After the fix below, archiving `cd03d8bd` still answered `409 mission_running`
+with `blocking_mission_ids: ["cd03d8bd"]` and `source_blocking: true`, though
+the source was `cancelled` and nothing in its tree was busy or had an open run.
+The real blocker was descendant worker `c47bb334` (`interrupted`): its remote
+job `02de78b4` sat in `uncertain` on managed VM `managed-8c7e1209`, which leanci
+had already destroyed. Every 30 s `reconcileUncertainRemoteSubmissions`
+rotated the row's `updated_at`, probed the gone node, got a transport error and
+left the receipt `uncertain`, forever. The archive fence counts an `uncertain`
+job anywhere in the tree as a pending accepted turn, and the cascade blamed the
+mission being archived instead of the one holding the job.
+
 ## Rules
 
 **T1. A transfer-archive names its successor.** The client sends
@@ -78,7 +91,15 @@ stopped, and is archived together.
 `error` and `message` and adds `blocking_mission_ids` (at most 20),
 `blocking_count` and `source_blocking`. This holds for plain archives too.
 
-**T6. The client stops a re-woken source and retries once.** Before the
+A blocker is the mission that holds the live work, not the mission whose
+archive walk found it: `blocking_mission_ids` lists each member of the tree
+whose own status, open run, remote job (live, `cancel_requested`, `submitting`
+or `uncertain`) or claimed queued turn refuses the fence, and
+`source_blocking` is `true` only when the source itself is one of them. A
+local harness still running blames the mission it runs for. Only a failed read
+falls back to naming the mission being archived.
+
+**T6. The client stops**T6. The client stops a re-woken source and retries once.** Before the
 archive the client stops the source if it is running again. If Core still
 answers `409 mission_running`, it stops the source again and repeats the
 archive once. A second refusal is shown as text built from T5
@@ -91,14 +112,49 @@ source back to a non-archived status clears a `superseded_by_mission_id` that
 points at one of its own forks, so the conversation can be resumed and shows
 in the sidebar again. Its workers and wake-ups stay with the successor.
 
+**T8. A receipt whose node is gone is settled `lost`.** An `uncertain` (or,
+at startup, `submitting`) row of `remote_node_jobs` is Core's claim that a node
+may have accepted a turn (`FLT-05`): it blocks archives until a probe of
+`GET /jobs/:id` settles it. When no probe can ever answer, the periodic
+reconcile settles it `lost` instead of probing:
+
+- the node is a managed machine its provider confirmed gone: `destroyed`
+  (`phase_code = 3`), or a completed expiration of the current boot and
+  provider id observed `reaped`/`deleted`/`destroyed`/`absent`, with no
+  pending resume intent (`verifiedManagedWorkerLoss`, the same evidence the
+  job poller uses for running jobs) → reason `managed_worker_lost`;
+- the node is in neither the static roster nor `managed_machines`
+  → `remote_node_unknown`. A non-`managed-` id is judged only while a static
+  roster is loaded; a failed read is never evidence;
+- the node still fails every probe transport-wise 24 h after the receipt was
+  created (`uncertainReceiptUnreachableSecs`), long after any submission lease
+  → `remote_node_unreachable`.
+
+Settling uses the same branches as an authoritative `job not found` (ordinary,
+Goal, completed-Goal and wake-up receipts, without waiting for their leases,
+which a gone node can no longer honour), but writes `lost` instead of
+`failed`, revokes the turn's proxy token, closes the `remote_jobs` ledger row
+and appends a `recovery_receipt` event (`kind: remote_job_lost`, `job_id`,
+`node_id`, `reason`) to the owning mission. A still-`active` owner whose
+receipt was its last live job becomes `interrupted` with that reason. `lost`
+is terminal everywhere Core reads job state, so the archive fence then admits.
+`uncertain → lost` is a Core ledger transition: the node-side `RemoteJobLedger`
+(`SM-20`, `Orb.ManagedNode`) has no `lost` phase and is not consulted, since
+there is no node left to hold that ledger.
+
+## Where it lives
 ## Where it lives
 
 - Core: `setMissionStatusFromClientCascade` and `adoptTransferSuccessorUnlocked`
   (`lean/OrbCore/OrbCore/Store.lean`), `checkRemoteArchiveFenceUnlocked`
   (`RemoteDispatch.lean`), the status handler (`Control.lean`). The pure fence
-  `Orb.LifecycleEffectFence.admitArchiveFence` and the kernel are unchanged.
-- Test replaying the order above: `testTransferArchiveSuccessor`
-  (`lean/OrbCore/OrbCore/R18LivenessTests.lean`).
+  `Orb.LifecycleEffectFence.admitArchiveFence` and the kernel are unchanged;
+  `remoteArchiveFenceBlockersUnlocked` (`RemoteDispatch.lean`) names the
+  blockers. Lost receipts: `reconcileUncertainRemoteSubmissions` and
+  `uncertainReceiptNodeGone?` (`RemoteDispatch.lean`), run every
+  `SANDBOXED_NODE_API_MONITOR_INTERVAL_MS` (30 s) from `Control.lean`.
+- Tests replaying the orders above: `testTransferArchiveSuccessor` and
+  `testTransferArchiveLostReceipt` (`lean/OrbCore/OrbCore/R18LivenessTests.lean`).
 - Desktop: `archiveReplacedSource`, `transferArchiveRefusal`
   (`orb/src/forkTransfer.ts`), `archiveMission(id, successorId)`
   (`orb/src/api.ts`); tests `orb/tests/transfer-archive.test.ts`.
