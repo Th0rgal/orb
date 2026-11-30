@@ -17,8 +17,10 @@ struct OrbConnectionIssue: Equatable {
 }
 
 enum OrbConnection {
-    static let defaultBaseURL = "https://agent-backend.thomas.md"
+    static let defaultBaseURL = "https://orbcore.thomas.md"
     static let orbcoreBaseURL = "https://orbcore.thomas.md"
+    /// Cloudflare edge alias of the same instance: a failover candidate, never the default (mirrors Android).
+    static let cloudflareEdgeBaseURL = "https://agent-backend.thomas.md"
     static let knownDirectBaseURL = "https://agent-backend.nico-best-pc-ever.ovh"
 
     static func normalize(_ url: String) -> String {
@@ -28,19 +30,19 @@ enum OrbConnection {
     }
 
     /// Ordered candidate origins for 3-way Edge-diverse multi-path failover (mirrors Desktop/Tauri/Android).
-    /// Prefers Cloudflare Edge BBR (`defaultBaseURL`) before direct OVH (`knownDirectBaseURL`) so lossy/high-RTT
+    /// Prefers Cloudflare Edge BBR (`cloudflareEdgeBaseURL`) before direct OVH (`knownDirectBaseURL`) so lossy/high-RTT
     /// Wi-Fi or cellular links avoid transatlantic CUBIC collapse when `orbcore` degrades.
     static func candidateEndpoints(for primary: String) -> [String] {
         let clean = normalize(primary)
         guard !clean.isEmpty else { return [] }
         let lower = clean.lowercased()
         if lower == orbcoreBaseURL {
-            return [clean, defaultBaseURL, knownDirectBaseURL]
+            return [clean, cloudflareEdgeBaseURL, knownDirectBaseURL]
         }
         if lower == knownDirectBaseURL {
-            return [clean, defaultBaseURL, orbcoreBaseURL]
+            return [clean, cloudflareEdgeBaseURL, orbcoreBaseURL]
         }
-        if lower == defaultBaseURL {
+        if lower == cloudflareEdgeBaseURL {
             return [clean, orbcoreBaseURL, knownDirectBaseURL]
         }
         // Dev and custom instances never share credentials or writes with prod.

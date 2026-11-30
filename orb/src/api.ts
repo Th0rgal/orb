@@ -64,8 +64,11 @@ export {
 
 const URL_KEY = "orb.apiUrl";
 const JWT_KEY = "orb.jwt";
-const DEFAULT_URL = "https://agent-backend.thomas.md";
 const ORBCORE_URL = "https://orbcore.thomas.md";
+/** The default Core origin for a fresh install (same as Android `DEFAULT_BASE_URL`). */
+const DEFAULT_URL = ORBCORE_URL;
+/** Cloudflare edge alias of the same instance; a failover candidate, never the default. */
+const CLOUDFLARE_EDGE_URL = "https://agent-backend.thomas.md";
 const KNOWN_DIRECT_URL = "https://agent-backend.nico-best-pc-ever.ovh";
 const ENDPOINT_COOLDOWN_MS = 20_000;
 const DELTA_CURSOR_OVERLAP_MS = 2_000;
@@ -81,12 +84,12 @@ export function candidateApiUrls(primary = getApiUrl()): string[] {
   if (!clean) return [];
   const lower = clean.toLowerCase();
   if (lower === ORBCORE_URL) {
-    return [clean, DEFAULT_URL, KNOWN_DIRECT_URL];
+    return [clean, CLOUDFLARE_EDGE_URL, KNOWN_DIRECT_URL];
   }
   if (lower === KNOWN_DIRECT_URL) {
-    return [clean, DEFAULT_URL, ORBCORE_URL];
+    return [clean, CLOUDFLARE_EDGE_URL, ORBCORE_URL];
   }
-  if (lower === DEFAULT_URL) {
+  if (lower === CLOUDFLARE_EDGE_URL) {
     return [clean, ORBCORE_URL, KNOWN_DIRECT_URL];
   }
   // Only the aliases above identify the same instance. Dev and custom hosts

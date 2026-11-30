@@ -1952,7 +1952,7 @@ struct OrbTransportEpochState: Equatable, Sendable {
 
     static func classifyEndpoint(_ url: String) -> Int {
         let lower = OrbConnection.normalize(url).lowercased()
-        if lower == OrbConnection.defaultBaseURL { return 0 }
+        if lower == OrbConnection.cloudflareEdgeBaseURL { return 0 }
         if lower == OrbConnection.orbcoreBaseURL { return 1 }
         if lower == OrbConnection.knownDirectBaseURL { return 2 }
         return 3
