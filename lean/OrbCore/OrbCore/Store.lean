@@ -4852,7 +4852,7 @@ def resolveNativeAntigravityToken? (st : CoreStore) (token : String) (now : UInt
 /-- A grant for one Antigravity turn of a mission placed on the user's computer (client
     placement, `POST /api/control/missions/:id/antigravity-grant`). It names no job and does
     not bind the conversation to an account: each turn gets a fresh grant on the account Core
-    chooses then (`RemoteDispatch.chooseAntigravityAccountDetailed`), so an exhausted or parked
+    chooses then (`Orb.LaunchAdmission.antigravityClientRoute`), so an exhausted or parked
     account is replaced on the next turn. Minting one revokes the mission's earlier local
     grants, so at most one is live per mission. -/
 def mintLocalAntigravityGrant (st : CoreStore) (mission owner account model : String)

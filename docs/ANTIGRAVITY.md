@@ -80,8 +80,9 @@ answers `403 local_antigravity_disabled` and the relay refuses local grants.
    `POST /api/control/missions/:id/antigravity-grant` with `{"model": …}`.
    Core accepts only the caller's own mission whose placement is `client` and
    whose backend is `antigravity`.
-2. Core chooses the account with `RemoteDispatch.chooseAntigravityAccountDetailed`,
-   the same rule as Core-host and node turns (`chooseAntigravityAccount?`):
+2. Core chooses the account with `Orb.LaunchAdmission.antigravityClientRoute`
+   (`chooseAccountDetailed`, the same rule as Core-host and node turns, checked by the
+   launch admission matrix):
    among the enabled, VPN-routed Antigravity accounts the caller may use (an
    administrator: all; a member: those they added) and has not switched off,
    in priority order, the first that is not out of quota, parked or signed out

@@ -2,7 +2,8 @@
 
 - **Covered files:**
   - `lean/Orb/LaunchAdmission.lean`: the pure decision (`harnessRoute`, `vpnBlocksOwnLogin`,
-    `chooseAccount`, `antigravityHostRoute`, `antigravityNodeCandidates`, `vpnExitRefusal`).
+    `chooseAccount`, `chooseAccountDetailed`, `antigravityHostRoute`, `antigravityClientRoute`,
+    `antigravityNodeCandidates`, `vpnExitRefusal`).
   - `lean/OrbCore/OrbCore/LaunchAdmission.lean`: the per-request gate on Core's router
     (`proxyAccountRefusal?`, `admitRequest`) and `admitLaunch`, launch then first request.
   - Callers: `Control.resolveLocalCoreHarnessSetup` (Core host), `Control.handleProxyRequest`
@@ -26,7 +27,8 @@ node, Core's public proxy URL is set; this computer, the mission is on Core acco
 | --- | --- | --- | --- |
 | this computer | any | no (Local login) | `own_login` |
 | this computer | Claude Code, Codex, OpenCode | yes | `router` |
-| this computer | Pi, Grok, Antigravity | yes | `core_accounts_harness_unavailable` |
+| this computer | Antigravity | yes | `antigravityClientRoute`: `chooseAccountDetailed` over the enabled VPN-routed accounts; `antigravity_vpn_route_waiting` when every usable one's exit is unavailable, `antigravity_accounts_unavailable` when none is usable, `antigravity_vpn_required` when no account is VPN-routed. Never a Direct account. |
+| this computer | Pi, Grok | yes | `core_accounts_harness_unavailable` |
 | Core host | Claude Code, Codex, OpenCode, Pi, Grok | yes | `router` |
 | Core host | Claude Code / Codex / Grok | no | `local_harness_vpn_requires_router` if an account of its own provider has a VPN route, else `own_login` |
 | Core host | OpenCode, Pi | no | `local_harness_vpn_requires_router` if any account has a route, else `own_login` |
@@ -51,7 +53,9 @@ marked), else `403 only_reserved_accounts`.
   account's exit was in use (now the next account runs); a Mythos request with no marked account
   must answer `403 no_cyber_access_account`.
 - **#2359:** missions on this computer on Core accounts go through the router for Claude Code,
-  Codex and OpenCode, with the same cyber gate; other harnesses are refused.
+  Codex and OpenCode, with the same cyber gate; Pi and Grok are refused.
+- **#2365:** Antigravity on this computer on Core accounts runs as a VPN-routed account through
+  its exit; a busy exit or no routed account is refused, never served from Core's address.
 
 ## Epistemic boundary
 

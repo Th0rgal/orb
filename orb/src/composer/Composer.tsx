@@ -1016,7 +1016,7 @@ export function Composer(p: {
           <Show when={p.missionId ? localBinding(p.missionId)?.coreAccount : undefined}>
             {account => <>
               <span class="picks-sep">·</span>
-              <span class="model under-model" title="The Orb Core account this mission's latest turn ran on">
+              <span class="model under-model" title="Core account of the last turn">
                 {account()}
               </span>
             </>}

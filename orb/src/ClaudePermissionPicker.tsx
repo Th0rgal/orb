@@ -252,9 +252,7 @@ export function LocalAccountPicker(p: { harness?: string | null; onChange?: () =
                 id: "core",
                 label: "Core accounts",
                 description: coreCapable()
-                  ? (p.harness === "antigravity"
-                    ? "Runs here on an Antigravity account Orb Core chooses each turn; Google sees only that account's VPN exit"
-                    : "Runs here on the provider accounts Orb Core holds; models come from Core")
+                  ? "Runs here on the provider accounts Orb Core holds; models come from Core"
                   : ANTIGRAVITY_LINUX_ONLY,
                 disabled: !coreCapable(),
               },

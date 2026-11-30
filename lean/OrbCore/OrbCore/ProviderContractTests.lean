@@ -2058,6 +2058,7 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
     let (lost, lostBody) ← call on tok2 "streamGenerateContent" carbon
     unless lost == 503 do
       throw (IO.userError s!"A call went out after its account's VPN route was lost ({lost} {renderCompact lostBody})")
+    down.set #[]
     -- The account resolves to no VPN exit at all (Direct): still refused, never Core's address.
     unrouted.set #[second.id]
     let (direct503, directBody) ← call on tok2 "streamGenerateContent" carbon
@@ -2065,6 +2066,7 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
       throw (IO.userError s!"A local call went out without a VPN exit ({direct503} {renderCompact directBody})")
     unrouted.set #[]
     -- Its route is unavailable and the other account is parked: refused, never the Direct one.
+    down.set #[second.id]
     let (sWait, gWait) ← grantFor on jwt mid
     unless sWait == 409 && gWait.fieldStr? "error" == some "antigravity_vpn_route_waiting" && gWait.fieldStr? "token" == none do
       throw (IO.userError s!"A turn without a usable VPN route was not refused ({sWait}): {renderCompact gWait}")

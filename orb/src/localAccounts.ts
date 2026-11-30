@@ -11,14 +11,9 @@ export const CORE_ACCOUNT_HARNESSES = ["claudecode", "codex", "opencode", "antig
 
 /** Antigravity's relay ties itself to `agy` with a Linux-only signal, so on macOS it keeps the
  * local sign-in for now. */
-export const ANTIGRAVITY_LINUX_ONLY =
-  "Antigravity on Core accounts runs only on Linux for now, so here it uses this computer's Google sign-in.";
+export const ANTIGRAVITY_LINUX_ONLY = "Antigravity on Core accounts needs Linux; this Mac uses its own sign-in.";
 
-const onMac = (): boolean => {
-  const nav = typeof navigator === "undefined" ? undefined
-    : navigator as Navigator & { userAgentData?: { platform?: string } };
-  return /mac/i.test(nav?.userAgentData?.platform ?? nav?.platform ?? "");
-};
+const onMac = () => /mac/i.test(navigator.platform);
 
 const validChoices = (value: unknown) =>
   !!value && typeof value === "object" && !Array.isArray(value) &&

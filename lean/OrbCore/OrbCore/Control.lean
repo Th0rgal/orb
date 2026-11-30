@@ -2071,8 +2071,8 @@ private def proxySpendDenial? (st : CoreAppState) (ownerRec : UserRecord) (utcDa
 
 /-- `POST /api/control/missions/:id/antigravity-grant` (`{"model": …}`): a grant for one
     Antigravity turn of the caller's own mission placed on their computer. The account is the one
-    `RemoteDispatch.chooseAntigravityAccountDetailed` picks among the Antigravity accounts the
-    caller may use, so the rule is the one Core's own and node turns follow. Refusals are `409`
+    `Orb.LaunchAdmission.antigravityClientRoute` picks among the VPN-routed Antigravity accounts
+    the caller may use (`chooseAccountDetailed`, the rule Core's own and node turns follow). Refusals are `409`
     with an `error` code and a plain `message`: no account, every account out of quota, parked
     or signed out, or every usable account's VPN route waiting. See `docs/ANTIGRAVITY.md`. -/
 private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrincipal) (mid : String)
@@ -2094,42 +2094,46 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
   let (cliModel, _) := OrbBin.ClaudeControl.normalizeAntigravityCliModel rawModel none
   let model := ((OrbBin.ClaudeControl.groupAntigravityModels #[(cliModel, cliModel)])[0]?.map Prod.fst).getD cliModel
   if model.isEmpty then return refuse 400 "model_required" "Choose an Antigravity model."
-  let prefs ← getUserProviderPrefs st.store caller.userId
   let isAdmin := caller.role == "admin"
-  let allowed := (← loadHydratedProviders st.store st.cfg.workingDir).filter fun hp =>
-    hp.providerType == "antigravity" && hp.enabled && isUserProviderEnabled prefs hp.id &&
-      (isAdmin || providerAddedBy hp caller.userId)
-  -- Only VPN-routed accounts: a local turn never reaches Google from Core's own address. An
-  -- account whose route cannot be had now is passed over (`vpnBlocked`), and the relay checks
-  -- the route again on every call (`handleNativeAntigravity`).
-  let mut candidates : Array HydratedProvider := #[]
-  for hp in allowed do
-    match ← AccountVpnRoutes.read st.store.missionsDb hp.id with
-    | .ok (some _) => candidates := candidates.push hp
-    | .ok none => pure ()
-    | .error _ => return (refuse 503 "antigravity_vpn_route_store_unavailable"
+  -- The caller's accounts as a launch decision sees them; a member's are only those they added.
+  let .ok launch ← OrbCore.RemoteDispatch.launchAccounts st.store st.cfg.workingDir caller.userId
+    | return (refuse 503 "antigravity_vpn_route_store_unavailable"
         "Orb Core could not read its account VPN routes. Try again shortly.")
-  if candidates.isEmpty && !allowed.isEmpty then
-    return (refuse 409 "antigravity_vpn_required"
-      "None of your Antigravity accounts has a VPN route, and missions on your computer use only VPN-routed accounts. Attach a VPN to an account in Inference, or use Local login.")
-  let vpnBlocked := fun (acct : String) => do
+  let hydrated := (← loadHydratedProviders st.store st.cfg.workingDir).filter (·.providerType == "antigravity")
+  let accounts := launch.map fun a =>
+    if a.provider == "antigravity" && !isAdmin && !(hydrated.any fun hp => hp.id == a.id && providerAddedBy hp caller.userId)
+    then { a with enabled := false } else a
+  let usable := fun (a : Orb.LaunchAdmission.Account) => do
+    match hydrated.find? (·.id == a.id) with
+    | some hp => OrbCore.RemoteDispatch.antigravityAccountUsable st.store st.providerHub? hp now
+    | none => return false
+  -- Its exit is allocated the way the relay will (`AccountVpnRoutes.resolve` → `AccountVpnPool`).
+  let vpnBlocked := fun (a : Orb.LaunchAdmission.Account) => do
     let some hub := st.providerHub? | return true
     let some resolve := hub.resolveTransport? | return true
-    match ← resolve "antigravity" acct with
+    match ← resolve "antigravity" a.id with
     | .ok (some port) => return port == 0
     | _ => return true
-  match ← OrbCore.RemoteDispatch.chooseAntigravityAccountDetailed st.store st.providerHub? now candidates vpnBlocked with
-  | .noAccount =>
-    return (refuse 409 "no_antigravity_account"
-      "Orb Core has no signed-in Antigravity account you can use. Add one in Inference, or use Local login.")
-  | .noneUsable _ =>
+  match ← Orb.LaunchAdmission.antigravityClientRoute accounts usable vpnBlocked with
+  | .error "antigravity_vpn_required" =>
+    return (refuse 409 "antigravity_vpn_required"
+      ("None of your Antigravity accounts has a VPN route, and missions on your computer use only " ++
+       "VPN-routed accounts. Attach a VPN to an account in Inference, or use Local login."))
+  | .error "antigravity_accounts_unavailable" =>
     return (refuse 409 "antigravity_accounts_unavailable"
       ("Every Antigravity account Orb Core can lend is out of quota, waiting for Google verification, " ++
        "or signed out. Try again after a quota resets, or use Local login."))
-  | .routeWaiting _ =>
+  | .error "antigravity_vpn_route_waiting" =>
     return (refuse 409 "antigravity_vpn_route_waiting"
       "The VPN route of every usable Antigravity account is unavailable right now. Try again in a minute.")
-  | .ready hp =>
+  | .error _ =>
+    return (refuse 409 "no_antigravity_account"
+      "Orb Core has no signed-in Antigravity account you can use. Add one in Inference, or use Local login.")
+  | .ok route =>
+    let some hp := (match route with
+        | .account id => hydrated.find? (·.id == id)
+        | _ => none)
+      | return (refuse 409 "no_antigravity_account" "Orb Core has no Antigravity account you can use.")
     let expires := now + 86400
     match ← mintLocalAntigravityGrant st.store mid caller.userId hp.id model now expires with
     | .error _ => return refuse 500 "native_grant_unavailable" "Orb Core could not issue an Antigravity grant."
