@@ -1027,6 +1027,17 @@ def antigravityLoginSlot (accountId : String) : String :=
   let keep := accountId.toLower.toList.filter fun c => ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c ≤ '9')
   String.ofList (keep.drop (keep.length - 32))
 
+/-- Whether `accountId` is VPN-routed and its tunnel cannot be had right now for a reason that
+    clears by itself (`AccountVpnPool.transientRetrySecs?`). Account selection then tries the next
+    account. Any other outcome is left to `resolveAntigravityVpnProxyEnvs`, which fails closed. -/
+def antigravityVpnBlocked (store : CoreStore) (sup : RemoteJobSupervisor) (accountId : String) : IO Bool := do
+  let .ok (some pref) ← OrbCore.AccountVpnRoutes.read store.missionsDb accountId | return false
+  let some pool := sup.vpnPool? | return false
+  match ← OrbCore.AccountVpnPool.allocate pool store.rootDir sup.vpnCoordinatorDir
+      store.missionsDb accountId "antigravity" pref with
+  | .error e => return (OrbCore.AccountVpnPool.transientRetrySecs? e).isSome
+  | .ok _ => return false
+
 /-- Determine whether an admin-owned Antigravity CLI turn on `effNodeId` may run through
     the node's `managed_auth` (`agy` with full workspace & MCP tools, provisioned via
     `PUT /managed-auth/antigravity`) because:
@@ -1042,13 +1053,16 @@ def antigravityLoginSlot (accountId : String) : String :=
        run them through the account relay, so this path cannot bypass a configured VPN exit.
     Selects the highest-priority enabled credential (`provider_order.json` / `sort_order`) that
     is not currently quota-exhausted or auth-rejected, falling back to the top bound credential
-    if all enabled accounts are exhausted. -/
+    if all enabled accounts are exhausted. `vpnBlocked` reports, for an account id, that its VPN
+    route cannot be had right now for a reason that clears by itself; such an account is passed
+    over while another one can serve the turn. -/
 def adminDirectAntigravityStaticTarget?
     (store : CoreStore) (coreWorkDir effNodeId ownerUserId bootstrapAdminId : String)
     (bound? : Option String) (rollout : NativeCanary.Scope)
     (holderPresent : Bool) (staticNodes : Array StaticRemoteNode)
     (hub? : Option ProviderRuntimeHub := none) (nowSec : UInt64 := 0)
-    (mc? : Option ManagedComputeStore := none) (allowVpn : Bool := false) : IO (Option String) := do
+    (mc? : Option ManagedComputeStore := none) (allowVpn : Bool := false)
+    (vpnBlocked : String → IO Bool := fun _ => pure false) : IO (Option String) := do
   unless !bootstrapAdminId.isEmpty && ownerUserId == bootstrapAdminId && bound?.isNone do
     return none
   if rollout.reserves effNodeId || holderPresent then
@@ -1088,11 +1102,20 @@ def adminDirectAntigravityStaticTarget?
     return none
   let withOauth := activeAdminAg.filter fun h => !h.boundOauthFile.isEmpty
   let mut chosen? : Option String := none
+  -- The first usable account whose VPN route is only waiting: when nothing else can serve the
+  -- turn, it is the one to report, with the time after which its route clears.
+  let mut waiting? : Option String := none
   for hp in withOauth do
     if chosen?.isNone then
       if !(← antigravityAccountExhaustedOrRejected? store hub? hp nowSec) then
-        chosen? := some hp.boundOauthFile
-  let oauthFile := chosen?.orElse (fun _ => withOauth[0]?.map (·.boundOauthFile)) |>.getD ""
+        -- Asked in priority order and only for usable accounts: the check starts the tunnel.
+        let blocked ← vpnBlocked hp.id
+        if !blocked then
+          chosen? := some hp.boundOauthFile
+        else if waiting?.isNone then
+          waiting? := some hp.boundOauthFile
+  let fallback? := waiting?.orElse (fun _ => withOauth[0]?.map (·.boundOauthFile))
+  let oauthFile := chosen?.orElse (fun _ => fallback?) |>.getD ""
   return some oauthFile
 
 /-- When a multi-turn mission starts a fresh harness session (`resumeSid? = none`, e.g. after
@@ -1440,6 +1463,7 @@ def prepareRemoteHarnessCommand
       else
         adminDirectAntigravityStaticTarget? store coreWorkDir effNodeId spec.ownerUserId bootstrapAdminId bound? rollout holder?.isSome staticNodes sup.providerHub? nowSec mc?
           (allowVpn := sup.vpnPool?.isSome && sup.vpnMeshRelayUrl?.isSome)
+          (vpnBlocked := antigravityVpnBlocked store sup)
     -- A VPN-routed account runs from its own login slot and only through the account relay.
     let mut vpnSlot? : Option String := none
     if let some oauthFile := adminDirectOauth? then

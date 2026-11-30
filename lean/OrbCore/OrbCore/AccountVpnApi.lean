@@ -13,7 +13,8 @@ private def reasonMessage : String → String
   | "vpn_coordinator_unconfigured" => "The Core VPN coordinator needs configuration."
   | "vpn_coordinator_unavailable" => "Check Core’s access to the shared AirVPN coordinator directory."
   | "vpn_coordinator_busy" => "Another VPN connection is starting. Retry shortly."
-  | "airvpn_device_in_use" => "This WireGuard device already has an active session."
+  | "airvpn_device_in_use" =>
+    "AirVPN lists a session for this WireGuard device. One left by a stopped tunnel clears within a few minutes."
   | "vpn_route_changed" => "The account connection changed during verification. Reload its settings."
   | "vpn_profile_changed" | "vpn_profile_unavailable" => "Check the saved WireGuard profile for this server in AirVPN Settings."
   | "vpn_process_unavailable" | "vpn_start_failed" | "vpn_config_transfer_failed" =>

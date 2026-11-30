@@ -3576,6 +3576,32 @@ private def remoteDispatchHttpStatus (error : String) : Nat :=
   else if error == "no_eligible_node" || error.contains "answers ping but its API is unresponsive" then 503
   else 502
 
+/-- Status of a refused launch of a mission that does not exist yet. Account and VPN-route
+    refusals are decided by Core itself, before any node is asked: a gateway status would make a
+    transport that fails over on `5xx` (the desktop daemon does) send the same launch again. -/
+private def launchRefusalHttpStatus (error : String) : Nat :=
+  if error.startsWith "antigravity_" || error.startsWith "native_" then 409
+  else remoteDispatchHttpStatus error
+
+/-- Body of a refused remote dispatch. A VPN route that is only temporarily unavailable is
+    explained in plain words and carries `retry_after_secs`; `error` keeps the code. -/
+private def remoteDispatchErrorBody (error : String) : String :=
+  let vpnPrefix := "antigravity_vpn_unavailable:"
+  let reason := if error.startsWith vpnPrefix then (error.drop vpnPrefix.length).toString else ""
+  match OrbCore.AccountVpnPool.transientRetrySecs? reason with
+  | none => s!"\{\"error\":{jsonEscape error}}"
+  | some secs =>
+    let cause :=
+      if reason == "airvpn_device_in_use" then
+        "AirVPN still lists an earlier connection of this account's VPN device"
+      else if reason == "vpn_coordinator_busy" then "Another VPN connection is being set up"
+      else "This account's VPN exit is in use by another account"
+    let wait := if secs < 90 then s!"{secs} seconds" else s!"{(secs + 59) / 60} minutes"
+    renderCompact (.obj #[
+      ("error", .str error),
+      ("message", .str s!"{cause}, and no other Antigravity account can take this request. Nothing was started. Try again in about {wait}."),
+      ("retry_after_secs", .num (toString secs))])
+
 private def hungNodeJsonBody (nodeId cause : String) : String :=
   renderCompact (.obj #[("error", .str cause), ("reason", .str "hung_node"), ("node_id", .str nodeId)])
 
@@ -3652,9 +3678,7 @@ private def launchBtwSideAgent (st : CoreAppState) (caller : CallerPrincipal) (s
     return (code, s!"\{\"error\":{jsonEscape msg}}")
   | .ok out =>
     let cleanupUnbornBtw : IO Unit := do
-      discard <| execParamQuery st.store.missionsDb "DELETE FROM mission_events WHERE mission_id=?1;" #[out.missionId]
-      discard <| execParamQuery st.store.missionsDb "DELETE FROM mission_runs WHERE mission_id=?1;" #[out.missionId]
-      discard <| execParamQuery st.store.missionsDb "DELETE FROM missions WHERE id=?1;" #[out.missionId]
+      discardUnbornMission st.store out.missionId
       abortBtwIdem
     let sideQuestionText := (sidePrompt?.getD "").trimAscii.toString
     let mut effStatus := "awaiting_user"
@@ -3728,7 +3752,7 @@ private def launchBtwSideAgent (st : CoreAppState) (caller : CallerPrincipal) (s
                   discard <| runConfiguredManagedLifecycle mst
                     { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
               cleanupUnbornBtw
-              return (remoteDispatchHttpStatus dispErr, s!"\{\"error\":{jsonEscape dispErr}}")
+              return (launchRefusalHttpStatus dispErr, remoteDispatchErrorBody dispErr)
       | none =>
         if st.warmMgr?.isSome then
           let effModel :=
@@ -6507,10 +6531,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       | .error (code, msg) =>
         return .ok (mkJson code s!"\{\"error\":{jsonEscape msg}}")
       | .ok out =>
-        let cleanupUnbornFork : IO Unit := do
-          discard <| execParamQuery st.store.missionsDb "DELETE FROM mission_events WHERE mission_id=?1;" #[out.missionId]
-          discard <| execParamQuery st.store.missionsDb "DELETE FROM mission_runs WHERE mission_id=?1;" #[out.missionId]
-          discard <| execParamQuery st.store.missionsDb "DELETE FROM missions WHERE id=?1;" #[out.missionId]
+        let cleanupUnbornFork : IO Unit := discardUnbornMission st.store out.missionId
         let dispatchPrompt? : Option String :=
           match forkReq.replacement?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) with
           | some r => some r
@@ -6588,7 +6609,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                       discard <| runConfiguredManagedLifecycle mst
                         { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
                   cleanupUnbornFork
-                  return .ok (mkJson (remoteDispatchHttpStatus dispErr) s!"\{\"error\":{jsonEscape dispErr}}")
+                  return .ok (mkJson (launchRefusalHttpStatus dispErr) (remoteDispatchErrorBody dispErr))
             | _, none =>
               let effModel :=
                 if (out.backend == "opencode" || out.backend == "pi") && out.modelOverride.trimAscii.toString.isEmpty then "builtin/smart"
@@ -6870,6 +6891,15 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         | .ok .Claimed => pure ()
       let abortIdem : IO Unit :=
         if !idemKey.isEmpty then discard <| abortIdempotencySlot st.store createScope idemKey else pure ()
+      -- A refusal reached after real work (placement, lease, dispatch) keeps its answer for a
+      -- short window instead of releasing the key: a transport retry of this request then gets
+      -- the same refusal back and creates nothing. Stamped at the time of the refusal.
+      let claimedMs ← IO.monoMsNow
+      let refuseIdem (status : Nat) (body : String) : IO Unit := do
+        if !idemKey.isEmpty then
+          let elapsedSecs := ((← IO.monoMsNow) - claimedMs) / 1000
+          discard <| refuseIdempotencySlot st.store createScope idemKey status body
+            s!"{nowEpochSec.toNat + elapsedSecs}"
       let tape := JsonTape.indexJsonObject req.bodySlice
       let defMid ← newUuidV4
       let mid := (JsonTape.lookupString? tape "id").getD defMid
@@ -6976,12 +7006,12 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                 let stripped := baseReqTags.filter (fun t => !(t.startsWith "remote-node:") && !(t.startsWith "remote_node:"))
                 pure (.ok (some chosen, stripped.push s!"remote-node:{chosen}"))
               | .noneEligible =>
-                abortIdem
+                refuseIdem 503 "{\"error\":\"no_eligible_node\"}"
                 pure (.error (mkJson 503 "{\"error\":\"no_eligible_node\"}"))
               | .noFleet => pure (.ok (remoteNodeId?, reqTags))
             else
               if let some cause ← nodeApiHangCause? st.store rn then
-                abortIdem
+                refuseIdem 503 (hungNodeJsonBody rn cause)
                 pure (.error (mkJson 503 (hungNodeJsonBody rn cause)))
               else pure (.ok (remoteNodeId?, reqTags))
           | none => pure (.ok (remoteNodeId?, reqTags))
@@ -7138,9 +7168,9 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
             reservedDiskGib := diskGib, bootEpoch := st.store.bootEpoch, nowAt := nowIso
           }
           if let .error leaseErr ← acquireDispatchTrackLease st.store leaseReq then
-            discard <| execParamQuery st.store.missionsDb "DELETE FROM missions WHERE id=?1;" #[mid]
+            discardUnbornMission st.store mid
             discard <| recoverDispatchLeases st.store.missionsDb st.store.projectsDb st.store.bootEpoch
-            abortIdem
+            refuseIdem 409 s!"\{\"error\":{jsonEscape leaseErr}}"
             return .ok (mkJson 409 s!"\{\"error\":{jsonEscape leaseErr}}")
         let mut initStatus := "awaiting_user"
         let mut effRemoteNodeId? := remoteNodeId?
@@ -7148,17 +7178,16 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         if !clientPlaced && !isCloudBackendName backend then
           if let (some sup, some targetNode, some rawPrompt) := (st.remoteSup?, remoteNodeId?, prompt?) then
             if !rawPrompt.trimAscii.toString.isEmpty then
-              let rollbackUnbornCreate : IO Unit := do
+              let rollbackUnbornCreate (status : Nat) (body : String) : IO Unit := do
                 if !leaseReservationId.isEmpty then
                   discard <| releaseDispatchTrackLease st.store leaseReservationId nowIso
-                discard <| execParamQuery st.store.missionsDb "DELETE FROM mission_events WHERE mission_id=?1;" #[mid]
-                discard <| execParamQuery st.store.missionsDb "DELETE FROM missions WHERE id=?1;" #[mid]
+                discardUnbornMission st.store mid
                 discard <| recoverDispatchLeases st.store.missionsDb st.store.projectsDb st.store.bootEpoch
-                abortIdem
+                refuseIdem status body
               let (resolvedNode, rentedVmId) ← match ← resolveOrProvisionAutoManagedTarget st caller mid caller.userId projSlug targetNode bodyJv nowEpochSec with
                 | .ok pair => pure pair
                 | .error (errCode, errBody) =>
-                  rollbackUnbornCreate
+                  rollbackUnbornCreate errCode errBody
                   return .ok (mkJson errCode errBody)
               if !rentedVmId.isEmpty then
                 effRemoteNodeId? := some resolvedNode
@@ -7210,8 +7239,10 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                       let mf0 ← st.managedRef.get
                       discard <| runConfiguredManagedLifecycle mst
                         { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
-                  rollbackUnbornCreate
-                  return .ok (mkJson (remoteDispatchHttpStatus dispErr) s!"\{\"error\":{jsonEscape dispErr}}")
+                  let refusalStatus := launchRefusalHttpStatus dispErr
+                  let refusalBody := remoteDispatchErrorBody dispErr
+                  rollbackUnbornCreate refusalStatus refusalBody
+                  return .ok (mkJson refusalStatus refusalBody)
         if controller then
           let ownerId := if caller.isLegacyUnscoped then st.bootstrapAdminId else caller.userId
           if let .error e ← nominateCreatedProjectController st.store projSlug rawProjSlug mid nowIso ownerId then
@@ -7251,7 +7282,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           | .error e =>
             if !leaseReservationId.isEmpty then
               discard <| releaseDispatchTrackLease st.store leaseReservationId s!"{nowEpochSec}"
-            discard <| execParamQuery st.store.missionsDb "DELETE FROM missions WHERE id=?1;" #[mid]
+            discardUnbornMission st.store mid
             discard <| recoverDispatchLeases st.store.missionsDb st.store.projectsDb st.store.bootEpoch
             abortIdem
             return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
@@ -7652,7 +7683,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                   let mf0 ← st.managedRef.get
                   discard <| runConfiguredManagedLifecycle mst
                     { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
-              return .ok (mkJson (remoteDispatchHttpStatus dispErr) s!"\{\"error\":{jsonEscape dispErr}}")
+              return .ok (mkJson (remoteDispatchHttpStatus dispErr) (remoteDispatchErrorBody dispErr))
         | _, _ =>
           discard <| appendMissionEvent st.store mid "user_message" pl nowIso
           if let some tSink := st.telemetrySink? then
@@ -9085,7 +9116,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                   dispErr.startsWith "remote_accept_persist_failed:")) then
                 if keyed && rentedVmId.isEmpty && !dispErr.startsWith "remote_dispatch_uncertain:" && !dispErr.startsWith "remote_accept_persist_failed:" then
                   discard <| abortIdempotencySlot st.store receiptScope msgId
-                return .ok (mkJson (remoteDispatchHttpStatus dispErr) s!"\{\"error\":{jsonEscape dispErr}}")
+                return .ok (mkJson (remoteDispatchHttpStatus dispErr) (remoteDispatchErrorBody dispErr))
       else
         if let some m := mission? then
           let localSend := (bodyJv.fieldBool? "spawn_harness").getD (m.placementKind == "managed" && !isCloudBackendName m.backend)
@@ -9282,7 +9313,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                 let mf0 ← st.managedRef.get
                 discard <| runConfiguredManagedLifecycle mst
                   { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
-            return .ok (mkJson (remoteDispatchHttpStatus dispErr) s!"\{\"error\":{jsonEscape dispErr}}")
+            return .ok (mkJson (remoteDispatchHttpStatus dispErr) (remoteDispatchErrorBody dispErr))
       else
         let spawnWanted := (bodyJv.fieldBool? "spawn_harness").getD false
         if spawnWanted then

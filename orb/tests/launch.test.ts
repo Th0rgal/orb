@@ -1,5 +1,5 @@
 import { describe,it,expect } from "vitest";
-import { initialPrompt,withInitialPrompt,missionDestination,missionPhase,launchError,dockModelLabel } from "../src/missionLaunch";
+import { initialPrompt,withInitialPrompt,missionDestination,missionPhase,launchError,launchRefusal,dockModelLabel } from "../src/missionLaunch";
 import { isSettingsIdle as missionSettingsIdle } from "../src/missionStatus";
 import { missionAssignedNode, missionNode } from "../src/machines/nodes";
 import { ApiError,type Mission } from "../src/api";
@@ -336,5 +336,22 @@ describe("neutral remote_job completion tags and stale poll reconciliation", () 
       { type: "user_message", data: { id: "msg-2", content: "Follow-up with stored id" } },
       { type: "user_message", data: { id: "msg-3", content: "Legacy journal entry without id" } },
     ]);
+  });
+});
+
+describe("a launch Core refuses for a cause that clears by itself", () => {
+  const explained = "AirVPN still lists an earlier connection of this account's VPN device, and no other Antigravity account can take this request. Nothing was started. Try again in about 3 minutes.";
+  it("shows Core's own explanation instead of the raw error body", () => {
+    const body = JSON.stringify({ error: "antigravity_vpn_unavailable:airvpn_device_in_use", message: explained, retry_after_secs: 180 });
+    const refusal = launchRefusal(new ApiError(409, body));
+    expect(refusal.kind).toBe("other");
+    expect(refusal.message).toBe(`${explained} Your draft is kept.`);
+    // A refusal that names a wait is not one of the typed 409 conflicts.
+    expect(new ApiError(409, body).conflictCode).toBeUndefined();
+  });
+  it("keeps the plain body of any other refusal", () => {
+    const body = JSON.stringify({ error: "antigravity_vpn_unavailable:vpn_profile_unavailable" });
+    expect(launchRefusal(new ApiError(409, body)).message).toBe(body);
+    expect(launchRefusal(new ApiError(502, JSON.stringify({ error: "x", message: "m" }))).message).toContain('"error":"x"');
   });
 });

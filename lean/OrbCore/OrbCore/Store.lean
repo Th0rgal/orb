@@ -1323,7 +1323,7 @@ def openCoreStore (rootDir : String) (bootEpoch : UInt64 := 0) (singleTenantUser
     return .error (match iRes with | .error e => e | .ok _ => "err")
   -- A native Send may already have appended or dispatched. Keep its original
   -- reservation even if receipt writes remain unavailable across restart.
-  let recoverySql := "DELETE FROM idempotency_keys WHERE phase='in_progress' AND instr(scope,'[\"control_message\",')!=1;"
+  let recoverySql := "DELETE FROM idempotency_keys WHERE phase='refused' OR (phase='in_progress' AND instr(scope,'[\"control_message\",')!=1);"
   if let .error cleanErr ← iDb.mu.atomically (sqliteExecRaw iDb.handle recoverySql) then
     sqliteCloseRaw mDb.handle; sqliteCloseRaw pDb.handle; sqliteCloseRaw aDb.handle; sqliteCloseRaw iDb.handle
     return .error s!"core_store_idempotency_recovery_failed:{cleanErr}"
@@ -1912,6 +1912,27 @@ def insertNewMission (st : CoreStore) (m : MissionRecord) : IO (Except String Un
       if m.goalMode then "1" else "0", m.goalObjective
     ]
     return res.map (fun _ => ())
+
+/-- Remove a mission that was refused before its creation committed, and tell live clients.
+    The row exists and its first events are streamed while the dispatch is being admitted, so a
+    client may already list it; a silent delete leaves a row that no later answer removes. Every
+    unborn rollback (create, fork, `/btw`, MCP launch) goes through here and emits the same
+    `mission_presentation` / `mission_deleted` notice as an explicit delete. -/
+def discardUnbornMission (st : CoreStore) (missionId : String) : IO Unit := do
+  if missionId.isEmpty then return
+  let mut ownerUid := ""
+  let mut btwParent? : Option String := none
+  if let .ok rows ← execParamQuery st.missionsDb
+      "SELECT COALESCE(owner_user_id,''), COALESCE(tags,'[]') FROM missions WHERE id=?1;" #[missionId] then
+    if rows.size > 1 then
+      ownerUid := (rows[1]![0]?).getD ""
+      btwParent? := extractBtwParentIdFromTagsJson? ((rows[1]![1]?).getD "[]")
+  discard <| withImmediateTx st.missionsDb do
+    discard <| execParamQueryUnlocked st.missionsDb "DELETE FROM mission_events WHERE mission_id=?1;" #[missionId]
+    discard <| execParamQueryUnlocked st.missionsDb "DELETE FROM mission_runs WHERE mission_id=?1;" #[missionId]
+    execParamQueryUnlocked st.missionsDb "DELETE FROM missions WHERE id=?1;" #[missionId]
+  emitMissionPresentationNotice st missionId "mission_deleted"
+    (if ownerUid.isEmpty then none else some ownerUid) #[] btwParent?
 
 /-- Record authoritative terminal evidence in `mission_terminal_evidence` (`SM-01`). -/
 def upsertTerminalEvidence (st : CoreStore) (ev : TerminalEvidenceRecord) : IO (Except String Unit) := do
@@ -2907,14 +2928,27 @@ inductive IdempotencySlotClaim where
   | InFlight
   deriving Repr, DecidableEq
 
+/-- How long a pre-commit refusal answers a repeat of its own key. A transport that retries a
+    failed write (the desktop daemon walks its failover origins within two seconds) gets the same
+    refusal back; a person retrying the same draft later starts a fresh attempt. -/
+def idempotencyRefusalReplaySecs : Nat := 10
+
+/-- Whether a refusal stamped `refusedAt` still answers a claim stamped `claimedAt`. Both are
+    epoch seconds; a stamp in any other format never replays. -/
+def idempotencyRefusalFresh (refusedAt claimedAt : String) : Bool :=
+  match refusedAt.toNat?, claimedAt.toNat? with
+  | some refused, some now => refused ≤ now && now < refused + idempotencyRefusalReplaySecs
+  | _, _ => false
+
 /-- Atomically reserve an in-flight `(scope, reqKey)` slot in `idempotency_keys.db` BEFORE performing side effects.
     - If already `committed`, returns `.Replayed` with the durable receipt (gated by `effectOutboxStep`).
     - If `in_progress`, returns `.InFlight` (`409 idempotency_key_in_flight`), preventing concurrent duplicate creation.
+    - If `refused` (`refuseIdempotencySlot`), replays the refusal while it is fresh and reserves the key again afterwards.
     - Otherwise inserts a `phase='in_progress'` reservation row (`Planned -> Claimed` via `effectOutboxStep`). -/
 def claimIdempotencySlot (st : CoreStore) (scope reqKey createdAt : String) : IO (Except String IdempotencySlotClaim) :=
   withImmediateTx st.idempotencyDb do
     let existing ← execParamQueryUnlocked st.idempotencyDb
-      "SELECT response_json,status_code,committed_oversize,phase FROM idempotency_keys WHERE scope=?1 AND request_key=?2;"
+      "SELECT response_json,status_code,committed_oversize,phase,created_at FROM idempotency_keys WHERE scope=?1 AND request_key=?2;"
       #[scope, reqKey]
     match existing with
     | .error e => return .error e
@@ -2925,6 +2959,18 @@ def claimIdempotencySlot (st : CoreStore) (scope reqKey createdAt : String) : IO
         let storedCode := ((r[1]?.bind String.toNat?).getD 200)
         let storedOver := (((r[2]?.bind String.toNat?).getD 0) != 0)
         let storedPhase := (r[3]?).getD "committed"
+        if storedPhase == "refused" then
+          if idempotencyRefusalFresh ((r[4]?).getD "") createdAt then
+            return .ok (.Replayed {
+              statusCode := storedCode
+              bodyJson := storedBody
+              replayed := true
+              committedOversize := false
+            })
+          let again ← execParamQueryUnlocked st.idempotencyDb
+            "UPDATE idempotency_keys SET response_json='{}',status_code=202,committed_oversize=0,body_bytes=0,phase='in_progress',created_at=?3 WHERE scope=?1 AND request_key=?2;"
+            #[scope, reqKey, createdAt]
+          return again.map (fun _ => .Claimed)
         if storedPhase == "in_progress" then
           let claimConflict := Orb.Kernel.effectOutboxStep 1 0 1 1 1 1
           if (claimConflict &&& 256) != 0 then
@@ -2953,6 +2999,18 @@ def abortIdempotencySlot (st : CoreStore) (scope reqKey : String) : IO (Except S
     let d ← execParamQueryUnlocked st.idempotencyDb
       "DELETE FROM idempotency_keys WHERE scope=?1 AND request_key=?2 AND phase='in_progress';"
       #[scope, reqKey]
+    return d.map (fun _ => ())
+
+/-- Keep the answer of a reservation that Core refused before committing, instead of releasing
+    the key at once: a repeat within `idempotencyRefusalReplaySecs` gets the same refusal and
+    repeats none of the work. `nowSec` is epoch seconds, like the claim's stamp. Without a
+    matching `in_progress` row nothing is written. -/
+def refuseIdempotencySlot (st : CoreStore) (scope reqKey : String)
+    (statusCode : Nat) (responseJson nowSec : String) : IO (Except String Unit) :=
+  withImmediateTx st.idempotencyDb do
+    let d ← execParamQueryUnlocked st.idempotencyDb
+      "UPDATE idempotency_keys SET response_json=?3,status_code=?4,phase='refused',created_at=?5 WHERE scope=?1 AND request_key=?2 AND phase='in_progress';"
+      #[scope, reqKey, responseJson, s!"{statusCode}", nowSec]
     return d.map (fun _ => ())
 
 /-- Durable HTTP idempotency guard (`SM-12`, `R1-01` / `R2-C`):
