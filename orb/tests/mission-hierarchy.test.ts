@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "vitest";
-import { configureParentResolver, excludeBtwMissions, isBtwMission, mergeMission, observeMission, openBeyondPage, partialList, partitionArchivedMissions, reconcileMissionList, reparentMission, resetMissionHierarchy, resolvedParents, resolveParent, stickHierarchy, withHierarchy, type HierarchyFields, type Misses } from "../src/missionHierarchy";
+import { configureParentResolver, excludeBtwMissions, isBtwMission, mergeMission, observeMission, openBeyondPage, partialList, partitionArchivedMissions, reconcileMissionList, removedMissionId, reparentMission, resetMissionHierarchy, resolvedParents, resolveParent, stickHierarchy, withHierarchy, type HierarchyFields, type Misses } from "../src/missionHierarchy";
 import { nestMissions, type NestedMission } from "../src/missionTree";
 
 type Row = HierarchyFields & { status: string; updated_at?: string; status_message?: string | null; [k: string]: unknown };
@@ -296,4 +296,20 @@ test("partitionArchivedMissions evicts missions archived elsewhere from delta pa
   const misses: Misses = new Map();
   const next = reconcileMissionList(prev.filter(m => !archivedIds.has(m.id)), open, misses, true);
   expect(next.map(m => m.id)).toEqual(["m-keep"]);
+});
+
+// 30 Nov 2026: a launch Core refused stayed in the sidebar, once per transport
+// retry. A partial list keeps a row it does not mention, so only the explicit
+// removal event takes the row out.
+test("a refused launch leaves the list on Core's removal event, not on a list answer", () => {
+  const row = (id: string): HierarchyFields => ({ id });
+  const misses: Misses = new Map();
+  const shown = reconcileMissionList([row("m-keep"), row("m-unborn")], partialList([row("m-keep")]), misses);
+  expect(shown.map(m => m.id)).toEqual(["m-keep", "m-unborn"]);
+  expect(removedMissionId({ type: "mission_presentation", mission_id: "m-unborn", kind: "mission_deleted" })).toBe("m-unborn");
+  for (const kind of ["mission_updated", "mission_created", "user_message", "mission_activity", undefined]) {
+    expect(removedMissionId({ mission_id: "m-unborn", kind })).toBeNull();
+  }
+  expect(removedMissionId({ kind: "mission_deleted" })).toBeNull();
+  expect(removedMissionId({ kind: "mission_deleted", mission_id: "" })).toBeNull();
 });

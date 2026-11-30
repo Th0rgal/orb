@@ -21,7 +21,7 @@ import { MissionBoardSection } from "./MissionBoard";
 import { MissionLookupContext } from "./orchestrationModel";
 import { pendingArchives, pendingArchiveStatus, withArchiveStatuses } from "./archiveState";
 import { renamedTitle, renameOptimistically, renameVersion, withRenamedTitles } from "./renames";
-import { deletingIds } from "./tree/selection";
+import { deletingIds, setDeletingIds } from "./tree/selection";
 import { readString, writeString } from "./storage";
 import { missionAssignedNode, nodeLabel } from "./machines/nodes";
 import { isLive, isWorking, missionActivity, presentedStatus } from "./missionStatus";
@@ -30,7 +30,7 @@ import { connectClientLink, reportClientHarnesses, type RemoteStart } from "./cl
 import {requireSpeedSupport} from './CodexSpeedPicker';
 import { Menu } from "./Menu";
 import { missionParent } from "./missionTree";
-import { btwParentId, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, normalizeMissionFolder, OPTIMISTIC_MISSION_PREFIX, partitionArchivedMissions, reconcileMissionList, type Misses, type PlacementCommitItem, resetMissionHierarchy, resolvedParent } from "./missionHierarchy";
+import { btwParentId, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, normalizeMissionFolder, OPTIMISTIC_MISSION_PREFIX, partitionArchivedMissions, reconcileMissionList, removedMissionId, type Misses, type PlacementCommitItem, resetMissionHierarchy, resolvedParent } from "./missionHierarchy";
 import { hintSideQuestionOpen, sideQuestionKey } from "./sideQuestionStorage";
 import { draftCyber, setDraftCyber, requireCyberSupport } from "./cyberAccess";
 import {
@@ -1803,6 +1803,16 @@ export default function App() {
           if (typeof btwParent === "string") {
             noteBtwPresentationHint(btwParent, typeof id === "string" ? id : undefined);
           }
+          const removedId = removedMissionId(event.data);
+          if (removedId) {
+            // A list answer requested before the removal may still carry the row: keep it out.
+            setDeletingIds(prev => prev.has(removedId) ? prev : new Set(prev).add(removedId));
+            forgetMissions([removedId]);
+            window.dispatchEvent(new CustomEvent("orb:missions-deleted-remotely", { detail: { ids: [removedId] } }));
+            needsList = true;
+            presentationTimer ??= setTimeout(flushPresentation, 150);
+            return;
+          }
           if (typeof id === "string") {
             noteMissionPresentationHint(id, event.data.kind);
             if (event.data.kind !== "mission_activity") setProjectMissionHint({ id });
@@ -1941,6 +1951,28 @@ export default function App() {
     window.addEventListener("pointerup", up);
   };
 
+  /** Missions that no longer exist leave every list and view the app owns. */
+  const forgetMissions = (ids: string[]) => {
+    const idSet = new Set(ids);
+    const removed = new Set(ids.flatMap(id => [`m:${id}`, `ms:${id}`, `rm:${id}`]));
+    batch(() => {
+      for (const id of ids) keepAlivePool.evictMission(id);
+      setNativeArchived(rows => rows.some(m => idSet.has(m.id)) ? rows.filter(m => !idSet.has(m.id)) : rows);
+      setMissions(rows => rows.filter(m => !idSet.has(m.id)));
+      setCompletedMissions(rows => rows.filter(m => !idSet.has(m.id)));
+      setProjectMissions(prev => {
+        const next: Record<string, Mission[]> = {};
+        for (const [k, rows] of Object.entries(prev)) {
+          next[k] = rows.filter(m => !idSet.has(m.id));
+        }
+        return next;
+      });
+      if (removed.has(selected() ?? "")) setSelected(null);
+      // Back/forward must not reopen conversations that no longer exist.
+      setHistory(entries => entries.map(id => id && removed.has(id) ? null : id));
+    });
+  };
+
   const renderLiveProjectsSection = (headless: boolean) => (
     <LiveProjectsSection
       headless={headless}
@@ -1973,26 +2005,7 @@ export default function App() {
       }}
       onFork={commitFork}
       selected={selected}
-      onDeleted={ids => {
-        const idSet = new Set(ids);
-        const removed = new Set(ids.flatMap(id => [`m:${id}`, `ms:${id}`, `rm:${id}`]));
-        batch(() => {
-          for (const id of ids) keepAlivePool.evictMission(id);
-          setNativeArchived(rows => rows.some(m => idSet.has(m.id)) ? rows.filter(m => !idSet.has(m.id)) : rows);
-          setMissions(rows => rows.filter(m => !idSet.has(m.id)));
-          setCompletedMissions(rows => rows.filter(m => !idSet.has(m.id)));
-          setProjectMissions(prev => {
-            const next: Record<string, Mission[]> = {};
-            for (const [k, rows] of Object.entries(prev)) {
-              next[k] = rows.filter(m => !idSet.has(m.id));
-            }
-            return next;
-          });
-          if (removed.has(selected() ?? "")) setSelected(null);
-          // Back/forward must not reopen conversations that no longer exist.
-          setHistory(entries => entries.map(id => id && removed.has(id) ? null : id));
-        });
-      }}
+      onDeleted={forgetMissions}
       onProjectMissions={(slug, rows) => {
         setProjectMissions(prev => ({ ...prev, [slug]: rows }));
       }}

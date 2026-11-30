@@ -1064,7 +1064,10 @@ export function LiveProjectsSection(p: {
     window.addEventListener("orb:mission-archived", onArchived);
     window.addEventListener("orb:mission-archive-failed", onArchiveFailed);
     window.addEventListener("orb:missions-archived-remotely", onArchivedRemotely);
-    onCleanup(() => { window.removeEventListener("orb:mission-archived", onArchived); window.removeEventListener("orb:mission-archive-failed", onArchiveFailed); window.removeEventListener("orb:missions-archived-remotely", onArchivedRemotely); });
+    // Core's explicit removal event (a delete elsewhere, or a launch refused after it was listed).
+    const onDeletedRemotely = (event: Event) => forgetDeleted((event as CustomEvent<{ ids?: string[] }>).detail?.ids ?? []);
+    window.addEventListener("orb:missions-deleted-remotely", onDeletedRemotely);
+    onCleanup(() => { window.removeEventListener("orb:mission-archived", onArchived); window.removeEventListener("orb:mission-archive-failed", onArchiveFailed); window.removeEventListener("orb:missions-archived-remotely", onArchivedRemotely); window.removeEventListener("orb:missions-deleted-remotely", onDeletedRemotely); });
     const onVisible = () => {
       if (document.visibilityState === "visible" && isSidebarActive()) pumpWarmup();
     };

@@ -209,6 +209,60 @@ public exit addresses through that child. Opening a new tunnel always reads
 the current account-wide session count under the reservation lock. Restarting
 the child discards its session metadata.
 
+### A device after its tunnel stopped
+
+AirVPN keeps listing the session of a tunnel for a few minutes after the
+tunnel is gone. Until 30 Nov 2026 every start in that window was refused with
+`airvpn_device_in_use`, so no VPN-routed account worked for minutes after each
+Core restart, and after any retired tunnel.
+
+Core records who last started each device. After a verified start, and still
+under `airvpn.lock`, it replaces `holder-<device>.json` in the coordinator
+directory with its instance (`prod` or `dev`, the identity that also scopes
+managed machines), its process id and the start time of that process from
+`/proc/<pid>/stat`. A start that cannot write the record stops its tunnel and
+fails with `vpn_coordinator_unavailable`: an older record must never go on
+naming someone else.
+
+When AirVPN lists a session on the device being started, the start may
+replace it only if the record names this same instance and either:
+
+- the recorded process no longer exists (missing, a zombie, or its process id
+  now belongs to a process with another start time). This is decided on Linux
+  only, where the parent-death signal ends a tunnel with its Core process; or
+- the record names this very process, with a known start time. A process
+  starts a device only while it runs no tunnel on it, so the listed session is
+  the one it stopped itself.
+
+A replaced session does not count against the session limit, since the
+handshake takes its place. Every other session still counts and still needs
+readable evidence.
+
+No record, an unreadable record, a record of the other instance, or a
+recorded process that still runs or cannot be observed keeps the old answer,
+`airvpn_device_in_use`. Dev never takes over a device last started by prod,
+and the reverse. The record says nothing about a consumer outside Orb that
+uses the same device key: device profiles imported into Orb are for Orb only.
+`AirVpnTunnel.ownStaleSession` is the rule, `checkStart` the reservation.
+
+### When a route is only waiting
+
+Three refusals clear without an operator: `vpn_coordinator_busy` (another
+start holds the lock), `airvpn_device_in_use` (the case above, when the
+takeover is not allowed) and `vpn_exit_in_use` (another account of the
+category occupies the exit). `AccountVpnPool.transientRetrySecs?` lists them
+with the time after which a retry is worth it.
+
+When Core chooses the Antigravity account for an admin turn
+(`adminDirectAntigravityStaticTarget?`), an account whose route is waiting is
+passed over for the next usable account, VPN-routed or Direct, in priority
+order. The route is checked only for accounts that are otherwise usable, and
+only up to the chosen one, because the check starts the tunnel. A waiting
+account never runs without its route. If no other account can take the turn,
+the waiting account is kept, so the refusal names its route: the answer is
+`409` with the `error` code, a `message` in plain words and
+`retry_after_secs`. See [refused-launch.md](refused-launch.md).
+
 The WireGuard test changes the actual source address using SNAT inside the
 test namespace. Each tunnel has IPv4 and IPv6 addresses. An IPv6-only
 collision forces one ChatGPT account onto a verified third peer even though

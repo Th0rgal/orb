@@ -66,6 +66,16 @@ def run : IO Unit := do
       let noProfile ← resolveAntigravityVpnProxyEnvs store supWithPool (some "agy-vpn") "https://core.invalid"
       check (match noProfile with | .error e => e.startsWith "antigravity_vpn_unavailable:" | _ => false)
         "VPN Antigravity account fails closed when tunnel cannot be verified"
+      -- Only a refusal that clears by itself sends account selection to the next account.
+      let vpnBlocked ← antigravityVpnBlocked store supWithPool "agy-vpn"
+      let directBlocked ← antigravityVpnBlocked store supWithPool "agy-direct"
+      check (!vpnBlocked && !directBlocked)
+        "a route that needs an operator, and a Direct account, never divert account selection"
+      let retrySecs := OrbCore.AccountVpnPool.transientRetrySecs?
+      check ((retrySecs "airvpn_device_in_use").isSome && (retrySecs "vpn_coordinator_busy").isSome &&
+          (retrySecs "vpn_exit_in_use").isSome && (retrySecs "vpn_no_compatible_profile").isNone &&
+          (retrySecs "airvpn_session_limit").isNone)
+        "only refusals that clear by themselves carry a retry time"
       -- Grok direct fallback must refuse to run when any xAI account has AirVPN configured.
       IO.ofExcept (← OrbCore.Store.upsertAIProvider store {
         id := "xai-vpn-1", name := "xAI VPN", providerType := "xai", apiKey := "fixture-only"

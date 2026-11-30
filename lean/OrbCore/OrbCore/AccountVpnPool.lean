@@ -30,6 +30,16 @@ structure PoolState where
 
 abbrev Pool := Std.Mutex PoolState
 
+/-- Refusals that clear without an operator, with the seconds after which a
+retry is worth it: another start holds the coordinator lock, AirVPN still
+lists a closed session of the device, or another account occupies the exit.
+Meanwhile a request can be served by another account. -/
+def transientRetrySecs? : String → Option Nat
+  | "vpn_coordinator_busy" => some 15
+  | "airvpn_device_in_use" => some 180
+  | "vpn_exit_in_use" => some 60
+  | _ => none
+
 private def unlock (locks : List UInt32) : IO Unit :=
   locks.forM fun fd => closeFdRaw fd.toInt32
 

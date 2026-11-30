@@ -9201,6 +9201,31 @@ def runSuite (emitLogPath? : Option String) : IO UInt32 := do
     closeCoreStore store
     IO.eprintln "[orb-core-test] FAIL: finalized slot replay mismatch"
     return 1
+  -- A refusal keeps its answer for a short window (a transport retry gets it back and repeats
+  -- no work); afterwards the same key starts a fresh attempt, as a person retrying a draft does.
+  let refusalBody := "{\"error\":\"antigravity_vpn_unavailable:airvpn_device_in_use\"}"
+  let .ok .Claimed ← claimIdempotencySlot store "missions_create" "idem-refused-1" "1000"
+    | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: refusal fixture claim failed"; return 1
+  let .ok () ← refuseIdempotencySlot store "missions_create" "idem-refused-1" 409 refusalBody "1002"
+    | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: refuseIdempotencySlot failed"; return 1
+  let .ok (.Replayed refusedRec) ← claimIdempotencySlot store "missions_create" "idem-refused-1" "1003"
+    | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: fresh refusal did not replay"; return 1
+  let .ok .Claimed ← claimIdempotencySlot store "missions_create" "idem-refused-1" s!"{1002 + idempotencyRefusalReplaySecs}"
+    | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: expired refusal did not release its key"; return 1
+  let .ok .InFlight ← claimIdempotencySlot store "missions_create" "idem-refused-1" "1013"
+    | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: re-claimed refusal key is not in flight"; return 1
+  let .ok () ← abortIdempotencySlot store "missions_create" "idem-refused-1"
+    | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: abort of a re-claimed key failed"; return 1
+  let .ok () ← refuseIdempotencySlot store "missions_create" "idem-refused-1" 409 refusalBody "1014"
+    | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: refusal without a reservation errored"; return 1
+  let .ok .Claimed ← claimIdempotencySlot store "missions_create" "idem-refused-1" "1014"
+    | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: a refusal without a reservation must write nothing"; return 1
+  if refusedRec.statusCode != 409 || refusedRec.bodyJson != refusalBody ||
+     !idempotencyRefusalFresh "1002" "1002" || idempotencyRefusalFresh "1002" "1001" ||
+     idempotencyRefusalFresh "t5" "1003" || idempotencyRefusalFresh "1002" "2026-11-30T11:43:34Z" then
+    closeCoreStore store
+    IO.eprintln "[orb-core-test] FAIL: refusal replay window invariant violated"
+    return 1
   let bigPayload := "{\"blob\":\"" ++ String.ofList (List.replicate 530000 'x') ++ "\"}"
   let .ok over1 ← recordOrReplayIdempotency store "missions_create" "idem-oversize-1" 201 bigPayload "t5"
     | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: oversize idempotency write failed"; return 1
