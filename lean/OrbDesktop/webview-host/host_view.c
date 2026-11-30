@@ -145,7 +145,7 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
         e = wpe_event_pointer_move_new(WPE_EVENT_POINTER_MOVE, v, WPE_INPUT_SOURCE_MOUSE, t, m, x, y, 0, 0);
         break;
     case ORB_WV_IN_BUTTON: {
-        guint btn = wpe_button(c & 0xffff), count = 1;
+        guint btn = wpe_button(c & 0xffff), count = 0; /* WPE wants 0 on release */
         gboolean down = (c & 0x10000) != 0;
         if (down) count = wpe_view_compute_press_count(v, x, y, btn, t);
         e = wpe_event_pointer_button_new(down ? WPE_EVENT_POINTER_DOWN : WPE_EVENT_POINTER_UP, v,

@@ -34,7 +34,7 @@ static void check(int ok, const char *what) {
 
 static uint8_t *rgba;
 static size_t cap;
-static uint32_t fw, fh;
+static uint32_t fw, fh, frames;
 
 /* Pumps until the page has posted a message containing `needle`. Frames are consumed meanwhile,
  * as LeanUI's loop does: WebKit holds rendering, and the input events it dispatches with
@@ -43,19 +43,25 @@ static int wait_msg(LeanUiWvHost *h, const char *needle, double timeout) {
     for (double end = now_s() + timeout; now_s() < end;) {
         if (strstr(inbox, needle)) return 1;
         if (lean_ui_wvh_pump(h, 50, on_msg, NULL) < 0) return 0;
-        lean_ui_wvh_take_frame(h, &rgba, &cap, &fw, &fh);
+        frames += lean_ui_wvh_take_frame(h, &rgba, &cap, &fw, &fh);
     }
-    return strstr(inbox, needle) != NULL;
+    if (strstr(inbox, needle)) return 1;
+    printf("     waited for %s; %u frames so far; inbox: %s\n", needle, frames, inbox);
+    return 0;
 }
 
 /* Pumps until a frame of the given size arrives whose pixel (x, y) is close to `want` (RGB). */
 static int wait_frame(LeanUiWvHost *h, uint32_t w, uint32_t ht, uint32_t x, uint32_t y, const uint8_t want[3], double timeout) {
     for (double end = now_s() + timeout; now_s() < end;) {
         if (lean_ui_wvh_pump(h, 50, on_msg, NULL) < 0) return 0;
-        if (!lean_ui_wvh_take_frame(h, &rgba, &cap, &fw, &fh) || fw != w || fh != ht) continue;
+        if (!lean_ui_wvh_take_frame(h, &rgba, &cap, &fw, &fh)) continue;
+        frames++;
+        if (fw != w || fh != ht) continue;
         const uint8_t *p = rgba + ((size_t)y * fw + x) * 4;
         if (abs(p[0] - want[0]) < 8 && abs(p[1] - want[1]) < 8 && abs(p[2] - want[2]) < 8) return 1;
     }
+    const uint8_t *p = rgba && x < fw && y < fh ? rgba + ((size_t)y * fw + x) * 4 : NULL;
+    printf("     no match after %u frames; last %ux%u, pixel %d,%d,%d\n", frames, fw, fh, p ? p[0] : -1, p ? p[1] : -1, p ? p[2] : -1);
     return 0;
 }
 
