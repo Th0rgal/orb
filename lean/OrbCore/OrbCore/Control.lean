@@ -2099,7 +2099,8 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
   let .ok launch ← OrbCore.RemoteDispatch.launchAccounts st.store st.cfg.workingDir caller.userId
     | return (refuse 503 "antigravity_vpn_route_store_unavailable"
         "Orb Core could not read its account VPN routes. Try again shortly.")
-  let hydrated := (← loadHydratedProviders st.store st.cfg.workingDir).filter (·.providerType == "antigravity")
+  let hydrated : Array HydratedProvider :=
+    (← loadHydratedProviders st.store st.cfg.workingDir).filter (·.providerType == "antigravity")
   let accounts := launch.map fun a =>
     if a.provider == "antigravity" && !isAdmin && !(hydrated.any fun hp => hp.id == a.id && providerAddedBy hp caller.userId)
     then { a with enabled := false } else a
@@ -2130,9 +2131,10 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
     return (refuse 409 "no_antigravity_account"
       "Orb Core has no signed-in Antigravity account you can use. Add one in Inference, or use Local login.")
   | .ok route =>
-    let some hp := (match route with
-        | .account id => hydrated.find? (·.id == id)
-        | _ => none)
+    let chosen := match route with
+      | .account id => id
+      | _ => ""
+    let some hp := hydrated.find? (fun (h : HydratedProvider) => h.id == chosen)
       | return (refuse 409 "no_antigravity_account" "Orb Core has no Antigravity account you can use.")
     let expires := now + 86400
     match ← mintLocalAntigravityGrant st.store mid caller.userId hp.id model now expires with
