@@ -307,6 +307,7 @@ class DeployGateTests(unittest.TestCase):
             "scripts/ops/orb-sidecar-guard": "new-orb-sidecar-guard\n",
             "scripts/ops/orb-dev-autodeploy": "new-orb-dev-autodeploy\n",
             "scripts/ops/orb-env": "new-orb-env\n",
+            "scripts/ops/orb-deploy": "new-orb-deploy\n",
             "scripts/ops/env-migration.json": '{"new": true}\n',
         }.items():
             if rel.endswith("/sandboxed-node") and not include_node_binary:
@@ -416,6 +417,8 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             for installed in ("usr/local/bin/orb-core", "usr/local/bin/orb-core-dev",
                               "usr/local/lib/orb/guest/sandboxed-node"):
                 self.assertIn("echo ci-", (root / installed).read_text(), installed)
+            # Each deploy installs the tree's orb-deploy for the next run.
+            self.assertEqual((root / "usr/local/sbin/orb-deploy").read_text(), "new-orb-deploy\n")
 
     def test_missing_ci_release_falls_back_to_local_build_and_self_test(self):
         import tempfile
@@ -669,6 +672,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 # have already been replaced.
                 "scripts/ops/orb-dev-autodeploy": "new-orb-dev-autodeploy\n",
                 "scripts/ops/orb-env": "new-orb-env\n",
+            "scripts/ops/orb-deploy": "new-orb-deploy\n",
                 "scripts/ops/env-migration.json": '{"new": true}\n',
             }.items():
                 target = tree / rel
@@ -756,6 +760,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 "scripts/ops/orb-sidecar-guard": "new-orb-sidecar-guard\n",
                 "scripts/ops/orb-dev-autodeploy": "new-orb-dev-autodeploy\n",
                 "scripts/ops/orb-env": "new-orb-env\n",
+            "scripts/ops/orb-deploy": "new-orb-deploy\n",
                 "scripts/ops/env-migration.json": '{"new": true}\n',
             }.items():
                 target = tree / rel
@@ -840,6 +845,7 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 "scripts/ops/orb-sidecar-guard": "new-orb-sidecar-guard\n",
                 "scripts/ops/orb-dev-autodeploy": "new-orb-dev-autodeploy\n",
                 "scripts/ops/orb-env": "new-orb-env\n",
+            "scripts/ops/orb-deploy": "new-orb-deploy\n",
                 "scripts/ops/env-migration.json": '{"new": true}\n',
             }.items():
                 target = tree / rel

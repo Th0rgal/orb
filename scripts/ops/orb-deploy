@@ -338,7 +338,11 @@ if [[ -f "$GUEST_NODE" ]]; then
   GUEST_NODE_BACKUP="$GUEST_NODE.pre-deploy-$TS"
   cp -p "$GUEST_NODE" "$GUEST_NODE_BACKUP"
 fi
+# orb-deploy installs its own next version too: a hand-installed copy silently
+# kept the build-once path (#2360) from ever running. mv gives a new inode, so
+# this running copy is unaffected.
 OPS_TARGETS=(
+  "/usr/local/sbin/orb-deploy:755:$TREE/scripts/ops/orb-deploy"
   "/usr/local/sbin/orb-monitor:755:$TREE/scripts/ops/orb-monitor"
   "/usr/local/sbin/orb-sidecar-guard:755:$TREE/scripts/ops/orb-sidecar-guard"
   "/usr/local/sbin/orb-dev-autodeploy:755:$TREE/scripts/ops/orb-dev-autodeploy"
@@ -520,7 +524,7 @@ ls -1t /usr/local/lib/orb/orb-node-provision.sh.pre-deploy-* 2>/dev/null | tail 
 ls -1t "$GUEST_NODE".pre-deploy-* 2>/dev/null | tail -n +6 | xargs -r rm -f || true
 for spec in "${OPS_TARGETS[@]}"; do
   IFS=: read -r dst _ _ <<< "$spec"
-  ls -1t "$dst".pre-deploy-* 2>/dev/null | tail -n +6 | xargs -r rm -f
+  ls -1t "$dst".pre-deploy-* 2>/dev/null | tail -n +6 | xargs -r rm -f || true
 done
 build_and_stage_aarch64_release() {
   local sha="$1"
