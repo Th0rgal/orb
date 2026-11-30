@@ -588,6 +588,9 @@ test("Side FilePanel Markdown preview uses editorial serif while Cmd+/ source mo
   // Click a `.md` row in `.file-tree` and blur activeElement (simulating WKWebView
   // where clicking buttons does not focus them) to verify ControlOrMeta+/ toggles
   // immediately via rightPaneFocused without clicking inside `.file-preview`.
+  // The panel was opened by a link, so the explorer starts hidden.
+  const explorerToggle = page.getByRole("button", { name: "Toggle file explorer" });
+  if ((await explorerToggle.getAttribute("aria-expanded")) !== "true") await explorerToggle.click();
   const auditDir = page.getByRole("treeitem", { name: "audit" });
   if ((await auditDir.getAttribute("aria-expanded")) !== "true") {
     await auditDir.click();
