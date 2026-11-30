@@ -1006,7 +1006,7 @@ def run (root : String) : IO Unit := do
         deniedLaunch.fieldBool? "message_accepted" == some false && deniedLaunch.fieldBool? "queued" == some false)
         "library 6: missing local launcher refuses delivery, distinctly from busy"
       let launcher := System.FilePath.mk path / "library-fixture-codex"
-      IO.FS.writeFile launcher "#!/bin/sh\nset -eu\nfor prompt do :; done\ncat .agents/skills/member-only-skill/SKILL.md > selected-skill\ntest ! -e .agents/skills/owner-only-skill/SKILL.md\nprintf %s \"$prompt\" > captured.tmp\nmv captured.tmp captured-prompt\n"
+      IO.FS.writeFile launcher "#!/bin/sh\nset -eu\ncat .agents/skills/member-only-skill/SKILL.md > selected-skill\ntest ! -e .agents/skills/owner-only-skill/SKILL.md\ncat > captured.tmp\nmv captured.tmp captured-prompt\n"
       let chmod ← IO.Process.output { cmd := "chmod", args := #["700", launcher.toString] }
       check (chmod.exitCode == 0) "library 6: prepare disposable launcher"
       let app := { st with warmMgr? := some (← OrbBin.ClaudeControl.newWarmHarnessManager), warmHarnessBinOverride? := some launcher.toString }

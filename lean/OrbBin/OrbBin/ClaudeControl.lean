@@ -1736,15 +1736,25 @@ def antigravityCliOptions (model : String) (effort? sessionId? : Option String)
   if skipPermissions then args := args.push "--dangerously-skip-permissions"
   return args ++ #["--output-format", "stream-json"]
 
-/-- Build CLI invocation `args` for non-Claude local harnesses (`codex`, `opencode`, `antigravity`, `grok`, `vibe`). -/
-def buildOneShotHarnessArgs
+/-- A one-shot CLI launch: its arguments, and the prompt it reads from standard input.
+    The prompt is never an argument for the harnesses that can read it from stdin: Linux caps
+    one exec argument at 128 KiB (`MAX_ARG_STRLEN`) and a turn prompt can be larger
+    (`docs/specs/harness-prompt-transport.md`). -/
+structure OneShotInvocation where
+  args         : Array String
+  stdinPrompt? : Option String := none
+  deriving Repr, BEq
+
+/-- Build the CLI invocation for non-Claude local harnesses (`codex`, `opencode`, `antigravity`,
+    `grok`, `pi`, `vibe`). Every harness except `vibe` and custom CLIs reads the prompt from stdin. -/
+def buildOneShotHarnessInvocation
     (harness : String)
     (prompt : String)
     (model? : Option String)
     (effort? : Option String)
     (sessionId? : Option String)
     (permissionMode : ClaudePermissionMode := .bypassPermissions)
-    (imagePaths : Array String := #[]) : Array String := Id.run do
+    (imagePaths : Array String := #[]) : OneShotInvocation := Id.run do
   let mdl? := model?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
   let eff? := effort?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
   let sid? := sessionId?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
@@ -1759,10 +1769,9 @@ def buildOneShotHarnessArgs
       let cleanImg := img.trimAscii.toString
       if !cleanImg.isEmpty then args := args ++ #["-i", cleanImg]
     if let some s := sid? then
-      args := args ++ #["resume", s] ++ bindFlagPromptArg "--" prompt
-    else
-      args := args ++ bindFlagPromptArg "--" prompt
-    return args
+      args := args ++ #["resume", s]
+    -- `-` reads the prompt from stdin.
+    return { args := args.push "-", stdinPrompt? := some prompt }
   else if harness == "opencode" then
     let mut args := #["run", "--format", "json", "--auto"]
     let trimmedPrompt := prompt.trimAscii.toString
@@ -1779,17 +1788,17 @@ def buildOneShotHarnessArgs
       if !cleanImg.isEmpty then
         args := args ++ #["--file", cleanImg]
     let delivered := if isPlanPrompt && trimmedPrompt.length > 6 then (trimmedPrompt.drop 6).trimAscii.toString else prompt
-    args := args ++ bindFlagPromptArg "--" delivered
-    return args
+    -- `opencode run` without a message argument reads it from stdin.
+    return { args, stdinPrompt? := some delivered }
   else if harness == "antigravity" then
-    return (antigravityCliOptions (mdl?.getD "") eff? sid? (skipPermissions := permissionMode != .plan)) ++
-      bindFlagPromptArg "--print=" prompt
+    -- `agy` runs a piped prompt in print mode; `--print=` would put it in argv.
+    return { args := antigravityCliOptions (mdl?.getD "") eff? sid? (skipPermissions := permissionMode != .plan),
+             stdinPrompt? := some prompt }
   else if harness == "grok" then
     let mut args := #["--always-approve", "--no-plan", "--output-format", "streaming-json"]
     if let some m := mdl? then args := args ++ #["--model", m]
     if let some s := sid? then args := args ++ #["--resume", s]
-    args := args ++ bindFlagPromptArg "-p" prompt
-    return args
+    return { args := args ++ #["--prompt-file", "/dev/stdin"], stdinPrompt? := some prompt }
   else if harness == "pi" then
     let mut args := #["--mode", "json", "-p"]
     if let some m := mdl? then
@@ -1804,11 +1813,24 @@ def buildOneShotHarnessArgs
     for img in imagePaths do
       let cleanImg := img.trimAscii.toString
       if !cleanImg.isEmpty then args := args.push s!"@{cleanImg}"
-    args := args.push prompt
-    return args
+    -- `pi -p` prepends piped stdin to the message.
+    return { args, stdinPrompt? := some prompt }
   else
-    -- `vibe` or custom CLI
-    return bindFlagPromptArg "--prompt" prompt
+    -- `vibe` or custom CLI. `vibe -p` reopens `/dev/tty` after reading stdin, which a headless
+    -- run does not have, so its prompt stays an argument.
+    return { args := bindFlagPromptArg "--prompt" prompt }
+
+/-- Private (`0600`, `mkstemp`) file holding a one-shot prompt; the launch shell opens it as
+    stdin and unlinks it before starting the harness. -/
+def writeOneShotPromptFile (prompt : String) : IO System.FilePath := do
+  let (h, path) ← IO.FS.createTempFile
+  try
+    h.write prompt.toUTF8
+    h.flush
+  catch e =>
+    discard <| (IO.FS.removeFile path).toBaseIO
+    throw e
+  return path
 
 /-- Bounded error text of a failed tool call: an explicit error string, else the first text block of `content`. -/
 def toolErrorText? (errField? : Option String) (content : JVal) : Option String :=
@@ -2972,7 +2994,8 @@ def startHarnessTurn
           pure firstChoice
       else
         pure model?
-    let baseArgs := buildOneShotHarnessArgs harness prompt resolvedModel? effort? effSid? permissionMode imagePaths
+    let invocation := buildOneShotHarnessInvocation harness prompt resolvedModel? effort? effSid? permissionMode imagePaths
+    let baseArgs := invocation.args
     -- Extra arguments go right after the subcommand (`codex exec -c ...`).
     let cliArgs :=
       if extraArgs.isEmpty || baseArgs.isEmpty then baseArgs
@@ -3049,6 +3072,20 @@ def startHarnessTurn
         finishTurn sp code
       return .ok (← stRef.get)
 
+    -- The prompt reaches the harness on stdin through a private file the launch shell opens
+    -- and unlinks; it is never an exec argument (`docs/specs/harness-prompt-transport.md`).
+    let promptFile ← match invocation.stdinPrompt? with
+      | none => pure ""
+      | some p => match ← (writeOneShotPromptFile p).toBaseIO with
+        | .ok path => pure path.toString
+        | .error e =>
+          stRef.modify fun s => { s with done := true, exitCode? := some 1, error? := some s!"{e}" }
+          return .error s!"Failed to stage the {harness} prompt: {e}"
+    let dropPromptFile : IO Unit :=
+      unless promptFile.isEmpty do discard <| (IO.FS.removeFile promptFile).toBaseIO
+    let stdinFromPromptFile (ref : String) : String :=
+      s!"if [ -n \"{ref}\" ]; then exec 0<\"{ref}\"; rm -f -- \"{ref}\"; fi; "
+
     if let (some spoolDir, some safeId) := (mgr.spoolDir?, sanitizeSpoolId? id) then
       let spoolPrepared ← (do
         IO.FS.createDirAll spoolDir
@@ -3061,10 +3098,12 @@ def startHarnessTurn
         pure (spoolPath, exitPath, spoolHandle)).toBaseIO
       if let .ok (spoolPath, exitPath, spoolHandle) := spoolPrepared then
         let shScript :=
-          "spool=\"$2\"; exitf=\"$3\"; if cd \"$1\"; then shift 3; \"$@\" >> \"$spool\" 2>/dev/null; ec=$?; else ec=$?; fi; printf '%s\\n' \"$ec\" > \"$exitf.tmp\" && mv -f \"$exitf.tmp\" \"$exitf\"; exit \"$ec\""
-        let shArgs := #["-c", shScript, "sh", effectiveCwd, spoolPath.toString, exitPath.toString, actualBin] ++ cliArgs
+          stdinFromPromptFile "$4" ++
+          "spool=\"$2\"; exitf=\"$3\"; if cd \"$1\"; then shift 4; \"$@\" >> \"$spool\" 2>/dev/null; ec=$?; else ec=$?; fi; printf '%s\\n' \"$ec\" > \"$exitf.tmp\" && mv -f \"$exitf.tmp\" \"$exitf\"; exit \"$ec\""
+        let shArgs := #["-c", shScript, "sh", effectiveCwd, spoolPath.toString, exitPath.toString, promptFile, actualBin] ++ cliArgs
         let spawned ← match ← (spawnRegistered (spawnPgrp "/bin/sh" shArgs envStrs (pipeStdin := false) (nullStdio := true) (pipeStdout := false))).toBaseIO with
           | .error e =>
+            dropPromptFile
             stRef.modify fun s => { s with done := true, exitCode? := some 1, error? := some s!"{e}" }
             return .error s!"Failed to start {harness}: {e}"
           | .ok sp => pure sp
@@ -3092,9 +3131,10 @@ def startHarnessTurn
           finishTurn spawned code
         return .ok (← stRef.get)
 
-    let shArgs := #["-c", "cd \"$1\" && shift && exec \"$@\"", "sh", effectiveCwd, actualBin] ++ cliArgs
+    let shArgs := #["-c", stdinFromPromptFile "$2" ++ "cd \"$1\" && shift 2 && exec \"$@\"", "sh", effectiveCwd, promptFile, actualBin] ++ cliArgs
     let spawned ← match ← (spawnRegistered (spawnPgrp "/bin/sh" shArgs envStrs (pipeStdin := false) (nullStdio := true) (pipeStdout := true))).toBaseIO with
       | .error e =>
+        dropPromptFile
         stRef.modify fun s => { s with done := true, exitCode? := some 1, error? := some s!"{e}" }
         return .error s!"Failed to start {harness}: {e}"
       | .ok sp => pure sp
