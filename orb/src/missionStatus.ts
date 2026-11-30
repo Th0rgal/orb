@@ -348,7 +348,7 @@ export function executionPhaseLabel(
     handoff?: boolean;
     stopping?: boolean;
     transferStarting?: boolean;
-    remoteTarget?: boolean;
+    remoteLaunch?: boolean;
   } = {},
 ): string {
   if (opts.handoff) return "Sending";
@@ -363,10 +363,10 @@ export function executionPhaseLabel(
   if (!opts.activity) {
     // An active remote mission can omit the job ledger in Core snapshots.
     // Only transcript activity establishes that the harness produced output.
-    if (remoteConfirmedRunning || (opts.remoteTarget && mission?.status === "active" && !opts.transferStarting && !isTransferred)) {
+    if (opts.remoteLaunch && (remoteConfirmedRunning || mission?.status === "active") && !opts.transferStarting && !isTransferred) {
       return harness ? `Waiting for ${harness} output` : "Waiting for agent output";
     }
-    if (opts.remoteTarget && (!mission || isQueued(mission.status))) return "Preparing launch";
+    if (opts.remoteLaunch && (!mission || isQueued(mission.status))) return "Preparing launch";
     if (opts.transferStarting || mission?.status === "starting" || (isTransferred && !remoteConfirmedRunning)) {
       return harness ? `Starting ${harness}` : "Starting";
     }

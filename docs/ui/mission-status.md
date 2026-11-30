@@ -30,7 +30,7 @@ uses existing light/dark tokens and keyboard-accessible wake-up controls.
 ## Remote launch feedback
 
 The desktop transcript shows “Preparing launch” while the request is in flight.
-A remote turn marked active by Core, or confirmed running by the node, shows
+On the first remote turn, an active Core snapshot or a running job shows
 “Waiting for <harness> output”. Acceptance confirms dispatch, not the time of an
 upstream model request. A tool call, thinking or assistant text in the current
 turn changes the row to “Working”. Queue, handoff and termination keep their

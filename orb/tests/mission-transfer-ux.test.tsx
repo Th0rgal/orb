@@ -151,7 +151,7 @@ describe("unified executionPhaseLabel & TurnRecap", () => {
         { ...transferred, remote_job: { node_state: "running" } } as Mission,
         { activity: false, transferStarting: false },
       ),
-    ).toBe("Waiting for OpenCode output");
+    ).toBe("Working");
     expect(
       executionPhaseLabel(
         { ...transferred, remote_job: { node_state: "queued" } } as Mission,
@@ -163,10 +163,10 @@ describe("unified executionPhaseLabel & TurnRecap", () => {
   it("shows the Uruk launch from submission through the first Antigravity tool call", () => {
     const pending = { id: "uruk-launch", status: "pending", backend: "antigravity" };
     const accepted = { ...pending, status: "active", tags: ["remote-node:uruk"] };
-    expect(executionPhaseLabel(null, { remoteTarget: true })).toBe("Preparing launch");
-    expect(executionPhaseLabel(pending, { remoteTarget: true })).toBe("Preparing launch");
-    expect(executionPhaseLabel(accepted, { remoteTarget: true })).toBe("Waiting for Antigravity output");
-    expect(executionPhaseLabel(accepted, { remoteTarget: true, activity: true })).toBe("Working");
+    expect(executionPhaseLabel(null, { remoteLaunch: true })).toBe("Preparing launch");
+    expect(executionPhaseLabel(pending, { remoteLaunch: true })).toBe("Preparing launch");
+    expect(executionPhaseLabel(accepted, { remoteLaunch: true })).toBe("Waiting for Antigravity output");
+    expect(executionPhaseLabel(accepted, { remoteLaunch: true, activity: true })).toBe("Working");
   });
 
   it("removes the terminal protocol marker from a flattened cached Goal recap", () => {
