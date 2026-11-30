@@ -74,6 +74,10 @@ test("Cursor-style files preserve chat, resolve references and navigate Markdown
   );
   await expect(page.locator(".file-panel")).toBeVisible();
   await page.locator('.file-preview').click({position:{x:30,y:100}});
+  // A link opens its file without the explorer; the shortcut shows and hides it.
+  await expect(page.getByRole('navigation',{name:'File explorer'})).toHaveCount(0);
+  await page.keyboard.press('Meta+Shift+b');
+  await expect(page.getByRole('navigation',{name:'File explorer'})).toBeVisible();
   await page.keyboard.press('Meta+Shift+b');
   await expect(page.getByRole('navigation',{name:'File explorer'})).toHaveCount(0);
   await page.keyboard.press('Meta+Shift+b');
