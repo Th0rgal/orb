@@ -1154,6 +1154,18 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
         store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none 1000 (allowVpn := true)
       check (vpnBenAllowed == some "antigravity-ben.json")
         s!"with the account relay available the VPN-routed priority-0 account must be selected, got {reprStr vpnBenAllowed}"
+      -- 5b-i''. The VPN route of the priority-0 account is only waiting (after a Core restart AirVPN
+      --         still lists the previous tunnel): the turn goes to the next account instead of failing.
+      let nextWhenWaiting ← OrbCore.RemoteDispatch.adminDirectAntigravityStaticTarget?
+        store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none 1000
+        (allowVpn := true) (vpnBlocked := fun acct => pure (acct == "ag-ben"))
+      check (nextWhenWaiting == some "antigravity-admin.json")
+        s!"a waiting VPN route must hand the turn to the next account, got {reprStr nextWhenWaiting}"
+      let allWaiting ← OrbCore.RemoteDispatch.adminDirectAntigravityStaticTarget?
+        store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none 1000
+        (allowVpn := true) (vpnBlocked := fun _ => pure true)
+      check (allWaiting == some "antigravity-ben.json")
+        s!"with no other account the waiting one is kept, so its route is what gets reported, got {reprStr allWaiting}"
       let slotA := OrbCore.RemoteDispatch.antigravityLoginSlot "cliproxyapi:antigravity:97f0d738b610be9f288f402bcb431aaacf677667c077c620850cc039a21005ce"
       let slotB := OrbCore.RemoteDispatch.antigravityLoginSlot "6DB8666D-1d0a-4935-b562-4a35fa9e0847"
       check (slotA == "cf677667c077c620850cc039a21005ce" && slotA.length == 32 &&

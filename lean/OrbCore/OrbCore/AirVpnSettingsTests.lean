@@ -282,6 +282,38 @@ def run (root : String) : IO Unit := do
     "reservation preserves other consumers of the same device"
   check ((checkSlot (Array.replicate 5 other)).isOk == false &&
     !(checkSlot #[JVal.null]).isOk) "full budget and unknown devices block startup"
+  -- After a Core restart AirVPN lists the previous process's session for a few minutes.
+  let thisCore : AirVpnTunnel.Holder := ⟨"prod", 4242, 99⟩
+  let predecessor : AirVpnTunnel.Holder := ⟨"prod", 4000, 7⟩
+  let otherInstance : AirVpnTunnel.Holder := ⟨"dev", 4000, 7⟩
+  let untimed : AirVpnTunnel.Holder := ⟨"prod", 4242, 0⟩
+  let unnamed : AirVpnTunnel.Holder := ⟨"", 4242, 99⟩
+  let stale := AirVpnTunnel.ownStaleSession thisCore
+  check (stale (some predecessor) true && stale (some thisCore) false)
+    "the leftover of this instance's dead predecessor, or of this process's stopped tunnel, may be replaced"
+  check (!stale none true && !stale (some otherInstance) true && !stale (some predecessor) false &&
+      !AirVpnTunnel.ownStaleSession untimed (some untimed) false &&
+      !AirVpnTunnel.ownStaleSession unnamed (some unnamed) true)
+    "an unknown holder, another instance or a process that may still run keeps the device"
+  let checkStart := fun (sessions : Array JVal) (staleOwn : Bool) => AirVpnTunnel.checkStart [v4] sessions staleOwn
+  check ((checkStart #[used] true).isOk && !(checkStart #[used] false).isOk &&
+      (checkStart ((Array.replicate 4 other).push used) true).isOk &&
+      !(checkStart (Array.replicate 5 other) true).isOk && !(checkStart #[JVal.null, used] true).isOk)
+    "a replaced session frees only its own slot; other consumers and unknown sessions still count"
+  let holderDir := root ++ "/airvpn-holder-test"
+  IO.FS.createDirAll holderDir
+  let noRecord ← AirVpnTunnel.readHolder holderDir "device"
+  check noRecord.isNone "no record means an unknown holder"
+  let wroteFirst ← AirVpnTunnel.recordHolder holderDir "device" predecessor
+  let readFirst ← AirVpnTunnel.readHolder holderDir "device"
+  check (wroteFirst && readFirst == some predecessor) "holder record written and read back"
+  let wroteNext ← AirVpnTunnel.recordHolder holderDir "device" thisCore
+  let readNext ← AirVpnTunnel.readHolder holderDir "device"
+  check (wroteNext && readNext == some thisCore) "a later start replaces the record"
+  let wroteOutside ← AirVpnTunnel.recordHolder holderDir "../device" thisCore
+  let readOutside ← AirVpnTunnel.readHolder holderDir "../device"
+  check (!wroteOutside && readOutside.isNone)
+    "a device name cannot address a file outside the coordinator directory"
   let dir := root ++ "/airvpn-settings-test"
   check ((sessionRecords? (.obj #[("result", .str "ok")])).isNone)
     "missing session list cannot admit a new tunnel"

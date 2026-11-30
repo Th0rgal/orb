@@ -1,5 +1,6 @@
 import OrbCore.AirVpnObservation
 import OrbCore.AirVpnSettings
+import OrbCore.HarnessSessionRegistry
 
 namespace OrbCore.AirVpnTunnel
 
@@ -105,9 +106,83 @@ def checkReservation (addresses : List ExitAddress) (sessions : Array JVal) : Ex
     throw "airvpn_session_evidence_unavailable"
   if sessions.any (ownsSession addresses) then throw "airvpn_device_in_use"
 
+/-- The Core process that last started a tunnel on a device: which instance
+(`prod` or `dev`) and which process. A tunnel dies with its Core process, but
+AirVPN keeps listing its session for a few minutes. -/
+structure Holder where
+  service : String
+  pid : UInt32
+  startTicks : UInt64
+  deriving DecidableEq, Repr
+
+/-- Whether the session AirVPN still lists for a device is a leftover of this
+instance's own tunnel, which a new handshake may replace. `recordedGone` says
+the recorded process no longer exists. The record of this very process also
+qualifies when its start time is known: it starts a device only when it runs
+no tunnel on it. A missing record, another instance, or a process that may
+still run keeps the device reserved for its holder. -/
+def ownStaleSession (self : Holder) (recorded? : Option Holder) (recordedGone : Bool) : Bool :=
+  match recorded? with
+  | none => false
+  | some h =>
+    !self.service.isEmpty && h.service == self.service &&
+      (recordedGone || (self.startTicks != 0 && h == self))
+
+/-- Reservation for starting a device. A stale session of this instance is
+replaced by the new handshake, so it neither blocks the start nor counts
+against the session limit. -/
+def checkStart (addresses : List ExitAddress) (sessions : Array JVal) (staleOwn : Bool) :
+    Except String Unit :=
+  checkReservation addresses (if staleOwn then sessions.filter (fun s => !ownsSession addresses s) else sessions)
+
+private def holderPath? (sharedDir device : String) : Option System.FilePath :=
+  if device.isEmpty || device.length > 128 || !device.all (fun c => c.isAlphanum || c == '-' || c == '_') then none
+  else some ((System.FilePath.mk sharedDir) / s!"holder-{device}.json")
+
+/-- The caller holds the coordinator lock. An unreadable record is no record. -/
+def readHolder (sharedDir device : String) : IO (Option Holder) := do
+  let some path := holderPath? sharedDir device | return none
+  let raw ← try IO.FS.readFile path catch _ => return none
+  let .ok value := OrbBin.Json.parse raw | return none
+  let some service := value.fieldStr? "service" | return none
+  let some pid := value.fieldNat? "pid" | return none
+  let some ticks := value.fieldNat? "start_ticks" | return none
+  return some ⟨service, pid.toUInt32, ticks.toUInt64⟩
+
+/-- The caller holds the coordinator lock. The file is replaced, so an
+instance running as another user can take the record over. A record that
+cannot be written must not leave an older one naming someone else. -/
+def recordHolder (sharedDir device : String) (holder : Holder) : IO Bool := do
+  let some path := holderPath? sharedDir device | return false
+  try IO.FS.removeFile path catch _ => pure ()
+  try
+    IO.FS.writeFile path (renderCompact (.obj #[
+      ("service", .str holder.service),
+      ("pid", .num (toString holder.pid)),
+      ("start_ticks", .num (toString holder.startTicks))]))
+    return true
+  catch _ => return false
+
+/-- This Core process as a holder. Without a readable start time (no Linux
+`/proc`) the identity cannot be told from a later process with the same id. -/
+def currentHolder : IO Holder := do
+  let pid ← IO.Process.getPID
+  let ticks ← OrbCore.HarnessSessionRegistry.readLiveProcStartTicks? pid
+  return ⟨← currentManagedInstance, pid, ticks.getD 0⟩
+
+/-- Only Linux ends a tunnel with its Core process (parent-death signal), and
+only there the start time distinguishes a reused process id. A process that
+cannot be observed counts as still running. -/
+private def holderGone (h : Holder) : IO Bool := do
+  if !System.Platform.isLinux || h.pid == 0 || h.startTicks == 0 then return false
+  let obs ← OrbCore.HarnessSessionRegistry.observeProcStat h.pid
+  return Orb.Kernel.procLivenessStep obs.procMissing obs.procReadError obs.isZombieOrDeadState 1
+    obs.fieldsAfterComm h.startTicks obs.actualStartTicks == 0
+
 /-- Dev and production use the same operator-owned directory. Hold the lock
 through the handshake until AirVPN lists the session, so the next reservation
-sees it. A device already in use cannot replace another consumer's session. -/
+sees it. A device already in use cannot replace another consumer's session;
+the leftover session of this instance's own stopped tunnel can be replaced. -/
 def startVerified (root sharedDir device server country : String) (port : UInt16) :
     IO (Except String (Tunnel × VerifiedTunnel)) := do
   if sharedDir.isEmpty then return .error "vpn_coordinator_unconfigured"
@@ -118,7 +193,13 @@ def startVerified (root sharedDir device server country : String) (port : UInt16
     let some (endpoint, profile) ← readEndpoint root device | return .error "vpn_profile_unavailable"
     if endpoint.country != country || endpoint.server != server then return .error "vpn_profile_changed"
     let .ok sessions ← activeSessions root | return .error "airvpn_session_evidence_unavailable"
-    if let .error e := checkReservation profile.addresses sessions then return .error e
+    let self ← currentHolder
+    let recorded? ← readHolder sharedDir device
+    let recordedGone ← match recorded? with
+      | some h => holderGone h
+      | none => pure false
+    if let .error e := checkStart profile.addresses sessions (ownStaleSession self recorded? recordedGone) then
+      return .error e
     let t ← match ← start profile port with
       | .ok t => pure t
       | .error e => return .error e
@@ -131,7 +212,10 @@ def startVerified (root sharedDir device server country : String) (port : UInt16
         if evidence.isSome then break
       pure evidence
     catch _ => pure none
-    if let some verified := checked then return .ok (t, verified)
+    if let some verified := checked then
+      if ← recordHolder sharedDir device self then return .ok (t, verified)
+      t.stop
+      return .error "vpn_coordinator_unavailable"
     t.stop
     return .error "vpn_exit_unverified"
   finally closeFdRaw lock.toInt32
