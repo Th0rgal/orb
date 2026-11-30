@@ -1080,21 +1080,24 @@ def handleFileResourcesPost
 
   if action == "resolve" then
     let paths := ((reqJv.fieldArr? "paths").getD #[]).filterMap JVal.asStr?
-    let mut resolved : Array (String × JVal) := #[]
+    -- One `{reference, matches}` row per requested path, in order, as every client reads it.
+    let mut results : Array JVal := #[]
     for rawP in paths.extract 0 (Nat.min 200 paths.size) do
+      let mut found : Array JVal := #[]
       if let some rel := sanitizeRelPath? rawP then
         if !rel.isEmpty then
           let full := System.FilePath.mk src.root / rel
-          if (← full.pathExists) then
-            let isDir ← full.isDir
+          if (← full.pathExists) && !(← full.isDir) then
             let st ← statIdentity full.toString false
-            resolved := resolved.push (rawP, .obj #[
-              ("source", .str src.id),
+            found := #[.obj #[
+              ("name", .str ((rel.splitOn "/").getLast?.getD rel)),
               ("path", .str rel),
-              ("kind", .str (if isDir then "dir" else "file")),
-              ("size", JVal.uint64 st.size)
-            ])
-    return jsonResp 200 (.obj #[("resolved", .obj resolved)])
+              ("kind", .str "file"),
+              ("size", JVal.uint64 st.size),
+              ("modified", JVal.uint64 st.mtime)
+            ]]
+      results := results.push (.obj #[("reference", .str rawP), ("matches", .arr found)])
+    return jsonResp 200 (.obj #[("results", .arr results)])
 
   if action == "list" then
     let some rel := sanitizeRelPath? ((reqJv.fieldStr? "path").getD "")
@@ -1172,7 +1175,15 @@ def handleFileResourcesPost
     if !(← full.pathExists) || (← full.isDir) then
       return jsonErr 404 "File not found"
     match ← (IO.FS.readBinFile full).toBaseIO with
-    | .ok bytes => return (200, inferMimeType rel, bytes)
+    | .ok bytes =>
+      -- A JSON chunk of at most 1 MiB from `offset`: clients loop until `next` reaches `size`.
+      let off := Nat.min bytes.size ((reqJv.fieldNat? "offset").getD 0)
+      let slice := bytes.extract off (Nat.min bytes.size (off + 1048576))
+      return jsonResp 200 (.obj #[
+        ("bytes", .arr (slice.data.map fun b => JVal.nat b.toNat)),
+        ("next", JVal.nat (off + slice.size)),
+        ("size", JVal.nat bytes.size)
+      ])
     | .error _ => return jsonErr 404 "File not readable"
 
   return jsonErr 400 s!"Unsupported file-resources action `{action}`"

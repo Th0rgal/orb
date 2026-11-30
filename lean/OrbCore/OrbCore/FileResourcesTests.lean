@@ -148,11 +148,17 @@ def run (root : String) : IO Unit := do
     let (deadDlSt, _) ← post (fileReq deadMid "download" #[("path", .str "artifacts/x.png")])
     check (deadDlSt == 502) s!"a download from an unreachable node is a gateway error: {deadDlSt}"
 
-    -- A workspace on this host is still served from this host.
+    -- A workspace on this host is still served from this host, in the same reply shapes.
     let (locRootsSt, locRoots) ← post (fileReq localMid "roots")
     let locWs := (source? locRoots "workspace").getD .null
     check (locRootsSt == 200 && locWs.fieldStr? "location" == some "orb-core" && (locWs.field? "machine").isNone)
       s!"a local workspace is not replaced by the node: {locRootsSt} {renderCompact locRoots}"
+    let (locResSt, locRes) ← post (fileReq localMid "resolve" #[("paths", .arr #[.str "artifacts/y.png", .str "../y.png"])])
+    check (locResSt == 200 && matchPaths locRes 0 == #["artifacts/y.png"] && matchPaths locRes 1 == #[])
+      s!"local resolve answers `results`: {locResSt} {renderCompact locRes}"
+    let (locDlSt, locDl) ← post (fileReq localMid "download" #[("path", .str "artifacts/y.png")])
+    check (locDlSt == 200 && byteValues locDl == #[1, 2, 3] && locDl.fieldNat? "size" == some 3 && locDl.fieldNat? "next" == some 3)
+      s!"local download answers a `bytes` chunk: {locDlSt} {renderCompact locDl}"
     check ((← seenRef.get).size == seenBefore) "a local workspace never calls the node"
     IO.println "PASS file_resources_remote_node_workspace"
   finally
