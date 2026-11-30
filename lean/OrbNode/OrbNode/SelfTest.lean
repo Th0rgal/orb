@@ -3471,9 +3471,9 @@ def runTests : IO UInt32 := do
     "cd -- \"$fork_dir\" || exit 78; " ++
     "printf 'FORK_OK|%s|%s\\n' \"$(cat canary.txt)\" \"${_orb_unset_check:-literal}\""
   let pureUserArgs := buildSystemdScopeArgs .user "u.scope" 1073741824 966367641 (some "100") none (some 60)
-    "/usr/local/bin/sandboxed-node" #["PATH", "HOME"] "bash" #["-lc", forkCmd]
+    "/usr/local/bin/sandboxed-node" #[("PATH", "/etc/profiles/per-user/thomas/bin:/usr/bin"), ("HOME", "/tmp/home")] "bash" #["-lc", forkCmd]
   let pureSysArgs := buildSystemdScopeArgs .system "s.scope" 1073741824 966367641 none (some "200%") none
-    "/usr/local/bin/sandboxed-node" #["PATH"] "bash" #["-lc", forkCmd]
+    "/usr/local/bin/sandboxed-node" #[("PATH", "/etc/profiles/per-user/thomas/bin:/usr/bin")] "bash" #["-lc", forkCmd]
   let idxDashUser := (pureUserArgs.findIdx? (· == "--")).getD 999
   let idxNoExpUser := (pureUserArgs.findIdx? (· == "--expand-environment=no")).getD 999
   let idxDashSys := (pureSysArgs.findIdx? (· == "--")).getD 999
@@ -3485,8 +3485,12 @@ def runTests : IO UInt32 := do
      pureSysArgs[0]? == some "--scope" &&
      idxNoExpSys < idxDashSys &&
      pureSysArgs.back? == some forkCmd)
+  check "buildSystemdScopeArgs pins cleared-env values into the transient scope"
+    (pureUserArgs.contains "--setenv=PATH=/etc/profiles/per-user/thomas/bin:/usr/bin" &&
+     pureUserArgs.contains "--setenv=HOME=/tmp/home" &&
+     pureSysArgs.contains "--setenv=PATH=/etc/profiles/per-user/thomas/bin:/usr/bin")
   let legacyScopeArgs := buildSystemdScopeArgs .user "u.scope" 1073741824 966367641 (some "100") none (some 60)
-    "/usr/local/bin/sandboxed-node" #["PATH"] "bash" #["-lc", forkCmd] false
+    "/usr/local/bin/sandboxed-node" #[("PATH", "/usr/bin")] "bash" #["-lc", forkCmd] false
   check "buildSystemdScopeArgs omits --expand-environment=no when systemd-run lacks support (Debian 12 systemd 252)"
     (!legacyScopeArgs.contains "--expand-environment=no" &&
      legacyScopeArgs[0]? == some "--user" &&

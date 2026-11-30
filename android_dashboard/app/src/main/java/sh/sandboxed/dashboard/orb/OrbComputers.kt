@@ -178,7 +178,7 @@ private fun OrbSideSystemStartDialog(
     val scope = rememberCoroutineScope()
     val backends = remember { listOf("claudecode" to "Claude Code", "pi" to "Pi", "opencode" to "OpenCode", "codex" to "Codex") }
     var prompt by remember { mutableStateOf("") }
-    var backend by remember { mutableStateOf("claudecode") }
+    var backend by remember { mutableStateOf("pi") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 

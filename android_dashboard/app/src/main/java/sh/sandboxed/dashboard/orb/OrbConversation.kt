@@ -608,6 +608,7 @@ fun OrbConversationPage(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val baseURL by core.baseURLFlow.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val allMissions by core.missions.collectAsState()
@@ -708,15 +709,22 @@ fun OrbConversationPage(
     var fileRef by remember { mutableStateOf<OrbFileRef?>(null) }
     var sideAgentSession by remember(initialMission?.id) { mutableStateOf<OrbSideAgentSession?>(null) }
 
-    var userExplicitlyPickedAgent by remember(currentMission?.id) { mutableStateOf(false) }
+    val rememberedBackend = remember(baseURL, currentMission?.id) {
+        if (currentMission == null) OrbComposerPreferences.lastBackend(context, baseURL) else ""
+    }
+    var userExplicitlyPickedAgent by remember(currentMission?.id, baseURL) {
+        mutableStateOf(currentMission == null && rememberedBackend.isNotBlank())
+    }
     // Agent configuration state
-    var selectedBackend by remember(currentMission?.id, backends) {
+    var selectedBackend by remember(currentMission?.id, backends, baseURL) {
         val rawBackend = currentMission?.str("backend", "harness", "backend_id")
         mutableStateOf(
             OrbAdminFormatting.normalizeCloudProvider(rawBackend, currentMission?.dict("cloud"))
                 ?: rawBackend
-                ?: backends.firstOrNull()?.str("id", "name")
-                ?: "claudecode"
+                ?: OrbComposerPreferences.initialBackend(
+                    remembered = rememberedBackend,
+                    nativeBackends = backends.mapNotNull { it.str("id", "name") }
+                )
         )
     }
     var selectedModel by remember(currentMission?.id) {
@@ -815,9 +823,13 @@ fun OrbConversationPage(
         userExplicitlyPickedAgent = userExplicitlyPickedAgent,
         onConnectionReset = {
             if (currentMission == null) {
-                userExplicitlyPickedAgent = false
+                val remembered = OrbComposerPreferences.lastBackend(context, baseURL)
+                userExplicitlyPickedAgent = remembered.isNotBlank()
                 if (selectedBackend == "hermes") {
-                    selectedBackend = backends.firstOrNull()?.str("id", "name") ?: "claudecode"
+                    selectedBackend = OrbComposerPreferences.initialBackend(
+                        remembered = remembered,
+                        nativeBackends = backends.mapNotNull { it.str("id", "name") }
+                    )
                 }
                 selectedModel = ""
                 selectedAccount = ""
@@ -828,7 +840,10 @@ fun OrbConversationPage(
             selectedAccount = accountId
         },
         onFallbackFromHermes = {
-            selectedBackend = backends.firstOrNull()?.str("id", "name") ?: "claudecode"
+            selectedBackend = OrbComposerPreferences.initialBackend(
+                remembered = OrbComposerPreferences.lastBackend(context, baseURL),
+                nativeBackends = backends.mapNotNull { it.str("id", "name") }
+            )
             selectedAccount = ""
             selectedModel = ""
         }
@@ -3053,7 +3068,10 @@ fun OrbConversationPage(
         repositories = repositories,
         cloudState = cloudState,
         selectedBackend = selectedBackend,
-        onSelectBackend = { selectedBackend = it },
+        onSelectBackend = {
+            selectedBackend = it
+            OrbComposerPreferences.saveBackend(context, baseURL, it)
+        },
         selectedModel = selectedModel,
         onSelectModel = { selectedModel = it },
         selectedPermissionMode = selectedPermissionMode,
@@ -3077,6 +3095,11 @@ fun OrbConversationPage(
         selectedNodeId = selectedNodeId,
         onSelectNodeId = { nodeId, allow24h ->
             selectedNodeId = nodeId
+            if (nodeId == OrbSideSystem.LOCAL_NODE_ID && !userExplicitlyPickedAgent) {
+                selectedBackend = "pi"
+                userExplicitlyPickedAgent = true
+                OrbComposerPreferences.saveBackend(context, baseURL, "pi")
+            }
             nodePinnedByUser = true
             allow24hCommitment = allow24h
             selectedWorkspaceId = ""

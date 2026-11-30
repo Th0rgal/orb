@@ -1073,9 +1073,13 @@ def buildSystemdScopeArgs
     (cpuWeight? cpuQuota? : Option String)
     (timeoutSecs? : Option UInt64)
     (trampExe : String)
-    (envKeys : Array String)
+    (envPairs : Array (String × String))
     (prog : String) (args : Array String)
     (supportsExpandEnvNo : Bool := true) : Array String := Id.run do
+  let isSafeScopeEnvKey (key : String) : Bool :=
+    key == "PATH" || key == "HOME" || key == "LANG" || key == "ELAN_HOME" ||
+    key == "TURBO_LEAN_HOME" || key == "RUSTUP_HOME" || key == "CARGO_HOME" ||
+    inheritedAcceleratorEnvKeys.contains key
   let mut sArgs : Array String := #[]
   if mode == .user then
     sArgs := sArgs.push "--user"
@@ -1100,6 +1104,12 @@ def buildSystemdScopeArgs
     sArgs := sArgs.push s!"--property=CPUQuota={q}"
   if let some secs := timeoutSecs? then
     sArgs := sArgs.push s!"--property=RuntimeMaxSec={max 1 secs}"
+  -- `systemd-run --scope` may use the manager environment instead of the
+  -- caller's environment. Set the cleared-env inputs explicitly so user
+  -- profile bins such as Nix's opencode remain visible in the job.
+  for (k, v) in envPairs do
+    if isSafeScopeEnvKey k then
+      sArgs := sArgs.push s!"--setenv={k}={v}"
   sArgs := sArgs.push "--"
   sArgs := sArgs.push trampExe
   sArgs := sArgs.push "--sandboxed-scope-exec-cleared-env"
@@ -1139,7 +1149,7 @@ private def wrapWithSystemdScope
       sEnv := sEnv.push ("PATH", pathVal)
   let supportsExpandEnv ← detectSystemdExpandEnvironmentFlag
   let sArgs := buildSystemdScopeArgs mode unit memMax memHigh cpuWeight? cpuQuota?
-    timeoutSecs? trampExe (envPairs.map Prod.fst) prog args supportsExpandEnv
+    timeoutSecs? trampExe envPairs prog args supportsExpandEnv
   return ("systemd-run", sArgs, sEnv, some scope)
 
 /-- Query whether `systemd` recorded `Result=oom-kill` on `scope?` before teardown resets it. -/
