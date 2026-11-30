@@ -1508,7 +1508,9 @@ private def launchOrReuseWarmClaude
     envStrs := envStrs.push s!"{k}={v}"
   -- Use `/bin/sh -c 'cd "$1" && shift && exec "$@"' sh <cwd> <binPath> <claudeArgs...>` so child starts cleanly in `cwd`
   -- Keep Claude's stderr (otherwise discarded) so a startup failure has a visible reason.
-  let stderrPath := s!"/tmp/orb-claude-{missionId}.stderr"
+  -- A private mkstemp file, not a fixed `/tmp` name another user (or run) may already own.
+  let (_, stderrFp) ← IO.FS.createTempFile
+  let stderrPath := stderrFp.toString
   let shArgs := #["-c", "umask 077; f=\"$1\"; shift; cd \"$1\" && shift && exec \"$@\" 2>\"$f\"", "sh", stderrPath, cwd, binPath] ++ claudeArgs
   let writeMu ← Std.Mutex.new ()
   let readerExitedRef ← IO.mkRef false
@@ -1539,7 +1541,9 @@ private def launchOrReuseWarmClaude
         let ws ← mgr.warmProcsRef.get
         mgr.warmProcsRef.set ((ws.filter (fun (k, _) => k != missionId)).push (missionId, entry))
       return .ok entry
-  let .ok entry := registered | return registered.map fun _ => ()
+  let .ok entry := registered | do
+    try IO.FS.removeFile stderrPath catch _ => pure ()
+    return registered.map fun _ => ()
 
   -- Background stdout NDJSON stream reader for the lifetime of this warm process
   discard <| IO.asTask (prio := .dedicated) do
@@ -1646,6 +1650,7 @@ private def launchOrReuseWarmClaude
         ("state", finalSnap.toPollJVal)
       ])
       cb.onTurnFinished finalSnap
+    try IO.FS.removeFile stderrPath catch _ => pure ()
     entry.readerExitedRef.set true
   -- Stop can now see and kill the child even if the peer never drains stdin.
   let _ ← writeWarmStdinLine entry (encodeInitializeRequest "orb-init")

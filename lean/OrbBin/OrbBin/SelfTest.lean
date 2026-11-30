@@ -2056,7 +2056,6 @@ def runAllTests : IO UInt32 := do
   let st2 := (← getRunState? warmMgr warmMissionId).get!
   assertEq "Warm Claude turn 2 output" st2.text "Warm turn 2!"
   stopHarnessRun warmMgr warmMissionId
-  try IO.FS.removeFile s!"/tmp/orb-claude-{warmMissionId}.stderr" catch _ => pure ()
 
   -- Verify hidden git checkpoints (`refs/orb/checkpoints/...`), diffing, and atomic rollback!
   let cpsRes ← listCheckpoints repoDir.toString warmMissionId
