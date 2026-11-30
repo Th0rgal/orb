@@ -138,6 +138,9 @@ jobs:
           LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/ManagedNodeMutants.lean \
             -o .lake/build/lib/lean/Orb/ManagedNodeMutants.olean \
             -i .lake/build/lib/lean/Orb/ManagedNodeMutants.ilean
+          LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/ErrorCode.lean \
+            -o .lake/build/lib/lean/Orb/ErrorCode.olean \
+            -i .lake/build/lib/lean/Orb/ErrorCode.ilean
           LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/PiHarness.lean \
             -o .lake/build/lib/lean/Orb/PiHarness.olean \
             -i .lake/build/lib/lean/Orb/PiHarness.ilean
