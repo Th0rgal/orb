@@ -2815,7 +2815,7 @@ private def v1LocalHarnessAndChainRefreshContract
     writeProviders true
     let busyFirst : String → AccountVpnRoutes.Preference → IO (Except String UInt16) := fun acct _ =>
       pure (if acct == agId then .error "vpn_exit_in_use" else .ok 39999)
-    let agyHome := s!"{root}/core-turns/agy-home/v1-unbound-mid"
+    let agyHome := s!"{store.rootDir}/core-turns/agy-home/v1-unbound-mid"
     match ← resolveLocalCoreHarnessSetup { app with vpnRelayPort? := some 43210 } "v1-unbound-mid" "" "antigravity"
         "gemini-4-carbon" 3123 now tokRef (some busyFirst) with
     | .error e => failures := failures.push s!"v1 local antigravity must pass over a busy VPN account, got {e}"
@@ -2968,6 +2968,7 @@ private def v1LocalHarnessAndChainRefreshContract
     discard <| deleteAIProvider store xaiId
     IO.FS.writeFile s!"{root}/.sandboxed-sh/ai_providers.json" origProvidersRaw
     discard <| (IO.FS.removeFile agPath).toBaseIO
+    discard <| (IO.FS.removeFile s!"{root}/auth-empty/{agFile2}").toBaseIO
     discard <| (IO.FS.removeFile liveCodexPath).toBaseIO
   return failures
 
@@ -5761,6 +5762,7 @@ def run : IO Unit := do
           remark2 == 200 && again.fieldBool? "reserved" == some false do
         failures := failures.push s!"cyber-access clear: {clearCode} {renderCompact cleared} {remark2} {renderCompact again}"
       discard <| putJson app jwt cyberRoute "{\"access\":\"none\"}" now
+      IO.ofExcept (← deleteAIProvider store subRow.id)
       let configuredIdentities := fun (session : String) => do
         let rows := (← getJson app session "/api/ai/providers" now).asArr?.getD #[]
         return (rows.filter (·.fieldBool? "has_credentials" == some true)).map fun row =>
