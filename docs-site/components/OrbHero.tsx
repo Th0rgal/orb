@@ -123,7 +123,7 @@ export function OrbHero() {
           Connect your subscriptions, API keys, and local hardware to your machines, and
           orchestrate <strong>Claude Code</strong>, <strong>Codex</strong>,{" "}
           <strong>Antigravity</strong>, <strong>OpenCode</strong>, and{" "}
-          <strong>Grok</strong> from macOS and iOS, connected through Core.
+          <strong>Grok</strong> from desktop and Android, connected through Core.
         </p>
         <div className="orb-hero-actions">
           <Link href="/getting-started" className="orb-btn orb-btn-primary">

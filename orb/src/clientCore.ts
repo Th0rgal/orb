@@ -1,8 +1,7 @@
 /**
  * Verified client-core reducers and framing gates (`lean/OrbClient/{Spec,Reducers}.lean`),
  * checked mechanically in CI against Lean-generated `shared/orb-spec/fixtures/client-core.json`
- * and mirrored on iOS (`OrbClientCore` in `OrbPipeTables.swift`) and Android (`OrbClientCore`
- * in `OrbTranscriptGates.kt`).
+ * and mirrored on Android (`OrbClientCore` in `OrbTranscriptGates.kt`).
  */
 
 export const ORB_PATCH_MAGIC_0 = 0x4f; // 'O'

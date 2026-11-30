@@ -1,5 +1,5 @@
 {
-  "description": "How Orb clients label a privileged access request (/api/privilege-access). Desktop (orb/src/privilegeAccessApi.ts), iOS (OrbPrivilegeAccess.swift) and Android (OrbPrivilegeAccess.kt) must produce the same strings.",
+  "description": "How Orb clients label a privileged access request (/api/privilege-access). Desktop (orb/src/privilegeAccessApi.ts) and Android (OrbPrivilegeAccess.kt) must produce the same strings.",
   "cases": [
     {
       "request": {

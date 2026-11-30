@@ -108,9 +108,9 @@ This document persists the complete, executable **Orb Trustworthy Shared-Lean Ro
 ### Architectural Ownership Boundary
 - **Lean 4 (`v4.35.0`, `0 import Lean`, `0 sorryAx`)** owns pure decisions, admission gates, and deterministic state machines (`lean/Orb/Kernel.lean`, `lean/Orb/Spec.lean`, `lean/Orb/Stream.lean`, `lean/Orb/Scroll.lean`, and `LeanSys`).
 - **Rust (`src/`, `crates/orb-spec/`)** owns async Tokio/Axum I/O, network transport, SQLite persistence, OS process/cgroup isolation, and cryptography.
-- **SolidJS (`orb/`), SwiftUI (`ios_dashboard/`), and Kotlin Compose (`android_dashboard/`)** own rendering, platform geometry, localization, and platform effects.
+- **SolidJS (`orb/`) and Kotlin Compose (`android_dashboard/`)** own rendering, platform geometry, localization, and platform effects.
 - **Single Logical Implementation via Stable ABI**:
-  - Native clients (iOS C-ABI, Android JNI, macOS, Linux server) link compiled unboxed C-ABI artifacts directly.
+  - Native clients (Android JNI, macOS, Linux server) link compiled unboxed C-ABI artifacts directly.
   - Desktop JS (`orb/`) executes the **exact same kernel via WebAssembly (`orb_kernel.wasm`)**, synchronous after a single async bootstrap before module-level stores initialize.
   - **Zero handwritten behavioral runtime fallback**: `orb/src/orbKernel.ts` contains generated typed ABI adapters over `orb_kernel.wasm` plus host-only presentation/formatting strings where Lean returns semantic `(unit, value, status)` tuples. Startup failures surface explicitly with retry rather than falling back to duplicate TypeScript domain logic.
   - **Stock Lean (`lean -c`)** remains the independent CI reference oracle and explicit build-time rollback while `LeanNative` passes and target backends are qualified stage by stage.

@@ -3,7 +3,7 @@ package sh.sandboxed.dashboard.orb
 /**
  * Splits opening Markdown code fences glued to the end of a prose line without
  * a newline (e.g. `cleanly!```mermaid`).
- * Desktop parity: orb/src/codeFences.ts; iOS: OrbCodeFences.swift; cases in
+ * Desktop parity: orb/src/codeFences.ts; cases in
  * shared/orb-spec/fixtures/glued-code-fences.json.
  */
 object OrbCodeFences {

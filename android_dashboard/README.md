@@ -1,6 +1,6 @@
 # Core Android Dashboard
 
-Native Android client for Core, with feature parity against the iOS dashboard. SwiftUI ↔ Jetpack Compose port; talks to the same `/api/...` backend.
+Native Android client for Core (Jetpack Compose); talks to the same `/api/...` backend as Orb desktop.
 
 ## Install
 
@@ -111,7 +111,7 @@ android_dashboard/
 
 ## Backend contract
 
-The client targets the same Core HTTP/SSE/WebSocket contract as the iOS app.
+The client targets the same Core HTTP/SSE/WebSocket contract as Orb desktop.
 
 ### HTTP (`ApiService`)
 
@@ -180,7 +180,7 @@ Two layers:
 
 2. **`FidoOverlay`** — a global Compose dialog that shows the next pending request (origin, hostname, workspace, key type, fingerprint). Tapping **Approve** runs `BiometricPrompt` (Weak biometric or device credential); on success, POSTs `…approved:true`. Tapping **Deny** posts `…approved:false`. Both then call `FidoChannel.resolve(requestId)` to clear the queue.
 
-`FidoRulesScreen` (More → FIDO approvals) is the management UI: add / delete rules, toggle global biometric. Rules persist as a JSON array under DataStore key `fido_auto_approval_rules` (same key as iOS).
+`FidoRulesScreen` (More → FIDO approvals) is the management UI: add / delete rules, toggle global biometric. Rules persist as a JSON array under DataStore key `fido_auto_approval_rules` (same key the discontinued iOS app used).
 
 ## Auth flow
 
@@ -304,7 +304,7 @@ The native Orb UI uses `orb/OrbTheme.kt` and shared Material radii from
 neutral surfaces, continuous Inbox rows and compact controls with native touch
 areas. Older dashboard views may still use explicit legacy colors; shared Material controls use the neutral palette.
 
-## Known gaps vs iOS
+## Known gaps
 
 - Interactive `/goal` controls (pause / resume / clear) — banner reflects status but no buttons yet.
 - "Sign in with GitHub" — Android side is wired (Custom Tab + deep-link callback handler); the matching `/api/auth/github/{start,callback}` routes still need to be added to the Rust backend.

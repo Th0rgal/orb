@@ -11,7 +11,7 @@ import { approvePrivilegeAccess, getPrivilegeAccess, lifetimeLabel, requestTitle
  * Approving signs `{kind, id, digest}` for each item with one device
  * signature; Core admits the batch only when every item is still pending,
  * unchanged and, if critical, confirmed (the Lean `orb_verify_approval` gate).
- * Same names on iOS (OrbApprovalQueue.swift) and Android (OrbApprovalQueue.kt),
+ * Same names on Android (OrbApprovalQueue.kt),
  * checked against shared/orb-spec/fixtures/approvals.json.
  */
 export type ApprovalKind = "secret" | "privilege" | "mission_access";

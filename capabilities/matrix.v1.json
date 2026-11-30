@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "updated_at": "2026-11-05",
+  "updated_at": "2026-11-30",
   "capabilities": [
     {
       "id": "mission_history",
-      "description": "Mission history is persisted by the backend and consumed across Orb desktop, iOS, and Android clients.",
+      "description": "Mission history is persisted by the backend and consumed across Orb desktop and Android clients.",
       "api": {
         "status": "supported",
         "evidence": [
@@ -23,15 +23,6 @@
           }
         ]
       },
-      "ios": {
-        "status": "supported",
-        "evidence": [
-          {
-            "path": "ios_dashboard/SandboxedDashboard/Orb/OrbTranscriptModel.swift",
-            "pattern": "for (offset, element) in OrbConversationHistory.visible(OrbConversationHistory.merge(mission[\"history\"].items, events: events)).enumerated() {"
-          }
-        ]
-      },
       "android": {
         "status": "supported",
         "evidence": [
@@ -44,7 +35,7 @@
     },
     {
       "id": "thinking_stream",
-      "description": "Thinking events are exposed by the API and rendered across Orb desktop, iOS, and Android.",
+      "description": "Thinking events are exposed by the API and rendered across Orb desktop and Android.",
       "api": {
         "status": "supported",
         "evidence": [
@@ -63,15 +54,6 @@
           }
         ]
       },
-      "ios": {
-        "status": "supported",
-        "evidence": [
-          {
-            "path": "ios_dashboard/SandboxedDashboard/Orb/OrbWorkFold.swift",
-            "pattern": "case \"thinking\":"
-          }
-        ]
-      },
       "android": {
         "status": "supported",
         "evidence": [
@@ -84,7 +66,7 @@
     },
     {
       "id": "automations",
-      "description": "Mission automations APIs are available and consumed on Orb desktop, with project controllers and scheduled crons across desktop, iOS, and Android.",
+      "description": "Mission automations APIs are available and consumed on Orb desktop, with project controllers and scheduled crons across desktop and Android.",
       "api": {
         "status": "supported",
         "evidence": [
@@ -103,10 +85,6 @@
           }
         ]
       },
-      "ios": {
-        "status": "deferred",
-        "note": "The Orb iOS UI has no dedicated per-mission automations management screen; wakeup reminders surface inline in missions and project crons live in OrbProjectController."
-      },
       "android": {
         "status": "deferred",
         "note": "The Orb Android UI has no dedicated per-mission automations management screen; wakeup reminders surface inline in missions and project crons live in OrbProjectController."
@@ -114,7 +92,7 @@
     },
     {
       "id": "routing_controls",
-      "description": "Model routing and fallback chain controls are available across API, Orb desktop, iOS, and Android.",
+      "description": "Model routing and fallback chain controls are available across API, Orb desktop and Android.",
       "api": {
         "status": "supported",
         "evidence": [
@@ -130,15 +108,6 @@
           {
             "path": "orb/src/routingApi.ts",
             "pattern": "const root = \"/api/model-routing\";"
-          }
-        ]
-      },
-      "ios": {
-        "status": "supported",
-        "evidence": [
-          {
-            "path": "ios_dashboard/SandboxedDashboard/Orb/OrbAdminSettings.swift",
-            "pattern": "/api/model-routing/chains"
           }
         ]
       },
@@ -173,10 +142,6 @@
           }
         ]
       },
-      "ios": {
-        "status": "deferred",
-        "note": "The Orb iOS UI does not show per-message cost; account usage surfaces in OrbUsageSettings."
-      },
       "android": {
         "status": "deferred",
         "note": "The Orb Android UI does not show per-message cost; account usage surfaces in OrbUsageSettings."
@@ -200,19 +165,6 @@
           {
             "path": "orb/src/transcriptGates.ts",
             "pattern": "export function allocTurnKeys("
-          }
-        ]
-      },
-      "ios": {
-        "status": "supported",
-        "evidence": [
-          {
-            "path": "ios_dashboard/SandboxedDashboard/Orb/OrbRichText.swift",
-            "pattern": "enum OrbMath {"
-          },
-          {
-            "path": "ios_dashboard/SandboxedDashboard/Orb/OrbPipeTables.swift",
-            "pattern": "enum OrbTranscriptGates {"
           }
         ]
       },

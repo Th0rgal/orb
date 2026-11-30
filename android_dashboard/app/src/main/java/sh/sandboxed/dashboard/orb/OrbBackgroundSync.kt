@@ -102,8 +102,8 @@ data class OrbWarmSelection(
 )
 
 /**
- * Pure, deterministic state machine shared with desktop (`orb/src/backgroundSync.ts`)
- * and iOS (`OrbBackgroundSync.swift`), verified against `shared/orb-spec/fixtures/background-sync-policy.json`.
+ * Pure, deterministic state machine shared with desktop (`orb/src/backgroundSync.ts`),
+ * verified against `shared/orb-spec/fixtures/background-sync-policy.json`.
  */
 object OrbBackgroundSyncPolicy {
     const val MAX_WARM_MISSIONS = 12

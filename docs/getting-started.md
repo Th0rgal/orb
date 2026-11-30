@@ -1,6 +1,6 @@
 # Getting Started with Orb & Core
 
-This guide walks you through connecting **Orb** (macOS and iOS) to your **Core** backend, configuring your local harnesses and subscription providers, and launching your first coding agent.
+This guide walks you through connecting **Orb** (desktop and Android) to your **Core** backend, configuring your local harnesses and subscription providers, and launching your first coding agent.
 
 > Core retains the existing server binary names (`sandboxed-sh`, `sandboxed-node`, `sandboxed-mcp`) and API paths for compatibility.
 
@@ -13,8 +13,8 @@ This guide walks you through connecting **Orb** (macOS and iOS) to your **Core**
    - **Native Linux Server**: e.g. `https://orb.thomas.md` or `https://agent-backend.example.com` (see [install-native.md](install-native.md))
 2. **Orb Client**:
    - **Desktop (`orb/`)**: Located in [`../orb/`](../orb/README.md) (`pnpm --dir orb install && ./scripts/orb_desktop_dev.sh` for HMR dev, or `./scripts/orb_desktop_dev.sh --bundle --install` to install `/Applications/Orb.app`)
-   - **iOS App (`ios_dashboard/`)**: Located in [`../ios_dashboard/`](../ios_dashboard/README.md) (SwiftUI, generated via XcodeGen)
    - **Android App (`android_dashboard/`)**: Located in [`../android_dashboard/`](../android_dashboard/README.md) (Jetpack Compose)
+   - The iOS app is discontinued; use Orb Desktop or Orb Android.
 
 ## 2. Connect to Your Backend
 
@@ -23,17 +23,6 @@ This guide walks you through connecting **Orb** (macOS and iOS) to your **Core**
 1. Open **Settings** (`⌘,`) → **Client**.
 2. Enter your backend URL and dashboard password (or username + password when `SANDBOXED_SH_USERS` multi-user auth is configured) and click **Connect**.
 3. Under **Local agents**, click **Scan** to detect coding CLIs installed on your Mac (`claude`, `codex`, `agy`, `opencode`, `grok`).
-
-### iOS (`ios_dashboard/`)
-
-1. Open **Orb** on iOS and enter your **Server URL** and **Password** in the connection sheet.
-2. Tap the top-right profile icon at any time to manage **Backend**, **Providers**, and **Machines**.
-
-<p align="center">
-  <img src="../screenshots/orb-ios-projects.webp" width="240" alt="Orb on iOS Projects" />
-  &nbsp;&nbsp;&nbsp;
-  <img src="../screenshots/orb-ios.webp" width="240" alt="Orb on iOS Conversation" />
-</p>
 
 ## 3. Configure Subscriptions & Model Routing
 

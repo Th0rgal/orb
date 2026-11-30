@@ -43,8 +43,7 @@ are checked by `shared/orb-spec/fixtures/inbox-summary-choice.json`.
 ## Inbox Sections (Zero Noise)
 
 Checked on every client against `shared/orb-spec/fixtures/inbox-classification.json`
-(`classifyInboxMission` in `orb/src/inboxModel.ts`, `OrbInboxModel.classify` in
-`OrbInbox.swift`, `classify` in `OrbInbox.kt`).
+(`classifyInboxMission` in `orb/src/inboxModel.ts`, `classify` in `OrbInbox.kt`).
 
 **Needs You is reserved for real blockers.** A mission is in Needs You only when:
 
@@ -75,7 +74,7 @@ You, Working, or unread Ready items. The set is defined by
   - Skips unread candidate computation, transcript prefetching, and background
     digest pre-warming.
   - Suppresses `TurnRecap` rendering and digest requests.
-- **iOS (`OrbProjects.swift`, `OrbInbox.swift`) & Android (`OrbProjects.kt`, `OrbInbox.kt`):**
+- **Android (`OrbProjects.kt`, `OrbInbox.kt`):**
   - Hides the `Projects | Inbox` home switcher and returns home navigation to
     `Projects` if `Inbox` was selected.
   - Skips Inbox digest lookups and network requests.

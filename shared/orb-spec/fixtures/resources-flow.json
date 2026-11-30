@@ -1,5 +1,5 @@
 {
-  "description": "Shared cross-client specification for Resources Sankey flow conservation, unit formatting (raw vCPU / B tok/h vs estimated $/h), and subagent DAG row layout across Orb desktop (orb/src/resourcesModel.ts), iOS (OrbResources.swift), and Android (OrbResources.kt).",
+  "description": "Shared cross-client specification for Resources Sankey flow conservation, unit formatting (raw vCPU / B tok/h vs estimated $/h), and subagent DAG row layout across Orb desktop (orb/src/resourcesModel.ts) and Android (OrbResources.kt).",
   "formatting": [
     { "value": 64, "lens": "compute", "metric": "raw", "withUnit": true, "expected": "64 vCPU" },
     { "value": 1280, "lens": "compute", "metric": "raw", "withUnit": true, "expected": "1,280 vCPU" },

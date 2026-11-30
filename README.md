@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>All your AI providers, machines, and agent harnesses in one place.</strong><br/>
-  Connect your subscriptions, API keys, and local hardware to your machines, and orchestrate every agent harness from macOS and iOS.<br/>
+  Connect your subscriptions, API keys, and local hardware to your machines, and orchestrate every agent harness from desktop and Android.<br/>
   <sub>Orb clients connect to Core, formerly sandboxed.sh.</sub>
 </p>
 
@@ -14,7 +14,7 @@
   <a href="#get-started">Get started</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="orb/README.md">Desktop</a> ·
-  <a href="ios_dashboard/README.md">iOS</a> ·
+  <a href="android_dashboard/README.md">Android</a> ·
   <a href="https://orb.thomas.md">Website</a> ·
   <a href="https://relens.ai/community">Discord</a>
 </p>
@@ -54,21 +54,12 @@ Projects organize missions, per-project colors, skills and a synced local
 - **Rich output**: Markdown, code, tables, LaTeX, quizzes, inline images and
   clickable file links stay readable inside the transcript.
 
-Orb for **iOS** connects to the same Core server: browse projects with
-synced colors, inspect mission transcripts and activity folds, send follow-ups,
-view or edit shared Markdown context, and manage backend, machines and providers.
-
-<p align="center">
-  <img src="screenshots/orb-ios-projects.webp" width="260" alt="Orb on iOS showing the production projects list with synced project colors" />
-  &nbsp;&nbsp;&nbsp;
-  <img src="screenshots/orb-ios.webp" width="260" alt="Orb on iOS showing the Pareto mission conversation in Verity" /><br/>
-  <sub>iOS Simulator · Connected to production (`Projects` list and `Verity / Pareto` mission).</sub>
-</p>
+The iOS app is discontinued; use Orb Desktop or Orb Android.
 
 ## Bring your subscriptions
 
 Sign in to supported subscription accounts directly from **Providers** in Orb
-(desktop, iOS, and Android) or connect them through **CLIProxyAPI Plus**. You can
+(desktop and Android) or connect them through **CLIProxyAPI Plus**. You can
 authenticate via OAuth, renew tokens, enable or disable individual accounts,
 and inspect live plan/quota status; the proxy handles routing and rotation
 across eligible accounts while Orb lets you choose the harness and model.
@@ -86,8 +77,8 @@ Cursor Cloud API account.
 1. **Run Core.** Follow the [Docker guide](docs/install-docker.md) or
    [native Linux guide](docs/install-native.md). It keeps the project record,
    mission history and remote execution services.
-2. **Open Orb.** Build the [desktop client](orb/README.md) or the
-   [iOS app](ios_dashboard/README.md), then enter your server URL and sign in.
+2. **Open Orb.** Build the [desktop client](orb/README.md) or install the
+   [Android app](android_dashboard/README.md), then enter your server URL and sign in.
 3. **Connect your execution environment.** Set up local harnesses, register
    [remote machines](docs/REMOTE_NODES.md), or connect a cloud-agent account.
    Configure inference providers for the models you want to use.
@@ -97,7 +88,7 @@ Cursor Cloud API account.
 ## Under the hood
 
 **Orb is the client; Core is its backend.**
-Desktop is built with SolidJS, a thin native WebKit shell (`macos_shell/` on macOS, `linux_shell/` on Linux), and the Lean 4 `orb-locald` daemon; iOS uses SwiftUI and Android uses Jetpack Compose. The Lean 4 backend (`lean/OrbCore/`, `lean/OrbNode/`) owns
+Desktop is built with SolidJS, a thin native WebKit shell (`macos_shell/` on macOS, `linux_shell/` on Linux), and the Lean 4 `orb-locald` daemon; Android uses Jetpack Compose. The Lean 4 backend (`lean/OrbCore/`, `lean/OrbNode/`) owns
 projects, missions, event history and remote-node coordination, backed by the
 formal Lean 4 decision kernel (`lean/Orb/Kernel.lean`, `lean/Orb/Spec.lean`) for orchestration, proxy and mission lifecycle, and
 cross-client projections. The

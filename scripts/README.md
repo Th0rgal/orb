@@ -52,9 +52,6 @@ inspect the created mission with `/api/control/missions/:id/snapshot` and
 ### install_desktop.sh
 Installs desktop automation dependencies on the host (used by the desktop MCP).
 
-### generate_ios_icons.js
-Generates iOS app icons for the SwiftUI dashboard.
-
 ### setup_android_release_secrets.sh
 Generates an Android release signing keystore, stores a local backup under
 `android_dashboard/keys/`, and uploads the matching GitHub Actions secrets with

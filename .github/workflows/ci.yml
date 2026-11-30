@@ -732,7 +732,7 @@ jobs:
           done
 
   # Aggregate of the ci.yml jobs: skipped jobs pass, failed or cancelled ones
-  # fail. It does not cover kernel-abi.yml, ios-build.yml or android-apk.yml,
+  # fail. It does not cover kernel-abi.yml, leanui-parity.yml or android-apk.yml,
   # so those keep their own required checks until they move into this file.
   ci-ok:
     name: CI OK

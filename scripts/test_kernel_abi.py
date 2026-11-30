@@ -126,14 +126,6 @@ class Generator(unittest.TestCase):
         self.assertIn("external fun leansysSelectIsa(", kt)
         self.assertIn("external fun leansysVerifyIsaSelection(", kt)
 
-    def test_swift_uses_fail_closed_enum8_and_optional_scroll_domain(self):
-        data = manifest()
-        swift = gen.render_swift(data)
-        self.assertIn("private static func enum8(_ v: Int) -> UInt8", swift)
-        self.assertIn("static func scrollPolicyGap(height: Int64, client: Int64, top: Int64) -> Int64?", swift)
-        self.assertIn("static func scrollPolicyCorrect(", swift)
-        self.assertIn(") -> Int64? {", swift)
-
     def test_leannative_shim_exports_all_manifest_symbols_and_quarantines_runtime(self):
         data = manifest()
         shim = gen.render_leannative_shim(data)
@@ -165,11 +157,6 @@ class Lint(unittest.TestCase):
             "OrbKernel.richTagAdmitted(0, attributes.length + 7, 1, maxOf(1, attributes.length), attributes.length + 7, tagKind)"))
         self.assertIn("synthetic-length", self.rules(
             "leansysRichTagAdmitted(attrs.length + 7, Math.max(1, attrs.length), tagKind)", "x.ts"))
-        self.assertIn("synthetic-length", self.rules(
-            "OrbKernel.richTagAdmitted(tagLen: ns.length + 7, attrLen: max(1, ns.length), tagKind: tagKind)", "x.swift"))
-        self.assertEqual(self.rules(
-            "OrbKernel.richTagAdmitted(tagOff: span.location, tagLen: span.length, attrOff: a, attrLen: ns.length,\n"
-            "    bufLen: bufLen ?? ns.length, tagKind: tagKind)", "x.swift"), [])
 
     def test_stale_tag_kind(self):
         for src in ("tagKind >= 1 && tagKind <= 4", "(tagKind >= 1 && tagKind <= 4) && x",

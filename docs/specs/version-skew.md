@@ -19,7 +19,6 @@ seconds) and the number of commits on its history. Any part may be unknown.
 | --- | --- |
 | Core | `GET /api/health`: `build` (`ORB_BUILD_SHA`), `build_time` (`ORB_BUILD_TIME`), `build_commits` (`ORB_BUILD_COMMITS`). `scripts/ops/orb-deploy` `set_build` writes all three into the unit's `30-build.conf`; the count is left out from a shallow clone. Fields appear only when numeric, and only next to `build`. |
 | Desktop | `vite.config.ts` defines `VITE_ORB_BUILD` (short sha), `VITE_ORB_BUILD_TIME`, `VITE_ORB_BUILD_COMMITS` from git, or from `ORB_BUILD_ID` / `ORB_BUILD_TIME` / `ORB_BUILD_COMMITS`. A build with a pinned `ORB_BUILD_ID` (CI input hash, Nix) reads only the env so it stays reproducible; the Nix flake passes `self.lastModified` and, when known, `self.revCount`. |
-| iOS | Info.plist `OrbBuildSHA`, `OrbBuildTime`, `OrbBuildCommits`, empty in the repo and filled by `ci_scripts/ci_pre_xcodebuild.sh` on Xcode Cloud archives. |
 | Android | `BuildConfig.ORB_BUILD_SHA` / `ORB_BUILD_TIME` / `ORB_BUILD_COMMITS`, from env or git in `app/build.gradle.kts`. |
 
 A shallow clone's commit count is wrong, so every producer leaves the count
@@ -27,8 +26,7 @@ out there instead of guessing.
 
 ## Rule
 
-`buildSkew(client, core)` (desktop `orb/src/buildSkew.ts`, iOS
-`OrbBuildSkew.buildSkew` in `OrbDebugInfo.swift`, Android
+`buildSkew(client, core)` (desktop `orb/src/buildSkew.ts`, Android
 `OrbBuildSkew.buildSkew` in `OrbBuildSkew.kt`):
 
 1. No notice unless both shas are known hex shas (7–40 chars) and neither is a

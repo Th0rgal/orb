@@ -5,7 +5,7 @@ import java.net.URLDecoder
 
 // Shared files: one parser for the transcript and the Files tab.
 //
-// Agents share files with rich tags (desktop `orb/src/richTags.ts`, iOS `OrbFileRefs.swift`):
+// Agents share files with rich tags (desktop `orb/src/richTags.ts`):
 //   `<file path="./r.pdf" name="Report" />`, `<file path="r.pdf">Report</file>`,
 //   `<image path="./chart.png" alt="Chart" />`.
 // Core may also attach `metadata.shared_files` (name, size_bytes, an authenticated

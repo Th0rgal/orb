@@ -224,17 +224,84 @@ class PlanTest(unittest.TestCase):
         got = jobs(["orb/src/Sidebar.tsx"])
         self.assertEqual(got, {"fmt", "orb-unit", "orb-browser"})
 
+    def test_docs_android_and_desktop_ui_never_run_lean_test_or_parity(self):
+        for p in ("README.md", "docs/ui/mobile.md", "docs-site/content/setup.mdx",
+                  "android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbCore.kt",
+                  "android_dashboard/gradle.properties",
+                  "orb/src/App.tsx", "orb/src/mission/MissionView.tsx", "orb/src/styles.css"):
+            got = jobs([p])
+            self.assertNotIn("test", got, p)
+            self.assertNotIn("wf:leanui-parity", got, p)
+
+    def test_android_only_builds_only_the_apk(self):
+        for p in ("android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbCore.kt",
+                  "android_dashboard/gradle.properties",
+                  "android_dashboard/TestsSupport/orb_fixture_server.py"):
+            self.assertEqual(jobs([p]), {"fmt", "wf:android-apk"}, p)
+
+    def test_parity_runs_only_for_leanui_desktop_and_kernel(self):
+        for p in ("lean/OrbDesktop/LeanUI/Style.lean", "lean/OrbDesktop/OrbDesktop/Main.lean",
+                  "lean/Orb/Kernel.lean", "scripts/leanui_parity.py",
+                  "docs/ui/crops/sidebar.png", "docs/ui/leanui-parity.md"):
+            self.assertIn("wf:leanui-parity", jobs([p]), p)
+        for p in ("lean/OrbCore/OrbCore/Managed.lean", "lean/OrbNode/OrbNode/Main.lean",
+                  "linux_shell/main.c", "orb/src/App.tsx", "docs/ui/mobile.md",
+                  "shared/orb-spec/fixtures/stream-commit.json", "scripts/check_state_inventory.py"):
+            self.assertNotIn("wf:leanui-parity", jobs([p]), p)
+
+    def test_apk_builds_only_for_android_and_the_fixtures_it_reads(self):
+        for p in ("android_dashboard/app/build.gradle.kts",
+                  "android_dashboard/app/src/main/jni/orb_kernel_jni.c",
+                  "shared/orb-spec/fixtures/stream-commit.json",
+                  "shared/orb-spec/mission-states.json"):
+            self.assertIn("wf:android-apk", jobs([p]), p)
+        for p in ("lean/Orb/Kernel.lean", "shared/orb-spec/cabi/orb_kernel.h",
+                  "shared/orb-spec/kernel_abi.json", "shared/orb-spec/ABI.md",
+                  "orb/src/App.tsx", "docs/ui/mobile.md"):
+            self.assertNotIn("wf:android-apk", jobs([p]), p)
+
+    def test_overlays_add_jobs_without_claiming(self):
+        r = ci_plan.plan(["android_dashboard/README.md"], DOMAINS)
+        self.assertEqual(r["domains"], {"android": ["android_dashboard/README.md"]})
+        self.assertEqual(r["overlays"], {"android_apk": ["android_dashboard/README.md"]})
+        self.assertFalse(r["full"])
+        self.assertTrue(all(ci_plan.claim(p, DOMAINS) is None or not ci_plan.claim(p, DOMAINS).get("overlay")
+                            for p in ("lean/Orb/Kernel.lean", "android_dashboard/x.kt")))
+
+    def test_overlay_workflows_are_planned_and_push_filters_match(self):
+        """PRs use the plan job; push filters equal the overlay on every tracked path."""
+        tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).split()
+        for job in ("wf:leanui-parity", "wf:android-apk"):
+            name = job[3:]
+            workflow = ROOT / ".github/workflows" / f"{name}.yml"
+            text = workflow.read_text()
+            self.assertIn("scripts/ci_plan.py", text)
+            self.assertIn("run_" + job.replace(":", "_").replace("-", "_"), text)
+            pr = re.search(r"(?ms)^  pull_request:\s*\n(.*?)(?=^  [a-zA-Z0-9_-]+:|^\S)", text).group(1)
+            self.assertNotIn("paths", pr, f"{name}.yml pull_request must use the planner, not paths")
+            patterns = push_paths(workflow)
+            self.assertIn(f".github/workflows/{name}.yml", patterns)
+            for p in tracked:
+                d = ci_plan.claim(p, DOMAINS)
+                if d is None or d.get("full"):
+                    continue
+                self.assertEqual(matches_push_paths(p, patterns), job in jobs([p]),
+                                 f"{name}.yml push paths and ci/domains.toml disagree on {p}")
+
     def test_mission_view_runs_performance(self):
         self.assertIn("orb-performance", jobs(["orb/src/mission/VirtualTurns.tsx"]))
 
     def test_kernel_change_reaches_every_client(self):
         got = jobs(["lean/Orb/Kernel.lean"])
-        for j in ("test", "orb-browser", "wf:kernel-abi", "wf:ios-build", "wf:android-apk"):
+        for j in ("test", "orb-browser", "wf:kernel-abi", "wf:leanui-parity"):
             self.assertIn(j, got)
+        # Android ships the committed JNI kernel: a regenerated kernel changes
+        # android_dashboard/ (jniLibs, OrbKernel.kt), which builds the APK.
+        self.assertNotIn("wf:android-apk", got)
 
-    def test_fixture_change_reaches_mobile(self):
+    def test_fixture_change_reaches_android(self):
         got = jobs(["shared/orb-spec/fixtures/stream-commit.json"])
-        self.assertTrue({"wf:ios-build", "wf:android-apk", "test", "orb-unit"} <= got)
+        self.assertTrue({"wf:android-apk", "test", "orb-unit"} <= got)
         self.assertNotIn("orb-macos-shell", got)
 
     def test_lean_package_skips_web_and_kernel(self):
@@ -282,9 +349,6 @@ class PlanTest(unittest.TestCase):
         self.assertNotIn("orb-macos-shell", jobs(["linux_shell/main.c"]))
         self.assertIn("orb-macos-shell", jobs(["macos_shell/main.swift"]))
 
-    def test_ios_only(self):
-        self.assertEqual(jobs(["ios_dashboard/project.yml"]), {"fmt", "wf:ios-build"})
-
     def test_skill_markdown_is_not_docs(self):
         self.assertIn("policy-lint", jobs(["skills/foo/SKILL.md"]))
 
@@ -325,13 +389,15 @@ class PlanTest(unittest.TestCase):
     def test_push_paths_only_exclude_always_only_files(self):
         tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).split()
         always = set(ci_plan.ALWAYS)
+        # Each workflow only owns its own jobs; other wf: entries have their own filters.
+        owns = {"ci.yml": lambda j: not j.startswith("wf:"), "kernel-abi.yml": lambda j: j == "wf:kernel-abi"}
         for wf_name in ("ci.yml", "kernel-abi.yml"):
             patterns = push_paths(ROOT / ".github" / "workflows" / wf_name)
             self.assertTrue(patterns and patterns[0] == "**", wf_name)
             mismatched = []
             for p in tracked:
                 if not matches_push_paths(p, patterns):
-                    extra = sorted(jobs([p]) - always)
+                    extra = sorted(j for j in jobs([p]) - always if owns[wf_name](j))
                     if extra:
                         mismatched.append((p, extra))
             self.assertEqual(
@@ -463,8 +529,10 @@ class TreeInputsTest(unittest.TestCase):
             self.assertNotEqual(commit()["orb_build_hash"], deleted["orb_build_hash"])
 
     def test_native_only_domains_are_exact(self):
-        for path in ("linux_shell/main.c", "linux_shell/gtk_chrome.c", "lean/OrbDesktop/OrbDesktop/Main.lean", "lean/OrbDesktop/LeanUI/Style.lean"):
+        for path in ("linux_shell/main.c", "linux_shell/gtk_chrome.c"):
             self.assertEqual(jobs([path]), {"fmt", "orb-desktop-shell"}, path)
+        for path in ("lean/OrbDesktop/OrbDesktop/Main.lean", "lean/OrbDesktop/LeanUI/Style.lean"):
+            self.assertEqual(jobs([path]), {"fmt", "orb-desktop-shell", "wf:leanui-parity"}, path)
         self.assertEqual(jobs(["macos_shell/main.swift"]),
                          {"fmt", "orb-desktop-shell", "orb-macos-shell"})
 
@@ -710,6 +778,9 @@ class PlannerCoverageTest(unittest.TestCase):
             path = Path(directory, "domains.toml")
             path.write_text('[[domain]]\nname="broken"\npaths=["*"]\n')
             with self.assertRaisesRegex(ValueError, "needs `jobs`"):
+                ci_plan.load_domains(path)
+            path.write_text('[[domain]]\nname="o"\noverlay=true\nfull=true\npaths=["*"]\njobs=["x"]\n')
+            with self.assertRaisesRegex(ValueError, "overlay domain"):
                 ci_plan.load_domains(path)
 
     def test_diff_success_and_failure_are_conservative(self):

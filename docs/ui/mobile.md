@@ -1,6 +1,6 @@
 # Orb native presentation
 
-The SwiftUI and Compose clients share the desktop's neutral visual language:
+The Compose client shares the desktop's neutral visual language:
 `#191919` surfaces, `#333333` strong borders, 6pt/dp control corners and 12pt/dp
 composer/panel corners. Android Material actions use neutral colors too. Native sheets, text input, gestures and focus remain platform controls. Semantic colors identify agent state; ordinary actions use
 neutral text.
@@ -10,24 +10,17 @@ then a two-line title and a bounded result. Avoid rounded cards inside the list,
 duplicate Goal badges, and colored button backgrounds for routine actions.
 Original requests and work receipts remain available when the row is expanded.
 Read state is also exposed to accessibility, rather than relying on font weight.
-Inbox actions and filters retain 44pt (iOS) / 48dp (Android) touch areas even
+Inbox actions and filters retain 48dp touch areas even
 when their visible labels and borders are compact.
 
-Use `OrbStyle` in `OrbProjects.swift` (iOS) and `OrbTheme.kt` (Android) for shared
-surfaces and radii. Android Material sheets/dialogs inherit these radii from
-`SandboxedTheme`; existing native iOS alerts keep system behavior.
+Use `OrbTheme.kt` for shared surfaces and radii. Android Material
+sheets/dialogs inherit these radii from `SandboxedTheme`.
 
 ## Device verification
 
-Run the deterministic server from `ios_dashboard/`:
-
-```sh
-python3 TestsSupport/orb_fixture_server.py --port 18766
-```
-
-The iOS `OrbFlowUITests` cover Inbox layout, working rows, preview, unsent reply, the main
-composer with the keyboard, and the agent/model sheet. Run the targeted tests
-on an iPhone simulator. The fixture server is loopback only.
+The Android device checks expect a loopback-only deterministic Core fixture
+server on port 18766: `python3 android_dashboard/TestsSupport/orb_fixture_server.py`
+(moved here from the removed iOS tree).
 
 Android device checks use a separate application ID to preserve the installed
 app's account and drafts:
@@ -44,8 +37,8 @@ It exercises Inbox, preview, an unsent reply, the conversation composer and the
 model picker. Screenshots are saved in the preview app's external files directory.
 Unlock the device before running these visual checks. Do not uninstall or clear the normal app for visual testing.
 
-The current evidence, screenshots and device limitations are recorded in
-[mobile validation](mobile-validation.md).
+The 2026-10-09 evidence, screenshots and device limitations are archived in
+[mobile validation](../archive/ui/mobile-validation.md).
 
 ## Conversation and project cache restoration
 
@@ -74,8 +67,8 @@ the full raw page cursor. Partial snapshots remain retryable after failure.
 The activity skeleton uses the existing reduced-motion-aware shimmer. Live SSE
 received during hydration is held and reconciled by the existing replay owner.
 
-iOS and Android restore a separate presentation cache before the full refresh.
-Preview messages never advance the event cursor. All three clients keep a bounded
+Android restores a separate presentation cache before the full refresh.
+Preview messages never advance the event cursor. Both clients keep a bounded
 recent-conversation cache current through foreground compact stream hints; mobile
 streams are cancelled when the app stops being active.
 

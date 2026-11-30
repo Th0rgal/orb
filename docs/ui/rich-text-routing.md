@@ -25,8 +25,7 @@ end of a prose sentence without a preceding newline (for example
 miss line-initial fence detection and turn the closing ```` ``` ```` into an
 opening code block that swallows trailing prose.
 
-Desktop (`orb/src/codeFences.ts`), iOS (`OrbCodeFences.swift`), and Android
-(`OrbCodeFences.kt`) normalize admitted glued opening fences onto their own line
+Desktop (`orb/src/codeFences.ts`) and Android (`OrbCodeFences.kt`) normalize admitted glued opening fences onto their own line
 outside existing code fences before block parsing and loose pipe-table
 normalization, and recognize them in the checkpointed incremental streaming
 scanners (`incrementalMarkdown`, `OrbStreamCommit`, `OrbStreamBlocks`) so

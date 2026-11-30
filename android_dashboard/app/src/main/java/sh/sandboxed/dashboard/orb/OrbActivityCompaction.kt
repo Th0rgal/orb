@@ -1,8 +1,7 @@
 package sh.sandboxed.dashboard.orb
 
 /**
- * Shared mobile UI compaction & sanitization rules (`shared/orb-spec/fixtures/mobile-debloat.json`),
- * mirrored in iOS `OrbActivityCompaction.swift`.
+ * Shared mobile UI compaction & sanitization rules (`shared/orb-spec/fixtures/mobile-debloat.json`).
  */
 object OrbActivityCompaction {
     data class CoalescedCommand(

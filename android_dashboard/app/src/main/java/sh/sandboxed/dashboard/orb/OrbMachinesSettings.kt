@@ -311,7 +311,7 @@ fun OrbMachinesSettingsPage(
                     )
                 }
 
-                // Section("Fleet") matching OrbMachinesSettings.swift
+                // Section("Fleet")
                 item {
                     Text(
                         text = "FLEET",

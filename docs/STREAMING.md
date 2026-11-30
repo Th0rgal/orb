@@ -172,13 +172,6 @@ canonical row rather than the op log.
 - Skips the 15s `/events` refetch poll while SSE is fresh (<30s since
   last event).
 
-### iOS (`ios_dashboard/SandboxedDashboard/Views/Control/ControlView.swift`)
-
-- Uses `/snapshot` for first paint and `/events` for pagination/resume.
-- Live SSE connects with `?mission=<id>` for the viewed mission.
-- Historical replay is gated on `mission.goalMode` for goal-role inference.
-- Preserves `goalRole` through finalize-thinking transitions.
-
 ## Per-backend notes
 
 - **Grok Build**: emits `thinking` deltas one token at a time. Each

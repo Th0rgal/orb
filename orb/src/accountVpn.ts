@@ -1,6 +1,6 @@
 /** Account connection and alternative-router settings as Core reports them.
- * `OrbAccountVpn` on iOS (`OrbProvidersSettings.swift`) and Android (`OrbAccountVpn.kt`)
- * mirrors these functions; all three are checked against
+ * `OrbAccountVpn` on Android (`OrbAccountVpn.kt`) mirrors these functions;
+ * both are checked against
  * `shared/orb-spec/fixtures/account-vpn.json`. Its `requests` cases order the
  * mobile row's reads and writes; `AccountVpnSettings.tsx` gets the same order
  * from its effect cleanup. */

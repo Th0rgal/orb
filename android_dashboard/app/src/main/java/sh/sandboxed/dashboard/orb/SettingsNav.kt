@@ -1,8 +1,8 @@
 package sh.sandboxed.dashboard.orb
 
 /**
- * Settings navigation shared with Orb desktop (orb/src/settingsNav.ts) and iOS
- * (OrbSettingsNav.swift): five sections with the same ids, names and
+ * Settings navigation shared with Orb desktop (orb/src/settingsNav.ts): five
+ * sections with the same ids, names and
  * subtitles, checked against shared/orb-spec/fixtures/settings-nav.json.
  * Pages a phone cannot show are left out; phone-only pages sit in the section
  * they belong to.

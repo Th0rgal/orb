@@ -7,6 +7,8 @@ on:
       - fix/leanui-pixel-parity
       - fix/leanui-parity-u3-final
       - master
+    # Pushes: the `leanui_parity` overlay in ci/domains.toml (checked by
+    # scripts/test_ci_plan.py). Pull requests go through the plan job instead.
     paths:
       - 'lean/Orb/**'
       - 'lean/OrbDesktop/**'
@@ -16,41 +18,47 @@ on:
       - 'lean/OrbCore/OrbCore/current_bubble.sql'
       - 'scripts/build_orb_bins.sh'
       - 'scripts/orb_desktop_dev.sh'
-      - 'scripts/leanui_parity.py'
-      - 'scripts/test_leanui_*.py'
+      - 'scripts/leanui_*'
+      - 'scripts/test_leanui_*'
       - 'scripts/bench_desktop.sh'
       - 'scripts/gen_leanui_shaders.py'
       - 'shaders/**'
-      - 'docs/ui/**'
+      - 'docs/ui/leanui-parity.md'
+      - 'docs/ui/leanui-parity-reference.sha256'
+      - 'docs/ui/crops/**'
       - 'orb/tests/leanui-reference.capture.ts'
       - 'orb/playwright.leanui-reference.config.ts'
       - '.github/workflows/leanui-parity.yml'
   pull_request:
     branches: [master, main]
-    paths:
-      - 'lean/Orb/**'
-      - 'lean/OrbDesktop/**'
-      - 'linux_shell/gtk_leanui_palette*'
-      - 'linux_shell/gtk_wayland_subsurface*'
-      - 'linux_shell/tests/**'
-      - 'lean/OrbCore/OrbCore/current_bubble.sql'
-      - 'scripts/build_orb_bins.sh'
-      - 'scripts/orb_desktop_dev.sh'
-      - 'scripts/leanui_parity.py'
-      - 'scripts/test_leanui_*.py'
-      - 'scripts/bench_desktop.sh'
-      - 'scripts/gen_leanui_shaders.py'
-      - 'shaders/**'
-      - 'docs/ui/**'
-      - 'orb/tests/leanui-reference.capture.ts'
-      - 'orb/playwright.leanui-reference.config.ts'
-      - '.github/workflows/leanui-parity.yml'
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
 
 jobs:
+  # Selects this workflow from ci/domains.toml (overlay `leanui_parity`), like ci.yml's
+  # plan: unknown paths and CI changes still run it (fail safe).
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.plan.outputs.run_wf_leanui_parity }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - id: plan
+        run: |
+          python3 scripts/ci_plan.py \
+            --event "${{ github.event_name }}" --ref "${{ github.ref }}" \
+            --base "${{ github.event.pull_request.base.sha || github.event.before }}" \
+            --head "${{ github.sha }}" \
+            --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
   parity:
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     runs-on: ubuntu-24.04
     env:
       CHROME_VERSION: 151.0.7922.108

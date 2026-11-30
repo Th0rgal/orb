@@ -12,7 +12,7 @@ Pipeline (Option B+):
        into internal trap stubs so zero external symbols (`U`) exist.
      - Internalizes all LeanNative helper and `@probe_*` definitions (`define internal`).
      - Strips non-portable `"target-cpu"` / `"target-features"` attributes so a
-       single `.ll` compiles cleanly across Linux, macOS, iOS, and Android NDK.
+       single `.ll` compiles cleanly across Linux, macOS, and Android NDK.
      - Emits `define dso_local` C-ABI entrypoints (`zeroext i8`, `i32`, `i64`)
        for every symbol in `shared/orb-spec/kernel_abi.json` (`EXPORTS`), so
        LLVM inlines `@probe_*` directly into each exported C-ABI symbol at `-O3`.
