@@ -106,6 +106,15 @@ int main(int argc, char **argv) {
     check(ok && r && sscanf(r, "%lfx%lf", &tw, &th) == 2 && tw > 20 && th > 10, "fonts load: 'hello' at 16px has real metrics");
     printf("     'hello' box %s\n", r ? r : "(none)");
     free(r);
+    r = lean_ui_wvh_eval(h, "(() => { const o = {}; const sp = document.getElementById('txt');"
+        "for (const f of ['sans-serif', 'DejaVu Sans', 'monospace', 'serif']) { sp.style.fontFamily = f;"
+        "const b = sp.getBoundingClientRect(); o[f] = [b.width, b.height]; }"
+        "const c = document.createElement('canvas').getContext('2d'); c.font = '16px sans-serif';"
+        "const m = c.measureText('hello'); o.canvas = [m.width, m.fontBoundingBoxAscent, m.fontBoundingBoxDescent, m.actualBoundingBoxAscent];"
+        "o.lh = getComputedStyle(sp).lineHeight; o.fonts = document.fonts.check('16px sans-serif'); return JSON.stringify(o); })()",
+        10000, &ok, on_msg, NULL);
+    printf("     font metrics %s\n", r ? r : "(none)");
+    free(r);
     r = lean_ui_wvh_eval(h, "6 * 7", 10000, &ok, on_msg, NULL);
     check(ok && r && !strcmp(r, "42"), "eval 6 * 7 = 42");
     free(r);
