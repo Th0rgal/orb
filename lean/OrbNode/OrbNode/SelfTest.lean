@@ -3705,7 +3705,7 @@ def runTests : IO UInt32 := do
   -- Core owns transient retry: the driver turns Pi's auto-retry off, and an `agent_end` with
   -- `willRetry: true` (compaction retry, or a Pi that ignored the command) does not end the turn.
   let retryPiScript := s!"{tmpRoot}/mock-pi-retry.sh"
-  let retryStdin := s!"{tmpRoot}/mock-pi-retry.stdin"
+  let retryStdin := s!"{tmpRoot}/mock-pi-retry.sh.stdin"
   IO.FS.writeFile retryPiScript
     ("#!/bin/sh\n" ++
      "while IFS= read -r line; do\n" ++
