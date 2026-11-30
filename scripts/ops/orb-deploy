@@ -40,8 +40,16 @@ NODES_DRY_RUN=0; [[ "$MODE_FLAG" == "--nodes-dry-run" ]] && NODES_DRY_RUN=1
 NODES_STATUS=0; [[ "$MODE_FLAG" == "--nodes-status" ]] && NODES_STATUS=1
 
 if [[ $DETACH == 1 ]]; then
+  # The transient unit starts with systemd's environment, not this shell's: forward every
+  # ORB_DEPLOY_* knob (ORB_DEPLOY_CANARY=warn, ORB_DEPLOY_BUILD=1, ...) or it is silently lost.
+  # ORB_DEPLOY_LOCK_FD names a descriptor of this process and means nothing in the unit.
+  SETENV=()
+  while IFS= read -r name; do
+    [[ "$name" == ORB_DEPLOY_LOCK_FD ]] && continue
+    SETENV+=("--setenv=$name=${!name}")
+  done < <(compgen -e | grep '^ORB_DEPLOY_' || true)
   systemctl reset-failed orb-deploy.service 2>/dev/null || true
-  exec systemd-run --unit=orb-deploy --collect --quiet --no-block \
+  exec systemd-run --unit=orb-deploy --collect --quiet --no-block "${SETENV[@]}" \
     --property=Description="Orb Core deploy $*" "$(readlink -f "$0")" "$@"
 fi
 
