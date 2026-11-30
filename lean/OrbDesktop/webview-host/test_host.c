@@ -78,6 +78,7 @@ static const char *page =
     "window.__orbReceive = m => post('echo:' + m);"
     "document.getElementById('box').addEventListener('click', e => post('click:' + e.clientX + ',' + e.clientY));"
     "document.getElementById('t').addEventListener('input', e => post('typed:' + e.target.value));"
+    "document.addEventListener('keydown', e => post('kd:' + e.key));"
     "post('ready');</script></body></html>";
 
 int main(int argc, char **argv) {
@@ -117,7 +118,12 @@ int main(int argc, char **argv) {
     input(h, ORB_WV_IN_FOCUS, 1, 0, 0);
     const int keys[] = {35, 18, 38, 38, 24}; /* evdev h e l l o */
     for (int i = 0; i < 5; i++) input(h, ORB_WV_IN_KEY, keys[i], 1, 0), input(h, ORB_WV_IN_KEY, keys[i], 0, 0);
-    check(wait_msg(h, "typed:hello\n", 10), "typing reaches the focused input");
+    if (!wait_msg(h, "typed:hello\n", 10)) {
+        r = lean_ui_wvh_eval(h, "document.activeElement.id + '|' + document.getElementById('t').value", 5000, &ok, on_msg, NULL);
+        printf("     focus|value: %s\n", r ? r : "(none)");
+        free(r);
+        check(0, "typing reaches the focused input");
+    } else check(1, "typing reaches the focused input");
 
     r = lean_ui_wvh_eval(h, "document.body.style.background = '#008000'; 'ok'", 10000, &ok, on_msg, NULL);
     free(r);
