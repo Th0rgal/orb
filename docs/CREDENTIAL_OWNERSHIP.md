@@ -53,6 +53,54 @@ use the response `X-CPA-TRACE-ID` auth index, rather than a model's self-report 
 global counters while other missions are active. Native pool selection does not
 establish enforcement of Core's per-backend account priorities.
 
+## Local missions on Core accounts
+
+A mission placed on the user's computer (`orb-locald`) runs Claude Code, Codex
+or OpenCode either on that computer's own CLI login ("Local login", the
+default) or on the accounts Core holds ("Core accounts"). The choice is per
+harness in the desktop composer for a new local mission and is stored in the
+mission's local binding (`accountSource: "core"`), so later turns keep it.
+The laptop is not a fleet node: placement stays `client`, and CLIProxyAPI
+keeps sole ownership of the OAuth credentials; the laptop never sees them.
+
+Each turn on Core accounts:
+
+1. A new mission is first recorded on Core (the usual `POST
+   /api/control/local-origins` sync, done before launch instead of after),
+   because Core scopes the credential to a mission it knows. A mission without
+   a project stays local-only and cannot use Core accounts.
+2. `orb-locald` asks Core for a fresh mission proxy token with the user's Core
+   session: `POST /api/control/missions/:id/proxy-token` (owner only, 24 hours,
+   revocable through `mission_proxy_tokens`).
+3. The harness starts with the environment and arguments from
+   `OrbBin.HarnessProxy.harnessProxySetup` — the same function Core uses for
+   its own turns and for fleet nodes — pointed at Core's public origin (the
+   connection's HTTPS API URL; `/v1` is appended where a harness wants it):
+
+| Harness | Environment and arguments |
+|---|---|
+| Claude Code | `ANTHROPIC_BASE_URL=<core>`, `ANTHROPIC_AUTH_TOKEN=<token>`; model without `anthropic/`. A warm Claude started this way is never reused (its credential expires), and a later local-login turn retires it rather than reuse it. |
+| Codex | `SANDBOXED_PROXY_API_KEY=<token>`; `-c model_provider="sandboxed"` with `base_url="<core>/v1"`, `wire_api="responses"`, `env_key="SANDBOXED_PROXY_API_KEY"`; a per-mission `CODEX_HOME` under the locald state directory (`core-accounts/codex-home/<mission>`, Core uses `<root>/core-turns/codex-home/<mission>`) so `~/.codex` logins and MCP servers are not read. |
+| OpenCode | `SANDBOXED_PROXY_API_KEY=<token>`, `OPENCODE_CONFIG_CONTENT` with a `builtin` provider at `<core>/v1`; model `builtin/<key>`. |
+| Antigravity | Not available: `agy` takes no base URL. It always uses the computer's own Google sign-in; the picker says so. |
+
+The token is a secret: it lives only in the harness process environment. It is
+never logged, written to disk, put on a command line, or quoted in an error
+(`orb-locald` quotes Core's response only when Core refused). A new token is
+minted every turn, so a resumed mission never carries an expired one; a single
+turn longer than 24 hours would lose model access. Tokens are not revoked when
+a local turn ends; they expire after 24 hours. Requests are attributed to the
+mission and its owner like any other mission-token traffic.
+
+With Core accounts the model picker lists Core's catalog for that harness
+instead of probing the local CLI, and `orb-locald` skips its local OpenCode
+model mapping. Core's public `/v1` already accepts a mission token from off
+the mesh over TLS (verified on 2026-11-30 against `/v1/models`,
+`/v1/messages`, `/v1/responses` and `/v1/chat/completions`); no Core change is
+needed. A connection over plain HTTP is refused.
+
+Mobile apps run no local harnesses, so this choice exists only on desktop.
+
 ## UI login and reconnect
 
 Orb, web and iOS call `/api/ai/providers/cli-proxy-login`. The backend requests a

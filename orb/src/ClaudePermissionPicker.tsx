@@ -10,6 +10,14 @@ import {
   type WorktreeStatus,
 } from "./localAgents";
 import { Picker } from "./Picker";
+import {
+  ANTIGRAVITY_LOCAL_ONLY,
+  localAccountLabel,
+  localAccountSource,
+  setLocalAccountSource,
+  supportsCoreAccounts,
+  type LocalAccountSource,
+} from "./localAccounts";
 
 export const [draftClaudePermission, setDraftClaudePermission] =
   createSignal<ClaudePermissionMode>("supervised");
@@ -202,6 +210,63 @@ export function WorktreeLaunchPicker(p: {
             onSelect={(val) => {
               setOpen(false);
               p.onChange(val as WorktreeLaunchMode);
+            }}
+          />
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
+/** "Core accounts / Local login" for a new mission on this computer. Antigravity offers only
+ * its local login and says why. */
+export function LocalAccountPicker(p: { harness?: string | null; onChange?: () => void }) {
+  const [open, setOpen] = createSignal(false);
+  const coreCapable = () => supportsCoreAccounts(p.harness);
+  const value = () => localAccountSource(p.harness);
+  return (
+    <Show when={coreCapable() || p.harness === "antigravity"}>
+      <span class="picks-sep">·</span>
+      <div class="under-model-wrap model-wrap">
+        <button
+          type="button"
+          class={`model under-model ${open() ? "on" : ""}`}
+          aria-label={`Accounts: ${localAccountLabel(value())}`}
+          aria-haspopup="listbox"
+          aria-expanded={open()}
+          title={coreCapable()
+            ? "Whose provider accounts this mission uses: Orb Core's, or this computer's own login"
+            : ANTIGRAVITY_LOCAL_ONLY}
+          onClick={() => setOpen(!open())}
+        >
+          {localAccountLabel(value())} <Ic.ChevronDown size={12} />
+        </button>
+        <Show when={open()}>
+          <Picker
+            label="Accounts"
+            searchable={false}
+            placement="top-start"
+            selected={value()}
+            items={[
+              {
+                id: "core",
+                label: "Core accounts",
+                description: coreCapable()
+                  ? "Runs here on the provider accounts Orb Core holds; models come from Core"
+                  : ANTIGRAVITY_LOCAL_ONLY,
+                disabled: !coreCapable(),
+              },
+              {
+                id: "local",
+                label: "Local login",
+                description: "Uses this computer's own CLI sign-in and models",
+              },
+            ]}
+            onClose={() => setOpen(false)}
+            onSelect={(val) => {
+              setOpen(false);
+              if (p.harness) setLocalAccountSource(p.harness, val as LocalAccountSource);
+              p.onChange?.();
             }}
           />
         </Show>

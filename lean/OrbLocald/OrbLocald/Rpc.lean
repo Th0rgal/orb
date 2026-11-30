@@ -7,6 +7,7 @@ import OrbBin.PosixExt
 import OrbBin.Sqlite
 import OrbBin.GitWorkspace
 import OrbBin.ClaudeControl
+import OrbBin.HarnessProxy
 import OrbLocald.Spec
 import OrbLocald.NativeChrome
 
@@ -4646,6 +4647,63 @@ private def defaultBinaryForLocalHarness (harness : String) : String :=
 private def terminalStatusForLocalRun (rs : OrbBin.ClaudeControl.LocalRunState) : String :=
   terminalStatusForRunSummary (toLocalRunSummary rs)
 
+/-! ## Local missions on Core accounts
+
+A mission placed on this computer can run Claude Code, Codex or OpenCode on the provider
+accounts Orb Core holds instead of this computer's own logins. Each turn asks Core for a
+fresh 24-hour mission proxy token (`POST /api/control/missions/:id/proxy-token`, with the
+user's Core session) and launches the harness with the same environment and arguments Core
+gives its own turns (`OrbBin.HarnessProxy`), pointed at Core's public `/v1`. The token lives
+only in the harness's environment: it is never logged, persisted or put on a command line.
+Antigravity has no base-URL setting and always uses this computer's sign-in. -/
+
+/-- Harnesses a local mission can run on Core accounts. -/
+def localCoreAccountHarnesses : Array String := #["claudecode", "codex", "opencode"]
+
+/-- `"core"` or `"local"` (the default) from a request field or a stored binding. -/
+def parseAccountSource (raw : String) : String :=
+  if raw.trimAscii.toString.toLower == "core" then "core" else "local"
+
+/-- Core's public origin for the model router: the connection's HTTPS API URL without a
+    trailing slash. A token is never sent to Core over plain HTTP. -/
+def coreRouterBase? (apiUrl : String) : Option String :=
+  let t := (apiUrl.trimAscii.toString.dropEndWhile (· == '/')).toString
+  if t.startsWith "https://" && t.length > "https://".length then some t else none
+
+/-- POST a JSON body to a Core path with the user's session; injected so tests can fake Core. -/
+abbrev CorePost := String → JVal → IO (Except String (Nat × ByteArray))
+
+/-- Ask Core for a mission proxy token. Error text never contains the token: a successful
+    response body is only read for its fields, and only refusals are quoted. -/
+def mintCoreProxyToken (post : CorePost) (missionId : String) : IO (Except String (String × UInt64)) := do
+  match ← post s!"/api/control/missions/{missionId}/proxy-token" (.obj #[]) with
+  | .error e => return .error s!"Core accounts: could not reach Core for a model token ({e})."
+  | .ok (status, body) =>
+    if !(200 ≤ status && status < 300) then
+      let det := ((String.fromUTF8? body).getD "").trimAscii.toString.take 240 |>.toString
+      if status == 404 then
+        return .error "Core accounts: this mission is not on Core, so Core cannot lend it a model account. Choose a project, or use Local login."
+      return .error s!"Core accounts: Core refused a model token ({status}): {det}"
+    let some jv := (parseBytes body).toOption
+      | return .error "Core accounts: Core sent an unreadable model token response."
+    let some tok := (jv.fieldStr? "token").map (·.trimAscii.toString) |>.filter (·.startsWith "orb-mpt-v1_")
+      | return .error "Core accounts: Core sent no model token."
+    return .ok (tok, (jv.fieldUInt64? "expires_at").getD 0)
+
+/-- Environment, arguments and model for one turn of `harness` on Core accounts. -/
+def coreAccountsSetup (post : CorePost) (harness model apiUrl stateRoot missionId : String) :
+    IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
+  unless localCoreAccountHarnesses.contains harness do
+    return .error s!"Core accounts are not available for {harness} on this computer; use Local login."
+  let some base := coreRouterBase? apiUrl
+    | return .error "Core accounts need an HTTPS connection to Orb Core."
+  match ← mintCoreProxyToken post missionId with
+  | .error e => return .error e
+  | .ok (tok, _) =>
+    match ← OrbBin.HarnessProxy.harnessProxySetupWithHome harness model base tok stateRoot missionId with
+    | .error e => return .error s!"Core accounts: {e}"
+    | .ok setup => return .ok setup
+
 private def settleCoreClientRunReceipt
     (st : LocaldState)
     (missionId : String)
@@ -4812,6 +4870,53 @@ private def beginCoreClientRunIfSupported
           | return .error "Missing run generation in client-run receipt"
         let corePrompt := (begJv.fieldStr? "prompt").getD prompt
         return .ok (some (coreRunId, coreGen, corePrompt))
+
+/-- This turn's Core-accounts setup. Core scopes the token to a mission it knows, so a new
+    mission is first recorded on Core (the same sync that would otherwise follow the launch). -/
+private def prepareCoreAccountsTurn
+    (stRef : IO.Ref LocaldState) (cmd missionId harness model apiUrlRaw tokenRaw : String) :
+    IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
+  let apiUrl := apiUrlRaw.trimAscii.toString
+  let tok := tokenRaw.trimAscii.toString
+  if tok.isEmpty then return .error "Core accounts: sign in to Orb Core first, or use Local login."
+  if cmd == "local_origin_launch" then
+    syncLocalOriginToCore stRef missionId apiUrl tok 1
+    let st ← stRef.get
+    let some row := st.localOrigins.find? (fun r => r.id == missionId)
+      | return .error "Core accounts: the new mission was lost before launch."
+    if row.ackedSeq == 0 then
+      let why := row.syncError.getD "it could not be saved to Orb Core"
+      return .error s!"Core accounts: this mission has to be on Orb Core first ({why})."
+  let st ← stRef.get
+  let stateRoot := match resolveOrbStateDir st with
+    | some d => (d / "core-accounts").toString
+    | none =>
+      let h := if st.homeDir.trimAscii.toString.isEmpty then "/tmp" else st.homeDir.trimAscii.toString
+      s!"{h}/.orb/core-accounts"
+  coreAccountsSetup (fun path body => postCoreJson st apiUrl tok path body) harness model apiUrl stateRoot missionId
+
+/-- A new mission whose Core-accounts setup failed. Once Core shows it, it is recorded there as
+    failed (with the reason) instead of staying active; otherwise it is dropped as before. -/
+private def failCoreAccountsOrigin (stRef : IO.Ref LocaldState) (missionId apiUrl tok err : String) : IO Unit := do
+  let synced := (← stRef.get).localOrigins.any (fun r => r.id == missionId && r.ackedSeq > 0)
+  if !synced then
+    stRef.modify fun s =>
+      { s with
+        localOrigins := s.localOrigins.filter (fun r => r.id != missionId)
+        bindingsEntries := s.bindingsEntries.filter (fun (k, _) => k != missionId) }
+    return
+  let iso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
+  let stFail ← stRef.modifyGet fun s =>
+    let rows := s.localOrigins.map fun r =>
+      if r.id == missionId then
+        { r with localRunActive := false, localSyncPending := true, syncSeq := r.syncSeq + 1,
+                 status := "failed", statusMessage := some err, updatedAt := iso }
+      else r
+    let s' := ({ s with localOrigins := rows }).enqueueNamedEvent "orb-local-origins-changed" (.obj #[("id", .str missionId)])
+    (s', s')
+  persistOriginsSnapshot stFail
+  persistBindingsSnapshot stFail
+  syncLocalOriginToCore stRef missionId apiUrl tok 2
 
 /-- Execute `local_machine_transfer` operations confined to a canonical workspace root. -/
 private def handleLocalMachineTransfer (stRef : IO.Ref LocaldState) (args : JVal) : IO (Except String JVal) := do
@@ -7442,8 +7547,16 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
     let cwd := (reqObj.fieldStr? "cwd").getD "."
     let prompt := (reqObj.fieldStr? "prompt").getD (((args.field? "draft").bind (·.fieldStr? "prompt")).getD "")
     let rawModel := (reqObj.fieldStr? "model").getD ""
+    -- "core": run on Core's provider accounts. A follow-up turn keeps the mission's choice.
+    let bindingId := (((reqObj.fieldStr? "id").orElse (fun _ => args.fieldStr? "id")).getD "").trimAscii.toString
+    let accountSource := parseAccountSource <|
+      ((reqObj.fieldStr? "account_source").orElse (fun _ => reqObj.fieldStr? "accountSource")).getD
+        (((curSt.bindingsEntries.find? (fun (k, _) => k == bindingId)).bind
+          (fun (_, bv) => bv.fieldStr? "accountSource")).getD "")
+    let onCoreAccounts := accountSource == "core"
     let model ←
-      if harness == "opencode" then
+      -- On Core accounts the model is a Core catalog id, not one from this computer's OpenCode.
+      if harness == "opencode" && !onCoreAccounts then
         let homeOv? := if curSt.homeDir.trimAscii.toString.isEmpty then none else some curSt.homeDir.trimAscii.toString
         let reqMdl? := if rawModel.trimAscii.toString.isEmpty then none else some rawModel
         let (defModel?, provNames, cfgModels) ← OrbBin.ClaudeControl.readLocalOpenCodeConfigInfo homeOv?
@@ -7624,6 +7737,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
       if !model.isEmpty then preFields := preFields.push ("model", .str model)
       if let some eff := effort? then preFields := preFields.push ("effort", .str eff)
       if let some sid := sessionId? then preFields := preFields.push ("sessionId", .str sid)
+      if onCoreAccounts then preFields := preFields.push ("accountSource", .str "core")
       let preVal := JVal.obj preFields
       stRef.modify fun s =>
         let kept := s.bindingsEntries.filter (fun (k, _) => k != targetMissionId)
@@ -7703,10 +7817,23 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
                 stFin targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString
                 settledRunId settledGen termStatus finalRs.text
       }
+      let mut proxySetup : OrbBin.HarnessProxy.HarnessProxySetup := {}
+      if onCoreAccounts then
+        match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw with
+        | .ok setup => proxySetup := setup
+        | .error e =>
+          if acquiredCoreReceipt then
+            let stSettle ← stRef.get
+            discard <| settleCoreClientRunReceipt stSettle targetMissionId epRaw.trimAscii.toString
+              tokRaw.trimAscii.toString runReceiptId nextGen "failed"
+          if cmd == "local_origin_launch" then
+            failCoreAccountsOrigin stRef targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString e
+          return .error e
+      let turnModel? := if onCoreAccounts then proxySetup.model else (if model.isEmpty then none else some model)
       match ← OrbBin.ClaudeControl.startHarnessTurn
           mgr targetMissionId harness binPath cwd deliveredPrompt nextGen
-          (if model.isEmpty then none else some model) effort? sessionId?
-          permMode worktreeMode imgPaths cbs with
+          turnModel? effort? sessionId?
+          permMode worktreeMode imgPaths cbs none proxySetup.env proxySetup.args with
       | .error e =>
         if acquiredCoreReceipt then
           let stSettle ← stRef.get
@@ -7732,6 +7859,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
       ]
       if !model.isEmpty then bindFields := bindFields.push ("model", .str model)
       if let some eff := effort? then bindFields := bindFields.push ("effort", .str eff)
+      if onCoreAccounts then bindFields := bindFields.push ("accountSource", .str "core")
       let latestSid? ← do
         if let some s := activeSessionId? then pure (some s)
         else

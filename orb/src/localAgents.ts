@@ -1,3 +1,4 @@
+import type { LocalAccountSource } from "./localAccounts";
 import { nativeInvoke } from "./native";
 import { isRecord, readJson, writeJson } from "./storage";
 import { HARNESS_IDS, type HarnessId } from "./harnesses";
@@ -58,6 +59,8 @@ export interface LocalBinding {
   planMode?: boolean;
   permissionMode?: ClaudePermissionMode;
   worktreeMode?: WorktreeLaunchMode;
+  /** Set by orb-locald when the mission runs on Orb Core's provider accounts. */
+  accountSource?: LocalAccountSource;
 }
 
 export interface LocalFile {
@@ -226,8 +229,9 @@ export function matchLocalOpenCodeModel(raw: string | undefined, models: Readonl
   return matched ?? clean;
 }
 
-export async function resolveLocalHarnessModel(harness: string, bin: string, model?: string): Promise<string | undefined> {
-  if (harness !== "opencode") return model;
+export async function resolveLocalHarnessModel(harness: string, bin: string, model?: string, accountSource?: LocalAccountSource): Promise<string | undefined> {
+  // On Core accounts the model is a Core catalog id; Core's router resolves it.
+  if (harness !== "opencode" || accountSource === "core") return model;
   let known = installed().find(row => row.id === "opencode")?.models ?? [];
   if (!known.length && bin) {
     known = await Promise.race([
@@ -466,6 +470,8 @@ export interface StartLocal {
   sharedCwdWith?: string;
   permissionMode?: ClaudePermissionMode;
   worktreeMode?: WorktreeLaunchMode;
+  /** New missions only; later turns keep the choice stored in the mission's local binding. */
+  accountSource?: LocalAccountSource;
 }
 
 const nativeRecoveries = new Map<string, Promise<unknown>>();
@@ -692,12 +698,12 @@ export async function localSessionGit(cwd: string): Promise<{ repository: string
 /** Initial runs have a native-generated identity and a durable synchronization journal. */
 export async function startLocalOrigin(request: Omit<StartLocal,"id">, draft: {key:string;title:string;project:string;folder?:string;prompt:string;tags:string[]}): Promise<import("./api").Mission> {
  const invoke=desktopInvoke();if(!invoke)throw new Error("Open Orb desktop to start on this computer.");
- const normalizedModel = await resolveLocalHarnessModel(request.harness, request.bin, request.model);
+ const normalizedModel = await resolveLocalHarnessModel(request.harness, request.bin, request.model, request.accountSource);
  if (normalizedModel && normalizedModel !== request.model) request = { ...request, model: normalizedModel };
  if(request.harness==='codex'){await Promise.all([requireCyberSupport(),requireLocalCyber(invoke)]);}
  await import("./localWakeups").then(m=>m.replayLocalWakeupStops());
  let mission:import("./api").Mission;
- try{mission=await invoke("local_origin_launch",{request:{...request,id:"",session_id:null,image_paths:request.imagePaths??[],...(request.permissionMode?{permission_mode:request.permissionMode}:{}),...(request.worktreeMode?{worktree_mode:request.worktreeMode}:{})},draft,connection:{api_url:getApiUrl(),token:getJwt()}}) as import("./api").Mission;}
+ try{mission=await invoke("local_origin_launch",{request:{...request,id:"",session_id:null,image_paths:request.imagePaths??[],...(request.permissionMode?{permission_mode:request.permissionMode}:{}),...(request.worktreeMode?{worktree_mode:request.worktreeMode}:{}),...(request.accountSource==="core"?{account_source:"core"}:{})},draft,connection:{api_url:getApiUrl(),token:getJwt()}}) as import("./api").Mission;}
  catch(error){if(/unknown command|command .*not found/i.test(String(error)))throw new Error("Update Orb desktop to enable local launches with offline support. Your draft is kept.");throw error;}
  // Native launch owns the durable binding, including mode and resumed session.
  // Refresh it instead of replacing it after the first turn or an idempotent replay.

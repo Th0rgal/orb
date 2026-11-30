@@ -24,3 +24,4 @@ import OrbBin.DesktopMcpMain
 import OrbBin.AutomationMcpMain
 import OrbBin.GitWorkspace
 import OrbBin.ClaudeControl
+import OrbBin.HarnessProxy

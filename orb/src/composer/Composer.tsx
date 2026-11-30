@@ -2,6 +2,7 @@ import { swallow } from "../log";
 import {CodexSpeedPicker} from '../CodexSpeedPicker';
 import {
   ClaudePermissionPicker,
+  LocalAccountPicker,
   WorktreeLaunchPicker,
   draftClaudePermission,
   draftWorktreeMode,
@@ -997,6 +998,16 @@ export function Composer(p: {
 
             </Show>
           </div>
+          <Show when={p.uploadTarget === "local" && !p.missionId}>
+            <LocalAccountPicker harness={pick()?.backend} onChange={() => {
+              // The model list follows the account source (Core's catalog or this computer's CLI).
+              const cur = pick(); const c = choice();
+              if (cur && c && !c.models.some(m => m.value === cur.model)) {
+                const first = modelPickerItems(c.models, c.backend.id)[0]?.id ?? c.models[0]?.value;
+                if (first) setHarnessPick({...cur, model: first});
+              }
+            }} />
+          </Show>
           {/* Effort, after harness and model. Only rendered for a harness the
               core actually accepts an effort for — everything else has
               model_effort forced to null server-side. */}
