@@ -95,6 +95,38 @@ export function destinationStartupOutcome(
   return "pending";
 }
 
+/** What Core says is still running when it refuses to archive a conversation
+ * (`409 mission_running`), or `undefined` for any other answer. Mirrored on iOS and
+ * Android; cases in shared/orb-spec/fixtures/transfer-archive-refusal.json. */
+export function transferArchiveRefusal(status: number, detail: string): string | undefined {
+  if (status !== 409) return undefined;
+  let body: { error?: unknown; blocking_count?: unknown; source_blocking?: unknown } | null;
+  try { body = JSON.parse(detail); } catch { return undefined; }
+  if (!body || typeof body !== "object" || body.error !== "mission_running") return undefined;
+  const source = body.source_blocking === true;
+  const children = (typeof body.blocking_count === "number" ? body.blocking_count : 0) - (source ? 1 : 0);
+  const childText = children === 1 ? "1 child mission" : `${children} child missions`;
+  if (source && children > 0) return `The original conversation and ${childText} are still running.`;
+  if (source) return "The original conversation is still running.";
+  if (children > 0) return `${childText} of the original conversation ${children === 1 ? "is" : "are"} still running.`;
+  return "The original conversation or one of its child missions is still running.";
+}
+
+const archiveRefusal = (e: unknown) => e instanceof ApiError ? transferArchiveRefusal(e.status, e.detail) : undefined;
+
+/** Archives the conversation a transfer replaced. A child's completion or a reminder can
+ * wake it between the stop and the archive: stop it again and retry once. */
+async function archiveReplacedSource(source: Mission, successorId: string | undefined): Promise<void> {
+  if (!sourceStopped(source)) await stopSource(source.id);
+  try {
+    await archiveMission(source.id, successorId);
+  } catch (e) {
+    if (!archiveRefusal(e)) throw e;
+    await stopSource(source.id);
+    await archiveMission(source.id, successorId);
+  }
+}
+
 export async function retryTransferArchive(sourceId: string): Promise<boolean> {
   const current = transferForSource(sourceId);
   if (!current || current.stage !== "running" || current.archiveState === "archiving" || current.archiveState === "archived") {
@@ -105,14 +137,14 @@ export async function retryTransferArchive(sourceId: string): Promise<boolean> {
   try {
     const src = await getMission(sourceId, { fresh: true });
     if (src.status !== "acknowledged" && src.status !== "archived") {
-      await archiveMission(sourceId);
+      await archiveReplacedSource(src, current.destination?.id);
     }
     updateTransfer(sourceId, t => ({ ...t, stage: "running", archiveState: "archived", error: undefined }));
     dismissToast(`transfer-archive:${sourceId}`);
     window.dispatchEvent(new CustomEvent("orb:mission-archived", { detail: { id: sourceId } }));
     return true;
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
+    const message = archiveRefusal(e) ?? (e instanceof Error ? e.message : String(e));
     updateTransfer(sourceId, t => ({ ...t, stage: "running", archiveState: "failed", error: message }));
     window.dispatchEvent(new CustomEvent("orb:mission-archive-failed", { detail: { id: sourceId } }));
     notify({

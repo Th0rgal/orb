@@ -2267,8 +2267,10 @@ def applyLateRemoteCancelFence
     write lock, e.g. as the `fenceArchiveFor` callback of `setMissionStatusFromClientCascade`).
     Calls `Orb.LifecycleEffectFence.admitArchiveFence` over durable mission status, live children,
     unreaped `cancel_requested` stops (837f5a988), and `submitting`/`uncertain`/claimed pending
-    turns (f7bec9812). -/
-def checkRemoteArchiveFenceUnlocked (store : CoreStore) (missionId : String) : IO Bool := do
+    turns (f7bec9812). `skipForks` leaves conversation forks out of the walk, as a transfer-archive
+    does (`archiveTreeForkFilterSql`). -/
+def checkRemoteArchiveFenceUnlocked
+    (store : CoreStore) (missionId : String) (skipForks : Bool := false) : IO Bool := do
   let isMissingSchemaErr (e : String) : Bool :=
     let low := e.toLower
     (low.splitOn "no such table").length > 1 || (low.splitOn "no such column").length > 1
@@ -2280,7 +2282,8 @@ def checkRemoteArchiveFenceUnlocked (store : CoreStore) (missionId : String) : I
   let treeCte :=
     "WITH RECURSIVE tree(id) AS (" ++
     "SELECT id FROM missions WHERE id=?1 " ++
-    "UNION ALL SELECT m.id FROM missions m JOIN tree t ON m.parent_mission_id=t.id) "
+    "UNION ALL SELECT m.id FROM missions m JOIN tree t ON m.parent_mission_id=t.id" ++
+    archiveTreeForkFilterSql skipForks ++ ") "
   let .ok runRows ← execParamQueryUnlocked store.missionsDb
       (treeCte ++ "SELECT COUNT(*) FROM mission_runs r JOIN tree t ON r.mission_id=t.id " ++
        "WHERE r.execution_state NOT IN ('terminal','completed','failed','aborted');")
@@ -2328,7 +2331,7 @@ def checkRemoteArchiveFence (store : CoreStore) (missionId : String) : IO Bool :
 def archiveRemoteMissionFenced
     (store : CoreStore) (missionId updatedAt : String) : IO (Except String (Array String)) :=
   setMissionStatusFromClientCascade store missionId "acknowledged" updatedAt
-    (checkRemoteArchiveFenceUnlocked store)
+    (fun id => checkRemoteArchiveFenceUnlocked store id)
 
 /-! ## Remote Job Cancellation, Submission, Polling & Queued Follow-Up Drain -/
 

@@ -302,7 +302,7 @@ test("delayed out-of-order poll and SSE events transition Starting -> Working ->
   phase = "thinking";
   await page.evaluate(() => window.dispatchEvent(new Event("orb:refresh")));
   await expect.poll(() => archiveCalls.length).toBe(1);
-  expect(archiveCalls[0]).toEqual({ status: "acknowledged" });
+  expect(archiveCalls[0]).toEqual({ status: "acknowledged", successor_mission_id: "dst-healthy" });
 
   // Later status + completion updates do not trigger duplicate archive calls.
   phase = "done";
