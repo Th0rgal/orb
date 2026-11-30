@@ -490,8 +490,8 @@ say "dev healthy on $SHA"
 CANARY_MODE="${ORB_DEPLOY_CANARY:-block}"
 if [[ "$CANARY_MODE" != skip ]]; then
   say "canaries on dev"
-  if ORB_CANARY_ENV_FILES="/etc/orb/environments/core.env:/etc/orb/environments/dev.env:$FAULT_ENV" \
-      "$TREE/scripts/ops/orb-deploy-canary" --sha "$SHA" --report; then
+  # The canary reads dev's environment from the unit's own EnvironmentFiles (fault key included).
+  if "$TREE/scripts/ops/orb-deploy-canary" --sha "$SHA" --report; then
     say "canaries passed"
   elif [[ "$CANARY_MODE" == warn ]]; then
     say "canaries FAILED; ORB_DEPLOY_CANARY=warn, promoting anyway"
