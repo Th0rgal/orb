@@ -1319,6 +1319,20 @@ def runAllTests : IO UInt32 := do
   assertEq "The published verification diagnostic is still recognized"
     (verifyMessage.any OrbBin.ClaudeControl.isAntigravityVerificationError,
      OrbBin.ClaudeControl.isAntigravityVerificationError "Antigravity account quota reached (429 RESOURCE_EXHAUSTED).") (true, false)
+  -- 30 Nov: agy used this computer's keyring login, the local relay refused it, and the turn
+  -- said Google wanted the account verified. An Orb refusal is never a verification request.
+  let relayResult := fun (err : String) => (agEvent (renderCompact (.obj #[("event", .str "result"),
+    ("result", .obj #[("status", .str "ERROR"), ("error", .str err)])]))).errorMsg?
+  let oldRelay := "Eligibility check failed: request failed (code 403): HTML response \"Error response\". Please log out (/logout) and log back in (/login)."
+  let newRelay := "Eligibility check failed: request failed (code 403): orb_local_relay_refused: the CLI did not use the mission login"
+  let coreRefusal := "Eligibility check failed: request failed (code 503): {\"error\":\"native_vpn_route_required\"}"
+  assertEq "An Orb relay or Core refusal is named as Orb's, never as Google's verification request"
+    ([oldRelay, newRelay, coreRefusal].map fun e =>
+      ((relayResult e).any (fun m => m.contains "not a problem with the Google account" && !m.contains "verify"),
+       OrbBin.ClaudeControl.isAntigravityVerificationError e))
+    [(true, false), (true, false), (true, false)]
+  assertEq "Core's refusal names its code"
+    ((relayResult coreRefusal).any (·.contains "native_vpn_route_required")) true
   let authFailure := agEvent (renderCompact (.obj #[("event", .str "result"),
     ("result", .obj #[("status", .str "ERROR"), ("error", .str authLine)])]))
   assertEq "Structured Antigravity login failures use the same diagnostic" authFailure.errorMsg? authMessage
