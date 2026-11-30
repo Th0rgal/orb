@@ -114,6 +114,38 @@ def harnessRoute (placement : Placement) (rawHarness : String) (router : Bool)
       else .ok .ownLogin
     else .ok .ownLogin
 
+/-- What `chooseAccountDetailed` found, so a caller can refuse instead of running on a waiting
+    or unusable account. -/
+inductive AccountChoice (α : Type) where
+  /-- Usable, and its route (if any) can be had now. -/
+  | ready (a : α)
+  /-- The first usable account; every usable account's route is waiting. -/
+  | routeWaiting (a : α)
+  /-- No candidate with a login is usable (out of quota, parked, rejected); the first is named. -/
+  | noneUsable (a : α)
+  /-- No candidate has a login. -/
+  | noAccount
+  deriving Repr
+
+/-- The account `chooseAccount` runs on, whatever the reason. -/
+def AccountChoice.account? {α : Type} : AccountChoice α → Option α
+  | .ready a | .routeWaiting a | .noneUsable a => some a
+  | .noAccount => none
+
+/-- `chooseAccount` with the reason for its answer; the one implementation of the rule below. -/
+def chooseAccountDetailed {m : Type → Type} [Monad m] {α : Type} (candidates : Array α)
+    (hasLogin : α → Bool) (usable blocked : α → m Bool) : m (AccountChoice α) := do
+  let withLogin := candidates.filter hasLogin
+  let mut waiting? : Option α := none
+  for a in withLogin do
+    if ← usable a then
+      if !(← blocked a) then return .ready a
+      if waiting?.isNone then waiting? := some a
+  if let some a := waiting? then return .routeWaiting a
+  match withLogin[0]? with
+  | some a => return .noneUsable a
+  | none => return .noAccount
+
 /-- The account to run on among `candidates` (in priority order). The first one with a login that
     is `usable` (neither out of quota nor rejected) and not `blocked` (its VPN route is waiting)
     wins. `blocked` is asked in priority order and only for usable accounts, because the check
@@ -121,14 +153,8 @@ def harnessRoute (placement : Placement) (rawHarness : String) (router : Bool)
     the refusal names its route; else the first candidate with a login. A waiting account never
     runs without its route: the caller still resolves the route and fails closed. -/
 def chooseAccount {m : Type → Type} [Monad m] {α : Type} (candidates : Array α)
-    (hasLogin : α → Bool) (usable blocked : α → m Bool) : m (Option α) := do
-  let withLogin := candidates.filter hasLogin
-  let mut waiting? : Option α := none
-  for a in withLogin do
-    if ← usable a then
-      if !(← blocked a) then return some a
-      if waiting?.isNone then waiting? := some a
-  return waiting?.orElse (fun _ => withLogin[0]?)
+    (hasLogin : α → Bool) (usable blocked : α → m Bool) : m (Option α) :=
+  return (← chooseAccountDetailed candidates hasLogin usable blocked).account?
 
 /-- An unbound Antigravity turn on the Core host. With no VPN route on any Antigravity account it
     runs on the host's own login. Otherwise the host's login could be any of them reaching Google
@@ -141,6 +167,29 @@ def antigravityHostRoute {m : Type → Type} [Monad m] (accounts : Array Account
   match ← chooseAccount (ag.filter (·.enabled)) (·.hasLogin) usable blocked with
   | some a => return .ok (.account a.id)
   | none => return .error "antigravity_vpn_requires_account_binding"
+
+/-- Antigravity on Core accounts for a mission on this computer (a per-turn grant,
+    `docs/ANTIGRAVITY.md`). Only VPN-routed accounts qualify: the call then leaves through that
+    account's exit and never Core's own address. `chooseAccountDetailed` picks among them; unlike
+    the other paths it never runs on a waiting or unusable account, it refuses:
+    `antigravity_vpn_route_waiting` (every usable account's exit is unavailable),
+    `antigravity_accounts_unavailable` (every account out of quota, parked or rejected),
+    `antigravity_vpn_required` (enabled accounts, none VPN-routed), `no_antigravity_account`. -/
+def antigravityClientRoute {m : Type → Type} [Monad m] (accounts : Array Account)
+    (usable blocked : Account → m Bool) : m (Except String Route) := do
+  let ag := accounts.filter fun a => a.provider == "antigravity" && a.enabled
+  match ← chooseAccountDetailed (ag.filter (·.vpn)) (·.hasLogin) usable blocked with
+  | .ready a => return .ok (.account a.id)
+  | .routeWaiting _ => return .error "antigravity_vpn_route_waiting"
+  | .noneUsable _ => return .error "antigravity_accounts_unavailable"
+  | .noAccount =>
+    return .error (if ag.any (·.hasLogin) then "antigravity_vpn_required" else "no_antigravity_account")
+
+/-- Whether a mission on this computer can run `harness` on Core accounts: through the router,
+    or Antigravity on a grant (`antigravityClientRoute`). -/
+def clientCoreAccountsAvailable (harness : String) : Bool :=
+  let h := normalizeHarness harness
+  clientCoreAccountHarnesses.contains h || h == "antigravity"
 
 /-- Antigravity accounts an admin node turn may run as: enabled ones, and a VPN-routed one only
     when the node can reach its exit (`allowVpn`). -/

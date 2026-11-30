@@ -60,6 +60,115 @@ node job database.
 Upgrade both `sandboxed-node` and its `sandboxed-mcp` companion before enabling
 this backend. Existing production deployment and draining rules apply.
 
+## Local missions on Core accounts
+
+A mission placed on the user's computer (`orb-locald`, placement `client`) can
+run `agy` there on the Antigravity accounts Core holds ("Core accounts" in the
+desktop composer, next to "Local login"). The Google login never leaves Core,
+and Google never sees the computer or Core's own address: every Cloud Code
+call goes out through the VPN exit of the chosen account, and only accounts
+with a VPN route (`account_vpn_routes`) are used.
+
+Core turns this on only with `ORB_LOCAL_ANTIGRAVITY_ENABLED=1` (and
+`DEV_MODE=false`). It does not need the shared-workspace holder, the canary
+setting or `ORB_NATIVE_SUBSCRIPTION_ENABLED`. Without it the grant endpoint
+answers `403 local_antigravity_disabled` and the relay refuses local grants.
+
+### One turn
+
+1. `orb-locald` asks for a grant with the user's Core session:
+   `POST /api/control/missions/:id/antigravity-grant` with `{"model": …}`.
+   Core accepts only the caller's own mission whose placement is `client` and
+   whose backend is `antigravity`.
+2. Core chooses the account with `Orb.LaunchAdmission.antigravityClientRoute`
+   (`chooseAccountDetailed`, the same rule as Core-host and node turns, checked by the
+   launch admission matrix):
+   among the enabled, VPN-routed Antigravity accounts the caller may use (an
+   administrator: all; a member: those they added) and has not switched off,
+   in priority order, the first that is not out of quota, parked or signed out
+   and whose VPN exit `AccountVpnPool` can allocate now
+   (`ProviderRuntimeHub.resolveTransport?`, the same allocation the relay then
+   uses). Direct accounts are never chosen for a local mission.
+3. Core answers `201` with the grant (`orb-agy-v1_…`, 24 hours), the account
+   id, a display label (the account's email for its owner or an
+   administrator, "Shared Antigravity account" otherwise) and the model group.
+   Minting a grant revokes the mission's earlier local grants.
+4. `orb-locald` starts `python3 -I -c <launcher> agy …`. The launcher is
+   `antigravity_native_launch.py`, the one Core's native holder runs
+   (`OrbBin.HarnessProxy.antigravityGrantSetup`). It writes a login whose only
+   secret is a random nonce into a private home per mission
+   (`<orb state>/core-accounts/agy-home/<mission>`, `0700`; conversations stay
+   there across turns), starts a loopback relay, points `agy` at it with
+   `CLOUD_CODE_URL`, and execs `agy` with `HOME` set to that home. The relay
+   forwards only `/v1internal:` calls bearing the nonce, to Core's
+   `/api/native/antigravity` over HTTPS, with the grant.
+5. Core (`handleNativeAntigravity`) checks the grant, the mission (still
+   `client`, still Antigravity, same owner), the account (enabled, signed in,
+   not switched off) and, on generation, that the model belongs to the
+   granted model group. It attaches the account's Google access token and
+   sends the call through `resolveTransport?`, which allocates the account's
+   own VPN exit (`AccountVpnRoutes.resolve` → `AccountVpnPool.allocate`, one
+   exit per account, never shared between two accounts of the category). If
+   the account has no exit at that moment, the call is refused
+   (`503 native_transport_unavailable` or `native_vpn_route_required`); it
+   never falls back to Core's own address.
+
+The desktop shows the account the latest turn ran on next to the model
+(`coreAccount` in the mission's local binding).
+
+### Rotation
+
+Google's answers pass through Core, so Core parks the account there
+(`RemoteDispatch.antigravityRelayParkSecs?`, recorded with the same
+`cli_quota_429` marker that `settleAntigravityQuotaFailover` uses):
+
+| Google's answer | Park |
+|---|---|
+| `429` naming the account quota or its reset | until the reset; one hour when unstated |
+| `429` without either (a short rate limit `agy` retries) | none |
+| Verification needed: `loadCodeAssist` with only ineligible tiers, or a refusal saying so | six hours, as in #2342 |
+
+The next turn's grant then goes to the next usable account. A refusal is
+`409` with an `error` code and a `message` that `orb-locald` shows as the
+turn's error:
+
+| `error` | When |
+|---|---|
+| `antigravity_accounts_unavailable` | every account is out of quota, parked or signed out |
+| `antigravity_vpn_route_waiting` | no usable account's VPN exit can be allocated now |
+| `antigravity_vpn_required` | none of the caller's accounts has a VPN route |
+| `no_antigravity_account` | no Antigravity account with a login the caller may use |
+
+**Exhaustion in the middle of a turn.** A grant names one account for the
+whole turn, so the turn does not switch accounts. `agy` reports Google's
+quota error and the turn ends with it; Core has already parked the account
+while relaying that answer. The user's next message (or a resume) gets a new
+grant on another account, and `agy` continues the same conversation from the
+private home. Local missions get no automatic continuation: Core-run turns
+re-arm one (`antigravity-quota-failover`, up to three per user turn), but a
+local turn is not run by Core.
+
+### What the computer holds
+
+Only the grant, in the launcher's environment (never on a command line, in a
+file or in an error), and the nonce in the private home. The grant works for
+one mission, one model group and one account, while the mission is on the
+user's computer and the setting is on; it is not a model-router token
+(`/v1`) and not a node job's grant. `agy` itself only sees the nonce.
+
+Limits:
+
+- Linux only: the relay ends with `agy` through the parent-death signal.
+  On macOS the picker offers only Local login.
+- `python3` must be on the computer's `PATH`.
+- Only Cloud Code calls go through the relay. `agy` makes other requests of
+  its own from the computer, such as its identity check on
+  `www.googleapis.com` (traced by `scripts/test_antigravity_native_eligibility.py`);
+  they carry only the nonce, which Google rejects, never an account
+  credential. The same holds on Core's native holder. Shell commands `agy`
+  runs use the computer's own network.
+- A turn longer than the 24-hour grant loses model access.
+
 ## Lifecycle and project context
 
 Every turn uses `--output-format stream-json`. Success requires both an explicit

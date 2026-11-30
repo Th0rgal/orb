@@ -11,7 +11,7 @@ import {
 } from "./localAgents";
 import { Picker } from "./Picker";
 import {
-  ANTIGRAVITY_LOCAL_ONLY,
+  ANTIGRAVITY_LINUX_ONLY,
   localAccountLabel,
   localAccountSource,
   setLocalAccountSource,
@@ -218,8 +218,8 @@ export function WorktreeLaunchPicker(p: {
   );
 }
 
-/** "Core accounts / Local login" for a new mission on this computer. Antigravity offers only
- * its local login and says why. */
+/** "Core accounts / Local login" for a new mission on this computer. Where Antigravity cannot
+ * use Core accounts (macOS) it offers only its local login and says why. */
 export function LocalAccountPicker(p: { harness?: string | null; onChange?: () => void }) {
   const [open, setOpen] = createSignal(false);
   const coreCapable = () => supportsCoreAccounts(p.harness);
@@ -236,7 +236,7 @@ export function LocalAccountPicker(p: { harness?: string | null; onChange?: () =
           aria-expanded={open()}
           title={coreCapable()
             ? "Whose provider accounts this mission uses: Orb Core's, or this computer's own login"
-            : ANTIGRAVITY_LOCAL_ONLY}
+            : ANTIGRAVITY_LINUX_ONLY}
           onClick={() => setOpen(!open())}
         >
           {localAccountLabel(value())} <Ic.ChevronDown size={12} />
@@ -253,7 +253,7 @@ export function LocalAccountPicker(p: { harness?: string | null; onChange?: () =
                 label: "Core accounts",
                 description: coreCapable()
                   ? "Runs here on the provider accounts Orb Core holds; models come from Core"
-                  : ANTIGRAVITY_LOCAL_ONLY,
+                  : ANTIGRAVITY_LINUX_ONLY,
                 disabled: !coreCapable(),
               },
               {

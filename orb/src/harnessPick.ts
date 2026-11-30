@@ -66,7 +66,8 @@ export async function refreshNodeAntigravityModels(machine: string) {
 }
 export const harnessChoices = (machine = "core"): HarnessChoice[] => {
   const version = connectionVersion(), nodeModels = nodeAntigravityModels();
-  const models = machine === "local"
+  // Antigravity on Core accounts lists the models Core's accounts offer, like a node.
+  const models = machine === "local" && localAccountSource("antigravity") === "local"
     ? (localInstalled().find(row => row.id === "antigravity")?.models ?? [])
     : (nodeModels[`${version}:${machine}`] ?? nodeModels[`${version}:core`]);
   // With Core accounts a local harness runs Core's catalog, not what its local login can reach.

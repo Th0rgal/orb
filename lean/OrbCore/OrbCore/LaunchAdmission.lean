@@ -65,7 +65,9 @@ def admitLaunch (f : Facts) : Except String Route := Id.run do
   let blocked : Account → Id Bool := fun a => pure (exitReason? a).isSome
   let h := normalizeHarness f.harness
   let launched : Except String Route ←
-    if h == "antigravity" && f.placement == .core then
+    if h == "antigravity" && f.placement == .client && f.router then
+      antigravityClientRoute f.accounts usable blocked
+    else if h == "antigravity" && f.placement == .core then
       antigravityHostRoute f.accounts usable blocked
     else if h == "antigravity" && f.placement == .remote then do
       match ← chooseAccount (antigravityNodeCandidates f.accounts f.nodeAllowsVpn) (·.hasLogin) usable blocked with
