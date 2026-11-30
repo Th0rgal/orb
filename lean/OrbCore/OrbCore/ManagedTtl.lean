@@ -124,8 +124,12 @@ private def eventOnce (store : CoreStore) (m : ManagedMachine) (kind message : S
   if !m.ownerUserId.isEmpty && owner.ownerUserId != m.ownerUserId then return .error "managed_owner_mismatch"
   -- The expiry is part of the key, so an extension re-arms both warnings.
   let key := s!"managed-ttl:{m.id}:{m.nodeBootEpoch}:{m.expiresAtSec}:{kind}{if stage.isEmpty then "" else ":" ++ stage}"
+  -- These notices are only ever written as `system` or `error` events (below), so the lookup stays
+  -- on `idx_events_mission_type_sequence`. Without the type filter every tick parsed the payload of
+  -- every event of the owner mission, for each expired machine: 153 000 rows for one mission on
+  -- prod, which kept a core busy and the missions database locked (30 Nov 2026).
   let .ok rows ← execParamQuery store.missionsDb
-      "SELECT 1 FROM mission_events WHERE mission_id=?1 AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.id') ELSE NULL END=?2 LIMIT 1;"
+      "SELECT 1 FROM mission_events WHERE mission_id=?1 AND event_type IN ('system','error') AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.id') ELSE NULL END=?2 LIMIT 1;"
       #[m.ownerMission,key] | return .error "managed_expiry_event_read_failed"
   if rows.size > 1 then return .ok ()
   let payload := renderCompact (.obj #[
