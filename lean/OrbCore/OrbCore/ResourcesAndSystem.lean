@@ -916,6 +916,79 @@ structure FileSourceCandidate where
   kind   : String
   root   : String
   live   : Bool
+  /-- `(node id, job id)` when the workspace lives on a remote node; `root` is then unused. -/
+  node?  : Option (String × String) := none
+
+/-- The remote node and node job that hold a mission's workspace, from the `remote_node_jobs` ledger
+    (a live job first, then the most recent one). The node confines `POST /jobs/:id/files` to that
+    job's own mission directory, so the pair never names another mission's files. -/
+private def missionNodeJob? (store : CoreStore) (missionId : String) : IO (Option (String × String)) := do
+  let .ok rows ← execParamQuery store.missionsDb
+      ("SELECT COALESCE(node_id,''), COALESCE(job_id,'') FROM remote_node_jobs WHERE mission_id=?1 AND COALESCE(node_id,'')<>'' " ++
+       "ORDER BY CASE WHEN state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') THEN 0 ELSE 1 END ASC, updated_at DESC, rowid DESC LIMIT 1;")
+      #[missionId]
+    | return none
+  if rows.size > 1 then
+    let node := ((rows[1]![0]?).getD "").trimAscii.toString
+    let job := ((rows[1]![1]?).getD "").trimAscii.toString
+    if !node.isEmpty && !job.isEmpty then return some (node, job)
+  return none
+
+/-- Relay one file-browser operation to the node's confined, read-only `POST /jobs/:id/files`
+    through the shared node transport (static nodes and dial-out managed VMs). A failure is the
+    `(status, message)` Core answers with; the timeout bounds an offline or slow node. -/
+private def nodeFileBrowser
+    (managedStore? : Option ManagedComputeStore)
+    (relayHub? : Option RelayHub)
+    (node job : String) (op : JVal) (timeoutMs : Nat) : IO (Except (Nat × String) JVal) := do
+  let some mc := managedStore?
+    | return .error (502, s!"{node} is offline or unreachable")
+  match ← callRemoteNodeHttp relayHub? mc node "POST" s!"/jobs/{urlEncodeComponent job}/files" (some op) #[] timeoutMs with
+  | .ok (200, _, some jv, _, _) => return .ok jv
+  | .ok (404, _, _, _, _) => return .error (410, s!"{node} no longer keeps this session's workspace")
+  | .ok (400, txt, _, _, _) =>
+    return .error (400, if txt.isEmpty || txt.length > 200 then "File is unavailable" else txt)
+  | _ => return .error (502, s!"{node} is offline or unreachable")
+
+/-- Serve `resolve`, `list`, `search`, `read` and `download` for a mission workspace on a remote
+    node. Every path is sanitized here first, so `..` never reaches the node. -/
+private def handleNodeFileOp
+    (managedStore? : Option ManagedComputeStore)
+    (relayHub? : Option RelayHub)
+    (node job action : String) (reqJv : JVal) : IO (Nat × String × ByteArray) := do
+  if action == "resolve" then
+    let allPaths := ((reqJv.fieldArr? "paths").getD #[]).filterMap JVal.asStr?
+    let paths := allPaths.extract 0 (Nat.min 64 allPaths.size)
+    let rels := paths.map fun p => (sanitizeRelPath? p).filter (!·.isEmpty)
+    let sent := rels.filterMap id
+    let mut nodeRows : Array JVal := #[]
+    if !sent.isEmpty then
+      match ← nodeFileBrowser managedStore? relayHub? node job
+          (.obj #[("action", .str "resolve"), ("paths", .arr (sent.map JVal.str))]) 15000 with
+      | .ok jv => nodeRows := (jv.fieldArr? "results").getD #[]
+      | .error (code, msg) => return jsonErr code msg
+    -- One row per requested reference, in order: a refused path answers with no match.
+    let mut results : Array JVal := #[]
+    let mut next := 0
+    for (raw, rel?) in paths.zip rels do
+      let mut found : Array JVal := #[]
+      if rel?.isSome then
+        found := ((nodeRows[next]?).bind (·.fieldArr? "matches")).getD #[]
+        next := next + 1
+      results := results.push (.obj #[("reference", .str raw), ("matches", .arr found)])
+    return jsonResp 200 (.obj #[("results", .arr results)])
+  if action == "list" || action == "search" || action == "read" || action == "download" then
+    let some rel := sanitizeRelPath? ((reqJv.fieldStr? "path").getD "")
+      | return jsonErr 400 "Invalid path"
+    let op := JVal.obj #[
+      ("action", .str action),
+      ("path", .str rel),
+      ("query", .str ((reqJv.fieldStr? "query").getD "")),
+      ("offset", JVal.nat ((reqJv.fieldNat? "offset").getD 0))]
+    match ← nodeFileBrowser managedStore? relayHub? node job op 15000 with
+    | .ok jv => return jsonResp 200 jv
+    | .error (code, msg) => return jsonErr code msg
+  return jsonErr 400 s!"Unsupported file-resources action `{action}`"
 
 private def collectFileSources (store : CoreStore) (workingDir : String) (missionId? project? : Option String) : IO (Array FileSourceCandidate) := do
   let mut cands : Array FileSourceCandidate := #[]
@@ -930,6 +1003,10 @@ private def collectFileSources (store : CoreStore) (workingDir : String) (missio
         if effProj.isEmpty && !pr.isEmpty then effProj := pr
         if !wd.isEmpty && (← (System.FilePath.mk wd).pathExists) then
           cands := cands.push { id := "workspace", label := "Mission workspace", kind := "workspace", root := wd, live := true }
+        else
+          -- No workspace on this host: the mission ran on a remote node, which keeps its files.
+          if let some nodeJob ← missionNodeJob? store mid then
+            cands := cands.push { id := "workspace", label := "Mission workspace", kind := "workspace", root := "", live := true, node? := some nodeJob }
     let mediaDir := s!"{workingDir}/.sandboxed-sh/cloud_media/{mid}"
     if (← (System.FilePath.mk mediaDir).pathExists) then
       cands := cands.push { id := "media", label := "Mission media", kind := "media", root := mediaDir, live := false }
@@ -947,6 +1024,8 @@ def handleFileResourcesPost
     (workingDir : String)
     (callerUserId bootstrapAdminId : String)
     (isLegacyUnscoped : Bool)
+    (managedStore? : Option ManagedComputeStore)
+    (relayHub? : Option RelayHub)
     (reqJv : JVal) : IO (Nat × String × ByteArray) := do
   let action := ((reqJv.fieldStr? "action").getD "roots").trimAscii.toString
   let mid? := (reqJv.fieldStr? "mission_id").bind parseUuidCanonical?
@@ -957,15 +1036,35 @@ def handleFileResourcesPost
   let sources ← collectFileSources store workingDir mid? proj?
 
   if action == "roots" then
-    let arr := sources.map fun s =>
-      JVal.obj #[
-        ("id", .str s.id),
-        ("label", .str s.label),
-        ("kind", .str s.kind),
-        ("available", .bool true),
-        ("live", .bool s.live),
-        ("location", .str "orb-core")
-      ]
+    let mut arr : Array JVal := #[]
+    for s in sources do
+      match s.node? with
+      | none =>
+        arr := arr.push (.obj #[
+          ("id", .str s.id),
+          ("label", .str s.label),
+          ("kind", .str s.kind),
+          ("available", .bool true),
+          ("live", .bool s.live),
+          ("location", .str "orb-core")
+        ])
+      | some (node, job) =>
+        -- A short probe: an offline node marks its own source unavailable, the others still list.
+        let probe ← nodeFileBrowser managedStore? relayHub? node job (.obj #[("action", .str "roots")]) 5000
+        let (reachable, nodeRoot) := match probe with
+          | .ok jv => (true, (jv.fieldStr? "path").getD "")
+          | .error _ => (false, "")
+        let fields : Array (String × JVal) := #[
+          ("id", .str s.id),
+          ("label", .str s.label),
+          ("kind", .str s.kind),
+          ("machine", .str node),
+          ("available", .bool reachable),
+          ("live", .bool s.live),
+          ("location", .str node)
+        ]
+        -- The node's root lets clients turn an absolute reference into a workspace-relative one.
+        arr := arr.push (.obj (if nodeRoot.isEmpty then fields else fields.push ("path", .str nodeRoot)))
     let defSrc : JVal := match sources[0]? with | some s => .str s.id | none => .null
     return jsonResp 200 (.obj #[("sources", .arr arr), ("default_source", defSrc)])
 
@@ -975,6 +1074,9 @@ def handleFileResourcesPost
     else (sources.find? (fun s => s.id == reqSource)).orElse (fun _ => sources[0]?)
   let some src := chosen?
     | return jsonResp 200 (.obj #[("entries", .arr #[]), ("truncated", .bool false)])
+
+  if let some (node, job) := src.node? then
+    return ← handleNodeFileOp managedStore? relayHub? node job action reqJv
 
   if action == "resolve" then
     let paths := ((reqJv.fieldArr? "paths").getD #[]).filterMap JVal.asStr?
@@ -2296,7 +2398,7 @@ def dispatchResourcesAndSystemRoute
     if method == "POST" then
       let .ok reqJv := OrbBin.Json.parseBytes bodyBytes
         | return some (jsonErr 400 "Invalid JSON")
-      let res ← handleFileResourcesPost store workingDir callerUserId bootstrapAdminId isLegacyUnscoped reqJv
+      let res ← handleFileResourcesPost store workingDir callerUserId bootstrapAdminId isLegacyUnscoped managedStore? relayHub? reqJv
       return some res
 
   -- 3. Host Filesystem `/api/fs/*` & Remote Node FS `/api/remote-nodes/:id/fs/*`
