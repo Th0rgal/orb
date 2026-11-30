@@ -707,6 +707,17 @@ export function isOptimisticMissionId(id: string | null | undefined): boolean {
   return Boolean(id && id.startsWith(OPTIMISTIC_MISSION_PREFIX));
 }
 
+/**
+ * The mission a `mission_presentation` frame reports as gone. `mission_deleted`
+ * is Core's explicit removal event: it follows a delete made anywhere, and a
+ * launch Core refused after other clients had already seen its row. The row
+ * leaves at once; a list answer alone never removes it this fast.
+ */
+export function removedMissionId(data: Record<string, unknown>): string | null {
+  const id = data.mission_id;
+  return data.kind === "mission_deleted" && typeof id === "string" && id ? id : null;
+}
+
 export function reconcileMissionList<M extends HierarchyFields>(prev: readonly M[], next: readonly M[], misses: Misses, partial = isPartialList(next), now = Date.now()): M[] {
   const prevById = new Map(prev.map(m => [m.id, m]));
   const fresh = new Set(next.map(m => m.id));

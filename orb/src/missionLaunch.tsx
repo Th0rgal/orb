@@ -244,6 +244,10 @@ export function launchRefusal(error: unknown, project?: string | null): LaunchRe
   if (code === "campaign_exists") {
     return { kind: "other", message: `${where} already has a campaign agent running. Finish it before starting another. Your draft is kept.` };
   }
+  // Core explains a refusal it expects to clear by itself (`retry_after_secs`) in its own words.
+  if (typeof body?.message === "string" && body.message.trim() && typeof body.retry_after_secs === "number") {
+    return { kind: "other", message: `${body.message.trim()} Your draft is kept.` };
+  }
   return { kind: "other", message: launchError(error) };
 }
 
