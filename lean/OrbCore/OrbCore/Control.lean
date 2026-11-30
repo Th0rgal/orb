@@ -2096,12 +2096,28 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
   if model.isEmpty then return refuse 400 "model_required" "Choose an Antigravity model."
   let prefs ← getUserProviderPrefs st.store caller.userId
   let isAdmin := caller.role == "admin"
-  let candidates := (← loadHydratedProviders st.store st.cfg.workingDir).filter fun hp =>
+  let allowed := (← loadHydratedProviders st.store st.cfg.workingDir).filter fun hp =>
     hp.providerType == "antigravity" && hp.enabled && isUserProviderEnabled prefs hp.id &&
       (isAdmin || providerAddedBy hp caller.userId)
-  let vpnBlocked := fun (acct : String) => match st.remoteSup? with
-    | some sup => OrbCore.RemoteDispatch.antigravityVpnBlocked st.store sup acct
-    | none => pure false
+  -- Only VPN-routed accounts: a local turn never reaches Google from Core's own address. An
+  -- account whose route cannot be had now is passed over (`vpnBlocked`), and the relay checks
+  -- the route again on every call (`handleNativeAntigravity`).
+  let mut candidates : Array HydratedProvider := #[]
+  for hp in allowed do
+    match ← AccountVpnRoutes.read st.store.missionsDb hp.id with
+    | .ok (some _) => candidates := candidates.push hp
+    | .ok none => pure ()
+    | .error _ => return (refuse 503 "antigravity_vpn_route_store_unavailable"
+        "Orb Core could not read its account VPN routes. Try again shortly.")
+  if candidates.isEmpty && !allowed.isEmpty then
+    return (refuse 409 "antigravity_vpn_required"
+      "None of your Antigravity accounts has a VPN route, and missions on your computer use only VPN-routed accounts. Attach a VPN to an account in Inference, or use Local login.")
+  let vpnBlocked := fun (acct : String) => do
+    let some hub := st.providerHub? | return true
+    let some resolve := hub.resolveTransport? | return true
+    match ← resolve "antigravity" acct with
+    | .ok (some port) => return port == 0
+    | _ => return true
   match ← OrbCore.RemoteDispatch.chooseAntigravityAccountDetailed st.store st.providerHub? now candidates vpnBlocked with
   | .noAccount =>
     return (refuse 409 "no_antigravity_account"
@@ -2112,7 +2128,7 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
        "or signed out. Try again after a quota resets, or use Local login."))
   | .routeWaiting _ =>
     return (refuse 409 "antigravity_vpn_route_waiting"
-      "The VPN route of every usable Antigravity account is busy. Try again in a minute.")
+      "The VPN route of every usable Antigravity account is unavailable right now. Try again in a minute.")
   | .ready hp =>
     let expires := now + 86400
     match ← mintLocalAntigravityGrant st.store mid caller.userId hp.id model now expires with
@@ -2175,6 +2191,8 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
     if let some denied ← proxySpendDenial? st owner (currentUtcDay now) then return jsonResponse 429 denied
   let some resolve := hub.resolveTransport? | return deny 503 "native_transport_unavailable"
   let .ok port? ← resolve hp.providerType hp.id | return deny 503 "native_transport_unavailable"
+  -- A local mission's call leaves only through its account's VPN exit, never Core's own address.
+  if native?.isNone && !(port?.any (· != 0)) then return deny 503 "native_vpn_route_required"
   let mut headers := #[("Authorization", "Bearer " ++ hp.oauthToken), ("Content-Type", "application/json")]
   for key in #["accept", "user-agent", "x-goog-api-client", "x-client-version"] do
     if let some value := lookupHeaderCI req.headers key then headers := headers.push (key, value)

@@ -65,8 +65,9 @@ this backend. Existing production deployment and draining rules apply.
 A mission placed on the user's computer (`orb-locald`, placement `client`) can
 run `agy` there on the Antigravity accounts Core holds ("Core accounts" in the
 desktop composer, next to "Local login"). The Google login never leaves Core,
-and Google never sees the computer: every Cloud Code call goes out from Core,
-through the chosen account's route.
+and Google never sees the computer or Core's own address: every Cloud Code
+call goes out through the VPN exit of the chosen account, and only accounts
+with a VPN route (`account_vpn_routes`) are used.
 
 Core turns this on only with `ORB_LOCAL_ANTIGRAVITY_ENABLED=1` (and
 `DEV_MODE=false`). It does not need the shared-workspace holder, the canary
@@ -81,10 +82,12 @@ answers `403 local_antigravity_disabled` and the relay refuses local grants.
    whose backend is `antigravity`.
 2. Core chooses the account with `RemoteDispatch.chooseAntigravityAccountDetailed`,
    the same rule as Core-host and node turns (`chooseAntigravityAccount?`):
-   among the enabled Antigravity accounts the caller may use (an administrator:
-   all; a member: those they added) and has not switched off, in priority
-   order, the first that is not out of quota, parked or signed out and whose
-   VPN route can be had now.
+   among the enabled, VPN-routed Antigravity accounts the caller may use (an
+   administrator: all; a member: those they added) and has not switched off,
+   in priority order, the first that is not out of quota, parked or signed out
+   and whose VPN exit `AccountVpnPool` can allocate now
+   (`ProviderRuntimeHub.resolveTransport?`, the same allocation the relay then
+   uses). Direct accounts are never chosen for a local mission.
 3. Core answers `201` with the grant (`orb-agy-v1_…`, 24 hours), the account
    id, a display label (the account's email for its owner or an
    administrator, "Shared Antigravity account" otherwise) and the model group.
@@ -102,8 +105,12 @@ answers `403 local_antigravity_disabled` and the relay refuses local grants.
    `client`, still Antigravity, same owner), the account (enabled, signed in,
    not switched off) and, on generation, that the model belongs to the
    granted model group. It attaches the account's Google access token and
-   sends the call through `resolveTransport?`: the account's VPN exit when it
-   has one, Direct from Core otherwise.
+   sends the call through `resolveTransport?`, which allocates the account's
+   own VPN exit (`AccountVpnRoutes.resolve` → `AccountVpnPool.allocate`, one
+   exit per account, never shared between two accounts of the category). If
+   the account has no exit at that moment, the call is refused
+   (`503 native_transport_unavailable` or `native_vpn_route_required`); it
+   never falls back to Core's own address.
 
 The desktop shows the account the latest turn ran on next to the model
 (`coreAccount` in the mission's local binding).
@@ -127,7 +134,8 @@ turn's error:
 | `error` | When |
 |---|---|
 | `antigravity_accounts_unavailable` | every account is out of quota, parked or signed out |
-| `antigravity_vpn_route_waiting` | every usable account's VPN route is waiting (busy coordinator, device or exit) |
+| `antigravity_vpn_route_waiting` | no usable account's VPN exit can be allocated now |
+| `antigravity_vpn_required` | none of the caller's accounts has a VPN route |
 | `no_antigravity_account` | no Antigravity account with a login the caller may use |
 
 **Exhaustion in the middle of a turn.** A grant names one account for the
