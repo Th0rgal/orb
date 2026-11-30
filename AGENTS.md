@@ -141,7 +141,18 @@ Orb Desktop has no Rust or Tauri build step. Choose the fastest workflow that co
 
 ## Build and test before pushing
 
-CI runs all of these; run the ones for the area you touched.
+**Lean is compiled once per change, by CI.** Do not pre-build or pre-test the
+Lean binaries on spark, uruk or agent-core to validate a PR: push it and let CI
+build and test it. CI's Test job publishes the binaries it tested for that exact
+Git tree, and `orb-deploy` installs those instead of compiling again
+([docs/ci/build-once.md](docs/ci/build-once.md)). Build locally only to debug a
+compile error or to iterate on a failing test, and then seed turbo-lean from CI
+first with `python3 scripts/orb_release.py cache-pull`. To land several ready
+PRs, test them once together with `scripts/batch_merge.py`
+([docs/ci/batch-merge.md](docs/ci/batch-merge.md)).
+
+CI runs all of these; when you do need a local check, run the ones for the area
+you touched.
 
 ```bash
 scripts/build_orb_bins.sh --only orb-core-test --only orb-locald-test --only orb-spec-runner
@@ -498,9 +509,14 @@ settings between them and give missions a dev pass is
 [docs/archive/plans/dev-prod-environments.md](docs/archive/plans/dev-prod-environments.md).
 
 Deploy with `/usr/local/sbin/orb-deploy [--detach] <sha|master> [--dev-only]` on
-`agent-core` (`scripts/ops/orb-deploy`): it builds that exact commit with the
-CI-parity Lean command (`orb-core`, `sandboxed-node`, `sandboxed-mcp`), runs both
-`orb-core-test` and `orb-node-test`, installs and health-checks `dev`, runs the dev
+`agent-core` (`scripts/ops/orb-deploy`): it checks out that exact commit and
+installs the binaries CI built and tested for its Git tree (downloaded and
+SHA-256 verified by `scripts/orb_release.py fetch`). Only when CI has not
+published them (still running, docs-only push, no token) does it build with the
+CI-parity Lean command (`orb-core`, `sandboxed-node`, `sandboxed-mcp`) and run
+`orb-core-test` and `orb-node-test` itself; `ORB_DEPLOY_BUILD=1` forces that and
+`ORB_DEPLOY_SELFTEST=1` re-runs the tests on CI binaries. Wait for the PR's Test
+job before deploying a fresh merge. It then installs and health-checks `dev`, runs the dev
 canaries (`scripts/ops/orb-deploy-canary`, [docs/operations/deploy-canaries.md](docs/operations/deploy-canaries.md)), stages
 the guest `sandboxed-node` release served by Core's `NodeRelease` endpoint, then
 promotes `prod` with a backup and automatic rollback; `--detach` runs it as a

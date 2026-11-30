@@ -169,6 +169,43 @@ jobs:
           tar -xzf "$fixture/sidecar.tar.gz" -C "$fixture" cli-proxy-api-plus
           sudo unshare --net sh -ec 'ip link set lo up; exec runuser -u "$1" -- python3 scripts/test_airvpn_sidecar.py "$2" --reconnect --orb-configure lean/OrbCore/.lake/build/bin/orb-airvpn-sidecar-test' sh "$(id -un)" "$fixture/cli-proxy-api-plus"
 
+      # Build once: publish exactly what this job built and tested, keyed by the
+      # Git tree, so `orb-deploy` and agents install it instead of compiling the
+      # same tree again (scripts/orb_release.py). Last steps of the job, so the
+      # artifact exists only when every step above passed. Only this
+      # repository's own branches publish; fork PRs never do.
+      - name: Package tested binaries for orb-deploy
+        id: release
+        if: env.ORB_COLD_PROJECT != '1' && runner.arch == 'X64' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 scripts/orb_release.py package --out "$RUNNER_TEMP/orb-release" --tree "${{ needs.plan.outputs.tree_hash }}" --commit "$GITHUB_SHA"
+      - name: Upload tested binaries for orb-deploy
+        if: steps.release.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.release.outputs.artifact }}
+          path: ${{ runner.temp }}/orb-release
+          retention-days: 14
+          compression-level: 6
+          if-no-files-found: error
+      # Portable turbo-lean CAS (.olean/.ilean/.c) for agent-core and spark builds
+      # of nearby commits (`orb_release.py cache-pull`). Best effort: a failed
+      # export never fails CI.
+      - name: Export Lean cache pack
+        id: cas
+        if: steps.release.outcome == 'success'
+        continue-on-error: true
+        run: python3 scripts/orb_release.py pack-cas --out "$RUNNER_TEMP/lean-cas" --tree "${{ needs.plan.outputs.tree_hash }}" --commit "$GITHUB_SHA"
+      - name: Upload Lean cache pack
+        if: steps.cas.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.cas.outputs.artifact }}
+          path: ${{ runner.temp }}/lean-cas
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
   fmt:
     name: Format & Hygiene
     runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-2vcpu-ubuntu-2604' || 'ubuntu-latest' }}

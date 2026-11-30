@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-# orb-deploy: build one commit of Orb Core on this host and promote it.
+# orb-deploy: install one commit of Orb Core on this host and promote it.
 #
 #   orb-deploy <sha|master> [--dev-only]     run in the foreground
 #   orb-deploy --detach <sha|master> [...]   run as the transient unit orb-deploy.service
 #                                            (survives the SSH session; `journalctl -u orb-deploy`)
 #
-# Steps: fetch, check out exactly that commit, CI-parity build, Core self-test,
-# install to dev and health-check, run the dev canaries (orb-deploy-canary), then
-# prod with a backup and automatic rollback. A failed step stops the run and leaves prod untouched (or restored).
-# One run at a time; refuses to start while another Lean build is running.
+# Steps: fetch, check out exactly that commit, take the binaries CI built and
+# tested for that exact Git tree (scripts/orb_release.py fetch: same-repository
+# ci.yml run, SHA-256 verified), install to dev and health-check, run the dev
+# canaries (orb-deploy-canary), then prod with a backup and automatic rollback. A failed step stops the run and leaves prod
+# untouched (or restored).
+#
+# Without a CI release for the tree (CI still running, a docs-only push, no
+# GitHub token) it falls back to the CI-parity local build and Core self-test,
+# seeded from the nearest CI Lean cache pack. ORB_DEPLOY_BUILD=1 forces the
+# local build; ORB_DEPLOY_SELFTEST=1 also re-runs the self-tests on CI binaries.
+# One run at a time; a local build refuses to start while another Lean build runs.
 set -euo pipefail
 
 TREE="${ORB_DEPLOY_TREE:-/var/tmp/orbcore-lean-build}"
@@ -104,7 +111,7 @@ set_catalog() { # unit, immutable catalog directory
   printf '%s\n' "[Service]" "Environment=SANDBOXED_CATALOG_DIR=$2" > "/etc/systemd/system/$1.service.d/31-catalog.conf"
 }
 
-if pgrep -x 'lean|lake' >/dev/null 2>&1 || pgrep -f 'turbo-lean[[:space:]].*build' >/dev/null 2>&1; then say "a Lean build is already running on this host; not starting"; exit 3; fi
+lean_build_running() { pgrep -x 'lean|lake' >/dev/null 2>&1 || pgrep -f 'turbo-lean[[:space:]].*build' >/dev/null 2>&1; }
 
 cd "$TREE"
 git fetch --quiet origin master
@@ -117,21 +124,65 @@ say "deploy $SHA (dev${DEV_ONLY:+ only=$DEV_ONLY})"
 git checkout --quiet --force --detach "$SHA"
 git clean -fdq -- lean/OrbCore/OrbCore lean/OrbNode/OrbNode lean/OrbBin/OrbBin lean/Orb   # stale untracked sources only; build caches are ignored files
 
-say "build"
-BUILD_ONLY=(--only orb-core --only orb-core-test --only orb-spec-runner --only sandboxed-node --only orb-node-test)
-if [[ $ROLLOUT_NODES == 1 ]]; then
-  BUILD_ONLY+=(--only sandboxed-mcp --only orb-privd)
+self_test() { # orb-core-test, orb-node-test
+  local home rc=0
+  home="$(mktemp -d /tmp/orb-selftest-home.XXXXXX)"
+  HOME="$home" "$1" | tail -1 || rc=1
+  HOME="$home" "$2" | tail -1 || rc=1
+  rm -rf "$home"
+  return "$rc"
+}
+
+TREE_HASH="$(git rev-parse "$SHA^{tree}")"
+RELEASE_DIR="${ORB_DEPLOY_RELEASES:-/var/lib/orb-deploy/releases}/$TREE_HASH"
+FROM_CI=0
+if [[ "${ORB_DEPLOY_BUILD:-0}" != 1 ]]; then
+  say "fetch CI release for tree $TREE_HASH"
+  # Root-only directory: the verified binaries are run as root.
+  if install -d -m 700 "$(dirname "$RELEASE_DIR")" &&
+     release_json="$(python3 "$TREE/scripts/orb_release.py" fetch --tree "$TREE_HASH" --dest "$RELEASE_DIR")"; then
+    FROM_CI=1
+    say "CI release $(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("commit","?")[:12], d.get("source_run",""))' "$release_json")"
+  else
+    say "no usable CI release for this tree; building locally"
+  fi
 fi
-./scripts/build_orb_bins.sh "${BUILD_ONLY[@]}" | tail -12
-say "self-test"
-HOME="/tmp/orb-selftest-home-$$" ./lean/OrbCore/.lake/build/bin/orb-core-test | tail -1
-HOME="/tmp/orb-selftest-home-$$" ./lean/OrbNode/.lake/build/bin/orb-node-test | tail -1
-BIN="$TREE/lean/OrbCore/.lake/build/bin/orb-core"
-NODE_BIN="$TREE/lean/OrbNode/.lake/build/bin/sandboxed-node"
-if [[ $ROLLOUT_NODES == 1 ]]; then
-  MCP_BIN="$TREE/lean/OrbBin/.lake/build/bin/sandboxed-mcp"
-  PRIVD_BIN="$TREE/lean/OrbBin/.lake/build/bin/orb-privd"
+
+if [[ $FROM_CI == 1 ]]; then
+  BIN="$RELEASE_DIR/orb-core"
+  NODE_BIN="$RELEASE_DIR/sandboxed-node"
+  MCP_BIN="$RELEASE_DIR/sandboxed-mcp"
+  PRIVD_BIN="$RELEASE_DIR/orb-privd"
+  # CI ran every suite against these exact files; prove they run on this host.
+  for b in "$BIN" "$NODE_BIN" "$MCP_BIN" "$PRIVD_BIN"; do
+    if ldd "$b" | grep -q 'not found'; then say "CI binary $b has unresolved libraries here"; exit 1; fi
+  done
+  "$BIN" --version >/dev/null
+  if [[ "${ORB_DEPLOY_SELFTEST:-0}" == 1 ]]; then
+    say "self-test (CI binaries)"
+    self_test "$RELEASE_DIR/orb-core-test" "$RELEASE_DIR/orb-node-test"
+  fi
+else
+  if lean_build_running; then say "a Lean build is already running on this host; not starting"; exit 3; fi
+  # Seed turbo-lean from CI's nearest Lean cache pack; a miss only costs time.
+  python3 "$TREE/scripts/orb_release.py" cache-pull --rev "$SHA" 2>&1 | tail -1 || say "no CI Lean cache pack imported"
+  say "build"
+  BUILD_ONLY=(--only orb-core --only orb-core-test --only orb-spec-runner --only sandboxed-node --only orb-node-test)
+  if [[ $ROLLOUT_NODES == 1 ]]; then
+    BUILD_ONLY+=(--only sandboxed-mcp --only orb-privd)
+  fi
+  ./scripts/build_orb_bins.sh "${BUILD_ONLY[@]}" | tail -12
+  say "self-test"
+  self_test ./lean/OrbCore/.lake/build/bin/orb-core-test ./lean/OrbNode/.lake/build/bin/orb-node-test
+  BIN="$TREE/lean/OrbCore/.lake/build/bin/orb-core"
+  NODE_BIN="$TREE/lean/OrbNode/.lake/build/bin/sandboxed-node"
+  if [[ $ROLLOUT_NODES == 1 ]]; then
+    MCP_BIN="$TREE/lean/OrbBin/.lake/build/bin/sandboxed-mcp"
+    PRIVD_BIN="$TREE/lean/OrbBin/.lake/build/bin/orb-privd"
+  fi
 fi
+# Keep the last few fetched releases; one is about 150 MB.
+ls -1dt "${ORB_DEPLOY_RELEASES:-/var/lib/orb-deploy/releases}"/*/ 2>/dev/null | tail -n +6 | xargs -r rm -rf || true
 require_nonempty_file() {
   if [[ ! -s "$1" ]]; then
     say "required built binary missing or empty: $1"
