@@ -2251,57 +2251,80 @@ def applyLateRemoteCancelFence
     Calls `Orb.LifecycleEffectFence.admitArchiveFence` over durable mission status, live children,
     unreaped `cancel_requested` stops (837f5a988), and `submitting`/`uncertain`/claimed pending
     turns (f7bec9812). `skipForks` leaves conversation forks out of the walk, as a transfer-archive
-    does (`archiveTreeForkFilterSql`). -/
-def checkRemoteArchiveFenceUnlocked
-    (store : CoreStore) (missionId : String) (skipForks : Bool := false) : IO Bool := do
+    does (`archiveTreeForkFilterSql`).
+    Returns the missions that block (empty when the gate admits): the members of the tree whose
+    own status, run, job, stop or claimed turn feeds a refusing input, so a refusal names the
+    descendant that actually holds a live job rather than the mission being archived
+    (`docs/specs/harness-transfer-archive.md`, "Who blocks"). `missionId` itself appears only when
+    its status refuses or it owns one of those rows, or when a read failed and nothing else
+    can be named. -/
+def remoteArchiveFenceBlockersUnlocked
+    (store : CoreStore) (missionId : String) (skipForks : Bool := false) : IO (Array String) := do
   let isMissingSchemaErr (e : String) : Bool :=
     let low := e.toLower
     (low.splitOn "no such table").length > 1 || (low.splitOn "no such column").length > 1
+  let self := #[missionId]
   let .ok mRows ← execParamQueryUnlocked store.missionsDb
       "SELECT COALESCE(status,'') FROM missions WHERE id=?1 LIMIT 1;" #[missionId]
-    | return false
-  if mRows.size ≤ 1 then return false
+    | return self
+  if mRows.size ≤ 1 then return self
   let curStatus := (cell mRows[1]! 0).trimAscii.toString
   let treeCte :=
     "WITH RECURSIVE tree(id) AS (" ++
     "SELECT id FROM missions WHERE id=?1 " ++
     "UNION ALL SELECT m.id FROM missions m JOIN tree t ON m.parent_mission_id=t.id" ++
     archiveTreeForkFilterSql skipForks ++ ") "
+  -- Each query yields `(mission_id, count...)` per member; a failed read counts as blocking.
+  let perMember (rows : Array (Array String)) (col : Nat) : Array (String × Nat) :=
+    (rows.extract 1 rows.size).map (fun r => (cell r 0, cellNat r col))
   let .ok runRows ← execParamQueryUnlocked store.missionsDb
-      (treeCte ++ "SELECT COUNT(*) FROM mission_runs r JOIN tree t ON r.mission_id=t.id " ++
-       "WHERE r.execution_state NOT IN ('terminal','completed','failed','aborted');")
+      (treeCte ++ "SELECT r.mission_id, COUNT(*) FROM mission_runs r JOIN tree t ON r.mission_id=t.id " ++
+       "WHERE r.execution_state NOT IN ('terminal','completed','failed','aborted') GROUP BY r.mission_id;")
       #[missionId]
-    | return false
-  let liveRuns := if runRows.size > 1 then cellNat runRows[1]! 0 else 1
+    | return self
   let .ok childRows ← execParamQueryUnlocked store.missionsDb
-      (treeCte ++ "SELECT COUNT(*) FROM missions m JOIN tree t ON m.id=t.id " ++
-       "WHERE m.id<>?1 AND m.status IN ('active','pending','waiting_background');")
+      (treeCte ++ "SELECT m.id, COUNT(*) FROM missions m JOIN tree t ON m.id=t.id " ++
+       "WHERE m.id<>?1 AND m.status IN ('active','pending','waiting_background') GROUP BY m.id;")
       #[missionId]
-    | return false
-  let liveDesc := if childRows.size > 1 then cellNat childRows[1]! 0 else 1
-  let (liveJobs, unreapedStops, pendingSubmits) ← match ← execParamQueryUnlocked store.missionsDb
+    | return self
+  let jobRows ← match ← execParamQueryUnlocked store.missionsDb
       (treeCte ++
-       "SELECT " ++
+       "SELECT j.mission_id, " ++
        "COALESCE(SUM(CASE WHEN j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','submitting','uncertain','cancel_requested') THEN 1 ELSE 0 END), 0), " ++
        "COALESCE(SUM(CASE WHEN j.state='cancel_requested' THEN 1 ELSE 0 END), 0), " ++
        "COALESCE(SUM(CASE WHEN j.state IN ('submitting','uncertain') THEN 1 ELSE 0 END), 0) " ++
-       "FROM remote_node_jobs j JOIN tree t ON j.mission_id=t.id;")
+       "FROM remote_node_jobs j JOIN tree t ON j.mission_id=t.id GROUP BY j.mission_id;")
       #[missionId] with
-    | .ok jobRows =>
-      if jobRows.size > 1 then
-        pure (cellNat jobRows[1]! 0, cellNat jobRows[1]! 1, cellNat jobRows[1]! 2)
-      else pure (1, 1, 1)
-    | .error e =>
-      if isMissingSchemaErr e then pure (0, 0, 0) else return false
-  let claimedQueue ← match ← execParamQueryUnlocked store.missionsDb
-      (treeCte ++ "SELECT COUNT(*) FROM remote_message_queue q JOIN tree t ON q.mission_id=t.id WHERE COALESCE(q.phase,0)=1;")
+    | .ok rows => pure rows
+    | .error e => if isMissingSchemaErr e then pure #[] else return self
+  let queueRows ← match ← execParamQueryUnlocked store.missionsDb
+      (treeCte ++ "SELECT q.mission_id, COUNT(*) FROM remote_message_queue q JOIN tree t ON q.mission_id=t.id " ++
+       "WHERE COALESCE(q.phase,0)=1 GROUP BY q.mission_id;")
       #[missionId] with
-    | .ok qRows => pure (if qRows.size > 1 then cellNat qRows[1]! 0 else 1)
-    | .error e =>
-      if isMissingSchemaErr e then pure 0 else return false
-  let liveChildrenCount := liveRuns + liveDesc + liveJobs
-  let pendingTurnAccepted := pendingSubmits > 0 || claimedQueue > 0
-  return Orb.LifecycleEffectFence.admitArchiveFence curStatus liveChildrenCount unreapedStops pendingTurnAccepted
+    | .ok rows => pure rows
+    | .error e => if isMissingSchemaErr e then pure #[] else return self
+  let runs := perMember runRows 1
+  let liveDescs := perMember childRows 1
+  let liveJobs := perMember jobRows 1
+  let stops := perMember jobRows 2
+  let submits := perMember jobRows 3
+  let claimed := perMember queueRows 1
+  let total (xs : Array (String × Nat)) : Nat := xs.foldl (fun acc x => acc + x.2) 0
+  let liveChildrenCount := total runs + total liveDescs + total liveJobs
+  let pendingTurnAccepted := total submits > 0 || total claimed > 0
+  if Orb.LifecycleEffectFence.admitArchiveFence curStatus liveChildrenCount (total stops) pendingTurnAccepted then
+    return #[]
+  let mut blockers : Array String :=
+    if Orb.LifecycleEffectFence.admitArchiveFence curStatus 0 0 false then #[] else self
+  for xs in #[runs, liveDescs, liveJobs, stops, submits, claimed] do
+    for (id, n) in xs do
+      if n > 0 && !id.isEmpty && !blockers.contains id then blockers := blockers.push id
+  return if blockers.isEmpty then self else blockers
+
+/-- `remoteArchiveFenceBlockersUnlocked` as a yes/no admission. -/
+def checkRemoteArchiveFenceUnlocked
+    (store : CoreStore) (missionId : String) (skipForks : Bool := false) : IO Bool := do
+  return (← remoteArchiveFenceBlockersUnlocked store missionId skipForks).isEmpty
 
 /-- Standalone (mutex-acquiring) wrapper around `checkRemoteArchiveFenceUnlocked`. -/
 def checkRemoteArchiveFence (store : CoreStore) (missionId : String) : IO Bool := do
@@ -2314,7 +2337,7 @@ def checkRemoteArchiveFence (store : CoreStore) (missionId : String) : IO Bool :
 def archiveRemoteMissionFenced
     (store : CoreStore) (missionId updatedAt : String) : IO (Except String (Array String)) :=
   setMissionStatusFromClientCascade store missionId "acknowledged" updatedAt
-    (fun id => checkRemoteArchiveFenceUnlocked store id)
+    (fun id => remoteArchiveFenceBlockersUnlocked store id)
 
 /-! ## Remote Job Cancellation, Submission, Polling & Queued Follow-Up Drain -/
 
@@ -3441,6 +3464,29 @@ def fenceInterruptedRemoteSubmissions (store : CoreStore) : IO (Except String Un
     "UPDATE remote_node_jobs SET state='uncertain', updated_at=?1 WHERE state='submitting';" #[nowIso]
   return result.map (fun _ => ())
 
+/-- How long an `uncertain` receipt may go without its node answering a probe before it is
+    settled `lost` (counted from its submission, `created_at`). Far beyond every submission
+    lease, so a delayed POST can no longer be admitted by a node that kept its clock. -/
+def uncertainReceiptUnreachableSecs : UInt64 := 24 * 3600
+
+/-- Permanent-loss evidence for an `uncertain`/`submitting` receipt: the node is a managed
+    machine its provider confirmed destroyed or reaped (`verifiedManagedWorkerLoss`), or it is
+    known neither to the static roster nor to `managed_machines`. Without a loaded static
+    roster only `managed-*` ids can be judged unknown; a failed read is never evidence. -/
+def uncertainReceiptNodeGone? (mc? : Option ManagedComputeStore) (node : String) : IO (Option String) := do
+  if ← verifiedManagedWorkerLoss mc? node then return some "managed_worker_lost"
+  let some mc := mc? | return none
+  let (_, staticNodes) ← loadStaticRemoteNodes
+  let low := node.trimAscii.toString.toLower
+  if low.isEmpty || staticNodes.any (·.id.trimAscii.toString.toLower == low) then return none
+  let managedId := node.startsWith "managed-"
+  if !managedId && staticNodes.isEmpty then return none
+  let cand := if managedId then (node.drop 8).toString else node
+  let .ok rows ← execParamQuery mc.db "SELECT 1 FROM managed_machines WHERE id=?1 LIMIT 1;" #[cand]
+    | return none
+  if rows.size > 1 then return none
+  return some "remote_node_unknown"
+
 /-- Probe remote submissions whose acceptance was never durably confirmed.
     Leave live `submitting` POSTs alone when `startup=false`; probe ALL `uncertain`
     rows (ordinary, Goal, and Wakeup) on both startup and periodic ticks (`FLT-05`). -/
@@ -3455,7 +3501,7 @@ def reconcileUncertainRemoteSubmissions
   let nowSec ← match nowOverride? with | some t => pure t | none => nowEpoch
   let nowIso := formatEpochIso8601Utc nowSec
   let .ok rows ← execParamQuery store.missionsDb
-      ("SELECT j.job_id, COALESCE(j.node_id,''), COALESCE(j.mission_id,''), COALESCE(j.payload_json,'{}') " ++
+      ("SELECT j.job_id, COALESCE(j.node_id,''), COALESCE(j.mission_id,''), COALESCE(j.payload_json,'{}'), COALESCE(j.created_at,'') " ++
        "FROM remote_node_jobs j JOIN missions m ON m.id=j.mission_id " ++
        "WHERE j.state='uncertain' OR (j.state='submitting' AND ?1='1' AND NOT (" ++ fencedSubmissionSql "j.payload_json" ++ ")) " ++
        "ORDER BY j.updated_at ASC LIMIT 64;")
@@ -3475,6 +3521,17 @@ def reconcileUncertainRemoteSubmissions
       return ⟨← metaJv.fieldStr? "wakeup_claim", ← metaJv.fieldStr? "wakeup_request", ← metaJv.fieldUInt64? "wakeup_generation"⟩
     let initialGoal := metaJv.fieldStr? "goal_claim" == some ""
     let proxyTokSha := (metaJv.fieldStr? "proxy_token_sha256").getD ""
+    -- A receipt settled `lost` closes its projects-ledger row too and leaves a durable receipt
+    -- naming the job, node and reason on the mission that owned it.
+    let recordLostReceipt : String → String → Option String → IO Unit := fun jid node reason? => do
+      let some reason := reason? | pure ()
+      discard <| execParamQuery store.projectsDb
+        ("UPDATE remote_jobs SET state='lost', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 " ++
+         "WHERE job_id=?1 AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted');")
+        #[jid, nowIso]
+      emitMissionEventAndBroadcast store broadcastHub? mid "recovery_receipt"
+        (renderCompact (.obj #[("kind", .str "remote_job_lost"), ("job_id", .str jid),
+          ("node_id", .str node), ("reason", .str reason)])) nowIso
     let node? ← if wakeup?.isSome || completedGoal then pure (if rawNode.isEmpty then none else some rawNode)
       else match ← resolveConcreteRemoteTargetNode mc? rawNode (some (store, mid)) with
         | .ok n => pure (some n)
@@ -3484,163 +3541,191 @@ def reconcileUncertainRemoteSubmissions
     -- keeps timing out. Do not change their acceptance state on a failed probe.
     discard <| execParamQuery store.missionsDb
       "UPDATE remote_node_jobs SET updated_at=?2 WHERE job_id=?1 AND state='uncertain';" #[jid, nowIso]
-    match ← callRemoteNodeHttpOpt relayHub? mc? node "GET" s!"/jobs/{jid}" none #[] 10000 with
-    | .error _ => pure ()
-    | .ok (status, response, view?, _, _) =>
-      if status == 404 then
-        if let some claim := wakeup? then
-          -- A GET can overtake a delayed POST. Negative evidence is usable
-          -- only after the original submission's lease can no longer admit it.
-          -- The small grace period accommodates node clock skew.
-          if (metaJv.fieldUInt64? "wakeup_lease_expires").any (fun exp => nowSec > exp + 30) &&
-              response.trimAscii.toString == "job not found" then
-            let settled ← withImmediateTx store.missionsDb do
-              let .ok changed ← execParamQueryUnlocked store.missionsDb
-                "UPDATE remote_node_jobs SET state='failed',updated_at=?2 WHERE job_id=?1 AND state='uncertain' RETURNING job_id;"
-                #[jid, nowIso] | return .error "remote_wakeup_missing_write_failed"
-              if changed.size ≤ 1 then return .ok false
-              match ← settleWakeupClaimUnlocked store claim jid false 0 nowSec with
-              | .ok () => return .ok true
-              | .error e => return .error e
-            if let .ok true := settled then
-              revokeMissionProxyTokenSha256 store proxyTokSha
-          continue
-        if completedGoal then
-          if (metaJv.fieldUInt64? "completed_goal_lease_expires").any (fun exp => nowSec > exp + 30) &&
-              response.trimAscii.toString == "job not found" then
-            let settled ← execParamQuery store.missionsDb
-              "UPDATE remote_node_jobs SET state='failed',updated_at=?2 WHERE job_id=?1 AND state='uncertain' RETURNING job_id;" #[jid, nowIso]
-            if let .ok changed := settled then
-              if changed.size > 1 then revokeMissionProxyTokenSha256 store proxyTokSha
-          continue
-        if let some gen := goalGen? then
+    -- Permanent-loss evidence (`docs/specs/harness-transfer-archive.md`, "Lost receipts"): the
+    -- node is a destroyed/reaped managed VM or unknown to the fleet, so no probe can ever answer
+    -- and no delayed POST can still be admitted. Skip the probe and settle the receipt `lost`.
+    let gone? ← uncertainReceiptNodeGone? mc? node
+    let probe ← match gone? with
+      | some _ => pure (.error "remote_node_gone")
+      | none => callRemoteNodeHttpOpt relayHub? mc? node "GET" s!"/jobs/{jid}" none #[] 10000
+    let (status, response, view?) : Nat × String × Option JVal := match probe with
+      | .ok (code, body, jv?, _, _) => (code, body, jv?)
+      | .error _ => (0, "", none)
+    -- A receipt whose node still cannot be probed `uncertainReceiptUnreachableSecs` after its
+    -- submission is settled `lost` as well. Its proxy token is revoked with it, so a late
+    -- acceptance cannot spend anything.
+    let lostReason? : Option String :=
+      match gone? with
+      | some r => some r
+      | none =>
+        if probe.toOption.isSome then none
+        else match (cell r 4).trimAscii.toString |> parseIso8601EpochU64? with
+          | some created => if nowSec ≥ created + uncertainReceiptUnreachableSecs then some "remote_node_unreachable" else none
+          | none => none
+    let settleState := if lostReason?.isSome then "lost" else "failed"
+    let missingReason := lostReason?.getD "remote_dispatch_uncertain_missing"
+    let notFound := lostReason?.isSome || response.trimAscii.toString == "job not found"
+    let leaseOver := fun (key : String) => lostReason?.isSome || (metaJv.fieldUInt64? key).any (fun exp => nowSec > exp + 30)
+    if lostReason?.isSome || status == 404 then
+      if let some claim := wakeup? then
+        -- A GET can overtake a delayed POST. Negative evidence is usable
+        -- only after the original submission's lease can no longer admit it.
+        -- The small grace period accommodates node clock skew.
+        if leaseOver "wakeup_lease_expires" && notFound then
           let settled ← withImmediateTx store.missionsDb do
-            if let .ok true ← remoteGoalDispatchOwned store mid jid gen initialGoal then
-              if let .error e ← execParamQueryUnlocked store.missionsDb
-                "UPDATE missions SET status='interrupted',terminal_reason='remote_dispatch_uncertain_missing',state_revision=state_revision+1,updated_at=?2 WHERE id=?1;"
-                #[mid, nowIso] then return .error e
-            execParamQueryUnlocked store.missionsDb
-              "UPDATE remote_node_jobs SET state='failed',updated_at=?2 WHERE job_id=?1 AND state IN ('submitting','uncertain') RETURNING job_id;"
-              #[jid, nowIso]
+            let .ok changed ← execParamQueryUnlocked store.missionsDb
+              "UPDATE remote_node_jobs SET state=?3,updated_at=?2 WHERE job_id=?1 AND state='uncertain' RETURNING job_id;"
+              #[jid, nowIso, settleState] | return .error "remote_wakeup_missing_write_failed"
+            if changed.size ≤ 1 then return .ok false
+            match ← settleWakeupClaimUnlocked store claim jid false 0 nowSec with
+            | .ok () => return .ok true
+            | .error e => return .error e
+          if let .ok true := settled then
+            revokeMissionProxyTokenSha256 store proxyTokSha
+            recordLostReceipt jid node lostReason?
+        continue
+      if completedGoal then
+        if leaseOver "completed_goal_lease_expires" && notFound then
+          let settled ← execParamQuery store.missionsDb
+            "UPDATE remote_node_jobs SET state=?3,updated_at=?2 WHERE job_id=?1 AND state='uncertain' RETURNING job_id;" #[jid, nowIso, settleState]
           if let .ok changed := settled then
-            if changed.size > 1 then revokeMissionProxyTokenSha256 store proxyTokSha
-          continue
-        -- For ordinary uncertain turns with a recorded `submit_lease_expires`, require
-        -- authoritative `"job not found"` and lease expiry + grace before settling to `failed` (`FLT-05`).
-        let leaseOk :=
-          match metaJv.fieldUInt64? "submit_lease_expires" with
-          | some exp => nowSec > exp + 30 && response.trimAscii.toString == "job not found"
-          | none => true
-        if !leaseOk then continue
-        let settled ← execParamQuery store.missionsDb
-          "UPDATE remote_node_jobs SET state='failed', updated_at=?2 WHERE job_id=?1 AND state IN ('submitting','uncertain') RETURNING job_id;"
-          #[jid, nowIso]
+            if changed.size > 1 then
+              revokeMissionProxyTokenSha256 store proxyTokSha
+              recordLostReceipt jid node lostReason?
+        continue
+      if let some gen := goalGen? then
+        let settled ← withImmediateTx store.missionsDb do
+          if let .ok true ← remoteGoalDispatchOwned store mid jid gen initialGoal then
+            if let .error e ← execParamQueryUnlocked store.missionsDb
+              "UPDATE missions SET status='interrupted',terminal_reason=?3,state_revision=state_revision+1,updated_at=?2 WHERE id=?1;"
+              #[mid, nowIso, missingReason] then return .error e
+          execParamQueryUnlocked store.missionsDb
+            "UPDATE remote_node_jobs SET state=?3,updated_at=?2 WHERE job_id=?1 AND state IN ('submitting','uncertain') RETURNING job_id;"
+            #[jid, nowIso, settleState]
         if let .ok changed := settled then
-          if changed.size > 1 then revokeMissionProxyTokenSha256 store proxyTokSha
-        discard <| execParamQuery store.missionsDb
-          ("UPDATE missions SET status='interrupted', terminal_reason='remote_dispatch_uncertain_missing', " ++
-           "state_revision=state_revision+1, updated_at=?2 WHERE id=?1 AND status IN ('active','pending') " ++
-           "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id<>?3 " ++
-           "AND j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted'));")
-          #[mid, nowIso, jid]
-      else if 200 ≤ status && status < 300 then
-        if (wakeup?.isSome || completedGoal) && (view? >>= (·.fieldStr? "job_id")) != some jid then continue
-        let runId ← newUuidV4
-        let txRes ← withImmediateTx store.missionsDb do
+          if changed.size > 1 then
+            revokeMissionProxyTokenSha256 store proxyTokSha
+            recordLostReceipt jid node lostReason?
+        continue
+      -- For ordinary uncertain turns with a recorded `submit_lease_expires`, require
+      -- authoritative `"job not found"` and lease expiry + grace before settling to `failed` (`FLT-05`).
+      let leaseOk :=
+        lostReason?.isSome ||
+        match metaJv.fieldUInt64? "submit_lease_expires" with
+        | some exp => nowSec > exp + 30 && notFound
+        | none => true
+      if !leaseOk then continue
+      let settled ← execParamQuery store.missionsDb
+        "UPDATE remote_node_jobs SET state=?3, updated_at=?2 WHERE job_id=?1 AND state IN ('submitting','uncertain') RETURNING job_id;"
+        #[jid, nowIso, settleState]
+      if let .ok changed := settled then
+        if changed.size > 1 then
+          revokeMissionProxyTokenSha256 store proxyTokSha
+          recordLostReceipt jid node lostReason?
+      discard <| execParamQuery store.missionsDb
+        ("UPDATE missions SET status='interrupted', terminal_reason=?4, " ++
+         "state_revision=state_revision+1, updated_at=?2 WHERE id=?1 AND status IN ('active','pending') " ++
+         "AND NOT EXISTS (SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=?1 AND j.job_id<>?3 " ++
+         "AND j.state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted'));")
+        #[mid, nowIso, jid, missingReason]
+    else if 200 ≤ status && status < 300 then
+      if (wakeup?.isSome || completedGoal) && (view? >>= (·.fieldStr? "job_id")) != some jid then continue
+      let runId ← newUuidV4
+      let txRes ← withImmediateTx store.missionsDb do
+        let .ok pending ← execParamQueryUnlocked store.missionsDb
+          "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('submitting','uncertain');" #[jid]
+          | return .error "remote_dispatch_pending_read_failed"
+        if pending.size ≤ 1 then return .error "remote_dispatch_already_settled"
+        let .ok gRows ← execParamQueryUnlocked store.missionsDb
+          "SELECT COALESCE(run_generation,1), COALESCE((SELECT MAX(generation) FROM mission_runs WHERE mission_id=?1),0) FROM missions WHERE id=?1;"
+          #[mid] | return .error "remote_dispatch_generation_read_failed"
+        let mut nextGen : Nat := 1
+        if gRows.size > 1 then
+          let mg := cellNat gRows[1]! 0
+          let rg := cellNat gRows[1]! 1
+          nextGen := if rg == 0 then Nat.max 1 mg else Nat.max mg (rg + 1)
+        if let some claim := wakeup? then
           let .ok pending ← execParamQueryUnlocked store.missionsDb
-            "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('submitting','uncertain');" #[jid]
-            | return .error "remote_dispatch_pending_read_failed"
-          if pending.size ≤ 1 then return .error "remote_dispatch_already_settled"
-          let .ok gRows ← execParamQueryUnlocked store.missionsDb
-            "SELECT COALESCE(run_generation,1), COALESCE((SELECT MAX(generation) FROM mission_runs WHERE mission_id=?1),0) FROM missions WHERE id=?1;"
-            #[mid] | return .error "remote_dispatch_generation_read_failed"
-          let mut nextGen : Nat := 1
-          if gRows.size > 1 then
-            let mg := cellNat gRows[1]! 0
-            let rg := cellNat gRows[1]! 1
-            nextGen := if rg == 0 then Nat.max 1 mg else Nat.max mg (rg + 1)
-          if let some claim := wakeup? then
-            let .ok pending ← execParamQueryUnlocked store.missionsDb
-              "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state='uncertain';" #[jid]
-              | return .error "remote_wakeup_pending_read_failed"
-            if pending.size ≤ 1 then return .error "remote_wakeup_already_settled"
-            match ← remoteWakeupOwned store mid jid claim with
-            | .error e => return .error e
-            | .ok false => return .error "remote_wakeup_dispatch_fenced"
-            | .ok true => pure ()
-          if let some gen := goalGen? then
-            match ← remoteGoalDispatchOwned store mid jid gen initialGoal with
-            | .error e => return .error e
-            | .ok false => return .error "remote_goal_dispatch_fenced"
-            | .ok true => pure ()
-          carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) mid nextGen nowIso
-          if let .error e ← insertMissionRunUnlocked
-            store.missionsDb runId mid s!"{nextGen}" "running" "" jid nowIso true
-            s!"remote-job:{jid}" s!"remote-node:{node}" then return .error e
-          let result ← activateRemoteRunUnlocked store mid jid s!"{nextGen}" nowIso true
-          if let .error e := result then return .error e
-          if let .error e ← execParamQueryUnlocked store.missionsDb
-            "UPDATE remote_node_jobs SET state='running',updated_at=?2 WHERE job_id=?1;" #[jid, nowIso] then return .error e
-          if let some claim := wakeup? then
-            if let .error e ← settleWakeupClaimUnlocked store claim jid true nextGen.toUInt64 nowSec then return .error e
-          return .ok nextGen.toUInt64
-        match txRes with
-        | .error "remote_wakeup_already_settled" | .error "remote_dispatch_already_settled" => pure ()
-        | .error "remote_wakeup_dispatch_fenced" =>
-          if let .ok (code, _, _, _, _) ← callRemoteNodeHttpOpt relayHub? mc? node "POST" s!"/jobs/{jid}/cancel" (some (.obj #[])) #[] 8000 then
-            if 200 ≤ code && code < 300 then
-              let cancelled ← withImmediateTx store.missionsDb do
-                let .ok changed ← execParamQueryUnlocked store.missionsDb
-                  "UPDATE remote_node_jobs SET state='cancelled', updated_at=?2 WHERE job_id=?1 AND state='uncertain' RETURNING job_id;" #[jid, nowIso]
-                  | return .error "remote_wakeup_cancel_write_failed"
-                if changed.size ≤ 1 then return .ok false
-                if let some claim := wakeup? then
-                  match ← settleWakeupClaimUnlocked store claim jid false 0 nowSec (fenced := true) with
-                  | .ok () => return .ok true
-                  | .error e => return .error e
-                return .ok true
-              if let .ok true := cancelled then
-                discard <| execParamQuery store.projectsDb
-                  "UPDATE remote_jobs SET state='cancelled', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE job_id=?1;"
-                  #[jid, nowIso]
-                revokeMissionProxyTokenSha256 store proxyTokSha
-        | .error "remote_goal_dispatch_fenced" =>
-          if let .ok pending ← execParamQuery store.missionsDb
-              "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('submitting','uncertain');" #[jid] then
-            if pending.size > 1 then
-              if let .ok (code, _, _, _, _) ← callRemoteNodeHttpOpt relayHub? mc? node "POST" s!"/jobs/{jid}/cancel" (some (.obj #[])) #[] 8000 then
-                if 200 ≤ code && code < 300 then
-                  let cancelled ← withImmediateTx store.missionsDb do
-                    let .ok changed ← execParamQueryUnlocked store.missionsDb
-                      "UPDATE remote_node_jobs SET state='cancelled', updated_at=?2 WHERE job_id=?1 AND state IN ('submitting','uncertain') RETURNING job_id;" #[jid, nowIso]
-                      | return .error "remote_goal_cancel_write_failed"
-                    if changed.size ≤ 1 then return .ok false
-                    if let some claim := wakeup? then
-                      match ← settleWakeupClaimUnlocked store claim jid false 0 nowSec (fenced := true) with
-                      | .ok () => return .ok true
-                      | .error e => return .error e
-                    return .ok true
-                  if let .ok true := cancelled then
-                    discard <| execParamQuery store.projectsDb
-                      "UPDATE remote_jobs SET state='cancelled', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE job_id=?1;"
-                      #[jid, nowIso]
-                    revokeMissionProxyTokenSha256 store proxyTokSha
-        | .error _ =>
-          -- The accepted job is still owned by Core; keep it probeable rather
-          -- than leaving a `running` job without a local owner row.
-          unless wakeup?.isSome do
-            discard <| execParamQuery store.missionsDb
-              "UPDATE remote_node_jobs SET state='uncertain', updated_at=?2 WHERE job_id=?1 AND (?3='' OR state='submitting');"
-              #[jid, nowIso, if goalGen?.isSome then "goal" else ""]
-        | .ok attachedGen =>
-          discard <| execParamQuery store.projectsDb
-            ("INSERT INTO remote_jobs(job_id,mission_id,node_id,kind,state,started_at,accepted_at,heartbeat_at,updated_at) " ++
-             "VALUES(?1,?2,?3,'mission','running',?4,?4,?4,?4) " ++
-             "ON CONFLICT(job_id) DO UPDATE SET state='running', node_id=excluded.node_id, heartbeat_at=excluded.updated_at, updated_at=excluded.updated_at;")
-            #[jid, mid, node, nowIso]
-          let pollerProxyRef := if proxyTokSha.isEmpty then "" else s!"sha256:{proxyTokSha}"
-          spawnRemoteJobPoller store mc? relayHub? broadcastHub? sup coreWorkDir mid backend node jid pollerProxyRef 0 attachedGen
-          attached := attached + 1
+            "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state='uncertain';" #[jid]
+            | return .error "remote_wakeup_pending_read_failed"
+          if pending.size ≤ 1 then return .error "remote_wakeup_already_settled"
+          match ← remoteWakeupOwned store mid jid claim with
+          | .error e => return .error e
+          | .ok false => return .error "remote_wakeup_dispatch_fenced"
+          | .ok true => pure ()
+        if let some gen := goalGen? then
+          match ← remoteGoalDispatchOwned store mid jid gen initialGoal with
+          | .error e => return .error e
+          | .ok false => return .error "remote_goal_dispatch_fenced"
+          | .ok true => pure ()
+        carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) mid nextGen nowIso
+        if let .error e ← insertMissionRunUnlocked
+          store.missionsDb runId mid s!"{nextGen}" "running" "" jid nowIso true
+          s!"remote-job:{jid}" s!"remote-node:{node}" then return .error e
+        let result ← activateRemoteRunUnlocked store mid jid s!"{nextGen}" nowIso true
+        if let .error e := result then return .error e
+        if let .error e ← execParamQueryUnlocked store.missionsDb
+          "UPDATE remote_node_jobs SET state='running',updated_at=?2 WHERE job_id=?1;" #[jid, nowIso] then return .error e
+        if let some claim := wakeup? then
+          if let .error e ← settleWakeupClaimUnlocked store claim jid true nextGen.toUInt64 nowSec then return .error e
+        return .ok nextGen.toUInt64
+      match txRes with
+      | .error "remote_wakeup_already_settled" | .error "remote_dispatch_already_settled" => pure ()
+      | .error "remote_wakeup_dispatch_fenced" =>
+        if let .ok (code, _, _, _, _) ← callRemoteNodeHttpOpt relayHub? mc? node "POST" s!"/jobs/{jid}/cancel" (some (.obj #[])) #[] 8000 then
+          if 200 ≤ code && code < 300 then
+            let cancelled ← withImmediateTx store.missionsDb do
+              let .ok changed ← execParamQueryUnlocked store.missionsDb
+                "UPDATE remote_node_jobs SET state='cancelled', updated_at=?2 WHERE job_id=?1 AND state='uncertain' RETURNING job_id;" #[jid, nowIso]
+                | return .error "remote_wakeup_cancel_write_failed"
+              if changed.size ≤ 1 then return .ok false
+              if let some claim := wakeup? then
+                match ← settleWakeupClaimUnlocked store claim jid false 0 nowSec (fenced := true) with
+                | .ok () => return .ok true
+                | .error e => return .error e
+              return .ok true
+            if let .ok true := cancelled then
+              discard <| execParamQuery store.projectsDb
+                "UPDATE remote_jobs SET state='cancelled', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE job_id=?1;"
+                #[jid, nowIso]
+              revokeMissionProxyTokenSha256 store proxyTokSha
+      | .error "remote_goal_dispatch_fenced" =>
+        if let .ok pending ← execParamQuery store.missionsDb
+            "SELECT 1 FROM remote_node_jobs WHERE job_id=?1 AND state IN ('submitting','uncertain');" #[jid] then
+          if pending.size > 1 then
+            if let .ok (code, _, _, _, _) ← callRemoteNodeHttpOpt relayHub? mc? node "POST" s!"/jobs/{jid}/cancel" (some (.obj #[])) #[] 8000 then
+              if 200 ≤ code && code < 300 then
+                let cancelled ← withImmediateTx store.missionsDb do
+                  let .ok changed ← execParamQueryUnlocked store.missionsDb
+                    "UPDATE remote_node_jobs SET state='cancelled', updated_at=?2 WHERE job_id=?1 AND state IN ('submitting','uncertain') RETURNING job_id;" #[jid, nowIso]
+                    | return .error "remote_goal_cancel_write_failed"
+                  if changed.size ≤ 1 then return .ok false
+                  if let some claim := wakeup? then
+                    match ← settleWakeupClaimUnlocked store claim jid false 0 nowSec (fenced := true) with
+                    | .ok () => return .ok true
+                    | .error e => return .error e
+                  return .ok true
+                if let .ok true := cancelled then
+                  discard <| execParamQuery store.projectsDb
+                    "UPDATE remote_jobs SET state='cancelled', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE job_id=?1;"
+                    #[jid, nowIso]
+                  revokeMissionProxyTokenSha256 store proxyTokSha
+      | .error _ =>
+        -- The accepted job is still owned by Core; keep it probeable rather
+        -- than leaving a `running` job without a local owner row.
+        unless wakeup?.isSome do
+          discard <| execParamQuery store.missionsDb
+            "UPDATE remote_node_jobs SET state='uncertain', updated_at=?2 WHERE job_id=?1 AND (?3='' OR state='submitting');"
+            #[jid, nowIso, if goalGen?.isSome then "goal" else ""]
+      | .ok attachedGen =>
+        discard <| execParamQuery store.projectsDb
+          ("INSERT INTO remote_jobs(job_id,mission_id,node_id,kind,state,started_at,accepted_at,heartbeat_at,updated_at) " ++
+           "VALUES(?1,?2,?3,'mission','running',?4,?4,?4,?4) " ++
+           "ON CONFLICT(job_id) DO UPDATE SET state='running', node_id=excluded.node_id, heartbeat_at=excluded.updated_at, updated_at=excluded.updated_at;")
+          #[jid, mid, node, nowIso]
+        let pollerProxyRef := if proxyTokSha.isEmpty then "" else s!"sha256:{proxyTokSha}"
+        spawnRemoteJobPoller store mc? relayHub? broadcastHub? sup coreWorkDir mid backend node jid pollerProxyRef 0 attachedGen
+        attached := attached + 1
   return attached
 
 /-- Re-attach background log/state pollers for all non-terminal `remote-job:*` `mission_runs` on Core startup. -/

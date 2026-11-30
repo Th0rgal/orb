@@ -56,7 +56,10 @@ Core cannot attach that job to the mission after Stop, and requests cancellation
 if the node accepted it. A committed Stop is not proof of remote process exit.
 On restart, Core marks unresolved Goal submissions uncertain before admitting
 new work. Background probes leave live submissions alone and can retry an
-uncertain job even if the first probe fails.
+uncertain job even if the first probe fails. An uncertain job whose node is
+gone (destroyed or reaped managed VM, a node unknown to the fleet, or still
+unprobeable 24 h after submission) is settled `lost` instead
+(`docs/specs/harness-transfer-archive.md`, T8).
 
 The sections below record the original baseline, pure policy and broader design
 requirements; they describe more than the X7 adapter implements.
