@@ -84,7 +84,8 @@ for (const target of [
     ]);
     expect(mutations[1]).toMatchObject({ body: { backend: target.backend, model_override: target.model } });
     if (target.backend === "antigravity") expect(mutations[1].body.model_effort).toBe("high");
-    expect(mutations[2].body).toEqual({ status: "acknowledged" });
+    // The transfer archive names its successor so Core keeps the new agent out of the cascade.
+    expect(mutations[2].body).toEqual({ status: "acknowledged", successor_mission_id: "forked" });
     await expect(page.locator(".row.agent.active .row-label")).toHaveText("Original work");
     await expect(page.locator(".row.agent", { hasText: "Original work" })).toHaveCount(1);
   });
