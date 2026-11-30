@@ -1919,9 +1919,15 @@ def settleAntigravityQuotaFailover
     (errText? : Option String)
     (agyAcctId? agyOauthFile? : Option String) : IO (Option (String × String)) := do
   let some errText := errText? | return none
-  unless OrbBin.ClaudeControl.isAntigravityQuotaError errText do
+  -- An account Google wants verified is as unusable as an exhausted one, but the node login
+  -- still looks connected. Park it the same way, for six hours, so the next turn takes another
+  -- account instead of failing on this one again.
+  let needsVerification := OrbBin.ClaudeControl.isAntigravityVerificationError errText
+  unless needsVerification || OrbBin.ClaudeControl.isAntigravityQuotaError errText do
     return none
-  let resetSecs := (OrbBin.ClaudeControl.parseAntigravityQuotaResetSecs? errText).getD 3600
+  let resetSecs :=
+    if needsVerification then 21600
+    else (OrbBin.ClaudeControl.parseAntigravityQuotaResetSecs? errText).getD 3600
   let resetAt := nowSec + resetSecs
   recordAntigravityQuotaExhaustion hub? agyAcctId? agyOauthFile? nowSec resetAt
   let hydrated ← loadHydratedProviders store coreWorkDir
@@ -1950,11 +1956,14 @@ def settleAntigravityQuotaFailover
       ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
        "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time',?4,?5,?1,'','antigravity-quota-failover','','',1,?6,?6 FROM missions WHERE id=?2;")
       #[cid, missionId, s!"{nowSec + backoffSec}", s!"antigravity_quota_failover:{prior + 1}",
-        "Your previous Antigravity turn hit an account quota limit and was switched to another Antigravity account. Continue the task from where you left off.", nowIso]
+        (if needsVerification then "Your previous Antigravity turn used an account that Google wants verified and was switched to another Antigravity account. Continue the task from where you left off."
+         else "Your previous Antigravity turn hit an account quota limit and was switched to another Antigravity account. Continue the task from where you left off."), nowIso]
     if armed.isOk then
       emitMissionEventAndBroadcast store broadcastHub? missionId "recovered"
         (renderCompact (.obj #[
-          ("message", .str s!"Antigravity account quota exhausted; failing over to another account ({prior + 1} of {maxAntigravityQuotaFailovers})."),
+          ("message", .str (if needsVerification
+            then s!"Google asks to verify this Antigravity account; failing over to another account ({prior + 1} of {maxAntigravityQuotaFailovers})."
+            else s!"Antigravity account quota exhausted; failing over to another account ({prior + 1} of {maxAntigravityQuotaFailovers}).")),
           ("reason", .str "antigravity_quota_failover"),
           ("code", .str "antigravity_quota_failover"),
           ("attempt", .num s!"{prior + 1}"),

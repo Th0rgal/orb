@@ -1895,6 +1895,15 @@ def isAntigravityQuotaError (diagnostic : String) : Bool :=
   lower.contains "quota_exhausted" ||
   (lower.contains "429" && (lower.contains "quota" || lower.contains "rate limit"))
 
+/-- Google refuses the account until its owner completes a verification in a browser
+    (`Eligibility check failed: Your current account is not eligible for Antigravity. Verify your
+    account to continue.`). Also matches the published diagnostic, which is what Core sees after
+    the transcript decoder. -/
+def isAntigravityVerificationError (diagnostic : String) : Bool :=
+  let lower := diagnostic.toLower
+  lower.contains "not eligible for antigravity" || lower.contains "eligibility check failed" ||
+  lower.contains "verify this antigravity account"
+
 /-- Publish a stable account diagnostic without echoing Google account identifiers or OAuth URLs. -/
 def antigravityAccountError? (diagnostic : String) : Option String :=
   let lower := diagnostic.toLower
@@ -1904,10 +1913,12 @@ def antigravityAccountError? (diagnostic : String) : Option String :=
     some "Google denied this Antigravity request and cited its terms of service. Review the account status with Google."
   else if denied then
     some "Google denied this Antigravity request. Check the account’s access to the selected model."
+  else if isAntigravityVerificationError diagnostic then
+    some "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry."
   else if ["Authentication required. Please visit", "Waiting for authentication (timeout",
       "paste the authorization code here", "authentication timed out", "authentication failed or timed out",
       "accounts.google.com/o/oauth2/auth"].any (fun marker => diagnostic.contains marker) then
-    some "Antigravity needs a native Google sign-in for the account on this machine. Check its connection in Inference before retrying."
+    some "Antigravity needs a native Google sign-in for the account on this machine, or the machine could not reach Google to use it (a VPN-routed account needs the node to reach the Core relay). Check its connection in Inference before retrying."
   else if isAntigravityQuotaError diagnostic then
     match extractAntigravityResetToken? diagnostic with
     | some tok => some s!"Antigravity account quota reached (429 RESOURCE_EXHAUSTED, resets in {tok})."
