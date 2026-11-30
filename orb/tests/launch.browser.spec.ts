@@ -36,6 +36,7 @@ async function setup(page:Page, options:{nativeOwner?:boolean;memberFleetGate?:P
   if(path.includes("proxy-keys"))throw new Error("Frontend must not mint remote credentials");
   if(path==="/api/control/missions"&&request.method()==="POST"){
    posts.push(request.postDataJSON());await postGate;
+   if(options.remoteSuccess) Object.assign(m, {backend: request.postDataJSON().backend});
     if (request.postDataJSON().prompt?.startsWith("/goal ")) Object.assign(m, {goal_mode:true,goal_objective:request.postDataJSON().prompt.slice(6),backend:request.postDataJSON().backend,remote_node_id:request.postDataJSON().remote_node_id});
    if(options.legacy)return route.fulfill({status:400,body:"remote_command is required when remote_node_id is set"});
    if(request.postDataJSON().remote_node_id && !options.remoteSuccess)return route.fulfill({status:400,body:`REMOTE_HARNESS_UNSUPPORTED: backend '${request.postDataJSON().backend}' cannot run on remote nodes`});
@@ -343,7 +344,7 @@ test("Grok remote launch is sent unchanged once the server advertises grok",asyn
  const menu=page.locator(".picker");await expect(menu.getByRole("option",{name:/^Grok 1/})).toBeVisible();await expect(menu.getByRole("option",{name:/^Codex/})).toContainText("not on DGX Spark");
  await page.keyboard.press("Escape");
   const input=composerInput(page);await input.fill(plainPrompt);await input.press("Enter");
-  await expect(page.locator(".scroll .user:not(.sk-user)")).toHaveCount(1);await expect(page.locator(".scroll .user:not(.sk-user) > span")).toHaveText(plainPrompt);await expect(phaseStatus(page)).toContainText("Working on DGX Spark");
+  await expect(page.locator(".scroll .user:not(.sk-user)")).toHaveCount(1);await expect(page.locator(".scroll .user:not(.sk-user) > span")).toHaveText(plainPrompt);await expect(phaseStatus(page)).toContainText("Preparing launch on DGX Spark");
  await expect.poll(()=>state.posts.length).toBe(1);
   expect(state.posts[0]).toMatchObject({backend:"grok",model_override:"grok-4.6",remote_node_id:"dgx-spark",prompt:plainPrompt,title:"Check remote startup without losing this…"});
  expect(state.posts[0]).not.toHaveProperty("remote_command");
@@ -351,7 +352,7 @@ test("Grok remote launch is sent unchanged once the server advertises grok",asyn
  await expect(page.locator(".under-loc")).toContainText("DGX Spark");
  await expect(page.locator(".under-harness")).toHaveText("Grok");
  await expect(page.locator(".under-model")).toHaveText("4.6");
- await expect(phaseStatus(page)).toContainText("Working on DGX Spark");
+ await expect(phaseStatus(page)).toContainText("Waiting for Grok output on DGX Spark");
  // Acceptance keeps the same quiet working state instead of inserting a banner.
  await expect(page.locator(".launch-status")).toHaveCount(0);
   await expect(page.locator(".user:not(.sk-user)")).toHaveCount(1);state.releaseHistory();await expect(page.locator(".user:not(.sk-user)")).toHaveCount(1);
@@ -498,7 +499,7 @@ for(const [phase,node_state,label] of [["observed",undefined,"Remote job accepte
  await setup(page,{failed:true,emptyStatus:"active",remoteJob:{phase,node_state}});
  await page.getByRole("button",{name:"Test",exact:true}).click();
  await page.getByRole("button",{name:/Remote task/}).click();
- await expect(phaseStatus(page)).toContainText(node_state==="queued"?"Waiting for a free slot on DGX Spark":"Working on DGX Spark");
+ await expect(phaseStatus(page)).toContainText(node_state==="queued"?"Waiting for a free slot on DGX Spark":"Waiting for Grok output on DGX Spark");
  await expectGoalTurn(page,".user","Original saved objective");
 });
 
@@ -508,7 +509,7 @@ for(const harness of ["claudecode", "opencode"] as const)test(`supported remote 
   const remotePrompt=harness === "opencode" ? prompt : plainPrompt;
   const input=composerInput(page);await input.fill(remotePrompt);await input.press("Enter");
   if(harness === "opencode") await expectGoalTurn(page,".scroll .user"); else await expect(page.locator(".scroll .user:not(.sk-user)")).toHaveCount(1);
- await expect(phaseStatus(page)).toContainText("Working on DGX Spark");
+ await expect(phaseStatus(page)).toContainText("Preparing launch on DGX Spark");
  await expect.poll(()=>state.posts.length).toBe(1);
   expect(state.posts[0]).toMatchObject({backend:harness,model_override:harness === "claudecode" ? "claude-sonnet-4-6" : "builtin/smart",remote_node_id:"dgx-spark",prompt:remotePrompt});
  expect(state.posts[0]).not.toHaveProperty("remote_command");expect(state.posts[0]).not.toHaveProperty("remote_async");
@@ -516,7 +517,7 @@ for(const harness of ["claudecode", "opencode"] as const)test(`supported remote 
  await page.waitForTimeout(1000);expect(state.posts).toHaveLength(1);
   if(harness === "opencode") await expectGoalTurn(page,".scroll .user"); else await expect(page.locator(".scroll .user:not(.sk-user)")).toHaveCount(1);
  state.releasePost();await expect(page.getByPlaceholder("Send follow-up")).toBeVisible({timeout:1500});
- await expect(phaseStatus(page)).toContainText("Working on DGX Spark");
+ await expect(phaseStatus(page)).toContainText(`Waiting for ${harness === "opencode" ? "OpenCode" : "Claude Code"} output on DGX Spark`);
   if(harness === "opencode") await expectGoalTurn(page,".user"); else await expect(page.locator(".user:not(.sk-user)")).toHaveCount(1);state.releaseHistory();if(harness === "opencode") await expectGoalTurn(page,".user"); else await expect(page.locator(".user:not(.sk-user)")).toHaveCount(1);
  await page.screenshot({path:`test-results/orb-remote-${harness}-accepted.png`});
 });

@@ -339,7 +339,7 @@ export function missionPresentation(mission: NonNullable<ActivityMission> & { st
  * Single execution-derived phase label for `MissionPending` and `WorkingRow`.
  * Reports `"Starting <Harness>"` while startup is unconfirmed (`destination_starting`
  * transfer, `status === "starting"`, or host CLI startup before first output),
- * and `"Working"` once execution or output is confirmed.
+ * and reports the wait for first output after a remote runner accepts the turn.
  */
 export function executionPhaseLabel(
   mission: (ActivityMission & { backend?: string | null; tags?: readonly string[] | null }) | null | undefined,
@@ -348,6 +348,7 @@ export function executionPhaseLabel(
     handoff?: boolean;
     stopping?: boolean;
     transferStarting?: boolean;
+    remoteLaunch?: boolean;
   } = {},
 ): string {
   if (opts.handoff) return "Sending";
@@ -360,6 +361,12 @@ export function executionPhaseLabel(
   const remoteConfirmedRunning = mission?.remote_job?.node_state === "running";
   const isTransferred = !!mission?.tags?.some(tag => tag.startsWith("fork-of:"));
   if (!opts.activity) {
+    // An active remote mission can omit the job ledger in Core snapshots.
+    // Only transcript activity establishes that the harness produced output.
+    if (opts.remoteLaunch && (remoteConfirmedRunning || mission?.status === "active") && !opts.transferStarting && !isTransferred) {
+      return harness ? `Waiting for ${harness} output` : "Waiting for agent output";
+    }
+    if (opts.remoteLaunch && (!mission || isQueued(mission.status))) return "Preparing launch";
     if (opts.transferStarting || mission?.status === "starting" || (isTransferred && !remoteConfirmedRunning)) {
       return harness ? `Starting ${harness}` : "Starting";
     }

@@ -1389,6 +1389,9 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     handoff: Boolean(handoff()),
     stopping: sendingImmediate(),
     transferStarting: transferStarting(),
+    remoteLaunch: !clientPlaced() && Boolean(missionNode(mission()) || (receipt?.nodeId && !["core", "local"].includes(receipt.nodeId)))
+      && (mission()?.run_generation ?? 1) <= 1 && countDeliveredUserTurns() <= 1
+      && !(p.id && peekReadyTranscript(p.id)?.hasOlder),
   });
   const openOriginalSource = createMemo(() => {
     const sourceId = forkSource(mission() ?? {});
