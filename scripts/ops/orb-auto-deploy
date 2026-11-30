@@ -39,10 +39,18 @@ sha=$(api "actions/runs?branch=master&event=push&per_page=30" | python3 -c '
 import json,sys
 runs=[r for r in json.load(sys.stdin)["workflow_runs"] if r["name"]=="CI"]
 ok=[r for r in runs if r["status"]=="completed" and r["conclusion"]=="success"]
-print(ok[0]["head_sha"] if ok else "")')
+print(ok[0]["head_sha"] if ok else "")') || { echo "GitHub runs unavailable or not JSON; skip"; exit 0; }
 if [[ -z "$sha" ]]; then echo "no green master commit among recent runs; skip"; exit 0; fi
 live=$(curl -fsS -m 10 http://127.0.0.1:3000/api/health | python3 -c 'import json,sys; print(json.load(sys.stdin).get("build",""))')
 if [[ "$live" == "$sha" ]]; then echo "prod already on $sha"; exit 0; fi
+# Never move prod backwards. A commit merged before its CI finished can be live
+# while the newest green run is still an older commit: on 29 Nov that put prod
+# back on a build without three fixes for 7.5 hours. Deploy only when the green
+# commit is strictly ahead of the live build; an unreadable comparison skips.
+rel=$(api "compare/$live...$sha" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))') || rel=""
+if [[ "$rel" != "ahead" ]]; then
+  echo "green $sha is not ahead of prod $live (compare: ${rel:-unavailable}); skip"; exit 0
+fi
 # A commit whose deploy already failed is not retried: the master gets the log
 # tail once and assigns a fix; the next green commit is deployed as usual.
 LOG=/var/log/orb-deploy.log
