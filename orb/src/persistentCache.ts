@@ -10,6 +10,7 @@
 //   cold-open JS parses, falling back seamlessly to IndexedDB or bounded in-memory mirror on Web.
 
 import { nativeInvoke, type NativeInvoke } from "./native";
+import { isOptimisticMissionId, persistableMissionRows } from "./persistableState";
 
 const DB_NAME = "orb-cache-v1";
 const DB_VERSION = 1;
@@ -224,6 +225,26 @@ function evictMemoryTranscripts(): PersistedTranscriptRecord[] {
   return demoted;
 }
 
+/**
+ * The only shape of mission rows this cache stores (docs/specs/client-persistence.md):
+ * client-made rows (launch placeholders, stand-in parents) never reach disk, and rows
+ * an older build stored are dropped on read. `scripts/check_state_inventory.py`
+ * fails if a sidebar write here stops going through `persistableMissionRows`.
+ */
+function persistableSidebar<TMission, TProject>(
+  record: PersistedSidebarPayload<TMission, TProject>,
+): PersistedSidebarPayload<TMission, TProject> {
+  const projectMissions = record.projectMissions
+    ? Object.fromEntries(Object.entries(record.projectMissions).map(([slug, rows]) => [slug, Array.isArray(rows) ? persistableMissionRows(rows) : rows]))
+    : record.projectMissions;
+  return {
+    ...record,
+    missions: persistableMissionRows(record.missions),
+    completedMissions: Array.isArray(record.completedMissions) ? persistableMissionRows(record.completedMissions) : [],
+    projectMissions,
+  };
+}
+
 export async function loadPersistedSidebar<TMission = unknown, TProject = unknown>(
   scope: string,
 ): Promise<PersistedSidebarPayload<TMission, TProject> | null> {
@@ -235,8 +256,9 @@ export async function loadPersistedSidebar<TMission = unknown, TProject = unknow
     try {
       const raw = await invoke<string | null>("ui_cache_get", { kind: "sidebar", key: scope });
       if (typeof raw === "string" && raw) {
-        const row = JSON.parse(raw) as PersistedSidebarPayload<TMission, TProject>;
-        if (row && Array.isArray(row.missions) && Array.isArray(row.projects)) {
+        const parsed = JSON.parse(raw) as PersistedSidebarPayload<TMission, TProject>;
+        if (parsed && Array.isArray(parsed.missions) && Array.isArray(parsed.projects)) {
+          const row = persistableSidebar(parsed);
           memSidebar.set(scope, row);
           return row;
         }
@@ -252,8 +274,9 @@ export async function loadPersistedSidebar<TMission = unknown, TProject = unknow
       const tx = db.transaction(STORE_SIDEBAR, "readonly");
       const req = tx.objectStore(STORE_SIDEBAR).get(scope);
       req.onsuccess = () => {
-        const row = req.result as PersistedSidebarPayload<TMission, TProject> | undefined;
-        if (row && Array.isArray(row.missions) && Array.isArray(row.projects)) {
+        const stored = req.result as PersistedSidebarPayload<TMission, TProject> | undefined;
+        if (stored && Array.isArray(stored.missions) && Array.isArray(stored.projects)) {
+          const row = persistableSidebar(stored);
           memSidebar.set(scope, row);
           resolve(row);
         } else {
@@ -278,14 +301,14 @@ export async function savePersistedSidebar<TMission = unknown, TProject = unknow
 ): Promise<void> {
   if (!scope) return;
   const prev = memSidebar.get(scope) as PersistedSidebarPayload<TMission, TProject> | undefined;
-  const record: PersistedSidebarPayload<TMission, TProject> = {
+  const record = persistableSidebar<TMission, TProject>({
     scope,
     savedAt: nextSavedAt(),
     missions: payload.missions,
     completedMissions: payload.completedMissions ?? prev?.completedMissions ?? [],
     projects: payload.projects,
     projectMissions: payload.projectMissions ?? prev?.projectMissions,
-  };
+  });
   memSidebar.set(scope, record);
   const invoke = activeLocaldCache();
   if (invoke) {
@@ -495,7 +518,8 @@ export async function savePersistedTranscript<TSnap = unknown>(
   snapshot: TSnap,
   options?: { startIdx?: number },
 ): Promise<void> {
-  if (!scope || !missionId) return;
+  // A placeholder's transcript belongs to a create in this tab, never to disk.
+  if (!scope || !missionId || isOptimisticMissionId(missionId)) return;
   const id = transcriptRecordKey(scope, missionId);
   const savedAt = nextSavedAt();
   const startIdx = options?.startIdx ?? 0;

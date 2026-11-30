@@ -24,6 +24,12 @@
     <string>$(MARKETING_VERSION)</string>
     <key>CFBundleVersion</key>
     <string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>OrbBuildCommits</key>
+    <string></string>
+    <key>OrbBuildSHA</key>
+    <string></string>
+    <key>OrbBuildTime</key>
+    <string></string>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
     <key>LSRequiresIPhoneOS</key>

@@ -490,6 +490,7 @@ struct OrbHome: View {
         .task(id: scenePhase) { if scenePhase == .active && api.isAdminUser { await secretRequests.poll() } }
         .task(id: scenePhase) { if scenePhase == .active && api.isAdminUser { await accessRequests.poll() } }
         .task(id: scenePhase) { if scenePhase == .active && api.isAdminUser { await privilegeRequests.poll() } }
+        .task(id: scenePhase) { if scenePhase == .active { await api.refreshServerBuild() } }
     }
 
     private var secretBanner: some View {
@@ -497,6 +498,7 @@ struct OrbHome: View {
             OrbBunkerModeCard { privilegeSheet = true }
             OrbApprovalQueueBanner(count: approvals.items.count, critical: approvals.items.filter(OrbApprovalQueue.isCritical).count) { approvalsSheet = true }
             OrbApprovalEnrollmentBanner()
+            OrbBuildSkewBanner()
         }
     }
 

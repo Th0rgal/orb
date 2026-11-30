@@ -97,7 +97,14 @@ sys.exit(0 if ok else 1)
 }
 set_build() { # unit, sha
   mkdir -p "/etc/systemd/system/$1.service.d"
-  printf '%s\n' "[Service]" "Environment=ORB_BUILD_SHA=$2" > "/etc/systemd/system/$1.service.d/30-build.conf"
+  # Commit time and count let clients show the version-skew notice (docs/specs/version-skew.md).
+  # A shallow clone's count is wrong, so it is left out there.
+  local time commits=""
+  time="$(git show -s --format=%ct "$2" 2>/dev/null || true)"
+  [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == false ]] && commits="$(git rev-list --count "$2" 2>/dev/null || true)"
+  printf '%s\n' "[Service]" "Environment=ORB_BUILD_SHA=$2" \
+    ${time:+"Environment=ORB_BUILD_TIME=$time"} ${commits:+"Environment=ORB_BUILD_COMMITS=$commits"} \
+    > "/etc/systemd/system/$1.service.d/30-build.conf"
 }
 set_catalog() { # unit, immutable catalog directory
   mkdir -p "/etc/systemd/system/$1.service.d"

@@ -227,3 +227,82 @@ final class ErrorRingTests: XCTestCase {
         XCTAssertEqual(ErrorRing.status(of: OrbHTTPError.unauthorized), 401)
     }
 }
+
+/// shared/orb-spec/fixtures/persistable-missions.json: client-made rows never reach disk
+/// (docs/specs/client-persistence.md), same cases as desktop and Android.
+final class OrbPersistableTests: XCTestCase {
+    private func fixture() throws -> [String: Any] { try OrbSpec.json("fixtures/persistable-missions.json") }
+
+    private func rows(_ raw: Any?) throws -> [OrbJSON] {
+        let data = try JSONSerialization.data(withJSONObject: raw ?? [])
+        return try JSONDecoder().decode([OrbJSON].self, from: data)
+    }
+
+    func testOptimisticPrefixMatchesSharedSpec() throws {
+        XCTAssertEqual(OrbPersistable.optimisticMissionPrefix, try fixture()["optimistic_prefix"] as? String)
+    }
+
+    func testPersistableMissionRowsMatchesSharedSpec() throws {
+        let cases = try XCTUnwrap(try fixture()["cases"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for item in cases {
+            let name = item["name"] as? String ?? "?"
+            let kept = OrbPersistable.persistableMissionRows(try rows(item["rows"])).map { $0["id"].text }
+            XCTAssertEqual(kept, item["persisted"] as? [String], name)
+        }
+    }
+
+    /// The disk choke point filters both shapes a mission list is saved in.
+    func testDiskPayloadDropsClientRows() throws {
+        let list = try rows([["id": "pending:launch-1", "status": "pending"], ["id": "m-1", "status": "active"]])
+        let filtered = OrbPersistable.persistablePayload(OrbJSON.array(list))
+        XCTAssertEqual(filtered.items.map { $0["id"].text }, ["m-1"])
+        let answer = OrbJSON.object(["missions": .array(list), "next_cursor": .string("c")])
+        let filteredAnswer = OrbPersistable.persistablePayload(answer)
+        XCTAssertEqual(filteredAnswer["missions"].items.map { $0["id"].text }, ["m-1"])
+        XCTAssertEqual(filteredAnswer["next_cursor"].text, "c")
+        // Values that are not mission lists pass through untouched.
+        XCTAssertEqual(OrbPersistable.persistablePayload("draft text"), "draft text")
+        XCTAssertEqual(OrbPersistable.persistablePayload(OrbJSON.string("x")), .string("x"))
+    }
+}
+
+/// shared/orb-spec/fixtures/version-skew.json: when the app shows the version-skew notice
+/// (docs/specs/version-skew.md), same cases as desktop and Android.
+final class OrbBuildSkewTests: XCTestCase {
+    private func stamp(_ raw: Any?) -> OrbBuildStamp {
+        let dict = raw as? [String: Any] ?? [:]
+        return OrbBuildStamp(sha: dict["sha"] as? String, time: (dict["time"] as? NSNumber)?.intValue, commits: (dict["commits"] as? NSNumber)?.intValue)
+    }
+
+    func testThresholdsMatchSharedSpec() throws {
+        let spec = try OrbSpec.json("fixtures/version-skew.json")
+        XCTAssertEqual(OrbBuildSkew.commitsThreshold, spec["commits_threshold"] as? Int)
+        XCTAssertEqual(OrbBuildSkew.ageThresholdSeconds, spec["age_threshold_seconds"] as? Int)
+    }
+
+    func testBuildSkewMatchesSharedSpec() throws {
+        let cases = try XCTUnwrap(try OrbSpec.json("fixtures/version-skew.json")["cases"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for item in cases {
+            let name = item["name"] as? String ?? "?"
+            let skew = OrbBuildSkew.buildSkew(client: stamp(item["client"]), core: stamp(item["core"]))
+            guard let expected = item["skew"] as? [String: Any] else {
+                XCTAssertNil(skew, name)
+                continue
+            }
+            let got = try XCTUnwrap(skew, name)
+            XCTAssertEqual(got.reason.rawValue, expected["reason"] as? String, name)
+            XCTAssertEqual(got.commitsBehind, (expected["commits_behind"] as? NSNumber)?.intValue, name)
+            XCTAssertEqual(got.hoursBehind, (expected["hours_behind"] as? NSNumber)?.intValue, name)
+            XCTAssertEqual(OrbBuildSkew.buildSkewMessage(got), item["message"] as? String, name)
+        }
+    }
+
+    func testStampNumbersFromPlistAndHealth() {
+        XCTAssertEqual(OrbBuildSkew.stampNumber("1764500000"), 1764500000)
+        XCTAssertEqual(OrbBuildSkew.stampNumber(2359), 2359)
+        XCTAssertEqual(OrbBuildSkew.stampNumber(2359.0), 2359)
+        for unknown: Any? in ["", " ", "0", "abc", nil, -3, 1.5] { XCTAssertNil(OrbBuildSkew.stampNumber(unknown)) }
+    }
+}

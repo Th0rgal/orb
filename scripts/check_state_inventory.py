@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Validate docs/specs/state-machine-inventory.md and .sandboxed/validation.toml."""
+"""Validate docs/specs/state-machine-inventory.md, .sandboxed/validation.toml and the
+client persistence inventory (docs/specs/client-persistence.md).
+
+The persistence check scans desktop (orb/src), iOS and Android sources for writes
+to persistent storage. Every file that writes must be inventoried, and every
+writer that can hold mission rows must call the shared `persistableMissionRows`
+rule (directly or through a filter that does), so optimistic client state (a
+`pending:` launch placeholder, a stand-in parent) never reaches disk (PR #2354).
+"""
 
 from __future__ import annotations
 
@@ -536,11 +544,257 @@ def validate_validation_matrix(matrix: dict[str, Any], repo_root: Path) -> list[
     return normalized
 
 
+# ---------------------------------------------------------------------------
+# Client persistence inventory (docs/specs/client-persistence.md).
+
+DEFAULT_PERSISTENCE_REL = Path("docs/specs/client-persistence.md")
+PERSISTENCE_COLUMNS = ["platform", "file", "store", "mission_rows", "writer", "filter"]
+PERSISTENCE_RULE = "persistableMissionRows"
+# The rule itself, and the id-level guard for single-mission records.
+PERSISTENCE_BASE_FILTERS = {PERSISTENCE_RULE, "isOptimisticMissionId"}
+
+
+class PlatformScan:
+    def __init__(
+        self,
+        *,
+        roots: tuple[str, ...],
+        exts: tuple[str, ...],
+        writes: tuple[str, ...],
+        def_re: str,
+        rule_file: str,
+    ) -> None:
+        self.roots = roots
+        self.exts = exts
+        self.writes = re.compile("|".join(f"(?:{pattern})" for pattern in writes))
+        self.def_re = def_re
+        self.rule_file = rule_file
+
+
+PERSISTENCE_PLATFORMS: dict[str, PlatformScan] = {
+    "desktop": PlatformScan(
+        roots=("orb/src",),
+        exts=(".ts", ".tsx"),
+        writes=(r"\.setItem\(", r"indexedDB\.open\(", r"[\"']ui_cache_put"),
+        def_re=r"\bfunction\s+{name}\b",
+        rule_file="orb/src/persistableState.ts",
+    ),
+    "ios": PlatformScan(
+        roots=("ios_dashboard/SandboxedDashboard", "ios_dashboard/OrbLiveActivity"),
+        exts=(".swift",),
+        writes=(r"\.write\(to:", r"UserDefaults[^\n]*\.set\(", r"\.set\([^\n]*forKey:", r"createFile\(atPath"),
+        def_re=r"\bfunc\s+{name}\b",
+        rule_file="ios_dashboard/SandboxedDashboard/Orb/OrbCore.swift",
+    ),
+    "android": PlatformScan(
+        roots=("android_dashboard/app/src/main",),
+        exts=(".kt",),
+        writes=(r"\.edit\(\)", r"\.writeText\(", r"\.writeBytes\(", r"FileOutputStream\("),
+        def_re=r"\bfun\s+(?:<[^>]*>\s*)?{name}\b",
+        rule_file="android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbPersistable.kt",
+    ),
+}
+
+
+def _is_test_source(rel: str) -> bool:
+    name = rel.rsplit("/", 1)[-1]
+    return ".test." in name or ".spec." in name or "/test/" in rel or "/androidTest/" in rel
+
+
+def scan_persistence_writers(repo_root: Path) -> dict[str, set[str]]:
+    """Repository-relative source files that write persistent storage, per platform."""
+    found: dict[str, set[str]] = {}
+    for platform, scan in PERSISTENCE_PLATFORMS.items():
+        files: set[str] = set()
+        for root in scan.roots:
+            base = repo_root / root
+            if not base.is_dir():
+                continue
+            for path in sorted(base.rglob("*")):
+                if not path.is_file() or path.suffix not in scan.exts:
+                    continue
+                rel = path.relative_to(repo_root).as_posix()
+                if _is_test_source(rel):
+                    continue
+                if scan.writes.search(path.read_text(encoding="utf-8", errors="replace")):
+                    files.add(rel)
+        found[platform] = files
+    return found
+
+
+def function_body(source: str, def_re: str, name: str) -> str | None:
+    """Text of the first definition of `name`: its brace block, or an expression body."""
+    match = re.search(def_re.format(name=re.escape(name)), source)
+    if match is None:
+        return None
+    idx = source.find("(", match.end())
+    if idx < 0:
+        return None
+    depth = 0
+    while idx < len(source):
+        ch = source[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        idx += 1
+    idx += 1
+    while idx < len(source) and source[idx] not in "{=":
+        idx += 1
+    if idx >= len(source):
+        return None
+    if source[idx] == "=":
+        # Kotlin expression body: up to the next line indented no deeper than the definition.
+        line_start = source.rfind("\n", 0, match.start()) + 1
+        indent = len(source[line_start:match.start()]) - len(source[line_start:match.start()].lstrip())
+        end = idx
+        for line in source[idx:].splitlines(keepends=True)[1:]:
+            stripped = line.strip()
+            if stripped and len(line) - len(line.lstrip()) <= indent:
+                break
+            end += len(line)
+        first_line_end = source.find("\n", idx)
+        return source[idx : max(end, first_line_end if first_line_end > 0 else len(source))]
+    start = idx
+    depth = 0
+    while idx < len(source):
+        ch = source[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start : idx + 1]
+        idx += 1
+    return None
+
+
+OWNER_RE = r"\b(?:enum|struct|class|actor|object|extension|namespace)\s+{name}\b"
+
+
+def writer_body(source: str, def_re: str, writer: str) -> str | None:
+    """`name` or `Owner.name`: the owner narrows the search to that type's block."""
+    owner, _, name = writer.rpartition(".")
+    if owner:
+        match = re.search(OWNER_RE.format(name=re.escape(owner)), source)
+        if match is None:
+            return None
+        start = source.find("{", match.end())
+        if start < 0:
+            return None
+        depth = 0
+        for idx in range(start, len(source)):
+            if source[idx] == "{":
+                depth += 1
+            elif source[idx] == "}":
+                depth -= 1
+                if depth == 0:
+                    source = source[start : idx + 1]
+                    break
+        else:
+            return None
+    return function_body(source, def_re, name)
+
+
+def _calls(body: str, name: str) -> bool:
+    return re.search(rf"\b{re.escape(name)}\s*(?:<[^>()]*>)?\(", body) is not None
+
+
+def _filter_reaches_rule(repo_root: Path, scan: PlatformScan, rel: str, filter_name: str) -> bool:
+    if filter_name in PERSISTENCE_BASE_FILTERS:
+        return True
+    for candidate in dict.fromkeys((rel, scan.rule_file)):
+        source = (repo_root / candidate).read_text(encoding="utf-8")
+        body = function_body(source, scan.def_re, filter_name)
+        if body is not None:
+            return _calls(body, PERSISTENCE_RULE)
+    return False
+
+
+def validate_persistence_inventory(markdown: str, repo_root: Path) -> list[dict[str, str]]:
+    tables = [rows for header, rows in parse_markdown_tables(markdown) if header == PERSISTENCE_COLUMNS]
+    if len(tables) != 1:
+        raise ValueError(
+            f"expected exactly 1 client persistence table with columns {PERSISTENCE_COLUMNS}, found {len(tables)}"
+        )
+    rows = tables[0]
+    inventoried: dict[str, set[str]] = {platform: set() for platform in PERSISTENCE_PLATFORMS}
+    seen: set[tuple[str, str, str]] = set()
+    guarded: dict[str, int] = {platform: 0 for platform in PERSISTENCE_PLATFORMS}
+
+    for scan_platform, scan in PERSISTENCE_PLATFORMS.items():
+        rule_path = repo_root / scan.rule_file
+        if not rule_path.is_file():
+            raise ValueError(f"{scan_platform}: rule file {scan.rule_file!r} does not exist")
+        if function_body(rule_path.read_text(encoding="utf-8"), scan.def_re, PERSISTENCE_RULE) is None:
+            raise ValueError(f"{scan_platform}: {scan.rule_file} must define {PERSISTENCE_RULE}")
+
+    for row in rows:
+        platform = strip_code(row["platform"])
+        rel = strip_code(row["file"])
+        context = f"persistence[{platform}:{rel}]"
+        scan = PERSISTENCE_PLATFORMS.get(platform)
+        if scan is None:
+            raise ValueError(f"{context}: unknown platform; expected one of {sorted(PERSISTENCE_PLATFORMS)}")
+        ensure_repo_file(repo_root, rel, context)
+        if not any(rel.startswith(root + "/") for root in scan.roots):
+            raise ValueError(f"{context}: file is outside the {platform} sources")
+        if not strip_code(row["store"]):
+            raise ValueError(f"{context}: column 'store' must be non-empty")
+        source = (repo_root / rel).read_text(encoding="utf-8", errors="replace")
+        if not scan.writes.search(source):
+            raise ValueError(f"{context}: no persistent write left in this file; remove the stale row")
+        mission_rows = strip_code(row["mission_rows"]).lower()
+        writer = strip_code(row["writer"])
+        filter_name = strip_code(row["filter"])
+        key = (platform, rel, writer)
+        if key in seen:
+            raise ValueError(f"{context}: duplicate row for writer {writer!r}")
+        seen.add(key)
+        inventoried[platform].add(rel)
+        if mission_rows == "no":
+            if writer != "-" or filter_name != "-":
+                raise ValueError(f"{context}: a site without mission rows uses '-' for writer and filter")
+            continue
+        if mission_rows != "yes":
+            raise ValueError(f"{context}: mission_rows must be 'yes' or 'no', got {mission_rows!r}")
+        if not re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-z0-9_]*", writer) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", filter_name):
+            raise ValueError(f"{context}: a site with mission rows names its writer and filter function")
+        body = writer_body(source, scan.def_re, writer)
+        if body is None:
+            raise ValueError(f"{context}: writer {writer!r} is not defined in this file")
+        if not _calls(body, filter_name):
+            raise ValueError(
+                f"{context}: writer {writer!r} must call {filter_name!r} before it writes "
+                f"(optimistic rows must never reach disk, docs/specs/client-persistence.md)"
+            )
+        if not _filter_reaches_rule(repo_root, scan, rel, filter_name):
+            raise ValueError(f"{context}: filter {filter_name!r} must apply {PERSISTENCE_RULE}")
+        guarded[platform] += 1
+
+    missing = [platform for platform, count in guarded.items() if count == 0]
+    if missing:
+        raise ValueError(f"no mission-row choke point inventoried for {missing}")
+
+    found = scan_persistence_writers(repo_root)
+    for platform, files in found.items():
+        unlisted = sorted(files - inventoried[platform])
+        if unlisted:
+            raise ValueError(
+                f"{platform}: persistent writes not in {DEFAULT_PERSISTENCE_REL}: {unlisted}. "
+                "Add a row saying what the site stores; if it can hold mission rows, name its writer and filter."
+            )
+    return rows
+
+
 def check_repository(
     repo_root: Path = ROOT,
     *,
     inventory_path: Path | None = None,
     validation_path: Path | None = None,
+    persistence_path: Path | None = None,
     require_all_completed: bool = False,
 ) -> dict[str, int]:
     inv_file = inventory_path if inventory_path is not None else repo_root / DEFAULT_INVENTORY_REL
@@ -560,12 +814,18 @@ def check_repository(
         matrix = tomllib.load(handle)
     gates = validate_validation_matrix(matrix, repo_root)
 
+    persist_file = persistence_path if persistence_path is not None else repo_root / DEFAULT_PERSISTENCE_REL
+    if not persist_file.is_file():
+        raise ValueError(f"missing client persistence inventory: {persist_file}")
+    persistence_rows = validate_persistence_inventory(persist_file.read_text(encoding="utf-8"), repo_root)
+
     completed = sum(1 for row in sm_rows if strip_code(row["status"]) == "COMPLETED")
     return {
         "sm_total": len(sm_rows),
         "sm_completed": completed,
         "gaps_total": len(gap_rows),
         "gates_total": len(gates),
+        "persistence_rows": len(persistence_rows),
     }
 
 
@@ -590,6 +850,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional override path to .sandboxed/validation.toml.",
     )
     parser.add_argument(
+        "--persistence",
+        type=Path,
+        default=None,
+        help="Optional override path to client-persistence.md.",
+    )
+    parser.add_argument(
         "--require-all-completed",
         action="store_true",
         help="Require every SM-01..SM-27 and G-ORB-1..G-ORB-8 row to have status COMPLETED.",
@@ -600,6 +866,7 @@ def main(argv: list[str] | None = None) -> int:
             args.repo_root,
             inventory_path=args.inventory,
             validation_path=args.validation_toml,
+            persistence_path=args.persistence,
             require_all_completed=args.require_all_completed,
         )
     except (ValueError, OSError, tomllib.TOMLDecodeError) as error:
@@ -608,7 +875,8 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"State inventory OK: {summary['sm_total']} SM rows "
         f"({summary['sm_completed']} completed), {summary['gaps_total']} G-ORB gaps, "
-        f"{summary['gates_total']} validation gates."
+        f"{summary['gates_total']} validation gates, "
+        f"{summary['persistence_rows']} client persistence sites."
     )
     return 0
 

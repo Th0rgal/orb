@@ -1,4 +1,4 @@
-{lib, stdenv, callPackage, clang, pkg-config, nodejs, pnpm, fetchPnpmDeps, pnpmConfigHook, gtk3, webkitgtk_4_1, wayland ? null, vulkan-loader ? null, makeBinaryWrapper, python3, pulseaudio, wl-clipboard, zenity, revision ? "local checkout", turbo-lean ? null, orb-desktop-bins ? null}:
+{lib, stdenv, callPackage, clang, pkg-config, nodejs, pnpm, fetchPnpmDeps, pnpmConfigHook, gtk3, webkitgtk_4_1, wayland ? null, vulkan-loader ? null, makeBinaryWrapper, python3, pulseaudio, wl-clipboard, zenity, revision ? "local checkout", buildTime ? "", buildCommits ? "", turbo-lean ? null, orb-desktop-bins ? null}:
 
 let
   desktopBins =
@@ -22,6 +22,8 @@ let
     };
     nativeBuildInputs = [nodejs pnpm pnpmConfigHook];
     ORB_BUILD_ID = revision;
+    ORB_BUILD_TIME = buildTime;
+    ORB_BUILD_COMMITS = buildCommits;
     buildPhase = "pnpm build";
     installPhase = "cp -r dist $out";
   };

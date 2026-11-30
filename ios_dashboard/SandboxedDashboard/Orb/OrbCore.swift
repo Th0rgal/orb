@@ -1434,6 +1434,42 @@ struct OrbPending: Codable, Sendable {
     let body: OrbJSON
 }
 
+/// What client state may reach a persistent cache (docs/specs/client-persistence.md).
+/// Same rule and names as desktop `persistableState.ts` and Android `OrbPersistable`,
+/// checked against shared/orb-spec/fixtures/persistable-missions.json.
+enum OrbPersistable {
+    /// Id prefix of a launch placeholder row: it lives only while its create runs.
+    static let optimisticMissionPrefix = "pending:"
+
+    nonisolated static func isOptimisticMissionId(_ id: String) -> Bool { id.hasPrefix(optimisticMissionPrefix) }
+
+    /// A row the client made up, which Core never listed: a launch placeholder (`pending:` id)
+    /// or a stand-in parent (`orb_placeholder: true`). Only these explicit markers count.
+    nonisolated static func isEphemeralMissionRow(_ row: OrbJSON) -> Bool {
+        guard case .object = row else { return false }
+        return isOptimisticMissionId(row["id"].text) || row["orb_placeholder"].flag
+    }
+
+    nonisolated static func persistableMissionRows(_ rows: [OrbJSON]) -> [OrbJSON] {
+        rows.contains(where: isEphemeralMissionRow) ? rows.filter { !isEphemeralMissionRow($0) } : rows
+    }
+
+    /// A disk payload with client-made rows removed: a list, or Core's `{ "missions": [...] }` answer.
+    nonisolated static func persistablePayload<T>(_ value: T) -> T {
+        guard let json = value as? OrbJSON else { return value }
+        switch json {
+        case .array(let rows):
+            return OrbJSON.array(persistableMissionRows(rows)) as? T ?? value
+        case .object(var dict):
+            guard case .array(let rows)? = dict["missions"] else { return value }
+            dict["missions"] = .array(persistableMissionRows(rows))
+            return OrbJSON.object(dict) as? T ?? value
+        default:
+            return value
+        }
+    }
+}
+
 private actor OrbDiskWriter {
     static let shared = OrbDiskWriter()
     func write(_ data: Data, to url: URL) throws {
@@ -1498,10 +1534,13 @@ enum OrbDisk {
             try? JSONDecoder().decode(type, from: data)
         }.value
     }
+    /// Every disk write goes through `OrbPersistable.persistablePayload` (docs/specs/client-persistence.md).
     static func save<T: Encodable>(_ value: T, key: String) throws {
+        let value = OrbPersistable.persistablePayload(value)
         try JSONEncoder().encode(value).write(to: url(key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
     static func saveAsync<T: Encodable & Sendable>(_ value: T, key: String, accountScope: String? = nil) {
+        let value = OrbPersistable.persistablePayload(value)
         let target = url(key, accountScope: accountScope)
         let shouldPrune: Bool
         if isPrunableReadCacheKey(key) {

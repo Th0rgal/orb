@@ -1,0 +1,65 @@
+{
+  "description": "Which mission rows a persistent cache may hold (docs/specs/client-persistence.md). Every platform runs `persistableMissionRows(rows)` at its single disk choke point and checks these cases: rows in, ids persisted out (order kept). A row is ephemeral only by an explicit client marker: an id starting with `optimistic_prefix` (a launch placeholder) or `orb_placeholder: true` (a stand-in parent). Regression: PR #2354, a `pending:` row written to the desktop sidebar cache stayed forever.",
+  "optimistic_prefix": "pending:",
+  "cases": [
+    {
+      "name": "rows Core listed are all kept",
+      "rows": [
+        { "id": "m-1", "title": "First", "status": "active" },
+        { "id": "m-2", "title": "Second", "status": "completed" }
+      ],
+      "persisted": ["m-1", "m-2"]
+    },
+    {
+      "name": "a launch placeholder never reaches disk",
+      "rows": [
+        { "id": "pending:launch-1", "title": "Never started", "status": "pending" },
+        { "id": "m-1", "title": "Real", "status": "active" }
+      ],
+      "persisted": ["m-1"]
+    },
+    {
+      "name": "a stand-in parent never reaches disk",
+      "rows": [
+        { "id": "m-child", "title": "Child", "status": "active", "parent_mission_id": "m-parent" },
+        { "id": "m-parent", "title": null, "status": "unknown", "orb_placeholder": true }
+      ],
+      "persisted": ["m-child"]
+    },
+    {
+      "name": "orb_placeholder false is a real row",
+      "rows": [
+        { "id": "m-1", "title": "Real", "status": "active", "orb_placeholder": false }
+      ],
+      "persisted": ["m-1"]
+    },
+    {
+      "name": "the marker is a prefix, not a substring",
+      "rows": [
+        { "id": "m-pending:1", "title": "Odd id", "status": "active" },
+        { "id": "PENDING:2", "title": "Case matters", "status": "active" }
+      ],
+      "persisted": ["m-pending:1", "PENDING:2"]
+    },
+    {
+      "name": "a pending status is Core's state, not a client marker",
+      "rows": [
+        { "id": "m-queued", "title": "Queued", "status": "pending" }
+      ],
+      "persisted": ["m-queued"]
+    },
+    {
+      "name": "only placeholders: nothing persisted",
+      "rows": [
+        { "id": "pending:a", "status": "pending" },
+        { "id": "pending:b", "status": "pending" }
+      ],
+      "persisted": []
+    },
+    {
+      "name": "empty list stays empty",
+      "rows": [],
+      "persisted": []
+    }
+  ]
+}

@@ -4693,12 +4693,21 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
   if req.method == "GET" && cleanPath == "/api/health" then
     let multiDb ← hasMultipleActiveUsers st.store
     -- `ORB_BUILD_SHA` is set by the deploy step, so a caller can tell which commit a service runs.
+    -- `ORB_BUILD_TIME` (commit epoch seconds) and `ORB_BUILD_COMMITS` let clients tell how far
+    -- behind their own build is (docs/specs/version-skew.md); emitted only when numeric.
     let buildSha := ((← IO.getEnv "ORB_BUILD_SHA").getD "").trimAscii.toString
+    let rawBuildTime := ((← IO.getEnv "ORB_BUILD_TIME").getD "").trimAscii.toString
+    let rawBuildCommits := ((← IO.getEnv "ORB_BUILD_COMMITS").getD "").trimAscii.toString
+    let buildTime := if rawBuildTime.toNat?.isSome then rawBuildTime else ""
+    let buildCommits := if rawBuildCommits.toNat?.isSome then rawBuildCommits else ""
     -- Public health has no principal: never disclose the owner-only Library remote.
     let health := renderHealthJson { st.cfg with libraryRemote := "" } multiDb
     let body :=
       if buildSha.isEmpty || !health.endsWith "}" then health
-      else (health.dropEnd 1).toString ++ s!",\"build\":{jsonEscape buildSha}}"
+      else
+        (health.dropEnd 1).toString ++ s!",\"build\":{jsonEscape buildSha}"
+          ++ (if buildTime.isEmpty then "" else s!",\"build_time\":{buildTime}")
+          ++ (if buildCommits.isEmpty then "" else s!",\"build_commits\":{buildCommits}") ++ "}"
     return .ok (mkJsonHdr 200 body #[("Cache-Control", "private, max-age=5")])
 
   -- This capability authenticates only a dev grant, never a production API

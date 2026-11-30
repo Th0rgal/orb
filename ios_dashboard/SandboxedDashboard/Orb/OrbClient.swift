@@ -274,6 +274,8 @@ final class OrbCore {
     var authRefreshing = false
     /// Core version from the last `/api/health` (nil until probed or when the server omits it).
     var backendVersion: String?
+    /// Core's build stamp from the last `/api/health` (docs/specs/version-skew.md); nil until probed.
+    var serverBuild: OrbBuildStamp?
     private var sessionRecovery: Task<Void, Never>?
     private var loginAttempt = UUID()
     var connectionGeneration = 0
@@ -399,6 +401,18 @@ final class OrbCore {
         catch { /* Keep the saved login on transient failures; the reconnect UI remains available. */ }
     }
     
+    /// Reads Core's build stamp for the version-skew notice. Decoded loosely so an
+    /// unexpected field never breaks anything; a failure keeps the last stamp.
+    func refreshServerBuild() async {
+        guard let health: OrbJSON = try? await get("/api/health", authenticated: false) else { return }
+        let sha = health["build"].text.trimmingCharacters(in: .whitespaces)
+        serverBuild = OrbBuildStamp(
+            sha: sha.isEmpty ? nil : sha,
+            time: OrbBuildSkew.stampNumber(health["build_time"].doubleValue),
+            commits: OrbBuildSkew.stampNumber(health["build_commits"].doubleValue)
+        )
+    }
+
     func checkHealth() async throws -> Bool {
         struct HealthResponse: Decodable {
             let status: String
