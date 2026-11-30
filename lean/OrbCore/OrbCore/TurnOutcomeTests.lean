@@ -1604,6 +1604,37 @@ def run : IO Unit := do
            (← cellOf db "SELECT status || ':' || terminal_reason FROM missions WHERE id='m-initial-goal-stop';" #[]) == "interrupted:remote_goal_stopped" &&
            (← cellOf db "SELECT COUNT(*) FROM mission_runs WHERE mission_id='m-initial-goal-stop';" #[]) == "0")
            "late initial acceptance cannot undo Stop or erase the mission"
+         -- Production order of 30 Nov 2026: a launch is refused after its mission row was written
+         -- and its first event streamed, and the transport repeats the request with the same key.
+         let unbornNotices ← IO.mkRef (#[] : Array String)
+         let stopUnbornNotices ← registerMissionEventListener store fun mid _ evType payload _ => do
+           if mid == "m-unborn-refused" then unbornNotices.modify (·.push s!"{evType}:{payload}")
+         let unbornBody := "{\"id\":\"m-unborn-refused\",\"backend\":\"opencode\",\"remote_node_id\":\"mockgoalchecks\",\"prompt\":\"hi\",\"idempotency_key\":\"unborn-key-1\"}"
+         let unbornCount := cellOf db "SELECT (SELECT COUNT(*) FROM missions WHERE id='m-unborn-refused') + (SELECT COUNT(*) FROM mission_events WHERE mission_id='m-unborn-refused');" #[]
+         let refusing ← IO.asTask (send "/api/control/missions" unbornBody)
+         withMockNodeRequest checksFd fun conn req => do
+           check (req.method == "POST" && req.path == "/jobs") "the refused launch reached the node"
+           mockNodeReply conn "400 Bad Request" "{\"error\":\"refused\"}"
+         let refused ← IO.ofExcept refusing.get
+         let refusedBody := (String.fromUTF8? refused.body).getD ""
+         let leftAfterRefusal ← unbornCount
+         check (refused.status == 502 && refusedBody.contains "remote_node_rejected_400" && leftAfterRefusal == "0")
+           s!"a refused launch leaves no mission or event behind, got {refused.status} {refusedBody}"
+         -- The node is not asked again: an unanswered second POST would be kept as uncertain.
+         let repeated ← send "/api/control/missions" unbornBody
+         let leftAfterRepeat ← unbornCount
+         check (repeated.status == refused.status && (String.fromUTF8? repeated.body).getD "" == refusedBody &&
+           leftAfterRepeat == "0") "a repeat of the refused request gets the same answer and creates nothing"
+         let isRemoval := fun (n : String) => n.startsWith "__presentation__:" && n.contains "\"kind\":\"mission_deleted\""
+         for _ in [:100] do
+           if (← unbornNotices.get).any isRemoval then break
+           IO.sleep 20
+         stopUnbornNotices
+         let unbornSeen ← unbornNotices.get
+         check (unbornSeen.any (·.startsWith "user_message:") && unbornSeen.any isRemoval &&
+           (unbornSeen[0]?.map isRemoval) == some false &&
+           (unbornSeen.filter isRemoval).all (·.contains "\"owner_uid\":\"goal-test-admin\""))
+           s!"clients that saw the unborn mission are told it is gone, got {unbornSeen}"
           let .ok (wakeFd, wakePort) ← LeanSys.Posix.tcpListen "127.0.0.1" 0 8
             | throw (IO.userError "remote wake-up mock node listen failed")
           try

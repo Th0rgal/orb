@@ -1611,8 +1611,7 @@ def dispatchMcpToolCall
             return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain"
               s!"Remote dispatch outcome is uncertain for mission `{mid}` ({dispErr}); reconciliation will attach or settle it." nowIso
               "remote_dispatch_uncertain" (some false)
-          discard <| execParamQuery store.missionsDb "DELETE FROM mission_events WHERE mission_id=?1;" #[mid]
-          discard <| execParamQuery store.missionsDb "DELETE FROM missions WHERE id=?1;" #[mid]
+          discardUnbornMission store mid
           releaseRented
           return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "failed" dispErr nowIso
     if controller then
