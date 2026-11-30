@@ -408,6 +408,20 @@ def run (root : String) : IO Unit := do
       "broker revocation is authenticated and idempotent"
     check ((← send "POST" verify "" activation).1 == 403 && (← send "POST" verify "" activate).1 == 403)
       "a revoked lease cannot verify or reactivate"
+    -- The listing endpoint only exposes 100 rows; allocation examines the entire pool.
+    discard <| sql "UPDATE mac_tether_requests SET state='revoked' WHERE state='approved';"
+    discard <| sql ("WITH RECURSIVE hosts(n) AS (VALUES(10) UNION ALL SELECT n+1 FROM hosts WHERE n<110) " ++
+      "INSERT INTO mac_tether_requests(id,state,overlay_ip,created_at) " ++
+      "SELECT 'allocated-'||n,'approved','10.88.200.'||n,n FROM hosts;")
+    let pendingIp ← call adminMission "request_macbook_tether" requestArgs
+    let some addressId := (pendingIp.fieldOrNull "result").fieldStr? "request_id"
+      | throw (IO.userError "network lease pool fixture")
+    let addressPath := s!"/api/mac-tether/requests/{addressId}/approve"
+    check ((← send "POST" addressPath admin (approval.setField "overlay_ip" (.str "10.88.200.10"))).1 == 409)
+      "a requested live address stays bound to the original lease"
+    let (code, allocated) ← send "POST" addressPath admin approval
+    check (code == 200 && (allocated.fieldOrNull "tether").fieldStr? "overlay_ip" == some "10.88.200.111")
+      "allocation includes the leases beyond the UI listing limit"
     check failures.isEmpty s!"tether regressions: {repr failures}"
   finally
     stopMacTetherRuntime rt

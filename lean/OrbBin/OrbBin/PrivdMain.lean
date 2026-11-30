@@ -4,6 +4,7 @@
   enforces `Orb.Kernel.privdCommandStep`, verifies biometric JIT leases against Core
   `POST /api/privilege-access/verify-and-log`, and logs pre/post execution SHA-256 digests.
 -/
+import OrbBin.MacTetherNetwork
 import OrbBin.WorkspaceFilePolicy
 import LeanSys.Posix
 import LeanSys.Auth
@@ -1261,22 +1262,6 @@ def handleExec
     ("stderr", .str out.stderr)
   ]
 
-private def runPrivNetCmd (cmd : String) (args : Array String) : IO IO.Process.Output :=
-  IO.Process.output {
-    cmd := cmd
-    args := args
-    env := #[
-      ("PATH", some "/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
-      ("LANG", some "C.UTF-8")
-    ]
-  }
-
-private def tearDownMacTetherState (iface : String) (stateDir : System.FilePath) : IO Unit := do
-  let _ ← try runPrivNetCmd "ip" #["link", "del", "dev", iface] catch _ => pure { exitCode := 1, stdout := "", stderr := "" }
-  for fname in ["wg.key", "peer.psk", "lease.json"] do
-    try IO.FS.removeFile (stateDir / fname) catch _ => pure ()
-  try IO.FS.removeDir stateDir catch _ => pure ()
-
 private def verifyTetherForPrivd (cfg : PrivdConfig) (reqId leaseTok mid : String)
     (desktop : Bool) (activationId : String := "") (activate : Bool := false) : IO (Except String JVal) := do
   if !leaseTok.startsWith "tether1." || mid.isEmpty then
@@ -1389,9 +1374,17 @@ def handleMacTetherUp (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (peer : PeerC
     | .ok tether => pure tether
     | .error e => return (← replyError cfd e 126)
   let overlayIp := ((verifiedTether.fieldStr? "overlay_ip").getD "").trimAscii.toString
-  let some ovU32 := parseIpv4U32? overlayIp | return (← replyError cfd s!"Invalid verified overlay_ip `{overlayIp}`" 126)
-  if (ovU32 &&& 0xFFFFFF00) != 0x0A58C800 || (ovU32 &&& 0xFF) < 10 || (ovU32 &&& 0xFF) > 250 then
-    return (← replyError cfd s!"Verified overlay_ip `{overlayIp}` is outside 10.88.200.10..250" 126)
+  let some uid := peer.uid | return (← replyError cfd "Missing peer credentials" 126)
+  let some link := MacTetherNetwork.link? reqId overlayIp
+    | return (← replyError cfd "Invalid verified network lease address" 126)
+  let some expiry := verifiedTether.fieldNat? "expires_at"
+    | return (← replyError cfd "Missing verified lease expiry" 126)
+  unless verifiedTether.fieldStr? "id" == some reqId && verifiedTether.fieldStr? "mission_id" == some mid do
+    return (← replyError cfd "Lease identity mismatch" 126)
+  let .ok pub ← OrbNetLeaf.Crypto.x25519PublicKey wgPrivBytes
+    | return (← replyError cfd "Invalid lease key" 126)
+  unless verifiedTether.fieldStr? "agent_wg_pubkey" == some (base64Encode pub) do
+    return (← replyError cfd "Local key does not match approved lease" 126)
   let macWgPub := ((verifiedTether.fieldStr? "mac_wg_pubkey").getD "").trimAscii.toString
   let some macPubBytes := base64Decode? macWgPub | return (← replyError cfd "Invalid verified mac_wg_pubkey" 126)
   if macPubBytes.size != 32 then
@@ -1403,55 +1396,10 @@ def handleMacTetherUp (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (peer : PeerC
     if !isManaged && !macDirect.isEmpty then macDirect
     else if !relayEp.isEmpty then relayEp
     else macDirect
-  let expiresAt := ((verifiedTether.fieldNat? "expires_at").getD 0).toUInt64
-  let iface := (← getEnvNonEmpty "ORB_MAC_TETHER_IFACE").getD "wg-macmesh0"
-  let rootBase := System.FilePath.mk ((← getEnvNonEmpty "ORB_MAC_TETHER_RUN_DIR").getD "/run/orb-mac-tether")
-  let stateDir := rootBase / reqId
-  if let .error e ← ensurePrivateDir0700 stateDir then
-    return (← replyError cfd s!"Failed creating private tether run dir: {e}" 126)
-  let keyFile := stateDir / "wg.key"
-  let pskFile := stateDir / "peer.psk"
-  if let .error e ← writeAtomicPrivate0600 keyFile (wgPrivB64 ++ "\n").toUTF8 then
-    return (← replyError cfd e 126)
-  if let .error e ← writeAtomicPrivate0600 pskFile (pskB64 ++ "\n").toUTF8 then
-    return (← replyError cfd e 126)
-  let dryRun := (← getEnvNonEmpty "ORB_PRIVD_MAC_TETHER_DRY_RUN") == some "1"
-  if !dryRun then
-    let _ ← runPrivNetCmd "ip" #["link", "del", "dev", iface]
-    let addOut ← runPrivNetCmd "ip" #["link", "add", "dev", iface, "type", "wireguard"]
-    if addOut.exitCode != 0 then
-      tearDownMacTetherState iface stateDir
-      return (← replyError cfd s!"ip link add {iface} failed: {addOut.stderr}" 1)
-    let addrOut ← runPrivNetCmd "ip" #["address", "replace", s!"{overlayIp}/32", "dev", iface]
-    if addrOut.exitCode != 0 then
-      tearDownMacTetherState iface stateDir
-      return (← replyError cfd s!"ip address replace failed: {addrOut.stderr}" 1)
-    let mut wgArgs : Array String := #[
-      "set", iface, "private-key", keyFile.toString,
-      "peer", macWgPub, "preshared-key", pskFile.toString,
-      "allowed-ips", "10.88.200.1/32", "persistent-keepalive", "25"
-    ]
-    if !peerEndpoint.isEmpty then
-      wgArgs := wgArgs ++ #["endpoint", peerEndpoint]
-    let wgOut ← runPrivNetCmd "wg" wgArgs
-    try IO.FS.removeFile keyFile catch _ => pure ()
-    try IO.FS.removeFile pskFile catch _ => pure ()
-    if wgOut.exitCode != 0 then
-      tearDownMacTetherState iface stateDir
-      return (← replyError cfd s!"wg set {iface} failed: {wgOut.stderr}" 1)
-    let upOut ← runPrivNetCmd "ip" #["link", "set", "mtu", "1420", "up", "dev", iface]
-    if upOut.exitCode != 0 then
-      tearDownMacTetherState iface stateDir
-      return (← replyError cfd s!"ip link set up {iface} failed: {upOut.stderr}" 1)
-    let _ ← runPrivNetCmd "ip" #["route", "replace", "10.88.200.1/32", "dev", iface]
-    if expiresAt > 0 then
-      let _ ← IO.asTask (prio := .dedicated) do
-        while true do
-          let nowSec ← nowEpoch
-          if nowSec ≥ expiresAt then
-            tearDownMacTetherState iface stateDir
-            break
-          IO.sleep 2000
+  try
+    MacTetherNetwork.activate link uid.toNat expiry (tetherReleaseProof reqId wgPrivB64)
+      wgPrivB64 pskB64 macWgPub peerEndpoint
+  catch e => return (← replyError cfd e.toString 1)
   let ts ← nowEpoch
   appendAuditLine cfg.auditLog <| JVal.obj #[
     ("ts", .uint64 ts),
@@ -1464,28 +1412,21 @@ def handleMacTetherUp (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (peer : PeerC
   ]
   replyJson cfd <| JVal.obj #[
     ("ok", .bool true),
-    ("interface", .str iface),
+    ("interface", .str link.iface),
     ("overlay_ip", .str overlayIp),
     ("mac_overlay_ip", .str "10.88.200.1"),
     ("endpoint", .str peerEndpoint),
-    ("expires_at", .nat expiresAt.toNat)
+    ("expires_at", .nat expiry)
   ]
 
 def handleMacTetherDown (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (peer : PeerCred) (req : JVal) : IO Unit := do
   let some reqId := (req.fieldStr? "request_id").bind parseUuidCanonical?
     | return (← replyError cfd "Invalid or missing canonical UUID `request_id`" 2)
-  let iface := (← getEnvNonEmpty "ORB_MAC_TETHER_IFACE").getD "wg-macmesh0"
-  let rootBase := System.FilePath.mk ((← getEnvNonEmpty "ORB_MAC_TETHER_RUN_DIR").getD "/run/orb-mac-tether")
-  let stateDir := rootBase / reqId
-  -- Desktop control and unactivated requests have no WireGuard state.
-  if (← statPath stateDir.toString).isDir then
-    let dryRun := (← getEnvNonEmpty "ORB_PRIVD_MAC_TETHER_DRY_RUN") == some "1"
-    if !dryRun then
-      tearDownMacTetherState iface stateDir
-    else
-      for fname in ["wg.key", "peer.psk", "lease.json"] do
-        try IO.FS.removeFile (stateDir / fname) catch _ => pure ()
-      try IO.FS.removeDir stateDir catch _ => pure ()
+  let some uid := peer.uid | return (← replyError cfd "Missing peer credentials" 126)
+  let proof := (req.fieldStr? "release_proof").getD ""
+  if proof.length != 64 then return (← replyError cfd "Missing release credential" 126)
+  try MacTetherNetwork.deactivate reqId uid.toNat proof
+  catch e => return (← replyError cfd e.toString 126)
   let ts ← nowEpoch
   appendAuditLine cfg.auditLog <| JVal.obj #[
     ("ts", .uint64 ts),
@@ -1493,7 +1434,7 @@ def handleMacTetherDown (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (peer : Pee
     ("request_id", .str reqId),
     ("peer_uid", match peer.uid with | some u => .nat u.toNat | none => .null)
   ]
-  replyJson cfd <| JVal.obj #[("ok", .bool true), ("request_id", .str reqId), ("interface", .str iface)]
+  replyJson cfd <| JVal.obj #[("ok", .bool true), ("request_id", .str reqId)]
 
 def handleConnection (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) : IO Unit := do
   try
@@ -1538,10 +1479,12 @@ def handleConnection (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) : IO Unit := d
         handleUserFsOp cfd cfg peer req
       else if #["desktop_control_activate", "desktop_control_verify", "desktop_control_revoke"].contains action then
         handleDesktopControl cfd cfg peer req action
-      else if action == "mac_tether_up" then
+      else if action == "mac_tether_up_v2" then
         handleMacTetherUp cfd cfg peer req
-      else if action == "mac_tether_down" then
+      else if action == "mac_tether_down_v2" then
         handleMacTetherDown cfd cfg peer req
+      else if action == "mac_tether_up" || action == "mac_tether_down" then
+        replyError cfd "Network tethers require an updated sandboxed-mcp (lease routing v2)" 126
       else
         replyError cfd s!"Unknown action: {action}" 2
     let _ ← LeanSys.Posix.closeFd cfd
@@ -1632,6 +1575,10 @@ def runMain (args : List String) : IO UInt32 := do
       if rc2 != 0 then
         let _ ← chownGroup socketPath "orb-node"
   let cfg : PrivdConfig := { socketPath, groupName, apiUrl, apiToken, auditLog, hostLabel }
+  let _ ← IO.asTask (prio := .dedicated) do
+    repeat
+      try MacTetherNetwork.reap catch _ => pure ()
+      IO.sleep 2000
   IO.eprintln s!"orb-privd listening on {socketPath} (host={hostLabel})"
   while true do
     match (← LeanSys.Posix.tcpAcceptPoll lfd 1000) with

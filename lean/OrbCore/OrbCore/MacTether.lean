@@ -670,18 +670,14 @@ def listMacTetherRequests
       out := out.push (rowToMacTetherRecord rs[i]!)
     return out
 
-/-- Allocate the lowest unused `10.88.200.X` (`10 ≤ X ≤ 250`) verified by `LeanMesh.Kernel.overlayIpStep`. -/
-def allocateMacMeshOverlayIp? (st : CoreStore) (nowSec : UInt64) : IO (Option String) := do
-  let active ← listMacTetherRequests st none (some "approved") nowSec
-  let usedIps := active.map (·.overlayIp)
-  let macHubIp : UInt32 := 0x0A58C801 -- 10.88.200.1
-  for hostOctet in [10:251] do
-    let candIpU32 : UInt32 := 0x0A58C800 ||| hostOctet.toUInt32
-    let candStr := formatIpv4U32 candIpU32
-    if !usedIps.contains candStr then
-      if LeanMesh.Kernel.overlayIpStep 1 hostOctet.toUInt32 macHubIp candIpU32 32 32 == 1 then
-        return some candStr
-  return none
+/-- The ordered network lease pool. Admission and allocation share the same range. -/
+private def macMeshOverlayPool : Array String := Id.run do
+  let mut pool := #[]
+  for n in [10:251] do
+    let ip := 0x0A58C800 ||| n.toUInt32
+    if LeanMesh.Kernel.overlayIpStep 1 n.toUInt32 0x0A58C801 ip 32 32 == 1 then
+      pool := pool.push (formatIpv4U32 ip)
+  return pool
 
 /-- Only the server owner's missions may ask for the laptop: the mission must exist and be owned by an enabled
     administrator (an empty owner is pre-multi-user operator data, which no member can own).
@@ -807,7 +803,7 @@ private def approveMacTetherRequest
   let sealedPsk := if desktop then "" else ((body.fieldStr? "sealed_psk_b64").getD "").trimAscii.toString
   if !cur.agentKemPubkey.isEmpty && sealedPsk.isEmpty then
     return .error "`sealed_psk_b64` is required when `agent_kem_pubkey` is present"
-  let (macDirectEp, overlayIp) ← if desktop then pure ("", "") else do
+  let (macDirectEp, candidates) ← if desktop then pure ("", #[""]) else do
     let placement := ((← getMission? st cur.missionId).map (·.placementKind)).getD ""
     let remote := cur.isManagedVm || placement == "remote" || placement == "remote_node" ||
       (← OrbCore.RemoteDispatch.resolveMissionRemoteNode? st none cur.missionId).isSome
@@ -815,37 +811,33 @@ private def approveMacTetherRequest
     let field := if remote then "mac_wan_endpoint" else "mac_direct_endpoint"
     let macDirectEp := ((body.fieldStr? field).getD "").trimAscii.toString
     let reqOverlay := ((body.fieldStr? "overlay_ip").getD "").trimAscii.toString
-    let overlayIp ←
-      if !reqOverlay.isEmpty then
-        let some candU32 := parseIpv4U32? reqOverlay
-          | return .error s!"Invalid overlay_ip `{reqOverlay}`"
-        if LeanMesh.Kernel.overlayIpStep 1 2 0x0A58C801 candU32 32 32 != 1 then
-          return .error s!"overlay_ip `{reqOverlay}` rejected by LeanMesh.Kernel.overlayIpStep"
-        pure reqOverlay
-      else
-        match ← allocateMacMeshOverlayIp? st nowSec with
-        | some ip => pure ip
-        | none => return .error "No free overlay IPs remaining in 10.88.200.10..250"
-    pure (macDirectEp, overlayIp)
+    if !reqOverlay.isEmpty && !macMeshOverlayPool.contains reqOverlay then
+      return .error "Invalid requested overlay_ip"
+    pure (macDirectEp, if reqOverlay.isEmpty then macMeshOverlayPool else #[reqOverlay])
   let tokBytes ← match ← OrbNetLeaf.Crypto.randBytes 24 with
     | .ok b => pure b
     | .error e => return .error e
   let leaseToken := "tether1." ++ bytesToHexLower tokBytes
   let relayEp := if desktop then "" else (rt?.map (·.relayEndpoint)).getD cur.relayEndpoint
   let upd ← queryMissionsDb st
-    ("UPDATE mac_tether_requests SET " ++
+    ("WITH free(ip) AS MATERIALIZED (SELECT value FROM json_each(?11) " ++
+     "WHERE value='' OR NOT EXISTS (SELECT 1 FROM mac_tether_requests r WHERE r.state='approved' " ++
+     "AND r.overlay_ip=value AND (r.expires_at=0 OR r.expires_at>CAST(?13 AS INTEGER))) " ++
+     "ORDER BY key LIMIT 1) UPDATE mac_tether_requests SET " ++
      "effective_scope=?2, effective_target=?3, ttl_minutes=?4, session_scoped=?5, " ++
      "mac_wg_pubkey=?6, mac_kem_pubkey=?7, mac_direct_endpoint=?8, relay_endpoint=?9, " ++
-     "sealed_psk_b64=?10, overlay_ip=?11, lease_token=?12, state='approved', " ++
+     "sealed_psk_b64=?10, overlay_ip=(SELECT ip FROM free), lease_token=?12, state='approved', " ++
      "updated_at=?13, expires_at=?14 " ++
-     "WHERE id=?1 AND state='pending';")
+     "WHERE id=?1 AND state='pending' AND EXISTS (SELECT 1 FROM free) RETURNING id;")
     #[
       reqId, effScope, effTarget, toString ttlMins, if sessScoped then "1" else "0",
-      macWgPub, macKemPub, macDirectEp, relayEp, sealedPsk, overlayIp, leaseToken,
+      macWgPub, macKemPub, macDirectEp, relayEp, sealedPsk, renderCompact (.arr (candidates.map JVal.str)), leaseToken,
       toString nowSec, toString expiresAt
     ]
-  if let .error e := upd then
-    return .error e
+  match upd with
+  | .error e => return .error e
+  | .ok rows =>
+    if rows.size < 2 then return .error "Approval conflict: request changed or overlay address unavailable"
   syncMacTetherRelaySlots st rt? nowSec
   let _ ← bumpTetherGen rt?
   match ← getMacTetherRequest? st reqId nowSec with
@@ -1410,7 +1402,7 @@ def dispatchMacTetherRoutes?
       return tetherOk 200 r
     | .error "not_found" => return err 404 "not_found"
     | .error e =>
-      return err (if e.startsWith "Request is already" then 409 else if e.startsWith "Biometric JIT" then 403 else 400) e
+      return err (if e.startsWith "Request is already" || e.startsWith "Approval conflict:" then 409 else if e.startsWith "Biometric JIT" then 403 else 400) e
   | "POST", ["requests", rid, "deny"] =>
     match ← denyMacTetherRequest st rt? rid ((body.fieldStr? "reason").getD "") nowEpochSec with
     | .ok r =>
