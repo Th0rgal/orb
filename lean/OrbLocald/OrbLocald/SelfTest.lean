@@ -155,6 +155,52 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
   total := total + 1
   if (← assertTrue "core_accounts_antigravity_refusal_is_plain_and_a_router_token_is_not_a_grant" parkedOk) then
     passed := passed + 1
+
+  -- The launcher on a desktop (30 Nov, first live run): `agy` read this computer's own Google
+  -- login from the keyring over D-Bus and the relay refused it. Run the real launcher with a
+  -- desktop-like environment and a stand-in `agy` that reports what it sees and calls the relay
+  -- with a foreign token.
+  if !System.Platform.isOSX && !System.Platform.isWindows then
+    let dir := s!"{stateDir}/agy-launcher"
+    let home := s!"{dir}/home"
+    IO.FS.createDirAll home
+    discard <| OrbBin.PosixExt.chmod home 0o700
+    let probe := s!"{dir}/agy"
+    let report := s!"{dir}/report.json"
+    IO.FS.writeFile probe ("#!/usr/bin/env python3\n" ++
+      "import json, os, sys, urllib.request, urllib.error\n" ++
+      "keys = ['HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_CONFIG_HOME', 'ORB_NATIVE_ANTIGRAVITY_TOKEN']\n" ++
+      "out = {k: os.environ.get(k, '') for k in keys}\n" ++
+      "login = json.load(open(os.environ['HOME'] + '/.gemini/antigravity-cli/antigravity-oauth-token'))\n" ++
+      "out['login_is_grant'] = login['token']['access_token'].startswith('orb-agy-v1_')\n" ++
+      "req = urllib.request.Request(os.environ['CLOUD_CODE_URL'] + '/v1internal:loadCodeAssist', data=b'{}',\n" ++
+      "    headers={'Authorization': 'Bearer ya29.foreign'}, method='POST')\n" ++
+      "try:\n    urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10); out['status'] = 200\n" ++
+      "except urllib.error.HTTPError as e:\n    out['status'] = e.code; out['body'] = e.read().decode()\n" ++
+      "json.dump(out, open(sys.argv[1], 'w'))\n")
+    discard <| OrbBin.PosixExt.chmod probe 0o755
+    let ran ← IO.Process.output {
+      cmd := "python3", args := #["-I", "-c", OrbBin.HarnessProxy.antigravityRelayLauncher, probe, report]
+      env := #[("ORB_NATIVE_ANTIGRAVITY_TOKEN", some "orb-agy-v1_fixture-grant"),
+               ("CLOUD_CODE_URL", some "http://127.0.0.1:9/api/native/antigravity"),
+               ("ORB_NATIVE_ANTIGRAVITY_HOME", some home),
+               ("DBUS_SESSION_BUS_ADDRESS", some "unix:path=/run/user/1000/bus"),
+               ("XDG_RUNTIME_DIR", some "/run/user/1000"),
+               ("XDG_CONFIG_HOME", some "/home/someone/.config")] }
+    let seen := ((← (IO.FS.readFile report).toBaseIO).toOption.bind fun raw => (OrbBin.Json.parse raw).toOption)
+    let field := fun (k : String) => ((seen.bind (·.fieldStr? k)).getD "")
+    let launcherOk := ran.exitCode == 0 && seen.isSome &&
+      field "HOME" == home &&
+      field "XDG_RUNTIME_DIR" == s!"{home}/.orb-runtime" &&
+      field "DBUS_SESSION_BUS_ADDRESS" == s!"unix:path={home}/.orb-runtime/no-session-bus" &&
+      field "XDG_CONFIG_HOME" == s!"{home}/.config" &&
+      field "ORB_NATIVE_ANTIGRAVITY_TOKEN" == "" &&
+      (seen.bind (·.fieldBool? "login_is_grant")) == some false &&
+      (seen.bind (·.fieldNat? "status")) == some 403 &&
+      ((field "body").splitOn "orb_local_relay_refused").length > 1
+    total := total + 1
+    if (← assertTrue "core_accounts_antigravity_launcher_hides_desktop_keyring_and_names_relay_refusals" launcherOk) then
+      passed := passed + 1
   return (passed, total)
 
 private def runR7aInteractiveToolSlotChecks (assertTrue : String → Bool → IO Bool) : IO (Nat × Nat) := do
@@ -1964,9 +2010,10 @@ private def runLocalOpenCodeE2eChecks (validTok tmpStateDir : String) : IO (Nat 
     OrbBin.ClaudeControl.resolveOpenCodeModelForLocal (some "opencode/glm-5.3-flash-free") none #["opencode", "orbrouter"] #["opencode/glm-5.3-flash-free"] == some "opencode/glm-5.3-flash-free" &&
     -- Probe fallback: the first probed model belongs to `opencode`, the chain to `orbrouter`.
     OrbBin.ClaudeControl.resolveOpenCodeModelForLocal (some "builtin/smart") (some "opencode/glm-5.3-flash-free") #[] #["opencode/glm-5.3-flash-free", "orbrouter/builtin/smart"] == some "orbrouter/builtin/smart"
-  let ocArgs := OrbBin.ClaudeControl.buildOneShotHarnessArgs "opencode" "/plan - check flags" (some "orbrouter/builtin/fast") none (some "ses_prev") .bypassPermissions #["/tmp/a.png"]
+  let ocInv := OrbBin.ClaudeControl.buildOneShotHarnessInvocation "opencode" "/plan - check flags" (some "orbrouter/builtin/fast") none (some "ses_prev") .bypassPermissions #["/tmp/a.png"]
   let ocArgsOk :=
-    ocArgs == #["run", "--format", "json", "--auto", "--agent", "plan", "--model", "orbrouter/builtin/fast", "--session", "ses_prev", "--file", "/tmp/a.png", "--", "- check flags"]
+    ocInv.args == #["run", "--format", "json", "--auto", "--agent", "plan", "--model", "orbrouter/builtin/fast", "--session", "ses_prev", "--file", "/tmp/a.png"] &&
+    ocInv.stdinPrompt? == some "- check flags"
   let ocErrParsed := OrbBin.ClaudeControl.parseOneShotHarnessEvent "opencode" "{\"type\":\"error\",\"sessionID\":\"ses_err\",\"error\":{\"type\":\"provider.no-route\",\"message\":\"Model unavailable: builtin/fast\"}}"
   let ocErrOk := ocErrParsed.errorMsg? == some "Model unavailable: builtin/fast" && ocErrParsed.sessionId? == some "ses_err"
   let ocSubRes ← dispatchRpcCommand ocRef "local_bindings_subscribe" (.obj #[])

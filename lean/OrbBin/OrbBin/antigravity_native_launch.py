@@ -17,6 +17,18 @@ from urllib.parse import urlsplit
 MAX_BODY = 16 * 1024 * 1024
 
 
+def refuse(request, status, reason):
+    # A Google-style error body, so the CLI reports it instead of a generic HTML page. The
+    # marker tells Orb's decoder that Orb's relay refused, not Google (`antigravityOrbRefusal?`).
+    body = json.dumps({"error": {"code": status, "status": "ORB_RELAY_REFUSED",
+                                 "message": "orb_local_relay_refused: " + reason}}).encode()
+    request.send_response(status)
+    request.send_header("Content-Type", "application/json")
+    request.send_header("Content-Length", str(len(body)))
+    request.end_headers()
+    request.wfile.write(body)
+
+
 def read_body(request):
     encoding = request.headers.get("Transfer-Encoding", "").lower()
     if encoding == "chunked" and "Content-Length" not in request.headers:
@@ -53,14 +65,16 @@ def start_relay(core, grant):
             pass
 
         def do_POST(self):
-            if (not self.path.startswith("/v1internal:") or
-                    not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + nonce)):
-                self.send_error(403)
+            if not self.path.startswith("/v1internal:"):
+                refuse(self, 403, "not a Cloud Code call")
+                return
+            if not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + nonce):
+                refuse(self, 403, "the CLI did not use the mission login")
                 return
             try:
                 body = read_body(self)
             except (OSError, ValueError):
-                self.send_error(400)
+                refuse(self, 400, "unreadable request")
                 return
             connection = http.client.HTTPSConnection if core.scheme == "https" else http.client.HTTPConnection
             upstream = connection(core.hostname, core.port, timeout=180)
@@ -79,7 +93,7 @@ def start_relay(core, grant):
                     self.wfile.write(chunk)
             except (OSError, http.client.HTTPException):
                 if not started:
-                    self.send_error(502)
+                    refuse(self, 502, "Orb Core is unreachable")
             finally:
                 upstream.close()
 
@@ -120,6 +134,7 @@ def launch(argv):
     uid = os.geteuid()
     # Open each component relative to its parent, refusing links and shared homes.
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    home_fd = os.dup(directory)
     try:
         if os.fstat(directory).st_uid != uid:
             raise PermissionError("mission workspace owner differs")
@@ -147,10 +162,21 @@ def launch(argv):
         finally:
             with suppress(FileNotFoundError):
                 os.unlink(name, dir_fd=directory)
+        # On a desktop the CLI reads a login from the OS keyring (Secret Service over D-Bus)
+        # before the file above, so it would use the computer's own Google account. Give it no
+        # session bus (Go clients fall back to `$XDG_RUNTIME_DIR/bus`) and a config directory
+        # inside the private home, which the checks above showed is this user's and not a link.
+        for name in (".orb-runtime", ".config"):
+            with suppress(FileExistsError):
+                os.mkdir(name, 0o700, dir_fd=home_fd)
+        os.environ["XDG_RUNTIME_DIR"] = str(root / ".orb-runtime")
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + str(root / ".orb-runtime" / "no-session-bus")
+        os.environ["XDG_CONFIG_HOME"] = str(root / ".config")
         os.environ["HOME"] = str(root)
         os.execvp(argv[0], argv)
     finally:
         os.close(directory)
+        os.close(home_fd)
 
 
 try:

@@ -1273,12 +1273,22 @@ def runAllTests : IO UInt32 := do
   checkRetiredGroupIdentity
   runCodexMessageBoundaryTests
   let prompt := "--model is part of this prompt\nwith 'quotes' and a trailing newline\n"
-  assertEq "Antigravity delivers a flag-shaped prompt verbatim alongside model, effort and resume"
-    (OrbBin.ClaudeControl.buildOneShotHarnessArgs "antigravity" prompt (some "custom-model") (some "high") (some "session"))
-    #["--model", "custom-model", "--effort", "high", "--conversation", "session", "--dangerously-skip-permissions", "--output-format", "stream-json", "--print=" ++ prompt]
+  assertEq "Antigravity delivers a flag-shaped prompt verbatim on stdin alongside model, effort and resume"
+    (OrbBin.ClaudeControl.buildOneShotHarnessInvocation "antigravity" prompt (some "custom-model") (some "high") (some "session"))
+    { args := #["--model", "custom-model", "--effort", "high", "--conversation", "session", "--dangerously-skip-permissions", "--output-format", "stream-json"],
+      stdinPrompt? := some prompt }
   assertEq "Antigravity plan mode omits --dangerously-skip-permissions"
-    (OrbBin.ClaudeControl.buildOneShotHarnessArgs "antigravity" prompt (some "custom-model") none none .plan)
-    #["--model", "custom-model", "--output-format", "stream-json", "--print=" ++ prompt]
+    (OrbBin.ClaudeControl.buildOneShotHarnessInvocation "antigravity" prompt (some "custom-model") none none .plan)
+    { args := #["--model", "custom-model", "--output-format", "stream-json"], stdinPrompt? := some prompt }
+  -- 30 Nov 2026: a remote Antigravity turn failed with E2BIG ("Argument list too long") because
+  -- its prompt was one argv element. No harness that reads stdin may take the prompt as an argument.
+  let bigPrompt := String.join (List.replicate 20000 "line ünïcode -p --print=x\n")
+  assertTrue "regression prompt exceeds twice the 128 KiB exec argument limit" (bigPrompt.utf8ByteSize > 256 * 1024)
+  for harness in #["codex", "opencode", "antigravity", "grok", "pi"] do
+    let inv := OrbBin.ClaudeControl.buildOneShotHarnessInvocation harness bigPrompt (some "m") (some "high") (some "ses_1") .bypassPermissions #["/tmp/a.png"]
+    let argBytes := inv.args.foldl (fun n a => n + a.utf8ByteSize + 1) 0
+    assertTrue s!"{harness}: >256 KiB prompt travels on stdin; no argument exceeds 64 KiB and argv stays under 4 KiB"
+      (inv.stdinPrompt? == some bigPrompt && inv.args.all (·.utf8ByteSize ≤ 64 * 1024) && argBytes < 4096)
 
   let agEvent := OrbBin.ClaudeControl.parseOneShotHarnessEvent "antigravity"
   let sid := "a0d4056b-b8c8-476b-937e-e87917513ec0"
@@ -1319,6 +1329,20 @@ def runAllTests : IO UInt32 := do
   assertEq "The published verification diagnostic is still recognized"
     (verifyMessage.any OrbBin.ClaudeControl.isAntigravityVerificationError,
      OrbBin.ClaudeControl.isAntigravityVerificationError "Antigravity account quota reached (429 RESOURCE_EXHAUSTED).") (true, false)
+  -- 30 Nov: agy used this computer's keyring login, the local relay refused it, and the turn
+  -- said Google wanted the account verified. An Orb refusal is never a verification request.
+  let relayResult := fun (err : String) => (agEvent (renderCompact (.obj #[("event", .str "result"),
+    ("result", .obj #[("status", .str "ERROR"), ("error", .str err)])]))).errorMsg?
+  let oldRelay := "Eligibility check failed: request failed (code 403): HTML response \"Error response\". Please log out (/logout) and log back in (/login)."
+  let newRelay := "Eligibility check failed: request failed (code 403): orb_local_relay_refused: the CLI did not use the mission login"
+  let coreRefusal := "Eligibility check failed: request failed (code 503): {\"error\":\"native_vpn_route_required\"}"
+  assertEq "An Orb relay or Core refusal is named as Orb's, never as Google's verification request"
+    ([oldRelay, newRelay, coreRefusal].map fun e =>
+      ((relayResult e).any (fun m => m.contains "not a problem with the Google account" && !m.contains "verify"),
+       OrbBin.ClaudeControl.isAntigravityVerificationError e))
+    [(true, false), (true, false), (true, false)]
+  assertEq "Core's refusal names its code"
+    ((relayResult coreRefusal).any (·.contains "native_vpn_route_required")) true
   let authFailure := agEvent (renderCompact (.obj #[("event", .str "result"),
     ("result", .obj #[("status", .str "ERROR"), ("error", .str authLine)])]))
   assertEq "Structured Antigravity login failures use the same diagnostic" authFailure.errorMsg? authMessage
@@ -2131,6 +2155,30 @@ def runAllTests : IO UInt32 := do
   assertEq "sanitizeSpoolId? accepts UUIDs" (sanitizeSpoolId? "5a49ed7a-14cf-426c-a9e6-2e1cf346d7b7") (some "5a49ed7a-14cf-426c-a9e6-2e1cf346d7b7")
   assertEq "sanitizeSpoolId? rejects path traversal" (sanitizeSpoolId? "../escape") none
   assertEq "sanitizeSpoolId? rejects slashes" (sanitizeSpoolId? "a/b") none
+
+  -- A >256 KiB prompt reaches a locally launched harness on stdin, through both launch paths
+  -- (file-spooled and direct). Before the fix `exec` refused it with E2BIG.
+  for (label, spool?) in #[("spooled", some (tmpDir / "stdin-prompt-spool")), ("direct", none)] do
+    let capture := tmpDir / s!"agy-stdin-{label}"
+    let mock := tmpDir / s!"mock_agy_stdin_{label}.sh"
+    IO.FS.writeFile mock (
+      "#!/bin/sh\n" ++
+      s!"printf '%s' \"$*\" | wc -c > '{capture}.argbytes'\n" ++
+      s!"cat > '{capture}.tmp' && mv '{capture}.tmp' '{capture}'\n" ++
+      "printf '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\"}}\\n'\n")
+    let _ ← IO.Process.output { cmd := "chmod", args := #["+x", mock.toString] }
+    let stdinMgr ← newWarmHarnessManager spool?
+    let launched ← startHarnessTurn stdinMgr s!"m-stdin-{label}" "antigravity" mock.toString repoDir.toString bigPrompt
+      1 none none none .bypassPermissions "local" #[] {}
+    assertTrue s!"{label}: >256 KiB Antigravity prompt launches" launched.toOption.isSome
+    let mut waited := 0
+    while waited < 10000 && !(← capture.pathExists) do
+      IO.sleep 25
+      waited := waited + 25
+    let got ← IO.FS.readFile capture
+    assertTrue s!"{label}: harness reads the exact >256 KiB prompt on stdin" (got == bigPrompt)
+    let argBytes := (← IO.FS.readFile s!"{capture}.argbytes").trimAscii.toString.toNat?
+    assertTrue s!"{label}: the prompt is not an argument ({argBytes})" (argBytes.any (· < 4096))
 
   let spoolDir := tmpDir / "local-runs-spool"
   let gateFile := tmpDir / "reattach_live_gate"

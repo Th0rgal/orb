@@ -1174,8 +1174,9 @@ def prepareRemoteHarnessCommand
       "orb_pi_ext=\"$PI_CODING_AGENT_DIR/extensions/orb-extension/index.ts\"; "
     let rpcInner :=
       s!"sandboxed-node pi-rpc --provider orb --model {shellSingleQuote modelKey}{effArg}{planArg} --session \"$orb_pi_session\" --extension \"$orb_pi_ext\""
+    -- `pi -p` reads the piped prompt from stdin; it is never an argument (128 KiB exec limit).
     let cliFallback :=
-      s!"pi --mode json -p --provider orb --model {shellSingleQuote modelKey}{effArg}{planArg} --session \"$orb_pi_session\" --extension \"$orb_pi_ext\" \"$(cat)\""
+      s!"pi --mode json -p --provider orb --model {shellSingleQuote modelKey}{effArg}{planArg} --session \"$orb_pi_session\" --extension \"$orb_pi_ext\""
     let cmd :=
       wsPrefix ++ skillPrelude ++ fd3Prelude ++ piStagePrelude ++
       "command -v pi >/dev/null 2>&1 || { echo 'pi is not installed on this node' >&2; exit 127; }; " ++
@@ -1316,11 +1317,12 @@ def prepareRemoteHarnessCommand
       match resumeSid? with
       | some sid => s!" --resume {shellSingleQuote sid}"
       | none => s!" --session-id {shellSingleQuote freshSid}"
-    let inner := s!"grok --output-format streaming-json --always-approve --no-plan{modelArg}{sessArg} --cwd \"$PWD\" -p \"$(cat <&3)\""
+    -- The prompt is read from stdin, never passed as an argument (128 KiB exec limit).
+    let inner := s!"grok --output-format streaming-json --always-approve --no-plan{modelArg}{sessArg} --cwd \"$PWD\" --prompt-file /dev/stdin"
     let cmd :=
       wsPrefix ++ skillPrelude ++ fd3Prelude ++
       "command -v grok >/dev/null 2>&1 || { echo 'grok is not installed on this node' >&2; exit 127; }; " ++
-      wrapWithRemoteMcp "grok" inner
+      wrapWithRemoteMcp "grok" inner ++ " <&3"
     if !proxyBase.isEmpty then
       let pTok ← match ← mintMissionProxyToken store spec.missionId spec.ownerUserId (nowSec + 86400) with
         | .ok t => pure t
@@ -1344,12 +1346,12 @@ def prepareRemoteHarnessCommand
     let invocation := fun (chosenModel : String) => Id.run do
       let options := OrbBin.ClaudeControl.antigravityCliOptions chosenModel (some spec.modelEffort) resumeSid?
       let argv := String.intercalate " " (options.toList.map shellSingleQuote)
-      -- A sentinel preserves trailing newlines across shell command substitution.
       let goalSettings := include_str "antigravity_goal_settings.json"
       let goalFlags := if spec.goalDispatch?.isSome then " --settings " ++ shellSingleQuote goalSettings else ""
-      let inner := "agy " ++ argv ++ goalFlags ++ " --print=\"${agy_prompt%.}\""
-      return antigravityMcpCommand mcpRpcUrl? spec.goalDispatch?.isSome inner
-    let readPrompt := "agy_prompt=\"$(cat <&3 && printf .)\" || exit 1; "
+      -- `agy` reads a piped prompt from stdin in print mode: the prompt never becomes an
+      -- exec argument, which Linux caps at 128 KiB (docs/specs/harness-prompt-transport.md).
+      let inner := "agy " ++ argv ++ goalFlags
+      return antigravityMcpCommand mcpRpcUrl? spec.goalDispatch?.isSome inner ++ " <&3"
     let .ok bound? ← nativeMissionAccount? store spec.missionId | return .error "antigravity_binding_unavailable"
     let rollout ← NativeCanary.load
     let holder? ← NativeSharedWorkspace.holderFor? effNodeId
@@ -1428,7 +1430,7 @@ def prepareRemoteHarnessCommand
     if vpnSlot?.isSome && vpnEnvs.isEmpty then return .error "antigravity_vpn_relay_unconfigured"
     let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++
       "command -v agy >/dev/null 2>&1 || { echo 'agy is not installed on this node' >&2; exit 127; }; " ++
-      readPrompt ++ invocation spec.modelOverride
+      invocation spec.modelOverride
     let envs := skillEnvs ++ promptEnvs ++ mcpEnvs ++ vpnEnvs ++ #[("NO_COLOR", "1")]
     return .ok {
       command := cmd, envPairs := envs, proxyToken := "",

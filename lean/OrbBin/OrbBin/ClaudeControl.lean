@@ -1737,15 +1737,25 @@ def antigravityCliOptions (model : String) (effort? sessionId? : Option String)
   if skipPermissions then args := args.push "--dangerously-skip-permissions"
   return args ++ #["--output-format", "stream-json"]
 
-/-- Build CLI invocation `args` for non-Claude local harnesses (`codex`, `opencode`, `antigravity`, `grok`, `vibe`). -/
-def buildOneShotHarnessArgs
+/-- A one-shot CLI launch: its arguments, and the prompt it reads from standard input.
+    The prompt is never an argument for the harnesses that can read it from stdin: Linux caps
+    one exec argument at 128 KiB (`MAX_ARG_STRLEN`) and a turn prompt can be larger
+    (`docs/specs/harness-prompt-transport.md`). -/
+structure OneShotInvocation where
+  args         : Array String
+  stdinPrompt? : Option String := none
+  deriving Repr, BEq
+
+/-- Build the CLI invocation for non-Claude local harnesses (`codex`, `opencode`, `antigravity`,
+    `grok`, `pi`, `vibe`). Every harness except `vibe` and custom CLIs reads the prompt from stdin. -/
+def buildOneShotHarnessInvocation
     (harness : String)
     (prompt : String)
     (model? : Option String)
     (effort? : Option String)
     (sessionId? : Option String)
     (permissionMode : ClaudePermissionMode := .bypassPermissions)
-    (imagePaths : Array String := #[]) : Array String := Id.run do
+    (imagePaths : Array String := #[]) : OneShotInvocation := Id.run do
   let mdl? := model?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
   let eff? := effort?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
   let sid? := sessionId?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
@@ -1760,10 +1770,9 @@ def buildOneShotHarnessArgs
       let cleanImg := img.trimAscii.toString
       if !cleanImg.isEmpty then args := args ++ #["-i", cleanImg]
     if let some s := sid? then
-      args := args ++ #["resume", s] ++ bindFlagPromptArg "--" prompt
-    else
-      args := args ++ bindFlagPromptArg "--" prompt
-    return args
+      args := args ++ #["resume", s]
+    -- `-` reads the prompt from stdin.
+    return { args := args.push "-", stdinPrompt? := some prompt }
   else if harness == "opencode" then
     let mut args := #["run", "--format", "json", "--auto"]
     let trimmedPrompt := prompt.trimAscii.toString
@@ -1780,17 +1789,17 @@ def buildOneShotHarnessArgs
       if !cleanImg.isEmpty then
         args := args ++ #["--file", cleanImg]
     let delivered := if isPlanPrompt && trimmedPrompt.length > 6 then (trimmedPrompt.drop 6).trimAscii.toString else prompt
-    args := args ++ bindFlagPromptArg "--" delivered
-    return args
+    -- `opencode run` without a message argument reads it from stdin.
+    return { args, stdinPrompt? := some delivered }
   else if harness == "antigravity" then
-    return (antigravityCliOptions (mdl?.getD "") eff? sid? (skipPermissions := permissionMode != .plan)) ++
-      bindFlagPromptArg "--print=" prompt
+    -- `agy` runs a piped prompt in print mode; `--print=` would put it in argv.
+    return { args := antigravityCliOptions (mdl?.getD "") eff? sid? (skipPermissions := permissionMode != .plan),
+             stdinPrompt? := some prompt }
   else if harness == "grok" then
     let mut args := #["--always-approve", "--no-plan", "--output-format", "streaming-json"]
     if let some m := mdl? then args := args ++ #["--model", m]
     if let some s := sid? then args := args ++ #["--resume", s]
-    args := args ++ bindFlagPromptArg "-p" prompt
-    return args
+    return { args := args ++ #["--prompt-file", "/dev/stdin"], stdinPrompt? := some prompt }
   else if harness == "pi" then
     let mut args := #["--mode", "json", "-p"]
     if let some m := mdl? then
@@ -1805,11 +1814,24 @@ def buildOneShotHarnessArgs
     for img in imagePaths do
       let cleanImg := img.trimAscii.toString
       if !cleanImg.isEmpty then args := args.push s!"@{cleanImg}"
-    args := args.push prompt
-    return args
+    -- `pi -p` prepends piped stdin to the message.
+    return { args, stdinPrompt? := some prompt }
   else
-    -- `vibe` or custom CLI
-    return bindFlagPromptArg "--prompt" prompt
+    -- `vibe` or custom CLI. `vibe -p` reopens `/dev/tty` after reading stdin, which a headless
+    -- run does not have, so its prompt stays an argument.
+    return { args := bindFlagPromptArg "--prompt" prompt }
+
+/-- Private (`0600`, `mkstemp`) file holding a one-shot prompt; the launch shell opens it as
+    stdin and unlinks it before starting the harness. -/
+def writeOneShotPromptFile (prompt : String) : IO System.FilePath := do
+  let (h, path) ← IO.FS.createTempFile
+  try
+    h.write prompt.toUTF8
+    h.flush
+  catch e =>
+    discard <| (IO.FS.removeFile path).toBaseIO
+    throw e
+  return path
 
 /-- Where a spooled one-shot run keeps its stderr: next to its `<id>.jsonl` spool. -/
 def oneShotStderrPath (spoolPath : String) : String :=
@@ -1936,21 +1958,41 @@ def isAntigravityQuotaError (diagnostic : String) : Bool :=
   lower.contains "quota_exhausted" ||
   (lower.contains "429" && (lower.contains "quota" || lower.contains "rate limit"))
 
+/-- Orb, not Google, refused one of `agy`'s calls: the loopback relay of
+    `antigravity_native_launch.py` (its `orb_local_relay_refused` marker, or Python's default
+    `Error response` page from relays before the marker), or Core's native gateway (its
+    `native_*` codes). Such a refusal says nothing about the Google account, so it is never
+    read as a verification request or a quota hit. -/
+def antigravityOrbRefusal? (diagnostic : String) : Option String :=
+  let lower := diagnostic.toLower
+  let coreCodes := ["invalid_native_grant", "native_vpn_route_required", "native_transport_unavailable",
+    "native_model_mismatch", "native_account_unavailable", "native_mission_unavailable",
+    "native_upstream_unavailable", "native_owner_unavailable"]
+  -- The decoder may see the text JSON-escaped, so the two words of the HTML page are matched apart.
+  if lower.contains "orb_local_relay_refused" || (lower.contains "html response" && lower.contains "error response") then
+    some ("Orb's local Antigravity relay refused agy's request: agy did not use the login Orb gave it " ++
+      "(it can pick up this computer's own Google sign-in). This is not a problem with the Google account; update Orb and retry.")
+  else match coreCodes.find? (fun c => lower.contains c) with
+    | some code => some s!"Orb Core refused this Antigravity request ({code}). This is not a problem with the Google account; retry, and check the account's VPN route in Inference if it persists."
+    | none => none
+
 /-- Google refuses the account until its owner completes a verification in a browser
     (`Eligibility check failed: Your current account is not eligible for Antigravity. Verify your
     account to continue.`). Also matches the published diagnostic, which is what Core sees after
     the transcript decoder. -/
 def isAntigravityVerificationError (diagnostic : String) : Bool :=
   let lower := diagnostic.toLower
-  lower.contains "not eligible for antigravity" || lower.contains "eligibility check failed" ||
-  lower.contains "verify this antigravity account"
+  (antigravityOrbRefusal? diagnostic).isNone &&
+  (lower.contains "not eligible for antigravity" || lower.contains "eligibility check failed" ||
+   lower.contains "verify this antigravity account")
 
 /-- Publish a stable account diagnostic without echoing Google account identifiers or OAuth URLs. -/
 def antigravityAccountError? (diagnostic : String) : Option String :=
   let lower := diagnostic.toLower
   let denied := lower.contains "permission_denied" || lower.contains "403 forbidden" ||
     lower.contains "http 403" || lower.contains "status code 403"
-  if denied && ["terms of service", "terms acceptance", "tos_violation"].any (fun marker => lower.contains marker) then
+  if let some refusal := antigravityOrbRefusal? diagnostic then some refusal
+  else if denied && ["terms of service", "terms acceptance", "tos_violation"].any (fun marker => lower.contains marker) then
     some "Google denied this Antigravity request and cited its terms of service. Review the account status with Google."
   else if denied then
     some "Google denied this Antigravity request. Check the account’s access to the selected model."
@@ -2970,7 +3012,8 @@ def startHarnessTurn
           pure firstChoice
       else
         pure model?
-    let baseArgs := buildOneShotHarnessArgs harness prompt resolvedModel? effort? effSid? permissionMode imagePaths
+    let invocation := buildOneShotHarnessInvocation harness prompt resolvedModel? effort? effSid? permissionMode imagePaths
+    let baseArgs := invocation.args
     -- Extra arguments go right after the subcommand (`codex exec -c ...`).
     let cliArgs :=
       if extraArgs.isEmpty || baseArgs.isEmpty then baseArgs
@@ -3048,6 +3091,20 @@ def startHarnessTurn
         finishTurn sp code none
       return .ok (← stRef.get)
 
+    -- The prompt reaches the harness on stdin through a private file the launch shell opens
+    -- and unlinks; it is never an exec argument (`docs/specs/harness-prompt-transport.md`).
+    let promptFile ← match invocation.stdinPrompt? with
+      | none => pure ""
+      | some p => match ← (writeOneShotPromptFile p).toBaseIO with
+        | .ok path => pure path.toString
+        | .error e =>
+          stRef.modify fun s => { s with done := true, exitCode? := some 1, error? := some s!"{e}" }
+          return .error s!"Failed to stage the {harness} prompt: {e}"
+    let dropPromptFile : IO Unit :=
+      unless promptFile.isEmpty do discard <| (IO.FS.removeFile promptFile).toBaseIO
+    let stdinFromPromptFile (ref : String) : String :=
+      s!"if [ -n \"{ref}\" ]; then exec 0<\"{ref}\"; rm -f -- \"{ref}\"; fi; "
+
     if let (some spoolDir, some safeId) := (mgr.spoolDir?, sanitizeSpoolId? id) then
       let spoolPrepared ← (do
         IO.FS.createDirAll spoolDir
@@ -3060,11 +3117,14 @@ def startHarnessTurn
         pure (spoolPath, exitPath, spoolHandle)).toBaseIO
       if let .ok (spoolPath, exitPath, spoolHandle) := spoolPrepared then
         let shScript :=
-          "spool=\"$2\"; exitf=\"$3\"; errf=\"$4\"; if cd \"$1\"; then shift 4; (umask 077; : > \"$errf\"); \"$@\" >> \"$spool\" 2>> \"$errf\"; ec=$?; else ec=$?; fi; printf '%s\\n' \"$ec\" > \"$exitf.tmp\" && mv -f \"$exitf.tmp\" \"$exitf\"; exit \"$ec\""
+          stdinFromPromptFile "$4" ++
+          "spool=\"$2\"; exitf=\"$3\"; errf=\"$5\"; if cd \"$1\"; then shift 5; (umask 077; : > \"$errf\"); \"$@\" >> \"$spool\" 2>> \"$errf\"; ec=$?; else ec=$?; fi; printf '%s\\n' \"$ec\" > \"$exitf.tmp\" && mv -f \"$exitf.tmp\" \"$exitf\"; exit \"$ec\""
         let errPath := oneShotStderrPath spoolPath.toString
-        let shArgs := #["-c", shScript, "sh", effectiveCwd, spoolPath.toString, exitPath.toString, errPath, actualBin] ++ cliArgs
+        let shArgs := #["-c", shScript, "sh", effectiveCwd, spoolPath.toString, exitPath.toString, promptFile, errPath,
+          actualBin] ++ cliArgs
         let spawned ← match ← (spawnRegistered (spawnPgrp "/bin/sh" shArgs envStrs (pipeStdin := false) (nullStdio := true) (pipeStdout := false))).toBaseIO with
           | .error e =>
+            dropPromptFile
             stRef.modify fun s => { s with done := true, exitCode? := some 1, error? := some s!"{e}" }
             return .error s!"Failed to start {harness}: {e}"
           | .ok sp => pure sp
@@ -3094,10 +3154,11 @@ def startHarnessTurn
 
     -- Keep stderr (otherwise discarded) in a private mkstemp file for the failure message.
     let (_, errFp) ← IO.FS.createTempFile
-    let shArgs := #["-c", "f=\"$1\"; shift; cd \"$1\" && shift && exec \"$@\" 2>\"$f\"", "sh", errFp.toString,
-      effectiveCwd, actualBin] ++ cliArgs
+    let shArgs := #["-c", stdinFromPromptFile "$2" ++ "f=\"$3\"; cd \"$1\" && shift 3 && exec \"$@\" 2>\"$f\"", "sh",
+      effectiveCwd, promptFile, errFp.toString, actualBin] ++ cliArgs
     let spawned ← match ← (spawnRegistered (spawnPgrp "/bin/sh" shArgs envStrs (pipeStdin := false) (nullStdio := true) (pipeStdout := true))).toBaseIO with
       | .error e =>
+        dropPromptFile
         stRef.modify fun s => { s with done := true, exitCode? := some 1, error? := some s!"{e}" }
         return .error s!"Failed to start {harness}: {e}"
       | .ok sp => pure sp

@@ -329,6 +329,48 @@ def run : IO Unit := do
          piMcpUrl == "https://orbcore.thomas.md/api/mcp/rpc" &&
          !piModelsB64.isEmpty && !piExtB64.isEmpty &&
          OrbCore.Skills.nativeDirectory "pi" == ".pi/skills")
+      -- 30 Nov 2026: a remote Antigravity turn exited 126 with "agy: Argument list too long"
+      -- because its prompt became one exec argument (Linux caps one at 128 KiB). Every remote
+      -- harness must take a >256 KiB prompt on stdin: run each real command against stub CLIs.
+      let bigPrompt := String.join (List.replicate 20000 "line ünïcode -p --print=x\n")
+      let stubBin := s!"{root}/argv-stubs"
+      let captureDir := s!"{root}/argv-captures"
+      IO.FS.createDirAll stubBin
+      IO.FS.createDirAll captureDir
+      let stub :=
+        "#!/bin/sh\nn=$(basename \"$0\")\n" ++
+        "printf '%s' \"$*\" | wc -c > \"$CAPTURE_DIR/$n.argbytes\"\n" ++
+        "pf=; prev=; for a do [ \"$prev\" = --prompt-file ] && pf=$a; prev=$a; done\n" ++
+        "if [ -n \"$pf\" ]; then cat \"$pf\"; else cat; fi > \"$CAPTURE_DIR/$n.prompt\"\n"
+      for cli in #["agy", "grok", "pi", "codex", "claude", "opencode"] do
+        IO.FS.writeFile s!"{stubBin}/{cli}" stub
+      -- Probes fail, so OpenCode and Pi take their CLI fallbacks (the paths that read stdin).
+      IO.FS.writeFile s!"{stubBin}/sandboxed-node" "#!/bin/sh\nexit 1\n"
+      discard <| IO.Process.output { cmd := "chmod", args := #["-R", "755", stubBin] }
+      let mcpLauncher ← System.FilePath.pathExists "/usr/local/bin/sandboxed-mcp"
+      for (backend, cli) in #[("antigravity", "agy"), ("grok", "grok"), ("pi", "pi"), ("codex", "codex"),
+          ("claudecode", "claude"), ("opencode", "opencode")] do
+        for goal in (if backend == "antigravity" then #[false, true] else #[false]) do
+          let .ok prep ← prepareRemoteHarnessCommand store none none sup root "uruk" s!"j-big-{backend}"
+              { mkSpec backend goal with prompt := bigPrompt, resumeSessionId? := some "ses_resume" } nowSec
+            | throw (IO.userError s!"prepare {backend} with a large prompt failed")
+          assertTrue s!"{backend}: the >256 KiB prompt stays out of the 64 KiB-bounded command and every env entry is under 128 KiB"
+            (prep.command.utf8ByteSize < 64 * 1024 &&
+             prep.envPairs.all (fun (k, v) => k.utf8ByteSize + 1 + v.utf8ByteSize < 128 * 1024))
+          -- Grok always goes through `sandboxed-mcp launch` when the host has one.
+          if backend == "grok" && mcpLauncher then continue
+          discard <| (IO.FS.removeFile s!"{captureDir}/{cli}.prompt").toBaseIO
+          let home := s!"{root}/argv-home-{backend}"
+          IO.FS.createDirAll home
+          let out ← IO.Process.output {
+            cmd := "/bin/bash", args := #["-c", prep.command], cwd := some root
+            env := (prep.envPairs.map fun (k, v) => (k, some v)) ++ #[
+              ("PATH", some s!"{stubBin}:/usr/bin:/bin"), ("HOME", some home), ("CAPTURE_DIR", some captureDir)]
+          }
+          let got ← IO.FS.readFile s!"{captureDir}/{cli}.prompt"
+          let argBytes := (← IO.FS.readFile s!"{captureDir}/{cli}.argbytes").trimAscii.toString.toNat?
+          assertTrue s!"{backend} (goal={goal}): the exact >256 KiB prompt arrives on stdin and argv stays small: exit {out.exitCode} {out.stderr}"
+            (out.exitCode == 0 && got == bigPrompt && argBytes.any (· < 8192))
       -- No effort set on the mission: every harness that takes one launches at the shared default.
       let .ok cxHighPrep ← prepareRemoteHarnessCommand store none none sup root "uruk" "j-cx-high"
           { mkSpec "codex" with modelEffort := "high" } nowSec
