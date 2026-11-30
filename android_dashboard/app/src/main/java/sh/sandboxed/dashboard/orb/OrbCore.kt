@@ -236,6 +236,12 @@ object OrbJSON {
     }
 }
 
+data class ClientPlacementDevice(val id: String?, val label: String?)
+
+const val CLIENT_DEVICE_TAG = "client-device:"
+const val CLIENT_DEVICE_LABEL_TAG = "client-device-label:"
+const val ANOTHER_DEVICE_LABEL = "Another device"
+
 @Immutable
 data class OrbRow(
     val id: String,
@@ -272,6 +278,32 @@ data class OrbRow(
         }
         return str("origin") == "orb-client" ||
             OrbJSON.strList(raw, "tags").contains("placement:client")
+    }
+
+    /** The device that runs a client-placed mission (docs/client-placement-device.md); null on a server. */
+    fun clientPlacementDevice(): ClientPlacementDevice? {
+        if (!isClientPlacement()) return null
+        val tags = OrbJSON.strList(raw, "tags")
+        fun tag(prefix: String) = tags.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix)?.trim()?.takeIf { it.isNotEmpty() }
+        val pk = str("placement_kind")?.trim() ?: ""
+        val id = pk.takeIf { it.startsWith("client:") }?.removePrefix("client:")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: tag(CLIENT_DEVICE_TAG)
+        return ClientPlacementDevice(id, tag(CLIENT_DEVICE_LABEL_TAG))
+    }
+
+    /** Runs here when this device holds its local binding or Core recorded this device's machine id. */
+    fun isOnThisDevice(thisDeviceId: String?, hasLocalBinding: Boolean): Boolean {
+        if (hasLocalBinding) return true
+        val id = clientPlacementDevice()?.id ?: return false
+        val mine = thisDeviceId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        return id.equals(mine, ignoreCase = true)
+    }
+
+    /** "This phone", the other device's label, or null for a mission on a server. */
+    fun clientMachineLabel(thisDeviceId: String?, hasLocalBinding: Boolean, thisDeviceLabel: String = "This phone"): String? {
+        if (isOnThisDevice(thisDeviceId, hasLocalBinding)) return thisDeviceLabel
+        val device = clientPlacementDevice() ?: return null
+        return device.label ?: ANOTHER_DEVICE_LABEL
     }
 
     fun supersededSuccessorId(): String? =

@@ -195,6 +195,10 @@ object OrbSideSystem {
         }
     }
 
+    /** How other devices name this phone for missions it runs (docs/client-placement-device.md). */
+    fun deviceLabel(model: String?): String =
+        model?.filter { it >= ' ' && it != '\u007F' }?.trim()?.take(64)?.takeIf { it.isNotEmpty() } ?: "Phone"
+
     suspend fun launchLocalMission(
         core: OrbCore,
         projectSlug: String,
@@ -235,7 +239,7 @@ object OrbSideSystem {
             .put("title", title.ifBlank { prompt.lineSequence().firstOrNull()?.take(72) ?: "Local mission" })
             .put("project", slug)
             .put("prompt", prompt)
-            .put("tags", JSONArray())
+            .put("tags", JSONArray().put(CLIENT_DEVICE_LABEL_TAG + deviceLabel(android.os.Build.MODEL)))
 
         val connObj = JSONObject()
             .put("api_url", core.baseURL)

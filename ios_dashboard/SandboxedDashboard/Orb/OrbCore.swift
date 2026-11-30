@@ -314,6 +314,43 @@ struct OrbRow: Identifiable, Hashable, Sendable {
         return value["origin"].text == "orb-client"
             || value["tags"].items.map(\.text).contains("placement:client")
     }
+    static let clientDeviceTag = "client-device:"
+    static let clientDeviceLabelTag = "client-device-label:"
+    static let anotherDeviceLabel = "Another device"
+
+    /// The device that runs a client-placed mission (docs/client-placement-device.md); nil on a server.
+    static func clientPlacementDevice(_ value: OrbJSON) -> (id: String?, label: String?)? {
+        guard isClientPlacement(value) else { return nil }
+        let tags = value["tags"].items.map(\.text)
+        func tag(_ prefix: String) -> String? {
+            guard let t = tags.first(where: { $0.hasPrefix(prefix) }) else { return nil }
+            let v = t.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
+            return v.isEmpty ? nil : v
+        }
+        let pk = value["placement_kind"].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var id: String?
+        if pk.hasPrefix("client:") {
+            let v = pk.dropFirst(7).trimmingCharacters(in: .whitespacesAndNewlines)
+            id = v.isEmpty ? nil : v
+        }
+        return (id ?? tag(clientDeviceTag), tag(clientDeviceLabelTag))
+    }
+
+    /// Runs here when this device holds its local binding or Core recorded this device's machine id.
+    static func isOnThisDevice(_ value: OrbJSON, thisDeviceId: String?, hasLocalBinding: Bool) -> Bool {
+        if hasLocalBinding { return true }
+        guard let id = clientPlacementDevice(value)?.id,
+              let mine = thisDeviceId?.trimmingCharacters(in: .whitespacesAndNewlines), !mine.isEmpty else { return false }
+        return id.lowercased() == mine.lowercased()
+    }
+
+    /// "This iPhone", the other device's label, or nil for a mission on a server.
+    static func clientMachineLabel(_ value: OrbJSON, thisDeviceId: String?, hasLocalBinding: Bool, thisDeviceLabel: String = "This iPhone") -> String? {
+        if isOnThisDevice(value, thisDeviceId: thisDeviceId, hasLocalBinding: hasLocalBinding) { return thisDeviceLabel }
+        guard let device = clientPlacementDevice(value) else { return nil }
+        return device.label ?? anotherDeviceLabel
+    }
+
     static func hasTypedSuperseded(_ value: OrbJSON) -> Bool {
         let st = value["status"].text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if st == "superseded" { return true }

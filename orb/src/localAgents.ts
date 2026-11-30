@@ -15,6 +15,7 @@ import { createSignal } from "solid-js";
 import { scanMentions, type AttachChip } from "./attach";
 import { api, getApiUrl, getJwt, isConnected, listProjectFiles, readProjectFile } from "./api";
 import { classifyConflictError } from "./conflictClassification";
+import { CLIENT_DEVICE_LABEL_TAG } from "./missionTree";
 
 function savedLocalFailures(): Record<string,string> {
   return readJson<Record<string,string>>("orb.localFailures", {}, isRecord);
@@ -702,6 +703,8 @@ export async function startLocalOrigin(request: Omit<StartLocal,"id">, draft: {k
  if (normalizedModel && normalizedModel !== request.model) request = { ...request, model: normalizedModel };
  if(request.harness==='codex'){await Promise.all([requireCyberSupport(),requireLocalCyber(invoke)]);}
  await import("./localWakeups").then(m=>m.replayLocalWakeupStops());
+ // How other devices name this computer (docs/client-placement-device.md).
+ draft={...draft,tags:[...draft.tags,CLIENT_DEVICE_LABEL_TAG+(/Mac/.test(navigator.userAgent)?"Mac":"Linux computer")]};
  let mission:import("./api").Mission;
  try{mission=await invoke("local_origin_launch",{request:{...request,id:"",session_id:null,image_paths:request.imagePaths??[],...(request.permissionMode?{permission_mode:request.permissionMode}:{}),...(request.worktreeMode?{worktree_mode:request.worktreeMode}:{}),...(request.accountSource==="core"?{account_source:"core"}:{})},draft,connection:{api_url:getApiUrl(),token:getJwt()}}) as import("./api").Mission;}
  catch(error){if(/unknown command|command .*not found/i.test(String(error)))throw new Error("Update Orb desktop to enable local launches with offline support. Your draft is kept.");throw error;}

@@ -17,9 +17,8 @@ export function isOptimisticMissionId(id: string | null | undefined): boolean {
  * list a cache writes; anything else (including non-objects) is kept.
  */
 export function isEphemeralMissionRow(row: unknown): boolean {
-  if (!row || typeof row !== "object" || Array.isArray(row)) return false;
-  const { id, orb_placeholder } = row as { id?: unknown; orb_placeholder?: unknown };
-  return (typeof id === "string" && isOptimisticMissionId(id)) || orb_placeholder === true;
+  const r = row as { id?: unknown; orb_placeholder?: unknown } | null;
+  return typeof r?.id === "string" && isOptimisticMissionId(r.id) || r?.orb_placeholder === true;
 }
 
 /** The rows a persistent cache may hold. Returns the same array when nothing is dropped. */

@@ -29,6 +29,7 @@ import { NativeInteraction } from "../NativeInteraction";
 import { imagePrompt, stageLocalImages, stageRemoteImages, type DraftImage } from "../imageAttachments";
 import { ErrorToast } from "../toast";
 import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
+import { missionClientLabel } from "../thisDevice";
 import { chipToAttachment, loadAttachItems, mentionedChips, type AttachChip } from "../attach";
 import { shallowEqual } from "../poll";
 import { Show, Suspense, batch, createMemo, createSignal, createEffect, lazy, on, onCleanup, onMount, untrack } from "solid-js";
@@ -373,13 +374,13 @@ function MissionDock(p: {
           when={!participant()}
           fallback={
             <span class="under-loc">
-              <Show when={p.destination !== "Core" && p.destination !== "This computer"} fallback={<Ic.LaptopIcon size={13} />}><Ic.CloudIcon /></Show>
+              <Show when={p.destination !== "Core" && p.destination !== "This computer" && !isClientPlacement(p.mission)} fallback={<Ic.LaptopIcon size={13} />}><Ic.CloudIcon /></Show>
               {p.destination}
             </span>
           }
         >
           <button class="under-loc fork-trigger" title="Change machine…" aria-label="Change machine" aria-haspopup="menu" aria-expanded={machineOpen()} disabled={!p.mission} onPointerEnter={() => p.mission && preloadMachineDestinations(p.mission.id)} onFocus={() => p.mission && preloadMachineDestinations(p.mission.id)} onClick={() => { setForkOpen(false); setMachineOpen(!machineOpen()); }}>
-            <Show when={p.destination !== "Core" && p.destination !== "This computer"} fallback={<Ic.LaptopIcon size={13} />}><Ic.CloudIcon /></Show>
+            <Show when={p.destination !== "Core" && p.destination !== "This computer" && !isClientPlacement(p.mission)} fallback={<Ic.LaptopIcon size={13} />}><Ic.CloudIcon /></Show>
             {p.destination} <Ic.ChevronDown size={10} />
           </button>
           <Show when={machineOpen() && p.mission}>{m => <ChangeMachine mission={m()} choices={harnessChoices()} choicesFor={machine => harnessChoices(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onDestination={machine => { if (machine.kind === "client") void refreshLocalAgents(false); else void refreshNodeAntigravityModels(machine.kind === "node" ? machine.id : "core"); }} onClose={() => setMachineOpen(false)} onMoved={mission => p.onMission?.(mission)} />}</Show>
@@ -1566,7 +1567,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
         }
       }
       if (!localBinding(sendMission)) {
-        setSendError("This session runs on the computer that started it. Your draft is kept.");
+        const device = missionClientLabel(mission());
+        setSendError(`This session runs on ${device && device !== "This computer" ? device : "the device that started it"}. Open Orb there to continue. Your draft is kept.`);
         return false;
       }
       const project = mission()?.project;

@@ -234,14 +234,13 @@ function evictMemoryTranscripts(): PersistedTranscriptRecord[] {
 function persistableSidebar<TMission, TProject>(
   record: PersistedSidebarPayload<TMission, TProject>,
 ): PersistedSidebarPayload<TMission, TProject> {
-  const projectMissions = record.projectMissions
-    ? Object.fromEntries(Object.entries(record.projectMissions).map(([slug, rows]) => [slug, Array.isArray(rows) ? persistableMissionRows(rows) : rows]))
-    : record.projectMissions;
+  const rows = <T>(list: T[] | undefined): T[] => (Array.isArray(list) ? persistableMissionRows(list) : []);
+  const projects = record.projectMissions;
   return {
     ...record,
-    missions: persistableMissionRows(record.missions),
-    completedMissions: Array.isArray(record.completedMissions) ? persistableMissionRows(record.completedMissions) : [],
-    projectMissions,
+    missions: rows(record.missions),
+    completedMissions: rows(record.completedMissions),
+    projectMissions: projects && Object.fromEntries(Object.keys(projects).map((slug) => [slug, rows(projects[slug])])),
   };
 }
 

@@ -4433,7 +4433,9 @@ private def syncLocalOriginToCore (stRef : IO.Ref LocaldState) (missionId : Stri
     let st ← stRef.get
     let runUuid := row.runId
     let cleanFolder := ((row.folder.getD "").trimAscii.toString.dropWhile (· == '/')).dropEndWhile (· == '/') |>.toString
-    let folderTags := row.tags.filter (fun t => t.startsWith "orb-folder:" && t.length ≤ 1024)
+    -- Folder tags and the device label other clients show (`docs/client-placement-device.md`).
+    let folderTags := row.tags.filter (fun t =>
+      (t.startsWith "orb-folder:" && t.length ≤ 1024) || (t.startsWith "client-device-label:" && t.length ≤ 128))
     let validEffort? : Option String :=
       match row.modelEffort with
       | none => none

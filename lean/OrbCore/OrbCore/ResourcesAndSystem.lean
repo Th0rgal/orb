@@ -98,6 +98,21 @@ def localOriginMissionUpsertSql : String :=
          "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?11, 'orb-client', 1, ?12, ?13, 'writer', 'client', ?14, '00000000-0000-0000-0000-000000000000') " ++
          "ON CONFLICT(id) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at, history_json=excluded.history_json, state_revision=missions.state_revision+1;"
 
+/-- Tags of a mission started on a client: the client's machine id, so other clients
+    do not show it as their own, and the device label it sent
+    (`docs/client-placement-device.md`). -/
+def localOriginTagsJson (clientId : String) (originTags : Array JVal) : String :=
+  let pfx := "client-device-label:"
+  let label? := (originTags.filterMap (·.asStr?)).findSome? fun t =>
+    if t.startsWith pfx then
+      let clean := String.ofList (((t.drop pfx.length).toString.toList.filter
+        (fun c => c.toNat ≥ 0x20 && c.toNat != 0x7F)).take 64)
+      let clean := clean.trimAscii.toString
+      if clean.isEmpty then none else some clean
+    else none
+  let base : Array JVal := #[.str "pr-writer", .str "placement:client", .str s!"client-device:{clientId}"]
+  renderCompact (.arr (match label? with | some l => base.push (.str s!"{pfx}{l}") | none => base))
+
 private def hasMultipleActiveUsers (st : CoreStore) : IO Bool := do
   match ← execParamQuery st.missionsDb "SELECT COUNT(*) FROM users WHERE disabled=0;" #[] with
   | .ok rows => return (((rows[1]?.bind (·[0]?)).bind String.toNat?).getD 0) > 1
@@ -2975,7 +2990,7 @@ def dispatchResourcesAndSystemRoute
       let histItems : Array JVal :=
         #[.obj #[("role", .str "user"), ("content", .str prompt)]] ++
         (if text.trimAscii.toString.isEmpty then #[] else #[.obj #[("role", .str "assistant"), ("content", .str text)]])
-      let tagsJson := "[\"pr-writer\",\"placement:client\"]"
+      let tagsJson := localOriginTagsJson clientId ((origJv.fieldArr? "tags").getD #[])
       if let .error e ← execParamStmt store.missionsDb localOriginMissionUpsertSql
           #[mid, title, stStr, backend, modelStr, effStr, cwd, proj, folder, createdIso, nowIso, tagsJson, renderCompact (.arr histItems), callerUserId] then
         return some (jsonErr 500 s!"local mission not stored: {e}")

@@ -71,6 +71,7 @@ import type { ApprovalConfirmationPrompt } from "./tree/moves";
 const ApprovalTransferDialog = lazy(() => import("./ApprovalTransferDialog"));
 // Version-skew note (docs/specs/version-skew.md): not needed to paint, so kept out of startup JS.
 const BuildSkewNotice = lazy(() => import("./BuildSkewNotice").then(m => ({ default: m.BuildSkewNotice })));
+import { runsOnThisDevice } from "./thisDevice";
 import { rememberLaunch, recalledLaunch, missionDestination, nativeLaunchWarning, launchDeadline, launchRefusal, isAdministrationNode, remoteLaunchPreflight, remoteGoalPreflight, remoteHarnessSupport, remoteLaunchUnconfirmed, missionGoal, type LaunchReceipt, type LaunchRefusal, type RemoteSupport } from "./missionLaunch";
 import { goalDraft, goalPrompt, planObjective, missionTitle, displayTitle, EMPTY_GOAL_ERROR, remoteGoalSupport, REMOTE_GOAL_UNSUPPORTED } from "./goal";
 import { chipToAttachment, type AttachChip } from "./attach";
@@ -1015,14 +1016,14 @@ export default function App() {
     const mission = found ? movedMission(found) : found;
     if (mission?.backend?.startsWith("cloud_")) return { id, title: displayTitle(renamedTitle("mission", id, mission.title)) || "Cloud agent", local: false, destination: ({cloud_grok_bot:"Grok Bot",cloud_cursor:"Cursor Cloud",cloud_hermes:"Paloma"} as Record<string,string>)[mission.backend], project: mission.project, context: null };
     const binding = localBinding(id);
-    const local = !!binding || isClientPlacement(mission);
+    const local = !!binding || runsOnThisDevice(mission);
     const backend = mission?.backend || binding?.harness;
     const choice = harnessChoices(local ? "local" : "core").find(c => c.backend.id === backend);
     const model = mission?.model_override || binding?.model;
     const modelLabel = choice?.models.find(m => m.value === model)?.label;
     const effort = normalizeEffort(mission?.model_effort, backend);
     return { id, title: displayTitle(renamedTitle("mission", id, mission?.title)) || "Mission", local,
-      destination: local ? "This computer" : missionDestination(mission ?? null, recalledLaunch(id)),
+      destination: binding ? "This computer" : missionDestination(mission ?? null, recalledLaunch(id)),
       directory: binding?.cwd || mission?.working_directory,
       parent: mission && missionParent(mission) ? missions().find(m => m.id === missionParent(mission))?.title || missionParent(mission) : undefined,
       children: missions().filter(m => missionParent(m) === id).length,
@@ -2002,9 +2003,9 @@ export default function App() {
       activityMissions={missions()}
       currentMission={(() => { const m = findKnownMission(currentMissionId()); return m ? movedMission(m) : undefined; })()}
       harnessChoices={harnessChoices()}
-      forkChoices={mission => harnessChoices(isClientPlacement(mission) || localBinding(mission.id) ? "local" : (missionAssignedNode(mission) ?? "core"))}
+      forkChoices={mission => harnessChoices(runsOnThisDevice(mission) ? "local" : (missionAssignedNode(mission) ?? "core"))}
       onForkOpen={mission => {
-        const dest = isClientPlacement(mission) || localBinding(mission.id) ? "local" : (missionAssignedNode(mission) ?? "core");
+        const dest = runsOnThisDevice(mission) ? "local" : (missionAssignedNode(mission) ?? "core");
         if (dest === "local") void refreshLocalAgents(false); else void refreshNodeAntigravityModels(dest);
       }}
       onFork={commitFork}

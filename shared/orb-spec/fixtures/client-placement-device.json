@@ -1,0 +1,87 @@
+{
+  "description": "Which device runs a client-placed mission (docs/client-placement-device.md). Core keeps placement_kind \"client\" and records the device in the tags `client-device:<machine id>` and `client-device-label:<label>`; `placement_kind = \"client:<id>\"` is also read. A mission is on this device when this device holds its local binding, or when its device id equals this device's machine id. Legacy missions with no device id are on this device only with a local binding.",
+  "this_device_label": "This computer",
+  "another_device_label": "Another device",
+  "cases": [
+    {
+      "name": "phone mission seen on the desktop",
+      "mission": { "placement_kind": "client", "origin": "orb-client", "tags": ["pr-writer", "placement:client", "client-device:6b0f3c2a-1d2e-4f50-9a8b-7c6d5e4f3a21", "client-device-label:motorola razr 2025"] },
+      "this_device_id": "0e9d8c7b-6a5f-4e3d-8c2b-1a0f9e8d7c6b",
+      "has_local_binding": false,
+      "device_id": "6b0f3c2a-1d2e-4f50-9a8b-7c6d5e4f3a21",
+      "device_label": "motorola razr 2025",
+      "on_this_device": false,
+      "machine_label": "motorola razr 2025"
+    },
+    {
+      "name": "own mission after the local binding was lost",
+      "mission": { "placement_kind": "client", "tags": ["placement:client", "client-device:0E9D8C7B-6A5F-4E3D-8C2B-1A0F9E8D7C6B"] },
+      "this_device_id": "0e9d8c7b-6a5f-4e3d-8c2b-1a0f9e8d7c6b",
+      "has_local_binding": false,
+      "device_id": "0E9D8C7B-6A5F-4E3D-8C2B-1A0F9E8D7C6B",
+      "device_label": null,
+      "on_this_device": true,
+      "machine_label": "This computer"
+    },
+    {
+      "name": "device id in placement_kind",
+      "mission": { "placement_kind": "client:m2air", "tags": [] },
+      "this_device_id": "m2air",
+      "has_local_binding": false,
+      "device_id": "m2air",
+      "device_label": null,
+      "on_this_device": true,
+      "machine_label": "This computer"
+    },
+    {
+      "name": "another computer without a label",
+      "mission": { "placement_kind": "client", "tags": ["client-device:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"] },
+      "this_device_id": "0e9d8c7b-6a5f-4e3d-8c2b-1a0f9e8d7c6b",
+      "has_local_binding": false,
+      "device_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "device_label": null,
+      "on_this_device": false,
+      "machine_label": "Another device"
+    },
+    {
+      "name": "legacy bare client mission with a local binding here",
+      "mission": { "placement_kind": "client", "origin": "orb-client", "tags": ["placement:client"] },
+      "this_device_id": "0e9d8c7b-6a5f-4e3d-8c2b-1a0f9e8d7c6b",
+      "has_local_binding": true,
+      "device_id": null,
+      "device_label": null,
+      "on_this_device": true,
+      "machine_label": "This computer"
+    },
+    {
+      "name": "legacy bare client mission from another device (d1c36e07)",
+      "mission": { "placement_kind": "client", "origin": "orb-client", "tags": ["placement:client"] },
+      "this_device_id": "0e9d8c7b-6a5f-4e3d-8c2b-1a0f9e8d7c6b",
+      "has_local_binding": false,
+      "device_id": null,
+      "device_label": null,
+      "on_this_device": false,
+      "machine_label": "Another device"
+    },
+    {
+      "name": "client without a known machine id (iOS, web)",
+      "mission": { "placement_kind": "client", "tags": ["client-device:6b0f3c2a-1d2e-4f50-9a8b-7c6d5e4f3a21", "client-device-label:Mac"] },
+      "this_device_id": null,
+      "has_local_binding": false,
+      "device_id": "6b0f3c2a-1d2e-4f50-9a8b-7c6d5e4f3a21",
+      "device_label": "Mac",
+      "on_this_device": false,
+      "machine_label": "Mac"
+    },
+    {
+      "name": "server mission is never on a device",
+      "mission": { "placement_kind": "remote", "tags": ["remote-node:uruk", "client-device:0e9d8c7b-6a5f-4e3d-8c2b-1a0f9e8d7c6b"] },
+      "this_device_id": "0e9d8c7b-6a5f-4e3d-8c2b-1a0f9e8d7c6b",
+      "has_local_binding": false,
+      "device_id": null,
+      "device_label": null,
+      "on_this_device": false,
+      "machine_label": null
+    }
+  ]
+}
