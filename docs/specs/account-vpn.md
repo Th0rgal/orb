@@ -130,6 +130,29 @@ that account's preference for each CONNECT. The downstream name goes to the
 verified WireGuard gateway. A missing preference or unavailable gateway
 rejects the connection.
 
+### Mesh nodes must reach the relay
+
+A VPN-routed Antigravity account runs `agy` on a fleet node with the Core
+relay as its proxy (`10.88.0.1:8318` for production, `:18318` for dev). The
+lean-mesh policy only allows workers to reach Core on `3000-3002`, so both
+ends need an extra rule until the signed manifest carries these ports:
+
+- Core, in `/usr/local/sbin/lean-mesh-up`: accept `tcp dport { 8318, 18318 }`
+  on `mesh_input` from the worker overlay addresses (added 25 Nov 2026).
+- Each worker, appended to its `/usr/local/sbin/lean-mesh-up`:
+  `nft insert rule inet lean_mesh mesh_output oifname "wg-leanmesh0" ip saddr <self> ip daddr 10.88.0.1 tcp dport { 8318, 18318 } accept`
+  (added 30 Nov 2026 on ashur, babylon, nippur, nimrud and lagash; uruk and
+  dgx-spark run without the mesh output chain).
+
+Without the worker rule the proxy connection times out and `agy` reports
+`Authentication required` after 60 s, which Orb shows as "Antigravity needs a
+native Google sign-in". Check a node with
+`timeout 4 bash -c '</dev/tcp/10.88.0.1/8318' && echo open`.
+
+`agy` gives its silent sign-in 10 s. Five jobs started at the same moment
+through one tunnel pushed one of them past that limit on 30 Nov 2026; the same
+job alone signed in within 5 s.
+
 For targeted OAuth reconnects, CLIProxyAPIPlus v8.0.56-0 at
 `0341bcc440583738d7d0e673abefc63bbe99e131` provides the v8 per-login
 proxy and target credential fields. Run the same isolated fixture with
