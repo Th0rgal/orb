@@ -73,7 +73,8 @@ static void input(LeanUiWvHost *h, uint32_t kind, int32_t a, int32_t b, uint32_t
 static const char *page =
     "<!doctype html><html><body style='margin:0;background:#ff0000'>"
     "<div id=box style='position:absolute;left:0;top:0;width:100px;height:100px;background:#0000ff'></div>"
-    "<input id=t style='position:absolute;left:150px;top:20px;width:100px'>"
+    "<input id=t style='position:absolute;left:150px;top:20px;width:100px;height:24px'>"
+    "<span id=txt style='font:16px sans-serif'>hello</span>"
     "<script>const post = m => window.webkit.messageHandlers.orbNative.postMessage(m);"
     "window.__orbReceive = m => post('echo:' + m);"
     "document.getElementById('box').addEventListener('click', e => post('click:' + e.clientX + ',' + e.clientY));"
@@ -100,7 +101,12 @@ int main(int argc, char **argv) {
     printf("     first frame %.0f ms\n", (now_s() - t0) * 1000);
 
     int ok = 0;
-    char *r = lean_ui_wvh_eval(h, "6 * 7", 10000, &ok, on_msg, NULL);
+    char *r = lean_ui_wvh_eval(h, "const s = document.getElementById('txt').getBoundingClientRect(); s.width + 'x' + s.height", 10000, &ok, on_msg, NULL);
+    double tw = 0, th = 0;
+    check(ok && r && sscanf(r, "%lfx%lf", &tw, &th) == 2 && tw > 20 && th > 10, "fonts load: 'hello' at 16px has real metrics");
+    printf("     'hello' box %s\n", r ? r : "(none)");
+    free(r);
+    r = lean_ui_wvh_eval(h, "6 * 7", 10000, &ok, on_msg, NULL);
     check(ok && r && !strcmp(r, "42"), "eval 6 * 7 = 42");
     free(r);
     r = lean_ui_wvh_eval(h, "throw new Error('boom')", 10000, &ok, on_msg, NULL);
