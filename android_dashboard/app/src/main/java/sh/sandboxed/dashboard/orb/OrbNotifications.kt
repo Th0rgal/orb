@@ -10,6 +10,7 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -33,7 +34,8 @@ object OrbNotifications {
     private const val KEY_SIGNATURES_PREFIX = "sig:"
 
     const val CHANNEL_NEEDS_YOU = "orb_inbox_needs_you"
-    const val CHANNEL_READY = "orb_inbox_ready"
+    const val CHANNEL_READY = "orb_inbox_ready_quiet"
+    private const val LEGACY_CHANNEL_READY = "orb_inbox_ready"
 
     private var appContext: Context? = null
     private var prefs: SharedPreferences? = null
@@ -99,19 +101,28 @@ object OrbNotifications {
     private fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        // Clean up legacy default-importance ready channel so existing devices immediately pick up
+        // the silent tray-only quiet channel without clearing app data.
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_READY) }
+
         val needsYouChannel = NotificationChannel(
             CHANNEL_NEEDS_YOU,
-            "Orb — Needs You (Approvals & Blockers)",
+            "Orb — Needs You (Priority & DND Bypass)",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Alerts when an autonomous or hybrid agent needs your decision, approval, or is blocked."
+            description = "Urgent alerts when an agent needs your decision, approval, or is blocked. Pops over screen and bypasses Do Not Disturb."
+            setBypassDnd(true)
+            enableVibration(true)
         }
         val readyChannel = NotificationChannel(
             CHANNEL_READY,
-            "Orb — Ready for Review (AI Summaries)",
-            NotificationManager.IMPORTANCE_DEFAULT
+            "Orb — Ready for Review (Quiet Tray)",
+            NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Notifications with AI Overviews when a background mission finishes."
+            description = "Silent tray-only AI Overviews when a background mission finishes. Visible only when opening the notification shade."
+            setSound(null, null)
+            enableVibration(false)
+            setShowBadge(false)
         }
         nm.createNotificationChannel(needsYouChannel)
         nm.createNotificationChannel(readyChannel)
@@ -305,6 +316,13 @@ object OrbNotifications {
             .setAllowGeneratedReplies(false)
             .build()
 
+        val monolithExtras = Bundle().apply {
+            putBoolean("monolith_banner", isUrgent && !silentUpdate)
+            putString("monolith_tier", if (isUrgent) "priority" else "quiet")
+            putString("monolith_badge", "ORB")
+            putLong("monolith_accent", 0xFF86AEE4L)
+        }
+
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
@@ -313,10 +331,11 @@ object OrbNotifications {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body).setSummaryText(subText))
             .setGroup("orb.project.$projectSlug")
             .setAutoCancel(true)
-            .setOnlyAlertOnce(silentUpdate)
-            .setSilent(silentUpdate)
-            .setPriority(if (isUrgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setOnlyAlertOnce(silentUpdate || !isUrgent)
+            .setSilent(silentUpdate || !isUrgent)
+            .setPriority(if (isUrgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
             .setContentIntent(contentPendingIntent)
+            .addExtras(monolithExtras)
             .addAction(0, "Inspect Summary", contentPendingIntent)
             .addAction(replyAction)
 
