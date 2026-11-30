@@ -106,4 +106,26 @@ class OrbNarrationTest {
         assertTrue(streamedBubble.isStreaming)
         assertEquals(streaming, streamedBubble.text)
     }
+
+    @Test
+    fun waitingRowYieldsToStreamingOrStoredAnswerBeforeMissionStatusCatchesUp() {
+        val prompt = msg("p", "user", "Who are you?")
+        val reply = msg("r", "assistant", "I am your assistant.")
+        fun timeline(messages: List<OrbRow>, stream: String = "") =
+            OrbTimelineBuilder.build(messages, emptyList(), stream, isLive = true, startedAt = null)
+
+        val pending = timeline(listOf(prompt))
+        assertTrue(pending.last() is OrbTurn.WorkFold)
+
+        val streaming = timeline(listOf(prompt), "I am")
+        assertTrue(streaming.none { it is OrbTurn.WorkFold })
+        assertTrue((streaming.last() as OrbTurn.Assistant).isStreaming)
+
+        val answered = timeline(listOf(prompt, reply))
+        assertTrue(answered.none { it is OrbTurn.WorkFold })
+        assertEquals("I am your assistant.", (answered.last() as OrbTurn.Assistant).text)
+
+        val next = timeline(listOf(prompt, reply, msg("p2", "user", "And now?")))
+        assertTrue(next.last() is OrbTurn.WorkFold)
+    }
 }

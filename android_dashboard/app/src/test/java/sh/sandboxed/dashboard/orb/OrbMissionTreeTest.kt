@@ -15,6 +15,33 @@ class OrbMissionTreeTest {
         OrbRow(mapOf("id" to id, "status" to "completed", "updated_at" to "2026-10-19T10:00:00Z") + extra)
 
     @Test
+    fun deleteOverlappingRefreshAndRollbackPreserveLatestRows() {
+        val root = m("parent")
+        val child = m("child", "parent_mission_id" to root.id)
+        val updated = m("independent", "title" to "Renamed during request")
+        val refreshed = listOf(root, child, updated)
+        fun visibleTree(): List<String> {
+            val visible = OrbMissionTree.filterMobile(refreshed).filterNot { it.id in OrbMissionTree.hiddenDeleteIds.value }
+            return OrbMissionTree.nest(visible, OrbMissionTree.placeholderParent("project")).map { it.id }
+        }
+
+        assertTrue(OrbMissionTree.beginDelete(root.id))
+        assertFalse(OrbMissionTree.beginDelete(root.id))
+        assertTrue(OrbMissionTree.beginDelete(updated.id))
+        assertEquals(listOf(child.id), visibleTree())
+
+        OrbMissionTree.finishDelete(root.id, succeeded = true)
+        OrbMissionTree.finishDelete(updated.id, succeeded = false)
+        assertEquals(setOf(child.id, updated.id), visibleTree().toSet())
+        assertEquals(listOf(child, updated), OrbMissionTree.withoutDeleted(refreshed))
+        assertTrue(OrbMissionTree.beginDelete(updated.id))
+
+        OrbMissionTree.resetHierarchy()
+        assertTrue(OrbMissionTree.hiddenDeleteIds.value.isEmpty())
+        assertEquals(refreshed, OrbMissionTree.withoutDeleted(refreshed))
+    }
+
+    @Test
     fun nestsChildrenUnderParents() {
         val tree = OrbMissionTree.nest(listOf(
             m("root"),

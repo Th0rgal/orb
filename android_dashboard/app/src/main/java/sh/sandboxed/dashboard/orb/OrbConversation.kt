@@ -383,7 +383,7 @@ object OrbTimelineBuilder {
                     }
                     val foldedInCurrentTurn = idx > lastUserMsgIdx && narrationSet.isNotEmpty() && text.trim() in narrationSet
                     if (text.isNotEmpty() && !OrbActivityCompaction.isPlaceholderTurn(text) && !foldedInCurrentTurn) {
-                        lastAssistantTurnIndex = turns.size
+                        if (idx > lastUserMsgIdx) lastAssistantTurnIndex = turns.size
                         turns.add(OrbTurn.Assistant("a-$idx-${msg.id}", text, ts))
                     }
                 }
@@ -411,7 +411,8 @@ object OrbTimelineBuilder {
                 turns.add(fold)
             }
             pendingWork.clear()
-        } else if (isLive && turns.none { it is OrbTurn.WorkFold && it.isLive }) {
+        } else if (isLive && !hasStreamingText && lastAssistantTurnIndex < 0) {
+            // The mission status can lag the reply. This empty fold only fills the wait for text.
             turns.add(
                 OrbTurn.WorkFold(
                     id = "work-live-placeholder",
@@ -677,6 +678,7 @@ fun OrbConversationPage(
         mutableStateOf(missionId == null || fastReopen)
     }
 
+    val composerFocus = androidx.compose.ui.platform.LocalFocusManager.current
     var inputText by remember { mutableStateOf("") }
     val composerDraftStore = remember { OrbComposerDraftStore(initialMission?.id) }
     var adoptedNewMissionId by remember { mutableStateOf<String?>(null) }
@@ -1684,8 +1686,38 @@ fun OrbConversationPage(
         }
     }
 
+    suspend fun validateSend(text: String, mode: OrbComposeMode): OrbCyberSelection? {
+        val prompt = mode.wrapPrompt(text)
+        if (remoteGoalTarget && (missionId != null || !defaultOpenCodeOnCore)) {
+            val goal = mode == OrbComposeMode.Goal || Regex("^/goal(?:\\s|$)", RegexOption.IGNORE_CASE).containsMatchIn(text)
+            if (missionId == null) {
+                OrbNativeLaunch.require(selectedNodeId, selectedBackend.takeIf { goal }) { core.fetchDict("/api/remote-nodes") }
+            } else if (goal) throw OrbError(OrbRemoteGoal.UNSUPPORTED)
+        }
+        validateComposerSkills(prompt)?.let { throw OrbError(it) }
+        if (missionId != null) return OrbCyberAccess.requireFollowUp(core, missionId, prompt)
+        if (!OrbCyberAccess.nativeCodex(selectedBackend)) return null
+        val selection = selectedCyber
+        val backend = selectedBackend
+        val model = selectedModel
+        if (OrbCyberAccess.nativeGoal(backend, prompt) &&
+            prompt.trim().equals("/goal", ignoreCase = true))
+            throw OrbError(OrbCyberAccess.EMPTY_GOAL)
+        val remote = (selectedWorkspaceId.isEmpty() &&
+            selectedNodeId.isNotEmpty() && selectedNodeId != "core" &&
+            selectedBackend !in setOf("cursor_cloud", "grok_bot", "hermes") &&
+            !defaultOpenCodeOnCore)
+        OrbCyberAccess.requireSupport(model, selection, remote,
+            OrbCyberAccess.nativeGoal(backend, prompt)) { path ->
+            OrbJSON.dict(core.request(path)) ?: emptyMap()
+        }
+        return null
+    }
+
     /** Optimistic follow-up while a turn runs: the row shows now, Core queues it durably. */
-    fun queueFollowUp(id: String, content: String) {
+    fun queueFollowUp(id: String, draft: String, mode: OrbComposeMode) {
+        val content = mode.wrapPrompt(draft.trim())
+        inputText = ""
         val clientId = UUID.randomUUID().toString()
         val lastSequence = maxOf(
             lastMissionSequence(events, id) ?: Long.MIN_VALUE,
@@ -1696,7 +1728,7 @@ fun OrbConversationPage(
         scope.launch {
             try {
                 mState.settingsSaveJob?.join()
-                val cyber = OrbCyberAccess.requireFollowUp(core, id, content)
+                val cyber = validateSend(draft.trim(), mode)
                 val msgBody = mutableMapOf<String, Any?>(
                     "content" to content,
                     "mission_id" to id,
@@ -1724,7 +1756,9 @@ fun OrbConversationPage(
                 refreshFollowUps(id)
             } catch (e: Throwable) {
                 mState.followUps = mState.followUps.postFailed(clientId)
-                inputText = inputText.ifEmpty { content }
+                if (composerDraftStore.activeMissionId == id) {
+                    inputText = listOf(draft, inputText).filter { it.isNotEmpty() }.joinToString("\n")
+                }
                 errorMessage = OrbCyberAccess.error(e)
             }
         }
@@ -1831,24 +1865,37 @@ fun OrbConversationPage(
     val transcriptFollow = remember(missionId) { OrbTranscriptFollow() }
     fun syncFollow() { mState.followPinned = transcriptFollow.pinned }
 
-    fun performSendTurn(rawInput: String? = null, cyberAssertion: OrbCyberSelection? = null) {
-        val baseText = (rawInput ?: inputText).trim()
+    fun sendTurn(rawInput: String? = null) {
+        if (isSending) return
+        val draft = rawInput ?: inputText
+        val baseText = draft.trim()
         if (baseText.isEmpty() && pendingAttachments.isEmpty()) return
-        transcriptFollow.pin(); syncFollow()
-        if (rawInput == null) {
-            OrbMissionCommand.parse(baseText)?.let { (command, arg) ->
-                runMissionCommand(command, arg)
-                return
+        transcriptFollow.pin()
+        syncFollow()
+        val mode = composeMode
+        val command = if (rawInput == null) OrbMissionCommand.parse(baseText) else null
+        val editingId = mState.editingQueuedId.takeIf { rawInput == null && missionId != null }
+        val queue = rawInput == null && missionId != null && pendingAttachments.isEmpty() &&
+            (handoffActive || liveRow?.let { OrbMissionTree.isLive(it) } == true)
+        if (command != null || editingId != null) {
+            isSending = true
+            scope.launch {
+                try {
+                    validateSend(baseText, mode)
+                    isSending = false
+                    if (inputText != draft || composerDraftStore.activeMissionId != missionId) return@launch
+                    if (command != null) runMissionCommand(command.first, command.second)
+                    else if (editingId != null) editQueued(editingId, baseText)
+                } catch (e: Exception) {
+                    isSending = false
+                    errorMessage = OrbCyberAccess.error(e)
+                }
             }
-        }
-        val editingId = mState.editingQueuedId
-        if (editingId != null && rawInput == null && missionId != null) {
-            editQueued(editingId, baseText)
             return
         }
-        if ((handoffActive || liveRow?.let { OrbMissionTree.isLive(it) } == true) && rawInput == null && missionId != null && pendingAttachments.isEmpty()) {
-            queueFollowUp(missionId, composeMode.wrapPrompt(baseText))
-            inputText = ""
+
+        if (queue && missionId != null) {
+            queueFollowUp(missionId, draft, mode)
             return
         }
 
@@ -1870,29 +1917,25 @@ fun OrbConversationPage(
         isSending = true
         errorMessage = null
 
+        val existingId = currentMission?.id
+        val clientId = UUID.randomUUID().toString()
+        val optimistic = OrbRow(
+            "local-$clientId",
+            mapOf("role" to "user", "content" to mode.wrapPrompt(baseText),
+                "created_at" to java.time.Instant.now().toString(), "mission_id" to existingId)
+        )
+        live.resetTurn()
+        messages = messages + optimistic
         scope.launch {
+            var accepted = false
             try {
-                val uploaded = mutableListOf<OrbUploadedAttachment>()
-                for (att in attachmentsSnapshot) {
-                    uploaded.add(OrbAttachmentUploader.upload(att, core))
+                val cyberAssertion = validateSend(baseText, mode)
+                val uploaded = attachmentsSnapshot.map { OrbAttachmentUploader.upload(it, core) }
+                val finalPrompt = mode.wrapPrompt(OrbAttachmentUploader.formatPrompt(baseText, uploaded))
+                val submitted = optimistic.copy(raw = optimistic.raw + ("content" to finalPrompt))
+                if (uploaded.isNotEmpty()) {
+                    messages = messages.map { if (it.id == optimistic.id) submitted else it }
                 }
-                val formattedText = OrbAttachmentUploader.formatPrompt(baseText, uploaded)
-                val finalPrompt = composeMode.wrapPrompt(formattedText)
-
-                // Optimistic user message: the exact text Core will store, so the
-                // copy that comes back in events replaces it instead of doubling it.
-                live.resetTurn()
-                val optimistic = OrbRow(
-                    "local-${UUID.randomUUID()}",
-                    mapOf(
-                        "role" to "user",
-                        "content" to finalPrompt.trim(),
-                        "created_at" to java.time.Instant.now().toString()
-                    )
-                )
-                messages = messages + optimistic
-
-                val existingId = currentMission?.id
                 if (existingId != null) {
                     mState.settingsSaveJob?.join()
                     val row = currentMission
@@ -1917,7 +1960,7 @@ fun OrbConversationPage(
                         val cloudMsgBody = mutableMapOf<String, Any?>(
                             "mission_id" to existingId,
                             "content" to finalPrompt,
-                            "client_message_id" to UUID.randomUUID().toString()
+                            "client_message_id" to clientId
                         )
                         if (rowBackend == "cloud_hermes" && cloudState.shouldSendHermesSelection(existingId)) {
                             cloudMsgBody.putAll(OrbAdminFormatting.buildHermesFollowUpFields(desiredModel, cloudState.selectedCloudEffort))
@@ -1931,7 +1974,7 @@ fun OrbConversationPage(
                         val msgBody = mutableMapOf<String, Any?>(
                             "mission_id" to existingId,
                             "content" to finalPrompt,
-                            "client_message_id" to UUID.randomUUID().toString()
+                            "client_message_id" to clientId
                         )
                         val cyber = cyberAssertion ?: cyberSelection
                         if (rowBackend == "codex" && cyber != null) {
@@ -1944,12 +1987,15 @@ fun OrbConversationPage(
                             body = msgBody
                         )
                     }
-                    loadHistory(existingId)
-                    core.refreshMissionsQuietly()
+                    accepted = true
+                    scope.launch {
+                        loadHistory(existingId)
+                        core.refreshMissionsQuietly()
+                    }
                 } else {
                     val slug = project.str("slug", "id") ?: project.id
                     val tags = mutableListOf<String>()
-                    if (composeMode == OrbComposeMode.Goal) tags.add("orb-mode:goal")
+                    if (mode == OrbComposeMode.Goal) tags.add("orb-mode:goal")
                     val cleanFolder = OrbMissionTree.normalizeFolder(initialFolder)
 
                     val isCloudService = selectedBackend in setOf("cursor_cloud", "grok_bot", "hermes")
@@ -2041,9 +2087,11 @@ fun OrbConversationPage(
                         )
                     } else {
                         val created = core.request("/api/control/missions", method = "POST", body = body)
-                        val dict = OrbJSON.dict(created) ?: OrbJSON.dict(OrbJSON.dict(created)?.get("mission"))
+                        val response = OrbJSON.dict(created)
+                        val dict = OrbJSON.dict(response?.get("mission")) ?: response
                         dict?.let {
-                            val rawRow = OrbRow(it)
+                            val rawRow = OrbRow(it, fallback = "")
+                            if (rawRow.id.isBlank()) throw OrbError("Core returned no mission ID.")
                             if (isCloudService && selectedModel.isNotBlank() && rawRow.str("model_override", "model", "model_id").isNullOrEmpty()) {
                                 OrbRow(rawRow.id, rawRow.raw + ("model_override" to selectedModel.trim()))
                             } else rawRow
@@ -2051,68 +2099,27 @@ fun OrbConversationPage(
                     }
                     if (row != null) {
                         if (isCloudService) cloudState.adoptCreatedMission(row.id)
+                        accepted = true
+                        // Changing mission IDs creates fresh Compose state. Carry the accepted
+                        // prompt across that frame until the first history response arrives.
+                        OrbReadCache.saveRowsMemoryOnly("mission_msgs_${row.id}", listOf(
+                            submitted.copy(raw = submitted.raw + ("mission_id" to row.id))
+                        ))
                         adoptedNewMissionId = row.id
                         currentMission = row
-                        core.refreshMissionsQuietly()
-                        loadHistory(row.id)
-                    }
+                        scope.launch { core.refreshMissionsQuietly() }
+                    } else throw OrbError("Core returned no mission for this message.")
                 }
             } catch (e: Throwable) {
+                if (!accepted) {
+                    messages = messages.filterNot { it.id == optimistic.id }
+                    if (rawInput == null && composerDraftStore.activeMissionId == missionId) {
+                        inputText = listOf(draft, inputText).filter { it.isNotEmpty() }.joinToString("\n")
+                        pendingAttachments.addAll(0, attachmentsSnapshot)
+                    }
+                }
                 errorMessage = OrbCyberAccess.error(e)
             } finally {
-                isSending = false
-            }
-        }
-    }
-
-    fun sendTurn(rawInput: String? = null) {
-        if (isSending) return
-        val text = (rawInput ?: inputText).trim()
-        if (text.isEmpty() && pendingAttachments.isEmpty()) return
-        isSending = true
-        scope.launch {
-            try {
-                if (remoteGoalTarget && (missionId != null || !defaultOpenCodeOnCore)) {
-                    val goal = composeMode == OrbComposeMode.Goal || Regex("^/goal(?:\\s|$)", RegexOption.IGNORE_CASE).containsMatchIn(text)
-                    if (missionId == null) {
-                        OrbNativeLaunch.require(selectedNodeId, selectedBackend.takeIf { goal }) { core.fetchDict("/api/remote-nodes") }
-                    } else if (goal) throw OrbError(OrbRemoteGoal.UNSUPPORTED)
-                }
-                validateComposerSkills(composeMode.wrapPrompt(text))?.let { err ->
-                    errorMessage = err
-                    isSending = false
-                    return@launch
-                }
-                val mission = currentMission
-                if (mission != null) {
-                    val cyber = OrbCyberAccess.requireFollowUp(core, mission.id, composeMode.wrapPrompt(text))
-                    isSending = false
-                    performSendTurn(rawInput, cyber)
-                    return@launch
-                }
-                if (!OrbCyberAccess.nativeCodex(selectedBackend)) {
-                    isSending = false
-                    performSendTurn(rawInput)
-                    return@launch
-                }
-                val selection = selectedCyber
-                val backend = selectedBackend
-                val model = selectedModel
-                if (OrbCyberAccess.nativeGoal(backend, composeMode.wrapPrompt(text)) &&
-                    composeMode.wrapPrompt(text).trim().equals("/goal", ignoreCase = true))
-                    throw OrbError(OrbCyberAccess.EMPTY_GOAL)
-                val remote = (selectedWorkspaceId.isEmpty() &&
-                    selectedNodeId.isNotEmpty() && selectedNodeId != "core" &&
-                    selectedBackend !in setOf("cursor_cloud", "grok_bot", "hermes") &&
-                    !defaultOpenCodeOnCore)
-                OrbCyberAccess.requireSupport(model, selection, remote,
-                    OrbCyberAccess.nativeGoal(backend, composeMode.wrapPrompt(text))) { path ->
-                    OrbJSON.dict(core.request(path)) ?: emptyMap()
-                }
-                isSending = false
-                performSendTurn(rawInput)
-            } catch (e: Exception) {
-                errorMessage = OrbCyberAccess.error(e)
                 isSending = false
             }
         }
@@ -2649,8 +2656,11 @@ fun OrbConversationPage(
             }
 
             items(turns, key = { it.id }) { turn ->
+                // The waiting row and streamed bubble are replaced in place by the answer.
+                val transientRow = (turn is OrbTurn.WorkFold && turn.steps.isEmpty()) ||
+                    (turn is OrbTurn.Assistant && turn.isStreaming)
                 Box(
-                    modifier = if (reducedMotion) Modifier else Modifier.animateItem(
+                    modifier = if (reducedMotion || transientRow) Modifier else Modifier.animateItem(
                         fadeInSpec = androidx.compose.animation.core.tween(220),
                         placementSpec = androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow),
                         fadeOutSpec = androidx.compose.animation.core.tween(OrbSendFlow.LEAVE_MS)
@@ -2994,7 +3004,12 @@ fun OrbConversationPage(
             remoteGoalPhase = remoteGoalPhase,
             isStopping = uiFlags.isStopping,
             onStopMission = { stopMission() },
-            onSendTurn = { sendTurn() }
+            onSendTurn = {
+                if (!isSending) {
+                    composerFocus.clearFocus()
+                    sendTurn()
+                }
+            }
         )
     }
 

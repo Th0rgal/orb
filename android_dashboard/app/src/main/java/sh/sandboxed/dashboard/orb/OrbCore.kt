@@ -414,6 +414,29 @@ object OrbMissionTree {
     private val seenFacts = java.util.concurrent.ConcurrentHashMap<String, Seen>()
     private val ancestorCache = java.util.concurrent.ConcurrentHashMap<String, CachedAncestor>()
     private val goneIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val deletedIds = ConcurrentHashMap.newKeySet<String>()
+    private val _hiddenDeleteIds = MutableStateFlow<Set<String>>(emptySet())
+    val hiddenDeleteIds = _hiddenDeleteIds.asStateFlow()
+
+    // UI mutations are serialized on the main dispatcher. Retain fetched rows
+    // during the request so rollback reveals the latest version.
+    fun beginDelete(id: String): Boolean {
+        if (id in _hiddenDeleteIds.value) return false
+        _hiddenDeleteIds.value += id
+        return true
+    }
+
+    fun finishDelete(id: String, succeeded: Boolean) {
+        if (succeeded) {
+            deletedIds.add(id)
+            markGone(id)
+        } else {
+            _hiddenDeleteIds.value -= id
+        }
+    }
+
+    fun withoutDeleted(rows: List<OrbRow>): List<OrbRow> =
+        if (deletedIds.isEmpty()) rows else rows.filterNot { it.id in deletedIds }
 
     data class PlacementState(
         val project: String,
@@ -827,6 +850,8 @@ object OrbMissionTree {
         seenFacts.clear()
         ancestorCache.clear()
         goneIds.clear()
+        deletedIds.clear()
+        _hiddenDeleteIds.value = emptySet()
         placements.clear()
         stagedRows.clear()
         nextPlacementOpId.set(0)
@@ -938,7 +963,7 @@ object OrbMissionTree {
     fun isGone(id: String): Boolean {
         if (id.isEmpty()) return false
         if (isBtwMission(OrbRow(id, mapOf("id" to id)))) return true
-        return goneIds.contains(id)
+        return goneIds.contains(id) || id in hiddenDeleteIds.value
     }
 
     /** True for `/btw` side-question forks (`btw-parent:*`), `btw-subagent` workers, and every descendant in their subtrees. */
@@ -968,7 +993,7 @@ object OrbMissionTree {
     fun filterMobile(missions: List<OrbRow>): List<OrbRow> {
         for (m in missions) observe(m)
         val byId = missions.associateBy { it.id }
-        return missions.filterNot { isBtwMission(it, byId) }
+        return missions.filterNot { it.id in deletedIds || isBtwMission(it, byId) }
     }
 
     /** The mission that launched this one. A fork is another version, never launched work. */
@@ -1620,7 +1645,11 @@ object OrbReadCache {
         else row.copy(raw = row.raw + ("content" to content.take(RESULT_KEEP_CHARS)))
     }
 
-    private fun bounded(key: String, rows: List<OrbRow>) = if (key.startsWith("mission_events_")) compactEvents(rows) else rows
+    private fun bounded(key: String, rows: List<OrbRow>) = when {
+        key.startsWith("mission_events_") -> compactEvents(rows)
+        key.startsWith("project_missions_") -> OrbMissionTree.withoutDeleted(rows)
+        else -> rows
+    }
 
     fun loadRows(key: String): List<OrbRow> {
         trackProjectKey(key)
@@ -2571,6 +2600,72 @@ class OrbCore private constructor(context: Context) {
         missionDeltaCache = missionDeltaCache.filterNot { it.id == missionId }
     }
 
+    /** An accepted deletion continues if the operator leaves the project screen. */
+    suspend fun deleteProjectMission(mission: OrbRow, projectSlug: String) {
+        val status = (mission.str("status", "state") ?: "").lowercase()
+        if (status == "active" || status == "waiting_background") {
+            throw OrbError("Stop or finish this agent before deleting it.")
+        }
+        if (!OrbMissionTree.beginDelete(mission.id)) return
+        val epoch = OrbReadCache.clearEpoch()
+        val endpoint = baseURL
+        val accountToken = token.orEmpty()
+        val path = "/api/control/missions/${encodeComponent(mission.id)}"
+        fun checkAccount() {
+            if (epoch != OrbReadCache.clearEpoch()) throw CancellationException("Account changed")
+        }
+        suspend fun requestForDelete(path: String, method: String, body: Any? = null) {
+            checkAccount()
+            try {
+                request(path, method = method, body = body, explicitBaseURL = endpoint, explicitToken = accountToken)
+            } catch (e: OrbError) {
+                // A paused row can vanish before its preparatory status update.
+                if (e.status != 404) throw e
+            }
+        }
+        scope.async {
+            try {
+                if (status == "paused") {
+                    requestForDelete("$path/status", method = "POST", body = mapOf("status" to "acknowledged"))
+                }
+                val uuidRegex = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", RegexOption.IGNORE_CASE)
+                for (attempt in 0 until 4) {
+                    try {
+                        requestForDelete("$path?include_descendants=true", method = "DELETE")
+                        break
+                    } catch (e: OrbError) {
+                        val detail = e.body ?: e.message
+                        if (e.status == 409 && attempt < 3 && detail.contains("cannot delete a paused mission", ignoreCase = true)) {
+                            val pausedIds = uuidRegex.findAll(detail).map { it.value }.distinct().toList()
+                            if (pausedIds.isEmpty()) throw e
+                            for (pid in pausedIds) {
+                                requestForDelete(
+                                    "/api/control/missions/${encodeComponent(pid)}/status",
+                                    method = "POST",
+                                    body = mapOf("status" to "acknowledged")
+                                )
+                            }
+                            continue
+                        }
+                        throw e
+                    }
+                }
+                checkAccount()
+            } catch (e: Exception) {
+                if (epoch == OrbReadCache.clearEpoch()) OrbMissionTree.finishDelete(mission.id, succeeded = false)
+                throw e
+            }
+            OrbMissionTree.finishDelete(mission.id, succeeded = true)
+            removeMissionInMemory(mission.id)
+            val key = "project_missions_$projectSlug"
+            if (OrbReadCache.hasRowsInMemory(key)) {
+                OrbReadCache.saveRows(key, OrbReadCache.readMemoryRows(key))
+            }
+            OrbReadCache.saveRowsMemoryOnly("mission_msgs_${mission.id}", emptyList())
+            scope.launch { refreshMissionsQuietly(forceDiskFlush = true, forceFull = true) }
+        }.await()
+    }
+
     fun onBackground() {
         _isForeground.value = false
         val snapshot = dirtyMissionsSnapshot
@@ -2606,8 +2701,9 @@ class OrbCore private constructor(context: Context) {
             coroutineScope {
                 val mDeferred = async { syncRecentMissions(limit = 100, forceFull = forceFull) }
                 val pDeferred = async { fetchRows("/api/projects", "projects") }
-                val m = OrbMissionTree.filterMobile(mDeferred.await())
+                val rawM = mDeferred.await()
                 val p = pDeferred.await()
+                val m = OrbMissionTree.filterMobile(rawM)
                 _missions.value = m
                 _projects.value = p
                 _hasLoadedSuccessfully.value = true

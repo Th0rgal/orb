@@ -1595,12 +1595,14 @@ fun OrbProjectPage(
         fetchedProjectMissions = cached
     }
 
-    val projectMissions = remember(liveProject, fetchedProjectMissions, missions, projects, placementVersion) {
-        if (fetchedProjectMissions.isNotEmpty() || OrbReadCache.hasRowsInMemory("project_missions_$projectSlug")) {
+    val hiddenDeleteIds by OrbMissionTree.hiddenDeleteIds.collectAsState()
+    val projectMissions = remember(liveProject, fetchedProjectMissions, missions, projects, placementVersion, hiddenDeleteIds) {
+        val rows = if (fetchedProjectMissions.isNotEmpty() || OrbReadCache.hasRowsInMemory("project_missions_$projectSlug")) {
             fetchedProjectMissions
         } else {
             missionsForProject(liveProject, missions, projects)
         }
+        rows.filterNot { it.id in hiddenDeleteIds }
     }
 
     val filteredMissions = remember(projectMissions, filter, searchQuery) {
@@ -1732,46 +1734,17 @@ fun OrbProjectPage(
         }
     }
 
-    // Same guard rails as iOS deleteMissions: a working agent is refused, a paused
-    // one is archived first, and a 404 means it is already gone.
     fun performDeleteMission(mission: OrbRow) {
         scope.launch {
-            runCatching {
-                val path = "/api/control/missions/${core.encodeComponent(mission.id)}"
-                val status = (mission.str("status", "state") ?: "").lowercase()
-                if (status == "active" || status == "waiting_background") {
-                    throw OrbError("Stop or finish this agent before deleting it.")
-                }
-                if (status == "paused") {
-                    core.request("$path/status", method = "POST", body = mapOf("status" to "acknowledged"))
-                }
-                val uuidRegex = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", RegexOption.IGNORE_CASE)
-                for (attempt in 0 until 4) {
-                    try {
-                        core.request("$path?include_descendants=true", method = "DELETE")
-                        break
-                    } catch (e: OrbError) {
-                        if (e.status == 404) break
-                        val detail = e.body ?: e.message
-                        if (e.status == 409 && attempt < 3 && detail.contains("cannot delete a paused mission", ignoreCase = true)) {
-                            val pausedIds = uuidRegex.findAll(detail).map { it.value }.distinct().toList()
-                            if (pausedIds.isEmpty()) throw e
-                            for (pid in pausedIds) {
-                                core.request(
-                                    "/api/control/missions/${core.encodeComponent(pid)}/status",
-                                    method = "POST",
-                                    body = mapOf("status" to "acknowledged")
-                                )
-                            }
-                            continue
-                        }
-                        throw e
-                    }
-                }
-                OrbReadCache.saveRowsMemoryOnly("mission_msgs_${mission.id}", emptyList())
-                loadProjectData()
-                core.refreshMissionsQuietly()
-            }.onFailure { folderActionError = it.message ?: "Couldn’t delete the agent." }
+            try {
+                core.deleteProjectMission(mission, projectSlug)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                folderActionError = e.message ?: "Couldn’t delete the agent."
+                return@launch
+            }
+            loadProjectData()
         }
     }
 
@@ -2642,7 +2615,7 @@ fun OrbProjectPage(
             textContentColor = OrbStyle.textSecondary,
             title = { Text("Delete agent?", fontWeight = FontWeight.SemiBold) },
             text = {
-                Text("This permanently deletes \u201c${OrbJSON.cleanTitle(target.str("title", "name") ?: "this conversation")}\u201d, its child agents and associated workspace files.")
+                Text("This permanently deletes \u201c${OrbJSON.cleanTitle(target.str("title", "name") ?: "this conversation")}\u201d and may also delete its child agents.")
             },
             confirmButton = {
                 TextButton(onClick = {

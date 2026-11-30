@@ -144,7 +144,7 @@ extension OrbConversation {
         if !workModel.todos.isEmpty {
             OrbMissionTasksCard(todos: workModel.todos, ended: !working, outcome: workModel.outcomeAfterTodos)
         }
-        if working {
+        if working && (!workModel.isEmpty || (!live.hasText && storedAnswers.isEmpty)) {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 OrbWorkFold(
                     model: workModel,
