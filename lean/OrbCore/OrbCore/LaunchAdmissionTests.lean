@@ -1,0 +1,144 @@
+import OrbCore.LaunchAdmission
+import OrbCore.Cyber
+import OrbBin.Json
+
+/-! Launch admission matrix (`docs/spec-cards/launch-admission.md`): every cell of harness ×
+    placement × router × VPN state × account marks × request in
+    `shared/orb-spec/fixtures/launch-admission.json` is decided by the code the launch paths and
+    the proxy run (`OrbCore.LaunchAdmission.admitLaunch`) and must equal the first rule of the
+    fixture that matches it. Replays the refusal orders of #2355 and #2359. -/
+namespace OrbCore.LaunchAdmissionTests
+
+open OrbBin.Json
+open OrbCore.Proxy
+open Orb.LaunchAdmission
+open OrbCore.LaunchAdmission
+
+structure Cell where
+  harness : String
+  placement : String
+  router : Bool
+  vpn : String
+  mark : String
+  request : String
+  deriving Repr, Inhabited
+
+def Cell.label (c : Cell) : String :=
+  s!"{c.harness}/{c.placement}/router={c.router}/vpn={c.vpn}/mark={c.mark}/request={c.request}"
+
+private def strings (v : JVal) : Array String :=
+  match v with
+  | .str s => #[s]
+  | .arr xs => xs.filterMap JVal.asStr?
+  | _ => #[]
+
+/-- A rule field that is absent matches anything; a string or a list of strings matches its values. -/
+private def ruleMatches (rule : JVal) (c : Cell) : Bool :=
+  let strField (k v : String) := match rule.field? k with
+    | none => true
+    | some j => (strings j).contains v
+  strField "harness" c.harness && strField "placement" c.placement && strField "vpn" c.vpn &&
+    strField "mark" c.mark && strField "request" c.request &&
+    (match rule.fieldBool? "router" with | none => true | some r => r == c.router)
+
+/-- The chain that serves `family`'s models: one pooled subscription target over the family's
+    accounts (each addressable through its own sidecar prefix), or API-key targets for xAI. -/
+private def familyChain (family : String) (accounts : Array Account) (model : String) : RoutingChain :=
+  let own := accounts.filter (·.provider == family)
+  let targets : Array ProviderTarget :=
+    if family == "xai" then
+      own.map fun a => {
+        accountId := a.id, provider := "xai", baseUrl := "https://api.x.ai/v1", apiKey := "fixture",
+        modelId := model, sourceAccountIds := #[a.id] }
+    else
+      #[{ accountId := s!"cliproxyapi:{family}", provider := family, baseUrl := "http://127.0.0.1:8317/v1",
+          apiKey := "cli-key", modelId := model, sourceAccountIds := own.map (·.id),
+          sourceCredentials := own.map fun a => (a.id, ⟨family, s!"{a.id}.json", s!"orb-{a.id}"⟩) }]
+  { id := s!"{family}-chain", name := family, targets }
+
+private def parseAccounts (arr : Array JVal) : Array (Account × String × String × Bool) :=
+  arr.map fun j =>
+    ({ id := (j.fieldStr? "id").getD "", provider := (j.fieldStr? "provider").getD "",
+       vpn := (j.fieldBool? "vpn").getD false },
+     (j.fieldStr? "exit").getD "", (j.fieldStr? "access").getD "", (j.fieldBool? "reserved").getD false)
+
+/-- The decision for one cell, by the code the launch paths run. -/
+def decideCell (fx : JVal) (c : Cell) : Except String String := do
+  let family ← ((fx.field? "harness_family").bind (·.fieldStr? c.harness)).elim (.error "no family") .ok
+  let set ← ((fx.field? "account_sets").bind (·.fieldArr? s!"{family}/{c.vpn}/{c.mark}")).elim
+    (.error s!"no account set {family}/{c.vpn}/{c.mark}") .ok
+  let model ← (((fx.field? "family_requests").bind (·.field? family)).bind (·.fieldStr? c.request)).elim
+    (.error s!"no {c.request} model for {family}") .ok
+  let placement ← (Placement.ofString? c.placement).elim (.error s!"placement {c.placement}") .ok
+  let rows := parseAccounts set
+  let accounts := rows.map (·.1)
+  let facts : Facts := {
+    placement, harness := c.harness, router := c.router, accounts
+    exitUnavailable := (rows.filter (!·.2.1.isEmpty)).map fun r => (r.1.id, r.2.1)
+    chain := familyChain family accounts model
+    caps := (rows.filter (!·.2.2.1.isEmpty)).map fun r => (r.1.id, r.2.2.1)
+    reserved := (rows.filter (·.2.2.2)).map (·.1.id)
+    need? := OrbCore.Cyber.requiredAccountAccess? model none }
+  return match admitLaunch facts with
+    | .ok route => route.label
+    | .error code => code
+
+def run : IO Unit := do
+  let raw ← IO.FS.readFile "shared/orb-spec/fixtures/launch-admission.json"
+  let .ok fx := parse raw | throw (IO.userError "launch admission: fixture does not parse")
+  let axes := (fx.field? "axes").getD .null
+  let harnesses := ((axes.field? "harness").map strings).getD #[]
+  let placements := ((axes.field? "placement").bind JVal.asObj?).map (·.map Prod.fst) |>.getD #[]
+  let vpns := ((axes.field? "vpn").bind JVal.asObj?).map (·.map Prod.fst) |>.getD #[]
+  let rules := (fx.fieldArr? "rules").getD #[]
+  if harnesses.size != 6 || placements.size != 3 || vpns.size != 4 || rules.isEmpty then
+    throw (IO.userError "launch admission: fixture axes or rules missing")
+  let mut ruleHits : Array Nat := rules.map (fun _ => 0)
+  let mut failures : Array String := #[]
+  let mut cells : Nat := 0
+  for h in harnesses do
+    let family := ((fx.field? "harness_family").bind (·.fieldStr? h)).getD ""
+    let marks := ((fx.field? "family_marks").bind (·.fieldArr? family)).map (·.filterMap JVal.asStr?) |>.getD #[]
+    let requests := ((fx.field? "family_requests").bind (·.field? family)).bind JVal.asObj?
+      |>.map (·.map Prod.fst) |>.getD #[]
+    if marks.isEmpty || requests.isEmpty then
+      failures := failures.push s!"{h}: no marks or requests for family `{family}`"
+    for p in placements do
+      for router in [true, false] do
+        for v in vpns do
+          for m in marks do
+            for q in requests do
+              let c : Cell := { harness := h, placement := p, router, vpn := v, mark := m, request := q }
+              cells := cells + 1
+              match (List.range rules.size).find? (fun i => ruleMatches rules[i]! c) with
+              | none => failures := failures.push s!"{c.label}: no rule decides this cell"
+              | some i =>
+                ruleHits := ruleHits.modify i (· + 1)
+                let expect := (rules[i]!.fieldStr? "expect").getD ""
+                match decideCell fx c with
+                | .error e => failures := failures.push s!"{c.label}: {e}"
+                | .ok got =>
+                  if got != expect then
+                    failures := failures.push s!"{c.label}: expected {expect} (rule {i + 1}), got {got}"
+  for i in [0:rules.size] do
+    if ruleHits[i]! == 0 then failures := failures.push s!"rule {i + 1} decides no cell"
+  -- The named regressions, decided by the code and by the rules alike.
+  for r in (fx.fieldArr? "regressions").getD #[] do
+    let c : Cell := {
+      harness := (r.fieldStr? "harness").getD "", placement := (r.fieldStr? "placement").getD ""
+      router := (r.fieldBool? "router").getD false, vpn := (r.fieldStr? "vpn").getD ""
+      mark := (r.fieldStr? "mark").getD "", request := (r.fieldStr? "request").getD "" }
+    let expect := (r.fieldStr? "expect").getD ""
+    let byRule := ((rules.find? (ruleMatches · c)).bind (·.fieldStr? "expect")).getD ""
+    match decideCell fx c with
+    | .ok got =>
+      if got != expect || byRule != expect then
+        failures := failures.push s!"regression #{(r.fieldNat? "pr").getD 0} {c.label}: expected {expect}, code {got}, rules {byRule}"
+    | .error e => failures := failures.push s!"regression {c.label}: {e}"
+  if cells < 600 then failures := failures.push s!"matrix too small: {cells} cells"
+  unless failures.isEmpty do
+    throw (IO.userError (s!"launch admission matrix: {failures.size} failure(s):\n" ++
+      String.intercalate "\n" (failures.toList.take 40)))
+  IO.println s!"launch admission matrix: {cells} cells, {rules.size} rules OK"
+
+end OrbCore.LaunchAdmissionTests

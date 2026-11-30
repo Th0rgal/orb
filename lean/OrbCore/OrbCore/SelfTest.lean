@@ -31,6 +31,7 @@ import OrbCore.ManagedTtlTests
 import OrbCore.ManagedHarvestTests
 import OrbCore.AutoPlacementTests
 import OrbCore.HarnessProxyTests
+import OrbCore.LaunchAdmissionTests
 import OrbCore.ManagedReuseTests
 import OrbCore.ManagedSnapshotLifecycleTests
 import OrbCore.NodeLivenessTests
@@ -216,6 +217,7 @@ def runSuite (emitLogPath? : Option String) : IO UInt32 := do
     OrbCore.ManagedHarvestTests.run tmpRoot
     OrbCore.AutoPlacementTests.run tmpRoot
     OrbCore.HarnessProxyTests.run
+    OrbCore.LaunchAdmissionTests.run
     OrbCore.ManagedReuseTests.run tmpRoot
     runManagedMcpProviderContractTests tmpRoot
     OrbCore.ManagedSnapshotLifecycleTests.run tmpRoot
