@@ -12,9 +12,13 @@ structure Link where
   deriving BEq
 
 def Link.ip (l : Link) := s!"10.88.200.{l.host}"
-def Link.iface (l : Link) := s!"orbwg{l.host}"
+def Link.iface (l : Link) := "owg" ++ ((l.requestId.replace "-" "").take 12).toString
 def Link.alias (l : Link) := s!"orb-mac-tether:{l.requestId}"
-def Link.table (l : Link) := toString (188000 + l.host)
+def Link.table (l : Link) : String := Id.run do
+  let hash := LeanSys.Auth.sha256Bytes l.requestId.toUTF8
+  let mut table := 0x10000000
+  for i in [0:3] do table := table + (hash.get! i).toNat * 256 ^ i
+  return toString table
 def Link.rule (l : Link) := #["priority", "18200", "from", s!"{l.ip}/32", "to", "10.88.200.1/32", "lookup", l.table]
 
 def link? (requestId ip : String) : Option Link := do
@@ -49,9 +53,13 @@ private def writeRecord (dir : System.FilePath) (j : JVal) : IO Unit := do
     throw (IO.userError e)
 
 private def readAlias (l : Link) : IO (Option String) := do
-  let path := s!"/sys/class/net/{l.iface}/ifalias"
-  if !(← statPath path).exists_ then return none
-  return some (← IO.FS.readFile path).trimAscii.toString
+  let out ← net "ip" #["-j", "link", "show", "dev", l.iface]
+  if out.exitCode != 0 then
+    if out.stderr.contains "does not exist" then return none
+    throw (IO.userError "Cannot inspect tether link")
+  let .ok (.arr rows) := Json.parse out.stdout | throw (IO.userError "Invalid link metadata")
+  let some row := rows[0]? | return none
+  return some ((row.fieldStr? "ifalias").getD "")
 
 initialize networkLock : Std.Mutex Unit ← Std.Mutex.new ()
 
@@ -85,7 +93,7 @@ def activate (l : Link) (uid expiry : Nat) (proof secret psk peer endpoint : Str
     if let .error e ← ensurePrivateDir0700 dir then throw (IO.userError e)
     if let some j ← record dir then
       unless j.fieldNat? "uid" == some uid && j.fieldStr? "proof" == some proof &&
-          j.fieldStr? "ip" == some l.ip then throw (IO.userError "Lease binding mismatch")
+          j.fieldStr? "ip" == some l.ip do throw (IO.userError "Lease binding mismatch")
       if j.fieldBool? "ready" == some true && (← routeReady l) then return
       release dir l
       if let .error e ← ensurePrivateDir0700 dir then throw (IO.userError e)
@@ -93,8 +101,11 @@ def activate (l : Link) (uid expiry : Nat) (proof secret psk peer endpoint : Str
     -- interface that still carries the same local /32.
     unless ← dry do
       let addr ← net "ip" #["-o", "-4", "address", "show", "to", s!"{l.ip}/32"]
-      let rules ← net "ip" (#["-4", "rule", "show"] ++ l.rule)
-      if (← readAlias l).isSome || addr.exitCode != 0 || !addr.stdout.trimAscii.isEmpty ||
+      let rules ← net "ip" #["-4", "rule", "show", "table", l.table]
+      let routes ← net "ip" #["-4", "route", "show", "table", l.table]
+      let tableEmpty := (routes.exitCode == 0 && routes.stdout.trimAscii.isEmpty) ||
+        routes.stderr.contains "FIB table does not exist"
+      if !tableEmpty || (← readAlias l).isSome || addr.exitCode != 0 || !addr.stdout.trimAscii.isEmpty ||
           rules.exitCode != 0 || !rules.stdout.trimAscii.isEmpty then
         throw (IO.userError "Lease network slot already in use")
     let j := JVal.obj #[("uid", .nat uid), ("expires_at", .nat expiry), ("proof", .str proof),
@@ -102,7 +113,11 @@ def activate (l : Link) (uid expiry : Nat) (proof secret psk peer endpoint : Str
     writeRecord dir j
     try
       unless ← dry do
-        checked "ip" #["link", "add", "dev", l.iface, "alias", l.alias, "type", "wireguard"]
+        checked "ip" #["link", "add", "dev", l.iface, "type", "wireguard"]
+        try checked "ip" #["link", "set", "dev", l.iface, "alias", l.alias]
+        catch e =>
+          checked "ip" #["link", "del", "dev", l.iface]
+          throw e
         checked "ip" #["address", "add", s!"{l.ip}/32", "dev", l.iface]
         for (name, value) in [("wg.key", secret), ("peer.psk", psk)] do
           if let .error e ← writeAtomicPrivate0600 (dir / name) (value ++ "\n").toUTF8 then throw (IO.userError e)
@@ -125,7 +140,7 @@ def deactivate (id : String) (uid : Nat) (proof : String) : IO Unit :=
   networkLock.atomically do
     let dir := (← root) / id
     let some j ← record dir | return
-    unless j.fieldNat? "uid" == some uid && j.fieldStr? "proof" == some proof then
+    unless j.fieldNat? "uid" == some uid && j.fieldStr? "proof" == some proof do
       throw (IO.userError "Lease release credential mismatch")
     let some l := (j.fieldStr? "ip").bind (link? id) | throw (IO.userError "Invalid tether journal")
     release dir l
