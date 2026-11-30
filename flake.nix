@@ -12,10 +12,15 @@
   description = "Orb Core: self-hosted orchestrator for AI coding agents";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  # WPE WebKit is built from its own, pinned nixpkgs so `nix flake update` (or a consumer's
+  # `inputs.nixpkgs.follows`) never rebuilds it. Bump this revision on purpose, together with
+  # nix/wpewebkit/package.nix, and let the omarchnix nightly build it before merging.
+  inputs.nixpkgs-wpe.url = "github:NixOS/nixpkgs/0bb2eedc20e4739f29e8045034f2828ad7054f8f";
 
   outputs = {
     self,
     nixpkgs,
+    nixpkgs-wpe,
   }: let
     # nixpkgs 26.11 dropped x86_64-darwin.
     systems = ["x86_64-linux" "aarch64-linux" "aarch64-darwin"];
@@ -45,6 +50,8 @@
     } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
       # `turbo-lean` must come from the let above: a `rec` set does not reach
       # across `//`, which left this attribute undefined (U4).
+      # WPE WebKit (pinned) for LeanUI's out-of-process web view; see nix/wpewebkit/package.nix.
+      wpewebkit = nixpkgs-wpe.legacyPackages.${pkgs.stdenv.hostPlatform.system}.callPackage ./nix/wpewebkit/package.nix {};
       orb-desktop = pkgs.callPackage ./nix/desktop.nix {
         inherit turbo-lean orb-desktop-bins;
         revision = self.rev or (self.dirtyRev or "local checkout");
