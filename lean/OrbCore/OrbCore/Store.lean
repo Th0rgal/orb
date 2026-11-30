@@ -1646,6 +1646,10 @@ def interruptTurnsLostToRestart (mDb : SqliteDb) : IO Nat := do
      "job_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL DEFAULT '', node_id TEXT NOT NULL DEFAULT '', " ++
      "state TEXT NOT NULL DEFAULT 'queued', payload_json TEXT NOT NULL DEFAULT '{}', " ++
      "created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');") #[]
+  -- Every "does this mission still have a live job" check correlates on `mission_id`. Without the
+  -- index each one scanned the whole table per mission (27 s for the hung-node check on prod).
+  discard <| execParamQuery mDb
+    "CREATE INDEX IF NOT EXISTS idx_remote_node_jobs_mission ON remote_node_jobs(mission_id);" #[]
   let nowIso := formatEpochIso8601Utc (← coreEpochSec)
   -- Atomically interrupt every active non-client mission that has no surviving
   -- remote job (including missions whose only non-terminal `mission_runs` rows
