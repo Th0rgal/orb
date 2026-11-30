@@ -2425,6 +2425,69 @@ private def v2RoutingEndToEndContract
     if filteredDirectSlug.targets.map (·.accountId) != #["prov-xai-2"] then
       failures := failures.push s!"v2: skipping legacy account id 'xai' must not disable sibling 'prov-xai-2', got {filteredDirectSlug.targets.map (·.accountId)}"
 
+    -- 8b) Subscription cyber access (`docs/specs/subscription-cyber-access.md`): an ordinary
+    --     request tries accounts without Daybreak/CVP first and keeps the special one as the last
+    --     resort of the same model; a request that needs the access gets only a recorded account;
+    --     with nothing recorded the chain is untouched.
+    let oaCred3 : SidecarCredential := ⟨"openai", "oa3.json", "orb-oa-3"⟩
+    let oaTarget3 : ProviderTarget := {
+      accountId := "cliproxyapi:openai", provider := "openai", baseUrl := "http://127.0.0.1:8317/v1",
+      apiKey := "cli-key", modelId := "gpt-6.1-sol", sourceAccountIds := #["oa-1", "oa-2", "oa-3"],
+      sourceCredentials := #[("oa-1", oaCred1), ("oa-2", oaCred2), ("oa-3", oaCred3)]
+    }
+    let otherModelTarget : ProviderTarget := {
+      accountId := "or-1", provider := "openrouter", baseUrl := "https://openrouter.ai/api/v1",
+      apiKey := "or-key", modelId := "openai/gpt-6.1-sol", sourceAccountIds := #["or-1"]
+    }
+    let apiKeyTarget : ProviderTarget := {
+      accountId := "oa-key", provider := "openai", baseUrl := "https://api.openai.com/v1",
+      apiKey := "sk-fixture", modelId := "gpt-6.1-sol", sourceAccountIds := #["oa-key"]
+    }
+    let oaTrio : RoutingChain := { id := "oa-trio", name := "OA Trio", targets := #[oaTarget3, otherModelTarget] }
+    let oaUnprefixedChain : RoutingChain := { id := "oa-unpref", name := "OA Unpref", targets := #[oaTargetUnprefixed] }
+    let oaWithKey : RoutingChain := { id := "oa-key", name := "OA Key", targets := #[apiKeyTarget, oaTarget2] }
+    let daybreakOnFirst : Array (String × String) := #[("oa-1", "daybreak")]
+    let ids (c : RoutingChain) : Array String := c.targets.map (·.accountId)
+    let ordinaryTrio := applyCyberAccountPolicy oaTrio daybreakOnFirst none
+    let cyberTrio := applyCyberAccountPolicy oaTrio daybreakOnFirst (some "daybreak")
+    let cyberOk :=
+      -- Ordinary request: ordinary accounts in order, the Daybreak account last for this model,
+      -- and the other-model fallback still after it. Quota failover walks this same order.
+      ids ordinaryTrio == #["oa-2", "oa-3", "oa-1", "or-1"] &&
+      (ordinaryTrio.targets.map (·.modelId)) ==
+        #["orb-oa-2/gpt-6.1-sol", "orb-oa-3/gpt-6.1-sol", "orb-oa-1/gpt-6.1-sol", "openai/gpt-6.1-sol"] &&
+      -- Request that needs Daybreak: only the recorded account, pinned; the API-key fallback stays.
+      ids cyberTrio == #["oa-1", "or-1"] &&
+      (cyberTrio.targets[0]?.bind (·.sidecarCredential?)) == some oaCred1 &&
+      -- Nothing recorded, or nothing recorded with the needed access: unchanged.
+      applyCyberAccountPolicy oaTrio #[] none == oaTrio &&
+      applyCyberAccountPolicy oaTrio #[] (some "daybreak") == oaTrio &&
+      applyCyberAccountPolicy oaTrio #[("claude-1", "cvp")] (some "daybreak") == oaTrio &&
+      applyCyberAccountPolicy oaTrio #[("claude-1", "cvp")] none == oaTrio &&
+      -- Every account is special: an ordinary request falls back to them rather than failing.
+      ids (applyCyberAccountPolicy oaTrio #[("oa-1", "daybreak"), ("oa-2", "daybreak"), ("oa-3", "daybreak")] none)
+        == #["cliproxyapi:openai", "or-1"] &&
+      -- The recorded account is not in this chain: the request gets no subscription account.
+      (applyCyberAccountPolicy { oaTrio with targets := #[oaTarget3] } #[("oa-9", "daybreak")] (some "daybreak")).targets.isEmpty &&
+      -- A pool whose accounts cannot be addressed alone: ordinary stays pooled, a need is refused.
+      applyCyberAccountPolicy oaUnprefixedChain daybreakOnFirst none == oaUnprefixedChain &&
+      (applyCyberAccountPolicy oaUnprefixedChain daybreakOnFirst (some "daybreak")).targets.isEmpty &&
+      -- API-key targets are outside the rule in both directions.
+      ids (applyCyberAccountPolicy oaWithKey daybreakOnFirst (some "daybreak")) == #["oa-key", "oa-1"] &&
+      ids (applyCyberAccountPolicy oaWithKey daybreakOnFirst none) == #["oa-key", "oa-2", "oa-1"] &&
+      -- What counts as asking for the access.
+      OrbCore.Cyber.requiredAccountAccess? "gpt-6.1-sol" none == none &&
+      OrbCore.Cyber.requiredAccountAccess? "gpt-6.1-sol" (some "standard") == none &&
+      OrbCore.Cyber.requiredAccountAccess? "gpt-6.1-sol" (some "daybreak_blue") == some "daybreak" &&
+      OrbCore.Cyber.requiredAccountAccess? "openai/gpt-5.6-cyber" none == some "daybreak" &&
+      OrbCore.Cyber.requiredAccountAccess? "claude-mythos-5-2" none == some "cvp" &&
+      OrbCore.Cyber.requiredAccountAccess? "claude-opus-5-5" none == none &&
+      OrbCore.Cyber.providerAccountAccess? "openai" == some "daybreak" &&
+      OrbCore.Cyber.providerAccountAccess? "anthropic" == some "cvp" &&
+      OrbCore.Cyber.providerAccountAccess? "antigravity" == none
+    if !cyberOk then
+      failures := failures.push s!"v2: subscription cyber access policy failed: ordinary={ids ordinaryTrio} cyber={ids cyberTrio}"
+
     -- 9) `planChainState` must never resurrect a `disabledByProvider` account when `proxyCooldownsRef`
     --    has another active cooldown, and stale `.rateLimit` in `proxyCooldownsRef` must not shadow
     --    an authoritative `.usageLimit` in `healthTracker?`.

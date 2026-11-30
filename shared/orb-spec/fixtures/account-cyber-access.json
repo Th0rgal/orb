@@ -1,0 +1,46 @@
+{
+  "rule": "Kept for missions that ask for it; other missions use this account only when no other account is available.",
+  "views": [
+    {
+      "name": "field absent: the account's provider has no special access",
+      "payload": null,
+      "view": {"offered": false, "badge": "", "title": "", "on": false, "detail": ""}
+    },
+    {
+      "name": "Codex account without Daybreak",
+      "payload": {"access": "none", "available": "daybreak", "source": null, "updated_at": null},
+      "view": {"offered": true, "badge": "", "title": "Daybreak access", "on": false,
+        "detail": "Turn on if this account has Daybreak. Orb then keeps it for missions that ask for Daybreak and uses your other accounts first."}
+    },
+    {
+      "name": "Codex account marked by the operator",
+      "payload": {"access": "daybreak", "available": "daybreak", "source": "operator", "updated_at": "2026-11-30T09:15:00Z"},
+      "view": {"offered": true, "badge": "Daybreak", "title": "Daybreak access", "on": true,
+        "detail": "Set manually on 2026-11-30. Kept for missions that ask for it; other missions use this account only when no other account is available."}
+    },
+    {
+      "name": "Claude account without CVP",
+      "payload": {"access": "none", "available": "cvp", "source": null, "updated_at": null},
+      "view": {"offered": true, "badge": "", "title": "CVP access", "on": false,
+        "detail": "Turn on if this account has CVP. Orb then keeps it for missions that ask for CVP and uses your other accounts first."}
+    },
+    {
+      "name": "Claude account detected by Orb",
+      "payload": {"access": "cvp", "available": "cvp", "source": "detected", "updated_at": "2026-12-01T00:00:00Z"},
+      "view": {"offered": true, "badge": "CVP", "title": "CVP access", "on": true,
+        "detail": "Detected on 2026-12-01. Kept for missions that ask for it; other missions use this account only when no other account is available."}
+    },
+    {
+      "name": "marked without a date",
+      "payload": {"access": "cvp", "available": "cvp", "source": "operator", "updated_at": ""},
+      "view": {"offered": true, "badge": "CVP", "title": "CVP access", "on": true,
+        "detail": "Set manually. Kept for missions that ask for it; other missions use this account only when no other account is available."}
+    },
+    {
+      "name": "unknown access value is not shown as a badge",
+      "payload": {"access": "platinum", "available": "daybreak", "source": "operator", "updated_at": null},
+      "view": {"offered": true, "badge": "", "title": "Daybreak access", "on": false,
+        "detail": "Turn on if this account has Daybreak. Orb then keeps it for missions that ask for Daybreak and uses your other accounts first."}
+    }
+  ]
+}

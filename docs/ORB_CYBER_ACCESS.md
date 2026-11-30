@@ -38,6 +38,16 @@ For GPT-6.1 Sol and GPT-6 Astra, Daybreak requests `daybreak_blue`; eligibility 
 still determined by OpenAI and may require Red-level approval. Consult the current
 [OpenAI Daybreak documentation](https://developers.openai.com/api/docs/guides/daybreak).
 
+## Which account serves the request
+
+An admin can record, per subscription account, that it has Daybreak (Codex) or
+CVP (Claude): Settings, Inference, the account, "Daybreak access" / "CVP
+access". An ordinary request then uses the other accounts first and that one
+last; a request that asks for the access uses only a recorded account, and
+fails with `no_cyber_access_account` when none is available. With nothing
+recorded, routing is unchanged. The mark does not grant access: the provider
+still decides. See [specs/subscription-cyber-access.md](specs/subscription-cyber-access.md).
+
 ## Honest status and storage
 
 Saving a preference means **requested**, never active. Remote confirmation requires

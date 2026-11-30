@@ -1,4 +1,6 @@
 import { AlternativeRouterSettings } from "./AlternativeRouterSettings";
+import { AccountCyberAccessSetting } from "./AccountCyberAccessSetting";
+import { accountCyberAccessRule, accountCyberAccessView } from "./accountCyberAccess";
 import { NativeOwnerEnrollment } from "./NativeOwnerEnrollment";
 import { AccountVpnSettings } from "./AccountVpnSettings";
 import { pollWhileVisible } from "./poll";
@@ -567,7 +569,7 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
         </div>
         <Show when={loginOptions()?.reason}><p class="s-row-desc">{loginOptions()?.reason}</p></Show>
         <div class="s-card">
-          <AccountGroups accounts={oauth()} usage={usage()} health={p.health} isOpen={groupOpen} onToggle={toggleGroup} row={(a: AIProvider, group?: { plan?: string }) => <LiveRow a={a} group={group} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} rank={rankIn(oauth, a)} usage={usage()[a.id]} sharedOrgs={sharedOrgs()} health={p.health?.[a.id]} onUsage={value => setUsage(previous => ({ ...previous, [a.id]: value }))} onReconnect={canManageProvider(a) ? () => setReauth(a) : undefined} onEditKey={() => setKeyEditor(a)} onRemove={canManageProvider(a) ? () => { setRemoveError(null); setRemoving(a); } : undefined} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onUseReset={isAdminUser() ? () => setResetting(a) : undefined} onToggleAutoReset={autoReset => toggleAutoReset(a, autoReset)} />} />
+          <AccountGroups accounts={oauth()} usage={usage()} health={p.health} isOpen={groupOpen} onToggle={toggleGroup} row={(a: AIProvider, group?: { plan?: string }) => <LiveRow a={a} group={group} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} rank={rankIn(oauth, a)} usage={usage()[a.id]} sharedOrgs={sharedOrgs()} health={p.health?.[a.id]} onUsage={value => setUsage(previous => ({ ...previous, [a.id]: value }))} onReconnect={canManageProvider(a) ? () => setReauth(a) : undefined} onEditKey={() => setKeyEditor(a)} onRemove={canManageProvider(a) ? () => { setRemoveError(null); setRemoving(a); } : undefined} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onUseReset={isAdminUser() ? () => setResetting(a) : undefined} onToggleAutoReset={autoReset => toggleAutoReset(a, autoReset)} onCyberAccessChanged={p.onRefresh} />} />
           <Show when={oauth().length === 0}>
             <div class="s-row"><div class="s-row-desc">No subscription accounts connected.</div></div>
           </Show>
@@ -1312,8 +1314,9 @@ function RankControls(p: { rank: AccountRank; id: string; name: string; title: s
 const RANK_DRAG_TYPE = "application/x-orb-account-rank";
 
 
-function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; onOpenChange?: (open: boolean) => void; rank?: AccountRank; usage?: ProviderUsage; sharedOrgs?: Set<string>; health?: AccountHealthSnapshot; onUsage?: (usage: ProviderUsage) => void; onReconnect?: () => void; onEditKey?: () => void; onRemove?: () => void; onToggle: (enabled: boolean) => void; onToggleUserPref?: (enabled: boolean) => void; onUseReset?: () => void; onToggleAutoReset?: (autoReset: boolean) => Promise<boolean> }) {
+function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; onOpenChange?: (open: boolean) => void; rank?: AccountRank; usage?: ProviderUsage; sharedOrgs?: Set<string>; health?: AccountHealthSnapshot; onUsage?: (usage: ProviderUsage) => void; onReconnect?: () => void; onEditKey?: () => void; onRemove?: () => void; onToggle: (enabled: boolean) => void; onToggleUserPref?: (enabled: boolean) => void; onUseReset?: () => void; onToggleAutoReset?: (autoReset: boolean) => Promise<boolean>; onCyberAccessChanged?: () => void }) {
   const a = p.a;
+  const cyberAccess = () => accountCyberAccessView(p.a.cyber_access);
   const globallyDisabled = () => a.globally_enabled === false || (a.globally_enabled === undefined && a.enabled === false);
   const userSkipped = () => a.user_enabled === false;
   const manages = () => canManageProvider(a);
@@ -1431,6 +1434,7 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
             <Show when={!grouped() || !email()}><span class="p-account-name">{title()}</span></Show>
             <Show when={email()}>{e => <EmailLabel email={e()} />}</Show>
             <Show when={p.rank}>{r => <span class="p-rank" title={`Tried ${ordinal(r().index + 1)} of ${r().count} ${title()} accounts`}>{ordinal(r().index + 1)}</span>}</Show>
+            <Show when={cyberAccess().badge}><span class="p-rank" data-testid="account-cyber-access" title={`${cyberAccess().badge} access. ${accountCyberAccessRule}`}>{cyberAccess().badge}</span></Show>
           </div>
           <Show when={showStatus() || plan() || hasLimits()}>
           <div class="s-row-desc">
@@ -1504,6 +1508,9 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
               <Show when={manages() && a.provider_type === "antigravity"}>
                 <AlternativeRouterSettings account={a.id} />
               </Show>
+              <Show when={p.a.cyber_access}>{value =>
+                <AccountCyberAccessSetting account={a.id} value={value()} canManage={isAdminUser()} onChanged={() => p.onCyberAccessChanged?.()} />
+              }</Show>
             </div>
           </Suspense>
           <Show when={p.rank}>{r => <RankControls rank={r()} id={a.id} name={email() ?? a.name} title={title()} />}</Show>
