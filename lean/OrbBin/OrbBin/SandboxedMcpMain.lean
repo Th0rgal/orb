@@ -790,8 +790,7 @@ private def finalizeApprovedMacTether
   let sshUser := "orb-tether"
   let sshCfgPath := dir / "ssh_config"
   let mut tunnelUp := false
-  let mut activationNote := "Lease key material is incomplete"
-  let mut activeInterface := ""
+  let mut activationNote := ""
   if !wgPrivClean.isEmpty && !pskB64.isEmpty && !leaseTok.isEmpty then
     let privReq := JVal.obj #[
       ("action", .str "mac_tether_up_v2"),
@@ -803,7 +802,7 @@ private def finalizeApprovedMacTether
     ]
     match ← callPrivdJson privReq with
     | .ok result =>
-      if result.fieldStr? "overlay_ip" == some overlayIp && !((result.fieldStr? "interface").getD "").isEmpty then
+      if result.fieldStr? "overlay_ip" == some overlayIp then
         if effScope == "preview" then
           tunnelUp := true
         else
@@ -811,9 +810,7 @@ private def finalizeApprovedMacTether
           match ← writeAtomicPrivate0600 sshCfgPath sshCfg.toUTF8 with
           | .ok () => tunnelUp := true
           | .error e => activationNote := e
-        if tunnelUp then
-          activeInterface := (result.fieldStr? "interface").getD ""
-          activationNote := "Lease-specific source route configured"
+        if tunnelUp then activationNote := "Lease-specific source route active"
       else activationNote := "Broker returned a different source address"
     | .error privErr =>
       activationNote := s!"Lease activation failed: {privErr}"
@@ -821,7 +818,6 @@ private def finalizeApprovedMacTether
   let mut localFields : Array (String × JVal) := #[
     ("tether_dir", .str dir.toString),
     ("source_ip", .str overlayIp),
-    ("interface", if activeInterface.isEmpty then .null else .str activeInterface),
     ("tunnel_active", .bool tunnelUp),
     ("note", .str activationNote)
   ]

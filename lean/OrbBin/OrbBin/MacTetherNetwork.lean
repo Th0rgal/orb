@@ -52,18 +52,14 @@ private def writeRecord (dir : System.FilePath) (j : JVal) : IO Unit := do
   if let .error e ← writeAtomicPrivate0600 (dir / "network-v2.json") (renderCompact j).toUTF8 then
     throw (IO.userError e)
 
-private def ownedLink? (l : Link) : IO (Option Bool) := do
-  let out ← net "ip" #["-N", "-j", "-d", "link", "show", "dev", l.iface]
+private def readAlias (l : Link) : IO (Option String) := do
+  let out ← net "ip" #["-j", "link", "show", "dev", l.iface]
   if out.exitCode != 0 then
     if out.stderr.contains "does not exist" then return none
     throw (IO.userError "Cannot inspect tether link")
   let .ok (.arr rows) := Json.parse out.stdout | throw (IO.userError "Invalid link metadata")
   let some row := rows[0]? | return none
-  let alias := (row.fieldStr? "ifalias").getD ""
-  -- IFLA_GROUP is atomic with RTM_NEWLINK. The UUID alias is set afterwards;
-  -- a crash between the two still leaves a journaled, attributable device.
-  return some ((row.fieldOrNull "linkinfo").fieldStr? "info_kind" == some "wireguard" &&
-    row.fieldStr? "group" == some l.table && (alias.isEmpty || alias == l.alias))
+  return some ((row.fieldStr? "ifalias").getD "")
 
 initialize networkLock : Std.Mutex Unit ← Std.Mutex.new ()
 
@@ -74,7 +70,7 @@ private def removeFileIfPresent (file : System.FilePath) : IO Unit := do
     Alias comparison fences a stale callback after the slot has changed owners. -/
 private def release (dir : System.FilePath) (l : Link) : IO Unit := do
   unless ← dry do
-    if (← ownedLink? l) == some true then
+    if (← readAlias l) == some l.alias then
       let rules ← net "ip" (#["-4", "rule", "show"] ++ l.rule)
       unless rules.exitCode == 0 do throw (IO.userError "Could not inspect tether route rule")
       unless rules.stdout.trimAscii.isEmpty do checked "ip" (#["-4", "rule", "del"] ++ l.rule)
@@ -84,7 +80,7 @@ private def release (dir : System.FilePath) (l : Link) : IO Unit := do
 
 private def routeReady (l : Link) : IO Bool := do
   if ← dry then return true
-  if (← ownedLink? l) != some true then return false
+  if (← readAlias l) != some l.alias then return false
   let r ← net "ip" #["-o", "-4", "route", "get", "10.88.200.1", "from", l.ip]
   return r.exitCode == 0 && (" " ++ r.stdout ++ " ").contains (" dev " ++ l.iface ++ " ")
 
@@ -109,7 +105,7 @@ def activate (l : Link) (uid expiry : Nat) (proof secret psk peer endpoint : Str
       let routes ← net "ip" #["-4", "route", "show", "table", l.table]
       let tableEmpty := (routes.exitCode == 0 && routes.stdout.trimAscii.isEmpty) ||
         routes.stderr.contains "FIB table does not exist"
-      if !tableEmpty || (← ownedLink? l).isSome || addr.exitCode != 0 || !addr.stdout.trimAscii.isEmpty ||
+      if !tableEmpty || (← readAlias l).isSome || addr.exitCode != 0 || !addr.stdout.trimAscii.isEmpty ||
           rules.exitCode != 0 || !rules.stdout.trimAscii.isEmpty then
         throw (IO.userError "Lease network slot already in use")
     let j := JVal.obj #[("uid", .nat uid), ("expires_at", .nat expiry), ("proof", .str proof),
@@ -117,8 +113,11 @@ def activate (l : Link) (uid expiry : Nat) (proof secret psk peer endpoint : Str
     writeRecord dir j
     try
       unless ← dry do
-        checked "ip" #["link", "add", "dev", l.iface, "group", l.table, "type", "wireguard"]
-        checked "ip" #["link", "set", "dev", l.iface, "alias", l.alias]
+        checked "ip" #["link", "add", "dev", l.iface, "type", "wireguard"]
+        try checked "ip" #["link", "set", "dev", l.iface, "alias", l.alias]
+        catch e =>
+          checked "ip" #["link", "del", "dev", l.iface]
+          throw e
         checked "ip" #["address", "add", s!"{l.ip}/32", "dev", l.iface]
         for (name, value) in [("wg.key", secret), ("peer.psk", psk)] do
           if let .error e ← writeAtomicPrivate0600 (dir / name) (value ++ "\n").toUTF8 then throw (IO.userError e)
