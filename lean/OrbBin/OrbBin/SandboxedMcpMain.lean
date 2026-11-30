@@ -742,13 +742,14 @@ private def callPrivdJson (payload : JVal) : IO (Except String JVal) := do
 private def stripSensitiveTetherFields (t : JVal) : JVal :=
   ((t.removeField "lease_token").removeField "sealed_psk_b64").removeField "mac_kem_pubkey"
 
-private def renderTetherSshConfig (dir : System.FilePath) (sshUser : String) (macPorts : Array Nat) : String := Id.run do
+private def renderTetherSshConfig (dir : System.FilePath) (sshUser sourceIp : String) (macPorts : Array Nat) : String := Id.run do
   let idPath := (dir / "id_ed25519").toString
   let khPath := (dir / "known_hosts").toString
   let mut lines : Array String := #[
     "Host m2air-tether",
     "  HostName 10.88.200.1",
     "  Port 2224",
+    s!"  BindAddress {sourceIp}",
     s!"  User {sshUser}",
     s!"  IdentityFile \"{idPath}\"",
     "  IdentitiesOnly yes",
@@ -778,17 +779,9 @@ private def finalizeApprovedMacTether
   let sealedPsk := ((tether.fieldStr? "sealed_psk_b64").getD "").trimAscii.toString
   let leaseTok := ((tether.fieldStr? "lease_token").getD "").trimAscii.toString
   let overlayIp := ((tether.fieldStr? "overlay_ip").getD "").trimAscii.toString
-  let macWgPub := ((tether.fieldStr? "mac_wg_pubkey").getD "").trimAscii.toString
-  let isManaged := (tether.fieldBool? "is_managed_vm").getD false
-  let macDirect := ((tether.fieldStr? "mac_direct_endpoint").getD "").trimAscii.toString
-  let relayEp := ((tether.fieldStr? "relay_endpoint").getD "").trimAscii.toString
   let effScope := ((tether.fieldStr? "effective_scope").orElse (fun _ => tether.fieldStr? "requested_scope")).getD "sandbox_ssh"
   let effTarget := ((tether.fieldStr? "effective_target").filter (!·.isEmpty)).getD "sandbox"
   let macPorts := ((tether.fieldArr? "mac_ports").getD #[]).filterMap JVal.asNat?
-  let peerEp :=
-    if !isManaged && !macDirect.isEmpty then macDirect
-    else if !relayEp.isEmpty then relayEp
-    else macDirect
   let mut pskB64 := (← try IO.FS.readFile (dir / "peer.psk") catch _ => pure "").trimAscii.toString
   if pskB64.isEmpty && !kemPrivClean.isEmpty && !macKemPub.isEmpty && !sealedPsk.isEmpty then
     if let .ok opened ← openTetherPsk kemPrivClean macKemPub reqId sealedPsk then
@@ -796,20 +789,11 @@ private def finalizeApprovedMacTether
       let _ ← writeAtomicPrivate0600 (dir / "peer.psk") (opened ++ "\n").toUTF8
   let sshUser := "orb-tether"
   let sshCfgPath := dir / "ssh_config"
-  if effScope != "preview" then
-    let _ ← writeAtomicPrivate0600 sshCfgPath (renderTetherSshConfig dir sshUser macPorts).toUTF8
-  if !wgPrivClean.isEmpty && !pskB64.isEmpty && !overlayIp.isEmpty && !macWgPub.isEmpty then
-    let epLine := if peerEp.isEmpty then "" else s!"Endpoint = {peerEp}\n"
-    let wgConf :=
-      s!"[Interface]\nPrivateKey = {wgPrivClean}\nAddress = {overlayIp}/32\n\n" ++
-      s!"[Peer]\nPublicKey = {macWgPub}\nPresharedKey = {pskB64}\nAllowedIPs = 10.88.200.1/32\n" ++
-      epLine ++ "PersistentKeepalive = 25\n"
-    let _ ← writeAtomicPrivate0600 (dir / "wg-macmesh0.conf") wgConf.toUTF8
   let mut tunnelUp := false
   let mut activationNote := ""
   if !wgPrivClean.isEmpty && !pskB64.isEmpty && !leaseTok.isEmpty then
     let privReq := JVal.obj #[
-      ("action", .str "mac_tether_up"),
+      ("action", .str "mac_tether_up_v2"),
       ("request_id", .str reqId),
       ("lease_token", .str leaseTok),
       ("mission_id", .str (missionId?.getD "")),
@@ -817,35 +801,27 @@ private def finalizeApprovedMacTether
       ("psk_b64", .str pskB64)
     ]
     match ← callPrivdJson privReq with
-    | .ok _ =>
-      tunnelUp := true
-      activationNote := "wg-macmesh0 activated via orb-privd"
-    | .error privErr =>
-      if (← geteuid) == 0 && (← getEnvNonEmpty "ORB_PRIVD_MAC_TETHER_DRY_RUN") != some "1" then
-        let iface := (← getEnvNonEmpty "ORB_MAC_TETHER_IFACE").getD "wg-macmesh0"
-        let env := #[("PATH", some "/run/current-system/sw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")]
-        let _ ← try IO.Process.output { cmd := "ip", args := #["link", "del", "dev", iface], env := env } catch _ => pure { exitCode := 1, stdout := "", stderr := "" }
-        let addR ← try IO.Process.output { cmd := "ip", args := #["link", "add", "dev", iface, "type", "wireguard"], env := env } catch _ => pure { exitCode := 1, stdout := "", stderr := "" }
-        let ipR ← try IO.Process.output { cmd := "ip", args := #["address", "replace", s!"{overlayIp}/32", "dev", iface], env := env } catch _ => pure { exitCode := 1, stdout := "", stderr := "" }
-        let mut wgArgs := #["set", iface, "private-key", (dir / "wg.key").toString, "peer", macWgPub, "preshared-key", (dir / "peer.psk").toString, "allowed-ips", "10.88.200.1/32", "persistent-keepalive", "25"]
-        if !peerEp.isEmpty then wgArgs := wgArgs ++ #["endpoint", peerEp]
-        let wgR ← try IO.Process.output { cmd := "wg", args := wgArgs, env := env } catch _ => pure { exitCode := 1, stdout := "", stderr := "" }
-        let upR ← try IO.Process.output { cmd := "ip", args := #["link", "set", "mtu", "1420", "up", "dev", iface], env := env } catch _ => pure { exitCode := 1, stdout := "", stderr := "" }
-        if addR.exitCode == 0 && ipR.exitCode == 0 && wgR.exitCode == 0 && upR.exitCode == 0 then
+    | .ok result =>
+      if result.fieldStr? "overlay_ip" == some overlayIp then
+        if effScope == "preview" then
           tunnelUp := true
-          activationNote := "wg-macmesh0 activated directly (root)"
         else
-          activationNote := s!"orb-privd unavailable ({privErr}); direct root wg setup failed"
-      else
-        activationNote := s!"keys ready in {dir}; orb-privd activation skipped ({privErr})"
+          let sshCfg := renderTetherSshConfig dir sshUser overlayIp macPorts
+          match ← writeAtomicPrivate0600 sshCfgPath sshCfg.toUTF8 with
+          | .ok () => tunnelUp := true
+          | .error e => activationNote := e
+        if tunnelUp then activationNote := "Lease-specific source route active"
+      else activationNote := "Broker returned a different source address"
+    | .error privErr =>
+      activationNote := s!"Lease activation failed: {privErr}"
   let cleanTether := stripSensitiveTetherFields tether
   let mut localFields : Array (String × JVal) := #[
     ("tether_dir", .str dir.toString),
-    ("wg_config", .str (dir / "wg-macmesh0.conf").toString),
+    ("source_ip", .str overlayIp),
     ("tunnel_active", .bool tunnelUp),
     ("note", .str activationNote)
   ]
-  if effScope != "preview" then
+  if effScope != "preview" && tunnelUp then
     let qCfg := shellSingleQuote sshCfgPath.toString
     localFields := localFields ++ #[
       ("run_as", .str effTarget),
@@ -856,9 +832,14 @@ private def finalizeApprovedMacTether
   return cleanTether.setField "local_tether" (.obj localFields)
 
 private def cleanupMacTetherLocal (reqId : String) : IO Unit := do
-  let _ ← callPrivdJson (JVal.obj #[("action", .str "mac_tether_down"), ("request_id", .str reqId)])
   let base ← macTetherBaseDir
   let dir := base / s!"orb-mac-tether-{reqId}"
+  if (← statPath (dir / "wg.key").toString).isReg then
+    let key := (← IO.FS.readFile (dir / "wg.key")).trimAscii.toString
+    let down := JVal.obj #[("action", .str "mac_tether_down_v2"), ("request_id", .str reqId),
+      ("release_proof", .str (tetherReleaseProof reqId key))]
+    -- Preserve the release credential for retry when the broker is unavailable.
+    if (← callPrivdJson down).isOk == false then return
   let desktopDir := System.FilePath.mk "/dev/shm" / s!"orb-mac-tether-{reqId}"
   try IO.FS.removeFile (desktopDir / "desktop.lease") catch _ => pure ()
   try IO.FS.removeDir desktopDir catch _ => pure ()

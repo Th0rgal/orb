@@ -19,3 +19,20 @@ Use `display: "desktop_control"` for subsequent tool calls. The live server uses
 Watch `$XDG_RUNTIME_DIR/orb-desktop-control.json` for atomic replacement and removal. It contains `scope`, `request_id`, `pid`, and `expires_at` in Unix seconds. Show the red pill while the marker is present and unexpired and `orb-desktop-control.lock` is held exclusively. The separate lock lets the shell dismiss a stale marker after a process crash.
 
 Bind the kill hotkey to `rm -f -- "$XDG_RUNTIME_DIR/orb-desktop-control.json"`. Removing the marker cuts off MCP control immediately, including in-flight helpers. Processes already started by the user session remain governed by the OS session lifecycle. `desktop_stop_session` uses the same stop path. The broker records used and stopped activations in its root-owned `/run/orb-mac-tether/desktop-control` directory and asks Core to revoke. Core also records activation durably, so the same lease cannot be reactivated across broker restarts or if Core is unreachable during stop. The broker retries a failed revocation while running. Core revocation, mission end, Bunker Mode, expiry, and loss of the pinned Wayland sockets also end control. The MCP checks Core through the broker once per second after each previous check completes.
+
+## Network leases on a shared worker
+
+Each approved network lease owns a distinct local WireGuard link, a /32 source
+address, and a source-specific route to the Mac at 10.88.200.1. The SSH profile
+binds that source. For other outgoing clients (including previews), bind the
+reported source address, e.g. `curl --interface <overlay_ip> ...`. Replies to
+connections accepted at that address follow the same route. The Mac continues
+to check the approved peer, SSH key, and source address before dispatch.
+
+Activating, retrying, expiring or revoking A must leave B's link, route and
+public key unchanged. A stale teardown for A must also be harmless after its
+address is reassigned to C. The worker broker owns the kernel state and expiry
+journal. The MCP client requires the scoped broker protocol and never attempts
+network configuration itself. Upgrade existing root MCP clients before admitting
+new tethers on a worker, since older clients attempt a direct fallback. Drain
+legacy leases normally; the new broker leaves wg-macmesh0 untouched.

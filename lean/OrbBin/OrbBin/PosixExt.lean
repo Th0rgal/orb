@@ -417,6 +417,10 @@ def readSocketTimed (fd : LeanSys.Posix.Fd) (maxLen : Nat) (timeoutMs : UInt32) 
 def isSafeEnvIdent (s : String) : Bool :=
   !s.isEmpty && s.all (fun c => ('A' ≤ c && c ≤ 'Z') || ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c ≤ '9') || c == '_')
 
+/-- Local release capability: derived on both ends; never returned in the MCP result. -/
+def tetherReleaseProof (id key : String) : String :=
+  LeanSys.Auth.bytesToHexLower (LeanSys.Auth.sha256Bytes ("orb-tether-release-v2:" ++ id ++ ":" ++ key).toUTF8)
+
 def shellSingleQuote (s : String) : String :=
   "'" ++ String.intercalate "'\"'\"'" (s.splitOn "'") ++ "'"
 
@@ -425,7 +429,7 @@ def ensurePrivateDir0700 (dir : System.FilePath) : IO (Except String Unit) := do
   if let some parent := dir.parent then
     let ps := parent.toString
     if !ps.isEmpty && ps != "/" && ps != "." && ps != "/tmp" && ps != "/var/tmp" &&
-       ps != "/private/tmp" && ps != "/dev/shm" && ps != "/run/shm" then
+       ps != "/private/tmp" && ps != "/dev/shm" && ps != "/run" && ps != "/run/shm" then
       let pst ← statPath ps
       if !pst.exists_ then
         IO.FS.createDirAll parent
