@@ -339,6 +339,14 @@ def run : IO Unit := do
          (piPrep.command.splitOn " --thinking 'medium'").length > 1 &&
          (cxHighPrep.command.splitOn "model_reasoning_effort=\"high\"").length > 1 &&
          (cxHighPrep.command.splitOn "model_reasoning_effort=\"medium\"").length == 1)
+      -- Node turns call back the router of the Core that launched them, never the other
+      -- instance's (dev took prod's router URL from a shared legacy env file on 30 Nov).
+      assertTrue "callback origins come from one source: dev's own API, not prod's router from a file"
+        (callbackOrigins "https://dev.example" "" "https://prod.example" "https://router.prod.example" ==
+            ("https://dev.example", "") &&
+         callbackOrigins "" "" "https://prod.example" "https://router.prod.example" ==
+            ("https://prod.example", "https://router.prod.example") &&
+         callbackOrigins "https://a.example" "https://r.a.example" "" "" == ("https://a.example", "https://r.a.example"))
       let piModelsJson := remotePiModelsJson "https://orbcore.thomas.md" #[("custom/model-x", "Custom — Model X")]
       let .ok piModelsJv := OrbBin.Json.parse piModelsJson | throw (IO.userError "parse remotePiModelsJson")
       let orbProv := (piModelsJv.fieldOrNull "providers").fieldOrNull "orb"

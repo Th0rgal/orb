@@ -219,7 +219,14 @@ def verifyLeaseToken
   if verifyNodeLeaseClaims
       hmacValid nodeMatches claimScope.code expectedScope.code
       jobMatches nowSecs expiresAt != 1 then
-    throw "lease rejected by verifyNodeLeaseClaims"
+    -- Name the failing claim (never a value of the secret), so a refused launch says why.
+    let reason :=
+      if hmacValid != 1 then "signature does not match this node's token"
+      else if nodeMatches != 1 then s!"node_id {claimNodeId} is not {expectedNodeId}"
+      else if claimScope.code != expectedScope.code then s!"scope {scopeStr} is not the one this call needs"
+      else if nowSecs ≥ expiresAt then s!"expired at {expiresAt} (node clock {nowSecs})"
+      else "job_id does not match"
+    throw s!"lease rejected by verifyNodeLeaseClaims: {reason}"
   return {
     missionId := missionId
     nodeId := claimNodeId
