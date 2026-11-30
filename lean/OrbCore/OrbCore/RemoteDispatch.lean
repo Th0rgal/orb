@@ -8,6 +8,7 @@ import OrbBin.Json
 import OrbBin.PosixExt
 import OrbBin.HttpClient
 import OrbBin.ClaudeControl
+import OrbBin.HarnessProxy
 import OrbCore.Store
 import OrbCore.NativeSharedWorkspace
 import OrbCore.Spec
@@ -33,6 +34,7 @@ namespace OrbCore.RemoteDispatch
 open OrbBin.Json
 open OrbBin.PosixExt
 open OrbBin.HttpClient
+open OrbBin.HarnessProxy
 open OrbCore.Store
 open OrbCore.Spec
 open OrbCore.Managed
@@ -478,72 +480,6 @@ private def ensureDurableJobsTableLocal (store : CoreStore) : IO Unit := do
      "wake_required INTEGER NOT NULL DEFAULT 0, wake_delivered_at TEXT, wake_suppressed_by TEXT, updated_at TEXT NOT NULL);")
     #[]
 
-private def remoteOpenCodeConfigJson (modelKey proxyBaseUrl : String) (mcpRpcUrl? : Option String := none) : String :=
-  let low := modelKey.toLower
-  let ctxLimit : Nat := if (low.splitOn "gpt-").length > 1 then 272000 else 200000
-  let modelEntry := JVal.obj #[
-    ("name", .str modelKey),
-    ("attachment", .bool true),
-    ("modalities", .obj #[
-      ("input", .arr #[.str "text", .str "image"]),
-      ("output", .arr #[.str "text"])
-    ]),
-    ("limit", .obj #[
-      ("context", .nat ctxLimit),
-      ("output", .nat 32000)
-    ])
-  ]
-  let baseFields : Array (String × JVal) := #[
-    ("$schema", .str "https://opencode.ai/config.json"),
-    ("permission", .obj #[
-      ("*", .str "allow"),
-      ("external_directory", .obj #[("*", .str "allow")]),
-      ("doom_loop", .str "allow"),
-      ("read", .obj #[("*", .str "allow")])
-    ]),
-    -- Keep the v1 `provider`/`npm`/`options` schema (and omit v2-only `update: "disable"`):
-    -- OpenCode v2 accepts it cleanly, while OpenCode v1.19.x on fleet workers rejects v2-only
-    -- keys and drops the entire `OPENCODE_CONFIG_CONTENT` (breaking `builtin/smart` & `/btw`).
-    ("provider", .obj #[
-      ("builtin", .obj #[
-        ("npm", .str "@ai-sdk/openai-compatible"),
-        ("name", .str "Builtin"),
-        ("models", .obj #[(modelKey, modelEntry)]),
-        ("options", .obj #[
-          ("baseURL", .str s!"{proxyBaseUrl}/v1"),
-          ("apiKey", .str "{env:SANDBOXED_PROXY_API_KEY}"),
-          ("timeout", .nat 900000)
-        ])
-      ])
-    ])
-  ]
-  let topFields :=
-    match mcpRpcUrl? with
-    | some rpcUrl =>
-      if !rpcUrl.isEmpty then
-        baseFields.push ("mcp", .obj #[
-          ("sandboxed", .obj #[
-            ("type", .str "remote"),
-            ("url", .str rpcUrl),
-            ("headers", .obj #[
-              ("Authorization", .str "Bearer {env:SANDBOXED_MCP_TOKEN}")
-            ]),
-            ("enabled", .bool true),
-            ("timeout", .nat 60000)
-          ])
-        ])
-      else baseFields
-    | none => baseFields
-  renderCompact (.obj topFields)
-
-/-- What a harness needs to reach Core's model router: its environment, extra CLI arguments,
-    and the model name to launch it with. Turns that Core runs itself use this; without it a
-    harness on the Core host falls back to its own logins and model list. -/
-structure HarnessProxySetup where
-  env   : Array (String × String) := #[]
-  args  : Array String := #[]
-  model : Option String := none
-
 /-- Default Orb Core routable model catalog exposed in Pi's `models.json` so mid-session
     `set_model` can switch to any Orb routing chain or curated provider model without restart. -/
 private def defaultPiCatalogEntries : Array (String × String) := #[
@@ -609,50 +545,6 @@ def remotePiModelsJson (proxyBaseUrl : String) (extraModels : Array (String × S
     have `/opt/sandboxed-tools/pi-orb-extension/index.ts` pre-installed. -/
 private def embeddedPiOrbExtensionTs : String :=
   include_str "../../../pi/orb-extension/index.ts"
-
-/-- Normalize a Pi model identifier to the Orb catalog key (e.g. `builtin/smart`, `anthropic/claude-opus-5-5`). -/
-def normalizePiModelKey (rawModel : String) : String :=
-  let raw := rawModel.trimAscii.toString
-  let unprefixed :=
-    if raw.startsWith "orb/" then (raw.drop 4).toString
-    else if raw.startsWith "sandboxed-sh/" then (raw.drop 13).toString
-    else raw
-  if unprefixed.isEmpty then "builtin/smart" else unprefixed
-
-def harnessProxySetup (harness rawModel proxyBase proxyToken : String) : HarnessProxySetup :=
-  let raw := rawModel.trimAscii.toString
-  if harness == "pi" then
-    let key := normalizePiModelKey raw
-    { env := #[("SANDBOXED_PROXY_API_KEY", proxyToken), ("PI_OFFLINE", "1")]
-      model := some s!"orb/{key}" }
-  else if harness == "opencode" then
-    let stripped :=
-      if raw.startsWith "builtin/" then (raw.drop 8).toString
-      else if raw.startsWith "sandboxed-sh/" then (raw.drop 13).toString
-      else raw
-    let key := if stripped.isEmpty then "smart" else stripped
-    { env := #[("SANDBOXED_PROXY_API_KEY", proxyToken),
-               ("OPENCODE_CONFIG_CONTENT", remoteOpenCodeConfigJson key proxyBase)]
-      model := some s!"builtin/{key}" }
-  else if harness == "claudecode" then
-    let bare := if raw.startsWith "anthropic/" then (raw.drop 10).toString else raw
-    { env := #[("ANTHROPIC_BASE_URL", proxyBase), ("ANTHROPIC_AUTH_TOKEN", proxyToken)]
-      model := if bare.isEmpty then none else some bare }
-  else if harness == "codex" then
-    let bare := if raw.startsWith "openai/" then (raw.drop 7).toString else raw
-    { env := #[("SANDBOXED_PROXY_API_KEY", proxyToken)]
-      args := #["-c", "model_provider=\"sandboxed\"",
-                "-c", "model_providers.sandboxed.name=\"Sandboxed\"",
-                "-c", s!"model_providers.sandboxed.base_url=\"{proxyBase}/v1\"",
-                "-c", "model_providers.sandboxed.wire_api=\"responses\"",
-                "-c", "model_providers.sandboxed.env_key=\"SANDBOXED_PROXY_API_KEY\""]
-      model := if bare.isEmpty then none else some bare }
-  else if harness == "grok" then
-    let bare := if raw.startsWith "xai/" then (raw.drop 4).toString else raw
-    { env := #[("GROK_XAI_API_BASE_URL", proxyBase), ("XAI_API_KEY", proxyToken)]
-      model := if bare.isEmpty then none else some bare }
-  else
-    { model := if raw.isEmpty then none else some raw }
 
 /-- Resolve AirVPN SOCKS5 proxy environment variables for a native Antigravity turn.
     Returns `#[]` when the account uses Direct routing, and fails closed if an AirVPN
@@ -1352,7 +1244,7 @@ def prepareRemoteHarnessCommand
       else if rawModel.startsWith "sandboxed-sh/" then (rawModel.drop 13).toString
       else rawModel
     let modelKey := if strippedModel.isEmpty then "smart" else strippedModel
-    let ocCfg := remoteOpenCodeConfigJson modelKey proxyBase mcpRpcUrl?
+    let ocCfg := openCodeProxyConfigJson modelKey proxyBase mcpRpcUrl?
     let planArg := if isPlanPrompt || spec.authorityMode == "readonly" && false then " --agent plan" else if isPlanPrompt then " --agent plan" else ""
     let sessArg :=
       match resumeSid? with

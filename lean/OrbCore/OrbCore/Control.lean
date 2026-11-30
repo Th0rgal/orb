@@ -12,6 +12,7 @@ import OrbBin.PosixExt
 import OrbBin.PrivdShared
 import OrbBin.GitWorkspace
 import OrbBin.ClaudeControl
+import OrbBin.HarnessProxy
 import OrbNode.FileBrowser
 import OrbCore.Spec
 import OrbCore.Store
@@ -3172,7 +3173,7 @@ def resolveLocalCoreHarnessSetup
     (boundPort : UInt16) (nowSec : UInt64)
     (mintedProxyTokRef : IO.Ref (Option String))
     (allocateVpn? : Option (String → AccountVpnRoutes.Preference → IO (Except String UInt16)) := none) :
-    IO (Except String OrbCore.RemoteDispatch.HarnessProxySetup) := do
+    IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
   let hLow := rawHarness.trimAscii.toString.toLower
   let normHarness := if hLow == "claude" then "claudecode" else hLow
   let cleanModel := rawModel.trimAscii.toString
@@ -3189,19 +3190,15 @@ def resolveLocalCoreHarnessSetup
           if h.isEmpty || h == "0.0.0.0" || h == "::" || h == "[::]" || h == "localhost" then "127.0.0.1"
           else if h.contains ':' && !h.startsWith "[" then s!"[{h}]"
           else h
-        let s := OrbCore.RemoteDispatch.harnessProxySetup normHarness rawModel s!"http://{host}:{boundPort}" tok
-        -- Core runs as root and its home holds the operator's own harness setup.
-        -- Claude refuses to skip permissions as root unless told it is sandboxed;
         -- Codex gets its own home per mission (sessions for `resume` stay there)
         -- instead of root's config, whose MCP servers it hangs starting.
-        let hostEnv ←
-          if normHarness == "claudecode" then pure #[("IS_SANDBOX", "1")]
-          else if normHarness == "codex" then do
-            let codexHome := s!"{st.store.rootDir}/core-turns/codex-home/{missionId}"
-            IO.FS.createDirAll codexHome
-            pure #[("CODEX_HOME", codexHome)]
-          else pure #[]
-        return .ok { s with env := s.env ++ hostEnv }
+        match ← OrbBin.HarnessProxy.harnessProxySetupWithHome normHarness rawModel
+            s!"http://{host}:{boundPort}" tok s!"{st.store.rootDir}/core-turns" missionId with
+        | .error e => return .error s!"local harness setup failed: {e}"
+        | .ok s =>
+          -- Core runs as root: Claude refuses to skip permissions as root unless told it is sandboxed.
+          let hostEnv := if normHarness == "claudecode" then #[("IS_SANDBOX", "1")] else #[]
+          return .ok { s with env := s.env ++ hostEnv }
     else
       -- Without the router the harness uses Core's own login of its provider: only a VPN route
       -- on an account of that provider stops it (any account for OpenCode and Pi).
@@ -3401,7 +3398,7 @@ private def launchLocalCoreMissionTurn
     if !isFencedErr && transitioned then
       discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str err)])) ts
     return .error err
-  let setupRes : Except String OrbCore.RemoteDispatch.HarnessProxySetup ← try
+  let setupRes : Except String OrbBin.HarnessProxy.HarnessProxySetup ← try
     resolveLocalCoreHarnessSetup st missionId mission.ownerUserId normHarness model boundPort nowSec mintedProxyTokRef
   catch e =>
     pure (.error s!"local harness setup failed: {e}")

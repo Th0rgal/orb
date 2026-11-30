@@ -4,6 +4,7 @@ import { destinationHarnessChoices } from "./harness-models";
 import { isAutoManagedTarget } from "./machines/nodes";
 import { createSignal } from "solid-js";
 import { normalizeEffort } from "./effort";
+import { localAccountSource } from "./localAccounts";
 import {
   localInstalled,
 } from "./localAgents";
@@ -68,8 +69,11 @@ export const harnessChoices = (machine = "core"): HarnessChoice[] => {
   const models = machine === "local"
     ? (localInstalled().find(row => row.id === "antigravity")?.models ?? [])
     : (nodeModels[`${version}:${machine}`] ?? nodeModels[`${version}:core`]);
-  const claude = machine === "local" ? (localInstalled().find(row => row.id === "claudecode")?.models ?? []) : [];
-  const opencode = machine === "local" ? (localInstalled().find(row => row.id === "opencode")?.models ?? []) : [];
+  // With Core accounts a local harness runs Core's catalog, not what its local login can reach.
+  const localModels = (id: string) => machine === "local" && localAccountSource(id) === "local"
+    ? (localInstalled().find(row => row.id === id)?.models ?? []) : [];
+  const claude = localModels("claudecode");
+  const opencode = localModels("opencode");
   return destinationHarnessChoices(remoteHarnessChoices(), machine, models, localInstalled().some(row => row.id === "vibe" && row.installed), claude, opencode);
 };
 export const [harnessPick, setHarnessPick] = jsonSignal<HarnessPick | null>(PICK_KEY, null);
@@ -91,6 +95,7 @@ export const effectivePick = (machine = "core"): HarnessPick | null => {
     // the user's configured default local OpenCode model.
     if (
       machine === "local" &&
+      localAccountSource("opencode") === "local" &&
       stored.backend === "opencode" &&
       choice?.models.length &&
       !choice.models.some((m) => m.value === stored.model)
@@ -106,7 +111,7 @@ export const effectivePick = (machine = "core"): HarnessPick | null => {
     // OpenCode provider-prefixed IDs (e.g. `orbrouter/builtin/smart`) map back
     // to Core's canonical chain/model IDs (e.g. `builtin/smart`).
     if (
-      machine !== "local" &&
+      (machine !== "local" || localAccountSource("opencode") === "core") &&
       stored.backend === "opencode" &&
       choice?.models.length &&
       !choice.models.some((m) => m.value === stored.model) &&

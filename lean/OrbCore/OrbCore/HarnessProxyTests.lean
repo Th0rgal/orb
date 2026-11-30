@@ -4,6 +4,7 @@ import OrbCore.RemoteDispatch
     exactly like node turns: same aliases, a mission proxy token, no host logins. -/
 namespace OrbCore.HarnessProxyTests
 open OrbCore.RemoteDispatch
+open OrbBin.HarnessProxy
 
 private def check (ok : Bool) (label : String) : IO Unit := do
   unless ok do throw (IO.userError s!"harness proxy: {label}")
@@ -42,6 +43,21 @@ def run : IO Unit := do
     "grok talks to Core's router with the mission token"
   let other := harnessProxySetup "custom" "custom-1" base "tok"
   check (other.env.isEmpty && other.args.isEmpty && other.model == some "custom-1") "other harnesses are unchanged"
+  -- Core's own turns and orb-locald's "Core accounts" turns share this: a routed Codex gets a
+  -- home of its own per mission (Core passes `<root>/core-turns`, keeping its existing path).
+  IO.FS.withTempDir fun d => do
+    let root := s!"{d}/core-turns"
+    match ← harnessProxySetupWithHome "codex" "openai/gpt-6-astra" base "tok" root "m-1" with
+    | .ok s =>
+      check (envOf s "CODEX_HOME" == some s!"{root}/codex-home/m-1" && s.args == cx.args && s.model == cx.model)
+        "routed codex gets a per-mission CODEX_HOME on top of the shared setup"
+      check (← System.FilePath.isDir s!"{root}/codex-home/m-1") "the codex home exists before launch"
+    | .error e => check false s!"codex home setup failed: {e}"
+    check ((← harnessProxySetupWithHome "codex" "" base "tok" root "../x").toOption.isNone)
+      "a mission id that is not a plain path component is refused"
+    match ← harnessProxySetupWithHome "claudecode" "" base "tok" root "m-1" with
+    | .ok s => check (s.env == (harnessProxySetup "claudecode" "" base "tok").env) "claude needs no extra home"
+    | .error e => check false s!"claude setup failed: {e}"
   let relayUrl := OrbCore.AccountVpnRelay.proxyUrl "secret-key" 10855 "antigravity" "acct-1" "10.88.0.1" "socks5h"
   check (relayUrl.isSome && ((relayUrl.getD "").startsWith "socks5h://") &&
     ((relayUrl.getD "").splitOn "@10.88.0.1:10855").length == 2)

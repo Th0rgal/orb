@@ -22,6 +22,88 @@ private def assertTrue (label : String) (cond : Bool) : IO Bool := do
     IO.eprintln s!"FAIL [{label}]"
     return false
 
+/-- Local missions on Core accounts: a fake Core lends a mission token, and the harness gets
+    exactly the environment and arguments Core gives its own turns (`OrbBin.HarnessProxy`). -/
+private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
+  let mut passed := 0
+  let mut total := 0
+  let tok := "orb-mpt-v1_0123456789abcdef"
+  let base := "https://core.example"
+  let root := s!"{stateDir}/core-accounts"
+  let callsRef ← IO.mkRef (#[] : Array String)
+  let fakeCore (status : Nat) (body : String) : CorePost := fun path _ => do
+    callsRef.modify (·.push path)
+    return .ok (status, body.toUTF8)
+  let lend := fakeCore 201 s!"\{\"mission_id\":\"m-1\",\"token\":\"{tok}\",\"expires_at\":1796132591}"
+  let envOf (s : OrbBin.HarnessProxy.HarnessProxySetup) (k : String) : Option String :=
+    (s.env.find? (fun (ek, _) => ek == k)).map Prod.snd
+
+  total := total + 1
+  let parseOk :=
+    parseAccountSource "core" == "core" && parseAccountSource " CORE " == "core" &&
+    parseAccountSource "" == "local" && parseAccountSource "other" == "local" &&
+    coreRouterBase? "https://core.example/" == some base &&
+    coreRouterBase? "http://core.example" == none && coreRouterBase? "https://" == none
+  if (← assertTrue "core_accounts_choice_and_https_router_base" parseOk) then passed := passed + 1
+
+  -- Parity: the same setup Core builds for its own turns, pointed at Core's public origin.
+  let mut parityOk := true
+  for (h, model) in #[("claudecode", "anthropic/claude-fable-5-2"), ("codex", "openai/gpt-6-astra"), ("opencode", "builtin/smart")] do
+    callsRef.set #[]
+    match ← coreAccountsSetup lend h model "https://core.example/" root "m-1" with
+    | .error _ => parityOk := false
+    | .ok got =>
+      let expected ← OrbBin.HarnessProxy.harnessProxySetupWithHome h model base tok root "m-1"
+      let same := match expected with
+        | .ok e => e.env == got.env && e.args == got.args && e.model == got.model
+        | .error _ => false
+      let calls ← callsRef.get
+      parityOk := parityOk && same && calls == #["/api/control/missions/m-1/proxy-token"] &&
+        !got.args.any (fun a => (a.splitOn tok).length > 1)
+  total := total + 1
+  if (← assertTrue "core_accounts_env_matches_core_harness_proxy_setup" parityOk) then passed := passed + 1
+
+  let cc ← coreAccountsSetup lend "claudecode" "anthropic/claude-fable-5-2" base root "m-1"
+  let cx ← coreAccountsSetup lend "codex" "openai/gpt-6-astra" base root "m-1"
+  let oc ← coreAccountsSetup lend "opencode" "builtin/smart" base root "m-1"
+  let wiringOk :=
+    (match cc with
+     | .ok s => envOf s "ANTHROPIC_BASE_URL" == some base && envOf s "ANTHROPIC_AUTH_TOKEN" == some tok &&
+                s.model == some "claude-fable-5-2"
+     | .error _ => false) &&
+    (match cx with
+     | .ok s => envOf s "SANDBOXED_PROXY_API_KEY" == some tok &&
+                envOf s "CODEX_HOME" == some s!"{root}/codex-home/m-1" &&
+                s.args.contains s!"model_providers.sandboxed.base_url=\"{base}/v1\"" &&
+                s.args.contains "model_providers.sandboxed.wire_api=\"responses\"" &&
+                s.model == some "gpt-6-astra"
+     | .error _ => false) &&
+    (match oc with
+     | .ok s => envOf s "SANDBOXED_PROXY_API_KEY" == some tok && s.model == some "builtin/smart" &&
+                (((envOf s "OPENCODE_CONFIG_CONTENT").getD "").splitOn s!"{base}/v1").length > 1 &&
+                (((envOf s "OPENCODE_CONFIG_CONTENT").getD "").splitOn tok).length == 1
+     | .error _ => false)
+  total := total + 1
+  if (← assertTrue "core_accounts_claude_codex_opencode_reach_core_public_v1" wiringOk) then passed := passed + 1
+
+  -- Refusals: clear reasons, no Core call when the setup cannot apply, never the token in text.
+  callsRef.set #[]
+  let agy ← coreAccountsSetup lend "antigravity" "gemini-3-pro" base root "m-1"
+  let plain ← coreAccountsSetup lend "codex" "gpt-6-astra" "http://core.example" root "m-1"
+  let noCall := (← callsRef.get).isEmpty
+  let missing ← coreAccountsSetup (fakeCore 404 "{\"error\":\"mission_not_found\"}") "codex" "gpt-6-astra" base root "m-1"
+  let badShape ← coreAccountsSetup (fakeCore 201 s!"\{\"token\":\"x{tok}\"}") "codex" "gpt-6-astra" base root "m-1"
+  let badId ← coreAccountsSetup lend "codex" "gpt-6-astra" base root "../escape"
+  let isErr (r : Except String OrbBin.HarnessProxy.HarnessProxySetup) (needle : String) : Bool :=
+    match r with
+    | .error e => (e.splitOn needle).length > 1 && (e.splitOn tok).length == 1
+    | .ok _ => false
+  let refusalsOk := noCall && isErr agy "Local login" && isErr plain "HTTPS" &&
+    isErr missing "not on Core" && isErr badShape "no model token" && isErr badId "invalid_mission_id"
+  total := total + 1
+  if (← assertTrue "core_accounts_refusals_are_clear_and_never_carry_the_token" refusalsOk) then passed := passed + 1
+  return (passed, total)
+
 private def runR7aInteractiveToolSlotChecks (assertTrue : String → Bool → IO Bool) : IO (Nat × Nat) := do
   let mut passed := 0
   let mut total := 0
@@ -3215,6 +3297,10 @@ def main : IO UInt32 := do
   let (tailPassed, tailTotal) ← runPostParityTailChecks validTok tmpStateDir
   passed := passed + tailPassed
   total := total + tailTotal
+
+  let (caPassed, caTotal) ← runCoreAccountsChecks tmpStateDir
+  passed := passed + caPassed
+  total := total + caTotal
 
   try IO.FS.removeDirAll tmpStateDir catch _ => pure ()
 

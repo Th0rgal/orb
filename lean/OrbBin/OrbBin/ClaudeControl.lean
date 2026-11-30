@@ -1100,6 +1100,8 @@ structure WarmClaudeEntry extends HarnessProcessGroup where
   permissionModeRef : IO.Ref ClaudePermissionMode
   /-- Set once the stdout reader has finished, including its end-of-stream turn handling. -/
   readerExitedRef  : IO.Ref Bool
+  /-- Started with proxy `extraEnv` (a Core router credential that expires). Never reused. -/
+  proxied          : Bool := false
 
 /-- Shared manager supervising warm Claude Code processes and active one-shot CLI runs (`codex`, `opencode`, `antigravity`, `grok`, `vibe`). -/
 structure WarmHarnessManager where
@@ -1472,7 +1474,7 @@ private def launchOrReuseWarmClaude
     pure ((ws.find? (fun (k, _) => k == missionId)).map Prod.snd)
 
   -- Case 1: Reuse live warm Claude process in the same working directory!
-  if let some entry := existingWarm?.filter (fun _ => extraEnv.isEmpty) then
+  if let some entry := existingWarm?.filter (fun e => extraEnv.isEmpty && !e.proxied) then
     if (← entry.aliveRef.get) && entry.cwd == cwd then
       let prevMode ← entry.permissionModeRef.get
       if prevMode != effectiveMode then
@@ -1525,6 +1527,7 @@ private def launchOrReuseWarmClaude
     implementPlanRef := implementPlanRef
     permissionModeRef := permModeRef
     readerExitedRef := readerExitedRef
+    proxied := !extraEnv.isEmpty
   } : WarmClaudeEntry)
   let registered : Except String WarmClaudeEntry ← mgr.registration.atomically do
     if !(← launchAllowed) then return .error "launch_fenced"
@@ -2819,8 +2822,9 @@ def startHarnessTurn
     (imagePaths : Array String := #[])
     (callbacks : HarnessCallbacks := {})
     (worktreesParentDir? : Option String := none)
-    -- Set by Core for turns it runs itself: proxy environment and CLI arguments
-    -- (see `OrbCore.RemoteDispatch.harnessProxySetup`). The model is then used as given.
+    -- Set for turns on Core's provider accounts (Core's own turns, and `orb-locald` turns with
+    -- "Core accounts"): proxy environment and CLI arguments from
+    -- `OrbBin.HarnessProxy.harnessProxySetup`. The model is then used as given.
     (extraEnv : Array (String × String) := #[])
     (extraArgs : Array String := #[]) (launchAllowed : IO Bool := pure true) : IO (Except String LocalRunState) := do
   let effort? := resolveModelEffort harness effort?
@@ -2849,13 +2853,15 @@ def startHarnessTurn
         createdWtPath? := some wt.worktreePath
 
   -- A warm Claude started with `extraEnv` holds that turn's proxy credential, which expires.
-  -- Such turns never reuse it: retire it and wait for its reader to finish *before* this
-  -- turn's callbacks and state exist, so its end-of-stream handling cannot touch this turn.
-  if harness == "claudecode" && !extraEnv.isEmpty then
+  -- Such turns never reuse it, and a later turn on the local login never reuses a proxied one:
+  -- retire it and wait for its reader to finish *before* this turn's callbacks and state
+  -- exist, so its end-of-stream handling cannot touch this turn.
+  if harness == "claudecode" then
     let old? ← mgr.registration.atomically <| mgr.mu.atomically do
       if !(← launchAllowed) then return none
       let ws ← mgr.warmProcsRef.get
       let old? := (ws.find? (fun (k, _) => k == id)).map Prod.snd
+        |>.filter (fun o => !extraEnv.isEmpty || o.proxied)
       if let some old := old? then old.aliveRef.set false
       return old?
     if let some old := old? then
