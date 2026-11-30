@@ -192,6 +192,22 @@ final class OrbDesktopParityTests: XCTestCase {
         }
     }
 
+    /// An unset effort runs at medium (desktop: orb/tests/effort.test.ts, Android: OrbHarnessTransferTest).
+    func testEffortDefaultsSharedFixtures() throws {
+        let spec = try OrbSpec.json("fixtures/effort-defaults.json")
+        XCTAssertEqual(OrbEffort.defaultEffort, spec["default_effort"] as? String)
+        let cases = try XCTUnwrap(spec["cases"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for c in cases {
+            let backend = try XCTUnwrap(c["backend"] as? String), model = try XCTUnwrap(c["model"] as? String)
+            XCTAssertEqual(OrbEffort.defaultEffort(backend: backend, model: model), c["effort"] as? String, "\(backend) \(model)")
+            XCTAssertEqual(OrbEffort.defaultEffortLabel(backend: backend, model: model), c["label"] as? String, "\(backend) \(model)")
+        }
+        XCTAssertEqual(OrbEffort.supportedEfforts("pi"), ["low", "medium", "high", "xhigh"])
+        XCTAssertEqual(OrbEffort.supportedEfforts("opencode"), [])
+        XCTAssertEqual(OrbEffort.effortLabel("xhigh"), "XHigh")
+    }
+
     func testConversationHistorySharedFixtures() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let data = try Data(contentsOf: root.appendingPathComponent("shared/orb-spec/fixtures/conversation-history.json"))

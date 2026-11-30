@@ -96,3 +96,41 @@ object OrbForkContext {
         }
     }
 }
+
+/**
+ * Reasoning effort per native harness, matching desktop effort.ts and iOS OrbEffort
+ * (cases: shared/orb-spec/fixtures/effort-defaults.json).
+ */
+object OrbEffort {
+    val byHarness: Map<String, List<String>> = mapOf(
+        "antigravity" to listOf("low", "medium", "high"),
+        "codex" to listOf("low", "medium", "high", "xhigh", "max"),
+        "claudecode" to listOf("low", "medium", "high", "xhigh", "max"),
+        "pi" to listOf("low", "medium", "high", "xhigh"),
+    )
+    /** The effort a mission runs at when none is chosen (Core's `defaultModelEffort`). */
+    const val DEFAULT_EFFORT = "medium"
+
+    fun supportedEfforts(backend: String): List<String> = byHarness[backend].orEmpty()
+    fun effortLabel(effort: String): String = if (effort == "xhigh") "XHigh" else effort.replaceFirstChar { it.uppercase() }
+
+    /**
+     * The level an unset effort runs at, or null when the harness decides. Antigravity
+     * bakes effort into Carbon/Argon/Neon model ids: an id that names a level keeps it,
+     * a bare one (or its `-eap` / legacy `agy-*` alias) takes the default.
+     */
+    fun defaultEffort(backend: String, model: String): String? {
+        if (backend != "antigravity") return DEFAULT_EFFORT.takeIf { it in supportedEfforts(backend) }
+        for (base in listOf("gemini-4-carbon", "agy-model", "gemini-4-argon", "agy-demo", "gemini-4-neon")) {
+            if (model == base) return DEFAULT_EFFORT
+            if (!model.startsWith("$base-")) continue
+            val tier = model.removePrefix("$base-")
+            if (tier in setOf("low", "medium", "high")) return tier
+            if (tier == "eap" && base.startsWith("gemini-4-")) return DEFAULT_EFFORT
+        }
+        return null
+    }
+
+    fun defaultEffortLabel(backend: String, model: String): String =
+        defaultEffort(backend, model)?.let { "Default (${effortLabel(it)})" } ?: "Default"
+}

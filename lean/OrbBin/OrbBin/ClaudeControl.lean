@@ -65,6 +65,20 @@ def ClaudePermissionMode.toUiWire : ClaudePermissionMode → String
   | .bypassPermissions => "bypassPermissions"
   | .plan              => "plan"
 
+/-- Reasoning effort a turn runs at when the mission has none set. The one definition every
+    dispatch path reads (local, remote, proxy); clients mirror it as `DEFAULT_EFFORT`. -/
+def defaultModelEffort : String := "medium"
+
+/-- The effort to launch `backend` with: the explicit one, else `defaultModelEffort` on the
+    harnesses that take an effort argument. Antigravity bakes effort into the Carbon/Argon/Neon
+    model id (`normalizeAntigravityCliModel`); every other harness keeps its own default. -/
+def resolveModelEffort (backend : String) (effort? : Option String) : Option String :=
+  match effort?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) with
+  | some e => some e
+  | none =>
+    if backend == "claudecode" || backend == "codex" || backend == "pi" then some defaultModelEffort
+    else none
+
 /-- Build CLI arguments for a warm bidirectional Claude Code process. -/
 def buildWarmClaudeArgs
     (mode : ClaudePermissionMode)
@@ -1657,7 +1671,8 @@ def normalizeAntigravityCliModel (rawModel : String) (eff? : Option String) : St
     let lvl := match cleanEff?.orElse (fun _ => variantLvl?) with
       | some "low" => "low"
       | some "medium" => "medium"
-      | _ => "high"
+      | some _ => "high"
+      | none => defaultModelEffort
     (s!"{base}-{lvl}", none)
   | none => (m, cleanEff?)
 
@@ -2808,6 +2823,7 @@ def startHarnessTurn
     -- (see `OrbCore.RemoteDispatch.harnessProxySetup`). The model is then used as given.
     (extraEnv : Array (String × String) := #[])
     (extraArgs : Array String := #[]) (launchAllowed : IO Bool := pure true) : IO (Except String LocalRunState) := do
+  let effort? := resolveModelEffort harness effort?
   let resolvedBin? ←
     if !binPath.trimAscii.toString.isEmpty && (← System.FilePath.pathExists binPath.trimAscii.toString) then
       pure (some binPath.trimAscii.toString)

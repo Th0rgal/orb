@@ -1333,8 +1333,25 @@ def runAllTests : IO UInt32 := do
   ]
   assertEq "groupAntigravityModels deduplicates Carbon/Argon/Neon effort tiers"
     agGrouped #[("gemini-4-carbon", "Carbon"), ("gemini-4-argon", "Argon"), ("gemini-4-neon", "Neon"), ("custom-v1", "Custom Model")]
-  assertEq "normalizeAntigravityCliModel defaults gemini-4-neon to high"
-    (OrbBin.ClaudeControl.normalizeAntigravityCliModel "gemini-4-neon" none) ("gemini-4-neon-high", none)
+  assertEq "normalizeAntigravityCliModel defaults gemini-4-neon to medium"
+    (OrbBin.ClaudeControl.normalizeAntigravityCliModel "gemini-4-neon" none) ("gemini-4-neon-medium", none)
+  assertEq "normalizeAntigravityCliModel defaults bare Carbon and legacy Argon to medium"
+    (OrbBin.ClaudeControl.normalizeAntigravityCliModel "gemini-4-carbon-eap" (some " "),
+     OrbBin.ClaudeControl.normalizeAntigravityCliModel "agy-demo" none)
+    (("gemini-4-carbon-medium", none), ("gemini-4-argon-medium", none))
+  assertEq "normalizeAntigravityCliModel keeps an explicit high effort"
+    (OrbBin.ClaudeControl.normalizeAntigravityCliModel "gemini-4-neon" (some "high")) ("gemini-4-neon-high", none)
+  assertEq "an unset effort resolves to medium on the harnesses that take one"
+    (#["claudecode", "codex", "pi"].map (OrbBin.ClaudeControl.resolveModelEffort · none))
+    #[some "medium", some "medium", some "medium"]
+  assertEq "a blank effort is unset; an explicit effort is kept as chosen"
+    (OrbBin.ClaudeControl.resolveModelEffort "codex" (some "  "),
+     OrbBin.ClaudeControl.resolveModelEffort "codex" (some " xhigh "),
+     OrbBin.ClaudeControl.resolveModelEffort "claudecode" (some "high"))
+    (some "medium", some "xhigh", some "high")
+  assertEq "harnesses without an effort argument keep their own default"
+    (#["antigravity", "opencode", "grok", "vibe"].map (OrbBin.ClaudeControl.resolveModelEffort · none))
+    #[none, none, none, none]
   assertEq "normalizeAntigravityCliModel maps gemini-4-neon-eap + medium"
     (OrbBin.ClaudeControl.normalizeAntigravityCliModel "gemini-4-neon-eap" (some "medium")) ("gemini-4-neon-medium", none)
   assertEq "normalizeAntigravityCliModel keeps explicit variant when effort is none"

@@ -27,6 +27,7 @@ import * as R from "./routingApi";
 import * as Ic from "./icons";
 import { ConfirmDialog } from "./Dialog";
 import { SettingsCard, SettingsRow } from "./SettingsCard";
+import { canonicalAntigravityModelId } from "./effort";
 
 const [dirty, setDirty] = createSignal(false);
 const [leaveRequest, setLeaveRequest] = createSignal<(() => void) | null>(null);
@@ -48,24 +49,6 @@ const time = (value: string | null) =>
 export type RoutingTab = "chains" | "health" | "keys";
 
 /** `tab` comes from the settings page (Models → Fallback Chains, Providers, API Keys). */
-function canonicalAntigravityModelId(raw: string): string {
-  const m0 = raw.trim();
-  const m = m0.startsWith("antigravity/") ? m0.slice(12) : m0;
-  if (m === "agy-model" || m === "agy-model-high" || m === "gemini-4-carbon" || m === "gemini-4-carbon-eap" || m === "gemini-4-carbon-high") {
-    return "gemini-4-carbon-high";
-  }
-  if (m === "agy-model-medium" || m === "gemini-4-carbon-medium") return "gemini-4-carbon-medium";
-  if (m === "agy-model-low" || m === "gemini-4-carbon-low") return "gemini-4-carbon-low";
-  if (m === "agy-demo" || m === "agy-demo-high" || m === "gemini-4-argon" || m === "gemini-4-argon-eap" || m === "gemini-4-argon-high") {
-    return "gemini-4-argon-high";
-  }
-  if (m === "agy-demo-medium" || m === "gemini-4-argon-medium") return "gemini-4-argon-medium";
-  if (m === "agy-demo-low" || m === "gemini-4-argon-low") return "gemini-4-argon-low";
-  if (m === "gemini-4-neon" || m === "gemini-4-neon-eap" || m === "gemini-4-neon-high") return "gemini-4-neon-high";
-  if (m === "gemini-4-neon-medium") return "gemini-4-neon-medium";
-  if (m === "gemini-4-neon-low") return "gemini-4-neon-low";
-  return m0;
-}
 
 export function RoutingSettings(p: { onOpenClient: () => void; tab?: RoutingTab }) {
   const [tab, setTab] = createSignal<RoutingTab>(p.tab ?? "chains");

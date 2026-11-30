@@ -171,6 +171,42 @@ struct OrbCyberSection: View {
     }
 }
 
+/// Reasoning effort per native harness, as desktop's `orb/src/effort.ts`
+/// (cases: `shared/orb-spec/fixtures/effort-defaults.json`).
+enum OrbEffort {
+    static let byHarness: [String: [String]] = [
+        "antigravity": ["low", "medium", "high"],
+        "codex": ["low", "medium", "high", "xhigh", "max"],
+        "claudecode": ["low", "medium", "high", "xhigh", "max"],
+        "pi": ["low", "medium", "high", "xhigh"],
+    ]
+    /// The effort a mission runs at when none is chosen (Core's `defaultModelEffort`).
+    static let defaultEffort = "medium"
+
+    static func supportedEfforts(_ backend: String) -> [String] { byHarness[backend] ?? [] }
+    static func effortLabel(_ effort: String) -> String { effort == "xhigh" ? "XHigh" : effort.capitalized }
+
+    /// The level an unset effort runs at, or nil when the harness decides. Antigravity
+    /// bakes effort into Carbon/Argon/Neon model ids: an id that names a level keeps it,
+    /// a bare one (or its `-eap` / legacy `agy-*` alias) takes the default.
+    static func defaultEffort(backend: String, model: String) -> String? {
+        let fallback: String = defaultEffort
+        guard backend == "antigravity" else { return supportedEfforts(backend).contains(fallback) ? fallback : nil }
+        for base in ["gemini-4-carbon", "agy-model", "gemini-4-argon", "agy-demo", "gemini-4-neon"] {
+            if model == base { return fallback }
+            guard model.hasPrefix(base + "-") else { continue }
+            let tier = String(model.dropFirst(base.count + 1))
+            if ["low", "medium", "high"].contains(tier) { return tier }
+            if tier == "eap" && base.hasPrefix("gemini-4-") { return fallback }
+        }
+        return nil
+    }
+
+    static func defaultEffortLabel(backend: String, model: String) -> String {
+        defaultEffort(backend: backend, model: model).map { "Default (\(effortLabel($0)))" } ?? "Default"
+    }
+}
+
 /// Fork a conversation into another harness/model (same workspace), as in Orb's
 /// "Fork conversation" menu.
 struct OrbForkSheet: View {
@@ -191,12 +227,6 @@ struct OrbForkSheet: View {
     @State private var key = UUID().uuidString
     @State private var created: OrbJSON?
     @State private var submitted: OrbJSON?
-    static let effortsByHarness: [String: [String]] = [
-        "antigravity": ["low", "medium", "high"],
-        "codex": ["low", "medium", "high", "xhigh", "max"],
-        "claudecode": ["low", "medium", "high", "xhigh", "max"],
-        "pi": ["low", "medium", "high", "xhigh"],
-    ]
     private static let remoteCapable: Set<String> = ["codex", "grok", "claudecode", "opencode", "pi", "antigravity", "vibe"]
 
     private var isCloudSource: Bool {
@@ -206,7 +236,7 @@ struct OrbForkSheet: View {
         isCloudSource ? (!targetNode.isEmpty && targetNode != "core") : !mission["remote_node_id"].text.isEmpty
     }
     private var models: [OrbJSON] { modelsMap[backend].items.filter { !modelValue($0).isEmpty } }
-    private var efforts: [String] { Self.effortsByHarness[backend] ?? [] }
+    private var efforts: [String] { OrbEffort.supportedEfforts(backend) }
     private func modelValue(_ m: OrbJSON) -> String { m["value"].text.isEmpty ? m["id"].text : m["value"].text }
     private func modelLabel(_ m: OrbJSON) -> String {
         for key in ["label", "displayName", "name"] where !m[key].text.isEmpty { return m[key].text }
@@ -269,8 +299,8 @@ struct OrbForkSheet: View {
             }
             if !efforts.isEmpty {
                 Picker("Effort", selection: $effort) {
-                    Text("Default").tag("")
-                    ForEach(efforts, id: \.self) { Text($0 == "xhigh" ? "XHigh" : $0.capitalized).tag($0) }
+                    Text(OrbEffort.defaultEffortLabel(backend: backend, model: model)).tag("")
+                    ForEach(efforts, id: \.self) { Text(OrbEffort.effortLabel($0)).tag($0) }
                 }
             }
         }

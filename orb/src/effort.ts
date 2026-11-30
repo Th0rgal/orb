@@ -40,7 +40,14 @@ const LABELS: Record<Effort, string> = {
   max: "Max",
 };
 
-/** Menu/chip text. Unset means the backend's own default, never a guessed level. */
+/**
+ * The effort a mission runs at when none is chosen. Mirrors Core's
+ * `defaultModelEffort` (lean/OrbBin/OrbBin/ClaudeControl.lean), the one
+ * definition every dispatch path reads.
+ */
+export const DEFAULT_EFFORT: Effort = "medium";
+
+/** Menu/chip text for an unset effort on a harness that picks its own level. */
 export const DEFAULT_EFFORT_LABEL = "Default";
 
 export function effortLabel(effort: string | null | undefined, backend?: string | null, model?: string | null): string {
@@ -48,24 +55,34 @@ export function effortLabel(effort: string | null | undefined, backend?: string 
   return LABELS[value] ?? defaultEffortLabel(backend, model);
 }
 
-/** Native Carbon (`gemini-4-carbon` / legacy `agy-model`), Argon (`gemini-4-argon` / legacy `agy-demo`), and Neon (`gemini-4-neon`) require an effort; unset uses our explicit High default. */
-export function defaultEffortLabel(backend?:string|null, model?:string|null):string {
-  if (backend !== "antigravity" || !model) return DEFAULT_EFFORT_LABEL;
-  const variant = model.match(/^(?:gemini-4-carbon|agy-model|gemini-4-argon|agy-demo|gemini-4-neon)-(low|medium|high)$/)?.[1];
-  if (variant) return `Default (${LABELS[variant as Effort]})`;
-  if (
-    model === "gemini-4-carbon" ||
-    model === "gemini-4-carbon-eap" ||
-    model === "agy-model" ||
-    model === "gemini-4-argon" ||
-    model === "gemini-4-argon-eap" ||
-    model === "agy-demo" ||
-    model === "gemini-4-neon" ||
-    model === "gemini-4-neon-eap"
-  ) {
-    return "Default (High)";
-  }
-  return DEFAULT_EFFORT_LABEL;
+/**
+ * The level an unset effort runs at, or null when the harness decides.
+ * Antigravity bakes effort into Carbon/Argon/Neon model ids: an id that names
+ * a level keeps it, a bare one (or its `-eap` / legacy `agy-*` alias) takes
+ * the default, and any other Antigravity model is left to the CLI.
+ */
+export function defaultEffort(backend?: string | null, model?: string | null): Effort | null {
+  if (backend !== "antigravity") return supportedEfforts(backend).includes(DEFAULT_EFFORT) ? DEFAULT_EFFORT : null;
+  const id = model ?? "";
+  const tier = id.match(/^(?:gemini-4-carbon|agy-model|gemini-4-argon|agy-demo|gemini-4-neon)(?:-(low|medium|high))?$/);
+  if (tier) return (tier[1] as Effort | undefined) ?? DEFAULT_EFFORT;
+  return /^gemini-4-(?:carbon|argon|neon)-eap$/.test(id) ? DEFAULT_EFFORT : null;
+}
+
+export function defaultEffortLabel(backend?: string | null, model?: string | null): string {
+  const level = defaultEffort(backend, model);
+  return level ? `${DEFAULT_EFFORT_LABEL} (${LABELS[level]})` : DEFAULT_EFFORT_LABEL;
+}
+
+/**
+ * CLIProxyAPI's effort-baked id for an Antigravity model, as Core resolves it
+ * (`canonicalAntigravityProxyModelId`): a bare Carbon/Argon/Neon id takes the default.
+ */
+export function canonicalAntigravityModelId(raw: string): string {
+  const m0 = raw.trim();
+  const m = m0.startsWith("antigravity/") ? m0.slice(12) : m0;
+  const level = defaultEffort("antigravity", m);
+  return level ? `${antigravityBaseModel(m)}-${level}` : m0;
 }
 
 /** Compatibility for missions saved with legacy `agy-*` or CLI effort-specific Carbon/Argon/Neon IDs. */

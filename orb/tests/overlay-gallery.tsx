@@ -69,7 +69,7 @@ function Gallery() {
     </Dialog></Show>
     <Show when={open()==="picker"}><Picker label="Models" searchLabel="Search models" anchor={anchor()} selected={selected()} loading={pickerState()==="loading"} error={pickerState()==="error" ? "Models could not load. Try again." : undefined} onRetry={()=>setPickerState("ready")} items={pickerState()==="empty" ? [] : [{id:"one",label:"Standard",group:"Available"},{id:"disabled",label:"Unavailable model",disabled:true,group:"Available"},{id:"two",label:"Advanced",description:"Additional reasoning",group:"Available"},...Array.from({length:40},(_,i)=>({id:`option-${i}`,label:`Model ${i}`,group:"Other models"}))]} onSelect={id=>{setSelected(id);close();}} onClose={close}/></Show>
     <Show when={open()==="effort"}><Picker label="Reasoning effort" searchable={false} anchor={anchor()} selected={effort()}
-      items={(()=>{revision();return [{id:"",label:"Default (High)"},{id:"low",label:"Low"},{id:"medium",label:"Medium",disabled:true},{id:"high",label:"High"}];})()}
+      items={(()=>{revision();return [{id:"",label:"Default (Medium)"},{id:"low",label:"Low"},{id:"medium",label:"Medium",disabled:true},{id:"high",label:"High"}];})()}
       onSelect={id=>{setEffort(id);close();}} onClose={close}/></Show>
     <Show when={open()==="menu"}><Menu label="Project actions" anchor={anchor()} onClose={close}>
       <MenuList items={[{kind:"item",label:"Rename…",onClick:()=>setOpen("name")},{kind:"item",label:"Unavailable action",disabled:true,onClick:()=>{}},{kind:"item",label:"More actions",openOnHover:true,onClick:el=>setSub(el)}]}/>
