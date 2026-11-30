@@ -301,6 +301,14 @@ if [[ $ROLLOUT_NODES == 1 ]]; then
 fi
 
 set_catalog sandboxed-sh-dev "$CATALOG"
+# Dev only: Core's fault-injection upstream (`docs/specs/fault-upstream.md`) for the canaries.
+# Prod never gets this key, so `/__fault/*` does not exist there.
+FAULT_ENV="${ORB_DEPLOY_FAULT_ENV:-/etc/orb/fault-upstream.env}"
+if [[ ! -s "$FAULT_ENV" ]]; then
+  install -d -m 755 "$(dirname "$FAULT_ENV")"
+  (umask 077; printf 'ORB_FAULT_UPSTREAM_KEY=%s\n' "$(LC_ALL=C tr -dc a-f0-9 </dev/urandom | head -c 48)" > "$FAULT_ENV")
+fi
+printf '%s\n' "[Service]" "EnvironmentFile=$FAULT_ENV" > /etc/systemd/system/sandboxed-sh-dev.service.d/32-fault-upstream.conf
 set_build sandboxed-sh-dev "$SHA"; systemctl daemon-reload
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 install -d -m 755 /usr/local/lib/orb /usr/local/lib/orb/guest /usr/local/sbin /usr/local/libexec
@@ -437,14 +445,6 @@ else
   install -m 755 "$BIN" /usr/local/bin/orb-core-dev.new
   mv /usr/local/bin/orb-core-dev.new /usr/local/bin/orb-core-dev
 fi
-# Dev only: Core's fault-injection upstream (`docs/specs/fault-upstream.md`) for the canaries.
-# Prod never gets this key, so `/__fault/*` does not exist there.
-FAULT_ENV=/etc/orb/fault-upstream.env
-if [[ ! -s "$FAULT_ENV" ]]; then
-  (umask 077; printf 'ORB_FAULT_UPSTREAM_KEY=%s\n' "$(head -c 32 /dev/urandom | sha256sum | cut -c1-48)" > "$FAULT_ENV")
-fi
-printf '%s\n' "[Service]" "EnvironmentFile=$FAULT_ENV" > /etc/systemd/system/sandboxed-sh-dev.service.d/32-fault-upstream.conf
-systemctl daemon-reload
 if [[ $ROLLOUT_NODES == 1 ]]; then DEV_TOUCHED=1; fi
 systemctl restart sandboxed-sh-dev
 if ! healthy 3002 30 "$SHA"; then
