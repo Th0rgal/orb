@@ -1,0 +1,52 @@
+name: WPE WebKit watch
+
+# WPE WebKit is pinned (nix/wpewebkit/package.nix) and bumped on purpose. Every week, compare
+# the pin with the newest stable release on wpewebkit.org and open one issue when it is behind,
+# so security releases are not missed. The bump itself is a normal PR, built by the omarchnix
+# "wpewebkit nightly" workflow (dispatch it with the PR branch) before it is merged.
+
+on:
+  schedule:
+    - cron: "23 6 * * 1" # Mondays 06:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Compare the pin with the newest stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pinned="$(sed -n 's/^  version = "\([0-9.]*\)";$/\1/p' nix/wpewebkit/package.nix)"
+          test -n "$pinned"
+          # Stable series have an even minor version (2.54.x); odd ones are development snapshots.
+          latest="$(curl -fsS https://wpewebkit.org/releases/ \
+            | grep -oE 'wpewebkit-[0-9]+\.[0-9]*[02468]\.[0-9]+\.tar\.xz' \
+            | sed -e 's/^wpewebkit-//' -e 's/\.tar\.xz$//' | sort -uV | tail -1)"
+          test -n "$latest"
+          echo "pinned $pinned, newest stable $latest" | tee -a "$GITHUB_STEP_SUMMARY"
+          newest="$(printf '%s\n%s\n' "$pinned" "$latest" | sort -V | tail -1)"
+          if [ "$newest" = "$pinned" ]; then
+            echo "Pin is current." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          title="WPE WebKit $latest is available (pinned $pinned)"
+          if [ -n "$(gh issue list --state open --search "in:title \"WPE WebKit $latest is available\"" --json number --jq '.[].number')" ]; then
+            echo "Issue already open." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          body="$(printf '%s\n' \
+            "WPE WebKit **$latest** is out; Orb pins **$pinned** in \`nix/wpewebkit/package.nix\`." \
+            "" \
+            "- Release notes and security advisories: https://wpewebkit.org/release/ and https://wpewebkit.org/security/" \
+            "- To bump: update \`version\` and \`hash\` (from \`https://wpewebkit.org/releases/wpewebkit-$latest.tar.xz.sums\`)," \
+            "  then dispatch the omarchnix **wpewebkit nightly** workflow with the bump branch as \`orb_ref\`," \
+            "  and merge once it has built on dgx-spark and pushed to the OVH cache.")"
+          gh issue create --title "$title" --body "$body"
