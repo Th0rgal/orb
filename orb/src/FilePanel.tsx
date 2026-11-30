@@ -565,7 +565,9 @@ export function FilePanelProvider(p: {
         .then((refs) => refs.map((r) => ({ ...r, line: parsed.line })));
     },
     open(refs) {
-      if (refs.length === 1) openFile(refs[0]);
+      // A link asks for one file, not for the browser: a panel it opens starts without the
+      // file tree (Cmd/Ctrl+Shift+B shows it). A panel that is already open keeps its layout.
+      if (refs.length === 1) { if (!opened()) setTree(false); openFile(refs[0]); }
       else {
         setOpened(true);
         setChoices(refs);

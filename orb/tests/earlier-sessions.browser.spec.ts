@@ -50,6 +50,8 @@ test("a replacement mission opens its predecessor's files from the transcript an
   expect(sources).toContain(`earlier:${earlier}`);
   // A path under an unrelated mission's root never becomes a link.
   await expect(page.getByRole("button", { name: /secret\.md/ })).toHaveCount(0);
+  // A link opens its file without the explorer; show it to reach the tree.
+  await page.getByRole("button", { name: "Toggle file explorer" }).click();
   const tree = page.getByRole("navigation", { name: "File explorer" });
   await expect(tree.getByText("Earlier sessions")).toBeVisible();
   await expect(tree.getByRole("button", { name: /security \(fresh session\) · 08ea5752/ })).toBeVisible();

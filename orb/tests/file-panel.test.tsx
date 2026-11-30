@@ -66,6 +66,29 @@ it("opens a detected reference beside a mounted chat and switches Markdown with 
   expect(draft).toHaveProperty("value", "keep this");
 });
 
+it("a link opens its file without the file explorer; the panel button opens with it", async () => {
+  const { container, getByRole, getByText } = render(() => (
+    <div class="app">
+      <FilePanelProvider scope={{ project: "test" }}>
+        <div class="chat">
+          <MdView text="Read `note.md`." />
+          <FilePanelButton />
+        </div>
+      </FilePanelProvider>
+    </div>
+  ));
+  await waitFor(() => expect(container.querySelector(".file-reference")).not.toBeNull());
+  fireEvent.click(container.querySelector(".file-reference")!);
+  await waitFor(() => expect(getByText("Readable note")).toBeTruthy());
+  const toggle = () => getByRole("button", { name: "Toggle file explorer" });
+  expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  // The user shows it; another link in the already open panel leaves the layout alone.
+  fireEvent.click(toggle());
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(container.querySelector(".file-reference")!);
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+});
+
 it("only resolves completed assistant text and updates changed references", async () => {
   const { createSignal } = await import("solid-js");
   const { Transcript } = await import("../src/Transcript");
