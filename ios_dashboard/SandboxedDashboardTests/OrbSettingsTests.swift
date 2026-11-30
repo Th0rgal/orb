@@ -23,6 +23,30 @@ final class OrbSettingsTests: XCTestCase {
         let data = try JSONSerialization.data(withJSONObject: [value ?? NSNull()])
         return try XCTUnwrap(JSONDecoder().decode([OrbJSON].self, from: data).first)
     }
+    func testAccountCyberAccessMatchesSharedFixture() throws {
+        let spec = try OrbSpec.json("fixtures/account-cyber-access.json")
+        XCTAssertEqual(spec["rule"] as? String, OrbAccountCyberAccess.rule)
+        XCTAssertEqual(spec["reserved_rule"] as? String, OrbAccountCyberAccess.reservedRule)
+        let views = try XCTUnwrap(spec["views"] as? [[String: Any]])
+        XCTAssertFalse(views.isEmpty)
+        for c in views {
+            let name = try XCTUnwrap(c["name"] as? String)
+            let e = try XCTUnwrap(c["view"] as? [String: Any])
+            let expected = OrbAccountCyberAccess.View(
+                offered: try XCTUnwrap(e["offered"] as? Bool),
+                badge: try XCTUnwrap(e["badge"] as? String),
+                title: try XCTUnwrap(e["title"] as? String),
+                on: try XCTUnwrap(e["on"] as? Bool),
+                detail: try XCTUnwrap(e["detail"] as? String),
+                reserved: try XCTUnwrap(e["reserved"] as? Bool),
+                reserveTitle: try XCTUnwrap(e["reserveTitle"] as? String))
+            XCTAssertEqual(OrbAccountCyberAccess.accountCyberAccessView(try orbJSON(c["payload"])), expected, name)
+        }
+        let kept = try orbJSON(["access": "daybreak", "available": "daybreak", "source": "operator", "reserved": true])
+        XCTAssertEqual(OrbAccountCyberAccess.subtitleBadge(kept), "Daybreak only")
+        XCTAssertEqual(OrbAccountCyberAccess.subtitleBadge(try orbJSON(["access": "cvp", "available": "cvp"])), "CVP")
+        XCTAssertEqual(OrbAccountCyberAccess.subtitleBadge(.null), "")
+    }
     func testAccountConnectionMatchesSharedFixture() throws {
         let spec = try OrbSpec.json("fixtures/account-vpn.json")
         let routes = try XCTUnwrap(spec["routes"] as? [[String: Any]])

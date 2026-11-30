@@ -518,7 +518,8 @@ struct OrbProvidersSettings: View {
         let resetBadge = showResetBadge ? (OrbSubscriptionResetSummary.from(detail)?.badge ?? "") : ""
         let rpmBadge = p["rpm_limit"].number.map { "\(Int($0)) RPM" } ?? ""
         let concBadge = p["max_concurrency"].number.map { "\(Int($0)) concurrent" } ?? ""
-        return [lead, state, rpmBadge, concBadge, resetBadge].filter { !$0.isEmpty }.joined(separator: " · ")
+        let cyberBadge = OrbAccountCyberAccess.subtitleBadge(p["cyber_access"])
+        return [lead, cyberBadge, state, rpmBadge, concBadge, resetBadge].filter { !$0.isEmpty }.joined(separator: " · ")
     }
     /// Quota severity of the row (nil while below 80% or when another state wins).
     private func quotaStatus(_ p: OrbJSON) -> OrbQuotaStatus? {
@@ -1178,6 +1179,58 @@ struct OrbCloudAccountsSettings: View {
 
 /// Account connection and alternative-router settings as Core reports them
 /// (Orb: accountVpn.ts), checked against `shared/orb-spec/fixtures/account-vpn.json`.
+/// Special cyber access of a subscription account as Core reports it in `cyber_access` on
+/// `GET /api/ai/providers`: Daybreak on a Codex/ChatGPT login, CVP on a Claude login.
+/// Mirrors `accountCyberAccessView` in `orb/src/accountCyberAccess.ts` and Android
+/// `OrbAccountCyberAccess`, checked against `shared/orb-spec/fixtures/account-cyber-access.json`.
+/// See `docs/specs/subscription-cyber-access.md`.
+enum OrbAccountCyberAccess {
+    static let rule =
+        "Kept for missions that ask for it; other missions use this account only when no other account is available."
+    static let reservedRule =
+        "Only missions that ask for it use this account; other missions never fall back to it."
+
+    struct View: Equatable {
+        /// False when the account's provider has no special access to mark.
+        var offered = false
+        /// Text of the account badge, "" for none.
+        var badge = ""
+        var title = ""
+        var on = false
+        var detail = ""
+        /// The account is kept only for missions that ask for the access.
+        var reserved = false
+        /// Title of the reserve switch, "" when the account is not marked.
+        var reserveTitle = ""
+    }
+
+    private static let labels = ["daybreak": "Daybreak", "cvp": "CVP"]
+
+    static func accountCyberAccessView(_ value: OrbJSON) -> View {
+        let available = value["available"].text
+        guard let name = labels[available] else { return View() }
+        let title = "\(name) access"
+        guard value["access"].text == available else {
+            return View(offered: true, title: title,
+                        detail: "Turn on if this account has \(name). Orb then keeps it for missions that ask for \(name) and uses your other accounts first.")
+        }
+        let stamp = value["updated_at"].text
+        let day = stamp.range(of: #"^\d{4}-\d{2}-\d{2}"#, options: .regularExpression).map { String(stamp[$0]) }
+        let learned = (value["source"].text == "detected" ? "Detected" : "Set manually") + (day.map { " on \($0)" } ?? "") + "."
+        let reserved = value["reserved"] == .bool(true)
+        return View(offered: true, badge: name, title: title, on: true,
+                    detail: "\(learned) \(reserved ? reservedRule : rule)",
+                    reserved: reserved, reserveTitle: "Keep for \(name) missions")
+    }
+
+    /// Words added to the account subtitle in Inference: the badge, and that it is kept.
+    static func subtitleBadge(_ value: OrbJSON) -> String {
+        let view = accountCyberAccessView(value)
+        if view.badge.isEmpty { return "" }
+        return view.reserved ? "\(view.badge) only" : view.badge
+    }
+}
+
 enum OrbAccountVpn {
     struct View: Equatable {
         /// Saved country, or "" for Direct.
