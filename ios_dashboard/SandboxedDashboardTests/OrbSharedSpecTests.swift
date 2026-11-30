@@ -110,6 +110,29 @@ final class TestClock {
     init(_ now: Date) { self.now = now }
 }
 
+/// Which device runs a client-placed mission, like desktop and Android, via
+/// shared/orb-spec/fixtures/client-placement-device.json.
+final class ClientPlacementDeviceTests: XCTestCase {
+    func testMatchesSharedFixture() throws {
+        let spec = try OrbSpec.json("fixtures/client-placement-device.json")
+        let cases = try XCTUnwrap(spec["cases"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        let thisLabel = try XCTUnwrap(spec["this_device_label"] as? String)
+        XCTAssertEqual(OrbRow.anotherDeviceLabel, spec["another_device_label"] as? String)
+        for c in cases {
+            let name = try XCTUnwrap(c["name"] as? String)
+            let mission = try JSONDecoder().decode(OrbJSON.self, from: JSONSerialization.data(withJSONObject: try XCTUnwrap(c["mission"])))
+            let myId = c["this_device_id"] as? String
+            let bound = try XCTUnwrap(c["has_local_binding"] as? Bool)
+            let device = OrbRow.clientPlacementDevice(mission)
+            XCTAssertEqual(device?.id, c["device_id"] as? String, name)
+            XCTAssertEqual(device?.label, c["device_label"] as? String, name)
+            XCTAssertEqual(OrbRow.isOnThisDevice(mission, thisDeviceId: myId, hasLocalBinding: bound), c["on_this_device"] as? Bool, name)
+            XCTAssertEqual(OrbRow.clientMachineLabel(mission, thisDeviceId: myId, hasLocalBinding: bound, thisDeviceLabel: thisLabel), c["machine_label"] as? String, name)
+        }
+    }
+}
+
 @MainActor
 final class OrbReadCacheEventsTests: XCTestCase {
     private var savedFetcher: (@MainActor (String, Int) async throws -> [StoredEvent])!

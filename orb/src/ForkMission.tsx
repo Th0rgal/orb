@@ -1,7 +1,7 @@
 import { isHarness } from "./harnesses";
 import { CodexSpeedPicker, missionSpeed, requireSpeedSupport } from "./CodexSpeedPicker";
 import { localAgentForLaunch, localBinding, rememberBinding } from "./localAgents";
-import { isClientPlacement } from "./missionTree";
+import { runsOnThisDevice } from "./thisDevice";
 import { missionAssignedNode } from "./machines/nodes";
 import { forkMission, shortModelLabel, type CodexServiceTier, type HarnessChoice, type Mission } from "./api";
 import { ErrorNotice } from "./ErrorNotice";
@@ -66,7 +66,7 @@ export function ForkMission(p: {
   createEffect(() => { if (p.targetId !== undefined) setLocalTargetId(p.targetId); });
   const activeTargetId = () => p.targetId !== undefined ? p.targetId : localTargetId();
   const selectedTarget = () => p.targets?.find(t => t.id === activeTargetId()) ?? p.targets?.[0];
-  const isLocalSource = () => !isCloudSource() && (!!localBinding(p.mission.id) || isClientPlacement(p.mission));
+  const isLocalSource = () => !isCloudSource() && runsOnThisDevice(p.mission);
   const remoteTargetNodeId = () => isCloudSource() ? (selectedTarget()?.remoteNodeId ?? null) : (isLocalSource() ? null : missionAssignedNode(p.mission));
   const choices = () => p.choices.find(choice => choice.backend.id === backend())?.models ?? [];
   const unavailable = (id: string) => !!remoteTargetNodeId() && (!isHarness(id) || id === "vibe");

@@ -317,7 +317,12 @@ private def resolveMissionSourceMachine (info : MissionTransferInfo) (actions : 
         | some (.client cid) => if !cid.isEmpty && cid != "unknown" then some cid else acc
         | _ => acc
       else acc) none
-    .client (lastClientId?.getD "unknown")
+    let taggedClientId? := (parseStringJsonArray info.tagsJson).findSome? fun t =>
+      if t.startsWith "client-device:" then
+        let cid := (t.drop 14).toString.trimAscii.toString
+        if cid.isEmpty then none else some cid
+      else none
+    .client ((lastClientId?.orElse fun _ => taggedClientId?).getD "unknown")
   else if let some rn := extractRemoteNodeFromTags info.tagsJson then
     .node rn
   else
@@ -705,10 +710,13 @@ def handleMachineTransferPost
     let newModel := ((actionJv.fieldStr? "model").getD "").trimAscii.toString
     let newEffort := ((actionJv.fieldStr? "effort").getD "").trimAscii.toString
     let oldTags := parseStringJsonArray info.tagsJson
-    let cleanTags := oldTags.filter (fun t => !(t.startsWith "remote-node:") && !(t.startsWith "remote_node:"))
+    let cleanTags := oldTags.filter (fun t => !(t.startsWith "remote-node:") && !(t.startsWith "remote_node:") &&
+      !(t.startsWith "client-device:") && !(t.startsWith "client-device-label:"))
     let (newPlaceKind, newTags) :=
       match destTarget with
-      | .client _ => ("client", cleanTags)
+      | .client cid =>
+        -- The device clients compare with their own machine id (`docs/client-placement-device.md`).
+        ("client", if cid.isEmpty || cid == "unknown" then cleanTags else cleanTags.push s!"client-device:{cid}")
       | .core => ("core", cleanTags)
       | .node nid =>
         let pk := if nid.startsWith "managed-" then "managed_vm" else "remote"

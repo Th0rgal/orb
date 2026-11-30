@@ -2998,6 +2998,8 @@ fun OrbConversationPage(
             workspaces = workspaces,
             selectedNodeId = selectedNodeId,
             nodes = nodes,
+            missionDeviceLabel = currentMission?.takeIf { it.clientPlacementDevice()?.id != null }
+                ?.clientMachineLabel(thisDeviceId = null, hasLocalBinding = false),
             backends = backends,
             selectedBackend = selectedBackend,
             selectedModel = selectedModel,
@@ -4677,6 +4679,8 @@ private fun OrbConversationComposerArea(
     workspaces: List<OrbRow>,
     selectedNodeId: String,
     nodes: List<OrbRow>,
+    /** The device an open client-placed mission runs on, when Core recorded it. */
+    missionDeviceLabel: String?,
     backends: List<OrbRow>,
     selectedBackend: String,
     selectedModel: String,
@@ -4994,10 +4998,11 @@ private fun OrbConversationComposerArea(
                                 ?.str("name", "title", "slug")
                                 ?.replace(Regex("-[0-9a-f]{8}$"), "")
                         }
-                        val selectedMachineLabel = remember(selectedWorkspaceName, selectedNodeId, nodes, selectedBackend) {
+                        val selectedMachineLabel = remember(selectedWorkspaceName, selectedNodeId, nodes, selectedBackend, missionDeviceLabel) {
                             val isCloudService = selectedBackend in setOf("cursor_cloud", "grok_bot", "hermes")
                             when {
                                 isCloudService -> null
+                                missionDeviceLabel != null -> missionDeviceLabel
                                 !selectedWorkspaceName.isNullOrEmpty() -> selectedWorkspaceName
                                 OrbManagedMachines.isAutoManagedTarget(selectedNodeId) ->
                                     OrbManagedMachines.autoManagedLabel(selectedNodeId)

@@ -8,6 +8,7 @@ import { messageImages } from "./messageImages";
 import { messagePresentation as parseMessagePresentation } from "./messagePresentation";
 import type { PendingInteraction } from "./missionAttention";
 import { isRecoveryScheduled } from "./missionLaunch";
+import { missionClientLabel } from "./thisDevice";
 import { missionNode, nodeLabel } from "./machines/nodes";
 import { isMissionUnread, missionResponseTimestampMs } from "./missionUnread";
 import { remoteLog as parseRemoteLog } from "./remoteLog";
@@ -622,7 +623,7 @@ function resolveBadgeAndTone(
 }
 
 function resolveMachine(mission: Mission): string | undefined {
-  if (isClientPlacement(mission)) return "This computer";
+  if (isClientPlacement(mission)) return missionClientLabel(mission) ?? "This computer";
   if (mission.backend?.startsWith("cloud_")) {
     return (
       {
