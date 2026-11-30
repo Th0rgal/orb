@@ -11,6 +11,17 @@ class OrbHarnessTransferTest {
         assertFalse(OrbHarnessTransfer.sourceStopped(mapOf("status" to "interrupted", "execution" to mapOf("state" to "running"))))
         assertFalse(OrbHarnessTransfer.sourceStopped(mapOf("status" to "pending")))
     }
+    @Test fun archiveRefusalMatchesSharedFixture() {
+        val file = generateSequence(File(requireNotNull(System.getProperty("user.dir")))) { it.parentFile }
+            .map { File(it, "shared/orb-spec/fixtures/transfer-archive-refusal.json") }.first { it.exists() }
+        val cases = OrbJSON.dict(OrbJSON.parse(file.readText()))!!["cases"] as List<*>
+        assertTrue(cases.isNotEmpty())
+        for (raw in cases) {
+            val case = OrbJSON.dict(raw)!!
+            assertEquals(case["name"].toString(), case["message"],
+                OrbHarnessTransfer.transferArchiveRefusal((case["status"] as Number).toInt(), case["detail"] as String))
+        }
+    }
     @Test fun historyAndEventDoNotDuplicateTheEnvelope() {
         val envelope = "Continue the work from this conversation in a fresh native session.\n<fork_context>\n" +
             """{"source_mission_id":"source","messages":[{"role":"user","content":"Objective"},{"role":"assistant","content":"Progress"}]}""" + "\n</fork_context>"

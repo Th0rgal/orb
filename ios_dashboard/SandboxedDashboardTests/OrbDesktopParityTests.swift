@@ -224,6 +224,16 @@ final class OrbDesktopParityTests: XCTestCase {
         XCTAssertFalse(OrbForkSheet.sourceStopped(.object(["status": .string("pending")])))
     }
 
+    /// Replays shared/orb-spec/fixtures/transfer-archive-refusal.json (desktop: orb/tests/transfer-archive.test.ts).
+    @MainActor func testTransferArchiveRefusalMatchesSharedFixture() throws {
+        let cases = try XCTUnwrap(OrbSpec.json("fixtures/transfer-archive-refusal.json")["cases"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for c in cases {
+            let status = try XCTUnwrap(c["status"] as? Int), detail = try XCTUnwrap(c["detail"] as? String)
+            XCTAssertEqual(OrbForkSheet.transferArchiveRefusal(status: status, detail: detail), c["message"] as? String, c["name"] as? String ?? "")
+        }
+    }
+
     func testRemoteContinuationUnpacksReplacementEnvelopeAndFiltersRunningNoise() {
         let uuid = "11111111-2222-3333-4444-555555555555"
         let envelope = """

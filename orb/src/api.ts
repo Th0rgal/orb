@@ -2681,8 +2681,10 @@ export function listArchivedMissions(offset = 0): Promise<Mission[]> {
   return api(`/api/control/missions?status=acknowledged&limit=100&offset=${offset}`);
 }
 
-/** Acknowledge an idle conversation, retaining its transcript and original location. */
-export async function archiveMission(id: string): Promise<void> {
+/** Acknowledge an idle conversation, retaining its transcript and original location.
+ * `successorId` names the fork that replaces it after a transfer, so Core hands the
+ * conversation's live child missions and wake-ups to it (docs/specs/harness-transfer-archive.md). */
+export async function archiveMission(id: string, successorId?: string): Promise<void> {
   const version = connectionVersion();
   const mission = await getMission(id, { fresh: true, includeHistory: false });
   if (connectionVersion() !== version) throw new Error("Connection changed. Try again.");
@@ -2695,7 +2697,7 @@ export async function archiveMission(id: string): Promise<void> {
   await api(`/api/control/missions/${encodeURIComponent(id)}/status`, withIdempotencyKey({
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status: "acknowledged" }),
+    body: JSON.stringify({ status: "acknowledged", ...(successorId ? { successor_mission_id: successorId } : {}) }),
   }));
   await confirmCoreChange({ id, status: "acknowledged" });
 }

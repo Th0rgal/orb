@@ -322,7 +322,7 @@ struct OrbForkSheet: View {
                 created = forked
             }
             if transfer && !isCloudSource {
-                _ = try await OrbCore.shared.call(base + "/status", method: "POST", body: .object(["status": .string("acknowledged")]))
+                try await archiveReplacedSource(base, successor: forked["id"].text)
             }
             OrbHaptics.success()
             OrbUsageTelemetry.shared.trackAction(.fork, surface: "fork_sheet")
@@ -331,9 +331,41 @@ struct OrbForkSheet: View {
         } catch let e as OrbHTTPError where [404, 405].contains(e.status) {
             error = created != nil ? "The new agent is ready, but the original could not be archived." : transfer ? "Transfer is unavailable on this server. The original conversation is retained; it may have been stopped." : "This backend needs the conversation-fork update. The original mission has not been changed."
         } catch {
-            let msg = OrbCyberAccess.error(error)
+            let refusal = (error as? OrbHTTPError).flatMap { Self.transferArchiveRefusal(status: $0.status, detail: $0.detail) }
+            let msg = refusal ?? OrbCyberAccess.error(error)
             self.error = created == nil ? msg : "The new agent is ready, but the original could not be archived. " + msg
         }
+    }
+
+    /// Archives the conversation a transfer replaced, naming the fork that replaces it so Core hands
+    /// it the live child missions and wake-ups (docs/specs/harness-transfer-archive.md). A child's
+    /// completion or a reminder can wake the source between the stop and the archive: stop it again
+    /// and retry once.
+    private func archiveReplacedSource(_ base: String, successor: String) async throws {
+        var body: [String: OrbJSON] = ["status": .string("acknowledged")]
+        if !successor.isEmpty { body["successor_mission_id"] = .string(successor) }
+        do {
+            _ = try await OrbCore.shared.call(base + "/status", method: "POST", body: .object(body))
+        } catch let e as OrbHTTPError where Self.transferArchiveRefusal(status: e.status, detail: e.detail) != nil {
+            try await stopSource(base)
+            _ = try await OrbCore.shared.call(base + "/status", method: "POST", body: .object(body))
+        }
+    }
+
+    /// What Core says is still running when it refuses to archive a conversation (`409 mission_running`),
+    /// or `nil` for any other answer. Same as desktop `transferArchiveRefusal`; cases in
+    /// shared/orb-spec/fixtures/transfer-archive-refusal.json.
+    static func transferArchiveRefusal(status: Int, detail: String) -> String? {
+        guard status == 409,
+              let body = try? JSONDecoder().decode(OrbJSON.self, from: Data(detail.utf8)),
+              body["error"].text == "mission_running" else { return nil }
+        let source = body["source_blocking"].flag
+        let children = Int(body["blocking_count"].doubleValue ?? 0) - (source ? 1 : 0)
+        let childText = children == 1 ? "1 child mission" : "\(children) child missions"
+        if source && children > 0 { return "The original conversation and \(childText) are still running." }
+        if source { return "The original conversation is still running." }
+        if children > 0 { return "\(childText) of the original conversation \(children == 1 ? "is" : "are") still running." }
+        return "The original conversation or one of its child missions is still running."
     }
 
     private func stopSource(_ base: String) async throws {

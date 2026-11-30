@@ -5372,13 +5372,14 @@ private fun OrbConversationAgentSheetHost(
                             transferredMission = next
                         }
                         if (!isCloudHandoffSheet) {
-                            core.request("$base/status", method = "POST", body = mapOf("status" to "acknowledged"))
+                            OrbHarnessTransfer.archiveReplacedSource(core, base, next.id)
                         }
                         onDismiss()
                         onMissionChanged(next)
                         core.refreshMissionsQuietly()
                     } catch (e: Exception) {
-                        onErrorMessageChanged((if (transferredMission != null) "The new agent is ready, but the original could not be archived. " else "") + (e.message ?: "Transfer failed. Retry."))
+                        val refusal = (e as? OrbError)?.let { OrbHarnessTransfer.transferArchiveRefusal(it.status, it.body) }
+                        onErrorMessageChanged((if (transferredMission != null) "The new agent is ready, but the original could not be archived. " else "") + (refusal ?: e.message ?: "Transfer failed. Retry."))
                     } finally { onIsSendingChanged(false) }
                 }
             }

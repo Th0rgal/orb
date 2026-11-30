@@ -1707,6 +1707,101 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
     closeCoreStore store
     discard <| (IO.FS.removeDirAll workDir).toBaseIO
 
+/-- Transfer-archive (`docs/specs/harness-transfer-archive.md`), replaying the production order:
+    the source is stopped, the destination starts as its child, a worker completes and its
+    notify-parent wake-up re-wakes the source, then the client archives the source. -/
+def testTransferArchiveSuccessor (root : String) : IO Unit := do
+  let .ok store ← openCoreStore root
+    | throw (IO.userError "r18 liveness: open transfer store")
+  try
+    let (app, adminId, jwt) ← mkTestApp store root
+    let db := store.missionsDb
+    let exec (sql : String) (params : Array String) : IO Unit := do
+      discard <| require (← execParamQuery db sql params)
+    let forkTags := "[\"forked-from:t-src\",\"fork-of:t-src\"]"
+    for (id, status) in #[("t-src", "interrupted"), ("t-dst", "active"), ("t-live", "active"),
+        ("t-armed", "awaiting_user"), ("t-done", "completed"), ("t-other", "awaiting_user"),
+        ("t-foreign", "awaiting_user")] do
+      missionSql db id status "managed" 1
+    exec "UPDATE missions SET owner_user_id=?1 WHERE id LIKE 't-%';" #[adminId]
+    exec "UPDATE missions SET parent_mission_id='t-src' WHERE id IN ('t-dst','t-live','t-armed','t-done','t-foreign');" #[]
+    exec "UPDATE missions SET tags=?1,run_generation=7 WHERE id='t-dst';" #[forkTags]
+    exec "UPDATE missions SET tags=?1,owner_user_id='someone-else' WHERE id='t-foreign';" #[forkTags]
+    addRun db "t-dst-run" "t-dst" "7" "running"
+    exec ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,request_id,job_id,source) VALUES" ++
+      "('tc-child','t-src',1,1,9999999999,'child_mission_terminal','notify-parent:t-live','t-live','notify-parent')," ++
+      "('tc-time','t-src',1,1,9999999999,'time','req-time','','automation-manager')," ++
+      "('tc-armed','t-armed',1,1,9999999999,'time','req-armed','','automation-manager');") #[]
+    let statusPath := "/api/control/missions/t-src/status"
+    let cellOf (sql : String) : IO String := queryCell db sql
+    -- The worker's completion re-woke the source between the client's stop and its archive.
+    exec "UPDATE missions SET status='active' WHERE id='t-src';" #[]
+    let (stWoken, bodyWoken) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
+    check (stWoken == 409 && bodyWoken.contains "mission_running" && bodyWoken.contains "\"source_blocking\":true" &&
+        bodyWoken.contains "\"blocking_mission_ids\":[\"t-src\"]")
+      s!"transfer-archive of a re-woken source names the source (got {stWoken}: {bodyWoken})"
+    check ((← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-live';") == "t-src" &&
+        (← cellOf "SELECT mission_id FROM mission_continuations WHERE id='tc-child';") == "t-src" &&
+        (← cellOf "SELECT superseded_by_mission_id FROM missions WHERE id='t-src';") == "")
+      "a refused transfer-archive re-parents nothing and moves no wake-up"
+    -- The client stops the source again.
+    exec "UPDATE missions SET status='interrupted' WHERE id='t-src';" #[]
+    -- A plain archive keeps today's rule: any live descendant refuses it, and the body says which.
+    let (stPlain, bodyPlain) ← sendRest app jwt "POST" statusPath "{\"status\":\"acknowledged\"}"
+    check (stPlain == 409 && bodyPlain.contains "mission_running" && bodyPlain.contains "\"blocking_count\":2" &&
+        bodyPlain.contains "\"source_blocking\":false" && bodyPlain.contains "\"t-dst\"" && bodyPlain.contains "\"t-live\"")
+      s!"plain archive with live children answers mission_running with its blockers (got {stPlain}: {bodyPlain})"
+    let (stNotFork, bodyNotFork) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-other\"}"
+    check (stNotFork == 400 && bodyNotFork.contains "successor_not_fork")
+      s!"a successor that is not a fork of the source is refused (got {stNotFork}: {bodyNotFork})"
+    let (stForeign, bodyForeign) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-foreign\"}"
+    check (stForeign == 404 && bodyForeign.contains "successor_not_found")
+      s!"a successor the caller does not own is refused without disclosing it (got {stForeign}: {bodyForeign})"
+    match ← setMissionStatusFromClientCascade store "t-src" "acknowledged" "2026-01-01T00:03:00Z" (successorId := "t-foreign") with
+    | .error e => check (e == "successor_owner_mismatch") s!"the store never links missions across owners (got {e})"
+    | .ok _ => throw (IO.userError "r18 liveness: transfer-archive linked missions of two owners")
+    let (stMissing, _) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-missing\"}"
+    check (stMissing == 404) s!"an unknown successor is refused (got {stMissing})"
+    let (stReopenSucc, _) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"paused\",\"successor_mission_id\":\"t-dst\"}"
+    check (stReopenSucc == 400) s!"a successor is only accepted with an archive (got {stReopenSucc})"
+    check ((← cellOf "SELECT status FROM missions WHERE id='t-src';") == "interrupted")
+      "refused requests leave the source unchanged"
+    -- Transfer-archive: the destination replaces the source.
+    let (stOk, bodyOk) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
+    check (stOk == 200) s!"transfer-archive with a live destination and a live worker succeeds (got {stOk}: {bodyOk})"
+    check ((← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "acknowledged|t-dst")
+      "the source is acknowledged and superseded by the destination"
+    check ((← cellOf "SELECT status||'|'||parent_mission_id||'|'||run_generation FROM missions WHERE id='t-dst';") == "active|t-src|7" &&
+        (← cellOf "SELECT execution_state FROM mission_runs WHERE id='t-dst-run';") == "running")
+      "the destination is untouched"
+    check ((← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-live';") == "active|t-dst")
+      "the live worker is re-parented to the destination and keeps running"
+    check ((← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-armed';") == "awaiting_user|t-dst" &&
+        (← cellOf "SELECT phase FROM mission_continuations WHERE id='tc-armed';") == "1")
+      "a worker waiting on its own wake-up is re-parented, not archived"
+    check ((← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-done';") == "acknowledged|t-src")
+      "a settled worker is archived with the source"
+    check ((← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-foreign';") == "awaiting_user|t-src")
+      "another owner's fork is neither archived nor re-parented"
+    check ((← cellOf "SELECT mission_id||'|'||run_generation||'|'||phase FROM mission_continuations WHERE id='tc-child';") == "t-dst|7|1" &&
+        (← cellOf "SELECT mission_id||'|'||run_generation||'|'||phase FROM mission_continuations WHERE id='tc-time';") == "t-dst|7|1")
+      "the source's armed child-completion and time wake-ups move to the destination at its run generation"
+    let (stAgain, _) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
+    check (stAgain == 200) s!"repeating the transfer-archive is idempotent (got {stAgain})"
+    -- Reopening the original ends the replacement link, so it can run again.
+    let (stReopen, _) ← sendRest app jwt "POST" statusPath "{\"status\":\"paused\"}"
+    check (stReopen == 200 &&
+        (← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='t-src';") == "paused|")
+      s!"reopening the archived source clears its transfer supersession (got {stReopen})"
+  finally closeCoreStore store
+
 /-- Run the complete R18 runtime liveness deterministic test suite across all 16 items. -/
 def runAll (root : String) : IO Unit := do
   recoveryAndOrphanReaping s!"{root}/r18-recovery"
@@ -1717,6 +1812,7 @@ def runAll (root : String) : IO Unit := do
   testContinuationsAndTelemetry s!"{root}/r18-cont-telem"
   testMcpAndQueueContracts s!"{root}/r18-mcp-queue"
   testCategoryC2LifecycleFencing s!"{root}/r18-c2-fencing"
+  testTransferArchiveSuccessor s!"{root}/r18-transfer-archive"
   IO.println "[PASS] R18LivenessTests: all 16 R18 runtime liveness checks passed"
 
 end OrbCore.R18LivenessTests

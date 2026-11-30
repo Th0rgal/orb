@@ -1,0 +1,59 @@
+{
+  "description": "transferArchiveRefusal(status, detail): what a client says when Core refuses to archive the source of a transfer (docs/specs/harness-transfer-archive.md). `message` null means the answer is not a mission_running refusal and the client shows the error as it is.",
+  "cases": [
+    {
+      "name": "source re-woken",
+      "status": 409,
+      "detail": "{\"error\":\"mission_running\",\"message\":\"Stop the mission before changing its status.\",\"blocking_mission_ids\":[\"cd03d8bd\"],\"blocking_count\":1,\"source_blocking\":true}",
+      "message": "The original conversation is still running."
+    },
+    {
+      "name": "one child",
+      "status": 409,
+      "detail": "{\"error\":\"mission_running\",\"blocking_mission_ids\":[\"459473a2\"],\"blocking_count\":1,\"source_blocking\":false}",
+      "message": "1 child mission of the original conversation is still running."
+    },
+    {
+      "name": "several children",
+      "status": 409,
+      "detail": "{\"error\":\"mission_running\",\"blocking_mission_ids\":[\"a\",\"b\",\"c\"],\"blocking_count\":3,\"source_blocking\":false}",
+      "message": "3 child missions of the original conversation are still running."
+    },
+    {
+      "name": "source and children",
+      "status": 409,
+      "detail": "{\"error\":\"mission_running\",\"blocking_mission_ids\":[\"src\",\"a\",\"b\"],\"blocking_count\":3,\"source_blocking\":true}",
+      "message": "The original conversation and 2 child missions are still running."
+    },
+    {
+      "name": "source and one child",
+      "status": 409,
+      "detail": "{\"error\":\"mission_running\",\"blocking_count\":2,\"source_blocking\":true}",
+      "message": "The original conversation and 1 child mission are still running."
+    },
+    {
+      "name": "older Core without blockers",
+      "status": 409,
+      "detail": "{\"error\":\"mission_running\",\"message\":\"Stop the mission before changing its status.\"}",
+      "message": "The original conversation or one of its child missions is still running."
+    },
+    {
+      "name": "another conflict",
+      "status": 409,
+      "detail": "{\"error\":\"successor_archived\"}",
+      "message": null
+    },
+    {
+      "name": "another status",
+      "status": 500,
+      "detail": "{\"error\":\"mission_running\"}",
+      "message": null
+    },
+    {
+      "name": "not JSON",
+      "status": 409,
+      "detail": "mission_running",
+      "message": null
+    }
+  ]
+}

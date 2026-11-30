@@ -3543,13 +3543,89 @@ def restoreMissionStatus
       | .error ue => return .error ue
       | .ok _ => return .ok true
 
+/-- Extra condition for the recursive member of an archive tree walk (parent alias `t`, child
+    alias `m`). With `skipForks`, a child tagged `fork-of:<its parent>` is a conversation fork, an
+    independent continuation and not a sub-task: it and everything below it stay out of the tree. -/
+def archiveTreeForkFilterSql (skipForks : Bool) : String :=
+  if skipForks then " AND instr(COALESCE(m.tags,''), '\"fork-of:' || t.id || '\"')=0" else ""
+
+/-- Transfer-archive prelude (`docs/specs/harness-transfer-archive.md`); the caller holds the
+    `missionsDb` write transaction and rolls it back when the archive is refused afterwards.
+    `successorId` replaces `sourceId`: it must be a conversation fork of it (`fork-of:<sourceId>`),
+    have the same owner and not be archived. The source's direct children that are still live
+    (busy, an open run or an armed wake-up anywhere below them) move under the successor, the
+    source's armed child-completion and time wake-ups move to the successor at its
+    `run_generation`, and the source records `superseded_by_mission_id`. -/
+private def adoptTransferSuccessorUnlocked
+    (st : CoreStore) (sourceId successorId updatedAt : String) : IO (Except String Unit) := do
+  let q ← execParamQueryUnlocked st.missionsDb
+    ("SELECT id,COALESCE(status,''),COALESCE(owner_user_id,''),COALESCE(tags,'[]'),COALESCE(run_generation,1) " ++
+     "FROM missions WHERE id IN (?1,?2);")
+    #[sourceId, successorId]
+  match q with
+  | .error e => return .error e
+  | .ok rows =>
+    let dataRows := rows.extract 1 rows.size
+    let some src := dataRows.find? (fun r => (r[0]?).getD "" == sourceId)
+      | return .error "mission_not_found"
+    if successorId == sourceId then return .error "successor_not_fork"
+    let some succ := dataRows.find? (fun r => (r[0]?).getD "" == successorId)
+      | return .error "successor_not_found"
+    let owner := (src[2]?).getD ""
+    if (succ[2]?).getD "" != owner then return .error "successor_owner_mismatch"
+    if !(parseStringJsonArray ((succ[3]?).getD "[]")).contains s!"fork-of:{sourceId}" then
+      return .error "successor_not_fork"
+    if Orb.LifecycleEffectFence.isArchivedMissionStatus ((succ[1]?).getD "").trimAscii.toString then
+      return .error "successor_archived"
+    let succGen := ((succ[4]?).bind String.toNat?).getD 1
+    let reparent ← execParamQueryUnlocked st.missionsDb
+      ("WITH RECURSIVE sub(root,id) AS (" ++
+       "SELECT c.id,c.id FROM missions c WHERE c.parent_mission_id=?1 AND c.id<>?2 " ++
+       "AND COALESCE(c.owner_user_id,'')=?3 AND COALESCE(c.status,'') NOT IN ('acknowledged','archived') " ++
+       "AND instr(COALESCE(c.tags,''), '\"fork-of:' || ?1 || '\"')=0 " ++
+       "UNION SELECT s.root,m.id FROM missions m JOIN sub s ON m.parent_mission_id=s.id) " ++
+       "UPDATE missions SET parent_mission_id=?2 WHERE id IN (" ++
+       "SELECT s.root FROM sub s JOIN missions m ON m.id=s.id WHERE " ++
+       "m.status IN ('active','pending','waiting_background') " ++
+       "OR EXISTS(SELECT 1 FROM mission_runs r WHERE r.mission_id=m.id AND " ++
+       "r.execution_state NOT IN ('terminal','completed','failed','aborted')) " ++
+       "OR EXISTS(SELECT 1 FROM mission_continuations cc WHERE cc.mission_id=m.id AND cc.phase=1)) " ++
+       "AND id NOT IN (SELECT x.root FROM sub x WHERE x.id=?2);")
+      #[sourceId, successorId, owner]
+    if let .error e := reparent then return .error e
+    let moveChildWakes ← execParamQueryUnlocked st.missionsDb
+      ("UPDATE OR IGNORE mission_continuations SET mission_id=?2,run_generation=CAST(?3 AS INTEGER),updated_at=?4 " ++
+       "WHERE mission_id=?1 AND phase=1 AND trigger_kind='child_mission_terminal';")
+      #[sourceId, successorId, s!"{succGen}", updatedAt]
+    if let .error e := moveChildWakes then return .error e
+    -- A mission holds at most one armed time wake-up (`registerContinuation`): the successor's own wins.
+    let moveTimeWake ← execParamQueryUnlocked st.missionsDb
+      ("UPDATE OR IGNORE mission_continuations SET mission_id=?2,run_generation=CAST(?3 AS INTEGER),updated_at=?4 " ++
+       "WHERE id=(SELECT c.id FROM mission_continuations c WHERE c.mission_id=?1 AND c.phase=1 " ++
+       "AND c.trigger_kind='time' ORDER BY c.due_epoch ASC, c.id ASC LIMIT 1) " ++
+       "AND NOT EXISTS(SELECT 1 FROM mission_continuations d WHERE d.mission_id=?2 AND d.phase=1 " ++
+       "AND d.trigger_kind='time');")
+      #[sourceId, successorId, s!"{succGen}", updatedAt]
+    if let .error e := moveTimeWake then return .error e
+    let link ← execParamQueryUnlocked st.missionsDb
+      "UPDATE missions SET superseded_by_mission_id=?2 WHERE id=?1 AND COALESCE(superseded_by_mission_id,'')<>?2;"
+      #[sourceId, successorId]
+    return link.map (fun _ => ())
+
 /-- Apply a status chosen by a client (archive, reopen, mark finished) to a mission that is not running.
     When `nextStatus == "acknowledged"`, atomically cascades to all `parent_mission_id` descendants,
-    refusing with `mission_running` if the mission or any descendant has a live run or live status.
+    refusing with `mission_running` if the mission or any descendant has a live run or live status;
+    `blockedBy?` then receives the missions that refused.
+    A non-empty `successorId` makes it a transfer-archive (`docs/specs/harness-transfer-archive.md`):
+    `adoptTransferSuccessorUnlocked` runs first in the same transaction, and conversation forks
+    (`fork-of:<parent>`) are neither archived with the mission nor able to block it.
+    Reopening a mission archived that way clears its `superseded_by_mission_id`.
     Returns the array of mission IDs whose status actually changed. -/
 def setMissionStatusFromClientCascade
     (st : CoreStore) (missionId nextStatus updatedAt : String)
-    (fenceArchiveFor : String → IO Bool := fun _ => pure true) : IO (Except String (Array String)) :=
+    (fenceArchiveFor : String → IO Bool := fun _ => pure true)
+    (successorId : String := "")
+    (blockedBy? : Option (IO.Ref (Array String)) := none) : IO (Except String (Array String)) :=
   withImmediateTx st.missionsDb do
     if nextStatus != "acknowledged" then
       let q ← execParamQueryUnlocked st.missionsDb
@@ -3566,15 +3642,25 @@ def setMissionStatusFromClientCascade
           return .error "mission_running"
         if curStatus == nextStatus then return .ok #[]
         let upd ← execParamQueryUnlocked st.missionsDb
-          "UPDATE missions SET status=?2,state_revision=state_revision+1,updated_at=?3 WHERE id=?1;"
+          ("UPDATE missions SET status=?2,state_revision=state_revision+1,updated_at=?3," ++
+           "superseded_by_mission_id=CASE WHEN status IN ('acknowledged','archived') AND EXISTS(" ++
+           "SELECT 1 FROM missions s WHERE s.id=missions.superseded_by_mission_id " ++
+           "AND instr(COALESCE(s.tags,''), '\"fork-of:' || missions.id || '\"')>0) " ++
+           "THEN '' ELSE superseded_by_mission_id END WHERE id=?1;")
           #[missionId, nextStatus, updatedAt]
         return upd.map (fun _ => #[missionId])
     else
+      let transfer := !successorId.isEmpty
+      if transfer then
+        match ← adoptTransferSuccessorUnlocked st missionId successorId updatedAt with
+        | .error e => return .error e
+        | .ok () => pure ()
       let q ← execParamQueryUnlocked st.missionsDb
         ("WITH RECURSIVE tree(id) AS (" ++
          "SELECT id FROM missions WHERE id=?1 " ++
          "UNION " ++
-         "SELECT m.id FROM missions m JOIN tree t ON m.parent_mission_id = t.id) " ++
+         "SELECT m.id FROM missions m JOIN tree t ON m.parent_mission_id = t.id" ++
+         archiveTreeForkFilterSql transfer ++ ") " ++
          "SELECT m.id, m.status, (SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND " ++
          "r.execution_state NOT IN ('terminal','completed','failed','aborted')) " ++
          "FROM missions m JOIN tree t ON m.id = t.id;")
@@ -3584,6 +3670,7 @@ def setMissionStatusFromClientCascade
       | .ok rows =>
         if rows.size ≤ 1 then return .error "mission_not_found"
         let mut toArchive : Array String := #[]
+        let mut blockers : Array String := #[]
         for i in [1:rows.size] do
           let row := rows[i]!
           let id := (row[0]?).getD ""
@@ -3591,12 +3678,17 @@ def setMissionStatusFromClientCascade
           let liveRuns := ((row[2]?).bind String.toNat?).getD 0
           -- Turn acceptance can mark a mission live before its run row is inserted.
           if !Orb.LifecycleEffectFence.admitArchiveFence curStatus.trimAscii.toString liveRuns 0 false then
-            return .error "mission_running"
-          if !id.isEmpty && curStatus != "acknowledged" then
+            blockers := blockers.push id
+          else if !id.isEmpty && curStatus != "acknowledged" then
             toArchive := toArchive.push id
+        if !blockers.isEmpty then
+          if let some ref := blockedBy? then ref.set blockers
+          return .error "mission_running"
         if toArchive.isEmpty then return .ok #[]
         for id in toArchive do
-          if !(← fenceArchiveFor id) then return .error "mission_running"
+          if !(← fenceArchiveFor id) then
+            if let some ref := blockedBy? then ref.set #[id]
+            return .error "mission_running"
         for id in toArchive do
           let upd ← execParamQueryUnlocked st.missionsDb
             "UPDATE missions SET status='acknowledged',state_revision=state_revision+1,run_generation=run_generation+1,updated_at=?2 WHERE id=?1;"
