@@ -26,6 +26,7 @@ import OrbCore.NativeCanary
 import OrbCore.ProviderCredentialIdentity
 import OrbCore.AccountVpnRoutes
 import OrbCore.AccountVpnSidecar
+import OrbCore.Cyber
 import LeanSys.Auth
 import LeanSys.Http
 import OrbBin.Json
@@ -1054,6 +1055,15 @@ def withMemberGovernanceFields (hp : HydratedProvider) (userEnabled? : Option Bo
     let gov := projectMemberGovernanceState hp (some ue)
     (row.setField "globally_enabled" (.bool gov.globalEnabled)).setField
       "effective_enabled" (.bool (gov.globalEnabled && gov.userEnabled))
+  | none => row
+
+/-- Attach `cyber_access` to a subscription account whose provider family can hold special
+    cyber access (Daybreak, CVP). See `docs/specs/subscription-cyber-access.md`. -/
+def withCyberAccessField (rows : Array OrbCore.Cyber.AccountAccessRow) (hp : HydratedProvider) (row : JVal) : JVal :=
+  match (if hp.hasOAuth then OrbCore.Cyber.providerAccountAccess? hp.providerType else none) with
+  | some available =>
+    row.setField "cyber_access"
+      (OrbCore.Cyber.accountAccessJv available (rows.find? (fun r => r.accountId == hp.id)))
   | none => row
 
 def renderMemberHydratedProviderJv (hp : HydratedProvider) (displayName : String)
@@ -5567,6 +5577,7 @@ def dispatchProviderAndAiRoute
       let cooldowns := (← proxyCooldownsRef.get) ++ tracked
       let authHealthRows ← loadProviderAuthHealthRows store
       let usageCached ← hub.mu.atomically (do return (← get).usageEntries)
+      let cyberRows := (← OrbCore.Cyber.listAccountAccess store).toOption.getD #[]
       let mut arr : Array JVal := #[]
       for hp in hps do
         if providerListedFor hp effAdmin callerUserId then
@@ -5580,8 +5591,8 @@ def dispatchProviderAndAiRoute
           let obs? ← match pacingTracker? with
             | some tr => if effAdmin then lookupObservedKeyRpm? tr hp.id else pure none
             | none => pure none
-          let row := withMemberGovernanceFields hp uEn?
-            (renderHydratedProviderForCaller hps hp effAdmin callerUserId usernames uEn? obs? rejected statusOverride?)
+          let row := withCyberAccessField cyberRows hp (withMemberGovernanceFields hp uEn?
+            (renderHydratedProviderForCaller hps hp effAdmin callerUserId usernames uEn? obs? rejected statusOverride?))
           arr := arr.push row
       return some (jsonResp 200 (.arr arr))
 
@@ -5896,16 +5907,18 @@ def dispatchProviderAndAiRoute
         let redactDetails := !(effAdmin || providerAddedBy hp callerUserId)
         let statusOverride? := providerStatusOverrideOf ev rejected redactDetails
         let usernames ← listUsernamesById store
+        let cyberRows := (← OrbCore.Cyber.listAccountAccess store).toOption.getD #[]
         if effAdmin then
           let obs? ← match pacingTracker? with
             | some tr => lookupObservedKeyRpm? tr hp.id
             | none => pure none
-          return some (jsonResp 200 (renderHydratedProviderForCaller hps hp true callerUserId usernames none obs? rejected statusOverride?))
+          return some (jsonResp 200 (withCyberAccessField cyberRows hp
+            (renderHydratedProviderForCaller hps hp true callerUserId usernames none obs? rejected statusOverride?)))
         else
           let uPrefs ← if isLegacyUnscoped then pure #[] else getUserProviderPrefs store callerUserId
           let uEn? := if isLegacyUnscoped then none else some (isUserProviderEnabled uPrefs hp.id)
-          let row := withMemberGovernanceFields hp uEn?
-            (renderHydratedProviderForCaller hps hp false callerUserId usernames uEn? none rejected statusOverride?)
+          let row := withCyberAccessField cyberRows hp (withMemberGovernanceFields hp uEn?
+            (renderHydratedProviderForCaller hps hp false callerUserId usernames uEn? none rejected statusOverride?))
           return some (jsonResp 200 row)
 
       -- `GET /api/ai/providers/:id/usage`

@@ -2352,9 +2352,20 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
     | return mkJson 400 (OrbCore.ProxyModelRouting.unknownModelBody rawRequestedModel)
   if routeKind == "direct" && rawActiveChain.targets.isEmpty then
     return mkJson 503 (OrbCore.ProxyModelRouting.noProviderBody rawRequestedModel)
-  let activeChain := filterChainTargetsForUserPrefs rawActiveChain userPrefs
-  if proxyOwnerUserId?.isSome && !rawActiveChain.targets.isEmpty && activeChain.targets.isEmpty then
+  let prefsChain := filterChainTargetsForUserPrefs rawActiveChain userPrefs
+  if proxyOwnerUserId?.isSome && !rawActiveChain.targets.isEmpty && prefsChain.targets.isEmpty then
     return mkJson 403 "{\"error\":\"no_user_enabled_providers\",\"message\":\"All configured inference providers for this model are disabled in your preferences.\"}"
+  -- Subscription cyber access (`docs/specs/subscription-cyber-access.md`): an ordinary request
+  -- tries accounts without Daybreak/CVP first; a request that needs it gets only a recorded account.
+  let cyberNeed? := requiredAccountAccess? rawRequestedModel expected?
+  let cyberRows ← match ← listAccountAccess st.store with
+    | .ok rows => pure rows
+    | .error _ => return mkJson 503 "{\"error\":\"cyber_access_store_unavailable\"}"
+  let activeChain := applyCyberAccountPolicy prefsChain (accountAccessPairs cyberRows) cyberNeed?
+  if let some need := cyberNeed? then
+    if !prefsChain.targets.isEmpty && activeChain.targets.isEmpty then
+      return mkJson 403 (renderCompact (.obj #[
+        ("error", .str "no_cyber_access_account"), ("message", .str (noCompatibleAccountMessage need))]))
   let proxySecretBearer :=
     !st.cfg.proxySecret.isEmpty &&
     match extractBearerToken? req.headers nowEpochSec with
@@ -5492,6 +5503,35 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       return .ok (mkJson status (renderCompact (.obj #[("error", .str reason)])))
 
   if let ["", "api", "ai", "providers", encodedAccount, setting] := cleanPath.splitOn "/" then
+    -- Per-account Daybreak/CVP mark (`docs/specs/subscription-cyber-access.md`). Anyone who can
+    -- see the account reads it; only an admin sets it.
+    if setting == "cyber-access" then
+      let some account := percentDecodeStrict encodedAccount
+        | return .ok (mkJson 400 "{\"error\":\"invalid_provider_id\"}")
+      if caller.disabled then return .ok (mkJson 403 "{\"error\":\"account_disabled\"}")
+      let isAdm := caller.isLegacyUnscoped || caller.role == "admin"
+      let providers ← loadHydratedProviders st.store st.cfg.workingDir
+      let some hp := providers.find? (fun p => p.id == account && providerListedFor p isAdm caller.userId)
+        | return .ok (mkJson 404 "{\"error\":\"provider_not_found\"}")
+      let some available := (if hp.hasOAuth then providerAccountAccess? hp.providerType else none)
+        | return .ok (mkJson 409 "{\"error\":\"cyber_access_not_applicable\"}")
+      if req.method == "PUT" then
+        unless isAdm do return .ok (mkJson 403 "{\"error\":\"admin_required\"}")
+        let body := req.bodySlice.toByteArray
+        if body.size > 1024 then return .ok (mkJson 413 "{\"error\":\"request_too_large\"}")
+        let some access := ((OrbBin.Json.parseBytes body).toOption.bind (fun j => j.fieldStr? "access")).bind parseAccountAccess?
+          | return .ok (mkJson 400 "{\"error\":\"invalid_cyber_access\"}")
+        unless access == "none" || access == available do
+          return .ok (mkJson 400 "{\"error\":\"cyber_access_not_applicable\"}")
+        if let .error _ ← setAccountAccess st.store account access "operator" (formatEpochIso8601Utc nowEpochSec) then
+          return .ok (mkJson 503 "{\"error\":\"cyber_access_store_unavailable\"}")
+        appendProviderAuditLog st.store caller.userId "admin" "edit" account #["cyber_access"] s!"{nowEpochSec}"
+      else if req.method != "GET" then
+        return .ok (mkJson 405 "{\"error\":\"method_not_allowed\"}")
+      let cyberRows ← match ← listAccountAccess st.store with
+        | .ok rows => pure rows
+        | .error _ => return .ok (mkJson 503 "{\"error\":\"cyber_access_store_unavailable\"}")
+      return .ok (mkJson 200 (renderCompact (accountAccessJv available (cyberRows.find? (fun r => r.accountId == account)))))
     if setting == "vpn" || setting == "alternative-routers" then
       let some account := percentDecodeStrict encodedAccount
         | return .ok (mkJson 400 "{\"error\":\"invalid_provider_id\"}")
