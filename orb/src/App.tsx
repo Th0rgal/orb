@@ -30,7 +30,7 @@ import { connectClientLink, reportClientHarnesses, type RemoteStart } from "./cl
 import {requireSpeedSupport} from './CodexSpeedPicker';
 import { Menu } from "./Menu";
 import { missionParent } from "./missionTree";
-import { btwParentId, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, normalizeMissionFolder, OPTIMISTIC_MISSION_PREFIX, partitionArchivedMissions, reconcileMissionList, removedMissionId, type Misses, type PlacementCommitItem, resetMissionHierarchy, resolvedParent } from "./missionHierarchy";
+import { btwParentId, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, normalizeMissionFolder, OPTIMISTIC_MISSION_PREFIX, partitionArchivedMissions, reconcileMissionList, removedMissionId, type Misses, type PlacementCommitItem, resetMissionHierarchy, resolvedParent, sidebarCacheRows, trackOptimisticCreate } from "./missionHierarchy";
 import { hintSideQuestionOpen, sideQuestionKey } from "./sideQuestionStorage";
 import { draftCyber, setDraftCyber, requireCyberSupport } from "./cyberAccess";
 import {
@@ -68,7 +68,7 @@ import { ErrorToast, SlotActiveContext, notify } from "./toast";
 import { copyText } from "./clipboard";
 import type { ApprovalConfirmationPrompt } from "./tree/moves";
 const ApprovalTransferDialog = lazy(() => import("./ApprovalTransferDialog"));
-import { rememberLaunch, recalledLaunch, missionDestination, nativeLaunchWarning, launchRefusal, isAdministrationNode, remoteLaunchPreflight, remoteGoalPreflight, remoteHarnessSupport, remoteLaunchUnconfirmed, missionGoal, type LaunchReceipt, type LaunchRefusal, type RemoteSupport } from "./missionLaunch";
+import { rememberLaunch, recalledLaunch, missionDestination, nativeLaunchWarning, launchDeadline, launchRefusal, isAdministrationNode, remoteLaunchPreflight, remoteGoalPreflight, remoteHarnessSupport, remoteLaunchUnconfirmed, missionGoal, type LaunchReceipt, type LaunchRefusal, type RemoteSupport } from "./missionLaunch";
 import { goalDraft, goalPrompt, planObjective, missionTitle, displayTitle, EMPTY_GOAL_ERROR, remoteGoalSupport, REMOTE_GOAL_UNSUPPORTED } from "./goal";
 import { chipToAttachment, type AttachChip } from "./attach";
 import { DEFAULT_PROJECT, ensureDefaultProject, projectChoices, requireLaunchProject } from "./defaultProject";
@@ -584,8 +584,6 @@ export default function App() {
     completedMissions: Mission[];
     projects: ProjectSummary[];
   } | null = null;
-  const stripSidebarHistory = (rows: Mission[]) =>
-    rows.some(m => m.history?.length) ? rows.map(m => (m.history?.length ? { ...m, history: undefined } : m)) : rows;
   const flushSavePersistedSidebar = () => {
     if (sidebarPersistTimer !== undefined) {
       clearTimeout(sidebarPersistTimer);
@@ -595,8 +593,8 @@ export default function App() {
     const snap = pendingSidebarPersist;
     pendingSidebarPersist = null;
     void savePersistedSidebar(snap.scope, {
-      missions: stripSidebarHistory(snap.missions),
-      completedMissions: stripSidebarHistory(snap.completedMissions),
+      missions: sidebarCacheRows(snap.missions),
+      completedMissions: sidebarCacheRows(snap.completedMissions),
       projects: snap.projects,
     });
   };
@@ -641,7 +639,7 @@ export default function App() {
       // No answer keeps the completed list on screen; it never empties it.
       if (rawCompleted) { const completed = rawCompleted.filter(m => !isMissionDeleting(m.id)); setCompletedMissions(current => mergeById(current, completed)); }
       const freshIds = new Set(openFresh.map(m => m.id));
-      const vanished = partial ? [] : prev.filter(m => !freshIds.has(m.id) && !archivedFreshIds.has(m.id));
+      const vanished = partial ? [] : prev.filter(m => !freshIds.has(m.id) && !archivedFreshIds.has(m.id) && !isOptimisticMissionId(m.id));
       // Reconcile, never replace: a short answer during a restart keeps what is on screen.
       // Delta polls include newly archived rows (`all=true` + `partialList`); evict them immediately.
       const prevActive = missions().filter(m => !isMissionDeleting(m.id) && !archivedFreshIds.has(m.id));
@@ -946,12 +944,14 @@ export default function App() {
       void loadPersistedSidebar<Mission, ProjectSummary>(historyScope()).then((cachedSidebar) => {
         if (!cachedSidebar || ver !== connectionVersion()) return;
         batch(() => {
-          if (rawMissions().length === 0 && cachedSidebar.missions.length > 0) {
-            setMissions(cachedSidebar.missions.filter((m) => !isMissionDeleting(m.id)));
+          // A cache written before placeholders were kept out may still hold one.
+          const cachedMissions = sidebarCacheRows(cachedSidebar.missions);
+          if (rawMissions().length === 0 && cachedMissions.length > 0) {
+            setMissions(cachedMissions.filter((m) => !isMissionDeleting(m.id)));
             setMissionsLoading(false);
           }
           if (completedMissions().length === 0 && cachedSidebar.completedMissions.length > 0) {
-            setCompletedMissions(cachedSidebar.completedMissions.filter((m) => !isMissionDeleting(m.id)));
+            setCompletedMissions(sidebarCacheRows(cachedSidebar.completedMissions).filter((m) => !isMissionDeleting(m.id)));
           }
           if (rawLiveProjects().length === 0 && cachedSidebar.projects.length > 0) {
             setLiveProjects(cachedSidebar.projects);
@@ -1479,6 +1479,7 @@ export default function App() {
         setMissions(prev => prev.some(old => old.id === optimisticId) ? prev.filter(old => old.id !== optimisticId) : prev);
       };
       setCreating(true); setCreateError(null); setCreateRefusal(null); setLaunchPreview(receipt);
+      const settleOptimistic = trackOptimisticCreate(optimisticId);
       try {
         if (!pick || !harnessChoices(machine).some(c => c.backend.id === pick.backend && c.models.some(m => m.value === pick.model))) throw new Error("Choose an available harness and model before starting. Your draft is kept.");
         const nowIso = new Date().toISOString();
@@ -1538,12 +1539,12 @@ export default function App() {
             requireSpeedSupport(pick.model,pick.service_tier??"standard"),
           ]);
         };
-        const [, , , stagedImages] = await Promise.all([
+        const [, , , stagedImages] = await launchDeadline(Promise.all([
           ensureProject(),
           checkFleet(),
           checkCodex(),
           images.length ? stageRemoteImages(images, undefined, machine) : Promise.resolve([] as string[]),
-        ]);
+        ]));
         const effort = normalizeEffort(pick.effort, pick.backend);
         const attachments = attachChips().map(chipToAttachment);
         const sentPrompt = imagePrompt(prompt, stagedImages, images);
@@ -1590,7 +1591,7 @@ export default function App() {
         setCreateRefusal(refusal.kind === "other" ? null : { refusal, project: projectSlug ?? null });
         // Returning false keeps the composer text exactly as typed.
         return false;
-      } finally { setCreating(false); }
+      } finally { settleOptimistic(); setCreating(false); }
     }
     setCreateError("Connect to a backend before starting a mission. Your draft is kept.");
     return false;
@@ -2616,6 +2617,7 @@ export default function App() {
                     launch={slot.missionId() ? undefined : (launchPreview() ?? undefined)}
                     launchError={slot.missionId() ? undefined : (createError() ?? undefined)}
                     onRetryLaunch={() => retryLaunch?.()}
+                    onDiscardLaunch={() => batch(() => { setCreateError(null); setCreateRefusal(null); setLaunchPreview(null); setLaunchViewKey(""); })}
                     onMission={syncOpenMission}
                     onContext={(id, pct) => setPreviewContext({ id, pct })}
                     onPlan={(id, data) => setPreviewPlan({ id, data })}

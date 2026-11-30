@@ -54,6 +54,54 @@ replay window above covers the forwards that follow. When the cause clears by
 itself the body carries `message` in plain words and `retry_after_secs` next
 to the `error` code, and the composer shows the message.
 
+## Placeholder rows
+
+While a desktop create runs, the sidebar shows a client placeholder
+`pending:<launch view key>` (`OPTIMISTIC_MISSION_PREFIX`). It is not a
+mission: Core never knows its id, and it opens only from the launch view that
+made it.
+
+### Incident (30 Nov 2026)
+
+A `pending:79e29e5c-…` row sat in the sidebar, unclickable, with no mission in
+Core. The order of events:
+
+1. A create started and its placeholder joined the mission list.
+2. A list refresh during the create wrote the whole list, placeholder
+   included, to the sidebar cache (`~/.orb/ui-cache.sqlite3` through
+   orb-locald, or IndexedDB `orb-cache-v1`).
+3. The app quit before the create settled, or before a later refresh wrote
+   the list again.
+4. On the next start the cache was restored first. `reconcileMissionList` kept
+   every `pending:` row through every answer, and `open` refused it because
+   its launch view was gone.
+
+### Rules
+
+**A placeholder lives only as long as its create.** `create` registers the
+placeholder with `trackOptimisticCreate` and settles it in `finally`.
+`reconcileMissionList` keeps a `pending:` row only while it is registered; any
+answer after that, partial or full, drops it. A success replaces it with the
+real mission and a failure removes it, as before.
+
+**The cache never holds a placeholder.** `sidebarCacheRows` is the one filter
+for sidebar rows written to and read from the persistent cache: no
+transcripts and no `pending:` rows. Reading through it removes rows that an
+older build already wrote.
+
+**A launch cannot stay "starting".** The create POST is `p0` and bounded by
+`REQUEST_TIMEOUT_MS` (30 s). The checks before it (project, fleet capability,
+Codex access, image staging) are GETs that can wait in the transport queue
+behind a degraded link before their own deadline starts, so they run under
+`launchDeadline` (`LAUNCH_CHECK_TIMEOUT_MS`, 45 s). Either timeout fails the
+launch with `LAUNCH_TIMEOUT_MESSAGE`. The launch view shows it inline with
+**Retry**, which resends the draft with the same `Idempotency-Key` and so
+cannot make a second mission, and **Discard**, which returns to the composer
+with the draft kept.
+
+iOS and Android show no placeholder row in the mission list (the launch is
+held by the new-mission composer), so they have nothing to strand.
+
 ## Tests
 
 - `TurnOutcomeTests.lean`: a create whose dispatch the node rejects leaves no
@@ -65,3 +113,7 @@ to the `error` code, and the composer shows the message.
 - `orb/tests/mission-hierarchy.test.ts`, `orb/tests/launch.test.ts`: a partial
   list keeps the row, only `mission_deleted` names it for removal, and the
   composer shows Core's explanation.
+- `orb/tests/optimistic-mission.test.ts`: a placeholder survives refreshes
+  only while its create is in flight; create, persist, restart leaves no
+  placeholder, including from a cache an older build wrote; a hung launch fails
+  after the deadline with the Retry-is-safe message.
