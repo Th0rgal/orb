@@ -13,6 +13,7 @@
   libxkbcommon,
   runCommand,
   makeFontsConf,
+  fontconfig,
   dejavu_fonts,
   mesa,
 }: let
@@ -47,7 +48,12 @@
     '';
     passthru.tests.e2e =
       runCommand "orb-webview-host-e2e" {
-        FONTCONFIG_FILE = makeFontsConf {fontDirectories = [dejavu_fonts];};
+        # fontconfig's own conf.d: the default (/etc/fonts/conf.d) is missing in the sandbox, and
+        # without its aliases CSS generic families (sans-serif...) get a font with no metrics.
+        FONTCONFIG_FILE = makeFontsConf {
+          fontDirectories = [dejavu_fonts];
+          includes = ["${fontconfig.out}/etc/fonts/conf.d"];
+        };
         __EGL_VENDOR_LIBRARY_FILENAMES = "${mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
         LIBGL_ALWAYS_SOFTWARE = "1";
         WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS = "1";
