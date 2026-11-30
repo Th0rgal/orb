@@ -254,7 +254,7 @@ def missionsSchemaSql : String :=
   "CREATE INDEX IF NOT EXISTS remote_message_pending ON remote_message_queue(state,sequence);" ++
   "CREATE TABLE IF NOT EXISTS ai_providers (id TEXT PRIMARY KEY, provider_type TEXT NOT NULL, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '', rpm_limit INTEGER, max_concurrency INTEGER, custom_models_json TEXT NOT NULL DEFAULT '[]', sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', created_by_user_id TEXT NOT NULL DEFAULT '', cli_proxy_auth_file TEXT NOT NULL DEFAULT '', account_email TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS account_vpn_routes (account_id TEXT PRIMARY KEY, country TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 1 CHECK(generation > 0), preferred_server TEXT NOT NULL DEFAULT '');" ++
-  "CREATE TABLE IF NOT EXISTS account_cyber_access (account_id TEXT PRIMARY KEY, access TEXT NOT NULL CHECK(access IN ('daybreak','cvp')), source TEXT NOT NULL CHECK(source IN ('operator','detected')), updated_at TEXT NOT NULL DEFAULT '');" ++
+  "CREATE TABLE IF NOT EXISTS account_cyber_access (account_id TEXT PRIMARY KEY, access TEXT NOT NULL CHECK(access IN ('daybreak','cvp')), source TEXT NOT NULL CHECK(source IN ('operator','detected')), updated_at TEXT NOT NULL DEFAULT '', reserved INTEGER NOT NULL DEFAULT 0);" ++
   "CREATE TABLE IF NOT EXISTS provider_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, role TEXT NOT NULL, action TEXT NOT NULL, provider_id TEXT NOT NULL, fields TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);" ++
   "CREATE TABLE IF NOT EXISTS deferred_message_batches (mission_id TEXT NOT NULL, batch_seq INTEGER NOT NULL, message_id TEXT NOT NULL, content TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', unpacked INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(mission_id, batch_seq, message_id));" ++
   "CREATE UNIQUE INDEX IF NOT EXISTS deferred_message_batches_uuid ON deferred_message_batches(mission_id, message_id);" ++
@@ -490,6 +490,8 @@ def missionsAdditiveAlters : Array String := #[
   -- Last authentication verdict of real proxied requests, per upstream account
   -- (`cliproxyapi:<type>` when CLIProxyAPI holds the login). A row means "rejected".
   "CREATE TABLE IF NOT EXISTS provider_auth_health (account_key TEXT PRIMARY KEY, code TEXT NOT NULL DEFAULT '', observed_at TEXT NOT NULL DEFAULT '');",
+  -- An account kept for requests that need its Daybreak/CVP access (`docs/specs/subscription-cyber-access.md`).
+  "ALTER TABLE account_cyber_access ADD COLUMN reserved INTEGER NOT NULL DEFAULT 0;",
   "CREATE INDEX IF NOT EXISTS idx_mission_search_docs_mission ON mission_search_docs(mission_id);",
   "CREATE INDEX IF NOT EXISTS idx_mission_runs_mission ON mission_runs(mission_id);",
   "CREATE UNIQUE INDEX IF NOT EXISTS deferred_message_batches_uuid ON deferred_message_batches(mission_id, message_id);"

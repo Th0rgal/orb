@@ -2362,10 +2362,16 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
     | .ok rows => pure rows
     | .error _ => return mkJson 503 "{\"error\":\"cyber_access_store_unavailable\"}"
   let activeChain := applyCyberAccountPolicy prefsChain (accountAccessPairs cyberRows) cyberNeed?
-  if let some need := cyberNeed? then
-    if !prefsChain.targets.isEmpty && activeChain.targets.isEmpty then
+    (reservedAccountIds cyberRows)
+  if !prefsChain.targets.isEmpty && activeChain.targets.isEmpty then
+    match cyberNeed? with
+    | some need =>
       return mkJson 403 (renderCompact (.obj #[
-        ("error", .str "no_cyber_access_account"), ("message", .str (noCompatibleAccountMessage need))]))
+        ("error", .str "no_cyber_access_account"),
+        ("message", .str (noCompatibleAccountMessage need (cyberRows.any (·.access == need))))]))
+    | none =>
+      return mkJson 403 (renderCompact (.obj #[
+        ("error", .str "only_reserved_accounts"), ("message", .str onlyReservedAccountsMessage)]))
   let proxySecretBearer :=
     !st.cfg.proxySecret.isEmpty &&
     match extractBearerToken? req.headers nowEpochSec with
@@ -3157,7 +3163,8 @@ private def resolveConfinedCoreMissionGitDir (st : CoreAppState) (m : MissionRec
 /-- Resolve proxy environment variables, CLI args, and model name for a local Core
     harness turn (`launchLocalCoreMissionTurn`). Routes router-backed harnesses
     (`opencode`, `claudecode`, `codex`, `grok`) through Core's local router when bound
-    and fails closed if `boundPort == 0` while any account VPN route is configured.
+    and fails closed if `boundPort == 0` while an account the harness could reach without the router
+    (`RemoteDispatch.harnessVpnCategory?`) has a VPN route.
     For native `antigravity`, binds the account's verified AirVPN SOCKS5 tunnel when
     VPN-routed and fails closed whenever the coordinator, tunnel, or binding is unavailable. -/
 def resolveLocalCoreHarnessSetup
@@ -3196,22 +3203,27 @@ def resolveLocalCoreHarnessSetup
           else pure #[]
         return .ok { s with env := s.env ++ hostEnv }
     else
-      match ← AccountVpnRoutes.anyVpnConfigured st.store.missionsDb with
+      -- Without the router the harness uses Core's own login of its provider: only a VPN route
+      -- on an account of that provider stops it (any account for OpenCode and Pi).
+      match ← OrbCore.RemoteDispatch.anyVpnConfiguredFor? st.store st.cfg.workingDir
+          (OrbCore.RemoteDispatch.harnessVpnCategory? normHarness) with
       | .error _ => return .error "local_harness_vpn_route_store_unavailable"
       | .ok true => return .error "local_harness_vpn_requires_router"
       | .ok false => return .ok { model := model? }
   else if normHarness == "antigravity" then
     let .ok bound? ← nativeMissionAccount? st.store missionId
       | return .error "antigravity_binding_unavailable"
+    let allocate := fun (acctId : String) (pref : AccountVpnRoutes.Preference) => do
+      match allocateVpn? with
+      | some fn => fn acctId pref
+      | none =>
+        let some pool := st.vpnPool?
+          | return .error "antigravity_vpn_coordinator_unavailable"
+        AccountVpnPool.allocate pool st.store.rootDir st.vpnCoordinatorDir st.store.missionsDb acctId "antigravity" pref
     let allocateSocks := fun (acctId : String) (pref : AccountVpnRoutes.Preference) => do
-      let allocRes ← match allocateVpn? with
-        | some fn => fn acctId pref
-        | none =>
-          let some pool := st.vpnPool?
-            | return .error "antigravity_vpn_coordinator_unavailable"
-          AccountVpnPool.allocate pool st.store.rootDir st.vpnCoordinatorDir st.store.missionsDb acctId "antigravity" pref
-      match allocRes with
-      | .error e => return .error s!"antigravity_vpn_unavailable:{e}"
+      match ← allocate acctId pref with
+      | .error e =>
+        return .error (if e.startsWith "antigravity_" then e else s!"antigravity_vpn_unavailable:{e}")
       | .ok _ =>
         let some proxyUrl := st.vpnRelayPort?.bind (fun port =>
           AccountVpnRelay.proxyUrl (effectiveJwtSecret st.cfg) port "antigravity" acctId "127.0.0.1" "socks5h")
@@ -3240,26 +3252,36 @@ def resolveLocalCoreHarnessSetup
       let hydrated ← loadHydratedProviders st.store st.cfg.workingDir
       let agAccounts := hydrated.filter (·.providerType == "antigravity")
       let mut anyVpn := false
-      let mut enabledVpn : Array (String × AccountVpnRoutes.Preference) := #[]
-      let mut enabledCount : Nat := 0
       for hp in agAccounts do
         match ← AccountVpnRoutes.snapshot st.store.missionsDb hp.id with
         | .error _ => return .error "antigravity_vpn_route_store_unavailable"
-        | .ok (.direct _) =>
-          if hp.enabled then enabledCount := enabledCount + 1
-        | .ok (.vpn pref) =>
-          anyVpn := true
-          if hp.enabled then
-            enabledCount := enabledCount + 1
-            enabledVpn := enabledVpn.push (hp.id, pref)
+        | .ok (.vpn _) => anyVpn := true
+        | .ok (.direct _) => pure ()
       if !anyVpn then
         return .ok { model := model? }
-      if enabledCount == 1 && enabledVpn.size == 1 then
-        match enabledVpn[0]? with
-        | some (acctId, pref) => allocateSocks acctId pref
-        | none => return .error "antigravity_vpn_requires_account_binding"
-      else
-        return .error "antigravity_vpn_requires_account_binding"
+      -- With a VPN route on any account, the host's own login could be that account (or another
+      -- one) reaching Google from Core's address. Choose the account as node dispatch does, in
+      -- priority order, passing over one whose route cannot be had now, and run as that account
+      -- with its own login and, when VPN-routed, only through its exit.
+      let prefs ← getUserProviderPrefs st.store ownerUserId
+      let candidates := agAccounts.filter fun hp => hp.enabled && isUserProviderEnabled prefs hp.id
+      let vpnBlocked := fun (acctId : String) => do
+        match ← AccountVpnRoutes.read st.store.missionsDb acctId with
+        | .ok (some pref) => return (← allocate acctId pref).toOption.isNone
+        | _ => return false
+      let some hp ← OrbCore.RemoteDispatch.chooseAntigravityAccount? st.store st.providerHub? nowSec
+          candidates vpnBlocked
+        | return .error "antigravity_vpn_requires_account_binding"
+      let route ← match ← AccountVpnRoutes.read st.store.missionsDb hp.id with
+        | .ok r => pure r
+        | .error _ => return .error "antigravity_vpn_route_store_unavailable"
+      let routed ← match route with
+        | some pref => allocateSocks hp.id pref
+        | none => pure (.ok { model := model? })
+      let .ok setup := routed | return routed
+      match ← OrbCore.RemoteDispatch.installCoreHostAntigravityLogin st.store.rootDir missionId hp.boundOauthFile with
+      | .error e => return .error e
+      | .ok home => return .ok { setup with env := setup.env.push ("HOME", home) }
   else
     return .ok { model := model? }
 
@@ -3583,9 +3605,28 @@ private def launchRefusalHttpStatus (error : String) : Nat :=
   if error.startsWith "antigravity_" || error.startsWith "native_" then 409
   else remoteDispatchHttpStatus error
 
+/-- When a refusal is an Antigravity VPN exit in use, the sentence saying how many exits the
+    accounts need against the servers configured, for the first country that has too few. -/
+private def vpnExitShortageNote (st : CoreAppState) (error : String) : IO String := do
+  unless error == "antigravity_vpn_unavailable:vpn_exit_in_use" do return ""
+  let accounts := ((← loadHydratedProviders st.store st.cfg.workingDir).filter
+    (fun p => p.enabled && Orb.AccountVpn.canonicalCategory p.providerType == "google")).map
+    (fun p => (p.id, p.providerType))
+  let mut seen : Array String := #[]
+  for (id, _) in accounts do
+    if let .ok (some pref) ← AccountVpnRoutes.read st.store.missionsDb id then
+      unless seen.contains pref.country do
+        seen := seen.push pref.country
+        let (needed, configured) ← AccountVpnPool.exitDemand st.store.rootDir st.store.missionsDb
+          accounts "google" pref.country
+        let note := AccountVpnPool.exitShortageNote needed configured pref.country
+        if !note.isEmpty then return note
+  return ""
+
 /-- Body of a refused remote dispatch. A VPN route that is only temporarily unavailable is
-    explained in plain words and carries `retry_after_secs`; `error` keeps the code. -/
-private def remoteDispatchErrorBody (error : String) : String :=
+    explained in plain words and carries `retry_after_secs`; `error` keeps the code. `exitNote`
+    (`vpnExitShortageNote`) says when the accounts need more exits than are configured. -/
+private def remoteDispatchErrorBody (error : String) (exitNote : String := "") : String :=
   let vpnPrefix := "antigravity_vpn_unavailable:"
   let reason := if error.startsWith vpnPrefix then (error.drop vpnPrefix.length).toString else ""
   match OrbCore.AccountVpnPool.transientRetrySecs? reason with
@@ -3599,7 +3640,8 @@ private def remoteDispatchErrorBody (error : String) : String :=
     let wait := if secs < 90 then s!"{secs} seconds" else s!"{(secs + 59) / 60} minutes"
     renderCompact (.obj #[
       ("error", .str error),
-      ("message", .str s!"{cause}, and no other Antigravity account can take this request. Nothing was started. Try again in about {wait}."),
+      ("message", .str (s!"{cause}, and no other Antigravity account can take this request. Nothing was started. Try again in about {wait}." ++
+        (if exitNote.isEmpty then "" else " " ++ exitNote))),
       ("retry_after_secs", .num (toString secs))])
 
 private def hungNodeJsonBody (nodeId cause : String) : String :=
@@ -3752,7 +3794,7 @@ private def launchBtwSideAgent (st : CoreAppState) (caller : CallerPrincipal) (s
                   discard <| runConfiguredManagedLifecycle mst
                     { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
               cleanupUnbornBtw
-              return (launchRefusalHttpStatus dispErr, remoteDispatchErrorBody dispErr)
+              return (launchRefusalHttpStatus dispErr, remoteDispatchErrorBody dispErr (← vpnExitShortageNote st dispErr))
       | none =>
         if st.warmMgr?.isSome then
           let effModel :=
@@ -5543,13 +5585,22 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         unless isAdm do return .ok (mkJson 403 "{\"error\":\"admin_required\"}")
         let body := req.bodySlice.toByteArray
         if body.size > 1024 then return .ok (mkJson 413 "{\"error\":\"request_too_large\"}")
-        let some access := ((OrbBin.Json.parseBytes body).toOption.bind (fun j => j.fieldStr? "access")).bind parseAccountAccess?
+        let parsed? := (OrbBin.Json.parseBytes body).toOption
+        let some access := (parsed?.bind (fun j => j.fieldStr? "access")).bind parseAccountAccess?
           | return .ok (mkJson 400 "{\"error\":\"invalid_cyber_access\"}")
         unless access == "none" || access == available do
           return .ok (mkJson 400 "{\"error\":\"cyber_access_not_applicable\"}")
-        if let .error _ ← setAccountAccess st.store account access "operator" (formatEpochIso8601Utc nowEpochSec) then
+        -- `reserved` is optional: absent keeps the saved choice, and only a marked account holds one.
+        let reserved? ← match parsed?.bind (·.field? "reserved") with
+          | none | some .null => pure none
+          | some (.bool b) => pure (some b)
+          | some _ => return .ok (mkJson 400 "{\"error\":\"invalid_cyber_access\"}")
+        if access == "none" && reserved? == some true then
+          return .ok (mkJson 400 "{\"error\":\"cyber_access_reserve_needs_mark\"}")
+        if let .error _ ← setAccountAccess st.store account access "operator" (formatEpochIso8601Utc nowEpochSec) reserved? then
           return .ok (mkJson 503 "{\"error\":\"cyber_access_store_unavailable\"}")
-        appendProviderAuditLog st.store caller.userId "admin" "edit" account #["cyber_access"] s!"{nowEpochSec}"
+        let fields := if reserved?.isSome then #["cyber_access", "cyber_access_reserved"] else #["cyber_access"]
+        appendProviderAuditLog st.store caller.userId "admin" "edit" account fields s!"{nowEpochSec}"
       else if req.method != "GET" then
         return .ok (mkJson 405 "{\"error\":\"method_not_allowed\"}")
       let cyberRows ← match ← listAccountAccess st.store with
@@ -5603,6 +5654,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
               configure? := some (AccountVpnSidecar.configure base key file url)
       let (status, result) ← AccountVpnApi.route st.store st.vpnPool? st.vpnCoordinatorDir account hp.providerType
         (coreOwned || configure?.isSome) req.method req.bodySlice.toByteArray configure?
+        ((providers.filter (·.enabled)).map (fun p => (p.id, p.providerType)))
       if req.method == "PUT" && status == 200 then
         let refreshed ← loadRoutingChainsFromStore st.store st.cfg.workingDir
         discard <| publishRoutingChainsUpdate st refreshed
@@ -6609,7 +6661,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                       discard <| runConfiguredManagedLifecycle mst
                         { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
                   cleanupUnbornFork
-                  return .ok (mkJson (launchRefusalHttpStatus dispErr) (remoteDispatchErrorBody dispErr))
+                  return .ok (mkJson (launchRefusalHttpStatus dispErr) (remoteDispatchErrorBody dispErr (← vpnExitShortageNote st dispErr)))
             | _, none =>
               let effModel :=
                 if (out.backend == "opencode" || out.backend == "pi") && out.modelOverride.trimAscii.toString.isEmpty then "builtin/smart"
@@ -7240,7 +7292,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                       discard <| runConfiguredManagedLifecycle mst
                         { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
                   let refusalStatus := launchRefusalHttpStatus dispErr
-                  let refusalBody := remoteDispatchErrorBody dispErr
+                  let refusalBody := remoteDispatchErrorBody dispErr (← vpnExitShortageNote st dispErr)
                   rollbackUnbornCreate refusalStatus refusalBody
                   return .ok (mkJson refusalStatus refusalBody)
         if controller then
@@ -7683,7 +7735,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                   let mf0 ← st.managedRef.get
                   discard <| runConfiguredManagedLifecycle mst
                     { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
-              return .ok (mkJson (remoteDispatchHttpStatus dispErr) (remoteDispatchErrorBody dispErr))
+              return .ok (mkJson (remoteDispatchHttpStatus dispErr) (remoteDispatchErrorBody dispErr (← vpnExitShortageNote st dispErr)))
         | _, _ =>
           discard <| appendMissionEvent st.store mid "user_message" pl nowIso
           if let some tSink := st.telemetrySink? then
@@ -9116,7 +9168,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                   dispErr.startsWith "remote_accept_persist_failed:")) then
                 if keyed && rentedVmId.isEmpty && !dispErr.startsWith "remote_dispatch_uncertain:" && !dispErr.startsWith "remote_accept_persist_failed:" then
                   discard <| abortIdempotencySlot st.store receiptScope msgId
-                return .ok (mkJson (remoteDispatchHttpStatus dispErr) (remoteDispatchErrorBody dispErr))
+                return .ok (mkJson (remoteDispatchHttpStatus dispErr) (remoteDispatchErrorBody dispErr (← vpnExitShortageNote st dispErr)))
       else
         if let some m := mission? then
           let localSend := (bodyJv.fieldBool? "spawn_harness").getD (m.placementKind == "managed" && !isCloudBackendName m.backend)
@@ -9313,7 +9365,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                 let mf0 ← st.managedRef.get
                 discard <| runConfiguredManagedLifecycle mst
                   { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
-            return .ok (mkJson (remoteDispatchHttpStatus dispErr) (remoteDispatchErrorBody dispErr))
+            return .ok (mkJson (remoteDispatchHttpStatus dispErr) (remoteDispatchErrorBody dispErr (← vpnExitShortageNote st dispErr)))
       else
         let spawnWanted := (bodyJv.fieldBool? "spawn_harness").getD false
         if spawnWanted then

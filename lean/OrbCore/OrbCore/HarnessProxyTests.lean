@@ -80,13 +80,18 @@ def run : IO Unit := do
       IO.ofExcept (← OrbCore.Store.upsertAIProvider store {
         id := "xai-vpn-1", name := "xAI VPN", providerType := "xai", apiKey := "fixture-only"
       })
-      check ((← anyXaiVpnConfigured? store root).toOption == some false)
+      check ((← anyVpnConfiguredFor? store root (harnessVpnCategory? "grok")).toOption == some false)
         "Direct xAI account allows fallback check"
       IO.ofExcept (← OrbCore.AccountVpnRoutes.set store.missionsDb "xai-vpn-1" (some "NL"))
-      check ((← anyXaiVpnConfigured? store root).toOption == some true)
+      check ((← anyVpnConfiguredFor? store root (harnessVpnCategory? "grok")).toOption == some true)
         "VPN-routed xAI account blocks direct Grok managedAuth fallback"
+      -- An xAI route blocks only harnesses that can reach xAI without the router.
+      check ((← anyVpnConfiguredFor? store root (harnessVpnCategory? "claudecode")).toOption == some false &&
+          (← anyVpnConfiguredFor? store root (harnessVpnCategory? "codex")).toOption == some false &&
+          (← anyVpnConfiguredFor? store root (harnessVpnCategory? "opencode")).toOption == some true)
+        "a VPN route of one provider does not block a harness of another provider"
       IO.ofExcept (← OrbCore.AccountVpnRoutes.set store.missionsDb "xai-vpn-1" none)
-      check ((← anyXaiVpnConfigured? store root).toOption == some false)
+      check ((← anyVpnConfiguredFor? store root (harnessVpnCategory? "grok")).toOption == some false)
         "Switching xAI account back to Direct clears VPN block"
     finally
       OrbCore.Store.closeCoreStore store

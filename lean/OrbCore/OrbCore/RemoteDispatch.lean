@@ -688,17 +688,30 @@ def resolveAntigravityVpnProxyEnvs
     ("no_proxy", noProxy)
   ]
 
-/-- Check whether any xAI/Grok provider account has a VPN route configured so direct
-    `managed_auth` fallback can never bypass a configured AirVPN exit when `proxyBase` is empty. -/
-def anyXaiVpnConfigured? (store : CoreStore) (coreWorkDir : String) : IO (Except String Bool) := do
-  let hydrated ← loadHydratedProviders store coreWorkDir
-  for hp in hydrated do
-    let pt := hp.providerType.toLower
-    if pt == "xai" || pt == "grok" then
+/-- Provider category (`Orb.AccountVpn.canonicalCategory`) whose login a harness uses when it
+    runs without Core's router: Claude Code uses a Claude login, Codex a ChatGPT login, Grok an xAI
+    login. `none` for harnesses that can reach any provider (OpenCode, Pi). -/
+def harnessVpnCategory? (harness : String) : Option String :=
+  match harness.trimAscii.toString.toLower with
+  | "claudecode" | "claude" => some "anthropic"
+  | "codex" => some "openai"
+  | "grok" => some "xai"
+  | _ => none
+
+/-- Whether an account a harness could reach without Core's router has a VPN route: an account of
+    `category?` (`harnessVpnCategory?`), or any account at all when `none`. A harness that bypasses
+    the router must not run then, since it would reach the provider from Core's own address. An
+    account of another provider does not block it. Fails closed when a route cannot be read. -/
+def anyVpnConfiguredFor? (store : CoreStore) (coreWorkDir : String) (category? : Option String) :
+    IO (Except String Bool) := do
+  let some category := category?
+    | return (← OrbCore.AccountVpnRoutes.anyVpnConfigured store.missionsDb)
+  for hp in ← loadHydratedProviders store coreWorkDir do
+    if Orb.AccountVpn.canonicalCategory hp.providerType == category then
       match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb hp.id with
       | .ok (.vpn _) => return .ok true
       | .ok (.direct _) => pure ()
-      | .error _ => return .error "grok_vpn_route_store_unavailable"
+      | .error e => return .error e
   return .ok false
 
 private def wrapWithRemoteMcp (harness innerCmd : String) : String :=
@@ -934,6 +947,30 @@ private def readAdminAntigravitySyncPayload? (boundFile : String) : IO (Option J
             ])
   return none
 
+/-- Give a Core-host `agy` turn the login of `oauthFile` (a sidecar credential), in a private home of
+    its mission (`<root>/core-turns/agy-home/<mission>`, like Codex's `CODEX_HOME`), in the shape a
+    node writes for an account slot (`OrbNode.FileBrowser.installAntigravityAuth`). Returns the
+    directory to use as `HOME`. A turn then runs as the account Core chose, never as whatever login
+    the host has. -/
+def installCoreHostAntigravityLogin (root missionId oauthFile : String) : IO (Except String String) := do
+  let some payload ← readAdminAntigravitySyncPayload? oauthFile
+    | return .error "antigravity_login_unavailable"
+  let safeMission := String.ofList (missionId.toList.filter fun c => c.isAlphanum || c == '-' || c == '_')
+  if safeMission.isEmpty then return .error "antigravity_login_unavailable"
+  let home := System.FilePath.mk root / "core-turns" / "agy-home" / safeMission
+  let expiresSec := ((payload.fieldNat? "expires_at").getD 0) / 1000
+  let doc := renderCompact (.obj #[
+    ("auth_method", .str "consumer"),
+    ("token", .obj #[
+      ("access_token", .str ((payload.fieldStr? "access_token").getD "")),
+      ("token_type", .str "Bearer"),
+      ("refresh_token", .str ((payload.fieldStr? "refresh_token").getD "")),
+      ("expiry", .str (formatEpochIso8601Utc expiresSec.toUInt64))])])
+  if let .error _ ← ensurePrivateDir0700 home then return .error "antigravity_login_unavailable"
+  let file := home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+  if let .error _ ← writeAtomicPrivate0600 file doc.toUTF8 then return .error "antigravity_login_unavailable"
+  return .ok home.toString
+
 private def antigravityWindowExhaustedAt (w : JVal) (nowSec : UInt64) : Bool := Id.run do
   let rawPct := match w.field? "used_percent" with
     | some (.num raw) => raw.trimAscii.toString
@@ -1038,6 +1075,25 @@ def antigravityVpnBlocked (store : CoreStore) (sup : RemoteJobSupervisor) (accou
   | .error e => return (OrbCore.AccountVpnPool.transientRetrySecs? e).isSome
   | .ok _ => return false
 
+/-- The Antigravity account to run a turn on, among `candidates` (enabled and allowed, in priority
+    order; only accounts with a login of their own count). The first one that is neither out of
+    quota nor rejected and whose VPN route is not waiting (`vpnBlocked`) wins. `vpnBlocked` is asked
+    in priority order and only for usable accounts, because the check starts the tunnel. When none
+    qualifies: the first usable account whose route is waiting, so the refusal names its route and
+    when it clears; else the first candidate. A waiting account never runs without its route: the
+    caller still resolves the route and fails closed. One rule for node dispatch
+    (`adminDirectAntigravityStaticTarget?`) and Core-host turns (`Control.resolveLocalCoreHarnessSetup`). -/
+def chooseAntigravityAccount? (store : CoreStore) (hub? : Option ProviderRuntimeHub) (nowSec : UInt64)
+    (candidates : Array HydratedProvider) (vpnBlocked : String → IO Bool) :
+    IO (Option HydratedProvider) := do
+  let withOauth := candidates.filter fun h => !h.boundOauthFile.isEmpty
+  let mut waiting? : Option HydratedProvider := none
+  for hp in withOauth do
+    if !(← antigravityAccountExhaustedOrRejected? store hub? hp nowSec) then
+      if !(← vpnBlocked hp.id) then return some hp
+      if waiting?.isNone then waiting? := some hp
+  return waiting?.orElse (fun _ => withOauth[0]?)
+
 /-- Determine whether an admin-owned Antigravity CLI turn on `effNodeId` may run through
     the node's `managed_auth` (`agy` with full workspace & MCP tools, provisioned via
     `PUT /managed-auth/antigravity`) because:
@@ -1100,23 +1156,8 @@ def adminDirectAntigravityStaticTarget?
   let activeAdminAg := directAg.filter fun hp => hp.enabled && isUserProviderEnabled prefs hp.id
   if activeAdminAg.isEmpty then
     return none
-  let withOauth := activeAdminAg.filter fun h => !h.boundOauthFile.isEmpty
-  let mut chosen? : Option String := none
-  -- The first usable account whose VPN route is only waiting: when nothing else can serve the
-  -- turn, it is the one to report, with the time after which its route clears.
-  let mut waiting? : Option String := none
-  for hp in withOauth do
-    if chosen?.isNone then
-      if !(← antigravityAccountExhaustedOrRejected? store hub? hp nowSec) then
-        -- Asked in priority order and only for usable accounts: the check starts the tunnel.
-        let blocked ← vpnBlocked hp.id
-        if !blocked then
-          chosen? := some hp.boundOauthFile
-        else if waiting?.isNone then
-          waiting? := some hp.boundOauthFile
-  let fallback? := waiting?.orElse (fun _ => withOauth[0]?.map (·.boundOauthFile))
-  let oauthFile := chosen?.orElse (fun _ => fallback?) |>.getD ""
-  return some oauthFile
+  let chosen? ← chooseAntigravityAccount? store hub? nowSec activeAdminAg vpnBlocked
+  return some ((chosen?.map (·.boundOauthFile)).getD "")
 
 /-- When a multi-turn mission starts a fresh harness session (`resumeSid? = none`, e.g. after
     migrating `backend` via `PATCH /api/control/missions/:id/settings`), carry over the mission
@@ -1435,8 +1476,8 @@ def prepareRemoteHarnessCommand
         ("NO_COLOR", "1")
       ]
       return .ok { command := cmd, envPairs := envs, managedAuth := #[], proxyToken := pTok }
-    match ← anyXaiVpnConfigured? store coreWorkDir with
-    | .error e => return .error e
+    match ← anyVpnConfiguredFor? store coreWorkDir (harnessVpnCategory? "grok") with
+    | .error _ => return .error "grok_vpn_route_store_unavailable"
     | .ok true => return .error "grok_vpn_requires_proxy_base_url"
     | .ok false =>
       let envs := skillEnvs ++ promptEnvs ++ mcpEnvs ++ #[("NO_COLOR", "1")]

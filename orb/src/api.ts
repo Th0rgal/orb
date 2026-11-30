@@ -1519,9 +1519,12 @@ export async function setProviderUserPreference(id: string, enabled: boolean): P
 }
 
 /** Record (or clear with "none") that a subscription account has Daybreak or CVP access. Admin only. */
-export async function setProviderCyberAccess(id: string, access: AccountCyberAccess["access"]): Promise<AccountCyberAccess> {
+/** Set an account's Daybreak/CVP mark. `reserved` (optional) keeps a marked account for missions
+ *  that ask for the access; leaving it out keeps the saved choice. */
+export async function setProviderCyberAccess(id: string, access: AccountCyberAccess["access"], reserved?: boolean): Promise<AccountCyberAccess> {
   return api<AccountCyberAccess>(`/api/ai/providers/${encodeURIComponent(id)}/cyber-access`, {
-    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ access }),
+    method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(reserved === undefined ? { access } : { access, reserved }),
   });
 }
 

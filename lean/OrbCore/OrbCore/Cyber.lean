@@ -425,20 +425,31 @@ def requiredAccountAccess? (model : String) (program? : Option String) : Option 
 def accountAccessLabel (access : String) : String :=
   if access == "cvp" then "CVP" else if access == "daybreak" then "Daybreak" else access
 
-/-- Shown when a request needs an access no usable account is recorded with. -/
-def noCompatibleAccountMessage (access : String) : String :=
-  s!"This request needs {accountAccessLabel access} access, and no enabled subscription account recorded with {accountAccessLabel access} is available to you. Mark the account in Settings, Inference, or choose another model. Nothing was sent to another account."
+/-- Shown when a request needs an access no usable account is recorded with. `anyMarked`: some
+    account is recorded with the access, but none that may serve this request is available. -/
+def noCompatibleAccountMessage (access : String) (anyMarked : Bool := true) : String :=
+  let label := accountAccessLabel access
+  if anyMarked then
+    s!"This request needs {label} access, and no enabled subscription account recorded with {label} is available to you. Mark the account in Settings, Inference, or choose another model. Nothing was sent to another account."
+  else
+    s!"This request needs {label} access, and no subscription account is marked with {label}. Mark the account that has it in Settings, Inference, or choose another model. Nothing was sent to another account."
+
+/-- Shown when an ordinary request finds only accounts kept for Daybreak/CVP requests. -/
+def onlyReservedAccountsMessage : String :=
+  "Every subscription account that serves this model is kept for Daybreak or CVP requests. Turn off \"Keep for marked requests\" on one of them in Settings, Inference, or choose another model. Nothing was sent."
 
 structure AccountAccessRow where
   accountId : String
   access    : String
   source    : String
   updatedAt : String
+  /-- Ordinary requests never use this account (`Proxy.applyCyberAccountPolicy`). -/
+  reserved  : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 def listAccountAccess (st : CoreStore) : IO (Except String (Array AccountAccessRow)) := do
   match ← execParamQuery st.missionsDb
-      "SELECT account_id, access, source, updated_at FROM account_cyber_access;" #[] with
+      "SELECT account_id, access, source, updated_at, CAST(reserved AS TEXT) FROM account_cyber_access;" #[] with
   | .error e => return .error e
   | .ok rows =>
     let mut out : Array AccountAccessRow := #[]
@@ -446,24 +457,32 @@ def listAccountAccess (st : CoreStore) : IO (Except String (Array AccountAccessR
       let r := rows[i]!
       out := out.push {
         accountId := (r[0]?).getD "", access := (r[1]?).getD "",
-        source := (r[2]?).getD "", updatedAt := (r[3]?).getD "" }
+        source := (r[2]?).getD "", updatedAt := (r[3]?).getD "", reserved := (r[4]?).getD "0" == "1" }
     return .ok out
 
 /-- `(accountId, access)` pairs in the shape `OrbCore.Proxy.applyCyberAccountPolicy` reads. -/
 def accountAccessPairs (rows : Array AccountAccessRow) : Array (String × String) :=
   rows.map (fun r => (r.accountId, r.access))
 
+/-- Accounts that ordinary requests never use, in the shape `applyCyberAccountPolicy` reads. -/
+def reservedAccountIds (rows : Array AccountAccessRow) : Array String :=
+  (rows.filter (·.reserved)).map (·.accountId)
+
 /-- Record or clear (`access = "none"`) an account's access. `source` is `operator` or `detected`. -/
-def setAccountAccess (st : CoreStore) (accountId access source updatedAt : String) :
-    IO (Except String Unit) := do
+def setAccountAccess (st : CoreStore) (accountId access source updatedAt : String)
+    (reserved? : Option Bool := none) : IO (Except String Unit) := do
   let res ←
     if access == "none" then
       execParamQuery st.missionsDb "DELETE FROM account_cyber_access WHERE account_id=?1;" #[accountId]
     else
+      -- `reserved? = none` keeps the saved choice; a new row starts unreserved.
+      let flag := match reserved? with | some true => "1" | some false => "0" | none => ""
       execParamQuery st.missionsDb
-        ("INSERT INTO account_cyber_access(account_id,access,source,updated_at) VALUES(?1,?2,?3,?4) " ++
-         "ON CONFLICT(account_id) DO UPDATE SET access=excluded.access, source=excluded.source, updated_at=excluded.updated_at;")
-        #[accountId, access, source, updatedAt]
+        ("INSERT INTO account_cyber_access(account_id,access,source,updated_at,reserved) " ++
+         "VALUES(?1,?2,?3,?4,CASE WHEN ?5='1' THEN 1 ELSE 0 END) " ++
+         "ON CONFLICT(account_id) DO UPDATE SET access=excluded.access, source=excluded.source, updated_at=excluded.updated_at, " ++
+         "reserved=CASE WHEN ?5='' THEN account_cyber_access.reserved ELSE excluded.reserved END;")
+        #[accountId, access, source, updatedAt, flag]
   return res.map (fun _ => ())
 
 /-- The `cyber_access` object of a provider row. `available` is the access this account's
@@ -472,10 +491,10 @@ def accountAccessJv (available : String) (row? : Option AccountAccessRow) : JVal
   match row? with
   | some r =>
     .obj #[("access", .str r.access), ("available", .str available),
-      ("source", .str r.source), ("updated_at", .str r.updatedAt)]
+      ("source", .str r.source), ("updated_at", .str r.updatedAt), ("reserved", .bool r.reserved)]
   | none =>
     .obj #[("access", .str "none"), ("available", .str available),
-      ("source", .null), ("updated_at", .null)]
+      ("source", .null), ("updated_at", .null), ("reserved", .bool false)]
 
 /-- Validate Codex `/goal` prompt shape (`non-empty objective` and `no images`) via `orb_codex_goal_launch_step`. -/
 def validateGoalMessage (prompt : String) (hasImages : Bool) : Except String Unit := do

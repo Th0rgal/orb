@@ -191,7 +191,11 @@ private def allocateLocked (root dir : String) (db : SqliteDb) (account provider
   for endpoint in candidates do
     if let some t := available.find? (fun a => a.endpoint.device == endpoint.device) then
       let ready := available.flatMap (fun a => a.occupants.map (·.binding))
-      if (choose req ready [t.evidence]).isNone then continue
+      if (choose req ready [t.evidence]).isNone then
+        -- Another account of this category holds this exit. Try the next profile; if none is
+        -- left the answer is that the exit is in use, not that a profile is missing.
+        if failure == "vpn_no_compatible_profile" then failure := "vpn_exit_in_use"
+        continue
       let others := available.filter (fun a => a.tunnel.port != t.tunnel.port)
       if (← t.tunnel.verify root endpoint.server pref.country) == some t.evidence then
         match ← install dir db account cat pref t others with
@@ -237,6 +241,28 @@ def allocateGateway (pool : Pool) (root dir : String) (db : SqliteDb) (account p
 def allocate (pool : Pool) (root dir : String) (db : SqliteDb) (account provider : String)
     (pref : Preference) : IO (Except String UInt16) := do
   return (← allocateGateway pool root dir db account provider pref).map (·.port)
+
+/-- Exits a provider category needs in a country, and how many it can have there. Accounts of one
+category never share an exit, so each enabled account routed to `country` needs its own; two device
+profiles on one server share its exit, so only distinct configured servers count. `accounts` are the
+enabled accounts as `(id, providerType)`. -/
+def exitDemand (root : String) (db : SqliteDb) (accounts : Array (String × String))
+    (category country : String) : IO (Nat × Nat) := do
+  let mut needed := 0
+  for (id, providerType) in accounts do
+    if canonicalCategory providerType == category then
+      if let .ok (some p) ← AccountVpnRoutes.read db id then
+        if p.country == country then needed := needed + 1
+  let servers := (((← endpoints root).filter (·.country == country)).map (·.server)).eraseDups
+  return (needed, servers.length)
+
+/-- Sentence added to an exit refusal when the country has fewer servers than accounts need, empty
+otherwise. -/
+def exitShortageNote (needed configured : Nat) (country : String) : String :=
+  if needed ≤ configured then ""
+  else
+    let servers := if configured == 1 then "1 server is" else s!"{configured} servers are"
+    s!"{needed} accounts of this provider use {country}, and each needs its own exit, but only {servers} configured for {country}. Import a device profile for another {country} server in AirVPN Settings, or move one account to another country."
 
 def resolve (pool? : Option Pool) (store : OrbCore.Store.CoreStore) (dir account : String) :
     OrbBin.HttpClient.ResolveTransport :=

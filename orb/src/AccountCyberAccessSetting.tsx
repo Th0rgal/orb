@@ -5,27 +5,37 @@ import { providerWriteError } from "./providerPermissions";
 import { SettingsRow } from "./SettingsCard";
 import { Toggle } from "./Toggle";
 
-/** The Daybreak/CVP mark of one subscription account. The provider list owns the
- *  value; the switch shows the new state at once and returns to the listed one,
- *  with the reason and Retry, when Core refuses the change. */
+type Pending = { access: AccountCyberAccess["access"]; reserved?: boolean };
+
+/** The Daybreak/CVP mark of one subscription account, and whether it is kept for
+ *  missions that ask for it. The provider list owns the value; a switch shows the
+ *  new state at once and returns to the listed one, with the reason and Retry,
+ *  when Core refuses the change. */
 export function AccountCyberAccessSetting(p: { account: string; value: AccountCyberAccess; canManage: boolean; onChanged: () => void }) {
-  const [override, setOverride] = createSignal<boolean | null>(null);
+  const [override, setOverride] = createSignal<Pending | null>(null);
   const [saving, setSaving] = createSignal(false);
-  const [failed, setFailed] = createSignal<{ message: string; next: boolean } | null>(null);
-  createEffect(on(() => [p.account, p.value.access], () => { setOverride(null); setFailed(null); }, { defer: true }));
+  const [failed, setFailed] = createSignal<{ message: string; next: Pending } | null>(null);
+  createEffect(on(() => [p.account, p.value.access, p.value.reserved], () => { setOverride(null); setFailed(null); }, { defer: true }));
   const listed = () => accountCyberAccessView(p.value);
-  const isOn = () => override() ?? listed().on;
-  const view = () => override() === null || override() === listed().on
-    ? listed()
-    : accountCyberAccessView({ ...p.value, access: override() ? p.value.available : "none", source: "operator", updated_at: null });
-  const save = async (next: boolean) => {
+  const view = () => {
+    const o = override();
+    if (!o) return listed();
+    return accountCyberAccessView({
+      ...p.value, access: o.access, source: "operator",
+      updated_at: o.access === p.value.access ? p.value.updated_at : null,
+      reserved: o.access === "none" ? false : o.reserved ?? p.value.reserved,
+    });
+  };
+  const save = async (next: Pending) => {
     if (saving()) return;
     const account = p.account;
     setSaving(true);
     setFailed(null);
     setOverride(next);
     try {
-      await setProviderCyberAccess(account, next ? p.value.available : "none");
+      await (next.reserved === undefined
+        ? setProviderCyberAccess(account, next.access)
+        : setProviderCyberAccess(account, next.access, next.reserved));
       if (account === p.account) p.onChanged();
     } catch (e) {
       if (account === p.account) {
@@ -36,16 +46,24 @@ export function AccountCyberAccessSetting(p: { account: string; value: AccountCy
       setSaving(false);
     }
   };
+  const mark = (on: boolean): Pending => ({ access: on ? p.value.available : "none" });
   return (
     <Show when={listed().offered && (p.canManage || listed().on)}>
       <SettingsRow title={view().title} desc={view().detail}>
         <Show when={p.canManage}>
-          <Toggle label={view().title} on={isOn()} disabled={saving()} onClick={() => void save(!isOn())} />
+          <Toggle label={view().title} on={view().on} disabled={saving()} onClick={() => void save(mark(!view().on))} />
         </Show>
         <Show when={failed()}>{f =>
           <span role="alert">{f().message} <button type="button" class="s-btn sm quiet" onClick={() => void save(f().next)}>Retry</button></span>
         }</Show>
       </SettingsRow>
+      <Show when={p.canManage && view().on}>
+        <SettingsRow title={view().reserveTitle}
+          desc="Ordinary missions never use this account, even when every other account is out of quota.">
+          <Toggle label={view().reserveTitle} on={view().reserved} disabled={saving()}
+            onClick={() => void save({ access: p.value.available, reserved: !view().reserved })} />
+        </SettingsRow>
+      </Show>
     </Show>
   );
 }

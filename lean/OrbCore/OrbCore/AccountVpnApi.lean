@@ -37,7 +37,8 @@ private def observed? (pool : AccountVpnPool.Pool) (account : String) (pref : Pr
 
 def route (store : CoreStore) (pool? : Option AccountVpnPool.Pool) (dir account provider : String)
     (canConfigure : Bool) (method : String) (body : ByteArray)
-    (configure? : Option (Bool → IO (Except String Unit)) := none) : IO (Nat × JVal) := do
+    (configure? : Option (Bool → IO (Except String Unit)) := none)
+    (accounts : Array (String × String) := #[]) : IO (Nat × JVal) := do
   let err := fun (code : Nat) (reason : String) => (code, JVal.obj #[("error", .str reason)])
   if method != "GET" && method != "PUT" then return err 405 "method_not_allowed"
   if method == "PUT" then
@@ -63,8 +64,13 @@ def route (store : CoreStore) (pool? : Option AccountVpnPool.Pool) (dir account 
   fields := fields ++ #[("mode", .str "vpn"), ("country", .str pref.country)]
   let mut reason := "vpn_awaiting_verification"
   if dir.isEmpty || pool?.isNone then reason := "vpn_coordinator_unconfigured"
-  let blocked := fun cause => (200, JVal.obj (fields ++ #[("status", .str "blocked"), ("reason", .str cause),
-    ("message", .str (reasonMessage cause))]))
+  let (needed, configured) ← AccountVpnPool.exitDemand store.rootDir store.missionsDb accounts
+    (canonicalCategory provider) pref.country
+  let blocked := fun cause =>
+    let note := if cause == "vpn_exit_in_use" || cause == "vpn_no_compatible_profile" then
+      AccountVpnPool.exitShortageNote needed configured pref.country else ""
+    (200, JVal.obj (fields ++ #[("status", .str "blocked"), ("reason", .str cause),
+      ("message", .str (if note.isEmpty then reasonMessage cause else note))]))
   if let some pool := pool? then
     if method == "PUT" then
       if let .error e ← AccountVpnPool.allocate pool store.rootDir dir store.missionsDb account provider pref then return blocked e

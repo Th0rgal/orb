@@ -133,8 +133,9 @@ one value:
 | `available` | the access this provider can hold, so a client knows what to offer |
 | `source` | `operator` (set by hand) or `detected` (learned by Orb); `null` for `none` |
 | `updated_at` | when it was last set, ISO 8601 UTC; `null` for `none` |
+| `reserved` | `true`: kept for requests that ask for the access; ordinary requests never use it. Always `false` for `none` |
 
-Storage: table `account_cyber_access(account_id, access, source, updated_at)`
+Storage: table `account_cyber_access(account_id, access, source, updated_at, reserved)`
 in the missions database. A row exists only for an account that has the access.
 
 API:
@@ -144,7 +145,9 @@ API:
   and holds no secret.
 - `GET /api/ai/providers/:id/cyber-access` returns the object above.
 - `PUT /api/ai/providers/:id/cyber-access` with `{"access": "none" | "daybreak"
-  | "cvp"}` sets it with `source = operator`. Admin only. The access must be the
+  | "cvp", "reserved"?: bool}` sets it with `source = operator`. Without
+  `reserved` the saved choice is kept; clearing the mark clears it, and
+  `reserved: true` with `access: "none"` is `400 cyber_access_reserve_needs_mark`. Admin only. The access must be the
   one the account's provider can hold, else `400 cyber_access_not_applicable`.
   The change is written to the provider audit log (field name only).
 
@@ -177,12 +180,20 @@ place accounts are ordered or excluded by cyber access.
 - **Request that asks for the access**: only accounts recorded with that access
   are used. If none is enabled and allowed for the mission's owner, the request
   fails with `403 no_cyber_access_account` and a sentence that names the access
-  and says nothing was sent to another account.
+  and says nothing was sent to another account. This includes the case where no
+  account is marked at all: until 30 Nov 2026 such a request (a
+  `claude-mythos-*` model, say) went to whichever subscription the pool picked;
+  now the message asks the operator to mark the account that has the access.
+- **Reserved account** (opt-in, per marked account, `reserved` below): an
+  ordinary request never uses it, not even as the last resort. A pool that
+  contains a reserved login and cannot be split login by login is dropped, since
+  the sidecar could pick that login. When only reserved accounts serve the model
+  the request fails with `403 only_reserved_accounts` and a sentence saying so.
 - **Failover**: the proxy walks the resulting list in order and skips cooled
   accounts, so quota failover obeys the same rule with no second code path.
-- **Nothing recorded, nothing changes**: while no account is recorded with an
-  access, routing is exactly what it was. Orb then knows nothing and the
-  provider decides. Deploying this changes no mission until an account is marked.
+- **Nothing recorded**: an ordinary request is routed exactly as before. A
+  request that asks for an access no account is recorded with is refused (see
+  above): Orb never guesses which login has it.
 - **API-key accounts** are outside the rule: they are neither marked nor
   filtered. The provider enforces access per key, as today.
 
@@ -269,9 +280,13 @@ takes effect for missions started from mobile, but mobile does not show it.
 - `orb/tests/account-cyber-access.test.tsx`: the view model against the shared
   fixture; the switch, its confirmation, its rollback and Retry; the member view.
 
-Missing: an HTTP contract test for the new endpoint and for `cyber_access` on
-the list, and a proxy test that sends a `claude-mythos-*` and a
-`gpt-5.6-cyber` request through `handleProxyRequest` with a marked account.
+- `ProviderContractTests.lean`, VPN settings block: the HTTP contract of
+  `/api/ai/providers/:id/cyber-access` (member read, admin-only write, wrong
+  family, API-key account, unknown account, reserve round trip, clearing) and
+  `cyber_access` on the list.
+
+Missing: a proxy test that sends a `claude-mythos-*` and a `gpt-5.6-cyber`
+request through `handleProxyRequest` with a marked account.
 
 ## Open questions
 
