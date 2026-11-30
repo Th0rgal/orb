@@ -708,6 +708,32 @@ export function isOptimisticMissionId(id: string | null | undefined): boolean {
 }
 
 /**
+ * Placeholders whose create is still running (docs/specs/refused-launch.md,
+ * "A placeholder lives only as long as its create"). A `pending:` row exists
+ * only while this tab is waiting for Core to answer the launch; nothing else
+ * may keep it alive.
+ */
+const inFlightCreates = new Set<string>();
+
+/** Marks a placeholder's create as running; call the returned function when it settles. */
+export function trackOptimisticCreate(id: string): () => void {
+  inFlightCreates.add(id);
+  return () => { inFlightCreates.delete(id); };
+}
+
+/**
+ * The sidebar rows the persistent cache holds, on write and on read: what Core
+ * knows, without transcripts and without client placeholders. A `pending:`
+ * row belongs to a create in this tab; restored after a restart it would sit
+ * in the sidebar unclickable and never start. Returns the same array when
+ * there is nothing to drop.
+ */
+export function sidebarCacheRows<M extends { id: string; history?: readonly unknown[] | null }>(all: M[]): M[] {
+  const rows = all.some(m => isOptimisticMissionId(m.id)) ? all.filter(m => !isOptimisticMissionId(m.id)) : all;
+  return rows.some(m => m.history?.length) ? rows.map(m => (m.history?.length ? { ...m, history: undefined } : m)) : rows;
+}
+
+/**
  * The mission a `mission_presentation` frame reports as gone. `mission_deleted`
  * is Core's explicit removal event: it follows a delete made anywhere, and a
  * launch Core refused after other clients had already seen its row. The row
@@ -730,7 +756,9 @@ export function reconcileMissionList<M extends HierarchyFields>(prev: readonly M
   });
   for (const m of prev) {
     if (fresh.has(m.id)) continue;
-    if (partial || isOptimisticMissionId(m.id)) { out.push(m); continue; }
+    // A placeholder is never in a list answer: it stays while its create runs, then goes.
+    if (isOptimisticMissionId(m.id)) { if (inFlightCreates.has(m.id)) out.push(m); continue; }
+    if (partial) { out.push(m); continue; }
     const miss = misses.get(m.id) ?? { n: 0, since: now };
     miss.n++;
     if (miss.n >= MISSES_TO_REMOVE && now - miss.since >= MISS_WINDOW_MS) { misses.delete(m.id); continue; }

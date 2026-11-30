@@ -7,7 +7,7 @@ import type { DraftImage } from "./imageAttachments";
 import { remoteContinuation } from "./remoteContinuation";
 import { ErrorNotice, isNonResumableError } from "./ErrorNotice";
 import { Show, Suspense, lazy } from "solid-js";
-import { ApiError, getApiUrl, isClientPlacement, type Mission, type RemoteLaunchCapability, type RemoteNodesResponse } from "./api";
+import { ApiError, getApiUrl, isClientPlacement, RequestTimeoutError, type Mission, type RemoteLaunchCapability, type RemoteNodesResponse } from "./api";
 import { goalObjective, GoalTag, remoteGoalSupport, REMOTE_GOAL_UNSUPPORTED } from "./goal";
 import type { StreamItem } from "./Transcript";
 
@@ -217,7 +217,26 @@ const numberOr = (value: unknown, fallback: number) => (typeof value === "number
  * `max_parallel_missions` setting, and raising the global one does not clear it.
  * The message says so, because the two are easy to confuse.
  */
+/**
+ * How long the checks before a launch (project, fleet capability, Codex
+ * access, image staging) may take. Their GETs can wait in the transport queue
+ * behind a degraded link before their own wire deadline starts, so without
+ * this a create could stay "starting" with no end. The create POST itself is
+ * p0 and bounded by `REQUEST_TIMEOUT_MS`.
+ */
+export const LAUNCH_CHECK_TIMEOUT_MS = 45_000;
+export const LAUNCH_TIMEOUT_MESSAGE = "Core didn’t confirm the launch in time. Retry is safe: the same launch can’t start twice. Your draft is kept.";
+
+/** `work`, or a `RequestTimeoutError` once `ms` has passed. */
+export function launchDeadline<T>(work: Promise<T>, ms = LAUNCH_CHECK_TIMEOUT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new RequestTimeoutError()), ms); });
+  return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+}
+
 export function launchRefusal(error: unknown, project?: string | null): LaunchRefusal {
+  // No answer in time: the retry reuses the idempotency key, so it cannot make a second mission.
+  if ((error as { name?: unknown } | null)?.name === "TimeoutError") return { kind: "other", message: LAUNCH_TIMEOUT_MESSAGE };
   const body = errorBody(error);
   const code = typeof body?.error === "string" ? body.error : null;
   const where = project ? `"${project}"` : "this project";
