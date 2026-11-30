@@ -525,7 +525,8 @@ internal fun providerStatusSubtitle(provider: OrbRow, detail: OrbDict?, health: 
     } else ""
     val rpmBadge = provider.int("rpm_limit")?.let { "$it RPM" }.orEmpty()
     val concBadge = provider.int("max_concurrency")?.let { "$it concurrent" }.orEmpty()
-    return listOf(providerType, state, rpmBadge, concBadge, resetSuffix)
+    val cyberBadge = OrbAccountCyberAccess.subtitleBadge(provider.raw["cyber_access"])
+    return listOf(providerType, cyberBadge, state, rpmBadge, concBadge, resetSuffix)
         .filter { it.isNotEmpty() }
         .joinToString(" · ")
 }
