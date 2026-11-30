@@ -14,7 +14,7 @@ const pools = (claude: number, gemini: number) => ({ provider_type: 'antigravity
 
 type Fixture = { providers: object[]; usage: Record<string, object> };
 const four = (): Fixture => ({
-  providers: [agy('one', 0), agy('two', 1), codex, agy('three', 2), agy('four', 3)],
+  providers: [{ ...agy('one', 0), added_by_me: true, created_by_username: 'me' }, agy('two', 1), codex, agy('three', 2), agy('four', 3)],
   usage: {
     one: pools(100, 0), two: pools(99, 12), three: pools(85, 100), four: pools(20, 30),
     codex: { provider_type: 'openai', codex_plan_type: 'pro', codex_primary_used_percent: 42, codex_primary_window_minutes: 300 },
@@ -125,7 +125,19 @@ for (const theme of ['dark', 'light']) test(`four Antigravity accounts collapse 
   await expect(rows(page).locator('.p-account-email .sr-only')).toHaveText(['one@example.com', 'two@example.com', 'three@example.com', 'four@example.com']);
   await expect(rows(page).locator('.p-rank')).toHaveText(['1st', '2nd', '3rd', '4th']);
   await expect(page.getByRole('button', { name: 'Actions for Antigravity (two@example.com)' })).toBeVisible();
+  // Grouped rows stay compact: the email is the title (the header names the provider), the plan
+  // every account shares and "Added by" move into the expansion, a healthy row is one line.
+  await expect(rows(page).locator('.p-account-name')).toHaveCount(0);
+  await expect(rows(page).locator('.p-acc')).not.toContainText(['Google AI Ultra']);
+  await expect(rows(page).first().locator('.p-acc')).not.toContainText('Added by');
+  await expect(rows(page).nth(3).locator('.p-acc .s-row-desc')).toHaveCount(0);
+  const healthy = (await rows(page).nth(3).locator('.p-acc').boundingBox())!;
+  expect(healthy.height).toBeLessThan(soloBox.height - 8);
   await shot('groups-expanded');
+  await rows(page).first().locator('.p-acc').click();
+  await expect(rows(page).first().getByTestId('provider-added-by')).toHaveText('Google AI Ultra · Added by you');
+  await rows(page).first().locator('.p-acc').click();
+  await expect(rows(page).first().getByTestId('provider-added-by')).toHaveCount(0);
 
   // A usage refresh updates the header in place: the group stays open and its rows are not rebuilt.
   await rows(page).first().evaluate(el => { (el as HTMLElement).dataset.probe = 'kept'; });

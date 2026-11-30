@@ -276,13 +276,21 @@ const SUBSCRIPTION_META: Record<string, { vendor: string; desc: string }> = {
 
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((t, i) => t === b[i]);
 
+/** Plan or access kind shown for an account ("Google AI Ultra", "pro", "API key"). */
+function accountPlan(a: AIProvider, usage?: ProviderUsage): string | undefined {
+  if (a.provider_type === "antigravity") return usage?.antigravity_plan || "Subscription account";
+  if (a.provider_type === "google") return a.has_api_key && !a.has_oauth ? "API key" : "Model routing";
+  const sub = usage?.codex_plan_type || usage?.xai_plan || usage?.kimi_plan || usage?.zai_plan;
+  return sub ? `${sub}` : usage?.muse_plan || usage?.mistral_plan || undefined;
+}
+
 /**
  * Subscription account rows by provider type: a provider with one account
  * is its plain row, several collapse under an expandable header that counts
  * statuses and quota (`summarizeProviderGroup`). Keyed by type, so a usage
  * refresh updates the header text and leaves the rows mounted.
  */
-function AccountGroups(p: { accounts: AIProvider[]; usage: Record<string, ProviderUsage>; health?: Record<string, AccountHealthSnapshot>; isOpen: (type: string, attention: boolean) => boolean; onToggle: (type: string, attention: boolean) => void; row: (a: AIProvider) => JSX.Element }) {
+function AccountGroups(p: { accounts: AIProvider[]; usage: Record<string, ProviderUsage>; health?: Record<string, AccountHealthSnapshot>; isOpen: (type: string, attention: boolean) => boolean; onToggle: (type: string, attention: boolean) => void; row: (a: AIProvider, group?: { plan?: string }) => JSX.Element }) {
   const groups = createMemo(() => groupProviderAccounts(p.accounts));
   const types = createMemo(() => groups().map(g => g.type), undefined, { equals: sameList });
   return (
@@ -291,11 +299,16 @@ function AccountGroups(p: { accounts: AIProvider[]; usage: Record<string, Provid
         const group = () => groups().find(g => g.type === type);
         const accounts = () => group()?.accounts ?? [];
         const summary = createMemo(() => summarizeProviderGroup(accounts(), p.usage, p.health));
+        // A plan every account shares ("Google AI Ultra") says nothing per row.
+        const sharedPlan = createMemo(() => {
+          const plans = accounts().map(a => accountPlan(a, p.usage[a.id]));
+          return plans[0] && plans.every(x => x === plans[0]) ? plans[0] : undefined;
+        });
         const bodyId = `p-group-${type.replace(/[^a-z0-9_-]/gi, "-")}`;
         const open = () => p.isOpen(type, summary().attention);
         const toggle = () => p.onToggle(type, summary().attention);
         return (
-          <Show when={accounts().length > 1} fallback={<For each={accounts()}>{p.row}</For>}>
+          <Show when={accounts().length > 1} fallback={<For each={accounts()}>{a => p.row(a)}</For>}>
             <div class="p-group">
               <div class="p-account-header p-group-header">
                 <button type="button" class="s-row p-acc p-acc-btn p-group-head" aria-expanded={open()} aria-controls={open() ? bodyId : undefined} onClick={toggle}
@@ -323,7 +336,7 @@ function AccountGroups(p: { accounts: AIProvider[]; usage: Record<string, Provid
                   <span class={`chev p-acc-chev ${open() ? "open" : ""}`} aria-hidden="true"><Ic.ChevronRight size={14} /></span>
                 </button>
               </div>
-              <Show when={open()}><div class="p-group-body" id={bodyId} role="group" aria-label={`${group()?.name} accounts`}><For each={accounts()}>{p.row}</For></div></Show>
+              <Show when={open()}><div class="p-group-body" id={bodyId} role="group" aria-label={`${group()?.name} accounts`}><For each={accounts()}>{a => p.row(a, { get plan() { return sharedPlan(); } })}</For></div></Show>
             </div>
           </Show>
         );
@@ -554,7 +567,7 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
         </div>
         <Show when={loginOptions()?.reason}><p class="s-row-desc">{loginOptions()?.reason}</p></Show>
         <div class="s-card">
-          <AccountGroups accounts={oauth()} usage={usage()} health={p.health} isOpen={groupOpen} onToggle={toggleGroup} row={(a: AIProvider) => <LiveRow a={a} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} rank={rankIn(oauth, a)} usage={usage()[a.id]} sharedOrgs={sharedOrgs()} health={p.health?.[a.id]} onUsage={value => setUsage(previous => ({ ...previous, [a.id]: value }))} onReconnect={canManageProvider(a) ? () => setReauth(a) : undefined} onEditKey={() => setKeyEditor(a)} onRemove={canManageProvider(a) ? () => { setRemoveError(null); setRemoving(a); } : undefined} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onUseReset={isAdminUser() ? () => setResetting(a) : undefined} onToggleAutoReset={autoReset => toggleAutoReset(a, autoReset)} />} />
+          <AccountGroups accounts={oauth()} usage={usage()} health={p.health} isOpen={groupOpen} onToggle={toggleGroup} row={(a: AIProvider, group?: { plan?: string }) => <LiveRow a={a} group={group} open={openIds().has(a.id)} onOpenChange={v => setRowOpen(a.id, v)} rank={rankIn(oauth, a)} usage={usage()[a.id]} sharedOrgs={sharedOrgs()} health={p.health?.[a.id]} onUsage={value => setUsage(previous => ({ ...previous, [a.id]: value }))} onReconnect={canManageProvider(a) ? () => setReauth(a) : undefined} onEditKey={() => setKeyEditor(a)} onRemove={canManageProvider(a) ? () => { setRemoveError(null); setRemoving(a); } : undefined} onToggle={enabled => toggle(a, enabled)} onToggleUserPref={enabled => toggleUserPref(a, enabled)} onUseReset={isAdminUser() ? () => setResetting(a) : undefined} onToggleAutoReset={autoReset => toggleAutoReset(a, autoReset)} />} />
           <Show when={oauth().length === 0}>
             <div class="s-row"><div class="s-row-desc">No subscription accounts connected.</div></div>
           </Show>
@@ -1299,7 +1312,7 @@ function RankControls(p: { rank: AccountRank; id: string; name: string; title: s
 const RANK_DRAG_TYPE = "application/x-orb-account-rank";
 
 
-function LiveRow(p: { a: AIProvider; open?: boolean; onOpenChange?: (open: boolean) => void; rank?: AccountRank; usage?: ProviderUsage; sharedOrgs?: Set<string>; health?: AccountHealthSnapshot; onUsage?: (usage: ProviderUsage) => void; onReconnect?: () => void; onEditKey?: () => void; onRemove?: () => void; onToggle: (enabled: boolean) => void; onToggleUserPref?: (enabled: boolean) => void; onUseReset?: () => void; onToggleAutoReset?: (autoReset: boolean) => Promise<boolean> }) {
+function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; onOpenChange?: (open: boolean) => void; rank?: AccountRank; usage?: ProviderUsage; sharedOrgs?: Set<string>; health?: AccountHealthSnapshot; onUsage?: (usage: ProviderUsage) => void; onReconnect?: () => void; onEditKey?: () => void; onRemove?: () => void; onToggle: (enabled: boolean) => void; onToggleUserPref?: (enabled: boolean) => void; onUseReset?: () => void; onToggleAutoReset?: (autoReset: boolean) => Promise<boolean> }) {
   const a = p.a;
   const globallyDisabled = () => a.globally_enabled === false || (a.globally_enabled === undefined && a.enabled === false);
   const userSkipped = () => a.user_enabled === false;
@@ -1358,10 +1371,15 @@ function LiveRow(p: { a: AIProvider; open?: boolean; onOpenChange?: (open: boole
   };
   const email = () => a.account_email || p.usage?.account_email || a.name.match(/\(([^()]+@[^()]+)\)/)?.[1];
   const hasUsageDetails = () => hasProviderUsageDetails(p.usage, email());
-  const plan = () => a.provider_type === "antigravity" ? p.usage?.antigravity_plan || "Subscription account"
-    : a.provider_type === "google" ? (a.has_api_key && !a.has_oauth ? "API key" : "Model routing")
-    : p.usage?.codex_plan_type || p.usage?.xai_plan || p.usage?.kimi_plan || p.usage?.zai_plan ? `${p.usage!.codex_plan_type || p.usage!.xai_plan || p.usage!.kimi_plan || p.usage!.zai_plan}`
-    : p.usage?.muse_plan || p.usage?.mistral_plan || undefined;
+  const fullPlan = () => accountPlan(a, p.usage);
+  // Inside a group the provider name is the header's and a shared plan is said once.
+  const grouped = () => !!p.group;
+  const plan = () => grouped() && fullPlan() === p.group?.plan ? undefined : fullPlan();
+  const addedBy = () => a.created_by_username && (isAdminUser() || a.added_by_me) ? (a.added_by_me ? "Added by you" : `Added by ${a.created_by_username}`) : undefined;
+  // A healthy grouped row is just its email and quota: "Connected" adds nothing there.
+  const showStatus = () => status() !== "connected" || (!plan() && !grouped());
+  const hasLimits = () => a.rpm_limit != null || a.max_concurrency != null;
+  const bodyMeta = () => [plan() ? undefined : fullPlan(), addedBy()].filter(Boolean).join(" · ");
   const title = () => a.provider_type === "antigravity" ? "Google Antigravity" : a.provider_type === "google" ? (a.has_api_key && !a.has_oauth ? "Gemini API" : "Gemini model access") : email() ? a.name.replace(`(${email()})`, "").trim() : a.name;
   const menuItems = (): MenuEntry[] => {
     const authItems: MenuEntry[] = [
@@ -1410,26 +1428,25 @@ function LiveRow(p: { a: AIProvider; open?: boolean; onOpenChange?: (open: boole
         <ProviderLogo type={a.provider_type} name={a.name} />
         <div class="s-row-text">
           <div class="s-row-title">
-            <span class="p-account-name">{title()}</span>
+            <Show when={!grouped() || !email()}><span class="p-account-name">{title()}</span></Show>
             <Show when={email()}>{e => <EmailLabel email={e()} />}</Show>
             <Show when={p.rank}>{r => <span class="p-rank" title={`Tried ${ordinal(r().index + 1)} of ${r().count} ${title()} accounts`}>{ordinal(r().index + 1)}</span>}</Show>
           </div>
+          <Show when={showStatus() || plan() || hasLimits()}>
           <div class="s-row-desc">
-            <Show when={status() !== "connected" || !plan()}><span class={`p-st ${stClass()}`} title={stLabel()}>{statusText()}</span></Show>
-            <Show when={plan()}><span class="p-plan" title={plan()}><Show when={status() !== "connected"}><span class="p-dot">·</span></Show>{plan()}</span></Show>
-            <Show when={a.rpm_limit != null || a.max_concurrency != null}>
+            <Show when={showStatus()}><span class={`p-st ${stClass()}`} title={stLabel()}>{statusText()}</span></Show>
+            <Show when={plan()}><span class="p-plan" title={plan()}><Show when={showStatus()}><span class="p-dot">·</span></Show>{plan()}</span></Show>
+            <Show when={hasLimits()}>
               <span class="p-plan">
-                <Show when={status() !== "connected" || !!plan()}><span class="p-dot">·</span></Show>
+                <Show when={showStatus() || !!plan()}><span class="p-dot">·</span></Show>
                 {[a.rpm_limit != null ? `${a.rpm_limit} RPM` : null, a.max_concurrency != null ? `${a.max_concurrency} concurrent` : null].filter(Boolean).join(" · ")}
               </span>
-            </Show>
-            <Show when={a.created_by_username && (isAdminUser() || a.added_by_me)}>
-              <span class="p-plan" data-testid="provider-added-by"><span class="p-dot">·</span>{a.added_by_me ? "Added by you" : `Added by ${a.created_by_username}`}</span>
             </Show>
             <Show when={["quota_exhausted", "pool_exhausted", "quota_warning"].includes(status()) && resetInfo()}>
               {r => <span class="p-plan" data-testid="subscription-reset-hint"><span class="p-dot">·</span>{r().badge}</span>}
             </Show>
           </div>
+          </Show>
         </div>
         <Show when={!open() && p.usage && !p.usage!.error}>
           <UsageSummary usage={p.usage!} />
@@ -1444,8 +1461,9 @@ function LiveRow(p: { a: AIProvider; open?: boolean; onOpenChange?: (open: boole
       <Show when={menu()}><Menu label="Actions" anchor={menuBtn} placement="bottom-end" width={196} class="popup-menu" onClose={() => setMenu(false)}><MenuList items={menuItems()} onPick={() => setMenu(false)} /></Menu></Show>
       <Show when={open()}>
         <div class="p-acc-body">
+          <Show when={bodyMeta()}>{m => <p class="s-row-desc p-acc-meta" data-testid="provider-added-by">{m()}</p>}</Show>
           <Show when={hasUsageDetails()}>
-            <UsageDetail disabled={status() === "disabled"} usage={p.usage!} sharedOrg={!!p.usage?.organization_id && !!p.sharedOrgs?.has(p.usage.organization_id)} headerEmail={email()} planInHeader />
+            <UsageDetail disabled={status() === "disabled"} usage={p.usage!} sharedOrg={!!p.usage?.organization_id && !!p.sharedOrgs?.has(p.usage.organization_id)} headerEmail={email()} planInHeader={!!plan()} />
           </Show>
           <Show when={status() === "needs_verification"}>
             <p class="s-row-desc inline-error">Google requires you to verify this account.</p>
