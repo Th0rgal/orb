@@ -78,6 +78,7 @@ static const char *page =
     "window.__orbReceive = m => post('echo:' + m);"
     "document.getElementById('box').addEventListener('click', e => post('click:' + e.clientX + ',' + e.clientY));"
     "document.getElementById('t').addEventListener('input', e => post('typed:' + e.target.value));"
+    "document.getElementById('t').addEventListener('focus', () => post('focused'));"
     "document.addEventListener('keydown', e => post('kd:' + e.key));"
     "post('ready');</script></body></html>";
 
@@ -113,9 +114,10 @@ int main(int argc, char **argv) {
     input(h, ORB_WV_IN_BUTTON, 40, 30, 0x110);
     check(wait_msg(h, "click:40,30\n", 10), "click lands at the right coordinates");
 
+    input(h, ORB_WV_IN_MOVE, 200, 30, 0);
     input(h, ORB_WV_IN_BUTTON, 200, 30, 0x110 | 0x10000);
     input(h, ORB_WV_IN_BUTTON, 200, 30, 0x110);
-    input(h, ORB_WV_IN_FOCUS, 1, 0, 0);
+    check(wait_msg(h, "focused\n", 10), "clicking the input focuses it");
     const int keys[] = {35, 18, 38, 38, 24}; /* evdev h e l l o */
     for (int i = 0; i < 5; i++) input(h, ORB_WV_IN_KEY, keys[i], 1, 0), input(h, ORB_WV_IN_KEY, keys[i], 0, 0);
     if (!wait_msg(h, "typed:hello\n", 10)) {
