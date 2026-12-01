@@ -381,14 +381,29 @@ def run : IO Unit := do
          (piPrep.command.splitOn " --thinking 'medium'").length > 1 &&
          (cxHighPrep.command.splitOn "model_reasoning_effort=\"high\"").length > 1 &&
          (cxHighPrep.command.splitOn "model_reasoning_effort=\"medium\"").length == 1)
-      -- Node turns call back the router of the Core that launched them, never the other
-      -- instance's (dev took prod's router URL from a shared legacy env file on 30 Nov).
-      assertTrue "callback origins come from one source: dev's own API, not prod's router from a file"
-        (callbackOrigins "https://dev.example" "" "https://prod.example" "https://router.prod.example" ==
-            ("https://dev.example", "") &&
-         callbackOrigins "" "" "https://prod.example" "https://router.prod.example" ==
-            ("https://prod.example", "https://router.prod.example") &&
-         callbackOrigins "https://a.example" "https://r.a.example" "" "" == ("https://a.example", "https://r.a.example"))
+      -- A Core instance reads its settings from its own process environment, never from another
+      -- instance's env file: on 30 Nov dev took prod's router URL (and AMP, Cursor, Grok and Hermes
+      -- settings) from prod's legacy `/etc/open_agent/open_agent.env` and `cloud-agents-prod.env`.
+      -- The old fallback skipped files only in hermetic mode, so leave it for this check; on
+      -- agent-core, where `orb-deploy` can run this suite, those prod files exist and set these keys.
+      let envKeys := ["ORB_HERMETIC_TEST", "SANDBOXED_PUBLIC_URL", "SANDBOXED_PROXY_PUBLIC_URL", "AMP_API_KEY"]
+      let savedEnv ← envKeys.mapM (fun k => do pure (k, ← IO.getEnv k))
+      for k in envKeys do OrbBin.PosixExt.unsetenvVar k
+      OrbBin.PosixExt.setenvVar "SANDBOXED_PUBLIC_URL" "https://dev.example/"
+      let (devApi, devProxy) ← resolveRemoteCallbackUrls sup "uruk"
+      OrbBin.PosixExt.unsetenvVar "SANDBOXED_PUBLIC_URL"
+      let (bareApi, bareProxy) ← resolveRemoteCallbackUrls sup "uruk"
+      let ampKey? ← OrbCore.ProviderUsageAndLogin.lookupInstanceEnv? "AMP_API_KEY"
+      let legacyProdFiles ← ["/etc/open_agent/open_agent.env", "/etc/sandboxed-sh/cloud-agents-prod.env"].filterM
+        (fun p => System.FilePath.pathExists p)
+      for (k, v?) in savedEnv do
+        match v? with
+        | some v => OrbBin.PosixExt.setenvVar k v
+        | none => OrbBin.PosixExt.unsetenvVar k
+      assertTrue s!"node turns call back this Core's own origins, never a legacy env file's (prod files present: {legacyProdFiles})"
+        (devApi == "https://dev.example" && devProxy == devApi &&
+         bareProxy == bareApi && (bareApi.isEmpty || bareApi.startsWith "http://127.0.0.1:") &&
+         ampKey?.isNone)
       let piModelsJson := remotePiModelsJson "https://orbcore.thomas.md" #[("custom/model-x", "Custom — Model X")]
       let .ok piModelsJv := OrbBin.Json.parse piModelsJson | throw (IO.userError "parse remotePiModelsJson")
       let orbProv := (piModelsJv.fieldOrNull "providers").fieldOrNull "orb"

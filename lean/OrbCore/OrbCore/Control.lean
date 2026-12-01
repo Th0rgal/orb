@@ -1233,7 +1233,7 @@ def loadRoutingChainsFromStore (st : CoreStore) (workingDir : String := "") : IO
   let providers ← listAIProviders st
   let effWorkDir := if workingDir.isEmpty then st.rootDir else workingDir
   let hydratedProvs ← loadHydratedProviders st effWorkDir
-  let cliKey := ((← lookupEnvWithFiles? "CLI_PROXY_API_KEY").getD "").trimAscii.toString
+  let cliKey := ((← lookupInstanceEnv? "CLI_PROXY_API_KEY").getD "").trimAscii.toString
   let cliUrl ← resolveCliProxyBaseUrl
   let googleMax ← resolveGoogleMaxConcurrency st.rootDir
   let .ok rows ← execParamQuery st.missionsDb "SELECT id,name,models_json,COALESCE(strip_thinking,-1),COALESCE(is_default,-1) FROM model_routing_chains ORDER BY id ASC;" #[]
@@ -1321,7 +1321,7 @@ private def directRoutingChain? (st : CoreAppState) (chains : Array RoutingChain
   let some (provider, model) := OrbCore.ProxyModelRouting.directEntry? requested path customModels
     | return none
   let hydrated ← loadHydratedProviders st.store st.cfg.workingDir
-  let cliKey := ((← lookupEnvWithFiles? "CLI_PROXY_API_KEY").getD "").trimAscii.toString
+  let cliKey := ((← lookupInstanceEnv? "CLI_PROXY_API_KEY").getD "").trimAscii.toString
   let cliUrl ← resolveCliProxyBaseUrl
   let googleMax ← resolveGoogleMaxConcurrency st.store.rootDir
   let targets := (parseChainTargetsJson (OrbCore.ProxyModelRouting.entriesJson #[(provider, model)])

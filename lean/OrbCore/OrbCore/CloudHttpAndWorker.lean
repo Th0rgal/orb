@@ -183,15 +183,11 @@ private def lookupEnvFileKey? (paths : Array String) (key : String) : IO (Option
       if !tv.isEmpty then return some tv
   return none
 
+/-- This instance's own process environment only. The cloud-agent env files of both instances
+    and prod's legacy `/etc/open_agent/open_agent.env` are never read: each Core gets its settings
+    from the files its own unit loads. -/
 private def getEnvTrimmed (key : String) : IO String := do
-  let cloudEnvFiles := #["/etc/sandboxed-sh/cloud-agents-prod.env", "/etc/sandboxed-sh/cloud-agents-dev.env", "/etc/open_agent/open_agent.env"]
-  match ← IO.getEnv key with
-  | some v =>
-    let tv := v.trimAscii.toString
-    if !tv.isEmpty then return tv
-    return (← lookupEnvFileKey? cloudEnvFiles key).getD ""
-  | none =>
-    return (← lookupEnvFileKey? cloudEnvFiles key).getD ""
+  return ((← IO.getEnv key).getD "").trimAscii.toString
 
 private def runShortCmd (prog : String) (args : Array String) : IO (Nat × String) := do
   let env ← environList
@@ -263,19 +259,11 @@ def assistantEnvPaths (runtimeName : String) : IO (Array String) := do
   paths := paths.push s!"/var/lib/{runtimeName}/.env"
   return paths
 
-def resolveHermesServerKeyForRuntime? (runtimeName : String) : IO (Option String) := do
-  let paths ← assistantEnvPaths runtimeName
-  if let some v ← lookupEnvFileKey? paths "API_SERVER_KEY" then
-    if !v.isEmpty then return some v
-  return none
-
+/-- The API server key of this instance's own Hermes runtime. Dev never borrows prod's
+    (`hermes-assistant`) key: that would let dev Core drive prod's assistant. -/
 def resolveHermesServerKey? (runtimeName : String) : IO (Option String) := do
-  if let some v ← resolveHermesServerKeyForRuntime? runtimeName then
-    return some v
-  if runtimeName != "hermes-assistant" then
-    if let some v ← lookupEnvFileKey? #["/etc/sandboxed-sh/hermes-assistant.env", "/var/lib/hermes-assistant/.env"] "API_SERVER_KEY" then
-      if !v.isEmpty then return some v
-  return none
+  let paths ← assistantEnvPaths runtimeName
+  lookupEnvFileKey? paths "API_SERVER_KEY"
 
 /-- Verify a `/v1/capabilities` JSON object for Hermes run-replay readiness.
     When `features` is present, rejects gateways that explicitly disable
@@ -318,21 +306,13 @@ private def probeHermesCapabilitiesAt (baseUrl apiKey : String) (timeoutMs : UIn
 
 private def resolveEffectiveHermesEndpoint (serverPort : UInt16) : IO (String × String × Option String × Option JVal × Option String) := do
   let rtName ← assistantRuntimeName serverPort
-  let urlOverride := (← getEnvTrimmed "HERMES_API_URL").trimAscii.toString
   let url0 ← assistantLoopbackUrl rtName
   let key0? ← resolveHermesServerKey? rtName
   let some k0 := key0?
     | return (rtName, url0, none, none, some "Hermes API server key is not configured; enable Hermes remote access first")
   match ← probeHermesCapabilitiesAt url0 k0 1500 with
   | .ok capsJv => return (rtName, url0, some k0, some capsJv, none)
-  | .error primaryErr =>
-    -- Fallback probe to production port 8642 only if dev runtime isn't separate and no explicit HERMES_API_URL override is set
-    if rtName == "hermes-assistant-dev" && urlOverride.isEmpty then
-      let prodKey := (← resolveHermesServerKeyForRuntime? "hermes-assistant").getD k0
-      match ← probeHermesCapabilitiesAt "http://127.0.0.1:8642" prodKey 1500 with
-      | .ok capsJv2 => return ("hermes-assistant", "http://127.0.0.1:8642", some prodKey, some capsJv2, none)
-      | .error fallbackErr => return (rtName, url0, some k0, none, some fallbackErr)
-    return (rtName, url0, some k0, none, some primaryErr)
+  | .error primaryErr => return (rtName, url0, some k0, none, some primaryErr)
 
 private def checkGrokBotCredentialValid (credPath : String) (nowSec : UInt64) : IO Bool := do
   let p := credPath.trimAscii.toString
