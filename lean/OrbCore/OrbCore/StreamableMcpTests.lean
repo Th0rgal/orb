@@ -395,7 +395,7 @@ def run : IO Unit := do
       let (bareApi, bareProxy) ← resolveRemoteCallbackUrls sup "uruk"
       let ampKey? ← OrbCore.ProviderUsageAndLogin.lookupInstanceEnv? "AMP_API_KEY"
       let legacyProdFiles ← ["/etc/open_agent/open_agent.env", "/etc/sandboxed-sh/cloud-agents-prod.env"].filterM
-        (fun p => System.FilePath.pathExists p)
+        (fun p => System.FilePath.pathExists (System.FilePath.mk p))
       for (k, v?) in savedEnv do
         match v? with
         | some v => OrbBin.PosixExt.setenvVar k v
