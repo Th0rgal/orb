@@ -27,7 +27,8 @@ Environment:
                              unit's own EnvironmentFiles, from `systemctl show`)
   ORB_CANARY_MISSIONS_DB     dev missions DB (default: resolved as Core does, from WORKING_DIR
                              and SANDBOXED_SINGLE_TENANT_USER_ID)
-  ORB_CANARY_NODE            remote node for the remote placement (default uruk; "" skips it)
+  ORB_CANARY_NODE            remote node for the remote placement (default: the online node
+                             with the most free slots that dev knows; "none" skips it)
   ORB_CANARY_HARNESSES       comma list (default claudecode,codex,opencode,pi,antigravity)
   ORB_CANARY_TURN_TIMEOUT    seconds for a first turn (default 240)
 """
@@ -38,12 +39,21 @@ PORT = int(ENV("ORB_CANARY_PORT", "3002"))
 UNIT = ENV("ORB_CANARY_UNIT", "sandboxed-sh-dev")
 BASE = f"http://127.0.0.1:{PORT}"
 DEFAULT_ENV_FILES = ["/etc/orb/environments/core.env", "/etc/orb/environments/dev.env", "/etc/orb/fault-upstream.env"]
-NODE = ENV("ORB_CANARY_NODE", "uruk").strip()
+NODE = ENV("ORB_CANARY_NODE", "").strip()
 HARNESSES = [h for h in ENV("ORB_CANARY_HARNESSES", "claudecode,codex,opencode,pi,antigravity").split(",") if h]
 TURN_TIMEOUT = int(ENV("ORB_CANARY_TURN_TIMEOUT", "240"))
-PROVIDER_ID = "prov-orb-fault"
-PROVIDER = "orbfault"  # the slug models are addressed by: orbfault/fault-ok
-FAULT_MODELS = ["fault-ok", "fault-503", "fault-503x1", "fault-cut", "fault-stall-3000", "fault-late429-2000"]
+# Accounts on the same fault upstream. A 429, a 503 or a cut stream cools the whole provider
+# account (as it should for a real provider), so every fault that causes one gets an account of its
+# own and never cools another check's account. Models are addressed as `<name>/<model>`.
+PROVIDER_ID, PROVIDER = "prov-orb-fault", "orbfault"
+FAULT_MODELS = ["fault-ok", "fault-stall-3000"]
+ERR_PROVIDERS = {m: (f"prov-orb-fault-{m}", "orbfault" + m.replace("fault-", "").replace("-", ""))
+                 for m in ("fault-503", "fault-503x1", "fault-cut", "fault-late429-2000")}
+
+
+def fault_model(model):
+    """The `<provider>/<model>` id that reaches `model` on its own account."""
+    return f"{ERR_PROVIDERS[model][1] if model in ERR_PROVIDERS else PROVIDER}/{model}"
 REPLY_TEXT = "Orb fault upstream: ok."
 RUN = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:6]
 TITLE = f"[canary {RUN}]"
@@ -55,7 +65,24 @@ TITLE = f"[canary {RUN}]"
 EXPECT = {h: "clean" if h == "antigravity" else "turn" for h in HARNESSES}
 # Client/locald placement needs a desktop's orb-locald; it is not scriptable from the
 # Core host and is reported as not covered.
-PLACEMENTS = [("core", None)] + ([("remote", NODE)] if NODE else [])
+
+
+def remote_node(nodes):
+    """(node, why-not): ORB_CANARY_NODE when dev lists it online, else the online node with the most
+    free slots. `nodes` is /api/remote-nodes' `nodes` list."""
+    online = [n for n in nodes if isinstance(n, dict) and n.get("status") == "online" and n.get("id")]
+    if NODE.lower() == "none":
+        return None, "ORB_CANARY_NODE=none"
+    if NODE:
+        if any(n["id"] == NODE for n in online):
+            return NODE, ""
+        return None, f"node `{NODE}` is not an online remote node on dev"
+    if not online:
+        return None, "dev has no online remote node"
+    free = lambda n: (n.get("capacity_total") or 0) - (n.get("active_jobs") or 0)
+    # A node that reports its build runs a self-updating sandboxed-node; one that reports none
+    # (ashur on 30 Nov) may predate the lease format and refuses dev's leases.
+    return max(online, key=lambda n: (bool(n.get("build")), free(n), n["id"]))["id"], ""
 
 
 def unit_show(prop):
@@ -200,13 +227,15 @@ def ensure_fault_provider(res):
     if not key:
         res.fail("fault provider", "ORB_FAULT_UPSTREAM_KEY is not set for dev Core")
         return False
-    status, body, _ = call("POST", "/api/ai/providers", {
-        "id": PROVIDER_ID, "provider_type": "custom", "name": PROVIDER, "enabled": True,
-        "base_url": f"http://127.0.0.1:{PORT}/__fault/v1", "api_key": key,
-        "custom_models": [{"id": m} for m in FAULT_MODELS]})
-    if status not in (200, 201):
-        res.fail("fault provider", f"register returned {status}: {str(body)[:200]}")
-        return False
+    accounts = [(PROVIDER_ID, PROVIDER, FAULT_MODELS)] + [(pid, name, [m]) for m, (pid, name) in ERR_PROVIDERS.items()]
+    for pid, name, models in accounts:
+        status, body, _ = call("POST", "/api/ai/providers", {
+            "id": pid, "provider_type": "custom", "name": name, "enabled": True,
+            "base_url": f"http://127.0.0.1:{PORT}/__fault/v1", "api_key": key,
+            "custom_models": [{"id": m} for m in models]})
+        if status not in (200, 201):
+            res.fail("fault provider", f"register {name} returned {status}: {str(body)[:200]}")
+            return False
     return True
 
 
@@ -232,14 +261,15 @@ def event_text(ev):
     return c if isinstance(c, str) else json.dumps(c)
 
 
-def wait_first_turn(mid, timeout):
-    """('turn', text) once an assistant message carries the fault reply; ('error', text) on a
-    terminal failure; ('timeout', last status) otherwise."""
+def wait_first_turn(mid, timeout, any_reply=False):
+    """('turn', text) once an assistant message carries the fault reply (any assistant message when
+    `any_reply`: Antigravity answers from its own model); ('error', text) on a terminal failure;
+    ('timeout', last status) otherwise."""
     deadline = time.time() + timeout
     last = ""
     while time.time() < deadline:
         for ev in events(mid):
-            if ev.get("event_type") == "assistant_message" and REPLY_TEXT in event_text(ev):
+            if ev.get("event_type") == "assistant_message" and (any_reply or REPLY_TEXT in event_text(ev)):
                 return "turn", event_text(ev)[:120]
         status, m, _ = call("GET", f"/api/control/missions/{mid}")
         last = (m or {}).get("status", "") if isinstance(m, dict) else str(m)[:80]
@@ -250,9 +280,9 @@ def wait_first_turn(mid, timeout):
     return "timeout", f"status={last}"
 
 
-def launch_matrix(res, created):
+def launch_matrix(res, created, placements):
     model = f"{PROVIDER}/fault-ok"
-    for placement, node in PLACEMENTS:
+    for placement, node in placements:
         for harness in HARNESSES:
             name = f"{harness}@{placement}"
             key = f"canary-{RUN}-{name}"
@@ -276,17 +306,18 @@ def launch_matrix(res, created):
             if isinstance(b2, dict) and b2.get("id") not in (None, mid):
                 created.append(b2["id"])
                 res.fail(f"{name} retry", f"a retried create made a second mission {b2['id']}")
-            outcome, detail = wait_first_turn(mid, TURN_TIMEOUT)
+            outcome, detail = wait_first_turn(mid, TURN_TIMEOUT, any_reply=EXPECT[harness] == "clean")
             if outcome == "turn" or (EXPECT[harness] == "clean" and outcome == "error"):
                 res.ok(name, detail)
             else:
                 res.fail(name, f"{outcome}: {detail}")
 
 
-def pi_failover(res, created):
+def pi_failover(res, created, node):
+    """On the remote node when there is one: that is where Pi missions normally run."""
     if "pi" not in HARNESSES:
         return
-    status, body, _ = create("pi", f"{PROVIDER}/fault-503x1", None, "Reply with one short sentence.",
+    status, body, _ = create("pi", fault_model("fault-503x1"), node, "Reply with one short sentence.",
                              f"canary-{RUN}-pi-503")
     mid = body.get("id") if isinstance(body, dict) else None
     if not mid:
@@ -303,20 +334,8 @@ def pi_failover(res, created):
 
 def proxy_probes(res):
     def chat(model, stream, timeout=60):
-        return call("POST", "/v1/chat/completions", {"model": f"{PROVIDER}/{model}", "stream": stream,
+        return call("POST", "/v1/chat/completions", {"model": fault_model(model), "stream": stream,
                     "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]}, timeout=timeout)
-    status, body, _ = chat("fault-cut", True)
-    text = body if isinstance(body, str) else json.dumps(body)
-    if "[orb:stream_incomplete]" in text:
-        res.ok("proxy cut stream", "client got a tagged stream_incomplete frame")
-    else:
-        res.fail("proxy cut stream", f"{status}: no [orb:stream_incomplete] in {text[-200:]}")
-    t0 = time.time()
-    status, body, _ = chat("fault-late429-2000", False)
-    if status == 429 and time.time() - t0 >= 2:
-        res.ok("proxy late 429", "429 after the delay")
-    else:
-        res.fail("proxy late 429", f"{status} after {time.time() - t0:.1f}s: {str(body)[:200]}")
     t0 = time.time()
     status, body, _ = chat("fault-stall-3000", False)
     if status == 200 and REPLY_TEXT in json.dumps(body):
@@ -329,6 +348,18 @@ def proxy_probes(res):
         res.ok("proxy 503", "503 reaches the client")
     else:
         res.fail("proxy 503", f"{status}: {msg[:200]}")
+    status, body, _ = chat("fault-cut", True)
+    text = body if isinstance(body, str) else json.dumps(body)
+    if "[orb:stream_incomplete]" in text:
+        res.ok("proxy cut stream", "client got a tagged stream_incomplete frame")
+    else:
+        res.fail("proxy cut stream", f"{status}: no [orb:stream_incomplete] in {text[-200:]}")
+    t0 = time.time()
+    status, body, _ = chat("fault-late429-2000", False)
+    if status == 429 and time.time() - t0 >= 2:
+        res.ok("proxy late 429", "429 after the delay")
+    else:
+        res.fail("proxy late 429", f"{status} after {time.time() - t0:.1f}s: {str(body)[:200]}")
 
 
 def mythos_probe(res):
@@ -375,7 +406,7 @@ def report(text):
 def main(argv):
     global TOKEN
     if "--plan" in argv:
-        print(f"harnesses={HARNESSES} placements={PLACEMENTS} expect={EXPECT}")
+        print(f"harnesses={HARNESSES} remote node={NODE or 'auto'} expect={EXPECT}")
         print("not covered: client/locald placement (needs a desktop orb-locald)")
         return 0
     sha = argv[argv.index("--sha") + 1] if "--sha" in argv else ""
@@ -391,8 +422,13 @@ def main(argv):
         res.fail("dev health", f"dev runs {health.get('build')}, not {sha}")
     elif ensure_fault_provider(res):
         res.ok("dev health", f"build {health.get('build', '?')}")
-        launch_matrix(res, created)
-        pi_failover(res, created)
+        status, body, _ = call("GET", "/api/remote-nodes")
+        node, why_not = remote_node(body.get("nodes", []) if status == 200 and isinstance(body, dict) else [])
+        placements = [("core", None)] + ([("remote", node)] if node else [])
+        if not node:
+            res.skip("remote placement", f"not configured: {why_not}")
+        launch_matrix(res, created, placements)
+        pi_failover(res, created, node)
         proxy_probes(res)
         mythos_probe(res)
         ghost_check(res, created)

@@ -103,5 +103,45 @@ class DevAuthResolution(unittest.TestCase):
             self.assertEqual(canary.env_files(), canary.DEFAULT_ENV_FILES)
 
 
+class RunPlan(unittest.TestCase):
+    """What the first full run (20261130T214419Z-4ee715) got wrong about dev, not about Core."""
+
+    NODES = [{"id": "ashur", "status": "online", "capacity_total": 10, "active_jobs": 0, "build": None},
+             {"id": "babylon", "status": "online", "capacity_total": 6, "active_jobs": 1, "build": "1ac8a76"},
+             {"id": "nippur", "status": "online", "capacity_total": 6, "active_jobs": 0, "build": "e555842"},
+             {"id": "dgx-spark", "status": "online", "capacity_total": 1, "active_jobs": 0, "build": "e555842"},
+             {"id": "federation", "status": "offline"}]
+
+    def test_remote_cells_use_a_node_dev_has(self):
+        with patch.object(canary, "NODE", ""):
+            self.assertEqual(canary.remote_node(self.NODES), ("nippur", ""))  # reports a build, most free
+            self.assertEqual(canary.remote_node([])[0], None)
+        with patch.object(canary, "NODE", "uruk"):
+            node, why = canary.remote_node(self.NODES)
+            self.assertIsNone(node)
+            self.assertIn("not an online remote node", why)
+        with patch.object(canary, "NODE", "federation"):
+            self.assertIsNone(canary.remote_node(self.NODES)[0])
+        with patch.object(canary, "NODE", "none"):
+            self.assertIsNone(canary.remote_node(self.NODES)[0])
+
+    def test_each_cooling_fault_has_its_own_account(self):
+        clean = {canary.fault_model(m).split("/")[0] for m in ("fault-ok", "fault-stall-3000")}
+        cooling = [canary.fault_model(m).split("/")[0] for m in canary.ERR_PROVIDERS]
+        self.assertEqual(clean, {canary.PROVIDER})
+        self.assertEqual(len(set(cooling)), len(cooling))
+        self.assertNotIn(canary.PROVIDER, cooling)
+        for name in cooling:  # Core addresses a custom provider by the alphanumeric slug of its name
+            self.assertTrue(name.isalnum() and name.islower(), name)
+
+    def test_antigravity_turn_counts_any_reply(self):
+        reply = [{"event_type": "assistant_message", "content": "Ready whenever you are!"}]
+        with patch.object(canary, "events", lambda mid: reply), \
+                patch.object(canary, "call", lambda *a, **k: (200, {"status": "awaiting_user"}, {})), \
+                patch.object(canary.time, "sleep", lambda s: None):
+            self.assertEqual(canary.wait_first_turn("m", 0.01, any_reply=True)[0], "turn")
+            self.assertEqual(canary.wait_first_turn("m", 0.01)[0], "timeout")
+
+
 if __name__ == "__main__":
     unittest.main()
