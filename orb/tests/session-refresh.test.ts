@@ -1,7 +1,10 @@
 // docs/specs/session-refresh.md: the 1 Dec 2026 sign-out replayed. The desktop renews its
 // Core session through orb-locald instead of signing out when the 24 h token expires.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import * as api from "../src/api";
+import * as core from "../src/api";
+import * as renewal from "../src/sessionRenewal";
+
+const api = { ...core, ...renewal } as typeof core & typeof renewal;
 
 const T0 = 1_764_573_060; // 1 Dec 2026 07:11 UTC, the sign-in
 const tokenAt = (exp: number, epoch = 1) => `orb-jwt-v2:u1:admin:${epoch}:${exp}.mac`;

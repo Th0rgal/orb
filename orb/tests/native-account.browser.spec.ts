@@ -25,7 +25,7 @@ test("expired native handoff signs in by keyboard and disconnects the displayed 
     const path = new URL(request.url()).pathname;
     if (path === "/api/auth/login") {
       expect(request.method()).toBe("POST");
-      expect(request.postDataJSON()).toEqual({ username: "Ben", password: "fixture-password" });
+      expect(request.postDataJSON()).toEqual({ username: "Ben", password: "fixture-password", client: "desktop" });
       signedIn = true;
       return route.fulfill({ json: { token: "replacement" } });
     }
@@ -54,7 +54,7 @@ test("expired native handoff signs in by keyboard and disconnects the displayed 
   }).accountEvents);
   const endpoint = new URL(page.url()).origin;
   expect(calls.filter(c => c.command === "desktop_connection_save").map(c => c.args)).toEqual([
-    { connection: { api_url: endpoint, token: "replacement" } },
+    { connection: { api_url: endpoint, token: "replacement", username: "Ben" } },
     { connection: null, expected: { api_url: endpoint, token: "replacement" } },
     { connection: null, expected: { api_url: endpoint, token: "replacement" } },
   ]);
@@ -90,7 +90,9 @@ for (const usernameValue of ["Ben", ""]) {
     if (usernameValue) await username.fill(usernameValue);
     await page.getByLabel("Password", { exact: true }).fill("fixture-password");
     await page.getByRole("button", { name: "Connect", exact: true }).click();
-    const credentials = usernameValue ? { username: usernameValue, password: "fixture-password" } : { password: "fixture-password" };
+    const credentials = usernameValue
+      ? { username: usernameValue, password: "fixture-password", client: "desktop" }
+      : { password: "fixture-password", client: "desktop" };
     await expect.poll(() => login).toEqual(credentials);
   });
 }

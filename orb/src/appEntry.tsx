@@ -1,4 +1,4 @@
-import { accountHandoff, bootstrapDesktopRuntime, connectionVersion, refreshCurrentUser, getJwt, setTransportBridgeEnabled, startSessionKeeper } from "./api";
+import { accountHandoff, bootstrapDesktopRuntime, connectionVersion, refreshCurrentUser, getJwt, setTransportBridgeEnabled } from "./api";
 import { Show, Suspense, createEffect, lazy, on } from "solid-js";
 import { render } from "solid-js/web";
 import App from "./App";
@@ -64,7 +64,7 @@ export async function mountApp(root: HTMLElement): Promise<void> {
   // then ensure any connection restored from `desktop_bootstrap` also hydrates frame-0 cache.
   await Promise.all([bootstrapDesktopRuntime(), preloadFrameZeroCache()]);
   await preloadFrameZeroCache();
-  startSessionKeeper();
+  void import("./sessionRenewal").then((m) => m.startSessionKeeper()).catch(() => undefined);
   root.replaceChildren();
   render(() => <><App /><Suspense><FindBar /></Suspense><Toaster /></>, root);
 }

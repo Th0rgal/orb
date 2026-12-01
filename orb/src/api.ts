@@ -442,20 +442,6 @@ export function getJwt(): string | null {
 // orb-locald on desktop and only reaches localStorage in a plain browser.
 const REFRESH_KEY = "orb.refreshToken";
 const USERNAME_KEY = "orb.username";
-/** Renew once less than this much of the access token's 24 h lifetime is left. */
-export const SESSION_RENEW_REMAINING_SEC = 12 * 3600;
-
-/** `exp` (epoch seconds) of an `orb-jwt-v2:<user>:<role>:<epoch>:<exp>.<mac>` token. */
-export function sessionTokenExpiry(token: string | null | undefined): number | null {
-  const match = /^orb-jwt-v2[:~][^:~]*[:~][^:~]*[:~]\d+[:~](\d+)\./.exec(token ?? "");
-  return match ? Number(match[1]) : null;
-}
-
-export function sessionNeedsRenewal(token: string | null | undefined, nowSec = Date.now() / 1000): boolean {
-  const exp = sessionTokenExpiry(token);
-  return exp !== null && exp - nowSec < SESSION_RENEW_REMAINING_SEC;
-}
-
 /** True when `next` renews the session `prev` belongs to: same user, role and session epoch. */
 export function isRenewalOf(next: string | null | undefined, prev: string | null | undefined): boolean {
   const identity = (token: string | null | undefined) =>
@@ -463,6 +449,20 @@ export function isRenewalOf(next: string | null | undefined, prev: string | null
   const a = identity(next);
   return !!a && a === identity(prev) && next !== prev;
 }
+
+/** Store a renewed session's credentials (the lazy `sessionRenewal` module calls this). */
+export function storeRenewedSession(token: string, refreshToken?: string): void {
+  if (refreshToken && !nativeInvoke()) localStorage.setItem(REFRESH_KEY, refreshToken);
+  localStorage.setItem(JWT_KEY, token);
+}
+
+/** The browser-only refresh credential (desktop keeps it in orb-locald). */
+export function browserRefreshCredential(): string | null {
+  return nativeInvoke() ? null : localStorage.getItem(REFRESH_KEY);
+}
+
+/** Renewal code loads on first use, off the startup bundle. */
+const sessionRenewal = () => import("./sessionRenewal");
 
 /** The username of the last sign-in, to prefill the sign-in form. */
 export function lastUsername(): string {
@@ -643,7 +643,8 @@ export function clearConnection(options?: { persist?: boolean; expired?: boolean
   }
   if (options?.persist !== false && !options?.expired) {
     disconnectNativeSync();
-    revokeBrowserRefreshCredential();
+    const refreshToken = browserRefreshCredential();
+    if (refreshToken) void sessionRenewal().then((m) => m.revokeBrowserRefreshCredential(refreshToken)).catch(swallow("api.logout"));
   }
   localStorage.removeItem(REFRESH_KEY);
   resetMissionHierarchy();
@@ -668,79 +669,11 @@ export function clearConnection(options?: { persist?: boolean; expired?: boolean
   bumpConnectionVersion(v => v + 1);
 }
 
-/** Browser-only sign-out: end the session on Core too (orb-locald does this on desktop). */
-function revokeBrowserRefreshCredential(): void {
-  const refreshToken = localStorage.getItem(REFRESH_KEY);
-  if (!refreshToken || nativeInvoke()) return;
-  void transportFetch("/api/auth/logout", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refresh_token: refreshToken }),
-  }).catch(swallow("api.logout"));
-}
-
-/**
- * `renewed`: a new access token is in place. `expired`: Core refused the refresh credential.
- * `none`: this session has no refresh credential (signed in before Core issued them).
- * `unavailable`: Core could not be reached; nothing changed, try later.
- */
-export type SessionRenewal = "renewed" | "expired" | "none" | "unavailable";
-
-let renewalInFlight: Promise<SessionRenewal> | null = null;
-
-/** Renew the session that `staleJwt` belongs to. Concurrent callers share one renewal, and a
- * renewal for the same endpoint and user swaps the bearer only: no reset, no reconnect. */
-export function renewSession(staleJwt: string | null = getJwt()): Promise<SessionRenewal> {
-  if (!staleJwt) return Promise.resolve("none");
-  if (getJwt() !== staleJwt) return Promise.resolve(getJwt() ? "renewed" : "expired");
-  renewalInFlight ??= renewOnce(staleJwt).finally(() => { renewalInFlight = null; });
-  return renewalInFlight;
-}
-
-async function renewOnce(staleJwt: string): Promise<SessionRenewal> {
-  const url = getApiUrl();
-  const version = connectionVersion();
-  const stillCurrent = () => connectionVersion() === version && getApiUrl() === url && getJwt() === staleJwt;
-  let token: string | undefined;
-  let outcome: SessionRenewal = "unavailable";
-  try {
-    const invoke = nativeInvoke();
-    if (invoke) {
-      const out = await invoke<{ token?: string; expired?: boolean; renewable?: boolean } | null>(
-        "desktop_session_refresh", { api_url: url, token: staleJwt });
-      token = out?.token;
-      if (out?.expired) outcome = "expired";
-      else if (out?.renewable === false) outcome = "none";
-    } else {
-      const refreshToken = localStorage.getItem(REFRESH_KEY);
-      if (!refreshToken) return "none";
-      const res = await transportFetch("/api/auth/refresh", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: refreshToken }),
-      }, undefined, undefined, REQUEST_TIMEOUT_MS);
-      if (res.status === 401) outcome = "expired";
-      else if (res.ok) {
-        const data = (await res.json()) as { token?: string; refresh_token?: string };
-        token = data.token;
-        if (token && data.refresh_token && stillCurrent()) localStorage.setItem(REFRESH_KEY, data.refresh_token);
-      }
-    }
-  } catch {
-    return "unavailable";
-  }
-  if (!stillCurrent()) return getJwt() ? "renewed" : "expired";
-  if (token) {
-    localStorage.setItem(JWT_KEY, token);
-    return "renewed";
-  }
-  return outcome;
-}
-
 /** Enter "Session expired — sign in again": credentials go, the URL and username stay. */
 export function expireSession(): void {
   setSessionExpired(true);
-  if (getJwt()) void clearConnection({ expired: true });
+  // The account window does not own the saved connection (as before, it never persists a 401).
+  if (getJwt()) void clearConnection({ expired: true, ...(accountHandoff() ? { persist: false } : {}) });
 }
 
 /**
@@ -754,31 +687,6 @@ export async function recoverSessionAfter401(staleJwt: string | null): Promise<b
   if (getJwt() === staleJwt) await api<AuthMeResponse>("/api/auth/me").catch(() => undefined);
   const current = getJwt();
   return !!current && current !== staleJwt;
-}
-
-/** Renew ahead of expiry: on a timer, when the window regains focus or visibility (wake from
- * sleep), and when the network returns. Returns a cleanup function. */
-export function startSessionKeeper(intervalMs = 5 * 60_000): () => void {
-  if (typeof window === "undefined") return () => {};
-  const check = () => {
-    const jwt = getJwt();
-    if (!jwt || !sessionNeedsRenewal(jwt)) return;
-    void renewSession(jwt).then((outcome) => {
-      if (outcome === "expired" && getJwt() === jwt) expireSession();
-    });
-  };
-  const onVisible = () => { if (!document.hidden) check(); };
-  window.addEventListener("focus", check);
-  window.addEventListener("online", check);
-  document.addEventListener("visibilitychange", onVisible);
-  const timer = setInterval(check, intervalMs);
-  check();
-  return () => {
-    window.removeEventListener("focus", check);
-    window.removeEventListener("online", check);
-    document.removeEventListener("visibilitychange", onVisible);
-    clearInterval(timer);
-  };
 }
 
 export interface CurrentUser {
@@ -1226,7 +1134,7 @@ async function sendRequestOnce<T>(
       // ends the session, and it keeps the API URL and username.
       const authErrorSource: AuthErrorSource = path === "/api/auth/me" ? "coreSession" : "upstreamProvider";
       if (getJwt() === jwt && shouldDisconnectOn401(authErrorSource, path === "/api/auth/me")) {
-        const outcome = await renewSession(jwt);
+        const outcome = await (await sessionRenewal()).renewSession(jwt);
         if ((outcome === "expired" || outcome === "none") && getJwt() === jwt) {
           expireSession();
           throw new ApiError(401, "Session expired — sign in again");
