@@ -37,6 +37,12 @@ it, the driver reports `Pi RPC process ended before agent_end`
 
 ## Full-Catalog `models.json` & Mid-Session Model Switching
 
+Node turns, Core-host turns and `orb-locald` turns on Core accounts all get this file from one
+implementation, `OrbBin.HarnessProxy.piModelsJson`. Node turns stage it through the remote
+prelude; Core-host and locald turns get `PI_CODING_AGENT_DIR=<state>/pi-home/<mission>` from
+`harnessProxySetupWithHome`. Before 30 Nov 2026 a Core-host Pi turn had no such directory and
+exited 1 with `Model "orb/…" not found`.
+
 For every remote or proxied Pi mission, OrbCore stages a per-mission `PI_CODING_AGENT_DIR` (`0700`) containing:
 
 - `models.json` (`0600`): registers provider `"orb"` (`api: "openai-completions"`, `baseUrl: "{proxyBase}/v1"`, `apiKey: "SANDBOXED_PROXY_API_KEY"`, `authHeader: true`) listing **the entire Orb Core routable model catalog** (all routing chains `builtin/*` + curated provider models + user-configured models), not only the initial model.

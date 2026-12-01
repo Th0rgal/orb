@@ -404,11 +404,11 @@ def run : IO Unit := do
         (devApi == "https://dev.example" && devProxy == devApi &&
          bareProxy == bareApi && (bareApi.isEmpty || bareApi.startsWith "http://127.0.0.1:") &&
          ampKey?.isNone)
-      let piModelsJson := remotePiModelsJson "https://orbcore.thomas.md" #[("custom/model-x", "Custom — Model X")]
-      let .ok piModelsJv := OrbBin.Json.parse piModelsJson | throw (IO.userError "parse remotePiModelsJson")
+      let piModelsJson := OrbBin.HarnessProxy.piModelsJson "https://orbcore.thomas.md" #[("custom/model-x", "Custom — Model X")]
+      let .ok piModelsJv := OrbBin.Json.parse piModelsJson | throw (IO.userError "parse piModelsJson")
       let orbProv := (piModelsJv.fieldOrNull "providers").fieldOrNull "orb"
       let orbModels := (orbProv.fieldArr? "models").getD #[]
-      assertTrue "remotePiModelsJson registers env-var apiKey and full routable catalog for mid-session set_model"
+      assertTrue "piModelsJson registers env-var apiKey and full routable catalog for mid-session set_model"
         (orbProv.fieldStr? "apiKey" == some "SANDBOXED_PROXY_API_KEY" &&
          orbProv.fieldStr? "baseUrl" == some "https://orbcore.thomas.md/v1" &&
          orbModels.any (fun m => m.fieldStr? "id" == some "builtin/smart") &&
