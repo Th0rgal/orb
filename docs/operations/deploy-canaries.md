@@ -12,8 +12,11 @@ after a Core restart, VPN refusals for local harnesses, ghost missions from retr
 2. **Harness × placement.** One mission per harness (Claude Code, Codex, OpenCode, Pi,
    Antigravity) × placement (Core host; remote node `ORB_CANARY_NODE`, default `uruk`) on the
    fault upstream (`docs/specs/fault-upstream.md`). Each must reach a real first turn: an
-   assistant message with the fault upstream's text. Antigravity runs on its own Google login,
-   so it only has to end cleanly (a turn, or a refusal with an error code and no mission).
+   assistant message with the fault upstream's text. Antigravity runs on dev's own Google accounts,
+   so it passes on a real reply or a refusal at launch that names an error code. A launched turn
+   that fails is a failure. When every dev Antigravity account is banned, disabled or parked
+   (`/api/model-routing/health`), the Antigravity cells are SKIPped with the reason, since a
+   failed turn would say nothing about Orb.
 3. **503 recovery.** A Pi mission on `fault-503x1` must answer after its first call got 503
    (typed errors: `docs/specs/typed-errors.md`).
 4. **Proxy probes.** A cut stream reaches the client with `[orb:stream_incomplete]`; a late 429

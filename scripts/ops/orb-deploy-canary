@@ -293,11 +293,44 @@ def wait_first_turn(mid, timeout, any_reply=False):
     return "timeout", f"status={last}"
 
 
-def launch_matrix(res, created, placements):
+# Account states that cannot serve a turn now (Core parks banned, unverified and exhausted
+# accounts; #2389). "degraded" is not here: it may recover on the next turn.
+UNUSABLE_ACCOUNT_STATES = {"disabled_by_provider", "disabled", "cooldown", "cooling_down", "quota_exhausted",
+                           "exhausted", "auth_failed", "rate_limited", "needs_verification"}
+
+
+def antigravity_unusable(accounts):
+    """Why dev cannot run an Antigravity turn at all, or None when an account may serve one.
+
+    Antigravity runs on dev's own Google accounts, never the fault upstream. When every one is
+    banned or parked, a failed turn says nothing about Orb, so the cell is skipped with the
+    reason instead of failing on every deploy (1 Dec 2026: dev's accounts were ToS-banned).
+    `accounts` is /api/model-routing/health."""
+    ag = [a for a in accounts if isinstance(a, dict) and a.get("provider_id") == "antigravity"]
+    if not ag:
+        return "dev has no Antigravity account"
+    def unusable(a):
+        cooling = max(a.get("cooldown_secs_remaining") or 0, a.get("cooldown_remaining_secs") or 0)
+        return bool(a.get("disabled_by_provider") or a.get("disabled") or cooling > 0 or
+                    a.get("account_state") in UNUSABLE_ACCOUNT_STATES)
+    if not all(unusable(a) for a in ag):
+        return None
+    states = {}
+    for a in ag:
+        st = "disabled_by_provider" if a.get("disabled_by_provider") else (a.get("account_state") or "unknown")
+        states[st] = states.get(st, 0) + 1
+    return "no usable Antigravity account on dev (" + ", ".join(f"{n} {st}" for st, n in sorted(states.items())) + ")"
+
+
+def launch_matrix(res, created, placements, skip=None):
     model = f"{PROVIDER}/fault-ok"
+    skip = skip or {}
     for placement, node in placements:
         for harness in HARNESSES:
             name = f"{harness}@{placement}"
+            if skip.get(harness):
+                res.skip(name, skip[harness])
+                continue
             key = f"canary-{RUN}-{name}"
             status, body, _ = create(harness, None if harness == "antigravity" else model, node,
                                      "Reply with one short sentence.", key)
@@ -459,7 +492,10 @@ def main(argv):
             res.info(f"remote node: {node} ({note})")
         else:
             res.skip("remote placement", f"not configured: {note}")
-        launch_matrix(res, created, placements)
+        hst, health, _ = call("GET", "/api/model-routing/health")
+        accounts = health if isinstance(health, list) else (health or {}).get("accounts", []) if isinstance(health, dict) else []
+        skip = {"antigravity": antigravity_unusable(accounts)} if hst == 200 and "antigravity" in HARNESSES else {}
+        launch_matrix(res, created, placements, skip)
         pi_failover(res, created, node)
         proxy_probes(res)
         mythos_probe(res)
