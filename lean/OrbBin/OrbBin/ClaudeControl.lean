@@ -1986,13 +1986,26 @@ def isAntigravityVerificationError (diagnostic : String) : Bool :=
   (lower.contains "not eligible for antigravity" || lower.contains "eligibility check failed" ||
    lower.contains "verify this antigravity account")
 
+/-- Google has disabled the account for its terms of service. agy's `result` event says only
+    `This service has been disabled in this account for violation of Terms of Service` (no 403
+    marker; 1 Dec 2026, node turn on dev). Also matches the published diagnostic, which is what
+    Core sees after the transcript decoder. -/
+def isAntigravityTosBan (diagnostic : String) : Bool :=
+  let lower := diagnostic.toLower
+  let denied := lower.contains "permission_denied" || lower.contains "403 forbidden" ||
+    lower.contains "http 403" || lower.contains "status code 403"
+  (antigravityOrbRefusal? diagnostic).isNone &&
+  (lower.contains "tos_violation" || lower.contains "violation of terms of service" ||
+   lower.contains "cited its terms of service" ||
+   (denied && ["terms of service", "terms acceptance"].any (fun marker => lower.contains marker)))
+
 /-- Publish a stable account diagnostic without echoing Google account identifiers or OAuth URLs. -/
 def antigravityAccountError? (diagnostic : String) : Option String :=
   let lower := diagnostic.toLower
   let denied := lower.contains "permission_denied" || lower.contains "403 forbidden" ||
     lower.contains "http 403" || lower.contains "status code 403"
   if let some refusal := antigravityOrbRefusal? diagnostic then some refusal
-  else if denied && ["terms of service", "terms acceptance", "tos_violation"].any (fun marker => lower.contains marker) then
+  else if isAntigravityTosBan diagnostic then
     some "Google denied this Antigravity request and cited its terms of service. Review the account status with Google."
   else if denied then
     some "Google denied this Antigravity request. Check the account’s access to the selected model."
