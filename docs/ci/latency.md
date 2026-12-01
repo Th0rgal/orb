@@ -55,3 +55,39 @@ Re-run the measurement with the `gh api .../actions/runs` and
   serves 4 jobs per CI run instead of 9.
 - **Split `OrbCore/Control.lean`** (710 KB of Lean, the largest `-O3` C file):
   any change that reaches it recompiles that C file for ~5 min, serially.
+
+## Jobs lean.ci never picks up
+
+CI run 46548967300 (PR #2378, 1 Dec): `Test` (`lean-8vcpu`) was queued at
+00:55:13 and never got a runner in 9 h. Its `Plan`, `Format & Hygiene`,
+`Capability Matrix` and `Policy Lint` got `boost-jit-*` runners within 3 min,
+and master's 8vcpu `Test`, queued at 01:21:53, got one in 19 s, so no other
+job took this job's runner: lean.ci never dispatched it.
+
+The provisioner is lean.ci's controller (`lfglabs-dev/lean.ci`,
+`crates/leanci-ctrl`, `api.lean.ci`): the GitHub App's `workflow_job` webhook
+creates a job and an engine boots a JIT runner for it. Its reconciler
+(`reconcile_workspace_queued_jobs`, every `reconcile_interval_secs`) only
+re-dispatches jobs it already holds in `queued` state, and its GitHub sync
+reads the newest 10 `queued` and 10 `in_progress` runs. A job can stay queued
+on GitHub forever when:
+
+- the webhook was refused or lost and the run was never among those 10 runs
+  while the sync ran;
+- the stored job is past `MAX_STRANDED_GITHUB_REQUEUE_ATTEMPTS = 3`
+  (`requeue_stranded_github_job` gives up);
+- the stored job counts as dispatched (`is_job_dispatched`) or `provisioning`
+  without the engine ever booting it, which only `recover_lost_attempts` would
+  clear.
+
+Which of these happened needs the controller's log for GitHub job
+142307589900 (`journalctl -u leanci-ctrl` on the controller host).
+
+In this repository, `.github/workflows/lean-runner-watchdog.yml` (hosted,
+every 10 min) cancels and re-runs a run whose `lean-*` job has been queued
+with no runner for 30 min, when nothing else in the run is running and the
+run is below attempt 3; at the cap it reports and fails, which shows up as a
+red check. A re-run gives the job a new GitHub job id and a fresh webhook.
+In lean.ci itself: page through all active runs in the sync, keep
+re-dispatching while GitHub still reports the job queued and unclaimed (no
+attempt cap), and alert on a job queued > 15 min.

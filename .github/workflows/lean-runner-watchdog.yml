@@ -1,0 +1,39 @@
+name: lean.ci watchdog
+
+# lean.ci boots a runner per `workflow_job` webhook and only retries jobs it
+# already tracks, so a job lost on that path waits forever (CI run 46548967300,
+# 1 Dec: Test queued 9 h). Every 10 min, cancel and re-run a run whose lean job
+# has had no runner for 30 min and nothing else running (scripts/ci_lean_watchdog.py).
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only report stranded jobs
+        type: boolean
+        default: true
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: lean-runner-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watchdog:
+    name: Re-run lean jobs without a runner
+    # Hosted on purpose: it must work when lean.ci does not.
+    runs-on: ubuntu-latest
+    if: github.repository == 'Th0rgal/orb' && vars.ORB_LEAN_RUNNERS == 'true'
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: scripts/ci_lean_watchdog.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_lean_watchdog.py ${{ inputs.dry_run && '--dry-run' || '' }}
