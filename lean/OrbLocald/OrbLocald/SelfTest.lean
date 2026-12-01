@@ -138,7 +138,17 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
   if (← assertTrue "core_accounts_antigravity_runs_agy_under_core_launcher_with_its_grant"
       (agyOk && (System.Platform.isOSX ||
         (agyCalls == #["/api/control/missions/m-1/antigravity-grant"] &&
-         agyBodies == #["{\"model\":\"gemini-4-carbon\"}"])))) then passed := passed + 1
+         agyBodies == #["{\"model\":\"gemini-4-carbon\",\"relay_protocol\":2,\"client_build\":\"\"}"])))) then passed := passed + 1
+
+  -- Core refuses an outdated desktop by build; its message reaches the user as written.
+  let outdated ← coreAccountsSetup
+    (fakeCore 409 "{\"error\":\"local_client_outdated\",\"message\":\"Your Orb desktop is out of date (build 684693f57). Run `rebuild`, then reopen Orb.\"}")
+    "antigravity" "gemini-4-carbon" base root "m-1" agyBin "684693f57"
+  total := total + 1
+  if (← assertTrue "core_accounts_antigravity_outdated_desktop_message_is_shown_as_is" (System.Platform.isOSX ||
+      (match outdated with
+       | .error e => e == "Your Orb desktop is out of date (build 684693f57). Run `rebuild`, then reopen Orb."
+       | .ok _ => false))) then passed := passed + 1
 
   -- Every account parked: Core's plain refusal reaches the user, without any secret.
   let parked ← coreAccountsSetup

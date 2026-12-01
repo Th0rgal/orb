@@ -521,7 +521,8 @@ export async function startLocal(req: StartLocal): Promise<ClientRunReceipt> {
       if(runVersions.get(req.id)!==version)throw new Error("Local launch rejected: stopped before launch");
     }
     const launch = invoke("local_run_launch", {
-      connection: { api_url: getApiUrl(), token: getJwt() },
+      // The desktop's build lets Core name an outdated desktop (`local_client_outdated`).
+      connection: { api_url: getApiUrl(), token: getJwt(), client_build: import.meta.env.VITE_ORB_BUILD ?? "" },
       request: {
         ...req,
         session_id: req.sessionId,
@@ -719,7 +720,7 @@ export async function startLocalOrigin(request: Omit<StartLocal,"id">, draft: {k
  // How other devices name this computer (docs/client-placement-device.md).
  draft={...draft,tags:[...draft.tags,CLIENT_DEVICE_LABEL_TAG+thisComputerLabel()]};
  let mission:import("./api").Mission;
- try{mission=await invoke("local_origin_launch",{request:{...request,id:"",session_id:null,image_paths:request.imagePaths??[],...(request.permissionMode?{permission_mode:request.permissionMode}:{}),...(request.worktreeMode?{worktree_mode:request.worktreeMode}:{}),...(request.accountSource==="core"?{account_source:"core"}:{})},draft,connection:{api_url:getApiUrl(),token:getJwt()}}) as import("./api").Mission;}
+ try{mission=await invoke("local_origin_launch",{request:{...request,id:"",session_id:null,image_paths:request.imagePaths??[],...(request.permissionMode?{permission_mode:request.permissionMode}:{}),...(request.worktreeMode?{worktree_mode:request.worktreeMode}:{}),...(request.accountSource==="core"?{account_source:"core"}:{})},draft,connection:{api_url:getApiUrl(),token:getJwt(),client_build:import.meta.env.VITE_ORB_BUILD ?? ""}}) as import("./api").Mission;}
  catch(error){if(/unknown command|command .*not found/i.test(String(error)))throw new Error("Update Orb desktop to enable local launches with offline support. Your draft is kept.");throw error;}
  // Native launch owns the durable binding, including mode and resumed session.
  // Refresh it instead of replacing it after the first turn or an idempotent replay.

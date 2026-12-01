@@ -1968,8 +1968,13 @@ def antigravityOrbRefusal? (diagnostic : String) : Option String :=
   let coreCodes := ["invalid_native_grant", "native_vpn_route_required", "native_transport_unavailable",
     "native_model_mismatch", "native_account_unavailable", "native_mission_unavailable",
     "native_upstream_unavailable", "native_owner_unavailable"]
+  -- Core's `local_client_outdated`: its message, as written.
+  let outdatedAt := ((lower.splitOn "your orb desktop is out of date").head?.getD lower).length
+  if outdatedAt < lower.length then
+    -- The message holds no quote; stop at the one closing a JSON-escaped diagnostic.
+    some ((((diagnostic.drop outdatedAt).toString.takeWhile (· != '"')).toString.take 200).toString.trimAscii.toString)
   -- The decoder may see the text JSON-escaped, so the two words of the HTML page are matched apart.
-  if lower.contains "orb_local_relay_refused" || (lower.contains "html response" && lower.contains "error response") then
+  else if lower.contains "orb_local_relay_refused" || (lower.contains "html response" && lower.contains "error response") then
     some ("Orb's local Antigravity relay refused agy's request: agy did not use the login Orb gave it " ++
       "(it can pick up this computer's own Google sign-in). This is not a problem with the Google account; update Orb and retry.")
   else match coreCodes.find? (fun c => lower.contains c) with

@@ -26,8 +26,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import sh.sandboxed.dashboard.BuildConfig
 
-/** Commit stamp of a build; null means unknown, and unknown never shows a notice. */
-data class OrbBuildStamp(val sha: String?, val time: Long?, val commits: Long?) {
+/** Commit stamp of a build; null means unknown, and unknown never shows a notice. Core's stamp
+ * may also say how far behind this app's build is (`client_commits_behind`, from its history),
+ * which counts when the app does not know its own commit count. */
+data class OrbBuildStamp(val sha: String?, val time: Long?, val commits: Long?, val clientCommitsBehind: Long? = null) {
     companion object {
         /** This app's stamp, baked into BuildConfig by app/build.gradle.kts. */
         val app: OrbBuildStamp
@@ -58,7 +60,8 @@ object OrbBuildSkew {
         val a = client.sha?.trim()?.lowercase().orEmpty()
         val b = core.sha?.trim()?.lowercase().orEmpty()
         if (!SHA.matches(a) || !SHA.matches(b) || a.startsWith(b) || b.startsWith(a)) return null
-        val commitsBehind = if (client.commits != null && core.commits != null) core.commits - client.commits else null
+        val commitsBehind = if (client.commits != null && core.commits != null) core.commits - client.commits
+            else core.clientCommitsBehind
         val age = if (client.time != null && core.time != null) core.time - client.time else null
         val hoursBehind = age?.takeIf { it >= 0 }?.let { it / 3600 }
         if (commitsBehind != null && commitsBehind >= COMMITS_THRESHOLD) {
@@ -99,14 +102,21 @@ object OrbBuildSkew {
             sha = (dict?.get("build") as? String)?.trim()?.ifEmpty { null },
             time = stampNumber(dict?.get("build_time")),
             commits = stampNumber(dict?.get("build_commits")),
+            clientCommitsBehind = (dict?.get("client_commits_behind") as? Number)?.toLong()?.takeIf { it >= 0 },
         )
+    }
+
+    /** `/api/health`, asking Core how far behind this app's build is. */
+    fun healthPath(app: OrbBuildStamp = OrbBuildStamp.app): String {
+        val sha = app.sha?.trim()?.lowercase().orEmpty()
+        return if (SHA.matches(sha)) "/api/health?client_build=$sha" else "/api/health"
     }
 
     /** Re-reads Core's stamp while the app is visible; a failure keeps the last one. */
     suspend fun monitor(core: OrbCore) {
         while (true) {
             try {
-                serverBuildFlow.value = stampFromHealth(core.request("/api/health", allowAuthRetry = false))
+                serverBuildFlow.value = stampFromHealth(core.request(healthPath(), allowAuthRetry = false))
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {

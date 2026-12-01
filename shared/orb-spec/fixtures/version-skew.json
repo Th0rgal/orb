@@ -1,5 +1,5 @@
 {
-  "description": "When the app shows the version-skew notice (docs/specs/version-skew.md). `buildSkew(client, core)` compares the app's own build stamp with Core's `GET /api/health` (`build`, `build_time`, `build_commits`); `buildSkewMessage(skew)` is the notice text. A stamp is { sha, time (commit epoch seconds), commits (commits on its history) }; null means unknown. Unknown never shows a notice. Every platform checks these cases.",
+  "description": "When the app shows the version-skew notice (docs/specs/version-skew.md). `buildSkew(client, core)` compares the app's own build stamp with Core's `GET /api/health` (`build`, `build_time`, `build_commits`); `buildSkewMessage(skew)` is the notice text. A stamp is { sha, time (commit epoch seconds), commits (commits on its history) }; null means unknown. Unknown never shows a notice. Core's stamp may carry `client_commits_behind` (from `/api/health?client_build=<sha>`), used only when the app's own commit count is unknown. Every platform checks these cases.",
   "commits_threshold": 5,
   "age_threshold_seconds": 86400,
   "cases": [
@@ -84,6 +84,19 @@
       "name": "shas differ but nothing else is known: no notice",
       "client": { "sha": "3a8abb76d", "time": null, "commits": null },
       "core": { "sha": "f4b5c4668aa0", "time": null, "commits": null },
+      "skew": null
+    },
+    {
+      "name": "app without a commit count, Core counts it 15 behind within a day: commits rule (30 Nov, Nix desktop)",
+      "client": { "sha": "684693f57", "time": 1764528000, "commits": null },
+      "core": { "sha": "3bd0d67a5aa0", "time": 1764540000, "commits": 6123, "client_commits_behind": 15 },
+      "skew": { "reason": "commits", "commits_behind": 15, "hours_behind": 3 },
+      "message": "This app is 15 commits behind Orb on the server. Update it to get the latest fixes."
+    },
+    {
+      "name": "Core's count is ignored when both commit counts are known",
+      "client": { "sha": "684693f57", "time": 1764528000, "commits": 6120 },
+      "core": { "sha": "3bd0d67a5aa0", "time": 1764540000, "commits": 6123, "client_commits_behind": 15 },
       "skew": null
     }
   ]

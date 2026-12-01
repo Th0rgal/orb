@@ -1993,7 +1993,8 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
     IO.ofExcept (← insertNewMission app.store m)
     return m.id
   let grantFor := fun (a : CoreAppState) (token mid : String) =>
-    postJson a token s!"/api/control/missions/{mid}/antigravity-grant" "{\"model\":\"gemini-4-carbon\"}" now
+    postJson a token s!"/api/control/missions/{mid}/antigravity-grant"
+      "{\"model\":\"gemini-4-carbon\",\"relay_protocol\":2,\"client_build\":\"f6a461a02\"}" now
   let call := fun (a : CoreAppState) (token rpc body : String) =>
     postJson a token ("/api/native/antigravity/v1internal:" ++ rpc) body now
   let carbon := "{\"model\":\"gemini-4-carbon\"}"
@@ -2020,6 +2021,13 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
     let (offStatus, offBody) ← grantFor app jwt mid
     unless offStatus == 403 && offBody.fieldStr? "error" == some "local_antigravity_disabled" do
       throw (IO.userError s!"A local Antigravity grant was issued with the setting off ({offStatus})")
+    -- A desktop older than the #2376 launcher (no relay revision) is refused plainly, by build.
+    let (oldStatus, oldBody) ← postJson on jwt s!"/api/control/missions/{mid}/antigravity-grant"
+      "{\"model\":\"gemini-4-carbon\",\"client_build\":\"684693f57\"}" now
+    unless oldStatus == 409 && oldBody.fieldStr? "error" == some "local_client_outdated" &&
+        oldBody.fieldStr? "message" == some "Your Orb desktop is out of date (build 684693f57). Run `rebuild`, then reopen Orb." &&
+        oldBody.fieldStr? "token" == none do
+      throw (IO.userError s!"An outdated desktop was not refused plainly ({oldStatus}): {renderCompact oldBody}")
     -- Only the owner's own Antigravity mission on their computer.
     let (memberStatus, _) ← grantFor on memberJwt mid
     let (cloudStatus, cloudBody) ← grantFor on jwt cloud
@@ -2102,6 +2110,13 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
     for hp in [a, b, direct] do discard <| AccountVpnRoutes.set app.store.missionsDb hp.id none
 
 /-- Which relayed Google answers park an Antigravity account (`antigravityRelayParkSecs?`). -/
+/-- `/api/health?client_build=<sha>`: how far behind Core's first-parent history a build is. -/
+private def buildHistoryContract : IO Unit := do
+  let history := "3bd0d67a5aa0e3d1\nf6a461a02bb\nb1ab99613cc\n684693f57dd\n\n"
+  unless commitsBehindInHistory history "3bd0d67" == some 0 && commitsBehindInHistory history "684693f57" == some 3 &&
+      commitsBehindInHistory history "deadbeef" == none do
+    throw (IO.userError "commitsBehindInHistory miscounts a client build")
+
 private def relayParkContract : IO Unit := do
   let park := OrbCore.RemoteDispatch.antigravityRelayParkSecs?
   let quota := "{\"error\":{\"code\":429,\"message\":\"Individual quota reached. Your quota resets in 1h.\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
@@ -5839,6 +5854,7 @@ def run : IO Unit := do
         | throw (IO.userError "VPN settings member creation failed")
       nativeGatewayContract app member.id root now
       relayParkContract
+      buildHistoryContract
       localAntigravityGrantContract app admin member root now
       let memberJwt := mintSessionTokenV2 cfg.jwtSecret member.id member.role member.sessionEpoch (now + 3600)
       let a : HydratedProvider := { (default : HydratedProvider) with
