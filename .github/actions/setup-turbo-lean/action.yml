@@ -208,9 +208,28 @@ runs:
           echo "LEAN_CC=$RUNNER_TEMP/orb-cc/clang"
           if [[ ( "$GITHUB_JOB" == test || "$GITHUB_JOB" == kernel-abi ) && "$RUNNER_NAME" == boost-jit-* ]]; then
             # Lake fans out native object builds independently of turbo-lean's
-            # module budget. Bound concurrent clang cache misses to 2 slots so
-            # giant C files cannot OOM while still using 2 cores; hits run in parallel.
-            printf '%s\n' '#!/bin/sh' 'slot=$(($$ % 2))' 'exec flock -F "$RUNNER_TEMP/orb-cc/compile.$slot.lock" "$@"' > "$RUNNER_TEMP/orb-cc/compile-one"
+            # module budget. Bound concurrent clang cache misses so giant C files
+            # cannot OOM; hits run in parallel. lean.ci labels are minimums and
+            # VMs burst larger, so size the pool from the VM's memory: one slot
+            # per 5 GiB after a 4 GiB reserve, at least 1, at most nproc
+            # (ORB_CC_SLOTS overrides). A real pool: take the first free slot;
+            # only when all are busy wait on one. The old `$$ % 2` picked a slot
+            # by PID parity, so two misses often queued on one lock while the
+            # other sat idle (PR Test: 55 misses took 474 s, 30 Nov).
+            mem_gib=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1048576 ))
+            slots=${ORB_CC_SLOTS:-$(( (mem_gib - 4) / 5 ))}
+            (( slots >= 1 )) || slots=1
+            (( slots <= $(nproc) )) || slots=$(nproc)
+            echo "native object pool: $slots clang slots (MemTotal ${mem_gib} GiB, nproc $(nproc))" >&2
+            lock="$RUNNER_TEMP/orb-cc/compile"
+            printf '%s\n' '#!/bin/sh' 'i=0' \
+              "while [ \$i -lt $slots ]; do" \
+              "  exec 9>\"$lock.\$i.lock\"" \
+              '  if flock -n 9; then exec "$@"; fi' \
+              '  exec 9>&-' \
+              '  i=$((i + 1))' \
+              'done' \
+              "exec flock -F \"$lock.\$((\$\$ % $slots)).lock\" \"\$@\"" > "$RUNNER_TEMP/orb-cc/compile-one"
             chmod 755 "$RUNNER_TEMP/orb-cc/compile-one"
             echo "CCACHE_PREFIX=$RUNNER_TEMP/orb-cc/compile-one"
           fi

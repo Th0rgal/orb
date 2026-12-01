@@ -31,8 +31,12 @@ these conditions hold:
     pull request run only when its head repository id is the repository's, and
     the runner is fenced to that one run (lean.ci #41).
 
-Test and Kernel ABI use `lean-32vcpu-ubuntu-2604`; other Linux jobs, including
-both plan jobs, use `lean-16vcpu-ubuntu-2604`. Exception: Orb browser, Orb
+Labels are minimums that lean.ci bursts larger: Test asks for
+`lean-8vcpu-ubuntu-2604`; kernel-abi, Policy Lint and Harness Contract Tests ask
+for `lean-4vcpu-ubuntu-2604`. Both plan jobs, Format & Hygiene, Capability
+Matrix, Orb build and Orb unit always run hosted: they take under a minute and
+queued up to 104 min for a lean.ci VM, holding back every job behind them
+([latency.md](ci/latency.md)). Also hosted: Orb browser, Orb
 performance and Docker image always run on hosted runners, because they need
 Docker (a `container:` image or `docker build`/`run`) and lean.ci guests have no
 Docker daemon (first lean.ci master run, 16 Nov). Orb Desktop Shell also stays hosted: it builds the
