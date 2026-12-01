@@ -1492,8 +1492,7 @@ def prepareRemoteHarnessCommand
       let args := String.intercalate " " (options.toList.map shellSingleQuote)
       let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++ "exec python3 -I -c " ++ shellSingleQuote worker ++ " " ++ args
       return .ok { command := cmd, envPairs := skillEnvs ++ promptEnvs ++ #[
-        ("ORB_NATIVE_CORE", apiBase), ("ORB_NATIVE_ANTIGRAVITY_TOKEN", bearer)], managedAuth := #[], proxyToken := bearer,
-        antigravityAccountId? := some account }
+        ("ORB_NATIVE_CORE", apiBase), ("ORB_NATIVE_ANTIGRAVITY_TOKEN", bearer)], managedAuth := #[], proxyToken := bearer, antigravityAccountId? := some account }
     let agyAcctId? ← match bound? with
       | some a => pure (some a)
       | none =>
