@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { beforeEach, expect, it, vi } from "vitest";
 import fixture from "../../shared/orb-spec/fixtures/account-verification-action.json";
-import { accountVerificationUrl, parseAccountAction } from "../src/accountAction";
+import { parseAccountAction } from "../src/accountAction";
+import { accountVerificationUrl } from "../src/accountVerification";
 import type { AIProvider, ProviderUsage } from "../src/api";
 import { getProviderUsage, isAdminUser, openExternalUrl, peekCachedProviders } from "../src/api";
 import { resumePrompt } from "../src/messagePresentation";

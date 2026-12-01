@@ -5,7 +5,7 @@
     `turnErrorPayload`, used by the remote job poller when a turn fails),
     `lean/OrbCore/OrbCore/Store.lean` (`renderStoredMissionEventJson` keeps `code` and
     `account_action` of an `error` event in `metadata`).
-  - Desktop: `orb/src/accountAction.ts` (model), `orb/src/VerifyAccountActions.tsx` (buttons),
+  - Desktop: `orb/src/accountAction.ts` (model), `orb/src/accountVerification.ts` (URL, loaded on click), `orb/src/VerifyAccountActions.tsx` (buttons),
     `orb/src/transcriptModel.ts` (the error row keeps `accountAction`), `orb/src/stream.ts`
     (stored events), `orb/src/Transcript.tsx`.
   - Android: `OrbAccountAction.kt` (model), `OrbAccountVerifyCard` in `OrbQuestionsAndQuiz.kt`,

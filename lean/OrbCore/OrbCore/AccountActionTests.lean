@@ -36,9 +36,9 @@ def run : IO Unit := do
   if let some first := events[0]? then
     let payload := renderCompact ((first.field? "payload").getD .null)
     let stored := OrbCore.Store.renderStoredMissionEventJson 7 "m-agy" 7 "error" payload "2026-12-01T10:00:00Z"
-    let meta := ((parse stored).toOption.bind (·.field? "metadata")).getD .null
-    unless meta.field? "account_action" == (first.field? "payload").bind (·.field? "account_action") &&
-        meta.fieldStr? "code" == some "antigravity_verification_required" do
+    let md := ((parse stored).toOption.bind (·.field? "metadata")).getD .null
+    unless md.field? "account_action" == (first.field? "payload").bind (·.field? "account_action") &&
+        md.fieldStr? "code" == some "antigravity_verification_required" do
       failures := failures.push s!"stored error event drops the account action: {stored}"
   -- Owner-only resolution: the reference resolves to the account's email, usage and
   -- `added_by_me` only for the member who added it and for admins.

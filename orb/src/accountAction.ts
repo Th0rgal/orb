@@ -1,5 +1,4 @@
-import type { AIProvider, ProviderUsage } from "./api";
-import { verificationUrl } from "./providerUsage";
+import type { AIProvider } from "./api";
 
 /** What a failed turn's `error` event names when Google asks the owner to verify the
  *  Antigravity account the turn used: Orb's provider id, never Google's URL or the email
@@ -20,11 +19,4 @@ export function verifiableAccount(action: AccountAction | undefined, providers: 
   if (!action) return undefined;
   const account = providers?.find(p => p.id === action.provider_id && p.provider_type === action.provider_type);
   return account && (isAdmin || account.added_by_me === true) ? account : undefined;
-}
-
-/** Where "Verify with Google" goes: the same page Inference opens for that account. */
-export function accountVerificationUrl(action: AccountAction | undefined, providers: readonly AIProvider[] | null | undefined, usage: ProviderUsage | undefined, isAdmin: boolean): string | null {
-  const account = verifiableAccount(action, providers, isAdmin);
-  if (!account) return null;
-  return verificationUrl(usage, account.account_email || usage?.account_email || undefined);
 }

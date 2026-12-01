@@ -1,6 +1,6 @@
 import { Show, createResource, createSignal, type JSX } from "solid-js";
 import { getProviderUsage, isAdminUser, listProviders, openExternalUrl, peekCachedProviders } from "./api";
-import { accountVerificationUrl, verifiableAccount, type AccountAction } from "./accountAction";
+import { verifiableAccount, type AccountAction } from "./accountAction";
 
 /** "Verify with Google" and "Retry" on a failed turn whose Antigravity account Google wants
  *  verified. Shown only to the account's owner or an admin (Core's provider list decides);
@@ -13,6 +13,7 @@ export function VerifyAccountActions(p: { action: AccountAction; onRetry?: () =>
     setError("");
     // The usage entry may carry Google's own validation page; without it Inference's sign-in fallback.
     const usage = await getProviderUsage(p.action.provider_id).catch(() => undefined);
+    const { accountVerificationUrl } = await import("./accountVerification");
     const url = accountVerificationUrl(p.action, providers(), usage, isAdminUser());
     if (url) await openExternalUrl(url).catch(e => setError(e instanceof Error ? e.message : String(e)));
   };
