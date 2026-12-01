@@ -211,14 +211,14 @@ runs:
             # module budget. Bound concurrent clang cache misses so giant C files
             # cannot OOM; hits run in parallel. lean.ci labels are minimums and
             # VMs burst larger, so size the pool from the VM's memory: one slot
-            # per 5 GiB after a 4 GiB reserve, at least 1, at most nproc
-            # (ORB_CC_SLOTS overrides). A real pool: take the first free slot;
+            # per 3 GiB, at least the 2 that ran on 5 GiB 4-vCPU VMs, at most
+            # nproc (ORB_CC_SLOTS overrides). A real pool: take the first free slot;
             # only when all are busy wait on one. The old `$$ % 2` picked a slot
             # by PID parity, so two misses often queued on one lock while the
             # other sat idle (PR Test: 55 misses took 474 s, 30 Nov).
             mem_gib=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1048576 ))
-            slots=${ORB_CC_SLOTS:-$(( (mem_gib - 4) / 5 ))}
-            (( slots >= 1 )) || slots=1
+            slots=${ORB_CC_SLOTS:-$(( mem_gib / 3 ))}
+            (( slots >= 2 )) || slots=2
             (( slots <= $(nproc) )) || slots=$(nproc)
             echo "native object pool: $slots clang slots (MemTotal ${mem_gib} GiB, nproc $(nproc))" >&2
             lock="$RUNNER_TEMP/orb-cc/compile"

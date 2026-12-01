@@ -26,9 +26,9 @@ Re-run the measurement with the `gh api .../actions/runs` and
   need its cores or Ubuntu 26.04 binaries: `Test`, `kernel-abi`,
   `Policy Lint`, `Harness Contract Tests`. The planner test asserts the split.
 - The clang miss pool takes the first free slot and is sized from the VM's
-  memory: one slot per 5 GiB after a 4 GiB reserve, between 1 and `nproc`
-  (`ORB_CC_SLOTS` overrides). A 16 GiB 4-vCPU VM keeps 2 slots; a 32 GiB
-  8-vCPU VM gets 5.
+  memory: one slot per 3 GiB, at least 2 (what ran before), at most `nproc`
+  (`ORB_CC_SLOTS` overrides). lean.ci's 4-vCPU VMs report 5 GiB and keep 2;
+  larger or burst VMs get more.
 - `CI / Test` runs `turbo-lean gc --max-reclaimable-bytes 1GiB` before the
   cache save and prints the sizes of the CAS and `.lake` trees.
 
