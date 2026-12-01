@@ -1236,8 +1236,13 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
       execute "INSERT INTO missions(id,status,title,backend,working_directory,placement_kind,tags,created_at,updated_at) VALUES('m-hop1','awaiting_user','Hop','pi','','remote','[\"remote-node:uruk\",\"fork-of:m-hop0\",\"fork-workspace:m-hop0\"]','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z');"
       discard <| appendMissionEvent store "m-hop1" "user_message" "{\"content\":\"Write the codeword.\"}" "2026-12-01T00:01:00Z"
       discard <| appendMissionEvent store "m-hop1" "assistant_message" "{\"content\":\"stored.\"}" "2026-12-01T00:02:00Z"
-      match ← forkOrHandoffMission store "/tmp" { sourceMissionId := "m-hop1", newMissionId := "m-hop2",
-          targetBackend? := some "claudecode", remoteNodeId? := some "uruk", nowAt := "2026-12-01T00:03:00Z" } with
+      let hopReq : ForkMissionRequest := {
+        sourceMissionId := "m-hop1"
+        newMissionId := "m-hop2"
+        targetBackend? := some "claudecode"
+        remoteNodeId? := some "uruk"
+        nowAt := "2026-12-01T00:03:00Z" }
+      match ← forkOrHandoffMission store "/tmp" hopReq with
       | .ok out =>
         check ((out.tagsJson.splitOn "\"fork-workspace:m-hop0\"").length == 2 &&
                (out.tagsJson.splitOn "fork-workspace:m-hop1").length == 1)
