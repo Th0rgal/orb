@@ -106,22 +106,35 @@ class DevAuthResolution(unittest.TestCase):
 class RunPlan(unittest.TestCase):
     """What the first full run (20261130T214419Z-4ee715) got wrong about dev, not about Core."""
 
-    NODES = [{"id": "ashur", "status": "online", "capacity_total": 10, "active_jobs": 0, "build": None},
-             {"id": "babylon", "status": "online", "capacity_total": 6, "active_jobs": 1, "build": "1ac8a76"},
-             {"id": "nippur", "status": "online", "capacity_total": 6, "active_jobs": 0, "build": "e555842"},
-             {"id": "dgx-spark", "status": "online", "capacity_total": 1, "active_jobs": 0, "build": "e555842"},
+    RELEASE = "90c5a5c8701c"
+    NODES = [{"id": "ashur", "status": "online", "capacity_total": 10, "active_jobs": 0, "build": None,
+              "binary_sha256": {"sandboxed-node": "c7a3366a080b"}},
+             {"id": "old-agent", "status": "online", "capacity_total": 10, "active_jobs": 1, "build": "e555842",
+              "binary_sha256": {"sandboxed-node": "930c79ca13fa"}},
+             {"id": "nippur", "status": "online", "capacity_total": 6, "active_jobs": 0, "build": "e555842",
+              "binary_sha256": {"sandboxed-node": "90c5a5c8701c"}},
+             {"id": "dgx-spark", "status": "online", "capacity_total": 1, "active_jobs": 0, "build": "e555842",
+              "binary_sha256": {"sandboxed-node": "a456b36f7028"}},
              {"id": "federation", "status": "offline"}]
 
-    def test_remote_cells_use_a_node_dev_has(self):
+    def test_remote_cells_use_a_node_on_cores_release_and_say_why(self):
         with patch.object(canary, "NODE", ""):
-            self.assertEqual(canary.remote_node(self.NODES), ("nippur", ""))  # reports a build, most free
-            self.assertEqual(canary.remote_node([])[0], None)
+            node, note = canary.remote_node(self.NODES, self.RELEASE)
+            self.assertEqual(node, "nippur")  # on the release, though old-agent has more free slots
+            self.assertIn("runs Core's node release", note)
+            # Without a manifest: a node reporting its build, then the most free slots.
+            node, note = canary.remote_node(self.NODES)
+            self.assertEqual(node, "old-agent")
+            self.assertIn("NOT on Core's node release (sandboxed-node 930c79ca13fa)", note)
+            self.assertIsNone(canary.remote_node([], self.RELEASE)[0])
         with patch.object(canary, "NODE", "uruk"):
-            node, why = canary.remote_node(self.NODES)
+            node, why = canary.remote_node(self.NODES, self.RELEASE)
             self.assertIsNone(node)
             self.assertIn("not an online remote node", why)
         with patch.object(canary, "NODE", "federation"):
             self.assertIsNone(canary.remote_node(self.NODES)[0])
+        with patch.object(canary, "NODE", "ashur"):
+            self.assertEqual(canary.remote_node(self.NODES, self.RELEASE), ("ashur", "ORB_CANARY_NODE"))
         with patch.object(canary, "NODE", "none"):
             self.assertIsNone(canary.remote_node(self.NODES)[0])
 
@@ -133,6 +146,25 @@ class RunPlan(unittest.TestCase):
         self.assertNotIn(canary.PROVIDER, cooling)
         for name in cooling:  # Core addresses a custom provider by the alphanumeric slug of its name
             self.assertTrue(name.isalnum() and name.islower(), name)
+
+    def test_antigravity_failed_turn_fails_refusal_or_reply_passes(self):
+        # 1 Dec run 20261201T104405Z-5f59d8: "status=failed Antigravity turn failed" passed.
+        def run(create_result, outcome):
+            res = canary.Result()
+            with patch.object(canary, "HARNESSES", ["antigravity"]), \
+                    patch.object(canary, "EXPECT", {"antigravity": "clean"}), \
+                    patch.object(canary, "create", lambda *a, **k: create_result), \
+                    patch.object(canary, "wait_first_turn", lambda *a, **k: outcome):
+                canary.launch_matrix(res, [], [("remote", "uruk")])
+            return res
+        failed = run((201, {"id": "m-1"}, {}), ("error", "status=failed Antigravity turn failed"))
+        self.assertEqual(failed.failed, 1, failed.lines)
+        replied = run((201, {"id": "m-1"}, {}), ("turn", "Hello"))
+        self.assertEqual(replied.failed, 0, replied.lines)
+        refused = run((502, {"error": "antigravity_vpn_exit_unavailable"}, {}), ("timeout", ""))
+        self.assertEqual(refused.failed, 0, refused.lines)
+        uncoded = run((502, "Bad Gateway", {}), ("timeout", ""))
+        self.assertEqual(uncoded.failed, 1, uncoded.lines)
 
     def test_antigravity_turn_counts_any_reply(self):
         reply = [{"event_type": "assistant_message", "content": "Ready whenever you are!"}]

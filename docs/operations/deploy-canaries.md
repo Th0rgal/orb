@@ -26,12 +26,23 @@ after a Core restart, VPN refusals for local harnesses, ghost missions from retr
 Not covered: the client/locald placement (needs a desktop `orb-locald`); list it under
 "Not verified live" in the PR when a change touches it.
 
+## Which remote node
+
+The remote cells use `ORB_CANARY_NODE` when dev lists it online. Otherwise they use the online
+node running Core's current node release (the manifest's `sandboxed-node` sha256), then one
+reporting a build, then the most free slots. The report's `INFO remote node:` line names the node
+and says why. A node is only useful if dev lists it under the id the node uses for itself:
+leases carry that id. On 1 Dec, dev listed uruk as `old-agent`, so every dev lease was refused.
+
 ## Running
 
 ```bash
 /var/tmp/orbcore-lean-build/scripts/ops/orb-deploy-canary --plan          # what it would run
 /var/tmp/orbcore-lean-build/scripts/ops/orb-deploy-canary --no-restart     # against dev as it is
 ```
+
+`devapi METHOD PATH [JSON]` (installed by `orb-deploy`) makes one admin call to dev Core,
+authenticated the same way as the canary.
 
 `orb-deploy` runs it with `--sha <deployed sha> --report`. The report (PASS/FAIL per check) goes
 to the Orb monitor (`orb-monitor --report`: Paloma and the "Orb monitor" Inbox mission) whether it
