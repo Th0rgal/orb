@@ -2109,7 +2109,6 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
     for f in files do discard <| (IO.FS.removeFile s!"{root}/auth-empty/{f}").toBaseIO
     for hp in [a, b, direct] do discard <| AccountVpnRoutes.set app.store.missionsDb hp.id none
 
-/-- Which relayed Google answers park an Antigravity account (`antigravityRelayParkSecs?`). -/
 /-- `/api/health?client_build=<sha>`: how far behind Core's first-parent history a build is. -/
 private def buildHistoryContract : IO Unit := do
   let history := "3bd0d67a5aa0e3d1\nf6a461a02bb\nb1ab99613cc\n684693f57dd\n\n"
@@ -2117,6 +2116,7 @@ private def buildHistoryContract : IO Unit := do
       commitsBehindInHistory history "deadbeef" == none do
     throw (IO.userError "commitsBehindInHistory miscounts a client build")
 
+/-- Which relayed Google answers park an Antigravity account (`antigravityRelayParkSecs?`). -/
 private def relayParkContract : IO Unit := do
   let park := OrbCore.RemoteDispatch.antigravityRelayParkSecs?
   let quota := "{\"error\":{\"code\":429,\"message\":\"Individual quota reached. Your quota resets in 1h.\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
