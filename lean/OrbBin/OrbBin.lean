@@ -7,6 +7,7 @@ import OrbBin.PosixExt
 import OrbBin.Sqlite
 import OrbBin.UnicodeAlnum
 import OrbBin.Json
+import OrbBin.Redact
 import OrbBin.HttpClient
 import OrbBin.McpCatalog
 import OrbBin.StdioMcpServer

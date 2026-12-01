@@ -3305,8 +3305,13 @@ def resolveLocalCoreHarnessSetup
           else h
         -- Codex gets its own home per mission (sessions for `resume` stay there)
         -- instead of root's config, whose MCP servers it hangs starting.
+        -- Pi gets the same `models.json` catalog as a node turn (`RemoteDispatch.piCatalogFor`).
+        let piCatalog ← if normHarness == "pi" then
+            OrbCore.RemoteDispatch.piCatalogFor st.store ownerUserId st.bootstrapAdminId
+              (OrbBin.HarnessProxy.normalizePiModelKey rawModel)
+          else pure #[]
         match ← OrbBin.HarnessProxy.harnessProxySetupWithHome normHarness rawModel
-            s!"http://{host}:{boundPort}" tok s!"{st.store.rootDir}/core-turns" missionId with
+            s!"http://{host}:{boundPort}" tok s!"{st.store.rootDir}/core-turns" missionId piCatalog with
         | .error e => return .error s!"local harness setup failed: {e}"
         | .ok s =>
           -- Core runs as root: Claude refuses to skip permissions as root unless told it is sandboxed.

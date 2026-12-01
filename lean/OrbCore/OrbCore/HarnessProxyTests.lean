@@ -58,6 +58,37 @@ def run : IO Unit := do
     match ← harnessProxySetupWithHome "claudecode" "" base "tok" root "m-1" with
     | .ok s => check (s.env == (harnessProxySetup "claudecode" "" base "tok").env) "claude needs no extra home"
     | .error e => check false s!"claude setup failed: {e}"
+    -- A routed Pi gets the same per-mission `models.json` a node turn stages (30 Nov: Core-host Pi
+    -- exited 1 with `Model "orb/orbfault/fault-ok" not found` because it had none).
+    match ← harnessProxySetupWithHome "pi" "orbfault/fault-ok" base "tok" root "m-pi" #[("custom/x", "Custom X")] with
+    | .ok s =>
+      let dir := s!"{root}/pi-home/m-pi"
+      check (envOf s "PI_CODING_AGENT_DIR" == some dir && envOf s "SANDBOXED_PROXY_API_KEY" == some "tok" &&
+          s.model == some "orb/orbfault/fault-ok")
+        "routed pi gets PI_CODING_AGENT_DIR, the proxy key and the orb/ model"
+      let modelsRaw ← IO.FS.readFile s!"{dir}/models.json"
+      let models := ((OrbBin.Json.parse modelsRaw).toOption.getD .null).fieldOrNull "providers" |>.fieldOrNull "orb"
+      let ids := ((models.fieldArr? "models").getD #[]).filterMap (·.fieldStr? "id")
+      check (models.fieldStr? "baseUrl" == some s!"{base}/v1" && models.fieldStr? "apiKey" == some "SANDBOXED_PROXY_API_KEY" &&
+          ids.contains "orbfault/fault-ok" && ids.contains "custom/x" && ids.contains "builtin/smart")
+        s!"pi's models.json declares provider orb at Core's router with the mission's model and the catalog: {ids}"
+      check ((modelsRaw.splitOn "tok\"").length == 1) "pi's models.json holds no proxy token"
+      check (modelsRaw == piModelsJson base #[("orbfault/fault-ok", "orbfault/fault-ok"), ("custom/x", "Custom X")])
+        "the Core-host models.json is the one implementation node turns use"
+    | .error e => check false s!"pi agent dir setup failed: {e}"
+  -- A failed one-shot turn keeps the scrubbed tail of its stderr, never just its exit code.
+  IO.FS.withTempDir fun d => do
+    let errPath := s!"{d}/run.stderr"
+    IO.FS.writeFile errPath ("boot noise\n".pushn 'x' 900 ++ "\nError: Model \"orb/x\" not found. key=sk-ant-REDACTMEREDACTMEREDACTME01\n")
+    let msg? ← OrbBin.ClaudeControl.oneShotExitError "pi" 1 (some errPath)
+    let msg := msg?.getD ""
+    check (msg.startsWith "pi exited with code 1: " && (msg.splitOn "Model \"orb/x\" not found").length > 1 &&
+        (msg.splitOn "REDACTME").length == 1 && msg.length < 700)
+      s!"a failed turn's error carries the bounded, scrubbed stderr tail: {msg}"
+    check (!(← System.FilePath.pathExists errPath)) "the stderr file is removed once read"
+    check ((← OrbBin.ClaudeControl.oneShotExitError "pi" 1 none) == some "pi exited with code 1")
+      "without stderr the code alone is reported"
+    check ((← OrbBin.ClaudeControl.oneShotExitError "pi" 0 none).isNone) "exit 0 is no error"
   let relayUrl := OrbCore.AccountVpnRelay.proxyUrl "secret-key" 10855 "antigravity" "acct-1" "10.88.0.1" "socks5h"
   check (relayUrl.isSome && ((relayUrl.getD "").startsWith "socks5h://") &&
     ((relayUrl.getD "").splitOn "@10.88.0.1:10855").length == 2)
