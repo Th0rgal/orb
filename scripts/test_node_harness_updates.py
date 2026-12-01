@@ -108,6 +108,24 @@ class UpdateSafety(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'digest mismatch'):
                 updater.ensure_uv()
 
+
+class TreeOwnership(unittest.TestCase):
+    """A root run (orb-privd `update_harness`) hands /opt/sandboxed-tools back to the node user,
+    whose AutoUpdate installs later bundles there (uruk, 1 Dec 2026)."""
+
+    def test_tree_goes_back_to_the_node_user(self):
+        import getpass, os, tempfile
+        me = getpass.getuser()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'sandboxed-tools'
+            (root / 'claude' / '2.1.322').mkdir(parents=True)
+            (root / 'claude' / '2.1.322' / 'claude').write_text('bin')
+            self.assertTrue(updater.give_tree_to(me, root=root))
+            uid = os.getuid()
+            self.assertTrue(all(os.lstat(p).st_uid == uid for p in [root, *root.rglob('*')]))
+            self.assertFalse(updater.give_tree_to('no-such-user-orb-test', root=root))
+            self.assertFalse(updater.give_tree_to(me, root=Path(td) / 'missing'))
+
 if __name__ == '__main__': unittest.main()
 
 
