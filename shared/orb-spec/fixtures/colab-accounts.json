@@ -1,0 +1,21 @@
+{
+  "description": "GET /api/managed-machines/providers/colab/accounts and how both clients label each account (desktop colabAccountsModel.ts, Android OrbColabAccounts.kt).",
+  "response": {
+    "accounts": [
+      { "email": "pro@example.com", "priority": 1, "usable": true, "needs_login": false, "disabled": false, "cooldown_secs": 0, "last_error": "", "tier": "SUBSCRIPTION_TIER_PRO_PLUS", "usage": { "runtimes_30d": 3, "live": 1, "estimated_cents_30d": 40 } },
+      { "email": "busy@example.com", "priority": 2, "usable": false, "needs_login": false, "disabled": false, "cooldown_secs": 7500, "last_error": "QUOTA_EXCEEDED", "tier": "SUBSCRIPTION_TIER_PRO", "usage": { "runtimes_30d": 1, "live": 0, "estimated_cents_30d": 10 } },
+      { "email": "free@example.com", "priority": 3, "usable": false, "needs_login": true, "disabled": false, "cooldown_secs": 0, "last_error": "invalid_grant", "tier": null, "usage": { "runtimes_30d": 0, "live": 0, "estimated_cents_30d": 0 } },
+      { "email": "off@example.com", "priority": 4, "usable": false, "needs_login": false, "disabled": true, "cooldown_secs": 0, "last_error": "", "tier": "SUBSCRIPTION_TIER_NONE", "usage": { "runtimes_30d": 0, "live": 0, "estimated_cents_30d": 0 } },
+      { "email": "short@example.com", "priority": 5, "usable": false, "needs_login": false, "disabled": false, "cooldown_secs": 40, "last_error": "", "tier": "", "usage": { "runtimes_30d": 2, "live": 2, "estimated_cents_30d": 0 } }
+    ],
+    "supports_order": true,
+    "supports_disable": true
+  },
+  "expected": [
+    { "email": "pro@example.com", "status": "ready", "status_label": "Ready", "tier_label": "Colab Pro+", "usage_line": "3 runtimes · 1 live · ≈$0.40 in 30 days" },
+    { "email": "busy@example.com", "status": "cooldown", "status_label": "Cooling down · 2 h 5 min", "tier_label": "Colab Pro", "usage_line": "1 runtime · ≈$0.10 in 30 days" },
+    { "email": "free@example.com", "status": "needs_login", "status_label": "Sign in again", "tier_label": null, "usage_line": "No runtimes in 30 days" },
+    { "email": "off@example.com", "status": "disabled", "status_label": "Disabled", "tier_label": "Free", "usage_line": "No runtimes in 30 days" },
+    { "email": "short@example.com", "status": "cooldown", "status_label": "Cooling down · <1 min", "tier_label": null, "usage_line": "2 runtimes · 2 live in 30 days" }
+  ]
+}

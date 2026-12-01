@@ -1,4 +1,4 @@
-import { For, Index, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
+import { For, Index, Show, Suspense, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
 import { api, connectionVersion, isAdminUser, isConnected, type RemoteNodeView } from "./api";
 import { swallow } from "./log";
 import { PopupMenu, type MenuEntry } from "./Menu";
@@ -20,6 +20,9 @@ import {
 const openMission = (id: string) => window.dispatchEvent(new CustomEvent("orb:open-page", { detail: `m:${id}` }));
 
 /** TTL choices up to the budget's maximum, always including the default. */
+/** The Colab account pool loads only when an operator opens it. */
+const ColabAccounts = lazy(() => import("./ColabAccounts").then(m => ({ default: m.ColabAccounts })));
+
 export function ttlChoices(defaultMinutes: number, maxMinutes: number): number[] {
   const set = new Set([15, 30, 60, 120, 240, 480, 720, 1440, defaultMinutes, maxMinutes].filter(m => m > 0 && m <= maxMinutes));
   return [...set].sort((a, b) => a - b);
@@ -215,6 +218,7 @@ export function MachineProvidersCard(p: { providers?: readonly ManagedProviderIn
   const [busyProvider, setBusyProvider] = createSignal<string | null>(null);
   const [err, setErr] = createSignal<{ message: string; retry?: () => void } | null>(null);
   const [editing, setEditing] = createSignal<ManagedProviderInfo | null>(null);
+  const [accountsOpen, setAccountsOpen] = createSignal(false);
   const [localOverrides, setLocalOverrides] = createSignal<ReadonlyMap<string, ManagedProviderInfo>>(new Map());
 
   const loadStandalone = async () => {
@@ -332,6 +336,10 @@ export function MachineProvidersCard(p: { providers?: readonly ManagedProviderIn
                     disabled={busyProvider() === id}
                     onClick={() => void toggle(pr(), true)}
                   />
+                  <Show when={id === "colab" && pr().configured}>
+                    <button type="button" class="s-btn sm quiet" aria-expanded={accountsOpen()} aria-label="Google Colab accounts"
+                      onClick={() => setAccountsOpen(v => !v)}>Accounts</button>
+                  </Show>
                   <button
                     type="button"
                     class="s-btn sm quiet"
@@ -342,6 +350,9 @@ export function MachineProvidersCard(p: { providers?: readonly ManagedProviderIn
                   </button>
                 </Show>
               </div>
+              <Show when={id === "colab" && isAdminUser() && pr().configured && accountsOpen()}>
+                <Suspense><ColabAccounts /></Suspense>
+              </Show>
             </div>
           </Show>;
         }}</For>

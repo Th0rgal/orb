@@ -27,6 +27,7 @@ import OrbCore.NodeLiveness
 import OrbCore.ManagedProvisioning
 import OrbCore.ManagedTtl
 import OrbCore.ManagedSnapshotCatalog
+import OrbCore.ManagedColabAccounts
 import OrbCore.R7Core
 import OrbCore.LegacyHydrate
 import OrbCore.NodeRelease
@@ -1893,6 +1894,14 @@ def dispatchRemoteFleetAndRelayRoutes?
       match ← loadManagedProviderCatalog mc store.rootDir fleet isAdmin prefs (providerOverride?.map Prod.fst) with
       | .error error => return some (jsonErr 503 error)
       | .ok catalog => return some (jsonResp 200 catalog)
+
+    -- The Google accounts behind Colab (`ManagedColabAccounts`): the operator's pool.
+    if segs.take 5 == ["api", "managed-machines", "providers", "colab", "accounts"] then
+      if !isAdmin then return some (jsonErr 403 "admin_required")
+      let jv := (OrbBin.Json.parse ((String.fromUTF8? bodyBytes).getD "{}")).toOption.getD (.obj #[])
+      match ← ManagedColabAccounts.handle? mc store.rootDir method (segs.drop 5) jv nowEpochSec with
+      | some (status, body) => return some (jsonResp status body)
+      | none => return some (jsonErr 404 "not_found")
 
     if method == "PUT" && segs.length == 4 && segs[2]? == some "providers" then
       if !isAdmin then return some (jsonErr 403 "admin_required")
