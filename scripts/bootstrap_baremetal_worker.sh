@@ -63,11 +63,20 @@ apt-get update -qq
 apt-get install -y --no-install-recommends \
   ca-certificates curl git jq lsof mdadm nftables rsync sqlite3 wireguard-tools xz-utils zstd build-essential pkg-config
 
-# Ubuntu 26.04 LTS ships /etc/apparmor.d/wg which denies /etc/lean-mesh/wg-leanmesh0.conf unless allowed locally
+# Ubuntu 26.04 LTS ships /etc/apparmor.d/wg, which lets `wg` read only /etc/wireguard/**.
+# Allow the files Orb hands to `wg`: the lean-mesh config, and the MacBook tether keys that
+# orb-privd stages in /dev/shm/orb-mac-tether-<lease>/ (`wg set wg-macmesh0 private-key …`;
+# without this rule activation fails with "fopen: Permission denied", seen on nippur 1 Dec 2026).
 if [ -d /etc/apparmor.d ]; then
   install -d -m 0755 /etc/apparmor.d/local
-  if ! grep -qF "/etc/lean-mesh/wg-leanmesh0.conf" /etc/apparmor.d/local/wg 2>/dev/null; then
-    echo "/etc/lean-mesh/wg-leanmesh0.conf r," >> /etc/apparmor.d/local/wg
+  aa_changed=0
+  for rule in "/etc/lean-mesh/wg-leanmesh0.conf r," "/dev/shm/orb-mac-tether-*/ r," "/dev/shm/orb-mac-tether-*/* r,"; do
+    if ! grep -qxF "$rule" /etc/apparmor.d/local/wg 2>/dev/null; then
+      echo "$rule" >> /etc/apparmor.d/local/wg
+      aa_changed=1
+    fi
+  done
+  if [ "$aa_changed" = 1 ] && [ -f /etc/apparmor.d/wg ]; then
     apparmor_parser -r /etc/apparmor.d/wg 2>/dev/null || true
   fi
 fi
