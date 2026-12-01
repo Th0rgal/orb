@@ -199,27 +199,6 @@ private def parseQueryMap (rawTarget : String) : Array (String × String) := Id.
 private def qParam? (qMap : Array (String × String)) (key : String) : Option String :=
   (qMap.find? (fun (k, _) => k == key)).map Prod.snd
 
-private def trimQuotes (s : String) : String :=
-  let t := s.trimAscii.toString
-  if t.length >= 2 && ((t.startsWith "\"" && t.endsWith "\"") || (t.startsWith "'" && t.endsWith "'")) then
-    ((t.drop 1).dropEnd 1).toString
-  else
-    t
-
-private def parseEnvFile (raw : String) : Array (String × String) := Id.run do
-  let mut out : Array (String × String) := #[]
-  for line in raw.splitOn "\n" do
-    let t := line.trimAscii.toString
-    if !t.isEmpty && !t.startsWith "#" then
-      let body := if t.startsWith "export " then (t.drop 7).toString.trimAscii.toString else t
-      match body.splitOn "=" with
-      | [] | [_] => pure ()
-      | k :: vs =>
-        let key := k.trimAscii.toString
-        let val := trimQuotes (String.intercalate "=" vs)
-        if !key.isEmpty then out := out.push (key, val)
-  return out
-
 private def isHermeticTestMode : IO Bool := do
   match ← IO.getEnv "ORB_HERMETIC_TEST" with
   | some v =>
@@ -230,19 +209,16 @@ private def isHermeticTestMode : IO Bool := do
 /-- Sidecar base URL used by hermetic tests that set no `CLI_PROXY_API_BASE_URL`: a closed loopback port. -/
 def hermeticCliProxyBaseUrl : String := "http://127.0.0.1:1"
 
-def lookupEnvWithFiles? (key : String) : IO (Option String) := do
-  if let some v ← IO.getEnv key then
+/-- A setting of this Core instance: its own process environment, trimmed, `none` when unset or
+    empty. Never an env file: systemd already loads this instance's files (`core.env` plus
+    `prod.env` or `dev.env`), and the legacy `/etc/open_agent/open_agent.env` belongs to prod.
+    Reading it handed dev prod's router URL on 30 Nov 2026 (401 for every node turn). -/
+def lookupInstanceEnv? (key : String) : IO (Option String) := do
+  match ← IO.getEnv key with
+  | some v =>
     let tv := v.trimAscii.toString
-    if !tv.isEmpty then return some tv
-  if ← isHermeticTestMode then
-    return none
-  for p in #["/etc/sandboxed-sh/cli-proxy-management.env", "/etc/open_agent/open_agent.env", "/etc/sandboxed-sh/cloud-agents-prod.env"] do
-    let fp := System.FilePath.mk p
-    if (← fp.pathExists) then
-      if let some raw ← (try some <$> IO.FS.readFile fp catch _ => pure none) then
-        if let some (_, v) := (parseEnvFile raw).find? (fun (ek, _) => ek == key) then
-          if !v.isEmpty then return some v
-  return none
+    return if tv.isEmpty then none else some tv
+  | none => return none
 
 /-! ## Cached Antigravity Models (`300s` TTL) -/
 
@@ -271,7 +247,7 @@ def getCachedAntigravityModels (hub : ProviderRuntimeHub) (force : Bool := false
 
 def resolveCliProxyBaseUrl : IO String := do
   for k in #["CLAUDE_CODE_PROXY_BASE_URL", "CLI_PROXY_API_BASE_URL", "CLIPROXY_API_BASE_URL", "CLIPROXY_BASE_URL"] do
-    if let some v ← lookupEnvWithFiles? k then
+    if let some v ← lookupInstanceEnv? k then
       let stripped := if v.endsWith "/v1" then (v.dropEnd 3).toString else if v.endsWith "/v1/" then (v.dropEnd 4).toString else v
       return stripped
   -- In hermetic tests the default must never reach a real sidecar. `orb-deploy` runs the suite on
@@ -283,15 +259,12 @@ def resolveCliProxyBaseUrl : IO String := do
   return "http://127.0.0.1:8317"
 
 def resolveCliProxyMgmtKey? : IO (Option String) :=
-  lookupEnvWithFiles? "CLI_PROXY_MANAGEMENT_KEY"
+  lookupInstanceEnv? "CLI_PROXY_MANAGEMENT_KEY"
 
 def candidateCliProxyAuthDirs : IO (Array String) := do
-  if let some explicitEnvDir ← IO.getEnv "CLI_PROXY_AUTH_DIR" then
-    let clean := explicitEnvDir.trimAscii.toString
-    if !clean.isEmpty then return #[clean]
+  if let some explicitEnvDir ← lookupInstanceEnv? "CLI_PROXY_AUTH_DIR" then
+    return #[explicitEnvDir]
   let mut dirs : Array String := #[]
-  if let some envDir ← lookupEnvWithFiles? "CLI_PROXY_AUTH_DIR" then
-    if !envDir.isEmpty then dirs := dirs.push envDir
   if ← isHermeticTestMode then
     return dirs
   if !dirs.contains "/var/lib/cli-proxy-api" then
@@ -721,7 +694,7 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
 
     let metaInfo := lookupProviderMeta p.providerType
     let envKeyVal ← match metaInfo.envVar? with
-      | some ev => if memberAdded then pure "" else pure ((← lookupEnvWithFiles? ev).getD "")
+      | some ev => if memberAdded then pure "" else pure ((← lookupInstanceEnv? ev).getD "")
       | none => pure ""
     let effApiKey := if !plainKey.isEmpty && plainKey != "cli-proxy-managed" then plainKey else envKeyVal
     let hasApiKey := !effApiKey.isEmpty
