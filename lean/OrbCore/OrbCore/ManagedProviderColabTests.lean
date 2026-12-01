@@ -103,6 +103,18 @@ def run : IO Unit := do
     sent.fieldNat? "assign_timeout_secs" == some 180 && sent.fieldNat? "total_timeout_secs" == some 210 &&
     (← apiRequests.get).back!.timeoutMs == 330000)
     "create by name with the accelerator list; no tunnel yet is not ready"
+  let errBody (text : String) : JVal := .obj #[("error", .str text)]
+  check (colabSpawnError 503 (errBody "no usable Colab account (all cooling down or need login): see GET /v1/accounts") ==
+      { status := 422, code := "colab_no_usable_account" } &&
+    colabSpawnError 503 (errBody "every account failed: [a@x: runtime creation DEADLINE_EXCEEDED after 69s (T4)]") ==
+      { status := 503, code := "colab_no_runtime_available" } &&
+    colabSpawnError 503 (errBody "every account failed: [a@x: create runtime: HTTP 429: QUOTA_EXCEEDED_GPU]") ==
+      { status := 503, code := "colab_accounts_out_of_quota" } &&
+    colabSpawnError 503 (errBody "every account failed: [a@x: boom]") == { status := 503, code := "colab_all_accounts_failed" } &&
+    colabSpawnError 503 (errBody "every account failed: [a@x: accelerator H100 is not eligible on this account; eligible: [T4/STANDARD]]") ==
+      { status := 503, code := "colab_accelerator_ineligible" } &&
+    colabSpawnError 502 (errBody "anything") == { status := 502, code := "provider_http_error" })
+    "a refused create names its cause without the pool's account text; only 'no usable account' is definitive"
   let .ok auto := colabSpawnBody { spec with size := "colab-auto" } | throw (IO.userError "auto body")
   check ((auto.fieldArr? "accelerator").map (·.filterMap JVal.asStr?) == some #["H100", "A100", "L4", "T4"]) "auto order, GPUs only"
 
