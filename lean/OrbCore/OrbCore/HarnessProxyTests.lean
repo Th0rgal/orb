@@ -69,7 +69,7 @@ def run : IO Unit := do
       let modelsRaw ← IO.FS.readFile s!"{dir}/models.json"
       let models := ((OrbBin.Json.parse modelsRaw).toOption.getD .null).fieldOrNull "providers" |>.fieldOrNull "orb"
       let ids := ((models.fieldArr? "models").getD #[]).filterMap (·.fieldStr? "id")
-      check (models.fieldStr? "baseUrl" == some s!"{base}/v1" && models.fieldStr? "apiKey" == some "SANDBOXED_PROXY_API_KEY" &&
+      check (models.fieldStr? "baseUrl" == some s!"{base}/v1" && models.fieldStr? "apiKey" == some "!printenv SANDBOXED_PROXY_API_KEY" &&
           ids.contains "orbfault/fault-ok" && ids.contains "custom/x" && ids.contains "builtin/smart")
         s!"pi's models.json declares provider orb at Core's router with the mission's model and the catalog: {ids}"
       check ((modelsRaw.splitOn "tok\"").length == 1) "pi's models.json holds no proxy token"
