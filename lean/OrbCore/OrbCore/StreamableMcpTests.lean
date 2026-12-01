@@ -394,7 +394,7 @@ def run : IO Unit := do
       let orbProv := (piModelsJv.fieldOrNull "providers").fieldOrNull "orb"
       let orbModels := (orbProv.fieldArr? "models").getD #[]
       assertTrue "piModelsJson registers env-var apiKey and full routable catalog for mid-session set_model"
-        (orbProv.fieldStr? "apiKey" == some "SANDBOXED_PROXY_API_KEY" &&
+        (orbProv.fieldStr? "apiKey" == some "!printenv SANDBOXED_PROXY_API_KEY" &&
          orbProv.fieldStr? "baseUrl" == some "https://orbcore.thomas.md/v1" &&
          orbModels.any (fun m => m.fieldStr? "id" == some "builtin/smart") &&
          orbModels.any (fun m => m.fieldStr? "id" == some "anthropic/claude-opus-5-5") &&
