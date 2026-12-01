@@ -625,6 +625,7 @@ fun OrbProvidersSettingsPage(
     var oauthCallbackInput by remember { mutableStateOf("") }
     var oauthStatusMessage by remember { mutableStateOf<String?>(null) }
     var oauthLoading by remember { mutableStateOf(false) }
+    var oauthChecking by remember { mutableStateOf(false) }
     var oauthSessionId by remember { mutableStateOf<String?>(null) }
     var oauthUsesProxy by remember { mutableStateOf(false) }
 
@@ -765,11 +766,13 @@ fun OrbProvidersSettingsPage(
         return owner == "cli_proxy" || (owner.isEmpty() && providerType in OrbProviderLoginFlow.subscriptionTypes)
     }
 
-    fun finishOauth(pType: String) {
+    fun finishOauth(pType: String, message: String? = null) {
         oauthProviderType = null
         oauthReauthProvider = null
         oauthSessionId = null
-        statusBanner = "Connected $pType"
+        oauthChecking = false
+        // Core explains outcomes the user must act on, such as a reconnected account that stays turned off.
+        statusBanner = message?.takeIf { it != "Connected" } ?: "Connected $pType"
         scope.launch {
             loadProvidersAndUsage()
             core.refreshAll()
@@ -778,10 +781,16 @@ fun OrbProvidersSettingsPage(
 
     fun applyProxyState(pType: String, dict: OrbDict?) {
         when (OrbJSON.str(dict, "status")) {
-            "completed" -> finishOauth(pType)
+            "completed" -> finishOauth(pType, OrbJSON.str(dict, "message"))
             "failed" -> {
                 oauthSessionId = null
+                oauthChecking = false
                 oauthStatusMessage = OrbJSON.str(dict, "message") ?: "Sign-in failed. Close and try again."
+            }
+            // Core accepted the callback and is confirming the credential; polling ends it.
+            "completing" -> {
+                oauthChecking = true
+                oauthStatusMessage = OrbJSON.str(dict, "message") ?: "Callback received. Checking the new sign-in…"
             }
             else -> OrbJSON.str(dict, "auth_url")?.let { oauthAuthUrl = it }
         }
@@ -798,10 +807,12 @@ fun OrbProvidersSettingsPage(
         oauthSessionId = null
         oauthProviderType = null
         oauthReauthProvider = null
+        oauthChecking = false
     }
 
     fun startOauthFlow(providerType: String, existingProvider: OrbRow? = null) {
         oauthSessionId?.let { cancelOauthFlow() }
+        oauthChecking = false
         oauthProviderType = providerType
         oauthReauthProvider = existingProvider
         oauthAuthUrl = null
@@ -867,7 +878,7 @@ fun OrbProvidersSettingsPage(
         val existing = oauthReauthProvider
         val trimmed = oauthCallbackInput.trim()
         val sid = oauthSessionId
-        if (trimmed.isEmpty() && pType != "kimi") return
+        if (oauthChecking || (trimmed.isEmpty() && pType != "kimi")) return
         oauthLoading = true
         scope.launch {
             try {
@@ -1982,13 +1993,13 @@ fun OrbProvidersSettingsPage(
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .background(Color.White)
-                                            .orbPressClickable(enabled = !oauthLoading && (oauthCallbackInput.trim().isNotEmpty() || oauthProviderType == "kimi")) {
+                                            .orbPressClickable(enabled = !oauthLoading && !oauthChecking && (oauthCallbackInput.trim().isNotEmpty() || oauthProviderType == "kimi")) {
                                                 completeOauthCallback()
                                             }
                                             .padding(horizontal = 14.dp, vertical = 7.dp)
                                     ) {
                                         Text(
-                                            text = if (oauthLoading) "Connecting…" else "Complete sign-in",
+                                            text = if (oauthLoading) "Connecting…" else if (oauthChecking) "Checking…" else "Complete sign-in",
                                             color = Color.Black,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold
