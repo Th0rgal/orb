@@ -474,6 +474,16 @@ def statusOfPhase (phaseCode : UInt8) : String :=
   else if phaseCode == 2 then "stopped"
   else "destroyed"
 
+/-- Why a turn must not be sent to a managed machine in this phase, if it must
+    not. A stopped or destroyed machine has no node to poll the relay, so a job
+    sent there only waits for the relay timeout and then sits as an uncertain
+    dispatch (mission 641f4a08, 30 Nov 2026: a Colab T4 reported deleted at
+    09:24 got a new mission at 09:31). Refusing before the launch intent is
+    written keeps the refusal definitive. Provisioning machines stay allowed:
+    an auto-managed launch dispatches once its machine is ready. -/
+def managedDispatchRefusal? (machineId : String) (phaseCode : UInt8) : Option String :=
+  if phaseCode ≥ 2 then some s!"managed_machine_{statusOfPhase phaseCode}:{machineId}" else none
+
 def cell (row : Array String) (i : Nat) : String :=
   (row[i]?).getD ""
 
