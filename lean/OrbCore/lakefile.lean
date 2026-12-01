@@ -52,6 +52,7 @@ lean_lib «OrbCoreTests» where
     .one `OrbCore.CloudHttpAndWorkerTests,
     .one `OrbCore.ComputeRollupTests,
     .one `OrbCore.DevOperatorTests,
+    .one `OrbCore.SessionRefreshTests,
     .one `OrbCore.DevSpendingTests,
     .one `OrbCore.FileResourcesTests,
     .one `OrbCore.HarnessProxyTests,

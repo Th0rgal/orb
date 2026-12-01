@@ -17,6 +17,8 @@ import {
   getJwt,
   isAdminUser,
   isConnected,
+  isSessionExpired,
+  lastUsername,
   login,
   probeHealth,
   setApiUrl,
@@ -708,7 +710,7 @@ function LocalAgentsCard() {
 
 export function BackendTab(p: { standalone?: boolean } = {}) {
   const [url, setUrl] = createSignal(getApiUrl());
-  const [username, setUsername] = createSignal("");
+  const [username, setUsername] = createSignal(lastUsername());
   const [password, setPassword] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [githubBusy, setGithubBusy] = createSignal(false);
@@ -913,8 +915,12 @@ export function BackendTab(p: { standalone?: boolean } = {}) {
           </Row>
         </Show>
         <Row
-          title={isConnected() ? "Connected" : "Not connected"}
-          desc={notice() ?? (isConnected() ? `Signed in to ${getApiUrl()}.` : "Connect to enable live Machines, Inference and missions.")}
+          title={isConnected() ? "Connected" : isSessionExpired() ? "Session expired — sign in again" : "Not connected"}
+          desc={notice() ?? (isConnected()
+            ? `Signed in to ${getApiUrl()}.`
+            : isSessionExpired()
+              ? `Core ended your session on ${getApiUrl()}. Sign in again; your missions and settings are kept.`
+              : "Connect to enable live Machines, Inference and missions.")}
         >
           <Show
             when={isConnected()}

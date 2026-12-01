@@ -4360,7 +4360,7 @@ private fun rememberOrbCloudComposerState(
     onFallbackFromHermes: () -> Unit
 ): OrbCloudComposerState {
     val baseURL by core.baseURLFlow.collectAsState()
-    val token by core.tokenFlow.collectAsState()
+    val token by core.accountTokenFlow.collectAsState()
     val state = remember { OrbCloudComposerState() }
 
     LaunchedEffect(baseURL, token) {

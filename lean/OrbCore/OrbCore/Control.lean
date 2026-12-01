@@ -1508,6 +1508,17 @@ private def renderUserSummaryJson (u : UserRecord) (spentTodayCents : UInt64 := 
   let spentField := if includeSpent then s!",\"spent_today_cents\":{spentTodayCents}" else ""
   s!"\{\"id\":{jsonEscape u.id},\"username\":{jsonEscape u.username},\"role\":{jsonEscape u.role},\"unix_username\":{unixJson},\"daily_spend_cap_cents\":{capJson}{spentField}}"
 
+/-- A sign-in grant: a fresh 24 h access token, the refresh credential when there is one
+    (`docs/specs/session-refresh.md`) and the user summary. -/
+private def sessionGrantJson (secret : String) (u : UserRecord) (now : UInt64)
+    (refresh? : Option (String × UInt64)) : String :=
+  let exp := now + accessTokenTtlSec
+  let tok := mintSessionTokenV2 secret u.id u.role u.sessionEpoch exp
+  let rt := match refresh? with
+    | some (r, rexp) => s!",\"refresh_token\":{jsonEscape r},\"refresh_expires_at\":{rexp}"
+    | none => ""
+  s!"\{\"token\":{jsonEscape tok},\"exp\":{exp},\"expires_at\":{exp}{rt},\"user\":{renderUserSummaryJson u}}"
+
 /-- Minimal HTTP wire response builder with safe CORS & header sanitization. -/
 structure CoreHttpResponse where
   status      : Nat
@@ -4900,7 +4911,11 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     let user? := JsonTape.lookupString? tape "username"
     let supplied := (JsonTape.lookupString? tape "password").getD ""
     let sec := effectiveJwtSecret st.cfg
-    let exp := nowEpochSec + 86400
+    let client := (JsonTape.lookupString? tape "client").getD ""
+    -- A refresh session that cannot be stored degrades to a plain 24 h sign-in.
+    let grant (u : UserRecord) : IO String := do
+      let refresh? := (← createRefreshSession st.store u client nowEpochSec).toOption
+      return sessionGrantJson sec u nowEpochSec refresh?
     let dbUser? ←
       match user?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) with
       | some uname => getUserByUsername? st.store uname
@@ -4917,9 +4932,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         !u.passwordHash.trimAscii.isEmpty && u.passwordHash.trimAscii.toString != "dev-mode-placeholder"
       if hasAuthoritativeHash then
         if (← verifyPasswordPbkdf2 supplied u.passwordHash) || st.cfg.devMode then
-          let tok := mintSessionTokenV2 sec u.id u.role u.sessionEpoch exp
-          let uJson := renderUserSummaryJson u
-          return .ok (mkJson 200 s!"\{\"token\":{jsonEscape tok},\"exp\":{exp},\"expires_at\":{exp},\"user\":{uJson}}")
+          return .ok (mkJson 200 (← grant u))
         return .ok (mkJson 401 "{\"error\":\"invalid_credentials\"}")
       if !verifyLoginCredentials st.cfg (some u.username) supplied && !settingsPwdOk then
         return .ok (mkJson 401 "{\"error\":\"invalid_credentials\"}")
@@ -4928,11 +4941,26 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           discard <| execParamQuery st.store.missionsDb
             "UPDATE users SET password_hash=?2 WHERE id=?1 AND (password_hash='' OR password_hash='dev-mode-placeholder');"
             #[u.id, migratedHash]
-      let tok := mintSessionTokenV2 sec u.id u.role u.sessionEpoch exp
-      let uJson := renderUserSummaryJson u
-      return .ok (mkJson 200 s!"\{\"token\":{jsonEscape tok},\"exp\":{exp},\"expires_at\":{exp},\"user\":{uJson}}")
+      return .ok (mkJson 200 (← grant u))
     else
       return .ok (mkJson 401 "{\"error\":\"invalid_credentials\"}")
+
+  -- Renew a session with its refresh credential; no bearer is needed, so an expired access
+  -- token can be replaced (`docs/specs/session-refresh.md`). Any 401 here is final.
+  if req.method == "POST" && cleanPath == "/api/auth/refresh" then
+    let tape := JsonTape.indexJsonObject req.bodySlice
+    let supplied := ((JsonTape.lookupString? tape "refresh_token").getD "").trimAscii.toString
+    match ← rotateRefreshSession st.store supplied nowEpochSec with
+    | .error _ => return .ok (mkJson 503 "{\"error\":\"refresh_unavailable\"}")
+    | .ok (.inr code) => return .ok (mkJson 401 s!"\{\"error\":{jsonEscape code}}")
+    | .ok (.inl (u, next, nextExp)) =>
+      return .ok (mkJson 200 (sessionGrantJson (effectiveJwtSecret st.cfg) u nowEpochSec (some (next, nextExp))))
+
+  -- Sign-out revokes the client's refresh session. Always 200: it reveals nothing.
+  if req.method == "POST" && cleanPath == "/api/auth/logout" then
+    let tape := JsonTape.indexJsonObject req.bodySlice
+    revokeRefreshSession st.store ((JsonTape.lookupString? tape "refresh_token").getD "").trimAscii.toString nowEpochSec
+    return .ok (mkJson 200 "{\"ok\":true}")
 
   -- 3. WebSocket Upgrade Endpoints (`/api/console/ws`, `/api/monitoring/ws`, `/api/desktop/stream`, `/api/workspaces/:id/shell`)
   if req.method == "GET" && isWsUpgradePath cleanPath rawTarget then
@@ -5928,9 +5956,14 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     match ← resetUserPasswordRecord st.store caller.userId nextPwd s!"{nowEpochSec}" with
     | .error (code, msg) => return .ok (mkJson code s!"\{\"error\":{jsonEscape msg}}")
     | .ok updated =>
-      let exp := nowEpochSec + 86400
+      -- The epoch bump revoked every session of this user; this client gets a new one.
+      let refresh? := (← createRefreshSession st.store updated ((jv.fieldStr? "client").getD "") nowEpochSec).toOption
+      let exp := nowEpochSec + accessTokenTtlSec
       let tok := mintSessionTokenV2 (effectiveJwtSecret st.cfg) updated.id updated.role updated.sessionEpoch exp
-      return .ok (mkJson 200 s!"\{\"ok\":true,\"token\":{jsonEscape tok},\"exp\":{exp},\"expires_at\":{exp}}")
+      let rt := match refresh? with
+        | some (r, rexp) => s!",\"refresh_token\":{jsonEscape r},\"refresh_expires_at\":{rexp}"
+        | none => ""
+      return .ok (mkJson 200 s!"\{\"ok\":true,\"token\":{jsonEscape tok},\"exp\":{exp},\"expires_at\":{exp}{rt}}")
 
   if req.method == "GET" && cleanPath == "/api/users/directory" then
     match ← listUserDirectoryJson st.store caller.userId with

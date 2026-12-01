@@ -1780,7 +1780,7 @@ fun OrbInboxView(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var eventsVersion by remember { mutableIntStateOf(0) }
-    LaunchedEffect(core.baseURL, core.token, lifecycleOwner) {
+    LaunchedEffect(core.accountKey, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 OrbSharedInboxState.refresh()

@@ -214,6 +214,8 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS node_api_hangs(node_id TEXT PRIMARY KEY COLLATE NOCASE,incident_id TEXT NOT NULL,strikes INTEGER NOT NULL DEFAULT 1);" ++
   "CREATE TABLE IF NOT EXISTS missions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'awaiting_user', backend TEXT NOT NULL DEFAULT 'codex', model_override TEXT, model_effort TEXT, working_directory TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '', placement_revision INTEGER NOT NULL DEFAULT 0, parent_mission_id TEXT, created_at TEXT NOT NULL DEFAULT '', metadata_updated_at TEXT, short_description TEXT, github_pr TEXT, origin TEXT, origin_session_id TEXT, workspace_name TEXT, resumable INTEGER NOT NULL DEFAULT 0, requires_local_disk INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]', session_id TEXT, deferred_goal TEXT, goal_mode INTEGER NOT NULL DEFAULT 0, goal_objective TEXT NOT NULL DEFAULT '', workspace_id TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000', terminal_reason TEXT, updated_at TEXT NOT NULL DEFAULT '', opened_at TEXT, agent TEXT, config_profile TEXT, total_cost_cents INTEGER NOT NULL DEFAULT 0, history_json TEXT NOT NULL DEFAULT '[]', authority_mode TEXT NOT NULL DEFAULT 'writer' CHECK(authority_mode IN ('readonly','writer')), placement_kind TEXT NOT NULL DEFAULT 'managed', superseded_by_mission_id TEXT NOT NULL DEFAULT '', orphaned_at TEXT NOT NULL DEFAULT '', reserved_disk_gib INTEGER NOT NULL DEFAULT 0, state_revision INTEGER NOT NULL DEFAULT 1, owner_epoch INTEGER NOT NULL DEFAULT 1, run_generation INTEGER NOT NULL DEFAULT 1, node_boot_epoch INTEGER NOT NULL DEFAULT 1, track TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', owner_user_id TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','member')), unix_username TEXT UNIQUE, session_epoch INTEGER NOT NULL DEFAULT 1, disabled INTEGER NOT NULL DEFAULT 0, daily_spend_cap_cents INTEGER, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', password_seeded INTEGER NOT NULL DEFAULT 0);" ++
+  "CREATE TABLE IF NOT EXISTS auth_refresh_sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, session_epoch INTEGER NOT NULL, token_sha256 TEXT NOT NULL, prev_token_sha256 TEXT NOT NULL DEFAULT '', rotated_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, client TEXT NOT NULL DEFAULT '', revoked_at INTEGER NOT NULL DEFAULT 0);" ++
+  "CREATE INDEX IF NOT EXISTS idx_auth_refresh_sessions_user ON auth_refresh_sessions(user_id);" ++
   "CREATE TABLE IF NOT EXISTS mission_shares (mission_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'participant' CHECK(role IN ('participant')), granted_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (mission_id, user_id));" ++
   "CREATE INDEX IF NOT EXISTS idx_mission_shares_user ON mission_shares(user_id);" ++
   "CREATE TABLE IF NOT EXISTS user_provider_prefs (user_id TEXT NOT NULL, provider_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (user_id, provider_id));" ++
@@ -4610,6 +4612,121 @@ def resetUserPasswordRecord
   match res with
   | .ok _ => return .ok { cur with passwordHash := pwHash, sessionEpoch := nextEpoch, updatedAt := nowAt }
   | .error e => return .error (500, e)
+
+/-! ## Dashboard refresh sessions (`docs/specs/session-refresh.md`)
+
+A signed-in client holds a long-lived refresh credential `orb-rt-v1_<sessionId>_<secret>`
+next to its 24 h access token. Core stores only the credential's SHA-256, bound to the
+user and to the user's `session_epoch` at login, so a password change, reset, role change
+or disable (which bump the epoch) revokes every refresh session of that user. Each use
+rotates the credential; the previous one stays valid for `refreshGraceSec` so a client
+that lost the response can retry, and its later reuse revokes the session. -/
+
+/-- Lifetime of an `orb-jwt-v2` dashboard access token. -/
+def accessTokenTtlSec : UInt64 := 86400
+/-- Idle lifetime of a refresh session; every successful refresh renews it. -/
+def refreshIdleTtlSec : UInt64 := 2592000
+/-- How long the credential replaced by a rotation stays accepted. -/
+def refreshGraceSec : UInt64 := 300
+def refreshTokenPrefix : String := "orb-rt-v1_"
+
+private def isLowerHex (s : String) : Bool :=
+  s.toList.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+
+/-- The session id of a well-formed refresh credential (32 + 64 lowercase hex digits). -/
+def refreshSessionId? (token : String) : Option String :=
+  if !token.startsWith refreshTokenPrefix then none
+  else
+    match (token.drop refreshTokenPrefix.length).toString.splitOn "_" with
+    | [sid, secret] =>
+      if sid.length == 32 && secret.length == 64 && isLowerHex sid && isLowerHex secret then some sid else none
+    | _ => none
+
+private def refreshDigest (token : String) : String :=
+  bytesToHexLower (sha256Bytes token.toUTF8)
+
+private def mintRefreshCredential (sid? : Option String := none) : IO (Except String (String × String)) := do
+  let .ok idBytes ← OrbNetLeaf.Crypto.randBytes 16 | return .error "csprng_failed"
+  let .ok secret ← OrbNetLeaf.Crypto.randBytes 32 | return .error "csprng_failed"
+  let sid := sid?.getD (bytesToHexLower idBytes)
+  return .ok (sid, s!"{refreshTokenPrefix}{sid}_{bytesToHexLower secret}")
+
+/-- Open a refresh session for `u` at its current `session_epoch`; returns the credential
+    and its expiry. `client` is a short label (`desktop`, `android`, `web`). -/
+def createRefreshSession (st : CoreStore) (u : UserRecord) (client : String) (now : UInt64) :
+    IO (Except String (String × UInt64)) := do
+  if u.id.isEmpty then return .error "account_not_persisted"
+  let .ok (sid, token) ← mintRefreshCredential | return .error "csprng_failed"
+  let exp := now + refreshIdleTtlSec
+  let label := (client.toList.filter (fun c => c.isAlphanum || c == '-')).take 32
+  -- Drop sessions that can no longer be used; a revoked one is kept a day for diagnosis.
+  discard <| execParamQuery st.missionsDb
+    "DELETE FROM auth_refresh_sessions WHERE expires_at<=?1 OR (revoked_at>0 AND revoked_at+86400<=?1);" #[s!"{now}"]
+  let res ← execParamQuery st.missionsDb
+    ("INSERT INTO auth_refresh_sessions(id,user_id,session_epoch,token_sha256,prev_token_sha256,rotated_at," ++
+     "created_at,last_used_at,expires_at,client,revoked_at) VALUES(?1,?2,?3,?4,'',0,?5,?5,?6,?7,0);")
+    #[sid, u.id, s!"{u.sessionEpoch}", refreshDigest token, s!"{now}", s!"{exp}", String.ofList label]
+  return res.map fun _ => (token, exp)
+
+/-- Verify and rotate a refresh credential. `.ok (.inl (user, next, exp))` on success,
+    `.ok (.inr code)` when Core refuses it for good (`refresh_invalid`, `refresh_expired`,
+    `refresh_revoked`, `session_revoked`, `account_disabled`), `.error` when storage failed. -/
+def rotateRefreshSession (st : CoreStore) (token : String) (now : UInt64) :
+    IO (Except String (Sum (UserRecord × String × UInt64) String)) := do
+  let some sid := refreshSessionId? token | return .ok (.inr "refresh_invalid")
+  let .ok (_, next) ← mintRefreshCredential (some sid) | return .error "csprng_failed"
+  let digest := refreshDigest token
+  let same (a b : String) := !b.isEmpty && ctEqSlice (ByteSlice.ofString a) (ByteSlice.ofString b)
+  let decision : Except String (Sum (String × UInt64) String) ← withImmediateTx st.missionsDb do
+    let .ok rows ← execParamQueryUnlocked st.missionsDb
+        ("SELECT s.user_id,s.session_epoch,s.token_sha256,s.prev_token_sha256,s.rotated_at,s.expires_at," ++
+         "s.revoked_at,COALESCE(u.session_epoch,-1),COALESCE(u.disabled,0) FROM auth_refresh_sessions s " ++
+         "LEFT JOIN users u ON u.id=s.user_id WHERE s.id=?1;") #[sid]
+      | return .error "refresh_lookup_failed"
+    let some row := rows[1]? | return .ok (Sum.inr "refresh_invalid")
+    let field (i : Nat) : String := (row[i]?).getD ""
+    let num (i : Nat) : UInt64 := (((row[i]?).bind String.toNat?).getD 0).toUInt64
+    let isCurrent := same digest (field 2)
+    let isPrevious := same digest (field 3)
+    if !isCurrent && !isPrevious then return .ok (Sum.inr "refresh_invalid")
+    let revoke : IO (Except String Unit) := do
+      return (← execParamQueryUnlocked st.missionsDb
+        "UPDATE auth_refresh_sessions SET revoked_at=?2 WHERE id=?1 AND revoked_at=0;" #[sid, s!"{now}"]).map fun _ => ()
+    if num 6 != 0 then return .ok (Sum.inr "refresh_revoked")
+    if now ≥ num 5 then return .ok (Sum.inr "refresh_expired")
+    if isPrevious && !isCurrent && now ≥ num 4 + refreshGraceSec then
+      -- A replaced credential came back after the grace window: treat it as stolen.
+      let .ok () ← revoke | return .error "refresh_revoke_failed"
+      return .ok (Sum.inr "refresh_revoked")
+    if field 7 == "-1" || field 1 != field 7 then
+      let .ok () ← revoke | return .error "refresh_revoke_failed"
+      return .ok (Sum.inr "session_revoked")
+    if field 8 != "0" then return .ok (Sum.inr "account_disabled")
+    let exp := now + refreshIdleTtlSec
+    -- Rotating the current credential makes it the previous one; a retry with the
+    -- previous one inside the grace window replaces only the lost current one.
+    let (prev, rotatedAt) := if isCurrent then (field 2, now) else (field 3, num 4)
+    let .ok _ ← execParamQueryUnlocked st.missionsDb
+        ("UPDATE auth_refresh_sessions SET token_sha256=?2,prev_token_sha256=?3,rotated_at=?4," ++
+         "last_used_at=?5,expires_at=?6 WHERE id=?1;")
+        #[sid, refreshDigest next, prev, s!"{rotatedAt}", s!"{now}", s!"{exp}"]
+      | return .error "refresh_rotate_failed"
+    return .ok (Sum.inl (field 0, exp))
+  match decision with
+  | .error e => return .error e
+  | .ok (.inr code) => return .ok (.inr code)
+  | .ok (.inl (userId, exp)) =>
+    let some u ← getUserById? st userId | return .ok (.inr "session_revoked")
+    if u.disabled then return .ok (.inr "account_disabled")
+    return .ok (.inl (u, next, exp))
+
+/-- Revoke the refresh session a credential (current or previous) belongs to. -/
+def revokeRefreshSession (st : CoreStore) (token : String) (now : UInt64) : IO Unit := do
+  let some sid := refreshSessionId? token | return
+  let digest := refreshDigest token
+  discard <| execParamQuery st.missionsDb
+    ("UPDATE auth_refresh_sessions SET revoked_at=?3 WHERE id=?1 AND revoked_at=0 " ++
+     "AND (token_sha256=?2 OR prev_token_sha256=?2);") #[sid, digest, s!"{now}"]
 
 def deleteUserRecord
     (st : CoreStore) (callerUserId targetUserId : String) : IO (Except (Nat × String) Unit) := do

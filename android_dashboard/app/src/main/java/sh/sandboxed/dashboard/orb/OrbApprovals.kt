@@ -201,7 +201,7 @@ object OrbApprovalKey {
 
     private fun ensureOriginUnchanged(core: OrbCore, originBaseURL: String, originToken: String?) {
         if (originBaseURL.isEmpty()) throw OrbError("No server URL configured")
-        if (core.baseURLFlow.value.trim().trimEnd('/') != originBaseURL || core.token != originToken) {
+        if (core.baseURLFlow.value.trim().trimEnd('/') != originBaseURL || sessionIdentity(core.token) != sessionIdentity(originToken)) {
             throw OrbError(CONNECTION_CHANGED_ERROR)
         }
     }

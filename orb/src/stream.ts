@@ -1,5 +1,5 @@
 import {batch} from "solid-js";
-import { ApiError, InvalidApiResponseError, api, clearConnection, encodeWsJwtSubprotocol, getApiUrl, getJwt, getServerBuildHash, hashStringU64, connectionVersion, isAbortError, isTransientNetworkError, noteAbort, orderedApiCandidates, recordServerBuild, REQUEST_TIMEOUT_MS, RequestTimeoutError, sanitizeWsErrorText, transportFetch } from "./api";
+import { ApiError, InvalidApiResponseError, api, encodeWsJwtSubprotocol, recoverSessionAfter401, getApiUrl, getJwt, getServerBuildHash, hashStringU64, connectionVersion, isAbortError, isTransientNetworkError, noteAbort, orderedApiCandidates, recordServerBuild, REQUEST_TIMEOUT_MS, RequestTimeoutError, sanitizeWsErrorText, transportFetch } from "./api";
 import { log } from "./log";
 import { nativeInvoke } from "./native";
 import { requestDone, streamLoad, timed } from "./diagnostics";
@@ -96,7 +96,7 @@ export interface StreamEvent {
 
 async function apiRawOnce(
   path: string,
-  opts?: { priority?: RequestPriority; signal?: AbortSignal },
+  opts?: { priority?: RequestPriority; signal?: AbortSignal; retried?: boolean },
 ): Promise<Response> {
   const version = connectionVersion();
   const jwt = getJwt();
@@ -123,8 +123,9 @@ async function apiRawOnce(
   }
   if (connectionVersion() !== version) throw new Error("Connection changed");
   if (res.status === 401) {
-    clearConnection();
-    throw new Error("401 Unauthorized — reconnect in Settings → Account");
+    // Renew once and retry once; a refused renewal ends the session (docs/specs/session-refresh.md).
+    if (!opts?.retried && await recoverSessionAfter401(jwt)) return apiRawOnce(path, { ...opts, retried: true });
+    throw new ApiError(401, (await res.text().catch(() => "")).trim() || "Unauthorized");
   }
   if (!res.ok) throw new ApiError(res.status, (await res.text().catch(() => "")).trim());
   return res;
@@ -1143,8 +1144,12 @@ export function streamMission(
         signal: controller.signal,
       });
       if (res.status === 401) {
-        // Token expired/revoked: reconnecting would loop forever.
-        clearConnection();
+        // Renew once and reconnect; if Core refused the renewal the session has ended,
+        // and reconnecting would loop forever.
+        if (await recoverSessionAfter401(jwt)) {
+          timer = setTimeout(() => void connect(), 0);
+          return;
+        }
         stopped = true;
         return;
       }

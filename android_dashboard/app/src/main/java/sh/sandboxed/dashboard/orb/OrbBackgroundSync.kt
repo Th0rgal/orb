@@ -751,7 +751,7 @@ object OrbWarmSyncCoordinator {
 
     private fun ensureScopeLocked(core: OrbCore) {
         activeCore = core
-        val scopeKey = "${core.baseURL.trim().trimEnd('/')}|${core.token.orEmpty()}"
+        val scopeKey = core.accountKey
         if (activeScopeKey == scopeKey) return
         activeScopeKey = scopeKey
         for (sub in warmSubs.values) sub.cancel()

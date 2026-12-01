@@ -11,6 +11,7 @@ import {
   getApiUrl,
   isAdminUser,
   isConnected,
+  lastUsername,
   refreshCurrentUser,
   resetCurrentUserState,
   setConnection,
@@ -141,16 +142,21 @@ export async function changeServerPassword(
   currentPassword: string | undefined,
   newPassword: string,
 ): Promise<void> {
-  const res = await api<{ ok?: boolean; token?: string } | undefined>("/api/auth/change-password", {
+  const res = await api<{ ok?: boolean; token?: string; refresh_token?: string } | undefined>("/api/auth/change-password", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       ...(currentPassword && currentPassword.trim() ? { current_password: currentPassword } : {}),
       new_password: newPassword,
+      client: nativeInvoke() ? "desktop" : "web",
     }),
   });
   if (res && typeof res.token === "string" && res.token.trim()) {
-    await setConnection(getApiUrl(), res.token.trim());
+    // The password change ended every session; this client continues with the new one.
+    await setConnection(getApiUrl(), res.token.trim(), {
+      refreshToken: res.refresh_token,
+      username: lastUsername() || undefined,
+    });
   }
 }
 
