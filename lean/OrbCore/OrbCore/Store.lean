@@ -5146,6 +5146,12 @@ def renderStoredMissionEventJson
       extraMetaPairs := extraMetaPairs.push ("sender_username", .str unmVal)
     if let some succ := jv.fieldBool? "success" then
       extraMetaPairs := extraMetaPairs.push ("success", .bool succ)
+    -- A failed turn's account reference (`RemoteDispatch.turnErrorPayload`) survives history reads.
+    if evType == "error" then
+      if let some codeVal := jv.fieldStr? "code" then
+        extraMetaPairs := extraMetaPairs.push ("code", .str codeVal)
+      if let some action@(.obj _) := jv.field? "account_action" then
+        extraMetaPairs := extraMetaPairs.push ("account_action", action)
     if let some (.obj mPairs) := jv.field? "metadata" then
       extraMetaPairs := extraMetaPairs ++ mPairs
   if let some maxP := maxPayload? then

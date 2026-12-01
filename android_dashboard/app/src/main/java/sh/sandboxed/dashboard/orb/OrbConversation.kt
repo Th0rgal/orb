@@ -666,6 +666,17 @@ fun OrbConversationPage(
     var events by remember(missionId) {
         mutableStateOf(if (missionId != null) OrbReadCache.readMemoryRows(eventsCacheKey) else emptyList())
     }
+    // "Verify with Google" on a turn Google refused pending verification (OrbAccountAction):
+    // shown only when Core lists the account in full to this viewer (its owner or an admin).
+    val accountAction = remember(events) { OrbAccountAction.latestTurn(events) }
+    var verifiableAccount by remember(missionId) { mutableStateOf<OrbDict?>(null) }
+    LaunchedEffect(accountAction, isAdmin) {
+        verifiableAccount = null
+        val action = accountAction ?: return@LaunchedEffect
+        val providers = runCatching { core.fetchRows("/api/ai/providers", "providers").map { it.raw } }.getOrNull()
+            ?: return@LaunchedEffect
+        verifiableAccount = OrbAccountAction.verifiableAccount(action, providers, isAdmin)
+    }
     // Streamed reply: deltas coalesce to one state change per frame (OrbStreamText.kt).
     val live = remember(missionId) { OrbLiveText(scope) }
     // False until the first history fetch for this mission settles, so an existing
@@ -2718,6 +2729,26 @@ fun OrbConversationPage(
                         onRetry = {
                             missionId?.let { scope.launch { loadHistory(it) } }
                         }
+                    )
+                }
+            }
+            val verifyAction = accountAction
+            val verifyAccount = verifiableAccount
+            if (!isLive && verifyAction != null && verifyAccount != null) {
+                item(key = "account_verification") {
+                    OrbAccountVerifyCard(
+                        onVerify = {
+                            scope.launch {
+                                val usage = runCatching {
+                                    core.fetchDict("/api/ai/providers/${core.encodeComponent(verifyAction.providerId)}/usage")
+                                }.getOrNull()
+                                val url = OrbAccountAction.verificationUrl(verifyAction, listOf(verifyAccount), usage, isAdmin)
+                                    ?: return@launch
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                    .onFailure { errorMessage = "Couldn’t open the browser." }
+                            }
+                        },
+                        onRetry = missionId?.let { id -> { queueFollowUp(id, OrbAccountAction.RETRY_PROMPT) } }
                     )
                 }
             }

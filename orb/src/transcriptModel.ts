@@ -9,13 +9,14 @@ import {
 } from "./orbKernel";
 import { projectTranscriptCounts } from "./clientCore";
 import { isTerminalOrStoppedStatus } from "./clientProjectionMerge";
+import { parseAccountAction, type AccountAction } from "./accountAction";
 import { isCancellationRequestedNotice, isGeneratedRemoteJobStatus, transientNoticeNodeId, type StreamEvent } from "./stream";
 
 export type StreamItem =
   | { kind: "user"; key: string; text: string; images?: DraftImage[]; messageId?: string; eventId?: string; sequence?: number; source?: string; senderUsername?: string; queued?: boolean; attached?: boolean; receipt?: boolean; /** Server time the message was stored (ISO), when known. */ at?: string }
   | { kind: "think"; key: string; text: string; done: boolean }
   | { kind: "text"; key: string; text: string; live: boolean; goalMarkedText?: string; eventId?: string; sequence?: number; /** When the turn this text closes completed (ISO), when known. */ at?: string; /** The producer's one bubble for a whole response (text_delta_latest), across tool boundaries: it holds the answer, never only narration. */ cumulative?: boolean }
-  | { kind: "error"; key: string; text: string; terminal?: boolean; cancelled?: boolean; title?: string }
+  | { kind: "error"; key: string; text: string; terminal?: boolean; cancelled?: boolean; title?: string; /** Account the owner must verify (Core's `account_action`). */ accountAction?: AccountAction }
   | {
       kind: "tool";
       key: string;
@@ -528,7 +529,7 @@ export class TranscriptReducer {
           if(matching.length>0){
             const keep=matching[0];
             const prev=this.items[keep] as Extract<StreamItem,{kind:"error"}>;
-            this.put(keep,{...nextError,key:prev.key});
+            this.put(keep,{...nextError,key:prev.key,...(prev.accountAction?{accountAction:prev.accountAction}:{})});
             for(let j=matching.length-1;j>=1;j--)this.removeAt(matching[j]);
           }else{
             this.items.push(nextError);
@@ -590,15 +591,17 @@ export class TranscriptReducer {
       }
       case "error": {
         const message = str(d.message);
+        const accountAction = parseAccountAction(d.account_action);
         this.close();
         const prev = this.items[this.items.length - 1];
         if (message.trim() && prev?.kind === "error" && similarErrorText(prev.text, message)) {
-          if (!prev.terminal && message.trim().length > prev.text.trim().length) {
-            this.put(this.items.length - 1, { ...prev, text: message });
+          const longer = !prev.terminal && message.trim().length > prev.text.trim().length;
+          if (longer || (accountAction && !prev.accountAction)) {
+            this.put(this.items.length - 1, { ...prev, ...(longer ? { text: message } : {}), ...(accountAction && !prev.accountAction ? { accountAction } : {}) });
           }
           return;
         }
-        this.items.push({ kind: "error", key: this.key("error"), text: message });
+        this.items.push({ kind: "error", key: this.key("error"), text: message, ...(accountAction ? { accountAction } : {}) });
         return;
       }
       case "mission_status_changed": {

@@ -5,7 +5,9 @@ import { verifyBundleBudget } from "../src/clientCore.ts";
 
 // 1151 (was 1150, master sat 21 bytes under it): +0.6 kB for the persistence guard that keeps
 // optimistic rows out of the sidebar cache (docs/specs/client-persistence.md, #2362).
-const BUDGET_KB = 1151;
+// 1153 (master sat at 1151): +1.1 kB for the transcript keeping a failed turn's account action
+// (docs/spec-cards/account-verification-action.md, #2382); its buttons and URL load lazily.
+const BUDGET_KB = 1153;
 const BUDGET_BYTES = BUDGET_KB * 1024;
 const LAZY = ["katex", "mermaid", "pdfjs-dist", "cytoscape"];
 const dist = path.resolve(process.argv[2] ?? "dist");
