@@ -483,66 +483,16 @@ private def ensureDurableJobsTableLocal (store : CoreStore) : IO Unit := do
      "wake_required INTEGER NOT NULL DEFAULT 0, wake_delivered_at TEXT, wake_suppressed_by TEXT, updated_at TEXT NOT NULL);")
     #[]
 
-/-- Default Orb Core routable model catalog exposed in Pi's `models.json` so mid-session
-    `set_model` can switch to any Orb routing chain or curated provider model without restart. -/
-private def defaultPiCatalogEntries : Array (String × String) := #[
-  ("builtin/smart", "Routing — Smart"),
-  ("builtin/fast", "Routing — Fast"),
-  ("builtin/research", "Routing — Research"),
-  ("builtin/best", "Routing — Best"),
-  ("anthropic/claude-opus-5-5", "Anthropic — Claude Opus 5.5"),
-  ("anthropic/claude-opus-5", "Anthropic — Claude Opus 5"),
-  ("anthropic/claude-fable-5-2", "Anthropic — Claude Fable 5.2"),
-  ("anthropic/claude-mythos-5-2", "Anthropic — Claude Mythos 5.2"),
-  ("anthropic/claude-sonnet-5-5", "Anthropic — Claude Sonnet 5.5"),
-  ("anthropic/claude-sonnet-4-6", "Anthropic — Claude Sonnet 4.6"),
-  ("openai/gpt-6.2-sol", "OpenAI — GPT-6.2 Sol"),
-  ("openai/gpt-6.1-sol", "OpenAI — GPT-6.1 Sol"),
-  ("openai/gpt-6-astra", "OpenAI — GPT-6 Astra"),
-  ("xai/grok-4.7", "xAI — Grok 4.7"),
-  ("muse/muse-wonder-1.0", "Meta Muse — Muse Wonder 1.0"),
-  ("muse/muse-ember-1.0", "Meta Muse — Muse Ember 1.0"),
-  ("muse/muse-spark-1.3-contributor", "Meta Muse — Muse Spark 1.3 Contributor"),
-  ("muse/muse-spark-1.3", "Meta Muse — Muse Spark 1.3")
-]
-
-/-- Render Pi's `models.json` exposing the full Orb Core routable catalog under provider `"orb"`.
-    Uses `"apiKey": "SANDBOXED_PROXY_API_KEY"` (environment variable indirection) so no literal
-    secret is ever written to `models.json` or passed via `argv`. -/
-def remotePiModelsJson (proxyBaseUrl : String) (extraModels : Array (String × String) := #[]) : String := Id.run do
-  let mut seen : Array String := #[]
-  let mut entries : Array JVal := #[]
-  let allPairs := defaultPiCatalogEntries ++ extraModels
-  for (rawId, rawLabel) in allPairs do
-    let cleanId := rawId.trimAscii.toString
-    if !cleanId.isEmpty && !seen.contains cleanId then
-      seen := seen.push cleanId
-      let low := cleanId.toLower
-      let ctxWindow : Nat :=
-        if (low.splitOn "claude-").length > 1 then 1000000
-        else if (low.splitOn "gpt-").length > 1 then 272000
-        else 200000
-      let lbl := if rawLabel.trimAscii.toString.isEmpty then cleanId else rawLabel.trimAscii.toString
-      entries := entries.push (.obj #[
-        ("id", .str cleanId),
-        ("name", .str lbl),
-        ("reasoning", .bool true),
-        ("input", .arr #[.str "text", .str "image"]),
-        ("contextWindow", .nat ctxWindow),
-        ("maxTokens", .nat 32000),
-        ("cost", .obj #[("input", .nat 0), ("output", .nat 0), ("cacheRead", .nat 0), ("cacheWrite", .nat 0)])
-      ])
-  return renderCompact (.obj #[
-    ("providers", .obj #[
-      ("orb", .obj #[
-        ("baseUrl", .str s!"{proxyBaseUrl}/v1"),
-        ("api", .str "openai-completions"),
-        ("apiKey", .str "SANDBOXED_PROXY_API_KEY"),
-        ("authHeader", .bool true),
-        ("models", .arr entries)
-      ])
-    ])
-  ])
+/-- Extra entries for Pi's `models.json` (`OrbBin.HarnessProxy.piModelsJson`) beyond its default
+    catalog: the mission's own model and every model the owner can route, so mid-session
+    `set_model` can reach any of them. Shared by node turns and Core-host turns. -/
+def piCatalogFor (store : CoreStore) (ownerUserId bootstrapAdminId modelKey : String) : IO (Array (String × String)) := do
+  let ownerAdmin := ownerUserId.isEmpty || ownerUserId == bootstrapAdminId
+  let mut extra : Array (String × String) := #[(modelKey, modelKey)]
+  for opt in ← configuredOpenCodeOptions store ownerUserId ownerAdmin do
+    if let some v := opt.fieldStr? "value" then
+      extra := extra.push (v, (opt.fieldStr? "label").getD v)
+  return extra
 
 /-- Embedded copy of `pi/orb-extension/index.ts` staged automatically on nodes that do not yet
     have `/opt/sandboxed-tools/pi-orb-extension/index.ts` pre-installed. -/
@@ -1217,14 +1167,8 @@ def prepareRemoteHarnessCommand
     let modelKey := normalizePiModelKey spec.modelOverride
     -- Gather the complete Orb Core routable model catalog (chains + curated + user-configured + current override)
     -- so mid-session `set_model` can switch to any model on the same persistent JSONL session.
-    let mut extraCatalog : Array (String × String) := #[(modelKey, modelKey)]
-    let ownerAdmin := spec.ownerUserId.isEmpty || spec.ownerUserId == bootstrapAdminId
-    let configuredOpts ← configuredOpenCodeOptions store spec.ownerUserId ownerAdmin
-    for opt in configuredOpts do
-      if let some v := opt.fieldStr? "value" then
-        let lbl := (opt.fieldStr? "label").getD v
-        extraCatalog := extraCatalog.push (v, lbl)
-    let modelsJson := remotePiModelsJson proxyBase extraCatalog
+    let extraCatalog ← piCatalogFor store spec.ownerUserId bootstrapAdminId modelKey
+    let modelsJson := OrbBin.HarnessProxy.piModelsJson proxyBase extraCatalog
     let modelsB64 := base64Encode modelsJson.toUTF8
     let extB64 := base64Encode embeddedPiOrbExtensionTs.toUTF8
     let effClean := modelEffort
