@@ -3265,7 +3265,17 @@ def dispatchResourcesAndSystemRoute
           publishControlEvent broadcastHub? "mission_status_changed" (renderCompact (.obj #[
             ("type", .str "mission_status_changed"), ("mission_id", .str mid), ("status", .str "active"), ("updated_at", .str nowIso)
           ])) (some mid)
-          let prompt := (reqJv.fieldStr? "prompt").getD ""
+          -- The computer starts a fresh harness session when it has none for this mission (a transfer
+          -- fork, a backend change): hand it the conversation so far, as Core-host and node turns do.
+          let rawPrompt := (reqJv.fieldStr? "prompt").getD ""
+          let freshSession := ((reqJv.fieldStr? "session_id").getD "").trimAscii.toString.isEmpty
+          let sideQuestion := match ← execParamQuery store.missionsDb
+              "SELECT COALESCE(tags,'[]') FROM missions WHERE id=?1 LIMIT 1;" #[mid] with
+            | .ok rows => (((rows[1]?.bind (·[0]?)).getD "").splitOn "\"side-question\"").length > 1
+            | .error _ => false
+          let prompt ← if freshSession && !sideQuestion && !rawPrompt.isEmpty then
+              buildFreshSessionTranscriptHandoff store mid rawPrompt
+            else pure rawPrompt
           return some (jsonResp 200 (.obj #[("run_id", .str runId), ("generation", JVal.nat gen), ("prompt", .str prompt)]))
         return some (jsonResp 200 (.obj #[("run_id", .str runId), ("generation", JVal.nat gen)]))
 
