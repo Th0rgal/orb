@@ -3088,6 +3088,8 @@ partial def submitRemoteMissionTurn
         | return .error s!"unknown remote node `{effTarget}`"
       let some mid ← resolveManagedMachineId? mc effTarget
         | return .error s!"unknown remote node `{effTarget}`"
+      if let some (_, slice) ← getManagedMachine? mc mid then
+        if let some refusal := managedDispatchRefusal? mid slice.phaseCode then return .error refusal
       let some (nid, ntok) ← getManagedNodeAuth? mc mid
         | return .error s!"managed node `{mid}` has no enrolled token"
       pure (nid, ntok)
