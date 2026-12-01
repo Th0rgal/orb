@@ -212,7 +212,7 @@ def run : IO Unit := do
        actVer.fieldStr? "destination_root" == some "/Users/thomas/orb/m1")
 
     let rAct ← dispatch "POST" s!"/api/control/missions/{midNode}/machine-transfer" adminHdrs
-      (renderCompact (.obj #[("op", .str "activate"), ("transfer_id", .str tid1)]))
+      (renderCompact (.obj #[("op", .str "activate"), ("transfer_id", .str tid1), ("client_label", .str " Linux computer\u0007")]))
     let .ok actDone := OrbBin.Json.parseBytes rAct.body | throw (IO.userError "parse actDone")
     assertTrue "activate transitions transfer to activated" (rAct.status == 200 && actDone.fieldStr? "phase" == some "activated")
 
@@ -227,6 +227,11 @@ def run : IO Unit := do
        cell mRows[1]! 2 == "/Users/thomas/orb/m1" &&
        cell mRows[1]! 3 == "claudecode" &&
        cell mRows[1]! 4 == "1")
+    -- Other devices name it by the label the receiving computer sent (1 Dec 2026 e2e: it was lost).
+    assertTrue "a move to a client records its device, its label and the client placement tag"
+      ((cell mRows[1]! 1 |>.splitOn "\"client-device-label:Linux computer\"").length == 2 &&
+       (cell mRows[1]! 1 |>.splitOn "\"client-device:macbook-thomas\"").length == 2 &&
+       (cell mRows[1]! 1 |>.splitOn "\"placement:client\"").length == 2)
 
     let rGetAfter ← dispatch "GET" s!"/api/control/missions/{midNode}/machine-transfer" adminHdrs ""
     let .ok viewAfter := OrbBin.Json.parseBytes rGetAfter.body | throw (IO.userError "parse viewAfter")

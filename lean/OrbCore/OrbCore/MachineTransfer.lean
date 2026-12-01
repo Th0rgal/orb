@@ -711,12 +711,17 @@ def handleMachineTransferPost
     let newEffort := ((actionJv.fieldStr? "effort").getD "").trimAscii.toString
     let oldTags := parseStringJsonArray info.tagsJson
     let cleanTags := oldTags.filter (fun t => !(t.startsWith "remote-node:") && !(t.startsWith "remote_node:") &&
-      !(t.startsWith "client-device:") && !(t.startsWith "client-device-label:"))
+      !(t.startsWith "client-device:") && !(t.startsWith "client-device-label:") && t != "placement:client")
     let (newPlaceKind, newTags) :=
       match destTarget with
       | .client cid =>
-        -- The device clients compare with their own machine id (`docs/client-placement-device.md`).
-        ("client", if cid.isEmpty || cid == "unknown" then cleanTags else cleanTags.push s!"client-device:{cid}")
+        -- The device clients compare with their own machine id, and the name the receiving client
+        -- gives itself, so other devices do not show "Another device" (`docs/client-placement-device.md`).
+        let withDevice := (cleanTags.push "placement:client") ++
+          (if cid.isEmpty || cid == "unknown" then #[] else #[s!"client-device:{cid}"])
+        ("client", match (jv.fieldStr? "client_label").bind clientDeviceLabelTag? with
+          | some label => withDevice.push label
+          | none => withDevice)
       | .core => ("core", cleanTags)
       | .node nid =>
         let pk := if nid.startsWith "managed-" then "managed_vm" else "remote"

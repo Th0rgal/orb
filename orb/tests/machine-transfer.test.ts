@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { copyTransfer, verifyTransfer, activateTransfer, type TransferAction } from "../src/machineTransfer";
 import { missionDestination } from "../src/missionLaunch";
+import { localBinding, restoreLocalBindings } from "../src/localAgents";
 const action: TransferAction = { id: "move", mission_id: "conversation", phase: "copying", source: { kind: "core" }, destination: { kind: "node", id: "spark" }, backend: "codex", created_at: "now", manifest: { bytes: 3, excluded: [".env"], files: [{ path: "é.bin", bytes: 3, sha256: "hash", executable: true }] } };
 afterEach(() => vi.restoreAllMocks());
 it("copies exact blocks, verifies before activation, and retains the mission identity", async () => {
@@ -130,4 +131,36 @@ it("skips client source workspace recheck when activating a light transfer", asy
   const moved = await activateTransfer(lightClient);
   expect(moved.id).toBe(lightClient.mission_id);
   expect(calls[0]).toEqual({ op: "activate", transfer_id: lightClient.id, client_source_verified: undefined });
+});
+it("forgets this computer's binding once the conversation moves to a node (1 Dec 2026 e2e)", async () => {
+  const host = window as unknown as { __TAURI_INTERNALS__?: { invoke: (...args: any[]) => Promise<unknown> }; __TAURI__?: unknown };
+  const previous = [host.__TAURI_INTERNALS__, host.__TAURI__] as const;
+  const stored: Record<string, unknown> = { conversation: { harness: "codex", bin: "/bin/codex", cwd: "/work" }, other: { harness: "codex", bin: "/bin/codex", cwd: "/other" } };
+  const sets: any[] = [];
+  host.__TAURI__ = { core: { Channel: class { onmessage = (_value: unknown) => {}; } } };
+  host.__TAURI_INTERNALS__ = {
+    invoke: async (cmd: string, args?: any) => {
+      if (cmd === "local_machine_identity") return "this-mac";
+      if (cmd === "local_bindings_subscribe") { args.onEvent.onmessage({ revision: 0, bindings: { ...stored } }); return 1; }
+      if (cmd === "local_binding_set") { sets.push(args); if (args.binding === null) delete stored[args.id]; else stored[args.id] = args.binding; return { revision: sets.length, bindings: { ...stored } }; }
+      if (cmd === "local_bindings_refresh") return { revision: sets.length, bindings: { ...stored } };
+      return null;
+    },
+  };
+  const moved: TransferAction = { ...action, light: true, phase: "verified", source: { kind: "client", id: "this-mac" }, destination: { kind: "node", id: "uruk" }, manifest: { bytes: 0, excluded: [], files: [] } };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    return new Response(JSON.stringify(body.op === "activate" ? { ...moved, phase: "activated" } : { id: moved.mission_id, placement_kind: "remote" }), { status: 200 });
+  });
+  try {
+    await restoreLocalBindings();
+    expect(localBinding("conversation")).toBeTruthy();
+    await activateTransfer(moved);
+    expect(localBinding("conversation")).toBeFalsy();
+    expect(localBinding("other")).toBeTruthy();
+    expect(sets).toEqual([{ id: "conversation", binding: null }]);
+  } finally {
+    window.dispatchEvent(new Event("pagehide"));
+    [host.__TAURI_INTERNALS__, host.__TAURI__] = previous as [any, any];
+  }
 });
