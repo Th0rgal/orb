@@ -713,8 +713,28 @@ structure PreparedRemoteCommand where
   antigravityAccountId? : Option String := none
   antigravityOauthFile? : Option String := none
 
+/-- The public API and router origins a node turn calls back, both from one source: this
+    process's environment when it names either, else the legacy env files `lookupEnvWithFiles?`
+    reads. Never one from each: on 30 Nov 2026 dev Core had `SANDBOXED_PUBLIC_URL` in its
+    environment but no router URL, took prod's `SANDBOXED_PROXY_PUBLIC_URL` from
+    `/etc/open_agent/open_agent.env`, and sent its node turns to prod's router, which refused
+    dev's mission tokens (`401 unauthorized_proxy`). An empty router origin means the API one. -/
+def callbackOrigins (procApi procProxy fileApi fileProxy : String) : String × String :=
+  if !procApi.isEmpty || !procProxy.isEmpty then (procApi, procProxy) else (fileApi, fileProxy)
+
 def resolveRemoteCallbackUrls (sup : RemoteJobSupervisor) (targetNodeId : String) : IO (String × String) := do
-  let pubApiRaw := trimTrailingSlashes ((← lookupEnvWithFiles? "SANDBOXED_PUBLIC_URL").getD "")
+  let procEnv := fun (k : String) => do
+    pure (trimTrailingSlashes (((← IO.getEnv k).getD "").trimAscii.toString))
+  let fileEnv := fun (k : String) => do
+    pure (trimTrailingSlashes ((← lookupEnvWithFiles? k).getD ""))
+  let procApi ← procEnv "SANDBOXED_PUBLIC_URL"
+  let procProxy ← procEnv "SANDBOXED_PROXY_PUBLIC_URL"
+  let (pubApiRaw, pubProxyRaw) ←
+    if !procApi.isEmpty || !procProxy.isEmpty then pure (callbackOrigins procApi procProxy "" "")
+    else do
+      let fileApi ← fileEnv "SANDBOXED_PUBLIC_URL"
+      let fileProxy ← fileEnv "SANDBOXED_PROXY_PUBLIC_URL"
+      pure (callbackOrigins "" "" fileApi fileProxy)
   let apiBase ←
     if !pubApiRaw.isEmpty then
       pure pubApiRaw
@@ -725,7 +745,6 @@ def resolveRemoteCallbackUrls (sup : RemoteJobSupervisor) (targetNodeId : String
         pure s!"http://127.0.0.1:{bPort}"
       else
         pure ""
-  let pubProxyRaw := trimTrailingSlashes ((← lookupEnvWithFiles? "SANDBOXED_PROXY_PUBLIC_URL").getD "")
   let proxyBase := if !pubProxyRaw.isEmpty then pubProxyRaw else apiBase
   return (apiBase, proxyBase)
 

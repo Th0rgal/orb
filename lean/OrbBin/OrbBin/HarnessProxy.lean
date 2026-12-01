@@ -255,7 +255,11 @@ Google token and sends the call through that account's route (its VPN exit, or D
 Core). The Google login never leaves Core. See `docs/ANTIGRAVITY.md` ("Local missions on Core
 accounts"). -/
 
-/-- The launcher, run as `python3 -I -c <launcher> <agy> <agy arguments…>`. -/
+/-- The launcher, run as `python3 -I -c <launcher> <agy> <agy arguments…>`.
+    Lake does not rebuild this module when only the `.py` changes, so an incremental build can
+    embed an old launcher: `orb-locald-test` compares this string with the file in the
+    repository (`core_accounts_antigravity_launcher_matches_source`). Launcher revision:
+    2026-11-30, no desktop keyring (D-Bus, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`). -/
 def antigravityRelayLauncher : String := include_str "antigravity_native_launch.py"
 
 /-- Setup for one Antigravity turn on a Core grant: `python` runs the launcher, which starts
