@@ -100,8 +100,8 @@ def run : IO Unit := do
   let sent := ((← apiRequests.get).back!.body.getD .null)
   check (created.providerId == notebookId && !provider.isReady created.state &&
     (sent.fieldArr? "accelerator").map (·.size) == some 1 && sent.fieldBool? "worker" == some true &&
-    sent.fieldNat? "assign_timeout_secs" == some 180 && sent.fieldNat? "total_timeout_secs" == some 210 &&
-    (← apiRequests.get).back!.timeoutMs == 330000)
+    sent.fieldNat? "assign_timeout_secs" == some 180 && sent.fieldNat? "total_timeout_secs" == some 420 &&
+    (← apiRequests.get).back!.timeoutMs == 540000)
     "create by name with the accelerator list; no tunnel yet is not ready"
   let .ok auto := colabSpawnBody { spec with size := "colab-auto" } | throw (IO.userError "auto body")
   check ((auto.fieldArr? "accelerator").map (·.filterMap JVal.asStr?) == some #["H100", "A100", "L4", "T4"]) "auto order, GPUs only"
@@ -162,9 +162,13 @@ def run : IO Unit := do
   check ((← observe spec).status == .available && (← apiRequests.get).size == 3) "cached within 30 s"
   check ((← observe { spec with size := "h100" }).status == .saturated) "requested accelerator not eligible"
   check (colabAssignTimeoutSecs 1 == 180 && colabAssignTimeoutSecs 4 == 105 &&
-    colabTotalTimeoutSecs 1 == 210 && colabTotalTimeoutSecs 4 == 420 &&
-    colabTotalTimeoutSecs 4 + 120 < 900)
+    colabTotalTimeoutSecs 1 == 420 && colabTotalTimeoutSecs 4 == 420 &&
+    colabTotalTimeoutSecs 1 + 120 < 900)
     "the whole create call fits inside the readiness deadline"
+  -- colab-api gives each attempt `total / (usable accounts × candidates)`, capped
+  -- by the per-candidate timeout: three accounts and one T4 get 140 s each, not 70.
+  check (min (colabAssignTimeoutSecs 1) (colabTotalTimeoutSecs 1 / 3) == 140)
+    "a one-accelerator size keeps a usable wait per account"
   eligible.set #["T4"]
   clock.set 31000
   check ((← observe spec).status == .degraded) "only T4 eligible degrades"
