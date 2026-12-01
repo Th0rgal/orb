@@ -60,17 +60,17 @@ For every remote or proxied Pi mission, OrbCore stages a per-mission `PI_CODING_
 | `turbo-lean mcp` | `uruk` | Verified (`executable-reproduced`) | JSON-RPC 2.0 `initialize` → `turbo-lean-mcp 0.5.0`; `tools/list` returns 6 tools: `turbo_agent_step`, `turbo_check_decl`, `turbo_fast_check`, `turbo_audit_spec`, `turbo_pr_verify`, `turbo_cluster_status` |
 | Node / Bun runtime | `uruk` | Verified (`executable-reproduced`) | `node v22.21.0`, `npm 10.9.4`, `bun 1.3.5` |
 | `pi` (`@mariozechner/pi-coding-agent`) | `uruk` | Not yet globally installed in `/usr/local/bin/pi`; npm package `0.73.1` verified (`executable-reproduced`) | Tested locally in isolated npm install (`pi --version` → `0.73.1`, `--mode rpc`, `--session`, `--extension`, `--model`, `--thinking`, `PI_CODING_AGENT_DIR`) |
-| `ashur`, `dgx-spark` | fleet | Pending operator rollout (`blocked`: coding-only mission has no fleet SSH keys) | Provision via `scripts/update-node-harnesses.py --only pi` and verify `turbo-lean mcp` handshake below |
+| `ashur`, `dgx-spark` | fleet | Pending operator rollout (`blocked`: coding-only mission has no fleet SSH keys) | Installed by the node's AutoUpdate from Core's CLI bundle (pi 1.7.0, [FLEET_HARNESSES.md](../FLEET_HARNESSES.md)); verify the `turbo-lean mcp` handshake below |
 
 ### Fleet rollout & verification commands (`uruk`, `ashur`, `dgx-spark`)
 
-1. **Install/reconcile standalone `pi` (`1.7.0` or latest) via the fleet harness updater (as root):**
-   ```bash
-   install -m 755 scripts/update-node-harnesses.py /usr/local/sbin/update-node-harnesses
-   install -m 755 scripts/orb-update-harness.py /usr/local/sbin/orb-update-harness
-   python3 /usr/local/sbin/update-node-harnesses --only pi --version 1.7.0
-   ```
-   This downloads and SHA-256-verifies the official standalone `earendil-works/pi` Linux release (`pi-linux-x64.tar.gz` or `pi-linux-arm64.tar.gz`) into `/opt/sandboxed-tools/pi/1.7.0/`, probes `pi --version` and `pi --help` (`--mode`, `--session`, `--extension`, `--model`) as `sandboxed-node`, and atomically swaps `/usr/local/bin/pi` (zero npm dependency).
+1. **`pi` comes from the node's AutoUpdate.** Core's CLI bundle pins Pi (1.7.0, the official
+   `earendil-works/pi` release with its sha256). Each node installs it into
+   `/opt/sandboxed-tools/pi/<version>/` as its own user when idle; see
+   [FLEET_HARNESSES.md](../FLEET_HARNESSES.md). If a node reports `pi is not installed on this
+   node` (exit 127), check that it appears in Core's `node_update_status.json` with the current
+   `cli_bundle_version`. The root `update-node-harnesses --only pi` route is retired; it left
+   root-owned directories that blocked AutoUpdate.
 
 2. **Install/stage the Orb Pi extension on each node:**
    ```bash
