@@ -269,7 +269,7 @@ PY
   }
   trap rollout_exit EXIT
   for dst in /usr/local/bin/{orb-core,orb-core-dev,sandboxed-node,sandboxed-mcp} \
-      /usr/local/sbin/{orb-privd,orb-monitor,orb-sidecar-guard,orb-dev-autodeploy} \
+      /usr/local/sbin/{orb-privd,orb-monitor,orb-sidecar-guard,orb-dev-autodeploy,orb-deploy-canary,devapi} \
       /usr/local/lib/orb/orb-node-provision.sh /usr/local/libexec/{orb-env,env-migration.json} \
       "$GUEST_NODE" \
       /etc/systemd/system/sandboxed-sh-{dev,prod}.service.d/{30-build,31-catalog}.conf \
@@ -365,6 +365,8 @@ OPS_TARGETS=(
   "/usr/local/sbin/orb-monitor:755:$TREE/scripts/ops/orb-monitor"
   "/usr/local/sbin/orb-sidecar-guard:755:$TREE/scripts/ops/orb-sidecar-guard"
   "/usr/local/sbin/orb-dev-autodeploy:755:$TREE/scripts/ops/orb-dev-autodeploy"
+  "/usr/local/sbin/orb-deploy-canary:755:$TREE/scripts/ops/orb-deploy-canary"
+  "/usr/local/sbin/devapi:755:$TREE/scripts/ops/devapi"
   "/usr/local/libexec/orb-env:755:$TREE/scripts/ops/orb-env"
   "/usr/local/libexec/env-migration.json:644:$TREE/scripts/ops/env-migration.json"
 )

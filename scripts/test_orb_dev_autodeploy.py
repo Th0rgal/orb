@@ -333,6 +333,8 @@ class DeployGateTests(unittest.TestCase):
             "scripts/ops/orb-monitor": "new-orb-monitor\n",
             "scripts/ops/orb-sidecar-guard": "new-orb-sidecar-guard\n",
             "scripts/ops/orb-dev-autodeploy": "new-orb-dev-autodeploy\n",
+            "scripts/ops/orb-deploy-canary": "new-orb-deploy-canary\n",
+            "scripts/ops/devapi": "new-devapi\n",
             "scripts/ops/orb-env": "new-orb-env\n",
             "scripts/ops/orb-deploy": "new-orb-deploy\n",
             "scripts/ops/env-migration.json": '{"new": true}\n',
@@ -520,6 +522,8 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
             "usr/local/sbin/orb-monitor": ("old-orb-monitor\n", 0o755),
             "usr/local/sbin/orb-sidecar-guard": ("old-orb-sidecar-guard\n", 0o755),
             "usr/local/sbin/orb-dev-autodeploy": ("old-orb-dev-autodeploy\n", 0o755),
+            "usr/local/sbin/orb-deploy-canary": ("old-orb-deploy-canary\n", 0o755),
+            "usr/local/sbin/devapi": ("old-devapi\n", 0o700),
             "usr/local/libexec/orb-env": ("old-orb-env\n", 0o755),
             "usr/local/libexec/env-migration.json": ('{"old": true}\n', 0o644),
         }
@@ -576,6 +580,8 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 "usr/local/sbin/orb-monitor": ("new-orb-monitor\n", "old-orb-monitor\n", 0o755),
                 "usr/local/sbin/orb-sidecar-guard": ("new-orb-sidecar-guard\n", "old-orb-sidecar-guard\n", 0o755),
                 "usr/local/sbin/orb-dev-autodeploy": ("new-orb-dev-autodeploy\n", "old-orb-dev-autodeploy\n", 0o755),
+                "usr/local/sbin/orb-deploy-canary": ("new-orb-deploy-canary\n", "old-orb-deploy-canary\n", 0o755),
+                "usr/local/sbin/devapi": ("new-devapi\n", "old-devapi\n", 0o755),
                 "usr/local/libexec/orb-env": ("new-orb-env\n", "old-orb-env\n", 0o755),
                 "usr/local/libexec/env-migration.json": ('{"new": true}\n', '{"old": true}\n', 0o644),
             }
@@ -717,6 +723,8 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 # orb-node-provision.sh, sandboxed-node, sandboxed-mcp, orb-privd, and orb-monitor
                 # have already been replaced.
                 "scripts/ops/orb-dev-autodeploy": "new-orb-dev-autodeploy\n",
+                "scripts/ops/orb-deploy-canary": "new-orb-deploy-canary\n",
+                "scripts/ops/devapi": "new-devapi\n",
                 "scripts/ops/orb-env": "new-orb-env\n",
             "scripts/ops/orb-deploy": "new-orb-deploy\n",
                 "scripts/ops/env-migration.json": '{"new": true}\n',
@@ -807,6 +815,8 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 "scripts/ops/orb-monitor": "new-orb-monitor\n",
                 "scripts/ops/orb-sidecar-guard": "new-orb-sidecar-guard\n",
                 "scripts/ops/orb-dev-autodeploy": "new-orb-dev-autodeploy\n",
+                "scripts/ops/orb-deploy-canary": "new-orb-deploy-canary\n",
+                "scripts/ops/devapi": "new-devapi\n",
                 "scripts/ops/orb-env": "new-orb-env\n",
             "scripts/ops/orb-deploy": "new-orb-deploy\n",
                 "scripts/ops/env-migration.json": '{"new": true}\n',
@@ -894,6 +904,8 @@ with patch.object(r, 'discover_local_core_auth', return_value=('http://fake', 'f
                 "scripts/ops/orb-monitor": "new-orb-monitor\n",
                 "scripts/ops/orb-sidecar-guard": "new-orb-sidecar-guard\n",
                 "scripts/ops/orb-dev-autodeploy": "new-orb-dev-autodeploy\n",
+                "scripts/ops/orb-deploy-canary": "new-orb-deploy-canary\n",
+                "scripts/ops/devapi": "new-devapi\n",
                 "scripts/ops/orb-env": "new-orb-env\n",
             "scripts/ops/orb-deploy": "new-orb-deploy\n",
                 "scripts/ops/env-migration.json": '{"new": true}\n',

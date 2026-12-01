@@ -106,22 +106,35 @@ class DevAuthResolution(unittest.TestCase):
 class RunPlan(unittest.TestCase):
     """What the first full run (20261130T214419Z-4ee715) got wrong about dev, not about Core."""
 
-    NODES = [{"id": "ashur", "status": "online", "capacity_total": 10, "active_jobs": 0, "build": None},
-             {"id": "babylon", "status": "online", "capacity_total": 6, "active_jobs": 1, "build": "1ac8a76"},
-             {"id": "nippur", "status": "online", "capacity_total": 6, "active_jobs": 0, "build": "e555842"},
-             {"id": "dgx-spark", "status": "online", "capacity_total": 1, "active_jobs": 0, "build": "e555842"},
+    RELEASE = "90c5a5c8701c"
+    NODES = [{"id": "ashur", "status": "online", "capacity_total": 10, "active_jobs": 0, "build": None,
+              "binary_sha256": {"sandboxed-node": "c7a3366a080b"}},
+             {"id": "old-agent", "status": "online", "capacity_total": 10, "active_jobs": 1, "build": "e555842",
+              "binary_sha256": {"sandboxed-node": "930c79ca13fa"}},
+             {"id": "nippur", "status": "online", "capacity_total": 6, "active_jobs": 0, "build": "e555842",
+              "binary_sha256": {"sandboxed-node": "90c5a5c8701c"}},
+             {"id": "dgx-spark", "status": "online", "capacity_total": 1, "active_jobs": 0, "build": "e555842",
+              "binary_sha256": {"sandboxed-node": "a456b36f7028"}},
              {"id": "federation", "status": "offline"}]
 
-    def test_remote_cells_use_a_node_dev_has(self):
+    def test_remote_cells_use_a_node_on_cores_release_and_say_why(self):
         with patch.object(canary, "NODE", ""):
-            self.assertEqual(canary.remote_node(self.NODES), ("nippur", ""))  # reports a build, most free
-            self.assertEqual(canary.remote_node([])[0], None)
+            node, note = canary.remote_node(self.NODES, self.RELEASE)
+            self.assertEqual(node, "nippur")  # on the release, though old-agent has more free slots
+            self.assertIn("runs Core's node release", note)
+            # Without a manifest: a node reporting its build, then the most free slots.
+            node, note = canary.remote_node(self.NODES)
+            self.assertEqual(node, "old-agent")
+            self.assertIn("NOT on Core's node release (sandboxed-node 930c79ca13fa)", note)
+            self.assertIsNone(canary.remote_node([], self.RELEASE)[0])
         with patch.object(canary, "NODE", "uruk"):
-            node, why = canary.remote_node(self.NODES)
+            node, why = canary.remote_node(self.NODES, self.RELEASE)
             self.assertIsNone(node)
             self.assertIn("not an online remote node", why)
         with patch.object(canary, "NODE", "federation"):
             self.assertIsNone(canary.remote_node(self.NODES)[0])
+        with patch.object(canary, "NODE", "ashur"):
+            self.assertEqual(canary.remote_node(self.NODES, self.RELEASE), ("ashur", "ORB_CANARY_NODE"))
         with patch.object(canary, "NODE", "none"):
             self.assertIsNone(canary.remote_node(self.NODES)[0])
 

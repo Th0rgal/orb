@@ -20,6 +20,7 @@ Canary missions are deleted when everything passed and kept for debugging otherw
 
 Usage:
   orb-deploy-canary [--sha SHA] [--no-restart] [--keep] [--report] [--plan]
+  orb-deploy-canary --api METHOD PATH [JSON]    one admin call to dev Core (what `devapi` runs)
 Environment:
   ORB_CANARY_PORT            dev Core port (default 3002)
   ORB_CANARY_UNIT            dev Core unit (default sandboxed-sh-dev)
@@ -67,22 +68,31 @@ EXPECT = {h: "clean" if h == "antigravity" else "turn" for h in HARNESSES}
 # Core host and is reported as not covered.
 
 
-def remote_node(nodes):
-    """(node, why-not): ORB_CANARY_NODE when dev lists it online, else the online node with the most
-    free slots. `nodes` is /api/remote-nodes' `nodes` list."""
+def remote_node(nodes, release_sha=""):
+    """(node, note): the node the remote cells use and why, or (None, why none). ORB_CANARY_NODE when
+    dev lists it online; else the online node that runs Core's current node release
+    (`release_sha`, the manifest's sandboxed-node sha256), then one that reports a build, then the
+    most free slots. `nodes` is /api/remote-nodes' `static_nodes` (or `nodes`) list.
+
+    A node off the release does not take part in auto-update and may refuse dev's leases: on 1 Dec
+    `old-agent` (only in dev's node list, never updated) refused every one."""
     online = [n for n in nodes if isinstance(n, dict) and n.get("status") == "online" and n.get("id")]
     if NODE.lower() == "none":
         return None, "ORB_CANARY_NODE=none"
     if NODE:
         if any(n["id"] == NODE for n in online):
-            return NODE, ""
+            return NODE, "ORB_CANARY_NODE"
         return None, f"node `{NODE}` is not an online remote node on dev"
     if not online:
         return None, "dev has no online remote node"
     free = lambda n: (n.get("capacity_total") or 0) - (n.get("active_jobs") or 0)
-    # A node that reports its build runs a self-updating sandboxed-node; one that reports none
-    # (ashur on 30 Nov) may predate the lease format and refuses dev's leases.
-    return max(online, key=lambda n: (bool(n.get("build")), free(n), n["id"]))["id"], ""
+    sha = lambda n: ((n.get("binary_sha256") or {}).get("sandboxed-node") or "")
+    current = lambda n: bool(release_sha) and sha(n) == release_sha
+    best = max(online, key=lambda n: (current(n), bool(n.get("build")), free(n), n["id"]))
+    why = ("runs Core's node release" if current(best) else
+           f"NOT on Core's node release (sandboxed-node {sha(best)[:12] or 'unknown'})") + \
+          f", build {str(best.get('build') or 'unreported')[:12]}, {free(best)} free slot(s)"
+    return best["id"], why
 
 
 def unit_show(prop):
@@ -207,6 +217,9 @@ class Result:
     def fail(self, name, detail):
         self.failed += 1
         self.lines.append(f"FAIL {name}: {detail}")
+
+    def info(self, text):
+        self.lines.append(f"INFO {text}")
 
     def skip(self, name, why):
         self.lines.append(f"SKIP {name}: {why}")
@@ -405,6 +418,17 @@ def report(text):
 
 def main(argv):
     global TOKEN
+    if argv[:1] == ["--api"]:
+        # `devapi METHOD PATH [JSON]`: one call to dev Core as its admin, authenticated like the canary.
+        if len(argv) < 3:
+            print("usage: devapi METHOD PATH [JSON]", file=sys.stderr)
+            return 64
+        TOKEN = admin_token()
+        payload = json.loads(argv[3]) if len(argv) > 3 and argv[3] else None
+        status, resp, _ = call(argv[1].upper(), argv[2], payload, timeout=120)
+        print(resp if isinstance(resp, str) else json.dumps(resp, indent=1))
+        print(f"HTTP {status}")
+        return 0 if 200 <= status < 300 else 1
     if "--plan" in argv:
         print(f"harnesses={HARNESSES} remote node={NODE or 'auto'} expect={EXPECT}")
         print("not covered: client/locald placement (needs a desktop orb-locald)")
@@ -423,10 +447,16 @@ def main(argv):
     elif ensure_fault_provider(res):
         res.ok("dev health", f"build {health.get('build', '?')}")
         status, body, _ = call("GET", "/api/remote-nodes")
-        node, why_not = remote_node(body.get("nodes", []) if status == 200 and isinstance(body, dict) else [])
+        listed = (body.get("static_nodes") or body.get("nodes") or []) if status == 200 and isinstance(body, dict) else []
+        mst, manifest, _ = call("GET", "/api/node-releases/manifest")
+        release_sha = ((((manifest.get("binaries") or {}).get("sandboxed-node") or {}).get("sha256") or "")
+                       if mst == 200 and isinstance(manifest, dict) else "")
+        node, note = remote_node(listed, release_sha)
         placements = [("core", None)] + ([("remote", node)] if node else [])
-        if not node:
-            res.skip("remote placement", f"not configured: {why_not}")
+        if node:
+            res.info(f"remote node: {node} ({note})")
+        else:
+            res.skip("remote placement", f"not configured: {note}")
         launch_matrix(res, created, placements)
         pi_failover(res, created, node)
         proxy_probes(res)

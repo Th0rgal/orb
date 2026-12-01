@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# devapi METHOD PATH [JSON] — call dev Core on this host as its admin. The token is minted exactly
+# like the deploy canary's (dev unit's own EnvironmentFiles, the DB dev Core opens), so devapi
+# follows dev's configuration instead of a copy of it.
+exec "$(dirname "$(readlink -f "$0")")/orb-deploy-canary" --api "$@"
