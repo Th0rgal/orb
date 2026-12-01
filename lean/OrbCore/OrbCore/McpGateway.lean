@@ -1527,7 +1527,8 @@ def dispatchMcpToolCall
     if let some rn := inheritedRn? then
       tagsArr := tagsArr.push s!"remote-node:{rn}"
       if effWorkDir.isEmpty && !parentMid.isEmpty && explicitRn?.isNone && !parentNodeExcluded then
-        tagsArr := tagsArr.push s!"fork-workspace:{parentMid}"
+        let parentTags := ((← getMission? store parentMid).map (·.tagsJson)).getD "[]"
+        tagsArr := tagsArr.push s!"fork-workspace:{forkWorkspaceOwner parentMid parentTags}"
     for nodeId in excluded do
       tagsArr := tagsArr.push (AutoPlacement.exclusionTagPrefix ++ nodeId)
     let tagsJson := renderCompact (.arr (tagsArr.map JVal.str))
