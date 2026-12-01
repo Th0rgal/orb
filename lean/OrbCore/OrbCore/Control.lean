@@ -3521,8 +3521,14 @@ private def launchLocalCoreMissionTurn
   let setup ← match setupRes with
     | .ok s => pure s
     | .error err => return ← failLaunch err
+  -- A fresh harness session (a transfer fork, a backend change) gets the conversation so far,
+  -- as node turns do; a side question starts from its own prompt only.
+  let deliveredPrompt ←
+    if sessionId?.all (·.trimAscii.toString.isEmpty) && (mission.tagsJson.splitOn "\"side-question\"").length < 2 then
+      buildFreshSessionTranscriptHandoff st.store missionId prompt
+    else pure prompt
   match ← OrbBin.ClaudeControl.startHarnessTurn
-      mgr missionId normHarness binOverride safeCwd prompt nextGen setup.model effort? sessionId? parsedPerm wtArg #[] cbs (some safeRoot)
+      mgr missionId normHarness binOverride safeCwd deliveredPrompt nextGen setup.model effort? sessionId? parsedPerm wtArg #[] cbs (some safeRoot)
       setup.env setup.args (do return (← mgr.stopEpochs.get).getD missionId 0 == launchEpoch &&
         (← mgr.launchGenerations.get).get? missionId == some nextGen) with
   | .ok runSt =>

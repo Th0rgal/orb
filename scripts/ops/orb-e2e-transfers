@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""orb-e2e-transfers: prove harness (agent) transfers end to end on dev Core.
+
+Runs on agent-core next to `orb-deploy-canary`, whose dev admin auth it reuses, and drives the
+same REST calls the desktop's "Transfer to another agent" makes (`orb/src/ForkMission.tsx`,
+`orb/src/forkTransfer.ts`): stop the source, `POST /fork`, then archive the source with
+`successor_mission_id` (`docs/specs/harness-transfer-archive.md`).
+
+For each placement (Core host, and a remote node) it runs the chain
+    antigravity -> pi -> claudecode -> codex -> antigravity
+on real provider accounts and checks, for every hop:
+  - the fork carries the source's history (`fork-of:<source>` tag, earlier messages present);
+  - the source is archived (`acknowledged`) with `superseded_by_mission_id = destination`;
+  - a live child of the source and its armed wake-ups (time + child_mission_terminal) move to
+    the destination (fixture rows written into dev's DB, since only agents create children);
+  - the new agent answers a follow-up that depends on earlier context (a codeword it was told in
+    the first turn), and reads a file the first agent wrote in the workspace.
+Exactly one conversation of the chain is live at the end.
+
+Usage:
+  orb-e2e-transfers [--placements core,uruk] [--chain antigravity,pi,claudecode,codex,antigravity]
+                    [--keep] [--turn-timeout 300]
+Missions are titled "[e2e-transfer <run>]" and deleted at the end unless --keep or a check failed.
+Costs real tokens on dev's provider accounts (a few short turns per hop).
+"""
+import importlib.machinery, importlib.util, json, os, random, sqlite3, sys, time, uuid
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+_spec = importlib.util.spec_from_loader("canary", importlib.machinery.SourceFileLoader(
+    "canary", os.path.join(HERE, "orb-deploy-canary")))
+canary = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(canary)
+call = lambda *a, **k: canary.call(*a, **k)
+
+RUN = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:6]
+TITLE = f"[e2e-transfer {RUN}]"
+WORDS = ["lantern", "quokka", "basalt", "marigold", "zephyr", "obsidian", "tamarind", "cobalt"]
+# Real models per harness on dev's accounts; "" lets Core pick the harness default.
+MODELS = {"antigravity": "", "pi": "", "claudecode": "claude-sonnet-5-5", "codex": "", "opencode": ""}
+MODELS.update(dict(kv.split("=", 1) for kv in os.environ.get("ORB_E2E_MODELS", "").split(",") if "=" in kv))
+LIVE = ("active", "pending", "waiting_background")
+
+
+def arg(name, default):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
+
+
+TURN_TIMEOUT = int(arg("--turn-timeout", "300"))
+
+
+class Report(canary.Result):
+    pass
+
+
+def mission(mid):
+    s, m, _ = call("GET", f"/api/control/missions/{mid}?include_history=false")
+    return m if s == 200 and isinstance(m, dict) else {}
+
+
+def assistant_texts(mid):
+    return [canary.event_text(e) for e in canary.events(mid) if e.get("event_type") == "assistant_message"]
+
+
+def user_texts(mid):
+    return [canary.event_text(e) for e in canary.events(mid) if e.get("event_type") == "user_message"]
+
+
+def wait_reply(mid, before, timeout=TURN_TIMEOUT):
+    """The first assistant message after the `before`-th one, once the turn has settled."""
+    deadline = time.time() + timeout
+    status = ""
+    while time.time() < deadline:
+        texts = assistant_texts(mid)
+        status = mission(mid).get("status", "")
+        if len(texts) > before and status not in LIVE:
+            return "ok", "\n".join(texts[before:])
+        if status in ("failed", "cancelled") and len(texts) <= before:
+            errs = [canary.event_text(e)[:300] for e in canary.events(mid) if e.get("event_type") == "error"]
+            return "error", f"status={status} {errs[-1] if errs else ''}"
+        time.sleep(4)
+    return "timeout", f"status={status}"
+
+
+def wait_idle(mid, timeout=120):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        m = mission(mid)
+        if m.get("status") not in LIVE and (m.get("execution") or {}).get("state") != "running":
+            return m
+        time.sleep(2)
+    return mission(mid)
+
+
+def send(mid, text):
+    return call("POST", "/api/control/message", {"content": text, "mission_id": mid, "queue_followup": True,
+                                                  "client_message_id": str(uuid.uuid4())},
+                headers={"Idempotency-Key": str(uuid.uuid4())}, timeout=60)
+
+
+def create(harness, node, prompt):
+    body = {"title": f"{TITLE} {harness}@{node or 'core'}", "backend": harness, "prompt": prompt,
+            "idempotency_key": str(uuid.uuid4()), "tags": [f"orb-e2e-transfer:{RUN}"]}
+    if MODELS.get(harness):
+        body["model_override"] = MODELS[harness]
+    if node:
+        body["remote_node_id"] = node
+    return call("POST", "/api/control/missions", body, timeout=120)
+
+
+def db():
+    con = sqlite3.connect(canary.missions_db(), timeout=30)
+    con.execute("PRAGMA busy_timeout=30000")
+    return con
+
+
+def plant_live_work(source_id, child_id):
+    """Fixtures for T3: a live child (it holds an armed time wake-up) and the source's own armed
+    time and child_mission_terminal wake-ups. Returns the wake-up ids planted on the source."""
+    con = db()
+    try:
+        gen = con.execute("SELECT run_generation FROM missions WHERE id=?", (source_id,)).fetchone()[0]
+        con.execute("UPDATE missions SET parent_mission_id=? WHERE id=?", (source_id, child_id))
+        now = int(time.time())
+        ids = {"time": str(uuid.uuid4()), "child": str(uuid.uuid4()), "child_own": str(uuid.uuid4())}
+        rows = [(ids["time"], source_id, gen, now + 7200, "time", "e2e: source time wake-up"),
+                (ids["child"], source_id, gen, 0, "child_mission_terminal", "e2e: notify parent"),
+                (ids["child_own"], child_id, 1, now + 7200, "time", "e2e: child keeps itself live")]
+        for rid, mid, g, due, kind, reason in rows:
+            con.execute("INSERT INTO mission_continuations (id, mission_id, run_generation, phase, due_epoch, "
+                        "trigger_kind, reason, request_id, created_at, updated_at) VALUES (?,?,?,1,?,?,?,?,?,?)",
+                        (rid, mid, g, due, kind, reason, "e2e-" + rid, canary_iso(), canary_iso()))
+        con.commit()
+        return ids
+    finally:
+        con.close()
+
+
+def canary_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def continuation_owner(cid):
+    con = db()
+    try:
+        row = con.execute("SELECT mission_id FROM mission_continuations WHERE id=?", (cid,)).fetchone()
+        return row[0] if row else None
+    finally:
+        con.close()
+
+
+def parent_of(mid):
+    con = db()
+    try:
+        row = con.execute("SELECT parent_mission_id FROM missions WHERE id=?", (mid,)).fetchone()
+        return row[0] if row else None
+    finally:
+        con.close()
+
+
+def transfer(res, label, source_id, harness, node):
+    """One hop, exactly as the desktop's transfer: stop, fork, archive with successor."""
+    src = mission(source_id)
+    if src.get("status") in LIVE:
+        call("POST", f"/api/control/missions/{source_id}/cancel", headers={"Idempotency-Key": str(uuid.uuid4())})
+        wait_idle(source_id)
+    body = {"backend": harness, "model_override": MODELS.get(harness, ""), "model_effort": "",
+            "idempotency_key": str(uuid.uuid4())}
+    if node:
+        body["remote_node_id"] = node
+    s, dest, _ = call("POST", f"/api/control/missions/{source_id}/fork", body, timeout=180)
+    if s not in (200, 201) or not isinstance(dest, dict) or not dest.get("id"):
+        res.fail(f"{label} fork", f"{s}: {str(dest)[:300]}")
+        return None
+    did = dest["id"]
+    tags = dest.get("tags") or []
+    if f"fork-of:{source_id}" in tags:
+        res.ok(f"{label} fork", f"{did[:8]} tagged fork-of source")
+    else:
+        res.fail(f"{label} fork", f"{did[:8]} tags {tags}")
+    # The desktop archives once the destination has started (`observeTransferDestination`).
+    wait_reply(did, 0, TURN_TIMEOUT)
+    wait_idle(source_id)
+    s, body, _ = call("POST", f"/api/control/missions/{source_id}/status",
+                      {"status": "acknowledged", "successor_mission_id": did},
+                      headers={"Idempotency-Key": str(uuid.uuid4())})
+    if s == 409:  # T6: a re-woken source is stopped again and the archive retried once
+        call("POST", f"/api/control/missions/{source_id}/cancel", headers={"Idempotency-Key": str(uuid.uuid4())})
+        wait_idle(source_id)
+        s, body, _ = call("POST", f"/api/control/missions/{source_id}/status",
+                          {"status": "acknowledged", "successor_mission_id": did},
+                          headers={"Idempotency-Key": str(uuid.uuid4())})
+    after = mission(source_id)
+    if s in (200, 204) and after.get("status") == "acknowledged" and after.get("superseded_by_mission_id") == did:
+        res.ok(f"{label} archive", f"source {source_id[:8]} acknowledged, superseded_by {did[:8]}")
+    else:
+        res.fail(f"{label} archive", f"{s} {str(body)[:200]} status={after.get('status')} "
+                                     f"superseded_by={after.get('superseded_by_mission_id')!r}")
+    return did
+
+
+def check_history(res, label, did, first_prompt):
+    users = user_texts(did)
+    if any(first_prompt[:40] in u for u in users):
+        res.ok(f"{label} history", f"{len(users)} user message(s) carried")
+    else:
+        res.fail(f"{label} history", f"first prompt missing from fork; users={[u[:60] for u in users]}")
+
+
+def ask(res, name, did, question, expect):
+    before = len(assistant_texts(did))
+    s, body, _ = send(did, question)
+    if s not in (200, 201, 202):
+        res.fail(name, f"send {s}: {str(body)[:200]}")
+        return
+    state, text = wait_reply(did, before)
+    if state != "ok":
+        res.fail(name, f"{state}: {text[:300]}")
+    elif expect in text.lower():
+        res.ok(name, text.strip().replace("\n", " ")[:120])
+    else:
+        res.fail(name, f"{expect!r} missing: {text.strip()[:200]}")
+
+
+def check_recall(res, label, did, word):
+    """The codeword lives only in the conversation; the file check is separate, so a recall cannot
+    pass on the file's contents (the 1 Dec 2026 false positive)."""
+    ask(res, f"{label} recalls conversation", did,
+        "Answer from our conversation only, without reading any file or running any command: what "
+        "codeword did I give you in my first message? Reply with the codeword alone, or NONE.", word)
+    ask(res, f"{label} reads workspace", did,
+        "Now print the contents of e2e/codeword.txt in your working directory. Reply with the contents alone.", word)
+
+
+def chain(res, placement, node, harnesses, created):
+    word = random.choice(WORDS) + str(random.randint(100, 999))
+    prompt = (f"This is an Orb transfer test. The codeword is {word}. Write it to the file e2e/codeword.txt "
+              f"in your working directory (create the folder), then reply with just: stored.")
+    first = harnesses[0]
+    s, m, _ = create(first, node, prompt)
+    if s not in (200, 201) or not isinstance(m, dict):
+        res.fail(f"{placement} create {first}", f"{s}: {str(m)[:300]}")
+        return
+    created.append(m["id"])
+    state, text = wait_reply(m["id"], 0)
+    if state != "ok":
+        res.fail(f"{placement} {first} first turn", f"{state}: {text[:300]}")
+        return
+    res.ok(f"{placement} {first} first turn", text.strip()[:80])
+    # A second, unrelated conversation becomes the live child that must follow the coordinator.
+    s, child, _ = create("claudecode" if first != "claudecode" else "codex", node, "Reply with just: child ready.")
+    if s in (200, 201) and isinstance(child, dict):
+        created.append(child["id"])
+        wait_idle(child["id"], TURN_TIMEOUT)
+    source = m["id"]
+    for hop, harness in enumerate(harnesses[1:], 1):
+        label = f"{placement} {harnesses[hop - 1]}->{harness}"
+        wakes = plant_live_work(source, child["id"]) if isinstance(child, dict) and child.get("id") else None
+        dest = transfer(res, label, source, harness, node)
+        if not dest:
+            return
+        created.append(dest)
+        check_history(res, label, dest, prompt)
+        if wakes:
+            moved = {k: continuation_owner(v) for k, v in wakes.items()}
+            child_parent = parent_of(child["id"])
+            if moved["time"] == dest and moved["child"] == dest and child_parent == dest:
+                res.ok(f"{label} live work", "child and its wake-ups moved to the destination")
+            else:
+                res.fail(f"{label} live work", f"child parent={str(child_parent)[:8]} time wake-up on "
+                                                f"{str(moved['time'])[:8]} child wake-up on {str(moved['child'])[:8]}"
+                                                f" (destination {dest[:8]})")
+            clear_wakes(wakes)
+        check_recall(res, label, dest, word)
+        source = dest
+    live = [mid for mid in created if mid != (child or {}).get("id") and mission(mid).get("status") != "acknowledged"]
+    if live == [source]:
+        res.ok(f"{placement} one live conversation", source[:8])
+    else:
+        res.fail(f"{placement} one live conversation", f"not archived: {[x[:8] for x in live]}")
+
+
+def clear_wakes(wakes):
+    con = db()
+    try:
+        con.executemany("DELETE FROM mission_continuations WHERE id=?", [(v,) for v in wakes.values()])
+        con.commit()
+    finally:
+        con.close()
+
+
+def cleanup(created):
+    for mid in created:
+        call("POST", f"/api/control/missions/{mid}/cancel", headers={"Idempotency-Key": str(uuid.uuid4())})
+        call("DELETE", f"/api/control/missions/{mid}")
+
+
+def main():
+    canary.TOKEN = canary.admin_token()
+    res = Report()
+    harnesses = arg("--chain", "antigravity,pi,claudecode,codex,antigravity").split(",")
+    created = []
+    for placement in arg("--placements", "core,uruk").split(","):
+        node = None if placement == "core" else placement
+        try:
+            chain(res, placement, node, harnesses, created)
+        except Exception as e:  # report and keep going with the next placement
+            res.fail(f"{placement} chain", f"{type(e).__name__}: {e}")
+    print(f"e2e-transfers run {RUN}")
+    print("\n".join(res.lines))
+    if res.failed or "--keep" in sys.argv:
+        print(f"missions kept on dev: {TITLE}")
+    else:
+        cleanup(created)
+    return 1 if res.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

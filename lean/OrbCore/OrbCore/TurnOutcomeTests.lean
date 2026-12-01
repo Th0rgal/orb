@@ -1217,12 +1217,12 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
       -- 5c. Cross-harness migration (`session_id = NULL` on a mission with prior assistant turns)
       --     carries over mission board + recent conversation history without altering brand-new missions.
       execute "INSERT INTO missions(id,status,title,backend,created_at,updated_at) VALUES('m-handoff','awaiting_user','Pareto','antigravity','2026-11-26T00:00:00Z','2026-11-26T00:00:00Z');"
-      let freshOnly ← OrbCore.RemoteDispatch.buildFreshSessionTranscriptHandoff store "m-handoff" "Initial prompt."
+      let freshOnly ← OrbCore.QueueCont.buildFreshSessionTranscriptHandoff store "m-handoff" "Initial prompt."
       check (freshOnly == "Initial prompt.") "brand-new mission prompt is unchanged"
       discard <| appendMissionEvent store "m-handoff" "user_message" "{\"content\":\"Prove B0 backing.\"}" "2026-11-26T00:01:00Z"
       discard <| appendMissionEvent store "m-handoff" "assistant_message" "{\"content\":\"Tick 38 complete on integ2.\"}" "2026-11-26T00:02:00Z"
       discard <| appendMissionEvent store "m-handoff" "user_message" "{\"content\":\"Continue on Gemini 4 Neon.\"}" "2026-11-26T00:03:00Z"
-      let handedOff ← OrbCore.RemoteDispatch.buildFreshSessionTranscriptHandoff store "m-handoff" "Continue on Gemini 4 Neon."
+      let handedOff ← OrbCore.QueueCont.buildFreshSessionTranscriptHandoff store "m-handoff" "Continue on Gemini 4 Neon."
       check ((handedOff.splitOn "Tick 38 complete on integ2.").length > 1 &&
              (handedOff.splitOn "Prove B0 backing.").length > 1 &&
              handedOff.endsWith "Continue on Gemini 4 Neon." &&
