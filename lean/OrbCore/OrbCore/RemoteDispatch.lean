@@ -1492,7 +1492,8 @@ def prepareRemoteHarnessCommand
       let args := String.intercalate " " (options.toList.map shellSingleQuote)
       let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++ "exec python3 -I -c " ++ shellSingleQuote worker ++ " " ++ args
       return .ok { command := cmd, envPairs := skillEnvs ++ promptEnvs ++ #[
-        ("ORB_NATIVE_CORE", apiBase), ("ORB_NATIVE_ANTIGRAVITY_TOKEN", bearer)], managedAuth := #[], proxyToken := bearer }
+        ("ORB_NATIVE_CORE", apiBase), ("ORB_NATIVE_ANTIGRAVITY_TOKEN", bearer)], managedAuth := #[], proxyToken := bearer,
+        antigravityAccountId? := some account }
     let agyAcctId? ← match bound? with
       | some a => pure (some a)
       | none =>
@@ -2192,6 +2193,25 @@ def codexGoalFinalText (store : CoreStore) (missionId jobId raw : String) : IO S
   let finalText := prior ++ suffix
   unless raw == prior ++ piece && RemoteGoal.hasCompletionMarker finalText do return raw
   return finalText
+
+/-- What a failed turn's `error` event names when Google asks the owner to verify the Antigravity
+    account the turn ran on: Orb's own provider row id, never Google's URL, the account's email or
+    a token. Clients resolve it through `GET /api/ai/providers`, where Core shows the account in
+    full (`added_by_me`, email, usage) only to the member who added it and to admins, so only they
+    get a "Verify with Google" action; everyone else sees the plain message. An Orb refusal
+    (`antigravityOrbRefusal?`) never matches `isAntigravityVerificationError`. -/
+def antigravityVerifyAction? (backend message : String) (acct? : Option String) : Option JVal := do
+  guard (backend == "antigravity" && OrbBin.ClaudeControl.isAntigravityVerificationError message)
+  let id ← acct?.map (·.trimAscii.toString) |>.filter (fun s => !s.isEmpty && !s.contains '@')
+  pure (.obj #[("kind", .str "verify_account"), ("provider_type", .str "antigravity"), ("provider_id", .str id)])
+
+/-- The `error` event payload of a failed turn: its message, plus `code` and `account_action`
+    when the account needs its owner's verification (`antigravityVerifyAction?`). -/
+def turnErrorPayload (backend message : String) (acct? : Option String) : JVal :=
+  match antigravityVerifyAction? backend message acct? with
+  | some action => .obj #[("message", .str message), ("code", .str "antigravity_verification_required"),
+      ("account_action", action)]
+  | none => .obj #[("message", .str message)]
 
 /-- Only protocol events are assistant output for native agy. Its raw log can contain an
     interactive login URL or a partial JSON line when bounded by the node's tail limit. -/
@@ -2943,7 +2963,7 @@ partial def spawnRemoteJobPoller
                     |>.getD (if !logTail.trimAscii.toString.isEmpty then (logTail.trimAscii.toString.take 600).toString
                              else s!"Remote job `{jobId}` {jState} (exit_code={exitCode})")
                 emitMissionEventAndBroadcast store broadcastHub? missionId "error"
-                  (renderCompact (.obj #[("message", .str errMsg)])) nowIso
+                  (renderCompact (turnErrorPayload backend errMsg agyAcctId?)) nowIso
               if curSid?.isNone then
                 if let .ok sRows ← execParamQuery store.missionsDb "SELECT COALESCE(session_id,'') FROM missions WHERE id=?1;" #[missionId] then
                   if sRows.size > 1 then

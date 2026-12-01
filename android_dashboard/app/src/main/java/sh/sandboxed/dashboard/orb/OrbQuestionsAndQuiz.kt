@@ -874,3 +874,53 @@ fun OrbRemoteLog(
         }
     }
 }
+
+/** The failed turn's account needs its owner's verification with Google (OrbAccountAction). */
+@Composable
+fun OrbAccountVerifyCard(
+    onVerify: () -> Unit,
+    onRetry: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(OrbStyle.surface)
+            .border(1.dp, OrbStyle.border, RoundedCornerShape(12.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "Google asks you to verify this Antigravity account. Verify it in your browser, then retry.",
+            color = OrbStyle.textSecondary,
+            fontSize = 12.sp,
+            lineHeight = 17.sp
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .orbPressClickable(onClick = onVerify)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text("Verify with Google", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            }
+            if (onRetry != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(OrbStyle.card)
+                        .orbPressClickable(onClick = onRetry)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.Replay, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                    Text("Retry", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,229 @@
+{
+  "description": "A failed turn's `error` event names the Antigravity account Google wants its owner to verify (Orb's provider row id only, never Google's URL, email or a token). Core builds the payload (`OrbCore.RemoteDispatch.turnErrorPayload`, checked by `AccountActionTests`); desktop (`orb/src/accountAction.ts`) and Android (`OrbAccountAction.kt`) resolve it against `GET /api/ai/providers` and the account's usage, showing \"Verify with Google\" only to the member who added the account (`added_by_me`) and to admins. Spec: docs/spec-cards/account-verification-action.md.",
+  "retry_prompt": "Your previous turn was interrupted before it finished. Check what is already done, then continue from there. Do not redo finished work.",
+  "core_events": [
+    {
+      "name": "Google wants the turn's account verified",
+      "backend": "antigravity",
+      "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry.",
+      "account": "ag-ben",
+      "payload": {
+        "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry.",
+        "code": "antigravity_verification_required",
+        "account_action": {
+          "kind": "verify_account",
+          "provider_type": "antigravity",
+          "provider_id": "ag-ben"
+        }
+      }
+    },
+    {
+      "name": "raw eligibility refusal",
+      "backend": "antigravity",
+      "message": "Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.",
+      "account": "cliproxyapi:antigravity:5f1c",
+      "payload": {
+        "message": "Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.",
+        "code": "antigravity_verification_required",
+        "account_action": {
+          "kind": "verify_account",
+          "provider_type": "antigravity",
+          "provider_id": "cliproxyapi:antigravity:5f1c"
+        }
+      }
+    },
+    {
+      "name": "Orb's relay refused: never a verification",
+      "backend": "antigravity",
+      "message": "Orb's local Antigravity relay refused agy's request: agy did not use the login Orb gave it (it can pick up this computer's own Google sign-in). This is not a problem with the Google account; update Orb and retry.",
+      "account": "ag-ben",
+      "payload": {
+        "message": "Orb's local Antigravity relay refused agy's request: agy did not use the login Orb gave it (it can pick up this computer's own Google sign-in). This is not a problem with the Google account; update Orb and retry."
+      }
+    },
+    {
+      "name": "quota is not a verification",
+      "backend": "antigravity",
+      "message": "Antigravity account quota reached (429 RESOURCE_EXHAUSTED).",
+      "account": "ag-ben",
+      "payload": {
+        "message": "Antigravity account quota reached (429 RESOURCE_EXHAUSTED)."
+      }
+    },
+    {
+      "name": "turn without a known account",
+      "backend": "antigravity",
+      "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry.",
+      "account": null,
+      "payload": {
+        "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry."
+      }
+    },
+    {
+      "name": "an id that looks like an email is never published",
+      "backend": "antigravity",
+      "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry.",
+      "account": "ben@example.test",
+      "payload": {
+        "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry."
+      }
+    },
+    {
+      "name": "other harness",
+      "backend": "codex",
+      "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry.",
+      "account": "ag-ben",
+      "payload": {
+        "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry."
+      }
+    }
+  ],
+  "resolution": {
+    "providers": [
+      {
+        "id": "ag-ben",
+        "provider_type": "antigravity",
+        "added_by_me": true,
+        "account_email": "ben@example.test"
+      },
+      {
+        "id": "ag-pool",
+        "provider_type": "antigravity",
+        "added_by_me": false,
+        "account_email": "pool@example.test"
+      },
+      {
+        "id": "ag-plain",
+        "provider_type": "antigravity",
+        "added_by_me": true
+      },
+      {
+        "id": "codex-1",
+        "provider_type": "codex",
+        "added_by_me": true,
+        "account_email": "dev@example.test"
+      }
+    ],
+    "usage": {
+      "ag-ben": {
+        "status": "needs_verification",
+        "verification_url": "https://accounts.google.com/signin/continue?sarp=1&scc=1"
+      },
+      "ag-pool": {
+        "status": "needs_verification",
+        "account_email": "pool@example.test"
+      },
+      "ag-plain": {
+        "status": "needs_verification",
+        "verification_url": "http://accounts.google.com/insecure"
+      }
+    },
+    "cases": [
+      {
+        "name": "owner: Google's own validation page",
+        "event": {
+          "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry.",
+          "code": "antigravity_verification_required",
+          "account_action": {
+            "kind": "verify_account",
+            "provider_type": "antigravity",
+            "provider_id": "ag-ben"
+          }
+        },
+        "is_admin": false,
+        "url": "https://accounts.google.com/signin/continue?sarp=1&scc=1"
+      },
+      {
+        "name": "admin, pool account: sign in to Antigravity with it",
+        "event": {
+          "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry.",
+          "code": "antigravity_verification_required",
+          "account_action": {
+            "kind": "verify_account",
+            "provider_type": "antigravity",
+            "provider_id": "ag-pool"
+          }
+        },
+        "is_admin": true,
+        "url": "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fantigravity.google%2F&Email=pool%40example.test"
+      },
+      {
+        "name": "member who did not add the account sees the plain message",
+        "event": {
+          "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry.",
+          "code": "antigravity_verification_required",
+          "account_action": {
+            "kind": "verify_account",
+            "provider_type": "antigravity",
+            "provider_id": "ag-pool"
+          }
+        },
+        "is_admin": false,
+        "url": null
+      },
+      {
+        "name": "non-https verification_url and no email fall back to the chooser",
+        "event": {
+          "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry.",
+          "code": "antigravity_verification_required",
+          "account_action": {
+            "kind": "verify_account",
+            "provider_type": "antigravity",
+            "provider_id": "ag-plain"
+          }
+        },
+        "is_admin": false,
+        "url": "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fantigravity.google%2F"
+      },
+      {
+        "name": "account no longer listed",
+        "event": {
+          "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry.",
+          "code": "antigravity_verification_required",
+          "account_action": {
+            "kind": "verify_account",
+            "provider_type": "antigravity",
+            "provider_id": "ag-gone"
+          }
+        },
+        "is_admin": true,
+        "url": null
+      },
+      {
+        "name": "provider type mismatch",
+        "event": {
+          "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry.",
+          "code": "antigravity_verification_required",
+          "account_action": {
+            "kind": "verify_account",
+            "provider_type": "antigravity",
+            "provider_id": "codex-1"
+          }
+        },
+        "is_admin": true,
+        "url": null
+      },
+      {
+        "name": "error without an action",
+        "event": {
+          "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry."
+        },
+        "is_admin": true,
+        "url": null
+      },
+      {
+        "name": "unknown action kind",
+        "event": {
+          "message": "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry.",
+          "account_action": {
+            "kind": "reauth",
+            "provider_type": "antigravity",
+            "provider_id": "ag-ben"
+          }
+        },
+        "is_admin": true,
+        "url": null
+      }
+    ]
+  }
+}

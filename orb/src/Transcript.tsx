@@ -17,6 +17,7 @@ import { copyText } from "./clipboard";
 import { currentUser } from "./api";
 import { remoteLog } from "./remoteLog";
 import { ErrorNotice, isNonResumableError } from "./ErrorNotice";
+import { VerifyAccountActions } from "./VerifyAccountActions";
 import { forkContext } from "./forkContext";
 import { backgroundWake, type BackgroundWake } from "./backgroundWake";
 import { For, Show, batch, createSignal, createEffect, createMemo, createContext, useContext, onCleanup } from "solid-js";
@@ -802,11 +803,13 @@ export function Transcript(p: { sizeKey?: string; initialBottom?: boolean; backe
             }
             case "tool":
               return isOrchestrationTool(item.name) ? <OrchestrationCard item={item} /> : <ToolRow item={item} />;
-            case "error":
+            case "error": {
+              const resume = () => <Show when={!item.cancelled && p.onResume && item.key === lastErrorKey() && !isNonResumableError(item.text, p.backend)}><button type="button" class="error-notice-link primary" title="Continue from where the work stopped" onClick={() => p.onResume?.()}>Resume</button></Show>;
               return <ErrorNotice backend={p.backend} error={item.text} title={item.title ?? (item.cancelled ? "Mission cancelled" : "Mission failed")}>
-                <Show when={!item.cancelled && p.onResume && item.key === lastErrorKey() && !isNonResumableError(item.text, p.backend)}><button type="button" class="error-notice-link primary" title="Continue from where the work stopped" onClick={() => p.onResume?.()}>Resume</button></Show>
+                <Show when={item.accountAction} fallback={resume()}>{action => <VerifyAccountActions action={action()} onRetry={!item.cancelled && item.key === lastErrorKey() ? p.onResume : undefined} fallback={resume()} />}</Show>
                 <Show when={p.onOpenSource && item.key === lastErrorKey()}><button type="button" class="error-notice-link" onClick={() => p.onOpenSource?.()}>Open original conversation</button></Show>
               </ErrorNotice>;
+            }
           }
         }}
       </For>}</VirtualTurns></DisclosureState.Provider></ToolCallLoaderContext.Provider>

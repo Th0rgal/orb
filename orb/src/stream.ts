@@ -404,7 +404,7 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
     }
     case "error":
       if (isCancellationRequestedNotice(ev.content)) return null;
-      return d({ message: ev.content, resumable: false });
+      return d({ message: ev.content, resumable: false, ...(ev.metadata?.account_action ? { account_action: ev.metadata.account_action } : {}) });
     case "mission_status_changed":
       return d({ status: ev.metadata?.status, summary: ev.content || undefined });
     case "goal_status":
