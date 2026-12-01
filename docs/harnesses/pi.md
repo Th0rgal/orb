@@ -45,8 +45,8 @@ exited 1 with `Model "orb/…" not found`.
 
 For every remote or proxied Pi mission, OrbCore stages a per-mission `PI_CODING_AGENT_DIR` (`0700`) containing:
 
-- `models.json` (`0600`): registers provider `"orb"` (`api: "openai-completions"`, `baseUrl: "{proxyBase}/v1"`, `apiKey: "SANDBOXED_PROXY_API_KEY"`, `authHeader: true`) listing **the entire Orb Core routable model catalog** (all routing chains `builtin/*` + curated provider models + user-configured models), not only the initial model.
-  - Because Pi reads the environment variable named by `apiKey` (`"SANDBOXED_PROXY_API_KEY"`), no secret token is written to `argv` or stored in plaintext in `models.json`.
+- `models.json` (`0600`): registers provider `"orb"` (`api: "openai-completions"`, `baseUrl: "{proxyBase}/v1"`, `apiKey: "!printenv SANDBOXED_PROXY_API_KEY"`, `authHeader: true`) listing **the entire Orb Core routable model catalog** (all routing chains `builtin/*` + curated provider models + user-configured models), not only the initial model.
+  - Pi runs a leading `!command` for `apiKey` on every version, so the key comes from the turn's environment and no secret token is written to `argv` or stored in plaintext in `models.json`. A plain `SANDBOXED_PROXY_API_KEY` is an environment reference only up to Pi 0.79.2; later Pi (nodes 1.7.0) send it as a literal key and Core answers `401 unauthorized_proxy`.
   - Because every routable Orb model is registered in `models.json`, mid-session model switching (`PATCH /api/control/missions/:id/settings` with `model_override` / `model_effort`, or RPC `{"type":"set_model","provider":"orb","modelId":"..."}`) works cleanly against the exact same persistent JSONL session file (`--session <mission_dir>/session.jsonl`).
 - `extensions/orb-extension/index.ts` (linked/staged from `pi/orb-extension/index.ts` or passed via `--extension`).
 
