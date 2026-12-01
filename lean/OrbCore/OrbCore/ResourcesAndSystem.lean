@@ -104,14 +104,9 @@ def localOriginMissionUpsertSql : String :=
 def localOriginTagsJson (clientId : String) (originTags : Array JVal) : String :=
   let pfx := "client-device-label:"
   let label? := (originTags.filterMap (·.asStr?)).findSome? fun t =>
-    if t.startsWith pfx then
-      let clean := String.ofList (((t.drop pfx.length).toString.toList.filter
-        (fun c => c.toNat ≥ 0x20 && c.toNat != 0x7F)).take 64)
-      let clean := clean.trimAscii.toString
-      if clean.isEmpty then none else some clean
-    else none
+    if t.startsWith pfx then clientDeviceLabelTag? (t.drop pfx.length).toString else none
   let base : Array JVal := #[.str "pr-writer", .str "placement:client", .str s!"client-device:{clientId}"]
-  renderCompact (.arr (match label? with | some l => base.push (.str s!"{pfx}{l}") | none => base))
+  renderCompact (.arr (match label? with | some l => base.push (.str l) | none => base))
 
 private def hasMultipleActiveUsers (st : CoreStore) : IO Bool := do
   match ← execParamQuery st.missionsDb "SELECT COUNT(*) FROM users WHERE disabled=0;" #[] with

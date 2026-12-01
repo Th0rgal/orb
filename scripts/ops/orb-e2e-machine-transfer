@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""orb-e2e-machine-transfer: move a conversation between this computer and a remote node, end to end.
+
+Runs on the computer (it needs an `orb-locald`) and drives the exact calls the desktop makes
+(`orb/src/ChangeMachine.tsx` + `orb/src/machineTransfer.ts`): `prepare`, the source's inventory
+and snapshot, staging and block copy (each block a source read and a destination write), the
+destination's verify, `check_source`, `activate`, and, when the conversation lands on this
+computer, the binding the desktop records (`adoptTransferredWorkspace`).
+
+Round trip checked:
+  1. a new conversation on this computer (Codex on Core's accounts) is told a codeword and writes
+     it to e2e/codeword.txt;
+  2. this computer -> node: one mission (same id), placement `remote` on the node, the earlier
+     transcript intact, the file in the node's workspace, the node's agent answers from both;
+  3. node -> this computer: placement `client` with this computer's id and device label, the
+     transcript intact, the file back in the local workspace, the local agent answers.
+After each move exactly one conversation is live (the mission keeps its id; no copy is left).
+
+Usage:
+  orb-e2e-machine-transfer --api URL --token-file F --locald-port P --locald-token-file F
+                           [--node uruk] [--harness codex] [--keep]
+Missions are titled "[test] e2e machine transfer <run>" and archived at the end unless --keep.
+"""
+import base64, json, os, sys, time, urllib.error, urllib.request, uuid
+
+def arg(name, default=None):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
+
+API = arg("--api", "").rstrip("/")
+TOKEN = open(os.path.expanduser(arg("--token-file", "~/.orb/token"))).read().strip() if arg("--token-file") else ""
+LPORT = arg("--locald-port", "19479")
+LTOKEN = open(arg("--locald-token-file")).read().strip() if arg("--locald-token-file") else ""
+NODE = arg("--node", "uruk")
+HARNESS = arg("--harness", "codex")
+TIMEOUT = int(arg("--turn-timeout", "300"))
+RUN = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:6]
+BLOCK = 1024 * 1024
+
+
+def http(method, url, body=None, headers=None, timeout=120):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", "User-Agent": "orb-e2e/1", **(headers or {})})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw, status = r.read(), r.status
+    except urllib.error.HTTPError as e:
+        raw, status = e.read(), e.code
+    try:
+        return status, json.loads(raw or b"null")
+    except ValueError:
+        return status, raw.decode("utf-8", "replace")
+
+
+def core(method, path, body=None, timeout=120):
+    return http(method, API + path, body, {"Authorization": "Bearer " + TOKEN, "Idempotency-Key": str(uuid.uuid4())}, timeout)
+
+
+def local(cmd, args=None, timeout=300):
+    status, body = http("POST", f"http://127.0.0.1:{LPORT}/__orb_rpc", {"command": cmd, "args": args or {}},
+                        {"X-Orb-Token": LTOKEN, "Origin": "tauri://localhost"}, timeout)
+    if status != 200:
+        raise RuntimeError(f"{cmd}: {status} {str(body)[:300]}")
+    return body["result"]
+
+
+class Report:
+    def __init__(self):
+        self.lines, self.failed = [], 0
+
+    def check(self, name, ok, detail=""):
+        self.lines.append(("PASS " if ok else "FAIL ") + name + (f": {detail}" if detail else ""))
+        self.failed += 0 if ok else 1
+        return ok
+
+
+def transfer_request(mid, body):
+    s, a = core("POST", f"/api/control/missions/{mid}/machine-transfer", body, timeout=180)
+    if s >= 300:
+        raise RuntimeError(f"machine-transfer {body.get('op')}: {s} {str(a)[:400]}")
+    return a
+
+
+def files(action, side, operation):
+    """`transferFiles`: this computer's side goes to locald, every other side through Core."""
+    if side == "source" and operation.get("op") == "read" and operation.get("path") == f".paloma/transfers/{action['id']}/conversation.txt":
+        return transfer_request(action["mission_id"], {"op": "files", "transfer_id": action["id"], "side": side, "operation": operation})
+    if action[side]["kind"] == "client":
+        return local("local_machine_transfer", {"id": action["mission_id"], "transferId": action["id"], "side": side, "operation": operation})
+    return transfer_request(action["mission_id"], {"op": "files", "transfer_id": action["id"], "side": side, "operation": operation})
+
+
+def move(mid, destination, client_id, client_root, backend, model):
+    a = transfer_request(mid, {"op": "prepare", "destination": destination, "client_id": client_id, "client_root": client_root,
+                               "idempotency_key": str(uuid.uuid4()), "backend": backend, "model": model, "effort": ""})
+    # Inventory, then snapshot everything it would move by default (`ChangeMachine.snapshot`).
+    files(a, "source", {"op": "inventory"})
+    if not a.get("manifest"):
+        if a["source"]["kind"] == "client":
+            manifest = files(a, "source", {"op": "snapshot"})
+            a = transfer_request(mid, {"op": "client_snapshot", "transfer_id": a["id"], "client_id": client_id, "root": client_root, "manifest": manifest})
+        else:
+            a = files(a, "source", {"op": "snapshot"})
+    manifest = a["manifest"]
+    staged = files(a, "destination", {"op": "stage", "manifest": manifest})
+    if not staged.get("sealed"):
+        for f in manifest["files"]:
+            offset = staged.get("received", {}).get(f["path"], 0)
+            while offset < f["bytes"] or (f["bytes"] == 0 and offset == 0):
+                data = "" if f["bytes"] == 0 else files(a, "source", {"op": "read", "path": f["path"], "offset": offset})["data"]
+                files(a, "destination", {"op": "write", "path": f["path"], "offset": offset, "data": data})
+                if f["bytes"] == 0:
+                    break
+                offset += BLOCK
+    if a["destination"]["kind"] == "client":
+        receipt = files(a, "destination", {"op": "verify"})
+        a = transfer_request(mid, {"op": "client_verified", "transfer_id": a["id"], "client_id": client_id, "receipt": receipt})
+    else:
+        a = files(a, "destination", {"op": "verify"})
+    verified = None
+    if a["source"]["kind"] == "client" and not a.get("light"):
+        files(a, "source", {"op": "check_source"})
+        verified = client_id
+    return transfer_request(mid, {"op": "activate", "transfer_id": a["id"], "client_source_verified": verified})
+
+
+def mission(mid):
+    return core("GET", f"/api/control/missions/{mid}?include_history=false")[1]
+
+
+def events(mid):
+    s, b = core("GET", f"/api/control/missions/{mid}/events?view=transcript&limit=500")
+    return b if isinstance(b, list) else (b or {}).get("events", []) if isinstance(b, dict) else []
+
+
+def text_of(ev):
+    c = ev.get("content", ev.get("payload", ""))
+    return c if isinstance(c, str) else json.dumps(c)
+
+
+def transcript(mid):
+    return [(e["event_type"], text_of(e)) for e in events(mid) if e.get("event_type") in ("user_message", "assistant_message")]
+
+
+def wait_core_reply(mid, before):
+    deadline = time.time() + TIMEOUT
+    while time.time() < deadline:
+        t = [x for x in transcript(mid) if x[0] == "assistant_message"]
+        st = mission(mid).get("status", "")
+        if len(t) > before and st not in ("active", "pending"):
+            return " ".join(x[1] for x in t[before:])
+        if st in ("failed",) and len(t) <= before:
+            errs = [text_of(e) for e in events(mid) if e.get("event_type") == "error"]
+            return "ERROR " + (errs[-1] if errs else st)
+        time.sleep(4)
+    return "TIMEOUT"
+
+
+def wait_local(mid):
+    deadline = time.time() + TIMEOUT
+    while time.time() < deadline:
+        r = local("local_agents_poll", {"id": mid})
+        if r.get("done"):
+            return r
+        time.sleep(3)
+    return {"error": "timeout"}
+
+
+def main():
+    rep = Report()
+    client_id = local("local_machine_identity")
+    conn = {"api_url": API, "token": TOKEN}
+    bins = {r["id"]: r.get("path") for r in local("local_agents_scan") if r.get("installed")}
+    cwd = os.path.abspath(os.path.join(os.environ.get("ORB_E2E_WORKDIR", os.path.expanduser("~/.orb/e2e")), RUN))
+    os.makedirs(cwd, exist_ok=True)
+    word = "quartz" + str(uuid.uuid4().int % 900 + 100)
+    prompt = (f"Orb machine transfer test. The codeword is {word}. Write it to the file e2e/codeword.txt in your "
+              "working directory (create the folder), then reply with just: stored.")
+    r = local("local_origin_launch", {
+        "request": {"id": "", "harness": HARNESS, "bin": bins[HARNESS], "cwd": cwd, "prompt": prompt, "model": "",
+                    "session_id": None, "image_paths": [], "account_source": "core"},
+        "draft": {"key": str(uuid.uuid4()), "title": f"[test] e2e machine transfer {RUN}", "project": "orb-e2e",
+                  "prompt": prompt, "tags": ["client-device-label:e2e-computer"]},
+        "connection": conn})
+    mid = r["id"]
+    done = wait_local(mid)
+    rep.check("first turn on this computer", not done.get("error") and os.path.exists(os.path.join(cwd, "e2e/codeword.txt")),
+              (done.get("text") or done.get("error") or "")[:80])
+    time.sleep(3)  # let locald sync the turn to Core
+    before = transcript(mid)
+    m = mission(mid)
+    rep.check("Core shows it on this computer", m.get("placement_kind") == "client" and f"client-device:{client_id}" in (m.get("tags") or []),
+              f"placement={m.get('placement_kind')} tags={[t for t in m.get('tags') or [] if t.startswith('client-device')]}")
+
+    # This computer -> node.
+    a = move(mid, {"kind": "node", "id": NODE}, client_id, cwd, HARNESS, "")
+    m = mission(mid)
+    rep.check(f"this computer -> {NODE}: activated", a.get("phase") == "activated", a.get("phase", ""))
+    rep.check(f"this computer -> {NODE}: placement", m.get("placement_kind") == "remote" and f"remote-node:{NODE}" in (m.get("tags") or [])
+              and not any(t.startswith("client-device:") for t in m.get("tags") or []), f"{m.get('placement_kind')} {m.get('tags')}")
+    rep.check(f"this computer -> {NODE}: transcript kept", transcript(mid)[:len(before)] == before, f"{len(before)} messages")
+    still_bound = mid in (local("local_bindings_refresh").get("bindings") or {})
+    rep.check(f"this computer -> {NODE}: one live conversation", not still_bound, "local binding released" if not still_bound else "still bound here")
+    n = len([x for x in transcript(mid) if x[0] == "assistant_message"])
+    s, _ = core("POST", "/api/control/message", {"content": "Answer in one line: what codeword did I give you at the start, and what "
+                                                            "does e2e/codeword.txt in your working directory contain?",
+                                                 "mission_id": mid, "queue_followup": True, "client_message_id": str(uuid.uuid4())})
+    reply = wait_core_reply(mid, n)
+    rep.check(f"{NODE} agent answers from transcript and workspace", reply.lower().count(word) >= 1 and s < 300, reply[:140])
+
+    # Node -> this computer.
+    a = move(mid, {"kind": "client", "id": client_id}, client_id, None, HARNESS, "")
+    m = mission(mid)
+    rep.check(f"{NODE} -> this computer: activated", a.get("phase") == "activated", a.get("phase", ""))
+    root = a.get("destination_root") or ""
+    rep.check(f"{NODE} -> this computer: placement and device", m.get("placement_kind") == "client" and
+              f"client-device:{client_id}" in (m.get("tags") or []), f"{m.get('placement_kind')} {[t for t in m.get('tags') or [] if 'device' in t or 'remote-node' in t]}")
+    rep.check(f"{NODE} -> this computer: workspace files", os.path.exists(os.path.join(root, "e2e/codeword.txt")), root)
+    rep.check(f"{NODE} -> this computer: transcript kept", transcript(mid)[:len(before)] == before)
+    # `adoptTransferredWorkspace`: the desktop binds the conversation to the received workspace.
+    local("local_binding_set", {"id": mid, "binding": {"harness": HARNESS, "bin": bins[HARNESS], "cwd": root, "transferId": a["id"],
+                                                        "accountSource": "core"}})
+    q = "Answer in one line: what codeword did I give you at the start, and what does e2e/codeword.txt contain?"
+    local("local_run_launch", {"request": {"id": mid, "harness": HARNESS, "bin": bins[HARNESS], "cwd": root, "prompt": q, "model": "",
+                                           "session_id": None, "image_paths": [], "account_source": "core"}, "connection": conn})
+    done = wait_local(mid)
+    rep.check("local agent answers after the round trip", word in (done.get("text") or "").lower(), (done.get("text") or done.get("error") or "")[:140])
+
+    print(f"e2e machine transfer run {RUN} mission {mid}")
+    print("\n".join(rep.lines))
+    if "--keep" not in sys.argv and not rep.failed:
+        core("POST", f"/api/control/missions/{mid}/status", {"status": "acknowledged"})
+    return 1 if rep.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -20,7 +20,14 @@ device is recorded in the mission's tags:
   in the launch draft's tags (desktop: "Mac", "Linux computer"; Android: the
   phone model, or "Phone"), `orb-locald` forwards it with the folder tags, and
   Core keeps the first one, trimmed, without control characters, at most 64
-  characters.
+  characters. A machine transfer to a client records the label that client
+  sends with `activate` (`client_label`), so the conversation keeps a name on
+  other devices after moving back from a node.
+
+A conversation that a machine transfer moves off this computer loses its local
+binding (`releaseMovedAwayBinding` → `local_binding_set` with `binding: null`):
+otherwise the binding would still make it "This computer" and a later agent
+transfer would bind its fork here. `placement:client` follows the placement.
 
 Clients also read a device id from `placement_kind = "client:<id>"`, so either
 form works if Core ever stores it there.
