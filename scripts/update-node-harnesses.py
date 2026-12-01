@@ -407,6 +407,26 @@ def update_agy():
     return {'version': after[0], 'previous': before[0] if before else None, 'path': str(AGY)}
 
 
+def give_tree_to(user, root=ROOT):
+    """Hand ``root`` back to the node's user after a root run.
+
+    The node's AutoUpdate installs later CLI bundles here as that user; a root-owned version
+    directory made every install fail with permission denied (uruk, 1 Dec 2026). This script
+    still runs as root behind orb-privd's admin-only ``update_harness``, so it cleans up after
+    itself. A missing user (a host without a node) leaves the tree as it is."""
+    if not user or not user_exists(user) or not root.is_dir():
+        return False
+    import pwd
+    entry = pwd.getpwnam(user)
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in [dirpath] + [os.path.join(dirpath, n) for n in dirnames + filenames]:
+            try:
+                os.lchown(name, entry.pw_uid, entry.pw_gid)
+            except FileNotFoundError:
+                pass
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--only', choices=['opencode', 'claude', 'codex', 'grok', 'vibe', 'pi', 'agy'])
@@ -437,8 +457,9 @@ def main():
         report = ROOT / '.harness-status.next'
         report.write_text(json.dumps({'checked_at': time.time(), 'harnesses': results}, indent=2))
         report.replace(ROOT / 'harness-status.json')
-        if not all(r['ok'] for r in results.values()):
-            raise SystemExit(1)
+    give_tree_to(args.probe_user)
+    if not all(r['ok'] for r in results.values()):
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':

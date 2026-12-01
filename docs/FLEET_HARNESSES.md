@@ -38,8 +38,9 @@ Cleanup is automatic:
 - Managed-VM provisioning (`scripts/orb-node-provision.sh`) gives the tree to `orbnode`.
 
 `scripts/update-node-harnesses.py` remains only behind orb-privd's admin-only
-`update_harness` operation (`orb-update-harness`). It is not scheduled anywhere. Run as root,
-it can again leave root-owned directories, so prefer the bundle.
+`update_harness` operation (`orb-update-harness`). It is not scheduled anywhere. It runs as
+root, so at the end it hands `/opt/sandboxed-tools` back to the node user (`give_tree_to`,
+`--probe-user`, default `sandboxed-node`), and a manual update cannot block AutoUpdate again.
 
 ## Production rollout receipt — 22 September 2026
 
