@@ -4367,9 +4367,10 @@ def reconcileCliLoginCompletion
         refreshProviderUsageAsync hub store workingDir hp
       -- Reconnecting refreshes the credential only; a turned-off account stays off.
       let turnedOff := newFile.disabled || (target?.map (fun hp => !hp.enabled)).getD false
-      result := { result with status := "completed", message? := some
-        (if turnedOff then "Reconnected. This account is turned off; turn it on in Inference to use it."
-         else "Connected") }
+      let doneMsg :=
+        if turnedOff then "Reconnected. This account is turned off; turn it on in Inference to use it."
+        else "Connected"
+      result := { result with status := "completed", message? := some doneMsg }
       appendProviderAuditLog store sess.userId "" "login_complete" completedProvId
         #[s!"provider_type:{sess.providerSlug}"] (formatEpochIso8601Utc now)
   else if now >= started + 60 then
@@ -4396,10 +4397,11 @@ private def loginSessionResponse (sess : CliLoginSession) : Nat × String × Byt
 private def storeLoginSession (hub : ProviderRuntimeHub) (next : CliLoginSession) : IO CliLoginSession :=
   hub.mu.atomically do
     let st ← get
-    match st.loginSessions.find? (·.sessionId == next.sessionId) with
+    match st.loginSessions.find? (fun (s : CliLoginSession) => s.sessionId == next.sessionId) with
     | some cur =>
       if cur.status == "completed" || cur.status == "failed" then return cur
-      set { st with loginSessions := st.loginSessions.map (fun s => if s.sessionId == next.sessionId then next else s) }
+      set { st with loginSessions := st.loginSessions.map (fun (s : CliLoginSession) =>
+        if s.sessionId == next.sessionId then next else s) }
       return next
     | none => return next
 
