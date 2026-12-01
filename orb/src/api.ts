@@ -1229,7 +1229,7 @@ async function sendRequestOnce<T>(
         const outcome = await renewSession(jwt);
         if ((outcome === "expired" || outcome === "none") && getJwt() === jwt) {
           expireSession();
-          throw new Error("Session expired — sign in again");
+          throw new ApiError(401, "Session expired — sign in again");
         }
       } else if (getJwt() === jwt) {
         // Providers can reject their own credentials while Core still accepts the session.
