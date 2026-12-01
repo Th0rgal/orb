@@ -2109,6 +2109,7 @@ private def relayParkContract : IO Unit := do
     ("quota with reset", (park 429 "streamGenerateContent" quota).any (· ≥ 60)),
     ("quota without reset", park 429 "streamGenerateContent" "{\"error\":{\"status\":\"QUOTA_EXHAUSTED\"}}" == some 3600),
     ("short rate limit", park 429 "streamGenerateContent" "Resource has been exhausted (e.g. check quota)." == none),
+    ("terms-of-service ban", park 403 "streamGenerateContent" "{\"error\":{\"code\":403,\"message\":\"This service has been disabled in this account for violation of Terms of Service.\",\"status\":\"PERMISSION_DENIED\"}}" == some 86400),
     ("verification refusal", park 403 "fetchUserInfo" "Eligibility check failed: Your current account is not eligible for Antigravity." == some 21600),
     ("verification in loadCodeAssist", park 200 "loadCodeAssist" "{\"ineligibleTiers\":[{\"reasonCode\":\"VERIFY\"}]}" == some 21600),
     ("eligible account", park 200 "loadCodeAssist" "{\"currentTier\":{\"id\":\"standard\"},\"cloudaicompanionProject\":\"p\"}" == none),

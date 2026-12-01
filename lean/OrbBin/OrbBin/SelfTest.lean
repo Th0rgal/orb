@@ -1239,6 +1239,13 @@ private def testAntigravityProviderDenial : IO Unit := do
   assertEq "Other provider denials do not imply a terms violation" (agEvent "HTTP 403 forbidden").errorMsg?
     (some "Google denied this Antigravity request. Check the account’s access to the selected model.")
   assertEq "A terms reference alone does not classify a denial" (agEvent "terms of service").errorMsg? none
+  -- 1 Dec 2026, node turn on dev: agy's result names the ban without any 403 marker.
+  let banned := agEvent (renderCompact (.obj #[("event", .str "result"), ("result", .obj #[
+    ("status", .str "ERROR"), ("response", .str ""),
+    ("error", .str "This service has been disabled in this account for violation of Terms of Service. Please submit an appeal to continue using this product.")])]))
+  assertEq "A ToS ban without a 403 marker is named, not 'Antigravity turn failed'" banned.errorMsg? refusal
+  assertEq "The published ToS refusal is itself recognised (Core parks on it)"
+    (OrbBin.ClaudeControl.isAntigravityTosBan refusal.get!) true
 
   let nativeError := fun (code message : String) =>
     agEvent (renderCompact (.obj #[("event", .str "error"), ("code", .str code), ("message", .str message)]))
