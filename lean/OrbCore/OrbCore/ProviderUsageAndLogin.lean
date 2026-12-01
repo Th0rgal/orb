@@ -4101,8 +4101,11 @@ def reconcileCliLoginCompletion
         if p.id != hp.id && isOtherConfigured p then some p.oauthFile else none
     | none =>
       providers.filterMap fun p => if isOtherConfigured p then some p.oauthFile else none
+  -- A routed reconnect rewrites one known credential file and the sidecar keeps its
+  -- `disabled` flag, so a turned-off account's own file still counts here.
+  let liveFile (f : CliAuthFileInfo) : Bool := !f.disabled || sess.routedFile? == some f.fileName
   let newTypedFiles := files.filter fun f =>
-    f.authType == sess.authFileType && !f.disabled && !f.accessToken.isEmpty &&
+    f.authType == sess.authFileType && liveFile f && !f.accessToken.isEmpty &&
     !(sess.beforeFiles.contains (f.fileName, f.fingerprint))
   let newlyCreatedUnownedFiles := newTypedFiles.filter fun f =>
     !beforeFileNames.contains f.fileName && !otherBoundFileNames.contains f.fileName
@@ -4113,7 +4116,7 @@ def reconcileCliLoginCompletion
     let got := f.email.trimAscii.toString.toLower
     !exp.isEmpty && !got.isEmpty && exp != got
   let candidate (f : CliAuthFileInfo) : Bool :=
-    f.authType == sess.authFileType && !f.disabled && !f.accessToken.isEmpty &&
+    f.authType == sess.authFileType && liveFile f && !f.accessToken.isEmpty &&
     !(sess.beforeFiles.contains (f.fileName, f.fingerprint)) &&
     match sess.routedFile?, target? with
     | some file, some hp => f.fileName == file && accountRoutingFile providers hp == file
@@ -4348,7 +4351,11 @@ def reconcileCliLoginCompletion
         if byId.isEmpty then affected else byId
       for hp in freshAffected do
         refreshProviderUsageAsync hub store workingDir hp
-      result := { result with status := "completed", message? := some "Connected" }
+      -- Reconnecting refreshes the credential only; a turned-off account stays off.
+      let turnedOff := newFile.disabled || (target?.map (fun hp => !hp.enabled)).getD false
+      result := { result with status := "completed", message? := some
+        (if turnedOff then "Reconnected. This account is turned off; turn it on in Inference to use it."
+         else "Connected") }
       appendProviderAuditLog store sess.userId "" "login_complete" completedProvId
         #[s!"provider_type:{sess.providerSlug}"] (formatEpochIso8601Utc now)
   else if now >= started + 60 then
@@ -4368,6 +4375,19 @@ private def changedLoginRoute? (store : CoreStore) (sess : CliLoginSession) :
 private def loginSessionResponse (sess : CliLoginSession) : Nat × String × ByteArray :=
   jsonResp 200 (.obj #[("status", .str sess.status), ("auth_url", .str sess.authUrl),
     ("message", sess.message?.map JVal.str |>.getD .null)])
+
+/-- Record a login session's new state and return what is stored. A terminal state
+    (`completed`/`failed`) is final: a later write (a duplicate callback racing a poll)
+    never reopens it, so polling clients always see the same ending. -/
+private def storeLoginSession (hub : ProviderRuntimeHub) (next : CliLoginSession) : IO CliLoginSession :=
+  hub.mu.atomically do
+    let st ← get
+    match st.loginSessions.find? (·.sessionId == next.sessionId) with
+    | some cur =>
+      if cur.status == "completed" || cur.status == "failed" then return cur
+      set { st with loginSessions := st.loginSessions.map (fun s => if s.sessionId == next.sessionId then next else s) }
+      return next
+    | none => return next
 
 private def cooldownReasonSlug : CooldownReason → String
   | .rateLimit   => "rate_limit"
@@ -5795,15 +5815,14 @@ def dispatchProviderAndAiRoute
             let stStr := ((stJv.fieldStr? "status").getD "wait").toLower
             if stStr == "error" then
               let errMsg := (stJv.fieldStr? "error").getD "Authentication failed"
-              let failed := { sess with status := "failed", message? := some errMsg }
-              hub.mu.atomically do
-                modify fun st => { st with loginSessions := st.loginSessions.map (fun s => if s.sessionId == sess.sessionId then failed else s) }
-              return some (loginSessionResponse failed)
+              return some (loginSessionResponse (← storeLoginSession hub { sess with status := "failed", message? := some errMsg }))
             if let some file := sess.routedFile? then
               if stStr == "ok" && (stJv.fieldStr? "auth_id" != some file || stJv.fieldBool? "adopted" != some true) then
-                return some (loginSessionResponse { sess with status := "failed", message? := some "Sidecar could not confirm the reconnected credential." })
+                return some (loginSessionResponse (← storeLoginSession hub
+                  { sess with status := "failed", message? := some "Sidecar could not confirm the reconnected credential." }))
             if (sess.routedFile?.isSome || sess.completionStartedSec?.isNone) && stStr != "ok" then
-              return some (jsonResp 200 (.obj #[("status", .str "pending"), ("auth_url", .str sess.authUrl), ("message", .null)]))
+              -- `completing` once a callback was accepted, so the client keeps showing progress.
+              return some (loginSessionResponse sess)
           | _ =>
             if sess.routedFile?.isSome || sess.completionStartedSec?.isNone then
               return some (jsonResp 200 (.obj #[("status", .str sess.status), ("auth_url", .str sess.authUrl), ("message", .null)]))
@@ -5819,6 +5838,8 @@ def dispatchProviderAndAiRoute
           | return some (jsonErr 404 "Login session not found or expired")
         if !effAdmin && sess.userId != callerUserId then
           return some (jsonErr 404 "Login session not found or expired")
+        if sess.status == "completed" || sess.status == "failed" then
+          return some (loginSessionResponse sess)
         let .ok reqJv := OrbBin.Json.parseBytes bodyBytes
           | return some (jsonErr 400 "Invalid JSON")
         let rawCb := ((reqJv.fieldStr? "url").getD "").trimAscii.toString
@@ -5844,10 +5865,17 @@ def dispatchProviderAndAiRoute
         let path := if sess.routedFile?.isSome then "/v8/management/oauth/callback" else "/v0/management/oauth-callback"
         match ← sendJsonRequest "POST" s!"{mgmtBase}{path}" (some mgmtKey) (some cbPayload) #[] 15000 262144 with
         | .ok (c, _, _) =>
-          if 200 ≤ c && c < 300 then
-            if sess.routedFile?.isSome then return some (loginSessionResponse { sess with status := "completing" })
+          -- 409: the sidecar already consumed this state's callback (a repeated submit), so the
+          -- sign-in is in progress, not refused; polling reports how it ends.
+          let accepted := 200 ≤ c && c < 300
+          if accepted || c == 409 then
+            let note := if accepted then none else some "Callback already submitted. Checking the sign-in…"
+            if sess.routedFile?.isSome || !accepted then
+              return some (loginSessionResponse (← storeLoginSession hub
+                { sess with status := "completing", message? := note }))
             return some (loginSessionResponse (← reconcileCliLoginCompletion hub store workingDir proxyCooldownsRef healthTracker? sess nowSec))
-          return some (loginSessionResponse { sess with status := "failed", message? := some "CLIProxy rejected the callback" })
+          return some (loginSessionResponse (← storeLoginSession hub
+            { sess with status := "failed", message? := some s!"CLIProxy rejected the callback (HTTP {c})." }))
         | .error e =>
           return some (jsonResp 200 (.obj #[("status", .str "failed"), ("auth_url", .str sess.authUrl), ("message", .str e)]))
 
