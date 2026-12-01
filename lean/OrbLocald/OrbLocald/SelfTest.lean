@@ -160,14 +160,21 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
   -- login from the keyring over D-Bus and the relay refused it. Run the real launcher with a
   -- desktop-like environment and a stand-in `agy` that reports what it sees and calls the relay
   -- with a foreign token.
-  if !System.Platform.isOSX && !System.Platform.isWindows then
+  -- `include_str` is not tracked by Lake: a stale build would embed an old launcher.
+  let launcherSrc ← (IO.FS.readFile "lean/OrbBin/OrbBin/antigravity_native_launch.py").toBaseIO
+  if let .ok src := launcherSrc then
+    total := total + 1
+    if (← assertTrue "core_accounts_antigravity_launcher_matches_source"
+        (src == OrbBin.HarnessProxy.antigravityRelayLauncher)) then passed := passed + 1
+  let python? ← OrbBin.ClaudeControl.resolveHarnessBinary? "python3"
+  if let (false, some python) := (System.Platform.isOSX || System.Platform.isWindows, python?) then
     let dir := s!"{stateDir}/agy-launcher"
     let home := s!"{dir}/home"
     IO.FS.createDirAll home
     discard <| OrbBin.PosixExt.chmod home 0o700
     let probe := s!"{dir}/agy"
     let report := s!"{dir}/report.json"
-    IO.FS.writeFile probe ("#!/usr/bin/env python3\n" ++
+    IO.FS.writeFile probe (s!"#!{python}\n" ++
       "import json, os, sys, urllib.request, urllib.error\n" ++
       "keys = ['HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_CONFIG_HOME', 'ORB_NATIVE_ANTIGRAVITY_TOKEN']\n" ++
       "out = {k: os.environ.get(k, '') for k in keys}\n" ++
@@ -180,7 +187,7 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
       "json.dump(out, open(sys.argv[1], 'w'))\n")
     discard <| OrbBin.PosixExt.chmod probe 0o755
     let ran ← IO.Process.output {
-      cmd := "python3", args := #["-I", "-c", OrbBin.HarnessProxy.antigravityRelayLauncher, probe, report]
+      cmd := python, args := #["-I", "-c", OrbBin.HarnessProxy.antigravityRelayLauncher, probe, report]
       env := #[("ORB_NATIVE_ANTIGRAVITY_TOKEN", some "orb-agy-v1_fixture-grant"),
                ("CLOUD_CODE_URL", some "http://127.0.0.1:9/api/native/antigravity"),
                ("ORB_NATIVE_ANTIGRAVITY_HOME", some home),
@@ -198,6 +205,8 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
       (seen.bind (·.fieldBool? "login_is_grant")) == some false &&
       (seen.bind (·.fieldNat? "status")) == some 403 &&
       ((field "body").splitOn "orb_local_relay_refused").length > 1
+    if !launcherOk then
+      IO.eprintln s!"launcher check: exit={ran.exitCode} stderr={(ran.stderr.take 400).toString} report={(seen.map OrbBin.Json.renderCompact).getD "none"}"
     total := total + 1
     if (← assertTrue "core_accounts_antigravity_launcher_hides_desktop_keyring_and_names_relay_refusals" launcherOk) then
       passed := passed + 1
