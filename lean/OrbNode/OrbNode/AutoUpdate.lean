@@ -1035,6 +1035,23 @@ def isAllowedCoreUrl (rawUrl : String) : Bool :=
   u.startsWith "http://10.88.0.1:" || u == "http://10.88.0.1" ||
   u.startsWith "http://127.0.0.1:" || u == "http://127.0.0.1"
 
+/-- The last heartbeat problem logged, so a node that cannot reach Core says so once per
+    distinct reason (and once when it recovers) instead of every poll, or never. -/
+initialize lastHeartbeatProblem : IO.Ref String ← IO.mkRef ""
+
+/-- Log a heartbeat problem when it differs from the last one logged; `""` means it worked.
+    Until 1 Dec 2026 a failed heartbeat was silent: uruk and dgx-spark never reached Core for
+    days (wrong or unreachable `SANDBOXED_NODE_CORE_URL`, root-owned tools dir) with an empty
+    journal. Never logs the token. -/
+def noteHeartbeat (url problem : String) : IO Unit := do
+  let prev ← lastHeartbeatProblem.get
+  if problem == prev then return
+  lastHeartbeatProblem.set problem
+  if problem.isEmpty then
+    IO.eprintln s!"[sandboxed-node] auto-update: heartbeat to {url} works again"
+  else
+    IO.eprintln s!"[sandboxed-node] auto-update: heartbeat to {url} failed: {problem}"
+
 /-- Perform one outbound heartbeat + auto-update check against Core.
     Returns `true` if a new binary was staged and the daemon must restart cleanly. -/
 def runAutoUpdateTick
@@ -1060,9 +1077,14 @@ def runAutoUpdateTick
   if let some mid := machineId? then
     if !mid.isEmpty then extraHdrs := extraHdrs.push ("x-orb-machine-id", mid)
   match ← sendJsonRequest "POST" url (some nodeToken) (some hbPayload) extraHdrs 15000 with
-  | .error _ => return false
+  | .error e =>
+    noteHeartbeat url s!"{e}"
+    return false
   | .ok (stCode, _, some respJv) =>
-    if stCode < 200 || stCode ≥ 300 then return false
+    if stCode < 200 || stCode ≥ 300 then
+      noteHeartbeat url s!"HTTP {stCode}"
+      return false
+    noteHeartbeat url ""
     confirmFirstHeartbeat stateDir
     let freshSt ← loadAutoUpdateState stateDir
     let some manifest := ReleaseManifest.fromJson? respJv | return false
@@ -1086,6 +1108,8 @@ def runAutoUpdateTick
           saveAutoUpdateState stateDir { cur with lastError? := some err }
           IO.eprintln s!"[sandboxed-node] cli bundle sync error: {err}"
     return false
-  | .ok _ => return false
+  | .ok (stCode, _, none) =>
+    noteHeartbeat url s!"HTTP {stCode} without a JSON body"
+    return false
 
 end OrbNode.AutoUpdate
