@@ -320,7 +320,9 @@ def launch_matrix(res, created, placements):
                 created.append(b2["id"])
                 res.fail(f"{name} retry", f"a retried create made a second mission {b2['id']}")
             outcome, detail = wait_first_turn(mid, TURN_TIMEOUT, any_reply=EXPECT[harness] == "clean")
-            if outcome == "turn" or (EXPECT[harness] == "clean" and outcome == "error"):
+            # Antigravity passes on a refusal at launch (above) or a real reply; a launched turn
+            # that fails is a failure, as for every other harness.
+            if outcome == "turn":
                 res.ok(name, detail)
             else:
                 res.fail(name, f"{outcome}: {detail}")

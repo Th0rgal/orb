@@ -147,6 +147,25 @@ class RunPlan(unittest.TestCase):
         for name in cooling:  # Core addresses a custom provider by the alphanumeric slug of its name
             self.assertTrue(name.isalnum() and name.islower(), name)
 
+    def test_antigravity_failed_turn_fails_refusal_or_reply_passes(self):
+        # 1 Dec run 20261201T104405Z-5f59d8: "status=failed Antigravity turn failed" passed.
+        def run(create_result, outcome):
+            res = canary.Result()
+            with patch.object(canary, "HARNESSES", ["antigravity"]), \
+                    patch.object(canary, "EXPECT", {"antigravity": "clean"}), \
+                    patch.object(canary, "create", lambda *a, **k: create_result), \
+                    patch.object(canary, "wait_first_turn", lambda *a, **k: outcome):
+                canary.launch_matrix(res, [], [("remote", "uruk")])
+            return res
+        failed = run((201, {"id": "m-1"}, {}), ("error", "status=failed Antigravity turn failed"))
+        self.assertEqual(failed.failed, 1, failed.lines)
+        replied = run((201, {"id": "m-1"}, {}), ("turn", "Hello"))
+        self.assertEqual(replied.failed, 0, replied.lines)
+        refused = run((502, {"error": "antigravity_vpn_exit_unavailable"}, {}), ("timeout", ""))
+        self.assertEqual(refused.failed, 0, refused.lines)
+        uncoded = run((502, "Bad Gateway", {}), ("timeout", ""))
+        self.assertEqual(uncoded.failed, 1, uncoded.lines)
+
     def test_antigravity_turn_counts_any_reply(self):
         reply = [{"event_type": "assistant_message", "content": "Ready whenever you are!"}]
         with patch.object(canary, "events", lambda mid: reply), \
