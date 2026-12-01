@@ -171,41 +171,16 @@ function ManagedRow(p: { m: ManagedMachine; fetchedAt: number; disk?: number | n
   </div>;
 }
 
+/** The API key is the only provider setting Core stores; the switch lives on the row. */
 function ConfigureMachineProviderDialog(p: { provider: ManagedProviderInfo; onClose: () => void; onSaved: (updated: ManagedProviderInfo) => void }) {
   const name = () => p.provider.display_name || providerLabel(p.provider.provider);
-  const initialMax = p.provider.max_concurrent != null ? String(p.provider.max_concurrent) : "";
   const [apiKey, setApiKey] = createSignal("");
-  const [region, setRegion] = createSignal(p.provider.region ?? "");
-  const [projectId, setProjectId] = createSignal(p.provider.project_id ?? "");
-  const [maxConcurrent, setMaxConcurrent] = createSignal(initialMax);
   const [saving, setSaving] = createSignal(false);
   const [err, setErr] = createSignal<string | null>(null);
-  const maxChanged = () => maxConcurrent().trim() !== initialMax;
 
-  const submit = async (patchOverride?: ManagedProviderPatch) => {
+  const submit = async (patch: ManagedProviderPatch) => {
     setSaving(true); setErr(null);
     try {
-      let maxPatch: { max_concurrent?: number | null } = {};
-      if (!patchOverride && maxChanged()) {
-        const raw = maxConcurrent().trim();
-        if (!raw) {
-          maxPatch = { max_concurrent: null };
-        } else {
-          const parsed = Number(raw);
-          if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1000) {
-            setErr("Max concurrent VMs must be a whole number between 1 and 1000, or blank for unlimited.");
-            setSaving(false);
-            return;
-          }
-          maxPatch = { max_concurrent: parsed };
-        }
-      }
-      const patch: ManagedProviderPatch = patchOverride ?? {
-        ...(apiKey().trim() ? { api_key: apiKey().trim(), enabled: true } : {}),
-        ...(p.provider.provider === "hetzner" || p.provider.provider === "scaleway" || p.provider.provider === "colab" ? { region: region().trim() } : {}),
-        ...(p.provider.provider === "scaleway" || p.provider.provider === "leanci" ? { project_id: projectId().trim() } : {}),
-        ...maxPatch,
-      };
       const updated = await updateManagedProvider(p.provider.provider, patch);
       window.dispatchEvent(new CustomEvent("orb:managed-providers-changed", { detail: updated }));
       p.onSaved(updated);
@@ -223,38 +198,12 @@ function ConfigureMachineProviderDialog(p: { provider: ManagedProviderInfo; onCl
         <DialogButton disabled={saving()} onClick={() => void submit({ api_key: "" })}>Remove saved key</DialogButton>
       </Show>
       <DialogButton disabled={saving()} onClick={close}>Cancel</DialogButton>
-      <DialogButton variant="primary" disabled={saving() || (!p.provider.configured && !apiKey().trim() && !maxChanged())} onClick={() => void submit()}>Save</DialogButton>
+      <DialogButton variant="primary" disabled={saving() || !apiKey().trim()} onClick={() => void submit({ api_key: apiKey().trim(), enabled: true })}>Save</DialogButton>
     </>}>
     <div class="managed-form">
       <Field label="API key" description={p.provider.configured ? `Leave blank to keep the current ${credentialSourceLabel(p.provider.credential_source).toLowerCase() || "saved"} key${p.provider.key_hint ? ` (${p.provider.key_hint})` : ""}.` : "API key or secret token used by Core to rent and reap machines."}>
         <input type="password" class="s-input" autocomplete="off" aria-label={`${name()} API key`} placeholder={p.provider.key_hint || "Paste API key"} value={apiKey()} onInput={e => setApiKey(e.currentTarget.value)} />
       </Field>
-      <Field label="Max concurrent VMs" description="Global ceiling on simultaneous live VMs for this provider. Leave blank for unlimited.">
-        <input type="text" inputmode="numeric" class="s-input" aria-label="Max concurrent VMs" placeholder="Unlimited" value={maxConcurrent()} onInput={e => setMaxConcurrent(e.currentTarget.value)} />
-      </Field>
-      <Show when={p.provider.provider === "leanci"}>
-        <Field label="Workspace ID" description="Optional lean.ci workspace UUID override when the API token has access to multiple workspaces.">
-          <input type="text" class="s-input" aria-label="Workspace ID" placeholder="Optional" value={projectId()} onInput={e => setProjectId(e.currentTarget.value)} />
-        </Field>
-      </Show>
-      <Show when={p.provider.provider === "hetzner"}>
-        <Field label="Default location" description="Preferred Hetzner Cloud location (falls back across fsn1, hel1, nbg1 if out of capacity).">
-          <input type="text" class="s-input" aria-label="Default location" placeholder="fsn1" value={region()} onInput={e => setRegion(e.currentTarget.value)} />
-        </Field>
-      </Show>
-      <Show when={p.provider.provider === "scaleway"}>
-        <Field label="Default zone" description="Scaleway availability zone (for example fr-par-1 or nl-ams-1).">
-          <input type="text" class="s-input" aria-label="Default zone" placeholder="fr-par-1" value={region()} onInput={e => setRegion(e.currentTarget.value)} />
-        </Field>
-        <Field label="Project ID" description="Scaleway project UUID that owns spawned instances.">
-          <input type="text" class="s-input" aria-label="Project ID" placeholder="00000000-0000-0000-0000-000000000000" value={projectId()} onInput={e => setProjectId(e.currentTarget.value)} />
-        </Field>
-      </Show>
-      <Show when={p.provider.provider === "colab"}>
-        <Field label="colab-api URL" description="Optional colab-api base URL override (defaults to COLAB_API_URL or http://127.0.0.1:8790/v1).">
-          <input type="text" class="s-input" aria-label="colab-api URL" placeholder="http://127.0.0.1:8790/v1" value={region()} onInput={e => setRegion(e.currentTarget.value)} />
-        </Field>
-      </Show>
       <Show when={err()}><ErrorNotice error={err()!} /></Show>
     </div>
   </Dialog>;

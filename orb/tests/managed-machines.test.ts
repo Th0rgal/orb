@@ -205,12 +205,11 @@ describe("ownership and reaping", () => {
       ["scaleway", "Scaleway", false, false, false, false, false],
       ["colab", "Google Colab", false, false, false, false, false],
     ]);
-    expect(resp.providers![0]!.max_concurrent).toBe(100);
     expect(resp.providers![1]!.availability?.status).toBe("degraded");
     expect(resp.providers![1]!.availability?.reason).toBe("pool_memory");
-    expect(providerStatusLine(resp.providers![0]!)).toBe("Configured · Bitwarden ••••1234 · up to 100 VMs");
+    expect(providerStatusLine(resp.providers![0]!)).toBe("Configured · Bitwarden ••••1234");
     expect(providerStatusLine(resp.providers![1]!)).toBe("Skipped for your missions");
-    expect(providerStatusLine({ ...resp.providers![1]!, user_enabled: true, availability: { status: "saturated", reason: "quota_vcpus" } })).toBe("Configured · At capacity · Settings ••••9012 · proj ws-evm-fast");
+    expect(providerStatusLine({ ...resp.providers![1]!, user_enabled: true, availability: { status: "saturated", reason: "quota_vcpus" } })).toBe("Configured · At capacity · Settings ••••9012");
     expect(providerStatusLine(resp.providers![2]!)).toBe("Skipped for your missions");
     expect(providerStatusLine(resp.providers![3]!)).toBe("Not configured");
     expect(providerStatusLine(resp.providers![4]!)).toBe("Disabled · Not configured");

@@ -80,9 +80,6 @@ export interface ManagedProviderInfo {
   effective_enabled?: boolean;
   credential_source?: string | null;
   key_hint?: string | null;
-  region?: string | null;
-  project_id?: string | null;
-  max_concurrent?: number | null;
   availability?: ManagedProviderAvailability | null;
   supports_snapshots: boolean;
   supports_free_stop: boolean;
@@ -92,12 +89,10 @@ export interface ManagedProviderInfo {
   sizes: ManagedSize[];
 }
 
+/** What `PUT /api/managed-machines/providers/:provider` stores: the switch and the sealed key. */
 export interface ManagedProviderPatch {
   enabled?: boolean;
   api_key?: string;
-  region?: string;
-  project_id?: string;
-  max_concurrent?: number | null;
 }
 
 export interface ManagedBudget {
@@ -263,9 +258,6 @@ export function providerStatusLine(
     | "effective_enabled"
     | "credential_source"
     | "key_hint"
-    | "region"
-    | "project_id"
-    | "max_concurrent"
     | "availability"
   >,
 ): string {
@@ -281,9 +273,6 @@ export function providerStatusLine(
     enabled ? "Configured" : "Disabled",
     cap,
     cred,
-    p.region ?? "",
-    p.project_id ? `proj ${p.project_id}` : "",
-    p.max_concurrent != null && p.max_concurrent > 0 ? `up to ${p.max_concurrent} VMs` : "",
   ].filter(Boolean).join(" · ");
 }
 

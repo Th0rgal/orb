@@ -937,6 +937,7 @@ private fun ManagedMachineRow(
     }
 }
 
+/** The API key is the only provider setting Core stores; the switches live on the row. */
 @Composable
 private fun ManagedConfigureProviderDialog(
     provider: ManagedProviderInfo,
@@ -944,54 +945,16 @@ private fun ManagedConfigureProviderDialog(
     onSave: suspend (Map<String, Any?>) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val initialMax = provider.maxConcurrent?.toString().orEmpty()
     var apiKey by remember(provider.provider) { mutableStateOf("") }
-    var region by remember(provider.provider) { mutableStateOf(provider.region.orEmpty()) }
-    var projectId by remember(provider.provider) { mutableStateOf(provider.projectId.orEmpty()) }
-    var maxConcurrent by remember(provider.provider) { mutableStateOf(initialMax) }
     var saving by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
-    val maxChanged = maxConcurrent.trim() != initialMax
 
-    fun submit(overridePatch: Map<String, Any?>? = null) {
+    fun submit(patch: Map<String, Any?>) {
         if (saving) return
-        var parsedMax: Int? = null
-        var includeMax = false
-        if (overridePatch == null && maxChanged) {
-            val raw = maxConcurrent.trim()
-            if (raw.isEmpty()) {
-                includeMax = true
-                parsedMax = null
-            } else {
-                val n = raw.toIntOrNull()
-                if (n == null || n !in 1..1000) {
-                    err = "Max concurrent VMs must be between 1 and 1000, or blank for unlimited."
-                    return
-                }
-                includeMax = true
-                parsedMax = n
-            }
-        }
         saving = true
         err = null
         scope.launch {
             try {
-                val patch: Map<String, Any?> = overridePatch ?: buildMap {
-                    val trimmedKey = apiKey.trim()
-                    if (trimmedKey.isNotEmpty()) {
-                        put("api_key", trimmedKey)
-                        put("enabled", true)
-                    }
-                    if (provider.provider == "hetzner" || provider.provider == "scaleway" || provider.provider == "colab") {
-                        put("region", region.trim())
-                    }
-                    if (provider.provider == "scaleway" || provider.provider == "leanci") {
-                        put("project_id", projectId.trim())
-                    }
-                    if (includeMax) {
-                        put("max_concurrent", parsedMax)
-                    }
-                }
                 onSave(patch)
                 onDismiss()
             } catch (e: Throwable) {
@@ -1023,44 +986,6 @@ private fun ManagedConfigureProviderDialog(
                     onValueChange = { apiKey = it },
                     secret = true
                 )
-                OrbMiniField(
-                    label = "Max concurrent VMs (blank = unlimited)",
-                    value = maxConcurrent,
-                    onValueChange = { maxConcurrent = it }
-                )
-                if (provider.provider == "hetzner") {
-                    OrbMiniField(
-                        label = "Default location (fsn1, hel1, nbg1)",
-                        value = region,
-                        onValueChange = { region = it }
-                    )
-                }
-                if (provider.provider == "leanci") {
-                    OrbMiniField(
-                        label = "Workspace ID (optional)",
-                        value = projectId,
-                        onValueChange = { projectId = it }
-                    )
-                }
-                if (provider.provider == "scaleway") {
-                    OrbMiniField(
-                        label = "Default zone (e.g. fr-par-1)",
-                        value = region,
-                        onValueChange = { region = it }
-                    )
-                    OrbMiniField(
-                        label = "Project ID",
-                        value = projectId,
-                        onValueChange = { projectId = it }
-                    )
-                }
-                if (provider.provider == "colab") {
-                    OrbMiniField(
-                        label = "colab-api URL (optional)",
-                        value = region,
-                        onValueChange = { region = it }
-                    )
-                }
                 if (provider.credentialSource == "settings") {
                     TextButton(enabled = !saving, onClick = { submit(mapOf("api_key" to "")) }) {
                         Text("Remove saved key", color = OrbStyle.error)
@@ -1071,8 +996,8 @@ private fun ManagedConfigureProviderDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !saving && (provider.configured || apiKey.trim().isNotEmpty() || maxChanged),
-                onClick = { submit() }
+                enabled = !saving && apiKey.trim().isNotEmpty(),
+                onClick = { submit(mapOf("api_key" to apiKey.trim(), "enabled" to true)) }
             ) { Text("Save") }
         },
         dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("Cancel") } }
