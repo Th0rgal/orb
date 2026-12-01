@@ -440,7 +440,13 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
   const toggle = (a: AIProvider, enabled: boolean) => {
     setToggleError(null);
     void setProviderEnabled(a.id, enabled).then(
-      p.onRefresh,
+      () => {
+        p.onRefresh();
+        // A disabled account has no usage in the bulk snapshot; read it as soon as it is on.
+        if (enabled) void getProviderUsage(a.id, true).then(value => {
+          if (!disposed) setUsage(previous => ({ ...previous, [a.id]: value }));
+        }).catch(swallow("providers.usage", { provider: a.id }));
+      },
       (e) => setToggleError(providerWriteError(e, `Could not ${enabled ? "enable" : "disable"} ${a.name}. Nothing changed.`)),
     );
   };
@@ -490,6 +496,8 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
         if (cached && cached.stale === false && !foreground) return false;
         return (
           ["kimi", "minimax", "zai", "muse-code", "mistral"].includes(a.provider_type) ||
+          // Core starts an Antigravity probe in the background when the bulk snapshot lacks one.
+          (a.provider_type === "antigravity" && a.enabled !== false && !cached) ||
           (a.uses_oauth && (a.provider_type === "openai" || a.provider_type === "xai" || (a.provider_type === "anthropic" && !cached)))
         );
       });

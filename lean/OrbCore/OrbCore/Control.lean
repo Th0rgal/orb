@@ -8133,6 +8133,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           appendProviderAuditLog st.store caller.userId "admin" "edit" pid #["enabled"] s!"{nowEpochSec}"
           let refreshed ← loadRoutingChainsFromStore st.store st.cfg.workingDir
           discard <| publishRoutingChainsUpdate st refreshed
+          if newEnabled && !hp.enabled then
+            if let some hub := st.providerHub? then refreshProviderUsageOnEnable hub st.store st.cfg.workingDir pid
           let updatedHp := { hp with enabled := newEnabled }
           let uPrefs ← if caller.isLegacyUnscoped then pure #[] else getUserProviderPrefs st.store caller.userId
           let uEn? := if caller.isLegacyUnscoped then none else some (isUserProviderEnabled uPrefs pid)
@@ -8228,6 +8230,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           discard <| publishRoutingChainsUpdate st refreshed
           if let some (code, ctype, body) := syncErr? then
             return .ok { status := code, contentType := ctype, body := body }
+          if updated.enabled && !existing.enabled then
+            if let some hub := st.providerHub? then refreshProviderUsageOnEnable hub st.store st.cfg.workingDir pid
           if !isAdm && !own then
             let uPrefs ← getUserProviderPrefs st.store caller.userId
             return .ok (mkJson 200 (renderAIProviderForCallerJson updated false (isUserProviderEnabled uPrefs updated.id)))

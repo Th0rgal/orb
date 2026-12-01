@@ -3332,6 +3332,20 @@ private def refreshProviderUsageAsync (hub : ProviderRuntimeHub) (store : CoreSt
     (hp : HydratedProvider) : IO Unit := do
   discard <| ensureUsageRefreshTask hub store workingDir hp
 
+/-- An account was just turned on: drop its cached usage (a fresh generation also orphans any
+    probe still running for the old state) and start a probe now, so the bulk usage snapshot
+    carries the account on the client's next read instead of after a later background pass. -/
+def refreshProviderUsageOnEnable (hub : ProviderRuntimeHub) (store : CoreStore) (workingDir : String)
+    (providerId : String) : IO Unit := do
+  hub.mu.atomically do
+    modify fun st => { st with
+      usageGenerations := bumpProviderUsageGens st.usageGenerations #[providerId]
+      usageEntries := st.usageEntries.filter (·.providerId != providerId) }
+  let hps ← loadHydratedProviders store workingDir
+  if let some hp := hps.find? (·.id == providerId) then
+    if hp.enabled && (hp.hasApiKey || hp.hasOAuth) && !usageProbeOnDemandOnly hp then
+      refreshProviderUsageAsync hub store workingDir hp
+
 /-- One pass of the background usage upkeep: refresh enabled observation-only adapters
     with credentials whose entry is missing or older than `refreshAfterSecs`, one at a time,
     `spreadMs` apart, through the shared singleflight task table (`PROV06`). It runs with no

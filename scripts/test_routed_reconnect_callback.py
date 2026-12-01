@@ -17,6 +17,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -60,6 +61,10 @@ def replay(binary):
                     result = {"status": "wait"}
                 else:
                     result = dict(status="ok", auth_id=sidecar_state["adopt_as"], adopted=True)
+            elif path == "/v0/management/auth-files/status" and body:
+                target = directory_box["dir"] / body["name"]
+                if target.exists():
+                    target.write_text(json.dumps({**json.loads(target.read_text()), "disabled": body["disabled"]}))
             wire = json.dumps(result).encode()
             self.send_response(code)
             self.send_header("Content-Length", str(len(wire)))
@@ -155,7 +160,33 @@ def replay(binary):
                 calls = status_calls()
                 assert poll(sid) == failed
                 assert status_calls() == calls, "a stored failure must stop polling the sidecar"
-                print("Routed reconnect of a turned-off account completed; duplicate callback 409 kept it in progress; "
+
+                # Turning a never-probed account on must put it in the bulk usage snapshot by
+                # itself: clients read the cached snapshot and need not probe Antigravity rows.
+                other_name, other = "antigravity-second@fixture.invalid.json", str(uuid4())
+                (directory / other_name).write_text(json.dumps(dict(
+                    type="antigravity", access_token="fixture-second", email="second@fixture.invalid", disabled=True)))
+                db.execute(
+                    "INSERT INTO ai_providers(id,provider_type,name,enabled,api_key,cli_proxy_auth_file,account_email) "
+                    "VALUES(?,'antigravity','Antigravity (second)',0,'cli-proxy-managed',?,'second@fixture.invalid')",
+                    (other, other_name))
+                db.commit()
+
+                def cached_entries():
+                    code, raw = request(port, token, "GET", "/api/ai/providers/usage?cached_only=true")
+                    assert code == 200, (code, raw)
+                    return json.loads(raw)["entries"]
+
+                assert other not in cached_entries()
+                code, raw = request(port, token, "PUT", f"/api/ai/providers/{other}", dict(enabled=True))
+                assert code == 200, (code, raw)
+                for _ in range(300):
+                    if other in cached_entries():
+                        break
+                    time.sleep(.1)
+                else:
+                    raise AssertionError("enabling the account did not probe its usage")
+                print("Routed reconnect of a turned-off account completed; duplicate callback 409 kept it in progress; enabling probed usage; "
                       "terminal states stored.")
 
 

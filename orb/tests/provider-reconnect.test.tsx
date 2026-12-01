@@ -304,3 +304,33 @@ it("keeps Submit disabled while Core confirms a routed reconnect and says a turn
   fireEvent.click(screen.getByText("Close", { selector: "button" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
+
+it("reads an Antigravity account's usage when it is turned on and when the bulk snapshot lacks it", async () => {
+  // Replays prod 1 Dec 2026: after Enable the bulk usage had no entry for the account, and the
+  // desktop never asked for it, so the row showed no quota.
+  setConnection("http://core.test", "test-token");
+  let enabled = false;
+  const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+    if (options?.method === "PUT") {
+      expect(JSON.parse(options.body as string)).toEqual({ enabled: true });
+      enabled = true;
+      return new Response(JSON.stringify({ id: "ag-off", provider_type: "antigravity", name: "Antigravity (off)", enabled: true }));
+    }
+    if (url.includes("/providers/ag-off/usage")) {
+      return new Response(JSON.stringify({ provider_type: "antigravity", status: "connected",
+        antigravity_windows: [{ label: "Gemini · 5h", used_percent: 0 }] }));
+    }
+    const data = url.endsWith("/providers/usage") ? { entries: {} }
+      : url.endsWith("/providers") ? [{ id: "ag-off", provider_type: "antigravity", name: "Antigravity (off)", enabled, uses_oauth: true, credential_owner: "cli_proxy", status: { type: "connected" } }]
+      : url.endsWith("/cloud/accounts") ? [] : {};
+    return new Response(JSON.stringify(data));
+  });
+  vi.stubGlobal("fetch", fetch);
+  const usageReads = () => fetch.mock.calls.filter(([url]) => String(url).includes("/providers/ag-off/usage"));
+  render(() => <Providers />);
+  fireEvent.click(await screen.findByRole("button", { name: "Actions for Antigravity (off)", exact: true }));
+  await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/providers/usage"))).toBe(true));
+  expect(usageReads()).toHaveLength(0); // a turned-off account is not probed
+  fireEvent.click(screen.getByRole("menuitem", { name: "Enable", exact: true }));
+  await waitFor(() => expect(usageReads().some(([url]) => String(url).endsWith("?force=true"))).toBe(true));
+});
