@@ -61,7 +61,8 @@ jobs:
   # CI changes, unverified master pushes and the nightly select everything.
   plan:
     name: Plan
-    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-2vcpu-ubuntu-2604' || 'ubuntu-latest' }}
+    # Hosted: a short gate must not queue behind lean.ci (docs/ci/latency.md).
+    runs-on: ubuntu-latest
     if: github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     outputs:
       tree_hash: ${{ steps.plan.outputs.tree_hash }}
@@ -206,10 +207,27 @@ jobs:
           retention-days: 7
           compression-level: 0
           if-no-files-found: error
+      # setup-turbo-lean's post step archives the CAS and every .lake tree. CAS
+      # blobs no .lake tree links accumulate across runs: master's archive
+      # reached 7.4 GB on 1 Dec (restored 3.3 GB) and its save took 9.7 min of
+      # FinalizeCacheEntryUpload timeouts, longer than the build, while
+      # Harness Contract and Docker waited on this job. Keep 1 GiB of them.
+      - name: Trim unlinked Lean CAS blobs before the cache save
+        if: env.ORB_COLD_PROJECT != '1'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          sizes() { du -sh "$TURBO_LEAN_HOME" lean/*/.lake/build lean/*/.lake/packages 2>/dev/null || true; }
+          sizes
+          if turbo-lean gc --help | grep -q -- --max-reclaimable-bytes; then
+            turbo-lean gc --no-daemon --max-reclaimable-bytes 1073741824 --prune-worktrees-older-than-secs -1
+            sizes
+          fi
 
   fmt:
     name: Format & Hygiene
-    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-2vcpu-ubuntu-2604' || 'ubuntu-latest' }}
+    # Hosted: a short gate must not queue behind lean.ci (docs/ci/latency.md).
+    runs-on: ubuntu-latest
     # Skip CI on draft PRs unless explicitly requested
     if: github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
@@ -262,7 +280,8 @@ jobs:
 
   capability-matrix:
     name: Capability Matrix Contract Check
-    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-2vcpu-ubuntu-2604' || 'ubuntu-latest' }}
+    # Hosted: a short gate must not queue behind lean.ci (docs/ci/latency.md).
+    runs-on: ubuntu-latest
     # Skip CI on draft PRs unless explicitly requested
     needs: plan
     if: (needs.plan.outputs.run_capability_matrix == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -306,7 +325,8 @@ jobs:
 
   orb-build:
     name: Orb build
-    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-4vcpu-ubuntu-2604' || 'ubuntu-24.04' }}
+    # Hosted: Node-only, ~1 min; lean.ci queueing cost more than it ran (docs/ci/latency.md).
+    runs-on: ubuntu-24.04
     needs: plan
     if: (needs.plan.outputs.run_orb_unit == 'true' || needs.plan.outputs.run_orb_browser == 'true' || needs.plan.outputs.run_orb_performance == 'true' || needs.plan.outputs.dist_run_id != '') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     defaults:
@@ -367,7 +387,8 @@ jobs:
 
   orb-unit:
     name: Orb unit
-    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-4vcpu-ubuntu-2604' || 'ubuntu-24.04' }}
+    # Hosted: Node-only, ~1 min; lean.ci queueing cost more than it ran (docs/ci/latency.md).
+    runs-on: ubuntu-24.04
     needs: [plan, orb-build]
     if: (needs.plan.outputs.run_orb_unit == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     defaults:

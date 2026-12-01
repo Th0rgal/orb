@@ -34,6 +34,8 @@ paths = [
   "ci/*",
   "scripts/ci_plan.py",
   "scripts/test_ci_plan.py",
+  "scripts/ci_lean_watchdog.py",
+  "scripts/test_ci_lean_watchdog.py",
   "lean/lean-toolchain",
   "lean/turbo-lean-revision",
   "lean/turbo-lean-hash",

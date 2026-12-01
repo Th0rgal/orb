@@ -133,7 +133,12 @@ class RunnerSelectionTest(unittest.TestCase):
     # on hosted runners: lean.ci guests have no Docker daemon. The desktop shell
     # builds release binaries against Ubuntu 24.04 system libraries.
     DOCKER_JOBS = {"ci.yml": {"orb-browser", "orb-performance", "docker"}, "kernel-abi.yml": set()}
-    HOSTED_ONLY = {"ci.yml": DOCKER_JOBS["ci.yml"] | {"orb-desktop-shell", "ci-ok"}, "kernel-abi.yml": set()}
+    # Short gates (plan, fmt, capability matrix) and the Node-only web jobs run
+    # hosted too: on lean.ci they queued up to 104 min for a <1 min job and held
+    # back every downstream job (docs/ci/latency.md).
+    GATES = {"plan", "fmt", "capability-matrix", "orb-build", "orb-unit"}
+    HOSTED_ONLY = {"ci.yml": DOCKER_JOBS["ci.yml"] | GATES | {"orb-desktop-shell", "ci-ok"},
+                   "kernel-abi.yml": {"plan"}}
 
     def test_docker_jobs_are_hosted_only(self):
         for workflow, hosted in self.DOCKER_JOBS.items():
@@ -179,9 +184,7 @@ class RunnerSelectionTest(unittest.TestCase):
                            and (trusted or same_repo_pr))
                 for job, fallback in fallbacks.items():
                     # lean.ci labels are minimums; idle engines burst them larger.
-                    size = 2 if job in {"plan", "fmt", "capability-matrix"} else 4
-                    if job == "test":
-                        size = 8
+                    size = 8 if job == "test" else 4
                     routed = enabled and job not in self.HOSTED_ONLY[workflow]
                     expected = f"lean-{size}vcpu-ubuntu-2604" if routed else fallback
                     with self.subTest(workflow=workflow, job=job, **context):
