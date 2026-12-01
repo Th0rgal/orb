@@ -166,6 +166,23 @@ class RunPlan(unittest.TestCase):
         uncoded = run((502, "Bad Gateway", {}), ("timeout", ""))
         self.assertEqual(uncoded.failed, 1, uncoded.lines)
 
+    def test_antigravity_skipped_only_when_every_dev_account_is_unusable(self):
+        acct = lambda state, **kw: {"provider_id": "antigravity", "account_state": state, **kw}
+        banned = [acct("degraded", disabled_by_provider=True), acct("healthy", cooldown_secs_remaining=86000),
+                  acct("quota_exhausted"), {"provider_id": "kimi", "account_state": "healthy"}]
+        why = canary.antigravity_unusable(banned)
+        self.assertIn("no usable Antigravity account on dev", why)
+        self.assertIn("1 disabled_by_provider", why)
+        # One account that may serve a turn (degraded can recover): the cell runs and must reply.
+        self.assertIsNone(canary.antigravity_unusable(banned + [acct("degraded")]))
+        self.assertEqual(canary.antigravity_unusable([]), "dev has no Antigravity account")
+        res = canary.Result()
+        with patch.object(canary, "HARNESSES", ["antigravity"]), \
+                patch.object(canary, "create", lambda *a, **k: self.fail("a skipped cell must not launch")):
+            canary.launch_matrix(res, [], [("remote", "uruk")], {"antigravity": why})
+        self.assertEqual(res.failed, 0)
+        self.assertTrue(res.lines[0].startswith("SKIP antigravity@remote: no usable Antigravity account"), res.lines)
+
     def test_antigravity_turn_counts_any_reply(self):
         reply = [{"event_type": "assistant_message", "content": "Ready whenever you are!"}]
         with patch.object(canary, "events", lambda mid: reply), \

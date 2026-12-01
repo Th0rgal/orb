@@ -9,6 +9,8 @@
      verifying mission `placement_kind='client'`, cleared `remote-node:` tag, bumped `placement_revision`.
   4. Full workspace transfer `core` -> `client` (`inventory`, `snapshot`, `read`, `client_verified`, `activate`)
      and `client` -> `core` (`client_snapshot`, `stage`, `write`, `verify`, `activate`), plus `cancel`.
+  5. A harness transfer (fork) of the conversation on this computer: its first run on a fresh
+     harness session gets the earlier conversation in the `client-run` `begin` prompt.
 -/
 import LeanSys.Auth
 import LeanSys.Http
@@ -212,7 +214,7 @@ def run : IO Unit := do
        actVer.fieldStr? "destination_root" == some "/Users/thomas/orb/m1")
 
     let rAct ← dispatch "POST" s!"/api/control/missions/{midNode}/machine-transfer" adminHdrs
-      (renderCompact (.obj #[("op", .str "activate"), ("transfer_id", .str tid1)]))
+      (renderCompact (.obj #[("op", .str "activate"), ("transfer_id", .str tid1), ("client_label", .str " Linux computer\u0007")]))
     let .ok actDone := OrbBin.Json.parseBytes rAct.body | throw (IO.userError "parse actDone")
     assertTrue "activate transitions transfer to activated" (rAct.status == 200 && actDone.fieldStr? "phase" == some "activated")
 
@@ -227,6 +229,11 @@ def run : IO Unit := do
        cell mRows[1]! 2 == "/Users/thomas/orb/m1" &&
        cell mRows[1]! 3 == "claudecode" &&
        cell mRows[1]! 4 == "1")
+    -- Other devices name it by the label the receiving computer sent (1 Dec 2026 e2e: it was lost).
+    assertTrue "a move to a client records its device, its label and the client placement tag"
+      ((cell mRows[1]! 1 |>.splitOn "\"client-device-label:Linux computer\"").length == 2 &&
+       (cell mRows[1]! 1 |>.splitOn "\"client-device:macbook-thomas\"").length == 2 &&
+       (cell mRows[1]! 1 |>.splitOn "\"placement:client\"").length == 2)
 
     let rGetAfter ← dispatch "GET" s!"/api/control/missions/{midNode}/machine-transfer" adminHdrs ""
     let .ok viewAfter := OrbBin.Json.parseBytes rGetAfter.body | throw (IO.userError "parse viewAfter")
@@ -268,6 +275,31 @@ def run : IO Unit := do
     let .ok actCancel2 := OrbBin.Json.parseBytes rCancel2.body | throw (IO.userError "parse actCancel2")
     assertTrue "cancel active transfer transitions phase to cancelled"
       (rCancel2.status == 200 && actCancel2.fieldStr? "phase" == some "cancelled")
+
+    -- 5. Harness transfer of the conversation now on this computer (1 Dec 2026: the fork's first
+    --    turn reached the new agent without the conversation). Fork it to another agent, then
+    --    begin its first run on this computer with no harness session: the receipt's prompt
+    --    carries the earlier turns. A run that resumes its own session gets the prompt unchanged.
+    let rFork ← dispatch "POST" s!"/api/control/missions/{midNode}/fork" adminHdrs
+      "{\"backend\":\"codex\",\"model_override\":\"\",\"model_effort\":\"\",\"idempotency_key\":\"mt-fork-1\"}"
+    let .ok forkJv := OrbBin.Json.parseBytes rFork.body | throw (IO.userError "parse fork")
+    let forkId := (forkJv.fieldStr? "id").getD ""
+    assertTrue s!"fork of the client conversation succeeds ({rFork.status})" (rFork.status < 300 && !forkId.isEmpty)
+    let clientUuid := "dddddddd-1111-4222-8333-444444444444"
+    let rBegin ← dispatch "POST" s!"/api/control/missions/{forkId}/client-run" adminHdrs
+      (renderCompact (.obj #[("op", .str "begin"), ("client_id", .str clientUuid),
+                             ("prompt", .str "What did I ask you to do?")]))
+    let .ok beginJv := OrbBin.Json.parseBytes rBegin.body | throw (IO.userError "parse begin")
+    let delivered := (beginJv.fieldStr? "prompt").getD ""
+    assertTrue "a fresh session on the fork receives the earlier conversation"
+      (rBegin.status == 200 && (delivered.splitOn "Move me to This computer").length > 1 &&
+       (delivered.splitOn "Ready to move!").length > 1 && delivered.endsWith "What did I ask you to do?")
+    let rResume ← dispatch "POST" s!"/api/control/missions/{forkId}/client-run" adminHdrs
+      (renderCompact (.obj #[("op", .str "begin"), ("client_id", .str clientUuid),
+                             ("prompt", .str "And then?"), ("session_id", .str "sess-1")]))
+    let .ok resumeJv := OrbBin.Json.parseBytes rResume.body | throw (IO.userError "parse resume")
+    assertTrue "a resumed session gets the prompt unchanged"
+      (rResume.status == 200 && resumeJv.fieldStr? "prompt" == some "And then?")
   finally
     unsetenvVar "SANDBOXED_REMOTE_NODES_ENABLED"
     unsetenvVar "SANDBOXED_REMOTE_NODES"

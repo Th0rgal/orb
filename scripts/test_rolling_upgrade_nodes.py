@@ -2072,5 +2072,58 @@ if os.environ['FAILURE'] == 'swap':
             )
 
 
+
+class LegacyHarnessUpdaterRetirementTest(unittest.TestCase):
+    """uruk, 1 Dec 2026: the root `sandboxed-harness-update.timer` left root-owned version dirs in
+    /opt/sandboxed-tools, so the node's AutoUpdate (as `sandboxed-node`) could never install the
+    CLI bundle. Every fenced upgrade now retires the timers and hands the tree to the node user."""
+
+    class Res:
+        def __init__(self, rc=0, out=""):
+            self.returncode, self.stdout = rc, out
+
+    def run_with(self, user, tools_exists=True):
+        calls = []
+        def run(argv):
+            calls.append(argv)
+            if argv[:2] == ["systemctl", "show"]:
+                return self.Res(0, user + "\n")
+            if argv[:3] == ["systemctl", "disable", "--now"] and argv[3] == "sandboxed-codex-update.timer":
+                return self.Res(1)  # not installed on this node
+            return self.Res(0)
+        with tempfile.TemporaryDirectory() as td:
+            tools = Path(td) / "sandboxed-tools"
+            if tools_exists:
+                tools.mkdir()
+            done = roll.retire_legacy_harness_updater(tools_dir=str(tools), unit_name="sandboxed-node", run=run)
+        return done, calls
+
+    def test_disables_timers_and_chowns_to_the_node_user(self):
+        done, calls = self.run_with("sandboxed-node")
+        self.assertIn(["systemctl", "disable", "--now", "sandboxed-harness-update.timer"], calls)
+        self.assertEqual(done["timers_disabled"], ["sandboxed-harness-update.timer"])
+        self.assertEqual(done["chowned_to"], "sandboxed-node")
+        self.assertTrue(any(c[:3] == ["chown", "-R", "sandboxed-node:"] for c in calls))
+
+    def test_root_node_or_missing_tree_is_left_alone(self):
+        done, calls = self.run_with("root")
+        self.assertIsNone(done["chowned_to"])
+        self.assertFalse(any(c[0] == "chown" for c in calls))
+        done, calls = self.run_with("sandboxed-node", tools_exists=False)
+        self.assertIsNone(done["chowned_to"])
+
+    def test_shipped_to_nodes_and_called_by_the_fenced_upgrade(self):
+        prelude = roll._remote_worker_prelude()
+        namespace = {}
+        exec(compile(prelude, "<remote-prelude>", "exec"), namespace)
+        self.assertIn("retire_legacy_harness_updater", namespace)
+        seen = []
+        with self.assertRaises(Exception):
+            # Fails later on purpose (no staged binary); the retirer must already have run.
+            roll.perform_fenced_upgrade(
+                db_path="/nonexistent/jobs.db", binary_path="/nonexistent/sandboxed-node",
+                service_ctl=object(), legacy_harness_retirer=lambda **kw: seen.append(kw) or {})
+        self.assertEqual(seen, [{"unit_name": "sandboxed-node"}])
+
 if __name__ == "__main__":
     unittest.main()

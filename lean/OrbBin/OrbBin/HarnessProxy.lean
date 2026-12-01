@@ -123,9 +123,16 @@ def defaultPiCatalogEntries : Array (String × String) := #[
   ("muse/muse-spark-1.3", "Meta Muse — Muse Spark 1.3")
 ]
 
+/-- How Pi's `models.json` names the proxy key: a `!command` that prints `SANDBOXED_PROXY_API_KEY`
+    from Pi's own environment. It is the one form every Pi we run reads the same way: Pi 0.73
+    resolves a bare value as an environment variable name, but Pi 1.7 (the node CLI bundle) takes
+    a bare value literally and only expands `$NAME` (which Pi 0.73 takes literally). A bare name
+    sent the string `SANDBOXED_PROXY_API_KEY` as the key: `401 unauthorized_proxy` (1 Dec 2026). -/
+def piProxyApiKeyRef : String := "!printenv SANDBOXED_PROXY_API_KEY"
+
 /-- Render Pi's `models.json` exposing the full Orb Core routable catalog under provider `"orb"`.
     One implementation for node turns (`RemoteDispatch`), Core-host turns and `orb-locald`.
-    Uses `"apiKey": "SANDBOXED_PROXY_API_KEY"` (environment variable indirection) so no literal
+    `apiKey` is `piProxyApiKeyRef`, which Pi resolves from its environment, so no literal
     secret is ever written to `models.json` or passed via `argv`. -/
 def piModelsJson (proxyBaseUrl : String) (extraModels : Array (String × String) := #[]) : String := Id.run do
   let mut seen : Array String := #[]
@@ -155,7 +162,7 @@ def piModelsJson (proxyBaseUrl : String) (extraModels : Array (String × String)
       ("orb", .obj #[
         ("baseUrl", .str s!"{proxyBaseUrl}/v1"),
         ("api", .str "openai-completions"),
-        ("apiKey", .str "SANDBOXED_PROXY_API_KEY"),
+        ("apiKey", .str piProxyApiKeyRef),
         ("authHeader", .bool true),
         ("models", .arr entries)
       ])

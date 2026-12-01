@@ -104,14 +104,9 @@ def localOriginMissionUpsertSql : String :=
 def localOriginTagsJson (clientId : String) (originTags : Array JVal) : String :=
   let pfx := "client-device-label:"
   let label? := (originTags.filterMap (·.asStr?)).findSome? fun t =>
-    if t.startsWith pfx then
-      let clean := String.ofList (((t.drop pfx.length).toString.toList.filter
-        (fun c => c.toNat ≥ 0x20 && c.toNat != 0x7F)).take 64)
-      let clean := clean.trimAscii.toString
-      if clean.isEmpty then none else some clean
-    else none
+    if t.startsWith pfx then clientDeviceLabelTag? (t.drop pfx.length).toString else none
   let base : Array JVal := #[.str "pr-writer", .str "placement:client", .str s!"client-device:{clientId}"]
-  renderCompact (.arr (match label? with | some l => base.push (.str s!"{pfx}{l}") | none => base))
+  renderCompact (.arr (match label? with | some l => base.push (.str l) | none => base))
 
 private def hasMultipleActiveUsers (st : CoreStore) : IO Bool := do
   match ← execParamQuery st.missionsDb "SELECT COUNT(*) FROM users WHERE disabled=0;" #[] with
@@ -3265,7 +3260,17 @@ def dispatchResourcesAndSystemRoute
           publishControlEvent broadcastHub? "mission_status_changed" (renderCompact (.obj #[
             ("type", .str "mission_status_changed"), ("mission_id", .str mid), ("status", .str "active"), ("updated_at", .str nowIso)
           ])) (some mid)
-          let prompt := (reqJv.fieldStr? "prompt").getD ""
+          -- The computer starts a fresh harness session when it has none for this mission (a transfer
+          -- fork, a backend change): hand it the conversation so far, as Core-host and node turns do.
+          let rawPrompt := (reqJv.fieldStr? "prompt").getD ""
+          let freshSession := ((reqJv.fieldStr? "session_id").getD "").trimAscii.toString.isEmpty
+          let sideQuestion := match ← execParamQuery store.missionsDb
+              "SELECT COALESCE(tags,'[]') FROM missions WHERE id=?1 LIMIT 1;" #[mid] with
+            | .ok rows => (((rows[1]?.bind (·[0]?)).getD "").splitOn "\"side-question\"").length > 1
+            | .error _ => false
+          let prompt ← if freshSession && !sideQuestion && !rawPrompt.isEmpty then
+              buildFreshSessionTranscriptHandoff store mid rawPrompt
+            else pure rawPrompt
           return some (jsonResp 200 (.obj #[("run_id", .str runId), ("generation", JVal.nat gen), ("prompt", .str prompt)]))
         return some (jsonResp 200 (.obj #[("run_id", .str runId), ("generation", JVal.nat gen)]))
 

@@ -3532,8 +3532,14 @@ private def launchLocalCoreMissionTurn
   let setup ← match setupRes with
     | .ok s => pure s
     | .error err => return ← failLaunch err
+  -- A fresh harness session (a transfer fork, a backend change) gets the conversation so far,
+  -- as node turns do; a side question starts from its own prompt only.
+  let deliveredPrompt ←
+    if sessionId?.all (·.trimAscii.toString.isEmpty) && (mission.tagsJson.splitOn "\"side-question\"").length < 2 then
+      buildFreshSessionTranscriptHandoff st.store missionId prompt
+    else pure prompt
   match ← OrbBin.ClaudeControl.startHarnessTurn
-      mgr missionId normHarness binOverride safeCwd prompt nextGen setup.model effort? sessionId? parsedPerm wtArg #[] cbs (some safeRoot)
+      mgr missionId normHarness binOverride safeCwd deliveredPrompt nextGen setup.model effort? sessionId? parsedPerm wtArg #[] cbs (some safeRoot)
       setup.env setup.args (do return (← mgr.stopEpochs.get).getD missionId 0 == launchEpoch &&
         (← mgr.launchGenerations.get).get? missionId == some nextGen) with
   | .ok runSt =>
@@ -8166,6 +8172,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           appendProviderAuditLog st.store caller.userId "admin" "edit" pid #["enabled"] s!"{nowEpochSec}"
           let refreshed ← loadRoutingChainsFromStore st.store st.cfg.workingDir
           discard <| publishRoutingChainsUpdate st refreshed
+          if newEnabled && !hp.enabled then
+            if let some hub := st.providerHub? then refreshProviderUsageOnEnable hub st.store st.cfg.workingDir pid
           let updatedHp := { hp with enabled := newEnabled }
           let uPrefs ← if caller.isLegacyUnscoped then pure #[] else getUserProviderPrefs st.store caller.userId
           let uEn? := if caller.isLegacyUnscoped then none else some (isUserProviderEnabled uPrefs pid)
@@ -8261,6 +8269,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           discard <| publishRoutingChainsUpdate st refreshed
           if let some (code, ctype, body) := syncErr? then
             return .ok { status := code, contentType := ctype, body := body }
+          if updated.enabled && !existing.enabled then
+            if let some hub := st.providerHub? then refreshProviderUsageOnEnable hub st.store st.cfg.workingDir pid
           if !isAdm && !own then
             let uPrefs ← getUserProviderPrefs st.store caller.userId
             return .ok (mkJson 200 (renderAIProviderForCallerJson updated false (isUserProviderEnabled uPrefs updated.id)))

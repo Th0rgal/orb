@@ -440,7 +440,13 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
   const toggle = (a: AIProvider, enabled: boolean) => {
     setToggleError(null);
     void setProviderEnabled(a.id, enabled).then(
-      p.onRefresh,
+      () => {
+        p.onRefresh();
+        // A disabled account has no usage in the bulk snapshot; read it as soon as it is on.
+        if (enabled) void getProviderUsage(a.id, true).then(value => {
+          if (!disposed) setUsage(previous => ({ ...previous, [a.id]: value }));
+        }).catch(swallow("providers.usage", { provider: a.id }));
+      },
       (e) => setToggleError(providerWriteError(e, `Could not ${enabled ? "enable" : "disable"} ${a.name}. Nothing changed.`)),
     );
   };
@@ -490,6 +496,8 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
         if (cached && cached.stale === false && !foreground) return false;
         return (
           ["kimi", "minimax", "zai", "muse-code", "mistral"].includes(a.provider_type) ||
+          // Core starts an Antigravity probe in the background when the bulk snapshot lacks one.
+          (a.provider_type === "antigravity" && a.enabled !== false && !cached) ||
           (a.uses_oauth && (a.provider_type === "openai" || a.provider_type === "xai" || (a.provider_type === "anthropic" && !cached)))
         );
       });
@@ -924,9 +932,12 @@ function ReAuthDialog(p: { provider: AIProvider; onClose: () => void; onDone: ()
   const [resetting, setResetting] = createSignal(false);
   const [unlinked, setUnlinked] = createSignal(false);
   let pollGeneration = 0;
-  const [phase, setPhase] = createSignal<"starting" | "awaiting" | "finishing" | "failed">("starting");
+  // checking: Core accepted the callback and is confirming the new credential.
+  // done: signed in, with a note the user should read before the dialog closes.
+  const [phase, setPhase] = createSignal<"starting" | "awaiting" | "finishing" | "checking" | "done" | "failed">("starting");
   const [error, setError] = createSignal<string | null>(null);
   const [paste, setPaste] = createSignal("");
+  const [note, setNote] = createSignal<string | null>(null);
   let pollTimer: ReturnType<typeof setInterval> | undefined;
 
   const stopPolling = () => {
@@ -936,6 +947,13 @@ function ReAuthDialog(p: { provider: AIProvider; onClose: () => void; onDone: ()
   };
   onCleanup(() => { disposed = true; stopPolling(); const s = session(); if (polledLogin && s && !completed) void cancelSubscriptionLogin(s.id).catch(swallow("providers.cancelLogin")); });
 
+  const finish = (message?: string) => {
+    stopPolling();
+    completed = true;
+    if (message && message !== "Connected") { setError(null); setNote(message); setPhase("done"); }
+    else p.onDone();
+  };
+
   const startPolling = (id: string) => {
     stopPolling();
     const generation = pollGeneration;
@@ -944,9 +962,10 @@ function ReAuthDialog(p: { provider: AIProvider; onClose: () => void; onDone: ()
         .then((st) => {
           if (disposed || generation !== pollGeneration) return;
           if (st.status === "completed") {
-            stopPolling();
-            completed = true;
-            p.onDone();
+            finish(st.message);
+          } else if (st.status === "completing" && phase() !== "finishing") {
+            setPhase("checking");
+            if (st.message) setNote(st.message);
           } else if (st.status === "failed") {
             stopPolling();
             setError(st.message ?? "login failed");
@@ -963,7 +982,7 @@ function ReAuthDialog(p: { provider: AIProvider; onClose: () => void; onDone: ()
   };
 
   const beginLogin = () => {
-    setPhase("starting"); setError(null); setUnlinked(false); setPaste("");
+    setPhase("starting"); setError(null); setNote(null); setUnlinked(false); setPaste("");
     const start = polledLogin
       ? startSubscriptionLogin(p.provider.provider_type, p.provider.id || undefined).then(s => ({ id: s.session_id, url: s.auth_url, flow: s.flow, instructions: s.instructions }))
       : startProviderOAuth(p.provider.id).then(s => ({ id: p.provider.id, url: s.url, flow: s.method, instructions: s.instructions }));
@@ -986,6 +1005,7 @@ function ReAuthDialog(p: { provider: AIProvider; onClose: () => void; onDone: ()
   const [closing, setClosing] = createSignal(false);
   const closeLogin = async () => {
     if (closing() || phase() === "finishing") return;
+    if (phase() === "done") { p.onDone(); return; }
     setClosing(true);
     stopPolling();
     const s = session();
@@ -1010,17 +1030,22 @@ function ReAuthDialog(p: { provider: AIProvider; onClose: () => void; onDone: ()
   const submitPaste = () => {
     const s = session();
     const url = paste().trim();
-    if (!s || !url || phase() === "finishing") return;
+    if (!s || !url || phase() === "finishing" || phase() === "checking") return;
     setPhase("finishing");
     setError(null);
+    setNote(null);
     const submit = polledLogin ? submitCliProxyLoginCallback(s.id, url)
       : completeProviderOAuth(p.provider.id, url).then(() => ({ status: "completed" as const, message: undefined }));
     submit.then((st) => {
         if (disposed) return;
-        if (st.status === "completed") { stopPolling(); completed = true; p.onDone(); return; }
+        if (st.status === "completed") { finish(st.message); return; }
         if (st.status === "failed") {
           setError(st.message ?? "callback rejected");
           setPhase("failed");
+        } else if (st.status === "completing") {
+          // Keep Submit disabled while Core confirms the credential; polling ends it.
+          setNote(st.message ?? null);
+          setPhase("checking");
         } else {
           setPhase("awaiting");
         }
@@ -1034,17 +1059,17 @@ function ReAuthDialog(p: { provider: AIProvider; onClose: () => void; onDone: ()
   return (
     <Dialog
       title={`${p.provider.id ? "Reconnect" : "Connect"} ${p.provider.name}`}
-      busy={phase() === "finishing" || closing()} dirty={!!paste().trim()}
+      busy={phase() === "finishing" || closing()} dirty={!!paste().trim() && phase() !== "checking" && phase() !== "done"}
       onClose={() => void closeLogin()}
       footer={requestClose =>
         <>
           <Show when={phase() === "failed" && !unlinked()}><DialogButton disabled={resetting()} onClick={() => void retryLogin()}>Try again</DialogButton></Show>
           <DialogButton disabled={phase() === "finishing" || closing()} onClick={requestClose}>
-            {phase() === "failed" ? "Close" : "Cancel"}
+            {phase() === "failed" || phase() === "done" ? "Close" : "Cancel"}
           </DialogButton>
-          <Show when={(phase() === "awaiting" || phase() === "finishing" || phase() === "failed") && !!session() && session()?.flow !== "device"}>
-            <DialogButton variant="primary" disabled={phase() === "finishing" || closing() || !paste().trim()} onClick={submitPaste}>
-              {phase() === "finishing" ? "Submitting…" : "Submit callback"}
+          <Show when={(phase() === "awaiting" || phase() === "finishing" || phase() === "checking" || phase() === "failed") && !!session() && session()?.flow !== "device"}>
+            <DialogButton variant="primary" disabled={phase() === "finishing" || phase() === "checking" || closing() || !paste().trim()} onClick={submitPaste}>
+              {phase() === "finishing" ? "Submitting…" : phase() === "checking" ? "Checking…" : "Submit callback"}
             </DialogButton>
           </Show>
         </>
@@ -1053,12 +1078,19 @@ function ReAuthDialog(p: { provider: AIProvider; onClose: () => void; onDone: ()
       <Show when={phase() === "starting"}>
         <p class="s-lead">Starting the account login…</p>
       </Show>
+      <Show when={phase() === "done"}>
+        <p class="s-lead">Signed in.</p>
+        <p class="s-row-desc">{note()}</p>
+      </Show>
       <Show when={phase() === "failed"}>
         <p class="s-lead">Could not complete the login.</p>
         <Show when={!session()}><ErrorNotice error={error()!} /></Show>
         <Show when={/^(404|405)\b/.test(error() ?? "")}>
           <p class="s-row-desc">This backend build does not expose the login endpoints yet. Deploy the updated Core backend first.</p>
         </Show>
+      </Show>
+      <Show when={phase() === "checking"}>
+        <p class="s-lead" role="status">{note() ?? "Callback received. Checking the new sign-in…"}</p>
       </Show>
       <Show when={phase() === "awaiting" || phase() === "finishing" || (phase() === "failed" && !!session())}>
         <p class="s-lead">

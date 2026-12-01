@@ -6083,4 +6083,11 @@ def cascadeRenameMissionFolder
           }
     return .ok changed
 
+/-- The `client-device-label:` tag for a client's own name for itself
+    (`docs/client-placement-device.md`): printable characters only, at most 64, trimmed;
+    `none` when nothing is left. Local origins and machine transfers to a client use it. -/
+def clientDeviceLabelTag? (label : String) : Option String :=
+  let clean := (String.ofList ((label.toList.filter (fun c => c.toNat ≥ 0x20 && c.toNat != 0x7F)).take 64)).trimAscii.toString
+  if clean.isEmpty then none else some s!"client-device-label:{clean}"
+
 end OrbCore.Store

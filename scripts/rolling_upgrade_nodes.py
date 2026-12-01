@@ -1086,6 +1086,32 @@ def probe_worker_state(
     return res
 
 
+LEGACY_HARNESS_TIMERS = ("sandboxed-harness-update.timer", "sandboxed-codex-update.timer")
+
+
+def retire_legacy_harness_updater(tools_dir="/opt/sandboxed-tools", unit_name="sandboxed-node", run=None):
+    """Retire the root harness updater timers and give the node's own user the harness tree.
+
+    The node's AutoUpdate installs the CLI bundle into ``tools_dir`` as the node's user. The
+    legacy root timers (``deploy/sandboxed-harness-update.*``, retired 1 Dec 2026) created
+    root-owned version directories there, so AutoUpdate failed every minute with ``mkdir
+    /opt/sandboxed-tools/claude/<version>: permission denied`` (uruk). Idempotent; a node that
+    runs as root keeps a root-owned tree. Returns what it did, for the audit log."""
+    import subprocess as _sp
+    run = run or (lambda argv: _sp.run(argv, capture_output=True, text=True, check=False))
+    done = {"timers_disabled": [], "chowned_to": None}
+    for timer in LEGACY_HARNESS_TIMERS:
+        res = run(["systemctl", "disable", "--now", timer])
+        if getattr(res, "returncode", 1) == 0:
+            done["timers_disabled"].append(timer)
+    user = (getattr(run(["systemctl", "show", "-p", "User", "--value", unit_name]), "stdout", "") or "").strip()
+    if user and user != "root" and os.path.isdir(tools_dir):
+        res = run(["chown", "-R", f"{user}:", tools_dir])
+        if getattr(res, "returncode", 1) == 0:
+            done["chowned_to"] = user
+    return done
+
+
 def perform_fenced_upgrade(
     db_path=None,
     binary_path="/usr/local/bin/sandboxed-node",
@@ -1104,6 +1130,7 @@ def perform_fenced_upgrade(
     expected_build_sha=None,
     expected_sha256=None,
     health_check_probe=None,
+    legacy_harness_retirer=None,
 ):
     """Drain-verified, write-fenced atomic worker upgrade with automatic rollback.
 
@@ -1117,6 +1144,14 @@ def perform_fenced_upgrade(
     components automatically on any failure.
     """
     ctl = service_ctl or SystemdServiceCtl()
+    # On a real node (no injected service control) the legacy root harness updater is retired
+    # first, so the node's AutoUpdate can install the CLI bundle (`retire_legacy_harness_updater`).
+    retire = legacy_harness_retirer or (retire_legacy_harness_updater if service_ctl is None else None)
+    if retire is not None:
+        try:
+            print(f"legacy harness updater: {json.dumps(retire(unit_name=unit_name))}", file=sys.stderr)
+        except Exception as exc:  # never block an upgrade on this cleanup
+            print(f"legacy harness updater: cleanup failed: {exc}", file=sys.stderr)
     targets = _build_worker_unit_targets(
         db_path=db_path,
         binary_path=binary_path,
@@ -1584,6 +1619,8 @@ def _remote_worker_prelude():
         inspect.getsource(_count_active_db_jobs),
         inspect.getsource(_build_worker_unit_targets),
         inspect.getsource(probe_worker_state),
+        "LEGACY_HARNESS_TIMERS = " + repr(LEGACY_HARNESS_TIMERS),
+        inspect.getsource(retire_legacy_harness_updater),
         inspect.getsource(perform_fenced_upgrade),
         inspect.getsource(recover_worker_state),
     ]

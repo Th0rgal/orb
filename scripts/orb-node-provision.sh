@@ -160,6 +160,9 @@ EOF
   rm -rf "$dl_dir"
   trap - EXIT
 fi
+# The node's AutoUpdate (as orbnode) installs later CLI bundles into $TOOLS_DIR; a root-owned
+# tree makes every bundle install fail with permission denied (uruk, 1 Dec 2026).
+if [[ -d $TOOLS_DIR ]]; then chown -R orbnode:orbnode "$TOOLS_DIR"; fi
 
 # lean.ci pre-installs elan at /opt/elan instead of /opt/orb/elan. Link it into
 # /opt/orb/elan and /opt/orb/bin when /opt/orb/elan/toolchains is absent.

@@ -6445,7 +6445,8 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
         ((s.bindingsSnapshotJson, false, s), s)
       else
         let filtered := s.bindingsEntries.filter (fun (k, _) => k != bid)
-        let nextEntries := filtered.push (bid, bval)
+        -- `binding: null` forgets it (the conversation moved to another machine).
+        let nextEntries := if bval.isNull then filtered else filtered.push (bid, bval)
         let nextRev := s.bindingsRevision + 1
         let nextSnap : JVal := .obj #[("revision", JVal.nat nextRev), ("bindings", .obj nextEntries)]
         let nextRoots := match cwdCanon? with

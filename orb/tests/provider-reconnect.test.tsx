@@ -266,3 +266,71 @@ it("returns to subscriptions when the selected OpenAI credential cannot be recon
   expect(screen.getByRole("button", { name: "Add subscription account" })).toBeTruthy();
   expect(open).not.toHaveBeenCalled();
 });
+
+it("keeps Submit disabled while Core confirms a routed reconnect and says a turned-off account stays off", async () => {
+  // Replays prod 1 Dec 2026: the callback is accepted as `completing`, a second click must not
+  // resubmit, and polling ends it with Core's note about the turned-off account.
+  setConnection("http://core.test", "test-token");
+  vi.spyOn(window, "open").mockReturnValue(null);
+  let callbacks = 0;
+  let confirmed = false;
+  const note = "Reconnected. This account is turned off; turn it on in Inference to use it.";
+  vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+    if (url.endsWith("/cli-proxy-login")) {
+      if (options?.method !== "POST") return new Response(JSON.stringify({ available: true, providers: [] }));
+      return new Response(JSON.stringify({ session_id: "routed", auth_url: "https://accounts.example.test/o/oauth2", flow: "redirect" }));
+    }
+    if (url.endsWith("/callback")) { callbacks++; return new Response(JSON.stringify({ status: "completing" })); }
+    if (url.endsWith("/cli-proxy-login/routed")) {
+      return new Response(JSON.stringify(confirmed ? { status: "completed", message: note } : { status: callbacks ? "completing" : "pending" }));
+    }
+    const data = url.endsWith("/providers") ? [{ id: "ag-off", provider_type: "antigravity", name: "Antigravity (off)", enabled: false, uses_oauth: true, credential_owner: "cli_proxy", status: { type: "connected" } }]
+      : url.endsWith("/cloud/accounts") ? [] : {};
+    return new Response(JSON.stringify(data));
+  }));
+  render(() => <Providers />);
+  fireEvent.click(await screen.findByRole("button", { name: "Actions for Antigravity (off)", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Re-authenticate", exact: true }));
+  const input = await screen.findByLabelText("Redirect URL (http://localhost:…)");
+  fireEvent.input(input, { target: { value: "http://localhost:51121/oauth-callback?state=s&code=c" } });
+  fireEvent.click(screen.getByRole("button", { name: "Submit callback" }));
+  const checking = await screen.findByRole("button", { name: "Checking…" });
+  expect((checking as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("status").textContent).toMatch(/Checking the new sign-in/);
+  fireEvent.click(checking);
+  expect(callbacks).toBe(1);
+  confirmed = true;
+  expect(await screen.findByText(note, {}, { timeout: 4000 })).toBeTruthy();
+  fireEvent.click(screen.getByText("Close", { selector: "button" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("reads an Antigravity account's usage when it is turned on and when the bulk snapshot lacks it", async () => {
+  // Replays prod 1 Dec 2026: after Enable the bulk usage had no entry for the account, and the
+  // desktop never asked for it, so the row showed no quota.
+  setConnection("http://core.test", "test-token");
+  let enabled = false;
+  const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+    if (options?.method === "PUT") {
+      expect(JSON.parse(options.body as string)).toEqual({ enabled: true });
+      enabled = true;
+      return new Response(JSON.stringify({ id: "ag-off", provider_type: "antigravity", name: "Antigravity (off)", enabled: true }));
+    }
+    if (url.includes("/providers/ag-off/usage")) {
+      return new Response(JSON.stringify({ provider_type: "antigravity", status: "connected",
+        antigravity_windows: [{ label: "Gemini · 5h", used_percent: 0 }] }));
+    }
+    const data = url.endsWith("/providers/usage") ? { entries: {} }
+      : url.endsWith("/providers") ? [{ id: "ag-off", provider_type: "antigravity", name: "Antigravity (off)", enabled, uses_oauth: true, credential_owner: "cli_proxy", status: { type: "connected" } }]
+      : url.endsWith("/cloud/accounts") ? [] : {};
+    return new Response(JSON.stringify(data));
+  });
+  vi.stubGlobal("fetch", fetch);
+  const usageReads = () => fetch.mock.calls.filter(([url]) => String(url).includes("/providers/ag-off/usage"));
+  render(() => <Providers />);
+  fireEvent.click(await screen.findByRole("button", { name: "Actions for Antigravity (off)", exact: true }));
+  await waitFor(() => expect(fetch.mock.calls.some(([url]) => String(url).endsWith("/providers/usage"))).toBe(true));
+  expect(usageReads()).toHaveLength(0); // a turned-off account is not probed
+  fireEvent.click(screen.getByRole("menuitem", { name: "Enable", exact: true }));
+  await waitFor(() => expect(usageReads().some(([url]) => String(url).endsWith("?force=true"))).toBe(true));
+});

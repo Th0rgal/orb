@@ -108,12 +108,23 @@ let bindingsReady: Promise<void> | undefined;
 let bindingRevision=-1;
 type BindingSnapshot={revision:number;bindings:Record<string,LocalBinding>};
 const applyBindings=(snapshot:BindingSnapshot)=>{if(snapshot.revision>=bindingRevision){bindingRevision=snapshot.revision;setBindings(snapshot.bindings);}};
+/** How other devices name this computer (`client-device-label:`, docs/client-placement-device.md). */
+export const thisComputerLabel = () => /Mac/.test(navigator.userAgent) ? "Mac" : "Linux computer";
 export function localBinding(id: string): LocalBinding | undefined { return bindings()[id]; }
 export async function rememberBinding(id: string, binding: LocalBinding) {
  await restoreLocalBindings();
  if(JSON.stringify(bindings()[id])===JSON.stringify(binding))return;
  const invoke=desktopInvoke();if(!invoke)throw Error('Native storage unavailable.');
  applyBindings(await invoke('local_binding_set',{id,binding}) as BindingSnapshot);
+}
+/** The conversation no longer runs on this computer (a machine transfer moved it away): drop its
+ * binding, so nothing treats it as local any more (docs/client-placement-device.md). An older
+ * orb-locald stores the null, which reads as unbound too. */
+export async function forgetBinding(id: string) {
+ await restoreLocalBindings();
+ if(!bindings()[id])return;
+ const invoke=desktopInvoke();if(!invoke)throw Error('Native storage unavailable.');
+ applyBindings(await invoke('local_binding_set',{id,binding:null}) as BindingSnapshot);
 }
 
 type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -706,7 +717,7 @@ export async function startLocalOrigin(request: Omit<StartLocal,"id">, draft: {k
  if(request.harness==='codex'){await Promise.all([requireCyberSupport(),requireLocalCyber(invoke)]);}
  await import("./localWakeups").then(m=>m.replayLocalWakeupStops());
  // How other devices name this computer (docs/client-placement-device.md).
- draft={...draft,tags:[...draft.tags,CLIENT_DEVICE_LABEL_TAG+(/Mac/.test(navigator.userAgent)?"Mac":"Linux computer")]};
+ draft={...draft,tags:[...draft.tags,CLIENT_DEVICE_LABEL_TAG+thisComputerLabel()]};
  let mission:import("./api").Mission;
  try{mission=await invoke("local_origin_launch",{request:{...request,id:"",session_id:null,image_paths:request.imagePaths??[],...(request.permissionMode?{permission_mode:request.permissionMode}:{}),...(request.worktreeMode?{worktree_mode:request.worktreeMode}:{}),...(request.accountSource==="core"?{account_source:"core"}:{})},draft,connection:{api_url:getApiUrl(),token:getJwt()}}) as import("./api").Mission;}
  catch(error){if(/unknown command|command .*not found/i.test(String(error)))throw new Error("Update Orb desktop to enable local launches with offline support. Your draft is kept.");throw error;}
