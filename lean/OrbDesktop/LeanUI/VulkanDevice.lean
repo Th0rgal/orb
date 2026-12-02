@@ -59,6 +59,8 @@ structure VkFns where
   createImage : USize := 0
   destroyImage : USize := 0
   getImageMemoryRequirements : USize := 0
+  getImageSubresourceLayout : USize := 0
+  getMemoryFdPropertiesKHR : USize := 0
   bindImageMemory : USize := 0
   createImageView : USize := 0
   destroyImageView : USize := 0
@@ -136,6 +138,11 @@ structure VkDeviceCtx where
   deviceType : UInt32 := 0
   hasIncrementalPresent : Bool := false
   hasDynamicRendering : Bool := false
+  /-- `VK_KHR_external_memory_fd` + `VK_EXT_external_memory_dma_buf` enabled: DMA-BUFs can be
+      imported (LINEAR ones always, any modifier with `hasDrmModifiers`). -/
+  hasDmabufImport : Bool := false
+  /-- `VK_EXT_image_drm_format_modifier` enabled. -/
+  hasDrmModifiers : Bool := false
   memPropsRaw : ByteArray := ByteArray.empty
   allocatedBytes : IO.Ref Nat
 
@@ -293,6 +300,8 @@ def createDevice (wlDisplay wlSurface : USize) (needSwapchain allowSoftwareIcd e
   let mut bestName : String := ""
   let mut bestType : UInt32 := 0
   let mut bestHasIncPresent : Bool := false
+  let mut bestDmabuf : Bool := false
+  let mut bestDrmMod : Bool := false
   let mut bestHasDynRender : Bool := false
   let mut sawOnlySoftware : Bool := false
 
@@ -350,6 +359,8 @@ def createDevice (wlDisplay wlSurface : USize) (needSwapchain allowSoftwareIcd e
       bestName := devName
       bestType := devType
       bestHasIncPresent := hasExtension exts "VK_KHR_incremental_present"
+      bestDmabuf := hasExtension exts "VK_KHR_external_memory_fd" && hasExtension exts "VK_EXT_external_memory_dma_buf"
+      bestDrmMod := bestDmabuf && hasExtension exts "VK_EXT_image_drm_format_modifier"
       bestHasDynRender := hasDyn
 
   if bestPhys == 0 then
@@ -364,6 +375,11 @@ def createDevice (wlDisplay wlSurface : USize) (needSwapchain allowSoftwareIcd e
     devExts := devExts.push "VK_KHR_swapchain"
     if bestHasIncPresent then
       devExts := devExts.push "VK_KHR_incremental_present"
+  -- DMA-BUF import for web view frames (LeanUI.WebView, docs/ui/leanui-wpe.md P2).
+  if bestDmabuf then
+    devExts := devExts ++ #["VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf"]
+    if bestDrmMod then
+      devExts := devExts.push "VK_EXT_image_drm_format_modifier"
 
   let devRes ← withArena fun a => do
     let prioPtr ← a.write (pushF32 (ByteArray.emptyWithCapacity 4) 1.0)
@@ -431,6 +447,8 @@ def createDevice (wlDisplay wlSurface : USize) (needSwapchain allowSoftwareIcd e
     createImage := ← rD "vkCreateImage"
     destroyImage := ← rD "vkDestroyImage"
     getImageMemoryRequirements := ← rD "vkGetImageMemoryRequirements"
+    getImageSubresourceLayout := ← rD "vkGetImageSubresourceLayout"
+    getMemoryFdPropertiesKHR := ← if bestDmabuf then rD "vkGetMemoryFdPropertiesKHR" else pure 0
     bindImageMemory := ← rD "vkBindImageMemory"
     createImageView := ← rD "vkCreateImageView"
     destroyImageView := ← rD "vkDestroyImageView"
@@ -519,6 +537,7 @@ def createDevice (wlDisplay wlSurface : USize) (needSwapchain allowSoftwareIcd e
     fns, vkInstance := inst, surface, physDevice := bestPhys, device, queue
     queueFamily := bestQfi, cmdPool, deviceName := bestName, deviceType := bestType
     hasIncrementalPresent := bestHasIncPresent, hasDynamicRendering := bestHasDynRender
+    hasDmabufImport := bestDmabuf && fns.getMemoryFdPropertiesKHR != 0, hasDrmModifiers := bestDrmMod
     memPropsRaw, allocatedBytes
   }
 
@@ -632,6 +651,90 @@ def destroyGpuImage (dev : VkDeviceCtx) (im : VkGpuImage) : IO Unit := do
   if im.memory != 0 then
     callVoid dev.fns.freeMemory dev.device im.memory 0
     dev.allocatedBytes.modify (fun cur => cur - min cur im.allocBytes)
+
+/-- DRM `LINEAR` modifier. -/
+def DRM_FORMAT_MOD_LINEAR : UInt64 := 0
+
+/-- Vulkan format for a DRM fourcc, and whether its alpha byte is padding (`X` formats read 1). -/
+def dmabufFormat (fourcc : UInt32) : Option (UInt32 × Bool) :=
+  if fourcc == 0x34325241 then some (VK_FORMAT_B8G8R8A8_UNORM, false)      -- AR24 ARGB8888
+  else if fourcc == 0x34325258 then some (VK_FORMAT_B8G8R8A8_UNORM, true)  -- XR24 XRGB8888
+  else if fourcc == 0x34324241 then some (VK_FORMAT_R8G8B8A8_UNORM, false) -- AB24 ABGR8888
+  else if fourcc == 0x34324258 then some (VK_FORMAT_R8G8B8A8_UNORM, true)  -- XB24 XBGR8888
+  else none
+
+/-- Import a DMA-BUF (`planes`: fd, offset, stride) as a sampled image in PREINITIALIZED layout,
+    owned by `VK_QUEUE_FAMILY_FOREIGN_EXT` until the first use acquires it. With
+    `VK_EXT_image_drm_format_modifier` any modifier the driver accepts works; without it only a
+    single-plane LINEAR buffer whose pitch matches the driver's. The fds stay the caller's (the
+    import uses a `dup`); the image keeps the buffer alive until `destroyGpuImage`. -/
+def importDmabufImage (dev : VkDeviceCtx) (w h : Nat) (fourcc : UInt32) (modifier : UInt64)
+    (planes : Array (UInt32 × UInt32 × UInt32)) : IO (Except String VkGpuImage) := do
+  if !dev.hasDmabufImport then return .error "DMA-BUF import unsupported on this device"
+  let some (fmt, opaqueAlpha) := dmabufFormat fourcc
+    | return .error s!"unsupported DRM fourcc {fourcc}"
+  let some (fd0, off0, stride0) := planes[0]? | return .error "DMA-BUF without planes"
+  let useMod := dev.hasDrmModifiers
+  if !useMod && (modifier != DRM_FORMAT_MOD_LINEAR || planes.size != 1) then
+    return .error "tiled DMA-BUF needs VK_EXT_image_drm_format_modifier"
+  if w == 0 || h == 0 then return .error "empty DMA-BUF"
+  withArena fun a => do
+    let layoutBytes := planes.foldl (fun acc (_, off, st) => acc ++ encSubresourceLayout off.toUInt64 st.toUInt64) ByteArray.empty
+    let layouts ← a.write layoutBytes
+    let explicit ← a.write (encDrmFormatModifierExplicit modifier planes.size.toUInt32 layouts)
+    let ext ← a.write (encExternalMemoryImageCreateInfo VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
+      (if useMod then explicit else 0))
+    let tiling := if useMod then VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT else VK_IMAGE_TILING_LINEAR
+    let ici ← a.write (encImportImageCreateInfo fmt w.toUInt32 h.toUInt32 VK_IMAGE_USAGE_SAMPLED_BIT tiling ext)
+    let outI ← a.alloc 8
+    let r0 ← callRes dev.fns.createImage dev.device ici.toUInt64 0 outI.toUInt64
+    if r0 != VK_SUCCESS then return .error s!"vkCreateImage(dmabuf) failed ({r0})"
+    let img ← readU64Ptr outI
+    let fail (msg : String) : IO (Except String VkGpuImage) := do
+      callVoid dev.fns.destroyImage dev.device img 0
+      return .error msg
+    if !useMod then
+      -- LINEAR without modifiers: the driver chooses the pitch, which must be the buffer's.
+      let sub ← a.write (setU32 (zeroBuf 12) 0 VK_IMAGE_ASPECT_COLOR_BIT)
+      let lay ← a.alloc 40
+      callVoid dev.fns.getImageSubresourceLayout dev.device img sub.toUInt64 lay.toUInt64
+      let raw ← LeanUI.FFI.memRead lay 40
+      if getU64 raw 0 != off0.toUInt64 || getU64 raw 16 != stride0.toUInt64 then
+        return ← fail s!"LINEAR DMA-BUF pitch {stride0} offset {off0} differs from the driver's {getU64 raw 16} {getU64 raw 0}"
+    let reqPtr ← a.alloc 24
+    callVoid dev.fns.getImageMemoryRequirements dev.device img reqPtr.toUInt64
+    let reqRaw ← LeanUI.FFI.memRead reqPtr 24
+    let fd ← LeanUI.FFI.fdDup fd0
+    let props ← a.write encMemoryFdProperties
+    let rp ← callRes dev.fns.getMemoryFdPropertiesKHR dev.device
+      VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT.toUInt64 fd.toUInt64 props.toUInt64
+    let propsRaw ← LeanUI.FFI.memRead props 24
+    let fdBits := if rp == VK_SUCCESS then getU32 propsRaw 16 else 0
+    let some memIdx := findMemoryType dev.memPropsRaw (getU32 reqRaw 16 &&& fdBits) 0
+      | do LeanUI.FFI.fdClose fd; fail "no memory type can hold the DMA-BUF"
+    let ded ← a.write (encMemoryDedicatedAllocateInfo img)
+    let imp ← a.write (encImportMemoryFdInfo VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT fd ded)
+    let mai ← a.write (encMemoryAllocateInfoNext (getU64 reqRaw 0) memIdx imp)
+    let outM ← a.alloc 8
+    let r1 ← callRes dev.fns.allocateMemory dev.device mai.toUInt64 0 outM.toUInt64
+    if r1 != VK_SUCCESS then
+      LeanUI.FFI.fdClose fd -- Vulkan owns the fd only after a successful import
+      return ← fail s!"vkAllocateMemory(DMA-BUF import) failed ({r1})"
+    let mem ← readU64Ptr outM
+    let r2 ← callRes dev.fns.bindImageMemory dev.device img mem 0
+    if r2 != VK_SUCCESS then
+      callVoid dev.fns.freeMemory dev.device mem 0
+      return ← fail s!"vkBindImageMemory(dmabuf) failed ({r2})"
+    let vci := encImageViewCreateInfo img VK_IMAGE_VIEW_TYPE_2D fmt 0 1
+    let vci := if opaqueAlpha then setU32 vci 52 VK_COMPONENT_SWIZZLE_ONE else vci
+    let vciPtr ← a.write vci
+    let outV ← a.alloc 8
+    let r3 ← callRes dev.fns.createImageView dev.device vciPtr.toUInt64 0 outV.toUInt64
+    if r3 != VK_SUCCESS then
+      callVoid dev.fns.freeMemory dev.device mem 0
+      return ← fail s!"vkCreateImageView(dmabuf) failed ({r3})"
+    return .ok { image := img, memory := mem, view := ← readU64Ptr outV, width := w, height := h,
+                 layers := 1, format := fmt, allocBytes := 0 }
 
 /-- Query `optimalTilingFeatures` for `fmt` on `dev.physDevice`. -/
 def queryOptimalFormatFeatures (dev : VkDeviceCtx) (fmt : UInt32) : IO UInt32 :=

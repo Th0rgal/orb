@@ -3,13 +3,15 @@
  *
  * Transport: one AF_UNIX SOCK_SEQPACKET socketpair; LeanUI spawns the host with its end as
  * `--fd N`. Every packet is one message: an OrbWvHeader followed by `len` payload bytes,
- * little-endian, at most ORB_WV_MAX_PACKET bytes. Frames carry one memfd in SCM_RIGHTS.
+ * little-endian, at most ORB_WV_MAX_PACKET bytes. Frames carry their fds in SCM_RIGHTS: one memfd,
+ * or one fd per DMA-BUF plane when LeanUI announced ORB_WV_CAP_DMABUF.
  * See docs/ui/leanui-wpe.md. */
 #ifndef LEAN_UI_WEBVIEW_PROTO_H
 #define LEAN_UI_WEBVIEW_PROTO_H
 #include <stdint.h>
 
-#define ORB_WV_PROTO_VERSION 1u
+#define ORB_WV_PROTO_VERSION 2u
+#define ORB_WV_MAX_PLANES 4
 #define ORB_WV_MAX_PACKET (4u << 20)
 
 enum {
@@ -21,6 +23,7 @@ enum {
     ORB_WV_POST_MESSAGE = 5, /* utf-8 message, delivered to window.__orbReceive(message) */
     ORB_WV_INPUT = 6,        /* u32 kind, i32 a, i32 b, u32 c, u32 mods (LeanUI.WebView.InputEvent) */
     ORB_WV_FRAME_DONE = 7,   /* u32 frame id: LeanUI no longer reads that frame */
+    ORB_WV_CAPS = 8,         /* u32 ORB_WV_CAP_* flags, sent once after HELLO */
     /* host -> LeanUI */
     ORB_WV_HELLO = 100,       /* u32 protocol version */
     ORB_WV_FRAME = 101,       /* OrbWvFrame; memfd of height * stride bytes, premultiplied BGRA */
@@ -28,6 +31,7 @@ enum {
     ORB_WV_EVAL_RESULT = 103, /* u32 request id, u32 ok, utf-8 result or error */
     ORB_WV_LOAD_STATE = 104,  /* u32 WebKitLoadEvent (0 started .. 3 finished) */
     ORB_WV_CRASHED = 105,     /* the web process died; the host reloads the page */
+    ORB_WV_FRAME_DMABUF = 106, /* OrbWvDmabuf; n_planes DMA-BUF fds, premultiplied, kept until FRAME_DONE */
 };
 
 /* Input kinds of ORB_WV_INPUT, as encoded by LeanUI.WebView.sendInput. */
@@ -47,6 +51,11 @@ enum {
     ORB_WV_MOD_META = 1u << 3,
 };
 
+/* Capabilities LeanUI announces with ORB_WV_CAPS. */
+enum {
+    ORB_WV_CAP_DMABUF = 1u << 0, /* LeanUI imports DMA-BUF frames into Vulkan: send them uncopied */
+};
+
 typedef struct {
     uint32_t type, len;
 } OrbWvHeader;
@@ -54,6 +63,13 @@ typedef struct {
 typedef struct {
     uint32_t id, width, height, stride, fourcc;
 } OrbWvFrame;
+
+typedef struct {
+    uint32_t id, width, height, fourcc;
+    uint32_t modifier_lo, modifier_hi; /* DRM format modifier */
+    uint32_t n_planes;
+    uint32_t offsets[ORB_WV_MAX_PLANES], strides[ORB_WV_MAX_PLANES];
+} OrbWvDmabuf;
 
 #define ORB_WV_FOURCC_ARGB8888 0x34325241u /* DRM_FORMAT_ARGB8888: B,G,R,A bytes in memory */
 

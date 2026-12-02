@@ -14,21 +14,21 @@
 
 OrbHost orb_host;
 
-int orb_host_send(uint32_t type, const void *a, size_t alen, const void *b, size_t blen, int fd) {
+int orb_host_send(uint32_t type, const void *a, size_t alen, const void *b, size_t blen, const int *fds, int nfds) {
     OrbWvHeader h = {type, (uint32_t)(alen + blen)};
-    if (sizeof h + alen + blen > ORB_WV_MAX_PACKET) return -1;
+    if (sizeof h + alen + blen > ORB_WV_MAX_PACKET || nfds < 0 || nfds > ORB_WV_MAX_PLANES) return -1;
     struct iovec iov[3] = {{&h, sizeof h}, {(void *)a, alen}, {(void *)b, blen}};
-    union { struct cmsghdr c; char buf[CMSG_SPACE(sizeof(int))]; } u;
+    union { struct cmsghdr c; char buf[CMSG_SPACE(sizeof(int) * ORB_WV_MAX_PLANES)]; } u;
     struct msghdr m = {.msg_iov = iov, .msg_iovlen = 3};
-    if (fd >= 0) {
+    if (nfds > 0) {
         memset(&u, 0, sizeof u);
         m.msg_control = u.buf;
-        m.msg_controllen = sizeof u.buf;
+        m.msg_controllen = CMSG_SPACE(sizeof(int) * (size_t)nfds);
         struct cmsghdr *c = CMSG_FIRSTHDR(&m);
         c->cmsg_level = SOL_SOCKET;
         c->cmsg_type = SCM_RIGHTS;
-        c->cmsg_len = CMSG_LEN(sizeof(int));
-        memcpy(CMSG_DATA(c), &fd, sizeof fd);
+        c->cmsg_len = CMSG_LEN(sizeof(int) * (size_t)nfds);
+        memcpy(CMSG_DATA(c), fds, sizeof(int) * (size_t)nfds);
     }
     ssize_t n;
     do n = sendmsg(orb_host.sock, &m, MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
@@ -63,6 +63,9 @@ static void dispatch(uint32_t type, const uint8_t *p, size_t n) {
         break;
     case ORB_WV_FRAME_DONE:
         if (n >= 4) orb_view_frame_done(u32_at(p));
+        break;
+    case ORB_WV_CAPS:
+        if (n >= 4) orb_host.dmabuf_ok = (u32_at(p) & ORB_WV_CAP_DMABUF) != 0;
         break;
     default:
         g_warning("orb-webview-host: unknown message %u", type);
@@ -112,7 +115,7 @@ int main(int argc, char **argv) {
     orb_host.loop = g_main_loop_new(NULL, FALSE);
     if (orb_view_start(w, h, scale120)) return 1;
     uint32_t version = ORB_WV_PROTO_VERSION;
-    if (orb_host_send(ORB_WV_HELLO, &version, 4, NULL, 0, -1)) return 1;
+    if (orb_host_send(ORB_WV_HELLO, &version, 4, NULL, 0, NULL, 0)) return 1;
     g_unix_fd_add(orb_host.sock, G_IO_IN | G_IO_HUP | G_IO_ERR, on_socket, NULL);
     g_main_loop_run(orb_host.loop);
     return 0;

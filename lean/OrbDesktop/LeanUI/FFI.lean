@@ -114,6 +114,17 @@ opaque vkCallVoid8 (fn : USize) (args : @& ByteArray) : IO Unit
 @[extern "lean_ui_vk_call_res8"]
 opaque vkCallRes8 (fn : USize) (args : @& ByteArray) : IO UInt32
 
+/-- `dup` a DMA-BUF fd (Vulkan's import takes ownership of the fd it is given). -/
+@[extern "lean_ui_fd_dup"]
+opaque fdDup (fd : UInt32) : IO UInt32
+
+@[extern "lean_ui_fd_close"]
+opaque fdClose (fd : UInt32) : IO Unit
+
+/-- A memfd holding `bytes`, usable as a LINEAR DMA-BUF by the import tests. -/
+@[extern "lean_ui_memfd_from_bytes"]
+opaque memfdFromBytes (bytes : @& ByteArray) : IO UInt32
+
 /-- Bounds-checked zero-allocation strided copy from a Lean `ByteArray` into mapped `VkDeviceMemory`. -/
 @[extern "lean_ui_vk_copy_rect"]
 opaque vkCopyRect (dstPtr dstCap : USize) (src : @& ByteArray) (srcOff srcStride rowBytes rows : USize) : IO Unit
@@ -151,7 +162,7 @@ opaque sidebarHost (path : @& String) (paint : @& (String → IO (String × Byte
 opaque wvBackendInfo : IO String
 
 @[extern "lean_ui_wv_create"]
-opaque wvCreate (width height scale120 : UInt32) : IO USize
+opaque wvCreate (width height scale120 caps : UInt32) : IO USize
 
 @[extern "lean_ui_wv_destroy"]
 opaque wvDestroy (handle : USize) : IO Unit

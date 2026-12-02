@@ -72,14 +72,14 @@ lean_obj_res lean_ui_wv_backend_info(lean_obj_arg w) {
     return lean_io_result_mk_ok(lean_mk_string(lean_ui_wvh_path() ? "wpe-shm" : "software"));
 }
 
-lean_obj_res lean_ui_wv_create(uint32_t width, uint32_t height, uint32_t scale120, lean_obj_arg w) {
+lean_obj_res lean_ui_wv_create(uint32_t width, uint32_t height, uint32_t scale120, uint32_t caps, lean_obj_arg w) {
     (void)w;
     LeanUiWebView *v = calloc(1, sizeof(*v));
     if (!v) return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("oom")));
     v->w = width ? width : 1;
     v->h = height ? height : 1;
     v->scale120 = scale120 ? scale120 : 120;
-    v->host = lean_ui_wvh_spawn(v->w, v->h, v->scale120);
+    v->host = lean_ui_wvh_spawn(v->w, v->h, v->scale120, caps);
     if (!v->host) wv_render_sw(v);
     return lean_io_result_mk_ok(lean_box_usize((size_t)(uintptr_t)v));
 }
@@ -179,8 +179,26 @@ lean_obj_res lean_ui_wv_acquire_frame(size_t handle, lean_obj_arg w) {
     (void)w;
     LeanUiWebView *v = (LeanUiWebView *)(uintptr_t)handle;
     if (!v) return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("null webview")));
+    LeanUiWvFrame f;
     if (v->host) {
         lean_ui_wvh_pump(v->host, 0, on_page_msg, v);
+        if (lean_ui_wvh_take_dmabuf(v->host, &f)) {
+            /* kind 2: id w h fourcc modifier(u64) n, then (fd offset stride) per plane; fds stay
+             * valid until the next acquireFrame. */
+            size_t len = 29 + 12 * (size_t)f.nfds;
+            lean_obj_res ba = lean_alloc_sarray(1, len, len);
+            uint8_t *d = lean_sarray_cptr(ba);
+            d[0] = 2;
+            put_u32(d + 1, f.dmabuf.id); put_u32(d + 5, f.dmabuf.width); put_u32(d + 9, f.dmabuf.height);
+            put_u32(d + 13, f.dmabuf.fourcc); put_u32(d + 17, f.dmabuf.modifier_lo); put_u32(d + 21, f.dmabuf.modifier_hi);
+            put_u32(d + 25, (uint32_t)f.nfds);
+            for (int i = 0; i < f.nfds; i++) {
+                put_u32(d + 29 + 12 * i, (uint32_t)f.fds[i]);
+                put_u32(d + 33 + 12 * i, f.dmabuf.offsets[i]);
+                put_u32(d + 37 + 12 * i, f.dmabuf.strides[i]);
+            }
+            return lean_io_result_mk_ok(ba);
+        }
         if (lean_ui_wvh_take_frame(v->host, &v->rgba, &v->rgba_cap, &v->w, &v->h)) v->dirty = 1;
     }
     if (!v->dirty) {

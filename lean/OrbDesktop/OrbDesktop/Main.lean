@@ -1693,6 +1693,36 @@ def imageTextureSelfTest : IO Unit := do
             let y := (gpuFb.get! i).toNat
             maxD := max maxD (if x ≥ y then x - y else y - x)
           check (cpuFb.size == gpuFb.size && maxD ≤ 2) s!"CPU vs GPU delta {maxD} ({label})"
+      -- Zero copy: the GPU imports a DMA-BUF (a LINEAR memfd here, which lavapipe accepts) with no
+      -- CPU pixels at all, and must draw what the CPU draws from the same bytes. XB24's padding
+      -- byte must read as opaque.
+      if (← rbRef.get).dev.hasDmabufImport then
+        let solid := mkImage 64 48 7 30
+        let mut padded := ByteArray.emptyWithCapacity solid.rgba.size
+        for i in [:solid.rgba.size] do
+          padded := padded.push (if i % 4 == 3 then 17 else solid.rgba.get! i)
+        let half := mkImage 64 48 8 70
+        let mut solidPx := solid.rgba
+        for i in [:64 * 48] do solidPx := solidPx.set! (i * 4 + 3) 255
+        let solidRef : RasterImage := { solid with rgba := solidPx }
+        for (label, fourcc, bytes, ref) in [("AB24", (0x34324241 : UInt32), half.rgba, half),
+            ("XB24", (0x34324258 : UInt32), padded, solidRef)] do
+          let fd ← FFI.memfdFromBytes bytes
+          try
+            let dmabuf : DmabufImage := { fourcc := fourcc, modifier := 0, planes := #[(fd, 0, 64 * 4)] }
+            let dm : RasterImage :=
+              { width := 64, height := 48, rgba := ByteArray.empty, generation := ref.generation, dmabuf := some dmabuf }
+            let sc := scene ref.generation
+            let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 atlas sc #[ref]
+            match ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 atlas sc (images := #[dm]) with
+            | .error e => throw (IO.userError s!"image texture: DMA-BUF render failed ({label}): {e}")
+            | .ok (rb', gpuFb) =>
+              rbRef.set rb'
+              check (cpuFb == gpuFb) s!"DMA-BUF {label} differs from the CPU frame"
+          finally
+            FFI.fdClose fd
+      else
+        IO.println "orb-desktop self-test: image texture: DMA-BUF import unavailable on this Vulkan device, skipped"
     finally
       Vk.destroyOffscreenReadback (← rbRef.get)
   else if (← IO.getEnv "ORB_REQUIRE_WINDOW_EFFECTS_GPU") == some "1" then

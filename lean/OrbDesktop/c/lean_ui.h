@@ -98,6 +98,9 @@ uint8_t lean_ui_same_rows(b_lean_obj_arg a, b_lean_obj_arg b, size_t off,
 /* ---- lean_ui_vk_bridge.c : Vulkan 1.3 8-arg trampolines & strided staging/readback - */
 lean_obj_res lean_ui_vk_call_void8(size_t fn, b_lean_obj_arg args, lean_obj_arg w);
 lean_obj_res lean_ui_vk_call_res8(size_t fn, b_lean_obj_arg args, lean_obj_arg w);
+lean_obj_res lean_ui_fd_dup(uint32_t fd, lean_obj_arg w);
+lean_obj_res lean_ui_fd_close(uint32_t fd, lean_obj_arg w);
+lean_obj_res lean_ui_memfd_from_bytes(b_lean_obj_arg bytes, lean_obj_arg w);
 lean_obj_res lean_ui_vk_copy_rect(size_t dst_ptr, size_t dst_cap, b_lean_obj_arg src,
                                   size_t src_off, size_t src_stride, size_t row_bytes,
                                   size_t rows, lean_obj_arg w);
@@ -132,7 +135,7 @@ lean_obj_res lean_ui_rasterize(size_t face, uint32_t size64, uint32_t glyph, uin
 
 /* ---- lean_ui_webview.c : portable WebView leaf shim (WPE WebKit via dlopen + SW) --- */
 lean_obj_res lean_ui_wv_backend_info(lean_obj_arg w);
-lean_obj_res lean_ui_wv_create(uint32_t width, uint32_t height, uint32_t scale120, lean_obj_arg w);
+lean_obj_res lean_ui_wv_create(uint32_t width, uint32_t height, uint32_t scale120, uint32_t caps, lean_obj_arg w);
 lean_obj_res lean_ui_wv_destroy(size_t handle, lean_obj_arg w);
 lean_obj_res lean_ui_wv_resize(size_t handle, uint32_t width, uint32_t height, uint32_t scale120,
                                lean_obj_arg w);

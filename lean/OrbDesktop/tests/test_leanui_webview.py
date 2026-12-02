@@ -12,14 +12,14 @@ C_DIR = ROOT / "lean" / "OrbDesktop" / "c"
 
 class LeanUIWebViewTests(unittest.TestCase):
     def test_01_webview_c_shims_under_220_loc(self):
-        for name in ("lean_ui_webview.c", "lean_ui_webview_ipc.c"):
+        for name in ("lean_ui_webview.c", "lean_ui_webview_ipc.c", "lean_ui_webview_spawn.c"):
             p = C_DIR / name
             self.assertTrue(p.exists(), f"missing {p}")
             loc = len(p.read_text(encoding="utf-8").splitlines())
             self.assertLessEqual(loc, 220, f"{name} has {loc} lines (> 220)")
 
     def test_02_no_gtk_dependency_in_webview_shims(self):
-        for name in ("lean_ui_webview.c", "lean_ui_webview_ipc.c"):
+        for name in ("lean_ui_webview.c", "lean_ui_webview_ipc.c", "lean_ui_webview_spawn.c"):
             src = (C_DIR / name).read_text(encoding="utf-8")
             self.assertNotIn("gtk/gtk.h", src)
             self.assertNotIn("webkit2/webkit2.h", src)

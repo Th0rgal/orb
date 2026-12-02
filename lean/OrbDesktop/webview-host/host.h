@@ -14,19 +14,23 @@ typedef struct {
     WPEBuffer *shown;      /* last frame sent to LeanUI, not yet acknowledged */
     uint32_t shown_id, next_id;
     double scale;
+    int dmabuf_ok;         /* LeanUI announced ORB_WV_CAP_DMABUF */
 } OrbHost;
 
 extern OrbHost orb_host;
 
 /* host_main.c */
-int orb_host_send(uint32_t type, const void *a, size_t alen, const void *b, size_t blen, int fd);
+/* Sends one message with `nfds` fds (0..ORB_WV_MAX_PLANES) in SCM_RIGHTS. */
+int orb_host_send(uint32_t type, const void *a, size_t alen, const void *b, size_t blen, const int *fds, int nfds);
 
 /* host_view.c */
 int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120);
 void orb_view_resize(uint32_t width, uint32_t height, uint32_t scale120);
-void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mods);
 void orb_view_frame_done(uint32_t id);
 void orb_view_eval(uint32_t id, const char *script);
 void orb_view_post(const char *message);
+
+/* host_input.c */
+void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mods);
 
 #endif

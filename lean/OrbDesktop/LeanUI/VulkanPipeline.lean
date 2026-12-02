@@ -334,9 +334,13 @@ structure VkInstancedPipeline where
   layerAttachViews : Array UInt64 := #[]  -- 4 2D attachment views into layerImage
   blurP0 : VkGpuImage := {}               -- vw×vh R8G8B8A8_UNORM (STORAGE | COLOR_ATTACHMENT | TRANSFER | SAMPLED)
   blurP1 : VkGpuImage := {}               -- vw×vh R8G8B8A8_UNORM (STORAGE | TRANSFER | SAMPLED)
-  imageTex : VkGpuImage := {}             -- `Prim.image` slot 0, R8G8B8A8_UNORM (TRANSFER_DST | SAMPLED)
+  imageTex : VkGpuImage := {}             -- `Prim.image` slot 0: uploaded R8G8B8A8 (TRANSFER_DST | SAMPLED) or imported DMA-BUF
   imageReady : Bool := false              -- `imageTex` is in SHADER_READ_ONLY_OPTIMAL
-  imageGen : Option Nat := none           -- generation of the uploaded `RasterImage`
+  imageGen : Option Nat := none           -- generation of the `RasterImage` in `imageTex`
+  imageImported : Bool := false           -- `imageTex` is an imported DMA-BUF (sample-only, never uploaded to)
+  slotViews : Array UInt64 := #[]         -- `imageTex.view` each frame slot's descriptor set points at
+  retired : Array (VkGpuImage × Nat) := #[] -- replaced image textures and the frame they were replaced in
+  frameNo : Nat := 0                      -- frames recorded; a retired image is destroyed 2 frames later
   deriving Inhabited
 
 private def pipelineCachePath : IO (Option System.FilePath) := do
@@ -416,6 +420,7 @@ def destroyInstancedPipeline (dev : VkDeviceCtx) (p : VkInstancedPipeline) : IO 
   destroyGpuImage dev p.blurP1
   destroyGpuImage dev p.atlasImage
   destroyGpuImage dev p.imageTex
+  for (im, _) in p.retired do destroyGpuImage dev im
   for b in p.instanceBufs do destroyGpuBuffer dev b
   for b in p.clipBufs do destroyGpuBuffer dev b
   if p.descPool != 0 then callVoid dev.fns.destroyDescriptorPool dev.device p.descPool 0
@@ -669,7 +674,7 @@ def createInstancedPipeline (dev : VkDeviceCtx) (targetFormat : UInt32) :
   updateGfxDescriptorSet dev pipe 0
   updateGfxDescriptorSet dev pipe 1
   updateBlurDescriptorSets dev pipe
-  return .ok pipe
+  return .ok { pipe with slotViews := #[pipe.imageTex.view, pipe.imageTex.view] }
 
 private def ensureAuxTargets (dev : VkDeviceCtx) (p : VkInstancedPipeline)
     (needLayers needBlur : Bool) (vw vh : Nat) : IO (Except String VkInstancedPipeline) := do
@@ -865,11 +870,14 @@ private def recordAtlasSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
 
   return .ok ({ p with atlasInitialized := true, lastAtlasGen := atlas.generation }, totalBytes)
 
-/-- Upload `Prim.image` slot 0 when its generation changed: (re)allocate `imageTex` at the image's
-    size, then copy it in row strips through `stag`, submitting whenever a strip batch fills it (as
-    `recordAtlasSync` does). Every strip first submits the commands already recorded, since they may
-    still read `stag` (the atlas's copies). Without an image, the 1×1 texture is only moved to its
-    sampled layout once, so the descriptor stays valid. Returns the pipeline and the bytes uploaded. -/
+/-- Bring `Prim.image` slot 0 up to date when its generation changed. A DMA-BUF is imported
+    (`importDmabufImage`) and acquired from `VK_QUEUE_FAMILY_FOREIGN_EXT`, keeping its pixels; when
+    the device cannot import it, `rgba` is uploaded instead, in row strips through `stag` (submitting
+    whenever a strip batch fills it, as `recordAtlasSync` does; every strip first submits the
+    commands already recorded, since the atlas's copies may still read `stag`). A replaced texture is retired, not
+    destroyed: the other frame slot may still sample it (`recordInstancedScene` frees it two frames
+    later). Without an image the 1×1 texture is moved to its sampled layout once. Returns the
+    pipeline and the bytes uploaded. -/
 private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fence : UInt64)
     (stag : VkGpuBuffer) (images : ImageStore) : IO (Except String (VkInstancedPipeline × Nat)) := do
   let img? := images[0]?.filter (·.isValid)
@@ -884,19 +892,36 @@ private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
         VK_IMAGE_LAYOUT_UNDEFINED VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
     return .ok ({ p with imageReady := true }, 0)
   let some img := img? | return .ok (p, 0)
+  let retire (q : VkInstancedPipeline) (im : VkGpuImage) : VkInstancedPipeline :=
+    { q with retired := q.retired.push (q.imageTex, q.frameNo), imageTex := im }
+  -- Zero copy: import the producer's buffer.
+  if let some d := img.dmabuf then
+    if dev.hasDmabufImport then
+      match ← importDmabufImage dev img.width img.height d.fourcc d.modifier d.planes with
+      | .ok im =>
+        withArena fun a => do
+          let bar ← a.write (encImageMemoryBarrier2Qfot
+            VK_PIPELINE_STAGE_2_NONE VK_ACCESS_2_NONE
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT VK_ACCESS_2_SHADER_READ_BIT
+            VK_IMAGE_LAYOUT_PREINITIALIZED VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL im.image
+            VK_QUEUE_FAMILY_FOREIGN_EXT dev.queueFamily)
+          let dep ← a.write (encDependencyInfo 1 bar)
+          callVoid dev.fns.cmdPipelineBarrier2 cb dep.toUInt64
+        return .ok ({ retire p im with imageReady := true, imageImported := true, imageGen := some img.generation }, 0)
+      | .error e =>
+        if !img.hasPixels then return .error s!"DMA-BUF import failed and no pixels to upload: {e}"
+  if !img.hasPixels then return .ok (p, 0)
+  -- Upload the pixels, into a fresh texture when the size changed or the current one is imported.
   let mut out := p
-  if out.imageTex.width != img.width || out.imageTex.height != img.height then
+  if out.imageImported || out.imageTex.width != img.width || out.imageTex.height != img.height then
     match ← createGpuImage dev img.width img.height 1 VK_FORMAT_R8G8B8A8_UNORM
         (VK_IMAGE_USAGE_TRANSFER_DST_BIT ||| VK_IMAGE_USAGE_SAMPLED_BIT) VK_IMAGE_VIEW_TYPE_2D with
     | .error e => return .error e
-    | .ok im =>
-      waitDeviceIdle dev
-      destroyGpuImage dev out.imageTex
-      out := { out with imageTex := im, imageReady := false }
-      updateGfxDescriptorSet dev out 0
-      updateGfxDescriptorSet dev out 1
+    | .ok im => out := { retire out im with imageReady := false, imageImported := false }
   let oldLayout := if out.imageReady then VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL else VK_IMAGE_LAYOUT_UNDEFINED
   let srcAccess := if out.imageReady then VK_ACCESS_2_SHADER_READ_BIT else VK_ACCESS_2_NONE
+  -- Earlier submissions on this queue (the other slot's frame) may still sample the texture: the
+  -- barrier's first scope covers them, so the copy waits for those reads.
   cmdTransitionImage dev cb out.imageTex.image
     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT srcAccess
     VK_PIPELINE_STAGE_2_TRANSFER_BIT VK_ACCESS_2_TRANSFER_WRITE_BIT
@@ -980,8 +1005,29 @@ def recordInstancedScene (dev : VkDeviceCtx) (p : VkInstancedPipeline) (slotIdx 
     (atlas : Text.GlyphAtlasCache) (scene : Scene) (forceAtlasReset : Bool := false)
     (images : ImageStore := #[]) :
     IO (Except String (VkInstancedPipeline × Nat × Nat × Nat)) := do
-  let lowered := lowerScene vw vh scene images
-  let p1 ← match ← ensureAuxTargets dev p lowered.needsLayers lowered.needsBlur vw vh with
+  -- Glyph atlas, then image slot 0 (whose upload first submits the atlas copies still reading
+  -- `stag`), both before lowering: it samples slot 0 only when it holds this frame's image.
+  let (pAtlas, glyphBytes) ← match ← recordAtlasSync dev p cb fence stag atlas forceAtlasReset with
+    | .error e => return .error e
+    | .ok r => pure r
+  let (pImg, imageBytes) ← match ← recordImageSync dev pAtlas cb fence stag images with
+    | .error e => return .error e
+    | .ok r => pure r
+  let shown : ImageStore := match images[0]? with
+    | some img => if pImg.imageGen == some img.generation then #[img] else #[]
+    | none => #[]
+  -- This slot's previous frame is complete: point its descriptor at the current texture, and free
+  -- textures retired two frames ago (both slots have waited for their frames since).
+  let pSlot ← do
+    let mut q := { pImg with frameNo := pImg.frameNo + 1 }
+    if q.slotViews[slotIdx]? != some q.imageTex.view then
+      updateGfxDescriptorSet dev q slotIdx
+      q := { q with slotViews := q.slotViews.set! slotIdx q.imageTex.view }
+    let (old, keep) := q.retired.partition (fun (_, n) => n + 2 ≤ q.frameNo)
+    for (im, _) in old do destroyGpuImage dev im
+    pure { q with retired := keep }
+  let lowered := lowerScene vw vh scene shown
+  let p1 ← match ← ensureAuxTargets dev pSlot lowered.needsLayers lowered.needsBlur vw vh with
     | .error e => return .error e
     | .ok x => pure x
   let instRaw := packPrimRecords lowered.instances
@@ -993,12 +1039,7 @@ def recordInstancedScene (dev : VkDeviceCtx) (p : VkInstancedPipeline) (slotIdx 
   LeanUI.FFI.memWrite (p2.instanceBufs[slotIdx]!.mappedPtr) instRaw
   LeanUI.FFI.memWrite (p2.clipBufs[slotIdx]!.mappedPtr) clipRaw
 
-  let (p3a, glyphBytes) ← match ← recordAtlasSync dev p2 cb fence stag atlas forceAtlasReset with
-    | .error e => return .error e
-    | .ok r => pure r
-  let (p3, imageBytes) ← match ← recordImageSync dev p3a cb fence stag images with
-    | .error e => return .error e
-    | .ok r => pure r
+  let p3 := p2
   let atlasBytes := glyphBytes + imageBytes
 
   cmdTransitionImage dev cb targetImg

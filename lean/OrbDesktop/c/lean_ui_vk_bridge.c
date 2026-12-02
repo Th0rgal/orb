@@ -4,9 +4,13 @@
  * bounds-checked zero-allocation strided rectangle copies for staging & readback.
  * Zero external Vulkan header or link dependencies (libvulkan.so.1 via dlopen).
  */
+#define _GNU_SOURCE
 #include "lean_ui.h"
+#include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 static lean_obj_res vk_io_err(const char *msg) {
   return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string(msg)));
@@ -118,4 +122,31 @@ lean_obj_res lean_ui_present_argb_rect(size_t dst_ptr, size_t dst_cap, b_lean_ob
     }
   }
   return lean_io_result_mk_ok(lean_box(0));
+}
+
+/* DMA-BUF fds for Vulkan import (vkAllocateMemory takes ownership of the fd it is given). */
+lean_obj_res lean_ui_fd_dup(uint32_t fd, lean_obj_arg w) {
+  (void)w;
+  int d = fcntl((int)fd, F_DUPFD_CLOEXEC, 3);
+  if (d < 0) return vk_io_err("lean_ui_fd_dup: dup failed");
+  return lean_io_result_mk_ok(lean_box_uint32((uint32_t)d));
+}
+
+lean_obj_res lean_ui_fd_close(uint32_t fd, lean_obj_arg w) {
+  (void)w;
+  close((int)fd);
+  return lean_io_result_mk_ok(lean_box(0));
+}
+
+/* A memfd holding `bytes`: a LINEAR "DMA-BUF" for import tests (lavapipe accepts it). */
+lean_obj_res lean_ui_memfd_from_bytes(b_lean_obj_arg bytes, lean_obj_arg w) {
+  (void)w;
+  size_t n = lean_sarray_size(bytes);
+  int fd = memfd_create("leanui-test-dmabuf", MFD_CLOEXEC);
+  if (fd < 0) return vk_io_err("lean_ui_memfd_from_bytes: memfd_create failed");
+  if (write(fd, lean_sarray_cptr(bytes), n) != (ssize_t)n) {
+    close(fd);
+    return vk_io_err("lean_ui_memfd_from_bytes: short write");
+  }
+  return lean_io_result_mk_ok(lean_box_uint32((uint32_t)fd));
 }

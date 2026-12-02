@@ -1,4 +1,5 @@
 import LeanUI.FFI
+import LeanUI.Defs
 
 /-!
 # LeanUI.WebView — Portable WebView widget (WPE WebKit DMA-BUF/Vulkan on Linux, WKWebView/WebView2 ready)
@@ -25,8 +26,11 @@ inductive InputEvent where
 
 inductive Frame where
   | none
+  /-- Premultiplied RGBA pixels (the host copied WebKit's buffer into shared memory). -/
   | rgba8 (width height stride : UInt32) (pixels : ByteArray)
-  | dmabuf (width height stride : UInt32) (fd : UInt32) (fourcc offset : UInt32) (modifier : UInt64)
+  /-- WebKit's own premultiplied DMA-BUF (`create (zeroCopy := true)`): `planes` are
+      `(fd, offset, stride)`, valid until the next `acquireFrame`. -/
+  | dmabuf (id width height fourcc : UInt32) (modifier : UInt64) (planes : Array (UInt32 × UInt32 × UInt32))
 
 structure Handle where
   raw : USize
@@ -47,8 +51,10 @@ def backendInfo : IO BackendKind := do
   | "wpe-shm"    => pure .wpeShm
   | _            => pure .software
 
-def create (width height : UInt32) (scale120 : UInt32 := 120) : IO Handle := do
-  let raw ← LeanUI.FFI.wvCreate width height scale120
+/-- Start a web view. With `zeroCopy` the host sends WebKit's DMA-BUFs (`Frame.dmabuf`) instead
+    of copying them; ask for it only when the renderer can import them (`VkDeviceCtx.hasDmabufImport`). -/
+def create (width height : UInt32) (scale120 : UInt32 := 120) (zeroCopy : Bool := false) : IO Handle := do
+  let raw ← LeanUI.FFI.wvCreate width height scale120 (if zeroCopy then 1 else 0)
   pure ⟨raw⟩
 
 def destroy (h : Handle) : IO Unit :=
@@ -94,11 +100,22 @@ def acquireFrame (h : Handle) : IO Frame := do
     let pxLen := (readU32LE b 13).toNat
     let pixels := b.extract 17 (17 + pxLen)
     return .rgba8 w ht stride pixels
-  else if kind == 2 && b.size >= 33 then
-    return .dmabuf (readU32LE b 1) (readU32LE b 5) (readU32LE b 9)
-      (readU32LE b 13) (readU32LE b 17) (readU32LE b 21) (readU64LE b 25)
+  else if kind == 2 && b.size >= 29 then
+    let n := (readU32LE b 25).toNat
+    if b.size < 29 + 12 * n then return .none
+    let planes := (List.range n).toArray.map fun i =>
+      (readU32LE b (29 + 12 * i), readU32LE b (33 + 12 * i), readU32LE b (37 + 12 * i))
+    return .dmabuf (readU32LE b 1) (readU32LE b 5) (readU32LE b 9) (readU32LE b 13) (readU64LE b 17) planes
   else
     return .none
+
+/-- The frame as a `Prim.image` texture at generation `gen` (`none` for `.none`). -/
+def Frame.toRasterImage (gen : Nat) : Frame → Option RasterImage
+  | .none => Option.none
+  | .rgba8 w h _ px => some { width := w.toNat, height := h.toNat, rgba := px, generation := gen }
+  | .dmabuf _ w h fourcc modifier planes =>
+    some { width := w.toNat, height := h.toNat, rgba := ByteArray.empty, generation := gen,
+           dmabuf := some { fourcc, modifier, planes } }
 
 def selfTest : IO Unit := do
   let h ← create 64 32 240
@@ -108,7 +125,7 @@ def selfTest : IO Unit := do
     | .rgba8 w ht stride px =>
       if w != 64 || ht != 32 || stride != 256 || px.size != 64 * 32 * 4 then
         throw <| IO.userError s!"webview frame geometry mismatch: {w}x{ht} stride={stride} bytes={px.size}"
-    | .dmabuf w ht _ _ _ _ _ =>
+    | .dmabuf _ w ht _ _ _ =>
       if w != 64 || ht != 32 then
         throw <| IO.userError s!"webview dmabuf geometry mismatch: {w}x{ht}"
     | .none =>
@@ -121,7 +138,7 @@ def selfTest : IO Unit := do
     sendInput h (.pointerMove 10 20)
     match (← acquireFrame h) with
     | .rgba8 w ht _ _ => if w != 128 || ht != 64 then throw <| IO.userError "webview resize failed"
-    | .dmabuf w ht _ _ _ _ _ => if w != 128 || ht != 64 then throw <| IO.userError "webview dmabuf resize failed"
+    | .dmabuf _ w ht _ _ _ => if w != 128 || ht != 64 then throw <| IO.userError "webview dmabuf resize failed"
     | .none => throw <| IO.userError "webview expected frame after resize/input"
   finally
     destroy h
