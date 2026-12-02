@@ -153,6 +153,13 @@ def sourceRect (img : RasterImage) (src : Rect) : Option Rect :=
 def scaleFits (src dst : Rect) : Bool :=
   2 * dst.w.toNat * src.w.toNat < 2 ^ 31 && 2 * dst.h.toNat * src.h.toNat < 2 ^ 31
 
+/-- `true` when every edge of `dst` is an integer float32 represents exactly (`|v| ≤ 2^24`), so the
+    GPU's quad covers exactly `dst`'s pixels. A `Prim.image` whose `dst` does not fit is drawn by
+    neither renderer (16.7 million device pixels is far beyond any window). -/
+def dstFits (dst : Rect) : Bool :=
+  let ok (v : Int) : Bool := v.natAbs ≤ 2 ^ 24
+  ok dst.x && ok dst.y && ok dst.right && ok dst.bottom
+
 end RasterImage
 
 /-- Images available to one frame, indexed by `Prim.image`'s `tex`. -/

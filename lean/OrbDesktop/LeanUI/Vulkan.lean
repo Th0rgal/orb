@@ -940,6 +940,7 @@ def rasterizeSceneInto (vw vh : Nat) (clearColor : Color) (atlas : Text.GlyphAtl
                         fb := fb.set! idx nr |>.set! (idx + 1) ng |>.set! (idx + 2) nb |>.set! (idx + 3) na
           if !activeRClips.isEmpty then fb := applyRoundedClips vw vh saved fb ⟨x0, y0, x1 - x0, y1 - y0⟩ activeRClips
     | .image tex src dst rad _ =>
+      if !RasterImage.dstFits dst then continue
       let radii : CornerRadii := (rad, rad, rad, rad)
       instances := instances.push {
         dst, uv := src, clip := curClip,

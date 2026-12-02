@@ -1619,9 +1619,19 @@ def imageTextureSelfTest : IO Unit := do
   -- (16384 texels enlarged 8× and clipped, `RasterImage.scaleFits`).
   let wide : RasterImage := { width := 16384, height := 1, rgba := ByteArray.mk (Array.replicate (16384 * 4) 200), generation := 9 }
   let tooWide : Scene := #[.image 0 ⟨0, 0, 0, 0⟩ ⟨-65536, 10, 131072, 20⟩ 0 9]
-  -- Just inside the limit, with coordinates float32 cannot represent: the GPU must still draw
-  -- exactly the CPU's pixels, and none past the integer destination (x ≥ 21).
-  let farLeft : Scene := #[.image 0 ⟨2, 0, 2, 1⟩ ⟨-536870890, 30, 536870911, 20⟩ 0 1]
+  -- Destinations float32 cannot place exactly (|edge| > 2^24) are drawn by neither renderer, on
+  -- either axis and whether float rounding would grow or shrink the quad.
+  let farLeft : Scene := #[.image 0 ⟨2, 0, 2, 1⟩ ⟨-536870890, 30, 536870911, 20⟩ 0 1,
+    .image 0 ⟨2, 0, 2, 1⟩ ⟨-536870910, 60, 536870911, 20⟩ 0 1,
+    .image 0 ⟨0, 2, 1, 2⟩ ⟨100, -536870910, 20, 536870911⟩ 0 1]
+  check (pxAt (Vulkan.rasterizeScene vw vh 0 atlas farLeft #[mkImage 4 4 1 0]).1 vw 0 40 == (0, 0, 0, 0))
+    "a destination beyond float32's exact range is not drawn"
+  -- A huge destination still inside it is drawn exactly, by both.
+  let bigDst : Scene := #[.image 0 ⟨0, 0, 64, 48⟩ ⟨-16000000, 60, 16000040, 30⟩ 0 1,
+    .image 0 ⟨0, 0, 64, 48⟩ ⟨150, -16000000, 30, 16000040⟩ 0 1]
+  -- An image inside nested opacity layers under a clip with a non-zero origin.
+  let layered : Scene := #[.quad ⟨0, 0, 200, 140⟩ 0x203040FF 0 0 0, .clipPush ⟨30, 20, 100, 80⟩,
+    .layerPush 200, .layerPush 180, .image 0 ⟨0, 0, 0, 0⟩ ⟨40, 30, 64, 48⟩ 6 1, .layerPop, .layerPop, .clipPop]
   check (pxAt (Vulkan.rasterizeScene vw vh 0 atlas tooWide #[wide]).1 vw 0 15 == (0xC8, 0xD2, 0xE6, 0xFF))
     "an enlargement beyond 32-bit sampling draws the placeholder"
   -- Incremental atlas upload (dirty rects, same generation) together with a new image.
@@ -1643,7 +1653,9 @@ def imageTextureSelfTest : IO Unit := do
           ("incremental atlas + new image", maskAtlasDirty, withMask (scene 5), #[mkImage 64 48 5 110]),
           ("non-integer scales and clipped sources", atlas, scaled, #[img1]),
           ("scale beyond 32-bit sampling", atlas, tooWide, #[wide]),
-          ("huge destination just inside the limit", atlas, farLeft, #[mkImage 4 1 1 0])] do
+          ("destinations beyond float32's exact range", atlas, farLeft, #[mkImage 4 4 1 0]),
+          ("huge destinations inside it", atlas, bigDst, #[img1]),
+          ("nested opacity layers under a clip", atlas, layered, #[img1])] do
         let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 ac sc imgs
         match ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 ac sc (images := imgs) with
         | .error e => throw (IO.userError s!"image texture: GPU readback failed ({label}): {e}")

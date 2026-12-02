@@ -244,7 +244,7 @@ def lowerScene (vw vh : Nat) (scene : Scene) (images : ImageStore := #[]) : Lowe
           }
           ops := pushDraw ops i0 curClip
       | .image tex src dst rad _ =>
-        if !dst.isEmpty then
+        if !dst.isEmpty && RasterImage.dstFits dst then
           let i0 := insts.size
           -- Slot 0 is the only GPU image texture; anything else draws the placeholder (`uv` empty).
           let uv : Rect := match images[tex]? with
