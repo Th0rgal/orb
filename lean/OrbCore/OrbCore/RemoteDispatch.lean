@@ -1320,8 +1320,16 @@ def prepareRemoteHarnessCommand
     if let some oauthFile := adminDirectOauth? then
       match vpnSlot? with
       | none =>
+        -- Fail closed, as for a VPN slot: the turn runs as the account Core chose or not at all.
+        -- A node that keeps its own sign-in (`SANDBOXED_NODE_ANTIGRAVITY_LOCAL_ONLY`) answers 409;
+        -- ignoring that ran agy as the node's own login, a ToS-banned account the operator had
+        -- deleted from Core (dev, 2 Dec 2026: uruk).
         if let some payload ← readAdminAntigravitySyncPayload? oauthFile then
-          discard <| (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT" "/managed-auth/antigravity" (some payload) #[] 8000).toBaseIO
+          match ← (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT" "/managed-auth/antigravity" (some payload) #[] 8000).toBaseIO with
+          | .ok (.ok (code, _, _, _, _)) =>
+            if code == 409 then return .error "antigravity_node_keeps_own_login"
+            unless 200 ≤ code && code < 300 do return .error "antigravity_login_sync_failed"
+          | _ => return .error "antigravity_login_sync_failed"
       | some slot =>
         -- Fail closed: without its own slot on the node this account must not run at all.
         if slot.isEmpty then return .error "antigravity_vpn_login_unavailable"
