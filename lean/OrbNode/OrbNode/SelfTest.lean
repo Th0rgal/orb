@@ -2924,6 +2924,35 @@ def runTests : IO UInt32 := do
     | throw (IO.userError "antigravity auth invalid JSON")
   check "PUT /managed-auth/antigravity provisions 0600 default + slot1"
     (rAg.status == 200 && ((agJson.fieldArr? "managed_auth").getD #[]).size == 2)
+  -- Replay of the 2026-12-01 overlap: a wake-up and user messages sync the same slot at once.
+  let slotPut (cred : String) : HttpRequest := {
+    method := "PUT", rawPath := "/managed-auth/antigravity?slot=slot1&default=false",
+    path := "/managed-auth/antigravity",
+    query := #[("slot", "slot1"), ("default", "false")], headers := authHdrs, body := cred.toUTF8 }
+  let replay ← antigravityAuthPutResponse rt.cfg.managedAuth (slotPut agCred)
+  let replayJson := (OrbBin.Json.parse (String.fromUTF8! replay.body)).toOption.getD .null
+  check "An identical Antigravity slot write is a 200 no-op"
+    (replay.status == 200 && replayJson.fieldBool? "changed" == some false)
+  let agCred2 := renderCompact (.obj #[
+    ("access_token", .str "tok-b"), ("refresh_token", .str "tok-r"), ("expires_at", JVal.int 1900000000000)])
+  let racers ← (List.range 8).mapM fun i =>
+    IO.asTask (prio := .dedicated) (antigravityAuthPutResponse rt.cfg.managedAuth
+      (slotPut (if i % 2 == 0 then agCred else agCred2)))
+  let mut raceOk := true
+  for t in racers do
+    match ← IO.wait t with
+    | .ok r => raceOk := raceOk && r.status == 200
+    | .error _ => raceOk := false
+  let slotDir := System.FilePath.mk agHome / "accounts" / "slot1"
+  let slotDoc ← IO.FS.readFile (slotDir / "antigravity-oauth-token")
+  let slotTok := ((OrbBin.Json.parse slotDoc).toOption.bind (fun j => (j.field? "token").bind (·.fieldStr? "access_token"))).getD ""
+  let leftovers := (← slotDir.readDir).filter (fun e => e.fileName != "antigravity-oauth-token")
+  check "Concurrent same-slot Antigravity writes all succeed and leave one whole login"
+    (raceOk && (slotTok == "tok-a" || slotTok == "tok-b") && leftovers.isEmpty)
+  let localOnly ← antigravityAuthPutResponse { rt.cfg.managedAuth with coreSync := false } (slotPut agCred)
+  check "A node that keeps its own sign-in answers 409 with code managed_auth_local_only"
+    (localOnly.status == 409 &&
+      ((OrbBin.Json.parse (String.fromUTF8! localOnly.body)).toOption.bind (·.fieldStr? "error")) == some "managed_auth_local_only")
 
   -- Spin up an ephemeral local HTTP context server on `127.0.0.1:19489` serving `GET .../manifest` & `GET .../blobs/<sha>`
   let ctxBlobBytes := "synced-context-guide".toUTF8

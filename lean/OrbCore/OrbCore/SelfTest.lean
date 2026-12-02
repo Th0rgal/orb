@@ -51,6 +51,7 @@ import OrbCore.DevOperatorTests
 import OrbCore.ApprovalSignatureTests
 import OrbCore.SettingsTransferTests
 import OrbCore.MacTetherTests
+import OrbCore.NodeLoginSyncTests
 import OrbCore.PrivdNodeAuthTests
 import OrbCore.NodeReleaseTests
 import OrbCore.StreamableMcpTests
@@ -112,6 +113,7 @@ set_option maxRecDepth 4000 in
 def runSuite (emitLogPath? : Option String) : IO UInt32 := do
   try
     OrbCore.WakeupRestartTests.run
+    OrbCore.NodeLoginSyncTests.run
     OrbCore.TurnOutcomeTests.run
     OrbCore.RemoteGoalTests.run
   catch e =>

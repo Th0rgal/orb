@@ -31,6 +31,7 @@ import OrbCore.ErrorClass
 import OrbCore.TelemetryAndVoice
 import OrbCore.AccountVpnPool
 import OrbCore.AccountVpnRelay
+import OrbCore.NodeLoginSync
 
 namespace OrbCore.RemoteDispatch
 
@@ -1325,11 +1326,19 @@ def prepareRemoteHarnessCommand
         if slot.isEmpty then return .error "antigravity_vpn_login_unavailable"
         let some payload ← readAdminAntigravitySyncPayload? oauthFile
           | return .error "antigravity_vpn_login_unavailable"
-        match ← (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT"
-            s!"/managed-auth/antigravity?slot={slot}&default=false" (some payload) #[] 8000).toBaseIO with
-        | .ok (.ok (code, _, _, _, _)) =>
-          unless 200 ≤ code && code < 300 do return .error "antigravity_vpn_login_sync_failed"
-        | _ => return .error "antigravity_vpn_login_sync_failed"
+        -- Serialized per (node, slot) and retried on transient outcomes; logs carry reasons only.
+        let attempt : IO OrbCore.NodeLoginSync.Attempt := do
+          let r ← (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT"
+            s!"/managed-auth/antigravity?slot={slot}&default=false" (some payload) #[] 8000).toBaseIO
+          return OrbCore.NodeLoginSync.classify (match r with
+            | .ok (.ok (code, _, jv?, _, _)) => .ok (code, jv?)
+            | .ok (.error e) => .error e
+            | .error e => .error (toString e))
+        let log := fun (line : String) =>
+          IO.eprintln s!"[antigravity-login-sync] mission={spec.missionId} node={effNodeId} slot={slot}: {line}"
+        if let .error reason ← OrbCore.NodeLoginSync.syncWithRetry OrbCore.NodeLoginSync.loginSyncLocks
+            s!"{effNodeId}/{slot}" attempt (log := log) then
+          return .error (OrbCore.NodeLoginSync.syncFailedPrefix ++ reason)
     if !legacyAdmin && adminDirectOauth?.isNone then
       let some hub := sup.providerHub? | return .error "native_subscription_disabled"
       unless (← NativeSharedWorkspace.executionEnabled) && !sup.devMode do return .error "native_subscription_disabled"
@@ -4302,6 +4311,7 @@ def tickContinuationScheduler
 
             let mut launchedOk := false
             let mut goalDispatchError := "remote_goal_node_missing"
+            let mut transientErr? : Option String := none
             match ← resolveMissionRemoteNode? store mc? mid with
             | some targetNode =>
               let spec : RemoteTurnSpec := {
@@ -4335,8 +4345,13 @@ def tickContinuationScheduler
                   dispErr == "remote_launch_intent_failed:wakeup_claim_fenced" ||
                   dispErr == "remote_goal_dispatch_fenced"
                 if !fencedRemote then
-                  emitMissionEventAndBroadcast store broadcastHub? mid "error"
-                    (renderCompact (.obj #[("message", .str s!"Wakeup dispatch failed: {dispErr}")])) nowIso
+                  -- A transient failure of a re-armable wake-up is retried quietly (checked after
+                  -- the claim settles below); everything else is shown at once.
+                  if reason != "remote_goal" && OrbCore.NodeLoginSync.transientDispatchError dispErr then
+                    transientErr? := some dispErr
+                  else
+                    emitMissionEventAndBroadcast store broadcastHub? mid "error"
+                      (renderCompact (.obj #[("message", .str s!"Wakeup dispatch failed: {dispErr}")])) nowIso
             | none =>
               if let some launchLocal := (if reason == "remote_goal" then none else localFallbackLaunch?) then
                 let ok ← launchLocal mr effPrompt resumeSid? claim
@@ -4378,6 +4393,16 @@ def tickContinuationScheduler
                 -- A bound remote attempt is settled by the submitter or by
                 -- reconciliation, never by the scheduler's transport result.
                 settleWakeupClaimUnlocked store claim "" launchedOk 0 nowSec
+              if let some dispErr := transientErr? then
+                let rearmed ← match ← execParamQuery store.missionsDb
+                    "SELECT 1 FROM mission_continuations WHERE id=?1 AND phase=1 LIMIT 1;" #[cid] with
+                  | .ok rows => pure (rows.size > 1)
+                  | .error _ => pure false
+                if rearmed then
+                  IO.eprintln s!"[wakeup] mission={mid} continuation={cid}: dispatch failed transiently ({dispErr}); re-armed"
+                else
+                  emitMissionEventAndBroadcast store broadcastHub? mid "error"
+                    (renderCompact (.obj #[("message", .str s!"Wakeup dispatch failed: {dispErr}")])) nowIso
           | _ => pure ()
       else
         discard <| execParamQuery store.missionsDb

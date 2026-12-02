@@ -3,6 +3,7 @@
   Node FS List/Mkdir, Single & Resumable Chunk Uploads (`src/uploads.rs`), and
   Managed Auth Profile Provisioning (`src/node/managed_auth.rs`).
 -/
+import Std.Sync.Mutex
 import LeanSys.Auth
 import LeanSys.Posix
 import Orb.Kernel
@@ -998,7 +999,18 @@ def prepareManagedAuthWorkspace
         return .error "The selected Antigravity login is no longer available"
   return .ok extraEnv
 
-def installAntigravityAuth
+/-- Serializes Core-driven Antigravity login writes on this node, so overlapping dispatches for the
+    same slot (a wake-up and the user's messages) never interleave their writes. -/
+initialize antigravityAuthWriteLock : Std.Mutex Unit ← Std.Mutex.new ()
+
+/-- Write `content` unless `path` already holds exactly it; `true` when the file changed. -/
+private def writePrivateIfChanged (path : System.FilePath) (content : ByteArray) : IO (Except String Bool) := do
+  if ← privateFileReadable path then
+    if let .ok cur ← (IO.FS.readBinFile path).toBaseIO then
+      if cur.data == content.data then return .ok false
+  return (← writeAtomicPrivate0600 path content).map (fun _ => true)
+
+private def installAntigravityAuthUnlocked
     (ma : ManagedAuthConfig) (slot? : Option String) (updateDefault : Bool) (credJson : JVal) :
     IO (Except String JVal) := do
   if !ma.coreSync || ma.antigravityHome?.isNone then
@@ -1034,17 +1046,28 @@ def installAntigravityAuth
     return .error e
   let mut changed := false
   if updateDefault then
-    if let .error e ← writeAtomicPrivate0600 (homePath / "antigravity-oauth-token") nativeDoc.toUTF8 then
-      return .error e
-    changed := true
+    match ← writePrivateIfChanged (homePath / "antigravity-oauth-token") nativeDoc.toUTF8 with
+    | .error e => return .error e
+    | .ok c => changed := changed || c
   if let some sl := cleanSlot? then
     let slotDir := homePath / "accounts" / sl
     if let .error e ← ensurePrivateDir0700 slotDir then
       return .error e
-    if let .error e ← writeAtomicPrivate0600 (slotDir / "antigravity-oauth-token") nativeDoc.toUTF8 then
-      return .error e
-    changed := true
+    match ← writePrivateIfChanged (slotDir / "antigravity-oauth-token") nativeDoc.toUTF8 with
+    | .error e => return .error e
+    | .ok c => changed := changed || c
   let adv ← advertisedManagedAuth ma
   return .ok (.obj #[("changed", .bool changed), ("managed_auth", .arr (adv.map .str))])
+
+/-- Install a Core-provided Antigravity login into the default profile and/or a named slot.
+    Same-node writers wait on `antigravityAuthWriteLock`; an identical payload is a no-op
+    (`changed: false`); an unexpected I/O exception becomes an error instead of escaping. -/
+def installAntigravityAuth
+    (ma : ManagedAuthConfig) (slot? : Option String) (updateDefault : Bool) (credJson : JVal) :
+    IO (Except String JVal) :=
+  antigravityAuthWriteLock.atomically do
+    match ← (installAntigravityAuthUnlocked ma slot? updateDefault credJson).toBaseIO with
+    | .ok r => return r
+    | .error e => return .error s!"Antigravity login write raised: {e}"
 
 end OrbNode.FileBrowser
