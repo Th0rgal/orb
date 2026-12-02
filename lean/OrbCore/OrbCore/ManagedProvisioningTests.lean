@@ -1,4 +1,5 @@
 import OrbCore.ManagedProvisioning
+import OrbCore.ManagedSpawnActions
 
 namespace OrbCore.ManagedProvisioningTests
 
@@ -145,13 +146,16 @@ def run (root : String) : IO Unit := do
     createStatus.set 403
     currentId.set "provider-refused"
     let refused := { baseMachine with id := "provider-refused" }
-    check (!(← spawnManagedWorker mc fleet refused provider { baseSpec with idempotencyKey := "refusal" } cfg runtime).isOk) "provider refusal preserved"
+    let refusal ← spawnManagedWorker mc fleet refused provider { baseSpec with idempotencyKey := "refusal" } cfg runtime
+    check (match refusal with | .error e => !ManagedSpawnActions.uncertain e | .ok _ => false)
+      "a definitive provider refusal is a clean failure, not a row to reconcile"
     let some (refusedRow, _) ← getManagedMachine? mc refused.id
       | throw (IO.userError "refused reservation missing")
     check (refusedRow.status == "destroyed" && refusedRow.providerId.isEmpty) "provider refusal cannot manufacture ready machine"
     createStatus.set 503
     let uncertain := { baseMachine with id := "provider-uncertain" }
-    check (!(← spawnManagedWorker mc fleet uncertain provider { baseSpec with idempotencyKey := "uncertain" } cfg runtime).isOk) "uncertain provider outcome preserved"
+    let uncertainResult ← spawnManagedWorker mc fleet uncertain provider { baseSpec with idempotencyKey := "uncertain" } cfg runtime
+    check (match uncertainResult with | .error e => ManagedSpawnActions.uncertain e | .ok _ => false) "uncertain provider outcome preserved"
     let some (uncertainRow, _) ← getManagedMachine? mc uncertain.id
       | throw (IO.userError "uncertain reservation missing")
     check (uncertainRow.status == "provisioning" && uncertainRow.providerId.isEmpty) "uncertain reservation retained for reconciliation"
