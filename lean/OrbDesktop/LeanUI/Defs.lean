@@ -75,8 +75,11 @@ inductive Prim where
   | linear (rect : Rect) (c0 c1 : Color) (angleDeg : Nat) (radius : Nat)
   /-- Coverage mask from atlas page `page` (CPU-rasterised vector paths, math, icons). -/
   | mask (page : Nat) (src : Rect) (dst : Rect) (color : Color)
-  /-- RGBA image from texture `tex`. -/
-  | image (tex : Nat) (src : Rect) (dst : Rect) (radius : Nat)
+  /-- Premultiplied RGBA image `tex` of the frame's `ImageStore`: `src` in texels (empty for the
+      whole image), `dst` in device pixels, rounded by `radius`. `gen` is the image's generation:
+      a new frame of the same texture changes the prim, so damage tracking repaints it. Without an
+      image in the store the prim draws a neutral placeholder. -/
+  | image (tex : Nat) (src : Rect) (dst : Rect) (radius : Nat) (gen : Nat := 0)
   /-- Scissor with rounded corners (radii tl tr br bl). -/
   | clipPushRounded (rect : Rect) (radii : Nat × Nat × Nat × Nat)
   /-- Group opacity (0..255) for everything until the matching `layerPop`. -/
@@ -101,7 +104,7 @@ def bounds : Prim → Option Rect
   | .rrect r _ _ _ _ => some r
   | .linear r _ _ _ _ => some r
   | .mask _ _ dst _ => some dst
-  | .image _ _ dst _ => some dst
+  | .image _ _ dst _ _ => some dst
   | .clipPushRounded _ _ => none
   | .layerPush _ => none
   | .layerPop => none
@@ -116,6 +119,37 @@ def intersects (p : Prim) (dirty : Rect) : Bool :=
 end Prim
 
 abbrev Scene := Array Prim
+
+/-- Premultiplied RGBA8 pixels drawn by `Prim.image` (rows of `width * 4` bytes). `generation`
+    changes whenever the pixels do, so renderers re-upload only new frames. -/
+structure RasterImage where
+  width : Nat
+  height : Nat
+  rgba : ByteArray
+  generation : Nat := 0
+  deriving Inhabited
+
+namespace RasterImage
+
+/-- `true` when `rgba` holds every row the size promises. -/
+def isValid (img : RasterImage) : Bool :=
+  img.width > 0 && img.height > 0 && img.rgba.size ≥ img.width * img.height * 4
+
+/-- The texel rectangle `Prim.image` samples: `src` clipped to the image, or all of it when empty. -/
+def sourceRect (img : RasterImage) (src : Rect) : Rect :=
+  let full : Rect := ⟨0, 0, (img.width : Int), (img.height : Int)⟩
+  if src.w ≤ 0 || src.h ≤ 0 then full
+  else
+    let x0 := max 0 src.x
+    let y0 := max 0 src.y
+    let x1 := min full.w (src.x + src.w)
+    let y1 := min full.h (src.y + src.h)
+    if x1 ≤ x0 || y1 ≤ y0 then full else ⟨x0, y0, x1 - x0, y1 - y0⟩
+
+end RasterImage
+
+/-- Images available to one frame, indexed by `Prim.image`'s `tex`. -/
+abbrev ImageStore := Array RasterImage
 
 /-- Accumulated damage: `none` means nothing to redraw. -/
 abbrev Damage := Option Rect

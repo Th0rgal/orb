@@ -34,7 +34,7 @@ inductive WidgetPayload where
       (badgeBg : Option Color := none) (strokeTenths : Nat := 55)
   /-- Tree branch behind an icon, with its small bottom-right status ring. -/
   | treeDecoration (branch last children : Bool) (rails : List Nat) (stroke status background : Color)
-  | image (tex : Nat) (src : Rect) (radius : SubPx)
+  | image (tex : Nat) (src : Rect) (radius : SubPx) (gen : Nat := 0)
   | scrollClip (scroll : ScrollSpec)
   | roundedClip (radii : CornerRadii)
   | opacityLayer (opacity : Nat)
@@ -108,10 +108,11 @@ namespace WidgetNode
 /-- Chevron used by dropdown controls in the desktop chrome and composer. -/
 def downChevronPaths : List (List (Int × Int)) := [[(50,65),(80,95),(110,65)]]
 
-/-- Declarative RGBA texture image widget builder. -/
+/-- Declarative RGBA texture image widget builder: texture `tex` of the frame's `ImageStore`, at
+    generation `gen` (pass the image's `generation` so a new frame repaints). -/
 @[inline] def image (style : BoxStyle) (tex : Nat) (src : Rect) (radius : SubPx := 0)
-    (id : Option WidgetId := none) : WidgetNode :=
-  .mk id false id.isSome style (.image tex src radius) []
+    (id : Option WidgetId := none) (gen : Nat := 0) : WidgetNode :=
+  .mk id false id.isSome style (.image tex src radius gen) []
 
 /-- Declarative scrollable clip region widget builder. -/
 @[inline] def scrollClip (style : BoxStyle) (scroll : ScrollSpec) (child : WidgetNode)
@@ -292,8 +293,8 @@ def emitPayloadPrims (scale120 : Nat) (focusState : FocusState) (box : ComputedB
     (if status == 0 then [] else
        [Prim.quad { x := r.x + p 10, y := r.y + p 10, w := p 8, h := p 8 }
          background (scaleSubPx scale120 (pxToSub 4)) (scaleSubPx scale120 (pxToSub 1)) status])
-  | .image tex src radius =>
-    [.image tex src box.contentRectDev (scaleSubPx scale120 radius)]
+  | .image tex src radius gen =>
+    [.image tex src box.contentRectDev (scaleSubPx scale120 radius) gen]
   | .scrollClip _ => []
   | .roundedClip _ => []
   | .opacityLayer _ => []

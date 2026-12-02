@@ -6,7 +6,7 @@
 //   kind = 2: Compute-blurred drop shadow mask composite (uAuxTex)
 //   kind = 3: R8 coverage glyph / mask sample from 8-layer uAtlas
 //   kind = 4: Premultiplied color glyph sample from 8-layer uAtlas
-//   kind = 5: Rounded-rect textured RGBA8 image quad (uAuxTex) or solid placeholder
+//   kind = 5: Rounded-rect premultiplied RGBA8 image quad (uImage) or solid placeholder
 //   kind = 6: Two-stop CSS angled linear gradient in SDF rounded rect
 //   kind = 7: Offscreen opacity layer composite from 4-layer uLayers
 #version 450
@@ -47,6 +47,8 @@ layout(std430, set = 0, binding = 2) readonly buffer ClipBuffer {
 
 layout(set = 0, binding = 3) uniform sampler2DArray uLayers;
 layout(set = 0, binding = 4) uniform sampler2D uAuxTex;
+// Prim.image texture (LeanUI ImageStore slot 0, e.g. the web view's frame); uvRect in its texels.
+layout(set = 0, binding = 5) uniform sampler2D uImage;
 
 #ifdef VERTEX_SHADER
 layout(location = 0) out vec2 vFragCoord;
@@ -62,8 +64,11 @@ void main() {
     gl_Position = vec4(ndc, 0.0, 1.0);
     vFragCoord = pos;
     uint kind = inst.packedColor.y & 0xFFu;
-    if (kind == 2u || kind == 5u) {
+    if (kind == 2u) {
         vUV = (vec2(inst.uvRect.xy) + corner * vec2(inst.uvRect.zw)) / max(pc.imageTexSize, vec2(1.0));
+    } else if (kind == 5u) {
+        // Texel coordinates; the fragment stage normalises by uImage's own size.
+        vUV = vec2(inst.uvRect.xy) + corner * vec2(inst.uvRect.zw);
     } else if (kind == 7u) {
         vUV = pos / max(pc.layerTexSize, vec2(1.0));
     } else {
@@ -214,7 +219,7 @@ void main() {
     } else if (kind == 5u) {
         float cov = covOut16(sdRoundedBox16(p, halfSize, vec4(inst.radii))) * clipCov;
         if (inst.uvRect.z > 0 && inst.uvRect.w > 0) {
-            vec4 tex = texture(uAuxTex, vUV);
+            vec4 tex = texture(uImage, vUV / vec2(max(textureSize(uImage, 0), ivec2(1))));
             float modA = cov * layerAlpha;
             outColor = vec4(tex.rgb * modA, tex.a * modA);
         } else {

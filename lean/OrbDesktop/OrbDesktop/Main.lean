@@ -1557,6 +1557,71 @@ def liveViewportRegression : Bool := Id.run do
   return !before.any visible && after.any visible && bottom.rosterTopSub == down.rosterTopSub &&
     atBottom.hitRegions.any (·.1 == 2)
 
+/-- `Prim.image` (web view frames, P2 of docs/ui/leanui-wpe.md): CPU texels land exactly at 1:1,
+    rounded corners and clips cut them, slot 0 only, a missing image keeps the placeholder, and the
+    Vulkan readback matches the CPU frame within 2 levels, including a 1200×1000 image larger than
+    the 4 MiB staging buffer and a re-upload after a generation change. -/
+def imageTextureSelfTest : IO Unit := do
+  let check (cond : Bool) (msg : String) : IO Unit := do
+    unless cond do throw (IO.userError s!"image texture: {msg}")
+  let mkImage (w h gen : Nat) (tint : Nat) : RasterImage := Id.run do
+    let mut px := ByteArray.emptyWithCapacity (w * h * 4)
+    for y in [:h] do
+      for x in [:w] do
+        -- Premultiplied: the lower-right quarter is half transparent.
+        let a := if x ≥ w / 2 && y ≥ h / 2 then 128 else 255
+        let c (v : Nat) : UInt8 := ((v % 256) * a / 255).toUInt8
+        px := px.push (c (x * 4 + tint)) |>.push (c (y * 5)) |>.push (c (128 + tint)) |>.push a.toUInt8
+    return { width := w, height := h, rgba := px, generation := gen }
+  let pxAt (fb : ByteArray) (w x y : Nat) : UInt8 × UInt8 × UInt8 × UInt8 :=
+    let i := (y * w + x) * 4
+    (fb.get! i, fb.get! (i + 1), fb.get! (i + 2), fb.get! (i + 3))
+  let texel (img : RasterImage) (x y : Nat) := pxAt img.rgba img.width x y
+  let (vw, vh) := (200, 140)
+  let atlas : Text.GlyphAtlasCache := { pageWidth := 1024, pageHeight := 1024, pad := 1 }
+  let scene (gen : Nat) : Scene := #[
+    .quad ⟨0, 0, 200, 140⟩ 0x203040FF 0 0 0,
+    .image 0 ⟨0, 0, 0, 0⟩ ⟨10, 10, 64, 48⟩ 8 gen,
+    .image 0 ⟨16, 8, 32, 24⟩ ⟨90, 10, 64, 48⟩ 6 gen,
+    .clipPush ⟨20, 80, 30, 30⟩,
+    .image 0 ⟨0, 0, 0, 0⟩ ⟨10, 70, 64, 48⟩ 0 gen,
+    .clipPop,
+    .image 1 ⟨0, 0, 0, 0⟩ ⟨120, 80, 40, 40⟩ 0 gen]
+  let img1 := mkImage 64 48 1 0
+  let (fb, _) := Vulkan.rasterizeScene vw vh 0 atlas (scene 1) #[img1]
+  check (pxAt fb vw (10 + 20) (10 + 20) == texel img1 20 20) "1:1 texel"
+  check (pxAt fb vw 10 10 == (0x20, 0x30, 0x40, 0xFF)) "rounded corner keeps the background"
+  check (pxAt fb vw 15 90 == (0x20, 0x30, 0x40, 0xFF)) "clip cuts the image"
+  check (pxAt fb vw 25 85 == texel img1 15 15) "inside the clip"
+  check (pxAt fb vw 130 90 == (0xC8, 0xD2, 0xE6, 0xFF)) "slot 1 keeps the placeholder"
+  let (fbNone, _) := Vulkan.rasterizeScene vw vh 0 atlas (scene 1)
+  check (pxAt fbNone vw 40 30 == (0xC8, 0xD2, 0xE6, 0xFF)) "no image keeps the placeholder"
+  -- Large image: only its top-left corner is shown, 1:1.
+  let big := mkImage 1200 1000 3 40
+  let bigScene : Scene := #[.image 0 ⟨1100, 900, 100, 100⟩ ⟨50, 20, 100, 100⟩ 0 3]
+  let (fbBig, _) := Vulkan.rasterizeScene vw vh 0 atlas bigScene #[big]
+  check (pxAt fbBig vw 60 30 == texel big 1110 910) "large image texel"
+  if let .ok rb0 ← Vk.createOffscreenReadback false true then
+    let rbRef ← IO.mkRef rb0
+    try
+      for (label, sc, imgs) in [("frame", scene 1, #[img1]), ("new generation", scene 2, #[mkImage 64 48 2 60]),
+          ("large", bigScene, #[big]), ("none", scene 1, #[])] do
+        let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 atlas sc imgs
+        match ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 atlas sc (images := imgs) with
+        | .error e => throw (IO.userError s!"image texture: GPU readback failed ({label}): {e}")
+        | .ok (rb', gpuFb) =>
+          rbRef.set rb'
+          let mut maxD := 0
+          for i in [:min cpuFb.size gpuFb.size] do
+            let x := (cpuFb.get! i).toNat
+            let y := (gpuFb.get! i).toNat
+            maxD := max maxD (if x ≥ y then x - y else y - x)
+          check (cpuFb.size == gpuFb.size && maxD ≤ 2) s!"CPU vs GPU delta {maxD} ({label})"
+    finally
+      Vk.destroyOffscreenReadback (← rbRef.get)
+  else if (← IO.getEnv "ORB_REQUIRE_WINDOW_EFFECTS_GPU") == some "1" then
+    throw (IO.userError "image texture: no Vulkan device for the GPU readback")
+
 /-- Native U8 window-effects & badge parity self-test: checks live surface alphas (frosted sidebar
     78% dark / 72% light, 100% solid main pane), 12px rounded window corners (including the
     backdrop-blur search modal, clipped once where its layer is composited), 60-step 4-quadrant active spinner + paused/Bot
@@ -1849,6 +1914,11 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     windowEffectsSelfTest
   catch e =>
     IO.eprintln s!"orb-desktop self-test: window effects regression: {e}"
+    return 1
+  try
+    imageTextureSelfTest
+  catch e =>
+    IO.eprintln s!"orb-desktop self-test: image texture regression: {e}"
     return 1
   try
     u7CacheParitySelfTest cfg
