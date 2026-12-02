@@ -4394,7 +4394,7 @@ def tickContinuationScheduler
                 -- reconciliation, never by the scheduler's transport result.
                 settleWakeupClaimUnlocked store claim "" launchedOk 0 nowSec
               if let some dispErr := transientErr? then
-                let rearmed ← match ← execParamQuery store.missionsDb
+                let rearmed : Bool ← match ← execParamQuery store.missionsDb
                     "SELECT 1 FROM mission_continuations WHERE id=?1 AND phase=1 LIMIT 1;" #[cid] with
                   | .ok rows => pure (rows.size > 1)
                   | .error _ => pure false
