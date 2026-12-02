@@ -103,6 +103,10 @@ executable), and otherwise keeps the deterministic software stand-in used by `--
   kept apart from `orb-desktop` so that its closure does not pull in WebKit before the switch.
 - Next: the native sidebar fed by `native_chrome_sync_state`, the palette and window commands,
   IME (text-input-v3) and cursors, then screenshot parity and the m2air.
+- Known gap: wheel scrolling. The host sends WPE scroll events as WPEWaylandSeat does (negated
+  axis deltas at the pointer), but in the headless host they go to WebKit's threaded scrolling
+  (`EventDispatcher`) and reach neither the page's `wheel` listeners nor its scroll position; the
+  e2e reports it (`wheel (not checked yet)`) until it is solved.
 
 ## Phases
 
