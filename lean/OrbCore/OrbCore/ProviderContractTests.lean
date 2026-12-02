@@ -1978,7 +1978,8 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
   let lentTo := fun (g : JVal) (hp : HydratedProvider) (tok : String) =>
     g.fieldStr? "account_id" == some hp.id &&
     (g.fieldOrNull "login").fieldStr? "access_token" == some s!"{tok}-access" &&
-    (g.fieldOrNull "login").fieldStr? "refresh_token" == some s!"{tok}-refresh" &&
+    -- No refresh token leaves Core.
+    (g.fieldOrNull "login").fieldStr? "refresh_token" == none &&
     (g.fieldOrNull "proxy_env").fieldStr? "HTTPS_PROXY" == some s!"socks5h://antigravity%2F{hp.id}:mac@10.88.0.1:8318" &&
     (g.fieldOrNull "proxy_env").fieldStr? "ALL_PROXY" == some s!"socks5h://antigravity%2F{hp.id}:mac@10.88.0.1:8318"
   -- Any other Antigravity account an earlier fixture left is parked in this hub only.

@@ -114,7 +114,7 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
     bodiesRef.modify (·.push (renderCompact body))
     return .ok (201, (renderCompact (.obj #[("account_id", .str "acct-b"), ("account_label", .str "b@example.com"),
       ("model", .str "gemini-4-carbon"),
-      ("login", .obj #[("access_token", .str access), ("refresh_token", .str refresh), ("expires_at", .nat 1796132591000)]),
+      ("login", .obj #[("access_token", .str access), ("expires_at", .nat 1796132591000)]),
       ("proxy_env", .obj #[("HTTPS_PROXY", .str proxy), ("ALL_PROXY", .str proxy), ("NO_PROXY", .str "127.0.0.1,localhost,::1,core.example")])])).toUTF8)
   callsRef.set #[]
   let agyBin := "/bin/sh"
@@ -138,7 +138,7 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
         s.args.isEmpty && s.bin? == some agyBin && s.account? == some "b@example.com" &&
         s.accountId? == some "acct-b" && s.loginHome? == some home && s.model == some "gemini-4-carbon" &&
         homeSt.isDir && (homeSt.mode &&& 0o077) == 0 && loginSt.isReg && (loginSt.mode &&& 0o077) == 0 &&
-        ((loginDoc.map (·.fieldOrNull "token")).bind (·.fieldStr? "refresh_token")) == some refresh &&
+        ((loginDoc.map (·.fieldOrNull "token")).bind (·.fieldStr? "refresh_token")) == none &&
         ((loginDoc.map (·.fieldOrNull "token")).bind (·.fieldStr? "access_token")) == some access
       | .error _ => false
   let agyCalls ← callsRef.get

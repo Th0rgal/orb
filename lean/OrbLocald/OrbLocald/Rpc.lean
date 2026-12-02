@@ -4734,7 +4734,7 @@ def fetchCoreAntigravityAccount (post : CorePost) (missionId model : String) (cl
     let proxyEnv : Array (String × String) := match jv.field? "proxy_env" with
       | some (.obj kvs) => kvs.filterMap fun (k, v) => v.asStr?.map (k, ·)
       | _ => #[]
-    if access.isEmpty || refresh.isEmpty then
+    if access.isEmpty then
       return .error "Core accounts: Core sent no Antigravity login."
     unless proxyEnv.any (fun (k, v) => k == "HTTPS_PROXY" && !v.isEmpty) do
       return .error "Core accounts: Core sent no VPN route for the Antigravity account, so the turn does not start."

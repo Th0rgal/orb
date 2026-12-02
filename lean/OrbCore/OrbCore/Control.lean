@@ -2154,9 +2154,18 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
     -- As for a fleet node: the account's own login (`readAdminAntigravitySyncPayload?`, what a
     -- node's account slot receives) and its VPN exit through Core's account relay over the mesh
     -- (`antigravityVpnProxyEnvPairs`). The exit was allocated by the choice above.
-    let some login ← OrbCore.RemoteDispatch.readAdminAntigravitySyncPayload? hp.boundOauthFile
+    let some payload ← OrbCore.RemoteDispatch.readAdminAntigravitySyncPayload? hp.boundOauthFile
       | return (refuse 409 "antigravity_login_unavailable"
           "Orb Core could not read this Antigravity account's login. Reconnect it in Inference, or use Local login.")
+    -- Only the short-lived access token leaves Core (the CLI accepts a login without a refresh
+    -- token, checked with agy 1.5.13 on 2 Dec 2026). A turn runs at most as long as it lasts, so a
+    -- token about to expire is not lent: Core's sidecar renews it shortly.
+    let expiresAtSec := ((payload.fieldNat? "expires_at").getD 0) / 1000
+    if expiresAtSec < now.toNat + 900 then
+      return (refuse 503 "antigravity_login_expiring"
+        "This Antigravity account's access is being renewed. Try again in a few minutes.")
+    let login := JVal.obj #[("access_token", .str ((payload.fieldStr? "access_token").getD "")),
+      ("expires_at", .nat (expiresAtSec * 1000))]
     let some proxyUrl := (st.remoteSup?.bind (·.vpnMeshRelayUrl?)).bind (fun build => build "antigravity" hp.id)
       | return (refuse 503 "antigravity_vpn_relay_unconfigured"
           "Orb Core's account VPN relay is not configured, so it cannot lend an Antigravity account to your computer.")

@@ -75,8 +75,11 @@ Core turns this on only with `ORB_LOCAL_ANTIGRAVITY_ENABLED=1` (and
 (`www.googleapis.com/oauth2/v2/userinfo`), so it cannot run on a borrowed
 nonce. The relay launcher of #2365 to #2376 always failed that check, and so
 does `scripts/test_antigravity_native_eligibility.py`. The computer therefore
-holds the account's login, refresh token included, for the length of one turn,
-as a node's account slot does. Thomas chose this on 2 Dec 2026.
+holds the account's short-lived access token for the length of one turn.
+Thomas chose this on 2 Dec 2026. Unlike a node slot, no refresh token leaves
+Core: `agy` 1.5.13 accepts a login without one (checked on 2 Dec 2026), so a
+turn runs at most as long as the token lasts (up to about an hour). A longer
+turn ends with an authentication error, and the next turn gets a fresh token.
 
 ### One turn
 
@@ -100,9 +103,10 @@ as a node's account slot does. Thomas chose this on 2 Dec 2026.
 3. Core answers `201` with the account id, a display label (the account's
    email for its owner or an administrator, "Shared Antigravity account"
    otherwise), and:
-   - `login`: the payload a node's account slot receives
-     (`RemoteDispatch.readAdminAntigravitySyncPayload?`: access token,
-     refresh token, expiry);
+   - `login`: the access token and its expiry from the payload a node's
+     account slot receives (`RemoteDispatch.readAdminAntigravitySyncPayload?`),
+     without the refresh token. A token with less than 15 minutes left is not
+     lent (`503 antigravity_login_expiring`): Core's sidecar renews it shortly;
    - `proxy_env`: `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` set to Core's
      account relay for that account over the mesh (`socks5h`, a per-account
      HMAC user), with `NO_PROXY` only for loopback and Core's API host. This is

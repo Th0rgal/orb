@@ -267,15 +267,17 @@ Core accounts"). -/
 
 /-- The CLI's login file (`<home>/.gemini/antigravity-cli/antigravity-oauth-token`) for an
     account login. One shape for a node's account slot (`OrbNode.FileBrowser.installAntigravityAuth`),
-    a Core-host turn (`RemoteDispatch.installCoreHostAntigravityLogin`) and a local turn. -/
+    a Core-host turn (`RemoteDispatch.installCoreHostAntigravityLogin`) and a local turn. An empty
+    `refreshToken` is left out: the CLI then runs on the access token until it expires (a local
+    turn, where no refresh token leaves Core). -/
 def antigravityLoginDocument (accessToken refreshToken expiryIso : String) : String :=
+  let refresh := if refreshToken.isEmpty then #[] else #[("refresh_token", JVal.str refreshToken)]
   renderCompact (.obj #[
     ("auth_method", .str "consumer"),
-    ("token", .obj #[
+    ("token", .obj (#[
       ("access_token", .str accessToken),
-      ("token_type", .str "Bearer"),
-      ("refresh_token", .str refreshToken),
-      ("expiry", .str expiryIso)])])
+      ("token_type", .str "Bearer")] ++ refresh ++ #[
+      ("expiry", .str expiryIso)]))])
 
 /-- Revision of the local Antigravity client, sent with every local grant request.
     1: #2365. 2: #2376, the relay launcher could not use the desktop keyring. 3: the account's
