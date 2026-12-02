@@ -72,7 +72,12 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
   app := { app with pending := #[] }
   let msgs ← WebView.pollMessages app.wv
   if !msgs.isEmpty then app := { app with messages := (app.messages ++ msgs.toArray).extract 0 64 }
-  let (done, keep) := app.retiring.partition fun (_, stamp) => rt.framesRendered ≥ stamp + 2
+  -- A dead host closes its socket: end the window rather than poll a closed descriptor.
+  if (← WebView.fd app.wv).isNone then throw (IO.userError "orb-webview-host exited")
+  -- The frame that stopped sampling a replaced DMA-BUF (and released it to FOREIGN) is the one
+  -- rendered at `stamp`; its fence is waited when its slot is reused, two frames later, so the
+  -- buffer goes back to WebKit once that third frame was rendered.
+  let (done, keep) := app.retiring.partition fun (_, stamp) => rt.framesRendered ≥ stamp + 3
   for (id, _) in done do WebView.releaseFrame app.wv id
   app := { app with retiring := keep }
   if app.image.isSome && rt.framesRendered == app.takenAt then return (app, none)
@@ -111,15 +116,23 @@ def run (cfg : RuntimeConfig) : IO UInt32 := do
     | none => false
   let wv ← WebView.create (max 1 rt0.vulkan.width).toUInt32 (max 1 rt0.vulkan.height).toUInt32
     rt0.wayland.scale120.toUInt32 zeroCopy
-  if (← WebView.backendInfo) == .software then
-    IO.eprintln "orb-desktop --leanui-wpe: orb-webview-host not found (set ORB_WEBVIEW_HOST)"
+  -- `create` falls back to a software stand-in when the host is missing or fails to start.
+  if (← WebView.backendInfo) == .software || (← WebView.fd wv).isNone then
+    IO.eprintln "orb-desktop --leanui-wpe: orb-webview-host did not start (set ORB_WEBVIEW_HOST)"
     WebView.destroy wv
     shutdownRuntime rt0
     return 1
   try
     WebView.loadURL wv ((← IO.getEnv "ORB_DEV_URL").getD "tauri://localhost/")
-    let rt ← runWindow { rt0 with app := { wv } } onEvent view pollFrame
-      (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := ← WebView.fd wv)
+    let fd ← WebView.fd wv
+    let rt ← try
+        runWindow { rt0 with app := { wv } } onEvent view pollFrame
+          (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
+          -- Input queued by `onEvent` is sent by the next `pollFrame`: do not sleep on it.
+          (workPending := fun app => !app.pending.isEmpty)
+      catch e =>
+        IO.eprintln s!"orb-desktop --leanui-wpe: {e}"
+        return 1
     shutdownRuntime rt
     return 0
   finally
