@@ -57,6 +57,25 @@ both native authentication and conversations; it must stay on the same node
 for continuation. No credential value travels in a Core job payload or the
 node job database.
 
+A VPN-routed account runs only from its own node slot
+(`accounts/<slot>`), so Core writes the login there
+(`PUT /managed-auth/antigravity?slot=<slot>&default=false`) before every
+dispatch and refuses to launch without it. Several dispatches for one mission
+can overlap (a wake-up and the user's messages), so:
+
+- the node handles the write outside its runtime lock, serializes writers on
+  one lock, and answers an identical payload with `200 {"changed": false}`;
+  every failure is JSON with a stable `error` code (`bad_request`,
+  `managed_auth_local_only`, `write_failed`), and an exception in any route
+  answers `500` and is logged instead of closing the connection unanswered;
+- Core serializes the write per (node, slot), retries transport errors,
+  timeouts, 408/409/423/425/429 and 5xx (3 tries, 0.4 s and 1.5 s apart), and
+  logs each failed try as `[antigravity-login-sync] … (http_409)`, never the
+  payload; the dispatch error names the reason, e.g.
+  `antigravity_vpn_login_sync_failed:timeout`;
+- a wake-up whose dispatch fails this way is re-armed quietly; the transcript
+  shows the error only when the wake-up will not run again.
+
 Upgrade both `sandboxed-node` and its `sandboxed-mcp` companion before enabling
 this backend. Existing production deployment and draining rules apply.
 
