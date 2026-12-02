@@ -7,7 +7,7 @@ import org.junit.Test
 class OrbChangesTest {
     @Test
     fun claudePermissionModesParseAndLabel() {
-        assertEquals(OrbClaudePermissionMode.Supervised, OrbClaudePermissionMode.parse(null))
+        assertEquals(OrbClaudePermissionMode.BypassPermissions, OrbClaudePermissionMode.parse(null))
         assertEquals(OrbClaudePermissionMode.Supervised, OrbClaudePermissionMode.parse("supervised"))
         assertEquals(OrbClaudePermissionMode.AcceptEdits, OrbClaudePermissionMode.parse("acceptEdits"))
         assertEquals(OrbClaudePermissionMode.AcceptEdits, OrbClaudePermissionMode.parse("accept_edits"))

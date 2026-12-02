@@ -4,7 +4,6 @@ import { canForceSlot, executionPhaseLabel, pendingTurnAllowed, isArchived, isFa
 import { errorText, log, swallow } from "../log";
 import { flushClientLink } from "../clientLink";
 import {CodexSpeedPicker, missionSpeed} from '../CodexSpeedPicker';
-import { MissionClaudePermission } from "../ClaudePermissionPicker";
 import { ConfirmDialog } from "../Dialog";
 import { Picker } from "../Picker";
 import { Popover } from "../Popover";
@@ -466,7 +465,6 @@ function MissionDock(p: {
           }}/>
         </Show>
         <Show when={p.mission?.backend === "codex" && !participant()}><MissionCyber mission={p.mission!} active={p.active} onError={p.onError}/></Show>
-        <Show when={p.mission?.backend === "claudecode" && !participant() ? p.mission : undefined}>{m => <MissionClaudePermission mission={m()} onMission={p.onMission} onError={p.onError} />}</Show>
       </Show>
       <Show when={isConnected() && ((networkHealth() === "reconnecting" && showReconnecting()) || (networkHealth() === "slow" && (p.syncing || isWorking(p.mission?.status))))}>
         <span

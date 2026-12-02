@@ -20,7 +20,7 @@ import {
 } from "./localAccounts";
 
 export const [draftClaudePermission, setDraftClaudePermission] =
-  createSignal<ClaudePermissionMode>("supervised");
+  createSignal<ClaudePermissionMode>("bypassPermissions");
 export const [draftWorktreeMode, setDraftWorktreeMode] =
   createSignal<WorktreeLaunchMode>("auto");
 

@@ -58,10 +58,11 @@ enum class OrbClaudePermissionMode(val wire: String, val label: String) {
 
     companion object {
         fun parse(raw: String?): OrbClaudePermissionMode = when (raw?.trim()) {
+            "supervised" -> Supervised
             "acceptEdits", "accept_edits" -> AcceptEdits
             "auto" -> Auto
             "bypassPermissions", "bypass_permissions", "full" -> BypassPermissions
-            else -> Supervised
+            else -> BypassPermissions
         }
     }
 }

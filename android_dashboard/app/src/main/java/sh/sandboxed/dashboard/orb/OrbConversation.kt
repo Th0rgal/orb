@@ -5634,7 +5634,7 @@ fun OrbAgentPickerSheet(
     effortChoices: List<OrbAgentCatalog.ModelChoice> = emptyList(),
     selectedEffort: String = "",
     onSelectEffort: (String) -> Unit = {},
-    permissionMode: OrbClaudePermissionMode = OrbClaudePermissionMode.Supervised,
+    permissionMode: OrbClaudePermissionMode = OrbClaudePermissionMode.BypassPermissions,
     showClaudePermissions: Boolean = false,
     onSelectPermissionMode: (OrbClaudePermissionMode) -> Unit = {},
     worktreeMode: OrbWorktreeLaunchMode = OrbWorktreeLaunchMode.Auto,
@@ -6367,41 +6367,6 @@ fun OrbAgentPickerSheet(
                         tint = OrbStyle.textMuted,
                         modifier = Modifier.size(16.dp)
                     )
-                }
-            }
-
-            if (showAdvanced && showClaudePermissions) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "CLAUDE PERMISSIONS",
-                        color = OrbStyle.textMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.7.sp
-                    )
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OrbClaudePermissionMode.entries.forEach { mode ->
-                            val active = permissionMode == mode
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (active) Color.White else OrbStyle.surface)
-                                    .border(1.dp, if (active) Color.Transparent else OrbStyle.border, CircleShape)
-                                    .orbPressClickable { if (!locked) onSelectPermissionMode(mode) }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp)
-                            ) {
-                                Text(
-                                    text = mode.label,
-                                    color = if (active) Color.Black else Color.White,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
                 }
             }
 
