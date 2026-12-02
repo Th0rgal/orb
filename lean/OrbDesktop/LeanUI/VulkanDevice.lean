@@ -21,6 +21,7 @@ structure VkFns where
   getPhysicalDeviceQueueFamilyProperties : USize := 0
   getPhysicalDeviceMemoryProperties : USize := 0
   getPhysicalDeviceFormatProperties : USize := 0
+  getPhysicalDeviceFormatProperties2 : USize := 0
   enumerateDeviceExtensionProperties : USize := 0
   getPhysicalDeviceWaylandPresentationSupportKHR : USize := 0
   getPhysicalDeviceSurfaceSupportKHR : USize := 0
@@ -241,6 +242,7 @@ def createDevice (wlDisplay wlSurface : USize) (needSwapchain allowSoftwareIcd e
   let fnPhysQfp ← rI "vkGetPhysicalDeviceQueueFamilyProperties"
   let fnPhysMem ← rI "vkGetPhysicalDeviceMemoryProperties"
   let fnPhysFmt ← rI "vkGetPhysicalDeviceFormatProperties"
+  let fnPhysFmt2 ← rI "vkGetPhysicalDeviceFormatProperties2"
   let fnEnumDevExt ← rI "vkEnumerateDeviceExtensionProperties"
   let fnWlSupport ← rI "vkGetPhysicalDeviceWaylandPresentationSupportKHR"
   let fnSurfSupport ← rI "vkGetPhysicalDeviceSurfaceSupportKHR"
@@ -411,6 +413,7 @@ def createDevice (wlDisplay wlSurface : USize) (needSwapchain allowSoftwareIcd e
     getPhysicalDeviceQueueFamilyProperties := fnPhysQfp
     getPhysicalDeviceMemoryProperties := fnPhysMem
     getPhysicalDeviceFormatProperties := fnPhysFmt
+    getPhysicalDeviceFormatProperties2 := fnPhysFmt2
     enumerateDeviceExtensionProperties := fnEnumDevExt
     getPhysicalDeviceWaylandPresentationSupportKHR := fnWlSupport
     getPhysicalDeviceSurfaceSupportKHR := fnSurfSupport
@@ -656,6 +659,27 @@ def destroyGpuImage (dev : VkDeviceCtx) (im : VkGpuImage) : IO Unit := do
 
 /-- DRM `LINEAR` modifier. -/
 def DRM_FORMAT_MOD_LINEAR : UInt64 := 0
+/-- "The modifier is implicit, known only to the producer's driver": not importable explicitly. -/
+def DRM_FORMAT_MOD_INVALID : UInt64 := 0x00ffffffffffffff
+
+/-- The DRM format modifiers `dev` supports for `fmt` (`VkDrmFormatModifierPropertiesListEXT` via
+    `vkGetPhysicalDeviceFormatProperties2`): modifier, plane count and tiling features. Empty when
+    the query is unavailable. -/
+def drmFormatModifiers (dev : VkDeviceCtx) (fmt : UInt32) : IO (Array (UInt64 × Nat × UInt32)) := do
+  if dev.fns.getPhysicalDeviceFormatProperties2 == 0 then return #[]
+  withArena fun a => do
+    -- VkDrmFormatModifierPropertiesListEXT (32 bytes) chained to VkFormatProperties2 (32 bytes).
+    let query (count : UInt32) (props : USize) : IO UInt32 := do
+      let list ← a.write (pushU64 (pushU32 (pushU32 (pushU64 (pushU32 (pushU32 ByteArray.empty 1000158000) 0) 0) count) 0) props.toUInt64)
+      let fp ← a.write (pushU32 (pushU64 (pushU64 (pushU64 (pushU32 (pushU32 ByteArray.empty 1000059002) 0) list.toUInt64) 0) 0) 0)
+      callVoid dev.fns.getPhysicalDeviceFormatProperties2 dev.physDevice fmt.toUInt64 fp.toUInt64
+      readU32Ptr (list + 16)
+    let n := (← query 0 0).toNat
+    if n == 0 then return #[]
+    let props ← a.alloc (n * 16)  -- VkDrmFormatModifierPropertiesEXT: u64, u32, u32
+    let n := min n (← query n.toUInt32 props).toNat
+    let raw ← LeanUI.FFI.memRead props (n * 16).toUSize
+    return (Array.range n).map fun i => (getU64 raw (16 * i), (getU32 raw (16 * i + 8)).toNat, getU32 raw (16 * i + 12))
 
 /-- Vulkan format for a DRM fourcc, and whether its alpha byte is padding (`X` formats read 1). -/
 def dmabufFormat (fourcc : UInt32) : Option (UInt32 × Bool) :=
@@ -681,6 +705,17 @@ def importDmabufImage (dev : VkDeviceCtx) (w h : Nat) (fourcc : UInt32) (modifie
   if !useMod && (modifier != DRM_FORMAT_MOD_LINEAR || planes.size != 1) then
     return .error "tiled DMA-BUF needs VK_EXT_image_drm_format_modifier"
   if w == 0 || h == 0 then return .error "empty DMA-BUF"
+  if useMod then
+    -- An explicit modifier the device does not list for this format is undefined behaviour in
+    -- vkCreateImage, not an error (e.g. a GPU's tiled buffer on lavapipe, or across two GPUs).
+    if modifier == DRM_FORMAT_MOD_INVALID then return .error "DMA-BUF with an implicit modifier"
+    match (← drmFormatModifiers dev fmt).find? (·.1 == modifier) with
+    | none => return .error s!"DRM modifier {modifier} is not supported for this format"
+    | some (_, planeCount, features) =>
+      if planeCount != planes.size then
+        return .error s!"DRM modifier {modifier} has {planeCount} planes, the buffer {planes.size}"
+      if features &&& 1 == 0 then  -- VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT
+        return .error s!"DRM modifier {modifier} cannot be sampled"
   withArena fun a => do
     let layoutBytes := planes.foldl (fun acc (_, off, st) => acc ++ encSubresourceLayout off.toUInt64 st.toUInt64) ByteArray.empty
     let layouts ← a.write layoutBytes

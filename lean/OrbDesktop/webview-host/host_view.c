@@ -81,13 +81,13 @@ static gboolean export_frame(WPEBuffer *buffer, GError **error) {
 static gboolean render_buffer(WPEView *view, WPEBuffer *buffer, const WPERectangle *damage, guint n_damage,
                               GError **error) {
     (void)view; (void)damage; (void)n_damage;
-    if (!export_frame(buffer, error)) return FALSE;
-    int slot = -1;
+    int slot = -1; /* found before sending, so LeanUI never holds a frame the host did not record */
     for (int i = 0; i < ORB_WV_MAX_HELD && slot < 0; i++) if (!orb_host.held[i].buffer) slot = i;
     if (slot < 0) { /* cannot happen: WebKit renders only after flush_rendered found a free slot */
         g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "all frame slots held");
         return FALSE;
     }
+    if (!export_frame(buffer, error)) return FALSE;
     orb_host.held[slot].buffer = g_object_ref(buffer);
     orb_host.held[slot].id = orb_host.shown_id;
     orb_host.held[slot].shown = orb_host.held[slot].rendered = 0;

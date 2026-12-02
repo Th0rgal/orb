@@ -1701,6 +1701,12 @@ def imageTextureSelfTest : IO Unit := do
       -- CPU pixels at all, and must draw what the CPU draws from the same bytes. XB24's padding
       -- byte must read as opaque.
       if (← rbRef.get).dev.hasDmabufImport then
+        -- The modifier query behind every explicit-modifier import: a device with the extension
+        -- must list LINEAR as sampleable for the formats it imports.
+        let mods ← Vk.drmFormatModifiers (← rbRef.get).dev Vk.VK_FORMAT_B8G8R8A8_UNORM
+        if (← rbRef.get).dev.hasDrmModifiers then
+          check (mods.any fun (m, planes, feats) => m == 0 && planes == 1 && feats &&& 1 != 0)
+            s!"DRM modifier query lists no sampleable LINEAR for B8G8R8A8 ({mods.size} modifiers)"
         let solid := mkImage 64 48 7 30
         let mut padded := ByteArray.emptyWithCapacity solid.rgba.size
         for i in [:solid.rgba.size] do
@@ -1722,12 +1728,13 @@ def imageTextureSelfTest : IO Unit := do
         let tiledRef : RasterImage := { half with generation := 71 }
         for (label, fourcc, bytes, ref, pitch, modifier) in [("AB24", (0x34324241 : UInt32), half.rgba, half, 64 * 4, (0 : UInt64)),
             ("XB24", (0x34324258 : UInt32), padded, solidRef, 64 * 4, 0),
-            ("tiled, not importable, after an import", (0x34324241 : UInt32), half.rgba, tiledRef, 64 * 4, 0x0100000000000001),
+            -- A modifier of an unassigned vendor (0xf0): no device lists it, with or without the
+            -- modifier extension, so the import is refused before vkCreateImage.
+            ("tiled, not importable, after an import", (0x34324241 : UInt32), half.rgba, tiledRef, 64 * 4, 0x00f0000000000001),
             ("AB24 again", (0x34324241 : UInt32), half.rgba, half, 64 * 4, 0),
             -- No image at all after an import (`modifier` 1 marks it): the placeholder again.
             ("no image after an import", (0x34324241 : UInt32), half.rgba, tiledRef, 64 * 4, 1),
             ("AR24 at a pitch the driver rejects", (0x34325241 : UInt32), oddPitch, half, 268, 0)] do
-          if modifier > 1 && (← rbRef.get).dev.hasDrmModifiers then continue
           let fd ← FFI.memfdFromBytes bytes
           try
             let dmabuf : DmabufImage := { fourcc := fourcc, modifier := modifier, planes := #[(fd, 0, pitch.toUInt32)] }
