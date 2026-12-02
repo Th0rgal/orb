@@ -79,7 +79,7 @@ LeanUiWvHost *lean_ui_wvh_spawn(uint32_t width, uint32_t height, uint32_t scale1
 void lean_ui_wvh_close(LeanUiWvHost *h) {
     if (!h) return;
     lean_ui_wvh_release(h, &h->pending);
-    lean_ui_wvh_release(h, &h->held);
+    for (int i = 0; i < ORB_WV_MAX_HELD; i++) lean_ui_wvh_release(h, &h->held[i]);
     if (h->sock >= 0) close(h->sock); /* the host exits on EOF */
     if (h->pid > 0 && waitpid(h->pid, NULL, WNOHANG) == 0) {
         long end = now_ms() + 2000;

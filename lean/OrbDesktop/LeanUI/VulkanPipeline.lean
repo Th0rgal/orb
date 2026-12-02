@@ -892,8 +892,18 @@ private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
         VK_IMAGE_LAYOUT_UNDEFINED VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
     return .ok ({ p with imageReady := true }, 0)
   let some img := img? | return .ok (p, 0)
-  let retire (q : VkInstancedPipeline) (im : VkGpuImage) : VkInstancedPipeline :=
-    { q with retired := q.retired.push (q.imageTex, q.frameNo), imageTex := im }
+  -- A replaced imported texture goes back to its producer's queue family before it is retired.
+  let retire (q : VkInstancedPipeline) (im : VkGpuImage) : IO VkInstancedPipeline := do
+    if q.imageImported then
+      withArena fun a => do
+        let bar ← a.write (encImageMemoryBarrier2Qfot
+          VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT VK_ACCESS_2_SHADER_READ_BIT
+          VK_PIPELINE_STAGE_2_NONE VK_ACCESS_2_NONE
+          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL VK_IMAGE_LAYOUT_GENERAL q.imageTex.image
+          dev.queueFamily VK_QUEUE_FAMILY_FOREIGN_EXT)
+        let dep ← a.write (encDependencyInfo 1 bar)
+        callVoid dev.fns.cmdPipelineBarrier2 cb dep.toUInt64
+    return { q with retired := q.retired.push (q.imageTex, q.frameNo), imageTex := im }
   -- Zero copy: import the producer's buffer.
   if let some d := img.dmabuf then
     if dev.hasDmabufImport then
@@ -903,13 +913,17 @@ private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
           let bar ← a.write (encImageMemoryBarrier2Qfot
             VK_PIPELINE_STAGE_2_NONE VK_ACCESS_2_NONE
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT VK_ACCESS_2_SHADER_READ_BIT
-            VK_IMAGE_LAYOUT_PREINITIALIZED VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL im.image
+            VK_IMAGE_LAYOUT_GENERAL VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL im.image
             VK_QUEUE_FAMILY_FOREIGN_EXT dev.queueFamily)
           let dep ← a.write (encDependencyInfo 1 bar)
           callVoid dev.fns.cmdPipelineBarrier2 cb dep.toUInt64
-        return .ok ({ retire p im with imageReady := true, imageImported := true, imageGen := some img.generation }, 0)
+        let q ← retire p im
+        return .ok ({ q with imageReady := true, imageImported := true, imageGen := some img.generation }, 0)
       | .error e =>
-        if !img.hasPixels then return .error s!"DMA-BUF import failed and no pixels to upload: {e}"
+        -- Not a device failure: without pixels to upload, this frame shows the placeholder.
+        if !img.hasPixels then
+          IO.eprintln s!"leanui: DMA-BUF import failed, showing the placeholder: {e}"
+          return .ok (p, 0)
   if !img.hasPixels then return .ok (p, 0)
   -- Upload the pixels, into a fresh texture when the size changed or the current one is imported.
   let mut out := p
@@ -917,7 +931,9 @@ private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
     match ← createGpuImage dev img.width img.height 1 VK_FORMAT_R8G8B8A8_UNORM
         (VK_IMAGE_USAGE_TRANSFER_DST_BIT ||| VK_IMAGE_USAGE_SAMPLED_BIT) VK_IMAGE_VIEW_TYPE_2D with
     | .error e => return .error e
-    | .ok im => out := { retire out im with imageReady := false, imageImported := false }
+    | .ok im =>
+      let q ← retire out im
+      out := { q with imageReady := false, imageImported := false }
   let oldLayout := if out.imageReady then VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL else VK_IMAGE_LAYOUT_UNDEFINED
   let srcAccess := if out.imageReady then VK_ACCESS_2_SHADER_READ_BIT else VK_ACCESS_2_NONE
   -- Earlier submissions on this queue (the other slot's frame) may still sample the texture: the
@@ -1004,36 +1020,34 @@ def recordInstancedScene (dev : VkDeviceCtx) (p : VkInstancedPipeline) (slotIdx 
     (targetSrcStage : UInt64) (vw vh : Nat) (clearColor : Color)
     (atlas : Text.GlyphAtlasCache) (scene : Scene) (forceAtlasReset : Bool := false)
     (images : ImageStore := #[]) :
-    IO (Except String (VkInstancedPipeline × Nat × Nat × Nat)) := do
+    IO (VkInstancedPipeline × Except String (Nat × Nat × Nat)) := do
   -- Glyph atlas, then image slot 0 (whose upload first submits the atlas copies still reading
   -- `stag`), both before lowering: it samples slot 0 only when it holds this frame's image.
   let (pAtlas, glyphBytes) ← match ← recordAtlasSync dev p cb fence stag atlas forceAtlasReset with
-    | .error e => return .error e
+    | .error e => return (p, .error e)
     | .ok r => pure r
   let (pImg, imageBytes) ← match ← recordImageSync dev pAtlas cb fence stag images with
-    | .error e => return .error e
+    | .error e => return (pAtlas, .error e)
     | .ok r => pure r
   let shown : ImageStore := match images[0]? with
     | some img => if pImg.imageGen == some img.generation then #[img] else #[]
     | none => #[]
-  -- This slot's previous frame is complete: point its descriptor at the current texture, and free
-  -- textures retired two frames ago (both slots have waited for their frames since).
+  -- This slot's previous frame is complete: point its descriptor at the current texture. Textures
+  -- retired two frames ago are freed once this frame is recorded (both slots have waited since).
   let pSlot ← do
     let mut q := { pImg with frameNo := pImg.frameNo + 1 }
     if q.slotViews[slotIdx]? != some q.imageTex.view then
       updateGfxDescriptorSet dev q slotIdx
       q := { q with slotViews := q.slotViews.set! slotIdx q.imageTex.view }
-    let (old, keep) := q.retired.partition (fun (_, n) => n + 2 ≤ q.frameNo)
-    for (im, _) in old do destroyGpuImage dev im
-    pure { q with retired := keep }
+    pure q
   let lowered := lowerScene vw vh scene shown
   let p1 ← match ← ensureAuxTargets dev pSlot lowered.needsLayers lowered.needsBlur vw vh with
-    | .error e => return .error e
+    | .error e => return (pSlot, .error e)
     | .ok x => pure x
   let instRaw := packPrimRecords lowered.instances
   let clipRaw := packClipNodes lowered.clips
   let p2 ← match ← ensureSsboCapacity dev p1 slotIdx instRaw.size clipRaw.size with
-    | .error e => return .error e
+    | .error e => return (p1, .error e)
     | .ok x => pure x
 
   LeanUI.FFI.memWrite (p2.instanceBufs[slotIdx]!.mappedPtr) instRaw
@@ -1204,7 +1218,9 @@ def recordInstancedScene (dev : VkDeviceCtx) (p : VkInstancedPipeline) (slotIdx 
       callVoid dev.fns.cmdDraw cb 4 1 0 compIdx.toUInt64
 
   callVoid dev.fns.cmdEndRendering cb
-  return .ok (p3, lowered.instances.size, instRaw.size, atlasBytes)
+  let (old, keep) := p3.retired.partition (fun (_, n) => n + 2 ≤ p3.frameNo)
+  for (im, _) in old do destroyGpuImage dev im
+  return ({ p3 with retired := keep }, .ok (lowered.instances.size, instRaw.size, atlasBytes))
 
 /-- Execute a Phase 2 (`vkInstanced`) swapchain frame: acquire, record instanced SDF/glyph
 passes directly into the swapchain image, submit, and present. -/
@@ -1249,10 +1265,10 @@ def presentInstancedScene (wsi : VkWsiState) (pipe : VkInstancedPipeline)
     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT bundle.extentW bundle.extentH clearColor atlas scene
     (images := images)
   match recRes with
-  | .error e =>
+  | (pipeE, .error e) =>
     let _ ← callRes dev.fns.endCommandBuffer cb
-    return (st2, pipe, .deviceLost e, 0, 0, 0)
-  | .ok (pipe', primCount, ssboBytes, atlasBytes) =>
+    return (st2, pipeE, .deviceLost e, 0, 0, 0)
+  | (pipe', .ok (primCount, ssboBytes, atlasBytes)) =>
     cmdTransitionImage dev cb scImg
       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
       VK_PIPELINE_STAGE_2_NONE VK_ACCESS_2_NONE
@@ -1345,8 +1361,8 @@ def renderOffscreenInstanced (ctx : VkOffscreenReadback) (w h : Nat) (clearColor
     let _ ← callRes dev.fns.beginCommandBuffer cb bi.toUInt64
   match ← recordInstancedScene dev c1.pipe 0 cb fence stag c1.targetImg.image c1.targetImg.view
       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT w h clearColor atlas scene forceAtlasReset images with
-  | .error e => return .error e
-  | .ok (pipe', _, _, _) =>
+  | (_, .error e) => return .error e
+  | (pipe', .ok _) =>
     cmdTransitionImage dev cb c1.targetImg.image
       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
       VK_PIPELINE_STAGE_2_COPY_BIT VK_ACCESS_2_TRANSFER_READ_BIT

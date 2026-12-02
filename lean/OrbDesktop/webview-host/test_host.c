@@ -38,12 +38,14 @@ static size_t cap;
 static uint32_t fw, fh, frames, dmabuf_frames, opaque_frames;
 
 /* Takes the newest frame of either kind into rgba/fw/fh. A LINEAR DMA-BUF is read through mmap; a
- * tiled one (real GPUs) only reports its size. */
+ * tiled one (real GPUs) only reports its size. Like LeanUI, a DMA-BUF is released late: only once
+ * the next one arrives, so WebKit must keep rendering on FRAME_SHOWN alone. */
 static int take_any(LeanUiWvHost *h) {
+    static uint32_t held;
     LeanUiWvFrame f;
     if (lean_ui_wvh_take_frame(h, &rgba, &cap, &fw, &fh)) return frames++, 1;
     if (!lean_ui_wvh_take_dmabuf(h, &f)) return 0;
-    frames++, dmabuf_frames++;
+    lean_ui_wvh_release_id(h, held), held = f.dmabuf.id, frames++, dmabuf_frames++;
     fw = f.dmabuf.width, fh = f.dmabuf.height;
     size_t row = (size_t)fw * 4, size = (size_t)f.dmabuf.strides[0] * fh + f.dmabuf.offsets[0];
     const uint8_t *src = (f.dmabuf.modifier_lo | f.dmabuf.modifier_hi) ? MAP_FAILED

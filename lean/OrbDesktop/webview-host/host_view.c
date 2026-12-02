@@ -1,6 +1,7 @@
 /* The web view: a WPEPlatform headless display whose views hand every rendered buffer to LeanUI
  * as a memfd frame instead of dropping it. WebKit renders the next frame only once LeanUI sends
- * ORB_WV_FRAME_DONE for the previous one, which keeps the two processes in step. */
+ * ORB_WV_FRAME_SHOWN (a DMA-BUF it took) or ORB_WV_FRAME_DONE (a copied frame) for the previous one,
+ * which keeps the two processes in step. */
 #define _GNU_SOURCE
 #include "host.h"
 #include <fcntl.h>
@@ -81,16 +82,35 @@ static gboolean render_buffer(WPEView *view, WPEBuffer *buffer, const WPERectang
                               GError **error) {
     (void)view; (void)damage; (void)n_damage;
     if (!export_frame(buffer, error)) return FALSE;
-    g_set_object(&orb_host.shown, buffer);
+    int slot = 0;
+    for (int i = 0; i < ORB_WV_MAX_HELD; i++) if (!orb_host.held[i].buffer) { slot = i; break; }
+    if (orb_host.held[slot].buffer) orb_view_frame_done(orb_host.held[slot].id); /* LeanUI holds too many */
+    orb_host.held[slot].buffer = g_object_ref(buffer);
+    orb_host.held[slot].id = orb_host.shown_id;
+    orb_host.held[slot].rendered = 0;
     return TRUE;
 }
 
+static int held_slot(uint32_t id) {
+    for (int i = 0; i < ORB_WV_MAX_HELD; i++) if (orb_host.held[i].buffer && orb_host.held[i].id == id) return i;
+    return -1;
+}
+
+/* LeanUI took the frame: WebKit may render the next one (into another buffer). */
+void orb_view_frame_shown(uint32_t id) {
+    int i = held_slot(id);
+    if (i < 0 || orb_host.held[i].rendered) return;
+    orb_host.held[i].rendered = 1;
+    wpe_view_buffer_rendered(orb_host.view, orb_host.held[i].buffer);
+}
+
+/* LeanUI no longer reads the frame (its copy is made, or its GPU stopped sampling the DMA-BUF). */
 void orb_view_frame_done(uint32_t id) {
-    if (!orb_host.shown || id != orb_host.shown_id) return;
-    WPEBuffer *b = orb_host.shown;
-    orb_host.shown = NULL;
-    /* LeanUI is done with the frame: its copy or its import of the DMA-BUF. */
-    wpe_view_buffer_rendered(orb_host.view, b);
+    int i = held_slot(id);
+    if (i < 0) return;
+    orb_view_frame_shown(id);
+    WPEBuffer *b = orb_host.held[i].buffer;
+    orb_host.held[i].buffer = NULL;
     wpe_view_buffer_released(orb_host.view, b);
     g_object_unref(b);
 }
@@ -136,7 +156,7 @@ static void on_load(WebKitWebView *web, WebKitLoadEvent ev, gpointer data) {
 static void on_crash(WebKitWebView *web, WebKitWebProcessTerminationReason reason, gpointer data) {
     (void)data;
     send_u32(ORB_WV_CRASHED, (uint32_t)reason);
-    g_clear_object(&orb_host.shown);
+    for (int i = 0; i < ORB_WV_MAX_HELD; i++) g_clear_object(&orb_host.held[i].buffer);
     webkit_web_view_reload(web);
 }
 

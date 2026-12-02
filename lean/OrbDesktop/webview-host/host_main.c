@@ -64,6 +64,9 @@ static void dispatch(uint32_t type, const uint8_t *p, size_t n) {
     case ORB_WV_FRAME_DONE:
         if (n >= 4) orb_view_frame_done(u32_at(p));
         break;
+    case ORB_WV_FRAME_SHOWN:
+        if (n >= 4) orb_view_frame_shown(u32_at(p));
+        break;
     case ORB_WV_CAPS:
         if (n >= 4) orb_host.dmabuf_ok = (u32_at(p) & ORB_WV_CAP_DMABUF) != 0;
         break;

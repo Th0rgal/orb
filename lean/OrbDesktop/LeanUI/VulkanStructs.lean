@@ -462,12 +462,12 @@ def VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO : UInt32 := 1000127001
 def VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT : UInt32 := 1000158004
 
 /-- `VkImageCreateInfo` for an imported DMA-BUF: one layer, `tiling` LINEAR or DRM modifier,
-    initial layout PREINITIALIZED so the producer's pixels are kept, `pNext` the import chain. -/
+    `pNext` the import chain. The initial layout stays UNDEFINED, as external memory requires
+    (VUID-VkImageCreateInfo-pNext-01443); the acquire from FOREIGN keeps the pixels. -/
 def encImportImageCreateInfo (fmt w h usage tiling : UInt32) (pNext : USize) : ByteArray :=
   encImageCreateInfo fmt w h 1 usage
     |> (setU64 · 8 pNext.toUInt64)
     |> (setU32 · 52 tiling)
-    |> (setU32 · 80 VK_IMAGE_LAYOUT_PREINITIALIZED)
 
 /-- `VkExternalMemoryImageCreateInfo`. -/
 def encExternalMemoryImageCreateInfo (handleTypes : UInt32) (pNext : USize) : ByteArray :=

@@ -78,20 +78,24 @@ int lean_ui_wvh_pump(LeanUiWvHost *h, int timeout_ms, LeanUiWvMsgFn on_msg, void
         ssize_t n = recvmsg(h->sock, &m, MSG_DONTWAIT | MSG_CMSG_CLOEXEC);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        int fds[ORB_WV_MAX_PLANES], nfds = 0;
+        for (struct cmsghdr *c = n >= 0 ? CMSG_FIRSTHDR(&m) : NULL; c; c = CMSG_NXTHDR(&m, c)) {
+            if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+            int k = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int)), *src = (int *)(void *)CMSG_DATA(c);
+            for (int i = 0; i < k; i++) {
+                if (nfds < ORB_WV_MAX_PLANES) fds[nfds++] = src[i];
+                else close(src[i]);
+            }
+        }
         if (n <= 0) {
+            close_fds(fds, nfds);
             close(h->sock);
             h->sock = -1;
             return -1;
         }
-        int fds[ORB_WV_MAX_PLANES], nfds = 0;
-        struct cmsghdr *c = CMSG_FIRSTHDR(&m);
-        if (c && c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
-            nfds = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
-            if (nfds > ORB_WV_MAX_PLANES) nfds = ORB_WV_MAX_PLANES;
-            memcpy(fds, CMSG_DATA(c), sizeof(int) * (size_t)nfds);
-        }
-        OrbWvHeader hd;
-        if ((size_t)n < sizeof hd || (memcpy(&hd, h->buf, sizeof hd), hd.len != (size_t)n - sizeof hd)) {
+        OrbWvHeader hd; /* a truncated packet or fd list is dropped whole */
+        if ((size_t)n < sizeof hd || (m.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) ||
+            (memcpy(&hd, h->buf, sizeof hd), hd.len != (size_t)n - sizeof hd)) {
             close_fds(fds, nfds);
             continue;
         }
@@ -127,9 +131,20 @@ int lean_ui_wvh_take_frame(LeanUiWvHost *h, uint8_t **rgba, size_t *cap, uint32_
 
 int lean_ui_wvh_take_dmabuf(LeanUiWvHost *h, LeanUiWvFrame *out) {
     if (!h || h->pending.type != ORB_WV_FRAME_DMABUF) return 0;
-    lean_ui_wvh_release(h, &h->held);
-    h->held = h->pending;
+    LeanUiWvFrame *slot = &h->held[0];
+    for (int i = 0; i < ORB_WV_MAX_HELD; i++) {
+        if (!h->held[i].type) { slot = &h->held[i]; break; }
+        if (h->held[i].dmabuf.id < slot->dmabuf.id) slot = &h->held[i];
+    }
+    lean_ui_wvh_release(h, slot); /* no-op for a free slot */
+    *slot = h->pending;
     memset(&h->pending, 0, sizeof h->pending);
-    *out = h->held;
+    lean_ui_wvh_send(h, ORB_WV_FRAME_SHOWN, &slot->dmabuf.id, 4, NULL, 0);
+    *out = *slot;
     return 1;
+}
+
+void lean_ui_wvh_release_id(LeanUiWvHost *h, uint32_t id) {
+    for (int i = 0; h && i < ORB_WV_MAX_HELD; i++)
+        if (h->held[i].type && h->held[i].dmabuf.id == id) lean_ui_wvh_release(h, &h->held[i]);
 }

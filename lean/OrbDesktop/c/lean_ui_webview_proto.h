@@ -10,8 +10,9 @@
 #define LEAN_UI_WEBVIEW_PROTO_H
 #include <stdint.h>
 
-#define ORB_WV_PROTO_VERSION 2u
+#define ORB_WV_PROTO_VERSION 3u
 #define ORB_WV_MAX_PLANES 4
+#define ORB_WV_MAX_HELD 4 /* DMA-BUF frames LeanUI may hold at once */
 #define ORB_WV_MAX_PACKET (4u << 20)
 
 enum {
@@ -22,8 +23,10 @@ enum {
     ORB_WV_EVAL_JS = 4,      /* u32 request id, utf-8 script */
     ORB_WV_POST_MESSAGE = 5, /* utf-8 message, delivered to window.__orbReceive(message) */
     ORB_WV_INPUT = 6,        /* u32 kind, i32 a, i32 b, u32 c, u32 mods (LeanUI.WebView.InputEvent) */
-    ORB_WV_FRAME_DONE = 7,   /* u32 frame id: LeanUI no longer reads that frame */
+    ORB_WV_FRAME_DONE = 7,   /* u32 frame id: LeanUI no longer reads it (the host may reuse the buffer) */
     ORB_WV_CAPS = 8,         /* u32 ORB_WV_CAP_* flags, sent once after HELLO */
+    ORB_WV_FRAME_SHOWN = 9,  /* u32 DMA-BUF frame id taken by LeanUI: WebKit may render the next one;
+                                the buffer itself stays LeanUI's until FRAME_DONE */
     /* host -> LeanUI */
     ORB_WV_HELLO = 100,       /* u32 protocol version */
     ORB_WV_FRAME = 101,       /* OrbWvFrame; memfd of height * stride bytes, premultiplied BGRA */

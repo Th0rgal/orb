@@ -29,7 +29,9 @@ inductive Frame where
   /-- Premultiplied RGBA pixels (the host copied WebKit's buffer into shared memory). -/
   | rgba8 (width height stride : UInt32) (pixels : ByteArray)
   /-- WebKit's own premultiplied DMA-BUF (`create (zeroCopy := true)`): `planes` are
-      `(fd, offset, stride)`, valid until the next `acquireFrame`. -/
+      `(fd, offset, stride)`, valid until `releaseFrame id`. Release it once the GPU no longer
+      samples it (its import holds its own fd, but WebKit may draw into the buffer again). The
+      host renders the next frame as soon as this one is acquired, so release can lag a few frames. -/
   | dmabuf (id width height fourcc : UInt32) (modifier : UInt64) (planes : Array (UInt32 × UInt32 × UInt32))
 
 structure Handle where
@@ -109,6 +111,9 @@ def acquireFrame (h : Handle) : IO Frame := do
   else
     return .none
 
+/-- Gives a `.dmabuf` frame back to the host (no-op for an unknown id or another backend). -/
+def releaseFrame (h : Handle) (id : UInt32) : IO Unit := LeanUI.FFI.wvReleaseFrame h.raw id
+
 /-- The frame as a `Prim.image` texture at generation `gen` (`none` for `.none`). -/
 def Frame.toRasterImage (gen : Nat) : Frame → Option RasterImage
   | .none => Option.none
@@ -125,7 +130,8 @@ def selfTest : IO Unit := do
     | .rgba8 w ht stride px =>
       if w != 64 || ht != 32 || stride != 256 || px.size != 64 * 32 * 4 then
         throw <| IO.userError s!"webview frame geometry mismatch: {w}x{ht} stride={stride} bytes={px.size}"
-    | .dmabuf _ w ht _ _ _ =>
+    | .dmabuf id w ht _ _ _ =>
+      releaseFrame h id
       if w != 64 || ht != 32 then
         throw <| IO.userError s!"webview dmabuf geometry mismatch: {w}x{ht}"
     | .none =>
@@ -138,7 +144,9 @@ def selfTest : IO Unit := do
     sendInput h (.pointerMove 10 20)
     match (← acquireFrame h) with
     | .rgba8 w ht _ _ => if w != 128 || ht != 64 then throw <| IO.userError "webview resize failed"
-    | .dmabuf _ w ht _ _ _ => if w != 128 || ht != 64 then throw <| IO.userError "webview dmabuf resize failed"
+    | .dmabuf id w ht _ _ _ =>
+      releaseFrame h id
+      if w != 128 || ht != 64 then throw <| IO.userError "webview dmabuf resize failed"
     | .none => throw <| IO.userError "webview expected frame after resize/input"
   finally
     destroy h

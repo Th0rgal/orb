@@ -21,7 +21,7 @@ typedef struct LeanUiWvHost {
     int sock;
     pid_t pid;
     LeanUiWvFrame pending; /* newest frame not taken yet */
-    LeanUiWvFrame held;    /* DMA-BUF frame handed to the caller, acknowledged when replaced */
+    LeanUiWvFrame held[ORB_WV_MAX_HELD]; /* DMA-BUF frames handed to the caller, until released */
     uint32_t eval_seq, eval_want, eval_done, eval_ok;
     char *eval_out;
     uint8_t *buf;
@@ -41,10 +41,13 @@ int lean_ui_wvh_pump(LeanUiWvHost *h, int timeout_ms, LeanUiWvMsgFn on_msg, void
 /* Copies the newest unread memfd frame as premultiplied RGBA into *rgba (grown as needed) and
  * acknowledges it. Returns 1 for a new frame, 0 for none (or when the newest frame is a DMA-BUF). */
 int lean_ui_wvh_take_frame(LeanUiWvHost *h, uint8_t **rgba, size_t *cap, uint32_t *w, uint32_t *ht);
-/* Takes the newest unread DMA-BUF frame: *out gets its description and fds, owned by `h` and valid
- * until the next take or close, which acknowledge it (the importer keeps its own dup). Returns 1
- * for a new frame, 0 for none. */
+/* Takes the newest unread DMA-BUF frame and tells the host (ORB_WV_FRAME_SHOWN), so WebKit renders
+ * the next one into another buffer: *out gets its description and fds, owned by `h` and valid until
+ * lean_ui_wvh_release_id(dmabuf.id) or close. Holding more than ORB_WV_MAX_HELD frames releases the
+ * oldest. Returns 1 for a new frame, 0 for none. */
 int lean_ui_wvh_take_dmabuf(LeanUiWvHost *h, LeanUiWvFrame *out);
+/* Releases a taken DMA-BUF frame once nothing samples it any more (no-op for an unknown id). */
+void lean_ui_wvh_release_id(LeanUiWvHost *h, uint32_t id);
 /* Closes the fds of `f` and acknowledges it to the host. */
 void lean_ui_wvh_release(LeanUiWvHost *h, LeanUiWvFrame *f);
 /* Evaluates a script and waits for its result or error message (malloc'd; *ok tells which).

@@ -188,4 +188,7 @@ opaque wvSendInput (handle : USize) (kind : UInt32) (a b : Int32) (c mods : UInt
 @[extern "lean_ui_wv_acquire_frame"]
 opaque wvAcquireFrame (handle : USize) : IO ByteArray
 
+@[extern "lean_ui_wv_release_frame"]
+opaque wvReleaseFrame (handle : USize) (id : UInt32) : IO Unit
+
 end LeanUI.FFI

@@ -146,4 +146,5 @@ lean_obj_res lean_ui_wv_poll_messages(size_t handle, lean_obj_arg w);
 lean_obj_res lean_ui_wv_send_input(size_t handle, uint32_t kind, int32_t a, int32_t b,
                                    uint32_t c, uint32_t mods, lean_obj_arg w);
 lean_obj_res lean_ui_wv_acquire_frame(size_t handle, lean_obj_arg w);
+lean_obj_res lean_ui_wv_release_frame(size_t handle, uint32_t id, lean_obj_arg w);
 #endif

@@ -359,7 +359,9 @@ def createDevice (wlDisplay wlSurface : USize) (needSwapchain allowSoftwareIcd e
       bestName := devName
       bestType := devType
       bestHasIncPresent := hasExtension exts "VK_KHR_incremental_present"
-      bestDmabuf := hasExtension exts "VK_KHR_external_memory_fd" && hasExtension exts "VK_EXT_external_memory_dma_buf"
+      -- Importing another process's buffer also needs ownership transfers from FOREIGN_EXT.
+      bestDmabuf := hasExtension exts "VK_KHR_external_memory_fd" && hasExtension exts "VK_EXT_external_memory_dma_buf" &&
+        hasExtension exts "VK_EXT_queue_family_foreign"
       bestDrmMod := bestDmabuf && hasExtension exts "VK_EXT_image_drm_format_modifier"
       bestHasDynRender := hasDyn
 
@@ -377,7 +379,7 @@ def createDevice (wlDisplay wlSurface : USize) (needSwapchain allowSoftwareIcd e
       devExts := devExts.push "VK_KHR_incremental_present"
   -- DMA-BUF import for web view frames (LeanUI.WebView, docs/ui/leanui-wpe.md P2).
   if bestDmabuf then
-    devExts := devExts ++ #["VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf"]
+    devExts := devExts ++ #["VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf", "VK_EXT_queue_family_foreign"]
     if bestDrmMod then
       devExts := devExts.push "VK_EXT_image_drm_format_modifier"
 
@@ -663,8 +665,9 @@ def dmabufFormat (fourcc : UInt32) : Option (UInt32 × Bool) :=
   else if fourcc == 0x34324258 then some (VK_FORMAT_R8G8B8A8_UNORM, true)  -- XB24 XBGR8888
   else none
 
-/-- Import a DMA-BUF (`planes`: fd, offset, stride) as a sampled image in PREINITIALIZED layout,
-    owned by `VK_QUEUE_FAMILY_FOREIGN_EXT` until the first use acquires it. With
+/-- Import a DMA-BUF (`planes`: fd, offset, stride) as a sampled image. It is created UNDEFINED (as
+    external memory requires) and owned by `VK_QUEUE_FAMILY_FOREIGN_EXT`; the first use acquires it
+    from that family with `oldLayout = GENERAL`, which keeps the producer's pixels. With
     `VK_EXT_image_drm_format_modifier` any modifier the driver accepts works; without it only a
     single-plane LINEAR buffer whose pitch matches the driver's. The fds stay the caller's (the
     import uses a `dup`); the image keeps the buffer alive until `destroyGpuImage`. -/
@@ -704,7 +707,9 @@ def importDmabufImage (dev : VkDeviceCtx) (w h : Nat) (fourcc : UInt32) (modifie
     let reqPtr ← a.alloc 24
     callVoid dev.fns.getImageMemoryRequirements dev.device img reqPtr.toUInt64
     let reqRaw ← LeanUI.FFI.memRead reqPtr 24
-    let fd ← LeanUI.FFI.fdDup fd0
+    let fd ← match ← (LeanUI.FFI.fdDup fd0).toBaseIO with
+      | .ok f => pure f
+      | .error e => return ← fail s!"DMA-BUF fd dup failed: {e}"
     let props ← a.write encMemoryFdProperties
     let rp ← callRes dev.fns.getMemoryFdPropertiesKHR dev.device
       VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT.toUInt64 fd.toUInt64 props.toUInt64

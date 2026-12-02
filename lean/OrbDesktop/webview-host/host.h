@@ -11,7 +11,9 @@ typedef struct {
     GMainLoop *loop;
     WebKitWebView *web;
     WPEView *view;
-    WPEBuffer *shown;      /* last frame sent to LeanUI, not yet acknowledged */
+    /* Frames sent to LeanUI and not yet released: `rendered` once LeanUI took them (FRAME_SHOWN, or
+     * FRAME_DONE for a copied frame), so WebKit may draw the next one; freed on FRAME_DONE. */
+    struct { WPEBuffer *buffer; uint32_t id; int rendered; } held[ORB_WV_MAX_HELD];
     uint32_t shown_id, next_id;
     double scale;
     int dmabuf_ok;         /* LeanUI announced ORB_WV_CAP_DMABUF */
@@ -26,6 +28,7 @@ int orb_host_send(uint32_t type, const void *a, size_t alen, const void *b, size
 /* host_view.c */
 int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120);
 void orb_view_resize(uint32_t width, uint32_t height, uint32_t scale120);
+void orb_view_frame_shown(uint32_t id);
 void orb_view_frame_done(uint32_t id);
 void orb_view_eval(uint32_t id, const char *script);
 void orb_view_post(const char *message);

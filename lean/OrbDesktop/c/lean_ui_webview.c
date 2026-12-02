@@ -46,17 +46,11 @@ static void wv_render_sw(LeanUiWebView *v) {
         v->rgba = p;
         v->rgba_cap = need;
     }
-    uint32_t hash = 2166136261u;
-    if (v->url) {
-        for (const unsigned char *c = (const unsigned char *)v->url; *c; ++c)
-            hash = (hash ^ *c) * 16777619u;
-    }
-    uint8_t r = (uint8_t)(24 + (hash & 0x1f));
-    uint8_t g = (uint8_t)(26 + ((hash >> 5) & 0x1f));
-    uint8_t b = (uint8_t)(32 + ((hash >> 10) & 0x1f));
-    for (size_t i = 0; i < need; i += 4) {
-        v->rgba[i + 0] = r; v->rgba[i + 1] = g; v->rgba[i + 2] = b; v->rgba[i + 3] = 255;
-    }
+    uint32_t hash = 2166136261u; /* FNV-1a of the URL picks the colour */
+    for (const unsigned char *c = (const unsigned char *)(v->url ? v->url : ""); *c; ++c) hash = (hash ^ *c) * 16777619u;
+    const uint8_t px[4] = {(uint8_t)(24 + (hash & 0x1f)), (uint8_t)(26 + ((hash >> 5) & 0x1f)),
+                           (uint8_t)(32 + ((hash >> 10) & 0x1f)), 255};
+    for (size_t i = 0; i < need; i += 4) memcpy(v->rgba + i, px, 4);
     v->dirty = 1;
 }
 
@@ -175,6 +169,13 @@ lean_obj_res lean_ui_wv_send_input(size_t handle, uint32_t kind, int32_t a, int3
     return lean_io_result_mk_ok(lean_box(0));
 }
 
+lean_obj_res lean_ui_wv_release_frame(size_t handle, uint32_t id, lean_obj_arg w) {
+    (void)w;
+    LeanUiWebView *v = (LeanUiWebView *)(uintptr_t)handle;
+    if (v && v->host) lean_ui_wvh_release_id(v->host, id);
+    return lean_io_result_mk_ok(lean_box(0));
+}
+
 lean_obj_res lean_ui_wv_acquire_frame(size_t handle, lean_obj_arg w) {
     (void)w;
     LeanUiWebView *v = (LeanUiWebView *)(uintptr_t)handle;
@@ -184,7 +185,7 @@ lean_obj_res lean_ui_wv_acquire_frame(size_t handle, lean_obj_arg w) {
         lean_ui_wvh_pump(v->host, 0, on_page_msg, v);
         if (lean_ui_wvh_take_dmabuf(v->host, &f)) {
             /* kind 2: id w h fourcc modifier(u64) n, then (fd offset stride) per plane; fds stay
-             * valid until the next acquireFrame. */
+             * valid until lean_ui_wv_release_frame(id). */
             size_t len = 29 + 12 * (size_t)f.nfds;
             lean_obj_res ba = lean_alloc_sarray(1, len, len);
             uint8_t *d = lean_sarray_cptr(ba);
