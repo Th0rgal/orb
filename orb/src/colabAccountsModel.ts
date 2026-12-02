@@ -67,6 +67,8 @@ const TIERS: Record<string, string> = {
   SUBSCRIPTION_TIER_PRO_PLUS: "Colab Pro+",
   SUBSCRIPTION_TIER_PRO: "Colab Pro",
   SUBSCRIPTION_TIER_NONE: "Free",
+  // What Google returns for unpaid accounts (colab-api /v1/accelerators, 2 Dec 2026).
+  SUBSCRIPTION_TIER_FREE: "Free",
 };
 
 export function colabTierLabel(tier: string | null | undefined): string | null {

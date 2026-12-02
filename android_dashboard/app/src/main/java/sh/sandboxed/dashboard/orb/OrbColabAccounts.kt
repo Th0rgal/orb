@@ -112,7 +112,7 @@ object OrbColabAccounts {
     fun tierLabel(tier: String?): String? = when (tier) {
         "SUBSCRIPTION_TIER_PRO_PLUS" -> "Colab Pro+"
         "SUBSCRIPTION_TIER_PRO" -> "Colab Pro"
-        "SUBSCRIPTION_TIER_NONE" -> "Free"
+        "SUBSCRIPTION_TIER_NONE", "SUBSCRIPTION_TIER_FREE" -> "Free"
         else -> null
     }
 
