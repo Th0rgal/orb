@@ -880,18 +880,6 @@ private def recordAtlasSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
     pipeline and the bytes uploaded. -/
 private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fence : UInt64)
     (stag : VkGpuBuffer) (images : ImageStore) : IO (VkInstancedPipeline × Except String Nat) := do
-  let img? := images[0]?.filter (·.isValid)
-  let stale := match img? with
-    | some img => p.imageGen != some img.generation || p.imageTex.width != img.width || p.imageTex.height != img.height
-    | none => false
-  if !stale then
-    if !p.imageReady then
-      cmdTransitionImage dev cb p.imageTex.image
-        VK_PIPELINE_STAGE_2_NONE VK_ACCESS_2_NONE
-        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT VK_ACCESS_2_SHADER_READ_BIT
-        VK_IMAGE_LAYOUT_UNDEFINED VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    return ({ p with imageReady := true }, .ok 0)
-  let some img := img? | return (p, .ok 0)
   -- A replaced imported texture goes back to its producer's queue family before it is retired.
   let retire (q : VkInstancedPipeline) (im : VkGpuImage) : IO VkInstancedPipeline := do
     if q.imageImported then
@@ -904,6 +892,32 @@ private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
         let dep ← a.write (encDependencyInfo 1 bar)
         callVoid dev.fns.cmdPipelineBarrier2 cb dep.toUInt64
     return { q with retired := q.retired.push (q.imageTex, q.frameNo), imageTex := im }
+  -- An imported buffer no longer shown (no image this frame, or one that cannot be imported) may go
+  -- back to its producer: release it to FOREIGN now, behind a 1×1 texture nothing samples.
+  let retireImport (q : VkInstancedPipeline) : IO (VkInstancedPipeline × Except String Nat) := do
+    match ← createGpuImage dev 1 1 1 VK_FORMAT_R8G8B8A8_UNORM
+        (VK_IMAGE_USAGE_TRANSFER_DST_BIT ||| VK_IMAGE_USAGE_SAMPLED_BIT) VK_IMAGE_VIEW_TYPE_2D with
+    | .error e => return (q, .error e)
+    | .ok im =>
+      cmdTransitionImage dev cb im.image
+        VK_PIPELINE_STAGE_2_NONE VK_ACCESS_2_NONE
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT VK_ACCESS_2_SHADER_READ_BIT
+        VK_IMAGE_LAYOUT_UNDEFINED VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+      let r ← retire q im
+      return ({ r with imageReady := true, imageImported := false, imageGen := none }, .ok 0)
+  let img? := images[0]?.filter (·.isValid)
+  let stale := match img? with
+    | some img => p.imageGen != some img.generation || p.imageTex.width != img.width || p.imageTex.height != img.height
+    | none => false
+  if !stale then
+    if img?.isNone && p.imageImported then return ← retireImport p
+    if !p.imageReady then
+      cmdTransitionImage dev cb p.imageTex.image
+        VK_PIPELINE_STAGE_2_NONE VK_ACCESS_2_NONE
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT VK_ACCESS_2_SHADER_READ_BIT
+        VK_IMAGE_LAYOUT_UNDEFINED VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    return ({ p with imageReady := true }, .ok 0)
+  let some img := img? | return (p, .ok 0)
   -- Zero copy: import the producer's buffer.
   let mut img := img
   if let some d := img.dmabuf then
@@ -935,19 +949,7 @@ private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
         else IO.eprintln s!"leanui: DMA-BUF import failed, showing the placeholder: {failure}"
       | _, _ => IO.eprintln s!"leanui: DMA-BUF import failed, showing the placeholder: {failure}"
   if !img.hasPixels then
-    if !p.imageImported then return (p, .ok 0)
-    -- The previous imported buffer is no longer shown and its producer may get it back: release it
-    -- to FOREIGN now (`retire`), behind a 1×1 texture the placeholder frame never samples.
-    match ← createGpuImage dev 1 1 1 VK_FORMAT_R8G8B8A8_UNORM
-        (VK_IMAGE_USAGE_TRANSFER_DST_BIT ||| VK_IMAGE_USAGE_SAMPLED_BIT) VK_IMAGE_VIEW_TYPE_2D with
-    | .error e => return (p, .error e)
-    | .ok im =>
-      cmdTransitionImage dev cb im.image
-        VK_PIPELINE_STAGE_2_NONE VK_ACCESS_2_NONE
-        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT VK_ACCESS_2_SHADER_READ_BIT
-        VK_IMAGE_LAYOUT_UNDEFINED VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-      let q ← retire p im
-      return ({ q with imageReady := true, imageImported := false, imageGen := none }, .ok 0)
+    return ← if p.imageImported then retireImport p else pure (p, .ok 0)
   -- Upload the pixels, into a fresh texture when the size changed or the current one is imported.
   let mut out := p
   if out.imageImported || out.imageTex.width != img.width || out.imageTex.height != img.height then
@@ -1044,14 +1046,26 @@ def recordInstancedScene (dev : VkDeviceCtx) (p : VkInstancedPipeline) (slotIdx 
     (atlas : Text.GlyphAtlasCache) (scene : Scene) (forceAtlasReset : Bool := false)
     (images : ImageStore := #[]) :
     IO (VkInstancedPipeline × Except String (Nat × Nat × Nat)) := do
+  -- Every fallible step below comes before rendering starts. On failure, the commands recorded so
+  -- far (uploads, the image's queue-family barriers) are submitted and waited for, so the returned
+  -- pipeline's state is what the GPU did; `cb` is left begun and empty for the caller.
+  let fail (q : VkInstancedPipeline) (e : String) :
+      IO (VkInstancedPipeline × Except String (Nat × Nat × Nat)) := do
+    let _ ← callRes dev.fns.endCommandBuffer cb
+    let sr ← submitAndWaitSync dev cb fence
+    let _ ← callRes dev.fns.resetCommandBuffer cb 0
+    withArena fun a => do
+      let bi ← a.write encCommandBufferBeginInfo
+      let _ ← callRes dev.fns.beginCommandBuffer cb bi.toUInt64
+    return (q, .error (if sr == VK_SUCCESS then e else s!"{e} (and its recorded work failed: {sr})"))
   -- Glyph atlas, then image slot 0 (whose upload first submits the atlas copies still reading
   -- `stag`), both before lowering: it samples slot 0 only when it holds this frame's image.
   let (pAtlas, glyphBytes) ← match ← recordAtlasSync dev p cb fence stag atlas forceAtlasReset with
-    | .error e => return (p, .error e)
+    | .error e => return ← fail p e
     | .ok r => pure r
   let (pImg, imageRes) ← recordImageSync dev pAtlas cb fence stag images
   let imageBytes ← match imageRes with
-    | .error e => return (pImg, .error e)
+    | .error e => return ← fail pImg e
     | .ok n => pure n
   let shown : ImageStore := match images[0]? with
     | some img => if pImg.imageGen == some img.generation then #[img] else #[]
@@ -1065,12 +1079,12 @@ def recordInstancedScene (dev : VkDeviceCtx) (p : VkInstancedPipeline) (slotIdx 
     pure q
   let lowered := lowerScene vw vh scene shown
   let p1 ← match ← ensureAuxTargets dev pSlot lowered.needsLayers lowered.needsBlur vw vh with
-    | .error e => return (pSlot, .error e)
+    | .error e => return ← fail pSlot e
     | .ok x => pure x
   let instRaw := packPrimRecords lowered.instances
   let clipRaw := packClipNodes lowered.clips
   let p2 ← match ← ensureSsboCapacity dev p1 slotIdx instRaw.size clipRaw.size with
-    | .error e => return (p1, .error e)
+    | .error e => return ← fail p1 e
     | .ok x => pure x
 
   LeanUI.FFI.memWrite (p2.instanceBufs[slotIdx]!.mappedPtr) instRaw
@@ -1391,11 +1405,9 @@ def renderOffscreenInstanced (ctx : VkOffscreenReadback) (w h : Nat) (clearColor
   match ← recordInstancedScene dev c1.pipe 0 cb fence stag c1.targetImg.image c1.targetImg.view
       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT w h clearColor atlas scene forceAtlasReset images with
   | (pipe', .error e) =>
-    -- Recording may have submitted (uploads) before failing: let it finish before reuse. The image
-    -- state may name barriers never submitted, so the next render syncs the image again.
+    -- `recordInstancedScene` already submitted the work it recorded; `cb` is begun and empty.
     let _ ← callRes dev.fns.endCommandBuffer cb
-    waitDeviceIdle dev
-    return ({ c1 with pipe := { pipe' with imageGen := none } }, .error e)
+    return ({ c1 with pipe := pipe' }, .error e)
   | (pipe', .ok _) =>
     cmdTransitionImage dev cb c1.targetImg.image
       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT

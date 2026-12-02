@@ -1723,8 +1723,11 @@ def imageTextureSelfTest : IO Unit := do
         for (label, fourcc, bytes, ref, pitch, modifier) in [("AB24", (0x34324241 : UInt32), half.rgba, half, 64 * 4, (0 : UInt64)),
             ("XB24", (0x34324258 : UInt32), padded, solidRef, 64 * 4, 0),
             ("tiled, not importable, after an import", (0x34324241 : UInt32), half.rgba, tiledRef, 64 * 4, 0x0100000000000001),
+            ("AB24 again", (0x34324241 : UInt32), half.rgba, half, 64 * 4, 0),
+            -- No image at all after an import (`modifier` 1 marks it): the placeholder again.
+            ("no image after an import", (0x34324241 : UInt32), half.rgba, tiledRef, 64 * 4, 1),
             ("AR24 at a pitch the driver rejects", (0x34325241 : UInt32), oddPitch, half, 268, 0)] do
-          if modifier != 0 && (← rbRef.get).dev.hasDrmModifiers then continue
+          if modifier > 1 && (← rbRef.get).dev.hasDrmModifiers then continue
           let fd ← FFI.memfdFromBytes bytes
           try
             let dmabuf : DmabufImage := { fourcc := fourcc, modifier := modifier, planes := #[(fd, 0, pitch.toUInt32)] }
@@ -1732,7 +1735,8 @@ def imageTextureSelfTest : IO Unit := do
               { width := 64, height := 48, rgba := ByteArray.empty, generation := ref.generation, dmabuf := some dmabuf }
             let sc := scene ref.generation
             let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 atlas sc (if modifier != 0 then #[] else #[ref])
-            let (rb', res) ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 atlas sc (images := #[dm])
+            let (rb', res) ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 atlas sc
+              (images := if modifier == 1 then #[] else #[dm])
             rbRef.set rb'
             match res with
             | .error e => throw (IO.userError s!"image texture: DMA-BUF render failed ({label}): {e}")
