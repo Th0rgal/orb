@@ -38,8 +38,7 @@ static void wv_render_sw(LeanUiWebView *v) {
     if (need > v->rgba_cap) {
         uint8_t *p = realloc(v->rgba, need);
         if (!p) return;
-        v->rgba = p;
-        v->rgba_cap = need;
+        v->rgba = p, v->rgba_cap = need;
     }
     uint32_t hash = 2166136261u; /* FNV-1a of the URL picks the colour */
     for (const unsigned char *c = (const unsigned char *)(v->url ? v->url : ""); *c; ++c) hash = (hash ^ *c) * 16777619u;
@@ -204,10 +203,9 @@ lean_obj_res lean_ui_wv_acquire_frame(size_t handle, lean_obj_arg w) {
         }
         if (lean_ui_wvh_take_frame(v->host, &v->rgba, &v->rgba_cap, &v->w, &v->h)) v->dirty = 1;
     }
-    if (!v->dirty) {
+    if (!v->dirty) { /* kind 0: no new frame */
         lean_obj_res ba = lean_alloc_sarray(1, 1, 1);
-        lean_sarray_cptr(ba)[0] = 0;
-        return lean_io_result_mk_ok(ba);
+        return lean_sarray_cptr(ba)[0] = 0, lean_io_result_mk_ok(ba);
     }
     v->dirty = 0;
     size_t px = (size_t)v->w * (size_t)v->h * 4;
