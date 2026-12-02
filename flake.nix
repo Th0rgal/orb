@@ -52,13 +52,8 @@
       # pinned `nixpkgs-wpe` set; see nix/wpewebkit/package.nix and docs/ui/leanui-wpe.md.
       wpePkgs = nixpkgs-wpe.legacyPackages.${pkgs.stdenv.hostPlatform.system};
       wpewebkit = wpePkgs.callPackage ./nix/wpewebkit/package.nix {};
-    in {
-      inherit wpewebkit;
-      # `nix build .#orb-webview-host.tests.e2e` runs the end-to-end test in the build sandbox.
       orb-webview-host = wpePkgs.callPackage ./nix/webview-host/package.nix {inherit wpewebkit;};
-      # `turbo-lean` must come from the let above: a `rec` set does not reach
-      # across `//`, which left this attribute undefined (U4).
-      orb-desktop = pkgs.callPackage ./nix/desktop.nix {
+      desktopArgs = {
         inherit turbo-lean orb-desktop-bins;
         revision = self.rev or (self.dirtyRev or "local checkout");
         # Commit time and count for the version-skew notice (docs/specs/version-skew.md);
@@ -66,6 +61,16 @@
         buildTime = toString (self.lastModified or "");
         buildCommits = toString (self.revCount or "");
       };
+    in {
+      inherit wpewebkit;
+      # `nix build .#orb-webview-host.tests.e2e` runs the end-to-end test in the build sandbox.
+      inherit orb-webview-host;
+      # `turbo-lean` must come from the let above: a `rec` set does not reach
+      # across `//`, which left this attribute undefined (U4).
+      orb-desktop = pkgs.callPackage ./nix/desktop.nix desktopArgs;
+      # The same desktop plus `orb-desktop --leanui-wpe` (LeanUI + WPE WebKit, no GTK). Separate so
+      # that `orb-desktop`'s closure, built by omarchnix CI, does not pull in WebKit yet.
+      orb-desktop-wpe = pkgs.callPackage ./nix/desktop.nix (desktopArgs // {inherit orb-webview-host;});
     }));
 
     devShells = forAllSystems (pkgs: let

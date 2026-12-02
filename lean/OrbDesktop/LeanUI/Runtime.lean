@@ -808,7 +808,8 @@ def withProducerWake {α : Type} (k : UInt32 → IO Unit → IO α) : IO α := d
 /-- On Linux, poll the compositor fd with a timeout only when the app has a
 background producer. Wayland input wakes immediately; the timeout samples the
 mailbox without a frame-rate idle timer. `pumpEvents` owns actual dispatch. -/
-private def withWindowWait {α σ : Type} (rt : RuntimeState σ) (wakeFd : Option UInt32) (k : (UInt64 → IO Unit) → IO α) : IO α := do
+private def withWindowWait {α σ : Type} (rt : RuntimeState σ) (wakeFd : Option UInt32)
+    (k : (UInt64 → IO Unit) → IO α) (extraFd : Option UInt32 := none) : IO α := do
   if rt.wayland.display == 0 then return ← k (fun _ => IO.sleep 500)
   let getFd ← FFI.dlSym "libwayland-client.so.0" "wl_display_get_fd"
   let pollFn ← FFI.dlSym "" "poll"
@@ -817,11 +818,17 @@ private def withWindowWait {α σ : Type} (rt : RuntimeState σ) (wakeFd : Optio
   let fd ← FFI.call getFd (callArgs rt.wayland.display.toUInt64 0 0)
   let drain ← FFI.dlSym "" "eventfd_read"
   if wakeFd.isSome && drain == 0 then throw (IO.userError "window eventfd read unavailable")
-  let p ← FFI.memAlloc 24
+  -- Up to three `struct pollfd { int fd; short events; short revents; }` (POLLIN = 1) at p, then
+  -- the 8-byte eventfd counter at p + 24: the compositor, the producer wake, and `extraFd`, a
+  -- descriptor the app reads itself (a web view host's socket), polled but never drained here.
+  let p ← FFI.memAlloc 32
   if p == 0 then throw (IO.userError "window poll allocation failed")
   try
-    -- Linux struct pollfd { int fd; short events; short revents; }, POLLIN=1.
-    let wait := fun count timeout => do
+    let pollfd (f : UInt32) := Wayland.pushU32LE (Wayland.pushU32LE ByteArray.empty f) 1
+    let fds : List UInt32 := wakeFd.toList ++ extraFd.toList
+    for (f, i) in fds.zipIdx do FFI.memWrite (p + 8 * (i + 1).toUSize) (pollfd f)
+    let count := (1 + fds.length).toUInt64
+    let wait := fun timeout => do
       -- Dispatch can queue seat and IME requests after the event pump flushed.
       -- Wake on writability as well if the outgoing socket was full.
       let result ← FFI.call flush (callArgs rt.wayland.display.toUInt64 0 0)
@@ -829,13 +836,12 @@ private def withWindowWait {α σ : Type} (rt : RuntimeState σ) (wakeFd : Optio
       FFI.memWrite p (Wayland.pushU32LE (Wayland.pushU32LE ByteArray.empty fd.toUInt32) events)
       discard <| FFI.call pollFn (callArgs p.toUInt64 count timeout)
     match wakeFd with
-    | none => k (fun ms => wait 1 (min 500 ms))
+    | none => k (fun ms => wait (if extraFd.isSome then ms else min 500 ms))
     | some wake =>
-      FFI.memWrite (p + 8) (Wayland.pushU32LE (Wayland.pushU32LE ByteArray.empty wake) 1)
       k (fun ms => do
-        wait 2 ms
+        wait ms
         -- Nonblocking read coalesces notices. A compositor-only wake returns EAGAIN.
-        discard <| FFI.call drain (callArgs wake.toUInt64 (p + 16).toUInt64 0))
+        discard <| FFI.call drain (callArgs wake.toUInt64 (p + 24).toUInt64 0))
   finally FFI.memFree p
 
 /-- Run the window until it is closed: render and present when there is damage, otherwise
@@ -850,7 +856,9 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
     (animationVisible : RuntimeState σ → Bool := fun _ => false)
     (focusTraps : σ → List (List EntityId) := fun _ => [])
     (imeSessionKey : σ → String := fun _ => "")
-    (clearPreedit : σ → σ × Bool := fun s => (s, false)) : IO (RuntimeState σ) := withWindowWait rt0 wakeFd fun timedWait => do
+    (clearPreedit : σ → σ × Bool := fun s => (s, false))
+    (images : σ → ImageStore := fun _ => #[]) (extraFd : Option UInt32 := none) :
+    IO (RuntimeState σ) := withWindowWait rt0 wakeFd (extraFd := extraFd) fun timedWait => do
   let mut rt := rt0
   while rt.running do
     if !rt.wayland.configured then
@@ -867,6 +875,8 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
       if let some target := focusChange before app (.time 0) then
         rt := { rt.requestFocus target rt.viewportDeviceRect with pendingFocusTarget := some target }
       let rendered := rt.framesRendered
+      -- Textures for `Prim.image` (a web view's latest frame), read by every render path.
+      rt := { rt with vulkan := { rt.vulkan with images := images rt.app } }
       rt ← stepFrameWithRegions rt onEvent view focusChange focusTraps imeSessionKey clearPreedit
       let shape : UInt32 :=
         if rt.activeScrollbarDrag.isSome then 1

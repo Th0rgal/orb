@@ -166,6 +166,10 @@ opaque sidebarHost (path : @& String) (paint : @& (String → IO (String × Byte
 @[extern "lean_ui_wv_backend_info"]
 opaque wvBackendInfo : IO String
 
+/-- The web view host's socket (for the window loop's poll); `0xffffffff` without a host. -/
+@[extern "lean_ui_wv_fd"]
+opaque wvFd (handle : USize) : IO UInt32
+
 @[extern "lean_ui_wv_create"]
 opaque wvCreate (width height scale120 caps : UInt32) : IO USize
 

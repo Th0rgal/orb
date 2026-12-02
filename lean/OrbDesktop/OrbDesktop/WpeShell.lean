@@ -1,0 +1,114 @@
+import LeanUI.Defs
+import LeanUI.WebView
+import LeanUI.Runtime
+
+/-!
+# `orb-desktop-native --leanui-wpe` (P3 of docs/ui/leanui-wpe.md)
+
+A LeanUI window whose content is Orb's web UI, rendered by WPE WebKit in `orb-webview-host` (shell
+mode: `ORB_UI_ROOT` served on `tauri://localhost`, the Tauri bridge injected, orb-locald started
+by the host from `ORB_LOCALD_BIN`). No GTK.
+
+- Every new web frame becomes slot 0 of the window's `ImageStore` and one full-window
+  `Prim.image`; with a Vulkan device that imports DMA-BUFs the frames are WebKit's own buffers.
+- Pointer, scroll, keys and focus go to the web view in device pixels (the host divides by the
+  scale); a resize or scale change resizes the web view.
+- The window sleeps on the compositor and on the host's socket, so an idle page costs nothing.
+
+The native sidebar, palette and window commands (`orbNative`) come next (P3c); IME and cursors
+after (P3d).
+-/
+namespace OrbDesktop.WpeShell
+
+open LeanUI
+open LeanUI.Runtime
+
+structure App where
+  wv : WebView.Handle
+  image : Option RasterImage := none
+  gen : Nat := 0
+  pending : Array WebView.InputEvent := #[]
+  /-- Device size and scale the web view was last given. -/
+  sentSize : Nat × Nat × Nat := (0, 0, 0)
+  /-- `framesRendered` when `image` was taken: a DMA-BUF's fds live only until the next
+      `acquireFrame`, so the next frame is taken only once this one was rendered (imported). -/
+  takenAt : Nat := 0
+  /-- Page messages (`orbNative`), handled from P3c on. -/
+  messages : Array String := #[]
+
+/-- LeanUI modifiers (shift 1, ctrl 2, alt 4, logo 8) as WPE's (ctrl 1, shift 2, alt 4, meta 8). -/
+def wpeMods (m : UInt32) : UInt32 :=
+  (if m &&& 1 != 0 then 2 else 0) ||| (if m &&& 2 != 0 then 1 else 0) ||| (m &&& 0xC)
+
+/-- Logical SubPx (1/64 px) to device pixels at `scale120`. -/
+@[inline] def subToDevice (scale120 : Nat) (v : Int) : Int32 :=
+  Int32.ofInt (v * scale120 / (64 * 120))
+
+def onEvent (rt : RuntimeState App) (app : App) (ev : Event) : App × Damage :=
+  let sc := rt.wayland.scale120
+  let dev := subToDevice sc
+  let push (e : WebView.InputEvent) := ({ app with pending := app.pending.push e }, none)
+  match ev with
+  | .pointerMove x y => push (.pointerMove (dev x) (dev y))
+  | .pointerButton x y btn down => push (.pointerButton (dev x) (dev y) btn.toUInt32 down)
+  | .scroll _ _ dx dy => push (.scroll (dev dx) (dev dy))
+  | .key sym mods st => push (.keysym sym (st != .released) (wpeMods mods))
+  | .windowFocus f => push (.focus f)
+  | _ => (app, none)
+
+/-- Sends queued input, follows the window size, and takes the newest web frame. -/
+def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
+  let mut app := rt.app
+  let size := (rt.vulkan.width, rt.vulkan.height, rt.wayland.scale120)
+  if size != app.sentSize && size.1 > 0 && size.2.1 > 0 then
+    WebView.resize app.wv size.1.toUInt32 size.2.1.toUInt32 size.2.2.toUInt32
+    app := { app with sentSize := size }
+  for e in app.pending do WebView.sendInput app.wv e
+  app := { app with pending := #[] }
+  let msgs ← WebView.pollMessages app.wv
+  if !msgs.isEmpty then app := { app with messages := (app.messages ++ msgs.toArray).extract 0 64 }
+  if app.image.isSome && rt.framesRendered == app.takenAt then return (app, none)
+  match ← WebView.acquireFrame app.wv with
+  | .none => return (app, none)
+  | f =>
+    let gen := app.gen + 1
+    match f.toRasterImage gen with
+    | none => return (app, none)
+    | some img =>
+      return ({ app with image := some img, gen, takenAt := rt.framesRendered },
+        some ⟨0, 0, (rt.vulkan.width : Int), (rt.vulkan.height : Int)⟩)
+
+def view (rt : RuntimeState App) : IO (FrameView × List ScrollRegion) := do
+  let (w, h) := (rt.vulkan.width, rt.vulkan.height)
+  let scene : Scene := match rt.app.image with
+    | some img => #[.image 0 ⟨0, 0, 0, 0⟩ ⟨0, 0, (w : Int), (h : Int)⟩ 0 img.generation]
+    | none => #[.quad ⟨0, 0, (w : Int), (h : Int)⟩ 0x141414FF 0 0 0]
+  return ((rt.atlas, 0x141414FF, scene, [], []), [])
+
+/-- Opens the window and runs it until it is closed. -/
+def run (cfg : RuntimeConfig) : IO UInt32 := do
+  if (← IO.getEnv "ORB_UI_ROOT").getD "" == "" && (← IO.getEnv "ORB_DIST_DIR").getD "" == "" then
+    IO.eprintln "orb-desktop --leanui-wpe: set ORB_UI_ROOT to the built web UI"
+    return 2
+  let placeholder : App := { wv := ⟨0⟩ }
+  let rt0 ← Runtime.openWindowRuntime { cfg with title := "Orb" } "orb-desktop" placeholder
+  let zeroCopy := match rt0.vulkan.gpuSession with
+    | some s => rt0.vulkan.backend == .vkInstanced && s.wsi.dev.hasDmabufImport
+    | none => false
+  let wv ← WebView.create (max 1 rt0.vulkan.width).toUInt32 (max 1 rt0.vulkan.height).toUInt32
+    rt0.wayland.scale120.toUInt32 zeroCopy
+  if (← WebView.backendInfo) == .software then
+    IO.eprintln "orb-desktop --leanui-wpe: orb-webview-host not found (set ORB_WEBVIEW_HOST)"
+    WebView.destroy wv
+    shutdownRuntime rt0
+    return 1
+  try
+    WebView.loadURL wv ((← IO.getEnv "ORB_DEV_URL").getD "tauri://localhost/")
+    let rt ← runWindow { rt0 with app := { wv } } onEvent view pollFrame
+      (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := ← WebView.fd wv)
+    shutdownRuntime rt
+    return 0
+  finally
+    WebView.destroy wv
+
+end OrbDesktop.WpeShell

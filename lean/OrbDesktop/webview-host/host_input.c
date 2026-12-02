@@ -34,7 +34,14 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
     case ORB_WV_IN_KEY: {
         guint keycode = (guint)a + 8, keyval = 0; /* evdev -> xkb keycode */
         WPEKeymap *km = wpe_display_get_keymap(wpe_view_get_display(v));
-        wpe_keymap_translate_keyboard_state(km, keycode, m, 0, &keyval, NULL, NULL, NULL);
+        if (c & ORB_WV_KEY_KEYSYM) {
+            /* A keysym: its first physical key gives the keycode (KeyboardEvent.code). */
+            WPEKeymapEntry *entries = NULL;
+            guint n = 0;
+            keyval = (guint)a, keycode = 0;
+            if (wpe_keymap_get_entries_for_keyval(km, keyval, &entries, &n) && n > 0) keycode = entries[0].keycode;
+            g_free(entries);
+        } else wpe_keymap_translate_keyboard_state(km, keycode, m, 0, &keyval, NULL, NULL, NULL);
         e = wpe_event_keyboard_new(b ? WPE_EVENT_KEYBOARD_KEY_DOWN : WPE_EVENT_KEYBOARD_KEY_UP, v,
                                    WPE_INPUT_SOURCE_KEYBOARD, t, m, keycode, keyval);
         break;
