@@ -11,7 +11,7 @@ import { buildSkew, buildSkewMessage, SKEW_AGE_SECONDS, SKEW_COMMITS, stampNumbe
 type Case = {
   name: string;
   client: BuildStamp;
-  core: BuildStamp;
+  core: BuildStamp & { client_commits_behind?: number };
   skew: { reason: "commits" | "age"; commits_behind: number | null; hours_behind: number | null } | null;
   message?: string;
 };
@@ -27,7 +27,7 @@ describe("shared/orb-spec/fixtures/version-skew.json", () => {
   });
   for (const c of fixture.cases) {
     it(c.name, () => {
-      const skew = buildSkew(c.client, c.core);
+      const skew = buildSkew(c.client, { ...c.core, clientCommitsBehind: c.core.client_commits_behind ?? null });
       expect(skew).toEqual(c.skew && { reason: c.skew.reason, commitsBehind: c.skew.commits_behind, hoursBehind: c.skew.hours_behind });
       if (skew) expect(buildSkewMessage(skew)).toBe(c.message);
     });

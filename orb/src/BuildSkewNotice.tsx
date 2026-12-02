@@ -17,11 +17,15 @@ const RECHECK_MS = 30 * 60 * 1000;
 async function coreStamp(): Promise<BuildStamp | null> {
   if (!isConnected()) return null;
   try {
-    const health = await api<{ build?: unknown; build_time?: unknown; build_commits?: unknown }>("/api/health");
+    // Core says how far behind this build is when the bundle has no commit count (Nix).
+    const query = CLIENT_STAMP.sha && /^[0-9a-f]{7,40}$/i.test(CLIENT_STAMP.sha) ? `?client_build=${CLIENT_STAMP.sha.toLowerCase()}` : "";
+    const health = await api<{ build?: unknown; build_time?: unknown; build_commits?: unknown; client_commits_behind?: unknown }>(`/api/health${query}`);
+    const behind = health?.client_commits_behind;
     return {
       sha: typeof health?.build === "string" ? health.build : null,
       time: stampNumber(health?.build_time),
       commits: stampNumber(health?.build_commits),
+      clientCommitsBehind: typeof behind === "number" && Number.isSafeInteger(behind) && behind >= 0 ? behind : null,
     };
   } catch (error) { swallow("buildSkew.health")(error); return null; }
 }

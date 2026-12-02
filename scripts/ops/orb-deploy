@@ -117,11 +117,19 @@ set_build() { # unit, sha
   mkdir -p "/etc/systemd/system/$1.service.d"
   # Commit time and count let clients show the version-skew notice (docs/specs/version-skew.md).
   # A shallow clone's count is wrong, so it is left out there.
-  local time commits=""
+  local time commits="" history=""
   time="$(git show -s --format=%ct "$2" 2>/dev/null || true)"
-  [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == false ]] && commits="$(git rev-list --count "$2" 2>/dev/null || true)"
+  if [[ "$(git rev-parse --is-shallow-repository 2>/dev/null)" == false ]]; then
+    commits="$(git rev-list --count "$2" 2>/dev/null || true)"
+    # Recent first-parent history, so /api/health?client_build=<sha> can say how far behind a
+    # client is when the client does not know its own commit count.
+    history="/usr/local/lib/orb/build-history-$1"
+    install -d -m 755 /usr/local/lib/orb
+    git rev-list --first-parent -n 2000 "$2" > "$history.tmp" 2>/dev/null && mv -f "$history.tmp" "$history" || history=""
+  fi
   printf '%s\n' "[Service]" "Environment=ORB_BUILD_SHA=$2" \
     ${time:+"Environment=ORB_BUILD_TIME=$time"} ${commits:+"Environment=ORB_BUILD_COMMITS=$commits"} \
+    ${history:+"Environment=ORB_BUILD_HISTORY=$history"} \
     > "/etc/systemd/system/$1.service.d/30-build.conf"
 }
 set_catalog() { # unit, immutable catalog directory

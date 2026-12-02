@@ -1348,6 +1348,10 @@ def runAllTests : IO UInt32 := do
       ((relayResult e).any (fun m => m.contains "not a problem with the Google account" && !m.contains "verify"),
        OrbBin.ClaudeControl.isAntigravityVerificationError e))
     [(true, false), (true, false), (true, false)]
+  let outdated := "Your Orb desktop is out of date (build 684693f57). Run `rebuild`, then reopen Orb."
+  assertEq "Core's outdated-desktop refusal is shown as written, never as verification"
+    ((relayResult s!"Core accounts: {outdated}"), OrbBin.ClaudeControl.isAntigravityVerificationError outdated)
+    (some outdated, false)
   assertEq "Core's refusal names its code"
     ((relayResult coreRefusal).any (·.contains "native_vpn_route_required")) true
   let authFailure := agEvent (renderCompact (.obj #[("event", .str "result"),
