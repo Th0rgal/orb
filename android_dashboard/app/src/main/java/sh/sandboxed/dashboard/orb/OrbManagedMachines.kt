@@ -102,6 +102,7 @@ fun OrbManagedMachinesBlock(
     var busyProvider by remember { mutableStateOf<String?>(null) }
     var providerRevision by remember { mutableLongStateOf(0L) }
     var editingProvider by remember { mutableStateOf<ManagedProviderInfo?>(null) }
+    var colabAccountsOpen by remember { mutableStateOf(false) }
 
     suspend fun refresh(reconcileProviders: Boolean = false) {
         val revision = providerRevision
@@ -345,6 +346,15 @@ fun OrbManagedMachinesBlock(
                             Text(pr.displayName, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(OrbManagedMachines.providerStatusLine(pr), color = OrbStyle.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        if (isAdmin && pr.provider == "colab" && pr.configured) {
+                            ManagedPill(
+                                label = "Accounts",
+                                tint = OrbStyle.inboxBlue,
+                                busy = false,
+                                quiet = true,
+                                onClick = { colabAccountsOpen = !colabAccountsOpen }
+                            )
+                        }
                         if (isAdmin) {
                             ManagedPill(
                                 label = if (pr.configured) "Configure" else "Set up",
@@ -387,6 +397,9 @@ fun OrbManagedMachinesBlock(
                                 onCheckedChange = { next -> toggleProvider(pr, next, global = true) }
                             )
                         }
+                    }
+                    if (isAdmin && pr.provider == "colab" && pr.configured && colabAccountsOpen) {
+                        OrbColabAccountsSection(core)
                     }
                     if (idx < d.providers.lastIndex) {
                         HorizontalDivider(color = OrbStyle.border, modifier = Modifier.padding(start = 16.dp))
