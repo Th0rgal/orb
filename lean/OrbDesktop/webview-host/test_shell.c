@@ -96,17 +96,20 @@ int main(void) {
     /* A symlink inside the root must not reach a file outside it. */
     /* Promises come back through orbNative: eval returns only synchronous values. */
     r = eval(h, "const post = m => window.webkit.messageHandlers.orbNative.postMessage(m);"
-                "fetch('tauri://localhost/leak.txt').then(r => r.text()).then(t => post('leak:' + (t.includes('outside') ? 'leaked' : 'blocked')), () => post('leak:blocked'));"
-                "fetch('orb://localhost/index.html').then(r => post('orb:' + (r.ok ? 'ok' : 'no')), () => post('orb:no')); 'sent'");
+                "fetch('tauri://localhost/leak.txt').then(r => r.text()).then(t => post('leak:' + (t.includes('outside') ? 'leaked' : 'blocked')), () => post('leak:blocked')); 'sent'");
     free(r);
     check(wait_msg(h, "leak:blocked\n", 10), "a symlink out of the UI root is not served");
-    check(wait_msg(h, "orb:ok\n", 10), "orb://localhost serves the same root");
     r = eval(h, "location.href = 'https://example.com/'; 'sent'");
     free(r);
     for (double end = now_s() + 2; now_s() < end;) lean_ui_wvh_pump(h, 50, on_msg, NULL);
     r = eval(h, "location.href");
     check(r && !strncmp(r, "tauri://localhost/", 18), "navigation to another origin is refused");
     free(r);
+
+    /* The same root on orb://localhost, the other scheme (cross-scheme fetches are CORS-blocked). */
+    const char *orb = "orb://localhost/";
+    lean_ui_wvh_send(h, ORB_WV_LOAD_URI, orb, strlen(orb), NULL, 0);
+    check(wait_msg(h, "bridge:function:orb://localhost/", 30), "orb://localhost serves the same root with the bridge");
 
     lean_ui_wvh_close(h);
     unlink(link);
