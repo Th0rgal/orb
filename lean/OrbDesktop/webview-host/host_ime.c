@@ -13,6 +13,7 @@ static char *preedit, *surrounding; /* surrounding: text around the caret, curso
 static guint preedit_cursor, caret;
 static gint64 model_until; /* after a commit, until then: reports that disagree with it are stale */
 static int focused, area[4];
+static unsigned session; /* counts focus-ins: each field is its own IME session */
 
 /* A new field (focus change) or a reset ends what the model knew about the old one. */
 static void forget(void) {
@@ -21,8 +22,8 @@ static void forget(void) {
 }
 
 static void send_state(void) {
-    char *json = g_strdup_printf("{\"command\":\"__leanui_ime\",\"args\":{\"focus\":%d,\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d}}",
-                                 focused, area[0], area[1], area[2], area[3]);
+    char *json = g_strdup_printf("{\"command\":\"__leanui_ime\",\"args\":{\"focus\":%d,\"session\":%u,\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d}}",
+                                 focused, session, area[0], area[1], area[2], area[3]);
     orb_host_send(ORB_WV_MESSAGE, json, strlen(json), NULL, 0, NULL, 0);
     g_free(json);
 }
@@ -38,7 +39,7 @@ static void get_preedit(WebKitInputMethodContext *c, gchar **text, GList **under
 
 /* Keys reach WebKit as key events; composition comes from the compositor's IME separately. */
 static gboolean filter_key_event(WebKitInputMethodContext *c, gpointer e) { (void)c, (void)e; return FALSE; }
-static void focus_in(WebKitInputMethodContext *c) { (void)c, forget(), focused = 1, send_state(); }
+static void focus_in(WebKitInputMethodContext *c) { (void)c, forget(), focused = 1, session++, send_state(); }
 static void focus_out(WebKitInputMethodContext *c) { (void)c, forget(), focused = 0, send_state(); }
 
 static void cursor_area(WebKitInputMethodContext *c, int x, int y, int w, int h) {

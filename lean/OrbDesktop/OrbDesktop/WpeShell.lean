@@ -67,6 +67,9 @@ structure App where
   /-- Caret of the page's focused editable element (web-pane logical px), while it has one: the
       runtime then enables text-input-v3 and IME batches go to the page. -/
   imeCaret : Option Rect := none
+  /-- The page's focus-in count: a new field is a new IME session (`imeSessionKey`), so the runtime
+      cycles text-input-v3 even when two fields swap focus within one poll. -/
+  imeSession : Nat := 0
   /-- A drag on the sidebar's title area or the page's (`window_drag`) moves the window. -/
   moveWindow : Bool := false
   /-- Mirrors the sidebar's visibility for the pure callbacks (the model lives in an `IO.Ref`). -/
@@ -109,7 +112,8 @@ def sidebarDevW (scale120 : Nat) (visible : Bool) : Nat :=
 
 def onEvent (_rt : RuntimeState App) (app : App) (ev : Event) : App × Damage :=
   match ev with
-  | .pointerMove .. | .pointerButton .. | .scroll .. | .key .. | .windowFocus _ | .imeBatch .. | .preedit .. =>
+  | .pointerMove .. | .pointerButton .. | .scroll .. | .key .. | .windowFocus _ | .imeBatch .. | .preedit ..
+  | .pointerLeave =>
     ({ app with pending := app.pending.push ev }, none)
   | _ => (app, none)
 
@@ -146,10 +150,10 @@ private def handleMessage (app : App) (msg : String) : IO (App × Bool) := do
   | "__leanui_ime" =>
     let n (k : String) : Int := (args.getObjValAs? Int k).toOption.getD 0
     let caret : Option Rect := if n "focus" == 1 then some ⟨n "x", n "y", n "w", n "h"⟩ else none
-    return ({ app with imeCaret := caret }, false)
+    return ({ app with imeCaret := caret, imeSession := (n "session").toNat }, false)
   | "__leanui_cursor" =>
     return ({ app with cursor := (args.getStr?.toOption.getD "default") }, false)
-  | "window_drag" => return ({ app with moveWindow := true }, false)
+  | "window_drag" => return ({ app with moveWindow := true, grab := none, pressedHit := none }, false)
   | "set_native_history" =>
     return ({ app with canBack := flag "can_back", canForward := flag "can_forward" }, true)
   | _ => return (app, false)
@@ -192,7 +196,8 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         let hit := WpeSidebar.hitAt m lx ly
         -- Like the GTK shell's canvas: a press in the top 35 px outside any button drags the window.
         if down && hit.isNone && ly < 35 then
-          app := { app with moveWindow := true }
+          -- The compositor takes the pointer (and its release) for the move: drop the local grab.
+          app := { app with moveWindow := true, grab := none, pressedHit := none }
         if down then app := { app with pressedHit := hit }
         else
           if let some id := hit then
@@ -212,6 +217,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         damage := full rt
       else WebView.sendInput app.wv (.scroll (Int32.ofInt (subToDevice sc dx)) (Int32.ofInt (subToDevice sc dy)))
     | .key sym mods st => WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
+    | .pointerLeave => app := { app with grab := none, pressedHit := none }
     | .windowFocus f => WebView.sendInput app.wv (.focus f)
     | .imeBatch before after commit preedit cb ce =>
       if before + after > 0 || !commit.isEmpty then WebView.sendInput app.wv (.imeCommit before after commit)
@@ -311,6 +317,7 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
           (animationVisible := fun rt => rt.app.running)
           (cursorShape := cursorAt)
+          (imeSessionKey := fun app => toString app.imeSession)
           (externalTextFocus := fun app =>
             app.imeCaret.map fun r => { r with x := r.x + (if app.sidebarVisible then sidebarLogicalW else 0) })
           (takeWindowMove := fun app => if app.moveWindow then some { app with moveWindow := false } else none)
@@ -339,5 +346,9 @@ def selfTest : IO Unit := do
   let notOwned := applyEventBatch ({ app := app0 } : RuntimeState App) evs onEvent
   unless notOwned.app.pending.isEmpty do
     throw (IO.userError "WpeShell: IME events reached the page without a focused field")
+  -- Each focused field is its own IME session, so the runtime resets text input between them.
+  let (a1, _) ← handleMessage app0 "{\"command\":\"__leanui_ime\",\"args\":{\"focus\":1,\"session\":7,\"x\":1,\"y\":2,\"w\":1,\"h\":20}}"
+  unless a1.imeSession == 7 && a1.imeCaret == some ⟨1, 2, 1, 20⟩ do
+    throw (IO.userError "WpeShell: the page's IME focus message was not applied")
 
 end OrbDesktop.WpeShell
