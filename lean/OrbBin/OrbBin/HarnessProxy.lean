@@ -19,11 +19,15 @@ structure HarnessProxySetup where
   env   : Array (String × String) := #[]
   args  : Array String := #[]
   model : Option String := none
-  /-- Program to start instead of the harness's own binary; the harness binary is then the
-      last of `args` (Antigravity on a Core grant starts under `antigravityRelayLauncher`). -/
+  /-- Program to start instead of the binary the caller resolved (Antigravity on Core
+      accounts runs `agy` from the path it resolved itself). -/
   bin?  : Option String := none
   /-- Display name of the Core account this turn runs on, when Core chose one. -/
   account? : Option String := none
+  /-- Id of that account (Antigravity on Core accounts), for reporting the turn's outcome. -/
+  accountId? : Option String := none
+  /-- Private home holding the account's lent login; it is removed when the turn ends. -/
+  loginHome? : Option String := none
 
 /-- Harnesses that can take Core's router as their model endpoint. Antigravity (`agy`) has no
     base-URL setting, so it is not one of them. -/
@@ -251,31 +255,37 @@ def harnessProxySetupWithHome (harness rawModel proxyBase proxyToken stateRoot m
   | .error e => return .error e
   | .ok env => return .ok { s with env := s.env ++ env }
 
-/-! ## Antigravity on a Core grant
+/-! ## Antigravity on Core accounts, on the user's computer
 
-`agy` takes no base URL or API key, so it cannot use the router above. Instead it runs under
-the launcher Core's native holder uses (`antigravity_native_launch.py`): the launcher writes a
-login into a private home whose only secret is a random loopback nonce, points `agy` at a
-loopback relay (`CLOUD_CODE_URL`), and the relay forwards Cloud Code calls to Core's
-`/api/native/antigravity` with the grant (`orb-agy-v1_…`). Core attaches the chosen account's
-Google token and sends the call through that account's route (its VPN exit, or Direct from
-Core). The Google login never leaves Core. See `docs/ANTIGRAVITY.md` ("Local missions on Core
-accounts"). -/
+`agy` takes no base URL or API key, and it checks the account's identity with Google directly
+(`www.googleapis.com/oauth2/v2/userinfo`), so it needs the account's own login. A local turn
+therefore runs as a fleet node's does: Core lends the chosen account's login, which is written
+only into the mission's private home (`antigravityLoginDocument`, the node slot's shape), and
+every request of the CLI and of the commands it runs leaves through that account's VPN exit
+via Core's account relay (`antigravityTurnEnv`). See `docs/ANTIGRAVITY.md` ("Local missions on
+Core accounts"). -/
 
-/-- The launcher, run as `python3 -I -c <launcher> <agy> <agy arguments…>`.
-    Lake does not rebuild this module when only the `.py` changes, so an incremental build can
-    embed an old launcher: `orb-locald-test` compares this string with the file in the
-    repository (`core_accounts_antigravity_launcher_matches_source`). Launcher revision:
-    2026-11-30, no desktop keyring (D-Bus, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`). -/
-def antigravityRelayLauncher : String := include_str "antigravity_native_launch.py"
+/-- The CLI's login file (`<home>/.gemini/antigravity-cli/antigravity-oauth-token`) for an
+    account login. One shape for a node's account slot (`OrbNode.FileBrowser.installAntigravityAuth`),
+    a Core-host turn (`RemoteDispatch.installCoreHostAntigravityLogin`) and a local turn. -/
+def antigravityLoginDocument (accessToken refreshToken expiryIso : String) : String :=
+  renderCompact (.obj #[
+    ("auth_method", .str "consumer"),
+    ("token", .obj #[
+      ("access_token", .str accessToken),
+      ("token_type", .str "Bearer"),
+      ("refresh_token", .str refreshToken),
+      ("expiry", .str expiryIso)])])
 
-/-- Revision of the launcher and its relay that this build ships, sent with every local grant
-    request. 1: #2365. 2: #2376, the CLI cannot use the desktop keyring's own Google login and
-    relay refusals are named. Bump it with any launcher change that Core must insist on. -/
-def antigravityRelayProtocol : Nat := 2
+/-- Revision of the local Antigravity client, sent with every local grant request.
+    1: #2365. 2: #2376, the relay launcher could not use the desktop keyring. 3: the account's
+    own login in the mission home, all egress through its VPN exit. Bump it with any change
+    Core must insist on. -/
+def antigravityRelayProtocol : Nat := 3
 
-/-- The oldest relay Core lends an account to (`local_client_outdated` below it). -/
-def minAntigravityRelayProtocol : Nat := 2
+/-- The oldest local client Core lends an account to (`local_client_outdated` below it):
+    revisions 1 and 2 ran the relay launcher, which Google's identity check always refuses. -/
+def minAntigravityRelayProtocol : Nat := 3
 
 /-- The plain refusal a client below `minAntigravityRelayProtocol` gets, shown as-is. -/
 def localClientOutdatedMessage (clientBuild : String) : String :=
@@ -283,16 +293,14 @@ def localClientOutdatedMessage (clientBuild : String) : String :=
   let shown := if !b.isEmpty && b.length ≤ 40 && b.all (fun c => c.isAlphanum || c == '-' || c == '.') then b else "unknown"
   s!"Your Orb desktop is out of date (build {shown}). Run `rebuild`, then reopen Orb."
 
-/-- Setup for one Antigravity turn on a Core grant: `python` runs the launcher, which starts
-    `agyBin` with `HOME = home`. `coreBase` must be Core's HTTPS origin (the launcher refuses
-    anything else); the grant travels only in `env`. -/
-def antigravityGrantSetup (python agyBin coreBase grant home model account : String) : HarnessProxySetup :=
-  { env := #[("ORB_NATIVE_ANTIGRAVITY_TOKEN", grant),
-             ("CLOUD_CODE_URL", coreBase ++ "/api/native/antigravity"),
-             ("ORB_NATIVE_ANTIGRAVITY_HOME", home)]
-    args := #["-I", "-c", antigravityRelayLauncher, agyBin]
-    model := if model.isEmpty then none else some model
-    bin? := some python
-    account? := if account.isEmpty then none else some account }
+/-- Environment of a local Antigravity turn in the mission's private `home`: the CLI reads the
+    login there, cannot reach the desktop keyring (no session bus: Go clients fall back to
+    `$XDG_RUNTIME_DIR/bus`), reads no config of the user's, and sends every
+    request through `proxyEnv` (the account relay, `RemoteDispatch.antigravityVpnProxyEnvPairs`). -/
+def antigravityTurnEnv (home : String) (proxyEnv : Array (String × String)) : Array (String × String) :=
+  #[("HOME", home),
+    ("XDG_RUNTIME_DIR", s!"{home}/.orb-runtime"),
+    ("DBUS_SESSION_BUS_ADDRESS", s!"unix:path={home}/.orb-runtime/no-session-bus"),
+    ("XDG_CONFIG_HOME", s!"{home}/.config")] ++ proxyEnv
 
 end OrbBin.HarnessProxy

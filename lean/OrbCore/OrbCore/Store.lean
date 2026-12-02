@@ -222,8 +222,6 @@ def missionsSchemaSql : String :=
   "CREATE INDEX IF NOT EXISTS idx_mission_proxy_tokens_mission ON mission_proxy_tokens(mission_id);" ++
   "CREATE TABLE IF NOT EXISTS native_owner_enrollments (node_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, account_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0));" ++
   "CREATE TABLE IF NOT EXISTS native_antigravity_grants (token_sha256 TEXT PRIMARY KEY REFERENCES mission_proxy_tokens(token_sha256) ON DELETE CASCADE, job_id TEXT NOT NULL, account_id TEXT NOT NULL, model TEXT NOT NULL);" ++
-  "CREATE TABLE IF NOT EXISTS local_antigravity_grants (token_sha256 TEXT PRIMARY KEY REFERENCES mission_proxy_tokens(token_sha256) ON DELETE CASCADE, mission_id TEXT NOT NULL, account_id TEXT NOT NULL, model TEXT NOT NULL, issued_at INTEGER NOT NULL);" ++
-  "CREATE INDEX IF NOT EXISTS idx_local_antigravity_grants_mission ON local_antigravity_grants(mission_id);" ++
   "CREATE TABLE IF NOT EXISTS native_shared_workspace_bindings (token_sha256 TEXT PRIMARY KEY REFERENCES native_antigravity_grants(token_sha256) ON DELETE CASCADE, node_id TEXT NOT NULL, route_generation INTEGER NOT NULL, route_kind TEXT NOT NULL DEFAULT 'vpn');" ++
   "CREATE TABLE IF NOT EXISTS native_goal_approvals (id TEXT PRIMARY KEY, mission TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE, owner TEXT NOT NULL, job TEXT NOT NULL, input_digest TEXT NOT NULL, expires INTEGER NOT NULL, decision TEXT NOT NULL);" ++
   "CREATE TABLE IF NOT EXISTS native_shared_workspace_claims (job_id TEXT PRIMARY KEY, token_sha256 TEXT NOT NULL REFERENCES native_antigravity_grants(token_sha256) ON DELETE CASCADE);" ++
@@ -4845,47 +4843,6 @@ def resolveNativeAntigravityToken? (st : CoreStore) (token : String) (now : UInt
        "WHERE t.token_sha256=?1 AND t.revoked=0 AND t.expires_at_epoch>CAST(?2 AS INTEGER) " ++
        "AND NOT EXISTS(SELECT 1 FROM native_shared_workspace_bindings b WHERE b.token_sha256=t.token_sha256) " ++
        "AND j.mission_id=t.mission_id AND j.state IN ('submitting','running','queued');") #[digest,s!"{now}"] | return none
-  return do
-    let row ← rows[1]?
-    return ⟨← row[0]?, ← row[1]?, ← row[2]?, ← row[3]?⟩
-
-/-- A grant for one Antigravity turn of a mission placed on the user's computer (client
-    placement, `POST /api/control/missions/:id/antigravity-grant`). It names no job and does
-    not bind the conversation to an account: each turn gets a fresh grant on the account Core
-    chooses then (`Orb.LaunchAdmission.antigravityClientRoute`), so an exhausted or parked
-    account is replaced on the next turn. Minting one revokes the mission's earlier local
-    grants, so at most one is live per mission. -/
-def mintLocalAntigravityGrant (st : CoreStore) (mission owner account model : String)
-    (now expires : UInt64) : IO (Except String String) := do
-  if [mission, owner, account, model].any String.isEmpty then return .error "invalid_antigravity_grant"
-  let .ok rnd ← OrbNetLeaf.Crypto.randBytes 24 | return .error "csprng_failed"
-  let token := "orb-agy-v1_" ++ bytesToHexLower rnd
-  let digest := bytesToHexLower (sha256Bytes token.toUTF8)
-  withImmediateTx st.missionsDb do
-    let q := execParamQueryUnlocked st.missionsDb
-    if let .error err ← q ("UPDATE mission_proxy_tokens SET revoked=1 WHERE token_sha256 IN " ++
-        "(SELECT token_sha256 FROM local_antigravity_grants WHERE mission_id=?1);") #[mission] then
-      return .error err
-    if let .error err ← q ("INSERT INTO mission_proxy_tokens(token_sha256,mission_id,owner_user_id,expires_at_epoch,revoked) " ++
-        "VALUES(?1,?2,?3,?4,0);") #[digest, mission, owner, s!"{expires}"] then
-      return .error err
-    if let .error err ← q ("INSERT INTO local_antigravity_grants(token_sha256,mission_id,account_id,model,issued_at) " ++
-        "VALUES(?1,?2,?3,?4,CAST(?5 AS INTEGER));") #[digest, mission, account, model, s!"{now}"] then
-      return .error err
-    return .ok token
-
-/-- The live local grant `token` stands for, while its mission is still placed on the user's
-    computer. A local grant is never a node job's grant (`resolveNativeAntigravityToken?`) or a
-    model-router token (`resolveMissionProxyToken?`). -/
-def resolveLocalAntigravityGrant? (st : CoreStore) (token : String) (now : UInt64) :
-    IO (Option NativeAntigravityGrant) := do
-  unless token.startsWith "orb-agy-v1_" do return none
-  let digest := bytesToHexLower (sha256Bytes token.toUTF8)
-  let .ok rows ← execParamQuery st.missionsDb
-      ("SELECT t.mission_id,t.owner_user_id,l.account_id,l.model FROM local_antigravity_grants l " ++
-       "JOIN mission_proxy_tokens t USING(token_sha256) JOIN missions m ON m.id=t.mission_id " ++
-       "WHERE t.token_sha256=?1 AND t.revoked=0 AND t.expires_at_epoch>CAST(?2 AS INTEGER) " ++
-       "AND l.mission_id=t.mission_id AND m.placement_kind='client';") #[digest, s!"{now}"] | return none
   return do
     let row ← rows[1]?
     return ⟨← row[0]?, ← row[1]?, ← row[2]?, ← row[3]?⟩

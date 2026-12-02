@@ -2078,8 +2078,10 @@ def commitsBehindInHistory (history clientSha : String) : Option Nat :=
   let shas := (history.splitOn "\n").map (·.trimAscii.toString.toLower) |>.filter (!·.isEmpty)
   shas.findIdx? (·.startsWith clientSha)
 
-/-- `POST /api/control/missions/:id/antigravity-grant` (`{"model": …}`): a grant for one
-    Antigravity turn of the caller's own mission placed on their computer. The account is the one
+/-- `POST /api/control/missions/:id/antigravity-grant` (`{"model", "relay_protocol",
+    "client_build"}`): the account for one Antigravity turn of the caller's own mission placed on
+    their computer, as a fleet node gets it: the account's login (`login`) and the proxy
+    environment that sends every request through its VPN exit (`proxy_env`). The account is the one
     `Orb.LaunchAdmission.antigravityClientRoute` picks among the VPN-routed Antigravity accounts
     the caller may use (`chooseAccountDetailed`, the rule Core's own and node turns follow). Refusals are `409`
     with an `error` code and a plain `message`: no account, every account out of quota, parked
@@ -2149,17 +2151,53 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
       | _ => ""
     let some hp := hydrated.find? (fun (h : HydratedProvider) => h.id == chosen)
       | return (refuse 409 "no_antigravity_account" "Orb Core has no Antigravity account you can use.")
-    let expires := now + 86400
-    match ← mintLocalAntigravityGrant st.store mid caller.userId hp.id model now expires with
-    | .error _ => return refuse 500 "native_grant_unavailable" "Orb Core could not issue an Antigravity grant."
-    | .ok token =>
-      let label :=
-        if isAdmin || providerAddedBy hp caller.userId then
-          (if hp.accountEmail.isEmpty then hp.name else hp.accountEmail)
-        else "Shared Antigravity account"
-      return (201, renderCompact (.obj #[
-        ("mission_id", .str mid), ("token", .str token), ("expires_at", JVal.uint64 expires),
-        ("account_id", .str hp.id), ("account_label", .str label), ("model", .str model)]))
+    -- As for a fleet node: the account's own login (`readAdminAntigravitySyncPayload?`, what a
+    -- node's account slot receives) and its VPN exit through Core's account relay over the mesh
+    -- (`antigravityVpnProxyEnvPairs`). The exit was allocated by the choice above.
+    let some login ← OrbCore.RemoteDispatch.readAdminAntigravitySyncPayload? hp.boundOauthFile
+      | return (refuse 409 "antigravity_login_unavailable"
+          "Orb Core could not read this Antigravity account's login. Reconnect it in Inference, or use Local login.")
+    let some proxyUrl := (st.remoteSup?.bind (·.vpnMeshRelayUrl?)).bind (fun build => build "antigravity" hp.id)
+      | return (refuse 503 "antigravity_vpn_relay_unconfigured"
+          "Orb Core's account VPN relay is not configured, so it cannot lend an Antigravity account to your computer.")
+    let host := ((lookupHeaderCI req.headers "host").getD "").trimAscii.toString
+    let proxyEnv := OrbCore.RemoteDispatch.antigravityVpnProxyEnvPairs proxyUrl
+      (if host.isEmpty then "" else s!"https://{host}")
+    let label :=
+      if isAdmin || providerAddedBy hp caller.userId then
+        (if hp.accountEmail.isEmpty then hp.name else hp.accountEmail)
+      else "Shared Antigravity account"
+    return (201, renderCompact (.obj #[
+      ("mission_id", .str mid), ("account_id", .str hp.id), ("account_label", .str label),
+      ("model", .str model), ("login", login),
+      ("proxy_env", .obj (proxyEnv.map fun (k, v) => (k, JVal.str v)))]))
+
+/-- `POST /api/control/missions/:id/antigravity-outcome` (`{"account_id", "error"}`): a turn on
+    the user's computer failed on its Antigravity account. The CLI talks to Google through the
+    account's VPN exit, so Core does not see Google's answer; the computer reports the CLI's
+    error and Core parks the account by the rule node turns follow
+    (`RemoteDispatch.antigravityFailureParkSecs?`), so the next turn's choice passes it over. -/
+private def recordLocalAntigravityOutcome (st : CoreAppState) (caller : CallerPrincipal) (mid : String)
+    (req : HttpRequest) (now : UInt64) : IO (Nat × String) := do
+  let refuse := fun (status : Nat) (code : String) => (status, renderCompact (.obj #[("error", .str code)]))
+  unless st.cfg.localAntigravityEnabled && !st.cfg.devMode do return refuse 403 "local_antigravity_disabled"
+  if let some (code, body) ← authorizeMissionOp st caller mid true then return (code, body)
+  let some mission ← getMission? st.store mid | return refuse 404 "mission_not_found"
+  if caller.disabled || mission.ownerUserId != caller.userId then return refuse 403 "owner_required"
+  if mission.placementKind != "client" || mission.backend != "antigravity" then
+    return refuse 409 "not_local_antigravity_mission"
+  let body := (OrbBin.Json.parseBytes req.bodySlice.toByteArray).toOption.getD (.obj #[])
+  let account := ((body.fieldStr? "account_id").getD "").trimAscii.toString
+  let errText := (((body.fieldStr? "error").getD "").take 4000).toString
+  let some hp := (← loadHydratedProviders st.store st.cfg.workingDir).find? fun h =>
+      h.id == account && h.providerType == "antigravity"
+    | return refuse 404 "account_not_found"
+  match OrbCore.RemoteDispatch.antigravityFailureParkSecs? errText with
+  | none => return (200, "{\"parked\":false}")
+  | some secs =>
+    OrbCore.RemoteDispatch.recordAntigravityQuotaExhaustion st.providerHub? (some hp.id) (some hp.boundOauthFile)
+      now (now + secs)
+    return (200, renderCompact (.obj #[("parked", .bool true), ("until", JVal.uint64 (now + secs))]))
 
 /-- Only native Cloud Code requests carrying this job's opaque bearer can use
     the subscription. Google owns model execution and policy responses. -/
@@ -2168,13 +2206,7 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
   let deny := fun (status : Nat) (code : String) =>
     jsonResponse status (renderCompact (.obj #[("error", .str code)]))
   let token := (extractBearerToken? req.headers now).getD ""
-  -- A node job's grant, or a local mission's (each only while its own setting is on).
-  let native? ← if st.cfg.nativeSubscriptionEnabled then resolveNativeAntigravityToken? st.store token now
-    else pure none
-  let grant? ← match native? with
-    | some g => pure (some g)
-    | none => if st.cfg.localAntigravityEnabled then resolveLocalAntigravityGrant? st.store token now else pure none
-  let some grant := grant? | return deny 401 "invalid_native_grant"
+  let some grant ← resolveNativeAntigravityToken? st.store token now | return deny 401 "invalid_native_grant"
   let some mission ← getMission? st.store grant.mission | return deny 403 "native_mission_unavailable"
   let some owner ← getUserById? st.store grant.owner | return deny 403 "native_owner_unavailable"
   if owner.disabled || mission.ownerUserId != grant.owner || mission.backend != "antigravity" then
@@ -2210,8 +2242,6 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
     if let some denied ← proxySpendDenial? st owner (currentUtcDay now) then return jsonResponse 429 denied
   let some resolve := hub.resolveTransport? | return deny 503 "native_transport_unavailable"
   let .ok port? ← resolve hp.providerType hp.id | return deny 503 "native_transport_unavailable"
-  -- A local mission's call leaves only through its account's VPN exit, never Core's own address.
-  if native?.isNone && !(port?.any (· != 0)) then return deny 503 "native_vpn_route_required"
   let mut headers := #[("Authorization", "Bearer " ++ hp.oauthToken), ("Content-Type", "application/json")]
   for key in #["accept", "user-agent", "x-goog-api-client", "x-client-version"] do
     if let some value := lookupHeaderCI req.headers key then headers := headers.push (key, value)
@@ -4871,8 +4901,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     return .ok (mkJson 200 (renderCompact (.obj #[("expires", .str (cell row 0)), ("route_generation", .str (cell row 1))])))
 
   if cleanPath.startsWith "/api/native/antigravity/v1internal:" then
-    unless (st.cfg.nativeSubscriptionEnabled || st.cfg.localAntigravityEnabled) && !st.cfg.devMode do
-      return .ok (mkJson 404 "{}")
+    unless st.cfg.nativeSubscriptionEnabled && !st.cfg.devMode do return .ok (mkJson 404 "{}")
     return .ok (← handleNativeAntigravity st req rawTarget nowEpochSec)
 
   -- 1. Public Health Endpoint (`GET /api/health`)
@@ -7044,6 +7073,11 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     if req.method == "POST" then
       let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
       let (code, body) ← issueLocalAntigravityGrant st caller mid req nowEpochSec
+      return .ok (mkJson code body)
+  if let some params := matchRoutePattern? "/api/control/missions/:id/antigravity-outcome" rawTarget then
+    if req.method == "POST" then
+      let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
+      let (code, body) ← recordLocalAntigravityOutcome st caller mid req nowEpochSec
       return .ok (mkJson code body)
 
   -- Mission Messages & Files (`GET /api/control/missions/:id/messages`, `/files`; `/events` handled by cursor-paginated `X-Orb-Events-Protocol: 1` below)

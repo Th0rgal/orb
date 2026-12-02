@@ -1918,47 +1918,20 @@ private def nativeGatewayContract (app : CoreAppState) (owner root : String) (no
       throw (IO.userError "Gateway retained a revoked mission")
   finally IO.FS.removeFile file
 
-/-- A stand-in for one account's VPN exit: the SOCKS5 port `AccountVpnPool` gives Core for it.
-    It records each CONNECT target (`host:port`), then refuses the connection, so no call
-    leaves the test. `stop` ends the loop. -/
-private def fakeVpnGateway (fd : LeanSys.Posix.Fd) (stop : IO.Ref Bool) :
-    IO (Task (Except IO.Error (Array String))) :=
-  IO.asTask (prio := .dedicated) do
-    let mut seen : Array String := #[]
-    while !(← stop.get) do
-      match ← LeanSys.Posix.tcpAcceptPoll fd 100 with
-      | .ok client =>
-        let deadline := (← IO.monoMsNow) + 5000
-        if let some hello ← OrbNetLeaf.TlsHttp.readSocksBytes client 3 deadline then
-          if hello.data == #[5, 1, 0] && (← LeanSys.Posix.writeAll client ⟨#[5, 0]⟩).isOk then
-            if let some head ← OrbNetLeaf.TlsHttp.readSocksBytes client 5 deadline then
-              let n := head[4]!.toNat
-              if let some rest ← OrbNetLeaf.TlsHttp.readSocksBytes client (n + 2) deadline then
-                let host := (String.fromUTF8? (rest.extract 0 n)).getD ""
-                let port := rest[n]!.toNat * 256 + rest[n + 1]!.toNat
-                seen := seen.push s!"{host}:{port}"
-                -- General failure: Core sees an unreachable upstream.
-                discard <| LeanSys.Posix.writeAll client ⟨#[5, 1, 0, 1, 0, 0, 0, 0, 0, 0]⟩
-        discard <| LeanSys.Posix.closeFd client
-      | .error _ => pure ()
-    return seen
-
 /-- Antigravity on Core accounts for a mission on the user's computer
-    (`POST /api/control/missions/:id/antigravity-grant`, docs/ANTIGRAVITY.md). Replays: each
-    account's calls leave through its own VPN exit and never Core's address; the account a turn
-    used runs out of quota or loses its route, so the next turn gets another; every account
-    parked, so a plain refusal; and a grant only for its own client mission and model. -/
+    (`POST /api/control/missions/:id/antigravity-grant`, docs/ANTIGRAVITY.md), as a fleet node
+    gets it: the chosen account's own login and the relay URL of its own VPN exit. Replays: each
+    account gets its own exit and never a Direct one; the account a turn used runs out of quota
+    (reported by the computer), so the next turn gets the other; a route that cannot be had and
+    every account parked are plain refusals; only the owner's client mission, only a current
+    desktop. -/
 private def localAntigravityGrantContract (app : CoreAppState) (admin member : UserRecord)
     (root : String) (now : UInt64) : IO Unit := do
   let files := #["antigravity-local-a.json", "antigravity-local-b.json", "antigravity-local-direct.json"]
   for (f, tok) in files.zip #["fixture-local-a", "fixture-local-b", "fixture-local-direct"] do
-    IO.FS.writeFile s!"{root}/auth-empty/{f}"
-      (renderCompact (.obj #[("type", .str "antigravity"), ("access_token", .str tok)]))
-  let (fdA, portA) ← IO.ofExcept (← LeanSys.Posix.tcpListen "127.0.0.1" 0 8)
-  let (fdB, portB) ← IO.ofExcept (← LeanSys.Posix.tcpListen "127.0.0.1" 0 8)
-  let stop ← IO.mkRef false
-  let gatewayA ← fakeVpnGateway fdA stop
-  let gatewayB ← fakeVpnGateway fdB stop
+    IO.FS.writeFile s!"{root}/auth-empty/{f}" (renderCompact (.obj #[("type", .str "antigravity"),
+      ("access_token", .str s!"{tok}-access"), ("refresh_token", .str s!"{tok}-refresh"),
+      ("timestamp", .nat 1700000000), ("expires_in", .nat 3600)]))
   let accounts ← loadHydratedProviders app.store root
   let find := fun (file : String) => do
     let some hp := accounts.find? (·.boundOauthFile == file) | throw (IO.userError s!"missing fixture {file}")
@@ -1966,22 +1939,24 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
   let a ← find "antigravity-local-a.json"
   let b ← find "antigravity-local-b.json"
   let direct ← find "antigravity-local-direct.json"
-  -- Each VPN-routed account resolves to its own exit, as `AccountVpnPool` gives Core;
-  -- `down` stands for a route that cannot be had now. A Direct account resolves to none.
   IO.ofExcept (← AccountVpnRoutes.set app.store.missionsDb a.id (some "NL"))
   IO.ofExcept (← AccountVpnRoutes.set app.store.missionsDb b.id (some "DE"))
   IO.ofExcept (← AccountVpnRoutes.set app.store.missionsDb direct.id none)
+  -- Each VPN-routed account's exit can be allocated unless `down`; a Direct one has none.
   let down ← IO.mkRef (#[] : Array String)
-  let unrouted ← IO.mkRef (#[] : Array String)
   let hub ← newProviderRuntimeHub
   let hub := { hub with resolveTransport? := some fun _ account => do
     if (← down.get).contains account then return .error "vpn_exit_in_use"
-    if (← unrouted.get).contains account then return .ok none
-    if account == a.id then return .ok (some portA)
-    if account == b.id then return .ok (some portB)
+    if account == a.id then return .ok (some 41001)
+    if account == b.id then return .ok (some 41002)
     return .ok none }
-  let on := { app with providerHub? := some hub,
-                       cfg := { app.cfg with localAntigravityEnabled := true, nativeSubscriptionEnabled := false, devMode := false } }
+  -- Core's account relay over the mesh, as nodes reach it (`vpnMeshRelayUrl?`).
+  let sup ← OrbCore.RemoteDispatch.newRemoteJobSupervisor
+  let relayUrl : String → String → Option String := fun provider account =>
+    some s!"socks5h://{provider}%2F{account}:mac@10.88.0.1:8318"
+  let sup := { sup with vpnMeshRelayUrl? := some relayUrl }
+  let on := { app with providerHub? := some hub, remoteSup? := some sup,
+                       cfg := { app.cfg with localAntigravityEnabled := true, devMode := false } }
   let jwt := mintSessionTokenV2 app.cfg.jwtSecret admin.id admin.role admin.sessionEpoch (now + 3600)
   let memberJwt := mintSessionTokenV2 app.cfg.jwtSecret member.id member.role member.sessionEpoch (now + 3600)
   let newMission := fun (placement : String) => do
@@ -1989,123 +1964,83 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
       id := ← newUuidV4, title := "Local Antigravity fixture", backend := "antigravity", status := "active"
       ownerUserId := admin.id, modelOverride := "gemini-4-carbon", workingDirectory := root
       placementKind := placement
-      createdAt := "2026-11-30T00:00:00Z", updatedAt := "2026-11-30T00:00:00Z" }
+      createdAt := "2026-12-02T00:00:00Z", updatedAt := "2026-12-02T00:00:00Z" }
     IO.ofExcept (← insertNewMission app.store m)
     return m.id
   let grantFor := fun (a : CoreAppState) (token mid : String) =>
     postJson a token s!"/api/control/missions/{mid}/antigravity-grant"
-      "{\"model\":\"gemini-4-carbon\",\"relay_protocol\":2,\"client_build\":\"f6a461a02\"}" now
-  let call := fun (a : CoreAppState) (token rpc body : String) =>
-    postJson a token ("/api/native/antigravity/v1internal:" ++ rpc) body now
-  let carbon := "{\"model\":\"gemini-4-carbon\"}"
-  let park := fun (hp : HydratedProvider) => do
-    let some secs := OrbCore.RemoteDispatch.antigravityRelayParkSecs? 429 "streamGenerateContent"
-        "{\"error\":{\"code\":429,\"message\":\"Individual quota reached. Your quota resets in 2h.\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
-      | throw (IO.userError "An exhausted account answer did not park the account")
-    OrbCore.RemoteDispatch.recordAntigravityQuotaExhaustion (some hub) (some hp.id) (some hp.boundOauthFile) now (now + secs)
+      "{\"model\":\"gemini-4-carbon\",\"relay_protocol\":3,\"client_build\":\"198d0a08b\"}" now
   let grantOk := fun (label : String) (r : Nat × JVal) => do
     let (status, g) := r
-    let some tok := g.fieldStr? "token" | throw (IO.userError s!"{label}: refused ({status}) {renderCompact g}")
-    unless status == 201 && tok.startsWith "orb-agy-v1_" && !((g.fieldStr? "account_label").getD "").isEmpty do
-      throw (IO.userError s!"{label}: malformed grant")
-    return (tok, (g.fieldStr? "account_id").getD "")
-  -- Any other Antigravity account an earlier fixture left is parked in this hub only, so the
-  -- replay below depends only on these three.
+    unless status == 201 do throw (IO.userError s!"{label}: refused ({status}) {renderCompact g}")
+    return g
+  -- The login and the exit belong to the account Core chose.
+  let lentTo := fun (g : JVal) (hp : HydratedProvider) (tok : String) =>
+    g.fieldStr? "account_id" == some hp.id &&
+    (g.fieldOrNull "login").fieldStr? "access_token" == some s!"{tok}-access" &&
+    (g.fieldOrNull "login").fieldStr? "refresh_token" == some s!"{tok}-refresh" &&
+    (g.fieldOrNull "proxy_env").fieldStr? "HTTPS_PROXY" == some s!"socks5h://antigravity%2F{hp.id}:mac@10.88.0.1:8318" &&
+    (g.fieldOrNull "proxy_env").fieldStr? "ALL_PROXY" == some s!"socks5h://antigravity%2F{hp.id}:mac@10.88.0.1:8318"
+  -- Any other Antigravity account an earlier fixture left is parked in this hub only.
   for hp in accounts do
     if hp.providerType == "antigravity" && ![a.id, b.id, direct.id].contains hp.id then
       OrbCore.RemoteDispatch.recordAntigravityQuotaExhaustion (some hub) (some hp.id) none now (now + 7200)
   try
     let mid ← newMission "client"
     let cloud ← newMission "managed"
-    -- The setting is explicit: off, nothing is lent.
     let (offStatus, offBody) ← grantFor app jwt mid
     unless offStatus == 403 && offBody.fieldStr? "error" == some "local_antigravity_disabled" do
-      throw (IO.userError s!"A local Antigravity grant was issued with the setting off ({offStatus})")
-    -- A desktop older than the #2376 launcher (no relay revision) is refused plainly, by build.
+      throw (IO.userError s!"A local Antigravity account was lent with the setting off ({offStatus})")
+    -- A desktop that still runs the relay launcher (revision 2) is refused plainly, by build.
     let (oldStatus, oldBody) ← postJson on jwt s!"/api/control/missions/{mid}/antigravity-grant"
-      "{\"model\":\"gemini-4-carbon\",\"client_build\":\"684693f57\"}" now
+      "{\"model\":\"gemini-4-carbon\",\"relay_protocol\":2,\"client_build\":\"684693f57\"}" now
     unless oldStatus == 409 && oldBody.fieldStr? "error" == some "local_client_outdated" &&
         oldBody.fieldStr? "message" == some "Your Orb desktop is out of date (build 684693f57). Run `rebuild`, then reopen Orb." &&
-        oldBody.fieldStr? "token" == none do
+        oldBody.field? "login" == none do
       throw (IO.userError s!"An outdated desktop was not refused plainly ({oldStatus}): {renderCompact oldBody}")
-    -- Only the owner's own Antigravity mission on their computer.
-    let (memberStatus, _) ← grantFor on memberJwt mid
+    let (memberStatus, memberBody) ← grantFor on memberJwt mid
     let (cloudStatus, cloudBody) ← grantFor on jwt cloud
-    unless (memberStatus == 403 || memberStatus == 404) && cloudStatus == 409 &&
-        cloudBody.fieldStr? "error" == some "not_local_antigravity_mission" do
-      throw (IO.userError "A grant was issued for another user's mission or a mission not on the user's computer")
-    -- Turn 1 runs on a VPN-routed account (never the Direct one), and its call leaves through
-    -- that account's own exit.
-    let (tok1, acct1) ← grantOk "turn 1" (← grantFor on jwt mid)
-    unless acct1 == a.id || acct1 == b.id do
-      throw (IO.userError "A local turn was given an account without a VPN route")
-    let (first, second) := if acct1 == a.id then (a, b) else (b, a)
-    let (wrongModel, wrongBody) ← call on tok1 "streamGenerateContent" "{\"model\":\"gemini-4-neon\"}"
-    unless wrongModel == 403 && wrongBody.fieldStr? "error" == some "native_model_mismatch" do
-      throw (IO.userError s!"A local grant reached another model ({wrongModel})")
-    unless (← call on tok1 "streamGenerateContent" carbon).1 == 502 do
-      throw (IO.userError "Turn 1's call did not go out through its VPN exit")
-    -- That account runs out of quota (as the relay records it): turn 2 gets the other one,
-    -- through the other exit.
-    park first
-    let (tok2, acct2) ← grantOk "turn 2" (← grantFor on jwt mid)
-    unless acct2 == second.id do
-      throw (IO.userError "The next turn did not move to the other VPN-routed account")
-    unless (← call on tok2 "streamGenerateContent" carbon).1 == 502 do
-      throw (IO.userError "Turn 2's call did not go out through its VPN exit")
-    -- One live grant per mission, bound to its mission, account and model, and nothing else.
-    let expected : NativeAntigravityGrant := ⟨mid, admin.id, second.id, "gemini-4-carbon"⟩
-    unless (← resolveLocalAntigravityGrant? app.store tok1 now).isNone &&
-        (← resolveLocalAntigravityGrant? app.store tok2 now) == some expected &&
-        (← resolveNativeAntigravityToken? app.store tok2 now).isNone &&
-        (← resolveMissionProxyToken? app.store tok2 now).isNone do
-      throw (IO.userError "A local grant outlived its successor or reached a node-job or model-router scope")
-    -- The granted account's route goes away mid-grant: the relay fails closed, no fallback to
-    -- Core's address.
-    down.set #[second.id]
-    let (lost, lostBody) ← call on tok2 "streamGenerateContent" carbon
-    unless lost == 503 do
-      throw (IO.userError s!"A call went out after its account's VPN route was lost ({lost} {renderCompact lostBody})")
-    down.set #[]
-    -- The account resolves to no VPN exit at all (Direct): still refused, never Core's address.
-    unrouted.set #[second.id]
-    let (direct503, directBody) ← call on tok2 "streamGenerateContent" carbon
-    unless direct503 == 503 && directBody.fieldStr? "error" == some "native_vpn_route_required" do
-      throw (IO.userError s!"A local call went out without a VPN exit ({direct503} {renderCompact directBody})")
-    unrouted.set #[]
-    -- Its route is unavailable and the other account is parked: refused, never the Direct one.
+    unless (memberStatus == 403 || memberStatus == 404) && memberBody.field? "login" == none &&
+        cloudStatus == 409 && cloudBody.fieldStr? "error" == some "not_local_antigravity_mission" do
+      throw (IO.userError "A login was lent for another user's mission or a mission not on the user's computer")
+    -- Turn 1: a VPN-routed account (never the Direct one), its own login and its own exit.
+    let g1 ← grantOk "turn 1" (← grantFor on jwt mid)
+    let (first, firstTok, second, secondTok) :=
+      if g1.fieldStr? "account_id" == some a.id then (a, "fixture-local-a", b, "fixture-local-b")
+      else (b, "fixture-local-b", a, "fixture-local-a")
+    unless lentTo g1 first firstTok do
+      throw (IO.userError s!"Turn 1 did not get one VPN-routed account's own login and exit: {(g1.fieldStr? "account_id")}")
+    -- The computer reports Google's quota answer; Core parks the account; turn 2 gets the other.
+    let (outStatus, outBody) ← postJson on jwt s!"/api/control/missions/{mid}/antigravity-outcome"
+      (renderCompact (.obj #[("account_id", .str first.id),
+        ("error", .str "Antigravity account quota reached (429 RESOURCE_EXHAUSTED, resets in 2h).")])) now
+    unless outStatus == 200 && outBody.fieldBool? "parked" == some true do
+      throw (IO.userError s!"A reported quota failure did not park the account ({outStatus})")
+    let (memberOut, _) ← postJson on memberJwt s!"/api/control/missions/{mid}/antigravity-outcome"
+      (renderCompact (.obj #[("account_id", .str second.id), ("error", .str "quota reached (429 RESOURCE_EXHAUSTED)")])) now
+    unless memberOut == 403 || memberOut == 404 do
+      throw (IO.userError "Another user could park an account through someone else's mission")
+    let g2 ← grantOk "turn 2" (← grantFor on jwt mid)
+    unless lentTo g2 second secondTok do
+      throw (IO.userError "The next turn did not move to the other account, with its own login and exit")
+    -- Its exit cannot be had and the other account is parked: refused, never the Direct one.
     down.set #[second.id]
     let (sWait, gWait) ← grantFor on jwt mid
-    unless sWait == 409 && gWait.fieldStr? "error" == some "antigravity_vpn_route_waiting" && gWait.fieldStr? "token" == none do
-      throw (IO.userError s!"A turn without a usable VPN route was not refused ({sWait}): {renderCompact gWait}")
+    unless sWait == 409 && gWait.fieldStr? "error" == some "antigravity_vpn_route_waiting" && gWait.field? "login" == none do
+      throw (IO.userError s!"A turn without a usable VPN exit was not refused ({sWait}): {renderCompact gWait}")
     down.set #[]
-    unless (← call app tok2 "fetchUserInfo" "{}").1 == 404 do
-      throw (IO.userError "The relay accepted a local grant with the setting off")
-    discard <| IO.ofExcept (← execParamQuery app.store.missionsDb
-      "UPDATE missions SET placement_kind='managed' WHERE id=?1;" #[mid])
-    unless (← call on tok2 "fetchUserInfo" "{}").1 == 401 do
-      throw (IO.userError "A local grant kept working after its mission left the user's computer")
-    discard <| IO.ofExcept (← execParamQuery app.store.missionsDb
-      "UPDATE missions SET placement_kind='client' WHERE id=?1;" #[mid])
-    -- Every VPN-routed account out of quota or parked: a plain refusal, no grant.
-    park second
+    -- Without Core's mesh relay there is no way to the exit: refused, no login lent.
+    let (sNoRelay, gNoRelay) ← grantFor { on with remoteSup? := none } jwt mid
+    unless sNoRelay == 503 && gNoRelay.fieldStr? "error" == some "antigravity_vpn_relay_unconfigured" &&
+        gNoRelay.field? "login" == none do
+      throw (IO.userError s!"A login was lent without a VPN relay ({sNoRelay})")
+    -- Every VPN-routed account parked: a plain refusal, no login.
+    OrbCore.RemoteDispatch.recordAntigravityQuotaExhaustion (some hub) (some second.id) none now (now + 7200)
     let (s3, g3) ← grantFor on jwt mid
     unless s3 == 409 && g3.fieldStr? "error" == some "antigravity_accounts_unavailable" &&
-        g3.fieldStr? "token" == none && !((g3.fieldStr? "message").getD "").isEmpty do
+        g3.field? "login" == none && !((g3.fieldStr? "message").getD "").isEmpty do
       throw (IO.userError s!"All parked accounts did not refuse plainly ({s3}): {renderCompact g3}")
-    revokeMissionProxyTokensForMission app.store mid
-    -- Egress per account: each exit saw exactly its own account's calls, to Cloud Code.
-    stop.set true
-    let seenA ← IO.ofExcept gatewayA.get
-    let seenB ← IO.ofExcept gatewayB.get
-    let target := "daily-cloudcode-pa.googleapis.com:443"
-    let (seenFirst, seenSecond) := if first.id == a.id then (seenA, seenB) else (seenB, seenA)
-    unless seenFirst == #[target] && seenSecond == #[target] do
-      throw (IO.userError s!"Per-account VPN egress wrong: A saw {seenA}, B saw {seenB}")
   finally
-    stop.set true
-    discard <| LeanSys.Posix.closeFd fdA
-    discard <| LeanSys.Posix.closeFd fdB
     for f in files do discard <| (IO.FS.removeFile s!"{root}/auth-empty/{f}").toBaseIO
     for hp in [a, b, direct] do discard <| AccountVpnRoutes.set app.store.missionsDb hp.id none
 

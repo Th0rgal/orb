@@ -9,6 +9,7 @@ import Orb.Kernel
 import OrbBin.PosixExt
 import OrbBin.Json
 import OrbBin.WorkspaceFilePolicy
+import OrbBin.HarnessProxy
 import OrbNode.Posix
 import OrbNode.Spec
 
@@ -1020,15 +1021,7 @@ def installAntigravityAuth
   let expiryIso :=
     if dateOut.exitCode == 0 && !dateOut.stdout.trimAscii.isEmpty then dateOut.stdout.trimAscii.toString
     else "2030-01-01T00:00:00Z"
-  let nativeDoc := renderCompact (.obj #[
-    ("auth_method", .str "consumer"),
-    ("token", .obj #[
-      ("access_token", .str access),
-      ("token_type", .str "Bearer"),
-      ("refresh_token", .str refresh),
-      ("expiry", .str expiryIso)
-    ])
-  ])
+  let nativeDoc := OrbBin.HarnessProxy.antigravityLoginDocument access refresh expiryIso
   let homePath := System.FilePath.mk ah
   if let .error e ← ensurePrivateDir0700 homePath then
     return .error e
