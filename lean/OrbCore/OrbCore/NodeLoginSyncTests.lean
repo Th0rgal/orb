@@ -87,8 +87,12 @@ def run : IO Unit := do
   let s4 ← Script.new [.ok, .ok, .ok, .ok]
   let racers ← (List.range 4).mapM fun _ =>
     IO.asTask (prio := .dedicated) (syncWithRetry locks "ashur/a1" (s4.attempt 40) fakeSleep log)
-  let results ← racers.mapM IO.wait
-  check (results.all (fun r => r matches .ok (.ok ()))) "every overlapping dispatch syncs"
+  let mut allSynced := true
+  for t in racers do
+    match ← IO.wait t with
+    | Except.ok (Except.ok ()) => pure ()
+    | _ => allSynced := false
+  check allSynced "every overlapping dispatch syncs"
   check ((← s4.maxSeen.get) == 1 && (← s4.calls.get) == 4) "same-slot syncs never run at once"
 
   -- Different slots or nodes do not wait on each other.
