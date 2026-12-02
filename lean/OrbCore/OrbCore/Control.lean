@@ -11133,8 +11133,6 @@ def runSyncWebSocketSessionLoop
     if let some t ← activeWriterRef.get then
       let _ := t.get
 
-/-- Serve an accepted TCP connection on `cfd`, supporting bounded HTTP/1.1 keep-alive reuse
-    when `allowKeepAlive == true` and RFC 6455 WebSocket upgrade (`/api/control/sync` et al.). -/
 /-- Writes Core is answering right now. On `SIGTERM` the server stops accepting and waits for
     these before it closes its stores: a follow-up recorded but not yet dispatched when a deploy
     restarted Core was half-accepted (2 Dec 2026). Reads, streams and the model proxy (`/v1/`)
@@ -11159,6 +11157,8 @@ def awaitInFlightWrites (maxWaitMs : Nat) : IO Nat := do
     IO.sleep 50
   inFlightWrites.get
 
+/-- Serve an accepted TCP connection on `cfd`, supporting bounded HTTP/1.1 keep-alive reuse
+    when `allowKeepAlive == true` and RFC 6455 WebSocket upgrade (`/api/control/sync` et al.). -/
 def handleClientConn (st : CoreAppState) (cfd : Fd) (allowKeepAlive : Bool := false)
     (responseWrite? : Option (ByteArray → IO Bool) := none) : IO Unit := do
   let responseWrite := responseWrite?.getD (fun bytes => return (← writeAll cfd bytes false).isOk)
