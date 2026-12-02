@@ -43,6 +43,7 @@ allow = [
   "LeanUI.FFI=LeanUI.FFI.rasterize=lean_ui_rasterize",
   "LeanUI.FFI=LeanUI.FFI.sidebarHost=lean_ui_sidebar_host",
   "LeanUI.FFI=LeanUI.FFI.wvBackendInfo=lean_ui_wv_backend_info",
+  "LeanUI.FFI=LeanUI.FFI.wvFd=lean_ui_wv_fd",
   "LeanUI.FFI=LeanUI.FFI.wvCreate=lean_ui_wv_create",
   "LeanUI.FFI=LeanUI.FFI.wvDestroy=lean_ui_wv_destroy",
   "LeanUI.FFI=LeanUI.FFI.wvResize=lean_ui_wv_resize",
