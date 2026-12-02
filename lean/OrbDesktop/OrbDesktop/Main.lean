@@ -2083,6 +2083,7 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     LeanUI.jsonSelfTest
     WpeSidebar.selfTest
     WpeShell.selfTest
+    WpePalette.selfTest
   catch e =>
     IO.eprintln s!"orb-desktop self-test: WPE sidebar regression: {e}"
     return 1
