@@ -3890,7 +3890,8 @@ def tickRemoteFollowupPump
       -- A message recovered after a restart is already in the transcript: never show it twice.
       let evSeq ← match ← userMessageEventSeq? store mid nextMsgId with
         | some seq => pure seq
-        | none => emitMissionEventAndBroadcastSeq store broadcastHub? mid "user_message"
+        | none =>
+          emitMissionEventAndBroadcastSeq store broadcastHub? mid "user_message"
             (renderCompact (.obj #[("type", .str "user_message"), ("id", .str nextMsgId), ("content", .str nextPrompt), ("source", .str "queue")])) nowIso
       let seqStr := if evSeq > 0 then s!"{evSeq}" else "1"
       let committedGen ← currentMissionRunGen store mid effGen
@@ -3969,7 +3970,7 @@ def recoverMessagesLostToRestart
         IO.eprintln s!"[orb-core] restart recovery could not commit receipt for {mid}/{msgId}: {e}"
     let alreadyQueued ← match ← execParamQuery store.missionsDb
         "SELECT 1 FROM queue_item_receipts WHERE message_id=?1 AND mission_id=?2 LIMIT 1;" #[msgId, mid] with
-      | .ok rows => pure (rows.size > 1)
+      | .ok rows => pure (decide (rows.size > 1))
       | .error _ => pure false
     if alreadyQueued then
       commit true
@@ -3988,7 +3989,7 @@ def recoverMessagesLostToRestart
     let recordedAt := cell evRows[1]! 1
     let turnStarted ← match ← execParamQuery store.missionsDb
         "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND created_at>=?2 LIMIT 1;" #[mid, recordedAt] with
-      | .ok rows => pure (rows.size > 1)
+      | .ok rows => pure (decide (rows.size > 1))
       | .error _ => pure true
     if turnStarted then
       commit false

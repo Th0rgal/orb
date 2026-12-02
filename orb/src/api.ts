@@ -883,11 +883,7 @@ export function isTransientNetworkError(error: unknown): boolean {
 
 /** What a refusal says to a person. A proxy page (nginx's `502 Bad Gateway`
  * while Core restarts) is markup, never shown as is. */
-export function plainErrorDetail(status: number, text: string): string {
-  if (!/^\s*<(?:!doctype|html|head|body|center|h1|title)\b/i.test(text)) return text;
-  if (GATEWAY_STATUSES.includes(status)) return CORE_UNREACHABLE_DETAIL;
-  return `The server answered ${status}. Please retry; your draft is kept.`;
-}
+export const plainErrorDetail = (text: string) => /^\s*</.test(text) ? CORE_UNREACHABLE_DETAIL : text;
 const GATEWAY_STATUSES = [502, 503, 504, 522, 524];
 /** The proxy answered because Core did not (restarting, or down). */
 export const CORE_UNREACHABLE_DETAIL = "Orb is restarting or unreachable. Please retry; your draft is kept.";
@@ -1049,7 +1045,7 @@ async function sendRequestOnce<T>(
   }
   if (!res.ok) {
     const text = (await res.text().catch(() => "")).trim();
-    throw new ApiError(res.status, plainErrorDetail(res.status, text));
+    throw new ApiError(res.status, plainErrorDetail(text));
   }
   if (mode === "bytes") {
     try {
@@ -2554,8 +2550,7 @@ const TURN_RUNNING_GIVE_UP_MS = 30 * 60_000;
 export const isTurnStillRunning = (error: unknown) =>
   error instanceof ApiError && error.status === 409 && error.detail.includes("REMOTE_JOB_STILL_RUNNING");
 
-/** Backoff while Core restarts (a deploy takes a few seconds), then give up. */
-export const CORE_RESTART_RETRY_MS = [500, 1000, 2000, 3000, 5000];
+/** How long a send waits for Core to come back (a deploy takes a few seconds). */
 export const CORE_RESTART_GIVE_UP_MS = 30_000;
 /** Core is not answering right now (its proxy answers a gateway status with
  * its own page or nothing, or the connection was refused), or a send of this
@@ -2571,11 +2566,6 @@ export const isCoreRestarting = (error: unknown) => {
   }
   return error instanceof TypeError && isTransientNetworkError(error);
 };
-export class CoreRestartError extends Error {
-  constructor(options?: ErrorOptions) {
-    super("Orb is restarting and did not answer in time. Your message was not sent; your draft is kept.", options);
-  }
-}
 
 /**
  * A send must survive a turn that still runs and a Core restart. Older Cores
@@ -2583,7 +2573,8 @@ export class CoreRestartError extends Error {
  * goal continuation runs on the node (a writer on its own track); a deploy
  * answers 502/503/504 for a few seconds. Keep re-posting the same message id
  * (idempotent) until Core queues or delivers it. The caller's optimistic row
- * stays in the queue meanwhile; `onRestarting` is told while Core is away.
+ * stays in the queue meanwhile. With `onRestarting` (told while Core is away)
+ * the send also waits out a restart; a caller with its own retry (/btw) omits it.
  */
 export async function postWhileTurnRuns<T>(
   post: () => Promise<T>,
@@ -2593,20 +2584,17 @@ export async function postWhileTurnRuns<T>(
   now = () => Date.now(),
 ): Promise<T> {
   const started = now();
-  let restartStarted: number | null = null, restartAttempt = 0;
+  let restartStarted: number | null = null;
   try {
     for (let attempt = 0; ; attempt++) {
       try { return await post(); }
       catch (error) {
-        if (isCoreRestarting(error)) {
+        if (onRestarting && isCoreRestarting(error)) {
           restartStarted ??= now();
-          if (now() - restartStarted >= CORE_RESTART_GIVE_UP_MS) throw new CoreRestartError({ cause: error });
+          if (now() - restartStarted >= CORE_RESTART_GIVE_UP_MS) throw new ApiError(503, CORE_UNREACHABLE_DETAIL);
           onRestarting?.(true);
-          await sleep(CORE_RESTART_RETRY_MS[Math.min(restartAttempt++, CORE_RESTART_RETRY_MS.length - 1)]);
-        } else {
-          if (!isTurnStillRunning(error) || now() - started > TURN_RUNNING_GIVE_UP_MS) throw error;
-          await sleep(TURN_RUNNING_RETRY_MS[Math.min(attempt, TURN_RUNNING_RETRY_MS.length - 1)]);
-        }
+        } else if (!isTurnStillRunning(error) || now() - started > TURN_RUNNING_GIVE_UP_MS) throw error;
+        await sleep(TURN_RUNNING_RETRY_MS[Math.min(attempt, TURN_RUNNING_RETRY_MS.length - 1)]);
         if (cancelled()) throw new Error("Connection changed. Your draft is kept.");
       }
     }
@@ -2684,7 +2672,7 @@ export async function sendMissionMessage(
     // If Core already accepted and queued the message before the HTTP response
     // body dropped (`Couldn't read the server response` / timeout), recover its
     // receipt from Core's durable queue without re-posting behind the user's back.
-    if ((error instanceof InvalidApiResponseError || error instanceof RequestTimeoutError || error instanceof CoreRestartError) && connectionVersion() === version) {
+    if ((error instanceof InvalidApiResponseError || error instanceof RequestTimeoutError || isCoreRestarting(error)) && connectionVersion() === version) {
       const queued = await listQueuedMessages(id).catch(() => null);
       const found = queued?.find(row => row.id === clientMessageId);
       if (found) return { id: clientMessageId, queued: !found.inflight, message_accepted: true };

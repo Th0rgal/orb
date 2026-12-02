@@ -146,10 +146,10 @@ test("retry after a lost HTTP receipt reuses the accepted message ID",async({pag
   const state=await setup(page,true);state.releaseSlow();
   await page.getByRole("button",{name:"Queue and task review",exact:true}).click();
   const field=page.getByPlaceholder("Send follow-up");await expect(field).toBeVisible();
+  // A dropped connection is re-posted with the same message ID on its own (deploy-safe-sends.md).
   state.loseNextReply();await field.fill("accepted but reply lost");await field.press("Enter");
-  await expect(page.getByRole("alert")).toBeVisible();await expect(page.locator(".scroll .user").filter({hasText:"accepted but reply lost"})).toHaveCount(1);
-  await page.getByRole("button",{name:"Retry",exact:true}).click();await expect(field).toHaveValue("");
   await expect.poll(() => state.posts.length).toBe(2);expect(state.posts[0].client_message_id).toBe(state.posts[1].client_message_id);
+  await expect(field).toHaveValue("");await expect(page.getByText("Couldn’t send your message",{exact:true})).toHaveCount(0);
   expect(state.pending).toHaveLength(1);await expect(page.locator('.followup-queue .queue-row')).toHaveCount(1);
 });
 
