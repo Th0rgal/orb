@@ -881,6 +881,17 @@ export function isTransientNetworkError(error: unknown): boolean {
   return error instanceof TypeError && /load failed|failed to fetch|networkerror|network connection|internet connection|could not connect/i.test(error.message);
 }
 
+/** What a refusal says to a person. A proxy page (nginx's `502 Bad Gateway`
+ * while Core restarts) is markup, never shown as is. */
+export function plainErrorDetail(status: number, text: string): string {
+  if (!/^\s*<(?:!doctype|html|head|body|center|h1|title)\b/i.test(text)) return text;
+  if (GATEWAY_STATUSES.includes(status)) return CORE_UNREACHABLE_DETAIL;
+  return `The server answered ${status}. Please retry; your draft is kept.`;
+}
+const GATEWAY_STATUSES = [502, 503, 504, 522, 524];
+/** The proxy answered because Core did not (restarting, or down). */
+export const CORE_UNREACHABLE_DETAIL = "Orb is restarting or unreachable. Please retry; your draft is kept.";
+
 export function api<T>(
   path: string,
   init?: RequestInit,
@@ -1038,7 +1049,7 @@ async function sendRequestOnce<T>(
   }
   if (!res.ok) {
     const text = (await res.text().catch(() => "")).trim();
-    throw new ApiError(res.status, text);
+    throw new ApiError(res.status, plainErrorDetail(res.status, text));
   }
   if (mode === "bytes") {
     try {
@@ -2543,22 +2554,64 @@ const TURN_RUNNING_GIVE_UP_MS = 30 * 60_000;
 export const isTurnStillRunning = (error: unknown) =>
   error instanceof ApiError && error.status === 409 && error.detail.includes("REMOTE_JOB_STILL_RUNNING");
 
+/** Backoff while Core restarts (a deploy takes a few seconds), then give up. */
+export const CORE_RESTART_RETRY_MS = [500, 1000, 2000, 3000, 5000];
+export const CORE_RESTART_GIVE_UP_MS = 30_000;
+/** Core is not answering right now (its proxy answers a gateway status with
+ * its own page or nothing, or the connection was refused), or a send of this
+ * very message is still being settled (`message_outcome_uncertain`).
+ * Re-posting the same message id is safe: Core answers a repeat with the
+ * first receipt. Core's own 5xx (a refused remote dispatch) is an answer, not
+ * a restart. A dropped response body and a deadline are not here either: Core
+ * may have answered, and the caller reads the receipt back from its queue. */
+export const isCoreRestarting = (error: unknown) => {
+  if (error instanceof ApiError) {
+    if (error.status === 409) return error.detail.includes("message_outcome_uncertain");
+    return GATEWAY_STATUSES.includes(error.status) && (!error.detail || error.detail === CORE_UNREACHABLE_DETAIL);
+  }
+  return error instanceof TypeError && isTransientNetworkError(error);
+};
+export class CoreRestartError extends Error {
+  constructor(options?: ErrorOptions) {
+    super("Orb is restarting and did not answer in time. Your message was not sent; your draft is kept.", options);
+  }
+}
+
 /**
- * Older Cores refuse a follow-up with REMOTE_JOB_STILL_RUNNING while an
- * automatic resume or goal continuation runs on the node (a writer on its own
- * track). A send must never fail for that: keep re-posting the same message
- * id (idempotent) until Core queues or delivers it. The caller's optimistic
- * row stays in the queue meanwhile.
+ * A send must survive a turn that still runs and a Core restart. Older Cores
+ * refuse a follow-up with REMOTE_JOB_STILL_RUNNING while an automatic resume or
+ * goal continuation runs on the node (a writer on its own track); a deploy
+ * answers 502/503/504 for a few seconds. Keep re-posting the same message id
+ * (idempotent) until Core queues or delivers it. The caller's optimistic row
+ * stays in the queue meanwhile; `onRestarting` is told while Core is away.
  */
-export async function postWhileTurnRuns<T>(post: () => Promise<T>, cancelled: () => boolean, sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))): Promise<T> {
-  const started = Date.now();
-  for (let attempt = 0; ; attempt++) {
-    try { return await post(); }
-    catch (error) {
-      if (!isTurnStillRunning(error) || Date.now() - started > TURN_RUNNING_GIVE_UP_MS) throw error;
-      await sleep(TURN_RUNNING_RETRY_MS[Math.min(attempt, TURN_RUNNING_RETRY_MS.length - 1)]);
-      if (cancelled()) throw new Error("Connection changed. Your draft is kept.");
+export async function postWhileTurnRuns<T>(
+  post: () => Promise<T>,
+  cancelled: () => boolean,
+  sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms)),
+  onRestarting?: (restarting: boolean) => void,
+  now = () => Date.now(),
+): Promise<T> {
+  const started = now();
+  let restartStarted: number | null = null, restartAttempt = 0;
+  try {
+    for (let attempt = 0; ; attempt++) {
+      try { return await post(); }
+      catch (error) {
+        if (isCoreRestarting(error)) {
+          restartStarted ??= now();
+          if (now() - restartStarted >= CORE_RESTART_GIVE_UP_MS) throw new CoreRestartError({ cause: error });
+          onRestarting?.(true);
+          await sleep(CORE_RESTART_RETRY_MS[Math.min(restartAttempt++, CORE_RESTART_RETRY_MS.length - 1)]);
+        } else {
+          if (!isTurnStillRunning(error) || now() - started > TURN_RUNNING_GIVE_UP_MS) throw error;
+          await sleep(TURN_RUNNING_RETRY_MS[Math.min(attempt, TURN_RUNNING_RETRY_MS.length - 1)]);
+        }
+        if (cancelled()) throw new Error("Connection changed. Your draft is kept.");
+      }
     }
+  } finally {
+    if (restartStarted !== null) onRestarting?.(false);
   }
 }
 
@@ -2568,6 +2621,7 @@ export async function sendMissionMessage(
   attachments?: MissionAttachment[],
   clientMessageId: string = crypto.randomUUID(),
   knownMission?: Mission | null,
+  onRestarting?: (restarting: boolean) => void,
 ): Promise<MessageReceipt> {
   noteMissionMutated(id);
   const version = connectionVersion();
@@ -2589,7 +2643,8 @@ export async function sendMissionMessage(
   const usedKnownMission = Boolean(hasKnownContext && isWorking(knownMission!.status));
   let mission = usedKnownMission
     ? knownMission!
-    : await getMission(id, hasKnownContext ? { includeHistory: false } : undefined);
+    : await postWhileTurnRuns(() => getMission(id, hasKnownContext ? { includeHistory: false } : undefined),
+      () => connectionVersion() !== version, undefined, onRestarting);
   if (connectionVersion() !== version) throw new Error("Connection changed. Your draft is kept.");
   const reopenIfNeeded = async (cur: Mission): Promise<Mission> => {
     if (cur.status !== "acknowledged" && cur.status !== "paused") return cur;
@@ -2624,12 +2679,12 @@ export async function sendMissionMessage(
     body: JSON.stringify({ content: text, mission_id: id, queue_followup: true, client_message_id: clientMessageId, ...(continue_identity ? { continue_identity } : {}), ...(cyberAssertion ?? {}), ...(attachments?.length ? { attachments } : {}) }),
   }, `msg:${id}:${clientMessageId}`));
   try {
-    receipt = await postWhileTurnRuns(post, () => connectionVersion() !== version);
+    receipt = await postWhileTurnRuns(post, () => connectionVersion() !== version, undefined, onRestarting);
   } catch (error) {
     // If Core already accepted and queued the message before the HTTP response
     // body dropped (`Couldn't read the server response` / timeout), recover its
     // receipt from Core's durable queue without re-posting behind the user's back.
-    if ((error instanceof InvalidApiResponseError || error instanceof RequestTimeoutError) && connectionVersion() === version) {
+    if ((error instanceof InvalidApiResponseError || error instanceof RequestTimeoutError || error instanceof CoreRestartError) && connectionVersion() === version) {
       const queued = await listQueuedMessages(id).catch(() => null);
       const found = queued?.find(row => row.id === clientMessageId);
       if (found) return { id: clientMessageId, queued: !found.inflight, message_accepted: true };
@@ -2645,7 +2700,7 @@ export async function sendMissionMessage(
       if (latest && (latest.status === "acknowledged" || latest.status === "paused")) {
         mission = await reopenIfNeeded(latest);
         continue_identity = buildContinueIdentity(mission);
-        receipt = await postWhileTurnRuns(post, () => connectionVersion() !== version);
+        receipt = await postWhileTurnRuns(post, () => connectionVersion() !== version, undefined, onRestarting);
       } else {
         throw error;
       }

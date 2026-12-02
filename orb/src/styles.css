@@ -3195,6 +3195,7 @@ select.orb-select-native:disabled { cursor: default; }
 /* A saved prompt must not turn the floating composer into a second transcript. */
 .resend-status { color: var(--fg-3); font-size: 12px; margin: -12px 10px 20px; }
 .resend-status button { margin-left: 10px; text-decoration: underline; }
+.send-retry-status { color: var(--fg-3); font-size: 12px; margin: 4px 10px; }
 
 /* Coordinator wake after a background shell: a muted status line, not a user bubble. */
 .background-wake { margin: 2px 0 6px; padding: 0 10px; color: var(--fg-3); font-size: 13px; }

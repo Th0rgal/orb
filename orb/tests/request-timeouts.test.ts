@@ -65,6 +65,25 @@ it('skips blocking getMission when knownMission is active and recovers dropped r
  expect(JSON.parse(calls[0].body!).client_message_id).toBe('msg-fixed-id');
 });
 
+it('sends a follow-up once when nginx answers 502 twice while Core restarts', async () => {
+ const known: Mission = { id: 'm-deploy', status: 'active', history: [], created_at: '', updated_at: '' };
+ const posts: Array<{ key: string | undefined; body: string }> = [];
+ const page = '<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>nginx/1.30.6</center>\r\n</body>\r\n</html>';
+ vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  if (!String(input).endsWith('/api/control/message')) throw new Error(`Unexpected request: ${String(input)}`);
+  posts.push({ key: (init?.headers as Record<string, string>)['Idempotency-Key'], body: String(init?.body) });
+  if (posts.length <= 2) return new Response(page, { status: 502, headers: { 'Content-Type': 'text/html' } });
+  return Response.json({ id: 'msg-deploy', queued: true, message_accepted: true });
+ }));
+ const restarting: boolean[] = [];
+ const receipt = await sendMissionMessage('m-deploy', 'continue', undefined, 'msg-deploy', known, r => restarting.push(r));
+ expect(receipt).toEqual({ id: 'msg-deploy', queued: true, message_accepted: true });
+ expect(posts).toHaveLength(3);
+ expect(new Set(posts.map(p => p.key)).size).toBe(1);
+ expect(posts.every(p => JSON.parse(p.body).client_message_id === 'msg-deploy')).toBe(true);
+ expect(restarting).toEqual([true, true, false]);
+});
+
 it('classifies 502/503/504/522/524 and truncated JSON from getMissionEventPage as transient network errors', async () => {
  const { getMissionEventPage } = await import('../src/stream');
  const { ApiError } = await import('../src/api');
