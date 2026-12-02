@@ -82,7 +82,7 @@ Each turn on Core accounts:
 | Claude Code | `ANTHROPIC_BASE_URL=<core>`, `ANTHROPIC_AUTH_TOKEN=<token>`; model without `anthropic/`. A warm Claude started this way is never reused (its credential expires), and a later local-login turn retires it rather than reuse it. |
 | Codex | `SANDBOXED_PROXY_API_KEY=<token>`; `-c model_provider="sandboxed"` with `base_url="<core>/v1"`, `wire_api="responses"`, `env_key="SANDBOXED_PROXY_API_KEY"`; a per-mission `CODEX_HOME` under the locald state directory (`core-accounts/codex-home/<mission>`, Core uses `<root>/core-turns/codex-home/<mission>`) so `~/.codex` logins and MCP servers are not read. |
 | OpenCode | `SANDBOXED_PROXY_API_KEY=<token>`, `OPENCODE_CONFIG_CONTENT` with a `builtin` provider at `<core>/v1`; model `builtin/<key>`. |
-| Antigravity | `agy` takes no base URL, so it does not use a proxy token. Each turn asks for a grant for one account Core chooses (`POST /api/control/missions/:id/antigravity-grant`, behind `ORB_LOCAL_ANTIGRAVITY_ENABLED=1`) and runs under Core's native launcher, whose relay sends Cloud Code calls to Core; Core adds the Google token and sends the call only through that account's own VPN exit; Direct accounts are not used. See [ANTIGRAVITY.md](ANTIGRAVITY.md#local-missions-on-core-accounts). Linux only. |
+| Antigravity | `agy` takes no base URL and checks its account with Google itself, so it does not use a proxy token. Each turn gets, as a fleet node does, the chosen VPN-routed account's login (`POST /api/control/missions/:id/antigravity-grant`, behind `ORB_LOCAL_ANTIGRAVITY_ENABLED=1`), written only into the mission's private home and deleted when the turn ends, and every request goes out through that account's VPN exit via Core's account relay. **Exception to "the laptop never sees them":** the Antigravity account's short-lived access token (no refresh token) is on the computer for the length of a turn (decided 2 Dec 2026). See [ANTIGRAVITY.md](ANTIGRAVITY.md#local-missions-on-core-accounts). Linux only. |
 
 The token is a secret: it lives only in the harness process environment. It is
 never logged, written to disk, put on a command line, or quoted in an error
@@ -154,9 +154,10 @@ management catalog. Requests retain `antigravity/<model>` all the way to the
 proxy, so a Claude model selected through Google cannot consume a Claude
 subscription by accident. No Google refresh token is exported to a workspace.
 
-A mission on the user's computer can use these accounts too, through the same
-relay and a per-turn grant that does not bind the conversation to an account;
-see [ANTIGRAVITY.md](ANTIGRAVITY.md#local-missions-on-core-accounts).
+A mission on the user's computer can use these accounts too, as a VPN-routed
+fleet node does: the account's access token (not its refresh token) for one
+turn, in the mission's private home, and every request through its VPN exit; see
+[ANTIGRAVITY.md](ANTIGRAVITY.md#local-missions-on-core-accounts).
 
 For remote native missions, the worker runs `agy` in the mission workspace.
 Core discovers models on each enabled subscription using that account’s configured

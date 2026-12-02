@@ -103,18 +103,26 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
   total := total + 1
   if (← assertTrue "core_accounts_refusals_are_clear_and_never_carry_the_token" refusalsOk) then passed := passed + 1
 
-  -- Antigravity: a per-turn grant for the account Core chose, `agy` under Core's launcher with
-  -- a private home per mission; the grant only in the environment. On macOS it is refused.
-  let grant := "orb-agy-v1_fedcba9876543210"
+  -- Antigravity, as on a fleet node: the account Core chose, its login only in the mission's
+  -- private home, every request through its VPN exit, the login gone after the turn.
+  let access := "fixture-access-not-a-real-token"
+  let refresh := "fixture-refresh-not-a-real-token"
+  let proxy := "socks5h://antigravity%2Facct-b:mac@10.88.0.1:8318"
   let bodiesRef ← IO.mkRef (#[] : Array String)
   let lendAgy : CorePost := fun path body => do
     callsRef.modify (·.push path)
     bodiesRef.modify (·.push (renderCompact body))
-    return .ok (201, s!"\{\"token\":\"{grant}\",\"expires_at\":1796132591,\"account_id\":\"acct-b\",\"account_label\":\"b@example.com\",\"model\":\"gemini-4-carbon\"}".toUTF8)
+    return .ok (201, (renderCompact (.obj #[("account_id", .str "acct-b"), ("account_label", .str "b@example.com"),
+      ("model", .str "gemini-4-carbon"),
+      ("login", .obj #[("access_token", .str access), ("expires_at", .nat 1796132591000)]),
+      ("proxy_env", .obj #[("HTTPS_PROXY", .str proxy), ("ALL_PROXY", .str proxy), ("NO_PROXY", .str "127.0.0.1,localhost,::1,core.example")])])).toUTF8)
   callsRef.set #[]
   let agyBin := "/bin/sh"
-  let ag ← coreAccountsSetup lendAgy "antigravity" "gemini-4-carbon" base root "m-1" agyBin
+  let ag ← coreAccountsSetup lendAgy "antigravity" "gemini-4-carbon" base root "m-1" agyBin "f6a461a02"
   let home := s!"{root}/agy-home/m-1"
+  let loginFile := antigravityLoginFile home
+  let loginSt ← OrbBin.PosixExt.statPath loginFile.toString
+  let loginDoc := ((← (IO.FS.readFile loginFile).toBaseIO).toOption.bind (fun raw => (parseBytes raw.toUTF8).toOption))
   let homeSt ← OrbBin.PosixExt.statPath home
   let agyOk :=
     if System.Platform.isOSX then
@@ -122,104 +130,58 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
     else
       match ag with
       | .ok s =>
-        envOf s "ORB_NATIVE_ANTIGRAVITY_TOKEN" == some grant &&
-        envOf s "CLOUD_CODE_URL" == some s!"{base}/api/native/antigravity" &&
-        envOf s "ORB_NATIVE_ANTIGRAVITY_HOME" == some home &&
-        homeSt.isDir && (homeSt.mode &&& 0o077) == 0 &&
-        s.args.size == 4 && s.args[0]? == some "-I" && s.args[1]? == some "-c" &&
-        s.args[2]? == some OrbBin.HarnessProxy.antigravityRelayLauncher && s.args[3]? == some agyBin &&
-        (s.bin?.map (·.endsWith "python3")).getD false &&
-        s.account? == some "b@example.com" && s.model == some "gemini-4-carbon" &&
-        !s.args.any (fun a => (a.splitOn grant).length > 1)
+        envOf s "HOME" == some home && envOf s "XDG_RUNTIME_DIR" == some s!"{home}/.orb-runtime" &&
+        envOf s "DBUS_SESSION_BUS_ADDRESS" == some s!"unix:path={home}/.orb-runtime/no-session-bus" &&
+        envOf s "XDG_CONFIG_HOME" == some s!"{home}/.config" && envOf s "HTTPS_PROXY" == some proxy &&
+        envOf s "ALL_PROXY" == some proxy &&
+        !s.env.any (fun (_, v) => (v.splitOn access).length > 1 || (v.splitOn refresh).length > 1) &&
+        s.args.isEmpty && s.bin? == some agyBin && s.account? == some "b@example.com" &&
+        s.accountId? == some "acct-b" && s.loginHome? == some home && s.model == some "gemini-4-carbon" &&
+        homeSt.isDir && (homeSt.mode &&& 0o077) == 0 && loginSt.isReg && (loginSt.mode &&& 0o077) == 0 &&
+        ((loginDoc.map (·.fieldOrNull "token")).bind (·.fieldStr? "refresh_token")) == none &&
+        ((loginDoc.map (·.fieldOrNull "token")).bind (·.fieldStr? "access_token")) == some access
       | .error _ => false
   let agyCalls ← callsRef.get
   let agyBodies ← bodiesRef.get
   total := total + 1
-  if (← assertTrue "core_accounts_antigravity_runs_agy_under_core_launcher_with_its_grant"
+  if (← assertTrue "core_accounts_antigravity_runs_on_the_account_login_in_its_home_through_its_vpn_exit"
       (agyOk && (System.Platform.isOSX ||
         (agyCalls == #["/api/control/missions/m-1/antigravity-grant"] &&
-         agyBodies == #["{\"model\":\"gemini-4-carbon\",\"relay_protocol\":2,\"client_build\":\"\"}"])))) then passed := passed + 1
+         agyBodies == #["{\"model\":\"gemini-4-carbon\",\"relay_protocol\":3,\"client_build\":\"f6a461a02\"}"])))) then passed := passed + 1
 
-  -- Core refuses an outdated desktop by build; its message reaches the user as written.
-  let outdated ← coreAccountsSetup
-    (fakeCore 409 "{\"error\":\"local_client_outdated\",\"message\":\"Your Orb desktop is out of date (build 684693f57). Run `rebuild`, then reopen Orb.\"}")
-    "antigravity" "gemini-4-carbon" base root "m-1" agyBin "684693f57"
+  -- The lent login is gone after the turn, and a daemon restart sweeps any a crash left.
+  removeAntigravityLogin home
+  let goneAfterTurn := !(← loginFile.pathExists)
+  -- A crash leaves one behind:
+  discard <| OrbBin.PosixExt.writeAtomicPrivate0600 loginFile "{}".toUTF8
+  sweepAntigravityLogins root
   total := total + 1
-  if (← assertTrue "core_accounts_antigravity_outdated_desktop_message_is_shown_as_is" (System.Platform.isOSX ||
-      (match outdated with
-       | .error e => e == "Your Orb desktop is out of date (build 684693f57). Run `rebuild`, then reopen Orb."
-       | .ok _ => false))) then passed := passed + 1
+  if (← assertTrue "core_accounts_antigravity_login_is_removed_after_the_turn_and_on_restart"
+      (goneAfterTurn && !(← loginFile.pathExists))) then passed := passed + 1
 
-  -- Every account parked: Core's plain refusal reaches the user, without any secret.
+  -- Fail closed: no VPN route from Core, no login, or an outdated desktop; never a secret in text.
+  let noRoute ← coreAccountsSetup (fakeCore 201 (renderCompact (.obj #[("account_id", .str "a"),
+      ("login", .obj #[("access_token", .str access), ("refresh_token", .str refresh)])])))
+    "antigravity" "gemini-4-carbon" base root "m-2" agyBin
+  let noLogin ← coreAccountsSetup (fakeCore 201 "{\"account_id\":\"a\",\"proxy_env\":{\"HTTPS_PROXY\":\"socks5h://x\"}}")
+    "antigravity" "gemini-4-carbon" base root "m-2" agyBin
   let parked ← coreAccountsSetup
     (fakeCore 409 "{\"error\":\"antigravity_accounts_unavailable\",\"message\":\"Every Antigravity account Orb Core can lend is out of quota.\"}")
     "antigravity" "gemini-4-carbon" base root "m-1" agyBin
-  let wrongKind ← coreAccountsSetup (fakeCore 201 s!"\{\"token\":\"{tok}\"}") "antigravity" "gemini-4-carbon" base root "m-1" agyBin
-  let parkedOk := System.Platform.isOSX ||
-    ((match parked with
-      | .error e => (e.splitOn "out of quota").length > 1
-      | .ok _ => false) &&
-     (match wrongKind with
-      | .error e => (e.splitOn "no Antigravity grant").length > 1 && (e.splitOn tok).length == 1
-      | .ok _ => false))
+  let outdated ← coreAccountsSetup
+    (fakeCore 409 "{\"error\":\"local_client_outdated\",\"message\":\"Your Orb desktop is out of date (build 684693f57). Run `rebuild`, then reopen Orb.\"}")
+    "antigravity" "gemini-4-carbon" base root "m-1" agyBin "684693f57"
+  let errHas := fun (r : Except String OrbBin.HarnessProxy.HarnessProxySetup) (needle : String) =>
+    match r with
+    | .error e => (e.splitOn needle).length > 1 && (e.splitOn access).length == 1 && (e.splitOn refresh).length == 1
+    | .ok _ => false
   total := total + 1
-  if (← assertTrue "core_accounts_antigravity_refusal_is_plain_and_a_router_token_is_not_a_grant" parkedOk) then
-    passed := passed + 1
-
-  -- The launcher on a desktop (30 Nov, first live run): `agy` read this computer's own Google
-  -- login from the keyring over D-Bus and the relay refused it. Run the real launcher with a
-  -- desktop-like environment and a stand-in `agy` that reports what it sees and calls the relay
-  -- with a foreign token.
-  -- `include_str` is not tracked by Lake: a stale build would embed an old launcher.
-  let launcherSrc ← (IO.FS.readFile "lean/OrbBin/OrbBin/antigravity_native_launch.py").toBaseIO
-  if let .ok src := launcherSrc then
-    total := total + 1
-    if (← assertTrue "core_accounts_antigravity_launcher_matches_source"
-        (src == OrbBin.HarnessProxy.antigravityRelayLauncher)) then passed := passed + 1
-  let python? ← OrbBin.ClaudeControl.resolveHarnessBinary? "python3"
-  if let (false, some python) := (System.Platform.isOSX || System.Platform.isWindows, python?) then
-    let dir := s!"{stateDir}/agy-launcher"
-    let home := s!"{dir}/home"
-    IO.FS.createDirAll home
-    discard <| OrbBin.PosixExt.chmod home 0o700
-    let probe := s!"{dir}/agy"
-    let report := s!"{dir}/report.json"
-    IO.FS.writeFile probe (s!"#!{python}\n" ++
-      "import json, os, sys, urllib.request, urllib.error\n" ++
-      "keys = ['HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_CONFIG_HOME', 'ORB_NATIVE_ANTIGRAVITY_TOKEN']\n" ++
-      "out = {k: os.environ.get(k, '') for k in keys}\n" ++
-      "login = json.load(open(os.environ['HOME'] + '/.gemini/antigravity-cli/antigravity-oauth-token'))\n" ++
-      "out['login_is_grant'] = login['token']['access_token'].startswith('orb-agy-v1_')\n" ++
-      "req = urllib.request.Request(os.environ['CLOUD_CODE_URL'] + '/v1internal:loadCodeAssist', data=b'{}',\n" ++
-      "    headers={'Authorization': 'Bearer ya29.foreign'}, method='POST')\n" ++
-      "try:\n    urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10); out['status'] = 200\n" ++
-      "except urllib.error.HTTPError as e:\n    out['status'] = e.code; out['body'] = e.read().decode()\n" ++
-      "json.dump(out, open(sys.argv[1], 'w'))\n")
-    discard <| OrbBin.PosixExt.chmod probe 0o755
-    let ran ← IO.Process.output {
-      cmd := python, args := #["-I", "-c", OrbBin.HarnessProxy.antigravityRelayLauncher, probe, report]
-      env := #[("ORB_NATIVE_ANTIGRAVITY_TOKEN", some "orb-agy-v1_fixture-grant"),
-               ("CLOUD_CODE_URL", some "http://127.0.0.1:9/api/native/antigravity"),
-               ("ORB_NATIVE_ANTIGRAVITY_HOME", some home),
-               ("DBUS_SESSION_BUS_ADDRESS", some "unix:path=/run/user/1000/bus"),
-               ("XDG_RUNTIME_DIR", some "/run/user/1000"),
-               ("XDG_CONFIG_HOME", some "/home/someone/.config")] }
-    let seen := ((← (IO.FS.readFile report).toBaseIO).toOption.bind fun raw => (OrbBin.Json.parse raw).toOption)
-    let field := fun (k : String) => ((seen.bind (·.fieldStr? k)).getD "")
-    let launcherOk := ran.exitCode == 0 && seen.isSome &&
-      field "HOME" == home &&
-      field "XDG_RUNTIME_DIR" == s!"{home}/.orb-runtime" &&
-      field "DBUS_SESSION_BUS_ADDRESS" == s!"unix:path={home}/.orb-runtime/no-session-bus" &&
-      field "XDG_CONFIG_HOME" == s!"{home}/.config" &&
-      field "ORB_NATIVE_ANTIGRAVITY_TOKEN" == "" &&
-      (seen.bind (·.fieldBool? "login_is_grant")) == some false &&
-      (seen.bind (·.fieldNat? "status")) == some 403 &&
-      ((field "body").splitOn "orb_local_relay_refused").length > 1
-    if !launcherOk then
-      IO.eprintln s!"launcher check: exit={ran.exitCode} stderr={(ran.stderr.take 400).toString} report={(seen.map OrbBin.Json.renderCompact).getD "none"}"
-    total := total + 1
-    if (← assertTrue "core_accounts_antigravity_launcher_hides_desktop_keyring_and_names_relay_refusals" launcherOk) then
-      passed := passed + 1
+  if (← assertTrue "core_accounts_antigravity_fails_closed_and_refusals_are_plain" (System.Platform.isOSX ||
+      (errHas noRoute "no VPN route" && errHas noLogin "no Antigravity login" && errHas parked "out of quota" &&
+       (match outdated with
+        | .error e => e == "Your Orb desktop is out of date (build 684693f57). Run `rebuild`, then reopen Orb."
+        | .ok _ => false) &&
+       !(← (antigravityLoginFile s!"{root}/agy-home/m-2").pathExists)))) then passed := passed + 1
   return (passed, total)
 
 private def runR7aInteractiveToolSlotChecks (assertTrue : String → Bool → IO Bool) : IO (Nat × Nat) := do

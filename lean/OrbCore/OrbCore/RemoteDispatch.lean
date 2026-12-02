@@ -31,6 +31,7 @@ import OrbCore.ErrorClass
 import OrbCore.TelemetryAndVoice
 import OrbCore.AccountVpnPool
 import OrbCore.AccountVpnRelay
+import OrbCore.NodeLoginSync
 
 namespace OrbCore.RemoteDispatch
 
@@ -499,6 +500,26 @@ def piCatalogFor (store : CoreStore) (ownerUserId bootstrapAdminId modelKey : St
 private def embeddedPiOrbExtensionTs : String :=
   include_str "../../../pi/orb-extension/index.ts"
 
+/-- Proxy environment that sends every request of an `agy` turn (and of the commands it runs)
+    through one account's relay URL (Core's account relay over the mesh, `socks5h`), except to
+    loopback and Core's own API host. One rule for fleet nodes and missions on the user's computer. -/
+def antigravityVpnProxyEnvPairs (proxyUrl apiBase : String) : Array (String × String) :=
+  let apiHost := match parseUrl apiBase with
+    | .ok u => u.host.trimAscii.toString
+    | .error _ => ""
+  let noProxy := if apiHost.isEmpty then "127.0.0.1,localhost,::1"
+    else s!"127.0.0.1,localhost,::1,{apiHost}"
+  #[
+    ("HTTPS_PROXY", proxyUrl),
+    ("https_proxy", proxyUrl),
+    ("HTTP_PROXY", proxyUrl),
+    ("http_proxy", proxyUrl),
+    ("ALL_PROXY", proxyUrl),
+    ("all_proxy", proxyUrl),
+    ("NO_PROXY", noProxy),
+    ("no_proxy", noProxy)
+  ]
+
 /-- Resolve AirVPN SOCKS5 proxy environment variables for a native Antigravity turn.
     Returns `#[]` when the account uses Direct routing, and fails closed if an AirVPN
     preference is configured but the tunnel or mesh relay is unavailable. -/
@@ -517,21 +538,7 @@ def resolveAntigravityVpnProxyEnvs
     return .error s!"antigravity_vpn_unavailable:{e}"
   let some buildUrl := sup.vpnMeshRelayUrl? | return .error "antigravity_vpn_relay_unconfigured"
   let some proxyUrl := buildUrl "antigravity" acct | return .error "antigravity_vpn_relay_unconfigured"
-  let apiHost := match parseUrl apiBase with
-    | .ok u => u.host.trimAscii.toString
-    | .error _ => ""
-  let noProxy := if apiHost.isEmpty then "127.0.0.1,localhost,::1"
-    else s!"127.0.0.1,localhost,::1,{apiHost}"
-  return .ok #[
-    ("HTTPS_PROXY", proxyUrl),
-    ("https_proxy", proxyUrl),
-    ("HTTP_PROXY", proxyUrl),
-    ("http_proxy", proxyUrl),
-    ("ALL_PROXY", proxyUrl),
-    ("all_proxy", proxyUrl),
-    ("NO_PROXY", noProxy),
-    ("no_proxy", noProxy)
-  ]
+  return .ok (antigravityVpnProxyEnvPairs proxyUrl apiBase)
 
 /-- Provider category whose login a harness uses without Core's router
     (`Orb.LaunchAdmission.harnessVpnCategory?`). -/
@@ -785,7 +792,7 @@ def normalizeAntigravityExpiresAtMs (ts expIn : Nat) : Nat :=
 /-- Read the active admin Antigravity OAuth payload (`access_token`, `refresh_token`, `expires_at`)
     from `CLI_PROXY_AUTH_DIR` so Core can keep static admin-owned fleet nodes synchronized
     across routine OAuth token rotations without manually copying credentials. -/
-private def readAdminAntigravitySyncPayload? (boundFile : String) : IO (Option JVal) := do
+def readAdminAntigravitySyncPayload? (boundFile : String) : IO (Option JVal) := do
   if boundFile.isEmpty || !boundFile.endsWith ".json" || boundFile.contains '/' || boundFile.contains '\\' then
     return none
   let dirs ← candidateCliProxyAuthDirs
@@ -820,13 +827,8 @@ def installCoreHostAntigravityLogin (root missionId oauthFile : String) : IO (Ex
   if safeMission.isEmpty then return .error "antigravity_login_unavailable"
   let home := System.FilePath.mk root / "core-turns" / "agy-home" / safeMission
   let expiresSec := ((payload.fieldNat? "expires_at").getD 0) / 1000
-  let doc := renderCompact (.obj #[
-    ("auth_method", .str "consumer"),
-    ("token", .obj #[
-      ("access_token", .str ((payload.fieldStr? "access_token").getD "")),
-      ("token_type", .str "Bearer"),
-      ("refresh_token", .str ((payload.fieldStr? "refresh_token").getD "")),
-      ("expiry", .str (formatEpochIso8601Utc expiresSec.toUInt64))])])
+  let doc := OrbBin.HarnessProxy.antigravityLoginDocument ((payload.fieldStr? "access_token").getD "")
+    ((payload.fieldStr? "refresh_token").getD "") (formatEpochIso8601Utc expiresSec.toUInt64)
   if let .error _ ← ensurePrivateDir0700 home then return .error "antigravity_login_unavailable"
   let file := home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
   if let .error _ ← writeAtomicPrivate0600 file doc.toUTF8 then return .error "antigravity_login_unavailable"
@@ -1318,18 +1320,34 @@ def prepareRemoteHarnessCommand
     if let some oauthFile := adminDirectOauth? then
       match vpnSlot? with
       | none =>
+        -- Fail closed, as for a VPN slot: the turn runs as the account Core chose or not at all.
+        -- A node that keeps its own sign-in (`SANDBOXED_NODE_ANTIGRAVITY_LOCAL_ONLY`) answers 409;
+        -- ignoring that ran agy as the node's own login, a ToS-banned account the operator had
+        -- deleted from Core (dev, 2 Dec 2026: uruk).
         if let some payload ← readAdminAntigravitySyncPayload? oauthFile then
-          discard <| (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT" "/managed-auth/antigravity" (some payload) #[] 8000).toBaseIO
+          match ← (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT" "/managed-auth/antigravity" (some payload) #[] 8000).toBaseIO with
+          | .ok (.ok (code, _, _, _, _)) =>
+            if code == 409 then return .error "antigravity_node_keeps_own_login"
+            unless 200 ≤ code && code < 300 do return .error "antigravity_login_sync_failed"
+          | _ => return .error "antigravity_login_sync_failed"
       | some slot =>
         -- Fail closed: without its own slot on the node this account must not run at all.
         if slot.isEmpty then return .error "antigravity_vpn_login_unavailable"
         let some payload ← readAdminAntigravitySyncPayload? oauthFile
           | return .error "antigravity_vpn_login_unavailable"
-        match ← (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT"
-            s!"/managed-auth/antigravity?slot={slot}&default=false" (some payload) #[] 8000).toBaseIO with
-        | .ok (.ok (code, _, _, _, _)) =>
-          unless 200 ≤ code && code < 300 do return .error "antigravity_vpn_login_sync_failed"
-        | _ => return .error "antigravity_vpn_login_sync_failed"
+        -- Serialized per (node, slot) and retried on transient outcomes; logs carry reasons only.
+        let attempt : IO OrbCore.NodeLoginSync.Attempt := do
+          let r ← (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT"
+            s!"/managed-auth/antigravity?slot={slot}&default=false" (some payload) #[] 8000).toBaseIO
+          return OrbCore.NodeLoginSync.classify (match r with
+            | .ok (.ok (code, _, jv?, _, _)) => .ok (code, jv?)
+            | .ok (.error e) => .error e
+            | .error e => .error (toString e))
+        let log := fun (line : String) =>
+          IO.eprintln s!"[antigravity-login-sync] mission={spec.missionId} node={effNodeId} slot={slot}: {line}"
+        if let .error reason ← OrbCore.NodeLoginSync.syncWithRetry OrbCore.NodeLoginSync.loginSyncLocks
+            s!"{effNodeId}/{slot}" attempt (log := log) then
+          return .error (OrbCore.NodeLoginSync.syncFailedPrefix ++ reason)
     if !legacyAdmin && adminDirectOauth?.isNone then
       let some hub := sup.providerHub? | return .error "native_subscription_disabled"
       unless (← NativeSharedWorkspace.executionEnabled) && !sup.devMode do return .error "native_subscription_disabled"
@@ -1798,6 +1816,18 @@ def antigravityRelayParkSecs? (status : Nat) (rpc body : String) : Option UInt64
     | .error _ => none
   else none
 
+/-- How long a failed `agy` turn's error parks its account (`none`: not an account failure).
+    Google disabled it for its terms of service: a day, it fails every turn. Google wants it
+    verified (its login still looks connected): six hours. Out of quota: until the reset it
+    names, else an hour. One rule for node turns (`settleAntigravityQuotaFailover`) and turns on
+    the user's computer (`POST /api/control/missions/:id/antigravity-outcome`). -/
+def antigravityFailureParkSecs? (errText : String) : Option UInt64 :=
+  if OrbBin.ClaudeControl.isAntigravityTosBan errText then some 86400
+  else if OrbBin.ClaudeControl.isAntigravityVerificationError errText then some 21600
+  else if OrbBin.ClaudeControl.isAntigravityQuotaError errText then
+    some ((OrbBin.ClaudeControl.parseAntigravityQuotaResetSecs? errText).getD 3600)
+  else none
+
 /-- Maximum automatic Antigravity account quota failovers per user turn. -/
 def maxAntigravityQuotaFailovers : Nat := 3
 
@@ -1815,18 +1845,9 @@ def settleAntigravityQuotaFailover
     (errText? : Option String)
     (agyAcctId? agyOauthFile? : Option String) : IO (Option (String × String)) := do
   let some errText := errText? | return none
-  -- An account Google wants verified is as unusable as an exhausted one, but the node login
-  -- still looks connected. Park it the same way, for six hours, so the next turn takes another
-  -- account instead of failing on this one again.
-  -- An account Google disabled for its terms of service fails every turn: park it for a day.
+  let some resetSecs := antigravityFailureParkSecs? errText | return none
   let banned := OrbBin.ClaudeControl.isAntigravityTosBan errText
   let needsVerification := !banned && OrbBin.ClaudeControl.isAntigravityVerificationError errText
-  unless banned || needsVerification || OrbBin.ClaudeControl.isAntigravityQuotaError errText do
-    return none
-  let resetSecs :=
-    if banned then 86400
-    else if needsVerification then 21600
-    else (OrbBin.ClaudeControl.parseAntigravityQuotaResetSecs? errText).getD 3600
   let resetAt := nowSec + resetSecs
   recordAntigravityQuotaExhaustion hub? agyAcctId? agyOauthFile? nowSec resetAt
   let hydrated ← loadHydratedProviders store coreWorkDir
@@ -3790,6 +3811,19 @@ def reattachActiveRemoteJobsOnStartup
         count := count + 1
   return count + reconciled
 
+/-- Sequence of the transcript's `user_message` with this id, if one was recorded. -/
+def userMessageEventSeq? (store : CoreStore) (missionId messageId : String) : IO (Option UInt64) := do
+  let .ok rows ← execParamQuery store.missionsDb
+      ("SELECT seq FROM mission_events WHERE mission_id=?1 AND event_type='user_message' " ++
+       "AND json_valid(payload) AND json_extract(payload,'$.id')=?2 ORDER BY seq DESC LIMIT 1;")
+      #[missionId, messageId] | return none
+  if rows.size ≤ 1 then return none
+  return some (cellNat rows[1]! 0).toUInt64
+
+/-- Idempotency scope of a keyed follow-up (`POST /api/control/message`). -/
+def controlMessageReceiptScope (userId missionId : String) : String :=
+  renderCompact (.arr #[.str "control_message", .str userId, .str missionId])
+
 /-- Independent pump for remote-owned missions with a waiting follow-up and no
     live/in-flight remote job (`RUN-10`). Delivers to idle remote owners
     (`awaiting_user`, `interrupted`, `completed`) as well as `send-now` `active`
@@ -3874,8 +3908,12 @@ def tickRemoteFollowupPump
         emitMissionEventAndBroadcast store broadcastHub? mid "goal_status"
           (renderCompact (.obj #[("status", .str "active"), ("objective", .str cleanObj),
             ("iteration", .num "0"), ("reason", .str "remote_goal_started")])) nowIso
-      let evSeq ← emitMissionEventAndBroadcastSeq store broadcastHub? mid "user_message"
-        (renderCompact (.obj #[("type", .str "user_message"), ("id", .str nextMsgId), ("content", .str nextPrompt), ("source", .str "queue")])) nowIso
+      -- A message recovered after a restart is already in the transcript: never show it twice.
+      let evSeq ← match ← userMessageEventSeq? store mid nextMsgId with
+        | some seq => pure seq
+        | none =>
+          emitMissionEventAndBroadcastSeq store broadcastHub? mid "user_message"
+            (renderCompact (.obj #[("type", .str "user_message"), ("id", .str nextMsgId), ("content", .str nextPrompt), ("source", .str "queue")])) nowIso
       let seqStr := if evSeq > 0 then s!"{evSeq}" else "1"
       let committedGen ← currentMissionRunGen store mid effGen
       if committedGen != gen then
@@ -3909,6 +3947,95 @@ def tickRemoteFollowupPump
       emitMissionEventAndBroadcast store broadcastHub? mid "error"
         (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch will be retried: {e}")])) nowIso
   return pumped
+
+/-- How far back a restart looks for follow-ups it left unanswered (a stop drains for at most a minute). -/
+def recoverMessagesWindowSecs : UInt64 := 600
+
+/-- Server start only, before the first request is served: settle every keyed follow-up a
+    previous Core process reserved (`control_message` slot still `in_progress`) but never
+    answered, typically because a deploy restarted Core between recording the message and
+    dispatching its turn (2 Dec 2026).
+    - Queued before the crash: the receipt is committed; the pump delivers it.
+    - In the transcript, and a remote job started at or after it: the turn exists; commit.
+    - In the transcript of a remote mission with no turn: queue it for the pump, which
+      dispatches it exactly once without a second transcript entry, and commit `queued`.
+    - Anything else: release the key, so the client's retry runs the send again.
+    A retry with the same key then gets the committed receipt, never a second turn. Only keys
+    reserved in the `recoverMessagesWindowSecs` before this start are considered: an older open
+    key belongs to a send that already failed in front of its user. Returns the slots settled. -/
+def recoverMessagesLostToRestart
+    (store : CoreStore) (mc? : Option ManagedComputeStore)
+    (workingDir bootstrapAdminId : String) (bootSec : UInt64) : IO Nat := do
+  let bootIso := formatEpochIso8601Utc bootSec
+  let sinceIso := formatEpochIso8601Utc (bootSec - min bootSec recoverMessagesWindowSecs)
+  let .ok slots ← execParamQuery store.idempotencyDb
+      ("SELECT scope, request_key FROM idempotency_keys WHERE phase='in_progress' " ++
+       "AND scope LIKE '[\"control_message\",%' AND created_at<=?1 AND created_at>=?2;") #[bootIso, sinceIso] | return 0
+  let mut settled : Nat := 0
+  for i in [1:slots.size] do
+    let scope := cell slots[i]! 0
+    let msgId := cell slots[i]! 1
+    let parts := ((OrbBin.Json.parse scope).toOption.bind JVal.asArr?).getD #[]
+    let userId := ((parts[1]?).bind JVal.asStr?).getD ""
+    let mid := ((parts[2]?).bind JVal.asStr?).getD ""
+    if msgId.isEmpty || mid.isEmpty then
+      discard <| abortIdempotencySlot store scope msgId
+      settled := settled + 1
+      continue
+    let username := ((← getUserById? store userId).map (·.username)).getD ""
+    let receipt (queued : Bool) :=
+      s!"\{\"id\":{jsonEscape msgId},\"queued\":{if queued then "true" else "false"},\"message_accepted\":true," ++
+      s!"\"sender_user_id\":{jsonEscape userId},\"sender_username\":{jsonEscape username}}"
+    let commit (queued : Bool) : IO Unit := do
+      if let .error e ← recordOrReplayIdempotency store scope msgId 200 (receipt queued) bootIso then
+        IO.eprintln s!"[orb-core] restart recovery could not commit receipt for {mid}/{msgId}: {e}"
+    let alreadyQueued ← match ← execParamQuery store.missionsDb
+        "SELECT 1 FROM queue_item_receipts WHERE message_id=?1 AND mission_id=?2 LIMIT 1;" #[msgId, mid] with
+      | .ok rows => pure (decide (rows.size > 1))
+      | .error _ => pure false
+    if alreadyQueued then
+      commit true
+      settled := settled + 1
+      continue
+    let .ok evRows ← execParamQuery store.missionsDb
+        ("SELECT COALESCE(json_extract(payload,'$.content'),''), created_at FROM mission_events " ++
+         "WHERE mission_id=?1 AND event_type='user_message' AND json_valid(payload) AND json_extract(payload,'$.id')=?2 " ++
+         "ORDER BY seq DESC LIMIT 1;") #[mid, msgId] | continue
+    let m? ← getMission? store mid
+    let some m := m?.filter (fun _ => evRows.size > 1)
+      | discard <| abortIdempotencySlot store scope msgId
+        settled := settled + 1
+        continue
+    let content := cell evRows[1]! 0
+    let recordedAt := cell evRows[1]! 1
+    let turnStarted ← match ← execParamQuery store.missionsDb
+        "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND created_at>=?2 LIMIT 1;" #[mid, recordedAt] with
+      | .ok rows => pure (decide (rows.size > 1))
+      | .error _ => pure true
+    if turnStarted then
+      commit false
+      settled := settled + 1
+      continue
+    if m.placementKind == "client" || m.placementKind == "local" || (← resolveMissionRemoteNode? store mc? mid).isNone then
+      -- Core-host and client turns are not pumped: the client's retry delivers it.
+      discard <| abortIdempotencySlot store scope msgId
+      settled := settled + 1
+      continue
+    -- Deliver exactly what the original send would have: the prompt plus its skill directive.
+    let project? := if m.project.isEmpty then none
+      else some ((unscopeProjectSlugForOwner m.ownerUserId bootstrapAdminId m.project).getD m.project)
+    let delivered ← match ← OrbCore.Skills.selectDelivered workingDir project? m.backend content store.rootDir m.ownerUserId bootstrapAdminId with
+      | .ok sel => pure (if sel.isEmpty then content else OrbCore.Skills.withDirective content sel)
+      | .error _ => pure content
+    match ← enqueueStructuredFollowup store "core" msgId mid delivered "restart_recovery" bootIso with
+    | .ok _ =>
+      commit true
+      IO.eprintln s!"[orb-core] queued follow-up {mid}/{msgId} that a restart left undispatched"
+    | .error e =>
+      IO.eprintln s!"[orb-core] restart recovery could not queue {mid}/{msgId}: {e}"
+      discard <| abortIdempotencySlot store scope msgId
+    settled := settled + 1
+  return settled
 
 /-! ## Legacy `automations` Migration & Background Wakeup Continuation Scheduler -/
 
@@ -4304,6 +4431,7 @@ def tickContinuationScheduler
 
             let mut launchedOk := false
             let mut goalDispatchError := "remote_goal_node_missing"
+            let mut transientErr? : Option String := none
             match ← resolveMissionRemoteNode? store mc? mid with
             | some targetNode =>
               let spec : RemoteTurnSpec := {
@@ -4337,8 +4465,13 @@ def tickContinuationScheduler
                   dispErr == "remote_launch_intent_failed:wakeup_claim_fenced" ||
                   dispErr == "remote_goal_dispatch_fenced"
                 if !fencedRemote then
-                  emitMissionEventAndBroadcast store broadcastHub? mid "error"
-                    (renderCompact (.obj #[("message", .str s!"Wakeup dispatch failed: {dispErr}")])) nowIso
+                  -- A transient failure of a re-armable wake-up is retried quietly (checked after
+                  -- the claim settles below); everything else is shown at once.
+                  if reason != "remote_goal" && OrbCore.NodeLoginSync.transientDispatchError dispErr then
+                    transientErr? := some dispErr
+                  else
+                    emitMissionEventAndBroadcast store broadcastHub? mid "error"
+                      (renderCompact (.obj #[("message", .str s!"Wakeup dispatch failed: {dispErr}")])) nowIso
             | none =>
               if let some launchLocal := (if reason == "remote_goal" then none else localFallbackLaunch?) then
                 let ok ← launchLocal mr effPrompt resumeSid? claim
@@ -4380,6 +4513,16 @@ def tickContinuationScheduler
                 -- A bound remote attempt is settled by the submitter or by
                 -- reconciliation, never by the scheduler's transport result.
                 settleWakeupClaimUnlocked store claim "" launchedOk 0 nowSec
+              if let some dispErr := transientErr? then
+                let rearmed : Bool ← match ← execParamQuery store.missionsDb
+                    "SELECT 1 FROM mission_continuations WHERE id=?1 AND phase=1 LIMIT 1;" #[cid] with
+                  | .ok rows => pure (rows.size > 1)
+                  | .error _ => pure false
+                if rearmed then
+                  IO.eprintln s!"[wakeup] mission={mid} continuation={cid}: dispatch failed transiently ({dispErr}); re-armed"
+                else
+                  emitMissionEventAndBroadcast store broadcastHub? mid "error"
+                    (renderCompact (.obj #[("message", .str s!"Wakeup dispatch failed: {dispErr}")])) nowIso
           | _ => pure ()
       else
         discard <| execParamQuery store.missionsDb

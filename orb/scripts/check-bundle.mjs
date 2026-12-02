@@ -7,10 +7,12 @@ import { verifyBundleBudget } from "../src/clientCore.ts";
 // optimistic rows out of the sidebar cache (docs/specs/client-persistence.md, #2362).
 // 1153 (master sat at 1151): +1.1 kB for the transcript keeping a failed turn's account action
 // (docs/spec-cards/account-verification-action.md, #2382); its buttons and URL load lazily.
-// 1155 (master sat at 1153): +1.8 kB for renewing the Core session on a 401 instead of signing
+// 1154 (master sat at 1153): +0.4 kB for a send that waits out a Core restart with the same key
+// and never shows a proxy page (docs/operations/deploy-safe-sends.md, #2407).
+// 1156 (master sat at 1154): +1.8 kB for renewing the Core session on a 401 instead of signing
 // out, and keeping URL and username when it expires (docs/specs/session-refresh.md, #2394);
 // the renewal itself, its timer and token parsing load lazily (sessionRenewal.ts).
-const BUDGET_KB = 1155;
+const BUDGET_KB = 1156;
 const BUDGET_BYTES = BUDGET_KB * 1024;
 const LAZY = ["katex", "mermaid", "pdfjs-dist", "cytoscape"];
 const dist = path.resolve(process.argv[2] ?? "dist");

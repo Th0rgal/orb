@@ -647,6 +647,28 @@ private def nativeJobFile (rt : NodeRuntime) (jid : String) (req : HttpRequest) 
   | .error _ => return textResp 400 "native_file_unavailable"
   | .ok result => return jsonResp 200 result
 
+/-- `PUT /managed-auth/antigravity[?slot=<slot>&default=false]`. Runs outside `Std.Mutex NodeRuntime`
+    in the concurrent server; writers serialize on `antigravityAuthWriteLock` and an identical payload
+    is a 200 no-op. Every failure is a JSON body with a stable `error` code Core can log
+    (`bad_request`, `managed_auth_local_only`, `write_failed`); the credential is never echoed. -/
+def antigravityAuthPutResponse (ma : ManagedAuthConfig) (req : HttpRequest) : IO HttpResponse := do
+  let fail (status : Nat) (code msg : String) : HttpResponse :=
+    jsonResp status (.obj #[("error", .str code), ("message", .str msg)])
+  let some bodyStr := String.fromUTF8? req.body
+    | return fail 400 "bad_request" "invalid UTF-8 body"
+  let .ok jv := OrbBin.Json.parse bodyStr
+    | return fail 400 "bad_request" "invalid JSON body"
+  let updateDefault := match req.query? "default" with
+    | some "false" | some "0" => false
+    | _ => true
+  match ← installAntigravityAuth ma (req.query? "slot") updateDefault jv with
+  | .ok res => return jsonResp 200 res
+  | .error msg =>
+    if msg.startsWith "conflict:" then return fail 409 "managed_auth_local_only" (msg.drop 9).toString
+    if msg.startsWith "bad_request:" then return fail 400 "bad_request" (msg.drop 12).toString
+    IO.eprintln s!"[managed-auth] antigravity login write failed: {msg}"
+    return fail 500 "write_failed" "The Antigravity login could not be written on this node"
+
 /-- Core route dispatcher over `NodeRuntime` returning `(updatedRuntime, response, pendingLaunches, steerWatchers)`
     so `handleRequestConcurrent` runs blocking checkout preparation and tool-steer watchers outside `Std.Mutex`. -/
 def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
@@ -1125,20 +1147,7 @@ def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
     | .ok res => return (rt, jsonResp 200 res, preLaunches, #[])
     | .error msg => return (rt, textResp 409 msg, preLaunches, #[])
   | "PUT", ["managed-auth", "antigravity"] =>
-    let some bodyStr := String.fromUTF8? req.body
-      | return (rt, textResp 400 "invalid UTF-8 body", preLaunches, #[])
-    let .ok jv := OrbBin.Json.parse bodyStr
-      | return (rt, textResp 400 "invalid JSON body", preLaunches, #[])
-    let slot? := req.query? "slot"
-    let updateDefault := match req.query? "default" with
-      | some "false" | some "0" => false
-      | _ => true
-    match ← installAntigravityAuth rt.cfg.managedAuth slot? updateDefault jv with
-    | .ok res => return (rt, jsonResp 200 res, preLaunches, #[])
-    | .error msg =>
-      if msg.startsWith "conflict:" then return (rt, textResp 409 (msg.drop 9).toString, preLaunches, #[])
-      else if msg.startsWith "bad_request:" then return (rt, textResp 400 (msg.drop 12).toString, preLaunches, #[])
-      else return (rt, textResp 500 msg, preLaunches, #[])
+    return (rt, ← antigravityAuthPutResponse rt.cfg.managedAuth req, preLaunches, #[])
   | "GET", ["antigravity", "models"] =>
     match ← discoverAntigravityModels rt.cfg.managedAuth (req.query? "slot") with
     | .ok res => return (rt, jsonResp 200 res, preLaunches, #[])
@@ -1624,6 +1633,16 @@ def handleRequestConcurrent
       match ← discoverAntigravityModels ma (req.query? "slot") with
       | .ok res => return jsonResp 200 res
       | .error (code, msg) => return textResp code msg
+  else if req.method == "PUT" && segs == ["managed-auth", "antigravity"] then
+    -- Outside the runtime lock: a login write never queues behind job launches or reaping.
+    let maCheck ← mtx.atomically do
+      let rt ← get
+      if !verifyBearerHeader (req.header? "authorization") rt.cfg.token rt.cfg.tokenPrevious? then
+        return Except.error (textResp 401 "invalid node token")
+      return Except.ok rt.cfg.managedAuth
+    match maCheck with
+    | .error errResp => return errResp
+    | .ok ma => antigravityAuthPutResponse ma req
   else if req.method == "POST" && segs == ["project-context", "prepare"] then
     let authCheck ← mtx.atomically do
       let rt ← get
@@ -2141,7 +2160,12 @@ def runServerLoop (rtInit : NodeRuntime) (dialCred? : Option OrbNode.Dial.DialCr
               else
                 pure ()
             | .ok req =>
-              let resp ← handleRequestConcurrent mtx transferMtx req (some coreUrlRef) (some cordonedRef)
+              -- A handler exception answers 500 and is logged; it never drops the connection unanswered.
+              let resp ← match ← (handleRequestConcurrent mtx transferMtx req (some coreUrlRef) (some cordonedRef)).toBaseIO with
+                | .ok r => pure r
+                | .error e => do
+                  IO.eprintln s!"[http] {req.method} {req.path} raised: {e}"
+                  pure (jsonResp 500 (.obj #[("error", .str "internal_error")]))
               sendHttpResponse cfd resp
           finally
             OrbNode.Posix.fdClose cfd

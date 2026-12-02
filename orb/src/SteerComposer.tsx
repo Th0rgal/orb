@@ -20,7 +20,7 @@ export function SteerComposer(p: { missionId: string | null; disabled?: boolean;
       const mission = await getMission(missionId, { fresh: true, includeHistory: false });
       if (disposed || version !== connectionVersion() || p.missionId !== missionId) throw new Error("Controller changed. Your draft is kept.");
       if (isClientPlacement(mission)) throw new Error("Open this mission on the computer that started it to send your message. Your draft is kept.");
-      const receipt = await sendMissionMessage(missionId, body, undefined, attempt.id, mission);
+      const receipt = await sendMissionMessage(missionId, body, undefined, attempt.id, mission, () => {});
       if (receipt.replacement && version === connectionVersion()) await onReplacement(receipt.replacement.id, missionId);
       if (disposed) return;
       setText(""); attempt = undefined;

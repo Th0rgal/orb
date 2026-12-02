@@ -2089,8 +2089,10 @@ def commitsBehindInHistory (history clientSha : String) : Option Nat :=
   let shas := (history.splitOn "\n").map (·.trimAscii.toString.toLower) |>.filter (!·.isEmpty)
   shas.findIdx? (·.startsWith clientSha)
 
-/-- `POST /api/control/missions/:id/antigravity-grant` (`{"model": …}`): a grant for one
-    Antigravity turn of the caller's own mission placed on their computer. The account is the one
+/-- `POST /api/control/missions/:id/antigravity-grant` (`{"model", "relay_protocol",
+    "client_build"}`): the account for one Antigravity turn of the caller's own mission placed on
+    their computer, as a fleet node gets it: the account's login (`login`) and the proxy
+    environment that sends every request through its VPN exit (`proxy_env`). The account is the one
     `Orb.LaunchAdmission.antigravityClientRoute` picks among the VPN-routed Antigravity accounts
     the caller may use (`chooseAccountDetailed`, the rule Core's own and node turns follow). Refusals are `409`
     with an `error` code and a plain `message`: no account, every account out of quota, parked
@@ -2160,17 +2162,62 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
       | _ => ""
     let some hp := hydrated.find? (fun (h : HydratedProvider) => h.id == chosen)
       | return (refuse 409 "no_antigravity_account" "Orb Core has no Antigravity account you can use.")
-    let expires := now + 86400
-    match ← mintLocalAntigravityGrant st.store mid caller.userId hp.id model now expires with
-    | .error _ => return refuse 500 "native_grant_unavailable" "Orb Core could not issue an Antigravity grant."
-    | .ok token =>
-      let label :=
-        if isAdmin || providerAddedBy hp caller.userId then
-          (if hp.accountEmail.isEmpty then hp.name else hp.accountEmail)
-        else "Shared Antigravity account"
-      return (201, renderCompact (.obj #[
-        ("mission_id", .str mid), ("token", .str token), ("expires_at", JVal.uint64 expires),
-        ("account_id", .str hp.id), ("account_label", .str label), ("model", .str model)]))
+    -- As for a fleet node: the account's own login (`readAdminAntigravitySyncPayload?`, what a
+    -- node's account slot receives) and its VPN exit through Core's account relay over the mesh
+    -- (`antigravityVpnProxyEnvPairs`). The exit was allocated by the choice above.
+    let some payload ← OrbCore.RemoteDispatch.readAdminAntigravitySyncPayload? hp.boundOauthFile
+      | return (refuse 409 "antigravity_login_unavailable"
+          "Orb Core could not read this Antigravity account's login. Reconnect it in Inference, or use Local login.")
+    -- Only the short-lived access token leaves Core (the CLI accepts a login without a refresh
+    -- token, checked with agy 1.5.13 on 2 Dec 2026). A turn runs at most as long as it lasts, so a
+    -- token about to expire is not lent: Core's sidecar renews it shortly.
+    let expiresAtSec := ((payload.fieldNat? "expires_at").getD 0) / 1000
+    if expiresAtSec < now.toNat + 900 then
+      return (refuse 503 "antigravity_login_expiring"
+        "This Antigravity account's access is being renewed. Try again in a few minutes.")
+    let login := JVal.obj #[("access_token", .str ((payload.fieldStr? "access_token").getD "")),
+      ("expires_at", .nat (expiresAtSec * 1000))]
+    let some proxyUrl := (st.remoteSup?.bind (·.vpnMeshRelayUrl?)).bind (fun build => build "antigravity" hp.id)
+      | return (refuse 503 "antigravity_vpn_relay_unconfigured"
+          "Orb Core's account VPN relay is not configured, so it cannot lend an Antigravity account to your computer.")
+    let host := ((lookupHeaderCI req.headers "host").getD "").trimAscii.toString
+    let proxyEnv := OrbCore.RemoteDispatch.antigravityVpnProxyEnvPairs proxyUrl
+      (if host.isEmpty then "" else s!"https://{host}")
+    let label :=
+      if isAdmin || providerAddedBy hp caller.userId then
+        (if hp.accountEmail.isEmpty then hp.name else hp.accountEmail)
+      else "Shared Antigravity account"
+    return (201, renderCompact (.obj #[
+      ("mission_id", .str mid), ("account_id", .str hp.id), ("account_label", .str label),
+      ("model", .str model), ("login", login),
+      ("proxy_env", .obj (proxyEnv.map fun (k, v) => (k, JVal.str v)))]))
+
+/-- `POST /api/control/missions/:id/antigravity-outcome` (`{"account_id", "error"}`): a turn on
+    the user's computer failed on its Antigravity account. The CLI talks to Google through the
+    account's VPN exit, so Core does not see Google's answer; the computer reports the CLI's
+    error and Core parks the account by the rule node turns follow
+    (`RemoteDispatch.antigravityFailureParkSecs?`), so the next turn's choice passes it over. -/
+private def recordLocalAntigravityOutcome (st : CoreAppState) (caller : CallerPrincipal) (mid : String)
+    (req : HttpRequest) (now : UInt64) : IO (Nat × String) := do
+  let refuse := fun (status : Nat) (code : String) => (status, renderCompact (.obj #[("error", .str code)]))
+  unless st.cfg.localAntigravityEnabled && !st.cfg.devMode do return refuse 403 "local_antigravity_disabled"
+  if let some (code, body) ← authorizeMissionOp st caller mid true then return (code, body)
+  let some mission ← getMission? st.store mid | return refuse 404 "mission_not_found"
+  if caller.disabled || mission.ownerUserId != caller.userId then return refuse 403 "owner_required"
+  if mission.placementKind != "client" || mission.backend != "antigravity" then
+    return refuse 409 "not_local_antigravity_mission"
+  let body := (OrbBin.Json.parseBytes req.bodySlice.toByteArray).toOption.getD (.obj #[])
+  let account := ((body.fieldStr? "account_id").getD "").trimAscii.toString
+  let errText := (((body.fieldStr? "error").getD "").take 4000).toString
+  let some hp := (← loadHydratedProviders st.store st.cfg.workingDir).find? fun h =>
+      h.id == account && h.providerType == "antigravity"
+    | return refuse 404 "account_not_found"
+  match OrbCore.RemoteDispatch.antigravityFailureParkSecs? errText with
+  | none => return (200, "{\"parked\":false}")
+  | some secs =>
+    OrbCore.RemoteDispatch.recordAntigravityQuotaExhaustion st.providerHub? (some hp.id) (some hp.boundOauthFile)
+      now (now + secs)
+    return (200, renderCompact (.obj #[("parked", .bool true), ("until", JVal.uint64 (now + secs))]))
 
 /-- Only native Cloud Code requests carrying this job's opaque bearer can use
     the subscription. Google owns model execution and policy responses. -/
@@ -2179,13 +2226,7 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
   let deny := fun (status : Nat) (code : String) =>
     jsonResponse status (renderCompact (.obj #[("error", .str code)]))
   let token := (extractBearerToken? req.headers now).getD ""
-  -- A node job's grant, or a local mission's (each only while its own setting is on).
-  let native? ← if st.cfg.nativeSubscriptionEnabled then resolveNativeAntigravityToken? st.store token now
-    else pure none
-  let grant? ← match native? with
-    | some g => pure (some g)
-    | none => if st.cfg.localAntigravityEnabled then resolveLocalAntigravityGrant? st.store token now else pure none
-  let some grant := grant? | return deny 401 "invalid_native_grant"
+  let some grant ← resolveNativeAntigravityToken? st.store token now | return deny 401 "invalid_native_grant"
   let some mission ← getMission? st.store grant.mission | return deny 403 "native_mission_unavailable"
   let some owner ← getUserById? st.store grant.owner | return deny 403 "native_owner_unavailable"
   if owner.disabled || mission.ownerUserId != grant.owner || mission.backend != "antigravity" then
@@ -2221,8 +2262,6 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
     if let some denied ← proxySpendDenial? st owner (currentUtcDay now) then return jsonResponse 429 denied
   let some resolve := hub.resolveTransport? | return deny 503 "native_transport_unavailable"
   let .ok port? ← resolve hp.providerType hp.id | return deny 503 "native_transport_unavailable"
-  -- A local mission's call leaves only through its account's VPN exit, never Core's own address.
-  if native?.isNone && !(port?.any (· != 0)) then return deny 503 "native_vpn_route_required"
   let mut headers := #[("Authorization", "Bearer " ++ hp.oauthToken), ("Content-Type", "application/json")]
   for key in #["accept", "user-agent", "x-goog-api-client", "x-client-version"] do
     if let some value := lookupHeaderCI req.headers key then headers := headers.push (key, value)
@@ -4916,8 +4955,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     return .ok (mkJson 200 (renderCompact (.obj #[("expires", .str (cell row 0)), ("route_generation", .str (cell row 1))])))
 
   if cleanPath.startsWith "/api/native/antigravity/v1internal:" then
-    unless (st.cfg.nativeSubscriptionEnabled || st.cfg.localAntigravityEnabled) && !st.cfg.devMode do
-      return .ok (mkJson 404 "{}")
+    unless st.cfg.nativeSubscriptionEnabled && !st.cfg.devMode do return .ok (mkJson 404 "{}")
     return .ok (← handleNativeAntigravity st req rawTarget nowEpochSec)
 
   -- 1. Public Health Endpoint (`GET /api/health`)
@@ -7085,6 +7123,11 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     if req.method == "POST" then
       let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
       let (code, body) ← issueLocalAntigravityGrant st caller mid req nowEpochSec
+      return .ok (mkJson code body)
+  if let some params := matchRoutePattern? "/api/control/missions/:id/antigravity-outcome" rawTarget then
+    if req.method == "POST" then
+      let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
+      let (code, body) ← recordLocalAntigravityOutcome st caller mid req nowEpochSec
       return .ok (mkJson code body)
 
   -- Mission Messages & Files (`GET /api/control/missions/:id/messages`, `/files`; `/events` handled by cursor-paginated `X-Orb-Events-Protocol: 1` below)
@@ -9325,7 +9368,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     let mut localRefused := false
     -- Reserve before enqueue, append or spawn. Never release an uncertain claim
     -- once dispatch begins. The authorized retry gets the original receipt.
-    let receiptScope := renderCompact (.arr #[.str "control_message", .str caller.userId, .str (mid?.getD "")])
+    let receiptScope := controlMessageReceiptScope caller.userId (mid?.getD "")
     let keyed := mid?.isSome && (bodyJv.fieldStr? "client_message_id").any (!·.isEmpty)
     if keyed then
       match ← claimIdempotencySlot st.store receiptScope msgId nowIso with
@@ -11174,6 +11217,30 @@ def runSyncWebSocketSessionLoop
     if let some t ← activeWriterRef.get then
       let _ := t.get
 
+/-- Writes Core is answering right now. On `SIGTERM` the server stops accepting and waits for
+    these before it closes its stores: a follow-up recorded but not yet dispatched when a deploy
+    restarted Core was half-accepted (2 Dec 2026). Reads, streams and the model proxy (`/v1/`)
+    are not counted. -/
+initialize inFlightWrites : IO.Ref Nat ← IO.mkRef 0
+
+/-- Answer one request; an API write is counted in `inFlightWrites` until it is answered. -/
+def dispatchCountingWrites (st : CoreAppState) (req : HttpRequest) (nowSec : UInt64) :
+    IO (Except ByteArray CoreHttpResponse) := do
+  if req.method == "GET" || req.method == "HEAD" || req.method == "OPTIONS" || !req.path.startsWith "/api/" then
+    return ← dispatchCoreRequest st req nowSec
+  inFlightWrites.modify (· + 1)
+  try
+    dispatchCoreRequest st req nowSec
+  finally
+    inFlightWrites.modify (· - 1)
+
+/-- Wait, bounded, until every counted write was answered. Returns how many were still open. -/
+def awaitInFlightWrites (maxWaitMs : Nat) : IO Nat := do
+  let deadline := (← IO.monoMsNow) + maxWaitMs
+  while (← inFlightWrites.get) > 0 && (← IO.monoMsNow) < deadline do
+    IO.sleep 50
+  inFlightWrites.get
+
 /-- Serve an accepted TCP connection on `cfd`, supporting bounded HTTP/1.1 keep-alive reuse
     when `allowKeepAlive == true` and RFC 6455 WebSocket upgrade (`/api/control/sync` et al.). -/
 def handleClientConn (st : CoreAppState) (cfd : Fd) (allowKeepAlive : Bool := false)
@@ -11196,7 +11263,7 @@ def handleClientConn (st : CoreAppState) (cfd : Fd) (allowKeepAlive : Bool := fa
       carryBuf := leftover
       reqCount := reqCount + 1
       let nowSec ← coreEpochSec
-      match ← dispatchCoreRequest st req nowSec with
+      match ← dispatchCountingWrites st req nowSec with
       | .ok httpResp =>
         let wantKeep :=
           allowKeepAlive &&
@@ -11437,6 +11504,11 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
     let lostTurns ← interruptTurnsLostToRestart store.missionsDb
     if lostTurns > 0 then
       IO.eprintln s!"[sandboxed-sh] {lostTurns} mission turn(s) lost to the restart marked interrupted"
+    -- A follow-up recorded just before the restart (a deploy) still gets its turn, once.
+    let lostMessages ← recoverMessagesLostToRestart store (some managedStore) cfg.workingDir appState.bootstrapAdminId
+      (← coreEpochSec)
+    if lostMessages > 0 then
+      IO.eprintln s!"[sandboxed-sh] settled {lostMessages} follow-up(s) a restart left unanswered"
     -- Bridge all persisted `appendMissionEvent` rows onto `BroadcastHub` with exact SQLite `seq` (`RUN-05`).
     let unsubSseBridge ← attachSseEventBridge store broadcastHub
     -- Event-driven Core scope teardown listener (`RUN-03`): when a mission transitions to a
@@ -11593,6 +11665,14 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
         served := served + 1
     if !notifySock.isEmpty then
       discard <| sdNotifyRaw notifySock "STOPPING=1\n"
+    -- Refuse new connections at once (the proxy answers 502 and clients re-post with the same
+    -- key), then let every write already accepted finish: its user_message and its dispatch
+    -- land together, never half (2 Dec 2026). The bound stays far below `TimeoutStopSec`.
+    discard <| closeFd listenFd
+    if maxRequests?.isNone then
+      let stillOpen ← awaitInFlightWrites 60000
+      if stillOpen > 0 then
+        IO.eprintln s!"[sandboxed-sh] {stillOpen} write request(s) still running at shutdown; restart recovery settles them"
     -- Bounded graceful drain of local/warm harnesses and final telemetry flush (`RUN-01`, `RUN-12`).
     let drainedLocal ← drainLocalHarnessRunsOnShutdown appState
     if drainedLocal > 0 then
@@ -11600,7 +11680,6 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
     discard <| drainTelemetryBatches telemetrySink (← coreEpochSec) 3
     unsubScopeListener
     unsubSseBridge
-    discard <| closeFd listenFd
     stopMacTetherRuntime macTetherRt
     if let some listener := vpnRelay? then listener.stop
     AccountVpnPool.shutdown vpnPool

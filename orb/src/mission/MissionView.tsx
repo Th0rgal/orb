@@ -665,6 +665,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const [error, setError] = createSignal<string | null>(null);
   const [queueError, setQueueError] = createSignal<string | null>(cached?.queueError ?? null);
   const [sendError, setSendError] = createSignal<string | null>(null);
+  // Core answers 502/503 for a few seconds while a deploy restarts it; the send retries meanwhile.
+  const [coreRestarting, setCoreRestarting] = createSignal(false);
   const [checkpoints, setCheckpoints] = createSignal<CheckpointMeta[]>([]);
   const [pendingCheckpointRevert, setPendingCheckpointRevert] = createSignal<CheckpointMeta | null>(null);
   const [revertingCheckpoint, setRevertingCheckpoint] = createSignal(false);
@@ -1615,7 +1617,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     try {
       const sent = imagePrompt(text, await stageRemoteImages(images, mission()), images);
       if (staleMission() || p.id !== targetMissionId) throw new Error("Conversation changed. Your draft is kept.");
-      const result = await sendMissionMessage(targetMissionId, sent, attachments, explicitId ?? retryMessage.id, mission());
+      const result = await sendMissionMessage(targetMissionId, sent, attachments, explicitId ?? retryMessage.id, mission(), setCoreRestarting);
       retryMessage = null;
       if (staleMission()) return true;
       if (result.replacement) {
@@ -2106,6 +2108,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               );
             })()}
           </Show>
+          <Show when={coreRestarting()}><div class="send-retry-status" role="status">Orb is restarting, retrying…</div></Show>
           <ErrorToast error={sendError()} title="Couldn’t send your message" onDismiss={() => setSendError(null)}
             action={optimistic() ? { label: "Retry", run: () => { const draft = optimistic(); if (draft?.retry) draft.retry(); else if (draft) void sendMsg(draft.text, draft.images, followAttach(), draft.id); } } : undefined} />
           <ErrorToast error={error() || queueError()} title="Couldn’t load the conversation" action={{ label: "Retry", run: () => { setError(null); setQueueError(null); return Promise.all([refresh(true), resync(true)]); } }} onDismiss={() => { setError(null); setQueueError(null); }} />

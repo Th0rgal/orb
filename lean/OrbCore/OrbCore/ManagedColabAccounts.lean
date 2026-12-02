@@ -107,6 +107,13 @@ private def loadUsage (mc : ManagedComputeStore) (sinceSec : UInt64) : IO (Array
   return usageByAccount ((rows.extract 1 rows.size).map fun r =>
     (cell r 0, (cell r 1).toNat?.getD 0, (cell r 2).toNat?.getD 9))
 
+/-- After a pool change, availability must be read again, but the last
+    accelerator listing still says each account's tier: mark the cache stale
+    (stamp 0) instead of emptying it. -/
+def staleKeepingTiers (entry : Option (Nat × JVal × Option JVal × Option JVal)) :
+    Option (Nat × JVal × Option JVal × Option JVal) :=
+  entry.map fun (_, accounts, notebooks, accelerators) => (0, accounts, notebooks, accelerators)
+
 /-- Admin-only routes under `/api/managed-machines/providers/colab/accounts`. -/
 def handle? (mc : ManagedComputeStore) (dataRoot method : String) (rest : List String)
     (body : JVal) (nowSec : UInt64) (cache : ColabAvailabilityCache := colabAvailabilityCache) :
@@ -142,7 +149,7 @@ def handle? (mc : ManagedComputeStore) (dataRoot method : String) (rest : List S
     match ← httpTransport origin key { method := "GET", path := s!"/auth/callback?code={code}&state={state}", timeoutMs := 30000 } with
     | .ok (status, _) => if status ≥ 300 then return err 400 "colab_login_rejected"
     | .error e => if e.status != 200 then return err (if e.status == 0 then 503 else 400) "colab_login_rejected"
-    cache.set none
+    cache.modify staleKeepingTiers
     listing
   | "POST", [action] =>
     if emailArg.isEmpty && action != "order" then return err 400 "email_required"
@@ -167,7 +174,7 @@ def handle? (mc : ManagedComputeStore) (dataRoot method : String) (rest : List S
       return err (if e.status == 404 then 501 else 503)
         (if e.status == 404 then "colab_api_update_required" else "colab_api_unavailable")
     | .ok _ =>
-      cache.set none
+      cache.modify staleKeepingTiers
       listing
   | _, _ => return err 404 "not_found"
 

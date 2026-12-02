@@ -2254,6 +2254,11 @@ class OrbCore private constructor(context: Context) {
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
+
+    /** A follow-up is being re-posted while Core restarts (a deploy). */
+    private val _coreRestarting = MutableStateFlow(false)
+    val coreRestarting: StateFlow<Boolean> = _coreRestarting.asStateFlow()
+
     private val _hasLoadedSuccessfully = MutableStateFlow(false)
     val hasLoadedSuccessfully: StateFlow<Boolean> = _hasLoadedSuccessfully.asStateFlow()
 
@@ -3031,7 +3036,9 @@ class OrbCore private constructor(context: Context) {
         /** Exact JSON text to send (device-signed requests hash these bytes). */
         rawBody: String? = null,
         explicitBaseURL: String? = null,
-        explicitToken: String? = null
+        explicitToken: String? = null,
+        /** Re-post a follow-up while Core restarts (`OrbSendRetry`); off for the inner attempts. */
+        retryWhileRestarting: Boolean = true
     ): Any? = withContext(Dispatchers.IO) {
         val upperMethod = method.uppercase()
         val effectiveHeaders = LinkedHashMap<String, String>(headers)
@@ -3039,6 +3046,13 @@ class OrbCore private constructor(context: Context) {
             OrbConnection.shouldAttachIdempotencyKey(upperMethod, path)
         ) {
             effectiveHeaders["Idempotency-Key"] = UUID.randomUUID().toString()
+        }
+        // Every attempt carries the same body and Idempotency-Key, so Core answers a repeat with the first receipt.
+        if (retryWhileRestarting && upperMethod == "POST" && path == "/api/control/message") {
+            return@withContext OrbSendRetry.untilCoreAnswers(onRestarting = { _coreRestarting.value = it }) {
+                request(path, method, body, effectiveHeaders, allowAuthRetry, rawBody, explicitBaseURL, explicitToken,
+                    retryWhileRestarting = false)
+            }
         }
         val hasIdemKey = effectiveHeaders.entries.any {
             it.key.equals("Idempotency-Key", ignoreCase = true) && it.value.isNotBlank()
@@ -3133,7 +3147,8 @@ class OrbCore private constructor(context: Context) {
                     headers = effectiveHeaders,
                     allowAuthRetry = false,
                     rawBody = rawBody,
-                    explicitBaseURL = explicitBaseURL
+                    explicitBaseURL = explicitBaseURL,
+                    retryWhileRestarting = false
                 )
             }
         }
@@ -3142,7 +3157,7 @@ class OrbCore private constructor(context: Context) {
             val raw = bytes.decodeToString()
             val parsed = OrbJSON.dict(OrbJSON.parse(bytes))
             val message = OrbJSON.str(parsed, "error", "message", "detail")
-                ?: if (raw.isEmpty()) "HTTP $code" else raw.take(240)
+                ?: if (raw.isEmpty()) "HTTP $code" else OrbSendRetry.plainErrorDetail(code, raw).take(240)
             recordErrorLog("$method $path -> HTTP $code\n${raw.take(2000)}", "$method $path -> HTTP $code")
             throw OrbError(message, status = code, body = raw)
         }
@@ -3312,7 +3327,7 @@ class OrbCore private constructor(context: Context) {
             val raw = bytes.decodeToString()
             val parsed = OrbJSON.dict(OrbJSON.parse(bytes))
             val message = OrbJSON.str(parsed, "error", "message", "detail")
-                ?: if (raw.isEmpty()) "HTTP $code" else raw.take(240)
+                ?: if (raw.isEmpty()) "HTTP $code" else OrbSendRetry.plainErrorDetail(code, raw).take(240)
             recordErrorLog("$method $path -> HTTP $code\n${raw.take(2000)}", "$method $path -> HTTP $code")
             throw OrbError(message, status = code, body = raw.take(2000))
         }

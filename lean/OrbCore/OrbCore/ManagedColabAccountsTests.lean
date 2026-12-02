@@ -46,4 +46,9 @@ def run : IO Unit := do
     !validOrder #["a", "b"] #["a", "a"] && !validOrder #["a", "b"] #["a", "b", "z"])
     "an order lists every pool account exactly once"
 
+  let acc : JVal := .obj #[("accounts", .arr #[.obj #[("account", .str "a@x"), ("tier", .str "SUBSCRIPTION_TIER_FREE")]])]
+  check (staleKeepingTiers (some (123456, .null, none, some acc)) == some (0, .null, none, some acc) &&
+    staleKeepingTiers none == none)
+    "a pool change forces a fresh availability read but keeps the tiers it listed"
+
 end OrbCore.ManagedColabAccountsTests

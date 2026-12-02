@@ -4749,12 +4749,12 @@ user's Core session) and launches the harness with the same environment and argu
 gives its own turns (`OrbBin.HarnessProxy`), pointed at Core's public `/v1`. The token lives
 only in the harness's environment: it is never logged, persisted or put on a command line.
 
-Antigravity has no base-URL setting. Its turn instead asks Core for a grant
-(`POST /api/control/missions/:id/antigravity-grant`); Core chooses the account then, so an
-exhausted or parked account is replaced on the next turn. `agy` runs under Core's native
-launcher (`OrbBin.HarnessProxy.antigravityGrantSetup`) with a private home per mission: it only
-ever holds a loopback nonce, and its Cloud Code calls reach Google from Core, through the chosen
-account's route. -/
+Antigravity has no base-URL setting and checks its account with Google itself, so a turn runs
+as on a fleet node: it asks Core for an account (`POST /api/control/missions/:id/antigravity-grant`),
+Core chooses one then (an exhausted or parked account is replaced on the next turn) and lends its
+login and its VPN exit. The login is written only into the mission's private home and removed
+when the turn ends; every request leaves through the account's exit via Core's account relay
+(`OrbBin.HarnessProxy.antigravityTurnEnv`). -/
 
 /-- `"core"` or `"local"` (the default) from a request field or a stored binding. -/
 def parseAccountSource (raw : String) : String :=
@@ -4786,11 +4786,21 @@ def mintCoreProxyToken (post : CorePost) (missionId : String) : IO (Except Strin
       | return .error "Core accounts: Core sent no model token."
     return .ok (tok, (jv.fieldUInt64? "expires_at").getD 0)
 
-/-- Ask Core for this turn's Antigravity grant and the account it chose. Like
-    `mintCoreProxyToken`, error text never contains the grant; a refusal quotes Core's message. -/
-def mintCoreAntigravityGrant (post : CorePost) (missionId model : String) (clientBuild : String := "") :
-    IO (Except String (String × String)) := do
-  -- The relay revision and the desktop's build let Core refuse an outdated launcher plainly
+/-- Core's answer for one Antigravity turn: the account, its login and its VPN exit. -/
+structure CoreAntigravityAccount where
+  accountId : String
+  label : String
+  accessToken : String
+  refreshToken : String
+  expiresAtMs : Nat
+  proxyEnv : Array (String × String)
+
+/-- Ask Core for this turn's Antigravity account. Error text never contains the login: a
+    successful answer is only read for its fields, and only refusals are quoted. Without a proxy
+    for the account's VPN exit the turn does not start (fail closed). -/
+def fetchCoreAntigravityAccount (post : CorePost) (missionId model : String) (clientBuild : String := "") :
+    IO (Except String CoreAntigravityAccount) := do
+  -- The client revision and the desktop's build let Core refuse an outdated desktop plainly
   -- (`local_client_outdated`) instead of letting it fail later in ways that look like Google's.
   let body := JVal.obj #[("model", .str model),
     ("relay_protocol", .nat OrbBin.HarnessProxy.antigravityRelayProtocol), ("client_build", .str clientBuild)]
@@ -4807,33 +4817,68 @@ def mintCoreAntigravityGrant (post : CorePost) (missionId model : String) (clien
       if jv?.bind (·.fieldStr? "error") == some "local_client_outdated" then return .error msg
       return .error s!"Core accounts: {msg}"
     let some jv := (parseBytes body).toOption
-      | return .error "Core accounts: Core sent an unreadable Antigravity grant."
-    let some grant := (jv.fieldStr? "token").map (·.trimAscii.toString) |>.filter (·.startsWith "orb-agy-v1_")
-      | return .error "Core accounts: Core sent no Antigravity grant."
-    return .ok (grant, ((jv.fieldStr? "account_label").getD "").trimAscii.toString)
+      | return .error "Core accounts: Core sent an unreadable Antigravity account."
+    let login := jv.fieldOrNull "login"
+    let access := ((login.fieldStr? "access_token").getD "").trimAscii.toString
+    let refresh := ((login.fieldStr? "refresh_token").getD "").trimAscii.toString
+    let proxyEnv : Array (String × String) := match jv.field? "proxy_env" with
+      | some (.obj kvs) => kvs.filterMap fun (k, v) => v.asStr?.map (k, ·)
+      | _ => #[]
+    if access.isEmpty then
+      return .error "Core accounts: Core sent no Antigravity login."
+    unless proxyEnv.any (fun (k, v) => k == "HTTPS_PROXY" && !v.isEmpty) do
+      return .error "Core accounts: Core sent no VPN route for the Antigravity account, so the turn does not start."
+    return .ok { accountId := ((jv.fieldStr? "account_id").getD "").trimAscii.toString
+                 label := ((jv.fieldStr? "account_label").getD "").trimAscii.toString
+                 accessToken := access, refreshToken := refresh
+                 expiresAtMs := (login.fieldNat? "expires_at").getD 0, proxyEnv }
 
-/-- One Antigravity turn on Core accounts: a fresh grant, and `agy` under Core's launcher with
-    a private home per mission under `stateRoot` (`agy-home/<mission>`, `0700`). Linux only: the
-    launcher ties its relay to `agy`'s lifetime with the parent-death signal. -/
-def coreAntigravitySetup (post : CorePost) (model base stateRoot missionId agyBin : String) (clientBuild : String := "") :
+/-- The login file of a mission's private Antigravity home. -/
+def antigravityLoginFile (home : String) : System.FilePath :=
+  System.FilePath.mk home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+
+/-- Remove the lent login from a mission's home (after its turn, or left over by a crash). -/
+def removeAntigravityLogin (home : String) : IO Unit := do
+  discard <| (IO.FS.removeFile (antigravityLoginFile home)).toBaseIO
+
+/-- Remove every lent login under `stateRoot`'s Antigravity homes: at start no turn runs, so any
+    login there was left by a turn that did not end cleanly. -/
+def sweepAntigravityLogins (stateRoot : String) : IO Unit := do
+  let dir := System.FilePath.mk stateRoot / "agy-home"
+  let .ok entries ← (dir.readDir).toBaseIO | return
+  for e in entries do removeAntigravityLogin e.path.toString
+
+/-- One Antigravity turn on Core accounts, as on a fleet node: the account's login in the
+    mission's private home under `stateRoot` (`agy-home/<mission>`, `0700`, never the user's own
+    `agy` or keyring), and every request through the account's VPN exit. Linux only: elsewhere the
+    CLI's keyring is not the D-Bus one this isolates. -/
+def coreAntigravitySetup (post : CorePost) (model stateRoot missionId agyBin : String) (clientBuild : String := "") :
     IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
   if System.Platform.isOSX || System.Platform.isWindows then
     return .error "Core accounts for Antigravity run only on Linux for now; use Local login."
   unless !missionId.isEmpty && missionId.length ≤ 128 && missionId.all (fun c => c.isAlphanum || c == '-' || c == '_') do
     return .error "Core accounts: invalid mission id."
-  let some python ← OrbBin.ClaudeControl.resolveHarnessBinary? "python3"
-    | return .error "Core accounts for Antigravity need python3 on this computer."
   let agy? ← if !agyBin.trimAscii.toString.isEmpty && (← System.FilePath.pathExists agyBin.trimAscii.toString) then
       pure (some agyBin.trimAscii.toString)
     else OrbBin.ClaudeControl.resolveHarnessBinary? "agy"
   let some agy := agy? | return .error "CLI binary for antigravity is not installed"
   let home := s!"{stateRoot}/agy-home/{missionId}"
-  if let .error e ← OrbBin.PosixExt.ensurePrivateDir0700 home then
-    return .error s!"Core accounts: could not prepare the private Antigravity home ({e})."
-  match ← mintCoreAntigravityGrant post missionId model clientBuild with
+  for dir in [home, s!"{home}/.gemini", s!"{home}/.gemini/antigravity-cli", s!"{home}/.orb-runtime", s!"{home}/.config"] do
+    if let .error e ← OrbBin.PosixExt.ensurePrivateDir0700 dir then
+      return .error s!"Core accounts: could not prepare the private Antigravity home ({e})."
+  match ← fetchCoreAntigravityAccount post missionId model clientBuild with
   | .error e => return .error e
-  | .ok (grant, account) =>
-    return .ok (OrbBin.HarnessProxy.antigravityGrantSetup python agy base grant home model account)
+  | .ok acct =>
+    let doc := OrbBin.HarnessProxy.antigravityLoginDocument acct.accessToken acct.refreshToken
+      (formatUtcIso8601 (acct.expiresAtMs / 1000).toUInt64)
+    if let .error _ ← OrbBin.PosixExt.writeAtomicPrivate0600 (antigravityLoginFile home) doc.toUTF8 then
+      return .error "Core accounts: could not write the Antigravity login into the mission's private home."
+    return .ok { env := OrbBin.HarnessProxy.antigravityTurnEnv home acct.proxyEnv
+                 model := if model.isEmpty then none else some model
+                 bin? := some agy
+                 account? := if acct.label.isEmpty then none else some acct.label
+                 accountId? := if acct.accountId.isEmpty then none else some acct.accountId
+                 loginHome? := some home }
 
 /-- Environment, arguments and model for one turn of `harness` on Core accounts. -/
 def coreAccountsSetup (post : CorePost) (harness model apiUrl stateRoot missionId : String)
@@ -4845,7 +4890,7 @@ def coreAccountsSetup (post : CorePost) (harness model apiUrl stateRoot missionI
   let some base := coreRouterBase? apiUrl
     | return .error "Core accounts need an HTTPS connection to Orb Core."
   if harness == "antigravity" then
-    return ← coreAntigravitySetup post model base stateRoot missionId harnessBin clientBuild
+    return ← coreAntigravitySetup post model stateRoot missionId harnessBin clientBuild
   match ← mintCoreProxyToken post missionId with
   | .error e => return .error e
   | .ok (tok, _) =>
@@ -7923,6 +7968,8 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
       let settledAcquired := acquiredCoreReceipt
       let settledRunId := runReceiptId
       let settledGen := nextGen
+      -- Antigravity on Core accounts: the account and the home holding its lent login.
+      let lentLoginRef ← IO.mkRef (none : Option (String × String))
       let cbs : OrbBin.ClaudeControl.HarnessCallbacks := {
         onOutputEvent := fun ev => do
           stRef.modify fun s => s.publishChannelEvent "local_agents" ev (some targetMissionId)
@@ -7944,6 +7991,16 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
           let finIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
           let termStatus := terminalStatusForLocalRun finalRs
           let cleanTurnErr := finalRs.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
+          -- The lent login lives only for the turn. A failure is reported so Core parks the
+          -- account if Google refused it (quota, verification, terms) and the next turn rotates.
+          if let some (acctId, home) ← lentLoginRef.get then
+            removeAntigravityLogin home
+            if let some err := cleanTurnErr then
+              let stPost ← stRef.get
+              discard <| IO.asTask do
+                discard <| postCoreJson stPost epRaw.trimAscii.toString tokRaw.trimAscii.toString
+                  s!"/api/control/missions/{targetMissionId}/antigravity-outcome"
+                  (.obj #[("account_id", .str acctId), ("error", .str err)])
           let (stFin, bindChangedFin) ← stRef.modifyGet fun (s : LocaldState) =>
             let nextOrigins := s.localOrigins.map fun row =>
               if row.id == targetMissionId then
@@ -8000,6 +8057,8 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
         | .ok setup =>
           proxySetup := setup
           coreAccount? := setup.account?
+          if let some home := setup.loginHome? then
+            lentLoginRef.set (some ((setup.accountId?.getD ""), home))
         | .error e =>
           if acquiredCoreReceipt then
             let stSettle ← stRef.get
@@ -8014,6 +8073,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
           turnModel? effort? sessionId?
           permMode worktreeMode imgPaths cbs none proxySetup.env proxySetup.args with
       | .error e =>
+        if let some home := proxySetup.loginHome? then removeAntigravityLogin home
         if acquiredCoreReceipt then
           let stSettle ← stRef.get
           discard <| settleCoreClientRunReceipt stSettle targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString runReceiptId nextGen

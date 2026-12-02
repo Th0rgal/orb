@@ -610,6 +610,7 @@ fun OrbConversationPage(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val allMissions by core.missions.collectAsState()
+    val coreRestarting by core.coreRestarting.collectAsState()
     val placementVersion by core.placementVersion.collectAsState()
     val backends by core.backends.collectAsState()
     val backendModels by core.backendModels.collectAsState()
@@ -2992,6 +2993,7 @@ fun OrbConversationPage(
         // Composer Area
         OrbConversationComposerArea(
             nativeLaunchWarning = nativeLaunchWarning,
+            restartNotice = if (coreRestarting) OrbSendRetry.RESTARTING_NOTICE else null,
             matchingContextFiles = matchingContextFiles,
             inputText = inputText,
             onInputTextChange = { inputText = it },
@@ -4676,6 +4678,7 @@ private fun OrbConversationTopBar(
 @Composable
 private fun OrbConversationComposerArea(
     nativeLaunchWarning: String?,
+    restartNotice: String?,
     matchingContextFiles: List<String>,
     inputText: String,
     onInputTextChange: (String) -> Unit,
@@ -4736,6 +4739,10 @@ private fun OrbConversationComposerArea(
     ) {
         if (nativeLaunchWarning != null) {
             Text(nativeLaunchWarning, color = OrbStyle.textSecondary, fontSize = 12.sp)
+        }
+        if (restartNotice != null) {
+            Text(restartNotice, color = OrbStyle.textSecondary, fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 6.dp))
         }
         // @ context file mention popup
         if (matchingContextFiles.isNotEmpty()) {
