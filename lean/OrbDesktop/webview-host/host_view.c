@@ -185,9 +185,21 @@ void orb_view_resize(uint32_t width, uint32_t height, uint32_t scale120) {
     wpe_toplevel_resize(top, (int)(width / orb_host.scale + 0.5), (int)(height / orb_host.scale + 0.5));
 }
 
+/* WebKit's cursor (a CSS name) reaches LeanUI as an orbNative-style message, which LeanUI maps to
+ * a Wayland cursor shape. */
+static void set_cursor_from_name(WPEView *view, const char *name) {
+    (void)view;
+    /* CSS cursor keywords are lowercase letters and dashes; anything else is the default. */
+    if (!name || !*name || name[strspn(name, "abcdefghijklmnopqrstuvwxyz-")] != '\0') name = "default";
+    char *json = g_strdup_printf("{\"command\":\"__leanui_cursor\",\"args\":\"%s\"}", name);
+    orb_host_send(ORB_WV_MESSAGE, json, strlen(json), NULL, 0, NULL, 0);
+    g_free(json);
+}
+
 int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120) {
     WPEViewClass *klass = g_type_class_ref(WPE_TYPE_VIEW_HEADLESS);
     klass->render_buffer = render_buffer;
+    klass->set_cursor_from_name = set_cursor_from_name;
     WPEDisplay *display = wpe_display_headless_new();
     WebKitUserContentManager *ucm = webkit_user_content_manager_new();
     /* Same channel name as the GTK shell, so orb/src runs unchanged. */

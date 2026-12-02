@@ -857,7 +857,8 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
     (focusTraps : σ → List (List EntityId) := fun _ => [])
     (imeSessionKey : σ → String := fun _ => "")
     (clearPreedit : σ → σ × Bool := fun s => (s, false))
-    (images : σ → ImageStore := fun _ => #[]) (extraFd : Option UInt32 := none) :
+    (images : σ → ImageStore := fun _ => #[]) (extraFd : Option UInt32 := none)
+    (cursorShape : RuntimeState σ → Option UInt32 := fun _ => none) :
     IO (RuntimeState σ) := withWindowWait rt0 wakeFd (extraFd := extraFd) fun timedWait => do
   let mut rt := rt0
   while rt.running do
@@ -878,7 +879,8 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
       -- Textures for `Prim.image` (a web view's latest frame), read by every render path.
       rt := { rt with vulkan := { rt.vulkan with images := images rt.app } }
       rt ← stepFrameWithRegions rt onEvent view focusChange focusTraps imeSessionKey clearPreedit
-      let shape : UInt32 :=
+      -- `cursor-shape-v1` shape: the app's choice when it has one (a web view's CSS cursor).
+      let shape : UInt32 := if let some s := cursorShape rt then s else
         if rt.activeScrollbarDrag.isSome then 1
         else match rt.hoveredEntity with
           | some id =>

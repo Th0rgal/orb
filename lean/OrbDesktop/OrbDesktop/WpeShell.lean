@@ -59,6 +59,22 @@ structure App where
   running : Bool := false
   /-- Modifiers held now (LeanUI bits), so pointer events carry Shift/Ctrl/Alt/Super too. -/
   mods : UInt32 := 0
+  /-- The page's cursor (a CSS keyword), shown over the web pane. -/
+  cursor : String := "default"
+  /-- Mirrors the sidebar's visibility for the pure callbacks (the model lives in an `IO.Ref`). -/
+  sidebarVisible : Bool := true
+
+/-- A CSS cursor keyword as a Wayland `wp_cursor_shape_device_v1` shape. -/
+def cursorShapeOf (css : String) : UInt32 :=
+  match css with
+  | "default" | "auto" => 1 | "context-menu" => 2 | "help" => 3 | "pointer" => 4 | "progress" => 5
+  | "wait" => 6 | "cell" => 7 | "crosshair" => 8 | "text" => 9 | "vertical-text" => 10 | "alias" => 11
+  | "copy" => 12 | "move" => 13 | "no-drop" => 14 | "not-allowed" => 15 | "grab" => 16 | "grabbing" => 17
+  | "e-resize" => 18 | "n-resize" => 19 | "ne-resize" => 20 | "nw-resize" => 21 | "s-resize" => 22
+  | "se-resize" => 23 | "sw-resize" => 24 | "w-resize" => 25 | "ew-resize" => 26 | "ns-resize" => 27
+  | "nesw-resize" => 28 | "nwse-resize" => 29 | "col-resize" => 30 | "row-resize" => 31
+  | "all-scroll" => 32 | "zoom-in" => 33 | "zoom-out" => 34
+  | _ => 1
 
 /-- LeanUI modifiers (shift 1, ctrl 2, alt 4, logo 8) as WPE's (ctrl 1, shift 2, alt 4, meta 8). -/
 def wpeMods (m : UInt32) : UInt32 :=
@@ -119,6 +135,8 @@ private def handleMessage (app : App) (msg : String) : IO (App × Bool) := do
     let light := (args.getObjValAs? String "theme").toOption == some "light"
     app.sidebar.modify ({ · with light })
     return (app, true)
+  | "__leanui_cursor" =>
+    return ({ app with cursor := (args.getStr?.toOption.getD "default") }, false)
   | "set_native_history" =>
     return ({ app with canBack := flag "can_back", canForward := flag "can_forward" }, true)
   | _ => return (app, false)
@@ -180,7 +198,9 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     let (a, repaint) ← handleMessage app msg
     app := a
     if repaint then damage := full rt
-  if (← app.sidebar.get).visible != m0.visible then damage := full rt
+  let visible := (← app.sidebar.get).visible
+  if visible != m0.visible then damage := full rt
+  app := { app with sidebarVisible := visible }
   -- A dead host closes its socket: end the window rather than poll a closed descriptor.
   if (← WebView.fd app.wv).isNone then throw (IO.userError "orb-webview-host exited")
   -- The frame that stopped sampling a replaced DMA-BUF (and released it to FOREIGN) is the one
@@ -226,6 +246,11 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
     scene := scene.push (.image 0 ⟨0, 0, 0, 0⟩ ⟨(sbW : Int), 0, ((w - min w sbW : Nat) : Int), (h : Int)⟩ 0 img.generation)
   return ((atlas, 0x141414FF, scene, [], []), [])
 
+/-- The page's cursor over the web pane; the runtime's default over the sidebar. -/
+def cursorAt (rt : RuntimeState App) : Option UInt32 :=
+  let sbW : Int := sidebarDevW rt.wayland.scale120 rt.app.sidebarVisible
+  if rt.app.pointer.1 ≥ sbW then some (cursorShapeOf rt.app.cursor) else none
+
 /-- `Main.shapeWidgetTree`'s type: shapes a widget tree with the window's five fonts. -/
 abbrev ShapeWithFonts := Text.GlyphAtlasCache → Text.FontHandle → Text.FontHandle → Text.FontHandle →
   Text.FontHandle → Text.FontHandle → Nat → WidgetNode → IO (Text.GlyphAtlasCache × WidgetNode)
@@ -260,6 +285,7 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
         runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) pollFrame
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
           (animationVisible := fun rt => rt.app.running)
+          (cursorShape := cursorAt)
           -- Input queued by `onEvent` is sent by the next `pollFrame`: do not sleep on it.
           (workPending := fun app => !app.pending.isEmpty)
       catch e =>

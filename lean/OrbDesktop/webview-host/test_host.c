@@ -103,7 +103,7 @@ static void input(LeanUiWvHost *h, uint32_t kind, int32_t a, int32_t b, uint32_t
 
 static const char *page =
     "<!doctype html><html><body style='margin:0;background:#ff0000'>"
-    "<div id=box style='position:absolute;left:0;top:0;width:100px;height:100px;background:#0000ff'></div>"
+    "<div id=box style='position:absolute;left:0;top:0;width:100px;height:100px;background:#0000ff;cursor:pointer'></div>"
     "<input id=t style='position:absolute;left:150px;top:20px;width:100px;height:24px'>"
     "<span id=txt style='font:16px sans-serif'>hello</span>"
     "<script>const post = m => window.webkit.messageHandlers.orbNative.postMessage(m);"
@@ -153,6 +153,7 @@ int main(int argc, char **argv) {
     input(h, ORB_WV_IN_BUTTON, 40, 30, 0x110 | 0x10000);
     input(h, ORB_WV_IN_BUTTON, 40, 30, 0x110);
     check(wait_msg(h, "click:40,30\n", 10), "click lands at the right coordinates");
+    check(wait_msg(h, "\"__leanui_cursor\",\"args\":\"pointer\"", 5), "the page's CSS cursor reaches LeanUI");
 
     input(h, ORB_WV_IN_MOVE, 200, 30, 0);
     input(h, ORB_WV_IN_BUTTON, 200, 30, 0x110 | 0x10000);
