@@ -1611,8 +1611,25 @@ def imageTextureSelfTest : IO Unit := do
   let maskAtlas (gen : UInt64) : Text.GlyphAtlasCache :=
     { atlas with pages := #[maskPage gen.toNat], generation := gen }
   let withMask (sc : Scene) : Scene := sc.push (.mask 0 ⟨0, 0, 64, 64⟩ ⟨130, 70, 64, 64⟩ 0xFFFFFFFF)
-  -- Nearest sampling at non-integer scales (3:2 up, 2:3 down) on a high-contrast gradient.
-  let scaled : Scene := #[.image 0 ⟨0, 0, 64, 48⟩ ⟨5, 5, 96, 72⟩ 0 1, .image 0 ⟨0, 0, 64, 48⟩ ⟨110, 5, 43, 32⟩ 4 1]
+  -- Nearest sampling at non-integer scales (3:2 up, 2:3 down) on a high-contrast gradient, a
+  -- source with a negative origin (clipped to the image), and one outside it (placeholder).
+  let scaled : Scene := #[.image 0 ⟨0, 0, 64, 48⟩ ⟨5, 5, 96, 72⟩ 0 1, .image 0 ⟨0, 0, 64, 48⟩ ⟨110, 5, 43, 32⟩ 4 1,
+    .image 0 ⟨-10, -6, 40, 30⟩ ⟨5, 90, 45, 33⟩ 3 1, .image 0 ⟨500, 500, 10, 10⟩ ⟨160, 90, 20, 20⟩ 0 1]
+  -- A scale beyond the shader's 32-bit sampling arithmetic draws the placeholder on both paths
+  -- (16384 texels enlarged 8× and clipped, `RasterImage.scaleFits`).
+  let wide : RasterImage := { width := 16384, height := 1, rgba := ByteArray.mk (Array.replicate (16384 * 4) 200), generation := 9 }
+  let tooWide : Scene := #[.image 0 ⟨0, 0, 0, 0⟩ ⟨-65536, 10, 131072, 20⟩ 0 9]
+  check (pxAt (Vulkan.rasterizeScene vw vh 0 atlas tooWide #[wide]).1 vw 0 15 == (0xC8, 0xD2, 0xE6, 0xFF))
+    "an enlargement beyond 32-bit sampling draws the placeholder"
+  -- Incremental atlas upload (dirty rects, same generation) together with a new image.
+  let editedPage : Text.AtlasPageBuffer := Id.run do
+    let base := maskPage 2
+    let mut px := base.rgba
+    for y in [8 : 24] do
+      for x in [8 : 32] do px := px.set! ((y * 64 + x) * 4 + 3) ((x * 11 + y * 3) % 256).toUInt8
+    return { base with rgba := px }
+  let maskAtlasDirty : Text.GlyphAtlasCache :=
+    { maskAtlas 2 with pages := #[editedPage], gpuDirtyRects := #[(0, ⟨8, 8, 24, 16⟩)] }
   if let .ok rb0 ← Vk.createOffscreenReadback false true then
     let rbRef ← IO.mkRef rb0
     try
@@ -1620,7 +1637,9 @@ def imageTextureSelfTest : IO Unit := do
           ("large", atlas, bigScene, #[big]), ("none", atlas, scene 1, #[]),
           ("atlas + image", maskAtlas 1, withMask (scene 3), #[mkImage 64 48 3 20]),
           ("dirty atlas + new image", maskAtlas 2, withMask (scene 4), #[mkImage 64 48 4 90]),
-          ("non-integer scales", atlas, scaled, #[img1])] do
+          ("incremental atlas + new image", maskAtlasDirty, withMask (scene 5), #[mkImage 64 48 5 110]),
+          ("non-integer scales and clipped sources", atlas, scaled, #[img1]),
+          ("scale beyond 32-bit sampling", atlas, tooWide, #[wide])] do
         let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 ac sc imgs
         match ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 ac sc (images := imgs) with
         | .error e => throw (IO.userError s!"image texture: GPU readback failed ({label}): {e}")

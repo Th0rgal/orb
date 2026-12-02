@@ -221,6 +221,7 @@ void main() {
         if (inst.uvRect.z > 0 && inst.uvRect.w > 0) {
             // Same integer nearest-texel rule as the CPU rasterizer (Vulkan.lean drawImage):
             // t = src + min(n - 1, ((2 d + 1) n) / (2 dstSize)) with d the pixel offset in dst.
+            // Lowering keeps 2 dstSize n below 2^31 (RasterImage.scaleFits), so this cannot overflow.
             ivec2 d = ivec2(floor(vFragCoord)) - inst.dstRect.xy;
             ivec2 n = inst.uvRect.zw;
             ivec2 t = inst.uvRect.xy + min(n - 1, ((2 * d + 1) * n) / (2 * max(inst.dstRect.zw, ivec2(1))));

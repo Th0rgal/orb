@@ -147,6 +147,12 @@ def sourceRect (img : RasterImage) (src : Rect) : Option Rect :=
     let y1 := min full.h (src.y + src.h)
     if x1 ≤ x0 || y1 ≤ y0 then none else some ⟨x0, y0, x1 - x0, y1 - y0⟩
 
+/-- `true` when nearest sampling from `src` into `dst` stays within the shader's 32-bit integer
+    arithmetic: `(2 d + 1) n` with `d < dst size` must be below `2^31` on both axes. Beyond it (for
+    example a 16384-texel image enlarged 8× and clipped) both renderers draw the placeholder. -/
+def scaleFits (src dst : Rect) : Bool :=
+  2 * dst.w.toNat * src.w.toNat < 2 ^ 31 && 2 * dst.h.toNat * src.h.toNat < 2 ^ 31
+
 end RasterImage
 
 /-- Images available to one frame, indexed by `Prim.image`'s `tex`. -/

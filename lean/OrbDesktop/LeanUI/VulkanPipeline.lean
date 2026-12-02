@@ -248,7 +248,7 @@ def lowerScene (vw vh : Nat) (scene : Scene) (images : ImageStore := #[]) : Lowe
           let i0 := insts.size
           -- Slot 0 is the only GPU image texture; anything else draws the placeholder (`uv` empty).
           let uv : Rect := match images[tex]? with
-            | some img => if tex == 0 && img.isValid then (img.sourceRect src).getD ⟨0, 0, 0, 0⟩ else ⟨0, 0, 0, 0⟩
+            | some img => if tex == 0 && img.isValid then ((img.sourceRect src).filter (RasterImage.scaleFits · dst)).getD ⟨0, 0, 0, 0⟩ else ⟨0, 0, 0, 0⟩
             | none => ⟨0, 0, 0, 0⟩
           insts := insts.push {
             dst, uv, clip := curClip, radii := (rad, rad, rad, rad),

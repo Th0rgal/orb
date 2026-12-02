@@ -949,7 +949,7 @@ def rasterizeSceneInto (vw vh : Nat) (clearColor : Color) (atlas : Text.GlyphAtl
       let saved := if activeRClips.isEmpty then ByteArray.empty else fb
       -- Slot 0 only, like the GPU pipeline (`VulkanPipeline.lowerScene`).
       let texSrc : Option (RasterImage × Rect) := match images[tex]? with
-        | some img => if tex == 0 && img.isValid then (img.sourceRect src).map (img, ·) else none
+        | some img => if tex == 0 && img.isValid then ((img.sourceRect src).filter (RasterImage.scaleFits · dst)).map (img, ·) else none
         | none => none
       fb := match texSrc with
         | some (img, r) => if dst.isEmpty then fb else drawImage vw vh fb curClip dst radii img r
