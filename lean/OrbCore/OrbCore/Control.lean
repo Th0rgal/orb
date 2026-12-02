@@ -9327,7 +9327,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     let mut localRefused := false
     -- Reserve before enqueue, append or spawn. Never release an uncertain claim
     -- once dispatch begins. The authorized retry gets the original receipt.
-    let receiptScope := renderCompact (.arr #[.str "control_message", .str caller.userId, .str (mid?.getD "")])
+    let receiptScope := controlMessageReceiptScope caller.userId (mid?.getD "")
     let keyed := mid?.isSome && (bodyJv.fieldStr? "client_message_id").any (!·.isEmpty)
     if keyed then
       match ← claimIdempotencySlot st.store receiptScope msgId nowIso with
@@ -11176,6 +11176,30 @@ def runSyncWebSocketSessionLoop
     if let some t ← activeWriterRef.get then
       let _ := t.get
 
+/-- Writes Core is answering right now. On `SIGTERM` the server stops accepting and waits for
+    these before it closes its stores: a follow-up recorded but not yet dispatched when a deploy
+    restarted Core was half-accepted (2 Dec 2026). Reads, streams and the model proxy (`/v1/`)
+    are not counted. -/
+initialize inFlightWrites : IO.Ref Nat ← IO.mkRef 0
+
+/-- Answer one request; an API write is counted in `inFlightWrites` until it is answered. -/
+def dispatchCountingWrites (st : CoreAppState) (req : HttpRequest) (nowSec : UInt64) :
+    IO (Except ByteArray CoreHttpResponse) := do
+  if req.method == "GET" || req.method == "HEAD" || req.method == "OPTIONS" || !req.path.startsWith "/api/" then
+    return ← dispatchCoreRequest st req nowSec
+  inFlightWrites.modify (· + 1)
+  try
+    dispatchCoreRequest st req nowSec
+  finally
+    inFlightWrites.modify (· - 1)
+
+/-- Wait, bounded, until every counted write was answered. Returns how many were still open. -/
+def awaitInFlightWrites (maxWaitMs : Nat) : IO Nat := do
+  let deadline := (← IO.monoMsNow) + maxWaitMs
+  while (← inFlightWrites.get) > 0 && (← IO.monoMsNow) < deadline do
+    IO.sleep 50
+  inFlightWrites.get
+
 /-- Serve an accepted TCP connection on `cfd`, supporting bounded HTTP/1.1 keep-alive reuse
     when `allowKeepAlive == true` and RFC 6455 WebSocket upgrade (`/api/control/sync` et al.). -/
 def handleClientConn (st : CoreAppState) (cfd : Fd) (allowKeepAlive : Bool := false)
@@ -11198,7 +11222,7 @@ def handleClientConn (st : CoreAppState) (cfd : Fd) (allowKeepAlive : Bool := fa
       carryBuf := leftover
       reqCount := reqCount + 1
       let nowSec ← coreEpochSec
-      match ← dispatchCoreRequest st req nowSec with
+      match ← dispatchCountingWrites st req nowSec with
       | .ok httpResp =>
         let wantKeep :=
           allowKeepAlive &&
@@ -11439,6 +11463,11 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
     let lostTurns ← interruptTurnsLostToRestart store.missionsDb
     if lostTurns > 0 then
       IO.eprintln s!"[sandboxed-sh] {lostTurns} mission turn(s) lost to the restart marked interrupted"
+    -- A follow-up recorded just before the restart (a deploy) still gets its turn, once.
+    let lostMessages ← recoverMessagesLostToRestart store (some managedStore) cfg.workingDir appState.bootstrapAdminId
+      (← coreEpochSec)
+    if lostMessages > 0 then
+      IO.eprintln s!"[sandboxed-sh] settled {lostMessages} follow-up(s) a restart left unanswered"
     -- Bridge all persisted `appendMissionEvent` rows onto `BroadcastHub` with exact SQLite `seq` (`RUN-05`).
     let unsubSseBridge ← attachSseEventBridge store broadcastHub
     -- Event-driven Core scope teardown listener (`RUN-03`): when a mission transitions to a
@@ -11595,6 +11624,14 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
         served := served + 1
     if !notifySock.isEmpty then
       discard <| sdNotifyRaw notifySock "STOPPING=1\n"
+    -- Refuse new connections at once (the proxy answers 502 and clients re-post with the same
+    -- key), then let every write already accepted finish: its user_message and its dispatch
+    -- land together, never half (2 Dec 2026). The bound stays far below `TimeoutStopSec`.
+    discard <| closeFd listenFd
+    if maxRequests?.isNone then
+      let stillOpen ← awaitInFlightWrites 60000
+      if stillOpen > 0 then
+        IO.eprintln s!"[sandboxed-sh] {stillOpen} write request(s) still running at shutdown; restart recovery settles them"
     -- Bounded graceful drain of local/warm harnesses and final telemetry flush (`RUN-01`, `RUN-12`).
     let drainedLocal ← drainLocalHarnessRunsOnShutdown appState
     if drainedLocal > 0 then
@@ -11602,7 +11639,6 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
     discard <| drainTelemetryBatches telemetrySink (← coreEpochSec) 3
     unsubScopeListener
     unsubSseBridge
-    discard <| closeFd listenFd
     stopMacTetherRuntime macTetherRt
     if let some listener := vpnRelay? then listener.stop
     AccountVpnPool.shutdown vpnPool

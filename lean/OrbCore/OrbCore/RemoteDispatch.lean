@@ -3803,6 +3803,19 @@ def reattachActiveRemoteJobsOnStartup
         count := count + 1
   return count + reconciled
 
+/-- Sequence of the transcript's `user_message` with this id, if one was recorded. -/
+def userMessageEventSeq? (store : CoreStore) (missionId messageId : String) : IO (Option UInt64) := do
+  let .ok rows ← execParamQuery store.missionsDb
+      ("SELECT seq FROM mission_events WHERE mission_id=?1 AND event_type='user_message' " ++
+       "AND json_valid(payload) AND json_extract(payload,'$.id')=?2 ORDER BY seq DESC LIMIT 1;")
+      #[missionId, messageId] | return none
+  if rows.size ≤ 1 then return none
+  return some (cellNat rows[1]! 0).toUInt64
+
+/-- Idempotency scope of a keyed follow-up (`POST /api/control/message`). -/
+def controlMessageReceiptScope (userId missionId : String) : String :=
+  renderCompact (.arr #[.str "control_message", .str userId, .str missionId])
+
 /-- Independent pump for remote-owned missions with a waiting follow-up and no
     live/in-flight remote job (`RUN-10`). Delivers to idle remote owners
     (`awaiting_user`, `interrupted`, `completed`) as well as `send-now` `active`
@@ -3887,8 +3900,12 @@ def tickRemoteFollowupPump
         emitMissionEventAndBroadcast store broadcastHub? mid "goal_status"
           (renderCompact (.obj #[("status", .str "active"), ("objective", .str cleanObj),
             ("iteration", .num "0"), ("reason", .str "remote_goal_started")])) nowIso
-      let evSeq ← emitMissionEventAndBroadcastSeq store broadcastHub? mid "user_message"
-        (renderCompact (.obj #[("type", .str "user_message"), ("id", .str nextMsgId), ("content", .str nextPrompt), ("source", .str "queue")])) nowIso
+      -- A message recovered after a restart is already in the transcript: never show it twice.
+      let evSeq ← match ← userMessageEventSeq? store mid nextMsgId with
+        | some seq => pure seq
+        | none =>
+          emitMissionEventAndBroadcastSeq store broadcastHub? mid "user_message"
+            (renderCompact (.obj #[("type", .str "user_message"), ("id", .str nextMsgId), ("content", .str nextPrompt), ("source", .str "queue")])) nowIso
       let seqStr := if evSeq > 0 then s!"{evSeq}" else "1"
       let committedGen ← currentMissionRunGen store mid effGen
       if committedGen != gen then
@@ -3922,6 +3939,95 @@ def tickRemoteFollowupPump
       emitMissionEventAndBroadcast store broadcastHub? mid "error"
         (renderCompact (.obj #[("message", .str s!"Queued follow-up dispatch will be retried: {e}")])) nowIso
   return pumped
+
+/-- How far back a restart looks for follow-ups it left unanswered (a stop drains for at most a minute). -/
+def recoverMessagesWindowSecs : UInt64 := 600
+
+/-- Server start only, before the first request is served: settle every keyed follow-up a
+    previous Core process reserved (`control_message` slot still `in_progress`) but never
+    answered, typically because a deploy restarted Core between recording the message and
+    dispatching its turn (2 Dec 2026).
+    - Queued before the crash: the receipt is committed; the pump delivers it.
+    - In the transcript, and a remote job started at or after it: the turn exists; commit.
+    - In the transcript of a remote mission with no turn: queue it for the pump, which
+      dispatches it exactly once without a second transcript entry, and commit `queued`.
+    - Anything else: release the key, so the client's retry runs the send again.
+    A retry with the same key then gets the committed receipt, never a second turn. Only keys
+    reserved in the `recoverMessagesWindowSecs` before this start are considered: an older open
+    key belongs to a send that already failed in front of its user. Returns the slots settled. -/
+def recoverMessagesLostToRestart
+    (store : CoreStore) (mc? : Option ManagedComputeStore)
+    (workingDir bootstrapAdminId : String) (bootSec : UInt64) : IO Nat := do
+  let bootIso := formatEpochIso8601Utc bootSec
+  let sinceIso := formatEpochIso8601Utc (bootSec - min bootSec recoverMessagesWindowSecs)
+  let .ok slots ← execParamQuery store.idempotencyDb
+      ("SELECT scope, request_key FROM idempotency_keys WHERE phase='in_progress' " ++
+       "AND scope LIKE '[\"control_message\",%' AND created_at<=?1 AND created_at>=?2;") #[bootIso, sinceIso] | return 0
+  let mut settled : Nat := 0
+  for i in [1:slots.size] do
+    let scope := cell slots[i]! 0
+    let msgId := cell slots[i]! 1
+    let parts := ((OrbBin.Json.parse scope).toOption.bind JVal.asArr?).getD #[]
+    let userId := ((parts[1]?).bind JVal.asStr?).getD ""
+    let mid := ((parts[2]?).bind JVal.asStr?).getD ""
+    if msgId.isEmpty || mid.isEmpty then
+      discard <| abortIdempotencySlot store scope msgId
+      settled := settled + 1
+      continue
+    let username := ((← getUserById? store userId).map (·.username)).getD ""
+    let receipt (queued : Bool) :=
+      s!"\{\"id\":{jsonEscape msgId},\"queued\":{if queued then "true" else "false"},\"message_accepted\":true," ++
+      s!"\"sender_user_id\":{jsonEscape userId},\"sender_username\":{jsonEscape username}}"
+    let commit (queued : Bool) : IO Unit := do
+      if let .error e ← recordOrReplayIdempotency store scope msgId 200 (receipt queued) bootIso then
+        IO.eprintln s!"[orb-core] restart recovery could not commit receipt for {mid}/{msgId}: {e}"
+    let alreadyQueued ← match ← execParamQuery store.missionsDb
+        "SELECT 1 FROM queue_item_receipts WHERE message_id=?1 AND mission_id=?2 LIMIT 1;" #[msgId, mid] with
+      | .ok rows => pure (decide (rows.size > 1))
+      | .error _ => pure false
+    if alreadyQueued then
+      commit true
+      settled := settled + 1
+      continue
+    let .ok evRows ← execParamQuery store.missionsDb
+        ("SELECT COALESCE(json_extract(payload,'$.content'),''), created_at FROM mission_events " ++
+         "WHERE mission_id=?1 AND event_type='user_message' AND json_valid(payload) AND json_extract(payload,'$.id')=?2 " ++
+         "ORDER BY seq DESC LIMIT 1;") #[mid, msgId] | continue
+    let m? ← getMission? store mid
+    let some m := m?.filter (fun _ => evRows.size > 1)
+      | discard <| abortIdempotencySlot store scope msgId
+        settled := settled + 1
+        continue
+    let content := cell evRows[1]! 0
+    let recordedAt := cell evRows[1]! 1
+    let turnStarted ← match ← execParamQuery store.missionsDb
+        "SELECT 1 FROM remote_node_jobs WHERE mission_id=?1 AND created_at>=?2 LIMIT 1;" #[mid, recordedAt] with
+      | .ok rows => pure (decide (rows.size > 1))
+      | .error _ => pure true
+    if turnStarted then
+      commit false
+      settled := settled + 1
+      continue
+    if m.placementKind == "client" || m.placementKind == "local" || (← resolveMissionRemoteNode? store mc? mid).isNone then
+      -- Core-host and client turns are not pumped: the client's retry delivers it.
+      discard <| abortIdempotencySlot store scope msgId
+      settled := settled + 1
+      continue
+    -- Deliver exactly what the original send would have: the prompt plus its skill directive.
+    let project? := if m.project.isEmpty then none
+      else some ((unscopeProjectSlugForOwner m.ownerUserId bootstrapAdminId m.project).getD m.project)
+    let delivered ← match ← OrbCore.Skills.selectDelivered workingDir project? m.backend content store.rootDir m.ownerUserId bootstrapAdminId with
+      | .ok sel => pure (if sel.isEmpty then content else OrbCore.Skills.withDirective content sel)
+      | .error _ => pure content
+    match ← enqueueStructuredFollowup store "core" msgId mid delivered "restart_recovery" bootIso with
+    | .ok _ =>
+      commit true
+      IO.eprintln s!"[orb-core] queued follow-up {mid}/{msgId} that a restart left undispatched"
+    | .error e =>
+      IO.eprintln s!"[orb-core] restart recovery could not queue {mid}/{msgId}: {e}"
+      discard <| abortIdempotencySlot store scope msgId
+    settled := settled + 1
+  return settled
 
 /-! ## Legacy `automations` Migration & Background Wakeup Continuation Scheduler -/
 
