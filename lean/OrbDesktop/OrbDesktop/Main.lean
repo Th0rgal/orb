@@ -1557,6 +1557,147 @@ def liveViewportRegression : Bool := Id.run do
   return !before.any visible && after.any visible && bottom.rosterTopSub == down.rosterTopSub &&
     atBottom.hitRegions.any (·.1 == 2)
 
+/-- `Prim.image` (web view frames, P2 of docs/ui/leanui-wpe.md): CPU texels land exactly at 1:1,
+    rounded corners and clips cut them, slot 0 only, a missing image keeps the placeholder, and the
+    Vulkan readback matches the CPU frame within 2 levels, including a 1200×1000 image larger than
+    the 4 MiB staging buffer and a re-upload after a generation change. -/
+def imageTextureSelfTest : IO Unit := do
+  let check (cond : Bool) (msg : String) : IO Unit := do
+    unless cond do throw (IO.userError s!"image texture: {msg}")
+  let mkImage (w h gen : Nat) (tint : Nat) : RasterImage := Id.run do
+    let mut px := ByteArray.emptyWithCapacity (w * h * 4)
+    for y in [:h] do
+      for x in [:w] do
+        -- Premultiplied: the lower-right quarter is half transparent.
+        let a := if x ≥ w / 2 && y ≥ h / 2 then 128 else 255
+        let c (v : Nat) : UInt8 := ((v % 256) * a / 255).toUInt8
+        px := px.push (c (x * 4 + tint)) |>.push (c (y * 5)) |>.push (c (128 + tint)) |>.push a.toUInt8
+    return { width := w, height := h, rgba := px, generation := gen }
+  let pxAt (fb : ByteArray) (w x y : Nat) : UInt8 × UInt8 × UInt8 × UInt8 :=
+    let i := (y * w + x) * 4
+    (fb.get! i, fb.get! (i + 1), fb.get! (i + 2), fb.get! (i + 3))
+  let texel (img : RasterImage) (x y : Nat) := pxAt img.rgba img.width x y
+  let (vw, vh) := (200, 140)
+  let atlas : Text.GlyphAtlasCache := { pageWidth := 1024, pageHeight := 1024, pad := 1 }
+  let scene (gen : Nat) : Scene := #[
+    .quad ⟨0, 0, 200, 140⟩ 0x203040FF 0 0 0,
+    .image 0 ⟨0, 0, 0, 0⟩ ⟨10, 10, 64, 48⟩ 8 gen,
+    .image 0 ⟨16, 8, 32, 24⟩ ⟨90, 10, 64, 48⟩ 6 gen,
+    .clipPush ⟨20, 80, 30, 30⟩,
+    .image 0 ⟨0, 0, 0, 0⟩ ⟨10, 70, 64, 48⟩ 0 gen,
+    .clipPop,
+    .image 1 ⟨0, 0, 0, 0⟩ ⟨120, 80, 40, 40⟩ 0 gen]
+  let img1 := mkImage 64 48 1 0
+  let (fb, _) := Vulkan.rasterizeScene vw vh 0 atlas (scene 1) #[img1]
+  check (pxAt fb vw (10 + 20) (10 + 20) == texel img1 20 20) "1:1 texel"
+  check (pxAt fb vw 10 10 == (0x20, 0x30, 0x40, 0xFF)) "rounded corner keeps the background"
+  check (pxAt fb vw 15 90 == (0x20, 0x30, 0x40, 0xFF)) "clip cuts the image"
+  check (pxAt fb vw 25 85 == texel img1 15 15) "inside the clip"
+  check (pxAt fb vw 130 90 == (0xC8, 0xD2, 0xE6, 0xFF)) "slot 1 keeps the placeholder"
+  let (fbNone, _) := Vulkan.rasterizeScene vw vh 0 atlas (scene 1)
+  check (pxAt fbNone vw 40 30 == (0xC8, 0xD2, 0xE6, 0xFF)) "no image keeps the placeholder"
+  -- Large image: only its top-left corner is shown, 1:1.
+  let big := mkImage 1200 1000 3 40
+  let bigScene : Scene := #[.image 0 ⟨1100, 900, 100, 100⟩ ⟨50, 20, 100, 100⟩ 0 3]
+  let (fbBig, _) := Vulkan.rasterizeScene vw vh 0 atlas bigScene #[big]
+  check (pxAt fbBig vw 60 30 == texel big 1110 910) "large image texel"
+  check (pxAt (Vulkan.rasterizeScene vw vh 0 atlas #[.image 0 ⟨500, 500, 10, 10⟩ ⟨10, 10, 20, 20⟩ 0 1] #[img1]).1 vw 15 15
+    == (0xC8, 0xD2, 0xE6, 0xFF)) "a source outside the image draws the placeholder"
+  -- Glyph-atlas copies and the image upload share the staging buffer in one command buffer.
+  let maskPage (salt : Nat) : Text.AtlasPageBuffer := Id.run do
+    let mut px := ByteArray.emptyWithCapacity (64 * 64 * 4)
+    for i in [:64 * 64] do px := px.push 255 |>.push 255 |>.push 255 |>.push ((i * 7 + salt) % 256).toUInt8
+    return { atlas := { width := 64, height := 64 }, rgba := px }
+  let maskAtlas (gen : UInt64) : Text.GlyphAtlasCache :=
+    { atlas with pages := #[maskPage gen.toNat], generation := gen }
+  let withMask (sc : Scene) : Scene := sc.push (.mask 0 ⟨0, 0, 64, 64⟩ ⟨130, 70, 64, 64⟩ 0xFFFFFFFF)
+  -- Nearest sampling at non-integer scales (3:2 up, 2:3 down) on a high-contrast gradient, a
+  -- source with a negative origin (clipped to the image), and one outside it (placeholder).
+  let scaled : Scene := #[.image 0 ⟨0, 0, 64, 48⟩ ⟨5, 5, 96, 72⟩ 0 1, .image 0 ⟨0, 0, 64, 48⟩ ⟨110, 5, 43, 32⟩ 4 1,
+    .image 0 ⟨-10, -6, 40, 30⟩ ⟨5, 90, 45, 33⟩ 3 1, .image 0 ⟨500, 500, 10, 10⟩ ⟨160, 90, 20, 20⟩ 0 1]
+  -- A scale beyond the shader's 32-bit sampling arithmetic draws the placeholder on both paths
+  -- (16384 texels enlarged 8× and clipped, `RasterImage.scaleFits`).
+  let wide : RasterImage := { width := 16384, height := 1, rgba := ByteArray.mk (Array.replicate (16384 * 4) 200), generation := 9 }
+  let tooWide : Scene := #[.image 0 ⟨0, 0, 0, 0⟩ ⟨-65536, 10, 131072, 20⟩ 0 9]
+  -- Destinations the GPU cannot compute exactly in float32 (`RasterImage.dstFits`, 2^22) are drawn
+  -- by neither renderer: edges past the bound (float rounding growing or shrinking the quad, on
+  -- both axes) and dimensions past it straddling zero.
+  let farLeft : Scene := #[.image 0 ⟨2, 0, 2, 1⟩ ⟨-536870890, 30, 536870911, 20⟩ 0 1,
+    .image 0 ⟨2, 0, 2, 1⟩ ⟨-536870910, 60, 536870911, 20⟩ 0 1,
+    .image 0 ⟨0, 2, 1, 2⟩ ⟨100, -536870910, 20, 536870911⟩ 0 1,
+    .image 0 ⟨0, 2, 1, 2⟩ ⟨130, -536870890, 20, 536870911⟩ 0 1,
+    .image 0 ⟨0, 0, 1, 1⟩ ⟨-16777216, 90, 16777217, 20⟩ 0 1,
+    .image 0 ⟨0, 0, 1, 1⟩ ⟨160, -16777216, 20, 16777217⟩ 0 1]
+  let (farFb, _) := Vulkan.rasterizeScene vw vh 0 atlas farLeft #[mkImage 4 4 1 0]
+  check ([(0, 40), (0, 70), (105, 0), (135, 0), (0, 100), (165, 0)].all fun (x, y) => pxAt farFb vw x y == (0, 0, 0, 0))
+    "a destination beyond float32's exact range is not drawn"
+  -- Huge destinations inside it are drawn, exactly and by both.
+  let bigDst : Scene := #[.image 0 ⟨0, 0, 64, 48⟩ ⟨-4000000, 60, 4000040, 30⟩ 0 1,
+    .image 0 ⟨0, 0, 64, 48⟩ ⟨150, -4000000, 30, 4000040⟩ 0 1]
+  let (bigFb, _) := Vulkan.rasterizeScene vw vh 0 atlas bigDst #[img1]
+  check (pxAt bigFb vw 20 70 == texel img1 63 ((2 * 10 + 1) * 48 / 60)
+      && pxAt bigFb vw 160 20 == texel img1 ((2 * 10 + 1) * 64 / 60) 47)
+    "huge destinations inside the bound are drawn with the right texels"
+  -- Odd sizes with radii (both SDF branches), and a radius past the SDF's integer range, clamped to
+  -- `RasterImage.maxRadius` by both renderers: the corner stays transparent.
+  let rounded : Scene := #[.image 0 ⟨0, 0, 0, 0⟩ ⟨3, 4, 63, 47⟩ 9 1, .image 0 ⟨5, 3, 31, 17⟩ ⟨70, 2, 101, 33⟩ 40 1,
+    .image 0 ⟨0, 0, 64, 48⟩ ⟨20, 60, 45, 45⟩ 22 1]
+  let hugeRadius : Scene := #[.image 0 ⟨0, 0, 1, 1⟩ ⟨0, 0, 10002, 10002⟩ 5000 1]
+  -- A partially covered corner pixel at the largest radius: the fourth-power SDF branch needs an
+  -- exact integer square root of a ~2^60 sum.
+  let maxRadiusEdge : Scene := #[.image 0 ⟨0, 0, 1, 1⟩ ⟨-1617, 0, 10002, 10002⟩ 2048 1]
+  -- A circle cap whose exact root (4160) float32 squares confuse with 4161: pixel (211, 4) of a
+  -- 520×520 destination with radius 260, shifted 100 px left, half covered by both renderers.
+  let circleCap : Scene := #[.image 0 ⟨0, 0, 1, 1⟩ ⟨-100, 0, 520, 520⟩ 260 1]
+  check (pxAt (Vulkan.rasterizeScene vw vh 0 atlas hugeRadius #[img1]).1 vw 0 0 == (0, 0, 0, 0))
+    "a huge radius leaves the corner transparent"
+  -- An image inside nested opacity layers under a clip with a non-zero origin.
+  let layered : Scene := #[.quad ⟨0, 0, 200, 140⟩ 0x203040FF 0 0 0, .clipPush ⟨30, 20, 100, 80⟩,
+    .layerPush 200, .layerPush 180, .image 0 ⟨0, 0, 0, 0⟩ ⟨40, 30, 64, 48⟩ 6 1, .layerPop, .layerPop, .clipPop]
+  check (pxAt (Vulkan.rasterizeScene vw vh 0 atlas tooWide #[wide]).1 vw 0 15 == (0xC8, 0xD2, 0xE6, 0xFF))
+    "an enlargement beyond 32-bit sampling draws the placeholder"
+  -- Incremental atlas upload (dirty rects, same generation) together with a new image.
+  let editedPage : Text.AtlasPageBuffer := Id.run do
+    let base := maskPage 2
+    let mut px := base.rgba
+    for y in [8 : 24] do
+      for x in [8 : 32] do px := px.set! ((y * 64 + x) * 4 + 3) ((x * 11 + y * 3) % 256).toUInt8
+    return { base with rgba := px }
+  let maskAtlasDirty : Text.GlyphAtlasCache :=
+    { maskAtlas 2 with pages := #[editedPage], gpuDirtyRects := #[(0, ⟨8, 8, 24, 16⟩)] }
+  if let .ok rb0 ← Vk.createOffscreenReadback false true then
+    let rbRef ← IO.mkRef rb0
+    try
+      for (label, ac, sc, imgs) in [("frame", atlas, scene 1, #[img1]), ("new generation", atlas, scene 2, #[mkImage 64 48 2 60]),
+          ("large", atlas, bigScene, #[big]), ("none", atlas, scene 1, #[]),
+          ("atlas + image", maskAtlas 1, withMask (scene 3), #[mkImage 64 48 3 20]),
+          ("dirty atlas + new image", maskAtlas 2, withMask (scene 4), #[mkImage 64 48 4 90]),
+          ("incremental atlas + new image", maskAtlasDirty, withMask (scene 5), #[mkImage 64 48 5 110]),
+          ("non-integer scales and clipped sources", atlas, scaled, #[img1]),
+          ("scale beyond 32-bit sampling", atlas, tooWide, #[wide]),
+          ("destinations beyond float32's exact range", atlas, farLeft, #[mkImage 4 4 1 0]),
+          ("huge destinations inside it", atlas, bigDst, #[img1]),
+          ("nested opacity layers under a clip", atlas, layered, #[img1]),
+          ("odd sizes with radii", atlas, rounded, #[img1]),
+          ("radius past the SDF's integer range", atlas, hugeRadius, #[img1]),
+          ("partial coverage at the largest radius", atlas, maxRadiusEdge, #[mkImage 1 1 1 0]),
+          ("circle cap at an inexact float32 square", atlas, circleCap, #[mkImage 1 1 1 0])] do
+        let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 ac sc imgs
+        match ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 ac sc (images := imgs) with
+        | .error e => throw (IO.userError s!"image texture: GPU readback failed ({label}): {e}")
+        | .ok (rb', gpuFb) =>
+          rbRef.set rb'
+          let mut maxD := 0
+          for i in [:min cpuFb.size gpuFb.size] do
+            let x := (cpuFb.get! i).toNat
+            let y := (gpuFb.get! i).toNat
+            maxD := max maxD (if x ≥ y then x - y else y - x)
+          check (cpuFb.size == gpuFb.size && maxD ≤ 2) s!"CPU vs GPU delta {maxD} ({label})"
+    finally
+      Vk.destroyOffscreenReadback (← rbRef.get)
+  else if (← IO.getEnv "ORB_REQUIRE_WINDOW_EFFECTS_GPU") == some "1" then
+    throw (IO.userError "image texture: no Vulkan device for the GPU readback")
+
 /-- Native U8 window-effects & badge parity self-test: checks live surface alphas (frosted sidebar
     78% dark / 72% light, 100% solid main pane), 12px rounded window corners (including the
     backdrop-blur search modal, clipped once where its layer is composited), 60-step 4-quadrant active spinner + paused/Bot
@@ -1849,6 +1990,11 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     windowEffectsSelfTest
   catch e =>
     IO.eprintln s!"orb-desktop self-test: window effects regression: {e}"
+    return 1
+  try
+    imageTextureSelfTest
+  catch e =>
+    IO.eprintln s!"orb-desktop self-test: image texture regression: {e}"
     return 1
   try
     u7CacheParitySelfTest cfg

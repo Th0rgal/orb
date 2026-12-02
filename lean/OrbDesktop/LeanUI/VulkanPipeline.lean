@@ -66,7 +66,7 @@ structure LoweredFrame where
   { x := x0, y := y0, w := x1 - x0, h := y1 - y0 }
 
 /-- Purely lower a `Scene` into `GpuPrimRecord`s, `RoundedClipNode`s, and ordered `RenderOp`s. -/
-def lowerScene (vw vh : Nat) (scene : Scene) : LoweredFrame := Id.run do
+def lowerScene (vw vh : Nat) (scene : Scene) (images : ImageStore := #[]) : LoweredFrame := Id.run do
   let vp : Rect := ⟨0, 0, vw, vh⟩
   let mut insts : Array GpuPrimRecord := #[]
   let mut clips : Array RoundedClipNode := #[]
@@ -243,11 +243,16 @@ def lowerScene (vw vh : Nat) (scene : Scene) : LoweredFrame := Id.run do
             roundedClipIdx := curRClip, aux0 := pageIdx.toUInt32
           }
           ops := pushDraw ops i0 curClip
-      | .image _tex _src dst rad =>
-        if !dst.isEmpty then
+      | .image tex src dst rad _ =>
+        if !dst.isEmpty && RasterImage.dstFits dst then
           let i0 := insts.size
+          -- Slot 0 is the only GPU image texture; anything else draws the placeholder (`uv` empty).
+          let uv : Rect := match images[tex]? with
+            | some img => if tex == 0 && img.isValid then ((img.sourceRect src).filter (RasterImage.scaleFits · dst)).getD ⟨0, 0, 0, 0⟩ else ⟨0, 0, 0, 0⟩
+            | none => ⟨0, 0, 0, 0⟩
+          let r := min rad RasterImage.maxRadius
           insts := insts.push {
-            dst, uv := ⟨0, 0, 0, 0⟩, clip := curClip, radii := (rad, rad, rad, rad),
+            dst, uv, clip := curClip, radii := (r, r, r, r),
             colorRGBA := 0xC8D2E6FF, kind := 5, roundedClipIdx := curRClip
           }
           ops := pushDraw ops i0 curClip
@@ -329,6 +334,9 @@ structure VkInstancedPipeline where
   layerAttachViews : Array UInt64 := #[]  -- 4 2D attachment views into layerImage
   blurP0 : VkGpuImage := {}               -- vw×vh R8G8B8A8_UNORM (STORAGE | COLOR_ATTACHMENT | TRANSFER | SAMPLED)
   blurP1 : VkGpuImage := {}               -- vw×vh R8G8B8A8_UNORM (STORAGE | TRANSFER | SAMPLED)
+  imageTex : VkGpuImage := {}             -- `Prim.image` slot 0, R8G8B8A8_UNORM (TRANSFER_DST | SAMPLED)
+  imageReady : Bool := false              -- `imageTex` is in SHADER_READ_ONLY_OPTIMAL
+  imageGen : Option Nat := none           -- generation of the uploaded `RasterImage`
   deriving Inhabited
 
 private def pipelineCachePath : IO (Option System.FilePath) := do
@@ -407,6 +415,7 @@ def destroyInstancedPipeline (dev : VkDeviceCtx) (p : VkInstancedPipeline) : IO 
   destroyGpuImage dev p.blurP0
   destroyGpuImage dev p.blurP1
   destroyGpuImage dev p.atlasImage
+  destroyGpuImage dev p.imageTex
   for b in p.instanceBufs do destroyGpuBuffer dev b
   for b in p.clipBufs do destroyGpuBuffer dev b
   if p.descPool != 0 then callVoid dev.fns.destroyDescriptorPool dev.device p.descPool 0
@@ -431,14 +440,16 @@ private def updateGfxDescriptorSet (dev : VkDeviceCtx) (p : VkInstancedPipeline)
     let bi2 ← a.write (encDescriptorBufferInfo cb.buffer 0 VK_WHOLE_SIZE)
     let ii3 ← a.write (encDescriptorImageInfo p.sampler p.layerImage.view VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
     let ii4 ← a.write (encDescriptorImageInfo p.sampler p.blurP0.view VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+    let ii5 ← a.write (encDescriptorImageInfo p.sampler p.imageTex.view VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
     let writes :=
       encWriteDescriptorSetBuffer ds 0 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER bi0 ++
       encWriteDescriptorSetImage ds 1 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ii1 ++
       encWriteDescriptorSetBuffer ds 2 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER bi2 ++
       encWriteDescriptorSetImage ds 3 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ii3 ++
-      encWriteDescriptorSetImage ds 4 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ii4
+      encWriteDescriptorSetImage ds 4 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ii4 ++
+      encWriteDescriptorSetImage ds 5 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ii5
     let wPtr ← a.write writes
-    callVoid dev.fns.updateDescriptorSets dev.device 5 wPtr.toUInt64 0 0
+    callVoid dev.fns.updateDescriptorSets dev.device 6 wPtr.toUInt64 0 0
 
 private def updateBlurDescriptorSets (dev : VkDeviceCtx) (p : VkInstancedPipeline) : IO Unit :=
   withArena fun a => do
@@ -487,15 +498,16 @@ def createInstancedPipeline (dev : VkDeviceCtx) (targetFormat : UInt32) :
   | .error e => return ← fail e pipe
   | .ok c => pipe := { pipe with pipelineCache := c }
 
-  -- Graphics Descriptor Set Layout (bindings 0..4)
+  -- Graphics Descriptor Set Layout (bindings 0..5)
   let gslRes ← withArena fun a => do
     let b0 := encDescriptorSetLayoutBinding 0 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER 1 (VK_SHADER_STAGE_VERTEX_BIT ||| VK_SHADER_STAGE_FRAGMENT_BIT)
     let b1 := encDescriptorSetLayoutBinding 1 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER 1 VK_SHADER_STAGE_FRAGMENT_BIT
     let b2 := encDescriptorSetLayoutBinding 2 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER 1 VK_SHADER_STAGE_FRAGMENT_BIT
     let b3 := encDescriptorSetLayoutBinding 3 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER 1 VK_SHADER_STAGE_FRAGMENT_BIT
     let b4 := encDescriptorSetLayoutBinding 4 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER 1 VK_SHADER_STAGE_FRAGMENT_BIT
-    let bp ← a.write (b0 ++ b1 ++ b2 ++ b3 ++ b4)
-    let ci ← a.write (encDescriptorSetLayoutCreateInfo 5 bp)
+    let b5 := encDescriptorSetLayoutBinding 5 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER 1 VK_SHADER_STAGE_FRAGMENT_BIT
+    let bp ← a.write (b0 ++ b1 ++ b2 ++ b3 ++ b4 ++ b5)
+    let ci ← a.write (encDescriptorSetLayoutCreateInfo 6 bp)
     let out ← a.alloc 8
     let r ← callRes dev.fns.createDescriptorSetLayout dev.device ci.toUInt64 0 out.toUInt64
     if r != VK_SUCCESS then return Except.error s!"vkCreateDescriptorSetLayout(gfx) failed ({r})"
@@ -585,7 +597,7 @@ def createInstancedPipeline (dev : VkDeviceCtx) (targetFormat : UInt32) :
   let dpRes ← withArena fun a => do
     let ps :=
       encDescriptorPoolSize VK_DESCRIPTOR_TYPE_STORAGE_BUFFER 4 ++
-      encDescriptorPoolSize VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER 6 ++
+      encDescriptorPoolSize VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER 8 ++
       encDescriptorPoolSize VK_DESCRIPTOR_TYPE_STORAGE_IMAGE 4
     let psPtr ← a.write ps
     let ci ← a.write (encDescriptorPoolCreateInfo 0 4 3 psPtr)
@@ -647,6 +659,12 @@ def createInstancedPipeline (dev : VkDeviceCtx) (targetFormat : UInt32) :
   match ← createGpuImage dev 1 1 1 VK_FORMAT_R8G8B8A8_UNORM blurUsage VK_IMAGE_VIEW_TYPE_2D with
   | .error e => return ← fail e pipe
   | .ok im => pipe := { pipe with blurP1 := im }
+
+  -- 1×1 `Prim.image` texture until the first image is uploaded
+  match ← createGpuImage dev 1 1 1 VK_FORMAT_R8G8B8A8_UNORM
+      (VK_IMAGE_USAGE_TRANSFER_DST_BIT ||| VK_IMAGE_USAGE_SAMPLED_BIT) VK_IMAGE_VIEW_TYPE_2D with
+  | .error e => return ← fail e pipe
+  | .ok im => pipe := { pipe with imageTex := im }
 
   updateGfxDescriptorSet dev pipe 0
   updateGfxDescriptorSet dev pipe 1
@@ -847,6 +865,69 @@ private def recordAtlasSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
 
   return .ok ({ p with atlasInitialized := true, lastAtlasGen := atlas.generation }, totalBytes)
 
+/-- Upload `Prim.image` slot 0 when its generation changed: (re)allocate `imageTex` at the image's
+    size, then copy it in row strips through `stag`, submitting whenever a strip batch fills it (as
+    `recordAtlasSync` does). Every strip first submits the commands already recorded, since they may
+    still read `stag` (the atlas's copies). Without an image, the 1×1 texture is only moved to its
+    sampled layout once, so the descriptor stays valid. Returns the pipeline and the bytes uploaded. -/
+private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fence : UInt64)
+    (stag : VkGpuBuffer) (images : ImageStore) : IO (Except String (VkInstancedPipeline × Nat)) := do
+  let img? := images[0]?.filter (·.isValid)
+  let stale := match img? with
+    | some img => p.imageGen != some img.generation || p.imageTex.width != img.width || p.imageTex.height != img.height
+    | none => false
+  if !stale then
+    if !p.imageReady then
+      cmdTransitionImage dev cb p.imageTex.image
+        VK_PIPELINE_STAGE_2_NONE VK_ACCESS_2_NONE
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT VK_ACCESS_2_SHADER_READ_BIT
+        VK_IMAGE_LAYOUT_UNDEFINED VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    return .ok ({ p with imageReady := true }, 0)
+  let some img := img? | return .ok (p, 0)
+  let mut out := p
+  if out.imageTex.width != img.width || out.imageTex.height != img.height then
+    match ← createGpuImage dev img.width img.height 1 VK_FORMAT_R8G8B8A8_UNORM
+        (VK_IMAGE_USAGE_TRANSFER_DST_BIT ||| VK_IMAGE_USAGE_SAMPLED_BIT) VK_IMAGE_VIEW_TYPE_2D with
+    | .error e => return .error e
+    | .ok im =>
+      waitDeviceIdle dev
+      destroyGpuImage dev out.imageTex
+      out := { out with imageTex := im, imageReady := false }
+      updateGfxDescriptorSet dev out 0
+      updateGfxDescriptorSet dev out 1
+  let oldLayout := if out.imageReady then VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL else VK_IMAGE_LAYOUT_UNDEFINED
+  let srcAccess := if out.imageReady then VK_ACCESS_2_SHADER_READ_BIT else VK_ACCESS_2_NONE
+  cmdTransitionImage dev cb out.imageTex.image
+    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT srcAccess
+    VK_PIPELINE_STAGE_2_TRANSFER_BIT VK_ACCESS_2_TRANSFER_WRITE_BIT
+    oldLayout VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+  let rowBytes := img.width * 4
+  let stripMaxH := max 1 (stag.size / rowBytes)
+  let mut y := 0
+  while y < img.height do
+    -- `stag` is shared: copies already recorded in `cb` (the glyph atlas's, or the previous strip)
+    -- still read it, so run them before overwriting it.
+    let _ ← callRes dev.fns.endCommandBuffer cb
+    let sr ← submitAndWaitSync dev cb fence
+    if sr != VK_SUCCESS then return .error s!"image upload flush failed ({sr})"
+    let _ ← callRes dev.fns.resetCommandBuffer cb 0
+    withArena fun a => do
+      let bi ← a.write encCommandBufferBeginInfo
+      let _ ← callRes dev.fns.beginCommandBuffer cb bi.toUInt64
+    let sh := min stripMaxH (img.height - y)
+    LeanUI.FFI.vkCopyRect stag.mappedPtr stag.size.toUSize img.rgba (y * rowBytes).toUSize
+      rowBytes.toUSize rowBytes.toUSize sh.toUSize
+    withArena fun a => do
+      let reg ← a.write (encBufferImageCopy2 0 0 0 y img.width.toUInt32 sh.toUInt32)
+      let info ← a.write (encCopyBufferToImageInfo2 stag.buffer out.imageTex.image VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL 1 reg)
+      callVoid dev.fns.cmdCopyBufferToImage2 cb info.toUInt64
+    y := y + sh
+  cmdTransitionImage dev cb out.imageTex.image
+    VK_PIPELINE_STAGE_2_TRANSFER_BIT VK_ACCESS_2_TRANSFER_WRITE_BIT
+    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT VK_ACCESS_2_SHADER_READ_BIT
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+  return .ok ({ out with imageReady := true, imageGen := some img.generation }, img.width * img.height * 4)
+
 /-- Record the 6-pass separable exact uint32 compute box blur (`[σ-1, σ-1, σ]`, H+V) on `blurP0`/`blurP1`.
 Input MUST be in `blurP0` (`GENERAL`); output ALWAYS lands in `blurP0` (`GENERAL`). -/
 private def recordComputeBoxBlur (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb : UInt64)
@@ -896,9 +977,10 @@ syncs atlas (chunking via `fence` if > 4 MiB), transitions `targetImg` from `UND
 def recordInstancedScene (dev : VkDeviceCtx) (p : VkInstancedPipeline) (slotIdx : Nat)
     (cb fence : UInt64) (stag : VkGpuBuffer) (targetImg targetView : UInt64)
     (targetSrcStage : UInt64) (vw vh : Nat) (clearColor : Color)
-    (atlas : Text.GlyphAtlasCache) (scene : Scene) (forceAtlasReset : Bool := false) :
+    (atlas : Text.GlyphAtlasCache) (scene : Scene) (forceAtlasReset : Bool := false)
+    (images : ImageStore := #[]) :
     IO (Except String (VkInstancedPipeline × Nat × Nat × Nat)) := do
-  let lowered := lowerScene vw vh scene
+  let lowered := lowerScene vw vh scene images
   let p1 ← match ← ensureAuxTargets dev p lowered.needsLayers lowered.needsBlur vw vh with
     | .error e => return .error e
     | .ok x => pure x
@@ -911,9 +993,13 @@ def recordInstancedScene (dev : VkDeviceCtx) (p : VkInstancedPipeline) (slotIdx 
   LeanUI.FFI.memWrite (p2.instanceBufs[slotIdx]!.mappedPtr) instRaw
   LeanUI.FFI.memWrite (p2.clipBufs[slotIdx]!.mappedPtr) clipRaw
 
-  let (p3, atlasBytes) ← match ← recordAtlasSync dev p2 cb fence stag atlas forceAtlasReset with
+  let (p3a, glyphBytes) ← match ← recordAtlasSync dev p2 cb fence stag atlas forceAtlasReset with
     | .error e => return .error e
     | .ok r => pure r
+  let (p3, imageBytes) ← match ← recordImageSync dev p3a cb fence stag images with
+    | .error e => return .error e
+    | .ok r => pure r
+  let atlasBytes := glyphBytes + imageBytes
 
   cmdTransitionImage dev cb targetImg
     targetSrcStage VK_ACCESS_2_NONE
@@ -1083,7 +1169,7 @@ def recordInstancedScene (dev : VkDeviceCtx) (p : VkInstancedPipeline) (slotIdx 
 passes directly into the swapchain image, submit, and present. -/
 def presentInstancedScene (wsi : VkWsiState) (pipe : VkInstancedPipeline)
     (vw vh : Nat) (clearColor : Color) (atlas : Text.GlyphAtlasCache) (scene : Scene)
-    (dirtyOpt : Option Rect) (prePresent onPresentAborted : IO Unit) :
+    (dirtyOpt : Option Rect) (prePresent onPresentAborted : IO Unit) (images : ImageStore := #[]) :
     IO (VkWsiState × VkInstancedPipeline × PresentOutcome × Nat × Nat × Nat) := do
   if vw == 0 || vh == 0 then
     let (st0, r) ← recreateSwapchain wsi 0 0
@@ -1120,6 +1206,7 @@ def presentInstancedScene (wsi : VkWsiState) (pipe : VkInstancedPipeline)
 
   let recRes ← recordInstancedScene dev pipe slotIdx cb fence stag scImg scView
     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT bundle.extentW bundle.extentH clearColor atlas scene
+    (images := images)
   match recRes with
   | .error e =>
     let _ ← callRes dev.fns.endCommandBuffer cb
@@ -1201,7 +1288,8 @@ private def ensureOffscreenTarget (ctx : VkOffscreenReadback) (w h : Nat) :
 
 /-- Render a scene offscreen through Phase 2 (`vkInstanced`) and read back RGBA8 pixels. -/
 def renderOffscreenInstanced (ctx : VkOffscreenReadback) (w h : Nat) (clearColor : Color)
-    (atlas : Text.GlyphAtlasCache) (scene : Scene) (forceAtlasReset : Bool := false) :
+    (atlas : Text.GlyphAtlasCache) (scene : Scene) (forceAtlasReset : Bool := false)
+    (images : ImageStore := #[]) :
     IO (Except String (VkOffscreenReadback × ByteArray)) := do
   let c1 ← match ← ensureOffscreenTarget ctx w h with
     | .error e => return .error e
@@ -1215,7 +1303,7 @@ def renderOffscreenInstanced (ctx : VkOffscreenReadback) (w h : Nat) (clearColor
     let bi ← a.write encCommandBufferBeginInfo
     let _ ← callRes dev.fns.beginCommandBuffer cb bi.toUInt64
   match ← recordInstancedScene dev c1.pipe 0 cb fence stag c1.targetImg.image c1.targetImg.view
-      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT w h clearColor atlas scene forceAtlasReset with
+      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT w h clearColor atlas scene forceAtlasReset images with
   | .error e => return .error e
   | .ok (pipe', _, _, _) =>
     cmdTransitionImage dev cb c1.targetImg.image

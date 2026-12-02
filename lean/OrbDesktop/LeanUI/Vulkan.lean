@@ -111,6 +111,8 @@ structure VulkanContext where
   lastDamagePixels : Nat := 0
   /-- Number of frames that reused the framebuffer outside a dirty rectangle. -/
   partialFrames : Nat := 0
+  /-- Images for `Prim.image`, indexed by `tex` (for example the web view's latest frame). -/
+  images : ImageStore := #[]
   deriving Inhabited
 
 /-- Initialize the deterministic CPU reference context (headless / `--headless-golden*` /
@@ -262,15 +264,17 @@ def stageInstances (ctx : VulkanContext) (insts : Array GpuPrimInstance) : IO By
   let y1 := max y0 (min a.bottom b.bottom)
   { x := x0, y := y0, w := x1 - x0, h := y1 - y0 }
 
-/-- Integer square root helper for analytical SDF corner distance evaluation. -/
+/-- Integer square root (`⌊√n⌋`) for analytical SDF corner distance evaluation. Newton's method
+    from a power of two above `√n` decreases monotonically to `⌊√n⌋` within a few steps for any `n`
+    up to `2^128` (starting from `n` itself needed up to ~64 steps for the fourth-power sums of
+    large corner radii, and 32 were not enough). -/
 @[inline] private def isqrt (n : Nat) : Nat := Id.run do
   if n == 0 then return 0
-  let mut x := n
-  let mut y := (x + 1) / 2
-  for _ in [0:32] do
+  let mut x := 2 ^ (n.log2 / 2 + 1)
+  for _ in [0:64] do
+    let y := (x + n / x) / 2
     if y ≥ x then break
     x := y
-    y := (x + n / x) / 2
   return x
 
 /-- Signed distance in fixed-point (`1/16` px) from pixel center `(px, py)` to a rounded rectangle
@@ -396,6 +400,43 @@ private def applyRoundedClips (vw vh : Nat) (saved painted : ByteArray) (region 
             |>.set! (idx + 1) (mixC (painted.get! (idx + 1)) (saved.get! (idx + 1)))
             |>.set! (idx + 2) (mixC (painted.get! (idx + 2)) (saved.get! (idx + 2)))
             |>.set! (idx + 3) (mixC (painted.get! (idx + 3)) (saved.get! (idx + 3)))
+  return out
+
+/-- Draw `img`'s texels `src` (see `RasterImage.sourceRect`) into `dst`, nearest-sampled at pixel
+    centres and rounded by `radii`, with the same coverage and premultiplied blend as `kind = 5` in
+    `scene_sdf.glsl`, so CPU and GPU frames agree. -/
+private def drawImage (vw vh : Nat) (fb : ByteArray) (curClip dst : Rect) (radii : CornerRadii)
+    (img : RasterImage) (src : Rect) : ByteArray := Id.run do
+  let mut out := fb
+  let (x0, y0, x1, y1) := clampBounds vw vh curClip dst
+  if x1 ≤ x0 || y1 ≤ y0 then return out
+  let sw := src.w.toNat
+  let sh := src.h.toNat
+  let dw := dst.w.toNat
+  let dh := dst.h.toNat
+  let (tl, tr, br, bl) := radii
+  let margin : Int := (max (max tl tr) (max br bl) : Nat) + 1
+  for py in [y0.toNat : y1.toNat] do
+    let dy := ((py : Int) - dst.y).toNat
+    let ty := src.y.toNat + min (sh - 1) (((2 * dy + 1) * sh) / (2 * dh))
+    let rowStraight := (py : Int) ≥ dst.y + margin && (py : Int) < dst.bottom - margin
+    for px in [x0.toNat : x1.toNat] do
+      let full := rowStraight || ((px : Int) ≥ dst.x + margin && (px : Int) < dst.right - margin)
+      let cov : Nat :=
+        if full then 255
+        else
+          let d16 := sdfRoundedRect16 dst radii (px : Int) (py : Int)
+          if d16 ≥ 8 then 0 else if d16 ≤ -8 then 255 else ((8 - d16).toNat * 255) / 16
+      if cov > 0 then
+        let dx := ((px : Int) - dst.x).toNat
+        let tx := src.x.toNat + min (sw - 1) (((2 * dx + 1) * sw) / (2 * dw))
+        let t := (ty * img.width + tx) * 4
+        let idx := (py * vw + px) * 4
+        let (nr, ng, nb, na) :=
+          blendOverPremul (out.get! idx) (out.get! (idx + 1)) (out.get! (idx + 2)) (out.get! (idx + 3))
+            (img.rgba.get! t) (img.rgba.get! (t + 1)) (img.rgba.get! (t + 2)) (img.rgba.get! (t + 3))
+            cov.toUInt8
+        out := out.set! idx nr |>.set! (idx + 1) ng |>.set! (idx + 2) nb |>.set! (idx + 3) na
   return out
 
 /-- Saved offscreen layer state for `Prim.layerPush` / `Prim.layerPop`. The rounded clips active
@@ -561,7 +602,8 @@ def blurBackdrop (fb : ByteArray) (vw vh sigma : Nat) : ByteArray := Id.run do
 present, only pixels and visual primitives intersecting that rectangle are touched; structural clip
 and layer commands remain so compositing order is unchanged. -/
 def rasterizeSceneInto (vw vh : Nat) (clearColor : Color) (atlas : Text.GlyphAtlasCache)
-    (initial : Option ByteArray) (dirty : Option Rect) (scene : Scene) : ByteArray × Array GpuPrimInstance := Id.run do
+    (initial : Option ByteArray) (dirty : Option Rect) (scene : Scene) (images : ImageStore := #[]) :
+    ByteArray × Array GpuPrimInstance := Id.run do
   let (cr, cg, cb, ca) := unpackColor clearColor
   let totalBytes := vw * vh * 4
   let fullClip : Rect := { x := 0, y := 0, w := (vw : Int), h := (vh : Int) }
@@ -899,27 +941,35 @@ def rasterizeSceneInto (vw vh : Nat) (clearColor : Color) (atlas : Text.GlyphAtl
                             sr sg sb effA
                         fb := fb.set! idx nr |>.set! (idx + 1) ng |>.set! (idx + 2) nb |>.set! (idx + 3) na
           if !activeRClips.isEmpty then fb := applyRoundedClips vw vh saved fb ⟨x0, y0, x1 - x0, y1 - y0⟩ activeRClips
-    | .image _tex src dst rad =>
-      let radii : CornerRadii := (rad, rad, rad, rad)
+    | .image tex src dst rad _ =>
+      if !RasterImage.dstFits dst then continue
+      let r := min rad RasterImage.maxRadius
+      let radii : CornerRadii := (r, r, r, r)
       instances := instances.push {
         dst, uv := src, clip := curClip,
         radii, colorRGBA := 0xC8D2E6FF,
         kind := 5, aux0 := 0, aux1 := 255
       }
       let saved := if activeRClips.isEmpty then ByteArray.empty else fb
-      fb := drawRoundedBox vw vh fb curClip dst radii 0xC8D2E6FF (0, 0, 0, 0) 0
+      -- Slot 0 only, like the GPU pipeline (`VulkanPipeline.lowerScene`).
+      let texSrc : Option (RasterImage × Rect) := match images[tex]? with
+        | some img => if tex == 0 && img.isValid then ((img.sourceRect src).filter (RasterImage.scaleFits · dst)).map (img, ·) else none
+        | none => none
+      fb := match texSrc with
+        | some (img, r) => if dst.isEmpty then fb else drawImage vw vh fb curClip dst radii img r
+        | none => drawRoundedBox vw vh fb curClip dst radii 0xC8D2E6FF (0, 0, 0, 0) 0
       if !activeRClips.isEmpty then fb := applyRoundedClips vw vh saved fb (intersectRect curClip dst) activeRClips
   return (fb, instances)
 
 /-- Full-frame compatibility entry point. -/
 def rasterizeScene (vw vh : Nat) (clearColor : Color) (atlas : Text.GlyphAtlasCache)
-    (scene : Scene) : ByteArray × Array GpuPrimInstance :=
-  rasterizeSceneInto vw vh clearColor atlas none none scene
+    (scene : Scene) (images : ImageStore := #[]) : ByteArray × Array GpuPrimInstance :=
+  rasterizeSceneInto vw vh clearColor atlas none none scene images
 
 /-- Render a `Scene` onto `ctx`, staging GPU instances into native scratch memory via `FFI.memWrite`. -/
 def renderFrame (ctx : VulkanContext) (clearColor : Color) (atlas : Text.GlyphAtlasCache)
     (scene : Scene) : IO VulkanContext := do
-  let (fb, insts) := rasterizeScene ctx.width ctx.height clearColor atlas scene
+  let (fb, insts) := rasterizeScene ctx.width ctx.height clearColor atlas scene ctx.images
   if ctx.scratchPtr != 0 then
     let _ ← stageInstances ctx insts
   return { ctx with
@@ -1145,14 +1195,14 @@ def renderFrameDamage (ctx : VulkanContext) (clearColor : Color) (atlas : Text.G
         extraStrip := some { x := band.right, y := band.y, w := dRect.right - band.right, h := band.bottom - band.y }
       if profile then IO.eprintln s!"u7-scroll-reuse dy={shift} pixels={band.w*band.h}"
     if let some strip := topStrip then
-      let (fbT, instsT) := rasterizeSceneInto ctx.width ctx.height clearColor atlas (some fb) (some strip) scene
+      let (fbT, instsT) := rasterizeSceneInto ctx.width ctx.height clearColor atlas (some fb) (some strip) scene ctx.images
       fb := fbT
       insts := insts ++ instsT
-    let (fb0, insts0) := rasterizeSceneInto ctx.width ctx.height clearColor atlas (some fb) (some paint) scene
+    let (fb0, insts0) := rasterizeSceneInto ctx.width ctx.height clearColor atlas (some fb) (some paint) scene ctx.images
     fb := fb0
     insts := insts ++ insts0
     if let some strip := extraStrip then
-      let (fb1, insts1) := rasterizeSceneInto ctx.width ctx.height clearColor atlas (some fb) (some strip) scene
+      let (fb1, insts1) := rasterizeSceneInto ctx.width ctx.height clearColor atlas (some fb) (some strip) scene ctx.images
       fb := fb1
       insts := insts ++ insts1
     let clipped := intersectRect vp dRect
@@ -1205,7 +1255,7 @@ def renderAndPresentGpu (ctx : VulkanContext) (clearColor : Color) (atlas : Text
     -- Backdrop blur, opacity layers, and explicit full-repaint overrides present the whole surface.
     let presentDirty := if forceFull || hasGlobalEffect scene then none else dirty
     let (wsi', pipe', outcome, primCount, ssboBytes, atlasBytes) ←
-      Vk.presentInstancedScene sess.wsi pipe ctx.width ctx.height clearColor atlas scene presentDirty prePresent onPresentAborted
+      Vk.presentInstancedScene sess.wsi pipe ctx.width ctx.height clearColor atlas scene presentDirty prePresent onPresentAborted ctx.images
     let allocBytes ← wsi'.dev.allocatedBytes.get
     match outcome with
     | .presented _ acqNs upNs subNs presNs =>
