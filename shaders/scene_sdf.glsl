@@ -108,15 +108,19 @@ float sdRoundedBox16(vec2 p, vec2 b, vec4 r) {
     bool isCircleCap = (rad <= 1.0) || (rawRad > maxR) || (b16.x == b16.y && rawRad >= maxR);
     if (maxM >= rad16 + 16.0) {
         outLen16 = maxM;
+    } else if (isCircleCap && maxM < 46341.0) {
+        // Exact floor(sqrt(d2)) in 32-bit integers (d2 < 2^32 here): float32 squares round, and
+        // accepted a root one too large near 4161^2, off the CPU rasterizer's isqrt.
+        uint ux = uint(m16.x), uy = uint(m16.y);
+        uint d2 = ux * ux + uy * uy;
+        uint s = uint(floor(sqrt(float(d2))));
+        for (int adj = 0; adj < 2; ++adj) {
+            if (s * s > d2) s -= 1u;
+            if ((s + 1u) * (s + 1u) <= d2) s += 1u;
+        }
+        outLen16 = float(s);
     } else if (isCircleCap) {
-        float d2 = dot(m16, m16);
-        outLen16 = floor(sqrt(d2));
-        if (outLen16 * outLen16 > d2) {
-            outLen16 -= 1.0;
-        }
-        if ((outLen16 + 1.0) * (outLen16 + 1.0) <= d2) {
-            outLen16 += 1.0;
-        }
+        outLen16 = floor(sqrt(dot(m16, m16)));
     } else {
         uint ux = uint(m16.x), uy = uint(m16.y);
         uint sx = ux * ux, sy = uy * uy;
