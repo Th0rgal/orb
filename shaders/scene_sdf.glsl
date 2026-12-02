@@ -67,8 +67,8 @@ void main() {
     if (kind == 2u) {
         vUV = (vec2(inst.uvRect.xy) + corner * vec2(inst.uvRect.zw)) / max(pc.imageTexSize, vec2(1.0));
     } else if (kind == 5u) {
-        // Texel coordinates; the fragment stage normalises by uImage's own size.
-        vUV = vec2(inst.uvRect.xy) + corner * vec2(inst.uvRect.zw);
+        // Unused: the fragment stage picks its texel from gl_FragCoord with integer arithmetic.
+        vUV = vec2(0.0);
     } else if (kind == 7u) {
         vUV = pos / max(pc.layerTexSize, vec2(1.0));
     } else {
@@ -220,9 +220,12 @@ void main() {
         float cov = covOut16(sdRoundedBox16(p, halfSize, vec4(inst.radii))) * clipCov;
         if (inst.uvRect.z > 0 && inst.uvRect.w > 0) {
             // Same integer nearest-texel rule as the CPU rasterizer (Vulkan.lean drawImage):
-            // t = src + min(n - 1, ((2 d + 1) n) / (2 dstSize)) with d the pixel offset in dst.
-            // Lowering keeps 2 dstSize n below 2^31 (RasterImage.scaleFits), so this cannot overflow.
-            ivec2 d = ivec2(floor(vFragCoord)) - inst.dstRect.xy;
+            // t = src + min(n - 1, ((2 d + 1) n) / (2 dstSize)) with d the pixel offset in dst,
+            // taken from gl_FragCoord (exact framebuffer pixels, unlike the float-interpolated quad).
+            // Pixels outside the integer dst are the CPU's too: none. With 0 <= d < dstSize and
+            // 2 dstSize n < 2^31 (RasterImage.scaleFits, enforced by lowering) nothing overflows.
+            ivec2 d = ivec2(gl_FragCoord.xy) - inst.dstRect.xy;
+            if (any(lessThan(d, ivec2(0))) || any(greaterThanEqual(d, inst.dstRect.zw))) discard;
             ivec2 n = inst.uvRect.zw;
             ivec2 t = inst.uvRect.xy + min(n - 1, ((2 * d + 1) * n) / (2 * max(inst.dstRect.zw, ivec2(1))));
             vec4 tex = texelFetch(uImage, t, 0);

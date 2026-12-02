@@ -1619,6 +1619,9 @@ def imageTextureSelfTest : IO Unit := do
   -- (16384 texels enlarged 8× and clipped, `RasterImage.scaleFits`).
   let wide : RasterImage := { width := 16384, height := 1, rgba := ByteArray.mk (Array.replicate (16384 * 4) 200), generation := 9 }
   let tooWide : Scene := #[.image 0 ⟨0, 0, 0, 0⟩ ⟨-65536, 10, 131072, 20⟩ 0 9]
+  -- Just inside the limit, with coordinates float32 cannot represent: the GPU must still draw
+  -- exactly the CPU's pixels, and none past the integer destination (x ≥ 21).
+  let farLeft : Scene := #[.image 0 ⟨2, 0, 2, 1⟩ ⟨-536870890, 30, 536870911, 20⟩ 0 1]
   check (pxAt (Vulkan.rasterizeScene vw vh 0 atlas tooWide #[wide]).1 vw 0 15 == (0xC8, 0xD2, 0xE6, 0xFF))
     "an enlargement beyond 32-bit sampling draws the placeholder"
   -- Incremental atlas upload (dirty rects, same generation) together with a new image.
@@ -1639,7 +1642,8 @@ def imageTextureSelfTest : IO Unit := do
           ("dirty atlas + new image", maskAtlas 2, withMask (scene 4), #[mkImage 64 48 4 90]),
           ("incremental atlas + new image", maskAtlasDirty, withMask (scene 5), #[mkImage 64 48 5 110]),
           ("non-integer scales and clipped sources", atlas, scaled, #[img1]),
-          ("scale beyond 32-bit sampling", atlas, tooWide, #[wide])] do
+          ("scale beyond 32-bit sampling", atlas, tooWide, #[wide]),
+          ("huge destination just inside the limit", atlas, farLeft, #[mkImage 4 1 1 0])] do
         let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 ac sc imgs
         match ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 ac sc (images := imgs) with
         | .error e => throw (IO.userError s!"image texture: GPU readback failed ({label}): {e}")
