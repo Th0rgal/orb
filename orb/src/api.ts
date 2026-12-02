@@ -438,6 +438,37 @@ export function getJwt(): string | null {
   return localStorage.getItem(JWT_KEY);
 }
 
+// Session renewal (docs/specs/session-refresh.md). The refresh credential lives in
+// orb-locald on desktop and only reaches localStorage in a plain browser.
+const REFRESH_KEY = "orb.refreshToken";
+const USERNAME_KEY = "orb.username";
+/** True when `next` renews the session `prev` belongs to: same user, role and session epoch. */
+export function isRenewalOf(next: string | null | undefined, prev: string | null | undefined): boolean {
+  const identity = (token: string | null | undefined) =>
+    /^orb-jwt-v2[:~]([^:~]+[:~][^:~]+[:~]\d+)[:~]\d+\./.exec(token ?? "")?.[1]?.replaceAll("~", ":");
+  const a = identity(next);
+  return !!a && a === identity(prev) && next !== prev;
+}
+
+/** Store a renewed session's credentials (the lazy `sessionRenewal` module calls this). */
+export function storeRenewedSession(token: string, refreshToken?: string): void {
+  if (refreshToken && !nativeInvoke()) localStorage.setItem(REFRESH_KEY, refreshToken);
+  localStorage.setItem(JWT_KEY, token);
+}
+
+/** The browser-only refresh credential (desktop keeps it in orb-locald). */
+export function browserRefreshCredential(): string | null {
+  return nativeInvoke() ? null : localStorage.getItem(REFRESH_KEY);
+}
+
+/** Renewal code loads on first use, off the startup bundle. */
+const sessionRenewal = () => import("./sessionRenewal");
+
+/** The username of the last sign-in, to prefill the sign-in form. */
+export function lastUsername(): string {
+  return localStorage.getItem(USERNAME_KEY) ?? "";
+}
+
 /** Encode a session token for RFC 6455 `tchar` WebSocket subprotocol headers (`:` -> `~`). */
 export function encodeWsJwtSubprotocol(token?: string | null): string | null {
   const clean = (token ?? "").trim();
@@ -455,12 +486,15 @@ export function sanitizeWsErrorText(error: unknown): string {
 
 const [connected, setConnected] = createSignal(!!getJwt());
 export const isConnected = connected;
+const [sessionExpired, setSessionExpired] = createSignal(false);
+/** Core refused to renew the session: the sign-in form says so and keeps URL and username. */
+export const isSessionExpired = sessionExpired;
 export const [connectionVersion, bumpConnectionVersion] = createSignal(0);
 
 let connectionSave = Promise.resolve();
 let connectionSavesInFlight = 0;
 export const isDesktopConnectionSaving = (): boolean => connectionSavesInFlight > 0;
-type DesktopCredential = { api_url: string; token: string };
+type DesktopCredential = { api_url: string; token: string; username?: string; refresh_token?: string };
 export const accountHandoff = () => !!nativeInvoke() && window.location.hash === "#account-settings";
 function persistDesktopConnection(connection: DesktopCredential | null, expected?: DesktopCredential) {
   const invoke = nativeInvoke();
@@ -477,9 +511,10 @@ export async function restoreDesktopConnection() {
   if(!invoke)return;
   // Migrate an existing web-origin login before consulting the desktop store.
   if(!accountHandoff() && getJwt()){persistDesktopConnection({api_url:getApiUrl(),token:getJwt()!});return;}
-  const saved=await invoke('desktop_connection_load').catch(()=>null);
+  const saved=await invoke<{api_url?:string;token?:string;username?:string}|null>('desktop_connection_load').catch(()=>null);
   if(saved?.api_url&&saved?.token)setConnection(saved.api_url,saved.token,{persist:false});
   else if(accountHandoff())clearConnection({persist:false});
+  else adoptSignedOutConnection(saved);
 }
 
 /** Single-IPC desktop cold-start bootstrap (`desktop_bootstrap`) consolidating
@@ -494,17 +529,24 @@ export async function bootstrapDesktopRuntime(): Promise<void> {
   }
   try {
     const boot = await invoke<{
-      connection?: { api_url?: string; token?: string } | null;
+      connection?: { api_url?: string; token?: string; username?: string } | null;
       prefs?: unknown;
       transport?: TransportBridgeInfo;
     }>("desktop_bootstrap", getJwt() ? { apiUrl: getApiUrl() } : {});
     if (boot && typeof boot === "object" && ("connection" in boot || "prefs" in boot || "transport" in boot)) {
-      if (!accountHandoff() && getJwt()) {
+      const saved = boot.connection;
+      const savedSameEndpoint = !!saved?.api_url && normalizeEndpointKey(saved.api_url) === normalizeEndpointKey();
+      if (!accountHandoff() && getJwt() && savedSameEndpoint && saved?.token && saved.token !== getJwt()) {
+        // orb-locald holds the newest session for this endpoint (it writes every renewal).
+        setConnection(saved.api_url!, saved.token, { persist: false });
+      } else if (!accountHandoff() && getJwt()) {
         persistDesktopConnection({ api_url: getApiUrl(), token: getJwt()! });
-      } else if (boot.connection?.api_url && boot.connection?.token) {
-        setConnection(boot.connection.api_url, boot.connection.token, { persist: false });
+      } else if (saved?.api_url && saved?.token) {
+        setConnection(saved.api_url, saved.token, { persist: false });
       } else if (accountHandoff()) {
         clearConnection({persist:false});
+      } else {
+        adoptSignedOutConnection(saved);
       }
       const prefsApplied = await applyBootstrappedDesktopPrefs(boot.prefs).catch(() => false);
       if (!prefsApplied) await initDesktopPrefs().catch(() => null);
@@ -532,37 +574,79 @@ function disconnectNativeSync(){
   void invoke("project_context_disconnect",{request:{endpoint:getApiUrl(),token:getJwt(),project:"disconnect"}}).catch(swallow("api.disconnect.projectContext"));
   void invoke("local_origin_disconnect",{connection:{api_url:getApiUrl(),token:getJwt()}}).catch(swallow("api.disconnect.localOrigin"));
 }
-export function setConnection(url: string, token: string, options?: { persist?: boolean }): void | Promise<void> {
+/** A saved connection without a token (signed out or expired) still names the endpoint and user. */
+function adoptSignedOutConnection(saved: { api_url?: string; token?: string; username?: string } | null | undefined): void {
+  if (!saved?.api_url || saved.token || getJwt()) return;
+  setApiUrl(saved.api_url);
+  if (saved.username) localStorage.setItem(USERNAME_KEY, saved.username);
+}
+
+type ConnectionOptions = { persist?: boolean; refreshToken?: string; username?: string };
+
+function desktopCredential(url: string, token: string, options?: ConnectionOptions): DesktopCredential {
+  return {
+    api_url: url.trim().replace(/\/+$/, ""),
+    token,
+    ...(options?.username ? { username: options.username } : {}),
+    ...(options?.refreshToken ? { refresh_token: options.refreshToken } : {}),
+  };
+}
+
+export function setConnection(url: string, token: string, options?: ConnectionOptions): void | Promise<void> {
   if (options?.persist !== false && accountHandoff()) {
-    return persistDesktopConnection({ api_url: url.trim().replace(/\/+$/, ""), token })
-      .then(() => setConnection(url, token, { persist: false }));
+    return persistDesktopConnection(desktopCredential(url, token, options))
+      .then(() => setConnection(url, token, { persist: false, username: options?.username }));
   }
   const hadJwt = !!getJwt();
   const changed = url.replace(/\/+$/,"")!==getApiUrl() || token!==getJwt();
+  if (changed && url.replace(/\/+$/,"") === getApiUrl() && isRenewalOf(token, getJwt())) {
+    // A renewed token for the same session swaps the bearer only (docs/specs/session-refresh.md).
+    localStorage.setItem(JWT_KEY, token);
+    if (options?.username) localStorage.setItem(USERNAME_KEY, options.username);
+    if (!nativeInvoke() && options?.refreshToken) localStorage.setItem(REFRESH_KEY, options.refreshToken);
+    if(options?.persist!==false)persistDesktopConnection(desktopCredential(getApiUrl(), token, options));
+    return;
+  }
   if(hadJwt && changed && options?.persist !== false)disconnectNativeSync();
   if(changed){resetMissionHierarchy();ancestorCache.clear();if(hadJwt && !accountHandoff())void clearPersistentCache();resetCurrentUserState();}
   resetNetworkHealth();
   setApiUrl(url);
   localStorage.setItem(JWT_KEY, token);
+  if (options?.username) localStorage.setItem(USERNAME_KEY, options.username);
+  if (!nativeInvoke()) {
+    if (options?.refreshToken) localStorage.setItem(REFRESH_KEY, options.refreshToken);
+    else if (changed) localStorage.removeItem(REFRESH_KEY);
+  }
+  setSessionExpired(false);
   setConnected(true);
-  if(options?.persist!==false)persistDesktopConnection({api_url:getApiUrl(),token});
+  if(options?.persist!==false)persistDesktopConnection(desktopCredential(getApiUrl(), token, options));
   invalidateReads();
   catalogMemory.clear();
   cacheReset();
   bumpConnectionVersion(v => v + 1);
 }
 
-export function clearConnection(options?: { persist?: boolean }): void | Promise<void> {
+/**
+ * Sign out (or, with `expired`, end a session Core refused to renew). The API URL and the
+ * username stay; orb-locald keeps them in connection.json and never writes `null` there.
+ * An expired session keeps local missions bound to this endpoint, ready for the next sign-in.
+ */
+export function clearConnection(options?: { persist?: boolean; expired?: boolean }): void | Promise<void> {
   const token = getJwt();
   const expected = token ? { api_url: getApiUrl(), token } : undefined;
   if (expected && options?.persist !== false && accountHandoff()) {
     return persistDesktopConnection(null, expected).then(() => {
       if (getApiUrl() === expected.api_url && getJwt() === expected.token) {
-        clearConnection({ persist: false });
+        clearConnection({ persist: false, expired: options?.expired });
       }
     });
   }
-  if(options?.persist !== false)disconnectNativeSync();
+  if (options?.persist !== false && !options?.expired) {
+    disconnectNativeSync();
+    const refreshToken = browserRefreshCredential();
+    if (refreshToken) void sessionRenewal().then((m) => m.revokeBrowserRefreshCredential(refreshToken)).catch(swallow("api.logout"));
+  }
+  localStorage.removeItem(REFRESH_KEY);
   resetMissionHierarchy();
   ancestorCache.clear();
   resetNetworkHealth();
@@ -583,6 +667,26 @@ export function clearConnection(options?: { persist?: boolean }): void | Promise
   invalidateReads();
   cacheReset();
   bumpConnectionVersion(v => v + 1);
+}
+
+/** Enter "Session expired — sign in again": credentials go, the URL and username stay. */
+export function expireSession(): void {
+  setSessionExpired(true);
+  // The account window does not own the saved connection (as before, it never persists a 401).
+  if (getJwt()) void clearConnection({ expired: true, ...(accountHandoff() ? { persist: false } : {}) });
+}
+
+/**
+ * Called after Core answered 401 to a request made with `staleJwt`. Checks Core's own session
+ * (`/api/auth/me`, which renews once and ends the session only if renewal is refused), so a
+ * provider's 401 never signs the user out. Returns true when a newer token is now in place
+ * and the request may be retried once.
+ */
+export async function recoverSessionAfter401(staleJwt: string | null): Promise<boolean> {
+  if (!staleJwt) return false;
+  if (getJwt() === staleJwt) await api<AuthMeResponse>("/api/auth/me").catch(() => undefined);
+  const current = getJwt();
+  return !!current && current !== staleJwt;
 }
 
 export interface CurrentUser {
@@ -792,7 +896,8 @@ export async function probeHealth(baseUrl?: string, signal?: AbortSignal): Promi
 
 export async function login(password: string, username?: string): Promise<void> {
   const cleanUser = username?.trim();
-  const payload = cleanUser ? { password, username: cleanUser } : { password };
+  const client = nativeInvoke() ? "desktop" : "web";
+  const payload = cleanUser ? { password, username: cleanUser, client } : { password, client };
   const res = await transportFetch("/api/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -802,9 +907,12 @@ export async function login(password: string, username?: string): Promise<void> 
     const text = (await res.text().catch(() => "")).trim();
     throw new Error(text || `Login failed (${res.status})`);
   }
-  const data = (await res.json()) as { token?: string };
+  const data = (await res.json()) as { token?: string; refresh_token?: string; user?: { username?: string } };
   if (!data.token) throw new Error("Login response did not include a token");
-  await setConnection(getApiUrl(), data.token);
+  await setConnection(getApiUrl(), data.token, {
+    refreshToken: data.refresh_token,
+    username: data.user?.username ?? cleanUser,
+  });
 }
 
 import { classifyConflictError, parseConflictCodeFromDetail } from "./conflictClassification";
@@ -993,6 +1101,7 @@ async function sendRequestOnce<T>(
   mode: boolean | "bytes" = false,
   explicitBase?: string,
   explicitPriority?: RequestPriority,
+  retried = false,
 ): Promise<T> {
   const version = connectionVersion();
   const jwt = getJwt();
@@ -1024,18 +1133,28 @@ async function sendRequestOnce<T>(
     if (path === "/api/auth/change-password" && /current password/i.test(detail)) {
       throw new ApiError(401, detail);
     }
-    const currentSession = jwt && connectionVersion() === version && getJwt() === jwt &&
+    const ownSession = jwt && connectionVersion() === version &&
       normalizeEndpointKey(explicitBase) === normalizeEndpointKey() &&
       headerValue(headers, "Authorization") === `Bearer ${jwt}`;
-    if (currentSession) {
+    if (ownSession) {
+      // docs/specs/session-refresh.md: renew once, then retry once; only a refused renewal
+      // ends the session, and it keeps the API URL and username.
       const authErrorSource: AuthErrorSource = path === "/api/auth/me" ? "coreSession" : "upstreamProvider";
-      if (shouldDisconnectOn401(authErrorSource, path === "/api/auth/me")) {
-        clearConnection(accountHandoff() ? { persist: false } : undefined);
-        throw new Error("401 Unauthorized — reconnect in Settings → Backend");
+      if (getJwt() === jwt && shouldDisconnectOn401(authErrorSource, path === "/api/auth/me")) {
+        const outcome = await (await sessionRenewal()).renewSession(jwt);
+        if ((outcome === "expired" || outcome === "none") && getJwt() === jwt) {
+          expireSession();
+          throw new ApiError(401, "Session expired — sign in again");
+        }
+      } else if (getJwt() === jwt) {
+        // Providers can reject their own credentials while Core still accepts the session.
+        // Concurrent requests share this identity check, which also guards account changes.
+        await api<AuthMeResponse>("/api/auth/me").catch(() => undefined);
       }
-      // Providers can reject their own credentials while Core still accepts the session.
-      // Concurrent requests share this identity check, which also guards account changes.
-      await api<AuthMeResponse>("/api/auth/me").catch(() => undefined);
+      const current = getJwt();
+      if (!retried && current && current !== jwt && connectionVersion() === version) {
+        return sendRequestOnce<T>(path, init, mode, explicitBase, explicitPriority, true);
+      }
     }
     throw new ApiError(401, detail || "Unauthorized");
   }

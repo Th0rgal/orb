@@ -583,7 +583,7 @@ fun OrbAppRoot(
     }
 
     // FIDO / SSH signing approvals: listen only while signed in and visible.
-    val fidoToken by core.tokenFlow.collectAsState()
+    val fidoToken by core.accountTokenFlow.collectAsState()
     LaunchedEffect(baseURL, fidoToken, lifecycleOwner) {
         if (baseURL.trim().isEmpty() || fidoToken.isNullOrBlank()) {
             OrbFido.clear()
@@ -626,6 +626,8 @@ fun OrbHomeScreen(
     val isLoading by core.isLoading.collectAsState()
     val lastError by core.lastError.collectAsState()
     val connectionIssue by core.connectionIssue.collectAsState()
+    val sessionExpired by core.sessionExpired.collectAsState()
+    val endpointForIssue by core.baseURLFlow.collectAsState()
     val lastErrorLog by core.lastErrorLog.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
@@ -850,12 +852,12 @@ fun OrbHomeScreen(
                         if (OrbMoveClipboard.mission != null) {
                             item(key = "move_banner") { OrbMoveBanner(modifier = Modifier.padding(vertical = 6.dp)) }
                         }
-                        val issue = connectionIssue
+                        val issue = if (sessionExpired) OrbConnection.sessionExpired(endpointForIssue) else connectionIssue
                         if (issue != null) {
                             item(key = "home_connection_issue") {
                                 OrbConnectionIssueCard(
                                     issue = issue,
-                                    log = lastErrorLog,
+                                    log = if (sessionExpired) null else lastErrorLog,
                                     onChangeServer = onChangeServer,
                                     onUseDefault = { scope.launch { core.useDefaultServer() } },
                                     modifier = Modifier.padding(vertical = 6.dp)
@@ -3556,7 +3558,7 @@ fun OrbConnectionIssueCard(
             if (issue.offerUseDefault) {
                 OrbIssueButton("Use default", primary = primaryIsDefault, onClick = onUseDefault)
             }
-            OrbIssueButton("Change server", primary = !primaryIsDefault, onClick = onChangeServer)
+            OrbIssueButton(issue.actionLabel, primary = !primaryIsDefault, onClick = onChangeServer)
         }
         if (!log.isNullOrEmpty() || issue.technicalDetail.isNotEmpty()) {
             OrbNotice(

@@ -459,7 +459,7 @@ describe("Settings multi-user login & GitHub integration", () => {
       }
       if (url.endsWith("/api/auth/login") && init?.method === "POST") {
         const body = JSON.parse(String(init.body));
-        expect(body).toEqual({ username: "alice", password: "secret-password" });
+        expect(body).toEqual({ username: "alice", password: "secret-password", client: "web" });
         return new Response(JSON.stringify({ token: "multi-jwt", exp: 9999999999 }));
       }
       if (url.endsWith("/api/cloud/accounts")) {

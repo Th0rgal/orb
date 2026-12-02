@@ -15,6 +15,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
@@ -1479,7 +1482,9 @@ object OrbDisk {
             accountScope = "anonymous"
             return
         }
-        val material = "$trimmedBase|$trimmedToken"
+        // A renewed orb-jwt-v2 token for the same user keeps the same cache scope.
+        val identity = OrbAccessToken.parse(trimmedToken)?.let { "orb-jwt-v2:${it.userId}" } ?: trimmedToken
+        val material = "$trimmedBase|$identity"
         val digest = MessageDigest.getInstance("SHA-256").digest(material.toByteArray())
         accountScope = digest.take(10).joinToString("") { "%02x".format(it) }
     }
@@ -1995,6 +2000,9 @@ class OrbCore private constructor(context: Context) {
         private const val PREFS_NAME = "orb_core_prefs"
         private const val BASE_URL_KEY = "orb.baseURL"
         private const val TOKEN_FALLBACK_KEY = "orb.tokenFallback"
+        /** Refresh credential (`orb-rt-v1_…`), encrypted like the token; keyed by endpoint and user. */
+        private const val REFRESH_SERVICE = "md.thomas.orb.refresh"
+        private const val SESSION_EXPIRED_KEY = "orb.sessionExpired"
 
         fun computeIsAdmin(authMode: String, user: CurrentUser?): Boolean =
             if (authMode == "multi_user") user?.role == "admin"
@@ -2067,6 +2075,7 @@ class OrbCore private constructor(context: Context) {
         }
 
     private val _token = MutableStateFlow<String?>(null)
+    /** The live bearer: changes on every renewal. Key effects and guards by [accountTokenFlow] instead. */
     val tokenFlow: StateFlow<String?> = _token.asStateFlow()
     var token: String?
         get() = _token.value
@@ -2074,6 +2083,34 @@ class OrbCore private constructor(context: Context) {
             _token.value = value
             persistSession()
         }
+
+    /**
+     * The bearer as of the last account change: a renewal for the same user does not emit, so
+     * effects keyed by it do not restart. Requests sent with it as `explicitToken` use the live bearer.
+     */
+    val accountTokenFlow: StateFlow<String?> = _token
+        .distinctUntilChanged { a, b -> sessionIdentity(a) == sessionIdentity(b) }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+
+    /** Endpoint + signed-in user; unchanged by a session renewal. */
+    val accountKey: String
+        get() = inboxAccountScope(_baseURL.value.trim(), _token.value)
+
+    /** Core refused to renew the session: "Session expired — sign in again" (URL and username kept). */
+    private val _sessionExpired = MutableStateFlow(false)
+    val sessionExpired: StateFlow<Boolean> = _sessionExpired.asStateFlow()
+
+    private val sessionRefresher = OrbSessionRefresher(object : OrbSessionHost {
+        override val baseURL: String get() = _baseURL.value.trim().trimEnd('/')
+        override val accessToken: String? get() = _token.value?.trim()?.takeIf { it.isNotEmpty() }
+        override val refreshToken: String? get() = readRefreshCredential(baseURL, accessToken)
+        override fun nowEpochSec(): Long = System.currentTimeMillis() / 1000L
+        override suspend fun send(method: String, baseURL: String, path: String, body: Map<String, Any?>?, bearer: String?) =
+            sendAuthRequest(method, baseURL, path, body, bearer)
+        override fun adopt(baseURL: String, grant: OrbAuthGrant): Boolean = adoptGrant(baseURL, grant)
+        override fun expire(baseURL: String) = expireSession(baseURL)
+        override suspend fun legacyRelogin(baseURL: String): OrbRenewal = renewSessionFromSavedCredentials(baseURL)
+    })
 
     private val _projects = MutableStateFlow<List<OrbRow>>(emptyList())
     val projects: StateFlow<List<OrbRow>> = _projects.asStateFlow()
@@ -2264,6 +2301,8 @@ class OrbCore private constructor(context: Context) {
                 ?: prefs.getString("$TOKEN_FALLBACK_KEY.$cleanBase", null)
         }
         _token.value = loadedToken
+        _sessionExpired.value = cleanBase.isNotEmpty() && loadedToken.isNullOrEmpty() &&
+            prefs.getBoolean("$SESSION_EXPIRED_KEY.$cleanBase", false)
         if (cleanBase.isNotEmpty() && !loadedToken.isNullOrEmpty()) {
             _isLoading.value = true
         }
@@ -2272,6 +2311,25 @@ class OrbCore private constructor(context: Context) {
             loadCachedSnapshots()
         }
         startLiveRefreshLoop()
+        registerNetworkRenewal(context)
+    }
+
+    /** Renews a session that came due while the phone was offline as soon as a network is back. */
+    private fun registerNetworkRenewal(context: Context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    renewSessionIfDue()
+                }
+            })
+        }
+    }
+
+    /** Early renewal (less than half the access token's lifetime left); a no-op otherwise. */
+    fun renewSessionIfDue() {
+        if (!isConfigured || _token.value.isNullOrBlank()) return
+        scope.launch(Dispatchers.IO) { runCatching { sessionRefresher.renewIfDue() } }
     }
 
     fun configureSession(baseURL: String, token: String?, password: String? = null, username: String? = null) {
@@ -2279,7 +2337,8 @@ class OrbCore private constructor(context: Context) {
         val cleanToken = token?.trim()?.takeIf { it.isNotEmpty() }
         val previousBase = _baseURL.value.trim().trimEnd('/')
         val previousToken = _token.value?.trim()
-        val accountChanged = previousBase != cleanBase || previousToken != cleanToken
+        // A renewed token for the same user is the same account: keep caches and streams.
+        val accountChanged = previousBase != cleanBase || sessionIdentity(previousToken) != sessionIdentity(cleanToken)
 
         OrbDisk.setAccountScope(cleanBase, cleanToken)
         if (accountChanged) {
@@ -2295,6 +2354,10 @@ class OrbCore private constructor(context: Context) {
         }
         _baseURL.value = cleanBase
         _token.value = cleanToken
+        if (previousBase != cleanBase) {
+            _sessionExpired.value = cleanToken == null && cleanBase.isNotEmpty() &&
+                prefs.getBoolean("$SESSION_EXPIRED_KEY.$cleanBase", false)
+        }
         if (!password.isNullOrEmpty() && cleanBase.isNotEmpty()) {
             OrbKeychain.write(CREDENTIALS_SERVICE, cleanBase, password)
             val cleanUser = username?.trim()?.takeIf { it.isNotEmpty() }
@@ -2309,12 +2372,25 @@ class OrbCore private constructor(context: Context) {
     fun savedUsername(baseURL: String = _baseURL.value): String =
         prefs.getString("orb.username.${baseURL.trim().trimEnd('/')}", null).orEmpty()
 
+    /** Explicit sign-out: revokes this device's session on Core (best effort), then [clearSession]. */
+    suspend fun signOut() {
+        val cleanBase = _baseURL.value.trim().trimEnd('/')
+        val credential = readRefreshCredential(cleanBase, _token.value)
+        clearSession()
+        if (cleanBase.isEmpty() || credential == null) return
+        runCatching {
+            sendAuthRequest("POST", cleanBase, OrbSessionPolicy.LOGOUT_PATH, mapOf("refresh_token" to credential), null)
+        }
+    }
+
+    /** Drops the credentials and the account cache. Keeps the URL and the username (spec rule 5). */
     fun clearSession() {
         val cleanBase = _baseURL.value.trim().trimEnd('/')
         if (cleanBase.isNotEmpty()) {
+            writeRefreshCredential(cleanBase, _token.value, null)
             OrbKeychain.write(KEYCHAIN_SERVICE, cleanBase, null)
             OrbKeychain.write(CREDENTIALS_SERVICE, cleanBase, null)
-            prefs.edit().remove("$TOKEN_FALLBACK_KEY.$cleanBase").remove("orb.username.$cleanBase").apply()
+            prefs.edit().remove("$TOKEN_FALLBACK_KEY.$cleanBase").apply()
         }
         OrbDisk.clearCurrentScope()
         OrbReadCache.clearMemory()
@@ -2488,6 +2564,10 @@ class OrbCore private constructor(context: Context) {
         val cleanToken = _token.value?.trim()?.takeIf { it.isNotEmpty() }
         OrbDisk.setAccountScope(cleanBase, cleanToken)
         prefs.edit().putString(BASE_URL_KEY, cleanBase).apply()
+        if (cleanToken != null && _sessionExpired.value) {
+            _sessionExpired.value = false
+            prefs.edit().remove("$SESSION_EXPIRED_KEY.$cleanBase").apply()
+        }
         if (cleanBase.isNotEmpty()) {
             OrbKeychain.write(KEYCHAIN_SERVICE, cleanBase, cleanToken)
             if (cleanToken == null) {
@@ -2536,7 +2616,7 @@ class OrbCore private constructor(context: Context) {
     }
 
     private suspend fun syncRecentMissions(limit: Int = 100, forceFull: Boolean = false): List<OrbRow> {
-        val currentScope = "${_baseURL.value.trim()}|${_token.value.orEmpty()}|$limit"
+        val currentScope = "$accountKey|$limit"
         val now = System.currentTimeMillis()
         val needFull = forceFull ||
             missionDeltaScope != currentScope ||
@@ -2578,6 +2658,7 @@ class OrbCore private constructor(context: Context) {
     fun onForeground() {
         val wasBackground = !_isForeground.value
         _isForeground.value = true
+        if (wasBackground) renewSessionIfDue()
         if (wasBackground && isConfigured && !_isLoading.value) {
             scope.launch { refreshMissionsQuietly() }
         }
@@ -2630,7 +2711,8 @@ class OrbCore private constructor(context: Context) {
             while (isActive) {
                 val intervalMs = if (OrbPresentation.isConnected) 30_000L else 8_000L
                 delay(intervalMs)
-                if (!_isForeground.value || !isConfigured || _isLoading.value) continue
+                if (!_isForeground.value || !isConfigured || _isLoading.value || _sessionExpired.value) continue
+                runCatching { sessionRefresher.renewIfDue() }
                 refreshMissionsQuietly()
             }
         }
@@ -2980,7 +3062,13 @@ class OrbCore private constructor(context: Context) {
         if (primaryBase.isEmpty()) throw OrbError("No server URL configured")
         val candidates = if (idempotent) orderedCandidateEndpoints(primaryBase) else listOf(primaryBase)
 
-        val cleanToken = (explicitToken ?: _token.value)?.trim()?.takeIf { it.isNotEmpty() }
+        val sameAccount = explicitToken == null || sessionIdentity(explicitToken) == sessionIdentity(_token.value)
+        if (allowAuthRetry && sameAccount && explicitBaseURL.let { it == null || it.trim().trimEnd('/') == _baseURL.value.trim().trimEnd('/') } &&
+            OrbSessionPolicy.renewsOn401(path)
+        ) {
+            sessionRefresher.renewIfDue()
+        }
+        val cleanToken = liveBearer(explicitToken)
         val requestBody = when {
             rawBody != null -> rawBody.toRequestBody("application/json; charset=utf-8".toMediaType())
             body != null -> {
@@ -3049,9 +3137,9 @@ class OrbCore private constructor(context: Context) {
 
         val sameConnectionForRetry =
             (explicitBaseURL == null || _baseURL.value.trim().trimEnd('/') == primaryBase) &&
-                (explicitToken == null || _token.value == explicitToken)
-        if (code == 401 && allowAuthRetry && sameConnectionForRetry && path != "/api/auth/login" && path != "/api/auth/change-password") {
-            if (renewSessionFromSavedCredentials()) {
+                (explicitToken == null || sessionIdentity(_token.value) == sessionIdentity(explicitToken))
+        if (code == 401 && allowAuthRetry && sameConnectionForRetry && OrbSessionPolicy.renewsOn401(path)) {
+            if (sessionRefresher.recover(path, cleanToken) is OrbRenewal.Renewed) {
                 return@withContext request(
                     path = path,
                     method = method,
@@ -3086,41 +3174,106 @@ class OrbCore private constructor(context: Context) {
         OrbJSON.parse(bytes) ?: emptyMap<String, Any?>()
     }
 
-    private suspend fun renewSessionFromSavedCredentials(): Boolean = withContext(Dispatchers.IO) {
-        val cleanBase = _baseURL.value.trim().trimEnd('/')
-        if (cleanBase.isEmpty()) return@withContext false
+    /** [explicitToken] when it belongs to another account; otherwise the live (possibly renewed) bearer. */
+    private fun liveBearer(explicitToken: String?): String? {
+        val live = _token.value
+        val chosen = if (explicitToken == null || sessionIdentity(explicitToken) == sessionIdentity(live)) live else explicitToken
+        return chosen?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun refreshCredentialAccount(baseURL: String, token: String?): String =
+        "${baseURL.trim().trimEnd('/')}|${sessionIdentity(token)}"
+
+    private fun readRefreshCredential(baseURL: String, token: String?): String? {
+        if (baseURL.isBlank() || token.isNullOrBlank()) return null
+        return OrbKeychain.read(REFRESH_SERVICE, refreshCredentialAccount(baseURL, token))?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun writeRefreshCredential(baseURL: String, token: String?, credential: String?) {
+        if (baseURL.isBlank() || token.isNullOrBlank()) return
+        OrbKeychain.write(REFRESH_SERVICE, refreshCredentialAccount(baseURL, token), credential)
+    }
+
+    /** One JSON exchange with Core's auth endpoints (refresh, logout, session check, legacy login). */
+    private suspend fun sendAuthRequest(
+        method: String,
+        baseURL: String,
+        path: String,
+        body: Map<String, Any?>?,
+        bearer: String?,
+    ): Pair<Int, ByteArray> = withContext(Dispatchers.IO) {
+        val builder = Request.Builder().url(makeURL(path, explicitBase = baseURL)).header("Accept", "application/json")
+        if (!bearer.isNullOrBlank()) builder.header("Authorization", "Bearer $bearer")
+        val requestBody = if (method.uppercase() == "GET") null
+        else OrbJSON.stringify(body ?: emptyMap<String, Any?>()).toRequestBody("application/json; charset=utf-8".toMediaType())
+        builder.method(method.uppercase(), requestBody)
+        httpClient.newCall(builder.build()).execute().use { resp ->
+            resp.code to (resp.body?.bytes() ?: ByteArray(0))
+        }
+    }
+
+    /**
+     * Stores the credentials of a login, refresh or change-password response for the current
+     * endpoint. Same user: swaps the bearer only (no cache, flow or stream reset). A refresh
+     * credential replaces the saved password, which is then no longer needed.
+     */
+    fun adoptAuthResponse(response: OrbDict?): Boolean {
+        val grant = OrbAuthGrant.from(response) ?: return false
+        return adoptGrant(_baseURL.value.trim().trimEnd('/'), grant)
+    }
+
+    private fun adoptGrant(baseURL: String, grant: OrbAuthGrant): Boolean {
+        val cleanBase = baseURL.trim().trimEnd('/')
+        if (cleanBase.isEmpty() || _baseURL.value.trim().trimEnd('/') != cleanBase) return false
+        writeRefreshCredential(cleanBase, grant.token, grant.refreshToken)
+        if (grant.refreshToken != null) OrbKeychain.write(CREDENTIALS_SERVICE, cleanBase, null)
+        _token.value = grant.token
+        persistSession()
+        return true
+    }
+
+    /**
+     * Core refused to renew: drop the token and the refresh credential, keep the URL and the
+     * username for the sign-in form, and show "Session expired — sign in again".
+     */
+    private fun expireSession(baseURL: String) {
+        val cleanBase = baseURL.trim().trimEnd('/')
+        if (cleanBase.isEmpty() || _baseURL.value.trim().trimEnd('/') != cleanBase) return
+        OrbLog.w(OrbLog.Category.Auth, "session expired: Core refused renewal")
+        writeRefreshCredential(cleanBase, _token.value, null)
+        OrbKeychain.write(CREDENTIALS_SERVICE, cleanBase, null)
+        prefs.edit().putBoolean("$SESSION_EXPIRED_KEY.$cleanBase", true).apply()
+        _token.value = null
+        _sessionExpired.value = true
+        persistSession()
+    }
+
+    /** Legacy renewal for Cores that issue no refresh credential: re-login with the saved password. */
+    private suspend fun renewSessionFromSavedCredentials(cleanBase: String): OrbRenewal = withContext(Dispatchers.IO) {
+        if (cleanBase.isEmpty()) return@withContext OrbRenewal.Unavailable
         val password = OrbKeychain.read(CREDENTIALS_SERVICE, cleanBase)?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return@withContext false
+            ?: return@withContext OrbRenewal.Unavailable
         val savedUser = prefs.getString("orb.username.$cleanBase", null)?.trim()?.takeIf { it.isNotEmpty() }
         try {
-            val url = makeURL("/api/auth/login")
             val loginMap = LinkedHashMap<String, Any?>().apply {
                 put("password", password)
                 if (savedUser != null) put("username", savedUser)
+                put("client", "android")
             }
-            val body = OrbJSON.stringify(loginMap)
-                .toRequestBody("application/json; charset=utf-8".toMediaType())
-            val req = Request.Builder()
-                .url(url)
-                .post(body)
-                .header("Accept", "application/json")
-                .build()
-            val resp = httpClient.newCall(req).execute()
-            val code = resp.code
-            val bytes = resp.body?.bytes() ?: ByteArray(0)
-            resp.close()
-            if (code !in 200..299) return@withContext false
-            val dict = OrbJSON.dict(OrbJSON.parse(bytes))
-            val newToken = OrbJSON.str(dict, "token")?.trim()?.takeIf { it.isNotEmpty() }
-                ?: return@withContext false
-            withContext(Dispatchers.Main) {
-                _token.value = newToken
-                persistSession()
+            val (code, bytes) = sendAuthRequest("POST", cleanBase, "/api/auth/login", loginMap, null)
+            when {
+                code == 401 -> OrbRenewal.Expired
+                code !in 200..299 -> OrbRenewal.Transient
+                else -> {
+                    val grant = OrbAuthGrant.from(OrbJSON.dict(OrbJSON.parse(bytes)))
+                    if (grant != null && adoptGrant(cleanBase, grant)) OrbRenewal.Renewed(grant.token) else OrbRenewal.Transient
+                }
             }
-            true
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
-            if (t !is CancellationException) OrbLog.w(OrbLog.Category.Auth, "session renewal failed", t)
-            false
+            OrbLog.w(OrbLog.Category.Auth, "session renewal failed", t)
+            OrbRenewal.Transient
         }
     }
 
@@ -3137,7 +3290,12 @@ class OrbCore private constructor(context: Context) {
         val upperMethod = method.uppercase()
         val targetBase = (explicitBaseURL ?: _baseURL.value).trim().trimEnd('/')
         val url = makeURL(path, explicitBase = targetBase)
-        val cleanToken = (explicitToken ?: _token.value)?.trim()?.takeIf { it.isNotEmpty() }
+        if (allowAuthRetry && targetBase == _baseURL.value.trim().trimEnd('/') &&
+            (explicitToken == null || sessionIdentity(explicitToken) == sessionIdentity(_token.value))
+        ) {
+            sessionRefresher.renewIfDue()
+        }
+        val cleanToken = liveBearer(explicitToken)
         val reqBody = rawBytes?.toRequestBody((contentType ?: "application/octet-stream").toMediaType())
         val reqBuilder = Request.Builder().url(url)
         if (cleanToken != null) {
@@ -3153,8 +3311,8 @@ class OrbCore private constructor(context: Context) {
         resp.close()
         val sameConnectionForRetry =
             (explicitBaseURL == null || _baseURL.value.trim().trimEnd('/') == targetBase) &&
-                (explicitToken == null || _token.value == explicitToken)
-        if (code == 401 && allowAuthRetry && sameConnectionForRetry && renewSessionFromSavedCredentials()) {
+                (explicitToken == null || sessionIdentity(_token.value) == sessionIdentity(explicitToken))
+        if (code == 401 && allowAuthRetry && sameConnectionForRetry && sessionRefresher.recover(path, cleanToken) is OrbRenewal.Renewed) {
             return@withContext requestBytes(
                 path = path,
                 method = method,

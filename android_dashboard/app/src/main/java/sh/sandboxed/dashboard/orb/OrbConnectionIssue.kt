@@ -20,7 +20,9 @@ data class OrbConnectionIssue(
     /** Raw error, kept for the copy button and log tail. */
     val technicalDetail: String,
     /** A device HTTP proxy ("host:port") that the failed connection went through, if any. */
-    val proxy: String? = null
+    val proxy: String? = null,
+    /** Label of the button that opens the server/sign-in page. */
+    val actionLabel: String = "Change server"
 )
 
 object OrbConnection {
@@ -30,6 +32,20 @@ object OrbConnection {
     const val KNOWN_DIRECT_BASE_URL = "https://agent-backend.nico-best-pc-ever.ovh"
 
     fun normalize(url: String): String = url.trim().trimEnd('/')
+
+    /**
+     * Core refused to renew the session (docs/specs/session-refresh.md): the URL and the
+     * username are kept and prefilled on the sign-in page.
+     */
+    fun sessionExpired(serverURL: String): OrbConnectionIssue = OrbConnectionIssue(
+        title = "Session expired — sign in again",
+        message = "Your sign-in to this server ended. Sign in again to keep using Orb; your server and username are filled in.",
+        serverURL = normalize(serverURL),
+        offerUseDefault = false,
+        recommendDefault = false,
+        technicalDetail = "",
+        actionLabel = "Sign in"
+    )
 
     fun isDefault(url: String): Boolean = normalize(url).equals(DEFAULT_BASE_URL, ignoreCase = true)
 

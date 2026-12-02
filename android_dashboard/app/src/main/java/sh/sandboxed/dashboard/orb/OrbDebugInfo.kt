@@ -281,7 +281,7 @@ fun OrbDebugInfoPage(core: OrbCore, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val endpoint by core.baseURLFlow.collectAsState()
-    val signedInToken by core.tokenFlow.collectAsState()
+    val signedInToken by core.accountTokenFlow.collectAsState()
     val currentUser by core.currentUserFlow.collectAsState()
     val authMode by core.authModeFlow.collectAsState()
     val isAdmin = OrbCore.computeIsAdmin(authMode, currentUser)
@@ -309,11 +309,11 @@ fun OrbDebugInfoPage(core: OrbCore, onBack: () -> Unit) {
     var pendingDownloadBytes by remember { mutableStateOf<ByteArray?>(null) }
     var pendingRestore by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
 
-    suspend fun loadCleanupSettings(expectedScope: String = "${core.baseURL}|${core.token}") {
+    suspend fun loadCleanupSettings(expectedScope: String = core.accountKey) {
         if (!core.isConfigured) return
         try {
             val s = core.fetchDict("/api/settings")
-            if ("${core.baseURL}|${core.token}" != expectedScope) return
+            if (core.accountKey != expectedScope) return
             if (!cleanupDirty) {
                 val isOn = OrbJSON.bool(s, "auto_cleanup_enabled") == true
                 val configuredDays = OrbJSON.int(s, "auto_cleanup_days")?.takeIf { it >= 1 }
@@ -382,7 +382,7 @@ fun OrbDebugInfoPage(core: OrbCore, onBack: () -> Unit) {
     }
 
     LaunchedEffect(endpoint, signedInToken, isAdmin) {
-        val reqScope = "$endpoint|$signedInToken"
+        val reqScope = core.accountKey
         backendVersion = null
         cleanupSaveSeq += 1
         cleanupSaving = false
@@ -399,7 +399,7 @@ fun OrbDebugInfoPage(core: OrbCore, onBack: () -> Unit) {
         } catch (_: Throwable) {
             null
         }
-        if ("${core.baseURL}|${core.token}" != reqScope) return@LaunchedEffect
+        if (core.accountKey != reqScope) return@LaunchedEffect
         backendVersion = OrbDiagnostics.backendVersion(health)
         val healthDict = OrbJSON.dict(health)
         authRequired = OrbJSON.bool(healthDict, "auth_required") ?: true
@@ -585,7 +585,7 @@ fun OrbDebugInfoPage(core: OrbCore, onBack: () -> Unit) {
                             cleanupDirty = false
                             return@TextButton
                         }
-                        val reqScope = "${core.baseURL}|${core.token}"
+                        val reqScope = core.accountKey
                         cleanupSaveSeq += 1
                         val seq = cleanupSaveSeq
                         cleanupSaving = true
@@ -604,7 +604,7 @@ fun OrbDebugInfoPage(core: OrbCore, onBack: () -> Unit) {
                                         body = payload
                                     )
                                 )
-                                if (cleanupSaveSeq == seq && "${core.baseURL}|${core.token}" == reqScope) {
+                                if (cleanupSaveSeq == seq && core.accountKey == reqScope) {
                                     val isOn = OrbJSON.bool(updated, "auto_cleanup_enabled") ?: cleanupEnabled
                                     val nextRawDays = OrbJSON.int(updated, "auto_cleanup_days")?.takeIf { it >= 1 }
                                         ?: (if (includeDays) days else null)
@@ -619,11 +619,11 @@ fun OrbDebugInfoPage(core: OrbCore, onBack: () -> Unit) {
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Throwable) {
-                                if (cleanupSaveSeq == seq && "${core.baseURL}|${core.token}" == reqScope) {
+                                if (cleanupSaveSeq == seq && core.accountKey == reqScope) {
                                     cleanupError = e.message ?: "Failed to save cleanup policy"
                                 }
                             } finally {
-                                if (cleanupSaveSeq == seq && "${core.baseURL}|${core.token}" == reqScope) {
+                                if (cleanupSaveSeq == seq && core.accountKey == reqScope) {
                                     cleanupSaving = false
                                 }
                             }

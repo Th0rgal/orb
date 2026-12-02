@@ -64,6 +64,7 @@ export async function mountApp(root: HTMLElement): Promise<void> {
   // then ensure any connection restored from `desktop_bootstrap` also hydrates frame-0 cache.
   await Promise.all([bootstrapDesktopRuntime(), preloadFrameZeroCache()]);
   await preloadFrameZeroCache();
+  void import("./sessionRenewal").then((m) => m.startSessionKeeper()).catch(() => undefined);
   root.replaceChildren();
   render(() => <><App /><Suspense><FindBar /></Suspense><Toaster /></>, root);
 }

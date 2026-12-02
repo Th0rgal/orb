@@ -992,7 +992,7 @@ def supportedDesktopCommands : Array String := #[
   "plugin:app|version",
   "desktop_bootstrap",
   "transport_bridge_configure",
-  "desktop_connection_load", "desktop_connection_save",
+  "desktop_connection_load", "desktop_connection_save", "desktop_session_refresh",
   "desktop_prefs_load", "desktop_prefs_patch",
   "ui_cache_get", "ui_cache_put", "ui_cache_clear",
   "native_chrome_sync_state", "native_chrome_get_rows", "native_chrome_toggle_expand",
@@ -1350,13 +1350,48 @@ private def resolveOrbStateDir (st : LocaldState) : Option System.FilePath :=
   let raw := st.orbStateDir.trimAscii.toString
   if raw.isEmpty then none else some (System.FilePath.mk raw)
 
-/-- Normalize supported desktop connection files at the RPC boundary without rewriting them. -/
+/-- Normalize supported desktop connection files at the RPC boundary without rewriting them.
+    Keeps the optional `token`, `username` and `refresh_token` (`docs/specs/session-refresh.md`);
+    a file without a token is a signed-out or expired connection that still names its endpoint. -/
 private def canonicalDesktopConnection (value : JVal) : JVal := Id.run do
-  let some token := value.fieldStr? "token" | return value
-  for field in ["api_url", "apiUrl", "endpoint"] do
-    if let some raw := value.fieldStr? field then
-      if !raw.trimAscii.isEmpty then return .obj #[("api_url", .str raw), ("token", .str token)]
-  return value
+  let url? := ["api_url", "apiUrl", "endpoint"].findSome? fun f =>
+    (value.fieldStr? f).filter (fun raw => !raw.trimAscii.isEmpty)
+  let some url := url? | return value
+  let mut fields : Array (String × JVal) := #[("api_url", .str url)]
+  for f in ["token", "username", "refresh_token"] do
+    if let some v := value.fieldStr? f then
+      if !v.isEmpty then fields := fields.push (f, .str v)
+  return .obj fields
+
+/-- The connection as the webview sees it: the refresh credential never leaves `orb-locald`. -/
+private def webviewConnection (value : JVal) : JVal :=
+  (canonicalDesktopConnection value).removeField "refresh_token"
+
+/-- The signed-out form of a saved connection: its endpoint and username, no credentials. -/
+private def signedOutConnection (value : JVal) : JVal :=
+  ((canonicalDesktopConnection value).removeField "token").removeField "refresh_token"
+
+/-- `exp` of an `orb-jwt-v2:<user>:<role>:<epoch>:<exp>.<mac>` token, `0` if it has none. -/
+def sessionTokenExpiry (token : String) : UInt64 :=
+  match ((token.splitOn ".").head!.splitOn ":")[4]? with
+  | some e => (e.toNat?.getD 0).toUInt64
+  | none => 0
+
+/-- The token saved for an endpoint, so `orb-locald`'s own Core calls follow a renewal made
+    while a long turn runs. Updated with every connection write. -/
+initialize latestSessionRef : IO.Ref (String × String) ← IO.mkRef ("", "")
+
+/-- Prefer the latest saved token for `apiUrl` over the one a caller captured earlier. -/
+private def freshSessionToken (apiUrl tok : String) : IO String := do
+  let (endpoint, latest) ← latestSessionRef.get
+  return if !latest.isEmpty && !endpoint.isEmpty && endpoint == normalizeEndpointKey apiUrl then latest else tok
+
+/-- Record a connection the daemon now holds (memory, generation and `latestSessionRef`). -/
+private def noteConnection (stRef : IO.Ref LocaldState) (next : JVal) : IO Unit := do
+  stRef.modify fun s => { s with connectionJson := next, connectionGeneration :=
+    s.connectionGeneration + (if renderCompact s.connectionJson == renderCompact next then 0 else 1) }
+  let c := canonicalDesktopConnection next
+  latestSessionRef.set ((c.fieldStr? "api_url").map normalizeEndpointKey |>.getD "", (c.fieldStr? "token").getD "")
 
 private def connectionFilePath? (st : LocaldState) : Option System.FilePath :=
   (resolveOrbStateDir st).map (· / "connection.json")
@@ -1646,6 +1681,59 @@ private def withUiPrefsLock (path? : Option System.FilePath) (act : IO (Except S
         act
       finally
         OrbBin.PosixExt.closeFdRaw lockFd
+
+initialize sessionRefreshMutex : Std.Mutex Unit ← Std.Mutex.new ()
+
+/-- `desktop_session_refresh` (`docs/specs/session-refresh.md`): renew the saved session with
+    its refresh credential, one renewal at a time. Returns `{api_url, token, expires_at}`;
+    the saved token when another caller already replaced `token`; `{expired: true, api_url}`
+    when Core refused the credential (the endpoint and username stay saved, the credentials
+    are dropped); `{renewable: false}` when no refresh credential is saved; or an error when
+    Core could not be reached (nothing changes). The refresh
+    credential never leaves `orb-locald`, and errors never quote a credential. -/
+def refreshDesktopSession (stRef : IO.Ref LocaldState) (apiUrl token : String)
+    (post : String → JVal → IO (Except String (Nat × ByteArray))) : IO (Except String JVal) :=
+  sessionRefreshMutex.atomically do
+    let path? := connectionFilePath? (← stRef.get)
+    let mut current := (← stRef.get).connectionJson
+    if let some path := path? then
+      if (← path.pathExists) then
+        match OrbBin.Json.parse (← IO.FS.readFile path) with
+        | .ok saved => current := saved
+        | .error _ => return .error "Invalid saved connection"
+    let saved := canonicalDesktopConnection current
+    let some url := saved.fieldStr? "api_url" | return .error "No saved connection"
+    if normalizeEndpointKey url != normalizeEndpointKey apiUrl then return .error "Connection changed"
+    let grant (tok : String) (exp : UInt64) : JVal :=
+      .obj #[("api_url", .str url), ("token", .str tok), ("expires_at", JVal.uint64 exp)]
+    let savedTok := (saved.fieldStr? "token").getD ""
+    if !savedTok.isEmpty && savedTok != token then
+      return .ok (grant savedTok (sessionTokenExpiry savedTok))
+    -- Signed in before Core issued refresh credentials (or already signed out): nothing to renew.
+    let some rt := saved.fieldStr? "refresh_token" | return .ok (.obj #[("renewable", .bool false)])
+    let write (next : JVal) : IO (Except String JVal) := withUiPrefsLock path? do
+      if let some path := path? then
+        if let .error e ← OrbBin.PosixExt.writeAtomicPrivate0600 path (renderCompact next ++ "\n").toUTF8 then
+          return .error e
+      noteConnection stRef next
+      return .ok .null
+    match ← post "/api/auth/refresh" (.obj #[("refresh_token", .str rt)]) with
+    | .error e => return .error s!"Could not reach Core to renew the session ({e})"
+    | .ok (status, body) =>
+      if status == 401 then
+        if let .error e ← write (signedOutConnection saved) then return .error e
+        return .ok (.obj #[("expired", .bool true), ("api_url", .str url)])
+      if !(200 ≤ status && status < 300) then return .error s!"Core could not renew the session ({status})"
+      let some jv := (parseBytes body).toOption | return .error "Core sent an unreadable session"
+      let some nextTok := (jv.fieldStr? "token").filter (·.startsWith "orb-jwt-v2:")
+        | return .error "Core sent no session token"
+      let some nextRt := (jv.fieldStr? "refresh_token").filter (·.startsWith "orb-rt-v1_")
+        | return .error "Core sent no refresh credential"
+      let username := ((jv.field? "user").bind (·.fieldStr? "username")).orElse (fun _ => saved.fieldStr? "username")
+      let mut next : JVal := .obj #[("api_url", .str url), ("token", .str nextTok), ("refresh_token", .str nextRt)]
+      if let some u := username then next := next.setField "username" (.str u)
+      if let .error e ← write next then return .error e
+      return .ok (grant nextTok ((jv.fieldUInt64? "expires_at").getD (sessionTokenExpiry nextTok)))
 
 private def canonicalUiPrefs (kvs : Array (String × JVal)) : JVal × String :=
   let filtered := kvs.foldl (init := (#[] : Array (String × JVal))) fun acc (k, v) =>
@@ -4586,6 +4674,7 @@ private def postCoreJson
     (extraHdrs : Array (String × String) := #[])
     : IO (Except String (Nat × ByteArray)) := do
   let reqBody := (renderCompact payload).toUTF8
+  let tok ← freshSessionToken apiUrl tok
   let reqHdrs : Array (String × String) := #[
     ("Authorization", s!"Bearer {tok}"),
     ("Content-Type", "application/json")
@@ -4614,6 +4703,7 @@ private def getCoreJson
     (tok : String)
     (subPath : String)
     : IO (Except String (Nat × ByteArray)) := do
+  let tok ← freshSessionToken apiUrl tok
   let reqHdrs : Array (String × String) := #[
     ("Authorization", s!"Bearer {tok}"),
     ("Accept", "application/json")
@@ -5433,11 +5523,11 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
             let raw ← IO.FS.readFile path
             match OrbBin.Json.parse raw.trimAscii.toString with
             | .ok jv =>
-              stRef.modify fun s => { s with connectionJson := jv, connectionGeneration := s.connectionGeneration + (if renderCompact s.connectionJson == renderCompact jv then 0 else 1) }
+              noteConnection stRef jv
               pure jv
             | .error _ => pure st.connectionJson
           catch _ => pure st.connectionJson
-    let connVal := canonicalDesktopConnection connVal
+    let connVal := webviewConnection connVal
     let sinceRev? := args.fieldStr? "since_rev"
     let prefsRes ← uiPrefsMutex.atomically do
       readUiPrefsFromDisk (uiPrefsFilePath? st)
@@ -5503,22 +5593,23 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
     return .ok evs
   | "desktop_connection_load" =>
     match connectionFilePath? st with
-    | none => return .ok (canonicalDesktopConnection st.connectionJson)
+    | none => return .ok (webviewConnection st.connectionJson)
     | some path =>
       if !(← path.pathExists) then
-        return .ok (canonicalDesktopConnection st.connectionJson)
+        return .ok (webviewConnection st.connectionJson)
       try
         let raw ← IO.FS.readFile path
         match OrbBin.Json.parse raw.trimAscii.toString with
         | .ok jv =>
-          stRef.modify fun s => { s with connectionJson := jv, connectionGeneration := s.connectionGeneration + (if renderCompact s.connectionJson == renderCompact jv then 0 else 1) }
-          return .ok (canonicalDesktopConnection jv)
+          noteConnection stRef jv
+          return .ok (webviewConnection jv)
         | .error _ => return .error "Invalid saved connection"
       catch _ =>
         return .error "Cannot read saved connection"
   | "desktop_connection_save" =>
     let path? := connectionFilePath? st
-    withUiPrefsLock path? do
+    let logout ← IO.mkRef (none : Option (String × String × String))
+    let res ← withUiPrefsLock path? do
       let rawConn := (args.field? "connection").getD args
       let target := if rawConn == .null then args.field? "expected" else some rawConn
       let some target := target | return .ok .null
@@ -5526,23 +5617,45 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
       let url := (target.fieldStr? "api_url").getD ""
       let some token := target.fieldStr? "token" | return .ok .null
       if url.isEmpty || token.isEmpty then return .ok .null
+      let mut current := (← stRef.get).connectionJson
+      let fileThere ← match path? with
+        | some path => path.pathExists
+        | none => pure false
+      if path?.isSome && !fileThere && rawConn == .null then return .ok .null
+      if let some path := path? then
+        if fileThere then
+          match OrbBin.Json.parse (← IO.FS.readFile path) with
+          | .ok saved => current := saved
+          | .error _ =>
+            if rawConn == .null then return .error "Invalid saved connection"
+      let saved := canonicalDesktopConnection current
+      let sameSession := (saved.fieldStr? "api_url").map normalizeEndpointKey == some (normalizeEndpointKey url) &&
+        saved.fieldStr? "token" == some token
+      let mut next := target
       if rawConn == .null then
-        let mut current := (← stRef.get).connectionJson
-        if let some path := path? then
-          if !(← path.pathExists) then return .ok .null
-          let .ok saved := OrbBin.Json.parse (← IO.FS.readFile path) | return .error "Invalid saved connection"
-          current := saved
-        let saved := canonicalDesktopConnection current
-        if (saved.fieldStr? "api_url").map normalizeEndpointKey != some (normalizeEndpointKey url) ||
-            saved.fieldStr? "token" != some token then
-          return .ok .null
-      let next : JVal := if rawConn == .null then .null else .obj #[("api_url", .str url), ("token", .str token)]
+        -- Sign-out or expiry: only the matching account, and never `null` over the endpoint.
+        if !sameSession then return .ok .null
+        if let some rt := saved.fieldStr? "refresh_token" then logout.set (some (url, token, rt))
+        next := signedOutConnection saved
+      else if sameSession then
+        -- Re-saving the same session keeps the refresh credential and username it already has.
+        for f in ["username", "refresh_token"] do
+          if next.fieldStr? f == none then
+            if let some v := saved.fieldStr? f then next := next.setField f (.str v)
       if let some path := path? then
         if let .error e ← OrbBin.PosixExt.writeAtomicPrivate0600 path (renderCompact next ++ "\n").toUTF8 then
           return .error e
-      stRef.modify fun s => { s with connectionJson := next, connectionGeneration :=
-        s.connectionGeneration + (if renderCompact s.connectionJson == renderCompact next then 0 else 1) }
+      noteConnection stRef next
       return .ok .null
+    -- Explicit sign-out also ends the session on Core, best effort and off the lock.
+    if let some (url, token, rt) ← logout.get then
+      let cur ← stRef.get
+      discard <| IO.asTask (postCoreJson cur url token "/api/auth/logout" (.obj #[("refresh_token", .str rt)]))
+    return res
+  | "desktop_session_refresh" =>
+    let apiUrl := ((args.fieldStr? "api_url").orElse (fun _ => args.fieldStr? "apiUrl")).getD ""
+    let token := (args.fieldStr? "token").getD ""
+    refreshDesktopSession stRef apiUrl token (fun path body => do postCoreJson (← stRef.get) apiUrl token path body)
   | "desktop_prefs_load" =>
     let sinceRev? := args.fieldStr? "since_rev"
     uiPrefsMutex.atomically do

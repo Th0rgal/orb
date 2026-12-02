@@ -67,7 +67,7 @@ point instead of writing directly.
 | --- | --- | --- | --- | --- | --- |
 | desktop | `orb/src/persistentCache.ts` | sidebar cache (orb-locald SQLite / IndexedDB) | yes | `savePersistedSidebar` | `persistableSidebar` |
 | desktop | `orb/src/persistentCache.ts` | transcript cache (orb-locald SQLite / IndexedDB) | yes | `savePersistedTranscript` | `isOptimisticMissionId` |
-| desktop | `orb/src/api.ts` | connection, JWT, catalogs, outbox, mission delta cursor (localStorage) | no | - | - |
+| desktop | `orb/src/api.ts` | connection, JWT, last username, browser-only refresh credential (`docs/specs/session-refresh.md`), catalogs, outbox, mission delta cursor (localStorage) | no | - | - |
 | desktop | `orb/src/ApprovalDevicesPanel.tsx` | approval device id (localStorage) | no | - | - |
 | desktop | `orb/src/cloudAgentApi.ts` | cloud provider choice (localStorage) | no | - | - |
 | desktop | `orb/src/composerDrafts.ts` | composer drafts (IndexedDB) | no | - | - |

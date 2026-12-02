@@ -49,6 +49,7 @@ import OrbCore.DevSpendingTests
 import OrbCore.ManagedBudgetTests
 import OrbCore.R18LivenessTests
 import OrbCore.DevOperatorTests
+import OrbCore.SessionRefreshTests
 import OrbCore.ApprovalSignatureTests
 import OrbCore.SettingsTransferTests
 import OrbCore.MacTetherTests
@@ -212,6 +213,7 @@ def runSuite (emitLogPath? : Option String) : IO UInt32 := do
     OrbCore.ManagedBudgetTests.run tmpRoot
     OrbCore.R18LivenessTests.runAll tmpRoot
     OrbCore.DevOperatorTests.run tmpRoot
+    traceTest "SessionRefreshTests.run" (OrbCore.SessionRefreshTests.run tmpRoot)
     OrbCore.ApprovalSignatureTests.run tmpRoot
     OrbCore.ManagedAccessTests.run tmpRoot
     OrbCore.MissionSettingsTests.run tmpRoot

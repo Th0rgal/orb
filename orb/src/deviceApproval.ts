@@ -1,6 +1,6 @@
 import { nativeInvoke } from "./native";
 import { createSignal } from "solid-js";
-import { api, ApiError, clearConnection, connectionVersion, getApiUrl, getJwt, REQUEST_TIMEOUT_MS, transportFetch } from "./api";
+import { api, ApiError, recoverSessionAfter401, connectionVersion, getApiUrl, getJwt, REQUEST_TIMEOUT_MS, transportFetch } from "./api";
 import { invalidateReads } from "./sharedReads";
 import { usageTelemetry, type ApprovalDecision, type ApprovalKind, type ApprovalMethod } from "./usageTelemetry";
 
@@ -359,8 +359,9 @@ export async function signedRawRequest(
 
   let res = await attemptRaw(device);
   if (res.status === 401) {
-    if (connectionVersion() === origin.version) clearConnection();
-    throw new Error("401 Unauthorized — reconnect in Settings → Account");
+    // A signed approval is never replayed: renew (or end) the session, then let the user retry.
+    if (connectionVersion() === origin.version) await recoverSessionAfter401(getJwt());
+    throw new Error("Your session was renewed or has expired. Try again.");
   }
   if (!res.ok) {
     let detail = (await res.text().catch(() => "")).trim();
@@ -370,8 +371,8 @@ export async function signedRawRequest(
         device = repaired;
         res = await attemptRaw(repaired);
         if (res.status === 401) {
-          if (connectionVersion() === origin.version) clearConnection();
-          throw new Error("401 Unauthorized — reconnect in Settings → Account");
+          if (connectionVersion() === origin.version) await recoverSessionAfter401(getJwt());
+          throw new Error("Your session was renewed or has expired. Try again.");
         }
         if (res.ok) return res;
         detail = (await res.text().catch(() => "")).trim();

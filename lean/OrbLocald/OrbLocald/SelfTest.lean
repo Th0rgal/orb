@@ -2829,6 +2829,66 @@ private def runBootReconcileAndSettleChecks (validTok tmpStateDir : String) : IO
 
   return (passed, total)
 
+/-- Session refresh (`docs/specs/session-refresh.md`), kept out of `main`'s do-block. -/
+private def runSessionRefreshChecks (validTok tmpStateDir : String) : IO (Nat × Nat) := do
+  let mut passed := 0
+  let mut total := 0
+  -- 1 Dec 2026, the access token expired
+  -- while the app slept; the first request renews it through orb-locald, which rewrites
+  -- connection.json atomically and never writes `null` over the endpoint.
+  let rDir := s!"{tmpStateDir}/session-refresh"
+  let rRef ← IO.mkRef ({ launchToken := validTok, orbStateDir := rDir, homeDir := rDir, hostOs := "linux" } : LocaldState)
+  let rUrl := "https://core.example"
+  let oldTok := "orb-jwt-v2:u1:admin:1:1000.mac"
+  let newTok := "orb-jwt-v2:u1:admin:1:90000.mac"
+  discard <| dispatchRpcCommand rRef "desktop_connection_save" (.obj #[("connection", .obj #[
+    ("api_url", .str rUrl), ("token", .str oldTok), ("username", .str "thomas"), ("refresh_token", .str "orb-rt-v1_old")])])
+  let rLoaded ← dispatchRpcCommand rRef "desktop_connection_load" (.obj #[])
+  let calls ← IO.mkRef (#[] : Array String)
+  let fakeCore (status : Nat) (body : String) : String → JVal → IO (Except String (Nat × ByteArray)) :=
+    fun path req => do
+      calls.modify (·.push s!"{path} {(req.fieldStr? "refresh_token").getD ""}")
+      return .ok (status, body.toUTF8)
+  let grantBody := s!"\{\"token\":\"{newTok}\",\"expires_at\":90000,\"refresh_token\":\"orb-rt-v1_new\",\"user\":\{\"username\":\"thomas\"}}"
+  let readSaved : IO JVal := do
+    return (OrbBin.Json.parse (← IO.FS.readFile (System.FilePath.mk rDir / "connection.json"))).toOption.getD .null
+  let renewed ← refreshDesktopSession rRef rUrl oldTok (fakeCore 200 grantBody)
+  let afterRenew ← readSaved
+  -- A second caller still holding the old token gets the renewed one without a second renewal.
+  let shared ← refreshDesktopSession rRef rUrl oldTok (fakeCore 500 "")
+  -- The webview re-saving the same session keeps the refresh credential it never sees.
+  discard <| dispatchRpcCommand rRef "desktop_connection_save" (.obj #[("connection", .obj #[("api_url", .str rUrl), ("token", .str newTok)])])
+  let afterResave ← readSaved
+  let transient ← refreshDesktopSession rRef rUrl newTok (fakeCore 503 "")
+  let afterTransient ← readSaved
+  let refused ← refreshDesktopSession rRef rUrl newTok (fakeCore 401 "{\"error\":\"refresh_revoked\"}")
+  let afterRefused ← readSaved
+  let expiredLoad ← dispatchRpcCommand rRef "desktop_connection_load" (.obj #[])
+  let checks : Array (String × Bool) := #[
+    ("session_refresh_load_hides_credential", match rLoaded with
+      | .ok jv => jv.fieldStr? "token" == some oldTok && jv.fieldStr? "username" == some "thomas" &&
+          jv.fieldStr? "refresh_token" == none
+      | _ => false),
+    ("session_refresh_renews", match renewed with
+      | .ok jv => jv.fieldStr? "token" == some newTok && jv.fieldUInt64? "expires_at" == some 90000
+      | _ => false),
+    ("session_refresh_rewrites_file", afterRenew.fieldStr? "token" == some newTok &&
+      afterRenew.fieldStr? "refresh_token" == some "orb-rt-v1_new" && afterRenew.fieldStr? "api_url" == some rUrl),
+    ("session_refresh_shared", match shared with | .ok jv => jv.fieldStr? "token" == some newTok | _ => false),
+    ("session_refresh_resave_keeps_credential", afterResave.fieldStr? "refresh_token" == some "orb-rt-v1_new"),
+    ("session_refresh_transient_keeps_file", transient.isOk.not && afterTransient == afterResave),
+    ("session_refresh_refused_expires", match refused with | .ok jv => jv.fieldBool? "expired" == some true | _ => false),
+    ("session_refresh_refused_keeps_endpoint",
+      afterRefused == .obj #[("api_url", .str rUrl), ("username", .str "thomas")] &&
+      expiredLoad.toOption == some (.obj #[("api_url", .str rUrl), ("username", .str "thomas")])),
+    ("session_refresh_calls", (← calls.get) == #["/api/auth/refresh orb-rt-v1_old",
+      "/api/auth/refresh orb-rt-v1_new", "/api/auth/refresh orb-rt-v1_new"]),
+    ("session_token_expiry", sessionTokenExpiry oldTok == 1000 && sessionTokenExpiry "opaque" == 0)]
+  for (label, ok) in checks do
+    total := total + 1
+    if (← assertTrue label ok) then passed := passed + 1
+  return (passed, total)
+
 def main : IO UInt32 := do
   let mut passed := 0
   let mut total := 0
@@ -2843,7 +2903,7 @@ def main : IO UInt32 := do
         match result with | .error e => !(e.startsWith "Unknown") | _ => false)) then passed := passed + 1
 
   total := total + 1
-  if (← assertEq "desktop_command_count" supportedDesktopCommands.size 115) then passed := passed + 1
+  if (← assertEq "desktop_command_count" supportedDesktopCommands.size 116) then passed := passed + 1
 
   -- Replay the entire dispatcher flow with effects recorded at the I/O boundary.
   let requestId := "550e8400-e29b-41d4-a716-446655440000"
@@ -3224,7 +3284,12 @@ def main : IO UInt32 := do
   let cleared ← dispatchRpcCommand stDiskRef "desktop_connection_load" (.obj #[])
   total := total + 1
   if (← assertTrue "disconnect_only_matching_disk_account"
-      (retained.toOption == some (switchTo "second") && cleared.toOption == some .null)) then passed := passed + 1
+      (retained.toOption == some (switchTo "second") &&
+        cleared.toOption == some (.obj #[("api_url", .str "https://orbcore.example:9443")]))) then passed := passed + 1
+
+  let (srPassed, srTotal) ← runSessionRefreshChecks validTok tmpStateDir
+  passed := passed + srPassed
+  total := total + srTotal
 
   let _ ← dispatchRpcCommand stDiskRef "diagnostics_append" (.obj #[
     ("lines", .arr #[.str "{\"ts\":1,\"kind\":\"ok\"}", .str "bad\nmultiline"])

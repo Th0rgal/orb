@@ -34,7 +34,7 @@ object OrbInboxSummaryChoice {
 fun OrbInboxSummariesSettingsPage(onBack: () -> Unit, modifier: Modifier = Modifier) {
     val core = OrbCore.shared
     val endpoint by core.baseURLFlow.collectAsState()
-    val token by core.tokenFlow.collectAsState()
+    val token by core.accountTokenFlow.collectAsState()
     var expandedModel by remember { mutableStateOf(false) }
     var expandedMode by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }

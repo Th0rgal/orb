@@ -211,6 +211,8 @@ fun OrbChangePasswordDialog(
                             )
                             val rotatedToken = OrbJSON.str(res, "token")?.takeIf { it.isNotEmpty() } ?: core.token
                             core.configureSession(core.baseURL, rotatedToken, newPassword, core.savedUsername())
+                            // Core revoked every session; the response carries this device's new refresh credential.
+                            core.adoptAuthResponse(res)
                             val msg = OrbJSON.str(res, "message") ?: "Server password updated."
                             onSaved(msg)
                         } catch (e: CancellationException) {

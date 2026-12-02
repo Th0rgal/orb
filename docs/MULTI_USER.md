@@ -15,7 +15,7 @@ Passwords are stored solely as salted `PBKDF2-HMAC-SHA256` (`210,000` iterations
 orb-jwt-v2:<userId>:<role>:<sessionEpoch>:<expEpochSec>.<hmacSha256Hex>
 ```
 
-Incrementing `session_epoch` (on password change/reset, role change, Linux username change, or account disable) or setting `disabled = 1` immediately invalidates all previously issued tokens (`StickyFence`: `session_epoch_sticky_fence` in `lean/Orb/Spec.lean`).
+Incrementing `session_epoch` (on password change/reset, role change, Linux username change, or account disable) or setting `disabled = 1` immediately invalidates all previously issued tokens (`StickyFence`: `session_epoch_sticky_fence` in `lean/Orb/Spec.lean`). The same epoch bound every refresh session (`orb-rt-v1_…`, stored as SHA-256 in `auth_refresh_sessions`), so these events also end the clients' ability to renew; see [specs/session-refresh.md](specs/session-refresh.md) for renewal, rotation and sign-out.
 
 ## 2. Formal Kernel Gates (`lean/Orb/Kernel.lean` & `lean/Orb/Spec.lean`)
 

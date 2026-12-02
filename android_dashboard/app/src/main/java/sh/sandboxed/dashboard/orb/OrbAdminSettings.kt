@@ -1265,7 +1265,7 @@ fun OrbProxyKeysSettingsPage(core: OrbCore, onBack: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OrbSkillsSettingsPage(core: OrbCore, onBack: () -> Unit) {
-    key(core.baseURL, core.token) { OrbSkillsSettingsContent(core, onBack) }
+    key(core.accountKey) { OrbSkillsSettingsContent(core, onBack) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1288,7 +1288,7 @@ private fun OrbSkillsSettingsContent(core: OrbCore, onBack: () -> Unit) {
     var repoRemoteDraft by remember { mutableStateOf("") }
     var repoBusy by remember { mutableStateOf(false) }
     var repoError by remember { mutableStateOf<String?>(null) }
-    var failedRepoRemote by remember(core.baseURL, core.token) { mutableStateOf<String?>(null) }
+    var failedRepoRemote by remember(core.accountKey) { mutableStateOf<String?>(null) }
     var divergedMessage by remember { mutableStateOf<String?>(null) }
     var divergedBusy by remember { mutableStateOf(false) }
 
@@ -1921,7 +1921,7 @@ private fun OrbSkillDetailView(core: OrbCore, name: String, onBack: () -> Unit) 
 fun OrbHermesSettingsPage(core: OrbCore, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val baseURL by core.baseURLFlow.collectAsState()
-    val token by core.tokenFlow.collectAsState()
+    val token by core.accountTokenFlow.collectAsState()
     var reloadNonce by remember { mutableIntStateOf(0) }
     var saveGeneration by remember { mutableIntStateOf(0) }
     var saveJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }

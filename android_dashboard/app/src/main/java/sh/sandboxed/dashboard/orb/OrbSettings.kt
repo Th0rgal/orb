@@ -557,6 +557,7 @@ fun OrbSetupView(
     LaunchedEffect(context) { OrbProviderDirectoryHint.ensureLoaded(context) }
     val showDirectoryHints by OrbProviderDirectoryHint.enabled.collectAsState()
     val signedInToken by core.tokenFlow.collectAsState()
+    val sessionExpired by core.sessionExpired.collectAsState()
     val currentUser by core.currentUserFlow.collectAsState()
     val bgSyncState by OrbBackgroundSyncMonitor.stateFlow.collectAsState()
     val isConnectedSession = onBack != null && core.isConfigured && (!signedInToken.isNullOrEmpty() || authMode == "disabled")
@@ -635,6 +636,7 @@ fun OrbSetupView(
                         if (authMode == "multi_user" && trimmedUser.isNotEmpty()) {
                             put("username", trimmedUser)
                         }
+                        put("client", "android")
                     }
                     val resp = core.request(
                         path = "/api/auth/login",
@@ -646,6 +648,7 @@ fun OrbSetupView(
                     val newToken = OrbJSON.str(dict, "token")
                         ?: throw OrbError("Invalid login response")
                     core.configureSession(cleanBase, newToken, passwordInput, trimmedUser)
+                    core.adoptAuthResponse(dict)
                     core.refreshAll()
                     onConnected()
                 }
@@ -793,6 +796,14 @@ fun OrbSetupView(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+        }
+
+        if (sessionExpired && noticeMessage == null) {
+            Text(
+                text = "Session expired — sign in again.",
+                color = OrbStyle.textSecondary,
+                fontSize = 13.sp
+            )
         }
 
         noticeMessage?.let { msg ->
@@ -1028,7 +1039,7 @@ fun OrbSetupView(
                     .background(OrbStyle.surface)
                     .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
                     .orbPressClickable {
-                        core.clearSession()
+                        scope.launch { core.signOut() }
                     }
                     .padding(vertical = 13.dp),
                 contentAlignment = Alignment.Center
