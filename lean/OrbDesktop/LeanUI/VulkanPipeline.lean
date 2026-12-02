@@ -248,7 +248,7 @@ def lowerScene (vw vh : Nat) (scene : Scene) (images : ImageStore := #[]) : Lowe
           let i0 := insts.size
           -- Slot 0 is the only GPU image texture; anything else draws the placeholder (`uv` empty).
           let uv : Rect := match images[tex]? with
-            | some img => if tex == 0 && img.isValid then img.sourceRect src else ⟨0, 0, 0, 0⟩
+            | some img => if tex == 0 && img.isValid then (img.sourceRect src).getD ⟨0, 0, 0, 0⟩ else ⟨0, 0, 0, 0⟩
             | none => ⟨0, 0, 0, 0⟩
           insts := insts.push {
             dst, uv, clip := curClip, radii := (rad, rad, rad, rad),
@@ -866,8 +866,9 @@ private def recordAtlasSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
 
 /-- Upload `Prim.image` slot 0 when its generation changed: (re)allocate `imageTex` at the image's
     size, then copy it in row strips through `stag`, submitting whenever a strip batch fills it (as
-    `recordAtlasSync` does). Without an image, the 1×1 texture is only moved to its sampled layout
-    once, so the descriptor stays valid. Returns the pipeline and the bytes uploaded. -/
+    `recordAtlasSync` does). Every strip first submits the commands already recorded, since they may
+    still read `stag` (the atlas's copies). Without an image, the 1×1 texture is only moved to its
+    sampled layout once, so the descriptor stays valid. Returns the pipeline and the bytes uploaded. -/
 private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fence : UInt64)
     (stag : VkGpuBuffer) (images : ImageStore) : IO (Except String (VkInstancedPipeline × Nat)) := do
   let img? := images[0]?.filter (·.isValid)
@@ -903,6 +904,15 @@ private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
   let stripMaxH := max 1 (stag.size / rowBytes)
   let mut y := 0
   while y < img.height do
+    -- `stag` is shared: copies already recorded in `cb` (the glyph atlas's, or the previous strip)
+    -- still read it, so run them before overwriting it.
+    let _ ← callRes dev.fns.endCommandBuffer cb
+    let sr ← submitAndWaitSync dev cb fence
+    if sr != VK_SUCCESS then return .error s!"image upload flush failed ({sr})"
+    let _ ← callRes dev.fns.resetCommandBuffer cb 0
+    withArena fun a => do
+      let bi ← a.write encCommandBufferBeginInfo
+      let _ ← callRes dev.fns.beginCommandBuffer cb bi.toUInt64
     let sh := min stripMaxH (img.height - y)
     LeanUI.FFI.vkCopyRect stag.mappedPtr stag.size.toUSize img.rgba (y * rowBytes).toUSize
       rowBytes.toUSize rowBytes.toUSize sh.toUSize
@@ -911,15 +921,6 @@ private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
       let info ← a.write (encCopyBufferToImageInfo2 stag.buffer out.imageTex.image VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL 1 reg)
       callVoid dev.fns.cmdCopyBufferToImage2 cb info.toUInt64
     y := y + sh
-    if y < img.height then
-      -- `stag` is reused for the next strip: run this copy first.
-      let _ ← callRes dev.fns.endCommandBuffer cb
-      let sr ← submitAndWaitSync dev cb fence
-      if sr != VK_SUCCESS then return .error s!"image strip upload failed ({sr})"
-      let _ ← callRes dev.fns.resetCommandBuffer cb 0
-      withArena fun a => do
-        let bi ← a.write encCommandBufferBeginInfo
-        let _ ← callRes dev.fns.beginCommandBuffer cb bi.toUInt64
   cmdTransitionImage dev cb out.imageTex.image
     VK_PIPELINE_STAGE_2_TRANSFER_BIT VK_ACCESS_2_TRANSFER_WRITE_BIT
     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT VK_ACCESS_2_SHADER_READ_BIT

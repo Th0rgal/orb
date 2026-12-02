@@ -1601,13 +1601,28 @@ def imageTextureSelfTest : IO Unit := do
   let bigScene : Scene := #[.image 0 ⟨1100, 900, 100, 100⟩ ⟨50, 20, 100, 100⟩ 0 3]
   let (fbBig, _) := Vulkan.rasterizeScene vw vh 0 atlas bigScene #[big]
   check (pxAt fbBig vw 60 30 == texel big 1110 910) "large image texel"
+  check (pxAt (Vulkan.rasterizeScene vw vh 0 atlas #[.image 0 ⟨500, 500, 10, 10⟩ ⟨10, 10, 20, 20⟩ 0 1] #[img1]).1 vw 15 15
+    == (0xC8, 0xD2, 0xE6, 0xFF)) "a source outside the image draws the placeholder"
+  -- Glyph-atlas copies and the image upload share the staging buffer in one command buffer.
+  let maskPage (salt : Nat) : Text.AtlasPageBuffer := Id.run do
+    let mut px := ByteArray.emptyWithCapacity (64 * 64 * 4)
+    for i in [:64 * 64] do px := px.push 255 |>.push 255 |>.push 255 |>.push ((i * 7 + salt) % 256).toUInt8
+    return { atlas := { width := 64, height := 64 }, rgba := px }
+  let maskAtlas (gen : UInt64) : Text.GlyphAtlasCache :=
+    { atlas with pages := #[maskPage gen.toNat], generation := gen }
+  let withMask (sc : Scene) : Scene := sc.push (.mask 0 ⟨0, 0, 64, 64⟩ ⟨130, 70, 64, 64⟩ 0xFFFFFFFF)
+  -- Nearest sampling at non-integer scales (3:2 up, 2:3 down) on a high-contrast gradient.
+  let scaled : Scene := #[.image 0 ⟨0, 0, 64, 48⟩ ⟨5, 5, 96, 72⟩ 0 1, .image 0 ⟨0, 0, 64, 48⟩ ⟨110, 5, 43, 32⟩ 4 1]
   if let .ok rb0 ← Vk.createOffscreenReadback false true then
     let rbRef ← IO.mkRef rb0
     try
-      for (label, sc, imgs) in [("frame", scene 1, #[img1]), ("new generation", scene 2, #[mkImage 64 48 2 60]),
-          ("large", bigScene, #[big]), ("none", scene 1, #[])] do
-        let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 atlas sc imgs
-        match ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 atlas sc (images := imgs) with
+      for (label, ac, sc, imgs) in [("frame", atlas, scene 1, #[img1]), ("new generation", atlas, scene 2, #[mkImage 64 48 2 60]),
+          ("large", atlas, bigScene, #[big]), ("none", atlas, scene 1, #[]),
+          ("atlas + image", maskAtlas 1, withMask (scene 3), #[mkImage 64 48 3 20]),
+          ("dirty atlas + new image", maskAtlas 2, withMask (scene 4), #[mkImage 64 48 4 90]),
+          ("non-integer scales", atlas, scaled, #[img1])] do
+        let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 ac sc imgs
+        match ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 ac sc (images := imgs) with
         | .error e => throw (IO.userError s!"image texture: GPU readback failed ({label}): {e}")
         | .ok (rb', gpuFb) =>
           rbRef.set rb'

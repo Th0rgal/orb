@@ -135,16 +135,17 @@ namespace RasterImage
 def isValid (img : RasterImage) : Bool :=
   img.width > 0 && img.height > 0 && img.rgba.size ≥ img.width * img.height * 4
 
-/-- The texel rectangle `Prim.image` samples: `src` clipped to the image, or all of it when empty. -/
-def sourceRect (img : RasterImage) (src : Rect) : Rect :=
+/-- The texel rectangle `Prim.image` samples: the whole image when `src` is empty, else `src`
+    clipped to the image; `none` when that clip is empty (the prim then draws the placeholder). -/
+def sourceRect (img : RasterImage) (src : Rect) : Option Rect :=
   let full : Rect := ⟨0, 0, (img.width : Int), (img.height : Int)⟩
-  if src.w ≤ 0 || src.h ≤ 0 then full
+  if src.w ≤ 0 || src.h ≤ 0 then some full
   else
     let x0 := max 0 src.x
     let y0 := max 0 src.y
     let x1 := min full.w (src.x + src.w)
     let y1 := min full.h (src.y + src.h)
-    if x1 ≤ x0 || y1 ≤ y0 then full else ⟨x0, y0, x1 - x0, y1 - y0⟩
+    if x1 ≤ x0 || y1 ≤ y0 then none else some ⟨x0, y0, x1 - x0, y1 - y0⟩
 
 end RasterImage
 

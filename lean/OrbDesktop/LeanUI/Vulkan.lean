@@ -948,10 +948,11 @@ def rasterizeSceneInto (vw vh : Nat) (clearColor : Color) (atlas : Text.GlyphAtl
       }
       let saved := if activeRClips.isEmpty then ByteArray.empty else fb
       -- Slot 0 only, like the GPU pipeline (`VulkanPipeline.lowerScene`).
-      fb := match images[tex]? with
-        | some img =>
-          if tex == 0 && img.isValid && !dst.isEmpty then drawImage vw vh fb curClip dst radii img (img.sourceRect src)
-          else drawRoundedBox vw vh fb curClip dst radii 0xC8D2E6FF (0, 0, 0, 0) 0
+      let texSrc : Option (RasterImage × Rect) := match images[tex]? with
+        | some img => if tex == 0 && img.isValid then (img.sourceRect src).map (img, ·) else none
+        | none => none
+      fb := match texSrc with
+        | some (img, r) => if dst.isEmpty then fb else drawImage vw vh fb curClip dst radii img r
         | none => drawRoundedBox vw vh fb curClip dst radii 0xC8D2E6FF (0, 0, 0, 0) 0
       if !activeRClips.isEmpty then fb := applyRoundedClips vw vh saved fb (intersectRect curClip dst) activeRClips
   return (fb, instances)

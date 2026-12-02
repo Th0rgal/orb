@@ -219,7 +219,12 @@ void main() {
     } else if (kind == 5u) {
         float cov = covOut16(sdRoundedBox16(p, halfSize, vec4(inst.radii))) * clipCov;
         if (inst.uvRect.z > 0 && inst.uvRect.w > 0) {
-            vec4 tex = texture(uImage, vUV / vec2(max(textureSize(uImage, 0), ivec2(1))));
+            // Same integer nearest-texel rule as the CPU rasterizer (Vulkan.lean drawImage):
+            // t = src + min(n - 1, ((2 d + 1) n) / (2 dstSize)) with d the pixel offset in dst.
+            ivec2 d = ivec2(floor(vFragCoord)) - inst.dstRect.xy;
+            ivec2 n = inst.uvRect.zw;
+            ivec2 t = inst.uvRect.xy + min(n - 1, ((2 * d + 1) * n) / (2 * max(inst.dstRect.zw, ivec2(1))));
+            vec4 tex = texelFetch(uImage, t, 0);
             float modA = cov * layerAlpha;
             outColor = vec4(tex.rgb * modA, tex.a * modA);
         } else {
