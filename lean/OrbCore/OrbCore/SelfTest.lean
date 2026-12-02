@@ -12,6 +12,7 @@ import OrbCore
 import OrbCore.ManagedProviderTests
 import OrbCore.ManagedProviderLeanciTests
 import OrbCore.ManagedProviderColabTests
+import OrbCore.ManagedColabAccountsTests
 import OrbCore.ManagedProviderSealingTests
 import OrbCore.AirVpnSettingsTests
 import OrbCore.ManagedProviderAvailabilityTests
@@ -168,6 +169,7 @@ def runSuite (emitLogPath? : Option String) : IO UInt32 := do
     OrbCore.ManagedProviderTests.run
     OrbCore.ManagedProviderLeanciTests.run
     OrbCore.ManagedProviderColabTests.run
+    OrbCore.ManagedColabAccountsTests.run
   catch e =>
     IO.eprintln s!"[orb-core-test] FAIL: {e}"
     return 1

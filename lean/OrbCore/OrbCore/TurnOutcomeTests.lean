@@ -1229,6 +1229,26 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
              handedOff.utf8ByteSize ≤ 14000)
         "migrated fresh session carries prior user/assistant turns into new harness prompt within 16 KiB limit"
 
+      -- 5c'. A chain of transfers on a node keeps one workspace (dev e2e, 1 Dec 2026: from the
+      --      second hop the fork named its parent's never-created directory and lost the files).
+      check (forkWorkspaceOwner "m-b" "[\"remote-node:uruk\",\"fork-workspace:m-a\"]" == "m-a" &&
+             forkWorkspaceOwner "m-a" "[\"remote-node:uruk\"]" == "m-a") "fork workspace owner follows the borrowed workspace"
+      execute "INSERT INTO missions(id,status,title,backend,working_directory,placement_kind,tags,created_at,updated_at) VALUES('m-hop1','awaiting_user','Hop','pi','','remote','[\"remote-node:uruk\",\"fork-of:m-hop0\",\"fork-workspace:m-hop0\"]','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z');"
+      discard <| appendMissionEvent store "m-hop1" "user_message" "{\"content\":\"Write the codeword.\"}" "2026-12-01T00:01:00Z"
+      discard <| appendMissionEvent store "m-hop1" "assistant_message" "{\"content\":\"stored.\"}" "2026-12-01T00:02:00Z"
+      let hopReq : ForkMissionRequest := {
+        sourceMissionId := "m-hop1"
+        newMissionId := "m-hop2"
+        targetBackend? := some "claudecode"
+        remoteNodeId? := some "uruk"
+        nowAt := "2026-12-01T00:03:00Z" }
+      match ← forkOrHandoffMission store "/tmp" hopReq with
+      | .ok out =>
+        check ((out.tagsJson.splitOn "\"fork-workspace:m-hop0\"").length == 2 &&
+               (out.tagsJson.splitOn "fork-workspace:m-hop1").length == 1)
+          s!"a fork of a fork on a node uses the root workspace, got {out.tagsJson}"
+      | .error (code, msg) => check false s!"fork of a node fork failed: {code} {msg}"
+
       -- 5d. Flapping `observeNodeApi` incidents without intervening mission events do not append
       --     duplicate consecutive `hung_node` error rows; after new turn progress, a later hang does.
       execute "CREATE TABLE IF NOT EXISTS remote_node_jobs (job_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL DEFAULT '', node_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'queued', payload_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');"

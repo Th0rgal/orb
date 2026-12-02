@@ -2,8 +2,10 @@
 // behind the Core it talks to? Same rule and names as iOS and Android
 // (`OrbBuildSkew`), checked against shared/orb-spec/fixtures/version-skew.json.
 
-/** Commit stamp of a build. null means unknown; unknown never shows a notice. */
-export type BuildStamp = { sha: string | null; time: number | null; commits: number | null };
+/** Commit stamp of a build. null means unknown; unknown never shows a notice. Core's stamp may
+ * also say how far behind this app's build is (`client_commits_behind`, from its history),
+ * which counts when the app does not know its own commit count. */
+export type BuildStamp = { sha: string | null; time: number | null; commits: number | null; clientCommitsBehind?: number | null };
 export type BuildSkew = { reason: "commits" | "age"; commitsBehind: number | null; hoursBehind: number | null };
 
 export const SKEW_COMMITS = 5;
@@ -15,7 +17,8 @@ const SHA = /^[0-9a-f]{7,40}$/i;
 export function buildSkew(client: BuildStamp, core: BuildStamp): BuildSkew | null {
   const a = client.sha?.trim().toLowerCase() ?? "", b = core.sha?.trim().toLowerCase() ?? "";
   if (!SHA.test(a) || !SHA.test(b) || a.startsWith(b) || b.startsWith(a)) return null;
-  const commitsBehind = client.commits != null && core.commits != null ? core.commits - client.commits : null;
+  const commitsBehind = client.commits != null && core.commits != null ? core.commits - client.commits
+    : core.clientCommitsBehind ?? null;
   const ageSeconds = client.time != null && core.time != null ? core.time - client.time : null;
   const hoursBehind = ageSeconds != null && ageSeconds >= 0 ? Math.floor(ageSeconds / 3600) : null;
   if (commitsBehind != null && commitsBehind >= SKEW_COMMITS) return { reason: "commits", commitsBehind, hoursBehind };

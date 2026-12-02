@@ -2071,6 +2071,13 @@ private def proxySpendDenial? (st : CoreAppState) (ownerRec : UserRecord) (utcDa
       return some s!"\{\"error\":\{\"type\":\"spend_cap_exceeded\",\"code\":\"daily_spend_cap_exceeded\",\"scope\":{jsonEscape scopeStr},\"message\":\"Daily spend cap reached\"}}"
   return none
 
+/-- How many commits `clientSha` (a lowercase hex prefix of 7+ characters) is behind the head
+    of `history`: Core's first-parent history, newest first, one sha per line (`orb-deploy`
+    writes it as `ORB_BUILD_HISTORY`). `none` when the build is not in that history. -/
+def commitsBehindInHistory (history clientSha : String) : Option Nat :=
+  let shas := (history.splitOn "\n").map (·.trimAscii.toString.toLower) |>.filter (!·.isEmpty)
+  shas.findIdx? (·.startsWith clientSha)
+
 /-- `POST /api/control/missions/:id/antigravity-grant` (`{"model": …}`): a grant for one
     Antigravity turn of the caller's own mission placed on their computer. The account is the one
     `Orb.LaunchAdmission.antigravityClientRoute` picks among the VPN-routed Antigravity accounts
@@ -2092,6 +2099,10 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
   if mission.placementKind != "client" || mission.backend != "antigravity" then
     return refuse 409 "not_local_antigravity_mission" "This mission is not an Antigravity mission on your computer."
   let body := (OrbBin.Json.parseBytes req.bodySlice.toByteArray).toOption.getD (.obj #[])
+  -- An older desktop's relay fails in ways that look like Google's (30 Nov): refuse it plainly.
+  if (body.fieldNat? "relay_protocol").getD 0 < OrbBin.HarnessProxy.minAntigravityRelayProtocol then
+    return (refuse 409 "local_client_outdated"
+      (OrbBin.HarnessProxy.localClientOutdatedMessage ((body.fieldStr? "client_build").getD "")))
   let rawModel := ((body.fieldStr? "model").map (·.trimAscii.toString)).filter (!·.isEmpty) |>.getD mission.modelOverride
   let (cliModel, _) := OrbBin.ClaudeControl.normalizeAntigravityCliModel rawModel none
   let model := ((OrbBin.ClaudeControl.groupAntigravityModels #[(cliModel, cliModel)])[0]?.map Prod.fst).getD cliModel
@@ -2858,6 +2869,23 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
         pure (out.body, diagHdrs)
     return { status := out.status, contentType := out.contentType, corsOrigin? := reqOrigin?, extraHdrs := finalHdrs, body := finalBody }
 
+/-- Seconds the local supervisor leaves a run whose process has exited to its own reader. A
+    one-shot harness that answers and exits normally is gone before its reader has read the
+    spool or reaped it and finished the turn; claiming the run in that gap turned a healthy turn
+    into `local_harness_exited` (2 Dec 2026, Pi canary on dev: reply at 07:03:24, claimed at
+    07:03:25). A reader that is truly gone (a Core restart) leaves the run unfinished past this. -/
+def localHarnessExitGraceSecs : UInt64 := 15
+
+/-- The supervisor's verdict on one unfinished local run: `local_harness_exited` for a process
+    that is gone and has made no progress for `exitGraceSecs`, `local_harness_stuck` for a live
+    process silent for `stuckSecs`, else `none` (leave it alone). -/
+def localHarnessVerdict? (procDead : Bool) (nowSec lastProg stuckSecs : UInt64)
+    (exitGraceSecs : UInt64 := localHarnessExitGraceSecs) : Option String :=
+  if procDead then
+    if nowSec ≥ lastProg + exitGraceSecs then some "local_harness_exited" else none
+  else if lastProg > 0 && nowSec ≥ lastProg + stuckSecs then some "local_harness_stuck"
+  else none
+
 /-- Observe local harness processes (both one-shot `activeGroupsRef` and warm Claude
     `warmProcsRef`) independently of the HTTP accept loop (`RUN-02`).
     Detects vanished PIDs, unreaped zombies (`observeProcStat`), and live-but-silent
@@ -2888,10 +2916,8 @@ def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
       | continue
     let procObs ← OrbCore.HarnessSessionRegistry.observeProcStat (if pid < 0 then 0 else pid.toInt.toNat.toUInt32)
     let procDead := procObs.procMissing != 0 || procObs.isZombieOrDeadState != 0
-    let lastProg := run.lastProgressEpoch
-    let isStuck := !procDead && lastProg > 0 && nowSec ≥ lastProg + stuckSecs
-    if !procDead && !isStuck then continue
-    let reason := if procDead then "local_harness_exited" else "local_harness_stuck"
+    let some reason := localHarnessVerdict? procDead nowSec run.lastProgressEpoch stuckSecs
+      | continue
     let claim ← execParamQuery st.store.missionsDb
         ("UPDATE missions SET status='interrupted', terminal_reason=?4, " ++
          "state_revision=state_revision+1, updated_at=?2 " ++
@@ -4860,6 +4886,21 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     let rawBuildCommits := ((← IO.getEnv "ORB_BUILD_COMMITS").getD "").trimAscii.toString
     let buildTime := if rawBuildTime.toNat?.isSome then rawBuildTime else ""
     let buildCommits := if rawBuildCommits.toNat?.isSome then rawBuildCommits else ""
+    -- `?client_build=<sha>`: how many commits that build is behind this one, from the
+    -- first-parent history `orb-deploy` writes (`ORB_BUILD_HISTORY`), for clients that do not
+    -- know their own commit count (a `github:` flake input has none).
+    let clientBuild := ((((rawTarget.splitOn "?")[1]?.getD "").splitOn "&").findSome? fun kv =>
+      match kv.splitOn "=" with
+      | ["client_build", v] => some v.toLower
+      | _ => none).getD ""
+    let behind? ← if clientBuild.length < 7 || clientBuild.length > 40 ||
+        !clientBuild.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) then pure none
+      else do
+        let path := ((← IO.getEnv "ORB_BUILD_HISTORY").getD "").trimAscii.toString
+        if path.isEmpty then pure none
+        else match ← (IO.FS.readFile path).toBaseIO with
+          | .error _ => pure none
+          | .ok raw => pure (commitsBehindInHistory raw clientBuild)
     -- Public health has no principal: never disclose the owner-only Library remote.
     let health := renderHealthJson { st.cfg with libraryRemote := "" } multiDb
     let body :=
@@ -4867,7 +4908,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       else
         (health.dropEnd 1).toString ++ s!",\"build\":{jsonEscape buildSha}"
           ++ (if buildTime.isEmpty then "" else s!",\"build_time\":{buildTime}")
-          ++ (if buildCommits.isEmpty then "" else s!",\"build_commits\":{buildCommits}") ++ "}"
+          ++ (if buildCommits.isEmpty then "" else s!",\"build_commits\":{buildCommits}")
+          ++ (match behind? with | some n => s!",\"client_commits_behind\":{n}" | none => "") ++ "}"
     return .ok (mkJsonHdr 200 body #[("Cache-Control", "private, max-age=5")])
 
   -- This capability authenticates only a dev grant, never a production API

@@ -4258,6 +4258,13 @@ select.orb-select-native:disabled { cursor: default; }
 .managed-providers-sec { margin-top: 20px; }
 .managed-provider-row { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 9px 14px; border-bottom: 1px solid var(--stroke-soft); min-width: 0; flex-wrap: wrap; }
 .managed-providers-card .managed-provider-row:last-child { border-bottom: 0; }
+/* Google accounts behind Colab, under its provider row (ColabAccounts.tsx). */
+.colab-accounts { flex: 1 0 100%; min-width: 0; display: grid; gap: 8px; padding: 4px 0 2px; }
+.colab-accounts-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.colab-accounts-list { min-width: 0; }
+.colab-accounts-skeleton { display: grid; gap: 6px; }
+.colab-accounts-skeleton span { display: block; height: 52px; border-radius: var(--radius-sm); }
+.colab-accounts-note { margin: 0; }
 .managed-provider-info { flex: 1 1 150px; min-width: 0; }
 .managed-provider-info .s-row-title, .managed-provider-info .s-row-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .managed-provider-actions { flex: none; display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }

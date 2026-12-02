@@ -269,6 +269,20 @@ accounts"). -/
     2026-11-30, no desktop keyring (D-Bus, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`). -/
 def antigravityRelayLauncher : String := include_str "antigravity_native_launch.py"
 
+/-- Revision of the launcher and its relay that this build ships, sent with every local grant
+    request. 1: #2365. 2: #2376, the CLI cannot use the desktop keyring's own Google login and
+    relay refusals are named. Bump it with any launcher change that Core must insist on. -/
+def antigravityRelayProtocol : Nat := 2
+
+/-- The oldest relay Core lends an account to (`local_client_outdated` below it). -/
+def minAntigravityRelayProtocol : Nat := 2
+
+/-- The plain refusal a client below `minAntigravityRelayProtocol` gets, shown as-is. -/
+def localClientOutdatedMessage (clientBuild : String) : String :=
+  let b := clientBuild.trimAscii.toString
+  let shown := if !b.isEmpty && b.length ≤ 40 && b.all (fun c => c.isAlphanum || c == '-' || c == '.') then b else "unknown"
+  s!"Your Orb desktop is out of date (build {shown}). Run `rebuild`, then reopen Orb."
+
 /-- Setup for one Antigravity turn on a Core grant: `python` runs the launcher, which starts
     `agyBin` with `HOME = home`. `coreBase` must be Core's HTTPS origin (the launcher refuses
     anything else); the grant travels only in `env`. -/

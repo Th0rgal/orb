@@ -792,6 +792,16 @@ def testLocalSupervisionAndScopes (root : String) : IO Unit := do
     let stuckObs ← OrbCore.HarnessSessionRegistry.observeProcStat stuckPid.toInt.toNat.toUInt32
     check (stuckObs.procMissing != 0 || stuckObs.isZombieOrDeadState != 0) "RUN-02 terminated stuck process"
 
+    -- 1b. RUN-02: a process that just exited belongs to its reader (it is finishing the turn);
+    --     only one gone with no progress for the grace period is `local_harness_exited`
+    --     (2 Dec 2026: a fast Pi turn was claimed one second after its reply).
+    check (localHarnessVerdict? true nowSec nowSec 900 == none &&
+           localHarnessVerdict? true (nowSec + localHarnessExitGraceSecs - 1) nowSec 900 == none &&
+           localHarnessVerdict? true (nowSec + localHarnessExitGraceSecs) nowSec 900 == some "local_harness_exited" &&
+           localHarnessVerdict? false (nowSec + 899) nowSec 900 == none &&
+           localHarnessVerdict? false (nowSec + 900) nowSec 900 == some "local_harness_stuck")
+      "RUN-02 exited runs get a grace period for their reader; silent live runs are stuck after stuckSecs"
+
     -- 2. RUN-01: drainLocalHarnessRunsOnShutdown stops real active local process, revokes proxy token, and writes core_shutdown receipt
     missionSql store.missionsDb "m-drain" "active" "local" 1
     addRun store.missionsDb "r-drain" "m-drain" "1" "running"

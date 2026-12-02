@@ -11,7 +11,8 @@ class OrbBuildSkewTest {
 
     private fun stamp(raw: Any?): OrbBuildStamp {
         val d = OrbJSON.dict(raw) ?: emptyMap()
-        return OrbBuildStamp(d["sha"] as? String, (d["time"] as? Number)?.toLong(), (d["commits"] as? Number)?.toLong())
+        return OrbBuildStamp(d["sha"] as? String, (d["time"] as? Number)?.toLong(), (d["commits"] as? Number)?.toLong(),
+            (d["client_commits_behind"] as? Number)?.toLong())
     }
 
     @Test
@@ -45,6 +46,9 @@ class OrbBuildSkewTest {
         val health = OrbJSON.parse("""{"status":"ok","build":"f4b5c4668aa0","build_time":1764500000,"build_commits":2359}""")
         assertEquals(OrbBuildStamp("f4b5c4668aa0", 1764500000L, 2359L), OrbBuildSkew.stampFromHealth(health))
         assertEquals(OrbBuildStamp(null, null, null), OrbBuildSkew.stampFromHealth(OrbJSON.parse("""{"status":"ok"}""")))
+        assertEquals(15L, OrbBuildSkew.stampFromHealth(OrbJSON.parse("""{"build":"f4b5c4668aa0","client_commits_behind":15}""")).clientCommitsBehind)
+        assertEquals("/api/health?client_build=684693f57", OrbBuildSkew.healthPath(OrbBuildStamp("684693F57", null, null)))
+        assertEquals("/api/health", OrbBuildSkew.healthPath(OrbBuildStamp("dev", null, null)))
     }
 
     @Test
