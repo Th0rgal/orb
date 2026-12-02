@@ -1717,22 +1717,34 @@ def imageTextureSelfTest : IO Unit := do
             let i := (y * 64 + x) * 4
             for c in [2, 1, 0, 3] do oddPitch := oddPitch.push (half.rgba.get! (i + c))
           for _ in [:12] do oddPitch := oddPitch.push 0xEE
-        for (label, fourcc, bytes, ref, pitch) in [("AB24", (0x34324241 : UInt32), half.rgba, half, 64 * 4),
-            ("XB24", (0x34324258 : UInt32), padded, solidRef, 64 * 4),
-            ("AR24 at a pitch the driver rejects", (0x34325241 : UInt32), oddPitch, half, 268)] do
+        -- A tiled buffer lavapipe cannot import, right after an imported one: the placeholder on both
+        -- renderers, and the imported texture goes back to FOREIGN.
+        let tiledRef : RasterImage := { half with generation := 71 }
+        for (label, fourcc, bytes, ref, pitch, modifier) in [("AB24", (0x34324241 : UInt32), half.rgba, half, 64 * 4, (0 : UInt64)),
+            ("XB24", (0x34324258 : UInt32), padded, solidRef, 64 * 4, 0),
+            ("tiled, not importable, after an import", (0x34324241 : UInt32), half.rgba, tiledRef, 64 * 4, 0x0100000000000001),
+            ("AR24 at a pitch the driver rejects", (0x34325241 : UInt32), oddPitch, half, 268, 0)] do
+          if modifier != 0 && (← rbRef.get).dev.hasDrmModifiers then continue
           let fd ← FFI.memfdFromBytes bytes
           try
-            let dmabuf : DmabufImage := { fourcc := fourcc, modifier := 0, planes := #[(fd, 0, pitch.toUInt32)] }
+            let dmabuf : DmabufImage := { fourcc := fourcc, modifier := modifier, planes := #[(fd, 0, pitch.toUInt32)] }
             let dm : RasterImage :=
               { width := 64, height := 48, rgba := ByteArray.empty, generation := ref.generation, dmabuf := some dmabuf }
             let sc := scene ref.generation
-            let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 atlas sc #[ref]
+            let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 atlas sc (if modifier != 0 then #[] else #[ref])
             let (rb', res) ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 atlas sc (images := #[dm])
             rbRef.set rb'
             match res with
             | .error e => throw (IO.userError s!"image texture: DMA-BUF render failed ({label}): {e}")
             | .ok gpuFb =>
-              check (cpuFb == gpuFb) s!"DMA-BUF {label} differs from the CPU frame"
+              -- Imported texels match exactly; the placeholder's SDF edges within the usual 2.
+              let mut maxD := 0
+              for i in [:min cpuFb.size gpuFb.size] do
+                let x := (cpuFb.get! i).toNat
+                let y := (gpuFb.get! i).toNat
+                maxD := max maxD (if x ≥ y then x - y else y - x)
+              check (cpuFb.size == gpuFb.size && maxD ≤ (if modifier != 0 then 2 else 0))
+                s!"DMA-BUF {label} differs from the CPU frame (delta {maxD})"
           finally
             FFI.fdClose fd
       else

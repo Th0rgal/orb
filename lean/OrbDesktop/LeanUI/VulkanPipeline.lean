@@ -934,7 +934,20 @@ private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
           | .error e2 => IO.eprintln s!"leanui: DMA-BUF import failed ({failure}) and reading it failed ({e2})"
         else IO.eprintln s!"leanui: DMA-BUF import failed, showing the placeholder: {failure}"
       | _, _ => IO.eprintln s!"leanui: DMA-BUF import failed, showing the placeholder: {failure}"
-  if !img.hasPixels then return (p, .ok 0)
+  if !img.hasPixels then
+    if !p.imageImported then return (p, .ok 0)
+    -- The previous imported buffer is no longer shown and its producer may get it back: release it
+    -- to FOREIGN now (`retire`), behind a 1×1 texture the placeholder frame never samples.
+    match ← createGpuImage dev 1 1 1 VK_FORMAT_R8G8B8A8_UNORM
+        (VK_IMAGE_USAGE_TRANSFER_DST_BIT ||| VK_IMAGE_USAGE_SAMPLED_BIT) VK_IMAGE_VIEW_TYPE_2D with
+    | .error e => return (p, .error e)
+    | .ok im =>
+      cmdTransitionImage dev cb im.image
+        VK_PIPELINE_STAGE_2_NONE VK_ACCESS_2_NONE
+        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT VK_ACCESS_2_SHADER_READ_BIT
+        VK_IMAGE_LAYOUT_UNDEFINED VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+      let q ← retire p im
+      return ({ q with imageReady := true, imageImported := false, imageGen := none }, .ok 0)
   -- Upload the pixels, into a fresh texture when the size changed or the current one is imported.
   let mut out := p
   if out.imageImported || out.imageTex.width != img.width || out.imageTex.height != img.height then
@@ -1378,10 +1391,11 @@ def renderOffscreenInstanced (ctx : VkOffscreenReadback) (w h : Nat) (clearColor
   match ← recordInstancedScene dev c1.pipe 0 cb fence stag c1.targetImg.image c1.targetImg.view
       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT w h clearColor atlas scene forceAtlasReset images with
   | (pipe', .error e) =>
-    -- Recording may have submitted (uploads) before failing: let it finish before reuse.
+    -- Recording may have submitted (uploads) before failing: let it finish before reuse. The image
+    -- state may name barriers never submitted, so the next render syncs the image again.
     let _ ← callRes dev.fns.endCommandBuffer cb
     waitDeviceIdle dev
-    return ({ c1 with pipe := pipe' }, .error e)
+    return ({ c1 with pipe := { pipe' with imageGen := none } }, .error e)
   | (pipe', .ok _) =>
     cmdTransitionImage dev cb c1.targetImg.image
       VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
