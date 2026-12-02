@@ -128,6 +128,10 @@ def hitTestScrollbar (regions : List ScrollRegion) (px py : Int) :
 
 abbrev FrameView := Text.GlyphAtlasCache × Color × Scene × List (EntityId × Rect) × List EntityId
 
+/-- Text-input owner standing for `runWindow`'s `externalTextFocus`, an editable element the app
+    draws itself (no widget has this id). -/
+def externalTextOwner : EntityId := 0xFFFF_FFFF_FFFF
+
 /-- Single-owner UI state store driving layout, focus, scroll, damage, text atlas, and Vulkan. -/
 structure RuntimeState (σ : Type) where
   app : σ
@@ -410,7 +414,9 @@ where
     let isText := match ev with
       | .text _ | .preedit .. | .imeBatch .. => true
       | _ => false
-    if isText && !isInputNow then rt1 else
+    -- Text and IME events go to the focused native editor, or to the app's own editable element
+    -- (`externalTextFocus`, which then owns text input).
+    if isText && !isInputNow && rt1.lastImeOwner != some externalTextOwner then rt1 else
     let (app', appDmg) := onEvent rt1.app ev
     let finalDmg := match appDmg with
       | none => rt1.damage
@@ -501,7 +507,8 @@ def applyEventBatch {σ : Type} (rt : RuntimeState σ) (evs : Array Event)
   let mut st := rt
   let mut imeContextSwitched :=
     rt.imeCyclePending ||
-    (rt.lastImeOwner.isSome && (rt.focus.owner != rt.lastImeOwner || imeSessionKey rt.app != rt.lastImeContext))
+    (rt.lastImeOwner.isSome && rt.lastImeOwner != some externalTextOwner &&
+      (rt.focus.owner != rt.lastImeOwner || imeSessionKey rt.app != rt.lastImeContext))
   let mut suppressActivatedSpaceText := false
   for ev in evs do
     if imeContextSwitched && isImeEvent ev then
@@ -846,9 +853,6 @@ private def withWindowWait {α σ : Type} (rt : RuntimeState σ) (wakeFd : Optio
         discard <| FFI.call drain (callArgs wake.toUInt64 (p + 24).toUInt64 0))
   finally FFI.memFree p
 
-/-- Text-input owner standing for `runWindow`'s `externalTextFocus` (no widget has this id). -/
-def externalTextOwner : EntityId := 0xFFFF_FFFF_FFFF
-
 /-- Run the window until it is closed: render and present when there is damage, otherwise
 block on the compositor. Nothing is drawn before the first `xdg_surface.configure`. -/
 def runWindow {σ : Type} (rt0 : RuntimeState σ)
@@ -918,8 +922,9 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
         else pure wl
       let wl ← Wayland.syncTextFocus wl textOwner.isSome
       let caret := if textOwner == some externalTextOwner then external else none
-      if caret.isSome && (caret != rt.lastImeRect || textOwner != rt.lastImeOwner) then
-        if let some r := caret then Wayland.setTextCursorRect wl r
+      let wl ← match caret with
+        | some r => if caret != rt.lastImeRect || textOwner != rt.lastImeOwner then Wayland.setTextCursorRect wl r else pure wl
+        | none => pure wl
       rt := { rt with wayland := wl, lastImeOwner := textOwner, lastImeContext := imeCtx, imeCyclePending := false,
                       lastImeRect := caret }
       if rt.framesRendered != rendered && rt.vulkan.backend == .cpuShm then

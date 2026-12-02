@@ -694,12 +694,14 @@ def syncTextFocus (c : WaylandClient) (focused : Bool) : IO WaylandClient := do
 /-- Where the caret is (surface-local logical pixels), so the compositor places the IME's candidate
     window next to it (`zwp_text_input_v3.set_cursor_rectangle` + `commit`). No-op while text input
     is disabled. -/
-def setTextCursorRect (c : WaylandClient) (r : Rect) : IO Unit := do
-  if c.window.textInput == 0 || !c.imeEnabled then return
+def setTextCursorRect (c : WaylandClient) (r : Rect) : IO WaylandClient := do
+  if c.window.textInput == 0 || !c.imeEnabled then return c
   discard <| marshalRequest c.window.textInput 6 0 1 0 0 #[.int r.x, .int r.y, .int r.w, .int r.h]
   discard <| marshalRequest c.window.textInput 7 0 1 0 0 #[]
   if c.window.fnFlush != 0 && c.display != 0 then
     let _ ← nativeCall c.window.fnFlush c.display.toUInt64
+  -- The compositor counts every commit; `done` serials are checked against that count.
+  return { c with imeCommitSerial := c.imeCommitSerial + 1 }
 
 /-- Starts an interactive window move (`xdg_toplevel.move`) for the button press in progress, as a
     title bar does; the compositor ignores it once the button is up. -/

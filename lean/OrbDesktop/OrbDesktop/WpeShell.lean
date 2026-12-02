@@ -49,6 +49,9 @@ structure App where
   sidebarCache : IO.Ref EmbeddedSidebarCache
   /-- Hit region pressed on the sidebar, activated if released on the same region. -/
   pressedHit : Option Nat := none
+  /-- The pane that got the button press (`true`: the sidebar) keeps the pointer until release,
+      as a toolkit's implicit grab: a drag from the page into the sidebar still ends in the page. -/
+  grab : Option Bool := none
   /-- Pointer position in device pixels. -/
   pointer : Int × Int := (0, 0)
   canBack : Bool := false
@@ -176,14 +179,19 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     | .pointerMove x y =>
       let (dx, dy) := (subToDevice sc x, subToDevice sc y)
       app := { app with pointer := (dx, dy) }
-      if dx ≥ sbWi then WebView.sendInput app.wv (.pointerMove (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy))
+      if !(app.grab.getD (dx < sbWi)) then
+        WebView.sendInput app.wv (.pointerMove (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy))
     | .pointerButton _ _ btn down =>
       let (dx, dy) := app.pointer
-      if dx < sbWi then
+      let toSidebar := app.grab.getD (dx < sbWi)
+      app := { app with grab := if down then some toSidebar else none }
+      if toSidebar then
         let m ← app.sidebar.get
-        let hit := WpeSidebar.hitAt m dx dy
+        -- The sidebar's hit regions are in logical pixels.
+        let (lx, ly) := (dx * 120 / (sc : Int), dy * 120 / (sc : Int))
+        let hit := WpeSidebar.hitAt m lx ly
         -- Like the GTK shell's canvas: a press in the top 35 px outside any button drags the window.
-        if down && hit.isNone && dy < (35 * rt.wayland.scale120 / 120 : Nat) then
+        if down && hit.isNone && ly < 35 then
           app := { app with moveWindow := true }
         if down then app := { app with pressedHit := hit }
         else
@@ -317,5 +325,19 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
     return 0
   finally
     WebView.destroy wv
+
+/-- Text-input-v3 batches reach the page while it owns text input (`externalTextFocus`, recorded
+    by the runtime as `externalTextOwner`), and only then. -/
+def selfTest : IO Unit := do
+  let sidebar ← IO.mkRef ({} : WpeSidebar.Model)
+  let sidebarCache ← IO.mkRef ({} : EmbeddedSidebarCache)
+  let app0 : App := { wv := ⟨0⟩, sidebar, sidebarCache }
+  let evs : Array Event := #[.imeBatch 0 0 "你" "" 0 0, .preedit "ni" 2 2]
+  let owned := applyEventBatch ({ app := app0, lastImeOwner := some externalTextOwner } : RuntimeState App) evs onEvent
+  unless owned.app.pending.size == 2 do
+    throw (IO.userError s!"WpeShell: IME events did not reach the page ({owned.app.pending.size} of 2)")
+  let notOwned := applyEventBatch ({ app := app0 } : RuntimeState App) evs onEvent
+  unless notOwned.app.pending.isEmpty do
+    throw (IO.userError "WpeShell: IME events reached the page without a focused field")
 
 end OrbDesktop.WpeShell

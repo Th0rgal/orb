@@ -14,6 +14,12 @@ static guint preedit_cursor, caret;
 static gint64 model_until; /* after a commit, until then: reports that disagree with it are stale */
 static int focused, area[4];
 
+/* A new field (focus change) or a reset ends what the model knew about the old one. */
+static void forget(void) {
+    g_clear_pointer(&surrounding, g_free);
+    caret = 0, model_until = 0;
+}
+
 static void send_state(void) {
     char *json = g_strdup_printf("{\"command\":\"__leanui_ime\",\"args\":{\"focus\":%d,\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d}}",
                                  focused, area[0], area[1], area[2], area[3]);
@@ -32,8 +38,8 @@ static void get_preedit(WebKitInputMethodContext *c, gchar **text, GList **under
 
 /* Keys reach WebKit as key events; composition comes from the compositor's IME separately. */
 static gboolean filter_key_event(WebKitInputMethodContext *c, gpointer e) { (void)c, (void)e; return FALSE; }
-static void focus_in(WebKitInputMethodContext *c) { (void)c, focused = 1, send_state(); }
-static void focus_out(WebKitInputMethodContext *c) { (void)c, focused = 0, send_state(); }
+static void focus_in(WebKitInputMethodContext *c) { (void)c, forget(), focused = 1, send_state(); }
+static void focus_out(WebKitInputMethodContext *c) { (void)c, forget(), focused = 0, send_state(); }
 
 static void cursor_area(WebKitInputMethodContext *c, int x, int y, int w, int h) {
     (void)c;
@@ -59,6 +65,7 @@ static void reset(WebKitInputMethodContext *c) {
     (void)c;
     g_clear_pointer(&preedit, g_free);
     preedit_cursor = 0;
+    forget();
 }
 
 static void orb_ime_class_init(OrbImeClass *k) {
