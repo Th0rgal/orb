@@ -30,9 +30,14 @@ structure App where
   pending : Array WebView.InputEvent := #[]
   /-- Device size and scale the web view was last given. -/
   sentSize : Nat × Nat × Nat := (0, 0, 0)
-  /-- `framesRendered` when `image` was taken: a DMA-BUF's fds live only until the next
-      `acquireFrame`, so the next frame is taken only once this one was rendered (imported). -/
+  /-- `framesRendered` when `image` was taken: the next frame is taken only once this one was
+      rendered, so frames the window never shows are not imported. -/
   takenAt : Nat := 0
+  /-- Host id of `image` when it is a DMA-BUF. -/
+  imageId : Option UInt32 := none
+  /-- Replaced DMA-BUFs and the `framesRendered` at replacement: frames in flight may still
+      sample them, so they go back to the host (`WebView.releaseFrame`) two frames later. -/
+  retiring : Array (UInt32 × Nat) := #[]
   /-- Page messages (`orbNative`), handled from P3c on. -/
   messages : Array String := #[]
 
@@ -67,6 +72,9 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
   app := { app with pending := #[] }
   let msgs ← WebView.pollMessages app.wv
   if !msgs.isEmpty then app := { app with messages := (app.messages ++ msgs.toArray).extract 0 64 }
+  let (done, keep) := app.retiring.partition fun (_, stamp) => rt.framesRendered ≥ stamp + 2
+  for (id, _) in done do WebView.releaseFrame app.wv id
+  app := { app with retiring := keep }
   if app.image.isSome && rt.framesRendered == app.takenAt then return (app, none)
   match ← WebView.acquireFrame app.wv with
   | .none => return (app, none)
@@ -75,7 +83,13 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     match f.toRasterImage gen with
     | none => return (app, none)
     | some img =>
-      return ({ app with image := some img, gen, takenAt := rt.framesRendered },
+      let retiring := match app.imageId with
+        | some id => app.retiring.push (id, rt.framesRendered)
+        | none => app.retiring
+      let imageId := match f with
+        | .dmabuf id .. => some id
+        | _ => none
+      return ({ app with image := some img, gen, takenAt := rt.framesRendered, imageId, retiring },
         some ⟨0, 0, (rt.vulkan.width : Int), (rt.vulkan.height : Int)⟩)
 
 def view (rt : RuntimeState App) : IO (FrameView × List ScrollRegion) := do
