@@ -30,6 +30,7 @@ import {
   type ActiveProviderSubmenu,
 } from "./MachineCloudMenu";
 import { swallow } from "./log";
+import { localAccountSource, setLocalAccountSource, supportsCoreAccounts, type LocalAccountSource } from "./localAccounts";
 import { navigateOverlayItems } from "./overlayNavigation";
 import { Popover } from "./Popover";
 import {cachedMachineDestinations,cacheMachineDestinations,preferSparkAdministration} from "./machineDestinations";
@@ -104,6 +105,11 @@ export function ChangeMachine(p: { mission: Mission; choices: HarnessChoice[]; c
   const [inventory, setInventory] = createSignal<WorkspaceInventory>();
   const [choice, setChoice] = createSignal<Choice>({});
   const [light, setLight] = createSignal(true);
+  const [accountSource, setAccountSource] = createSignal<LocalAccountSource>(localAccountSource(backend()));
+  createEffect(() => {
+    const b = backend();
+    setAccountSource(supportsCoreAccounts(b) ? localAccountSource(b) : "local");
+  });
   const [providerSubmenu, setProviderSubmenu] = createSignal<ActiveProviderSubmenu | undefined>();
   const [agentVmsOpen, setAgentVmsOpen] = createSignal(false);
   const [pendingCloudSpec, setPendingCloudSpec] = createSignal<{ provider: ManagedProviderInfo; size: ManagedSize } | null>(null);
@@ -298,7 +304,7 @@ export function ChangeMachine(p: { mission: Mission; choices: HarnessChoice[]; c
     if (cancelled) throw new Error("Transfer cancelled before activation.");
     setStage("Verifying destination…"); a = await verifyTransfer(a); setAction(a);
     if (cancelled) throw new Error("Transfer cancelled before activation.");
-    setStage("Activating destination…"); const mission = await activateTransfer(a);
+    setStage("Activating destination…"); const mission = await activateTransfer(a, { accountSource: a.destination.kind === "client" && supportsCoreAccounts(a.backend) ? accountSource() : undefined });
     const claimedVmId = spawnedVmId;
     spawnedVmId = undefined;
     previousCloudSelection = undefined;
@@ -447,6 +453,16 @@ export function ChangeMachine(p: { mission: Mission; choices: HarnessChoice[]; c
               <For each={availableHarnesses()}>{c => <option value={c.backend.id} selected={c.backend.id === backend()}>{c.backend.name}</option>}</For>
             </Select></label>
             <label>Model<Select aria-label="Transfer model" value={model()} disabled={busy()} onChange={e => setModel(e.currentTarget.value)}><For each={models()}>{m => <option value={m.value} selected={m.value === model()}>{m.label}</option>}</For></Select></label>
+            <Show when={selected()?.machine.kind === "client" && supportsCoreAccounts(backend())}>
+              <label>Accounts<Select aria-label="Transfer accounts" value={accountSource()} disabled={busy()} onChange={e => {
+                const next = e.currentTarget.value as LocalAccountSource;
+                setAccountSource(next);
+                setLocalAccountSource(backend(), next);
+              }}>
+                <option value="core" selected={accountSource() === "core"}>Core accounts</option>
+                <option value="local" selected={accountSource() === "local"}>Local login</option>
+              </Select></label>
+            </Show>
             <label>Files<Select aria-label="Transfer files" value={light() ? "light" : "workspace"} disabled={busy()} onChange={e => setLight(e.currentTarget.value === "light")}>
               <option value="light" selected={light()}>Light — no files</option>
               <option value="workspace" selected={!light()}>Transfer workspace files…</option>

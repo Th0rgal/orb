@@ -1,5 +1,6 @@
 import { api, ApiError, getMission, type Mission } from "./api";
 import { machineIdentity, nativeInvoke } from "./clientRuns";
+import type { LocalAccountSource } from "./localAccounts";
 import { forgetBinding, localBinding, refreshLocalAgents, rememberBinding, thisComputerLabel } from "./localAgents";
 import { nodeLabel } from "./machines/nodes";
 import type { RequestPriority } from "./transportScheduler";
@@ -160,7 +161,7 @@ export async function verifyTransfer(action: TransferAction): Promise<TransferAc
   ]);
   return transferRequest(action.mission_id, { op: "client_verified", transfer_id: action.id, client_id: clientId, receipt });
 }
-export async function adoptTransferredWorkspace(action: TransferAction) {
+export async function adoptTransferredWorkspace(action: TransferAction, accountSource?: LocalAccountSource) {
   if (action.phase !== "activated" || action.destination.kind !== "client") return;
   if (action.destination.id !== await machineIdentity()) return;
   if (!action.destination_root) throw new Error("Destination receipt has no workspace.");
@@ -172,7 +173,7 @@ export async function adoptTransferredWorkspace(action: TransferAction) {
   const cli = rows.find(r => r.id === action.backend && r.installed && r.path);
   if (!cli?.path) throw new Error("Install the selected harness on this computer before continuing.");
   const planMode = missionPromise ? (await missionPromise).agent === "plan" : false;
-  await rememberBinding(action.mission_id, { harness: action.backend, bin: cli.path, cwd: action.destination_root, model: action.model ?? undefined, transferId: action.id, planMode });
+  await rememberBinding(action.mission_id, { harness: action.backend, bin: cli.path, cwd: action.destination_root, model: action.model ?? undefined, transferId: action.id, planMode, ...(accountSource ? { accountSource } : {}) });
 }
 /** A conversation that left this computer keeps no local binding here: the binding would still
  * call it "This computer" and make a later agent transfer bind its fork here (1 Dec 2026, e2e). */
@@ -182,7 +183,7 @@ export async function releaseMovedAwayBinding(action: TransferAction) {
   if (action.source.id !== here || (action.destination.kind === "client" && action.destination.id === here)) return;
   await forgetBinding(action.mission_id);
 }
-export async function activateTransfer(action: TransferAction): Promise<Mission> {
+export async function activateTransfer(action: TransferAction, options?: { accountSource?: LocalAccountSource }): Promise<Mission> {
   let clientSourceVerified: string | undefined;
   if (action.source.kind === "client" && !action.light) {
     [, clientSourceVerified] = await Promise.all([
@@ -193,6 +194,6 @@ export async function activateTransfer(action: TransferAction): Promise<Mission>
   const toHere = action.destination.kind === "client" && !!nativeInvoke();
   const receipt = await transferRequest(action.mission_id, { op: "activate", transfer_id: action.id, client_source_verified: clientSourceVerified, ...(toHere ? { client_label: thisComputerLabel() } : {}) });
   await releaseMovedAwayBinding(receipt);
-  await adoptTransferredWorkspace(receipt);
+  await adoptTransferredWorkspace(receipt, options?.accountSource);
   return getMission(action.mission_id, { includeHistory: false });
 }

@@ -532,6 +532,7 @@ export async function startLocal(req: StartLocal): Promise<ClientRunReceipt> {
         ...(req.messageId ? { message_id: req.messageId } : {}),
         ...(req.permissionMode ? { permission_mode: req.permissionMode } : {}),
         ...(req.worktreeMode ? { worktree_mode: req.worktreeMode } : {}),
+        ...((req.accountSource ?? localBinding(req.id)?.accountSource) === "core" ? { account_source: "core" } : {}),
       },
     });
     pendingLaunches.set(req.id,launch);
