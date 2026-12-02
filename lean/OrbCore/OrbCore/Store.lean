@@ -6090,4 +6090,15 @@ def clientDeviceLabelTag? (label : String) : Option String :=
   let clean := (String.ofList ((label.toList.filter (fun c => c.toNat ≥ 0x20 && c.toNat != 0x7F)).take 64)).trimAscii.toString
   if clean.isEmpty then none else some s!"client-device-label:{clean}"
 
+/-- The mission whose node workspace a mission uses: its own `fork-workspace:<id>` tag when it
+    borrows one, else itself. A fork or a child that shares `mid`'s workspace must name this
+    owner, not `mid`: after one hop `mid`'s own directory on the node was never created, so a
+    chain of transfers (Codex -> Pi -> Claude Code on a node) lost the files from the second
+    hop on (dev e2e, 1 Dec 2026). -/
+def forkWorkspaceOwner (mid tagsJson : String) : String :=
+  match (parseStringJsonArray tagsJson).findSome? (fun t =>
+      if t.startsWith "fork-workspace:" then some (t.drop "fork-workspace:".length).toString.trimAscii.toString else none) with
+  | some owner => if owner.isEmpty then mid else owner
+  | none => mid
+
 end OrbCore.Store

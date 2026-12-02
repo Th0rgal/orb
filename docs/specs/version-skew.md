@@ -24,6 +24,19 @@ seconds) and the number of commits on its history. Any part may be unknown.
 A shallow clone's commit count is wrong, so every producer leaves the count
 out there instead of guessing.
 
+A `github:` flake input has no commit count, so a Nix-built desktop knows only
+its sha and time. It asks `GET /api/health?client_build=<sha>`, and Core answers
+`client_commits_behind`: the position of that sha in its own first-parent
+history, which `orb-deploy` writes next to the other stamps (`ORB_BUILD_HISTORY`,
+the last 2000 commits; absent from a shallow clone). Core's answer counts only
+when the app's own count is unknown. Android asks the same way.
+
+The Nix package must pass the stamps: Orb's `nix/desktop.nix` does, from the
+flake's `self`. A package built elsewhere (omarchnix's `pkgs/orb-desktop.nix`)
+must set `ORB_BUILD_ID` / `ORB_BUILD_TIME` for the web UI too, or the bundle is
+stamped `dev` and never shows the notice: that is why Thomas's laptop, 15
+commits behind on 30 Nov, showed none.
+
 ## Rule
 
 `buildSkew(client, core)` (desktop `orb/src/buildSkew.ts`, Android
@@ -34,7 +47,8 @@ out there instead of guessing.
    the other fields say. A `dev` build or an older Core without `build` never
    shows one.
 2. Notice (`commits`) when both counts are known and Core is **5 or more
-   commits** ahead.
+   commits** ahead, or, when the app's count is unknown, when Core's
+   `client_commits_behind` is 5 or more.
 3. Otherwise notice (`age`) when both times are known and Core's commit is
    **24 h or more** newer.
 4. Otherwise no notice. An app newer than Core never shows one. Unknown is

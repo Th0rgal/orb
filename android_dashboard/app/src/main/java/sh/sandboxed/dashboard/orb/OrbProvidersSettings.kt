@@ -562,8 +562,9 @@ internal fun antigravityVerificationUrl(detail: OrbDict?, email: String?): Strin
     return "https://accounts.google.com/AccountChooser?$query"
 }
 
+/** A compact action pill; shared by inference and Colab account rows. */
 @Composable
-private fun OrbProviderPill(text: String, onClick: () -> Unit) {
+internal fun OrbProviderPill(text: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(CircleShape)

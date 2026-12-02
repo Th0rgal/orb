@@ -258,6 +258,9 @@ def spawnManagedWorker (mc : ManagedComputeStore) (fleet : ManagedFleetState)
           presentedBootEpoch := reserved.nodeBootEpoch, nowEpoch := (← runtime.nowEpoch)
         }
         discard <| refundManagedCostReservation mc s!"create:{reserved.id}"
+        -- Nothing was left behind: a bare code is a clean failure to callers
+        -- (`ManagedSpawnActions.uncertain`), not a row they must reconcile.
+        return .error e.code
       return .error (e.code ++ ":" ++ reserved.id)
   let live := { reserved with providerId := created.providerId }
   if let .error _ ← bindManagedProviderId mc reserved.id created.providerId reserved.nodeBootEpoch then

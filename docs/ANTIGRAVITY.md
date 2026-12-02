@@ -76,7 +76,12 @@ answers `403 local_antigravity_disabled` and the relay refuses local grants.
 
 ### One turn
 
-1. `orb-locald` asks for a grant with the user's Core session:
+1. `orb-locald` asks for a grant with the user's Core session, naming its relay
+   revision (`relay_protocol`, `OrbBin.HarnessProxy.antigravityRelayProtocol`) and the
+   desktop's build (`client_build`). Below `minAntigravityRelayProtocol` (2, the #2376
+   launcher) Core answers `409 local_client_outdated` with "Your Orb desktop is out of
+   date (build <x>). Run `rebuild`, then reopen Orb.", shown as written, never as a
+   Google verification request. Then it asks
    `POST /api/control/missions/:id/antigravity-grant` with `{"model": …}`.
    Core accepts only the caller's own mission whose placement is `client` and
    whose backend is `antigravity`.

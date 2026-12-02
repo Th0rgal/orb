@@ -1125,7 +1125,7 @@ def forkOrHandoffMission
   if !req.sideQuestion then
     customTags := customTags.push s!"fork-of:{req.sourceMissionId}"
   if shareSourceWs && !freshWs then
-    customTags := customTags.push s!"fork-workspace:{req.sourceMissionId}"
+    customTags := customTags.push s!"fork-workspace:{forkWorkspaceOwner req.sourceMissionId ((row[8]?).getD "[]")}"
   if req.sideQuestion then
     if !customTags.contains "side-question" then
       customTags := customTags.push "side-question"

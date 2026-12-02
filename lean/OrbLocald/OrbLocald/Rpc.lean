@@ -4788,16 +4788,23 @@ def mintCoreProxyToken (post : CorePost) (missionId : String) : IO (Except Strin
 
 /-- Ask Core for this turn's Antigravity grant and the account it chose. Like
     `mintCoreProxyToken`, error text never contains the grant; a refusal quotes Core's message. -/
-def mintCoreAntigravityGrant (post : CorePost) (missionId model : String) :
+def mintCoreAntigravityGrant (post : CorePost) (missionId model : String) (clientBuild : String := "") :
     IO (Except String (String × String)) := do
-  match ← post s!"/api/control/missions/{missionId}/antigravity-grant" (.obj #[("model", .str model)]) with
+  -- The relay revision and the desktop's build let Core refuse an outdated launcher plainly
+  -- (`local_client_outdated`) instead of letting it fail later in ways that look like Google's.
+  let body := JVal.obj #[("model", .str model),
+    ("relay_protocol", .nat OrbBin.HarnessProxy.antigravityRelayProtocol), ("client_build", .str clientBuild)]
+  match ← post s!"/api/control/missions/{missionId}/antigravity-grant" body with
   | .error e => return .error s!"Core accounts: could not reach Core for an Antigravity account ({e})."
   | .ok (status, body) =>
     if !(200 ≤ status && status < 300) then
       if status == 404 then
         return .error "Core accounts: this mission is not on Core, so Core cannot lend it an Antigravity account. Choose a project, or use Local login."
-      let msg := ((parseBytes body).toOption.bind (·.fieldStr? "message")).getD
+      let jv? := (parseBytes body).toOption
+      let msg := (jv?.bind (·.fieldStr? "message")).getD
         (((String.fromUTF8? body).getD "").trimAscii.toString.take 240).toString
+      -- Shown as Core wrote it: the user's next step is on this computer.
+      if jv?.bind (·.fieldStr? "error") == some "local_client_outdated" then return .error msg
       return .error s!"Core accounts: {msg}"
     let some jv := (parseBytes body).toOption
       | return .error "Core accounts: Core sent an unreadable Antigravity grant."
@@ -4808,7 +4815,7 @@ def mintCoreAntigravityGrant (post : CorePost) (missionId model : String) :
 /-- One Antigravity turn on Core accounts: a fresh grant, and `agy` under Core's launcher with
     a private home per mission under `stateRoot` (`agy-home/<mission>`, `0700`). Linux only: the
     launcher ties its relay to `agy`'s lifetime with the parent-death signal. -/
-def coreAntigravitySetup (post : CorePost) (model base stateRoot missionId agyBin : String) :
+def coreAntigravitySetup (post : CorePost) (model base stateRoot missionId agyBin : String) (clientBuild : String := "") :
     IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
   if System.Platform.isOSX || System.Platform.isWindows then
     return .error "Core accounts for Antigravity run only on Linux for now; use Local login."
@@ -4823,14 +4830,14 @@ def coreAntigravitySetup (post : CorePost) (model base stateRoot missionId agyBi
   let home := s!"{stateRoot}/agy-home/{missionId}"
   if let .error e ← OrbBin.PosixExt.ensurePrivateDir0700 home then
     return .error s!"Core accounts: could not prepare the private Antigravity home ({e})."
-  match ← mintCoreAntigravityGrant post missionId model with
+  match ← mintCoreAntigravityGrant post missionId model clientBuild with
   | .error e => return .error e
   | .ok (grant, account) =>
     return .ok (OrbBin.HarnessProxy.antigravityGrantSetup python agy base grant home model account)
 
 /-- Environment, arguments and model for one turn of `harness` on Core accounts. -/
 def coreAccountsSetup (post : CorePost) (harness model apiUrl stateRoot missionId : String)
-    (harnessBin : String := "") :
+    (harnessBin : String := "") (clientBuild : String := "") :
     IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
   -- `Orb.LaunchAdmission.clientCoreAccountsAvailable`: the router harnesses, and Antigravity on a grant.
   unless Orb.LaunchAdmission.clientCoreAccountsAvailable harness do
@@ -4838,7 +4845,7 @@ def coreAccountsSetup (post : CorePost) (harness model apiUrl stateRoot missionI
   let some base := coreRouterBase? apiUrl
     | return .error "Core accounts need an HTTPS connection to Orb Core."
   if harness == "antigravity" then
-    return ← coreAntigravitySetup post model base stateRoot missionId harnessBin
+    return ← coreAntigravitySetup post model base stateRoot missionId harnessBin clientBuild
   match ← mintCoreProxyToken post missionId with
   | .error e => return .error e
   | .ok (tok, _) =>
@@ -5017,7 +5024,7 @@ private def beginCoreClientRunIfSupported
     mission is first recorded on Core (the same sync that would otherwise follow the launch). -/
 private def prepareCoreAccountsTurn
     (stRef : IO.Ref LocaldState) (cmd missionId harness model apiUrlRaw tokenRaw : String)
-    (harnessBin : String := "") :
+    (harnessBin : String := "") (clientBuild : String := "") :
     IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
   let apiUrl := apiUrlRaw.trimAscii.toString
   let tok := tokenRaw.trimAscii.toString
@@ -5036,7 +5043,7 @@ private def prepareCoreAccountsTurn
     | none =>
       let h := if st.homeDir.trimAscii.toString.isEmpty then "/tmp" else st.homeDir.trimAscii.toString
       s!"{h}/.orb/core-accounts"
-  coreAccountsSetup (fun path body => postCoreJson st apiUrl tok path body) harness model apiUrl stateRoot missionId harnessBin
+  coreAccountsSetup (fun path body => postCoreJson st apiUrl tok path body) harness model apiUrl stateRoot missionId harnessBin clientBuild
 
 /-- A new mission whose Core-accounts setup failed. Once Core shows it, it is recorded there as
     failed (with the reason) instead of staying active; otherwise it is dropped as before. -/
@@ -7988,7 +7995,8 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
       }
       let mut proxySetup : OrbBin.HarnessProxy.HarnessProxySetup := {}
       if onCoreAccounts then
-        match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath with
+        match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath
+            (((connObj.fieldStr? "client_build").getD "").trimAscii.toString) with
         | .ok setup =>
           proxySetup := setup
           coreAccount? := setup.account?

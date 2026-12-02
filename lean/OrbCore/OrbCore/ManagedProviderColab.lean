@@ -73,6 +73,29 @@ def colabSpawnBody (spec : SpawnSpec) : Result JVal := do
     ("total_timeout_secs", .nat (colabTotalTimeoutSecs profile.accelerators.size)),
     ("worker", .bool true)]
 
+/-- A typed error for a refused `POST /notebooks`, from the service's status
+    and `error` text. The text itself never leaves Core (it names the pool's
+    accounts); only these codes do, so a caller can tell "no account can rent
+    now" from "Google had no runtime in time" from an unknown failure, where it
+    used to see `provider_http_error` for all three.
+    - `no usable Colab account` is thrown before any account is tried, so
+      nothing was created: a definitive refusal (422) that releases the
+      reservation at once.
+    - `every account failed` is a 503 after attempts the service cancels on its
+      deadline; cancellation is best effort, so it stays uncertain (503). -/
+def colabSpawnError (status : Nat) (body : JVal) : ProviderError :=
+  let text := (body.fieldStr? "error").getD ""
+  let has (needle : String) := (text.splitOn needle).length > 1
+  if status == 503 && text.startsWith "no usable Colab account" then
+    { status := 422, code := "colab_no_usable_account" }
+  else if status == 503 && text.startsWith "every account failed" then
+    if has "QUOTA_EXCEEDED" || has "TOO_MANY_ACTIVE_RUNTIMES" then { status, code := "colab_accounts_out_of_quota" }
+    else if has "DEADLINE_EXCEEDED" || has "RESOURCE_EXHAUSTED" || has "out of stock" then
+      { status, code := "colab_no_runtime_available" }
+    else if has "not eligible" then { status, code := "colab_accelerator_ineligible" }
+    else { status, code := "colab_all_accounts_failed" }
+  else { status, code := "provider_http_error" }
+
 private def notebookPath (id : String) : String := "/notebooks/" ++ urlEncodeComponent id
 
 /-- A runtime accepts guest commands once its worker tunnel is published. The
@@ -223,9 +246,11 @@ def colab (api : Transport)
           timeoutMs := ((colabTotalTimeoutSecs candidates + 120) * 1000).toUInt32
         }
         cache.set none
-        match ← call api request with
+        match ← api request with
         | .error e => return .error e
-        | .ok reply => return colabMachine reply
+        | .ok (status, reply) =>
+          if 200 ≤ status && status < 300 then return colabMachine reply
+          return .error (colabSpawnError status reply)
     get := fun id => do
       match ← call api { method := "GET", path := notebookPath id } with
       | .error e => return .error e

@@ -62,6 +62,7 @@ lean_lib «OrbCoreTests» where
     .one `OrbCore.MachineTransferTests,
     .one `OrbCore.ManagedAccessTests,
     .one `OrbCore.ManagedBudgetTests,
+    .one `OrbCore.ManagedColabAccountsTests,
     .one `OrbCore.ManagedHarvestTests,
     .one `OrbCore.ManagedProviderAvailabilityTests,
     .one `OrbCore.ManagedProviderColabTests,

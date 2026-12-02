@@ -13,7 +13,8 @@ import { cloudAccounts } from "./cloudAgentApi";
 import { ProvidersLoadingCard } from "./ProvidersSkeleton";
 import {ProviderUsageChip, ProviderUsageMeter} from './ProviderUsageMeter';
 import { quotaStatus, usageChips, codingPlanWindows, kimiWindows, codexWindowLabel, effectiveProviderStatus, hasProviderUsageDetails, sharedAnthropicOrganizations, subscriptionResetSummary, supportsSubscriptionReset, usageLimitStatus, usageWindows, verificationUrl } from "./providerUsage";
-import { Menu, MenuList, type MenuEntry } from "./Menu";
+import { type MenuEntry } from "./Menu";
+import { AccountRowFrame, EmailLabel, OAuthLoginDialog, RankBadge, RankControls, rankMenuItems, type AccountRank, type OAuthLoginDriver } from "./AccountRows";
 import { ProviderLogo } from "./ProviderLogo";
 import { ErrorNotice } from "./ErrorNotice";
 import { SubscriptionResetDialog } from "./SubscriptionResetDialog";
@@ -925,207 +926,39 @@ function UsageSummary(p: { usage: ProviderUsage }) {
 }
 
 function ReAuthDialog(p: { provider: AIProvider; onClose: () => void; onDone: () => void }) {
-  const [session, setSession] = createSignal<{ id: string; url: string; flow?: string; instructions?: string } | null>(null);
+  // CLIProxy (and Mistral) sign-ins complete on the server, which the dialog
+  // polls; the others finish only when the pasted redirect is submitted.
   const polledLogin = cliProxyReconnectable(p.provider) || p.provider.provider_type === "mistral";
-  let disposed = false;
-  let completed = false;
-  const [resetting, setResetting] = createSignal(false);
-  const [unlinked, setUnlinked] = createSignal(false);
-  let pollGeneration = 0;
-  // checking: Core accepted the callback and is confirming the new credential.
-  // done: signed in, with a note the user should read before the dialog closes.
-  const [phase, setPhase] = createSignal<"starting" | "awaiting" | "finishing" | "checking" | "done" | "failed">("starting");
-  const [error, setError] = createSignal<string | null>(null);
-  const [paste, setPaste] = createSignal("");
-  const [note, setNote] = createSignal<string | null>(null);
-  let pollTimer: ReturnType<typeof setInterval> | undefined;
-
-  const stopPolling = () => {
-    pollGeneration++;
-    if (pollTimer) clearInterval(pollTimer);
-    pollTimer = undefined;
-  };
-  onCleanup(() => { disposed = true; stopPolling(); const s = session(); if (polledLogin && s && !completed) void cancelSubscriptionLogin(s.id).catch(swallow("providers.cancelLogin")); });
-
-  const finish = (message?: string) => {
-    stopPolling();
-    completed = true;
-    if (message && message !== "Connected") { setError(null); setNote(message); setPhase("done"); }
-    else p.onDone();
-  };
-
-  const startPolling = (id: string) => {
-    stopPolling();
-    const generation = pollGeneration;
-    pollTimer = setInterval(() => {
-      getSubscriptionLogin(id)
-        .then((st) => {
-          if (disposed || generation !== pollGeneration) return;
-          if (st.status === "completed") {
-            finish(st.message);
-          } else if (st.status === "completing" && phase() !== "finishing") {
-            setPhase("checking");
-            if (st.message) setNote(st.message);
-          } else if (st.status === "failed") {
-            stopPolling();
-            setError(st.message ?? "login failed");
-            setPhase("failed");
-          }
-        })
-        .catch((e: Error) => {
-          if (disposed || generation !== pollGeneration) return;
-          stopPolling();
-          setError(providerWriteError(e, e.message));
-          setPhase("failed");
-        });
-    }, 2000);
-  };
-
-  const beginLogin = () => {
-    setPhase("starting"); setError(null); setNote(null); setUnlinked(false); setPaste("");
-    const start = polledLogin
-      ? startSubscriptionLogin(p.provider.provider_type, p.provider.id || undefined).then(s => ({ id: s.session_id, url: s.auth_url, flow: s.flow, instructions: s.instructions }))
-      : startProviderOAuth(p.provider.id).then(s => ({ id: p.provider.id, url: s.url, flow: s.method, instructions: s.instructions }));
-    start
-      .then((s) => {
-        if (disposed) { if (polledLogin) void cancelSubscriptionLogin(s.id).catch(swallow("providers.cancelLogin")); return; }
-        setSession(s);
-        setPhase("awaiting");
-        if (polledLogin) startPolling(s.id);
-        void openExternalUrl(s.url).catch(e => setError(String(e)));
-      })
-      .catch((e: Error) => {
-        const guidance = unlinkedSubscriptionMessage(e);
-        setUnlinked(!!guidance);
-        setError(guidance ?? providerWriteError(e, e.message));
-        setPhase("failed");
-      });
-  };
-  onMount(beginLogin);
-  const [closing, setClosing] = createSignal(false);
-  const closeLogin = async () => {
-    if (closing() || phase() === "finishing") return;
-    if (phase() === "done") { p.onDone(); return; }
-    setClosing(true);
-    stopPolling();
-    const s = session();
-    try {
-      if (polledLogin && s && !completed) {
-        await cancelSubscriptionLogin(s.id).catch(swallow("providers.cancelLogin"));
+  const driver: OAuthLoginDriver = polledLogin
+    ? {
+        start: () => startSubscriptionLogin(p.provider.provider_type, p.provider.id || undefined)
+          .then(s => ({ id: s.session_id, url: s.auth_url, flow: s.flow, instructions: s.instructions })),
+        submit: (s, url) => submitCliProxyLoginCallback(s.id, url),
+        poll: s => getSubscriptionLogin(s.id),
+        cancel: s => cancelSubscriptionLogin(s.id).then(() => undefined),
+        describeError: (e, step) => {
+          const guidance = step === "start" ? unlinkedSubscriptionMessage(e) : undefined;
+          return guidance ? { message: guidance, final: true } : { message: providerWriteError(e, e instanceof Error ? e.message : String(e)) };
+        },
       }
-      completed = true;
-      p.onClose();
-    } finally { setClosing(false); }
-  };
-  const retryLogin = async () => {
-    if (resetting()) return;
-    setResetting(true);
-    stopPolling();
-    const s = session();
-    try { if (polledLogin && s && !completed) await cancelSubscriptionLogin(s.id); setSession(null); beginLogin(); }
-    catch (e) { setError(`Could not reset sign-in: ${String(e)}`); }
-    finally { setResetting(false); }
-  };
-
-  const submitPaste = () => {
-    const s = session();
-    const url = paste().trim();
-    if (!s || !url || phase() === "finishing" || phase() === "checking") return;
-    setPhase("finishing");
-    setError(null);
-    setNote(null);
-    const submit = polledLogin ? submitCliProxyLoginCallback(s.id, url)
-      : completeProviderOAuth(p.provider.id, url).then(() => ({ status: "completed" as const, message: undefined }));
-    submit.then((st) => {
-        if (disposed) return;
-        if (st.status === "completed") { finish(st.message); return; }
-        if (st.status === "failed") {
-          setError(st.message ?? "callback rejected");
-          setPhase("failed");
-        } else if (st.status === "completing") {
-          // Keep Submit disabled while Core confirms the credential; polling ends it.
-          setNote(st.message ?? null);
-          setPhase("checking");
-        } else {
-          setPhase("awaiting");
-        }
-      })
-      .catch((e: Error) => {
-        setError(providerWriteError(e, e.message));
-        setPhase("failed");
-      });
-  };
-
+    : {
+        start: () => startProviderOAuth(p.provider.id).then(s => ({ id: p.provider.id, url: s.url, flow: s.method, instructions: s.instructions })),
+        submit: (_s, url) => completeProviderOAuth(p.provider.id, url).then(() => ({ status: "completed" as const })),
+        describeError: (e, step) => {
+          const guidance = step === "start" ? unlinkedSubscriptionMessage(e) : undefined;
+          return guidance ? { message: guidance, final: true } : { message: providerWriteError(e, e instanceof Error ? e.message : String(e)) };
+        },
+      };
   return (
-    <Dialog
+    <OAuthLoginDialog
       title={`${p.provider.id ? "Reconnect" : "Connect"} ${p.provider.name}`}
-      busy={phase() === "finishing" || closing()} dirty={!!paste().trim() && phase() !== "checking" && phase() !== "done"}
-      onClose={() => void closeLogin()}
-      footer={requestClose =>
-        <>
-          <Show when={phase() === "failed" && !unlinked()}><DialogButton disabled={resetting()} onClick={() => void retryLogin()}>Try again</DialogButton></Show>
-          <DialogButton disabled={phase() === "finishing" || closing()} onClick={requestClose}>
-            {phase() === "failed" || phase() === "done" ? "Close" : "Cancel"}
-          </DialogButton>
-          <Show when={(phase() === "awaiting" || phase() === "finishing" || phase() === "checking" || phase() === "failed") && !!session() && session()?.flow !== "device"}>
-            <DialogButton variant="primary" disabled={phase() === "finishing" || phase() === "checking" || closing() || !paste().trim()} onClick={submitPaste}>
-              {phase() === "finishing" ? "Submitting…" : phase() === "checking" ? "Checking…" : "Submit callback"}
-            </DialogButton>
-          </Show>
-        </>
-      }
-    >
-      <Show when={phase() === "starting"}>
-        <p class="s-lead">Starting the account login…</p>
-      </Show>
-      <Show when={phase() === "done"}>
-        <p class="s-lead">Signed in.</p>
-        <p class="s-row-desc">{note()}</p>
-      </Show>
-      <Show when={phase() === "failed"}>
-        <p class="s-lead">Could not complete the login.</p>
-        <Show when={!session()}><ErrorNotice error={error()!} /></Show>
-        <Show when={/^(404|405)\b/.test(error() ?? "")}>
-          <p class="s-row-desc">This backend build does not expose the login endpoints yet. Deploy the updated Core backend first.</p>
-        </Show>
-      </Show>
-      <Show when={phase() === "checking"}>
-        <p class="s-lead" role="status">{note() ?? "Callback received. Checking the new sign-in…"}</p>
-      </Show>
-      <Show when={phase() === "awaiting" || phase() === "finishing" || (phase() === "failed" && !!session())}>
-        <p class="s-lead">
-          {session()?.instructions ?? (session()?.flow === "device"
-            ? "Authorize in the browser window that just opened and enter the code shown — the login completes automatically."
-            : "Authorize in the browser window that just opened. The redirect to localhost will fail — copy the full URL from the address bar and paste it here.")}
-        </p>
-        <div class="field">
-          <Show when={p.provider.account_email}><p>Sign in as {p.provider.account_email} to reconnect this account.</p></Show>
-          <span>Auth URL</span>
-          <div class="p-url">
-            <code>{session()?.url}</code>
-            <DialogButton onClick={() => session() && void openExternalUrl(session()!.url)}>
-              Open
-            </DialogButton>
-            <DialogButton onClick={() => { const url = session()?.url; if (url) void navigator.clipboard.writeText(url).catch(e => setError(String(e))); }}>Copy link</DialogButton>
-          </div>
-        </div>
-        <Show when={session()?.flow !== "device"}>
-          <Field label={polledLogin && session()?.flow !== "code" ? "Redirect URL (http://localhost:…)" : "Authorization code or redirect URL"}>
-            <input
-              type="text"
-              placeholder={polledLogin && session()?.flow !== "code" ? "http://localhost:54545/callback?code=…&state=…" : "Paste the code or full redirect URL"}
-              value={paste()}
-              onInput={(e) => setPaste(e.currentTarget.value)}
-              onKeyDown={(e) => {if (!e.isComposing && e.key === "Enter") {e.preventDefault(); submitPaste();}}}
-            />
-          </Field>
-        </Show>
-        <Show when={error()}>
-          <ErrorNotice error={error()!} />
-        </Show>
-
-      </Show>
-    </Dialog>
+      driver={driver}
+      accountEmail={p.provider.account_email ?? undefined}
+      pasteLabel={s => polledLogin && s.flow !== "code" ? "Redirect URL (http://localhost:…)" : "Authorization code or redirect URL"}
+      pastePlaceholder={s => polledLogin && s.flow !== "code" ? "http://localhost:54545/callback?code=…&state=…" : "Paste the code or full redirect URL"}
+      onClose={p.onClose}
+      onDone={p.onDone}
+    />
   );
 }
 
@@ -1305,47 +1138,6 @@ function MistralUsageConnect(p: { a: AIProvider; usage?: ProviderUsage; onUsage?
 }
 
 /** Email that truncates in the middle of the local part, keeping "@domain" readable. */
-function EmailLabel(p: { email: string }) {
-  const at = () => p.email.lastIndexOf("@");
-  return (
-    <span class="p-account-email" title={p.email}>
-      <span class="sr-only">{p.email}</span>
-      <span class="p-email-local" aria-hidden="true">{at() > 0 ? p.email.slice(0, at()) : p.email}</span>
-      <Show when={at() > 0}><span class="p-email-domain" aria-hidden="true">{p.email.slice(at())}</span></Show>
-    </span>
-  );
-}
-
-type AccountRank = { index: number; count: number; move: (to: number) => void; moveFrom: (fromId: string, to: number) => void };
-
-const ORDINALS = ["1st", "2nd", "3rd"];
-const ordinal = (n: number) => ORDINALS[n - 1] ?? `${n}th`;
-
-/** The account's place among its provider's accounts, with up/down buttons
- * and a drag handle (drop on another account row). Lives in the row body so
- * the header keeps its columns. */
-function RankControls(p: { rank: AccountRank; id: string; name: string; title: string }) {
-  const r = () => p.rank;
-  return (
-    <div class="p-rank-row">
-      <span class="s-row-desc" title={`Tried ${ordinal(r().index + 1)} of ${r().count} ${p.title} accounts`}>Tried {ordinal(r().index + 1)} of {r().count}</span>
-      <div class="p-rank-actions">
-      <span class="p-rank-grip" draggable="true" title="Drag onto another account to change the order" aria-hidden="true"
-        onDragStart={e => { e.dataTransfer?.setData(RANK_DRAG_TYPE, p.id); if (e.dataTransfer) e.dataTransfer.effectAllowed = "move"; }}>⠿</span>
-      <button type="button" class="icon-btn" aria-label={`Try ${p.name} earlier`} disabled={r().index === 0} onClick={() => r().move(r().index - 1)}>
-        <Ic.FindPrevIcon size={13} />
-      </button>
-      <button type="button" class="icon-btn" aria-label={`Try ${p.name} later`} disabled={r().index === r().count - 1} onClick={() => r().move(r().index + 1)}>
-        <Ic.FindNextIcon size={13} />
-      </button>
-      </div>
-    </div>
-  );
-}
-
-const RANK_DRAG_TYPE = "application/x-orb-account-rank";
-
-
 function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; onOpenChange?: (open: boolean) => void; rank?: AccountRank; usage?: ProviderUsage; sharedOrgs?: Set<string>; health?: AccountHealthSnapshot; onUsage?: (usage: ProviderUsage) => void; onReconnect?: () => void; onEditKey?: () => void; onRemove?: () => void; onToggle: (enabled: boolean) => void; onToggleUserPref?: (enabled: boolean) => void; onUseReset?: () => void; onToggleAutoReset?: (autoReset: boolean) => Promise<boolean>; onCyberAccessChanged?: () => void }) {
   const a = p.a;
   const cyberAccess = () => accountCyberAccessView(p.a.cyber_access);
@@ -1391,9 +1183,6 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
   const [localOpen, setLocalOpen] = createSignal(false);
   const open = () => p.open ?? localOpen();
   const setOpen = (nextOpen: boolean) => p.onOpenChange ? p.onOpenChange(nextOpen) : setLocalOpen(nextOpen);
-  const [menu, setMenu] = createSignal(false);
-  let menuBtn!: HTMLButtonElement;
-  const [dropping, setDropping] = createSignal(false);
   const needsAuth = () => ["needs_reauth", "needs_auth"].includes(status());
   const [checking, setChecking] = createSignal(false);
   const [checkError, setCheckError] = createSignal<string | null>(null);
@@ -1431,10 +1220,7 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
         ? [{ kind: "item" as const, label: editLabel(), icon: Ic.PencilIcon, onClick: p.onEditKey }]
         : []),
     ];
-    const rankItems: MenuEntry[] = [
-      ...(p.rank && p.rank.index > 0 ? [{ kind: "item" as const, label: "Try earlier", icon: Ic.FindPrevIcon, onClick: () => p.rank!.move(p.rank!.index - 1) }] : []),
-      ...(p.rank && p.rank.index < p.rank.count - 1 ? [{ kind: "item" as const, label: "Try later", icon: Ic.FindNextIcon, onClick: () => p.rank!.move(p.rank!.index + 1) }] : []),
-    ];
+    const rankItems = rankMenuItems(p.rank);
     return [
       ...authItems,
       ...(authItems.length > 0 ? [{ kind: "sep" as const }] : []),
@@ -1454,18 +1240,20 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
     ];
   };
   return (
-    <div class="p-acc-wrap" data-provider-id={a.id} classList={{ "p-drop": dropping(), "is-disabled": rowDisabled() }}
-      onDragOver={e => { if (p.rank && e.dataTransfer?.types.includes(RANK_DRAG_TYPE)) { e.preventDefault(); setDropping(true); } }}
-      onDragLeave={() => setDropping(false)}
-      onDrop={e => { setDropping(false); const fromId = e.dataTransfer?.getData(RANK_DRAG_TYPE); if (p.rank && fromId && fromId !== a.id) { e.preventDefault(); p.rank.moveFrom(fromId, p.rank.index); } }}>
-      <div class="p-account-header">
-      <button class="s-row p-acc p-acc-btn" aria-expanded={open()} onClick={() => setOpen(!open())}>
+    <AccountRowFrame id={a.id} dataAttr={{ "data-provider-id": a.id }} rank={p.rank} disabled={rowDisabled()}
+      open={open()} onOpenChange={setOpen} menuLabel={`Actions for ${a.name}`} menuItems={menuItems}
+      headerExtras={
+        <Show when={mistralSubscription() && !open() && p.usage?.mistral_usage_session !== "connected"}>
+          <button class="s-btn quiet" aria-label="View Mistral monthly usage" onClick={() => void openExternalUrl("https://admin.mistral.ai/subscription")}>Monthly usage ↗</button>
+        </Show>
+      }
+      header={<>
         <ProviderLogo type={a.provider_type} name={a.name} />
         <div class="s-row-text">
           <div class="s-row-title">
             <Show when={!grouped() || !email()}><span class="p-account-name">{title()}</span></Show>
             <Show when={email()}>{e => <EmailLabel email={e()} />}</Show>
-            <Show when={p.rank}>{r => <span class="p-rank" title={`Tried ${ordinal(r().index + 1)} of ${r().count} ${title()} accounts`}>{ordinal(r().index + 1)}</span>}</Show>
+            <Show when={p.rank}>{r => <RankBadge rank={r()} title={title()} />}</Show>
             <Show when={cyberAccess().badge}><span class="p-rank" data-testid="account-cyber-access" title={`${cyberAccess().badge} access. ${accountCyberAccessRule}`}>{cyberAccess().badge}</span></Show>
           </div>
           <Show when={showStatus() || plan() || hasLimits()}>
@@ -1487,16 +1275,7 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
         <Show when={!open() && p.usage && !p.usage!.error}>
           <UsageSummary usage={p.usage!} />
         </Show>
-        <span class={`chev p-acc-chev ${open() ? "open" : ""}`} aria-hidden="true"><Ic.ChevronRight size={14} /></span>
-      </button>
-      <Show when={mistralSubscription() && !open() && p.usage?.mistral_usage_session !== "connected"}>
-        <button class="s-btn quiet" aria-label="View Mistral monthly usage" onClick={() => void openExternalUrl("https://admin.mistral.ai/subscription")}>Monthly usage ↗</button>
-      </Show>
-      <button ref={el => { menuBtn = el; }} class="icon-btn p-account-menu" aria-label={`Actions for ${a.name}`} aria-haspopup="menu" aria-expanded={menu()} onClick={() => setMenu(m => !m)}><Ic.DotsIcon size={16} /></button>
-      </div>
-      <Show when={menu()}><Menu label="Actions" anchor={menuBtn} placement="bottom-end" width={196} class="popup-menu" onClose={() => setMenu(false)}><MenuList items={menuItems()} onPick={() => setMenu(false)} /></Menu></Show>
-      <Show when={open()}>
-        <div class="p-acc-body">
+      </>}>
           <Show when={bodyMeta()}>{m => <p class="s-row-desc p-acc-meta" data-testid="provider-added-by">{m()}</p>}</Show>
           <Show when={hasUsageDetails()}>
             <UsageDetail disabled={status() === "disabled"} usage={p.usage!} sharedOrg={!!p.usage?.organization_id && !!p.sharedOrgs?.has(p.usage.organization_id)} headerEmail={email()} planInHeader={!!plan()} />
@@ -1585,8 +1364,6 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
             </section>
           </Show>
           <Show when={a.provider_type === "antigravity"}><AntigravityProvider /></Show>
-        </div>
-      </Show>
-    </div>
+    </AccountRowFrame>
   );
 }
