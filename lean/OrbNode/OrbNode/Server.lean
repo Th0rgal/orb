@@ -2163,7 +2163,7 @@ def runServerLoop (rtInit : NodeRuntime) (dialCred? : Option OrbNode.Dial.DialCr
               -- A handler exception answers 500 and is logged; it never drops the connection unanswered.
               let resp ← match ← (handleRequestConcurrent mtx transferMtx req (some coreUrlRef) (some cordonedRef)).toBaseIO with
                 | .ok r => pure r
-                | .error e =>
+                | .error e => do
                   IO.eprintln s!"[http] {req.method} {req.path} raised: {e}"
                   pure (jsonResp 500 (.obj #[("error", .str "internal_error")]))
               sendHttpResponse cfd resp

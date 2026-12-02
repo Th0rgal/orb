@@ -80,14 +80,12 @@ def transientDispatchError (err : String) : Bool :=
 def retryDelaysMs : Array Nat := #[400, 1500]
 
 /-- One lock per key, created on first use. Keys are `(node, slot)`, so the table stays small. -/
-structure KeyedLocks where
-  table : Std.Mutex (Array (String × Std.Mutex Unit))
+abbrev KeyedLocks := Std.Mutex (Array (String × Std.Mutex Unit))
 
-def KeyedLocks.new : IO KeyedLocks := do
-  return { table := ← Std.Mutex.new #[] }
+def newKeyedLocks : IO KeyedLocks := Std.Mutex.new #[]
 
-def KeyedLocks.get (locks : KeyedLocks) (key : String) : IO (Std.Mutex Unit) :=
-  locks.table.atomically do
+def lockFor (locks : KeyedLocks) (key : String) : IO (Std.Mutex Unit) :=
+  locks.atomically do
     let xs ← get
     match xs.find? (·.1 == key) with
     | some (_, lk) => return lk
@@ -96,18 +94,18 @@ def KeyedLocks.get (locks : KeyedLocks) (key : String) : IO (Std.Mutex Unit) :=
       set (xs.push (key, lk))
       return lk
 
-initialize loginSyncLocks : KeyedLocks ← KeyedLocks.new
+initialize loginSyncLocks : KeyedLocks ← newKeyedLocks
 
 /-- Run `attempt` under the key's lock, retrying transient outcomes after `retryDelaysMs`.
     `.error reason` on the last or a permanent outcome; `log` sees only redacted reasons. -/
 def syncWithRetry (locks : KeyedLocks) (key : String) (attempt : IO Attempt)
     (sleepMs : Nat → IO Unit := fun ms => IO.sleep ms.toUInt32)
     (log : String → IO Unit := fun _ => pure ()) : IO (Except String Unit) := do
-  let lk ← locks.get key
+  let lk ← lockFor locks key
   lk.atomically do
     for tryNo in [0:retryDelaysMs.size + 1] do
       let a ← attempt
-      if a == .ok then return .ok ()
+      if a == Attempt.ok then return .ok ()
       match retryDelaysMs[tryNo]? with
       | some d =>
         if a.transient then

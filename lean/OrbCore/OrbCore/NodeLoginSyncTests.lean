@@ -36,7 +36,7 @@ private def Script.attempt (s : Script) (holdMs : Nat := 0) : IO Attempt := do
 
 def run : IO Unit := do
   -- Classification: what the node said, reduced to a loggable reason.
-  check (classify (.ok (200, none)) == .ok) "2xx is success"
+  check (classify (.ok (200, none)) == Attempt.ok) "2xx is success"
   check ((classify (.ok (409, errBody "managed_auth_local_only"))).reason == "http_409_managed_auth_local_only")
     "node error code is carried"
   check (!(classify (.ok (409, errBody "managed_auth_local_only"))).transient) "a local-only node is permanent"
@@ -56,7 +56,7 @@ def run : IO Unit := do
     !transientDispatchError "antigravity_vpn_login_sync_failed:http_400_bad_request" &&
     !transientDispatchError "antigravity_vpn_login_unavailable") "transient dispatch errors"
 
-  let locks ← KeyedLocks.new
+  let locks ← newKeyedLocks
   let sleeps ← IO.mkRef (#[] : Array Nat)
   let fakeSleep := fun (ms : Nat) => sleeps.modify (·.push ms)
   let logs ← IO.mkRef (#[] : Array String)
