@@ -163,8 +163,9 @@ def dstFits (dst : Rect) : Bool :=
   ok dst.x && ok dst.y && ok dst.right && ok dst.bottom && ok dst.w && ok dst.h
 
 /-- Largest corner radius `Prim.image` honours (device px; larger radii are clamped by both
-    renderers). The GPU's rounded-rect SDF squares 1/16-px corner offsets in 32-bit integers:
-    `2 · (radius · 16)² < 2^32` needs a radius below 2896. -/
+    renderers). The GPU's rounded-rect SDF keeps 1/16-px corner offsets (≤ 32783 at this radius) in
+    32-bit integers: their squares fit `uint`, and the fourth-power branch sums those squared with
+    `umulExtended`/`uaddCarry` into 64 bits. -/
 def maxRadius : Nat := 2048
 
 end RasterImage

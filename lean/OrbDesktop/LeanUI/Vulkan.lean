@@ -264,15 +264,17 @@ def stageInstances (ctx : VulkanContext) (insts : Array GpuPrimInstance) : IO By
   let y1 := max y0 (min a.bottom b.bottom)
   { x := x0, y := y0, w := x1 - x0, h := y1 - y0 }
 
-/-- Integer square root helper for analytical SDF corner distance evaluation. -/
+/-- Integer square root (`⌊√n⌋`) for analytical SDF corner distance evaluation. Newton's method
+    from a power of two above `√n` decreases monotonically to `⌊√n⌋` within a few steps for any `n`
+    up to `2^128` (starting from `n` itself needed up to ~64 steps for the fourth-power sums of
+    large corner radii, and 32 were not enough). -/
 @[inline] private def isqrt (n : Nat) : Nat := Id.run do
   if n == 0 then return 0
-  let mut x := n
-  let mut y := (x + 1) / 2
-  for _ in [0:32] do
+  let mut x := 2 ^ (n.log2 / 2 + 1)
+  for _ in [0:64] do
+    let y := (x + n / x) / 2
     if y ≥ x then break
     x := y
-    y := (x + n / x) / 2
   return x
 
 /-- Signed distance in fixed-point (`1/16` px) from pixel center `(px, py)` to a rounded rectangle

@@ -1643,6 +1643,9 @@ def imageTextureSelfTest : IO Unit := do
   let rounded : Scene := #[.image 0 ⟨0, 0, 0, 0⟩ ⟨3, 4, 63, 47⟩ 9 1, .image 0 ⟨5, 3, 31, 17⟩ ⟨70, 2, 101, 33⟩ 40 1,
     .image 0 ⟨0, 0, 64, 48⟩ ⟨20, 60, 45, 45⟩ 22 1]
   let hugeRadius : Scene := #[.image 0 ⟨0, 0, 1, 1⟩ ⟨0, 0, 10002, 10002⟩ 5000 1]
+  -- A partially covered corner pixel at the largest radius: the fourth-power SDF branch needs an
+  -- exact integer square root of a ~2^60 sum.
+  let maxRadiusEdge : Scene := #[.image 0 ⟨0, 0, 1, 1⟩ ⟨-1617, 0, 10002, 10002⟩ 2048 1]
   check (pxAt (Vulkan.rasterizeScene vw vh 0 atlas hugeRadius #[img1]).1 vw 0 0 == (0, 0, 0, 0))
     "a huge radius leaves the corner transparent"
   -- An image inside nested opacity layers under a clip with a non-zero origin.
@@ -1673,7 +1676,8 @@ def imageTextureSelfTest : IO Unit := do
           ("huge destinations inside it", atlas, bigDst, #[img1]),
           ("nested opacity layers under a clip", atlas, layered, #[img1]),
           ("odd sizes with radii", atlas, rounded, #[img1]),
-          ("radius past the SDF's integer range", atlas, hugeRadius, #[img1])] do
+          ("radius past the SDF's integer range", atlas, hugeRadius, #[img1]),
+          ("partial coverage at the largest radius", atlas, maxRadiusEdge, #[mkImage 1 1 1 0])] do
         let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 ac sc imgs
         match ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 ac sc (images := imgs) with
         | .error e => throw (IO.userError s!"image texture: GPU readback failed ({label}): {e}")
