@@ -120,7 +120,14 @@ def move(mid, destination, client_id, client_root, backend, model):
     if a["source"]["kind"] == "client" and not a.get("light"):
         files(a, "source", {"op": "check_source"})
         verified = client_id
-    return transfer_request(mid, {"op": "activate", "transfer_id": a["id"], "client_source_verified": verified})
+    body = {"op": "activate", "transfer_id": a["id"], "client_source_verified": verified}
+    if a["destination"]["kind"] == "client":
+        body["client_label"] = "e2e-computer"  # `thisComputerLabel()` on the desktop
+    done = transfer_request(mid, body)
+    # `releaseMovedAwayBinding`: a conversation that left this computer keeps no binding here.
+    if done.get("phase") == "activated" and done["source"].get("id") == client_id and done["destination"].get("id") != client_id:
+        local("local_binding_set", {"id": mid, "binding": None})
+    return done
 
 
 def mission(mid):
@@ -196,9 +203,10 @@ def main():
     m = mission(mid)
     rep.check(f"this computer -> {NODE}: activated", a.get("phase") == "activated", a.get("phase", ""))
     rep.check(f"this computer -> {NODE}: placement", m.get("placement_kind") == "remote" and f"remote-node:{NODE}" in (m.get("tags") or [])
-              and not any(t.startswith("client-device:") for t in m.get("tags") or []), f"{m.get('placement_kind')} {m.get('tags')}")
+              and not any(t.startswith("client-device:") or t == "placement:client" for t in m.get("tags") or []), f"{m.get('placement_kind')} {m.get('tags')}")
     rep.check(f"this computer -> {NODE}: transcript kept", transcript(mid)[:len(before)] == before, f"{len(before)} messages")
-    still_bound = mid in (local("local_bindings_refresh").get("bindings") or {})
+    # As the desktop reads it (`localBinding`): an older locald keeps the entry as null.
+    still_bound = bool((local("local_bindings_refresh").get("bindings") or {}).get(mid))
     rep.check(f"this computer -> {NODE}: one live conversation", not still_bound, "local binding released" if not still_bound else "still bound here")
     n = len([x for x in transcript(mid) if x[0] == "assistant_message"])
     s, _ = core("POST", "/api/control/message", {"content": "Answer in one line: what codeword did I give you at the start, and what "
@@ -212,8 +220,10 @@ def main():
     m = mission(mid)
     rep.check(f"{NODE} -> this computer: activated", a.get("phase") == "activated", a.get("phase", ""))
     root = a.get("destination_root") or ""
-    rep.check(f"{NODE} -> this computer: placement and device", m.get("placement_kind") == "client" and
-              f"client-device:{client_id}" in (m.get("tags") or []), f"{m.get('placement_kind')} {[t for t in m.get('tags') or [] if 'device' in t or 'remote-node' in t]}")
+    tags = m.get("tags") or []
+    rep.check(f"{NODE} -> this computer: placement, device and label", m.get("placement_kind") == "client" and
+              f"client-device:{client_id}" in tags and "client-device-label:e2e-computer" in tags and "placement:client" in tags,
+              f"{m.get('placement_kind')} {[t for t in tags if 'device' in t or 'remote-node' in t or 'placement' in t]}")
     rep.check(f"{NODE} -> this computer: workspace files", os.path.exists(os.path.join(root, "e2e/codeword.txt")), root)
     rep.check(f"{NODE} -> this computer: transcript kept", transcript(mid)[:len(before)] == before)
     # `adoptTransferredWorkspace`: the desktop binds the conversation to the received workspace.
