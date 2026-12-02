@@ -905,8 +905,9 @@ private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
         callVoid dev.fns.cmdPipelineBarrier2 cb dep.toUInt64
     return { q with retired := q.retired.push (q.imageTex, q.frameNo), imageTex := im }
   -- Zero copy: import the producer's buffer.
+  let mut img := img
   if let some d := img.dmabuf then
-    if dev.hasDmabufImport then
+    let failure ← if !dev.hasDmabufImport then pure "no DMA-BUF import on this device" else
       match ← importDmabufImage dev img.width img.height d.fourcc d.modifier d.planes with
       | .ok im =>
         withArena fun a => do
@@ -919,11 +920,20 @@ private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
           callVoid dev.fns.cmdPipelineBarrier2 cb dep.toUInt64
         let q ← retire p im
         return .ok ({ q with imageReady := true, imageImported := true, imageGen := some img.generation }, 0)
-      | .error e =>
-        -- Not a device failure: without pixels to upload, this frame shows the placeholder.
-        if !img.hasPixels then
-          IO.eprintln s!"leanui: DMA-BUF import failed, showing the placeholder: {e}"
-          return .ok (p, 0)
+      | .error e => pure e
+    -- Not a device failure. A LINEAR buffer the driver cannot import as it is (without
+    -- VK_EXT_image_drm_format_modifier, a pitch other than the driver's) is still readable: copy it.
+    -- Otherwise, without pixels to upload, this frame shows the placeholder.
+    if !img.hasPixels then
+      match d.planes[0]?, dmabufFormat d.fourcc with
+      | some (fd, off, stride), some (fmt, solid) =>
+        if d.modifier == DRM_FORMAT_MOD_LINEAR && d.planes.size == 1 then
+          match ← (LeanUI.FFI.dmabufReadLinear fd off stride img.width.toUInt32 img.height.toUInt32
+              (fmt == VK_FORMAT_B8G8R8A8_UNORM) solid).toBaseIO with
+          | .ok px => img := { img with rgba := px }
+          | .error e2 => IO.eprintln s!"leanui: DMA-BUF import failed ({failure}) and reading it failed ({e2})"
+        else IO.eprintln s!"leanui: DMA-BUF import failed, showing the placeholder: {failure}"
+      | _, _ => IO.eprintln s!"leanui: DMA-BUF import failed, showing the placeholder: {failure}"
   if !img.hasPixels then return .ok (p, 0)
   -- Upload the pixels, into a fresh texture when the size changed or the current one is imported.
   let mut out := p

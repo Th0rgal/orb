@@ -125,6 +125,11 @@ opaque fdClose (fd : UInt32) : IO Unit
 @[extern "lean_ui_memfd_from_bytes"]
 opaque memfdFromBytes (bytes : @& ByteArray) : IO UInt32
 
+/-- Premultiplied RGBA copy of a single-plane LINEAR 32-bit DMA-BUF (`bgr`: B,G,R,A byte order;
+    `solid`: alpha forced to 255), for buffers Vulkan cannot import as they are. -/
+@[extern "lean_ui_dmabuf_read_linear"]
+opaque dmabufReadLinear (fd offset stride width height : UInt32) (bgr solid : Bool) : IO ByteArray
+
 /-- Bounds-checked zero-allocation strided copy from a Lean `ByteArray` into mapped `VkDeviceMemory`. -/
 @[extern "lean_ui_vk_copy_rect"]
 opaque vkCopyRect (dstPtr dstCap : USize) (src : @& ByteArray) (srcOff srcStride rowBytes rows : USize) : IO Unit

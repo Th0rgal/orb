@@ -101,6 +101,8 @@ lean_obj_res lean_ui_vk_call_res8(size_t fn, b_lean_obj_arg args, lean_obj_arg w
 lean_obj_res lean_ui_fd_dup(uint32_t fd, lean_obj_arg w);
 lean_obj_res lean_ui_fd_close(uint32_t fd, lean_obj_arg w);
 lean_obj_res lean_ui_memfd_from_bytes(b_lean_obj_arg bytes, lean_obj_arg w);
+lean_obj_res lean_ui_dmabuf_read_linear(uint32_t fd, uint32_t offset, uint32_t stride, uint32_t width,
+                                        uint32_t height, uint8_t bgr, uint8_t opaque, lean_obj_arg w);
 lean_obj_res lean_ui_vk_copy_rect(size_t dst_ptr, size_t dst_cap, b_lean_obj_arg src,
                                   size_t src_off, size_t src_stride, size_t row_bytes,
                                   size_t rows, lean_obj_arg w);

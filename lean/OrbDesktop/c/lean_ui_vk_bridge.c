@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -149,4 +150,35 @@ lean_obj_res lean_ui_memfd_from_bytes(b_lean_obj_arg bytes, lean_obj_arg w) {
     return vk_io_err("lean_ui_memfd_from_bytes: short write");
   }
   return lean_io_result_mk_ok(lean_box_uint32((uint32_t)fd));
+}
+
+/* Premultiplied RGBA copy of a single-plane LINEAR 32-bit DMA-BUF (B,G,R,A bytes when `bgr`),
+ * alpha forced to 255 when `opaque`: the path for a buffer Vulkan cannot import as-is. The
+ * DMA_BUF_IOCTL_SYNC brackets keep CPU reads coherent (they fail harmlessly on a memfd). */
+struct leanui_dma_buf_sync { uint64_t flags; };
+#define LEANUI_DMA_BUF_IOCTL_SYNC _IOW('b', 0, struct leanui_dma_buf_sync)
+lean_obj_res lean_ui_dmabuf_read_linear(uint32_t fd, uint32_t offset, uint32_t stride, uint32_t width,
+                                        uint32_t height, uint8_t bgr, uint8_t opaque, lean_obj_arg w) {
+  (void)w;
+  size_t row = (size_t)width * 4, map_len = (size_t)offset + (size_t)stride * height;
+  if (width == 0 || height == 0 || stride < row || height > (1u << 15) || width > (1u << 15))
+    return vk_io_err("lean_ui_dmabuf_read_linear: bad geometry");
+  off_t size = lseek((int)fd, 0, SEEK_END); /* a short buffer would fault (SIGBUS) mid-copy */
+  if (size < 0 || (uint64_t)size < map_len) return vk_io_err("lean_ui_dmabuf_read_linear: buffer too small");
+  const uint8_t *src = mmap(NULL, map_len, PROT_READ, MAP_SHARED, (int)fd, 0);
+  if (src == MAP_FAILED) return vk_io_err("lean_ui_dmabuf_read_linear: mmap failed");
+  struct leanui_dma_buf_sync sync = {1 /* READ | START */};
+  (void)ioctl((int)fd, LEANUI_DMA_BUF_IOCTL_SYNC, &sync);
+  lean_obj_res out = lean_alloc_sarray(1, row * height, row * height);
+  uint8_t *d = lean_sarray_cptr(out);
+  for (uint32_t y = 0; y < height; y++) {
+    const uint8_t *s = src + offset + (size_t)y * stride;
+    for (uint32_t x = 0; x < width; x++, s += 4, d += 4) {
+      d[0] = s[bgr ? 2 : 0], d[1] = s[1], d[2] = s[bgr ? 0 : 2], d[3] = opaque ? 255 : s[3];
+    }
+  }
+  sync.flags = 1 | 4; /* READ | END */
+  (void)ioctl((int)fd, LEANUI_DMA_BUF_IOCTL_SYNC, &sync);
+  munmap((void *)src, map_len);
+  return lean_io_result_mk_ok(out);
 }
