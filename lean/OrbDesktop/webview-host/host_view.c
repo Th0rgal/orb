@@ -193,8 +193,13 @@ int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120) {
     /* Same channel name as the GTK shell, so orb/src runs unchanged. */
     g_signal_connect(ucm, "script-message-received::orbNative", G_CALLBACK(on_message), NULL);
     webkit_user_content_manager_register_script_message_handler(ucm, "orbNative", NULL);
-    orb_host.web = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, "user-content-manager", ucm, NULL));
+    WebKitWebContext *ctx = orb_shell_context();
+    orb_host.web = WEBKIT_WEB_VIEW(ctx ? g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, "user-content-manager", ucm, "web-context", ctx, NULL)
+                                       : g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, "user-content-manager", ucm, NULL));
+    int shell_rc = ctx ? orb_shell_configure(orb_host.web, ucm) : 0;
+    if (ctx) g_object_unref(ctx);
     g_object_unref(ucm);
+    if (shell_rc) return 1;
     g_object_unref(display);
     orb_host.view = webkit_web_view_get_wpe_view(orb_host.web);
     if (!orb_host.view) return 1;
