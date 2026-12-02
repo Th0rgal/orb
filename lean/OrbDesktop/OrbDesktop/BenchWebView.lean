@@ -2,6 +2,7 @@ import LeanUI.Defs
 import LeanUI.WebView
 import LeanUI.Text
 import LeanUI.VulkanPipeline
+import Lean.Data.Json
 
 /-!
 # `orb-desktop-native --bench-webview <frames>` (P2 of docs/ui/leanui-wpe.md)
@@ -33,16 +34,19 @@ private def animatedPage : String :=
 private def staticPage : String :=
   "<!doctype html><html><body style='margin:0;background:#fff'>" ++
   "<div style='margin:40px;width:600px;height:300px;border-radius:24px;background:linear-gradient(90deg,#123,#f80)'></div>" ++
-  "<p style='margin:40px;font:24px sans-serif;color:#222'>Static page for the pixel delta</p></body></html>"
+  "<p style='margin:40px;font:24px sans-serif;color:#222'>Static page for the pixel delta</p>" ++
+  -- Posted once two animation frames have run: frames after it show this page.
+  "<script>requestAnimationFrame(()=>requestAnimationFrame(()=>" ++
+  "window.webkit.messageHandlers.orbNative.postMessage('static-ready')))</script></body></html>"
 
+/-- Nearest-rank percentile: the smallest sample with at least `p` % of the samples at or below it. -/
 private def percentile (xs : Array Nat) (p : Nat) : Nat :=
   if xs.isEmpty then 0 else
     let s := xs.qsort (· < ·)
-    s[min (s.size - 1) (p * s.size / 100)]!
+    s[min (s.size - 1) ((p * s.size + 99) / 100 - 1)]!
 
-private def msStr (ns : Nat) : String :=
-  let us := ns / 1000
-  s!"{us / 1000}.{toString (1000 + us % 1000) |>.drop 1}"
+/-- Nanoseconds as a JSON number of milliseconds, to the microsecond. -/
+private def msJson (ns : Nat) : Lean.Json := .num ⟨((ns / 1000 : Nat) : Int), 3⟩
 
 /-- Waits (up to `timeoutMs`) for the next frame. -/
 private partial def nextFrame (h : WebView.Handle) (deadline : Nat) : IO (Option (WebView.Frame × Nat)) := do
@@ -56,12 +60,19 @@ private partial def nextFrame (h : WebView.Handle) (deadline : Nat) : IO (Option
 
 structure ModeResult where
   mode : String
+  /-- Measured frames (after `warmup`). -/
   frames : Nat := 0
   fps : Nat := 0
   acquire : Array Nat := #[]
   present : Array Nat := #[]
+  /-- Measured DMA-BUF frames the GPU really imported; the others fell back to a copy or the
+      placeholder, so `mode` says so. -/
+  imported : Nat := 0
   staticFb : ByteArray := ByteArray.empty
   error : Option String := none
+
+/-- Frames rendered before measuring: page load, pipeline creation, first imports. -/
+private def warmup : Nat := 10
 
 private def runMode (rbRef : IO.Ref Vk.VkOffscreenReadback) (zeroCopy : Bool) (frames w h : Nat) :
     IO ModeResult := do
@@ -73,42 +84,60 @@ private def runMode (rbRef : IO.Ref Vk.VkOffscreenReadback) (zeroCopy : Bool) (f
       return { mode, error := some "no orb-webview-host (set ORB_WEBVIEW_HOST)" }
     let mut r : ModeResult := { mode }
     let mut gen := 0
-    let render (f : WebView.Frame) (g : Nat) : IO (Except String ByteArray) := do
+    -- Renders a frame offscreen (upload or import, draw, readback) and gives a DMA-BUF back;
+    -- also returns whether the GPU sampled an import.
+    let render (f : WebView.Frame) (g : Nat) : IO (Except String (ByteArray × Bool)) := do
       let some img := f.toRasterImage g | return .error "empty frame"
       let scene : Scene := #[.image 0 ⟨0, 0, 0, 0⟩ ⟨0, 0, w, h⟩ 0 g]
       let (rb', out) ← Vk.renderOffscreenInstanced (← rbRef.get) w h 0 atlas scene (images := #[img])
       rbRef.set rb'
       -- The offscreen render waited for the GPU, so nothing samples the DMA-BUF any more.
       if let .dmabuf id .. := f then WebView.releaseFrame wv id
-      return out
+      return out.map (·, rb'.pipe.imageImported)
     WebView.loadHTML wv animatedPage
+    let mut n := 0
     let mut firstAt := 0
-    while r.frames < frames do
+    let mut otherKind := false
+    while n < warmup + frames do
       let some (f, acqNs) ← nextFrame wv ((← IO.monoNanosNow) + 5000000000)
-        | return { r with error := some s!"no frame after {r.frames} frames" }
-      if (match f with | .dmabuf .. => !zeroCopy | .rgba8 .. => zeroCopy | .none => false) then
-        r := { r with mode := mode ++ " (host sent the other kind)" }
+        | return { r with error := some s!"no frame after {n} frames" }
+      if (match f with | .dmabuf .. => !zeroCopy | .rgba8 .. => zeroCopy | .none => false) then otherKind := true
       gen := gen + 1
       let t0 ← IO.monoNanosNow
+      if n == warmup then firstAt := t0 - acqNs
       match ← render f gen with
       | .error e => return { r with error := some e }
-      | .ok _ => pure ()
-      let t1 ← IO.monoNanosNow
-      if firstAt == 0 then firstAt := t1
-      -- The first frames include page load and pipeline warm-up.
-      if gen > 10 then r := { r with acquire := r.acquire.push acqNs, present := r.present.push (t1 - t0) }
-      r := { r with frames := r.frames + 1 }
+      | .ok (_, imported) =>
+        let t1 ← IO.monoNanosNow
+        if n ≥ warmup then
+          r := { r with frames := r.frames + 1, acquire := r.acquire.push acqNs, present := r.present.push (t1 - t0),
+                        imported := r.imported + (if imported then 1 else 0) }
+      n := n + 1
     let elapsed := (← IO.monoNanosNow) - firstAt
-    r := { r with fps := if elapsed == 0 then 0 else (r.frames - 1) * 1000000000 / elapsed }
-    -- One static page, rendered after it settles, for the pixel delta between modes.
+    r := { r with fps := if elapsed == 0 then 0 else r.frames * 1000000000 / elapsed }
+    if otherKind then r := { r with mode := mode ++ " (host sent the other kind)" }
+    else if zeroCopy && r.imported < r.frames then
+      r := { r with mode := mode ++ s!" (imported {r.imported} of {r.frames})" }
+    -- One static page for the pixel delta. It posts `static-ready` after two animation frames,
+    -- so its content was painted by then; 500 ms later the newest frame is the static page's (the
+    -- animation is gone with its page, and a static page may send no frame after the message).
     WebView.loadHTML wv staticPage
-    let mut lastFb := ByteArray.empty
-    let settle ← IO.monoNanosNow
-    while (← IO.monoNanosNow) - settle < 1500000000 do
-      if let some (f, _) ← nextFrame wv ((← IO.monoNanosNow) + 300000000) then
+    let deadline := (← IO.monoNanosNow) + 5000000000
+    let mut readyAt : Option Nat := none
+    let mut staticFb : Option ByteArray := none
+    while (← IO.monoNanosNow) < deadline do
+      if readyAt.isNone && (← WebView.pollMessages wv).any (· == "static-ready") then
+        readyAt := some (← IO.monoNanosNow)
+      if let (some t, some _) := (readyAt, staticFb) then
+        if (← IO.monoNanosNow) - t > 500000000 then break
+      if let some (f, _) ← nextFrame wv ((← IO.monoNanosNow) + 100000000) then
         gen := gen + 1
-        if let .ok fb ← render f gen then lastFb := fb
-    return { r with staticFb := lastFb }
+        match ← render f gen with
+        | .error e => return { r with error := some s!"static page: {e}" }
+        | .ok (fb, _) => staticFb := some fb
+    if readyAt.isNone then return { r with error := some "the static page never reported it rendered" }
+    let some fb := staticFb | return { r with error := some "no frame after the static page loaded" }
+    return { r with staticFb := fb }
   finally
     WebView.destroy wv
 
@@ -121,11 +150,21 @@ private def maxDelta (a b : ByteArray) : Nat := Id.run do
     m := max m (if x ≥ y then x - y else y - x)
   return m
 
+open Lean in
+private def modeJson (r : ModeResult) : Json :=
+  let stats (xs : Array Nat) : Json :=
+    Json.mkObj [("p50", msJson (percentile xs 50)), ("p95", msJson (percentile xs 95)), ("samples", xs.size)]
+  Json.mkObj ([("mode", (r.mode : Json)), ("frames", r.frames), ("fps", r.fps), ("imported", r.imported),
+    ("acquire_ms", stats r.acquire), ("present_ms", stats r.present)] ++
+    (match r.error with | some e => [("error", (e : Json))] | none => []))
+
 /-- Runs the benchmark and prints one JSON object; exit code 1 when no mode could run. -/
 def run (frames : Nat) : IO UInt32 := do
   let (w, h) := (1280, 800)
   match ← Vk.createOffscreenReadback false true with
-  | .error e => IO.println s!"\{\"error\":\"no Vulkan device: {e}\"}"; return 1
+  | .error e =>
+    IO.println (Lean.Json.mkObj [("error", (s!"no Vulkan device: {e}" : Lean.Json))]).compress
+    return 1
   | .ok rb0 =>
     let rbRef ← IO.mkRef rb0
     try
@@ -133,17 +172,12 @@ def run (frames : Nat) : IO UInt32 := do
       let modes := [false] ++ (if dev.hasDmabufImport then [true] else [])
       let mut results : Array ModeResult := #[]
       for zc in modes do results := results.push (← runMode rbRef zc frames w h)
-      let fmt (r : ModeResult) : String :=
-        let err := match r.error with | some e => s!",\"error\":\"{e}\"" | none => ""
-        s!"\{\"mode\":\"{r.mode}\",\"frames\":{r.frames},\"fps\":{r.fps}," ++
-        s!"\"acquire_ms\":\{\"p50\":{msStr (percentile r.acquire 50)},\"p95\":{msStr (percentile r.acquire 95)}}," ++
-        s!"\"present_ms\":\{\"p50\":{msStr (percentile r.present 50)},\"p95\":{msStr (percentile r.present 95)}}{err}}"
-      let delta := match results[0]?, results[1]? with
-        | some a, some b => s!",\"static_max_channel_delta\":{maxDelta a.staticFb b.staticFb}"
-        | _, _ => ""
-      IO.println (s!"\{\"device\":\"{dev.deviceName}\",\"dmabuf_import\":{dev.hasDmabufImport}," ++
-        s!"\"drm_modifiers\":{dev.hasDrmModifiers},\"size\":\"{w}x{h}\",\"modes\":[" ++
-        ",".intercalate (results.map fmt).toList ++ "]" ++ delta ++ "}")
+      let delta : List (String × Lean.Json) := match results[0]?, results[1]? with
+        | some a, some b => [("static_max_channel_delta", maxDelta a.staticFb b.staticFb)]
+        | _, _ => []
+      IO.println (Lean.Json.mkObj ([("device", (dev.deviceName : Lean.Json)), ("dmabuf_import", dev.hasDmabufImport),
+        ("drm_modifiers", dev.hasDrmModifiers), ("size", (s!"{w}x{h}" : Lean.Json)), ("warmup_frames", warmup),
+        ("modes", Lean.Json.arr (results.map modeJson))] ++ delta)).compress
       return if results.all (·.error.isSome) then 1 else 0
     finally
       Vk.destroyOffscreenReadback (← rbRef.get)
