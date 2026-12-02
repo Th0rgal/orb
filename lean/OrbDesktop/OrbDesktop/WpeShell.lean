@@ -50,6 +50,9 @@ structure App where
   sidebarCache : IO.Ref EmbeddedSidebarCache
   /-- The Search / Quick-Jump palette (its hit regions come from `view`, hence a reference). -/
   palette : IO.Ref WpePalette.Model
+  /-- Mirrors the palette for the pure callbacks: while open it owns text input (its search field,
+      logical pixels), so typed text and IME commits reach it. -/
+  paletteCaret : Option Rect := none
   /-- Hit region pressed on the sidebar, activated if released on the same region. -/
   pressedHit : Option Nat := none
   /-- The pane that got the button press (`true`: the sidebar) keeps the pointer until release,
@@ -118,7 +121,7 @@ def sidebarDevW (scale120 : Nat) (visible : Bool) : Nat :=
 def onEvent (_rt : RuntimeState App) (app : App) (ev : Event) : App × Damage :=
   match ev with
   | .pointerMove .. | .pointerButton .. | .scroll .. | .key .. | .windowFocus _ | .imeBatch .. | .preedit ..
-  | .pointerLeave =>
+  | .pointerLeave | .text _ =>
     ({ app with pending := app.pending.push ev }, none)
   | _ => (app, none)
 
@@ -225,7 +228,17 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
           if i != pal.selected then
             app.palette.set { pal with selected := i, pendingEnter := false }
             damage := full rt
-      | .pointerButton _ _ _ true =>
+      | .text t =>
+        let (m, e) := WpePalette.onText pal t
+        app.palette.set m
+        paletteEffect app.wv e
+        damage := full rt
+      | .imeBatch _ _ commit _ _ _ =>
+        let (m, e) := WpePalette.onText pal commit
+        app.palette.set m
+        paletteEffect app.wv e
+        damage := full rt
+      | .pointerButton _ _ 0x110 true =>  -- the primary button only, as `on_press`
         let (m, e) := WpePalette.onPress pal app.pointer.1 app.pointer.2
         app.palette.set m
         paletteEffect app.wv e
@@ -278,6 +291,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       app := { app with mods := nextMods app.mods sym mods st }
       WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
     | .pointerLeave => app := { app with grab := none, pressedHit := none, buttons := [] }
+    | .text _ => pure ()  -- the page types from its key events
     | .windowFocus f =>
       if !f then app := { app with mods := 0, buttons := [], grab := none }  -- releases are lost unfocused
       WebView.sendInput app.wv (.focus f)
@@ -287,6 +301,12 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     | .preedit text cb ce => WebView.sendInput app.wv (.imePreedit text cb ce)
     | _ => pure ()
   app := { app with pending := #[] }
+  -- The palette's search field owns text input while it is open (logical pixels, from its card).
+  let palNow ← app.palette.get
+  let toLogical (r : Rect) : Rect := ⟨r.x * 120 / (sc : Int) + 16, r.y * 120 / (sc : Int) + 12, 1, 20⟩
+  let paletteCaret : Option Rect :=
+    if palNow.isOpen then some ((palNow.card.map toLogical).getD ⟨0, 0, 1, 20⟩) else none
+  app := { app with paletteCaret }
   for msg in ← WebView.pollMessages app.wv do
     let (a, repaint) ← handleMessage app msg
     app := a
@@ -388,8 +408,8 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
           (animationVisible := fun rt => rt.app.running)
           (cursorShape := cursorAt)
-          (imeSessionKey := fun app => toString app.imeSession)
-          (externalTextFocus := fun app =>
+          (imeSessionKey := fun app => if app.paletteCaret.isSome then "palette" else toString app.imeSession)
+          (externalTextFocus := fun app => app.paletteCaret.orElse fun _ =>
             app.imeCaret.map fun r => { r with x := r.x + (if app.sidebarVisible then sidebarLogicalW else 0) })
           (takeWindowMove := fun app => if app.moveWindow then some { app with moveWindow := false } else none)
           -- Input queued by `onEvent` is sent by the next `pollFrame`: do not sleep on it.

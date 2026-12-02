@@ -39,6 +39,8 @@ structure Model where
   /-- Item hit regions (device pixels) and the card's, from the last paint. -/
   hits : Array (Nat × Rect) := #[]
   card : Option Rect := none
+  /-- Wheel travel not yet turned into selection steps (SubPx), as `scroll_acc`. -/
+  scrollAcc : Int := 0
   deriving Inhabited
 
 /-- What a key or click asks of the window. -/
@@ -80,15 +82,17 @@ def activate (m : Model) (i : Nat) : Model × Effect :=
   | some it => if it.target.isEmpty then (close m, .blur false) else (close m, .activate it.row.kind it.target)
   | none => (m, .none)
 
-/-- The character an XKB keysym types (Latin-1 keysyms are their code point, others 0x01000000 + it). -/
-def keysymChar? (sym : UInt32) : Option Char :=
-  let n := sym.toNat
-  if (0x20 ≤ n && n ≤ 0x7e) || (0xa0 ≤ n && n ≤ 0xff) then some (Char.ofNat n)
-  else if 0x01000100 ≤ n && n ≤ 0x0110ffff then some (Char.ofNat (n - 0x01000000))
-  else none
+/-- Typed text (`.text`: the runtime's xkb UTF-8 for the key, compose included, or an IME commit)
+    goes into the query, as `gdk_keyval_to_unicode` + `g_string_append_unichar` do. -/
+def onText (m : Model) (text : String) : Model × Effect :=
+  let clean := String.ofList (text.toList.filter fun c => c.toNat ≥ 0x20 && c.toNat != 0x7f)
+  if !m.isOpen || clean.isEmpty || (!m.selectedAll && m.query.length ≥ 256) then (m, .none) else
+    let base := if m.selectedAll then "" else m.query
+    requery { m with query := (base ++ clean).take 256 |>.toString, selectedAll := false }
 
 /-- `orb_leanui_palette_key` for a key press (LeanUI mods: shift 1, ctrl 2, alt 4, logo 8). Returns
-    whether the palette took the key; while open it takes every key. -/
+    whether the palette took the key; while open it takes every key. Characters arrive separately
+    as text (`onText`). -/
 def onKey (m : Model) (sym mods : UInt32) : Model × Effect × Bool := Id.run do
   let shift := mods &&& 1 != 0
   let primary := (mods &&& 2 != 0 || mods &&& 8 != 0) && mods &&& 4 == 0
@@ -121,12 +125,6 @@ def onKey (m : Model) (sym mods : UInt32) : Model × Effect × Bool := Id.run do
     let q := if primary || m.selectedAll then "" else String.ofList (m.query.toList.dropLast)
     let (m, e) := requery { m with query := q, selectedAll := false }
     return (m, e, true)
-  if !primary && mods &&& 4 == 0 then
-    if let some c := keysymChar? sym then
-      if m.selectedAll || m.query.length < 256 then
-        let base := if m.selectedAll then "" else m.query
-        let (m, e) := requery { m with query := base.push c, selectedAll := false }
-        return (m, e, true)
   return (m, .none, true)
 
 /-- `on_press`: an item opens; outside the card closes. Device pixels. -/
@@ -135,11 +133,19 @@ def onPress (m : Model) (x y : Int) : Model × Effect :=
   | some (i, _) => activate m i
   | none => if m.card.any (·.contains x y) then (m, .none) else (close m, .blur false)
 
-/-- `on_scroll`: the wheel moves the selection, one item per notch (LeanUI SubPx: 64 per px). -/
+/-- Wheel travel per selection step: one notch (10 px, in LeanUI's SubPx of 1/64 px). -/
+def scrollStep : Int := 640
+
+/-- `on_scroll`: wheel travel accumulates and moves the selection one item per notch, clamped;
+    small touchpad deltas add up instead of each moving a row. -/
 def onScroll (m : Model) (dy : Int) : Model :=
   if m.items.isEmpty || dy == 0 then m else
-    let next : Int := (m.selected : Int) + (if dy > 0 then 1 else -1)
-    { m with selected := (max 0 (min next ((m.items.size : Int) - 1))).toNat, pendingEnter := false }
+    let acc := m.scrollAcc + dy
+    let steps := acc.tdiv scrollStep  -- toward zero, as `(int)scroll_acc`
+    if steps == 0 then { m with scrollAcc := acc } else
+      let next : Int := (m.selected : Int) + steps
+      { m with selected := (max 0 (min next ((m.items.size : Int) - 1))).toNat, pendingEnter := false,
+               scrollAcc := acc - steps * scrollStep }
 
 /-- The answer to a query: shown only for the newest generation. Returns the model and whether a
     pending Enter now opens the first item. -/
@@ -177,8 +183,11 @@ def selfTest : IO Unit := do
   check (match e with | .js s => (s.splitOn "native_chrome_palette_query").length == 2 | _ => false) "opening queries"
   let (_, _, tookPlain) := onKey {} 0x66 0
   check (!tookPlain) "closed, keys go to the page"
-  let (m, _, _) := onKey m 0x6e 0  -- n
-  let (m, _, _) := onKey m 0x01004f60 0  -- U+4F60 你 (a Unicode keysym)
+  let (m, _, tookN) := onKey m 0x6e 0  -- n: the key is taken, its character comes as text
+  check (tookN && m.query.isEmpty) "a character key alone does not type"
+  let (m, _) := onText m "n"
+  let (m, _) := onText m "你"  -- any layout or IME: the runtime's UTF-8
+  let (m, _) := onText m "\x07"  -- control characters are dropped
   check (m.query == "n你" && m.gen == 3) s!"typing appends ({m.query})"
   let (m, _, _) := onKey m 0xff08 0
   check (m.query == "n" && m.gen == 4) "BackSpace drops one character"
@@ -198,10 +207,12 @@ def selfTest : IO Unit := do
   check (m3.selected == 0) "Down wraps"
   let (m3, _, _) := onKey m3 0xff52 0
   check (m3.selected == 1) "Up wraps"
-  check ((onScroll m3 (-64)).selected == 0 && (onScroll m3 64).selected == 1) "the wheel clamps"
+  check ((onScroll m3 (-scrollStep)).selected == 0 && (onScroll m3 scrollStep).selected == 1) "the wheel clamps"
+  check ((onScroll (onScroll m3 (-320)) (-320)).selected == 0 && (onScroll m3 (-320)).selected == 1)
+    "small wheel deltas accumulate"
   let (m4, _, _) := onKey m3 0x61 2  -- Ctrl+A
   check m4.selectedAll "Ctrl+A selects the query"
-  let (m4, _, _) := onKey m4 0x78 0  -- x replaces it
+  let (m4, _) := onText m4 "x"  -- typing replaces it
   check (m4.query == "x" && !m4.selectedAll) "typing replaces a selected query"
   let hm : Model := { m3 with hits := #[(0, ⟨10, 10, 100, 20⟩), (1, ⟨10, 30, 100, 20⟩)], card := some ⟨0, 0, 200, 100⟩ }
   check ((onPress hm 20 35).2 == .activate "nav" "inbox") "clicking an item opens it"
