@@ -59,7 +59,9 @@ static void dispatch(uint32_t type, const uint8_t *p, size_t n) {
         orb_view_post(s = str_at(p, n));
         break;
     case ORB_WV_INPUT:
-        if (n >= 20) orb_view_input(u32_at(p), (int32_t)u32_at(p + 4), (int32_t)u32_at(p + 8), u32_at(p + 12), u32_at(p + 16));
+        if (n >= 20)
+            orb_view_input(u32_at(p), (int32_t)u32_at(p + 4), (int32_t)u32_at(p + 8), u32_at(p + 12), u32_at(p + 16),
+                           (const char *)p + 20, n - 20);
         break;
     case ORB_WV_FRAME_DONE:
         if (n >= 4) orb_view_frame_done(u32_at(p));

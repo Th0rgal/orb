@@ -685,6 +685,16 @@ def syncTextFocus (c : WaylandClient) (focused : Bool) : IO WaylandClient := do
   let enableSerial := if enabled then nextSerial else c.imeEnableSerial
   return { c with imeEnabled := enabled, imeCommitSerial := nextSerial, imeEnableSerial := enableSerial, ime := {} }
 
+/-- Where the caret is (surface-local logical pixels), so the compositor places the IME's candidate
+    window next to it (`zwp_text_input_v3.set_cursor_rectangle` + `commit`). No-op while text input
+    is disabled. -/
+def setTextCursorRect (c : WaylandClient) (r : Rect) : IO Unit := do
+  if c.window.textInput == 0 || !c.imeEnabled then return
+  discard <| marshalRequest c.window.textInput 6 0 1 0 0 #[.int r.x, .int r.y, .int r.w, .int r.h]
+  discard <| marshalRequest c.window.textInput 7 0 1 0 0 #[]
+  if c.window.fnFlush != 0 && c.display != 0 then
+    let _ ← nativeCall c.window.fnFlush c.display.toUInt64
+
 /-- Flush requests and block until the compositor sends events; `pumpEvents` then returns them. -/
 def waitEvents (c : WaylandClient) : IO Unit := do
   let r ← nativeCall c.window.fnDispatch c.display.toUInt64

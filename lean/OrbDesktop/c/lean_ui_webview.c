@@ -159,13 +159,13 @@ lean_obj_res lean_ui_wv_poll_messages(size_t handle, lean_obj_arg w) {
     return lean_io_result_mk_ok(out);
 }
 
-lean_obj_res lean_ui_wv_send_input(size_t handle, uint32_t kind, int32_t a, int32_t b,
-                                   uint32_t c, uint32_t mods, lean_obj_arg w) {
+lean_obj_res lean_ui_wv_send_input(size_t handle, uint32_t kind, int32_t a, int32_t b, uint32_t c,
+                                   uint32_t mods, b_lean_obj_arg text, lean_obj_arg w) {
     (void)w;
     LeanUiWebView *v = (LeanUiWebView *)(uintptr_t)handle;
     if (!v) return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("null webview")));
-    uint32_t ev[5] = {kind, (uint32_t)a, (uint32_t)b, c, mods};
-    if (v->host) lean_ui_wvh_send(v->host, ORB_WV_INPUT, ev, sizeof ev, NULL, 0);
+    uint32_t ev[5] = {kind, (uint32_t)a, (uint32_t)b, c, mods}; /* then the IME kinds' text */
+    if (v->host) lean_ui_wvh_send(v->host, ORB_WV_INPUT, ev, sizeof ev, lean_string_cstr(text), lean_string_size(text) - 1);
     else v->dirty = 1;
     return lean_io_result_mk_ok(lean_box(0));
 }

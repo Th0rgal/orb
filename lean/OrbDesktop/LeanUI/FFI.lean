@@ -192,7 +192,7 @@ opaque wvPostMessage (handle : USize) (msg : @& String) : IO Unit
 opaque wvPollMessages (handle : USize) : IO String
 
 @[extern "lean_ui_wv_send_input"]
-opaque wvSendInput (handle : USize) (kind : UInt32) (a b : Int32) (c mods : UInt32) : IO Unit
+opaque wvSendInput (handle : USize) (kind : UInt32) (a b : Int32) (c mods : UInt32) (text : @& String) : IO Unit
 
 @[extern "lean_ui_wv_acquire_frame"]
 opaque wvAcquireFrame (handle : USize) : IO ByteArray

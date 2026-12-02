@@ -24,6 +24,10 @@ inductive InputEvent where
   /-- An XKB keysym, as LeanUI's Wayland seat reports keys; the host finds its physical key. -/
   | keysym (sym : UInt32) (pressed : Bool) (mods : UInt32 := 0)
   | focus (focused : Bool)
+  /-- One text-input-v3 commit: delete `before`/`after` bytes around the caret, then insert `text`. -/
+  | imeCommit (before after : Nat) (text : String)
+  /-- The IME's composition text with its cursor byte range; empty ends the composition. -/
+  | imePreedit (text : String) (cursorBegin cursorEnd : Int)
   deriving Repr, BEq
 
 inductive Frame where
@@ -91,15 +95,18 @@ def pollMessages (h : Handle) : IO (List String) := do
 
 def sendInput (h : Handle) (ev : InputEvent) : IO Unit :=
   match ev with
-  | .pointerMove x y mods => LeanUI.FFI.wvSendInput h.raw 0 x y 0 mods
+  | .pointerMove x y mods => LeanUI.FFI.wvSendInput h.raw 0 x y 0 mods ""
   | .pointerButton x y btn pressed mods =>
-      LeanUI.FFI.wvSendInput h.raw 1 x y (btn ||| (if pressed then 0x10000 else 0)) mods
-  | .scroll dx dy mods => LeanUI.FFI.wvSendInput h.raw 2 dx dy 0 mods
+      LeanUI.FFI.wvSendInput h.raw 1 x y (btn ||| (if pressed then 0x10000 else 0)) mods ""
+  | .scroll dx dy mods => LeanUI.FFI.wvSendInput h.raw 2 dx dy 0 mods ""
   | .key code pressed mods =>
-      LeanUI.FFI.wvSendInput h.raw 3 (Int32.ofNat code.toNat) (if pressed then 1 else 0) 0 mods
+      LeanUI.FFI.wvSendInput h.raw 3 (Int32.ofNat code.toNat) (if pressed then 1 else 0) 0 mods ""
   | .keysym sym pressed mods =>
-      LeanUI.FFI.wvSendInput h.raw 3 (Int32.ofNat sym.toNat) (if pressed then 1 else 0) 1 mods
-  | .focus f => LeanUI.FFI.wvSendInput h.raw 4 (if f then 1 else 0) 0 0 0
+      LeanUI.FFI.wvSendInput h.raw 3 (Int32.ofNat sym.toNat) (if pressed then 1 else 0) 1 mods ""
+  | .focus f => LeanUI.FFI.wvSendInput h.raw 4 (if f then 1 else 0) 0 0 0 ""
+  | .imeCommit before after text =>
+      LeanUI.FFI.wvSendInput h.raw 5 (Int32.ofNat before) (Int32.ofNat after) 0 0 text
+  | .imePreedit text cb ce => LeanUI.FFI.wvSendInput h.raw 6 (Int32.ofInt cb) (Int32.ofInt ce) 0 0 text
 
 def acquireFrame (h : Handle) : IO Frame := do
   let b ← LeanUI.FFI.wvAcquireFrame h.raw

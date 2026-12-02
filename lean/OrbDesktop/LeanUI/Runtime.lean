@@ -144,6 +144,8 @@ structure RuntimeState (σ : Type) where
   focusVisible : Bool := true
   windowFocused : Bool := true
   lastImeOwner : Option EntityId := none
+  /-- Caret rectangle last sent with `zwp_text_input_v3.set_cursor_rectangle`. -/
+  lastImeRect : Option Rect := none
   lastImeContext : String := ""
   /-- Set when an intra-batch focus/context switch occurred so `runWindow` cycles `zwp_text_input_v3`
       even if focus returns to the same `EntityId` within the same `pumpEvents` batch. -/
@@ -844,6 +846,9 @@ private def withWindowWait {α σ : Type} (rt : RuntimeState σ) (wakeFd : Optio
         discard <| FFI.call drain (callArgs wake.toUInt64 (p + 24).toUInt64 0))
   finally FFI.memFree p
 
+/-- Text-input owner standing for `runWindow`'s `externalTextFocus` (no widget has this id). -/
+def externalTextOwner : EntityId := 0xFFFF_FFFF_FFFF
+
 /-- Run the window until it is closed: render and present when there is damage, otherwise
 block on the compositor. Nothing is drawn before the first `xdg_surface.configure`. -/
 def runWindow {σ : Type} (rt0 : RuntimeState σ)
@@ -858,7 +863,8 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
     (imeSessionKey : σ → String := fun _ => "")
     (clearPreedit : σ → σ × Bool := fun s => (s, false))
     (images : σ → ImageStore := fun _ => #[]) (extraFd : Option UInt32 := none)
-    (cursorShape : RuntimeState σ → Option UInt32 := fun _ => none) :
+    (cursorShape : RuntimeState σ → Option UInt32 := fun _ => none)
+    (externalTextFocus : σ → Option Rect := fun _ => none) :
     IO (RuntimeState σ) := withWindowWait rt0 wakeFd (extraFd := extraFd) fun timedWait => do
   let mut rt := rt0
   while rt.running do
@@ -888,10 +894,12 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
             else if rt.focusableOrder.contains id then 4 else 1
           | none => 1
       let wl ← Wayland.syncCursor rt.wayland shape
+      -- An editable element the app draws itself (a web view's focused field) also owns text input.
+      let external := externalTextFocus rt.app
       let textOwner : Option EntityId :=
-        if rt.windowFocused then
-          rt.focus.owner.filter (fun id => isTextInputEntity id && (rt.focusableOrder.contains id || rt.pendingFocusTarget == some id))
-        else none
+        if !rt.windowFocused then none
+        else if external.isSome then some externalTextOwner
+        else rt.focus.owner.filter (fun id => isTextInputEntity id && (rt.focusableOrder.contains id || rt.pendingFocusTarget == some id))
       let imeCtx := imeSessionKey rt.app
       let imeWillDisableOrCycle :=
         rt.lastImeOwner.isSome && (rt.imeCyclePending || textOwner != rt.lastImeOwner || imeCtx != rt.lastImeContext)
@@ -904,7 +912,11 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
           Wayland.syncTextFocus wl false
         else pure wl
       let wl ← Wayland.syncTextFocus wl textOwner.isSome
-      rt := { rt with wayland := wl, lastImeOwner := textOwner, lastImeContext := imeCtx, imeCyclePending := false }
+      let caret := if textOwner == some externalTextOwner then external else none
+      if caret.isSome && (caret != rt.lastImeRect || textOwner != rt.lastImeOwner) then
+        if let some r := caret then Wayland.setTextCursorRect wl r
+      rt := { rt with wayland := wl, lastImeOwner := textOwner, lastImeContext := imeCtx, imeCyclePending := false,
+                      lastImeRect := caret }
       if rt.framesRendered != rendered && rt.vulkan.backend == .cpuShm then
         let presentDirty : Option Rect :=
           if rt.vulkan.lastDamagePixels == 0 then some ⟨0, 0, 0, 0⟩

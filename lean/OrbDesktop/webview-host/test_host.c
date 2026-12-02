@@ -96,10 +96,11 @@ static int wait_frame(LeanUiWvHost *h, uint32_t w, uint32_t ht, uint32_t x, uint
     return 0;
 }
 
-static void input(LeanUiWvHost *h, uint32_t kind, int32_t a, int32_t b, uint32_t c) {
+static void input_text(LeanUiWvHost *h, uint32_t kind, int32_t a, int32_t b, uint32_t c, const char *text) {
     uint32_t ev[5] = {kind, (uint32_t)a, (uint32_t)b, c, 0};
-    lean_ui_wvh_send(h, ORB_WV_INPUT, ev, sizeof ev, NULL, 0);
+    lean_ui_wvh_send(h, ORB_WV_INPUT, ev, sizeof ev, text, text ? strlen(text) : 0);
 }
+#define input(h, kind, a, b, c) input_text(h, kind, a, b, c, NULL)
 
 static const char *page =
     "<!doctype html><html><body style='margin:0;background:#ff0000'>"
@@ -174,6 +175,14 @@ int main(int argc, char **argv) {
         free(r);
         check(0, "typing reaches the focused input");
     } else check(1, "typing reaches the focused input");
+    /* IME: focus turns text-input on in LeanUI; a commit replaces the composition; deletions count bytes. */
+    check(strstr(inbox, "\"__leanui_ime\",\"args\":{\"focus\":1") != NULL, "the focused input asks LeanUI for the IME");
+    input_text(h, ORB_WV_IN_IME_PREEDIT, 2, 2, 0, "ni");
+    input_text(h, ORB_WV_IN_IME_COMMIT, 0, 0, 0, "\xe4\xbd\xa0\xe5\xa5\xbd"); /* 你好 */
+    input_text(h, ORB_WV_IN_IME_PREEDIT, 0, 0, 0, "");
+    check(wait_msg(h, "typed:hello\xe4\xbd\xa0\xe5\xa5\xbd\n", 10), "an IME commit replaces its composition");
+    input_text(h, ORB_WV_IN_IME_COMMIT, 3, 0, 0, "");
+    check(wait_msg(h, "typed:hello\xe4\xbd\xa0\n", 10), "an IME deletion of 3 bytes removes one character");
 
     r = lean_ui_wvh_eval(h, "document.body.style.background = '#008000'; 'ok'", 10000, &ok, on_msg, NULL);
     free(r);

@@ -215,6 +215,7 @@ int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120) {
     g_object_unref(display);
     if (shell_rc) return 1;
     orb_host.view = webkit_web_view_get_wpe_view(orb_host.web);
+    orb_ime_attach(orb_host.web);
     if (!orb_host.view) return 1;
     g_signal_connect(orb_host.web, "load-changed", G_CALLBACK(on_load), NULL);
     g_signal_connect(orb_host.web, "web-process-terminated", G_CALLBACK(on_crash), NULL);

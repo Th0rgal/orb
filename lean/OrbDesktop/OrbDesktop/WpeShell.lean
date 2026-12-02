@@ -61,6 +61,9 @@ structure App where
   mods : UInt32 := 0
   /-- The page's cursor (a CSS keyword), shown over the web pane. -/
   cursor : String := "default"
+  /-- Caret of the page's focused editable element (web-pane logical px), while it has one: the
+      runtime then enables text-input-v3 and IME batches go to the page. -/
+  imeCaret : Option Rect := none
   /-- Mirrors the sidebar's visibility for the pure callbacks (the model lives in an `IO.Ref`). -/
   sidebarVisible : Bool := true
 
@@ -101,7 +104,7 @@ def sidebarDevW (scale120 : Nat) (visible : Bool) : Nat :=
 
 def onEvent (_rt : RuntimeState App) (app : App) (ev : Event) : App × Damage :=
   match ev with
-  | .pointerMove .. | .pointerButton .. | .scroll .. | .key .. | .windowFocus _ =>
+  | .pointerMove .. | .pointerButton .. | .scroll .. | .key .. | .windowFocus _ | .imeBatch .. | .preedit .. =>
     ({ app with pending := app.pending.push ev }, none)
   | _ => (app, none)
 
@@ -135,6 +138,10 @@ private def handleMessage (app : App) (msg : String) : IO (App × Bool) := do
     let light := (args.getObjValAs? String "theme").toOption == some "light"
     app.sidebar.modify ({ · with light })
     return (app, true)
+  | "__leanui_ime" =>
+    let n (k : String) : Int := (args.getObjValAs? Int k).toOption.getD 0
+    let caret : Option Rect := if n "focus" == 1 then some ⟨n "x", n "y", n "w", n "h"⟩ else none
+    return ({ app with imeCaret := caret }, false)
   | "__leanui_cursor" =>
     return ({ app with cursor := (args.getStr?.toOption.getD "default") }, false)
   | "set_native_history" =>
@@ -192,6 +199,10 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       else WebView.sendInput app.wv (.scroll (Int32.ofInt (subToDevice sc dx)) (Int32.ofInt (subToDevice sc dy)))
     | .key sym mods st => WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
     | .windowFocus f => WebView.sendInput app.wv (.focus f)
+    | .imeBatch before after commit preedit cb ce =>
+      if before + after > 0 || !commit.isEmpty then WebView.sendInput app.wv (.imeCommit before after commit)
+      WebView.sendInput app.wv (.imePreedit preedit cb ce)
+    | .preedit text cb ce => WebView.sendInput app.wv (.imePreedit text cb ce)
     | _ => pure ()
   app := { app with pending := #[] }
   for msg in ← WebView.pollMessages app.wv do
@@ -286,6 +297,8 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
           (animationVisible := fun rt => rt.app.running)
           (cursorShape := cursorAt)
+          (externalTextFocus := fun app =>
+            app.imeCaret.map fun r => { r with x := r.x + (if app.sidebarVisible then sidebarLogicalW else 0) })
           -- Input queued by `onEvent` is sent by the next `pollFrame`: do not sleep on it.
           (workPending := fun app => !app.pending.isEmpty)
       catch e =>
