@@ -2858,6 +2858,23 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
         pure (out.body, diagHdrs)
     return { status := out.status, contentType := out.contentType, corsOrigin? := reqOrigin?, extraHdrs := finalHdrs, body := finalBody }
 
+/-- Seconds the local supervisor leaves a run whose process has exited to its own reader. A
+    one-shot harness that answers and exits normally is gone before its reader has read the
+    spool or reaped it and finished the turn; claiming the run in that gap turned a healthy turn
+    into `local_harness_exited` (2 Dec 2026, Pi canary on dev: reply at 07:03:24, claimed at
+    07:03:25). A reader that is truly gone (a Core restart) leaves the run unfinished past this. -/
+def localHarnessExitGraceSecs : UInt64 := 15
+
+/-- The supervisor's verdict on one unfinished local run: `local_harness_exited` for a process
+    that is gone and has made no progress for `exitGraceSecs`, `local_harness_stuck` for a live
+    process silent for `stuckSecs`, else `none` (leave it alone). -/
+def localHarnessVerdict? (procDead : Bool) (nowSec lastProg stuckSecs : UInt64)
+    (exitGraceSecs : UInt64 := localHarnessExitGraceSecs) : Option String :=
+  if procDead then
+    if nowSec ≥ lastProg + exitGraceSecs then some "local_harness_exited" else none
+  else if lastProg > 0 && nowSec ≥ lastProg + stuckSecs then some "local_harness_stuck"
+  else none
+
 /-- Observe local harness processes (both one-shot `activeGroupsRef` and warm Claude
     `warmProcsRef`) independently of the HTTP accept loop (`RUN-02`).
     Detects vanished PIDs, unreaped zombies (`observeProcStat`), and live-but-silent
@@ -2888,10 +2905,8 @@ def tickLocalHarnessSupervisor (st : CoreAppState) (nowIso : String)
       | continue
     let procObs ← OrbCore.HarnessSessionRegistry.observeProcStat (if pid < 0 then 0 else pid.toInt.toNat.toUInt32)
     let procDead := procObs.procMissing != 0 || procObs.isZombieOrDeadState != 0
-    let lastProg := run.lastProgressEpoch
-    let isStuck := !procDead && lastProg > 0 && nowSec ≥ lastProg + stuckSecs
-    if !procDead && !isStuck then continue
-    let reason := if procDead then "local_harness_exited" else "local_harness_stuck"
+    let some reason := localHarnessVerdict? procDead nowSec run.lastProgressEpoch stuckSecs
+      | continue
     let claim ← execParamQuery st.store.missionsDb
         ("UPDATE missions SET status='interrupted', terminal_reason=?4, " ++
          "state_revision=state_revision+1, updated_at=?2 " ++
