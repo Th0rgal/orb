@@ -3,8 +3,8 @@
  * - orb://localhost and tauri://localhost serve that directory, confined (realpath prefix check);
  * - the Tauri-compatible bridge (orb_init_script.h) is injected at document start, wired to the
  *   orb-locald at ORB_LOCALD_PORT with ORB_LOCALD_TOKEN (set by the LeanUI process);
- * - navigation stays on the shell's own origins and new windows are refused.
- * The URI helpers below are linux_shell/main.c's, until P4 retires the GTK shell. */
+ * - navigation stays on the shell's own origins (plus the dev server of ORB_DEV_URL) and new
+ *   windows are refused; the GTK shell also trusts any loopback port and file://, this does not. */
 #define _GNU_SOURCE
 #include "host.h"
 #include "orb_init_script.h"
@@ -13,18 +13,29 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The dev server's origin (`http://127.0.0.1:PORT` or `http://localhost:PORT` from ORB_DEV_URL),
+ * empty when none is configured. */
+static char dev_origin[64];
+
+static void read_dev_origin(void) {
+    const char *d = getenv("ORB_DEV_URL"), *rest = NULL;
+    dev_origin[0] = '\0';
+    if (d && !strncmp(d, "http://127.0.0.1:", 17)) rest = d + 17;
+    else if (d && !strncmp(d, "http://localhost:", 17)) rest = d + 17;
+    size_t digits = rest ? strspn(rest, "0123456789") : 0, n = rest ? (size_t)(rest - d) + digits : 0;
+    if (digits == 0 || digits > 5 || n >= sizeof dev_origin) return;
+    memcpy(dev_origin, d, n), dev_origin[n] = '\0';
+}
+
+static int has_origin(const char *u, const char *origin) {
+    size_t n = strlen(origin);
+    return n && strncmp(u, origin, n) == 0 && (u[n] == '\0' || u[n] == '/' || u[n] == '?' || u[n] == '#');
+}
+
 static int is_confined_shell_uri(const char *u) {
     if (!u || !*u) return 0;
-    if (strncmp(u, "file:///", 8) == 0 || strcmp(u, "about:blank") == 0) return 1;
-    const char *sc = strncmp(u, "orb://localhost", 15) == 0 ? u + 15 : (strncmp(u, "tauri://localhost", 17) == 0 ? u + 17 : NULL);
-    if (sc) return *sc == '\0' || *sc == '/' || *sc == '?' || *sc == '#';
-    const char *rest = strncmp(u, "http://127.0.0.1", 16) == 0 ? u + 16 : (strncmp(u, "http://localhost", 16) == 0 ? u + 16 : NULL);
-    if (!rest) return 0;
-    if (*rest == ':') {
-        if (*++rest < '1' || *rest > '9') return 0;
-        for (unsigned p = 0; *rest >= '0' && *rest <= '9'; ) if ((p = p * 10u + (unsigned)(*rest++ - '0')) > 65535u) return 0;
-    }
-    return *rest == '\0' || *rest == '/' || *rest == '?' || *rest == '#';
+    return !strcmp(u, "about:blank") || has_origin(u, "orb://localhost") || has_origin(u, "tauri://localhost") ||
+           has_origin(u, dev_origin);
 }
 
 static void on_uri_scheme(WebKitURISchemeRequest *req, gpointer ud) {
@@ -65,11 +76,18 @@ static int token_ok(const char *t) {
 
 static char dist[PATH_MAX];
 
-/* NULL outside shell mode. Otherwise a context serving `dist` on orb:// and tauri://. */
-WebKitWebContext *orb_shell_context(void) {
+/* *ctx stays NULL outside shell mode; otherwise a context serving `dist` on orb:// and tauri://.
+ * -1 when a UI root is configured but unusable: that must not fall back to an unconfined view. */
+int orb_shell_context(WebKitWebContext **out) {
     const char *root = getenv("ORB_DIST_DIR");
     if (!root || !*root) root = getenv("ORB_UI_ROOT");
-    if (!root || !*root || !realpath(root, dist)) return NULL;
+    *out = NULL;
+    if (!root || !*root) return 0;
+    if (!realpath(root, dist)) {
+        g_warning("orb-webview-host: UI root %s is not usable", root);
+        return -1;
+    }
+    read_dev_origin();
     WebKitWebContext *ctx = webkit_web_context_new();
     WebKitSecurityManager *sm = webkit_web_context_get_security_manager(ctx);
     for (int i = 0; i < 2; ++i) {
@@ -78,7 +96,7 @@ WebKitWebContext *orb_shell_context(void) {
         webkit_security_manager_register_uri_scheme_as_secure(sm, sc);
         webkit_security_manager_register_uri_scheme_as_cors_enabled(sm, sc);
     }
-    return ctx;
+    return *out = ctx, 0;
 }
 
 /* Injects the bridge and confines navigation. Returns 0, or -1 without a usable port and token. */
@@ -92,7 +110,8 @@ int orb_shell_configure(WebKitWebView *web, WebKitUserContentManager *ucm) {
     }
     char *lit = g_strdup_printf("\"%s\"", token);
     char *js = g_strdup_printf(ORB_INIT_SCRIPT_TMPL, ORB_INIT_SCRIPT_NATIVE_CHROME, (unsigned)port, (unsigned)port, lit);
-    static const gchar *const allow_list[] = { "http://127.0.0.1/*", "http://localhost/*", "orb://localhost/*", "tauri://localhost/*", "file:///*", NULL };
+    /* Top frame only, and navigation keeps the top frame on the confined origins above. */
+    static const gchar *const allow_list[] = { "http://127.0.0.1/*", "http://localhost/*", "orb://localhost/*", "tauri://localhost/*", NULL };
     WebKitUserScript *script = webkit_user_script_new(js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
                                                       WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, allow_list, NULL);
     webkit_user_content_manager_add_script(ucm, script);

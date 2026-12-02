@@ -74,8 +74,13 @@ int main(void) {
     if (symlink(path, link)) perror("symlink");
     snprintf(path, sizeof path, "%s/ui", root);
 
-    setenv("ORB_UI_ROOT", path, 1);
+    setenv("ORB_UI_ROOT", "/nonexistent/orb-ui", 1);
     setenv("ORB_LOCALD_PORT", "41234", 1);
+    setenv("ORB_LOCALD_TOKEN", "0123456789abcdef0123456789abcdef0123456789abcdef", 1);
+    LeanUiWvHost *noroot = lean_ui_wvh_spawn(320, 200, 120, 0);
+    check(noroot == NULL, "an unusable UI root refuses to start");
+    lean_ui_wvh_close(noroot);
+    setenv("ORB_UI_ROOT", path, 1);
     setenv("ORB_LOCALD_TOKEN", "short", 1);
     LeanUiWvHost *bad = lean_ui_wvh_spawn(320, 200, 120, 0);
     check(bad == NULL, "a malformed token refuses to start");
@@ -105,6 +110,17 @@ int main(void) {
     r = eval(h, "location.href");
     check(r && !strncmp(r, "tauri://localhost/", 18), "navigation to another origin is refused");
     free(r);
+    /* Neither another loopback port nor a local file gets the top frame (and with it the bridge). */
+    const char *elsewhere[] = {"http://127.0.0.1:8000/", "file:///etc/hostname"};
+    for (int i = 0; i < 2; i++) {
+        char js[128];
+        snprintf(js, sizeof js, "location.href = '%s'; 'sent'", elsewhere[i]);
+        free(eval(h, js));
+        for (double end = now_s() + 2; now_s() < end;) lean_ui_wvh_pump(h, 50, on_msg, NULL);
+        r = eval(h, "location.href");
+        check(r && !strncmp(r, "tauri://localhost/", 18), i ? "a file:// navigation is refused" : "another loopback port is refused");
+        free(r);
+    }
 
     /* The same root on orb://localhost, the other scheme (cross-scheme fetches are CORS-blocked). */
     const char *orb = "orb://localhost/";
