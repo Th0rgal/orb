@@ -250,8 +250,9 @@ def lowerScene (vw vh : Nat) (scene : Scene) (images : ImageStore := #[]) : Lowe
           let uv : Rect := match images[tex]? with
             | some img => if tex == 0 && img.isValid then ((img.sourceRect src).filter (RasterImage.scaleFits · dst)).getD ⟨0, 0, 0, 0⟩ else ⟨0, 0, 0, 0⟩
             | none => ⟨0, 0, 0, 0⟩
+          let r := min rad RasterImage.maxRadius
           insts := insts.push {
-            dst, uv, clip := curClip, radii := (rad, rad, rad, rad),
+            dst, uv, clip := curClip, radii := (r, r, r, r),
             colorRGBA := 0xC8D2E6FF, kind := 5, roundedClipIdx := curRClip
           }
           ops := pushDraw ops i0 curClip

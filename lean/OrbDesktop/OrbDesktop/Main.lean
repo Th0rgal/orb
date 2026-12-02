@@ -1638,6 +1638,13 @@ def imageTextureSelfTest : IO Unit := do
   check (pxAt bigFb vw 20 70 == texel img1 63 ((2 * 10 + 1) * 48 / 60)
       && pxAt bigFb vw 160 20 == texel img1 ((2 * 10 + 1) * 64 / 60) 47)
     "huge destinations inside the bound are drawn with the right texels"
+  -- Odd sizes with radii (both SDF branches), and a radius past the SDF's integer range, clamped to
+  -- `RasterImage.maxRadius` by both renderers: the corner stays transparent.
+  let rounded : Scene := #[.image 0 ⟨0, 0, 0, 0⟩ ⟨3, 4, 63, 47⟩ 9 1, .image 0 ⟨5, 3, 31, 17⟩ ⟨70, 2, 101, 33⟩ 40 1,
+    .image 0 ⟨0, 0, 64, 48⟩ ⟨20, 60, 45, 45⟩ 22 1]
+  let hugeRadius : Scene := #[.image 0 ⟨0, 0, 1, 1⟩ ⟨0, 0, 10002, 10002⟩ 5000 1]
+  check (pxAt (Vulkan.rasterizeScene vw vh 0 atlas hugeRadius #[img1]).1 vw 0 0 == (0, 0, 0, 0))
+    "a huge radius leaves the corner transparent"
   -- An image inside nested opacity layers under a clip with a non-zero origin.
   let layered : Scene := #[.quad ⟨0, 0, 200, 140⟩ 0x203040FF 0 0 0, .clipPush ⟨30, 20, 100, 80⟩,
     .layerPush 200, .layerPush 180, .image 0 ⟨0, 0, 0, 0⟩ ⟨40, 30, 64, 48⟩ 6 1, .layerPop, .layerPop, .clipPop]
@@ -1664,7 +1671,9 @@ def imageTextureSelfTest : IO Unit := do
           ("scale beyond 32-bit sampling", atlas, tooWide, #[wide]),
           ("destinations beyond float32's exact range", atlas, farLeft, #[mkImage 4 4 1 0]),
           ("huge destinations inside it", atlas, bigDst, #[img1]),
-          ("nested opacity layers under a clip", atlas, layered, #[img1])] do
+          ("nested opacity layers under a clip", atlas, layered, #[img1]),
+          ("odd sizes with radii", atlas, rounded, #[img1]),
+          ("radius past the SDF's integer range", atlas, hugeRadius, #[img1])] do
         let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 ac sc imgs
         match ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 ac sc (images := imgs) with
         | .error e => throw (IO.userError s!"image texture: GPU readback failed ({label}): {e}")

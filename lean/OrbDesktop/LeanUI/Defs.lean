@@ -162,6 +162,11 @@ def dstFits (dst : Rect) : Bool :=
   let ok (v : Int) : Bool := v.natAbs ≤ 2 ^ 22
   ok dst.x && ok dst.y && ok dst.right && ok dst.bottom && ok dst.w && ok dst.h
 
+/-- Largest corner radius `Prim.image` honours (device px; larger radii are clamped by both
+    renderers). The GPU's rounded-rect SDF squares 1/16-px corner offsets in 32-bit integers:
+    `2 · (radius · 16)² < 2^32` needs a radius below 2896. -/
+def maxRadius : Nat := 2048
+
 end RasterImage
 
 /-- Images available to one frame, indexed by `Prim.image`'s `tex`. -/
