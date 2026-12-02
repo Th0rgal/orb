@@ -499,6 +499,26 @@ def piCatalogFor (store : CoreStore) (ownerUserId bootstrapAdminId modelKey : St
 private def embeddedPiOrbExtensionTs : String :=
   include_str "../../../pi/orb-extension/index.ts"
 
+/-- Proxy environment that sends every request of an `agy` turn (and of the commands it runs)
+    through one account's relay URL (Core's account relay over the mesh, `socks5h`), except to
+    loopback and Core's own API host. One rule for fleet nodes and missions on the user's computer. -/
+def antigravityVpnProxyEnvPairs (proxyUrl apiBase : String) : Array (String × String) :=
+  let apiHost := match parseUrl apiBase with
+    | .ok u => u.host.trimAscii.toString
+    | .error _ => ""
+  let noProxy := if apiHost.isEmpty then "127.0.0.1,localhost,::1"
+    else s!"127.0.0.1,localhost,::1,{apiHost}"
+  #[
+    ("HTTPS_PROXY", proxyUrl),
+    ("https_proxy", proxyUrl),
+    ("HTTP_PROXY", proxyUrl),
+    ("http_proxy", proxyUrl),
+    ("ALL_PROXY", proxyUrl),
+    ("all_proxy", proxyUrl),
+    ("NO_PROXY", noProxy),
+    ("no_proxy", noProxy)
+  ]
+
 /-- Resolve AirVPN SOCKS5 proxy environment variables for a native Antigravity turn.
     Returns `#[]` when the account uses Direct routing, and fails closed if an AirVPN
     preference is configured but the tunnel or mesh relay is unavailable. -/
@@ -517,21 +537,7 @@ def resolveAntigravityVpnProxyEnvs
     return .error s!"antigravity_vpn_unavailable:{e}"
   let some buildUrl := sup.vpnMeshRelayUrl? | return .error "antigravity_vpn_relay_unconfigured"
   let some proxyUrl := buildUrl "antigravity" acct | return .error "antigravity_vpn_relay_unconfigured"
-  let apiHost := match parseUrl apiBase with
-    | .ok u => u.host.trimAscii.toString
-    | .error _ => ""
-  let noProxy := if apiHost.isEmpty then "127.0.0.1,localhost,::1"
-    else s!"127.0.0.1,localhost,::1,{apiHost}"
-  return .ok #[
-    ("HTTPS_PROXY", proxyUrl),
-    ("https_proxy", proxyUrl),
-    ("HTTP_PROXY", proxyUrl),
-    ("http_proxy", proxyUrl),
-    ("ALL_PROXY", proxyUrl),
-    ("all_proxy", proxyUrl),
-    ("NO_PROXY", noProxy),
-    ("no_proxy", noProxy)
-  ]
+  return .ok (antigravityVpnProxyEnvPairs proxyUrl apiBase)
 
 /-- Provider category whose login a harness uses without Core's router
     (`Orb.LaunchAdmission.harnessVpnCategory?`). -/
@@ -785,7 +791,7 @@ def normalizeAntigravityExpiresAtMs (ts expIn : Nat) : Nat :=
 /-- Read the active admin Antigravity OAuth payload (`access_token`, `refresh_token`, `expires_at`)
     from `CLI_PROXY_AUTH_DIR` so Core can keep static admin-owned fleet nodes synchronized
     across routine OAuth token rotations without manually copying credentials. -/
-private def readAdminAntigravitySyncPayload? (boundFile : String) : IO (Option JVal) := do
+def readAdminAntigravitySyncPayload? (boundFile : String) : IO (Option JVal) := do
   if boundFile.isEmpty || !boundFile.endsWith ".json" || boundFile.contains '/' || boundFile.contains '\\' then
     return none
   let dirs ← candidateCliProxyAuthDirs
@@ -820,13 +826,8 @@ def installCoreHostAntigravityLogin (root missionId oauthFile : String) : IO (Ex
   if safeMission.isEmpty then return .error "antigravity_login_unavailable"
   let home := System.FilePath.mk root / "core-turns" / "agy-home" / safeMission
   let expiresSec := ((payload.fieldNat? "expires_at").getD 0) / 1000
-  let doc := renderCompact (.obj #[
-    ("auth_method", .str "consumer"),
-    ("token", .obj #[
-      ("access_token", .str ((payload.fieldStr? "access_token").getD "")),
-      ("token_type", .str "Bearer"),
-      ("refresh_token", .str ((payload.fieldStr? "refresh_token").getD "")),
-      ("expiry", .str (formatEpochIso8601Utc expiresSec.toUInt64))])])
+  let doc := OrbBin.HarnessProxy.antigravityLoginDocument ((payload.fieldStr? "access_token").getD "")
+    ((payload.fieldStr? "refresh_token").getD "") (formatEpochIso8601Utc expiresSec.toUInt64)
   if let .error _ ← ensurePrivateDir0700 home then return .error "antigravity_login_unavailable"
   let file := home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
   if let .error _ ← writeAtomicPrivate0600 file doc.toUTF8 then return .error "antigravity_login_unavailable"
@@ -1798,6 +1799,18 @@ def antigravityRelayParkSecs? (status : Nat) (rpc body : String) : Option UInt64
     | .error _ => none
   else none
 
+/-- How long a failed `agy` turn's error parks its account (`none`: not an account failure).
+    Google disabled it for its terms of service: a day, it fails every turn. Google wants it
+    verified (its login still looks connected): six hours. Out of quota: until the reset it
+    names, else an hour. One rule for node turns (`settleAntigravityQuotaFailover`) and turns on
+    the user's computer (`POST /api/control/missions/:id/antigravity-outcome`). -/
+def antigravityFailureParkSecs? (errText : String) : Option UInt64 :=
+  if OrbBin.ClaudeControl.isAntigravityTosBan errText then some 86400
+  else if OrbBin.ClaudeControl.isAntigravityVerificationError errText then some 21600
+  else if OrbBin.ClaudeControl.isAntigravityQuotaError errText then
+    some ((OrbBin.ClaudeControl.parseAntigravityQuotaResetSecs? errText).getD 3600)
+  else none
+
 /-- Maximum automatic Antigravity account quota failovers per user turn. -/
 def maxAntigravityQuotaFailovers : Nat := 3
 
@@ -1815,18 +1828,9 @@ def settleAntigravityQuotaFailover
     (errText? : Option String)
     (agyAcctId? agyOauthFile? : Option String) : IO (Option (String × String)) := do
   let some errText := errText? | return none
-  -- An account Google wants verified is as unusable as an exhausted one, but the node login
-  -- still looks connected. Park it the same way, for six hours, so the next turn takes another
-  -- account instead of failing on this one again.
-  -- An account Google disabled for its terms of service fails every turn: park it for a day.
+  let some resetSecs := antigravityFailureParkSecs? errText | return none
   let banned := OrbBin.ClaudeControl.isAntigravityTosBan errText
   let needsVerification := !banned && OrbBin.ClaudeControl.isAntigravityVerificationError errText
-  unless banned || needsVerification || OrbBin.ClaudeControl.isAntigravityQuotaError errText do
-    return none
-  let resetSecs :=
-    if banned then 86400
-    else if needsVerification then 21600
-    else (OrbBin.ClaudeControl.parseAntigravityQuotaResetSecs? errText).getD 3600
   let resetAt := nowSec + resetSecs
   recordAntigravityQuotaExhaustion hub? agyAcctId? agyOauthFile? nowSec resetAt
   let hydrated ← loadHydratedProviders store coreWorkDir

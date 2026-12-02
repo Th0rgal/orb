@@ -607,5 +607,8 @@ def main (args : List String) : IO UInt32 := do
       OrbBin.PosixExt.installTermTrap
       let stRef ← IO.mkRef initState
       ensurePersistedBindingsLoaded stRef
+      -- No turn runs yet: an Antigravity login lent by Core and still on disk was left by a turn
+      -- that did not end cleanly.
+      sweepAntigravityLogins s!"{orbStateDir}/core-accounts"
       ensurePersistedOriginsLoaded stRef
       acceptMuxLoop stRef rpcFd (#[proxyFd] ++ shardFds) parentPid? 0
