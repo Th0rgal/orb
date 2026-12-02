@@ -42,7 +42,7 @@ beforeEach(() => {
       keys.push(created);
       return response({ ...created, key: "test-only-created-secret" });
     }
-    if (path === "/api/proxy-keys") return failList ? response("Unavailable", 503) : response([...keys]);
+    if (path === "/api/proxy-keys") return failList ? response("Unavailable", 503) : response({ keys: [...keys] });
     throw Error(path);
   }));
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } });

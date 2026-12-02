@@ -23,7 +23,7 @@ test("manages proxy keys in Routing and fits narrow settings", async ({ page }) 
       keys.push(key);
       return route.fulfill({ json: { ...key, key: "test-only-created-secret" } });
     }
-    return route.fulfill({ json: path === "/api/proxy-keys" ? keys : [] });
+    return route.fulfill({ json: path === "/api/proxy-keys" ? { keys } : [] });
   });
   await page.goto("/tests/routing-perf.html");
   // This lightweight fixture omits the title bar; keep main in the app's content row.

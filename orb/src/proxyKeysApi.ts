@@ -22,7 +22,11 @@ export interface ProxyApiKeyCleanupResult {
 }
 
 const root = "/api/proxy-keys";
-export const listProxyApiKeys = () => api<ProxyApiKeySummary[]>(root);
+export const listProxyApiKeys = async (): Promise<ProxyApiKeySummary[]> => {
+  const raw = await api<ProxyApiKeySummary[] | { keys?: ProxyApiKeySummary[] }>(root);
+  if (Array.isArray(raw)) return raw;
+  return Array.isArray(raw?.keys) ? raw.keys : [];
+};
 export const createProxyApiKey = (name: string) => api<ProxyApiKeyCreated>(root, {
   method: "POST",
   headers: { "Content-Type": "application/json" },

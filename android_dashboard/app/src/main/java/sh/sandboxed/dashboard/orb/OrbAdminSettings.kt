@@ -1000,7 +1000,9 @@ fun OrbProxyKeysSettingsPage(core: OrbCore, onBack: () -> Unit) {
 
     suspend fun load() {
         try {
-            keys = OrbJSON.dictList(core.request("/api/proxy-keys")).map { OrbRow(it) }
+            val raw = core.request("/api/proxy-keys")
+            val list = OrbJSON.dictList(raw).ifEmpty { OrbJSON.dictList(OrbJSON.dict(raw)?.get("keys")) }
+            keys = list.map { OrbRow(it) }
             error = null
         } catch (e: CancellationException) {
             throw e
