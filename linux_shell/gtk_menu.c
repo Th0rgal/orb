@@ -132,7 +132,7 @@ gboolean orb_sel_click(GtkWidget *list, GtkWidget *row, gboolean extend) {
         for (GList *l = rows; l; l = l->next) if (gtk_widget_get_visible(l->data) && selectable(l->data)) { const char *r = row_id(l->data); if (!anc && gtk_style_context_has_class(gtk_widget_get_style_context(l->data), "orb-selected")) anc = r; if (anc && !g_strcmp0(r, anc)) has_anc = TRUE; }
         if (has_anc) { g_hash_table_remove_all(sel);
             for (GList *l = rows; l; l = l->next) if (gtk_widget_get_visible(l->data) && selectable(l->data)) { const char *r = row_id(l->data); int e = r && (!strcmp(r, anc) || !strcmp(r, id)); if (e || in) g_hash_table_add(sel, g_strdup(r)); if (e && strcmp(anc, id)) in = !in; }
-            if (!sel_anchor) sel_anchor = g_strdup(anc); return g_list_free(rows), orb_sel_sync(list), TRUE; }
+            if (!sel_anchor) { sel_anchor = g_strdup(anc); } return g_list_free(rows), orb_sel_sync(list), TRUE; }
         g_list_free(rows);
     }
     if (!g_hash_table_remove(sel, id)) g_hash_table_add(sel, g_strdup(id));
