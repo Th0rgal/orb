@@ -810,11 +810,12 @@ private def recordAtlasSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
         callVoid dev.fns.cmdCopyBufferToImage2 cb info.toUInt64
     let _ ← callRes dev.fns.endCommandBuffer cb
     let sr ← submitAndWaitSync dev cb fence
-    if sr != VK_SUCCESS then return .error s!"atlas chunk upload failed ({sr})"
+    -- `cb` is recording again whatever happened, as `recordInstancedScene`'s error path expects.
     let _ ← callRes dev.fns.resetCommandBuffer cb 0
     withArena fun a => do
       let bi ← a.write encCommandBufferBeginInfo
       let _ ← callRes dev.fns.beginCommandBuffer cb bi.toUInt64
+    if sr != VK_SUCCESS then return .error s!"atlas chunk upload failed ({sr})"
     cmdTransitionImage dev cb p.atlasImage.image
       VK_PIPELINE_STAGE_2_TRANSFER_BIT VK_ACCESS_2_TRANSFER_WRITE_BIT
       VK_PIPELINE_STAGE_2_TRANSFER_BIT VK_ACCESS_2_TRANSFER_WRITE_BIT
@@ -975,11 +976,12 @@ private def recordImageSync (dev : VkDeviceCtx) (p : VkInstancedPipeline) (cb fe
     -- still read it, so run them before overwriting it.
     let _ ← callRes dev.fns.endCommandBuffer cb
     let sr ← submitAndWaitSync dev cb fence
-    if sr != VK_SUCCESS then return (out, .error s!"image upload flush failed ({sr})")
+    -- `cb` is recording again whatever happened, as `recordInstancedScene`'s error path expects.
     let _ ← callRes dev.fns.resetCommandBuffer cb 0
     withArena fun a => do
       let bi ← a.write encCommandBufferBeginInfo
       let _ ← callRes dev.fns.beginCommandBuffer cb bi.toUInt64
+    if sr != VK_SUCCESS then return (out, .error s!"image upload flush failed ({sr})")
     let sh := min stripMaxH (img.height - y)
     LeanUI.FFI.vkCopyRect stag.mappedPtr stag.size.toUSize img.rgba (y * rowBytes).toUSize
       rowBytes.toUSize rowBytes.toUSize sh.toUSize
@@ -1046,9 +1048,12 @@ def recordInstancedScene (dev : VkDeviceCtx) (p : VkInstancedPipeline) (slotIdx 
     (atlas : Text.GlyphAtlasCache) (scene : Scene) (forceAtlasReset : Bool := false)
     (images : ImageStore := #[]) :
     IO (VkInstancedPipeline × Except String (Nat × Nat × Nat)) := do
-  -- Every fallible step below comes before rendering starts. On failure, the commands recorded so
-  -- far (uploads, the image's queue-family barriers) are submitted and waited for, so the returned
-  -- pipeline's state is what the GPU did; `cb` is left begun and empty for the caller.
+  -- Every fallible step below comes before rendering starts, and leaves `cb` recording (the upload
+  -- flushes re-begin it even when their submit fails). On failure, the commands recorded so far
+  -- (uploads, the image's queue-family barriers) are submitted and waited for, so the returned
+  -- pipeline's state is what the GPU did; `cb` is left begun and empty for the caller. After a
+  -- failed submit (device loss, out of memory) the pipeline is only fit for destruction, which is
+  -- what both callers do (CPU fallback; the readback's owners destroy it).
   let fail (q : VkInstancedPipeline) (e : String) :
       IO (VkInstancedPipeline × Except String (Nat × Nat × Nat)) := do
     let _ ← callRes dev.fns.endCommandBuffer cb
