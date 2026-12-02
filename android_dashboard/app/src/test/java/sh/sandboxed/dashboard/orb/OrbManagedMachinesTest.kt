@@ -307,16 +307,15 @@ class OrbManagedMachinesTest {
         assertEquals(listOf(true, true, true, false, false, false), r.providers.map { it.configured })
         assertEquals(listOf(true, false, false, false, false, false), r.providers.map { OrbManagedMachines.isProviderEnabled(it) })
         assertEquals(listOf(true, false, false, false, false, false), r.providers.map { OrbManagedMachines.isProviderUsable(it) })
-        assertEquals(100, r.providers[0].maxConcurrent)
         assertEquals("degraded", r.providers[1].availability?.status)
         assertEquals("pool_memory", r.providers[1].availability?.reason)
-        assertEquals("Configured · Bitwarden ••••1234 · up to 100 VMs", OrbManagedMachines.providerStatusLine(r.providers[0]))
-        assertEquals("Skipped for your missions · Settings ••••9012 · proj ws-evm-fast", OrbManagedMachines.providerStatusLine(r.providers[1]))
+        assertEquals("Configured · Bitwarden ••••1234", OrbManagedMachines.providerStatusLine(r.providers[0]))
+        assertEquals("Skipped for your missions · Settings ••••9012", OrbManagedMachines.providerStatusLine(r.providers[1]))
         assertEquals(
-            "Configured · At capacity · Settings ••••9012 · proj ws-evm-fast",
+            "Configured · At capacity · Settings ••••9012",
             OrbManagedMachines.providerStatusLine(r.providers[1].copy(userEnabled = true, effectiveEnabled = true, availability = r.providers[1].availability?.copy(status = "saturated")))
         )
-        assertEquals("Skipped for your missions · Settings ••••5678 · fsn1", OrbManagedMachines.providerStatusLine(r.providers[2]))
+        assertEquals("Skipped for your missions · Settings ••••5678", OrbManagedMachines.providerStatusLine(r.providers[2]))
         assertEquals("Disabled · Not configured", OrbManagedMachines.providerStatusLine(r.providers[3]))
         assertEquals("Disabled · Not configured", OrbManagedMachines.providerStatusLine(r.providers[4]))
         assertEquals("Disabled · Not configured", OrbManagedMachines.providerStatusLine(r.providers[5]))

@@ -133,6 +133,7 @@ Google's answers pass through Core, so Core parks the account there
 | `429` naming the account quota or its reset | until the reset; one hour when unstated |
 | `429` without either (a short rate limit `agy` retries) | none |
 | Verification needed: `loadCodeAssist` with only ineligible tiers, or a refusal saying so | six hours, as in #2342 |
+| Account disabled for Google's terms of service (`TOS_VIOLATION`, or agy's "disabled in this account for violation of Terms of Service") | a day; a failed node or Core turn on it also fails over to another account |
 
 The next turn's grant then goes to the next usable account. A refusal is
 `409` with an `error` code and a `message` that `orb-locald` shows as the

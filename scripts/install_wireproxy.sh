@@ -9,7 +9,7 @@ case "$(uname -m)" in
 esac
 stage=$(mktemp -d "$dest/.wireproxy.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-curl -fsSL --retry 3 "https://github.com/whyvl/wireproxy/releases/download/v1.1.3/wireproxy_linux_${arch}.tar.gz" -o "$stage/archive"
+curl -fsSL --retry 5 --retry-all-errors "https://github.com/whyvl/wireproxy/releases/download/v1.1.3/wireproxy_linux_${arch}.tar.gz" -o "$stage/archive"
 echo "$sha  $stage/archive" | sha256sum -c -
 tar --no-same-owner -xzf "$stage/archive" -C "$stage" wireproxy
 chmod 0755 "$stage/wireproxy"

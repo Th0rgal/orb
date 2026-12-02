@@ -131,7 +131,6 @@
       "display_name": "boat.dev",
       "enabled": true,
       "key_hint": "••••1234",
-      "max_concurrent": 100,
       "provider": "boat",
       "sizes": [
         {
@@ -189,7 +188,6 @@
       "display_name": "lean.ci",
       "enabled": true,
       "key_hint": "••••9012",
-      "project_id": "ws-evm-fast",
       "provider": "leanci",
       "sizes": [
         {
@@ -260,7 +258,6 @@
       "enabled": true,
       "key_hint": "••••5678",
       "provider": "hetzner",
-      "region": "fsn1",
       "sizes": [
         {
           "arch": "x86_64",

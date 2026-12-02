@@ -82,9 +82,6 @@ data class ManagedProviderInfo(
     val effectiveEnabled: Boolean = globallyEnabled && userEnabled,
     val credentialSource: String? = null,
     val keyHint: String? = null,
-    val region: String? = null,
-    val projectId: String? = null,
-    val maxConcurrent: Int? = null,
     val availability: ManagedProviderAvailability? = null,
     val supportsExtend: Boolean? = null
 )
@@ -185,9 +182,6 @@ object OrbManagedMachines {
             effectiveEnabled = effectiveEnabled,
             credentialSource = OrbJSON.str(d, "credential_source"),
             keyHint = OrbJSON.str(d, "key_hint"),
-            region = OrbJSON.str(d, "region"),
-            projectId = OrbJSON.str(d, "project_id"),
-            maxConcurrent = OrbJSON.int(d, "max_concurrent"),
             availability = parseAvailability(d["availability"])
         )
     }
@@ -469,10 +463,7 @@ object OrbManagedMachines {
         return listOf(
             statusLabel,
             avail,
-            cred,
-            p.region.orEmpty(),
-            if (!p.projectId.isNullOrEmpty()) "proj ${p.projectId}" else "",
-            if ((p.maxConcurrent ?: 0) > 0) "up to ${p.maxConcurrent} VMs" else ""
+            cred
         ).filter { it.isNotEmpty() }.joinToString(" · ")
     }
 

@@ -627,7 +627,15 @@ private def silentProviderLossTests (root : String) : IO Unit := do
     closeManagedComputeStore mc
     closeCoreStore core
 
+def dispatchRefusalTests : IO Unit := do
+  check (managedDispatchRefusal? "m1" 0 == none && managedDispatchRefusal? "m1" 1 == none)
+    "provisioning and ready managed machines accept turns"
+  check (managedDispatchRefusal? "m1" 2 == some "managed_machine_stopped:m1" &&
+    managedDispatchRefusal? "m1" 3 == some "managed_machine_destroyed:m1")
+    "a stopped or provider-deleted machine refuses a turn before the launch intent"
+
 def run (root : String) : IO Unit := do
+  dispatchRefusalTests
   silentProviderLossTests root
   expiredResumeTests root
   provisioningArchiveTests root

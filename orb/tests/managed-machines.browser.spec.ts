@@ -15,7 +15,7 @@ const view = (o: Record<string, unknown>) => ({ provider: "boat", provider_id: "
 type Opts = { unlimited?: boolean; managed?: "404" | "disabled"; createError?: unknown; holdCreate?: boolean; holdDelete?: boolean; settings?: boolean | "404"; theme?: "dark" | "light"; spend?: unknown[]; stopped?: boolean; withProviders?: boolean; largeFleet?: boolean };
 async function mock(page: Page, opts: Opts = {}) {
   const providers = (opts.withProviders || opts.largeFleet) ? [
-    { provider: "boat", display_name: "boat.dev", configured: true, enabled: true, credential_source: "bitwarden", key_hint: "••••1234", max_concurrent: 100, supports_snapshots: true, supports_free_stop: true, sizes },
+    { provider: "boat", display_name: "boat.dev", configured: true, enabled: true, credential_source: "bitwarden", key_hint: "••••1234", supports_snapshots: true, supports_free_stop: true, sizes },
     { provider: "hetzner", display_name: "Hetzner Cloud", configured: !!opts.largeFleet, enabled: true, supports_snapshots: false, supports_free_stop: false, sizes: [{ size: "cpx32", cpu: 4, ram_gb: 8, disk_gb: 160, usd_per_hour: 0.062 }] },
     { provider: "vastai", display_name: "Vast.ai", configured: false, enabled: true, supports_snapshots: false, supports_free_stop: false, sizes: [{ size: "rtx4090", cpu: 16, ram_gb: 64, disk_gb: 120, usd_per_hour: 0.45, gpu: "RTX 4090" }] },
     { provider: "scaleway", display_name: "Scaleway", configured: false, enabled: false, supports_snapshots: false, supports_free_stop: false, sizes: [{ size: "PRO2-S", cpu: 4, ram_gb: 16, disk_gb: 80, usd_per_hour: 0.088 }] },
@@ -84,12 +84,6 @@ async function mock(page: Page, opts: Opts = {}) {
           delete pr.credential_source;
           delete pr.key_hint;
         }
-      }
-      if (typeof body.region === "string") pr.region = body.region || undefined;
-      if (typeof body.project_id === "string") pr.project_id = body.project_id || undefined;
-      if ("max_concurrent" in body) {
-        if (body.max_concurrent == null) delete pr.max_concurrent;
-        else pr.max_concurrent = body.max_concurrent;
       }
       return route.fulfill({ json: pr });
     }
@@ -453,16 +447,17 @@ test("machine providers can be configured and toggled in Machines and Settings",
   await openMachines(page);
   const card = page.getByRole("region", { name: "Machine providers" });
   await expect(card.locator(".managed-provider-row")).toHaveCount(4);
-  await expect(card.locator(".managed-provider-row[data-provider=boat]")).toContainText("Configured · Bitwarden ••••1234 · up to 100 VMs");
+  await expect(card.locator(".managed-provider-row[data-provider=boat]")).toContainText("Configured · Bitwarden ••••1234");
   await expect(card.locator(".managed-provider-row[data-provider=hetzner]")).toContainText("Not configured");
   await expect(card.locator(".managed-provider-row[data-provider=scaleway]")).toContainText("Disabled · Not configured");
 
-  // Configure Hetzner Cloud with an API key, concurrency ceiling, and default location.
+  // Configure Hetzner Cloud with an API key: the only setting Core stores, so the
+  // dialog offers no field it would drop.
   await card.getByRole("button", { name: "Configure Hetzner Cloud" }).click();
   const cfg = page.getByRole("dialog", { name: "Configure Hetzner Cloud" });
   await cfg.getByLabel("Hetzner Cloud API key").fill("hz-live-token-9876");
-  await cfg.getByLabel("Max concurrent VMs").fill("25");
-  await cfg.getByLabel("Default location").fill("hel1");
+  await expect(cfg.getByLabel("Max concurrent VMs")).toHaveCount(0);
+  await expect(cfg.getByLabel("Default location")).toHaveCount(0);
   await cfg.getByRole("button", { name: "Save" }).click();
   await expect(cfg).toHaveCount(0);
   await expect(card.locator(".managed-provider-row[data-provider=hetzner]")).toContainText("Skipped for your missions");
@@ -470,7 +465,7 @@ test("machine providers can be configured and toggled in Machines and Settings",
   await expect(personalSwitch).toHaveAttribute("aria-checked", "false");
   await expect(card.getByRole("switch", { name: "Enable Hetzner Cloud globally" })).toHaveAttribute("aria-checked", "true");
   await personalSwitch.click();
-  await expect(card.locator(".managed-provider-row[data-provider=hetzner]")).toContainText("Configured · Settings ••••9876 · hel1 · up to 25 VMs");
+  await expect(card.locator(".managed-provider-row[data-provider=hetzner]")).toContainText("Configured · Settings ••••9876");
   expect(state.calls).toContain('PUT /api/managed-machines/providers/hetzner/preference {"enabled":true}');
   await expect(page.getByRole("heading", { name: "Managed cloud" })).toBeVisible();
 

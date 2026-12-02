@@ -1777,7 +1777,8 @@ def settleTransientTurnFailure
     call (`Control.handleNativeAntigravity`, the path of local missions on Core accounts), or
     `none` to leave it in rotation. Out of quota (`429` naming the account quota or when it
     resets): until the reset, one hour when unstated. A plain `429` is a short rate limit the
-    CLI retries itself, so it parks nothing. Google wants the account verified (a `loadCodeAssist`
+    CLI retries itself, so it parks nothing. Google disabled the account for its terms of service
+    (`ClaudeControl.isAntigravityTosBan`): a day. Google wants the account verified (a `loadCodeAssist`
     answer with only ineligible tiers, or a refusal saying so): six hours, as for a failed turn
     (`settleAntigravityQuotaFailover`). The park is the same `cli_quota_429` marker, so the next
     choice (`chooseAntigravityAccount?`) passes the account over. -/
@@ -1789,6 +1790,7 @@ def antigravityRelayParkSecs? (status : Nat) (rpc body : String) : Option UInt64
     | none =>
       if lower.contains "individual quota reached" || lower.contains "quota_exhausted" then some 3600
       else none
+  else if OrbBin.ClaudeControl.isAntigravityTosBan body then some 86400
   else if OrbBin.ClaudeControl.isAntigravityVerificationError body then some 21600
   else if rpc == "loadCodeAssist" && status / 100 == 2 then
     match OrbBin.Json.parse body with
@@ -1816,11 +1818,14 @@ def settleAntigravityQuotaFailover
   -- An account Google wants verified is as unusable as an exhausted one, but the node login
   -- still looks connected. Park it the same way, for six hours, so the next turn takes another
   -- account instead of failing on this one again.
-  let needsVerification := OrbBin.ClaudeControl.isAntigravityVerificationError errText
-  unless needsVerification || OrbBin.ClaudeControl.isAntigravityQuotaError errText do
+  -- An account Google disabled for its terms of service fails every turn: park it for a day.
+  let banned := OrbBin.ClaudeControl.isAntigravityTosBan errText
+  let needsVerification := !banned && OrbBin.ClaudeControl.isAntigravityVerificationError errText
+  unless banned || needsVerification || OrbBin.ClaudeControl.isAntigravityQuotaError errText do
     return none
   let resetSecs :=
-    if needsVerification then 21600
+    if banned then 86400
+    else if needsVerification then 21600
     else (OrbBin.ClaudeControl.parseAntigravityQuotaResetSecs? errText).getD 3600
   let resetAt := nowSec + resetSecs
   recordAntigravityQuotaExhaustion hub? agyAcctId? agyOauthFile? nowSec resetAt
@@ -1850,12 +1855,15 @@ def settleAntigravityQuotaFailover
       ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
        "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time',?4,?5,?1,'','antigravity-quota-failover','','',1,?6,?6 FROM missions WHERE id=?2;")
       #[cid, missionId, s!"{nowSec + backoffSec}", s!"antigravity_quota_failover:{prior + 1}",
-        (if needsVerification then "Your previous Antigravity turn used an account that Google wants verified and was switched to another Antigravity account. Continue the task from where you left off."
+        (if banned then "Your previous Antigravity turn used an account that Google has disabled and was switched to another Antigravity account. Continue the task from where you left off."
+         else if needsVerification then "Your previous Antigravity turn used an account that Google wants verified and was switched to another Antigravity account. Continue the task from where you left off."
          else "Your previous Antigravity turn hit an account quota limit and was switched to another Antigravity account. Continue the task from where you left off."), nowIso]
     if armed.isOk then
       emitMissionEventAndBroadcast store broadcastHub? missionId "recovered"
         (renderCompact (.obj #[
-          ("message", .str (if needsVerification
+          ("message", .str (if banned
+            then s!"Google has disabled this Antigravity account (terms of service); failing over to another account ({prior + 1} of {maxAntigravityQuotaFailovers})."
+            else if needsVerification
             then s!"Google asks to verify this Antigravity account; failing over to another account ({prior + 1} of {maxAntigravityQuotaFailovers})."
             else s!"Antigravity account quota exhausted; failing over to another account ({prior + 1} of {maxAntigravityQuotaFailovers}).")),
           ("reason", .str "antigravity_quota_failover"),
@@ -3080,6 +3088,8 @@ partial def submitRemoteMissionTurn
         | return .error s!"unknown remote node `{effTarget}`"
       let some mid ← resolveManagedMachineId? mc effTarget
         | return .error s!"unknown remote node `{effTarget}`"
+      if let some (_, slice) ← getManagedMachine? mc mid then
+        if let some refusal := managedDispatchRefusal? mid slice.phaseCode then return .error refusal
       let some (nid, ntok) ← getManagedNodeAuth? mc mid
         | return .error s!"managed node `{mid}` has no enrolled token"
       pure (nid, ntok)

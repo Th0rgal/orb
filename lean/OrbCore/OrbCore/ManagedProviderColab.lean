@@ -54,9 +54,13 @@ def colabAssignTimeoutSecs (candidates : Nat) : Nat := max 60 (min 180 (420 / ma
 
 /-- Total seconds `colab-api` may spend rotating across accounts and candidate
     accelerators before returning a clean error, leaving headroom for worker
-    startup and tunnel health checks inside Core's HTTP read timeout. -/
-def colabTotalTimeoutSecs (candidates : Nat) : Nat :=
-  min 420 (max 210 (candidates * colabAssignTimeoutSecs candidates))
+    startup and tunnel health checks inside Core's HTTP read timeout.
+    The service splits this budget across every usable account times every
+    candidate, so it does not shrink with the candidate count: at 210 s a
+    one-accelerator size gave each of three accounts about 70 s, shorter than
+    a busy T4 assignment, and every account timed out (colab-api log,
+    26 Nov to 1 Dec 2026: `DEADLINE_EXCEEDED after 69s / 68s / 66s`). -/
+def colabTotalTimeoutSecs (_candidates : Nat) : Nat := 420
 
 def colabSpawnBody (spec : SpawnSpec) : Result JVal := do
   let some profile := colabProfile? spec.size | throw { code := "provider_invalid_size" }
