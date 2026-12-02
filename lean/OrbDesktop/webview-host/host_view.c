@@ -82,12 +82,15 @@ static gboolean render_buffer(WPEView *view, WPEBuffer *buffer, const WPERectang
                               GError **error) {
     (void)view; (void)damage; (void)n_damage;
     if (!export_frame(buffer, error)) return FALSE;
-    int slot = 0;
-    for (int i = 0; i < ORB_WV_MAX_HELD; i++) if (!orb_host.held[i].buffer) { slot = i; break; }
-    if (orb_host.held[slot].buffer) orb_view_frame_done(orb_host.held[slot].id); /* LeanUI holds too many */
+    int slot = -1;
+    for (int i = 0; i < ORB_WV_MAX_HELD && slot < 0; i++) if (!orb_host.held[i].buffer) slot = i;
+    if (slot < 0) { /* cannot happen: WebKit renders only after flush_rendered found a free slot */
+        g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "all frame slots held");
+        return FALSE;
+    }
     orb_host.held[slot].buffer = g_object_ref(buffer);
     orb_host.held[slot].id = orb_host.shown_id;
-    orb_host.held[slot].rendered = 0;
+    orb_host.held[slot].shown = orb_host.held[slot].rendered = 0;
     return TRUE;
 }
 
@@ -96,23 +99,36 @@ static int held_slot(uint32_t id) {
     return -1;
 }
 
-/* LeanUI took the frame: WebKit may render the next one (into another buffer). */
+/* Lets WebKit render the next frame (into another buffer) for each frame LeanUI took, while a slot
+ * is free for it. */
+static void flush_rendered(void) {
+    int used = 0;
+    for (int i = 0; i < ORB_WV_MAX_HELD; i++) used += orb_host.held[i].buffer != NULL;
+    for (int i = 0; i < ORB_WV_MAX_HELD && used < ORB_WV_MAX_HELD; i++) {
+        if (!orb_host.held[i].buffer || !orb_host.held[i].shown || orb_host.held[i].rendered) continue;
+        orb_host.held[i].rendered = 1;
+        wpe_view_buffer_rendered(orb_host.view, orb_host.held[i].buffer);
+    }
+}
+
+/* LeanUI took the frame. */
 void orb_view_frame_shown(uint32_t id) {
     int i = held_slot(id);
-    if (i < 0 || orb_host.held[i].rendered) return;
-    orb_host.held[i].rendered = 1;
-    wpe_view_buffer_rendered(orb_host.view, orb_host.held[i].buffer);
+    if (i < 0) return;
+    orb_host.held[i].shown = 1;
+    flush_rendered();
 }
 
 /* LeanUI no longer reads the frame (its copy is made, or its GPU stopped sampling the DMA-BUF). */
 void orb_view_frame_done(uint32_t id) {
     int i = held_slot(id);
     if (i < 0) return;
-    orb_view_frame_shown(id);
     WPEBuffer *b = orb_host.held[i].buffer;
+    if (!orb_host.held[i].rendered) wpe_view_buffer_rendered(orb_host.view, b); /* WebKit's order */
     orb_host.held[i].buffer = NULL;
     wpe_view_buffer_released(orb_host.view, b);
     g_object_unref(b);
+    flush_rendered(); /* a slot is free again */
 }
 
 static void on_message(WebKitUserContentManager *m, JSCValue *value, gpointer data) {

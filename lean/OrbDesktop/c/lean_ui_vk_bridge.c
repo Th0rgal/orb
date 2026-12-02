@@ -6,6 +6,7 @@
  */
 #define _GNU_SOURCE
 #include "lean_ui.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
@@ -154,9 +155,16 @@ lean_obj_res lean_ui_memfd_from_bytes(b_lean_obj_arg bytes, lean_obj_arg w) {
 
 /* Premultiplied RGBA copy of a single-plane LINEAR 32-bit DMA-BUF (B,G,R,A bytes when `bgr`),
  * alpha forced to 255 when `opaque`: the path for a buffer Vulkan cannot import as-is. The
- * DMA_BUF_IOCTL_SYNC brackets keep CPU reads coherent (they fail harmlessly on a memfd). */
+ * DMA_BUF_IOCTL_SYNC brackets wait for the producer and keep CPU reads coherent; a memfd (the
+ * self-test's stand-in) has no such ioctl (ENOTTY) and needs none. */
 struct leanui_dma_buf_sync { uint64_t flags; };
 #define LEANUI_DMA_BUF_IOCTL_SYNC _IOW('b', 0, struct leanui_dma_buf_sync)
+static int dmabuf_sync(int fd, uint64_t flags) {
+  struct leanui_dma_buf_sync s = {flags};
+  int r;
+  do r = ioctl(fd, LEANUI_DMA_BUF_IOCTL_SYNC, &s); while (r < 0 && (errno == EINTR || errno == EAGAIN));
+  return r < 0 && errno != ENOTTY ? -1 : 0;
+}
 lean_obj_res lean_ui_dmabuf_read_linear(uint32_t fd, uint32_t offset, uint32_t stride, uint32_t width,
                                         uint32_t height, uint8_t bgr, uint8_t opaque, lean_obj_arg w) {
   (void)w;
@@ -167,8 +175,10 @@ lean_obj_res lean_ui_dmabuf_read_linear(uint32_t fd, uint32_t offset, uint32_t s
   if (size < 0 || (uint64_t)size < map_len) return vk_io_err("lean_ui_dmabuf_read_linear: buffer too small");
   const uint8_t *src = mmap(NULL, map_len, PROT_READ, MAP_SHARED, (int)fd, 0);
   if (src == MAP_FAILED) return vk_io_err("lean_ui_dmabuf_read_linear: mmap failed");
-  struct leanui_dma_buf_sync sync = {1 /* READ | START */};
-  (void)ioctl((int)fd, LEANUI_DMA_BUF_IOCTL_SYNC, &sync);
+  if (dmabuf_sync((int)fd, 1 /* READ | START */) < 0) {
+    munmap((void *)src, map_len);
+    return vk_io_err("lean_ui_dmabuf_read_linear: DMA_BUF_IOCTL_SYNC start failed");
+  }
   lean_obj_res out = lean_alloc_sarray(1, row * height, row * height);
   uint8_t *d = lean_sarray_cptr(out);
   for (uint32_t y = 0; y < height; y++) {
@@ -177,8 +187,11 @@ lean_obj_res lean_ui_dmabuf_read_linear(uint32_t fd, uint32_t offset, uint32_t s
       d[0] = s[bgr ? 2 : 0], d[1] = s[1], d[2] = s[bgr ? 0 : 2], d[3] = opaque ? 255 : s[3];
     }
   }
-  sync.flags = 1 | 4; /* READ | END */
-  (void)ioctl((int)fd, LEANUI_DMA_BUF_IOCTL_SYNC, &sync);
+  int end = dmabuf_sync((int)fd, 1 | 4 /* READ | END */);
   munmap((void *)src, map_len);
+  if (end < 0) {
+    lean_dec_ref(out);
+    return vk_io_err("lean_ui_dmabuf_read_linear: DMA_BUF_IOCTL_SYNC end failed");
+  }
   return lean_io_result_mk_ok(out);
 }

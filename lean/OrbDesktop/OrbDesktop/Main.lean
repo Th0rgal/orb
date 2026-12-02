@@ -1149,11 +1149,12 @@ def renderAll36GpuReadback (width height : Nat) (gpuMode : Vulkan.GpuModeRequest
               | .ok (rb', px) => rbRef.set rb'; pure px
             else
               match ← Vk.renderOffscreenInstanced curRb bw bh clearColor atlas scene true with
-              | .error e =>
+              | (rb', .error e) =>
+                rbRef.set rb'
                 Runtime.shutdownRuntime rt0
                 IO.eprintln s!"gpu-readback(instanced) failed: {e}"
                 return 1
-              | .ok (rb', px) => rbRef.set rb'; pure px
+              | (rb', .ok px) => rbRef.set rb'; pure px
           Runtime.shutdownRuntime rt0
           let fpath := outDir / scr.goldenFileName isDark sc
           IO.FS.writeBinFile fpath (Vulkan.encodeRGBA8ToPNG bw bh pixels)
@@ -1187,7 +1188,9 @@ def renderAllPrimsFixture (useGpu : Bool) (gpuMode : Vulkan.GpuModeRequest)
         let (cpuFb, _) := Vulkan.rasterizeScene w h clearColor atlas scene
         Vk.renderOffscreenPresent curRb w h cpuFb
       else
-        Vk.renderOffscreenInstanced curRb w h clearColor atlas scene true
+        let (rb', r) ← Vk.renderOffscreenInstanced curRb w h clearColor atlas scene true
+        rbRef.set rb'
+        pure (r.map (rb', ·))
     match res with
     | .error e => IO.eprintln s!"gpu-readback-all-prims render failed: {e}"; return 1
     | .ok (rb', px) =>
@@ -1683,10 +1686,11 @@ def imageTextureSelfTest : IO Unit := do
           ("partial coverage at the largest radius", atlas, maxRadiusEdge, #[mkImage 1 1 1 0]),
           ("circle cap at an inexact float32 square", atlas, circleCap, #[mkImage 1 1 1 0])] do
         let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 ac sc imgs
-        match ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 ac sc (images := imgs) with
+        let (rb', res) ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 ac sc (images := imgs)
+        rbRef.set rb'
+        match res with
         | .error e => throw (IO.userError s!"image texture: GPU readback failed ({label}): {e}")
-        | .ok (rb', gpuFb) =>
-          rbRef.set rb'
+        | .ok gpuFb =>
           let mut maxD := 0
           for i in [:min cpuFb.size gpuFb.size] do
             let x := (cpuFb.get! i).toNat
@@ -1723,10 +1727,11 @@ def imageTextureSelfTest : IO Unit := do
               { width := 64, height := 48, rgba := ByteArray.empty, generation := ref.generation, dmabuf := some dmabuf }
             let sc := scene ref.generation
             let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 atlas sc #[ref]
-            match ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 atlas sc (images := #[dm]) with
+            let (rb', res) ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 atlas sc (images := #[dm])
+            rbRef.set rb'
+            match res with
             | .error e => throw (IO.userError s!"image texture: DMA-BUF render failed ({label}): {e}")
-            | .ok (rb', gpuFb) =>
-              rbRef.set rb'
+            | .ok gpuFb =>
               check (cpuFb == gpuFb) s!"DMA-BUF {label} differs from the CPU frame"
           finally
             FFI.fdClose fd
@@ -1894,10 +1899,11 @@ def windowEffectsSelfTest : IO Unit := do
       for withModal in [false, true] do
         let (bw, bh, ac, prims) ← buildScene (mkState true 120 24) 640 420 withModal
         let (cpuFb, _) := Vulkan.rasterizeScene bw bh 0 ac prims
-        match ← Vk.renderOffscreenInstanced (← rbRef.get) bw bh 0 ac prims true with
+        let (rb', res) ← Vk.renderOffscreenInstanced (← rbRef.get) bw bh 0 ac prims true
+        rbRef.set rb'
+        match res with
         | .error e => throw (IO.userError s!"GPU readback failed (modal={withModal}): {e}")
-        | .ok (rb', gpuFb) =>
-          rbRef.set rb'
+        | .ok gpuFb =>
           let mut maxD := 0
           for i in [:min cpuFb.size gpuFb.size] do
             let x := (cpuFb.get! i).toNat

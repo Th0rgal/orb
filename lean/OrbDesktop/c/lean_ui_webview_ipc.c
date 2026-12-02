@@ -131,12 +131,9 @@ int lean_ui_wvh_take_frame(LeanUiWvHost *h, uint8_t **rgba, size_t *cap, uint32_
 
 int lean_ui_wvh_take_dmabuf(LeanUiWvHost *h, LeanUiWvFrame *out) {
     if (!h || h->pending.type != ORB_WV_FRAME_DMABUF) return 0;
-    LeanUiWvFrame *slot = &h->held[0];
-    for (int i = 0; i < ORB_WV_MAX_HELD; i++) {
-        if (!h->held[i].type) { slot = &h->held[i]; break; }
-        if (h->held[i].dmabuf.id < slot->dmabuf.id) slot = &h->held[i];
-    }
-    lean_ui_wvh_release(h, slot); /* no-op for a free slot */
+    LeanUiWvFrame *slot = NULL;
+    for (int i = 0; i < ORB_WV_MAX_HELD && !slot; i++) if (!h->held[i].type) slot = &h->held[i];
+    if (!slot) return 0; /* the host holds its slots for us, so it cannot send more than we keep */
     *slot = h->pending;
     memset(&h->pending, 0, sizeof h->pending);
     lean_ui_wvh_send(h, ORB_WV_FRAME_SHOWN, &slot->dmabuf.id, 4, NULL, 0);

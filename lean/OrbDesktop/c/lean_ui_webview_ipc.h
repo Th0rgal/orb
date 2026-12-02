@@ -43,8 +43,8 @@ int lean_ui_wvh_pump(LeanUiWvHost *h, int timeout_ms, LeanUiWvMsgFn on_msg, void
 int lean_ui_wvh_take_frame(LeanUiWvHost *h, uint8_t **rgba, size_t *cap, uint32_t *w, uint32_t *ht);
 /* Takes the newest unread DMA-BUF frame and tells the host (ORB_WV_FRAME_SHOWN), so WebKit renders
  * the next one into another buffer: *out gets its description and fds, owned by `h` and valid until
- * lean_ui_wvh_release_id(dmabuf.id) or close. Holding more than ORB_WV_MAX_HELD frames releases the
- * oldest. Returns 1 for a new frame, 0 for none. */
+ * lean_ui_wvh_release_id(dmabuf.id) or close. Returns 1 for a new frame, 0 for none (or while
+ * ORB_WV_MAX_HELD frames are held: the host waits for a release before WebKit renders more). */
 int lean_ui_wvh_take_dmabuf(LeanUiWvHost *h, LeanUiWvFrame *out);
 /* Releases a taken DMA-BUF frame once nothing samples it any more (no-op for an unknown id). */
 void lean_ui_wvh_release_id(LeanUiWvHost *h, uint32_t id);

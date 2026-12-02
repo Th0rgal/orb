@@ -11,9 +11,10 @@ typedef struct {
     GMainLoop *loop;
     WebKitWebView *web;
     WPEView *view;
-    /* Frames sent to LeanUI and not yet released: `rendered` once LeanUI took them (FRAME_SHOWN, or
-     * FRAME_DONE for a copied frame), so WebKit may draw the next one; freed on FRAME_DONE. */
-    struct { WPEBuffer *buffer; uint32_t id; int rendered; } held[ORB_WV_MAX_HELD];
+    /* Frames sent to LeanUI and not yet released (FRAME_DONE). `shown` once LeanUI took one
+     * (FRAME_SHOWN); `rendered` once WebKit was told it may draw the next frame, which waits for a
+     * free slot: LeanUI never holds more than ORB_WV_MAX_HELD frames and none is taken back. */
+    struct { WPEBuffer *buffer; uint32_t id; int shown, rendered; } held[ORB_WV_MAX_HELD];
     uint32_t shown_id, next_id;
     double scale;
     int dmabuf_ok;         /* LeanUI announced ORB_WV_CAP_DMABUF */
