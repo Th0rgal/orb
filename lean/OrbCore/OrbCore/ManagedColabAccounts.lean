@@ -13,7 +13,7 @@ import OrbCore.Managed
 
 namespace OrbCore.ManagedColabAccounts
 
-open OrbBin.Json OrbBin.HttpClient OrbCore.Managed OrbCore.ManagedProvider
+open OrbBin.Json OrbBin.HttpClient OrbCore.Store OrbCore.Managed OrbCore.ManagedProvider
 
 /-- Base URL of `colab-api`'s `/v1` API and of its origin (`/auth/callback` lives there). -/
 def colabApiBases (raw : String) : String × String :=
