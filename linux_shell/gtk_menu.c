@@ -120,22 +120,23 @@ gboolean orb_sel_clear(GtkWidget *list) {
     if (sel) g_hash_table_remove_all(sel);
     g_clear_pointer(&sel_anchor, g_free); orb_sel_sync(list); return had;
 }
+static gint row_y_cmp(gconstpointer a, gconstpointer b) {
+    GdkRectangle *ha = g_object_get_data(G_OBJECT(a), "orb-hit"), *hb = g_object_get_data(G_OBJECT(b), "orb-hit");
+    GtkAllocation aa, bb; int ya = ha ? ha->y : (gtk_widget_get_allocation(GTK_WIDGET(a), &aa), aa.y), yb = hb ? hb->y : (gtk_widget_get_allocation(GTK_WIDGET(b), &bb), bb.y); return (ya > yb) - (ya < yb);
+}
 gboolean orb_sel_click(GtkWidget *list, GtkWidget *row, gboolean extend) {
-    const char *id = row_id(row); if (!id || !selectable(row)) return FALSE;
+    const char *id = row_id(row), *anc = sel_anchor ? sel_anchor : act_id; if (!id || !selectable(row)) return FALSE;
     if (!sel) sel = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    if (extend && sel_anchor) {
-        int in = 0; GList *rows = gtk_container_get_children(GTK_CONTAINER(list));
-        for (GList *l = rows; l; l = l->next) {
-            const char *rid = row_id(l->data); int edge = rid && (!strcmp(rid, sel_anchor) || !strcmp(rid, id));
-            if ((edge || in) && selectable(l->data)) g_hash_table_add(sel, g_strdup(rid));
-            if (edge && strcmp(sel_anchor, id) != 0) in = !in;
-        }
+    if (extend) {
+        GList *rows = g_list_sort(gtk_container_get_children(GTK_CONTAINER(list)), row_y_cmp); gboolean has_anc = FALSE; int in = 0;
+        for (GList *l = rows; l; l = l->next) if (gtk_widget_get_visible(l->data) && selectable(l->data)) { const char *r = row_id(l->data); if (!anc && gtk_style_context_has_class(gtk_widget_get_style_context(l->data), "orb-selected")) anc = r; if (anc && !g_strcmp0(r, anc)) has_anc = TRUE; }
+        if (has_anc) { g_hash_table_remove_all(sel);
+            for (GList *l = rows; l; l = l->next) if (gtk_widget_get_visible(l->data) && selectable(l->data)) { const char *r = row_id(l->data); int e = r && (!strcmp(r, anc) || !strcmp(r, id)); if (e || in) g_hash_table_add(sel, g_strdup(r)); if (e && strcmp(anc, id)) in = !in; }
+            if (!sel_anchor) sel_anchor = g_strdup(anc); return g_list_free(rows), orb_sel_sync(list), TRUE; }
         g_list_free(rows);
-    } else {
-        if (!g_hash_table_remove(sel, id)) g_hash_table_add(sel, g_strdup(id));
-        g_free(sel_anchor); sel_anchor = g_strdup(id);
     }
-    return orb_sel_sync(list), TRUE;
+    if (!g_hash_table_remove(sel, id)) g_hash_table_add(sel, g_strdup(id));
+    return g_free(sel_anchor), sel_anchor = g_strdup(id), orb_sel_sync(list), TRUE;
 }
 static char *sel_missions(int *n, int *others, int *archived) {
     GString *ids = g_string_new(""); *n = *others = *archived = 0;

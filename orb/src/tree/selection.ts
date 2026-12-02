@@ -71,13 +71,17 @@ export function createTreeSelection(deps: {
   const clickSelectableRow = (e: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean }, treeId: string, onPlainClick: () => void) => batch(() => {
     if (isDeletingTreeId(treeId, deletingIds())) return;
     const deleting = deletingIds();
-    const anchorValid = anchor && !isDeletingTreeId(anchor, deleting);
-    if (e.shiftKey && anchorValid) {
+    const committed = deps.selected?.() ?? null;
+    const effectiveAnchor = anchor && !isDeletingTreeId(anchor, deleting)
+      ? anchor
+      : (isSelectableAnchorId(committed) && !isDeletingTreeId(committed, deleting) ? committed : null);
+    if (e.shiftKey && effectiveAnchor) {
       const visible = visibleTree(deps.visibleNodes())
         .filter(row => isSelectableRow(row, deleting))
         .map(row => row.id);
-      const a = visible.indexOf(anchor!), b = visible.indexOf(treeId);
+      const a = visible.indexOf(effectiveAnchor), b = visible.indexOf(treeId);
       if (a >= 0 && b >= 0) {
+        anchor = effectiveAnchor;
         setSelectionActive(true);
         const range = visible.slice(Math.min(a, b), Math.max(a, b) + 1);
         const kept = selectedTreeIds().filter(x => !isDeletingTreeId(x, deleting));
