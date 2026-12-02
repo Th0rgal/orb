@@ -38,6 +38,15 @@ static int is_confined_shell_uri(const char *u) {
            has_origin(u, dev_origin);
 }
 
+/* The UI's own file types; anything else falls back to g_content_type_guess. */
+static const char *const mime_types[][2] = {
+    {".html", "text/html; charset=utf-8"}, {".js", "text/javascript"}, {".mjs", "text/javascript"},
+    {".css", "text/css"}, {".wasm", "application/wasm"}, {".svg", "image/svg+xml"}, {".json", "application/json"},
+    {".map", "application/json"}, {".png", "image/png"}, {".jpg", "image/jpeg"}, {".jpeg", "image/jpeg"},
+    {".gif", "image/gif"}, {".webp", "image/webp"}, {".ico", "image/x-icon"}, {".woff", "font/woff"},
+    {".woff2", "font/woff2"}, {".ttf", "font/ttf"}, {".txt", "text/plain; charset=utf-8"},
+};
+
 static void on_uri_scheme(WebKitURISchemeRequest *req, gpointer ud) {
     const char *dist = (const char *)ud, *uri = webkit_uri_scheme_request_get_uri(req), *p = webkit_uri_scheme_request_get_path(req);
     if (!dist || !dist[0] || !is_confined_shell_uri(uri)) { GError *e = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED, "denied"); webkit_uri_scheme_request_finish_error(req, e); g_error_free(e); return; }
@@ -48,7 +57,9 @@ static void on_uri_scheme(WebKitURISchemeRequest *req, gpointer ud) {
     if (!realpath(cand, real) || strncmp(real, dist, rl) != 0 || (real[rl] != '/' && real[rl] != '\0')) { GError *e = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "missing"); webkit_uri_scheme_request_finish_error(req, e); g_error_free(e); return; }
     GFile *gf = g_file_new_for_path(real); GFileInfo *fi = g_file_query_info(gf, G_FILE_ATTRIBUTE_STANDARD_SIZE, 0, NULL, NULL); GFileInputStream *st = g_file_read(gf, NULL, NULL);
     if (!st) { if (fi) g_object_unref(fi); g_object_unref(gf); GError *e = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "unreadable"); webkit_uri_scheme_request_finish_error(req, e); g_error_free(e); return; }
-    const char *ext = strrchr(real, '.'), *mime = !ext ? "application/octet-stream" : strcmp(ext, ".html") == 0 ? "text/html; charset=utf-8" : (strcmp(ext, ".js") == 0 || strcmp(ext, ".mjs") == 0) ? "text/javascript" : strcmp(ext, ".css") == 0 ? "text/css" : strcmp(ext, ".wasm") == 0 ? "application/wasm" : strcmp(ext, ".svg") == 0 ? "image/svg+xml" : strcmp(ext, ".json") == 0 ? "application/json" : NULL;
+    const char *ext = strrchr(real, '.'), *mime = NULL;
+    for (size_t i = 0; ext && !mime && i < G_N_ELEMENTS(mime_types); i++)
+        if (g_ascii_strcasecmp(ext, mime_types[i][0]) == 0) mime = mime_types[i][1];
     gchar *guess = mime ? NULL : g_content_type_guess(real, NULL, 0, NULL);
     webkit_uri_scheme_request_finish(req, G_INPUT_STREAM(st), fi ? g_file_info_get_size(fi) : -1, mime ? mime : (guess ? guess : "application/octet-stream"));
     g_free(guess); if (fi) g_object_unref(fi); g_object_unref(st); g_object_unref(gf);
@@ -88,6 +99,9 @@ int orb_shell_context(WebKitWebContext **out) {
         return -1;
     }
     read_dev_origin();
+    /* WebKit keys its data directories (localStorage, IndexedDB) on the program name: share the
+     * GTK shell's, so switching shells keeps the UI's stored state. */
+    g_set_prgname("orb-desktop");
     WebKitWebContext *ctx = webkit_web_context_new();
     WebKitSecurityManager *sm = webkit_web_context_get_security_manager(ctx);
     for (int i = 0; i < 2; ++i) {
@@ -118,6 +132,7 @@ int orb_shell_configure(WebKitWebView *web, WebKitUserContentManager *ucm) {
     webkit_user_script_unref(script);
     g_free(js);
     g_free(lit);
+    unsetenv("ORB_LOCALD_TOKEN"); /* the page has it now; WebKit's helper processes need not */
     g_signal_connect(web, "decide-policy", G_CALLBACK(on_decide_policy), NULL);
     WebKitSettings *wks = webkit_web_view_get_settings(web);
     g_object_set(wks, "enable-media-stream", TRUE, "enable-webaudio", TRUE, "media-playback-requires-user-gesture", FALSE, NULL);
