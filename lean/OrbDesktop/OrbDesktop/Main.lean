@@ -1619,16 +1619,25 @@ def imageTextureSelfTest : IO Unit := do
   -- (16384 texels enlarged 8× and clipped, `RasterImage.scaleFits`).
   let wide : RasterImage := { width := 16384, height := 1, rgba := ByteArray.mk (Array.replicate (16384 * 4) 200), generation := 9 }
   let tooWide : Scene := #[.image 0 ⟨0, 0, 0, 0⟩ ⟨-65536, 10, 131072, 20⟩ 0 9]
-  -- Destinations float32 cannot place exactly (|edge| > 2^24) are drawn by neither renderer, on
-  -- either axis and whether float rounding would grow or shrink the quad.
+  -- Destinations the GPU cannot compute exactly in float32 (`RasterImage.dstFits`, 2^22) are drawn
+  -- by neither renderer: edges past the bound (float rounding growing or shrinking the quad, on
+  -- both axes) and dimensions past it straddling zero.
   let farLeft : Scene := #[.image 0 ⟨2, 0, 2, 1⟩ ⟨-536870890, 30, 536870911, 20⟩ 0 1,
     .image 0 ⟨2, 0, 2, 1⟩ ⟨-536870910, 60, 536870911, 20⟩ 0 1,
-    .image 0 ⟨0, 2, 1, 2⟩ ⟨100, -536870910, 20, 536870911⟩ 0 1]
-  check (pxAt (Vulkan.rasterizeScene vw vh 0 atlas farLeft #[mkImage 4 4 1 0]).1 vw 0 40 == (0, 0, 0, 0))
+    .image 0 ⟨0, 2, 1, 2⟩ ⟨100, -536870910, 20, 536870911⟩ 0 1,
+    .image 0 ⟨0, 2, 1, 2⟩ ⟨130, -536870890, 20, 536870911⟩ 0 1,
+    .image 0 ⟨0, 0, 1, 1⟩ ⟨-16777216, 90, 16777217, 20⟩ 0 1,
+    .image 0 ⟨0, 0, 1, 1⟩ ⟨160, -16777216, 20, 16777217⟩ 0 1]
+  let (farFb, _) := Vulkan.rasterizeScene vw vh 0 atlas farLeft #[mkImage 4 4 1 0]
+  check ([(0, 40), (0, 70), (105, 0), (135, 0), (0, 100), (165, 0)].all fun (x, y) => pxAt farFb vw x y == (0, 0, 0, 0))
     "a destination beyond float32's exact range is not drawn"
-  -- A huge destination still inside it is drawn exactly, by both.
-  let bigDst : Scene := #[.image 0 ⟨0, 0, 64, 48⟩ ⟨-16000000, 60, 16000040, 30⟩ 0 1,
-    .image 0 ⟨0, 0, 64, 48⟩ ⟨150, -16000000, 30, 16000040⟩ 0 1]
+  -- Huge destinations inside it are drawn, exactly and by both.
+  let bigDst : Scene := #[.image 0 ⟨0, 0, 64, 48⟩ ⟨-4000000, 60, 4000040, 30⟩ 0 1,
+    .image 0 ⟨0, 0, 64, 48⟩ ⟨150, -4000000, 30, 4000040⟩ 0 1]
+  let (bigFb, _) := Vulkan.rasterizeScene vw vh 0 atlas bigDst #[img1]
+  check (pxAt bigFb vw 20 70 == texel img1 63 ((2 * 10 + 1) * 48 / 60)
+      && pxAt bigFb vw 160 20 == texel img1 ((2 * 10 + 1) * 64 / 60) 47)
+    "huge destinations inside the bound are drawn with the right texels"
   -- An image inside nested opacity layers under a clip with a non-zero origin.
   let layered : Scene := #[.quad ⟨0, 0, 200, 140⟩ 0x203040FF 0 0 0, .clipPush ⟨30, 20, 100, 80⟩,
     .layerPush 200, .layerPush 180, .image 0 ⟨0, 0, 0, 0⟩ ⟨40, 30, 64, 48⟩ 6 1, .layerPop, .layerPop, .clipPop]
