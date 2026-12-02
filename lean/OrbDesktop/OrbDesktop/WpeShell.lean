@@ -64,6 +64,8 @@ structure App where
   /-- Caret of the page's focused editable element (web-pane logical px), while it has one: the
       runtime then enables text-input-v3 and IME batches go to the page. -/
   imeCaret : Option Rect := none
+  /-- A drag on the sidebar's title area or the page's (`window_drag`) moves the window. -/
+  moveWindow : Bool := false
   /-- Mirrors the sidebar's visibility for the pure callbacks (the model lives in an `IO.Ref`). -/
   sidebarVisible : Bool := true
 
@@ -144,6 +146,7 @@ private def handleMessage (app : App) (msg : String) : IO (App × Bool) := do
     return ({ app with imeCaret := caret }, false)
   | "__leanui_cursor" =>
     return ({ app with cursor := (args.getStr?.toOption.getD "default") }, false)
+  | "window_drag" => return ({ app with moveWindow := true }, false)
   | "set_native_history" =>
     return ({ app with canBack := flag "can_back", canForward := flag "can_forward" }, true)
   | _ => return (app, false)
@@ -179,6 +182,9 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       if dx < sbWi then
         let m ← app.sidebar.get
         let hit := WpeSidebar.hitAt m dx dy
+        -- Like the GTK shell's canvas: a press in the top 35 px outside any button drags the window.
+        if down && hit.isNone && dy < (35 * rt.wayland.scale120 / 120 : Nat) then
+          app := { app with moveWindow := true }
         if down then app := { app with pressedHit := hit }
         else
           if let some id := hit then
@@ -299,6 +305,7 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
           (cursorShape := cursorAt)
           (externalTextFocus := fun app =>
             app.imeCaret.map fun r => { r with x := r.x + (if app.sidebarVisible then sidebarLogicalW else 0) })
+          (takeWindowMove := fun app => if app.moveWindow then some { app with moveWindow := false } else none)
           -- Input queued by `onEvent` is sent by the next `pollFrame`: do not sleep on it.
           (workPending := fun app => !app.pending.isEmpty)
       catch e =>

@@ -864,7 +864,8 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
     (clearPreedit : σ → σ × Bool := fun s => (s, false))
     (images : σ → ImageStore := fun _ => #[]) (extraFd : Option UInt32 := none)
     (cursorShape : RuntimeState σ → Option UInt32 := fun _ => none)
-    (externalTextFocus : σ → Option Rect := fun _ => none) :
+    (externalTextFocus : σ → Option Rect := fun _ => none)
+    (takeWindowMove : σ → Option σ := fun _ => none) :
     IO (RuntimeState σ) := withWindowWait rt0 wakeFd (extraFd := extraFd) fun timedWait => do
   let mut rt := rt0
   while rt.running do
@@ -877,6 +878,10 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
     else
       let before := rt.app
       let (app, damage) ← pollFrame rt
+      -- The app asked to move the window (a drag on its own title area): the compositor takes over.
+      let app ← match takeWindowMove app with
+        | some app' => Wayland.beginMove rt.wayland; pure app'
+        | none => pure app
       rt := ({ rt with app }).applyFocusTraps (focusTraps app)
       if let some rect := damage then rt := rt.markDirty rect
       if let some target := focusChange before app (.time 0) then
