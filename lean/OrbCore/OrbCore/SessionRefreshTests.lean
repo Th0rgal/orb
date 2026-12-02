@@ -108,7 +108,9 @@ def run (root : String) : IO Unit := do
       check (co == 401 && errorOf dO == "session_revoked") "password change revokes earlier refresh sessions"
     check ((← refresh rtNew (t0 + 303)).1 == 200) "the new session renews"
 
-    -- Disabling the account ends its sessions.
+    -- Disabling the account ends its sessions (keep a second admin so disabling is permitted).
+    let .ok _ ← createUserRecord store "admin2" "synthetic-password-admin2" "admin" none none "t0"
+      | throw (IO.userError "second admin fixture")
     let (_, rtD) ← login "synthetic-password-2" (t0 + 400)
     let some u ← getUserByUsername? store "thomas" | throw (IO.userError "user lookup")
     let .ok _ ← updateUserRecord store u.id none none (some true) none "t1" | throw (IO.userError "disable user")
