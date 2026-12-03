@@ -20,21 +20,16 @@ typedef struct {
 } LeanUiWebView;
 
 static void wv_append_inbox(LeanUiWebView *v, const char *s) {
-    size_t n = strlen(s);
+    size_t n = strlen(s), need = v->inbox_len + n + 2;
     if (n == 0) return;
-    size_t need = v->inbox_len + n + 2;
     if (need > v->inbox_cap) {
-        size_t nc = v->inbox_cap ? v->inbox_cap * 2 : 256;
-        while (nc < need) nc *= 2;
-        char *p = realloc(v->inbox, nc);
+        char *p = realloc(v->inbox, need * 2);
         if (!p) return;
-        v->inbox = p;
-        v->inbox_cap = nc;
+        v->inbox = p, v->inbox_cap = need * 2;
     }
     if (v->inbox_len > 0) v->inbox[v->inbox_len++] = '\n';
     memcpy(v->inbox + v->inbox_len, s, n);
-    v->inbox_len += n;
-    v->inbox[v->inbox_len] = '\0';
+    v->inbox[v->inbox_len += n] = '\0';
 }
 
 static void wv_render_sw(LeanUiWebView *v) {
@@ -43,8 +38,7 @@ static void wv_render_sw(LeanUiWebView *v) {
     if (need > v->rgba_cap) {
         uint8_t *p = realloc(v->rgba, need);
         if (!p) return;
-        v->rgba = p;
-        v->rgba_cap = need;
+        v->rgba = p, v->rgba_cap = need;
     }
     uint32_t hash = 2166136261u; /* FNV-1a of the URL picks the colour */
     for (const unsigned char *c = (const unsigned char *)(v->url ? v->url : ""); *c; ++c) hash = (hash ^ *c) * 16777619u;
@@ -64,6 +58,13 @@ static void on_page_msg(void *ctx, const char *msg, size_t n) {
 lean_obj_res lean_ui_wv_backend_info(lean_obj_arg w) {
     (void)w;
     return lean_io_result_mk_ok(lean_mk_string(lean_ui_wvh_path() ? "wpe-shm" : "software"));
+}
+
+/* The host connection's socket, which the window loop polls; 0xffffffff without a host. */
+lean_obj_res lean_ui_wv_fd(size_t handle, lean_obj_arg w) {
+    (void)w;
+    LeanUiWebView *v = (LeanUiWebView *)(uintptr_t)handle;
+    return lean_io_result_mk_ok(lean_box_uint32(v && v->host && v->host->sock >= 0 ? (uint32_t)v->host->sock : 0xffffffffu));
 }
 
 lean_obj_res lean_ui_wv_create(uint32_t width, uint32_t height, uint32_t scale120, uint32_t caps, lean_obj_arg w) {
@@ -202,10 +203,9 @@ lean_obj_res lean_ui_wv_acquire_frame(size_t handle, lean_obj_arg w) {
         }
         if (lean_ui_wvh_take_frame(v->host, &v->rgba, &v->rgba_cap, &v->w, &v->h)) v->dirty = 1;
     }
-    if (!v->dirty) {
+    if (!v->dirty) { /* kind 0: no new frame */
         lean_obj_res ba = lean_alloc_sarray(1, 1, 1);
-        lean_sarray_cptr(ba)[0] = 0;
-        return lean_io_result_mk_ok(ba);
+        return lean_sarray_cptr(ba)[0] = 0, lean_io_result_mk_ok(ba);
     }
     v->dirty = 0;
     size_t px = (size_t)v->w * (size_t)v->h * 4;

@@ -42,9 +42,13 @@ enum {
     ORB_WV_IN_MOVE = 0,   /* a = x, b = y */
     ORB_WV_IN_BUTTON = 1, /* a = x, b = y, c = button | 0x10000 when pressed */
     ORB_WV_IN_SCROLL = 2, /* a = dx, b = dy (pixels) */
-    ORB_WV_IN_KEY = 3,    /* a = evdev code, b = 1 pressed / 0 released */
+    ORB_WV_IN_KEY = 3,    /* a = evdev code (or XKB keysym with c & ORB_WV_KEY_KEYSYM), b = 1 pressed / 0 released */
     ORB_WV_IN_FOCUS = 4,  /* a = 1 focused / 0 unfocused */
 };
+
+/* ORB_WV_IN_KEY `c` flag: `a` is an XKB keysym (what LeanUI's Wayland seat reports) rather than an
+ * evdev code; the host finds the physical key through its keymap. */
+#define ORB_WV_KEY_KEYSYM 1u
 
 /* Modifier bits in `mods` (same values as WPEModifiers). */
 enum {

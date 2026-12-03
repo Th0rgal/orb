@@ -116,10 +116,12 @@ int main(int argc, char **argv) {
     setsockopt(orb_host.sock, SOL_SOCKET, SO_RCVBUF, &sz, sizeof sz);
 
     orb_host.loop = g_main_loop_new(NULL, FALSE);
-    if (orb_view_start(w, h, scale120)) return 1;
+    if (orb_locald_start()) return 1;
+    if (orb_view_start(w, h, scale120)) return orb_locald_stop(), 1;
     uint32_t version = ORB_WV_PROTO_VERSION;
     if (orb_host_send(ORB_WV_HELLO, &version, 4, NULL, 0, NULL, 0)) return 1;
     g_unix_fd_add(orb_host.sock, G_IO_IN | G_IO_HUP | G_IO_ERR, on_socket, NULL);
     g_main_loop_run(orb_host.loop);
+    orb_locald_stop();
     return 0;
 }

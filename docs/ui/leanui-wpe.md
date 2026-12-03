@@ -78,6 +78,36 @@ executable), and otherwise keeps the deterministic software stand-in used by `--
   `window.__orbReceive`, click coordinates, typing into a focused input, resize and scale 2.
   The omarchnix nightly runs it on both architectures.
 
+## P2 as built
+
+- `Prim.image` draws a `RasterImage` (premultiplied RGBA8, a generation, and optionally a
+  `DmabufImage`) from `VulkanContext.images` slot 0, on the CPU rasterizer and the GPU (binding 5
+  `uImage`). The texel rule is integer and identical on both paths. Destinations past `2^22` and
+  scales past 32-bit sampling are drawn by neither path (`RasterImage.dstFits`, `scaleFits`).
+- DMA-BUFs are imported with `VK_EXT_external_memory_dma_buf` (+ `VK_EXT_image_drm_format_modifier`
+  when present, LINEAR otherwise) and acquired from `VK_QUEUE_FAMILY_FOREIGN_EXT`. A replaced
+  texture is destroyed two frames later, once both frame slots have waited for it.
+- Protocol v2: LeanUI announces `ORB_WV_CAP_DMABUF`; the host then sends WebKit's buffer itself
+  (`ORB_WV_FRAME_DMABUF`, one fd per plane) and keeps it until `FRAME_DONE`; SHM buffers are copied.
+- `orb-desktop-native --bench-webview N` measures acquire and present times for both paths and the
+  pixel delta; the omarchnix `wpewebkit-bench` workflow runs it on dgx-spark's GPU.
+
+## P3 as built (so far)
+
+- Shell mode of the host (`ORB_UI_ROOT`): the GTK shell's web setup on WPE, i.e. `orb://` and
+  `tauri://localhost` confined to the UI root, the Tauri bridge from `orb_init_script.h` (shared
+  with the GTK shell), confined navigation, and orb-locald started from `ORB_LOCALD_BIN`.
+- `orb-desktop-native --leanui-wpe` (`OrbDesktop/WpeShell.lean`): the web view fills a LeanUI
+  window, input is forwarded in device pixels with XKB keysyms, and the window sleeps on the
+  compositor and on the host's socket. Packaged as `orb-desktop-wpe` (`orb-desktop --leanui-wpe`),
+  kept apart from `orb-desktop` so that its closure does not pull in WebKit before the switch.
+- Next: the native sidebar fed by `native_chrome_sync_state`, the palette and window commands,
+  IME (text-input-v3) and cursors, then screenshot parity and the m2air.
+- Known gap: wheel scrolling. The host sends WPE scroll events as WPEWaylandSeat does (negated
+  axis deltas at the pointer), but in the headless host they go to WebKit's threaded scrolling
+  (`EventDispatcher`) and reach neither the page's `wheel` listeners nor its scroll position; the
+  e2e reports it (`wheel (not checked yet)`) until it is solved.
+
 ## Phases
 
 | Phase | Scope | Done when |

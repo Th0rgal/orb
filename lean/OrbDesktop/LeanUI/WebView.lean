@@ -21,6 +21,8 @@ inductive InputEvent where
   | pointerButton (x y : Int32) (button : UInt32) (pressed : Bool) (mods : UInt32 := 0)
   | scroll (dx dy : Int32) (mods : UInt32 := 0)
   | key (evdevCode : UInt32) (pressed : Bool) (mods : UInt32 := 0)
+  /-- An XKB keysym, as LeanUI's Wayland seat reports keys; the host finds its physical key. -/
+  | keysym (sym : UInt32) (pressed : Bool) (mods : UInt32 := 0)
   | focus (focused : Bool)
   deriving Repr, BEq
 
@@ -59,6 +61,12 @@ def create (width height : UInt32) (scale120 : UInt32 := 120) (zeroCopy : Bool :
   let raw ← LeanUI.FFI.wvCreate width height scale120 (if zeroCopy then 1 else 0)
   pure ⟨raw⟩
 
+/-- The host connection's socket: readable when the host sent a frame or a message, so a window
+    loop can sleep on it. `none` for the software stand-in. -/
+def fd (h : Handle) : IO (Option UInt32) := do
+  let f ← LeanUI.FFI.wvFd h.raw
+  return if f == 0xffffffff then none else some f
+
 def destroy (h : Handle) : IO Unit :=
   LeanUI.FFI.wvDestroy h.raw
 
@@ -89,6 +97,8 @@ def sendInput (h : Handle) (ev : InputEvent) : IO Unit :=
   | .scroll dx dy mods => LeanUI.FFI.wvSendInput h.raw 2 dx dy 0 mods
   | .key code pressed mods =>
       LeanUI.FFI.wvSendInput h.raw 3 (Int32.ofNat code.toNat) (if pressed then 1 else 0) 0 mods
+  | .keysym sym pressed mods =>
+      LeanUI.FFI.wvSendInput h.raw 3 (Int32.ofNat sym.toNat) (if pressed then 1 else 0) 1 mods
   | .focus f => LeanUI.FFI.wvSendInput h.raw 4 (if f then 1 else 0) 0 0 0
 
 def acquireFrame (h : Handle) : IO Frame := do

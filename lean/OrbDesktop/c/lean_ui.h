@@ -137,6 +137,7 @@ lean_obj_res lean_ui_rasterize(size_t face, uint32_t size64, uint32_t glyph, uin
 
 /* ---- lean_ui_webview.c : portable WebView leaf shim (WPE WebKit via dlopen + SW) --- */
 lean_obj_res lean_ui_wv_backend_info(lean_obj_arg w);
+lean_obj_res lean_ui_wv_fd(size_t handle, lean_obj_arg w);
 lean_obj_res lean_ui_wv_create(uint32_t width, uint32_t height, uint32_t scale120, uint32_t caps, lean_obj_arg w);
 lean_obj_res lean_ui_wv_destroy(size_t handle, lean_obj_arg w);
 lean_obj_res lean_ui_wv_resize(size_t handle, uint32_t width, uint32_t height, uint32_t scale120,

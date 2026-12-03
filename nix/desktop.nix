@@ -1,4 +1,4 @@
-{lib, stdenv, callPackage, clang, pkg-config, nodejs, pnpm, fetchPnpmDeps, pnpmConfigHook, gtk3, webkitgtk_4_1, wayland ? null, vulkan-loader ? null, makeBinaryWrapper, python3, pulseaudio, wl-clipboard, zenity, revision ? "local checkout", buildTime ? "", buildCommits ? "", turbo-lean ? null, orb-desktop-bins ? null}:
+{lib, stdenv, callPackage, clang, pkg-config, nodejs, pnpm, fetchPnpmDeps, pnpmConfigHook, gtk3, webkitgtk_4_1, wayland ? null, vulkan-loader ? null, makeBinaryWrapper, python3, pulseaudio, wl-clipboard, zenity, revision ? "local checkout", buildTime ? "", buildCommits ? "", turbo-lean ? null, orb-desktop-bins ? null, orb-webview-host ? null}:
 
 let
   desktopBins =
@@ -55,6 +55,16 @@ stdenv.mkDerivation {
     makeBinaryWrapper "${desktopBins}/bin/orb-desktop-native" "$out/bin/orb-desktop-hybrid" \
       --add-flags "--gtk-sidebar-host" --add-flags "$out/lib/orb-sidebar-host.so" \
       --set ORB_LOCALD_BIN "${desktopBins}/bin/orb-locald" --set ORB_UI_ROOT "${webUi}"
+    ${lib.optionalString (orb-webview-host != null) ''
+      # LeanUI + WPE WebKit, no GTK (docs/ui/leanui-wpe.md P3): `orb-desktop --leanui-wpe`.
+      makeBinaryWrapper "${desktopBins}/bin/orb-desktop-native" "$out/bin/orb-desktop-wpe" \
+        --add-flags "--leanui-wpe" \
+        --set ORB_WEBVIEW_HOST "${orb-webview-host}/bin/orb-webview-host" \
+        --set ORB_LOCALD_BIN "${desktopBins}/bin/orb-locald" --set ORB_UI_ROOT "${webUi}" \
+        --set ORB_ACCOUNT_LAUNCHER "$out/bin/orb-desktop" \
+        --prefix PATH : "${lib.makeBinPath [python3 pulseaudio wl-clipboard zenity]}" \
+        --suffix LD_LIBRARY_PATH : "${lib.optionalString (vulkan-loader != null) "${lib.makeLibraryPath [vulkan-loader]}:"}/run/opengl-driver/lib"
+    ''}
     install -m 0755 orb-webkit "$out/bin/.orb-webkit"
     makeBinaryWrapper "$out/bin/.orb-webkit" "$out/bin/orb-webkit" \
       --set ORB_LOCALD_BIN "${desktopBins}/bin/orb-locald" --set ORB_UI_ROOT "${webUi}"
@@ -67,6 +77,10 @@ set -euo pipefail
 case "''${1:-}" in
   --leanui) shift; exec "$(dirname "$0")/orb-desktop-native" "$@" ;;
   --leanui-hybrid) shift; exec "$(dirname "$0")/orb-desktop-hybrid" "$@" ;;
+  --leanui-wpe)
+    shift
+    [ -x "$(dirname "$0")/orb-desktop-wpe" ] || { echo "orb-desktop: --leanui-wpe needs the orb-desktop-wpe package" >&2; exit 2; }
+    exec "$(dirname "$0")/orb-desktop-wpe" "$@" ;;
   --webkit) shift ;;
 esac
 exec "$(dirname "$0")/orb-webkit" "$@"

@@ -22,6 +22,7 @@ import OrbDesktop.Core
 import OrbDesktop.EmbeddedSidebar
 import OrbDesktop.Chrome
 import OrbDesktop.Screens
+import OrbDesktop.WpeShell
 /-!
 # OrbDesktop.Main — Wave 3 Native Orb Desktop Shell Entry Point, 36-Golden Runner & Benchmark Harness
 
@@ -2113,6 +2114,8 @@ private def runningBadgeDamage (rt : Runtime.RuntimeState DesktopState) : Damage
 def main (args : List String) : IO UInt32 := do
   if let ["--gtk-sidebar-host", path] := args then
     return ← runEmbeddedSidebar path shapeWidgetTree
+  if args.head? == some "--leanui-wpe" then
+    return ← WpeShell.run (Runtime.parseRuntimeArgs args.tail)
   if let ["--bench-embedded", n] := args then
     return ← runEmbeddedSidebarBench (n.toNat?.getD 200) shapeWidgetTree
   let dcfg := parseDesktopArgs args

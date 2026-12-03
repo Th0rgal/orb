@@ -38,6 +38,10 @@ void orb_view_post(const char *message);
 int orb_shell_context(WebKitWebContext **ctx);
 int orb_shell_configure(WebKitWebView *web, WebKitUserContentManager *ucm);
 
+/* host_locald.c: orb-locald for shell mode (ORB_LOCALD_BIN without ORB_LOCALD_PORT) */
+int orb_locald_start(void);
+void orb_locald_stop(void);
+
 /* host_input.c */
 void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mods);
 
