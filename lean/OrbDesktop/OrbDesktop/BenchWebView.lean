@@ -69,6 +69,8 @@ structure ModeResult where
       placeholder, so `mode` says so. -/
   imported : Nat := 0
   staticFb : ByteArray := ByteArray.empty
+  /-- Whether the static page's frame was a GPU import (dmabuf mode) or a copy. -/
+  staticImported : Bool := false
   error : Option String := none
 
 /-- Frames rendered before measuring: page load, pipeline creation, first imports. -/
@@ -104,11 +106,12 @@ private def runMode (rbRef : IO.Ref Vk.VkOffscreenReadback) (zeroCopy : Bool) (f
       if (match f with | .dmabuf .. => !zeroCopy | .rgba8 .. => zeroCopy | .none => false) then otherKind := true
       gen := gen + 1
       let t0 ← IO.monoNanosNow
-      if n == warmup then firstAt := t0 - acqNs
       match ← render f gen with
       | .error e => return { r with error := some e }
       | .ok (_, imported) =>
         let t1 ← IO.monoNanosNow
+        -- The measured window starts when warm-up ends, before waiting for the first measured frame.
+        if n + 1 == warmup then firstAt := t1
         if n ≥ warmup then
           r := { r with frames := r.frames + 1, acquire := r.acquire.push acqNs, present := r.present.push (t1 - t0),
                         imported := r.imported + (if imported then 1 else 0) }
@@ -124,20 +127,23 @@ private def runMode (rbRef : IO.Ref Vk.VkOffscreenReadback) (zeroCopy : Bool) (f
     WebView.loadHTML wv staticPage
     let deadline := (← IO.monoNanosNow) + 5000000000
     let mut readyAt : Option Nat := none
-    let mut staticFb : Option ByteArray := none
+    let mut staticFb : Option (ByteArray × Bool) := none
+    let mut settled := false
     while (← IO.monoNanosNow) < deadline do
       if readyAt.isNone && (← WebView.pollMessages wv).any (· == "static-ready") then
         readyAt := some (← IO.monoNanosNow)
       if let (some t, some _) := (readyAt, staticFb) then
-        if (← IO.monoNanosNow) - t > 500000000 then break
+        if (← IO.monoNanosNow) - t > 500000000 then settled := true; break
       if let some (f, _) ← nextFrame wv ((← IO.monoNanosNow) + 100000000) then
         gen := gen + 1
         match ← render f gen with
         | .error e => return { r with error := some s!"static page: {e}" }
-        | .ok (fb, _) => staticFb := some fb
+        | .ok fb => staticFb := some fb
     if readyAt.isNone then return { r with error := some "the static page never reported it rendered" }
-    let some fb := staticFb | return { r with error := some "no frame after the static page loaded" }
-    return { r with staticFb := fb }
+    let some (fb, imp) := staticFb | return { r with error := some "no frame after the static page loaded" }
+    -- Without the full 500 ms after the message, the newest frame may still be the animation's.
+    if !settled then return { r with error := some "the static page did not settle before the deadline" }
+    return { r with staticFb := fb, staticImported := imp }
   finally
     WebView.destroy wv
 
@@ -173,7 +179,11 @@ def run (frames : Nat) : IO UInt32 := do
       let mut results : Array ModeResult := #[]
       for zc in modes do results := results.push (← runMode rbRef zc frames w h)
       let delta : List (String × Lean.Json) := match results[0]?, results[1]? with
-        | some a, some b => [("static_max_channel_delta", maxDelta a.staticFb b.staticFb)]
+        | some a, some b =>
+          -- Only when both static captures exist; dmabuf_static_imported says whether the second
+          -- one really compared an import against the copy.
+          if a.staticFb.isEmpty || b.staticFb.isEmpty then [] else
+            [("static_max_channel_delta", maxDelta a.staticFb b.staticFb), ("dmabuf_static_imported", b.staticImported)]
         | _, _ => []
       IO.println (Lean.Json.mkObj ([("device", (dev.deviceName : Lean.Json)), ("dmabuf_import", dev.hasDmabufImport),
         ("drm_modifiers", dev.hasDrmModifiers), ("size", (s!"{w}x{h}" : Lean.Json)), ("warmup_frames", warmup),
