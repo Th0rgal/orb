@@ -293,13 +293,13 @@ def paletteGpuRaster (gpuRef : IO.Ref PaletteGpu) (w h : Nat) (atlas : Text.Glyp
         pure none
   let some ctx := ctx? | gpuRef.set { gpu with disabled := true }; return none
   -- The palette device is not the sidebar's presenting device, so upload the atlas in full.
-  match ← (try Vk.renderOffscreenInstanced ctx w h 0 atlas scene true catch e => pure (.error (toString e))) with
-  | .ok (ctx', px) =>
+  match ← (try Vk.renderOffscreenInstanced ctx w h 0 atlas scene true catch e => pure (ctx, .error (toString e))) with
+  | (ctx', .ok px) =>
     gpuRef.set { gpu with ctx := some ctx' }
     return some px
-  | .error e =>
+  | (ctx', .error e) =>
     IO.eprintln s!"orb-desktop: palette GPU frame failed, using CPU raster: {e}"
-    try Vk.destroyOffscreenReadback ctx catch _ => pure ()
+    try Vk.destroyOffscreenReadback ctx' catch _ => pure ()
     gpuRef.set { gpu with ctx := none, disabled := true }
     return none
 

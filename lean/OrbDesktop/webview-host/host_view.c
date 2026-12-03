@@ -1,6 +1,7 @@
 /* The web view: a WPEPlatform headless display whose views hand every rendered buffer to LeanUI
  * as a memfd frame instead of dropping it. WebKit renders the next frame only once LeanUI sends
- * ORB_WV_FRAME_DONE for the previous one, which keeps the two processes in step. */
+ * ORB_WV_FRAME_SHOWN (a DMA-BUF it took) or ORB_WV_FRAME_DONE (a copied frame) for the previous one,
+ * which keeps the two processes in step. */
 #define _GNU_SOURCE
 #include "host.h"
 #include <fcntl.h>
@@ -9,11 +10,35 @@
 #include <unistd.h>
 #include <wpe/headless/wpe-headless.h>
 
-static void send_u32(uint32_t type, uint32_t v) { orb_host_send(type, &v, 4, NULL, 0, -1); }
+static void send_u32(uint32_t type, uint32_t v) { orb_host_send(type, &v, 4, NULL, 0, NULL, 0); }
 
-/* Copies the buffer's premultiplied BGRA pixels into a sealed memfd and sends it. */
+/* Sends WebKit's DMA-BUF itself: LeanUI imports it into Vulkan (no copy) and the buffer stays
+ * ours, untouched by WebKit, until FRAME_DONE. */
+static gboolean export_dmabuf(WPEBufferDMABuf *b, int w, int h, GError **error) {
+    OrbWvDmabuf f = {++orb_host.next_id, (uint32_t)w, (uint32_t)h, wpe_buffer_dma_buf_get_format(b), 0, 0, 0, {0}, {0}};
+    guint64 mod = wpe_buffer_dma_buf_get_modifier(b);
+    f.modifier_lo = (uint32_t)mod;
+    f.modifier_hi = (uint32_t)(mod >> 32);
+    f.n_planes = MIN(wpe_buffer_dma_buf_get_n_planes(b), ORB_WV_MAX_PLANES);
+    int fds[ORB_WV_MAX_PLANES];
+    for (guint i = 0; i < f.n_planes; i++) {
+        fds[i] = wpe_buffer_dma_buf_get_fd(b, i);
+        f.offsets[i] = wpe_buffer_dma_buf_get_offset(b, i);
+        f.strides[i] = wpe_buffer_dma_buf_get_stride(b, i);
+    }
+    if (f.n_planes == 0 || orb_host_send(ORB_WV_FRAME_DMABUF, &f, sizeof f, NULL, 0, fds, (int)f.n_planes)) {
+        g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "send dmabuf");
+        return FALSE;
+    }
+    orb_host.shown_id = f.id;
+    return TRUE;
+}
+
+/* Copies the buffer's premultiplied BGRA pixels into a sealed memfd and sends it, unless LeanUI
+ * takes DMA-BUFs and this is one. */
 static gboolean export_frame(WPEBuffer *buffer, GError **error) {
     int w = wpe_buffer_get_width(buffer), h = wpe_buffer_get_height(buffer);
+    if (orb_host.dmabuf_ok && WPE_IS_BUFFER_DMA_BUF(buffer)) return export_dmabuf(WPE_BUFFER_DMA_BUF(buffer), w, h, error);
     GBytes *px;
     uint32_t stride;
     if (WPE_IS_BUFFER_SHM(buffer)) {
@@ -42,7 +67,7 @@ static gboolean export_frame(WPEBuffer *buffer, GError **error) {
     munmap(map, size);
     fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL);
     OrbWvFrame f = {++orb_host.next_id, (uint32_t)w, (uint32_t)h, stride, ORB_WV_FOURCC_ARGB8888};
-    int rc = orb_host_send(ORB_WV_FRAME, &f, sizeof f, NULL, 0, fd);
+    int rc = orb_host_send(ORB_WV_FRAME, &f, sizeof f, NULL, 0, &fd, 1);
     close(fd);
     if (rc) {
         g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "send");
@@ -56,25 +81,60 @@ static gboolean export_frame(WPEBuffer *buffer, GError **error) {
 static gboolean render_buffer(WPEView *view, WPEBuffer *buffer, const WPERectangle *damage, guint n_damage,
                               GError **error) {
     (void)view; (void)damage; (void)n_damage;
+    int slot = -1; /* found before sending, so LeanUI never holds a frame the host did not record */
+    for (int i = 0; i < ORB_WV_MAX_HELD && slot < 0; i++) if (!orb_host.held[i].buffer) slot = i;
+    if (slot < 0) { /* cannot happen: WebKit renders only after flush_rendered found a free slot */
+        g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "all frame slots held");
+        return FALSE;
+    }
     if (!export_frame(buffer, error)) return FALSE;
-    g_set_object(&orb_host.shown, buffer);
+    orb_host.held[slot].buffer = g_object_ref(buffer);
+    orb_host.held[slot].id = orb_host.shown_id;
+    orb_host.held[slot].shown = orb_host.held[slot].rendered = 0;
     return TRUE;
 }
 
+static int held_slot(uint32_t id) {
+    for (int i = 0; i < ORB_WV_MAX_HELD; i++) if (orb_host.held[i].buffer && orb_host.held[i].id == id) return i;
+    return -1;
+}
+
+/* Lets WebKit render the next frame (into another buffer) for each frame LeanUI took, while a slot
+ * is free for it. */
+static void flush_rendered(void) {
+    int used = 0;
+    for (int i = 0; i < ORB_WV_MAX_HELD; i++) used += orb_host.held[i].buffer != NULL;
+    for (int i = 0; i < ORB_WV_MAX_HELD && used < ORB_WV_MAX_HELD; i++) {
+        if (!orb_host.held[i].buffer || !orb_host.held[i].shown || orb_host.held[i].rendered) continue;
+        orb_host.held[i].rendered = 1;
+        wpe_view_buffer_rendered(orb_host.view, orb_host.held[i].buffer);
+    }
+}
+
+/* LeanUI took the frame. */
+void orb_view_frame_shown(uint32_t id) {
+    int i = held_slot(id);
+    if (i < 0) return;
+    orb_host.held[i].shown = 1;
+    flush_rendered();
+}
+
+/* LeanUI no longer reads the frame (its copy is made, or its GPU stopped sampling the DMA-BUF). */
 void orb_view_frame_done(uint32_t id) {
-    if (!orb_host.shown || id != orb_host.shown_id) return;
-    WPEBuffer *b = orb_host.shown;
-    orb_host.shown = NULL;
-    /* The pixels were copied, so the buffer is free as soon as LeanUI has the frame. */
-    wpe_view_buffer_rendered(orb_host.view, b);
+    int i = held_slot(id);
+    if (i < 0) return;
+    WPEBuffer *b = orb_host.held[i].buffer;
+    if (!orb_host.held[i].rendered) wpe_view_buffer_rendered(orb_host.view, b); /* WebKit's order */
+    orb_host.held[i].buffer = NULL;
     wpe_view_buffer_released(orb_host.view, b);
     g_object_unref(b);
+    flush_rendered(); /* a slot is free again */
 }
 
 static void on_message(WebKitUserContentManager *m, JSCValue *value, gpointer data) {
     (void)m; (void)data;
     char *s = jsc_value_is_string(value) ? jsc_value_to_string(value) : jsc_value_to_json(value, 0);
-    if (s) orb_host_send(ORB_WV_MESSAGE, s, strlen(s), NULL, 0, -1);
+    if (s) orb_host_send(ORB_WV_MESSAGE, s, strlen(s), NULL, 0, NULL, 0);
     g_free(s);
 }
 
@@ -86,7 +146,7 @@ static void on_eval(GObject *src, GAsyncResult *res, gpointer data) {
     if (!v) head[1] = 0, s = g_strdup(err ? err->message : "error");
     else if (jsc_value_is_undefined(v) || jsc_value_is_null(v)) s = g_strdup("");
     else s = jsc_value_is_string(v) ? jsc_value_to_string(v) : jsc_value_to_json(v, 0);
-    orb_host_send(ORB_WV_EVAL_RESULT, head, sizeof head, s ? s : "", s ? strlen(s) : 0, -1);
+    orb_host_send(ORB_WV_EVAL_RESULT, head, sizeof head, s ? s : "", s ? strlen(s) : 0, NULL, 0);
     g_free(s);
     g_clear_error(&err);
     g_clear_object(&v);
@@ -112,7 +172,7 @@ static void on_load(WebKitWebView *web, WebKitLoadEvent ev, gpointer data) {
 static void on_crash(WebKitWebView *web, WebKitWebProcessTerminationReason reason, gpointer data) {
     (void)data;
     send_u32(ORB_WV_CRASHED, (uint32_t)reason);
-    g_clear_object(&orb_host.shown);
+    for (int i = 0; i < ORB_WV_MAX_HELD; i++) g_clear_object(&orb_host.held[i].buffer);
     webkit_web_view_reload(web);
 }
 
@@ -123,55 +183,6 @@ void orb_view_resize(uint32_t width, uint32_t height, uint32_t scale120) {
     wpe_toplevel_scale_changed(top, orb_host.scale);
     /* LeanUI sizes are buffer pixels; WPE sizes are logical. */
     wpe_toplevel_resize(top, (int)(width / orb_host.scale + 0.5), (int)(height / orb_host.scale + 0.5));
-}
-
-static guint wpe_button(uint32_t b) {
-    switch (b) {
-    case 0x110: return WPE_BUTTON_PRIMARY; /* evdev BTN_LEFT */
-    case 0x111: return WPE_BUTTON_SECONDARY;
-    case 0x112: return WPE_BUTTON_MIDDLE;
-    default: return b ? b : WPE_BUTTON_PRIMARY;
-    }
-}
-
-void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mods) {
-    WPEView *v = orb_host.view;
-    guint32 t = (guint32)(g_get_monotonic_time() / 1000);
-    WPEModifiers m = (WPEModifiers)(mods & 0x1f);
-    double x = a / orb_host.scale, y = b / orb_host.scale;
-    WPEEvent *e = NULL;
-    switch (kind) {
-    case ORB_WV_IN_MOVE:
-        e = wpe_event_pointer_move_new(WPE_EVENT_POINTER_MOVE, v, WPE_INPUT_SOURCE_MOUSE, t, m, x, y, 0, 0);
-        break;
-    case ORB_WV_IN_BUTTON: {
-        guint btn = wpe_button(c & 0xffff), count = 0; /* WPE wants 0 on release */
-        gboolean down = (c & 0x10000) != 0;
-        if (down) count = wpe_view_compute_press_count(v, x, y, btn, t);
-        e = wpe_event_pointer_button_new(down ? WPE_EVENT_POINTER_DOWN : WPE_EVENT_POINTER_UP, v,
-                                         WPE_INPUT_SOURCE_MOUSE, t, m, btn, x, y, count);
-        break;
-    }
-    case ORB_WV_IN_SCROLL:
-        e = wpe_event_scroll_new(v, WPE_INPUT_SOURCE_MOUSE, t, m, a / orb_host.scale, b / orb_host.scale, TRUE, FALSE, 0, 0);
-        break;
-    case ORB_WV_IN_KEY: {
-        guint keycode = (guint)a + 8, keyval = 0; /* evdev -> xkb keycode */
-        WPEKeymap *km = wpe_display_get_keymap(wpe_view_get_display(v));
-        wpe_keymap_translate_keyboard_state(km, keycode, m, 0, &keyval, NULL, NULL, NULL);
-        e = wpe_event_keyboard_new(b ? WPE_EVENT_KEYBOARD_KEY_DOWN : WPE_EVENT_KEYBOARD_KEY_UP, v,
-                                   WPE_INPUT_SOURCE_KEYBOARD, t, m, keycode, keyval);
-        break;
-    }
-    case ORB_WV_IN_FOCUS:
-        if (a) wpe_view_focus_in(v);
-        else wpe_view_focus_out(v);
-        return;
-    default:
-        return;
-    }
-    wpe_view_event(v, e);
-    wpe_event_unref(e);
 }
 
 int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120) {

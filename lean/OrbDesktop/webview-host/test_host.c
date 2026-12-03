@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <time.h>
 
 static char inbox[4096];
@@ -34,7 +35,37 @@ static void check(int ok, const char *what) {
 
 static uint8_t *rgba;
 static size_t cap;
-static uint32_t fw, fh, frames;
+static uint32_t fw, fh, frames, dmabuf_frames, opaque_frames;
+
+/* Takes the newest frame of either kind into rgba/fw/fh. A LINEAR DMA-BUF is read through mmap; a
+ * tiled one (real GPUs) only reports its size. Like LeanUI, a DMA-BUF is released late: only once
+ * the next one arrives, so WebKit must keep rendering on FRAME_SHOWN alone. */
+static int take_any(LeanUiWvHost *h) {
+    static uint32_t held;
+    LeanUiWvFrame f;
+    if (lean_ui_wvh_take_frame(h, &rgba, &cap, &fw, &fh)) return frames++, 1;
+    if (!lean_ui_wvh_take_dmabuf(h, &f)) return 0;
+    lean_ui_wvh_release_id(h, held), held = f.dmabuf.id, frames++, dmabuf_frames++;
+    fw = f.dmabuf.width, fh = f.dmabuf.height;
+    size_t row = (size_t)fw * 4, size = (size_t)f.dmabuf.strides[0] * fh + f.dmabuf.offsets[0];
+    const uint8_t *src = (f.dmabuf.modifier_lo | f.dmabuf.modifier_hi) ? MAP_FAILED
+        : mmap(NULL, size, PROT_READ, MAP_SHARED, f.fds[0], 0);
+    uint8_t *grown = row * fh > cap ? realloc(rgba, row * fh) : rgba;
+    if (grown) rgba = grown, cap = row * fh > cap ? row * fh : cap;
+    if (src == MAP_FAILED || !grown) {
+        if (src != MAP_FAILED) munmap((void *)src, size);
+        opaque_frames++;
+        return 1;
+    }
+    for (uint32_t y = 0; y < fh; y++)
+        for (uint32_t x = 0; x < fw; x++) {
+            const uint8_t *q = src + f.dmabuf.offsets[0] + (size_t)y * f.dmabuf.strides[0] + x * 4;
+            uint8_t *d = rgba + (size_t)y * row + x * 4;
+            d[0] = q[2], d[1] = q[1], d[2] = q[0], d[3] = q[3];
+        }
+    munmap((void *)src, size);
+    return 1;
+}
 
 /* Pumps until the page has posted a message containing `needle`. Frames are consumed meanwhile,
  * as LeanUI's loop does: WebKit holds rendering, and the input events it dispatches with
@@ -43,7 +74,7 @@ static int wait_msg(LeanUiWvHost *h, const char *needle, double timeout) {
     for (double end = now_s() + timeout; now_s() < end;) {
         if (strstr(inbox, needle)) return 1;
         if (lean_ui_wvh_pump(h, 50, on_msg, NULL) < 0) return 0;
-        frames += lean_ui_wvh_take_frame(h, &rgba, &cap, &fw, &fh);
+        take_any(h);
     }
     if (strstr(inbox, needle)) return 1;
     printf("     waited for %s; %u frames so far; inbox: %s\n", needle, frames, inbox);
@@ -54,9 +85,9 @@ static int wait_msg(LeanUiWvHost *h, const char *needle, double timeout) {
 static int wait_frame(LeanUiWvHost *h, uint32_t w, uint32_t ht, uint32_t x, uint32_t y, const uint8_t want[3], double timeout) {
     for (double end = now_s() + timeout; now_s() < end;) {
         if (lean_ui_wvh_pump(h, 50, on_msg, NULL) < 0) return 0;
-        if (!lean_ui_wvh_take_frame(h, &rgba, &cap, &fw, &fh)) continue;
-        frames++;
+        if (!take_any(h)) continue;
         if (fw != w || fh != ht) continue;
+        if (opaque_frames) return 1; /* tiled DMA-BUF: size only */
         const uint8_t *p = rgba + ((size_t)y * fw + x) * 4;
         if (abs(p[0] - want[0]) < 8 && abs(p[1] - want[1]) < 8 && abs(p[2] - want[2]) < 8) return 1;
     }
@@ -87,7 +118,9 @@ static const char *page =
 int main(int argc, char **argv) {
     const uint8_t red[3] = {255, 0, 0}, blue[3] = {0, 0, 255}, green[3] = {0, 128, 0};
     double t0 = now_s();
-    LeanUiWvHost *h = lean_ui_wvh_spawn(320, 200, 120);
+    if (!(rgba = malloc(cap = 320 * 200 * 4))) return 1;
+    /* Ask for DMA-BUFs: WebKit sends them when it renders on a GPU, SHM (copied) otherwise. */
+    LeanUiWvHost *h = lean_ui_wvh_spawn(320, 200, 120, ORB_WV_CAP_DMABUF);
     check(h != NULL, "host spawned and said hello");
     if (!h) return 1;
     printf("     spawn %.0f ms\n", (now_s() - t0) * 1000);
@@ -97,7 +130,7 @@ int main(int argc, char **argv) {
     check(wait_msg(h, "ready\n", 30), "page loaded and posted through orbNative");
     check(wait_frame(h, 320, 200, 300, 180, red, 30), "first frame: 320x200, red background");
     const uint8_t *px = rgba + ((size_t)50 * fw + 50) * 4;
-    check(fw == 320 && px[0] < 8 && px[1] < 8 && px[2] > 247, "same frame: blue box at (50, 50)");
+    check(opaque_frames || (fw == 320 && px[0] < 8 && px[1] < 8 && px[2] > 247), "same frame: blue box at (50, 50)");
     printf("     first frame %.0f ms\n", (now_s() - t0) * 1000);
 
     int ok = 0;
@@ -160,6 +193,7 @@ int main(int argc, char **argv) {
         }
     }
     lean_ui_wvh_close(h);
+    printf("     frames %u (DMA-BUF %u, of which %u tiled)\n", frames, dmabuf_frames, opaque_frames);
     printf("%s (%d failures)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;
 }

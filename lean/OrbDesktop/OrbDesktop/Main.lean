@@ -1149,11 +1149,12 @@ def renderAll36GpuReadback (width height : Nat) (gpuMode : Vulkan.GpuModeRequest
               | .ok (rb', px) => rbRef.set rb'; pure px
             else
               match ← Vk.renderOffscreenInstanced curRb bw bh clearColor atlas scene true with
-              | .error e =>
+              | (rb', .error e) =>
+                rbRef.set rb'
                 Runtime.shutdownRuntime rt0
                 IO.eprintln s!"gpu-readback(instanced) failed: {e}"
                 return 1
-              | .ok (rb', px) => rbRef.set rb'; pure px
+              | (rb', .ok px) => rbRef.set rb'; pure px
           Runtime.shutdownRuntime rt0
           let fpath := outDir / scr.goldenFileName isDark sc
           IO.FS.writeBinFile fpath (Vulkan.encodeRGBA8ToPNG bw bh pixels)
@@ -1187,7 +1188,9 @@ def renderAllPrimsFixture (useGpu : Bool) (gpuMode : Vulkan.GpuModeRequest)
         let (cpuFb, _) := Vulkan.rasterizeScene w h clearColor atlas scene
         Vk.renderOffscreenPresent curRb w h cpuFb
       else
-        Vk.renderOffscreenInstanced curRb w h clearColor atlas scene true
+        let (rb', r) ← Vk.renderOffscreenInstanced curRb w h clearColor atlas scene true
+        rbRef.set rb'
+        pure (r.map (rb', ·))
     match res with
     | .error e => IO.eprintln s!"gpu-readback-all-prims render failed: {e}"; return 1
     | .ok (rb', px) =>
@@ -1683,16 +1686,79 @@ def imageTextureSelfTest : IO Unit := do
           ("partial coverage at the largest radius", atlas, maxRadiusEdge, #[mkImage 1 1 1 0]),
           ("circle cap at an inexact float32 square", atlas, circleCap, #[mkImage 1 1 1 0])] do
         let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 ac sc imgs
-        match ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 ac sc (images := imgs) with
+        let (rb', res) ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 ac sc (images := imgs)
+        rbRef.set rb'
+        match res with
         | .error e => throw (IO.userError s!"image texture: GPU readback failed ({label}): {e}")
-        | .ok (rb', gpuFb) =>
-          rbRef.set rb'
+        | .ok gpuFb =>
           let mut maxD := 0
           for i in [:min cpuFb.size gpuFb.size] do
             let x := (cpuFb.get! i).toNat
             let y := (gpuFb.get! i).toNat
             maxD := max maxD (if x ≥ y then x - y else y - x)
           check (cpuFb.size == gpuFb.size && maxD ≤ 2) s!"CPU vs GPU delta {maxD} ({label})"
+      -- Zero copy: the GPU imports a DMA-BUF (a LINEAR memfd here, which lavapipe accepts) with no
+      -- CPU pixels at all, and must draw what the CPU draws from the same bytes. XB24's padding
+      -- byte must read as opaque.
+      if (← rbRef.get).dev.hasDmabufImport then
+        -- The modifier query behind every explicit-modifier import (reported: the spec does not
+        -- promise a sampleable LINEAR, and an import without it degrades on its own).
+        let mods ← Vk.drmFormatModifiers (← rbRef.get).dev Vk.VK_FORMAT_B8G8R8A8_UNORM
+        if (← rbRef.get).dev.hasDrmModifiers then
+          IO.println s!"orb-desktop self-test: image texture: {mods.size} DRM modifiers for B8G8R8A8, sampleable LINEAR: {mods.any fun (m, planes, feats) => m == 0 && planes == 1 && feats &&& 1 != 0}"
+        let solid := mkImage 64 48 7 30
+        let mut padded := ByteArray.emptyWithCapacity solid.rgba.size
+        for i in [:solid.rgba.size] do
+          padded := padded.push (if i % 4 == 3 then 17 else solid.rgba.get! i)
+        let half := mkImage 64 48 8 70
+        let mut solidPx := solid.rgba
+        for i in [:64 * 48] do solidPx := solidPx.set! (i * 4 + 3) 255
+        let solidRef : RasterImage := { solid with rgba := solidPx }
+        -- AR24 (B,G,R,A bytes) with rows 268 bytes apart: no driver pitch, so the import fails and
+        -- the buffer is read and uploaded instead of showing the placeholder.
+        let mut oddPitch := ByteArray.emptyWithCapacity (268 * 48)
+        for y in [:48] do
+          for x in [:64] do
+            let i := (y * 64 + x) * 4
+            for c in [2, 1, 0, 3] do oddPitch := oddPitch.push (half.rgba.get! (i + c))
+          for _ in [:12] do oddPitch := oddPitch.push 0xEE
+        -- A tiled buffer lavapipe cannot import, right after an imported one: the placeholder on both
+        -- renderers, and the imported texture goes back to FOREIGN.
+        let tiledRef : RasterImage := { half with generation := 71 }
+        for (label, fourcc, bytes, ref, pitch, modifier) in [("AB24", (0x34324241 : UInt32), half.rgba, half, 64 * 4, (0 : UInt64)),
+            ("XB24", (0x34324258 : UInt32), padded, solidRef, 64 * 4, 0),
+            -- A modifier of an unassigned vendor (0xf0, bits 56-63): no device lists it, with or
+            -- without the modifier extension, so the import is refused before vkCreateImage.
+            ("tiled, not importable, after an import", (0x34324241 : UInt32), half.rgba, tiledRef, 64 * 4, 0xf000000000000001),
+            ("AB24 again", (0x34324241 : UInt32), half.rgba, half, 64 * 4, 0),
+            -- No image at all after an import (`modifier` 1 marks it): the placeholder again.
+            ("no image after an import", (0x34324241 : UInt32), half.rgba, tiledRef, 64 * 4, 1),
+            ("AR24 at a pitch the driver rejects", (0x34325241 : UInt32), oddPitch, half, 268, 0)] do
+          let fd ← FFI.memfdFromBytes bytes
+          try
+            let dmabuf : DmabufImage := { fourcc := fourcc, modifier := modifier, planes := #[(fd, 0, pitch.toUInt32)] }
+            let dm : RasterImage :=
+              { width := 64, height := 48, rgba := ByteArray.empty, generation := ref.generation, dmabuf := some dmabuf }
+            let sc := scene ref.generation
+            let (cpuFb, _) := Vulkan.rasterizeScene vw vh 0 atlas sc (if modifier != 0 then #[] else #[ref])
+            let (rb', res) ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 atlas sc
+              (images := if modifier == 1 then #[] else #[dm])
+            rbRef.set rb'
+            match res with
+            | .error e => throw (IO.userError s!"image texture: DMA-BUF render failed ({label}): {e}")
+            | .ok gpuFb =>
+              -- Imported texels match exactly; the placeholder's SDF edges within the usual 2.
+              let mut maxD := 0
+              for i in [:min cpuFb.size gpuFb.size] do
+                let x := (cpuFb.get! i).toNat
+                let y := (gpuFb.get! i).toNat
+                maxD := max maxD (if x ≥ y then x - y else y - x)
+              check (cpuFb.size == gpuFb.size && maxD ≤ (if modifier != 0 then 2 else 0))
+                s!"DMA-BUF {label} differs from the CPU frame (delta {maxD})"
+          finally
+            FFI.fdClose fd
+      else
+        IO.println "orb-desktop self-test: image texture: DMA-BUF import unavailable on this Vulkan device, skipped"
     finally
       Vk.destroyOffscreenReadback (← rbRef.get)
   else if (← IO.getEnv "ORB_REQUIRE_WINDOW_EFFECTS_GPU") == some "1" then
@@ -1855,10 +1921,11 @@ def windowEffectsSelfTest : IO Unit := do
       for withModal in [false, true] do
         let (bw, bh, ac, prims) ← buildScene (mkState true 120 24) 640 420 withModal
         let (cpuFb, _) := Vulkan.rasterizeScene bw bh 0 ac prims
-        match ← Vk.renderOffscreenInstanced (← rbRef.get) bw bh 0 ac prims true with
+        let (rb', res) ← Vk.renderOffscreenInstanced (← rbRef.get) bw bh 0 ac prims true
+        rbRef.set rb'
+        match res with
         | .error e => throw (IO.userError s!"GPU readback failed (modal={withModal}): {e}")
-        | .ok (rb', gpuFb) =>
-          rbRef.set rb'
+        | .ok gpuFb =>
           let mut maxD := 0
           for i in [:min cpuFb.size gpuFb.size] do
             let x := (cpuFb.get! i).toNat

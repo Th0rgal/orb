@@ -4,9 +4,15 @@
  * bounds-checked zero-allocation strided rectangle copies for staging & readback.
  * Zero external Vulkan header or link dependencies (libvulkan.so.1 via dlopen).
  */
+#define _GNU_SOURCE
 #include "lean_ui.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 static lean_obj_res vk_io_err(const char *msg) {
   return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string(msg)));
@@ -118,4 +124,74 @@ lean_obj_res lean_ui_present_argb_rect(size_t dst_ptr, size_t dst_cap, b_lean_ob
     }
   }
   return lean_io_result_mk_ok(lean_box(0));
+}
+
+/* DMA-BUF fds for Vulkan import (vkAllocateMemory takes ownership of the fd it is given). */
+lean_obj_res lean_ui_fd_dup(uint32_t fd, lean_obj_arg w) {
+  (void)w;
+  int d = fcntl((int)fd, F_DUPFD_CLOEXEC, 3);
+  if (d < 0) return vk_io_err("lean_ui_fd_dup: dup failed");
+  return lean_io_result_mk_ok(lean_box_uint32((uint32_t)d));
+}
+
+lean_obj_res lean_ui_fd_close(uint32_t fd, lean_obj_arg w) {
+  (void)w;
+  close((int)fd);
+  return lean_io_result_mk_ok(lean_box(0));
+}
+
+/* A memfd holding `bytes`: a LINEAR "DMA-BUF" for import tests (lavapipe accepts it). */
+lean_obj_res lean_ui_memfd_from_bytes(b_lean_obj_arg bytes, lean_obj_arg w) {
+  (void)w;
+  size_t n = lean_sarray_size(bytes);
+  int fd = memfd_create("leanui-test-dmabuf", MFD_CLOEXEC);
+  if (fd < 0) return vk_io_err("lean_ui_memfd_from_bytes: memfd_create failed");
+  if (write(fd, lean_sarray_cptr(bytes), n) != (ssize_t)n) {
+    close(fd);
+    return vk_io_err("lean_ui_memfd_from_bytes: short write");
+  }
+  return lean_io_result_mk_ok(lean_box_uint32((uint32_t)fd));
+}
+
+/* Premultiplied RGBA copy of a single-plane LINEAR 32-bit DMA-BUF (B,G,R,A bytes when `bgr`),
+ * alpha forced to 255 when `opaque`: the path for a buffer Vulkan cannot import as-is. The
+ * DMA_BUF_IOCTL_SYNC brackets wait for the producer and keep CPU reads coherent; a memfd (the
+ * self-test's stand-in) has no such ioctl (ENOTTY) and needs none. */
+struct leanui_dma_buf_sync { uint64_t flags; };
+#define LEANUI_DMA_BUF_IOCTL_SYNC _IOW('b', 0, struct leanui_dma_buf_sync)
+static int dmabuf_sync(int fd, uint64_t flags) {
+  struct leanui_dma_buf_sync s = {flags};
+  int r;
+  do r = ioctl(fd, LEANUI_DMA_BUF_IOCTL_SYNC, &s); while (r < 0 && (errno == EINTR || errno == EAGAIN));
+  return r < 0 && errno != ENOTTY ? -1 : 0;
+}
+lean_obj_res lean_ui_dmabuf_read_linear(uint32_t fd, uint32_t offset, uint32_t stride, uint32_t width,
+                                        uint32_t height, uint8_t bgr, uint8_t opaque, lean_obj_arg w) {
+  (void)w;
+  size_t row = (size_t)width * 4, map_len = (size_t)offset + (size_t)stride * height;
+  if (width == 0 || height == 0 || stride < row || height > (1u << 15) || width > (1u << 15))
+    return vk_io_err("lean_ui_dmabuf_read_linear: bad geometry");
+  off_t size = lseek((int)fd, 0, SEEK_END); /* a short buffer would fault (SIGBUS) mid-copy */
+  if (size < 0 || (uint64_t)size < map_len) return vk_io_err("lean_ui_dmabuf_read_linear: buffer too small");
+  const uint8_t *src = mmap(NULL, map_len, PROT_READ, MAP_SHARED, (int)fd, 0);
+  if (src == MAP_FAILED) return vk_io_err("lean_ui_dmabuf_read_linear: mmap failed");
+  if (dmabuf_sync((int)fd, 1 /* READ | START */) < 0) {
+    munmap((void *)src, map_len);
+    return vk_io_err("lean_ui_dmabuf_read_linear: DMA_BUF_IOCTL_SYNC start failed");
+  }
+  lean_obj_res out = lean_alloc_sarray(1, row * height, row * height);
+  uint8_t *d = lean_sarray_cptr(out);
+  for (uint32_t y = 0; y < height; y++) {
+    const uint8_t *s = src + offset + (size_t)y * stride;
+    for (uint32_t x = 0; x < width; x++, s += 4, d += 4) {
+      d[0] = s[bgr ? 2 : 0], d[1] = s[1], d[2] = s[bgr ? 0 : 2], d[3] = opaque ? 255 : s[3];
+    }
+  }
+  int end = dmabuf_sync((int)fd, 1 | 4 /* READ | END */);
+  munmap((void *)src, map_len);
+  if (end < 0) {
+    lean_dec_ref(out);
+    return vk_io_err("lean_ui_dmabuf_read_linear: DMA_BUF_IOCTL_SYNC end failed");
+  }
+  return lean_io_result_mk_ok(out);
 }

@@ -447,6 +447,65 @@ def encImageCreateInfo (fmt w h layers usage : UInt32) : ByteArray :=
     |> (setU32 · 60 0) -- EXCLUSIVE
     |> (setU32 · 80 VK_IMAGE_LAYOUT_UNDEFINED)
 
+-- DMA-BUF import (VK_KHR_external_memory_fd, VK_EXT_external_memory_dma_buf,
+-- VK_EXT_image_drm_format_modifier).
+def VK_IMAGE_TILING_LINEAR : UInt32 := 1
+def VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT : UInt32 := 1000158000
+def VK_IMAGE_LAYOUT_PREINITIALIZED : UInt32 := 8
+def VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT : UInt32 := 0x200
+def VK_QUEUE_FAMILY_FOREIGN_EXT : UInt32 := 0xFFFFFFFD
+def VK_COMPONENT_SWIZZLE_ONE : UInt32 := 2
+def VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO : UInt32 := 1000072001
+def VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR : UInt32 := 1000074000
+def VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR : UInt32 := 1000074001
+def VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO : UInt32 := 1000127001
+def VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT : UInt32 := 1000158004
+
+/-- `VkImageCreateInfo` for an imported DMA-BUF: one layer, `tiling` LINEAR or DRM modifier,
+    `pNext` the import chain. The initial layout stays UNDEFINED, as external memory requires
+    (VUID-VkImageCreateInfo-pNext-01443); the acquire from FOREIGN keeps the pixels. -/
+def encImportImageCreateInfo (fmt w h usage tiling : UInt32) (pNext : USize) : ByteArray :=
+  encImageCreateInfo fmt w h 1 usage
+    |> (setU64 · 8 pNext.toUInt64)
+    |> (setU32 · 52 tiling)
+
+/-- `VkExternalMemoryImageCreateInfo`. -/
+def encExternalMemoryImageCreateInfo (handleTypes : UInt32) (pNext : USize) : ByteArray :=
+  zeroBuf 24
+    |> (setU32 · 0 VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO)
+    |> (setU64 · 8 pNext.toUInt64)
+    |> (setU32 · 16 handleTypes)
+
+/-- `VkImageDrmFormatModifierExplicitCreateInfoEXT` over `planeCount` `VkSubresourceLayout`s. -/
+def encDrmFormatModifierExplicit (modifier : UInt64) (planeCount : UInt32) (layouts : USize) : ByteArray :=
+  zeroBuf 40
+    |> (setU32 · 0 VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT)
+    |> (setU64 · 16 modifier)
+    |> (setU32 · 24 planeCount)
+    |> (setU64 · 32 layouts.toUInt64)
+
+/-- `VkSubresourceLayout` (offset, size, rowPitch, arrayPitch, depthPitch) of one DMA-BUF plane. -/
+def encSubresourceLayout (offset rowPitch : UInt64) : ByteArray :=
+  zeroBuf 40 |> (setU64 · 0 offset) |> (setU64 · 16 rowPitch)
+
+/-- `VkImportMemoryFdInfoKHR`: Vulkan owns `fd` once the allocation succeeds. -/
+def encImportMemoryFdInfo (handleType : UInt32) (fd : UInt32) (pNext : USize) : ByteArray :=
+  zeroBuf 24
+    |> (setU32 · 0 VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR)
+    |> (setU64 · 8 pNext.toUInt64)
+    |> (setU32 · 16 handleType)
+    |> (setU32 · 20 fd)
+
+/-- `VkMemoryDedicatedAllocateInfo` for `image`. -/
+def encMemoryDedicatedAllocateInfo (image : UInt64) : ByteArray :=
+  zeroBuf 32
+    |> (setU32 · 0 VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO)
+    |> (setU64 · 16 image)
+
+/-- Empty `VkMemoryFdPropertiesKHR` to be filled by `vkGetMemoryFdPropertiesKHR` (bits at 16). -/
+def encMemoryFdProperties : ByteArray :=
+  zeroBuf 24 |> (setU32 · 0 VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR)
+
 def encImageViewCreateInfo (image : UInt64) (viewType fmt baseLayer layerCount : UInt32) : ByteArray :=
   zeroBuf 80
     |> (setU32 · 0 VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
@@ -475,6 +534,10 @@ def encMemoryAllocateInfo (allocSize : UInt64) (memTypeIdx : UInt32) : ByteArray
     |> (setU64 · 16 allocSize)
     |> (setU32 · 24 memTypeIdx)
 
+/-- `VkMemoryAllocateInfo` with a `pNext` chain (DMA-BUF import). -/
+def encMemoryAllocateInfoNext (allocSize : UInt64) (memTypeIdx : UInt32) (pNext : USize) : ByteArray :=
+  encMemoryAllocateInfo allocSize memTypeIdx |> (setU64 · 8 pNext.toUInt64)
+
 def encMappedMemoryRange (mem : UInt64) (offset size : UInt64 := VK_WHOLE_SIZE) : ByteArray :=
   zeroBuf 40
     |> (setU32 · 0 VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE)
@@ -501,6 +564,14 @@ def encImageMemoryBarrier2 (srcStage srcAccess dstStage dstAccess : UInt64)
     |> (setU32 · 80 1) -- levelCount
     |> (setU32 · 84 baseLayer)
     |> (setU32 · 88 layerCount)
+
+/-- `encImageMemoryBarrier2` that also transfers queue family ownership (`FOREIGN_EXT` → ours
+    acquires an imported DMA-BUF with its contents). -/
+def encImageMemoryBarrier2Qfot (srcStage srcAccess dstStage dstAccess : UInt64)
+    (oldLayout newLayout : UInt32) (image : UInt64) (srcQf dstQf : UInt32) : ByteArray :=
+  encImageMemoryBarrier2 srcStage srcAccess dstStage dstAccess oldLayout newLayout image
+    |> (setU32 · 56 srcQf)
+    |> (setU32 · 60 dstQf)
 
 def encDependencyInfo (barrierCount : UInt32) (barriersPtr : USize) : ByteArray :=
   zeroBuf 64

@@ -120,20 +120,34 @@ end Prim
 
 abbrev Scene := Array Prim
 
-/-- Premultiplied RGBA8 pixels drawn by `Prim.image` (rows of `width * 4` bytes). `generation`
-    changes whenever the pixels do, so renderers re-upload only new frames. -/
+/-- A Linux DMA-BUF shared by another process (the web view host): DRM `fourcc` and `modifier`,
+    and per plane `(fd, offset, stride)`. The fds belong to whoever built the value. -/
+structure DmabufImage where
+  fourcc : UInt32
+  modifier : UInt64
+  planes : Array (UInt32 × UInt32 × UInt32)
+  deriving Inhabited, BEq
+
+/-- An image drawn by `Prim.image`: premultiplied RGBA8 `rgba` (rows of `width * 4` bytes), and/or
+    a premultiplied `dmabuf` the GPU path imports without a copy (the CPU path needs `rgba`).
+    `generation` changes whenever the content does, so renderers upload or import only new frames. -/
 structure RasterImage where
   width : Nat
   height : Nat
   rgba : ByteArray
   generation : Nat := 0
+  dmabuf : Option DmabufImage := none
   deriving Inhabited
 
 namespace RasterImage
 
 /-- `true` when `rgba` holds every row the size promises. -/
-def isValid (img : RasterImage) : Bool :=
+def hasPixels (img : RasterImage) : Bool :=
   img.width > 0 && img.height > 0 && img.rgba.size ≥ img.width * img.height * 4
+
+/-- Drawable by some path: pixels, or a DMA-BUF for the GPU. -/
+def isValid (img : RasterImage) : Bool :=
+  img.hasPixels || (img.width > 0 && img.height > 0 && img.dmabuf.isSome)
 
 /-- The texel rectangle `Prim.image` samples: the whole image when `src` is empty, else `src`
     clipped to the image; `none` when that clip is empty (the prim then draws the placeholder). -/
