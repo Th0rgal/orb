@@ -1828,7 +1828,7 @@ export default function App() {
           }
           if (typeof id === "string" && changed.size < 12) changed.add(id);
           if (event.data.kind !== "mission_activity") needsList = true;
-          presentationTimer ??= setTimeout(flushPresentation, needsList ? 150 : 1000);
+          presentationTimer ??= setTimeout(flushPresentation, 1500);
         },
         () => { markUnfocusedMissionsDirty(); markUnfocusedBtwDirty(); void refreshMissions(); },
         () => { presentationConnected = true; setProjectMissionHint({ id: null }); },

@@ -446,9 +446,10 @@ def ensurePrivateDir0700 (dir : System.FilePath) : IO (Except String Unit) := do
   let st1 ← statPath ds
   if st1.isSymlink || !st1.isDir || !st1.ownedByEuid then
     return .error "Secrets directory is not a private owned directory"
-  let rc ← chmod ds 0o700
-  if rc != 0 then
-    return .error s!"Failed setting 0700 on `{ds}`"
+  if (st1.mode &&& 0o777) != 0o700 then
+    let rc ← chmod ds 0o700
+    if rc != 0 then
+      return .error s!"Failed setting 0700 on `{ds}`"
   return .ok ()
 
 /-- Atomically write `content` into a newly-created exclusive `0600` (`O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC`)
