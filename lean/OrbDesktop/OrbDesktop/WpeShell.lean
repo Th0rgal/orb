@@ -40,10 +40,24 @@ structure App where
   retiring : Array (UInt32 × Nat) := #[]
   /-- Page messages (`orbNative`), handled from P3c on. -/
   messages : Array String := #[]
+  /-- Modifiers held now (LeanUI bits), so pointer events carry Shift/Ctrl/Alt/Super too. -/
+  mods : UInt32 := 0
 
 /-- LeanUI modifiers (shift 1, ctrl 2, alt 4, logo 8) as WPE's (ctrl 1, shift 2, alt 4, meta 8). -/
 def wpeMods (m : UInt32) : UInt32 :=
   (if m &&& 1 != 0 then 2 else 0) ||| (if m &&& 2 != 0 then 1 else 0) ||| (m &&& 0xC)
+
+/-- The modifier bit of a modifier keysym (Shift, Control, Alt, Super; left or right), else 0. -/
+def modifierBit (sym : UInt32) : UInt32 :=
+  if sym == 0xffe1 || sym == 0xffe2 then 1 else if sym == 0xffe3 || sym == 0xffe4 then 2
+  else if sym == 0xffe9 || sym == 0xffea then 4 else if sym == 0xffeb || sym == 0xffec then 8 else 0
+
+/-- Held modifiers after a key event: a modifier key sets or clears its bit (its own press arrives
+    before the compositor's modifier update); any other press reports the effective modifiers. -/
+def nextMods (held sym mods : UInt32) (st : KeyState) : UInt32 :=
+  let bit := modifierBit sym
+  if bit != 0 then (if st == .released then held &&& ~~~bit else held ||| bit)
+  else if st == .released then held else mods
 
 /-- Logical SubPx (1/64 px) to device pixels at `scale120`. -/
 @[inline] def subToDevice (scale120 : Nat) (v : Int) : Int32 :=
@@ -53,12 +67,17 @@ def onEvent (rt : RuntimeState App) (app : App) (ev : Event) : App × Damage :=
   let sc := rt.wayland.scale120
   let dev := subToDevice sc
   let push (e : WebView.InputEvent) := ({ app with pending := app.pending.push e }, none)
+  let m := wpeMods app.mods
   match ev with
-  | .pointerMove x y => push (.pointerMove (dev x) (dev y))
-  | .pointerButton x y btn down => push (.pointerButton (dev x) (dev y) btn.toUInt32 down)
-  | .scroll _ _ dx dy => push (.scroll (dev dx) (dev dy))
-  | .key sym mods st => push (.keysym sym (st != .released) (wpeMods mods))
-  | .windowFocus f => push (.focus f)
+  | .pointerMove x y => push (.pointerMove (dev x) (dev y) m)
+  | .pointerButton x y btn down => push (.pointerButton (dev x) (dev y) btn.toUInt32 down m)
+  | .scroll _ _ dx dy => push (.scroll (dev dx) (dev dy) m)
+  | .key sym mods st =>
+    let app := { app with mods := nextMods app.mods sym mods st }
+    ({ app with pending := app.pending.push (.keysym sym (st != .released) (wpeMods mods)) }, none)
+  | .windowFocus f =>
+    let app := if f then app else { app with mods := 0 }  -- releases are lost while unfocused
+    ({ app with pending := app.pending.push (.focus f) }, none)
   | _ => (app, none)
 
 /-- Sends queued input, follows the window size, and takes the newest web frame. -/
@@ -132,6 +151,8 @@ def run (cfg : RuntimeConfig) : IO UInt32 := do
           (workPending := fun app => !app.pending.isEmpty)
       catch e =>
         IO.eprintln s!"orb-desktop --leanui-wpe: {e}"
+        -- `finally` gives the held DMA-BUFs back to the host: let the GPU finish sampling them first.
+        if let some s := rt0.vulkan.gpuSession then Vk.waitDeviceIdle s.wsi.dev
         return 1
     shutdownRuntime rt
     return 0
