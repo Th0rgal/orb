@@ -163,7 +163,9 @@ private def handleMessage (app : App) (msg : String) : IO (App × Bool) := do
 /-- A sidebar action: page calls, or hiding the sidebar itself. -/
 private def doAction (app : App) (a : WpeSidebar.Action) : IO Unit :=
   match a with
-  | .hideSidebar => app.sidebar.modify ({ · with visible := false })
+  | .hideSidebar => do
+    app.sidebar.modify ({ · with visible := false })
+    runJs app.wv (WpeSidebar.jsAction a)
   | _ => runJs app.wv (WpeSidebar.jsAction a)
 
 /-- Routes queued input, follows the window size, handles page messages, and takes the newest
@@ -192,7 +194,8 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       let toSidebar := app.grab.getD (dx < sbWi)
       let buttons := if down then btn :: app.buttons.erase btn else app.buttons.erase btn
       app := { app with buttons, grab := if buttons.isEmpty then none else some toSidebar }
-      if toSidebar then
+      -- The sidebar acts on the primary button only, as the GTK shell's (others do nothing there).
+      if toSidebar && btn == 0x110 then
         let m ← app.sidebar.get
         -- The sidebar's hit regions are in logical pixels.
         let (lx, ly) := (dx * 120 / (sc : Int), dy * 120 / (sc : Int))
@@ -209,7 +212,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
                 doAction app a
                 damage := full rt
           app := { app with pressedHit := none }
-      else
+      else if !toSidebar then
         WebView.sendInput app.wv (.pointerButton (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) btn.toUInt32 down (wpeMods app.mods))
     | .scroll _ _ dx dy =>
       if app.pointer.1 < sbWi then

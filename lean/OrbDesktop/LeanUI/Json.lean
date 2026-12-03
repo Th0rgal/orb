@@ -153,28 +153,44 @@ private partial def digits (acc : List Char) : P (List Char) := do
   | some c => if c.isDigit then discard next; digits (c :: acc) else return acc.reverse
   | none => return acc.reverse
 
+/-- Largest decimal shift accepted: a value like `1e99999999999` would otherwise ask for a power
+    of ten no machine holds (`Lean.Data.Json` rejects it too). Far beyond anything the UI sends. -/
+def maxDecimalShift : Nat := 400
+
 private def number : P JsonNumber := do
   let neg := (← peek?) == some '-'
   if neg then discard next
   let int ← digits []
-  if int.isEmpty then throw "bad number"
-  let frac ← if (← peek?) == some '.' then do discard next; digits [] else pure []
+  -- RFC 8259: `0` or a non-zero digit followed by digits; a fraction and an exponent need digits.
+  if int.isEmpty || (int.length > 1 && int.head? == some '0') then throw "bad number"
+  let frac ← if (← peek?) == some '.' then do
+      discard next
+      let f ← digits []
+      if f.isEmpty then throw "bad fraction"
+      pure f
+    else pure []
   let mut exp : Int := 0
   if (← peek?) == some 'e' || (← peek?) == some 'E' then
     discard next
     let eneg := (← peek?) == some '-'
     if eneg || (← peek?) == some '+' then discard next
     let e ← digits []
-    if e.isEmpty then throw "bad exponent"
+    if e.isEmpty || e.length > 6 then throw "bad exponent"
     let ev : Int := (String.ofList e).toNat!
     exp := if eneg then -ev else ev
+  if int.length + frac.length > maxDecimalShift then throw "number too long"
   let m : Int := (String.ofList (int ++ frac)).toNat!
   let m := if neg then -m else m
   -- value = m * 10^(exp - frac.length)
   let shift := exp - frac.length
+  if shift.natAbs > maxDecimalShift then throw "number out of range"
   return if shift ≥ 0 then { mantissa := m * 10 ^ shift.toNat } else { mantissa := m, exponent := (-shift).toNat }
 
-private partial def value : P Json := do
+/-- Deepest nesting accepted, so a hostile message cannot exhaust the stack. -/
+def maxDepth : Nat := 128
+
+private partial def value (depth : Nat := 0) : P Json := do
+  if depth > maxDepth then throw "JSON nested too deeply"
   ws
   match ← peek? with
   | some '{' =>
@@ -185,7 +201,7 @@ private partial def value : P Json := do
       ws; expect "\""
       let k ← stringBody ""
       ws; expect ":"
-      let v ← value
+      let v ← value (depth + 1)
       kvs := kvs.push (k, v)
       ws
       match ← next with
@@ -198,7 +214,7 @@ private partial def value : P Json := do
     if (← peek?) == some ']' then discard next; return .arr #[]
     let mut xs : Array Json := #[]
     repeat
-      xs := xs.push (← value)
+      xs := xs.push (← value (depth + 1))
       ws
       match ← next with
       | ',' => continue
@@ -229,5 +245,11 @@ def jsonSelfTest : IO Unit := do
   check ((Json.parse (j.compress)).toOption == some j) "round trip"
   check (Json.quote "a\u2028b\x01" == "\"a\\u2028b\\u0001\"") "JS-safe quoting"
   check ((Json.parse "{\"a\":1} x").toOption.isNone && (Json.parse "\"\\ud800\"").toOption.isNone) "rejects bad input"
+  -- RFC 8259 numbers only, bounded, and bounded nesting.
+  for bad in ["01", "-01", "1.", "1.e2", "-", "1e", "+1", "1e99999999999", "1e401", "[1,]", "{\"a\":1,}"] do
+    check (Json.parse bad).toOption.isNone s!"rejects {bad}"
+  check ((Json.parse "[0, -0, 0.5, 1e400, 25e-1]").toOption.map Json.compress == some ("[0,0,0.5,1" ++ String.ofList (List.replicate 400 '0') ++ ",2.5]")) "valid numbers"
+  check (Json.parse (String.ofList (List.replicate 200 '[') ++ String.ofList (List.replicate 200 ']'))).toOption.isNone "nesting bound"
+  check (Json.parse (String.ofList (List.replicate 100 '[') ++ String.ofList (List.replicate 100 ']'))).toOption.isSome "moderate nesting"
 
 end LeanUI

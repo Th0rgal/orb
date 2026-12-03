@@ -171,7 +171,8 @@ def jsAction : Action → String
         s!"window.__ORB_NATIVE_EXPAND__&&window.__ORB_NATIVE_EXPAND__({lit rid});" else ""
     page ++ s!"window.__TAURI__.core.invoke('native_chrome_toggle_expand',\{row_id:{lit rid}})" ++
       s!".then(()=>{fetchRowsExpr}).catch(()=>\{});'ok'"
-  | .hideSidebar => "'ok'"
+  -- As the GTK shell's button: the page's own sidebar state follows (its toolbar's toggle returns).
+  | .hideSidebar => "window.__ORB_TOGGLE_NATIVE_SIDEBAR__&&window.__ORB_TOGGLE_NATIVE_SIDEBAR__(false);'ok'"
 
 /-- Parses an `orbNative` message (JSON object text); `none` for anything else. -/
 def parseMessage (msg : String) : Option (String × Json) := do
@@ -205,6 +206,7 @@ def selfTest : IO Unit := do
   check (actionFor m 4001002 == some (.expand "proj:orb")) "expander (4000000 + row widget id)"
   check (actionFor m 5001002 == some (.nav "new-agent:orb")) "row + opens New agent in the project"
   check (actionFor m 117 == some .hideSidebar && actionFor m 119 false == none) "tools; back disabled"
+  check (((jsAction .hideSidebar).splitOn "__ORB_TOGGLE_NATIVE_SIDEBAR__(false)").length == 2) "hiding tells the page"
   check (jsAction (.select "mission" "m:\"1") == "window.__ORB_SELECT_MISSION__&&window.__ORB_SELECT_MISSION__(\"m:\\\"1\");'ok'")
     "select script with an escaped id"
   check ((jsAction (.expand "proj:orb")).startsWith "window.__ORB_NATIVE_EXPAND__&&") "project expand calls the page"
