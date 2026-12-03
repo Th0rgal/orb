@@ -26,8 +26,8 @@ it('combines routing chains first with direct configured OpenCode models, dedupl
   {id:'builtin/smart',label:'Smart',group:'Routing'},
   {id:'reviewer',label:'Reviewer',group:'Routing'},
   {id:'team/custom',label:'Custom',group:'Routing'},
-  {id:'openrouter/google/gemini',label:'Gemini',group:'OpenRouter'},
-  {id:'xai/grok-4.6',label:'Grok 4.6',group:'xAI'},
+  {id:'openrouter/google/gemini',label:'Gemini',group:'OpenRouter',searchOnly:true},
+  {id:'xai/grok-4.6',label:'Grok 4.6',group:'xAI',searchOnly:true},
  ]);
  expect(choices[0].models).toEqual([{value:'gpt',label:'GPT'}]);
  expect(modelPickerItems(choices[0].models, choices[0].backend.id)).toEqual([{id:'gpt',label:'GPT'}]);

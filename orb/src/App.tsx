@@ -1637,6 +1637,11 @@ export default function App() {
       e.target.select();
       return;
     }
+    if (hasPrimaryModifier(e) && !e.altKey && !e.shiftKey && (e.code === "KeyB" || e.key.toLowerCase() === "b")) {
+      e.preventDefault();
+      setSidebarWithNative(!sidebar());
+      return;
+    }
     if (hasOverlay()) return;
     const destination = navigationShortcut(e);
     if (destination) {
@@ -1679,7 +1684,6 @@ export default function App() {
     if (!hasPrimaryModifier(e) || e.altKey || e.shiftKey) return;
     const key = e.key.toLowerCase();
     if (key === "n") (e.preventDefault(), open(null));
-    else if (key === "b") (e.preventDefault(), setSidebarWithNative(!sidebar()));
     else if (e.key === ",") (e.preventDefault(), onSettings() ? leaveSettings() : openSettings());
     else if (e.key === "[") (e.preventDefault(), nav(-1));
     else if (e.key === "]") (e.preventDefault(), nav(1));
