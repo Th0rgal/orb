@@ -217,7 +217,15 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       let (m, e, took) := WpePalette.onKey pal sym mods isRepeat
       if took then
         app.palette.set m
-        if !pal.isOpen && m.isOpen then paletteEffect app.wv (.blur true)
+        if !pal.isOpen && m.isOpen then
+          paletteEffect app.wv (.blur true)
+          -- The palette takes the pointer: a drag in progress on the page ends there (its buttons
+          -- are released), and the sidebar's press is forgotten.
+          if app.grab == some false then
+            for b in app.buttons do
+              WebView.sendInput app.wv (.pointerButton (Int32.ofInt (app.pointer.1 - sbWi)) (Int32.ofInt app.pointer.2)
+                b.toUInt32 false (wpeMods app.mods))
+          app := { app with grab := none, buttons := [], pressedHit := none }
         paletteEffect app.wv e
         damage := full rt
         continue
