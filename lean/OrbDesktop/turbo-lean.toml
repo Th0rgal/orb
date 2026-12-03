@@ -31,6 +31,7 @@ allow = [
   "LeanUI.FFI=LeanUI.FFI.vkCallVoid8=lean_ui_vk_call_void8",
   "LeanUI.FFI=LeanUI.FFI.vkCallRes8=lean_ui_vk_call_res8",
   "LeanUI.FFI=LeanUI.FFI.fdDup=lean_ui_fd_dup",
+  "LeanUI.FFI=LeanUI.FFI.fdSameFile=lean_ui_fd_same_file",
   "LeanUI.FFI=LeanUI.FFI.fdClose=lean_ui_fd_close",
   "LeanUI.FFI=LeanUI.FFI.memfdFromBytes=lean_ui_memfd_from_bytes",
   "LeanUI.FFI=LeanUI.FFI.dmabufReadLinear=lean_ui_dmabuf_read_linear",
