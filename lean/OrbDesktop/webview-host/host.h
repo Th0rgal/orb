@@ -34,6 +34,10 @@ void orb_view_frame_done(uint32_t id);
 void orb_view_eval(uint32_t id, const char *script);
 void orb_view_post(const char *message);
 
+/* host_shell.c: the GTK shell's web setup (ORB_UI_ROOT); NULL / -1 outside shell mode */
+int orb_shell_context(WebKitWebContext **ctx);
+int orb_shell_configure(WebKitWebView *web, WebKitUserContentManager *ucm);
+
 /* host_input.c */
 void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mods);
 
