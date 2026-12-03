@@ -207,6 +207,8 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     -- The palette, while open, takes every key, click, wheel step and hover (`on_key_press`,
     -- `on_press`, `on_scroll`, `on_motion`); Ctrl/Super+Shift+F opens it.
     let pal ← app.palette.get
+    -- Held modifiers follow every key, even those the palette takes (its own shortcut's release).
+    if let .key sym mods st := ev then app := { app with mods := nextMods app.mods sym mods st }
     let palKey : Option (UInt32 × UInt32 × Bool) := match ev with
       | .key sym mods .pressed => some (sym, mods, false)
       | .key sym mods .repeated => some (sym, mods, true)
@@ -290,9 +292,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
           { m with scroll := (max 0 (min next (m.limit : Int))).toNat }
         damage := full rt
       else WebView.sendInput app.wv (.scroll (Int32.ofInt (subToDevice sc dx)) (Int32.ofInt (subToDevice sc dy)) (wpeMods app.mods))
-    | .key sym mods st =>
-      app := { app with mods := nextMods app.mods sym mods st }
-      WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
+    | .key sym mods st => WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
     | .pointerLeave => app := { app with grab := none, pressedHit := none, buttons := [] }
     | .text _ => pure ()  -- the page types from its key events
     | .windowFocus f =>
