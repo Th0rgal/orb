@@ -207,12 +207,12 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     -- The palette, while open, takes every key, click, wheel step and hover (`on_key_press`,
     -- `on_press`, `on_scroll`, `on_motion`); Ctrl/Super+Shift+F opens it.
     let pal ← app.palette.get
-    let palKey : Option (UInt32 × UInt32) := match ev with
-      | .key sym mods .pressed => some (sym, mods)
-      | .key sym mods .repeated => some (sym, mods)
+    let palKey : Option (UInt32 × UInt32 × Bool) := match ev with
+      | .key sym mods .pressed => some (sym, mods, false)
+      | .key sym mods .repeated => some (sym, mods, true)
       | _ => none
-    if let some (sym, mods) := palKey then
-      let (m, e, took) := WpePalette.onKey pal sym mods
+    if let some (sym, mods, isRepeat) := palKey then
+      let (m, e, took) := WpePalette.onKey pal sym mods isRepeat
       if took then
         app.palette.set m
         if !pal.isOpen && m.isOpen then paletteEffect app.wv (.blur true)
@@ -246,6 +246,9 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       | .scroll _ _ _ dy =>
         app.palette.set (WpePalette.onScroll pal dy)
         damage := full rt
+      | .windowFocus f =>  -- the page still hears about focus changes behind the palette
+        if !f then app := { app with mods := 0, buttons := [], grab := none }
+        WebView.sendInput app.wv (.focus f)
       | _ => pure ()
       continue
     match ev with

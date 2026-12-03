@@ -93,12 +93,14 @@ def onText (m : Model) (text : String) : Model × Effect :=
 /-- `orb_leanui_palette_key` for a key press (LeanUI mods: shift 1, ctrl 2, alt 4, logo 8). Returns
     whether the palette took the key; while open it takes every key. Characters arrive separately
     as text (`onText`). -/
-def onKey (m : Model) (sym mods : UInt32) : Model × Effect × Bool := Id.run do
+def onKey (m : Model) (sym mods : UInt32) (isRepeat : Bool := false) : Model × Effect × Bool := Id.run do
   let shift := mods &&& 1 != 0
   let primary := (mods &&& 2 != 0 || mods &&& 8 != 0) && mods &&& 4 == 0
   let exclusivePrimary := primary && !shift
   let lower := if 0x41 ≤ sym && sym ≤ 0x5a then sym + 0x20 else sym
   if primary && shift && lower == 0x66 then  -- f
+    -- Held down, the shortcut repeats: only its first press toggles.
+    if isRepeat then return (m, .none, m.isOpen)
     if m.isOpen then return (close m, .blur false, true)
     let (m, q) := openPalette m
     return (m, q, true)  -- the window adds the blur
@@ -181,6 +183,8 @@ def selfTest : IO Unit := do
   let (m, e, took) := onKey {} 0x46 (1 ||| 2)  -- Ctrl+Shift+F
   check (took && m.isOpen && m.gen == 1) "Ctrl+Shift+F opens"
   check (match e with | .js s => (s.splitOn "native_chrome_palette_query").length == 2 | _ => false) "opening queries"
+  let (mr, _, _) := onKey m 0x46 (1 ||| 2) (isRepeat := true)
+  check (mr.isOpen && mr.gen == m.gen) "a repeated shortcut does not toggle"
   let (_, _, tookPlain) := onKey {} 0x66 0
   check (!tookPlain) "closed, keys go to the page"
   let (m, _, tookN) := onKey m 0x6e 0  -- n: the key is taken, its character comes as text
