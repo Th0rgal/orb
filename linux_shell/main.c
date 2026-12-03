@@ -114,7 +114,9 @@ static gboolean on_wv_event(GtkWidget *wv, GdkEvent *ev, gpointer ud) {
     }
     return TRUE;
 }
-static gboolean on_context_menu(void) { return TRUE; } /* Orb draws its own menus; suppress WebKit Back/Forward/Reload. */
+static int orb_debug_enabled(void) { const char *d = getenv("ORB_DEBUG"); return d && *d && strcmp(d, "0") != 0; }
+static void on_win_active(GObject *w, GParamSpec *p, gpointer ud) { (void)p; webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(ud), gtk_window_is_active(GTK_WINDOW(w)) ? "document.documentElement&&(document.documentElement.dataset.windowFocused='true')" : "document.documentElement&&(document.documentElement.dataset.windowFocused='false')", -1, NULL, NULL, NULL, NULL, NULL); }
+static gboolean on_context_menu(void) { return orb_debug_enabled() ? FALSE : TRUE; } /* Orb draws its own menus; allow Inspector when ORB_DEBUG=1. */
 static gboolean on_decide_policy(WebKitWebView *wv, WebKitPolicyDecision *dec, WebKitPolicyDecisionType dtype, gpointer ud) {
     (void)ud;
     if (dtype == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION || dtype == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
@@ -179,8 +181,10 @@ int main(int argc, char **argv) {
     static const gchar *const allow_list[] = { "http://127.0.0.1/*", "http://localhost/*", "orb://localhost/*", "tauri://localhost/*", "file:///*", NULL };
     WebKitUserContentManager *ucm = webkit_user_content_manager_new();
     WebKitUserScript *script = webkit_user_script_new(init_js, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, allow_list, NULL); webkit_user_content_manager_add_script(ucm, script); webkit_user_script_unref(script);
+    WebKitUserStyleSheet *idle_css = webkit_user_style_sheet_new("html[data-window-focused=\"false\"] *,html[data-window-focused=\"false\"] *::before,html[data-window-focused=\"false\"] *::after{animation-play-state:paused !important;transition:none !important;caret-color:transparent !important;}", WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_STYLE_LEVEL_USER, allow_list, NULL); webkit_user_content_manager_add_style_sheet(ucm, idle_css); webkit_user_style_sheet_unref(idle_css);
     GtkWidget *wv = g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", ctx, "user-content-manager", ucm, NULL); g_object_unref(ctx);
     WebKitSettings *wks = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(wv)); webkit_settings_set_hardware_acceleration_policy(wks, WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS); g_object_set(wks, "enable-media-stream", TRUE, "enable-webaudio", TRUE, "media-playback-requires-user-gesture", FALSE, NULL);
+    if (orb_debug_enabled()) g_object_set(wks, "enable-developer-extras", TRUE, "enable-write-console-messages-to-stdout", TRUE, NULL);
 #if WEBKIT_CHECK_VERSION(2, 42, 0)
     WebKitFeatureList *fl = webkit_settings_get_all_features();
     for (gsize i = 0, fn = fl ? webkit_feature_list_get_length(fl) : 0; i < fn; ++i) { WebKitFeature *f = webkit_feature_list_get(fl, i); if (f && strcmp(webkit_feature_get_identifier(f), "CSSCornerShape") == 0) webkit_settings_set_feature_enabled(wks, f, TRUE); }
@@ -189,7 +193,7 @@ int main(int argc, char **argv) {
     const GdkRGBA bg = rgba ? (GdkRGBA){ 0, 0, 0, 0 } : (GdkRGBA){ 0.078, 0.078, 0.078, 1 }; webkit_web_view_set_background_color(WEBKIT_WEB_VIEW(wv), &bg);
     GtkGesture *zg = gtk_gesture_zoom_new(wv); gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(zg), GTK_PHASE_CAPTURE);
     g_signal_connect(zg, "begin", G_CALLBACK(on_zoom_begin), wv); g_signal_connect(zg, "scale-changed", G_CALLBACK(on_zoom_scale), wv); g_object_set_data_full(G_OBJECT(wv), "orb-zg", zg, g_object_unref);
-    g_signal_connect(wv, "event", G_CALLBACK(on_wv_event), NULL); g_signal_connect(wv, "decide-policy", G_CALLBACK(on_decide_policy), NULL); g_signal_connect(wv, "context-menu", G_CALLBACK(on_context_menu), NULL);
+    g_signal_connect(win, "notify::is-active", G_CALLBACK(on_win_active), wv); g_signal_connect(wv, "event", G_CALLBACK(on_wv_event), NULL); g_signal_connect(wv, "decide-policy", G_CALLBACK(on_decide_policy), NULL); g_signal_connect(wv, "context-menu", G_CALLBACK(on_context_menu), NULL);
     gtk_container_add(GTK_CONTAINER(win), native_chrome ? orb_gtk_chrome_wrap(win, wv, ucm, port, token) : wv); g_object_unref(ucm);
     const char *url = getenv("ORB_DEV_URL"), *scheme = getenv("ORB_URI_SCHEME");
     const char *start_uri = (url && is_confined_shell_uri(url)) ? url : (dist[0] ? ((scheme && strcmp(scheme, "orb") == 0) ? "orb://localhost/" : "tauri://localhost/") : "http://127.0.0.1:1430");

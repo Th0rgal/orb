@@ -106,12 +106,16 @@ static void add_row(OrbSidebar *s, JSCValue *row) {
 
 static gboolean animate(gpointer data) {
     OrbSidebar *s = data;
+    GtkWidget *top = gtk_widget_get_toplevel(s->overlay);
+    if (GTK_IS_WINDOW(top) && !gtk_window_is_active(GTK_WINDOW(top))) return G_SOURCE_CONTINUE;
     if (gtk_widget_get_mapped(s->overlay) && !s->wl.frame_pending) orb_sidebar_invalidate(s);
     return G_SOURCE_CONTINUE;
 }
 void orb_leanui_rows(GtkWidget *view, JSCValue *rows, JSCValue *footer, const char *scope) {
     OrbSidebar *s = g_object_get_data(G_OBJECT(view), "orb-sidebar");
-    if (g_strcmp0(scope, s->scope)) {
+    gboolean scope_changed = g_strcmp0(scope, s->scope) != 0;
+    g_autofree char *prev_rows = g_strdup(s->rows->str);
+    if (scope_changed) {
         orb_sel_clear(view);
         s->scroll = 0;
         s->scroll_pos = 0.0;
@@ -139,7 +143,7 @@ void orb_leanui_rows(GtkWidget *view, JSCValue *rows, JSCValue *footer, const ch
         }
     }
     orb_sel_sync(view);
-    orb_sidebar_invalidate(s);
+    if (scope_changed || g_strcmp0(prev_rows, s->rows->str) != 0) orb_sidebar_invalidate(s);
 }
 
 static GtkWidget *hit_button(OrbSidebar *s, unsigned id) {
