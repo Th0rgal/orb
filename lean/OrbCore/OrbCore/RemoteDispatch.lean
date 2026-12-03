@@ -2227,9 +2227,9 @@ def remoteArchiveFenceBlockersUnlocked
   if mRows.size ≤ 1 then return self
   let curStatus := (cell mRows[1]! 0).trimAscii.toString
   let treeCte :=
-    "WITH RECURSIVE tree(id) AS (" ++
-    "SELECT id FROM missions WHERE id=?1 " ++
-    "UNION ALL SELECT m.id FROM missions m JOIN tree t ON m.parent_mission_id=t.id" ++
+    "WITH RECURSIVE tree(id,superseded_by) AS (" ++
+    "SELECT id, COALESCE(superseded_by_mission_id,'') FROM missions WHERE id=?1 " ++
+    "UNION ALL SELECT m.id, COALESCE(m.superseded_by_mission_id,'') FROM missions m JOIN tree t ON m.parent_mission_id=t.id" ++
     archiveTreeForkFilterSql skipForks ++ ") "
   -- Each query yields `(mission_id, count...)` per member; a failed read counts as blocking.
   let perMember (rows : Array (Array String)) (col : Nat) : Array (String × Nat) :=

@@ -83,9 +83,13 @@ as the archive:
 Settled children stay under the source and are archived with it, as before. If
 the archive is refused, none of this is kept.
 
-**T4. A plain archive is unchanged.** Without `successor_mission_id` the rules
-are exactly those before this spec: the whole tree, forks included, must be
-stopped, and is archived together.
+**T4. A plain archive stops at superseded successors.** Without
+`successor_mission_id` the whole tree — ordinary forks included — must be
+stopped and is archived together, **except** that the walk never crosses a
+`superseded_by_mission_id` link (`m.id = t.superseded_by`). Once an
+intermediate mission has been transfer-archived into a successor, archiving an
+older ancestor (e.g. `3dd662c2` → archived `cd03d8bd` → active `076e5b25`)
+neither archives the successor nor lets the successor block the ancestor.
 
 **T5. A refusal says what is running.** `409 mission_running` keeps its
 `error` and `message` and adds `blocking_mission_ids` (at most 20),

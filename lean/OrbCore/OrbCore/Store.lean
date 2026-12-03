@@ -3606,10 +3606,12 @@ def restoreMissionStatus
       | .error ue => return .error ue
       | .ok _ => return .ok true
 
-/-- Extra condition for the recursive member of an archive tree walk (parent alias `t`, child
-    alias `m`). With `skipForks`, a child tagged `fork-of:<its parent>` is a conversation fork, an
-    independent continuation and not a sub-task: it and everything below it stay out of the tree. -/
+/-- Extra condition for the recursive member of an archive tree walk (parent alias `t` carrying
+    `t.superseded_by`, child alias `m`). A child that already superseded its parent
+    (`m.id = t.superseded_by`) is an independent replacement and stays out of every archive walk.
+    With `skipForks`, any other child tagged `fork-of:<its parent>` also stays out of the tree. -/
 def archiveTreeForkFilterSql (skipForks : Bool) : String :=
+  " AND m.id <> t.superseded_by" ++
   if skipForks then " AND instr(COALESCE(m.tags,''), '\"fork-of:' || t.id || '\"')=0" else ""
 
 /-- Transfer-archive prelude (`docs/specs/harness-transfer-archive.md`); the caller holds the
@@ -3642,11 +3644,12 @@ private def adoptTransferSuccessorUnlocked
       return .error "successor_archived"
     let succGen := ((succ[4]?).bind String.toNat?).getD 1
     let reparent ← execParamQueryUnlocked st.missionsDb
-      ("WITH RECURSIVE sub(root,id) AS (" ++
-       "SELECT c.id,c.id FROM missions c WHERE c.parent_mission_id=?1 AND c.id<>?2 " ++
+      ("WITH RECURSIVE sub(root,id,superseded_by) AS (" ++
+       "SELECT c.id,c.id,COALESCE(c.superseded_by_mission_id,'') FROM missions c WHERE c.parent_mission_id=?1 AND c.id<>?2 " ++
        "AND COALESCE(c.owner_user_id,'')=?3 AND COALESCE(c.status,'') NOT IN ('acknowledged','archived') " ++
        "AND instr(COALESCE(c.tags,''), '\"fork-of:' || ?1 || '\"')=0 " ++
-       "UNION SELECT s.root,m.id FROM missions m JOIN sub s ON m.parent_mission_id=s.id) " ++
+       "UNION SELECT s.root,m.id,COALESCE(m.superseded_by_mission_id,'') FROM missions m JOIN sub s ON m.parent_mission_id=s.id " ++
+       "WHERE m.id<>s.superseded_by) " ++
        "UPDATE missions SET parent_mission_id=?2 WHERE id IN (" ++
        "SELECT s.root FROM sub s JOIN missions m ON m.id=s.id WHERE " ++
        "m.status IN ('active','pending','waiting_background') " ++
@@ -3720,10 +3723,10 @@ def setMissionStatusFromClientCascade
         | .error e => return .error e
         | .ok () => pure ()
       let q ← execParamQueryUnlocked st.missionsDb
-        ("WITH RECURSIVE tree(id) AS (" ++
-         "SELECT id FROM missions WHERE id=?1 " ++
+        ("WITH RECURSIVE tree(id,superseded_by) AS (" ++
+         "SELECT id, COALESCE(superseded_by_mission_id,'') FROM missions WHERE id=?1 " ++
          "UNION " ++
-         "SELECT m.id FROM missions m JOIN tree t ON m.parent_mission_id = t.id" ++
+         "SELECT m.id, COALESCE(m.superseded_by_mission_id,'') FROM missions m JOIN tree t ON m.parent_mission_id = t.id" ++
          archiveTreeForkFilterSql transfer ++ ") " ++
          "SELECT m.id, m.status, (SELECT COUNT(*) FROM mission_runs r WHERE r.mission_id=m.id AND " ++
          "r.execution_state NOT IN ('terminal','completed','failed','aborted')) " ++
