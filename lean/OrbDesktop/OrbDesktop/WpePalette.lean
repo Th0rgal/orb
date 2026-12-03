@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanUI.Json
 import LeanUI.Defs
 import OrbDesktop.EmbeddedSidebar
 import OrbDesktop.WpeSidebar
@@ -14,7 +14,6 @@ item the way `on_key_press` / `on_press` / `on_scroll` do, and it is drawn by `E
 -/
 namespace OrbDesktop.WpePalette
 
-open Lean (Json)
 open LeanUI
 
 /-- Items asked of orb-locald, as `ORB_PALETTE_MAX_ITEMS`. -/
@@ -197,10 +196,10 @@ def selfTest : IO Unit := do
   check (m.query == "n" && m.gen == 4) "BackSpace drops one character"
   let (m, _, _) := onKey m 0xff0d 0
   check m.pendingEnter "Enter before the answer waits for it"
-  let res := Json.mkObj [("gen", (4 : Nat)), ("items", Json.arr #[
-    Json.mkObj [("id", "m:1"), ("kind", "mission"), ("title", "One"), ("target", "m:1")],
-    Json.mkObj [("id", "nav:inbox"), ("kind", "nav"), ("title", "Inbox"), ("target", "inbox")]])]
-  let (stale, se) := applyResult m (Json.mkObj [("gen", (3 : Nat)), ("items", Json.arr #[])])
+  let res := Json.mkObj [("gen", .num ⟨4, 0⟩), ("items", .arr #[
+    Json.mkObj [("id", .str "m:1"), ("kind", .str "mission"), ("title", .str "One"), ("target", .str "m:1")],
+    Json.mkObj [("id", .str "nav:inbox"), ("kind", .str "nav"), ("title", .str "Inbox"), ("target", .str "inbox")]])]
+  let (stale, se) := applyResult m (Json.mkObj [("gen", .num ⟨3, 0⟩), ("items", .arr #[])])
   check (se == .none && stale.items.isEmpty) "an older answer is ignored"
   let (m2, e2) := applyResult m res
   check (e2 == .activate "mission" "m:1" && !m2.isOpen) "the pending Enter opens the first item"
