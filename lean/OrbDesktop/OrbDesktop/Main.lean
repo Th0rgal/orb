@@ -1753,20 +1753,27 @@ def imageTextureSelfTest : IO Unit := do
             let (rb', res) ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 atlas sc
               (images := if modifier == 1 then #[] else #[dm])
             rbRef.set rb'
-            -- Zero-copy, not the CPU read of a LINEAR buffer: only the importable cases import.
+            -- Zero-copy, not the CPU read of a LINEAR buffer: only lavapipe imports a memfd as a
+            -- DMA-BUF; hardware GPUs reject memfd and fall back to the LINEAR CPU read, so assert
+            -- positive zero-copy import on CPU devices or when `LEANUI_REQUIRE_DMABUF=1`.
+            let assertImport := rb0.dev.deviceType == Vk.VK_PHYSICAL_DEVICE_TYPE_CPU ||
+              (← IO.getEnv "LEANUI_REQUIRE_DMABUF") == some "1"
             let wantImported := label == "AB24" || label == "XB24" || label == "AB24 again"
-            check (rb'.pipe.imageImported == wantImported)
-              s!"DMA-BUF {label}: imported {rb'.pipe.imageImported}, expected {wantImported}"
+            if assertImport || !wantImported then
+              check (rb'.pipe.imageImported == wantImported)
+                s!"DMA-BUF {label}: imported {rb'.pipe.imageImported}, expected {wantImported}"
             match res with
             | .error e => throw (IO.userError s!"image texture: DMA-BUF render failed ({label}): {e}")
             | .ok gpuFb =>
-              -- Imported texels match exactly; the placeholder's SDF edges within the usual 2.
+              -- Imported texels match exactly on lavapipe (≤ 1 LSB on hardware GPUs); the
+              -- placeholder's SDF edges within the usual 2.
               let mut maxD := 0
               for i in [:min cpuFb.size gpuFb.size] do
                 let x := (cpuFb.get! i).toNat
                 let y := (gpuFb.get! i).toNat
                 maxD := max maxD (if x ≥ y then x - y else y - x)
-              check (cpuFb.size == gpuFb.size && maxD ≤ (if modifier != 0 then 2 else 0))
+              let tol := if modifier != 0 then 2 else if rb0.dev.deviceType == Vk.VK_PHYSICAL_DEVICE_TYPE_CPU then 0 else 1
+              check (cpuFb.size == gpuFb.size && maxD ≤ tol)
                 s!"DMA-BUF {label} differs from the CPU frame (delta {maxD})"
           finally
             FFI.fdClose fd
