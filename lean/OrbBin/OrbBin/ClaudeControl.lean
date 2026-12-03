@@ -2004,6 +2004,20 @@ def isAntigravityTosBan (diagnostic : String) : Bool :=
    lower.contains "cited its terms of service" ||
    (denied && ["terms of service", "terms acceptance"].any (fun marker => lower.contains marker)))
 
+/-- True when Antigravity failed with a transient Google server capacity / 503 UNAVAILABLE
+    error (e.g. `UNAVAILABLE (code 503): No capacity available for model ... on the server`,
+    `experiencing high traffic`, `503 Service Unavailable`, `504 DEADLINE_EXCEEDED`). -/
+def isAntigravityCapacityError (diagnostic : String) : Bool :=
+  let lower := diagnostic.toLower
+  (antigravityOrbRefusal? diagnostic).isNone &&
+  (lower.contains "no capacity available" ||
+   lower.contains "experiencing high traffic" ||
+   lower.contains "unavailable (code 503)" ||
+   lower.contains "\"error_code\":503" ||
+   lower.contains "service unavailable" ||
+   lower.contains "deadline_exceeded" ||
+   lower.contains "504 gateway")
+
 /-- Publish a stable account diagnostic without echoing Google account identifiers or OAuth URLs. -/
 def antigravityAccountError? (diagnostic : String) : Option String :=
   let lower := diagnostic.toLower
@@ -2024,6 +2038,8 @@ def antigravityAccountError? (diagnostic : String) : Option String :=
     match extractAntigravityResetToken? diagnostic with
     | some tok => some s!"Antigravity account quota reached (429 RESOURCE_EXHAUSTED, resets in {tok})."
     | none => some "Antigravity account quota reached (429 RESOURCE_EXHAUSTED)."
+  else if isAntigravityCapacityError diagnostic then
+    some "Google Antigravity servers are temporarily overloaded (503 UNAVAILABLE: no capacity available). Please retry in a moment."
   else none
 
 /-- The native holder and the transcript decoder share this closed diagnostic vocabulary. -/

@@ -1246,6 +1246,14 @@ private def testAntigravityProviderDenial : IO Unit := do
   assertEq "A ToS ban without a 403 marker is named, not 'Antigravity turn failed'" banned.errorMsg? refusal
   assertEq "The published ToS refusal is itself recognised (Core parks on it)"
     (OrbBin.ClaudeControl.isAntigravityTosBan refusal.get!) true
+  -- 3 Dec 2026, ashur turn (0c4fde68): Google returned 503 UNAVAILABLE no capacity available.
+  let capacityMsg := some "Google Antigravity servers are temporarily overloaded (503 UNAVAILABLE: no capacity available). Please retry in a moment."
+  let capacityErr := agEvent (renderCompact (.obj #[("event", .str "result"), ("result", .obj #[
+    ("status", .str "ERROR"), ("response", .str ""),
+    ("error", .str "Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-medium on the server)")])]))
+  assertEq "503 UNAVAILABLE capacity error surfaces a clear diagnostic instead of 'Antigravity turn failed'" capacityErr.errorMsg? capacityMsg
+  assertEq "AGY_ERROR 503 line also classifies as capacity error"
+    (agEvent "AGY_ERROR: {\"short_error\":\"UNAVAILABLE (code 503): No capacity available\",\"error_code\":503,\"retryable\":true}").errorMsg? capacityMsg
 
   let nativeError := fun (code message : String) =>
     agEvent (renderCompact (.obj #[("event", .str "error"), ("code", .str code), ("message", .str message)]))
