@@ -17,14 +17,15 @@
     {"model":"kimi-for-coding-highspeed","path":"/v1/chat/completions","expected":["kimi","kimi-for-coding-highspeed"]},
     {"model":"agy-demo","path":"/v1/chat/completions","expected":["google","gemini-4-argon"]},
     {"model":"gemini-4-argon-eap","path":"/v1/chat/completions","expected":["google","gemini-4-argon"]},
+    {"model":"MiniMax-M4","path":"/v1/chat/completions","expected":["minimax","MiniMax-M4"]},
     {"model":"MiniMax-M3","path":"/v1/chat/completions","expected":["minimax","MiniMax-M3"]},
     {"model":"fable-5.2","path":"/v1/chat/completions","expected":null},
     {"model":"reviewer","path":"/v1/chat/completions","expected":null}
   ],
   "stock_entries": [
-    {"id":"builtin/smart","entries":[["minimax","MiniMax-M3"],["zai","glm-5.3"],["muse","muse-spark-1.3-contributor"]]},
+    {"id":"builtin/smart","entries":[["minimax","MiniMax-M4"],["zai","glm-5.3"],["muse","muse-spark-1.3-contributor"]]},
     {"id":"builtin/cheap","entries":[["zai","glm-4.7"]]},
     {"id":"builtin/fast","entries":[["zai","glm-5-turbo"]]},
-    {"id":"builtin/assistant","entries":[["minimax","MiniMax-M3"],["cerebras","zai-glm-4.7"]]}
+    {"id":"builtin/assistant","entries":[["minimax","MiniMax-M4"],["cerebras","zai-glm-4.7"]]}
   ]
 }

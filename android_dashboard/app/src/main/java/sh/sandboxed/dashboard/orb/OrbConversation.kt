@@ -5898,6 +5898,46 @@ fun OrbAgentPickerSheet(
                     }
                 } else if (activeSubPage == "model") {
                     val showBonsai = selectedBackend in setOf("opencode", "pi")
+                    var modelQuery by remember(selectedBackend) { mutableStateOf("") }
+                    val hasRoutingChains = showBonsai && modelChoices.any { it.label.startsWith("Routing — ") }
+                    val trimmedModelQuery = modelQuery.trim()
+                    val filteredModelChoices = remember(modelChoices, trimmedModelQuery, hasRoutingChains, selectedModel) {
+                        if (trimmedModelQuery.isNotEmpty()) {
+                            modelChoices.filter {
+                                it.label.contains(trimmedModelQuery, ignoreCase = true) ||
+                                    it.value.contains(trimmedModelQuery, ignoreCase = true)
+                            }
+                        } else if (hasRoutingChains) {
+                            modelChoices.filter { it.label.startsWith("Routing — ") || it.value == selectedModel }
+                        } else {
+                            modelChoices
+                        }
+                    }
+                    if (hasRoutingChains || modelChoices.size > 6) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(OrbStyle.surface)
+                                .border(1.dp, OrbStyle.border, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = OrbStyle.textMuted, modifier = Modifier.size(16.dp))
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (modelQuery.isEmpty()) Text("Search models…", color = OrbStyle.textMuted, fontSize = 14.sp)
+                                BasicTextField(
+                                    value = modelQuery,
+                                    onValueChange = { modelQuery = it },
+                                    textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+                                    cursorBrush = SolidColor(Color.White),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -5905,7 +5945,7 @@ fun OrbAgentPickerSheet(
                             .background(OrbStyle.surface)
                             .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
                     ) {
-                        if (showBonsai) {
+                        if (showBonsai && trimmedModelQuery.isEmpty()) {
                             val active = selectedModel == "ternary-bonsai-2.5-27b"
                             Row(
                                 modifier = Modifier
@@ -5929,25 +5969,27 @@ fun OrbAgentPickerSheet(
                             }
                             HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
                         }
-                        val defaultActive = selectedModel.isBlank()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .orbPressClickable {
-                                    onSelectModel("")
-                                    activeSubPage = null
+                        if (trimmedModelQuery.isEmpty()) {
+                            val defaultActive = selectedModel.isBlank()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .orbPressClickable {
+                                        onSelectModel("")
+                                        activeSubPage = null
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Service default", color = Color.White, fontSize = 15.sp, fontWeight = if (defaultActive) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                                if (defaultActive) {
+                                    Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                                 }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Service default", color = Color.White, fontSize = 15.sp, fontWeight = if (defaultActive) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
-                            if (defaultActive) {
-                                Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                             }
                         }
-                        modelChoices.forEach { choice ->
-                            if (choice.value == "ternary-bonsai-2.5-27b") return@forEach
-                            HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+                        filteredModelChoices.forEachIndexed { idx, choice ->
+                            if (choice.value == "ternary-bonsai-2.5-27b") return@forEachIndexed
+                            if (trimmedModelQuery.isEmpty() || idx > 0) HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
                             val active = selectedModel == choice.value
                             Row(
                                 modifier = Modifier
@@ -5964,6 +6006,9 @@ fun OrbAgentPickerSheet(
                                     Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                                 }
                             }
+                        }
+                        if (filteredModelChoices.isEmpty() && trimmedModelQuery.isNotEmpty()) {
+                            Text("No results", color = OrbStyle.textMuted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp))
                         }
                     }
                 } else if (activeSubPage == "effort") {

@@ -8482,9 +8482,21 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       mkOpt "muse/muse-spark-1.3-contributor" "Meta Muse — Muse Spark 1.3 Contributor" "",
       mkOpt "muse/muse-spark-1.3" "Meta Muse — Muse Spark 1.3" ""
     ]
+    let mut seenOpenCode : Array String := #[
+      "anthropic/claude-opus-5-5", "anthropic/claude-opus-5", "anthropic/claude-fable-5-2",
+      "anthropic/claude-mythos-5-2", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-4-6",
+      "openai/gpt-6.1-sol", "openai/gpt-6-astra", "xai/grok-4.7",
+      "muse/muse-wonder-1.0", "muse/muse-ember-1.0", "muse/muse-spark-1.3-contributor", "muse/muse-spark-1.3"
+    ]
     let configured ← configuredOpenCodeOptions st.store caller.userId isAdm
-    opencodeModels := opencodeModels ++ configured.map renderCompact
+    let discovered ← discoveredOpenCodeOptions st.store st.cfg.workingDir caller.userId isAdm
+    for opt in configured ++ discovered do
+      let val := (opt.fieldStr? "value").getD ""
+      if !val.isEmpty && !seenOpenCode.contains val then
+        seenOpenCode := seenOpenCode.push val
+        opencodeModels := opencodeModels.push (renderCompact opt)
     let pHub ← match st.providerHub? with | some h => pure h | none => newProviderRuntimeHub
+    maybeRefreshDiscoveryAsync st.store st.cfg.workingDir pHub
     let pairs ← nativeCatalogForRequest (← NativeCanary.load) pHub st.store st.cfg.workingDir caller.userId rawTarget isAdm false false
     let agyModels := pairs.map fun (mId, mLbl) => mkOpt mId mLbl ""
     let vibeModels : Array String := #[

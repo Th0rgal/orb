@@ -24,9 +24,13 @@ test('installed OpenCode exposes routing chains and direct models in composer',a
  await page.getByRole('option',{name:/OpenCode/}).click();
  await page.getByRole('button',{name:/Smart \(Default\)/}).click();
  await expect(page.getByRole('option',{name:'Smart (Default)',exact:true})).toBeVisible();
- await expect(page.getByRole('option')).toHaveCount(4);
+ await expect(page.getByRole('option')).toHaveCount(1);
+ const search=page.getByRole('combobox');
+ await search.fill('gpt-6.2');
  await expect(page.getByRole('option',{name:'GPT-6.2 Sol',exact:true})).toBeVisible();
+ await search.fill('gemini');
  await expect(page.getByRole('option',{name:'Gemini',exact:true})).toBeVisible();
+ await search.fill('grok');
  await expect(page.getByRole('option',{name:'Grok 4.6',exact:true})).toBeVisible();
 });
 
@@ -131,6 +135,7 @@ test('OpenCode dock model picker switches cleanly on active and completed remote
  const dockBtn=page.locator('button.under-model').filter({hasText:'Smart (Default)'});
  await expect(dockBtn).toBeVisible();
  await dockBtn.click();
+ await page.getByRole('combobox').fill('grok');
  await expect(page.getByRole('option',{name:'Grok 4.6',exact:true})).toBeVisible();
  await page.getByRole('option',{name:'Grok 4.6',exact:true}).click();
 
@@ -142,6 +147,7 @@ test('OpenCode dock model picker switches cleanly on active and completed remote
  await page.evaluate(()=>window.dispatchEvent(new Event('orb:refresh')));
  await expect(grokBtn).toBeVisible();
  await grokBtn.click();
+ await page.getByRole('combobox').fill('astra');
  await page.getByRole('option',{name:'GPT-6 Astra',exact:true}).click();
 
  // Optimistic label updates immediately without unmounting button:
@@ -170,6 +176,7 @@ test('OpenCode dock model picker switches cleanly on active and completed remote
 
  // 3. Failed optimistic PATCH cleanly rolls back to GPT-6 Astra (parent sync does not undo rollback):
  await astraBtn.click();
+ await page.getByRole('combobox').fill('rejected');
  await page.getByRole('option',{name:'Rejected Model',exact:true}).click();
  await expect(astraBtn).toBeVisible();
 });

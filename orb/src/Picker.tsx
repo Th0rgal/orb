@@ -1,7 +1,7 @@
 import { Index, Show, createRenderEffect, createMemo, createSignal, createUniqueId, untrack, type JSX } from "solid-js";
 import type { OverlayPlacement } from "./overlayPosition";
 import { Popover } from "./Popover";
-export type PickerItem = {id: string; label: string; description?: string; group?: string; disabled?: boolean; icon?: JSX.Element};
+export type PickerItem = {id: string; label: string; description?: string; group?: string; disabled?: boolean; icon?: JSX.Element; searchOnly?: boolean};
 /** Search navigation changes only the active option. Selection needs activation. */
 export function Picker(p: {
   label: string; items: PickerItem[]; selected?: string; anchor?: HTMLElement; width?: number; placement?: OverlayPlacement;
@@ -13,7 +13,13 @@ export function Picker(p: {
   const [query, setQuery] = createSignal("");
   const [activeId, setActiveId] = createSignal<string | null>(null);
   let root!: HTMLDivElement, search: HTMLInputElement | undefined;
-  const items = createMemo(() => p.items.filter(item => `${item.label} ${item.description ?? ""} ${item.id}`.toLowerCase().includes(query().trim().toLowerCase())));
+  const items = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    return p.items.filter(item => {
+      if (!q) return !item.searchOnly || item.id === p.selected;
+      return `${item.label} ${item.description ?? ""} ${item.group ?? ""} ${item.id}`.toLowerCase().includes(q);
+    });
+  });
   const active = () => items().findIndex(item => item.id === activeId());
   // Polling often rebuilds option objects. Preserve navigation by ID, and start
   // on the committed value instead of highlighting a second, unrelated option.

@@ -1596,16 +1596,22 @@ export function availableModelSuccessor(backend: string, value: string, models: 
   return models.some(m => m.value === candidate && m.provider_id === providerId) ? candidate : undefined;
 }
 
-export function modelPickerItems(models: BackendModelOption[], backend: string): { id: string; label: string; description?: string; group?: string }[] {
+export function modelPickerItems(models: BackendModelOption[], backend: string): { id: string; label: string; description?: string; group?: string; searchOnly?: boolean }[] {
   const visible = models.filter(m => !availableModelSuccessor(backend, m.value, models, m.provider_id));
   const groups = new Set(visible.map(m => modelLabelGroup(m.label)).filter((g): g is string => !!g));
   const showGroups = groups.size > 1;
-  return visible.map(m => ({
-    id: m.value,
-    label: shortModelLabel(m.label),
-    ...(m.description ? { description: m.description } : {}),
-    ...(showGroups && modelLabelGroup(m.label) ? { group: modelLabelGroup(m.label) } : {}),
-  }));
+  const routedHarness = backend === "opencode" || backend === "pi";
+  const hasRoutingChains = routedHarness && groups.has("Routing");
+  return visible.map(m => {
+    const group = modelLabelGroup(m.label);
+    return {
+      id: m.value,
+      label: shortModelLabel(m.label),
+      ...(m.description ? { description: m.description } : {}),
+      ...(showGroups && group ? { group } : {}),
+      ...(hasRoutingChains && group !== "Routing" ? { searchOnly: true } : {}),
+    };
+  });
 }
 
 export async function getRemoteNodes(): Promise<RemoteNodesResponse> {
