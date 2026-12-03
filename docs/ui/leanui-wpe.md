@@ -103,6 +103,19 @@ executable), and otherwise keeps the deterministic software stand-in used by `--
   kept apart from `orb-desktop` so that its closure does not pull in WebKit before the switch.
 - Next: the native sidebar fed by `native_chrome_sync_state`, the palette and window commands,
   IME (text-input-v3) and cursors, then screenshot parity and the m2air.
+- Screenshot parity with the GTK shell: `nix build .#orb-wpe-parity` runs `orb-desktop` (GTK) and
+  `orb-desktop --leanui-wpe` under a headless Weston (kiosk, pixman, 1280x800) in the build sandbox,
+  each with a fresh HOME and its own orb-locald, and compares the captures; the omarchnix nightly
+  runs it on dgx-spark. First run (aarch64, orb `60045047`), share of differing pixels:
+  window 1.65 %, page 0.58 %, title bar 1.43 %, sidebar 6.64 %
+  ([GTK](wpe-parity/gtk.png), [--leanui-wpe](wpe-parity/wpe.png), [diff](wpe-parity/diff.png),
+  [numbers](wpe-parity/parity.json)). The page is the same WebKit rendering of the same UI; its
+  only difference is the composer caret (the WPE window gives the page focus at start). The
+  sidebar is LeanUI's renderer (the one `--leanui-hybrid` embeds) rather than GTK widgets, and
+  differs in: a search button in the toolbar, the back arrow drawn enabled before any history,
+  the `⌘N` hint on the selected New Agent row, "Archived" drawn as a row with a leading chevron
+  instead of a section header with a trailing one, and glyph rasterization (FreeType through LeanUI
+  vs Pango).
 - Known gap: wheel scrolling. The host sends WPE scroll events as WPEWaylandSeat does (negated
   axis deltas at the pointer), but in the headless host they go to WebKit's threaded scrolling
   (`EventDispatcher`) and reach neither the page's `wheel` listeners nor its scroll position; the
