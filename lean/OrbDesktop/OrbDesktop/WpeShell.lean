@@ -62,6 +62,8 @@ structure App where
   running : Bool := false
   /-- Modifiers held now (LeanUI bits), so pointer events carry Shift/Ctrl/Alt/Super too. -/
   mods : UInt32 := 0
+  /-- Buttons held now: the grab lasts until the last one is released. -/
+  buttons : List Nat := []
   /-- The page's cursor (a CSS keyword), shown over the web pane. -/
   cursor : String := "default"
   /-- Caret of the page's focused editable element (web-pane logical px), while it has one: the
@@ -184,11 +186,12 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       let (dx, dy) := (subToDevice sc x, subToDevice sc y)
       app := { app with pointer := (dx, dy) }
       if !(app.grab.getD (dx < sbWi)) then
-        WebView.sendInput app.wv (.pointerMove (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy))
+        WebView.sendInput app.wv (.pointerMove (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) (wpeMods app.mods))
     | .pointerButton _ _ btn down =>
       let (dx, dy) := app.pointer
       let toSidebar := app.grab.getD (dx < sbWi)
-      app := { app with grab := if down then some toSidebar else none }
+      let buttons := if down then btn :: app.buttons.erase btn else app.buttons.erase btn
+      app := { app with buttons, grab := if buttons.isEmpty then none else some toSidebar }
       if toSidebar then
         let m ← app.sidebar.get
         -- The sidebar's hit regions are in logical pixels.
@@ -207,7 +210,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
                 damage := full rt
           app := { app with pressedHit := none }
       else
-        WebView.sendInput app.wv (.pointerButton (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) btn.toUInt32 down)
+        WebView.sendInput app.wv (.pointerButton (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) btn.toUInt32 down (wpeMods app.mods))
     | .scroll _ _ dx dy =>
       if app.pointer.1 < sbWi then
         -- Roster scroll in logical px, clamped to the limit the renderer reported.
@@ -215,10 +218,14 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
           let next : Int := (m.scroll : Int) + dy / 64
           { m with scroll := (max 0 (min next (m.limit : Int))).toNat }
         damage := full rt
-      else WebView.sendInput app.wv (.scroll (Int32.ofInt (subToDevice sc dx)) (Int32.ofInt (subToDevice sc dy)))
-    | .key sym mods st => WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
+      else WebView.sendInput app.wv (.scroll (Int32.ofInt (subToDevice sc dx)) (Int32.ofInt (subToDevice sc dy)) (wpeMods app.mods))
+    | .key sym mods st =>
+      app := { app with mods := nextMods app.mods sym mods st }
+      WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
     | .pointerLeave => app := { app with grab := none, pressedHit := none }
-    | .windowFocus f => WebView.sendInput app.wv (.focus f)
+    | .windowFocus f =>
+      if !f then app := { app with mods := 0, buttons := [], grab := none }  -- releases are lost unfocused
+      WebView.sendInput app.wv (.focus f)
     | .imeBatch before after commit preedit cb ce =>
       if before + after > 0 || !commit.isEmpty then WebView.sendInput app.wv (.imeCommit before after commit)
       WebView.sendInput app.wv (.imePreedit preedit cb ce)
@@ -346,6 +353,13 @@ def selfTest : IO Unit := do
   let notOwned := applyEventBatch ({ app := app0 } : RuntimeState App) evs onEvent
   unless notOwned.app.pending.isEmpty do
     throw (IO.userError "WpeShell: IME events reached the page without a focused field")
+  -- Held modifiers for pointer events: Shift down (before the compositor's update), a Ctrl-key
+  -- press reporting Ctrl+Shift, Shift up.
+  let m1 := nextMods 0 0xffe1 0 .pressed
+  let m2 := nextMods m1 0x61 3 .pressed
+  let m3 := nextMods m2 0xffe1 0 .released
+  unless m1 == 1 && m2 == 3 && m3 == 2 && nextMods m3 0x61 0 .released == 2 do
+    throw (IO.userError s!"WpeShell: held modifiers {m1} {m2} {m3}")
   -- Each focused field is its own IME session, so the runtime resets text input between them.
   let (a1, _) ← handleMessage app0 "{\"command\":\"__leanui_ime\",\"args\":{\"focus\":1,\"session\":7,\"x\":1,\"y\":2,\"w\":1,\"h\":20}}"
   unless a1.imeSession == 7 && a1.imeCaret == some ⟨1, 2, 1, 20⟩ do

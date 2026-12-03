@@ -923,7 +923,9 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
       let wl ← Wayland.syncTextFocus wl textOwner.isSome
       let caret := if textOwner == some externalTextOwner then external else none
       let wl ← match caret with
-        | some r => if caret != rt.lastImeRect || textOwner != rt.lastImeOwner then Wayland.setTextCursorRect wl r else pure wl
+        -- Also after a cycle (another field, same owner and place): disable/enable reset the rectangle.
+        | some r => if caret != rt.lastImeRect || textOwner != rt.lastImeOwner || imeCtx != rt.lastImeContext then
+            Wayland.setTextCursorRect wl r else pure wl
         | none => pure wl
       rt := { rt with wayland := wl, lastImeOwner := textOwner, lastImeContext := imeCtx, imeCyclePending := false,
                       lastImeRect := caret }
