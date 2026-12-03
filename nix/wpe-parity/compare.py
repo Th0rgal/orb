@@ -11,15 +11,18 @@ from PIL import Image, ImageChops
 
 gtk_path, wpe_path, out, sb, tb = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
 gtk, wpe = Image.open(gtk_path).convert("RGB"), Image.open(wpe_path).convert("RGB")
-for name, im in (("gtk", gtk), ("wpe", wpe)):
-    colors = im.getcolors(maxcolors=1 << 16)
-    if colors is not None and len(colors) < 16:
-        sys.exit(f"{name} capture looks blank ({len(colors)} colours)")
 if gtk.size != wpe.size:
     sys.exit(f"capture sizes differ: gtk {gtk.size}, wpe {wpe.size}")
 w, h = gtk.size
-diff = ImageChops.difference(gtk, wpe)
 regions = {"window": (0, 0, w, h), "sidebar": (0, 0, sb, h), "titlebar": (sb, 0, w, tb), "page": (sb, tb, w, h)}
+for name, im in (("gtk", gtk), ("wpe", wpe)):
+    for rname, box in regions.items():
+        if box[2] <= box[0] or box[3] <= box[1]:
+            continue
+        colors = im.crop(box).getcolors(maxcolors=1 << 16)
+        if colors is not None and len(colors) < 16:
+            sys.exit(f"{name} {rname} looks blank ({len(colors)} colours)")
+diff = ImageChops.difference(gtk, wpe)
 report = {"size": [w, h]}
 for name, box in regions.items():
     d = diff.crop(box)

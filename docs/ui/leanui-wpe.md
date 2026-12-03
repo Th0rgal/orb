@@ -109,8 +109,9 @@ executable), and otherwise keeps the deterministic software stand-in used by `--
   runs it on dgx-spark. First run (aarch64, orb `60045047`), share of differing pixels:
   window 1.65 %, page 0.58 %, title bar 1.43 %, sidebar 6.64 %
   ([GTK](wpe-parity/gtk.png), [--leanui-wpe](wpe-parity/wpe.png), [diff](wpe-parity/diff.png),
-  [numbers](wpe-parity/parity.json)). The page is the same WebKit rendering of the same UI; its
-  only difference is the composer caret (the WPE window gives the page focus at start). The
+  [numbers](wpe-parity/parity.json)). In the page pane, the same UI is rendered by WebKitGTK vs WPE
+  WebKit; the remaining differences are the composer caret (the WPE window gives the page focus at
+  start), text rasterization/metrics, and a slight horizontal shift at the composer edges. The
   sidebar is LeanUI's renderer (the one `--leanui-hybrid` embeds) rather than GTK widgets, and
   differs in: a search button in the toolbar, the back arrow drawn enabled before any history,
   the `⌘N` hint on the selected New Agent row, "Archived" drawn as a row with a leading chevron
