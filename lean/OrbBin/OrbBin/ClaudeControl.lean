@@ -2859,23 +2859,53 @@ private def drainSpoolAvailable
         handleLine ln
   return buf
 
+/-- Watchdog policy for spooled `antigravity` CLI runs (`agy 1.5.13` can hang indefinitely after
+    emitting a terminal `result` event or after repeated `error_message` 503 retries without
+    exiting). Returns `some (exitCode, diagnostic?)` when the process should be reaped. -/
+def antigravitySpoolWatchdogDecision
+    (harness : String) (seenResult lastWasErrorStep : Bool) (silentMs postResultMs : Nat) :
+    Option (UInt32 × Option String) :=
+  if harness != "antigravity" then none
+  else if seenResult && postResultMs ≥ 15000 then
+    some (0, none)
+  else if lastWasErrorStep && silentMs ≥ 90000 then
+    some (124, some "Google Antigravity servers are temporarily overloaded (503 UNAVAILABLE) and the CLI stopped responding. Please retry.")
+  else if silentMs ≥ 900000 then
+    some (124, some "Antigravity CLI stopped producing output for 15 minutes and was terminated. Please retry.")
+  else none
+
 /-- Tail `spoolHandle` until `g` exits (or `exitPath` appears for a reattached run),
-    draining all remaining bytes before returning the exit code. -/
+    draining all remaining bytes before returning the exit code. For `antigravity` runs,
+    applies `antigravitySpoolWatchdogDecision` so a hung `agy` process cannot spin forever. -/
 private def tailSpoolUntilExit
     (spoolHandle : IO.FS.Handle)
     (exitPath : System.FilePath)
     (g : HarnessProcessGroup)
     (initBuf : ByteArray)
-    (handleLine : String → IO Unit) : IO UInt32 := do
+    (handleLine : String → IO Unit)
+    (harness : String := "")
+    (onWatchdogError : String → IO Unit := fun _ => pure ()) : IO UInt32 := do
   let mut buf := initBuf
   let mut exitCode? : Option UInt32 := none
+  let mut lastActivityMs ← IO.monoMsNow
+  let mut seenResultAtMs? : Option Nat := none
+  let mut lastWasErrorStep := false
   while exitCode?.isNone do
     match ← (spoolHandle.read 16384).toBaseIO with
     | .ok chunk =>
       if !chunk.isEmpty then
+        let nowMs ← IO.monoMsNow
+        lastActivityMs := nowMs
         let (lines, rem) := drainNewlineByteLines (buf ++ chunk)
         buf := rem
         for ln in lines do
+          if ln.contains "\"event\":\"result\"" then
+            seenResultAtMs? := some nowMs
+            lastWasErrorStep := false
+          else if ln.contains "\"step_type\":\"error_message\"" then
+            lastWasErrorStep := true
+          else if !ln.trimAscii.toString.isEmpty then
+            lastWasErrorStep := false
           handleLine ln
       else
         if g.isDirectChild then
@@ -2892,6 +2922,15 @@ private def tailSpoolUntilExit
                 let st ← g.state.get
                 pure (match st with | .stopping | .reaped _ => 143 | .running => 137)
             exitCode? := some code
+        if exitCode?.isNone && harness == "antigravity" then
+          let nowMs ← IO.monoMsNow
+          let silentMs := nowMs - lastActivityMs
+          let postResultMs := match seenResultAtMs? with | some t => nowMs - t | none => 0
+          if let some (wCode, wErr?) := antigravitySpoolWatchdogDecision harness seenResultAtMs?.isSome lastWasErrorStep silentMs postResultMs then
+            if let some msg := wErr? then onWatchdogError msg
+            g.claimStop
+            g.finishStop
+            exitCode? := some wCode
         if exitCode?.isNone then
           IO.sleep 30
     | .error _ =>
@@ -3182,7 +3221,10 @@ def startHarnessTurn
         }
         discard <| (writePersistedRunManifest spoolDir safeId manifest).toBaseIO
         discard <| IO.asTask (prio := .dedicated) do
-          let code ← tailSpoolUntilExit spoolHandle exitPath spawned ByteArray.empty handleLine
+          let onWatchdog := fun (msg : String) => do
+            stRef.modify fun s => { s with error? := some msg }
+            callbacks.onError msg
+          let code ← tailSpoolUntilExit spoolHandle exitPath spawned ByteArray.empty handleLine harness onWatchdog
           finishTurn spawned code (some errPath)
         return .ok (← stRef.get)
 
@@ -3298,7 +3340,9 @@ def ensurePersistedRunsReattached
           mgr.activeGroupsRef.modify fun pids => (pids.filter (fun (k, _) => k != m.id)).push (m.id, g)
         let liveLine := makeOneShotLineHandler mgr m.id m.harness stRef lastMsgRef true
         discard <| IO.asTask (prio := .dedicated) do
-          let code ← tailSpoolUntilExit spoolHandle exitPath g remBuf liveLine
+          let onWatchdog := fun (msg : String) =>
+            stRef.modify fun s => { s with error? := some msg }
+          let code ← tailSpoolUntilExit spoolHandle exitPath g remBuf liveLine m.harness onWatchdog
           let owned ← mgr.mu.atomically do
             let pids ← mgr.activeGroupsRef.get
             let live ← pids.filterM fun (_, h) => return !(← g.state.ptrEq h.state)

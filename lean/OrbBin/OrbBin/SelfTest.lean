@@ -1254,6 +1254,17 @@ private def testAntigravityProviderDenial : IO Unit := do
   assertEq "503 UNAVAILABLE capacity error surfaces a clear diagnostic instead of 'Antigravity turn failed'" capacityErr.errorMsg? capacityMsg
   assertEq "AGY_ERROR 503 line also classifies as capacity error"
     (agEvent "AGY_ERROR: {\"short_error\":\"UNAVAILABLE (code 503): No capacity available\",\"error_code\":503,\"retryable\":true}").errorMsg? capacityMsg
+  -- Antigravity spool watchdog prevents post-result / post-error / silent zombie hangs (3 Dec 2026).
+  assertEq "Watchdog ignores non-antigravity harnesses"
+    (OrbBin.ClaudeControl.antigravitySpoolWatchdogDecision "codex" true true 1000000 1000000) none
+  assertEq "Watchdog reaps post-result zombie agy cleanly after 15s"
+    (OrbBin.ClaudeControl.antigravitySpoolWatchdogDecision "antigravity" true false 20000 15000) (some (0, none))
+  assertEq "Watchdog does not reap active agy during brief 503 backoff (<90s)"
+    (OrbBin.ClaudeControl.antigravitySpoolWatchdogDecision "antigravity" false true 45000 0) none
+  assertEq "Watchdog reaps hung agy 90s after repeated error_message steps"
+    ((OrbBin.ClaudeControl.antigravitySpoolWatchdogDecision "antigravity" false true 90000 0).map Prod.fst) (some 124)
+  assertEq "Watchdog reaps completely silent agy after 15m"
+    ((OrbBin.ClaudeControl.antigravitySpoolWatchdogDecision "antigravity" false false 900000 0).map Prod.fst) (some 124)
 
   let nativeError := fun (code message : String) =>
     agEvent (renderCompact (.obj #[("event", .str "error"), ("code", .str code), ("message", .str message)]))
