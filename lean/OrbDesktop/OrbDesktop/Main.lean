@@ -2060,6 +2060,7 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     IO.eprintln s!"orb-desktop self-test: window effects regression: {e}"
     return 1
   try
+    LeanUI.jsonSelfTest
     WpeSidebar.selfTest
     WpeShell.selfTest
   catch e =>

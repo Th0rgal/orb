@@ -1,4 +1,4 @@
-import Lean.Data.Json
+import LeanUI.Json
 import LeanUI.Defs
 
 /-!
@@ -15,7 +15,6 @@ bridge to it (`window.__TAURI__.core.invoke`), and the answers come back as `orb
 -/
 namespace OrbDesktop.WpeSidebar
 
-open Lean (Json)
 open LeanUI
 
 /-- What a row's clicks need besides its display line. -/
