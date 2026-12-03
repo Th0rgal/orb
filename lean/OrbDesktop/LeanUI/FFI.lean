@@ -118,6 +118,10 @@ opaque vkCallRes8 (fn : USize) (args : @& ByteArray) : IO UInt32
 @[extern "lean_ui_fd_dup"]
 opaque fdDup (fd : UInt32) : IO UInt32
 
+/-- Whether two fds are the same open file: the planes of one DMA-BUF object. -/
+@[extern "lean_ui_fd_same_file"]
+opaque fdSameFile (a b : UInt32) : IO Bool
+
 @[extern "lean_ui_fd_close"]
 opaque fdClose (fd : UInt32) : IO Unit
 

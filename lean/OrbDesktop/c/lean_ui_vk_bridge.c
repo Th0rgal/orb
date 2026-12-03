@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static lean_obj_res vk_io_err(const char *msg) {
@@ -132,6 +133,14 @@ lean_obj_res lean_ui_fd_dup(uint32_t fd, lean_obj_arg w) {
   int d = fcntl((int)fd, F_DUPFD_CLOEXEC, 3);
   if (d < 0) return vk_io_err("lean_ui_fd_dup: dup failed");
   return lean_io_result_mk_ok(lean_box_uint32((uint32_t)d));
+}
+
+/* Whether two fds are the same open file (one DMA-BUF object), as Vulkan binds only one. */
+lean_obj_res lean_ui_fd_same_file(uint32_t a, uint32_t b, lean_obj_arg w) {
+  (void)w;
+  struct stat sa, sb;
+  if (fstat((int)a, &sa) != 0 || fstat((int)b, &sb) != 0) return vk_io_err("lean_ui_fd_same_file: fstat failed");
+  return lean_io_result_mk_ok(lean_box(sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino));
 }
 
 lean_obj_res lean_ui_fd_close(uint32_t fd, lean_obj_arg w) {

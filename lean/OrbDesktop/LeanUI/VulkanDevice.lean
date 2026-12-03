@@ -705,6 +705,10 @@ def importDmabufImage (dev : VkDeviceCtx) (w h : Nat) (fourcc : UInt32) (modifie
   if !useMod && (modifier != DRM_FORMAT_MOD_LINEAR || planes.size != 1) then
     return .error "tiled DMA-BUF needs VK_EXT_image_drm_format_modifier"
   if w == 0 || h == 0 then return .error "empty DMA-BUF"
+  -- Only `fd0` is bound to the image: every plane must live in that same DMA-BUF object.
+  for (fd, _, _) in planes do
+    if fd != fd0 && !(← LeanUI.FFI.fdSameFile fd fd0) then
+      return .error "DMA-BUF planes in separate buffers are not supported"
   if useMod then
     -- An explicit modifier the device does not list for this format is undefined behaviour in
     -- vkCreateImage, not an error (e.g. a GPU's tiled buffer on lavapipe, or across two GPUs).

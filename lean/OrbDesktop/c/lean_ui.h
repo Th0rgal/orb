@@ -99,6 +99,7 @@ uint8_t lean_ui_same_rows(b_lean_obj_arg a, b_lean_obj_arg b, size_t off,
 lean_obj_res lean_ui_vk_call_void8(size_t fn, b_lean_obj_arg args, lean_obj_arg w);
 lean_obj_res lean_ui_vk_call_res8(size_t fn, b_lean_obj_arg args, lean_obj_arg w);
 lean_obj_res lean_ui_fd_dup(uint32_t fd, lean_obj_arg w);
+lean_obj_res lean_ui_fd_same_file(uint32_t a, uint32_t b, lean_obj_arg w);
 lean_obj_res lean_ui_fd_close(uint32_t fd, lean_obj_arg w);
 lean_obj_res lean_ui_memfd_from_bytes(b_lean_obj_arg bytes, lean_obj_arg w);
 lean_obj_res lean_ui_dmabuf_read_linear(uint32_t fd, uint32_t offset, uint32_t stride, uint32_t width,

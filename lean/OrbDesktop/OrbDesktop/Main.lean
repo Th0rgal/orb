@@ -1566,6 +1566,14 @@ def liveViewportRegression : Bool := Id.run do
     Vulkan readback matches the CPU frame within 2 levels, including a 1200×1000 image larger than
     the 4 MiB staging buffer and a re-upload after a generation change. -/
 def imageTextureSelfTest : IO Unit := do
+  -- Plane fds of one DMA-BUF are the same file; another buffer is not.
+  let fa ← FFI.memfdFromBytes (ByteArray.mk #[1, 2, 3, 4])
+  let fb ← FFI.memfdFromBytes (ByteArray.mk #[1, 2, 3, 4])
+  let fa2 ← FFI.fdDup fa
+  let same ← FFI.fdSameFile fa fa2
+  let other ← FFI.fdSameFile fa fb
+  for fd in [fa, fb, fa2] do FFI.fdClose fd
+  unless same && !other do throw (IO.userError s!"fdSameFile: dup {same}, other buffer {other}")
   let check (cond : Bool) (msg : String) : IO Unit := do
     unless cond do throw (IO.userError s!"image texture: {msg}")
   let mkImage (w h gen : Nat) (tint : Nat) : RasterImage := Id.run do
@@ -1745,6 +1753,10 @@ def imageTextureSelfTest : IO Unit := do
             let (rb', res) ← Vk.renderOffscreenInstanced (← rbRef.get) vw vh 0 atlas sc
               (images := if modifier == 1 then #[] else #[dm])
             rbRef.set rb'
+            -- Zero-copy, not the CPU read of a LINEAR buffer: only the importable cases import.
+            let wantImported := label == "AB24" || label == "XB24" || label == "AB24 again"
+            check (rb'.pipe.imageImported == wantImported)
+              s!"DMA-BUF {label}: imported {rb'.pipe.imageImported}, expected {wantImported}"
             match res with
             | .error e => throw (IO.userError s!"image texture: DMA-BUF render failed ({label}): {e}")
             | .ok gpuFb =>
