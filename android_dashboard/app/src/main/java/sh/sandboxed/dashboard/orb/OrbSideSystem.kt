@@ -54,12 +54,17 @@ object OrbSideSystem {
         val tokPerSec: Double,
         val backend: String,
         val battC: Int?,
-        val thermalTier: String?
+        val thermalTier: String?,
+        val state: String = "idle",
+        val tokensGenerated: Int = 0
     ) {
+        val isActive: Boolean
+            get() = !phase.equals("idle", ignoreCase = true)
+
         fun formatWorkingLabel(): String = when (phase.lowercase()) {
             "prefill", "prefilling" -> "Prefilling…"
-            "decode", "decoding", "generating", "stream" -> "Generating…"
-            "loading", "starting" -> "Loading model…"
+            "decode", "decoding", "generating", "stream" -> "Decoding…"
+            "loading", "starting", "waking" -> "Loading model…"
             else -> "Working…"
         }
 
@@ -71,6 +76,41 @@ object OrbSideSystem {
             return parts.joinToString(" · ")
         }
     }
+
+    data class LocalPollState(
+        val text: String,
+        val done: Boolean,
+        val activities: List<OrbDict>,
+        val exitCode: Int?,
+        val sessionId: String?,
+        val error: String?
+    )
+
+    internal fun parseBonsaiHealthJson(raw: String): LocalLlmStatus? = runCatching {
+        if (raw.isBlank()) return@runCatching null
+        val obj = OrbJSON.dict(OrbJSON.parse(raw)) ?: return@runCatching null
+        val rawPhase = OrbJSON.str(obj, "phase")?.ifBlank { "idle" } ?: "idle"
+        val rawState = OrbJSON.str(obj, "state")?.ifBlank { "idle" } ?: "idle"
+        val effectivePhase = when {
+            !rawPhase.equals("idle", ignoreCase = true) -> rawPhase
+            rawState.lowercase() in setOf("starting", "loading", "waking") -> "loading"
+            else -> "idle"
+        }
+        val tokS = (obj["tok_s"] as? Number)?.toDouble()?.takeUnless { it.isNaN() } ?: 0.0
+        val backend = OrbJSON.str(obj, "backend") ?: "npu-v8"
+        val batt = (obj["batt_c"] as? Number)?.toInt()
+        val tier = OrbJSON.str(obj, "thermal_tier")?.takeIf { it.isNotBlank() }
+        val tokens = (obj["tokens_generated"] as? Number)?.toInt() ?: 0
+        LocalLlmStatus(
+            phase = effectivePhase,
+            tokPerSec = tokS,
+            backend = backend,
+            battC = batt,
+            thermalTier = tier,
+            state = rawState,
+            tokensGenerated = tokens
+        )
+    }.getOrNull()
 
     private val healthClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -84,19 +124,24 @@ object OrbSideSystem {
             val req = Request.Builder().url("http://127.0.0.1:8090/health").get().build()
             healthClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null
-                val obj = JSONObject(resp.body?.string().orEmpty())
-                val phase = obj.optString("phase", "idle").ifBlank { "idle" }
-                val tokS = obj.optDouble("tok_s", 0.0).let { if (it.isNaN()) 0.0 else it }
-                val backend = obj.optString("backend", "npu-v8")
-                val batt = if (obj.has("batt_c") && !obj.isNull("batt_c")) obj.optInt("batt_c") else null
-                val tier = obj.optString("thermal_tier", "").takeIf { it.isNotBlank() }
-                LocalLlmStatus(phase = phase, tokPerSec = tokS, backend = backend, battC = batt, thermalTier = tier)
+                parseBonsaiHealthJson(resp.body?.string().orEmpty())
             }
         }.getOrNull()
     }
 
     @Volatile
     private var cachedInstalled: Boolean? = null
+
+    @Volatile
+    private var cachedSession: LocaldSession? = null
+
+    fun isLocalMission(row: OrbRow?): Boolean {
+        if (row == null) return false
+        if (row.bool("local_run_active") == true) return true
+        if (row.bool("local_sync_pending") == true) return true
+        if (row.str("placement_kind") == "client") return true
+        return false
+    }
 
     /** Fast non-root check: only enables SideSystem integration when the companion app is present. */
     fun isInstalled(context: Context): Boolean {
@@ -149,7 +194,118 @@ object OrbSideSystem {
         if (token.length < 32) {
             throw OrbError("SideSystem orb-locald returned an invalid token.")
         }
-        LocaldSession(port = port, token = token, hostname = hostname)
+        LocaldSession(port = port, token = token, hostname = hostname).also {
+            cachedSession = it
+        }
+    }
+
+    private suspend fun rpcAuto(command: String, args: JSONObject = JSONObject()): Any? {
+        val current = cachedSession ?: ensureLocald()
+        return try {
+            rpc(current, command, args)
+        } catch (e: java.io.IOException) {
+            cachedSession = null
+            val refreshed = ensureLocald()
+            rpc(refreshed, command, args)
+        }
+    }
+
+    internal fun parsePollStateJson(raw: String): LocalPollState? = runCatching {
+        if (raw.isBlank()) return@runCatching null
+        val obj = OrbJSON.dict(OrbJSON.parse(raw)) ?: return@runCatching null
+        val text = (obj["text"] as? String).orEmpty()
+        val done = OrbJSON.bool(obj, "done") == true
+        val exitCode = (obj["exit_code"] as? Number)?.toInt()
+        val sessionId = OrbJSON.str(obj, "session_id")?.takeIf { it.isNotBlank() && it != "null" }
+        val error = OrbJSON.str(obj, "error")?.takeIf { it.isNotBlank() && it != "null" }
+        val activities = OrbJSON.dictList(obj["activities"])
+        LocalPollState(
+            text = text,
+            done = done,
+            activities = activities,
+            exitCode = exitCode,
+            sessionId = sessionId,
+            error = error
+        )
+    }.getOrNull()
+
+    suspend fun pollLocalRun(missionId: String): LocalPollState? = runCatching {
+        val raw = rpcAuto("local_agents_poll", JSONObject().put("id", missionId)) ?: return@runCatching null
+        parsePollStateJson(raw.toString())
+    }.getOrNull()
+
+    suspend fun fetchLocalOrigin(core: OrbCore, missionId: String): OrbRow? = runCatching {
+        val connObj = JSONObject()
+            .put("api_url", core.baseURL)
+            .put("token", core.token.orEmpty())
+        val arr = rpcAuto("local_origin_list", JSONObject().put("connection", connObj)) as? JSONArray
+            ?: return@runCatching null
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optString("id") == missionId) {
+                val dict = OrbJSON.dict(OrbJSON.parse(item.toString())) ?: return@runCatching null
+                return@runCatching OrbRow(dict)
+            }
+        }
+        null
+    }.getOrNull()
+
+    suspend fun stopLocalRun(missionId: String): Boolean = runCatching {
+        rpcAuto("local_agents_stop", JSONObject().put("id", missionId))
+        true
+    }.getOrDefault(false)
+
+    suspend fun sendLocalFollowUp(
+        core: OrbCore,
+        mission: OrbRow,
+        prompt: String,
+        model: String,
+        sessionId: String? = null
+    ): OrbRow {
+        val session = cachedSession ?: ensureLocald()
+        val agents = scanAgents(session)
+        val effectiveBackend = mission.str("backend", "harness", "backend_id").orEmpty().ifBlank { "opencode" }
+        val agent = agents.firstOrNull { it.id == effectiveBackend }
+        val binPath = agent?.path?.takeIf { agent.installed }
+            ?: (if (effectiveBackend == "pi") "/home/thomas/.local/bin/pi" else null)
+            ?: throw OrbError("$effectiveBackend CLI is not installed in NixOS SideSystem.")
+
+        val cwd = mission.str("working_directory").orEmpty().ifBlank {
+            val slug = mission.str("project").orEmpty().ifBlank { "default" }
+            (rpc(session, "local_agents_workspace", JSONObject().put("project", slug)) as? String)
+                ?.takeIf { it.isNotBlank() }
+                ?: "/home/thomas/.orb/workspaces/$slug"
+        }
+
+        val requestObj = JSONObject()
+            .put("id", mission.id)
+            .put("harness", effectiveBackend)
+            .put("bin", binPath)
+            .put("cwd", cwd)
+            .put("prompt", prompt)
+            .put("session_id", sessionId?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            .put("image_paths", JSONArray())
+        val effectiveModel = resolveLocalModel(
+            effectiveBackend,
+            model.ifBlank { mission.str("model_override", "model", "model_id").orEmpty() }
+        )
+        if (effectiveModel.isNotBlank()) requestObj.put("model", effectiveModel)
+
+        val connObj = JSONObject()
+            .put("api_url", core.baseURL)
+            .put("token", core.token.orEmpty())
+
+        val args = JSONObject()
+            .put("request", requestObj)
+            .put("connection", connObj)
+
+        rpc(session, "local_run_launch", args)
+        val updated = mission.raw.toMutableMap()
+        updated["status"] = "active"
+        updated["local_run_active"] = true
+        updated["updated_at"] = java.time.Instant.now().toString()
+        updated.remove("status_message")
+        return OrbRow(mission.id, updated)
     }
 
     suspend fun rpc(session: LocaldSession, command: String, args: JSONObject = JSONObject()): Any? =
@@ -199,6 +355,25 @@ object OrbSideSystem {
     fun deviceLabel(model: String?): String =
         model?.filter { it >= ' ' && it != '\u007F' }?.trim()?.take(64)?.takeIf { it.isNotEmpty() } ?: "Phone"
 
+    /**
+     * Resolves the model argument sent to `orb-locald`. Older/current `orb-locald` builds
+     * unconditionally prepend `orb/` to any non-empty model passed to `pi` (`--model orb/<m>`),
+     * which fails for local NPU providers such as `bonsai-local/ternary-bonsai-2.5-27b`.
+     * Omitting the override lets `pi` use its configured local default from `~/.pi/agent/settings.json`.
+     */
+    internal fun resolveLocalModel(backend: String, model: String): String {
+        val trimmed = model.trim()
+        if (trimmed.isEmpty()) return ""
+        if (backend.equals("pi", ignoreCase = true) && trimmed.contains("bonsai", ignoreCase = true)) {
+            return ""
+        }
+        return trimmed
+    }
+
+    /** Both `pi` and `opencode` support the local Bonsai NPU; preserve them instead of switching harnesses. */
+    internal fun resolveLocalNpuBackend(currentBackend: String): String =
+        if (currentBackend.lowercase() in setOf("pi", "opencode")) currentBackend.lowercase() else "opencode"
+
     suspend fun launchLocalMission(
         core: OrbCore,
         projectSlug: String,
@@ -229,7 +404,8 @@ object OrbSideSystem {
             .put("prompt", prompt)
             .put("session_id", JSONObject.NULL)
             .put("image_paths", JSONArray())
-        if (model.isNotBlank()) requestObj.put("model", model)
+        val resolvedModel = resolveLocalModel(effectiveBackend, model)
+        if (resolvedModel.isNotBlank()) requestObj.put("model", resolvedModel)
         if (!permissionMode.isNullOrBlank() && effectiveBackend == "claudecode") {
             requestObj.put("permission_mode", permissionMode)
         }

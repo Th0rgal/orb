@@ -44,6 +44,18 @@ android {
     }
 
     signingConfigs {
+        getByName("debug") {
+            // Shared deterministic dev-only keystore so `adb install -r` updates
+            // md.thomas.orb.preview in place across machines/CI without wiping
+            // AndroidKeyStore (TokenCrypto) credentials or Magisk root grants.
+            val sharedDebugKs = rootProject.file("debug.keystore")
+            if (sharedDebugKs.exists()) {
+                storeFile = sharedDebugKs
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
         create("release") {
             val ksPath = System.getenv("RELEASE_KEYSTORE")
             if (ksPath != null) {
