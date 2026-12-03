@@ -1855,6 +1855,18 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     let (stAgain, _) ← sendRest app jwt "POST" statusPath
       "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
     check (stAgain == 200) s!"repeating the transfer-archive is idempotent (got {stAgain})"
+    -- Plain-archiving an older ancestor of a transfer-archived source (3dd662c2 -> cd03d8bd -> 076e5b25)
+    -- must not cross `superseded_by_mission_id` into the live successor or its workers.
+    missionSql db "t-grand" "interrupted" "managed" 1
+    exec "UPDATE missions SET owner_user_id=?1 WHERE id='t-grand';" #[adminId]
+    exec "UPDATE missions SET parent_mission_id='t-grand' WHERE id='t-src';" #[]
+    let (stGrand, bodyGrand) ← sendRest app jwt "POST" "/api/control/missions/t-grand/status"
+      "{\"status\":\"acknowledged\"}"
+    check (stGrand == 200) s!"plain archive of ancestor must not be blocked by superseded successor (got {stGrand}: {bodyGrand})"
+    check ((← cellOf "SELECT status FROM missions WHERE id='t-grand';") == "acknowledged" &&
+        (← cellOf "SELECT status FROM missions WHERE id='t-dst';") == "active" &&
+        (← cellOf "SELECT status FROM missions WHERE id='t-live';") == "active")
+      "plain archive of ancestor archives the ancestor without touching the superseded successor or its workers"
     -- Reopening the original ends the replacement link, so it can run again.
     let (stReopen, _) ← sendRest app jwt "POST" statusPath "{\"status\":\"paused\"}"
     check (stReopen == 200 &&
