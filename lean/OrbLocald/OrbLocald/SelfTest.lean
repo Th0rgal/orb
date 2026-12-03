@@ -159,6 +159,37 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
   if (← assertTrue "core_accounts_antigravity_login_is_removed_after_the_turn_and_on_restart"
       (goneAfterTurn && !(← loginFile.pathExists))) then passed := passed + 1
 
+  -- Private Antigravity home hydrates local MCP, git/ssh/gh configs and forwards host GH_TOKEN
+  -- while keeping Google OAuth login isolated in `.gemini/antigravity-cli`.
+  let fakeRealHome := s!"{root}/fake-real-home"
+  let fakePrivHome := s!"{root}/fake-priv-home"
+  IO.FS.createDirAll (System.FilePath.mk s!"{fakeRealHome}/.gemini/config/skills")
+  IO.FS.createDirAll (System.FilePath.mk s!"{fakeRealHome}/.config/gh")
+  IO.FS.createDirAll (System.FilePath.mk s!"{fakeRealHome}/.ssh")
+  IO.FS.writeFile (System.FilePath.mk s!"{fakeRealHome}/.gemini/config/mcp_config.json") "{\"mcpServers\":{\"sandboxed\":{}}}\n"
+  IO.FS.writeFile (System.FilePath.mk s!"{fakeRealHome}/.gitconfig") "[user]\n\tname = Test\n"
+  IO.FS.createDirAll (System.FilePath.mk s!"{fakePrivHome}/.gemini/config")
+  IO.FS.createDirAll (System.FilePath.mk s!"{fakePrivHome}/.config")
+  hydrateAntigravityPrivateHome fakeRealHome fakePrivHome
+  let mcpLinked ← (System.FilePath.mk s!"{fakePrivHome}/.gemini/config/mcp_config.json").pathExists
+  let skillsLinked ← (System.FilePath.mk s!"{fakePrivHome}/.gemini/config/skills").pathExists
+  let gitLinked ← (System.FilePath.mk s!"{fakePrivHome}/.gitconfig").pathExists
+  let sshLinked ← (System.FilePath.mk s!"{fakePrivHome}/.ssh").pathExists
+  let ghLinked ← (System.FilePath.mk s!"{fakePrivHome}/.config/gh").pathExists
+  let prevGhTok := (← IO.getEnv "GH_TOKEN").getD ""
+  OrbBin.PosixExt.setenvVar "GH_TOKEN" "gho_test_local_token_123"
+  let agWithGh ← coreAccountsSetup lendAgy "antigravity" "gemini-4-carbon" base root "m-gh" agyBin "f6a461a02"
+  if prevGhTok.isEmpty then OrbBin.PosixExt.unsetenvVar "GH_TOKEN" else OrbBin.PosixExt.setenvVar "GH_TOKEN" prevGhTok
+  let ghForwarded :=
+    if System.Platform.isOSX then true
+    else match agWithGh with
+      | .ok s => envOf s "GH_TOKEN" == some "gho_test_local_token_123" &&
+                 envOf s "DBUS_SESSION_BUS_ADDRESS" == some s!"unix:path={root}/agy-home/m-gh/.orb-runtime/no-session-bus"
+      | .error _ => false
+  total := total + 1
+  if (← assertTrue "core_accounts_antigravity_hydrates_mcp_dev_configs_and_gh_token"
+      (mcpLinked && skillsLinked && gitLinked && sshLinked && ghLinked && ghForwarded)) then passed := passed + 1
+
   -- Fail closed: no VPN route from Core, no login, or an outdated desktop; never a secret in text.
   let noRoute ← coreAccountsSetup (fakeCore 201 (renderCompact (.obj #[("account_id", .str "a"),
       ("login", .obj #[("access_token", .str access), ("refresh_token", .str refresh)])])))

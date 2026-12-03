@@ -4848,6 +4848,45 @@ def sweepAntigravityLogins (stateRoot : String) : IO Unit := do
   let .ok entries ← (dir.readDir).toBaseIO | return
   for e in entries do removeAntigravityLogin e.path.toString
 
+/-- Symlink the user's local developer configs and Antigravity MCP/skills into the private
+    Antigravity home so `agy` keeps `sandboxed` MCP (`consult_model`), `git`, `ssh`, `gh`,
+    and local toolchains while its Google OAuth login stays isolated in `.gemini/antigravity-cli`. -/
+def hydrateAntigravityPrivateHome (realHome privateHome : String) : IO Unit := do
+  let srcRoot := realHome.trimAscii.toString
+  if srcRoot.isEmpty || srcRoot == privateHome then return
+  let linkIfExists (src dst : String) : IO Unit := do
+    if ← System.FilePath.pathExists src then
+      discard <| (IO.Process.output { cmd := "ln", args := #["-sfn", src, dst] }).toBaseIO
+  -- Antigravity MCP & skills (never link `.gemini/antigravity-cli` which holds the lent login).
+  linkIfExists s!"{srcRoot}/.gemini/config/mcp_config.json" s!"{privateHome}/.gemini/config/mcp_config.json"
+  linkIfExists s!"{srcRoot}/.gemini/config/skills" s!"{privateHome}/.gemini/config/skills"
+  linkIfExists s!"{srcRoot}/.gemini/config/rules" s!"{privateHome}/.gemini/config/rules"
+  -- Git, SSH, GitHub CLI config, and local toolchains.
+  linkIfExists s!"{srcRoot}/.gitconfig" s!"{privateHome}/.gitconfig"
+  linkIfExists s!"{srcRoot}/.ssh" s!"{privateHome}/.ssh"
+  linkIfExists s!"{srcRoot}/.config/git" s!"{privateHome}/.config/git"
+  linkIfExists s!"{srcRoot}/.config/gh" s!"{privateHome}/.config/gh"
+  linkIfExists s!"{srcRoot}/.elan" s!"{privateHome}/.elan"
+  linkIfExists s!"{srcRoot}/.cargo" s!"{privateHome}/.cargo"
+  linkIfExists s!"{srcRoot}/.rustup" s!"{privateHome}/.rustup"
+  linkIfExists s!"{srcRoot}/.local" s!"{privateHome}/.local"
+  linkIfExists s!"{srcRoot}/.nix-profile" s!"{privateHome}/.nix-profile"
+  linkIfExists s!"{srcRoot}/.orb" s!"{privateHome}/.orb"
+
+/-- Best-effort GitHub CLI token from the host desktop session (which has the real D-Bus keyring),
+    forwarded as `GH_TOKEN` so `gh` works inside a private Antigravity home where `DBUS_SESSION_BUS_ADDRESS`
+    is intentionally isolated. Never logs the token. -/
+private def resolveHostGhToken? : IO (Option String) := do
+  let fromEnv := ((← IO.getEnv "GH_TOKEN").getD "").trimAscii.toString
+  if !fromEnv.isEmpty && !fromEnv.contains '\n' then return some fromEnv
+  match ← (IO.Process.output { cmd := "gh", args := #["auth", "token"] }).toBaseIO with
+  | .ok out =>
+    if out.exitCode == 0 then
+      let tok := out.stdout.trimAscii.toString
+      if !tok.isEmpty && !tok.contains '\n' then return some tok
+    return none
+  | .error _ => return none
+
 /-- One Antigravity turn on Core accounts, as on a fleet node: the account's login in the
     mission's private home under `stateRoot` (`agy-home/<mission>`, `0700`, never the user's own
     `agy` or keyring), and every request through the account's VPN exit. Linux only: elsewhere the
@@ -4863,9 +4902,11 @@ def coreAntigravitySetup (post : CorePost) (model stateRoot missionId agyBin : S
     else OrbBin.ClaudeControl.resolveHarnessBinary? "agy"
   let some agy := agy? | return .error "CLI binary for antigravity is not installed"
   let home := s!"{stateRoot}/agy-home/{missionId}"
-  for dir in [home, s!"{home}/.gemini", s!"{home}/.gemini/antigravity-cli", s!"{home}/.orb-runtime", s!"{home}/.config"] do
+  for dir in [home, s!"{home}/.gemini", s!"{home}/.gemini/antigravity-cli", s!"{home}/.gemini/config", s!"{home}/.orb-runtime", s!"{home}/.config"] do
     if let .error e ← OrbBin.PosixExt.ensurePrivateDir0700 dir then
       return .error s!"Core accounts: could not prepare the private Antigravity home ({e})."
+  let realHome := ((← IO.getEnv "HOME").getD "").trimAscii.toString
+  hydrateAntigravityPrivateHome realHome home
   match ← fetchCoreAntigravityAccount post missionId model clientBuild with
   | .error e => return .error e
   | .ok acct =>
@@ -4873,7 +4914,11 @@ def coreAntigravitySetup (post : CorePost) (model stateRoot missionId agyBin : S
       (formatUtcIso8601 (acct.expiresAtMs / 1000).toUInt64)
     if let .error _ ← OrbBin.PosixExt.writeAtomicPrivate0600 (antigravityLoginFile home) doc.toUTF8 then
       return .error "Core accounts: could not write the Antigravity login into the mission's private home."
-    return .ok { env := OrbBin.HarnessProxy.antigravityTurnEnv home acct.proxyEnv
+    let baseEnv := OrbBin.HarnessProxy.antigravityTurnEnv home acct.proxyEnv
+    let env := match ← resolveHostGhToken? with
+      | some ghTok => baseEnv.push ("GH_TOKEN", ghTok)
+      | none => baseEnv
+    return .ok { env
                  model := if model.isEmpty then none else some model
                  bin? := some agy
                  account? := if acct.label.isEmpty then none else some acct.label
