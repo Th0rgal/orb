@@ -61,6 +61,7 @@
         buildTime = toString (self.lastModified or "");
         buildCommits = toString (self.revCount or "");
       };
+      orbDesktopWpe = pkgs.callPackage ./nix/desktop.nix (desktopArgs // {inherit orb-webview-host;});
     in {
       inherit wpewebkit;
       # `nix build .#orb-webview-host.tests.e2e` runs the end-to-end test in the build sandbox.
@@ -70,7 +71,10 @@
       orb-desktop = pkgs.callPackage ./nix/desktop.nix desktopArgs;
       # The same desktop plus `orb-desktop --leanui-wpe` (LeanUI + WPE WebKit, no GTK). Separate so
       # that `orb-desktop`'s closure, built by omarchnix CI, does not pull in WebKit yet.
-      orb-desktop-wpe = pkgs.callPackage ./nix/desktop.nix (desktopArgs // {inherit orb-webview-host;});
+      orb-desktop-wpe = orbDesktopWpe;
+      # `nix build .#orb-wpe-parity`: captures of the GTK shell and of `--leanui-wpe` side by side
+      # (docs/ui/leanui-wpe.md, P3); run by the omarchnix nightly where WebKit is cached.
+      orb-wpe-parity = pkgs.callPackage ./nix/wpe-parity/package.nix {orb-desktop-wpe = orbDesktopWpe;};
     }));
 
     devShells = forAllSystems (pkgs: let
