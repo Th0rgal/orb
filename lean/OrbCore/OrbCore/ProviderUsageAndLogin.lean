@@ -62,7 +62,7 @@ def configuredOpenCodeOptions (store : CoreStore) (userId : String) (admin : Boo
   let mut options : Array JVal := #[]
   for p in ← listAIProviders store do
     if p.enabled && (admin || !p.apiKey.isEmpty) && isUserProviderEnabled prefs p.id then
-      let provider := if p.providerType == "custom" then customProviderName p.name else p.id
+      let provider := if p.providerType == "custom" then customProviderName p.name else p.providerType
       for cm in p.customModels do
         let mid := cm.id.trimAscii.toString
         if !provider.isEmpty && !mid.isEmpty && customProviderModelAllowed provider p.baseUrl mid then
@@ -125,6 +125,7 @@ structure ProviderHubState where
   inFlightUsageTasks : Array (String × Nat × Task (Except IO.Error (JVal × CachedUsageEntry × UInt64))) := #[]
   loginSessions   : Array CliLoginSession := #[]
   catalogRefreshedSec : UInt64 := 0
+  discoveryRefreshing : Bool := false
 
 /-- JSON HTTP transport of the vendor usage adapters, in the shape of `sendJsonRequest`
     (method, url, bearer, body, extra headers, timeout ms, response byte cap). Production passes
@@ -4555,7 +4556,7 @@ def customModelsUrl (baseUrl : String) : String := Id.run do
   if base.endsWith "/models" then return base
   return base ++ "/models"
 
-/-- Standard OpenAI-compatible `/models` discovery URL for built-in API-key providers. -/
+/-- Standard OpenAI-compatible `/models` discovery URL for built-in providers. -/
 def builtinModelsUrl? : String → Option String
   | "minimax"     => some "https://api.minimax.io/v1/models"
   | "zai"         => some "https://api.z.ai/api/coding/paas/v4/models"
@@ -4565,18 +4566,20 @@ def builtinModelsUrl? : String → Option String
   | "mistral"     => some "https://api.mistral.ai/v1/models"
   | "muse"        => some "https://api.meta.ai/v1/models"
   | "xai"         => some "https://api.x.ai/v1/models"
+  | "kimi"        => some "https://api.kimi.com/coding/v1/models"
   | _             => none
 
-/-- Refresh server-owned custom and built-in API-key provider model discovery. Persist
-    allowlisted model metadata, retaining the last successful observation when an upstream
-    is unavailable. -/
+/-- Refresh server-owned custom and built-in provider model discovery. Persist allowlisted
+    model metadata, retaining the last successful observation when an upstream is unavailable. -/
 def refreshCustomModelDiscovery (store : CoreStore) (workingDir : String) (hub : ProviderRuntimeHub) : IO Unit := do
   let old ← readDataJsonFile workingDir store.rootDir "model-discovery.json"
   let mut connections := (old.fieldArr? "connections").getD #[]
+  let mut touched := false
   let stamp := formatEpochIso8601Utc (← nowEpoch)
   for hp in (← loadHydratedProviders store workingDir) do
-    if hp.enabled && hp.hasApiKey then
-      let pType := hp.providerType.trimAscii.toString.toLower
+    let pType := hp.providerType.trimAscii.toString.toLower
+    let kimiOAuth := pType == "kimi" && hp.hasOAuth && !hp.oauthToken.isEmpty
+    if hp.enabled && (hp.hasApiKey || kimiOAuth) then
       let target? : Option (String × String) :=
         if pType == "custom" then
           if !hp.baseUrl.isEmpty then some (s!"custom:{hp.id}", customModelsUrl hp.baseUrl) else none
@@ -4584,16 +4587,20 @@ def refreshCustomModelDiscovery (store : CoreStore) (workingDir : String) (hub :
           (builtinModelsUrl? pType).map fun defaultUrl =>
             (pType, if !hp.baseUrl.isEmpty then customModelsUrl hp.baseUrl else defaultUrl)
       if let some (pid, modelsUrl) := target? then
+        touched := true
+        let token := if kimiOAuth then hp.oauthToken else hp.apiKey
+        let extraHeaders : Array (String × String) :=
+          if pType == "kimi" then #[("User-Agent", "KimiCLI/1.5")] else #[]
         let previous := (connections.find? (fun c => c.fieldStr? "provider_id" == some pid)).getD (.obj #[])
         let mut observation := previous.setField "provider_id" (.str pid)
-          |>.setField "access_profile" (.str "api")
+          |>.setField "access_profile" (.str (if kimiOAuth then "coding" else "api"))
           |>.setField "checked_at" (.str stamp)
           |>.setField "status" (.str "failed")
           |>.setField "source" (.str "stale_discovery")
         let resolve := match hub.resolveTransport? with
           | some transport => transport hp.providerType hp.id
           | none => AccountVpnRoutes.resolve store.missionsDb hp.id fun _ => pure (.error "vpn_coordinator_unavailable")
-        match ← sendJsonRequest "GET" modelsUrl (some hp.apiKey) none #[] 5000 1048576 (some resolve) with
+        match ← sendJsonRequest "GET" modelsUrl (some token) none extraHeaders 5000 1048576 (some resolve) with
         | .ok (code, _, some doc) =>
           if 200 ≤ code && code < 300 then
             if let some rows := doc.fieldArr? "data" then
@@ -4610,8 +4617,33 @@ def refreshCustomModelDiscovery (store : CoreStore) (workingDir : String) (hub :
                   ("completeness", .str "complete"), ("models", .arr models)])
         | _ => pure ()
         connections := (connections.filter (fun c => c.fieldStr? "provider_id" != some pid)).push observation
-  writeDataJsonFile workingDir store.rootDir "model-discovery.json"
-    (.obj #[("schema_version", JVal.nat 1), ("connections", .arr connections)])
+  if touched then
+    writeDataJsonFile workingDir store.rootDir "model-discovery.json"
+      (.obj #[("schema_version", JVal.nat 1), ("connections", .arr connections)])
+
+/-- Trigger a non-blocking background refresh of `model-discovery.json` at most once per
+    `maxAgeSecs` (default 6h), coalesced via `hub.mu` so concurrent callers never stampede. -/
+def maybeRefreshDiscoveryAsync (store : CoreStore) (workingDir : String) (hub : ProviderRuntimeHub)
+    (maxAgeSecs : UInt64 := 21600) : IO Unit := do
+  let nowSec ← nowEpoch
+  let shouldRun ← hub.mu.atomically do
+    let st ← get
+    if st.discoveryRefreshing || (st.catalogRefreshedSec > 0 && nowSec < st.catalogRefreshedSec + maxAgeSecs) then
+      return false
+    set { st with discoveryRefreshing := true }
+    return true
+  if shouldRun then
+    discard <| IO.asTask (prio := .dedicated) do
+      try
+        refreshCustomModelDiscovery store workingDir hub
+        let doneSec ← nowEpoch
+        hub.mu.atomically do
+          let st ← get
+          set { st with discoveryRefreshing := false, catalogRefreshedSec := doneSec }
+      catch _ =>
+        hub.mu.atomically do
+          let st ← get
+          set { st with discoveryRefreshing := false }
 
 /-- Discovered (and fallback) models for enabled providers with credentials, formatted as
     OpenCode / Pi `backend-models` options (`<provider>/<model_id>`). Excludes `antigravity`
@@ -4953,6 +4985,7 @@ def dispatchProviderAndAiRoute
 
   -- 2. `GET /api/providers/{discovery,catalog,snapshots}` & `POST /api/providers/catalog/refresh`
   if segs == ["api", "providers", "discovery"] && method == "GET" then
+    maybeRefreshDiscoveryAsync store workingDir hub
     let disc ← readDataJsonFile workingDir store.rootDir "model-discovery.json"
     let rawRes := if disc.isNull then JVal.obj #[("schema_version", JVal.nat 1), ("connections", .arr #[])] else disc
     let hps ← loadHydratedProviders store workingDir

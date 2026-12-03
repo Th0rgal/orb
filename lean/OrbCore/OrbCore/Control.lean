@@ -8496,6 +8496,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         seenOpenCode := seenOpenCode.push val
         opencodeModels := opencodeModels.push (renderCompact opt)
     let pHub ← match st.providerHub? with | some h => pure h | none => newProviderRuntimeHub
+    maybeRefreshDiscoveryAsync st.store st.cfg.workingDir pHub
     let pairs ← nativeCatalogForRequest (← NativeCanary.load) pHub st.store st.cfg.workingDir caller.userId rawTarget isAdm false false
     let agyModels := pairs.map fun (mId, mLbl) => mkOpt mId mLbl ""
     let vibeModels : Array String := #[

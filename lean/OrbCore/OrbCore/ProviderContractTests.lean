@@ -1500,8 +1500,9 @@ private def customDiscoveryContract (app : CoreAppState) (jwt : String) (now : U
       customModelsUrl "https://custom.invalid/models/" != "https://custom.invalid/models" then
     failures := failures.push "custom discovery must append models to the configured API base without inserting a version prefix"
   if builtinModelsUrl? "minimax" != some "https://api.minimax.io/v1/models" ||
+      builtinModelsUrl? "kimi" != some "https://api.kimi.com/coding/v1/models" ||
       builtinModelsUrl? "unknown-provider" != none then
-    failures := failures.push "builtinModelsUrl? must resolve minimax discovery URL and reject unknown providers"
+    failures := failures.push "builtinModelsUrl? must resolve minimax and kimi discovery URLs and reject unknown providers"
   let (fd, port) ← IO.ofExcept (← LeanSys.Posix.tcpListen "127.0.0.1" 0 8)
   let stop ← IO.mkRef false
   let authorized ← IO.mkRef false
