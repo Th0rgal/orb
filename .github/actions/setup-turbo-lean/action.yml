@@ -13,11 +13,20 @@ runs:
         echo "TURBO_LEAN_NO_DAEMON=1" >> "$GITHUB_ENV"
         # One line per package splitting native compile, exe link and publish time.
         echo "TURBO_LEAN_PROFILE_PHASES=1" >> "$GITHUB_ENV"
-        # GitHub-hosted runners are small; lean.ci runners (boost-jit-*) get more vCPUs at boot
-        # when engines are idle, so let Lean use what the VM has.
+        # GitHub-hosted runners are small; lean.ci runners (boost-jit-*) get more vCPUs and RAM
+        # at boot when engines are idle, so scale Lean, Rayon, and turbo-lean memory budget to the VM.
         if [[ "${RUNNER_NAME:-}" == boost-jit-* ]]; then
-          echo "LEAN_NUM_THREADS=$(nproc)" >> "$GITHUB_ENV"
-          echo "RAYON_NUM_THREADS=$(nproc)" >> "$GITHUB_ENV"
+          jobs=$(nproc)
+          (( jobs <= 6 )) || jobs=6
+          mem_gib=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1048576 ))
+          max_mb=$(( mem_gib * 768 ))
+          (( max_mb >= 6144 )) || max_mb=6144
+          echo "LEAN_NUM_THREADS=$jobs" >> "$GITHUB_ENV"
+          echo "ORB_TURBO_LEAN_JOBS=$jobs" >> "$GITHUB_ENV"
+          echo "RAYON_NUM_THREADS=$jobs" >> "$GITHUB_ENV"
+          echo "ORB_TURBO_LEAN_MAX_MB=$max_mb" >> "$GITHUB_ENV"
+          echo "TURBO_LEAN_MAX_MEMORY_MB=$max_mb" >> "$GITHUB_ENV"
+          echo "boost-jit concurrency: jobs=$jobs max_mb=$max_mb (MemTotal ${mem_gib} GiB, nproc $(nproc))"
         elif [[ "${ORB_COLD_PROJECT:-0}" == 1 && ( "$GITHUB_JOB" == test || "$GITHUB_JOB" == docker ) ]]; then
           # Cold native builds spend minutes both elaborating and building Lake
           # executable targets. Let those stages use the hosted runner's cores.
@@ -26,12 +35,14 @@ runs:
           echo "LEAN_NUM_THREADS=$jobs" >> "$GITHUB_ENV"
           echo "ORB_TURBO_LEAN_JOBS=$jobs" >> "$GITHUB_ENV"
           echo "RAYON_NUM_THREADS=$jobs" >> "$GITHUB_ENV"
+          echo "ORB_TURBO_LEAN_MAX_MB=6144" >> "$GITHUB_ENV"
+          echo "TURBO_LEAN_MAX_MEMORY_MB=6144" >> "$GITHUB_ENV"
           echo "Cold native build concurrency: $jobs (6144 MiB build budget)"
         else
           echo "LEAN_NUM_THREADS=1" >> "$GITHUB_ENV"
           echo "RAYON_NUM_THREADS=2" >> "$GITHUB_ENV"
+          echo "TURBO_LEAN_MAX_MEMORY_MB=6144" >> "$GITHUB_ENV"
         fi
-        echo "TURBO_LEAN_MAX_MEMORY_MB=6144" >> "$GITHUB_ENV"
         cas="$HOME/.cache/turbo-lean/cas"
         if [[ "${ORB_COLD_PROJECT:-0}" == 1 ]]; then
           cas=$(mktemp -d "$RUNNER_TEMP/orb-cas-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-XXXXXX")
@@ -242,7 +253,7 @@ runs:
           fi
           echo 'CCACHE_COMPILERCHECK=content'
           echo 'CCACHE_NODIRECT=1'
-          echo 'CCACHE_MAXSIZE=512M'
+          echo 'CCACHE_MAXSIZE=2G'
         } >> "$GITHUB_ENV"
     - name: Restore native C compiler cache (read-only PRs on hosted runners)
       if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && !startsWith(runner.name, 'boost-jit-') && (github.event_name != 'push' || github.ref != 'refs/heads/master')

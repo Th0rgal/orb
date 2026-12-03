@@ -239,8 +239,10 @@ jobs:
       - name: Build and self-test OrbNetLeaf foundation (<= 220 C LOC, zero lean_elab)
         run: |
           set -euo pipefail
-          ./scripts/ci_harden_ubuntu_apt.sh
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev libsqlite3-dev
+          if ! dpkg -s libssl-dev libsqlite3-dev >/dev/null 2>&1; then
+            ./scripts/ci_harden_ubuntu_apt.sh
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev libsqlite3-dev
+          fi
           c_lines=$(wc -l < lean/OrbNetLeaf/c/orb_net_leaf.c)
           echo "orb_net_leaf.c LOC: $c_lines"
           test "$c_lines" -le 220
@@ -301,62 +303,43 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest -v scripts/test_spec_audit.py
-          ./scripts/turbo_lean.sh --json audit-spec lean/Orb/Spec.lean > audit-results/spec-audit.json
-          python3 scripts/check_spec_audit.py audit-results/spec-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/Orb/AccountVpn.lean > audit-results/account-vpn-audit.json
-          python3 scripts/check_spec_audit.py audit-results/account-vpn-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/Orb/MutantSuite.lean > audit-results/mutant-audit.json
-          python3 scripts/check_spec_audit.py audit-results/mutant-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/Orb/StatefulMutantSuite.lean > audit-results/stateful-mutant-audit.json
-          python3 scripts/check_spec_audit.py audit-results/stateful-mutant-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/Orb/LifecycleSpec.lean > audit-results/lifecycle-spec-audit.json
-          python3 scripts/check_spec_audit.py audit-results/lifecycle-spec-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/Orb/LifecycleMutants.lean > audit-results/lifecycle-mutant-audit.json
-          python3 scripts/check_spec_audit.py audit-results/lifecycle-mutant-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/Orb/HarnessCloudSpec.lean > audit-results/harness-cloud-spec-audit.json
-          python3 scripts/check_spec_audit.py audit-results/harness-cloud-spec-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/Orb/HarnessCloudMutants.lean > audit-results/harness-cloud-mutant-audit.json
-          python3 scripts/check_spec_audit.py audit-results/harness-cloud-mutant-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/Orb/ManagedNodeSpec.lean > audit-results/managed-node-spec-audit.json
-          python3 scripts/check_spec_audit.py audit-results/managed-node-spec-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/Orb/ManagedNodeMutants.lean > audit-results/managed-node-mutant-audit.json
-          python3 scripts/check_spec_audit.py audit-results/managed-node-mutant-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/Orb/PiHarnessSpec.lean > audit-results/pi-harness-spec-audit.json
-          python3 scripts/check_spec_audit.py audit-results/pi-harness-spec-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/Orb/Stream.lean > audit-results/stream-audit.json
-          python3 scripts/check_spec_audit.py audit-results/stream-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/Orb/Transcript.lean > audit-results/transcript-audit.json
-          python3 scripts/check_spec_audit.py audit-results/transcript-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/OrbNetLeaf/OrbNetLeaf/Spec.lean > audit-results/orb-net-leaf-spec-audit.json
-          python3 scripts/check_spec_audit.py audit-results/orb-net-leaf-spec-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/OrbNetLeaf/OrbNetLeaf/MutantSuite.lean > audit-results/orb-net-leaf-mutant-audit.json
-          python3 scripts/check_spec_audit.py audit-results/orb-net-leaf-mutant-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/OrbBin/OrbBin/Spec.lean > audit-results/orb-bin-spec-audit.json
-          python3 scripts/check_spec_audit.py audit-results/orb-bin-spec-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/OrbBin/OrbBin/MutantSuite.lean > audit-results/orb-bin-mutant-audit.json
-          python3 scripts/check_spec_audit.py audit-results/orb-bin-mutant-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/OrbNode/OrbNode/Spec.lean > audit-results/orb-node-spec-audit.json
-          python3 scripts/check_spec_audit.py audit-results/orb-node-spec-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/OrbNode/OrbNode/MutantSuite.lean > audit-results/orb-node-mutant-audit.json
-          python3 scripts/check_spec_audit.py audit-results/orb-node-mutant-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/OrbClient/OrbClient/Spec.lean > audit-results/orb-client-spec-audit.json
-          python3 scripts/check_spec_audit.py audit-results/orb-client-spec-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/OrbClient/OrbClient/MutantSuite.lean > audit-results/orb-client-mutant-audit.json
-          python3 scripts/check_spec_audit.py audit-results/orb-client-mutant-audit.json
-          (cd lean/OrbDesktop && "$GITHUB_WORKSPACE/scripts/turbo_lean.sh" --json audit-spec LeanUI/Spec/SwapchainSpec.lean) > audit-results/leanui-swapchain-spec-audit.json
-          python3 scripts/check_spec_audit.py audit-results/leanui-swapchain-spec-audit.json
-          (cd lean/OrbDesktop && "$GITHUB_WORKSPACE/scripts/turbo_lean.sh" --json audit-spec LeanUI/Spec/MutantSuite.lean) > audit-results/leanui-mutant-audit.json
-          python3 scripts/check_spec_audit.py audit-results/leanui-mutant-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/OrbClient/OrbClient/Reducers.lean > audit-results/orb-client-reducers-audit.json
-          python3 scripts/check_spec_audit.py audit-results/orb-client-reducers-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/OrbCore/OrbCore/Spec.lean > audit-results/orb-core-spec-audit.json
-          python3 scripts/check_spec_audit.py audit-results/orb-core-spec-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/OrbCore/OrbCore/MutantSuite.lean > audit-results/orb-core-mutant-audit.json
-          python3 scripts/check_spec_audit.py audit-results/orb-core-mutant-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/OrbLocald/OrbLocald/Spec.lean > audit-results/orb-locald-spec-audit.json
-          python3 scripts/check_spec_audit.py audit-results/orb-locald-spec-audit.json
-          ./scripts/turbo_lean.sh --json audit-spec lean/OrbLocald/OrbLocald/MutantSuite.lean > audit-results/orb-locald-mutant-audit.json
-          python3 scripts/check_spec_audit.py audit-results/orb-locald-mutant-audit.json
+          mkdir -p audit-results
+          jobs=$(nproc)
+          (( jobs <= 4 )) || jobs=4
+          cat <<'EOF' | xargs -P "$jobs" -n 3 bash -euo pipefail -c '
+            dir="$1"; spec="$2"; out="$3"
+            (cd "$dir" && "$GITHUB_WORKSPACE/scripts/turbo_lean.sh" --json audit-spec "$spec") > "$out"
+            python3 "$GITHUB_WORKSPACE/scripts/check_spec_audit.py" "$out"
+          ' _
+          . lean/Orb/Spec.lean audit-results/spec-audit.json
+          . lean/Orb/AccountVpn.lean audit-results/account-vpn-audit.json
+          . lean/Orb/MutantSuite.lean audit-results/mutant-audit.json
+          . lean/Orb/StatefulMutantSuite.lean audit-results/stateful-mutant-audit.json
+          . lean/Orb/LifecycleSpec.lean audit-results/lifecycle-spec-audit.json
+          . lean/Orb/LifecycleMutants.lean audit-results/lifecycle-mutant-audit.json
+          . lean/Orb/HarnessCloudSpec.lean audit-results/harness-cloud-spec-audit.json
+          . lean/Orb/HarnessCloudMutants.lean audit-results/harness-cloud-mutant-audit.json
+          . lean/Orb/ManagedNodeSpec.lean audit-results/managed-node-spec-audit.json
+          . lean/Orb/ManagedNodeMutants.lean audit-results/managed-node-mutant-audit.json
+          . lean/Orb/PiHarnessSpec.lean audit-results/pi-harness-spec-audit.json
+          . lean/Orb/Stream.lean audit-results/stream-audit.json
+          . lean/Orb/Transcript.lean audit-results/transcript-audit.json
+          . lean/OrbNetLeaf/OrbNetLeaf/Spec.lean audit-results/orb-net-leaf-spec-audit.json
+          . lean/OrbNetLeaf/OrbNetLeaf/MutantSuite.lean audit-results/orb-net-leaf-mutant-audit.json
+          . lean/OrbBin/OrbBin/Spec.lean audit-results/orb-bin-spec-audit.json
+          . lean/OrbBin/OrbBin/MutantSuite.lean audit-results/orb-bin-mutant-audit.json
+          . lean/OrbNode/OrbNode/Spec.lean audit-results/orb-node-spec-audit.json
+          . lean/OrbNode/OrbNode/MutantSuite.lean audit-results/orb-node-mutant-audit.json
+          . lean/OrbClient/OrbClient/Spec.lean audit-results/orb-client-spec-audit.json
+          . lean/OrbClient/OrbClient/MutantSuite.lean audit-results/orb-client-mutant-audit.json
+          lean/OrbDesktop LeanUI/Spec/SwapchainSpec.lean audit-results/leanui-swapchain-spec-audit.json
+          lean/OrbDesktop LeanUI/Spec/MutantSuite.lean audit-results/leanui-mutant-audit.json
+          . lean/OrbClient/OrbClient/Reducers.lean audit-results/orb-client-reducers-audit.json
+          . lean/OrbCore/OrbCore/Spec.lean audit-results/orb-core-spec-audit.json
+          . lean/OrbCore/OrbCore/MutantSuite.lean audit-results/orb-core-mutant-audit.json
+          . lean/OrbLocald/OrbLocald/Spec.lean audit-results/orb-locald-spec-audit.json
+          . lean/OrbLocald/OrbLocald/MutantSuite.lean audit-results/orb-locald-mutant-audit.json
+          EOF
       - uses: actions/upload-artifact@v4
         if: always()
         with:

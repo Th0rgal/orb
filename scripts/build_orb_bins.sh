@@ -303,7 +303,8 @@ run_lean_pkg_build() {
         tl_flags+=(--cache-dir "${TURBO_LEAN_HOME}")
       fi
       local status=0
-      RAYON_NUM_THREADS="${ORB_TURBO_LEAN_JOBS:-2}" TURBO_LEAN_EMIT_C=1 \
+      local tl_jobs="${ORB_TURBO_LEAN_JOBS:-${RAYON_NUM_THREADS:-2}}"
+      RAYON_NUM_THREADS="$tl_jobs" TURBO_LEAN_EMIT_C=1 \
         "$ROOT_DIR/scripts/turbo_lean.sh" "${tl_flags[@]}" build "$@" || status=$?
       if [[ "$status" -ne 0 ]]; then
         echo "WARNING: turbo-lean build failed in ${pkg_dir##*/} (exit $status); falling back to raw lake build" >&2
