@@ -283,7 +283,7 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
         [WidgetNode.focusable id <| WidgetNode.box
           (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center |>.withFixedSize (pxToSub 26) (pxToSub 26))
           [chromeIcon "plus" pal.textMuted 13] (some id)]
-      else if row.shortcut.isEmpty || isMission || (gtkParity && row.selected) then []
+      else if row.shortcut.isEmpty || isMission then []
       else
         [chromeLabel small.lineHeightSub
           [overlaySynthRun { small with color := pal.textFaint } row.shortcut]]
