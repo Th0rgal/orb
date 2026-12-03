@@ -2,7 +2,6 @@ import LeanUI.Defs
 import LeanUI.WebView
 import LeanUI.Text
 import LeanUI.VulkanPipeline
-import Lean.Data.Json
 
 /-!
 # `orb-desktop-native --bench-webview <frames>` (P2 of docs/ui/leanui-wpe.md)
@@ -45,8 +44,37 @@ private def percentile (xs : Array Nat) (p : Nat) : Nat :=
     let s := xs.qsort (· < ·)
     s[min (s.size - 1) ((p * s.size + 99) / 100 - 1)]!
 
+/-- The JSON this command prints. Not `Lean.Data.Json`: importing any `Lean` module makes the
+    executable initialize the whole Lean library at startup (about 45 MB more RSS for every mode
+    of orb-desktop-native, over the desktop's memory budget). -/
+private inductive J where
+  | str (s : String)
+  | nat (n : Nat)
+  | bool (b : Bool)
+  /-- Microseconds, printed as milliseconds with three decimals. -/
+  | ms (us : Nat)
+  | arr (xs : List J)
+  | obj (kvs : List (String × J))
+
+/-- A JSON string literal: quotes, backslashes and control characters escaped. -/
+private def jsonString (s : String) : String :=
+  let hex (n : Nat) : String := let d := Nat.toDigits 16 n; String.ofList (List.replicate (4 - d.length) '0' ++ d)
+  "\"" ++ s.foldl (fun acc c =>
+    if c == '"' then acc ++ "\\\""
+    else if c == '\\' then acc ++ "\\\\"
+    else if c.toNat < 0x20 then acc ++ "\\u" ++ hex c.toNat
+    else acc.push c) "" ++ "\""
+
+private partial def J.render : J → String
+  | .str s => jsonString s
+  | .nat n => toString n
+  | .bool b => if b then "true" else "false"
+  | .ms us => s!"{us / 1000}." ++ (toString (1000 + us % 1000)).drop 1
+  | .arr xs => "[" ++ ",".intercalate (xs.map J.render) ++ "]"
+  | .obj kvs => "{" ++ ",".intercalate (kvs.map fun (k, v) => jsonString k ++ ":" ++ v.render) ++ "}"
+
 /-- Nanoseconds as a JSON number of milliseconds, to the microsecond. -/
-private def msJson (ns : Nat) : Lean.Json := .num ⟨((ns / 1000 : Nat) : Int), 3⟩
+private def msJson (ns : Nat) : J := .ms (ns / 1000)
 
 /-- Waits (up to `timeoutMs`) for the next frame. -/
 private partial def nextFrame (h : WebView.Handle) (deadline : Nat) : IO (Option (WebView.Frame × Nat)) := do
@@ -156,20 +184,19 @@ private def maxDelta (a b : ByteArray) : Nat := Id.run do
     m := max m (if x ≥ y then x - y else y - x)
   return m
 
-open Lean in
-private def modeJson (r : ModeResult) : Json :=
-  let stats (xs : Array Nat) : Json :=
-    Json.mkObj [("p50", msJson (percentile xs 50)), ("p95", msJson (percentile xs 95)), ("samples", xs.size)]
-  Json.mkObj ([("mode", (r.mode : Json)), ("frames", r.frames), ("fps", r.fps), ("imported", r.imported),
+private def modeJson (r : ModeResult) : J :=
+  let stats (xs : Array Nat) : J :=
+    .obj [("p50", msJson (percentile xs 50)), ("p95", msJson (percentile xs 95)), ("samples", .nat xs.size)]
+  .obj ([("mode", .str r.mode), ("frames", .nat r.frames), ("fps", .nat r.fps), ("imported", .nat r.imported),
     ("acquire_ms", stats r.acquire), ("present_ms", stats r.present)] ++
-    (match r.error with | some e => [("error", (e : Json))] | none => []))
+    (match r.error with | some e => [("error", .str e)] | none => []))
 
 /-- Runs the benchmark and prints one JSON object; exit code 1 when no mode could run. -/
 def run (frames : Nat) : IO UInt32 := do
   let (w, h) := (1280, 800)
   match ← Vk.createOffscreenReadback false true with
   | .error e =>
-    IO.println (Lean.Json.mkObj [("error", (s!"no Vulkan device: {e}" : Lean.Json))]).compress
+    IO.println (J.obj [("error", .str s!"no Vulkan device: {e}")]).render
     return 1
   | .ok rb0 =>
     let rbRef ← IO.mkRef rb0
@@ -178,16 +205,16 @@ def run (frames : Nat) : IO UInt32 := do
       let modes := [false] ++ (if dev.hasDmabufImport then [true] else [])
       let mut results : Array ModeResult := #[]
       for zc in modes do results := results.push (← runMode rbRef zc frames w h)
-      let delta : List (String × Lean.Json) := match results[0]?, results[1]? with
+      let delta : List (String × J) := match results[0]?, results[1]? with
         | some a, some b =>
           -- Only when both static captures exist; dmabuf_static_imported says whether the second
           -- one really compared an import against the copy.
           if a.staticFb.isEmpty || b.staticFb.isEmpty then [] else
-            [("static_max_channel_delta", maxDelta a.staticFb b.staticFb), ("dmabuf_static_imported", b.staticImported)]
+            [("static_max_channel_delta", .nat (maxDelta a.staticFb b.staticFb)), ("dmabuf_static_imported", .bool b.staticImported)]
         | _, _ => []
-      IO.println (Lean.Json.mkObj ([("device", (dev.deviceName : Lean.Json)), ("dmabuf_import", dev.hasDmabufImport),
-        ("drm_modifiers", dev.hasDrmModifiers), ("size", (s!"{w}x{h}" : Lean.Json)), ("warmup_frames", warmup),
-        ("modes", Lean.Json.arr (results.map modeJson))] ++ delta)).compress
+      IO.println (J.obj ([("device", .str dev.deviceName), ("dmabuf_import", .bool dev.hasDmabufImport),
+        ("drm_modifiers", .bool dev.hasDrmModifiers), ("size", .str s!"{w}x{h}"), ("warmup_frames", .nat warmup),
+        ("modes", .arr (results.map modeJson).toList)] ++ delta)).render
       return if results.all (·.error.isSome) then 1 else 0
     finally
       Vk.destroyOffscreenReadback (← rbRef.get)
