@@ -637,8 +637,8 @@ structure EmbeddedSidebarCache where
   rows : List ChromeSidebarRow := []
   expanded : List ChromeSidebarRow := []
   /-- Inputs that, with `body` and the spinner phase, determine the tree up to scroll:
-      `(w, h, scale, light)`. -/
-  treeKey : Nat × Nat × Nat × Bool := (0, 0, 0, false)
+      `(w, h, scale, light, flags)`. -/
+  treeKey : Nat × Nat × Nat × Bool × Nat := (0, 0, 0, false, 0)
   /-- Shaped trees for `treeKey` and `body` by spinner phase (up to 60 phases across the spinner period),
       valid for `atlasGen` at `scale`. Scroll and spinner frames after the first cycle reuse one. -/
   shapedPhases : List (Nat × WidgetNode) := []
@@ -669,7 +669,8 @@ structure SidebarFrame where
 /-- Parse the sidebar request and build its scene, consulting and updating `cacheRef`.
     `nowMs` drives the auto-hide scrollbar; callers pass `IO.monoMsNow`. -/
 def prepareSidebarFrame (request : String) (atlas : IO.Ref Text.GlyphAtlasCache)
-    (cacheRef : IO.Ref EmbeddedSidebarCache) (shape : ShapeFn) (nowMs : Nat) : IO SidebarFrame := do
+    (cacheRef : IO.Ref EmbeddedSidebarCache) (shape : ShapeFn) (nowMs : Nat)
+    (gtkParity : Bool := false) (canBack : Bool := true) (canForward : Bool := false) : IO SidebarFrame := do
   let header :: body := request.splitOn "\n" | throw (IO.userError "missing sidebar allocation")
   let (w, h, scale, light, offset, phase, wlDisplay, wlSurface) ←
     match header.splitOn "\t" with
@@ -703,7 +704,8 @@ def prepareSidebarFrame (request : String) (atlas : IO.Ref Text.GlyphAtlasCache)
   let lastScrollMs := if offsetPx != c1.lastOffset then some nowMs else c1.lastScrollMs
   let (opacity, wakeMs) := scrollbarFade (lastScrollMs.map (nowMs - ·))
   let theme := Theme.withWindowEffects (if isLight then orbLightTheme else orbDarkTheme)
-  let key := (width, height, factor, isLight)
+  let flags : Nat := (if gtkParity then 1 else 0) + (if canBack then 2 else 0) + (if canForward then 4 else 0)
+  let key := (width, height, factor, isLight, flags)
   let ac0 := (← atlas.get).beginUploads
   let sameAtlas := c1.atlasGen == ac0.generation && c1.memoScale == sc
   let treesValid := c1.enabled && sameAtlas && bodySame && c1.treeKey == key
@@ -721,6 +723,7 @@ def prepareSidebarFrame (request : String) (atlas : IO.Ref Text.GlyphAtlasCache)
         expandedProjects := expanded.filterMap (fun r => if r.kind == "project" then some (r.rowId.drop 8).toString else none)
         expandedMissions := expanded.map (·.rowId) }
       let root := buildSidebarChrome st (pxToSub height) (width := pxToSub width) (embedded := true)
+        (gtkParity := gtkParity) (canBack := canBack) (canForward := canForward)
       if !c1.enabled then
         let (ac, tree) ← shape ac0 sc root
         pure (ac, tree, c1)
