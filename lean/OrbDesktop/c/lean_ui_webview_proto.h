@@ -22,7 +22,8 @@ enum {
     ORB_WV_LOAD_HTML = 3,    /* utf-8 HTML */
     ORB_WV_EVAL_JS = 4,      /* u32 request id, utf-8 script */
     ORB_WV_POST_MESSAGE = 5, /* utf-8 message, delivered to window.__orbReceive(message) */
-    ORB_WV_INPUT = 6,        /* u32 kind, i32 a, i32 b, u32 c, u32 mods (LeanUI.WebView.InputEvent) */
+    ORB_WV_INPUT = 6,        /* u32 kind, i32 a, i32 b, u32 c, u32 mods (LeanUI.WebView.InputEvent), then utf-8
+                                text for the IME kinds */
     ORB_WV_FRAME_DONE = 7,   /* u32 frame id: LeanUI no longer reads it (the host may reuse the buffer) */
     ORB_WV_CAPS = 8,         /* u32 ORB_WV_CAP_* flags, sent once after HELLO */
     ORB_WV_FRAME_SHOWN = 9,  /* u32 DMA-BUF frame id taken by LeanUI: WebKit may render the next one;
@@ -44,6 +45,8 @@ enum {
     ORB_WV_IN_SCROLL = 2, /* a = dx, b = dy (pixels) */
     ORB_WV_IN_KEY = 3,    /* a = evdev code (or XKB keysym with c & ORB_WV_KEY_KEYSYM), b = 1 pressed / 0 released */
     ORB_WV_IN_FOCUS = 4,  /* a = 1 focused / 0 unfocused */
+    ORB_WV_IN_IME_COMMIT = 5,  /* delete a bytes before the caret and b after, then insert the text */
+    ORB_WV_IN_IME_PREEDIT = 6, /* composition text with its cursor at byte a (empty: composition ends) */
 };
 
 /* ORB_WV_IN_KEY `c` flag: `a` is an XKB keysym (what LeanUI's Wayland seat reports) rather than an

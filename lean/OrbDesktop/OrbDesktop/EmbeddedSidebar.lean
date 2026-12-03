@@ -681,7 +681,9 @@ def prepareSidebarFrame (request : String) (atlas : IO.Ref Text.GlyphAtlasCache)
   let width := w.toNat?.getD 0
   let height := h.toNat?.getD 0
   let factor := scale.toNat?.getD 1
-  let sc := 120 * factor
+  -- The GTK host sends its integer widget scale (1, 2); a LeanUI window sends its scale120
+  -- (fractional scales such as 150), told apart by size.
+  let sc := if factor ≥ 60 then factor else 120 * factor
   let offsetPx := offset.toNat?.getD 0
   let isLight := light == "1"
   let phaseN := phase.toNat?.getD 0
@@ -748,7 +750,7 @@ def prepareSidebarFrame (request : String) (atlas : IO.Ref Text.GlyphAtlasCache)
   -- First line: `<scroll limit px> <ms until the next paint is needed>` (GTK reads both).
   let limitLine := s!"{scrollLimit box / subPerPx} {wakeMs}"
   return { theme, scene, hitPayload := String.intercalate "\n" (limitLine :: hits)
-           devW := width * factor, devH := height * factor, wlDisplay, wlSurface }
+           devW := width * sc / 120, devH := height * sc / 120, wlDisplay, wlSurface }
 
 /-- A palette frame that hands over only `d`: the hit payload is prefixed with
     `"\x01<stride> <x> <y> <w> <h>\n"` and the pixels are the RGBA rows of `d`. -/

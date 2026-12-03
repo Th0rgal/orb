@@ -13,7 +13,7 @@ static guint wpe_button(uint32_t b) {
 /* Last pointer position (logical px): wheel events are hit-tested there, as WPEWaylandSeat does. */
 static double pointer_x, pointer_y;
 
-void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mods) {
+void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mods, const char *text, size_t len) {
     WPEView *v = orb_host.view;
     guint32 t = (guint32)(g_get_monotonic_time() / 1000);
     WPEModifiers m = (WPEModifiers)(mods & 0x1f);
@@ -53,6 +53,10 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
                                    WPE_INPUT_SOURCE_KEYBOARD, t, m, keycode, keyval);
         break;
     }
+    case ORB_WV_IN_IME_COMMIT:
+    case ORB_WV_IN_IME_PREEDIT:
+        orb_ime_input(kind, (uint32_t)a, (uint32_t)b, text, len);
+        return;
     case ORB_WV_IN_FOCUS:
         if (a) wpe_view_focus_in(v);
         else wpe_view_focus_out(v);

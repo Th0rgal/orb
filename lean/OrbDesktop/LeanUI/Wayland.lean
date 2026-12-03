@@ -321,7 +321,9 @@ def initProtocolInterfaces (loadCore : Bool := true) : IO ProtocolInterfaces := 
       { name := "destroy", signature := "" },
       { name := "set_parent", signature := "?o", types := #[0] },
       { name := "set_title", signature := "s" },
-      { name := "set_app_id", signature := "s" }
+      { name := "set_app_id", signature := "s" },
+      { name := "show_window_menu", signature := "ouii", types := #[0, 0, 0, 0] },
+      { name := "move", signature := "ou", types := #[0, 0] }
     ]
     events := #[
       { name := "configure", signature := "iia" },
@@ -498,6 +500,8 @@ structure WindowHandles where
   pointer : USize := 0
   keyboard : USize := 0
   textInput : USize := 0
+  seat : USize := 0
+  toplevel : USize := 0
   fnFlush : USize := 0
   fnDispatch : USize := 0
   fnMmap : USize := 0
@@ -529,6 +533,8 @@ structure WaylandClient where
   xkbState : USize := 0
   pressedKeysyms : List (UInt32 × UInt32) := []
   enterSerial : Option UInt32 := none
+  /-- Serial of the last pointer button press: an interactive move must quote it. -/
+  pressSerial : Option UInt32 := none
   appliedCursor : Option UInt32 := none
   pointerXSub : Int := 0
   pointerYSub : Int := 0
@@ -638,7 +644,7 @@ def openWindow (title appId : String) (initW initH initScale120 : Nat) : IO Wayl
   let _ ← marshalRequest surface 6 0 4 0 0 #[]
   return {
     headless := false, display := disp, ifaces, hasLinuxDmabuf
-    window := { surface, viewport, shmGlobal, cursorManager, seatVersion, textInput, fnFlush, fnDispatch, fnMmap, fnMunmap, fnClose, fnDisconnect, fnProxyDestroy }
+    window := { surface, viewport, shmGlobal, cursorManager, seatVersion, textInput, seat, toplevel, fnFlush, fnDispatch, fnMmap, fnMunmap, fnClose, fnDisconnect, fnProxyDestroy }
     pendingW := initW, pendingH := initH, scale120 := initScale120 }
 
 /-- Destroy any live `wl_callback` proxy via `wl_proxy_destroy` (NEVER `WL_MARSHAL_FLAG_DESTROY`,
@@ -684,6 +690,27 @@ def syncTextFocus (c : WaylandClient) (focused : Bool) : IO WaylandClient := do
   let nextSerial := c.imeCommitSerial + 1
   let enableSerial := if enabled then nextSerial else c.imeEnableSerial
   return { c with imeEnabled := enabled, imeCommitSerial := nextSerial, imeEnableSerial := enableSerial, ime := {} }
+
+/-- Where the caret is (surface-local logical pixels), so the compositor places the IME's candidate
+    window next to it (`zwp_text_input_v3.set_cursor_rectangle` + `commit`). No-op while text input
+    is disabled. -/
+def setTextCursorRect (c : WaylandClient) (r : Rect) : IO WaylandClient := do
+  if c.window.textInput == 0 || !c.imeEnabled then return c
+  discard <| marshalRequest c.window.textInput 6 0 1 0 0 #[.int r.x, .int r.y, .int r.w, .int r.h]
+  discard <| marshalRequest c.window.textInput 7 0 1 0 0 #[]
+  if c.window.fnFlush != 0 && c.display != 0 then
+    let _ ← nativeCall c.window.fnFlush c.display.toUInt64
+  -- The compositor counts every commit; `done` serials are checked against that count.
+  return { c with imeCommitSerial := c.imeCommitSerial + 1 }
+
+/-- Starts an interactive window move (`xdg_toplevel.move`) for the button press in progress, as a
+    title bar does; the compositor ignores it once the button is up. -/
+def beginMove (c : WaylandClient) : IO Unit := do
+  let some serial := c.pressSerial | return
+  if c.window.toplevel == 0 || c.window.seat == 0 then return
+  discard <| marshalRequest c.window.toplevel 5 0 1 0 0 #[.obj c.window.seat, .uint serial]
+  if c.window.fnFlush != 0 && c.display != 0 then
+    let _ ← nativeCall c.window.fnFlush c.display.toUInt64
 
 /-- Flush requests and block until the compositor sends events; `pumpEvents` then returns them. -/
 def waitEvents (c : WaylandClient) : IO Unit := do
@@ -878,6 +905,8 @@ def stepWireEvent (c : WaylandClient) (ev : WlWireEvent) : IO (WaylandClient × 
         out := out.push (.pointerMove px py)
     else if ev.opcode == 3 then
       if let (some (WlWireArg.uint ms), some (WlWireArg.uint btn), some (WlWireArg.uint bst)) := (ev.arg? 1, ev.arg? 2, ev.arg? 3) then
+        if let (some (WlWireArg.uint serial), true) := (ev.arg? 0, bst != 0) then
+          st := { st with pressSerial := some serial }
         out := out.push (.time ms)
         out := out.push (.pointerButton st.pointerXSub st.pointerYSub btn.toNat (bst != 0))
     else if ev.opcode == 4 then

@@ -1,33 +1,40 @@
 import LeanUI.Defs
 import LeanUI.WebView
 import LeanUI.Runtime
+import OrbDesktop.EmbeddedSidebar
+import OrbDesktop.WpeSidebar
 
 /-!
 # `orb-desktop-native --leanui-wpe` (P3 of docs/ui/leanui-wpe.md)
 
-A LeanUI window whose content is Orb's web UI, rendered by WPE WebKit in `orb-webview-host` (shell
-mode: `ORB_UI_ROOT` served on `tauri://localhost`, the Tauri bridge injected, orb-locald started
-by the host from `ORB_LOCALD_BIN`). No GTK.
+A LeanUI window with Orb's native sidebar on the left and the web UI on the right. The web UI is
+rendered by WPE WebKit in `orb-webview-host` (shell mode: `ORB_UI_ROOT` served on
+`tauri://localhost`, the Tauri bridge injected, orb-locald started from `ORB_LOCALD_BIN`). No GTK.
 
-- Every new web frame becomes slot 0 of the window's `ImageStore` and one full-window
-  `Prim.image`; with a Vulkan device that imports DMA-BUFs the frames are WebKit's own buffers.
-- Pointer, scroll, keys and focus go to the web view in device pixels (the host divides by the
-  scale); a resize or scale change resizes the web view.
-- The window sleeps on the compositor and on the host's socket, so an idle page costs nothing.
+- **Web pane**: every new web frame becomes `Prim.image` slot 0 next to the sidebar, imported as a
+  DMA-BUF when the Vulkan device can.
+- **Sidebar**: the GTK shell's `EmbeddedSidebar` renderer, fed with orb-locald's rows through the
+  page (`WpeSidebar`).
+- **Input**: pointer, scroll, keys and focus go to the sidebar or to the web view, in device pixels.
+- **Idle**: the window sleeps on the compositor and on the host's socket, so an idle page costs
+  nothing; it only animates while a sidebar row shows a running spinner.
 
-The native sidebar, palette and window commands (`orbNative`) come next (P3c); IME and cursors
-after (P3d).
+Window commands (drag, palette) come next; IME and cursors after.
 -/
 namespace OrbDesktop.WpeShell
 
 open LeanUI
 open LeanUI.Runtime
 
+/-- The sidebar's width in logical pixels (the GTK shell's `gtk_widget_set_size_request(220)`). -/
+def sidebarLogicalW : Nat := 220
+
 structure App where
   wv : WebView.Handle
   image : Option RasterImage := none
   gen : Nat := 0
-  pending : Array WebView.InputEvent := #[]
+  /-- Raw input, routed to the sidebar or the web view in `pollFrame`. -/
+  pending : Array Event := #[]
   /-- Device size and scale the web view was last given. -/
   sentSize : Nat × Nat × Nat := (0, 0, 0)
   /-- `framesRendered` when `image` was taken: the next frame is taken only once this one was
@@ -38,10 +45,49 @@ structure App where
   /-- Replaced DMA-BUFs and the `framesRendered` at replacement: frames in flight may still
       sample them, so they go back to the host (`WebView.releaseFrame`) two frames later. -/
   retiring : Array (UInt32 × Nat) := #[]
-  /-- Page messages (`orbNative`), handled from P3c on. -/
-  messages : Array String := #[]
+  sidebar : IO.Ref WpeSidebar.Model
+  sidebarCache : IO.Ref EmbeddedSidebarCache
+  /-- Hit region pressed on the sidebar, activated if released on the same region. -/
+  pressedHit : Option Nat := none
+  /-- The pane that got the button press (`true`: the sidebar) keeps the pointer until release,
+      as a toolkit's implicit grab: a drag from the page into the sidebar still ends in the page. -/
+  grab : Option Bool := none
+  /-- Pointer position in device pixels. -/
+  pointer : Int × Int := (0, 0)
+  canBack : Bool := false
+  canForward : Bool := false
+  /-- The page's sidebar listener is installed. -/
+  listening : Bool := false
+  /-- A sidebar row shows a running spinner, so the window animates. -/
+  running : Bool := false
   /-- Modifiers held now (LeanUI bits), so pointer events carry Shift/Ctrl/Alt/Super too. -/
   mods : UInt32 := 0
+  /-- Buttons held now: the grab lasts until the last one is released. -/
+  buttons : List Nat := []
+  /-- The page's cursor (a CSS keyword), shown over the web pane. -/
+  cursor : String := "default"
+  /-- Caret of the page's focused editable element (web-pane logical px), while it has one: the
+      runtime then enables text-input-v3 and IME batches go to the page. -/
+  imeCaret : Option Rect := none
+  /-- The page's focus-in count: a new field is a new IME session (`imeSessionKey`), so the runtime
+      cycles text-input-v3 even when two fields swap focus within one poll. -/
+  imeSession : Nat := 0
+  /-- A drag on the sidebar's title area or the page's (`window_drag`) moves the window. -/
+  moveWindow : Bool := false
+  /-- Mirrors the sidebar's visibility for the pure callbacks (the model lives in an `IO.Ref`). -/
+  sidebarVisible : Bool := true
+
+/-- A CSS cursor keyword as a Wayland `wp_cursor_shape_device_v1` shape. -/
+def cursorShapeOf (css : String) : UInt32 :=
+  match css with
+  | "default" | "auto" => 1 | "context-menu" => 2 | "help" => 3 | "pointer" => 4 | "progress" => 5
+  | "wait" => 6 | "cell" => 7 | "crosshair" => 8 | "text" => 9 | "vertical-text" => 10 | "alias" => 11
+  | "copy" => 12 | "move" => 13 | "no-drop" => 14 | "not-allowed" => 15 | "grab" => 16 | "grabbing" => 17
+  | "e-resize" => 18 | "n-resize" => 19 | "ne-resize" => 20 | "nw-resize" => 21 | "s-resize" => 22
+  | "se-resize" => 23 | "sw-resize" => 24 | "w-resize" => 25 | "ew-resize" => 26 | "ns-resize" => 27
+  | "nesw-resize" => 28 | "nwse-resize" => 29 | "col-resize" => 30 | "row-resize" => 31
+  | "all-scroll" => 32 | "zoom-in" => 33 | "zoom-out" => 34
+  | _ => 1
 
 /-- LeanUI modifiers (shift 1, ctrl 2, alt 4, logo 8) as WPE's (ctrl 1, shift 2, alt 4, meta 8). -/
 def wpeMods (m : UInt32) : UInt32 :=
@@ -60,37 +106,142 @@ def nextMods (held sym mods : UInt32) (st : KeyState) : UInt32 :=
   else if st == .released then held else mods
 
 /-- Logical SubPx (1/64 px) to device pixels at `scale120`. -/
-@[inline] def subToDevice (scale120 : Nat) (v : Int) : Int32 :=
-  Int32.ofInt (v * scale120 / (64 * 120))
+@[inline] def subToDevice (scale120 : Nat) (v : Int) : Int := v * scale120 / (64 * 120)
 
-def onEvent (rt : RuntimeState App) (app : App) (ev : Event) : App × Damage :=
-  let sc := rt.wayland.scale120
-  let dev := subToDevice sc
-  let push (e : WebView.InputEvent) := ({ app with pending := app.pending.push e }, none)
-  let m := wpeMods app.mods
+/-- Device width of the sidebar (0 when hidden). -/
+def sidebarDevW (scale120 : Nat) (visible : Bool) : Nat :=
+  if visible then sidebarLogicalW * scale120 / 120 else 0
+
+def onEvent (_rt : RuntimeState App) (app : App) (ev : Event) : App × Damage :=
   match ev with
-  | .pointerMove x y => push (.pointerMove (dev x) (dev y) m)
-  | .pointerButton x y btn down => push (.pointerButton (dev x) (dev y) btn.toUInt32 down m)
-  | .scroll _ _ dx dy => push (.scroll (dev dx) (dev dy) m)
-  | .key sym mods st =>
-    let app := { app with mods := nextMods app.mods sym mods st }
-    ({ app with pending := app.pending.push (.keysym sym (st != .released) (wpeMods mods)) }, none)
-  | .windowFocus f =>
-    let app := if f then app else { app with mods := 0 }  -- releases are lost while unfocused
-    ({ app with pending := app.pending.push (.focus f) }, none)
+  | .pointerMove .. | .pointerButton .. | .scroll .. | .key .. | .windowFocus _ | .imeBatch .. | .preedit ..
+  | .pointerLeave =>
+    ({ app with pending := app.pending.push ev }, none)
   | _ => (app, none)
 
-/-- Sends queued input, follows the window size, and takes the newest web frame. -/
+private def full (rt : RuntimeState App) : Damage :=
+  some ⟨0, 0, (rt.vulkan.width : Int), (rt.vulkan.height : Int)⟩
+
+/-- Runs a page script, ignoring its result (the scripts answer through `orbNative`). -/
+private def runJs (wv : WebView.Handle) (js : String) : IO Unit :=
+  discard <| (WebView.evalJS wv js).toBaseIO
+
+/-- Handles one `orbNative` message from the page; returns whether the window must repaint. -/
+private def handleMessage (app : App) (msg : String) : IO (App × Bool) := do
+  let some (cmd, args) := WpeSidebar.parseMessage msg | return (app, false)
+  let flag (k : String) := (args.getObjValAs? Bool k).toOption.getD false
+  match cmd with
+  | "native_chrome_sync_state" =>
+    if let .ok body := args.getStr? then runJs app.wv (WpeSidebar.jsSync body)
+    return (app, false)
+  | "__leanui_rows" =>
+    let m := WpeSidebar.applyRows (← app.sidebar.get) args
+    app.sidebar.set m
+    let running := (m.lines.splitOn "\n").any fun ln =>
+      let f := ln.splitOn "\t"
+      f[5]? == some "running" || f[5]? == some "active"
+    return ({ app with running }, true)
+  | "__leanui_rows_changed" => runJs app.wv WpeSidebar.jsFetchRows; return (app, false)
+  | "set_native_sidebar" =>
+    app.sidebar.modify fun m => { m with visible := if args.isNull then !m.visible else flag "open" }
+    return (app, true)
+  | "set_window_theme" =>
+    let light := (args.getObjValAs? String "theme").toOption == some "light"
+    app.sidebar.modify ({ · with light })
+    return (app, true)
+  | "__leanui_ime" =>
+    let n (k : String) : Int := (args.getObjValAs? Int k).toOption.getD 0
+    let caret : Option Rect := if n "focus" == 1 then some ⟨n "x", n "y", n "w", n "h"⟩ else none
+    return ({ app with imeCaret := caret, imeSession := (n "session").toNat }, false)
+  | "__leanui_cursor" =>
+    return ({ app with cursor := (args.getStr?.toOption.getD "default") }, false)
+  | "window_drag" => return ({ app with moveWindow := true, grab := none, pressedHit := none, buttons := [] }, false)
+  | "set_native_history" =>
+    return ({ app with canBack := flag "can_back", canForward := flag "can_forward" }, true)
+  | _ => return (app, false)
+
+/-- A sidebar action: page calls, or hiding the sidebar itself. -/
+private def doAction (app : App) (a : WpeSidebar.Action) : IO Unit :=
+  match a with
+  | .hideSidebar => do
+    app.sidebar.modify ({ · with visible := false })
+    runJs app.wv (WpeSidebar.jsAction a)
+  | _ => runJs app.wv (WpeSidebar.jsAction a)
+
+/-- Routes queued input, follows the window size, handles page messages, and takes the newest
+    web frame. -/
 def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
   let mut app := rt.app
-  let size := (rt.vulkan.width, rt.vulkan.height, rt.wayland.scale120)
+  let sc := rt.wayland.scale120
+  let m0 ← app.sidebar.get
+  let sbW := sidebarDevW sc m0.visible
+  let mut damage : Damage := none
+  -- The web view takes the window minus the sidebar.
+  let size := (rt.vulkan.width - min rt.vulkan.width sbW, rt.vulkan.height, sc)
   if size != app.sentSize && size.1 > 0 && size.2.1 > 0 then
     WebView.resize app.wv size.1.toUInt32 size.2.1.toUInt32 size.2.2.toUInt32
     app := { app with sentSize := size }
-  for e in app.pending do WebView.sendInput app.wv e
+  let sbWi : Int := sbW
+  for ev in app.pending do
+    match ev with
+    | .pointerMove x y =>
+      let (dx, dy) := (subToDevice sc x, subToDevice sc y)
+      app := { app with pointer := (dx, dy) }
+      if !(app.grab.getD (dx < sbWi)) then
+        WebView.sendInput app.wv (.pointerMove (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) (wpeMods app.mods))
+    | .pointerButton _ _ btn down =>
+      let (dx, dy) := app.pointer
+      let toSidebar := app.grab.getD (dx < sbWi)
+      let buttons := if down then btn :: app.buttons.erase btn else app.buttons.erase btn
+      app := { app with buttons, grab := if buttons.isEmpty then none else some toSidebar }
+      -- The sidebar acts on the primary button only, as the GTK shell's (others do nothing there).
+      if toSidebar && btn == 0x110 then
+        let m ← app.sidebar.get
+        -- The sidebar's hit regions are in logical pixels.
+        let (lx, ly) := (dx * 120 / (sc : Int), dy * 120 / (sc : Int))
+        let hit := WpeSidebar.hitAt m lx ly
+        -- Like the GTK shell's canvas: a press in the top 35 px outside any button drags the window.
+        if down && hit.isNone && ly < 35 then
+          -- The compositor takes the pointer (and its release) for the move: drop the local grab.
+          app := { app with moveWindow := true, grab := none, pressedHit := none, buttons := [] }
+        if down then app := { app with pressedHit := hit }
+        else
+          if let some id := hit then
+            if app.pressedHit == some id then
+              if let some a := WpeSidebar.actionFor m id app.canBack app.canForward then
+                doAction app a
+                damage := full rt
+          app := { app with pressedHit := none }
+      else if !toSidebar then
+        WebView.sendInput app.wv (.pointerButton (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) btn.toUInt32 down (wpeMods app.mods))
+    | .scroll _ _ dx dy =>
+      if app.pointer.1 < sbWi then
+        -- Roster scroll in logical px, clamped to the limit the renderer reported.
+        app.sidebar.modify fun m =>
+          let next : Int := (m.scroll : Int) + dy / 64
+          { m with scroll := (max 0 (min next (m.limit : Int))).toNat }
+        damage := full rt
+      else WebView.sendInput app.wv (.scroll (Int32.ofInt (subToDevice sc dx)) (Int32.ofInt (subToDevice sc dy)) (wpeMods app.mods))
+    | .key sym mods st =>
+      app := { app with mods := nextMods app.mods sym mods st }
+      WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
+    | .pointerLeave => app := { app with grab := none, pressedHit := none, buttons := [] }
+    | .windowFocus f =>
+      if !f then app := { app with mods := 0, buttons := [], grab := none }  -- releases are lost unfocused
+      WebView.sendInput app.wv (.focus f)
+    | .imeBatch before after commit preedit cb ce =>
+      if before + after > 0 || !commit.isEmpty then WebView.sendInput app.wv (.imeCommit before after commit)
+      WebView.sendInput app.wv (.imePreedit preedit cb ce)
+    | .preedit text cb ce => WebView.sendInput app.wv (.imePreedit text cb ce)
+    | _ => pure ()
   app := { app with pending := #[] }
-  let msgs ← WebView.pollMessages app.wv
-  if !msgs.isEmpty then app := { app with messages := (app.messages ++ msgs.toArray).extract 0 64 }
+  for msg in ← WebView.pollMessages app.wv do
+    let (a, repaint) ← handleMessage app msg
+    app := a
+    if repaint then damage := full rt
+  let visible := (← app.sidebar.get).visible
+  if visible != m0.visible then damage := full rt
+  app := { app with sidebarVisible := visible }
   -- A dead host closes its socket: end the window rather than poll a closed descriptor.
   if (← WebView.fd app.wv).isNone then throw (IO.userError "orb-webview-host exited")
   -- The frame that stopped sampling a replaced DMA-BUF (and released it to FOREIGN) is the one
@@ -99,42 +250,69 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
   let (done, keep) := app.retiring.partition fun (_, stamp) => rt.framesRendered ≥ stamp + 3
   for (id, _) in done do WebView.releaseFrame app.wv id
   app := { app with retiring := keep }
-  if app.image.isSome && rt.framesRendered == app.takenAt then return (app, none)
+  if app.image.isSome && rt.framesRendered == app.takenAt then return (app, damage)
   match ← WebView.acquireFrame app.wv with
-  | .none => return (app, none)
+  | .none => return (app, damage)
   | f =>
     let gen := app.gen + 1
-    match f.toRasterImage gen with
-    | none => return (app, none)
-    | some img =>
-      let retiring := match app.imageId with
-        | some id => app.retiring.push (id, rt.framesRendered)
-        | none => app.retiring
-      let imageId := match f with
-        | .dmabuf id .. => some id
-        | _ => none
-      return ({ app with image := some img, gen, takenAt := rt.framesRendered, imageId, retiring },
-        some ⟨0, 0, (rt.vulkan.width : Int), (rt.vulkan.height : Int)⟩)
+    let some img := f.toRasterImage gen | return (app, damage)
+    let retiring := match app.imageId with
+      | some id => app.retiring.push (id, rt.framesRendered)
+      | none => app.retiring
+    let imageId := match f with
+      | .dmabuf id .. => some id
+      | _ => none
+    -- The page is up: subscribe to row changes and fetch the rows once.
+    if !app.listening then
+      runJs app.wv WpeSidebar.jsListen
+      runJs app.wv WpeSidebar.jsFetchRows
+    return ({ app with image := some img, gen, takenAt := rt.framesRendered, listening := true, imageId, retiring }, full rt)
 
-def view (rt : RuntimeState App) : IO (FrameView × List ScrollRegion) := do
+def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List ScrollRegion) := do
   let (w, h) := (rt.vulkan.width, rt.vulkan.height)
-  let scene : Scene := match rt.app.image with
-    | some img => #[.image 0 ⟨0, 0, 0, 0⟩ ⟨0, 0, (w : Int), (h : Int)⟩ 0 img.generation]
-    | none => #[.quad ⟨0, 0, (w : Int), (h : Int)⟩ 0x141414FF 0 0 0]
-  return ((rt.atlas, 0x141414FF, scene, [], []), [])
+  let sc := rt.wayland.scale120
+  let m ← rt.app.sidebar.get
+  let sbW := sidebarDevW sc m.visible
+  let mut scene : Scene := #[.quad ⟨0, 0, (w : Int), (h : Int)⟩ 0x141414FF 0 0 0]
+  let mut atlas := rt.atlas
+  if m.visible then
+    let aRef ← IO.mkRef atlas
+    let now ← IO.monoMsNow
+    let req := WpeSidebar.request m sidebarLogicalW (h * 120 / max 1 sc) sc now
+    let fr ← prepareSidebarFrame req aRef rt.app.sidebarCache shape now
+    atlas ← aRef.get
+    rt.app.sidebar.modify (WpeSidebar.applyHits · fr.hitPayload)
+    scene := scene ++ #[.clipPush ⟨0, 0, (sbW : Int), (h : Int)⟩] ++ fr.scene.prims ++ #[.clipPop]
+  if let some img := rt.app.image then
+    scene := scene.push (.image 0 ⟨0, 0, 0, 0⟩ ⟨(sbW : Int), 0, ((w - min w sbW : Nat) : Int), (h : Int)⟩ 0 img.generation)
+  return ((atlas, 0x141414FF, scene, [], []), [])
+
+/-- The page's cursor over the web pane; the runtime's default over the sidebar. -/
+def cursorAt (rt : RuntimeState App) : Option UInt32 :=
+  let sbW : Int := sidebarDevW rt.wayland.scale120 rt.app.sidebarVisible
+  if rt.app.pointer.1 ≥ sbW then some (cursorShapeOf rt.app.cursor) else none
+
+/-- `Main.shapeWidgetTree`'s type: shapes a widget tree with the window's five fonts. -/
+abbrev ShapeWithFonts := Text.GlyphAtlasCache → Text.FontHandle → Text.FontHandle → Text.FontHandle →
+  Text.FontHandle → Text.FontHandle → Nat → WidgetNode → IO (Text.GlyphAtlasCache × WidgetNode)
 
 /-- Opens the window and runs it until it is closed. -/
-def run (cfg : RuntimeConfig) : IO UInt32 := do
+def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
   if (← IO.getEnv "ORB_UI_ROOT").getD "" == "" && (← IO.getEnv "ORB_DIST_DIR").getD "" == "" then
     IO.eprintln "orb-desktop --leanui-wpe: set ORB_UI_ROOT to the built web UI"
     return 2
-  let placeholder : App := { wv := ⟨0⟩ }
-  let rt0 ← Runtime.openWindowRuntime { cfg with title := "Orb" } "orb-desktop" placeholder
+  let sidebar ← IO.mkRef ({} : WpeSidebar.Model)
+  let sidebarCache ← IO.mkRef ({} : EmbeddedSidebarCache)
+  let placeholder : App := { wv := ⟨0⟩, sidebar, sidebarCache }
+  let rt0 ← openWindowRuntime { cfg with title := "Orb" } "orb-desktop" placeholder
+  let shape : ShapeFn := fun ac sc n =>
+    shapeWith ac rt0.primaryFont rt0.monoFont rt0.boldFont rt0.mediumFont rt0.semiboldFont sc n
   let zeroCopy := match rt0.vulkan.gpuSession with
     | some s => rt0.vulkan.backend == .vkInstanced && s.wsi.dev.hasDmabufImport
     | none => false
-  let wv ← WebView.create (max 1 rt0.vulkan.width).toUInt32 (max 1 rt0.vulkan.height).toUInt32
-    rt0.wayland.scale120.toUInt32 zeroCopy
+  let sbW := sidebarDevW rt0.wayland.scale120 true
+  let wv ← WebView.create (max 1 (rt0.vulkan.width - min rt0.vulkan.width sbW)).toUInt32
+    (max 1 rt0.vulkan.height).toUInt32 rt0.wayland.scale120.toUInt32 zeroCopy
   -- `create` falls back to a software stand-in when the host is missing or fails to start.
   if (← WebView.backendInfo) == .software || (← WebView.fd wv).isNone then
     IO.eprintln "orb-desktop --leanui-wpe: orb-webview-host did not start (set ORB_WEBVIEW_HOST)"
@@ -145,8 +323,14 @@ def run (cfg : RuntimeConfig) : IO UInt32 := do
     WebView.loadURL wv ((← IO.getEnv "ORB_DEV_URL").getD "tauri://localhost/")
     let fd ← WebView.fd wv
     let rt ← try
-        runWindow { rt0 with app := { wv } } onEvent view pollFrame
+        runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) pollFrame
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
+          (animationVisible := fun rt => rt.app.running)
+          (cursorShape := cursorAt)
+          (imeSessionKey := fun app => toString app.imeSession)
+          (externalTextFocus := fun app =>
+            app.imeCaret.map fun r => { r with x := r.x + (if app.sidebarVisible then sidebarLogicalW else 0) })
+          (takeWindowMove := fun app => if app.moveWindow then some { app with moveWindow := false } else none)
           -- Input queued by `onEvent` is sent by the next `pollFrame`: do not sleep on it.
           (workPending := fun app => !app.pending.isEmpty)
       catch e =>
@@ -158,5 +342,30 @@ def run (cfg : RuntimeConfig) : IO UInt32 := do
     return 0
   finally
     WebView.destroy wv
+
+/-- Text-input-v3 batches reach the page while it owns text input (`externalTextFocus`, recorded
+    by the runtime as `externalTextOwner`), and only then. -/
+def selfTest : IO Unit := do
+  let sidebar ← IO.mkRef ({} : WpeSidebar.Model)
+  let sidebarCache ← IO.mkRef ({} : EmbeddedSidebarCache)
+  let app0 : App := { wv := ⟨0⟩, sidebar, sidebarCache }
+  let evs : Array Event := #[.imeBatch 0 0 "你" "" 0 0, .preedit "ni" 2 2]
+  let owned := applyEventBatch ({ app := app0, lastImeOwner := some externalTextOwner } : RuntimeState App) evs onEvent
+  unless owned.app.pending.size == 2 do
+    throw (IO.userError s!"WpeShell: IME events did not reach the page ({owned.app.pending.size} of 2)")
+  let notOwned := applyEventBatch ({ app := app0 } : RuntimeState App) evs onEvent
+  unless notOwned.app.pending.isEmpty do
+    throw (IO.userError "WpeShell: IME events reached the page without a focused field")
+  -- Held modifiers for pointer events: Shift down (before the compositor's update), a Ctrl-key
+  -- press reporting Ctrl+Shift, Shift up.
+  let m1 := nextMods 0 0xffe1 0 .pressed
+  let m2 := nextMods m1 0x61 3 .pressed
+  let m3 := nextMods m2 0xffe1 0 .released
+  unless m1 == 1 && m2 == 3 && m3 == 2 && nextMods m3 0x61 0 .released == 2 do
+    throw (IO.userError s!"WpeShell: held modifiers {m1} {m2} {m3}")
+  -- Each focused field is its own IME session, so the runtime resets text input between them.
+  let (a1, _) ← handleMessage app0 "{\"command\":\"__leanui_ime\",\"args\":{\"focus\":1,\"session\":7,\"x\":1,\"y\":2,\"w\":1,\"h\":20}}"
+  unless a1.imeSession == 7 && a1.imeCaret == some ⟨1, 2, 1, 20⟩ do
+    throw (IO.userError "WpeShell: the page's IME focus message was not applied")
 
 end OrbDesktop.WpeShell

@@ -43,6 +43,10 @@ int orb_locald_start(void);
 void orb_locald_stop(void);
 
 /* host_input.c */
-void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mods);
+void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mods, const char *text, size_t len);
+
+/* host_ime.c: text-input-v3 batches from LeanUI as the web view's input method context */
+void orb_ime_attach(WebKitWebView *web);
+void orb_ime_input(uint32_t kind, uint32_t a, uint32_t b, const char *text, size_t len);
 
 #endif

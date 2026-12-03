@@ -2060,6 +2060,13 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     IO.eprintln s!"orb-desktop self-test: window effects regression: {e}"
     return 1
   try
+    LeanUI.jsonSelfTest
+    WpeSidebar.selfTest
+    WpeShell.selfTest
+  catch e =>
+    IO.eprintln s!"orb-desktop self-test: WPE sidebar regression: {e}"
+    return 1
+  try
     imageTextureSelfTest
   catch e =>
     IO.eprintln s!"orb-desktop self-test: image texture regression: {e}"
@@ -2115,7 +2122,7 @@ def main (args : List String) : IO UInt32 := do
   if let ["--gtk-sidebar-host", path] := args then
     return ← runEmbeddedSidebar path shapeWidgetTree
   if args.head? == some "--leanui-wpe" then
-    return ← WpeShell.run (Runtime.parseRuntimeArgs args.tail)
+    return ← WpeShell.run (Runtime.parseRuntimeArgs args.tail) shapeWidgetTree
   if let ["--bench-embedded", n] := args then
     return ← runEmbeddedSidebarBench (n.toNat?.getD 200) shapeWidgetTree
   let dcfg := parseDesktopArgs args
