@@ -155,7 +155,7 @@ private def handleMessage (app : App) (msg : String) : IO (App × Bool) := do
     return ({ app with imeCaret := caret, imeSession := (n "session").toNat }, false)
   | "__leanui_cursor" =>
     return ({ app with cursor := (args.getStr?.toOption.getD "default") }, false)
-  | "window_drag" => return ({ app with moveWindow := true, grab := none, pressedHit := none }, false)
+  | "window_drag" => return ({ app with moveWindow := true, grab := none, pressedHit := none, buttons := [] }, false)
   | "set_native_history" =>
     return ({ app with canBack := flag "can_back", canForward := flag "can_forward" }, true)
   | _ => return (app, false)
@@ -200,7 +200,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         -- Like the GTK shell's canvas: a press in the top 35 px outside any button drags the window.
         if down && hit.isNone && ly < 35 then
           -- The compositor takes the pointer (and its release) for the move: drop the local grab.
-          app := { app with moveWindow := true, grab := none, pressedHit := none }
+          app := { app with moveWindow := true, grab := none, pressedHit := none, buttons := [] }
         if down then app := { app with pressedHit := hit }
         else
           if let some id := hit then
@@ -222,7 +222,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     | .key sym mods st =>
       app := { app with mods := nextMods app.mods sym mods st }
       WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
-    | .pointerLeave => app := { app with grab := none, pressedHit := none }
+    | .pointerLeave => app := { app with grab := none, pressedHit := none, buttons := [] }
     | .windowFocus f =>
       if !f then app := { app with mods := 0, buttons := [], grab := none }  -- releases are lost unfocused
       WebView.sendInput app.wv (.focus f)
