@@ -324,6 +324,22 @@ def runFastMemoryBrokerTests
       (OrbBin.Json.JVal.obj #[("query", .str "Lean 4"), ("max_tokens", .nat 1024)])
       nowSec (some memBaseUrl) (some "hindsight-test-tok")
     | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: memory_recall call failed"; return 1
+  if parseRecallBudget (OrbBin.Json.JVal.obj #[]) != .ok "low" ||
+     parseRecallBudget (OrbBin.Json.JVal.obj #[("budget", .str "mid")]) != .ok "mid" ||
+     (parseRecallBudget (OrbBin.Json.JVal.obj #[("budget", .str "invalid")])).isOk then
+    closeCoreStore store
+    IO.eprintln "[orb-core-test] FAIL: parseRecallBudget validation mismatch"
+    return 1
+  match OrbNetLeaf.TlsHttp.decodeTlsRoundtripWire (ByteArray.mk #[5]) 1024 "POST" with
+  | .error e =>
+    if (e.splitOn "timed out").length < 2 then
+      closeCoreStore store
+      IO.eprintln s!"[orb-core-test] FAIL: expected TLS timeout message, got: {e}"
+      return 1
+  | .ok _ =>
+    closeCoreStore store
+    IO.eprintln "[orb-core-test] FAIL: decodeTlsRoundtripWire accepted timeout status 5"
+    return 1
   if (OrbBin.Json.renderCompact searchVal |>.splitOn "projects/orb.md").length != 2 ||
      (OrbBin.Json.renderCompact pageVal |>.splitOn "Pure Lean 4.").length != 2 ||
      (OrbBin.Json.renderCompact treeVal |>.splitOn "\"bank\":\"ppl\"").length != 2 ||

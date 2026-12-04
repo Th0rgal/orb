@@ -78,6 +78,19 @@ def parseBankSlug (args : JVal) : Except String (UInt8 × String) :=
     else .ok (2, "")
   | some _ => .error "`bank` must be a string (`\"thomas\"` or `\"ppl\"`)"
 
+/-- Parse optional Hindsight `recall` depth budget (`"low"`, `"mid"`, `"high"`).
+    Defaults to `"low"` so Hindsight's CPU cross-encoder reranker completes well within `hindsightRequestTimeoutMs`. -/
+def parseRecallBudget (args : JVal) : Except String String :=
+  match args.field? "budget" with
+  | none | some .null => .ok "low"
+  | some (.str s) =>
+    let t := s.trimAscii.toString.toLower
+    if t.isEmpty || t == "low" then .ok "low"
+    else if t == "mid" then .ok "mid"
+    else if t == "high" then .ok "high"
+    else .error "`budget` must be `\"low\"`, `\"mid\"`, or `\"high\"`"
+  | some _ => .error "`budget` must be a string (`\"low\"`, `\"mid\"`, or `\"high\"`)"
+
 /-- Parse positive integer budget field; non-positive integers map to `0` so `memoryToolGate` rejects them cleanly. -/
 def parseU32Budget (args : JVal) (field : String) (defaultVal : UInt32) : Except String UInt32 :=
   match args.field? field with
@@ -223,8 +236,9 @@ def executeMemoryMcpTool
     | "memory_recall" =>
       let query ← requiredNonEmptyStr args "query" 1000
       let maxTok ← parseU32Budget args "max_tokens" defaultRecallTokens
+      let budget ← parseRecallBudget args
       pure (3, "recall", defaultSearchLimit, maxTok,
-        .obj #[("query", .str query), ("max_tokens", .nat maxTok.toNat)])
+        .obj #[("query", .str query), ("max_tokens", .nat maxTok.toNat), ("budget", .str budget)])
     | _ =>
       throw s!"Unknown memory tool `{toolName}`"
   let (opKind, upstreamTool, reqLimit, reqTokens, upstreamArgs) ←
