@@ -211,7 +211,7 @@ export function connectionRetryDelayMs(resumes:number){
 const BACKGROUND_WAIT_MS=10*60_000;
 const offline=(error:unknown)=>/Load failed|Failed to fetch|NetworkError|network connection was lost|timed out|error sending request/i.test(String(error));
 /** Core was restarting or unreachable: the answer to the launch was lost, not refused. */
-const unreachable=(error:unknown)=>offline(error)||/\b50[234]\b|Bad Gateway|Service Unavailable|Gateway Time-?out/i.test(String(error));
+const unreachable=(error:unknown)=>offline(error)||/\b(?:50[234]|52[0-6])\b|Bad Gateway|Service Unavailable|Gateway Time-?out/i.test(String(error));
 const retryable=(row:QueuedLocalMessage)=>row.state==='error'||(row.state==='dispatching'&&!!row.error)||(row.state==='accepted'&&!!row.interrupted);
 function requeue(stored:QueuedLocalMessage,cut:'restart'|'connection'|'background'){
  stored.state='queued';stored.autoResumed=true;stored.cut=cut;stored.resumes=(stored.resumes??0)+1;
@@ -278,13 +278,29 @@ export type WakeupFence={token:string;blocked:boolean};
 export async function captureWakeupFences(){const key=storageKey();return locked(key,async()=>await readSideThread<Record<string,WakeupFence>>(`${key}:wake-stops`)??{});}
 export async function replayWakeupStops(replay:(mission:string,token:string)=>Promise<unknown>,valid:()=>boolean){
  const key=storageKey();
- await locked(key,async()=>{
+ const blocked=await locked(key,async()=>{
   const fences=await readSideThread<Record<string,WakeupFence>>(`${key}:wake-stops`)??{};
-  for(const [mission,fence] of Object.entries(fences)){
-   if(!valid()||key!==storageKey())return;
-   if(fence.blocked)await replay(mission,fence.token);
-  }
+  return Object.entries(fences).filter(([,fence])=>fence.blocked).map(([mission,fence])=>({mission,token:fence.token}));
  });
+ const confirmed:{mission:string;token:string}[]=[];
+ try{
+  for(const {mission,token} of blocked){
+   if(!valid()||key!==storageKey())break;
+   try{
+    const res=await replay(mission,token) as {cancelled?:{mission:string;token:string}[]}|undefined;
+    if(Array.isArray(res?.cancelled))confirmed.push(...res.cancelled);
+   }catch(error){
+    // A deleted mission (404) has no continuations left to cancel; retire its stale fence.
+    if(/\b404\b|not found/i.test(String(error))&&!/unknown command|command .*not found/i.test(String(error))){
+     confirmed.push({mission,token});
+     continue;
+    }
+    throw error;
+   }
+  }
+ }finally{
+  if(confirmed.length&&key===storageKey())await confirmWakeupStops(confirmed);
+ }
 }
 export async function confirmWakeupStops(confirmations:{mission:string;token:string}[]){
  const key=storageKey();
@@ -783,8 +799,11 @@ export function startLocalQueueWorker(){
       if(stored.state==='queued'&&offline(error)){stored.error='Waiting for the connection to come back.';return;}
       const msg=error instanceof Error?error.message:String(error);
       if(/^Local launch deferred: directory busy/.test(msg)){stored.state='queued';stored.error='Waiting for another local mission to release this directory.';delete stored.claimedAt;return;}
-       const launchConflict=classifyConflictError(error);
-       if(launchConflict?.retryable||/^Local launch rejected: 409:.*already has non-terminal run/i.test(msg)){stored.state='queued';stored.retryAfter=Date.now()+400;scheduleRetry=stored.retryAfter;delete stored.error;delete stored.claimedAt;return;}
+      const launchConflict=classifyConflictError(error);
+      if(launchConflict?.retryable||/^Local launch rejected: 409:.*already has non-terminal run/i.test(msg)){stored.state='queued';stored.retryAfter=Date.now()+400;scheduleRetry=stored.retryAfter;delete stored.error;delete stored.claimedAt;return;}
+      if((stored.state==='queued'||/^Local launch rejected:/.test(msg))&&unreachable(error)&&!stored.receipt&&(stored.resumes??0)<RESUME_LIMIT){
+       stored.state='queued';stored.resumes=(stored.resumes??0)+1;stored.retryAfter=Date.now()+connectionRetryDelayMs(stored.resumes);scheduleRetry=stored.retryAfter;stored.error='Waiting for the connection to come back.';delete stored.claimedAt;return;
+      }
       if(stored.state==='queued'||/^Local launch rejected:/.test(msg))stored.state='error';stored.error=stored.state==='dispatching'?`Launch outcome uncertain. Retry will check that the previous run stopped. ${String(error)}`:String(error);
      });
      if(scheduleRetry)scheduleRetryWake(scheduleRetry);

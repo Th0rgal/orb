@@ -503,21 +503,19 @@ const nativeRecoveries = new Map<string, Promise<unknown>>();
 const pendingLaunches = new Map<string, Promise<unknown>>();
 
 export async function startLocal(req: StartLocal): Promise<ClientRunReceipt> {
-  if (localRunActive(req.id)) throw new Error("This mission is still running locally. Stop it before sending another message.");
+  if (localRunActive(req.id) || launching.has(req.id)) throw new Error("This mission is still running locally. Stop it before sending another message.");
   const invoke = desktopInvoke();
   if (!invoke) throw new Error("Local agents run in the Orb desktop app.");
   launching.add(req.id);
   const version=(runVersions.get(req.id) ?? 0)+1;
   runVersions.set(req.id,version);
   recordLocalFailure(req.id, null);
-  setRunning((prev) => ({ ...prev, [req.id]: true }));
-  setLiveText((prev) => ({ ...prev, [req.id]: "" }));
-  setActivities(prev => ({ ...prev, [req.id]: [] }));
+  let launched = false;
   try {
     // Let this window's in-flight reconciliation release its native lock first.
     await nativeRecoveries.get(req.id);
     await import("./localWakeups").then(m=>m.replayLocalWakeupStops());
-    const normalizedModel = await resolveLocalHarnessModel(req.harness, req.bin, req.model);
+    const normalizedModel = await resolveLocalHarnessModel(req.harness, req.bin, req.model, req.accountSource ?? localBinding(req.id)?.accountSource);
     if (normalizedModel && normalizedModel !== req.model) {
       req = { ...req, model: normalizedModel };
       const existingBinding = localBinding(req.id);
@@ -531,6 +529,11 @@ export async function startLocal(req: StartLocal): Promise<ClientRunReceipt> {
       req = {...req,cyber_access:selection.mode,cyber_revision:selection.revision};
       if(runVersions.get(req.id)!==version)throw new Error("Local launch rejected: stopped before launch");
     }
+    // Only show "Working on this computer..." once pre-launch checks pass and we actually invoke native launch.
+    setRunning((prev) => ({ ...prev, [req.id]: true }));
+    setLiveText((prev) => ({ ...prev, [req.id]: "" }));
+    setActivities(prev => ({ ...prev, [req.id]: [] }));
+    launched = true;
     const launch = invoke("local_run_launch", {
       // The desktop's build lets Core name an outdated desktop (`local_client_outdated`).
       connection: { api_url: getApiUrl(), token: getJwt(), client_build: import.meta.env.VITE_ORB_BUILD ?? "" },
@@ -553,11 +556,16 @@ export async function startLocal(req: StartLocal): Promise<ClientRunReceipt> {
   } catch (e) {
     // An uncertain native start keeps the lease until polling proves it stopped.
     launching.delete(req.id);
-    await reconcileLocalRun(req.id);
+    if (launched) await reconcileLocalRun(req.id);
     const msg = e instanceof Error ? e.message : String(e);
     const conflict = classifyConflictError(e);
     const transientNonTerminal = conflict ? conflict.retryable : (/^Local launch deferred:/.test(msg) || /already has non-terminal run|still running locally|starting in another Orb window/i.test(msg));
     if (!transientNonTerminal) {
+      if (!launched) {
+        const rejected = /^Local launch rejected:/.test(msg) ? e : new Error(`Local launch rejected: ${msg}`);
+        recordLocalFailure(req.id, rejected);
+        throw rejected;
+      }
       recordLocalFailure(req.id, e);
     }
     throw e;
@@ -680,11 +688,15 @@ export async function stopLocal(id: string, options: { cancelWakeups?: boolean }
     if(pending){await pending.catch(()=>{});await invoke("local_agents_stop",{id});}
     // Queue advancement and machine transfer stop a process, not the mission.
     if (queue) {
-      try { await invoke("local_wakeups_cancel", { mission: id, connection, cancelToken }); }
-      catch (error) { if (!/unknown command|command .*not found/i.test(String(error))) throw error; }
+      let cancelled: { mission: string; token: string }[] = [];
+      try {
+        const res = await invoke("local_wakeups_cancel", { mission: id, connection, cancelToken }) as { cancelled?: { mission: string; token: string }[] } | undefined;
+        if (Array.isArray(res?.cancelled)) cancelled = res.cancelled;
+      } catch (error) { if (!/unknown command|command .*not found/i.test(String(error))) throw error; }
+      if (cancelled.length && sameConnection()) await queue.confirmWakeupStops(cancelled);
       try {
         const synced = await invoke("local_wakeups_sync", { connection }) as { cancelled?: {mission:string;token:string}[] };
-        if (sameConnection()) await queue.confirmWakeupStops(synced.cancelled ?? []);
+        if (sameConnection() && synced.cancelled?.length) await queue.confirmWakeupStops(synced.cancelled);
       } catch { /* Offline Stop stays fenced until its durable cancellation syncs. */ }
     }
   }

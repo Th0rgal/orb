@@ -407,7 +407,7 @@ async function transportFetchDirect(target: string, path: string, init?: Request
       if ([502, 503, 504].includes(res.status) && isWorkerNodeProxyPath(path)) {
         return res;
       }
-      if ([502, 503, 504, 522, 524].includes(res.status)) {
+      if (GATEWAY_STATUSES.includes(res.status)) {
         endpointCooldownUntil.set(base, Date.now() + ENDPOINT_COOLDOWN_MS);
         recordTransportFailure();
         if (safeMethod && !isLast) continue;
@@ -983,7 +983,7 @@ export function noteAbort(request: string, reason: AbortReason, ms: number): voi
  * stalled, dropped or timed out, or a proxy answered for an unreachable Core.
  * Only idempotent operations may retry on it. */
 export function isTransientNetworkError(error: unknown): boolean {
-  if (error instanceof ApiError) return [502, 503, 504, 522, 524].includes(error.status);
+  if (error instanceof ApiError) return GATEWAY_STATUSES.includes(error.status);
   if (error instanceof InvalidApiResponseError) return true;
   if (isAbortError(error)) return true;
   return error instanceof TypeError && /load failed|failed to fetch|networkerror|network connection|internet connection|could not connect/i.test(error.message);
@@ -992,7 +992,7 @@ export function isTransientNetworkError(error: unknown): boolean {
 /** What a refusal says to a person. A proxy page (nginx's `502 Bad Gateway`
  * while Core restarts) is markup, never shown as is. */
 export const plainErrorDetail = (text: string) => /^\s*</.test(text) ? CORE_UNREACHABLE_DETAIL : text;
-const GATEWAY_STATUSES = [502, 503, 504, 522, 524];
+const GATEWAY_STATUSES = [502, 503, 504, 520, 521, 522, 523, 524];
 /** The proxy answered because Core did not (restarting, or down). */
 export const CORE_UNREACHABLE_DETAIL = "Orb is restarting or unreachable. Please retry; your draft is kept.";
 
