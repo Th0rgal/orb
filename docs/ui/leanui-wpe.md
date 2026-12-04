@@ -122,6 +122,17 @@ executable), and otherwise keeps the deterministic software stand-in used by `--
   prevented, checked by `orb-webview-host.tests.e2e` (`scrollY 180, wheel events 3`). Clipboard
   (`host_clipboard.c`) hooks `WPEClipboard` to `wl-copy` / `wl-paste` when `WAYLAND_DISPLAY` is set.
 
+## P4 as built
+
+- `linux_shell/`, `webkitgtk_4_1`, `gtk3`, `orb-webkit`, `orb-sidebar-host.so`, and
+  `--leanui-hybrid` are removed.
+- `orb-desktop` defaults to `orb-desktop-wpe` (`orb-desktop-native --leanui-wpe` + out-of-process
+  `orb-webview-host`), with `--leanui` kept for the pure LeanUI trial.
+- Verified on `dgx-spark` (aarch64, `orb-webview-host.tests.e2e` 19/19 + 10/10, GTK-vs-GTK noise
+  0.00%, 1280×800 window diff 1.17% / page 0.57%, 1600×1000 window diff 0.77% / page 0.36%) and on
+  `m2air` (Apple M2 GPU: `--self-test` ok, 61 fps, 10/10 zero-copy DMA-BUF at 0.013 ms acquire,
+  `static_max_channel_delta = 0`).
+
 ## Phases
 
 | Phase | Scope | Done when |
@@ -130,4 +141,4 @@ executable), and otherwise keeps the deterministic software stand-in used by `--
 | P1 | `orb-webview-host`, socket protocol, SHM frames; replace the placeholder backend | `orb-webview-host.tests.e2e` green on aarch64 and x86_64: load a page, click, type, JS round trip, pixels (IME moves to P3 with text-input-v3) |
 | P2 | DMA-BUF import in Vulkan; real `.image` prim | frame timings; pixel delta against the SHM path |
 | P3 | `--leanui-wpe`: native sidebar + web pane, URI scheme, `orb-locald` bootstrap | screenshot parity with the GTK shell; tested on the m2air |
-| P4 | remove the GTK3/WebKitGTK shell after parity | — |
+| P4 | remove the GTK3/WebKitGTK shell after parity | **done**: `linux_shell/` and `webkitgtk` removed, `--leanui-wpe` is `orb-desktop`'s default |

@@ -248,7 +248,7 @@ class PlanTest(unittest.TestCase):
                   "docs/ui/crops/sidebar.png", "docs/ui/leanui-parity.md"):
             self.assertIn("wf:leanui-parity", jobs([p]), p)
         for p in ("lean/OrbCore/OrbCore/Managed.lean", "lean/OrbNode/OrbNode/Main.lean",
-                  "linux_shell/main.c", "orb/src/App.tsx", "docs/ui/mobile.md",
+                  "orb/src/App.tsx", "docs/ui/mobile.md",
                   "shared/orb-spec/fixtures/stream-commit.json", "scripts/check_state_inventory.py"):
             self.assertNotIn("wf:leanui-parity", jobs([p]), p)
 
@@ -349,7 +349,7 @@ class PlanTest(unittest.TestCase):
             self.assertIn("orb-desktop-shell", jobs([p]), p)
 
     def test_macos_shell_only_on_macos_inputs(self):
-        self.assertNotIn("orb-macos-shell", jobs(["linux_shell/main.c"]))
+        self.assertNotIn("orb-macos-shell", jobs(["lean/OrbDesktop/OrbDesktop/WpeShell.lean"]))
         self.assertIn("orb-macos-shell", jobs(["macos_shell/main.swift"]))
 
     def test_skill_markdown_is_not_docs(self):
@@ -493,7 +493,7 @@ class TreeInputsTest(unittest.TestCase):
             git("init", "-q")
             git("config", "user.email", "ci-test@example.invalid")
             git("config", "user.name", "CI test")
-            for path in ("orb/src/a.ts", "orb/native.symlink", "linux_shell/a.c", "docs/a.md", "ci/domains.toml", "unknown.input"):
+            for path in ("orb/src/a.ts", "orb/native.symlink", "lean/OrbDesktop/a.lean", "docs/a.md", "ci/domains.toml", "unknown.input"):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if path.endswith("symlink"):
@@ -532,8 +532,6 @@ class TreeInputsTest(unittest.TestCase):
             self.assertNotEqual(commit()["orb_build_hash"], deleted["orb_build_hash"])
 
     def test_native_only_domains_are_exact(self):
-        for path in ("linux_shell/main.c", "linux_shell/gtk_chrome.c"):
-            self.assertEqual(jobs([path]), {"fmt", "orb-desktop-shell"}, path)
         for path in ("lean/OrbDesktop/OrbDesktop/Main.lean", "lean/OrbDesktop/LeanUI/Style.lean"):
             self.assertEqual(jobs([path]), {"fmt", "orb-desktop-shell", "wf:leanui-parity"}, path)
         self.assertEqual(jobs(["macos_shell/main.swift"]),

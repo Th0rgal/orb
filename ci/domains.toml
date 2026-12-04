@@ -119,7 +119,7 @@ jobs = ["orb-desktop-shell", "wf:kernel-abi"]
 
 [[domain]]
 name = "desktop_native"
-paths = ["linux_shell/*", "lean/OrbDesktop/*"]
+paths = ["lean/OrbDesktop/*"]
 jobs = ["orb-desktop-shell"]
 
 [[domain]]
@@ -233,9 +233,6 @@ paths = [
   "lean/Orb/*",
   "lean/OrbDesktop/*",
   "lean/OrbCore/OrbCore/current_bubble.sql",
-  "linux_shell/gtk_leanui_palette*",
-  "linux_shell/gtk_wayland_subsurface*",
-  "linux_shell/tests/*",
   "shaders/*",
   "scripts/build_orb_bins.sh",
   "scripts/orb_desktop_dev.sh",

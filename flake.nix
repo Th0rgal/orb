@@ -61,20 +61,14 @@
         buildTime = toString (self.lastModified or "");
         buildCommits = toString (self.revCount or "");
       };
-      orbDesktopWpe = pkgs.callPackage ./nix/desktop.nix (desktopArgs // {inherit orb-webview-host;});
+      orbDesktop = pkgs.callPackage ./nix/desktop.nix (desktopArgs // {inherit orb-webview-host;});
     in {
       inherit wpewebkit;
       # `nix build .#orb-webview-host.tests.e2e` runs the end-to-end test in the build sandbox.
       inherit orb-webview-host;
-      # `turbo-lean` must come from the let above: a `rec` set does not reach
-      # across `//`, which left this attribute undefined (U4).
-      orb-desktop = pkgs.callPackage ./nix/desktop.nix desktopArgs;
-      # The same desktop plus `orb-desktop --leanui-wpe` (LeanUI + WPE WebKit, no GTK). Separate so
-      # that `orb-desktop`'s closure, built by omarchnix CI, does not pull in WebKit yet.
-      orb-desktop-wpe = orbDesktopWpe;
-      # `nix build .#orb-wpe-parity`: captures of the GTK shell and of `--leanui-wpe` side by side
-      # (docs/ui/leanui-wpe.md, P3); run by the omarchnix nightly where WebKit is cached.
-      orb-wpe-parity = pkgs.callPackage ./nix/wpe-parity/package.nix {orb-desktop-wpe = orbDesktopWpe;};
+      # LeanUI + WPE WebKit (no GTK, docs/ui/leanui-wpe.md P4).
+      orb-desktop = orbDesktop;
+      orb-desktop-wpe = orbDesktop;
     }));
 
     devShells = forAllSystems (pkgs: let
@@ -194,8 +188,6 @@ SHIM
             pkgs.dconf
             pkgs.glib-networking
             pkgs.gsettings-desktop-schemas
-            pkgs.gtk3
-            pkgs.webkitgtk_4_1
           ];
         shellHook =
           ''
@@ -204,7 +196,7 @@ SHIM
             export LEAN_CC="${pkgs.clang}/bin/clang"
           ''
           + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-            export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+            export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
             if [ -d /run/opengl-driver/share ]; then
               export XDG_DATA_DIRS="/run/opengl-driver/share:$XDG_DATA_DIRS"
             fi

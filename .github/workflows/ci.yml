@@ -241,7 +241,7 @@ jobs:
           set -euo pipefail
           rs_count=$(git ls-files '*.rs' | wc -l)
           test "$rs_count" -eq 0
-          for cfile in lean/OrbNetLeaf/c/orb_net_leaf.c lean/OrbBin/c/orb_bin_posix.c lean/OrbBin/c/orb_bin_sqlite.c lean/OrbBin/c/orb_bin_udp.c lean/OrbNode/c/orb_node_posix.c lean/OrbCore/c/orb_core_sqlite.c lean/OrbDesktop/c/lean_ui_wayland.c lean/OrbDesktop/c/lean_ui_text.c lean/OrbDesktop/c/lean_ui_vulkan.c lean/OrbDesktop/c/lean_ui_vk_bridge.c lean/OrbDesktop/c/lean_ui_sidebar.c linux_shell/main.c linux_shell/gtk_chrome.c linux_shell/gtk_icons.c linux_shell/gtk_menu.c; do
+          for cfile in lean/OrbNetLeaf/c/orb_net_leaf.c lean/OrbBin/c/orb_bin_posix.c lean/OrbBin/c/orb_bin_sqlite.c lean/OrbBin/c/orb_bin_udp.c lean/OrbNode/c/orb_node_posix.c lean/OrbCore/c/orb_core_sqlite.c lean/OrbDesktop/c/lean_ui_wayland.c lean/OrbDesktop/c/lean_ui_text.c lean/OrbDesktop/c/lean_ui_vulkan.c lean/OrbDesktop/c/lean_ui_vk_bridge.c lean/OrbDesktop/c/lean_ui_sidebar.c; do
             lines=$(wc -l < "$cfile")
             echo "$cfile: $lines LOC"
             test "$lines" -le 220
@@ -586,14 +586,13 @@ jobs:
       - name: Build orb-locald + sandboxed-mcp
         if: steps.desktop-bins.outputs.cache-hit != 'true' && steps.promoted-desktop.outcome != 'success'
         run: ./scripts/build_orb_bins.sh --ensure-lean --out-dir target/debug --only orb-locald --only sandboxed-mcp
-      - name: Run Linux shell & wakeup MCP tests
+      - name: Run wakeup MCP tests
         if: needs.plan.outputs.run_orb_desktop_shell == 'true'
         run: |
           set -euo pipefail
           test -x target/debug/orb-locald
           test -x target/debug/sandboxed-mcp
-          make -C linux_shell clean
-          make -C linux_shell test
+          python3 scripts/test_linux_desktop_selection.py
           python3 -m unittest -v orb/tests/wakeup_mcp_test.py
 
       - name: Native LeanUI build and warm-cache invalidation
