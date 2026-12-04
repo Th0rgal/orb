@@ -80,7 +80,7 @@ object OrbConnection {
         return excluded.none { path.startsWith(it) }
     }
 
-    fun isFastRetryableStatus(status: Int): Boolean = status in setOf(502, 503, 504, 522, 524)
+    fun isFastRetryableStatus(status: Int): Boolean = status in setOf(502, 503, 504, 520, 521, 522, 523, 524)
 
     /** Host of [url] or null when it does not parse. */
     fun host(url: String): String? = try {

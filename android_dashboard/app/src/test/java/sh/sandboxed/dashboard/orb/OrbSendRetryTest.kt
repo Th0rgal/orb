@@ -96,6 +96,10 @@ class OrbSendRetryTest {
 
     @Test fun neverShowsAProxyPage() {
         assertEquals("Orb is restarting or unreachable. Please retry; your draft is kept.", OrbSendRetry.plainErrorDetail(502, nginx502))
+        val cf521 = "Cloudflare attempted to connect to the origin web server, but the connection was refused. The origin is down, blocking Cloudflare IPs, or not accepting connections on the configured port."
+        assertTrue(OrbConnection.isFastRetryableStatus(521))
+        assertTrue(OrbSendRetry.isCoreRestarting(OrbError(cf521, status = 521, body = cf521)))
+        assertEquals("Orb is restarting or unreachable. Please retry; your draft is kept.", OrbSendRetry.plainErrorDetail(521, cf521))
         assertFalse(OrbSendRetry.plainErrorDetail(500, "<!DOCTYPE html><p>x</p>").contains("<"))
         assertEquals("""{"error":"x"}""", OrbSendRetry.plainErrorDetail(409, """{"error":"x"}"""))
     }

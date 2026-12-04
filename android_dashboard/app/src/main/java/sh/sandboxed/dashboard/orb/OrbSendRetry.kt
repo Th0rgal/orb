@@ -35,7 +35,12 @@ object OrbSendRetry {
     }
 
     private val proxyPage = Regex("^\\s*<(?:!doctype|html|head|body|center|h1|title)\\b", RegexOption.IGNORE_CASE)
-    private fun isProxyPage(text: String): Boolean = proxyPage.containsMatchIn(text)
+    private val proxyText = Regex(
+        "cloudflare attempted to connect to the origin|\\berror code:\\s*52\\d\\b|bad gateway|service temporarily unavailable|gateway time-?out",
+        RegexOption.IGNORE_CASE
+    )
+    private fun isProxyPage(text: String): Boolean =
+        proxyPage.containsMatchIn(text) || proxyText.containsMatchIn(text)
 
     suspend fun <T> untilCoreAnswers(
         onRestarting: (Boolean) -> Unit = {},

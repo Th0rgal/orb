@@ -117,6 +117,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -2790,7 +2791,7 @@ fun OrbConversationPage(
         }
 
         // Conversation Body
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -2873,11 +2874,14 @@ fun OrbConversationPage(
             }
 
             items(turns, key = { it.id }) { turn ->
+                // Never cross-fade out a replaced preview/optimistic turn on top of the
+                // incoming canonical turn (fadeOutSpec = null), and skip item animations
+                // before initial history has settled so first load never doubles text.
                 Box(
-                    modifier = if (reducedMotion) Modifier else Modifier.animateItem(
-                        fadeInSpec = androidx.compose.animation.core.tween(220),
-                        placementSpec = androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow),
-                        fadeOutSpec = androidx.compose.animation.core.tween(OrbSendFlow.LEAVE_MS)
+                    modifier = if (reducedMotion || !historySettled) Modifier else Modifier.animateItem(
+                        fadeInSpec = androidx.compose.animation.core.tween(180),
+                        placementSpec = null,
+                        fadeOutSpec = null
                     )
                 ) {
                 when (turn) {
