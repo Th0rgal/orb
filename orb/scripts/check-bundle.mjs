@@ -12,7 +12,8 @@ import { verifyBundleBudget } from "../src/clientCore.ts";
 // 1156 (master sat at 1154): +1.8 kB for renewing the Core session on a 401 instead of signing
 // out, and keeping URL and username when it expires (docs/specs/session-refresh.md, #2394);
 // the renewal itself, its timer and token parsing load lazily (sessionRenewal.ts).
-const BUDGET_KB = 1156;
+// 1157 (master sat at 1156): +0.3 kB for locald upstream_unreachable reason + origin diagnostics (#2433).
+const BUDGET_KB = 1157;
 const BUDGET_BYTES = BUDGET_KB * 1024;
 const LAZY = ["katex", "mermaid", "pdfjs-dist", "cytoscape"];
 const dist = path.resolve(process.argv[2] ?? "dist");
