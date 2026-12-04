@@ -178,13 +178,13 @@ private def runMode (rbRef : IO.Ref Vk.VkOffscreenReadback) (zeroCopy : Bool) (f
 private def maxDelta (a b : ByteArray) (w : Nat) : Nat × String := Id.run do
   if a.size != b.size || a.isEmpty then return (256, "size mismatch")
   let mut m := 0
-  let mut at := 0
+  let mut pos := 0
   for i in [:a.size] do
     let x := (a.get! i).toNat
     let y := (b.get! i).toNat
     let d := if x ≥ y then x - y else y - x
-    if d > m then m := d; at := i
-  let px := at / 4
+    if d > m then m := d; pos := i
+  let px := pos / 4
   let base := px * 4
   let info := if m == 0 then "" else
     s!"({px % w},{px / w}) copy=({a.get! base},{a.get! (base+1)},{a.get! (base+2)},{a.get! (base+3)}) dmabuf=({b.get! base},{b.get! (base+1)},{b.get! (base+2)},{b.get! (base+3)})"
