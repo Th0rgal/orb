@@ -175,14 +175,20 @@ private def runMode (rbRef : IO.Ref Vk.VkOffscreenReadback) (zeroCopy : Bool) (f
   finally
     WebView.destroy wv
 
-private def maxDelta (a b : ByteArray) : Nat := Id.run do
-  if a.size != b.size || a.isEmpty then return 256
+private def maxDelta (a b : ByteArray) (w : Nat) : Nat × String := Id.run do
+  if a.size != b.size || a.isEmpty then return (256, "size mismatch")
   let mut m := 0
+  let mut at := 0
   for i in [:a.size] do
     let x := (a.get! i).toNat
     let y := (b.get! i).toNat
-    m := max m (if x ≥ y then x - y else y - x)
-  return m
+    let d := if x ≥ y then x - y else y - x
+    if d > m then m := d; at := i
+  let px := at / 4
+  let base := px * 4
+  let info := if m == 0 then "" else
+    s!"({px % w},{px / w}) copy=({a.get! base},{a.get! (base+1)},{a.get! (base+2)},{a.get! (base+3)}) dmabuf=({b.get! base},{b.get! (base+1)},{b.get! (base+2)},{b.get! (base+3)})"
+  return (m, info)
 
 private def modeJson (r : ModeResult) : J :=
   let stats (xs : Array Nat) : J :=
@@ -210,7 +216,9 @@ def run (frames : Nat) : IO UInt32 := do
           -- Only when both static captures exist; dmabuf_static_imported says whether the second
           -- one really compared an import against the copy.
           if a.staticFb.isEmpty || b.staticFb.isEmpty then [] else
-            [("static_max_channel_delta", .nat (maxDelta a.staticFb b.staticFb)), ("dmabuf_static_imported", .bool b.staticImported)]
+            let (md, loc) := maxDelta a.staticFb b.staticFb w
+            [("static_max_channel_delta", .nat md), ("dmabuf_static_imported", .bool b.staticImported)] ++
+            (if loc.isEmpty then [] else [("static_max_delta_at", .str loc)])
         | _, _ => []
       IO.println (J.obj ([("device", .str dev.deviceName), ("dmabuf_import", .bool dev.hasDmabufImport),
         ("drm_modifiers", .bool dev.hasDrmModifiers), ("size", .str s!"{w}x{h}"), ("warmup_frames", .nat warmup),
