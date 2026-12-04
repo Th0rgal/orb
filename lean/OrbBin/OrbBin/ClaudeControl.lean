@@ -3221,9 +3221,8 @@ def startHarnessTurn
         }
         discard <| (writePersistedRunManifest spoolDir safeId manifest).toBaseIO
         discard <| IO.asTask (prio := .dedicated) do
-          let onWatchdog := fun (msg : String) => do
+          let onWatchdog := fun (msg : String) =>
             stRef.modify fun s => { s with error? := some msg }
-            callbacks.onError msg
           let code ← tailSpoolUntilExit spoolHandle exitPath spawned ByteArray.empty handleLine harness onWatchdog
           finishTurn spawned code (some errPath)
         return .ok (← stRef.get)
