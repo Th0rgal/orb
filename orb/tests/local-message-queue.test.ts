@@ -5,7 +5,7 @@ vi.mock('../src/api',()=>({connectionVersion:()=>mocks.version,getApiUrl:()=>'ht
 vi.mock('../src/sideQuestionStorage',()=>({sideQuestionKey:()=>`account:${mocks.version}`}));
 vi.mock('../src/composerDrafts',()=>({readSideThread:async(k:string)=>structuredClone(mocks.store.get(k)),saveSideThread:async(k:string,v:unknown)=>{mocks.save();mocks.store.set(k,structuredClone(v));}}));
 vi.mock('../src/localAgents',()=>({recoverLocalLaunch:mocks.recover,recordLocalFailure:mocks.failure,restoreLocalBindings:async()=>{},localBinding:()=>({cwd:'/work',sessionId:'latest',planMode:false}),pollLocal:mocks.poll,reconcileLocalRun:async()=>{},startLocal:mocks.launch,followLocal:mocks.follow,stopLocal:mocks.stopNative}));
-import {enqueueLocalMessage,queuedLocalMessages,startLocalQueueWorker,removeQueuedMessage,takeQueuedMessage,sendQueuedNow,retryQueuedMessage,resumedPrompt,holdQueuedMessage,releaseQueuedMessage,prioritizeQueuedMessage,cancelQueuedWakeups,captureWakeupFences,confirmWakeupStops,cutByConnection} from '../src/localMessageQueue';
+import {enqueueLocalMessage,queuedLocalMessages,startLocalQueueWorker,removeQueuedMessage,takeQueuedMessage,sendQueuedNow,retryQueuedMessage,resumedPrompt,holdQueuedMessage,releaseQueuedMessage,prioritizeQueuedMessage,cancelQueuedWakeups,captureWakeupFences,confirmWakeupStops,replayWakeupStops,cutByConnection} from '../src/localMessageQueue';
 const request={id:'mission',harness:'claudecode',bin:'claude',cwd:'/work',prompt:'first'};
 let stop:(()=>void)|undefined;
 beforeEach(()=>{mocks.effort=undefined;vi.useFakeTimers();mocks.poll.mockReset().mockImplementation(async()=>({done:!mocks.active}));mocks.stopNative.mockReset().mockImplementation(async()=>{mocks.active=false;});mocks.acknowledged=false;mocks.reopen.mockReset().mockResolvedValue(undefined);mocks.store.clear();mocks.recover.mockReset().mockResolvedValue(undefined);mocks.failure.mockReset();mocks.version=1;mocks.active=true;mocks.launch.mockReset().mockResolvedValue({run_id:'r',generation:1});mocks.follow.mockReset().mockResolvedValue({done:true,text:'Done',exit_code:0});mocks.save.mockReset();mocks.status.mockReset();mocks.append.mockReset().mockResolvedValue(undefined);Object.defineProperty(navigator,'locks',{configurable:true,value:{request:async(_key:string,options:unknown,fn?: (lock:unknown)=>unknown)=>fn?fn({name:_key}):(options as ()=>unknown)()}});});
@@ -810,4 +810,51 @@ it('does not erase an optimistically enqueued message when a concurrent tick rea
  releaseLock();
  await pending;
  expect(queuedLocalMessages('mission').map(r => r.text)).toEqual(['Keep visible']);
+});
+
+it('automatically retries Cloudflare 521 pre-launch rejection and recovers stuck 521 dispatching rows', async () => {
+ mocks.active = false;
+ mocks.launch.mockRejectedValueOnce(new Error('Local launch rejected: local_wakeups_cancel failed with status 521'));
+ stop = startLocalQueueWorker();
+ await enqueueLocalMessage({ ...request, prompt: 'Relay improvements' }, 'Relay improvements');
+ await vi.advanceTimersByTimeAsync(100);
+ // Must stay queued (waiting for connection), never stuck in "Launch outcome uncertain".
+ expect(queuedLocalMessages('mission')[0]).toMatchObject({ state: 'queued', error: 'Waiting for the connection to come back.' });
+ await vi.advanceTimersByTimeAsync(3500);
+ expect(mocks.launch).toHaveBeenCalledTimes(2);
+ expect(queuedLocalMessages('mission')).toHaveLength(0);
+});
+
+it('recovers a previously-persisted dispatching row stuck on HTTP 521', async () => {
+ mocks.active = false;
+ const key = `followups:account:${mocks.version}`;
+ mocks.store.set(key, [{
+  id: '00000000-0000-4000-8000-000000000521',
+  mission: 'mission',
+  text: 'Stuck on 521',
+  request: { ...request, prompt: 'Stuck on 521' },
+  kind: 'dispatching',
+  error: 'Launch outcome uncertain. Retry will check that the previous run stopped. Error: local_wakeups_cancel failed with status 521',
+ }]);
+ stop = startLocalQueueWorker();
+ await vi.advanceTimersByTimeAsync(200);
+ expect(mocks.recover).toHaveBeenCalledWith('mission');
+ expect(mocks.launch).toHaveBeenCalledTimes(1);
+ expect(queuedLocalMessages('mission')).toHaveLength(0);
+});
+
+it('replayWakeupStops confirms cancelled fences immediately and retires 404 deleted-mission fences', async () => {
+ const tokenOk = await cancelQueuedWakeups('mission-ok');
+ const tokenGone = await cancelQueuedWakeups('mission-gone');
+ const tokenRetry = await cancelQueuedWakeups('mission-521');
+ const replay = vi.fn(async (mission: string, token: string) => {
+  if (mission === 'mission-ok') return { cancelled: [{ mission, token }] };
+  if (mission === 'mission-gone') throw new Error('local_wakeups_cancel failed with status 404');
+  throw new Error('local_wakeups_cancel failed with status 521');
+ });
+ await expect(replayWakeupStops(replay, () => true)).rejects.toThrow('status 521');
+ const fences = await captureWakeupFences();
+ expect(fences['mission-ok']).toEqual({ token: tokenOk, blocked: false });
+ expect(fences['mission-gone']).toEqual({ token: tokenGone, blocked: false });
+ expect(fences['mission-521']).toEqual({ token: tokenRetry, blocked: true });
 });
