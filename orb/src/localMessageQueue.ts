@@ -145,7 +145,19 @@ const [entries,publishEntries]=createSignal<QueuedLocalMessage[]>([]);
 // IndexedDB clones every read. Keep unchanged rows stable so the 1s worker
 // heartbeat does not invalidate every mounted conversation and its markdown.
 const asRows=(rows:QueuedLocalMessage[]|undefined|null)=>Array.isArray(rows)?rows:[];
-const setEntries=(rows:QueuedLocalMessage[])=>publishEntries(previous=>mergeById(asRows(previous),asRows(rows)));
+// Optimistic rows published by `enqueueLocalMessage` before its storage write
+// lands must not be erased by a concurrent `tick()` reading the pre-write rows.
+const inFlightEnqueues=new Map<string,{key:string;row:QueuedLocalMessage}>();
+const withInFlight=(rows:QueuedLocalMessage[],key=storageKey())=>{
+ if(!inFlightEnqueues.size)return rows;
+ const seen=new Set(rows.map(r=>r.id));
+ const extra:QueuedLocalMessage[]=[];
+ for(const item of inFlightEnqueues.values()){
+  if(item.key===key&&!seen.has(item.row.id))extra.push(item.row);
+ }
+ return extra.length?[...rows,...extra]:rows;
+};
+const setEntries=(rows:QueuedLocalMessage[])=>publishEntries(previous=>mergeById(asRows(previous),withInFlight(asRows(rows))));
 const [accepted,setAccepted]=createSignal<QueuedLocalMessage[]>([]);
 export const queuedLocalMessages=(mission:string)=>asRows(entries()).filter(row=>row.mission===mission);
 export const acceptedLocalMessages=(mission:string)=>asRows(accepted()).filter(row=>row.mission===mission);
@@ -284,46 +296,59 @@ export async function confirmWakeupStops(confirmations:{mission:string;token:str
 }
 export async function enqueueLocalMessage(request:StartLocal,text:string,options:{wakeupFence?:WakeupFence;id?:ReturnType<typeof crypto.randomUUID>;waiting?:boolean;delegated?:boolean;scheduled?:boolean;replace?:boolean}={}){
  const key=storageKey(),id=options.id??crypto.randomUUID();
+ const optimisticRow:QueuedLocalMessage|undefined=(!options.delegated&&!options.scheduled&&!options.replace)
+  ? {id,mission:request.id,text,request,state:'queued',waiting:options.waiting??true,delegated:options.delegated,scheduled:options.scheduled}
+  : undefined;
  if(!options.delegated&&!options.scheduled){
   if(options.replace){
    publishEntries(rows=>asRows(rows).map(row=>row.id===id&&row.state==='queued'?{...row,text,request:{...request,imagePaths:[...new Set([...(request.imagePaths??[]),...(row.request.imagePaths??[]).filter(path=>text.includes(path))])]},heldAt:undefined}:row));
-  }else{
-   publishEntries(rows=>{const list=asRows(rows);return list.some(row=>row.id===id)?list:[...list.filter(r=>!(r.mission===request.id&&r.state==='error'&&r.interrupted)),{id,mission:request.id,text,request,state:'queued',waiting:options.waiting??true,delegated:options.delegated,scheduled:options.scheduled}];});
+  }else if(optimisticRow){
+   inFlightEnqueues.set(id,{key,row:optimisticRow});
+   publishEntries(rows=>{const list=asRows(rows);return list.some(row=>row.id===id)?list:[...list.filter(r=>!(r.mission===request.id&&r.state==='error'&&r.interrupted)),optimisticRow];});
   }
  }
+ let persisted=false;
+ try {
   await locked(key,async()=>{
    const tombs=await readSideThread<string[]>(tombKey(key))??[];
    if(tombs.includes(id))return;
    const seenKey=`${key}:received`,seen=options.delegated?(await readSideThread<string[]>(seenKey)??[]):[];
-  if(seen.includes(id))return;
-  if(options.scheduled){
-   const current=(await readSideThread<Record<string,WakeupFence>>(`${key}:wake-stops`))?.[request.id];
-   if(current?.blocked||options.wakeupFence?.blocked||current?.token!==options.wakeupFence?.token){
-    if(options.delegated)await saveSideThread(seenKey,[...seen,id]);
-    return; // Stop invalidated this inbox snapshot, even if it arrived late.
-   }
-  }
-  let rows=await read(key);const existing=rows.find(row=>row.id===id);
-  if(options.replace){
-   // An edit keeps the message's place in the queue and releases its hold.
-   if(!existing||existing.state!=='queued')throw Error('This message was already sent. Your edit is still in the composer.');
-   // Images stay attached while their marker is still in the edited text.
-   const kept=(existing.request.imagePaths??[]).filter(path=>text.includes(path));
-   existing.text=text;existing.request={...request,imagePaths:[...new Set([...(request.imagePaths??[]),...kept])]};delete existing.heldAt;
-  }else if(!existing){
-   if(!options.delegated&&!options.scheduled){
-    // A deliberate new message or Resume supersedes an earlier interrupted/errored turn that already exhausted auto-resume.
-    const stale=rows.filter(r=>r.mission===request.id&&r.state==='error'&&r.interrupted);
-    for(const old of stale){
-     if(old.receipt||old.result)await saveSideThread(`${key}:recovered:${old.id}:${old.receipt?.run_id??'unknown'}`,old);
+   if(seen.includes(id))return;
+   if(options.scheduled){
+    const current=(await readSideThread<Record<string,WakeupFence>>(`${key}:wake-stops`))?.[request.id];
+    if(current?.blocked||options.wakeupFence?.blocked||current?.token!==options.wakeupFence?.token){
+     if(options.delegated)await saveSideThread(seenKey,[...seen,id]);
+     return; // Stop invalidated this inbox snapshot, even if it arrived late.
     }
-    if(stale.length)rows=rows.filter(r=>!(r.mission===request.id&&r.state==='error'&&r.interrupted));
    }
-   rows.push({id,mission:request.id,text,request,state:'queued',waiting:options.waiting??true,delegated:options.delegated,scheduled:options.scheduled});
+   let rows=await read(key);const existing=rows.find(row=>row.id===id);
+   if(options.replace){
+    // An edit keeps the message's place in the queue and releases its hold.
+    if(!existing||existing.state!=='queued')throw Error('This message was already sent. Your edit is still in the composer.');
+    // Images stay attached while their marker is still in the edited text.
+    const kept=(existing.request.imagePaths??[]).filter(path=>text.includes(path));
+    existing.text=text;existing.request={...request,imagePaths:[...new Set([...(request.imagePaths??[]),...kept])]};delete existing.heldAt;
+   }else if(!existing){
+    if(!options.delegated&&!options.scheduled){
+     // A deliberate new message or Resume supersedes an earlier interrupted/errored turn that already exhausted auto-resume.
+     const stale=rows.filter(r=>r.mission===request.id&&r.state==='error'&&r.interrupted);
+     for(const old of stale){
+      if(old.receipt||old.result)await saveSideThread(`${key}:recovered:${old.id}:${old.receipt?.run_id??'unknown'}`,old);
+     }
+     if(stale.length)rows=rows.filter(r=>!(r.mission===request.id&&r.state==='error'&&r.interrupted));
+    }
+    rows.push({id,mission:request.id,text,request,state:'queued',waiting:options.waiting??true,delegated:options.delegated,scheduled:options.scheduled});
+   }
+   await write(key,rows);
+   persisted=true;
+   if(options.delegated)await saveSideThread(seenKey,[...seen,id]);
+  });
+ } finally {
+  if(optimisticRow){
+   inFlightEnqueues.delete(id);
+   if(!persisted)publishEntries(rows=>asRows(rows).filter(r=>r.id!==id));
   }
-  await write(key,rows);
-  if(options.delegated)await saveSideThread(seenKey,[...seen,id]);
- });
+ }
  wake();return id;
 }
 /** A held message pauses its conversation's queue while it is being edited. Holds

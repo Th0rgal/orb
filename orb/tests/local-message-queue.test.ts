@@ -778,3 +778,36 @@ it('uses receipt run_id as deterministic assistant transcript event id for dedup
  const assistantCall = mocks.append.mock.calls.find((call: unknown[]) => call[1] === 'assistant');
  expect(assistantCall?.[3]).toBe('11111111-2222-4333-8444-555555555555');
 });
+
+it('does not erase an optimistically enqueued message when a concurrent tick reads pre-write storage', async () => {
+ mocks.active = true;
+ stop = startLocalQueueWorker();
+ await vi.advanceTimersByTimeAsync(0);
+ // Hold the queue lock so enqueueLocalMessage publishes its optimistic entry
+ // before persisting, while a concurrent tick reads pre-write storage.
+ let releaseLock!: () => void;
+ const origRequest = navigator.locks.request;
+ let held = false;
+ Object.defineProperty(navigator, 'locks', {
+  configurable: true,
+  value: {
+   request: async (key: string, options: unknown, fn?: (lock: unknown) => unknown) => {
+    if (!held && typeof options === 'function') {
+     held = true;
+     await new Promise<void>(resolve => { releaseLock = resolve; });
+    }
+    return origRequest(key, options as any, fn as any);
+   },
+  },
+ });
+ const pending = enqueueLocalMessage({ ...request, prompt: 'Keep visible' }, 'Keep visible', { waiting: true });
+ expect(queuedLocalMessages('mission').map(r => r.text)).toEqual(['Keep visible']);
+ // Trigger a concurrent tick while enqueueLocalMessage is waiting on the lock.
+ window.dispatchEvent(new Event('orb:queue-wake'));
+ await vi.advanceTimersByTimeAsync(20);
+ // The optimistic row must remain visible until storage persistence finishes.
+ expect(queuedLocalMessages('mission').map(r => r.text)).toEqual(['Keep visible']);
+ releaseLock();
+ await pending;
+ expect(queuedLocalMessages('mission').map(r => r.text)).toEqual(['Keep visible']);
+});

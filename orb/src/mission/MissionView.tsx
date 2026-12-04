@@ -753,6 +753,11 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   };
   createEffect(()=>{
     const userItems = items().filter((i): i is Extract<StreamItem, { kind: "user" }> => i.kind === "user");
+    const canonicalUserIds = new Set(
+      userItems
+        .filter(i => !i.queued && i.messageId)
+        .map(i => i.messageId!),
+    );
     const ids=new Set([
       ...userItems.map(i=>i.messageId??''),
       ...remoteQueuedIds(),
@@ -781,7 +786,10 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       if (retryMessage && ids.has(retryMessage.id)) retryMessage = null;
       setSendError(null);
     }
-    forgetAcceptedLocalMessages(ids);
+    // Only retire accepted local outbox rows once the canonical transcript
+    // actually contains their delivered user_message; passing `ids` here
+    // included `acceptedLocalMessages` itself and evicted them immediately.
+    forgetAcceptedLocalMessages(canonicalUserIds);
   });
   let sideQuestions: SideQuestionsHandle | undefined;
   let remoteQueue: RemoteQueueHandle | undefined;
@@ -1424,6 +1432,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
         if (i.kind === 'user') {
           known.add(i.messageId);
           if (!i.queued) lastCanonicalUserNorm = normalizeFollowupPrompt(i.text);
+        } else if (i.kind === 'text' && !i.live && i.text.trim()) {
+          lastCanonicalUserNorm = "";
         }
       }
       const projectedTexts = new Set<string>();
