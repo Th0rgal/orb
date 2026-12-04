@@ -36,6 +36,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.ref) || (github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   # Selects this workflow from ci/domains.toml (overlay `leanui_parity`), like ci.yml's
   # plan: unknown paths and CI changes still run it (fail safe).

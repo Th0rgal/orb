@@ -23,6 +23,10 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   # Selects this workflow from ci/domains.toml (overlay `android_apk`), like ci.yml's
   # plan: unknown paths and CI changes still run it (fail safe).

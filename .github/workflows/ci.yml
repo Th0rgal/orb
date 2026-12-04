@@ -43,14 +43,12 @@ permissions:
   contents: read
   actions: read
 
-# Cancel in-progress runs only on PR pushes — pushes to master and the
-# scheduled cron share the same `ref` group, so blanket
-# `cancel-in-progress: true` had the schedule killing the post-merge
-# push run (e.g. PR #400's master push CI was cancelled by the cron
-# that fired ~1 min later, leaving master with a non-green badge).
+# Isolate scheduled nightly runs into their own concurrency group so cron
+# never cancels a post-merge push (nor vice versa), while superseded PR and
+# master pushes cancel stale in-progress runs immediately (Verity pattern).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.ref) || (github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   ORB_COLD_PROJECT: ${{ inputs.cold_project && '1' || '0' }}
