@@ -1,10 +1,10 @@
 import type { HarnessChoice } from "./api";
 import { harnessRank } from "./harnesses";
 
-/** Native account models belong to an execution destination. On Core and remote
- * nodes, Core projects its connected Google Antigravity sign-in before spawn, so
- * Core's Antigravity catalog keeps the harness selectable while per-machine CLI
- * discovery resolves; this computer ("local") uses only its own sign-in. */
+/** Native account models belong to an execution destination. On Core, remote
+ * nodes, and this computer when Antigravity runs on Core's accounts, Core's
+ * Antigravity catalog keeps the harness selectable while per-machine discovery
+ * resolves; this computer's local login uses only its own sign-in. */
 export function destinationHarnessChoices(
   core: HarnessChoice[],
   machine: string,
@@ -12,6 +12,7 @@ export function destinationHarnessChoices(
   localVibeInstalled = false,
   localClaudeModels: [string, string][] = [],
   localOpenCodeModels: [string, string][] = [],
+  antigravityUsesCore = machine !== "local",
 ): HarnessChoice[] {
   const coreAntigravity = core.find(choice => choice.backend.id === "antigravity");
   const choices = core.filter(choice => choice.backend.id !== "antigravity" && choice.backend.id !== "gemini");
@@ -45,7 +46,7 @@ export function destinationHarnessChoices(
   }
   const antigravityModels = accountModels !== undefined
     ? accountModels.map(([value, label]) => ({ value, label }))
-    : machine !== "local" && coreAntigravity?.models.length
+    : antigravityUsesCore && coreAntigravity?.models.length
       ? coreAntigravity.models
       : [];
   if (antigravityModels.length) {

@@ -269,7 +269,18 @@ export function refreshLocalAgents(force = false): Promise<ScanRow[]> {
       const rows = await invoke("local_agents_scan", { request: { overrides: paths } }) as ScanRow[];
       // Older desktop builds tied `installed` to the version probe succeeding.
       // Vibe also checks its bridge interpreter; retain that native preflight result.
-      setInstalled(Array.isArray(rows) ? rows.map(row => ({...row, installed: !!row.path && (row.id !== "vibe" || row.installed)})) : []);
+      // Preserve previously probed models for unchanged paths while refreshLocalModels re-probes.
+      const previous = new Map(installed().map(row => [row.id, row]));
+      setInstalled(Array.isArray(rows) ? rows.map(row => {
+        const prior = previous.get(row.id);
+        const keepProbe = !!prior && prior.path === row.path;
+        return {
+          ...row,
+          installed: !!row.path && (row.id !== "vibe" || row.installed),
+          ...(keepProbe && prior.models !== undefined ? { models: prior.models } : {}),
+          ...(keepProbe && prior.auth_error !== undefined ? { auth_error: prior.auth_error } : {}),
+        };
+      }) : []);
       scannedAt = Date.now(); scannedPaths = key;
       refreshLocalModels();
       return installed();

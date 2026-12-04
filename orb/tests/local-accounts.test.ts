@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 const core = [
   { backend: { id: "claudecode", name: "Claude Code" }, models: [{ value: "claude-fable-5-2", label: "Fable" }] },
   { backend: { id: "opencode", name: "OpenCode" }, models: [{ value: "builtin/smart", label: "Smart" }] },
+  { backend: { id: "antigravity", name: "Antigravity CLI" }, models: [{ value: "gemini-4-neon", label: "Gemini 4 Neon" }] },
 ];
 vi.mock("../src/api", async original => ({ ...await original<typeof import("../src/api")>(), listHarnessChoices: vi.fn(async () => core) }));
 vi.mock("../src/localAgents", async original => ({
@@ -44,15 +45,30 @@ it("with Core accounts, a local harness lists Core's catalog instead of probing 
   expect(models(pick.harnessChoices("core"), "claudecode")).toEqual(["claude-fable-5-2"]);
 });
 
-it("Antigravity can run on Core accounts and then lists Core's Antigravity models", async () => {
+it("Antigravity can run on Core accounts and keeps Core's catalog while live models resolve", async () => {
   const accounts = await import("../src/localAccounts");
   const pick = await import("../src/harnessPick");
+  await pick.refreshHarnessChoices();
   expect(accounts.supportsCoreAccounts("antigravity")).toBe(true);
   expect(models(pick.harnessChoices("local"), "antigravity")).toEqual(["agy-carbon"]);
   accounts.setLocalAccountSource("antigravity", "core");
   expect(accounts.localAccountSource("antigravity")).toBe("core");
+  // Before /api/providers/antigravity-models resolves for the current connection, Core's catalog keeps Antigravity selectable.
+  expect(models(pick.harnessChoices("local"), "antigravity")).toEqual(["gemini-4-neon"]);
   pick.setNodeAntigravityModels({ [`${(await import("../src/api")).connectionVersion()}:core`]: [["gemini-4-carbon", "Carbon"]] });
   expect(models(pick.harnessChoices("local"), "antigravity")).toEqual(["gemini-4-carbon"]);
+});
+
+it("refreshDestinationCatalog refreshes Core Antigravity models for local when using Core accounts", async () => {
+  const api = await import("../src/api");
+  const accounts = await import("../src/localAccounts");
+  const pick = await import("../src/harnessPick");
+  const spy = vi.spyOn(api, "listNodeAntigravityModels").mockResolvedValue([["gemini-4-neon", "Gemini 4 Neon"]]);
+  pick.refreshDestinationCatalog("local");
+  expect(spy).not.toHaveBeenCalled();
+  accounts.setLocalAccountSource("antigravity", "core");
+  pick.refreshDestinationCatalog("local");
+  expect(spy).toHaveBeenCalledWith("core");
 });
 
 it("on macOS Antigravity keeps the local sign-in and says why", async () => {

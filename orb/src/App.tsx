@@ -196,7 +196,7 @@ import { shouldRequestInboxDigest } from "./inboxPolicy";
 import { pendingMissionInteraction } from "./missionAttention";
 import { applySharedInboxSeen, markMissionRead, unreadVersion } from "./missionUnread";
 
-import { harnessChoices, harnessPick, effectivePick, refreshHarnessChoices, refreshNodeAntigravityModels, type HarnessPick } from "./harnessPick";
+import { harnessChoices, harnessPick, effectivePick, refreshHarnessChoices, refreshDestinationCatalog, type HarnessPick } from "./harnessPick";
 import { Composer } from "./composer/Composer";
 import { MissionView, NativeMissionView } from "./mission/MissionView";
 import {
@@ -2006,7 +2006,7 @@ export default function App() {
       forkChoices={mission => harnessChoices(runsOnThisDevice(mission) ? "local" : (missionAssignedNode(mission) ?? "core"))}
       onForkOpen={mission => {
         const dest = runsOnThisDevice(mission) ? "local" : (missionAssignedNode(mission) ?? "core");
-        if (dest === "local") void refreshLocalAgents(false); else void refreshNodeAntigravityModels(dest);
+        refreshDestinationCatalog(dest);
       }}
       onFork={commitFork}
       selected={selected}

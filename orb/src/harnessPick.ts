@@ -7,6 +7,7 @@ import { normalizeEffort } from "./effort";
 import { localAccountSource } from "./localAccounts";
 import {
   localInstalled,
+  refreshLocalAgents,
 } from "./localAgents";
 import {
   ApiError,
@@ -64,10 +65,23 @@ export async function refreshNodeAntigravityModels(machine: string) {
   }
   finally { nodeModelRequests.delete(key); }
 }
+/** Refresh the Antigravity/CLI catalog for a destination (local CLIs + Core's
+ * Antigravity models when local Antigravity uses Core accounts). */
+export function refreshDestinationCatalog(machine?: string) {
+  if (!machine || machine === "side") return;
+  if (machine === "local") {
+    void refreshLocalAgents(false);
+    if (localAccountSource("antigravity") === "core") void refreshNodeAntigravityModels("core");
+  } else {
+    void refreshNodeAntigravityModels(machine);
+  }
+}
+
 export const harnessChoices = (machine = "core"): HarnessChoice[] => {
   const version = connectionVersion(), nodeModels = nodeAntigravityModels();
+  const antigravityUsesCore = machine !== "local" || localAccountSource("antigravity") === "core";
   // Antigravity on Core accounts lists the models Core's accounts offer, like a node.
-  const models = machine === "local" && localAccountSource("antigravity") === "local"
+  const models = !antigravityUsesCore
     ? (localInstalled().find(row => row.id === "antigravity")?.models ?? [])
     : (nodeModels[`${version}:${machine}`] ?? nodeModels[`${version}:core`]);
   // With Core accounts a local harness runs Core's catalog, not what its local login can reach.
@@ -75,7 +89,7 @@ export const harnessChoices = (machine = "core"): HarnessChoice[] => {
     ? (localInstalled().find(row => row.id === id)?.models ?? []) : [];
   const claude = localModels("claudecode");
   const opencode = localModels("opencode");
-  return destinationHarnessChoices(remoteHarnessChoices(), machine, models, localInstalled().some(row => row.id === "vibe" && row.installed), claude, opencode);
+  return destinationHarnessChoices(remoteHarnessChoices(), machine, models, localInstalled().some(row => row.id === "vibe" && row.installed), claude, opencode, antigravityUsesCore);
 };
 export const [harnessPick, setHarnessPick] = jsonSignal<HarnessPick | null>(PICK_KEY, null);
 /** Preserve an explicit selection; launch validation reports unavailable models.

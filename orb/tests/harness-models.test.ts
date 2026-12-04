@@ -14,9 +14,16 @@ describe("destination account models", () => {
     expect(destinationHarnessChoices([], "local", [], false)).toEqual([]);
     expect(destinationHarnessChoices(choices, "local", [], true)).toEqual(choices);
   });
-  it("never substitutes the Core Antigravity account on this computer", () => {
+  it("never substitutes the Core Antigravity account on this computer for local login", () => {
     expect(destinationHarnessChoices(core, "local", [["agy-demo","Gemini 4 Argon"]])[0].models.map(m=>m.value)).toEqual(["agy-demo"]);
     expect(destinationHarnessChoices(core, "local", [])).toEqual([]);
+    expect(destinationHarnessChoices(core, "local", undefined)).toEqual([]);
+  });
+  it("keeps Core's Antigravity catalog on this computer when Antigravity runs on Core accounts and discovery is pending", () => {
+    const pending = destinationHarnessChoices(core, "local", undefined, false, [], [], true);
+    expect(pending[0].backend).toEqual({ id: "antigravity", name: "Antigravity CLI", native_plan: true });
+    expect(pending[0].models.map(m => m.value)).toEqual(["agy-model"]);
+    expect(destinationHarnessChoices(core, "local", [], false, [], [], true)).toEqual([]);
   });
   it("keeps Core's connected Antigravity catalog on Core and fleet nodes until machine discovery resolves", () => {
     for (const machine of ["core", "nimrud"]) {

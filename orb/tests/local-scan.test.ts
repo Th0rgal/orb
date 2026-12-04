@@ -22,3 +22,30 @@ it("deduplicates scans, reuses recent results and keeps inventory while refreshi
  expect(localAgentsScanning()).toBe(true);
  finish(rows);await refreshLocalAgents(false);
 });
+
+it("preserves previously probed local models across re-scans when binary path is unchanged", async () => {
+ let finishProbe!: (value: unknown) => void;
+ let scanCount = 0;
+ const invoke = vi.fn((cmd: string) => {
+  if (cmd === "local_agents_scan") {
+   scanCount++;
+   return Promise.resolve([{ id: "antigravity", bin: "agy", path: "/usr/bin/agy", installed: true }]);
+  }
+  if (cmd === "local_antigravity_models") {
+   if (scanCount === 1) return Promise.resolve([["gemini-4-neon", "Gemini 4 Neon"]]);
+   return new Promise(resolve => { finishProbe = resolve; });
+  }
+  return Promise.resolve([]);
+ });
+ (window as any).__TAURI__ = { core: { invoke } };
+ await refreshLocalAgents(true);
+ // Flush first probe promise.
+ await Promise.resolve();
+ const afterFirst = await refreshLocalAgents(false);
+ expect(afterFirst[0].models).toEqual([["gemini-4-neon", "Gemini 4 Neon"]]);
+ // Re-scan while second probe is still pending: previous models must remain intact.
+ const afterRescan = await refreshLocalAgents(true);
+ expect(afterRescan[0].models).toEqual([["gemini-4-neon", "Gemini 4 Neon"]]);
+ finishProbe([["gemini-4-carbon", "Gemini 4 Carbon"]]);
+ await Promise.resolve();
+});

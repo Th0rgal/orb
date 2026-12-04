@@ -112,7 +112,7 @@ import {
   forkMission,
 } from "../api";
 
-import { harnessChoices, refreshHarnessChoices, refreshNodeAntigravityModels } from "../harnessPick";
+import { harnessChoices, refreshHarnessChoices, refreshDestinationCatalog } from "../harnessPick";
 import { Composer, floatingDock } from "../composer/Composer";
 import { createPinnedScroll } from "./pinnedScroll";
 import { JumpToLatest } from "./JumpToLatest";
@@ -362,7 +362,7 @@ function MissionDock(p: {
   });
   createEffect(on(missionId, id => {
     if (!id || participant()) return;
-    if (catalogMachine() === "local") void refreshLocalAgents(false); else void refreshNodeAntigravityModels(catalogMachine());
+    refreshDestinationCatalog(catalogMachine());
     const timer = setTimeout(() => preloadMachineDestinations(id), 1500);
     onCleanup(() => clearTimeout(timer));
   }));
@@ -382,7 +382,7 @@ function MissionDock(p: {
             <Show when={p.destination !== "Core" && p.destination !== "This computer" && !isClientPlacement(p.mission)} fallback={<Ic.LaptopIcon size={13} />}><Ic.CloudIcon /></Show>
             {p.destination} <Ic.ChevronDown size={10} />
           </button>
-          <Show when={machineOpen() && p.mission}>{m => <ChangeMachine mission={m()} choices={harnessChoices()} choicesFor={machine => harnessChoices(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onDestination={machine => { if (machine.kind === "client") void refreshLocalAgents(false); else void refreshNodeAntigravityModels(machine.kind === "node" ? machine.id : "core"); }} onClose={() => setMachineOpen(false)} onMoved={mission => p.onMission?.(mission)} />}</Show>
+          <Show when={machineOpen() && p.mission}>{m => <ChangeMachine mission={m()} choices={harnessChoices()} choicesFor={machine => harnessChoices(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onDestination={machine => refreshDestinationCatalog(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onClose={() => setMachineOpen(false)} onMoved={mission => p.onMission?.(mission)} />}</Show>
         </Show>
       </div>
       <Show when={harnessName()}>
@@ -390,7 +390,7 @@ function MissionDock(p: {
         <div class="fork-anchor">
           <Show when={!participant()} fallback={<span class="under-harness">{harnessName()}</span>}>
             <button class="under-harness fork-trigger" title="Transfer to another agent" aria-label="Transfer to another agent" onClick={() => setForkOpen(true)}>{harnessName()} <Ic.ChevronDown size={10} /></button>
-            <Show when={forkOpen() && p.mission}>{m => <Suspense><ForkMission mission={m()} choices={harnessChoices(catalogMachine())} onOpen={() => { if (catalogMachine() === "local") void refreshLocalAgents(false); else void refreshNodeAntigravityModels(catalogMachine()); }} destination={p.destination} onClose={() => setForkOpen(false)} onFork={forked => { setForkOpen(false); p.onFork?.(forked); }} /></Suspense>}</Show>
+            <Show when={forkOpen() && p.mission}>{m => <Suspense><ForkMission mission={m()} choices={harnessChoices(catalogMachine())} onOpen={() => refreshDestinationCatalog(catalogMachine())} destination={p.destination} onClose={() => setForkOpen(false)} onFork={forked => { setForkOpen(false); p.onFork?.(forked); }} /></Suspense>}</Show>
           </Show>
         </div>
         <span class="under-sep" aria-hidden="true">·</span>
@@ -411,10 +411,7 @@ function MissionDock(p: {
                 const opening = !modelOpen();
                 setModelOpen(opening);
                 if (opening && isConnected()) void refreshHarnessChoices();
-                if (opening) {
-                  if (catalogMachine() === "local") void refreshLocalAgents(false);
-                  else void refreshNodeAntigravityModels(catalogMachine());
-                }
+                if (opening) refreshDestinationCatalog(catalogMachine());
               }}
             >
               <span class="model-label">{modelLabel()}</span> <Ic.ChevronDown size={10} />

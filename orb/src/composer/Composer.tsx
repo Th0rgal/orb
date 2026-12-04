@@ -48,7 +48,7 @@ import {
   getApiUrl,
 } from "../api";
 
-import { harnessChoices, setHarnessPick, effectivePick, refreshHarnessChoices, refreshNodeAntigravityModels } from "../harnessPick";
+import { harnessChoices, setHarnessPick, effectivePick, refreshHarnessChoices, refreshNodeAntigravityModels, refreshDestinationCatalog } from "../harnessPick";
 
 const MODELS = ["Orb Lorem 4.6 High Fast", "Ipsum 5 Max", "Dolor 4.5 Sonnet", "Auto"];
 
@@ -501,12 +501,14 @@ export function Composer(p: {
   createEffect(() => {
     if (p.sideQuestion) return;
     const target = harnessTarget();
+    connectionVersion();
+    const connected = isConnected();
     if (target === "local") {
       void refreshLocalAgents(false);
       // Antigravity on Core accounts offers the models Core's accounts reach.
-      if (localAccountSource("antigravity") === "core") void refreshNodeAntigravityModels("core");
+      if (connected && localAccountSource("antigravity") === "core") void refreshNodeAntigravityModels("core");
     }
-    else if (target && target !== "side") void refreshNodeAntigravityModels(target);
+    else if (connected && target && target !== "side") void refreshNodeAntigravityModels(target);
   });
   const modes = createMemo(() => p.textOnly || p.imagesOnly || p.sideQuestion ? [] : [...composerModes(backend(), p.uploadTarget === "local" ? !!localInstalled().find(h=>h.id===backend())?.plan_supported : !!p.uploadTarget && !!harnessChoices(p.uploadTarget).find(h=>h.backend.id===backend())?.backend.native_plan).filter(item => item.id !== "goal" || !p.goalUnavailable), ...(p.onBtw ? [{id:"btw" as const, section:"Modes" as const,label:"Side question",title:"Ask without interrupting the agent"}] : [])]);
   const resolvedLocalCwd = () =>
@@ -953,8 +955,10 @@ export function Composer(p: {
               setWhich(opening ? "harness" : null);
               // Discover newly installed CLIs without recreating the composer.
               if (opening && p.harnessIds) void refreshLocalAgents(false);
-              if (opening && isConnected()) void refreshHarnessChoices();
-              if (opening && p.uploadTarget !== "local" && p.uploadTarget !== "side") void refreshNodeAntigravityModels(p.uploadTarget ?? "core");
+              if (opening && isConnected()) {
+                void refreshHarnessChoices();
+                refreshDestinationCatalog(p.uploadTarget ?? "core");
+              }
             }}>
               <span class="model-label">{choice()?.backend.name ?? "Harness"}</span> <Ic.ChevronDown size={12} />
             </button>
