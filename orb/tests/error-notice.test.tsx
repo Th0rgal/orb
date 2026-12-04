@@ -59,6 +59,7 @@ describe("provider usage limits", () => {
     expect(describeError('{"error":"parallel_missions_cap","cap":50,"active":51}')).toMatchObject({ title: "Project agent limit reached", message: expect.stringContaining("Project settings") });
     expect(describeError("Maximum parallel missions (4) reached. 4 running.")).toMatchObject({ title: "Mission limit reached" });
     expect(describeError('Remote opencode job failed: CLI error: {"data":{"isRetryable":true,"message":"Provider response headers timed out after 300000ms","metadata":{"code":"ProviderHeaderTimeoutError","timeoutMs":"300000"}},"name":"APIError"}')).toMatchObject({ title: "The server is taking too long to answer" });
+    expect(describeError('502 {"error":"upstream_unreachable"}')).toMatchObject({ title: "Can’t reach the backend" });
   });
   it("renders hung-node notices as warnings with inline code spans instead of literal backticks or Mission failed", () => {
     const raw = "Node `ashur` answers ping but its API is unresponsive.";
