@@ -1,0 +1,46 @@
+{
+  "size": [
+    1280,
+    800
+  ],
+  "window": {
+    "box": [
+      0,
+      0,
+      1280,
+      800
+    ],
+    "differing": 0.0165,
+    "mean_delta": 1.89
+  },
+  "sidebar": {
+    "box": [
+      0,
+      0,
+      220,
+      800
+    ],
+    "differing": 0.0664,
+    "mean_delta": 9.1
+  },
+  "titlebar": {
+    "box": [
+      220,
+      0,
+      1280,
+      35
+    ],
+    "differing": 0.0143,
+    "mean_delta": 1.31
+  },
+  "page": {
+    "box": [
+      220,
+      35,
+      1280,
+      800
+    ],
+    "differing": 0.0058,
+    "mean_delta": 0.35
+  }
+}

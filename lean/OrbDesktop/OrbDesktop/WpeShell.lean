@@ -3,6 +3,7 @@ import LeanUI.WebView
 import LeanUI.Runtime
 import OrbDesktop.EmbeddedSidebar
 import OrbDesktop.WpeSidebar
+import OrbDesktop.WpePalette
 
 /-!
 # `orb-desktop-native --leanui-wpe` (P3 of docs/ui/leanui-wpe.md)
@@ -47,6 +48,11 @@ structure App where
   retiring : Array (UInt32 × Nat) := #[]
   sidebar : IO.Ref WpeSidebar.Model
   sidebarCache : IO.Ref EmbeddedSidebarCache
+  /-- The Search / Quick-Jump palette (its hit regions come from `view`, hence a reference). -/
+  palette : IO.Ref WpePalette.Model
+  /-- Mirrors the palette for the pure callbacks: while open it owns text input (its search field,
+      logical pixels), so typed text and IME commits reach it. -/
+  paletteCaret : Option Rect := none
   /-- Hit region pressed on the sidebar, activated if released on the same region. -/
   pressedHit : Option Nat := none
   /-- The pane that got the button press (`true`: the sidebar) keeps the pointer until release,
@@ -115,7 +121,7 @@ def sidebarDevW (scale120 : Nat) (visible : Bool) : Nat :=
 def onEvent (_rt : RuntimeState App) (app : App) (ev : Event) : App × Damage :=
   match ev with
   | .pointerMove .. | .pointerButton .. | .scroll .. | .key .. | .windowFocus _ | .imeBatch .. | .preedit ..
-  | .pointerLeave =>
+  | .pointerLeave | .text _ =>
     ({ app with pending := app.pending.push ev }, none)
   | _ => (app, none)
 
@@ -125,6 +131,16 @@ private def full (rt : RuntimeState App) : Damage :=
 /-- Runs a page script, ignoring its result (the scripts answer through `orbNative`). -/
 private def runJs (wv : WebView.Handle) (js : String) : IO Unit :=
   discard <| (WebView.evalJS wv js).toBaseIO
+
+/-- Carries out what the palette asked: a query, opening an item (the sidebar's page call), or
+    the page blur behind it. -/
+private def paletteEffect (wv : WebView.Handle) : WpePalette.Effect → IO Unit
+  | .js script => runJs wv script
+  | .activate kind target => do
+    runJs wv (WpePalette.jsBlur false)
+    runJs wv (WpeSidebar.jsAction (.select kind target))
+  | .blur on => runJs wv (WpePalette.jsBlur on)
+  | .none => pure ()
 
 /-- Handles one `orbNative` message from the page; returns whether the window must repaint. -/
 private def handleMessage (app : App) (msg : String) : IO (App × Bool) := do
@@ -153,6 +169,11 @@ private def handleMessage (app : App) (msg : String) : IO (App × Bool) := do
     let n (k : String) : Int := (args.getObjValAs? Int k).toOption.getD 0
     let caret : Option Rect := if n "focus" == 1 then some ⟨n "x", n "y", n "w", n "h"⟩ else none
     return ({ app with imeCaret := caret, imeSession := (n "session").toNat }, false)
+  | "__leanui_palette" =>
+    let (m, e) := WpePalette.applyResult (← app.palette.get) args
+    app.palette.set m
+    paletteEffect app.wv e
+    return (app, true)
   | "__leanui_cursor" =>
     return ({ app with cursor := (args.getStr?.toOption.getD "default") }, false)
   | "window_drag" => return ({ app with moveWindow := true, grab := none, pressedHit := none, buttons := [] }, false)
@@ -183,6 +204,63 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     app := { app with sentSize := size }
   let sbWi : Int := sbW
   for ev in app.pending do
+    -- The palette, while open, takes every key, click, wheel step and hover (`on_key_press`,
+    -- `on_press`, `on_scroll`, `on_motion`); Ctrl/Super+Shift+F opens it.
+    let pal ← app.palette.get
+    -- Held modifiers follow every key, even those the palette takes (its own shortcut's release).
+    if let .key sym mods st := ev then app := { app with mods := nextMods app.mods sym mods st }
+    let palKey : Option (UInt32 × UInt32 × Bool) := match ev with
+      | .key sym mods .pressed => some (sym, mods, false)
+      | .key sym mods .repeated => some (sym, mods, true)
+      | _ => none
+    if let some (sym, mods, isRepeat) := palKey then
+      let (m, e, took) := WpePalette.onKey pal sym mods isRepeat
+      if took then
+        app.palette.set m
+        if !pal.isOpen && m.isOpen then
+          paletteEffect app.wv (.blur true)
+          -- The palette takes the pointer: a drag in progress on the page ends there (its buttons
+          -- are released), and the sidebar's press is forgotten.
+          if app.grab == some false then
+            for b in app.buttons do
+              WebView.sendInput app.wv (.pointerButton (Int32.ofInt (app.pointer.1 - sbWi)) (Int32.ofInt app.pointer.2)
+                b.toUInt32 false (wpeMods app.mods))
+          app := { app with grab := none, buttons := [], pressedHit := none }
+        paletteEffect app.wv e
+        damage := full rt
+        continue
+    if pal.isOpen then
+      match ev with
+      | .pointerMove x y =>
+        let (dx, dy) := (subToDevice sc x, subToDevice sc y)
+        app := { app with pointer := (dx, dy) }
+        if let some (i, _) := pal.hits.find? (fun (_, r) => r.contains dx dy) then
+          if i != pal.selected then
+            app.palette.set { pal with selected := i, pendingEnter := false }
+            damage := full rt
+      | .text t =>
+        let (m, e) := WpePalette.onText pal t
+        app.palette.set m
+        paletteEffect app.wv e
+        damage := full rt
+      | .imeBatch _ _ commit _ _ _ =>
+        let (m, e) := WpePalette.onText pal commit
+        app.palette.set m
+        paletteEffect app.wv e
+        damage := full rt
+      | .pointerButton _ _ 0x110 true =>  -- the primary button only, as `on_press`
+        let (m, e) := WpePalette.onPress pal app.pointer.1 app.pointer.2
+        app.palette.set m
+        paletteEffect app.wv e
+        damage := full rt
+      | .scroll _ _ _ dy =>
+        app.palette.set (WpePalette.onScroll pal dy)
+        damage := full rt
+      | .windowFocus f =>  -- the page still hears about focus changes behind the palette
+        if !f then app := { app with mods := 0, buttons := [], grab := none }
+        WebView.sendInput app.wv (.focus f)
+      | _ => pure ()
+      continue
     match ev with
     | .pointerMove x y =>
       let (dx, dy) := (subToDevice sc x, subToDevice sc y)
@@ -222,10 +300,9 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
           { m with scroll := (max 0 (min next (m.limit : Int))).toNat }
         damage := full rt
       else WebView.sendInput app.wv (.scroll (Int32.ofInt (subToDevice sc dx)) (Int32.ofInt (subToDevice sc dy)) (wpeMods app.mods))
-    | .key sym mods st =>
-      app := { app with mods := nextMods app.mods sym mods st }
-      WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
+    | .key sym mods st => WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
     | .pointerLeave => app := { app with grab := none, pressedHit := none, buttons := [] }
+    | .text _ => pure ()  -- the page types from its key events
     | .windowFocus f =>
       if !f then app := { app with mods := 0, buttons := [], grab := none }  -- releases are lost unfocused
       WebView.sendInput app.wv (.focus f)
@@ -235,6 +312,12 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     | .preedit text cb ce => WebView.sendInput app.wv (.imePreedit text cb ce)
     | _ => pure ()
   app := { app with pending := #[] }
+  -- The palette's search field owns text input while it is open (logical pixels, from its card).
+  let palNow ← app.palette.get
+  let toLogical (r : Rect) : Rect := ⟨r.x * 120 / (sc : Int) + 16, r.y * 120 / (sc : Int) + 12, 1, 20⟩
+  let paletteCaret : Option Rect :=
+    if palNow.isOpen then some ((palNow.card.map toLogical).getD ⟨0, 0, 1, 20⟩) else none
+  app := { app with paletteCaret }
   for msg in ← WebView.pollMessages app.wv do
     let (a, repaint) ← handleMessage app msg
     app := a
@@ -285,6 +368,14 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
     scene := scene ++ #[.clipPush ⟨0, 0, (sbW : Int), (h : Int)⟩] ++ fr.scene.prims ++ #[.clipPop]
   if let some img := rt.app.image then
     scene := scene.push (.image 0 ⟨0, 0, 0, 0⟩ ⟨(sbW : Int), 0, ((w - min w sbW : Nat) : Int), (h : Int)⟩ 0 img.generation)
+  -- The palette over the whole window, as the GTK shell's overlay.
+  let pal ← rt.app.palette.get
+  if pal.isOpen then
+    let req := WpePalette.request pal (w * 120 / max 1 sc) (h * 120 / max 1 sc) m.light
+    let (ac, out) ← buildPaletteScene req atlas shape (scale120 := some sc)
+    atlas := ac
+    rt.app.palette.set (WpePalette.applyHits pal out)
+    scene := scene ++ out.prims
   return ((atlas, 0x141414FF, scene, [], []), [])
 
 /-- The page's cursor over the web pane; the runtime's default over the sidebar. -/
@@ -303,7 +394,8 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
     return 2
   let sidebar ← IO.mkRef ({} : WpeSidebar.Model)
   let sidebarCache ← IO.mkRef ({} : EmbeddedSidebarCache)
-  let placeholder : App := { wv := ⟨0⟩, sidebar, sidebarCache }
+  let palette ← IO.mkRef ({} : WpePalette.Model)
+  let placeholder : App := { wv := ⟨0⟩, sidebar, sidebarCache, palette }
   let rt0 ← openWindowRuntime { cfg with title := "Orb" } "orb-desktop" placeholder
   let shape : ShapeFn := fun ac sc n =>
     shapeWith ac rt0.primaryFont rt0.monoFont rt0.boldFont rt0.mediumFont rt0.semiboldFont sc n
@@ -327,8 +419,8 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
           (animationVisible := fun rt => rt.app.running)
           (cursorShape := cursorAt)
-          (imeSessionKey := fun app => toString app.imeSession)
-          (externalTextFocus := fun app =>
+          (imeSessionKey := fun app => if app.paletteCaret.isSome then "palette" else toString app.imeSession)
+          (externalTextFocus := fun app => app.paletteCaret.orElse fun _ =>
             app.imeCaret.map fun r => { r with x := r.x + (if app.sidebarVisible then sidebarLogicalW else 0) })
           (takeWindowMove := fun app => if app.moveWindow then some { app with moveWindow := false } else none)
           -- Input queued by `onEvent` is sent by the next `pollFrame`: do not sleep on it.
@@ -348,7 +440,8 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
 def selfTest : IO Unit := do
   let sidebar ← IO.mkRef ({} : WpeSidebar.Model)
   let sidebarCache ← IO.mkRef ({} : EmbeddedSidebarCache)
-  let app0 : App := { wv := ⟨0⟩, sidebar, sidebarCache }
+  let palette ← IO.mkRef ({} : WpePalette.Model)
+  let app0 : App := { wv := ⟨0⟩, sidebar, sidebarCache, palette }
   let evs : Array Event := #[.imeBatch 0 0 "你" "" 0 0, .preedit "ni" 2 2]
   let owned := applyEventBatch ({ app := app0, lastImeOwner := some externalTextOwner } : RuntimeState App) evs onEvent
   unless owned.app.pending.size == 2 do

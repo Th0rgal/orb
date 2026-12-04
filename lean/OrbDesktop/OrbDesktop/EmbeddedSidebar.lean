@@ -797,9 +797,10 @@ def detachEmbeddedGpu (gpuRef : IO.Ref (USize × Vulkan.VulkanContext)) (wlSurfa
   return true
 
 /-- Shape, lay out and lower one palette request (no rasterization). -/
-def buildPaletteScene (req : PaletteRequest) (ac0 : Text.GlyphAtlasCache) (shape : ShapeFn) :
-    IO (Text.GlyphAtlasCache × SceneOutput) := do
-  let sc := 120 * req.scale
+def buildPaletteScene (req : PaletteRequest) (ac0 : Text.GlyphAtlasCache) (shape : ShapeFn)
+    (scale120 : Option Nat := none) : IO (Text.GlyphAtlasCache × SceneOutput) := do
+  -- The GTK host sends an integer factor; a LeanUI window passes its (fractional) scale120.
+  let sc := scale120.getD (120 * req.scale)
   let (theme, root) := buildPaletteChrome req
   let (ac, tree) ← shape ac0.beginUploads sc root
   let box := layoutNode sc none theme.palette.focusRing 0 0 (pxToSub req.width) (pxToSub req.height) tree.toLayoutNode
