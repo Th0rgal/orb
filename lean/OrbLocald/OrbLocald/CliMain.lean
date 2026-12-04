@@ -216,6 +216,21 @@ private def streamSseNativeTls (fd : Fd) (origin? : Option String)
     closeTlsSession sess
   return headerSent
 
+private def classifyUpstreamError (err : String) : String :=
+  let low := err.toLower
+  if (low.splitOn "timeout").length > 1 || (low.splitOn "timed out").length > 1 || (low.splitOn "deadline").length > 1 then
+    "timeout"
+  else if (low.splitOn "refused").length > 1 then
+    "connection_refused"
+  else if (low.splitOn "dns").length > 1 || (low.splitOn "resolve").length > 1 then
+    "dns_failed"
+  else if (low.splitOn "tls").length > 1 || (low.splitOn "handshake").length > 1 || (low.splitOn "cert").length > 1 then
+    "tls_failed"
+  else if (low.splitOn "closed").length > 1 || (low.splitOn "reset").length > 1 || (low.splitOn "eof").length > 1 then
+    "connection_closed"
+  else
+    "connect_failed"
+
 private def handleTransportProxyRequest (stRef : IO.Ref LocaldState) (isShardPort : Bool) (fd : Fd) (req : HttpRequest) (origin? : Option String) (keepAlive : Bool := false) : IO Bool := do
   let st ← stRef.get
   let expectedPfx := s!"/__orb_tx/{st.bridge.bridgeUuid}"
@@ -359,13 +374,19 @@ private def handleTransportProxyRequest (stRef : IO.Ref LocaldState) (isShardPor
                 | .ok _ => canReuse := keepAlive
                 | .error _ => canReuse := false
                 done := true
-          | .error _ =>
+          | .error errMsg =>
             let tFail ← IO.monoMsNow
             recordOriginFailure stRef orig tFail
             if canFailoverRequest req.method hasIdem (idx + 1) origins then
               idx := idx + 1
             else
-              let sent ← sendJsonHttp fd 502 origin? "{\"error\":\"upstream_unreachable\"}" keepAlive
+              let cleanOrig := if isHeaderValueClean orig then orig else ""
+              let payload := renderCompact (.obj #[
+                ("error", .str "upstream_unreachable"),
+                ("reason", .str (classifyUpstreamError errMsg)),
+                ("origin", .str cleanOrig)
+              ])
+              let sent ← sendJsonHttp fd 502 origin? payload keepAlive
               canReuse := keepAlive && sent
               done := true
       return canReuse
