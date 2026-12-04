@@ -194,17 +194,14 @@ int main(int argc, char **argv) {
     lean_ui_wvh_send(h, ORB_WV_RESIZE, hidpi, sizeof hidpi, NULL, 0);
     check(wait_frame(h, 320, 200, 150, 150, blue, 10), "scale 2: 320x200 buffer, 100px box covers 200 px");
 
-    /* Known gap (docs/ui/leanui-wpe.md): in the headless host WebKit's threaded scrolling takes wheel
-     * events and they reach neither the page's listeners nor its scroll position. Reported, not checked,
-     * until that is solved: the line says whether wheel events got through. */
     r = lean_ui_wvh_eval(h, "document.body.style.height = '4000px'; window.scrollTo(0, 0); window.__wheels = 0;"
                             "addEventListener('wheel', () => window.__wheels++, {passive: true}); 'ok'", 5000, &ok, on_msg, NULL);
     free(r);
     input(h, ORB_WV_IN_MOVE, 80, 60, 0);
     for (int i = 0; i < 3; i++) input(h, ORB_WV_IN_SCROLL, 0, 120, 0);
-    for (double end = now_s() + 2; now_s() < end;) lean_ui_wvh_pump(h, 50, on_msg, NULL), take_any(h);
+    for (double end = now_s() + 1; now_s() < end;) lean_ui_wvh_pump(h, 50, on_msg, NULL), take_any(h);
     r = lean_ui_wvh_eval(h, "'scrollY ' + scrollY + ', wheel events ' + window.__wheels", 2000, &ok, on_msg, NULL);
-    printf("     wheel (not checked yet): %s\n", r ? r : "(none)");
+    check(r && strcmp(r, "scrollY 180, wheel events 3") == 0, "wheel scrolls the page and fires wheel listeners");
     free(r);
 
     if (argc > 1 && rgba) {

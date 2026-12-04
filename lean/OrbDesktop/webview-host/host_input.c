@@ -33,11 +33,33 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
                                          WPE_INPUT_SOURCE_MOUSE, t, m, btn, x, y, count);
         break;
     }
-    case ORB_WV_IN_SCROLL:
-        /* LeanUI sends Wayland axis deltas (positive: down/right); WPE's are negated, as in WPEWaylandSeat. */
-        e = wpe_event_scroll_new(v, WPE_INPUT_SOURCE_MOUSE, t, m, -a / orb_host.scale, -b / orb_host.scale, TRUE, FALSE,
-                                 pointer_x, pointer_y);
-        break;
+    case ORB_WV_IN_SCROLL: {
+        double dx = a / orb_host.scale, dy = b / orb_host.scale;
+        GVariantDict args;
+        g_variant_dict_init(&args, NULL);
+        g_variant_dict_insert(&args, "x", "d", pointer_x);
+        g_variant_dict_insert(&args, "y", "d", pointer_y);
+        g_variant_dict_insert(&args, "dx", "d", dx);
+        g_variant_dict_insert(&args, "dy", "d", dy);
+        g_variant_dict_insert(&args, "m", "u", (guint32)m);
+        static const char js[] =
+            "const el=document.elementFromPoint(x,y)||document.documentElement;"
+            "const ev=new WheelEvent('wheel',{bubbles:true,cancelable:true,clientX:x,clientY:y,deltaX:dx,deltaY:dy,"
+            "ctrlKey:!!(m&1),shiftKey:!!(m&2),altKey:!!(m&4),metaKey:!!(m&8)});"
+            "if(el.dispatchEvent(ev)){"
+            "let cur=el,done=false;"
+            "while(cur&&cur!==document.documentElement&&cur!==document.body){"
+            "const cs=getComputedStyle(cur);"
+            "const sy=dy&&(cs.overflowY==='auto'||cs.overflowY==='scroll')&&cur.scrollHeight>cur.clientHeight;"
+            "const sx=dx&&(cs.overflowX==='auto'||cs.overflowX==='scroll')&&cur.scrollWidth>cur.clientWidth;"
+            "if(sy||sx){const oy=cur.scrollTop,ox=cur.scrollLeft;cur.scrollBy(dx,dy);"
+            "if(cur.scrollTop!==oy||cur.scrollLeft!==ox){done=true;break;}}"
+            "cur=cur.parentElement;}"
+            "if(!done)(document.scrollingElement||document.documentElement).scrollBy(dx,dy);}";
+        webkit_web_view_call_async_javascript_function(orb_host.web, js, -1, g_variant_dict_end(&args),
+                                                       NULL, NULL, NULL, NULL, NULL);
+        return;
+    }
     case ORB_WV_IN_KEY: {
         guint keycode = (guint)a + 8, keyval = 0; /* evdev -> xkb keycode */
         WPEKeymap *km = wpe_display_get_keymap(wpe_view_get_display(v));
@@ -58,7 +80,7 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
         orb_ime_input(kind, (uint32_t)a, (uint32_t)b, text, len);
         return;
     case ORB_WV_IN_FOCUS:
-        if (a) wpe_view_focus_in(v);
+        if (a) { orb_clipboard_sync(); wpe_view_focus_in(v); }
         else wpe_view_focus_out(v);
         return;
     default:

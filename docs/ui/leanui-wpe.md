@@ -117,10 +117,10 @@ executable), and otherwise keeps the deterministic software stand-in used by `--
   the `⌘N` hint on the selected New Agent row, "Archived" drawn as a row with a leading chevron
   instead of a section header with a trailing one, and glyph rasterization (FreeType through LeanUI
   vs Pango).
-- Known gap: wheel scrolling. The host sends WPE scroll events as WPEWaylandSeat does (negated
-  axis deltas at the pointer), but in the headless host they go to WebKit's threaded scrolling
-  (`EventDispatcher`) and reach neither the page's `wheel` listeners nor its scroll position; the
-  e2e reports it (`wheel (not checked yet)`) until it is solved.
+- Wheel scrolling & clipboard: wheel events (`ORB_WV_IN_SCROLL`) dispatch DOM `WheelEvent`s at the
+  pointer and scroll the nearest scrollable ancestor (or `document.scrollingElement`) when not
+  prevented, checked by `orb-webview-host.tests.e2e` (`scrollY 180, wheel events 3`). Clipboard
+  (`host_clipboard.c`) hooks `WPEClipboard` to `wl-copy` / `wl-paste` when `WAYLAND_DISPLAY` is set.
 
 ## Phases
 

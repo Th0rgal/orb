@@ -49,4 +49,8 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
 void orb_ime_attach(WebKitWebView *web);
 void orb_ime_input(uint32_t kind, uint32_t a, uint32_t b, const char *text, size_t len);
 
+/* host_clipboard.c: Wayland clipboard bridge (wl-copy / wl-paste) */
+void orb_clipboard_init(WPEDisplay *display);
+void orb_clipboard_sync(void);
+
 #endif
