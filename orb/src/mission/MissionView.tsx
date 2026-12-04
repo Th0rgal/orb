@@ -1648,8 +1648,10 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       }
       const event: StreamEvent = { type: "user_message", eventId: result.id, data: { id: result.id, content: sent, queued: result.queued, receipt: true, attached: chips.length > 0 } };
       if (replaying) held.push(event);
-      else applyLive(event);
-      drafts.remove(attemptId);
+      else {
+        applyLive(event);
+        drafts.remove(attemptId);
+      }
       if (chips === followAttach()) setFollowAttach([]);
       void refresh();
       return true;
