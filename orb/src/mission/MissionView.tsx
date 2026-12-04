@@ -104,6 +104,7 @@ import {
   sendMissionMessage,
   resumeRemoteGoal,
   ApiError,
+  isTransientNetworkError,
   MessageRejectedError,
   connectionVersion,
   updateMissionSettings,
@@ -885,6 +886,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     void resync(true);
   };
   let replaying = false;
+  let syncStale = false;
   const [syncing, setSyncing] = createSignal(false);
   let refreshAgain = false;
   const [refreshing, setRefreshing] = createSignal(false);
@@ -959,13 +961,18 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       putTranscript(p.id, { ...snap, items: next });
       setQueueError(snap.queueError ?? null);
       setError(null);
+      syncStale = false;
     } catch (e) {
       const local=(await import("../localOrigins").then(m=>m.localOrigins()).catch(()=>[])).find(m=>m.id===p.id);
       if(disposed)return;
       if(local){
         const outbox = [...acceptedLocalMessages(p.id), ...queuedLocalMessages(p.id).filter(row => !row.error && (!row.waiting || row.state === "accepted" || row.state === "dispatching"))];
         const events = localHistoryToStreamEvents(p.id, local.history, outbox);
-        setItems(applyStreamEvents([], events));setError(null);
+        setItems(applyStreamEvents([], events));setError(null);syncStale = false;
+      }else if(isTransientNetworkError(e) && items().length > 0){
+        // Keep the already-loaded conversation quiet during transient gateway/network blips;
+        // the status poll reconciles automatically once Core is reachable again.
+        syncStale = true;
       }else setError(e instanceof Error ? e.message : String(e));
     } finally {
       replaying = false;
@@ -1193,9 +1200,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
         if (transcript.length === 0 && !nowMoving) settledEmptyVerified = true;
         await resync(true);
       }
-      // Queue failures are recoverable independently of the mission stream.
-      // A healthy stream must not leave a transient startup warning forever.
-      if (queueError()) await resync(true);
+      // Transient load/queue failures recover automatically once Core is reachable again.
+      if (error() || queueError() || syncStale) await resync(true);
     }, 10000, "mission.status");
     onCleanup(() => {
       if (scroller && scroller.scrollHeight > 0) putTranscriptHeight(p.id, scroller.scrollHeight);

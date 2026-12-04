@@ -1074,6 +1074,7 @@ function isFastRetryableError(error: unknown, init?: RequestInit): boolean {
   if (init?.signal?.aborted) return false;
   if (error instanceof RequestTimeoutError || isAbortError(error)) return false;
   if (error instanceof InvalidApiResponseError) return error.streamReadFailed;
+  if (error instanceof ApiError && error.status === 502 && /upstream_unreachable/i.test(error.detail)) return true;
   return error instanceof TypeError && /load failed|failed to fetch|networkerror|network connection|internet connection|could not connect/i.test(error.message);
 }
 
