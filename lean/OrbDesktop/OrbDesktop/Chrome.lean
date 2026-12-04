@@ -195,7 +195,7 @@ def chromeLabel (lineH : SubPx) (runs : List InlineRun) (grow : Nat := 0) : Widg
 tall with `6 px` corners, a `16 px` icon slot (`18 px` for a mission, holding its status dot),
  the label, and an optional count pill and shortcut hint. -/
 def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarRow)
-    (margin : Edges := {}) (livePhase : Option Nat := none) (expanded : Bool := false) (hovered : Bool := false) (last children : Bool := false) (rails : List Nat := []) (embedded := false) : WidgetNode :=
+    (margin : Edges := {}) (livePhase : Option Nat := none) (expanded : Bool := false) (hovered : Bool := false) (last children : Bool := false) (rails : List Nat := []) (embedded := false) (gtkParity := false) : WidgetNode :=
   let pal := theme.palette
   let small := Theme.mutedText theme
   if row.kind == "section" then
@@ -203,7 +203,7 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
     let icon := if isArchives then (if expanded then "chevron-down" else "chevron-right")
       else if row.rowId == "section:archived" then "chevron-right" else "plus"
     let sectionRow :=
-      if isArchives then
+      if isArchives && !gtkParity then
         let archStyle := { (chromeText theme pal.textSecondary) with lineHeightSub := pxToSub 17 }
         WidgetNode.rrect
           (BoxStyle.row (pxToSub 8)
@@ -240,9 +240,9 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
     let projectRunning := row.kind == "project" && ((row.rowId.drop 5).toString.toNat?.getD 99) < 8
     let isTreeChild := (isMission || row.kind == "folder" || row.kind == "file") && row.depth > 0
     let treeLineColor : Color := if theme.isDark then pal.borderSubtle else 0xC6C5BEFF
-    let selectedBg : Color := if theme.isDark then pal.rowActive else 0xDCDCD7FF
+    let selectedBg : Color := if theme.isDark then pal.rowActive else if gtkParity then 0x00000014 else 0xDCDCD7FF
     let selectedBorder : BorderStyle :=
-      if row.selected && !isFooter && !theme.isDark then BorderStyle.uniform theme.borderWidth 0xC8C7C0FF
+      if row.selected && !isFooter && !theme.isDark && !gtkParity then BorderStyle.uniform theme.borderWidth 0xC8C7C0FF
       else BorderStyle.none
     let lead : WidgetNode :=
       .mk none false false
@@ -360,13 +360,13 @@ def referenceSidebarRows (scr : ScreenId) (activeMission : Option String := none
 band as tall as the title row, the navigation rows on a `31 px` pitch, the section label and
 project tree, and the settings button in a `45 px` footer. -/
 def buildSidebarChrome (st : DesktopState) (availH : SubPx) (useReferenceTree : Bool := false) (hoverRow : Option WidgetId := none)
-    (width : SubPx := chromeSidebarWidthSub) (embedded := false) : WidgetNode :=
+    (width : SubPx := chromeSidebarWidthSub) (embedded := false) (gtkParity := false) (canBack := true) (canForward := false) : WidgetNode :=
   let theme := st.theme
   let pal := theme.palette
   let border := theme.borderWidth
   -- When embedded inside GTK's `GtkPaned`, `.orb-paned > separator` already renders the 1px divider;
   -- omit the canvas right border so hybrid mode doesn't paint a 2px double seam.
-  let rightBorder := if embedded then 0 else border
+  let rightBorder := if embedded && !gtkParity then 0 else border
   let innerW := width - rightBorder
   let rowW := innerW - pxToSub 12
   let footH := pxToSub 45
@@ -379,7 +379,7 @@ def buildSidebarChrome (st : DesktopState) (availH : SubPx) (useReferenceTree : 
         if i == 0 then (if st.screen == .settingsGeneral then pxToSub 4 else 0)
         else if st.screen == .settingsGeneral && i == 1 then pxToSub 10
         else pxToSub 1
-      buildSidebarRowWidget theme rowW r (Edges.trbl topM 0 0 0) (hovered := hoverRow == some r.widgetId)
+      buildSidebarRowWidget theme rowW r (Edges.trbl topM 0 0 0) (hovered := hoverRow == some r.widgetId) (gtkParity := gtkParity)
   let archived := fun (r : ChromeSidebarRow) => st.liveData && r.archiveOnly
   let archiveRows := rowsSource.filter archived
   let archiveGroup : List ChromeSidebarRow := if embedded || !st.hasLiveConnection then [] else
@@ -406,9 +406,9 @@ def buildSidebarChrome (st : DesktopState) (availH : SubPx) (useReferenceTree : 
           (if r.kind == "section" then Edges.trbl (pxToSub 14) 0 (pxToSub 4) 0
            else Edges.trbl 0 0 (pxToSub 1) 0) (if st.liveData then some st.badgePhase else none) (if r.rowId == "section:archives" then st.archivesOpen
             else if r.kind == "project" then st.expandedProjects.contains (r.rowId.drop 8).toString
-            else st.expandedMissions.contains r.rowId) (hovered := hoverRow == some r.widgetId) (last := last) (children := children) (rails := rails) (embedded := embedded)
+            else st.expandedMissions.contains r.rowId) (hovered := hoverRow == some r.widgetId) (last := last) (children := children) (rails := rails) (embedded := embedded) (gtkParity := gtkParity)
   let footRows : List WidgetNode :=
-    (rowsSource.filter isFoot).map fun r => buildSidebarRowWidget theme rowW r (hovered := hoverRow == some r.widgetId)
+    (rowsSource.filter isFoot).map fun r => buildSidebarRowWidget theme rowW r (hovered := hoverRow == some r.widgetId) (gtkParity := gtkParity)
   let rosterH := availH - chromeHeaderHeightSub - footH
   let rosterStyle := BoxStyle.col 0
     |>.withPadding (Edges.trbl 0 (pxToSub 6) (pxToSub 12) (pxToSub 6))
@@ -431,11 +431,11 @@ def buildSidebarChrome (st : DesktopState) (availH : SubPx) (useReferenceTree : 
      else { widths := Edges.trbl 0 rightBorder 0 0, color := pal.borderSubtle })
     [ WidgetNode.box (BoxStyle.row 10 |>.withAlign .center
         |>.withPadding (Edges.xy (pxToSub 12) 0) |>.withFixedSize innerW chromeHeaderHeightSub)
-        [if st.liveData then sidebarToggle theme else WidgetNode.focusable sidebarToggleId (chromeIcon "sidebar" pal.textMuted 14),
-         WidgetNode.box (BoxStyle.row 0 |>.withMargin (Edges.trbl 0 0 0 (pxToSub 12))) [tool searchToolId "search" pal.textMuted],
-         WidgetNode.box { BoxStyle.row 0 with grow := 1 } [],
-         tool backToolId "back" pal.textMuted,
-         WidgetNode.box (BoxStyle.row 0 |>.withMargin (Edges.trbl 0 0 0 (pxToSub 12))) [tool forwardToolId "forward" pal.textFaint]]
+        ([if st.liveData then sidebarToggle theme else WidgetNode.focusable sidebarToggleId (chromeIcon "sidebar" pal.textMuted 14)] ++
+         (if gtkParity then [] else [WidgetNode.box (BoxStyle.row 0 |>.withMargin (Edges.trbl 0 0 0 (pxToSub 12))) [tool searchToolId "search" pal.textMuted]]) ++
+         [WidgetNode.box { BoxStyle.row 0 with grow := 1 } [],
+          tool backToolId "back" (if canBack then pal.textMuted else pal.textFaint),
+          WidgetNode.box (BoxStyle.row 0 |>.withMargin (Edges.trbl 0 0 0 (pxToSub 12))) [tool forwardToolId "forward" (if canForward then pal.textMuted else pal.textFaint)]])
     , roster
     , WidgetNode.rrect
         (BoxStyle.row 0

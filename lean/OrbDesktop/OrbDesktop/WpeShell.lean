@@ -363,6 +363,7 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
     let now ← IO.monoMsNow
     let req := WpeSidebar.request m sidebarLogicalW (h * 120 / max 1 sc) sc now
     let fr ← prepareSidebarFrame req aRef rt.app.sidebarCache shape now
+      (gtkParity := true) (canBack := rt.app.canBack) (canForward := rt.app.canForward)
     atlas ← aRef.get
     rt.app.sidebar.modify (WpeSidebar.applyHits · fr.hitPayload)
     scene := scene ++ #[.clipPush ⟨0, 0, (sbW : Int), (h : Int)⟩] ++ fr.scene.prims ++ #[.clipPop]
