@@ -64,6 +64,13 @@ static gboolean export_frame(WPEBuffer *buffer, GError **error) {
         return FALSE;
     }
     memcpy(map, data, size);
+    if (WPE_IS_BUFFER_DMA_BUF(buffer)) {
+        guint32 fmt = wpe_buffer_dma_buf_get_format(WPE_BUFFER_DMA_BUF(buffer));
+        if (fmt == 0x34325258 || fmt == 0x34324258) { /* XR24/XB24: X byte is padding */
+            uint8_t *p = map;
+            for (gsize i = 3; i < size; i += 4) p[i] = 0xff;
+        }
+    }
     munmap(map, size);
     fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL);
     OrbWvFrame f = {++orb_host.next_id, (uint32_t)w, (uint32_t)h, stride, ORB_WV_FOURCC_ARGB8888};
