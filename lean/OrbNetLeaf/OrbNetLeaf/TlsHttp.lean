@@ -380,7 +380,7 @@ def openHttps11Stream
   | .failed | .alpnNotH2 => return .error s!"TLS stream connection failed to {host}:{port}"
 
 /-- Drain a live `TlsSession` in linear $O(N)$ time (`Array ByteArray` chunk accumulation + single flatten)
-    up to `maxWireCap` bytes into `[statusByte || wireBytes]` (`1` = `close_notify`, `2` = cap exceeded, `4` = TCP EOF). -/
+    up to `maxWireCap` bytes into `[statusByte || wireBytes]` (`1` = `close_notify`, `2` = cap exceeded, `4` = TCP EOF, `5` = read timeout). -/
 private def drainTlsSessionToFramed (sess : TlsSession) (maxWireCap : Nat) (rcvTimeoutMs : UInt32 := 0) : IO ByteArray := do
   let mut chunks : Array ByteArray := #[]
   let mut got : Nat := 0
@@ -403,7 +403,8 @@ private def drainTlsSessionToFramed (sess : TlsSession) (maxWireCap : Nat) (rcvT
             status := 2
         | .closeNotify => status := 1
         | .tcpEof => status := 4
-        | .timeout | .transportError => failed := true
+        | .timeout => status := 5
+        | .transportError => failed := true
   finally
     closeTlsSession sess
   if failed then
@@ -710,6 +711,8 @@ def decodeTlsRoundtripWire
     parseHttpResponseWire wire maxBodyBytes true requestMethod
   else if status == 4 then
     parseHttpResponseWire wire maxBodyBytes false requestMethod
+  else if status == 5 then
+    throw "TLS read timed out"
   else
     throw s!"TLS read failed with transport status {status}"
 
@@ -737,6 +740,8 @@ def httpsRequest
   let framed ← drainTlsSessionToFramed sess maxWireCap timeoutMs
   if framed.isEmpty then
     return .error s!"TLS read failed from {host}:{port}"
+  if framed.get! 0 == 5 then
+    return .error s!"TLS read timed out after {timeoutMs} ms from {host}:{port}"
   return decodeTlsRoundtripWire framed maxRespBytes method
 
 /-! ## Native RFC 9113 HTTP/2 (`LeanSys.H2` + `OrbNetLeaf.HpackQpack`) Client -/
