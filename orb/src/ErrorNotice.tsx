@@ -96,7 +96,12 @@ export function describeError(raw: string, fallback = "Something went wrong", ba
   if (/Antigravity ended without a SUCCESS result/i.test(raw)) return err("Antigravity stopped before completing its turn", `The CLI exited early without a final result. ${CONV_SAVED}; resume to ${CONT_STEP}`);
   const agyLimit = raw.match(/Antigravity prompts must be at most (\d+ KiB)/i);
   if (agyLimit) return { nonResumable: true, title: `Antigravity prompt exceeds ${agyLimit[1]}`, message: `Shorten the message or put large context in workspace files so the prompt stays within ${agyLimit[1]}. Your draft is kept.` };
-  if (/Failed to fetch|NetworkError|Load failed|fetch failed|upstream_unreachable|upstream_stream_unreachable|no_failover_origins/i.test(raw)) return err("Can’t reach the backend", "Check your connection and backend settings, then try again.");
+  if (/upstream_(?:stream_)?unreachable|no_failover_origins/i.test(raw)) {
+    const r = raw.match(/"reason":"([^"]+)"/)?.[1], o = raw.match(/"origin":"https?:\/\/([^"]+)"/)?.[1], h = o ? `\`${o}\`` : "the backend";
+    const m: Record<string, string> = { timeout: "timed out", connection_refused: "refused the connection", dns_failed: "failed DNS", tls_failed: "failed TLS", connection_closed: "closed the connection" };
+    return err("Can’t reach the backend", `${r && m[r] ? `${h} ${m[r]}` : `Couldn’t connect to ${h}`}. Try again.`);
+  }
+  if (/Failed to fetch|NetworkError|Load failed|fetch failed/i.test(raw)) return err("Can’t reach the backend", "Check your connection and backend settings, then try again.");
   if (/The server is taking too long to answer|\bTimeoutError\b|ProviderHeaderTimeoutError|Provider response headers timed out/i.test(raw)) return err("The server is taking too long to answer", "Please retry; nothing was lost.");
   if (/Workspace exceeds transfer limit/.test(raw)) {
     const found = raw.match(/: (.+?) in (\d+) files\. Largest: (.+)$/);
