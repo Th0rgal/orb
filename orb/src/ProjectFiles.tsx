@@ -133,7 +133,7 @@ export function LiveProjectsSection(p: {
    *  (optimistic status, in-flight guard, rollback). Consumed then acknowledged. */
   archiveRequests?: readonly { mission: Mission; restore: boolean }[];
   onArchiveRequestsHandled?: (count: number) => void;
-  projectActionRequests?: readonly { action: NativeProjectAction | "cut-missions" | "move-missions-picker"; slug: string; path?: string; arg?: string }[];
+  projectActionRequests?: readonly { action: NativeProjectAction | "cut-missions" | "move-missions-picker" | "rename-mission"; slug: string; path?: string; arg?: string }[];
   onProjectActionRequestsHandled?: (count: number) => void;
   onArchiveStatus?: (rows: Mission[]) => void;
   onArchiveError?: (id: string, restore: boolean, message: string) => void;
@@ -1936,6 +1936,12 @@ export function LiveProjectsSection(p: {
         case "copy-file":
           if (folder) void copyFile(r.slug, folder, r.action === "copy-file", false);
           break;
+        case "rename-mission": {
+          const mid = (r.arg ?? "").replace(/^m:/, "").trim();
+          const m = allKnownMissions().find(x => x.id === mid);
+          if (m) beginMissionRename(m);
+          break;
+        }
         case "cut-missions": {
           const ids = (r.arg ?? "").split(/\s+/).filter(Boolean).map(id => `m:${id.replace(/^m:/, "")}`);
           if (ids.length) void copySelectedItems(ids, false);
