@@ -111,9 +111,9 @@ export async function flushClientLink(id: string, timeoutMs = 15000): Promise<bo
  * if it cannot drain in time, post the transcript instead (a rare duplicate
  * beats a lost answer, and late journal events are fenced).
  */
-export async function deliverAssistantText(id: string, text: string, receipt?: ClientRunReceipt, eventId?: Parameters<typeof appendClientTranscript>[3]): Promise<void> {
+export async function deliverAssistantText(id: string, text: string, receipt?: ClientRunReceipt, eventId?: Parameters<typeof appendClientTranscript>[3], activities?: unknown[]): Promise<void> {
   if (await flushClientLink(id)) return;
-  if (text.trim()) await appendClientTranscript(id, "assistant", text, eventId, receipt);
+  if (text.trim() || activities?.length) await appendClientTranscript(id, "assistant", text, eventId, receipt, activities);
 }
 
 /** A start requested from another device (iOS, Android, web) for this computer. */
