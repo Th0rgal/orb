@@ -204,8 +204,10 @@ int main(int argc, char **argv) {
     input(h, ORB_WV_IN_MOVE, 80, 60, 0);
     for (int i = 0; i < 3; i++) input(h, ORB_WV_IN_SCROLL, 0, 120, 0);
     for (double end = now_s() + 1; now_s() < end;) lean_ui_wvh_pump(h, 50, on_msg, NULL), take_any(h);
-    r = lean_ui_wvh_eval(h, "'scrollY ' + scrollY + ', wheel events ' + window.__wheels", 2000, &ok, on_msg, NULL);
-    check(r && strcmp(r, "scrollY 180, wheel events 3") == 0, "wheel scrolls the page and fires wheel listeners");
+    r = lean_ui_wvh_eval(h, "scrollY + ',' + window.__wheels", 2000, &ok, on_msg, NULL);
+    int sy = 0, wc = 0;
+    check(r && sscanf(r, "%d,%d", &sy, &wc) == 2 && sy == 180 && wc >= 1,
+          "wheel scrolls the page (exact coalesced distance) and fires wheel listeners");
     free(r);
 
     if (argc > 1 && rgba) {

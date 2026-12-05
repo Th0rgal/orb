@@ -84,6 +84,10 @@ structure App where
   sidebarVisible : Bool := true
   /-- Cursor shape (`wp_cursor_shape_device_v1`) over the native sidebar or palette (`none` over the web pane). -/
   chromeCursor : Option UInt32 := none
+  /-- Fractional scroll remainders so slow touchpad ticks are never truncated to zero:
+      `webScrollRem` in `1 / (64 * 120)` device px; `sbScrollRem` in `1 / 64` logical px. -/
+  webScrollRem : Int × Int := (0, 0)
+  sbScrollRem : Int := 0
 
 /-- A CSS cursor keyword as a Wayland `wp_cursor_shape_device_v1` shape. -/
 def cursorShapeOf (css : String) : UInt32 :=
@@ -226,7 +230,22 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     WebView.resize app.wv size.1.toUInt32 size.2.1.toUInt32 size.2.2.toUInt32
     app := { app with sentSize := size }
   let sbWi : Int := sbW
+  let mut pendingWebScroll : Int × Int := (0, 0)
+  let flushWebScroll := fun (app : App) (s : Int × Int) => do
+    if s.1 == 0 && s.2 == 0 then return app
+    let denom : Int := 64 * 120
+    let accX := app.webScrollRem.1 + s.1 * (sc : Int)
+    let accY := app.webScrollRem.2 + s.2 * (sc : Int)
+    let stepX := accX / denom
+    let stepY := accY / denom
+    let app' := { app with webScrollRem := (accX - stepX * denom, accY - stepY * denom) }
+    if stepX != 0 || stepY != 0 then
+      WebView.sendInput app'.wv (.scroll (Int32.ofInt stepX) (Int32.ofInt stepY) (wpeMods app'.mods))
+    return app'
   for ev in app.pending do
+    if !match ev with | .scroll .. => true | _ => false then
+      app ← flushWebScroll app pendingWebScroll
+      pendingWebScroll := (0, 0)
     -- The palette, while open, takes every key, click, wheel step and hover (`on_key_press`,
     -- `on_press`, `on_scroll`, `on_motion`); Ctrl/Super+Shift+F opens it.
     let pal ← app.palette.get
@@ -317,14 +336,19 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         WebView.sendInput app.wv (.pointerButton (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) btn.toUInt32 down (wpeMods app.mods))
     | .scroll _ _ dx dy =>
       if app.pointer.1 < sbWi then
-        -- Roster scroll in logical px, clamped to the limit the renderer reported.
-        app.sidebar.modify fun m =>
-          let next : Int := (m.scroll : Int) + dy / 64
-          { m with scroll := (max 0 (min next (m.limit : Int))).toNat }
-        damage := full rt
-      else WebView.sendInput app.wv (.scroll (Int32.ofInt (subToDevice sc dx)) (Int32.ofInt (subToDevice sc dy)) (wpeMods app.mods))
+        -- Roster scroll in logical px with sub-pixel remainder, clamped to the limit the renderer reported.
+        let acc := app.sbScrollRem + dy
+        let step := acc / 64
+        app := { app with sbScrollRem := acc - step * 64 }
+        if step != 0 then
+          app.sidebar.modify fun m =>
+            let next : Int := (m.scroll : Int) + step
+            { m with scroll := (max 0 (min next (m.limit : Int))).toNat }
+          damage := full rt
+      else
+        pendingWebScroll := (pendingWebScroll.1 + dx, pendingWebScroll.2 + dy)
     | .key sym mods st => WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
-    | .pointerLeave => app := { app with grab := none, pressedHit := none, buttons := [] }
+    | .pointerLeave => app := { app with grab := none, pressedHit := none, buttons := [], webScrollRem := (0, 0), sbScrollRem := 0 }
     | .text _ => pure ()  -- the page types from its key events
     | .windowFocus f =>
       if !f then app := { app with mods := 0, buttons := [], grab := none }  -- releases are lost unfocused
@@ -334,6 +358,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       WebView.sendInput app.wv (.imePreedit preedit cb ce)
     | .preedit text cb ce => WebView.sendInput app.wv (.imePreedit text cb ce)
     | _ => pure ()
+  app ← flushWebScroll app pendingWebScroll
   app := { app with pending := #[] }
   -- The palette's search field owns text input while it is open (logical pixels, from its card).
   let palNow ← app.palette.get
