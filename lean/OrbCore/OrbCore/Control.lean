@@ -9497,7 +9497,16 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                   let mf0 ← st.managedRef.get
                   discard <| runConfiguredManagedLifecycle mst
                     { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
-              if !(goalDispatch?.isSome && (dispErr == "remote_goal_dispatch_fenced" || dispErr.startsWith "remote_dispatch_uncertain:" ||
+              -- TOCTOU race: a scheduler wakeup or concurrent turn started an active job while
+              -- preflight ran. Queue this user follow-up behind it instead of returning 409.
+              if dispErr.startsWith "remote_dispatch_busy:existing_active_job:" && !dispErr.endsWith ":mission_acknowledged" && goalDispatch?.isNone then
+                if let .error qErr ← enqueueStructuredFollowup st.store "core" msgId mid delivContent "control" nowIso then
+                  if keyed then
+                    if let .error _ ← abortIdempotencySlot st.store receiptScope msgId then
+                      return .ok (mkJson 500 "{\"error\":\"message_receipt_unconfirmed\"}")
+                  return .ok (queueRefusal msgId qErr)
+                queued := true
+              else if !(goalDispatch?.isSome && (dispErr == "remote_goal_dispatch_fenced" || dispErr.startsWith "remote_dispatch_uncertain:" ||
                   dispErr.startsWith "remote_accept_persist_failed:")) then
                 if keyed && rentedVmId.isEmpty && !dispErr.startsWith "remote_dispatch_uncertain:" && !dispErr.startsWith "remote_accept_persist_failed:" then
                   discard <| abortIdempotencySlot st.store receiptScope msgId
