@@ -310,9 +310,14 @@ class PlanTest(unittest.TestCase):
     def test_lean_package_skips_web_and_kernel(self):
         got = jobs(["lean/OrbCore/OrbCore/Managed.lean"])
         self.assertIn("test", got)
-        self.assertIn("docker", got)
+        self.assertNotIn("docker", got)
         self.assertIn("wf:kernel-abi", got)  # package specs are audited there
         self.assertFalse({"orb-unit", "orb-browser", "orb-macos-shell"} & got)
+
+    def test_nix_and_webview_host_stay_narrow(self):
+        self.assertEqual(jobs(["nix/desktop.nix"]), {"fmt", "orb-desktop-shell"})
+        self.assertEqual(jobs(["lean/OrbDesktop/webview-host/host_input.c"]), {"fmt", "orb-desktop-shell"})
+        self.assertEqual(jobs(["Dockerfile"]), {"fmt", "docker"})
 
     def test_package_spec_runs_kernel_audit(self):
         for p in ("lean/OrbCore/OrbCore/Spec.lean", "lean/OrbClient/OrbClient/Reducers.lean"):

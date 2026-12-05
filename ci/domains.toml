@@ -43,8 +43,14 @@ paths = [
   "lean/lakefile.lean",
   "flake.nix",
   "flake.lock",
-  "nix/*",
 ]
+
+# Nix packaging definitions: verified by nix.yml and orb-desktop-shell without
+# re-running Android, macOS, Playwright, Docker, or Kernel ABI.
+[[domain]]
+name = "nix_packaging"
+paths = ["nix/*"]
+jobs = ["orb-desktop-shell"]
 
 # The formal kernel and everything generated from it: affects every client.
 [[domain]]
@@ -69,7 +75,7 @@ paths = [
 ]
 jobs = [
   "test", "harness-contract", "policy-lint", "capability-matrix",
-  "orb-unit", "orb-browser", "orb-performance", "orb-desktop-shell", "docker",
+  "orb-unit", "orb-browser", "orb-performance", "orb-desktop-shell",
   "wf:kernel-abi",
 ]
 
@@ -104,13 +110,13 @@ paths = [
 ]
 # Package Spec/MutantSuite files are audited by kernel-abi and import the
 # implementation modules, so any package change re-runs that audit.
-jobs = ["test", "harness-contract", "policy-lint", "capability-matrix", "orb-desktop-shell", "docker", "wf:kernel-abi"]
+jobs = ["test", "harness-contract", "policy-lint", "capability-matrix", "orb-desktop-shell", "wf:kernel-abi"]
 
 # Wakeup MCP: only the desktop-shell job runs orb/tests/wakeup_mcp_test.py.
 [[domain]]
 name = "wakeup_mcp"
 paths = ["scripts/wakeup_mcp.py", "orb/tests/wakeup_mcp_test.py"]
-jobs = ["orb-desktop-shell", "harness-contract", "policy-lint", "capability-matrix", "docker"]
+jobs = ["orb-desktop-shell", "harness-contract", "policy-lint", "capability-matrix"]
 
 [[domain]]
 name = "desktop_native_spec_and_c"
@@ -179,7 +185,18 @@ paths = [
 ]
 jobs = ["policy-lint", "wf:kernel-abi"]
 
-# Everything that Python/shell policy tests and the image cover.
+# Docker container build: runs only when container definitions change (or on full/scheduled runs).
+[[domain]]
+name = "docker"
+paths = [
+  "Dockerfile",
+  ".dockerignore",
+  "docker/*",
+  "docker-compose.yml",
+]
+jobs = ["docker"]
+
+# Everything that Python/shell policy tests cover.
 [[domain]]
 name = "policy"
 paths = [
@@ -194,19 +211,15 @@ paths = [
   "capabilities/*",
   "catalog/*",
   "deploy/*",
-  "docker/*",
   "patches/*",
   "third_party/*",
   ".sandboxed/*",
-  "Dockerfile",
-  ".dockerignore",
-  "docker-compose.yml",
   ".env.example",
   ".gitmodules",
   ".gitignore",
   ".gitattributes",
 ]
-jobs = ["harness-contract", "policy-lint", "capability-matrix", "docker"]
+jobs = ["harness-contract", "policy-lint", "capability-matrix"]
 
 # Prose-only changes. docs-site and screenshots have no CI job of their own yet.
 [[domain]]
@@ -231,7 +244,11 @@ name = "leanui_parity"
 overlay = true
 paths = [
   "lean/Orb/*",
-  "lean/OrbDesktop/*",
+  "lean/OrbDesktop/LeanUI/*",
+  "lean/OrbDesktop/OrbDesktop/*",
+  "lean/OrbDesktop/c/*",
+  "lean/OrbDesktop/lakefile.lean",
+  "lean/OrbDesktop/lake-manifest.json",
   "lean/OrbCore/OrbCore/current_bubble.sql",
   "shaders/*",
   "scripts/build_orb_bins.sh",
