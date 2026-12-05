@@ -203,7 +203,9 @@ def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
           { label := "Restore", js := missionJs "restore" "" }
         else
           { label := "Archive", js := missionJs "archive" "" }
-      [ { label := "Move to folder…", js := missionJs "move-picker" "" }
+      [ { label := "Rename…", js := missionJs "rename" "" }
+      , { label := "Move to folder…", js := missionJs "move-picker" "" }
+      , { label := "Settings", js := missionJs "settings" "" }
       , { label := "Copy ID", js := missionJs "copy-id" "" }
       , { label := "Cut", js := missionJs "cut" "" }
       , archItem
@@ -215,7 +217,10 @@ def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
         else row.rid
       if slug.isEmpty then [] else
       [ { label := "New agent", js := navJs s!"new-agent:{slug}" }
+      , { label := "New cloud agent", js := projectJs "new-cloud-agent" slug }
       , { label := "New folder", js := projectJs "new-folder" slug }
+      , { label := "Rename…", js := projectJs "rename" slug }
+      , { label := "Paste", js := projectJs "paste" slug }
       , { label := "Settings", js := projectJs "settings" slug }
       , { label := "Archive", js := projectJs "archive" slug }
       , { label := "Delete", js := projectJs "delete" slug, danger := true } ]
@@ -223,7 +228,11 @@ def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
       let rest := (row.rid.drop 7).toString
       if rest.isEmpty then [] else
       [ { label := "New agent", js := navJs s!"new-agent:{rest}" }
+      , { label := "New cloud agent", js := projectJs "new-cloud-agent" rest }
       , { label := "New folder", js := projectJs "new-folder" rest }
+      , { label := "New file", js := projectJs "new-file" rest }
+      , { label := "Rename…", js := projectJs "rename" rest }
+      , { label := "Paste", js := projectJs "paste" rest }
       , { label := "Delete", js := projectJs "delete" rest, danger := true } ]
     else []
 
@@ -266,10 +275,12 @@ def selfTest : IO Unit := do
   check (((parseMessage "{\"command\":\"set_native_sidebar\",\"args\":{\"open\":false}}").map (·.1)) == some "set_native_sidebar")
     "orbNative message"
   let mMenu := contextMenuFor m 1003
-  check (mMenu.length == 5 && mMenu.any (·.label == "Delete") && mMenu.any (·.label == "Archive"))
+  check (mMenu.length == 7 && mMenu.any (·.label == "Rename…") && mMenu.any (·.label == "Settings") &&
+         mMenu.any (·.label == "Delete") && mMenu.any (·.label == "Archive"))
     "mission right-click context menu"
   let pMenu := contextMenuFor m 1002
-  check (pMenu.length == 5 && pMenu.any (·.label == "New agent") && pMenu.any (·.label == "Settings"))
+  check (pMenu.length == 8 && pMenu.any (·.label == "New agent") && pMenu.any (·.label == "Rename…") &&
+         pMenu.any (·.label == "Paste") && pMenu.any (·.label == "Settings"))
     "project right-click context menu"
 
 end OrbDesktop.WpeSidebar
