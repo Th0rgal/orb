@@ -135,6 +135,7 @@ export function LiveProjectsSection(p: {
   onArchiveRequestsHandled?: (count: number) => void;
   projectActionRequests?: readonly { action: NativeProjectAction | "cut-missions" | "move-missions-picker" | "rename-mission"; slug: string; path?: string; arg?: string }[];
   onProjectActionRequestsHandled?: (count: number) => void;
+  onPendingMissionRename?: (optimisticId: string, title: string) => void;
   onArchiveStatus?: (rows: Mission[]) => void;
   onArchiveError?: (id: string, restore: boolean, message: string) => void;
   onArchiveSettled?: () => void;
@@ -1453,6 +1454,10 @@ export function LiveProjectsSection(p: {
     setRename(null);
     setRenameError(null);
     if ("missionId" in target) {
+      if (isOptimisticMissionId(target.missionId)) {
+        p.onPendingMissionRename?.(target.missionId, title);
+        return;
+      }
       void renameOptimistically("mission", target.missionId, title, target.title, () => renameMission(target.missionId, title))
         .then(bumpProjects, swallow("projectFiles.renameMission", { mission: target.missionId }));
     } else {

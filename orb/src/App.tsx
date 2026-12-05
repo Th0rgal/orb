@@ -1146,6 +1146,21 @@ export default function App() {
   // native Archived section is fed from here.
   const [nativeArchived, setNativeArchived] = createSignal<Mission[]>([]);
   const [archiveRequests, setArchiveRequests] = createSignal<{ mission: Mission; restore: boolean }[]>([]);
+  const pendingOptimisticRenames = new Map<string, string>();
+  const queuePendingMissionRename = (optimisticId: string, nextTitle: string) => {
+    const viewKey = optimisticId.startsWith(OPTIMISTIC_MISSION_PREFIX) ? optimisticId.slice(OPTIMISTIC_MISSION_PREFIX.length) : "";
+    for (const [realId, vk] of launchedViewKeys.entries()) {
+      if (vk === viewKey && !isOptimisticMissionId(realId)) {
+        const real = findKnownMission(realId);
+        const prev = renamedTitle("mission", realId, real?.title ?? null);
+        void renameOptimistically("mission", realId, nextTitle, prev ?? null, () => renameMission(realId, nextTitle))
+          .then(() => { bumpProjects(); void refreshMissions(); }, swallow("app.pendingRenameResolved", { mission: realId }));
+        return;
+      }
+    }
+    pendingOptimisticRenames.set(optimisticId, nextTitle);
+    setMissions(prev => prev.map(m => m.id === optimisticId ? { ...m, title: nextTitle } : m));
+  };
   const [projectActionRequests, setProjectActionRequests] = createSignal<{ action: NativeProjectAction | "cut-missions" | "move-missions-picker" | "rename-mission"; slug: string; path?: string; arg?: string }[]>([]);
   const [nativeApprovalPrompt, setNativeApprovalPrompt] = createSignal<ApprovalConfirmationPrompt | null>(null);
   createEffect(on(connectionVersion, () => setNativeApprovalPrompt(null), { defer: true }));
@@ -1213,6 +1228,10 @@ export default function App() {
       case "rename": {
         if (!arg) {
           setProjectActionRequests(q => [...q, { action: "rename-mission", slug: "", arg: id }]);
+          return true;
+        }
+        if (isOptimisticMissionId(id)) {
+          queuePendingMissionRename(id, arg);
           return true;
         }
         const prev = renamedTitle("mission", id, mission.title);
@@ -1577,15 +1596,22 @@ export default function App() {
         rememberLaunch(m.id, {...receipt,nodeId:resolvedNode,destination:nodeLabel(resolvedNode === machine ? machine : resolvedNode),prompt:sentPrompt});
         if (machine === "dgx-spark-admin") chooseMachine("core");
         launchedViewKeys.set(m.id, activeViewKey);
+        const queuedTitle = pendingOptimisticRenames.get(optimisticId);
+        if (queuedTitle) {
+          pendingOptimisticRenames.delete(optimisticId);
+          void renameOptimistically("mission", m.id, queuedTitle, m.title ?? null, () => renameMission(m.id, queuedTitle))
+            .then(() => { bumpProjects(); void refreshMissions(); }, swallow("app.flushPendingRename", { mission: m.id }));
+        }
+        const resolvedMission = queuedTitle ? { ...m, title: queuedTitle } : m;
         setMissions(prev => {
           const withoutDup = prev.filter(old => old.id !== m.id);
           const idx = withoutDup.findIndex(old => old.id === optimisticId);
           if (idx >= 0) {
             const next = withoutDup.slice();
-            next[idx] = m;
+            next[idx] = resolvedMission;
             return next;
           }
-          return [m, ...withoutDup];
+          return [resolvedMission, ...withoutDup];
         });
         if (selected() === null && navigationVersion === launchNavigation) open(`m:${m.id}`);
         void refreshMissions();
@@ -2000,6 +2026,7 @@ export default function App() {
       onArchiveRequestsHandled={n => setArchiveRequests(q => q.slice(n))}
       projectActionRequests={projectActionRequests()}
       onProjectActionRequestsHandled={n => setProjectActionRequests(q => q.slice(n))}
+      onPendingMissionRename={queuePendingMissionRename}
       onArchiveStatus={headless ? changed => {
         const ids = new Set(changed.map(m => m.id));
         setNativeArchived(rows => [...changed.filter(m => m.status === "acknowledged"), ...rows.filter(m => !ids.has(m.id))]);
