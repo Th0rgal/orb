@@ -1247,13 +1247,23 @@ private def testAntigravityProviderDenial : IO Unit := do
   assertEq "The published ToS refusal is itself recognised (Core parks on it)"
     (OrbBin.ClaudeControl.isAntigravityTosBan refusal.get!) true
   -- 3 Dec 2026, ashur turn (0c4fde68): Google returned 503 UNAVAILABLE no capacity available.
-  let capacityMsg := some "Google Antigravity servers are temporarily overloaded (503 UNAVAILABLE: no capacity available). Please retry in a moment."
+  let capacityMsg := some "[orb:provider_unavailable] Google Antigravity servers are temporarily overloaded (503 UNAVAILABLE: no capacity available). Please retry in a moment."
   let capacityErr := agEvent (renderCompact (.obj #[("event", .str "result"), ("result", .obj #[
     ("status", .str "ERROR"), ("response", .str ""),
     ("error", .str "Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-medium on the server)")])]))
-  assertEq "503 UNAVAILABLE capacity error surfaces a clear diagnostic instead of 'Antigravity turn failed'" capacityErr.errorMsg? capacityMsg
+  assertEq "503 UNAVAILABLE capacity error surfaces a retryable provider_unavailable diagnostic" capacityErr.errorMsg? capacityMsg
   assertEq "AGY_ERROR 503 line also classifies as capacity error"
     (agEvent "AGY_ERROR: {\"short_error\":\"UNAVAILABLE (code 503): No capacity available\",\"error_code\":503,\"retryable\":true}").errorMsg? capacityMsg
+  -- 5 Dec 2026, ashur turn (50ce5cd8): agy keyringAuth timed out after 10s over AirVPN relay even with a valid token.
+  let authTimeoutMsg := some "[orb:provider_unavailable] Antigravity sign-in timed out while contacting Google (a VPN-routed account needs the node to reach the Core relay). Check its connection in Inference if retries keep failing."
+  let authTimeoutErr := agEvent (renderCompact (.obj #[("event", .str "result"), ("result", .obj #[
+    ("status", .str "ERROR"), ("response", .str ""),
+    ("error", .str "authentication failed or timed out")])]))
+  assertEq "Silent keyringAuth timeout tags [orb:provider_unavailable] for automatic transient retry" authTimeoutErr.errorMsg? authTimeoutMsg
+  let interactiveLoginErr := agEvent "Authentication required. Please visit https://accounts.google.com/o/oauth2/auth?state=test"
+  assertEq "Interactive OAuth sign-in prompt stays permanent (no provider_unavailable retry tag)"
+    interactiveLoginErr.errorMsg?
+    (some "Antigravity needs a native Google sign-in for the account on this machine, or the machine could not reach Google to use it (a VPN-routed account needs the node to reach the Core relay). Check its connection in Inference before retrying.")
   -- Antigravity spool watchdog prevents post-result / post-error / silent zombie hangs (3 Dec 2026).
   assertEq "Watchdog ignores non-antigravity harnesses"
     (OrbBin.ClaudeControl.antigravitySpoolWatchdogDecision "codex" true true 1000000 1000000) none
