@@ -619,6 +619,7 @@ export default function App() {
     });
   });
   const listMisses: Misses = new Map();
+  const vanishedSlugAt = new Map<string, number>();
   let missionRefreshRevision = 0, missionAppliedRevision = 0;
   const [fullMissionVersion, setFullMissionVersion] = createSignal<number>();
   const [projectWindowsVersion, setProjectWindowsVersion] = createSignal<number>();
@@ -677,8 +678,11 @@ export default function App() {
       });
       recordMissions(fresh);
       if (vanished.length) {
+        const nowVanished = Date.now();
         const slugs = [...new Set(vanished.map(m => m.project?.trim()).filter((s): s is string => !!s))];
         for (const slug of slugs) {
+          if (nowVanished - (vanishedSlugAt.get(slug) ?? 0) < 60_000) continue;
+          vanishedSlugAt.set(slug, nowVanished);
           void listProjectMissions(slug, { background: true })
             .then(rows => {
               if (connection !== connectionVersion()) return;

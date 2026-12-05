@@ -21,7 +21,11 @@ static void orb_bin_sig_handler(int sig) { (void)sig; g_term_received = 1; }
 
 LEAN_EXPORT lean_obj_res orb_bin_chmod(b_lean_obj_arg path, uint32_t mode, lean_obj_arg w) {
     (void)w;
-    return lean_io_result_mk_ok(lean_box_uint32(chmod(lean_string_cstr(path), (mode_t)mode) == 0 ? 0u : (uint32_t)errno));
+    const char *p = lean_string_cstr(path);
+    struct stat st;
+    if (stat(p, &st) == 0 && (st.st_mode & 07777) == (mode_t)(mode & 07777))
+        return lean_io_result_mk_ok(lean_box_uint32(0u));
+    return lean_io_result_mk_ok(lean_box_uint32(chmod(p, (mode_t)mode) == 0 ? 0u : (uint32_t)errno));
 }
 
 LEAN_EXPORT lean_obj_res orb_bin_chown_group(b_lean_obj_arg path, b_lean_obj_arg grp_name, lean_obj_arg w) {

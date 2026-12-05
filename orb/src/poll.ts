@@ -4,21 +4,28 @@ import { swallow } from "./log";
  * window becomes visible again. With a null interval, refresh only on window
  * focus or visibility. Returns a stop function. */
 export function pollWhileVisible(run: () => void | Promise<unknown>, ms: number | null, name = "poll"): () => void {
-  let busy = false, stopped = false;
-  const tick = () => {
+  let busy = false, stopped = false, unfocusedSkips = 0;
+  const isUnfocused = () => document.documentElement?.dataset?.windowFocused === "false";
+  const tick = (force = false) => {
     if (stopped || busy || document.visibilityState === "hidden") return;
+    if (!force && ms !== null && isUnfocused()) {
+      if (++unfocusedSkips % 4 !== 0) return;
+    } else {
+      unfocusedSkips = 0;
+    }
     busy = true;
     // A failed refresh must neither overlap nor create an unhandled rejection.
     void Promise.resolve().then(run).catch(swallow(`${name}.run`, { ms: ms ?? 0 })).finally(() => { busy = false; });
   };
-  const timer = ms === null ? undefined : window.setInterval(tick, ms);
-  if (ms === null) window.addEventListener("focus", tick);
-  const onVisible = () => { if (document.visibilityState === "visible") tick(); };
+  const onFocus = () => { unfocusedSkips = 0; tick(true); };
+  const timer = ms === null ? undefined : window.setInterval(() => tick(false), ms);
+  window.addEventListener("focus", onFocus);
+  const onVisible = () => { if (document.visibilityState === "visible") tick(true); };
   document.addEventListener("visibilitychange", onVisible);
   return () => {
     stopped = true;
     if (timer !== undefined) clearInterval(timer);
-    if (ms === null) window.removeEventListener("focus", tick);
+    window.removeEventListener("focus", onFocus);
     document.removeEventListener("visibilitychange", onVisible);
   };
 }
