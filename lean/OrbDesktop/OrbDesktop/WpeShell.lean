@@ -352,7 +352,9 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
         if btn == 0x110 then
           if let some idx := menuHitAt cm winW winH lx ly then
-            if let some item := cm.items[idx]? then runJs app.wv item.js
+            if let some item := cm.items[idx]? then
+              runJs app.wv item.js
+              app.sidebar.modify fun m => if m.multiSelected.isEmpty then m else { m with multiSelected := #[] }
         app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
         damage := full rt
       | .key 0xff1b _ .pressed =>
@@ -399,7 +401,11 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         else
           if let some id := hit then
             if app.pressedHit == some id then
-              if let some a := WpeSidebar.actionFor m id app.canBack app.canForward then
+              let (m', handled) := WpeSidebar.handleModifiedClick m id app.mods
+              app.sidebar.set m'
+              if handled then
+                damage := full rt
+              else if let some a := WpeSidebar.actionFor m' id app.canBack app.canForward then
                 doAction app a
                 damage := full rt
           app := { app with pressedHit := none }
@@ -438,7 +444,14 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       else
         let stopFlags : UInt32 := 1 ||| 4 ||| (if finger then 2 else 0)
         WebView.sendInput app.wv (.scroll 0 0 (wpeMods app.mods) stopFlags)
-    | .key sym mods st => WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
+    | .key sym mods st =>
+      if sym == 0xff1b && st == .pressed then
+        let m ← app.sidebar.get
+        if !m.multiSelected.isEmpty then
+          app.sidebar.set { m with multiSelected := #[] }
+          damage := full rt
+          continue
+      WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
     | .pointerLeave =>
       if app.sidebarHover.isSome then damage := damage.orElse fun _ => some ⟨0, 0, sbWi, (rt.vulkan.height : Int)⟩
       app := { app with grab := none, pressedHit := none, buttons := [], sbScrollRem := 0, sbVel := 0.0, sbCoasting := false, sidebarHover := none }
