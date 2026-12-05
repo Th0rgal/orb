@@ -10,8 +10,9 @@ static guint wpe_button(uint32_t b) {
     }
 }
 
-/* Last pointer position (logical px): wheel events are hit-tested there, as WPEWaylandSeat does. */
+/* Last pointer position (logical px) and held button modifier bits (needed by WPE for drag-select). */
 static double pointer_x, pointer_y;
+static WPEModifiers pointer_buttons;
 
 /* Coalesce high-frequency touchpad scroll events so at most one JS scroll dispatch is in flight
  * at a time; queued deltas accumulate without loss and flush immediately on completion. */
@@ -83,17 +84,25 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
     double x = a / orb_host.scale, y = b / orb_host.scale;
     WPEEvent *e = NULL;
     switch (kind) {
-    case ORB_WV_IN_MOVE:
+    case ORB_WV_IN_MOVE: {
+        double dx = x - pointer_x, dy = y - pointer_y;
         pointer_x = x, pointer_y = y;
-        e = wpe_event_pointer_move_new(WPE_EVENT_POINTER_MOVE, v, WPE_INPUT_SOURCE_MOUSE, t, m, x, y, 0, 0);
+        e = wpe_event_pointer_move_new(WPE_EVENT_POINTER_MOVE, v, WPE_INPUT_SOURCE_MOUSE, t, m | pointer_buttons, x, y, dx, dy);
         break;
+    }
     case ORB_WV_IN_BUTTON: {
         guint btn = wpe_button(c & 0xffff), count = 0; /* WPE wants 0 on release */
         gboolean down = (c & 0x10000) != 0;
+        WPEModifiers bbit = btn == WPE_BUTTON_PRIMARY ? WPE_MODIFIER_POINTER_BUTTON1
+                          : btn == WPE_BUTTON_MIDDLE ? WPE_MODIFIER_POINTER_BUTTON2
+                          : btn == WPE_BUTTON_SECONDARY ? WPE_MODIFIER_POINTER_BUTTON3 : 0;
+        WPEModifiers ev_mods = m | pointer_buttons;
+        if (down) pointer_buttons |= bbit;
+        else pointer_buttons &= ~bbit;
         pointer_x = x, pointer_y = y;
         if (down) count = wpe_view_compute_press_count(v, x, y, btn, t);
         e = wpe_event_pointer_button_new(down ? WPE_EVENT_POINTER_DOWN : WPE_EVENT_POINTER_UP, v,
-                                         WPE_INPUT_SOURCE_MOUSE, t, m, btn, x, y, count);
+                                         WPE_INPUT_SOURCE_MOUSE, t, ev_mods, btn, x, y, count);
         break;
     }
     case ORB_WV_IN_SCROLL:
@@ -113,6 +122,27 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
             if (wpe_keymap_get_entries_for_keyval(km, keyval, &entries, &n) && n > 0) keycode = entries[0].keycode;
             g_free(entries);
         } else wpe_keymap_translate_keyboard_state(km, keycode, m, 0, &keyval, NULL, NULL, NULL);
+        if (b && (m & WPE_MODIFIER_KEYBOARD_CONTROL) && !(m & (WPE_MODIFIER_KEYBOARD_ALT | WPE_MODIFIER_KEYBOARD_META))) {
+            gboolean shift = (m & WPE_MODIFIER_KEYBOARD_SHIFT) != 0;
+            if (!shift && (keyval == 'c' || keyval == 'C')) {
+                webkit_web_view_execute_editing_command(orb_host.web, WEBKIT_EDITING_COMMAND_COPY);
+                return;
+            }
+            if (!shift && (keyval == 'x' || keyval == 'X')) {
+                webkit_web_view_execute_editing_command(orb_host.web, WEBKIT_EDITING_COMMAND_CUT);
+                return;
+            }
+            if (keyval == 'v' || keyval == 'V') {
+                orb_clipboard_sync();
+                webkit_web_view_execute_editing_command(orb_host.web,
+                    shift ? WEBKIT_EDITING_COMMAND_PASTE_AS_PLAIN_TEXT : WEBKIT_EDITING_COMMAND_PASTE);
+                return;
+            }
+            if (!shift && (keyval == 'a' || keyval == 'A')) {
+                webkit_web_view_execute_editing_command(orb_host.web, WEBKIT_EDITING_COMMAND_SELECT_ALL);
+                return;
+            }
+        }
         e = wpe_event_keyboard_new(b ? WPE_EVENT_KEYBOARD_KEY_DOWN : WPE_EVENT_KEYBOARD_KEY_UP, v,
                                    WPE_INPUT_SOURCE_KEYBOARD, t, m, keycode, keyval);
         break;
@@ -121,10 +151,13 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
     case ORB_WV_IN_IME_PREEDIT:
         orb_ime_input(kind, (uint32_t)a, (uint32_t)b, text, len);
         return;
-    case ORB_WV_IN_FOCUS:
+    case ORB_WV_IN_FOCUS: {
+        WPEToplevel *top = wpe_view_get_toplevel(v);
+        if (top) wpe_toplevel_state_changed(top, a ? WPE_TOPLEVEL_STATE_ACTIVE : WPE_TOPLEVEL_STATE_NONE);
         if (a) { orb_clipboard_sync(); wpe_view_focus_in(v); }
-        else wpe_view_focus_out(v);
+        else { pointer_buttons = 0; wpe_view_focus_out(v); }
         return;
+    }
     default:
         return;
     }

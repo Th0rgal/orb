@@ -135,6 +135,7 @@ int orb_shell_configure(WebKitWebView *web, WebKitUserContentManager *ucm) {
     unsetenv("ORB_LOCALD_TOKEN"); /* the page has it now; WebKit's helper processes need not */
     g_signal_connect(web, "decide-policy", G_CALLBACK(on_decide_policy), NULL);
     WebKitSettings *wks = webkit_web_view_get_settings(web);
-    g_object_set(wks, "enable-media-stream", TRUE, "enable-webaudio", TRUE, "media-playback-requires-user-gesture", FALSE, NULL);
+    g_object_set(wks, "enable-media-stream", TRUE, "enable-webaudio", TRUE,
+                 "media-playback-requires-user-gesture", FALSE, "javascript-can-access-clipboard", TRUE, NULL);
     return 0;
 }

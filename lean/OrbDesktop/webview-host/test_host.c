@@ -106,7 +106,7 @@ static const char *page =
     "<!doctype html><html><body style='margin:0;background:#ff0000'>"
     "<div id=box style='position:absolute;left:0;top:0;width:100px;height:100px;background:#0000ff;cursor:pointer'></div>"
     "<input id=t style='position:absolute;left:150px;top:20px;width:100px;height:24px'>"
-    "<span id=txt style='font:16px sans-serif'>hello</span>"
+    "<span id=txt style='position:absolute;left:150px;top:60px;font:16px sans-serif'>hello</span>"
     "<script>const post = m => window.webkit.messageHandlers.orbNative.postMessage(m);"
     "window.__orbReceive = m => post('echo:' + m);"
     "document.getElementById('box').addEventListener('click', e => post('click:' + e.clientX + ',' + e.clientY));"
@@ -187,6 +187,48 @@ int main(int argc, char **argv) {
     check(wait_msg(h, "typed:hello\xe4\xbd\xa0\xe5\xa5\xbd\n", 10), "an IME commit replaces its composition");
     input_text(h, ORB_WV_IN_IME_COMMIT, 3, 0, 0, "");
     check(wait_msg(h, "typed:hello\xe4\xbd\xa0\n", 10), "an IME deletion of 3 bytes removes one character");
+
+    /* Drag-select #txt ("hello") and copy with Ctrl+C, then paste into #t with Ctrl+V. */
+    r = lean_ui_wvh_eval(h, "const _r = document.getElementById('txt').getBoundingClientRect(); "
+                            "Math.round(_r.left) + ',' + Math.round(_r.right) + ',' + Math.round(_r.top + _r.height/2)",
+                         5000, &ok, on_msg, NULL);
+    int tx0 = 0, tx1 = 0, ty = 0;
+    if (r) sscanf(r, "%d,%d,%d", &tx0, &tx1, &ty);
+    free(r);
+    input(h, ORB_WV_IN_MOVE, tx0 + 2, ty, 0);
+    input(h, ORB_WV_IN_BUTTON, tx0 + 2, ty, 0x110 | 0x10000);
+    for (double end = now_s() + 0.05; now_s() < end;) lean_ui_wvh_pump(h, 10, on_msg, NULL), take_any(h);
+    input(h, ORB_WV_IN_MOVE, tx0 + 15, ty, 0);
+    for (double end = now_s() + 0.05; now_s() < end;) lean_ui_wvh_pump(h, 10, on_msg, NULL), take_any(h);
+    input(h, ORB_WV_IN_MOVE, tx1 - 2, ty, 0);
+    for (double end = now_s() + 0.05; now_s() < end;) lean_ui_wvh_pump(h, 10, on_msg, NULL), take_any(h);
+    input(h, ORB_WV_IN_BUTTON, tx1 - 2, ty, 0x110);
+    for (double end = now_s() + 0.1; now_s() < end;) lean_ui_wvh_pump(h, 10, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "window.getSelection().toString()", 5000, &ok, on_msg, NULL);
+    check(ok && r && !strcmp(r, "hello"), "pointer drag selects text");
+    free(r);
+    /* Ctrl+C (keysym 'c' = 0x63 with WPE_MODIFIER_KEYBOARD_CONTROL = 1). */
+    uint32_t c_down[5] = {ORB_WV_IN_KEY, 0x63, 1, ORB_WV_KEY_KEYSYM, 1};
+    uint32_t c_up[5]   = {ORB_WV_IN_KEY, 0x63, 0, ORB_WV_KEY_KEYSYM, 1};
+    lean_ui_wvh_send(h, ORB_WV_INPUT, c_down, sizeof c_down, NULL, 0);
+    lean_ui_wvh_send(h, ORB_WV_INPUT, c_up, sizeof c_up, NULL, 0);
+    for (double end = now_s() + 0.3; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    /* Clear #t, then paste via Ctrl+V and verify exact single paste ("hello"). */
+    r = lean_ui_wvh_eval(h, "document.getElementById('t').value = ''; 'ok'", 5000, &ok, on_msg, NULL);
+    free(r);
+    input(h, ORB_WV_IN_MOVE, 200, 30, 0);
+    input(h, ORB_WV_IN_BUTTON, 200, 30, 0x110 | 0x10000);
+    input(h, ORB_WV_IN_BUTTON, 200, 30, 0x110);
+    for (double end = now_s() + 0.2; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    uint32_t v_down[5] = {ORB_WV_IN_KEY, 0x76, 1, ORB_WV_KEY_KEYSYM, 1};
+    uint32_t v_up[5]   = {ORB_WV_IN_KEY, 0x76, 0, ORB_WV_KEY_KEYSYM, 1};
+    lean_ui_wvh_send(h, ORB_WV_INPUT, v_down, sizeof v_down, NULL, 0);
+    lean_ui_wvh_send(h, ORB_WV_INPUT, v_up, sizeof v_up, NULL, 0);
+    for (double end = now_s() + 0.3; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "document.getElementById('t').value", 5000, &ok, on_msg, NULL);
+    printf("     input after Ctrl+C/Ctrl+V: '%s'\n", r ? r : "(none)");
+    check(ok && r && !strcmp(r, "hello"), "Ctrl+C copies selection and Ctrl+V pastes it once");
+    free(r);
 
     r = lean_ui_wvh_eval(h, "document.body.style.background = '#008000'; 'ok'", 10000, &ok, on_msg, NULL);
     free(r);

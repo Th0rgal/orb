@@ -229,5 +229,8 @@ int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120) {
     g_signal_connect(orb_host.web, "load-changed", G_CALLBACK(on_load), NULL);
     g_signal_connect(orb_host.web, "web-process-terminated", G_CALLBACK(on_crash), NULL);
     orb_view_resize(width, height, scale120);
+    WPEToplevel *top = wpe_view_get_toplevel(orb_host.view);
+    if (top) wpe_toplevel_state_changed(top, WPE_TOPLEVEL_STATE_ACTIVE);
+    wpe_view_focus_in(orb_host.view);
     return 0;
 }
