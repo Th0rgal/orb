@@ -38,7 +38,7 @@
       runHook preBuild
       flags="-std=gnu11 -O2 -Wall -Wextra -Werror -Ic"
       $CC $flags webview-host/host_main.c webview-host/host_view.c webview-host/host_input.c webview-host/host_shell.c webview-host/host_locald.c webview-host/host_ime.c webview-host/host_clipboard.c webview-host/host_theme.c -o orb-webview-host \
-        $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-headless-2.0)
+        $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-headless-2.0) -lm
       $CC $flags webview-host/test_host.c c/lean_ui_webview_ipc.c c/lean_ui_webview_spawn.c -o test-webview-host
       $CC $flags webview-host/test_shell.c c/lean_ui_webview_ipc.c c/lean_ui_webview_spawn.c -o test-webview-shell
       runHook postBuild
