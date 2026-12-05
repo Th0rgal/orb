@@ -252,6 +252,63 @@ int main(int argc, char **argv) {
           "wheel scrolls the page (exact coalesced distance) and fires wheel listeners");
     free(r);
 
+    /* HiDPI (scale 2: 320x200 buffer -> 160x100 logical): verify pointer coordinates land at the
+     * exact logical pixel (not scaled twice!) and left-button drag selects text. */
+    r = lean_ui_wvh_eval(h,
+        "window.scrollTo(0, 0); document.body.innerHTML = '<div id=\"t\" style=\"position:fixed;left:10px;top:40px;font:16px monospace;user-select:text\">HELLO_SELECTION</div>';"
+        "window.__md = ''; addEventListener('mousedown', e => window.__md = Math.round(e.clientX)+','+Math.round(e.clientY), {once:true}); 'ok'",
+        5000, &ok, on_msg, NULL);
+    free(r);
+    for (double end = now_s() + 0.15; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    /* Device (24, 96) at scale 2 -> logical (12, 48), inside #t (left=10, top=40, height~18). */
+    input(h, ORB_WV_IN_MOVE, 24, 96, 0);
+    input(h, ORB_WV_IN_BUTTON, 24, 96, 0x110 | 0x10000);
+    input(h, ORB_WV_IN_MOVE, 180, 96, 0);
+    input(h, ORB_WV_IN_BUTTON, 180, 96, 0x110);
+    for (double end = now_s() + 0.25; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "window.__md + '|' + window.getSelection().toString()", 2000, &ok, on_msg, NULL);
+    printf("     hidpi click+select: %s\n", r ? r : "(null)");
+    check(r && strstr(r, "12,48|") != NULL && strstr(r, "HELLO") != NULL,
+          "scale 2 pointer coordinates match logical px and drag selects text");
+    free(r);
+
+    /* Fractional scale 1.6 (scale120 = 192, e.g. MacBook Air 2560x1664 @ 1.6x): check buffer size,
+     * devicePixelRatio, and click+drag hit coordinates. */
+    uint32_t frac[3] = {320, 200, 192};
+    lean_ui_wvh_send(h, ORB_WV_RESIZE, frac, sizeof frac, NULL, 0);
+    for (double end = now_s() + 0.3; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h,
+        "window.__md2=''; addEventListener('mousedown', e => window.__md2 = Math.round(e.clientX)+','+Math.round(e.clientY), {once:true});"
+        "window.devicePixelRatio + ',' + window.innerWidth + 'x' + window.innerHeight", 5000, &ok, on_msg, NULL);
+    printf("     scale 1.6 metrics: buf=%ux%u dpr/inner=%s\n", fw, fh, r ? r : "(null)");
+    free(r);
+    /* Device (20, 77) at scale 1.6 -> logical (12.5, 48.1), inside #t (left=10, top=40). */
+    input(h, ORB_WV_IN_MOVE, 20, 77, 0);
+    input(h, ORB_WV_IN_BUTTON, 20, 77, 0x110 | 0x10000);
+    input(h, ORB_WV_IN_MOVE, 160, 77, 0);
+    input(h, ORB_WV_IN_BUTTON, 160, 77, 0x110);
+    for (double end = now_s() + 0.25; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "window.__md2 + '|' + window.getSelection().toString()", 2000, &ok, on_msg, NULL);
+    printf("     scale 1.6 click+select: %s\n", r ? r : "(null)");
+    check(r && strstr(r, "12,48|") != NULL && strstr(r, "HELLO") != NULL,
+          "scale 1.6 pointer coordinates match logical px and drag selects text");
+    free(r);
+
+    /* Multi-frame touchpad gesture (3 ticks spaced 12 ms apart) engages kinetic coasting. */
+    r = lean_ui_wvh_eval(h, "document.body.style.height = '4000px'; window.scrollTo(0, 0); 'ok'", 5000, &ok, on_msg, NULL);
+    free(r);
+    input(h, ORB_WV_IN_MOVE, 80, 60, 0);
+    for (int i = 0; i < 3; i++) {
+        input(h, ORB_WV_IN_SCROLL, 0, 48, 0); /* 30 logical px at scale 1.6 -> raw sum = 90 px */
+        for (double end = now_s() + 0.014; now_s() < end;) lean_ui_wvh_pump(h, 5, on_msg, NULL), take_any(h);
+    }
+    for (double end = now_s() + 0.35; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "String(Math.round(scrollY))", 2000, &ok, on_msg, NULL);
+    int ksy = r ? atoi(r) : 0;
+    printf("     kinetic scrollY after 90px gesture: %d\n", ksy);
+    check(ksy > 110, "multi-frame touchpad scroll coasts smoothly with kinetic momentum");
+    free(r);
+
     if (argc > 1 && rgba) {
         FILE *f = fopen(argv[1], "wb");
         if (f) {
