@@ -526,8 +526,8 @@ export function startLocalQueueWorker(){
    const pre=await localOriginSyncFlags(row.mission);
    // An empty answer can still have journaled tool calls or an error.
    if(!trimmed&&!pre.localOnly)await flushClientLink(row.mission);
-   if(trimmed&&trimmed!==row.lastSyncedText){
-    await syncCoreOrSettleLocalOrigin(row.mission,()=>deliverAssistantText(row.mission,row.result!.text,row.receipt,row.resultId));
+   if((trimmed||row.result.activities?.length)&&trimmed!==row.lastSyncedText){
+    await syncCoreOrSettleLocalOrigin(row.mission,()=>deliverAssistantText(row.mission,row.result!.text,row.receipt,row.resultId,row.result!.activities));
     row.lastSyncedText=trimmed;
     await update(key,row.id,stored=>{stored.lastSyncedText=trimmed;});
    }
