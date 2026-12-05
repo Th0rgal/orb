@@ -19,7 +19,7 @@ inductive BackendKind where
 inductive InputEvent where
   | pointerMove (x y : Int32) (mods : UInt32 := 0)
   | pointerButton (x y : Int32) (button : UInt32) (pressed : Bool) (mods : UInt32 := 0)
-  | scroll (dx dy : Int32) (mods : UInt32 := 0)
+  | scroll (dx dy : Int32) (mods : UInt32 := 0) (flags : UInt32 := 0)
   | key (evdevCode : UInt32) (pressed : Bool) (mods : UInt32 := 0)
   /-- An XKB keysym, as LeanUI's Wayland seat reports keys; the host finds its physical key. -/
   | keysym (sym : UInt32) (pressed : Bool) (mods : UInt32 := 0)
@@ -98,7 +98,7 @@ def sendInput (h : Handle) (ev : InputEvent) : IO Unit :=
   | .pointerMove x y mods => LeanUI.FFI.wvSendInput h.raw 0 x y 0 mods ""
   | .pointerButton x y btn pressed mods =>
       LeanUI.FFI.wvSendInput h.raw 1 x y (btn ||| (if pressed then 0x10000 else 0)) mods ""
-  | .scroll dx dy mods => LeanUI.FFI.wvSendInput h.raw 2 dx dy 0 mods ""
+  | .scroll dx dy mods flags => LeanUI.FFI.wvSendInput h.raw 2 dx dy flags mods ""
   | .key code pressed mods =>
       LeanUI.FFI.wvSendInput h.raw 3 (Int32.ofNat code.toNat) (if pressed then 1 else 0) 0 mods ""
   | .keysym sym pressed mods =>

@@ -538,6 +538,8 @@ structure WaylandClient where
   appliedCursor : Option UInt32 := none
   pointerXSub : Int := 0
   pointerYSub : Int := 0
+  /-- Last `wl_pointer.axis_source` (`0` wheel, `1` finger, `2` continuous, `3` wheel_tilt); defaults to finger. -/
+  axisSource : UInt32 := 1
   pendingW : Nat := 1470
   pendingH : Nat := 923
   scale120 : Nat := 120
@@ -915,6 +917,11 @@ def stepWireEvent (c : WaylandClient) (ev : WlWireEvent) : IO (WaylandClient × 
         let (dx, dy) := if axis == 0 then (0, d) else (d, 0)
         out := out.push (.time ms)
         out := out.push (.scroll st.pointerXSub st.pointerYSub dx dy)
+    else if ev.opcode == 6 then
+      if let some (WlWireArg.uint src) := ev.arg? 0 then
+        st := { st with axisSource := src }
+    else if ev.opcode == 7 then
+      out := out.push (.scrollStop (st.axisSource == 1 || st.axisSource == 2))
   else if ev.tag == tagKeyboard then
     if ev.opcode == 0 then
       if let (some (WlWireArg.fd fd), some (WlWireArg.uint sz)) := (ev.arg? 1, ev.arg? 2) then

@@ -115,10 +115,11 @@ structure App where
   sidebarVisible : Bool := true
   /-- Cursor shape (`wp_cursor_shape_device_v1`) over the native sidebar or palette (`none` over the web pane). -/
   chromeCursor : Option UInt32 := none
-  /-- Fractional scroll remainders so slow touchpad ticks are never truncated to zero:
-      `webScrollRem` in `1 / (64 * 120)` device px; `sbScrollRem` in `1 / 64` logical px. -/
-  webScrollRem : Int × Int := (0, 0)
+  /-- Fractional scroll remainder for the native sidebar (in `1/64` logical px) and kinetic inertia state. -/
   sbScrollRem : Int := 0
+  sbVel : Float := 0.0
+  sbLastMs : Nat := 0
+  sbCoasting : Bool := false
   /-- Currently hovered sidebar hit id (for row/button hover highlights & hover `+` icon). -/
   sidebarHover : Option Nat := none
   /-- Last rendered spinner phase (0..55 in steps of 5, ~12 fps) so running icons animate smoothly. -/
@@ -184,7 +185,7 @@ def chromeCursorAt (pal : WpePalette.Model) (sb : WpeSidebar.Model) (sc : Nat)
 
 def onEvent (_rt : RuntimeState App) (app : App) (ev : Event) : App × Damage :=
   match ev with
-  | .pointerMove .. | .pointerButton .. | .scroll .. | .key .. | .windowFocus _ | .imeBatch .. | .preedit ..
+  | .pointerMove .. | .pointerButton .. | .scroll .. | .scrollStop _ | .key .. | .windowFocus _ | .imeBatch .. | .preedit ..
   | .pointerLeave | .text _ =>
     ({ app with pending := app.pending.push ev }, none)
   | _ => (app, none)
@@ -267,18 +268,14 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     WebView.resize app.wv size.1.toUInt32 size.2.1.toUInt32 size.2.2.toUInt32
     app := { app with sentSize := size }
   let sbWi : Int := sbW
+  let isFingerScroll : Bool := rt.wayland.axisSource == 1 || rt.wayland.axisSource == 2
+  let scrollFlags : UInt32 := 1 ||| (if isFingerScroll then 2 else 0)
   let mut pendingWebScroll : Int × Int := (0, 0)
   let flushWebScroll := fun (app : App) (s : Int × Int) => do
     if s.1 == 0 && s.2 == 0 then return app
-    let denom : Int := 64 * 120
-    let accX := app.webScrollRem.1 + s.1 * (sc : Int)
-    let accY := app.webScrollRem.2 + s.2 * (sc : Int)
-    let stepX := accX / denom
-    let stepY := accY / denom
-    let app' := { app with webScrollRem := (accX - stepX * denom, accY - stepY * denom) }
-    if stepX != 0 || stepY != 0 then
-      WebView.sendInput app'.wv (.scroll (Int32.ofInt stepX) (Int32.ofInt stepY) (wpeMods app'.mods))
-    return app'
+    -- Send exact 1/64 logical px (ORB_WV_SCROLL_SUBPX = 1) with finger/wheel source flag (2).
+    WebView.sendInput app.wv (.scroll (Int32.ofInt s.1) (Int32.ofInt s.2) (wpeMods app.mods) scrollFlags)
+    return app
   for ev in app.pending do
     if !match ev with | .scroll .. => true | _ => false then
       app ← flushWebScroll app pendingWebScroll
@@ -378,6 +375,8 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       let toSidebar := app.grab.getD (dx < sbWi)
       let buttons := if down then btn :: app.buttons.erase btn else app.buttons.erase btn
       app := { app with buttons, grab := if buttons.isEmpty then none else some toSidebar }
+      if toSidebar && down then
+        app := { app with sbCoasting := false, sbVel := 0.0 }
       if toSidebar && btn == 0x111 && down then
         let m ← app.sidebar.get
         let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
@@ -408,10 +407,19 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         WebView.sendInput app.wv (.pointerButton (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) btn.toUInt32 down (wpeMods app.mods))
     | .scroll _ _ dx dy =>
       if app.pointer.1 < sbWi then
-        -- Roster scroll in logical px with sub-pixel remainder, clamped to the limit the renderer reported.
+        -- Roster scroll in logical px with sub-pixel remainder and velocity tracking for kinetic inertia.
+        let nowMs ← IO.monoMsNow
+        let dtMs : Float := if app.sbLastMs > 0 && nowMs > app.sbLastMs then Float.ofNat (nowMs - app.sbLastMs) else 16.0
+        let dyPx : Float := Float.ofInt dy / 64.0
+        let nextVel : Float :=
+          if isFingerScroll && dtMs >= 4.0 && dtMs <= 120.0 then
+            let v := max (-6.0) (min 6.0 (dyPx / dtMs))
+            if app.sbLastMs > 0 && nowMs - app.sbLastMs <= 120 then app.sbVel * 0.45 + v * 0.55 else v
+          else if dtMs > 120.0 || !isFingerScroll then 0.0
+          else app.sbVel
         let acc := app.sbScrollRem + dy
         let step := acc / 64
-        app := { app with sbScrollRem := acc - step * 64 }
+        app := { app with sbScrollRem := acc - step * 64, sbVel := nextVel, sbLastMs := nowMs, sbCoasting := false }
         if step != 0 then
           app.sidebar.modify fun m =>
             let next : Int := (m.scroll : Int) + step
@@ -419,10 +427,21 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
           damage := full rt
       else
         pendingWebScroll := (pendingWebScroll.1 + dx, pendingWebScroll.2 + dy)
+    | .scrollStop finger =>
+      if app.pointer.1 < sbWi then
+        let nowMs ← IO.monoMsNow
+        let fresh := app.sbLastMs > 0 && nowMs - app.sbLastMs <= 60
+        if finger && fresh && Float.abs app.sbVel >= 0.06 then
+          app := { app with sbCoasting := true, sbLastMs := nowMs }
+        else
+          app := { app with sbCoasting := false, sbVel := 0.0 }
+      else
+        let stopFlags : UInt32 := 1 ||| 4 ||| (if finger then 2 else 0)
+        WebView.sendInput app.wv (.scroll 0 0 (wpeMods app.mods) stopFlags)
     | .key sym mods st => WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
     | .pointerLeave =>
       if app.sidebarHover.isSome then damage := damage.orElse fun _ => some ⟨0, 0, sbWi, (rt.vulkan.height : Int)⟩
-      app := { app with grab := none, pressedHit := none, buttons := [], webScrollRem := (0, 0), sbScrollRem := 0, sidebarHover := none }
+      app := { app with grab := none, pressedHit := none, buttons := [], sbScrollRem := 0, sbVel := 0.0, sbCoasting := false, sidebarHover := none }
     | .text _ => pure ()  -- the page types from its key events
     | .windowFocus f =>
       if !f then app := { app with mods := 0, buttons := [], grab := none }  -- releases are lost unfocused
@@ -434,6 +453,29 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     | _ => pure ()
   app ← flushWebScroll app pendingWebScroll
   app := { app with pending := #[] }
+  -- Advance native sidebar kinetic inertia at display refresh rate.
+  if app.sbCoasting then
+    let nowMs ← IO.monoMsNow
+    let dtMs : Float := if app.sbLastMs > 0 && nowMs > app.sbLastMs then min 64.0 (Float.ofNat (nowMs - app.sbLastMs)) else 16.0
+    if dtMs > 0.0 then
+      let decay := Float.exp (-dtMs / 340.0)
+      let stepSub : Int := (app.sbVel * dtMs * 64.0).toInt64.toInt
+      let nextVel := app.sbVel * decay
+      let acc := app.sbScrollRem + stepSub
+      let step := acc / 64
+      if Float.abs nextVel < 0.015 then
+        app := { app with sbCoasting := false, sbVel := 0.0, sbScrollRem := 0, sbLastMs := nowMs }
+      else
+        app := { app with sbVel := nextVel, sbScrollRem := acc - step * 64, sbLastMs := nowMs }
+      if step != 0 then
+        let moved ← app.sidebar.modifyGet fun m =>
+          let next : Int := (m.scroll : Int) + step
+          let clamped := (max 0 (min next (m.limit : Int))).toNat
+          (clamped != m.scroll, { m with scroll := clamped })
+        if moved then
+          damage := damage.orElse fun _ => some ⟨0, 0, sbWi, (rt.vulkan.height : Int)⟩
+        else
+          app := { app with sbCoasting := false, sbVel := 0.0, sbScrollRem := 0 }
   -- The palette's search field owns text input while it is open (logical pixels, from its card).
   let palNow ← app.palette.get
   let toLogical (r : Rect) : Rect := ⟨r.x * 120 / (sc : Int) + 16, r.y * 120 / (sc : Int) + 12, 1, 20⟩
@@ -592,7 +634,7 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
     let rt ← try
         runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) pollFrame
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
-          (animationVisible := fun rt => rt.app.running)
+          (animationVisible := fun rt => rt.app.running || rt.app.sbCoasting)
           (cursorShape := cursorAt)
           (imeSessionKey := fun app => if app.paletteCaret.isSome then "palette" else toString app.imeSession)
           (externalTextFocus := fun app => app.paletteCaret.orElse fun _ =>

@@ -43,6 +43,11 @@ int orb_locald_start(void);
 void orb_locald_stop(void);
 
 /* host_input.c */
+enum {
+    ORB_WV_SCROLL_SUBPX  = 1, /* ORB_WV_IN_SCROLL c flag: a, b are 1/64 logical px (else device px) */
+    ORB_WV_SCROLL_FINGER = 2, /* touchpad / continuous source (eligible for kinetic inertia) */
+    ORB_WV_SCROLL_STOP   = 4  /* wl_pointer.axis_stop: fingers lifted, engage coast immediately */
+};
 void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mods, const char *text, size_t len);
 
 /* host_ime.c: text-input-v3 batches from LeanUI as the web view's input method context */
