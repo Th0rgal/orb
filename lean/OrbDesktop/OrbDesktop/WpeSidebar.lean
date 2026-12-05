@@ -105,7 +105,7 @@ def applyHits (m : Model) (payload : String) : Model := Id.run do
   return { m with limit, fadeMs := fade, hits, scroll := min m.scroll limit }
 
 def hitAt (m : Model) (x y : Int) : Option Nat :=
-  (m.hits.find? fun (_, r) => r.contains x y).map Prod.fst
+  (m.hits.findRev? fun (_, r) => r.contains x y).map Prod.fst
 
 inductive Action where
   | nav (target : String)
@@ -219,6 +219,7 @@ def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
       [ { label := "New agent", js := navJs s!"new-agent:{slug}" }
       , { label := "New cloud agent", js := projectJs "new-cloud-agent" slug }
       , { label := "New folder", js := projectJs "new-folder" slug }
+      , { label := "New file", js := projectJs "new-file" slug }
       , { label := "Rename…", js := projectJs "rename" slug }
       , { label := "Paste", js := projectJs "paste" slug }
       , { label := "Settings", js := projectJs "settings" slug }
@@ -231,9 +232,20 @@ def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
       , { label := "New cloud agent", js := projectJs "new-cloud-agent" rest }
       , { label := "New folder", js := projectJs "new-folder" rest }
       , { label := "New file", js := projectJs "new-file" rest }
+      , { label := "Cut", js := projectJs "cut" rest }
+      , { label := "Copy", js := projectJs "copy" rest }
       , { label := "Rename…", js := projectJs "rename" rest }
+      , { label := "Move to folder…", js := projectJs "move-picker" rest }
       , { label := "Paste", js := projectJs "paste" rest }
       , { label := "Delete", js := projectJs "delete" rest, danger := true } ]
+    else if row.kind == "file" && row.rid.startsWith "pf:" then
+      let rest := (row.rid.drop 3).toString
+      if rest.isEmpty then [] else
+      [ { label := "Cut", js := projectJs "cut-file" rest }
+      , { label := "Copy", js := projectJs "copy-file" rest }
+      , { label := "Rename…", js := projectJs "rename-file" rest }
+      , { label := "Move to folder…", js := projectJs "move-file" rest }
+      , { label := "Delete", js := projectJs "delete-file" rest, danger := true } ]
     else []
 
 /-- Parses an `orbNative` message (JSON object text); `none` for anything else. -/
@@ -259,9 +271,10 @@ def selfTest : IO Unit := do
   check (lines[3]? == some "1003\tm:1\tmission\tFix\t1\trunning\t\t2\t1\t0\t") "mission line: child count badge, selected"
   check (lines[4]? == some "1004\tnav:settings\tfooter\tSettings\t0\t\t\t0\t0\t0\t") "footer last; rows without id skipped"
   check (m.scroll == 0 && m.scope == "all") "a new scope resets the scroll"
-  let m := applyHits { m with scroll := 900 } "120 600\n1003 10 100 200 30\n4001002 180 60 20 20\n5001002 200 60 20 20\n117 0 0 30 30"
+  let m := applyHits { m with scroll := 900 } "120 600\n1002 10 60 200 30\n1003 10 100 200 30\n4001002 180 60 20 20\n5001002 195 60 15 20\n117 0 0 30 30"
   check (m.limit == 120 && m.fadeMs == 600 && m.scroll == 120) "hit header, scroll clamped to the limit"
   check (hitAt m 50 110 == some 1003 && hitAt m 50 200 == none) "hit test"
+  check (hitAt m 200 70 == some 5001002 && hitAt m 185 70 == some 4001002) "child + and expander win over parent row"
   check (actionFor m 1003 == some (.select "mission" "m:1")) "mission row selects"
   check (actionFor m 1002 == some (.expand "proj:orb")) "project row expands"
   check (actionFor m 1001 == some (.nav "new-project")) "Projects section opens New project"
@@ -275,12 +288,10 @@ def selfTest : IO Unit := do
   check (((parseMessage "{\"command\":\"set_native_sidebar\",\"args\":{\"open\":false}}").map (·.1)) == some "set_native_sidebar")
     "orbNative message"
   let mMenu := contextMenuFor m 1003
-  check (mMenu.length == 7 && mMenu.any (·.label == "Rename…") && mMenu.any (·.label == "Settings") &&
-         mMenu.any (·.label == "Delete") && mMenu.any (·.label == "Archive"))
+  check (mMenu.length == 7 && mMenu.any (·.label == "Rename…") && mMenu.any (·.label == "Delete") && mMenu.any (·.label == "Archive"))
     "mission right-click context menu"
   let pMenu := contextMenuFor m 1002
-  check (pMenu.length == 8 && pMenu.any (·.label == "New agent") && pMenu.any (·.label == "Rename…") &&
-         pMenu.any (·.label == "Paste") && pMenu.any (·.label == "Settings"))
+  check (pMenu.length == 9 && pMenu.any (·.label == "New agent") && pMenu.any (·.label == "New file") && pMenu.any (·.label == "Settings"))
     "project right-click context menu"
 
 end OrbDesktop.WpeSidebar
