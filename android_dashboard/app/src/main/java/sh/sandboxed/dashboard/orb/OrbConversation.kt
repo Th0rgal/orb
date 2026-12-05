@@ -2534,11 +2534,14 @@ fun OrbConversationPage(
         }
     }
 
-    // Spark dictation (iOS OrbDictation): record 16 kHz WAV, transcribe on Core,
-    // and fall back to the system recognizer if recording or transcription fails.
+    // Spark + ElevenLabs Scribe v2 Realtime dictation: stream live words into the capsule
+    // and composer as you speak, archive WAV to Spark in the background, and fall back to
+    // batch / system recognizer if realtime is unavailable.
     remember(context) { OrbDictationSettings.init(context); OrbBtwSettings.init(context); true }
     val sparkRecorder = remember { OrbSparkRecorder() }
     var dictationElapsed by remember { mutableIntStateOf(0) }
+    var dictationBaseDraft by remember(missionId) { mutableStateOf("") }
+    var dictationLiveTranscript by remember(missionId) { mutableStateOf("") }
 
     fun appendTranscript(spoken: String) {
         inputText = if (inputText.trim().isEmpty()) spoken else "${inputText.trimEnd()} $spoken"
@@ -2550,6 +2553,7 @@ fun OrbConversationPage(
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, OrbDictationSettings.resolve())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Microphone")
         }
         runCatching {
@@ -2578,13 +2582,42 @@ fun OrbConversationPage(
                     errorMessage = message?.takeIf { it.isNotEmpty() }
                 }
             },
+            openRealtime = { lang, onReady, onPartial, onCommitted, onFailed ->
+                val tok = OrbElevenLabsRealtimeClient.fetchRealtimeToken(core) ?: return@OrbSparkDictationSessionCoordinator null
+                OrbElevenLabsRealtimeClient.openSocket(
+                    token = tok,
+                    language = lang,
+                    onReady = onReady,
+                    onPartial = onPartial,
+                    onCommitted = onCommitted,
+                    onFailed = onFailed
+                )
+            },
+            archiveRealtime = { wav, lang, transcript ->
+                OrbElevenLabsRealtimeClient.archiveToSpark(core, wav, lang, transcript)
+            },
+            onLiveTranscriptChange = { live ->
+                if (missionId == composerDraftStore.activeMissionId) {
+                    dictationLiveTranscript = live
+                    if (live.isNotEmpty()) {
+                        inputText = OrbRealtimeTranscriptAccumulator.composeDraft(dictationBaseDraft, live)
+                    }
+                }
+            },
+            onCancelRestoreDraft = {
+                if (missionId == composerDraftStore.activeMissionId) {
+                    inputText = dictationBaseDraft
+                }
+            },
         )
     }
 
     var permissionTargetMissionId by remember { mutableStateOf(missionId) }
 
     fun startSparkRecording() {
-        if (sparkDictation.startRecording()) {
+        dictationBaseDraft = inputText
+        dictationLiveTranscript = ""
+        if (sparkDictation.startRecording(scope, OrbDictationSettings.resolve())) {
             dictationElapsed = 0
         }
     }
@@ -3234,10 +3267,17 @@ fun OrbConversationPage(
             onRemoveQueued = { id -> removeQueued(id) },
             dictationPhase = mState.dictationPhase,
             dictationElapsed = dictationElapsed,
+            dictationLiveTranscript = dictationLiveTranscript,
             onCancelDictation = { sparkDictation.cancel() },
             onFinishDictation = {
                 if (mState.dictationPhase == OrbAndroidDictationPhase.Recording) finishSparkRecording()
                 else if (mState.dictationPhase != OrbAndroidDictationPhase.Transcribing) sparkDictation.cancel()
+            },
+            onSendDictationNow = {
+                if (mState.dictationPhase == OrbAndroidDictationPhase.Recording) {
+                    finishSparkRecording()
+                    if (inputText.trim().isNotEmpty()) sendTurn()
+                }
             },
             onLaunchSpeech = { launchSpeech() },
             pendingAttachments = pendingAttachments,
@@ -4919,8 +4959,10 @@ private fun OrbConversationComposerArea(
     onRemoveQueued: (String) -> Unit,
     dictationPhase: OrbAndroidDictationPhase,
     dictationElapsed: Int,
+    dictationLiveTranscript: String = "",
     onCancelDictation: () -> Unit,
     onFinishDictation: () -> Unit,
+    onSendDictationNow: (() -> Unit)? = null,
     onLaunchSpeech: () -> Unit,
     pendingAttachments: MutableList<OrbPendingAttachment>,
     onLaunchPhotoPicker: () -> Unit,
@@ -5079,8 +5121,10 @@ private fun OrbConversationComposerArea(
             OrbAndroidDictationCapsule(
                 phase = dictationPhase,
                 elapsedSeconds = dictationElapsed,
+                liveTranscript = dictationLiveTranscript,
                 onCancel = onCancelDictation,
                 onFinish = onFinishDictation,
+                onSendNow = onSendDictationNow,
                 onRetry = onLaunchSpeech
             )
         } else {

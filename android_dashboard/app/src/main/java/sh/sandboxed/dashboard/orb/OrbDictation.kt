@@ -16,12 +16,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -220,7 +227,7 @@ class OrbSparkRecorder(
         return true
     }
 
-    fun start(): Boolean {
+    fun start(onPcmChunk: ((ByteArray) -> Unit)? = null): Boolean {
         val (previous, myGen) = synchronized(stateLock) {
             val prev = activeSession
             activeSession = null
@@ -260,17 +267,22 @@ class OrbSparkRecorder(
                         val n = runCatching { source.read(buf, 0, buf.size) }.getOrDefault(-1)
                         if (!running.get() || generationCounter.get() != myGen) break
                         if (n > 0) {
+                            var written = 0
                             synchronized(pcmBuffer) {
                                 if (!running.get() || generationCounter.get() != myGen || session.completed.get()) return@synchronized
                                 val room = limit - pcmBuffer.size()
                                 if (room <= 0) {
                                     running.set(false)
                                 } else {
-                                    pcmBuffer.write(buf, 0, minOf(n, room))
+                                    written = minOf(n, room)
+                                    pcmBuffer.write(buf, 0, written)
                                     if (pcmBuffer.size() >= limit) {
                                         running.set(false)
                                     }
                                 }
+                            }
+                            if (written > 0 && onPcmChunk != null) {
+                                runCatching { onPcmChunk(buf.copyOf(written)) }
                             }
                         } else if (n < 0) {
                             running.set(false)
@@ -427,6 +439,161 @@ class OrbComposerDraftStore(initialMissionId: String? = null) {
     }
 }
 
+interface OrbRealtimeStreamHandle {
+    fun sendPcm(pcm: ByteArray, commit: Boolean = false): Boolean
+    fun close()
+}
+
+/** Pure-Kotlin accumulator for ElevenLabs Scribe v2 Realtime partial + committed transcripts. */
+class OrbRealtimeTranscriptAccumulator {
+    private val committed = mutableListOf<String>()
+    private var partial: String = ""
+
+    @Synchronized fun reset() {
+        committed.clear()
+        partial = ""
+    }
+
+    @Synchronized fun onPartial(text: String): String {
+        partial = text.trim()
+        return fullText()
+    }
+
+    @Synchronized fun onCommitted(text: String): String {
+        val clean = text.trim()
+        if (clean.isNotEmpty()) committed.add(clean)
+        partial = ""
+        return fullText()
+    }
+
+    @Synchronized fun fullText(): String {
+        val parts = mutableListOf<String>()
+        parts.addAll(committed)
+        if (partial.isNotEmpty()) parts.add(partial)
+        return parts.joinToString(" ").trim()
+    }
+
+    companion object {
+        fun composeDraft(baseDraft: String, liveTranscript: String): String {
+            val live = liveTranscript.trim()
+            if (live.isEmpty()) return baseDraft
+            return if (baseDraft.trim().isEmpty()) live else "${baseDraft.trimEnd()} $live"
+        }
+    }
+}
+
+object OrbElevenLabsRealtimeClient {
+    private val wsClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val ERROR_TYPES = setOf(
+        "error", "auth_error", "quota_exceeded", "rate_limited",
+        "input_error", "transcriber_error", "queue_overflow",
+        "session_time_limit_exceeded", "chunk_size_exceeded"
+    )
+
+    suspend fun fetchRealtimeToken(core: OrbCore): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(core.makeURL("/api/voice/realtime-token"))
+                .post(ByteArray(0).toRequestBody("application/json".toMediaType()))
+                .header("Accept", "application/json")
+                .apply { core.token?.trim()?.takeIf { it.isNotEmpty() }?.let { header("Authorization", "Bearer $it") } }
+                .build()
+            core.httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val bytes = resp.body?.bytes() ?: return@runCatching null
+                val dict = OrbJSON.dict(OrbJSON.parse(bytes))
+                OrbJSON.str(dict, "token")?.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+    }
+
+    suspend fun archiveToSpark(core: OrbCore, wav: ByteArray, language: String, transcript: String) = withContext(Dispatchers.IO) {
+        if (wav.isEmpty() || wav.size > OrbSparkRecorder.MAX_BYTES) return@withContext
+        runCatching {
+            val trimmed = transcript.trim().take(1800)
+            val path = "/api/voice/archive?language=${core.encodeComponent(language)}&transcript=${core.encodeComponent(trimmed)}"
+            val req = Request.Builder()
+                .url(core.makeURL(path))
+                .post(wav.toRequestBody("audio/wav".toMediaType()))
+                .header("Accept", "application/json")
+                .apply { core.token?.trim()?.takeIf { it.isNotEmpty() }?.let { header("Authorization", "Bearer $it") } }
+                .build()
+            core.httpClient.newCall(req).execute().close()
+        }
+    }
+
+    fun openSocket(
+        token: String,
+        language: String,
+        onReady: () -> Unit,
+        onPartial: (String) -> Unit,
+        onCommitted: (String) -> Unit,
+        onFailed: (String) -> Unit,
+    ): OrbRealtimeStreamHandle {
+        val builder = "https://api.elevenlabs.io/v1/speech-to-text/realtime".toHttpUrl().newBuilder()
+            .addQueryParameter("model_id", "scribe_v2_realtime")
+            .addQueryParameter("audio_format", "pcm_${OrbSparkRecorder.SAMPLE_RATE}")
+            .addQueryParameter("token", token)
+            .addQueryParameter("commit_strategy", "vad")
+            .addQueryParameter("vad_silence_threshold_secs", "1.2")
+        val cleanLang = language.trim().substringBefore('-').substringBefore('_').lowercase()
+        if (cleanLang.isNotEmpty() && cleanLang != "auto") {
+            builder.addQueryParameter("language_code", cleanLang)
+        }
+        val req = Request.Builder().url(builder.build()).build()
+        val ws = wsClient.newWebSocket(req, object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val root = runCatching { JSONObject(text) }.getOrNull() ?: return
+                val msgType = root.optString("message_type")
+                when (msgType) {
+                    "session_started" -> onReady()
+                    "partial_transcript" -> onPartial(root.optString("text").trim())
+                    "committed_transcript", "committed_transcript_with_timestamps" ->
+                        onCommitted(root.optString("text").trim())
+                    else -> {
+                        if (msgType in ERROR_TYPES || root.has("error")) {
+                            val errMsg = root.optString("error").ifBlank { root.optString("message", msgType) }
+                            if (msgType != "insufficient_audio_activity" && msgType != "commit_throttled") {
+                                onFailed("$msgType: $errMsg")
+                            }
+                        }
+                    }
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, null)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                onFailed(t.message ?: t.javaClass.simpleName)
+            }
+        })
+        return object : OrbRealtimeStreamHandle {
+            override fun sendPcm(pcm: ByteArray, commit: Boolean): Boolean {
+                val frame = JSONObject()
+                    .put("message_type", "input_audio_chunk")
+                    .put("sample_rate", OrbSparkRecorder.SAMPLE_RATE)
+                    .put("audio_base_64", Base64.getEncoder().encodeToString(pcm))
+                if (commit) frame.put("commit", true)
+                return ws.send(frame.toString())
+            }
+
+            override fun close() {
+                runCatching { ws.close(1000, "done") }
+                runCatching { ws.cancel() }
+            }
+        }
+    }
+}
+
 class OrbSparkDictationSessionCoordinator(
     val recorder: OrbSparkRecorder = OrbSparkRecorder(),
     private val isSparkAvailable: () -> Boolean = { true },
@@ -435,14 +602,33 @@ class OrbSparkDictationSessionCoordinator(
     private val onAppendTranscript: (String) -> Unit,
     private val onFallbackSystemSpeech: () -> Unit,
     private val onError: (String?) -> Unit = {},
+    private val openRealtime: (suspend (
+        language: String,
+        onReady: () -> Unit,
+        onPartial: (String) -> Unit,
+        onCommitted: (String) -> Unit,
+        onFailed: (String) -> Unit
+    ) -> OrbRealtimeStreamHandle?)? = null,
+    private val archiveRealtime: (suspend (wav: ByteArray, language: String, transcript: String) -> Unit)? = null,
+    private val onLiveTranscriptChange: ((String) -> Unit)? = null,
+    private val onCancelRestoreDraft: (() -> Unit)? = null,
 ) {
     companion object {
         const val MIC_FAILURE_MESSAGE = "Could not start the microphone. Please try again."
+        private const val MAX_PRECONNECT_BYTES = 64 * 1024
     }
 
     private val coordinatorLock = Any()
     private val coordinatorGeneration = AtomicLong(0L)
     private val transcribeJobRef = AtomicReference<Job?>(null)
+    private val realtimeConnectJobRef = AtomicReference<Job?>(null)
+    private val realtimeHandleRef = AtomicReference<OrbRealtimeStreamHandle?>(null)
+    private val realtimeReady = AtomicBoolean(false)
+    private val preConnectLock = Any()
+    private val preConnectChunks = mutableListOf<ByteArray>()
+    private var preConnectBytes = 0
+    private val accumulator = OrbRealtimeTranscriptAccumulator()
+    @Volatile private var activeLanguage: String = "en"
 
     val currentCoordinatorGeneration: Long
         get() = coordinatorGeneration.get()
@@ -455,6 +641,16 @@ class OrbSparkDictationSessionCoordinator(
 
     fun cancelActiveTranscription() {
         transcribeJobRef.getAndSet(null)?.cancel()
+    }
+
+    private fun teardownRealtime() {
+        realtimeConnectJobRef.getAndSet(null)?.cancel()
+        realtimeReady.set(false)
+        realtimeHandleRef.getAndSet(null)?.close()
+        synchronized(preConnectLock) {
+            preConnectChunks.clear()
+            preConnectBytes = 0
+        }
     }
 
     private fun runIfSessionCurrent(recorderGeneration: Long, sessionGeneration: Long, block: () -> Unit): Boolean {
@@ -470,11 +666,15 @@ class OrbSparkDictationSessionCoordinator(
         }
     }
 
-    fun startRecording(): Boolean {
+    fun startRecording(scope: CoroutineScope? = null, language: String = OrbDictationSettings.resolve()): Boolean {
         val mySessionGen = synchronized(coordinatorLock) {
             coordinatorGeneration.incrementAndGet()
         }
         cancelActiveTranscription()
+        teardownRealtime()
+        accumulator.reset()
+        activeLanguage = language
+        onLiveTranscriptChange?.invoke("")
         if (!isSparkAvailable()) {
             synchronized(coordinatorLock) {
                 if (!isCurrentCoordinatorGeneration(mySessionGen)) return false
@@ -483,8 +683,26 @@ class OrbSparkDictationSessionCoordinator(
             onFallbackSystemSpeech()
             return false
         }
+        val useRealtime = scope != null && openRealtime != null && OrbDictationSettings.preferElevenLabs
         val startedGenBefore = recorder.currentGeneration
-        if (!recorder.start()) {
+        val chunkHandler: ((ByteArray) -> Unit)? = if (useRealtime) {
+            { chunk ->
+                if (isCurrentCoordinatorGeneration(mySessionGen)) {
+                    val handle = realtimeHandleRef.get()
+                    if (handle != null && realtimeReady.get()) {
+                        handle.sendPcm(chunk, commit = false)
+                    } else {
+                        synchronized(preConnectLock) {
+                            if (preConnectBytes + chunk.size <= MAX_PRECONNECT_BYTES) {
+                                preConnectChunks.add(chunk)
+                                preConnectBytes += chunk.size
+                            }
+                        }
+                    }
+                }
+            }
+        } else null
+        if (!recorder.start(onPcmChunk = chunkHandler)) {
             val failedGen = recorder.currentGeneration
             if (failedGen > startedGenBefore) {
                 runIfSessionCurrent(failedGen, mySessionGen) {
@@ -501,18 +719,94 @@ class OrbSparkDictationSessionCoordinator(
         }
         if (!activated) {
             recorder.cancel()
+            return false
         }
-        return activated
+        if (useRealtime && scope != null && openRealtime != null) {
+            val connectJob = scope.launch(Dispatchers.IO) {
+                val handle = runCatching {
+                    openRealtime.invoke(
+                        language,
+                        {
+                            if (!isCurrentCoordinatorGeneration(mySessionGen)) return@invoke
+                            realtimeReady.set(true)
+                            val activeHandle = realtimeHandleRef.get() ?: return@invoke
+                            val buffered = synchronized(preConnectLock) {
+                                val copy = preConnectChunks.toList()
+                                preConnectChunks.clear()
+                                preConnectBytes = 0
+                                copy
+                            }
+                            for (c in buffered) {
+                                activeHandle.sendPcm(c, commit = false)
+                            }
+                        },
+                        { partial ->
+                            if (!isCurrentCoordinatorGeneration(mySessionGen)) return@invoke
+                            val combined = accumulator.onPartial(partial)
+                            scope.launch(Dispatchers.Main) {
+                                if (isCurrentCoordinatorGeneration(mySessionGen)) {
+                                    onLiveTranscriptChange?.invoke(combined)
+                                }
+                            }
+                        },
+                        { committed ->
+                            if (!isCurrentCoordinatorGeneration(mySessionGen)) return@invoke
+                            val combined = accumulator.onCommitted(committed)
+                            scope.launch(Dispatchers.Main) {
+                                if (isCurrentCoordinatorGeneration(mySessionGen)) {
+                                    onLiveTranscriptChange?.invoke(combined)
+                                }
+                            }
+                        },
+                        { _ ->
+                            // On realtime error, silently close socket; full WAV stays buffered for batch fallback on finish.
+                            realtimeReady.set(false)
+                            realtimeHandleRef.getAndSet(null)?.close()
+                        }
+                    )
+                }.getOrNull()
+                if (!isCurrentCoordinatorGeneration(mySessionGen)) {
+                    handle?.close()
+                } else if (handle != null) {
+                    realtimeHandleRef.set(handle)
+                }
+            }
+            realtimeConnectJobRef.set(connectJob)
+        }
+        return true
     }
 
     fun finishRecording(scope: CoroutineScope) {
         val sessionGen = coordinatorGeneration.get()
         if (sessionGen <= 0L) return
         val genAtStop = recorder.currentGeneration
+        val streamedText = accumulator.fullText().trim()
+        val hadLiveStream = streamedText.isNotEmpty()
+        realtimeHandleRef.get()?.let { h ->
+            if (realtimeReady.get()) runCatching { h.sendPcm(ByteArray(0), commit = true) }
+        }
+        teardownRealtime()
         val session = recorder.stopSession()
+        if (hadLiveStream) {
+            // Realtime text is already live in the composer — finish immediately with zero submit wait!
+            runIfSessionCurrent(genAtStop, sessionGen) {
+                onError(null)
+                onLiveTranscriptChange?.invoke("")
+                onPhaseChange(OrbAndroidDictationPhase.Idle)
+            }
+            val wavBytes = session?.second
+            if (wavBytes != null && OrbDictationSettings.archiveToSpark && archiveRealtime != null) {
+                val lang = activeLanguage
+                scope.launch(Dispatchers.IO) {
+                    runCatching { archiveRealtime.invoke(wavBytes, lang, streamedText) }
+                }
+            }
+            return
+        }
         if (session == null) {
             runIfSessionCurrent(genAtStop, sessionGen) {
                 onError(null)
+                onLiveTranscriptChange?.invoke("")
                 onPhaseChange(OrbAndroidDictationPhase.Idle)
             }
             return
@@ -567,7 +861,14 @@ class OrbSparkDictationSessionCoordinator(
             coordinatorGeneration.incrementAndGet()
         }
         cancelActiveTranscription()
+        teardownRealtime()
+        val hadStream = accumulator.fullText().isNotEmpty()
+        accumulator.reset()
         recorder.cancel()
+        onLiveTranscriptChange?.invoke("")
+        if (hadStream && resetPhase) {
+            onCancelRestoreDraft?.invoke()
+        }
         onError(null)
         if (resetPhase) {
             onPhaseChange(OrbAndroidDictationPhase.Idle)

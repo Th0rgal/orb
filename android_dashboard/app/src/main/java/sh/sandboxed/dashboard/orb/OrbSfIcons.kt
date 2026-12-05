@@ -390,9 +390,12 @@ fun OrbAndroidDictationCapsule(
     onCancel: () -> Unit,
     onFinish: () -> Unit,
     onRetry: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    liveTranscript: String = "",
+    onSendNow: (() -> Unit)? = null,
 ) {
     val isListening = phase == OrbAndroidDictationPhase.Listening || phase == OrbAndroidDictationPhase.Recording
+    val hasLiveText = isListening && liveTranscript.isNotBlank()
     val statusText = when (phase) {
         OrbAndroidDictationPhase.Listening -> "Microphone"
         OrbAndroidDictationPhase.Recording -> "Listening"
@@ -400,12 +403,16 @@ fun OrbAndroidDictationCapsule(
         OrbAndroidDictationPhase.Failed -> "Try again"
         OrbAndroidDictationPhase.Idle -> "Microphone"
     }
+    val displayLiveText = remember(liveTranscript) {
+        val t = liveTranscript.trim()
+        if (t.length > 140) "…" + t.takeLast(139).trimStart() else t
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(24.dp))
             .background(OrbStyle.surface)
-            .border(1.dp, OrbStyle.borderStrong, CircleShape)
+            .border(1.dp, OrbStyle.borderStrong, RoundedCornerShape(24.dp))
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -427,21 +434,22 @@ fun OrbAndroidDictationCapsule(
             )
         }
 
-        // Center status / timer
+        // Center live streamed transcript (or status / timer before first words arrive)
         Box(
             modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.Center
+            contentAlignment = if (hasLiveText) Alignment.CenterStart else Alignment.Center
         ) {
             Text(
-                text = if (isListening && elapsedSeconds > 0) {
-                    "Listening · ${elapsedSeconds / 60}:${"%02d".format(elapsedSeconds % 60)}"
-                } else {
-                    statusText
+                text = when {
+                    hasLiveText -> displayLiveText
+                    isListening && elapsedSeconds > 0 -> "Listening · ${elapsedSeconds / 60}:${"%02d".format(elapsedSeconds % 60)}"
+                    else -> statusText
                 },
-                color = OrbStyle.textSecondary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1
+                color = if (hasLiveText) Color.White else OrbStyle.textSecondary,
+                fontSize = if (hasLiveText) 14.sp else 15.sp,
+                fontWeight = if (hasLiveText) FontWeight.Normal else FontWeight.Medium,
+                maxLines = if (hasLiveText) 3 else 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
         }
 
@@ -494,14 +502,17 @@ fun OrbAndroidDictationCapsule(
                     .clip(CircleShape)
                     .background(Color.White)
                     .orbPressClickable {
-                        if (phase == OrbAndroidDictationPhase.Failed) onRetry()
-                        else onFinish()
+                        when {
+                            phase == OrbAndroidDictationPhase.Failed -> onRetry()
+                            hasLiveText && onSendNow != null -> onSendNow()
+                            else -> onFinish()
+                        }
                     },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.ArrowUpward,
-                    contentDescription = "Use dictation",
+                    contentDescription = if (hasLiveText && onSendNow != null) "Send dictation" else "Use dictation",
                     tint = Color.Black,
                     modifier = Modifier.size(18.dp)
                 )

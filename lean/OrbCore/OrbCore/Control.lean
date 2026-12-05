@@ -10209,6 +10209,18 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       vSlots lang req.bodySlice.toByteArray caller.userId caller.username caller.isLegacyUnscoped st.voiceEndpointOverride? provider archiveToSpark
     return .ok (mkJson vCode vBody)
 
+  if cleanPath == "/api/voice/realtime-token" && req.method == "POST" then
+    let (tCode, tBody) ← mintElevenLabsRealtimeToken
+    return .ok (mkJson tCode tBody)
+
+  if cleanPath == "/api/voice/archive" && req.method == "POST" then
+    let qParams := parseQueryParams rawTarget
+    let lang := ((qParams.find? (fun p => p.1 == "language")).map Prod.snd |>.getD "en").trimAscii.toString
+    let transcript := ((qParams.find? (fun p => p.1 == "transcript")).map Prod.snd |>.getD "").trimAscii.toString
+    let (aCode, aBody) ← archiveVoiceRelay
+      lang transcript req.bodySlice.toByteArray caller.userId caller.username caller.isLegacyUnscoped
+    return .ok (mkJson aCode aBody)
+
   -- Settings, Proxy API Keys, Capabilities & Stats Parity Endpoints
   if cleanPath == "/api/settings" && (req.method == "GET" || req.method == "PUT" || req.method == "PATCH") then
     let isAdm := caller.isLegacyUnscoped || caller.role == "admin"

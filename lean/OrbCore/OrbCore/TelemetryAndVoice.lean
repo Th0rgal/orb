@@ -753,6 +753,9 @@ private def buildVoiceMultipartBody
 private def defaultElevenLabsSttUrl : String :=
   "https://api.elevenlabs.io/v1/speech-to-text"
 
+private def defaultElevenLabsRealtimeTokenUrl : String :=
+  "https://api.elevenlabs.io/v1/single-use-token/realtime_scribe"
+
 private def defaultSparkVoiceIngestUrl : String :=
   "http://10.88.50.30:8890/api/voice/ingest"
 
@@ -954,5 +957,54 @@ def transcribeVoiceRelay
   finally
     slots.active.atomically do
       modify fun n => if n > 0 then n - 1 else 0
+
+/-- Mint a short-lived single-use ElevenLabs Scribe v2 Realtime WebSocket token
+    (`POST /api/voice/realtime-token`) so clients can stream live dictation without holding
+    `ELEVENLABS_API_KEY`. -/
+def mintElevenLabsRealtimeToken : IO (Nat × String) := do
+  let some elKey ← getEnvNonEmpty "ELEVENLABS_API_KEY"
+    | return (503, "{\"error\":\"ElevenLabs realtime dictation is not configured.\"}")
+  let url ← match ← getEnvNonEmpty "ELEVENLABS_REALTIME_TOKEN_URL" with
+    | some u => pure u
+    | none => pure defaultElevenLabsRealtimeTokenUrl
+  let hdrs : Array (String × String) := #[
+    ("xi-api-key", elKey.trimAscii.toString),
+    ("Accept", "application/json")
+  ]
+  match ← OrbBin.HttpClient.sendRequest "POST" url hdrs ByteArray.empty 15000 16384 with
+  | .error _ => return (503, "{\"error\":\"Could not reach ElevenLabs realtime token service.\"}")
+  | .ok resp =>
+    if resp.status < 200 || resp.status ≥ 300 then
+      return (503, "{\"error\":\"ElevenLabs realtime token request failed.\"}")
+    match OrbBin.Json.parseBytes resp.body with
+    | .error _ => return (503, "{\"error\":\"Invalid ElevenLabs realtime token response.\"}")
+    | .ok jv =>
+      let some tok := jv.fieldStr? "token"
+        | return (503, "{\"error\":\"Missing token in ElevenLabs realtime response.\"}")
+      let clean := tok.trimAscii.toString
+      if clean.isEmpty then
+        return (503, "{\"error\":\"Empty token in ElevenLabs realtime response.\"}")
+      return (200, OrbBin.Json.renderCompact (JVal.obj #[
+        ("token", .str clean),
+        ("model", .str "scribe_v2_realtime")
+      ]))
+
+/-- Archive a client-streamed realtime dictation WAV + transcript asynchronously to Spark
+    (`spark-memory` `/api/voice/ingest`) for personal voice fine-tuning (`POST /api/voice/archive`). -/
+def archiveVoiceRelay
+    (language transcript : String)
+    (wav : ByteArray)
+    (callerUserId callerUsername : String)
+    (isLegacyUnscoped : Bool) : IO (Nat × String) := do
+  let lang := language.trimAscii.toString
+  if !lang.isEmpty && !supportedVoiceLanguages.contains lang then
+    return (400, "{\"error\":\"Unsupported dictation language.\"}")
+  if let .error msg := validateVoiceWav wav then
+    return (400, s!"\{\"error\":{escapeJsonString msg}}")
+  let speakerId := canonicalOrbSpeakerId callerUsername callerUserId isLegacyUnscoped
+  let safeUid := if isTelemetryIdent callerUserId.trimAscii.toString then callerUserId.trimAscii.toString else ""
+  let effLang := if lang.isEmpty then "en" else lang
+  archiveVoiceToSparkAsync wav effLang effLang transcript.trimAscii.toString speakerId safeUid 0
+  return (202, "{\"archived\":true}")
 
 end OrbCore.TelemetryAndVoice

@@ -28,4 +28,22 @@ class OrbDictationSettingsTest {
             OrbDictationSettings.buildTranscribePath("fr", preferElevenLabs = false, archiveToSpark = false)
         )
     }
+
+    @Test fun realtimeAccumulatorStreamsPartialsAndCommitsIntoDraft() {
+        val acc = OrbRealtimeTranscriptAccumulator()
+        assertEquals("Bonjour", acc.onPartial("Bonjour"))
+        assertEquals("Bonjour comment", acc.onPartial("Bonjour comment"))
+        assertEquals("Bonjour comment ça va", acc.onCommitted("Bonjour comment ça va"))
+        assertEquals("Bonjour comment ça va aujourd'hui", acc.onPartial("aujourd'hui"))
+        assertEquals(
+            "Note: Bonjour comment ça va aujourd'hui",
+            OrbRealtimeTranscriptAccumulator.composeDraft("Note:", acc.fullText())
+        )
+        assertEquals(
+            "Bonjour comment ça va aujourd'hui",
+            OrbRealtimeTranscriptAccumulator.composeDraft("   ", acc.fullText())
+        )
+        acc.reset()
+        assertEquals("", acc.fullText())
+    }
 }
