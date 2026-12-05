@@ -2030,8 +2030,11 @@ def antigravityAccountError? (diagnostic : String) : Option String :=
     some "Google denied this Antigravity request. Check the account’s access to the selected model."
   else if isAntigravityVerificationError diagnostic then
     some "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry."
+  else if ["authentication timed out", "authentication failed or timed out"].any
+      (fun marker => diagnostic.contains marker) then
+    some "[orb:provider_unavailable] Antigravity sign-in timed out while contacting Google (a VPN-routed account needs the node to reach the Core relay). Check its connection in Inference if retries keep failing."
   else if ["Authentication required. Please visit", "Waiting for authentication (timeout",
-      "paste the authorization code here", "authentication timed out", "authentication failed or timed out",
+      "paste the authorization code here",
       "accounts.google.com/o/oauth2/auth"].any (fun marker => diagnostic.contains marker) then
     some "Antigravity needs a native Google sign-in for the account on this machine, or the machine could not reach Google to use it (a VPN-routed account needs the node to reach the Core relay). Check its connection in Inference before retrying."
   else if isAntigravityQuotaError diagnostic then
@@ -2039,7 +2042,7 @@ def antigravityAccountError? (diagnostic : String) : Option String :=
     | some tok => some s!"Antigravity account quota reached (429 RESOURCE_EXHAUSTED, resets in {tok})."
     | none => some "Antigravity account quota reached (429 RESOURCE_EXHAUSTED)."
   else if isAntigravityCapacityError diagnostic then
-    some "Google Antigravity servers are temporarily overloaded (503 UNAVAILABLE: no capacity available). Please retry in a moment."
+    some "[orb:provider_unavailable] Google Antigravity servers are temporarily overloaded (503 UNAVAILABLE: no capacity available). Please retry in a moment."
   else none
 
 /-- The native holder and the transcript decoder share this closed diagnostic vocabulary. -/
@@ -2869,9 +2872,9 @@ def antigravitySpoolWatchdogDecision
   else if seenResult && postResultMs ≥ 15000 then
     some (0, none)
   else if lastWasErrorStep && silentMs ≥ 90000 then
-    some (124, some "Google Antigravity servers are temporarily overloaded (503 UNAVAILABLE) and the CLI stopped responding. Please retry.")
+    some (124, some "[orb:provider_unavailable] Google Antigravity servers are temporarily overloaded (503 UNAVAILABLE) and the CLI stopped responding. Please retry.")
   else if silentMs ≥ 900000 then
-    some (124, some "Antigravity CLI stopped producing output for 15 minutes and was terminated. Please retry.")
+    some (124, some "[orb:idle_timeout] Antigravity CLI stopped producing output for 15 minutes and was terminated. Please retry.")
   else none
 
 /-- Tail `spoolHandle` until `g` exits (or `exitPath` appears for a reattached run),
