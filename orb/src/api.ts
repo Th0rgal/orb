@@ -2848,11 +2848,11 @@ export async function sendMissionMessage(
   return receipt;
 }
 
-export async function appendClientTranscript(id: string, role: "user" | "assistant", content: string, eventId: string = crypto.randomUUID(), receipt?: ClientRunReceipt): Promise<void> {
+export async function appendClientTranscript(id: string, role: "user" | "assistant", content: string, eventId: string = crypto.randomUUID(), receipt?: ClientRunReceipt, activities?: unknown[]): Promise<void> {
   await api(`/api/control/missions/${id}/client-transcript`, withIdempotencyKey({
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id: eventId, role, content, ...(receipt ?? await import("./clientRuns").then(m => m.clientRunReceipt(id))) }),
+    body: JSON.stringify({ id: eventId, role, content, ...(activities?.length ? { activities } : {}), ...(receipt ?? await import("./clientRuns").then(m => m.clientRunReceipt(id))) }),
   }, `tx:${id}:${eventId}`));
 }
 

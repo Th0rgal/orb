@@ -84,6 +84,7 @@ export const localRunActive = (id: string) => !!running()[id];
 export interface LocalActivity {
   id: string; label: string; done: boolean; failed: boolean;
   kind?: string; background?: boolean; tool_use_id?: string | null;
+  tool_name?: string | null; args?: unknown; result?: string | null;
   detail?: string | null; error?: string | null; status?: string; started_at?: number;
   updated_at?: number; finished_at?: number | null; thinking_tokens?: number | null;
 }
