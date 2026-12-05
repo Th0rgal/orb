@@ -1226,7 +1226,8 @@ export default function App() {
         // targeting, optimistic status, in-flight guard and rollback.
         const restore = action === "restore";
         const effectiveStatus = pendingArchiveStatus(id) ?? mission.status;
-        if (restore !== (effectiveStatus === "acknowledged")) return false; // bulk: skip rows already in that state
+        const currentlyArchived = effectiveStatus === "acknowledged" || effectiveStatus === "archived" || (pendingArchiveStatus(id) === undefined && (mission.tags ?? []).includes("archived"));
+        if (restore !== currentlyArchived) return false; // bulk: skip rows already in that state
         // Ensure the mission is present in `nativeArchived` when archiving so `orb-locald`
         // keeps it in the Archived section; on restore, `withArchiveStatuses` flips its status
         // to `"paused"` immediately across all lists so `orb-locald` moves it back to its project.
