@@ -4367,7 +4367,7 @@ def tickContinuationScheduler
     if !jobDue && !jobId.isEmpty && tries == 0 then
       if isChildTrigKind then
         if let .ok chRes ← execParamQuery store.missionsDb
-            "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
+            "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','interrupted','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
           if chRes.size > 1 then jobDue := true
       else
         if let .ok jr1 ← execParamQuery store.missionsDb
