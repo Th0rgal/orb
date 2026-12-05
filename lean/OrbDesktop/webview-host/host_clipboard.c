@@ -68,44 +68,89 @@ void orb_clipboard_init(WPEDisplay *display) {
     host_cb = wpe_display_get_clipboard(display);
 }
 
-void orb_clipboard_sync(void) {
-    if (!host_cb || !getenv("WAYLAND_DISPLAY")) return;
-    char *argv[] = {"wl-paste", "--no-newline", "--type", "text/plain;charset=utf-8", NULL};
+static GByteArray *run_wl_paste(char **argv, size_t max_bytes, int timeout_ms) {
     GPid pid = 0;
     int out_fd = -1;
     if (!g_spawn_async_with_pipes(NULL, argv, NULL,
                                   G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDERR_TO_DEV_NULL,
                                   NULL, NULL, &pid, NULL, &out_fd, NULL, NULL))
-        return;
-    GString *buf = g_string_new(NULL);
-    char tmp[4096];
+        return NULL;
+    GByteArray *buf = g_byte_array_new();
+    guint8 tmp[8192];
     int timed_out = 0;
-    while (buf->len < (1 << 20)) {
+    while (buf->len < max_bytes) {
         struct pollfd pfd = {out_fd, POLLIN, 0};
-        int pr = poll(&pfd, 1, 150);
-        if (pr <= 0) {
-            if (pr == 0) timed_out = 1;
-            break;
-        }
+        int pr = poll(&pfd, 1, timeout_ms);
+        if (pr <= 0) { if (pr == 0) timed_out = 1; break; }
         ssize_t r = read(out_fd, tmp, sizeof tmp);
         if (r <= 0) break;
-        g_string_append_len(buf, tmp, r);
+        g_byte_array_append(buf, tmp, (guint)r);
     }
     close(out_fd);
     if (timed_out) kill(pid, SIGKILL);
     int st = 0;
     waitpid(pid, &st, 0);
     g_spawn_close_pid(pid);
-    if (!timed_out && WIFEXITED(st) && WEXITSTATUS(st) == 0 && buf->len > 0 &&
-        (!last_pushed || strcmp(last_pushed, buf->str) != 0)) {
+    if (timed_out || !WIFEXITED(st) || WEXITSTATUS(st) != 0 || buf->len == 0) {
+        g_byte_array_free(buf, TRUE);
+        return NULL;
+    }
+    return buf;
+}
+
+static const char *pick_image_mime(const char *types, size_t len) {
+    static const char *const mimes[] = {"image/png", "image/jpeg", "image/webp", "image/gif", NULL};
+    for (int i = 0; mimes[i]; i++) {
+        size_t mlen = strlen(mimes[i]);
+        const char *p = types, *end = types + len;
+        while (p < end) {
+            const char *nl = memchr(p, '\n', (size_t)(end - p));
+            size_t llen = nl ? (size_t)(nl - p) : (size_t)(end - p);
+            if (llen == mlen && memcmp(p, mimes[i], mlen) == 0) return mimes[i];
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+    return NULL;
+}
+
+void orb_clipboard_sync(void) {
+    if (!host_cb || !getenv("WAYLAND_DISPLAY")) return;
+    char *list_argv[] = {"wl-paste", "--list-types", NULL};
+    GByteArray *types = run_wl_paste(list_argv, 16384, 150);
+    const char *img_mime = types ? pick_image_mime((const char *)types->data, types->len) : NULL;
+    if (img_mime) {
+        char *img_argv[] = {"wl-paste", "--type", (char *)img_mime, NULL};
+        GByteArray *img = run_wl_paste(img_argv, 16u << 20, 400);
+        if (types) g_byte_array_free(types, TRUE);
+        if (!img) return;
+        GBytes *gb = g_byte_array_free_to_bytes(img);
         WPEClipboardContent *c = wpe_clipboard_content_new();
-        wpe_clipboard_content_set_text(c, buf->str);
+        wpe_clipboard_content_set_bytes(c, img_mime, gb);
+        syncing = 1;
+        wpe_clipboard_set_content(host_cb, c);
+        syncing = 0;
+        wpe_clipboard_content_unref(c);
+        g_bytes_unref(gb);
+        g_clear_pointer(&last_pushed, g_free);
+        return;
+    }
+    if (types) g_byte_array_free(types, TRUE);
+    char *argv[] = {"wl-paste", "--no-newline", "--type", "text/plain;charset=utf-8", NULL};
+    GByteArray *buf = run_wl_paste(argv, 1u << 20, 150);
+    if (!buf) return;
+    guint8 nul = 0;
+    g_byte_array_append(buf, &nul, 1);
+    const char *str = (const char *)buf->data;
+    if (!last_pushed || strcmp(last_pushed, str) != 0) {
+        WPEClipboardContent *c = wpe_clipboard_content_new();
+        wpe_clipboard_content_set_text(c, str);
         syncing = 1;
         wpe_clipboard_set_content(host_cb, c);
         syncing = 0;
         wpe_clipboard_content_unref(c);
         g_free(last_pushed);
-        last_pushed = g_strdup(buf->str);
+        last_pushed = g_strdup(str);
     }
-    g_string_free(buf, TRUE);
+    g_byte_array_free(buf, TRUE);
 }
