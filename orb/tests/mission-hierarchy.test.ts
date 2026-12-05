@@ -313,3 +313,11 @@ test("a refused launch leaves the list on Core's removal event, not on a list an
   expect(removedMissionId({ kind: "mission_deleted" })).toBeNull();
   expect(removedMissionId({ kind: "mission_deleted", mission_id: "" })).toBeNull();
 });
+
+test("suppressShadowedOptimisticMissions drops pending:* placeholder once real mission arrives", async () => {
+  const { suppressShadowedOptimisticMissions } = await import("../src/missionHierarchy");
+  const pending = { id: "pending:v1", title: "Dive into this", project: "perso", folder: "rzr" };
+  const real = { id: "95b06adc-ec5a-4965-a372-06b6069c3d50", title: "Dive into this", project: "perso", folder: "rzr" };
+  const other = { id: "pending:v2", title: "Still creating", project: "perso", folder: "rzr" };
+  expect(suppressShadowedOptimisticMissions([pending, real, other]).map(m => m.id)).toEqual([real.id, other.id]);
+});

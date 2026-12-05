@@ -742,6 +742,24 @@ export function removedMissionId(data: Record<string, unknown>): string | null {
   return data.kind === "mission_deleted" && typeof id === "string" && id ? id : null;
 }
 
+/** Drop optimistic `pending:*` placeholders once a real mission with the same
+ *  project, folder, and title has arrived (e.g. via sync-ws or project fetch
+ *  before the `createMission` HTTP response resolves). */
+export function suppressShadowedOptimisticMissions<
+  M extends { id: string; title?: string | null; project?: string | null; folder?: string | null }
+>(rows: readonly M[], realPool: readonly M[] = rows): M[] {
+  let hasOptimistic = false;
+  for (const r of rows) { if (isOptimisticMissionId(r.id)) { hasOptimistic = true; break; } }
+  if (!hasOptimistic) return rows as M[];
+  const norm = (s: string | null | undefined) => (s ?? "").trim();
+  const keyOf = (m: M) => `${norm(m.project)}\0${normalizeMissionFolder(m.folder)}\0${norm(m.title)}`;
+  const realKeys = new Set<string>();
+  for (const r of realPool) {
+    if (!isOptimisticMissionId(r.id)) realKeys.add(keyOf(r));
+  }
+  return rows.filter(r => !isOptimisticMissionId(r.id) || !realKeys.has(keyOf(r)));
+}
+
 export function reconcileMissionList<M extends HierarchyFields>(prev: readonly M[], next: readonly M[], misses: Misses, partial = isPartialList(next), now = Date.now()): M[] {
   const prevById = new Map(prev.map(m => [m.id, m]));
   const fresh = new Set(next.map(m => m.id));
@@ -763,7 +781,7 @@ export function reconcileMissionList<M extends HierarchyFields>(prev: readonly M
     misses.set(m.id, miss);
     out.push(m);
   }
-  return out;
+  return suppressShadowedOptimisticMissions(out);
 }
 
 // ---------------------------------------------------------------------------
