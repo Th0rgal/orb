@@ -1146,7 +1146,7 @@ export default function App() {
   // native Archived section is fed from here.
   const [nativeArchived, setNativeArchived] = createSignal<Mission[]>([]);
   const [archiveRequests, setArchiveRequests] = createSignal<{ mission: Mission; restore: boolean }[]>([]);
-  const [projectActionRequests, setProjectActionRequests] = createSignal<{ action: NativeProjectAction | "cut-missions" | "move-missions-picker"; slug: string; path?: string; arg?: string }[]>([]);
+  const [projectActionRequests, setProjectActionRequests] = createSignal<{ action: NativeProjectAction | "cut-missions" | "move-missions-picker" | "rename-mission"; slug: string; path?: string; arg?: string }[]>([]);
   const [nativeApprovalPrompt, setNativeApprovalPrompt] = createSignal<ApprovalConfirmationPrompt | null>(null);
   createEffect(on(connectionVersion, () => setNativeApprovalPrompt(null), { defer: true }));
   const loadNativeArchived = () => {
@@ -1211,8 +1211,12 @@ export default function App() {
     const fail = (title: string) => (error: unknown) => notify({ kind: "error", key: `native-action:${id}`, title, message: error instanceof Error ? error.message : String(error) });
     switch (action) {
       case "rename": {
+        if (!arg) {
+          setProjectActionRequests(q => [...q, { action: "rename-mission", slug: "", arg: id }]);
+          return true;
+        }
         const prev = renamedTitle("mission", id, mission.title);
-        if (!arg || arg === prev) return false;
+        if (arg === prev) return false;
         void renameOptimistically("mission", id, arg, prev ?? null, () => renameMission(id, arg)).then(settle, swallow("app.nativeRename", { mission: id }));
         return true;
       }

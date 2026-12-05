@@ -1863,6 +1863,9 @@ private def toLocalRunSummary (rs : OrbBin.ClaudeControl.LocalRunState) : LocalR
     exitCode? := rs.exitCode?
     hasError := rs.error?.isSome }
 
+initialize reattachedSettleHookRef : IO.Ref (IO.Ref LocaldState → String → OrbBin.ClaudeControl.LocalRunState → String → IO Unit) ←
+  IO.mkRef (fun _ _ _ _ => pure ())
+
 private def mkReattachedRunCallbacks (stRef : IO.Ref LocaldState) (targetMissionId : String) :
     OrbBin.ClaudeControl.HarnessCallbacks := {
   onOutputEvent := fun ev => do
@@ -1907,6 +1910,8 @@ private def mkReattachedRunCallbacks (stRef : IO.Ref LocaldState) (targetMission
     persistOriginsSnapshot stFin
     if bindChangedFin then persistBindingsSnapshot stFin
     notifySseWakeups
+    let settleFn ← reattachedSettleHookRef.get
+    discard <| IO.asTask (settleFn stRef targetMissionId finalRs termStatus)
 }
 
 def ensureWarmManager (stRef : IO.Ref LocaldState) : IO OrbBin.ClaudeControl.WarmHarnessManager := do
@@ -4953,15 +4958,17 @@ private def settleCoreClientRunReceipt
     (status : String := "interrupted")
     (assistantText : String := "")
     : IO (Except String Unit) := do
+  let hasRealRunId := !runId.trimAscii.toString.isEmpty && !runId.startsWith "reattach-"
   let trimmedText := assistantText.trimAscii.toString
   if !trimmedText.isEmpty then
-    let txPayload : JVal := .obj #[
+    let mut txFields : Array (String × JVal) := #[
       ("id", .str runId),
       ("role", .str "assistant"),
       ("content", .str assistantText),
-      ("run_id", .str runId),
       ("generation", JVal.uint64 gen)
     ]
+    if hasRealRunId then txFields := txFields.push ("run_id", .str runId)
+    let txPayload : JVal := .obj txFields
     let txHdr := #[("Idempotency-Key", s!"tx:{missionId}:{runId}")]
     match ← postCoreJson st apiUrl tok s!"/api/control/missions/{missionId}/client-transcript" txPayload txHdr with
     | .error e => return .error e
@@ -4969,11 +4976,12 @@ private def settleCoreClientRunReceipt
       if !(200 ≤ txStatus && txStatus < 300) then
         let det := ((String.fromUTF8? txBody).getD "").trimAscii.toString.take 240 |>.toString
         return .error s!"Could not deliver finished local transcript ({txStatus}): {det}"
-  let settlePayload : JVal := .obj #[
+  let mut settleFields : Array (String × JVal) := #[
     ("status", .str status),
-    ("run_id", .str runId),
     ("generation", JVal.uint64 gen)
   ]
+  if hasRealRunId then settleFields := settleFields.push ("run_id", .str runId)
+  let settlePayload : JVal := .obj settleFields
   let idemHdr := #[("Idempotency-Key", s!"cstatus:{missionId}:{runId}:{status}")]
   match ← postCoreJson st apiUrl tok s!"/api/control/missions/{missionId}/client-status" settlePayload idemHdr with
   | .error e => return .error e
@@ -4982,6 +4990,22 @@ private def settleCoreClientRunReceipt
       return .ok ()
     let det := ((String.fromUTF8? setBody).getD "").trimAscii.toString.take 240 |>.toString
     return .error s!"Could not reconcile previous run ({setStatus}): {det}"
+
+initialize _ : Unit ← do
+  reattachedSettleHookRef.set fun stRef targetMissionId finalRs termStatus => do
+    let stFin ← stRef.get
+    let (sessEp, sessTok) ← latestSessionRef.get
+    let saved := canonicalDesktopConnection stFin.connectionJson
+    let ep := (if !sessEp.isEmpty then sessEp else (saved.fieldStr? "api_url").map normalizeEndpointKey |>.getD "").trimAscii.toString
+    let tok := (if !sessTok.isEmpty then sessTok else (saved.fieldStr? "token").getD "").trimAscii.toString
+    if tok.isEmpty || !ep.startsWith "https://" then return
+    let needsCoreSync :=
+      stFin.localOrigins.any (fun r => r.id == targetMissionId && r.localSyncPending && r.ackedSeq < r.syncSeq)
+    if needsCoreSync then
+      syncLocalOriginToCore stRef targetMissionId ep tok 2
+    else
+      let runId := if finalRs.runId.trimAscii.toString.isEmpty then s!"reattach-{targetMissionId}-{finalRs.generation}" else finalRs.runId
+      discard <| settleCoreClientRunReceipt stFin targetMissionId ep tok runId finalRs.generation termStatus finalRs.text
 
 /-- Inspect and settle any orphaned Core `client-run` receipt on this machine.
     Returns `.ok (some true)` when a receipt was settled, `.ok (some false)` when Core confirmed
