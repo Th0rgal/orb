@@ -18,7 +18,7 @@
 import type { Mission, ProjectSummary } from "./api";
 import { mergeConfirmedTitle, parseMetadataUpdatedAt } from "./clientProjectionMerge";
 import type { PendingMove } from "./moves";
-import { isBtwMission } from "./missionHierarchy";
+import { isBtwMission, suppressShadowedOptimisticMissions } from "./missionHierarchy";
 import { isArchived } from "./missionStatus";
 import { forkSource, hasTypedSuperseded, missionParent } from "./missionTree";
 import { nativeInvoke } from "./native";
@@ -237,9 +237,15 @@ export function buildNativeChromeSyncArgs(
       ...(files && files.length > 0 ? { files: [...files] } : {}),
     };
   });
+  const allMissionsPool: Mission[] = [
+    ...snap.missions,
+    ...snap.completedMissions,
+    ...(snap.archivedMissions ?? []),
+    ...Object.values(snap.projectMissions).flat(),
+  ];
   const projectMissionsWire: Record<string, NativeChromeMissionWire[]> = {};
   for (const [slug, rows] of Object.entries(snap.projectMissions)) {
-    projectMissionsWire[slug] = rows.map(serializeNativeChromeMission);
+    projectMissionsWire[slug] = suppressShadowedOptimisticMissions(rows, allMissionsPool).map(serializeNativeChromeMission);
   }
   return {
     scope: snap.scope,
@@ -252,7 +258,7 @@ export function buildNativeChromeSyncArgs(
     settings_badge: snap.settingsBadge,
     settings_dots: [...snap.settingsDots],
     projects,
-    missions: snap.missions.map(serializeNativeChromeMission),
+    missions: suppressShadowedOptimisticMissions(snap.missions, allMissionsPool).map(serializeNativeChromeMission),
     completed_missions: snap.completedMissions.map(serializeNativeChromeMission),
     archived_missions: (snap.archivedMissions ?? []).map(serializeNativeChromeMission),
     project_missions: projectMissionsWire,
