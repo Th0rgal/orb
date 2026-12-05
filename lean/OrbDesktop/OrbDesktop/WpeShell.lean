@@ -500,7 +500,9 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
   let sc := rt.wayland.scale120
   let m ← rt.app.sidebar.get
   let sbW := sidebarDevW sc m.visible
-  let mut scene : Scene := #[.quad ⟨0, 0, (w : Int), (h : Int)⟩ 0x141414FF 0 0 0]
+  -- Clear transparent so the frosted sidebar preserves its compositor blur alpha; only fill the web pane.
+  let webBg : Color := if m.light then 0xFAF8F5FF else 0x141414FF
+  let mut scene : Scene := #[.quad ⟨(sbW : Int), 0, ((w - min w sbW : Nat) : Int), (h : Int)⟩ webBg 0 0 0]
   let mut atlas := rt.atlas
   if m.visible then
     let aRef ← IO.mkRef atlas
@@ -548,7 +550,7 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
     atlas := ac
     rt.app.palette.set (WpePalette.applyHits pal out)
     scene := scene ++ out.prims
-  return ((atlas, 0x141414FF, scene, [], []), [])
+  return ((atlas, 0x00000000, scene, [], []), [])
 
 /-- The cursor over the native chrome (palette / sidebar), else the page's cursor over the web pane. -/
 def cursorAt (rt : RuntimeState App) : Option UInt32 :=
