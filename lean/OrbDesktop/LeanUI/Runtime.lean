@@ -944,10 +944,12 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
           return (if rem == 0 then 16 else rem).toUInt64
         -- A deferred frame resumes on `wl_callback.done`, so an animation needs no timer here:
         -- an occluded window (no frame callbacks) must not wake 60 times a second.
-        if deferredByFrameCb then timedWait 0xffffffff
-        else if !workPending rt.app then
-          if animationVisible rt then timedWait (← animWaitMs)
-          else if hasProducer rt.app then timedWait 0xffffffff else Wayland.waitEvents rt.wayland
+        -- Pending input (`workPending`, drained in one `pollFrame` turn) must be forwarded
+        -- immediately rather than stalled behind the next vblank `wl_callback.done`.
+        if workPending rt.app then pure ()
+        else if deferredByFrameCb then timedWait 0xffffffff
+        else if animationVisible rt then timedWait (← animWaitMs)
+        else if hasProducer rt.app then timedWait 0xffffffff else Wayland.waitEvents rt.wayland
   return rt
 
 /-- Cleanly release font and Vulkan scratch resources owned by `RuntimeState`. -/

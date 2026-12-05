@@ -30,6 +30,37 @@ open LeanUI.Runtime
 /-- The sidebar's width in logical pixels (the GTK shell's `gtk_widget_set_size_request(220)`). -/
 def sidebarLogicalW : Nat := 220
 
+/-- An open right-click context menu over the sidebar (logical px anchor + items). -/
+structure ContextMenu where
+  x : Int
+  y : Int
+  items : Array WpeSidebar.ContextMenuItem
+  hovered : Option Nat := none
+  deriving Inhabited
+
+/-- Logical width and item height of the sidebar right-click menu. -/
+private def menuLogicalW : Int := 176
+private def menuPadY : Int := 4
+private def menuRowH : Int := 28
+
+/-- Clamped menu rectangle in logical pixels inside `(winW, winH)`. -/
+def menuRect (m : ContextMenu) (winW winH : Int) : Rect :=
+  let mh : Int := menuPadY * 2 + (m.items.size : Int) * menuRowH
+  let mx := max 4 (min m.x (winW - menuLogicalW - 4))
+  let my := max 4 (min m.y (winH - mh - 4))
+  ⟨mx, my, menuLogicalW, mh⟩
+
+/-- Index of the context-menu item at logical `(lx, ly)`, if any. -/
+def menuHitAt (m : ContextMenu) (winW winH lx ly : Int) : Option Nat :=
+  let r := menuRect m winW winH
+  if !r.contains lx ly then none
+  else
+    let relY := ly - (r.y + menuPadY)
+    if relY < 0 then none
+    else
+      let idx := (relY / menuRowH).toNat
+      if idx < m.items.size then some idx else none
+
 structure App where
   wv : WebView.Handle
   image : Option RasterImage := none
@@ -88,6 +119,12 @@ structure App where
       `webScrollRem` in `1 / (64 * 120)` device px; `sbScrollRem` in `1 / 64` logical px. -/
   webScrollRem : Int × Int := (0, 0)
   sbScrollRem : Int := 0
+  /-- Currently hovered sidebar hit id (for row/button hover highlights & hover `+` icon). -/
+  sidebarHover : Option Nat := none
+  /-- Last rendered spinner phase (0..55 in steps of 5, ~12 fps) so running icons animate smoothly. -/
+  lastSpinnerPhase : Nat := 0
+  /-- Open right-click context menu over a sidebar row. -/
+  contextMenu : Option ContextMenu := none
 
 /-- A CSS cursor keyword as a Wayland `wp_cursor_shape_device_v1` shape. -/
 def cursorShapeOf (css : String) : UInt32 :=
@@ -182,7 +219,7 @@ private def handleMessage (app : App) (msg : String) : IO (App × Bool) := do
     app.sidebar.set m
     let running := (m.lines.splitOn "\n").any fun ln =>
       let f := ln.splitOn "\t"
-      f[5]? == some "running" || f[5]? == some "active"
+      liveBadgeKind (f[5]?.getD "") == "loader"
     return ({ app with running }, true)
   | "__leanui_rows_changed" => runJs app.wv WpeSidebar.jsFetchRows; return (app, false)
   | "set_native_sidebar" =>
@@ -303,6 +340,33 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         WebView.sendInput app.wv (.focus f)
       | _ => pure ()
       continue
+    if let some cm := app.contextMenu then
+      let winW : Int := (rt.vulkan.width * 120 / max 1 sc : Nat)
+      let winH : Int := (rt.vulkan.height * 120 / max 1 sc : Nat)
+      match ev with
+      | .pointerMove x y =>
+        let (dx, dy) := (subToDevice sc x, subToDevice sc y)
+        let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
+        let hov := menuHitAt cm winW winH lx ly
+        app := { app with pointer := (dx, dy), contextMenu := some { cm with hovered := hov } }
+        if hov != cm.hovered then damage := full rt
+      | .pointerButton _ _ btn true =>
+        let (dx, dy) := app.pointer
+        let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
+        if btn == 0x110 then
+          if let some idx := menuHitAt cm winW winH lx ly then
+            if let some item := cm.items[idx]? then runJs app.wv item.js
+        app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
+        damage := full rt
+      | .key 0xff1b _ .pressed =>
+        app := { app with contextMenu := none }
+        damage := full rt
+      | .windowFocus false =>
+        app := { app with contextMenu := none, mods := 0, buttons := [], grab := none }
+        WebView.sendInput app.wv (.focus false)
+        damage := full rt
+      | _ => pure ()
+      continue
     match ev with
     | .pointerMove x y =>
       let (dx, dy) := (subToDevice sc x, subToDevice sc y)
@@ -314,8 +378,16 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       let toSidebar := app.grab.getD (dx < sbWi)
       let buttons := if down then btn :: app.buttons.erase btn else app.buttons.erase btn
       app := { app with buttons, grab := if buttons.isEmpty then none else some toSidebar }
-      -- The sidebar acts on the primary button only, as the GTK shell's (others do nothing there).
-      if toSidebar && btn == 0x110 then
+      if toSidebar && btn == 0x111 && down then
+        let m ← app.sidebar.get
+        let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
+        if let some id := WpeSidebar.hitAt m lx ly then
+          let items := WpeSidebar.contextMenuFor m id
+          if !items.isEmpty then
+            app := { app with contextMenu := some { x := lx, y := ly, items := items.toArray },
+                              grab := none, pressedHit := none, buttons := [] }
+            damage := full rt
+      else if toSidebar && btn == 0x110 then
         let m ← app.sidebar.get
         -- The sidebar's hit regions are in logical pixels.
         let (lx, ly) := (dx * 120 / (sc : Int), dy * 120 / (sc : Int))
@@ -348,7 +420,9 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       else
         pendingWebScroll := (pendingWebScroll.1 + dx, pendingWebScroll.2 + dy)
     | .key sym mods st => WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
-    | .pointerLeave => app := { app with grab := none, pressedHit := none, buttons := [], webScrollRem := (0, 0), sbScrollRem := 0 }
+    | .pointerLeave =>
+      if app.sidebarHover.isSome then damage := damage.orElse fun _ => some ⟨0, 0, sbWi, (rt.vulkan.height : Int)⟩
+      app := { app with grab := none, pressedHit := none, buttons := [], webScrollRem := (0, 0), sbScrollRem := 0, sidebarHover := none }
     | .text _ => pure ()  -- the page types from its key events
     | .windowFocus f =>
       if !f then app := { app with mods := 0, buttons := [], grab := none }  -- releases are lost unfocused
@@ -373,8 +447,28 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
   let sbNow ← app.sidebar.get
   let visible := sbNow.visible
   if visible != m0.visible then damage := full rt
-  let chromeCursor := chromeCursorAt palNow sbNow sc app.canBack app.canForward app.grab app.pointer.1 app.pointer.2
-  app := { app with sidebarVisible := visible, chromeCursor }
+  let sbWiNow : Int := sidebarDevW sc visible
+  let nextHover : Option Nat :=
+    if !palNow.isOpen && app.contextMenu.isNone && visible && app.grab != some false && app.pointer.1 < sbWiNow then
+      let (lx, ly) := (app.pointer.1 * 120 / max 1 (sc : Int), app.pointer.2 * 120 / max 1 (sc : Int))
+      WpeSidebar.hitAt sbNow lx ly
+    else none
+  if nextHover != app.sidebarHover then
+    damage := damage.orElse fun _ => some ⟨0, 0, sbWiNow, (rt.vulkan.height : Int)⟩
+  -- Drive sidebar spinner animation (~12 fps) even when the web pane is idle.
+  let mut nextPhase := app.lastSpinnerPhase
+  if app.running && visible then
+    let now ← IO.monoMsNow
+    let phase := (now / 83 % 12) * 5
+    if phase != app.lastSpinnerPhase then
+      nextPhase := phase
+      damage := damage.orElse fun _ => some ⟨0, 0, sbWiNow, (rt.vulkan.height : Int)⟩
+  let chromeCursor :=
+    if let some cm := app.contextMenu then
+      some (if cm.hovered.isSome then 4 else 1)
+    else
+      chromeCursorAt palNow sbNow sc app.canBack app.canForward app.grab app.pointer.1 app.pointer.2
+  app := { app with sidebarVisible := visible, chromeCursor, sidebarHover := nextHover, lastSpinnerPhase := nextPhase }
   -- A dead host closes its socket: end the window rather than poll a closed descriptor.
   if (← WebView.fd app.wv).isNone then throw (IO.userError "orb-webview-host exited")
   -- The frame that stopped sampling a replaced DMA-BUF (and released it to FOREIGN) is the one
@@ -414,11 +508,38 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
     let req := WpeSidebar.request m sidebarLogicalW (h * 120 / max 1 sc) sc now
     let fr ← prepareSidebarFrame req aRef rt.app.sidebarCache shape now
       (gtkParity := true) (canBack := rt.app.canBack) (canForward := rt.app.canForward)
+      (hoverRow := rt.app.sidebarHover)
     atlas ← aRef.get
     rt.app.sidebar.modify (WpeSidebar.applyHits · fr.hitPayload)
     scene := scene ++ #[.clipPush ⟨0, 0, (sbW : Int), (h : Int)⟩] ++ fr.scene.prims ++ #[.clipPop]
   if let some img := rt.app.image then
     scene := scene.push (.image 0 ⟨0, 0, 0, 0⟩ ⟨(sbW : Int), 0, ((w - min w sbW : Nat) : Int), (h : Int)⟩ 0 img.generation)
+  -- Native floating context menu for sidebar right-click.
+  if let some cm := rt.app.contextMenu then
+    let theme := Theme.withWindowEffects (if m.light then orbLightTheme else orbDarkTheme)
+    let palC := theme.palette
+    let winW : Int := (w * 120 / max 1 sc : Nat)
+    let winH : Int := (h * 120 / max 1 sc : Nat)
+    let r := menuRect cm winW winH
+    let baseStyle := { (Theme.bodyText theme) with sizeSub := pxToSub 12, lineHeightSub := pxToSub 18 }
+    let rows : List WidgetNode := cm.items.toList.mapIdx fun i item =>
+      let bg := if cm.hovered == some i then withAlpha palC.textPrimary 0x18 else 0x00000000
+      let fg := if item.danger then (if theme.isDark then 0xF87171FF else 0xDC2626FF) else palC.textPrimary
+      WidgetNode.rrect
+        (BoxStyle.row 0 |>.withAlign .center |>.withPadding (Edges.xy (pxToSub 10) 0)
+          |>.withFixedSize (pxToSub (menuLogicalW - 8).toNat) (pxToSub menuRowH.toNat))
+        bg (CornerRadii.uniform (pxToSub 5)) BorderStyle.none
+        [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun { baseStyle with color := fg } item.label]]
+    let menuNode := WidgetNode.rrect
+      (BoxStyle.col 0 |>.withPadding (Edges.xy (pxToSub 4) (pxToSub menuPadY.toNat))
+        |>.withFixedSize (pxToSub r.w.toNat) (pxToSub r.h.toNat))
+      palC.elevatedSurface (CornerRadii.uniform (pxToSub 8))
+      (BorderStyle.uniform theme.borderWidth palC.border) rows
+    let (ac, shaped) ← shape atlas.beginUploads sc menuNode
+    let box := layoutNode sc none palC.focusRing (pxToSub r.x.toNat) (pxToSub r.y.toNat) (pxToSub r.w.toNat) (pxToSub r.h.toNat) shaped.toLayoutNode
+    let out := buildSceneFromLayout sc {} theme shaped box (recordNodes := false)
+    atlas := ac.finishUploads
+    scene := scene ++ out.prims
   -- The palette over the whole window, as the GTK shell's overlay.
   let pal ← rt.app.palette.get
   if pal.isOpen then

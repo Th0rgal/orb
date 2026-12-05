@@ -670,7 +670,8 @@ structure SidebarFrame where
     `nowMs` drives the auto-hide scrollbar; callers pass `IO.monoMsNow`. -/
 def prepareSidebarFrame (request : String) (atlas : IO.Ref Text.GlyphAtlasCache)
     (cacheRef : IO.Ref EmbeddedSidebarCache) (shape : ShapeFn) (nowMs : Nat)
-    (gtkParity : Bool := false) (canBack : Bool := true) (canForward : Bool := false) : IO SidebarFrame := do
+    (gtkParity : Bool := false) (canBack : Bool := true) (canForward : Bool := false)
+    (hoverRow : Option WidgetId := none) : IO SidebarFrame := do
   let header :: body := request.splitOn "\n" | throw (IO.userError "missing sidebar allocation")
   let (w, h, scale, light, offset, phase, wlDisplay, wlSurface) ←
     match header.splitOn "\t" with
@@ -704,7 +705,7 @@ def prepareSidebarFrame (request : String) (atlas : IO.Ref Text.GlyphAtlasCache)
   let lastScrollMs := if offsetPx != c1.lastOffset then some nowMs else c1.lastScrollMs
   let (opacity, wakeMs) := scrollbarFade (lastScrollMs.map (nowMs - ·))
   let theme := Theme.withWindowEffects (if isLight then orbLightTheme else orbDarkTheme)
-  let flags : Nat := (if gtkParity then 1 else 0) + (if canBack then 2 else 0) + (if canForward then 4 else 0)
+  let flags : Nat := (if gtkParity then 1 else 0) + (if canBack then 2 else 0) + (if canForward then 4 else 0) + hoverRow.getD 0 * 8
   let key := (width, height, factor, isLight, flags)
   let ac0 := (← atlas.get).beginUploads
   let sameAtlas := c1.atlasGen == ac0.generation && c1.memoScale == sc
@@ -722,7 +723,7 @@ def prepareSidebarFrame (request : String) (atlas : IO.Ref Text.GlyphAtlasCache)
         archivesOpen := expanded.any (·.rowId == "section:archives")
         expandedProjects := expanded.filterMap (fun r => if r.kind == "project" then some (r.rowId.drop 8).toString else none)
         expandedMissions := expanded.map (·.rowId) }
-      let root := buildSidebarChrome st (pxToSub height) (width := pxToSub width) (embedded := true)
+      let root := buildSidebarChrome st (pxToSub height) (hoverRow := hoverRow) (width := pxToSub width) (embedded := true)
         (gtkParity := gtkParity) (canBack := canBack) (canForward := canForward)
       if !c1.enabled then
         let (ac, tree) ← shape ac0 sc root

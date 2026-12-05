@@ -17,11 +17,12 @@ namespace OrbDesktop.WpeSidebar
 
 open LeanUI
 
-/-- What a row's clicks need besides its display line. -/
+/-- What a row's clicks and context menu need besides its display line. -/
 structure RowMeta where
   rid : String
   kind : String
   target : String
+  status : String := ""
   expandable : Bool
   deriving Inhabited, Repr
 
@@ -66,11 +67,12 @@ def addRow (m : Model) (row : Json) : Model :=
   let kind := fieldStr row "kind"
   let id := 1000 + m.rowMeta.size
   let badge := if kind == "mission" then fieldInt row "child_count" else fieldInt row "badge"
+  let status := fieldStr row "status"
   let line := s!"{id}\t{clean rid}\t{clean kind}\t{clean (fieldStr row "title")}\t{fieldInt row "depth"}\t" ++
-    s!"{clean (fieldStr row "status")}\t{clean (fieldStr row "shortcut")}\t{badge}\t{fieldInt row "selected"}\t" ++
+    s!"{clean status}\t{clean (fieldStr row "shortcut")}\t{badge}\t{fieldInt row "selected"}\t" ++
     s!"{fieldInt row "expanded"}\t{clean (fieldStr row "color")}\n"
   { m with lines := m.lines ++ line,
-           rowMeta := m.rowMeta.push { rid, kind, target := fieldStr row "target", expandable := fieldInt row "expandable" != 0 } }
+           rowMeta := m.rowMeta.push { rid, kind, target := fieldStr row "target", status, expandable := fieldInt row "expandable" != 0 } }
 
 /-- Applies a `native_chrome_get_rows` result (`{rows, footer, scope, revision}`). A new scope
     resets the scroll, as `orb_leanui_rows` does. -/
@@ -174,6 +176,57 @@ def jsAction : Action → String
   -- As the GTK shell's button: the page's own sidebar state follows (its toolbar's toggle returns).
   | .hideSidebar => "window.__ORB_TOGGLE_NATIVE_SIDEBAR__&&window.__ORB_TOGGLE_NATIVE_SIDEBAR__(false);'ok'"
 
+/-- One right-click context menu entry for a sidebar row. -/
+structure ContextMenuItem where
+  label : String
+  js : String
+  danger : Bool := false
+  deriving Repr, BEq, Inhabited
+
+/-- Context menu items for a sidebar hit id (right-click on mission, project, or folder rows). -/
+def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
+  let idx :=
+    if id ≥ 5000000 then id - 5000000 else if id ≥ 4000000 then id - 4000000 else id
+  if idx < 1000 then [] else
+  match m.rowMeta[idx - 1000]? with
+  | none => []
+  | some row =>
+    let missionJs (act arg : String) : String :=
+      s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__({lit act},{lit row.target},{lit arg});'ok'"
+    let projectJs (act slug : String) : String :=
+      s!"window.__ORB_NATIVE_PROJECT_ACTION__&&window.__ORB_NATIVE_PROJECT_ACTION__({lit act},{lit slug});'ok'"
+    let navJs (target : String) : String :=
+      s!"window.__ORB_NATIVE_NAV__&&window.__ORB_NATIVE_NAV__({lit target});'ok'"
+    if row.kind == "mission" && !row.target.isEmpty then
+      let archItem :=
+        if row.status.toLower == "archived" then
+          { label := "Restore", js := missionJs "restore" "" }
+        else
+          { label := "Archive", js := missionJs "archive" "" }
+      [ { label := "Move to folder…", js := missionJs "move-picker" "" }
+      , { label := "Copy ID", js := missionJs "copy-id" "" }
+      , { label := "Cut", js := missionJs "cut" "" }
+      , archItem
+      , { label := "Delete", js := missionJs "delete" "", danger := true } ]
+    else if row.kind == "project" then
+      let slug :=
+        if row.target.startsWith "project:" then (row.target.drop 8).toString
+        else if row.rid.startsWith "proj:" then (row.rid.drop 5).toString
+        else row.rid
+      if slug.isEmpty then [] else
+      [ { label := "New agent", js := navJs s!"new-agent:{slug}" }
+      , { label := "New folder", js := projectJs "new-folder" slug }
+      , { label := "Settings", js := projectJs "settings" slug }
+      , { label := "Archive", js := projectJs "archive" slug }
+      , { label := "Delete", js := projectJs "delete" slug, danger := true } ]
+    else if row.kind == "folder" && row.rid.startsWith "folder:" then
+      let rest := (row.rid.drop 7).toString
+      if rest.isEmpty then [] else
+      [ { label := "New agent", js := navJs s!"new-agent:{rest}" }
+      , { label := "New folder", js := projectJs "new-folder" rest }
+      , { label := "Delete", js := projectJs "delete" rest, danger := true } ]
+    else []
+
 /-- Parses an `orbNative` message (JSON object text); `none` for anything else. -/
 def parseMessage (msg : String) : Option (String × Json) := do
   let j ← (Json.parse msg).toOption
@@ -212,5 +265,11 @@ def selfTest : IO Unit := do
   check ((jsAction (.expand "proj:orb")).startsWith "window.__ORB_NATIVE_EXPAND__&&") "project expand calls the page"
   check (((parseMessage "{\"command\":\"set_native_sidebar\",\"args\":{\"open\":false}}").map (·.1)) == some "set_native_sidebar")
     "orbNative message"
+  let mMenu := contextMenuFor m 1003
+  check (mMenu.length == 5 && mMenu.any (·.label == "Delete") && mMenu.any (·.label == "Archive"))
+    "mission right-click context menu"
+  let pMenu := contextMenuFor m 1002
+  check (pMenu.length == 5 && pMenu.any (·.label == "New agent") && pMenu.any (·.label == "Settings"))
+    "project right-click context menu"
 
 end OrbDesktop.WpeSidebar
