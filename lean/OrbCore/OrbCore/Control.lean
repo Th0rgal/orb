@@ -4559,7 +4559,7 @@ private def handleLocalWakeupsList (st : CoreAppState) (caller : CallerPrincipal
       if !triggerDue && !jobId.isEmpty then
         if trigKind == "child_mission_terminal" then
           if let .ok chRes ← execParamQuery st.store.missionsDb
-              "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
+              "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','interrupted','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
             if chRes.size > 1 then triggerDue := true
         else if trigKind == "durable_job_terminal" || trigKind == "job" then
           if let .ok jr1 ← execParamQuery st.store.missionsDb
@@ -4632,7 +4632,7 @@ private def handleLocalWakeupClaim (st : CoreAppState) (caller : CallerPrincipal
     if !isDue && isEventTrig && !jobId.isEmpty then
       if trigKind == "child_mission_terminal" then
         if let .ok chRes ← execParamQuery st.store.missionsDb
-            "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
+            "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','interrupted','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
           if chRes.size > 1 then isDue := true
       else
         if let .ok jr1 ← execParamQuery st.store.missionsDb
