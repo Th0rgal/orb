@@ -320,6 +320,23 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
   sql db "UPDATE missions SET status='awaiting_user', updated_at='t1' WHERE id='m-child-remote';"
   discard <| tickContinuationScheduler store none none none sup none root (some countChildParentLaunch) (some (t + 6))
   check (← childParentFired.get) "child_mission_terminal fires once child mission settles to awaiting_user"
+  -- `child_mission_terminal` also wakes a remote parent immediately when a child stops with `interrupted` (e.g. `remote_quota`).
+  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,run_generation,created_at,updated_at) " ++
+    "VALUES('m-parent-int','parent-int','awaiting_user','opencode','managed',1,'t0','t0');")
+  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,parent_mission_id,run_generation,created_at,updated_at) " ++
+    "VALUES('m-child-int','child-int','active','codex','managed','m-parent-int',1,'t0','t0');")
+  let .ok _ ← registerContinuation store
+    { id := "c-child-int", missionId := "m-parent-int", requestId := "notify-parent:m-child-int",
+      prompt := "child interrupted", reason := "child_mission_completed", source := "notify-parent",
+      triggerKind := "child_mission_terminal", jobId := "m-child-int", dueEpoch := t + 86400 } t "t0"
+    | throw (IO.userError "child_mission_terminal interrupted registration")
+  let childIntParentFired ← IO.mkRef false
+  let countChildIntLaunch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun mr _ _ _ => do
+    if mr.id == "m-parent-int" then childIntParentFired.set true
+    return true
+  sql db "UPDATE missions SET status='interrupted', terminal_reason='remote_quota', updated_at='t1' WHERE id='m-child-int';"
+  discard <| tickContinuationScheduler store none none none sup none root (some countChildIntLaunch) (some (t + 6))
+  check (← childIntParentFired.get) "child_mission_terminal fires once child mission settles to interrupted"
   -- Client-placed parent with `child_mission_terminal` is exposed via `/api/control/local-wakeups` and claimed atomically.
   sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,working_directory,owner_user_id,run_generation,created_at,updated_at) " ++
     "VALUES('m-parent-client','local-parent','awaiting_user','opencode','client','/tmp/local-ws','admin',1,'t0','t0');")
@@ -359,6 +376,21 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
   let rDiscard ← dispatchLocalReq "POST" "/api/control/local-wakeups/c-client-discard/discard" (t + 7)
   check (match rDiscard with | .ok resp => resp.status == 200 | .error _ => false)
     "POST /api/control/local-wakeups/:id/discard cancels armed client continuation"
+  -- Client-placed parent also sees `due:true` and can claim when child settles to `interrupted`.
+  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,parent_mission_id,run_generation,created_at,updated_at) " ++
+    "VALUES('m-child-client-int','child-int','interrupted','codex','managed','m-parent-client',1,'t0','t2');")
+  let .ok _ ← registerContinuation store
+    { id := "c-child-client-int", missionId := "m-parent-client", requestId := "notify-parent:m-child-client-int",
+      prompt := "local child interrupted", reason := "child_mission_completed", source := "notify-parent",
+      triggerKind := "child_mission_terminal", jobId := "m-child-client-int", dueEpoch := t + 86400 } t "t0"
+    | throw (IO.userError "client child_mission_terminal interrupted registration")
+  let rListInt ← dispatchLocalReq "GET" "/api/control/local-wakeups" (t + 8)
+  let listIntBody := match rListInt with | .ok resp => String.fromUTF8! resp.body | .error _ => ""
+  check (hasSubstr listIntBody "\"id\":\"c-child-client-int\"" && hasSubstr listIntBody "\"due\":true")
+    "GET /api/control/local-wakeups reports due=true once child settles to interrupted"
+  let rClaimInt ← dispatchLocalReq "POST" "/api/control/local-wakeups/c-child-client-int/claim" (t + 8)
+  check (match rClaimInt with | .ok resp => resp.status == 200 | .error _ => false)
+    "POST /api/control/local-wakeups/:id/claim succeeds once child settles to interrupted"
 
 def run : IO Unit := do
   let root := s!"/tmp/orb-wakeup-restart-{← newUuidV4}"
