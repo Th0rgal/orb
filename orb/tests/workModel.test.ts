@@ -98,3 +98,50 @@ it("converts local activities from OpenCode, Claude Code, Codex, and Antigravity
   expect(computeDiffStats(editTool)).toEqual({ file: "src/App.tsx", additions: 2, deletions: 1 });
   expect(workSummary(items)).toBe("Edited 1 file · 1 other tool");
 });
+
+it("preserves structured args, result, and error from LocalActivityItem.toJVal (Antigravity/local runs)", () => {
+  const items = localActivitiesToStreamItems([
+    {
+      id: "agy-conv-5",
+      label: "run_command",
+      tool_name: "run_command",
+      kind: "tool",
+      done: true,
+      failed: false,
+      detail: "lsusb",
+      args: { CommandLine: "lsusb" },
+      result: "Bus 001 Device 002: Baochip-1x",
+    },
+    {
+      id: "agy-conv-6",
+      label: "read_file",
+      tool_name: "read_file",
+      kind: "tool",
+      done: true,
+      failed: true,
+      detail: "/missing.txt",
+      args: { Path: "/missing.txt" },
+      error: "ENOENT",
+    },
+  ]);
+  expect(items).toEqual([
+    {
+      kind: "tool",
+      key: "local-tool:agy-conv-5",
+      callId: "agy-conv-5",
+      name: "run_command",
+      args: { CommandLine: "lsusb" },
+      result: "Bus 001 Device 002: Baochip-1x",
+      done: true,
+    },
+    {
+      kind: "tool",
+      key: "local-tool:agy-conv-6",
+      callId: "agy-conv-6",
+      name: "read_file",
+      args: { Path: "/missing.txt" },
+      result: { error: "ENOENT" },
+      done: true,
+    },
+  ]);
+});
