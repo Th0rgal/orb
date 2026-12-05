@@ -40,6 +40,12 @@ structure Model where
   fadeMs : Nat := 0
   light : Bool := false
   visible : Bool := true
+  /-- Multi-selected mission targets (`m:<uuid>`) from Shift-click / Cmd+click / Ctrl+click. -/
+  multiSelected : Array String := #[]
+  /-- Anchor mission target for Shift-click range selection. -/
+  anchorTarget : Option String := none
+  /-- Primary selected mission target from the last `applyRows`. -/
+  primaryTarget : Option String := none
   deriving Inhabited
 
 private def fieldStr (j : Json) (k : String) : String :=
@@ -68,28 +74,96 @@ def addRow (m : Model) (row : Json) : Model :=
   let id := 1000 + m.rowMeta.size
   let badge := if kind == "mission" then fieldInt row "child_count" else fieldInt row "badge"
   let status := fieldStr row "status"
+  let target := fieldStr row "target"
+  let sel := fieldInt row "selected"
   let line := s!"{id}\t{clean rid}\t{clean kind}\t{clean (fieldStr row "title")}\t{fieldInt row "depth"}\t" ++
-    s!"{clean status}\t{clean (fieldStr row "shortcut")}\t{badge}\t{fieldInt row "selected"}\t" ++
+    s!"{clean status}\t{clean (fieldStr row "shortcut")}\t{badge}\t{sel}\t" ++
     s!"{fieldInt row "expanded"}\t{clean (fieldStr row "color")}\n"
-  { m with lines := m.lines ++ line,
-           rowMeta := m.rowMeta.push { rid, kind, target := fieldStr row "target", status, expandable := fieldInt row "expandable" != 0 } }
+  let prim := if kind == "mission" && sel != 0 && !target.isEmpty then some target else m.primaryTarget
+  { m with lines := m.lines ++ line, primaryTarget := prim,
+           rowMeta := m.rowMeta.push { rid, kind, target, status, expandable := fieldInt row "expandable" != 0 } }
 
 /-- Applies a `native_chrome_get_rows` result (`{rows, footer, scope, revision}`). A new scope
     resets the scroll, as `orb_leanui_rows` does. -/
 def applyRows (m : Model) (res : Json) : Model := Id.run do
   let scope := fieldStr res "scope"
-  let mut out := { m with lines := "", rowMeta := #[] }
-  if scope != m.scope then out := { out with scope, scroll := 0 }
+  let mut out := { m with lines := "", rowMeta := #[], primaryTarget := none }
+  if scope != m.scope then out := { out with scope, scroll := 0, multiSelected := #[], anchorTarget := none }
   if let .ok (.arr rows) := res.getObjVal? "rows" then
     for r in rows do out := addRow out r
   if let .ok footer@(.obj _) := res.getObjVal? "footer" then out := addRow out footer
+  if !out.multiSelected.isEmpty then
+    let valid := out.rowMeta.filter (fun r => r.kind == "mission" && !r.target.isEmpty) |>.map (·.target)
+    out := { out with multiSelected := out.multiSelected.filter (valid.contains ·) }
   return out
+
+/-- Overlay `multiSelected` onto `m.lines` by flipping column 8 (`selected`) to `1` for every
+    multi-selected mission row so `EmbeddedSidebar` highlights the whole selection. -/
+private def linesWithMultiSelect (m : Model) : String := Id.run do
+  if m.multiSelected.isEmpty then return m.lines
+  let rawLines := m.lines.splitOn "\n"
+  let mut out := ""
+  for i in [:m.rowMeta.size] do
+    if let some ln := rawLines[i]? then
+      if let some rm := m.rowMeta[i]? then
+        if rm.kind == "mission" && m.multiSelected.contains rm.target then
+          let cols := ln.splitOn "\t"
+          if cols.length >= 11 then
+            let updated := cols.set 8 "1"
+            out := out ++ String.intercalate "\t" updated ++ "\n"
+          else
+            out := out ++ ln ++ "\n"
+        else
+          out := out ++ ln ++ "\n"
+  return out
+
+/-- Handle Shift-click (range) and Cmd/Ctrl-click (toggle) multi-select on mission rows.
+    Returns `(updatedModel, handled)` where `handled = true` suppresses normal single-row navigation. -/
+def handleModifiedClick (m : Model) (hitId : Nat) (mods : UInt32) : Model × Bool := Id.run do
+  let isShift := (mods &&& 1) != 0
+  let isToggle := (mods &&& 2) != 0 || (mods &&& 8) != 0
+  if hitId < 1000 || hitId >= 4000000 then
+    if !isShift && !isToggle && !m.multiSelected.isEmpty then
+      return ({ m with multiSelected := #[] }, false)
+    return (m, false)
+  let rowIdx := hitId - 1000
+  let some row := m.rowMeta[rowIdx]? | return (m, false)
+  if row.kind != "mission" || row.target.isEmpty then
+    if !isShift && !isToggle && !m.multiSelected.isEmpty then
+      return ({ m with multiSelected := #[] }, false)
+    return (m, false)
+  if isShift then
+    let anchor? := m.anchorTarget.orElse (fun _ => m.primaryTarget)
+    let anchorIdx :=
+      match anchor? with
+      | some atgt => (m.rowMeta.findIdx? (fun r => r.kind == "mission" && r.target == atgt)).getD rowIdx
+      | none => rowIdx
+    let lo := min anchorIdx rowIdx
+    let hi := max anchorIdx rowIdx
+    let mut range : Array String := if isToggle then m.multiSelected else #[]
+    for i in [lo : hi + 1] do
+      if let some r := m.rowMeta[i]? then
+        if r.kind == "mission" && !r.target.isEmpty && !range.contains r.target then
+          range := range.push r.target
+    return ({ m with multiSelected := range, anchorTarget := anchor?.orElse (fun _ => some row.target) }, true)
+  if isToggle then
+    let base :=
+      if m.multiSelected.isEmpty then
+        match m.primaryTarget with
+        | some pt => if pt.isEmpty then #[] else #[pt]
+        | none => #[]
+      else m.multiSelected
+    let next :=
+      if base.contains row.target then base.filter (· != row.target)
+      else base.push row.target
+    return ({ m with multiSelected := next, anchorTarget := some row.target }, true)
+  return ({ m with multiSelected := #[], anchorTarget := some row.target }, false)
 
 /-- The renderer request: `width height scale120 light scroll phase`, then the rows. The spinner
     phase advances every 83 ms, as in `gtk_leanui.c`. -/
 def request (m : Model) (logicalW logicalH scale120 nowMs : Nat) : String :=
   let phase := (nowMs / 83 % 12) * 5
-  s!"{logicalW}\t{logicalH}\t{scale120}\t{if m.light then 1 else 0}\t{m.scroll}\t{phase}\n{m.lines}"
+  s!"{logicalW}\t{logicalH}\t{scale120}\t{if m.light then 1 else 0}\t{m.scroll}\t{phase}\n{linesWithMultiSelect m}"
 
 /-- Reads the renderer's hit payload: `"<limit> <fadeMs>"`, then `"id x y w h"` per region. -/
 def applyHits (m : Model) (payload : String) : Model := Id.run do
@@ -201,6 +275,22 @@ def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
       let inArchive := (m.rowMeta.extract 0 (idx - 1000)).any (·.kind == "archive")
       let stLower := row.status.toLower
       let isArch := inArchive || stLower == "archived" || stLower == "acknowledged"
+      if m.multiSelected.size > 1 && m.multiSelected.contains row.target then
+        let n := m.multiSelected.size
+        let joined := String.intercalate " " m.multiSelected.toList
+        let firstId := m.multiSelected[0]?.getD row.target
+        let bulkAct (act : String) : String :=
+          let calls := m.multiSelected.toList.map fun tid =>
+            s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__({lit act},{lit tid},\"\");"
+          String.intercalate "" calls ++ "'ok'"
+        let archItem :=
+          if isArch then { label := s!"Restore {n}", js := bulkAct "restore" }
+          else { label := s!"Archive {n}", js := bulkAct "archive" }
+        [ { label := s!"Move {n} to folder…", js := s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__(\"move-picker\",{lit joined},\"\");'ok'" }
+        , { label := s!"Cut {n}", js := s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__(\"cut\",{lit joined},\"\");'ok'" }
+        , archItem
+        , { label := s!"Delete {n}", js := s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__(\"delete\",{lit firstId},{lit joined});'ok'", danger := true } ]
+      else
       let archItem :=
         if isArch then
           { label := "Restore", js := missionJs "restore" "" }
