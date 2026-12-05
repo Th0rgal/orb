@@ -77,24 +77,28 @@ export function localActivitiesToStreamItems(activities: LocalActivity[]): Strea
       continue;
     }
     const detailObj = toolArgs(act.detail);
-    let name = act.label;
-    let args: unknown = null;
-    let result: unknown = undefined;
+    let name = (typeof act.tool_name === "string" && act.tool_name.trim()) ? act.tool_name.trim() : act.label;
+    let args: unknown = act.args !== undefined && act.args !== null ? act.args : null;
+    let result: unknown = act.result !== undefined && act.result !== null
+      ? act.result
+      : (act.error ? { error: act.error } : undefined);
     if (detailObj) {
       if (typeof detailObj.name === "string" && detailObj.name.trim()) name = detailObj.name.trim();
       else if (typeof detailObj.toolName === "string" && detailObj.toolName.trim()) name = detailObj.toolName.trim();
       else if (typeof detailObj.tool === "string" && detailObj.tool.trim()) name = detailObj.tool.trim();
-      args = detailObj.input ?? detailObj.rawInput ?? detailObj.arguments ?? detailObj.args ?? detailObj;
-      result = detailObj.output ?? detailObj.rawOutput ?? detailObj.result ?? (detailObj.error ? { error: detailObj.error } : undefined);
+      if (args === null) args = detailObj.input ?? detailObj.rawInput ?? detailObj.arguments ?? detailObj.args ?? detailObj;
+      if (result === undefined) result = detailObj.output ?? detailObj.rawOutput ?? detailObj.result ?? (detailObj.error ? { error: detailObj.error } : undefined);
       if (detailObj.metadata && typeof detailObj.metadata === "object" && args && typeof args === "object" && !Array.isArray(args)) {
         args = { ...(args as Record<string, unknown>), __metadata: detailObj.metadata };
       }
     } else if (act.detail) {
-      if (act.kind === "command") args = { command: act.detail };
-      else result = act.detail;
+      if (args === null) {
+        if (act.kind === "command") args = { command: act.detail };
+        else args = { detail: act.detail };
+      }
     }
     if (act.failed && result === undefined) {
-      result = { error: act.detail || "Failed", status: "failed" };
+      result = { error: act.error || act.detail || "Failed", status: "failed" };
     }
     out.push({
       kind: "tool",

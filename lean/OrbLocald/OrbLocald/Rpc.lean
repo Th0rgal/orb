@@ -4952,16 +4952,20 @@ private def settleCoreClientRunReceipt
     (gen : UInt64)
     (status : String := "interrupted")
     (assistantText : String := "")
+    (activities : Array OrbBin.ClaudeControl.LocalActivityItem := #[])
     : IO (Except String Unit) := do
   let trimmedText := assistantText.trimAscii.toString
-  if !trimmedText.isEmpty then
-    let txPayload : JVal := .obj #[
+  if !trimmedText.isEmpty || !activities.isEmpty then
+    let mut txFields : Array (String × JVal) := #[
       ("id", .str runId),
       ("role", .str "assistant"),
       ("content", .str assistantText),
       ("run_id", .str runId),
       ("generation", JVal.uint64 gen)
     ]
+    if !activities.isEmpty then
+      txFields := txFields.push ("activities", .arr (activities.map OrbBin.ClaudeControl.LocalActivityItem.toJVal))
+    let txPayload : JVal := .obj txFields
     let txHdr := #[("Idempotency-Key", s!"tx:{missionId}:{runId}")]
     match ← postCoreJson st apiUrl tok s!"/api/control/missions/{missionId}/client-transcript" txPayload txHdr with
     | .error e => return .error e
@@ -8093,7 +8097,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
             discard <| IO.asTask do
               discard <| settleCoreClientRunReceipt
                 stFin targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString
-                settledRunId settledGen termStatus finalRs.text
+                settledRunId settledGen termStatus finalRs.text finalRs.activities
       }
       let mut proxySetup : OrbBin.HarnessProxy.HarnessProxySetup := {}
       if onCoreAccounts then

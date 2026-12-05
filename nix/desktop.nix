@@ -1,4 +1,4 @@
-{lib, stdenv, callPackage, nodejs, pnpm, fetchPnpmDeps, pnpmConfigHook, vulkan-loader ? null, makeBinaryWrapper, python3, pulseaudio, wl-clipboard, zenity, revision ? "local checkout", buildTime ? "", buildCommits ? "", turbo-lean ? null, orb-desktop-bins ? null, orb-webview-host}:
+{lib, stdenv, callPackage, nodejs, pnpm, fetchPnpmDeps, pnpmConfigHook, vulkan-loader ? null, makeBinaryWrapper, python3, pulseaudio, wl-clipboard, zenity, glib-networking, revision ? "local checkout", buildTime ? "", buildCommits ? "", turbo-lean ? null, orb-desktop-bins ? null, orb-webview-host}:
 
 let
   desktopBins =
@@ -43,6 +43,7 @@ stdenv.mkDerivation {
     fi
     makeBinaryWrapper "${desktopBins}/bin/orb-desktop-native" "$out/bin/orb-desktop-native" \
       --set ORB_ACCOUNT_LAUNCHER "$out/bin/orb-desktop" \
+      --prefix GIO_EXTRA_MODULES : "${glib-networking}/lib/gio/modules" \
       --prefix PATH : "${lib.makeBinPath [python3 pulseaudio wl-clipboard zenity]}" \
       --suffix LD_LIBRARY_PATH : "${lib.optionalString (vulkan-loader != null) "${lib.makeLibraryPath [vulkan-loader]}:"}/run/opengl-driver/lib"
     # LeanUI + WPE WebKit, no GTK (docs/ui/leanui-wpe.md P4): default Linux desktop shell.
@@ -51,6 +52,7 @@ stdenv.mkDerivation {
       --set ORB_WEBVIEW_HOST "${orb-webview-host}/bin/orb-webview-host" \
       --set ORB_LOCALD_BIN "${desktopBins}/bin/orb-locald" --set ORB_UI_ROOT "${webUi}" \
       --set ORB_ACCOUNT_LAUNCHER "$out/bin/orb-desktop" \
+      --prefix GIO_EXTRA_MODULES : "${glib-networking}/lib/gio/modules" \
       --prefix PATH : "${lib.makeBinPath [python3 pulseaudio wl-clipboard zenity]}" \
       --suffix LD_LIBRARY_PATH : "${lib.optionalString (vulkan-loader != null) "${lib.makeLibraryPath [vulkan-loader]}:"}/run/opengl-driver/lib"
     install -m 0644 "$src/nix/orb-desktop.hyprland.conf" "$out/share/orb-desktop/hyprland.conf"

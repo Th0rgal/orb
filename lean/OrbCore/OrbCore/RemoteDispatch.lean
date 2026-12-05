@@ -4333,7 +4333,7 @@ def tickContinuationScheduler
      "       OR (" ++ projTermClause ++ "))))) OR " ++
      "  (c.trigger_kind = 'child_mission_terminal' AND (c.due_epoch <= CAST(? AS INTEGER) OR " ++
      "     (COALESCE(c.error,'') NOT LIKE 'launch_retry:%' AND " ++
-     "       EXISTS(SELECT 1 FROM missions ch WHERE ch.id=c.job_id AND ch.status IN ('awaiting_user','completed','failed','cancelled','not_feasible','acknowledged')))))" ++
+     "       EXISTS(SELECT 1 FROM missions ch WHERE ch.id=c.job_id AND ch.status IN ('awaiting_user','completed','failed','interrupted','cancelled','not_feasible','acknowledged')))))" ++
      ")) OR (c.phase=2 AND c.reason='remote_goal' AND COALESCE(c.job_id,'')='' " ++
      "AND COALESCE(m.placement_kind,'') <> 'client' " ++
      "AND m.run_generation=c.run_generation AND m.status='awaiting_user' AND m.terminal_reason='remote_goal_continuation' " ++
@@ -4367,7 +4367,7 @@ def tickContinuationScheduler
     if !jobDue && !jobId.isEmpty && tries == 0 then
       if isChildTrigKind then
         if let .ok chRes ← execParamQuery store.missionsDb
-            "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
+            "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','interrupted','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
           if chRes.size > 1 then jobDue := true
       else
         if let .ok jr1 ← execParamQuery store.missionsDb
