@@ -255,3 +255,18 @@ it("detects open transcript items and settles them for stopped missions without 
  // Calling settle on an already-settled list preserves array identity.
  expect(settleTranscriptForStoppedMission(settled)).toBe(settled);
 });
+
+it("deduplicates back-to-back identical final assistant_message events in the same turn while keeping separate turns independent", () => {
+ const events: StreamEvent[] = [
+  ev("user_message", { content: "did you commit push and merge?" }),
+  final("Yes — everything was committed and pushed.", "d4be3d05-67e4-4b2d-98eb-3a490af0523d", 25849),
+  final("Yes — everything was committed and pushed.", "93686622-8594-4d5d-8c21-da1677d4c09e", 25850),
+  ev("user_message", { content: "confirm again" }),
+  final("Yes — everything was committed and pushed.", "b1111111-2222-3333-4444-555555555555", 25852),
+ ];
+ const assistantTexts = texts(buildTranscript(events));
+ expect(assistantTexts).toHaveLength(2);
+ expect(assistantTexts[0].eventId).toBe("93686622-8594-4d5d-8c21-da1677d4c09e");
+ expect(assistantTexts[1].eventId).toBe("b1111111-2222-3333-4444-555555555555");
+});
+

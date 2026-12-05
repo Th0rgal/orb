@@ -250,11 +250,12 @@ def jsAction : Action → String
   -- As the GTK shell's button: the page's own sidebar state follows (its toolbar's toggle returns).
   | .hideSidebar => "window.__ORB_TOGGLE_NATIVE_SIDEBAR__&&window.__ORB_TOGGLE_NATIVE_SIDEBAR__(false);'ok'"
 
-/-- One right-click context menu entry for a sidebar row. -/
+/-- One right-click context menu entry for a sidebar row or web pane. -/
 structure ContextMenuItem where
   label : String
-  js : String
+  js : String := ""
   danger : Bool := false
+  webKey : Option UInt32 := none
   deriving Repr, BEq, Inhabited
 
 /-- Context menu items for a sidebar hit id (right-click on mission, project, or folder rows). -/
@@ -302,7 +303,7 @@ def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
       , { label := "Copy ID", js := missionJs "copy-id" "" }
       , { label := "Cut", js := missionJs "cut" "" }
       , archItem
-      , { label := "Delete", js := missionJs "delete" "", danger := true } ]
+      , { label := "Delete", js := missionJs "delete" row.target, danger := true } ]
     else if row.kind == "project" then
       let slug :=
         if row.target.startsWith "project:" then (row.target.drop 8).toString
@@ -312,7 +313,6 @@ def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
       [ { label := "New agent", js := navJs s!"new-agent:{slug}" }
       , { label := "New cloud agent", js := projectJs "new-cloud-agent" slug }
       , { label := "New folder", js := projectJs "new-folder" slug }
-      , { label := "New file", js := projectJs "new-file" slug }
       , { label := "Rename…", js := projectJs "rename" slug }
       , { label := "Paste", js := projectJs "paste" slug }
       , { label := "Settings", js := projectJs "settings" slug }

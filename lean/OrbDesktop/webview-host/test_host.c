@@ -294,6 +294,16 @@ int main(int argc, char **argv) {
           "scale 1.6 pointer coordinates match logical px and drag selects text");
     free(r);
 
+    /* Desktop hover capability (`@media (hover: hover)`) and right-click WebView context menu. */
+    r = lean_ui_wvh_eval(h, "String(window.matchMedia('(hover: hover)').matches)", 2000, &ok, on_msg, NULL);
+    check(r && !strcmp(r, "true"), "WPE headless display advertises mouse hover (@media (hover: hover))");
+    free(r);
+    inbox[0] = '\0';
+    input(h, ORB_WV_IN_BUTTON, 40, 77, 0x111 | 0x10000);
+    input(h, ORB_WV_IN_BUTTON, 40, 77, 0x111);
+    check(wait_msg(h, "\"__leanui_web_menu\"", 5) && strstr(inbox, "\"copy\":true") != NULL,
+          "right-click on selected text emits __leanui_web_menu with copy enabled");
+
     /* Multi-frame touchpad gesture (3 ticks spaced 12 ms apart) engages kinetic coasting. */
     r = lean_ui_wvh_eval(h, "document.body.style.height = '4000px'; window.scrollTo(0, 0); 'ok'", 5000, &ok, on_msg, NULL);
     free(r);

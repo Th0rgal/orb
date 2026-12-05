@@ -1820,8 +1820,8 @@ button.fork-trigger:hover { color: var(--fg); }
 [data-turn-key] > .user:first-child { margin-top: 0; }
 [data-turn-key][data-turn-gap] { padding-bottom: var(--tx-turn-gap); }
 [data-turn-key] > .st-text:last-child > .md { padding-bottom: 0; }
-[data-turn-key] > .st-text:last-child > .md > .md-code-block:last-child { margin-bottom: 0; }
-[data-turn-key] > .st-text:last-child:has(> .md > .md-code-block:last-child) > .response-actions { bottom: -26px; }
+.st-text > .md > .md-code-block:last-child { margin-bottom: 0; }
+.st-text:has(> .md > :is(.md-code-block, .mermaid-block, pre, table, .table-wrap):last-child) { padding-bottom: 28px; }
 [data-turn-key] > .st-work:last-child, [data-turn-key] > .st-think:last-child { margin-bottom: 0; }
 [data-turn-key] > .user + .st-text > .md { padding-top: 0; }
 [data-turn-key] > .st-work + .st-text > .md, [data-turn-key] > .st-think + .st-text > .md { padding-top: calc(var(--tx-block-gap) - var(--tx-tight-gap)); }
@@ -1917,8 +1917,9 @@ button.fork-trigger:hover { color: var(--fg); }
 .user { position: relative; }
 .user > span { display:block; }
 .prompt-edit { position: absolute; top: 8px; right: 8px; opacity: 0; background: var(--bg-elev); }
-.prompt-revert { position: absolute; top: 8px; right: 36px; opacity: 0; background: var(--bg-elev); font-size: 13px; }
-.user:hover .prompt-edit, .prompt-edit:focus-visible, .user:hover .prompt-revert, .prompt-revert:focus-visible { opacity: 1; }
+.prompt-copy { position: absolute; top: 8px; right: 36px; opacity: 0; background: var(--bg-elev); }
+.prompt-revert { position: absolute; top: 8px; right: 64px; opacity: 0; background: var(--bg-elev); font-size: 13px; }
+.user:hover .prompt-edit, .prompt-edit:focus-visible, .user:hover .prompt-copy, .prompt-copy:focus-visible, .user:hover .prompt-revert, .prompt-revert:focus-visible { opacity: 1; }
 .prompt-editor { width: 100%; box-sizing: border-box; background: transparent; border: 0; outline: 0; color: var(--fg); font: inherit; line-height: inherit; resize: none; min-height: 1lh; max-height: none; display: block; padding: 0; }
 .user.editing { content-visibility:visible; width:var(--editing-width); min-height:var(--editing-height); max-width:100%; box-sizing:border-box; padding:10px 12px 8px 14px; border:1px solid var(--overlay-border); border-radius:14px; background:var(--overlay-field); }
 .scroll:has(.user.editing) { overflow-anchor: none; }
@@ -2058,7 +2059,7 @@ button.fork-trigger:hover { color: var(--fg); }
 /* Response actions reveal on hover inside the turn's right edge, avoiding a permanent floating gutter column. */
 .st-text { position:relative;overflow:visible; }
 .st-text .md { min-width:0; }
-.response-actions { position:absolute;right:6px;bottom:4px;margin:0;min-height:0;opacity:0;transition:opacity .14s ease; }
+.response-actions { position:absolute;right:6px;bottom:2px;z-index:2;margin:0;min-height:0;opacity:0;transition:opacity .14s ease; }
 .st-text:hover .response-actions, .st-text:focus-within .response-actions, .response-actions:has(.response-copy[aria-label="Response copied"]), .response-actions:has(.response-copy-error) { opacity:1; }
 .response-actions .response-copy { width:24px;height:24px;padding:0;background:var(--bg-elev);border:1px solid var(--stroke-soft);box-shadow:0 1px 4px rgb(0 0 0 / 10%); }
 .response-actions .response-copy:hover { background:var(--bg-active);border-color:var(--stroke); }
