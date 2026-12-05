@@ -1337,7 +1337,8 @@ def runMultiUserCoreTests (prodValid : CoreConfig) : IO UInt32 := do
     | .error _ => ""
   discard <| closeFd mockAsrFd
   if voiceResp.status != 200 ||
-     voiceRespBody != "{\"text\":\"bonjour de bob\"}" ||
+     (voiceRespBody.splitOn "\"text\":\"bonjour de bob\"").length < 2 ||
+     (voiceRespBody.splitOn "\"provider\":\"spark\"").length < 2 ||
      (asrWire.splitOn "spk=bob|src=orb-voice|u=bob|").length < 2 ||
      (asrWire.splitOn s!"uid={bobId}|").length < 2 ||
      (asrWire.splitOn "name=\"speaker_id\"\r\n\r\nbob").length < 2 then
