@@ -102,7 +102,15 @@ int orb_shell_context(WebKitWebContext **out) {
     /* WebKit keys its data directories (localStorage, IndexedDB) on the program name: share the
      * GTK shell's, so switching shells keeps the UI's stored state. */
     g_set_prgname("orb-desktop");
+    WebKitMemoryPressureSettings *mp = webkit_memory_pressure_settings_new();
+    webkit_memory_pressure_settings_set_memory_limit(mp, 512);
+    webkit_memory_pressure_settings_set_conservative_threshold(mp, 0.35);
+    webkit_memory_pressure_settings_set_strict_threshold(mp, 0.60);
+    webkit_memory_pressure_settings_set_kill_threshold(mp, 0.0);
+    webkit_network_session_set_memory_pressure_settings(mp);
+    webkit_memory_pressure_settings_free(mp);
     WebKitWebContext *ctx = webkit_web_context_new();
+    webkit_web_context_set_cache_model(ctx, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
     WebKitSecurityManager *sm = webkit_web_context_get_security_manager(ctx);
     for (int i = 0; i < 2; ++i) {
         const char *sc = i ? "orb" : "tauri";
@@ -130,6 +138,11 @@ int orb_shell_configure(WebKitWebView *web, WebKitUserContentManager *ucm) {
                                                       WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, allow_list, NULL);
     webkit_user_content_manager_add_script(ucm, script);
     webkit_user_script_unref(script);
+    WebKitUserStyleSheet *idle_css = webkit_user_style_sheet_new(
+        "html[data-window-focused=\"false\"] *,html[data-window-focused=\"false\"] *::before,html[data-window-focused=\"false\"] *::after{animation-play-state:paused !important;transition:none !important;caret-color:transparent !important;}",
+        WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_STYLE_LEVEL_USER, allow_list, NULL);
+    webkit_user_content_manager_add_style_sheet(ucm, idle_css);
+    webkit_user_style_sheet_unref(idle_css);
     g_free(js);
     g_free(lit);
     unsetenv("ORB_LOCALD_TOKEN"); /* the page has it now; WebKit's helper processes need not */
@@ -137,5 +150,8 @@ int orb_shell_configure(WebKitWebView *web, WebKitUserContentManager *ucm) {
     WebKitSettings *wks = webkit_web_view_get_settings(web);
     g_object_set(wks, "enable-media-stream", TRUE, "enable-webaudio", TRUE,
                  "media-playback-requires-user-gesture", FALSE, "javascript-can-access-clipboard", TRUE, NULL);
+    const char *dbg = getenv("ORB_DEBUG");
+    if (dbg && *dbg && strcmp(dbg, "0") != 0)
+        g_object_set(wks, "enable-developer-extras", TRUE, "enable-write-console-messages-to-stdout", TRUE, NULL);
     return 0;
 }

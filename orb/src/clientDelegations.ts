@@ -68,9 +68,15 @@ export function startClientDelegations(missions: () => Mission[]) {
       }
     } finally { busy = false; }
   };
-  const run = () => { void tick().catch(swallow("clientDelegations.tick")); };
+  let unfocusedSkips = 0;
+  const run = () => { unfocusedSkips = 0; void tick().catch(swallow("clientDelegations.tick")); };
+  const onTimer = () => {
+    if (document.documentElement?.dataset?.windowFocused === 'false' && ++unfocusedSkips % 3 !== 0) return;
+    run();
+  };
   run();
-  const timer = setInterval(run, 10000);
+  const timer = setInterval(onTimer, 10000);
   window.addEventListener('orb:refresh', run);
-  return () => { stopped=true;clearInterval(timer);window.removeEventListener('orb:refresh',run); };
+  window.addEventListener('focus', run);
+  return () => { stopped=true;clearInterval(timer);window.removeEventListener('orb:refresh',run);window.removeEventListener('focus',run); };
 }
