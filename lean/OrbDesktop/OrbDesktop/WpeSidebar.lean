@@ -198,8 +198,11 @@ def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
     let navJs (target : String) : String :=
       s!"window.__ORB_NATIVE_NAV__&&window.__ORB_NATIVE_NAV__({lit target});'ok'"
     if row.kind == "mission" && !row.target.isEmpty then
+      let inArchive := (m.rowMeta.extract 0 (idx - 1000)).any (·.kind == "archive")
+      let stLower := row.status.toLower
+      let isArch := inArchive || stLower == "archived" || stLower == "acknowledged"
       let archItem :=
-        if row.status.toLower == "archived" then
+        if isArch then
           { label := "Restore", js := missionJs "restore" "" }
         else
           { label := "Archive", js := missionJs "archive" "" }
