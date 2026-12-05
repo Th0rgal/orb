@@ -180,14 +180,12 @@ LEAN_EXPORT lean_obj_res orb_bin_spawn_pgrp(
     memcpy(rp, &pid64, 8); memcpy(rp + 8, &write_fd, 4); memcpy(rp + 12, &read_fd, 4);
     return lean_io_result_mk_ok(res);
 }
-
 LEAN_EXPORT lean_obj_res orb_bin_waitpid_block(int64_t pid, lean_obj_arg w) {
     (void)w; int status = 0; pid_t rc;
     do { rc = waitpid((pid_t)pid, &status, 0); } while (rc < 0 && errno == EINTR);
     if (rc < 0) return lean_io_result_mk_ok(lean_box_uint32(1u));
     return lean_io_result_mk_ok(lean_box_uint32(WIFEXITED(status) ? (uint32_t)WEXITSTATUS(status) : (WIFSIGNALED(status) ? (uint32_t)(128 + WTERMSIG(status)) : 1u)));
 }
-
 LEAN_EXPORT lean_obj_res orb_bin_waitpid_wnohang(int64_t pid, lean_obj_arg w) {
     (void)w; int status = 0; pid_t rc;
     do { rc = waitpid((pid_t)pid, &status, WNOHANG); } while (rc < 0 && errno == EINTR);
@@ -208,17 +206,14 @@ LEAN_EXPORT lean_obj_res orb_bin_pipe_nb(lean_obj_arg w) {
     for (int i = 0; i < 2; i++) { fcntl(fds[i], F_SETFD, FD_CLOEXEC); int fl = fcntl(fds[i], F_GETFL, 0); if (fl >= 0) fcntl(fds[i], F_SETFL, fl | O_NONBLOCK); }
     return lean_io_result_mk_ok(lean_box_uint64(((uint64_t)(uint32_t)fds[0] << 32) | (uint64_t)(uint32_t)fds[1]));
 }
-
 LEAN_EXPORT lean_obj_res orb_bin_setenv(b_lean_obj_arg key, b_lean_obj_arg val, lean_obj_arg w) { (void)w; setenv(lean_string_cstr(key), lean_string_cstr(val), 1); return lean_io_result_mk_ok(lean_box(0)); }
 LEAN_EXPORT lean_obj_res orb_bin_unsetenv(b_lean_obj_arg key, lean_obj_arg w) { (void)w; unsetenv(lean_string_cstr(key)); return lean_io_result_mk_ok(lean_box(0)); }
 LEAN_EXPORT lean_obj_res orb_bin_statvfs_bytes(b_lean_obj_arg path, lean_obj_arg w) {
     (void)w; struct statvfs st; uint64_t tot = 0, used = 0;
     if (statvfs(lean_string_cstr(path), &st) == 0) {
         uint64_t fr = st.f_frsize ? (uint64_t)st.f_frsize : (uint64_t)st.f_bsize;
-        tot = (uint64_t)st.f_blocks * fr;
-        used = st.f_blocks >= st.f_bavail ? (uint64_t)(st.f_blocks - st.f_bavail) * fr : 0;
+        tot = (uint64_t)st.f_blocks * fr; used = st.f_blocks >= st.f_bavail ? (uint64_t)(st.f_blocks - st.f_bavail) * fr : 0;
     }
     lean_object *ba = lean_alloc_sarray(1, 16, 16); uint8_t *p = lean_sarray_cptr(ba);
-    memcpy(p, &tot, 8); memcpy(p + 8, &used, 8);
-    return lean_io_result_mk_ok(ba);
+    memcpy(p, &tot, 8); memcpy(p + 8, &used, 8); return lean_io_result_mk_ok(ba);
 }
