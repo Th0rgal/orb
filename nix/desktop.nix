@@ -37,7 +37,10 @@ stdenv.mkDerivation {
   dontBuild = true;
   nativeBuildInputs = [makeBinaryWrapper];
   installPhase = ''
-    mkdir -p "$out/bin" "$out/share/applications" "$out/share/orb-desktop"
+    mkdir -p "$out/bin" "$out/share/applications" "$out/share/orb-desktop" "$out/share/pixmaps"
+    if [ -f "$src/macos_shell/icons/icon.png" ]; then
+      install -m 0644 "$src/macos_shell/icons/icon.png" "$out/share/pixmaps/orb.png"
+    fi
     makeBinaryWrapper "${desktopBins}/bin/orb-desktop-native" "$out/bin/orb-desktop-native" \
       --set ORB_ACCOUNT_LAUNCHER "$out/bin/orb-desktop" \
       --prefix PATH : "${lib.makeBinPath [python3 pulseaudio wl-clipboard zenity]}" \
@@ -58,7 +61,13 @@ set -euo pipefail
 # LeanUI + WPE WebKit is the default; pure LeanUI is available with --leanui.
 case "''${1:-}" in
   --leanui) shift; exec "$(dirname "$0")/orb-desktop-native" "$@" ;;
-  --leanui-wpe) shift ;;
+  --self-test) exec "$(dirname "$0")/orb-desktop-native" "$@" ;;
+  --leanui-wpe)
+    shift
+    if [ "''${1:-}" = --self-test ]; then
+      exec "$(dirname "$0")/orb-desktop-native" "$@"
+    fi
+    ;;
 esac
 exec "$(dirname "$0")/orb-desktop-wpe" "$@"
 SH
@@ -69,6 +78,7 @@ SH
 Name=Orb
 Comment=Orb desktop client
 Exec=$out/bin/orb-desktop
+Icon=orb
 Terminal=false
 Type=Application
 Categories=Development;Utility;
@@ -79,6 +89,7 @@ EOF
 Name=Orb LeanUI
 Comment=Native Orb desktop trial
 Exec=$out/bin/orb-desktop --leanui
+Icon=orb
 Terminal=false
 Type=Application
 Categories=Development;Utility;
