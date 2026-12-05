@@ -208,6 +208,7 @@ int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120) {
     klass->render_buffer = render_buffer;
     klass->set_cursor_from_name = set_cursor_from_name;
     WPEDisplay *display = wpe_display_headless_new();
+    orb_theme_init(display);
     orb_clipboard_init(display);
     WebKitUserContentManager *ucm = webkit_user_content_manager_new();
     /* Same channel name as the GTK shell, so orb/src runs unchanged. */

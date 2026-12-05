@@ -118,6 +118,7 @@ static const char *page =
 
 int main(int argc, char **argv) {
     const uint8_t red[3] = {255, 0, 0}, blue[3] = {0, 0, 255}, green[3] = {0, 128, 0};
+    setenv("ORB_COLOR_SCHEME", "dark", 0);
     double t0 = now_s();
     if (!(rgba = malloc(cap = 320 * 200 * 4))) return 1;
     /* Ask for DMA-BUFs: WebKit sends them when it renders on a GPU, SHM (copied) otherwise. */
@@ -142,6 +143,9 @@ int main(int argc, char **argv) {
     free(r);
     r = lean_ui_wvh_eval(h, "6 * 7", 10000, &ok, on_msg, NULL);
     check(ok && r && !strcmp(r, "42"), "eval 6 * 7 = 42");
+    free(r);
+    r = lean_ui_wvh_eval(h, "matchMedia('(prefers-color-scheme: dark)').matches + ',' + matchMedia('(prefers-color-scheme: light)').matches", 10000, &ok, on_msg, NULL);
+    check(ok && r && !strcmp(r, "true,false"), "WPE_SETTING_DARK_MODE drives prefers-color-scheme: dark");
     free(r);
     r = lean_ui_wvh_eval(h, "throw new Error('boom')", 10000, &ok, on_msg, NULL);
     check(!ok && r && strstr(r, "boom"), "eval error is reported");

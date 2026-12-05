@@ -82,6 +82,8 @@ structure App where
   moveWindow : Bool := false
   /-- Mirrors the sidebar's visibility for the pure callbacks (the model lives in an `IO.Ref`). -/
   sidebarVisible : Bool := true
+  /-- Cursor shape (`wp_cursor_shape_device_v1`) over the native sidebar or palette (`none` over the web pane). -/
+  chromeCursor : Option UInt32 := none
 
 /-- A CSS cursor keyword as a Wayland `wp_cursor_shape_device_v1` shape. -/
 def cursorShapeOf (css : String) : UInt32 :=
@@ -117,6 +119,27 @@ def nextMods (held sym mods : UInt32) (st : KeyState) : UInt32 :=
 /-- Device width of the sidebar (0 when hidden). -/
 def sidebarDevW (scale120 : Nat) (visible : Bool) : Nat :=
   if visible then sidebarLogicalW * scale120 / 120 else 0
+
+/-- Cursor shape (`wp_cursor_shape_device_v1`) over the native palette or sidebar at `(dx, dy)` in
+    device pixels; `none` when the pointer is over the web pane. -/
+def chromeCursorAt (pal : WpePalette.Model) (sb : WpeSidebar.Model) (sc : Nat)
+    (canBack canForward : Bool) (grab : Option Bool) (dx dy : Int) : Option UInt32 :=
+  if pal.isOpen then
+    if pal.hits.any (fun (_, r) => r.contains dx dy) then some 4
+    else match pal.card with
+      | some c =>
+        let inputH : Int := 44 * (sc : Int) / 120
+        if dx ≥ c.x && dx < c.x + c.w && dy ≥ c.y && dy < c.y + inputH then some 9 else some 1
+      | none => some 1
+  else
+    let sbWi : Int := sidebarDevW sc sb.visible
+    if grab != some false && dx < sbWi then
+      let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
+      match (WpeSidebar.hitAt sb lx ly).bind (WpeSidebar.actionFor sb · canBack canForward) with
+      | some _ => some 4
+      | none => some 1
+    else
+      none
 
 def onEvent (_rt : RuntimeState App) (app : App) (ev : Event) : App × Damage :=
   match ev with
@@ -322,9 +345,11 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     let (a, repaint) ← handleMessage app msg
     app := a
     if repaint then damage := full rt
-  let visible := (← app.sidebar.get).visible
+  let sbNow ← app.sidebar.get
+  let visible := sbNow.visible
   if visible != m0.visible then damage := full rt
-  app := { app with sidebarVisible := visible }
+  let chromeCursor := chromeCursorAt palNow sbNow sc app.canBack app.canForward app.grab app.pointer.1 app.pointer.2
+  app := { app with sidebarVisible := visible, chromeCursor }
   -- A dead host closes its socket: end the window rather than poll a closed descriptor.
   if (← WebView.fd app.wv).isNone then throw (IO.userError "orb-webview-host exited")
   -- The frame that stopped sampling a replaced DMA-BUF (and released it to FOREIGN) is the one
@@ -379,10 +404,11 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
     scene := scene ++ out.prims
   return ((atlas, 0x141414FF, scene, [], []), [])
 
-/-- The page's cursor over the web pane; the runtime's default over the sidebar. -/
+/-- The cursor over the native chrome (palette / sidebar), else the page's cursor over the web pane. -/
 def cursorAt (rt : RuntimeState App) : Option UInt32 :=
-  let sbW : Int := sidebarDevW rt.wayland.scale120 rt.app.sidebarVisible
-  if rt.app.pointer.1 ≥ sbW then some (cursorShapeOf rt.app.cursor) else none
+  rt.app.chromeCursor.orElse fun _ =>
+    let sbW : Int := sidebarDevW rt.wayland.scale120 rt.app.sidebarVisible
+    if rt.app.pointer.1 ≥ sbW then some (cursorShapeOf rt.app.cursor) else some 1
 
 /-- `Main.shapeWidgetTree`'s type: shapes a widget tree with the window's five fonts. -/
 abbrev ShapeWithFonts := Text.GlyphAtlasCache → Text.FontHandle → Text.FontHandle → Text.FontHandle →
@@ -461,5 +487,26 @@ def selfTest : IO Unit := do
   let (a1, _) ← handleMessage app0 "{\"command\":\"__leanui_ime\",\"args\":{\"focus\":1,\"session\":7,\"x\":1,\"y\":2,\"w\":1,\"h\":20}}"
   unless a1.imeSession == 7 && a1.imeCaret == some ⟨1, 2, 1, 20⟩ do
     throw (IO.userError "WpeShell: the page's IME focus message was not applied")
+  -- Sidebar cursor: clickable row/button gets pointer (4), disabled button or empty space gets default (1),
+  -- web pane falls through (`none`) so the page's CSS cursor applies, and open palette never leaks the web cursor.
+  let sb : WpeSidebar.Model :=
+    { rowMeta := #[{ rid := "m:1", kind := "mission", target := "m:1", expandable := false }]
+      hits := #[(1000, ⟨8, 80, 200, 30⟩), (119, ⟨160, 4, 24, 24⟩)] }
+  let palClosed : WpePalette.Model := {}
+  unless chromeCursorAt palClosed sb 192 false false none 48 144 == some 4 do
+    throw (IO.userError "WpeShell: clickable sidebar row did not get pointer cursor")
+  unless chromeCursorAt palClosed sb 192 false false none 272 16 == some 1 do
+    throw (IO.userError "WpeShell: disabled sidebar back button did not get default cursor")
+  unless chromeCursorAt palClosed sb 192 true false none 272 16 == some 4 do
+    throw (IO.userError "WpeShell: enabled sidebar back button did not get pointer cursor")
+  unless chromeCursorAt palClosed sb 192 false false none 16 16 == some 1 do
+    throw (IO.userError "WpeShell: empty sidebar area did not get default cursor")
+  unless chromeCursorAt palClosed sb 192 false false none 400 100 == none do
+    throw (IO.userError "WpeShell: web pane did not defer cursor to the page")
+  let palOpen : WpePalette.Model := { isOpen := true, card := some ⟨100, 50, 400, 300⟩, hits := #[(0, ⟨110, 120, 380, 36⟩)] }
+  unless chromeCursorAt palOpen sb 120 false false none 200 70 == some 9 &&
+         chromeCursorAt palOpen sb 120 false false none 200 130 == some 4 &&
+         chromeCursorAt palOpen sb 120 false false none 20 20 == some 1 do
+    throw (IO.userError "WpeShell: palette cursor shapes mismatch")
 
 end OrbDesktop.WpeShell

@@ -53,4 +53,7 @@ void orb_ime_input(uint32_t kind, uint32_t a, uint32_t b, const char *text, size
 void orb_clipboard_init(WPEDisplay *display);
 void orb_clipboard_sync(void);
 
+/* host_theme.c: system dark-mode sync (XDG Desktop Portal -> WPE_SETTING_DARK_MODE) */
+void orb_theme_init(WPEDisplay *display);
+
 #endif
