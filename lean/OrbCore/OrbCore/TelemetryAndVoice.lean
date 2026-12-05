@@ -750,6 +750,92 @@ private def buildVoiceMultipartBody
     s!"\r\n--{boundary}--\r\n".toUTF8
   return out
 
+private def defaultElevenLabsSttUrl : String :=
+  "https://api.elevenlabs.io/v1/speech-to-text"
+
+private def defaultSparkVoiceIngestUrl : String :=
+  "http://10.88.50.30:8890/api/voice/ingest"
+
+private def buildElevenLabsMultipartBody
+    (boundary language : String)
+    (wav : ByteArray) : ByteArray := Id.run do
+  let addTextField (acc : ByteArray) (name val : String) : ByteArray :=
+    acc ++
+    s!"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n".toUTF8
+  let mut out := ByteArray.emptyWithCapacity (wav.size + 512)
+  out := addTextField out "model_id" "scribe_v2"
+  if !language.isEmpty then
+    out := addTextField out "language_code" language
+  out := out ++
+    s!"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.wav\"\r\nContent-Type: audio/wav\r\n\r\n".toUTF8 ++
+    wav ++
+    s!"\r\n--{boundary}--\r\n".toUTF8
+  return out
+
+private def buildSparkArchiveMultipartBody
+    (boundary metadataJson : String)
+    (wav : ByteArray) : ByteArray := Id.run do
+  let mut out := ByteArray.emptyWithCapacity (wav.size + metadataJson.utf8ByteSize + 512)
+  out := out ++
+    s!"--{boundary}\r\nContent-Disposition: form-data; name=\"metadata_json\"\r\n\r\n{metadataJson}\r\n".toUTF8 ++
+    s!"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.wav\"\r\nContent-Type: audio/wav\r\n\r\n".toUTF8 ++
+    wav ++
+    s!"\r\n--{boundary}--\r\n".toUTF8
+  return out
+
+private def resolveSparkVoiceIngestUrl : IO String := do
+  if let some u ← getEnvNonEmpty "SPARK_MEMORY_VOICE_INGEST_URL" then
+    return u
+  if let some mcp ← getEnvNonEmpty "SPARK_MEMORY_MCP_BASE_URL" then
+    let trimmed := (mcp.splitOn "/mcp").head?.getD mcp
+    let base := if trimmed.endsWith "/" then (trimmed.dropEnd 1).toString else trimmed
+    if !base.isEmpty then
+      return s!"{base}/api/voice/ingest"
+  return defaultSparkVoiceIngestUrl
+
+private def archiveVoiceToSparkAsync
+    (wav : ByteArray)
+    (language detectedLang transcript speakerId userId : String)
+    (latencyMs : Nat) : IO Unit := do
+  let token? ← do
+    match ← getEnvNonEmpty "SPARK_MEMORY_API_TOKEN" with
+    | some t => pure (some t)
+    | none => getEnvNonEmpty "HINDSIGHT_API_KEY"
+  let some tok := token? | return ()
+  let ingestUrl ← resolveSparkVoiceIngestUrl
+  let dataBytes : Nat := if wav.size > 44 then wav.size - 44 else 0
+  let durTenths : Nat := (dataBytes * 10) / 32000
+  let durWhole : Nat := durTenths / 10
+  let durFrac : Nat := durTenths % 10
+  let durStr := s!"{durWhole}.{durFrac}"
+  let metaJson :=
+    s!"\{\"original_filename\":\"dictation.wav\",\"mime_type\":\"audio/wav\"," ++
+    s!"\"duration_seconds\":{durStr}," ++
+    s!"\"requested_language\":{escapeJsonString language}," ++
+    s!"\"detected_language\":{escapeJsonString detectedLang}," ++
+    s!"\"language_source\":\"elevenlabs\"," ++
+    s!"\"model\":\"elevenlabs-scribe-v2\"," ++
+    s!"\"initial_transcript\":{escapeJsonString transcript}," ++
+    s!"\"client_source\":\"orb-voice\"," ++
+    s!"\"speaker_id\":{escapeJsonString speakerId}," ++
+    s!"\"user_id\":{escapeJsonString userId}," ++
+    s!"\"latency_ms\":{latencyMs}," ++
+    s!"\"status_code\":200," ++
+    s!"\"metadata\":\{\"provider\":\"elevenlabs\",\"model_id\":\"scribe_v2\",\"archived_for_finetune\":true}}"
+  discard <| IO.asTask (prio := .dedicated) do
+    let boundaryHex ← match ← randBytes 12 with
+      | .ok b => pure (bytesToHexLower b)
+      | .error _ => pure "0123456789abcdef01234567"
+    let boundary := s!"----OrbVoiceArchive{boundaryHex}"
+    let body := buildSparkArchiveMultipartBody boundary metaJson wav
+    let hdrs : Array (String × String) := #[
+      ("Content-Type", s!"multipart/form-data; boundary={boundary}"),
+      ("Authorization", s!"Bearer {tok.trimAscii.toString}"),
+      ("X-Spark-Audio-Source", "orb-voice"),
+      ("X-Spark-Speaker-Id", speakerId)
+    ]
+    discard <| OrbBin.HttpClient.sendRequest "POST" ingestUrl hdrs body 30000 16384
+
 structure VoiceRelaySlots where
   active : Std.Mutex Nat
 
@@ -757,15 +843,20 @@ def newVoiceRelaySlots : IO VoiceRelaySlots := do
   let m ← Std.Mutex.new 0
   return { active := m }
 
-/-- Validate and forward a mobile dictation WAV to `SANDBOXED_VOICE_TRANSCRIPTION_URL`
-    with bounded concurrency (`2` slots) and speaker attribution headers + form fields. -/
+/-- Validate and transcribe a mobile/desktop dictation WAV.
+    By default (`provider = "auto"`), prefers ElevenLabs Scribe v2 when `ELEVENLABS_API_KEY` is
+    configured and asynchronously archives the raw 16 kHz WAV + transcript to Spark (`spark-memory`
+    `/api/voice/ingest`) for voice fine-tuning when `archiveToSpark = true`, with seamless fallback
+    to Spark (`SANDBOXED_VOICE_TRANSCRIPTION_URL`). -/
 def transcribeVoiceRelay
     (slots : VoiceRelaySlots)
     (language : String)
     (wav : ByteArray)
     (callerUserId callerUsername : String)
     (isLegacyUnscoped : Bool)
-    (endpointOverride? : Option String := none) : IO (Nat × String) := do
+    (endpointOverride? : Option String := none)
+    (provider : String := "auto")
+    (archiveToSpark : Bool := true) : IO (Nat × String) := do
   let lang := language.trimAscii.toString
   if !supportedVoiceLanguages.contains lang then
     return (400, "{\"error\":\"Unsupported dictation language.\"}")
@@ -780,6 +871,47 @@ def transcribeVoiceRelay
   if !acquired then
     return (503, "{\"error\":\"Dictation is busy. Please retry shortly.\"}")
   try
+    let speakerId := canonicalOrbSpeakerId callerUsername callerUserId isLegacyUnscoped
+    let safeUid := if isTelemetryIdent callerUserId.trimAscii.toString then callerUserId.trimAscii.toString else ""
+    let safeUname := if isTelemetryIdent callerUsername.trimAscii.toString then callerUsername.trimAscii.toString else speakerId
+    let prov := provider.trimAscii.toString.toLower
+
+    -- Priority 1: ElevenLabs Scribe v2 (when enabled & configured), with async Spark fine-tuning archive.
+    if prov != "spark" && endpointOverride?.isNone then
+      if let some elKey ← getEnvNonEmpty "ELEVENLABS_API_KEY" then
+        let elUrl ← match ← getEnvNonEmpty "ELEVENLABS_STT_URL" with
+          | some u => pure u
+          | none => pure defaultElevenLabsSttUrl
+        let boundaryHex ← match ← randBytes 12 with
+          | .ok b => pure (bytesToHexLower b)
+          | .error _ => pure "0123456789abcdef01234567"
+        let boundary := s!"----OrbVoiceEL{boundaryHex}"
+        let elBody := buildElevenLabsMultipartBody boundary lang wav
+        let elHdrs : Array (String × String) := #[
+          ("Content-Type", s!"multipart/form-data; boundary={boundary}"),
+          ("xi-api-key", elKey.trimAscii.toString),
+          ("Accept", "application/json")
+        ]
+        let t0 ← IO.monoMsNow
+        match ← OrbBin.HttpClient.sendRequest "POST" elUrl elHdrs elBody 45000 131072 with
+        | .ok resp =>
+          let elapsedMs := (← IO.monoMsNow) - t0
+          if resp.status ≥ 200 && resp.status < 300 then
+            if let .ok jv := OrbBin.Json.parseBytes resp.body then
+              if let some txt := jv.fieldStr? "text" then
+                let cleanTxt := txt.trimAscii.toString
+                let detectedLang := (jv.fieldStr? "language_code").getD lang
+                if archiveToSpark && !cleanTxt.isEmpty then
+                  archiveVoiceToSparkAsync wav lang detectedLang cleanTxt speakerId safeUid elapsedMs
+                return (200, OrbBin.Json.renderCompact (JVal.obj #[
+                  ("text", .str cleanTxt),
+                  ("provider", .str "elevenlabs"),
+                  ("model", .str "scribe_v2"),
+                  ("archived", .bool archiveToSpark)
+                ]))
+        | .error _ => pure ()
+
+    -- Fallback / explicit Spark path: forward to DGX Spark (`SANDBOXED_VOICE_TRANSCRIPTION_URL`).
     let endpoint ← match endpointOverride? with
       | some ov => pure ov
       | none =>
@@ -787,9 +919,6 @@ def transcribeVoiceRelay
         | some u => pure u
         | none => pure defaultVoiceTranscriptionUrl
     let token? ← getEnvNonEmpty "SANDBOXED_VOICE_TRANSCRIPTION_TOKEN"
-    let speakerId := canonicalOrbSpeakerId callerUsername callerUserId isLegacyUnscoped
-    let safeUid := if isTelemetryIdent callerUserId.trimAscii.toString then callerUserId.trimAscii.toString else ""
-    let safeUname := if isTelemetryIdent callerUsername.trimAscii.toString then callerUsername.trimAscii.toString else speakerId
     let boundaryHex ← match ← randBytes 12 with
       | .ok b => pure (bytesToHexLower b)
       | .error _ => pure "0123456789abcdef01234567"
@@ -816,7 +945,12 @@ def transcribeVoiceRelay
       | .ok jv =>
         let some txt := jv.fieldStr? "text"
           | return unavail
-        return (200, OrbBin.Json.renderCompact (JVal.obj #[("text", .str txt.trimAscii.toString)]))
+        return (200, OrbBin.Json.renderCompact (JVal.obj #[
+          ("text", .str txt.trimAscii.toString),
+          ("provider", .str "spark"),
+          ("model", .str "cohere-transcribe"),
+          ("archived", .bool true)
+        ]))
   finally
     slots.active.atomically do
       modify fun n => if n > 0 then n - 1 else 0

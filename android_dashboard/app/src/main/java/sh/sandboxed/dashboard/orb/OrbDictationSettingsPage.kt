@@ -48,6 +48,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -116,8 +118,73 @@ fun OrbDictationSettingsPage(onBack: () -> Unit) {
             )
             Spacer(modifier = Modifier.width(38.dp))
         }
+        val preferElevenLabs = OrbDictationSettings.preferElevenLabs
+        val archiveToSpark = OrbDictationSettings.archiveToSpark
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(OrbStyle.surface)
+                .border(1.dp, OrbStyle.border, RoundedCornerShape(16.dp))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .orbPressClickable { OrbDictationSettings.updatePreferElevenLabs(!preferElevenLabs) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("ElevenLabs Scribe v2", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Prioritize ElevenLabs for speech-to-text, with automatic fallback to Spark and on-device.",
+                        color = OrbStyle.textMuted,
+                        fontSize = 12.sp
+                    )
+                }
+                Switch(
+                    checked = preferElevenLabs,
+                    onCheckedChange = { OrbDictationSettings.updatePreferElevenLabs(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.Black,
+                        checkedTrackColor = Color.White,
+                        uncheckedThumbColor = OrbStyle.textSecondary,
+                        uncheckedTrackColor = OrbStyle.card
+                    )
+                )
+            }
+            HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .orbPressClickable { OrbDictationSettings.updateArchiveToSpark(!archiveToSpark) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Archive audio on Spark", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Also send recordings & transcripts to Spark in the background for personal voice fine-tuning.",
+                        color = OrbStyle.textMuted,
+                        fontSize = 12.sp
+                    )
+                }
+                Switch(
+                    checked = archiveToSpark,
+                    onCheckedChange = { OrbDictationSettings.updateArchiveToSpark(it) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.Black,
+                        checkedTrackColor = Color.White,
+                        uncheckedThumbColor = OrbStyle.textSecondary,
+                        uncheckedTrackColor = OrbStyle.card
+                    )
+                )
+            }
+        }
         Text(
-            "Speech is transcribed on Spark in this language, with the on-device recognizer as a fallback. You can also change it by touching and holding the microphone.",
+            "Language used for speech-to-text. You can also change it by touching and holding the microphone.",
             color = OrbStyle.textMuted,
             fontSize = 12.sp
         )

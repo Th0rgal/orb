@@ -32,8 +32,10 @@ import java.util.concurrent.atomic.AtomicReference
 object OrbDictationSettings {
     private const val PREFS = "orb.dictation"
     private const val KEY = "orb.dictationLanguage"
+    private const val KEY_PREFER_ELEVENLABS = "orb.dictationPreferElevenLabs"
+    private const val KEY_ARCHIVE_TO_SPARK = "orb.dictationArchiveToSpark"
 
-    /** Languages accepted by `src/api/voice.rs`. */
+    /** Languages accepted by `POST /api/voice/transcribe`. */
     val languages: List<Pair<String, String>> = listOf(
         "en" to "English", "fr" to "Français", "de" to "Deutsch", "es" to "Español",
         "it" to "Italiano", "pt" to "Português", "nl" to "Nederlands", "pl" to "Polski",
@@ -44,17 +46,44 @@ object OrbDictationSettings {
     private var prefs: SharedPreferences? = null
     var stored by mutableStateOf("")
         private set
+    var preferElevenLabs by mutableStateOf(true)
+        private set
+    var archiveToSpark by mutableStateOf(true)
+        private set
 
     fun init(context: Context) {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs = p
         stored = p.getString(KEY, "") ?: ""
+        preferElevenLabs = p.getBoolean(KEY_PREFER_ELEVENLABS, true)
+        archiveToSpark = p.getBoolean(KEY_ARCHIVE_TO_SPARK, true)
     }
 
     fun update(code: String) {
         stored = code
         prefs?.edit()?.putString(KEY, code)?.apply()
+    }
+
+    fun updatePreferElevenLabs(enabled: Boolean) {
+        preferElevenLabs = enabled
+        prefs?.edit()?.putBoolean(KEY_PREFER_ELEVENLABS, enabled)?.apply()
+    }
+
+    fun updateArchiveToSpark(enabled: Boolean) {
+        archiveToSpark = enabled
+        prefs?.edit()?.putBoolean(KEY_ARCHIVE_TO_SPARK, enabled)?.apply()
+    }
+
+    fun buildTranscribePath(
+        language: String,
+        preferElevenLabs: Boolean = this.preferElevenLabs,
+        archiveToSpark: Boolean = this.archiveToSpark,
+        encode: (String) -> String = { it }
+    ): String {
+        val provider = if (preferElevenLabs) "auto" else "spark"
+        val archive = if (archiveToSpark) "1" else "0"
+        return "/api/voice/transcribe?language=${encode(language)}&provider=$provider&archive=$archive"
     }
 
     val deviceLanguage: String
@@ -348,8 +377,14 @@ object OrbSparkTranscriber {
             .callTimeout(100, TimeUnit.SECONDS)
             .readTimeout(100, TimeUnit.SECONDS)
             .build()
+        val path = OrbDictationSettings.buildTranscribePath(
+            language = language,
+            preferElevenLabs = OrbDictationSettings.preferElevenLabs,
+            archiveToSpark = OrbDictationSettings.archiveToSpark,
+            encode = core::encodeComponent
+        )
         val req = Request.Builder()
-            .url(core.makeURL("/api/voice/transcribe?language=${core.encodeComponent(language)}"))
+            .url(core.makeURL(path))
             .post(wav.toRequestBody("audio/wav".toMediaType()))
             .header("Accept", "application/json")
             .apply { core.token?.trim()?.takeIf { it.isNotEmpty() }?.let { header("Authorization", "Bearer $it") } }

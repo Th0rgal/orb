@@ -10193,17 +10193,20 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           discard <| IO.asTask (prio := .dedicated) (do discard <| flushTelemetryOnce tSink nowEpochSec)
       return .ok (mkJson 202 s!"\{\"enabled\":{if enabled then "true" else "false"},\"accepted\":{accepted}}")
 
-  -- Authenticated Speaker-Attributed Voice Transcription Relay (`POST /api/voice/transcribe?language=<lang>`)
+  -- Authenticated Speaker-Attributed Voice Transcription Relay (`POST /api/voice/transcribe?language=<lang>&provider=<auto|elevenlabs|spark>&archive=<1|0>`)
   if cleanPath == "/api/voice/transcribe" && req.method == "POST" then
     let qParams := parseQueryParams rawTarget
     let lang := ((qParams.find? (fun p => p.1 == "language")).map Prod.snd |>.getD "").trimAscii.toString
     if lang.isEmpty then
       return .ok (mkJson 400 "{\"error\":\"Missing language query parameter.\"}")
+    let provider := ((qParams.find? (fun p => p.1 == "provider")).map Prod.snd |>.getD "auto").trimAscii.toString
+    let archiveRaw := ((qParams.find? (fun p => p.1 == "archive")).map Prod.snd |>.getD "1").trimAscii.toString.toLower
+    let archiveToSpark := archiveRaw != "0" && archiveRaw != "false"
     let vSlots ← match st.voiceSlots? with
       | some vs => pure vs
       | none => newVoiceRelaySlots
     let (vCode, vBody) ← transcribeVoiceRelay
-      vSlots lang req.bodySlice.toByteArray caller.userId caller.username caller.isLegacyUnscoped st.voiceEndpointOverride?
+      vSlots lang req.bodySlice.toByteArray caller.userId caller.username caller.isLegacyUnscoped st.voiceEndpointOverride? provider archiveToSpark
     return .ok (mkJson vCode vBody)
 
   -- Settings, Proxy API Keys, Capabilities & Stats Parity Endpoints
