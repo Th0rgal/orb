@@ -404,6 +404,7 @@ structure LocalRunState where
   cacheReadTokens? : Option UInt64 := none
   costCents        : UInt64 := 0
   lastProgressEpoch : UInt64 := 0
+  receiptRunId?    : Option String := none
   deriving Repr, BEq, Inhabited
 
 def LocalRunState.toPollJVal (s : LocalRunState) : JVal := Id.run do
@@ -2715,6 +2716,7 @@ structure PersistedOneShotRun where
   startedAt   : UInt64 := 0
   spoolPath   : String
   exitPath    : String
+  receiptRunId? : Option String := none
   deriving Repr, BEq
 
 def PersistedOneShotRun.toJVal (m : PersistedOneShotRun) : JVal :=
@@ -2734,6 +2736,7 @@ def PersistedOneShotRun.toJVal (m : PersistedOneShotRun) : JVal :=
   let base := match m.bootId? with | some b => base.push ("boot_id", .str b) | none => base
   let base := match m.model? with | some mdl => base.push ("model", .str mdl) | none => base
   let base := match m.sessionId? with | some sid => base.push ("session_id", .str sid) | none => base
+  let base := match m.receiptRunId? with | some rid => base.push ("receipt_run_id", .str rid) | none => base
   .obj base
 
 def PersistedOneShotRun.fromJVal? (jv : JVal) : Option PersistedOneShotRun := do
@@ -2759,6 +2762,7 @@ def PersistedOneShotRun.fromJVal? (jv : JVal) : Option PersistedOneShotRun := do
     startedAt := (jv.fieldUInt64? "started_at").getD 0
     spoolPath := spoolPath
     exitPath := exitPath
+    receiptRunId? := (jv.fieldStr? "receipt_run_id").filter (!·.trimAscii.toString.isEmpty)
   }
 
 private def writePersistedRunManifest (dir : System.FilePath) (safe : String) (m : PersistedOneShotRun) : IO Unit := do
@@ -2967,7 +2971,8 @@ def startHarnessTurn
     -- "Core accounts"): proxy environment and CLI arguments from
     -- `OrbBin.HarnessProxy.harnessProxySetup`. The model is then used as given.
     (extraEnv : Array (String × String) := #[])
-    (extraArgs : Array String := #[]) (launchAllowed : IO Bool := pure true) : IO (Except String LocalRunState) := do
+    (extraArgs : Array String := #[]) (launchAllowed : IO Bool := pure true)
+    (receiptRunId? : Option String := none) : IO (Except String LocalRunState) := do
   let effort? := resolveModelEffort harness effort?
   let resolvedBin? ←
     if !binPath.trimAscii.toString.isEmpty && (← System.FilePath.pathExists binPath.trimAscii.toString) then
@@ -3041,6 +3046,7 @@ def startHarnessTurn
     turnCount := prevTurns
     model? := model?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
     lastProgressEpoch := startEpoch
+    receiptRunId? := receiptRunId?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
   }
   let state? ← mgr.registration.atomically do
     if !(← launchAllowed) then return none
@@ -3221,6 +3227,7 @@ def startHarnessTurn
           startedAt := startEpoch
           spoolPath := spoolPath.toString
           exitPath := exitPath.toString
+          receiptRunId? := initState.receiptRunId?
         }
         discard <| (writePersistedRunManifest spoolDir safeId manifest).toBaseIO
         discard <| IO.asTask (prio := .dedicated) do
@@ -3310,6 +3317,7 @@ def ensurePersistedRunsReattached
         turnCount := m.turnCount
         model? := m.model?
         lastProgressEpoch := nowSec
+        receiptRunId? := m.receiptRunId?
       }
       let cb := mkCallbacks m.id
       let stRef ← IO.mkRef initState

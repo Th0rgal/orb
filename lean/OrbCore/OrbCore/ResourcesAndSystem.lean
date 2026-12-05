@@ -77,11 +77,13 @@ structure SystemHubState where
   computers      : Array ClientComputerEntry := #[]
 
 structure SystemRuntimeHub where
-  mu : Std.Mutex SystemHubState
+  mu           : Std.Mutex SystemHubState
+  transcriptMu : Std.Mutex Unit
 
 def newSystemRuntimeHub : IO SystemRuntimeHub := do
   let mu ← Std.Mutex.new ({} : SystemHubState)
-  return { mu }
+  let transcriptMu ← Std.Mutex.new ()
+  return { mu, transcriptMu }
 
 /-! ## Shared HTTP, Env & Shell Helpers -/
 
@@ -3308,70 +3310,90 @@ def dispatchResourcesAndSystemRoute
         if (role != "user" && role != "assistant") || (content.isEmpty && activities.isEmpty) then
           return some (jsonErr 400 "Valid role and non-empty content required")
         let evId ← match (reqJv.fieldStr? "id").bind parseUuidCanonical? with | some u => pure u | none => newUuidV4
-        let alreadyExists ← match ← execParamQuery store.missionsDb
-          "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_id=?2;" #[mid, evId] with
-          | .ok rows =>
-            match rows[1]? with
-            | some row => pure ((((row[0]?.getD "0").trimAscii.toString.toNat?).getD 0) > 0)
-            | none => pure false
-          | .error _ => pure false
-        if alreadyExists then
-          return some (jsonResp 200 (.obj #[("ok", .bool true), ("deduplicated", .bool true)]))
-        let nowIso := formatEpochIso8601Utc (← nowEpoch)
-        let mut anchoredEvId := false
-        for act in activities do
-          let kind := (act.fieldStr? "kind").getD "tool"
-          let aid := (act.fieldStr? "id").getD ""
-          if kind == "status" || aid == "antigravity:status" then
-            continue
-          if kind == "thinking" then
-            let detail := ((act.fieldStr? "detail").getD "").trimAscii.toString
-            if !detail.isEmpty then
-              let p := renderCompact (.obj #[("content", .str detail), ("done", .bool true)])
-              if let .ok seq := ← appendMissionEvent store mid "thinking" p nowIso then
+        let dedupResp? ← hub.transcriptMu.atomically do
+          let alreadyExists ← match ← execParamQuery store.missionsDb
+            "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_id=?2;" #[mid, evId] with
+            | .ok rows =>
+              match rows[1]? with
+              | some row => pure ((((row[0]?.getD "0").trimAscii.toString.toNat?).getD 0) > 0)
+              | none => pure false
+            | .error _ => pure false
+          if alreadyExists then
+            return some (jsonResp 200 (.obj #[("ok", .bool true), ("deduplicated", .bool true)]))
+          let sameTurnAssistantDup ←
+            if role == "assistant" && !content.isEmpty then
+              match ← execParamQuery store.missionsDb
+                ("SELECT event_type, COALESCE(content,'') FROM mission_events " ++
+                 "WHERE mission_id=?1 AND event_type IN ('user_message','assistant_message','agent_message') " ++
+                 "ORDER BY COALESCE(seq, sequence, id) DESC LIMIT 1;") #[mid] with
+              | .ok rows =>
+                match rows[1]? with
+                | some row =>
+                  let lastType := (row[0]?.getD "").trimAscii.toString
+                  let lastBody := (row[1]?.getD "").trimAscii.toString
+                  pure ((lastType == "assistant_message" || lastType == "agent_message") && lastBody == content)
+                | none => pure false
+              | .error _ => pure false
+            else pure false
+          if sameTurnAssistantDup then
+            return some (jsonResp 200 (.obj #[("ok", .bool true), ("deduplicated", .bool true)]))
+          let nowIso := formatEpochIso8601Utc (← nowEpoch)
+          let mut anchoredEvId := false
+          for act in activities do
+            let kind := (act.fieldStr? "kind").getD "tool"
+            let aid := (act.fieldStr? "id").getD ""
+            if kind == "status" || aid == "antigravity:status" then
+              continue
+            if kind == "thinking" then
+              let detail := ((act.fieldStr? "detail").getD "").trimAscii.toString
+              if !detail.isEmpty then
+                let p := renderCompact (.obj #[("content", .str detail), ("done", .bool true)])
+                if let .ok seq := ← appendMissionEvent store mid "thinking" p nowIso then
+                  if content.isEmpty && !anchoredEvId then
+                    anchoredEvId := true
+                    let _ ← execParamStmt store.missionsDb
+                      "UPDATE mission_events SET event_id=?3 WHERE mission_id=?1 AND seq=?2;"
+                      #[mid, toString seq, evId]
+            else
+              let cid := ((act.fieldStr? "tool_call_id").orElse (fun _ => act.fieldStr? "tool_use_id")).getD aid
+              let tnm := ((act.fieldStr? "tool_name").orElse (fun _ => act.fieldStr? "label")).getD "tool"
+              let argsV : JVal :=
+                match (act.field? "args").filter (!·.isNull) with
+                | some v => v
+                | none =>
+                  match (act.fieldStr? "detail").filter (!·.trimAscii.toString.isEmpty) with
+                  | some det => if kind == "command" then .obj #[("command", .str det)] else .str det
+                  | none => .obj #[]
+              let callPayload := renderCompact (.obj #[("tool_call_id", .str cid), ("tool_name", .str tnm), ("args", argsV)])
+              if let .ok seq := ← appendMissionEvent store mid "tool_call" callPayload nowIso then
                 if content.isEmpty && !anchoredEvId then
                   anchoredEvId := true
                   let _ ← execParamStmt store.missionsDb
                     "UPDATE mission_events SET event_id=?3 WHERE mission_id=?1 AND seq=?2;"
                     #[mid, toString seq, evId]
-          else
-            let cid := ((act.fieldStr? "tool_call_id").orElse (fun _ => act.fieldStr? "tool_use_id")).getD aid
-            let tnm := ((act.fieldStr? "tool_name").orElse (fun _ => act.fieldStr? "label")).getD "tool"
-            let argsV : JVal :=
-              match (act.field? "args").filter (!·.isNull) with
-              | some v => v
-              | none =>
-                match (act.fieldStr? "detail").filter (!·.trimAscii.toString.isEmpty) with
-                | some det => if kind == "command" then .obj #[("command", .str det)] else .str det
-                | none => .obj #[]
-            let callPayload := renderCompact (.obj #[("tool_call_id", .str cid), ("tool_name", .str tnm), ("args", argsV)])
-            if let .ok seq := ← appendMissionEvent store mid "tool_call" callPayload nowIso then
-              if content.isEmpty && !anchoredEvId then
-                anchoredEvId := true
-                let _ ← execParamStmt store.missionsDb
-                  "UPDATE mission_events SET event_id=?3 WHERE mission_id=?1 AND seq=?2;"
-                  #[mid, toString seq, evId]
-            let failed := (act.fieldBool? "failed").getD false
-            let done_ := (act.fieldBool? "done").getD true
-            let resStr := ((act.fieldStr? "result").orElse (fun _ => act.fieldStr? "error")).getD ""
-            if done_ || !resStr.isEmpty || failed then
-              let resPayload := renderCompact (.obj #[
-                ("tool_call_id", .str cid),
-                ("tool_name", .str tnm),
-                ("result", .str resStr),
-                ("done", .bool true),
-                ("success", .bool (!failed)),
-                ("status", .str (if failed then "failed" else "completed"))
-              ])
-              discard <| appendMissionEvent store mid "tool_result" resPayload nowIso
-        if !content.isEmpty then
-          let evType := if role == "user" then "user_message" else "assistant_message"
-          let payload := renderCompact (.obj #[("content", .str content), ("id", .str evId)])
-          let seqRes ← appendMissionEvent store mid evType payload nowIso
-          if let .ok seq := seqRes then
-            let _ ← execParamStmt store.missionsDb
-              "UPDATE mission_events SET event_id=?3, content=?4 WHERE mission_id=?1 AND seq=?2;"
-              #[mid, toString seq, evId, content]
+              let failed := (act.fieldBool? "failed").getD false
+              let done_ := (act.fieldBool? "done").getD true
+              let resStr := ((act.fieldStr? "result").orElse (fun _ => act.fieldStr? "error")).getD ""
+              if done_ || !resStr.isEmpty || failed then
+                let resPayload := renderCompact (.obj #[
+                  ("tool_call_id", .str cid),
+                  ("tool_name", .str tnm),
+                  ("result", .str resStr),
+                  ("done", .bool true),
+                  ("success", .bool (!failed)),
+                  ("status", .str (if failed then "failed" else "completed"))
+                ])
+                discard <| appendMissionEvent store mid "tool_result" resPayload nowIso
+          if !content.isEmpty then
+            let evType := if role == "user" then "user_message" else "assistant_message"
+            let payload := renderCompact (.obj #[("content", .str content), ("id", .str evId)])
+            let seqRes ← appendMissionEvent store mid evType payload nowIso
+            if let .ok seq := seqRes then
+              let _ ← execParamStmt store.missionsDb
+                "UPDATE mission_events SET event_id=?3, content=?4 WHERE mission_id=?1 AND seq=?2;"
+                #[mid, toString seq, evId, content]
+          return none
+        if let some r := dedupResp? then return some r
         return some (jsonResp 200 (.obj #[("ok", .bool true)]))
 
   return none

@@ -203,11 +203,37 @@ static void set_cursor_from_name(WPEView *view, const char *name) {
     g_free(json);
 }
 
+/* Headless WPE cannot draw a GTK popup menu; forward WebKit's stock edit/link actions to LeanUI's GPU menu. */
+static gboolean on_context_menu(WebKitWebView *web, WebKitContextMenu *menu, WebKitHitTestResult *hit, gpointer data) {
+    (void)web; (void)data;
+    gboolean can_copy = webkit_hit_test_result_context_is_selection(hit);
+    gboolean can_edit = webkit_hit_test_result_context_is_editable(hit);
+    gboolean can_cut = FALSE, can_paste = can_edit;
+    for (GList *l = webkit_context_menu_get_items(menu); l; l = l->next) {
+        WebKitContextMenuItem *it = (WebKitContextMenuItem *)l->data;
+        GAction *ga = webkit_context_menu_item_get_gaction(it);
+        gboolean en = !ga || g_action_get_enabled(ga);
+        WebKitContextMenuAction act = webkit_context_menu_item_get_stock_action(it);
+        if (act == WEBKIT_CONTEXT_MENU_ACTION_COPY && en) can_copy = TRUE;
+        if (act == WEBKIT_CONTEXT_MENU_ACTION_CUT && en) can_cut = TRUE;
+        if (act == WEBKIT_CONTEXT_MENU_ACTION_PASTE && en) can_paste = TRUE;
+    }
+    const char *raw_link = webkit_hit_test_result_context_is_link(hit) ? webkit_hit_test_result_get_link_uri(hit) : NULL;
+    gchar *esc_link = raw_link ? g_strescape(raw_link, NULL) : g_strdup("");
+    char *json = g_strdup_printf("{\"command\":\"__leanui_web_menu\",\"args\":{\"copy\":%s,\"cut\":%s,\"paste\":%s,\"link\":\"%s\"}}",
+                                 can_copy ? "true" : "false", can_cut ? "true" : "false", can_paste ? "true" : "false", esc_link);
+    orb_host_send(ORB_WV_MESSAGE, json, strlen(json), NULL, 0, NULL, 0);
+    g_free(json);
+    g_free(esc_link);
+    return TRUE;
+}
+
 int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120) {
     WPEViewClass *klass = g_type_class_ref(WPE_TYPE_VIEW_HEADLESS);
     klass->render_buffer = render_buffer;
     klass->set_cursor_from_name = set_cursor_from_name;
     WPEDisplay *display = wpe_display_headless_new();
+    wpe_display_set_available_input_devices(display, WPE_AVAILABLE_INPUT_DEVICE_MOUSE | WPE_AVAILABLE_INPUT_DEVICE_KEYBOARD);
     orb_theme_init(display);
     orb_clipboard_init(display);
     WebKitUserContentManager *ucm = webkit_user_content_manager_new();
@@ -228,6 +254,7 @@ int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120) {
     if (!orb_host.view) return 1;
     g_signal_connect(orb_host.web, "load-changed", G_CALLBACK(on_load), NULL);
     g_signal_connect(orb_host.web, "web-process-terminated", G_CALLBACK(on_crash), NULL);
+    g_signal_connect(orb_host.web, "context-menu", G_CALLBACK(on_context_menu), NULL);
     orb_view_resize(width, height, scale120);
     WPEToplevel *top = wpe_view_get_toplevel(orb_host.view);
     if (top) wpe_toplevel_state_changed(top, WPE_TOPLEVEL_STATE_ACTIVE);

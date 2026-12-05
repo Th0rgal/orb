@@ -208,7 +208,7 @@ private def paletteEffect (wv : WebView.Handle) : WpePalette.Effect → IO Unit
   | .none => pure ()
 
 /-- Handles one `orbNative` message from the page; returns whether the window must repaint. -/
-private def handleMessage (app : App) (msg : String) : IO (App × Bool) := do
+private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App × Bool) := do
   let some (cmd, args) := WpeSidebar.parseMessage msg | return (app, false)
   let flag (k : String) := (args.getObjValAs? Bool k).toOption.getD false
   match cmd with
@@ -241,6 +241,21 @@ private def handleMessage (app : App) (msg : String) : IO (App × Bool) := do
     return (app, true)
   | "__leanui_cursor" =>
     return ({ app with cursor := (args.getStr?.toOption.getD "default") }, false)
+  | "__leanui_web_menu" =>
+    let canCopy := flag "copy"
+    let canCut := flag "cut"
+    let canPaste := flag "paste"
+    let link := (args.getObjValAs? String "link").toOption.getD ""
+    let mut items : Array WpeSidebar.ContextMenuItem := #[]
+    if canCopy then items := items.push { label := "Copy", webKey := some 0x63 }
+    if canCut then items := items.push { label := "Cut", webKey := some 0x78 }
+    if canPaste then items := items.push { label := "Paste", webKey := some 0x76 }
+    if !link.isEmpty then
+      let linkJson := WpeSidebar.lit link
+      items := items.push { label := "Copy Link", js := s!"navigator.clipboard&&navigator.clipboard.writeText({linkJson}).catch(()=>\{});'ok'" }
+    items := items.push { label := "Select All", webKey := some 0x61 }
+    let (lx, ly) := (app.pointer.1 * 120 / max 1 (sc : Int), app.pointer.2 * 120 / max 1 (sc : Int))
+    return ({ app with contextMenu := some { x := lx, y := ly, items } }, true)
   | "window_drag" => return ({ app with moveWindow := true, grab := none, pressedHit := none, buttons := [] }, false)
   | "set_native_history" =>
     return ({ app with canBack := flag "can_back", canForward := flag "can_forward" }, true)
@@ -353,8 +368,12 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         if btn == 0x110 then
           if let some idx := menuHitAt cm winW winH lx ly then
             if let some item := cm.items[idx]? then
-              runJs app.wv item.js
-              app.sidebar.modify fun m => if m.multiSelected.isEmpty then m else { m with multiSelected := #[] }
+              if let some sym := item.webKey then
+                WebView.sendInput app.wv (.keysym sym true 1)
+                WebView.sendInput app.wv (.keysym sym false 1)
+              else
+                runJs app.wv item.js
+                app.sidebar.modify fun m => if m.multiSelected.isEmpty then m else { m with multiSelected := #[] }
         app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
         damage := full rt
       | .key 0xff1b _ .pressed =>
@@ -496,7 +515,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     if palNow.isOpen then some ((palNow.card.map toLogical).getD ⟨0, 0, 1, 20⟩) else none
   app := { app with paletteCaret }
   for msg in ← WebView.pollMessages app.wv do
-    let (a, repaint) ← handleMessage app msg
+    let (a, repaint) ← handleMessage app msg sc
     app := a
     if repaint then damage := full rt
   let sbNow ← app.sidebar.get

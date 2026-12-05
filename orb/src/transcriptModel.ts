@@ -546,7 +546,9 @@ export class TranscriptReducer {
           return;
         }
         if(!isNativeReceipt){
+          const prevFinal = this.lastFinal != null && this.lastFinal > this.lastUser && this.lastFinal === this.items.length - 1 ? this.items[this.lastFinal] : undefined;
           if(previous?.kind === "text" && index != null){this.put(index,{...previous,text:text||previous.text,live:false,...at});this.lastFinal=index;this.suppressedFinalPrefix="";}
+          else if(prevFinal?.kind === "text" && !prevFinal.live && trimmed && prevFinal.text.trim() === trimmed){this.put(this.lastFinal!,{...prevFinal,...at});this.suppressedFinalPrefix="";}
           else if(text){this.lastFinal=this.items.length;this.suppressedFinalPrefix="";this.items.push({kind:"text",key:this.key("text"),text,live:false,...at});}
         }else if(d.at){const row=nativeLast==null?undefined:this.items[nativeLast];if(row?.kind==="text")this.put(nativeLast!,{...row,...(typeof d.at==="string"?{at:d.at}:{})});}
         // Settle the turn's shape only after the final text is in place.

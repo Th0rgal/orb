@@ -5007,8 +5007,24 @@ initialize _ : Unit ← do
     if needsCoreSync then
       syncLocalOriginToCore stRef targetMissionId ep tok 2
     else
-      let runId := if finalRs.runId.trimAscii.toString.isEmpty then s!"reattach-{targetMissionId}-{finalRs.generation}" else finalRs.runId
-      discard <| settleCoreClientRunReceipt stFin targetMissionId ep tok runId finalRs.generation termStatus finalRs.text finalRs.activities
+      let resolvedRunId? ← match finalRs.receiptRunId? with
+        | some rid => pure (some rid)
+        | none =>
+          let clientUuid ← ensureMachineId stRef
+          let stInsp ← stRef.get
+          let inspectPayload : JVal := .obj #[("op", .str "inspect"), ("client_id", .str clientUuid)]
+          match ← postCoreJson stInsp ep tok s!"/api/control/missions/{targetMissionId}/client-run" inspectPayload with
+          | .ok (stCode, body) =>
+            if 200 ≤ stCode && stCode < 300 then
+              match parseBytes body with
+              | .ok jv => pure ((jv.fieldStr? "run_id").filter (!·.trimAscii.toString.isEmpty))
+              | .error _ => pure none
+            else
+              pure none
+          | .error _ => pure none
+      if let some runId := resolvedRunId? then
+        let stNow ← stRef.get
+        discard <| settleCoreClientRunReceipt stNow targetMissionId ep tok runId finalRs.generation termStatus finalRs.text finalRs.activities
 
 /-- Inspect and settle any orphaned Core `client-run` receipt on this machine.
     Returns `.ok (some true)` when a receipt was settled, `.ok (some false)` when Core confirmed
@@ -5046,14 +5062,14 @@ private def reconcileCoreClientRunIfSupported
         let some prevGen := inspJv.fieldUInt64? "generation"
           | return .error "Invalid previous run receipt"
         let mgr ← ensureWarmManager stRef
-        let (settleStatus, settleText) ← match ← OrbBin.ClaudeControl.getRunState? mgr missionId with
+        let (settleStatus, settleText, settleActs) ← match ← OrbBin.ClaudeControl.getRunState? mgr missionId with
           | some rs =>
             if rs.done && rs.generation == prevGen then
-              pure (terminalStatusForLocalRun rs, rs.text)
+              pure (terminalStatusForLocalRun rs, rs.text, rs.activities)
             else
-              pure ("interrupted", "")
-          | none => pure ("interrupted", "")
-        match ← settleCoreClientRunReceipt st missionId apiUrl tok prevRunId prevGen settleStatus settleText with
+              pure ("interrupted", "", #[])
+          | none => pure ("interrupted", "", #[])
+        match ← settleCoreClientRunReceipt st missionId apiUrl tok prevRunId prevGen settleStatus settleText settleActs with
         | .error e => return .error e
         | .ok () =>
           let (stSettled, originsChanged) ← stRef.modifyGet fun s =>
@@ -8143,7 +8159,8 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
       match ← OrbBin.ClaudeControl.startHarnessTurn
           mgr targetMissionId harness (proxySetup.bin?.getD binPath) cwd deliveredPrompt nextGen
           turnModel? effort? sessionId?
-          permMode worktreeMode imgPaths cbs none proxySetup.env proxySetup.args with
+          permMode worktreeMode imgPaths cbs none proxySetup.env proxySetup.args
+          (receiptRunId? := if acquiredCoreReceipt then some runReceiptId else none) with
       | .error e =>
         if let some home := proxySetup.loginHome? then removeAntigravityLogin home
         if acquiredCoreReceipt then

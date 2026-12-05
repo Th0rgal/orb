@@ -1,9 +1,5 @@
 // Keep startup failures visible even when the application's module graph fails.
 const boot = async () => {
-  if (typeof location !== 'undefined' && location.search.includes('migrate_1431=')) {
-    const { migrateLinux1431Drafts } = await import('./linuxDraftMigration');
-    await migrateLinux1431Drafts();
-  }
   await import('./index');
 };
 void boot().catch(error => {

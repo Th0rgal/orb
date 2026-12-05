@@ -350,7 +350,7 @@ export function UserTurn(p: { messageKey?: string; text: string; images?: DraftI
           <button
             type="button"
             class="icon-btn prompt-revert"
-            style={p.onSend ? undefined : { right: "8px" }}
+            style={p.onSend ? undefined : { right: "36px" }}
             aria-label={`Revert workspace to Turn ${cp().turn}`}
             title={`Revert workspace to Turn ${cp().turn} (${cp().commit.slice(0, 7)})`}
             onClick={(e) => {
@@ -361,6 +361,24 @@ export function UserTurn(p: { messageKey?: string; text: string; images?: DraftI
             ↶
           </button>
         )}
+      </Show>
+      <Show when={editable() && visibleText().trim()}>
+        <button
+          type="button"
+          class="icon-btn prompt-copy"
+          style={p.onSend ? undefined : { right: "8px" }}
+          aria-label={copyState() === "Copied" ? "Prompt copied" : "Copy prompt"}
+          title={copyState() === "Copied" ? "Copied" : "Copy prompt"}
+          onClick={(e) => {
+            e.stopPropagation();
+            void copyText(visibleText()).then(() => {
+              setCopyState("Copied");
+              setTimeout(() => setCopyState(""), 1800);
+            }, () => {});
+          }}
+        >
+          <Show when={copyState() === "Copied"} fallback={<Ic.CopyIcon size={13} />}><Ic.CheckIcon size={13} /></Show>
+        </button>
       </Show>
       <Show when={editable() && p.onSend}><button class="icon-btn prompt-edit" aria-label="Edit prompt" onClick={edit}><Ic.PencilIcon size={14} /></button></Show>
       </>}>
@@ -586,7 +604,7 @@ function WorkFold(p: { items: WorkItem[] }) {
         <div class="st-work-body">
           <For each={p.items}>
             {(t) => (t.kind === "tool" ? <ToolRow item={t} /> : t.kind === "text" ? (
-              <div class="st-work-note"><MdView text={t.text} compact /></div>
+              <div class="st-work-note st-text"><AssistantText text={t.text} /></div>
             ) : (
               <Show when={t.text}><div class="st-think-body">{thinkInline(t.text)}</div></Show>
             ))}
