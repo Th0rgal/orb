@@ -25,21 +25,21 @@ open LeanUI.Widgets
 /-- Chrome SVG strokes from `orb/src/icons.tsx`, in tenths of a 16px view box. -/
 def chromeIconPaths (name : String) : List (List (Int × Int)) :=
   match name with
-  | "nav:new" => [[(25,30),(135,30),(95,82),(95,130),(65,114),(65,82),(25,30)]]
+  | "nav:new" | "nav:new-agent" => [[(80,26),(34,26),(24,36),(24,126),(34,136),(124,136),(134,126),(134,80)],[(126,24),(136,34),(76,94),(58,98),(62,80),(122,20),(126,24)]]
   | "nav:inbox" => [[(22,92),(37,35),(49,26),(111,26),(123,35),(138,92),(138,123),(126,135),(34,135),(22,123),(22,92)],[(23,93),(57,93),(66,108),(94,108),(103,93),(137,93)]]
   | "nav:machines" => [[(35,24),(125,24),(140,39),(140,91),(125,106),(35,106),(20,91),(20,39),(35,24)],[(80,106),(80,128)],[(52,136),(108,136)]]
   | "server" => [[(20,28),(140,28),(140,68),(20,68),(20,28)],[(20,92),(140,92),(140,132),(20,132),(20,92)],[(38,48),(38,48)],[(38,112),(38,112)]]
-  | "nav:inference" | "s:models" => [[(80,24),(134,54),(134,106),(80,136),(26,106),(26,54),(80,24)],[(26,54),(80,84),(134,54)],[(80,84),(80,136)]]
+  | "nav:inference" | "nav:providers" | "s:models" | "settings:models" => [[(80,24),(134,54),(134,106),(80,136),(26,106),(26,54),(80,24)],[(26,54),(80,84),(134,54)],[(80,84),(80,136)]]
   | "nav:resources" => [[(24,42),(48,42),(62,48),(80,70),(100,80),(136,80)],[(24,118),(48,118),(62,112),(80,90),(100,80)],[(116,58),(138,80),(116,102)]]
-  | "nav:cloud" => [[(42,125),(25,121),(16,108),(17,92),(26,79),(43,73),(51,53),(68,44),(87,45),(104,56),(111,73),(126,74),(140,86),(143,103),(135,119),(122,125),(42,125)]]
-  | "nav:settings" | "s:account" => [[(100,80),(94,94),(80,100),(66,94),(60,80),(66,66),(80,60),(94,66),(100,80)],[(80,18),(92,36),(113,32),(120,52),(139,62),(130,80),(139,98),(120,108),(113,128),(92,124),(80,142),(68,124),(47,128),(40,108),(21,98),(30,80),(21,62),(40,52),(47,32),(68,36),(80,18)]]
-  | "s:back" | "back" => [[(130,80),(30,80)],[(70,40),(30,80),(70,120)]]
+  | "nav:cloud" | "nav:cloud-agent" => [[(42,125),(25,121),(16,108),(17,92),(26,79),(43,73),(51,53),(68,44),(87,45),(104,56),(111,73),(126,74),(140,86),(143,103),(135,119),(122,125),(42,125)]]
+  | "nav:settings" | "s:account" | "settings:account" => [[(102,80),(96,96),(80,102),(64,96),(58,80),(64,64),(80,58),(96,64),(102,80)],[(122,80),(116,105),(105,116),(80,122),(55,116),(44,105),(38,80),(44,55),(55,44),(80,38),(105,44),(116,55),(122,80)],[(80,22),(80,38)],[(80,122),(80,138)],[(22,80),(38,80)],[(122,80),(138,80)],[(39,39),(50,50)],[(110,110),(121,121)],[(121,39),(110,50)],[(50,110),(39,121)]]
+  | "s:back" | "nav:settings-back" | "back" => [[(130,80),(30,80)],[(70,40),(30,80),(70,120)]]
   | "forward" => [[(30,80),(130,80)],[(90,40),(130,80),(90,120)]]
   | "sidebar" => [[(40,30),(120,30),(140,40),(140,120),(120,130),(40,130),(20,120),(20,40),(40,30)],[(60,30),(60,130)]]
   | "search" => [[(114,72),(108,93),(93,108),(72,114),(51,108),(36,93),(30,72),(36,51),(51,36),(72,30),(93,36),(108,51),(114,72)],[(104,104),(135,135)]]
-  | "s:security" => [[(84,80),(77,97),(60,104),(43,97),(36,80),(43,63),(60,56),(77,63),(84,80)],[(82,80),(134,80),(121,94)],[(112,80),(112,96)]]
-  | "s:notifs" => [[(80,26),(60,32),(48,58),(48,79),(32,104),(128,104),(112,79),(112,58),(100,32),(80,26)],[(64,124),(70,135),(90,135),(96,124)]]
-  | "s:agents" => [[(80,20),(140,50),(80,80),(20,50),(80,20)],[(20,80),(80,110),(140,80)],[(20,110),(80,140),(140,110)]]
+  | "s:security" | "settings:security" => [[(84,80),(77,97),(60,104),(43,97),(36,80),(43,63),(60,56),(77,63),(84,80)],[(82,80),(134,80),(121,94)],[(112,80),(112,96)]]
+  | "s:notifs" | "settings:notifications" => [[(80,26),(60,32),(48,58),(48,79),(32,104),(128,104),(112,79),(112,58),(100,32),(80,26)],[(64,124),(70,135),(90,135),(96,124)]]
+  | "s:agents" | "settings:agents" => [[(80,20),(140,50),(80,80),(20,50),(80,20)],[(20,80),(80,110),(140,80)],[(20,110),(80,140),(140,110)]]
   | "mission" => [[(40,55),(120,55),(130,65),(130,115),(30,115),(30,65),(40,55)],[(80,55),(80,30),(60,30)],[(55,75),(55,90)],[(105,75),(105,90)],[(10,75),(10,95)],[(150,75),(150,95)]]
   | "rename" => [[(28,112),(25,136),(49,130),(133,46),(114,27),(28,112)],[(101,41),(120,60)]]
   | "archive" => [[(22,32),(138,32),(138,58),(22,58),(22,32)],[(32,59),(32,132),(128,132),(128,59)],[(61,82),(99,82)]]
@@ -199,7 +199,7 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
   let pal := theme.palette
   let small := Theme.mutedText theme
   if row.kind == "section" then
-    let isArchives := row.rowId == "section:archives"
+    let isArchives := row.rowId == "section:archives" || row.rowId == "archive"
     let icon := if isArchives then (if expanded then "chevron-down" else "chevron-right")
       else if row.rowId == "section:archived" then "chevron-right" else "plus"
     let sectionRow :=
@@ -250,7 +250,7 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
         (.treeDecoration isTreeChild last children rails treeLineColor
           (if isMission && livePhase.isNone then statusBadgeColor pal row.status else if projectRunning && livePhase.isNone then pal.accent else 0)
           (if row.selected then selectedBg else pal.sidebar))
-        [if isMission && livePhase.isSome then liveMissionLead theme row.status (livePhase.getD 0) else chromeIcon (if isMission then "mission" else if row.kind == "project" || row.kind == "folder" then (if expanded then "project-folder-open" else "project-folder") else row.rowId) (row.iconColor.getD pal.textMuted)]
+        [if isMission && livePhase.isSome then liveMissionLead theme row.status (livePhase.getD 0) else chromeIcon (if isMission then "mission" else if row.kind == "project" || row.kind == "folder" then (if expanded then "project-folder-open" else "project-folder") else if row.kind == "file" then "file" else row.rowId) (row.iconColor.getD pal.textMuted)]
     let labelColor : Color :=
       if isFooter then (if row.selected then pal.textPrimary else pal.textSecondary)
       else if row.selected then pal.textStrong

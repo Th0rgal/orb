@@ -142,6 +142,11 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
                 webkit_web_view_execute_editing_command(orb_host.web, WEBKIT_EDITING_COMMAND_SELECT_ALL);
                 return;
             }
+            if (keyval == 'z' || keyval == 'Z') {
+                webkit_web_view_execute_editing_command(orb_host.web,
+                    shift ? WEBKIT_EDITING_COMMAND_REDO : WEBKIT_EDITING_COMMAND_UNDO);
+                return;
+            }
         }
         e = wpe_event_keyboard_new(b ? WPE_EVENT_KEYBOARD_KEY_DOWN : WPE_EVENT_KEYBOARD_KEY_UP, v,
                                    WPE_INPUT_SOURCE_KEYBOARD, t, m, keycode, keyval);
