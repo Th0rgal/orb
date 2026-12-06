@@ -37,3 +37,25 @@ it('keeps drag sensitivity stable when virtualization changes scroll height',()=
  pointer(document,'pointermove',120);expect(scroller.scrollTop).toBeCloseTo(first*2);
  pointer(document,'pointerup',120);stop();scroller.remove();
 });
+it('ends track above floating .dock and reaches true bottom even when virtualized height grows mid-drag',()=>{
+ const wrap=document.createElement('div');
+ const scroller=document.createElement('div');scroller.className='scroll';
+ const dock=document.createElement('div');dock.className='dock';
+ wrap.append(scroller,dock);document.body.append(wrap);
+ let height=2000;
+ Object.defineProperties(scroller,{clientHeight:{value:500},scrollHeight:{get:()=>height}});
+ scroller.getBoundingClientRect=()=>({left:100,right:800,top:50,bottom:550,width:700,height:500,x:100,y:50,toJSON(){}});
+ dock.getBoundingClientRect=()=>({left:100,right:800,top:450,bottom:550,width:700,height:100,x:100,y:450,toJSON(){}});
+ const stop=trackScrollbarHover();const thumb=document.querySelector<HTMLElement>('.transcript-scroll-thumb')!;
+ thumb.setPointerCapture=()=>{};thumb.hasPointerCapture=()=>false;
+ const pointer=(target:EventTarget,type:string,y:number)=>{
+  const event=new MouseEvent(type,{clientX:795,clientY:y,button:0,bubbles:true});
+  Object.defineProperty(event,'pointerId',{value:1});target.dispatchEvent(event);
+ };
+ pointer(document,'pointermove',60);pointer(thumb,'pointerdown',60);
+ height=5000; // VirtualTurns expands unmeasured tail turns mid-drag
+ pointer(document,'pointermove',446); // top of floating .dock (450 - 4)
+ expect(scroller.scrollTop).toBe(4500);
+ expect(parseFloat(thumb.style.top)+parseFloat(thumb.style.height)).toBeLessThanOrEqual(447);
+ pointer(document,'pointerup',446);stop();wrap.remove();
+});

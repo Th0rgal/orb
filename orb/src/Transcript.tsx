@@ -788,7 +788,18 @@ export function Transcript(p: { sizeKey?: string; initialBottom?: boolean; backe
   // paged in above the reader start close to their real size, so the scroll
   // correction when they are measured is small instead of hundreds of px.
   const wrapped=(text:string,width:number)=>text.split('\n').reduce((n,line)=>n+Math.max(1,Math.ceil(line.length/width)),0);
-  const estimateTurn=(turn:{items:Grouped[]})=>turn.items.reduce((h,item)=>h+(item.kind==='user'?54+21*wrapped(item.text,92):item.kind==='text'?12+23*wrapped(item.text,100):item.kind==='error'?64:34),0);
+  const estimateTurn=(turn:{items:Grouped[]})=>turn.items.reduce((h,item)=>{
+    if (item.kind === 'user') {
+      if (reminders().has(item.key)) return h + 32;
+      const visible = userMessageText(item.text, item.source);
+      return visible ? h + 54 + 21 * wrapped(visible, 92) : h;
+    }
+    if (item.kind === 'text') {
+      const log = remoteLog(item.text);
+      return h + (log.details ? 28 : 0) + (log.text ? 12 + 23 * wrapped(log.text, 100) : 0);
+    }
+    return h + (item.kind === 'error' ? 64 : 34);
+  },0);
   const turnTip = useTooltip<TurnTiming>(TURN_TIP_ID, t => <><div class="row-tip-title">{turnDate(t.completedAt)}</div><Show when={t.workedMs !== undefined}><div class="row-tip-meta">Worked for {workedFor(t.workedMs!)}</div></Show></>, { placement: "top-end", width: 200, class: "turn-tip" });
   return (
     <TurnTipContext.Provider value={turnTip}><FollowUpsContext.Provider value={followUps}>
