@@ -30,6 +30,7 @@ structure Model where
   items : Array Item := #[]
   selected : Nat := 0
   selectedAll : Bool := false
+  preedit : String := ""
   /-- Generation of the newest query sent, and of the answer shown. -/
   gen : Nat := 0
   applied : Nat := 0
@@ -72,12 +73,12 @@ def requery (m : Model) : Model × Effect :=
   (m, .js (jsQuery m))
 
 def openPalette (m : Model) : Model × Effect :=
-  let (m, q) := requery { m with isOpen := true, query := "", items := #[], selected := 0, selectedAll := false,
+  let (m, q) := requery { m with isOpen := true, query := "", preedit := "", items := #[], selected := 0, selectedAll := false,
                                  hits := #[], card := none }
   (m, q)
 
 def close (m : Model) : Model :=
-  { m with isOpen := false, items := #[], pendingEnter := false, selectedAll := false, hits := #[], card := none,
+  { m with isOpen := false, preedit := "", items := #[], pendingEnter := false, selectedAll := false, hits := #[], card := none,
            gen := m.gen + 1, applied := m.gen + 1 }
 
 def activate (m : Model) (i : Nat) : Model × Effect :=
@@ -89,9 +90,11 @@ def activate (m : Model) (i : Nat) : Model × Effect :=
     goes into the query, as `gdk_keyval_to_unicode` + `g_string_append_unichar` do. -/
 def onText (m : Model) (text : String) : Model × Effect :=
   let clean := String.ofList (text.toList.filter fun c => c.toNat ≥ 0x20 && c.toNat != 0x7f)
-  if !m.isOpen || clean.isEmpty || (!m.selectedAll && m.query.length ≥ 256) then (m, .none) else
+  if !m.isOpen then (m, .none) else
+  if clean.isEmpty then ({ m with preedit := "" }, .none) else
+  if !m.selectedAll && m.query.length ≥ 256 then ({ m with preedit := "" }, .none) else
     let base := if m.selectedAll then "" else m.query
-    requery { m with query := (base ++ clean).take 256 |>.toString, selectedAll := false }
+    requery { m with query := (base ++ clean).take 256 |>.toString, selectedAll := false, preedit := "" }
 
 /-- `orb_leanui_palette_key` for a key press (LeanUI mods: shift 1, ctrl 2, alt 4, logo 8). Returns
     whether the palette took the key; while open it takes every key. Characters arrive separately
@@ -108,6 +111,8 @@ def onKey (m : Model) (sym mods : UInt32) (isRepeat : Bool := false) : Model × 
     let (m, q) := openPalette m
     return (m, q, true)  -- the window adds the blur
   if !m.isOpen then return (m, .none, false)
+  if !m.preedit.isEmpty && (sym == 0xff1b || sym == 0xff08) then
+    return ({ m with preedit := "" }, .none, true)
   let count := m.items.size
   match sym with
   | 0xff1b => return (close m, .blur false, true)  -- Escape
@@ -181,7 +186,7 @@ def applyResult (m : Model) (result : Json) : Model × Effect := Id.run do
 /-- The paint request for a window of `w`×`h` logical pixels. -/
 def request (m : Model) (w h : Nat) (light : Bool) : PaletteRequest :=
   { width := w, height := h, scale := 1, light, selectedIdx := m.selected, query := m.query,
-    items := (m.items.map (·.row)).toList, selectedAll := m.selectedAll }
+    items := (m.items.map (·.row)).toList, selectedAll := m.selectedAll, preedit := m.preedit }
 
 /-- Records the item and card hit regions of a painted palette scene (device pixels). -/
 def applyHits (m : Model) (scene : SceneOutput) : Model :=
@@ -244,5 +249,10 @@ def selfTest : IO Unit := do
   check (!(onPress hm 300 300).1.isOpen) "clicking outside closes"
   let (m5, e5, _) := onKey m3 0xff1b 0
   check (!m5.isOpen && e5 == .blur false) "Escape closes"
+  let mp : Model := { m3 with preedit := "'" }
+  let (mpCancel, _, _) := onKey mp 0xff1b 0
+  check (mpCancel.isOpen && mpCancel.preedit.isEmpty && mpCancel.query == m3.query) "Escape cancels active dead-key preedit before closing"
+  let (mpCommit, _) := onText mp "é"
+  check (mpCommit.preedit.isEmpty && mpCommit.query == m3.query ++ "é") "committing accent clears preedit and appends"
 
 end OrbDesktop.WpePalette

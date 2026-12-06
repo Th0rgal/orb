@@ -31,6 +31,7 @@ structure PaletteRequest where
   query       : String
   items       : List PaletteRow
   selectedAll : Bool := false
+  preedit     : String := ""
   deriving Repr, Inhabited, BEq
 
 private def paletteIconName (row : PaletteRow) : String :=
@@ -87,16 +88,19 @@ def buildPaletteChrome (req : PaletteRequest) : Theme × WidgetNode :=
     WidgetNode.rrect
       (BoxStyle.row 0 |>.withFixedSize (pxToSub 2) (pxToSub 16))
       pal.textPrimary (CornerRadii.uniform (pxToSub 1)) BorderStyle.none []
+  let preeditStyle : TextStyle := { queryStyle with color := pal.accent, underline := true }
   let queryContent : List WidgetNode :=
-    if req.query.isEmpty then
+    if req.query.isEmpty && req.preedit.isEmpty then
       [caret, chromeLabel (pxToSub 20) [overlaySynthRun queryStyle "Search missions, projects, or commands…"]]
-    else if req.selectedAll then
+    else if req.selectedAll && req.preedit.isEmpty then
       [WidgetNode.rrect
         (BoxStyle.row 0 |>.withAlign .center |>.withPadding (Edges.xy (pxToSub 2) 0))
         pal.accentMuted (CornerRadii.uniform (pxToSub 3)) BorderStyle.none
         [chromeLabel (pxToSub 20) [overlaySynthRun queryStyle req.query]]]
     else
-      [chromeLabel (pxToSub 20) [overlaySynthRun queryStyle req.query], caret]
+      let baseRuns := if req.query.isEmpty || req.selectedAll then [] else [overlaySynthRun queryStyle req.query]
+      let preRuns := if req.preedit.isEmpty then [] else [overlaySynthRun preeditStyle req.preedit]
+      [chromeLabel (pxToSub 20) (baseRuns ++ preRuns), caret]
   let queryBox : WidgetNode :=
     WidgetNode.box
       { (BoxStyle.row (pxToSub 2) |>.withAlign .center |>.withFixedSize queryW (pxToSub 24)) with clip := true }

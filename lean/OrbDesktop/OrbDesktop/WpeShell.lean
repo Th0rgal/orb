@@ -54,6 +54,7 @@ structure InlineRenameState where
   text : String
   cursor : Nat
   selectAll : Bool := true
+  preedit : String := ""
   boxRect : Rect     -- logical px rect inside the sidebar
   deriving Repr, BEq, Inhabited
 
@@ -348,16 +349,16 @@ def inlineRenameRect (m : WpeSidebar.Model) (sidebarW rowIdx : Nat) (mode : Stri
 /-- Insert printable text into an `InlineRenameState` at `ir.cursor` (or replacing all if `selectAll`). -/
 def inlineInsert (ir : InlineRenameState) (raw : String) : InlineRenameState :=
   let cleanChars := raw.toList.filter fun c => c.toNat ≥ 0x20 && c.toNat != 0x7f && c != '\t' && c != '\n' && c != '\r'
-  if cleanChars.isEmpty then ir
+  if cleanChars.isEmpty then { ir with preedit := "" }
   else if ir.selectAll then
     let capped := cleanChars.take 200
-    { ir with text := String.ofList capped, cursor := capped.length, selectAll := false }
+    { ir with text := String.ofList capped, cursor := capped.length, selectAll := false, preedit := "" }
   else
     let chars := ir.text.toList
     let pos := min ir.cursor chars.length
     let combined := (chars.take pos ++ cleanChars ++ chars.drop pos).take 200
     let nextCur := min combined.length (pos + cleanChars.length)
-    { ir with text := String.ofList combined, cursor := nextCur, selectAll := false }
+    { ir with text := String.ofList combined, cursor := nextCur, selectAll := false, preedit := "" }
 
 /-- Outcome of a key press inside the inline row rename editor. -/
 inductive InlineKeyAction where
@@ -376,6 +377,8 @@ def inlineOnKey (ir : InlineRenameState) (sym mods : UInt32) : InlineKeyAction :
   let chars := ir.text.toList
   let len := chars.length
   let cur := min ir.cursor len
+  if !ir.preedit.isEmpty && (sym == 0xff1b || sym == 0xff08) then
+    return .edit { ir with preedit := "" }
   if sym == 0xff1b then return .cancel
   if sym == 0xff0d || sym == 0xff8d then return .commit
   if exclusivePrimary && lower == 0x61 then
@@ -691,11 +694,15 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         app.palette.set m
         app ← paletteEffect app e
         damage := full rt
-      | .imeBatch _ _ commit _ _ _ =>
-        let (m, e) := WpePalette.onText pal commit
-        app.palette.set m
+      | .imeBatch _ _ commit pre _ _ =>
+        let (m, e) := if commit.isEmpty then ({ pal with preedit := pre }, .none) else WpePalette.onText pal commit
+        app.palette.set { m with preedit := pre }
         app ← paletteEffect app e
         damage := full rt
+      | .preedit pre _ _ =>
+        if pal.preedit != pre then
+          app.palette.set { pal with preedit := pre }
+          damage := full rt
       | .pointerButton _ _ 0x110 true =>
         let (m, e) := WpePalette.onPress pal app.pointer.1 app.pointer.2
         app.palette.set m
@@ -747,7 +754,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       | .text t =>
         app := { app with inlineRename := some (inlineInsert ir t) }
         damage := full rt
-      | .imeBatch before after commit _ _ _ =>
+      | .imeBatch before after commit pre _ _ =>
         let base :=
           if before + after > 0 && !ir.selectAll then
             let cs := ir.text.toList
@@ -756,8 +763,18 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
             let a0 := min cs.length (cur + after)
             { ir with text := String.ofList (cs.take b0 ++ cs.drop a0), cursor := b0 }
           else ir
-        if !commit.isEmpty || before + after > 0 then
-          app := { app with inlineRename := some (if commit.isEmpty then base else inlineInsert base commit) }
+        let next :=
+          if !commit.isEmpty then { (inlineInsert base commit) with preedit := pre }
+          else { base with preedit := pre }
+        if next != ir then
+          app := { app with inlineRename := some next }
+          damage := full rt
+      | .preedit pre _ _ =>
+        let next :=
+          if !pre.isEmpty && ir.selectAll then { ir with text := "", cursor := 0, selectAll := false, preedit := pre }
+          else { ir with preedit := pre }
+        if next != ir then
+          app := { app with inlineRename := some next }
           damage := full rt
       | .windowFocus false =>
         app ← commitInlineRename app ir
@@ -1015,16 +1032,16 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
           damage := damage.orElse fun _ => some ⟨0, 0, (sbW : Int), (rt.vulkan.height : Int)⟩
         else
           app := { app with sbCoasting := false, sbVel := 0.0, sbScrollRem := 0 }
+  for msg in ← WebView.pollMessages app.wv do
+    let (a, repaint) ← handleMessage app msg sc
+    app := a
+    if repaint then damage := full rt
   -- The palette's search field owns text input while it is open (logical pixels, from its card).
   let palNow ← app.palette.get
   let toLogical (r : Rect) : Rect := ⟨r.x * 120 / (sc : Int) + 16, r.y * 120 / (sc : Int) + 12, 1, 20⟩
   let paletteCaret : Option Rect :=
     if palNow.isOpen then some ((palNow.card.map toLogical).getD ⟨0, 0, 1, 20⟩) else none
   app := { app with paletteCaret }
-  for msg in ← WebView.pollMessages app.wv do
-    let (a, repaint) ← handleMessage app msg sc
-    app := a
-    if repaint then damage := full rt
   let sbNow ← app.sidebar.get
   let visible := sbNow.visible
   if visible != m0.visible then
@@ -1159,13 +1176,14 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
     if m.visible && ir.boxRect.w > 0 && ir.boxRect.h > 0 then
       let r := ir.boxRect
       let txtStyle := { (chromeText theme palC.textPrimary) with lineHeightSub := pxToSub 18 }
+      let preStyle := { txtStyle with color := palC.accent, underline := true }
       let caretNode : WidgetNode :=
         WidgetNode.rrect
           (BoxStyle.row 0 |>.withFixedSize (pxToSub 2) (pxToSub 15))
           palC.textPrimary (CornerRadii.uniform (pxToSub 1)) BorderStyle.none []
       let innerW := max 16 (r.w - 12).toNat
       let content : List WidgetNode :=
-        if ir.selectAll && !ir.text.isEmpty then
+        if ir.selectAll && !ir.text.isEmpty && ir.preedit.isEmpty then
           [WidgetNode.rrect
             (BoxStyle.row 0 |>.withAlign .center |>.withPadding (Edges.xy (pxToSub 2) 0))
             palC.accentMuted (CornerRadii.uniform (pxToSub 2)) BorderStyle.none
@@ -1176,6 +1194,7 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
           let pre := String.ofList (cs.take cur)
           let post := String.ofList (cs.drop cur)
           (if pre.isEmpty then [] else [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun txtStyle pre]]) ++
+          (if ir.preedit.isEmpty then [] else [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun preStyle ir.preedit]]) ++
           [caretNode] ++
           (if post.isEmpty then [] else [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun txtStyle post]])
       let inputBox := WidgetNode.rrect
@@ -1350,5 +1369,17 @@ def selfTest : IO Unit := do
   let _ ← commitInlineRename { app0 with inlineRename := some ir2 } ir2
   unless (← sidebar.get).rowMeta[0]?.map (·.title) == some "New" do
     throw (IO.userError "WpeShell: commitInlineRename did not optimistically update sidebar model")
+  -- Dead-key preedit preview & Escape/BackSpace cancellation in inline rename.
+  unless Wayland.deadKeyPreview 0xfe51 == "'" && Wayland.deadKeyPreview 0xfe50 == "`" &&
+         Wayland.deadKeyPreview 0xfe57 == "\"" && Wayland.deadKeyPreview 0xfe5b == "¸" do
+    throw (IO.userError "WpeShell: deadKeyPreview mismatch")
+  let irPre := { ir2 with preedit := "'" }
+  let .edit irEsc := inlineOnKey irPre 0xff1b 0 | throw (IO.userError "WpeShell: Escape should clear preedit before cancelling rename")
+  let .edit irBs  := inlineOnKey irPre 0xff08 0 | throw (IO.userError "WpeShell: BackSpace should clear preedit before deleting text")
+  unless irEsc.text == "New" && irEsc.preedit.isEmpty && irBs.text == "New" && irBs.preedit.isEmpty do
+    throw (IO.userError "WpeShell: inline rename preedit cancellation mismatch")
+  let irAcc := inlineInsert irPre "é"
+  unless irAcc.text == "Newé" && irAcc.preedit.isEmpty do
+    throw (IO.userError s!"WpeShell: inline rename composed accent mismatch ({irAcc.text})")
 
 end OrbDesktop.WpeShell
