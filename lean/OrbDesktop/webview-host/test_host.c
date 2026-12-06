@@ -463,6 +463,33 @@ int main(int argc, char **argv) {
     check(r && strstr(r, "\xc3\xa9") != NULL, "non-US keysym absent from US keymap dispatches with fallback keycode");
     free(r);
 
+    /* QWERTY International dead-key preedit + composed accents on <textarea> (OrbIme). */
+    r = lean_ui_wvh_eval(h, "document.body.innerHTML = '<textarea id=\"ta\"></textarea>';"
+                            "const ta = document.getElementById('ta'); ta.focus();"
+                            "window.__comp = []; ta.addEventListener('compositionupdate', e => window.__comp.push(e.data)); 'ok'",
+                            2000, &ok, on_msg, NULL);
+    free(r);
+    for (double end = now_s() + 0.1; now_s() < end;) lean_ui_wvh_pump(h, 15, on_msg, NULL), take_any(h);
+    input(h, ORB_WV_IN_KEY, 'c', 1, ORB_WV_KEY_KEYSYM);
+    input(h, ORB_WV_IN_KEY, 'c', 0, 0);
+    input_text(h, ORB_WV_IN_IME_PREEDIT, 1, 1, 0, "'");
+    for (double end = now_s() + 0.1; now_s() < end;) lean_ui_wvh_pump(h, 15, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "document.getElementById('ta').value + '|' + window.__comp.join(',')", 2000, &ok, on_msg, NULL);
+    check(r && strcmp(r, "c'|'") == 0, "dead-acute preedit displays underlined apostrophe inside <textarea>");
+    free(r);
+    input_text(h, ORB_WV_IN_IME_COMMIT, 0, 0, 0, "\xc3\xa9");
+    input_text(h, ORB_WV_IN_IME_PREEDIT, 0, 0, 0, "");
+    input_text(h, ORB_WV_IN_IME_PREEDIT, 1, 1, 0, "`");
+    input_text(h, ORB_WV_IN_IME_PREEDIT, 0, 0, 0, ""); /* cancelled dead-grave */
+    input_text(h, ORB_WV_IN_IME_PREEDIT, 1, 1, 0, "'");
+    input_text(h, ORB_WV_IN_IME_COMMIT, 0, 0, 0, "'");  /* dead-acute + Space -> literal "'" */
+    input_text(h, ORB_WV_IN_IME_PREEDIT, 0, 0, 0, "");
+    for (double end = now_s() + 0.15; now_s() < end;) lean_ui_wvh_pump(h, 15, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "document.getElementById('ta').value", 2000, &ok, on_msg, NULL);
+    printf("     textarea dead-key sequence result: %s\n", r ? r : "(null)");
+    check(r && strcmp(r, "c\xc3\xa9'") == 0, "dead-key composition commits é, cancels grave, and commits 1-byte apostrophe");
+    free(r);
+
     inbox[0] = '\0';
     lean_ui_wvh_send(h, ORB_WV_LOAD_HTML, page, strlen(page), NULL, 0);
     check(wait_msg(h, "{\"command\":\"__leanui_loaded\"}", 10), "reloading the page emits __leanui_loaded again");

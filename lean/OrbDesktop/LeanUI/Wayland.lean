@@ -447,6 +447,27 @@ structure XkbKeyPacket where
   utf8 : String
   deriving Repr, Inhabited
 
+/-- Underlined preedit preview string displayed while an XKB dead-key / Compose sequence is active. -/
+def deadKeyPreview (sym : UInt32) : String :=
+  match sym with
+  | 0xfe50 => "`"
+  | 0xfe51 => "'"
+  | 0xfe52 => "^"
+  | 0xfe53 => "~"
+  | 0xfe54 => "¯"
+  | 0xfe55 => "˘"
+  | 0xfe56 => "˙"
+  | 0xfe57 => "\""
+  | 0xfe58 => "˚"
+  | 0xfe59 => "˝"
+  | 0xfe5a => "ˇ"
+  | 0xfe5b => "¸"
+  | 0xfe5c => "˛"
+  | 0xfe63 => "/"
+  | 0xfe6f => "¤"
+  | 0xff20 => "·"
+  | _ => "'"
+
 /-- Decode the byte array returned by `FFI.xkbKey`. -/
 def decodeXkbKeyPacket (b : ByteArray) : XkbKeyPacket :=
   if b.size < 13 then
@@ -535,6 +556,10 @@ structure WaylandClient where
   lastViewportH : Nat := 0
   xkbState : USize := 0
   pressedKeysyms : List (UInt32 × UInt32) := []
+  /-- Physical keycodes whose press was consumed by XKB dead-key / Compose handling, so release is suppressed too. -/
+  suppressedKeys : List UInt32 := []
+  /-- True while `xkb_compose_state` has an active dead-key preedit on screen (`composeStatus == 1`). -/
+  xkbComposing : Bool := false
   enterSerial : Option UInt32 := none
   /-- Serial of the last pointer button press: an interactive move must quote it. -/
   pressSerial : Option UInt32 := none
@@ -938,7 +963,9 @@ def stepWireEvent (c : WaylandClient) (ev : WlWireEvent) : IO (WaylandClient × 
     else if ev.opcode == 1 then
       out := out.push (.windowFocus true)
     else if ev.opcode == 2 then
-      st := { st with pressedKeysyms := [] }
+      let wasComposing := st.xkbComposing
+      st := { st with pressedKeysyms := [], suppressedKeys := [], xkbComposing := false }
+      if wasComposing then out := out.push (.preedit "" 0 0)
       out := out.push (.windowFocus false)
     else if ev.opcode == 3 then
       if let (some (WlWireArg.uint ms), some (WlWireArg.uint key), some (WlWireArg.uint kst)) := (ev.arg? 1, ev.arg? 2, ev.arg? 3) then
@@ -948,15 +975,43 @@ def stepWireEvent (c : WaylandClient) (ev : WlWireEvent) : IO (WaylandClient × 
         if st.xkbState != 0 && (keyState == .pressed || keyState == .repeated) then
           let raw ← try FFI.xkbKey st.xkbState key catch _ => pure ByteArray.empty
           let pkt := decodeXkbKeyPacket raw
-          if keyState == .pressed then
-            st := { st with pressedKeysyms := (key, pkt.keysym) :: st.pressedKeysyms.filter (·.1 != key) }
-          out := out.push (.key pkt.keysym pkt.mods keyState)
-          if !pkt.utf8.isEmpty && pkt.composeStatus != 1 && isPrintableKeyText pkt.mods pkt.utf8 then
-            out := out.push (.text pkt.utf8)
+          if pkt.composeStatus == 1 then
+            -- XKB_COMPOSE_COMPOSING: show the dead key as an underlined preedit and consume the key.
+            let pre := deadKeyPreview pkt.keysym
+            let n := Int.ofNat pre.utf8ByteSize
+            st := { st with suppressedKeys := key :: st.suppressedKeys.filter (· != key), xkbComposing := true }
+            out := out.push (.preedit pre n n)
+          else if pkt.composeStatus == 2 then
+            -- XKB_COMPOSE_COMPOSED: atomically commit the composed UTF-8 (including 1-byte ASCII like "'"
+            -- from `dead_acute + Space` or "'s" from `.XCompose`) and clear the dead-key preedit.
+            st := { st with suppressedKeys := key :: st.suppressedKeys.filter (· != key), xkbComposing := false }
+            out := out.push (.imeBatch 0 0 pkt.utf8 "" 0 0)
+          else if pkt.composeStatus == 3 then
+            -- XKB_COMPOSE_CANCELLED: clear the dead-key preedit; BackSpace/Escape cancel only the pending dead key.
+            st := { st with xkbComposing := false }
+            out := out.push (.preedit "" 0 0)
+            if pkt.keysym == 0xff08 || pkt.keysym == 0xff1b || (0xfe50 ≤ pkt.keysym && pkt.keysym ≤ 0xfe8f) || pkt.keysym == 0xff20 then
+              st := { st with suppressedKeys := key :: st.suppressedKeys.filter (· != key) }
+            else
+              if keyState == .pressed then
+                st := { st with pressedKeysyms := (key, pkt.keysym) :: st.pressedKeysyms.filter (·.1 != key) }
+              out := out.push (.key pkt.keysym pkt.mods keyState)
+              if !pkt.utf8.isEmpty && isPrintableKeyText pkt.mods pkt.utf8 then
+                out := out.push (.text pkt.utf8)
+          else
+            if keyState == .pressed then
+              st := { st with pressedKeysyms := (key, pkt.keysym) :: st.pressedKeysyms.filter (·.1 != key) }
+            out := out.push (.key pkt.keysym pkt.mods keyState)
+            if !pkt.utf8.isEmpty && isPrintableKeyText pkt.mods pkt.utf8 then
+              out := out.push (.text pkt.utf8)
         else
-          let sym := ((st.pressedKeysyms.find? (·.1 == key)).map (·.2)).getD key
-          st := { st with pressedKeysyms := st.pressedKeysyms.filter (·.1 != key) }
-          out := out.push (.key sym 0 keyState)
+          if st.suppressedKeys.contains key then
+            st := { st with suppressedKeys := st.suppressedKeys.filter (· != key),
+                            pressedKeysyms := st.pressedKeysyms.filter (·.1 != key) }
+          else
+            let sym := ((st.pressedKeysyms.find? (·.1 == key)).map (·.2)).getD key
+            st := { st with pressedKeysyms := st.pressedKeysyms.filter (·.1 != key) }
+            out := out.push (.key sym 0 keyState)
     else if ev.opcode == 4 then
       if let (some (WlWireArg.uint dep), some (WlWireArg.uint lat), some (WlWireArg.uint lck), some (WlWireArg.uint grp)) :=
           (ev.arg? 1, ev.arg? 2, ev.arg? 3, ev.arg? 4) then

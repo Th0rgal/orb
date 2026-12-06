@@ -891,6 +891,10 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
       if let some target := focusChange before app (.time 0) then
         rt := { rt.requestFocus target rt.viewportDeviceRect with pendingFocusTarget := some target }
       let rendered := rt.framesRendered
+      -- Promote external text ownership immediately when `pollFrame` just discovered a focused field
+      -- so dead-key `.preedit` / `.imeBatch` / `.text` pumped on the same tick are never dropped.
+      if rt.windowFocused && rt.lastImeOwner.isNone && (externalTextFocus rt.app).isSome then
+        rt := { rt with lastImeOwner := some externalTextOwner, lastImeContext := imeSessionKey rt.app }
       -- Textures for `Prim.image` (a web view's latest frame), read by every render path.
       rt := { rt with vulkan := { rt.vulkan with images := images rt.app } }
       rt ← stepFrameWithRegions rt onEvent view focusChange focusTraps imeSessionKey clearPreedit
@@ -920,11 +924,12 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
           (rt.imeCyclePending || textOwner != rt.lastImeOwner || imeCtx != rt.lastImeContext) then
           Wayland.syncTextFocus wl false
         else pure wl
+      let wasImeEnabled := wl.imeEnabled
       let wl ← Wayland.syncTextFocus wl textOwner.isSome
       let caret := if textOwner == some externalTextOwner then external else none
       let wl ← match caret with
-        -- Also after a cycle (another field, same owner and place): disable/enable reset the rectangle.
-        | some r => if caret != rt.lastImeRect || textOwner != rt.lastImeOwner || imeCtx != rt.lastImeContext then
+        -- Also after a cycle or late `zwp_text_input_v3.enter`: disable/enable reset the rectangle.
+        | some r => if (!wasImeEnabled && wl.imeEnabled) || caret != rt.lastImeRect || textOwner != rt.lastImeOwner || imeCtx != rt.lastImeContext then
             Wayland.setTextCursorRect wl r else pure wl
         | none => pure wl
       rt := { rt with wayland := wl, lastImeOwner := textOwner, lastImeContext := imeCtx, imeCyclePending := false,
