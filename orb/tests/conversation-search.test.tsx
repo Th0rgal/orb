@@ -430,15 +430,25 @@ describe("telemetry redaction and SearchDialog state discipline", () => {
     expect(document.body.querySelectorAll("script").length).toBe(0);
     expect(document.body.querySelectorAll("img[onerror]").length).toBe(0);
 
-    // Native <select> filters preserve browser ArrowDown/ArrowUp handling without moving result selection.
+    // Custom <Select> filters open their own listbox on ArrowDown/pointerDown without moving result selection.
     const dateSelect = screen.getByLabelText("Date range");
+    expect(row.getAttribute("aria-selected")).toBe("true");
     const downOnSelect = new KeyboardEvent("keydown", {
       key: "ArrowDown",
       bubbles: true,
       cancelable: true,
     });
     dateSelect.dispatchEvent(downOnSelect);
-    expect(downOnSelect.defaultPrevented).toBe(false);
+    expect(downOnSelect.defaultPrevented).toBe(true);
+    expect(dateSelect.getAttribute("aria-expanded")).toBe("true");
+    expect(row.getAttribute("aria-selected")).toBe("true");
+    const escOnSelect = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    dateSelect.dispatchEvent(escOnSelect);
+    expect(dateSelect.getAttribute("aria-expanded")).toBe("false");
 
     // Cmd+A / Super+Ctrl+A selects the entire search input text (including when focus is on a filter/result inside the dialog).
     const searchInput = screen.getByLabelText("Search conversations and messages") as HTMLInputElement;

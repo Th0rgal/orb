@@ -6181,6 +6181,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
             ("sync_revision", JVal.uint64 scopeSt.syncRevision),
             ("row_count", .nat rows.size)
           ])
+        notifySseWakeups
       return .ok (.obj #[
         ("scope", .str scopeSt.scope),
         ("revision", JVal.uint64 scopeSt.viewRevision),
@@ -6235,6 +6236,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
           ("sync_revision", JVal.uint64 scopeSt.syncRevision),
           ("row_count", .nat rows.size)
         ])
+      notifySseWakeups
       return .ok (.obj #[
         ("scope", .str scopeSt.scope),
         ("revision", JVal.uint64 scopeSt.viewRevision),

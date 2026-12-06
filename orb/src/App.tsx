@@ -30,7 +30,8 @@ import { connectClientLink, reportClientHarnesses, type RemoteStart } from "./cl
 import {requireSpeedSupport} from './CodexSpeedPicker';
 import { Menu } from "./Menu";
 import { missionParent } from "./missionTree";
-import { btwParentId, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, normalizeMissionFolder, OPTIMISTIC_MISSION_PREFIX, partitionArchivedMissions, reconcileMissionList, removedMissionId, type Misses, type PlacementCommitItem, resetMissionHierarchy, resolvedParent, sidebarCacheRows, trackOptimisticCreate } from "./missionHierarchy";
+import { btwParentId, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, normalizeMissionFolder, OPTIMISTIC_MISSION_PREFIX, partitionArchivedMissions, reconcileMissionList, removedMissionId, type Misses, type PlacementCommitItem, resetMissionHierarchy, resolvedParent, sidebarCacheRows, stickHierarchy, trackOptimisticCreate } from "./missionHierarchy";
+import { parseMetadataUpdatedAt } from "./clientProjectionMerge";
 import { hintSideQuestionOpen, sideQuestionKey } from "./sideQuestionStorage";
 import { draftCyber, setDraftCyber, requireCyberSupport } from "./cyberAccess";
 import {
@@ -488,7 +489,13 @@ export default function App() {
       if (!currentMissionId()) setOpenMission(null);
       return;
     }
-    if (next.id === currentMissionId()) setOpenMission(next);
+    if (next.id === currentMissionId()) {
+      setOpenMission(prev =>
+        prev?.id === next.id && (parseMetadataUpdatedAt(prev.metadata_updated_at) ?? -1) > (parseMetadataUpdatedAt(next.metadata_updated_at) ?? -1)
+          ? { ...next, title: prev.title, metadata_updated_at: prev.metadata_updated_at }
+          : next,
+      );
+    }
     const syncRow = (row: Mission) => {
       if (row.id !== next.id) return row;
       const prevTs = Date.parse(row.updated_at || "");
@@ -1027,7 +1034,7 @@ export default function App() {
     return { id, title: displayTitle(renamedTitle("mission", id, mission?.title)) || "Mission", local,
       destination: binding ? "This computer" : missionDestination(mission ?? null, recalledLaunch(id)),
       directory: binding?.cwd || mission?.working_directory,
-      parent: mission && missionParent(mission) ? missions().find(m => m.id === missionParent(mission))?.title || missionParent(mission) : undefined,
+      parent: mission && missionParent(mission) ? (resolveMissionTitle(missionParent(mission)!) ?? missionParent(mission)) : undefined,
       children: missions().filter(m => missionParent(m) === id).length,
       project: liveProjects().find(p => p.slug === mission?.project)?.title || mission?.project,
       harness: choice?.backend.name || backend,
@@ -1146,15 +1153,38 @@ export default function App() {
   // native Archived section is fed from here.
   const [nativeArchived, setNativeArchived] = createSignal<Mission[]>([]);
   const [archiveRequests, setArchiveRequests] = createSignal<{ mission: Mission; restore: boolean }[]>([]);
+  const applyConfirmedMissionRename = (id: string, title: string) => {
+    const stamp = new Date().toISOString();
+    stickHierarchy({ id, title, metadata_updated_at: stamp });
+    const patch = (m: Mission): Mission => (m.id === id ? { ...m, title, metadata_updated_at: stamp } : m);
+    const mapRows = (rows: Mission[]) => (rows.some(m => m.id === id) ? rows.map(patch) : rows);
+    batch(() => {
+      if (openMission()?.id === id) setOpenMission(prev => (prev && prev.id === id ? patch(prev) : prev));
+      setMissions(mapRows);
+      setCompletedMissions(mapRows);
+      setNativeArchived(mapRows);
+      setProjectMissions(cur => {
+        let next: Record<string, Mission[]> | undefined;
+        for (const [slug, rows] of Object.entries(cur)) {
+          if (rows.some(m => m.id === id)) (next ??= { ...cur })[slug] = rows.map(patch);
+        }
+        return next ?? cur;
+      });
+    });
+    bumpProjects();
+    void refreshMissions();
+    if (nativeChromeActive) loadNativeArchived();
+  };
+  const commitMissionRename = (id: string, title: string, prev: string | null) => {
+    void renameOptimistically("mission", id, title, prev, () => renameMission(id, title))
+      .then(() => applyConfirmedMissionRename(id, title), swallow("app.renameMission", { mission: id }));
+  };
   const pendingOptimisticRenames = new Map<string, string>();
   const queuePendingMissionRename = (optimisticId: string, nextTitle: string) => {
     const viewKey = optimisticId.startsWith(OPTIMISTIC_MISSION_PREFIX) ? optimisticId.slice(OPTIMISTIC_MISSION_PREFIX.length) : "";
     for (const [realId, vk] of launchedViewKeys.entries()) {
       if (vk === viewKey && !isOptimisticMissionId(realId)) {
-        const real = findKnownMission(realId);
-        const prev = renamedTitle("mission", realId, real?.title ?? null);
-        void renameOptimistically("mission", realId, nextTitle, prev ?? null, () => renameMission(realId, nextTitle))
-          .then(() => { bumpProjects(); void refreshMissions(); }, swallow("app.pendingRenameResolved", { mission: realId }));
+        commitMissionRename(realId, nextTitle, renamedTitle("mission", realId, findKnownMission(realId)?.title ?? null) ?? null);
         return;
       }
     }
@@ -1227,7 +1257,7 @@ export default function App() {
     switch (action) {
       case "rename": {
         if (!arg) {
-          setProjectActionRequests(q => [...q, { action: "rename-mission", slug: "", arg: id }]);
+          setProjectActionRequests(q => [...q, { action: "rename-mission", slug: "", path: mission.title ?? "", arg: id }]);
           return true;
         }
         if (isOptimisticMissionId(id)) {
@@ -1236,7 +1266,7 @@ export default function App() {
         }
         const prev = renamedTitle("mission", id, mission.title);
         if (arg === prev) return false;
-        void renameOptimistically("mission", id, arg, prev ?? null, () => renameMission(id, arg)).then(settle, swallow("app.nativeRename", { mission: id }));
+        commitMissionRename(id, arg, prev ?? null);
         return true;
       }
       case "archive":
@@ -1364,18 +1394,20 @@ export default function App() {
       // Optimistic archive/restore statuses apply AFTER `withLiveExecution` so they win over
       // stale live-list copies; optimistic deletes filter rows out without erasing backing state
       // so rollbacks restore them immediately.
-      const live = new Map(missions().map(m => [m.id, m]));
+      const liveRows = withRenamedTitles("mission", missions(), m => m.id);
+      const live = new Map(liveRows.map(m => [m.id, m]));
       const shownRaw = (rows: readonly Mission[]) =>
         withArchiveStatuses(
-          withLiveExecution(
-            withRenamedTitles("mission", deleting.size ? rows.filter(m => !deleting.has(m.id)) : [...rows], m => m.id),
-            live,
+          withRenamedTitles(
+            "mission",
+            withLiveExecution(deleting.size ? rows.filter(m => !deleting.has(m.id)) : [...rows], live),
+            m => m.id,
           ),
         ).map(m => {
           const status = presentedStatus(m, missionActivity(m, [], { localRun: localRunActive(m.id) }));
           return status === m.status ? m : { ...m, status };
         });
-      const rawLive = shownRaw(missions());
+      const rawLive = shownRaw(liveRows);
       const rawArchived = shownRaw(nativeArchived());
       const rawComp = shownRaw(completedMissions());
       const rawProjEntries = Object.entries(projectMissions()).map(([slug, rows]) => [slug, shownRaw(rows)] as const);
@@ -1599,8 +1631,7 @@ export default function App() {
         const queuedTitle = pendingOptimisticRenames.get(optimisticId);
         if (queuedTitle) {
           pendingOptimisticRenames.delete(optimisticId);
-          void renameOptimistically("mission", m.id, queuedTitle, m.title ?? null, () => renameMission(m.id, queuedTitle))
-            .then(() => { bumpProjects(); void refreshMissions(); }, swallow("app.flushPendingRename", { mission: m.id }));
+          commitMissionRename(m.id, queuedTitle, m.title ?? null);
         }
         const resolvedMission = queuedTitle ? { ...m, title: queuedTitle } : m;
         setMissions(prev => {
@@ -2027,6 +2058,7 @@ export default function App() {
       projectActionRequests={projectActionRequests()}
       onProjectActionRequestsHandled={n => setProjectActionRequests(q => q.slice(n))}
       onPendingMissionRename={queuePendingMissionRename}
+      onMissionRenamed={applyConfirmedMissionRename}
       onArchiveStatus={headless ? changed => {
         const ids = new Set(changed.map(m => m.id));
         setNativeArchived(rows => [...changed.filter(m => m.status === "acknowledged"), ...rows.filter(m => !ids.has(m.id))]);
@@ -2208,7 +2240,7 @@ export default function App() {
             <Match when={currentResourcesMissionId()}>
               {(mid) => (
                 <span>
-                  Resources · {missions().find((m) => m.id === mid())?.title || mid().slice(0, 8)}
+                  Resources · {resolveMissionTitle(mid()) ?? mid().slice(0, 8)}
                 </span>
               )}
             </Match>

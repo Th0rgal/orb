@@ -251,10 +251,22 @@ export interface RecorderOptions {
 
 export type RecorderFactory = (opts: RecorderOptions) => Promise<Recorder>;
 
+function isLinuxPlatform(): boolean {
+  const plat = typeof document === "undefined" ? "" : document.documentElement?.dataset?.platform;
+  if (plat) return plat === "linux";
+  const ua = typeof navigator === "undefined" ? "" : `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
+  return /linux/i.test(ua) && !/android/i.test(ua);
+}
+
 export function describeMediaError(e: unknown): VoiceError {
   const name = (e as { name?: string })?.name ?? "";
   if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError") {
-    return new VoiceError("permission", "Microphone access was denied. Allow Orb in System Settings → Privacy & Security → Microphone.");
+    return new VoiceError(
+      "permission",
+      isLinuxPlatform()
+        ? "Microphone access was denied. Check PipeWire/PulseAudio input permissions."
+        : "Microphone access was denied. Allow Orb in System Settings → Privacy & Security → Microphone.",
+    );
   }
   if (name === "NotFoundError" || name === "OverconstrainedError") {
     return new VoiceError("no_device", "No microphone was found.");

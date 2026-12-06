@@ -43,6 +43,7 @@ import {
 } from "./overlayLayer";
 import { peekReadyTranscript } from "./missionCache";
 import { renamedTitle } from "./renames";
+import { Select } from "./Select";
 import { splitUtf16Highlights } from "./searchTarget";
 import "./SearchDialog.css";
 
@@ -764,7 +765,7 @@ export default function SearchDialog(p: SearchDialogProps) {
                       <span class="sd-select-caret" aria-hidden="true">
                         <Ic.ChevronDown size={10} />
                       </span>
-                      <select
+                      <Select
                         class="sd-select"
                         aria-label="Filter by project"
                         value={projectFilter()}
@@ -774,7 +775,7 @@ export default function SearchDialog(p: SearchDialogProps) {
                         <For each={p.projects}>
                           {proj => <option value={proj.slug}>{proj.title || proj.slug}</option>}
                         </For>
-                      </select>
+                      </Select>
                     </div>
                   </Show>
 
@@ -791,7 +792,7 @@ export default function SearchDialog(p: SearchDialogProps) {
                     <span class="sd-select-caret" aria-hidden="true">
                       <Ic.ChevronDown size={10} />
                     </span>
-                    <select
+                    <Select
                       class="sd-select"
                       aria-label="Date range"
                       value={datePreset()}
@@ -801,7 +802,7 @@ export default function SearchDialog(p: SearchDialogProps) {
                       <option value="7d">Past 7 days</option>
                       <option value="30d">Past 30 days</option>
                       <option value="90d">Past 90 days</option>
-                    </select>
+                    </Select>
                   </div>
 
                   <Show when={trimmedQuery().length > 0}>
@@ -815,7 +816,7 @@ export default function SearchDialog(p: SearchDialogProps) {
                       <span class="sd-select-caret" aria-hidden="true">
                         <Ic.ChevronDown size={10} />
                       </span>
-                      <select
+                      <Select
                         class="sd-select"
                         aria-label="Sort order"
                         value={sortOrder()}
@@ -825,7 +826,7 @@ export default function SearchDialog(p: SearchDialogProps) {
                       >
                         <option value="relevance">Relevance</option>
                         <option value="recent">Most recent</option>
-                      </select>
+                      </Select>
                     </div>
                   </Show>
                 </div>

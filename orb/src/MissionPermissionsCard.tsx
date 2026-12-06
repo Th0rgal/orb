@@ -2,6 +2,7 @@ import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-j
 import { ApprovalCancelled } from "./deviceApproval";
 import { FingerprintIcon } from "./approvalIcons";
 import { ErrorToast } from "./toast";
+import { Select } from "./Select";
 import { SettingsCard, SettingsRow } from "./SettingsCard";
 import { pollWhileVisible } from "./poll";
 import { useNow } from "./time";
@@ -130,7 +131,7 @@ export function MissionPermissionsCard(p: { missionId: string }) {
             );
           }}
         >
-          <select
+          <Select
             aria-label="Permission scope"
             class="s-input"
             value={scope()}
@@ -140,7 +141,7 @@ export function MissionPermissionsCard(p: { missionId: string }) {
             <option value="ops_read">Read-only ops</option>
             <option value="service_deploy">Service deploy</option>
             <option value="root_exec">Root exec</option>
-          </select>
+          </Select>
           <input
             aria-label="Target host"
             class="s-input"
@@ -150,7 +151,7 @@ export function MissionPermissionsCard(p: { missionId: string }) {
             disabled={busy() !== null}
             onInput={(e) => setTargetHost(e.currentTarget.value)}
           />
-          <select
+          <Select
             aria-label="Lease duration"
             class="s-input"
             value={String(ttlMinutes())}
@@ -158,7 +159,7 @@ export function MissionPermissionsCard(p: { missionId: string }) {
             onChange={(e) => setTtlMinutes(Number(e.currentTarget.value) || 240)}
           >
             <For each={DURATIONS}>{(d) => <option value={String(d.minutes)}>{d.label}</option>}</For>
-          </select>
+          </Select>
           <button type="submit" class="s-btn primary" disabled={busy() !== null}>
             <FingerprintIcon /> {busy() === "grant" ? "Signing…" : "Grant"}
           </button>
