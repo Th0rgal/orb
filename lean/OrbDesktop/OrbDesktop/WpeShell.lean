@@ -1146,7 +1146,14 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
     let divPrim : Prim := .quad ⟨max 0 ((sbW : Int) - divW), 0, divW, (h : Int)⟩ palC.borderSubtle 0 0 0
     scene := scene ++ #[.clipPush ⟨0, 0, (sbW : Int), (h : Int)⟩] ++ fr.scene.prims ++ #[divPrim, .clipPop]
   if let some img := rt.app.image then
-    scene := scene.push (.image 0 ⟨0, 0, 0, 0⟩ ⟨(sbW : Int), 0, ((w - min w sbW : Nat) : Int), (h : Int)⟩ 0 img.generation)
+    -- Blit WebView texels 1:1 (top-left anchored, clipped to the live pane) rather than stretching
+    -- an in-flight frame across a resized pane via nearest-neighbor, so 1px CSS borders and text
+    -- stems never drop or double scanlines.
+    let paneW := w - min w sbW
+    let blitW := min paneW img.width
+    let blitH := min h img.height
+    if blitW > 0 && blitH > 0 then
+      scene := scene.push (.image 0 ⟨0, 0, (blitW : Int), (blitH : Int)⟩ ⟨(sbW : Int), 0, (blitW : Int), (blitH : Int)⟩ 0 img.generation)
   -- Cursor-style inline sidebar row rename editor (1px `--focus-border`, zero outer halo).
   if let some ir := rt.app.inlineRename then
     if m.visible && ir.boxRect.w > 0 && ir.boxRect.h > 0 then

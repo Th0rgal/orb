@@ -305,6 +305,37 @@ int main(int argc, char **argv) {
     check(wait_msg(h, "\"__leanui_web_menu\"", 5) && strstr(inbox, "\"copy\":true") != NULL,
           "right-click on selected text emits __leanui_web_menu with copy enabled");
 
+    /* Fractional scale 1.6 non-multiple-of-8 size (322x380) + subpixel 1px CSS borders:
+     * buffer matches 322x380 1:1 (no 321x379 truncation) and all 7 subpixel chips keep both
+     * top and bottom 1px borders without WebKit fractional deviceScaleFactor dropouts. */
+    uint32_t frac_odd[3] = {322, 380, 192};
+    lean_ui_wvh_send(h, ORB_WV_RESIZE, frac_odd, sizeof frac_odd, NULL, 0);
+    r = lean_ui_wvh_eval(h,
+        "document.body.style.cssText = 'margin:0;background:#212121;padding:8px 11px;font:13px sans-serif';"
+        "document.body.innerHTML = [3.0,3.2,3.3,3.5,3.7,3.9,4.1].map(d => "
+        "'<div style=\"margin-top:'+d+'px\"><span style=\"box-sizing:border-box;height:24px;padding:0 8px;"
+        "border-radius:999px;background:rgba(134,174,228,0.14);border:1px solid rgba(134,174,228,0.38);"
+        "display:inline-flex;align-items:center;color:#86aee4\">Goal</span></div>').join(''); 'ok'",
+        5000, &ok, on_msg, NULL);
+    free(r);
+    for (double end = now_s() + 0.35; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    check(fw == 322 && fh == 380, "scale 1.6 odd buffer size 322x380 matches 1:1 without truncation");
+    if (rgba && !opaque_frames && fw == 322 && fh == 380) {
+        int chips = 0, border_ok = 0, in_seg = 0, top_b = 0, prev_b = 0, prev2_b = 0;
+        for (uint32_t y = 0; y < fh; y++) {
+            uint8_t blue = rgba[((size_t)y * fw + 45) * 4 + 2];
+            if (blue > 35) {
+                if (!in_seg) { in_seg = 1; top_b = blue; prev_b = blue; prev2_b = blue; }
+                else { prev2_b = prev_b; prev_b = blue; }
+            } else if (in_seg) {
+                chips++;
+                if (top_b > 75 && (prev_b > 75 || prev2_b > 75)) border_ok++;
+                in_seg = 0;
+            }
+        }
+        check(chips == 7 && border_ok == 7, "scale 1.6 preserves top and bottom 1px CSS borders across all 7 subpixel offsets");
+    }
+
     /* Multi-frame touchpad gesture (3 ticks spaced 12 ms apart) engages kinetic coasting. */
     r = lean_ui_wvh_eval(h, "document.body.style.height = '12000px'; window.scrollTo(0, 0); 'ok'", 5000, &ok, on_msg, NULL);
     free(r);

@@ -128,12 +128,16 @@ static void flush_scroll(void) {
     guint32 m = (scroll_mods & 0xfu) | (scroll_coasting ? 16u : 0u);
     scroll_dx = scroll_dy = 0.0;
     scroll_inflight = 1;
+    double ws = orb_host.wpe_scale > 0.0 ? orb_host.wpe_scale : 1.0;
+    double sc = orb_host.scale > 0.0 ? orb_host.scale : 1.0;
+    double uz = orb_host.user_zoom > 0.0 ? orb_host.user_zoom : 1.0;
+    double page_zoom = (sc / ws) * uz;
     GVariantDict args;
     g_variant_dict_init(&args, NULL);
-    g_variant_dict_insert(&args, "x", "d", pointer_x);
-    g_variant_dict_insert(&args, "y", "d", pointer_y);
-    g_variant_dict_insert(&args, "dx", "d", dx);
-    g_variant_dict_insert(&args, "dy", "d", dy);
+    g_variant_dict_insert(&args, "x", "d", pointer_x / page_zoom);
+    g_variant_dict_insert(&args, "y", "d", pointer_y / page_zoom);
+    g_variant_dict_insert(&args, "dx", "d", dx / uz);
+    g_variant_dict_insert(&args, "dy", "d", dy / uz);
     g_variant_dict_insert(&args, "m", "u", m);
     static const char js[] =
         "const fn=window.__orbWpeScroll||(window.__orbWpeScroll=(x,y,dx,dy,m)=>{"
@@ -173,7 +177,8 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
     WPEView *v = orb_host.view;
     guint32 t = (guint32)(g_get_monotonic_time() / 1000);
     WPEModifiers m = (WPEModifiers)(mods & 0x1f);
-    double x = a / orb_host.scale, y = b / orb_host.scale;
+    double ws = orb_host.wpe_scale > 0.0 ? orb_host.wpe_scale : 1.0;
+    double x = a / ws, y = b / ws;
     WPEEvent *e = NULL;
     switch (kind) {
     case ORB_WV_IN_MOVE: {
@@ -280,20 +285,25 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
             gboolean shift = (m & WPE_MODIFIER_KEYBOARD_SHIFT) != 0;
             if (keyval == '=' || keyval == '+' || keyval == 0xffab) {
                 if (b && orb_host.web) {
-                    double z = webkit_web_view_get_zoom_level(orb_host.web);
-                    webkit_web_view_set_zoom_level(orb_host.web, fmin(5.0, round((z + 0.1) * 100.0) / 100.0));
+                    double z = orb_host.user_zoom > 0.0 ? orb_host.user_zoom : 1.0;
+                    orb_host.user_zoom = fmin(5.0, round((z + 0.1) * 100.0) / 100.0);
+                    orb_view_apply_zoom();
                 }
                 return;
             }
             if (keyval == '-' || keyval == '_' || keyval == 0xffad) {
                 if (b && orb_host.web) {
-                    double z = webkit_web_view_get_zoom_level(orb_host.web);
-                    webkit_web_view_set_zoom_level(orb_host.web, fmax(0.25, round((z - 0.1) * 100.0) / 100.0));
+                    double z = orb_host.user_zoom > 0.0 ? orb_host.user_zoom : 1.0;
+                    orb_host.user_zoom = fmax(0.25, round((z - 0.1) * 100.0) / 100.0);
+                    orb_view_apply_zoom();
                 }
                 return;
             }
             if (!shift && (keyval == '0' || keyval == 0xffb0)) {
-                if (b && orb_host.web) webkit_web_view_set_zoom_level(orb_host.web, 1.0);
+                if (b && orb_host.web) {
+                    orb_host.user_zoom = 1.0;
+                    orb_view_apply_zoom();
+                }
                 return;
             }
         }
