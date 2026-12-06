@@ -500,6 +500,30 @@ int main(int argc, char **argv) {
     check(r && strcmp(r, "c\xc3\xa9''s") == 0, "dead-key composition commits é, cancels grave, and commits 1-byte and 2-byte us(intl) sequences");
     free(r);
 
+    /* Touchpad/wheel scroll while pointer rests over floating .dock sibling reaches true bottom of .scroll. */
+    r = lean_ui_wvh_eval(h,
+        "document.body.style.cssText = 'margin:0;overflow:hidden';"
+        "document.body.innerHTML = '<div style=\"height:200px;display:flex;flex-direction:column\">"
+        "<div id=\"sc\" class=\"scroll\" style=\"flex:1;overflow-y:auto\"><div style=\"height:900px\"></div></div>"
+        "<div class=\"dock\" style=\"height:60px;margin-top:-60px;position:relative;z-index:2\">"
+        "<div class=\"col\" style=\"height:60px\"></div></div></div>';"
+        "window.__scWheels = 0; document.getElementById('sc').addEventListener('wheel', () => window.__scWheels++); 'ok'",
+        2000, &ok, on_msg, NULL);
+    free(r);
+    for (double end = now_s() + 0.1; now_s() < end;) lean_ui_wvh_pump(h, 15, on_msg, NULL), take_any(h);
+    input(h, ORB_WV_IN_MOVE, 160, 175, 0); /* inside .dock > .col at bottom of 320x200 view */
+    for (int i = 0; i < 6; i++) {
+        input(h, ORB_WV_IN_SCROLL, 0, 200 * 120, 1);
+        for (double end = now_s() + 0.04; now_s() < end;) lean_ui_wvh_pump(h, 15, on_msg, NULL), take_any(h);
+    }
+    r = lean_ui_wvh_eval(h, "(() => { const s = document.getElementById('sc'); return (s.scrollHeight - s.clientHeight - s.scrollTop) + '|' + window.__scWheels; })()",
+                         2000, &ok, on_msg, NULL);
+    printf("     dock scroll gap|wheels: %s\n", r ? r : "(null)");
+    double dock_gap = 999; int sc_wheels = 0;
+    check(r && sscanf(r, "%lf|%d", &dock_gap, &sc_wheels) == 2 && dock_gap < 0.5 && sc_wheels > 0,
+          "scrolling over floating .dock routes wheel + scrollTop to sibling .scroll all the way to bottom");
+    free(r);
+
     inbox[0] = '\0';
     lean_ui_wvh_send(h, ORB_WV_LOAD_HTML, page, strlen(page), NULL, 0);
     check(wait_msg(h, "{\"command\":\"__leanui_loaded\"}", 10), "reloading the page emits __leanui_loaded again");

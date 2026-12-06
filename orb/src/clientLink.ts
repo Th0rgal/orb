@@ -104,6 +104,17 @@ export async function flushClientLink(id: string, timeoutMs = 15000): Promise<bo
   catch { return false; }
 }
 
+/** True when `activities` carries at least one non-status item that Core records in `mission_events`. */
+export function hasTranscriptActivities(activities?: unknown[]): boolean {
+  return Boolean(activities?.some(act => {
+    if (!act || typeof act !== "object") return false;
+    const item = act as { kind?: unknown; id?: unknown; detail?: unknown };
+    if (item.kind === "status" || item.id === "antigravity:status") return false;
+    if (item.kind === "thinking") return typeof item.detail === "string" && item.detail.trim().length > 0;
+    return true;
+  }));
+}
+
 /**
  * Deliver a local run's final answer before its status closes the run. With
  * the client link in use the journal carries the text (and any tool calls or
@@ -113,7 +124,21 @@ export async function flushClientLink(id: string, timeoutMs = 15000): Promise<bo
  */
 export async function deliverAssistantText(id: string, text: string, receipt?: ClientRunReceipt, eventId?: Parameters<typeof appendClientTranscript>[3], activities?: unknown[]): Promise<void> {
   if (await flushClientLink(id)) return;
-  if (text.trim() || activities?.length) await appendClientTranscript(id, "assistant", text, eventId, receipt, activities);
+  const hasText = text.trim().length > 0;
+  if (!hasText && !hasTranscriptActivities(activities)) return;
+  try {
+    await appendClientTranscript(id, "assistant", text, eventId, receipt, activities);
+  } catch (error) {
+    const status = (error as { status?: number } | undefined)?.status;
+    if (
+      !hasText &&
+      (status === 400 || /\b400\b/.test(String(error))) &&
+      /Valid role and non-empty content required/i.test(String(error))
+    ) {
+      return;
+    }
+    throw error;
+  }
 }
 
 /** A start requested from another device (iOS, Android, web) for this computer. */

@@ -77,9 +77,14 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     if (jumping || isHiddenEl(scroller)) return;
     const el = scroller;
     if (!el) return;
+    // User scroll that landed before its DOM `scroll` event ran owns the new position;
+    // restoring the stale pre-scroll anchor in an intervening microtask would undo it.
+    if (!pinned() && intent() && el.scrollHeight === lastScrollHeight && el.clientHeight === lastClientHeight && Math.abs(el.scrollTop - lastTop) >= 0.5) {
+      remember();
+      return;
+    }
     const height = content?.offsetHeight ?? 0;
     const hasConnectedAnchor = Boolean(anchor && (anchor.el.isConnected || anchor.row?.isConnected));
-    if (hasConnectedAnchor && content && height < lastColHeight && lastColHeight > held) reserve(lastColHeight);
     if (!hasConnectedAnchor) {
       if (held) reserve(0);
       if (gapOf(el) < NEAR) {
@@ -92,6 +97,11 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     }
     const [target, top] = anchor!.el.isConnected ? [anchor!.el, anchor!.top] : anchor!.row?.isConnected ? [anchor!.row, anchor!.rowTop] : [null, 0];
     if (target) {
+      if (content && height < lastColHeight) {
+        const desiredTop = Math.max(0, el.scrollTop + target.getBoundingClientRect().top - top);
+        const minNeeded = Math.ceil(desiredTop + el.clientHeight);
+        if (minNeeded > height && minNeeded > held) reserve(Math.min(lastColHeight, minNeeded));
+      }
       // Idempotent: measured from where the anchor is now, so a second settle is a no-op.
       const next = correct(el.scrollHeight, el.clientHeight, el.scrollTop, el.scrollTop + target.getBoundingClientRect().top, top);
       if (Math.abs(next - el.scrollTop) >= 0.5) el.scrollTop = next;
@@ -136,7 +146,21 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
       dragging = true; markIntent();
     }
   };
-  const onPointerUp = () => { if (dragging) { dragging = false; markIntent(); } };
+  const onPointerUp = () => {
+    if (!dragging) return;
+    dragging = false;
+    markIntent();
+    if (scroller?.isConnected && !isHiddenEl(scroller)) {
+      if (gapOf(scroller) < NEAR) {
+        setPinned(true);
+        if (held) reserve(0);
+        if (!scroller.querySelector(".user.editing")) syncBottom(scroller);
+      } else if (pinned()) {
+        setPinned(false);
+        remember();
+      }
+    }
+  };
   const bind = (el: HTMLDivElement | undefined) => {
     if (el === scroller) return;
     detach?.();
@@ -266,7 +290,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
       const effectiveTop = top > lastTop - 0.5 ? Math.max(top, lastTop) : top;
       const next = scrollEvent({ pinned: pinned(), top: lastTop }, intent(), resized, el.scrollHeight, el.clientHeight, effectiveTop);
       if (next.pinned !== pinned()) setPinned(next.pinned);
-      if (next.pinned && (held || (!intent() && gap >= 0.5 && !el.querySelector(".user.editing")))) {
+      if (next.pinned && (held || (!dragging && gap >= 0.5 && !el.querySelector(".user.editing")))) {
         if (held) reserve(0);
         syncBottom(el);
         return;

@@ -858,3 +858,67 @@ it('replayWakeupStops confirms cancelled fences immediately and retires 404 dele
  expect(fences['mission-gone']).toEqual({ token: tokenGone, blocked: false });
  expect(fences['mission-521']).toEqual({ token: tokenRetry, blocked: true });
 });
+
+it('settles an empty-text failed turn with tool activities when Core rejects empty assistant content, unblocking queued follow-ups', async () => {
+ mocks.active = false;
+ mocks.append.mockImplementation(async (_id: string, role: string, content: string) => {
+  if (role === 'assistant' && !content.trim()) {
+   throw new Error('400 {"error":"Valid role and non-empty content required","message":"Valid role and non-empty content required"}');
+  }
+ });
+ const key = `followups:account:${mocks.version}`;
+ mocks.store.set(key, [
+  {
+   id: 'eefb549d-7a17-48e4-b173-7fda80bd3090',
+   mission: 'mission',
+   text: 'Your previous turn was interrupted before it finished.',
+   request: { ...request, harness: 'antigravity', bin: 'agy', prompt: 'Your previous turn was interrupted before it finished.' },
+   kind: 'accepted',
+   userSynced: true,
+   error: 'Saved locally; could not finish syncing: Error: 400 {"error":"Valid role and non-empty content required"}',
+   receipt: { run_id: '8ec18730-81f2-41a3-be68-427afb0fdcc2', generation: 15 },
+   resultId: '8ec18730-81f2-41a3-be68-427afb0fdcc2',
+   result: {
+    done: true,
+    text: '',
+    exit_code: 3,
+    error: 'Antigravity turn failed',
+    activities: [
+     { id: 'antigravity:status', kind: 'status', label: 'Working' },
+     { id: 'agy-1', kind: 'tool', tool_name: 'read_file', done: true },
+    ],
+   },
+  },
+  {
+   id: '770afb58-6c60-4bd5-813a-d52332ed3da0',
+   mission: 'mission',
+   text: 'Follow-up after failed turn',
+   request: { ...request, harness: 'antigravity', bin: 'agy', prompt: 'Follow-up after failed turn' },
+   kind: 'queued',
+  },
+ ]);
+ stop = startLocalQueueWorker();
+ await vi.advanceTimersByTimeAsync(200);
+ expect(mocks.status).toHaveBeenCalledWith('mission', 'failed', expect.objectContaining({ run_id: '8ec18730-81f2-41a3-be68-427afb0fdcc2' }));
+ expect(mocks.launch).toHaveBeenCalledTimes(1);
+ expect(mocks.launch.mock.calls[0][0].prompt).toBe('Follow-up after failed turn');
+ expect(queuedLocalMessages('mission')).toHaveLength(0);
+});
+
+it('skips assistant client-transcript call completely when empty-text turn only has status placeholders', async () => {
+ mocks.active = false;
+ mocks.follow.mockResolvedValueOnce({
+  done: true,
+  text: '   ',
+  exit_code: 1,
+  error: 'Antigravity turn failed',
+  activities: [{ id: 'antigravity:status', kind: 'status', label: 'Thinking' }],
+ });
+ stop = startLocalQueueWorker();
+ await enqueueLocalMessage({ ...request, harness: 'antigravity', bin: 'agy', prompt: 'Run' }, 'Run');
+ await vi.advanceTimersByTimeAsync(100);
+ const assistantAppends = mocks.append.mock.calls.filter((call: unknown[]) => call[1] === 'assistant');
+ expect(assistantAppends).toHaveLength(0);
+ expect(mocks.status).toHaveBeenCalledWith('mission', 'failed', expect.anything());
+ expect(queuedLocalMessages('mission')).toHaveLength(0);
+});

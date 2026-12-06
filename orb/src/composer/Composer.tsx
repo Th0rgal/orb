@@ -1322,10 +1322,15 @@ export function floatingDock(el: HTMLDivElement) {
       );
     }
   };
+  const onSlotShown = () => {
+    lastHeight = -1;
+    update();
+  };
   const init = () => {
     parent = el.parentElement;
     isSide = el.classList.contains("btw-composer-dock");
     prop = isSide ? "--btw-dock-height" : "--dock-height";
+    parent?.addEventListener("orb:slot-shown", onSlotShown, true);
     update();
   };
   if (typeof ResizeObserver === "undefined") {
@@ -1336,6 +1341,7 @@ export function floatingDock(el: HTMLDivElement) {
   queueMicrotask(() => { init(); observer.observe(el); });
   onCleanup(() => {
     observer.disconnect();
+    parent?.removeEventListener("orb:slot-shown", onSlotShown, true);
     parent?.style.removeProperty(prop);
     if (!isSide) el.closest<HTMLElement>(".app")?.style.removeProperty("--composer-bottom-space");
   });

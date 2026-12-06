@@ -2,7 +2,7 @@ import { isRunning } from "./missionStatus";
 import { swallow } from "./log";
 import {createSignal,batch} from 'solid-js';
 import {mergeById} from './poll';
-import {deliverAssistantText,flushClientLink} from './clientLink';
+import {deliverAssistantText,flushClientLink,hasTranscriptActivities} from './clientLink';
 import {connectionVersion,getMission,isClientPlacement,reopenMission,appendClientTranscript,setClientMissionStatus} from './api';
 import {classifyConflictError} from './conflictClassification';
 import {nativeInvoke,type ClientRunReceipt} from './clientRuns';
@@ -526,7 +526,7 @@ export function startLocalQueueWorker(){
    const pre=await localOriginSyncFlags(row.mission);
    // An empty answer can still have journaled tool calls or an error.
    if(!trimmed&&!pre.localOnly)await flushClientLink(row.mission);
-   if((trimmed||row.result.activities?.length)&&trimmed!==row.lastSyncedText){
+   if((trimmed||hasTranscriptActivities(row.result.activities))&&trimmed!==row.lastSyncedText){
     await syncCoreOrSettleLocalOrigin(row.mission,()=>deliverAssistantText(row.mission,row.result!.text,row.receipt,row.resultId,row.result!.activities));
     row.lastSyncedText=trimmed;
     await update(key,row.id,stored=>{stored.lastSyncedText=trimmed;});
@@ -536,8 +536,15 @@ export function startLocalQueueWorker(){
    const resume=!row.resultStatus&&cutByConnection(row.result)&&(row.resumes??0)<RESUME_LIMIT;
    recordLocalFailure(row.mission,failed&&!resume?(row.result.error||`Local process exited with code ${row.result.exit_code}`):null);
    const status=row.resultStatus??(resume?'interrupted':failed?'failed':'awaiting_user');
-   if(row.scheduled&&!resume)await syncCoreOrSettleLocalOrigin(row.mission,()=>setClientMissionStatus(row.mission,status,row.receipt,row.id));
-   else await syncCoreOrSettleLocalOrigin(row.mission,()=>setClientMissionStatus(row.mission,status,row.receipt));
+   try{
+    if(row.scheduled&&!resume)await syncCoreOrSettleLocalOrigin(row.mission,()=>setClientMissionStatus(row.mission,status,row.receipt,row.id));
+    else await syncCoreOrSettleLocalOrigin(row.mission,()=>setClientMissionStatus(row.mission,status,row.receipt));
+   }catch(statusErr){
+    const tag=classifyConflictError(statusErr)?.tag;
+    if(!trimmed&&!resume&&(tag==='already_ended'||tag==='stale_receipt')){
+     await saveSideThread(`${key}:recovered:${row.id}:${row.receipt.run_id??'unknown'}`,row);
+    }else throw statusErr;
+   }
    if(!valid())return;
    if(resume){
     const cut=BACKGROUND_HANDOFF.test(row.result.error??'')?'background':'connection';
@@ -717,7 +724,7 @@ export function startLocalQueueWorker(){
      }
     }
     if(row.state==='accepted'){
-     if(row.result)await persistResult(row).catch(error=>syncFailed(row,error));else follow(row);
+     if(row.result){let settled=true;await persistResult(row).catch(error=>{settled=false;return syncFailed(row,error);});if(settled)again=true;}else follow(row);
      continue;
     }
     if(row.state==='dispatching'&&row.error&&unreachable(row.error)&&(row.resumes??0)<RESUME_LIMIT){

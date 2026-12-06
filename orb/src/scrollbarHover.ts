@@ -14,14 +14,18 @@ export function trackScrollbarHover() {
     const r = el.getBoundingClientRect();
     return !!pointer && pointer.x >= r.right - 48 && pointer.x <= r.right && pointer.y >= r.top && pointer.y <= r.bottom;
   };
-  let drag: {pointer: number; y: number; top: number; ratio: number} | null = null;
+  let drag: {pointer: number; y: number; top: number; ratio: number; grab: number} | null = null;
   const clear = () => { if (drag) return; current = null; thumb.hidden = true; thumb.classList.remove('hovered'); };
   const geometry = () => {
     if (!current?.isConnected || current.clientHeight <= 0 || current.scrollHeight <= current.clientHeight) return null;
     const rect = current.getBoundingClientRect();
-    const track = Math.max(0, rect.height - 8);
+    const sib = current.nextElementSibling;
+    const dockTop = sib?.matches('.dock, .btw-composer-dock') ? sib.getBoundingClientRect().top : Infinity;
+    const hasDock = dockTop < rect.bottom && dockTop > rect.top + 48;
+    const bottom = hasDock ? dockTop : rect.bottom;
+    const track = Math.max(0, bottom - rect.top - 8);
     const height = Math.min(track, Math.max(32, track * current.clientHeight / current.scrollHeight));
-    return {rect, track, height, travel: track - height, range: current.scrollHeight - current.clientHeight};
+    return {rect, bottom, hasDock, track, height, travel: track - height, range: current.scrollHeight - current.clientHeight};
   };
   // The thumb lives on <body> above everything, so it must not be drawn for a scroller
   // that another surface covers (the conversation under a full-width side panel): it
@@ -44,7 +48,9 @@ export function trackScrollbarHover() {
     Object.assign(thumb.style, {left: `${left}px`, top: `${top}px`, height: `${g.height}px`});
     // Explicit hit testing also works when revealing/repositioning the thumb
     // underneath a stationary pointer, where WebKit may retain stale :hover.
-    const mask = `linear-gradient(to bottom, #000 ${Math.max(0, g.rect.bottom - 80 - top)}px, transparent ${Math.max(1, g.rect.bottom - 4 - top)}px)`;
+    const fadeStart = g.hasDock ? g.bottom - 12 - top : g.rect.bottom - 80 - top;
+    const fadeEnd = g.hasDock ? g.bottom - 2 - top : g.rect.bottom - 4 - top;
+    const mask = `linear-gradient(to bottom, #000 ${Math.max(0, fadeStart)}px, transparent ${Math.max(1, fadeEnd)}px)`;
     thumb.style.maskImage = mask;
     thumb.style.webkitMaskImage = mask;
     thumb.classList.toggle('hovered', !!pointer && pointer.x >= left && pointer.x <= left + 8 && pointer.y >= top && pointer.y <= top + g.height);
@@ -53,7 +59,33 @@ export function trackScrollbarHover() {
     pointer = {x: event.clientX, y: event.clientY};
     if (drag && current) {
       if (event.pointerId !== drag.pointer) return;
-      current.scrollTop = drag.top + (event.clientY - drag.y) * drag.ratio;
+      const g = geometry();
+      const base = drag.top + (event.clientY - drag.y) * drag.ratio;
+      if (g && g.travel > 0) {
+        const grab = Math.min(drag.grab, g.height);
+        const minY = g.rect.top + 4 + grab;
+        const maxY = g.bottom - 4 - (g.height - grab);
+        if (event.clientY <= minY) {
+          current.scrollTop = 0;
+        } else if (event.clientY >= maxY) {
+          const target = current;
+          target.scrollTop = target.scrollHeight - target.clientHeight;
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => {
+              if (target.isConnected && pointer && pointer.y >= maxY) {
+                target.scrollTop = target.scrollHeight - target.clientHeight;
+              }
+            });
+          }
+        } else if (event.clientY > drag.y && maxY - event.clientY < 64 && base < g.range) {
+          const t = 1 - (maxY - event.clientY) / 64;
+          current.scrollTop = base + (g.range - base) * (t * t);
+        } else {
+          current.scrollTop = base;
+        }
+      } else {
+        current.scrollTop = base;
+      }
       draw(); return;
     }
     if (event.pointerType === 'touch') { clear(); return; }
@@ -72,9 +104,11 @@ export function trackScrollbarHover() {
     const g = geometry();
     if (!current || event.button !== 0 || !g || g.travel <= 0) return;
     event.preventDefault();
+    const thumbTop = g.rect.top + 4 + g.travel * Math.max(0, Math.min(1, current.scrollTop / g.range));
+    const grab = Math.max(0, Math.min(g.height, event.clientY - thumbTop));
     // Virtualized turns can change scrollHeight while dragging. Recomputing
     // this ratio would amplify the entire pointer delta on every resize.
-    drag = {pointer: event.pointerId, y: event.clientY, top: current.scrollTop, ratio: g.range / g.travel};
+    drag = {pointer: event.pointerId, y: event.clientY, top: current.scrollTop, ratio: g.range / g.travel, grab};
     thumb.setPointerCapture(event.pointerId);
     thumb.classList.add('dragging');
   };
