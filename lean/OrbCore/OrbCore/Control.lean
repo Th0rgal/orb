@@ -2130,9 +2130,15 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
   let accounts := launch.map fun a =>
     if a.provider == "antigravity" && !isAdmin && !(hydrated.any fun hp => hp.id == a.id && providerAddedBy hp caller.userId)
     then { a with enabled := false } else a
-  let usable := fun (a : Orb.LaunchAdmission.Account) => do
+  let usableWithMinTtl := fun (minTtlSec : Nat) (a : Orb.LaunchAdmission.Account) => do
     match hydrated.find? (·.id == a.id) with
-    | some hp => OrbCore.RemoteDispatch.antigravityAccountUsable st.store st.providerHub? hp now
+    | some hp =>
+      unless ← OrbCore.RemoteDispatch.antigravityAccountUsable st.store st.providerHub? hp now do
+        return false
+      if minTtlSec == 0 then return true
+      let some p ← OrbCore.RemoteDispatch.readAdminAntigravitySyncPayload? hp.boundOauthFile
+        | return false
+      return ((p.fieldNat? "expires_at").getD 0) / 1000 ≥ now.toNat + minTtlSec
     | none => return false
   -- Its exit is allocated the way the relay will (`AccountVpnRoutes.resolve` → `AccountVpnPool`).
   let vpnBlocked := fun (a : Orb.LaunchAdmission.Account) => do
@@ -2141,7 +2147,12 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
     match ← resolve "antigravity" a.id with
     | .ok (some port) => return port == 0
     | _ => return true
-  match ← Orb.LaunchAdmission.antigravityClientRoute accounts usable vpnBlocked with
+  -- Prefer an account whose short-lived access token still has >= 40m left before falling back to any usable account.
+  let routeRes ← do
+    match ← Orb.LaunchAdmission.antigravityClientRoute accounts (usableWithMinTtl 2400) vpnBlocked with
+    | .ok r => pure (.ok r)
+    | .error _ => Orb.LaunchAdmission.antigravityClientRoute accounts (usableWithMinTtl 0) vpnBlocked
+  match routeRes with
   | .error "antigravity_vpn_required" =>
     return (refuse 409 "antigravity_vpn_required"
       ("None of your Antigravity accounts has a VPN route, and missions on your computer use only " ++

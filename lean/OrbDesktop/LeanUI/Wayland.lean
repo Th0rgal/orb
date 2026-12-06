@@ -468,6 +468,42 @@ def deadKeyPreview (sym : UInt32) : String :=
   | 0xff20 => "·"
   | _ => "'"
 
+/-- Compose a dead-key keysym (`0xfe50..0xfe8f`) with the following printable text when the host
+environment lacks a system XKB `Compose` table (`composeStatus == 0`), matching standard `us(intl)`
+and macOS `U.S. International - PC` unambiguous fallback pairs. -/
+def composeDeadKeyFallback (deadSym : UInt32) (nextSym : UInt32) (nextUtf8 : String) : Option String :=
+  if nextSym == 0xff08 || nextSym == 0xff1b then none
+  else
+    let base := deadKeyPreview deadSym
+    if nextSym == 0x20 || nextUtf8 == " " then some base
+    else if (0xfe50 ≤ nextSym && nextSym ≤ 0xfe8f) || nextSym == 0xff20 then
+      some (base ++ deadKeyPreview nextSym)
+    else if nextUtf8.isEmpty then none
+    else
+      let accented? : Option String := match deadSym, nextUtf8 with
+        | 0xfe51, "a" => some "á" | 0xfe51, "e" => some "é" | 0xfe51, "i" => some "í"
+        | 0xfe51, "o" => some "ó" | 0xfe51, "u" => some "ú" | 0xfe51, "y" => some "ý"
+        | 0xfe51, "c" => some "ç"
+        | 0xfe51, "A" => some "Á" | 0xfe51, "E" => some "É" | 0xfe51, "I" => some "Í"
+        | 0xfe51, "O" => some "Ó" | 0xfe51, "U" => some "Ú" | 0xfe51, "Y" => some "Ý"
+        | 0xfe51, "C" => some "Ç"
+        | 0xfe50, "a" => some "à" | 0xfe50, "e" => some "è" | 0xfe50, "i" => some "ì"
+        | 0xfe50, "o" => some "ò" | 0xfe50, "u" => some "ù"
+        | 0xfe50, "A" => some "À" | 0xfe50, "E" => some "È" | 0xfe50, "I" => some "Ì"
+        | 0xfe50, "O" => some "Ò" | 0xfe50, "U" => some "Ù"
+        | 0xfe52, "a" => some "â" | 0xfe52, "e" => some "ê" | 0xfe52, "i" => some "î"
+        | 0xfe52, "o" => some "ô" | 0xfe52, "u" => some "û"
+        | 0xfe52, "A" => some "Â" | 0xfe52, "E" => some "Ê" | 0xfe52, "I" => some "Î"
+        | 0xfe52, "O" => some "Ô" | 0xfe52, "U" => some "Û"
+        | 0xfe57, "a" => some "ä" | 0xfe57, "e" => some "ë" | 0xfe57, "i" => some "ï"
+        | 0xfe57, "o" => some "ö" | 0xfe57, "u" => some "ü" | 0xfe57, "y" => some "ÿ"
+        | 0xfe57, "A" => some "Ä" | 0xfe57, "E" => some "Ë" | 0xfe57, "I" => some "Ï"
+        | 0xfe57, "O" => some "Ö" | 0xfe57, "U" => some "Ü" | 0xfe57, "Y" => some "Ÿ"
+        | 0xfe53, "a" => some "ã" | 0xfe53, "n" => some "ñ" | 0xfe53, "o" => some "õ"
+        | 0xfe53, "A" => some "Ã" | 0xfe53, "N" => some "Ñ" | 0xfe53, "O" => some "Õ"
+        | _, _ => none
+      some (accented?.getD (base ++ nextUtf8))
+
 /-- Decode the byte array returned by `FFI.xkbKey`. -/
 def decodeXkbKeyPacket (b : ByteArray) : XkbKeyPacket :=
   if b.size < 13 then
@@ -560,6 +596,8 @@ structure WaylandClient where
   suppressedKeys : List UInt32 := []
   /-- True while `xkb_compose_state` has an active dead-key preedit on screen (`composeStatus == 1`). -/
   xkbComposing : Bool := false
+  /-- Fallback dead-key keysym when `xkb_compose_table` is unavailable in the host locale (`composeStatus == 0`). -/
+  fallbackDeadSym : Option UInt32 := none
   enterSerial : Option UInt32 := none
   /-- Serial of the last pointer button press: an interactive move must quote it. -/
   pressSerial : Option UInt32 := none
@@ -963,8 +1001,8 @@ def stepWireEvent (c : WaylandClient) (ev : WlWireEvent) : IO (WaylandClient × 
     else if ev.opcode == 1 then
       out := out.push (.windowFocus true)
     else if ev.opcode == 2 then
-      let wasComposing := st.xkbComposing
-      st := { st with pressedKeysyms := [], suppressedKeys := [], xkbComposing := false }
+      let wasComposing := st.xkbComposing || st.fallbackDeadSym.isSome
+      st := { st with pressedKeysyms := [], suppressedKeys := [], xkbComposing := false, fallbackDeadSym := none }
       if wasComposing then out := out.push (.preedit "" 0 0)
       out := out.push (.windowFocus false)
     else if ev.opcode == 3 then
@@ -975,34 +1013,64 @@ def stepWireEvent (c : WaylandClient) (ev : WlWireEvent) : IO (WaylandClient × 
         if st.xkbState != 0 && (keyState == .pressed || keyState == .repeated) then
           let raw ← try FFI.xkbKey st.xkbState key catch _ => pure ByteArray.empty
           let pkt := decodeXkbKeyPacket raw
+          -- Strip Ctrl/Alt bits consumed by XKB (`XKB_CONSUMED_MODE_GTK`, e.g. `Ctrl+Alt` level-5
+          -- or `Option`/`AltGr` mapped to `Mod1`) so layout-produced characters are never treated as shortcuts.
+          let effMods := pkt.mods &&& (0xffffffff ^^^ (pkt.consumed &&& 0x6))
+          let isDeadSym := (0xfe50 ≤ pkt.keysym && pkt.keysym ≤ 0xfe8f) || pkt.keysym == 0xff20
+          let isModifierSym := (0xffe1 ≤ pkt.keysym && pkt.keysym ≤ 0xffee) || (0xfe01 ≤ pkt.keysym && pkt.keysym ≤ 0xfe1f)
           if pkt.composeStatus == 1 then
             -- XKB_COMPOSE_COMPOSING: show the dead key as an underlined preedit and consume the key.
             let pre := deadKeyPreview pkt.keysym
             let n := Int.ofNat pre.utf8ByteSize
-            st := { st with suppressedKeys := key :: st.suppressedKeys.filter (· != key), xkbComposing := true }
+            st := { st with suppressedKeys := key :: st.suppressedKeys.filter (· != key), xkbComposing := true, fallbackDeadSym := none }
             out := out.push (.preedit pre n n)
           else if pkt.composeStatus == 2 then
             -- XKB_COMPOSE_COMPOSED: atomically commit the composed UTF-8 (including 1-byte ASCII like "'"
             -- from `dead_acute + Space` or "'s" from `.XCompose`) and clear the dead-key preedit.
-            st := { st with suppressedKeys := key :: st.suppressedKeys.filter (· != key), xkbComposing := false }
+            st := { st with suppressedKeys := key :: st.suppressedKeys.filter (· != key), xkbComposing := false, fallbackDeadSym := none }
             out := out.push (.imeBatch 0 0 pkt.utf8 "" 0 0)
           else if pkt.composeStatus == 3 then
             -- XKB_COMPOSE_CANCELLED: clear the dead-key preedit; BackSpace/Escape cancel only the pending dead key.
-            st := { st with xkbComposing := false }
+            st := { st with xkbComposing := false, fallbackDeadSym := none }
             out := out.push (.preedit "" 0 0)
-            if pkt.keysym == 0xff08 || pkt.keysym == 0xff1b || (0xfe50 ≤ pkt.keysym && pkt.keysym ≤ 0xfe8f) || pkt.keysym == 0xff20 then
+            if pkt.keysym == 0xff08 || pkt.keysym == 0xff1b || isDeadSym then
               st := { st with suppressedKeys := key :: st.suppressedKeys.filter (· != key) }
             else
               if keyState == .pressed then
                 st := { st with pressedKeysyms := (key, pkt.keysym) :: st.pressedKeysyms.filter (·.1 != key) }
-              out := out.push (.key pkt.keysym pkt.mods keyState)
-              if !pkt.utf8.isEmpty && isPrintableKeyText pkt.mods pkt.utf8 then
+              out := out.push (.key pkt.keysym effMods keyState)
+              if !pkt.utf8.isEmpty && isPrintableKeyText effMods pkt.utf8 then
                 out := out.push (.text pkt.utf8)
+          else if let some pendingDead := st.fallbackDeadSym then
+            if isModifierSym then
+              if keyState == .pressed then
+                st := { st with pressedKeysyms := (key, pkt.keysym) :: st.pressedKeysyms.filter (·.1 != key) }
+              out := out.push (.key pkt.keysym effMods keyState)
+            else
+              let printable := if isPrintableKeyText effMods pkt.utf8 then pkt.utf8 else ""
+              match composeDeadKeyFallback pendingDead pkt.keysym printable with
+              | some composed =>
+                st := { st with suppressedKeys := key :: st.suppressedKeys.filter (· != key), fallbackDeadSym := none }
+                out := out.push (.imeBatch 0 0 composed "" 0 0)
+              | none =>
+                st := { st with fallbackDeadSym := none }
+                out := out.push (.preedit "" 0 0)
+                if pkt.keysym == 0xff08 || pkt.keysym == 0xff1b then
+                  st := { st with suppressedKeys := key :: st.suppressedKeys.filter (· != key) }
+                else
+                  if keyState == .pressed then
+                    st := { st with pressedKeysyms := (key, pkt.keysym) :: st.pressedKeysyms.filter (·.1 != key) }
+                  out := out.push (.key pkt.keysym effMods keyState)
+          else if isDeadSym then
+            let pre := deadKeyPreview pkt.keysym
+            let n := Int.ofNat pre.utf8ByteSize
+            st := { st with suppressedKeys := key :: st.suppressedKeys.filter (· != key), fallbackDeadSym := some pkt.keysym }
+            out := out.push (.preedit pre n n)
           else
             if keyState == .pressed then
               st := { st with pressedKeysyms := (key, pkt.keysym) :: st.pressedKeysyms.filter (·.1 != key) }
-            out := out.push (.key pkt.keysym pkt.mods keyState)
-            if !pkt.utf8.isEmpty && isPrintableKeyText pkt.mods pkt.utf8 then
+            out := out.push (.key pkt.keysym effMods keyState)
+            if !pkt.utf8.isEmpty && isPrintableKeyText effMods pkt.utf8 then
               out := out.push (.text pkt.utf8)
         else
           if st.suppressedKeys.contains key then

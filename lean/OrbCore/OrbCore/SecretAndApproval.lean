@@ -7,6 +7,7 @@ import LeanSys
 import Orb.Spec
 import OrbBin.Json
 import OrbBin.PosixExt
+import OrbBin.PrivdShared
 import OrbCore.Store
 import OrbCore.R7Core
 import OrbCore.LegacyHydrate
@@ -985,10 +986,20 @@ def privilegeLeaseLiveness (st : CoreStore) (lease : PrivilegeLeaseRecord)
   let bound := min storedSessExp grantExp
   if !lease.missionId.isEmpty then
     match ← getMission? st lease.missionId with
-    | some m => return (if isLiveMissionStatus m.status then 1 else 0, bound)
+    | some m =>
+      if isLiveMissionStatus m.status then return (1, bound)
+      -- Keep session-scoped grants alive across the handoff between Touch ID approval and
+      -- durable continuation wakeup (`phase IN (1, 2)`), while still reaping finished missions.
+      let hasPendingWakeup ← match ← execParamQuery st.missionsDb
+          "SELECT 1 FROM mission_continuations WHERE mission_id=?1 AND phase IN (1,2) LIMIT 1;" #[lease.missionId] with
+        | .ok rs => pure (rs.size > 1)
+        | .error _ => pure false
+      return (if hasPendingWakeup then 1 else 0, bound)
     | none => return (0, bound)
   if lease.sessionId.isEmpty then
     return (0, bound)
+  if lease.sessionId == "00000000-0000-4000-8000-000000000000" then
+    return (if nowEpochSec < bound then 1 else 0, bound)
   match ← execParamQuery st.projectsDb
       "SELECT COALESCE(revoked,0), COALESCE(hard_expires_at,0), COALESCE(expires_at,0) FROM mcp_sessions_v1 WHERE id=?1;"
       #[lease.sessionId] with
@@ -1029,13 +1040,108 @@ def reapPrivilegeLeases (st : CoreStore) (nowEpochSec : UInt64) : IO Nat := do
       | .error _ => pure ()
   return reaped
 
+/-- Arm a durable `privilege_approval` continuation for a mission awaiting Touch ID / Face ID
+    host privilege approval. When the operator approves or denies, `notifyPrivilegeApprovalDecision`
+    promotes this continuation to due-now (`trigger_kind='time'`) or emits `privilege_approval_decided`
+    for local (`placement_kind='client'`) missions. -/
+def armPrivilegeApprovalWakeup
+    (st : CoreStore)
+    (missionId requestId scope targetHost : String)
+    (nowEpochSec : UInt64) : IO Bool := do
+  let mid := missionId.trimAscii.toString
+  let rid := requestId.trimAscii.toString
+  if mid.isEmpty || rid.isEmpty then return false
+  let .ok mRows ← execParamQuery st.missionsDb
+      "SELECT COALESCE(run_generation,1) FROM missions WHERE id=?1 LIMIT 1;" #[mid]
+    | return false
+  let some mRow := mRows[1]? | return false
+  let gen := ((mRow[0]?).bind String.toNat?).getD 1
+  let reqKey := s!"privilege-approval:{rid}"
+  let .ok existing ← execParamQuery st.missionsDb
+      "SELECT id FROM mission_continuations WHERE mission_id=?1 AND request_id=?2 AND phase IN (1,2) LIMIT 1;"
+      #[mid, reqKey]
+    | return false
+  if existing.size > 1 then return true
+  let cid ← newUuidV4
+  let nowIso := formatEpochIso8601Utc nowEpochSec
+  let effHost := if targetHost.trimAscii.toString.isEmpty then "self" else targetHost.trimAscii.toString
+  let effScope := if scope.trimAscii.toString.isEmpty then "root_exec" else scope.trimAscii.toString
+  let prompt :=
+    s!"Privilege approval update for `{effScope}` on `{effHost}` (request `{rid}`). Call `list_privileged_access` or `execute_privileged_command` and continue."
+  let ins ← execParamQuery st.missionsDb
+    ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
+     "VALUES(?1,?2,CAST(?3 AS INTEGER),1,CAST(?4 AS INTEGER),'privilege_approval','privilege_approval',?5,?6,?7,'privilege-approval','','',1,?8,?8);")
+    #[cid, mid, s!"{gen}", s!"{nowEpochSec + 86400}", prompt, reqKey, rid, nowIso]
+  return ins.isOk
+
+/-- Wake a mission waiting on a privilege request once the operator approves or denies it. -/
+def notifyPrivilegeApprovalDecision
+    (st : CoreStore)
+    (targetReq : JVal)
+    (decision : String)
+    (nowEpochSec : UInt64)
+    (nowIso : String)
+    (onMissionEvent? : Option (String → String → String → IO Unit) := none) : IO Unit := do
+  let reqId := ((targetReq.fieldStr? "id").orElse (fun _ => targetReq.fieldStr? "request_id") |>.getD "").trimAscii.toString
+  let mid := ((targetReq.fieldStr? "requester_mission_id").orElse (fun _ => targetReq.fieldStr? "mission_id") |>.getD "").trimAscii.toString
+  if mid.isEmpty || reqId.isEmpty then return ()
+  let effHost := ((targetReq.fieldStr? "target_host").getD "self").trimAscii.toString
+  let effScope := ((targetReq.fieldStr? "scope").getD "root_exec").trimAscii.toString
+  let prompt :=
+    if decision == "approved" then
+      if effHost == "self" then
+        s!"Privileged access request `{reqId}` (`{effScope}` on `self`) was approved. Call `list_privileged_access` to read `lease_token` for `orb-sudo` or call `execute_privileged_command(target_host=\"self\", argv=[...])` and continue."
+      else
+        s!"Privileged access request `{reqId}` (`{effScope}` on `{effHost}`) was approved. Call `execute_privileged_command(target_host=\"{effHost}\", argv=[...])` to run your audited commands and continue."
+    else
+      s!"Privileged access request `{reqId}` (`{effScope}` on `{effHost}`) was denied. Adjust your plan or ask the user how to proceed."
+  let .ok mRows ← execParamQuery st.missionsDb
+      "SELECT COALESCE(placement_kind,''), COALESCE(run_generation,1) FROM missions WHERE id=?1 LIMIT 1;" #[mid]
+    | return ()
+  let some mRow := mRows[1]? | return ()
+  let placement := (mRow[0]?).getD "" |>.trimAscii.toString
+  let curGen := ((mRow[1]?).bind String.toNat?).getD 1
+  let armed : Bool ← match ← execParamQuery st.missionsDb
+      "SELECT id FROM mission_continuations WHERE mission_id=?1 AND job_id=?2 AND trigger_kind='privilege_approval' AND phase=1 LIMIT 1;"
+      #[mid, reqId] with
+    | .ok rs => pure (decide (rs.size > 1))
+    | .error _ => pure false
+  let host := if placement == "client" then "client" else "core"
+  if placement == "client" then
+    if armed then
+      discard <| execParamQuery st.missionsDb
+        "UPDATE mission_continuations SET phase=4, updated_at=?3 WHERE mission_id=?1 AND job_id=?2 AND trigger_kind='privilege_approval' AND phase=1;"
+        #[mid, reqId, nowIso]
+  else if armed then
+    discard <| execParamQuery st.missionsDb
+      ("UPDATE mission_continuations SET trigger_kind='time', due_epoch=CAST(?3 AS INTEGER), prompt=?4, " ++
+       "run_generation=CAST(?5 AS INTEGER), updated_at=?6 " ++
+       "WHERE mission_id=?1 AND job_id=?2 AND trigger_kind='privilege_approval' AND phase=1;")
+      #[mid, reqId, s!"{nowEpochSec}", prompt, s!"{curGen}", nowIso]
+  let evPayload := renderCompact (.obj #[
+    ("type", .str "privilege_approval_decided"),
+    ("mission_id", .str mid),
+    ("request_id", .str reqId),
+    ("decision", .str decision),
+    ("target_host", .str effHost),
+    ("scope", .str effScope),
+    ("prompt", .str prompt),
+    ("auto_resume", .bool armed),
+    ("auto_resume_host", .str host)
+  ])
+  if armed then
+    discard <| appendMissionEvent st mid "privilege_approval_decided" evPayload nowIso
+  if let some cb := onMissionEvent? then
+    cb mid "privilege_approval_decided" evPayload
+
 private def approveSinglePrivilegeRequest
     (st : CoreStore)
     (dataRoot reqId : String)
     (ttlOverride? : Option Nat)
     (sessScopedOverride? : Option Bool)
     (nowEpochSec : UInt64)
-    (nowIso : String) : IO (Except (Nat × String) (JVal × String × String × UInt64)) := do
+    (nowIso : String)
+    (onMissionEvent? : Option (String → String → String → IO Unit) := none) : IO (Except (Nat × String) (JVal × String × String × UInt64)) := do
   let doc ← readDataJsonObj dataRoot "privilege_access.json"
   let reqs := (doc.fieldArr? "requests").getD #[]
   let some r := reqs.find? (fun x => (x.fieldStr? "id").getD "" == reqId)
@@ -1117,13 +1223,15 @@ private def approveSinglePrivilegeRequest
   ]
   let nextDoc := (doc.setField "requests" (.arr nextReqs)).setField "audit" (.arr (#[auditEntry] ++ audits))
   discard <| writeDataJsonObj dataRoot "privilege_access.json" nextDoc
+  notifyPrivilegeApprovalDecision st approvedNorm "approved" nowEpochSec nowIso onMissionEvent?
   return .ok (approvedNorm, gid, leaseTok, expEpoch)
 
 def mcpRequestPrivilegedAccess
     (st? : Option CoreStore)
     (dataRoot missionId sessionId scope targetHost reason : String)
     (allowedUnits : Array String) (ttlMinutes : Nat) (nowEpochSec : UInt64)
-    (sessionScoped : Bool := true) : IO JVal := do
+    (sessionScoped : Bool := true)
+    (waitSecs : Nat := 0) : IO JVal := do
   let nowIso := formatEpochIso8601Utc nowEpochSec
   let doc ← readDataJsonObj dataRoot "privilege_access.json"
   let reqs := (doc.fieldArr? "requests").getD #[]
@@ -1133,7 +1241,9 @@ def mcpRequestPrivilegedAccess
   let cleanHost := if targetHost.trimAscii.toString.isEmpty then "self" else targetHost.trimAscii.toString
   let cleanScope :=
     let sc := scope.trimAscii.toString
-    if sc == "systemctl" || sc.isEmpty then "service_deploy" else sc
+    if sc == "systemctl" then "service_deploy"
+    else if sc.isEmpty then "root_exec"
+    else sc
   let cleanHost := if cleanScope == "dev_operator" then "dev" else cleanHost
   let allowedUnits := if cleanScope == "dev_operator" then #[] else allowedUnits
   let cleanUnits := allowedUnits.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
@@ -1180,6 +1290,54 @@ def mcpRequestPrivilegedAccess
   ]
   let nextDoc := (doc.setField "requests" (.arr (reqs.push newReq))).setField "audit" (.arr (#[auditEntry] ++ audits))
   discard <| writeDataJsonObj dataRoot "privilege_access.json" nextDoc
+  let armed ← match st? with
+    | some st =>
+      if !cleanMid.isEmpty && cleanScope != "dev_operator" then
+        armPrivilegeApprovalWakeup st cleanMid reqId cleanScope cleanHost nowEpochSec
+      else pure false
+    | none => pure false
+  let boundedWait := Nat.min 25 waitSecs
+  let rec pollDecision : Nat → IO (Option JVal)
+    | 0 => pure none
+    | n + 1 => do
+      let curDoc ← readDataJsonObj dataRoot "privilege_access.json"
+      let curReq? := ((curDoc.fieldArr? "requests").getD #[]).find? (fun r => (r.fieldStr? "id").getD "" == reqId)
+      let stStr := (curReq?.bind fun r => (r.fieldStr? "state").orElse (fun _ => r.fieldStr? "status")).getD "pending"
+      if stStr != "pending" then return curReq?
+      IO.sleep 1000
+      pollDecision n
+  if let some decided ← (if boundedWait > 0 then pollDecision boundedWait else pure none) then
+    let stStr := ((decided.fieldStr? "state").orElse (fun _ => decided.fieldStr? "status")).getD "pending"
+    let gid := (decided.fieldStr? "grant_id").getD ""
+    let mut leaseTok : String := ""
+    if stStr == "approved" && !gid.isEmpty then
+      if let some st := st? then
+        if let .ok rs ← execParamQuery st.missionsDb
+            "SELECT lease_token FROM privilege_leases WHERE grant_id=?1 AND revoked=0 LIMIT 1;" #[gid] then
+          if rs.size > 1 then leaseTok := (rs[1]?.bind (·[0]?)).getD ""
+    let hint : JVal :=
+      if stStr == "approved" then
+        if cleanHost == "self" then
+          .str "Use `ORB_JIT_LEASE=<lease_token> orb-sudo <command>` on this node, or call `execute_privileged_command` with `target_host: \"self\"`."
+        else
+          .str s!"Approved for {cleanScope} on {cleanHost}. Call `execute_privileged_command` with `target_host: \"{cleanHost}\"` and `argv: [\"...\"]`."
+      else .null
+    let mut fields : Array (String × JVal) := #[
+      ("status", .str stStr),
+      ("state", .str stStr),
+      ("request_id", .str reqId),
+      ("id", .str reqId),
+      ("scope", .str cleanScope),
+      ("target_host", .str cleanHost),
+      ("allowed_unit", allowedUnitField),
+      ("session_scoped", .bool sessionScoped),
+      ("ttl_minutes", JVal.nat clampedTtl),
+      ("allow_exec", .bool (stStr == "approved")),
+      ("usage_hint", hint)
+    ]
+    if !gid.isEmpty then fields := fields.push ("grant_id", .str gid)
+    if !leaseTok.isEmpty then fields := fields.push ("lease_token", .str leaseTok)
+    return .obj fields
   return .obj #[
     ("status", .str "pending"),
     ("state", .str "pending"),
@@ -1189,7 +1347,12 @@ def mcpRequestPrivilegedAccess
     ("target_host", .str cleanHost),
     ("allowed_unit", allowedUnitField),
     ("session_scoped", .bool sessionScoped),
-    ("ttl_minutes", JVal.nat clampedTtl)
+    ("ttl_minutes", JVal.nat clampedTtl),
+    ("auto_resume", .bool armed),
+    ("message", .str (if armed then
+      s!"Waiting for Thomas to approve with Touch ID / Face ID (request {reqId}). End your turn once ready; Orb will automatically resume this mission when approved or denied."
+    else
+      s!"Waiting for Thomas to approve with Touch ID / Face ID (request {reqId})."))
   ]
 
 def mcpListPrivilegedAccess (st : CoreStore) (dataRoot missionId : String) (nowEpochSec : UInt64)
@@ -1263,25 +1426,53 @@ def mcpListPrivilegedAccess (st : CoreStore) (dataRoot missionId : String) (nowE
   ]
 
 def mcpRevokePrivilegedAccess (st : CoreStore) (dataRoot : String) (idOrGrantId missionId : String)
-    (nowEpochSec : UInt64 := 0) : IO (Option JVal) := do
+    (nowEpochSec : UInt64 := 0) (sessionId : String := "") (enforceCallerOwnership : Bool := false) : IO (Option JVal) := do
+  let cleanTarget := idOrGrantId.trimAscii.toString
+  if cleanTarget.isEmpty then return none
   let nowIso := if nowEpochSec == 0 then "revoked" else formatEpochIso8601Utc nowEpochSec
   let doc ← readDataJsonObj dataRoot "privilege_access.json"
   let reqs := (doc.fieldArr? "requests").getD #[]
   let matchedReq? := reqs.find? (fun r =>
-    (r.fieldStr? "id").getD "" == idOrGrantId || (r.fieldStr? "grant_id").getD "" == idOrGrantId)
+    (r.fieldStr? "id").getD "" == cleanTarget || (r.fieldStr? "grant_id").getD "" == cleanTarget)
+  if enforceCallerOwnership then
+    match matchedReq? with
+    | some req =>
+      let rMid := ((req.fieldStr? "requester_mission_id").orElse (fun _ => req.fieldStr? "mission_id") |>.getD "").trimAscii.toString
+      let rSid := ((req.fieldStr? "session_id").getD "").trimAscii.toString
+      if !missionId.isEmpty then
+        if rMid != missionId then return none
+      else if !sessionId.isEmpty then
+        if !rMid.isEmpty || rSid != sessionId then return none
+      else return none
+    | none =>
+      if !missionId.isEmpty then
+        match ← execParamQuery st.missionsDb
+            "SELECT 1 FROM privilege_leases WHERE (grant_id=?1 OR lease_token=?1) AND mission_id=?2 LIMIT 1;"
+            #[cleanTarget, missionId] with
+        | .ok rs => if rs.size ≤ 1 then return none
+        | .error _ => return none
+      else if !sessionId.isEmpty then
+        match ← execParamQuery st.missionsDb
+            "SELECT 1 FROM privilege_leases WHERE (grant_id=?1 OR lease_token=?1) AND mission_id='' AND session_id=?2 LIMIT 1;"
+            #[cleanTarget, sessionId] with
+        | .ok rs => if rs.size ≤ 1 then return none
+        | .error _ => return none
+      else return none
   let gid :=
     match matchedReq?.bind (·.fieldStr? "grant_id") with
-    | some g => if g.isEmpty then idOrGrantId else g
-    | none => idOrGrantId
+    | some g => if g.isEmpty then cleanTarget else g
+    | none => cleanTarget
   let _ ←
-    if missionId.isEmpty then
+    if !enforceCallerOwnership && missionId.isEmpty then
       execParamQuery st.missionsDb "UPDATE privilege_leases SET revoked=1 WHERE grant_id=?1;" #[gid]
-    else
+    else if !missionId.isEmpty then
       execParamQuery st.missionsDb "UPDATE privilege_leases SET revoked=1 WHERE grant_id=?1 AND mission_id=?2;" #[gid, missionId]
+    else
+      execParamQuery st.missionsDb "UPDATE privilege_leases SET revoked=1 WHERE grant_id=?1 AND mission_id='' AND session_id=?2;" #[gid, sessionId]
   let mut revokedOut? : Option JVal := none
   let mut nextReqs : Array JVal := #[]
   for r in reqs do
-    if (r.fieldStr? "id").getD "" == idOrGrantId || (!gid.isEmpty && (r.fieldStr? "grant_id").getD "" == gid) then
+    if (r.fieldStr? "id").getD "" == cleanTarget || (!gid.isEmpty && (r.fieldStr? "grant_id").getD "" == gid) then
       let upd := r
         |>.setField "state" (.str "revoked")
         |>.setField "status" (.str "revoked")
@@ -1293,6 +1484,302 @@ def mcpRevokePrivilegedAccess (st : CoreStore) (dataRoot : String) (idOrGrantId 
   if revokedOut?.isSome then
     discard <| writeDataJsonObj dataRoot "privilege_access.json" (doc.setField "requests" (.arr nextReqs))
   return revokedOut?
+
+private def privScopeRankOf? : String → Option UInt8
+  | "ops_read"       => some 0
+  | "service_deploy" => some 1
+  | "root_exec" | "host_admin" => some 2
+  | _                => none
+
+private def privHash64Fnv1a (s : String) : UInt64 := Id.run do
+  let mut h : UInt64 := 14695981039346656037
+  for b in s.toUTF8.toList do
+    h := (h ^^^ b.toUInt64) * 1099511628211
+  return if h == 0 then 1 else h
+
+/-- Canonicalize fleet target host aliases for privilege lease matching and SSH dispatch. -/
+def canonicalPrivilegeTargetHost (raw : String) : String :=
+  let low := raw.trimAscii.toString.toLower
+  match low with
+  | "local" | "localhost" | "local-node" | "self" => "self"
+  | "orb-core" | "agent-core" => "agent-core"
+  | "dgx-spark" | "spark" | "spark-de79" => "dgx-spark"
+  | "thomas-md" | "thomas.md" => "thomas-md"
+  | "uruk" | "old-agent" => "uruk"
+  | "lagash" | "watchtower" | "media-exit" => "lagash"
+  | "macbook-air" | "mac" | "thomas-air" | "m2air" => "macbook-air"
+  | "nimrud" | "agent-starknet-id" | "agent.starknet.id" => "nimrud"
+  | "rpc-starknet-id" | "rpc.starknet.id" => "rpc.starknet.id"
+  | "utu-lfglabs" | "utu.lfglabs.dev" => "utu.lfglabs.dev"
+  | "signer-starknet-id" | "signer.starknet.id" => "signer.starknet.id"
+  | "api-starknet-id" | "api.starknet.id" => "api.starknet.id"
+  | "sepolia-starknet-id" | "sepolia.api.starknet.id" => "sepolia.api.starknet.id"
+  | "api-federation" | "api.federation.lfg.rs" | "utu_backend" => "api.federation.lfg.rs"
+  | other => other
+
+/-- Resolve a concrete fleet host to `(sshDestination?, needsSudoForRoot)` (`none` = local `agent-core`). -/
+private def resolveFleetSshDestination (execHost : String) : Except String (Option String × Bool) :=
+  match canonicalPrivilegeTargetHost execHost with
+  | "agent-core" => .ok (none, false)
+  | "thomas-md" => .ok (some "thomas-md", false)
+  | "ashur" => .ok (some "ashur", false)
+  | "uruk" => .ok (some "uruk", false)
+  | "dgx-spark" => .ok (some "dgx-spark", true)
+  | "babylon" => .ok (some "babylon", true)
+  | "nippur" => .ok (some "nippur", true)
+  | "lagash" => .ok (some "lagash", true)
+  | "nimrud" => .ok (some "nimrud", true)
+  | "polymath" => .ok (some "polymath", true)
+  | "maven-repo" => .ok (some "maven-repo", true)
+  | "macbook-air" => .ok (some "macbook-air", false)
+  | "rpc.starknet.id" => .ok (some "root@135.181.75.104", false)
+  | "utu.lfglabs.dev" => .ok (some "root@88.99.67.234", false)
+  | "signer.starknet.id" => .ok (some "ubuntu@141.94.26.62", true)
+  | "api.starknet.id" => .ok (some "ubuntu@5.39.72.91", true)
+  | "sepolia.api.starknet.id" => .ok (some "ubuntu@5.39.73.3", true)
+  | "api.federation.lfg.rs" => .ok (some "root@141.94.207.48", false)
+  | other => .error s!"Unsupported or unknown fleet target_host `{other}`"
+
+private def privShellSingleQuote (s : String) : String :=
+  "'" ++ String.intercalate "'\"'\"'" (s.splitOn "'") ++ "'"
+
+/-- Execute an audited privileged command over Core's SSH broker (or locally for an explicit `agent-core`
+    grant) after verifying the active biometric lease through `OrbBin.PrivdShared.checkScopeRestrictions`,
+    `Orb.Kernel.bunkerStep`, `Orb.Kernel.privilegeStep`, and `Orb.Kernel.authToctouExecuteStep`. -/
+def mcpExecutePrivilegedCommand
+    (st : CoreStore)
+    (dataRoot missionId sessionId : String)
+    (isExternal : Bool)
+    (placementNode? : Option String)
+    (bunkerStateLive : UInt8)
+    (args : JVal)
+    (nowEpochSec : UInt64) : IO (Except (String × String) JVal) := do
+  let rawTarget := ((args.fieldStr? "target_host").getD "").trimAscii.toString
+  if rawTarget.isEmpty then
+    return .error ("invalid_arguments", "target_host is required")
+  let normTarget := canonicalPrivilegeTargetHost rawTarget
+  if isExternal && normTarget == "self" then
+    return .error ("invalid_arguments", "External MCP sessions have no placement node; specify an explicit fleet target_host instead of \"self\"")
+  let execHost ←
+    if normTarget != "self" then
+      pure normTarget
+    else
+      if missionId.trimAscii.toString.isEmpty then
+        return .error ("invalid_arguments", "target_host=\"self\" requires a mission-scoped session")
+      else
+        match placementNode?.map canonicalPrivilegeTargetHost with
+        | some n =>
+          if n.isEmpty || n == "unknown" || n == "agent-core" || n == "self" || n == "client" || n.startsWith "managed-" then
+            return .error ("invalid_target_host", "target_host \"self\" is not a static fleet node for this mission; specify the target fleet host explicitly")
+          else pure n
+        | none =>
+          return .error ("invalid_target_host", "target_host \"self\" requires a remote fleet placement node; specify the target fleet host explicitly")
+  let (sshDest?, needsSudo) ← match resolveFleetSshDestination execHost with
+    | .ok pair => pure pair
+    | .error e => return .error ("invalid_target_host", e)
+  let cwd? := (args.fieldStr? "cwd").map (·.trimAscii.toString) |>.filter (!·.isEmpty)
+  let argv : Array String :=
+    match args.fieldArr? "argv" with
+    | some xs => xs.filterMap JVal.asStr?
+    | none =>
+      match args.fieldStr? "command" with
+      | some c => ((c.splitOn " ").map (·.trimAscii.toString) |>.filter (!·.isEmpty)).toArray
+      | none => #[]
+  if argv.isEmpty then
+    return .error ("invalid_arguments", "argv (non-empty array of command tokens) is required")
+  let cmdText := String.intercalate " " argv.toList
+  let explicitTok := ((args.fieldStr? "lease_token").getD "").trimAscii.toString
+  let explicitReq := ((args.fieldStr? "request_id").orElse (fun _ => args.fieldStr? "grant_id") |>.getD "").trimAscii.toString
+  let leaseTok? : Option String ← do
+    if !explicitTok.isEmpty then
+      pure (some explicitTok)
+    else if !explicitReq.isEmpty then
+      let doc ← readDataJsonObj dataRoot "privilege_access.json"
+      let gid := (((doc.fieldArr? "requests").getD #[]).find? (fun r =>
+        (r.fieldStr? "id").getD "" == explicitReq || (r.fieldStr? "grant_id").getD "" == explicitReq)).bind (·.fieldStr? "grant_id") |>.getD explicitReq
+      let sql :=
+        if !missionId.isEmpty then
+          "SELECT lease_token FROM privilege_leases WHERE grant_id=?1 AND mission_id=?2 AND revoked=0 LIMIT 1;"
+        else
+          "SELECT lease_token FROM privilege_leases WHERE grant_id=?1 AND mission_id='' AND session_id=?2 AND revoked=0 LIMIT 1;"
+      let qArgs := #[gid, if !missionId.isEmpty then missionId else sessionId]
+      match ← execParamQuery st.missionsDb sql qArgs with
+      | .ok rs => pure (if rs.size > 1 then (rs[1]?.bind (·[0]?)).filter (!·.isEmpty) else none)
+      | .error _ => pure none
+    else
+      let sql :=
+        if !missionId.isEmpty then
+          "SELECT lease_token, target_host, expires_at_epoch FROM privilege_leases WHERE mission_id=?1 AND revoked=0 ORDER BY expires_at_epoch DESC LIMIT 50;"
+        else
+          "SELECT lease_token, target_host, expires_at_epoch FROM privilege_leases WHERE mission_id='' AND session_id=?1 AND revoked=0 ORDER BY expires_at_epoch DESC LIMIT 50;"
+      let qArgs := #[if !missionId.isEmpty then missionId else sessionId]
+      match ← execParamQuery st.missionsDb sql qArgs with
+      | .error _ => pure none
+      | .ok rs =>
+        let mut found : Option String := none
+        for i in [1:rs.size] do
+          if found.isNone then
+            let r := rs[i]!
+            let tok := (r[0]?).getD ""
+            let lHost := canonicalPrivilegeTargetHost ((r[1]?).getD "")
+            let exp := (((r[2]?).bind String.toNat?).getD 0).toUInt64
+            let hostOk := lHost == "all" || lHost == normTarget || lHost == execHost
+            if !tok.isEmpty && nowEpochSec < exp && hostOk then
+              found := some tok
+        pure found
+  let some leaseTok := leaseTok?
+    | return .error ("privilege_requires_lease",
+        s!"No active approved privilege grant found for target_host `{normTarget}`. Call `request_privileged_access` with `target_host: \"{normTarget}\"` first.")
+  let some lease ← lookupPrivilegeLease? st leaseTok
+    | do
+      discard <| appendPrivilegeAuditLog st "" missionId normTarget execHost s!"[pre-exec] {cmdText}" false s!"{nowEpochSec}"
+      return .error ("unknown_lease", "Privilege lease token was not found")
+  let some sRank := privScopeRankOf? lease.scope
+    | do
+      discard <| appendPrivilegeAuditLog st lease.grantId missionId normTarget execHost s!"[pre-exec] {cmdText}" false s!"{nowEpochSec}"
+      return .error ("unknown_privilege_scope", s!"Lease scope `{lease.scope}` does not permit host command execution")
+  let allowedUnits : Array String :=
+    match OrbBin.Json.parse lease.allowedUnitsJson with
+    | .ok (.arr us) => us.filterMap JVal.asStr?
+    | _ => #[]
+  let normLeaseHost := canonicalPrivilegeTargetHost lease.targetHost
+  let targetMatches : Bool :=
+    normLeaseHost == "all" || normLeaseHost == normTarget ||
+    (normTarget == "self" && (normLeaseHost == "self" || normLeaseHost == execHost))
+  let execMatches : Bool :=
+    normTarget == "self" || normLeaseHost == "all" || execHost == normTarget || execHost == normLeaseHost
+  let ownerMatches : Bool :=
+    if !missionId.isEmpty then lease.missionId == missionId
+    else !sessionId.isEmpty && lease.missionId.isEmpty && lease.sessionId == sessionId
+  match ← OrbBin.PrivdShared.checkScopeRestrictions lease.scope allowedUnits argv cwd? #[] lease.requireForceCmd with
+  | .error scopeErr =>
+    discard <| appendPrivilegeAuditLog st lease.grantId missionId normTarget execHost s!"[pre-exec] {cmdText}" false s!"{nowEpochSec}"
+    return .error ("scope_violation", scopeErr)
+  | .ok _ => pure ()
+  if lease.scope == "ops_read" then
+    let sensitiveSubstrs := #["/etc/shadow", "/etc/gshadow", "/etc/paloma", ".sandboxed-sh", ".ssh",
+      ".gemini", "cli-proxy-api", "private_key", ".env", "antigravity-oauth-token"]
+    let touchesSensitive := argv.any (fun tok =>
+      let low := tok.toLower
+      sensitiveSubstrs.any (fun bad => (low.splitOn bad).length > 1)) ||
+      (cwd?.any fun dir =>
+        let low := dir.toLower
+        sensitiveSubstrs.any (fun bad => (low.splitOn bad).length > 1))
+    if touchesSensitive then
+      discard <| appendPrivilegeAuditLog st lease.grantId missionId normTarget execHost s!"[pre-exec] {cmdText}" false s!"{nowEpochSec}"
+      return .error ("scope_violation", "ops_read grant denies access to credential, key, or control-plane state paths")
+  let persistedBunker ← readPersistedBunkerState st
+  let effBunkerIn := if bunkerStateLive > persistedBunker then bunkerStateLive else persistedBunker
+  let bunkerWord := Orb.Kernel.bunkerStep effBunkerIn 0 0 0 0
+  let bunkerState : UInt8 := (bunkerWord &&& 0xFF).toUInt8
+  let sameOwner : UInt8 := if ownerMatches && targetMatches && execMatches then 1 else 0
+  let (missionActive, sessionExpiresAt) ← privilegeLeaseLiveness st lease nowEpochSec
+  let leaseLapsed := lease.expiresAtEpoch ≤ nowEpochSec || missionActive == 0 || nowEpochSec ≥ sessionExpiresAt
+  if leaseLapsed && !lease.revoked then
+    discard <| execParamQuery st.missionsDb
+      "UPDATE privilege_leases SET revoked=1 WHERE grant_id=?1 AND revoked=0;" #[lease.grantId]
+  let privWord := Orb.Kernel.privilegeStep
+    sameOwner missionActive
+    (if lease.biometricSigned then 1 else 0)
+    sRank sRank bunkerState
+    (if lease.revoked || leaseLapsed then 1 else 0)
+    nowEpochSec lease.expiresAtEpoch sessionExpiresAt
+  let rawTgtHash : UInt32 := (privHash64Fnv1a normLeaseHost &&& 0xFFFFFFFF).toUInt32
+  let tgtHash : UInt32 := if rawTgtHash == 0 then 1 else rawTgtHash
+  let execHash : UInt32 := if execMatches then tgtHash else (tgtHash ^^^ 1)
+  let cmdDigest := privHash64Fnv1a (cmdText ++ "\x00" ++ String.intercalate "\x00" argv.toList)
+  let liveLeaseEp : UInt64 := if lease.leaseEpoch != 0 then lease.leaseEpoch else lease.expiresAtEpoch
+  let toctouWord := Orb.Kernel.authToctouExecuteStep (sRank + 1) bunkerState
+    tgtHash execHash
+    liveLeaseEp (if lease.revoked then 0 else liveLeaseEp) nowEpochSec lease.expiresAtEpoch
+    cmdDigest cmdDigest
+  let allowExec := (privWord &&& 1) == 1 && toctouWord == 257
+  discard <| appendPrivilegeAuditLog st lease.grantId missionId normTarget execHost s!"[pre-exec] {cmdText}" allowExec s!"{nowEpochSec}"
+  if !allowExec then
+    let code := if bunkerState != 0 then "bunker_active" else "lease_denied"
+    let msg := if bunkerState != 0 then "Bunker Mode is active; privileged host execution is locked"
+      else "Privilege lease verification denied execution (expired, revoked, or host mismatch)"
+    return .error (code, msg)
+  let t0Ms ← IO.monoMsNow
+  let procRes ← (do
+    match sshDest? with
+    | some dest =>
+      let mut remoteCmd := "PATH=" ++ privShellSingleQuote OrbBin.PrivdShared.trustedExecPath ++ " SYSTEMD_PAGER=cat "
+      if let some dir := cwd? then
+        remoteCmd := remoteCmd ++ "&& cd -P -- " ++ privShellSingleQuote dir ++ " "
+      else
+        remoteCmd := remoteCmd ++ "&& true "
+      let execPrefix :=
+        if needsSudo && (lease.scope == "root_exec" || lease.scope == "host_admin" || lease.scope == "service_deploy") &&
+           argv[0]? != some "sudo" then
+          "&& exec sudo -n --"
+        else
+          "&& exec"
+      remoteCmd := "export " ++ remoteCmd ++ execPrefix
+      for tok in argv do
+        remoteCmd := remoteCmd ++ " " ++ privShellSingleQuote tok
+      let rootSshCfg := "/root/.ssh/config"
+      let hasRootSshCfg ← System.FilePath.pathExists rootSshCfg
+      let sshArgs : Array String := #["120", "ssh"] ++
+        (if hasRootSshCfg then #["-F", rootSshCfg] else #[]) ++
+        #["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", dest, remoteCmd]
+      IO.Process.output { cmd := "timeout", args := sshArgs }
+    | none =>
+      let envClean : Array (String × Option String) :=
+        if lease.scope == "ops_read" then
+          #[("PATH", some OrbBin.PrivdShared.trustedExecPath), ("HOME", some "/"), ("LANG", some "C.UTF-8"),
+            ("SYSTEMD_PAGER", some "cat"), ("SYSTEMD_PAGERSECURE", some "1")]
+        else
+          #[("SYSTEMD_PAGER", some "cat")]
+      IO.Process.output {
+        cmd := "timeout"
+        args := #["120", "--"] ++ argv
+        cwd := cwd?.map System.FilePath.mk
+        env := envClean
+      }).toBaseIO
+  let durMs := (← IO.monoMsNow) - t0Ms
+  match procRes with
+  | .error e =>
+    return .error ("exec_failed", s!"Failed to spawn privileged command on `{execHost}`: {e}")
+  | .ok out =>
+    if out.exitCode == 124 then
+      discard <| appendPrivilegeAuditLog st lease.grantId missionId normTarget execHost s!"[timeout] {cmdText}" true s!"{nowEpochSec}"
+      return .error ("exec_timeout", s!"Privileged command on `{execHost}` timed out after 120s")
+    let stdoutSha := bytesToHexLower (sha256Bytes out.stdout.toUTF8)
+    discard <| appendPrivilegeAuditLog st lease.grantId missionId normTarget execHost cmdText true s!"{nowEpochSec}"
+    let nowIso := formatEpochIso8601Utc nowEpochSec
+    let doc ← readDataJsonObj dataRoot "privilege_access.json"
+    let cmdAudits := (doc.fieldArr? "command_audit").getD #[]
+    let auditId ← newUuidV4
+    let cmdAuditEntry := JVal.obj #[
+      ("id", .str auditId),
+      ("at", .str nowIso),
+      ("grant_id", .str lease.grantId),
+      ("mission_id", if missionId.isEmpty then .null else .str missionId),
+      ("target_host", .str normTarget),
+      ("executing_host", .str execHost),
+      ("scope", .str lease.scope),
+      ("command", .str cmdText),
+      ("exit_code", .int (Int.ofNat out.exitCode.toNat)),
+      ("duration_ms", JVal.nat durMs),
+      ("stdout_sha256", .str stdoutSha)
+    ]
+    let cappedCmdAudits := (#[cmdAuditEntry] ++ cmdAudits).extract 0 500
+    discard <| writeDataJsonObj dataRoot "privilege_access.json" (doc.setField "command_audit" (.arr cappedCmdAudits))
+    return .ok (.obj #[
+      ("allow_exec", .bool true),
+      ("grant_id", .str lease.grantId),
+      ("target_host", .str normTarget),
+      ("executing_host", .str execHost),
+      ("scope", .str lease.scope),
+      ("command", .str cmdText),
+      ("exit_code", .int (Int.ofNat out.exitCode.toNat)),
+      ("duration_ms", JVal.nat durMs),
+      ("stdout_sha256", .str stdoutSha),
+      ("stdout", .str out.stdout),
+      ("stderr", .str out.stderr),
+      ("audit_entry_id", .str auditId)
+    ])
 
 /-! ## Asynchronous mission decisions -/
 
@@ -1659,7 +2146,7 @@ def dispatchSecretAndApprovalRoutes?
         let bKind := (bi.fieldStr? "kind").getD ""
         let bId := (bi.fieldStr? "id").getD ""
         if bKind == "privilege" then
-          if let .ok _ ← approveSinglePrivilegeRequest st dataRoot bId none none nowEpochSec nowIso then
+          if let .ok _ ← approveSinglePrivilegeRequest st dataRoot bId none none nowEpochSec nowIso onMissionEvent? then
             approvedCnt := approvedCnt + 1
         else if bKind == "secret" then
           let curBroker ← readDataJsonObj dataRoot "secret_broker.json"
@@ -2085,7 +2572,7 @@ def dispatchSecretAndApprovalRoutes?
       let bodyJv := (OrbBin.Json.parseBytes bodyBytes).toOption.getD (.obj #[])
       let ttlOver := bodyJv.fieldNat? "ttl_minutes"
       let sessOver := bodyJv.fieldBool? "session_scoped"
-      match ← approveSinglePrivilegeRequest st dataRoot reqId ttlOver sessOver nowEpochSec nowIso with
+      match ← approveSinglePrivilegeRequest st dataRoot reqId ttlOver sessOver nowEpochSec nowIso onMissionEvent? with
       | .error (errCode, errJson) => return okJson errCode errJson
       | .ok (approvedNorm, gid, leaseTok, expEpoch) =>
         let respObj := approvedNorm
@@ -2131,6 +2618,7 @@ def dispatchSecretAndApprovalRoutes?
       ]
       discard <| writeDataJsonObj dataRoot "privilege_access.json"
         ((doc.setField "requests" (.arr nextReqs)).setField "audit" (.arr (#[auditEntry] ++ audits)))
+      notifyPrivilegeApprovalDecision st deniedOut "denied" nowEpochSec nowIso onMissionEvent?
       return okJson 200 (renderCompact (deniedOut.setField "ok" (.bool true)))
     if method == "DELETE" && cleanPath.startsWith "/api/privilege-access/" then
       let rawId := (cleanPath.drop 22).toString

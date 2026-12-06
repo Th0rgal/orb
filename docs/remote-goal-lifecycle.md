@@ -23,9 +23,12 @@ can differ after an intervening turn. The current mission, job and accepted run
 must agree, and the job must carry its own Goal dispatch metadata. A standard
 follow-up or a superseded run cannot inherit delegation from mission-level Goal mode.
 
-Antigravity runs in stream-json mode. Its init event binds the mission to a native
+Antigravity runs in stream-json mode with `--disable-slash-commands` on remote
+turns so Core owns Goal continuation exclusively and mid-sentence `/goal`
+mentions never trigger `agy`'s internal stop-hook. Its init event binds the mission to a native
 conversation UUID. A continuation passes that UUID to `agy --conversation`.
-Agent response deltas supply the text used by Goal settlement. Tool events and
+Agent response deltas supply the text used by Goal settlement, separated by
+paragraph breaks across distinct `step_index` response steps. Tool events and
 usage records do not contribute completion text. The final response supplies
 the text if no deltas arrived. A terminal provider error remains a failed turn.
 

@@ -1714,28 +1714,85 @@ structure OneShotLineParsed where
   deriving Repr, BEq, Inhabited
 
 /-- Append `parsed.textDelta` to `prevText`: returns `(piece, nextLastMessageId?)`.
-    Separate complete Codex messages and OpenCode text parts with a paragraph break.
-    Chunks from the same OpenCode ACP message remain contiguous. -/
+    Separate complete Codex messages, OpenCode text parts, and distinct Antigravity response steps
+    with a paragraph break; chunks from the same message/step remain contiguous. -/
 def joinHarnessText (harness prevText : String) (lastMessageId? : Option String)
     (parsed : OneShotLineParsed) : String × Option String :=
-  let boundary := (harness == "opencode" || parsed.wholeMessage) && !prevText.isEmpty && !prevText.endsWith "\n" &&
-    !parsed.textDelta.startsWith "\n"
+  let boundary := (harness == "opencode" || harness == "antigravity" || parsed.wholeMessage) &&
+    !prevText.isEmpty && !prevText.endsWith "\n" && !parsed.textDelta.startsWith "\n"
   if parsed.finalTextFallback && !prevText.isEmpty then ("", lastMessageId?)
   else if parsed.isChunk then
-    let sep := if boundary && parsed.messageId? != lastMessageId? then "\n\n" else ""
+    let newStep := parsed.messageId? != lastMessageId?
+    let sep :=
+      if !newStep || prevText.isEmpty || parsed.textDelta.startsWith "\n" then ""
+      else if harness == "antigravity" && lastMessageId?.isSome then
+        if prevText.endsWith "\n\n" then "" else if prevText.endsWith "\n" then "\n" else "\n\n"
+      else if boundary then "\n\n"
+      else ""
     (sep ++ parsed.textDelta, parsed.messageId?)
   else
     ((if boundary then "\n\n" else "") ++ parsed.textDelta, none)
 
-/-- Options consumed before Antigravity's prompt-valued --print flag. -/
+/-- Tracks the last two un-interrupted response steps/items in a one-shot turn so a verbatim
+    Goal completion echo (`stepB == stepA ++ "\n<!-- GOAL_COMPLETE -->"`) folds cleanly at
+    turn settlement without altering intermediate reports, tool boundaries, or live deltas. -/
+structure GoalEchoTracker where
+  prefixBeforePrev : String := ""
+  prevStep         : String := ""
+  currPrefix       : String := ""
+  currStep         : String := ""
+  currId?          : Option String := none
+  toolAfterCurr    : Bool := false
+  deriving Repr, BEq
+
+def stepGoalEchoTracker (tr : GoalEchoTracker) (priorFull : String) (parsed : OneShotLineParsed)
+    (piece : String) : GoalEchoTracker :=
+  let tr := if parsed.activity?.isSome && !tr.currStep.isEmpty then { tr with toolAfterCurr := true } else tr
+  if parsed.finalTextFallback || piece.isEmpty || parsed.textDelta.isEmpty then tr
+  else if parsed.isChunk then
+    if tr.currId?.isSome && parsed.messageId? == tr.currId? && !tr.toolAfterCurr then
+      { tr with currStep := tr.currStep ++ parsed.textDelta }
+    else if tr.toolAfterCurr || tr.currStep.isEmpty then
+      { prefixBeforePrev := priorFull, prevStep := "", currPrefix := priorFull,
+        currStep := parsed.textDelta, currId? := parsed.messageId?, toolAfterCurr := false }
+    else
+      { prefixBeforePrev := tr.currPrefix, prevStep := tr.currStep, currPrefix := priorFull,
+        currStep := parsed.textDelta, currId? := parsed.messageId?, toolAfterCurr := false }
+  else if parsed.wholeMessage then
+    if tr.toolAfterCurr || tr.currStep.isEmpty then
+      { prefixBeforePrev := priorFull, prevStep := "", currPrefix := priorFull,
+        currStep := parsed.textDelta, currId? := parsed.messageId?, toolAfterCurr := false }
+    else
+      { prefixBeforePrev := tr.currPrefix, prevStep := tr.currStep, currPrefix := priorFull,
+        currStep := parsed.textDelta, currId? := parsed.messageId?, toolAfterCurr := false }
+  else
+    tr
+
+def finalizeGoalEchoText (fullText : String) (tr : GoalEchoTracker) : String := Id.run do
+  if tr.toolAfterCurr || tr.prevStep.isEmpty || tr.currStep.isEmpty then return fullText
+  unless hasAcpGoalCompletionMarker tr.currStep do return fullText
+  let echoed := tr.prevStep.trimAsciiEnd.toString
+  if echoed.isEmpty || !tr.currStep.startsWith echoed then return fullText
+  let suffix := (tr.currStep.drop echoed.length).toString
+  unless suffix.startsWith "\n" || suffix.startsWith "\r\n" do return fullText
+  if suffix.trimAscii.toString != acpGoalCompletionMarker then return fullText
+  if !fullText.endsWith tr.currStep || !fullText.startsWith tr.currPrefix then return fullText
+  let candidate := tr.prefixBeforePrev ++ echoed ++ suffix
+  if !hasAcpGoalCompletionMarker candidate then return fullText
+  return candidate
+
+/-- Options consumed before Antigravity's piped print-mode stdin prompt.
+    `disableSlashCommands` defaults to `true` so mid-sentence `/goal` mentions in prose (and remote
+    Core-emulated `[Goal mode]` turns) are sent as literal text instead of arming `agy`'s Stop Hook. -/
 def antigravityCliOptions (model : String) (effort? sessionId? : Option String)
-    (skipPermissions : Bool := true) : Array String := Id.run do
+    (skipPermissions : Bool := true) (disableSlashCommands : Bool := true) : Array String := Id.run do
   let (mdl, eff?) := normalizeAntigravityCliModel model effort?
   let mut args := #[]
   if !mdl.isEmpty then args := #["--model", mdl]
   if let some e := eff? then args := args ++ #["--effort", e]
   if let some sid := sessionId? then args := args ++ #["--conversation", sid]
   if skipPermissions then args := args.push "--dangerously-skip-permissions"
+  if disableSlashCommands then args := args.push "--disable-slash-commands"
   return args ++ #["--output-format", "stream-json"]
 
 /-- A one-shot CLI launch: its arguments, and the prompt it reads from standard input.
@@ -1793,8 +1850,11 @@ def buildOneShotHarnessInvocation
     -- `opencode run` without a message argument reads it from stdin.
     return { args, stdinPrompt? := some delivered }
   else if harness == "antigravity" then
+    let isGoalPrompt := match parseGoalPrompt? prompt with | some o => !o.isEmpty | none => false
     -- `agy` runs a piped prompt in print mode; `--print=` would put it in argv.
-    return { args := antigravityCliOptions (mdl?.getD "") eff? sid? (skipPermissions := permissionMode != .plan),
+    -- Only canonical `/goal <objective>` turns enable `agy`'s print-mode slash-command expansion.
+    return { args := antigravityCliOptions (mdl?.getD "") eff? sid?
+               (skipPermissions := permissionMode != .plan) (disableSlashCommands := !isGoalPrompt),
              stdinPrompt? := some prompt }
   else if harness == "grok" then
     let mut args := #["--always-approve", "--no-plan", "--output-format", "streaming-json"]
@@ -2034,6 +2094,8 @@ def antigravityAccountError? (diagnostic : String) : Option String :=
   else if ["authentication timed out", "authentication failed or timed out"].any
       (fun marker => diagnostic.contains marker) then
     some "[orb:provider_unavailable] Antigravity sign-in timed out while contacting Google (a VPN-routed account needs the node to reach the Core relay). Check its connection in Inference if retries keep failing."
+  else if lower.contains "oauth2: token expired" then
+    some "[orb:token_expired] Antigravity session access token expired while this turn was running; renewing from Orb Core or retry to continue."
   else if ["Authentication required. Please visit", "Waiting for authentication (timeout",
       "paste the authorization code here",
       "accounts.google.com/o/oauth2/auth"].any (fun marker => diagnostic.contains marker) then
@@ -2207,7 +2269,8 @@ def parseOneShotHarnessEvent (harness : String) (rawLine : String) : OneShotLine
     | some "step_update" =>
       let step := event.fieldOrNull "step_update"
       if step.fieldStr? "step_type" == some "agent_response" then
-        return { textDelta := (step.fieldStr? "text_delta").getD "" }
+        let msgId? := (step.fieldNat? "step_index").map fun idx => s!"agy-step-{idx}"
+        return { textDelta := (step.fieldStr? "text_delta").getD "", isChunk := msgId?.isSome, messageId? := msgId? }
       if let some tool := step.fieldStr? "tool_name" then
         let some index := step.fieldNat? "step_index" | return {}
         let state := (step.fieldStr? "state").getD ""
@@ -2783,12 +2846,16 @@ private def removeSpoolArtifacts (dir : System.FilePath) (safe : String) : IO Un
   for ext in #[".json", ".json.tmp", ".jsonl", ".exit", ".exit.tmp"] do
     discard <| (IO.FS.removeFile (dir / s!"{safe}{ext}")).toBaseIO
 
+private structure OneShotStreamTrack where
+  lastMsgId? : Option String := none
+  echo       : GoalEchoTracker := {}
+
 /-- Shared one-shot NDJSON line processor used by both live spawns and restart-reattached tailers. -/
 private def makeOneShotLineHandler
     (mgr : WarmHarnessManager)
     (id harness : String)
     (stRef : IO.Ref LocalRunState)
-    (lastMsgRef : IO.Ref (Option String))
+    (trackRef : IO.Ref OneShotStreamTrack)
     (emitEvents : Bool := true) : String → IO Unit := fun ln => do
   let nowSec ← nowEpoch
   stRef.modify fun s => { s with lastProgressEpoch := nowSec }
@@ -2822,6 +2889,8 @@ private def makeOneShotLineHandler
       let cb ← getCallbacksFor mgr id
       cb.onStructuredEvent "thinking" (.obj #[("content", .str th)])
   if let some act := parsed.activity? then
+    trackRef.modify fun tr =>
+      { tr with echo := if tr.echo.currStep.isEmpty then tr.echo else { tr.echo with toolAfterCurr := true } }
     let nextActs ← stRef.modifyGet fun s =>
       let updated :=
         if s.activities.any (fun a => a.id == act.id) then
@@ -2838,12 +2907,12 @@ private def makeOneShotLineHandler
         ("activities", .arr (nextActs.map LocalActivityItem.toJVal))
       ])
   if !parsed.textDelta.isEmpty then
-    let lastMsg ← lastMsgRef.get
-    let (emittedDelta, fullText) ← stRef.modifyGet fun s =>
-      let (piece, _) := joinHarnessText harness s.text lastMsg parsed
+    let tr ← trackRef.get
+    let (priorFull, emittedDelta, fullText, nextLastMsg) ← stRef.modifyGet fun s =>
+      let (piece, nextId) := joinHarnessText harness s.text tr.lastMsgId? parsed
       let nextText := s.text ++ piece
-      ((piece, nextText), { s with text := nextText })
-    lastMsgRef.set (joinHarnessText harness "" lastMsg parsed).2
+      ((s.text, piece, nextText, nextId), { s with text := nextText })
+    trackRef.set { lastMsgId? := nextLastMsg, echo := stepGoalEchoTracker tr.echo priorFull parsed emittedDelta }
     if emitEvents then
       let cb ← getCallbacksFor mgr id
       cb.onStructuredEvent "text_delta" (.obj #[("content", .str fullText)])
@@ -3107,7 +3176,10 @@ def startHarnessTurn
       envStrs := envStrs.push "NO_COLOR=1"
     if harness == "opencode" && !envPairs.any (fun (k, _) => k == "OPENCODE_PERMISSION") && permissionMode != .plan then
       envStrs := envStrs.push "OPENCODE_PERMISSION={\"*\":\"allow\"}"
-    let lastMsgRef ← IO.mkRef (none : Option String)
+    if harness == "antigravity" && parseGoalPrompt? prompt == some "" then
+      stRef.modify fun s => { s with done := true, exitCode? := some 1, error? := some "/goal requires a non-empty objective." }
+      return .error "/goal requires a non-empty objective."
+    let trackRef ← IO.mkRef ({} : OneShotStreamTrack)
     let registerGroup := fun (g : HarnessProcessGroup) => mgr.mu.atomically do
       let pids ← mgr.activeGroupsRef.get
       mgr.activeGroupsRef.set ((pids.filter (fun (k, _) => k != id)).push (id, g))
@@ -3116,7 +3188,7 @@ def startHarnessTurn
       let sp ← ownGroup (← spawn)
       registerGroup sp
       return sp
-    let handleLine : String → IO Unit := makeOneShotLineHandler mgr id harness stRef lastMsgRef true
+    let handleLine : String → IO Unit := makeOneShotLineHandler mgr id harness stRef trackRef true
     let finishTurn : HarnessProcessGroup → UInt32 → Option String → IO Unit := fun g code errPath? => do
       let owned ← mgr.mu.atomically do
         let pids ← mgr.activeGroupsRef.get
@@ -3131,8 +3203,10 @@ def startHarnessTurn
       let priorErr? := (← stRef.get).error?
       let exitErr? ← oneShotExitError harness code errPath?
       let err? := priorErr?.orElse (fun _ => exitErr?)
+      let echoSnap := (← trackRef.get).echo
       stRef.modify fun s => {
         s with
+        text := if err?.isNone then finalizeGoalEchoText s.text echoSnap else s.text
         done := true
         exitCode? := some (Int.ofNat code.toNat)
         error? := err?
@@ -3321,12 +3395,12 @@ def ensurePersistedRunsReattached
       }
       let cb := mkCallbacks m.id
       let stRef ← IO.mkRef initState
-      let lastMsgRef ← IO.mkRef (none : Option String)
+      let trackRef ← IO.mkRef ({} : OneShotStreamTrack)
       mgr.mu.atomically do
         mgr.runsRef.modify fun runs => (runs.filter (fun p => p.1 != m.id)).push (m.id, stRef)
       setCallbacksFor mgr m.id cb
       -- Synchronously replay all bytes already written to the spool before returning.
-      let replayLine := makeOneShotLineHandler mgr m.id m.harness stRef lastMsgRef false
+      let replayLine := makeOneShotLineHandler mgr m.id m.harness stRef trackRef false
       let remBuf ← drainSpoolAvailable spoolHandle ByteArray.empty replayLine
       if !alive then
         if !remBuf.isEmpty then
@@ -3337,8 +3411,10 @@ def ensurePersistedRunsReattached
         let priorErr? := (← stRef.get).error?
         let exitErr? ← oneShotExitError m.harness code (some (oneShotStderrPath m.spoolPath))
         let err? := priorErr?.orElse (fun _ => exitErr?)
+        let echoSnap := (← trackRef.get).echo
         stRef.modify fun s => {
           s with
+          text := if err?.isNone then finalizeGoalEchoText s.text echoSnap else s.text
           done := true
           exitCode? := some (Int.ofNat code.toNat)
           error? := err?
@@ -3348,7 +3424,7 @@ def ensurePersistedRunsReattached
         let g ← reattachedGroup m.pid m.startTicks? m.bootId?
         mgr.mu.atomically do
           mgr.activeGroupsRef.modify fun pids => (pids.filter (fun (k, _) => k != m.id)).push (m.id, g)
-        let liveLine := makeOneShotLineHandler mgr m.id m.harness stRef lastMsgRef true
+        let liveLine := makeOneShotLineHandler mgr m.id m.harness stRef trackRef true
         discard <| IO.asTask (prio := .dedicated) do
           let onWatchdog := fun (msg : String) =>
             stRef.modify fun s => { s with error? := some msg }
@@ -3363,8 +3439,10 @@ def ensurePersistedRunsReattached
           let priorErr? := (← stRef.get).error?
           let exitErr? ← oneShotExitError m.harness code (some (oneShotStderrPath m.spoolPath))
           let err? := priorErr?.orElse (fun _ => exitErr?)
+          let echoSnap := (← trackRef.get).echo
           stRef.modify fun s => {
             s with
+            text := if err?.isNone then finalizeGoalEchoText s.text echoSnap else s.text
             done := true
             exitCode? := some (Int.ofNat code.toNat)
             error? := err?

@@ -424,7 +424,9 @@ def runMultiUserCoreTests (prodValid : CoreConfig) : IO UInt32 := do
      canonicalAntigravityProxyModelId "gemini-4-neon-medium" != "gemini-4-neon-medium" ||
      canonicalAntigravityProxyModelId "gemini-4-neon-low" != "gemini-4-neon-low" ||
      !agyDefaultOpts.contains "--dangerously-skip-permissions" ||
-     agyPlanOpts.contains "--dangerously-skip-permissions" then
+     !agyDefaultOpts.contains "--disable-slash-commands" ||
+     agyPlanOpts.contains "--dangerously-skip-permissions" ||
+     !agyPlanOpts.contains "--disable-slash-commands" then
     return (← fail s!"backend-models / catalog / chain redaction check failed: firstCc={firstCcVal} bmSt={bmSt} catSt={catSt} alCat={alCatBody} alChains={alChainsBody} alRes={alResolveSt}")
 
   -- Last-active-admin protection: disable/demote `opsadmin` first (so `admin` is sole active admin), then verify `admin` cannot be disabled/demoted/deleted!

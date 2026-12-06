@@ -2,6 +2,7 @@ package sh.sandboxed.dashboard.orb
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -69,5 +70,15 @@ class OrbRemoteGoalTest {
         assertEquals("complete", projection.phase)
         projection = OrbRemoteGoal.apply(projection, mapOf("type" to "goal_status", "data" to mapOf("status" to "active")))
         assertEquals("complete", projection.phase)
+    }
+
+    @Test
+    fun confirmedGoalAnswerStripsStandaloneMarkerOutsideCodeFences() {
+        assertEquals("Preflight check passed.\n", OrbRemoteGoal.confirmedGoalAnswer("Preflight check passed.\n\n<!-- GOAL_COMPLETE -->\n"))
+        assertEquals("Verified.", OrbRemoteGoal.confirmedGoalAnswer("Verified.\r\n<!-- GOAL_COMPLETE -->\r\n"))
+        assertNull(OrbRemoteGoal.confirmedGoalAnswer("```html\n<!-- GOAL_COMPLETE -->\n```"))
+        assertNull(OrbRemoteGoal.confirmedGoalAnswer("```md\n<!-- GOAL_COMPLETE -->"))
+        assertNull(OrbRemoteGoal.confirmedGoalAnswer("Inline <!-- GOAL_COMPLETE -->"))
+        assertNull(OrbRemoteGoal.confirmedGoalAnswer("<!-- GOAL_COMPLETE -->\nMore text"))
     }
 }

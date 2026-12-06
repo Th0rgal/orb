@@ -123,9 +123,36 @@ private def userDecisionToolJson : String :=
   "\"timeout_seconds\":{\"type\":\"integer\",\"minimum\":0,\"default\":300}," ++
   "\"reversible\":{\"type\":\"boolean\",\"default\":true}}}}"
 
+private def privilegeBrokerToolsJson : String :=
+  "{\"name\":\"request_privileged_access\"," ++
+  "\"description\":\"Request temporary root or privileged host/deploy access from Thomas via Touch ID / Face ID. Defaults to the duration of the current mission session (`session_scoped: true`) and automatically resumes this mission once Thomas approves or denies (`auto_resume: true`). For local root (`target_host: \\\"self\\\"`), use `orb-sudo <cmd>` with the returned `lease_token` or call `execute_privileged_command`. For fleet hosts (e.g. `\\\"thomas-md\\\"`, `\\\"dgx-spark\\\"`, `\\\"ashur\\\"`, `\\\"babylon\\\"`, `\\\"nippur\\\"`, `\\\"uruk\\\"`, `\\\"lagash\\\"`, `\\\"nimrud\\\"`, `\\\"agent-core\\\"`), call `execute_privileged_command` once approved.\"," ++
+  "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"reason\"],\"properties\":{" ++
+  "\"target_host\":{\"type\":\"string\",\"default\":\"self\",\"description\":\"Target machine: \\\"self\\\" for local node root, or a fleet host (e.g. \\\"thomas-md\\\", \\\"dgx-spark\\\", \\\"agent-core\\\", \\\"ashur\\\", \\\"babylon\\\", \\\"nippur\\\", \\\"uruk\\\", \\\"lagash\\\", \\\"nimrud\\\").\"}," ++
+  "\"scope\":{\"type\":\"string\",\"enum\":[\"ops_read\",\"service_deploy\",\"root_exec\",\"dev_operator\"],\"default\":\"root_exec\",\"description\":\"Privilege scope: ops_read (read-only diagnostics), service_deploy (systemctl service lifecycle), root_exec (audited root argv), or dev_operator.\"}," ++
+  "\"allowed_unit\":{\"type\":\"string\",\"description\":\"Optional systemd unit name restriction for service_deploy.\"}," ++
+  "\"session_scoped\":{\"type\":\"boolean\",\"default\":true,\"description\":\"Revoke automatically when the mission session ends.\"}," ++
+  "\"ttl_minutes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":240,\"default\":240,\"description\":\"Max grant lifetime in minutes (default 240).\"}," ++
+  "\"wait_secs\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":25,\"default\":0,\"description\":\"Optional synchronous wait in seconds (0..25) before returning pending with auto_resume.\"}," ++
+  "\"reason\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":500,\"description\":\"Why root/deploy access is needed; shown on Thomas's Touch ID / Face ID prompt.\"}}}}," ++
+  "{\"name\":\"list_privileged_access\"," ++
+  "\"description\":\"List this mission's privileged/root access requests, active lease tokens, and current Bunker Mode state.\"," ++
+  "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{}}}," ++
+  "{\"name\":\"revoke_privileged_access\"," ++
+  "\"description\":\"Revoke an active privileged/root access grant early as soon as your privileged task is complete.\"," ++
+  "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"request_id\"],\"properties\":{" ++
+  "\"request_id\":{\"type\":\"string\",\"description\":\"Request or grant UUID to revoke.\"}}}}," ++
+  "{\"name\":\"execute_privileged_command\"," ++
+  "\"description\":\"Execute an audited command on a fleet host (e.g. `\\\"thomas-md\\\"`, `\\\"dgx-spark\\\"`, `\\\"ashur\\\"`, `\\\"babylon\\\"`, `\\\"nippur\\\"`, `\\\"uruk\\\"`, `\\\"lagash\\\"`, `\\\"nimrud\\\"`, `\\\"agent-core\\\"`, or `\\\"self\\\"`) using an active Touch ID / Face ID privilege grant (`request_privileged_access`) without needing SSH keys on the worker. Checked by `orb_privd_command_step` and logged in Core's JSON command audit log.\"," ++
+  "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"target_host\",\"argv\"],\"properties\":{" ++
+  "\"target_host\":{\"type\":\"string\",\"description\":\"Target fleet machine matching the approved grant (e.g. \\\"thomas-md\\\", \\\"dgx-spark\\\", \\\"agent-core\\\", \\\"ashur\\\", \\\"babylon\\\", \\\"nippur\\\", \\\"uruk\\\", \\\"lagash\\\", \\\"nimrud\\\", \\\"self\\\").\"}," ++
+  "\"argv\":{\"type\":\"array\",\"minItems\":1,\"items\":{\"type\":\"string\"},\"description\":\"Discrete command argument vector (e.g. [\\\"systemctl\\\", \\\"status\\\", \\\"transmission\\\"]). Shell metacharacters and `..` traversal are rejected by `orb_privd_command_step`.\"}," ++
+  "\"cwd\":{\"type\":\"string\",\"description\":\"Optional absolute working directory on the target host.\"}," ++
+  "\"request_id\":{\"type\":\"string\",\"description\":\"Optional UUID of the approved privilege request (if omitted, uses this mission's active grant for `target_host`).\"}," ++
+  "\"lease_token\":{\"type\":\"string\",\"description\":\"Optional explicit `orb-pl-...` lease token.\"}}}}"
+
 private def appendSharedTools (baseJson : String) : String :=
   if baseJson.endsWith "\n]" then
-    (baseJson.dropEnd 2).toString ++ ",\n" ++ macTetherToolsPrettyJson ++ ",\n" ++ missionBoardToolsJson ++ ",\n" ++ folderAndImportToolsJson ++ ",\n" ++ userDecisionToolJson ++ "\n]"
+    (baseJson.dropEnd 2).toString ++ ",\n" ++ macTetherToolsPrettyJson ++ ",\n" ++ privilegeBrokerToolsJson ++ ",\n" ++ missionBoardToolsJson ++ ",\n" ++ folderAndImportToolsJson ++ ",\n" ++ userDecisionToolJson ++ "\n]"
   else
     baseJson
 
@@ -162,8 +189,8 @@ def mutatingControlToolNames : Array String := #[
   "adopt_mission", "answer_mission_question", "ask_mission", "cancel_action", "cancel_mission", "cancel_workspace_job",
   "consult_model", "create_project_folder", "create_workspace", "create_worktree", "delete_managed_snapshot",
   "deploy_dev", "delete_workspace", "delete_workspace_template", "deploy_sandboxed_sh", "destroy_managed_machine",
-  "extend_managed_machine", "fork_managed_machine", "import_mission", "link_mission_to_project", "merge_branch", "rebuild_workspace_from_template", "reconcile_action", "remove_worktree", "rename_project_folder", "request_user_decision", "resume_managed_machine", "resume_mission",
-  "save_workspace_template", "schedule_job_wakeup", "schedule_wakeup", "secret_delete", "secret_move", "secret_put",
+  "execute_privileged_command", "extend_managed_machine", "fork_managed_machine", "import_mission", "link_mission_to_project", "merge_branch", "rebuild_workspace_from_template", "reconcile_action", "remove_worktree", "rename_project_folder", "request_privileged_access", "request_user_decision", "resume_managed_machine", "resume_mission",
+  "revoke_privileged_access", "save_workspace_template", "schedule_job_wakeup", "schedule_wakeup", "secret_delete", "secret_move", "secret_put",
   "send_message_to_mission", "set_project_grant", "snapshot_managed_machine",
   "spawn_managed_machine", "start_mission", "start_workspace_job", "stop_managed_machine",
   "update_mission_metadata", "update_mission_settings", "update_project_status", "update_workspace"

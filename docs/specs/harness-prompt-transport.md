@@ -24,7 +24,7 @@ unlinks it. Every harness then reads fd 3 as its stdin:
 | Codex | `codex exec … -` (or `resume <id> -`) `<&3` |
 | OpenCode | `sandboxed-node opencode-acp …` or `opencode run …` (no message argument) `<&3` |
 | Pi | `sandboxed-node pi-rpc …` or `pi --mode json -p …` (no message argument) `<&3` |
-| Antigravity | `agy <options> <&3` (a piped prompt runs in print mode) |
+| Antigravity | `agy <options> <&3` (a piped prompt runs in print mode; remote turns always pass `--disable-slash-commands` since Core drives remote Goals) |
 | Grok | `grok … --prompt-file /dev/stdin <&3` |
 
 Nothing in the command may expand the prompt (`"$(cat <&3)"`, a shell
@@ -40,7 +40,10 @@ it starts the harness (both the file-spooled and the direct launch path). The
 file is removed if the spawn fails.
 
 Codex reads `-`, OpenCode and Pi read a piped message, Antigravity runs a piped
-prompt in print mode and Grok reads `--prompt-file /dev/stdin`. Claude Code and
+prompt in print mode (`--disable-slash-commands` is passed whenever the prompt
+is not a canonical `/goal <objective>` turn so mid-sentence `/goal` mentions in
+prose never arm `agy`'s internal Goal stop-hook) and Grok reads
+`--prompt-file /dev/stdin`. Claude Code and
 OpenCode ACP turns already send the prompt over their stdio protocol. Vibe is
 the exception: `vibe -p` reopens `/dev/tty` after reading stdin, which a
 headless run does not have, so a custom or Vibe one-shot CLI still takes

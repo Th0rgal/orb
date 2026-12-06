@@ -2783,17 +2783,22 @@ def dispatchMcpToolCall
     | .error err => return mcpErr err "Dev operation denied or unavailable"
 
   | "request_privileged_access" =>
-    let scope := (args.fieldStr? "scope").getD "service_deploy"
-    let host := (args.fieldStr? "target_host").getD "self"
-    let reason := (args.fieldStr? "reason").getD ""
+    let scope := (args.fieldStr? "scope").getD "root_exec"
+    let host := (args.fieldStr? "target_host").getD (if claims.isExternal then "" else "self")
+    if claims.isExternal && host.trimAscii.toString.isEmpty && scope != "dev_operator" then
+      return mcpErr "invalid_arguments" "External MCP sessions have no placement node; specify an explicit fleet target_host"
+    let reason := ((args.fieldStr? "reason").getD "").trimAscii.toString
+    if reason.isEmpty then
+      return mcpErr "invalid_arguments" "reason is required; it is shown on Thomas's Touch ID / Face ID prompt"
     let singleUnit? := (args.fieldStr? "allowed_unit").map (·.trimAscii.toString) |>.filter (!·.isEmpty)
     let arrUnits := ((args.fieldArr? "allowed_units").getD #[]).filterMap JVal.asStr?
     let units := match singleUnit? with
       | some u => if arrUnits.contains u then arrUnits else #[u] ++ arrUnits
       | none => arrUnits
-    let ttlMins := (args.fieldNat? "ttl_minutes").getD 30
+    let ttlMins := (args.fieldNat? "ttl_minutes").getD (if scope == "dev_operator" then 30 else 240)
     let sessScoped := (args.fieldBool? "session_scoped").getD true
-    return mcpOk (← mcpRequestPrivilegedAccess (some store) store.rootDir callerMid claims.sessionId scope host reason units ttlMins nowEpochSec sessScoped)
+    let waitSecs := (args.fieldNat? "wait_secs").getD 0
+    return mcpOk (← mcpRequestPrivilegedAccess (some store) store.rootDir callerMid claims.sessionId scope host reason units ttlMins nowEpochSec sessScoped waitSecs)
 
   | "list_privileged_access" =>
     let listing ← mcpListPrivilegedAccess store store.rootDir callerMid nowEpochSec claims.sessionId true
@@ -2806,12 +2811,24 @@ def dispatchMcpToolCall
     return mcpOk listing
 
   | "revoke_privileged_access" =>
-    let gid := (args.fieldStr? "grant_id").orElse (fun _ => args.fieldStr? "id") |>.getD ""
-    let rev? ← mcpRevokePrivilegedAccess store store.rootDir gid callerMid nowEpochSec
-    return mcpOk (.obj #[("ok", .bool rev?.isSome), ("grant_id", .str gid)])
+    let gid := (args.fieldStr? "request_id").orElse (fun _ =>
+      (args.fieldStr? "grant_id").orElse (fun _ => args.fieldStr? "id")) |>.getD ""
+    if gid.trimAscii.toString.isEmpty then
+      return mcpErr "invalid_arguments" "request_id is required"
+    let rev? ← mcpRevokePrivilegedAccess store store.rootDir gid callerMid nowEpochSec claims.sessionId true
+    match rev? with
+    | some revObj => return mcpOk (revObj.setField "ok" (.bool true))
+    | none => return mcpErr "not_found" "Privilege request or grant not found for this session"
 
   | "execute_privileged_command" =>
-    return mcpErr "privilege_requires_lease" "Use POST /api/privilege/exec with an active biometric-approved grant_id"
+    let placementNode? ←
+      if !callerMid.isEmpty then
+        OrbCore.RemoteDispatch.resolveMissionRemoteNode? store mc? callerMid
+      else pure none
+    let bunkerState ← readPersistedBunkerState store
+    match ← mcpExecutePrivilegedCommand store store.rootDir callerMid claims.sessionId claims.isExternal placementNode? bunkerState args nowEpochSec with
+    | .ok resObj => return mcpOk resObj
+    | .error (code, msg) => return mcpErr code msg
 
   | "create_worktree" | "remove_worktree" | "merge_branch" | "create_workspace" | "update_workspace"
   | "delete_workspace" | "get_backend_auth_status" | "deploy_sandboxed_sh" =>

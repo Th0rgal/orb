@@ -60,8 +60,9 @@ export function confirmedGoalAnswer(raw: string): string | undefined {
     const match = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
     if (!match) continue;
     const [, delimiter, tail] = match;
-    if (!fence) fence = delimiter;
-    else if (delimiter.startsWith(fence) && !tail.trim()) fence = "";
+    if (!fence) {
+      if (!delimiter.startsWith("`") || !tail.includes("`")) fence = delimiter;
+    } else if (delimiter.startsWith(fence) && !tail.trim()) fence = "";
   }
   if (fence) return undefined;
   const markerStart = raw.lastIndexOf(completionLine);

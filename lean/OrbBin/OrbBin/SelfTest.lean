@@ -1260,6 +1260,9 @@ private def testAntigravityProviderDenial : IO Unit := do
     ("status", .str "ERROR"), ("response", .str ""),
     ("error", .str "authentication failed or timed out")])]))
   assertEq "Silent keyringAuth timeout tags [orb:provider_unavailable] for automatic transient retry" authTimeoutErr.errorMsg? authTimeoutMsg
+  let tokenExpiredErr := agEvent "error: agent executor error: generating and executing: request failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\": oauth2: token expired and refresh token is not set"
+  assertEq "Mid-turn lent OAuth access-token expiry tags [orb:token_expired] for Core grant renewal"
+    (tokenExpiredErr.errorMsg?.any (fun m => m.startsWith "[orb:token_expired]" && !m.contains "daily-cloudcode-pa")) true
   let interactiveLoginErr := agEvent "Authentication required. Please visit https://accounts.google.com/o/oauth2/auth?state=test"
   assertEq "Interactive OAuth sign-in prompt stays permanent (no provider_unavailable retry tag)"
     interactiveLoginErr.errorMsg?
@@ -1309,13 +1312,23 @@ def runAllTests : IO UInt32 := do
   checkRetiredGroupIdentity
   runCodexMessageBoundaryTests
   let prompt := "--model is part of this prompt\nwith 'quotes' and a trailing newline\n"
-  assertEq "Antigravity delivers a flag-shaped prompt verbatim on stdin alongside model, effort and resume"
+  assertEq "Antigravity delivers a flag-shaped prompt verbatim on stdin alongside model, effort, resume, and --disable-slash-commands"
     (OrbBin.ClaudeControl.buildOneShotHarnessInvocation "antigravity" prompt (some "custom-model") (some "high") (some "session"))
-    { args := #["--model", "custom-model", "--effort", "high", "--conversation", "session", "--dangerously-skip-permissions", "--output-format", "stream-json"],
+    { args := #["--model", "custom-model", "--effort", "high", "--conversation", "session", "--dangerously-skip-permissions", "--disable-slash-commands", "--output-format", "stream-json"],
       stdinPrompt? := some prompt }
-  assertEq "Antigravity plan mode omits --dangerously-skip-permissions"
+  assertEq "Antigravity plan mode omits --dangerously-skip-permissions and keeps --disable-slash-commands"
     (OrbBin.ClaudeControl.buildOneShotHarnessInvocation "antigravity" prompt (some "custom-model") none none .plan)
-    { args := #["--model", "custom-model", "--output-format", "stream-json"], stdinPrompt? := some prompt }
+    { args := #["--model", "custom-model", "--disable-slash-commands", "--output-format", "stream-json"], stdinPrompt? := some prompt }
+  let proseGoalMention := "Please propose a plan and give me a /goal mentioning PLAN.md that I can send you"
+  assertEq "Antigravity mid-sentence /goal mention keeps --disable-slash-commands so agy Stop Hook does not fire"
+    (OrbBin.ClaudeControl.buildOneShotHarnessInvocation "antigravity" proseGoalMention (some "custom-model") none none)
+    { args := #["--model", "custom-model", "--dangerously-skip-permissions", "--disable-slash-commands", "--output-format", "stream-json"],
+      stdinPrompt? := some proseGoalMention }
+  let realGoalPrompt := "/goal Execute PLAN.md end-to-end"
+  assertEq "Antigravity canonical /goal turn enables native slash-command loop"
+    (OrbBin.ClaudeControl.buildOneShotHarnessInvocation "antigravity" realGoalPrompt (some "custom-model") none none)
+    { args := #["--model", "custom-model", "--dangerously-skip-permissions", "--output-format", "stream-json"],
+      stdinPrompt? := some realGoalPrompt }
   -- 30 Nov 2026: a remote Antigravity turn failed with E2BIG ("Argument list too long") because
   -- its prompt was one argv element. No harness that reads stdin may take the prompt as an argument.
   let bigPrompt := String.join (List.replicate 20000 "line ünïcode -p --print=x\n")
@@ -1338,6 +1351,40 @@ def runAllTests : IO UInt32 := do
   assertEq "Antigravity result-only response remains visible"
     (OrbBin.ClaudeControl.joinHarnessText "antigravity" "" none finalEvent).1 "answer"
   assertEq "Antigravity usage comes from the final event" finalEvent.inputTokens? (some 3)
+  -- Distinct Antigravity `step_index` response steps get a clean paragraph break while chunks in one step stay contiguous.
+  let agStepChunk := fun (idx : Nat) (txt : String) =>
+    agEvent (renderCompact (.obj #[("event", .str "step_update"), ("step_update",
+      .obj #[("step_index", .nat idx), ("step_type", .str "agent_response"), ("text_delta", .str txt)])]))
+  let foldAgSteps := fun (evs : Array OrbBin.ClaudeControl.OneShotLineParsed) => Id.run do
+    let mut full := ""
+    let mut lastId? : Option String := none
+    let mut tr : OrbBin.ClaudeControl.GoalEchoTracker := {}
+    for p in evs do
+      if p.activity?.isSome && !tr.currStep.isEmpty then tr := { tr with toolAfterCurr := true }
+      if !p.textDelta.isEmpty then
+        let (piece, nextId) := OrbBin.ClaudeControl.joinHarnessText "antigravity" full lastId? p
+        tr := OrbBin.ClaudeControl.stepGoalEchoTracker tr full p piece
+        full := full ++ piece
+        lastId? := nextId
+    return (full, OrbBin.ClaudeControl.finalizeGoalEchoText full tr)
+  let (rawMultiStep, settledEcho) := foldAgSteps #[
+    agStepChunk 10 "Checking...\n\n",
+    agStepChunk 12 "Result: ",
+    agStepChunk 12 "23\n",
+    agStepChunk 14 "Result: 23\n\n<!-- GOAL_COMPLETE -->"
+  ]
+  assertEq "Antigravity step_index chunks stay contiguous within a step and add a paragraph break across steps"
+    rawMultiStep "Checking...\n\nResult: 23\n\nResult: 23\n\n<!-- GOAL_COMPLETE -->"
+  assertEq "Verbatim Antigravity Stop-Hook Goal echo folds to a single final answer while preserving earlier commentary"
+    settledEcho "Checking...\n\nResult: 23\n\n<!-- GOAL_COMPLETE -->"
+  let toolBetween := agEvent (renderCompact (.obj #[("event", .str "step_update"), ("step_update",
+    .obj #[("conversation_id", .str sid), ("step_index", .nat 13), ("tool_name", .str "read_file"), ("state", .str "DONE")])]))
+  let (rawToolBetween, settledToolBetween) := foldAgSteps #[
+    agStepChunk 12 "Result: 23\n",
+    toolBetween,
+    agStepChunk 14 "Result: 23\n\n<!-- GOAL_COMPLETE -->"
+  ]
+  assertEq "Goal echo folding never collapses steps separated by a tool call" settledToolBetween rawToolBetween
   let toolStep := fun phase => agEvent (renderCompact (.obj #[("event", .str "step_update"), ("step_update",
     .obj #[("conversation_id", .str sid), ("step_index", .nat 2), ("tool_name", .str "write_file"), ("state", .str phase),
       ("tool_info", .obj #[("name", .str "write_file"), ("parameters", .obj #[("Path", .str "/tmp/demo.lean")]), ("output", .str "wrote 42 bytes")])])]))
@@ -1528,7 +1575,8 @@ def runAllTests : IO UInt32 := do
     | .ok (.arr tools) =>
       assertTrue s!"Catalog {role} count ({tools.size} >= {expectedMin})" (tools.size ≥ expectedMin)
       for memTool in ["memory_search_knowledge", "memory_get_knowledge_page", "memory_get_knowledge_tree", "memory_recall",
-                      "request_macbook_tether", "list_macbook_tethers", "revoke_macbook_tether"] do
+                      "request_macbook_tether", "list_macbook_tethers", "revoke_macbook_tether",
+                      "request_privileged_access", "list_privileged_access", "revoke_privileged_access", "execute_privileged_command"] do
         assertTrue s!"Catalog {role} includes {memTool}"
           (tools.any (fun t => (t.fieldStr? "name") == some memTool))
       for removed in ["accept_project_track", "accept_project_track_evidence", "accept_task", "add_project_steer", "answer_project_decision", "board_status", "cancel_project_task", "get_project_tasks", "get_situation", "invalidate_project_track_evidence", "plan_project_tasks", "plan_tasks", "record_project_decision", "reject_task", "reopen_project_track", "review_task", "set_project_track", "update_project_task"] do

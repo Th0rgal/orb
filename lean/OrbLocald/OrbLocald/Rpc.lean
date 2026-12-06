@@ -8060,10 +8060,24 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
       let settledGen := nextGen
       -- Antigravity on Core accounts: the account and the home holding its lent login.
       let lentLoginRef ← IO.mkRef (none : Option (String × String))
+      let tokenRenewalCountRef ← IO.mkRef (0 : Nat)
+      let heldExpiredErrRef ← IO.mkRef (none : Option JVal)
+      let latestSidTrackRef ← IO.mkRef sessionId?
+      let clientBuildStr := ((connObj.fieldStr? "client_build").getD "").trimAscii.toString
+      let cbsRef ← IO.mkRef ({} : OrbBin.ClaudeControl.HarnessCallbacks)
       let cbs : OrbBin.ClaudeControl.HarnessCallbacks := {
         onOutputEvent := fun ev => do
-          stRef.modify fun s => s.publishChannelEvent "local_agents" ev (some targetMissionId)
-          notifySseWakeups
+          if let some sid := (ev.fieldStr? "session_id").filter (!·.isEmpty) then
+            latestSidTrackRef.set (some sid)
+          let isRecoverableTokenExpiry :=
+            onCoreAccounts && harness == "antigravity" &&
+            ev.fieldStr? "type" == some "error" &&
+            (((ev.fieldStr? "error").orElse (fun _ => ev.fieldStr? "message")).getD "").contains "[orb:token_expired]"
+          if isRecoverableTokenExpiry && (← tokenRenewalCountRef.get) < 6 then
+            heldExpiredErrRef.set (some ev)
+          else
+            stRef.modify fun s => s.publishChannelEvent "local_agents" ev (some targetMissionId)
+            notifySseWakeups
         onControlRequest := fun ctrlReq => do
           let payload := JVal.obj #[
             ("id", .str ctrlReq.requestId),
@@ -8081,6 +8095,42 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
           let finIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
           let termStatus := terminalStatusForLocalRun finalRs
           let cleanTurnErr := finalRs.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
+          if let some sid := finalRs.sessionId?.filter (!·.isEmpty) then
+            latestSidTrackRef.set (some sid)
+          -- Seamless mid-turn OAuth access-token renewal for long local Core-account Antigravity turns:
+          -- when the 60m short-lived access token expires (`[orb:token_expired]`), fetch a fresh Core grant
+          -- and `--resume` the existing `agy` session without exposing a refresh token or failing the turn.
+          let resumeSid? ← latestSidTrackRef.get
+          let renewCount ← tokenRenewalCountRef.get
+          if onCoreAccounts && harness == "antigravity" && renewCount < 6 &&
+              cleanTurnErr.any (·.contains "[orb:token_expired]") && resumeSid?.isSome then
+            if let some (_, prevHome) ← lentLoginRef.get then
+              removeAntigravityLogin prevHome
+              lentLoginRef.set none
+            tokenRenewalCountRef.set (renewCount + 1)
+            match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath clientBuildStr with
+            | .ok renewedSetup =>
+              if let some home := renewedSetup.loginHome? then
+                lentLoginRef.set (some ((renewedSetup.accountId?.getD ""), home))
+              heldExpiredErrRef.set none
+              let renewCbs ← cbsRef.get
+              let renewModel? := renewedSetup.model
+              let resumePrompt := "Continue from where this turn paused when the temporary OAuth access token expired."
+              match ← OrbBin.ClaudeControl.startHarnessTurn
+                  mgr targetMissionId harness (renewedSetup.bin?.getD binPath) finalRs.cwd resumePrompt nextGen
+                  renewModel? effort? resumeSid?
+                  permMode worktreeMode #[] renewCbs none renewedSetup.env renewedSetup.args
+                  (receiptRunId? := if settledAcquired then some settledRunId else none) with
+              | .ok _ => return ()
+              | .error _ =>
+                if let some (_, h) ← lentLoginRef.get then
+                  removeAntigravityLogin h
+                  lentLoginRef.set none
+            | .error _ => pure ()
+          if let some heldEv ← heldExpiredErrRef.get then
+            heldExpiredErrRef.set none
+            stRef.modify fun s => s.publishChannelEvent "local_agents" heldEv (some targetMissionId)
+            notifySseWakeups
           -- The lent login lives only for the turn. A failure is reported so Core parks the
           -- account if Google refused it (quota, verification, terms) and the next turn rotates.
           if let some (acctId, home) ← lentLoginRef.get then
@@ -8140,6 +8190,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
                 stFin targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString
                 settledRunId settledGen termStatus finalRs.text finalRs.activities
       }
+      cbsRef.set cbs
       let mut proxySetup : OrbBin.HarnessProxy.HarnessProxySetup := {}
       if onCoreAccounts then
         match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath
