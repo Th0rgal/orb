@@ -16,6 +16,7 @@ import { connectionVersion, isConnected } from "./api";
 import { ConfirmDialog, Dialog, DialogButton, Field } from "./Dialog";
 import { ErrorNotice } from "./ErrorNotice";
 import { formatUsdFromCents, parseUsdToCents } from "./missionSharesApi";
+import { Select } from "./Select";
 import { SettingsCard, SettingsRow } from "./SettingsCard";
 
 export function UsersSettings() {
@@ -499,7 +500,8 @@ export function UsersSettings() {
               label="Role"
               description="Members cannot run missions on Core or administer global providers."
             >
-              <select
+              <Select
+                aria-label="Role"
                 class="s-input"
                 value={newRole()}
                 disabled={createBusy()}
@@ -507,7 +509,7 @@ export function UsersSettings() {
               >
                 <option value="member">Member</option>
                 <option value="admin">Admin</option>
-              </select>
+              </Select>
             </Field>
             <Field
               label="Linux account (unix_username)"
@@ -574,7 +576,8 @@ export function UsersSettings() {
                   label="Role"
                   description={soleAdmin() ? "The last active administrator cannot be demoted." : undefined}
                 >
-                  <select
+                  <Select
+                    aria-label="Role"
                     class="s-input"
                     value={editRole()}
                     disabled={editBusy() || soleAdmin()}
@@ -588,7 +591,7 @@ export function UsersSettings() {
                   >
                     <option value="member">Member</option>
                     <option value="admin">Admin</option>
-                  </select>
+                  </Select>
                 </Field>
                 <Field
                   label="Linux account (unix_username)"
@@ -619,7 +622,8 @@ export function UsersSettings() {
                   label="Account status"
                   description={soleAdmin() ? "The last active administrator cannot be disabled." : "Disabled users are signed out immediately."}
                 >
-                  <select
+                  <Select
+                    aria-label="Account status"
                     class="s-input"
                     value={editDisabled() ? "disabled" : "active"}
                     disabled={editBusy() || soleAdmin()}
@@ -627,7 +631,7 @@ export function UsersSettings() {
                   >
                     <option value="active">Active</option>
                     <option value="disabled">Disabled</option>
-                  </select>
+                  </Select>
                 </Field>
               </form>
             </Dialog>

@@ -1,4 +1,4 @@
-{lib, stdenv, callPackage, nodejs, pnpm, fetchPnpmDeps, pnpmConfigHook, vulkan-loader ? null, makeBinaryWrapper, python3, pulseaudio, wl-clipboard, zenity, glib-networking, revision ? "local checkout", buildTime ? "", buildCommits ? "", turbo-lean ? null, orb-desktop-bins ? null, orb-webview-host}:
+{lib, stdenv, callPackage, nodejs, pnpm, fetchPnpmDeps, pnpmConfigHook, vulkan-loader ? null, openssl ? null, makeBinaryWrapper, python3, pulseaudio, wl-clipboard, zenity, glib-networking, revision ? "local checkout", buildTime ? "", buildCommits ? "", turbo-lean ? null, orb-desktop-bins ? null, orb-webview-host}:
 
 let
   desktopBins =
@@ -41,19 +41,31 @@ stdenv.mkDerivation {
     if [ -f "$src/macos_shell/icons/icon.png" ]; then
       install -m 0644 "$src/macos_shell/icons/icon.png" "$out/share/pixmaps/orb.png"
     fi
+    install -m 0755 "$src/scripts/orb-signer-linux.py" "$out/bin/orb-signer"
+    sed -i "1s|^#!.*|#!${python3}/bin/python3|" "$out/bin/orb-signer"
+    ${lib.optionalString (openssl != null) ''
+      sed -i 's|os.environ.get("ORB_OPENSSL_BIN", "")|os.environ.get("ORB_OPENSSL_BIN", "${openssl}/bin/openssl")|' "$out/bin/orb-signer"
+    ''}
+    chmod 0755 "$out/bin/orb-signer"
+    makeBinaryWrapper "${desktopBins}/bin/orb-locald" "$out/bin/orb-locald" \
+      --set-default ORB_SIGNER_BIN "$out/bin/orb-signer" \
+      --prefix PATH : "${lib.makeBinPath ([python3] ++ lib.optional (openssl != null) openssl)}"
     makeBinaryWrapper "${desktopBins}/bin/orb-desktop-native" "$out/bin/orb-desktop-native" \
       --set ORB_ACCOUNT_LAUNCHER "$out/bin/orb-desktop" \
+      --set ORB_SIGNER_BIN "$out/bin/orb-signer" \
+      --set ORB_LOCALD_BIN "$out/bin/orb-locald" \
       --prefix GIO_EXTRA_MODULES : "${glib-networking}/lib/gio/modules" \
-      --prefix PATH : "${lib.makeBinPath [python3 pulseaudio wl-clipboard zenity]}" \
+      --prefix PATH : "${lib.makeBinPath ([python3 pulseaudio wl-clipboard zenity] ++ lib.optional (openssl != null) openssl)}" \
       --suffix LD_LIBRARY_PATH : "${lib.optionalString (vulkan-loader != null) "${lib.makeLibraryPath [vulkan-loader]}:"}/run/opengl-driver/lib"
     # LeanUI + WPE WebKit, no GTK (docs/ui/leanui-wpe.md P4): default Linux desktop shell.
     makeBinaryWrapper "${desktopBins}/bin/orb-desktop-native" "$out/bin/orb-desktop-wpe" \
       --add-flags "--leanui-wpe" \
       --set ORB_WEBVIEW_HOST "${orb-webview-host}/bin/orb-webview-host" \
-      --set ORB_LOCALD_BIN "${desktopBins}/bin/orb-locald" --set ORB_UI_ROOT "${webUi}" \
+      --set ORB_LOCALD_BIN "$out/bin/orb-locald" --set ORB_UI_ROOT "${webUi}" \
+      --set ORB_SIGNER_BIN "$out/bin/orb-signer" \
       --set ORB_ACCOUNT_LAUNCHER "$out/bin/orb-desktop" \
       --prefix GIO_EXTRA_MODULES : "${glib-networking}/lib/gio/modules" \
-      --prefix PATH : "${lib.makeBinPath [python3 pulseaudio wl-clipboard zenity]}" \
+      --prefix PATH : "${lib.makeBinPath ([python3 pulseaudio wl-clipboard zenity] ++ lib.optional (openssl != null) openssl)}" \
       --suffix LD_LIBRARY_PATH : "${lib.optionalString (vulkan-loader != null) "${lib.makeLibraryPath [vulkan-loader]}:"}/run/opengl-driver/lib"
     install -m 0644 "$src/nix/orb-desktop.hyprland.conf" "$out/share/orb-desktop/hyprland.conf"
     install -m 0644 "$src/nix/orb-desktop.hyprland.lua" "$out/share/orb-desktop/hyprland.lua"

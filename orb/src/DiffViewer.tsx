@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { ConfirmDialog } from "./Dialog";
+import { Select } from "./Select";
 import {
   diffMissionCheckpoints,
   listMissionCheckpoints,
@@ -196,7 +197,7 @@ export default function DiffViewer(p: { missionId: string; cwd?: string }) {
   return (
     <div class="diff-viewer" aria-label="Workspace changes">
       <div class="diff-toolbar">
-        <select
+        <Select
           class="diff-select"
           aria-label="Compare base checkpoint"
           value={selectedRef()}
@@ -210,7 +211,7 @@ export default function DiffViewer(p: { missionId: string; cwd?: string }) {
               </option>
             )}
           </For>
-        </select>
+        </Select>
 
         <div class="diff-view-toggle" role="group" aria-label="Diff layout">
           <button

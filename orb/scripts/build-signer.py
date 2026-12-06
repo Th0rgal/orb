@@ -30,8 +30,9 @@ if sys_name == "Darwin":
     )
     print(f"Staged orb-signer ({arch}) at {out}")
 elif sys_name == "Linux":
-    src = repo / "linux_shell/signer/orb-signer.py"
-    out = repo / "linux_shell/build/orb-signer"
+    src = repo / "scripts/orb-signer-linux.py"
+    env_out = os.environ.get("ORB_SIGNER_OUT", "").strip()
+    out = Path(env_out) if env_out else (repo / "build/orb-signer")
     out.parent.mkdir(parents=True, exist_ok=True)
     text = src.read_text(encoding="utf-8")
     py_exe = sys.executable if sys.executable and os.path.isfile(sys.executable) else "/usr/bin/env python3"

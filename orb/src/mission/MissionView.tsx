@@ -68,7 +68,7 @@ import {
 } from "../missionCache";
 import { ConversationSkeleton, DelayedTranscriptSkeleton, ActivitySkeleton } from "../Skeleton";
 import { hasOpenTranscriptItems, projectCompletedGoal, settleTranscriptForStoppedMission, stripGoalCompletionMarkers, visibleTranscript, removeUsers, mapUsers, reuseUnchanged } from "../transcriptModel";
-import { isTerminalOrStoppedStatus } from "../clientProjectionMerge";
+import { isTerminalOrStoppedStatus, parseMetadataUpdatedAt } from "../clientProjectionMerge";
 import { isFleetNodeOnline } from "../machineLoad";
 import { pollWhileVisible } from "../poll";
 import { contextPct, contextWindow, estimateTokens, formatTokens } from "../missionContext";
@@ -147,8 +147,13 @@ function trackMissionSettings<T>(missionId: string, request: Promise<T>): Promis
 export function mergeIncomingMission(prev: Mission | null, incoming: Mission): Mission {
   if (!prev || prev.id !== incoming.id) return incoming;
   const history = incoming.history?.length ? incoming.history : prev.history;
+  const curTs = parseMetadataUpdatedAt(prev.metadata_updated_at), incTs = parseMetadataUpdatedAt(incoming.metadata_updated_at);
+  const keepTitle = typeof incoming.title !== "string" || (curTs !== null && (incTs === null || incTs < curTs));
+  const title = keepTitle ? prev.title : incoming.title;
+  const metadata_updated_at = keepTitle ? prev.metadata_updated_at : (incoming.metadata_updated_at ?? prev.metadata_updated_at);
+  const titlePatch = { title, ...(metadata_updated_at !== undefined ? { metadata_updated_at } : {}) };
   if (!snapshotAdmitted(prev, incoming)) {
-    return prev.history === history ? prev : { ...prev, history };
+    return prev.history === history && prev.title === title && prev.metadata_updated_at === metadata_updated_at ? prev : { ...prev, history, ...titlePatch };
   }
   incoming = withOwnedExecution(incoming);
   const reconciledSyncFlags: Pick<Mission, "local_sync_pending" | "local_sync_local_only" | "local_sync_error"> = {
@@ -166,13 +171,14 @@ export function mergeIncomingMission(prev: Mission | null, incoming: Mission): M
     ? {
         ...prev,
         ...incoming,
+        ...titlePatch,
         ...reconciledSyncFlags,
         history,
         status: prev.status,
         terminal_reason: prev.terminal_reason ?? incoming.terminal_reason,
         status_message: prev.status_message ?? incoming.status_message,
       }
-    : { ...prev, ...incoming, ...reconciledSyncFlags, history };
+    : { ...prev, ...incoming, ...titlePatch, ...reconciledSyncFlags, history };
   if (!inflightSettings.has(incoming.id)) return merged;
   return {
     ...merged,

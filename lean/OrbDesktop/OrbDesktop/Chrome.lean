@@ -240,34 +240,47 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
     let projectRunning := row.kind == "project" && ((row.rowId.drop 5).toString.toNat?.getD 99) < 8
     let isTreeChild := (isMission || row.kind == "folder" || row.kind == "file") && row.depth > 0
     let treeLineColor : Color := if theme.isDark then pal.borderSubtle else 0xC6C5BEFF
+    let isCut := row.status == "cut" || row.status.endsWith ":cut"
+    let cleanStatus :=
+      if row.status == "cut" then ""
+      else if row.status.endsWith ":cut" then String.ofList (row.status.toList.take (row.status.length - 4))
+      else row.status
     let selectedBg : Color := if theme.isDark then pal.rowActive else if gtkParity then 0x00000014 else 0xDCDCD7FF
     let selectedBorder : BorderStyle :=
       if row.selected && !isFooter && !theme.isDark && !gtkParity then BorderStyle.uniform theme.borderWidth 0xC8C7C0FF
       else BorderStyle.none
+    let baseIconColor := row.iconColor.getD pal.textMuted
+    let iconCol := if isCut then withAlpha baseIconColor 0x70 else baseIconColor
     let lead : WidgetNode :=
       .mk none false false
         (BoxStyle.row 0 |>.withAlign .center |>.withFixedSize leadSize leadSize)
         (.treeDecoration isTreeChild last children rails treeLineColor
-          (if isMission && livePhase.isNone then statusBadgeColor pal row.status else if projectRunning && livePhase.isNone then pal.accent else 0)
+          (if isMission && livePhase.isNone then statusBadgeColor pal cleanStatus else if projectRunning && livePhase.isNone then pal.accent else 0)
           (if row.selected then selectedBg else pal.sidebar))
-        [if isMission && livePhase.isSome then liveMissionLead theme row.status (livePhase.getD 0) else chromeIcon (if isMission then "mission" else if row.kind == "project" || row.kind == "folder" then (if expanded then "project-folder-open" else "project-folder") else if row.kind == "file" then "file" else row.rowId) (row.iconColor.getD pal.textMuted)]
-    let labelColor : Color :=
+        [if isMission && livePhase.isSome then liveMissionLead theme cleanStatus (livePhase.getD 0) else chromeIcon (if isMission then "mission" else if row.kind == "project" || row.kind == "folder" then (if expanded then "project-folder-open" else "project-folder") else if row.kind == "file" then "file" else row.rowId) iconCol]
+    let rawLabelColor : Color :=
       if isFooter then (if row.selected then pal.textPrimary else pal.textSecondary)
       else if row.selected then pal.textStrong
-      else if row.status == "muted" then pal.textMuted
+      else if cleanStatus == "muted" then pal.textMuted
       else if row.kind == "project" then pal.textSecondary
       else pal.textPrimary
+    let labelColor : Color := if isCut then withAlpha rawLabelColor 0x70 else rawLabelColor
     -- Keep the row pitch fixed while lifting the sidebar's optical text baseline.
     let labelStyle := { (chromeText theme labelColor) with lineHeightSub := pxToSub 17 }
+    let hasExpandOnly := isMission && livePhase.isSome && row.badge == 0 && row.shortcut == ">"
+    let hasLiveRatio := isMission && livePhase.isSome && !row.shortcut.isEmpty && row.shortcut != ">" && row.shortcut != "•"
     let badge : List WidgetNode :=
-      if row.badge == 0 then []
+      if row.badge == 0 && !hasExpandOnly then []
       else if isMission && livePhase.isSome then
         let id := missionDisclosureId row.widgetId
+        let countText := if hasExpandOnly then "" else if hasLiveRatio then row.shortcut else toString row.badge
+        let countStyle := if hasLiveRatio then { small with color := pal.textSecondary } else small
+        let pillW := if hasExpandOnly then pxToSub 22 else if hasLiveRatio then pxToSub 48 else pxToSub 38
         [WidgetNode.focusable id <| WidgetNode.box
           (BoxStyle.row (pxToSub 4) |>.withAlign .center |>.withJustify .center
-            |>.withFixedSize (pxToSub 38) (pxToSub 26))
-          [chromeLabel small.lineHeightSub [overlaySynthRun small (toString row.badge)],
-           chromeIcon (if expanded then "chevron-down" else "chevron-right") pal.textFaint 12] (some id)]
+            |>.withFixedSize pillW (pxToSub 26))
+          ((if countText.isEmpty then [] else [chromeLabel small.lineHeightSub [overlaySynthRun countStyle countText]]) ++
+           [chromeIcon (if expanded then "chevron-down" else "chevron-right") pal.textFaint 12]) (some id)]
       else
         [WidgetNode.rrect
           { BoxStyle.row 0 with
@@ -278,15 +291,23 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
           BorderStyle.none
           [chromeLabel small.lineHeightSub [overlaySynthRun small (toString row.badge)]]]
     let shortcut : List WidgetNode :=
-      if livePhase.isSome && ((expanded && row.kind == "project") || (embedded && (row.kind == "folder" || row.kind == "project"))) then
+      if livePhase.isSome && hovered && (row.kind == "project" || (embedded && row.kind == "folder")) then
         let id := projectNewAgentId row.widgetId
         [WidgetNode.focusable id <| WidgetNode.box
           (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center |>.withFixedSize (pxToSub 26) (pxToSub 26))
           [chromeIcon "plus" pal.textMuted 13] (some id)]
+      else if row.shortcut == "•" then
+        [WidgetNode.rrect
+          (BoxStyle.row 0 |>.withFixedSize (pxToSub 6) (pxToSub 6))
+          pal.warning (CornerRadii.uniform (pxToSub 3)) BorderStyle.none []]
       else if row.shortcut.isEmpty || isMission then []
       else
         [chromeLabel small.lineHeightSub
           [overlaySynthRun { small with color := pal.textFaint } row.shortcut]]
+    let missionTrailReserve : SubPx :=
+      if !badge.isEmpty then (if hasLiveRatio then pxToSub 56 else pxToSub 46)
+      else if row.shortcut == "•" then pxToSub 14
+      else 0
     WidgetNode.focusable row.widgetId <|
       WidgetNode.rrect
         (BoxStyle.row (pxToSub 8)
@@ -300,7 +321,7 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
         selectedBorder
         ([lead, if isMission then
             WidgetNode.text
-              { (BoxStyle.row 0 |>.withFixedSize (innerW - padLeft - padRight - leadSize - pxToSub 8 - (if badge.isEmpty then 0 else pxToSub 46)) labelStyle.lineHeightSub) with clip := true }
+              { (BoxStyle.row 0 |>.withFixedSize (innerW - padLeft - padRight - leadSize - pxToSub 8 - missionTrailReserve) labelStyle.lineHeightSub) with clip := true }
               labelStyle.lineHeightSub [overlaySynthRun labelStyle row.title]
           else chromeLabel labelStyle.lineHeightSub [overlaySynthRun labelStyle row.title] 1]
           ++ badge ++ shortcut)

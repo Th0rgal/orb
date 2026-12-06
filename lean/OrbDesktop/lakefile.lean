@@ -54,13 +54,6 @@ target lean_ui_vk_bridge_o pkg : FilePath := do
   let cDir := pkg.dir / "c"
   buildO oFile srcJob #["-I", leanIncludeDir.toString, "-I", cDir.toString] #["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC"] ((← IO.getEnv "LEAN_CC").getD "cc")
 
-target lean_ui_sidebar_o pkg : FilePath := do
-  let oFile := pkg.buildDir / "c" / "lean_ui_sidebar.o"
-  let srcJob ← inputTextFile <| pkg.dir / "c" / "lean_ui_sidebar.c"
-  let leanIncludeDir ← getLeanIncludeDir
-  let cDir := pkg.dir / "c"
-  buildO oFile srcJob #["-I", leanIncludeDir.toString, "-I", cDir.toString] #["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC"] ((← IO.getEnv "LEAN_CC").getD "cc")
-
 target lean_ui_webview_o pkg : FilePath := do
   let oFile := pkg.buildDir / "c" / "lean_ui_webview.o"
   let srcJob ← inputTextFile <| pkg.dir / "c" / "lean_ui_webview.c"
@@ -87,11 +80,10 @@ extern_lib liblean_ui_c pkg := do
   let txO ← lean_ui_text_o.fetch
   let vkO ← lean_ui_vulkan_o.fetch
   let vkBridgeO ← lean_ui_vk_bridge_o.fetch
-  let sidebarO ← lean_ui_sidebar_o.fetch
   let webviewO ← lean_ui_webview_o.fetch
   let webviewIpcO ← lean_ui_webview_ipc_o.fetch
   let webviewSpawnO ← lean_ui_webview_spawn_o.fetch
-  buildStaticLib (pkg.staticLibDir / nameToStaticLib "lean_ui_c") #[wlO, txO, vkO, vkBridgeO, sidebarO, webviewO, webviewIpcO, webviewSpawnO]
+  buildStaticLib (pkg.staticLibDir / nameToStaticLib "lean_ui_c") #[wlO, txO, vkO, vkBridgeO, webviewO, webviewIpcO, webviewSpawnO]
 
 lean_exe «orb-desktop-native» where
   root := `OrbDesktop.Main

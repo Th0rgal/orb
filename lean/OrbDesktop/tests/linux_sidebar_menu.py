@@ -1,13 +1,12 @@
 """Drive the same mission-menu fixture in a packaged Linux client using real pointer input.
 
-Run live_writes.py --sidebar-menu with webkit, hybrid or leanui. OCR reads the
-private compositor's pixels so the check also exercises the actual menu layout.
+Run live_writes.py --sidebar-menu with wpe (--leanui-wpe) or leanui (--leanui).
+OCR reads the private compositor's pixels so the check also exercises the actual menu layout.
 """
 import contextlib
 import json
 import os
 from pathlib import Path
-import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -19,6 +18,8 @@ from wayland_ocr import read_words
 
 
 def exercise(root, tmp, api, graphical, click, process, wait, stack, client_kind):
+    if client_kind not in ('wpe', 'leanui'):
+        raise ValueError(f"unsupported client_kind {client_kind!r}; expected 'wpe' or 'leanui'")
     fixture = json.loads((root / 'shared/orb-spec/fixtures/linux-mission-menu.json').read_text())
     for project in [fixture['project'], fixture['destination']]:
         api('/api/projects', project)
@@ -30,24 +31,34 @@ def exercise(root, tmp, api, graphical, click, process, wait, stack, client_kind
         return api('/api/control/missions/' + mid)['status']
     package = os.environ.get('ORB_PACKAGED_TEST_BINARY')
     if package:
-        flag = {'webkit': '--webkit', 'hybrid': '--leanui-hybrid', 'leanui': '--leanui'}[client_kind]
+        flag = {'wpe': '--leanui-wpe', 'leanui': '--leanui'}[client_kind]
         cmd = [str(Path(package).resolve(strict=True)), flag]
     else:
-        if client_kind == 'hybrid':
-            raise ValueError('hybrid requires ORB_PACKAGED_TEST_BINARY pointing to the package launcher')
-        variable = 'ORB_LEANUI_TEST_BINARY' if client_kind == 'leanui' else 'ORB_WEBKIT_TEST_BINARY'
-        binary = Path(os.environ[variable])
+        env_var = 'ORB_WPE_TEST_BINARY' if client_kind == 'wpe' else 'ORB_LEANUI_TEST_BINARY'
+        raw_bin = os.environ.get(env_var) or os.environ['ORB_LEANUI_TEST_BINARY']
+        binary = Path(raw_bin)
         cmd = [str(binary.resolve(strict=True))]
-        if client_kind == 'leanui' and binary.name in ('orb', 'orb-desktop'):
+        if client_kind == 'wpe':
+            if binary.name != 'orb-desktop-wpe':
+                cmd.append('--leanui-wpe')
+        elif binary.name in ('orb', 'orb-desktop'):
             cmd.append('--leanui')
     home = tmp / 'home'
     graphical.update(HOME=str(home), XDG_DATA_HOME=str(home/'data'), XDG_CONFIG_HOME=str(home/'config'),
-                     XDG_CACHE_HOME=str(home/'cache'), GDK_BACKEND='wayland')
+                     XDG_CACHE_HOME=str(home/'cache'))
+    if client_kind == 'wpe' and not package:
+        if not graphical.get('ORB_UI_ROOT') and not graphical.get('ORB_DIST_DIR'):
+            graphical['ORB_UI_ROOT'] = str(root / 'orb/dist')
+        if not graphical.get('ORB_LOCALD_BIN'):
+            for cand in (root / 'target/debug/orb-locald', root / 'build/orb-locald'):
+                if cand.is_file():
+                    graphical['ORB_LOCALD_BIN'] = str(cand)
+                    break
     client = stack.enter_context(contextlib.ExitStack())
     def launch():
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0))
-            env = dict(graphical, ORB_LOCALD_PORT=str(sock.getsockname()[1]))
+        env = dict(graphical)
+        env.pop('ORB_LOCALD_PORT', None)
+        env.pop('ORB_LOCALD_TOKEN', None)
         client.enter_context(process(cmd, env, tmp))
     config_path = tmp / 'connection.json'
     config = json.loads(config_path.read_text())
@@ -88,7 +99,13 @@ def exercise(root, tmp, api, graphical, click, process, wait, stack, client_kind
                 except TimeoutError:
                     return False
         wait('visible open mission in project', reveal)
+    def expected_actions(actions):
+        if client_kind != 'wpe':
+            return actions
+        arch = 'restore' if 'restore' in actions else 'archive'
+        return ['rename', 'move', 'settings', 'copy-id', arch]
     def action_menu(expected, choose, target_region=sidebar, target=None):
+        ordered = expected_actions(expected)
         x, y = see(target or fixture['contextMission'], target_region)
         def sidebar_pixels():
             # Raw 8-bit channels from a stable compositor frame, excluding the cursor.
@@ -99,11 +116,11 @@ def exercise(root, tmp, api, graphical, click, process, wait, stack, client_kind
         if client_kind == 'leanui':
             regions = [f'{x+20},{min(y,535)} 165x175']
         else:
-            # GTK clamps a pointer-anchored popover near either edge of the sidebar.
-            # Include its full width so the crop preserves the first letter of each action.
-            regions = [f'0,{min(y-8,510)} 320x185', f'0,{max(0,y-207)} 320x200']
+            # WpeShell clamps its 176px floating context menu inside the window bounds.
+            regions = [f'0,{min(y-8,480)} 320x220', f'0,{max(0,y-220)} 320x220']
         labels = {'rename':'rename', 'move':'move', 'archive':'archive', 'restore':'restore',
                   'copy-id':'copy', 'settings':'settings'}
+        max_dy = 72 if client_kind == 'wpe' else 54
         def actions_in(geo, contrast):
             visible = words(geo, contrast)
             first = next((i for i, (word, _, _) in enumerate(visible) if word == 'rename'), None)
@@ -111,13 +128,13 @@ def exercise(root, tmp, api, graphical, click, process, wait, stack, client_kind
                 return None
             hits = {}
             last_y = None
-            for action in expected:
+            for action in ordered:
                 match = next((i for i in range(first,len(visible)) if visible[i][0] == labels[action] or
                               (action == 'move' and visible[i][0] == 'moveto')), None)
                 if match is None:
                     return None
                 _, x, y = visible[match]
-                if last_y is not None and not 12 <= y - last_y <= 54:
+                if last_y is not None and not 12 <= y - last_y <= max_dy:
                     return None
                 hits[action] = (x, y)
                 last_y = y
@@ -131,7 +148,7 @@ def exercise(root, tmp, api, graphical, click, process, wait, stack, client_kind
                         return hits
             return None
         try:
-            hits = wait('ordered context actions ' + ', '.join(expected), rows)
+            hits = wait('ordered context actions ' + ', '.join(ordered), rows)
         except TimeoutError as error:
             raise AssertionError(f'{choose} for {target or fixture["contextMission"]} at {(x, y)}: {capture_failure()}') from error
         if choose == 'dismiss':
@@ -149,9 +166,6 @@ def exercise(root, tmp, api, graphical, click, process, wait, stack, client_kind
                 return sum(abs(current[i] - closed[i]) < abs(current[i] - opened[i])
                            for i in changed) >= .9 * len(changed)
             wait('context menu dismissed and underlying pixels restored', restored)
-        elif client_kind != 'leanui' and choose == 'rename':
-            # Rename receives focus when the GTK menu opens.
-            subprocess.run(['wtype', '-k', 'Return'], env=graphical, check=True)
         else:
             click(*hits[choose])
     if client_kind == "leanui":
@@ -170,7 +184,6 @@ def exercise(root, tmp, api, graphical, click, process, wait, stack, client_kind
     if client_kind == 'leanui':
         click(26, 20)
     else:
-        # The mission row has GTK focus. The app shortcut must still reach the page.
         toggle_sidebar()
     see(fixture['openMission'], '0,0 220x43')
     assert locate(fixture['contextMission'], sidebar) is None
@@ -184,14 +197,14 @@ def exercise(root, tmp, api, graphical, click, process, wait, stack, client_kind
         assert 0 < backdrop < 255, 'sidebar must transmit part of the compositor backdrop'
     action_menu(fixture['activeActions'], 'dismiss')
     see(fixture['openMission'], header)
-    if client_kind != 'leanui':
+    if client_kind == 'wpe':
         action_menu(fixture['activeActions'], 'rename')
         def rename_open():
-            tree = json.loads(subprocess.check_output(['swaymsg', '-t', 'get_tree'], env=graphical))
-            def includes_dialog(node):
-                return node.get('name') == 'Rename conversation' or any(
-                    includes_dialog(child) for child in node.get('nodes', []) + node.get('floating_nodes', []))
-            return includes_dialog(tree)
+            for contrast in ("normal", "binary", "local"):
+                visible = {word for word, _, _ in words('220,100 780x500', contrast)}
+                if {'rename', 'agent'} <= visible:
+                    return True
+            return False
         wait('rename dialog opened', rename_open)
         subprocess.run(['wtype', '-M', 'ctrl', '-k', 'a', '-m', 'ctrl', 'Draft'], env=graphical, check=True)
         subprocess.run(['wtype', '-k', 'Escape'], env=graphical, check=True)

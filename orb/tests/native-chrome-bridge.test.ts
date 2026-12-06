@@ -10,6 +10,8 @@ import {
   parseNativeDestination,
   type NativeChromeSyncSnapshot,
 } from "../src/nativeChromeBridge";
+import { mergeIncomingMission } from "../src/mission/MissionView";
+import { renameOptimistically, resetRenames, withRenamedTitles } from "../src/renames";
 import type { Mission, ProjectSummary } from "../src/api";
 
 function makeMission(overrides: Partial<Mission> = {}): Mission {
@@ -227,6 +229,84 @@ describe("nativeChromeBridge", () => {
     expect(fixed.status).toBe("running");
     expect(fixed.folder).toBe("lean");
     expect(untouched).toBe(other);
+  });
+
+  it("preserves an optimistic mission rename through withLiveExecution + withRenamedTitles when metadata_updated_at is tied or absent", async () => {
+    resetRenames();
+    let finishSave!: () => void;
+    const pendingSave = new Promise<void>(resolve => {
+      finishSave = resolve;
+    });
+    try {
+      const rawLiveRow = makeMission({
+        id: "m-1",
+        title: "Old Title",
+        status: "running",
+        metadata_updated_at: "2026-11-11T10:00:00Z",
+      });
+      const rawProjRow = makeMission({
+        id: "m-1",
+        title: "Old Title",
+        status: "interrupted",
+        folder: "lean",
+        metadata_updated_at: "2026-11-11T10:00:00Z",
+      });
+      const unstampedRow = makeMission({
+        id: "m-2",
+        title: "Unstamped Old",
+        status: "completed",
+      });
+
+      const op1 = renameOptimistically("mission", "m-1", "Renamed Live Mission", "Old Title", () => pendingSave);
+      const op2 = renameOptimistically("mission", "m-2", "Renamed Unstamped", "Unstamped Old", () => pendingSave);
+
+      const liveRows = withRenamedTitles("mission", [rawLiveRow, unstampedRow], m => m.id);
+      const liveMap = new Map(liveRows.map(m => [m.id, m]));
+      const projectProjected = withRenamedTitles("mission", withLiveExecution([rawProjRow, unstampedRow], liveMap), m => m.id);
+      const liveProjected = withRenamedTitles("mission", withLiveExecution(liveRows, liveMap), m => m.id);
+
+      expect(liveProjected.map(m => m.title)).toEqual(["Renamed Live Mission", "Renamed Unstamped"]);
+      expect(projectProjected.map(m => [m.title, m.status, m.folder])).toEqual([
+        ["Renamed Live Mission", "running", "lean"],
+        ["Renamed Unstamped", "completed", "desktop/perf"],
+      ]);
+
+      finishSave();
+      await Promise.all([op1, op2]);
+    } finally {
+      resetRenames();
+    }
+  });
+
+  it("propagates a newer stamped rename into MissionView and resists older getMission snapshots", () => {
+    const open = makeMission({
+      id: "m-1",
+      title: "Old Title",
+      metadata_updated_at: "2026-11-11T10:00:00Z",
+      updated_at: "2026-11-11T10:10:00Z",
+    });
+    // Initial row from sidebar has an older updated_at but a newer metadata_updated_at from rename.
+    const renamedInitial = makeMission({
+      id: "m-1",
+      title: "New Title",
+      metadata_updated_at: "2026-11-11T10:12:00Z",
+      updated_at: "2026-11-11T10:05:00Z",
+    });
+    const afterRename = mergeIncomingMission(open, renamedInitial);
+    expect(afterRename.title).toBe("New Title");
+    expect(afterRename.metadata_updated_at).toBe("2026-11-11T10:12:00Z");
+    expect(afterRename.updated_at).toBe("2026-11-11T10:10:00Z");
+
+    // A stale poll arriving with newer updated_at but older metadata_updated_at must not revert the title.
+    const stalePoll = makeMission({
+      id: "m-1",
+      title: "Old Title",
+      metadata_updated_at: "2026-11-11T10:00:00Z",
+      updated_at: "2026-11-11T10:15:00Z",
+    });
+    const afterStalePoll = mergeIncomingMission(afterRename, stalePoll);
+    expect(afterStalePoll.title).toBe("New Title");
+    expect(afterStalePoll.metadata_updated_at).toBe("2026-11-11T10:12:00Z");
   });
 
   it("resolves bulk and keyboard native targets before any single-mission lookup", () => {

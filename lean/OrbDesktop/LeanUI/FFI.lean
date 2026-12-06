@@ -164,9 +164,6 @@ opaque shape (face : USize) (size64 : UInt32) (text : @& String)
 opaque rasterize (face : USize) (size64 : UInt32) (glyph : UInt32)
     (subpx : UInt32) : IO ByteArray
 
-@[extern "lean_ui_sidebar_host"]
-opaque sidebarHost (path : @& String) (paint : @& (String → IO (String × ByteArray))) : IO UInt32
-
 @[extern "lean_ui_wv_backend_info"]
 opaque wvBackendInfo : IO String
 

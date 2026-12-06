@@ -17,7 +17,7 @@ export function useOverlayPosition(root: () => HTMLElement, options: {
       const point = options.point?.();
       const margin = !a && point ? 8 : 16, gap = 4;
       const requestedWidth = options.width?.();
-      const width = Math.min(window.innerWidth - margin * 2, requestedWidth === "anchor" ? a?.width ?? el.offsetWidth : requestedWidth ?? el.offsetWidth);
+      const width = Math.min(window.innerWidth - margin * 2, requestedWidth === "anchor" ? Math.max(a?.width ?? el.offsetWidth, 140) : requestedWidth ?? el.offsetWidth);
       el.style.width = `${width}px`;
       el.style.maxHeight = `${window.innerHeight - margin * 2}px`;
       const height = el.getBoundingClientRect().height;

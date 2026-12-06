@@ -89,7 +89,7 @@ const ApprovalTransferDialog = lazy(() => import("./ApprovalTransferDialog"));
 import { createProjectTree, missionFolder, missionIdFromTreeId, type Node, type RowData } from "./tree/TreeView";
 import { MachineBadge, missionMachine, missionCopyId, rowDetail, ROW_TIP_ID, launchedToggle as launchedToggleView, type RowTipContent } from "./tree/missionRow";
 import { FileSkeleton } from "./Skeleton";
-import { excludeBtwMissions, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, type Misses, type PlacementCommitItem, reconcileMissionList, resolvedParents, withHierarchy } from "./missionHierarchy";
+import { excludeBtwMissions, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, type Misses, type PlacementCommitItem, reconcileMissionList, resolvedParents, stickHierarchy, withHierarchy } from "./missionHierarchy";
 import { forkLeaders, missionParent, missionSubtree, missionTreeRows, archiveOnlyRows, isSupersededInTree, ARCHIVE_DAY_MS, ARCHIVE_WEEK_MS, filterArchivedMissionsByAge, expandMissionDescendants } from "./missionTree";
 
 export { isMissionDeleting } from "./tree/selection";
@@ -136,6 +136,7 @@ export function LiveProjectsSection(p: {
   projectActionRequests?: readonly { action: NativeProjectAction | "cut-missions" | "move-missions-picker" | "rename-mission"; slug: string; path?: string; arg?: string }[];
   onProjectActionRequestsHandled?: (count: number) => void;
   onPendingMissionRename?: (optimisticId: string, title: string) => void;
+  onMissionRenamed?: (id: string, title: string) => void;
   onArchiveStatus?: (rows: Mission[]) => void;
   onArchiveError?: (id: string, restore: boolean, message: string) => void;
   onArchiveSettled?: () => void;
@@ -1436,7 +1437,7 @@ export function LiveProjectsSection(p: {
     setRenameError(null);
     setRename({ slug, title });
   };
-  const beginMissionRename = (mission: Mission) => {
+  const beginMissionRename = (mission: { id: string; title?: string | null }) => {
     setMissionMenu(null);
     setForkTarget(null);
     const title = renamedTitle("mission", mission.id, mission.title) ?? "";
@@ -1458,8 +1459,13 @@ export function LiveProjectsSection(p: {
         p.onPendingMissionRename?.(target.missionId, title);
         return;
       }
+      if (title === target.title) return;
       void renameOptimistically("mission", target.missionId, title, target.title, () => renameMission(target.missionId, title))
-        .then(bumpProjects, swallow("projectFiles.renameMission", { mission: target.missionId }));
+        .then(() => {
+          stickHierarchy({ id: target.missionId, title, metadata_updated_at: new Date().toISOString() });
+          p.onMissionRenamed?.(target.missionId, title);
+          bumpProjects();
+        }, swallow("projectFiles.renameMission", { mission: target.missionId }));
     } else {
       void renameOptimistically("project", target.slug, title, target.title, () => updateProject({ slug: target.slug, title })).then(() => {
         setProjects(list => list.map(project => project.slug === target.slug ? {...project, title} : project));
@@ -1943,7 +1949,7 @@ export function LiveProjectsSection(p: {
           break;
         case "rename-mission": {
           const mid = (r.arg ?? "").replace(/^m:/, "").trim();
-          const m = allKnownMissions().find(x => x.id === mid);
+          const m = allKnownMissions().find(x => x.id === mid) ?? (mid ? { id: mid, title: r.path } : undefined);
           if (m) beginMissionRename(m);
           break;
         }

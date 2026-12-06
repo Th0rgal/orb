@@ -17,6 +17,7 @@ import {
 import { cloudAccounts, cloudAccountLabel, cloudAttachmentBlock, cloudLaunchSeeds, defaultCloudProvider, readCloudProvider, writeCloudProvider, type CloudLaunchSeed, cloudCanSend, cloudExecution, cloudNames, cloudPhase, launchCloud, safeCloudUrl, type CloudAccount, type CloudExecution, type CloudProvider, type CloudTurn } from './cloudAgentApi';
 import './cloudAgents.css';
 import { ProviderLogo } from './ProviderLogo';
+import { renamedTitle } from './renames';
 import { Composer, floatingDock } from './composer/Composer';
 import { Transcript } from './Transcript';
 import type { StreamItem } from './transcriptModel';
@@ -390,7 +391,7 @@ export function CloudConversation(p: { id: string; active?: boolean; launch?: Cl
       <Transcript sizeKey={`m:${p.id || 'launch'}`} items={items()} pending={launchPending() || (active() && !outgoing().length)} sending={outgoing().at(-1)?.id} working={launchPending() || active() || outgoing().length > 0} workingLabel={progress() ?? (launchPending() ? 'Working…' : 'Sending…')}/>
     </Show>
     <Show when={execution()}>{e => <>
-      <Show when={children().length}><div aria-label="Delegated missions"><For each={children()}>{child=><p><button class="na-drop-btn" onClick={()=>{setError('');void getMission(child.id).then(m=>p.onOpenMission?.(m)).catch(e=>setError(String(e)));}}>{child.title || child.id}</button> · {child.status}</p>}</For></div></Show>
+      <Show when={children().length}><div aria-label="Delegated missions"><For each={children()}>{child=><p><button class="na-drop-btn" onClick={()=>{setError('');void getMission(child.id).then(m=>p.onOpenMission?.(m)).catch(e=>setError(String(e)));}}>{renamedTitle('mission', child.id, child.title) || child.id}</button> · {child.status}</p>}</For></div></Show>
       <For each={e().turns}>{turn => <>
         <Show when={turn.detail && !working(turn)}><p class="cloud-note">{turn.detail}</p></Show>
         <For each={turn.branches}>{branch => <p>{branch.branch} <Show when={safeCloudUrl(branch.prUrl)}>{url => <a href={url()} target="_blank" rel="noopener noreferrer">View pull request</a>}</Show></p>}</For>

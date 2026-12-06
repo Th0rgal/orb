@@ -130,8 +130,23 @@ describe("tauri bridge", () => {
 });
 
 describe("recorder", () => {
-  it("explains permission and device failures", () => {
-    expect(describeMediaError({ name: "NotAllowedError" }).code).toBe("permission");
+  it("explains permission and device failures with platform-appropriate guidance", () => {
+    const prevPlatform = document.documentElement.dataset.platform;
+    try {
+      document.documentElement.dataset.platform = "macos";
+      const macErr = describeMediaError({ name: "NotAllowedError" });
+      expect(macErr.code).toBe("permission");
+      expect(macErr.message).toContain("System Settings → Privacy & Security → Microphone");
+
+      document.documentElement.dataset.platform = "linux";
+      const linuxErr = describeMediaError({ name: "NotAllowedError" });
+      expect(linuxErr.code).toBe("permission");
+      expect(linuxErr.message).toContain("PipeWire/PulseAudio");
+      expect(linuxErr.message).not.toContain("System Settings");
+    } finally {
+      if (prevPlatform === undefined) delete document.documentElement.dataset.platform;
+      else document.documentElement.dataset.platform = prevPlatform;
+    }
     expect(describeMediaError({ name: "NotFoundError" }).code).toBe("no_device");
     expect(describeMediaError({ name: "NotReadableError" }).code).toBe("busy");
     expect(describeMediaError(new Error("odd")).code).toBe("unsupported"); // jsdom has no mediaDevices

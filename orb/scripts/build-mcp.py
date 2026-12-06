@@ -18,7 +18,7 @@ mach = platform.machine().lower()
 suffix = ".exe" if "windows" in sys_name else ""
 source = target / f"sandboxed-mcp{suffix}"
 
-shell_dir = root / ("macos_shell" if sys_name == "darwin" else "linux_shell") / "build"
+shell_dir = root / ("macos_shell/build" if sys_name == "darwin" else "build")
 shell_dir.mkdir(parents=True, exist_ok=True)
 dest = shell_dir / f"sandboxed-mcp{suffix}"
 if source.resolve() != dest.resolve():

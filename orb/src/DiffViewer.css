@@ -17,7 +17,7 @@
   flex-wrap: wrap;
 }
 
-.diff-select {
+.diff-toolbar .diff-select {
   height: 26px;
   padding: 0 8px;
   border-radius: var(--radius-sm, 6px);
@@ -29,8 +29,9 @@
   box-shadow: none;
 }
 
-.diff-select:focus,
-.diff-select:focus-visible {
+.diff-toolbar .diff-select:focus,
+.diff-toolbar .diff-select:focus-visible,
+.diff-toolbar .diff-select:focus-within {
   border-color: var(--focus-border);
   outline: none;
   box-shadow: none;
