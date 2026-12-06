@@ -41,7 +41,7 @@ import { fullToolCall, heldAfterHistory, isMultiplexSyncActive, type StreamEvent
 import { localActivitiesToStreamItems } from "../workModel";
 import { Chapters } from "../Chapters";
 import { TurnRecap } from "../TurnRecap";
-import { Transcript, UserTurn, applyStreamEvent, applyStreamEvents, type StreamItem } from "../Transcript";
+import { Transcript, UserTurn, applyStreamEvent, applyStreamEvents, userMessageText, type StreamItem } from "../Transcript";
 import { cacheRemember } from "../pageCache";
 import { antigravityBaseModel, defaultEffortLabel, effortLabel, normalizeEffort, supportedEfforts } from "../effort";
 import {
@@ -833,7 +833,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     const el=scroller;
     if(!el||hasPendingSearchTarget(p.id))return;
     const ready=peekReadyTranscript(p.id);
-    const hasDeliveredUser=items().some(i=>i.kind==="user"&&!i.queued);
+    const hasDeliveredUser=items().some(i=>i.kind==="user"&&!i.queued&&userMessageText(i.text,i.source)!==null);
     const missingSpine=!hasDeliveredUser||(el.scrollHeight<=el.clientHeight&&ready?.spineComplete===false);
     const short=missingSpine&&el.scrollHeight<=el.clientHeight+800;
     if((force||short||(el.scrollTop<800&&el.scrollHeight>el.clientHeight))&&ready?.hasOlder)void loadOlder().then(()=>requestAnimationFrame(()=>older())).catch(e=>setError(String(e)));
@@ -1226,8 +1226,13 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     };
     const refreshLocal = () => reconcile().catch(console.error);
     refreshLocal();
+    let idleLocalSkips = 0;
     const stopPoll = pollWhileVisible(() => {
-      if (p.active === false && !localRunActive(id)) return Promise.resolve();
+      if (!localRunActive(id)) {
+        if (p.active === false || ++idleLocalSkips % 10 !== 0) return Promise.resolve();
+      } else {
+        idleLocalSkips = 0;
+      }
       return reconcile();
     }, 2000, "mission.localReconcile");
     window.addEventListener('orb:queue-wake',refreshLocal);

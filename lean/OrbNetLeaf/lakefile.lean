@@ -16,7 +16,7 @@ target orb_net_leaf_o pkg : FilePath := do
   let oFile := pkg.buildDir / "c" / "orb_net_leaf.o"
   let srcJob ← inputTextFile <| pkg.dir / "c" / "orb_net_leaf.c"
   let leanIncludeDir ← getLeanIncludeDir
-  buildO oFile srcJob #["-I", leanIncludeDir.toString] #["-std=gnu11", "-O3", "-fPIC", "-Wall", "-Wextra", "-Werror"] ((← IO.getEnv "LEAN_CC").getD "cc")
+  buildO oFile srcJob #["-I", leanIncludeDir.toString, "-I", (pkg.dir / "c").toString] #["-std=gnu11", "-O3", "-fPIC", "-Wall", "-Wextra", "-Werror"] ((← IO.getEnv "LEAN_CC").getD "cc")
 
 target orb_net_leaf_signature_o pkg : FilePath := do
   let oFile := pkg.buildDir / "c" / "orb_net_leaf_signature.o"
@@ -30,12 +30,19 @@ target orb_net_leaf_pty_o pkg : FilePath := do
   let leanIncludeDir ← getLeanIncludeDir
   buildO oFile srcJob #["-I", leanIncludeDir.toString] #["-std=gnu11", "-O3", "-fPIC", "-Wall", "-Wextra", "-Werror"] ((← IO.getEnv "LEAN_CC").getD "cc")
 
+target orb_net_leaf_wake_o pkg : FilePath := do
+  let oFile := pkg.buildDir / "c" / "orb_net_leaf_wake.o"
+  let srcJob ← inputTextFile <| pkg.dir / "c" / "orb_net_leaf_wake.c"
+  let leanIncludeDir ← getLeanIncludeDir
+  buildO oFile srcJob #["-I", leanIncludeDir.toString, "-I", (pkg.dir / "c").toString] #["-std=gnu11", "-O3", "-fPIC", "-Wall", "-Wextra", "-Werror"] ((← IO.getEnv "LEAN_CC").getD "cc")
+
 extern_lib liborb_net_leaf_shim pkg := do
   let shimO ← orb_net_leaf_o.fetch
   let signatureO ← orb_net_leaf_signature_o.fetch
   let ptyO ← orb_net_leaf_pty_o.fetch
+  let wakeO ← orb_net_leaf_wake_o.fetch
   let name := nameToStaticLib "orb_net_leaf_shim"
-  buildStaticLib (pkg.staticLibDir / name) #[shimO, signatureO, ptyO]
+  buildStaticLib (pkg.staticLibDir / name) #[shimO, signatureO, ptyO, wakeO]
 
 @[default_target]
 lean_lib «OrbNetLeaf» where

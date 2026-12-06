@@ -1194,7 +1194,7 @@ export function LiveProjectsSection(p: {
           loadedWindows.add(slug);
           publishInitialWindows();
         }
-        if (opts?.transcripts === false) return;
+        if (opts?.transcripts === false || p.headless) return;
         const deleting = deletingIds();
         for (const id of selectLivePrefetchIds(merged.filter(m => !deleting.has(m.id)), isLive)) prefetchTranscript(id);
       })

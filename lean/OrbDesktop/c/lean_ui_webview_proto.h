@@ -12,8 +12,8 @@
 
 #define ORB_WV_PROTO_VERSION 3u
 #define ORB_WV_MAX_PLANES 4
-#define ORB_WV_MAX_HELD 4 /* DMA-BUF frames LeanUI may hold at once */
-#define ORB_WV_MAX_PACKET (4u << 20)
+#define ORB_WV_MAX_HELD 3 /* DMA-BUF frames LeanUI may hold at once */
+#define ORB_WV_MAX_PACKET (1u << 20)
 
 enum {
     /* LeanUI -> host */

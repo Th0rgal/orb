@@ -64,6 +64,19 @@ private opaque rawTlsRead
 private opaque rawTlsClose
     (sess : @& TlsSession) : IO Unit
 
+@[extern "orb_net_leaf_wake_open"]
+private opaque rawWakeOpen : IO UInt64
+
+@[extern "orb_net_leaf_wake_signal"]
+private opaque rawWakeSignal (wfd : UInt32) : IO Unit
+
+@[extern "orb_net_leaf_wake_close"]
+private opaque rawWakeClose (rfd wfd : UInt32) : IO Unit
+
+@[extern "orb_net_leaf_tls_wait"]
+private opaque rawTlsWait
+    (sess : @& TlsSession) (wakeRfd timeoutMs : UInt32) : IO UInt8
+
 @[extern "orb_net_leaf_udp_roundtrip"]
 private opaque rawUdpRoundtrip
     (host : @& String) (port : UInt16)
@@ -99,6 +112,25 @@ def createExclFile0600 (path : System.FilePath) : IO (Except String Unit) := do
 /-- Close a live `TlsSession` deterministically (idempotent and mutex-safe across `Task`s). -/
 def closeTlsSession (sess : TlsSession) : IO Unit :=
   rawTlsClose sess
+
+/-- Open a nonblocking CLOEXEC `(readFd, writeFd)` wakeup pipe for `waitTlsSessionOrWake`. -/
+def openTlsWakePipe : IO (Option (UInt32 × UInt32)) := do
+  let packed ← rawWakeOpen
+  if packed == 0xFFFFFFFFFFFFFFFF then return none
+  return some ((packed >>> 32).toUInt32, (packed &&& 0xFFFFFFFF).toUInt32)
+
+/-- Signal a nonblocking wakeup pipe (`writeFd`), waking `waitTlsSessionOrWake` immediately. -/
+def signalTlsWakePipe (wfd : UInt32) : IO Unit :=
+  rawWakeSignal wfd
+
+/-- Close both ends of a wakeup pipe opened by `openTlsWakePipe`. -/
+def closeTlsWakePipe (rfd wfd : UInt32) : IO Unit :=
+  rawWakeClose rfd wfd
+
+/-- Wait up to `timeoutMs` for `sess` readability/EOF/buffered records (`1`), `wakeRfd` signal (`2`),
+    timeout (`0`), or closed session (`3`) without allocating read buffers or holding `s->mu`. -/
+def waitTlsSessionOrWake (sess : TlsSession) (wakeRfd : UInt32) (timeoutMs : UInt32) : IO UInt8 :=
+  rawTlsWait sess wakeRfd timeoutMs
 
 /-- Write all bytes of `buf` onto a live `TlsSession` (mutex-synchronized). -/
 def writeTlsSessionAll (sess : TlsSession) (buf : ByteArray) : IO Bool := do

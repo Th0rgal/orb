@@ -513,7 +513,7 @@ export function RemoteQueue(p: {
         const attached = () => r().attached || messagePresentation(r().content).attached;
         const inert = () => !!r().sending;
         return <li class="queue-row" classList={{editing:p.editing===r().id,sending:!!r().sending,failed:!!r().queue_error||!!p.terminal}}>
-          <div class="queue-line">
+          <div class="queue-line" onDblClick={()=>{if(p.onEdit&&!inert()&&!working()&&!p.editing&&cancelling()!==r().id)p.onEdit({id:r().id,text:text(),remote:true});}}>
             <div class="queue-text" title={text()}><span>{text()}</span><Show when={attached()}><small class="user-context">Attached context</small></Show></div>
             <span class="queue-trailing">
               <span class="queue-sending" classList={{visible:!!r().sending}} role={r().sending ? "status" : undefined}><Show when={r().sending}><span class="sr-only">Sending…</span></Show></span>

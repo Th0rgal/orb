@@ -13,7 +13,7 @@ import { notifyExternalStorageChange } from "./storage";
 import { getThemePref, setThemePref } from "./theme";
 import { reloadVoiceLanguage } from "./voice";
 
-const POLL_VISIBLE_MS = 1_200;
+const POLL_VISIBLE_MS = 15_000;
 const INIT_RETRY_MS = 1_200;
 const FLUSH_DEBOUNCE_MS = 35;
 const MIGRATED_KEY = "orb.desktopPrefsMigrated.v1";
@@ -345,23 +345,32 @@ function ensureRuntimeWiring(): void {
   }
   if (!cleanupWindowListeners && typeof window !== "undefined" && typeof document !== "undefined") {
     const onFocus = () => { void pullDesktopPrefs(true); };
+    const onNativeFocus = (ev: Event) => {
+      if ((ev as CustomEvent).detail) void pullDesktopPrefs(true);
+      else void flushDesktopPrefs();
+    };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") void flushDesktopPrefs();
       else void pullDesktopPrefs(true);
     };
     const onPageHide = () => { void flushDesktopPrefs(); };
     window.addEventListener("focus", onFocus);
+    window.addEventListener("orb:window-focus", onNativeFocus);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pagehide", onPageHide);
     cleanupWindowListeners = () => {
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("orb:window-focus", onNativeFocus);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", onPageHide);
     };
   }
   if (pollTimer === null && typeof window !== "undefined") {
     pollTimer = setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (
+        typeof document !== "undefined" &&
+        (document.visibilityState === "hidden" || document.documentElement?.dataset?.windowFocused === "false")
+      ) return;
       void pullDesktopPrefs(true);
     }, POLL_VISIBLE_MS);
   }

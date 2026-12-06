@@ -792,4 +792,54 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     ]);
     clearConnection({ persist: false });
   });
+
+  it("preserves intermediate human prompts across SQLite tail-slicing (spine_raw) and backfills missing spine when tail only has wakeups or last goal", async () => {
+    setConnection("http://spine-tail.test", "jwt-spine-tail");
+    (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "ui_cache_get_tail") {
+          return {
+            saved_at: 9999,
+            total_events: 500,
+            start_idx: 380,
+            head_raw: JSON.stringify({
+              fromLog: true,
+              cursor: 16852,
+              before: 16653,
+              hasOlder: true,
+              spineComplete: false,
+            }),
+            spine_raw: [
+              JSON.stringify({ type: "user_message", sequence: 10147, eventId: "u-1", data: { id: "u-1", content: "Donne moi le lien final" } }),
+              JSON.stringify({ type: "assistant_message", sequence: 10190, data: { content: "Voici le lien", success: true } }),
+              JSON.stringify({ type: "user_message", sequence: 13140, eventId: "u-2", data: { id: "u-2", content: "/goal Please keep improving" } }),
+              JSON.stringify({ type: "assistant_message", sequence: 14266, data: { content: "Improved arm detection", success: true } }),
+              JSON.stringify({ type: "user_message", sequence: 16354, eventId: "u-3", data: { id: "u-3", content: "please keep going till 3pm" } }),
+            ],
+            events_raw: [
+              JSON.stringify({ type: "user_message", sequence: 16800, data: { source: "wakeup", content: "Child mission `Quorum R4` has settled." } }),
+              JSON.stringify({ type: "tool_call", sequence: 16852, data: { tool_call_id: "tc-1", name: "Bash", args: { command: "ls" } } }),
+            ],
+          };
+        }
+        return null;
+      },
+    };
+    try {
+      const hydrated = await hydrateTranscriptFromDisk("641f4a08-0a7c-44a8-944c-c344965b06ae");
+      expect(hydrated?.diskStartIdx).toBe(380);
+      expect(hydrated?.diskSpineHydrated).toBe(true);
+      const userTexts = (hydrated?.items ?? [])
+        .filter((i) => i.kind === "user" && i.source !== "wakeup")
+        .map((i) => (i.kind === "user" ? i.text : ""));
+      expect(userTexts).toEqual([
+        "Donne moi le lien final",
+        "/goal Please keep improving",
+        "please keep going till 3pm",
+      ]);
+    } finally {
+      delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+      clearConnection({ persist: false });
+    }
+  });
 });

@@ -17,7 +17,7 @@ import {
   withMovedMissions,
 } from "./moves";
 import { applyServerPlacementEvent, moveMissions, planMissionMoves } from "./missionMove";
-import { MissionBoardSection } from "./MissionBoard";
+const MissionBoardSection = lazy(() => import("./MissionBoard").then(m => ({ default: m.MissionBoardSection })));
 import { MissionLookupContext } from "./orchestrationModel";
 import { pendingArchives, pendingArchiveStatus, withArchiveStatuses } from "./archiveState";
 import { renamedTitle, renameOptimistically, renameVersion, withRenamedTitles } from "./renames";
@@ -726,7 +726,7 @@ export default function App() {
           pendingMissionInteraction,
           currentMissionId(),
           cfg,
-        ).slice(0, 10);
+        ).slice(0, 3);
         topUnread.forEach((item, idx) => {
           const readyTx = peekReadyTranscript(item.id);
           if (readyTx) {
@@ -2659,7 +2659,7 @@ export default function App() {
           return (
             <div class="mission-slot" data-slot-key={slot.slotKey} hidden={!isActive()}>
               <SlotActiveContext.Provider value={isActive}>
-                <Show when={isActive() && slot.missionId()}><MissionBoardSection chrome id={slot.missionId()} project={findKnownMission(slot.missionId())?.project} missionHint={projectMissionHint()} /></Show>
+                <Show when={isActive() && slot.missionId()}><Suspense><MissionBoardSection chrome id={slot.missionId()} project={findKnownMission(slot.missionId())?.project} missionHint={projectMissionHint()} /></Suspense></Show>
                 <Show
                   when={slot.kind === "launch"}
                   fallback={

@@ -24,7 +24,9 @@ import {
   archiveMission,
   cancelMission,
   connectionVersion,
+  forkMission,
   isClientPlacement,
+  isMissionParticipant,
   isConnected,
   reopenMission,
   sendMissionMessage,
@@ -1639,7 +1641,29 @@ export function InboxPage(p: {
                           p.onOpenMission(mid);
                         }}
                       >
-                        <Transcript items={peekStream().items} />
+                        <Transcript
+                          items={peekStream().items}
+                          onSend={(() => {
+                            const m = stableMission();
+                            if (!m?.id || !m.backend || isMissionParticipant(m)) return undefined;
+                            return async (text: string, messageId?: string) => {
+                              if (!messageId) return false;
+                              const next = await forkMission(m.id, {
+                                backend: m.backend!,
+                                model_override: m.model_override ?? "",
+                                model_effort: m.model_effort ?? "",
+                                service_tier: m.backend === "codex" ? m.service_tier : undefined,
+                                idempotency_key: `edit:${m.id}:${messageId}:${crypto.randomUUID()}`,
+                                replace_message_id: messageId,
+                                replacement: text,
+                              });
+                              markItemAndChildrenRead(currentItem());
+                              p.onMissionUpdated?.(next);
+                              p.onOpenMission(next.id);
+                              return true;
+                            };
+                          })()}
+                        />
                       </MissionFileScope>
                     </div>
                   </div>

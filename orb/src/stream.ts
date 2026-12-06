@@ -274,7 +274,7 @@ export async function getMissionOpenBundle(
   if (opts?.since !== undefined) params.set("since_seq", String(opts.since));
   if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
   params.set("max_payload", String(opts?.maxPayload ?? MAX_EVENT_PAYLOAD));
-  params.set("spine_limit", String(opts?.spineLimit ?? 80));
+  params.set("spine_limit", String(opts?.spineLimit ?? 400));
   const qs = params.toString();
   try {
     const bundle = await api<Record<string, unknown>>(
@@ -367,8 +367,10 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       return d({ content: ev.content, at: ev.timestamp });
     case "thinking":
       return d({ content: ev.content, done: ev.metadata?.done === true });
-    case "user_message":
-      return d({ id: ev.event_id ?? undefined, content: ev.content, queued: ev.metadata?.queued === true, source: ev.metadata?.source, messages: ev.metadata?.messages, at: ev.timestamp });
+    case "user_message": {
+      const metaId = typeof ev.metadata?.id === "string" && ev.metadata.id ? ev.metadata.id : undefined;
+      return d({ id: ev.event_id ?? metaId, content: ev.content, queued: ev.metadata?.queued === true, source: ev.metadata?.source, messages: ev.metadata?.messages, at: ev.timestamp });
+    }
     case "assistant_message":
     case "assistant_message_canonical":
       // Exact generated remote-job status rows, not ordinary assistant prose.

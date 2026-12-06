@@ -115,10 +115,17 @@ export const SOFTWARE_STARTUP_DELAY_MS=8000;
 export function monitorSoftware(startupDelayMs=SOFTWARE_STARTUP_DELAY_MS){
  enterScope();
  let last=0;let lastScope='';
- const tick=()=>{const key=cacheKey();if(key!==lastScope){lastScope=key;last=0;}
- const pending=machines().some(m=>m.inventory?.jobs.some(j=>['queued','installing'].includes(j.state)));
- if(Date.now()-last>(pending?10000:900000)){last=Date.now();void refreshSoftware();}};
+ const tick=()=>{
+  const key=cacheKey();if(key!==lastScope){lastScope=key;last=0;}
+  const pending=machines().some(m=>m.inventory?.jobs.some(j=>['queued','installing'].includes(j.state)));
+  const unfocused=typeof document!=='undefined'&&document.documentElement?.dataset?.windowFocused==='false';
+  if(unfocused&&!pending)return;
+  if(Date.now()-last>(pending?10000:900000)){last=Date.now();void refreshSoftware();}
+ };
+ const onNativeFocus=(ev:Event)=>{if((ev as CustomEvent).detail)tick();};
  const initTimer=startupDelayMs<=0?(tick(),undefined):setTimeout(tick,startupDelayMs);
- const timer=setInterval(tick,10000);window.addEventListener('focus',tick);
- return ()=>{if(initTimer!==undefined)clearTimeout(initTimer);clearInterval(timer);window.removeEventListener('focus',tick);};
+ const timer=setInterval(tick,30000);
+ window.addEventListener('focus',tick);
+ window.addEventListener('orb:window-focus',onNativeFocus);
+ return ()=>{if(initTimer!==undefined)clearTimeout(initTimer);clearInterval(timer);window.removeEventListener('focus',tick);window.removeEventListener('orb:window-focus',onNativeFocus);};
 }

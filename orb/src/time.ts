@@ -38,14 +38,25 @@ type Clock = { now: Accessor<number>; set: (value: number) => void; users: numbe
 const clocks = new Map<number, Clock>();
 let visibilityBound = false;
 
+function isClockPaused() {
+  return typeof document !== "undefined" &&
+    (document.hidden || document.documentElement?.dataset?.windowFocused === "false");
+}
+
+function wakeClocks() {
+  if (isClockPaused()) return;
+  const t = Date.now();
+  for (const c of clocks.values()) if (c.users > 0) c.set(t);
+}
+
 function bindClockVisibility() {
   if (visibilityBound || typeof document === "undefined") return;
   visibilityBound = true;
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) return;
-    const t = Date.now();
-    for (const c of clocks.values()) if (c.users > 0) c.set(t);
-  });
+  document.addEventListener("visibilitychange", wakeClocks);
+  if (typeof window !== "undefined") {
+    window.addEventListener("focus", wakeClocks);
+    window.addEventListener("orb:window-focus", wakeClocks);
+  }
 }
 
 /**
@@ -64,7 +75,7 @@ export function useNow(resolutionMs: number): Accessor<number> {
   const c = clock;
   c.set(Date.now());
   if (c.users++ === 0) c.timer = setInterval(() => {
-    if (typeof document !== "undefined" && document.hidden) return;
+    if (isClockPaused()) return;
     c.set(Date.now());
   }, resolutionMs);
   if (getOwner()) onCleanup(() => {

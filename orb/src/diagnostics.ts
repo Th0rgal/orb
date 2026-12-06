@@ -7,8 +7,11 @@ import { nativeInvoke, nativeWindow } from "./native";
 type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 type Entry = { at: string; kind: string } & Record<string, unknown>;
 
-const STALL_MS = 250, HIDDEN_STALL_MS = 2500, BEAT_MS = 500, FLUSH_MS = 5000, SUMMARY_MS = 30_000, SLOW_REQUEST_MS = 2000, SLOW_WORK_MS = 50;
+const STALL_MS = 250, HIDDEN_STALL_MS = 2500, BEAT_MS = 1000, FLUSH_MS = 10_000, SUMMARY_MS = 60_000, SLOW_REQUEST_MS = 2000, SLOW_WORK_MS = 50;
 const KEPT = 500;
+const isBackgrounded = () =>
+  typeof document !== "undefined" &&
+  (document.hidden || document.documentElement?.dataset?.windowFocused === "false");
 
 const pending: Entry[] = [];
 const recent: Entry[] = [];
@@ -90,17 +93,18 @@ async function checkWindow(): Promise<void> {
 let lastMismatch = "", recheck: ReturnType<typeof setTimeout> | undefined;
 
 function summary(): void {
+  if (isBackgrounded() && stalls.count === 0 && requests.count === 0 && work.size === 0 && streams.size === 0) return;
   const busiest = [...work].sort((a, b) => b[1].ms - a[1].ms).slice(0, 8).map(([name, row]) => ({ name, calls: row.calls, ms: round(row.ms), worst: round(row.worst) }));
   const live = [...streams].map(([stream, row]) => ({ stream, ...row }));
   note("summary", {
     seconds: SUMMARY_MS / 1000,
-    hidden: document.hidden,
+    hidden: isBackgrounded(),
     stalls: { count: stalls.count, ms: round(stalls.ms), worst: round(stalls.worst) },
     requests: { count: requests.count, failed: requests.failed, ms: round(requests.ms), worst: round(requests.worst), worstPath: requests.worstPath.slice(0, 160) },
     routes: [...routes].sort((a, b) => b[1].count - a[1].count).slice(0, 10).map(([route, row]) => ({ route, count: row.count, ms: round(row.ms) })),
     streams: live,
     work: busiest,
-    nodes: document.getElementsByTagName("*").length,
+    nodes: isBackgrounded() ? 0 : document.getElementsByTagName("*").length,
   });
   work.clear(); streams.clear(); routes.clear();
   stalls = { count: 0, ms: 0, worst: 0 };
@@ -108,10 +112,10 @@ function summary(): void {
 }
 
 async function flush(): Promise<void> {
+  if (pending.length === 0) return;
   const send = invoke();
-  // The call doubles as the sign of life the native side waits for.
   const lines = pending.splice(0).map(entry => JSON.stringify(entry));
-  if (!send) return;
+  if (!send || lines.length === 0) return;
   try { await send("diagnostics_append", { lines }); } catch { /* an older native build has no log */ }
 }
 
@@ -125,31 +129,39 @@ export function startDiagnostics(): void {
   setInterval(() => {
     const now = performance.now(), late = now - expected;
     expected = now + BEAT_MS;
-    // A hidden page has its timers slowed to about one per second, and the
-    // first beat after it shows again is late for that reason.
-    if (late < (document.hidden || now - shownAt < 1500 ? HIDDEN_STALL_MS : STALL_MS)) return;
+    if (isBackgrounded()) return;
+    // A hidden/unfocused page has its timers slowed, and the first beat after it
+    // shows again is late for that reason.
+    if (late < (now - shownAt < 1500 ? HIDDEN_STALL_MS : STALL_MS)) return;
     stalls.count++; stalls.ms += late; stalls.worst = Math.max(stalls.worst, late);
     note("stall", { ms: round(late), hidden: document.hidden });
     if (late >= 1000) void flush();
   }, BEAT_MS);
 
   // A frame that takes long to arrive while the thread is free points at
-  // painting rather than at scripts.
+  // painting rather than at scripts. Skip completely while unfocused so WebKit
+  // never schedules synthetic 60 Hz display ticks or DMA-BUF exports in background.
   setInterval(() => {
-    if (document.hidden) return;
+    if (isBackgrounded()) return;
     const asked = performance.now();
     requestAnimationFrame(() => {
       const waited = performance.now() - asked;
       if (waited >= STALL_MS) note("slow-frame", { ms: round(waited) });
     });
-  }, 2000);
+  }, 5000);
 
   setInterval(summary, SUMMARY_MS);
   setInterval(() => void flush(), FLUSH_MS);
-  setInterval(() => void checkWindow(), 10_000);
+  setInterval(() => { if (!isBackgrounded()) void checkWindow(); }, 60_000);
   let resized: ReturnType<typeof setTimeout> | undefined;
   window.addEventListener("resize", () => { clearTimeout(resized); resized = setTimeout(() => void checkWindow(), 1000); });
   window.addEventListener("error", event => note("error", { message: String(event.message).slice(0, 300), source: `${event.filename}:${event.lineno}` }));
   window.addEventListener("unhandledrejection", event => note("rejection", { message: String(event.reason).slice(0, 300) }));
-  document.addEventListener("visibilitychange", () => { shownAt = performance.now(); note("visibility", { hidden: document.hidden }); });
+  window.addEventListener("orb:window-focus", (ev) => {
+    if ((ev as CustomEvent).detail) {
+      shownAt = performance.now();
+      expected = shownAt + BEAT_MS;
+    }
+  });
+  document.addEventListener("visibilitychange", () => { shownAt = performance.now(); expected = shownAt + BEAT_MS; note("visibility", { hidden: document.hidden }); });
 }

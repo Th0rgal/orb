@@ -171,12 +171,23 @@ void orb_view_post(const char *message) {
                                                    g_variant_dict_end(&args), NULL, NULL, NULL, NULL, NULL);
 }
 
+static void sync_window_focus_js(WebKitWebView *web) {
+    if (!web) return;
+    webkit_web_view_evaluate_javascript(web,
+        orb_host.focused
+            ? "document.documentElement&&(document.documentElement.dataset.windowFocused='true')"
+            : "document.documentElement&&(document.documentElement.dataset.windowFocused='false');window.dispatchEvent(new CustomEvent('orb:window-focus',{detail:false}))",
+        -1, NULL, NULL, NULL, NULL, NULL);
+}
+
 static void on_load(WebKitWebView *web, WebKitLoadEvent ev, gpointer data) {
-    (void)web; (void)data;
+    (void)data;
     if (ev == WEBKIT_LOAD_STARTED || ev == WEBKIT_LOAD_COMMITTED) orb_view_apply_zoom();
+    if (ev == WEBKIT_LOAD_COMMITTED) sync_window_focus_js(web);
     send_u32(ORB_WV_LOAD_STATE, (uint32_t)ev);
     if (ev == WEBKIT_LOAD_FINISHED) {
         orb_view_apply_zoom();
+        sync_window_focus_js(web);
         static const char loaded[] = "{\"command\":\"__leanui_loaded\"}";
         orb_host_send(ORB_WV_MESSAGE, loaded, sizeof loaded - 1, NULL, 0, NULL, 0);
     }
@@ -257,6 +268,11 @@ int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120) {
     klass->set_cursor_from_name = set_cursor_from_name;
     WPEDisplay *display = wpe_display_headless_new();
     wpe_display_set_available_input_devices(display, WPE_AVAILABLE_INPUT_DEVICE_MOUSE | WPE_AVAILABLE_INPUT_DEVICE_KEYBOARD);
+    WPESettings *wpe_s = wpe_display_get_settings(display);
+    if (wpe_s) {
+        wpe_settings_set_uint32(wpe_s, WPE_SETTING_DOUBLE_CLICK_TIME, 500, WPE_SETTINGS_SOURCE_PLATFORM, NULL);
+        wpe_settings_set_uint32(wpe_s, WPE_SETTING_DOUBLE_CLICK_DISTANCE, 12, WPE_SETTINGS_SOURCE_PLATFORM, NULL);
+    }
     orb_theme_init(display);
     orb_clipboard_init(display);
     WebKitUserContentManager *ucm = webkit_user_content_manager_new();
@@ -279,6 +295,7 @@ int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120) {
     g_signal_connect(orb_host.web, "web-process-terminated", G_CALLBACK(on_crash), NULL);
     g_signal_connect(orb_host.web, "context-menu", G_CALLBACK(on_context_menu), NULL);
     orb_view_resize(width, height, scale120);
+    orb_host.focused = 1;
     WPEToplevel *top = wpe_view_get_toplevel(orb_host.view);
     if (top) wpe_toplevel_state_changed(top, WPE_TOPLEVEL_STATE_ACTIVE);
     wpe_view_focus_in(orb_host.view);

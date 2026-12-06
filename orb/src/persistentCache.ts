@@ -351,7 +351,7 @@ export async function loadPersistedTranscriptTail<TSnap extends { stream?: unkno
   scope: string,
   missionId: string,
   tailLimit = DEFAULT_TRANSCRIPT_TAIL_EVENTS,
-): Promise<{ snapshot: TSnap; startIdx: number; totalEvents: number } | null> {
+): Promise<{ snapshot: TSnap; startIdx: number; totalEvents: number; spineEvents?: unknown[] } | null> {
   if (!scope || !missionId) return null;
   const id = transcriptRecordKey(scope, missionId);
   const memHit = memTranscripts.get(id);
@@ -370,6 +370,7 @@ export async function loadPersistedTranscriptTail<TSnap extends { stream?: unkno
         start_idx?: number;
         head_raw?: string;
         events_raw?: string[];
+        spine_raw?: string[];
         legacy_raw?: string;
       } | null>("ui_cache_get_tail", {
         scope,
@@ -393,6 +394,12 @@ export async function loadPersistedTranscriptTail<TSnap extends { stream?: unkno
           for (const rawEv of res.events_raw) {
             if (typeof rawEv === "string" && rawEv) events.push(JSON.parse(rawEv));
           }
+          const spineEvents: unknown[] = [];
+          if (Array.isArray(res.spine_raw)) {
+            for (const rawSp of res.spine_raw) {
+              if (typeof rawSp === "string" && rawSp) spineEvents.push(JSON.parse(rawSp));
+            }
+          }
           const startIdx = typeof res.start_idx === "number" ? res.start_idx : 0;
           const totalEvents = typeof res.total_events === "number" ? res.total_events : events.length;
           const snapshot = {
@@ -410,7 +417,7 @@ export async function loadPersistedTranscriptTail<TSnap extends { stream?: unkno
             });
             evictMemoryTranscripts();
           }
-          return { snapshot, startIdx, totalEvents };
+          return { snapshot, startIdx, totalEvents, ...(spineEvents.length > 0 ? { spineEvents } : {}) };
         }
       } else if (res === null) {
         // Explicit SQLite miss: check legacy flat-file / IndexedDB fallback below.

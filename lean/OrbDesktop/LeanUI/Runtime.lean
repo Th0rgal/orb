@@ -869,7 +869,8 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
     (images : σ → ImageStore := fun _ => #[]) (extraFd : Option UInt32 := none)
     (cursorShape : RuntimeState σ → Option UInt32 := fun _ => none)
     (externalTextFocus : σ → Option Rect := fun _ => none)
-    (takeWindowMove : σ → Option σ := fun _ => none) :
+    (takeWindowMove : σ → Option σ := fun _ => none)
+    (animationPeriodMs : RuntimeState σ → Nat := fun _ => 16) :
     IO (RuntimeState σ) := withWindowWait rt0 wakeFd (extraFd := extraFd) fun timedWait => do
   let mut rt := rt0
   while rt.running do
@@ -944,9 +945,10 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
         -- Anti-busy-spin rule: when redraw is deferred awaiting `wl_callback.done`, block on
         -- Wayland fd + `wakeFd` even when `workPending rt.app == true`!
         let deferredByFrameCb := rt.wayland.frameCallbackPending && !rt.wayland.configurePendingCommit
+        let period := max 1 (animationPeriodMs rt)
         let animWaitMs : IO UInt64 := do
-          let rem := 16 - (← IO.monoMsNow) % 16
-          return (if rem == 0 then 16 else rem).toUInt64
+          let rem := period - (← IO.monoMsNow) % period
+          return (if rem == 0 then period else rem).toUInt64
         -- A deferred frame resumes on `wl_callback.done`, so an animation needs no timer here:
         -- an occluded window (no frame callbacks) must not wake 60 times a second.
         -- Pending input (`workPending`, drained in one `pollFrame` turn) must be forwarded
