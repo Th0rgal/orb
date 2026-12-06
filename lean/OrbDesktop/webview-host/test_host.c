@@ -484,10 +484,13 @@ int main(int argc, char **argv) {
     input_text(h, ORB_WV_IN_IME_PREEDIT, 1, 1, 0, "'");
     input_text(h, ORB_WV_IN_IME_COMMIT, 0, 0, 0, "'");  /* dead-acute + Space -> literal "'" */
     input_text(h, ORB_WV_IN_IME_PREEDIT, 0, 0, 0, "");
+    input_text(h, ORB_WV_IN_IME_PREEDIT, 1, 1, 0, "'");
+    input_text(h, ORB_WV_IN_IME_COMMIT, 0, 0, 0, "'s"); /* macOS us(intl) .XCompose: dead-acute + s -> "'s" */
+    input_text(h, ORB_WV_IN_IME_PREEDIT, 0, 0, 0, "");
     for (double end = now_s() + 0.15; now_s() < end;) lean_ui_wvh_pump(h, 15, on_msg, NULL), take_any(h);
     r = lean_ui_wvh_eval(h, "document.getElementById('ta').value", 2000, &ok, on_msg, NULL);
     printf("     textarea dead-key sequence result: %s\n", r ? r : "(null)");
-    check(r && strcmp(r, "c\xc3\xa9'") == 0, "dead-key composition commits é, cancels grave, and commits 1-byte apostrophe");
+    check(r && strcmp(r, "c\xc3\xa9''s") == 0, "dead-key composition commits é, cancels grave, and commits 1-byte and 2-byte us(intl) sequences");
     free(r);
 
     inbox[0] = '\0';

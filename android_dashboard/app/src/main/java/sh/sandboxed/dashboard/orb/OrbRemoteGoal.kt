@@ -30,6 +30,29 @@ object OrbRemoteGoal {
 
     fun supports(fleet: Map<String, Any?>, backend: String): Boolean =
         ((fleet["remote_launch"] as? Map<*, *>)?.get("goal_harnesses") as? List<*>)?.contains(backend) == true
+    const val COMPLETION_MARKER = "<!-- GOAL_COMPLETE -->"
+    private val FENCE_LINE = Regex("^\\s*(`{3,}|~{3,})(.*)$")
+
+    /** Same standalone final-line and Markdown fence boundaries as `confirmedGoalAnswer` in `orb/src/remoteGoal.ts`. */
+    fun confirmedGoalAnswer(raw: String): String? {
+        val lines = raw.trimEnd().split(Regex("\\r?\\n")).toMutableList()
+        if (lines.isEmpty() || lines.removeAt(lines.lastIndex) != COMPLETION_MARKER) return null
+        var fence = ""
+        for (line in lines) {
+            val m = FENCE_LINE.matchEntire(line) ?: continue
+            val delimiter = m.groupValues[1]
+            val tail = m.groupValues[2]
+            if (fence.isEmpty()) {
+                if (!delimiter.startsWith("`") || !tail.contains('`')) fence = delimiter
+            } else if (delimiter.startsWith(fence) && tail.trim().isEmpty()) {
+                fence = ""
+            }
+        }
+        if (fence.isNotEmpty()) return null
+        val markerStart = raw.lastIndexOf(COMPLETION_MARKER)
+        return raw.substring(0, markerStart).replace(Regex("\\r?\\n$"), "")
+    }
+
     fun apply(previous: Projection, value: Map<String, Any?>): Projection {
         val envelope = event(value) ?: return previous
         val data = envelope["data"] as? Map<*, *> ?: return previous

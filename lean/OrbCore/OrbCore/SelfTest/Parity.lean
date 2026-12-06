@@ -1009,6 +1009,39 @@ def runProdParityAndMissionMoveTests (_baseCfg : CoreConfig) : IO UInt32 := do
   if paRevSt != 200 || (paRevBody.splitOn "\"state\":\"revoked\"").length < 2 then
     return (← fail s!"DELETE /api/privilege-access/:id failed: {paRevSt} {paRevBody}")
 
+  -- End-to-end `execute_privileged_command` + `revoke_privileged_access(request_id)` + `privilege_approval` auto-resume
+  let (paExecReqSt, paExecReqBody) ← sendJson "POST" "/api/mcp/call" hsJwt
+    "{\"name\":\"request_privileged_access\",\"arguments\":{\"scope\":\"ops_read\",\"target_host\":\"agent-core\",\"ttl_minutes\":30,\"session_scoped\":true,\"reason\":\"Verify execute_privileged_command\"}}"
+  let paExecReqId := (((OrbBin.Json.parse paExecReqBody).toOption.getD (.obj #[])).fieldOrNull "result").fieldStr? "request_id" |>.getD ""
+  if paExecReqSt != 200 || paExecReqId.isEmpty then
+    return (← fail s!"MCP ops_read request_privileged_access failed: {paExecReqSt} {paExecReqBody}")
+  let (paExecAppSt, _) ← sendSigned s!"/api/privilege-access/{paExecReqId}/approve" "{\"ttl_minutes\":30,\"session_scoped\":true}"
+  if paExecAppSt != 200 then
+    return (← fail s!"Approve ops_read privilege request failed: {paExecAppSt}")
+  let (_, paRunBody) ← sendJson "POST" "/api/mcp/call" hsJwt
+    "{\"name\":\"execute_privileged_command\",\"arguments\":{\"target_host\":\"agent-core\",\"argv\":[\"uname\",\"-s\"]}}"
+  let paRunJv := (OrbBin.Json.parse paRunBody).toOption.getD (.obj #[])
+  let paRunRes := paRunJv.fieldOrNull "result"
+  if paRunJv.fieldBool? "ok" != some true || paRunRes.fieldBool? "allow_exec" != some true ||
+     paRunRes.fieldInt? "exit_code" != some 0 || !((paRunRes.fieldStr? "stdout").getD "").contains "Linux" then
+    return (← fail s!"MCP execute_privileged_command uname -s failed: {paRunBody}")
+  let (_, paMetaBody) ← sendJson "POST" "/api/mcp/call" hsJwt
+    "{\"name\":\"execute_privileged_command\",\"arguments\":{\"target_host\":\"agent-core\",\"argv\":[\"uname;-s\"]}}"
+  if ((OrbBin.Json.parse paMetaBody).toOption.getD (.obj #[])).fieldBool? "ok" != some false then
+    return (← fail s!"MCP execute_privileged_command did not reject shell metacharacter: {paMetaBody}")
+  let (_, paSensBody) ← sendJson "POST" "/api/mcp/call" hsJwt
+    "{\"name\":\"execute_privileged_command\",\"arguments\":{\"target_host\":\"agent-core\",\"argv\":[\"cat\",\"/etc/shadow\"]}}"
+  if ((OrbBin.Json.parse paSensBody).toOption.getD (.obj #[])).fieldBool? "ok" != some false then
+    return (← fail s!"MCP execute_privileged_command ops_read did not reject /etc/shadow: {paSensBody}")
+  let (_, paMcpRevBody) ← sendJson "POST" "/api/mcp/call" hsJwt
+    s!"\{\"name\":\"revoke_privileged_access\",\"arguments\":\{\"request_id\":\"{paExecReqId}\"}}"
+  if ((OrbBin.Json.parse paMcpRevBody).toOption.getD (.obj #[])).fieldBool? "ok" != some true then
+    return (← fail s!"MCP revoke_privileged_access(request_id) failed: {paMcpRevBody}")
+  let (_, paAfterRevBody) ← sendJson "POST" "/api/mcp/call" hsJwt
+    "{\"name\":\"execute_privileged_command\",\"arguments\":{\"target_host\":\"agent-core\",\"argv\":[\"uname\",\"-s\"]}}"
+  if ((OrbBin.Json.parse paAfterRevBody).toOption.getD (.obj #[])).fieldBool? "ok" != some false then
+    return (← fail s!"MCP execute_privileged_command succeeded after revoke: {paAfterRevBody}")
+
   -- Batch `/api/approvals/approve-all` with critical confirmation check
   let (_, rootReqBody) ← sendJson "POST" "/api/privilege-access/request" hsJwt
     "{\"scope\":\"root_exec\",\"target_host\":\"self\",\"ttl_minutes\":30,\"reason\":\"Root check\"}"

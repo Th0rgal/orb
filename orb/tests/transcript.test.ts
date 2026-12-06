@@ -214,8 +214,10 @@ it("matches mobile canonical conversation fixtures", () => {
  }
 });
 
-it("strips standalone GOAL_COMPLETE markers from finalized goal answers after follow-ups", () => {
+it("strips standalone GOAL_COMPLETE markers from finalized goal answers after follow-ups and paged windows", () => {
  const events: StreamEvent[] = [
+  ev("user_message", { content: "Propose a plan and give me a /goal mentioning PLAN.md" }),
+  final("Committed PLAN.md.\n```text\n/goal Execute PLAN.md\n```\n\n<!-- GOAL_COMPLETE -->", "a0"),
   ev("user_message", { content: "/goal Test preflight only" }),
   final("Preflight check passed.\n\n<!-- GOAL_COMPLETE -->\n", "a1"),
   ev("user_message", { content: "What is the status?" }),
@@ -224,10 +226,12 @@ it("strips standalone GOAL_COMPLETE markers from finalized goal answers after fo
  ];
  const projected = stripGoalCompletionMarkers(buildTranscript(events));
  const assistantTexts = texts(projected);
- expect(assistantTexts).toHaveLength(3);
- expect(assistantTexts[0].text).toBe("Preflight check passed.\n");
- expect(assistantTexts[1].text).toContain("```html\n<!-- GOAL_COMPLETE -->\n```");
- expect(assistantTexts[2].text).toContain("<!-- GOAL_COMPLETE -->");
+ expect(assistantTexts).toHaveLength(4);
+ expect(assistantTexts[0].text).toBe("Committed PLAN.md.\n```text\n/goal Execute PLAN.md\n```\n");
+ expect(assistantTexts[0].goalMarkedText).toContain("<!-- GOAL_COMPLETE -->");
+ expect(assistantTexts[1].text).toBe("Preflight check passed.\n");
+ expect(assistantTexts[2].text).toContain("```html\n<!-- GOAL_COMPLETE -->\n```");
+ expect(assistantTexts[3].text).toContain("<!-- GOAL_COMPLETE -->");
 });
 
 it("closes orphaned running tool calls when mission_status_changed transitions to acknowledged or paused", () => {

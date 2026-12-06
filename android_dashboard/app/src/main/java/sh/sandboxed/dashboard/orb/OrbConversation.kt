@@ -333,13 +333,14 @@ object OrbTimelineBuilder {
         for (msg in OrbConversationHistory.visible(OrbConversationHistory.merge(messages, events)).flatMap { OrbForkContext.expand(it) }) {
             val role = (msg.str("role", "sender", "author") ?: "assistant").lowercase()
             val text = (msg.str("content", "text", "message") ?: "").trim()
-            if (msg.int("sequence") == null && (role == "assistant" || role == "agent") && deduplicatedMessages.isNotEmpty()) {
+            if ((role == "assistant" || role == "agent") && deduplicatedMessages.isNotEmpty()) {
                 val prev = deduplicatedMessages.last()
                 val prevRole = (prev.str("role", "sender", "author") ?: "assistant").lowercase()
                 val prevText = (prev.str("content", "text", "message") ?: "").trim()
                 if (prevRole == "assistant" || prevRole == "agent") {
                     val sharedLen = minOf(160, minOf(prevText.length, text.length))
-                    if (prevText == text || (sharedLen >= 80 && prevText.take(sharedLen) == text.take(sharedLen))) {
+                    val prefixMatch = msg.int("sequence") == null && sharedLen >= 80 && prevText.take(sharedLen) == text.take(sharedLen)
+                    if ((text.isNotEmpty() && prevText == text) || prefixMatch) {
                         deduplicatedMessages[deduplicatedMessages.lastIndex] = msg
                         continue
                     }
@@ -383,9 +384,11 @@ object OrbTimelineBuilder {
                         }
                     }
                     val foldedInCurrentTurn = idx > lastUserMsgIdx && narrationSet.isNotEmpty() && text.trim() in narrationSet
-                    if (text.isNotEmpty() && !OrbActivityCompaction.isPlaceholderTurn(text) && !foldedInCurrentTurn) {
+                    val goalStripped = OrbRemoteGoal.confirmedGoalAnswer(text)
+                    val displayText = goalStripped ?: text
+                    if (displayText.trim().isNotEmpty() && !OrbActivityCompaction.isPlaceholderTurn(displayText) && !foldedInCurrentTurn) {
                         lastAssistantTurnIndex = turns.size
-                        turns.add(OrbTurn.Assistant("a-$idx-${msg.id}", text, ts))
+                        turns.add(OrbTurn.Assistant("a-$idx-${msg.id}", displayText, ts))
                     }
                 }
             }

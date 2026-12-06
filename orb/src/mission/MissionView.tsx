@@ -67,7 +67,7 @@ import {
   transcriptVersion,
 } from "../missionCache";
 import { ConversationSkeleton, DelayedTranscriptSkeleton, ActivitySkeleton } from "../Skeleton";
-import { hasOpenTranscriptItems, projectCompletedGoal, settleTranscriptForStoppedMission, stripGoalCompletionMarkers, visibleTranscript, removeUsers, mapUsers, reuseUnchanged } from "../transcriptModel";
+import { hasOpenTranscriptItems, settleTranscriptForStoppedMission, stripGoalCompletionMarkers, visibleTranscript, removeUsers, mapUsers, reuseUnchanged } from "../transcriptModel";
 import { isTerminalOrStoppedStatus, parseMetadataUpdatedAt } from "../clientProjectionMerge";
 import { isFleetNodeOnline } from "../machineLoad";
 import { pollWhileVisible } from "../poll";
@@ -1138,7 +1138,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           if (ev.type === "goal_status" || ev.type === "goal_iteration") {
             setLiveGoal(old => applyRemoteGoalEvent(old ?? { phase: "active", objective: "", iteration: 0 }, { type: ev.type, data: ev.data }));
           }
-          if (ev.type === "secret_approval_decided" || ev.type === "mac_tether_decided") {
+          if (ev.type === "secret_approval_decided" || ev.type === "mac_tether_decided" || ev.type === "privilege_approval_decided") {
             const reqId = typeof ev.data?.request_id === "string" ? ev.data.request_id : "";
             const prompt = typeof ev.data?.prompt === "string" ? ev.data.prompt : "";
             const autoResume = ev.data?.auto_resume === true && ev.data?.auto_resume_host === "client";
@@ -1422,14 +1422,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     const spinePending = Boolean(ready?.hasOlder && ready.spineComplete === false);
     const record = mission();
     const rawItems = items();
-    const hasGoalTurn = Boolean(
-      record?.goal_mode ||
-      record?.terminal_reason === "remote_goal_complete" ||
-      rawItems.some(i => i.kind === "user" && /^\/goal(?:\s|$)/i.test(i.text.trimStart())),
-    );
-    const history = record?.status === "completed" && record.terminal_reason === "remote_goal_complete"
-      ? projectCompletedGoal(rawItems)
-      : hasGoalTurn ? stripGoalCompletionMarkers(rawItems) : rawItems;
+    const history = stripGoalCompletionMarkers(rawItems);
     const canonical = withInitialPrompt(history, record, receipt, awaiting() || spinePending);
     const outbox = [...acceptedLocalMessages(p.id), ...queuedLocalMessages(p.id).filter(row=>!row.error&&(!row.waiting||row.state==='accepted'||row.state==='dispatching'))];
     const drafts=optimisticList();
