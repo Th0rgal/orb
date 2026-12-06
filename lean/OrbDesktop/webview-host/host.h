@@ -16,7 +16,9 @@ typedef struct {
      * free slot: LeanUI never holds more than ORB_WV_MAX_HELD frames and none is taken back. */
     struct { WPEBuffer *buffer; uint32_t id; int shown, rendered; } held[ORB_WV_MAX_HELD];
     uint32_t shown_id, next_id;
-    double scale;
+    double scale;          /* Wayland logical-to-buffer scale (scale120 / 120.0) */
+    double wpe_scale;      /* Integer WPEToplevel scale (1.0 on fractional displays) */
+    double user_zoom;      /* User Ctrl+=/Ctrl+-/Ctrl+0 multiplier (default 1.0) */
     int dmabuf_ok;         /* LeanUI announced ORB_WV_CAP_DMABUF */
 } OrbHost;
 
@@ -29,6 +31,7 @@ int orb_host_send(uint32_t type, const void *a, size_t alen, const void *b, size
 /* host_view.c */
 int orb_view_start(uint32_t width, uint32_t height, uint32_t scale120);
 void orb_view_resize(uint32_t width, uint32_t height, uint32_t scale120);
+void orb_view_apply_zoom(void);
 void orb_view_frame_shown(uint32_t id);
 void orb_view_frame_done(uint32_t id);
 void orb_view_eval(uint32_t id, const char *script);

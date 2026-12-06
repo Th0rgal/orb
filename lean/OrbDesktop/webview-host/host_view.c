@@ -173,8 +173,10 @@ void orb_view_post(const char *message) {
 
 static void on_load(WebKitWebView *web, WebKitLoadEvent ev, gpointer data) {
     (void)web; (void)data;
+    if (ev == WEBKIT_LOAD_STARTED || ev == WEBKIT_LOAD_COMMITTED) orb_view_apply_zoom();
     send_u32(ORB_WV_LOAD_STATE, (uint32_t)ev);
     if (ev == WEBKIT_LOAD_FINISHED) {
+        orb_view_apply_zoom();
         static const char loaded[] = "{\"command\":\"__leanui_loaded\"}";
         orb_host_send(ORB_WV_MESSAGE, loaded, sizeof loaded - 1, NULL, 0, NULL, 0);
     }
@@ -187,13 +189,30 @@ static void on_crash(WebKitWebView *web, WebKitWebProcessTerminationReason reaso
     webkit_web_view_reload(web);
 }
 
+void orb_view_apply_zoom(void) {
+    if (!orb_host.web) return;
+    double ws = orb_host.wpe_scale > 0.0 ? orb_host.wpe_scale : 1.0;
+    double sc = orb_host.scale > 0.0 ? orb_host.scale : 1.0;
+    double uz = orb_host.user_zoom > 0.0 ? orb_host.user_zoom : 1.0;
+    webkit_web_view_set_zoom_level(orb_host.web, (sc / ws) * uz);
+}
+
 void orb_view_resize(uint32_t width, uint32_t height, uint32_t scale120) {
     WPEToplevel *top = wpe_view_get_toplevel(orb_host.view);
-    orb_host.scale = (scale120 ? scale120 : 120) / 120.0;
+    uint32_t s = scale120 ? scale120 : 120;
+    orb_host.scale = s / 120.0;
+    /* Keep WPEToplevel on an integer device scale (1.0 when scale120 is fractional) and apply the
+     * fractional DPI factor via WebKit pageZoomFactor: WebKit 2.54's pixelSnappedIntRect collapses
+     * ~57% of bottom/right 1px CSS borders under fractional deviceScaleFactor and truncates buffer
+     * sizes by 1px when width/height is not an integer multiple of scale. */
+    orb_host.wpe_scale = (s % 120u == 0u) ? (s / 120.0) : 1.0;
+    if (orb_host.user_zoom <= 0.0) orb_host.user_zoom = 1.0;
     if (!top) return;
-    wpe_toplevel_scale_changed(top, orb_host.scale);
-    /* LeanUI sizes are buffer pixels; WPE sizes are logical. */
-    wpe_toplevel_resize(top, (int)(width / orb_host.scale + 0.5), (int)(height / orb_host.scale + 0.5));
+    wpe_toplevel_scale_changed(top, orb_host.wpe_scale);
+    orb_view_apply_zoom();
+    int lw = (int)(width / orb_host.wpe_scale + 0.5);
+    int lh = (int)(height / orb_host.wpe_scale + 0.5);
+    wpe_toplevel_resize(top, lw > 0 ? lw : 1, lh > 0 ? lh : 1);
 }
 
 /* WebKit's cursor (a CSS name) reaches LeanUI as an orbNative-style message, which LeanUI maps to

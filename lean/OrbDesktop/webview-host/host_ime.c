@@ -44,8 +44,10 @@ static void focus_out(WebKitInputMethodContext *c) { (void)c, forget(), focused 
 
 static void cursor_area(WebKitInputMethodContext *c, int x, int y, int w, int h) {
     (void)c;
-    if (area[0] == x && area[1] == y && area[2] == w && area[3] == h) return;
-    area[0] = x, area[1] = y, area[2] = w, area[3] = h;
+    double f = (orb_host.wpe_scale > 0.0 && orb_host.scale > 0.0) ? (orb_host.scale / orb_host.wpe_scale) : 1.0;
+    int lx = (int)(x / f + 0.5), ly = (int)(y / f + 0.5), lw = (int)(w / f + 0.5), lh = (int)(h / f + 0.5);
+    if (area[0] == lx && area[1] == ly && area[2] == lw && area[3] == lh) return;
+    area[0] = lx, area[1] = ly, area[2] = lw, area[3] = lh;
     if (focused) send_state();
 }
 
