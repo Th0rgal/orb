@@ -18,17 +18,20 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEFAULT_BIN="$REPO_ROOT/lean/.lake/build/bin/orb-desktop"
-if [[ ! -x "$DEFAULT_BIN" && -x "$REPO_ROOT/linux_shell/orb-desktop" ]]; then
-  DEFAULT_BIN="$REPO_ROOT/linux_shell/orb-desktop"
-elif [[ ! -x "$DEFAULT_BIN" && -x "/tmp/opencode/orb-desktop" ]]; then
-  DEFAULT_BIN="/tmp/opencode/orb-desktop"
+DEFAULT_BIN="$REPO_ROOT/target/native/orb-desktop-native"
+if [[ ! -x "$DEFAULT_BIN" && -x "$REPO_ROOT/build/orb-desktop-native" ]]; then
+  DEFAULT_BIN="$REPO_ROOT/build/orb-desktop-native"
+elif [[ ! -x "$DEFAULT_BIN" && -x "$REPO_ROOT/lean/OrbDesktop/.lake/build/bin/orb-desktop-native" ]]; then
+  DEFAULT_BIN="$REPO_ROOT/lean/OrbDesktop/.lake/build/bin/orb-desktop-native"
+elif [[ ! -x "$DEFAULT_BIN" && -x "/tmp/opencode/orb-desktop-native" ]]; then
+  DEFAULT_BIN="/tmp/opencode/orb-desktop-native"
 fi
 BIN_PATH="${ORB_DESKTOP_BIN:-$DEFAULT_BIN}"
 CMD_STR=""
 LABEL="lean-ui-orb-desktop"
 RUNS=20
 OUT_JSON=""
+BENCH_WEBVIEW_FRAMES=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -52,11 +55,32 @@ while [[ $# -gt 0 ]]; do
       OUT_JSON="$2"
       shift 2
       ;;
+    --wpe|--bench-webview)
+      if [[ $# -ge 2 && "$2" =~ ^[0-9]+$ ]]; then
+        BENCH_WEBVIEW_FRAMES="$2"
+        shift 2
+      else
+        BENCH_WEBVIEW_FRAMES="240"
+        shift
+      fi
+      ;;
     *)
       shift
       ;;
   esac
 done
+
+if [[ -n "$BENCH_WEBVIEW_FRAMES" ]]; then
+  if [[ ! -x "$BIN_PATH" ]]; then
+    echo "error: OrbDesktop binary not found at $BIN_PATH" >&2
+    exit 1
+  fi
+  if [[ -z "${ORB_WEBVIEW_HOST:-}" ]] && command -v orb-webview-host >/dev/null 2>&1; then
+    export ORB_WEBVIEW_HOST="$(command -v orb-webview-host)"
+  fi
+  export ORB_UI_ROOT="${ORB_UI_ROOT:-$REPO_ROOT/orb/dist}"
+  exec "$BIN_PATH" --bench-webview "$BENCH_WEBVIEW_FRAMES"
+fi
 
 LONG_CMD_STR=""
 if [[ -z "$CMD_STR" ]]; then

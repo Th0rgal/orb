@@ -94,7 +94,7 @@ enough; do not bump in every commit.
 | --- | --- |
 | `lean/OrbCore/`, `lean/OrbNode/`, `lean/OrbLocald/`, `lean/OrbBin/` | Native Lean 4 (`v4.35.0`) backend (`orb-core` API server, `sandboxed-node` remote runner, `orb-locald` desktop RPC/transport daemon, MCP & CLI binaries; zero Rust files remain in the repo) |
 | `lean/Orb/Kernel.lean`, `lean/Orb/Spec.lean`, `lean/LeanSys/` | Formal Lean 4 (`v4.35.0`) orchestration, proxy, mission lifecycle & cross-client projection kernel (`0 import Lean`, `0 sorryAx`, exports recorded in `shared/orb-spec/kernel_abi.json`, extracted to `shared/orb-spec/cabi/orb_kernel_unboxed.c` and `orb/src/assets/orb_kernel.wasm`) |
-| `orb/`, `macos_shell/`, `linux_shell/` | Orb desktop client: SolidJS + Vite in `orb/src`, native AppKit + `WKWebView` shell in `macos_shell/main.swift` (serving bundled `dist/` via `tauri://localhost` `WKURLSchemeHandler`), native GTK3 + WebKitGTK shell in `linux_shell/main.c`, and Lean 4 `orb-locald` |
+| `orb/`, `macos_shell/`, `lean/OrbDesktop/` | Orb desktop client: SolidJS + Vite in `orb/src`, native AppKit + `WKWebView` shell in `macos_shell/main.swift` (serving bundled `dist/` via `tauri://localhost` `WKURLSchemeHandler`), native Linux Wayland + Vulkan 1.3 + WPE WebKit shell in `lean/OrbDesktop/` (`--leanui-wpe` default, `--leanui` pure native, `orb-webview-host`), and Lean 4 `orb-locald` |
 | `android_dashboard/` | Android app (Jetpack Compose + shared JNI kernel) |
 | `docs-site/` | Nextra documentation site |
 | `shared/orb-spec/` | Shared kernel ABI manifest, C-ABI translation unit, and cross-client JSON test fixtures |
@@ -122,7 +122,7 @@ Orb Desktop has no Rust or Tauri build step. Choose the fastest workflow that co
    ```
    Rebuilds `orb/dist`, `rsync`s it into `/Applications/Orb.app/Contents/Resources/dist/` (served at `tauri://localhost/` so WebKit `localStorage` is preserved), stamps `CFBundleVersion`, and re-signs the bundle.
 3. **Full native + UI bundle install (`turbo-lean` incremental):**
-   When `lean/OrbLocald/**`, `macos_shell/main.swift`, `linux_shell/main.c`, or `orb/scripts/build-signer.py` changed:
+   When `lean/OrbLocald/**`, `lean/OrbDesktop/**`, `macos_shell/main.swift`, `scripts/orb-signer-linux.py`, or `orb/scripts/build-signer.py` changed:
    ```bash
    ./scripts/orb_desktop_dev.sh --bundle --install    # or: pnpm --dir orb desktop:install
    ```

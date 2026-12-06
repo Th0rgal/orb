@@ -95,10 +95,7 @@ paths = [
   "lean/OrbClient/*",
   "lean/OrbLocald/*",
   "lean/OrbNetLeaf/*",
-  "lean/LeanUI.lean",
-  "lean/LeanUI/*",
   "pi/*",
-  "c/lean_ui*",
   "shaders/*",
   "scripts/test_account_vpn_transport.py",
   "scripts/test_airvpn_sidecar.py",
@@ -112,10 +109,10 @@ paths = [
 # implementation modules, so any package change re-runs that audit.
 jobs = ["test", "harness-contract", "policy-lint", "capability-matrix", "orb-desktop-shell", "wf:kernel-abi"]
 
-# Wakeup MCP: only the desktop-shell job runs orb/tests/wakeup_mcp_test.py.
+# Wakeup MCP and Linux desktop signer: desktop-shell and policy-lint cover them.
 [[domain]]
 name = "wakeup_mcp"
-paths = ["scripts/wakeup_mcp.py", "orb/tests/wakeup_mcp_test.py"]
+paths = ["scripts/wakeup_mcp.py", "scripts/orb-signer-linux.py", "orb/tests/wakeup_mcp_test.py"]
 jobs = ["orb-desktop-shell", "harness-contract", "policy-lint", "capability-matrix"]
 
 [[domain]]

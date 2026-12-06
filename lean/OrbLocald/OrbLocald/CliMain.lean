@@ -575,8 +575,10 @@ def main (args : List String) : IO UInt32 := do
         pure (some sibling)
       else if hostOs == "macos" then
         pure (some "macos_shell/build/orb-signer")
+      else if (← System.FilePath.pathExists "build/orb-signer") then
+        pure (some "build/orb-signer")
       else
-        pure (some "linux_shell/build/orb-signer")
+        pure (some "scripts/orb-signer-linux.py")
   let homeDir := ((← IO.getEnv "HOME").getD "/tmp").trimAscii.toString
   let rawStateEnv := ((← IO.getEnv "ORB_STATE_DIR").getD "").trimAscii.toString
   let orbStateDir := if rawStateEnv.isEmpty then s!"{homeDir}/.orb" else rawStateEnv

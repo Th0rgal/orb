@@ -4,34 +4,18 @@ By default on desktop shells (`ORB_NATIVE_CHROME` unset or `1`; pass `ORB_NATIVE
 to fall back to the WebView-rendered sidebar, exposed to the WebView as
 `window.__ORB_NATIVE_CHROME__ === true`), the native shell
 (`macos_shell/main.swift` via `NSSplitView` + `NSTableView` + `NSPanel`, and
-`linux_shell/` via `GtkPaned` + `GtkListBox` + `GtkPopover`) renders the sidebar
-navigation tree and `Cmd+K` / `Ctrl+K` quick-switcher natively, while the WebView
-renders transcripts, Markdown, diffs, KaTeX, Mermaid, PDFs, and the composer.
+`lean/OrbDesktop/OrbDesktop/WpeShell.lean` on Linux via Wayland + Vulkan 1.3 + `orb-webview-host` WPE WebKit)
+renders the sidebar navigation tree and quick-switcher (`Cmd+K` on macOS, `Ctrl+Shift+F` / `Super+Shift+F`
+on Linux) natively, while the WebView renders transcripts, Markdown, diffs, KaTeX, Mermaid, PDFs, and the composer.
 
-## Opt-in LeanUI sidebar on Linux
+## Native LeanUI + WPE WebKit shell on Linux (`--leanui-wpe`)
 
-Hovering a clickable sidebar control shows the GTK hand cursor. Leaving the control restores the cursor for the next surface. Returning to a sidebar row shows the hand again.
+Hovering a clickable sidebar control shows the Wayland pointer cursor (`wp_cursor_shape_device_v1`). Leaving the control restores the cursor for the next surface (deferring to the web page's CSS cursor over the web pane). Returning to a sidebar row shows the pointer again.
 
 Build the desktop package with `nix build .#orb-desktop` and run
-`./result/bin/orb-desktop-hybrid`. On m2air the flake selects `aarch64-linux`.
-The regular `orb-desktop` launcher uses Classic GTK. Close Classic before starting
-hybrid if both use the default locald port.
+`./result/bin/orb-desktop` (which defaults to `orb-desktop-wpe`, i.e. `orb-desktop-native --leanui-wpe`; pass `--leanui` for pure LeanUI without a WebView). On `m2air` the flake selects `aarch64-linux`.
 
-The hybrid launcher loads the GTK/WebKit host into the Lean desktop process.
-LeanUI shapes and paints `buildSidebarChrome` at the allocated pane width and GTK
-device scale. GTK places transparent input widgets at the returned layout
-rectangles, preserving keyboard focus, accessible names and the existing menus.
-The split view and WebKit profile, origin, account bootstrap and navigation
-handlers come from the Classic shell. Locald supplies the same scoped rows and
-selection to either sidebar. The standalone native content projection does not
-participate in the hybrid launch.
-
-The private Sway replay in `lean/OrbDesktop/tests/hybrid_desktop.py` compares the
-two launchers with one member account, two project missions and a configured
-machine provider. Returning to a mission waiting for the user must show the earlier
-and latest turns. The raw lifecycle value must stay out of the visible transcript.
-The Nix workflow's `hybrid_desktop` dispatch runs it against
-the packaged clients on a native aarch64 runner.
+In `--leanui-wpe` (`docs/ui/leanui-wpe.md`), a single Wayland + Vulkan 1.3 window composites the native LeanUI sidebar (`WpeSidebar.lean` + `EmbeddedSidebar.lean`) on the left (`220 px` logical, frosted alpha) and the out-of-process WPE WebKit view (`orb-webview-host`, imported zero-copy via DMA-BUF when supported) on the right, with `WpePalette.lean` rendering the full-window quick-jump palette overlay. `orb-webview-host` spawns `orb-locald` with a per-window loopback port and CSPRNG token and serves the bundled `dist/` over `tauri://localhost`. Locald supplies the same scoped rows and selection to the native sidebar.
 
 ## New Agent destination during fleet loading
 
@@ -94,14 +78,13 @@ routes through the verified unboxed kernel functions in `Orb.Kernel`:
 - Core’s live roster supplies project headings. Live missions whose project leaves the roster appear under the catch-all project. Loading archived history alone never adds a heading.
 - Right-clicking a Linux project row opens the shared desktop project actions menu beside the sidebar.
 - Archiving B while A is open keeps A selected. A rejected Archive restores B’s prior sidebar status and shows the reason in the visible desktop, including when the project tree runs headless.
-- Right-clicking a Linux mission row anchors an in-window menu to that row. The open transcript stays selected. Both Linux renderers use leading action icons and a trailing destination arrow. The single-mission actions are Rename…,
-  Move to ▸ project, Archive/Restore, Copy mission ID, Mission settings. In GTK each item calls
+- Right-clicking a Linux mission row anchors an in-window floating menu to that row (`WpeShell.lean` / `WpeSidebar.lean` in `--leanui-wpe`, `OrbDesktop/Chrome.lean` in `--leanui`). The open transcript stays selected. In `--leanui-wpe` each item calls
   `window.__ORB_NATIVE_MISSION_ACTION__(action, id, arg)`, which reuses the HTML sidebar's
-  API calls (`renameOptimistically`, `moveMission`, `archiveMission`, `reopenMission`), so
-  optimistic updates and error toasts have one implementation. macOS (`NSTableView`) does
+  API calls (`renameOptimistically`, `moveMission`, `archiveMission`, `reopenMission`) and `NameDialog`, so
+  optimistic updates, dialogs, and error toasts have one implementation. macOS (`NSTableView`) does
   not have this menu yet.
-- In the focused title field, Return and keypad Enter submit the new name to Core. In the GTK rename dialog, Escape discards the edited title and returns focus to the originating window. The mission title and current selection are preserved.
-- "+" buttons (`linux_shell/gtk_chrome.c`, `row_add_target`), matching the HTML sidebar: the
+- In the focused rename field (`NameDialog` in `--leanui-wpe`, inline composer buffer in `--leanui`), Return and keypad Enter submit the new name to Core; Escape discards the edited title and preserves the mission title and current selection.
+- "+" buttons (`WpeSidebar.lean` `actionFor` / `OrbDesktop/Chrome.lean`), matching the HTML sidebar: the
   `section:projects` row always shows "+" (New project); `project` and `folder` rows show "+"
   (New agent in that project or folder) on row hover or keyboard focus. They occupy space the row
   already reserves, so nothing moves when they appear. A click calls
@@ -137,7 +120,7 @@ All commands run over `127.0.0.1:<rpcPort>/__orb_rpc` gated by the 32-byte launc
 
 Each `SidebarRow` and `PaletteItem` includes `icon`, `color`, and `status` metadata (plus
 `child_count` and `live_child_count` on expandable mission rows) so native shells
-(`macos_shell/` SF Symbols and `linux_shell/` Cairo vector glyphs) render:
+(`macos_shell/` SF Symbols and `lean/OrbDesktop/` LeanUI vector glyphs) render:
 - the `35 px` top header toolbar (`[Sidebar toggle] [Search] ··· [Back] [Forward]`, synced via
   `set_native_history` / `set_native_sidebar` and hidden in the WebView `.titlebar` while the
   native sidebar is open),

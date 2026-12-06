@@ -2,7 +2,7 @@
 -- Hyprland 0.53 - 0.56 with a hyprlang config uses orb-desktop.hyprland.conf
 -- (installed as share/orb-desktop/hyprland.conf) instead.
 --
--- Both GTK/WebKit (--webkit / --leanui-hybrid) and pure --leanui use the
+-- Both LeanUI + WPE WebKit (--leanui-wpe, the default) and pure --leanui use the
 -- orb-desktop Wayland app_id/class; per-pixel premultiplied alpha provides the
 -- frosted sidebar (78% dark / 72% light) and solid 100% main pane without
 -- multiplying window-wide opacity.

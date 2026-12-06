@@ -2059,15 +2059,10 @@ private def u7CacheParitySelfTest (cfg : Runtime.RuntimeConfig) : IO Unit := do
   finally
     Runtime.shutdownRuntime rtSeg0
 
-/-- `--self-test`: check live viewports, embedded palette, window effects, U7 cache parity, and quiescent rendering. -/
+/-- `--self-test`: check live viewports, sidebar cache, window effects, WPE chrome, U7 cache parity, and quiescent rendering. -/
 def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt32 := do
   unless liveViewportRegression do
     IO.eprintln "orb-desktop self-test: live viewport regression"
-    return 1
-  try
-    embeddedPaletteSelfTest
-  catch e =>
-    IO.eprintln s!"orb-desktop self-test: embedded palette regression: {e}"
     return 1
   try
     embeddedSidebarCacheSelfTest
@@ -2140,12 +2135,8 @@ private def runningBadgeDamage (rt : Runtime.RuntimeState DesktopState) : Damage
 
 /-- Main entry point for `OrbDesktop`. -/
 def main (args : List String) : IO UInt32 := do
-  if let ["--gtk-sidebar-host", path] := args then
-    return ← runEmbeddedSidebar path shapeWidgetTree
   if args.head? == some "--leanui-wpe" then
     return ← WpeShell.run (Runtime.parseRuntimeArgs args.tail) shapeWidgetTree
-  if let ["--bench-embedded", n] := args then
-    return ← runEmbeddedSidebarBench (n.toNat?.getD 200) shapeWidgetTree
   if let ["--bench-webview", n] := args then
     return ← BenchWebView.run (n.toNat?.getD 240)
   let dcfg := parseDesktopArgs args

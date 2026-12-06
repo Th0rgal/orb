@@ -2,22 +2,19 @@
 # Fast Orb Desktop developer loop & macOS/Linux bundle staging.
 #
 # Usage:
-#   ./scripts/orb_desktop_dev.sh                     # UI dev loop with the native GTK/WebKit shell (Linux and macOS)
-#   ./scripts/orb_desktop_dev.sh --leanui            # Linux: launch the experimental LeanUI client instead (not yet a full client)
+#   ./scripts/orb_desktop_dev.sh                     # UI dev loop with LeanUI+WPE (Linux) or AppKit+WKWebView (macOS)
+#   ./scripts/orb_desktop_dev.sh --leanui            # Linux: launch pure LeanUI client (no WebView)
 #   ./scripts/orb_desktop_dev.sh --local-server      # Isolated full-stack loop: also starts local orb-server in .orb-dev/
 #   ./scripts/orb_desktop_dev.sh --rebuild           # Force rebuild of Lean/native binaries even if sources are unchanged
 #   ./scripts/orb_desktop_dev.sh --install-desktop   # Install 'Orb Dev' XDG desktop launcher entry (~/.local/share/applications/orb-dev.desktop)
-#   ./scripts/orb_desktop_dev.sh --bundle            # Stage standalone macos_shell/build/Orb.app (or linux_shell/build)
-#   ./scripts/orb_desktop_dev.sh --bundle --install  # Also sync staged Orb.app into /Applications/Orb.app
+#   ./scripts/orb_desktop_dev.sh --bundle            # Stage standalone macos_shell/build/Orb.app (or build/ on Linux)
+#   ./scripts/orb_desktop_dev.sh --bundle --install  # Also sync staged Orb.app into /Applications/Orb.app (or ~/.local/share/orb-app)
 #   ./scripts/orb_desktop_dev.sh --ui-only --install # ~10s UI-only update: rebuild orb/dist + sync into Orb.app (skips Lean/Swift)
 set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 ORIG_ARGS=("$@")
 OS_NAME="$(uname -s)"
-# The GTK/WebKit shell is the Linux default: LeanUI renders the parity screens but
-# does not yet load real data or handle input (roadmap U5-U9).
-USE_WEBKIT=1
 if [[ "$OS_NAME" == "Linux" && ( "${1:-}" == "--native" || "${1:-}" == "--leanui" ) ]]; then
   shift
   if [[ "${ORB_DESKTOP_SKIP_BUILD:-0}" != "1" || ! -x "$ROOT_DIR/target/native/orb-desktop-native" ]]; then
@@ -25,8 +22,8 @@ if [[ "$OS_NAME" == "Linux" && ( "${1:-}" == "--native" || "${1:-}" == "--leanui
   fi
   exec "$ROOT_DIR/target/native/orb-desktop-native" "$@"
 fi
-if [[ "$OS_NAME" == "Linux" && "${1:-}" == "--webkit" ]]; then
-  shift  # accepted for compatibility: WebKit is the default
+if [[ "$OS_NAME" == "Linux" && "${1:-}" == "--leanui-wpe" ]]; then
+  shift  # LeanUI + WPE WebKit is the Linux default
 fi
 MODE="dev"
 INSTALL_APP=0
@@ -140,7 +137,7 @@ if [[ "${ORB_DEV_LOGGED:-}" == "1" ]]; then
 fi
 
 # Ensure NixOS user/system profile directories are on PATH (GUI launchers may have a minimal PATH),
-# and transparently enter `nix develop` if bun, GTK/WebKitGTK dev headers, or GIO TLS modules are missing.
+# and transparently enter `nix develop` if bun, openssl, or GIO TLS modules are missing.
 if [[ "$OS_NAME" == "Linux" && -e /etc/NIXOS ]]; then
   for p in \
     "$HOME/.nix-profile/bin" \
@@ -161,7 +158,7 @@ if [[ "$OS_NAME" == "Linux" && -e /etc/NIXOS ]]; then
     done
     return 1
   }
-  if [[ -z "${ORB_IN_NIX_SHELL:-}" ]] && { ! command -v bun >/dev/null 2>&1 || ! command -v openssl >/dev/null 2>&1 || ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists webkit2gtk-4.1 2>/dev/null || ! has_gio_tls_module; }; then
+  if [[ -z "${ORB_IN_NIX_SHELL:-}" ]] && { ! command -v bun >/dev/null 2>&1 || ! command -v openssl >/dev/null 2>&1 || ! has_gio_tls_module; }; then
     echo "==> Entering nix develop environment for $ROOT_DIR..."
     exec nix develop "$ROOT_DIR" -c env ORB_IN_NIX_SHELL=1 "$ROOT_DIR/scripts/orb_desktop_dev.sh" "${ORIG_ARGS[@]}"
   fi
@@ -177,7 +174,7 @@ if [[ "$OS_NAME" == "Linux" && -e /etc/NIXOS ]]; then
 fi
 
 if [[ "$OS_NAME" == "Linux" ]]; then
-  STAGE_BIN_DIR="$ROOT_DIR/linux_shell/build"
+  STAGE_BIN_DIR="$ROOT_DIR/build"
 else
   STAGE_BIN_DIR="$ROOT_DIR/macos_shell/build"
 fi
@@ -293,17 +290,46 @@ if [[ "$OS_NAME" == "Darwin" ]]; then
     python3 "$ROOT_DIR/orb/scripts/build-signer.py"
   fi
 elif [[ "$OS_NAME" == "Linux" ]]; then
-  if [[ "$FORCE_REBUILD" == "1" || "$MODE" == "bundle" || ! -x "$STAGE_BIN_DIR/orb-webkit" || "$ROOT_DIR/linux_shell/main.c" -nt "$STAGE_BIN_DIR/orb-webkit" || "$ROOT_DIR/linux_shell/gtk_chrome.c" -nt "$STAGE_BIN_DIR/orb-webkit" || "$ROOT_DIR/linux_shell/gtk_chrome.h" -nt "$STAGE_BIN_DIR/orb-webkit" || "$ROOT_DIR/linux_shell/Makefile" -nt "$STAGE_BIN_DIR/orb-webkit" ]]; then
+  if [[ "$FORCE_REBUILD" == "1" || "$MODE" == "bundle" || ! -x "$STAGE_BIN_DIR/orb-desktop-native" ]] || \
+     [[ -n "$(find "$ROOT_DIR/lean/OrbDesktop" \( -name .lake -prune \) -o \( -name '*.lean' -o -name '*.c' -o -name '*.h' -o -name 'lakefile.lean' \) -newer "$STAGE_BIN_DIR/orb-desktop-native" -print -quit 2>/dev/null)" ]]; then
     notify_gui_build
-    echo "==> Compiling native linux_shell..."
-    make -C "$ROOT_DIR/linux_shell"
-    install -m 0755 "$ROOT_DIR/linux_shell/orb-desktop" "$STAGE_BIN_DIR/orb-webkit"
-  fi
-  if [[ "$FORCE_REBUILD" == "1" || "$MODE" == "bundle" || ! -x "$STAGE_BIN_DIR/orb-desktop-native" ]]; then
+    echo "==> Building orb-desktop-native..."
     "$ROOT_DIR/scripts/build_orb_bins.sh" --only orb-desktop-native --out-dir "$STAGE_BIN_DIR"
   fi
-  if [[ "$FORCE_REBUILD" == "1" || "$MODE" == "bundle" || ! -x "$STAGE_BIN_DIR/orb-signer" || "$ROOT_DIR/linux_shell/signer/orb-signer.py" -nt "$STAGE_BIN_DIR/orb-signer" || "$ROOT_DIR/orb/scripts/build-signer.py" -nt "$STAGE_BIN_DIR/orb-signer" ]]; then
-    python3 "$ROOT_DIR/orb/scripts/build-signer.py"
+  if [[ -n "${ORB_WEBVIEW_HOST:-}" && -x "${ORB_WEBVIEW_HOST}" ]]; then
+    :
+  elif command -v pkg-config >/dev/null 2>&1 && pkg-config --exists wpe-webkit-2.0 wpe-platform-headless-2.0 2>/dev/null; then
+    if [[ "$FORCE_REBUILD" == "1" || "$MODE" == "bundle" || ! -x "$STAGE_BIN_DIR/orb-webview-host" ]] || \
+       [[ -n "$(find "$ROOT_DIR/lean/OrbDesktop/webview-host" "$ROOT_DIR/lean/OrbDesktop/c" -maxdepth 1 \( -name '*.c' -o -name '*.h' \) -newer "$STAGE_BIN_DIR/orb-webview-host" -print -quit 2>/dev/null)" ]]; then
+      notify_gui_build
+      echo "==> Compiling orb-webview-host (WPE WebKit)..."
+      WV_CC="${CC:-cc}"
+      "$WV_CC" -std=gnu11 -O2 -Wall -Wextra -Werror -I"$ROOT_DIR/lean/OrbDesktop/c" \
+        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_main.c" \
+        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_view.c" \
+        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_input.c" \
+        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_shell.c" \
+        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_locald.c" \
+        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_ime.c" \
+        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_clipboard.c" \
+        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_theme.c" \
+        -o "$STAGE_BIN_DIR/orb-webview-host" \
+        $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-headless-2.0) -lm
+    fi
+    export ORB_WEBVIEW_HOST="$STAGE_BIN_DIR/orb-webview-host"
+  elif [[ -x "$STAGE_BIN_DIR/orb-webview-host" && "$FORCE_REBUILD" != "1" ]]; then
+    export ORB_WEBVIEW_HOST="$STAGE_BIN_DIR/orb-webview-host"
+  elif command -v orb-webview-host >/dev/null 2>&1; then
+    export ORB_WEBVIEW_HOST="$(command -v orb-webview-host)"
+  elif command -v nix >/dev/null 2>&1; then
+    notify_gui_build
+    echo "==> Building orb-webview-host via Nix..."
+    wvh_out="$(nix build --extra-experimental-features "nix-command flakes" "$ROOT_DIR#orb-webview-host" --no-link --print-out-paths)"
+    ln -sfn "$wvh_out/bin/orb-webview-host" "$STAGE_BIN_DIR/orb-webview-host"
+    export ORB_WEBVIEW_HOST="$STAGE_BIN_DIR/orb-webview-host"
+  fi
+  if [[ "$FORCE_REBUILD" == "1" || "$MODE" == "bundle" || ! -x "$STAGE_BIN_DIR/orb-signer" || "$ROOT_DIR/scripts/orb-signer-linux.py" -nt "$STAGE_BIN_DIR/orb-signer" || "$ROOT_DIR/orb/scripts/build-signer.py" -nt "$STAGE_BIN_DIR/orb-signer" ]]; then
+    ORB_SIGNER_OUT="$STAGE_BIN_DIR/orb-signer" python3 "$ROOT_DIR/orb/scripts/build-signer.py"
   fi
 else
   echo "error: unsupported OS '$OS_NAME'" >&2
@@ -405,11 +431,18 @@ EOF
       LINUX_APP_DIR="$XDG_DATA/orb-app"
       PY_BIN="$(command -v python3)"
       mkdir -p "$LINUX_APP_DIR/bin" "$LINUX_APP_DIR/share/orb" "$XDG_DATA/applications" "$XDG_DATA/icons/hicolor/256x256/apps"
+      rm -f "$LINUX_APP_DIR/bin/orb-webkit"
       install -m 0755 "$STAGE_BIN_DIR/orb-desktop-native" "$LINUX_APP_DIR/bin/orb-desktop-native"
-      install -m 0755 "$STAGE_BIN_DIR/orb-webkit" "$LINUX_APP_DIR/bin/orb-webkit"
       install -m 0755 "$STAGE_BIN_DIR/orb-locald" "$LINUX_APP_DIR/bin/orb-locald"
       install -m 0755 "$STAGE_BIN_DIR/orb-signer" "$LINUX_APP_DIR/bin/orb-signer"
       install -m 0755 "$STAGE_BIN_DIR/sandboxed-mcp" "$LINUX_APP_DIR/bin/sandboxed-mcp"
+      DEFAULT_WEBVIEW_HOST="${ORB_WEBVIEW_HOST:-}"
+      if [[ -f "$STAGE_BIN_DIR/orb-webview-host" && ! -L "$STAGE_BIN_DIR/orb-webview-host" ]]; then
+        install -m 0755 "$STAGE_BIN_DIR/orb-webview-host" "$LINUX_APP_DIR/bin/orb-webview-host"
+        DEFAULT_WEBVIEW_HOST="\$APP_DIR/bin/orb-webview-host"
+      elif [[ -L "$STAGE_BIN_DIR/orb-webview-host" ]]; then
+        DEFAULT_WEBVIEW_HOST="$(readlink -f "$STAGE_BIN_DIR/orb-webview-host")"
+      fi
       rsync -a "$ROOT_DIR/orb/dist/" "$LINUX_APP_DIR/share/orb/"
       find "$LINUX_APP_DIR/share/orb/assets" -type f -mtime +7 -delete 2>/dev/null || true
       if [[ -f "$ROOT_DIR/macos_shell/icons/icon.png" ]]; then
@@ -538,6 +571,13 @@ export PATH="\$APP_DIR/bin:/etc/profiles/per-user/\${USER:-\$(id -un)}/bin:/run/
 export ORB_LOCALD_BIN="\$APP_DIR/bin/orb-locald"
 export ORB_SIGNER_BIN="\$APP_DIR/bin/orb-signer"
 export ORB_ACCOUNT_LAUNCHER="\$APP_DIR/bin/orb"
+if [[ -z "\${ORB_WEBVIEW_HOST:-}" ]]; then
+  if [[ -n "${DEFAULT_WEBVIEW_HOST}" && -x "${DEFAULT_WEBVIEW_HOST}" ]]; then
+    export ORB_WEBVIEW_HOST="${DEFAULT_WEBVIEW_HOST}"
+  elif command -v orb-webview-host >/dev/null 2>&1; then
+    export ORB_WEBVIEW_HOST="\$(command -v orb-webview-host)"
+  fi
+fi
 if [[ -d /run/opengl-driver/share ]]; then
   export XDG_DATA_DIRS="/run/opengl-driver/share:\${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 fi
@@ -553,18 +593,23 @@ fi
 if [[ -d /run/opengl-driver/share/glvnd/egl_vendor.d ]]; then
   export __EGL_VENDOR_LIBRARY_DIRS="/run/opengl-driver/share/glvnd/egl_vendor.d"
 fi
-if [[ " \${1:-} " == " --leanui " ]]; then
-  shift
-  exec "\$APP_DIR/bin/orb-desktop-native" "\$@"
-fi
-if [[ " \${1:-} " == " --webkit " ]]; then
-  shift
-fi
-if [[ " \$* " == *" --self-test "* ]]; then
-  exec "\$APP_DIR/bin/orb-desktop-native" "\$@"
-fi
-if [[ -z "\${ORB_DEV_URL:-}" && -z "\${ORB_DIST_DIR:-}" ]]; then
-  export ORB_DIST_DIR="\$APP_DIR/share/orb"
+case "\${1:-}" in
+  --leanui)
+    shift
+    exec "\$APP_DIR/bin/orb-desktop-native" "\$@"
+    ;;
+  --self-test)
+    exec "\$APP_DIR/bin/orb-desktop-native" "\$@"
+    ;;
+  --leanui-wpe)
+    shift
+    if [[ "\${1:-}" == "--self-test" ]]; then
+      exec "\$APP_DIR/bin/orb-desktop-native" "\$@"
+    fi
+    ;;
+esac
+if [[ -z "\${ORB_UI_ROOT:-}" && -z "\${ORB_DIST_DIR:-}" ]]; then
+  export ORB_UI_ROOT="\$APP_DIR/share/orb"
 fi
 mig_url=""
 state_dir="\${ORB_STATE_DIR:-\$HOME/.orb}"
@@ -585,13 +630,10 @@ if [[ -z "\${ORB_DEV_URL:-}" && ! -f "\$mig_done" ]]; then
     fi
   fi
 fi
-if [[ -z "\${ORB_LOCALD_PORT:-}" ]]; then
-  export ORB_LOCALD_PORT=\$("${PY_BIN}" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-fi
 if [[ -n "\$mig_url" ]]; then
-  ORB_DEV_URL="\$mig_url" exec "\$APP_DIR/bin/orb-webkit" "\$@"
+  ORB_DEV_URL="\$mig_url" exec "\$APP_DIR/bin/orb-desktop-native" --leanui-wpe "\$@"
 fi
-exec "\$APP_DIR/bin/orb-webkit" "\$@"
+exec "\$APP_DIR/bin/orb-desktop-native" --leanui-wpe "\$@"
 EOF
       chmod 0755 "$LINUX_APP_DIR/bin/orb"
       cat > "$XDG_DATA/applications/orb.desktop" <<EOF
@@ -627,7 +669,7 @@ has_other_dev_shell() {
       pid="${pid%/environ}"
       [[ "$pid" == "$$" ]] && continue
       cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
-      [[ "$cmd" =~ (^|/)orb([[:space:]]|$) && "$cmd" != *"orb_desktop_dev.sh"* ]] || continue
+      [[ "$cmd" =~ (^|/)(orb|orb-desktop-native)([[:space:]]|$) && "$cmd" != *"orb_desktop_dev.sh"* ]] || continue
       if tr '\0' '\n' <"$envf" 2>/dev/null | grep -Fqx "$needle"; then
         return 0
       fi
@@ -792,18 +834,22 @@ elif ! curl -fsS "http://127.0.0.1:${VITE_PORT}/" >/dev/null 2>&1; then
   done
 fi
 
-echo "==> Launching native Orb shell against http://127.0.0.1:${VITE_PORT}/ (orb-locald port ${LOCALD_PORT})..."
+echo "==> Launching native Orb shell against http://127.0.0.1:${VITE_PORT}/..."
 if [[ "$OS_NAME" == "Linux" ]]; then
-  if [[ "$USE_WEBKIT" == "1" ]]; then
-    ORB_APP_ICON="$ROOT_DIR/macos_shell/icons/icon.icns" \
-    ORB_STATE_DIR="$DEV_STATE_DIR" \
-    ORB_LOCALD_PORT="$LOCALD_PORT" \
-    ORB_LOCALD_BIN="$STAGE_BIN_DIR/orb-locald" \
-    ORB_SIGNER_BIN="$STAGE_BIN_DIR/orb-signer" \
-    ORB_DEV_URL="http://127.0.0.1:${VITE_PORT}/" \
-      exec "$STAGE_BIN_DIR/orb-webkit"
+  LINUX_UI_ROOT="$ROOT_DIR/orb/dist"
+  if [[ ! -d "$LINUX_UI_ROOT" ]]; then
+    LINUX_UI_ROOT="$ROOT_DIR/orb/public"
   fi
-  exec "$STAGE_BIN_DIR/orb-desktop-native"
+  if [[ -z "${ORB_LOCALD_TOKEN:-}" ]]; then
+    unset ORB_LOCALD_PORT
+  fi
+  ORB_STATE_DIR="$DEV_STATE_DIR" \
+  ORB_UI_ROOT="${ORB_UI_ROOT:-$LINUX_UI_ROOT}" \
+  ORB_WEBVIEW_HOST="${ORB_WEBVIEW_HOST:-}" \
+  ORB_LOCALD_BIN="$STAGE_BIN_DIR/orb-locald" \
+  ORB_SIGNER_BIN="$STAGE_BIN_DIR/orb-signer" \
+  ORB_DEV_URL="http://127.0.0.1:${VITE_PORT}/" \
+    exec "$STAGE_BIN_DIR/orb-desktop-native" --leanui-wpe
 fi
 ORB_APP_ICON="$ROOT_DIR/macos_shell/icons/icon.icns" \
 ORB_STATE_DIR="$DEV_STATE_DIR" \
