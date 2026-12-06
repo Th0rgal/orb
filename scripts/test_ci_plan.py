@@ -128,25 +128,17 @@ class RunnerSelectionTest(unittest.TestCase):
             "docker": "ubuntu-latest", "ci-ok": "ubuntu-latest",
         },
         "kernel-abi.yml": {"plan": "ubuntu-latest", "kernel-abi": "ubuntu-latest"},
-        "leanui-parity.yml": {"plan": "ubuntu-latest", "parity": "ubuntu-24.04"},
     }
     # Jobs that need Docker (a `container:` image or `docker build`/`run`) stay
     # on hosted runners: lean.ci guests have no Docker daemon. The desktop shell
     # builds release binaries against Ubuntu 24.04 system libraries.
-    DOCKER_JOBS = {
-        "ci.yml": {"orb-browser", "orb-performance", "docker"},
-        "kernel-abi.yml": set(),
-        "leanui-parity.yml": set(),
-    }
+    DOCKER_JOBS = {"ci.yml": {"orb-browser", "orb-performance", "docker"}, "kernel-abi.yml": set()}
     # Short gates (plan, fmt, capability matrix) and the Node-only web jobs run
     # hosted too: on lean.ci they queued up to 104 min for a <1 min job and held
     # back every downstream job (docs/ci/latency.md).
     GATES = {"plan", "fmt", "capability-matrix", "orb-build", "orb-unit"}
-    HOSTED_ONLY = {
-        "ci.yml": DOCKER_JOBS["ci.yml"] | GATES | {"orb-desktop-shell", "ci-ok"},
-        "kernel-abi.yml": {"plan"},
-        "leanui-parity.yml": {"plan"},
-    }
+    HOSTED_ONLY = {"ci.yml": DOCKER_JOBS["ci.yml"] | GATES | {"orb-desktop-shell", "ci-ok"},
+                   "kernel-abi.yml": {"plan"}}
 
     def test_docker_jobs_are_hosted_only(self):
         for workflow, hosted in self.DOCKER_JOBS.items():
@@ -160,15 +152,11 @@ class RunnerSelectionTest(unittest.TestCase):
     def test_every_linux_job_preserves_fallback_and_trust_boundary(self):
         for workflow, fallbacks in self.FALLBACKS.items():
             runners = workflow_runners(workflow)
-            extra = (
-                {"orb-macos-shell", "ci-ok"}
-                if workflow == "ci.yml"
-                else ({"kernel-ok"} if workflow == "kernel-abi.yml" else set())
-            )
+            extra = {"orb-macos-shell", "ci-ok"} if workflow == "ci.yml" else {"kernel-ok"}
             self.assertEqual(set(runners), set(fallbacks) | extra)
             if workflow == "ci.yml":
                 self.assertEqual(runners["orb-macos-shell"], "macos-26")
-            elif workflow == "kernel-abi.yml":
+            else:
                 self.assertEqual(runners["kernel-ok"], "ubuntu-latest")
             for variable, repo, branch, event, manual, head in itertools.product(
                 ("", "false", "true", "typo"),
@@ -196,7 +184,7 @@ class RunnerSelectionTest(unittest.TestCase):
                            and (trusted or same_repo_pr))
                 for job, fallback in fallbacks.items():
                     # lean.ci labels are minimums; idle engines burst them larger.
-                    size = 8 if job in {"test", "parity"} else 4
+                    size = 8 if job == "test" else 4
                     routed = enabled and job not in self.HOSTED_ONLY[workflow]
                     expected = f"lean-{size}vcpu-ubuntu-2604" if routed else fallback
                     with self.subTest(workflow=workflow, job=job, **context):

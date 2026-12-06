@@ -2,11 +2,6 @@ name: LeanUI parity
 
 on:
   workflow_dispatch:
-    inputs:
-      use_lean_runners:
-        description: Use lean.ci runners (also requires ORB_LEAN_RUNNERS=true)
-        type: boolean
-        default: false
   push:
     branches:
       - fix/leanui-pixel-parity
@@ -69,7 +64,10 @@ jobs:
   parity:
     needs: plan
     if: needs.plan.outputs.run == 'true'
-    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-8vcpu-ubuntu-2604' || 'ubuntu-24.04' }}
+    # Stay on ubuntu-24.04: docs/ui/leanui-parity-reference.sha256 pins
+    # deterministic Ubuntu 24.04 FreeType/system-font rasterization hashes
+    # that diverge on Ubuntu 26.04 (lean-*-ubuntu-2604).
+    runs-on: ubuntu-24.04
     env:
       CHROME_VERSION: 151.0.7922.108
       ORB_ALLOW_RAW_LAKE_FALLBACK: ''
