@@ -119,6 +119,21 @@ Orb Desktop avoids bundling Chromium or Node.js, pairing a native WebKit shell (
 [MCP and Hermes](docs/HERMES_ORCHESTRATION.md) ·
 [Development and troubleshooting](DEBUGGING.md)
 
+## Ecosystem & Verified Lean 4 Stack
+
+Orb's Core backend, decision kernel, and native desktop path build on the shared Lean 4 toolchain and verified systems stack:
+
+- **[`Th0rgal/turbo-lean`](https://github.com/Th0rgal/turbo-lean)** — Incremental Lean 4 build engine, warm Zygote verification workers, content-addressed artifact store, and `audit-spec` contract checker.
+- **[`Th0rgal/lean-native`](https://github.com/Th0rgal/lean-native)** — Formally verified native compiler lowering Lean 4 LCNF directly to C-ABI, SIMD, and GPU kernels.
+- **[`Th0rgal/lean-sys`](https://github.com/Th0rgal/lean-sys)** — Standalone `libleanrt.a`-only systems runtime (WAL/CAS/LSM storage, shared-memory IPC, HTTP/1.1, JSON-RPC 2.0, Landlock sandboxing, and exported C-ABI gates).
+- **[`Th0rgal/lean-ui`](https://github.com/Th0rgal/lean-ui)** — GPU-accelerated native Lean 4 UI framework (Wayland, Vulkan 1.3 SDF pipeline, HarfBuzz/FreeType) with kernel-checked layout, damage, focus, and atlas specs.
+- **[`Th0rgal/orb`](https://github.com/Th0rgal/orb)** *(this repo)* — Multi-agent orchestration platform, native desktop/Android clients, and Lean 4 Core backend.
+- **[`lfglabs-dev/verity`](https://github.com/lfglabs-dev/verity)** — Formally verified smart-contract compiler and proof infrastructure in Lean 4.
+- **[`Th0rgal/lean-ffmpeg`](https://github.com/Th0rgal/lean-ffmpeg)** — Verified Lean 4 media demuxing, decoding, and FFmpeg pipeline components.
+- **[`Th0rgal/lean-ledger-bitcoin`](https://github.com/Th0rgal/lean-ledger-bitcoin)** — Verified Bitcoin protocol and Ledger hardware-wallet logic in Lean 4.
+- **[`Th0rgal/leanvm-xmss-lean4`](https://github.com/Th0rgal/leanvm-xmss-lean4)** — Lean 4 formalization and native implementation of LeanVM / XMSS post-quantum signatures.
+- **[`Th0rgal/folio-photos`](https://github.com/Th0rgal/folio-photos)** — Native local-first photo library and viewer built on the verified Lean 4 stack.
+
 ---
 
 **Orb** (`orb.thomas.md`) · Powered by Core.
