@@ -592,18 +592,30 @@ export class TranscriptReducer {
         this.items.push({kind:"tool",key:reused?`tool:${callId}:${this.items.length}`:`tool:${callId}`,callId,name:name||"tool",args:d.args??null,...(ev.type==="tool_result"?{result:d.result}:{}),...trunc,...(ev.sequence!=null?{sequence:ev.sequence}:{}),done:ev.type==="tool_result"||d.done===true});return;
       }
       case "error": {
-        const message = str(d.message);
+        const message = str(d.message || d.content);
         const accountAction = parseAccountAction(d.account_action);
+        const ttlKey = d.code === "managed_machine_expired" && d.machine_id ? `error:ttl:${str(d.machine_id)}` : "";
         this.close();
         const prev = this.items[this.items.length - 1];
-        if (message.trim() && prev?.kind === "error" && similarErrorText(prev.text, message)) {
+        if (!ttlKey && message.trim() && prev?.kind === "error" && similarErrorText(prev.text, message)) {
           const longer = !prev.terminal && message.trim().length > prev.text.trim().length;
           if (longer || (accountAction && !prev.accountAction)) {
             this.put(this.items.length - 1, { ...prev, ...(longer ? { text: message } : {}), ...(accountAction && !prev.accountAction ? { accountAction } : {}) });
           }
           return;
         }
-        this.items.push({ kind: "error", key: this.key("error"), text: message, ...(accountAction ? { accountAction } : {}) });
+        this.items.push({ kind: "error", key: ttlKey || this.key("error"), text: message, ...(ttlKey ? { title: "Managed VM reached TTL" } : {}), ...(accountAction ? { accountAction } : {}) });
+        return;
+      }
+      case "system": {
+        const ttlKey = d.code === "managed_machine_expiry_cleaned" && d.machine_id ? `error:ttl:${str(d.machine_id)}` : "";
+        const cleaned = ttlKey && str(d.message || d.content).trim();
+        if (cleaned) {
+          for (let i = this.items.length; i--; ) {
+            const r = this.items[i];
+            if (r.kind === "error" && r.key === ttlKey) { this.put(i, { ...r, title: "Managed VM lease closed", text: cleaned }); break; }
+          }
+        }
         return;
       }
       case "mission_status_changed": {

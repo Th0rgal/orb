@@ -1,6 +1,7 @@
 import OrbCore.Managed
 import OrbCore.ManagedProvider
 import OrbCore.Store
+import OrbCore.QueueCont
 import OrbCore.LegacyHydrate
 
 namespace OrbCore.ManagedTtl
@@ -144,6 +145,51 @@ private def eventOnce (store : CoreStore) (m : ManagedMachine) (kind message : S
   | .ok _ => return .ok ()
   | .error e => return .error e
 
+/-- When `ownerMission` is parked idle (`awaiting_user` / `completed`) while coordinating active
+    work on `managed-<m.id>` (a live child mission on that VM or an armed child/job wakeup),
+    passive `mission_events` notices alone leave it asleep across the 5-minute warning and
+    deadlocked when an expired VM stops onto a recoverable archived disk (whose jobs stay owned
+    pending `resume_managed_machine`). Arm an immediate one-shot `time` wakeup unless another
+    `time` wakeup is already due within 30 seconds. -/
+private def wakeCoordinatingOwner (store : CoreStore) (m : ManagedMachine)
+    (stage reason prompt : String) (nowEpoch : UInt64) : IO Unit := do
+  if m.ownerMission.isEmpty then return
+  let some owner ← getMission? store m.ownerMission | return
+  if !m.ownerUserId.isEmpty && owner.ownerUserId != m.ownerUserId then return
+  if owner.status != "awaiting_user" && owner.status != "completed" then return
+  let nodeTag := s!"\"remote-node:managed-{m.id}\""
+  let hasLiveChild := match ← execParamQuery store.missionsDb
+      ("SELECT 1 FROM missions ch WHERE ch.parent_mission_id=?1 " ++
+       "AND ch.status IN ('active','running','starting','resuming','working','in_progress','processing','streaming','pending','queued','waiting_background') " ++
+       "AND instr(COALESCE(ch.tags,''), ?2) > 0 LIMIT 1;")
+      #[m.ownerMission, nodeTag] with
+    | .ok rows => rows.size > 1
+    | .error _ => false
+  let hasArmedChildOrJob := if hasLiveChild then pure true else do
+    match ← execParamQuery store.missionsDb
+        ("SELECT 1 FROM mission_continuations c WHERE c.mission_id=?1 AND c.phase=1 " ++
+         "AND c.trigger_kind IN ('child_mission_terminal','durable_job_terminal','job') LIMIT 1;")
+        #[m.ownerMission] with
+    | .ok rows => pure (rows.size > 1)
+    | .error _ => pure false
+  unless (← hasArmedChildOrJob) do return
+  if let .ok soonRows ← execParamQuery store.missionsDb
+      "SELECT 1 FROM mission_continuations WHERE mission_id=?1 AND phase=1 AND trigger_kind='time' AND due_epoch<=CAST(?2 AS INTEGER) LIMIT 1;"
+      #[m.ownerMission, s!"{nowEpoch + 30}"] then
+    if soonRows.size > 1 then return
+  let draft : OrbCore.QueueCont.ContinuationDraft := {
+    id := ← OrbBin.PosixExt.newUuidV4
+    missionId := m.ownerMission
+    requestId := s!"managed-ttl-wake:{m.id}:{m.nodeBootEpoch}:{m.expiresAtSec}:{stage}"
+    prompt := prompt
+    reason := reason
+    source := "managed-ttl"
+    triggerKind := "time"
+    dueEpoch := nowEpoch
+    stopAfterFirst := true
+  }
+  discard <| OrbCore.QueueCont.registerContinuation store draft nowEpoch (formatEpochIso8601Utc nowEpoch)
+
 /-- A lost in-place resume response can leave the stopped boot waiting forever for
     its successor. Only release the intent after both leases and readiness have
     elapsed and the provider confirms the exact in-place VM is permanently gone. -/
@@ -237,14 +283,16 @@ def tick (mc : ManagedComputeStore) (store : CoreStore) (defaults : ManagedFleet
         reaped := reaped.push lostEntry
         continue
     if let some minutes := warningDue m nowEpoch then
-      discard <| eventOnce store m "managed_machine_expiring"
-        (s!"Managed VM {m.sandboxName} (managed-{m.id}) expires in at most {minutes} minutes, at " ++
-         s!"{formatEpochIso8601Utc m.expiresAtSec}. Busy VMs are not auto-extended: " ++
-         -- Only advise a call the machine's provider declares.
-         (if (OrbCore.ManagedProvider.declaration? m.provider).any (!·.supportsExtend)
-          then "call extend_managed_machine if this provider supports it now (supports_extend in list_managed_machines), or bring results back with harvest_managed_file and push work before the deadline."
-          else "call extend_managed_machine to keep it, or bring results back with harvest_managed_file and push work before the deadline."))
-        nowEpoch "unknown" none (toString minutes)
+      let warnMsg :=
+        s!"Managed VM {m.sandboxName} (managed-{m.id}) expires in at most {minutes} minutes, at " ++
+        s!"{formatEpochIso8601Utc m.expiresAtSec}. Busy VMs are not auto-extended: " ++
+        -- Only advise a call the machine's provider declares.
+        (if (OrbCore.ManagedProvider.declaration? m.provider).any (!·.supportsExtend)
+         then "call extend_managed_machine if this provider supports it now (supports_extend in list_managed_machines), or bring results back with harvest_managed_file and push work before the deadline."
+         else "call extend_managed_machine to keep it, or bring results back with harvest_managed_file and push work before the deadline.")
+      discard <| eventOnce store m "managed_machine_expiring" warnMsg nowEpoch "unknown" none (toString minutes)
+      if minutes == 5 then
+        wakeCoordinatingOwner store m "warn5" "managed_machine_expiring" warnMsg nowEpoch
     if nowEpoch < m.expiresAtSec then continue
     -- Retry an owner notification after a crash even if cleanup already completed.
     let .ok prior ← execParamQuery mc.db
@@ -331,12 +379,18 @@ def tick (mc : ManagedComputeStore) (store : CoreStore) (defaults : ManagedFleet
         presentedBootEpoch := claimed.nodeBootEpoch, nowEpoch
       } (some claimed.providerId) | do pending := pending.push (.str m.id); continue
     let .ok () ← recordManagedExpiry mc claimed state true usage | do pending := pending.push (.str m.id); continue
+    let retainedStopped := provider.isStopped state && state != "deleted" && state != "destroyed"
     discard <| eventOnce store claimed "managed_machine_expiry_cleaned"
-      (if provider.isStopped state && state != "deleted" && state != "destroyed" then
+      (if retainedStopped then
         s!"Expired VM {m.sandboxName} was already stopped at the provider. Its nonbilling archived disk was retained for recovery."
        else s!"Expired VM {m.sandboxName} was verified deleted/stopped at the provider; its compute lease is closed.") nowEpoch state usage
+    if retainedStopped then
+      wakeCoordinatingOwner store claimed "stopped" "managed_machine_expired_stopped"
+        (s!"Managed VM {claimed.sandboxName} (managed-{claimed.id}) reached its TTL and is now stopped with its nonbilling archived disk retained. " ++
+         s!"Active worker turns on it stay paused until resumed: call resume_managed_machine (machine_id=\"{claimed.id}\") to resume and harvest/reconcile work, or cancel_mission / destroy_managed_machine to close them out.")
+        nowEpoch
     reaped := reaped.push (.obj #[("id",.str m.id),("provider_state",.str state),
-      ("was_billable",.bool (!provider.isStopped state && state != "deleted" && state != "destroyed"))])
+      ("was_billable",.bool (!retainedStopped))])
   return .ok (.obj #[("reaped",.arr reaped),("pending",.arr pending)])
 
 end OrbCore.ManagedTtl

@@ -270,3 +270,30 @@ it("deduplicates back-to-back identical final assistant_message events in the sa
  expect(assistantTexts[1].eventId).toBe("b1111111-2222-3333-4444-555555555555");
 });
 
+it("updates a pending managed_machine_expired notice in place when managed_machine_expiry_cleaned settles", () => {
+ const events: StreamEvent[] = [
+  ev("user_message", { content: "Update nixos" }),
+  final("Provisioned Boat VM and waiting on worker.", "a1", 846),
+  ev("error", {
+   id: "managed-ttl:eee8ca84:1:1796502269:managed_machine_expired",
+   code: "managed_machine_expired",
+   machine_id: "eee8ca84",
+   expires_at_sec: 1796502269,
+   message: "Managed VM orb-managed-d49e6bf9-1a5 reached its TTL. Running work can no longer continue on this lease; provider cleanup is being verified.",
+  }, 850),
+  ev("system", {
+   id: "managed-ttl:eee8ca84:1:1796502269:managed_machine_expiry_cleaned",
+   code: "managed_machine_expiry_cleaned",
+   machine_id: "eee8ca84",
+   expires_at_sec: 1796502269,
+   message: "Expired VM orb-managed-d49e6bf9-1a5 was already stopped at the provider. Its nonbilling archived disk was retained for recovery.",
+  }, 851),
+ ];
+ const errs = buildTranscript(events).filter((i): i is Extract<StreamItem, { kind: "error" }> => i.kind === "error");
+ expect(errs).toHaveLength(1);
+ expect(errs[0].title).toBe("Managed VM lease closed");
+ expect(errs[0].text).toContain("Its nonbilling archived disk was retained for recovery.");
+ expect(errs[0].text).not.toContain("provider cleanup is being verified");
+});
+
+
