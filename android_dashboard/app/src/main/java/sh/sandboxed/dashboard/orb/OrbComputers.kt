@@ -176,9 +176,9 @@ private fun OrbSideSystemStartDialog(
     onStarted: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val backends = remember { listOf("claudecode" to "Claude Code", "pi" to "Pi", "opencode" to "OpenCode", "codex" to "Codex") }
+    val backends = remember { listOf("opencode" to "OpenCode", "pi" to "Pi", "claudecode" to "Claude Code", "codex" to "Codex") }
     var prompt by remember { mutableStateOf("") }
-    var backend by remember { mutableStateOf("claudecode") }
+    var backend by remember { mutableStateOf("opencode") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -230,7 +230,7 @@ private fun OrbSideSystemStartDialog(
                                     projectSlug = "default",
                                     prompt = prompt.trim(),
                                     backend = backend,
-                                    model = "",
+                                    model = if (backend in setOf("opencode", "pi")) OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL else "",
                                     title = ""
                                 )
                                 if (row.id.isBlank()) error = "SideSystem did not return a mission."
