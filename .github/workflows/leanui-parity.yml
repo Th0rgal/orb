@@ -64,11 +64,15 @@ jobs:
   parity:
     needs: plan
     if: needs.plan.outputs.run == 'true'
+    # Stay on ubuntu-24.04: docs/ui/leanui-parity-reference.sha256 pins
+    # deterministic Ubuntu 24.04 FreeType/system-font rasterization hashes
+    # that diverge on Ubuntu 26.04 (lean-*-ubuntu-2604).
     runs-on: ubuntu-24.04
     env:
       CHROME_VERSION: 151.0.7922.108
       ORB_ALLOW_RAW_LAKE_FALLBACK: ''
       ORB_SKIP_TURBO_LEAN: ''
+      LAKE_ARTIFACT_CACHE: "false"
     steps:
       - uses: actions/checkout@v6
 
@@ -81,10 +85,6 @@ jobs:
 
       - uses: ./.github/actions/setup-turbo-lean
 
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.5
-
       - name: Install desktop and capture dependencies
         run: |
           set -euo pipefail
@@ -95,7 +95,18 @@ jobs:
             libwayland-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev \
             libfontconfig-dev weston fonts-inter fonts-dejavu-core unzip \
             xvfb imagemagick python3-numpy python3-pil ripgrep \
-            mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev glslang-tools spirv-tools
+            mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev glslang-tools spirv-tools \
+            libnspr4 libnss3 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
+            libdrm2 libgbm1 libasound2t64 libxcomposite1 libxdamage1 libxfixes3 \
+            libxrandr2 libpango-1.0-0 libcairo2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.5
 
       - name: Install pinned Chrome for Testing and private fonts
         run: |
