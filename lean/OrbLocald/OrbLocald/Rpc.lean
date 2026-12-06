@@ -5002,7 +5002,10 @@ private def settleCoreClientRunReceipt
     : IO (Except String Unit) := do
   let hasRealRunId := !runId.trimAscii.toString.isEmpty && !runId.startsWith "reattach-"
   let trimmedText := assistantText.trimAscii.toString
-  if !trimmedText.isEmpty || !activities.isEmpty then
+  let persistableActs := activities.filter fun act =>
+    act.kind != "status" && act.id != "antigravity:status" &&
+      (act.kind != "thinking" || !(act.detail?.getD "").trimAscii.toString.isEmpty)
+  if !trimmedText.isEmpty || !persistableActs.isEmpty then
     let mut txFields : Array (String × JVal) := #[
       ("id", .str runId),
       ("role", .str "assistant"),
@@ -5010,8 +5013,8 @@ private def settleCoreClientRunReceipt
       ("generation", JVal.uint64 gen)
     ]
     if hasRealRunId then txFields := txFields.push ("run_id", .str runId)
-    if !activities.isEmpty then
-      txFields := txFields.push ("activities", .arr (activities.map OrbBin.ClaudeControl.LocalActivityItem.toJVal))
+    if !persistableActs.isEmpty then
+      txFields := txFields.push ("activities", .arr (persistableActs.map OrbBin.ClaudeControl.LocalActivityItem.toJVal))
     let txPayload : JVal := .obj txFields
     let txHdr := #[("Idempotency-Key", s!"tx:{missionId}:{runId}")]
     match ← postCoreJson st apiUrl tok s!"/api/control/missions/{missionId}/client-transcript" txPayload txHdr with
@@ -5019,7 +5022,8 @@ private def settleCoreClientRunReceipt
     | .ok (txStatus, txBody) =>
       if !(200 ≤ txStatus && txStatus < 300) then
         let det := ((String.fromUTF8? txBody).getD "").trimAscii.toString.take 240 |>.toString
-        return .error s!"Could not deliver finished local transcript ({txStatus}): {det}"
+        if !(trimmedText.isEmpty && txStatus == 400 && (det.splitOn "Valid role and non-empty content required").length > 1) then
+          return .error s!"Could not deliver finished local transcript ({txStatus}): {det}"
   let mut settleFields : Array (String × JVal) := #[
     ("status", .str status),
     ("generation", JVal.uint64 gen)
