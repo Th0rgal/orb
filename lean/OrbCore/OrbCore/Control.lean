@@ -2138,7 +2138,7 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
       if minTtlSec == 0 then return true
       let some p ← OrbCore.RemoteDispatch.readAdminAntigravitySyncPayload? hp.boundOauthFile
         | return false
-      return ((p.fieldNat? "expires_at").getD 0) / 1000 ≥ now.toNat + minTtlSec
+      return decide (((p.fieldNat? "expires_at").getD 0) / 1000 ≥ now.toNat + minTtlSec)
     | none => return false
   -- Its exit is allocated the way the relay will (`AccountVpnRoutes.resolve` → `AccountVpnPool`).
   let vpnBlocked := fun (a : Orb.LaunchAdmission.Account) => do
