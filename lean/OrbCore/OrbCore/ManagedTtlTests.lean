@@ -634,8 +634,56 @@ def dispatchRefusalTests : IO Unit := do
     managedDispatchRefusal? "m1" 3 == some "managed_machine_destroyed:m1")
     "a stopped or provider-deleted machine refuses a turn before the launch intent"
 
+/-- A coordinator mission parked in `awaiting_user` while waiting on a child running on a managed VM
+    is woken at the 5-minute TTL warning and again if the VM expires onto a stopped archived disk
+    (breaking the deadlock where the child turn stays `active` on the recoverable disk). -/
+private def coordinatorWakeupOnTtlTests (root : String) : IO Unit := do
+  let mc ← requireOk (← openManagedComputeStore s!"{root}/ttl-coord-wake.db") "open coord wake"
+  let core ← requireOk (← openCoreStore s!"{root}/ttl-coord-wake-core") "open coord wake core"
+  try
+    discard <| requireOk (← OrbCore.QueueCont.ensureQueueContSchema core) "ensure queue cont schema"
+    let owner := "coord-owner"
+    let child := "coord-child"
+    discard <| requireOk (← execParamQuery core.missionsDb
+      ("INSERT INTO missions(id,title,status,backend,owner_user_id,run_generation,created_at,updated_at) " ++
+       "VALUES(?1,'Coordinator','awaiting_user','antigravity','alice',2,'t0','t0');") #[owner]) "coord owner"
+    let vm ← seed mc "coord-vm" 1000 10 1000 owner
+    discard <| requireOk (← execParamQuery core.missionsDb
+      ("INSERT INTO missions(id,title,status,backend,owner_user_id,parent_mission_id,tags,run_generation,created_at,updated_at) " ++
+       "VALUES(?1,'Worker','active','antigravity','alice',?2,?3,1,'t0','t0');")
+      #[child, owner, s!"[\"remote-node:managed-{vm.id}\"]"]) "coord child"
+    let template := OrbCore.ManagedProvisioningTests.mockPolicyProvider mc "boat"
+    let provider : Provider := { template with
+      isStopped := fun state => state == "archived" || state == "stopped"
+      get := fun id => pure (.ok { providerId := id, state := "archived" })
+    }
+    let resolve : Resolver := fun _ => pure (.ok provider)
+    -- `vm` lives 1000..1600; 5-minute warning at 1300 wakes `coord-owner`.
+    discard <| requireOk (← tick mc core fleet resolve 1300) "coord 5m warning tick"
+    let warnCont ← requireOk (← execParamQuery core.missionsDb
+      "SELECT reason,due_epoch,phase FROM mission_continuations WHERE mission_id=?1 AND source='managed-ttl';" #[owner]) "warn cont"
+    check (warnCont.size == 2 && cell warnCont[1]! 0 == "managed_machine_expiring" &&
+      cell warnCont[1]! 1 == "1300" && cell warnCont[1]! 2 == "1")
+      "coordinating owner receives immediate wakeup at 5-minute TTL warning"
+    -- Simulate the warning wakeup having fired and completed at generation 3.
+    discard <| requireOk (← execParamQuery core.missionsDb
+      "UPDATE mission_continuations SET phase=4 WHERE mission_id=?1;" #[owner]) "consume warn cont"
+    discard <| requireOk (← execParamQuery core.missionsDb
+      "UPDATE missions SET run_generation=3, status='awaiting_user' WHERE id=?1;" #[owner]) "advance owner gen"
+    -- At 1600 the Boat VM expires onto a retained archived disk (`stopped`), waking `coord-owner` to resume/harvest.
+    discard <| requireOk (← tick mc core fleet resolve 1600) "coord archived expiry tick"
+    let expCont ← requireOk (← execParamQuery core.missionsDb
+      "SELECT reason,due_epoch,phase FROM mission_continuations WHERE mission_id=?1 AND source='managed-ttl' AND phase=1;" #[owner]) "exp cont"
+    check (expCont.size == 2 && cell expCont[1]! 0 == "managed_machine_expired_stopped" &&
+      cell expCont[1]! 1 == "1600" && (← machine mc vm.id).status == "stopped")
+      "coordinating owner receives immediate wakeup when expired VM retains stopped archived disk"
+  finally
+    closeManagedComputeStore mc
+    closeCoreStore core
+
 def run (root : String) : IO Unit := do
   dispatchRefusalTests
+  coordinatorWakeupOnTtlTests root
   silentProviderLossTests root
   expiredResumeTests root
   provisioningArchiveTests root

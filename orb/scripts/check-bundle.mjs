@@ -13,7 +13,9 @@ import { verifyBundleBudget } from "../src/clientCore.ts";
 // out, and keeping URL and username when it expires (docs/specs/session-refresh.md, #2394);
 // the renewal itself, its timer and token parsing load lazily (sessionRenewal.ts).
 // 1157 (master sat at 1156): +0.3 kB for locald upstream_unreachable reason + origin diagnostics (#2433).
-const BUDGET_KB = 1157;
+// 1158 (master sat at 1157, 211 B over): +0.5 kB for authoritative rename reconciliation (#2452) and
+// in-place settlement of managed_machine_expired -> managed_machine_expiry_cleaned transcript notices.
+const BUDGET_KB = 1158;
 const BUDGET_BYTES = BUDGET_KB * 1024;
 const LAZY = ["katex", "mermaid", "pdfjs-dist", "cytoscape"];
 const dist = path.resolve(process.argv[2] ?? "dist");
