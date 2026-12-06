@@ -158,19 +158,19 @@ private def wakeCoordinatingOwner (store : CoreStore) (m : ManagedMachine)
   if !m.ownerUserId.isEmpty && owner.ownerUserId != m.ownerUserId then return
   if owner.status != "awaiting_user" && owner.status != "completed" then return
   let nodeTag := s!"\"remote-node:managed-{m.id}\""
-  let hasLiveChild := match ← execParamQuery store.missionsDb
+  let hasLiveChild : Bool := match ← execParamQuery store.missionsDb
       ("SELECT 1 FROM missions ch WHERE ch.parent_mission_id=?1 " ++
        "AND ch.status IN ('active','running','starting','resuming','working','in_progress','processing','streaming','pending','queued','waiting_background') " ++
        "AND instr(COALESCE(ch.tags,''), ?2) > 0 LIMIT 1;")
       #[m.ownerMission, nodeTag] with
-    | .ok rows => rows.size > 1
+    | .ok rows => decide (rows.size > 1)
     | .error _ => false
-  let hasArmedChildOrJob := if hasLiveChild then pure true else do
+  let hasArmedChildOrJob : IO Bool := if hasLiveChild then pure true else do
     match ← execParamQuery store.missionsDb
         ("SELECT 1 FROM mission_continuations c WHERE c.mission_id=?1 AND c.phase=1 " ++
          "AND c.trigger_kind IN ('child_mission_terminal','durable_job_terminal','job') LIMIT 1;")
         #[m.ownerMission] with
-    | .ok rows => pure (rows.size > 1)
+    | .ok rows => pure (decide (rows.size > 1))
     | .error _ => pure false
   unless (← hasArmedChildOrJob) do return
   if let .ok soonRows ← execParamQuery store.missionsDb

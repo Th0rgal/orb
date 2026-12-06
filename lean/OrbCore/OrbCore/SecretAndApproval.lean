@@ -990,9 +990,9 @@ def privilegeLeaseLiveness (st : CoreStore) (lease : PrivilegeLeaseRecord)
       if isLiveMissionStatus m.status then return (1, bound)
       -- Keep session-scoped grants alive across the handoff between Touch ID approval and
       -- durable continuation wakeup (`phase IN (1, 2)`), while still reaping finished missions.
-      let hasPendingWakeup ← match ← execParamQuery st.missionsDb
+      let hasPendingWakeup : Bool ← match ← execParamQuery st.missionsDb
           "SELECT 1 FROM mission_continuations WHERE mission_id=?1 AND phase IN (1,2) LIMIT 1;" #[lease.missionId] with
-        | .ok rs => pure (rs.size > 1)
+        | .ok rs => pure (decide (rs.size > 1))
         | .error _ => pure false
       return (if hasPendingWakeup then 1 else 0, bound)
     | none => return (0, bound)
@@ -1701,7 +1701,7 @@ def mcpExecutePrivilegedCommand
       else "Privilege lease verification denied execution (expired, revoked, or host mismatch)"
     return .error (code, msg)
   let t0Ms ← IO.monoMsNow
-  let procRes ← (do
+  let runExec : IO IO.Process.Output := do
     match sshDest? with
     | some dest =>
       let mut remoteCmd := "PATH=" ++ privShellSingleQuote OrbBin.PrivdShared.trustedExecPath ++ " SYSTEMD_PAGER=cat "
@@ -1736,7 +1736,8 @@ def mcpExecutePrivilegedCommand
         args := #["120", "--"] ++ argv
         cwd := cwd?.map System.FilePath.mk
         env := envClean
-      }).toBaseIO
+      }
+  let procRes ← runExec.toBaseIO
   let durMs := (← IO.monoMsNow) - t0Ms
   match procRes with
   | .error e =>
