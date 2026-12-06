@@ -50,7 +50,7 @@ object OrbRemoteGoal {
         }
         if (fence.isNotEmpty()) return null
         val markerStart = raw.lastIndexOf(COMPLETION_MARKER)
-        return raw.substring(0, markerStart).replace(Regex("\\r?\\n$"), "")
+        return raw.substring(0, markerStart).removeSuffix("\n").removeSuffix("\r")
     }
 
     fun apply(previous: Projection, value: Map<String, Any?>): Projection {
