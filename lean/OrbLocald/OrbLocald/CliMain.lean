@@ -47,7 +47,7 @@ private def sendJsonHttp (fd : Fd) (status : Nat) (origin? : Option String) (jso
     (keepAlive : Bool := false) : IO Bool := do
   let reason := HttpResponse.reasonPhrase status
   let body := jsonPayload.toUTF8
-  let connHdr := if keepAlive then "Connection: keep-alive\r\nKeep-Alive: timeout=10\r\n\r\n" else "Connection: close\r\n\r\n"
+  let connHdr := if keepAlive then "Connection: keep-alive\r\nKeep-Alive: timeout=60\r\n\r\n" else "Connection: close\r\n\r\n"
   let head :=
     s!"HTTP/1.1 {status} {reason}\r\n" ++
     corsHeaderBlock origin? ++
@@ -59,7 +59,7 @@ private def sendJsonHttp (fd : Fd) (status : Nat) (origin? : Option String) (jso
   | .error _ => return false
 
 private def sendPreflight204 (fd : Fd) (origin? : Option String) (keepAlive : Bool := false) : IO Bool := do
-  let connHdr := if keepAlive then "Connection: keep-alive\r\nKeep-Alive: timeout=10\r\n\r\n" else "Connection: close\r\n\r\n"
+  let connHdr := if keepAlive then "Connection: keep-alive\r\nKeep-Alive: timeout=60\r\n\r\n" else "Connection: close\r\n\r\n"
   let head :=
     "HTTP/1.1 204 No Content\r\n" ++
     corsHeaderBlock origin? ++
@@ -360,7 +360,7 @@ private def handleTransportProxyRequest (stRef : IO.Ref LocaldState) (isShardPor
                 let extra := sanitizeUpstreamHeaders up.headers strippedEnc
                 let cleanOrig := if isHeaderValueClean orig then orig else "https://orb"
                 let reason := HttpResponse.reasonPhrase up.status
-                let connHdr := if keepAlive then "Connection: keep-alive\r\nKeep-Alive: timeout=10\r\n\r\n" else "Connection: close\r\n\r\n"
+                let connHdr := if keepAlive then "Connection: keep-alive\r\nKeep-Alive: timeout=60\r\n\r\n" else "Connection: close\r\n\r\n"
                 let head :=
                   s!"HTTP/1.1 {up.status} {reason}\r\n" ++
                   corsHeaderBlock origin? ++
@@ -398,7 +398,7 @@ private def handleClientConnection (stRef : IO.Ref LocaldState) (portIdx : Nat) 
     let mut carry := ByteArray.empty
     let mut reqCount : Nat := 0
     while keepLoop && reqCount < 1024 do
-      let tmo : UInt32 := if reqCount == 0 then 10000 else 25000
+      let tmo : UInt32 := if reqCount == 0 then 15000 else 65000
       match ← readLocaldHttpRequestFromFd clientFd carry isProxyPort tmo with
       | .error "empty_socket_read" =>
         keepLoop := false
@@ -465,14 +465,14 @@ partial def acceptMuxLoop (stRef : IO.Ref LocaldState) (rpcFd : Fd) (proxyFds : 
     discard <| closeFd rpcFd
     for pfd in proxyFds do discard <| closeFd pfd
     IO.Process.exit 0
-  if tick ≥ 8 then
+  if tick ≥ 2 then
     if (← shouldExitForDeadParent parentPid? stRef) then
       discard <| closeFd rpcFd
       for pfd in proxyFds do discard <| closeFd pfd
       IO.Process.exit 0
-  let nextTick := if tick ≥ 8 then 0 else tick + 1
+  let nextTick := if tick ≥ 2 then 0 else tick + 1
   let allFds := #[rpcFd] ++ proxyFds
-  match ← pollFdSet allFds 250 0 with
+  match ← pollFdSet allFds 1000 0 with
   | .ok readyIdxs =>
     for idx in readyIdxs do
       if h : idx < allFds.size then

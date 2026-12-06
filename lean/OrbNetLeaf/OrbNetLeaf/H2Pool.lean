@@ -89,6 +89,7 @@ private structure OriginPoolEntry where
   verifyPeer   : Bool
   shared       : Std.Mutex ConnSharedState
   generation   : Nat
+  wakeWfd      : UInt32 := 0xFFFFFFFF
 
 private inductive OriginConnectResult where
   | ok (entry : OriginPoolEntry)
@@ -198,12 +199,16 @@ private def failPendingRequests (reqs : Array PendingRequest) (out : StreamOutco
 private structure WorkerWireOps where
   writeAll  : ByteArray → IO Bool
   readChunk : Nat → UInt32 → IO TlsReadOutcome
+  waitReady : UInt32 → IO UInt8 := fun _ => pure 1
   close     : IO Unit
 
-private def mkTlsWorkerWireOps (sess : TlsSession) : WorkerWireOps := {
+private def mkTlsWorkerWireOps (sess : TlsSession) (wakeRfd wakeWfd : UInt32 := 0xFFFFFFFF) : WorkerWireOps := {
   writeAll := fun bytes => writeTlsSessionAll sess bytes
   readChunk := fun maxBytes timeoutMs => readTlsSessionChunk sess maxBytes timeoutMs
-  close := closeTlsSession sess
+  waitReady := fun timeoutMs => waitTlsSessionOrWake sess wakeRfd timeoutMs
+  close := do
+    closeTlsSession sess
+    closeTlsWakePipe wakeRfd wakeWfd
 }
 
 /-- Single-owner actor loop driving one persistent multiplexed HTTP/2 connection.
@@ -378,13 +383,16 @@ private partial def runH2OriginWorkerWithOps
               lastPingSentMs := nowMs
               inFlightPingToken? := some (tok, nowMs)
 
-      -- 5. Poll inbound TLS records with short timeout (`4 ms` when streams active, `8 ms` when idle)
+      -- 5. Event-driven wait on TLS socket + wakeup pipe (`15 s` idle, `1 s` active streams;
+      --    outbound enqueues signal the wakeup pipe in microseconds with zero idle allocations).
       let fatalBeforePoll ← fatalErrRef.get
       let streamsBeforePoll ← streamsRef.get
       if fatalBeforePoll.isNone && !(goingAway && streamsBeforePoll.isEmpty) then
         let hasQueuedNow ← entry.shared.atomically do return !(← get).queue.isEmpty
-        let pollMs : UInt32 := if hasQueuedNow then 1 else if !streamsBeforePoll.isEmpty then 4 else 8
-        match ← ops.readChunk 16384 pollMs with
+        let waitMs : UInt32 := if hasQueuedNow then 0 else if !streamsBeforePoll.isEmpty then 1000 else 15000
+        let ready ← if hasQueuedNow then pure (2 : UInt8) else ops.waitReady waitMs
+        let rxOut ← if ready == 1 || ready == 3 then ops.readChunk 16384 5 else pure TlsReadOutcome.timeout
+        match rxOut with
         | .closeNotify | .tcpEof =>
           fatalErrRef.set (some "HTTP/2 peer closed TLS connection")
         | .timeout =>
@@ -661,8 +669,8 @@ private partial def runH2OriginWorkerWithOps
               pendingBuf := pendingBuf.extract pendingOff pendingBuf.size
               pendingOff := 0
   finally
-    ops.close
     let leftover ← markConnClosedAndDrain entry.shared
+    ops.close
     pool.mu.atomically do
       let st ← get
       set { st with entries := st.entries.filter (fun e => e.generation != entry.generation) }
@@ -675,8 +683,8 @@ private partial def runH2OriginWorkerWithOps
       | .terminalError => sk.promise.resolve (.error errMsg)
 
 private def runH2OriginWorker
-    (pool : H2ClientPool) (entry : OriginPoolEntry) (sess : TlsSession) : IO Unit :=
-  runH2OriginWorkerWithOps pool entry (mkTlsWorkerWireOps sess)
+    (pool : H2ClientPool) (entry : OriginPoolEntry) (sess : TlsSession) (wakeRfd wakeWfd : UInt32) : IO Unit :=
+  runH2OriginWorkerWithOps pool entry (mkTlsWorkerWireOps sess wakeRfd wakeWfd)
 
 /-- Ensure a live HTTP/2 connection worker exists for `(host, port, verifyPeer)`, coalescing
     concurrent cold-start handshakes onto a single in-flight TLS 1.3 dial per origin, and falling
@@ -714,6 +722,8 @@ private def getOrConnectOrigin
     match ← openH2PersistentSessionOutcome host port verifyPeer connectTimeoutMs with
     | .ok sess =>
       let shared ← Std.Mutex.new {}
+      let wakePipe? ← openTlsWakePipe
+      let (wakeRfd, wakeWfd) := wakePipe?.getD (0xFFFFFFFF, 0xFFFFFFFF)
       let (chosen, supersededSess?) ← pool.mu.atomically do
         let st ← get
         let remInflight := st.inFlightConnects.filter
@@ -725,14 +735,15 @@ private def getOrConnectOrigin
         | none =>
           let gen := st.nextGen
           let entry : OriginPoolEntry := {
-            host := host, port := port, verifyPeer := verifyPeer, shared := shared, generation := gen
+            host := host, port := port, verifyPeer := verifyPeer, shared := shared, generation := gen, wakeWfd := wakeWfd
           }
           set { st with nextGen := gen + 1, entries := st.entries.push entry, inFlightConnects := remInflight }
           return (entry, none)
       if let some dup := supersededSess? then
         closeTlsSession dup
+        closeTlsWakePipe wakeRfd wakeWfd
       else
-        discard <| IO.asTask (prio := .dedicated) (runH2OriginWorker pool chosen sess)
+        discard <| IO.asTask (prio := .dedicated) (runH2OriginWorker pool chosen sess wakeRfd wakeWfd)
       let out := OriginConnectResult.ok chosen
       resolvedRef.set true
       freshProm.resolve out
@@ -813,6 +824,7 @@ def H2ClientPool.request
         if st.closed then
           return false
         set { st with queue := st.queue.push preq }
+        signalTlsWakePipe entry.wakeWfd
         return true
       if !accepted then
         if attempt >= 2 then

@@ -586,6 +586,19 @@ export function createNativeChromeSyncer(
     }
   };
 
+  const isWindowUnfocused = (): boolean =>
+    typeof document !== "undefined" && document.documentElement?.dataset?.windowFocused === "false";
+
+  const onWindowFocus = (ev?: Event): void => {
+    if (disposed || unsupported) return;
+    if (ev?.type === "orb:window-focus" && !(ev as CustomEvent).detail) return;
+    if (pendingSnap) void flushNow();
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("orb:window-focus", onWindowFocus);
+  }
+
   const schedule = (snap: NativeChromeSyncSnapshot, immediate = false): void => {
     if (disposed) return;
     pendingSnap = snap;
@@ -597,15 +610,20 @@ export function createNativeChromeSyncer(
       return;
     }
     if (timer !== null || inFlight) return;
+    const delayMs = isWindowUnfocused() ? 2500 : 16;
     timer = setTimeout(() => {
       timer = null;
       void flushNow();
-    }, 16);
+    }, delayMs);
   };
 
   const dispose = (): void => {
     disposed = true;
     pendingSnap = null;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("focus", onWindowFocus);
+      window.removeEventListener("orb:window-focus", onWindowFocus);
+    }
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;

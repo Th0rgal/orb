@@ -9,6 +9,7 @@ function connectionVersionSafe(): number {
 }
 import { historyScope } from "./resourceCache";
 import { isOptimisticMissionId } from "./missionHierarchy";
+import { isAutomaticUserEvent } from "./messagePresentation";
 import {
   MAX_WARM_MISSIONS,
   isBackgroundSyncActive,
@@ -69,6 +70,8 @@ export type TranscriptSnap = {
   diskStartIdx?: number;
   /** Original server `hasOlder` flag before `diskStartIdx > 0` forced `hasOlder: true`. */
   serverHasOlder?: boolean;
+  /** True when `ui_cache_get_tail` supplied `spine_raw` covering `0..diskStartIdx-1`. */
+  diskSpineHydrated?: boolean;
 };
 
 const key = (id: string) => {
@@ -516,6 +519,19 @@ export function hydrateTranscriptFromDisk(
                   return kept.length ? kept : undefined;
                 })()
               : undefined;
+        const tailStream = persisted.stream ?? [];
+        const firstTailConv = tailStream.find(
+          (e) => e.type === "user_message" || (e.type === "assistant_message" && e.data?.success !== false),
+        );
+        const prefixSpine =
+          startIdx > 0 && Array.isArray(sliced?.spineEvents) && sliced.spineEvents.length > 0
+            ? spineAnswers(
+                sliced.spineEvents as StreamEvent[],
+                firstTailConv?.type === "assistant_message",
+              )
+            : [];
+        const hydratedStream =
+          prefixSpine.length > 0 ? mergeStreamBySequence(prefixSpine, tailStream) : tailStream;
         let rebuiltItems: StreamItem[];
         const prebuiltBase =
           startIdx === 0 && Array.isArray(persisted.settledItems) && persisted.settledItems.length > 0
@@ -535,13 +551,14 @@ export function hydrateTranscriptFromDisk(
             : boundBase;
         } else {
           rebuiltItems = buildTranscript(
-            [...(persisted.stream ?? []), ...(hydratedLiveTail ?? [])],
+            [...hydratedStream, ...(hydratedLiveTail ?? [])],
             session,
           );
         }
         const origHasOlder = persisted.serverHasOlder ?? persisted.hasOlder;
         const hydrated: TranscriptSnap = {
           ...persisted,
+          stream: hydratedStream,
           liveTail: hydratedLiveTail,
           items: rebuiltItems,
           ...(startIdx > 0
@@ -550,11 +567,13 @@ export function hydrateTranscriptFromDisk(
                 openTailEvents: undefined,
                 settledSeq: undefined,
                 diskStartIdx: startIdx,
+                diskSpineHydrated: prefixSpine.length > 0,
                 serverHasOlder: origHasOlder,
                 hasOlder: true,
               }
             : {
                 diskStartIdx: undefined,
+                diskSpineHydrated: undefined,
                 serverHasOlder: undefined,
               }),
         };
@@ -797,12 +816,16 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
     }
   };
 
+  const isWindowUnfocused = () =>
+    typeof document !== "undefined" &&
+    (document.hidden || document.documentElement?.dataset?.windowFocused === "false");
+
   const handleBatch = (evs: StreamEvent[]) => {
     if (!evs.length) return;
     for (const ev of evs) noteSeq(ev);
     if (sub.views.size > 0) {
       for (const v of sub.views) v.onBatch(evs);
-    } else if (peekTranscript(id)) {
+    } else if (!isWindowUnfocused() && peekTranscript(id)) {
       applyLiveEventsToTranscriptCache(id, evs);
     } else {
       sub.caughtUp = false;
@@ -857,7 +880,7 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
       dirtyMissions.add(scope);
       if (sub.views.size > 0) {
         for (const v of sub.views) v.onLagged();
-      } else if (peekReadyTranscript(id)) {
+      } else if (!isWindowUnfocused() && peekReadyTranscript(id)) {
         void refreshTranscript(id)
           .then((refreshed) => {
             if (warmSubs.get(scope) === sub && sub.healthy) {
@@ -1301,6 +1324,43 @@ async function fetchTranscript(
       } else if (bundle.max_seq !== undefined && (cursor === undefined || bundle.max_seq > cursor)) {
         cursor = bundle.max_seq;
       }
+      if (
+        previous?.cursor !== undefined &&
+        ((diskStartIdx && diskStartIdx > 0 && !previous.diskSpineHydrated) ||
+          (((diskStartIdx && diskStartIdx > 0) || (hasOlder && spineComplete === false)) &&
+            !stream.some(
+              (e) =>
+                e.type === "user_message" &&
+                e.data?.queued !== true &&
+                !isAutomaticUserEvent(String(e.data?.content ?? ""), e.data),
+            )))
+      ) {
+        const earliestSeq = stream.find((e) => e.sequence !== undefined && e.sequence > 0)?.sequence ?? before;
+        if (earliestSeq !== undefined && earliestSeq > 1) {
+          const spineExtra = requestOpts() ?? {};
+          const spinePage = await getMissionEventPage(id, {
+            before: earliestSeq,
+            view: "transcript",
+            limit: 400,
+            ...spineExtra,
+          }).catch(() => null);
+          check();
+          if (spinePage) {
+            spineBefore = spinePage.nextCursor;
+            spineComplete = !spinePage.hasMore;
+            if (spinePage.events?.length) {
+              const firstConv = stream.find(
+                (e) => e.type === "user_message" || (e.type === "assistant_message" && e.data?.success !== false),
+              );
+              const spine = spineAnswers(
+                spinePage.events.map(storedToStream).filter((e): e is StreamEvent => e !== null),
+                firstConv?.type === "assistant_message",
+              );
+              stream = mergeStreamBySequence(spine, stream);
+            }
+          }
+        }
+      }
       await previewPromise;
       if (preview.length > 0) {
         stream = mergeStreamBySequence(preview, stream);
@@ -1325,7 +1385,7 @@ async function fetchTranscript(
         cursor,
         before,
         hasOlder: diskStartIdx && diskStartIdx > 0 ? true : hasOlder,
-        ...(diskStartIdx && diskStartIdx > 0 ? { diskStartIdx, serverHasOlder } : {}),
+        ...(diskStartIdx && diskStartIdx > 0 ? { diskStartIdx, diskSpineHydrated: true, serverHasOlder } : {}),
       };
     }
   }
@@ -1528,6 +1588,7 @@ export function selectLivePrefetchIds(missions: ReadonlyArray<{ id: string; stat
 // Keep speculative reads in the `P2` priority lane so foreground `P1` loads never queue behind them.
 function pumpPrefetch(){
  if(!untrack(isBackgroundSyncActive))return;
+ if(typeof document!=="undefined"&&(document.hidden||document.documentElement?.dataset?.windowFocused==="false"))return;
  const p2Cap=currentLinkBudget().p2Cap;
  if(p2Cap<=0)return;
  const maxConc=Math.min(4,p2Cap);
@@ -1571,6 +1632,10 @@ function pumpPrefetch(){
 }
 onBackgroundSyncActiveChange(()=>pumpPrefetch());
 onLinkBudgetChange(()=>pumpPrefetch());
+if(typeof window!=="undefined"){
+ window.addEventListener("focus",()=>pumpPrefetch());
+ window.addEventListener("orb:window-focus",(ev)=>{if((ev as CustomEvent).detail)pumpPrefetch();});
+}
 export function prefetchTranscript(id:string){
  if(isOptimisticMissionId(id))return;
  const scope=key(id);

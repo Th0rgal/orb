@@ -19,11 +19,15 @@ export async function replayLocalWakeupStops(valid:()=>boolean=()=>true) {
 
 export function startLocalWakeups() {
   const invoke = nativeInvoke(), version = connectionVersion();
-  let stopped = false, busy = false;
+  let stopped = false, busy = false, hadError = false, lastSyncAt = 0;
   setPending([]);
   if (!invoke) return () => {};
-  const tick = async () => {
+  const tick = async (force = false) => {
     if (stopped || busy || !getJwt() || version !== connectionVersion()) return;
+    if (!force && !hadError && pending().length === 0 && lastSyncAt > 0) {
+      const unfocused = typeof document !== "undefined" && document.documentElement?.dataset?.windowFocused === "false";
+      if (Date.now() - lastSyncAt < (unfocused ? 120_000 : 30_000)) return;
+    }
     busy = true;
     try {
       const connection={api_url:getApiUrl(),token:getJwt()};
@@ -34,13 +38,28 @@ export function startLocalWakeups() {
       await import("./localMessageQueue").then(m => { if (!stopped && version === connectionVersion()) return m.confirmWakeupStops(result.cancelled ?? []); });
       if (stopped || version !== connectionVersion()) return;
       setPending(Array.isArray(result.pending) ? result.pending : []);
+      hadError = false;
+      lastSyncAt = Date.now();
       if (result.changed) window.dispatchEvent(new Event("orb:refresh"));
-    } catch { /* Older native versions do not advertise local scheduling. */ }
-    finally { busy = false; }
+    } catch {
+      /* Older native versions do not advertise local scheduling; retry on next 5s beat. */
+      hadError = true;
+    } finally { busy = false; }
   };
-  void tick();
-  const timer = window.setInterval(() => void tick(), 5000);
-  return () => { stopped = true; clearInterval(timer); };
+  const onWake = (ev?: Event) => {
+    if (ev?.type === "orb:window-focus" && !(ev as CustomEvent).detail) return;
+    void tick(true);
+  };
+  void tick(true);
+  const timer = window.setInterval(() => void tick(false), 5000);
+  window.addEventListener("focus", onWake);
+  window.addEventListener("orb:window-focus", onWake);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+    window.removeEventListener("focus", onWake);
+    window.removeEventListener("orb:window-focus", onWake);
+  };
 }
 
 export async function discardLocalWakeup(mission: string, requestId: string) {

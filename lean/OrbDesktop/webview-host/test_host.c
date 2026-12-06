@@ -110,6 +110,7 @@ static const char *page =
     "<script>const post = m => window.webkit.messageHandlers.orbNative.postMessage(m);"
     "window.__orbReceive = m => post('echo:' + m);"
     "document.getElementById('box').addEventListener('click', e => post('click:' + e.clientX + ',' + e.clientY));"
+    "document.getElementById('box').addEventListener('dblclick', e => post('dblclick:' + e.detail));"
     "document.getElementById('t').addEventListener('input', e => post('typed:' + e.target.value));"
     "document.getElementById('t').addEventListener('focus', () => post('focused'));"
     "document.addEventListener('keydown', e => post('kd:' + e.key));"
@@ -157,9 +158,15 @@ int main(int argc, char **argv) {
 
     input(h, ORB_WV_IN_MOVE, 40, 30, 0);
     input(h, ORB_WV_IN_BUTTON, 40, 30, 0x110 | 0x10000);
-    input(h, ORB_WV_IN_BUTTON, 40, 30, 0x110);
+    input(h, ORB_WV_IN_MOVE, 42, 31, 0); /* clickpad press wobble */
+    input(h, ORB_WV_IN_BUTTON, 42, 31, 0x110);
     check(wait_msg(h, "click:40,30\n", 10), "click lands at the right coordinates");
     check(wait_msg(h, "\"__leanui_cursor\",\"args\":\"pointer\"", 5), "the page's CSS cursor reaches LeanUI");
+    input(h, ORB_WV_IN_MOVE, 48, 33, 0); /* 8 px clickpad drift between double-click presses */
+    input(h, ORB_WV_IN_BUTTON, 48, 33, 0x110 | 0x10000);
+    input(h, ORB_WV_IN_MOVE, 49, 34, 0);
+    input(h, ORB_WV_IN_BUTTON, 49, 34, 0x110);
+    check(wait_msg(h, "dblclick:2\n", 5), "clickpad double-click with drift fires DOM dblclick");
 
     input(h, ORB_WV_IN_MOVE, 200, 30, 0);
     input(h, ORB_WV_IN_BUTTON, 200, 30, 0x110 | 0x10000);

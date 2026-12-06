@@ -81,6 +81,38 @@ static void on_setting_changed(GDBusConnection *conn, const gchar *sender, const
     g_variant_unref(val);
 }
 
+static void on_portal_read_done(GObject *src, GAsyncResult *ar, gpointer ud) {
+    WPESettings *settings = WPE_SETTINGS(ud);
+    GVariant *res = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), ar, NULL);
+    if (res) {
+        GVariant *outer = NULL;
+        g_variant_get(res, "(v)", &outer);
+        guint32 scheme = 0;
+        if (outer && unwrap_u32(outer, &scheme) && (scheme == 1 || scheme == 2))
+            apply_dark(settings, scheme == 1);
+        if (outer) g_variant_unref(outer);
+        g_variant_unref(res);
+    }
+    g_object_unref(settings);
+}
+
+static void on_bus_ready(GObject *src, GAsyncResult *ar, gpointer ud) {
+    (void)src;
+    WPESettings *settings = WPE_SETTINGS(ud);
+    GDBusConnection *bus = g_bus_get_finish(ar, NULL);
+    if (!bus) { g_object_unref(settings); return; }
+    g_dbus_connection_signal_subscribe(
+        bus, "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Settings", "SettingChanged",
+        "/org/freedesktop/portal/desktop", "org.freedesktop.appearance",
+        G_DBUS_SIGNAL_FLAGS_NONE, on_setting_changed, g_object_ref(settings), g_object_unref);
+    g_dbus_connection_call(
+        bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Settings", "Read",
+        g_variant_new("(ss)", "org.freedesktop.appearance", "color-scheme"),
+        G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 250, NULL, on_portal_read_done, settings);
+    g_object_unref(bus);
+}
+
 void orb_theme_init(WPEDisplay *display) {
     WPESettings *settings = wpe_display_get_settings(display);
     if (!settings) return;
@@ -88,29 +120,7 @@ void orb_theme_init(WPEDisplay *display) {
     if (override && !g_ascii_strcasecmp(override, "dark")) { apply_dark(settings, TRUE); return; }
     if (override && !g_ascii_strcasecmp(override, "light")) { apply_dark(settings, FALSE); return; }
 
-    gboolean dark = FALSE, known = FALSE;
-    GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-    if (bus) {
-        GVariant *res = g_dbus_connection_call_sync(
-            bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.Settings", "Read",
-            g_variant_new("(ss)", "org.freedesktop.appearance", "color-scheme"),
-            G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 250, NULL, NULL);
-        if (res) {
-            GVariant *outer = NULL;
-            g_variant_get(res, "(v)", &outer);
-            guint32 scheme = 0;
-            if (outer && unwrap_u32(outer, &scheme) && (scheme == 1 || scheme == 2)) {
-                dark = (scheme == 1);
-                known = TRUE;
-            }
-            if (outer) g_variant_unref(outer);
-            g_variant_unref(res);
-        }
-        g_dbus_connection_signal_subscribe(
-            bus, "org.freedesktop.portal.Desktop", "org.freedesktop.portal.Settings", "SettingChanged",
-            "/org/freedesktop/portal/desktop", "org.freedesktop.appearance",
-            G_DBUS_SIGNAL_FLAGS_NONE, on_setting_changed, g_object_ref(settings), g_object_unref);
-    }
-    apply_dark(settings, known ? dark : fallback_dark());
+    /* Apply local GTK/env fallback immediately (0 ms) and query XDG portal asynchronously. */
+    apply_dark(settings, fallback_dark());
+    g_bus_get(G_BUS_TYPE_SESSION, NULL, on_bus_ready, g_object_ref(settings));
 }

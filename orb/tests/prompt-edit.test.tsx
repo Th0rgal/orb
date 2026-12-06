@@ -1,6 +1,7 @@
 import { render, fireEvent, screen, cleanup, waitFor } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
-import { UserTurn } from "../src/Transcript";
+import { Transcript, UserTurn, buildTranscript } from "../src/Transcript";
+import { storedToStream } from "../src/stream";
 afterEach(cleanup);
 it("double-click edits a draft and reuses it without changing the historic prompt", async () => {
   const reuse = vi.fn().mockResolvedValue(true);
@@ -46,4 +47,25 @@ it("supports Ctrl+Enter and keeps declined sends editable", async () => {
   await screen.findByText("The message was not sent. Your draft is kept; try again.");
   expect(send).toHaveBeenCalledWith("Original");
   expect(screen.getByRole("textbox")).toHaveProperty("value","Original");
+});
+it("falls back to seq:<sequence> when editing an initial prompt without event_id", async () => {
+  const onSend = vi.fn().mockResolvedValue(true);
+  const ev = storedToStream({
+    id: 42,
+    event_id: null,
+    mission_id: "m-1",
+    sequence: 1,
+    event_type: "user_message",
+    timestamp: "2026-12-06T12:00:00Z",
+    content: "Initial prompt without event_id",
+    metadata: {},
+  });
+  const items = buildTranscript(ev ? [ev] : []);
+  render(() => <Transcript items={items} onSend={onSend} />);
+  fireEvent.click(screen.getByText("Initial prompt without event_id"), { detail: 2 });
+  const editor = screen.getByRole("textbox", { name: "Edit prompt text" });
+  fireEvent.input(editor, { target: { value: "Restarted from seq 1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+  expect(onSend).toHaveBeenCalledWith("Restarted from seq 1", "seq:1");
+  await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
 });

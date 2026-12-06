@@ -9,7 +9,7 @@ export function pollWhileVisible(run: () => void | Promise<unknown>, ms: number 
   const tick = (force = false) => {
     if (stopped || busy || document.visibilityState === "hidden") return;
     if (!force && ms !== null && isUnfocused()) {
-      if (++unfocusedSkips % 4 !== 0) return;
+      if (++unfocusedSkips % 8 !== 0) return;
     } else {
       unfocusedSkips = 0;
     }
@@ -18,14 +18,17 @@ export function pollWhileVisible(run: () => void | Promise<unknown>, ms: number 
     void Promise.resolve().then(run).catch(swallow(`${name}.run`, { ms: ms ?? 0 })).finally(() => { busy = false; });
   };
   const onFocus = () => { unfocusedSkips = 0; tick(true); };
+  const onNativeFocus = (ev: Event) => { if ((ev as CustomEvent).detail) onFocus(); };
   const timer = ms === null ? undefined : window.setInterval(() => tick(false), ms);
   window.addEventListener("focus", onFocus);
+  window.addEventListener("orb:window-focus", onNativeFocus);
   const onVisible = () => { if (document.visibilityState === "visible") tick(true); };
   document.addEventListener("visibilitychange", onVisible);
   return () => {
     stopped = true;
     if (timer !== undefined) clearInterval(timer);
     window.removeEventListener("focus", onFocus);
+    window.removeEventListener("orb:window-focus", onNativeFocus);
     document.removeEventListener("visibilitychange", onVisible);
   };
 }

@@ -20,6 +20,7 @@ typedef struct {
     double wpe_scale;      /* Integer WPEToplevel scale (1.0 on fractional displays) */
     double user_zoom;      /* User Ctrl+=/Ctrl+-/Ctrl+0 multiplier (default 1.0) */
     int dmabuf_ok;         /* LeanUI announced ORB_WV_CAP_DMABUF */
+    int focused;           /* Latest ORB_WV_IN_FOCUS state, re-applied across page navigations */
 } OrbHost;
 
 extern OrbHost orb_host;

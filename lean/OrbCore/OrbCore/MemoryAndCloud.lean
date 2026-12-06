@@ -989,7 +989,7 @@ def loadCanonicalMissionTurns (st : CoreStore) (missionId : String) (preferCloud
   if turns.isEmpty then
     let effSeqExpr := "(CASE WHEN COALESCE(seq,0)>0 THEN seq ELSE COALESCE(sequence,0) END)"
     if let .ok eRows ← execParamQuery st.missionsDb
-        (s!"SELECT event_type, COALESCE(event_id,''), COALESCE(payload,''), COALESCE(content,''), COALESCE(content_file,'') " ++
+        (s!"SELECT event_type, COALESCE(event_id,''), COALESCE(payload,''), COALESCE(content,''), COALESCE(content_file,''), COALESCE(id,0), {effSeqExpr} " ++
          s!"FROM mission_events WHERE mission_id=?1 ORDER BY {effSeqExpr} ASC, id ASC;")
         #[missionId] then
       if eRows.size > 1 then
@@ -1002,10 +1002,15 @@ def loadCanonicalMissionTurns (st : CoreStore) (missionId : String) (preferCloud
           let rawPayload := (r[2]?).getD ""
           let legacyContent := (r[3]?).getD ""
           let legacyFile := (r[4]?).getD ""
+          let rowId := ((r[5]?).getD "0").trimAscii.toString
+          let effSeq := ((r[6]?).getD "0").trimAscii.toString
           let payload ← hydrateMissionEventPayload st.rootDir rawPayload "" "" "" legacyContent legacyFile ""
           if let .ok jv := OrbBin.Json.parse payload then
             let payloadId := ((jv.fieldStr? "id").getD "").trimAscii.toString
-            let isTarget := !replaceTarget.isEmpty && (evId == replaceTarget || payloadId == replaceTarget)
+            let isTarget :=
+              !replaceTarget.isEmpty &&
+              (evId == replaceTarget || payloadId == replaceTarget ||
+               s!"seq:{effSeq}" == replaceTarget || s!"id:{rowId}" == replaceTarget)
             if isTarget then
               replaced := true
               if let some rep := replacement? then

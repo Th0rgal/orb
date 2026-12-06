@@ -3404,9 +3404,51 @@ private def localHarnessSpecs : Array (String × String × String × Bool × Str
   ("vibe", "Mistral Vibe", "vibe", true, "uv tool install mistral-vibe")
 ]
 
-private def scanLocalAgents (st : LocaldState) (overridesObj : JVal) : IO (Array JVal) := do
+private structure AgentVersionCacheEntry where
+  canonPath : String
+  byteSize  : UInt64
+  mtimeSec  : Int
+  mtimeNsec : UInt32
+  cachedMs  : Nat
+  version?  : Option String
+
+initialize agentVersionCache : Std.Mutex (Array AgentVersionCacheEntry) ← Std.Mutex.new #[]
+
+private def probeCachedAgentVersion (binPath : String) (force : Bool) : IO (Option String) := do
+  let canon ← try pure (← IO.FS.realPath binPath).toString catch _ => pure binPath
+  let meta? ← try pure (some (← System.FilePath.metadata canon)) catch _ => pure none
+  let nowMs ← IO.monoMsNow
+  if !force then
+    if let some m := meta? then
+      let hit? ← agentVersionCache.atomically do
+        let arr ← get
+        return arr.find? fun e =>
+          e.canonPath == canon && e.byteSize == m.byteSize &&
+          e.mtimeSec == m.modified.sec && e.mtimeNsec == m.modified.nsec &&
+          nowMs - e.cachedMs < 900000
+      if let some hit := hit? then
+        return hit.version?
+  let verOut? ← readCommandStdout? binPath #["--version"]
+  let verFirst := (verOut?.map fun v => ((v.splitOn "\n").head?.getD v).trimAscii.toString).filter (!·.isEmpty)
+  if let some m := meta? then
+    let entry : AgentVersionCacheEntry := {
+      canonPath := canon
+      byteSize := m.byteSize
+      mtimeSec := m.modified.sec
+      mtimeNsec := m.modified.nsec
+      cachedMs := nowMs
+      version? := verFirst
+    }
+    agentVersionCache.atomically do
+      let arr ← get
+      let kept := arr.filter (fun e => e.canonPath != canon)
+      let bounded := if kept.size ≥ 32 then kept.extract (kept.size - 31) kept.size else kept
+      set (bounded.push entry)
+  return verFirst
+
+private def scanLocalAgents (st : LocaldState) (overridesObj : JVal) (force : Bool := false) : IO (Array JVal) := do
   let tasks ← localHarnessSpecs.mapM fun (hid, _label, defaultBin, planSup, _instr) =>
-    IO.asTask (prio := .dedicated) do
+    IO.asTask do
       let ov? := overridesObj.fieldStr? hid
       let resolved? ← resolveAgentExecutable? st.homeDir defaultBin ov?
       match resolved? with
@@ -3420,13 +3462,12 @@ private def scanLocalAgents (st : LocaldState) (overridesObj : JVal) : IO (Array
           ("plan_supported", .bool planSup)
         ]
       | some binPath =>
-        let verOut? ← readCommandStdout? binPath #["--version"]
-        let verFirst := verOut?.map fun v => ((v.splitOn "\n").head?.getD v).trimAscii.toString
+        let verFirst ← probeCachedAgentVersion binPath force
         return JVal.obj #[
           ("id", .str hid),
           ("bin", .str defaultBin),
           ("path", .str binPath),
-          ("version", match verFirst with | some v => (if v.isEmpty then .null else .str v) | none => .null),
+          ("version", match verFirst with | some v => .str v | none => .null),
           ("installed", .bool true),
           ("plan_supported", .bool planSup)
         ]
@@ -6033,12 +6074,23 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
                 for rIdx in [1:erows.size] do
                   if erows[rIdx]!.size ≥ 2 then
                     evArr := evArr.push (.str erows[rIdx]![1]!)
+                let mut spineArr : Array JVal := #[]
+                if actualStart > 0 then
+                  if let .ok srows ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
+                      ("SELECT event_json FROM ui_transcript_events WHERE record_key = ?1 AND idx < ?2 " ++
+                       "AND (instr(event_json, '\"user_message\"') > 0 OR instr(event_json, '\"assistant_message\"') > 0) " ++
+                       "ORDER BY idx ASC;")
+                      #[recordKey, s!"{actualStart}"] then
+                    for sIdx in [1:srows.size] do
+                      if srows[sIdx]!.size ≥ 1 then
+                        spineArr := spineArr.push (.str srows[sIdx]![0]!)
                 return .ok (.obj #[
                   ("saved_at", .nat savedAt),
                   ("total_events", .nat totalEvents),
                   ("start_idx", .nat actualStart),
                   ("head_raw", .str headRaw),
-                  ("events_raw", .arr evArr)
+                  ("events_raw", .arr evArr),
+                  ("spine_raw", .arr spineArr)
                 ])
           -- Fallback to whole raw transcript row if stored via legacy `ui_cache_put`
           if let .ok rrows ← OrbBin.Sqlite.sqliteQueryRowsRaw db.handle
@@ -6993,7 +7045,8 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
     return .ok (.bool killed)
   | "software_inventory" =>
     let overrides := (args.field? "overrides").getD (.obj #[])
-    let scanned ← scanLocalAgents st overrides
+    let force := (args.fieldBool? "force").getD false
+    let scanned ← scanLocalAgents st overrides force
     let nowMs := (← OrbBin.PosixExt.nowEpoch).toNat * 1000
     let appVer := (← OrbBin.PosixExt.getEnvNonEmpty "ORB_APP_VERSION").getD "0.13.0"
     let appPath ← try pure (some (← IO.appPath).toString) catch _ => pure none

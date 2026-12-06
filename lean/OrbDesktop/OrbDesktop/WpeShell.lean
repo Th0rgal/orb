@@ -1058,9 +1058,9 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     else none
   if nextHover != app.sidebarHover then
     damage := damage.orElse fun _ => some ⟨0, 0, sbWiNow, (rt.vulkan.height : Int)⟩
-  -- Drive sidebar spinner animation (~12 fps) even when the web pane is idle.
+  -- Drive sidebar spinner animation (~12 fps) when focused even when the web pane is idle.
   let mut nextPhase := app.lastSpinnerPhase
-  if app.running && visible then
+  if rt.windowFocused && app.running && visible then
     let now ← IO.monoMsNow
     let phase := (now / 83 % 12) * 5
     if phase != app.lastSpinnerPhase then
@@ -1077,7 +1077,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         app.sidebarWidth app.resizingSidebar
   app := { app with sidebarVisible := visible, chromeCursor, sidebarHover := nextHover, lastSpinnerPhase := nextPhase }
   if (← WebView.fd app.wv).isNone then throw (IO.userError "orb-webview-host exited")
-  let (done, keep) := app.retiring.partition fun (_, stamp) => rt.framesRendered ≥ stamp + 3
+  let (done, keep) := app.retiring.partition fun (_, stamp) => rt.framesRendered ≥ stamp + 2
   for (id, _) in done do WebView.releaseFrame app.wv id
   app := { app with retiring := keep }
   if app.image.isSome && rt.framesRendered == app.takenAt then return (app, damage)
@@ -1252,15 +1252,17 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
   let sidebarCache ← IO.mkRef ({} : EmbeddedSidebarCache)
   let palette ← IO.mkRef ({} : WpePalette.Model)
   let placeholder : App := { wv := ⟨0⟩, sidebar, sidebarCache, palette }
-  let rt0 ← openWindowRuntime { cfg with title := "Orb" } "orb-desktop" placeholder
+  let wl ← Wayland.openWindow "Orb" "orb-desktop" cfg.width cfg.height cfg.scale120
+  let (bw, bh) := wl.deviceBufferSize
+  let sbW0 := sidebarDevW wl.scale120 true sidebarDefaultW
+  let wantZeroCopy := wl.hasLinuxDmabuf && cfg.gpuMode != .disabled && cfg.gpuMode != .lavapipe && cfg.gpuMode != .present
+  -- Spawn orb-webview-host + orb-locald in parallel while Vulkan and FreeType/Fontconfig initialize.
+  let wvTask ← IO.asTask (prio := .dedicated) do
+    WebView.create (max 1 (bw - min bw sbW0)).toUInt32 (max 1 bh).toUInt32 wl.scale120.toUInt32 wantZeroCopy
+  let rt0 ← initRuntimeOn { cfg with title := "Orb" } wl placeholder
   let shape : ShapeFn := fun ac sc n =>
     shapeWith ac rt0.primaryFont rt0.monoFont rt0.boldFont rt0.mediumFont rt0.semiboldFont sc n
-  let zeroCopy := match rt0.vulkan.gpuSession with
-    | some s => rt0.vulkan.backend == .vkInstanced && s.wsi.dev.hasDmabufImport
-    | none => false
-  let sbW := sidebarDevW rt0.wayland.scale120 true sidebarDefaultW
-  let wv ← WebView.create (max 1 (rt0.vulkan.width - min rt0.vulkan.width sbW)).toUInt32
-    (max 1 rt0.vulkan.height).toUInt32 rt0.wayland.scale120.toUInt32 zeroCopy
+  let wv ← IO.ofExcept wvTask.get
   if (← WebView.backendInfo) == .software || (← WebView.fd wv).isNone then
     IO.eprintln "orb-desktop --leanui-wpe: orb-webview-host did not start (set ORB_WEBVIEW_HOST)"
     WebView.destroy wv
@@ -1272,7 +1274,8 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
     let rt ← try
         runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) pollFrame
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
-          (animationVisible := fun rt => rt.app.running || rt.app.sbCoasting)
+          (animationVisible := fun rt => rt.app.sbCoasting || (rt.windowFocused && rt.app.running && rt.app.sidebarVisible))
+          (animationPeriodMs := fun rt => if rt.app.sbCoasting then 16 else 83)
           (cursorShape := cursorAt)
           (imeSessionKey := fun app =>
             if app.inlineRename.isSome then "inline-rename"

@@ -11,8 +11,10 @@ static guint wpe_button(uint32_t b) {
     }
 }
 
-/* Last pointer position (logical px) and held button modifier bits (needed by WPE for drag-select). */
-static double pointer_x, pointer_y;
+/* Last pointer position (logical px), clickpad wobble state, and held button modifier bits. */
+static double pointer_x, pointer_y, press_x, press_y, last_click_x, last_click_y;
+static guint32 last_click_ms, last_click_btn;
+static int press_active, press_dragging;
 static WPEModifiers pointer_buttons;
 
 /* Coalesce high-frequency touchpad scroll events so at most one JS scroll dispatch is in flight
@@ -182,6 +184,11 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
     WPEEvent *e = NULL;
     switch (kind) {
     case ORB_WV_IN_MOVE: {
+        if (press_active && !press_dragging) {
+            double zoom = orb_host.scale > 0.0 ? (orb_host.scale / ws) : 1.0;
+            if (hypot(x - press_x, y - press_y) <= 3.5 * zoom) return;
+            press_dragging = 1;
+        }
         double dx = x - pointer_x, dy = y - pointer_y;
         pointer_x = x, pointer_y = y;
         e = wpe_event_pointer_move_new(WPE_EVENT_POINTER_MOVE, v, WPE_INPUT_SOURCE_MOUSE, t, m | pointer_buttons, x, y, dx, dy);
@@ -194,9 +201,31 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
                           : btn == WPE_BUTTON_MIDDLE ? WPE_MODIFIER_POINTER_BUTTON2
                           : btn == WPE_BUTTON_SECONDARY ? WPE_MODIFIER_POINTER_BUTTON3 : 0;
         WPEModifiers ev_mods = m | pointer_buttons;
+        double zoom = orb_host.scale > 0.0 ? (orb_host.scale / ws) : 1.0;
         stop_kinetic();
-        if (down) pointer_buttons |= bbit;
-        else pointer_buttons &= ~bbit;
+        if (down) {
+            pointer_buttons |= bbit;
+            if (btn == last_click_btn && last_click_ms && (t - last_click_ms) <= 500 &&
+                hypot(x - last_click_x, y - last_click_y) <= 12.0 * zoom) {
+                x = last_click_x;
+                y = last_click_y;
+            } else {
+                last_click_x = x;
+                last_click_y = y;
+            }
+            last_click_btn = btn;
+            last_click_ms = t;
+            if (btn == WPE_BUTTON_PRIMARY) {
+                press_x = x; press_y = y;
+                press_active = 1; press_dragging = 0;
+            }
+        } else {
+            pointer_buttons &= ~bbit;
+            if (btn == WPE_BUTTON_PRIMARY) {
+                if (press_active && !press_dragging) { x = press_x; y = press_y; }
+                press_active = 0; press_dragging = 0;
+            }
+        }
         pointer_x = x, pointer_y = y;
         if (down) count = wpe_view_compute_press_count(v, x, y, btn, t);
         e = wpe_event_pointer_button_new(down ? WPE_EVENT_POINTER_DOWN : WPE_EVENT_POINTER_UP, v,
@@ -342,14 +371,15 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
         orb_ime_input(kind, (uint32_t)a, (uint32_t)b, text, len);
         return;
     case ORB_WV_IN_FOCUS: {
+        orb_host.focused = a != 0;
         WPEToplevel *top = wpe_view_get_toplevel(v);
         if (top) wpe_toplevel_state_changed(top, a ? WPE_TOPLEVEL_STATE_ACTIVE : WPE_TOPLEVEL_STATE_NONE);
         if (a) { orb_clipboard_sync(); wpe_view_focus_in(v); }
         else { stop_kinetic(); pointer_buttons = 0; wpe_view_focus_out(v); }
         if (orb_host.web)
             webkit_web_view_evaluate_javascript(orb_host.web,
-                a ? "document.documentElement&&(document.documentElement.dataset.windowFocused='true')"
-                  : "document.documentElement&&(document.documentElement.dataset.windowFocused='false')",
+                a ? "document.documentElement&&(document.documentElement.dataset.windowFocused='true');window.dispatchEvent(new CustomEvent('orb:window-focus',{detail:true}))"
+                  : "document.documentElement&&(document.documentElement.dataset.windowFocused='false');window.dispatchEvent(new CustomEvent('orb:window-focus',{detail:false}))",
                 -1, NULL, NULL, NULL, NULL, NULL);
         return;
     }

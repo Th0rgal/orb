@@ -29,7 +29,7 @@
 #ifndef SOCK_CLOEXEC
 #define SOCK_CLOEXEC 0
 #endif
-typedef struct { pthread_mutex_t mu; SSL_CTX *ctx; SSL *ssl; int fd; } onl_tls_t;
+#include "orb_net_leaf.h"
 static void onl_tls_cleanup_locked(onl_tls_t *s) {
     if (s->ssl) { SSL_shutdown(s->ssl); SSL_free(s->ssl); s->ssl = NULL; }
     if (s->ctx) { SSL_CTX_free(s->ctx); s->ctx = NULL; } if (s->fd >= 0) { close(s->fd); s->fd = -1; }

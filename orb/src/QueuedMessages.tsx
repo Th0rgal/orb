@@ -57,7 +57,7 @@ export function QueuedMessages(p:{mission:string;editing?:string;pending?:{id:st
   </header>
   <Show when={!collapsed()}><ol classList={{scrollable:totalCount()>6}}>
    <For each={rows()}>{row=><li class="queue-row" classList={{editing:p.editing===row.id,failed:!!row.error}}>
-    <div class="queue-line">
+    <div class="queue-line" onDblClick={()=>{if(p.onEdit&&row.state==='queued'&&!working()&&!busyIds().has(row.id)&&!p.editing)p.onEdit({id:row.id,text:row.text});}}>
       <span class="queue-text" title={skillPreview(row.text)}>{skillPreview(row.text)}</span>
      <Show when={p.editing===row.id} fallback={<span class="queue-row-actions">
       <Show when={p.onEdit&&row.state==='queued'}><button type="button" class="queue-action-btn" aria-label={`Edit queued message: ${row.text}`} disabled={working()||busyIds().has(row.id)||!!p.editing} onClick={()=>p.onEdit!({id:row.id,text:row.text})}><Ic.PencilIcon size={14}/><span class="queue-tooltip" aria-hidden="true"><span>Edit</span><kbd>→</kbd></span></button></Show>

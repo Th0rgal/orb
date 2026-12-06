@@ -202,17 +202,33 @@ int orb_shell_context(WebKitWebContext **out) {
         return -1;
     }
     read_dev_origin();
+    /* Bound JSC/bmalloc/glibc heap retention in helper processes: disable FTL B3 compiler arenas
+     * (Baseline+DFG is already sub-ms for SolidJS UI) and return freed glibc pages promptly. */
+    setenv("JSC_useFTLJIT", "false", 0);
+    setenv("JSC_collectContinuously", "0", 0);
+    setenv("MALLOC_TRIM_THRESHOLD_", "65536", 0);
     /* WebKit keys its data directories (localStorage, IndexedDB) on the program name: share the
      * GTK shell's, so switching shells keeps the UI's stored state. */
     g_set_prgname("orb-desktop");
-    WebKitMemoryPressureSettings *mp = webkit_memory_pressure_settings_new();
-    webkit_memory_pressure_settings_set_memory_limit(mp, 512);
-    webkit_memory_pressure_settings_set_conservative_threshold(mp, 0.35);
-    webkit_memory_pressure_settings_set_strict_threshold(mp, 0.60);
-    webkit_memory_pressure_settings_set_kill_threshold(mp, 0.0);
-    webkit_network_session_set_memory_pressure_settings(mp);
-    webkit_memory_pressure_settings_free(mp);
-    WebKitWebContext *ctx = webkit_web_context_new();
+    WebKitMemoryPressureSettings *net_mp = webkit_memory_pressure_settings_new();
+    webkit_memory_pressure_settings_set_memory_limit(net_mp, 48);
+    webkit_memory_pressure_settings_set_conservative_threshold(net_mp, 0.25);
+    webkit_memory_pressure_settings_set_strict_threshold(net_mp, 0.45);
+    webkit_memory_pressure_settings_set_poll_interval(net_mp, 2.0);
+    webkit_memory_pressure_settings_set_kill_threshold(net_mp, 0.0);
+    webkit_network_session_set_memory_pressure_settings(net_mp);
+    webkit_memory_pressure_settings_free(net_mp);
+    /* Apply memory-pressure thresholds to WebKitWebContext as well (otherwise WPEWebProcess defaults
+     * to full system RAM and never runs conservative/strict JSC + bmalloc scavenging). */
+    WebKitMemoryPressureSettings *web_mp = webkit_memory_pressure_settings_new();
+    webkit_memory_pressure_settings_set_memory_limit(web_mp, 144);
+    webkit_memory_pressure_settings_set_conservative_threshold(web_mp, 0.20);
+    webkit_memory_pressure_settings_set_strict_threshold(web_mp, 0.36);
+    webkit_memory_pressure_settings_set_poll_interval(web_mp, 2.0);
+    webkit_memory_pressure_settings_set_kill_threshold(web_mp, 0.0);
+    WebKitWebContext *ctx = WEBKIT_WEB_CONTEXT(g_object_new(WEBKIT_TYPE_WEB_CONTEXT,
+                                                            "memory-pressure-settings", web_mp, NULL));
+    webkit_memory_pressure_settings_free(web_mp);
     webkit_web_context_set_cache_model(ctx, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
     WebKitSecurityManager *sm = webkit_web_context_get_security_manager(ctx);
     for (int i = 0; i < 2; ++i) {
@@ -260,6 +276,7 @@ int orb_shell_configure(WebKitWebView *web, WebKitUserContentManager *ucm) {
     }
     WebKitSettings *wks = webkit_web_view_get_settings(web);
     g_object_set(wks, "enable-media-stream", TRUE, "enable-webaudio", TRUE,
+                 "enable-webgl", FALSE, "enable-page-cache", FALSE, "enable-smooth-scrolling", FALSE,
                  "media-playback-requires-user-gesture", FALSE, "javascript-can-access-clipboard", TRUE, NULL);
     const char *dbg = getenv("ORB_DEBUG");
     if (dbg && *dbg && strcmp(dbg, "0") != 0)
