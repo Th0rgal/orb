@@ -14,52 +14,175 @@ rendered by WPE WebKit in `orb-webview-host` (shell mode: `ORB_UI_ROOT` served o
 
 - **Web pane**: every new web frame becomes `Prim.image` slot 0 next to the sidebar, imported as a
   DMA-BUF when the Vulkan device can.
-- **Sidebar**: the GTK shell's `EmbeddedSidebar` renderer, fed with orb-locald's rows through the
-  page (`WpeSidebar`).
-- **Input**: pointer, scroll, keys and focus go to the sidebar or to the web view, in device pixels.
+- **Sidebar**: the native `EmbeddedSidebar` renderer, fed with orb-locald's rows through the
+  page (`WpeSidebar`), resizable between `160..420` logical px (double-click divider resets to `220`).
+- **Input**: pointer, scroll (with Chromium/GTK4 touchpad `1.65x` / wheel `3.5x` scaling and
+  supra-linear flick acceleration + momentum stacking), keys, inline rename, context submenus,
+  palette clipboard, and IME go to the sidebar or to the web view.
 - **Idle**: the window sleeps on the compositor and on the host's socket, so an idle page costs
-  nothing; it only animates while a sidebar row shows a running spinner.
-
-Window commands (drag, palette) come next; IME and cursors after.
+  nothing; it only animates while a sidebar row shows a running spinner or coasts.
 -/
 namespace OrbDesktop.WpeShell
 
 open LeanUI
 open LeanUI.Runtime
 
-/-- The sidebar's width in logical pixels (the GTK shell's `gtk_widget_set_size_request(220)`). -/
-def sidebarLogicalW : Nat := 220
+/-- Default, minimum, and maximum sidebar width in logical pixels, plus divider grab half-width. -/
+def sidebarDefaultW : Nat := 220
+abbrev sidebarLogicalW : Nat := sidebarDefaultW
+def sidebarMinW : Nat := 160
+def sidebarMaxW : Nat := 420
+def sidebarResizeBandPx : Nat := 4
 
-/-- An open right-click context menu over the sidebar (logical px anchor + items). -/
+/-- An open right-click context menu (and optional open secondary submenu) in logical pixels. -/
 structure ContextMenu where
   x : Int
   y : Int
   items : Array WpeSidebar.ContextMenuItem
   hovered : Option Nat := none
+  subOpen : Option Nat := none
+  subHovered : Option Nat := none
+  inSub : Bool := false
   deriving Inhabited
 
-/-- Logical width and item height of the sidebar right-click menu. -/
-private def menuLogicalW : Int := 176
+/-- Active inline row rename editor positioned directly over a sidebar row's label. -/
+structure InlineRenameState where
+  rowIdx : Nat
+  mode : String      -- "mission" | "rename" | "rename-file"
+  id : String
+  original : String
+  text : String
+  cursor : Nat
+  selectAll : Bool := true
+  boxRect : Rect     -- logical px rect inside the sidebar
+  deriving Repr, BEq, Inhabited
+
+/-- Logical dimensions of the context menu and secondary submenu panels. -/
+private def menuLogicalW : Int := 188
+private def subMenuLogicalW : Int := 204
 private def menuPadY : Int := 4
 private def menuRowH : Int := 28
+private def menuSepH : Int := 9
 
-/-- Clamped menu rectangle in logical pixels inside `(winW, winH)`. -/
+private def itemsHeight (items : Array WpeSidebar.ContextMenuItem) : Int :=
+  items.foldl (fun acc it => acc + (if it.isSeparator then menuSepH else menuRowH)) (menuPadY * 2)
+
+private def itemOffsetY (items : Array WpeSidebar.ContextMenuItem) (targetIdx : Nat) : Int := Id.run do
+  let mut y : Int := menuPadY
+  for i in [:min targetIdx items.size] do
+    if let some it := items[i]? then
+      y := y + (if it.isSeparator then menuSepH else menuRowH)
+  return y
+
+/-- Clamped primary menu rectangle in logical pixels inside `(winW, winH)`. -/
 def menuRect (m : ContextMenu) (winW winH : Int) : Rect :=
-  let mh : Int := menuPadY * 2 + (m.items.size : Int) * menuRowH
+  let mh := itemsHeight m.items
   let mx := max 4 (min m.x (winW - menuLogicalW - 4))
   let my := max 4 (min m.y (winH - mh - 4))
   ⟨mx, my, menuLogicalW, mh⟩
 
-/-- Index of the context-menu item at logical `(lx, ly)`, if any. -/
-def menuHitAt (m : ContextMenu) (winW winH lx ly : Int) : Option Nat :=
+/-- Clamped secondary submenu rectangle adjacent to the primary menu when `m.subOpen` is active. -/
+def subMenuRect (m : ContextMenu) (winW winH : Int) : Option Rect := do
+  let pIdx ← m.subOpen
+  let parent ← m.items[pIdx]?
+  if parent.submenu.isEmpty then none else
   let r := menuRect m winW winH
-  if !r.contains lx ly then none
-  else
-    let relY := ly - (r.y + menuPadY)
-    if relY < 0 then none
+  let sh := itemsHeight parent.submenu
+  let sx := if r.right + 2 + subMenuLogicalW ≤ winW - 4 then r.right + 2 else max 4 (r.x - subMenuLogicalW - 2)
+  let sy := max 4 (min (r.y + itemOffsetY m.items pIdx - menuPadY) (winH - sh - 4))
+  some ⟨sx, sy, subMenuLogicalW, sh⟩
+
+private def panelHitAt (r : Rect) (items : Array WpeSidebar.ContextMenuItem) (lx ly : Int) : Option Nat := Id.run do
+  if !r.contains lx ly then return none
+  let relY := ly - (r.y + menuPadY)
+  if relY < 0 then return none
+  let mut cur : Int := 0
+  for i in [:items.size] do
+    if let some it := items[i]? then
+      let ih : Int := if it.isSeparator then menuSepH else menuRowH
+      if relY < cur + ih then
+        return if it.isSeparator then none else some i
+      cur := cur + ih
+  return none
+
+/-- Index of the primary context-menu item at logical `(lx, ly)`, if any (ignoring separators). -/
+def menuHitAt (m : ContextMenu) (winW winH lx ly : Int) : Option Nat :=
+  panelHitAt (menuRect m winW winH) m.items lx ly
+
+/-- Index of the secondary submenu item at logical `(lx, ly)`, if any. -/
+def subMenuHitAt (m : ContextMenu) (winW winH lx ly : Int) : Option Nat := do
+  let pIdx ← m.subOpen
+  let parent ← m.items[pIdx]?
+  let sr ← subMenuRect m winW winH
+  panelHitAt sr parent.submenu lx ly
+
+private def firstSelectableIdx (items : Array WpeSidebar.ContextMenuItem) : Option Nat :=
+  items.findIdx? (!·.isSeparator)
+
+private def lastSelectableIdx (items : Array WpeSidebar.ContextMenuItem) : Option Nat := Id.run do
+  let mut res : Option Nat := none
+  for i in [:items.size] do
+    if let some it := items[i]? then
+      if !it.isSeparator then res := some i
+  return res
+
+private def stepSelectableIdx (items : Array WpeSidebar.ContextMenuItem) (cur : Option Nat) (up : Bool) : Option Nat := Id.run do
+  let valid := (List.range items.size).filter fun i => match items[i]? with | some it => !it.isSeparator | none => false
+  if valid.isEmpty then return none
+  let vArr := valid.toArray
+  match cur.bind (fun c => vArr.findIdx? (· == c)) with
+  | none => return if up then vArr[vArr.size - 1]? else vArr[0]?
+  | some pos =>
+    let nextPos := (pos + (if up then vArr.size - 1 else 1)) % vArr.size
+    return vArr[nextPos]?
+
+/-- Pure keyboard navigation step on an open `ContextMenu`.
+    Returns `(nextMenu?, itemToActivate?)`. -/
+def stepContextMenuKey (cm : ContextMenu) (sym : UInt32) : Option ContextMenu × Option WpeSidebar.ContextMenuItem :=
+  if sym == 0xff1b then (none, none)  -- Escape
+  else if sym == 0xff51 then  -- Left: exit submenu
+    if cm.inSub || cm.subOpen.isSome then (some { cm with subOpen := none, subHovered := none, inSub := false }, none)
+    else (some cm, none)
+  else if sym == 0xff53 then  -- Right: enter submenu
+    match cm.hovered.bind (cm.items[·]?) with
+    | some it =>
+      if !it.submenu.isEmpty then
+        (some { cm with subOpen := cm.hovered, inSub := true, subHovered := firstSelectableIdx it.submenu }, none)
+      else (some cm, none)
+    | none => (some cm, none)
+  else if sym == 0xff52 || sym == 0xff97 || sym == 0xff54 || sym == 0xff99 then  -- Up / Down
+    let up := sym == 0xff52 || sym == 0xff97
+    if cm.inSub then
+      match cm.subOpen.bind (cm.items[·]?) with
+      | some parent => (some { cm with subHovered := stepSelectableIdx parent.submenu cm.subHovered up }, none)
+      | none => (some { cm with inSub := false }, none)
     else
-      let idx := (relY / menuRowH).toNat
-      if idx < m.items.size then some idx else none
+      let nextHov := stepSelectableIdx cm.items cm.hovered up
+      let nextSub := nextHov.filter fun idx => match cm.items[idx]? with | some it => !it.submenu.isEmpty && cm.subOpen.isSome | none => false
+      (some { cm with hovered := nextHov, subOpen := nextSub, subHovered := none }, none)
+  else if sym == 0xff50 || sym == 0xff57 then  -- Home / End
+    let pick := if sym == 0xff50 then firstSelectableIdx else lastSelectableIdx
+    if cm.inSub then
+      match cm.subOpen.bind (cm.items[·]?) with
+      | some parent => (some { cm with subHovered := pick parent.submenu }, none)
+      | none => (some cm, none)
+    else
+      let nextHov := pick cm.items
+      (some { cm with hovered := nextHov, subOpen := none, subHovered := none }, none)
+  else if sym == 0xff0d || sym == 0xff8d then  -- Return / KP_Enter
+    if cm.inSub then
+      match cm.subOpen.bind (cm.items[·]?) |>.bind (fun p => cm.subHovered.bind (p.submenu[·]?)) with
+      | some subIt => if subIt.isSeparator then (some cm, none) else (none, some subIt)
+      | none => (some cm, none)
+    else
+      match cm.hovered.bind (cm.items[·]?) with
+      | some it =>
+        if it.isSeparator then (some cm, none)
+        else if !it.submenu.isEmpty then
+          (some { cm with subOpen := cm.hovered, inSub := true, subHovered := firstSelectableIdx it.submenu }, none)
+        else (none, some it)
+      | none => (some cm, none)
+  else (some cm, none)
 
 structure App where
   wv : WebView.Handle
@@ -113,19 +236,33 @@ structure App where
   moveWindow : Bool := false
   /-- Mirrors the sidebar's visibility for the pure callbacks (the model lives in an `IO.Ref`). -/
   sidebarVisible : Bool := true
+  /-- Resizable sidebar width in logical pixels (`160..420`, default `220`). -/
+  sidebarWidth : Nat := sidebarDefaultW
+  /-- Active pointer drag on the sidebar's right border (`±4` logical px). -/
+  resizingSidebar : Bool := false
+  /-- Timestamp (ms) of the last primary press on the sidebar divider (double-click resets to `220`). -/
+  lastDividerClickMs : Nat := 0
   /-- Cursor shape (`wp_cursor_shape_device_v1`) over the native sidebar or palette (`none` over the web pane). -/
   chromeCursor : Option UInt32 := none
   /-- Fractional scroll remainder for the native sidebar (in `1/64` logical px) and kinetic inertia state. -/
   sbScrollRem : Int := 0
   sbVel : Float := 0.0
+  sbPrevVel : Float := 0.0
+  sbPrevMs : Nat := 0
   sbLastMs : Nat := 0
   sbCoasting : Bool := false
   /-- Currently hovered sidebar hit id (for row/button hover highlights & hover `+` icon). -/
   sidebarHover : Option Nat := none
   /-- Last rendered spinner phase (0..55 in steps of 5, ~12 fps) so running icons animate smoothly. -/
   lastSpinnerPhase : Nat := 0
-  /-- Open right-click context menu over a sidebar row. -/
+  /-- Open right-click context menu over a sidebar row or web pane. -/
   contextMenu : Option ContextMenu := none
+  /-- Active inline row rename box over a sidebar row. -/
+  inlineRename : Option InlineRenameState := none
+  /-- Keysyms whose press was committed as non-ASCII UTF-8 via `.imeCommit`, so release is suppressed too. -/
+  textCommittedSyms : List UInt32 := []
+  /-- Single-owner fallback clipboard buffer for native palette & inline rename (`wl-copy`/`wl-paste` backed). -/
+  clipText : String := ""
 
 /-- A CSS cursor keyword as a Wayland `wp_cursor_shape_device_v1` shape. -/
 def cursorShapeOf (css : String) : UInt32 :=
@@ -159,22 +296,33 @@ def nextMods (held sym mods : UInt32) (st : KeyState) : UInt32 :=
 @[inline] def subToDevice (scale120 : Nat) (v : Int) : Int := v * scale120 / (64 * 120)
 
 /-- Device width of the sidebar (0 when hidden). -/
-def sidebarDevW (scale120 : Nat) (visible : Bool) : Nat :=
-  if visible then sidebarLogicalW * scale120 / 120 else 0
+def sidebarDevW (scale120 : Nat) (visible : Bool) (logicalW : Nat := sidebarDefaultW) : Nat :=
+  if visible then logicalW * scale120 / 120 else 0
 
-/-- Cursor shape (`wp_cursor_shape_device_v1`) over the native palette or sidebar at `(dx, dy)` in
-    device pixels; `none` when the pointer is over the web pane. -/
+/-- Whether device X coordinate `dx` is within `±4` logical px of the visible sidebar's right border. -/
+def nearSidebarDivider (visible : Bool) (logicalW sc : Nat) (dx : Int) : Bool :=
+  if !visible then false
+  else
+    let lx : Int := dx * 120 / max 1 (sc : Int)
+    (lx - (logicalW : Int)).natAbs ≤ sidebarResizeBandPx
+
+/-- Cursor shape (`wp_cursor_shape_device_v1`) over the native palette, divider, or sidebar at
+    `(dx, dy)` in device pixels; `none` when the pointer is over the web pane. -/
 def chromeCursorAt (pal : WpePalette.Model) (sb : WpeSidebar.Model) (sc : Nat)
-    (canBack canForward : Bool) (grab : Option Bool) (dx dy : Int) : Option UInt32 :=
-  if pal.isOpen then
+    (canBack canForward : Bool) (grab : Option Bool) (dx dy : Int)
+    (sidebarW : Nat := sidebarDefaultW) (resizing : Bool := false) : Option UInt32 :=
+  if resizing then some 26
+  else if pal.isOpen then
     if pal.hits.any (fun (_, r) => r.contains dx dy) then some 4
     else match pal.card with
       | some c =>
         let inputH : Int := 44 * (sc : Int) / 120
         if dx ≥ c.x && dx < c.x + c.w && dy ≥ c.y && dy < c.y + inputH then some 9 else some 1
       | none => some 1
+  else if grab != some false && nearSidebarDivider sb.visible sidebarW sc dx then
+    some 26  -- ew-resize
   else
-    let sbWi : Int := sidebarDevW sc sb.visible
+    let sbWi : Int := sidebarDevW sc sb.visible sidebarW
     if grab != some false && dx < sbWi then
       let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
       match (WpeSidebar.hitAt sb lx ly).bind (WpeSidebar.actionFor sb · canBack canForward) with
@@ -182,6 +330,92 @@ def chromeCursorAt (pal : WpePalette.Model) (sb : WpeSidebar.Model) (sc : Nat)
       | none => some 1
     else
       none
+
+/-- Compute the logical-pixel inline rename editor rectangle over row `rowIdx` in the sidebar. -/
+def inlineRenameRect (m : WpeSidebar.Model) (sidebarW rowIdx : Nat) (mode : String) : Rect :=
+  let depth : Nat :=
+    match (m.lines.splitOn "\n")[rowIdx]? with
+    | some ln => (ln.splitOn "\t")[4]?.bind String.toNat? |>.getD 0
+    | none => 0
+  let leadPad : Int := 10 + (depth : Int) * 16 + (if mode == "mission" then 18 else 16) + 2
+  match m.hits.find? (·.1 == 1000 + rowIdx) with
+  | some (_, rr) =>
+    let x0 := rr.x + leadPad
+    ⟨x0, rr.y + 3, max 64 (rr.right - x0 - 4), 24⟩
+  | none =>
+    ⟨6 + leadPad, 35 + (rowIdx : Int) * 31 + 3, max 64 ((sidebarW : Int) - 12 - leadPad), 24⟩
+
+/-- Insert printable text into an `InlineRenameState` at `ir.cursor` (or replacing all if `selectAll`). -/
+def inlineInsert (ir : InlineRenameState) (raw : String) : InlineRenameState :=
+  let cleanChars := raw.toList.filter fun c => c.toNat ≥ 0x20 && c.toNat != 0x7f && c != '\t' && c != '\n' && c != '\r'
+  if cleanChars.isEmpty then ir
+  else if ir.selectAll then
+    let capped := cleanChars.take 200
+    { ir with text := String.ofList capped, cursor := capped.length, selectAll := false }
+  else
+    let chars := ir.text.toList
+    let pos := min ir.cursor chars.length
+    let combined := (chars.take pos ++ cleanChars ++ chars.drop pos).take 200
+    let nextCur := min combined.length (pos + cleanChars.length)
+    { ir with text := String.ofList combined, cursor := nextCur, selectAll := false }
+
+/-- Outcome of a key press inside the inline row rename editor. -/
+inductive InlineKeyAction where
+  | edit (next : InlineRenameState)
+  | commit
+  | cancel
+  | copy (text : String) (next : InlineRenameState)
+  | paste
+
+/-- Pure key handler for `InlineRenameState`. -/
+def inlineOnKey (ir : InlineRenameState) (sym mods : UInt32) : InlineKeyAction := Id.run do
+  let shift := mods &&& 1 != 0
+  let primary := (mods &&& 2 != 0 || mods &&& 8 != 0) && mods &&& 4 == 0
+  let exclusivePrimary := primary && !shift
+  let lower := if 0x41 ≤ sym && sym ≤ 0x5a then sym + 0x20 else sym
+  let chars := ir.text.toList
+  let len := chars.length
+  let cur := min ir.cursor len
+  if sym == 0xff1b then return .cancel
+  if sym == 0xff0d || sym == 0xff8d then return .commit
+  if exclusivePrimary && lower == 0x61 then
+    return .edit { ir with selectAll := !ir.text.isEmpty, cursor := len }
+  if exclusivePrimary && lower == 0x63 then
+    return if ir.text.isEmpty then .edit ir else .copy ir.text ir
+  if exclusivePrimary && lower == 0x78 then
+    return if ir.text.isEmpty then .edit ir else .copy ir.text { ir with text := "", cursor := 0, selectAll := false }
+  if exclusivePrimary && lower == 0x76 then
+    return .paste
+  if sym == 0xff08 || (exclusivePrimary && lower == 0x75) then  -- BackSpace / Ctrl+U
+    if ir.selectAll || primary then return .edit { ir with text := "", cursor := 0, selectAll := false }
+    if cur == 0 then return .edit { ir with selectAll := false }
+    let next := chars.take (cur - 1) ++ chars.drop cur
+    return .edit { ir with text := String.ofList next, cursor := cur - 1, selectAll := false }
+  if sym == 0xffff then  -- Delete
+    if ir.selectAll then return .edit { ir with text := "", cursor := 0, selectAll := false }
+    if cur ≥ len then return .edit ir
+    let next := chars.take cur ++ chars.drop (cur + 1)
+    return .edit { ir with text := String.ofList next, cursor := cur, selectAll := false }
+  if sym == 0xff51 then  -- Left
+    return .edit (if ir.selectAll then { ir with selectAll := false, cursor := 0 }
+                  else { ir with selectAll := false, cursor := cur - 1 })
+  if sym == 0xff53 then  -- Right
+    return .edit (if ir.selectAll then { ir with selectAll := false, cursor := len }
+                  else { ir with selectAll := false, cursor := min len (cur + 1) })
+  if sym == 0xff50 then return .edit { ir with selectAll := false, cursor := 0 }    -- Home
+  if sym == 0xff57 then return .edit { ir with selectAll := false, cursor := len }  -- End
+  return .edit ir
+
+/-- Supra-linear flick acceleration curve matching `host_input.c` (`estimate_fling_vel`). -/
+private def accelerateFlickVel (v : Float) : Float :=
+  let speed := Float.abs v
+  let boosted :=
+    if speed > 0.55 then
+      let t := (speed - 0.55) / 1.8
+      let gain := 1.0 + 0.42 * (if t < 2.4 then t else 2.4)
+      v * gain
+    else v
+  max (-24.0) (min 24.0 boosted)
 
 def onEvent (_rt : RuntimeState App) (app : App) (ev : Event) : App × Damage :=
   match ev with
@@ -197,30 +431,144 @@ private def full (rt : RuntimeState App) : Damage :=
 private def runJs (wv : WebView.Handle) (js : String) : IO Unit :=
   discard <| (WebView.evalJS wv js).toBaseIO
 
-/-- Carries out what the palette asked: a query, opening an item (the sidebar's page call), or
-    the page blur behind it. -/
-private def paletteEffect (wv : WebView.Handle) : WpePalette.Effect → IO Unit
-  | .js script => runJs wv script
+/-- Copy text to both the Wayland clipboard (`wl-copy`) and the WebView / single-owner fallback. -/
+private def copyClipText (app : App) (txt : String) : IO App := do
+  if !txt.isEmpty then
+    if ((← IO.getEnv "WAYLAND_DISPLAY").getD "") != "" then
+      try
+        let child ← IO.Process.spawn {
+          cmd := "wl-copy"
+          stdin := .piped
+          stdout := .null
+          stderr := .null
+        }
+        child.stdin.putStr txt
+        child.stdin.flush
+      catch _ => pure ()
+    if app.wv.raw != 0 then
+      runJs app.wv s!"navigator.clipboard&&navigator.clipboard.writeText({WpeSidebar.lit txt}).catch(()=>\{});'ok'"
+  return { app with clipText := txt }
+
+/-- Read plain text from `wl-paste --no-newline`, falling back to `app.clipText`. -/
+private def pasteClipText (app : App) : IO String := do
+  if ((← IO.getEnv "WAYLAND_DISPLAY").getD "") != "" then
+    try
+      let out ← IO.Process.output { cmd := "wl-paste", args := #["--no-newline"] }
+      if out.exitCode == 0 && !out.stdout.isEmpty then return out.stdout
+    catch _ => pure ()
+  return app.clipText
+
+/-- Carries out what the palette asked: a query, opening an item, blur, or clipboard copy/paste. -/
+private partial def paletteEffect (app : App) : WpePalette.Effect → IO App
+  | .js script => do runJs app.wv script; return app
   | .activate kind target => do
-    runJs wv (WpePalette.jsBlur false)
-    runJs wv (WpeSidebar.jsAction (.select kind target))
-  | .blur on => runJs wv (WpePalette.jsBlur on)
+    runJs app.wv (WpePalette.jsBlur false)
+    runJs app.wv (WpeSidebar.jsAction (.select kind target))
+    return app
+  | .blur on => do runJs app.wv (WpePalette.jsBlur on); return app
+  | .copy txt script => do
+    let app' ← copyClipText app txt
+    if !script.isEmpty then runJs app'.wv script
+    return app'
+  | .paste => do
+    let txt ← pasteClipText app
+    if txt.isEmpty then return app
+    let (m', eff') := WpePalette.onText (← app.palette.get) txt
+    app.palette.set m'
+    paletteEffect app eff'
+  | .none => return app
+
+/-- Open the inline rename box for `tgt` over its sidebar row. -/
+private def openInlineRename (app : App) (tgt : WpeSidebar.InlineRenameTarget) : IO App := do
+  let m ← app.sidebar.get
+  let br := inlineRenameRect m app.sidebarWidth tgt.rowIdx tgt.mode
+  return { app with
+    contextMenu := none
+    grab := none
+    buttons := []
+    pressedHit := none
+    inlineRename := some {
+      rowIdx := tgt.rowIdx
+      mode := tgt.mode
+      id := tgt.id
+      original := tgt.title
+      text := tgt.title
+      cursor := tgt.title.toList.length
+      selectAll := true
+      boxRect := br
+    } }
+
+/-- Commit (if non-empty and changed) and close the active `InlineRenameState`. -/
+def commitInlineRename (app : App) (ir : InlineRenameState) : IO App := do
+  let nextTitle := ir.text.trimAscii.toString
+  let app' := { app with inlineRename := none }
+  if !nextTitle.isEmpty && nextTitle != ir.original then
+    app'.sidebar.modify (WpeSidebar.applyOptimisticRename · ir.rowIdx nextTitle)
+    if app'.wv.raw != 0 then
+      if ir.mode == "mission" then
+        runJs app'.wv s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__(\"rename\",{WpeSidebar.lit ir.id},{WpeSidebar.lit nextTitle});'ok'"
+      else
+        runJs app'.wv s!"window.__ORB_NATIVE_PROJECT_ACTION__&&window.__ORB_NATIVE_PROJECT_ACTION__({WpeSidebar.lit ir.mode},{WpeSidebar.lit ir.id},{WpeSidebar.lit nextTitle});'ok'"
+  return app'
+
+/-- Activate a chosen `ContextMenuItem` (inline rename, cut/paste state, WebView key, or JS). -/
+private def activateMenuItem (app : App) (item : WpeSidebar.ContextMenuItem) : IO App := do
+  let app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
+  match item.cutEffect with
   | .none => pure ()
+  | .set targets => app.sidebar.modify ({ · with cutTargets := targets })
+  | .clear => app.sidebar.modify ({ · with cutTargets := #[] })
+  if item.clearMultiSelect then
+    app.sidebar.modify ({ · with multiSelected := #[] })
+    return app
+  if let some tgt := item.inlineRename then
+    return ← openInlineRename app tgt
+  if let some sym := item.webKey then
+    WebView.sendInput app.wv (.keysym sym true 1)
+    WebView.sendInput app.wv (.keysym sym false 1)
+    return app
+  if !item.js.isEmpty then
+    runJs app.wv item.js
+    if item.cutEffect == .none then
+      app.sidebar.modify fun m => if m.multiSelected.isEmpty then m else { m with multiSelected := #[] }
+  return app
+
+/-- Right-click helper on the sidebar at logical `(lx, ly)`: clears `multiSelected` first when
+    right-clicking a row outside `multiSelected`, then opens that row's context menu if any. -/
+private def openSidebarMenuAt (app : App) (lx ly : Int) : IO (App × Bool) := do
+  let mut m ← app.sidebar.get
+  let hit := WpeSidebar.hitAt m lx ly
+  if !m.multiSelected.isEmpty then
+    let keepMulti : Bool := match hit.bind (WpeSidebar.rowIndexOfHit? m ·) |>.bind (m.rowMeta[·]?) with
+      | some r => r.kind == "mission" && m.multiSelected.contains r.target
+      | none => false
+    if !keepMulti then
+      m := { m with multiSelected := #[] }
+      app.sidebar.set m
+  if let some id := hit then
+    let items := (WpeSidebar.contextMenuFor m id).toArray
+    if !items.isEmpty then
+      return ({ app with contextMenu := some { x := lx, y := ly, items },
+                         grab := none, pressedHit := none, buttons := [] }, true)
+  return ({ app with contextMenu := none, grab := none, pressedHit := none, buttons := [] }, false)
 
 /-- Handles one `orbNative` message from the page; returns whether the window must repaint. -/
 private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App × Bool) := do
   let some (cmd, args) := WpeSidebar.parseMessage msg | return (app, false)
   let flag (k : String) := (args.getObjValAs? Bool k).toOption.getD false
   match cmd with
+  | "__leanui_loaded" =>
+    if app.wv.raw != 0 then
+      runJs app.wv WpeSidebar.jsListen
+      runJs app.wv WpeSidebar.jsFetchRows
+    return ({ app with listening := true }, false)
   | "native_chrome_sync_state" =>
     if let .ok body := args.getStr? then runJs app.wv (WpeSidebar.jsSync body)
     return (app, false)
   | "__leanui_rows" =>
     let m := WpeSidebar.applyRows (← app.sidebar.get) args
     app.sidebar.set m
-    let running := (m.lines.splitOn "\n").any fun ln =>
-      let f := ln.splitOn "\t"
-      liveBadgeKind (f[5]?.getD "") == "loader"
+    let running := m.rowMeta.any fun r => r.kind == "mission" && liveBadgeKind r.status == "loader"
     return ({ app with running }, true)
   | "__leanui_rows_changed" => runJs app.wv WpeSidebar.jsFetchRows; return (app, false)
   | "set_native_sidebar" =>
@@ -237,8 +585,8 @@ private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App
   | "__leanui_palette" =>
     let (m, e) := WpePalette.applyResult (← app.palette.get) args
     app.palette.set m
-    paletteEffect app.wv e
-    return (app, true)
+    let app' ← paletteEffect app e
+    return (app', true)
   | "__leanui_cursor" =>
     return ({ app with cursor := (args.getStr?.toOption.getD "default") }, false)
   | "__leanui_web_menu" =>
@@ -256,7 +604,7 @@ private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App
     items := items.push { label := "Select All", webKey := some 0x61 }
     let (lx, ly) := (app.pointer.1 * 120 / max 1 (sc : Int), app.pointer.2 * 120 / max 1 (sc : Int))
     return ({ app with contextMenu := some { x := lx, y := ly, items } }, true)
-  | "window_drag" => return ({ app with moveWindow := true, grab := none, pressedHit := none, buttons := [] }, false)
+  | "window_drag" => return ({ app with moveWindow := true, grab := none, pressedHit := none, buttons := [], resizingSidebar := false }, false)
   | "set_native_history" =>
     return ({ app with canBack := flag "can_back", canForward := flag "can_forward" }, true)
   | _ => return (app, false)
@@ -275,51 +623,60 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
   let mut app := rt.app
   let sc := rt.wayland.scale120
   let m0 ← app.sidebar.get
-  let sbW := sidebarDevW sc m0.visible
+  let mut sbW := sidebarDevW sc m0.visible app.sidebarWidth
   let mut damage : Damage := none
-  -- The web view takes the window minus the sidebar.
-  let size := (rt.vulkan.width - min rt.vulkan.width sbW, rt.vulkan.height, sc)
-  if size != app.sentSize && size.1 > 0 && size.2.1 > 0 then
-    WebView.resize app.wv size.1.toUInt32 size.2.1.toUInt32 size.2.2.toUInt32
-    app := { app with sentSize := size }
-  let sbWi : Int := sbW
+  let syncWebSize := fun (a : App) ( curSbW : Nat ) => do
+    let sz := (rt.vulkan.width - min rt.vulkan.width curSbW, rt.vulkan.height, sc)
+    if sz != a.sentSize && sz.1 > 0 && sz.2.1 > 0 then
+      WebView.resize a.wv sz.1.toUInt32 sz.2.1.toUInt32 sz.2.2.toUInt32
+      return { a with sentSize := sz }
+    return a
+  app ← syncWebSize app sbW
   let isFingerScroll : Bool := rt.wayland.axisSource == 1 || rt.wayland.axisSource == 2
+  -- Chromium Ozone Wayland / GTK4 scroll scaling: 1.656x (`53/32`) touchpad, 3.5x (`7/2`) discrete wheel.
+  let scaleScroll (v : Int) : Int := if isFingerScroll then v * 53 / 32 else v * 7 / 2
   let scrollFlags : UInt32 := 1 ||| (if isFingerScroll then 2 else 0)
   let mut pendingWebScroll : Int × Int := (0, 0)
-  let flushWebScroll := fun (app : App) (s : Int × Int) => do
-    if s.1 == 0 && s.2 == 0 then return app
-    -- Send exact 1/64 logical px (ORB_WV_SCROLL_SUBPX = 1) with finger/wheel source flag (2).
-    WebView.sendInput app.wv (.scroll (Int32.ofInt s.1) (Int32.ofInt s.2) (wpeMods app.mods) scrollFlags)
-    return app
-  for ev in app.pending do
+  let flushWebScroll := fun (a : App) (s : Int × Int) => do
+    if s.1 == 0 && s.2 == 0 then return a
+    WebView.sendInput a.wv (.scroll (Int32.ofInt s.1) (Int32.ofInt s.2) (wpeMods a.mods) scrollFlags)
+    return a
+  let pendingEvs := app.pending
+  for evIdx in [:pendingEvs.size] do
+    let some ev := pendingEvs[evIdx]? | continue
+    let sbWi : Int := sbW
     if !match ev with | .scroll .. => true | _ => false then
       app ← flushWebScroll app pendingWebScroll
       pendingWebScroll := (0, 0)
-    -- The palette, while open, takes every key, click, wheel step and hover (`on_key_press`,
-    -- `on_press`, `on_scroll`, `on_motion`); Ctrl/Super+Shift+F opens it.
     let pal ← app.palette.get
-    -- Held modifiers follow every key, even those the palette takes (its own shortcut's release).
+    -- Held modifiers follow every key, even those taken by palette / menu / inline rename.
     if let .key sym mods st := ev then app := { app with mods := nextMods app.mods sym mods st }
+    -- Mouse side buttons (BTN_SIDE = 0x113 Back, BTN_EXTRA = 0x114 Forward).
+    if let .pointerButton _ _ btn down := ev then
+      if btn == 0x113 || btn == 0x114 then
+        if down && !pal.isOpen && app.contextMenu.isNone && app.inlineRename.isNone then
+          if btn == 0x113 && app.canBack then runJs app.wv (WpeSidebar.jsAction (.nav "history-back"))
+          else if btn == 0x114 && app.canForward then runJs app.wv (WpeSidebar.jsAction (.nav "history-forward"))
+        continue
     let palKey : Option (UInt32 × UInt32 × Bool) := match ev with
       | .key sym mods .pressed => some (sym, mods, false)
       | .key sym mods .repeated => some (sym, mods, true)
       | _ => none
-    if let some (sym, mods, isRepeat) := palKey then
-      let (m, e, took) := WpePalette.onKey pal sym mods isRepeat
-      if took then
-        app.palette.set m
-        if !pal.isOpen && m.isOpen then
-          paletteEffect app.wv (.blur true)
-          -- The palette takes the pointer: a drag in progress on the page ends there (its buttons
-          -- are released), and the sidebar's press is forgotten.
-          if app.grab == some false then
-            for b in app.buttons do
-              WebView.sendInput app.wv (.pointerButton (Int32.ofInt (app.pointer.1 - sbWi)) (Int32.ofInt app.pointer.2)
-                b.toUInt32 false (wpeMods app.mods))
-          app := { app with grab := none, buttons := [], pressedHit := none }
-        paletteEffect app.wv e
-        damage := full rt
-        continue
+    if app.inlineRename.isNone then
+      if let some (sym, mods, isRepeat) := palKey then
+        let (m, e, took) := WpePalette.onKey pal sym mods isRepeat
+        if took then
+          app.palette.set m
+          if !pal.isOpen && m.isOpen then
+            app ← paletteEffect app (.blur true)
+            if app.grab == some false then
+              for b in app.buttons do
+                WebView.sendInput app.wv (.pointerButton (Int32.ofInt (app.pointer.1 - sbWi)) (Int32.ofInt app.pointer.2)
+                  b.toUInt32 false (wpeMods app.mods))
+            app := { app with grab := none, buttons := [], pressedHit := none, contextMenu := none, resizingSidebar := false }
+          app ← paletteEffect app e
+          damage := full rt
+          continue
     if pal.isOpen then
       match ev with
       | .pointerMove x y =>
@@ -332,26 +689,84 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       | .text t =>
         let (m, e) := WpePalette.onText pal t
         app.palette.set m
-        paletteEffect app.wv e
+        app ← paletteEffect app e
         damage := full rt
       | .imeBatch _ _ commit _ _ _ =>
         let (m, e) := WpePalette.onText pal commit
         app.palette.set m
-        paletteEffect app.wv e
+        app ← paletteEffect app e
         damage := full rt
-      | .pointerButton _ _ 0x110 true =>  -- the primary button only, as `on_press`
+      | .pointerButton _ _ 0x110 true =>
         let (m, e) := WpePalette.onPress pal app.pointer.1 app.pointer.2
         app.palette.set m
-        paletteEffect app.wv e
+        app ← paletteEffect app e
         damage := full rt
       | .scroll _ _ _ dy =>
         app.palette.set (WpePalette.onScroll pal dy)
         damage := full rt
-      | .windowFocus f =>  -- the page still hears about focus changes behind the palette
+      | .windowFocus f =>
         if !f then app := { app with mods := 0, buttons := [], grab := none }
         WebView.sendInput app.wv (.focus f)
       | _ => pure ()
       continue
+    -- Inline sidebar row rename owns keyboard, text/IME, and commits on outside clicks.
+    if let some ir := app.inlineRename then
+      let mut fallthroughRightClick := false
+      match ev with
+      | .pointerMove x y =>
+        app := { app with pointer := (subToDevice sc x, subToDevice sc y) }
+      | .pointerButton _ _ btn true =>
+        let (dx, dy) := app.pointer
+        let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
+        if btn == 0x110 && ir.boxRect.contains lx ly then
+          app := { app with inlineRename := some { ir with selectAll := false, cursor := ir.text.toList.length } }
+          damage := full rt
+        else
+          app ← commitInlineRename app ir
+          damage := full rt
+          if btn == 0x111 then fallthroughRightClick := true
+      | .key sym mods st =>
+        if st == .pressed || st == .repeated then
+          if !(0xfe50 ≤ sym && sym ≤ 0xfe8f) && sym != 0xff20 then
+            match inlineOnKey ir sym mods with
+            | .edit next =>
+              -- Headless fallback when no XKB state is present to emit `.text`.
+              let next :=
+                if rt.wayland.xkbState == 0 && 0x20 ≤ sym && sym ≤ 0x7e && mods &&& 0xE == 0 then
+                  inlineInsert next (String.singleton (Char.ofNat sym.toNat))
+                else next
+              app := { app with inlineRename := some next }
+            | .commit => app ← commitInlineRename app ir
+            | .cancel => app := { app with inlineRename := none }
+            | .copy txt next =>
+              app ← copyClipText { app with inlineRename := some next } txt
+            | .paste =>
+              let txt ← pasteClipText app
+              app := { app with inlineRename := some (inlineInsert ir txt) }
+            damage := full rt
+      | .text t =>
+        app := { app with inlineRename := some (inlineInsert ir t) }
+        damage := full rt
+      | .imeBatch before after commit _ _ _ =>
+        let base :=
+          if before + after > 0 && !ir.selectAll then
+            let cs := ir.text.toList
+            let cur := min ir.cursor cs.length
+            let b0 := cur - min cur before
+            let a0 := min cs.length (cur + after)
+            { ir with text := String.ofList (cs.take b0 ++ cs.drop a0), cursor := b0 }
+          else ir
+        if !commit.isEmpty || before + after > 0 then
+          app := { app with inlineRename := some (if commit.isEmpty then base else inlineInsert base commit) }
+          damage := full rt
+      | .windowFocus false =>
+        app ← commitInlineRename app ir
+        app := { app with mods := 0, buttons := [], grab := none }
+        WebView.sendInput app.wv (.focus false)
+        damage := full rt
+      | _ => pure ()
+      if !fallthroughRightClick then continue
+    -- Open context menu (with optional secondary `Move to ▸` submenu, keyboard nav, and 1-click right-click re-target).
     if let some cm := app.contextMenu then
       let winW : Int := (rt.vulkan.width * 120 / max 1 sc : Nat)
       let winH : Int := (rt.vulkan.height * 120 / max 1 sc : Nat)
@@ -359,26 +774,56 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       | .pointerMove x y =>
         let (dx, dy) := (subToDevice sc x, subToDevice sc y)
         let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
-        let hov := menuHitAt cm winW winH lx ly
-        app := { app with pointer := (dx, dy), contextMenu := some { cm with hovered := hov } }
-        if hov != cm.hovered then damage := full rt
+        let nextCm :=
+          if let some sIdx := subMenuHitAt cm winW winH lx ly then
+            { cm with hovered := cm.subOpen, subHovered := some sIdx, inSub := true }
+          else if (subMenuRect cm winW winH).any (·.contains lx ly) then
+            { cm with subHovered := none, inSub := true }
+          else if let some pIdx := menuHitAt cm winW winH lx ly then
+            let hasSub := match cm.items[pIdx]? with | some it => !it.submenu.isEmpty | none => false
+            { cm with hovered := some pIdx, subOpen := if hasSub then some pIdx else none, subHovered := none, inSub := false }
+          else
+            -- Keep an open submenu visible during diagonal mouse travel into it.
+            { cm with hovered := cm.subOpen, subHovered := none }
+        app := { app with pointer := (dx, dy), contextMenu := some nextCm }
+        if nextCm.hovered != cm.hovered || nextCm.subOpen != cm.subOpen || nextCm.subHovered != cm.subHovered then
+          damage := full rt
       | .pointerButton _ _ btn true =>
         let (dx, dy) := app.pointer
         let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
         if btn == 0x110 then
-          if let some idx := menuHitAt cm winW winH lx ly then
+          if let some sIdx := subMenuHitAt cm winW winH lx ly then
+            if let some item := cm.subOpen.bind (cm.items[·]?) |>.bind (·.submenu[sIdx]?) then
+              app ← activateMenuItem app item
+            else
+              app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
+          else if let some idx := menuHitAt cm winW winH lx ly then
             if let some item := cm.items[idx]? then
-              if let some sym := item.webKey then
-                WebView.sendInput app.wv (.keysym sym true 1)
-                WebView.sendInput app.wv (.keysym sym false 1)
+              if !item.submenu.isEmpty then
+                app := { app with contextMenu := some { cm with hovered := some idx, subOpen := some idx, subHovered := none } }
               else
-                runJs app.wv item.js
-                app.sidebar.modify fun m => if m.multiSelected.isEmpty then m else { m with multiSelected := #[] }
-        app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
-        damage := full rt
-      | .key 0xff1b _ .pressed =>
-        app := { app with contextMenu := none }
-        damage := full rt
+                app ← activateMenuItem app item
+          else if !(subMenuRect cm winW winH).any (·.contains lx ly) then
+            app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
+          damage := full rt
+        else if btn == 0x111 then
+          -- Single-click right-click re-targeting onto another sidebar row or web pane.
+          if dx < sbWi then
+            let (app', _) ← openSidebarMenuAt app lx ly
+            app := app'
+          else
+            app := { app with contextMenu := none, grab := none, buttons := [0x111], pressedHit := none }
+            WebView.sendInput app.wv (.pointerButton (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) 0x111 true (wpeMods app.mods))
+          damage := full rt
+        else
+          app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
+          damage := full rt
+      | .key sym _ st =>
+        if st == .pressed || st == .repeated then
+          let (nextCm, chosen?) := stepContextMenuKey cm sym
+          app := { app with contextMenu := nextCm }
+          if let some item := chosen? then app ← activateMenuItem app item
+          damage := full rt
       | .windowFocus false =>
         app := { app with contextMenu := none, mods := 0, buttons := [], grab := none }
         WebView.sendInput app.wv (.focus false)
@@ -389,32 +834,50 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     | .pointerMove x y =>
       let (dx, dy) := (subToDevice sc x, subToDevice sc y)
       app := { app with pointer := (dx, dy) }
-      if !(app.grab.getD (dx < sbWi)) then
+      if app.resizingSidebar then
+        let lx : Int := dx * 120 / max 1 (sc : Int)
+        let clamped : Nat := (max (sidebarMinW : Int) (min (sidebarMaxW : Int) lx)).toNat
+        if clamped != app.sidebarWidth then
+          let mCur ← app.sidebar.get
+          sbW := sidebarDevW sc mCur.visible clamped
+          app ← syncWebSize { app with sidebarWidth := clamped } sbW
+          damage := full rt
+      else if !(app.grab.getD (dx < sbWi)) then
         WebView.sendInput app.wv (.pointerMove (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) (wpeMods app.mods))
     | .pointerButton _ _ btn down =>
       let (dx, dy) := app.pointer
+      if app.resizingSidebar && btn == 0x110 && !down then
+        let buttons := app.buttons.erase btn
+        app := { app with resizingSidebar := false, buttons, grab := if buttons.isEmpty then none else some true }
+        continue
+      let mCur ← app.sidebar.get
+      if btn == 0x110 && down && app.grab.isNone && nearSidebarDivider mCur.visible app.sidebarWidth sc dx then
+        let nowMs ← IO.monoMsNow
+        if app.lastDividerClickMs > 0 && nowMs - app.lastDividerClickMs ≤ 400 then
+          sbW := sidebarDevW sc mCur.visible sidebarDefaultW
+          app ← syncWebSize { app with sidebarWidth := sidebarDefaultW, resizingSidebar := false,
+                                       lastDividerClickMs := 0, grab := none, buttons := [], pressedHit := none } sbW
+          damage := full rt
+        else
+          app := { app with resizingSidebar := true, lastDividerClickMs := nowMs,
+                            grab := some true, buttons := [0x110], pressedHit := none,
+                            sbCoasting := false, sbVel := 0.0 }
+        continue
       let toSidebar := app.grab.getD (dx < sbWi)
       let buttons := if down then btn :: app.buttons.erase btn else app.buttons.erase btn
       app := { app with buttons, grab := if buttons.isEmpty then none else some toSidebar }
       if toSidebar && down then
-        app := { app with sbCoasting := false, sbVel := 0.0 }
+        app := { app with sbCoasting := false, sbVel := 0.0, sbPrevVel := 0.0, sbPrevMs := 0 }
       if toSidebar && btn == 0x111 && down then
-        let m ← app.sidebar.get
         let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
-        if let some id := WpeSidebar.hitAt m lx ly then
-          let items := WpeSidebar.contextMenuFor m id
-          if !items.isEmpty then
-            app := { app with contextMenu := some { x := lx, y := ly, items := items.toArray },
-                              grab := none, pressedHit := none, buttons := [] }
-            damage := full rt
+        let (app', opened) ← openSidebarMenuAt app lx ly
+        app := app'
+        if opened then damage := full rt
       else if toSidebar && btn == 0x110 then
         let m ← app.sidebar.get
-        -- The sidebar's hit regions are in logical pixels.
-        let (lx, ly) := (dx * 120 / (sc : Int), dy * 120 / (sc : Int))
+        let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
         let hit := WpeSidebar.hitAt m lx ly
-        -- Like the GTK shell's canvas: a press in the top 35 px outside any button drags the window.
         if down && hit.isNone && ly < 35 then
-          -- The compositor takes the pointer (and its release) for the move: drop the local grab.
           app := { app with moveWindow := true, grab := none, pressedHit := none, buttons := [] }
         if down then app := { app with pressedHit := hit }
         else
@@ -430,21 +893,35 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
           app := { app with pressedHit := none }
       else if !toSidebar then
         WebView.sendInput app.wv (.pointerButton (Int32.ofInt (dx - sbWi)) (Int32.ofInt dy) btn.toUInt32 down (wpeMods app.mods))
-    | .scroll _ _ dx dy =>
+    | .scroll _ _ rawDx rawDy =>
+      let dx := scaleScroll rawDx
+      let dy := scaleScroll rawDy
       if app.pointer.1 < sbWi then
-        -- Roster scroll in logical px with sub-pixel remainder and velocity tracking for kinetic inertia.
         let nowMs ← IO.monoMsNow
         let dtMs : Float := if app.sbLastMs > 0 && nowMs > app.sbLastMs then Float.ofNat (nowMs - app.sbLastMs) else 16.0
         let dyPx : Float := Float.ofInt dy / 64.0
+        let mut prevVel := app.sbPrevVel
+        let mut prevMs := app.sbPrevMs
+        if app.sbCoasting then
+          if isFingerScroll && !(app.sbVel * dyPx < 0.0 && Float.abs dyPx > 0.5) then
+            prevVel := app.sbVel
+            prevMs := nowMs
+          else
+            prevVel := 0.0
+            prevMs := 0
+        else if isFingerScroll && prevMs > 0 && prevVel * dyPx < 0.0 && Float.abs dyPx > 0.5 then
+          prevVel := 0.0
+          prevMs := 0
         let nextVel : Float :=
           if isFingerScroll && dtMs >= 4.0 && dtMs <= 120.0 then
-            let v := max (-6.0) (min 6.0 (dyPx / dtMs))
-            if app.sbLastMs > 0 && nowMs - app.sbLastMs <= 120 then app.sbVel * 0.45 + v * 0.55 else v
+            let v := max (-24.0) (min 24.0 (dyPx / dtMs))
+            if !app.sbCoasting && app.sbLastMs > 0 && nowMs - app.sbLastMs <= 120 then app.sbVel * 0.45 + v * 0.55 else v
           else if dtMs > 120.0 || !isFingerScroll then 0.0
           else app.sbVel
         let acc := app.sbScrollRem + dy
         let step := acc / 64
-        app := { app with sbScrollRem := acc - step * 64, sbVel := nextVel, sbLastMs := nowMs, sbCoasting := false }
+        app := { app with sbScrollRem := acc - step * 64, sbVel := nextVel, sbPrevVel := prevVel,
+                          sbPrevMs := prevMs, sbLastMs := nowMs, sbCoasting := false }
         if step != 0 then
           app.sidebar.modify fun m =>
             let next : Int := (m.scroll : Int) + step
@@ -456,27 +933,57 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       if app.pointer.1 < sbWi then
         let nowMs ← IO.monoMsNow
         let fresh := app.sbLastMs > 0 && nowMs - app.sbLastMs <= 60
-        if finger && fresh && Float.abs app.sbVel >= 0.06 then
-          app := { app with sbCoasting := true, sbLastMs := nowMs }
+        let mut vel := accelerateFlickVel app.sbVel
+        if app.sbPrevMs > 0 && nowMs - app.sbPrevMs <= 220 && app.sbPrevVel * vel > 0.0 && Float.abs app.sbPrevVel > 0.35 then
+          vel := max (-24.0) (min 24.0 (vel + 0.75 * app.sbPrevVel))
+        if finger && fresh && Float.abs vel >= 0.06 then
+          app := { app with sbCoasting := true, sbVel := vel, sbPrevVel := 0.0, sbPrevMs := 0, sbLastMs := nowMs }
         else
-          app := { app with sbCoasting := false, sbVel := 0.0 }
+          app := { app with sbCoasting := false, sbVel := 0.0, sbPrevVel := 0.0, sbPrevMs := 0 }
       else
         let stopFlags : UInt32 := 1 ||| 4 ||| (if finger then 2 else 0)
         WebView.sendInput app.wv (.scroll 0 0 (wpeMods app.mods) stopFlags)
     | .key sym mods st =>
+      -- Ignore raw dead-key / Multi_key presses; composed text arrives as `.text` below.
+      if (0xfe50 ≤ sym && sym ≤ 0xfe8f) || sym == 0xff20 then continue
+      if sym == 0xffbf && st == .pressed then  -- F2: inline rename hovered or primary-selected sidebar row
+        let m ← app.sidebar.get
+        if m.visible then
+          let targetHit := app.sidebarHover.orElse fun _ =>
+            m.primaryTarget.bind fun pt =>
+              (m.rowMeta.findIdx? (fun r => r.kind == "mission" && r.target == pt)).map (1000 + ·)
+          if let some tgt := targetHit.bind (WpeSidebar.inlineRenameFor m ·) then
+            app ← openInlineRename app tgt
+            damage := full rt
+            continue
       if sym == 0xff1b && st == .pressed then
         let m ← app.sidebar.get
-        if !m.multiSelected.isEmpty then
-          app.sidebar.set { m with multiSelected := #[] }
+        if !m.multiSelected.isEmpty || !m.cutTargets.isEmpty then
+          if !m.cutTargets.isEmpty then
+            runJs app.wv "window.__ORB_NATIVE_PROJECT_ACTION__&&window.__ORB_NATIVE_PROJECT_ACTION__(\"cancel-cut\",\"_\");'ok'"
+          app.sidebar.set { m with multiSelected := #[], cutTargets := #[] }
           damage := full rt
           continue
+      let nextHasNonAsciiText : Bool :=
+        match pendingEvs[evIdx + 1]? with
+        | some (.text t) => t.utf8ByteSize > 1
+        | _ => false
+      if st != .released && nextHasNonAsciiText then
+        app := { app with textCommittedSyms := sym :: app.textCommittedSyms.erase sym }
+        continue
+      if st == .released && app.textCommittedSyms.contains sym then
+        app := { app with textCommittedSyms := app.textCommittedSyms.erase sym }
+        continue
       WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
     | .pointerLeave =>
       if app.sidebarHover.isSome then damage := damage.orElse fun _ => some ⟨0, 0, sbWi, (rt.vulkan.height : Int)⟩
-      app := { app with grab := none, pressedHit := none, buttons := [], sbScrollRem := 0, sbVel := 0.0, sbCoasting := false, sidebarHover := none }
-    | .text _ => pure ()  -- the page types from its key events
+      app := { app with grab := none, pressedHit := none, buttons := [], resizingSidebar := false,
+                        sbScrollRem := 0, sbVel := 0.0, sbCoasting := false, sidebarHover := none }
+    | .text t =>
+      -- Non-ASCII UTF-8 from XKB dead-key / Compose / non-US layouts commits directly through OrbIme.
+      if t.utf8ByteSize > 1 then WebView.sendInput app.wv (.imeCommit 0 0 t)
     | .windowFocus f =>
-      if !f then app := { app with mods := 0, buttons := [], grab := none }  -- releases are lost unfocused
+      if !f then app := { app with mods := 0, buttons := [], grab := none, resizingSidebar := false, textCommittedSyms := [] }
       WebView.sendInput app.wv (.focus f)
     | .imeBatch before after commit preedit cb ce =>
       if before + after > 0 || !commit.isEmpty then WebView.sendInput app.wv (.imeCommit before after commit)
@@ -485,12 +992,12 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     | _ => pure ()
   app ← flushWebScroll app pendingWebScroll
   app := { app with pending := #[] }
-  -- Advance native sidebar kinetic inertia at display refresh rate.
+  -- Advance native sidebar kinetic inertia at display refresh rate (tau = 420 ms).
   if app.sbCoasting then
     let nowMs ← IO.monoMsNow
     let dtMs : Float := if app.sbLastMs > 0 && nowMs > app.sbLastMs then min 64.0 (Float.ofNat (nowMs - app.sbLastMs)) else 16.0
     if dtMs > 0.0 then
-      let decay := Float.exp (-dtMs / 340.0)
+      let decay := Float.exp (-dtMs / 420.0)
       let stepSub : Int := (app.sbVel * dtMs * 64.0).toInt64.toInt
       let nextVel := app.sbVel * decay
       let acc := app.sbScrollRem + stepSub
@@ -505,7 +1012,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
           let clamped := (max 0 (min next (m.limit : Int))).toNat
           (clamped != m.scroll, { m with scroll := clamped })
         if moved then
-          damage := damage.orElse fun _ => some ⟨0, 0, sbWi, (rt.vulkan.height : Int)⟩
+          damage := damage.orElse fun _ => some ⟨0, 0, (sbW : Int), (rt.vulkan.height : Int)⟩
         else
           app := { app with sbCoasting := false, sbVel := 0.0, sbScrollRem := 0 }
   -- The palette's search field owns text input while it is open (logical pixels, from its card).
@@ -520,10 +1027,15 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     if repaint then damage := full rt
   let sbNow ← app.sidebar.get
   let visible := sbNow.visible
-  if visible != m0.visible then damage := full rt
-  let sbWiNow : Int := sidebarDevW sc visible
+  if visible != m0.visible then
+    sbW := sidebarDevW sc visible app.sidebarWidth
+    app ← syncWebSize app sbW
+    damage := full rt
+  let sbWiNow : Int := sidebarDevW sc visible app.sidebarWidth
   let nextHover : Option Nat :=
-    if !palNow.isOpen && app.contextMenu.isNone && visible && app.grab != some false && app.pointer.1 < sbWiNow then
+    if !palNow.isOpen && app.contextMenu.isNone && app.inlineRename.isNone && !app.resizingSidebar &&
+       visible && app.grab != some false && app.pointer.1 < sbWiNow &&
+       !nearSidebarDivider visible app.sidebarWidth sc app.pointer.1 then
       let (lx, ly) := (app.pointer.1 * 120 / max 1 (sc : Int), app.pointer.2 * 120 / max 1 (sc : Int))
       WpeSidebar.hitAt sbNow lx ly
     else none
@@ -538,16 +1050,16 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       nextPhase := phase
       damage := damage.orElse fun _ => some ⟨0, 0, sbWiNow, (rt.vulkan.height : Int)⟩
   let chromeCursor :=
-    if let some cm := app.contextMenu then
-      some (if cm.hovered.isSome then 4 else 1)
+    if app.inlineRename.isSome then
+      let (lx, ly) := (app.pointer.1 * 120 / max 1 (sc : Int), app.pointer.2 * 120 / max 1 (sc : Int))
+      some (if app.inlineRename.any (·.boxRect.contains lx ly) then 9 else 1)
+    else if let some cm := app.contextMenu then
+      some (if cm.hovered.isSome || cm.subHovered.isSome then 4 else 1)
     else
       chromeCursorAt palNow sbNow sc app.canBack app.canForward app.grab app.pointer.1 app.pointer.2
+        app.sidebarWidth app.resizingSidebar
   app := { app with sidebarVisible := visible, chromeCursor, sidebarHover := nextHover, lastSpinnerPhase := nextPhase }
-  -- A dead host closes its socket: end the window rather than poll a closed descriptor.
   if (← WebView.fd app.wv).isNone then throw (IO.userError "orb-webview-host exited")
-  -- The frame that stopped sampling a replaced DMA-BUF (and released it to FOREIGN) is the one
-  -- rendered at `stamp`; its fence is waited when its slot is reused, two frames later, so the
-  -- buffer goes back to WebKit once that third frame was rendered.
   let (done, keep) := app.retiring.partition fun (_, stamp) => rt.framesRendered ≥ stamp + 3
   for (id, _) in done do WebView.releaseFrame app.wv id
   app := { app with retiring := keep }
@@ -563,17 +1075,60 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     let imageId := match f with
       | .dmabuf id .. => some id
       | _ => none
-    -- The page is up: subscribe to row changes and fetch the rows once.
     if !app.listening then
       runJs app.wv WpeSidebar.jsListen
       runJs app.wv WpeSidebar.jsFetchRows
     return ({ app with image := some img, gen, takenAt := rt.framesRendered, listening := true, imageId, retiring }, full rt)
 
+/-- Build and shape a single context-menu panel (`items` inside logical rect `r`). -/
+private def renderMenuPanel (shape : ShapeFn) (atlas : Text.GlyphAtlasCache) (sc : Nat)
+    (theme : Theme) (r : Rect) (items : Array WpeSidebar.ContextMenuItem) (hovered : Option Nat) :
+    IO (Text.GlyphAtlasCache × Array Prim) := do
+  let palC := theme.palette
+  let baseStyle := { (Theme.bodyText theme) with sizeSub := pxToSub 12, lineHeightSub := pxToSub 18 }
+  let innerW := (r.w - 8).toNat
+  let rows : List WidgetNode := items.toList.mapIdx fun i item =>
+    if item.isSeparator then
+      WidgetNode.box
+        (BoxStyle.row 0 |>.withAlign .center |>.withPadding (Edges.xy (pxToSub 6) 0)
+          |>.withFixedSize (pxToSub innerW) (pxToSub menuSepH.toNat))
+        [WidgetNode.box
+          (BoxStyle.row 0 |>.withFixedSize (pxToSub (innerW - 12)) (pxToSub 1) |>.withBg palC.borderSubtle) []]
+    else
+      let bg := if hovered == some i then withAlpha palC.textPrimary 0x18 else 0x00000000
+      let fg := if item.danger then (if theme.isDark then 0xF87171FF else 0xDC2626FF) else palC.textPrimary
+      let hasSub := !item.submenu.isEmpty
+      let trail : List WidgetNode :=
+        if hasSub then [chromeIcon "chevron-right" palC.textMuted 11] else []
+      WidgetNode.rrect
+        (BoxStyle.row (pxToSub 6) |>.withAlign .center |>.withPadding (Edges.xy (pxToSub 10) 0)
+          |>.withFixedSize (pxToSub innerW) (pxToSub menuRowH.toNat))
+        bg (CornerRadii.uniform (pxToSub 5)) BorderStyle.none
+        ([chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun { baseStyle with color := fg } item.label] 1] ++ trail)
+  let sh : ShadowStyle := {
+    offsetX := 0, offsetY := Int.ofNat (pxToSub 6), blur := pxToSub 16, spread := 0, color := palC.shadowColor
+  }
+  let menuNode := WidgetNode.box
+    (BoxStyle.col 0 |>.withPadding (Edges.xy (pxToSub 4) (pxToSub menuPadY.toNat))
+      |>.withFixedSize (pxToSub r.w.toNat) (pxToSub r.h.toNat)
+      |>.withBg palC.elevatedSurface
+      |>.withRadius (pxToSub 8)
+      |>.withBorder theme.borderWidth palC.border
+      |>.withShadow sh)
+    rows
+  let (ac, shaped) ← shape atlas.beginUploads sc menuNode
+  let box := layoutNode sc none palC.focusRing (pxToSub r.x.toNat) (pxToSub r.y.toNat)
+    (pxToSub r.w.toNat) (pxToSub r.h.toNat) shaped.toLayoutNode
+  let out := buildSceneFromLayout sc {} theme shaped box (recordNodes := false)
+  return (ac.finishUploads, out.prims)
+
 def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List ScrollRegion) := do
   let (w, h) := (rt.vulkan.width, rt.vulkan.height)
   let sc := rt.wayland.scale120
   let m ← rt.app.sidebar.get
-  let sbW := sidebarDevW sc m.visible
+  let sbW := sidebarDevW sc m.visible rt.app.sidebarWidth
+  let theme := Theme.withWindowEffects (if m.light then orbLightTheme else orbDarkTheme)
+  let palC := theme.palette
   -- Clear transparent so the frosted sidebar preserves its compositor blur alpha; only fill the web pane.
   let webBg : Color := if m.light then 0xFAF8F5FF else 0x141414FF
   let mut scene : Scene := #[.quad ⟨(sbW : Int), 0, ((w - min w sbW : Nat) : Int), (h : Int)⟩ webBg 0 0 0]
@@ -581,41 +1136,67 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
   if m.visible then
     let aRef ← IO.mkRef atlas
     let now ← IO.monoMsNow
-    let req := WpeSidebar.request m sidebarLogicalW (h * 120 / max 1 sc) sc now
+    let req := WpeSidebar.request m rt.app.sidebarWidth (h * 120 / max 1 sc) sc now
     let fr ← prepareSidebarFrame req aRef rt.app.sidebarCache shape now
-      (gtkParity := true) (canBack := rt.app.canBack) (canForward := rt.app.canForward)
+      (gtkParity := false) (canBack := rt.app.canBack) (canForward := rt.app.canForward)
       (hoverRow := rt.app.sidebarHover)
     atlas ← aRef.get
     rt.app.sidebar.modify (WpeSidebar.applyHits · fr.hitPayload)
-    scene := scene ++ #[.clipPush ⟨0, 0, (sbW : Int), (h : Int)⟩] ++ fr.scene.prims ++ #[.clipPop]
+    let divW : Int := max 1 ((sc : Int) / 120)
+    let divPrim : Prim := .quad ⟨max 0 ((sbW : Int) - divW), 0, divW, (h : Int)⟩ palC.borderSubtle 0 0 0
+    scene := scene ++ #[.clipPush ⟨0, 0, (sbW : Int), (h : Int)⟩] ++ fr.scene.prims ++ #[divPrim, .clipPop]
   if let some img := rt.app.image then
     scene := scene.push (.image 0 ⟨0, 0, 0, 0⟩ ⟨(sbW : Int), 0, ((w - min w sbW : Nat) : Int), (h : Int)⟩ 0 img.generation)
-  -- Native floating context menu for sidebar right-click.
+  -- Cursor-style inline sidebar row rename editor (1px `--focus-border`, zero outer halo).
+  if let some ir := rt.app.inlineRename then
+    if m.visible && ir.boxRect.w > 0 && ir.boxRect.h > 0 then
+      let r := ir.boxRect
+      let txtStyle := { (chromeText theme palC.textPrimary) with lineHeightSub := pxToSub 18 }
+      let caretNode : WidgetNode :=
+        WidgetNode.rrect
+          (BoxStyle.row 0 |>.withFixedSize (pxToSub 2) (pxToSub 15))
+          palC.textPrimary (CornerRadii.uniform (pxToSub 1)) BorderStyle.none []
+      let innerW := max 16 (r.w - 12).toNat
+      let content : List WidgetNode :=
+        if ir.selectAll && !ir.text.isEmpty then
+          [WidgetNode.rrect
+            (BoxStyle.row 0 |>.withAlign .center |>.withPadding (Edges.xy (pxToSub 2) 0))
+            palC.accentMuted (CornerRadii.uniform (pxToSub 2)) BorderStyle.none
+            [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun txtStyle ir.text]]]
+        else
+          let cs := ir.text.toList
+          let cur := min ir.cursor cs.length
+          let pre := String.ofList (cs.take cur)
+          let post := String.ofList (cs.drop cur)
+          (if pre.isEmpty then [] else [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun txtStyle pre]]) ++
+          [caretNode] ++
+          (if post.isEmpty then [] else [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun txtStyle post]])
+      let inputBox := WidgetNode.rrect
+        (BoxStyle.row 0 |>.withAlign .center |>.withPadding (Edges.xy (pxToSub 6) 0)
+          |>.withFixedSize (pxToSub r.w.toNat) (pxToSub r.h.toNat))
+        palC.surface (CornerRadii.uniform (pxToSub 5))
+        (BorderStyle.uniform theme.borderWidth palC.borderStrong)
+        [WidgetNode.box
+          { (BoxStyle.row 0 |>.withAlign .center |>.withFixedSize (pxToSub innerW) (pxToSub 18)) with clip := true }
+          content]
+      let (ac, shaped) ← shape atlas.beginUploads sc inputBox
+      let box := layoutNode sc none palC.focusRing (pxToSub (max 0 r.x).toNat) (pxToSub (max 0 r.y).toNat)
+        (pxToSub r.w.toNat) (pxToSub r.h.toNat) shaped.toLayoutNode
+      let out := buildSceneFromLayout sc {} theme shaped box (recordNodes := false)
+      atlas := ac.finishUploads
+      scene := scene ++ #[.clipPush ⟨0, 0, (sbW : Int), (h : Int)⟩] ++ out.prims ++ #[.clipPop]
+  -- Native floating context menu + optional secondary `Move to ▸` submenu.
   if let some cm := rt.app.contextMenu then
-    let theme := Theme.withWindowEffects (if m.light then orbLightTheme else orbDarkTheme)
-    let palC := theme.palette
     let winW : Int := (w * 120 / max 1 sc : Nat)
     let winH : Int := (h * 120 / max 1 sc : Nat)
     let r := menuRect cm winW winH
-    let baseStyle := { (Theme.bodyText theme) with sizeSub := pxToSub 12, lineHeightSub := pxToSub 18 }
-    let rows : List WidgetNode := cm.items.toList.mapIdx fun i item =>
-      let bg := if cm.hovered == some i then withAlpha palC.textPrimary 0x18 else 0x00000000
-      let fg := if item.danger then (if theme.isDark then 0xF87171FF else 0xDC2626FF) else palC.textPrimary
-      WidgetNode.rrect
-        (BoxStyle.row 0 |>.withAlign .center |>.withPadding (Edges.xy (pxToSub 10) 0)
-          |>.withFixedSize (pxToSub (menuLogicalW - 8).toNat) (pxToSub menuRowH.toNat))
-        bg (CornerRadii.uniform (pxToSub 5)) BorderStyle.none
-        [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun { baseStyle with color := fg } item.label]]
-    let menuNode := WidgetNode.rrect
-      (BoxStyle.col 0 |>.withPadding (Edges.xy (pxToSub 4) (pxToSub menuPadY.toNat))
-        |>.withFixedSize (pxToSub r.w.toNat) (pxToSub r.h.toNat))
-      palC.elevatedSurface (CornerRadii.uniform (pxToSub 8))
-      (BorderStyle.uniform theme.borderWidth palC.border) rows
-    let (ac, shaped) ← shape atlas.beginUploads sc menuNode
-    let box := layoutNode sc none palC.focusRing (pxToSub r.x.toNat) (pxToSub r.y.toNat) (pxToSub r.w.toNat) (pxToSub r.h.toNat) shaped.toLayoutNode
-    let out := buildSceneFromLayout sc {} theme shaped box (recordNodes := false)
-    atlas := ac.finishUploads
-    scene := scene ++ out.prims
+    let (ac1, prims1) ← renderMenuPanel shape atlas sc theme r cm.items cm.hovered
+    atlas := ac1
+    scene := scene ++ prims1
+    if let (some sr, some parent) := (subMenuRect cm winW winH, cm.subOpen.bind (cm.items[·]?)) then
+      let (ac2, prims2) ← renderMenuPanel shape atlas sc theme sr parent.submenu cm.subHovered
+      atlas := ac2
+      scene := scene ++ prims2
   -- The palette over the whole window, as the GTK shell's overlay.
   let pal ← rt.app.palette.get
   if pal.isOpen then
@@ -626,10 +1207,10 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
     scene := scene ++ out.prims
   return ((atlas, 0x00000000, scene, [], []), [])
 
-/-- The cursor over the native chrome (palette / sidebar), else the page's cursor over the web pane. -/
+/-- The cursor over the native chrome (palette / divider / sidebar), else the page's cursor over the web pane. -/
 def cursorAt (rt : RuntimeState App) : Option UInt32 :=
   rt.app.chromeCursor.orElse fun _ =>
-    let sbW : Int := sidebarDevW rt.wayland.scale120 rt.app.sidebarVisible
+    let sbW : Int := sidebarDevW rt.wayland.scale120 rt.app.sidebarVisible rt.app.sidebarWidth
     if rt.app.pointer.1 ≥ sbW then some (cursorShapeOf rt.app.cursor) else some 1
 
 /-- `Main.shapeWidgetTree`'s type: shapes a widget tree with the window's five fonts. -/
@@ -651,10 +1232,9 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
   let zeroCopy := match rt0.vulkan.gpuSession with
     | some s => rt0.vulkan.backend == .vkInstanced && s.wsi.dev.hasDmabufImport
     | none => false
-  let sbW := sidebarDevW rt0.wayland.scale120 true
+  let sbW := sidebarDevW rt0.wayland.scale120 true sidebarDefaultW
   let wv ← WebView.create (max 1 (rt0.vulkan.width - min rt0.vulkan.width sbW)).toUInt32
     (max 1 rt0.vulkan.height).toUInt32 rt0.wayland.scale120.toUInt32 zeroCopy
-  -- `create` falls back to a software stand-in when the host is missing or fails to start.
   if (← WebView.backendInfo) == .software || (← WebView.fd wv).isNone then
     IO.eprintln "orb-desktop --leanui-wpe: orb-webview-host did not start (set ORB_WEBVIEW_HOST)"
     WebView.destroy wv
@@ -668,15 +1248,18 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
           (animationVisible := fun rt => rt.app.running || rt.app.sbCoasting)
           (cursorShape := cursorAt)
-          (imeSessionKey := fun app => if app.paletteCaret.isSome then "palette" else toString app.imeSession)
-          (externalTextFocus := fun app => app.paletteCaret.orElse fun _ =>
-            app.imeCaret.map fun r => { r with x := r.x + (if app.sidebarVisible then sidebarLogicalW else 0) })
+          (imeSessionKey := fun app =>
+            if app.inlineRename.isSome then "inline-rename"
+            else if app.paletteCaret.isSome then "palette"
+            else toString app.imeSession)
+          (externalTextFocus := fun app =>
+            (app.inlineRename.map fun ir => ⟨ir.boxRect.x + 6, ir.boxRect.y, 2, ir.boxRect.h⟩).orElse fun _ =>
+            app.paletteCaret.orElse fun _ =>
+            app.imeCaret.map fun r => { r with x := r.x + (if app.sidebarVisible then (app.sidebarWidth : Int) else 0) })
           (takeWindowMove := fun app => if app.moveWindow then some { app with moveWindow := false } else none)
-          -- Input queued by `onEvent` is sent by the next `pollFrame`: do not sleep on it.
           (workPending := fun app => !app.pending.isEmpty)
       catch e =>
         IO.eprintln s!"orb-desktop --leanui-wpe: {e}"
-        -- `finally` gives the held DMA-BUFs back to the host: let the GPU finish sampling them first.
         if let some s := rt0.vulkan.gpuSession then Vk.waitDeviceIdle s.wsi.dev
         return 1
     shutdownRuntime rt
@@ -684,8 +1267,8 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
   finally
     WebView.destroy wv
 
-/-- Text-input-v3 batches reach the page while it owns text input (`externalTextFocus`, recorded
-    by the runtime as `externalTextOwner`), and only then. -/
+/-- Text-input-v3 batches, sidebar cursors, divider resize cursor, `__leanui_loaded` recovery,
+    submenu navigation, and inline row rename behave deterministically. -/
 def selfTest : IO Unit := do
   let sidebar ← IO.mkRef ({} : WpeSidebar.Model)
   let sidebarCache ← IO.mkRef ({} : EmbeddedSidebarCache)
@@ -698,19 +1281,18 @@ def selfTest : IO Unit := do
   let notOwned := applyEventBatch ({ app := app0 } : RuntimeState App) evs onEvent
   unless notOwned.app.pending.isEmpty do
     throw (IO.userError "WpeShell: IME events reached the page without a focused field")
-  -- Held modifiers for pointer events: Shift down (before the compositor's update), a Ctrl-key
-  -- press reporting Ctrl+Shift, Shift up.
   let m1 := nextMods 0 0xffe1 0 .pressed
   let m2 := nextMods m1 0x61 3 .pressed
   let m3 := nextMods m2 0xffe1 0 .released
   unless m1 == 1 && m2 == 3 && m3 == 2 && nextMods m3 0x61 0 .released == 2 do
     throw (IO.userError s!"WpeShell: held modifiers {m1} {m2} {m3}")
-  -- Each focused field is its own IME session, so the runtime resets text input between them.
   let (a1, _) ← handleMessage app0 "{\"command\":\"__leanui_ime\",\"args\":{\"focus\":1,\"session\":7,\"x\":1,\"y\":2,\"w\":1,\"h\":20}}"
   unless a1.imeSession == 7 && a1.imeCaret == some ⟨1, 2, 1, 20⟩ do
     throw (IO.userError "WpeShell: the page's IME focus message was not applied")
-  -- Sidebar cursor: clickable row/button gets pointer (4), disabled button or empty space gets default (1),
-  -- web pane falls through (`none`) so the page's CSS cursor applies, and open palette never leaks the web cursor.
+  let (aLoaded, _) ← handleMessage { app0 with listening := false } "{\"command\":\"__leanui_loaded\"}"
+  unless aLoaded.listening do
+    throw (IO.userError "WpeShell: __leanui_loaded did not restore listening state")
+  -- Sidebar & divider cursor shapes.
   let sb : WpeSidebar.Model :=
     { rowMeta := #[{ rid := "m:1", kind := "mission", target := "m:1", expandable := false }]
       hits := #[(1000, ⟨8, 80, 200, 30⟩), (119, ⟨160, 4, 24, 24⟩)] }
@@ -723,6 +1305,9 @@ def selfTest : IO Unit := do
     throw (IO.userError "WpeShell: enabled sidebar back button did not get pointer cursor")
   unless chromeCursorAt palClosed sb 192 false false none 16 16 == some 1 do
     throw (IO.userError "WpeShell: empty sidebar area did not get default cursor")
+  -- At scale 192 (1.6x), sidebar 220 logical px = 352 device px; within ±4 logical px shows ew-resize (26).
+  unless chromeCursorAt palClosed sb 192 false false none 352 100 == some 26 do
+    throw (IO.userError "WpeShell: sidebar divider did not get ew-resize cursor")
   unless chromeCursorAt palClosed sb 192 false false none 400 100 == none do
     throw (IO.userError "WpeShell: web pane did not defer cursor to the page")
   let palOpen : WpePalette.Model := { isOpen := true, card := some ⟨100, 50, 400, 300⟩, hits := #[(0, ⟨110, 120, 380, 36⟩)] }
@@ -730,5 +1315,33 @@ def selfTest : IO Unit := do
          chromeCursorAt palOpen sb 120 false false none 200 130 == some 4 &&
          chromeCursorAt palOpen sb 120 false false none 20 20 == some 1 do
     throw (IO.userError "WpeShell: palette cursor shapes mismatch")
+  -- Nested `Move to ▸` submenu geometry + keyboard navigation (Down, Right, Enter, Escape).
+  let subItems : Array WpeSidebar.ContextMenuItem :=
+    #[{ label := "Move to Orb", js := "move:orb" }, { label := "", isSeparator := true }, { label := "Move to folder…", js := "picker" }]
+  let cm0 : ContextMenu :=
+    { x := 40, y := 60, items := #[{ label := "Rename", js := "ren" }, { label := "", isSeparator := true }, { label := "Move to", submenu := subItems }] }
+  let (some cm1, none) := stepContextMenuKey cm0 0xff54 | throw (IO.userError "WpeShell: menu Down 1")
+  let (some cm2, none) := stepContextMenuKey cm1 0xff54 | throw (IO.userError "WpeShell: menu Down skips separator")
+  unless cm1.hovered == some 0 && cm2.hovered == some 2 do
+    throw (IO.userError s!"WpeShell: menu Down indices {repr cm1.hovered} {repr cm2.hovered}")
+  let (some cm3, none) := stepContextMenuKey cm2 0xff53 | throw (IO.userError "WpeShell: menu Right enters submenu")
+  unless cm3.inSub && cm3.subOpen == some 2 && cm3.subHovered == some 0 && (subMenuRect cm3 1200 800).isSome do
+    throw (IO.userError "WpeShell: submenu did not open on Right")
+  let (none, some chosen) := stepContextMenuKey cm3 0xff0d | throw (IO.userError "WpeShell: submenu Enter")
+  unless chosen.js == "move:orb" do
+    throw (IO.userError s!"WpeShell: unexpected submenu item {chosen.js}")
+  -- Inline rename editing & optimistic commit.
+  let .ok rowsJson := Json.parse "{\"rows\":[{\"row_id\":\"m:1\",\"kind\":\"mission\",\"title\":\"Old\",\"target\":\"m:1\"}],\"scope\":\"s\"}"
+    | throw (IO.userError "WpeShell: inline rename fixture")
+  sidebar.set (WpeSidebar.applyRows {} rowsJson)
+  let ir0 : InlineRenameState :=
+    { rowIdx := 0, mode := "mission", id := "m:1", original := "Old", text := "Old", cursor := 3, selectAll := true, boxRect := ⟨30, 38, 160, 24⟩ }
+  let ir1 := inlineInsert ir0 "New!"
+  let .edit ir2 := inlineOnKey ir1 0xff08 0 | throw (IO.userError "WpeShell: inline BackSpace")
+  unless ir2.text == "New" && !ir2.selectAll do
+    throw (IO.userError s!"WpeShell: inline rename edit mismatch ({ir2.text})")
+  let _ ← commitInlineRename { app0 with inlineRename := some ir2 } ir2
+  unless (← sidebar.get).rowMeta[0]?.map (·.title) == some "New" do
+    throw (IO.userError "WpeShell: commitInlineRename did not optimistically update sidebar model")
 
 end OrbDesktop.WpeShell

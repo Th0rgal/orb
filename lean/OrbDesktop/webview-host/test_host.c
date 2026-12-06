@@ -130,6 +130,7 @@ int main(int argc, char **argv) {
     t0 = now_s();
     lean_ui_wvh_send(h, ORB_WV_LOAD_HTML, page, strlen(page), NULL, 0);
     check(wait_msg(h, "ready\n", 30), "page loaded and posted through orbNative");
+    check(wait_msg(h, "{\"command\":\"__leanui_loaded\"}", 10), "host emits __leanui_loaded on WEBKIT_LOAD_FINISHED");
     check(wait_frame(h, 320, 200, 300, 180, red, 30), "first frame: 320x200, red background");
     const uint8_t *px = rgba + ((size_t)50 * fw + 50) * 4;
     check(opaque_frames || (fw == 320 && px[0] < 8 && px[1] < 8 && px[2] > 247), "same frame: blue box at (50, 50)");
@@ -305,19 +306,135 @@ int main(int argc, char **argv) {
           "right-click on selected text emits __leanui_web_menu with copy enabled");
 
     /* Multi-frame touchpad gesture (3 ticks spaced 12 ms apart) engages kinetic coasting. */
-    r = lean_ui_wvh_eval(h, "document.body.style.height = '4000px'; window.scrollTo(0, 0); 'ok'", 5000, &ok, on_msg, NULL);
+    r = lean_ui_wvh_eval(h, "document.body.style.height = '12000px'; window.scrollTo(0, 0); 'ok'", 5000, &ok, on_msg, NULL);
     free(r);
     input(h, ORB_WV_IN_MOVE, 80, 60, 0);
     for (int i = 0; i < 3; i++) {
         input(h, ORB_WV_IN_SCROLL, 0, 48, 0); /* 30 logical px at scale 1.6 -> raw sum = 90 px */
         for (double end = now_s() + 0.014; now_s() < end;) lean_ui_wvh_pump(h, 5, on_msg, NULL), take_any(h);
     }
-    for (double end = now_s() + 0.35; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    for (double end = now_s() + 0.45; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
     r = lean_ui_wvh_eval(h, "String(Math.round(scrollY))", 2000, &ok, on_msg, NULL);
     int ksy = r ? atoi(r) : 0;
     printf("     kinetic scrollY after 90px gesture: %d\n", ksy);
     check(ksy > 110, "multi-frame touchpad scroll coasts smoothly with kinetic momentum");
     free(r);
+
+    /* Subpx fallback timer (no axis_stop) + supra-linear flick acceleration + chained-flick momentum stacking. */
+    const uint32_t subpx_finger = 1u | 2u;       /* ORB_WV_SCROLL_SUBPX | ORB_WV_SCROLL_FINGER */
+    const uint32_t subpx_stop   = 1u | 2u | 4u;  /* + ORB_WV_SCROLL_STOP */
+    const uint32_t wheel_stop   = 1u | 4u;       /* non-finger stop: resets any active kinetic coast */
+    input(h, ORB_WV_IN_SCROLL, 0, 0, wheel_stop);
+    r = lean_ui_wvh_eval(h, "document.body.style.height = '20000px'; window.scrollTo(0, 0); 'ok'", 2000, &ok, on_msg, NULL);
+    free(r);
+    for (int i = 0; i < 4; i++) {
+        input(h, ORB_WV_IN_SCROLL, 0, 14 * 64, subpx_finger); /* 14 logical px per tick (raw sum = 56 px) */
+        for (double end = now_s() + 0.018; now_s() < end;) lean_ui_wvh_pump(h, 4, on_msg, NULL), take_any(h);
+    }
+    /* Deliberately omit ORB_WV_SCROLL_STOP first: 32 ms fallback timer must still engage coasting for is_subpx! */
+    for (double end = now_s() + 0.85; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "String(Math.round(scrollY))", 2000, &ok, on_msg, NULL);
+    int single_flick = r ? atoi(r) : 0;
+    printf("     subpx fallback single-flick scrollY (raw 56px): %d\n", single_flick);
+    check(single_flick > 220, "is_subpx fallback timer engages supra-linear accelerated coasting");
+    free(r);
+
+    /* Chained-flick momentum stacking: two rapid same-direction flicks stack 0.75x coast velocity
+     * (unstacked touch-down at 45 ms would cancel ~90% of flick 0's coast -> ~1.10x single_flick;
+     * stacked reaches ~1.75x single_flick). */
+    input(h, ORB_WV_IN_SCROLL, 0, 0, wheel_stop);
+    r = lean_ui_wvh_eval(h, "window.scrollTo(0, 0); 'ok'", 2000, &ok, on_msg, NULL);
+    free(r);
+    for (int flick = 0; flick < 2; flick++) {
+        for (int i = 0; i < 4; i++) {
+            input(h, ORB_WV_IN_SCROLL, 0, 14 * 64, subpx_finger);
+            for (double end = now_s() + 0.018; now_s() < end;) lean_ui_wvh_pump(h, 4, on_msg, NULL), take_any(h);
+        }
+        input(h, ORB_WV_IN_SCROLL, 0, 0, subpx_stop);
+        if (flick == 0) {
+            /* Brief 45 ms coast before chaining the second flick (< 220 ms window). */
+            for (double end = now_s() + 0.045; now_s() < end;) lean_ui_wvh_pump(h, 10, on_msg, NULL), take_any(h);
+        }
+    }
+    for (double end = now_s() + 0.90; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "String(Math.round(scrollY))", 2000, &ok, on_msg, NULL);
+    int chained_flick = r ? atoi(r) : 0;
+    printf("     chained two-flick scrollY: %d vs single %d\n", chained_flick, single_flick);
+    check(chained_flick > single_flick * 7 / 5, "chained same-direction flicks stack kinetic momentum");
+    free(r);
+
+    /* Opposite-direction scroll while coasting brakes momentum immediately (never stacks forward). */
+    input(h, ORB_WV_IN_SCROLL, 0, 0, wheel_stop);
+    r = lean_ui_wvh_eval(h, "window.scrollTo(0, 1000); 'ok'", 2000, &ok, on_msg, NULL);
+    free(r);
+    for (int i = 0; i < 4; i++) {
+        input(h, ORB_WV_IN_SCROLL, 0, 20 * 64, subpx_finger);
+        for (double end = now_s() + 0.016; now_s() < end;) lean_ui_wvh_pump(h, 4, on_msg, NULL), take_any(h);
+    }
+    input(h, ORB_WV_IN_SCROLL, 0, 0, subpx_stop);
+    for (double end = now_s() + 0.040; now_s() < end;) lean_ui_wvh_pump(h, 10, on_msg, NULL), take_any(h);
+    input(h, ORB_WV_IN_SCROLL, 0, -10 * 64, subpx_finger);
+    input(h, ORB_WV_IN_SCROLL, 0, 0, subpx_stop);
+    r = lean_ui_wvh_eval(h, "String(Math.round(scrollY))", 2000, &ok, on_msg, NULL);
+    int brake_y0 = r ? atoi(r) : 0;
+    free(r);
+    for (double end = now_s() + 0.30; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "String(Math.round(scrollY))", 2000, &ok, on_msg, NULL);
+    int brake_y1 = r ? atoi(r) : 0;
+    free(r);
+    check(brake_y1 <= brake_y0, "opposite-direction finger scroll brakes forward coast immediately");
+
+    /* Page zoom: Ctrl+= (+0.1 twice -> 1.2x), Ctrl+- (-0.1 -> 1.1x), Ctrl+0 (reset -> 1.0x). */
+    r = lean_ui_wvh_eval(h, "String(Math.round(window.innerWidth))", 2000, &ok, on_msg, NULL);
+    int iw0 = r ? atoi(r) : 0;
+    free(r);
+    uint32_t zi_down[5] = {ORB_WV_IN_KEY, '=', 1, ORB_WV_KEY_KEYSYM, ORB_WV_MOD_CTRL};
+    uint32_t zi_up[5]   = {ORB_WV_IN_KEY, '=', 0, ORB_WV_KEY_KEYSYM, ORB_WV_MOD_CTRL};
+    for (int i = 0; i < 2; i++) {
+        lean_ui_wvh_send(h, ORB_WV_INPUT, zi_down, sizeof zi_down, NULL, 0);
+        lean_ui_wvh_send(h, ORB_WV_INPUT, zi_up, sizeof zi_up, NULL, 0);
+    }
+    for (double end = now_s() + 0.2; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "String(Math.round(window.innerWidth))", 2000, &ok, on_msg, NULL);
+    int iw_zoomed = r ? atoi(r) : 0;
+    free(r);
+    uint32_t zo_down[5] = {ORB_WV_IN_KEY, '-', 1, ORB_WV_KEY_KEYSYM, ORB_WV_MOD_CTRL};
+    uint32_t zo_up[5]   = {ORB_WV_IN_KEY, '-', 0, ORB_WV_KEY_KEYSYM, ORB_WV_MOD_CTRL};
+    lean_ui_wvh_send(h, ORB_WV_INPUT, zo_down, sizeof zo_down, NULL, 0);
+    lean_ui_wvh_send(h, ORB_WV_INPUT, zo_up, sizeof zo_up, NULL, 0);
+    for (double end = now_s() + 0.15; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "String(Math.round(window.innerWidth))", 2000, &ok, on_msg, NULL);
+    int iw_step_back = r ? atoi(r) : 0;
+    free(r);
+    uint32_t zr_down[5] = {ORB_WV_IN_KEY, '0', 1, ORB_WV_KEY_KEYSYM, ORB_WV_MOD_CTRL};
+    uint32_t zr_up[5]   = {ORB_WV_IN_KEY, '0', 0, ORB_WV_KEY_KEYSYM, ORB_WV_MOD_CTRL};
+    lean_ui_wvh_send(h, ORB_WV_INPUT, zr_down, sizeof zr_down, NULL, 0);
+    lean_ui_wvh_send(h, ORB_WV_INPUT, zr_up, sizeof zr_up, NULL, 0);
+    for (double end = now_s() + 0.2; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "String(Math.round(window.innerWidth))", 2000, &ok, on_msg, NULL);
+    int iw_reset = r ? atoi(r) : 0;
+    printf("     zoom innerWidth: base=%d zoomed=%d step_back=%d reset=%d\n", iw0, iw_zoomed, iw_step_back, iw_reset);
+    check(iw0 > 0 && iw_zoomed < iw0 && iw_step_back > iw_zoomed && iw_reset == iw0,
+          "Ctrl+=/Ctrl+-/Ctrl+0 zoom in, zoom out, and reset page zoom level");
+    free(r);
+
+    /* Non-US layout keysym (French 'é' = 0x00e9) + reload __leanui_loaded recovery. */
+    r = lean_ui_wvh_eval(h, "document.body.innerHTML = '<input id=\"fr\">'; const el = document.getElementById('fr'); el.focus();"
+                            "window.__frkd = ''; addEventListener('keydown', e => window.__frkd += e.key); 'ok'", 2000, &ok, on_msg, NULL);
+    free(r);
+    uint32_t fr_down[5] = {ORB_WV_IN_KEY, 0x00e9, 1, ORB_WV_KEY_KEYSYM, 0};
+    uint32_t fr_up[5]   = {ORB_WV_IN_KEY, 0x00e9, 0, ORB_WV_KEY_KEYSYM, 0};
+    lean_ui_wvh_send(h, ORB_WV_INPUT, fr_down, sizeof fr_down, NULL, 0);
+    lean_ui_wvh_send(h, ORB_WV_INPUT, fr_up, sizeof fr_up, NULL, 0);
+    for (double end = now_s() + 0.2; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "window.__frkd + '|' + document.getElementById('fr').value", 2000, &ok, on_msg, NULL);
+    printf("     non-US keysym 0x00e9 kd|val: %s\n", r ? r : "(null)");
+    check(r && strstr(r, "\xc3\xa9") != NULL, "non-US keysym absent from US keymap dispatches with fallback keycode");
+    free(r);
+
+    inbox[0] = '\0';
+    lean_ui_wvh_send(h, ORB_WV_LOAD_HTML, page, strlen(page), NULL, 0);
+    check(wait_msg(h, "{\"command\":\"__leanui_loaded\"}", 10), "reloading the page emits __leanui_loaded again");
 
     if (argc > 1 && rgba) {
         FILE *f = fopen(argv[1], "wb");

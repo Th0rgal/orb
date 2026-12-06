@@ -17,11 +17,15 @@ namespace OrbDesktop.WpeSidebar
 
 open LeanUI
 
-/-- What a row's clicks and context menu need besides its display line. -/
+/-- What a row's clicks, inline rename, and context menu need besides its display line. -/
 structure RowMeta where
   rid : String
   kind : String
   target : String
+  title : String := ""
+  project : String := ""
+  folder : String := ""
+  folders : Array String := #[]
   status : String := ""
   expandable : Bool
   deriving Inhabited, Repr
@@ -34,7 +38,7 @@ structure Model where
   /-- Roster scroll offset and its limit, in logical px (the renderer reports the limit). -/
   scroll : Nat := 0
   limit : Nat := 0
-  /-- Hit regions from the last frame, in device px relative to the sidebar. -/
+  /-- Hit regions from the last frame, in logical px relative to the sidebar. -/
   hits : Array (Nat × Rect) := #[]
   /-- The renderer asks for one more frame after this many ms (scrollbar fade). -/
   fadeMs : Nat := 0
@@ -46,6 +50,8 @@ structure Model where
   anchorTarget : Option String := none
   /-- Primary selected mission target from the last `applyRows`. -/
   primaryTarget : Option String := none
+  /-- Active cut/copy targets (`rid`s for Cut dimming, `"copy:_"` sentinel for Copy) enabling `Paste`. -/
+  cutTargets : Array String := #[]
   deriving Inhabited
 
 private def fieldStr (j : Json) (k : String) : String :=
@@ -66,29 +72,66 @@ private def fieldInt (j : Json) (k : String) : Int :=
 private def clean (s : String) : String :=
   s.map fun c => if c == '\t' || c == '\n' || c == '\r' then ' ' else c
 
-/-- Appends one row, as `add_row` does: widget id `1000 + index`, badge = child count for missions. -/
+/-- Appends one row, as `add_row` does: widget id `1000 + index`, badge = child count for missions,
+    with `live_child_count` (`live/total`) and `attention` (`•`) encoded for `Chrome.lean`. -/
 def addRow (m : Model) (row : Json) : Model :=
   let rid := fieldStr row "row_id"
   if rid.isEmpty then m else
   let kind := fieldStr row "kind"
   let id := 1000 + m.rowMeta.size
   let badge := if kind == "mission" then fieldInt row "child_count" else fieldInt row "badge"
+  let liveChildren := fieldInt row "live_child_count"
+  let expandable := fieldInt row "expandable" != 0
+  let attn := fieldInt row "attention" != 0
+  let title := fieldStr row "title"
   let status := fieldStr row "status"
   let target := fieldStr row "target"
   let sel := fieldInt row "selected"
-  let line := s!"{id}\t{clean rid}\t{clean kind}\t{clean (fieldStr row "title")}\t{fieldInt row "depth"}\t" ++
-    s!"{clean status}\t{clean (fieldStr row "shortcut")}\t{badge}\t{sel}\t" ++
+  let rawProj := fieldStr row "project"
+  let rawFolder := fieldStr row "folder"
+  let project :=
+    if !rawProj.isEmpty then rawProj
+    else if kind == "project" then
+      if target.startsWith "project:" then (target.drop 8).toString
+      else if rid.startsWith "proj:" then (rid.drop 5).toString
+      else ""
+    else if (kind == "folder" && rid.startsWith "folder:") || (kind == "file" && rid.startsWith "pf:") then
+      let rest := (if kind == "folder" then rid.drop 7 else rid.drop 3).toString
+      match rest.splitOn ":" with | p :: _ => p | [] => ""
+    else ""
+  let folder :=
+    if !rawFolder.isEmpty then rawFolder
+    else if kind == "folder" && rid.startsWith "folder:" then
+      let rest := (rid.drop 7).toString
+      match rest.splitOn ":" with | _ :: fs => String.intercalate ":" fs | _ => ""
+    else ""
+  let folders : Array String := match row.getObjVal? "folders" with
+    | .ok (.arr xs) => xs.filterMap fun x => match x with | .str s => if s.isEmpty then none else some s | _ => none
+    | _ => #[]
+  let rawSc := clean (fieldStr row "shortcut")
+  let scCol :=
+    if kind == "mission" then
+      if badge > 0 && liveChildren > 0 then s!"{liveChildren}/{badge}"
+      else if badge == 0 && expandable then ">"
+      else if badge == 0 && attn then "•"
+      else ""
+    else if !rawSc.isEmpty then rawSc
+    else if badge == 0 && attn then "•"
+    else ""
+  let line := s!"{id}\t{clean rid}\t{clean kind}\t{clean title}\t{fieldInt row "depth"}\t" ++
+    s!"{clean status}\t{scCol}\t{badge}\t{sel}\t" ++
     s!"{fieldInt row "expanded"}\t{clean (fieldStr row "color")}\n"
   let prim := if kind == "mission" && sel != 0 && !target.isEmpty then some target else m.primaryTarget
   { m with lines := m.lines ++ line, primaryTarget := prim,
-           rowMeta := m.rowMeta.push { rid, kind, target, status, expandable := fieldInt row "expandable" != 0 } }
+           rowMeta := m.rowMeta.push { rid, kind, target, title, project, folder, folders, status, expandable } }
 
 /-- Applies a `native_chrome_get_rows` result (`{rows, footer, scope, revision}`). A new scope
     resets the scroll, as `orb_leanui_rows` does. -/
 def applyRows (m : Model) (res : Json) : Model := Id.run do
   let scope := fieldStr res "scope"
   let mut out := { m with lines := "", rowMeta := #[], primaryTarget := none }
-  if scope != m.scope then out := { out with scope, scroll := 0, multiSelected := #[], anchorTarget := none }
+  if scope != m.scope then
+    out := { out with scope, scroll := 0, multiSelected := #[], anchorTarget := none, cutTargets := #[] }
   if let .ok (.arr rows) := res.getObjVal? "rows" then
     for r in rows do out := addRow out r
   if let .ok footer@(.obj _) := res.getObjVal? "footer" then out := addRow out footer
@@ -97,20 +140,54 @@ def applyRows (m : Model) (res : Json) : Model := Id.run do
     out := { out with multiSelected := out.multiSelected.filter (valid.contains ·) }
   return out
 
-/-- Overlay `multiSelected` onto `m.lines` by flipping column 8 (`selected`) to `1` for every
-    multi-selected mission row so `EmbeddedSidebar` highlights the whole selection. -/
-private def linesWithMultiSelect (m : Model) : String := Id.run do
-  if m.multiSelected.isEmpty then return m.lines
+/-- Whether row `rm` should render dimmed as part of an active Cut operation. -/
+def isRowCut (m : Model) (rm : RowMeta) : Bool :=
+  !m.cutTargets.isEmpty && (
+    m.cutTargets.contains rm.rid ||
+    (!rm.target.isEmpty && m.cutTargets.contains rm.target) ||
+    (!rm.project.isEmpty && !rm.folder.isEmpty && m.cutTargets.any fun ct =>
+      let pfx := s!"folder:{rm.project}:"
+      ct.startsWith pfx &&
+        let cf := (ct.drop pfx.length).toString
+        !cf.isEmpty && (rm.folder == cf || rm.folder.startsWith (cf ++ "/"))))
+
+/-- Optimistically update a row's title in `m.rowMeta` and `m.lines` on inline rename commit. -/
+def applyOptimisticRename (m : Model) (rowIdx : Nat) (newTitle : String) : Model := Id.run do
+  let some rm := m.rowMeta[rowIdx]? | return m
+  let cleaned := clean newTitle
+  let nextMeta := m.rowMeta.set! rowIdx { rm with title := newTitle }
+  let rawLines := m.lines.splitOn "\n"
+  let mut out := ""
+  for i in [:nextMeta.size] do
+    if let some ln := rawLines[i]? then
+      if i == rowIdx then
+        let cols := ln.splitOn "\t"
+        if cols.length >= 11 then
+          out := out ++ String.intercalate "\t" (cols.set 3 cleaned) ++ "\n"
+        else
+          out := out ++ ln ++ "\n"
+      else
+        out := out ++ ln ++ "\n"
+  return { m with lines := out, rowMeta := nextMeta }
+
+/-- Overlay `multiSelected` and `cutTargets` onto `m.lines` so `EmbeddedSidebar` highlights
+    multi-selected missions and dims cut rows without mutating canonical `m.lines`. -/
+private def linesWithState (m : Model) : String := Id.run do
+  if m.multiSelected.isEmpty && m.cutTargets.isEmpty then return m.lines
   let rawLines := m.lines.splitOn "\n"
   let mut out := ""
   for i in [:m.rowMeta.size] do
     if let some ln := rawLines[i]? then
       if let some rm := m.rowMeta[i]? then
-        if rm.kind == "mission" && m.multiSelected.contains rm.target then
+        let sel := rm.kind == "mission" && m.multiSelected.contains rm.target
+        let cut := isRowCut m rm
+        if sel || cut then
           let cols := ln.splitOn "\t"
           if cols.length >= 11 then
-            let updated := cols.set 8 "1"
-            out := out ++ String.intercalate "\t" updated ++ "\n"
+            let cols := if sel then cols.set 8 "1" else cols
+            let st0 := cols[5]?.getD ""
+            let cols := if cut then cols.set 5 (if st0.isEmpty then "cut" else st0 ++ ":cut") else cols
+            out := out ++ String.intercalate "\t" cols ++ "\n"
           else
             out := out ++ ln ++ "\n"
         else
@@ -163,7 +240,7 @@ def handleModifiedClick (m : Model) (hitId : Nat) (mods : UInt32) : Model × Boo
     phase advances every 83 ms, as in `gtk_leanui.c`. -/
 def request (m : Model) (logicalW logicalH scale120 nowMs : Nat) : String :=
   let phase := (nowMs / 83 % 12) * 5
-  s!"{logicalW}\t{logicalH}\t{scale120}\t{if m.light then 1 else 0}\t{m.scroll}\t{phase}\n{linesWithMultiSelect m}"
+  s!"{logicalW}\t{logicalH}\t{scale120}\t{if m.light then 1 else 0}\t{m.scroll}\t{phase}\n{linesWithState m}"
 
 /-- Reads the renderer's hit payload: `"<limit> <fadeMs>"`, then `"id x y w h"` per region. -/
 def applyHits (m : Model) (payload : String) : Model := Id.run do
@@ -250,22 +327,111 @@ def jsAction : Action → String
   -- As the GTK shell's button: the page's own sidebar state follows (its toolbar's toggle returns).
   | .hideSidebar => "window.__ORB_TOGGLE_NATIVE_SIDEBAR__&&window.__ORB_TOGGLE_NATIVE_SIDEBAR__(false);'ok'"
 
+/-- Inline rename target descriptor for a sidebar row (`Rename` menu item or `F2`). -/
+structure InlineRenameTarget where
+  rowIdx : Nat
+  mode : String    -- "mission" | "rename" | "rename-file"
+  id : String      -- mission target ("m:...") or project slug / "slug:folder" / "slug:file"
+  title : String
+  deriving Repr, BEq, Inhabited
+
+/-- Side-effect on `Model.cutTargets` when a context-menu item is activated. -/
+inductive CutEffect where
+  | none
+  | set (targets : Array String)
+  | clear
+  deriving Repr, BEq, Inhabited
+
 /-- One right-click context menu entry for a sidebar row or web pane. -/
 structure ContextMenuItem where
   label : String
   js : String := ""
   danger : Bool := false
+  isSeparator : Bool := false
   webKey : Option UInt32 := none
-  deriving Repr, BEq, Inhabited
+  inlineRename : Option InlineRenameTarget := none
+  cutEffect : CutEffect := .none
+  clearMultiSelect : Bool := false
+  submenu : Array ContextMenuItem := #[]
+  deriving Inhabited
 
-/-- Context menu items for a sidebar hit id (right-click on mission, project, or folder rows). -/
+/-- Resolve a sidebar hit `id` to its `rowMeta` index (`0`-based), if any. -/
+def rowIndexOfHit? (m : Model) (id : Nat) : Option Nat :=
+  let idx := if id ≥ 5000000 then id - 5000000 else if id ≥ 4000000 then id - 4000000 else id
+  if idx < 1000 then none else
+  let ri := idx - 1000
+  if ri < m.rowMeta.size then some ri else none
+
+/-- Inline rename descriptor for a sidebar hit `id` (used by `Rename` and `F2`). -/
+def inlineRenameFor (m : Model) (id : Nat) : Option InlineRenameTarget := do
+  let rowIdx ← rowIndexOfHit? m id
+  let row ← m.rowMeta[rowIdx]?
+  if row.kind == "mission" && !row.target.isEmpty then
+    some { rowIdx, mode := "mission", id := row.target, title := row.title }
+  else if row.kind == "project" then
+    let slug :=
+      if row.target.startsWith "project:" then (row.target.drop 8).toString
+      else if row.rid.startsWith "proj:" then (row.rid.drop 5).toString
+      else row.rid
+    if slug.isEmpty then none else some { rowIdx, mode := "rename", id := slug, title := row.title }
+  else if row.kind == "folder" && row.rid.startsWith "folder:" then
+    let rest := (row.rid.drop 7).toString
+    if rest.isEmpty then none else some { rowIdx, mode := "rename", id := rest, title := row.title }
+  else if row.kind == "file" && row.rid.startsWith "pf:" then
+    let rest := (row.rid.drop 3).toString
+    if rest.isEmpty then none else some { rowIdx, mode := "rename-file", id := rest, title := row.title }
+  else none
+
+/-- Whether row index `ri` in `m.rowMeta` is an archived mission. -/
+def isMissionRowArchived (m : Model) (ri : Nat) : Bool :=
+  match m.rowMeta[ri]? with
+  | none => false
+  | some row =>
+    let inArchive := (m.rowMeta.extract 0 ri).any (·.kind == "archive")
+    let stLower := row.status.toLower
+    inArchive || stLower == "archived" || stLower == "acknowledged"
+
+/-- Build the nested `Move to ▸` submenu for a single mission or multi-selected missions. -/
+def buildMoveSubmenu (m : Model) (targetOrJoined : String) (curLoc : Option (String × String) := none) :
+    Array ContextMenuItem := Id.run do
+  let moveJs (dst : String) : String :=
+    s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__(\"move\",{lit targetOrJoined},{lit dst});'ok'"
+  let pickerJs : String :=
+    s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__(\"move-picker\",{lit targetOrJoined},\"\");'ok'"
+  let mut sub : Array ContextMenuItem := #[]
+  for r in m.rowMeta do
+    if r.kind == "project" then
+      let slug :=
+        if r.target.startsWith "project:" then (r.target.drop 8).toString
+        else if r.rid.startsWith "proj:" then (r.rid.drop 5).toString
+        else r.rid
+      if !slug.isEmpty then
+        let name := if r.title.isEmpty then slug else r.title
+        let mut folders := r.folders
+        let pfx := s!"folder:{slug}:"
+        for fr in m.rowMeta do
+          if fr.kind == "folder" && fr.rid.startsWith pfx then
+            let fp := (fr.rid.drop pfx.length).toString
+            if !fp.isEmpty && !folders.contains fp then folders := folders.push fp
+        if curLoc != some (slug, "") then
+          sub := sub.push { label := s!"Move to {name}", js := moveJs slug }
+        for fp in folders do
+          if curLoc != some (slug, fp) then
+            sub := sub.push { label := s!"  {fp}", js := moveJs s!"{slug}:{fp}" }
+  if !sub.isEmpty then
+    sub := sub.push { label := "", isSeparator := true }
+  sub := sub.push { label := "Move to folder…", js := pickerJs }
+  return sub
+
+/-- Context menu items for a sidebar hit id (right-click on mission, project, folder, or file rows). -/
 def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
-  let idx :=
-    if id ≥ 5000000 then id - 5000000 else if id ≥ 4000000 then id - 4000000 else id
-  if idx < 1000 then [] else
-  match m.rowMeta[idx - 1000]? with
+  match rowIndexOfHit? m id with
+  | none => []
+  | some rowIdx =>
+  match m.rowMeta[rowIdx]? with
   | none => []
   | some row =>
+    let hasPaste := !m.cutTargets.isEmpty
     let missionJs (act arg : String) : String :=
       s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__({lit act},{lit row.target},{lit arg});'ok'"
     let projectJs (act slug : String) : String :=
@@ -273,35 +439,46 @@ def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
     let navJs (target : String) : String :=
       s!"window.__ORB_NATIVE_NAV__&&window.__ORB_NATIVE_NAV__({lit target});'ok'"
     if row.kind == "mission" && !row.target.isEmpty then
-      let inArchive := (m.rowMeta.extract 0 (idx - 1000)).any (·.kind == "archive")
-      let stLower := row.status.toLower
-      let isArch := inArchive || stLower == "archived" || stLower == "acknowledged"
+      let isArch := isMissionRowArchived m rowIdx
       if m.multiSelected.size > 1 && m.multiSelected.contains row.target then
         let n := m.multiSelected.size
         let joined := String.intercalate " " m.multiSelected.toList
         let firstId := m.multiSelected[0]?.getD row.target
-        let bulkAct (act : String) : String :=
-          let calls := m.multiSelected.toList.map fun tid =>
+        let bulkActOn (ids : Array String) (act : String) : String :=
+          let calls := ids.toList.map fun tid =>
             s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__({lit act},{lit tid},\"\");"
           String.intercalate "" calls ++ "'ok'"
-        let archItem :=
-          if isArch then { label := s!"Restore {n}", js := bulkAct "restore" }
-          else { label := s!"Archive {n}", js := bulkAct "archive" }
-        [ { label := s!"Move {n} to folder…", js := s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__(\"move-picker\",{lit joined},\"\");'ok'" }
-        , { label := s!"Cut {n}", js := s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__(\"cut\",{lit joined},\"\");'ok'" }
-        , archItem
+        let (archIds, activeIds) := m.multiSelected.partition fun tid =>
+          match m.rowMeta.findIdx? (fun r => r.kind == "mission" && r.target == tid) with
+          | some ri => isMissionRowArchived m ri
+          | none => false
+        let archItems : List ContextMenuItem :=
+          (if activeIds.isEmpty then [] else [{ label := s!"Archive {activeIds.size}", js := bulkActOn activeIds "archive" }]) ++
+          (if archIds.isEmpty then [] else [{ label := s!"Restore {archIds.size}", js := bulkActOn archIds "restore" }])
+        [ { label := "Move to", submenu := buildMoveSubmenu m joined none }
+        , { label := s!"Cut {n}", js := s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__(\"cut\",{lit joined},\"\");'ok'",
+            cutEffect := .set m.multiSelected } ]
+        ++ archItems ++
+        [ { label := "Clear selection", clearMultiSelect := true }
+        , { label := "", isSeparator := true }
         , { label := s!"Delete {n}", js := s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__(\"delete\",{lit firstId},{lit joined});'ok'", danger := true } ]
       else
-      let archItem :=
-        if isArch then
-          { label := "Restore", js := missionJs "restore" "" }
-        else
-          { label := "Archive", js := missionJs "archive" "" }
-      [ { label := "Rename…", js := missionJs "rename" "" }
-      , { label := "Move to folder…", js := missionJs "move-picker" "" }
-      , { label := "Settings", js := missionJs "settings" "" }
+      let pasteHead : List ContextMenuItem :=
+        if hasPaste && !row.project.isEmpty && !isArch then
+          let ptgt := if row.folder.isEmpty then row.project else s!"{row.project}:{row.folder}"
+          [{ label := "Paste", js := projectJs "paste" ptgt, cutEffect := .clear }, { label := "", isSeparator := true }]
+        else []
+      let archItem : ContextMenuItem :=
+        if isArch then { label := "Restore", js := missionJs "restore" "" }
+        else { label := "Archive", js := missionJs "archive" "" }
+      let curLoc := if row.project.isEmpty then none else some (row.project, row.folder)
+      pasteHead ++
+      [ { label := "Rename", inlineRename := inlineRenameFor m id, js := missionJs "rename" "" }
+      , { label := "Move to", submenu := buildMoveSubmenu m row.target curLoc }
+      , { label := "Cut", js := missionJs "cut" "", cutEffect := .set #[row.rid] }
       , { label := "Copy ID", js := missionJs "copy-id" "" }
-      , { label := "Cut", js := missionJs "cut" "" }
+      , { label := "Settings", js := missionJs "settings" "" }
+      , { label := "", isSeparator := true }
       , archItem
       , { label := "Delete", js := missionJs "delete" row.target, danger := true } ]
     else if row.kind == "project" then
@@ -312,9 +489,10 @@ def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
       if slug.isEmpty then [] else
       [ { label := "New agent", js := navJs s!"new-agent:{slug}" }
       , { label := "New cloud agent", js := projectJs "new-cloud-agent" slug }
-      , { label := "New folder", js := projectJs "new-folder" slug }
-      , { label := "Rename…", js := projectJs "rename" slug }
-      , { label := "Paste", js := projectJs "paste" slug }
+      , { label := "New folder", js := projectJs "new-folder" slug } ] ++
+      (if hasPaste then [{ label := "Paste", js := projectJs "paste" slug, cutEffect := .clear }] else []) ++
+      [ { label := "", isSeparator := true }
+      , { label := "Rename", inlineRename := inlineRenameFor m id, js := projectJs "rename" slug }
       , { label := "Settings", js := projectJs "settings" slug }
       , { label := "Archive", js := projectJs "archive" slug }
       , { label := "Delete", js := projectJs "delete" slug, danger := true } ]
@@ -324,20 +502,29 @@ def contextMenuFor (m : Model) (id : Nat) : List ContextMenuItem :=
       [ { label := "New agent", js := navJs s!"new-agent:{rest}" }
       , { label := "New cloud agent", js := projectJs "new-cloud-agent" rest }
       , { label := "New folder", js := projectJs "new-folder" rest }
-      , { label := "New file", js := projectJs "new-file" rest }
-      , { label := "Cut", js := projectJs "cut" rest }
-      , { label := "Copy", js := projectJs "copy" rest }
-      , { label := "Rename…", js := projectJs "rename" rest }
+      , { label := "New file", js := projectJs "new-file" rest } ] ++
+      (if hasPaste then [{ label := "Paste", js := projectJs "paste" rest, cutEffect := .clear }] else []) ++
+      [ { label := "", isSeparator := true }
+      , { label := "Rename", inlineRename := inlineRenameFor m id, js := projectJs "rename" rest }
       , { label := "Move to folder…", js := projectJs "move-picker" rest }
-      , { label := "Paste", js := projectJs "paste" rest }
+      , { label := "Cut", js := projectJs "cut" rest, cutEffect := .set #[row.rid] }
+      , { label := "Copy", js := projectJs "copy" rest, cutEffect := .set #["copy:_"] }
+      , { label := "", isSeparator := true }
       , { label := "Delete", js := projectJs "delete" rest, danger := true } ]
     else if row.kind == "file" && row.rid.startsWith "pf:" then
       let rest := (row.rid.drop 3).toString
       if rest.isEmpty then [] else
-      [ { label := "Cut", js := projectJs "cut-file" rest }
-      , { label := "Copy", js := projectJs "copy-file" rest }
-      , { label := "Rename…", js := projectJs "rename-file" rest }
+      let pasteHead : List ContextMenuItem :=
+        if hasPaste && !row.project.isEmpty then
+          let ptgt := if row.folder.isEmpty then row.project else s!"{row.project}:{row.folder}"
+          [{ label := "Paste", js := projectJs "paste" ptgt, cutEffect := .clear }, { label := "", isSeparator := true }]
+        else []
+      pasteHead ++
+      [ { label := "Rename", inlineRename := inlineRenameFor m id, js := projectJs "rename-file" rest }
       , { label := "Move to folder…", js := projectJs "move-file" rest }
+      , { label := "Cut", js := projectJs "cut-file" rest, cutEffect := .set #[row.rid] }
+      , { label := "Copy", js := projectJs "copy-file" rest, cutEffect := .set #["copy:_"] }
+      , { label := "", isSeparator := true }
       , { label := "Delete", js := projectJs "delete-file" rest, danger := true } ]
     else []
 
@@ -381,10 +568,35 @@ def selfTest : IO Unit := do
   check (((parseMessage "{\"command\":\"set_native_sidebar\",\"args\":{\"open\":false}}").map (·.1)) == some "set_native_sidebar")
     "orbNative message"
   let mMenu := contextMenuFor m 1003
-  check (mMenu.length == 7 && mMenu.any (·.label == "Rename…") && mMenu.any (·.label == "Delete") && mMenu.any (·.label == "Archive"))
-    "mission right-click context menu"
+  check (mMenu.any (fun it => it.label == "Rename" && it.inlineRename.isSome) &&
+         mMenu.any (fun it => it.label == "Move to" && !it.submenu.isEmpty &&
+           it.submenu.any (·.label == "Move to Orb") && it.submenu.any (·.label == "Move to folder…")) &&
+         mMenu.any (·.label == "Delete") && mMenu.any (·.label == "Archive") && !mMenu.any (·.label == "Paste"))
+    "mission right-click context menu with inline Rename and Move to submenu"
   let pMenu := contextMenuFor m 1002
-  check (pMenu.length == 9 && pMenu.any (·.label == "New agent") && pMenu.any (·.label == "New file") && pMenu.any (·.label == "Settings"))
-    "project right-click context menu"
+  check (pMenu.any (·.label == "New agent") && pMenu.any (·.label == "New folder") &&
+         pMenu.any (fun it => it.label == "Rename" && it.inlineRename.isSome) &&
+         pMenu.any (·.label == "Settings") && !pMenu.any (·.label == "Paste"))
+    "project right-click context menu omits Paste when cutTargets is empty"
+  let pMenuWithCut := contextMenuFor { m with cutTargets := #["m:1"] } 1002
+  check (pMenuWithCut.any (·.label == "Paste")) "project menu shows Paste when cutTargets is non-empty"
+  let renamed := applyOptimisticRename m 3 "Renamed Fix"
+  check (renamed.rowMeta[3]?.map (·.title) == some "Renamed Fix" &&
+         (((renamed.lines.splitOn "\n")[3]?.getD "").splitOn "\tRenamed Fix\t").length == 2)
+    "optimistic inline rename updates rowMeta and lines immediately"
+  check (actionFor m 118 == some (.nav "search")) "top-bar search button 118 opens search"
+  let statusJson := "{\"rows\":[" ++
+    "{\"row_id\":\"m:live\",\"kind\":\"mission\",\"title\":\"Parent\",\"depth\":1,\"status\":\"running\",\"child_count\":3,\"live_child_count\":2,\"target\":\"m:live\"}," ++
+    "{\"row_id\":\"m:arch\",\"kind\":\"mission\",\"title\":\"Old\",\"depth\":1,\"status\":\"archived\",\"target\":\"m:arch\"}]," ++
+    "\"footer\":{\"row_id\":\"nav:settings\",\"kind\":\"footer\",\"title\":\"Settings\",\"target\":\"settings\",\"attention\":true},\"scope\":\"s2\"}"
+  let .ok statusRes := Json.parse statusJson | throw (IO.userError "wpe sidebar: status JSON")
+  let ms := applyRows {} statusRes
+  let sLines := ms.lines.splitOn "\n"
+  check (sLines[0]? == some "1000\tm:live\tmission\tParent\t1\trunning\t2/3\t3\t0\t0\t") "live_child_count encoded as 2/3"
+  check (sLines[2]? == some "1002\tnav:settings\tfooter\tSettings\t0\t\t•\t0\t0\t0\t") "attention dot encoded as •"
+  let mixedMenu := contextMenuFor { ms with multiSelected := #["m:live", "m:arch"] } 1000
+  check (mixedMenu.any (·.label == "Archive 1") && mixedMenu.any (·.label == "Restore 1") &&
+         mixedMenu.any (·.label == "Clear selection") && mixedMenu.any (fun it => it.label == "Move to" && !it.submenu.isEmpty))
+    "mixed active/archived multi-select shows Archive K, Restore M, Clear selection, and Move to submenu"
 
 end OrbDesktop.WpeSidebar

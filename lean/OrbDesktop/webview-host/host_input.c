@@ -17,13 +17,14 @@ static WPEModifiers pointer_buttons;
 
 /* Coalesce high-frequency touchpad scroll events so at most one JS scroll dispatch is in flight
  * at a time; queued deltas accumulate without loss and flush immediately on completion.
- * Sliding 85 ms velocity window + 60 Hz vsync-aligned exponential coasting (tau = 340 ms) on
- * wl_pointer.axis_stop (or 28 ms fallback when axis_stop is not sent), with gesture-locked target. */
+ * Sliding 85 ms velocity window + supra-linear flick acceleration + chained-flick momentum
+ * stacking + 60 Hz exponential coasting (tau = 420 ms) on wl_pointer.axis_stop (or 32 ms fallback). */
 static int scroll_inflight, scroll_coasting, scroll_explicit_stop;
 static double scroll_dx, scroll_dy;
 static guint32 scroll_mods;
-static double kinetic_vx, kinetic_vy; /* logical px / ms */
-static gint64 scroll_last_us, kinetic_last_us;
+static double kinetic_vx, kinetic_vy;           /* logical px / ms */
+static double prev_kinetic_vx, prev_kinetic_vy; /* saved coast velocity for chained-flick stacking */
+static gint64 scroll_last_us, kinetic_last_us, prev_kinetic_us;
 static guint kinetic_timer_id;
 static struct { gint64 t; double dx, dy; } sring[12];
 static int sring_n, sring_head;
@@ -37,7 +38,8 @@ static void push_sring(gint64 t, double dx, double dy) {
 }
 
 /* Estimate fling velocity (logical px / ms) from recent samples in [now - 85 ms, now],
- * excluding a trailing slow lift-off dip when enough earlier samples exist. */
+ * excluding a trailing slow lift-off dip when enough earlier samples exist, with smooth
+ * supra-linear flick acceleration above 0.55 px/ms while keeping slow precision 1:1. */
 static void estimate_fling_vel(gint64 now, double *out_vx, double *out_vy) {
     *out_vx = *out_vy = 0.0;
     if (sring_n < 2) return;
@@ -56,14 +58,33 @@ static void estimate_fling_vel(gint64 now, double *out_vx, double *out_vy) {
     if (cnt < 2 || t_max - t_min < 4000) return;
     double span_ms = (t_max - t_min) / 1000.0;
     double vx = sx / span_ms, vy = sy / span_ms;
-    if (vx > 8.0) vx = 8.0; else if (vx < -8.0) vx = -8.0;
-    if (vy > 8.0) vy = 8.0; else if (vy < -8.0) vy = -8.0;
+    double speed = hypot(vx, vy);
+    if (speed > 0.55) {
+        double gain = 1.0 + 0.42 * fmin((speed - 0.55) / 1.8, 2.4);
+        vx *= gain;
+        vy *= gain;
+    }
+    if (vx > 24.0) vx = 24.0; else if (vx < -24.0) vx = -24.0;
+    if (vy > 24.0) vy = 24.0; else if (vy < -24.0) vy = -24.0;
     *out_vx = vx; *out_vy = vy;
+}
+
+static void stack_momentum(gint64 now, double *vx, double *vy) {
+    if (prev_kinetic_us && now - prev_kinetic_us <= 220000) {
+        if (prev_kinetic_vy * (*vy) > 0.0 && fabs(prev_kinetic_vy) > 0.35)
+            *vy = fmax(-24.0, fmin(24.0, *vy + 0.75 * prev_kinetic_vy));
+        if (prev_kinetic_vx * (*vx) > 0.0 && fabs(prev_kinetic_vx) > 0.35)
+            *vx = fmax(-24.0, fmin(24.0, *vx + 0.75 * prev_kinetic_vx));
+    }
+    prev_kinetic_vx = prev_kinetic_vy = 0.0;
+    prev_kinetic_us = 0;
 }
 
 static void stop_kinetic(void) {
     if (kinetic_timer_id) { g_source_remove(kinetic_timer_id); kinetic_timer_id = 0; }
     kinetic_vx = kinetic_vy = 0.0;
+    prev_kinetic_vx = prev_kinetic_vy = 0.0;
+    prev_kinetic_us = 0;
     scroll_coasting = 0;
     clear_sring();
 }
@@ -74,8 +95,9 @@ static gboolean on_kinetic_tick(gpointer data) {
     (void)data;
     gint64 now = g_get_monotonic_time();
     if (!scroll_coasting) {
-        if (scroll_explicit_stop || now - scroll_last_us < 28000) { kinetic_last_us = now; return G_SOURCE_CONTINUE; }
+        if (scroll_explicit_stop || now - scroll_last_us < 32000) { kinetic_last_us = now; return G_SOURCE_CONTINUE; }
         estimate_fling_vel(now, &kinetic_vx, &kinetic_vy);
+        stack_momentum(now, &kinetic_vx, &kinetic_vy);
         if (hypot(kinetic_vx, kinetic_vy) < 0.06) { stop_kinetic(); return G_SOURCE_REMOVE; }
         scroll_coasting = 1;
         kinetic_last_us = now - 16000;
@@ -83,7 +105,7 @@ static gboolean on_kinetic_tick(gpointer data) {
     double dt_ms = (now - kinetic_last_us) / 1000.0;
     kinetic_last_us = now;
     if (dt_ms <= 0.0 || dt_ms > 80.0) dt_ms = 16.0;
-    double decay = exp(-dt_ms / 340.0);
+    double decay = exp(-dt_ms / 420.0);
     double step_x = kinetic_vx * dt_ms, step_y = kinetic_vy * dt_ms;
     kinetic_vx *= decay; kinetic_vy *= decay;
     if (hypot(kinetic_vx, kinetic_vy) < 0.015) { stop_kinetic(); return G_SOURCE_REMOVE; }
@@ -186,6 +208,7 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
             if (!is_finger) { stop_kinetic(); return; }
             double vx = 0.0, vy = 0.0;
             estimate_fling_vel(now, &vx, &vy);
+            stack_momentum(now, &vx, &vy);
             if (hypot(vx, vy) < 0.06 || (scroll_last_us && now - scroll_last_us > 60000)) {
                 stop_kinetic();
                 return;
@@ -200,11 +223,24 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
         double dx = is_subpx ? (a / 64.0) : (a / orb_host.scale);
         double dy = is_subpx ? (b / 64.0) : (b / orb_host.scale);
         if (scroll_coasting) {
-            /* New finger motion cancels previous coast immediately. */
+            /* Chained-flick momentum stacking: preserve same-direction coast velocity, brake on reversal. */
+            if (is_finger && !((kinetic_vy * dy < 0.0 && fabs(dy) > 0.5) || (kinetic_vx * dx < 0.0 && fabs(dx) > 0.5))) {
+                prev_kinetic_vx = kinetic_vx;
+                prev_kinetic_vy = kinetic_vy;
+                prev_kinetic_us = now;
+            } else {
+                prev_kinetic_vx = prev_kinetic_vy = 0.0;
+                prev_kinetic_us = 0;
+            }
             if (kinetic_timer_id) { g_source_remove(kinetic_timer_id); kinetic_timer_id = 0; }
             scroll_coasting = 0;
             kinetic_vx = kinetic_vy = 0.0;
             clear_sring();
+        } else if (is_finger && prev_kinetic_us) {
+            if ((prev_kinetic_vy * dy < 0.0 && fabs(dy) > 0.5) || (prev_kinetic_vx * dx < 0.0 && fabs(dx) > 0.5)) {
+                prev_kinetic_vx = prev_kinetic_vy = 0.0;
+                prev_kinetic_us = 0;
+            }
         }
         if (!is_finger) {
             stop_kinetic();
@@ -213,8 +249,8 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
             push_sring(now, dx, dy);
             scroll_last_us = now;
             kinetic_last_us = now;
-            if (!is_subpx) scroll_explicit_stop = 0;
-            if (!is_subpx && !kinetic_timer_id && sring_n >= 2) {
+            scroll_explicit_stop = 0;
+            if (!kinetic_timer_id && sring_n >= 2) {
                 kinetic_timer_id = g_timeout_add(16, on_kinetic_tick, NULL);
             }
         }
@@ -229,13 +265,38 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
         guint keycode = (guint)a + 8, keyval = 0; /* evdev -> xkb keycode */
         WPEKeymap *km = wpe_display_get_keymap(wpe_view_get_display(v));
         if (c & ORB_WV_KEY_KEYSYM) {
-            /* A keysym: its first physical key gives the keycode (KeyboardEvent.code). */
+            /* A keysym: its first physical key gives the keycode (KeyboardEvent.code).
+             * For non-US layout keysyms absent from the headless US keymap, synthesize a non-zero
+             * fallback keycode so WPE/WebKit never drops the key event. */
             WPEKeymapEntry *entries = NULL;
-            guint n = 0;
-            keyval = (guint)a, keycode = 0;
-            if (wpe_keymap_get_entries_for_keyval(km, keyval, &entries, &n) && n > 0) keycode = entries[0].keycode;
+            guint n = 0, hw = (c >> 16) & 0xffffu;
+            keyval = (guint)a, keycode = hw;
+            if (!keycode && wpe_keymap_get_entries_for_keyval(km, keyval, &entries, &n) && n > 0)
+                keycode = entries[0].keycode;
+            if (!keycode) keycode = 38; /* fallback XKB keycode ('a') when absent from US keymap */
             g_free(entries);
         } else wpe_keymap_translate_keyboard_state(km, keycode, m, 0, &keyval, NULL, NULL, NULL);
+        if ((m & (WPE_MODIFIER_KEYBOARD_CONTROL | WPE_MODIFIER_KEYBOARD_META)) && !(m & WPE_MODIFIER_KEYBOARD_ALT)) {
+            gboolean shift = (m & WPE_MODIFIER_KEYBOARD_SHIFT) != 0;
+            if (keyval == '=' || keyval == '+' || keyval == 0xffab) {
+                if (b && orb_host.web) {
+                    double z = webkit_web_view_get_zoom_level(orb_host.web);
+                    webkit_web_view_set_zoom_level(orb_host.web, fmin(5.0, round((z + 0.1) * 100.0) / 100.0));
+                }
+                return;
+            }
+            if (keyval == '-' || keyval == '_' || keyval == 0xffad) {
+                if (b && orb_host.web) {
+                    double z = webkit_web_view_get_zoom_level(orb_host.web);
+                    webkit_web_view_set_zoom_level(orb_host.web, fmax(0.25, round((z - 0.1) * 100.0) / 100.0));
+                }
+                return;
+            }
+            if (!shift && (keyval == '0' || keyval == 0xffb0)) {
+                if (b && orb_host.web) webkit_web_view_set_zoom_level(orb_host.web, 1.0);
+                return;
+            }
+        }
         if (b && (m & WPE_MODIFIER_KEYBOARD_CONTROL) && !(m & (WPE_MODIFIER_KEYBOARD_ALT | WPE_MODIFIER_KEYBOARD_META))) {
             gboolean shift = (m & WPE_MODIFIER_KEYBOARD_SHIFT) != 0;
             if (!shift && (keyval == 'c' || keyval == 'C')) {

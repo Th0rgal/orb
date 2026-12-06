@@ -174,6 +174,10 @@ void orb_view_post(const char *message) {
 static void on_load(WebKitWebView *web, WebKitLoadEvent ev, gpointer data) {
     (void)web; (void)data;
     send_u32(ORB_WV_LOAD_STATE, (uint32_t)ev);
+    if (ev == WEBKIT_LOAD_FINISHED) {
+        static const char loaded[] = "{\"command\":\"__leanui_loaded\"}";
+        orb_host_send(ORB_WV_MESSAGE, loaded, sizeof loaded - 1, NULL, 0, NULL, 0);
+    }
 }
 
 static void on_crash(WebKitWebView *web, WebKitWebProcessTerminationReason reason, gpointer data) {

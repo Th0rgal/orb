@@ -65,15 +65,118 @@ static void on_uri_scheme(WebKitURISchemeRequest *req, gpointer ud) {
     g_free(guess); if (fi) g_object_unref(fi); g_object_unref(st); g_object_unref(gf);
 }
 
+static void open_external_uri(const char *uri) {
+    if (!uri || !*uri) return;
+    char *argv[] = {"xdg-open", (char *)uri, NULL};
+    g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                  NULL, NULL, NULL, NULL);
+}
+
 static gboolean on_decide_policy(WebKitWebView *wv, WebKitPolicyDecision *dec, WebKitPolicyDecisionType dtype, gpointer ud) {
     (void)ud;
     if (dtype == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION || dtype == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
-        const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(dec))));
-        if (dtype == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION || !is_confined_shell_uri(uri)) return webkit_policy_decision_ignore(dec), TRUE;
+        WebKitNavigationAction *nav = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(dec));
+        const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(nav));
+        if (dtype == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION || !is_confined_shell_uri(uri)) {
+            if (uri && (dtype == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION || webkit_navigation_action_is_user_gesture(nav)) &&
+                (!g_ascii_strncasecmp(uri, "https://", 8) || !g_ascii_strncasecmp(uri, "http://", 7) ||
+                 !g_ascii_strncasecmp(uri, "mailto:", 7)))
+                open_external_uri(uri);
+            return webkit_policy_decision_ignore(dec), TRUE;
+        }
         const char *cur = webkit_web_view_get_uri(wv);
         if (cur && strncmp(cur, "http://127.0.0.1:", 17) == 0 && (strncmp(uri, "tauri://localhost/", 18) == 0 || strncmp(uri, "orb://localhost/", 16) == 0)) return webkit_web_view_load_uri(wv, uri), webkit_policy_decision_ignore(dec), TRUE;
+    } else if (dtype == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
+        WebKitResponsePolicyDecision *rdec = WEBKIT_RESPONSE_POLICY_DECISION(dec);
+        if (!webkit_response_policy_decision_is_mime_type_supported(rdec))
+            return webkit_policy_decision_download(dec), TRUE;
     }
     return FALSE;
+}
+
+static gboolean on_permission_request(WebKitWebView *wv, WebKitPermissionRequest *req, gpointer ud) {
+    (void)wv; (void)ud;
+    if (WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(req) || WEBKIT_IS_DEVICE_INFO_PERMISSION_REQUEST(req)) {
+        webkit_permission_request_allow(req);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void on_zenity_done(GObject *src, GAsyncResult *res, gpointer data) {
+    WebKitFileChooserRequest *req = WEBKIT_FILE_CHOOSER_REQUEST(data);
+    GSubprocess *proc = G_SUBPROCESS(src);
+    gchar *out = NULL;
+    if (g_subprocess_communicate_utf8_finish(proc, res, &out, NULL, NULL) &&
+        g_subprocess_get_successful(proc) && out && *out) {
+        gchar **lines = g_strsplit(out, "\n", -1);
+        GPtrArray *files = g_ptr_array_new();
+        for (gchar **p = lines; p && *p; ++p)
+            if (**p) g_ptr_array_add(files, *p);
+        g_ptr_array_add(files, NULL);
+        if (files->len > 1) webkit_file_chooser_request_select_files(req, (const gchar *const *)files->pdata);
+        else webkit_file_chooser_request_cancel(req);
+        g_ptr_array_free(files, TRUE);
+        g_strfreev(lines);
+    } else {
+        webkit_file_chooser_request_cancel(req);
+    }
+    g_free(out);
+    g_object_unref(req);
+}
+
+static gboolean on_run_file_chooser(WebKitWebView *wv, WebKitFileChooserRequest *req, gpointer ud) {
+    (void)wv; (void)ud;
+    gboolean multi = webkit_file_chooser_request_get_select_multiple(req);
+    const gchar *argv_multi[] = {"zenity", "--file-selection", "--multiple", "--separator=\n", NULL};
+    const gchar *argv_single[] = {"zenity", "--file-selection", NULL};
+    GSubprocess *proc = g_subprocess_newv(multi ? argv_multi : argv_single,
+                                          G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
+    if (!proc) return webkit_file_chooser_request_cancel(req), TRUE;
+    g_object_ref(req);
+    g_subprocess_communicate_utf8_async(proc, NULL, NULL, on_zenity_done, req);
+    g_object_unref(proc);
+    return TRUE;
+}
+
+static gboolean on_decide_destination(WebKitDownload *dl, const gchar *suggested, gpointer ud) {
+    (void)ud;
+    const char *xdg = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    const char *home = getenv("HOME");
+    if (!home || !*home) home = g_get_home_dir();
+    gchar *dir = (xdg && *xdg && g_file_test(xdg, G_FILE_TEST_IS_DIR))
+        ? g_strdup(xdg) : g_build_filename(home ? home : "/tmp", "Downloads", NULL);
+    g_mkdir_with_parents(dir, 0755);
+    gchar *base = g_path_get_basename((suggested && *suggested) ? suggested : "download");
+    if (!*base || !strcmp(base, ".") || !strcmp(base, "..") || !strcmp(base, "/")) {
+        g_free(base);
+        base = g_strdup("download");
+    }
+    gchar *dest = g_build_filename(dir, base, NULL);
+    if (g_file_test(dest, G_FILE_TEST_EXISTS)) {
+        const char *dot = strrchr(base, '.');
+        size_t stem_len = (dot && dot > base) ? (size_t)(dot - base) : strlen(base);
+        const char *ext = (dot && dot > base) ? dot : "";
+        gchar *stem = g_strndup(base, stem_len);
+        for (int n = 1; n < 1000 && g_file_test(dest, G_FILE_TEST_EXISTS); ++n) {
+            g_free(dest);
+            gchar *cand = g_strdup_printf("%s (%d)%s", stem, n, ext);
+            dest = g_build_filename(dir, cand, NULL);
+            g_free(cand);
+        }
+        g_free(stem);
+    }
+    webkit_download_set_allow_overwrite(dl, FALSE);
+    webkit_download_set_destination(dl, dest);
+    g_free(dest);
+    g_free(base);
+    g_free(dir);
+    return TRUE;
+}
+
+static void on_download_started(WebKitNetworkSession *session, WebKitDownload *dl, gpointer ud) {
+    (void)session; (void)ud;
+    g_signal_connect(dl, "decide-destination", G_CALLBACK(on_decide_destination), NULL);
 }
 
 /* The token reaches the page as a JS string literal: accept only [A-Za-z0-9_-], 32..256 chars. */
@@ -147,6 +250,14 @@ int orb_shell_configure(WebKitWebView *web, WebKitUserContentManager *ucm) {
     g_free(lit);
     unsetenv("ORB_LOCALD_TOKEN"); /* the page has it now; WebKit's helper processes need not */
     g_signal_connect(web, "decide-policy", G_CALLBACK(on_decide_policy), NULL);
+    g_signal_connect(web, "permission-request", G_CALLBACK(on_permission_request), NULL);
+    g_signal_connect(web, "run-file-chooser", G_CALLBACK(on_run_file_chooser), NULL);
+    static int dl_connected;
+    if (!dl_connected) {
+        WebKitNetworkSession *ns = webkit_network_session_get_default();
+        if (ns) g_signal_connect(ns, "download-started", G_CALLBACK(on_download_started), NULL);
+        dl_connected = 1;
+    }
     WebKitSettings *wks = webkit_web_view_get_settings(web);
     g_object_set(wks, "enable-media-stream", TRUE, "enable-webaudio", TRUE,
                  "media-playback-requires-user-gesture", FALSE, "javascript-can-access-clipboard", TRUE, NULL);

@@ -323,7 +323,10 @@ def initProtocolInterfaces (loadCore : Bool := true) : IO ProtocolInterfaces := 
       { name := "set_title", signature := "s" },
       { name := "set_app_id", signature := "s" },
       { name := "show_window_menu", signature := "ouii", types := #[0, 0, 0, 0] },
-      { name := "move", signature := "ou", types := #[0, 0] }
+      { name := "move", signature := "ou", types := #[0, 0] },
+      { name := "resize", signature := "ouu", types := #[0, 0, 0] },
+      { name := "set_max_size", signature := "ii" },
+      { name := "set_min_size", signature := "ii" }
     ]
     events := #[
       { name := "configure", signature := "iia" },
@@ -643,6 +646,7 @@ def openWindow (title appId : String) (initW initH initScale120 : Nat) : IO Wayl
   let toplevel ← marshalRequest xdgSurface 1 ifaces.xdgToplevel xdgVersion 0 tagXdgToplevel #[.newId]
   let _ ← marshalRequest toplevel 2 0 xdgVersion 0 0 #[.str (some title)]
   let _ ← marshalRequest toplevel 3 0 xdgVersion 0 0 #[.str (some appId)]
+  let _ ← marshalRequest toplevel 8 0 xdgVersion 0 0 #[.int 720, .int 480]
   let _ ← marshalRequest surface 6 0 4 0 0 #[]
   return {
     headless := false, display := disp, ifaces, hasLinuxDmabuf
@@ -922,6 +926,8 @@ def stepWireEvent (c : WaylandClient) (ev : WlWireEvent) : IO (WaylandClient × 
         st := { st with axisSource := src }
     else if ev.opcode == 7 then
       out := out.push (.scrollStop (st.axisSource == 1 || st.axisSource == 2))
+    else if ev.opcode == 8 then
+      st := { st with axisSource := 0 }
   else if ev.tag == tagKeyboard then
     if ev.opcode == 0 then
       if let (some (WlWireArg.fd fd), some (WlWireArg.uint sz)) := (ev.arg? 1, ev.arg? 2) then

@@ -51,6 +51,10 @@ inductive Effect where
   | activate (kind target : String)
   /-- Opened or closed: blur the page behind it or not, as `orb-pal-blur`. -/
   | blur (on : Bool)
+  /-- Copy `text` to the clipboard (and optionally run `script`, e.g. on Cut). -/
+  | copy (text : String) (script : String := "")
+  /-- Paste clipboard text into the palette search field. -/
+  | paste
   deriving Repr, BEq
 
 /-- The query script: orb-locald's ranked items come back as `{command: "__leanui_palette"}`. -/
@@ -122,6 +126,16 @@ def onKey (m : Model) (sym mods : UInt32) (isRepeat : Bool := false) : Model × 
   | _ => pure ()
   if exclusivePrimary && lower == 0x61 then  -- a
     return ({ m with selectedAll := !m.query.isEmpty }, .none, true)
+  if exclusivePrimary && lower == 0x63 then  -- c
+    return (m, if m.query.isEmpty then .none else .copy m.query, true)
+  if exclusivePrimary && lower == 0x78 then  -- x
+    if m.query.isEmpty then return (m, .none, true)
+    let old := m.query
+    let (m', qEff) := requery { m with query := "", selectedAll := false }
+    let script := match qEff with | .js s => s | _ => ""
+    return (m', .copy old script, true)
+  if exclusivePrimary && lower == 0x76 then  -- v
+    return (m, .paste, true)
   if sym == 0xff08 || (m.selectedAll && sym == 0xffff) || (exclusivePrimary && lower == 0x75) then  -- BackSpace, Delete, u
     let q := if primary || m.selectedAll then "" else String.ofList (m.query.toList.dropLast)
     let (m, e) := requery { m with query := q, selectedAll := false }
@@ -215,6 +229,13 @@ def selfTest : IO Unit := do
     "small wheel deltas accumulate"
   let (m4, _, _) := onKey m3 0x61 2  -- Ctrl+A
   check m4.selectedAll "Ctrl+A selects the query"
+  let (_, ec, _) := onKey m4 0x63 2  -- Ctrl+C
+  check (ec == .copy "n") "Ctrl+C copies the query"
+  let (mx, ex, _) := onKey m4 0x78 8  -- Super+X
+  check (mx.query.isEmpty && !mx.selectedAll && match ex with | .copy "n" s => !s.isEmpty | _ => false)
+    "Super+X cuts the query and requeries"
+  let (_, ev, _) := onKey mx 0x76 2  -- Ctrl+V
+  check (ev == .paste) "Ctrl+V requests clipboard paste"
   let (m4, _) := onText m4 "x"  -- typing replaces it
   check (m4.query == "x" && !m4.selectedAll) "typing replaces a selected query"
   let hm : Model := { m3 with hits := #[(0, ⟨10, 10, 100, 20⟩), (1, ⟨10, 30, 100, 20⟩)], card := some ⟨0, 0, 200, 100⟩ }
