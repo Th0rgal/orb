@@ -79,6 +79,33 @@ def verifyRepaintEdges : IO Unit := do
   let (gNegFb, _) := Vulkan.rasterizeScene 8 8 0 negAtlas #[.glyph ⟨0, 0, 8, 8⟩ ⟨-1, -2, 8, 8⟩ 0xFFFFFFFF false 0]
   unless gNegFb.get! 3 == ((2 * 8 + 1) * 3 + 10).toUInt8 do
     throw <| IO.userError s!"negative-dst .glyph sampled wrong texel alpha: got {gNegFb.get! 3}"
+  -- Fractional-scale 1:1 vector-icon alignment: at `scale120 = 192` (1.6x), a 13 px `"plus"` icon
+  -- centered inside a 26 px button inside a 30 px row has `src = 21×21` while independent edge
+  -- rounding (`roundRect`) produces `contentRectDev = 21×20`. `emitPayloadPrims` must preserve the
+  -- 1:1 `21×21` raster extent inside `damageRectDev` so `VK_FILTER_NEAREST` never skips texel row 10.
+  let plusPaths : List (List (Int × Int)) := [[(40, 80), (120, 80)], [(80, 40), (80, 120)]]
+  let sc16 : Nat := 192
+  let plusW := scaleSubPx sc16 (pxToSub 13)
+  let (acPlus, ePlus) := ({} : Text.GlyphAtlasCache).getOrRasterizeIcon plusPaths plusW plusW
+  let plusLeaf : WidgetNode :=
+    .mk none false false (BoxStyle.row 0 |>.withFixedSize (pxToSub 13) (pxToSub 13))
+      (.iconMask ePlus.page ePlus.uv 0xFFFFFFFF none) []
+  let plusRow : WidgetNode :=
+    WidgetNode.box (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center |>.withFixedSize (pxToSub 30) (pxToSub 30))
+      [WidgetNode.box (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center |>.withFixedSize (pxToSub 26) (pxToSub 26))
+        [plusLeaf]]
+  let (plusBox, plusScene) := renderWidgetTree sc16 (pxToSub 30) (pxToSub 30) {} orbDarkTheme plusRow
+  let (plusFb, _) := Vulkan.rasterizeScene 48 48 0 acPlus plusScene.prims
+  let some plusDst := plusScene.prims.findSome? (fun p => match p with | .mask _ _ d _ => some d | _ => none)
+    | throw <| IO.userError "missing 1.6x plus .mask primitive"
+  let plusLeafDmg := ((plusBox.children.head!).children.head!).damageRectDev
+  let hArmAlpha := plusFb.get! (((plusDst.y.toNat + 10) * 48 + (plusDst.x.toNat + 6)) * 4 + 3)
+  let vArmAlpha := plusFb.get! (((plusDst.y.toNat + 6) * 48 + (plusDst.x.toNat + 10)) * 4 + 3)
+  unless plusDst.w == 21 && plusDst.h == 21 &&
+      plusDst.x ≥ plusLeafDmg.x && plusDst.right ≤ plusLeafDmg.right &&
+      plusDst.y ≥ plusLeafDmg.y && plusDst.bottom ≤ plusLeafDmg.bottom &&
+      hArmAlpha == 255 && vArmAlpha == 255 do
+    throw <| IO.userError s!"1.6x plus icon lost 1:1 stroke fidelity: dst={repr plusDst} hArm={hArmAlpha} vArm={vArmAlpha}"
   -- Mixed externally-populated `ac.cache` + `insertRasterized` must retain pre-existing cache keys.
   let preKey : GlyphKey := { font := 1, glyph := 42, sizeSub := 12, subpx := 0 }
   let preEntry : Text.AtlasGlyphEntry := { page := 0, uv := ⟨1, 2, 3, 4⟩, bearingX := 0, bearingY := 0, isColor := false }
