@@ -3,7 +3,6 @@ import {
   createContext,
   useContext,
   For,
-  Show,
   createSignal,
   createEffect,
   onMount,
@@ -60,9 +59,31 @@ export function FileReference(p: { raw: string; children?: JSX.Element }) {
       cancelled = true;
     });
   });
+  const resolved = () => matches().length > 0;
   return (
     <span
       ref={el}
+      class={resolved() ? "file-reference" : undefined}
+      role={resolved() ? "button" : undefined}
+      tabIndex={resolved() ? 0 : undefined}
+      title={
+        resolved()
+          ? matches()
+              .map((r) => `${r.source}: ${r.path}`)
+              .join("\n")
+          : undefined
+      }
+      onClick={() => {
+        if (resolved() && !window.getSelection()?.toString()) {
+          resolver?.open(matches());
+        }
+      }}
+      onKeyDown={(e) => {
+        if (resolved() && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          resolver?.open(matches());
+        }
+      }}
       onContextMenu={(e) => {
         if (resolver && /…|\.\.\./.test(p.raw)) {
           e.preventDefault();
@@ -70,17 +91,7 @@ export function FileReference(p: { raw: string; children?: JSX.Element }) {
         }
       }}
     >
-      <Show when={matches().length} fallback={p.children ?? p.raw}>
-        <button
-          class="file-reference"
-          title={matches()
-            .map((r) => `${r.source}: ${r.path}`)
-            .join("\n")}
-          onClick={() => resolver?.open(matches())}
-        >
-          {p.children ?? p.raw}
-        </button>
-      </Show>
+      {p.children ?? p.raw}
     </span>
   );
 }

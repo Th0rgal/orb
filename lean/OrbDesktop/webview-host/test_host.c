@@ -524,6 +524,50 @@ int main(int argc, char **argv) {
           "scrolling over floating .dock routes wheel + scrollTop to sibling .scroll all the way to bottom");
     free(r);
 
+    /* Text selection regressions at fractional 1.6x scale (scale120 = 192):
+     * 1) Starting on or dragging across inline .file-reference spans selects the exact text.
+     * 2) Clicking Line 1 and immediately dragging 10 CSS px below on Line 2 never snaps onto Line 1.
+     * 3) Right-click context-menu interception (0x111 down without 0x111 up) clears BUTTON3 so the next drag works. */
+    uint32_t frac_sel[3] = {640, 320, 192};
+    lean_ui_wvh_send(h, ORB_WV_RESIZE, frac_sel, sizeof frac_sel, NULL, 0);
+    for (double end = now_s() + 0.15; now_s() < end;) lean_ui_wvh_pump(h, 15, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h,
+        "document.body.style.cssText = 'margin:0;font:13px/20px sans-serif;user-select:text;-webkit-user-select:text';"
+        "document.body.innerHTML = '<div style=\"padding:10px 20px\">"
+        "<div id=\"l1\">UPPER_LINE_ALPHA_BETA</div>"
+        "<div id=\"l2\"><span role=\"button\" tabindex=\"0\" class=\"file-reference\" style=\"display:inline;user-select:text;-webkit-user-select:text\"><code>orb/src/App.tsx</code></span> tail words</div>"
+        "</div>';"
+        "(() => { const a = document.getElementById('l1').getBoundingClientRect();"
+        "const b = document.getElementById('l2').getBoundingClientRect();"
+        "return Math.round(a.left + 6) + ',' + Math.round(a.bottom - 3) + ',' + Math.round(b.top + 7) + ',' + Math.round(b.left + 4) + ',' + Math.round(b.right - 4); })()",
+        2000, &ok, on_msg, NULL);
+    int sx0 = 0, sy1 = 0, sy2 = 0, sbx0 = 0, sbx1 = 0;
+    if (r) sscanf(r, "%d,%d,%d,%d,%d", &sx0, &sy1, &sy2, &sbx0, &sbx1);
+    free(r);
+    /* Right-click down without matching up (LeanUI GPU context menu consumes the release). */
+    input(h, ORB_WV_IN_MOVE, (int)(sx0 * 1.6), (int)(sy1 * 1.6), 0);
+    input(h, ORB_WV_IN_BUTTON, (int)(sx0 * 1.6), (int)(sy1 * 1.6), 0x111 | 0x10000);
+    for (double end = now_s() + 0.12; now_s() < end;) lean_ui_wvh_pump(h, 15, on_msg, NULL), take_any(h);
+    /* Left-click at bottom of Line 1 (sy1), then within 80 ms drag 10 CSS px below on Line 2 (sy2) starting inside .file-reference! */
+    input(h, ORB_WV_IN_MOVE, (int)(sx0 * 1.6), (int)(sy1 * 1.6), 0);
+    input(h, ORB_WV_IN_BUTTON, (int)(sx0 * 1.6), (int)(sy1 * 1.6), 0x110 | 0x10000);
+    input(h, ORB_WV_IN_BUTTON, (int)(sx0 * 1.6), (int)(sy1 * 1.6), 0x110);
+    for (double end = now_s() + 0.06; now_s() < end;) lean_ui_wvh_pump(h, 15, on_msg, NULL), take_any(h);
+    input(h, ORB_WV_IN_MOVE, (int)(sbx0 * 1.6), (int)(sy2 * 1.6), 0);
+    input(h, ORB_WV_IN_BUTTON, (int)(sbx0 * 1.6), (int)(sy2 * 1.6), 0x110 | 0x10000);
+    for (double end = now_s() + 0.03; now_s() < end;) lean_ui_wvh_pump(h, 15, on_msg, NULL), take_any(h);
+    input(h, ORB_WV_IN_MOVE, (int)((sbx0 + 80) * 1.6), (int)(sy2 * 1.6), 0);
+    for (double end = now_s() + 0.03; now_s() < end;) lean_ui_wvh_pump(h, 15, on_msg, NULL), take_any(h);
+    input(h, ORB_WV_IN_MOVE, (int)(sbx1 * 1.6), (int)(sy2 * 1.6), 0);
+    for (double end = now_s() + 0.03; now_s() < end;) lean_ui_wvh_pump(h, 15, on_msg, NULL), take_any(h);
+    input(h, ORB_WV_IN_BUTTON, (int)(sbx1 * 1.6), (int)(sy2 * 1.6), 0x110);
+    for (double end = now_s() + 0.08; now_s() < end;) lean_ui_wvh_pump(h, 15, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "window.getSelection().toString()", 2000, &ok, on_msg, NULL);
+    printf("     1.6x adjacent-line + file-reference selection after right-click: '%s'\n", r ? r : "(null)");
+    check(r && strstr(r, "src/App.tsx") != NULL && strstr(r, "tail") != NULL && strstr(r, "UPPER_LINE") == NULL,
+          "click-then-drag 10px below at 1.6x after right-click selects inline .file-reference on Line 2 without snapping to Line 1");
+    free(r);
+
     inbox[0] = '\0';
     lean_ui_wvh_send(h, ORB_WV_LOAD_HTML, page, strlen(page), NULL, 0);
     check(wait_msg(h, "{\"command\":\"__leanui_loaded\"}", 10), "reloading the page emits __leanui_loaded again");

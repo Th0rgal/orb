@@ -115,8 +115,9 @@ it("renders code-formatted file link labels and opens only the destination", asy
   </FileReferenceContext.Provider>);
   await waitFor(() => expect(getByRole('button', {name: 'Context/Verity.md'})).toBeTruthy());
   expect(container.textContent).toBe('Context/Verity.md: Covers Verity.');
-  expect(container.querySelector('button code')?.textContent).toBe('Context/Verity.md');
-  expect(container.querySelectorAll('button')).toHaveLength(1);
+  expect(container.querySelector('.file-reference code')?.textContent).toBe('Context/Verity.md');
+  expect(container.querySelectorAll('.file-reference')).toHaveLength(1);
+  expect(container.querySelector('button')).toBeNull();
   expect(resolve).toHaveBeenCalledExactlyOnceWith(path);
   fireEvent.click(getByRole('button', {name: 'Context/Verity.md'}));
   expect(open).toHaveBeenCalledWith([ref]);
@@ -130,7 +131,7 @@ it("does not resolve a plain file label inside an already resolved link", async 
     <MdView text={'[IMPLEMENTATION-BRIEF.md](audit/IMPLEMENTATION-BRIEF.md)'}/>
   </FileReferenceContext.Provider>);
   await waitFor(() => expect(getByRole('button', {name: 'IMPLEMENTATION-BRIEF.md'})).toBeTruthy());
-  expect(container.querySelectorAll('button')).toHaveLength(1);
+  expect(container.querySelectorAll('.file-reference')).toHaveLength(1);
   expect(resolve).toHaveBeenCalledExactlyOnceWith(path);
 });
 
@@ -153,7 +154,7 @@ it("keeps brackets inside code-formatted file link labels", async () => {
     <MdView text={'[`array[i].ts`](file:///tmp/array.ts)'}/>
   </FileReferenceContext.Provider>);
   await waitFor(() => expect(getByRole('button', {name: 'array[i].ts'})).toBeTruthy());
-  expect(container.querySelector('button code')?.textContent).toBe('array[i].ts');
+  expect(container.querySelector('.file-reference code')?.textContent).toBe('array[i].ts');
   expect(container.textContent).toBe('array[i].ts');
   expect(resolve).toHaveBeenCalledExactlyOnceWith(path);
 });
@@ -186,8 +187,33 @@ it("decodes local file URLs while keeping unsupported URLs out of the resolver",
   </FileReferenceContext.Provider>);
   await waitFor(() => expect(getByRole('button', {name: 'notes'})).toBeTruthy());
   expect(resolve).toHaveBeenCalledExactlyOnceWith('/tmp/My notes.md#L12');
-  expect(container.querySelectorAll('button')).toHaveLength(1);
+  expect(container.querySelectorAll('.file-reference')).toHaveLength(1);
   expect(container.querySelector('a')).toBeNull();
+});
+
+it("keeps inline file references selectable without remounting child text nodes or navigating on drag-select", async () => {
+  let finish!: (refs: Array<{source: string; path: string; name: string}>) => void;
+  const resolve = vi.fn(() => new Promise<Array<{source: string; path: string; name: string}>>((r) => { finish = r; }));
+  const open = vi.fn();
+  const {container, getByRole} = render(() => <FileReferenceContext.Provider value={{resolve, open, search: () => {}}}>
+    <MdView text={'Inspect `orb/src/Transcript.tsx` carefully.'} />
+  </FileReferenceContext.Provider>);
+  const codeBefore = container.querySelector('code')!;
+  expect(codeBefore.textContent).toBe('orb/src/Transcript.tsx');
+  finish([{source: 'workspace', path: 'orb/src/Transcript.tsx', name: 'Transcript.tsx'}]);
+  const refEl = await waitFor(() => getByRole('button', {name: 'orb/src/Transcript.tsx'}));
+  expect(refEl.tagName).toBe('SPAN');
+  expect(container.querySelector('code')).toBe(codeBefore);
+  const range = document.createRange();
+  range.selectNodeContents(codeBefore);
+  const sel = window.getSelection()!;
+  sel.removeAllRanges();
+  sel.addRange(range);
+  fireEvent.click(refEl);
+  expect(open).not.toHaveBeenCalled();
+  sel.removeAllRanges();
+  fireEvent.click(refEl);
+  expect(open).toHaveBeenCalledTimes(1);
 });
 
 it("keeps a complete Markdown file link inside a code span literal", () => {
