@@ -204,5 +204,36 @@ def run : IO Unit := do
   clock.set 260000
   accounts.set (.obj #[])
   check ((← observe spec).status == .unknown) "an uninterpretable account list is unknown"
+  -- Google's `/v1beta/runtimespecs` marks paid GPUs/TPUs `eligible: true` even on `SUBSCRIPTION_TIER_FREE`;
+  -- only T4/CPU are treated as assignable there, while paid tiers keep A100/L4/TPU eligibility.
+  let freeAccels : JVal := .obj #[("accounts", .arr #[.obj #[
+    ("account", .str "free@example.com"), ("tier", .str "SUBSCRIPTION_TIER_FREE"),
+    ("available", .arr #[
+      .obj #[("accelerator", .str "A100"), ("eligible", .bool true)],
+      .obj #[("accelerator", .str "V6E1"), ("eligible", .bool true)],
+      .obj #[("accelerator", .str "T4"), ("eligible", .bool true)]])]])]
+  let proAccels : JVal := .obj #[("accounts", .arr #[.obj #[
+    ("account", .str "pro@example.com"), ("tier", .str "SUBSCRIPTION_TIER_PRO"),
+    ("available", .arr #[
+      .obj #[("accelerator", .str "A100"), ("eligible", .bool true)],
+      .obj #[("accelerator", .str "T4"), ("eligible", .bool true)]])]])]
+  let paygAccels : JVal := .obj #[("accounts", .arr #[.obj #[
+    ("account", .str "a0@example.com"), ("tier", .str "SUBSCRIPTION_TIER_FREE"),
+    ("ccu", .obj #[("ccu_milli", .nat 66842), ("eligible_gpus", .arr #[.str "A100", .str "L4", .str "T4"]),
+      ("ineligible_gpus", .arr #[.str "H100"]), ("eligible_tpus", .arr #[.str "V6E1", .str "V5E1"])]),
+    ("available", .arr #[
+      .obj #[("accelerator", .str "H100"), ("eligible", .bool true)],
+      .obj #[("accelerator", .str "A100"), ("eligible", .bool true)],
+      .obj #[("accelerator", .str "V6E1"), ("eligible", .bool true)],
+      .obj #[("accelerator", .str "T4"), ("eligible", .bool true)]])]])]
+  let oneUsable := accountsBody 1 1
+  check ((colabAvailabilityOf { spec with size := "a100" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some freeAccels)) ==
+      { status := .saturated, reason := "accelerator_ineligible" } &&
+    (colabAvailabilityOf { spec with size := "t4" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some freeAccels)).status == .degraded &&
+    (colabAvailabilityOf { spec with size := "a100" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some proAccels)).status == .available &&
+    (colabAvailabilityOf { spec with size := "v6e1" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some paygAccels)).status == .available &&
+    (colabAvailabilityOf { spec with size := "h100" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some paygAccels)) ==
+      { status := .saturated, reason := "accelerator_ineligible" })
+    "free-tier accounts without CCU reject paid-only accelerators while Pay-As-You-Go CCU accounts keep TPU/A100 eligibility"
 
 end OrbCore.ManagedProviderColabTests

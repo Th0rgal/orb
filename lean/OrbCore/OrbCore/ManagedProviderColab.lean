@@ -122,6 +122,38 @@ private def colabWorker (api : Transport) (id : String) : IO (Result (String × 
 
 private def shellQuote (s : String) : String := "'" ++ String.intercalate "'\\''" (s.splitOn "'") ++ "'"
 
+/-- Google's `/v1beta/runtimespecs` marks paid GPUs/TPUs (`A100`, `L4`, `V5E1`, `V6E1`)
+    `eligible: true` even when `/v1beta/subscription` reports `SUBSCRIPTION_TIER_FREE`
+    with zero paid compute units, where `POST /v1beta/runtimes` hangs until
+    `DEADLINE_EXCEEDED` and puts the pool on cooldown. When `colab-api` includes
+    live `ccu-info` (`ccu`), its `eligible_gpus` / `eligible_tpus` / `ineligible_gpus`
+    and `ccu_milli` balance distinguish Pay-As-You-Go accounts (`SUBSCRIPTION_TIER_FREE`
+    with paid compute units) from unpaid free accounts. -/
+def colabAccountAllowsAccelerator (account : JVal) (accelerator : String) : Bool :=
+  let up := accelerator.toUpper
+  if up == "NONE" then true
+  else match account.field? "ccu" with
+    | some ccu =>
+      let strs (k : String) := ((ccu.fieldArr? k).getD #[]).filterMap JVal.asStr?
+      let gpus := strs "eligible_gpus"
+      let tpus := strs "eligible_tpus"
+      let denied := strs "ineligible_gpus"
+      let ccuMilli := (ccu.fieldNat? "ccu_milli").getD 0
+      if denied.any (·.toUpper == up) then false
+      else if account.fieldStr? "tier" == some "SUBSCRIPTION_TIER_FREE" && ccuMilli == 0 then
+        up == "T4"
+      else if !gpus.isEmpty || !tpus.isEmpty then
+        (gpus ++ tpus).any (·.toUpper == up)
+      else true
+    | none =>
+      match account.fieldStr? "tier" with
+      | some "SUBSCRIPTION_TIER_FREE" => up == "T4"
+      | _ => true
+
+def colabTierAllowsAccelerator (tier? : Option String) (accelerator : String) : Bool :=
+  colabAccountAllowsAccelerator
+    (.obj (match tier? with | some t => #[("tier", .str t)] | none => #[])) accelerator
+
 /-- Accounts, running notebooks and eligible accelerators decide availability.
     A failed accelerator listing is tolerated, as the service omits accounts it
     cannot query; a failed account listing is not. -/
@@ -129,12 +161,16 @@ def colabAvailabilityOf (spec : SpawnSpec) (accounts : JVal) (notebooks accelera
   match accounts.fieldArr? "accounts" with
   | none => { status := .unknown, reason := "accounts_incomplete" }
   | some all =>
+    let usableEmails := (all.filter (·.fieldBool? "usable" == some true)).filterMap (·.fieldStr? "email")
     let usable := (all.filter (·.fieldBool? "usable" == some true)).size
     let listed := (notebooks.bind (·.fieldArr? "notebooks")).map (·.size)
     let eligible := accelerators.map fun body =>
       ((body.fieldArr? "accounts").getD #[]).foldl (fun acc account =>
-        acc ++ (((account.fieldArr? "available").getD #[]).filter (·.fieldBool? "eligible" == some true)).filterMap
-          (·.fieldStr? "accelerator")) (#[] : Array String)
+        let acctEmail := (account.fieldStr? "account").getD ""
+        if !usableEmails.isEmpty && !acctEmail.isEmpty && !usableEmails.contains acctEmail then acc
+        else
+          acc ++ ((((account.fieldArr? "available").getD #[]).filter (·.fieldBool? "eligible" == some true)).filterMap
+            (·.fieldStr? "accelerator")).filter (colabAccountAllowsAccelerator account)) (#[] : Array String)
     if usable == 0 then { status := .saturated, reason := "no_usable_account" }
     else if listed.any (· ≥ usable) then { status := .saturated, reason := "all_accounts_busy" }
     else match eligible with

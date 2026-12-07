@@ -42,6 +42,27 @@ class Decide(unittest.TestCase):
         jobs = [job("Test", "queued", ["lean-8vcpu-ubuntu-2604"], 60)]
         self.assertEqual(w.decide({"run_attempt": 3}, jobs, NOW, STALE, 3)[0], "give-up")
 
+    def test_retries_transient_502_from_github_api(self):
+        import io
+        import urllib.error
+        from unittest import mock
+
+        calls = []
+
+        def fake_urlopen(req, timeout=60):
+            calls.append(req.full_url)
+            if len(calls) < 3:
+                raise urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", {}, io.BytesIO(b""))
+            resp = io.BytesIO(b'{"jobs": []}')
+            resp.__enter__ = lambda s=resp: s
+            resp.__exit__ = lambda *_: False
+            return resp
+
+        gh = w.GitHub("tok", "Th0rgal/orb", sleep=lambda _: None)
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            self.assertEqual(gh.jobs({"id": 42, "run_attempt": 1}), [])
+        self.assertEqual(len(calls), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

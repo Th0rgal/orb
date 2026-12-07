@@ -658,6 +658,8 @@ private def coordinatorWakeupOnTtlTests (root : String) : IO Unit := do
       get := fun id => pure (.ok { providerId := id, state := "archived" })
     }
     let resolve : Resolver := fun _ => pure (.ok provider)
+    -- Actively polling guest stays live up to the 5-minute warning at 1300 before expiring onto its archived disk at 1600.
+    discard <| requireOk (← recordAuthenticatedManagedPoll mc vm.id 1 1290) "poll coord-vm before warning"
     -- `vm` lives 1000..1600; 5-minute warning at 1300 wakes `coord-owner`.
     discard <| requireOk (← tick mc core fleet resolve 1300) "coord 5m warning tick"
     let warnCont ← requireOk (← execParamQuery core.missionsDb

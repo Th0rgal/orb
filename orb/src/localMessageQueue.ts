@@ -73,67 +73,18 @@ export type LocalQueueEntry=
 export type QueuedLocalMessage={id:ReturnType<typeof crypto.randomUUID>;mission:string;text:string;request:StartLocal;state:'queued'|'dispatching'|'accepted'|'error';error?:string;interrupted?:boolean;autoResumed?:boolean;resumes?:number;lastSyncedText?:string;cut?:'restart'|'connection'|'background';retryAfter?:number;waiting?:boolean;delegated?:boolean;scheduled?:boolean;receipt?:ClientRunReceipt;claimedAt?:number;userSynced?:boolean;result?:PollLocal;resultStatus?:'interrupted'|'failed'|'awaiting_user';resultId?:ReturnType<typeof crypto.randomUUID>;heldAt?:number};
 
 export function toLocalQueueEntry(raw:LocalQueueEntry|QueuedLocalMessage):LocalQueueEntry{
- const legacy=raw as Partial<QueuedLocalMessage>&Partial<LocalQueueEntry>;
- const state=(typeof legacy.state==='string'?legacy.state:legacy.kind)??'queued';
- const base:LocalQueueEntryBase={
-  id:raw.id,
-  mission:raw.mission,
-  text:raw.text,
-  request:raw.request,
-  ...(raw.waiting!==undefined?{waiting:raw.waiting}:{}),
-  ...(raw.delegated!==undefined?{delegated:raw.delegated}:{}),
-  ...(raw.scheduled!==undefined?{scheduled:raw.scheduled}:{}),
-  ...(raw.resumes!==undefined?{resumes:raw.resumes}:{}),
-  ...(legacy.userSynced!==undefined?{userSynced:legacy.userSynced}:{}),
-  ...(raw.lastSyncedText!==undefined?{lastSyncedText:raw.lastSyncedText}:{}),
+ const legacy=raw as Record<string,unknown>;
+ const state=(typeof legacy.state==='string'?legacy.state:(legacy.kind as string|undefined))??'queued';
+ const copy=(target:Record<string,unknown>,keys:readonly string[])=>{
+  for(const k of keys)if(legacy[k]!==undefined)target[k]=legacy[k];
+  return target;
  };
- if(state==='dispatching'){
-  return {
-   ...base,
-   kind:'dispatching',
-   ...(legacy.claimedAt!==undefined?{claimedAt:legacy.claimedAt}:{}),
-   ...(legacy.autoResumed!==undefined?{autoResumed:legacy.autoResumed}:{}),
-   ...(legacy.cut!==undefined?{cut:legacy.cut}:{}),
-   ...(legacy.error!==undefined?{error:legacy.error}:{}),
-  };
- }
- if(state==='accepted'){
-  return {
-   ...base,
-   kind:'accepted',
-   ...(legacy.receipt!==undefined?{receipt:legacy.receipt}:{}),
-   ...(legacy.result!==undefined?{result:legacy.result}:{}),
-   ...(legacy.resultStatus!==undefined?{resultStatus:legacy.resultStatus}:{}),
-   ...(legacy.resultId!==undefined?{resultId:legacy.resultId}:{}),
-   ...(legacy.interrupted!==undefined?{interrupted:legacy.interrupted}:{}),
-   ...(legacy.autoResumed!==undefined?{autoResumed:legacy.autoResumed}:{}),
-   ...(legacy.cut!==undefined?{cut:legacy.cut}:{}),
-   ...(legacy.error!==undefined?{error:legacy.error}:{}),
-  };
- }
- if(state==='error'){
-  return {
-   ...base,
-   kind:'error',
-   error:legacy.error??'Unknown local queue error',
-   ...(legacy.interrupted!==undefined?{interrupted:legacy.interrupted}:{}),
-   ...(legacy.autoResumed!==undefined?{autoResumed:legacy.autoResumed}:{}),
-   ...(legacy.cut!==undefined?{cut:legacy.cut}:{}),
-   ...(legacy.receipt!==undefined?{receipt:legacy.receipt}:{}),
-   ...(legacy.result!==undefined?{result:legacy.result}:{}),
-   ...(legacy.resultStatus!==undefined?{resultStatus:legacy.resultStatus}:{}),
-   ...(legacy.resultId!==undefined?{resultId:legacy.resultId}:{}),
-  };
- }
- return {
-  ...base,
-  kind:'queued',
-  ...(legacy.heldAt!==undefined?{heldAt:legacy.heldAt}:{}),
-  ...(legacy.retryAfter!==undefined?{retryAfter:legacy.retryAfter}:{}),
-  ...(legacy.autoResumed!==undefined?{autoResumed:legacy.autoResumed}:{}),
-  ...(legacy.cut!==undefined?{cut:legacy.cut}:{}),
-  ...(legacy.error!==undefined?{error:legacy.error}:{}),
- };
+ const out:Record<string,unknown>={id:raw.id,mission:raw.mission,text:raw.text,request:raw.request};
+ copy(out,['waiting','delegated','scheduled','resumes','userSynced','lastSyncedText','autoResumed','cut']);
+ if(state==='dispatching')return copy({...out,kind:'dispatching'},['claimedAt','error']) as LocalQueueEntry;
+ if(state==='accepted')return copy({...out,kind:'accepted'},['receipt','result','resultStatus','resultId','interrupted','error']) as LocalQueueEntry;
+ if(state==='error')return copy({...out,kind:'error',error:(legacy.error as string|undefined)??'Unknown local queue error'},['interrupted','receipt','result','resultStatus','resultId']) as LocalQueueEntry;
+ return copy({...out,kind:'queued'},['heldAt','retryAfter','error']) as LocalQueueEntry;
 }
 
 export function fromLocalQueueEntry(raw:LocalQueueEntry|QueuedLocalMessage):QueuedLocalMessage{
@@ -211,7 +162,7 @@ export function connectionRetryDelayMs(resumes:number){
 const BACKGROUND_WAIT_MS=10*60_000;
 const offline=(error:unknown)=>/Load failed|Failed to fetch|NetworkError|network connection was lost|timed out|error sending request/i.test(String(error));
 /** Core was restarting or unreachable: the answer to the launch was lost, not refused. */
-const unreachable=(error:unknown)=>offline(error)||/\b(?:50[234]|52[0-6])\b|Bad Gateway|Service Unavailable|Gateway Time-?out/i.test(String(error));
+const unreachable=(error:unknown)=>offline(error)||/\b(?:50[234]|52[0-6])\b|Bad Gateway|Service Unavailable|Gateway Time-?out|could not reach Core/i.test(String(error));
 const retryable=(row:QueuedLocalMessage)=>row.state==='error'||(row.state==='dispatching'&&!!row.error)||(row.state==='accepted'&&!!row.interrupted);
 function requeue(stored:QueuedLocalMessage,cut:'restart'|'connection'|'background'){
  stored.state='queued';stored.autoResumed=true;stored.cut=cut;stored.resumes=(stored.resumes??0)+1;
@@ -808,10 +759,12 @@ export function startLocalQueueWorker(){
       if(/^Local launch deferred: directory busy/.test(msg)){stored.state='queued';stored.error='Waiting for another local mission to release this directory.';delete stored.claimedAt;return;}
       const launchConflict=classifyConflictError(error);
       if(launchConflict?.retryable||/^Local launch rejected: 409:.*already has non-terminal run/i.test(msg)){stored.state='queued';stored.retryAfter=Date.now()+400;scheduleRetry=stored.retryAfter;delete stored.error;delete stored.claimedAt;return;}
-      if((stored.state==='queued'||/^Local launch rejected:/.test(msg))&&unreachable(error)&&!stored.receipt&&(stored.resumes??0)<RESUME_LIMIT){
+      const preSpawn=/^(?:Local launch rejected:|Core accounts\b|Your Orb desktop is out of date\b|CLI binary for |This mission is still running locally\b)/.test(msg);
+      if((stored.state==='queued'||preSpawn)&&unreachable(error)&&!stored.receipt&&(stored.resumes??0)<RESUME_LIMIT){
        stored.state='queued';stored.resumes=(stored.resumes??0)+1;stored.retryAfter=Date.now()+connectionRetryDelayMs(stored.resumes);scheduleRetry=stored.retryAfter;stored.error='Waiting for the connection to come back.';delete stored.claimedAt;return;
       }
-      if(stored.state==='queued'||/^Local launch rejected:/.test(msg))stored.state='error';stored.error=stored.state==='dispatching'?`Launch outcome uncertain. Retry will check that the previous run stopped. ${String(error)}`:String(error);
+      if(stored.state==='queued'||preSpawn){stored.state='error';delete stored.claimedAt;}
+      stored.error=stored.state==='dispatching'?`Launch outcome uncertain. Retry will check that the previous run stopped. ${String(error)}`:(preSpawn?msg:String(error));
      });
      if(scheduleRetry)scheduleRetryWake(scheduleRetry);
     }

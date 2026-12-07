@@ -28,15 +28,22 @@ def run : IO Unit := do
   let accounts : JVal := .obj #[("accounts", .arr #[
     .obj #[("email", .str "a@x"), ("usable", .bool true), ("needs_login", .bool false), ("cooldown_secs", .nat 0), ("last_error", .str "")],
     .obj #[("email", .str "b@x"), ("usable", .bool false), ("needs_login", .bool true), ("cooldown_secs", .nat 0), ("last_error", .str "invalid_grant")]])]
-  let accelerators : JVal := .obj #[("accounts", .arr #[.obj #[("account", .str "a@x"), ("tier", .str "SUBSCRIPTION_TIER_PRO_PLUS")]])]
+  let accelerators : JVal := .obj #[("accounts", .arr #[.obj #[("account", .str "a@x"), ("tier", .str "SUBSCRIPTION_TIER_PRO_PLUS"),
+    ("ccu", .obj #[("ccu_milli", .nat 2500000), ("burn_milli_per_hour", .nat 0),
+      ("eligible_gpus", .arr #[.str "H100", .str "A100"]), ("eligible_tpus", .arr #[.str "V6E1", .str "V5E1"])])]])]
   let view := accountsView accounts (some accelerators) usage
   let rows := (view.fieldArr? "accounts").getD #[]
   check (rows.size == 2 && rows[0]!.fieldNat? "priority" == some 1 && rows[1]!.fieldNat? "priority" == some 2 &&
     rows[0]!.fieldStr? "tier" == some "SUBSCRIPTION_TIER_PRO_PLUS" && (rows[1]!.field? "tier") == some .null &&
+    ((rows[0]!.field? "quota").bind (·.fieldNat? "ccu_milli")) == some 2500000 &&
+    ((rows[0]!.field? "quota").bind (·.fieldNat? "plan_ccu_milli")) == some 2500000 &&
+    (rows[1]!.field? "quota") == some .null &&
+    planCcuMilli (some "SUBSCRIPTION_TIER_FREE") 66842 == 100000 &&
+    planCcuMilli (some "SUBSCRIPTION_TIER_FREE") 0 == 0 &&
     rows[1]!.fieldBool? "needs_login" == some true &&
     ((rows[0]!.field? "usage").bind (·.fieldNat? "runtimes_30d")) == some 2 &&
     view.fieldBool? "supports_order" == some false)
-    "rows keep the pool order as priority, with tier and usage; an old colab-api has no controls"
+    "rows keep the pool order as priority, with tier, quota and usage; an old colab-api has no controls"
   let newer : JVal := .obj #[("accounts", .arr #[.obj #[("email", .str "a@x"), ("disabled", .bool true)]])]
   check ((accountsView newer none #[]).fieldBool? "supports_disable" == some true &&
     (((accountsView newer none #[]).fieldArr? "accounts").getD #[])[0]!.fieldBool? "disabled" == some true)

@@ -61,11 +61,45 @@ def usageByAccount (rows : Array (String × Nat × Nat)) : Array (String × Nat 
         else acc.push (email, 1, live, cents)
     | _ => acc) #[]
 
+/-- The accelerator record colab-api reported for `email` in its last accelerator listing. -/
+def acceleratorEntryOf? (accelerators : Option JVal) (email : String) : Option JVal :=
+  accelerators.bind fun body =>
+    ((body.fieldArr? "accounts").getD #[]).find? fun a =>
+      a.fieldStr? "account" == some email
+
 /-- The subscription tier colab-api reported for `email` in its last accelerator listing. -/
 def tierOf? (accelerators : Option JVal) (email : String) : Option String :=
-  accelerators.bind fun body =>
-    ((body.fieldArr? "accounts").getD #[]).findSome? fun a =>
-      if a.fieldStr? "account" == some email then a.fieldStr? "tier" else none
+  (acceleratorEntryOf? accelerators email).bind (·.fieldStr? "tier")
+
+/-- Reference compute-unit pack (in milli-CCU) for a balance + subscription tier:
+    Pro+ = 500 CCU (stepped in 500 CCU increments when rollover exceeds 500),
+    Pro / Pay-As-You-Go = 100 CCU (stepped to 500 CCU increments above 100),
+    unpaid Free with 0 CCU = 0. -/
+def planCcuMilli (tier? : Option String) (ccuMilli : Nat) : Nat :=
+  let base := match tier? with
+    | some "SUBSCRIPTION_TIER_PRO_PLUS" => 500000
+    | some "SUBSCRIPTION_TIER_PRO" => 100000
+    | _ => if ccuMilli > 0 then 100000 else 0
+  if ccuMilli ≤ base then base
+  else ((ccuMilli + 499999) / 500000) * 500000
+
+/-- Normalized quota view from colab-api's `ccu` object, or `.null` if unavailable. -/
+def quotaOf (accelerators : Option JVal) (email : String) : JVal :=
+  match (acceleratorEntryOf? accelerators email).bind (·.field? "ccu") with
+  | some (.obj kvs) =>
+    let ccuObj : JVal := .obj kvs
+    let ccuMilli := (ccuObj.fieldNat? "ccu_milli").getD 0
+    let burnMilli := (ccuObj.fieldNat? "burn_milli_per_hour").getD 0
+    let gpus := ((ccuObj.fieldArr? "eligible_gpus").getD #[]).filterMap JVal.asStr?
+    let tpus := ((ccuObj.fieldArr? "eligible_tpus").getD #[]).filterMap JVal.asStr?
+    .obj #[
+      ("ccu_milli", .nat ccuMilli),
+      ("plan_ccu_milli", .nat (planCcuMilli (tierOf? accelerators email) ccuMilli)),
+      ("burn_milli_per_hour", .nat burnMilli),
+      ("eligible_gpus", .arr (gpus.map .str)),
+      ("eligible_tpus", .arr (tpus.map .str))
+    ]
+  | _ => .null
 
 /-- One account row for clients. `disabled` is absent from colab-api builds that
     cannot disable accounts; `controls` says whether order and disable apply. -/
@@ -82,6 +116,7 @@ def accountView (account : JVal) (priority : Nat) (accelerators : Option JVal)
     ("cooldown_secs", .nat ((account.fieldNat? "cooldown_secs").getD 0)),
     ("last_error", .str (((account.fieldStr? "last_error").getD "").take 300).toString),
     ("tier", match tierOf? accelerators email with | some t => .str t | none => .null),
+    ("quota", quotaOf accelerators email),
     ("usage", .obj #[("runtimes_30d", .nat runtimes), ("live", .nat live), ("estimated_cents_30d", .nat cents)])
   ]
 
@@ -129,7 +164,22 @@ def handle? (mc : ManagedComputeStore) (dataRoot method : String) (rest : List S
     match ← call api { method := "GET", path := "/accounts" } with
     | .error e => return err (if e.status == 401 then 502 else 503) "colab_api_unavailable"
     | .ok accounts =>
-      let accelerators := (← cache.get).bind (·.2.2.2)
+      let cachedEntry ← cache.get
+      let now ← IO.monoMsNow
+      let cachedAccels := cachedEntry.bind (·.2.2.2)
+      let signedIn := ((accounts.fieldArr? "accounts").getD #[]).filterMap fun a =>
+        if a.fieldBool? "needs_login" == some true then none else a.fieldStr? "email"
+      let covered := match cachedEntry, cachedAccels with
+        | some (stamp, _, _, _), some accelBody =>
+          now < stamp + 60000 && signedIn.all fun e =>
+            ((accelBody.fieldArr? "accounts").getD #[]).any (·.fieldStr? "account" == some e)
+        | _, _ => false
+      let accelerators ← if covered || signedIn.isEmpty then pure cachedAccels
+        else match ← call api { method := "GET", path := "/accelerators", timeoutMs := 25000 } with
+          | .ok fresh =>
+            cache.set (some (now, accounts, cachedEntry.bind (·.2.2.1), some fresh))
+            pure (some fresh)
+          | .error _ => pure cachedAccels
       return some (200, accountsView accounts accelerators (← loadUsage mc (nowSec - 30 * 86400)))
   let emailArg := ((body.fieldStr? "email").getD "").trimAscii.toString
   match method, rest with

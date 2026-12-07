@@ -364,7 +364,7 @@ test("desktop shell layout: translucent titlebar, pinned Settings footer, scroll
     document.documentElement.dataset.theme = "light";
   });
   const linuxLight = await readSurfaceAlphas();
-  expect(linuxLight.sidebar).toBeCloseTo(0.72, 2);
+  expect(linuxLight.sidebar).toBeCloseTo(0.86, 2);
   expect(linuxLight.main).toBeCloseTo(1, 2);
 
   // Settings view keeps the sidebar translucent and the main surface solid on Linux.

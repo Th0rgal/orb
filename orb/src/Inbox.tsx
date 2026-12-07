@@ -107,7 +107,7 @@ import {
   unreadVersion,
 } from "./missionUnread";
 import { rememberApprovedPlan } from "./PlanProgress";
-import { projectColor } from "./projectAppearance";
+import { projectCssColor as projectColor } from "./projectAppearance";
 import { InboxSkeleton } from "./Skeleton";
 import { type StreamEvent } from "./stream";
 import { Transcript, type StreamItem } from "./Transcript";

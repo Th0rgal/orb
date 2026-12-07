@@ -9,6 +9,8 @@ open OrbBin.Json
 open OrbLocald.Spec
 open OrbLocald.Rpc
 
+set_option maxRecDepth 4096
+
 private def assertEq {α : Type} [BEq α] [ToString α] (label : String) (got expected : α) : IO Bool := do
   if got == expected then
     return true

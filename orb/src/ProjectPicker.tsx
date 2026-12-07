@@ -1,4 +1,4 @@
-import { projectColor } from "./projectAppearance";
+import { projectCssColor } from "./projectAppearance";
 import { Show, createSignal } from "solid-js";
 import * as Ic from "./icons";
 
@@ -22,7 +22,7 @@ export function ProjectPicker(p: {
     return current && p.projects.length > 1 ? [current, ...p.projects.filter(row => row.id !== p.selected)] : p.projects;
   };
   return <Picker label="Choose project" searchLabel="Search projects" selected={p.selected}
-    items={projects().map(row => ({id: row.id, label: row.name, group: p.projects.length > 1 ? (row.id === p.selected ? "Recents" : "All projects") : undefined, icon: <span class="row-project-color" style={{color: projectColor(row.id)}}><Ic.FolderIcon size={15}/></span>}))}
+    items={projects().map(row => ({id: row.id, label: row.name, group: p.projects.length > 1 ? (row.id === p.selected ? "Recents" : "All projects") : undefined, icon: <span class="row-project-color" style={{color: projectCssColor(row.id)}}><Ic.FolderIcon size={15}/></span>}))}
     emptyLabel="No projects yet" noResultsLabel="No matching projects" onSelect={p.onSelect} onClose={p.onClose}
     footer={<><Show when={p.canCreate}><button class="picker-row" onClick={p.onCreate}><Ic.PlusIcon size={15}/>New project…</button></Show><Show when={p.onMachine}><button class="picker-row" onClick={p.onMachine}><Ic.MachinesIcon size={15}/>Choose machine…</button></Show><Show when={p.canCreate}><button class="picker-row" onClick={() => p.onRefresh ? p.onRefresh() : bumpProjects()}><Ic.ReopenIcon size={14}/>Refresh</button></Show></>}/>;
 }

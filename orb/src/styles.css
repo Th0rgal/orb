@@ -50,6 +50,11 @@
   --red: #e0707d;
   --purple: #a08ce0;
   --amber: #c9a227;
+  --proj-blue: #8aaed4;
+  --proj-green: #94b89a;
+  --proj-amber: #c5aa70;
+  --proj-rose: #cb929f;
+  --proj-purple: #ad9acb;
   /* Quota levels: warning = 80-99% used, danger = exhausted. >= 4.5:1 on --bg/--bg-elev. */
   --warning: #d9b23a;
   --danger: #ef7f8b;
@@ -120,6 +125,11 @@
   --red: #cf3a4b;
   --purple: #7a5cd6;
   --amber: #8a6d0b;
+  --proj-blue: #2b66c9;
+  --proj-green: #1e7a45;
+  --proj-amber: #8a6508;
+  --proj-rose: #bd334a;
+  --proj-purple: #6e4ec4;
   --warning: #876a0a;
   --danger: #c0283a;
   --placeholder: #6b6a66;
@@ -161,6 +171,9 @@
   --bg-hover: color-mix(in srgb, var(--fg) 4%, transparent);
   --bg-active: color-mix(in srgb, var(--fg) 6.5%, transparent);
 }
+:root[data-platform="linux"] .sidebar .sb-scroll { padding: 0 8px 12px; }
+:root[data-platform="linux"] .sidebar .row { border-radius: var(--radius-md); }
+:root[data-platform="linux"] .sb-main-nav > .row { padding: 0 8px; }
 
 * { box-sizing: border-box; }
 :root { --t: 90ms; --ease: cubic-bezier(.2, .7, .2, 1); }

@@ -38,7 +38,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
   let detach: (() => void) | undefined;
   const [pinned, setPinned] = createSignal(true);
   let landedFor = "";
-  let intentAt = -Infinity, dragging = false, selectingText = false, lastTop = 0, lastScrollHeight = 0, lastClientHeight = 0, lastColHeight = 0, jumping = false;
+  let intentAt = -Infinity, dragging = false, selectingText = false, lastTop = 0, lastScrollHeight = 0, lastClientHeight = 0, lastClientWidth = 0, lastColHeight = 0, jumping = false;
   let anchor: { el: Element; top: number; row: Element | null; rowTop: number } | undefined;
   let content: HTMLElement | undefined, held = 0;
   const reserve = (px: number) => { held = px; scroller?.style.setProperty("--scroll-reserve", px ? `${px}px` : ""); };
@@ -47,6 +47,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     lastTop = el?.scrollTop ?? 0;
     lastScrollHeight = el?.scrollHeight ?? 0;
     lastClientHeight = el?.clientHeight ?? 0;
+    lastClientWidth = el?.clientWidth ?? 0;
     lastColHeight = content?.offsetHeight ?? 0;
   };
   const syncBottom = (el: HTMLElement) => {
@@ -73,13 +74,15 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     anchor = target && target !== el && el.contains(target) ? { el: target, top: target.getBoundingClientRect().top, row, rowTop: row?.getBoundingClientRect().top ?? 0 } : undefined;
   };
   /** Put the anchor back where the reader saw it. A folded-away anchor falls back to its turn. */
-  const restore = () => {
+  const restore = (fromKeeper = false) => {
     if (jumping || isHiddenEl(scroller)) return;
     const el = scroller;
     if (!el) return;
     // User scroll that landed before its DOM `scroll` event ran owns the new position;
     // restoring the stale pre-scroll anchor in an intervening microtask would undo it.
-    if (!pinned() && intent() && el.scrollHeight === lastScrollHeight && el.clientHeight === lastClientHeight && Math.abs(el.scrollTop - lastTop) >= 0.5) {
+    // An explicit `settle()` from `scrollKeeper` (e.g. after `VirtualTurns` adjusted
+    // `scrollTop` on row remeasure) is layout, never an unhandled user scroll.
+    if (!fromKeeper && !pinned() && intent() && el.scrollHeight === lastScrollHeight && el.clientHeight === lastClientHeight && el.clientWidth === lastClientWidth && Math.abs(el.scrollTop - lastTop) >= 0.5) {
       remember();
       return;
     }
@@ -116,7 +119,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
   const settle = () => {
     if (!scroller || isHiddenEl(scroller)) return;
     if (pinned()) { if (held) reserve(0); if (!scroller.querySelector(".user.editing")) syncBottom(scroller); }
-    else restore();
+    else restore(true);
   };
   const scrollIfPinned = () => {
     if (!scroller || isHiddenEl(scroller) || selectingText) return;

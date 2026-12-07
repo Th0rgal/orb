@@ -12,7 +12,7 @@ import { assertFolderHasNoWork, didServerCascadeFolderTransfer, folderWorkError,
 import { FolderActivityIcon, folderActivity } from "./FolderActivity";
 import { createSidebarRequests } from "./sidebarRequests";
 import { folderLabel, setFolderLabel } from "./folderLabels";
-import { projectColor } from "./projectAppearance";
+import { projectCssColor } from "./projectAppearance";
 import { ProviderLogo } from "./ProviderLogo";
 import { ContextBadge } from "./ContextBadge";
 const ContextHistory = lazy(() => import("./ContextHistory").then(module => ({ default: module.ContextHistory })));
@@ -1462,7 +1462,6 @@ export function LiveProjectsSection(p: {
       if (title === target.title) return;
       void renameOptimistically("mission", target.missionId, title, target.title, () => renameMission(target.missionId, title))
         .then(() => {
-          stickHierarchy({ id: target.missionId, title, metadata_updated_at: new Date().toISOString() });
           p.onMissionRenamed?.(target.missionId, title);
           bumpProjects();
         }, swallow("projectFiles.renameMission", { mission: target.missionId }));
@@ -2655,13 +2654,13 @@ export function LiveProjectsSection(p: {
       setActionMenu({ x: e.clientX, y: e.clientY, slug: d.slug, path: d.path ?? "" });
     };
     if (d.kind === "archive-project") return <button class="row archive-project-row" aria-expanded={row.expanded} onClick={() => setArchiveExpanded(d.slug, !archiveExpanded[d.slug])} onContextMenu={e => openArchiveMenu(e, d.slug)}>
-      <span class="row-ico" style={{ color: projectColor(d.slug) ?? "var(--fg-3)" }}><Show when={row.expanded} fallback={<SidebarIcon.Folder />}><SidebarIcon.FolderOpen /></Show></span>
+      <span class="row-ico" style={{ color: projectCssColor(d.slug) ?? "var(--fg-3)" }}><Show when={row.expanded} fallback={<SidebarIcon.Folder />}><SidebarIcon.FolderOpen /></Show></span>
       <span class="row-label">{d.label}</span>
       <SidebarIcon.ChevronRight size={12} class={`history-chevron ${row.expanded ? "open" : ""}`} />
     </button>;
     if (d.kind === "project") return <div class={`row project ${isCurrentProject(d.slug) ? "contains-current" : ""}`} data-drop-project={d.slug} data-drop-folder={d.path ?? ""} onContextMenu={contextMenu}>
       <button type="button" class="row-main" aria-label={d.label} aria-expanded={row.expanded} onPointerEnter={() => warmIntent(d.slug)} onPointerLeave={cancelIntent} onFocus={() => warmIntent(d.slug)} onBlur={cancelIntent} onClick={e => { const entry = e.currentTarget.closest<HTMLElement>(".tree-entry"); if (entry?.dataset.toggled) { delete entry.dataset.toggled; return; } toggleProject(d.slug); }}>
-        <FolderActivityIcon expanded={row.expanded} color={projectColor(d.slug)} count={activity().get(d.slug)?.get(d.path ?? "") ?? 0} scheduled={scheduledActivity().get(d.slug)?.get(d.path ?? "") ?? 0} />
+        <FolderActivityIcon expanded={row.expanded} color={projectCssColor(d.slug)} count={activity().get(d.slug)?.get(d.path ?? "") ?? 0} scheduled={scheduledActivity().get(d.slug)?.get(d.path ?? "") ?? 0} />
         <span class="row-label">{d.label}</span>
         <Show when={!row.expanded && isCurrentProject(d.slug)}><span class="current-location-label">Open</span></Show>
       </button>
@@ -2676,7 +2675,7 @@ export function LiveProjectsSection(p: {
       const folderTip = rowTip.bind(rowDetail(d.label));
       return <div class={`row folder ${(cutFile()?.slug === d.slug && cutFile()?.path === d.path) || isItemCut(row.id) ? "mission-cut" : ""} ${rowDrag.isLifted(row.id) ? "drag-source" : ""} ${(selectionActive() && selectedTreeSet().has(row.id)) || movePicker()?.treeId === row.id ? "active" : ""}`} data-drop-project={d.slug} data-drop-folder={d.path ?? ""} onContextMenu={contextMenu}>
         <button type="button" class="row-main" aria-label={d.label} aria-expanded={row.expanded} {...folderTip} onPointerEnter={e => { if (rowDrag.phase() === 0) folderTip.onPointerEnter(e); warmIntent(d.slug, d.path!); }} onPointerLeave={() => { folderTip.onPointerLeave(); cancelIntent(); }} onFocus={e => { folderTip.onFocus(e); warmIntent(d.slug, d.path!); }} onBlur={() => { folderTip.onBlur(); cancelIntent(); }} onClick={e => { const entry = e.currentTarget.closest<HTMLElement>(".tree-entry"); if (entry?.dataset.toggled) { delete entry.dataset.toggled; return; } if (e.metaKey || e.ctrlKey || e.shiftKey) clickSelectableRow(e, row.id, () => toggleDir(d.slug, d.path!)); else { setSelectionAnchor(row.id); toggleDir(d.slug, d.path!); } }}>
-          <FolderActivityIcon expanded={row.expanded} color={projectColor(d.slug)} count={activity().get(d.slug)?.get(d.path ?? "") ?? 0} scheduled={scheduledActivity().get(d.slug)?.get(d.path ?? "") ?? 0} /><span class="row-label">{d.label}</span>
+          <FolderActivityIcon expanded={row.expanded} color={projectCssColor(d.slug)} count={activity().get(d.slug)?.get(d.path ?? "") ?? 0} scheduled={scheduledActivity().get(d.slug)?.get(d.path ?? "") ?? 0} /><span class="row-label">{d.label}</span>
         </button>
         <button class="row-action" aria-label={`Folder actions for ${d.label}`} title="Folder actions"
           onPointerDown={e => setActionFocus(e.pointerType !== "mouse")}

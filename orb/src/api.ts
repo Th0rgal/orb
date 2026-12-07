@@ -1066,7 +1066,7 @@ const isMissionRow = (row: unknown): row is Mission => !!row && typeof row === "
 /** Every mission Core answers with passes the hierarchy boundary: links are
  * remembered and restored where a response omits them (sidebar-hierarchy.md). */
 function stickMissionRows<T>(path: string, result: T): T {
-  if (!path.startsWith("/api/control/missions")) return result;
+  if (!path.startsWith("/api/control/missions") && !/^\/api\/projects\/[^/]+\/missions(?:$|\?)/.test(path)) return result;
   const observe = (row: Mission) => {
     observeCoreMissionTitle(row.id, row.title);
     return stickHierarchy(row);

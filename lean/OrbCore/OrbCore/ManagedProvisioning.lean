@@ -211,7 +211,11 @@ def preflightAvailability (mc : ManagedComputeStore) (fleet : ManagedFleetState)
   let .ok observed ← provider.availability spec
     | return .error "managed_provider_availability_unavailable"
   if !Orb.ManagedProviderAvailability.maySpawn permitted observed.status then
-    return .error (if observed.status == .saturated then "provider_at_capacity" else "managed_provider_availability_unavailable")
+    return .error (
+      if observed.status == .saturated then
+        if observed.reason == "accelerator_ineligible" then "colab_accelerator_ineligible"
+        else "provider_at_capacity"
+      else "managed_provider_availability_unavailable")
   return .ok ()
 
 /-- Shared create path. A failed provider call cannot manufacture a local ready

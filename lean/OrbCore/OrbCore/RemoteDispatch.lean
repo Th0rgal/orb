@@ -844,17 +844,66 @@ private def antigravityWindowExhaustedAt (w : JVal) (nowSec : UInt64) : Bool := 
   | some r => nowSec == 0 || r > nowSec
   | none => true
 
+/-- Quota pool family of an Antigravity model ID (`"gemini"`, `"claude"`, `"gpt"`, `"image"`).
+    When `model` is empty (`agy` invoked without `--model`), `agy` runs its default Gemini model. -/
+def antigravityModelQuotaPool (model : String) : String :=
+  let raw := model.trimAscii.toString.toLower
+  let m := if raw.startsWith "antigravity/" then (raw.drop 12).toString else raw
+  let has (sub : String) : Bool := (m.splitOn sub).length > 1
+  if m.isEmpty then "gemini"
+  else if has "claude" then "claude"
+  else if has "gpt" then "gpt"
+  else if has "image" then "image"
+  else if has "gemini" || has "carbon" || has "argon" || has "neon" || m.startsWith "agy-" then "gemini"
+  else ""
+
+/-- Whether an `antigravity_windows` / `sandboxed_gemini_windows` entry `w` meters `model`.
+    Unlabeled windows and account-wide `cli_quota_429` parks apply to every model; pool-labeled
+    windows (`"Gemini · 5h"`, `"Claude & GPT · Weekly"`, `"Image"`, `cli_quota_429:<pool>`) apply
+    only to models in that pool so an exhausted `Claude & GPT` weekly pool never blocks Gemini
+    turns (or vice versa). -/
+def antigravityWindowAppliesToModel (w : JVal) (model : String) : Bool :=
+  let lbl := ((w.fieldStr? "label").getD "").trimAscii.toString.toLower
+  if lbl.isEmpty || lbl == "cli_quota_429" then true
+  else
+    let pool := antigravityModelQuotaPool model
+    if pool.isEmpty then true
+    else
+      let has (sub : String) : Bool := (lbl.splitOn sub).length > 1
+      let winHasClaude := has "claude"
+      let winHasGpt := has "gpt"
+      let winHasImage := has "image"
+      let winHasGemini := has "gemini"
+      if winHasClaude || winHasGpt then
+        (winHasClaude && pool == "claude") || (winHasGpt && pool == "gpt")
+      else if winHasImage then
+        pool == "image"
+      else if winHasGemini then
+        if pool != "gemini" then false
+        else
+          let rawM := model.trimAscii.toString.toLower
+          let isFlash := (rawM.splitOn "neon").length > 1 || (rawM.splitOn "flash").length > 1
+          let isPro := (rawM.splitOn "carbon").length > 1 || (rawM.splitOn "argon").length > 1 ||
+            (rawM.splitOn "pro").length > 1 || rawM.startsWith "agy-"
+          if has "pro" && !has "flash" then !isFlash
+          else if has "flash" && !has "pro" then !isPro
+          else true
+      else true
+
 private def antigravityAccountExhaustedOrRejected?
     (store : CoreStore) (hub? : Option ProviderRuntimeHub)
-    (hp : HydratedProvider) (nowSec : UInt64) : IO Bool := do
+    (hp : HydratedProvider) (nowSec : UInt64) (model : String := "") : IO Bool := do
   if let .ok rows ← execParamQuery store.missionsDb
       "SELECT 1 FROM provider_auth_health WHERE account_key=?1 LIMIT 1;" #[hp.id] then
     if rows.size > 1 then return true
+  let winBlocks (w : JVal) : Bool :=
+    antigravityWindowAppliesToModel w model && antigravityWindowExhaustedAt w nowSec
   if let some hub := hub? then
     let entries ← hub.mu.atomically (do return (← get).usageEntries)
     if let some entry := entries.find? (fun e => e.providerId == hp.id) then
-      if entry.payload.fieldStr? "status" == some "needs_reauth" then return true
-      if ((entry.payload.fieldArr? "antigravity_windows").getD #[]).any (antigravityWindowExhaustedAt · nowSec) then
+      let st := entry.payload.fieldStr? "status"
+      if st == some "needs_reauth" || st == some "needs_verification" then return true
+      if ((entry.payload.fieldArr? "antigravity_windows").getD #[]).any winBlocks then
         return true
   if !hp.boundOauthFile.isEmpty then
     for dir in ← candidateCliProxyAuthDirs do
@@ -863,8 +912,8 @@ private def antigravityAccountExhaustedOrRejected?
         if let some raw ← (try some <$> IO.FS.readFile fp catch _ => pure none) then
           if let .ok jv := OrbBin.Json.parse raw then
             let fileExhausted := match jv.field? "sandboxed_gemini_windows" with
-              | some (.arr ws) => ws.any (antigravityWindowExhaustedAt · nowSec)
-              | some (.obj kvs) => kvs.any (fun (_, w) => antigravityWindowExhaustedAt w nowSec)
+              | some (.arr ws) => ws.any winBlocks
+              | some (.obj kvs) => kvs.any (fun (_, w) => winBlocks w)
               | _ => false
             if fileExhausted then
               return true
@@ -873,13 +922,19 @@ private def antigravityAccountExhaustedOrRejected?
 
 /-- Record a live Antigravity CLI `429 RESOURCE_EXHAUSTED` quota hit on the account that just ran,
     both in `ProviderRuntimeHub`'s in-memory usage cache and durably in the CLIProxyAPI auth file's
-    `sandboxed_gemini_windows`, so subsequent turns immediately rotate to another healthy account. -/
+    `sandboxed_gemini_windows`, so subsequent turns immediately rotate to another healthy account.
+    When `model` names a known quota pool (`gemini`, `claude`, `gpt`, `image`), only that pool is
+    parked (`cli_quota_429:<pool>`); when `model` is empty (account-wide verification / ToS ban or
+    unspecified), the whole account is parked (`cli_quota_429`). -/
 def recordAntigravityQuotaExhaustion
     (hub? : Option ProviderRuntimeHub)
     (accountId? oauthFile? : Option String)
-    (nowSec resetAt : UInt64) : IO Unit := do
+    (nowSec resetAt : UInt64)
+    (model : String := "") : IO Unit := do
+  let pool := if model.trimAscii.isEmpty then "" else antigravityModelQuotaPool model
+  let winLabel := if pool.isEmpty then "cli_quota_429" else s!"cli_quota_429:{pool}"
   let win : JVal := .obj #[
-    ("label", .str "cli_quota_429"),
+    ("label", .str winLabel),
     ("used_percent", .num "100.0"),
     ("reset_at", .num s!"{resetAt}")
   ]
@@ -892,7 +947,7 @@ def recordAntigravityQuotaExhaustion
         let nextPayload := match existing? with
           | some e =>
             let prevWins := (e.payload.fieldArr? "antigravity_windows").getD #[]
-            let kept := prevWins.filter (fun w => w.fieldStr? "label" != some "cli_quota_429")
+            let kept := prevWins.filter (fun w => w.fieldStr? "label" != some winLabel)
             e.payload.setField "antigravity_windows" (.arr (kept.push win))
           | none =>
             .obj #[("provider_id", .str aid), ("antigravity_windows", .arr #[win])]
@@ -910,11 +965,11 @@ def recordAntigravityQuotaExhaustion
             if let .ok jv := OrbBin.Json.parse raw then
               let nextWins : JVal := match jv.field? "sandboxed_gemini_windows" with
                 | some (.arr ws) =>
-                  let kept := ws.filter (fun w => w.fieldStr? "label" != some "cli_quota_429")
+                  let kept := ws.filter (fun w => w.fieldStr? "label" != some winLabel)
                   .arr (kept.push win)
                 | some (.obj kvs) =>
-                  let kept := kvs.filter (fun (k, _) => k != "cli_quota_429")
-                  .obj (kept.push ("cli_quota_429", win))
+                  let kept := kvs.filter (fun (k, _) => k != winLabel)
+                  .obj (kept.push (winLabel, win))
                 | _ => .arr #[win]
               let updated := jv.setField "sandboxed_gemini_windows" nextWins
               try IO.FS.writeFile fp (renderCompact updated) catch _ => pure ()
@@ -938,10 +993,10 @@ def antigravityVpnBlocked (store : CoreStore) (sup : RemoteJobSupervisor) (accou
   | .error e => return (OrbCore.AccountVpnPool.transientRetrySecs? e).isSome
   | .ok _ => return false
 
-/-- An Antigravity account is neither out of quota nor rejected now. -/
+/-- An Antigravity account is neither out of quota (for `model`) nor rejected now. -/
 def antigravityAccountUsable (store : CoreStore) (hub? : Option ProviderRuntimeHub) (hp : HydratedProvider)
-    (nowSec : UInt64) : IO Bool := do
-  return !(← antigravityAccountExhaustedOrRejected? store hub? hp nowSec)
+    (nowSec : UInt64) (model : String := "") : IO Bool := do
+  return !(← antigravityAccountExhaustedOrRejected? store hub? hp nowSec model)
 
 /-- The Antigravity account to run a turn on, among `candidates` (enabled and allowed, in priority
     order; only accounts with a login of their own count). The first one that is neither out of
@@ -952,10 +1007,10 @@ def antigravityAccountUsable (store : CoreStore) (hub? : Option ProviderRuntimeH
     caller still resolves the route and fails closed. The rule is `Orb.LaunchAdmission.chooseAccount`,
     which Core-host turns use too (`antigravityHostRoute`). -/
 def chooseAntigravityAccount? (store : CoreStore) (hub? : Option ProviderRuntimeHub) (nowSec : UInt64)
-    (candidates : Array HydratedProvider) (vpnBlocked : String → IO Bool) :
+    (candidates : Array HydratedProvider) (vpnBlocked : String → IO Bool) (model : String := "") :
     IO (Option HydratedProvider) :=
   Orb.LaunchAdmission.chooseAccount candidates (fun h => !h.boundOauthFile.isEmpty)
-    (fun hp => antigravityAccountUsable store hub? hp nowSec)
+    (fun hp => antigravityAccountUsable store hub? hp nowSec model)
     (fun hp => vpnBlocked hp.id)
 
 /-- Determine whether an admin-owned Antigravity CLI turn on `effNodeId` may run through
@@ -982,7 +1037,8 @@ def adminDirectAntigravityStaticTarget?
     (holderPresent : Bool) (staticNodes : Array StaticRemoteNode)
     (hub? : Option ProviderRuntimeHub := none) (nowSec : UInt64 := 0)
     (mc? : Option ManagedComputeStore := none) (allowVpn : Bool := false)
-    (vpnBlocked : String → IO Bool := fun _ => pure false) : IO (Option String) := do
+    (vpnBlocked : String → IO Bool := fun _ => pure false)
+    (model : String := "") : IO (Option String) := do
   unless !bootstrapAdminId.isEmpty && ownerUserId == bootstrapAdminId && bound?.isNone do
     return none
   if rollout.reserves effNodeId || holderPresent then
@@ -1025,7 +1081,7 @@ def adminDirectAntigravityStaticTarget?
     fun a => allAdminAg.find? (·.id == a.id)
   if activeAdminAg.isEmpty then
     return none
-  let chosen? ← chooseAntigravityAccount? store hub? nowSec activeAdminAg vpnBlocked
+  let chosen? ← chooseAntigravityAccount? store hub? nowSec activeAdminAg vpnBlocked model
   return some ((chosen?.map (·.boundOauthFile)).getD "")
 
 def prepareRemoteHarnessCommand
@@ -1307,6 +1363,7 @@ def prepareRemoteHarnessCommand
         adminDirectAntigravityStaticTarget? store coreWorkDir effNodeId spec.ownerUserId bootstrapAdminId bound? rollout holder?.isSome staticNodes sup.providerHub? nowSec mc?
           (allowVpn := sup.vpnPool?.isSome && sup.vpnMeshRelayUrl?.isSome)
           (vpnBlocked := antigravityVpnBlocked store sup)
+          (model := spec.modelOverride)
     -- A VPN-routed account runs from its own login slot and only through the account relay.
     let mut vpnSlot? : Option String := none
     if let some oauthFile := adminDirectOauth? then
@@ -1848,8 +1905,13 @@ def settleAntigravityQuotaFailover
   let some resetSecs := antigravityFailureParkSecs? errText | return none
   let banned := OrbBin.ClaudeControl.isAntigravityTosBan errText
   let needsVerification := !banned && OrbBin.ClaudeControl.isAntigravityVerificationError errText
+  let missionModel ← match ← execParamQuery store.missionsDb
+      "SELECT COALESCE(model_override,'') FROM missions WHERE id=?1 LIMIT 1;" #[missionId] with
+    | .ok rs => pure (((rs[1]?.bind (·[0]?)).getD "").trimAscii.toString)
+    | .error _ => pure ""
   let resetAt := nowSec + resetSecs
   recordAntigravityQuotaExhaustion hub? agyAcctId? agyOauthFile? nowSec resetAt
+    (model := if banned || needsVerification then "" else missionModel)
   let hydrated ← loadHydratedProviders store coreWorkDir
   let mut hasFallback := false
   for hp in hydrated do
@@ -1857,7 +1919,7 @@ def settleAntigravityQuotaFailover
       let sameFile := agyOauthFile?.any (fun f => !f.isEmpty && f == hp.boundOauthFile)
       let sameId := agyAcctId?.any (fun a => !a.isEmpty && a == hp.id)
       if !sameFile && !sameId then
-        if !(← antigravityAccountExhaustedOrRejected? store hub? hp nowSec) then
+        if !(← antigravityAccountExhaustedOrRejected? store hub? hp nowSec missionModel) then
           hasFallback := true
           break
   unless hasFallback do

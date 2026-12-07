@@ -13,6 +13,14 @@ export interface ColabAccountUsage {
   estimated_cents_30d: number;
 }
 
+export interface ColabAccountQuota {
+  ccu_milli: number;
+  plan_ccu_milli: number;
+  burn_milli_per_hour: number;
+  eligible_gpus: string[];
+  eligible_tpus: string[];
+}
+
 export interface ColabAccount {
   email: string;
   /** 1 = tried first. */
@@ -23,6 +31,7 @@ export interface ColabAccount {
   cooldown_secs: number;
   last_error: string;
   tier: string | null;
+  quota?: ColabAccountQuota | null;
   usage: ColabAccountUsage;
 }
 
@@ -33,15 +42,22 @@ export interface ColabAccountsResponse {
   supports_disable: boolean;
 }
 
-export type ColabAccountStatus = "ready" | "cooldown" | "needs_login" | "disabled" | "unavailable";
+export type ColabAccountStatus = "ready" | "exhausted" | "cooldown" | "needs_login" | "disabled" | "unavailable";
 
-type StatusFields = Pick<ColabAccount, "usable" | "needs_login" | "disabled" | "cooldown_secs">;
+type StatusFields = Pick<ColabAccount, "usable" | "needs_login" | "disabled" | "cooldown_secs"> & {
+  quota?: ColabAccountQuota | null;
+};
+
+/** Approximate TPU v5e-1 / v6e-1 burn rate in Google Colab (5.37 CCU / hour). */
+const TPU_BURN_MILLI_PER_HOUR = 5370;
 
 export function colabAccountStatus(a: StatusFields): ColabAccountStatus {
   if (a.disabled) return "disabled";
   if (a.needs_login) return "needs_login";
   if (a.cooldown_secs > 0) return "cooldown";
-  return a.usable ? "ready" : "unavailable";
+  if (!a.usable) return "unavailable";
+  if (a.quota && a.quota.ccu_milli <= 0) return "exhausted";
+  return "ready";
 }
 
 /** "2 h 5 min", "14 min", "<1 min". */
@@ -58,6 +74,7 @@ export function colabAccountStatusLabel(a: StatusFields): string {
     case "disabled": return "Disabled";
     case "needs_login": return "Sign in again";
     case "cooldown": return `Cooling down · ${cooldownLabel(a.cooldown_secs)}`;
+    case "exhausted": return "Out of compute units";
     case "ready": return "Ready";
     default: return "Unavailable";
   }
@@ -67,12 +84,56 @@ const TIERS: Record<string, string> = {
   SUBSCRIPTION_TIER_PRO_PLUS: "Colab Pro+",
   SUBSCRIPTION_TIER_PRO: "Colab Pro",
   SUBSCRIPTION_TIER_NONE: "Free",
-  // What Google returns for unpaid accounts (colab-api /v1/accelerators, 2 Dec 2026).
+  // What Google returns for unpaid or Pay-As-You-Go accounts (colab-api /v1/accelerators).
   SUBSCRIPTION_TIER_FREE: "Free",
 };
 
-export function colabTierLabel(tier: string | null | undefined): string | null {
-  return tier ? TIERS[tier] ?? null : null;
+export function colabTierLabel(tier: string | null | undefined, quota?: ColabAccountQuota | null): string | null {
+  if (!tier) return null;
+  if ((tier === "SUBSCRIPTION_TIER_FREE" || tier === "SUBSCRIPTION_TIER_NONE") && (quota?.ccu_milli ?? 0) > 0) {
+    return "Pay-As-You-Go";
+  }
+  return TIERS[tier] ?? null;
+}
+
+export function formatColabCcu(milli: number): string {
+  if (milli <= 0) return "0";
+  if (milli >= 100_000) return Math.round(milli / 1000).toLocaleString("en-US");
+  const tenths = Math.round(milli / 100) / 10;
+  return tenths.toFixed(1).replace(/\.0$/, "");
+}
+
+export function colabTpuHours(quota: ColabAccountQuota | null | undefined): number {
+  if (!quota || quota.ccu_milli <= 0 || quota.eligible_tpus.length === 0) return 0;
+  return Math.floor(quota.ccu_milli / TPU_BURN_MILLI_PER_HOUR);
+}
+
+export function colabQuotaUsedPct(quota: ColabAccountQuota | null | undefined): number | null {
+  if (!quota) return null;
+  if (quota.ccu_milli <= 0 || quota.plan_ccu_milli <= 0) return 100;
+  const used = Math.max(0, quota.plan_ccu_milli - quota.ccu_milli);
+  return Math.max(0, Math.min(100, Math.round((used * 100) / quota.plan_ccu_milli)));
+}
+
+export function colabQuotaSummary(quota: ColabAccountQuota | null | undefined): string | null {
+  if (!quota) return null;
+  if (quota.ccu_milli <= 0) return "0 CCU left · Free T4/CPU only";
+  const left = formatColabCcu(quota.ccu_milli);
+  const base = quota.plan_ccu_milli > 0 && quota.ccu_milli < quota.plan_ccu_milli
+    ? `${left} / ${formatColabCcu(quota.plan_ccu_milli)} CCU left`
+    : `${left} CCU left`;
+  const tpuH = colabTpuHours(quota);
+  const parts = [base];
+  if (tpuH > 0) parts.push(`≈${tpuH} h TPU`);
+  if (quota.burn_milli_per_hour > 0) parts.push(`${formatColabCcu(quota.burn_milli_per_hour)} CCU/h active`);
+  return parts.join(" · ");
+}
+
+export function colabEligibleHardwareLine(quota: ColabAccountQuota | null | undefined): string | null {
+  if (!quota) return null;
+  const tpus = quota.eligible_tpus.map(t => `TPU ${t.toLowerCase().replace(/^v(\d+e?)(\d+)$/, "v$1-$2")}`);
+  const all = [...quota.eligible_gpus, ...tpus];
+  return all.length > 0 ? `Eligible: ${all.join(" · ")}` : null;
 }
 
 export function colabUsageLine(u: ColabAccountUsage): string {

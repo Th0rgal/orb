@@ -8200,7 +8200,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
               discard <| IO.asTask do
                 discard <| postCoreJson stPost epRaw.trimAscii.toString tokRaw.trimAscii.toString
                   s!"/api/control/missions/{targetMissionId}/antigravity-outcome"
-                  (.obj #[("account_id", .str acctId), ("error", .str err)])
+                  (.obj #[("account_id", .str acctId), ("model", .str model), ("error", .str err)])
           let (stFin, bindChangedFin) ← stRef.modifyGet fun (s : LocaldState) =>
             let nextOrigins := s.localOrigins.map fun row =>
               if row.id == targetMissionId then
@@ -8267,6 +8267,14 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
               tokRaw.trimAscii.toString runReceiptId nextGen "failed"
           if cmd == "local_origin_launch" then
             failCoreAccountsOrigin stRef targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString e
+          else
+            let (stRoll, changedRoll) ← stRef.modifyGet fun s =>
+              let hit := s.localOrigins.any (fun r => r.id == targetMissionId)
+              let rows := s.localOrigins.map fun r =>
+                if r.id == targetMissionId then { r with localRunActive := false, status := "awaiting_user", statusMessage := some e } else r
+              let s' := if hit then ({ s with localOrigins := rows }).enqueueNamedEvent "orb-local-origins-changed" (.obj #[("id", .str targetMissionId)]) else s
+              ((s', hit), s')
+            if changedRoll then persistOriginsSnapshot stRoll
           return .error e
       let turnModel? := if onCoreAccounts then proxySetup.model else (if model.isEmpty then none else some model)
       match ← OrbBin.ClaudeControl.startHarnessTurn
