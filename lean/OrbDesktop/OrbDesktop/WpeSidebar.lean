@@ -408,14 +408,22 @@ def isMissionRowArchived (m : Model) (ri : Nat) : Bool :=
     let stLower := row.status.toLower
     inArchive || stLower == "archived" || stLower == "acknowledged"
 
-/-- Build the nested `Move to ▸` submenu for a single mission or multi-selected missions. -/
+/-- Build the cascading `Move to ▸` submenu for a single mission or multi-selected missions:
+    projects with folders cascade into a per-project submenu (`<Project> (root)` + folders),
+    while folderless projects move directly to the project root. -/
 def buildMoveSubmenu (m : Model) (targetOrJoined : String) (curLoc : Option (String × String) := none) :
     Array ContextMenuItem := Id.run do
   let moveJs (dst : String) : String :=
     s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__(\"move\",{lit targetOrJoined},{lit dst});'ok'"
   let pickerJs : String :=
     s!"window.__ORB_NATIVE_MISSION_ACTION__&&window.__ORB_NATIVE_MISSION_ACTION__(\"move-picker\",{lit targetOrJoined},\"\");'ok'"
+  let (curProj, curFolder) := curLoc.getD ("", "")
   let mut sub : Array ContextMenuItem := #[]
+  let mut count : Nat := 0
+  if !curProj.isEmpty && !curFolder.isEmpty then
+    sub := sub.push { label := "Move to project root", js := moveJs curProj }
+    sub := sub.push { label := "", isSeparator := true }
+    count := count + 1
   for r in m.rowMeta do
     if r.kind == "project" then
       let slug :=
@@ -423,19 +431,30 @@ def buildMoveSubmenu (m : Model) (targetOrJoined : String) (curLoc : Option (Str
         else if r.rid.startsWith "proj:" then (r.rid.drop 5).toString
         else r.rid
       if !slug.isEmpty then
-        let name := if r.title.isEmpty then slug else r.title
+        let label := if r.title.isEmpty then slug else r.title
         let mut folders := r.folders
         let pfx := s!"folder:{slug}:"
         for fr in m.rowMeta do
           if fr.kind == "folder" && fr.rid.startsWith pfx then
             let fp := (fr.rid.drop pfx.length).toString
             if !fp.isEmpty && !folders.contains fp then folders := folders.push fp
-        if curLoc != some (slug, "") then
-          sub := sub.push { label := s!"Move to {name}", js := moveJs slug }
-        for fp in folders do
-          if curLoc != some (slug, fp) then
-            sub := sub.push { label := s!"  {fp}", js := moveJs s!"{slug}:{fp}" }
-  if !sub.isEmpty then
+        if !folders.isEmpty then
+          let mut psub : Array ContextMenuItem := #[]
+          let canMoveRoot := slug != curProj || !curFolder.isEmpty
+          if canMoveRoot then
+            psub := psub.push { label := s!"{label} (root)", js := moveJs slug }
+          let movableFolders := folders.filter (fun fp => !fp.isEmpty && !(slug == curProj && fp == curFolder))
+          if canMoveRoot && !movableFolders.isEmpty then
+            psub := psub.push { label := "", isSeparator := true }
+          for fp in movableFolders do
+            psub := psub.push { label := fp, js := moveJs s!"{slug}:{fp}" }
+          if !psub.isEmpty then
+            sub := sub.push { label := label, submenu := psub }
+            count := count + 1
+        else if slug != curProj || !curFolder.isEmpty then
+          sub := sub.push { label := label, js := moveJs slug }
+          count := count + 1
+  if count > 0 then
     sub := sub.push { label := "", isSeparator := true }
   sub := sub.push { label := "Move to folder…", js := pickerJs }
   return sub
@@ -587,9 +606,27 @@ def selfTest : IO Unit := do
   let mMenu := contextMenuFor m 1003
   check (mMenu.any (fun it => it.label == "Rename" && it.inlineRename.isSome) &&
          mMenu.any (fun it => it.label == "Move to" && !it.submenu.isEmpty &&
-           it.submenu.any (·.label == "Move to Orb") && it.submenu.any (·.label == "Move to folder…")) &&
+           it.submenu.any (·.label == "Orb") && it.submenu.any (·.label == "Move to folder…")) &&
          mMenu.any (·.label == "Delete") && mMenu.any (·.label == "Archive") && !mMenu.any (·.label == "Paste"))
     "mission right-click context menu with inline Rename and Move to submenu"
+  let cascadeJson := "{\"rows\":[" ++
+    "{\"row_id\":\"proj:refinery\",\"kind\":\"project\",\"title\":\"Refinery\",\"target\":\"project:refinery\",\"folders\":[\"lean-stack\",\"orb\"]}," ++
+    "{\"row_id\":\"proj:tests\",\"kind\":\"project\",\"title\":\"Tests\",\"target\":\"project:tests\"}]," ++
+    "\"scope\":\"s-cascade\"}"
+  let .ok cascadeRes := Json.parse cascadeJson | throw (IO.userError "wpe sidebar: cascade JSON")
+  let mc := applyRows {} cascadeRes
+  let subAtRoot := buildMoveSubmenu mc "m:1" (some ("refinery", ""))
+  check (subAtRoot.any (fun it => it.label == "Refinery" &&
+           it.submenu.map (·.label) == #["lean-stack", "orb"]) &&
+         subAtRoot.any (fun it => it.label == "Tests" && it.submenu.isEmpty))
+    "cascading Move to menu keeps Refinery submenu even when mission is at Refinery root"
+  let subInFolder := buildMoveSubmenu mc "m:1" (some ("refinery", "orb"))
+  check (subInFolder[0]?.map (·.label) == some "Move to project root" &&
+         subInFolder.any (fun it => it.label == "Refinery" &&
+           it.submenu.any (·.label == "Refinery (root)") &&
+           it.submenu.any (·.label == "lean-stack") &&
+           !it.submenu.any (·.label == "orb")))
+    "cascading Move to menu offers project root and omits current folder"
   let pMenu := contextMenuFor m 1002
   check (pMenu.any (·.label == "New agent") && pMenu.any (·.label == "New folder") &&
          pMenu.any (fun it => it.label == "Rename" && it.inlineRename.isSome) &&
