@@ -949,14 +949,26 @@ def runWindow {σ : Type} (rt0 : RuntimeState σ)
         let animWaitMs : IO UInt64 := do
           let rem := period - (← IO.monoMsNow) % period
           return (if rem == 0 then period else rem).toUInt64
+        let repeatWaitMs : Option UInt64 ← match rt.wayland.repeatKey with
+          | some rk =>
+            if rt.wayland.repeatRate > 0 && rt.windowFocused then
+              let now ← IO.monoMsNow
+              pure (some (if now ≥ rk.nextMs then 0 else (rk.nextMs - now).toUInt64))
+            else pure none
+          | none => pure none
+        let waitCapped (baseMs : UInt64) : IO Unit :=
+          match repeatWaitMs with
+          | some 0 => pure ()
+          | some rw => timedWait (min baseMs rw)
+          | none => timedWait baseMs
         -- A deferred frame resumes on `wl_callback.done`, so an animation needs no timer here:
         -- an occluded window (no frame callbacks) must not wake 60 times a second.
         -- Pending input (`workPending`, drained in one `pollFrame` turn) must be forwarded
         -- immediately rather than stalled behind the next vblank `wl_callback.done`.
-        if workPending rt.app then pure ()
-        else if deferredByFrameCb then timedWait 0xffffffff
-        else if animationVisible rt then timedWait (← animWaitMs)
-        else if hasProducer rt.app then timedWait 0xffffffff else Wayland.waitEvents rt.wayland
+        if workPending rt.app || repeatWaitMs == some 0 then pure ()
+        else if deferredByFrameCb then waitCapped 0xffffffff
+        else if animationVisible rt then waitCapped (← animWaitMs)
+        else if hasProducer rt.app || repeatWaitMs.isSome then waitCapped 0xffffffff else Wayland.waitEvents rt.wayland
   return rt
 
 /-- Cleanly release font and Vulkan scratch resources owned by `RuntimeState`. -/

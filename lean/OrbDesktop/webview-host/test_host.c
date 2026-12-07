@@ -422,6 +422,42 @@ int main(int argc, char **argv) {
     free(r);
     check(brake_y1 <= brake_y0, "opposite-direction finger scroll brakes forward coast immediately");
 
+    /* Moving fingers back onto the touchpad (ORB_WV_IN_MOVE) while coasting brakes inertia immediately. */
+    input(h, ORB_WV_IN_SCROLL, 0, 0, wheel_stop);
+    r = lean_ui_wvh_eval(h, "window.scrollTo(0, 1000); 'ok'", 2000, &ok, on_msg, NULL);
+    free(r);
+    input(h, ORB_WV_IN_MOVE, 80, 60, 0);
+    for (int i = 0; i < 4; i++) {
+        input(h, ORB_WV_IN_SCROLL, 0, 20 * 64, subpx_finger);
+        for (double end = now_s() + 0.016; now_s() < end;) lean_ui_wvh_pump(h, 4, on_msg, NULL), take_any(h);
+    }
+    input(h, ORB_WV_IN_SCROLL, 0, 0, subpx_stop);
+    for (double end = now_s() + 0.040; now_s() < end;) lean_ui_wvh_pump(h, 10, on_msg, NULL), take_any(h);
+    input(h, ORB_WV_IN_MOVE, 88, 66, 0);
+    r = lean_ui_wvh_eval(h, "String(Math.round(scrollY))", 2000, &ok, on_msg, NULL);
+    int move_brake_y0 = r ? atoi(r) : 0;
+    free(r);
+    for (double end = now_s() + 0.30; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "String(Math.round(scrollY))", 2000, &ok, on_msg, NULL);
+    int move_brake_y1 = r ? atoi(r) : 0;
+    free(r);
+    check(move_brake_y1 <= move_brake_y0, "moving fingers on touchpad during coast brakes inertia immediately");
+
+    /* Held BackSpace (0xff08) and Delete (0xffff) key-repeat deletes multiple characters continuously. */
+    r = lean_ui_wvh_eval(h,
+        "(() => { document.body.innerHTML = '<input id=\"rep\" value=\"abcdef\" style=\"position:fixed;left:10px;top:10px\">';"
+        "const rEl = document.getElementById('rep'); rEl.focus(); rEl.setSelectionRange(3, 3); return 'ok'; })()",
+        2000, &ok, on_msg, NULL);
+    free(r);
+    for (int i = 0; i < 2; i++) input(h, ORB_WV_IN_KEY, 0xff08, 1, ORB_WV_KEY_KEYSYM);
+    input(h, ORB_WV_IN_KEY, 0xff08, 0, ORB_WV_KEY_KEYSYM);
+    for (int i = 0; i < 2; i++) input(h, ORB_WV_IN_KEY, 0xffff, 1, ORB_WV_KEY_KEYSYM);
+    input(h, ORB_WV_IN_KEY, 0xffff, 0, ORB_WV_KEY_KEYSYM);
+    for (double end = now_s() + 0.20; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "document.getElementById('rep').value", 2000, &ok, on_msg, NULL);
+    check(r && !strcmp(r, "af"), "repeated BackSpace and Delete KEY_DOWN events delete continuously");
+    free(r);
+
     /* Page zoom: Ctrl+= (+0.1 twice -> 1.2x), Ctrl+- (-0.1 -> 1.1x), Ctrl+0 (reset -> 1.0x). */
     r = lean_ui_wvh_eval(h, "String(Math.round(window.innerWidth))", 2000, &ok, on_msg, NULL);
     int iw0 = r ? atoi(r) : 0;

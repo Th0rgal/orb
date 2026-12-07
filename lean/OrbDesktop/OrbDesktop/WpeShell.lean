@@ -973,7 +973,10 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     match ev with
     | .pointerMove x y =>
       let (dx, dy) := (subToDevice sc x, subToDevice sc y)
-      app := { app with pointer := (dx, dy) }
+      if app.sbCoasting && (dx, dy) != app.pointer then
+        app := { app with pointer := (dx, dy), sbCoasting := false, sbVel := 0.0, sbPrevVel := 0.0, sbPrevMs := 0 }
+      else
+        app := { app with pointer := (dx, dy) }
       if app.resizingSidebar then
         let lx : Int := dx * 120 / max 1 (sc : Int)
         let clamped : Nat := (max (sidebarMinW : Int) (min (sidebarMaxW : Int) lx)).toNat
@@ -1043,13 +1046,13 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         let mut prevVel := app.sbPrevVel
         let mut prevMs := app.sbPrevMs
         if app.sbCoasting then
-          if isFingerScroll && !(app.sbVel * dyPx < 0.0 && Float.abs dyPx > 0.5) then
+          if isFingerScroll && !(app.sbVel * dyPx < 0.0) then
             prevVel := app.sbVel
             prevMs := nowMs
           else
             prevVel := 0.0
             prevMs := 0
-        else if isFingerScroll && prevMs > 0 && prevVel * dyPx < 0.0 && Float.abs dyPx > 0.5 then
+        else if isFingerScroll && prevMs > 0 && prevVel * dyPx < 0.0 then
           prevVel := 0.0
           prevMs := 0
         let nextVel : Float :=
@@ -1074,7 +1077,8 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         let nowMs ← IO.monoMsNow
         let fresh := app.sbLastMs > 0 && nowMs - app.sbLastMs <= 60
         let mut vel := accelerateFlickVel app.sbVel
-        if app.sbPrevMs > 0 && nowMs - app.sbPrevMs <= 220 && app.sbPrevVel * vel > 0.0 && Float.abs app.sbPrevVel > 0.35 then
+        if app.sbPrevMs > 0 && nowMs - app.sbPrevMs <= 220 && app.sbPrevVel * vel > 0.0 &&
+           Float.abs app.sbPrevVel > 0.35 && Float.abs vel >= 0.55 then
           vel := max (-24.0) (min 24.0 (vel + 0.75 * app.sbPrevVel))
         if finger && fresh && Float.abs vel >= 0.06 then
           app := { app with sbCoasting := true, sbVel := vel, sbPrevVel := 0.0, sbPrevMs := 0, sbLastMs := nowMs }
@@ -1618,5 +1622,24 @@ def selfTest : IO Unit := do
          (sidebarPlusTooltipFor mTip (some 1001)).isNone &&
          (sidebarPlusTooltipFor mTip (some 1002)).isNone do
     throw (IO.userError "WpeShell: sidebarPlusTooltipFor mismatch")
+  -- Wayland `wl_keyboard.repeat_info` + `stepKeyRepeat` (continuous Delete/BackSpace) + touchpad hold brake.
+  let (wc0, _) ← Wayland.stepWireEvent {} { proxy := 1, tag := Wayland.tagKeyboard, opcode := 5, args := #[.int 25, .int 400] }
+  unless wc0.repeatRate == 25 && wc0.repeatDelay == 400 do
+    throw (IO.userError "WpeShell: wl_keyboard.repeat_info parse mismatch")
+  let wc1 := { wc0 with repeatKey := some { key := 111, keysym := 0xffff, mods := 0, utf8 := "", nextMs := 1400 } }
+  let (_, evEarly) := Wayland.stepKeyRepeat wc1 1399
+  let (wc2, evRep1) := Wayland.stepKeyRepeat wc1 1400
+  let (wc3, evRep2) := Wayland.stepKeyRepeat wc2 1440
+  let repOk := match evRep1.toList, evRep2.toList with
+    | [.key 0xffff 0 .repeated], [.key 0xffff 0 .repeated] => true
+    | _, _ => false
+  unless evEarly.isEmpty && repOk && wc3.repeatKey.map (·.nextMs) == some 1480 do
+    throw (IO.userError "WpeShell: stepKeyRepeat Delete repeat schedule mismatch")
+  let (wcRel, _) ← Wayland.stepWireEvent wc3 { proxy := 1, tag := Wayland.tagKeyboard, opcode := 3, args := #[.uint 1, .uint 1500, .uint 111, .uint 0] }
+  unless wcRel.repeatKey.isNone do
+    throw (IO.userError "WpeShell: key release did not cancel repeatKey")
+  let (_, evHold) := (← Wayland.stepWireEvent wc0 { proxy := 2, tag := Wayland.tagPointerHold, opcode := 0, args := #[] })
+  unless (match evHold.toList with | [.scrollStop false] => true | _ => false) do
+    throw (IO.userError "WpeShell: zwp_pointer_gesture_hold_v1.begin did not emit non-finger scrollStop brake")
 
 end OrbDesktop.WpeShell
