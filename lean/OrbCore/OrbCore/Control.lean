@@ -4572,9 +4572,9 @@ private def handleLocalWakeupsList (st : CoreAppState) (caller : CallerPrincipal
       let isIdle := mStatus == "awaiting_user" || mStatus == "completed" || mStatus == "interrupted"
       let mut triggerDue : Bool := decide (dueEp ≤ nowEpochSec)
       if !triggerDue && !jobId.isEmpty then
-        if trigKind == "child_mission_terminal" then
+        if trigKind == "child_mission_terminal" || trigKind == "child_mission" then
           if let .ok chRes ← execParamQuery st.store.missionsDb
-              "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','interrupted','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
+              ("SELECT 1 FROM (SELECT ?1 AS job_id) c WHERE " ++ settledChildContinuationSql "c" ++ " LIMIT 1;") #[jobId] then
             if chRes.size > 1 then triggerDue := true
         else if trigKind == "durable_job_terminal" || trigKind == "job" then
           if let .ok jr1 ← execParamQuery st.store.missionsDb
@@ -4642,12 +4642,12 @@ private def handleLocalWakeupClaim (st : CoreAppState) (caller : CallerPrincipal
     if placement != "client" then
       return mkJson 409 "{\"error\":\"not_client_mission\"}"
     let nowIso := formatEpochIso8601Utc nowEpochSec
-    let isEventTrig := trigKind == "child_mission_terminal" || trigKind == "durable_job_terminal" || trigKind == "job"
+    let isEventTrig := trigKind == "child_mission_terminal" || trigKind == "child_mission" || trigKind == "durable_job_terminal" || trigKind == "job"
     let mut isDue : Bool := decide (dueEp ≤ nowEpochSec)
     if !isDue && isEventTrig && !jobId.isEmpty then
-      if trigKind == "child_mission_terminal" then
+      if trigKind == "child_mission_terminal" || trigKind == "child_mission" then
         if let .ok chRes ← execParamQuery st.store.missionsDb
-            "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','interrupted','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
+            ("SELECT 1 FROM (SELECT ?1 AS job_id) c WHERE " ++ settledChildContinuationSql "c" ++ " LIMIT 1;") #[jobId] then
           if chRes.size > 1 then isDue := true
       else
         if let .ok jr1 ← execParamQuery st.store.missionsDb

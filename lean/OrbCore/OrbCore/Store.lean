@@ -2370,12 +2370,54 @@ def renderContinuationNextAtJson (triggerKind : String) (dueEpoch : UInt64) : St
 def renderContinuationApiTrigger (triggerKind : String) : String :=
   if triggerKind == "durable_job_terminal" then "job" else if triggerKind == "child_mission_terminal" then "child_mission" else triggerKind
 
+/-- Owner statuses whose armed (`phase=1`) continuations can never fire again: the mission
+    was acknowledged, archived, cancelled or failed. `completed` is not listed because a
+    completed turn may still await a scheduled wake-up; only `remote_goal_complete` is final. -/
+def deadContinuationOwnerStatusesSql : String :=
+  "'acknowledged','archived','cancelled','canceled','failed','not_feasible','error','errored','timed_out','stopped'"
+
+/-- `true` when `status` is one of `deadContinuationOwnerStatusesSql` (single source of truth). -/
+def isDeadContinuationOwnerStatus (status : String) : Bool :=
+  let s := status.trimAscii.toString
+  !s.isEmpty && (deadContinuationOwnerStatusesSql.splitOn ",").any (· == s!"'{s}'")
+
+/-- Retire the armed (`phase=1`) continuations of a mission whose owner can never resume
+    (decision prompts keep their own lifecycle). Runs inside the caller's transaction. -/
+def retireOwnerTerminalContinuationsUnlocked
+    (st : CoreStore) (missionId updatedAt : String) : IO (Except String Unit) := do
+  let r ← execParamQueryUnlocked st.missionsDb
+    ("UPDATE mission_continuations SET phase=4, error='owner_terminal', updated_at=?2 " ++
+     "WHERE mission_id=?1 AND phase=1 AND trigger_kind<>'decision_pending';")
+    #[missionId, updatedAt]
+  return r.map (fun _ => ())
+
+/-- Target statuses that settle a `child_mission_terminal` continuation: the watched child
+    ended its turn (`awaiting_user`, `interrupted`, `completed`) or is dead. -/
+def settledChildContinuationTargetStatusesSql : String :=
+  "'awaiting_user','interrupted','completed','succeeded'," ++ deadContinuationOwnerStatusesSql
+
+/-- SQL predicate: the child watched by the `child_mission_terminal` continuation at `alias`
+    has settled (ended its turn or is dead) or no longer exists. -/
+def settledChildContinuationSql (alias : String) : String :=
+  "(EXISTS(SELECT 1 FROM missions ch WHERE ch.id=" ++ alias ++ ".job_id AND COALESCE(ch.status,'') IN (" ++
+  settledChildContinuationTargetStatusesSql ++ ")) OR (COALESCE(" ++ alias ++ ".job_id,'')<>'' AND " ++
+  "NOT EXISTS(SELECT 1 FROM missions ch WHERE ch.id=" ++ alias ++ ".job_id)))"
+
 /-- Direct children executing, queued, waiting for background work, or holding an armed
-    continuation, independent of the list response's filters and pagination. Uses parent alias `m`. -/
+    continuation that can still fire, independent of the list response's filters and
+    pagination. A continuation does not keep a terminal/archived child live, and a
+    `child_mission_terminal` continuation only counts while its target child is unsettled.
+    Uses parent alias `m`. -/
 def liveChildrenCountSql : String :=
   "(SELECT COUNT(*) FROM missions child WHERE child.parent_mission_id=m.id AND (" ++
   "child.status IN ('active','running','starting','resuming','working','in_progress','processing','streaming','pending','queued','waiting_background') " ++
-  "OR EXISTS (SELECT 1 FROM mission_continuations cc WHERE cc.mission_id=child.id AND cc.phase=1)))"
+  "OR (COALESCE(child.status,'') NOT IN (" ++ deadContinuationOwnerStatusesSql ++ ") " ++
+  "AND NOT (child.status='completed' AND COALESCE(child.terminal_reason,'')='remote_goal_complete') " ++
+  "AND EXISTS (SELECT 1 FROM mission_continuations cc WHERE cc.mission_id=child.id AND cc.phase=1 " ++
+  "AND COALESCE(cc.run_generation,1)=COALESCE(child.run_generation,1) " ++
+  "AND (cc.trigger_kind NOT IN ('child_mission_terminal','child_mission') " ++
+  "OR (COALESCE(cc.job_id,'')<>'' AND EXISTS (SELECT 1 FROM missions target WHERE target.id=cc.job_id " ++
+  "AND COALESCE(target.status,'') NOT IN (" ++ settledChildContinuationTargetStatusesSql ++ "))))))))"
 
 /-- Ordered autonomous choices for the mission at alias `m`. Resolved rows retain
     their resolution through claim, retry, and completion. -/
@@ -3715,7 +3757,11 @@ def setMissionStatusFromClientCascade
            "AND instr(COALESCE(s.tags,''), '\"fork-of:' || missions.id || '\"')>0) " ++
            "THEN '' ELSE superseded_by_mission_id END WHERE id=?1;")
           #[missionId, nextStatus, updatedAt]
-        return upd.map (fun _ => #[missionId])
+        if let .error e := upd then return .error e
+        if isDeadContinuationOwnerStatus nextStatus then
+          if let .error e ← retireOwnerTerminalContinuationsUnlocked st missionId updatedAt then
+            return .error e
+        return .ok #[missionId]
     else
       let transfer := !successorId.isEmpty
       if transfer then
@@ -3762,6 +3808,10 @@ def setMissionStatusFromClientCascade
             "UPDATE missions SET status='acknowledged',state_revision=state_revision+1,run_generation=run_generation+1,updated_at=?2 WHERE id=?1;"
             #[id, updatedAt]
           if let .error e := upd then return .error e
+          -- After `adoptTransferSuccessorUnlocked` moved the wake-ups worth keeping, the
+          -- archived missions' remaining armed continuations can never fire.
+          if let .error e ← retireOwnerTerminalContinuationsUnlocked st id updatedAt then
+            return .error e
         return .ok toArchive
 
 /-- Apply a status chosen by a client (archive, reopen, mark finished) to a mission that is not running.

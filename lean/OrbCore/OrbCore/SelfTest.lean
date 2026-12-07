@@ -296,6 +296,73 @@ def runSuite (emitLogPath? : Option String) : IO UInt32 := do
   let .ok _ ← execParamQuery store.missionsDb
       "DELETE FROM missions WHERE id LIKE 'count-%';" #[]
     | do closeCoreStore store; return 1
+  -- An idle child waiting on its own child keeps the parent live only while that target is unsettled.
+  let liveCountOf (id : String) : IO (Option Nat) := do
+    let .ok (some body) ← missionDetailJson store id | return none
+    let .ok j := OrbBin.Json.parse body | return none
+    return j.fieldNat? "live_children_count"
+  let .ok () ← upsertMission store { m1 with id := "lcc-child", status := "awaiting_user", parentMissionId := "m-alpha" }
+    | do closeCoreStore store; return 1
+  let .ok () ← upsertMission store { m1 with id := "lcc-grandchild", status := "active", parentMissionId := "lcc-child" }
+    | do closeCoreStore store; return 1
+  let .ok _ ← execParamQuery store.missionsDb
+      ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,trigger_kind,request_id,job_id) VALUES " ++
+       "('lcc-wake','lcc-child',1,1,'child_mission_terminal','lcc-wake','lcc-grandchild');") #[]
+    | do closeCoreStore store; return 1
+  if (← liveCountOf "m-alpha") != some 1 then
+    closeCoreStore store
+    IO.eprintln "[orb-core-test] FAIL: child waiting on an active grandchild must count as live"
+    return 1
+  for target in #["completed", "acknowledged", "cancelled", "failed", "archived", "deleted"] do
+    if target == "deleted" then
+      let .ok _ ← execParamQuery store.missionsDb "DELETE FROM missions WHERE id='lcc-grandchild';" #[]
+        | do closeCoreStore store; return 1
+    else
+      let .ok _ ← execParamQuery store.missionsDb "UPDATE missions SET status=?1 WHERE id='lcc-grandchild';" #[target]
+        | do closeCoreStore store; return 1
+    if (← liveCountOf "m-alpha") != some 0 then
+      closeCoreStore store
+      IO.eprintln s!"[orb-core-test] FAIL: child waiting on a {target} grandchild must not count as live"
+      return 1
+  -- A terminal or archived child holding an armed wake-up is not live.
+  let .ok _ ← execParamQuery store.missionsDb
+      "UPDATE mission_continuations SET trigger_kind='time',job_id='',due_epoch=9999999999 WHERE id='lcc-wake';" #[]
+    | do closeCoreStore store; return 1
+  if (← liveCountOf "m-alpha") != some 1 then
+    closeCoreStore store
+    IO.eprintln "[orb-core-test] FAIL: idle child with an armed time wake-up must count as live"
+    return 1
+  for dead in #["acknowledged", "archived", "cancelled", "failed"] do
+    let .ok _ ← execParamQuery store.missionsDb "UPDATE missions SET status=?1 WHERE id='lcc-child';" #[dead]
+      | do closeCoreStore store; return 1
+    if (← liveCountOf "m-alpha") != some 0 then
+      closeCoreStore store
+      IO.eprintln s!"[orb-core-test] FAIL: {dead} child with an armed wake-up must not count as live"
+      return 1
+  let .ok _ ← execParamQuery store.missionsDb
+      "UPDATE missions SET status='completed',terminal_reason='remote_goal_complete' WHERE id='lcc-child';" #[]
+    | do closeCoreStore store; return 1
+  if (← liveCountOf "m-alpha") != some 0 then
+    closeCoreStore store
+    IO.eprintln "[orb-core-test] FAIL: completed remote goal child must not count as live"
+    return 1
+  -- Archiving through the client cascade retires the archived mission's armed wake-up.
+  let .ok _ ← execParamQuery store.missionsDb
+      "UPDATE missions SET status='awaiting_user',terminal_reason=NULL WHERE id='lcc-child';" #[]
+    | do closeCoreStore store; return 1
+  let .ok _ ← setMissionStatusFromClientCascade store "lcc-child" "acknowledged" "2026-11-06T00:02:00Z"
+    | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: archive cascade rejected"; return 1
+  let .ok wakeRows ← execParamQuery store.missionsDb
+      "SELECT phase||':'||error FROM mission_continuations WHERE id='lcc-wake';" #[]
+    | do closeCoreStore store; return 1
+  if (wakeRows[1]?.bind (·[0]?)) != some "4:owner_terminal" || (← liveCountOf "m-alpha") != some 0 then
+    closeCoreStore store
+    IO.eprintln "[orb-core-test] FAIL: archive cascade must retire the archived mission's armed wake-up"
+    return 1
+  let .ok _ ← execParamQuery store.missionsDb "DELETE FROM mission_continuations WHERE id LIKE 'lcc-%';" #[]
+    | do closeCoreStore store; return 1
+  let .ok _ ← execParamQuery store.missionsDb "DELETE FROM missions WHERE id LIKE 'lcc-%';" #[]
+    | do closeCoreStore store; return 1
   -- The page contains two siblings. Their shared ancestor is outside the page
   -- and the next private link must hide even an independently owned ancestor.
   for (id, parent, owner, updated) in #[
