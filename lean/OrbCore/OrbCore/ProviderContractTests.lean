@@ -2045,6 +2045,54 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
     unless s3 == 409 && g3.fieldStr? "error" == some "antigravity_accounts_unavailable" &&
         g3.field? "login" == none && !((g3.fieldStr? "message").getD "").isEmpty do
       throw (IO.userError s!"All parked accounts did not refuse plainly ({s3}): {renderCompact g3}")
+    -- Per-pool quota independence: an exhausted `Claude & GPT · Weekly` pool on `a` must not block
+    -- `Gemini 4 Neon`, and an exhausted `Gemini · Weekly` pool on `b` must not block `Claude`.
+    hub.mu.atomically do
+      let st ← get
+      let others := st.usageEntries.filter (fun e => e.providerId != a.id && e.providerId != b.id)
+      let entryA : CachedUsageEntry := {
+        providerId := a.id, fetchedSec := now, fetchedIso := "2026-12-07T15:29:14Z", refreshing := false
+        payload := .obj #[
+          ("provider_id", .str a.id), ("status", .str "connected"),
+          ("antigravity_windows", .arr #[
+            .obj #[("label", .str "Gemini · 5h"), ("used_percent", .num "49.7"), ("reset_at", .num s!"{now + 3600}")],
+            .obj #[("label", .str "Gemini · Weekly"), ("used_percent", .num "0.0"), ("reset_at", .num s!"{now + 86400}")],
+            .obj #[("label", .str "Claude & GPT · Weekly"), ("used_percent", .num "100.0"), ("reset_at", .num s!"{now + 86400}")]
+          ])] }
+      let entryB : CachedUsageEntry := {
+        providerId := b.id, fetchedSec := now, fetchedIso := "2026-12-07T15:29:23Z", refreshing := false
+        payload := .obj #[
+          ("provider_id", .str b.id), ("status", .str "connected"),
+          ("antigravity_windows", .arr #[
+            .obj #[("label", .str "Gemini · 5h"), ("used_percent", .num "0.0"), ("reset_at", .num s!"{now + 3600}")],
+            .obj #[("label", .str "Gemini · Weekly"), ("used_percent", .num "100.0"), ("reset_at", .num s!"{now + 86400}")],
+            .obj #[("label", .str "Claude & GPT · Weekly"), ("used_percent", .num "41.7"), ("reset_at", .num s!"{now + 86400}")]
+          ])] }
+      set { st with usageEntries := others ++ #[entryA, entryB] }
+    let gNeon ← grantOk "gemini-4-neon with 3p weekly exhausted" (← postJson on jwt
+      s!"/api/control/missions/{mid}/antigravity-grant"
+      "{\"model\":\"gemini-4-neon\",\"relay_protocol\":3,\"client_build\":\"198d0a08b\"}" now)
+    unless lentTo gNeon a "fixture-local-a" do
+      throw (IO.userError s!"Exhausted Claude & GPT · Weekly blocked Gemini 4 Neon on account A: {renderCompact gNeon}")
+    let gClaude ← grantOk "claude-sonnet-4-6 with gemini weekly exhausted" (← postJson on jwt
+      s!"/api/control/missions/{mid}/antigravity-grant"
+      "{\"model\":\"claude-sonnet-4-6\",\"relay_protocol\":3,\"client_build\":\"198d0a08b\"}" now)
+    unless lentTo gClaude b "fixture-local-b" do
+      throw (IO.userError s!"Exhausted Gemini · Weekly blocked Claude on account B: {renderCompact gClaude}")
+    let (claudeOutSt, _) ← postJson on jwt s!"/api/control/missions/{mid}/antigravity-outcome"
+      (renderCompact (.obj #[("account_id", .str b.id), ("model", .str "claude-sonnet-4-6"),
+        ("error", .str "Antigravity account quota reached (429 RESOURCE_EXHAUSTED, resets in 2h).")])) now
+    unless claudeOutSt == 200 do
+      throw (IO.userError s!"Claude outcome failed ({claudeOutSt})")
+    let (sClaudeAllOut, _) ← postJson on jwt s!"/api/control/missions/{mid}/antigravity-grant"
+      "{\"model\":\"claude-sonnet-4-6\",\"relay_protocol\":3,\"client_build\":\"198d0a08b\"}" now
+    unless sClaudeAllOut == 409 do
+      throw (IO.userError s!"Claude should be out of quota across both VPN accounts ({sClaudeAllOut})")
+    let gNeonStillOk ← grantOk "gemini-4-neon unaffected by Claude 429" (← postJson on jwt
+      s!"/api/control/missions/{mid}/antigravity-grant"
+      "{\"model\":\"gemini-4-neon\",\"relay_protocol\":3,\"client_build\":\"198d0a08b\"}" now)
+    unless lentTo gNeonStillOk a "fixture-local-a" do
+      throw (IO.userError "Claude 429 outcome wrongly blocked Gemini 4 Neon")
   finally
     for f in files do discard <| (IO.FS.removeFile s!"{root}/auth-empty/{f}").toBaseIO
     for hp in [a, b, direct] do discard <| AccountVpnRoutes.set app.store.missionsDb hp.id none

@@ -922,3 +922,27 @@ it('skips assistant client-transcript call completely when empty-text turn only 
  expect(mocks.status).toHaveBeenCalledWith('mission', 'failed', expect.anything());
  expect(queuedLocalMessages('mission')).toHaveLength(0);
 });
+
+it('surfaces deterministic Core accounts pre-launch refusals cleanly without Launch outcome uncertain', async () => {
+ mocks.active = false;
+ const refusal = 'Core accounts: Every Antigravity account Orb Core can lend is out of quota, waiting for Google verification, or signed out. Try again after a quota resets, or use Local login.';
+ mocks.launch.mockRejectedValueOnce(new Error(refusal));
+ stop = startLocalQueueWorker();
+ await enqueueLocalMessage({ ...request, harness: 'antigravity', bin: 'agy', prompt: 'so did we lose accuracy?' }, 'so did we lose accuracy?');
+ await vi.advanceTimersByTimeAsync(100);
+ const row = queuedLocalMessages('mission')[0];
+ expect(row).toMatchObject({ state: 'error', error: refusal });
+ expect(row?.error).not.toContain('Launch outcome uncertain');
+});
+
+it('keeps Core accounts transport errors queued and retries automatically when Core becomes reachable', async () => {
+ mocks.active = false;
+ mocks.launch.mockRejectedValueOnce(new Error('Core accounts: could not reach Core for an Antigravity account (connection reset).'));
+ stop = startLocalQueueWorker();
+ await enqueueLocalMessage({ ...request, harness: 'antigravity', bin: 'agy', prompt: 'retry me' }, 'retry me');
+ await vi.advanceTimersByTimeAsync(100);
+ expect(queuedLocalMessages('mission')[0]).toMatchObject({ state: 'queued', error: 'Waiting for the connection to come back.' });
+ await vi.advanceTimersByTimeAsync(3500);
+ expect(mocks.launch).toHaveBeenCalledTimes(2);
+ expect(queuedLocalMessages('mission')).toHaveLength(0);
+});

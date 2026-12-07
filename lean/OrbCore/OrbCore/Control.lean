@@ -2133,7 +2133,7 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
   let usableWithMinTtl := fun (minTtlSec : Nat) (a : Orb.LaunchAdmission.Account) => do
     match hydrated.find? (·.id == a.id) with
     | some hp =>
-      unless ← OrbCore.RemoteDispatch.antigravityAccountUsable st.store st.providerHub? hp now do
+      unless ← OrbCore.RemoteDispatch.antigravityAccountUsable st.store st.providerHub? hp now (model := model) do
         return false
       if minTtlSec == 0 then return true
       let some p ← OrbCore.RemoteDispatch.readAdminAntigravitySyncPayload? hp.boundOauthFile
@@ -2226,8 +2226,12 @@ private def recordLocalAntigravityOutcome (st : CoreAppState) (caller : CallerPr
   match OrbCore.RemoteDispatch.antigravityFailureParkSecs? errText with
   | none => return (200, "{\"parked\":false}")
   | some secs =>
+    let accountWide := OrbBin.ClaudeControl.isAntigravityTosBan errText ||
+      OrbBin.ClaudeControl.isAntigravityVerificationError errText
+    let reqModel := ((body.fieldStr? "model").map (·.trimAscii.toString)).filter (!·.isEmpty)
+      |>.getD mission.modelOverride
     OrbCore.RemoteDispatch.recordAntigravityQuotaExhaustion st.providerHub? (some hp.id) (some hp.boundOauthFile)
-      now (now + secs)
+      now (now + secs) (model := if accountWide then "" else reqModel)
     return (200, renderCompact (.obj #[("parked", .bool true), ("until", JVal.uint64 (now + secs))]))
 
 /-- Only native Cloud Code requests carrying this job's opaque bearer can use
@@ -3460,7 +3464,7 @@ def resolveLocalCoreHarnessSetup
       let agAccounts := hydrated.filter (·.providerType == "antigravity")
       let usable := fun (a : Orb.LaunchAdmission.Account) => do
         match agAccounts.find? (·.id == a.id) with
-        | some hp => OrbCore.RemoteDispatch.antigravityAccountUsable st.store st.providerHub? hp nowSec
+        | some hp => OrbCore.RemoteDispatch.antigravityAccountUsable st.store st.providerHub? hp nowSec (model := model?.getD "")
         | none => return false
       let vpnBlocked := fun (a : Orb.LaunchAdmission.Account) => do
         match ← AccountVpnRoutes.read st.store.missionsDb a.id with
