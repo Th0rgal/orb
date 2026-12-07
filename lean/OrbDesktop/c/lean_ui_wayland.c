@@ -184,8 +184,9 @@ lean_obj_res lean_ui_xkb_free(size_t state, lean_obj_arg w) {
   return lean_io_result_mk_ok(lean_box(0));
 }
 lean_obj_res lean_ui_xkb_modifiers(size_t state, uint32_t dep, uint32_t lat, uint32_t lck, uint32_t grp, lean_obj_arg w) {
-  (void)w; ui_xkb_t *x = (ui_xkb_t *)state; if (x && x->st) xkb_state_update_mask(x->st, dep, lat, lck, 0, 0, grp);
-  return lean_io_result_mk_ok(lean_box(0));
+  (void)w; ui_xkb_t *x = (ui_xkb_t *)state; uint32_t m = 0;
+  if (x && x->st) { xkb_state_update_mask(x->st, dep, lat, lck, 0, 0, grp); for (int i = 0; i < 5; i++) if (x->m[i] != XKB_MOD_INVALID && xkb_state_mod_index_is_active(x->st, x->m[i], XKB_STATE_MODS_EFFECTIVE) > 0) m |= (1u << i); }
+  return lean_io_result_mk_ok(lean_box_uint32(m));
 }
 lean_obj_res lean_ui_xkb_key(size_t state, uint32_t key, lean_obj_arg w) {
   (void)w; ui_xkb_t *x = (ui_xkb_t *)state; if (!x || !x->st) return io_err("null xkb state");

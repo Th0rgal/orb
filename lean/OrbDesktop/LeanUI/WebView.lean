@@ -84,7 +84,11 @@ def loadHTML (h : Handle) (html : String) : IO Unit :=
   LeanUI.FFI.wvLoad h.raw 1 html
 
 def evalJS (h : Handle) (script : String) : IO String :=
-  LeanUI.FFI.wvEvalJs h.raw script
+  LeanUI.FFI.wvEvalJs h.raw 1 script
+
+/-- Fire-and-forget asynchronous JavaScript dispatch over `SOCK_SEQPACKET` (never blocks on WebKit). -/
+def execJS (h : Handle) (script : String) : IO Unit :=
+  discard <| (LeanUI.FFI.wvEvalJs h.raw 0 script).toBaseIO
 
 def postMessage (h : Handle) (msg : String) : IO Unit :=
   LeanUI.FFI.wvPostMessage h.raw msg

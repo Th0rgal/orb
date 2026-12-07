@@ -28,4 +28,45 @@ describe("shared/orb-spec/fixtures/scroll-policy.json (lean/Orb/Scroll.lean)", (
     expect(layout({ pinned: true, top: 0 }, huge, 500, 0)).toEqual({ pinned: true, top: huge - 500 });
     expect(maxTop(2_000_000.3, 400.1)).toBeCloseTo(2_000_000.3 - 400.1, 6);
   });
+
+  it("pauses pinned bottom-follow while primary pointer is held down selecting prose", async () => {
+    const { createRoot } = await import("solid-js");
+    const { createPinnedScroll } = await import("../src/mission/pinnedScroll");
+    await createRoot(async (dispose) => {
+      const scroller = document.createElement("div");
+      const col = document.createElement("div");
+      col.className = "col";
+      const p = document.createElement("p");
+      p.textContent = "Une dalle E Ink 24 broches nue ne fonctionne pas simplement";
+      col.appendChild(p);
+      scroller.appendChild(col);
+      document.body.appendChild(scroller);
+      let sh = 1000;
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 400 });
+      Object.defineProperty(scroller, "clientWidth", { configurable: true, get: () => 800 });
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => sh });
+      scroller.scrollTop = 600;
+
+      const ps = createPinnedScroll({ key: () => "m1" });
+      ps.ref(scroller);
+      expect(ps.pinned()).toBe(true);
+
+      // Start pointer drag-selection inside prose: live streaming grows scrollHeight by +200 px,
+      // yet scrollTop must stay frozen at 600 so text never shifts out from under the cursor.
+      p.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 250, clientY: 120 }));
+      sh = 1200;
+      const extra = document.createElement("div");
+      col.appendChild(extra);
+      await Promise.resolve();
+      expect(scroller.scrollTop).toBe(600);
+
+      // Once pointerup fires with a collapsed selection, pinned bottom-follow resumes cleanly.
+      window.getSelection()?.removeAllRanges();
+      window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 }));
+      expect(scroller.scrollTop).toBe(1200);
+
+      scroller.remove();
+      dispose();
+    });
+  });
 });

@@ -160,7 +160,8 @@ static void on_eval(GObject *src, GAsyncResult *res, gpointer data) {
 }
 
 void orb_view_eval(uint32_t id, const char *script) {
-    webkit_web_view_evaluate_javascript(orb_host.web, script, -1, NULL, NULL, NULL, on_eval, GUINT_TO_POINTER(id));
+    webkit_web_view_evaluate_javascript(orb_host.web, script, -1, NULL, NULL, NULL,
+                                        id ? on_eval : NULL, id ? GUINT_TO_POINTER(id) : NULL);
 }
 
 void orb_view_post(const char *message) {

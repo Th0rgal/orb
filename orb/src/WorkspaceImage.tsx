@@ -1,7 +1,7 @@
 import { swallow } from "./log";
-import { Show, createEffect, createSignal, onCleanup, useContext } from "solid-js";
+import { Show, Suspense, createEffect, createSignal, lazy, onCleanup, useContext } from "solid-js";
 import { FileReferenceContext } from "./fileReferenceContext";
-import { Lightbox } from "./Lightbox";
+const Lightbox = lazy(() => import("./Lightbox").then(m => ({ default: m.Lightbox })));
 import * as Ic from "./icons";
 import { createImageMenu } from "./imageActions";
 
@@ -40,6 +40,6 @@ export function WorkspaceImage(p: { path: string; alt: string }) {
     </Show>
     <Show when={url()}><button type="button" class="md-image-download" aria-label="Download image" title="Save image as…" onClick={menu.save}><Ic.DownloadIcon size={14} /></button></Show>
     {menu.view()}
-    <Show when={open()}><Lightbox items={[{ src: url(), label: p.alt, path: p.path }]} index={0} onClose={() => setOpen(false)} /></Show>
+    <Show when={open()}><Suspense><Lightbox items={[{ src: url(), label: p.alt, path: p.path }]} index={0} onClose={() => setOpen(false)} /></Suspense></Show>
   </span>;
 }
