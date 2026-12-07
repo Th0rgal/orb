@@ -115,6 +115,7 @@ export function createFileClient(scope: FileScope) {
       ? api<unknown>(
           `/api/control/missions/${scope.mission.id}/events?limit=4000&types=assistant_message&include_counts=false&exclude_content=true`,
           undefined,
+          undefined,
           "p2",
         ).catch(() => null)
       : Promise.resolve(null);

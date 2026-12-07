@@ -1002,12 +1002,18 @@ export function api<T>(
   explicitBase?: string,
   explicitPriority?: RequestPriority,
 ): Promise<T> {
+  const mispositionedPrio =
+    explicitPriority === undefined && (explicitBase === "p0" || explicitBase === "p1" || explicitBase === "p2")
+      ? (explicitBase as RequestPriority)
+      : undefined;
+  const base = mispositionedPrio ? undefined : explicitBase;
+  const prio = mispositionedPrio ?? explicitPriority;
   // Explicit signals/options retain independent cancellation semantics; keep
   // priority lanes isolated in `sharedRead` so a parked `p2` prefetch never
   // blocks a foreground `p1` reader for the same URL.
-  if (!init && !explicitBase) {
-    return sharedRead(`${connectionVersion()}:${getApiUrl()}:${explicitPriority ?? "default"}:${path}`, () =>
-      apiRequest<T>(path, undefined, false, undefined, explicitPriority),
+  if (!init && !base) {
+    return sharedRead(`${connectionVersion()}:${getApiUrl()}:${prio ?? "default"}:${path}`, () =>
+      apiRequest<T>(path, undefined, false, undefined, prio),
     );
   }
   if (
@@ -1017,7 +1023,7 @@ export function api<T>(
   ) {
     invalidateReads();
   }
-  return apiRequest<T>(path, init, false, explicitBase, explicitPriority);
+  return apiRequest<T>(path, init, false, base, prio);
 }
 /** Like `api`, for endpoints that answer with plain text (e.g. Library save receipts). */
 export function apiText(path: string, init?: RequestInit): Promise<string> {
@@ -2497,7 +2503,7 @@ export async function getMission(id: string, options: { coreOnly?: boolean; fres
     : `/api/control/missions/${id}`;
   const read = async () => {
     // `fresh`: never join a read that started before the caller's newer event.
-    const value = await api<Mission>(path, options.fresh ? {} : undefined, options.priority);
+    const value = await api<Mission>(path, options.fresh ? {} : undefined, undefined, options.priority);
     if (!value || typeof value !== "object" || value.id !== id) throw new InvalidApiResponseError(`GET ${path}`);
     return value;
   };

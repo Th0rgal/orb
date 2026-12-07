@@ -108,6 +108,7 @@ const [bindings, setBindings] = createSignal<Record<string, LocalBinding>>({});
 let bindingsReady: Promise<void> | undefined;
 let bindingRevision=-1;
 type BindingSnapshot={revision:number;bindings:Record<string,LocalBinding>};
+const isBindingSnapshot=(v:unknown):v is BindingSnapshot=>isRecord(v)&&typeof (v as Record<string,unknown>).revision==='number'&&isRecord((v as Record<string,unknown>).bindings);
 const applyBindings=(snapshot:BindingSnapshot)=>{if(snapshot.revision>=bindingRevision){bindingRevision=snapshot.revision;setBindings(snapshot.bindings);}};
 /** How other devices name this computer (`client-device-label:`, docs/client-placement-device.md). */
 export const thisComputerLabel = () => /Mac/.test(navigator.userAgent) ? "Mac" : "Linux computer";
@@ -152,10 +153,14 @@ export function restoreLocalBindings(): Promise<void> {
  if(!desktopInvoke())return Promise.resolve();
  bindingsReady=new Promise<void>((resolve,reject)=>{
   let initialized=false;
-  const stop=followNative<{revision:number;bindings:Record<string,LocalBinding>}>('local_bindings',{},snapshot=>{
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearFallback=()=>{if(fallbackTimer!==undefined){clearTimeout(fallbackTimer);fallbackTimer=undefined;}};
+  let stop=()=>{};
+  const onSnapshot=(snapshot:BindingSnapshot)=>{
    applyBindings(snapshot);
    window.dispatchEvent(new Event('orb:queue-wake'));
    if(initialized)return;initialized=true;
+   clearFallback();
    void (async()=>{
     let legacy:Record<string,LocalBinding>={};
     try{legacy=JSON.parse(localStorage.getItem(BIND_KEY)||'{}');}catch{/* Invalid legacy data is not imported. */}
@@ -170,13 +175,28 @@ export function restoreLocalBindings(): Promise<void> {
      }
     }
     if(migrated>0&&invoke){
-     const refreshed=await invoke('local_bindings_refresh') as BindingSnapshot;
-     applyBindings(refreshed);
+     const refreshed=await invoke('local_bindings_refresh');
+     if(isBindingSnapshot(refreshed))applyBindings(refreshed);
     }
     localStorage.removeItem(BIND_KEY);resolve();
-   })().catch(error=>{bindingsReady=undefined;stop();reject(error);});
-  },error=>{bindingsReady=undefined;stop();reject(error);});
-  window.addEventListener('pagehide',stop,{once:true});
+   })().catch(error=>{clearFallback();bindingsReady=undefined;stop();reject(error);});
+  };
+  stop=followNative<BindingSnapshot>('local_bindings',{},onSnapshot,error=>{
+   if(initialized)return;
+   clearFallback();bindingsReady=undefined;stop();reject(error);
+  });
+  // Never let a dropped startup SSE / `__orb_poll_events` frame leave `bindingsReady`
+  // pending indefinitely (which previously froze `rememberBinding` / `activateTransfer`).
+  fallbackTimer=setTimeout(()=>{
+   if(initialized)return;
+   const invoke=desktopInvoke();
+   const fallback=()=>({revision:Math.max(0,bindingRevision),bindings:bindings()});
+   if(!invoke){onSnapshot(fallback());return;}
+   void invoke('local_bindings_refresh')
+    .then(snap=>{if(!initialized)onSnapshot(isBindingSnapshot(snap)?snap:fallback());})
+    .catch(()=>{if(!initialized)onSnapshot(fallback());});
+  },100);
+  window.addEventListener('pagehide',()=>{clearFallback();bindingsReady=undefined;stop();},{once:true});
  });
  return bindingsReady;
 }

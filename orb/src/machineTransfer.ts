@@ -1,7 +1,7 @@
 import { api, ApiError, getMission, type Mission } from "./api";
 import { machineIdentity, nativeInvoke } from "./clientRuns";
 import type { LocalAccountSource } from "./localAccounts";
-import { forgetBinding, localBinding, refreshLocalAgents, rememberBinding, thisComputerLabel } from "./localAgents";
+import { forgetBinding, localBinding, localInstalled, refreshLocalAgents, rememberBinding, thisComputerLabel } from "./localAgents";
 import { nodeLabel } from "./machines/nodes";
 import type { RequestPriority } from "./transportScheduler";
 export type Machine = { kind: "core" } | { kind: "node" | "client"; id: string };
@@ -169,8 +169,9 @@ export async function adoptTransferredWorkspace(action: TransferAction, accountS
   if (old?.cwd === action.destination_root && (!["antigravity", "vibe"].includes(action.backend) || old.transferId === action.id)) return; // retain the new native session on subsequent reads
   const missionPromise = action.backend === "vibe" ? getMission(action.mission_id, { includeHistory: false }) : undefined;
   missionPromise?.catch(() => {});
-  const rows = await refreshLocalAgents();
-  const cli = rows.find(r => r.id === action.backend && r.installed && r.path);
+  const cachedCli = localInstalled().find(r => r.id === action.backend && r.installed && r.path);
+  if (cachedCli) void refreshLocalAgents(false);
+  const cli = cachedCli ?? (await refreshLocalAgents()).find(r => r.id === action.backend && r.installed && r.path);
   if (!cli?.path) throw new Error("Install the selected harness on this computer before continuing.");
   const planMode = missionPromise ? (await missionPromise).agent === "plan" : false;
   await rememberBinding(action.mission_id, { harness: action.backend, bin: cli.path, cwd: action.destination_root, model: action.model ?? undefined, transferId: action.id, planMode, ...(accountSource ? { accountSource } : {}) });
@@ -195,5 +196,5 @@ export async function activateTransfer(action: TransferAction, options?: { accou
   const receipt = await transferRequest(action.mission_id, { op: "activate", transfer_id: action.id, client_source_verified: clientSourceVerified, ...(toHere ? { client_label: thisComputerLabel() } : {}) });
   await releaseMovedAwayBinding(receipt);
   await adoptTransferredWorkspace(receipt, options?.accountSource);
-  return getMission(action.mission_id, { includeHistory: false });
+  return getMission(action.mission_id, { includeHistory: false, priority: "p0" });
 }

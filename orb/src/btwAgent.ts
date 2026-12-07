@@ -1598,7 +1598,7 @@ export async function reconcileBtwServerHistory(
  const seen = new Set<string>();
  try {
   const pages = await Promise.all(
-   chain.map(id => api<Mission[]>(`/api/control/missions?tag=${encodeURIComponent(`btw-parent:${id}`)}&all=true&limit=50`, undefined, priority)),
+   chain.map(id => api<Mission[]>(`/api/control/missions?tag=${encodeURIComponent(`btw-parent:${id}`)}&all=true&limit=50`, undefined, undefined, priority)),
   );
   for (const res of pages) {
    if (Array.isArray(res)) {
