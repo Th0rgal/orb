@@ -347,7 +347,7 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
       if !badge.isEmpty then (if hasLiveRatio then pxToSub 56 else pxToSub 46)
       else if row.shortcut == "•" then pxToSub 14
       else 0
-    let pillH : SubPx := if isFooter || (frosted && isNavRow) then pxToSub 32 else pxToSub 30
+    let pillH : SubPx := if isFooter then pxToSub 32 else pxToSub 30
     let pillR : SubPx := if frosted then (if isNavRow || isFooter then pxToSub 10 else pxToSub 9) else if isFooter then pxToSub 8 else pxToSub 6
     let hoverAlpha : UInt32 := if frosted then (if theme.isDark then 0x10 else 0x0C) else 0x0C
     WidgetNode.focusable row.widgetId <|
@@ -443,9 +443,9 @@ def buildSidebarChrome (st : DesktopState) (availH : SubPx) (useReferenceTree : 
   let navRows : List WidgetNode :=
     (rowsSource.filter isNav).mapIdx fun i r =>
       let topM :=
-        if i == 0 then (if st.screen == .settingsGeneral then pxToSub 4 else if frosted then pxToSub 2 else 0)
+        if i == 0 then (if st.screen == .settingsGeneral then pxToSub 4 else 0)
         else if st.screen == .settingsGeneral && i == 1 then pxToSub 10
-        else pxToSub (if frosted then 2 else 1)
+        else pxToSub 1
       buildSidebarRowWidget theme rowW r (Edges.trbl topM 0 0 0) (hovered := normHover == some r.widgetId) (embedded := embedded) (gtkParity := gtkParity)
   let archived := fun (r : ChromeSidebarRow) => st.liveData && r.archiveOnly
   let archiveRows := rowsSource.filter archived
