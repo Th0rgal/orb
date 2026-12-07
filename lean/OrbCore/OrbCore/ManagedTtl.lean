@@ -185,7 +185,7 @@ private def wakeCoordinatingOwner (store : CoreStore) (m : ManagedMachine)
     reason := reason
     source := "managed-ttl"
     triggerKind := "time"
-    dueEpoch := nowEpoch
+    dueEpoch := nowEpoch + 1
     stopAfterFirst := true
   }
   discard <| OrbCore.QueueCont.registerContinuation store draft nowEpoch (formatEpochIso8601Utc nowEpoch)

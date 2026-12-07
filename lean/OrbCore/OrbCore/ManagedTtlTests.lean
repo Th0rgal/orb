@@ -665,7 +665,7 @@ private def coordinatorWakeupOnTtlTests (root : String) : IO Unit := do
     let warnCont ← requireOk (← execParamQuery core.missionsDb
       "SELECT reason,due_epoch,phase FROM mission_continuations WHERE mission_id=?1 AND source='managed-ttl';" #[owner]) "warn cont"
     check (warnCont.size == 2 && cell warnCont[1]! 0 == "managed_machine_expiring" &&
-      cell warnCont[1]! 1 == "1300" && cell warnCont[1]! 2 == "1")
+      cell warnCont[1]! 1 == "1301" && cell warnCont[1]! 2 == "1")
       "coordinating owner receives immediate wakeup at 5-minute TTL warning"
     -- Simulate the warning wakeup having fired and completed at generation 3.
     discard <| requireOk (← execParamQuery core.missionsDb
@@ -677,7 +677,7 @@ private def coordinatorWakeupOnTtlTests (root : String) : IO Unit := do
     let expCont ← requireOk (← execParamQuery core.missionsDb
       "SELECT reason,due_epoch,phase FROM mission_continuations WHERE mission_id=?1 AND source='managed-ttl' AND phase=1;" #[owner]) "exp cont"
     check (expCont.size == 2 && cell expCont[1]! 0 == "managed_machine_expired_stopped" &&
-      cell expCont[1]! 1 == "1600" && (← machine mc vm.id).status == "stopped")
+      cell expCont[1]! 1 == "1601" && (← machine mc vm.id).status == "stopped")
       "coordinating owner receives immediate wakeup when expired VM retains stopped archived disk"
   finally
     closeManagedComputeStore mc
