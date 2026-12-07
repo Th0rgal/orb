@@ -217,11 +217,23 @@ def run : IO Unit := do
     ("available", .arr #[
       .obj #[("accelerator", .str "A100"), ("eligible", .bool true)],
       .obj #[("accelerator", .str "T4"), ("eligible", .bool true)]])]])]
+  let paygAccels : JVal := .obj #[("accounts", .arr #[.obj #[
+    ("account", .str "a0@example.com"), ("tier", .str "SUBSCRIPTION_TIER_FREE"),
+    ("ccu", .obj #[("ccu_milli", .nat 66842), ("eligible_gpus", .arr #[.str "A100", .str "L4", .str "T4"]),
+      ("ineligible_gpus", .arr #[.str "H100"]), ("eligible_tpus", .arr #[.str "V6E1", .str "V5E1"])]),
+    ("available", .arr #[
+      .obj #[("accelerator", .str "H100"), ("eligible", .bool true)],
+      .obj #[("accelerator", .str "A100"), ("eligible", .bool true)],
+      .obj #[("accelerator", .str "V6E1"), ("eligible", .bool true)],
+      .obj #[("accelerator", .str "T4"), ("eligible", .bool true)]])]])]
   let oneUsable := accountsBody 1 1
   check ((colabAvailabilityOf { spec with size := "a100" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some freeAccels)) ==
       { status := .saturated, reason := "accelerator_ineligible" } &&
     (colabAvailabilityOf { spec with size := "t4" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some freeAccels)).status == .degraded &&
-    (colabAvailabilityOf { spec with size := "a100" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some proAccels)).status == .available)
-    "free-tier accounts reject paid-only accelerators at preflight without blocking T4 or paid accounts"
+    (colabAvailabilityOf { spec with size := "a100" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some proAccels)).status == .available &&
+    (colabAvailabilityOf { spec with size := "v6e1" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some paygAccels)).status == .available &&
+    (colabAvailabilityOf { spec with size := "h100" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some paygAccels)) ==
+      { status := .saturated, reason := "accelerator_ineligible" })
+    "free-tier accounts without CCU reject paid-only accelerators while Pay-As-You-Go CCU accounts keep TPU/A100 eligibility"
 
 end OrbCore.ManagedProviderColabTests

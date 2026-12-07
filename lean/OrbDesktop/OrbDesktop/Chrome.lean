@@ -5,6 +5,7 @@ import LeanUI.Layout
 import LeanUI.Scene
 import LeanUI.Widgets.Overlays
 import LeanUI.Widgets.Composer
+import Orb.ProjectAppearance
 import OrbDesktop.State
 /-!
 # OrbDesktop.Chrome — Pure Native Chrome (Sidebar, Header Bar, Modal Overlays & Toast Stack) (`0` FFI)
@@ -267,7 +268,7 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
     let selectedBorder : BorderStyle :=
       if row.selected && !isFooter && !theme.isDark && !frosted then BorderStyle.uniform theme.borderWidth 0xC8C7C0FF
       else BorderStyle.none
-    let baseIconColor := row.iconColor.getD pal.textMuted
+    let baseIconColor := (row.iconColor.map (Orb.ProjectAppearance.adaptRgba (!theme.isDark))).getD pal.textMuted
     let iconCol := if isCut then withAlpha baseIconColor 0x70 else baseIconColor
     let lead : WidgetNode :=
       .mk none false false
@@ -412,12 +413,13 @@ def buildSidebarChrome (st : DesktopState) (availH : SubPx) (useReferenceTree : 
     if id ≥ 5000000 then id - 5000000 else if id ≥ 4000000 then id - 4000000 else id
   let theme := st.theme
   let pal := theme.palette
+  let frosted := embedded || gtkParity || (pal.sidebar &&& 0xFF) < 255
   let border := theme.borderWidth
   -- When embedded inside GTK's `GtkPaned`, `.orb-paned > separator` already renders the 1px divider;
   -- omit the canvas right border so hybrid mode doesn't paint a 2px double seam.
   let rightBorder := if embedded && !gtkParity then 0 else border
   let innerW := width - rightBorder
-  let sidePad : SubPx := pxToSub (if embedded then 8 else 6)
+  let sidePad : SubPx := pxToSub (if frosted then 8 else 6)
   let rowW := innerW - sidePad * 2
   let footH := pxToSub 45
   let rowsSource := if embedded then st.sidebarRows else if useReferenceTree then referenceSidebarRows st.screen st.openMission st.draftProject st.settingsSection else st.visibleProjectRows

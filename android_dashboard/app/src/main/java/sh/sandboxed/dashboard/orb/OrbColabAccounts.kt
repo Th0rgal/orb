@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,6 +38,14 @@ import kotlinx.coroutines.launch
  * desktop's colabAccountsModel.ts / ColabAccounts.tsx; shared cases in
  * shared/orb-spec/fixtures/colab-accounts.json.
  */
+data class ColabAccountQuota(
+    val ccuMilli: Int,
+    val planCcuMilli: Int,
+    val burnMilliPerHour: Int,
+    val eligibleGpus: List<String>,
+    val eligibleTpus: List<String>,
+)
+
 data class ColabAccount(
     val email: String,
     val priority: Int,
@@ -46,6 +55,7 @@ data class ColabAccount(
     val cooldownSecs: Int,
     val lastError: String,
     val tier: String?,
+    val quota: ColabAccountQuota? = null,
     val runtimes30d: Int,
     val live: Int,
     val estimatedCents30d: Int,
@@ -59,12 +69,23 @@ data class ColabAccountsResponse(
 
 object OrbColabAccounts {
     private const val BASE = "/api/managed-machines/providers/colab/accounts"
+    private const val TPU_BURN_MILLI_PER_HOUR = 5370
 
     fun parse(d: OrbDict?): ColabAccountsResponse {
         val rows = (d?.get("accounts") as? List<*>).orEmpty().mapNotNull { OrbJSON.dict(it) }
         return ColabAccountsResponse(
             accounts = rows.map { a ->
                 val usage = OrbJSON.dict(a["usage"])
+                val q = OrbJSON.dict(a["quota"])
+                val quota = q?.let {
+                    ColabAccountQuota(
+                        ccuMilli = OrbJSON.int(it, "ccu_milli") ?: 0,
+                        planCcuMilli = OrbJSON.int(it, "plan_ccu_milli") ?: 0,
+                        burnMilliPerHour = OrbJSON.int(it, "burn_milli_per_hour") ?: 0,
+                        eligibleGpus = (it["eligible_gpus"] as? List<*>).orEmpty().mapNotNull { g -> g as? String },
+                        eligibleTpus = (it["eligible_tpus"] as? List<*>).orEmpty().mapNotNull { t -> t as? String },
+                    )
+                }
                 ColabAccount(
                     email = OrbJSON.str(a, "email").orEmpty(),
                     priority = OrbJSON.int(a, "priority") ?: 0,
@@ -74,6 +95,7 @@ object OrbColabAccounts {
                     cooldownSecs = OrbJSON.int(a, "cooldown_secs") ?: 0,
                     lastError = OrbJSON.str(a, "last_error").orEmpty(),
                     tier = OrbJSON.str(a, "tier"),
+                    quota = quota,
                     runtimes30d = OrbJSON.int(usage, "runtimes_30d") ?: 0,
                     live = OrbJSON.int(usage, "live") ?: 0,
                     estimatedCents30d = OrbJSON.int(usage, "estimated_cents_30d") ?: 0,
@@ -88,8 +110,9 @@ object OrbColabAccounts {
         a.disabled -> "disabled"
         a.needsLogin -> "needs_login"
         a.cooldownSecs > 0 -> "cooldown"
-        a.usable -> "ready"
-        else -> "unavailable"
+        !a.usable -> "unavailable"
+        a.quota != null && a.quota.ccuMilli <= 0 -> "exhausted"
+        else -> "ready"
     }
 
     /** "2 h 5 min", "14 min", "<1 min". */
@@ -105,15 +128,53 @@ object OrbColabAccounts {
         "disabled" -> "Disabled"
         "needs_login" -> "Sign in again"
         "cooldown" -> "Cooling down · ${cooldownLabel(a.cooldownSecs)}"
+        "exhausted" -> "Out of compute units"
         "ready" -> "Ready"
         else -> "Unavailable"
     }
 
-    fun tierLabel(tier: String?): String? = when (tier) {
+    fun tierLabel(tier: String?, quota: ColabAccountQuota? = null): String? = when (tier) {
         "SUBSCRIPTION_TIER_PRO_PLUS" -> "Colab Pro+"
         "SUBSCRIPTION_TIER_PRO" -> "Colab Pro"
-        "SUBSCRIPTION_TIER_NONE", "SUBSCRIPTION_TIER_FREE" -> "Free"
+        "SUBSCRIPTION_TIER_NONE", "SUBSCRIPTION_TIER_FREE" ->
+            if ((quota?.ccuMilli ?: 0) > 0) "Pay-As-You-Go" else "Free"
         else -> null
+    }
+
+    fun formatCcu(milli: Int): String {
+        if (milli <= 0) return "0"
+        if (milli >= 100_000) return String.format(java.util.Locale.US, "%,d", Math.round(milli / 1000.0))
+        val tenths = Math.round(milli / 100.0) / 10.0
+        val raw = String.format(java.util.Locale.US, "%.1f", tenths)
+        return if (raw.endsWith(".0")) raw.dropLast(2) else raw
+    }
+
+    fun tpuHours(quota: ColabAccountQuota?): Int {
+        if (quota == null || quota.ccuMilli <= 0 || quota.eligibleTpus.isEmpty()) return 0
+        return quota.ccuMilli / TPU_BURN_MILLI_PER_HOUR
+    }
+
+    fun quotaUsedPct(quota: ColabAccountQuota?): Int? {
+        if (quota == null) return null
+        if (quota.ccuMilli <= 0 || quota.planCcuMilli <= 0) return 100
+        val used = maxOf(0, quota.planCcuMilli - quota.ccuMilli)
+        return ((used * 100.0) / quota.planCcuMilli).let { Math.round(it).toInt().coerceIn(0, 100) }
+    }
+
+    fun quotaSummary(quota: ColabAccountQuota?): String? {
+        if (quota == null) return null
+        if (quota.ccuMilli <= 0) return "0 CCU left · Free T4/CPU only"
+        val left = formatCcu(quota.ccuMilli)
+        val base = if (quota.planCcuMilli > 0 && quota.ccuMilli < quota.planCcuMilli) {
+            "$left / ${formatCcu(quota.planCcuMilli)} CCU left"
+        } else {
+            "$left CCU left"
+        }
+        val parts = mutableListOf(base)
+        val tpuH = tpuHours(quota)
+        if (tpuH > 0) parts += "≈$tpuH h TPU"
+        if (quota.burnMilliPerHour > 0) parts += "${formatCcu(quota.burnMilliPerHour)} CCU/h active"
+        return parts.joinToString(" · ")
     }
 
     fun usageLine(a: ColabAccount): String {
@@ -237,13 +298,39 @@ internal fun OrbColabAccountsSection(core: OrbCore) {
         val d = data
         d?.accounts?.forEachIndexed { index, a ->
             val status = OrbColabAccounts.status(a)
+            val usedPct = OrbColabAccounts.quotaUsedPct(a.quota)
+            val qText = OrbColabAccounts.quotaSummary(a.quota)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.testTag("managed.colab.account.${a.email}")) {
                 Text(a.email, color = if (a.disabled) OrbStyle.textMuted else Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    listOfNotNull(OrbColabAccounts.statusLabel(a), OrbColabAccounts.tierLabel(a.tier), OrbColabAccounts.usageLine(a)).joinToString(" · "),
-                    color = when (status) { "ready" -> OrbStyle.success; "needs_login", "cooldown" -> OrbStyle.warning; else -> OrbStyle.textSecondary },
+                    listOfNotNull(
+                        if (status == "ready") null else OrbColabAccounts.statusLabel(a),
+                        OrbColabAccounts.tierLabel(a.tier, a.quota),
+                        OrbColabAccounts.usageLine(a),
+                    ).joinToString(" · "),
+                    color = when (status) {
+                        "exhausted" -> OrbStyle.danger
+                        "needs_login", "cooldown" -> OrbStyle.warning
+                        else -> OrbStyle.textSecondary
+                    },
                     fontSize = 12.sp
                 )
+                if (usedPct != null && qText != null) {
+                    val barColor = when {
+                        usedPct >= 100 -> OrbStyle.danger
+                        usedPct >= 80 -> OrbStyle.warning
+                        else -> OrbStyle.accent
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        LinearProgressIndicator(
+                            progress = { (usedPct / 100f).coerceIn(0f, 1f) },
+                            color = barColor,
+                            trackColor = OrbStyle.border,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(qText, color = if (usedPct >= 100) OrbStyle.danger else OrbStyle.textSecondary, fontSize = 11.sp)
+                    }
+                }
                 if (status != "ready" && a.lastError.isNotEmpty()) Text(a.lastError, color = OrbStyle.textSecondary, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     OrbProviderPill(if (status == "needs_login") "Reconnect" else "Re-authenticate") { beginLogin(a.email) }

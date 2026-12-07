@@ -83,6 +83,16 @@ const key = (id: string) => {
 const heightKey = (id: string) => `c:${connectionVersionSafe()}:m:${id}:h`;
 const sessionFor = (id: string) => transcriptSessionKey(id, connectionVersionSafe());
 const previewSessionFor = (id: string) => `${sessionFor(id)}:preview`;
+const toStream = (evs: StoredEvent[]) => evs.map(storedToStream).filter((e): e is StreamEvent => e !== null);
+function withOptimisticUsers(items: StreamItem[], prior: StreamItem[], session: string): StreamItem[] {
+  const evs: StreamEvent[] = [];
+  for (const u of prior) {
+    if (u.kind === "user" && u.messageId) {
+      evs.push({ type: "user_message", data: { id: u.messageId, content: u.text, queued: u.queued, receipt: u.receipt, attached: u.attached } });
+    }
+  }
+  return evs.length ? applyStreamEvents(items, evs, session) : items;
+}
 
 const [transcriptVersion, setTranscriptVersion] = createSignal(0);
 export { transcriptVersion };
@@ -1260,7 +1270,7 @@ async function fetchTranscript(
     previewPromise = (pOpts ? getMissionEventPreview(id, pOpts) : getMissionEventPreview(id))
       .then((page) => {
         if (!page?.events.length || version !== connectionVersionSafe() || opts?.signal?.aborted) return;
-        preview = spineAnswers(page.events.map(storedToStream).filter((e): e is StreamEvent => e !== null));
+        preview = spineAnswers(toStream(page.events));
         if (!tailSettled && !peekReadyTranscript(id)) {
           const savedPreview: TranscriptSnap = {
             activity: page.activity,
@@ -1302,7 +1312,7 @@ async function fetchTranscript(
       }
       const queuedRows = Array.isArray(bundle.queue) ? bundle.queue : [];
       seedMissionOpenQueue(id, queuedRows, openStartedAt);
-      const tailEvents = bundle.events.map(storedToStream).filter((e): e is StreamEvent => e !== null);
+      const tailEvents = toStream(bundle.events);
       let stream =
         previous?.cursor === undefined
           ? tailEvents
@@ -1387,7 +1397,7 @@ async function fetchTranscript(
                 (e) => e.type === "user_message" || (e.type === "assistant_message" && e.data?.success !== false),
               );
               const spine = spineAnswers(
-                spinePage.events.map(storedToStream).filter((e): e is StreamEvent => e !== null),
+                toStream(spinePage.events),
                 firstConv?.type === "assistant_message",
               );
               stream = mergeStreamBySequence(spine, stream);
@@ -1482,7 +1492,7 @@ async function fetchTranscript(
       spineComplete = !spinePage.hasMore;
       if(spinePage.events?.length){
        const firstTailConv = tailEvents.find(e => e.type === "user_message" || (e.type === "assistant_message" && e.data.success !== false));
-       const spine = spineAnswers(spinePage.events.map(storedToStream).filter((e): e is StreamEvent => e !== null), firstTailConv?.type === "assistant_message");
+       const spine = spineAnswers(toStream(spinePage.events), firstTailConv?.type === "assistant_message");
        stream = mergeStreamBySequence(spine, stream);
       }
      } else {
@@ -1759,7 +1769,7 @@ export function loadOlderTranscript(id:string):Promise<TranscriptSnap>{
   if(!previous.hasOlder||previous.before===undefined)return previous;
   const page=await getMissionEventPage(id,{before:previous.before});
   if(page.hasMore&&(page.nextCursor===undefined||page.nextCursor>=previous.before))throw Error('Older event cursor did not advance.');
-  const older=page.events.map(storedToStream).filter((e):e is StreamEvent=>e!==null);
+  const older=toStream(page.events);
   let stream=mergeStreamBySequence(older,previous.stream);
   let spineComplete = !page.hasMore ? true : previous.spineComplete;
   let spineBefore = !page.hasMore ? undefined : previous.spineBefore;
@@ -1772,16 +1782,13 @@ export function loadOlderTranscript(id:string):Promise<TranscriptSnap>{
     spineComplete = !spinePage.hasMore;
     if(spinePage.events?.length){
      const firstConv = stream.find(e => e.type === "user_message" || (e.type === "assistant_message" && e.data.success !== false));
-     const spine = spineAnswers(spinePage.events.map(storedToStream).filter((e): e is StreamEvent => e !== null), firstConv?.type === "assistant_message");
+     const spine = spineAnswers(toStream(spinePage.events), firstConv?.type === "assistant_message");
      stream = mergeStreamBySequence(spine, stream);
     }
    }
   }
   const session = sessionFor(id);
-  let items=buildTranscript(stream, session);
-  const preservedUsers: StreamEvent[] = [];
-  for(const item of previous.items)if(item.kind==='user'&&item.messageId)preservedUsers.push({type:'user_message',data:{id:item.messageId,content:item.text,queued:item.queued,receipt:item.receipt,attached:item.attached}});
-  items = applyStreamEvents(items, preservedUsers, session);
+  const items = withOptimisticUsers(buildTranscript(stream, session), previous.items, session);
   return {...previous,stream,items,before:page.nextCursor??previous.before,hasOlder:page.hasMore,spineComplete,spineBefore};
  });
 }
@@ -1843,25 +1850,7 @@ export function prepareTranscriptSearch(id: string, signal?: AbortSignal): Promi
           mergedLocal = mergeStreamBySequence(localSlices[s], mergedLocal);
         }
         const session = sessionFor(id);
-        let items = buildTranscript([...mergedLocal, ...(current.liveTail ?? [])], session);
-        for (const item of current.items) {
-          if (item.kind === "user" && item.messageId) {
-            items = applyStreamEvent(
-              items,
-              {
-                type: "user_message",
-                data: {
-                  id: item.messageId,
-                  content: item.text,
-                  queued: item.queued,
-                  receipt: item.receipt,
-                  attached: item.attached,
-                },
-              },
-              session,
-            );
-          }
-        }
+        const items = withOptimisticUsers(buildTranscript([...mergedLocal, ...(current.liveTail ?? [])], session), current.items, session);
         current = {
           ...current,
           stream: mergedLocal,
@@ -1910,7 +1899,7 @@ export function prepareTranscriptSearch(id: string, signal?: AbortSignal): Promi
       if (page.hasMore && (page.nextCursor === undefined || page.nextCursor >= spineBefore)) {
         throw Error("Older transcript spine cursor did not advance.");
       }
-      const batch = page.events.map(storedToStream).filter((e): e is StreamEvent => e !== null);
+      const batch = toStream(page.events);
       olderRaw.unshift(...batch);
       if (!page.hasMore || page.nextCursor === undefined) {
         spineBefore = undefined;
@@ -1925,21 +1914,7 @@ export function prepareTranscriptSearch(id: string, signal?: AbortSignal): Promi
     const spine = spineAnswers(olderRaw, firstConv?.type === "assistant_message");
     const stream = mergeStreamBySequence(spine, current.stream);
     const session = sessionFor(id);
-    let items = buildTranscript(stream, session);
-    for (const item of current.items) {
-      if (item.kind === "user" && item.messageId) {
-        items = applyStreamEvent(items, {
-          type: "user_message",
-          data: {
-            id: item.messageId,
-            content: item.text,
-            queued: item.queued,
-            receipt: item.receipt,
-            attached: item.attached,
-          },
-        }, session);
-      }
-    }
+    const items = withOptimisticUsers(buildTranscript(stream, session), current.items, session);
     return {
       ...current,
       stream,
@@ -1959,7 +1934,7 @@ export async function refreshPresentationPreview(id: string) {
  const page=await getMissionEventPreview(id, { priority: "p2" });
  if(scope!==key(id) || active.has(scope) || jobs.has(scope)) return;
  const prior=peekTranscript(id);
- const incoming=spineAnswers(page.events.map(storedToStream).filter((e):e is StreamEvent=>e!==null));
+ const incoming=spineAnswers(toStream(page.events));
  if(prior?.fromLog && incoming.some(e => typeof e.sequence === "number" && e.sequence > (prior.cursor ?? 0))){
   dirtyMissions.add(scope);
  }
@@ -1981,7 +1956,7 @@ export function recordPresentationActivity(id: string, label: unknown) {
 export function hydratePassageEvents(id: string, rawEvents: StoredEvent[]): Promise<TranscriptSnap> {
   return transcriptJob(id, "older", async () => {
     const current = peekReadyTranscript(id) ?? (await fetchTranscript(id));
-    const passageStream = rawEvents.map(storedToStream).filter((e): e is StreamEvent => e !== null);
+    const passageStream = toStream(rawEvents);
     let spineStream: StreamEvent[] = [];
     let before = current.before;
     let hasOlder = current.hasOlder;
@@ -1991,7 +1966,7 @@ export function hydratePassageEvents(id: string, rawEvents: StoredEvent[]): Prom
         const spinePage = await getMissionEventPage(id, { before: current.before, view: "transcript" }).catch(() => null);
         if (spinePage) {
           if (spinePage.events.length) {
-            spineStream = spineAnswers(spinePage.events.map(storedToStream).filter((e): e is StreamEvent => e !== null));
+            spineStream = spineAnswers(toStream(spinePage.events));
           }
           before = spinePage.nextCursor;
           hasOlder = spinePage.hasMore;
@@ -2001,15 +1976,7 @@ export function hydratePassageEvents(id: string, rawEvents: StoredEvent[]): Prom
     const mergedOlder = mergeStreamBySequence(spineStream, passageStream);
     const stream = mergeStreamBySequence(mergedOlder, current.stream);
     const session = sessionFor(id);
-    let items = buildTranscript(stream, session);
-    for (const item of current.items) {
-      if (item.kind === "user" && item.messageId) {
-        items = applyStreamEvent(items, {
-          type: "user_message",
-          data: { id: item.messageId, content: item.text, queued: item.queued, receipt: item.receipt, attached: item.attached },
-        }, session);
-      }
-    }
+    const items = withOptimisticUsers(buildTranscript(stream, session), current.items, session);
     return { ...current, stream, items, before, hasOlder };
   });
 }

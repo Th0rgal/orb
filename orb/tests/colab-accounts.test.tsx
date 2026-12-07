@@ -6,13 +6,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearConnection, setConnection } from "../src/api";
 import { ColabAccounts } from "../src/ColabAccounts";
 import {
-  applyColabOrder, colabAccountStatus, colabAccountStatusLabel, colabTierLabel, colabUsageLine,
+  applyColabOrder, colabAccountStatus, colabAccountStatusLabel, colabQuotaSummary, colabQuotaUsedPct, colabTierLabel, colabUsageLine,
   type ColabAccountsResponse,
 } from "../src/colabAccountsModel";
 
 const fixture = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "shared", "orb-spec", "fixtures", "colab-accounts.json"), "utf8")) as {
   response: ColabAccountsResponse;
-  expected: { email: string; status: string; status_label: string; tier_label: string | null; usage_line: string }[];
+  expected: { email: string; status: string; status_label: string; tier_label: string | null; usage_line: string; used_pct: number | null; quota_summary: string | null }[];
 };
 
 afterEach(() => { clearConnection(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -23,14 +23,16 @@ describe("Colab account labels (shared fixture)", () => {
       const a = fixture.response.accounts.find(x => x.email === want.email)!;
       expect(colabAccountStatus(a)).toBe(want.status);
       expect(colabAccountStatusLabel(a)).toBe(want.status_label);
-      expect(colabTierLabel(a.tier)).toBe(want.tier_label);
+      expect(colabTierLabel(a.tier, a.quota)).toBe(want.tier_label);
       expect(colabUsageLine(a.usage)).toBe(want.usage_line);
+      expect(colabQuotaUsedPct(a.quota)).toBe(want.used_pct);
+      expect(colabQuotaSummary(a.quota)).toBe(want.quota_summary);
     });
   }
   it("a new order renumbers priorities from 1", () => {
-    const next = applyColabOrder(fixture.response.accounts, ["busy@example.com", "pro@example.com", "free@example.com", "off@example.com", "short@example.com"]);
+    const next = applyColabOrder(fixture.response.accounts, ["busy@example.com", "pro@example.com", "payg@example.com", "empty@example.com", "free@example.com", "off@example.com", "short@example.com"]);
     expect(next.map(a => [a.email, a.priority])).toEqual([
-      ["busy@example.com", 1], ["pro@example.com", 2], ["free@example.com", 3], ["off@example.com", 4], ["short@example.com", 5],
+      ["busy@example.com", 1], ["pro@example.com", 2], ["payg@example.com", 3], ["empty@example.com", 4], ["free@example.com", 5], ["off@example.com", 6], ["short@example.com", 7],
     ]);
   });
 });
@@ -55,27 +57,33 @@ function mockCore(opts: { orderFails?: boolean; supports?: boolean } = {}) {
 }
 
 describe("ColabAccounts", () => {
-  it("lists accounts in priority order with status, plan and usage", async () => {
+  it("lists accounts in priority order with quota chips instead of green Ready badges", async () => {
     setConnection("http://core.test", "test-token");
     mockCore();
     render(() => <ColabAccounts />);
-    expect(await screen.findByText("1 of 5 ready · tried in this order")).toBeTruthy();
+    expect(await screen.findByText(/2 of 7 ready · 2,567 CCU \(≈477 h TPU\) · tried in this order/)).toBeTruthy();
     const rows = document.querySelectorAll("[data-colab-account]");
     expect([...rows].map(r => r.getAttribute("data-colab-account"))).toEqual(fixture.response.accounts.map(a => a.email));
     expect(rows[0]!.textContent).toContain("Colab Pro+");
+    expect(rows[0]!.textContent).not.toContain("Ready");
+    expect(rows[0]!.textContent).toContain("2,500 CCU");
     expect(rows[0]!.textContent).toContain("3 runtimes · 1 live · ≈$0.40 in 30 days");
-    expect(rows[2]!.textContent).toContain("Sign in again");
+    expect(rows[1]!.textContent).toContain("Pay-As-You-Go");
+    expect(rows[1]!.textContent).toContain("66.8 CCU");
+    expect(rows[1]!.textContent).toContain("33% used");
+    expect(rows[2]!.textContent).toContain("Out of compute units");
+    expect(rows[4]!.textContent).toContain("Sign in again");
   });
 
   it("moves an account at once and puts it back with Retry when Core refuses", async () => {
     setConnection("http://core.test", "test-token");
     const calls = mockCore({ orderFails: true });
     render(() => <ColabAccounts />);
-    await screen.findByText("1 of 5 ready · tried in this order");
-    fireEvent.click(screen.getByRole("button", { name: "Actions for busy@example.com" }));
+    await screen.findByText(/2 of 7 ready/);
+    fireEvent.click(screen.getByRole("button", { name: "Actions for payg@example.com" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Try earlier" }));
-    // Optimistic: busy is first before Core answers…
-    expect(document.querySelector("[data-colab-account]")!.getAttribute("data-colab-account")).toBe("busy@example.com");
+    // Optimistic: payg is first before Core answers…
+    expect(document.querySelector("[data-colab-account]")!.getAttribute("data-colab-account")).toBe("payg@example.com");
     // …and back in second place once Core refuses.
     await waitFor(() => expect(document.querySelector("[data-colab-account]")!.getAttribute("data-colab-account")).toBe("pro@example.com"));
     expect(calls.some(c => c.startsWith("POST /api/managed-machines/providers/colab/accounts/order"))).toBe(true);
@@ -97,7 +105,7 @@ describe("ColabAccounts", () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     const calls = mockCore();
     render(() => <ColabAccounts />);
-    await screen.findByText("1 of 5 ready · tried in this order");
+    await screen.findByText(/2 of 7 ready/);
     fireEvent.click(screen.getByRole("button", { name: "Add account" }));
     const input = await screen.findByLabelText(/Address after sign-in/);
     fireEvent.input(input, { target: { value: "http://127.0.0.1:8790/auth/callback?state=s&code=4%2F0A" } });

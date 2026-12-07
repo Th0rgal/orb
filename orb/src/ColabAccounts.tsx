@@ -8,6 +8,7 @@ import { AccountRowFrame, EmailLabel, OAuthLoginDialog, RankBadge, RankControls,
 import { ConfirmDialog } from "./Dialog";
 import { ErrorToast } from "./toast";
 import { ProviderLogo } from "./ProviderLogo";
+import { ProviderUsageChip, ProviderUsageMeter } from "./ProviderUsageMeter";
 import { managedError } from "./managedMachineModel";
 import { type MenuEntry } from "./Menu";
 import * as Ic from "./icons";
@@ -15,9 +16,14 @@ import {
   applyColabOrder,
   colabAccountStatus,
   colabAccountStatusLabel,
+  colabEligibleHardwareLine,
+  colabQuotaSummary,
+  colabQuotaUsedPct,
   colabTierLabel,
+  colabTpuHours,
   colabUsageLine,
   finishColabLogin,
+  formatColabCcu,
   listColabAccounts,
   orderColabAccounts,
   removeColabAccount,
@@ -30,6 +36,7 @@ import {
 
 const STATUS_CLASS: Record<string, string> = {
   ready: "connected",
+  exhausted: "exhausted",
   cooldown: "warning",
   needs_login: "needs_reauth",
   disabled: "not_configured",
@@ -50,6 +57,13 @@ export function ColabAccounts() {
 
   const accounts = () => data()?.accounts ?? [];
   const readyCount = createMemo(() => accounts().filter(a => colabAccountStatus(a) === "ready").length);
+  const poolQuotaHint = createMemo(() => {
+    const active = accounts().filter(a => !a.disabled && !a.needs_login && a.quota);
+    if (!active.length) return null;
+    const totalMilli = active.reduce((sum, a) => sum + (a.quota?.ccu_milli ?? 0), 0);
+    const totalTpuH = active.reduce((sum, a) => sum + colabTpuHours(a.quota), 0);
+    return totalTpuH > 0 ? `${formatColabCcu(totalMilli)} CCU (≈${totalTpuH} h TPU)` : `${formatColabCcu(totalMilli)} CCU`;
+  });
 
   /** Show `next` at once, keep it when Core agrees, put `previous` back otherwise. */
   const optimistic = (next: ColabAccountsResponse, save: () => Promise<ColabAccountsResponse>, failure: string, retry: () => void) => {
@@ -126,7 +140,13 @@ export function ColabAccounts() {
           <div class="s-row-title">Google accounts</div>
           <div class="s-row-desc">
             <Show when={data()} fallback={loadError() ? "Could not read the account pool" : "Loading…"}>
-              {accounts().length === 0 ? "No account yet" : `${readyCount()} of ${accounts().length} ready · tried in this order`}
+              {accounts().length === 0
+                ? "No account yet"
+                : [
+                    `${readyCount()} of ${accounts().length} ready`,
+                    poolQuotaHint(),
+                    "tried in this order",
+                  ].filter(Boolean).join(" · ")}
             </Show>
           </div>
         </div>
@@ -144,7 +164,15 @@ export function ColabAccounts() {
             const acct = () => accounts().find(x => x.email === email);
             return <Show when={acct()}>{acc => {
             const status = () => colabAccountStatus(acc());
-            const tier = () => colabTierLabel(acc().tier);
+            const showStatus = () => status() !== "ready";
+            const tier = () => colabTierLabel(acc().tier, acc().quota);
+            const usedPct = () => colabQuotaUsedPct(acc().quota);
+            const quotaText = () => colabQuotaSummary(acc().quota);
+            const hwLine = () => colabEligibleHardwareLine(acc().quota);
+            const tpuHint = () => {
+              const h = colabTpuHours(acc().quota);
+              return h > 0 ? `≈${h}h TPU` : undefined;
+            };
             const rank = () => rankOf(acc());
             const isOpen = () => open().has(acc().email);
             const setRowOpen = (v: boolean) => setOpen(s => { const n = new Set(s); if (v) n.add(acc().email); else n.delete(acc().email); return n; });
@@ -159,11 +187,31 @@ export function ColabAccounts() {
                       <Show when={rank()}>{r => <RankBadge rank={r()} title="Colab" />}</Show>
                     </div>
                     <div class="s-row-desc">
-                      <span class={`p-st ${STATUS_CLASS[status()]}`}>{colabAccountStatusLabel(acc())}</span>
-                      <span class="p-plan"><span class="p-dot">·</span>{[tier(), colabUsageLine(acc().usage)].filter(Boolean).join(" · ")}</span>
+                      <Show when={showStatus()}>
+                        <span class={`p-st ${STATUS_CLASS[status()]}`}>{colabAccountStatusLabel(acc())}</span>
+                      </Show>
+                      <span class="p-plan">
+                        <Show when={showStatus()}><span class="p-dot">·</span></Show>
+                        {[tier(), colabUsageLine(acc().usage)].filter(Boolean).join(" · ")}
+                      </span>
                     </div>
                   </div>
+                  <Show when={!isOpen() && acc().quota && usedPct() !== null}>
+                    <div class="p-usage compact" data-testid="colab-quota-chip">
+                      <ProviderUsageChip
+                        label={`${formatColabCcu(acc().quota!.ccu_milli)} CCU`}
+                        usedPct={usedPct()!}
+                        reset={tpuHint()}
+                      />
+                    </div>
+                  </Show>
                 </>}>
+                <Show when={acc().quota && usedPct() !== null && quotaText()}>
+                  <div class="p-usage-detail" data-testid="colab-quota-detail">
+                    <ProviderUsageMeter label="Compute units" usedPct={usedPct()!} valueText={quotaText()!} />
+                    <Show when={hwLine()}>{hw => <p class="s-row-desc">{hw()}</p>}</Show>
+                  </div>
+                </Show>
                 <Show when={status() !== "ready" && acc().last_error}>
                   <p class="s-row-desc inline-error">{acc().last_error}</p>
                 </Show>

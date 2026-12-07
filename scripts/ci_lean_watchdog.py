@@ -41,16 +41,29 @@ def parse_time(value: str | None) -> datetime | None:
 
 
 class GitHub:
-    def __init__(self, token: str, repo: str):
-        self.token, self.repo = token, repo
+    def __init__(self, token: str, repo: str, sleep=time.sleep):
+        self.token, self.repo, self.sleep = token, repo, sleep
 
-    def call(self, method: str, path: str) -> dict:
-        req = urllib.request.Request(f"{API}/repos/{self.repo}{path}", method=method, headers={
-            "Accept": "application/vnd.github+json", "Authorization": f"Bearer {self.token}",
-            "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "orb-lean-watchdog"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            body = resp.read()
-        return json.loads(body) if body else {}
+    def call(self, method: str, path: str, retries: int = 4) -> dict:
+        for attempt in range(retries):
+            req = urllib.request.Request(f"{API}/repos/{self.repo}{path}", method=method, headers={
+                "Accept": "application/vnd.github+json", "Authorization": f"Bearer {self.token}",
+                "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "orb-lean-watchdog"})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    body = resp.read()
+                return json.loads(body) if body else {}
+            except urllib.error.HTTPError as e:
+                if 500 <= e.code < 600 and attempt + 1 < retries:
+                    self.sleep(2 ** attempt)
+                    continue
+                raise
+            except (urllib.error.URLError, TimeoutError):
+                if attempt + 1 < retries:
+                    self.sleep(2 ** attempt)
+                    continue
+                raise
+        return {}
 
     def active_runs(self) -> list[dict]:
         runs = []
@@ -121,10 +134,26 @@ def main(argv: list[str] | None = None) -> int:
     gh, now = GitHub(token, repo), datetime.now(timezone.utc)
     stale = timedelta(minutes=args.stale_minutes)
     summary, failed = [], False
-    for run in gh.active_runs():
+    try:
+        runs = gh.active_runs()
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:
+        code = getattr(e, "code", None)
+        if code is None or 500 <= code < 600:
+            print(f"ci_lean_watchdog: transient GitHub API error listing runs ({e}); next tick retries")
+            return 0
+        raise
+    for run in runs:
         if (run.get("head_repository") or {}).get("full_name") != repo:
             continue
-        verdict, stuck = decide(run, gh.jobs(run), now, stale, args.max_attempt)
+        try:
+            run_jobs = gh.jobs(run)
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:
+            code = getattr(e, "code", None)
+            if code is None or 500 <= code < 600:
+                print(f"ci_lean_watchdog: transient GitHub API error reading run {run['id']} ({e}); next tick retries")
+                continue
+            raise
+        verdict, stuck = decide(run, run_jobs, now, stale, args.max_attempt)
         if verdict == "ok":
             continue
         names = ", ".join(f"{j['name']} ({','.join(j.get('labels') or [])}, queued since {j['created_at']})" for j in stuck)

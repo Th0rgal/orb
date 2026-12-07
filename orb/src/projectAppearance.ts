@@ -3,9 +3,12 @@ import { api, connectionVersion, getApiUrl } from "./api";
 import { readString } from "./storage";
 
 export const projectColors = [
-  { name: "Default", value: "" }, { name: "Blue", value: "#8aaed4" },
-  { name: "Green", value: "#94b89a" }, { name: "Amber", value: "#c5aa70" },
-  { name: "Rose", value: "#cb929f" }, { name: "Purple", value: "#ad9acb" },
+  { name: "Default", value: "", css: "" },
+  { name: "Blue", value: "#8aaed4", css: "var(--proj-blue)" },
+  { name: "Green", value: "#94b89a", css: "var(--proj-green)" },
+  { name: "Amber", value: "#c5aa70", css: "var(--proj-amber)" },
+  { name: "Rose", value: "#cb929f", css: "var(--proj-rose)" },
+  { name: "Purple", value: "#ad9acb", css: "var(--proj-purple)" },
 ] as const;
 // Preserve the reactive store when Vite replaces a settings module while the
 // sidebar remains mounted; both surfaces must keep the same notification signal.
@@ -38,6 +41,11 @@ const sending = new Map<string, Promise<void>>();
 export function projectColor(slug: string): string | undefined {
   revision(); connectionVersion();
   return stored(slug) || undefined;
+}
+
+export function projectCssColor(slug: string): string | undefined {
+  const v = projectColor(slug);
+  return v ? projectColors.find(c => c.value === v)?.css ?? v : undefined;
 }
 
 export function setProjectColor(slug: string, color: string) {

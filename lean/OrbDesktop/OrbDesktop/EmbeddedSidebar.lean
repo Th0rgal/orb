@@ -47,7 +47,7 @@ private def paletteIconName (row : PaletteRow) : String :=
   | _, _ => "search"
 
 /-- Resolve the icon color for a palette item, applying project appearance colors when present. -/
-def paletteIconColor (pal : Palette) (row : PaletteRow) : Color :=
+def paletteIconColor (pal : Palette) (row : PaletteRow) (light : Bool := false) : Color :=
   if row.kind == "mission" then
     match liveBadgeKind row.status with
     | "loader" => pal.accent
@@ -55,7 +55,7 @@ def paletteIconColor (pal : Palette) (row : PaletteRow) : Color :=
     | "check" => pal.success
     | _ => pal.textMuted
   else if row.kind == "project" then
-    match Orb.ProjectAppearance.rgb? row.color with
+    match Orb.ProjectAppearance.rgbForTheme? light row.color with
     | some rgb => (rgb * 256 + 255).toUInt32
     | none => pal.textSecondary
   else pal.textMuted
@@ -175,7 +175,7 @@ def buildPaletteChrome (req : PaletteRequest) : Theme × WidgetNode :=
               |>.withPadding (Edges.xy (pxToSub 10) 0)
               |>.withFixedSize innerW rowH)
             rowBg (CornerRadii.uniform (pxToSub 6)) BorderStyle.none
-            ([chromeIcon (paletteIconName row) (paletteIconColor pal row) 15, textCol] ++ trailing)
+            ([chromeIcon (paletteIconName row) (paletteIconColor pal row req.light) 15, textCol] ++ trailing)
             (some row.widgetId)
 
   let listContentH : SubPx :=
@@ -230,7 +230,7 @@ def buildPaletteChrome (req : PaletteRequest) : Theme × WidgetNode :=
   (theme, scrim)
 
 /-- Display-only columns. `WpeSidebar` keeps the original row identities and RPC targets. -/
-private def projectedRow (line : String) : Option (ChromeSidebarRow × Bool) := do
+private def projectedRow (isLight : Bool) (line : String) : Option (ChromeSidebarRow × Bool) := do
   let [index, rid, kind, title, depth, status, shortcut, badge, selected, expanded, color] := line.splitOn "\t" | none
   let (key, role) := match rid, kind with
     | "nav:new-agent", _ => ("nav:new", kind)
@@ -246,7 +246,7 @@ private def projectedRow (line : String) : Option (ChromeSidebarRow × Bool) := 
   let row : ChromeSidebarRow := {
     widgetId := ← index.toNat?, rowId := key, kind := role, title, depth := depth.toNat?.getD 0
     status, shortcut, badge := badge.toNat?.getD 0, selected := selected == "1"
-    iconColor := (Orb.ProjectAppearance.rgb? color).map fun rgb => (rgb * 256 + 255).toUInt32 }
+    iconColor := (Orb.ProjectAppearance.rgbForTheme? isLight color).map fun rgb => (rgb * 256 + 255).toUInt32 }
   return (row, expanded == "1")
 
 private partial def scrollLimit (box : ComputedBox) : Nat :=
@@ -379,12 +379,12 @@ def prepareSidebarFrame (request : String) (atlas : IO.Ref Text.GlyphAtlasCache)
   let c0 ← cacheRef.get
   -- A disabled cache still tracks scroll history (the scrollbar fade) but never reuses work.
   let c0 := if c0.enabled then c0 else { c0 with parses := 0, shapedPhases := [], rowMemo := {} }
-  -- Rows are display-only and re-sent verbatim; parse them only when they change.
-  let bodySame := c0.enabled && c0.parses > 0 && c0.body == body
+  -- Rows are display-only and re-sent verbatim; parse them only when they or the theme polarity change.
+  let bodySame := c0.enabled && c0.parses > 0 && c0.body == body && c0.treeKey.2.2.2.1 == isLight
   let (c1, rows, expanded) :=
     if bodySame then (c0, c0.rows, c0.expanded)
     else
-      let projected := body.filterMap projectedRow
+      let projected := body.filterMap (projectedRow isLight)
       let rows := projected.map Prod.fst
       let expanded := (projected.filter Prod.snd).map Prod.fst
       ({ c0 with body, rows, expanded, parses := c0.parses + 1 }, rows, expanded)
