@@ -34,7 +34,7 @@ def sidebarMinW : Nat := 160
 def sidebarMaxW : Nat := 420
 def sidebarResizeBandPx : Nat := 4
 
-/-- An open right-click context menu (and optional open secondary submenu) in logical pixels. -/
+/-- An open right-click context menu (with optional secondary `Move to ▸` and tertiary project submenus) in logical pixels. -/
 structure ContextMenu where
   x : Int
   y : Int
@@ -42,7 +42,10 @@ structure ContextMenu where
   hovered : Option Nat := none
   subOpen : Option Nat := none
   subHovered : Option Nat := none
+  sub2Open : Option Nat := none
+  sub2Hovered : Option Nat := none
   inSub : Bool := false
+  inSub2 : Bool := false
   deriving Inhabited
 
 /-- Active inline row rename editor positioned directly over a sidebar row's label. -/
@@ -93,6 +96,27 @@ def subMenuRect (m : ContextMenu) (winW winH : Int) : Option Rect := do
   let sy := max 4 (min (r.y + itemOffsetY m.items pIdx - menuPadY) (winH - sh - 4))
   some ⟨sx, sy, subMenuLogicalW, sh⟩
 
+/-- Clamped tertiary submenu rectangle adjacent to the secondary submenu when `m.sub2Open` is active. -/
+def sub2MenuRect (m : ContextMenu) (winW winH : Int) : Option Rect := do
+  let pIdx ← m.subOpen
+  let parent ← m.items[pIdx]?
+  let sIdx ← m.sub2Open
+  let subParent ← parent.submenu[sIdx]?
+  if subParent.submenu.isEmpty then none else
+  let sr ← subMenuRect m winW winH
+  let mr := menuRect m winW winH
+  let sh := itemsHeight subParent.submenu
+  let preferRight := sr.x ≥ mr.x
+  let rightX := sr.right + 2
+  let leftX := sr.x - subMenuLogicalW - 2
+  let sx :=
+    if preferRight then
+      if rightX + subMenuLogicalW ≤ winW - 4 then rightX else max 4 leftX
+    else
+      if leftX ≥ 4 then leftX else min (winW - subMenuLogicalW - 4) rightX
+  let sy := max 4 (min (sr.y + itemOffsetY parent.submenu sIdx - menuPadY) (winH - sh - 4))
+  some ⟨sx, sy, subMenuLogicalW, sh⟩
+
 private def panelHitAt (r : Rect) (items : Array WpeSidebar.ContextMenuItem) (lx ly : Int) : Option Nat := Id.run do
   if !r.contains lx ly then return none
   let relY := ly - (r.y + menuPadY)
@@ -117,6 +141,15 @@ def subMenuHitAt (m : ContextMenu) (winW winH lx ly : Int) : Option Nat := do
   let sr ← subMenuRect m winW winH
   panelHitAt sr parent.submenu lx ly
 
+/-- Index of the tertiary submenu item at logical `(lx, ly)`, if any. -/
+def sub2MenuHitAt (m : ContextMenu) (winW winH lx ly : Int) : Option Nat := do
+  let pIdx ← m.subOpen
+  let parent ← m.items[pIdx]?
+  let sIdx ← m.sub2Open
+  let subParent ← parent.submenu[sIdx]?
+  let s2r ← sub2MenuRect m winW winH
+  panelHitAt s2r subParent.submenu lx ly
+
 private def firstSelectableIdx (items : Array WpeSidebar.ContextMenuItem) : Option Nat :=
   items.findIdx? (!·.isSeparator)
 
@@ -137,50 +170,81 @@ private def stepSelectableIdx (items : Array WpeSidebar.ContextMenuItem) (cur : 
     let nextPos := (pos + (if up then vArr.size - 1 else 1)) % vArr.size
     return vArr[nextPos]?
 
-/-- Pure keyboard navigation step on an open `ContextMenu`.
+/-- Pure keyboard navigation step on an open `ContextMenu` (up to 3 cascading levels).
     Returns `(nextMenu?, itemToActivate?)`. -/
 def stepContextMenuKey (cm : ContextMenu) (sym : UInt32) : Option ContextMenu × Option WpeSidebar.ContextMenuItem :=
   if sym == 0xff1b then (none, none)  -- Escape
-  else if sym == 0xff51 then  -- Left: exit submenu
-    if cm.inSub || cm.subOpen.isSome then (some { cm with subOpen := none, subHovered := none, inSub := false }, none)
+  else if sym == 0xff51 then  -- Left: exit deepest open submenu
+    if cm.inSub2 || cm.sub2Open.isSome then
+      (some { cm with subHovered := cm.subHovered.orElse (fun _ => cm.sub2Open), sub2Open := none, sub2Hovered := none, inSub := true, inSub2 := false }, none)
+    else if cm.inSub || cm.subOpen.isSome then
+      (some { cm with hovered := cm.hovered.orElse (fun _ => cm.subOpen), subOpen := none, subHovered := none, sub2Open := none, sub2Hovered := none, inSub := false, inSub2 := false }, none)
     else (some cm, none)
-  else if sym == 0xff53 then  -- Right: enter submenu
-    match cm.hovered.bind (cm.items[·]?) with
-    | some it =>
-      if !it.submenu.isEmpty then
-        (some { cm with subOpen := cm.hovered, inSub := true, subHovered := firstSelectableIdx it.submenu }, none)
-      else (some cm, none)
-    | none => (some cm, none)
+  else if sym == 0xff53 then  -- Right: enter child submenu
+    if cm.inSub && !cm.inSub2 then
+      match cm.subOpen.bind (cm.items[·]?) |>.bind (fun p => cm.subHovered.bind (p.submenu[·]?)) with
+      | some subIt =>
+        if !subIt.submenu.isEmpty then
+          (some { cm with sub2Open := cm.subHovered, inSub2 := true, sub2Hovered := firstSelectableIdx subIt.submenu }, none)
+        else (some cm, none)
+      | none => (some cm, none)
+    else if !cm.inSub then
+      match cm.hovered.bind (cm.items[·]?) with
+      | some it =>
+        if !it.submenu.isEmpty then
+          (some { cm with subOpen := cm.hovered, inSub := true, inSub2 := false, subHovered := firstSelectableIdx it.submenu, sub2Open := none, sub2Hovered := none }, none)
+        else (some cm, none)
+      | none => (some cm, none)
+    else (some cm, none)
   else if sym == 0xff52 || sym == 0xff97 || sym == 0xff54 || sym == 0xff99 then  -- Up / Down
     let up := sym == 0xff52 || sym == 0xff97
-    if cm.inSub then
+    if cm.inSub2 then
+      match cm.subOpen.bind (cm.items[·]?) |>.bind (fun p => cm.sub2Open.bind (p.submenu[·]?)) with
+      | some subParent => (some { cm with sub2Hovered := stepSelectableIdx subParent.submenu cm.sub2Hovered up }, none)
+      | none => (some { cm with inSub2 := false }, none)
+    else if cm.inSub then
       match cm.subOpen.bind (cm.items[·]?) with
-      | some parent => (some { cm with subHovered := stepSelectableIdx parent.submenu cm.subHovered up }, none)
+      | some parent =>
+        let nextSubHov := stepSelectableIdx parent.submenu cm.subHovered up
+        let nextSub2 := nextSubHov.filter fun idx => match parent.submenu[idx]? with | some it => !it.submenu.isEmpty && cm.sub2Open.isSome | none => false
+        (some { cm with subHovered := nextSubHov, sub2Open := nextSub2, sub2Hovered := none }, none)
       | none => (some { cm with inSub := false }, none)
     else
       let nextHov := stepSelectableIdx cm.items cm.hovered up
       let nextSub := nextHov.filter fun idx => match cm.items[idx]? with | some it => !it.submenu.isEmpty && cm.subOpen.isSome | none => false
-      (some { cm with hovered := nextHov, subOpen := nextSub, subHovered := none }, none)
+      (some { cm with hovered := nextHov, subOpen := nextSub, subHovered := none, sub2Open := none, sub2Hovered := none }, none)
   else if sym == 0xff50 || sym == 0xff57 then  -- Home / End
     let pick := if sym == 0xff50 then firstSelectableIdx else lastSelectableIdx
-    if cm.inSub then
+    if cm.inSub2 then
+      match cm.subOpen.bind (cm.items[·]?) |>.bind (fun p => cm.sub2Open.bind (p.submenu[·]?)) with
+      | some subParent => (some { cm with sub2Hovered := pick subParent.submenu }, none)
+      | none => (some cm, none)
+    else if cm.inSub then
       match cm.subOpen.bind (cm.items[·]?) with
-      | some parent => (some { cm with subHovered := pick parent.submenu }, none)
+      | some parent => (some { cm with subHovered := pick parent.submenu, sub2Open := none, sub2Hovered := none }, none)
       | none => (some cm, none)
     else
       let nextHov := pick cm.items
-      (some { cm with hovered := nextHov, subOpen := none, subHovered := none }, none)
+      (some { cm with hovered := nextHov, subOpen := none, subHovered := none, sub2Open := none, sub2Hovered := none }, none)
   else if sym == 0xff0d || sym == 0xff8d then  -- Return / KP_Enter
-    if cm.inSub then
+    if cm.inSub2 then
+      match cm.subOpen.bind (cm.items[·]?) |>.bind (fun p => cm.sub2Open.bind (p.submenu[·]?)) |>.bind (fun sp => cm.sub2Hovered.bind (sp.submenu[·]?)) with
+      | some leaf => if leaf.isSeparator then (some cm, none) else (none, some leaf)
+      | none => (some cm, none)
+    else if cm.inSub then
       match cm.subOpen.bind (cm.items[·]?) |>.bind (fun p => cm.subHovered.bind (p.submenu[·]?)) with
-      | some subIt => if subIt.isSeparator then (some cm, none) else (none, some subIt)
+      | some subIt =>
+        if subIt.isSeparator then (some cm, none)
+        else if !subIt.submenu.isEmpty then
+          (some { cm with sub2Open := cm.subHovered, inSub2 := true, sub2Hovered := firstSelectableIdx subIt.submenu }, none)
+        else (none, some subIt)
       | none => (some cm, none)
     else
       match cm.hovered.bind (cm.items[·]?) with
       | some it =>
         if it.isSeparator then (some cm, none)
         else if !it.submenu.isEmpty then
-          (some { cm with subOpen := cm.hovered, inSub := true, subHovered := firstSelectableIdx it.submenu }, none)
+          (some { cm with subOpen := cm.hovered, inSub := true, inSub2 := false, subHovered := firstSelectableIdx it.submenu, sub2Open := none, sub2Hovered := none }, none)
         else (none, some it)
       | none => (some cm, none)
   else (some cm, none)
@@ -817,7 +881,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         damage := full rt
       | _ => pure ()
       if !fallthroughRightClick then continue
-    -- Open context menu (with optional secondary `Move to ▸` submenu, keyboard nav, and 1-click right-click re-target).
+    -- Open context menu (with cascading `Move to ▸` -> `<Project> ▸` submenus, keyboard nav, and 1-click right-click re-target).
     if let some cm := app.contextMenu then
       let winW : Int := (rt.vulkan.width * 120 / max 1 sc : Nat)
       let winH : Int := (rt.vulkan.height * 120 / max 1 sc : Nat)
@@ -826,35 +890,60 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         let (dx, dy) := (subToDevice sc x, subToDevice sc y)
         let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
         let nextCm :=
-          if let some sIdx := subMenuHitAt cm winW winH lx ly then
-            { cm with hovered := cm.subOpen, subHovered := some sIdx, inSub := true }
+          if let some s2Idx := sub2MenuHitAt cm winW winH lx ly then
+            { cm with hovered := cm.subOpen, subHovered := cm.sub2Open, sub2Hovered := some s2Idx, inSub := true, inSub2 := true }
+          else if (sub2MenuRect cm winW winH).any (·.contains lx ly) then
+            { cm with hovered := cm.subOpen, subHovered := cm.sub2Open, sub2Hovered := none, inSub := true, inSub2 := true }
+          else if let some sIdx := subMenuHitAt cm winW winH lx ly then
+            let hasSub2 := match cm.subOpen.bind (cm.items[·]?) |>.bind (·.submenu[sIdx]?) with
+              | some it => !it.submenu.isEmpty
+              | none => false
+            { cm with hovered := cm.subOpen, subHovered := some sIdx,
+                      sub2Open := if hasSub2 then some sIdx else none, sub2Hovered := none,
+                      inSub := true, inSub2 := false }
           else if (subMenuRect cm winW winH).any (·.contains lx ly) then
-            { cm with subHovered := none, inSub := true }
+            { cm with hovered := cm.subOpen, subHovered := cm.sub2Open, sub2Hovered := none, inSub := true, inSub2 := false }
           else if let some pIdx := menuHitAt cm winW winH lx ly then
             let hasSub := match cm.items[pIdx]? with | some it => !it.submenu.isEmpty | none => false
-            { cm with hovered := some pIdx, subOpen := if hasSub then some pIdx else none, subHovered := none, inSub := false }
+            let keepSub2 := if hasSub && cm.subOpen == some pIdx then cm.sub2Open else none
+            { cm with hovered := some pIdx, subOpen := if hasSub then some pIdx else none,
+                      subHovered := keepSub2, sub2Open := keepSub2, sub2Hovered := none,
+                      inSub := false, inSub2 := false }
           else
-            -- Keep an open submenu visible during diagonal mouse travel into it.
-            { cm with hovered := cm.subOpen, subHovered := none }
+            -- Keep open cascading submenus visible during diagonal mouse travel into them.
+            { cm with hovered := cm.subOpen, subHovered := cm.sub2Open, sub2Hovered := none }
         app := { app with pointer := (dx, dy), contextMenu := some nextCm }
-        if nextCm.hovered != cm.hovered || nextCm.subOpen != cm.subOpen || nextCm.subHovered != cm.subHovered then
+        if nextCm.hovered != cm.hovered || nextCm.subOpen != cm.subOpen || nextCm.subHovered != cm.subHovered ||
+           nextCm.sub2Open != cm.sub2Open || nextCm.sub2Hovered != cm.sub2Hovered then
           damage := full rt
       | .pointerButton _ _ btn true =>
         let (dx, dy) := app.pointer
         let (lx, ly) := (dx * 120 / max 1 (sc : Int), dy * 120 / max 1 (sc : Int))
         if btn == 0x110 then
-          if let some sIdx := subMenuHitAt cm winW winH lx ly then
-            if let some item := cm.subOpen.bind (cm.items[·]?) |>.bind (·.submenu[sIdx]?) then
+          if let some s2Idx := sub2MenuHitAt cm winW winH lx ly then
+            if let some item := cm.subOpen.bind (cm.items[·]?) |>.bind (fun p => cm.sub2Open.bind (p.submenu[·]?)) |>.bind (·.submenu[s2Idx]?) then
               app ← activateMenuItem app item
             else
               app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
+          else if (sub2MenuRect cm winW winH).any (·.contains lx ly) then
+            pure ()
+          else if let some sIdx := subMenuHitAt cm winW winH lx ly then
+            if let some item := cm.subOpen.bind (cm.items[·]?) |>.bind (·.submenu[sIdx]?) then
+              if !item.submenu.isEmpty then
+                app := { app with contextMenu := some { cm with hovered := cm.subOpen, subHovered := some sIdx, sub2Open := some sIdx, sub2Hovered := none, inSub := true, inSub2 := false } }
+              else
+                app ← activateMenuItem app item
+            else
+              app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
+          else if (subMenuRect cm winW winH).any (·.contains lx ly) then
+            pure ()
           else if let some idx := menuHitAt cm winW winH lx ly then
             if let some item := cm.items[idx]? then
               if !item.submenu.isEmpty then
-                app := { app with contextMenu := some { cm with hovered := some idx, subOpen := some idx, subHovered := none } }
+                app := { app with contextMenu := some { cm with hovered := some idx, subOpen := some idx, subHovered := none, sub2Open := none, sub2Hovered := none } }
               else
                 app ← activateMenuItem app item
-          else if !(subMenuRect cm winW winH).any (·.contains lx ly) then
+          else if !(menuRect cm winW winH).contains lx ly then
             app := { app with contextMenu := none, grab := none, buttons := [], pressedHit := none }
           damage := full rt
         else if btn == 0x111 then
@@ -1254,18 +1343,22 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
       let out := buildSceneFromLayout sc {} theme shaped box (recordNodes := false)
       atlas := ac.finishUploads
       scene := scene ++ #[.clipPush ⟨0, 0, (sbW : Int), (h : Int)⟩] ++ out.prims ++ #[.clipPop]
-  -- Native floating context menu + optional secondary `Move to ▸` submenu.
+  -- Native floating context menu + cascading `Move to ▸` -> `<Project> ▸` submenus.
   if let some cm := rt.app.contextMenu then
     let winW : Int := (w * 120 / max 1 sc : Nat)
     let winH : Int := (h * 120 / max 1 sc : Nat)
     let r := menuRect cm winW winH
-    let (ac1, prims1) ← renderMenuPanel shape atlas sc theme r cm.items cm.hovered
+    let (ac1, prims1) ← renderMenuPanel shape atlas sc theme r cm.items (cm.hovered.orElse fun _ => cm.subOpen)
     atlas := ac1
     scene := scene ++ prims1
     if let (some sr, some parent) := (subMenuRect cm winW winH, cm.subOpen.bind (cm.items[·]?)) then
-      let (ac2, prims2) ← renderMenuPanel shape atlas sc theme sr parent.submenu cm.subHovered
+      let (ac2, prims2) ← renderMenuPanel shape atlas sc theme sr parent.submenu (cm.subHovered.orElse fun _ => cm.sub2Open)
       atlas := ac2
       scene := scene ++ prims2
+      if let (some s2r, some subParent) := (sub2MenuRect cm winW winH, cm.sub2Open.bind (parent.submenu[·]?)) then
+        let (ac3, prims3) ← renderMenuPanel shape atlas sc theme s2r subParent.submenu cm.sub2Hovered
+        atlas := ac3
+        scene := scene ++ prims3
   -- The palette over the whole window, as the GTK shell's overlay.
   let pal ← rt.app.palette.get
   if pal.isOpen then
@@ -1276,11 +1369,24 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
     scene := scene ++ out.prims
   return ((atlas, 0x00000000, scene, [], []), [])
 
-/-- The cursor over the native chrome (palette / divider / sidebar), else the page's cursor over the web pane. -/
+/-- The cursor over an open context menu, native chrome (palette / divider / sidebar), else the page's cursor over the web pane. -/
 def cursorAt (rt : RuntimeState App) : Option UInt32 :=
-  rt.app.chromeCursor.orElse fun _ =>
-    let sbW : Int := sidebarDevW rt.wayland.scale120 rt.app.sidebarVisible rt.app.sidebarWidth
-    if rt.app.pointer.1 ≥ sbW then some (cursorShapeOf rt.app.cursor) else some 1
+  if let some cm := rt.app.contextMenu then
+    let sc := rt.wayland.scale120
+    let winW : Int := (rt.vulkan.width * 120 / max 1 sc : Nat)
+    let winH : Int := (rt.vulkan.height * 120 / max 1 sc : Nat)
+    let lx : Int := rt.app.pointer.1 * 120 / max 1 (sc : Int)
+    let ly : Int := rt.app.pointer.2 * 120 / max 1 (sc : Int)
+    if (sub2MenuHitAt cm winW winH lx ly).isSome ||
+       (subMenuHitAt cm winW winH lx ly).isSome ||
+       (menuHitAt cm winW winH lx ly).isSome then
+      some 4
+    else
+      some 1
+  else
+    rt.app.chromeCursor.orElse fun _ =>
+      let sbW : Int := sidebarDevW rt.wayland.scale120 rt.app.sidebarVisible rt.app.sidebarWidth
+      if rt.app.pointer.1 ≥ sbW then some (cursorShapeOf rt.app.cursor) else some 1
 
 /-- `Main.shapeWidgetTree`'s type: shapes a widget tree with the window's five fonts. -/
 abbrev ShapeWithFonts := Text.GlyphAtlasCache → Text.FontHandle → Text.FontHandle → Text.FontHandle →
@@ -1387,9 +1493,16 @@ def selfTest : IO Unit := do
          chromeCursorAt palOpen sb 120 false false none 200 130 == some 4 &&
          chromeCursorAt palOpen sb 120 false false none 20 20 == some 1 do
     throw (IO.userError "WpeShell: palette cursor shapes mismatch")
-  -- Nested `Move to ▸` submenu geometry + keyboard navigation (Down, Right, Enter, Escape).
+  -- Cascading 3-level `Move to ▸` -> `Refinery ▸` -> `lean-stack` geometry + keyboard navigation.
+  let refinerySub : Array WpeSidebar.ContextMenuItem :=
+    #[{ label := "Refinery (root)", js := "move:refinery" },
+      { label := "", isSeparator := true },
+      { label := "lean-stack", js := "move:refinery:lean-stack" }]
   let subItems : Array WpeSidebar.ContextMenuItem :=
-    #[{ label := "Move to Orb", js := "move:orb" }, { label := "", isSeparator := true }, { label := "Move to folder…", js := "picker" }]
+    #[{ label := "Tests", js := "move:tests" },
+      { label := "Refinery", submenu := refinerySub },
+      { label := "", isSeparator := true },
+      { label := "Move to folder…", js := "picker" }]
   let cm0 : ContextMenu :=
     { x := 40, y := 60, items := #[{ label := "Rename", js := "ren" }, { label := "", isSeparator := true }, { label := "Move to", submenu := subItems }] }
   let (some cm1, none) := stepContextMenuKey cm0 0xff54 | throw (IO.userError "WpeShell: menu Down 1")
@@ -1399,9 +1512,17 @@ def selfTest : IO Unit := do
   let (some cm3, none) := stepContextMenuKey cm2 0xff53 | throw (IO.userError "WpeShell: menu Right enters submenu")
   unless cm3.inSub && cm3.subOpen == some 2 && cm3.subHovered == some 0 && (subMenuRect cm3 1200 800).isSome do
     throw (IO.userError "WpeShell: submenu did not open on Right")
-  let (none, some chosen) := stepContextMenuKey cm3 0xff0d | throw (IO.userError "WpeShell: submenu Enter")
-  unless chosen.js == "move:orb" do
-    throw (IO.userError s!"WpeShell: unexpected submenu item {chosen.js}")
+  let (some cm4, none) := stepContextMenuKey cm3 0xff54 | throw (IO.userError "WpeShell: submenu Down to Refinery")
+  let (some cm5, none) := stepContextMenuKey cm4 0xff53 | throw (IO.userError "WpeShell: Right enters Refinery tertiary submenu")
+  unless cm5.inSub2 && cm5.sub2Open == some 1 && cm5.sub2Hovered == some 0 && (sub2MenuRect cm5 1200 800).isSome do
+    throw (IO.userError "WpeShell: tertiary project submenu did not open on Right")
+  let (some cm6, none) := stepContextMenuKey cm5 0xff54 | throw (IO.userError "WpeShell: tertiary Down skips separator to lean-stack")
+  let (none, some chosen) := stepContextMenuKey cm6 0xff0d | throw (IO.userError "WpeShell: tertiary submenu Enter")
+  unless chosen.js == "move:refinery:lean-stack" do
+    throw (IO.userError s!"WpeShell: unexpected tertiary submenu item {chosen.js}")
+  let (some cmBack, none) := stepContextMenuKey cm6 0xff51 | throw (IO.userError "WpeShell: Left exits tertiary submenu")
+  unless !cmBack.inSub2 && cmBack.inSub && cmBack.sub2Open.isNone && cmBack.subHovered == some 1 do
+    throw (IO.userError "WpeShell: Left did not return focus to Refinery in secondary submenu")
   -- Inline rename editing & optimistic commit.
   let .ok rowsJson := Json.parse "{\"rows\":[{\"row_id\":\"m:1\",\"kind\":\"mission\",\"title\":\"Old\",\"target\":\"m:1\"}],\"scope\":\"s\"}"
     | throw (IO.userError "WpeShell: inline rename fixture")
