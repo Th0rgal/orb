@@ -87,9 +87,9 @@ static void estimate_fling_vel(gint64 now, double *out_vx, double *out_vy) {
 
 static void stack_momentum(gint64 now, double *vx, double *vy) {
     if (prev_kinetic_us && now - prev_kinetic_us <= 220000) {
-        if (prev_kinetic_vy * (*vy) > 0.0 && fabs(prev_kinetic_vy) > 0.35)
+        if (prev_kinetic_vy * (*vy) > 0.0 && fabs(prev_kinetic_vy) > 0.35 && fabs(*vy) >= 0.55)
             *vy = fmax(-24.0, fmin(24.0, *vy + 0.75 * prev_kinetic_vy));
-        if (prev_kinetic_vx * (*vx) > 0.0 && fabs(prev_kinetic_vx) > 0.35)
+        if (prev_kinetic_vx * (*vx) > 0.0 && fabs(prev_kinetic_vx) > 0.35 && fabs(*vx) >= 0.55)
             *vx = fmax(-24.0, fmin(24.0, *vx + 0.75 * prev_kinetic_vx));
     }
     prev_kinetic_vx = prev_kinetic_vy = 0.0;
@@ -224,6 +224,7 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
             }
         }
         double dx = x - pointer_x, dy = y - pointer_y;
+        if (scroll_coasting && hypot(dx, dy) > 0.5) stop_kinetic();
         pointer_x = x, pointer_y = y;
         e = wpe_event_pointer_move_new(WPE_EVENT_POINTER_MOVE, v, WPE_INPUT_SOURCE_MOUSE, t, m | pointer_buttons, x, y, dx, dy);
         break;
@@ -294,11 +295,12 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
             on_kinetic_tick(NULL); /* start coasting immediately at 0 ms latency */
             return;
         }
+        if (!a && !b) { stop_kinetic(); return; }
         double dx = is_subpx ? (a / 64.0) : (a / orb_host.scale);
         double dy = is_subpx ? (b / 64.0) : (b / orb_host.scale);
         if (scroll_coasting) {
             /* Chained-flick momentum stacking: preserve same-direction coast velocity, brake on reversal. */
-            if (is_finger && !((kinetic_vy * dy < 0.0 && fabs(dy) > 0.5) || (kinetic_vx * dx < 0.0 && fabs(dx) > 0.5))) {
+            if (is_finger && !(kinetic_vy * dy < 0.0 || kinetic_vx * dx < 0.0)) {
                 prev_kinetic_vx = kinetic_vx;
                 prev_kinetic_vy = kinetic_vy;
                 prev_kinetic_us = now;
@@ -311,7 +313,7 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
             kinetic_vx = kinetic_vy = 0.0;
             clear_sring();
         } else if (is_finger && prev_kinetic_us) {
-            if ((prev_kinetic_vy * dy < 0.0 && fabs(dy) > 0.5) || (prev_kinetic_vx * dx < 0.0 && fabs(dx) > 0.5)) {
+            if (prev_kinetic_vy * dy < 0.0 || prev_kinetic_vx * dx < 0.0) {
                 prev_kinetic_vx = prev_kinetic_vy = 0.0;
                 prev_kinetic_us = 0;
             }
