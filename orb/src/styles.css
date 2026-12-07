@@ -156,7 +156,7 @@
   --tb-traffic-margin: 0px;
 }
 :root[data-platform="linux"][data-theme="light"] {
-  --sidebar-opacity: 72%;
+  --sidebar-opacity: 86%;
   --surface-opacity: 100%;
   --bg-hover: color-mix(in srgb, var(--fg) 4%, transparent);
   --bg-active: color-mix(in srgb, var(--fg) 6.5%, transparent);

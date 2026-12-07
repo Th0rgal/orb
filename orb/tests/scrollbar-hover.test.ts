@@ -59,3 +59,17 @@ it('ends track above floating .dock and reaches true bottom even when virtualize
  expect(parseFloat(thumb.style.top)+parseFloat(thumb.style.height)).toBeLessThanOrEqual(447);
  pointer(document,'pointerup',446);stop();wrap.remove();
 });
+it('ignores inline .md.md-compact turns so descender overhang never draws a phantom mid-page divider line',()=>{
+ const scroller=document.createElement('div');scroller.className='scroll';
+ const turnMd=document.createElement('div');turnMd.className='md md-compact';turnMd.style.overflowY='visible';
+ scroller.append(turnMd);document.body.append(scroller);
+ Object.defineProperties(scroller,{clientHeight:{value:600},scrollHeight:{value:600}});
+ scroller.getBoundingClientRect=()=>({left:0,right:1200,top:40,bottom:640,width:1200,height:600,x:0,y:40,toJSON(){}});
+ Object.defineProperties(turnMd,{clientHeight:{value:1400},scrollHeight:{value:1404}});
+ turnMd.getBoundingClientRect=()=>({left:240,right:760,top:-200,bottom:1200,width:520,height:1400,x:240,y:-200,toJSON(){}});
+ const stop=trackScrollbarHover();
+ const thumb=document.querySelector<HTMLElement>('.transcript-scroll-thumb')!;
+ document.dispatchEvent(new MouseEvent('pointermove',{clientX:752,clientY:300,bubbles:true}));
+ expect(thumb.hidden).toBe(true);
+ stop();scroller.remove();
+});

@@ -9,7 +9,12 @@ export function trackScrollbarHover() {
   let pointer: {x: number; y: number} | null = null;
   let scrollUntil = 0;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
-  const selector = '.scroll, .btw-thread, .page, .s-body, .md';
+  const selector = '.scroll, .btw-thread, .page, .s-body, .file-view > .md';
+  const canScrollY = (el: HTMLElement) => {
+    if (!el.isConnected || el.clientHeight <= 0 || el.scrollHeight <= el.clientHeight + 1) return false;
+    const ov = getComputedStyle(el).overflowY;
+    return !ov || ov === 'auto' || ov === 'scroll' || ov === 'overlay';
+  };
   const nearEdge = (el: HTMLElement) => {
     const r = el.getBoundingClientRect();
     return !!pointer && pointer.x >= r.right - 48 && pointer.x <= r.right && pointer.y >= r.top && pointer.y <= r.bottom;
@@ -17,7 +22,7 @@ export function trackScrollbarHover() {
   let drag: {pointer: number; y: number; top: number; ratio: number; grab: number} | null = null;
   const clear = () => { if (drag) return; current = null; thumb.hidden = true; thumb.classList.remove('hovered'); };
   const geometry = () => {
-    if (!current?.isConnected || current.clientHeight <= 0 || current.scrollHeight <= current.clientHeight) return null;
+    if (!current || !canScrollY(current)) return null;
     const rect = current.getBoundingClientRect();
     const sib = current.nextElementSibling;
     const dockTop = sib?.matches('.dock, .btw-composer-dock') ? sib.getBoundingClientRect().top : Infinity;
@@ -94,7 +99,7 @@ export function trackScrollbarHover() {
     const candidates = Array.from(document.querySelectorAll<HTMLElement>(selector));
     const next = candidates.reverse().find(el => {
       const r = el.getBoundingClientRect();
-      return el.clientHeight > 0 && el.scrollHeight > el.clientHeight && event.clientX >= r.right - 48 && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom;
+      return canScrollY(el) && event.clientX >= r.right - 48 && event.clientX <= r.right && event.clientY >= r.top && event.clientY <= r.bottom;
     }) ?? null;
     if (next) current = next;
     else if (Date.now() >= scrollUntil) { clear(); return; }

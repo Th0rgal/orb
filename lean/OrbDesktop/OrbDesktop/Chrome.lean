@@ -195,7 +195,7 @@ def chromeLabel (lineH : SubPx) (runs : List InlineRun) (grow : Nat := 0) : Widg
 tall with `6 px` corners, a `16 px` icon slot (`18 px` for a mission, holding its status dot),
  the label, and an optional count pill and shortcut hint. -/
 def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarRow)
-    (margin : Edges := {}) (livePhase : Option Nat := none) (expanded : Bool := false) (hovered : Bool := false) (last children : Bool := false) (rails : List Nat := []) (embedded := false) (gtkParity := false) : WidgetNode :=
+    (margin : Edges := {}) (livePhase : Option Nat := none) (expanded : Bool := false) (hovered : Bool := false) (last children : Bool := false) (rails : List Nat := []) (embedded := false) (gtkParity := false) (plusHovered : Bool := false) : WidgetNode :=
   let pal := theme.palette
   let small := Theme.mutedText theme
   if row.kind == "section" then
@@ -218,14 +218,26 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
            chromeLabel archStyle.lineHeightSub [overlaySynthRun archStyle row.title] 1]
           (some row.widgetId)
       else
+        let secPlusHovered := embedded && row.rowId == "section:projects" && hovered
+        let secPlusBg : Color :=
+          if theme.isDark then (pal.textPrimary &&& 0xFFFFFF00) ||| 0x22
+          else (pal.textStrong &&& 0xFFFFFF00) ||| 0x1A
+        let trailIcon : WidgetNode :=
+          if secPlusHovered then
+            WidgetNode.rrect
+              (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center |>.withFixedSize (pxToSub 20) (pxToSub 18))
+              secPlusBg (CornerRadii.uniform (pxToSub 4)) BorderStyle.none
+              [chromeIcon icon pal.textStrong 14]
+          else
+            chromeIcon icon pal.textFaint 14
         WidgetNode.box
           (BoxStyle.row 0
             |>.withAlign .center
-            |>.withPadding (Edges.trbl 0 (pxToSub 8) 0 (pxToSub 10))
+            |>.withPadding (Edges.trbl 0 (pxToSub (if secPlusHovered then 5 else 8)) 0 (pxToSub 10))
             |>.withMargin margin
             |>.withFixedSize innerW (pxToSub 18))
           [chromeLabel small.lineHeightSub [overlaySynthRun small row.title] 1,
-           chromeIcon icon pal.textFaint 14]
+           trailIcon]
           none
     if isArchives || (embedded && row.rowId == "section:projects") then WidgetNode.focusable row.widgetId sectionRow else sectionRow
   else
@@ -293,9 +305,17 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
     let shortcut : List WidgetNode :=
       if livePhase.isSome && hovered && (row.kind == "project" || (embedded && row.kind == "folder")) then
         let id := projectNewAgentId row.widgetId
+        let plusPillBg : Color :=
+          if !plusHovered then 0x00000000
+          else if theme.isDark then (pal.textPrimary &&& 0xFFFFFF00) ||| 0x22
+          else (pal.textStrong &&& 0xFFFFFF00) ||| 0x1A
+        let plusIconCol : Color := if plusHovered then pal.textStrong else pal.textMuted
         [WidgetNode.focusable id <| WidgetNode.box
           (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center |>.withFixedSize (pxToSub 26) (pxToSub 26))
-          [chromeIcon "plus" pal.textMuted 13] (some id)]
+          [WidgetNode.rrect
+            (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center |>.withFixedSize (pxToSub 22) (pxToSub 22))
+            plusPillBg (CornerRadii.uniform (pxToSub 5)) BorderStyle.none
+            [chromeIcon "plus" plusIconCol 13]] (some id)]
       else if row.shortcut == "•" then
         [WidgetNode.rrect
           (BoxStyle.row 0 |>.withFixedSize (pxToSub 6) (pxToSub 6))
@@ -429,7 +449,7 @@ def buildSidebarChrome (st : DesktopState) (availH : SubPx) (useReferenceTree : 
           (if r.kind == "section" then Edges.trbl (pxToSub 14) 0 (pxToSub 4) 0
            else Edges.trbl 0 0 (pxToSub 1) 0) (if st.liveData then some st.badgePhase else none) (if r.rowId == "section:archives" then st.archivesOpen
             else if r.kind == "project" then st.expandedProjects.contains (r.rowId.drop 8).toString
-            else st.expandedMissions.contains r.rowId) (hovered := normHover == some r.widgetId) (last := last) (children := children) (rails := rails) (embedded := embedded) (gtkParity := gtkParity)
+            else st.expandedMissions.contains r.rowId) (hovered := normHover == some r.widgetId) (last := last) (children := children) (rails := rails) (embedded := embedded) (gtkParity := gtkParity) (plusHovered := hoverRow == some (projectNewAgentId r.widgetId))
   let footRows : List WidgetNode :=
     (rowsSource.filter isFoot).map fun r => buildSidebarRowWidget theme rowW r (hovered := normHover == some r.widgetId) (gtkParity := gtkParity)
   let rosterH := availH - chromeHeaderHeightSub - footH
