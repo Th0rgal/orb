@@ -391,6 +391,61 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
   let rClaimInt ← dispatchLocalReq "POST" "/api/control/local-wakeups/c-child-client-int/claim" (t + 8)
   check (match rClaimInt with | .ok resp => resp.status == 200 | .error _ => false)
     "POST /api/control/local-wakeups/:id/claim succeeds once child settles to interrupted"
+  -- An archived child settles its parent's `child_mission_terminal` wake-up.
+  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,run_generation,created_at,updated_at) " ++
+    "VALUES('m-parent-arch','parent-arch','awaiting_user','opencode','managed',1,'t0','t0');")
+  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,parent_mission_id,run_generation,created_at,updated_at) " ++
+    "VALUES('m-child-arch','child-arch','active','opencode','managed','m-parent-arch',1,'t0','t0');")
+  let .ok _ ← registerContinuation store
+    { id := "c-child-arch", missionId := "m-parent-arch", requestId := "notify-parent:m-child-arch",
+      prompt := "child archived", reason := "child_mission_completed", source := "notify-parent",
+      triggerKind := "child_mission_terminal", jobId := "m-child-arch", dueEpoch := t + 86400 } t "t0"
+    | throw (IO.userError "child_mission_terminal archived registration")
+  let archParentFired ← IO.mkRef false
+  let countArchParentLaunch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun mr _ _ _ => do
+    if mr.id == "m-parent-arch" then archParentFired.set true
+    return true
+  sql db "UPDATE missions SET status='archived', updated_at='t1' WHERE id='m-child-arch';"
+  discard <| tickContinuationScheduler store none none none sup none root (some countArchParentLaunch) (some (t + 9))
+  check (← archParentFired.get) "child_mission_terminal fires once the child is archived"
+  -- A terminal or archived direct child holding an armed wake-up (even far in the future) is
+  -- settled `owner_terminal` on the next tick and never keeps its parent live.
+  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,run_generation,created_at,updated_at) " ++
+    "VALUES('m-parent-dead','parent-dead','awaiting_user','opencode','managed',1,'t0','t0');")
+  let deadChildren := #["acknowledged", "archived", "cancelled", "failed", "completed"]
+  for idx in [0:deadChildren.size] do
+    let st := deadChildren[idx]!
+    let reason := if st == "completed" then "remote_goal_complete" else ""
+    sql db ("INSERT INTO missions(id,title,status,terminal_reason,backend,placement_kind,parent_mission_id,run_generation,created_at,updated_at) " ++
+      "VALUES(?1,'dead-child',?2,?3,'opencode','managed','m-parent-dead',1,'t0','t0');") #[s!"m-dead-child-{idx}", st, reason]
+    sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
+      "VALUES(?1,?2,1,1,CAST(?3 AS INTEGER),'time','test','never',?1,'','mcp','','',1,'t0','t0');")
+      #[s!"c-dead-child-{idx}", s!"m-dead-child-{idx}", s!"{t + 86400}"]
+  let deadCount : Unit → IO (Option Nat) := fun () => do
+    let .ok (some body) ← missionDetailJson store "m-parent-dead" | throw (IO.userError "dead parent detail")
+    let .ok j := OrbBin.Json.parse body | throw (IO.userError "dead parent detail json")
+    return j.fieldNat? "live_children_count"
+  check ((← deadCount ()) == some 0) "terminal/archived children holding armed wake-ups are not live"
+  discard <| tickContinuationScheduler store none none none sup none root (some countArchParentLaunch) (some (t + 10))
+  check ((← cellOf db "SELECT group_concat(phase || ':' || error, ',') FROM (SELECT * FROM mission_continuations WHERE id LIKE 'c-dead-child-%' ORDER BY id);" #[]) ==
+      "4:owner_terminal,4:owner_terminal,4:owner_terminal,4:owner_terminal,4:owner_terminal")
+    "terminal/archived owners' armed wake-ups settle owner_terminal immediately, before their due time"
+  -- Positive: an idle child waiting on an active grandchild keeps its parent live.
+  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,parent_mission_id,run_generation,created_at,updated_at) " ++
+    "VALUES('m-wait-child','wait-child','awaiting_user','opencode','managed','m-parent-dead',1,'t0','t0');")
+  sql db ("INSERT INTO missions(id,title,status,backend,placement_kind,parent_mission_id,run_generation,created_at,updated_at) " ++
+    "VALUES('m-wait-grandchild','wait-grandchild','active','opencode','managed','m-wait-child',1,'t0','t0');")
+  let .ok _ ← registerContinuation store
+    { id := "c-wait-child", missionId := "m-wait-child", requestId := "notify-parent:m-wait-grandchild",
+      prompt := "grandchild done", reason := "child_mission_completed", source := "notify-parent",
+      triggerKind := "child_mission_terminal", jobId := "m-wait-grandchild", dueEpoch := t + 86400 } t "t0"
+    | throw (IO.userError "grandchild child_mission_terminal registration")
+  check ((← deadCount ()) == some 1) "child waiting on an active grandchild counts as live"
+  for target in #["completed", "acknowledged", "cancelled", "failed", "archived"] do
+    sql db "UPDATE missions SET status=?1 WHERE id='m-wait-grandchild';" #[target]
+    check ((← deadCount ()) == some 0) s!"child waiting on a {target} grandchild is not live"
+  sql db "DELETE FROM missions WHERE id='m-wait-grandchild';"
+  check ((← deadCount ()) == some 0) "child waiting on a deleted grandchild is not live"
 
 def run : IO Unit := do
   let root := s!"/tmp/orb-wakeup-restart-{← newUuidV4}"

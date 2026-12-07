@@ -1714,6 +1714,14 @@ def settleRemoteGoal (store : CoreStore) (missionId jobId objective finalText : 
     if let .error e ← query
         "UPDATE missions SET status=?2,terminal_reason=?3,state_revision=state_revision+1,updated_at=?4 WHERE id=?1;"
         #[missionId, status, reason, iso] then return .error e
+    -- A completed remote goal is final: its armed callbacks can never fire again. Turn ends
+    -- that park (`awaiting_user`) keep them so the mission can still be woken.
+    if status == "completed" && reason == "remote_goal_complete" then
+      if let .error e ← query
+          ("UPDATE mission_continuations SET phase=4, error='owner_terminal', updated_at=?3 " ++
+           "WHERE mission_id=?1 AND phase=1 AND trigger_kind<>'decision_pending' " ++
+           "AND COALESCE(run_generation,1)<=CAST(?2 AS INTEGER);")
+          #[missionId, s!"{generation}", iso] then return .error e
     return .ok (some (status, reason, decision.state.continuations))
 
 /-- Retries a turn gets after ending with no output before the mission is `failed`. -/
@@ -4375,6 +4383,24 @@ def tickContinuationScheduler
     else
       let ph := String.intercalate "," (List.replicate projTerminalJobIds.size "?")
       s!"c.job_id IN ({ph})"
+  -- Armed wake-ups whose owner is gone or can never resume are settled set-wise before the
+  -- page is read, so they neither consume `LIMIT 256` slots nor keep a parent's child live.
+  -- A fenced in-flight submission keeps its rows until it resolves. Stale-generation rows are
+  -- left to the loop, which retires them only once due (time wake-ups reuse their row ID).
+  let notSubmittingSql :=
+    "AND trigger_kind<>'decision_pending' AND NOT EXISTS(SELECT 1 FROM remote_node_jobs j " ++
+    "WHERE j.mission_id=mission_continuations.mission_id AND j.state IN ('submitting','uncertain') AND " ++
+    fencedSubmissionSql "j.payload_json" ++ ")"
+  discard <| execParamQuery store.missionsDb
+    ("UPDATE mission_continuations SET phase=4, error='mission_not_found', updated_at=?1 WHERE phase=1 " ++
+     "AND NOT EXISTS(SELECT 1 FROM missions m WHERE m.id=mission_continuations.mission_id) " ++
+     notSubmittingSql ++ ";") #[nowIso]
+  discard <| execParamQuery store.missionsDb
+    ("UPDATE mission_continuations SET phase=4, error='owner_terminal', updated_at=?1 WHERE phase=1 " ++
+     "AND EXISTS(SELECT 1 FROM missions m WHERE m.id=mission_continuations.mission_id AND (" ++
+     "COALESCE(m.status,'') IN (" ++ deadContinuationOwnerStatusesSql ++ ") " ++
+     "OR (m.status='completed' AND COALESCE(m.terminal_reason,'')='remote_goal_complete'))) " ++
+     notSubmittingSql ++ ";") #[nowIso]
   -- Fairness is part of the query, not an accident of row order. Busy or paused/blocked owners
   -- whose generation still matches stay armed without consuming page slots, so even
   -- hundreds of blocked owners or non-terminal durable jobs cannot starve idle work (`RUN-11`).
@@ -4393,9 +4419,8 @@ def tickContinuationScheduler
      "     (COALESCE(c.error,'') NOT LIKE 'launch_retry:%' AND (" ++
      "       EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.job_id=c.job_id AND j.state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted')) " ++
      "       OR (" ++ projTermClause ++ "))))) OR " ++
-     "  (c.trigger_kind = 'child_mission_terminal' AND (c.due_epoch <= CAST(? AS INTEGER) OR " ++
-     "     (COALESCE(c.error,'') NOT LIKE 'launch_retry:%' AND " ++
-     "       EXISTS(SELECT 1 FROM missions ch WHERE ch.id=c.job_id AND ch.status IN ('awaiting_user','completed','failed','interrupted','cancelled','not_feasible','acknowledged')))))" ++
+     "  (c.trigger_kind IN ('child_mission_terminal','child_mission') AND (c.due_epoch <= CAST(? AS INTEGER) OR " ++
+     "     (COALESCE(c.error,'') NOT LIKE 'launch_retry:%' AND " ++ settledChildContinuationSql "c" ++ ")))" ++
      ")) OR (c.phase=2 AND c.reason='remote_goal' AND COALESCE(c.job_id,'')='' " ++
      "AND COALESCE(m.placement_kind,'') <> 'client' " ++
      "AND m.run_generation=c.run_generation AND m.status='awaiting_user' AND m.terminal_reason='remote_goal_continuation' " ++
@@ -4422,14 +4447,14 @@ def tickContinuationScheduler
     let recoverClaim := cellNat r 10 == 2
     let tries := wakeupRetryCount rowErr
     let claim : WakeupClaim := ⟨cid, requestId, cGen⟩
-    let isChildTrigKind := trigKind == "child_mission_terminal"
+    let isChildTrigKind := trigKind == "child_mission_terminal" || trigKind == "child_mission"
     let isJobTrigKind := trigKind == "durable_job_terminal" || trigKind == "job" || isChildTrigKind
     let mut jobDue := !isJobTrigKind || dueEp ≤ nowSec
     -- A wake-up waiting out its retry backoff is not due early, even if its job/child is terminal.
     if !jobDue && !jobId.isEmpty && tries == 0 then
       if isChildTrigKind then
         if let .ok chRes ← execParamQuery store.missionsDb
-            "SELECT 1 FROM missions WHERE id=?1 AND status IN ('awaiting_user','completed','failed','interrupted','cancelled','not_feasible','acknowledged') LIMIT 1;" #[jobId] then
+            ("SELECT 1 FROM (SELECT ?1 AS job_id) c WHERE " ++ settledChildContinuationSql "c" ++ " LIMIT 1;") #[jobId] then
           if chRes.size > 1 then jobDue := true
       else
         if let .ok jr1 ← execParamQuery store.missionsDb
@@ -4441,7 +4466,14 @@ def tickContinuationScheduler
             if jr2.size > 1 then jobDue := true
     if jobDue then
       if let some mr ← getMission? store mid then
-        if mr.status == "cancelled" || mr.status == "failed" || mr.status == "not_feasible" || mr.status == "acknowledged" then
+        -- Same owner set as the set-based retirement above; checked before the legacy
+        -- `completed` normalization below so a finished remote goal is never revived.
+        let goalComplete ← if mr.status != "completed" then pure false else do
+          match ← execParamQuery store.missionsDb
+              "SELECT 1 FROM missions WHERE id=?1 AND COALESCE(terminal_reason,'')='remote_goal_complete';" #[mid] with
+          | .ok rs => pure (rs.size > 1)
+          | .error _ => pure false
+        if isDeadContinuationOwnerStatus mr.status || goalComplete then
           discard <| execParamQuery store.missionsDb
             "UPDATE mission_continuations SET phase=4, error='owner_terminal', updated_at=?2 WHERE id=?1 AND phase=1 AND request_id=?3 AND run_generation=CAST(?4 AS INTEGER);"
             #[cid, nowIso, requestId, s!"{cGen}"]
