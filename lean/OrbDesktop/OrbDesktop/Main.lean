@@ -1760,7 +1760,12 @@ def imageTextureSelfTest : IO Unit := do
             let assertImport := rb0.dev.deviceType == Vk.VK_PHYSICAL_DEVICE_TYPE_CPU ||
               (← IO.getEnv "LEANUI_REQUIRE_DMABUF") == some "1"
             let wantImported := label == "AB24" || label == "XB24" || label == "AB24 again"
-            if assertImport || !wantImported then
+            let mustReject := modifier != 0
+            -- Mesa 26.3+ lavapipe accepts 4-byte-aligned linear pitches (268) via zero-copy
+            -- DMA-BUF import, whereas older Mesa rejects them and falls back to CPU upload.
+            -- Only assert negative import for invalid/absent modifiers (`modifier != 0`);
+            -- the pixel-parity check below still enforces exact output for odd-pitch AR24.
+            if (assertImport && wantImported) || mustReject then
               check (rb'.pipe.imageImported == wantImported)
                 s!"DMA-BUF {label}: imported {rb'.pipe.imageImported}, expected {wantImported}"
             match res with
