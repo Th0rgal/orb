@@ -1454,18 +1454,26 @@ private def runDesktopReliabilityParityChecksPart1 (pDir : System.FilePath) (val
           finally discard <| LeanSys.Posix.closeFd sfd
       if let .ok cfd ← LeanSys.Posix.tcpConnect "127.0.0.1" lport then
         try
-          -- Wait for `: ready\n\n`
+          -- Wait for `: ready\n\n` (and any pre-connect seeded subscription snapshot)
+          let mut preRxStr := ""
           if let .ok () ← LeanSys.Posix.pollReadable cfd 1000 then
-            let _ ← LeanSys.Posix.readStreamChunk cfd 512
+            let c0 ← LeanSys.Posix.readStreamChunk cfd 1024
+            preRxStr := preRxStr ++ (String.fromUTF8? c0 |>.getD "")
+            if let .ok () ← LeanSys.Posix.pollReadable cfd 30 then
+              let c1 ← LeanSys.Posix.readStreamChunk cfd 1024
+              preRxStr := preRxStr ++ (String.fromUTF8? c1 |>.getD "")
             let tStart ← IO.monoMsNow
             stSseLive.modify fun s =>
               s.publishChannelEvent "local_interaction" (.obj #[("text", .str "fast-ping")]) (some "live-sse")
             notifySseWakeups
-            if let .ok () ← LeanSys.Posix.pollReadable cfd 200 then
-              let rx ← LeanSys.Posix.readStreamChunk cfd 1024
-              let elapsed := (← IO.monoMsNow) - tStart
-              let rxStr := String.fromUTF8? rx |>.getD ""
-              sseLatOk := elapsed < 80 && (rxStr.splitOn "fast-ping").length > 1
+            let mut rxStr := ""
+            while (rxStr.splitOn "fast-ping").length ≤ 1 && ((← IO.monoMsNow) - tStart) < 120 do
+              if let .ok () ← LeanSys.Posix.pollReadable cfd 80 then
+                let rx ← LeanSys.Posix.readStreamChunk cfd 1024
+                rxStr := rxStr ++ (String.fromUTF8? rx |>.getD "")
+            let elapsed := (← IO.monoMsNow) - tStart
+            let seededOk := (preRxStr.splitOn "\"token\"").length > 1 || (rxStr.splitOn "\"token\"").length > 1
+            sseLatOk := elapsed < 80 && (rxStr.splitOn "fast-ping").length > 1 && seededOk
         finally
           discard <| LeanSys.Posix.closeFd cfd
       let _ := srvTask.get

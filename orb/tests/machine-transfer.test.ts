@@ -164,3 +164,69 @@ it("forgets this computer's binding once the conversation moves to a node (1 Dec
     [host.__TAURI_INTERNALS__, host.__TAURI__] = previous as [any, any];
   }
 });
+it("completes activateTransfer to This computer without stalling when startup local_bindings_subscribe drops its initial SSE snapshot", async () => {
+  const host = window as unknown as { __TAURI_INTERNALS__?: { invoke: (...args: any[]) => Promise<unknown> }; __TAURI__?: unknown };
+  const previous = [host.__TAURI_INTERNALS__, host.__TAURI__] as const;
+  const stored: Record<string, unknown> = {};
+  host.__TAURI__ = { core: { Channel: class { onmessage = (_value: unknown) => {}; } } };
+  host.__TAURI_INTERNALS__ = {
+    invoke: async (cmd: string, args?: any) => {
+      if (cmd === "local_machine_identity") return "this-linux";
+      // Simulate startup race where `local_bindings_subscribe` returns a token
+      // before SSE connects and `drain([tok])` drops the initial snapshot.
+      if (cmd === "local_bindings_subscribe") return 1;
+      if (cmd === "local_bindings_refresh") return { revision: 1, bindings: { ...stored } };
+      if (cmd === "local_agents_scan") return [{ id: "antigravity", bin: "agy", path: "/run/current-system/sw/bin/agy", installed: true }];
+      if (cmd === "local_antigravity_models") return [["gemini-4-neon", "Gemini 4 Neon"]];
+      if (cmd === "local_binding_set") {
+        if (args.binding === null) delete stored[args.id];
+        else stored[args.id] = args.binding;
+        return { revision: 2, bindings: { ...stored } };
+      }
+      return null;
+    },
+  };
+  const toHere: TransferAction = {
+    ...action,
+    id: "5f78487b",
+    mission_id: "50ce5cd8",
+    light: true,
+    phase: "verified",
+    backend: "antigravity",
+    model: "gemini-4-neon",
+    source: { kind: "node", id: "ashur" },
+    destination: { kind: "client", id: "this-linux" },
+    destination_root: "/home/thomas/.orb/local-workspaces/transfer-5f78487b",
+    manifest: { bytes: 81279, excluded: [], files: [] },
+  };
+  const requestedUrls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    requestedUrls.push(String(url));
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    return new Response(
+      JSON.stringify(
+        body.op === "activate"
+          ? { ...toHere, phase: "activated" }
+          : { id: toHere.mission_id, status: "active", placement_kind: "client" },
+      ),
+      { status: 200 },
+    );
+  });
+  try {
+    window.dispatchEvent(new Event("pagehide"));
+    const startedAt = Date.now();
+    const moved = await activateTransfer(toHere, { accountSource: "core" });
+    expect(Date.now() - startedAt).toBeLessThan(1500);
+    expect(moved.id).toBe("50ce5cd8");
+    expect(localBinding("50ce5cd8")).toMatchObject({
+      harness: "antigravity",
+      cwd: "/home/thomas/.orb/local-workspaces/transfer-5f78487b",
+      transferId: "5f78487b",
+      accountSource: "core",
+    });
+    expect(requestedUrls.every(u => !/^p[012]\//.test(u))).toBe(true);
+  } finally {
+    window.dispatchEvent(new Event("pagehide"));
+    [host.__TAURI_INTERNALS__, host.__TAURI__] = previous as [any, any];
+  }
+});

@@ -941,7 +941,9 @@ def LocaldState.clearAllSubscriptions (st : LocaldState) : LocaldState :=
 
 def LocaldState.registerSseSubscriber (st : LocaldState) : (Nat × LocaldState) :=
   let sid := st.nextSseSubId
-  (sid, { st with nextSseSubId := sid + 1, sseSubscribers := st.sseSubscribers.push (sid, #[]) })
+  let seeded := st.queuedChannelEvents.map fun (tok, seq, payload) =>
+    JVal.obj #[("token", JVal.nat tok), ("seq", JVal.nat seq), ("payload", payload)]
+  (sid, { st with nextSseSubId := sid + 1, sseSubscribers := st.sseSubscribers.push (sid, seeded) })
 
 def LocaldState.unregisterSseSubscriber (st : LocaldState) (sid : Nat) : LocaldState :=
   { st with sseSubscribers := st.sseSubscribers.filter (fun (id, _) => id != sid) }
@@ -1483,10 +1485,11 @@ private def reconcileSqliteTranscripts (h : UInt64) : IO (Array String) := do
     "DELETE FROM ui_transcript_raw WHERE record_key NOT IN (SELECT record_key FROM ui_transcript_raw ORDER BY saved_at DESC, record_key DESC LIMIT ?1);"
     #[s!"{maxUiCacheTranscripts}"]
   let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw h
+    "DELETE FROM ui_transcript_events WHERE record_key IN (SELECT record_key FROM ui_transcript_meta WHERE record_key NOT IN (SELECT record_key FROM ui_transcript_meta ORDER BY saved_at DESC, record_key DESC LIMIT ?1));"
+    #[s!"{maxUiCacheTranscripts}"]
+  let _ ← OrbBin.Sqlite.sqliteQueryRowsRaw h
     "DELETE FROM ui_transcript_meta WHERE record_key NOT IN (SELECT record_key FROM ui_transcript_meta ORDER BY saved_at DESC, record_key DESC LIMIT ?1);"
     #[s!"{maxUiCacheTranscripts}"]
-  let _ ← OrbBin.Sqlite.sqliteExecRaw h
-    "DELETE FROM ui_transcript_events WHERE record_key NOT IN (SELECT record_key FROM ui_transcript_meta);"
   match ← OrbBin.Sqlite.sqliteQueryRowsRaw h
       "SELECT record_key FROM ui_transcript_raw WHERE tier = 'hot' AND record_key NOT IN (SELECT record_key FROM ui_transcript_raw ORDER BY saved_at DESC, record_key DESC LIMIT ?1) ORDER BY saved_at ASC;"
       #[s!"{hotUiCacheTranscripts}"] with
@@ -8591,17 +8594,22 @@ def renderWebviewInitScript (rpcPort : UInt16) (launchToken : String) : String :
   "  async function drain(onlyTokens) {\n" ++
   "    const tokens = Array.isArray(onlyTokens) ? onlyTokens : Array.from(channels.keys());\n" ++
   "    if (!tokens.length) return;\n" ++
-  "    try {\n" ++
-  "      const r = await _fetch(ORB_LOCALD_URL, {\n" ++
-  "        method: 'POST',\n" ++
-  "        headers: { 'Content-Type': 'application/json', 'X-Orb-Token': ORB_TOKEN },\n" ++
-  "        body: _jsonStringify({ command: '__orb_poll_events', args: { tokens } })\n" ++
-  "      });\n" ++
-  "      const b = await r.json();\n" ++
-  "      if (Array.isArray(b.result)) {\n" ++
-  "        for (const ev of b.result) dispatchSseItem(ev);\n" ++
+  "    for (let attempt = 0; attempt < 3; attempt++) {\n" ++
+  "      try {\n" ++
+  "        const r = await _fetch(ORB_LOCALD_URL, {\n" ++
+  "          method: 'POST',\n" ++
+  "          headers: { 'Content-Type': 'application/json', 'X-Orb-Token': ORB_TOKEN },\n" ++
+  "          body: _jsonStringify({ command: '__orb_poll_events', args: { tokens } })\n" ++
+  "        });\n" ++
+  "        const b = await r.json();\n" ++
+  "        if (Array.isArray(b.result)) {\n" ++
+  "          for (const ev of b.result) dispatchSseItem(ev);\n" ++
+  "        }\n" ++
+  "        return;\n" ++
+  "      } catch {\n" ++
+  "        if (attempt + 1 < 3) await new Promise(res => setTimeout(res, 75 * (attempt + 1)));\n" ++
   "      }\n" ++
-  "    } catch {}\n" ++
+  "    }\n" ++
   "  }\n" ++
   "  function stopStream() {\n" ++
   "    if (streamCtrl) { streamCtrl.abort(); streamCtrl = null; }\n" ++
@@ -8618,6 +8626,7 @@ def renderWebviewInitScript (rpcPort : UInt16) (launchToken : String) : String :
   "            signal: ctrl.signal\n" ++
   "          });\n" ++
   "          if (!r.ok || !r.body) throw new Error('sse');\n" ++
+  "          if (channels.size) void drain();\n" ++
   "          const reader = r.body.getReader();\n" ++
   "          const dec = new TextDecoder();\n" ++
   "          let buf = '';\n" ++
