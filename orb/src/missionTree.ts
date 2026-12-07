@@ -1,5 +1,5 @@
 import { harnessName } from "./harnesses";
-import { isArchived, isWorking } from "./missionStatus";
+import { isArchivedMission, isWorking } from "./missionStatus";
 /** Missions launched by a mission are shown inside it, like files in a folder.
  * Forks are versions of one conversation, not launched work: the current
  * version leads and earlier versions are listed inside it (`version`). */
@@ -99,7 +99,7 @@ export const versionLabel = (mission: { backend?: string | null; model_override?
 const activity = (mission: Dated) => Date.parse(mission.updated_at || mission.created_at || "") || 0;
 const createdAt = (mission: Dated) => Date.parse(mission.created_at || "") || 0;
 const isRetiredVersion = (mission: Omit<Linked, "id">) =>
-  isArchived(mission.status?.toLowerCase()) || hasTypedSuperseded(mission);
+  isArchivedMission(mission) || hasTypedSuperseded(mission);
 
 /** Groups the listed forks of one conversation; maps each version to its group's leader
  * using the normative (unretired, live, effectiveActivity, forkDepth) rank (F1). */

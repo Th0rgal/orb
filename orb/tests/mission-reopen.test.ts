@@ -22,6 +22,17 @@ it("treats reopening an already-paused idle mission as idempotent", async () => 
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
+it("restores a tag-archived awaiting_user mission by clearing the archived tag", async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ id: "mission", status: "awaiting_user", tags: ["placement:client", "archived"] })))
+    .mockResolvedValueOnce(new Response("{}"));
+  vi.stubGlobal("fetch", fetcher);
+  await reopenMission("mission");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher.mock.calls[1][0]).toMatch(/\/missions\/mission\/archive$/);
+  expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({ archived: false });
+});
+
 it.each([
   { status: "active" },
   { status: "paused", execution: { state: "running" } },

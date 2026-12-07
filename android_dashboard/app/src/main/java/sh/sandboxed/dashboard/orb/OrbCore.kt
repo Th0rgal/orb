@@ -1053,7 +1053,10 @@ object OrbMissionTree {
         val status = (mission.str("status", "state") ?: "").lowercase()
         if (status == "acknowledged" || status == "archived") return true
         if (mission.bool("archived") == true) return true
-        return OrbJSON.strList(mission.raw, "tags").any { it.lowercase() == "orb-archived" }
+        return OrbJSON.strList(mission.raw, "tags").any {
+            val tag = it.lowercase()
+            tag == "archived" || tag == "orb-archived"
+        }
     }
 
     fun folderPath(mission: OrbRow): String? {
@@ -1106,6 +1109,19 @@ object OrbMissionTree {
         if (norm.isEmpty()) return false
         return missions.any { m ->
             if (isArchived(m) || isSuperseded(m)) return@any false
+            val f = (folderPath(m) ?: "").trim('/')
+            f == norm || f.startsWith("$norm/")
+        }
+    }
+
+    /** Legacy tag-archived rows (`tags: ["archived"]`, non-acknowledged status) filed under `folder`. */
+    fun legacyTagArchivedInFolder(missions: List<OrbRow>, folder: String): List<OrbRow> {
+        val norm = folder.trim('/')
+        if (norm.isEmpty()) return emptyList()
+        return missions.filter { m ->
+            if (!isArchived(m)) return@filter false
+            val status = (m.str("status", "state") ?: "").lowercase()
+            if (status == "acknowledged" || status == "archived") return@filter false
             val f = (folderPath(m) ?: "").trim('/')
             f == norm || f.startsWith("$norm/")
         }

@@ -47,10 +47,30 @@ it("allows deleting a crons folder without requesting the retired cron API or bl
   expect(String(fetch.mock.calls[0][0])).not.toContain('all=true');
 });
 
+it("allows deleting a folder containing a legacy tag-archived mission and acknowledges its status on Core", async () => {
+  const { assertFolderHasNoWork } = await import('../src/fileActions');
+  const tagArchived = { id: '3e18a8a5', project: 'refinery', status: 'awaiting_user', folder: 'orb', tags: ['pr-writer', 'placement:client', 'archived'] };
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (init?.method === 'POST' && url.endsWith('/api/control/missions/3e18a8a5/status')) {
+      return new Response(JSON.stringify({ ok: true, mission_id: '3e18a8a5', status: 'acknowledged' }));
+    }
+    if (url.includes('/api/control/missions/3e18a8a5')) {
+      return new Response(JSON.stringify(tagArchived));
+    }
+    return new Response(JSON.stringify([tagArchived]));
+  });
+  await expect(assertFolderHasNoWork('refinery', 'orb')).resolves.toBeUndefined();
+  const ackCall = fetch.mock.calls.find(([url, init]) => init?.method === 'POST' && String(url).endsWith('/api/control/missions/3e18a8a5/status'));
+  expect(ackCall).toBeDefined();
+  expect(JSON.parse(String(ackCall![1]?.body))).toEqual({ status: 'acknowledged' });
+});
+
 it("synchronously flags only active non-superseded missions inside a folder", () => {
   expect(folderWorkError("test", "Audits", [])).toBeNull();
   expect(folderWorkError("test", "Audits", [{ id: "m1", title: null, status: "completed", project: "test", folder: "Audits/sub", history: [] }])).toContain("Move or archive the agents");
   expect(folderWorkError("test", "crons", [{ id: "m-arch", title: null, status: "acknowledged", project: "test", folder: "crons", history: [] }])).toBeNull();
+  expect(folderWorkError("refinery", "orb", [{ id: "3e18a8a5", title: "Orb monitor", status: "awaiting_user", project: "refinery", folder: "orb", tags: ["pr-writer", "placement:client", "archived"], history: [] }])).toBeNull();
   expect(folderWorkError("test", "crons", [{ id: "m-sup", title: null, status: "completed", project: "test", folder: "crons/sub", superseded_by_mission_id: "m-next", history: [] }])).toBeNull();
   expect(folderWorkError("test", "Audits", [{ id: "m2", title: null, status: "completed", project: "other", folder: "Audits", history: [] }])).toBeNull();
   expect(folderWorkError("test", "Audits", [{ id: "m3", title: null, status: "completed", project: "test", folder: "", tags: ["orb-folder:Audits"], history: [] }])).toBeNull();

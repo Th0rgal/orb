@@ -19,7 +19,7 @@ import type { Mission, ProjectSummary } from "./api";
 import { mergeConfirmedTitle, parseMetadataUpdatedAt } from "./clientProjectionMerge";
 import type { PendingMove } from "./moves";
 import { isBtwMission, suppressShadowedOptimisticMissions } from "./missionHierarchy";
-import { isArchived } from "./missionStatus";
+import { isArchivedMission } from "./missionStatus";
 import { forkSource, hasTypedSuperseded, missionParent } from "./missionTree";
 import { nativeInvoke } from "./native";
 
@@ -120,7 +120,7 @@ export function serializeNativeChromeMission(m: Mission): NativeChromeMissionWir
     is_fork: Boolean(forkOf),
     is_btw: isBtwMission(m),
     // Core archives by tagging `archived` (`POST /missions/:id/archive`), not only by status.
-    acknowledged: isArchived(m.status) || (m.tags ?? []).includes("archived"),
+    acknowledged: isArchivedMission(m),
     superseded: hasTypedSuperseded(m),
     created_at_ms: Number.isFinite(createdMs) && createdMs > 0 ? Math.floor(createdMs) : 0,
     updated_at_ms: Number.isFinite(updatedMs) && updatedMs > 0 ? Math.floor(updatedMs) : 0,
