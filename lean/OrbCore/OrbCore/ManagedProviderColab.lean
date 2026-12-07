@@ -161,13 +161,13 @@ def colabAvailabilityOf (spec : SpawnSpec) (accounts : JVal) (notebooks accelera
   match accounts.fieldArr? "accounts" with
   | none => { status := .unknown, reason := "accounts_incomplete" }
   | some all =>
-    let usableEmails := (all.filter (·.fieldBool? "usable" == some true)).filterMap (·.fieldStr? "email")
+    let unusableEmails := (all.filter (·.fieldBool? "usable" != some true)).filterMap (·.fieldStr? "email")
     let usable := (all.filter (·.fieldBool? "usable" == some true)).size
     let listed := (notebooks.bind (·.fieldArr? "notebooks")).map (·.size)
     let eligible := accelerators.map fun body =>
       ((body.fieldArr? "accounts").getD #[]).foldl (fun acc account =>
         let acctEmail := (account.fieldStr? "account").getD ""
-        if !usableEmails.isEmpty && !acctEmail.isEmpty && !usableEmails.contains acctEmail then acc
+        if !acctEmail.isEmpty && unusableEmails.contains acctEmail then acc
         else
           acc ++ ((((account.fieldArr? "available").getD #[]).filter (·.fieldBool? "eligible" == some true)).filterMap
             (·.fieldStr? "accelerator")).filter (colabAccountAllowsAccelerator account)) (#[] : Array String)
