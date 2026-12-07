@@ -2275,10 +2275,10 @@ def runAllTests : IO UInt32 := do
   IO.FS.writeFile mockAgyLive (
     "#!/bin/sh\n" ++
     s!"printf '\{\"event\":\"init\",\"conversation_id\":\"{testConvId}\"}\\n'\n" ++
-    "printf '{\"event\":\"step_update\",\"step_update\":{\"step_type\":\"agent_response\",\"text_delta\":\"part1 \"}}\\n'\n" ++
+    "printf '{\"event\":\"step_update\",\"step_update\":{\"step_type\":\"agent_response\",\"step_index\":1,\"text_delta\":\"part1 \"}}\\n'\n" ++
     "i=0\n" ++
     s!"while [ ! -f \"{gateFile.toString}\" ] && [ \"$i\" -lt 300 ]; do sleep 0.05; i=$((i+1)); done\n" ++
-    "printf '{\"event\":\"step_update\",\"step_update\":{\"step_type\":\"agent_response\",\"text_delta\":\"part2\"}}\\n'\n" ++
+    "printf '{\"event\":\"step_update\",\"step_update\":{\"step_type\":\"agent_response\",\"step_index\":1,\"text_delta\":\"part2\"}}\\n'\n" ++
     s!"printf '\{\"event\":\"result\",\"result\":\{\"status\":\"SUCCESS\",\"conversation_id\":\"{testConvId}\"}}\\n'\n"
   )
   let _ ← IO.Process.output { cmd := "chmod", args := #["+x", mockAgyLive.toString] }

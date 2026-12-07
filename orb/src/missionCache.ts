@@ -72,6 +72,8 @@ export type TranscriptSnap = {
   serverHasOlder?: boolean;
   /** True when `ui_cache_get_tail` supplied `spine_raw` covering `0..diskStartIdx-1`. */
   diskSpineHydrated?: boolean;
+  /** First sequence of the `ui_cache_get_tail` slice (`idx = diskStartIdx`) so `prefixSpine` is never duplicated on re-save. */
+  diskTailMinSeq?: number;
 };
 
 const key = (id: string) => {
@@ -143,6 +145,7 @@ type WarmMissionSub = {
   stop: () => void;
   healthy: boolean;
   caughtUp: boolean;
+  unfocusedDirty?: boolean;
   cursor?: number;
   lastStatus?: string;
   lastStatusSummary?: string;
@@ -314,9 +317,22 @@ function flushPersistScope(scope: string) {
   const {
     diskStartIdx,
     serverHasOlder,
+    diskTailMinSeq,
     ...restSnap
   } = pending.snapshot;
-  const startIdx = typeof diskStartIdx === "number" && diskStartIdx > 0 ? diskStartIdx : 0;
+  let startIdx = typeof diskStartIdx === "number" && diskStartIdx > 0 ? diskStartIdx : 0;
+  let streamToSave = restSnap.stream;
+  if (startIdx > 0 && Array.isArray(streamToSave)) {
+    if (typeof diskTailMinSeq === "number") {
+      const tailPos = streamToSave.findIndex(
+        (e) => typeof e.sequence === "number" && e.sequence >= diskTailMinSeq,
+      );
+      if (tailPos > 0) streamToSave = streamToSave.slice(tailPos);
+      else if (tailPos < 0) startIdx = 0;
+    } else if (restSnap.diskSpineHydrated) {
+      startIdx = 0;
+    }
+  }
   const persistedHasOlder = startIdx > 0 ? serverHasOlder : restSnap.hasOlder;
   const prunedLiveTail =
     restSnap.liveTail?.length && restSnap.stream?.length
@@ -324,6 +340,7 @@ function flushPersistScope(scope: string) {
       : restSnap.liveTail;
   const digested = buildSettledDigestSnapshot({
     ...restSnap,
+    stream: streamToSave,
     liveTail: prunedLiveTail?.length ? prunedLiveTail : undefined,
     hasOlder: persistedHasOlder,
   });
@@ -423,38 +440,26 @@ function cleanupStaleConnectionState(nextVer: number) {
       persistTimers.delete(scope);
     }
   }
-  for (const scope of [...pendingPersistSnapshots.keys()]) {
-    if (!scope.startsWith(prefix)) pendingPersistSnapshots.delete(scope);
-  }
-  for (const scope of [...hydratingFromDisk.keys()]) {
-    if (!scope.startsWith(prefix)) hydratingFromDisk.delete(scope);
-  }
-  for (const scope of [...lastNetworkFetchAt.keys()]) {
-    if (!scope.startsWith(prefix)) lastNetworkFetchAt.delete(scope);
-  }
   for (const [scope, sub] of [...warmSubs]) {
     if (sub.connVer !== nextVer) {
       sub.stop();
       warmSubs.delete(scope);
     }
   }
-  for (const scope of [...dirtyMissions]) {
-    if (!scope.startsWith(prefix)) dirtyMissions.delete(scope);
-  }
-  for (const scope of [...recentlyOpened.keys()]) {
-    if (!scope.startsWith(prefix)) recentlyOpened.delete(scope);
-  }
-  for (const scope of [...liveMissionIds.keys()]) {
-    if (!scope.startsWith(prefix)) liveMissionIds.delete(scope);
-  }
-  for (const scope of [...cachedScopes]) {
-    if (!scope.startsWith(prefix)) cachedScopes.delete(scope);
-  }
-  for (const scope of [...prefetchPaused.keys()]) {
-    if (!scope.startsWith(prefix)) prefetchPaused.delete(scope);
-  }
-  for (const scope of [...prefetchQueue.keys()]) {
-    if (!scope.startsWith(prefix)) prefetchQueue.delete(scope);
+  for (const col of [
+    pendingPersistSnapshots,
+    hydratingFromDisk,
+    lastNetworkFetchAt,
+    dirtyMissions,
+    recentlyOpened,
+    liveMissionIds,
+    cachedScopes,
+    prefetchPaused,
+    prefetchQueue,
+  ] as { keys(): Iterable<string>; delete(k: string): boolean }[]) {
+    for (const scope of [...col.keys()]) {
+      if (!scope.startsWith(prefix)) col.delete(scope);
+    }
   }
   for (const [mid, q] of [...seededOpenQueues]) {
     if (q.connVer !== nextVer) seededOpenQueues.delete(mid);
@@ -556,6 +561,7 @@ export function hydrateTranscriptFromDisk(
           );
         }
         const origHasOlder = persisted.serverHasOlder ?? persisted.hasOlder;
+        const tailMinSeq = tailStream.find((e) => typeof e.sequence === "number")?.sequence;
         const hydrated: TranscriptSnap = {
           ...persisted,
           stream: hydratedStream,
@@ -568,12 +574,14 @@ export function hydrateTranscriptFromDisk(
                 settledSeq: undefined,
                 diskStartIdx: startIdx,
                 diskSpineHydrated: prefixSpine.length > 0,
+                ...(tailMinSeq !== undefined ? { diskTailMinSeq: tailMinSeq } : {}),
                 serverHasOlder: origHasOlder,
                 hasOlder: true,
               }
             : {
                 diskStartIdx: undefined,
                 diskSpineHydrated: undefined,
+                diskTailMinSeq: undefined,
                 serverHasOlder: undefined,
               }),
         };
@@ -822,19 +830,21 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
 
   const handleBatch = (evs: StreamEvent[]) => {
     if (!evs.length) return;
-    for (const ev of evs) noteSeq(ev);
     if (sub.views.size > 0) {
+      for (const ev of evs) noteSeq(ev);
       for (const v of sub.views) v.onBatch(evs);
-    } else if (!isWindowUnfocused() && peekTranscript(id)) {
+    } else if (!isWindowUnfocused() && peekTranscript(id) && !sub.unfocusedDirty && !dirtyMissions.has(scope)) {
+      for (const ev of evs) noteSeq(ev);
       applyLiveEventsToTranscriptCache(id, evs);
     } else {
+      sub.unfocusedDirty = true;
       sub.caughtUp = false;
       dirtyMissions.add(scope);
     }
   };
 
   const handleEvent = (ev: StreamEvent) => {
-    noteSeq(ev);
+    if (!sub.unfocusedDirty && !dirtyMissions.has(scope)) noteSeq(ev);
     if (ev.type === "mission_settings_updated") {
       const extracted = extractMissionSettingsPatch(ev.data);
       const parsedUpdated = Date.parse(extracted.updated_at || "");
@@ -864,8 +874,13 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
       if (sub.views.size > 0) {
         for (const v of sub.views) v.onEvent(ev);
       } else if (ev.type === "mission_status_changed" && peekTranscript(id)) {
-        // Close open live bubbles and record terminal error notices in the unfocused cache.
-        applyLiveEventsToTranscriptCache(id, [ev]);
+        // Close open live bubbles and record terminal error notices in the unfocused cache
+        // without advancing `snap.cursor` past skipped unfocused transcript events.
+        const safeEv =
+          sub.unfocusedDirty || dirtyMissions.has(scope) || isWindowUnfocused()
+            ? { ...ev, sequence: undefined }
+            : ev;
+        applyLiveEventsToTranscriptCache(id, [safeEv]);
       }
       return;
     }
@@ -876,6 +891,7 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
     id,
     handleEvent,
     () => {
+      sub.unfocusedDirty = true;
       sub.caughtUp = false;
       dirtyMissions.add(scope);
       if (sub.views.size > 0) {
@@ -887,6 +903,7 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
               if (typeof refreshed.cursor === "number" && Number.isSafeInteger(refreshed.cursor)) {
                 sub.cursor = sub.cursor === undefined ? refreshed.cursor : Math.max(sub.cursor, refreshed.cursor);
               }
+              sub.unfocusedDirty = false;
               sub.caughtUp = true;
               dirtyMissions.delete(scope);
             }
@@ -914,13 +931,15 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
     startCursor,
     (cursor, replayed) => {
       sub.healthy = true;
-      sub.caughtUp = true;
-      dirtyMissions.delete(scope);
-      if (typeof cursor === "number" && Number.isSafeInteger(cursor)) {
-        sub.cursor = sub.cursor === undefined ? cursor : Math.max(sub.cursor, cursor);
-        const snap = peekReadyTranscript(id);
-        if (snap && (snap.cursor === undefined || cursor > snap.cursor)) {
-          saveSnapshot(scope, { ...snap, cursor });
+      if (!sub.unfocusedDirty && !dirtyMissions.has(scope)) {
+        sub.caughtUp = true;
+        dirtyMissions.delete(scope);
+        if (typeof cursor === "number" && Number.isSafeInteger(cursor)) {
+          sub.cursor = sub.cursor === undefined ? cursor : Math.max(sub.cursor, cursor);
+          const snap = peekReadyTranscript(id);
+          if (snap && (snap.cursor === undefined || cursor > snap.cursor)) {
+            saveSnapshot(scope, { ...snap, cursor });
+          }
         }
       }
       for (const v of sub.views) v.onCaughtUp?.(cursor, replayed);
@@ -1168,7 +1187,22 @@ async function fetchTranscript(
       ? { ...(prio ? { priority: prio } : {}), ...(opts?.signal ? { signal: opts.signal } : {}) }
       : undefined;
   };
-  const cachedPrevious = opts?.forceFull ? undefined : (peekReadyTranscript(id) ?? (await hydrateTranscriptFromDisk(id)));
+  const rawPrevious = opts?.forceFull ? undefined : (peekReadyTranscript(id) ?? (await hydrateTranscriptFromDisk(id)));
+  let maxPrevSeq = 0, tailTurnUnsettled = false;
+  const prevStream = rawPrevious?.stream;
+  if (prevStream?.length) {
+    for (const e of prevStream) if (typeof e.sequence === "number" && e.sequence > maxPrevSeq) maxPrevSeq = e.sequence;
+    for (let i = prevStream.length - 1; i >= 0; i--) {
+      const e = prevStream[i], t = e.type, d = e.data;
+      if (t === "mission_status_changed") { tailTurnUnsettled = /^(?:active|running|pending)$/.test(String(d?.status ?? "")); break; }
+      if (t === "error" || (t === "assistant_message" && !d?.canonical && !d?.partial)) break;
+      if ((t === "user_message" && !d?.queued) || /^(?:tool_call|tool_result|text_delta|thinking)$/.test(t)) { tailTurnUnsettled = true; break; }
+    }
+  }
+  const cachedPrevious =
+    rawPrevious?.cursor !== undefined && maxPrevSeq > 0 && rawPrevious.cursor > maxPrevSeq && tailTurnUnsettled
+      ? { ...rawPrevious, cursor: maxPrevSeq }
+      : rawPrevious;
   const hasCursorGap = Boolean(
     cachedPrevious &&
     cachedPrevious.cursor !== undefined &&
@@ -1385,7 +1419,14 @@ async function fetchTranscript(
         cursor,
         before,
         hasOlder: diskStartIdx && diskStartIdx > 0 ? true : hasOlder,
-        ...(diskStartIdx && diskStartIdx > 0 ? { diskStartIdx, diskSpineHydrated: true, serverHasOlder } : {}),
+        ...(diskStartIdx && diskStartIdx > 0
+          ? {
+              diskStartIdx,
+              diskSpineHydrated: true,
+              ...(previous?.diskTailMinSeq !== undefined ? { diskTailMinSeq: previous.diskTailMinSeq } : {}),
+              serverHasOlder,
+            }
+          : {}),
       };
     }
   }
@@ -1495,7 +1536,14 @@ async function fetchTranscript(
     cursor,
     before,
     hasOlder: diskStartIdx && diskStartIdx > 0 ? true : hasOlder,
-    ...(diskStartIdx && diskStartIdx > 0 ? { diskStartIdx, serverHasOlder } : {}),
+    ...(diskStartIdx && diskStartIdx > 0
+      ? {
+          diskStartIdx,
+          ...(previous?.diskSpineHydrated ? { diskSpineHydrated: true } : {}),
+          ...(previous?.diskTailMinSeq !== undefined ? { diskTailMinSeq: previous.diskTailMinSeq } : {}),
+          serverHasOlder,
+        }
+      : {}),
   };
 }
 
@@ -1507,7 +1555,7 @@ function transcriptJob(id:string,kind:JobKind,load:()=>Promise<TranscriptSnap>):
  const pending=job.pending.get(kind);if(pending)return pending;
  const owner=job;
  const result=owner.tail.catch(()=>{}).then(()=>{if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');return load();}).then(snapshot=>{
-  if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');saveSnapshot(scope,snapshot);dirtyMissions.delete(scope);reconcileWarmSubscriptions();return snapshot;
+  if(version!==connectionVersionSafe())throw Error('Connection changed during transcript load.');saveSnapshot(scope,snapshot);dirtyMissions.delete(scope);const sub=warmSubs.get(scope);if(sub){sub.unfocusedDirty=false;if(typeof snapshot.cursor==='number')sub.cursor=sub.cursor===undefined?snapshot.cursor:Math.max(sub.cursor,snapshot.cursor);if(sub.healthy)sub.caughtUp=true;}reconcileWarmSubscriptions();return snapshot;
  }).finally(()=>{owner.pending.delete(kind);if(!owner.pending.size)jobs.delete(scope);});
  owner.tail=result;owner.pending.set(kind,result);return result;
 }

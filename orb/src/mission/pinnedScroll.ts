@@ -38,7 +38,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
   let detach: (() => void) | undefined;
   const [pinned, setPinned] = createSignal(true);
   let landedFor = "";
-  let intentAt = -Infinity, dragging = false, selectingText = false, lastTop = 0, lastScrollHeight = 0, lastClientHeight = 0, lastColHeight = 0, jumping = false;
+  let intentAt = -Infinity, dragging = false, selectingText = false, lastTop = 0, lastScrollHeight = 0, lastClientHeight = 0, lastClientWidth = 0, lastColHeight = 0, jumping = false;
   let anchor: { el: Element; top: number; row: Element | null; rowTop: number } | undefined;
   let content: HTMLElement | undefined, held = 0;
   const reserve = (px: number) => { held = px; scroller?.style.setProperty("--scroll-reserve", px ? `${px}px` : ""); };
@@ -47,6 +47,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     lastTop = el?.scrollTop ?? 0;
     lastScrollHeight = el?.scrollHeight ?? 0;
     lastClientHeight = el?.clientHeight ?? 0;
+    lastClientWidth = el?.clientWidth ?? 0;
     lastColHeight = content?.offsetHeight ?? 0;
   };
   const syncBottom = (el: HTMLElement) => {
@@ -79,12 +80,13 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     if (!el) return;
     // User scroll that landed before its DOM `scroll` event ran owns the new position;
     // restoring the stale pre-scroll anchor in an intervening microtask would undo it.
-    if (!pinned() && intent() && el.scrollHeight === lastScrollHeight && el.clientHeight === lastClientHeight && Math.abs(el.scrollTop - lastTop) >= 0.5) {
+    if (!pinned() && intent() && el.scrollHeight === lastScrollHeight && el.clientHeight === lastClientHeight && el.clientWidth === lastClientWidth && Math.abs(el.scrollTop - lastTop) >= 0.5) {
       remember();
       return;
     }
     const height = content?.offsetHeight ?? 0;
     const hasConnectedAnchor = Boolean(anchor && (anchor.el.isConnected || anchor.row?.isConnected));
+    if (hasConnectedAnchor && content && height < lastColHeight && lastColHeight > held) reserve(lastColHeight);
     if (!hasConnectedAnchor) {
       if (held) reserve(0);
       if (gapOf(el) < NEAR) {
@@ -97,11 +99,6 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     }
     const [target, top] = anchor!.el.isConnected ? [anchor!.el, anchor!.top] : anchor!.row?.isConnected ? [anchor!.row, anchor!.rowTop] : [null, 0];
     if (target) {
-      if (content && height < lastColHeight) {
-        const desiredTop = Math.max(0, el.scrollTop + target.getBoundingClientRect().top - top);
-        const minNeeded = Math.ceil(desiredTop + el.clientHeight);
-        if (minNeeded > height && minNeeded > held) reserve(Math.min(lastColHeight, minNeeded));
-      }
       // Idempotent: measured from where the anchor is now, so a second settle is a no-op.
       const next = correct(el.scrollHeight, el.clientHeight, el.scrollTop, el.scrollTop + target.getBoundingClientRect().top, top);
       if (Math.abs(next - el.scrollTop) >= 0.5) el.scrollTop = next;

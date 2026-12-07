@@ -249,3 +249,38 @@ it('recovers conversational spine in one loadOlderTranscript step if initial spi
  expect(older.spineComplete).toBe(true);
  expect(older.items.some(i=>i.kind==='user'&&i.text==='Original prompt')).toBe(true);
 });
+
+it('self-heals an unsettled mid-turn transcript whose cached cursor jumped ahead while unfocused (turbo-lean summary)',async()=>{
+ const {putTranscript,peekTranscript}=await import('../src/missionCache');
+ const {buildTranscript}=await import('../src/Transcript');
+ const stream=[
+  {type:'user_message',sequence:48849,data:{id:'u-sum',content:'Please make me a summary'}},
+  {type:'mission_status_changed',sequence:48850,data:{status:'active'}},
+  {type:'tool_call',sequence:48861,data:{tool_call_id:'c-1',name:'run_command',args:{CommandLine:'python3'}}},
+  {type:'tool_result',sequence:48862,data:{tool_call_id:'c-1',name:'run_command',result:'ok'}},
+ ];
+ putTranscript('turbo-lean',{
+  items:buildTranscript(stream),
+  stream,
+  fromLog:true,
+  cursor:49380,
+  before:48649,
+  hasOlder:true,
+ });
+ expect(peekTranscript('turbo-lean')?.cursor).toBe(49380);
+ mocks.page.mockResolvedValueOnce({
+  events:[
+   {id:17127402,event_id:'a-sum',sequence:49379,event_type:'assistant_message',content:'Here is the full summary of what has been accomplished.',timestamp:''},
+   {id:17127403,event_id:'st-fin',sequence:49380,event_type:'mission_status_changed',content:'',metadata:{status:'awaiting_user'},timestamp:''},
+  ],
+  nextCursor:49380,
+  pageMax:49380,
+  hasMore:false,
+ });
+ const healed=await refreshTranscript('turbo-lean');
+ expect(mocks.page).toHaveBeenCalledWith('turbo-lean',{since:48862});
+ expect(healed.items.filter(i=>i.kind==='text').map(i=>i.kind==='text'?i.text:'')).toEqual([
+  'Here is the full summary of what has been accomplished.',
+ ]);
+ expect(healed.cursor).toBe(49380);
+});

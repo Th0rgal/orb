@@ -1164,9 +1164,7 @@ export default function App() {
   const [nativeArchived, setNativeArchived] = createSignal<Mission[]>([]);
   const [archiveRequests, setArchiveRequests] = createSignal<{ mission: Mission; restore: boolean }[]>([]);
   const applyConfirmedMissionRename = (id: string, title: string) => {
-    const stamp = new Date().toISOString();
-    stickHierarchy({ id, title, metadata_updated_at: stamp });
-    const patch = (m: Mission): Mission => (m.id === id ? { ...m, title, metadata_updated_at: stamp } : m);
+    const patch = (m: Mission): Mission => (m.id === id ? { ...m, title } : m);
     const mapRows = (rows: Mission[]) => (rows.some(m => m.id === id) ? rows.map(patch) : rows);
     batch(() => {
       if (openMission()?.id === id) setOpenMission(prev => (prev && prev.id === id ? patch(prev) : prev));
