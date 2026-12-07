@@ -22,6 +22,11 @@ import java.util.concurrent.TimeUnit
 object OrbSideSystem {
     const val LOCAL_NODE_ID = "local"
     const val LOCAL_LABEL = "SideSystem (Local)"
+    const val DEFAULT_LOCAL_NPU_MODEL = "qwen4-35b-a3b-tri"
+    const val DEFAULT_LOCAL_NPU_LABEL = "Qwen4 35B · Local NPU"
+    const val DEFAULT_LOCAL_NPU_SUBTITLE = "On-device · Hexagon V79 + Adreno + Oryon · Free"
+    const val LEGACY_BONSAI_MODEL = "ternary-bonsai-2.5-27b"
+    const val LEGACY_BONSAI_LABEL = "Bonsai 27B · Local NPU"
     private val SIDESYSTEM_PKGS = listOf("md.thomas.sidesystem", "com.th0rgal.sidesystem")
     private const val CTL_BIN = "/data/local/nixos/bin/sidesystem-ctl"
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
@@ -97,7 +102,7 @@ object OrbSideSystem {
             else -> "idle"
         }
         val tokS = (obj["tok_s"] as? Number)?.toDouble()?.takeUnless { it.isNaN() } ?: 0.0
-        val backend = OrbJSON.str(obj, "backend") ?: "npu-v8"
+        val backend = OrbJSON.str(obj, "backend") ?: "tri-v2-npu"
         val batt = (obj["batt_c"] as? Number)?.toInt()
         val tier = OrbJSON.str(obj, "thermal_tier")?.takeIf { it.isNotBlank() }
         val tokens = (obj["tokens_generated"] as? Number)?.toInt() ?: 0
@@ -355,22 +360,33 @@ object OrbSideSystem {
     fun deviceLabel(model: String?): String =
         model?.filter { it >= ' ' && it != '\u007F' }?.trim()?.take(64)?.takeIf { it.isNotEmpty() } ?: "Phone"
 
+    fun isLocalNpuModel(model: String): Boolean {
+        val m = model.trim().lowercase()
+        if (m.isEmpty()) return false
+        return m == DEFAULT_LOCAL_NPU_MODEL ||
+            m == LEGACY_BONSAI_MODEL ||
+            m.startsWith("local-npu/") ||
+            m.startsWith("bonsai-local/") ||
+            m.contains("qwen4-35b-a3b-tri") ||
+            m.contains("bonsai")
+    }
+
     /**
      * Resolves the model argument sent to `orb-locald`. Older/current `orb-locald` builds
      * unconditionally prepend `orb/` to any non-empty model passed to `pi` (`--model orb/<m>`),
-     * which fails for local NPU providers such as `bonsai-local/ternary-bonsai-2.5-27b`.
+     * which fails for local NPU providers such as `bonsai-local/qwen4-35b-a3b-tri`.
      * Omitting the override lets `pi` use its configured local default from `~/.pi/agent/settings.json`.
      */
     internal fun resolveLocalModel(backend: String, model: String): String {
         val trimmed = model.trim()
         if (trimmed.isEmpty()) return ""
-        if (backend.equals("pi", ignoreCase = true) && trimmed.contains("bonsai", ignoreCase = true)) {
+        if (backend.equals("pi", ignoreCase = true) && isLocalNpuModel(trimmed)) {
             return ""
         }
         return trimmed
     }
 
-    /** Both `pi` and `opencode` support the local Bonsai NPU; preserve them instead of switching harnesses. */
+    /** Both `pi` and `opencode` support the local Tri-Engine NPU; preserve them instead of switching harnesses. */
     internal fun resolveLocalNpuBackend(currentBackend: String): String =
         if (currentBackend.lowercase() in setOf("pi", "opencode")) currentBackend.lowercase() else "opencode"
 

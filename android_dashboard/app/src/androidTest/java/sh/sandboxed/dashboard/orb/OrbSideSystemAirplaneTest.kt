@@ -30,13 +30,13 @@ class OrbSideSystemAirplaneTest {
 
         val core = OrbCore.getInstance(context)
 
-        // 1) OpenCode + ternary-bonsai-2.5-27b in airplane mode
+        // 1) OpenCode + default local NPU model (qwen4-35b-a3b-tri) in airplane mode
         val ocRow = OrbSideSystem.launchLocalMission(
             core = core,
             projectSlug = "default",
             prompt = "Reply with exactly one word: ANDROID_OC_OK",
             backend = "opencode",
-            model = "ternary-bonsai-2.5-27b",
+            model = OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL,
             title = "Airplane OC test"
         )
         assertTrue("ocRow.id should not be empty", ocRow.id.isNotBlank())
@@ -77,7 +77,7 @@ class OrbSideSystemAirplaneTest {
             core = core,
             mission = ocOrigin,
             prompt = "Reply with exactly one word: FOLLOWUP_OK",
-            model = "ternary-bonsai-2.5-27b",
+            model = OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL,
             sessionId = ocFinalPoll?.sessionId
         )
         assertEquals("active", followRow.str("status"))
@@ -95,13 +95,13 @@ class OrbSideSystemAirplaneTest {
         assertEquals(0, followPoll?.exitCode)
         assertTrue("Follow-up reply should be non-empty", !followPoll?.text.isNullOrBlank())
 
-        // 3) Pi + ternary-bonsai-2.5-27b in airplane mode
+        // 3) Pi + default local NPU model in airplane mode
         val piRow = OrbSideSystem.launchLocalMission(
             core = core,
             projectSlug = "default",
             prompt = "Reply with exactly one word: ANDROID_PI_OK",
             backend = "pi",
-            model = "ternary-bonsai-2.5-27b",
+            model = OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL,
             title = "Airplane PI test"
         )
         assertTrue("piRow.id should not be empty", piRow.id.isNotBlank())

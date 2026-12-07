@@ -6031,7 +6031,8 @@ fun OrbAgentPickerSheet(
         }
     }
     val selectedModelLabel = when {
-        selectedModel == "ternary-bonsai-2.5-27b" -> "Bonsai 27B · Local NPU"
+        selectedModel == OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL -> OrbSideSystem.DEFAULT_LOCAL_NPU_LABEL
+        selectedModel == OrbSideSystem.LEGACY_BONSAI_MODEL -> OrbSideSystem.LEGACY_BONSAI_LABEL
         selectedModel.isBlank() -> "Service default"
         else -> modelChoices.firstOrNull { it.value == selectedModel }?.label ?: selectedModel
     }
@@ -6209,12 +6210,12 @@ fun OrbAgentPickerSheet(
                             .border(1.dp, OrbStyle.border, RoundedCornerShape(14.dp))
                     ) {
                         if (showBonsai && trimmedModelQuery.isEmpty()) {
-                            val active = selectedModel == "ternary-bonsai-2.5-27b"
+                            val active = selectedModel == OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .orbPressClickable {
-                                        onSelectModel("ternary-bonsai-2.5-27b")
+                                        onSelectModel(OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL)
                                         activeSubPage = null
                                     }
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -6223,8 +6224,8 @@ fun OrbAgentPickerSheet(
                             ) {
                                 Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(Color(0xFF4ADE80)))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Bonsai 27B · Local NPU", color = Color(0xFF4ADE80), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                    Text("On-device · Hexagon V79 · Free", color = OrbStyle.textMuted, fontSize = 12.sp)
+                                    Text(OrbSideSystem.DEFAULT_LOCAL_NPU_LABEL, color = Color(0xFF4ADE80), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(OrbSideSystem.DEFAULT_LOCAL_NPU_SUBTITLE, color = OrbStyle.textMuted, fontSize = 12.sp)
                                 }
                                 if (active) {
                                     Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF4ADE80), modifier = Modifier.size(18.dp))
@@ -6251,7 +6252,7 @@ fun OrbAgentPickerSheet(
                             }
                         }
                         filteredModelChoices.forEachIndexed { idx, choice ->
-                            if (choice.value == "ternary-bonsai-2.5-27b") return@forEachIndexed
+                            if (choice.value == OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL || choice.value == OrbSideSystem.LEGACY_BONSAI_MODEL) return@forEachIndexed
                             if (trimmedModelQuery.isEmpty() || idx > 0) HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
                             val active = selectedModel == choice.value
                             Row(
@@ -6493,18 +6494,19 @@ fun OrbAgentPickerSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             if (sideSystemAvailable) {
+                                val localNpuSelected = selectedNodeId == OrbSideSystem.LOCAL_NODE_ID && OrbSideSystem.isLocalNpuModel(selectedModel)
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(if (selectedNodeId == OrbSideSystem.LOCAL_NODE_ID && selectedModel == "ternary-bonsai-2.5-27b") Color(0xFF1A3A2A) else OrbStyle.surface)
-                                        .border(1.dp, if (selectedNodeId == OrbSideSystem.LOCAL_NODE_ID && selectedModel == "ternary-bonsai-2.5-27b") Color(0xFF4ADE80) else OrbStyle.border, RoundedCornerShape(12.dp))
+                                        .background(if (localNpuSelected) Color(0xFF1A3A2A) else OrbStyle.surface)
+                                        .border(1.dp, if (localNpuSelected) Color(0xFF4ADE80) else OrbStyle.border, RoundedCornerShape(12.dp))
                                         .orbPressClickable {
                                             val targetBackend = OrbSideSystem.resolveLocalNpuBackend(selectedBackend)
                                             if (targetBackend != selectedBackend) {
                                                 onSelectBackend(targetBackend)
                                             }
-                                            onSelectModel("ternary-bonsai-2.5-27b")
+                                            onSelectModel(OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL)
                                             onSelectNodeId(OrbSideSystem.LOCAL_NODE_ID, true)
                                         }
                                         .padding(horizontal = 10.dp, vertical = 10.dp),
@@ -6583,13 +6585,14 @@ fun OrbAgentPickerSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            val isLocalNpuModel = OrbSideSystem.isLocalNpuModel(selectedModel)
                             Text("Model", color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                            if (selectedModel == "ternary-bonsai-2.5-27b") {
+                            if (isLocalNpuModel) {
                                 Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF4ADE80)))
                             }
                             Text(
                                 text = selectedModelLabel,
-                                color = if (selectedModel == "ternary-bonsai-2.5-27b") Color(0xFF4ADE80) else OrbStyle.textSecondary,
+                                color = if (isLocalNpuModel) Color(0xFF4ADE80) else OrbStyle.textSecondary,
                                 fontSize = 14.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis

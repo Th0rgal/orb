@@ -10,7 +10,7 @@ import org.junit.Test
 class OrbSideSystemTest {
     @Test fun bonsaiHealthMapsStartingStateToLoadingPhase() {
         val status = OrbSideSystem.parseBonsaiHealthJson(
-            """{"status":"ok","state":"starting","phase":"idle","backend":"npu-v8","batt_c":29.4,"tok_s":0.0}"""
+            """{"status":"ok","state":"starting","phase":"idle","backend":"tri-v2-npu","batt_c":29.4,"tok_s":0.0}"""
         )
         assertNotNull(status)
         assertTrue(status!!.isActive)
@@ -66,11 +66,17 @@ class OrbSideSystemTest {
         assertFalse(OrbSideSystem.isLocalMission(null))
     }
 
-    @Test fun resolveLocalModelOmitsBonsaiOverrideForPi() {
+    @Test fun resolveLocalModelOmitsLocalNpuOverrideForPi() {
+        assertEquals("", OrbSideSystem.resolveLocalModel("pi", OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL))
+        assertEquals("", OrbSideSystem.resolveLocalModel("pi", "bonsai-local/qwen4-35b-a3b-tri"))
+        assertEquals("", OrbSideSystem.resolveLocalModel("pi", "local-npu/qwen4-35b-a3b-tri"))
         assertEquals("", OrbSideSystem.resolveLocalModel("pi", "ternary-bonsai-2.5-27b"))
         assertEquals("", OrbSideSystem.resolveLocalModel("pi", "bonsai-local/ternary-bonsai-2.5-27b"))
         assertEquals("claude-sonnet-4-5", OrbSideSystem.resolveLocalModel("pi", "claude-sonnet-4-5"))
-        assertEquals("ternary-bonsai-2.5-27b", OrbSideSystem.resolveLocalModel("opencode", "ternary-bonsai-2.5-27b"))
+        assertEquals(OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL, OrbSideSystem.resolveLocalModel("opencode", OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL))
+        assertTrue(OrbSideSystem.isLocalNpuModel(OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL))
+        assertTrue(OrbSideSystem.isLocalNpuModel(OrbSideSystem.LEGACY_BONSAI_MODEL))
+        assertFalse(OrbSideSystem.isLocalNpuModel("claude-sonnet-4-5"))
     }
 
     @Test fun resolveLocalNpuBackendPreservesPiAndOpencode() {
