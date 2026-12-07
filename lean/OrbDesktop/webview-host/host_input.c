@@ -12,10 +12,24 @@ static guint wpe_button(uint32_t b) {
 }
 
 /* Last pointer position (logical px), clickpad wobble state, and held button modifier bits. */
-static double pointer_x, pointer_y, press_x, press_y, last_click_x, last_click_y;
+static double pointer_x, pointer_y, press_x, press_y, raw_press_x, raw_press_y, last_click_x, last_click_y;
 static guint32 last_click_ms, last_click_btn;
-static int press_active, press_dragging;
+static int press_active, press_dragging, press_snapped;
 static WPEModifiers pointer_buttons;
+
+void orb_input_release_secondary(void) {
+    if (!(pointer_buttons & WPE_MODIFIER_POINTER_BUTTON3) || !orb_host.view) {
+        pointer_buttons &= ~WPE_MODIFIER_POINTER_BUTTON3;
+        return;
+    }
+    WPEModifiers ev_mods = pointer_buttons;
+    pointer_buttons &= ~WPE_MODIFIER_POINTER_BUTTON3;
+    guint32 t = (guint32)(g_get_monotonic_time() / 1000);
+    WPEEvent *up = wpe_event_pointer_button_new(WPE_EVENT_POINTER_UP, orb_host.view, WPE_INPUT_SOURCE_MOUSE,
+                                                t, ev_mods, WPE_BUTTON_SECONDARY, pointer_x, pointer_y, 0);
+    wpe_view_event(orb_host.view, up);
+    wpe_event_unref(up);
+}
 
 /* Coalesce high-frequency touchpad scroll events so at most one JS scroll dispatch is in flight
  * at a time; queued deltas accumulate without loss and flush immediately on completion.
@@ -188,8 +202,26 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
     case ORB_WV_IN_MOVE: {
         if (press_active && !press_dragging) {
             double zoom = orb_host.scale > 0.0 ? (orb_host.scale / ws) : 1.0;
-            if (hypot(x - press_x, y - press_y) <= 3.5 * zoom) return;
+            double ref_x = press_snapped ? raw_press_x : press_x;
+            double ref_y = press_snapped ? raw_press_y : press_y;
+            if (hypot(x - ref_x, y - ref_y) <= 2.5 * zoom) return;
             press_dragging = 1;
+            if (press_snapped) {
+                /* User moved between click 1 and press 2 and is now dragging: re-anchor character
+                 * selection at the actual press point instead of keeping the snapped multi-click anchor. */
+                WPEModifiers rel_mods = m | (pointer_buttons & ~WPE_MODIFIER_POINTER_BUTTON1);
+                WPEEvent *up = wpe_event_pointer_button_new(WPE_EVENT_POINTER_UP, v, WPE_INPUT_SOURCE_MOUSE, t,
+                                                            m | pointer_buttons, WPE_BUTTON_PRIMARY, press_x, press_y, 0);
+                wpe_view_event(v, up);
+                wpe_event_unref(up);
+                WPEEvent *dn = wpe_event_pointer_button_new(WPE_EVENT_POINTER_DOWN, v, WPE_INPUT_SOURCE_MOUSE, t,
+                                                            rel_mods, WPE_BUTTON_PRIMARY, raw_press_x, raw_press_y, 1);
+                wpe_view_event(v, dn);
+                wpe_event_unref(dn);
+                press_x = last_click_x = pointer_x = raw_press_x;
+                press_y = last_click_y = pointer_y = raw_press_y;
+                press_snapped = 0;
+            }
         }
         double dx = x - pointer_x, dy = y - pointer_y;
         pointer_x = x, pointer_y = y;
@@ -206,9 +238,13 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
         double zoom = orb_host.scale > 0.0 ? (orb_host.scale / ws) : 1.0;
         stop_kinetic();
         if (down) {
+            double rx = x, ry = y;
+            int snapped = 0, multi = 0;
             pointer_buttons |= bbit;
-            if (btn == last_click_btn && last_click_ms && (t - last_click_ms) <= 500 &&
-                hypot(x - last_click_x, y - last_click_y) <= 12.0 * zoom) {
+            if (btn == last_click_btn && last_click_ms && (t - last_click_ms) <= 420 &&
+                fabs(x - last_click_x) <= 8.5 * zoom && fabs(y - last_click_y) <= 5.0 * zoom) {
+                multi = 1;
+                snapped = hypot(x - last_click_x, y - last_click_y) > 3.0 * zoom;
                 x = last_click_x;
                 y = last_click_y;
             } else {
@@ -218,18 +254,20 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
             last_click_btn = btn;
             last_click_ms = t;
             if (btn == WPE_BUTTON_PRIMARY) {
+                raw_press_x = rx; raw_press_y = ry;
                 press_x = x; press_y = y;
-                press_active = 1; press_dragging = 0;
+                press_active = 1; press_dragging = 0; press_snapped = snapped;
             }
+            guint wpe_cnt = wpe_view_compute_press_count(v, x, y, btn, t);
+            count = multi ? (wpe_cnt > 1 ? wpe_cnt : 2) : 1;
         } else {
             pointer_buttons &= ~bbit;
             if (btn == WPE_BUTTON_PRIMARY) {
                 if (press_active && !press_dragging) { x = press_x; y = press_y; }
-                press_active = 0; press_dragging = 0;
+                press_active = 0; press_dragging = 0; press_snapped = 0;
             }
         }
         pointer_x = x, pointer_y = y;
-        if (down) count = wpe_view_compute_press_count(v, x, y, btn, t);
         e = wpe_event_pointer_button_new(down ? WPE_EVENT_POINTER_DOWN : WPE_EVENT_POINTER_UP, v,
                                          WPE_INPUT_SOURCE_MOUSE, t, ev_mods, btn, x, y, count);
         break;

@@ -240,6 +240,9 @@ static void set_cursor_from_name(WPEView *view, const char *name) {
 /* Headless WPE cannot draw a GTK popup menu; forward WebKit's stock edit/link actions to LeanUI's GPU menu. */
 static gboolean on_context_menu(WebKitWebView *web, WebKitContextMenu *menu, WebKitHitTestResult *hit, gpointer data) {
     (void)web; (void)data;
+    /* LeanUI's native GPU popup grabs pointer input until dismissed and swallows the matching
+     * secondary button-up; release BUTTON3 now so subsequent left-click drags stay untainted. */
+    orb_input_release_secondary();
     gboolean can_copy = webkit_hit_test_result_context_is_selection(hit);
     gboolean can_edit = webkit_hit_test_result_context_is_editable(hit);
     gboolean can_cut = FALSE, can_paste = can_edit;

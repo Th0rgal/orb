@@ -180,6 +180,8 @@ body {
 }
 body.resizing, body.resizing * { cursor: col-resize !important; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; user-select: none; -webkit-user-select: none; }
+summary { cursor: pointer; user-select: none; -webkit-user-select: none; }
+.next-reminder, .user-origin, .user-plan, .user-context, .user-skills, .turn-recap-head, .codeblock-head, .mermaid-head, .code-copy-feedback, .copied, .reminder-details [role="status"], .st-work-live-note, .task-state { user-select: none; -webkit-user-select: none; }
 button:disabled, select:disabled, input:disabled, textarea:disabled { cursor: default; }
 a[href], select { cursor: pointer; }
 input, textarea, [contenteditable="true"] { cursor: text; user-select: text; -webkit-user-select: text; -webkit-font-smoothing: antialiased; }
@@ -1957,7 +1959,7 @@ button.fork-trigger:hover { color: var(--fg); }
 .file-source-code>div { display:flex;min-width:max-content;white-space:pre; }
 .file-line-number { flex:none;width:40px;text-align:right;padding-right:12px;color:var(--fg-3);user-select:none;-webkit-user-select:none; }
 .file-source-code .highlight { background:var(--bg-active); }
-.file-reference { display:inline;padding:0;border:0;color:inherit;font:inherit;text-align:inherit;text-decoration:underline;text-decoration-color:var(--stroke);text-underline-offset:3px;cursor:pointer; }
+.file-reference { display:inline;padding:0;border:0;color:inherit;font:inherit;text-align:inherit;text-decoration:underline;text-decoration-color:var(--stroke);text-underline-offset:3px;cursor:pointer;user-select:text;-webkit-user-select:text; }
 .file-reference:hover { color:var(--blue);text-decoration-color:currentColor; }
 .file-search { border-bottom:1px solid var(--stroke);padding:8px 12px; }
 .file-search input { width:100%;padding:8px;background:var(--bg-active);border:1px solid var(--stroke);border-radius: var(--radius-sm);color:var(--fg); }

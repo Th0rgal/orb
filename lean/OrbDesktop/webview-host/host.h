@@ -53,6 +53,7 @@ enum {
     ORB_WV_SCROLL_STOP   = 4  /* wl_pointer.axis_stop: fingers lifted, engage coast immediately */
 };
 void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mods, const char *text, size_t len);
+void orb_input_release_secondary(void);
 
 /* host_ime.c: text-input-v3 batches from LeanUI as the web view's input method context */
 void orb_ime_attach(WebKitWebView *web);
