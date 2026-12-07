@@ -6,7 +6,51 @@ object OrbConversationHistory {
     fun forMission(rows: List<OrbRow>, missionId: String): List<OrbRow> =
         rows.filter { it.str("mission_id") == missionId }
 
+    fun isOptimisticLocal(row: OrbRow): Boolean =
+        row.raw["optimistic_local"] == true ||
+            (row.id.startsWith("local-") && !row.id.startsWith("local-origin-"))
+
+    /**
+     * Preserves trailing optimistic (`local-*`) user messages from [current] when a fresh
+     * authoritative [fetched] history snapshot does not yet include them (e.g. while a local
+     * NPU/SideSystem follow-up is decoding or Core has not yet committed the `user_message`
+     * event). Once [fetched] contains a matching user message after the previous authoritative
+     * tail, the optimistic copy is dropped cleanly without duplicating it.
+     */
+    fun preserveOptimistic(current: List<OrbRow>, fetched: List<OrbRow>): List<OrbRow> {
+        if (fetched.isEmpty()) return current
+        val trailingOptimistic = current.takeLastWhile { isOptimisticLocal(it) }
+        if (trailingOptimistic.isEmpty()) return fetched
+        val authBeforeCount = current.size - trailingOptimistic.size
+        val newFetchedTail = fetched.drop(minOf(authBeforeCount, fetched.size))
+        val deliveredUserContents = newFetchedTail
+            .filter { (it.str("role", "sender", "author") ?: "").lowercase() in setOf("user", "operator", "human") }
+            .map { (it.str("content", "text", "message") ?: "").trim() }
+            .toMutableList()
+        val stillPending = mutableListOf<OrbRow>()
+        for (opt in trailingOptimistic) {
+            val optContent = (opt.str("content", "text", "message") ?: "").trim()
+            val matchIdx = deliveredUserContents.indexOfFirst { it == optContent }
+            if (matchIdx >= 0) {
+                deliveredUserContents.removeAt(matchIdx)
+            } else {
+                stillPending.add(opt)
+            }
+        }
+        if (stillPending.isEmpty()) return fetched
+        // If authoritative new rows arrived (e.g. an assistant reply without a user_message event),
+        // keep pending optimistic user rows right before those new rows rather than after the reply.
+        val splitAt = minOf(authBeforeCount, fetched.size)
+        return fetched.take(splitAt) + stillPending + fetched.drop(splitAt)
+    }
+
     fun merge(history: List<OrbRow>, events: List<OrbRow>): List<OrbRow> {
+        val trailingOptimistic = history.takeLastWhile { isOptimisticLocal(it) }
+        if (trailingOptimistic.isNotEmpty()) {
+            val authHistory = history.dropLast(trailingOptimistic.size)
+            val mergedAuth = merge(authHistory, events)
+            return preserveOptimistic(history, mergedAuth)
+        }
         val missions = (history + events).mapNotNull { it.str("mission_id") }.distinct()
         if (missions.size > 1 && history.any { it.str("mission_id") == null }) return history
         if (missions.size > 1) return missions.flatMap { mission ->

@@ -1391,7 +1391,7 @@ fun OrbConversationPage(
             }
 
             if (allMsgs.isNotEmpty()) {
-                messages = allMsgs
+                messages = OrbConversationHistory.preserveOptimistic(messages, allMsgs)
                 OrbReadCache.saveRows(messagesCacheKey, allMsgs)
             }
             if (allEvs.isNotEmpty()) {
@@ -1446,7 +1446,7 @@ fun OrbConversationPage(
                             val ts = row.str("created_at") ?: existingTs ?: origin.str("created_at") ?: java.time.Instant.now().toString()
                             OrbRow("local-origin-$targetId-$idx", row.raw + ("created_at" to ts))
                         }
-                        messages = merged
+                        messages = OrbConversationHistory.preserveOptimistic(messages, merged)
                         OrbReadCache.saveRows(messagesCacheKey, merged)
                     }
                 }
@@ -2045,17 +2045,18 @@ fun OrbConversationPage(
                 // Optimistic user message: the exact text Core will store, so the
                 // copy that comes back in events replaces it instead of doubling it.
                 live.resetTurn()
-                val optimistic = OrbRow(
-                    "local-${UUID.randomUUID()}",
-                    mapOf(
-                        "role" to "user",
-                        "content" to finalPrompt.trim(),
-                        "created_at" to java.time.Instant.now().toString()
-                    )
+                val existingId = currentMission?.id
+                val optimisticId = "local-${UUID.randomUUID()}"
+                val optimisticMap = mutableMapOf<String, Any?>(
+                    "role" to "user",
+                    "content" to finalPrompt.trim(),
+                    "created_at" to java.time.Instant.now().toString(),
+                    "optimistic_local" to true
                 )
+                if (existingId != null) optimisticMap["mission_id"] = existingId
+                val optimistic = OrbRow(optimisticId, optimisticMap)
                 messages = messages + optimistic
 
-                val existingId = currentMission?.id
                 if (existingId != null) {
                     mState.settingsSaveJob?.join()
                     val row = currentMission
@@ -2409,7 +2410,13 @@ fun OrbConversationPage(
         mState.followUps = mState.followUps.hide(queueId)
         messages = messages + OrbRow(
             localId,
-            mapOf("role" to "user", "content" to OrbMessagePresentation.parse(row.content).text.trim(), "created_at" to java.time.Instant.now().toString())
+            mapOf(
+                "role" to "user",
+                "content" to OrbMessagePresentation.parse(row.content).text.trim(),
+                "created_at" to java.time.Instant.now().toString(),
+                "mission_id" to id,
+                "optimistic_local" to true
+            )
         )
         mState.handoff = OrbHandoff(queueId, System.currentTimeMillis())
         scope.launch {
