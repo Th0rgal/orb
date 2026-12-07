@@ -174,13 +174,11 @@
 :root[data-platform="linux"] .sidebar .sb-scroll { padding: 0 6px 12px; }
 :root[data-platform="linux"] .sidebar .row { border-radius: 9px; }
 :root[data-platform="linux"] .sb-main-nav > .row {
-  height: 32px;
   padding: 0 10px;
   gap: 9px;
   border-radius: var(--radius-lg);
   color: var(--fg-2);
 }
-:root[data-platform="linux"] .sb-main-nav > .row + .row { margin-top: 2px; }
 :root[data-platform="linux"] .sb-main-nav > .row:hover:not(.active) { color: var(--fg); }
 :root[data-platform="linux"] .sb-main-nav > .row.active { color: var(--fg-strong); font-weight: 500; }
 :root[data-platform="linux"] .sb-main-nav > .row.active > svg,
