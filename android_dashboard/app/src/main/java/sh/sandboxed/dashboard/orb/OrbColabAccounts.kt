@@ -309,7 +309,7 @@ internal fun OrbColabAccountsSection(core: OrbCore) {
                         OrbColabAccounts.usageLine(a),
                     ).joinToString(" · "),
                     color = when (status) {
-                        "exhausted" -> OrbStyle.danger
+                        "exhausted" -> OrbStyle.error
                         "needs_login", "cooldown" -> OrbStyle.warning
                         else -> OrbStyle.textSecondary
                     },
@@ -317,9 +317,9 @@ internal fun OrbColabAccountsSection(core: OrbCore) {
                 )
                 if (usedPct != null && qText != null) {
                     val barColor = when {
-                        usedPct >= 100 -> OrbStyle.danger
+                        usedPct >= 100 -> OrbStyle.error
                         usedPct >= 80 -> OrbStyle.warning
-                        else -> OrbStyle.accent
+                        else -> OrbStyle.inboxBlue
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         LinearProgressIndicator(
@@ -328,7 +328,7 @@ internal fun OrbColabAccountsSection(core: OrbCore) {
                             trackColor = OrbStyle.border,
                             modifier = Modifier.weight(1f)
                         )
-                        Text(qText, color = if (usedPct >= 100) OrbStyle.danger else OrbStyle.textSecondary, fontSize = 11.sp)
+                        Text(qText, color = if (usedPct >= 100) OrbStyle.error else OrbStyle.textSecondary, fontSize = 11.sp)
                     }
                 }
                 if (status != "ready" && a.lastError.isNotEmpty()) Text(a.lastError, color = OrbStyle.textSecondary, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
