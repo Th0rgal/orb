@@ -1,6 +1,7 @@
 import {
   api,
   ApiError,
+  archiveMission,
   connectionVersion,
   getApiUrl,
   getJwt,
@@ -11,7 +12,7 @@ import {
 import { writeClipboardReference } from "./clipboard";
 import { localContextFile } from "./projectContext";
 import { applyServerPlacementEvent, moveMission, moveMissions, planMissionMoves } from "./missionMove";
-import { isArchived } from "./missionStatus";
+import { isArchivable, isArchived, isArchivedMission } from "./missionStatus";
 import { isSupersededMission } from "./missionTree";
 
 export interface FileClipboard { slug: string; path: string; copy: boolean; directory?: boolean; backend: string; account: string; nonce: string }
@@ -115,7 +116,7 @@ const missionFolderIn = (slug: string, path: string, mission: Mission) => {
   return norm && containsFolder(path, norm) ? norm : undefined;
 };
 
-const isBlockingFolderMission = (m: Mission) => !isArchived(m.status) && !isSupersededMission(m);
+const isBlockingFolderMission = (m: Mission) => !isArchivedMission(m) && !isSupersededMission(m);
 const folderWorkMsg = (action: string) => `Move or archive the agents in this folder before ${action} it.`;
 
 /** Synchronous check against active (non-archived, non-superseded) missions already loaded in memory. */
@@ -163,12 +164,21 @@ async function folderWork(slug: string, path: string, first = false) {
   collect(await import("./localOrigins").then(m => m.localOrigins()));
   check();
   if (!missions.size) await scanPages(`&folder_prefix=${encodeURIComponent(normPrefix)}`);
-  return { missions, allMissions: [] as Mission[] };
+  return { missions, allMissions: [...allById.values()] };
 }
 
-/** Keep executable work visible: removing documents must not orphan active agents in its folder. */
+/** Keep executable work visible: removing documents must not orphan active agents in its folder.
+ *  Legacy tag-archived missions (`tags: ["archived"]`, non-acknowledged status) in the deleted
+ *  subtree are also normalized to `status: "acknowledged"` so older Core servers do not resurrect
+ *  the deleted folder virtually from `missions.folder`. */
 export async function assertFolderHasNoWork(slug: string, path: string, action = "deleting"): Promise<void> {
-  if ((await folderWork(slug, path, true)).missions.size) throw new Error(folderWorkMsg(action));
+  const work = await folderWork(slug, path, true);
+  if (work.missions.size) throw new Error(folderWorkMsg(action));
+  if (action === "deleting") {
+    await Promise.all(work.allMissions
+      .filter(m => missionFolderIn(slug, path, m) !== undefined && isArchivedMission(m) && !isArchived(m.status) && isArchivable(m.status))
+      .map(m => archiveMission(m.id).catch(() => {})));
+  }
 }
 
 /** Fallback helper for local-context or cross-project folder moves; server-side `transfer_file` cascades same-project moves automatically. */

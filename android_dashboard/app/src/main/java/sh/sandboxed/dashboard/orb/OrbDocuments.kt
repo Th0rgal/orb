@@ -651,6 +651,15 @@ fun OrbProjectDocumentsPage(
                                             error = "Move or archive the agents in \"$targetPath\" before deleting it."
                                             return@launch
                                         }
+                                        for (legacy in OrbMissionTree.legacyTagArchivedInFolder(check, targetPath)) {
+                                            runCatching {
+                                                core.request(
+                                                    "/api/control/missions/${core.encodeComponent(legacy.id)}/status",
+                                                    method = "POST",
+                                                    body = OrbJSON.stringify(mapOf("status" to "acknowledged"))
+                                                )
+                                            }
+                                        }
                                     }
                                     core.request(
                                         "/api/projects/${core.encodeComponent(slug)}/file?path=${core.encodeComponent(targetPath)}",

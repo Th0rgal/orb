@@ -284,10 +284,12 @@ class OrbClientParityTest {
     @Test
     fun folderDeletionBlockingMissions() {
         val archived = OrbRow(mapOf("id" to "m-arch", "status" to "acknowledged", "folder" to "crons"))
+        val tagArchived = OrbRow(mapOf("id" to "3e18a8a5", "status" to "awaiting_user", "folder" to "crons/orb", "tags" to listOf("pr-writer", "placement:client", "archived")))
         val superseded = OrbRow(mapOf("id" to "m-sup", "status" to "completed", "folder" to "crons/nightly", "superseded_by_mission_id" to "m-next"))
         val active = OrbRow(mapOf("id" to "m-live", "status" to "completed", "folder" to "crons/sub"))
         val other = OrbRow(mapOf("id" to "m-other", "status" to "completed", "folder" to "notes"))
-        assertFalse(OrbMissionTree.hasBlockingFolderMissions(listOf(archived, superseded, other), "crons"))
+        assertFalse(OrbMissionTree.hasBlockingFolderMissions(listOf(archived, tagArchived, superseded, other), "crons"))
+        assertEquals(listOf("3e18a8a5"), OrbMissionTree.legacyTagArchivedInFolder(listOf(archived, tagArchived, superseded, other), "crons").map { it.id })
         assertTrue(OrbMissionTree.hasBlockingFolderMissions(listOf(archived, active), "crons"))
         assertFalse(OrbMissionTree.hasBlockingFolderMissions(listOf(active), "cron"))
     }

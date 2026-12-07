@@ -2904,17 +2904,24 @@ export async function reopenMission(id: string): Promise<void> {
   const version = connectionVersion();
   const mission = await getMission(id, { fresh: true, includeHistory: false });
   if (connectionVersion() !== version) throw new Error("Connection changed. Try again.");
-  if (mission.execution?.state === "running") throw new Error("This mission is no longer finished. Refresh its status before reopening it.");
-  if (mission.status === "paused") {
+  const stale = "This mission is no longer finished. Refresh its status before reopening it.";
+  if (mission.execution?.state === "running") throw new Error(stale);
+  const tagged = Boolean(mission.tags?.includes("archived"));
+  if (!tagged && mission.status === "paused") {
     await confirmCoreChange({ id, status: "paused" });
     return;
   }
-  if (!isReopenable(mission.status)) throw new Error("This mission is no longer finished. Refresh its status before reopening it.");
-  await api(`/api/control/missions/${encodeURIComponent(id)}/status`, withIdempotencyKey({
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status: "paused" }),
+  if (!tagged && !isReopenable(mission.status)) throw new Error(stale);
+  const post = (suffix: string, body: unknown) => api(`/api/control/missions/${encodeURIComponent(id)}/${suffix}`, withIdempotencyKey({
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   }));
-  await confirmCoreChange({ id, status: "paused" });
+  if (tagged) await post("archive", { archived: false });
+  if (isReopenable(mission.status)) {
+    await post("status", { status: "paused" });
+    await confirmCoreChange({ id, status: "paused" });
+  } else {
+    await confirmCoreChange({ id, status: mission.status });
+  }
 }
 
 /** Rename the conversation without changing its execution settings. */

@@ -1,7 +1,7 @@
 import { createSignal } from "solid-js";
 import { archiveMission, reopenMission, type Mission } from "./api";
 import { missionSubtree } from "./missionTree";
-import { isArchived, isWorking } from "./missionStatus";
+import { isArchivedMission, isWorking } from "./missionStatus";
 
 export type PendingArchive = { status: string; acceptedAt?: number };
 export const ARCHIVE_CONFIRM_MS = 15_000;
@@ -76,8 +76,8 @@ export function archiveStateTargets(mission: Mission, known: readonly Mission[],
   const full = subtree.some(m => m.id === mission.id) ? subtree : [mission, ...subtree];
   if (!restore && full.some(m => isWorking(m.status))) throw new Error("Stop or finish this agent before archiving it.");
   return restore
-    ? [mission, ...full.filter(m => m.id !== mission.id && isArchived(m.status))]
-    : full.filter(m => !isArchived(m.status) && !skip(m.id));
+    ? [mission, ...full.filter(m => m.id !== mission.id && isArchivedMission(m))]
+    : full.filter(m => !isArchivedMission(m) && !skip(m.id));
 }
 
 /** Sends the status change for `targets` (from `archiveStateTargets`). */

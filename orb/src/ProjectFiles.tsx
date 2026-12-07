@@ -1156,7 +1156,7 @@ export function LiveProjectsSection(p: {
   };
   const unseenActivity = (slug: string, source: readonly Mission[] | undefined, existing?: readonly Mission[]) => {
     const seen = existing ? new Set(existing.map(m => m.id)) : undefined;
-    return (source ?? []).filter(m => !seen?.has(m.id) && !isMissionParticipant(m) && m.project?.trim() === slug && !hiddenInSession(m.id) && !isArchived(m) && !m.tags?.includes("archived") && !isBtwMission(m) && !movingOutOf(m.id, slug)).map(m => withArchiving(withHierarchy(m)));
+    return (source ?? []).filter(m => !seen?.has(m.id) && !isMissionParticipant(m) && m.project?.trim() === slug && !hiddenInSession(m.id) && !isArchived(m) && !isBtwMission(m) && !movingOutOf(m.id, slug)).map(m => withArchiving(withHierarchy(m)));
   };
   const loadMissions = (slug: string, opts?: { transcripts?: boolean; cached?: boolean; background?: boolean }) => {
     if (!isConnected()) return Promise.resolve();
@@ -2132,14 +2132,14 @@ export function LiveProjectsSection(p: {
       ...pasteSection,
       {kind: "item", label: "Delete agent…", icon: Ic.TrashIcon, danger: true, onClick: () => setDeleteTargets([mission.id])},
       ...(!mission.backend?.startsWith("cloud_") ? [{ kind: "item" as const, label: "Transfer to another agent", icon: Ic.BranchIcon, openOnHover: true, onClick: (anchor?: HTMLButtonElement) => { setForkTarget({ mission, anchor }); } }] : []),
-      ...(isReopenable(mission.status)
+      ...(isReopenable(mission.status) || isArchived(mission)
         ? [{ kind: "item" as const, label: isArchived(mission) ? "Restore" : "Reopen", icon: Ic.ReopenIcon, onClick: () => void reopenConversation(mission) }] : []),
       { kind: "item", label: "Move", icon: Ic.CutIcon, onClick: () => startMoveSelection(mission.id) },
       { kind: "item", label: "Rename", icon: Ic.PencilIcon, onClick: () => beginMissionRename(mission) },
       ...(canShare ? [{ kind: "item" as const, label: "Share…", icon: Ic.UsersIcon, onClick: () => { setMissionMenu(null); setShareDialogMission(mission); } }] : []),
       { kind: "item", label: "Copy mission ID", icon: Ic.CopyIcon, onClick: () => void copyMissionId(mission) },
       { kind: "item", label: "Mission settings", icon: Ic.SlidersIcon, onClick: () => { setMissionMenu(null); p.open(`ms:${mission.id}`); } },
-      ...(isArchivable(mission.status)
+      ...(!isArchived(mission) && isArchivable(mission.status)
         ? [{ kind: "item" as const, label: "Archive", icon: Ic.ArchiveIcon, onClick: () => void archiveConversation(mission) }]
         : []),
     ];
