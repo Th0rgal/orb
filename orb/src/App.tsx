@@ -196,6 +196,7 @@ const InboxSummariesSettings = lazy(() => import("./InboxSettingsPanels").then(m
 import { shouldRequestInboxDigest } from "./inboxPolicy";
 import { pendingMissionInteraction } from "./missionAttention";
 import { applySharedInboxSeen, markMissionRead, unreadVersion } from "./missionUnread";
+import { setActiveNavigationMission } from "./transportScheduler";
 
 import { harnessChoices, harnessPick, effectivePick, refreshHarnessChoices, refreshDestinationCatalog, type HarnessPick } from "./harnessPick";
 import { Composer } from "./composer/Composer";
@@ -1087,6 +1088,10 @@ export default function App() {
   const open = (id: string | null, push = true) => {
     if (id?.startsWith("m:") && isMissionDeleting(id.slice(2))) return false;
     if (id?.startsWith("m:") && isOptimisticMissionId(id.slice(2))) {
+      const viewKey = id.slice(2 + OPTIMISTIC_MISSION_PREFIX.length);
+      for (const [realId, vk] of launchedViewKeys.entries()) {
+        if (vk === viewKey && !isOptimisticMissionId(realId)) return open(`m:${realId}`, push);
+      }
       if (!launchPreview()) return false;
       navigationVersion++;
       if (narrowSidebar()) setSidebar(false);
@@ -1114,6 +1119,8 @@ export default function App() {
       savedSidebarScrollTop = sbScrollEl.scrollTop;
     }
     navigationVersion++;
+    const navVer = navigationVersion;
+    setActiveNavigationMission(id?.startsWith("m:") ? id.slice(2) : null);
     if (narrowSidebar()) setSidebar(false);
     batch(() => {
       setSelected(id);
@@ -1135,9 +1142,12 @@ export default function App() {
     }
     if (id?.startsWith("m:")) {
       const mid = id.slice(2);
-      const known = inboxMissions().find((m) => m.id === mid) ?? missions().find((m) => m.id === mid);
-      if (known) markMissionRead(known, true, Boolean(pendingMissionInteraction(mid)));
       void loadTranscript(mid).catch(swallow("app.loadTranscript", { mission: mid }));
+      queueMicrotask(() => {
+        if (navigationVersion !== navVer) return;
+        const known = inboxMissions().find((m) => m.id === mid) ?? missions().find((m) => m.id === mid);
+        if (known) markMissionRead(known, true, Boolean(pendingMissionInteraction(mid)));
+      });
     }
     return true;
   };

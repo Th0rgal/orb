@@ -170,6 +170,23 @@ def applyOptimisticRename (m : Model) (rowIdx : Nat) (newTitle : String) : Model
         out := out ++ ln ++ "\n"
   return { m with lines := out, rowMeta := nextMeta }
 
+/-- Optimistically move single-row selection to `target` immediately on native click so the
+    sidebar highlight updates on frame 0 without waiting on a WebView + `orb-locald` round-trip. -/
+def applyOptimisticSelect (m : Model) (target : String) : Model := Id.run do
+  if target.isEmpty then return m
+  let rawLines := m.lines.splitOn "\n"
+  let mut out := ""
+  for i in [:m.rowMeta.size] do
+    if let some ln := rawLines[i]? then
+      if let some rm := m.rowMeta[i]? then
+        let cols := ln.splitOn "\t"
+        if cols.length >= 11 then
+          let wantSel := if rm.kind == "mission" && rm.target == target then "1" else "0"
+          out := out ++ String.intercalate "\t" (cols.set 8 wantSel) ++ "\n"
+        else
+          out := out ++ ln ++ "\n"
+  return { m with lines := out, primaryTarget := some target, multiSelected := #[], anchorTarget := some target }
+
 /-- Overlay `multiSelected` and `cutTargets` onto `m.lines` so `EmbeddedSidebar` highlights
     multi-selected missions and dims cut rows without mutating canonical `m.lines`. -/
 private def linesWithState (m : Model) : String := Id.run do
@@ -598,5 +615,11 @@ def selfTest : IO Unit := do
   check (mixedMenu.any (·.label == "Archive 1") && mixedMenu.any (·.label == "Restore 1") &&
          mixedMenu.any (·.label == "Clear selection") && mixedMenu.any (fun it => it.label == "Move to" && !it.submenu.isEmpty))
     "mixed active/archived multi-select shows Archive K, Restore M, Clear selection, and Move to submenu"
+  let optSel := applyOptimisticSelect { ms with multiSelected := #["m:live", "m:arch"] } "m:arch"
+  let optLines := optSel.lines.splitOn "\n"
+  check (optSel.primaryTarget == some "m:arch" && optSel.multiSelected.isEmpty &&
+         ((optLines[0]?.getD "").splitOn "\t")[8]? == some "0" &&
+         ((optLines[1]?.getD "").splitOn "\t")[8]? == some "1")
+    "applyOptimisticSelect moves single-row selection immediately on frame 0 and clears multiSelected"
 
 end OrbDesktop.WpeSidebar

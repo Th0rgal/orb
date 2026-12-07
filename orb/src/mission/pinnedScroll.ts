@@ -38,7 +38,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
   let detach: (() => void) | undefined;
   const [pinned, setPinned] = createSignal(true);
   let landedFor = "";
-  let intentAt = -Infinity, dragging = false, lastTop = 0, lastScrollHeight = 0, lastClientHeight = 0, lastColHeight = 0, jumping = false;
+  let intentAt = -Infinity, dragging = false, selectingText = false, lastTop = 0, lastScrollHeight = 0, lastClientHeight = 0, lastColHeight = 0, jumping = false;
   let anchor: { el: Element; top: number; row: Element | null; rowTop: number } | undefined;
   let content: HTMLElement | undefined, held = 0;
   const reserve = (px: number) => { held = px; scroller?.style.setProperty("--scroll-reserve", px ? `${px}px` : ""); };
@@ -119,7 +119,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     else restore();
   };
   const scrollIfPinned = () => {
-    if (!scroller || isHiddenEl(scroller)) return;
+    if (!scroller || isHiddenEl(scroller) || selectingText) return;
     if (pinned() && held) reserve(0);
     if (pinned() && !scroller.querySelector(".user.editing")) { syncBottom(scroller); }
   };
@@ -139,14 +139,35 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
       }
     }
   };
-  // A press on the scroller itself or the custom overlay thumb is a scrollbar drag.
+  // A press on the native scrollbar gutter or the custom overlay thumb is a scrollbar drag;
+  // a primary press inside the conversation body pauses bottom-follow so streaming text never
+  // yanks the document out from under the cursor mid-selection.
   const onPointerDown = (e: PointerEvent) => {
     if (!scroller?.isConnected || isHiddenEl(scroller)) return;
-    if (e.target === scroller || (e.target instanceof Element && e.target.classList.contains("transcript-scroll-thumb"))) {
+    const isThumb = e.target instanceof Element && e.target.classList.contains("transcript-scroll-thumb");
+    const isNativeScrollbar =
+      e.target === scroller &&
+      scroller.clientWidth > 0 &&
+      e.clientX >= scroller.getBoundingClientRect().left + scroller.clientWidth;
+    if (isThumb || isNativeScrollbar) {
       dragging = true; markIntent();
+      return;
+    }
+    if (
+      e.button === 0 &&
+      e.target instanceof Node &&
+      scroller.contains(e.target) &&
+      !(e.target instanceof Element && e.target.closest("button, a, input, textarea, select, summary"))
+    ) {
+      selectingText = true;
     }
   };
   const onPointerUp = () => {
+    if (selectingText) {
+      selectingText = false;
+      const sel = typeof window !== "undefined" ? window.getSelection() : null;
+      if (!sel || sel.isCollapsed) scrollIfPinned();
+    }
     if (!dragging) return;
     dragging = false;
     markIntent();

@@ -60,10 +60,10 @@ opaque xkbKeymap (fd : UInt32) (size : UInt32) : IO USize
 @[extern "lean_ui_xkb_free"]
 opaque xkbFree (state : USize) : IO Unit
 
-/-- Update `xkb_state_update_mask` modifier masks. -/
+/-- Update `xkb_state_update_mask` modifier masks and return active effective `(Shift|Ctrl|Alt|Logo|Caps)` mask. -/
 @[extern "lean_ui_xkb_modifiers"]
 opaque xkbModifiers (state : USize) (depressed : UInt32) (latched : UInt32)
-    (locked : UInt32) (group : UInt32) : IO Unit
+    (locked : UInt32) (group : UInt32) : IO UInt32
 
 /-- Translate an evdev keycode through XKB + compose into `(keysym, mods, consumed, compose, utf8)`. -/
 @[extern "lean_ui_xkb_key"]
@@ -184,7 +184,7 @@ opaque wvResize (handle : USize) (width height scale120 : UInt32) : IO Unit
 opaque wvLoad (handle : USize) (isHtml : UInt8) (payload : @& String) : IO Unit
 
 @[extern "lean_ui_wv_eval_js"]
-opaque wvEvalJs (handle : USize) (script : @& String) : IO String
+opaque wvEvalJs (handle : USize) (waitReply : UInt8) (script : @& String) : IO String
 
 @[extern "lean_ui_wv_post_message"]
 opaque wvPostMessage (handle : USize) (msg : @& String) : IO Unit

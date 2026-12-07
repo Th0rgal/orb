@@ -17,8 +17,23 @@ type QueuedTask = {
 
 let p1Active = 0;
 let p2Active = 0;
+let activeNavigationMissionId = "";
 const p1Queue: QueuedTask[] = [];
 const p2Queue: QueuedTask[] = [];
+
+export function setActiveNavigationMission(missionId: string | null | undefined): void {
+  activeNavigationMissionId = (missionId ?? "").trim();
+}
+
+function isActiveNavigationPath(path?: string): boolean {
+  if (!activeNavigationMissionId || !path) return false;
+  const clean = path.split("?")[0] ?? path;
+  const prefix = `/api/control/missions/${encodeURIComponent(activeNavigationMissionId)}`;
+  return (
+    clean === prefix ||
+    clean === `${prefix}/events`
+  );
+}
 
 export function isP2QueuePaused(): boolean {
   return p2Queue.length > 0 && currentLinkBudget().p2Cap <= 0;
@@ -111,6 +126,7 @@ export function scheduleTransportRequest<T>(
   priority: RequestPriority,
   signal: AbortSignal | null | undefined,
   execute: (effectivePriority: RequestPriority) => Promise<T>,
+  path?: string,
 ): Promise<T> {
   if (signal?.aborted) {
     return Promise.reject(makeAbortError(signal));
@@ -131,11 +147,13 @@ export function scheduleTransportRequest<T>(
     return p;
   }
 
+  const urgentNav = priority === "p1" && isActiveNavigationPath(path);
   const budget = currentLinkBudget();
-  const limit = priority === "p1" ? Math.max(1, budget.p1Cap) : Math.max(0, budget.p2Cap);
+  const baseLimit = priority === "p1" ? Math.max(1, budget.p1Cap) : Math.max(0, budget.p2Cap);
+  const limit = urgentNav ? baseLimit + 1 : baseLimit;
   const activeCount = priority === "p1" ? p1Active : p2Active;
   const targetQueue = priority === "p1" ? p1Queue : p2Queue;
-  if (targetQueue.length === 0 && activeCount < limit) {
+  if ((urgentNav || targetQueue.length === 0) && activeCount < limit) {
     if (priority === "p1") p1Active++;
     else p2Active++;
     let runPromise: Promise<T>;
@@ -206,7 +224,8 @@ export function scheduleTransportRequest<T>(
       task.abortHandler = onAbort;
       signal.addEventListener("abort", onAbort, { once: true });
     }
-    targetQueue.push(task);
+    if (urgentNav) targetQueue.unshift(task);
+    else targetQueue.push(task);
     pumpQueues();
   });
 }
@@ -218,7 +237,7 @@ export function promoteScheduledRequests(signal: AbortSignal): void {
     if (task.signal === signal) {
       p2Queue.splice(i, 1);
       task.priority = "p1";
-      p1Queue.push(task);
+      p1Queue.unshift(task);
       moved = true;
     } else {
       i++;
@@ -244,6 +263,7 @@ export function transportSchedulerStats(): {
 export function resetTransportSchedulerForTest(): void {
   p1Active = 0;
   p2Active = 0;
+  activeNavigationMissionId = "";
   p1Queue.length = 0;
   p2Queue.length = 0;
 }

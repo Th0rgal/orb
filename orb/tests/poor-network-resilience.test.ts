@@ -535,4 +535,45 @@ describe("poor-network resilience suite", () => {
     }
     await allBg;
   });
+
+  it("preempts saturated P1 file-resources/digest backlog when opening an active navigation mission", async () => {
+    const { setActiveNavigationMission } = await import("../src/transportScheduler");
+    const cap = Math.max(1, currentLinkBudget().p1Cap);
+    const releases: Array<() => void> = [];
+    const blockers: Array<Promise<string>> = [];
+    for (let i = 0; i < cap + 4; i++) {
+      blockers.push(
+        scheduleTransportRequest(
+          "p1",
+          null,
+          () => new Promise<string>((resolve) => { releases.push(() => resolve(`bg-${i}`)); }),
+          "/api/file-resources",
+        ),
+      );
+    }
+    expect(transportSchedulerStats().p1Active).toBe(cap);
+    expect(transportSchedulerStats().p1Queued).toBe(4);
+
+    setActiveNavigationMission("m-clicked-now");
+    let navDispatched = false;
+    const navRes = await scheduleTransportRequest(
+      "p1",
+      null,
+      async () => {
+        navDispatched = true;
+        return "opened-now";
+      },
+      "/api/control/missions/m-clicked-now/events?limit=80",
+    );
+    expect(navDispatched).toBe(true);
+    expect(navRes).toBe("opened-now");
+
+    let allDone = false;
+    const settled = Promise.all(blockers).then(() => { allDone = true; });
+    while (!allDone) {
+      while (releases.length > 0) releases.shift()?.();
+      await Promise.resolve();
+    }
+    await settled;
+  });
 });

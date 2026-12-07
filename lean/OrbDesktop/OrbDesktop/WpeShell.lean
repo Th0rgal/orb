@@ -264,6 +264,8 @@ structure App where
   textCommittedSyms : List UInt32 := []
   /-- Single-owner fallback clipboard buffer for native palette & inline rename (`wl-copy`/`wl-paste` backed). -/
   clipText : String := ""
+  /-- Unconfirmed mission selection `(kind, target, lastSentMs, retries)` replayed across page load / slow hydration. -/
+  pendingSelect : Option (String × String × Nat × Nat) := none
 
 /-- A CSS cursor keyword as a Wayland `wp_cursor_shape_device_v1` shape. -/
 def cursorShapeOf (css : String) : UInt32 :=
@@ -422,17 +424,17 @@ private def accelerateFlickVel (v : Float) : Float :=
 
 def onEvent (_rt : RuntimeState App) (app : App) (ev : Event) : App × Damage :=
   match ev with
-  | .pointerMove .. | .pointerButton .. | .scroll .. | .scrollStop _ | .key .. | .windowFocus _ | .imeBatch .. | .preedit ..
-  | .pointerLeave | .text _ =>
+  | .pointerMove .. | .pointerButton .. | .scroll .. | .scrollStop _ | .key .. | .modifiers _
+  | .windowFocus _ | .imeBatch .. | .preedit .. | .pointerLeave | .text _ =>
     ({ app with pending := app.pending.push ev }, none)
   | _ => (app, none)
 
 private def full (rt : RuntimeState App) : Damage :=
   some ⟨0, 0, (rt.vulkan.width : Int), (rt.vulkan.height : Int)⟩
 
-/-- Runs a page script, ignoring its result (the scripts answer through `orbNative`). -/
+/-- Runs a page script asynchronously without blocking the native Wayland/Vulkan loop on WebKit. -/
 private def runJs (wv : WebView.Handle) (js : String) : IO Unit :=
-  discard <| (WebView.evalJS wv js).toBaseIO
+  WebView.execJS wv js
 
 /-- Copy text to both the Wayland clipboard (`wl-copy`) and the WebView / single-owner fallback. -/
 private def copyClipText (app : App) (txt : String) : IO App := do
@@ -467,7 +469,10 @@ private partial def paletteEffect (app : App) : WpePalette.Effect → IO App
   | .activate kind target => do
     runJs app.wv (WpePalette.jsBlur false)
     runJs app.wv (WpeSidebar.jsAction (.select kind target))
-    return app
+    if kind == "mission" && !target.isEmpty then
+      app.sidebar.modify (WpeSidebar.applyOptimisticSelect · target)
+      return { app with pendingSelect := some (kind, target, ← IO.monoMsNow, 0) }
+    return { app with pendingSelect := none }
   | .blur on => do runJs app.wv (WpePalette.jsBlur on); return app
   | .copy txt script => do
     let app' ← copyClipText app txt
@@ -561,18 +566,31 @@ private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App
   let flag (k : String) := (args.getObjValAs? Bool k).toOption.getD false
   match cmd with
   | "__leanui_loaded" =>
+    let mut nextPending := app.pendingSelect
     if app.wv.raw != 0 then
       runJs app.wv WpeSidebar.jsListen
       runJs app.wv WpeSidebar.jsFetchRows
-    return ({ app with listening := true }, false)
+      if let some (kind, target, _, tries) := nextPending then
+        runJs app.wv (WpeSidebar.jsAction (.select kind target))
+        nextPending := some (kind, target, ← IO.monoMsNow, tries + 1)
+    return ({ app with listening := true, pendingSelect := nextPending }, false)
   | "native_chrome_sync_state" =>
     if let .ok body := args.getStr? then runJs app.wv (WpeSidebar.jsSync body)
     return (app, false)
   | "__leanui_rows" =>
-    let m := WpeSidebar.applyRows (← app.sidebar.get) args
+    let rawM := WpeSidebar.applyRows (← app.sidebar.get) args
+    let mut m := rawM
+    let mut nextPending := app.pendingSelect
+    if let some ("mission", target, _, _) := nextPending then
+      if rawM.primaryTarget == some target then
+        nextPending := none
+      else if rawM.rowMeta.any (fun r => r.kind == "mission" && r.target == target) then
+        m := WpeSidebar.applyOptimisticSelect rawM target
+      else
+        nextPending := none
     app.sidebar.set m
     let running := m.rowMeta.any fun r => r.kind == "mission" && liveBadgeKind r.status == "loader"
-    return ({ app with running }, true)
+    return ({ app with running, pendingSelect := nextPending }, true)
   | "__leanui_rows_changed" => runJs app.wv WpeSidebar.jsFetchRows; return (app, false)
   | "set_native_sidebar" =>
     app.sidebar.modify fun m => { m with visible := if args.isNull then !m.visible else flag "open" }
@@ -612,13 +630,25 @@ private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App
     return ({ app with canBack := flag "can_back", canForward := flag "can_forward" }, true)
   | _ => return (app, false)
 
-/-- A sidebar action: page calls, or hiding the sidebar itself. -/
-private def doAction (app : App) (a : WpeSidebar.Action) : IO Unit :=
+/-- A sidebar action: page calls, optimistic single-select highlight, or hiding the sidebar itself. -/
+private def doAction (app : App) (a : WpeSidebar.Action) : IO App := do
   match a with
-  | .hideSidebar => do
+  | .hideSidebar =>
     app.sidebar.modify ({ · with visible := false })
     runJs app.wv (WpeSidebar.jsAction a)
-  | _ => runJs app.wv (WpeSidebar.jsAction a)
+    return app
+  | .select kind target =>
+    runJs app.wv (WpeSidebar.jsAction a)
+    if kind == "mission" && !target.isEmpty then
+      app.sidebar.modify (WpeSidebar.applyOptimisticSelect · target)
+      return { app with pendingSelect := some (kind, target, ← IO.monoMsNow, 0) }
+    return { app with pendingSelect := none }
+  | .expand _ =>
+    runJs app.wv (WpeSidebar.jsAction a)
+    return app
+  | .nav _ =>
+    runJs app.wv (WpeSidebar.jsAction a)
+    return { app with pendingSelect := none }
 
 /-- Routes queued input, follows the window size, handles page messages, and takes the newest
     web frame. -/
@@ -629,7 +659,8 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
   let mut sbW := sidebarDevW sc m0.visible app.sidebarWidth
   let mut damage : Damage := none
   let syncWebSize := fun (a : App) ( curSbW : Nat ) => do
-    let sz := (rt.vulkan.width - min rt.vulkan.width curSbW, rt.vulkan.height, sc)
+    let (bw, bh) := rt.wayland.deviceBufferSize
+    let sz := (bw - min bw curSbW, bh, sc)
     if sz != a.sentSize && sz.1 > 0 && sz.2.1 > 0 then
       WebView.resize a.wv sz.1.toUInt32 sz.2.1.toUInt32 sz.2.2.toUInt32
       return { a with sentSize := sz }
@@ -652,7 +683,10 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       app ← flushWebScroll app pendingWebScroll
       pendingWebScroll := (0, 0)
     let pal ← app.palette.get
-    -- Held modifiers follow every key, even those taken by palette / menu / inline rename.
+    -- Held modifiers follow authoritative `wl_keyboard.modifiers` as well as every key event.
+    if let .modifiers m := ev then
+      app := { app with mods := m &&& 0xf }
+      continue
     if let .key sym mods st := ev then app := { app with mods := nextMods app.mods sym mods st }
     -- Mouse side buttons (BTN_SIDE = 0x113 Back, BTN_EXTRA = 0x114 Forward).
     if let .pointerButton _ _ btn down := ev then
@@ -905,7 +939,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
               if handled then
                 damage := full rt
               else if let some a := WpeSidebar.actionFor m' id app.canBack app.canForward then
-                doAction app a
+                app ← doAction app a
                 damage := full rt
           app := { app with pressedHit := none }
       else if !toSidebar then
@@ -1036,6 +1070,15 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     let (a, repaint) ← handleMessage app msg sc
     app := a
     if repaint then damage := full rt
+  -- Replay an unconfirmed mission selection if the page was still booting or busy on the first send.
+  if let some (kind, target, sentMs, tries) := app.pendingSelect then
+    let nowMs ← IO.monoMsNow
+    if tries >= 8 then
+      app := { app with pendingSelect := none }
+    else if nowMs >= sentMs + 250 then
+      if app.wv.raw != 0 then
+        runJs app.wv (WpeSidebar.jsAction (.select kind target))
+      app := { app with pendingSelect := some (kind, target, nowMs, tries + 1) }
   -- The palette's search field owns text input while it is open (logical pixels, from its card).
   let palNow ← app.palette.get
   let toLogical (r : Rect) : Rect := ⟨r.x * 120 / (sc : Int) + 16, r.y * 120 / (sc : Int) + 12, 1, 20⟩
@@ -1274,7 +1317,7 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
     let rt ← try
         runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) pollFrame
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
-          (animationVisible := fun rt => rt.app.sbCoasting || (rt.windowFocused && rt.app.running && rt.app.sidebarVisible))
+          (animationVisible := fun rt => rt.app.sbCoasting || rt.app.pendingSelect.isSome || (rt.windowFocused && rt.app.running && rt.app.sidebarVisible))
           (animationPeriodMs := fun rt => if rt.app.sbCoasting then 16 else 83)
           (cursorShape := cursorAt)
           (imeSessionKey := fun app =>

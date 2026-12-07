@@ -28,8 +28,8 @@ import { localInvocableSkills, localBinding, localWorkspace } from "../localAgen
 import { localAccountSource } from "../localAccounts";
 import { atQuery, browseAttachItems, filterAttach, folderPrefixFromQuery, insertMention, loadAttachItems, mentionedChips, type AttachChip, type AttachItem } from "../attach";
 import { hasOverlay } from "../overlayLayer";
-import { Lightbox } from "../Lightbox";
-import { For, Show, createMemo, createSignal, createEffect, on, onCleanup, onMount } from "solid-js";
+const Lightbox = lazy(() => import("../Lightbox").then(m => ({ default: m.Lightbox })));
+import { For, Show, Suspense, createMemo, createSignal, createEffect, lazy, on, onCleanup, onMount } from "solid-js";
 import type { JSX } from "solid-js";
 import * as Ic from "../icons";
 import { defaultEffortLabel, effortLabel, harnessSupportsEffort, normalizeEffort, supportedEfforts } from "../effort";
@@ -56,7 +56,7 @@ export const draftLightbox = (images: DraftImage[]) => images.map((image, index)
 
 function OptimisticMessage(p: {draft:{text:string; images:DraftImage[]}}) {
   const [viewing,setViewing]=createSignal<number|null>(null);
-  return <div class="optimistic-message" aria-label="Pending message"><div class="user"><Show when={p.draft.images.length}><div class="message-images"><For each={p.draft.images}>{(image,index)=><button type="button" class="message-image" aria-label={`Open image #${image.reference ?? index()+1}`} onClick={()=>setViewing(index())}><img src={image.dataUrl} alt={`Image #${image.reference ?? index()+1}`}/><span>#{image.reference ?? index()+1}</span></button>}</For></div></Show><Show when={viewing()!==null}><Lightbox items={draftLightbox(p.draft.images)} index={viewing()!} onClose={()=>setViewing(null)}/></Show><span>{skillPreview(p.draft.text)}</span></div><span class="composer-pending-status" role="status">Waiting for confirmation…</span></div>;
+  return <div class="optimistic-message" aria-label="Pending message"><div class="user"><Show when={p.draft.images.length}><div class="message-images"><For each={p.draft.images}>{(image,index)=><button type="button" class="message-image" aria-label={`Open image #${image.reference ?? index()+1}`} onClick={()=>setViewing(index())}><img src={image.dataUrl} alt={`Image #${image.reference ?? index()+1}`}/><span>#{image.reference ?? index()+1}</span></button>}</For></div></Show><Show when={viewing()!==null}><Suspense><Lightbox items={draftLightbox(p.draft.images)} index={viewing()!} onClose={()=>setViewing(null)}/></Suspense></Show><span>{skillPreview(p.draft.text)}</span></div><span class="composer-pending-status" role="status">Waiting for confirmation…</span></div>;
 }
 
 export function Composer(p: {
@@ -1204,7 +1204,7 @@ export function Composer(p: {
         <button type="button" class="mode-chip-x" tabIndex={-1} title="Stop editing" aria-label="Stop editing the queued message" onClick={e => { e.preventDefault(); e.stopPropagation(); editing().onCancel(); }}><Ic.CloseIcon size={10} /></button>
       </span>}</Show>
       <div class="composer-field">
-        <Show when={images().length}><div class="composer-images"><For each={images()}>{image => <div class="composer-image"><img src={image.dataUrl} alt={image.reference ? `Image #${image.reference}` : "Attached image"} title="Open preview" onClick={e => { e.stopPropagation(); setViewing(images().indexOf(image)); }} /><Show when={image.reference}><span class="composer-image-reference">#{image.reference}</span></Show><button class="icon-btn" aria-label="Remove image" title="Remove image" onClick={e => { e.stopPropagation(); setImages(current => current.filter(item => item.id !== image.id)); if (image.reference) { const value = text().replaceAll(`[Image #${image.reference}]`, ""); setText(value); ta.value = value; resize(); } }}><Ic.CloseIcon size={12}/></button></div>}</For></div></Show><Show when={viewing() !== null && images().length}><Lightbox items={draftLightbox(images())} index={viewing()!} onClose={() => setViewing(null)} /></Show>
+        <Show when={images().length}><div class="composer-images"><For each={images()}>{image => <div class="composer-image"><img src={image.dataUrl} alt={image.reference ? `Image #${image.reference}` : "Attached image"} title="Open preview" onClick={e => { e.stopPropagation(); setViewing(images().indexOf(image)); }} /><Show when={image.reference}><span class="composer-image-reference">#{image.reference}</span></Show><button class="icon-btn" aria-label="Remove image" title="Remove image" onClick={e => { e.stopPropagation(); setImages(current => current.filter(item => item.id !== image.id)); if (image.reference) { const value = text().replaceAll(`[Image #${image.reference}]`, ""); setText(value); ta.value = value; resize(); } }}><Ic.CloseIcon size={12}/></button></div>}</For></div></Show><Show when={viewing() !== null && images().length}><Suspense><Lightbox items={draftLightbox(images())} index={viewing()!} onClose={() => setViewing(null)} /></Suspense></Show>
         <Show when={p.directFileUpload && fileChips().length}><div class="attach-pills" aria-label="Attached files"><For each={fileChips()}>{file => <button type="button" class="pill on" title={`Remove ${file.source.name}`} aria-label={`Remove ${file.source.name}`} onClick={e => { e.stopPropagation(); removeUploadedFile(file); }}><Ic.FileIcon size={12}/> {file.source.name} <Ic.CloseIcon size={12}/></button>}</For></div></Show>
         <ErrorToast error={imageError()} title="Couldn’t add the image" onDismiss={() => setImageError(null)} />
         <textarea readOnly={sendingLocked()}

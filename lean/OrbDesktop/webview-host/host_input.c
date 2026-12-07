@@ -415,7 +415,7 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
         WPEToplevel *top = wpe_view_get_toplevel(v);
         if (top) wpe_toplevel_state_changed(top, a ? WPE_TOPLEVEL_STATE_ACTIVE : WPE_TOPLEVEL_STATE_NONE);
         if (a) { orb_clipboard_sync(); wpe_view_focus_in(v); }
-        else { stop_kinetic(); pointer_buttons = 0; wpe_view_focus_out(v); }
+        else { stop_kinetic(); pointer_buttons = 0; press_active = press_dragging = press_snapped = 0; wpe_view_focus_out(v); }
         if (orb_host.web)
             webkit_web_view_evaluate_javascript(orb_host.web,
                 a ? "document.documentElement&&(document.documentElement.dataset.windowFocused='true');window.dispatchEvent(new CustomEvent('orb:window-focus',{detail:true}))"

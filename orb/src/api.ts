@@ -358,7 +358,7 @@ export function transportFetch(
     return transportFetchDirect(target, path, wireInit);
   };
   if (streaming) return runOnce();
-  return scheduleTransportRequest(priority, init?.signal, runOnce);
+  return scheduleTransportRequest(priority, init?.signal, runOnce, path);
 }
 
 function headerValue(headers: HeadersInit | undefined, name: string): string | undefined {

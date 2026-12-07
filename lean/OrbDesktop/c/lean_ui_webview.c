@@ -120,12 +120,16 @@ lean_obj_res lean_ui_wv_load(size_t handle, uint8_t is_html, b_lean_obj_arg payl
     wv_render_sw(v);
     return lean_io_result_mk_ok(lean_box(0));
 }
-
-lean_obj_res lean_ui_wv_eval_js(size_t handle, b_lean_obj_arg script, lean_obj_arg w) {
+lean_obj_res lean_ui_wv_eval_js(size_t handle, uint8_t wait_reply, b_lean_obj_arg script, lean_obj_arg w) {
     (void)w;
     LeanUiWebView *v = (LeanUiWebView *)(uintptr_t)handle;
     if (!v) return lean_io_result_mk_error(lean_mk_io_user_error(lean_mk_string("null webview")));
     const char *s = lean_string_cstr(script);
+    if (v->host && !wait_reply) {
+        uint32_t id = 0;
+        lean_ui_wvh_send(v->host, ORB_WV_EVAL_JS, &id, 4, s, strlen(s));
+        return lean_io_result_mk_ok(lean_mk_string("ok"));
+    }
     if (v->host) {
         int ok = 0;
         char *r = lean_ui_wvh_eval(v->host, s, 10000, &ok, on_page_msg, v);
@@ -137,7 +141,6 @@ lean_obj_res lean_ui_wv_eval_js(size_t handle, b_lean_obj_arg script, lean_obj_a
     if (strncmp(s, "window.__orbPost(", 17) == 0) wv_append_inbox(v, s + 17);
     return lean_io_result_mk_ok(lean_mk_string("ok"));
 }
-
 lean_obj_res lean_ui_wv_post_message(size_t handle, b_lean_obj_arg msg, lean_obj_arg w) {
     (void)w;
     LeanUiWebView *v = (LeanUiWebView *)(uintptr_t)handle;
@@ -147,7 +150,6 @@ lean_obj_res lean_ui_wv_post_message(size_t handle, b_lean_obj_arg msg, lean_obj
     else if (strncmp(s, "echo:", 5) == 0) wv_append_inbox(v, s + 5);
     return lean_io_result_mk_ok(lean_box(0));
 }
-
 lean_obj_res lean_ui_wv_poll_messages(size_t handle, lean_obj_arg w) {
     (void)w;
     LeanUiWebView *v = (LeanUiWebView *)(uintptr_t)handle;
@@ -158,7 +160,6 @@ lean_obj_res lean_ui_wv_poll_messages(size_t handle, lean_obj_arg w) {
     if (v->inbox) v->inbox[0] = '\0';
     return lean_io_result_mk_ok(out);
 }
-
 lean_obj_res lean_ui_wv_send_input(size_t handle, uint32_t kind, int32_t a, int32_t b, uint32_t c,
                                    uint32_t mods, b_lean_obj_arg text, lean_obj_arg w) {
     (void)w;
@@ -169,7 +170,6 @@ lean_obj_res lean_ui_wv_send_input(size_t handle, uint32_t kind, int32_t a, int3
     else v->dirty = 1;
     return lean_io_result_mk_ok(lean_box(0));
 }
-
 lean_obj_res lean_ui_wv_release_frame(size_t handle, uint32_t id, lean_obj_arg w) {
     (void)w;
     LeanUiWebView *v = (LeanUiWebView *)(uintptr_t)handle;

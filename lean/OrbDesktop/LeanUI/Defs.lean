@@ -204,6 +204,8 @@ inductive Event where
   /-- Absolute vertical scroll offset (in logical `SubPx`) emitted during scrollbar thumb drag / track jump. -/
   | scrollTo (regionId : EntityId) (offsetY : Nat)
   | key (keysym : UInt32) (mods : UInt32) (state : KeyState)
+  /-- Authoritative active modifier mask (`Shift=1 | Ctrl=2 | Alt=4 | Super=8`) from `wl_keyboard.modifiers`. -/
+  | modifiers (mods : UInt32)
   /-- Committed text (plain key text or IME commit). -/
   | text (utf8 : String)
   /-- IME preedit string with cursor byte range; empty string clears it. -/

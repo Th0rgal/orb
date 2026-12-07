@@ -999,11 +999,13 @@ def stepWireEvent (c : WaylandClient) (ev : WlWireEvent) : IO (WaylandClient × 
         let xkb ← try FFI.xkbKeymap fd sz catch _ => pure 0
         st := { st with xkbState := xkb }
     else if ev.opcode == 1 then
+      out := out.push (.modifiers 0)
       out := out.push (.windowFocus true)
     else if ev.opcode == 2 then
       let wasComposing := st.xkbComposing || st.fallbackDeadSym.isSome
       st := { st with pressedKeysyms := [], suppressedKeys := [], xkbComposing := false, fallbackDeadSym := none }
       if wasComposing then out := out.push (.preedit "" 0 0)
+      out := out.push (.modifiers 0)
       out := out.push (.windowFocus false)
     else if ev.opcode == 3 then
       if let (some (WlWireArg.uint ms), some (WlWireArg.uint key), some (WlWireArg.uint kst)) := (ev.arg? 1, ev.arg? 2, ev.arg? 3) then
@@ -1077,14 +1079,21 @@ def stepWireEvent (c : WaylandClient) (ev : WlWireEvent) : IO (WaylandClient × 
             st := { st with suppressedKeys := st.suppressedKeys.filter (· != key),
                             pressedKeysyms := st.pressedKeysyms.filter (·.1 != key) }
           else
-            let sym := ((st.pressedKeysyms.find? (·.1 == key)).map (·.2)).getD key
+            let fallbackSym : UInt32 :=
+              if key == 42 then 0xffe1 else if key == 54 then 0xffe2
+              else if key == 29 then 0xffe3 else if key == 97 then 0xffe4
+              else if key == 56 then 0xffe9 else if key == 100 then 0xffea
+              else if key == 125 then 0xffeb else if key == 126 then 0xffec
+              else key
+            let sym := ((st.pressedKeysyms.find? (·.1 == key)).map (·.2)).getD fallbackSym
             st := { st with pressedKeysyms := st.pressedKeysyms.filter (·.1 != key) }
             out := out.push (.key sym 0 keyState)
     else if ev.opcode == 4 then
       if let (some (WlWireArg.uint dep), some (WlWireArg.uint lat), some (WlWireArg.uint lck), some (WlWireArg.uint grp)) :=
           (ev.arg? 1, ev.arg? 2, ev.arg? 3, ev.arg? 4) then
         if st.xkbState != 0 then
-          FFI.xkbModifiers st.xkbState dep lat lck grp
+          let eff ← FFI.xkbModifiers st.xkbState dep lat lck grp
+          out := out.push (.modifiers (eff &&& 0xf))
   else if ev.tag == tagTextInput then
     if ev.opcode == 0 then return ({ st with imeEntered := true }, out)
     if ev.opcode == 1 then return ({ st with imeEntered := false, imeEnabled := false, ime := {} }, out.push (.preedit "" 0 0))
