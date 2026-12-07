@@ -1452,6 +1452,8 @@ def runR7CoreTests (prodValid : CoreConfig) : IO UInt32 := do
    let _ ← execParamQuery store.missionsDb
      "INSERT INTO missions(id,title,status,backend,project,folder,owner_user_id) VALUES('m-arch-cron','Old cron run','acknowledged','codex','orb','crons','u-r7');" #[]
    let _ ← execParamQuery store.missionsDb
+     "INSERT INTO missions(id,title,status,backend,project,folder,tags,owner_user_id) VALUES('m-tag-arch-cron','Tag-archived run','awaiting_user','codex','orb','crons','[\"pr-writer\",\"archived\"]','u-r7');" #[]
+   let _ ← execParamQuery store.missionsDb
      "INSERT INTO mission_automations(id,mission_id,cron_expr,prompt,enabled,created_at) VALUES('auto-keep','m-arch-cron','0 * * * *','keep',1,'2026-11-26T00:00:00Z');" #[]
    let _ ← execParamQuery store.projectsDb
      "INSERT INTO project_crons(slug,job_id,folder) VALUES('orb','cron-keep','crons');" #[]
