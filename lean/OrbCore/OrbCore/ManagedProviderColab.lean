@@ -122,6 +122,16 @@ private def colabWorker (api : Transport) (id : String) : IO (Result (String × 
 
 private def shellQuote (s : String) : String := "'" ++ String.intercalate "'\\''" (s.splitOn "'") ++ "'"
 
+/-- Google's `/v1beta/runtimespecs` marks paid GPUs/TPUs (`A100`, `L4`, `V5E1`, `V6E1`)
+    `eligible: true` even when `/v1beta/subscription` reports `SUBSCRIPTION_TIER_FREE`
+    (zero paid compute units), where `POST /v1beta/runtimes` hangs until
+    `DEADLINE_EXCEEDED` and puts the pool on cooldown. Restrict explicitly
+    free-tier accounts to the accelerators Google assigns without compute units. -/
+def colabTierAllowsAccelerator (tier? : Option String) (accelerator : String) : Bool :=
+  match tier? with
+  | some "SUBSCRIPTION_TIER_FREE" => #["NONE", "T4"].contains accelerator.toUpper
+  | _ => true
+
 /-- Accounts, running notebooks and eligible accelerators decide availability.
     A failed accelerator listing is tolerated, as the service omits accounts it
     cannot query; a failed account listing is not. -/
@@ -133,8 +143,9 @@ def colabAvailabilityOf (spec : SpawnSpec) (accounts : JVal) (notebooks accelera
     let listed := (notebooks.bind (·.fieldArr? "notebooks")).map (·.size)
     let eligible := accelerators.map fun body =>
       ((body.fieldArr? "accounts").getD #[]).foldl (fun acc account =>
-        acc ++ (((account.fieldArr? "available").getD #[]).filter (·.fieldBool? "eligible" == some true)).filterMap
-          (·.fieldStr? "accelerator")) (#[] : Array String)
+        let tier? := account.fieldStr? "tier"
+        acc ++ ((((account.fieldArr? "available").getD #[]).filter (·.fieldBool? "eligible" == some true)).filterMap
+          (·.fieldStr? "accelerator")).filter (colabTierAllowsAccelerator tier?)) (#[] : Array String)
     if usable == 0 then { status := .saturated, reason := "no_usable_account" }
     else if listed.any (· ≥ usable) then { status := .saturated, reason := "all_accounts_busy" }
     else match eligible with

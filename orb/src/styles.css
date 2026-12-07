@@ -161,6 +161,9 @@
   --bg-hover: color-mix(in srgb, var(--fg) 4%, transparent);
   --bg-active: color-mix(in srgb, var(--fg) 6.5%, transparent);
 }
+:root[data-platform="linux"] .sidebar .sb-scroll { padding: 0 8px 12px; }
+:root[data-platform="linux"] .sidebar .row { border-radius: var(--radius-md); }
+:root[data-platform="linux"] .sb-main-nav > .row { padding: 0 8px; }
 
 * { box-sizing: border-box; }
 :root { --t: 90ms; --ease: cubic-bezier(.2, .7, .2, 1); }

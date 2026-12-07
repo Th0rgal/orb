@@ -197,6 +197,8 @@ tall with `6 px` corners, a `16 px` icon slot (`18 px` for a mission, holding it
 def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarRow)
     (margin : Edges := {}) (livePhase : Option Nat := none) (expanded : Bool := false) (hovered : Bool := false) (last children : Bool := false) (rails : List Nat := []) (embedded := false) (gtkParity := false) (plusHovered : Bool := false) : WidgetNode :=
   let pal := theme.palette
+  let frosted := embedded || gtkParity || (pal.sidebar &&& 0xFF) < 255
+  let rowRadius : SubPx := if frosted then pxToSub 9 else pxToSub 6
   let small := Theme.mutedText theme
   if row.kind == "section" then
     let isArchives := row.rowId == "section:archives" || row.rowId == "archive"
@@ -212,7 +214,7 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
             |>.withMargin margin
             |>.withFixedSize innerW (pxToSub 30))
           (if hovered then (pal.textPrimary &&& 0xFFFFFF00) ||| 0x0C else 0x00000000)
-          (CornerRadii.uniform (pxToSub 6))
+          (CornerRadii.uniform rowRadius)
           BorderStyle.none
           [chromeIcon icon pal.textMuted 14,
            chromeLabel archStyle.lineHeightSub [overlaySynthRun archStyle row.title] 1]
@@ -226,7 +228,7 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
           if secPlusHovered then
             WidgetNode.rrect
               (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center |>.withFixedSize (pxToSub 20) (pxToSub 18))
-              secPlusBg (CornerRadii.uniform (pxToSub 4)) BorderStyle.none
+              secPlusBg (CornerRadii.uniform (pxToSub 5)) BorderStyle.none
               [chromeIcon icon pal.textStrong 14]
           else
             chromeIcon icon pal.textFaint 14
@@ -243,11 +245,12 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
   else
     let isFooter := row.kind == "footer"
     let isMission := row.kind == "mission"
+    let navPad : SubPx := if frosted then pxToSub 8 else pxToSub 6
     let padLeft : SubPx :=
       if isFooter then pxToSub 8
-      else if row.kind == "nav" then (if row.rowId.startsWith "s:" then pxToSub 11 else pxToSub 6)
+      else if row.kind == "nav" then (if row.rowId.startsWith "s:" then pxToSub 11 else navPad)
       else pxToSub 10 + row.depth * pxToSub 16
-    let padRight : SubPx := if isFooter then pxToSub 8 else pxToSub 6
+    let padRight : SubPx := if isFooter || frosted then pxToSub 8 else pxToSub 6
     let leadSize : SubPx := if isMission then pxToSub 18 else pxToSub 16
     let projectRunning := row.kind == "project" && ((row.rowId.drop 5).toString.toNat?.getD 99) < 8
     let isTreeChild := (isMission || row.kind == "folder" || row.kind == "file") && row.depth > 0
@@ -257,9 +260,12 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
       if row.status == "cut" then ""
       else if row.status.endsWith ":cut" then String.ofList (row.status.toList.take (row.status.length - 4))
       else row.status
-    let selectedBg : Color := if theme.isDark then pal.rowActive else if gtkParity then 0x00000014 else 0xDCDCD7FF
+    let selectedBg : Color :=
+      if frosted then (pal.textPrimary &&& 0xFFFFFF00) ||| (if theme.isDark then 0x16 else 0x12)
+      else if theme.isDark then pal.rowActive
+      else 0xDCDCD7FF
     let selectedBorder : BorderStyle :=
-      if row.selected && !isFooter && !theme.isDark && !gtkParity then BorderStyle.uniform theme.borderWidth 0xC8C7C0FF
+      if row.selected && !isFooter && !theme.isDark && !frosted then BorderStyle.uniform theme.borderWidth 0xC8C7C0FF
       else BorderStyle.none
     let baseIconColor := row.iconColor.getD pal.textMuted
     let iconCol := if isCut then withAlpha baseIconColor 0x70 else baseIconColor
@@ -336,8 +342,8 @@ def buildSidebarRowWidget (theme : Theme) (innerW : SubPx) (row : ChromeSidebarR
           |>.withMargin margin
           |>.withFixedSize innerW (if isFooter then pxToSub 32 else pxToSub 30))
         (if row.selected && !isFooter then selectedBg
-         else if hovered then (pal.textPrimary &&& 0xFFFFFF00) ||| 0x0C else 0x00000000)
-        (CornerRadii.uniform (if isFooter then pxToSub 8 else pxToSub 6))
+         else if hovered then (pal.textPrimary &&& 0xFFFFFF00) ||| (if frosted then 0x0E else 0x0C) else 0x00000000)
+        (CornerRadii.uniform (if frosted then pxToSub 9 else if isFooter then pxToSub 8 else pxToSub 6))
         selectedBorder
         ([lead, if isMission then
             WidgetNode.text
@@ -411,7 +417,8 @@ def buildSidebarChrome (st : DesktopState) (availH : SubPx) (useReferenceTree : 
   -- omit the canvas right border so hybrid mode doesn't paint a 2px double seam.
   let rightBorder := if embedded && !gtkParity then 0 else border
   let innerW := width - rightBorder
-  let rowW := innerW - pxToSub 12
+  let sidePad : SubPx := pxToSub (if embedded then 8 else 6)
+  let rowW := innerW - sidePad * 2
   let footH := pxToSub 45
   let rowsSource := if embedded then st.sidebarRows else if useReferenceTree then referenceSidebarRows st.screen st.openMission st.draftProject st.settingsSection else st.visibleProjectRows
   let isNav (r : ChromeSidebarRow) : Bool := r.kind == "nav"
@@ -422,7 +429,7 @@ def buildSidebarChrome (st : DesktopState) (availH : SubPx) (useReferenceTree : 
         if i == 0 then (if st.screen == .settingsGeneral then pxToSub 4 else 0)
         else if st.screen == .settingsGeneral && i == 1 then pxToSub 10
         else pxToSub 1
-      buildSidebarRowWidget theme rowW r (Edges.trbl topM 0 0 0) (hovered := normHover == some r.widgetId) (gtkParity := gtkParity)
+      buildSidebarRowWidget theme rowW r (Edges.trbl topM 0 0 0) (hovered := normHover == some r.widgetId) (embedded := embedded) (gtkParity := gtkParity)
   let archived := fun (r : ChromeSidebarRow) => st.liveData && r.archiveOnly
   let archiveRows := rowsSource.filter archived
   let archiveGroup : List ChromeSidebarRow := if embedded || !st.hasLiveConnection then [] else
@@ -451,10 +458,10 @@ def buildSidebarChrome (st : DesktopState) (availH : SubPx) (useReferenceTree : 
             else if r.kind == "project" then st.expandedProjects.contains (r.rowId.drop 8).toString
             else st.expandedMissions.contains r.rowId) (hovered := normHover == some r.widgetId) (last := last) (children := children) (rails := rails) (embedded := embedded) (gtkParity := gtkParity) (plusHovered := hoverRow == some (projectNewAgentId r.widgetId))
   let footRows : List WidgetNode :=
-    (rowsSource.filter isFoot).map fun r => buildSidebarRowWidget theme rowW r (hovered := normHover == some r.widgetId) (gtkParity := gtkParity)
+    (rowsSource.filter isFoot).map fun r => buildSidebarRowWidget theme rowW r (hovered := normHover == some r.widgetId) (embedded := embedded) (gtkParity := gtkParity)
   let rosterH := availH - chromeHeaderHeightSub - footH
   let rosterStyle := BoxStyle.col 0
-    |>.withPadding (Edges.trbl 0 (pxToSub 6) (pxToSub 12) (pxToSub 6))
+    |>.withPadding (Edges.trbl 0 sidePad (pxToSub 12) sidePad)
   let roster :=
     WidgetNode.scrollClip (BoxStyle.col 0 |>.withFixedSize innerW rosterH)
       { offsetY := st.rosterTopSub, showScrollbar := st.liveData && !embedded }
@@ -483,7 +490,7 @@ def buildSidebarChrome (st : DesktopState) (availH : SubPx) (useReferenceTree : 
     , roster
     , WidgetNode.rrect
         (BoxStyle.row 0
-          |>.withPadding (Edges.trbl (pxToSub 6 + border) (pxToSub 6) (pxToSub 6) (pxToSub 6))
+          |>.withPadding (Edges.trbl (pxToSub 6 + border) sidePad (pxToSub 6) sidePad)
           |>.withFixedSize innerW footH)
         0x00000000
         CornerRadii.zero

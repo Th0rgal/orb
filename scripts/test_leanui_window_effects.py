@@ -28,12 +28,12 @@ def main() -> None:
     linux_light = re.search(r':root\[data-platform="linux"\]\[data-theme="light"\]\s*\{([^}]*)\}', CSS, re.S)
     assert linux_dark and "--sidebar-opacity: 78%;" in linux_dark.group(1)
     assert "--surface-opacity: 100%;" in linux_dark.group(1)
-    assert linux_light and "--sidebar-opacity: 72%;" in linux_light.group(1)
+    assert linux_light and "--sidebar-opacity: 86%;" in linux_light.group(1)
     assert "--surface-opacity: 100%;" in linux_light.group(1)
 
     assert "def withWindowEffects" in STYLE
     assert "mainAlpha : UInt32 := 255" in STYLE
-    assert "sidebarAlpha : UInt32 := if t.isDark then 199 else 184" in STYLE
+    assert "sidebarAlpha : UInt32 := if t.isDark then 199 else 219" in STYLE
     # The frosted sidebar tints with the raw --bg-sidebar tokens, not a pre-composited colour.
     light_root = re.search(r':root\[data-theme="light"\]\s*\{([^}]*)\}', CSS, re.S)
     assert light_root and "--bg-sidebar: #f6f6f4;" in light_root.group(1)

@@ -1263,7 +1263,7 @@ private def renderMenuPanel (shape : ShapeFn) (atlas : Text.GlyphAtlasCache) (sc
       WidgetNode.rrect
         (BoxStyle.row (pxToSub 6) |>.withAlign .center |>.withPadding (Edges.xy (pxToSub 10) 0)
           |>.withFixedSize (pxToSub innerW) (pxToSub menuRowH.toNat))
-        bg (CornerRadii.uniform (pxToSub 5)) BorderStyle.none
+        bg (CornerRadii.uniform (pxToSub 7)) BorderStyle.none
         ([chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun { baseStyle with color := fg } item.label] 1] ++ trail)
   let sh : ShadowStyle := {
     offsetX := 0, offsetY := Int.ofNat (pxToSub 6), blur := pxToSub 16, spread := 0, color := palC.shadowColor
@@ -1272,7 +1272,7 @@ private def renderMenuPanel (shape : ShapeFn) (atlas : Text.GlyphAtlasCache) (sc
     (BoxStyle.col 0 |>.withPadding (Edges.xy (pxToSub 4) (pxToSub menuPadY.toNat))
       |>.withFixedSize (pxToSub r.w.toNat) (pxToSub r.h.toNat)
       |>.withBg palC.elevatedSurface
-      |>.withRadius (pxToSub 8)
+      |>.withRadius (pxToSub 10)
       |>.withBorder theme.borderWidth palC.border
       |>.withShadow sh)
     rows
@@ -1387,7 +1387,7 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
       let inputBox := WidgetNode.rrect
         (BoxStyle.row 0 |>.withAlign .center |>.withPadding (Edges.xy (pxToSub 6) 0)
           |>.withFixedSize (pxToSub r.w.toNat) (pxToSub r.h.toNat))
-        palC.surface (CornerRadii.uniform (pxToSub 5))
+        palC.surface (CornerRadii.uniform (pxToSub 8))
         (BorderStyle.uniform theme.borderWidth palC.borderStrong)
         [WidgetNode.box
           { (BoxStyle.row 0 |>.withAlign .center |>.withFixedSize (pxToSub innerW) (pxToSub 18)) with clip := true }

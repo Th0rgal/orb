@@ -74,19 +74,20 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     anchor = target && target !== el && el.contains(target) ? { el: target, top: target.getBoundingClientRect().top, row, rowTop: row?.getBoundingClientRect().top ?? 0 } : undefined;
   };
   /** Put the anchor back where the reader saw it. A folded-away anchor falls back to its turn. */
-  const restore = () => {
+  const restore = (fromKeeper = false) => {
     if (jumping || isHiddenEl(scroller)) return;
     const el = scroller;
     if (!el) return;
     // User scroll that landed before its DOM `scroll` event ran owns the new position;
     // restoring the stale pre-scroll anchor in an intervening microtask would undo it.
-    if (!pinned() && intent() && el.scrollHeight === lastScrollHeight && el.clientHeight === lastClientHeight && el.clientWidth === lastClientWidth && Math.abs(el.scrollTop - lastTop) >= 0.5) {
+    // An explicit `settle()` from `scrollKeeper` (e.g. after `VirtualTurns` adjusted
+    // `scrollTop` on row remeasure) is layout, never an unhandled user scroll.
+    if (!fromKeeper && !pinned() && intent() && el.scrollHeight === lastScrollHeight && el.clientHeight === lastClientHeight && el.clientWidth === lastClientWidth && Math.abs(el.scrollTop - lastTop) >= 0.5) {
       remember();
       return;
     }
     const height = content?.offsetHeight ?? 0;
     const hasConnectedAnchor = Boolean(anchor && (anchor.el.isConnected || anchor.row?.isConnected));
-    if (hasConnectedAnchor && content && height < lastColHeight && lastColHeight > held) reserve(lastColHeight);
     if (!hasConnectedAnchor) {
       if (held) reserve(0);
       if (gapOf(el) < NEAR) {
@@ -99,6 +100,11 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
     }
     const [target, top] = anchor!.el.isConnected ? [anchor!.el, anchor!.top] : anchor!.row?.isConnected ? [anchor!.row, anchor!.rowTop] : [null, 0];
     if (target) {
+      if (content && height < lastColHeight) {
+        const desiredTop = Math.max(0, el.scrollTop + target.getBoundingClientRect().top - top);
+        const minNeeded = Math.ceil(desiredTop + el.clientHeight);
+        if (minNeeded > height && minNeeded > held) reserve(Math.min(lastColHeight, minNeeded));
+      }
       // Idempotent: measured from where the anchor is now, so a second settle is a no-op.
       const next = correct(el.scrollHeight, el.clientHeight, el.scrollTop, el.scrollTop + target.getBoundingClientRect().top, top);
       if (Math.abs(next - el.scrollTop) >= 0.5) el.scrollTop = next;
@@ -113,7 +119,7 @@ export function createPinnedScroll(o: { key: () => string; onResize?: () => void
   const settle = () => {
     if (!scroller || isHiddenEl(scroller)) return;
     if (pinned()) { if (held) reserve(0); if (!scroller.querySelector(".user.editing")) syncBottom(scroller); }
-    else restore();
+    else restore(true);
   };
   const scrollIfPinned = () => {
     if (!scroller || isHiddenEl(scroller) || selectingText) return;

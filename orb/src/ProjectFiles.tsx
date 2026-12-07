@@ -1462,7 +1462,6 @@ export function LiveProjectsSection(p: {
       if (title === target.title) return;
       void renameOptimistically("mission", target.missionId, title, target.title, () => renameMission(target.missionId, title))
         .then(() => {
-          stickHierarchy({ id: target.missionId, title, metadata_updated_at: new Date().toISOString() });
           p.onMissionRenamed?.(target.missionId, title);
           bumpProjects();
         }, swallow("projectFiles.renameMission", { mission: target.missionId }));
