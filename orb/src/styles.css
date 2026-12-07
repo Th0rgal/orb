@@ -171,9 +171,22 @@
   --bg-hover: color-mix(in srgb, var(--fg) 4%, transparent);
   --bg-active: color-mix(in srgb, var(--fg) 6.5%, transparent);
 }
-:root[data-platform="linux"] .sidebar .sb-scroll { padding: 0 8px 12px; }
-:root[data-platform="linux"] .sidebar .row { border-radius: var(--radius-md); }
-:root[data-platform="linux"] .sb-main-nav > .row { padding: 0 8px; }
+:root[data-platform="linux"] .sidebar .sb-scroll { padding: 0 6px 12px; }
+:root[data-platform="linux"] .sidebar .row { border-radius: 9px; }
+:root[data-platform="linux"] .sb-main-nav > .row {
+  height: 32px;
+  padding: 0 10px;
+  gap: 9px;
+  border-radius: var(--radius-lg);
+  color: var(--fg-2);
+}
+:root[data-platform="linux"] .sb-main-nav > .row + .row { margin-top: 2px; }
+:root[data-platform="linux"] .sb-main-nav > .row:hover:not(.active) { color: var(--fg); }
+:root[data-platform="linux"] .sb-main-nav > .row.active { color: var(--fg-strong); font-weight: 500; }
+:root[data-platform="linux"] .sb-main-nav > .row.active > svg,
+:root[data-platform="linux"] .sb-main-nav > .row.active .row-ico { color: var(--fg-strong); }
+:root[data-platform="linux"] .sb-main-nav > .row:not(:hover):not(:focus-visible) kbd { opacity: 0; }
+:root[data-platform="linux"] .sb-main-nav > .row kbd { transition: opacity var(--t) var(--ease); }
 
 * { box-sizing: border-box; }
 :root { --t: 90ms; --ease: cubic-bezier(.2, .7, .2, 1); }

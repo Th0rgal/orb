@@ -227,13 +227,17 @@ def run : IO Unit := do
       .obj #[("accelerator", .str "V6E1"), ("eligible", .bool true)],
       .obj #[("accelerator", .str "T4"), ("eligible", .bool true)]])]])]
   let oneUsable := accountsBody 1 1
-  check ((colabAvailabilityOf { spec with size := "a100" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some freeAccels)) ==
-      { status := .saturated, reason := "accelerator_ineligible" } &&
-    (colabAvailabilityOf { spec with size := "t4" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some freeAccels)).status == .degraded &&
-    (colabAvailabilityOf { spec with size := "a100" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some proAccels)).status == .available &&
-    (colabAvailabilityOf { spec with size := "v6e1" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some paygAccels)).status == .available &&
-    (colabAvailabilityOf { spec with size := "h100" } oneUsable (some (.obj #[("notebooks", .arr #[])])) (some paygAccels)) ==
-      { status := .saturated, reason := "accelerator_ineligible" })
+  let emptyNbs := some (.obj #[("notebooks", .arr #[])])
+  let freeA100 := colabAvailabilityOf { spec with size := "a100" } oneUsable emptyNbs (some freeAccels)
+  let freeT4 := colabAvailabilityOf { spec with size := "t4" } oneUsable emptyNbs (some freeAccels)
+  let proA100 := colabAvailabilityOf { spec with size := "a100" } oneUsable emptyNbs (some proAccels)
+  let paygV6e := colabAvailabilityOf { spec with size := "v6e1" } oneUsable emptyNbs (some paygAccels)
+  let paygH100 := colabAvailabilityOf { spec with size := "h100" } oneUsable emptyNbs (some paygAccels)
+  check (freeA100.status == .saturated && freeA100.reason == "accelerator_ineligible" &&
+    freeT4.status == .degraded &&
+    proA100.status == .available &&
+    paygV6e.status == .available &&
+    paygH100.status == .saturated && paygH100.reason == "accelerator_ineligible")
     "free-tier accounts without CCU reject paid-only accelerators while Pay-As-You-Go CCU accounts keep TPU/A100 eligibility"
 
 end OrbCore.ManagedProviderColabTests
