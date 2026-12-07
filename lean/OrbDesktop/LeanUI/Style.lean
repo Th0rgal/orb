@@ -398,14 +398,14 @@ def orbLightTheme : Theme := {
 namespace Theme
 
 /-- The live Wayland shell uses the same Linux surface alphas as the WebKit/hybrid client
-(`orb/src/styles.css` `[data-platform="linux"]`): frosted sidebar (`78%` dark / `72%` light)
+(`orb/src/styles.css` `[data-platform="linux"]`): frosted sidebar (`78%` dark / `86%` light)
 over Hyprland Kawase blur with vibrancy, and a solid `100%` opaque main surface (`canvas`/`header`).
 Headless golden renders keep the opaque parity palette; the runtime applies this theme only
 for a real compositor window. -/
 def withWindowEffects (t : Theme) : Theme :=
   let mainAlpha : UInt32 := 255
-  let sidebarAlpha : UInt32 := if t.isDark then 199 else 184
-  -- The opaque light sidebar is `--bg-sidebar` (`#f6f6f4`) already composited at 72% over white;
+  let sidebarAlpha : UInt32 := if t.isDark then 199 else 219
+  -- The opaque light sidebar is `--bg-sidebar` (`#f6f6f4`) already composited over white;
   -- the frosted one starts from the raw token, or the tint would be applied twice.
   let sidebarTint : Color := if t.isDark then t.palette.sidebar else 0xF6F6F4FF
   { t with palette :=

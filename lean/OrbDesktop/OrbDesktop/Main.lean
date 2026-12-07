@@ -1791,7 +1791,7 @@ def imageTextureSelfTest : IO Unit := do
     throw (IO.userError "image texture: no Vulkan device for the GPU readback")
 
 /-- Native U8 window-effects & badge parity self-test: checks live surface alphas (frosted sidebar
-    78% dark / 72% light, 100% solid main pane), 12px rounded window corners (including the
+    78% dark / 86% light, 100% solid main pane), 12px rounded window corners (including the
     backdrop-blur search modal, clipped once where its layer is composited), 60-step 4-quadrant active spinner + paused/Bot
     badges, 0-pixel-diff pure `--leanui` vs hybrid `EmbeddedSidebar` parity, and Vulkan 1.3 GPU
     readback parity when an ICD is available (`ORB_REQUIRE_WINDOW_EFFECTS_GPU=1` makes a missing
@@ -1844,7 +1844,7 @@ def windowEffectsSelfTest : IO Unit := do
     return (bw, bh, ac2.finishUploads, #[.clipPushRounded winRect (winRad, winRad, winRad, winRad), .layerPush 255] ++ inner ++ #[.layerPop, .clipPop])
   -- 1. Surface alphas, premultiplication, 12px corners (normal & backdrop-blur modal), dark/light × 1x/2x
   for isDark in [true, false] do
-    let expSb : UInt8 := if isDark then 199 else 184
+    let expSb : UInt8 := if isDark then 199 else 219
     for sc in [120, 240] do
       let f := sc / 120
       let (bw, bh, ac, prims) ← buildScene (mkState isDark sc 0) 640 420 false

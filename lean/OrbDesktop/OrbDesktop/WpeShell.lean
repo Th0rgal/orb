@@ -1116,7 +1116,8 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         continue
       WebView.sendInput app.wv (.keysym sym (st != .released) (wpeMods mods))
     | .pointerLeave =>
-      if app.sidebarHover.isSome then damage := damage.orElse fun _ => some ⟨0, 0, sbWi, (rt.vulkan.height : Int)⟩
+      if app.sidebarHover.isSome then
+        damage := full rt
       app := { app with grab := none, pressedHit := none, buttons := [], resizingSidebar := false,
                         sbScrollRem := 0, sbVel := 0.0, sbCoasting := false, sidebarHover := none }
     | .text t =>
@@ -1189,7 +1190,13 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       WpeSidebar.hitAt sbNow lx ly
     else none
   if nextHover != app.sidebarHover then
-    damage := damage.orElse fun _ => some ⟨0, 0, sbWiNow, (rt.vulkan.height : Int)⟩
+    let tipTransition :=
+      app.sidebarHover.any (fun id => id ≥ 5000000 || (id ≥ 1000 && id < 4000000 && (sbNow.rowMeta[id - 1000]?).any (·.rid == "section:projects"))) ||
+      nextHover.any (fun id => id ≥ 5000000 || (id ≥ 1000 && id < 4000000 && (sbNow.rowMeta[id - 1000]?).any (·.rid == "section:projects")))
+    if tipTransition then
+      damage := full rt
+    else
+      damage := damage.orElse fun _ => some ⟨0, 0, sbWiNow, (rt.vulkan.height : Int)⟩
   -- Drive sidebar spinner animation (~12 fps) when focused even when the web pane is idle.
   let mut nextPhase := app.lastSpinnerPhase
   if rt.windowFocused && app.running && visible then
@@ -1268,6 +1275,50 @@ private def renderMenuPanel (shape : ShapeFn) (atlas : Text.GlyphAtlasCache) (sc
   let (ac, shaped) ← shape atlas.beginUploads sc menuNode
   let box := layoutNode sc none palC.focusRing (pxToSub r.x.toNat) (pxToSub r.y.toNat)
     (pxToSub r.w.toNat) (pxToSub r.h.toNat) shaped.toLayoutNode
+  let out := buildSceneFromLayout sc {} theme shaped box (recordNodes := false)
+  return (ac.finishUploads, out.prims)
+
+/-- Tooltip label and logical anchor rectangle when hovering a sidebar `+` button (`"New agent"` / `"New project"`). -/
+def sidebarPlusTooltipFor (m : WpeSidebar.Model) (hit : Option Nat) : Option (String × Rect) := do
+  let id ← hit
+  let (_, r) ← m.hits.find? (·.1 == id)
+  if id ≥ 5000000 then
+    return ("New agent", r)
+  else if id ≥ 1000 && id < 4000000 then
+    let row ← m.rowMeta[id - 1000]?
+    if row.rid == "section:projects" then
+      let btnW := min 22 r.w
+      return ("New project", { x := max r.x (r.x + r.w - btnW - 4), y := r.y, w := btnW, h := r.h })
+    else
+      none
+  else
+    none
+
+/-- Build and shape a compact floating tooltip pill anchored beside `anchor`. -/
+private def renderSidebarTooltip (shape : ShapeFn) (atlas : Text.GlyphAtlasCache) (sc : Nat)
+    (theme : Theme) (winW winH : Int) (label : String) (anchor : Rect) :
+    IO (Text.GlyphAtlasCache × Array Prim) := do
+  let palC := theme.palette
+  let txtStyle := { (Theme.bodyText theme) with sizeSub := pxToSub 11, lineHeightSub := pxToSub 16, color := palC.textPrimary }
+  let pillW : Int := max 74 ((label.length : Int) * 7 + 16)
+  let pillH : Int := 24
+  let rawX : Int := anchor.x + anchor.w + 6
+  let tipX : Int := max 4 (min (max 4 (winW - pillW - 6)) rawX)
+  let tipY : Int := max 4 (min (max 4 (winH - pillH - 4)) (anchor.y + (anchor.h - pillH) / 2))
+  let sh : ShadowStyle := {
+    offsetX := 0, offsetY := Int.ofNat (pxToSub 3), blur := pxToSub 10, spread := 0, color := palC.shadowColor
+  }
+  let tipNode := WidgetNode.box
+    (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center |>.withPadding (Edges.xy (pxToSub 8) 0)
+      |>.withFixedSize (pxToSub pillW.toNat) (pxToSub pillH.toNat)
+      |>.withBg palC.elevatedSurface
+      |>.withRadius (pxToSub 6)
+      |>.withBorder theme.borderWidth palC.border
+      |>.withShadow sh)
+    [chromeLabel (pxToSub 16) [LeanUI.Widgets.overlaySynthRun txtStyle label]]
+  let (ac, shaped) ← shape atlas.beginUploads sc tipNode
+  let box := layoutNode sc none palC.focusRing (pxToSub tipX.toNat) (pxToSub tipY.toNat)
+    (pxToSub pillW.toNat) (pxToSub pillH.toNat) shaped.toLayoutNode
   let out := buildSceneFromLayout sc {} theme shaped box (recordNodes := false)
   return (ac.finishUploads, out.prims)
 
@@ -1361,6 +1412,14 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
         scene := scene ++ prims3
   -- The palette over the whole window, as the GTK shell's overlay.
   let pal ← rt.app.palette.get
+  if !pal.isOpen && m.visible && rt.app.contextMenu.isNone && rt.app.inlineRename.isNone then
+    let mNow ← rt.app.sidebar.get
+    if let some (tipLabel, tipAnchor) := sidebarPlusTooltipFor mNow rt.app.sidebarHover then
+      let winW : Int := (w * 120 / max 1 sc : Nat)
+      let winH : Int := (h * 120 / max 1 sc : Nat)
+      let (acTip, primsTip) ← renderSidebarTooltip shape atlas sc theme winW winH tipLabel tipAnchor
+      atlas := acTip
+      scene := scene ++ primsTip
   if pal.isOpen then
     let req := WpePalette.request pal (w * 120 / max 1 sc) (h * 120 / max 1 sc) m.light
     let (ac, out) ← buildPaletteScene req atlas shape (scale120 := some sc)
@@ -1548,5 +1607,16 @@ def selfTest : IO Unit := do
   let irAcc := inlineInsert irPre "é"
   unless irAcc.text == "Newé" && irAcc.preedit.isEmpty do
     throw (IO.userError s!"WpeShell: inline rename composed accent mismatch ({irAcc.text})")
+  -- Sidebar `+` hover tooltip contract (`"New agent"` on project/folder `+`, `"New project"` on `section:projects`).
+  let .ok tipRowsJson := Json.parse
+    "{\"rows\":[{\"row_id\":\"section:projects\",\"kind\":\"section\",\"title\":\"Projects\"},{\"row_id\":\"proj:orb\",\"kind\":\"project\",\"title\":\"Orb\"},{\"row_id\":\"m:1\",\"kind\":\"mission\",\"title\":\"Run\",\"target\":\"m:1\"}],\"scope\":\"s\"}"
+    | throw (IO.userError "WpeShell: tooltip fixture")
+  let mTip := WpeSidebar.applyHits (WpeSidebar.applyRows {} tipRowsJson)
+    "0 0\n1000 10 90 200 18\n1001 10 112 200 30\n5001001 182 114 26 26\n1002 10 144 200 30"
+  unless (sidebarPlusTooltipFor mTip (some 5001001)).map Prod.fst == some "New agent" &&
+         (sidebarPlusTooltipFor mTip (some 1000)).map Prod.fst == some "New project" &&
+         (sidebarPlusTooltipFor mTip (some 1001)).isNone &&
+         (sidebarPlusTooltipFor mTip (some 1002)).isNone do
+    throw (IO.userError "WpeShell: sidebarPlusTooltipFor mismatch")
 
 end OrbDesktop.WpeShell

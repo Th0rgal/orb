@@ -23,7 +23,7 @@ def main : IO Unit := do
   let darkEff := Theme.withWindowEffects orbDarkTheme
   let lightEff := Theme.withWindowEffects orbLightTheme
   check ((darkEff.palette.sidebar &&& 0xFF) == 199) "dark sidebar alpha must be 199 (78%)"
-  check ((lightEff.palette.sidebar &&& 0xFF) == 184) "light sidebar alpha must be 184 (72%)"
+  check ((lightEff.palette.sidebar &&& 0xFF) == 219) "light sidebar alpha must be 219 (86%)"
   check (darkEff.palette.sidebar >>> 8 == 0x121313 && lightEff.palette.sidebar >>> 8 == 0xF6F6F4)
     "frosted sidebar tint must be the raw --bg-sidebar token (#121313 dark, #f6f6f4 light)"
   check ((darkEff.palette.canvas &&& 0xFF) == 255 && (darkEff.palette.header &&& 0xFF) == 255)

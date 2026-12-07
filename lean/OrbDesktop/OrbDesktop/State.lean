@@ -1759,7 +1759,8 @@ def DesktopState.sidebarHoverDamage (st : DesktopState) (regions : List (WidgetI
   if previous == next then return none
   let a := st.hoverTarget previous
   let b := st.hoverTarget next
-  if a == b then return none
+  let plusChanged := previous.any (· >= projectNewAgentId 0) != next.any (· >= projectNewAgentId 0)
+  if a == b && !plusChanged then return none
   let mut damage : Damage := none
   for id in [a, b] do
     if let some widget := id then

@@ -12,7 +12,7 @@ Verifies:
 2. `wl_shm_pool.create_buffer` uses premultiplied `WL_SHM_FORMAT_ARGB8888` (`0`).
 3. Live premultiplied `ARGB8888` surfaces match WebKit/hybrid Linux alphas:
    - dark: sidebar `199/255` (78%), main canvas/header `255/255` (100% solid)
-   - light: sidebar `184/255` (72%), main canvas/header `255/255` (100% solid)
+   - light: sidebar `219/255` (86%), main canvas/header `255/255` (100% solid)
 4. 12px squircle rounded window corners have `alpha == 0` at all 4 exterior corners
    and smooth anti-aliased alpha along the corner arc — preserved both in normal view
    and when `Ctrl+K` opens the backdrop-blur search modal.
@@ -384,7 +384,7 @@ class U8WindowEffectsParityTests(unittest.TestCase):
         for is_dark in (True, False):
             tag = "dark" if is_dark else "light"
             exp_sb_alpha = premultiplied(linux_tokens(is_dark), "--bg-sidebar", "--sidebar-opacity")[3]
-            self.assertEqual(exp_sb_alpha, 199 if is_dark else 184)
+            self.assertEqual(exp_sb_alpha, 199 if is_dark else 219)
             res = self._run_session(is_dark=is_dark, width=960, height=640)
             w, h = res["width"], res["height"]
             self.assertEqual((w, h), (960, 640))
@@ -400,7 +400,7 @@ class U8WindowEffectsParityTests(unittest.TestCase):
             diag_alphas = [int(rgba[k, k, 3]) for k in range(1, 12)]
             self.assertTrue(any(0 < a < exp_sb_alpha for a in diag_alphas),
                             f"{tag} expected AA corner alpha ramp, got {diag_alphas}")
-            # 3. Frosted sidebar alpha (78% dark / 72% light) vs 100% solid main pane
+            # 3. Frosted sidebar alpha (78% dark / 86% light) vs 100% solid main pane
             sb_a = int(rgba[540, 12, 3])
             hdr_a = int(rgba[12, 500, 3])
             main_a = int(rgba[320, 500, 3])
