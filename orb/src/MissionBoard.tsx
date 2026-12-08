@@ -3,7 +3,7 @@ import { createStore, reconcile } from "solid-js/store";
 import { Portal } from "solid-js/web";
 import { Popover } from "./Popover";
 import { connectionVersion, getMissionBoard, getProjectBoard, getProjectBoards, isConnected, type MissionBoard, type MissionBoardSummary, type ProjectBoard } from "./api";
-import { boardPlacementSnapshot, staleBoardListing, visibleBoards } from "./missionBoard";
+import { boardPlacementSnapshot, staleBoardListing, visibleBoards } from "./missionBoardModel";
 import { SettingsCard } from "./SettingsCard";
 import "./ProjectBoard.css";
 

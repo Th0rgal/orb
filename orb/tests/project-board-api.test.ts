@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { getMissionBoard, getProject, getProjectBoard, getProjectBoards, setConnection, setProjectControllerMission } from "../src/api";
 import { resetMissionHierarchy, observeMission, commitAuthoritativePlacements } from "../src/missionHierarchy";
-import { boardPlacementSnapshot, staleBoardListing } from "../src/missionBoard";
+import { boardPlacementSnapshot, staleBoardListing } from "../src/missionBoardModel";
 afterEach(() => vi.restoreAllMocks());
 const connect = () => setConnection("https://board.test", "board-token");
 it("reads project controller fields and encodes the slug", async () => {
