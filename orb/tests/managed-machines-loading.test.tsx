@@ -1,13 +1,30 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { afterEach, expect, it, vi } from "vitest";
 import * as apiModule from "../src/api";
-import { setConnection } from "../src/api";
+import { clearConnection, setConnection } from "../src/api";
 import { Machines } from "../src/Machines";
 import { ManagedMachines } from "../src/ManagedMachines";
 import { cacheReset } from "../src/pageCache";
 import * as model from "../src/managedMachineModel";
 
-afterEach(() => { cleanup(); cacheReset(); vi.restoreAllMocks(); });
+class IdleSocket {
+  static OPEN = 1;
+  readyState = IdleSocket.OPEN;
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  send() {}
+  close() { this.readyState = 3; }
+}
+
+afterEach(() => {
+  cleanup();
+  cacheReset();
+  clearConnection();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 it("shows loading and allows a failed first provider request to be retried", async () => {
   setConnection("https://orb.example", "test");
@@ -27,6 +44,7 @@ it("shows loading and allows a failed first provider request to be retried", asy
 });
 
 it("MachinesPage consumes providers from GET /api/managed-machines without a redundant GET /api/managed-machines/providers", async () => {
+  vi.stubGlobal("WebSocket", IdleSocket as unknown as typeof WebSocket);
   setConnection("https://orb-dedup.example", "test");
   vi.spyOn(apiModule, "getRemoteNodes").mockResolvedValue({ enabled: true, nodes: [] });
   const listProviders = vi.spyOn(model, "listManagedProviders").mockResolvedValue([]);

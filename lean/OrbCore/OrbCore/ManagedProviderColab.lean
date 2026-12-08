@@ -222,10 +222,12 @@ def fetchColabSnapshot (api : Transport) (cache : ColabAvailabilityCache)
 structure ColabPoolSwrState where
   generation : Nat := 0
   inFlight?  : Option (Nat × Task (Except IO.Error (Result (JVal × Option JVal × Option JVal)))) := none
+  deriving Inhabited
 
 /-- Singleflight SWR coordinator for `ColabAvailabilityCache` (`PROV06` pattern). -/
 structure ColabPoolSwrHub where
   mu : Std.Mutex ColabPoolSwrState
+  deriving Nonempty
 
 def newColabPoolSwrHub : IO ColabPoolSwrHub := do
   return { mu := ← Std.Mutex.new {} }

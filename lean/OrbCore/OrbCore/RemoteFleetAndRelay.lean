@@ -1099,6 +1099,7 @@ structure ManagedProviderCatalogCacheState where
   entries     : Array CachedManagedProviderObservation := #[]
   generations : Array (String × Nat) := #[]
   inFlight    : Array (String × Nat × Task (Except IO.Error CachedManagedProviderObservation)) := #[]
+  deriving Inhabited
 
 /-- In-memory SWR + singleflight catalog cache (`60s` fresh window, `<15 ms` warm/stale reads,
     deduplicated background `IO.asTask` refresh modeled on `PROV06` `ProviderRuntimeHub`). -/
@@ -1109,6 +1110,7 @@ structure ManagedProviderCatalogCache where
   colabHub     : ManagedProvider.ColabPoolSwrHub := ManagedProvider.globalColabPoolSwrHub
   colabCache   : ManagedProvider.ColabAvailabilityCache := ManagedProvider.colabAvailabilityCache
   transportOv? : Option (String → Option ManagedProvider.Transport) := none
+  deriving Nonempty
 
 def newManagedProviderCatalogCache (freshTtlMs : Nat := 60000) (nowMs : IO Nat := IO.monoMsNow)
     (colabHub : ManagedProvider.ColabPoolSwrHub := ManagedProvider.globalColabPoolSwrHub)
@@ -1240,13 +1242,13 @@ def loadManagedProviderCatalog (mc : ManagedComputeStore) (dataRoot : String)
     match OrbBin.Json.parse (renderManagedProvidersJson fleet isAdmin prefs configured disabled observations) with
     | .ok value =>
       let instanceDefault ← defaultManagedProvider
-      let value := match value with
-        | .arr items => JVal.arr (items.map fun item =>
+      let value : JVal := match value with
+        | .arr items => JVal.arr (items.map fun (item : JVal) =>
             item.setField "is_default" (.bool (item.fieldStr? "provider" == some instanceDefault)))
         | other => other
       let supports ← overrideProv.supportsExtend
       return .ok <| match value with
-        | .arr items => JVal.arr (items.map fun item =>
+        | .arr items => JVal.arr (items.map fun (item : JVal) =>
             if item.fieldStr? "provider" == some overrideProv.name then
               item.setField "supports_extend" (.bool supports)
             else item)
@@ -1290,12 +1292,12 @@ def loadManagedProviderCatalog (mc : ManagedComputeStore) (dataRoot : String)
   match OrbBin.Json.parse (renderManagedProvidersJson fleet isAdmin prefs configured disabled observations) with
   | .ok value =>
     let instanceDefault ← defaultManagedProvider
-    let value := match value with
-      | .arr items => JVal.arr (items.map fun item =>
+    let value : JVal := match value with
+      | .arr items => JVal.arr (items.map fun (item : JVal) =>
           let name := (item.fieldStr? "provider").getD ""
-          let withDefault := item.setField "is_default" (.bool (name == instanceDefault))
+          let withDefault : JVal := item.setField "is_default" (.bool (name == instanceDefault))
           let extra := ((readyObs.find? (fun (n, _, _) => n == name)).map (·.2.2)).getD #[]
-          extra.foldl (fun acc (k, v) => acc.setField k v) withDefault)
+          extra.foldl (fun (acc : JVal) (k, v) => acc.setField k v) withDefault)
       | other => other
     return .ok value
   | .error _ => return .error "managed_provider_catalog_invalid"
