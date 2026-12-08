@@ -100,8 +100,9 @@ def Tunnel.verify (t : Tunnel) (root server country : String) : IO (Option Verif
   if evidence.isSome && recent.isNone then t.sessionEvidence.set (some (now, sessions))
   return evidence
 
-def checkReservation (addresses : List ExitAddress) (sessions : Array JVal) : Except String Unit := do
-  if (reserve 5 sessions.size 0).isNone then throw "airvpn_session_limit"
+def checkReservation (addresses : List ExitAddress) (sessions : Array JVal)
+    (limit : Nat := defaultSessionLimit) : Except String Unit := do
+  if (reserve limit sessions.size 0).isNone then throw "airvpn_session_limit"
   if addresses.isEmpty || sessions.any (fun s => ((s.fieldStr? "vpn_ip").bind AirVpnObservation.parseExit?).isNone) then
     throw "airvpn_session_evidence_unavailable"
   if sessions.any (ownsSession addresses) then throw "airvpn_device_in_use"
@@ -131,9 +132,10 @@ def ownStaleSession (self : Holder) (recorded? : Option Holder) (recordedGone : 
 /-- Reservation for starting a device. A stale session of this instance is
 replaced by the new handshake, so it neither blocks the start nor counts
 against the session limit. -/
-def checkStart (addresses : List ExitAddress) (sessions : Array JVal) (staleOwn : Bool) :
+def checkStart (addresses : List ExitAddress) (sessions : Array JVal) (staleOwn : Bool)
+    (limit : Nat := defaultSessionLimit) :
     Except String Unit :=
-  checkReservation addresses (if staleOwn then sessions.filter (fun s => !ownsSession addresses s) else sessions)
+  checkReservation addresses (if staleOwn then sessions.filter (fun s => !ownsSession addresses s) else sessions) limit
 
 private def holderPath? (sharedDir device : String) : Option System.FilePath :=
   if device.isEmpty || device.length > 128 || !device.all (fun c => c.isAlphanum || c == '-' || c == '_') then none
@@ -198,7 +200,8 @@ def startVerified (root sharedDir device server country : String) (port : UInt16
     let recordedGone ← match recorded? with
       | some h => holderGone h
       | none => pure false
-    if let .error e := checkStart profile.addresses sessions (ownStaleSession self recorded? recordedGone) then
+    let limit ← sessionLimit root
+    if let .error e := checkStart profile.addresses sessions (ownStaleSession self recorded? recordedGone) limit then
       return .error e
     let t ← match ← start profile port with
       | .ok t => pure t

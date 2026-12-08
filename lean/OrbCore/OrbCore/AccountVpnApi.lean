@@ -5,7 +5,7 @@ namespace OrbCore.AccountVpnApi
 open OrbCore.Store OrbBin.Json Orb.AccountVpn OrbCore.AccountVpnRoutes
 
 private def reasonMessage : String → String
-  | "airvpn_session_limit" => "All five AirVPN sessions are in use."
+  | "airvpn_session_limit" => "All AirVPN sessions are in use."
   | "vpn_exit_in_use" => "This exit is already reserved for another account in this category."
   | "vpn_no_compatible_profile" => "Import another device profile for this country in AirVPN Settings."
   | "vpn_awaiting_verification" => "Waiting for exit verification."

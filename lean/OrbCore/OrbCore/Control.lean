@@ -2158,6 +2158,20 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
       ("None of your Antigravity accounts has a VPN route, and missions on your computer use only " ++
        "VPN-routed accounts. Attach a VPN to an account in Inference, or use Local login."))
   | .error "antigravity_accounts_unavailable" =>
+    let anyExpiredOnDisk ← accounts.anyM fun a => do
+      if !a.vpn then return false
+      match hydrated.find? (fun (h : HydratedProvider) => h.id == a.id) with
+      | some hp =>
+        match ← OrbCore.RemoteDispatch.readAdminAntigravitySyncPayload? hp.boundOauthFile with
+        | some p =>
+          let expSec := ((p.fieldNat? "expires_at").getD 0) / 1000
+          return decide (expSec > 0 && expSec < now.toNat)
+        | none => return false
+      | none => return false
+    if anyExpiredOnDisk then
+      return (refuse 503 "antigravity_login_expired"
+        ("Antigravity OAuth tokens on Orb Core are expired and not refreshing. " ++
+         "Check CLIProxyAPI service/file permissions on Core, or use Local login."))
     return (refuse 409 "antigravity_accounts_unavailable"
       ("Every Antigravity account Orb Core can lend is out of quota, waiting for Google verification, " ++
        "or signed out. Try again after a quota resets, or use Local login."))
