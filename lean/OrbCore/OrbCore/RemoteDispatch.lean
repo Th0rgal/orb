@@ -1528,7 +1528,7 @@ private def emitMissionEventAndBroadcastSeq
     publishControlEvent broadcastHub? evType payloadJson (some missionId)
     return 0
 
-private def emitMissionEventAndBroadcast
+def emitMissionEventAndBroadcast
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
     (missionId evType payloadJson nowIso : String) : IO Unit :=

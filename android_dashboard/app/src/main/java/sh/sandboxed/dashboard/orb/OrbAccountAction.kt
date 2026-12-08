@@ -46,6 +46,25 @@ data class OrbAccountAction(val providerType: String, val providerId: String) {
             return account.takeIf { isAdmin || OrbJSON.bool(it, "added_by_me") == true }
         }
 
+        /** Human-readable account label shown only to the account owner or an admin (never stored in the transcript). */
+        fun accountDisplayLabel(account: OrbDict, isAdmin: Boolean): String {
+            val name = OrbJSON.str(account, "name")?.trim().orEmpty()
+            val email = OrbJSON.str(account, "account_email")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: Regex("\\(([^()]+@[^()]+)\\)").find(name)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            val label = OrbJSON.str(account, "label")?.trim().orEmpty()
+            val base = when {
+                label.isNotEmpty() && email.isNotEmpty() && !label.equals(email, ignoreCase = true) -> "$label · $email"
+                email.isNotEmpty() -> email
+                label.isNotEmpty() -> label
+                name.isNotEmpty() -> name
+                else -> OrbJSON.str(account, "id").orEmpty()
+            }
+            val owner = if (isAdmin && OrbJSON.bool(account, "added_by_me") != true) {
+                OrbJSON.str(account, "created_by_username")?.trim().orEmpty()
+            } else ""
+            return if (owner.isNotEmpty()) "$base ($owner)" else base
+        }
+
         /** Where "Verify with Google" goes: the page Inference opens for that account. */
         fun verificationUrl(action: OrbAccountAction?, providers: List<OrbDict>, usage: OrbDict?, isAdmin: Boolean): String? {
             val account = verifiableAccount(action, providers, isAdmin) ?: return null

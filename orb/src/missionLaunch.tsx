@@ -8,7 +8,8 @@ import { remoteContinuation } from "./remoteContinuation";
 import { missionClientLabel } from "./thisDevice";
 import { ErrorNotice, isNonResumableError } from "./ErrorNotice";
 import { Show, Suspense, lazy } from "solid-js";
-import { ApiError, getApiUrl, isClientPlacement, RequestTimeoutError, type Mission, type RemoteLaunchCapability, type RemoteNodesResponse } from "./api";
+import { ApiError, getApiUrl, isClientPlacement, openExternalUrl, RequestTimeoutError, type Mission, type RemoteLaunchCapability, type RemoteNodesResponse } from "./api";
+import { isAntigravityVerificationText, LOCAL_ANTIGRAVITY_VERIFY_URL } from "./accountAction";
 import { goalObjective, GoalTag, remoteGoalSupport, REMOTE_GOAL_UNSUPPORTED } from "./goal";
 import type { StreamItem } from "./Transcript";
 
@@ -406,14 +407,19 @@ export function LaunchStatus(p: { destination: string; mission?: Mission | null;
 }
 
 /** Failures belong after the prompt/output, using the shared red notice. */
-export function MissionFailure(p: { mission?: Mission | null; error?: string; active?: boolean; failureInTranscript?: boolean; onResume?: () => void; onOpenSource?: () => void }) {
+export function MissionFailure(p: { mission?: Mission | null; error?: string; active?: boolean; failureInTranscript?: boolean; localLogin?: boolean; onResume?: () => void; onOpenSource?: () => void }) {
   const phase = () => missionPhase(p.mission ?? null, false);
   const message = () => p.error || (phase().detail === "client runner"
     ? "The local run could not be completed. Retry on the computer that started it."
     : phase().detail || "The mission stopped before completion.");
   const resumable = () => !!p.onResume && phase().label !== "Cancelled" && !isNonResumableError(message(), p.mission?.backend);
+  const localVerify = () => !!p.localLogin && p.mission?.backend === "antigravity" && isAntigravityVerificationText(message());
   return <Show when={!p.active && !p.failureInTranscript && (p.error || phase().failed)}><ErrorNotice backend={p.mission?.backend} title={phase().failed && !["Failed", "Interrupted", "Cancelled"].includes(phase().label) ? phase().label : phase().label === "Cancelled" ? "Mission cancelled" : phase().label === "Interrupted" && !p.error ? "Mission interrupted" : "Mission failed"} error={message()}>
-    <Show when={resumable()}><button type="button" class="error-notice-link primary" title="Continue from where the work stopped" onClick={() => p.onResume?.()}>Resume</button></Show>
+    <Show when={localVerify()}>
+      <div class="error-notice-meta">Account: <code>Local login</code></div>
+      <button type="button" class="error-notice-link primary" title="Open Google's verification in your browser" onClick={() => void openExternalUrl(LOCAL_ANTIGRAVITY_VERIFY_URL)}>Verify with Google</button>
+    </Show>
+    <Show when={resumable()}><button type="button" class={localVerify() ? "error-notice-link" : "error-notice-link primary"} title="Continue from where the work stopped" onClick={() => p.onResume?.()}>{localVerify() ? "Retry" : "Resume"}</button></Show>
     <Show when={p.onOpenSource}><button type="button" class="error-notice-link" onClick={() => p.onOpenSource?.()}>Open original conversation</button></Show>
   </ErrorNotice></Show>;
 }

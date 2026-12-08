@@ -2187,6 +2187,27 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
         applies "Gemini · Weekly" "gemini-4-neon" &&
         !applies "Gemini · Weekly" "claude-sonnet-4-6" do
       throw (IO.userError "antigravityModelQuotaPool / antigravityWindowAppliesToModel Pro vs Flash split mismatch")
+    -- A reported verification failure also records an `error` event with `account_action` so
+    -- Desktop and Android can show the account name and "Verify with Google" on local missions.
+    let verifyMsg := "Google asks the owner to verify this Antigravity account before it can be used. Sign in to the account in a browser, complete Google's verification, then retry."
+    let (verOutSt, verOutBody) ← postJson on jwt s!"/api/control/missions/{mid}/antigravity-outcome"
+      (renderCompact (.obj #[("account_id", .str b.id), ("model", .str "gemini-4-neon"),
+        ("error", .str verifyMsg)])) now
+    unless verOutSt == 200 && verOutBody.fieldBool? "parked" == some true do
+      throw (IO.userError s!"Verification outcome did not park the account ({verOutSt})")
+    let evRows ← match ← execParamQuery app.store.missionsDb
+        "SELECT data FROM mission_events WHERE mission_id=?1 AND event_type='error' ORDER BY sequence DESC LIMIT 1;"
+        #[mid] with
+      | .ok r => pure r
+      | .error e => throw (IO.userError s!"Failed to query mission_events: {e}")
+    let lastErrJson := if evRows.size > 1 then (evRows[1]![0]?.getD "") else ""
+    let lastErrJv := (OrbBin.Json.parse lastErrJson).toOption.getD .null
+    let act := lastErrJv.field? "account_action"
+    unless lastErrJv.fieldStr? "code" == some "antigravity_verification_required" &&
+        act.bind (·.fieldStr? "kind") == some "verify_account" &&
+        act.bind (·.fieldStr? "provider_id") == some b.id &&
+        !lastErrJson.contains '@' do
+      throw (IO.userError s!"Verification outcome did not record account_action error event: {lastErrJson}")
   finally
     for f in files do discard <| (IO.FS.removeFile s!"{root}/auth-empty/{f}").toBaseIO
     for hp in [a, b, direct] do discard <| AccountVpnRoutes.set app.store.missionsDb hp.id none

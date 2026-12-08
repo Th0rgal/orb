@@ -8,7 +8,7 @@ import { getProviderUsage, isAdminUser, openExternalUrl, peekCachedProviders } f
 import { resumePrompt } from "../src/messagePresentation";
 import { storedToStream, type StoredEvent } from "../src/stream";
 import { buildTranscript } from "../src/transcriptModel";
-import { VerifyAccountActions } from "../src/VerifyAccountActions";
+import { VerifyAccountActions, accountDisplayLabel } from "../src/VerifyAccountActions";
 
 vi.mock("../src/api", () => ({
   getProviderUsage: vi.fn(),
@@ -62,16 +62,22 @@ it("reads the action from a stored error event (Core keeps it in metadata)", () 
   expect(items[0]).toMatchObject({ kind: "error", text: event.message, accountAction: event.account_action });
 });
 
-it("offers Verify with Google and Retry to the account's owner", async () => {
+it("offers Verify with Google, account name, and Retry to the account's owner", async () => {
   vi.mocked(getProviderUsage).mockResolvedValue(usage["ag-ben"]);
   const onRetry = vi.fn();
   const action = parseAccountAction(fixture.core_events[0].payload.account_action)!;
   render(() => <VerifyAccountActions action={action} onRetry={onRetry} fallback={<span>Resume</span>} />);
   fireEvent.click(await screen.findByRole("button", { name: "Verify with Google" }));
+  expect(screen.getByText("ben@example.test")).toBeTruthy();
   await waitFor(() => expect(openExternalUrl).toHaveBeenCalledWith(fixture.resolution.cases[0].url));
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(onRetry).toHaveBeenCalledOnce();
   expect(screen.queryByText("Resume")).toBeNull();
+});
+
+it("formats account labels with optional label and owner for admins", () => {
+  expect(accountDisplayLabel({ id: "ag-1", provider_type: "antigravity", provider_type_name: "Antigravity", name: "Antigravity", label: "Personal", account_email: "ben@example.test", enabled: true, uses_oauth: true, added_by_me: true, status: { type: "ok" } }, false)).toBe("Personal · ben@example.test");
+  expect(accountDisplayLabel({ id: "ag-2", provider_type: "antigravity", provider_type_name: "Antigravity", name: "Antigravity", account_email: "pool@example.test", enabled: true, uses_oauth: true, added_by_me: false, created_by_username: "alice", status: { type: "ok" } }, true)).toBe("pool@example.test (alice)");
 });
 
 it("shows only the usual actions to a member who did not add the account", async () => {
@@ -79,4 +85,5 @@ it("shows only the usual actions to a member who did not add the account", async
   render(() => <VerifyAccountActions action={action} onRetry={() => {}} fallback={<span>Resume</span>} />);
   expect(await screen.findByText("Resume")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Verify with Google" })).toBeNull();
+  expect(screen.queryByText(/pool@example\.test/)).toBeNull();
 });

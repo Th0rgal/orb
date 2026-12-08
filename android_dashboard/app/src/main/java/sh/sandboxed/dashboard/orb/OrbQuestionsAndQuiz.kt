@@ -880,6 +880,7 @@ fun OrbRemoteLog(
 fun OrbAccountVerifyCard(
     onVerify: () -> Unit,
     onRetry: (() -> Unit)?,
+    accountLabel: String? = null,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -897,6 +898,15 @@ fun OrbAccountVerifyCard(
             fontSize = 12.sp,
             lineHeight = 17.sp
         )
+        if (!accountLabel.isNullOrBlank()) {
+            Text(
+                text = "Account: $accountLabel",
+                color = OrbStyle.textPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 16.sp
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
                 modifier = Modifier
