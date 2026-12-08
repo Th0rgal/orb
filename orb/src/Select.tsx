@@ -20,10 +20,12 @@ export function Select(props: JSX.SelectHTMLAttributes<HTMLSelectElement>) {
     setOptions(Array.from(select.options).map(o => ({ value: o.value, label: o.label, disabled: o.disabled })));
     setLabel(select.selectedOptions[0]?.label ?? "");
   };
+  let openedAt = 0;
   const close = () => setOpen(false);
   const show = () => {
     if (select.disabled) return;
     sync();
+    openedAt = Date.now();
     setActive(Math.max(0, select.selectedIndex)); setOpen(true);
   };
   const choose = (index: number) => {
@@ -68,15 +70,23 @@ export function Select(props: JSX.SelectHTMLAttributes<HTMLSelectElement>) {
   createEffect(() => { props.value; props.disabled; queueMicrotask(() => { if (select) { sync(); if (select.disabled) close(); } }); });
   return <span class={`orb-select ${local.class ?? ""}`} style={local.style}>
     <select {...rest} ref={select} class="orb-select-native" aria-expanded={open()} aria-controls={id} aria-activedescendant={open() ? `${id}-${active()}` : undefined}
-      onPointerDown={e => { if (e.button !== 0) return; e.preventDefault(); select.focus(); open() ? close() : show(); }}
-      onKeyDown={keydown} onBlur={close}>{local.children}</select>
+      on:pointerdown={e => { if (typeof e.button === "number" && e.button !== 0) return; e.preventDefault(); select.focus(); open() ? close() : show(); }}
+      on:mousedown={e => { if (typeof e.button !== "number" || e.button === 0) e.preventDefault(); }}
+      onKeyDown={keydown}
+      onBlur={e => {
+        if (!open()) return;
+        const next = e.relatedTarget as Node | null;
+        if (next && (select.contains(next) || document.getElementById(id)?.contains(next))) return;
+        if (Date.now() - openedAt < 120) return;
+        close();
+      }}>{local.children}</select>
     <span class="orb-select-label" aria-hidden="true">{label()}</span><span class="orb-select-arrows" aria-hidden="true"><ChevronDown size={10}/><ChevronDown size={10}/></span>
     <Show when={open()}><Popover anchor={select} width="anchor" trap={false} label={props["aria-label"] ?? "Options"} onClose={close} id={id} class="orb-options" role="listbox">
       <For each={options()}>{(o, i) => <div id={`${id}-${i()}`} class="orb-option" title={o.label} role="option" aria-selected={i() === select.selectedIndex} aria-disabled={o.disabled} data-active={i() === active()}
         onPointerMove={() => !o.disabled && setActive(i())} onPointerDown={e => {
           e.preventDefault();
           e.stopPropagation();
-          if (e.button === 0) choose(i());
+          if (typeof e.button !== "number" || e.button === 0) choose(i());
         }}>{o.label}</div>}</For>
     </Popover></Show>
   </span>;
