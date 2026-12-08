@@ -1,0 +1,29 @@
+# turbo-lean cache & PR trust-tier policy for Th0rgal/orb
+[cache]
+auto_pull = true
+repo = "Th0rgal/orb"
+tag = "turbo-lean-cache"
+
+[verify]
+max_mechanical_net_loc = 400
+max_mechanical_files = 12
+protected_paths = [
+  ".github/**",
+  "CODEOWNERS",
+  ".github/CODEOWNERS",
+  "ci/**",
+  "turbo-lean.toml",
+  "lean/turbo-lean.toml",
+  "lean/OrbDesktop/turbo-lean.toml",
+  "lean/lean-toolchain",
+  "lean/lakefile.lean",
+  "lean/Orb/Kernel.lean",
+  "lean/Orb/Spec.lean",
+  "lean/**/Spec.lean",
+  "lean/**/Spec/**",
+  "lean/audit/**",
+  "shared/orb-spec/**",
+  "lean/**/c/**",
+  "macos_shell/**",
+  "scripts/**",
+]

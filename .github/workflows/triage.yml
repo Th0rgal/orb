@@ -1,0 +1,16 @@
+name: PR Triage & Trust Tiering
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  triage:
+    uses: Th0rgal/turbo-lean/.github/workflows/pr-triage.yml@main
+    with:
+      enable-auto-merge: true

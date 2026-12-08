@@ -1,0 +1,18 @@
+# --- Protected TCB, Specification & CI Governance ---
+/.github/CODEOWNERS                        @Th0rgal
+/.github/*                                 @Th0rgal
+/ci/*                                      @Th0rgal
+/turbo-lean.toml                           @Th0rgal
+/lean/turbo-lean.toml                      @Th0rgal
+/lean/OrbDesktop/turbo-lean.toml           @Th0rgal
+/lean/lean-toolchain                       @Th0rgal
+/lean/lakefile.lean                        @Th0rgal
+/lean/Orb/Kernel.lean                      @Th0rgal
+/lean/Orb/Spec.lean                        @Th0rgal
+/lean/*/Spec.lean                          @Th0rgal
+/lean/*/Spec/*                             @Th0rgal
+/lean/audit/*                              @Th0rgal
+/shared/orb-spec/*                         @Th0rgal
+/lean/*/c/*                                @Th0rgal
+/macos_shell/*                             @Th0rgal
+/scripts/*                                 @Th0rgal
