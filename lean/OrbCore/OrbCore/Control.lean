@@ -2247,6 +2247,10 @@ private def recordLocalAntigravityOutcome (st : CoreAppState) (caller : CallerPr
       |>.getD mission.modelOverride
     OrbCore.RemoteDispatch.recordAntigravityQuotaExhaustion st.providerHub? (some hp.id) (some hp.boundOauthFile)
       now (now + secs) (model := if accountWide then "" else reqModel)
+    if (OrbCore.RemoteDispatch.antigravityVerifyAction? mission.backend errText (some hp.id)).isSome then
+      OrbCore.RemoteDispatch.emitMissionEventAndBroadcast st.store st.broadcastHub? mid "error"
+        (renderCompact (OrbCore.RemoteDispatch.turnErrorPayload mission.backend errText (some hp.id)))
+        (formatEpochIso8601Utc now)
     return (200, renderCompact (.obj #[("parked", .bool true), ("until", JVal.uint64 (now + secs))]))
 
 /-- Only native Cloud Code requests carrying this job's opaque bearer can use

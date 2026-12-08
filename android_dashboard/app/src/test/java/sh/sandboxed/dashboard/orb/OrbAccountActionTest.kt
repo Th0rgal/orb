@@ -42,4 +42,24 @@ class OrbAccountActionTest {
         assertNull(OrbAccountAction.latestTurn(listOf(stored, user)))
         assertNull(OrbAccountAction.latestTurn(listOf(user, OrbRow("e3", mapOf("event_type" to "error", "content" to "boom")))))
     }
+
+    @Test
+    fun formatsAccountDisplayLabel() {
+        val labeled = mapOf(
+            "id" to "ag-1",
+            "name" to "Antigravity",
+            "label" to "Personal",
+            "account_email" to "ben@example.test",
+            "added_by_me" to true
+        )
+        assertEquals("Personal · ben@example.test", OrbAccountAction.accountDisplayLabel(labeled, isAdmin = false))
+        val shared = mapOf(
+            "id" to "ag-2",
+            "name" to "Antigravity",
+            "account_email" to "pool@example.test",
+            "added_by_me" to false,
+            "created_by_username" to "alice"
+        )
+        assertEquals("pool@example.test (alice)", OrbAccountAction.accountDisplayLabel(shared, isAdmin = true))
+    }
 }

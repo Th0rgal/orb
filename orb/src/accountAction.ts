@@ -13,6 +13,14 @@ export function parseAccountAction(raw: unknown): AccountAction | undefined {
   return { kind: "verify_account", provider_type: "antigravity", provider_id: a.provider_id };
 }
 
+export const LOCAL_ANTIGRAVITY_VERIFY_URL = "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fantigravity.google%2F";
+
+/** True when an error message is Google's Antigravity account verification refusal (never Orb's local relay refusal). */
+export function isAntigravityVerificationText(message: string): boolean {
+  const s = message.toLowerCase();
+  return !s.includes("orb's local antigravity relay refused") && (s.includes("verify this antigravity account") || s.includes("verify your account"));
+}
+
 /** The account the action names, when this viewer manages it: Core lists an account in full
  *  (`added_by_me`, email) only to the member who added it and to admins. */
 export function verifiableAccount(action: AccountAction | undefined, providers: readonly AIProvider[] | null | undefined, isAdmin: boolean): AIProvider | undefined {

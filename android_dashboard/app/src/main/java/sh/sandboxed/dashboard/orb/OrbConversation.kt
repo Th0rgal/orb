@@ -2997,6 +2997,7 @@ fun OrbConversationPage(
             if (!isLive && verifyAction != null && verifyAccount != null) {
                 item(key = "account_verification") {
                     OrbAccountVerifyCard(
+                        accountLabel = OrbAccountAction.accountDisplayLabel(verifyAccount, isAdmin),
                         onVerify = {
                             scope.launch {
                                 val usage = runCatching {

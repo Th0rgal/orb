@@ -3,6 +3,8 @@
 - **Covered files:**
   - Core: `lean/OrbCore/OrbCore/RemoteDispatch.lean` (`antigravityVerifyAction?`,
     `turnErrorPayload`, used by the remote job poller when a turn fails),
+    `lean/OrbCore/OrbCore/Control.lean` (`recordLocalAntigravityOutcome`, emitting the same
+    `error` event when a local Core-account turn fails on Google verification),
     `lean/OrbCore/OrbCore/Store.lean` (`renderStoredMissionEventJson` keeps `code` and
     `account_action` of an `error` event in `metadata`).
   - Desktop: `orb/src/accountAction.ts` (model), `orb/src/accountVerification.ts` (URL, loaded on click), `orb/src/VerifyAccountActions.tsx` (buttons),
@@ -46,6 +48,9 @@ anyone else sees the plain error with its usual actions (desktop: Resume).
 The button opens the page Inference's Verify link opens for that account (`verificationUrl` /
 `antigravityVerificationUrl`): the usage entry's `verification_url` when it is `https://`, else
 `https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fantigravity.google%2F&Email=<email>`.
+Both desktop and Android display the resolved account's label/email (and owner username to admins
+viewing another member's shared account) alongside the button, resolved client-side from
+`/api/ai/providers` so the transcript never stores emails.
 
 **Retry** sends the desktop Resume prompt (`resumePrompt`, fixture `retry_prompt`). Core parks an
 account Google wants verified for six hours (`settleAntigravityQuotaFailover`); Inference's
@@ -53,5 +58,6 @@ account Google wants verified for six hours (`settleAntigravityQuotaFailover`); 
 
 ## Not covered
 
-Turns run on the Core host or on this computer (orb-locald) emit their own errors and carry no
-`account_action` yet; they show the plain message.
+Turns run on the Core host directly (non-node, non-client) emit their own errors and carry no
+`account_action` yet; local-login turns on this computer have no Core `provider_id` and link
+directly to Google's AccountChooser.
