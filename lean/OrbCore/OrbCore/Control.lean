@@ -2172,9 +2172,14 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
       return (refuse 503 "antigravity_login_expired"
         ("Antigravity OAuth tokens on Orb Core are expired and not refreshing. " ++
          "Check CLIProxyAPI service/file permissions on Core, or use Local login."))
-    return (refuse 409 "antigravity_accounts_unavailable"
-      ("Every Antigravity account Orb Core can lend is out of quota, waiting for Google verification, " ++
-       "or signed out. Try again after a quota resets, or use Local login."))
+    let vpnCount := (accounts.filter (·.vpn)).size
+    let directCount := (accounts.filter (!·.vpn)).size
+    let msg :=
+      if directCount > 0 then
+        s!"All {vpnCount} VPN-routed Antigravity account(s) Orb Core can lend are out of quota, waiting for Google verification, or signed out ({directCount} other account(s) are on Direct mode without a VPN route and cannot be lent to local computers). Attach a VPN to another account in Inference, verify/wait for a quota reset, or use Local login."
+      else
+        "Every Antigravity account Orb Core can lend is out of quota, waiting for Google verification, or signed out. Try again after a quota resets, or use Local login."
+    return (refuse 409 "antigravity_accounts_unavailable" msg)
   | .error "antigravity_vpn_route_waiting" =>
     return (refuse 409 "antigravity_vpn_route_waiting"
       "The VPN route of every usable Antigravity account is unavailable right now. Try again in a minute.")
