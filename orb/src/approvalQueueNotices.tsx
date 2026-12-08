@@ -111,7 +111,7 @@ function BunkerModeCard() {
   return (
     <div class="secret-card access-card" data-testid="bunker-mode-notice-card">
       <div class="secret-card-top">
-        <span class="toast-glyph" aria-hidden="true"><FingerprintIcon /></span>
+        <span class="toast-glyph" aria-hidden="true"><FingerprintIcon size={18} /></span>
         <div class="toast-body">
           <span class="toast-title">
             <strong>Fleet Bunker Mode: {bunkerStateLabel(bunkerLevel())}</strong>
@@ -193,7 +193,7 @@ function ApprovalQueueCard() {
     </div>;
   return <div class="secret-card access-card" data-testid="approval-queue-card">
     <div class="secret-card-top">
-      <span class="toast-glyph" aria-hidden="true"><FingerprintIcon /></span>
+      <span class="toast-glyph" aria-hidden="true"><FingerprintIcon size={18} /></span>
       <div class="toast-body">
         <span class="toast-title">
           <Show when={one()} fallback={<>{list().length} approval requests</>}>
