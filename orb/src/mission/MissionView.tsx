@@ -1270,7 +1270,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     if(!p.id)return !p.launchError;
     if (sendingImmediate()) return true;
     if (localRunActive(p.id)) return true;
-    if(clientPlaced()&&localRunKnown(p.id))return queuedLocalMessages(p.id).some(row=>row.state==='dispatching');
+    if(clientPlaced()&&localRunKnown(p.id))return queuedLocalMessages(p.id).some(row=>row.state==='dispatching'&&!row.error);
     return runState().working;
   };
 

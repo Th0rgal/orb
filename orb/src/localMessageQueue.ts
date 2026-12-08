@@ -755,7 +755,7 @@ export function startLocalQueueWorker(){
      if(valid())await update(key,row.id,stored=>{
       // Without a connection nothing was sent: the message keeps its place and goes out when the connection returns.
       if(stored.state==='queued'&&offline(error)){stored.error='Waiting for the connection to come back.';return;}
-      const msg=error instanceof Error?error.message:String(error);
+      const msg=(error instanceof Error?error.message:String(error)).replace(/^(?:Error:\s*)+/,"");
       if(/^Local launch deferred: directory busy/.test(msg)){stored.state='queued';stored.error='Waiting for another local mission to release this directory.';delete stored.claimedAt;return;}
       const launchConflict=classifyConflictError(error);
       if(launchConflict?.retryable||/^Local launch rejected: 409:.*already has non-terminal run/i.test(msg)){stored.state='queued';stored.retryAfter=Date.now()+400;scheduleRetry=stored.retryAfter;delete stored.error;delete stored.claimedAt;return;}

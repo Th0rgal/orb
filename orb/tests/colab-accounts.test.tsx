@@ -23,7 +23,7 @@ describe("Colab account labels (shared fixture)", () => {
       const a = fixture.response.accounts.find(x => x.email === want.email)!;
       expect(colabAccountStatus(a)).toBe(want.status);
       expect(colabAccountStatusLabel(a)).toBe(want.status_label);
-      expect(colabTierLabel(a.tier, a.quota)).toBe(want.tier_label);
+      expect(colabTierLabel(a.tier, a.quota, a.usable && !a.needs_login && !a.disabled)).toBe(want.tier_label);
       expect(colabUsageLine(a.usage)).toBe(want.usage_line);
       expect(colabQuotaUsedPct(a.quota)).toBe(want.used_pct);
       expect(colabQuotaSummary(a.quota)).toBe(want.quota_summary);
@@ -68,7 +68,7 @@ describe("ColabAccounts", () => {
     expect(rows[0]!.textContent).not.toContain("Ready");
     expect(rows[0]!.textContent).toContain("2,500 CCU");
     expect(rows[0]!.textContent).toContain("3 runtimes · 1 live · ≈$0.40 in 30 days");
-    expect(rows[1]!.textContent).toContain("Pay-As-You-Go");
+    expect(rows[1]!.textContent).toContain("Paid");
     expect(rows[1]!.textContent).toContain("66.8 CCU");
     expect(rows[1]!.textContent).toContain("33% used");
     expect(rows[2]!.textContent).toContain("Out of compute units");

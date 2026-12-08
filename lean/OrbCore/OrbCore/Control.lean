@@ -2325,6 +2325,7 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
         ((String.fromUTF8? bytes).getD "") then
       OrbCore.RemoteDispatch.recordAntigravityQuotaExhaustion st.providerHub? (some hp.id)
         (some hp.boundOauthFile) now (now + secs)
+        (model := if response.status == 429 then grant.model else "")
     unless complete do return deny 502 "native_upstream_unavailable"
     return { status := response.status, contentType := ctype, body := bytes }
   let record := fun (bytes : ByteArray) => do

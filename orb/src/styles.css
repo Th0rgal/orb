@@ -4271,15 +4271,27 @@ select.orb-select-native:disabled { cursor: default; }
 .managed-provider-row { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 9px 14px; border-bottom: 1px solid var(--stroke-soft); min-width: 0; flex-wrap: wrap; }
 .managed-providers-card .managed-provider-row:last-child { border-bottom: 0; }
 /* Google accounts behind Colab, under its provider row (ColabAccounts.tsx). */
-.colab-accounts { flex: 1 0 100%; min-width: 0; display: grid; gap: 8px; padding: 4px 0 2px; }
-.colab-accounts-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
-.colab-accounts-list { min-width: 0; }
-.colab-accounts-skeleton { display: grid; gap: 6px; }
-.colab-accounts-skeleton span { display: block; height: 52px; border-radius: var(--radius-sm); }
-.colab-accounts-note { margin: 0; }
+.colab-accounts {
+  flex: 1 0 100%; min-width: 0; display: grid; gap: 0;
+  margin: 8px -14px -9px; padding: 0;
+  border-top: 1px solid var(--stroke-soft);
+  background: color-mix(in srgb, var(--fg) 1.8%, transparent);
+}
+.colab-accounts-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; padding: 9px 14px 8px 31px; }
+.colab-accounts-head > .s-btn { min-width: 78px; justify-content: center; }
+.colab-accounts-list { min-width: 0; border-top: 1px solid var(--stroke-soft); }
+.colab-accounts-list .p-acc { padding-left: 31px; }
+.colab-accounts-list .p-acc-body { padding-left: 59px; }
+.colab-accounts-skeleton { display: grid; gap: 6px; padding: 4px 14px 10px 31px; }
+.colab-accounts-skeleton span { display: block; height: 48px; border-radius: var(--radius-sm); }
+.colab-accounts-note, .colab-accounts > .inline-error { margin: 0; padding: 6px 14px 10px 31px; }
 .managed-provider-info { flex: 1 1 150px; min-width: 0; }
 .managed-provider-info .s-row-title, .managed-provider-info .s-row-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.managed-provider-actions { flex: none; display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.managed-provider-actions { flex: none; display: inline-flex; align-items: center; gap: 12px; margin-left: auto; }
+.managed-provider-toggle-group { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.managed-provider-config-btn { min-width: 78px; justify-content: center; }
+.managed-provider-accounts-btn { display: inline-flex; align-items: center; gap: 3px; }
+.managed-provider-accounts-btn .p-acc-chev { width: 13px; height: 13px; }
 .managed-24h-confirm { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; color: var(--amber); cursor: pointer; }
 .managed-24h-confirm input { margin-top: 2px; }
 .managed-owner-chip.managed-no-owner { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
