@@ -6,7 +6,7 @@ import { ResourceHistory, appendSamples, type ResourceSample } from "./ResourceH
 import { LocalMachine } from "./LocalMachine";
 import { ManagedMachines } from "./ManagedMachines";
 import { SettingsRow } from "./SettingsCard";
-import { listManagedProviders, providerLabel } from "./managedMachineModel";
+import { providerLabel, type ManagedProviderInfo } from "./managedMachineModel";
 import {
   MACHINES,
   MANAGED_FLEET_COLLAPSE_AFTER,
@@ -20,7 +20,7 @@ import {
   parseNodeCapacityDraft,
   type Machine,
 } from "./machines/nodes";
-import { For, Show, createSignal, createMemo, createEffect, untrack, onCleanup, onMount, createResource } from "solid-js";
+import { For, Show, createSignal, createMemo, createEffect, untrack, onCleanup, onMount } from "solid-js";
 import { pollWhileVisible } from "./poll";
 import { cachePeek, cachePeekArray, cachePut } from "./pageCache";
 import * as Ic from "./icons";
@@ -209,10 +209,13 @@ function MachinesPage() {
     isConnected() ? (cachePeekArray<RemoteNodeView>("machines:nodes") ?? null) : null,
   );
   const [fleetGroupOpen, setFleetGroupOpen] = createSignal<Readonly<Record<string, boolean>>>({});
-  // Enabled providers get a group even before their first machine exists.
-  const [managedProviders] = createResource(isConnected, listManagedProviders, { initialValue: [] });
+  // Enabled providers get a group even before their first machine exists; fed from
+  // ManagedMachines' GET /api/managed-machines response so mount never fires /providers twice.
+  const [managedProviders, setManagedProviders] = createSignal<readonly ManagedProviderInfo[]>(
+    isConnected() ? (cachePeekArray<ManagedProviderInfo>(`machines:providers:${getApiUrl()}`) ?? []) : [],
+  );
   // The catalog adds empty provider groups. Local machines and heartbeats render independently.
-  const enabledManagedProviders = createMemo(() => (managedProviders.error ? [] : managedProviders.latest ?? [])
+  const enabledManagedProviders = createMemo(() => managedProviders()
     .filter(p => p.configured && (p.effective_enabled ?? p.enabled)).map(p => p.provider));
   const managedFleetGroups = createMemo(() => groupManagedNodesByProvider(nodes() ?? [], enabledManagedProviders()));
   const destroyedNodes = new Set<string>();
@@ -367,7 +370,7 @@ function MachinesPage() {
           )}
         </For>
       </div>
-      <ManagedMachines nodes={nodes()} onDestroyed={dropNodes} />
+      <ManagedMachines nodes={nodes()} onDestroyed={dropNodes} onProviders={setManagedProviders} />
 
       <AgentSoftware external={staticMachines()} />
       <div class="key-bar">

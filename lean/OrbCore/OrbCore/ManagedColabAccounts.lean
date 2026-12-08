@@ -151,36 +151,50 @@ def staleKeepingTiers (entry : Option (Nat × JVal × Option JVal × Option JVal
 
 /-- Admin-only routes under `/api/managed-machines/providers/colab/accounts`. -/
 def handle? (mc : ManagedComputeStore) (dataRoot method : String) (rest : List String)
-    (body : JVal) (nowSec : UInt64) (cache : ColabAvailabilityCache := colabAvailabilityCache) :
+    (body : JVal) (nowSec : UInt64)
+    (cache : ColabAvailabilityCache := colabAvailabilityCache)
+    (swrHub : ColabPoolSwrHub := globalColabPoolSwrHub)
+    (nowMs : IO Nat := IO.monoMsNow)
+    (transports? : Option (Transport × Transport) := none) :
     IO (Option (Nat × JVal)) := do
   let err (status : Nat) (code : String) : Option (Nat × JVal) := some (status, .obj #[("error", .str code)])
-  let .ok key ← openProviderSecret dataRoot "colab" false true | return err 409 "colab_api_not_configured"
-  let some entry := declaration? "colab" | return err 500 "colab_provider_missing"
-  let (base, origin) := colabApiBases ((← IO.getEnv entry.apiBaseEnv).getD entry.defaultApiBase)
-  let api := httpTransport base key
+  let (api, originApi) ← match transports? with
+    | some pair => pure pair
+    | none =>
+      let .ok key ← openProviderSecret dataRoot "colab" false true | return err 409 "colab_api_not_configured"
+      let some entry := declaration? "colab" | return err 500 "colab_provider_missing"
+      let (base, origin) := colabApiBases ((← IO.getEnv entry.apiBaseEnv).getD entry.defaultApiBase)
+      pure (httpTransport base key, httpTransport origin key)
   let post (path : String) (payload : JVal) : IO (Result JVal) :=
     call api { method := "POST", path, body := some payload, timeoutMs := 30000 }
+  let allSignedInCovered (accounts : JVal) (accelerators : Option JVal) : Bool :=
+    let signedIn := ((accounts.fieldArr? "accounts").getD #[]).filterMap fun a =>
+      if a.fieldBool? "needs_login" == some true then none else a.fieldStr? "email"
+    match accelerators with
+    | some accelBody =>
+      signedIn.all fun e =>
+        ((accelBody.fieldArr? "accounts").getD #[]).any (·.fieldStr? "account" == some e)
+    | none => signedIn.isEmpty
   let listing : IO (Option (Nat × JVal)) := do
+    match ← readColabSnapshotSwr swrHub cache api (freshTtlMs := 60000) (nowMs := nowMs) with
+    | .error e => return err (if e.status == 401 then 502 else 503) "colab_api_unavailable"
+    | .ok (accounts, _, accelerators) =>
+      if !allSignedInCovered accounts accelerators then
+        discard <| ensureColabRefreshTask swrHub cache api nowMs
+      return some (200, accountsView accounts accelerators (← loadUsage mc (nowSec - 30 * 86400)))
+  let listingAfterMutation : IO (Option (Nat × JVal)) := do
+    invalidateColabSwrGeneration swrHub
+    cache.modify staleKeepingTiers
     match ← call api { method := "GET", path := "/accounts" } with
     | .error e => return err (if e.status == 401 then 502 else 503) "colab_api_unavailable"
     | .ok accounts =>
       let cachedEntry ← cache.get
-      let now ← IO.monoMsNow
+      let cachedNotebooks := cachedEntry.bind (·.2.2.1)
       let cachedAccels := cachedEntry.bind (·.2.2.2)
-      let signedIn := ((accounts.fieldArr? "accounts").getD #[]).filterMap fun a =>
-        if a.fieldBool? "needs_login" == some true then none else a.fieldStr? "email"
-      let covered := match cachedEntry, cachedAccels with
-        | some (stamp, _, _, _), some accelBody =>
-          now < stamp + 60000 && signedIn.all fun e =>
-            ((accelBody.fieldArr? "accounts").getD #[]).any (·.fieldStr? "account" == some e)
-        | _, _ => false
-      let accelerators ← if covered || signedIn.isEmpty then pure cachedAccels
-        else match ← call api { method := "GET", path := "/accelerators", timeoutMs := 25000 } with
-          | .ok fresh =>
-            cache.set (some (now, accounts, cachedEntry.bind (·.2.2.1), some fresh))
-            pure (some fresh)
-          | .error _ => pure cachedAccels
-      return some (200, accountsView accounts accelerators (← loadUsage mc (nowSec - 30 * 86400)))
+      let stamp ← if allSignedInCovered accounts cachedAccels then nowMs else pure 0
+      cache.set (some (stamp, accounts, cachedNotebooks, cachedAccels))
+      discard <| ensureColabRefreshTask swrHub cache api nowMs
+      return some (200, accountsView accounts cachedAccels (← loadUsage mc (nowSec - 30 * 86400)))
   let emailArg := ((body.fieldStr? "email").getD "").trimAscii.toString
   match method, rest with
   | "GET", [] => listing
@@ -196,11 +210,10 @@ def handle? (mc : ManagedComputeStore) (dataRoot method : String) (rest : List S
     let some (code, state) := callbackParams? ((body.fieldStr? "url").getD "")
       | return err 400 "colab_callback_url_invalid"
     -- The callback answers in plain text, so a 200 arrives as a JSON parse error.
-    match ← httpTransport origin key { method := "GET", path := s!"/auth/callback?code={code}&state={state}", timeoutMs := 30000 } with
+    match ← originApi { method := "GET", path := s!"/auth/callback?code={code}&state={state}", timeoutMs := 30000 } with
     | .ok (status, _) => if status ≥ 300 then return err 400 "colab_login_rejected"
     | .error e => if e.status != 200 then return err (if e.status == 0 then 503 else 400) "colab_login_rejected"
-    cache.modify staleKeepingTiers
-    listing
+    listingAfterMutation
   | "POST", [action] =>
     if emailArg.isEmpty && action != "order" then return err 400 "email_required"
     let payload? : Except String JVal ← match action with
@@ -224,8 +237,7 @@ def handle? (mc : ManagedComputeStore) (dataRoot method : String) (rest : List S
       return err (if e.status == 404 then 501 else 503)
         (if e.status == 404 then "colab_api_update_required" else "colab_api_unavailable")
     | .ok _ =>
-      cache.modify staleKeepingTiers
-      listing
+      listingAfterMutation
   | _, _ => return err 404 "not_found"
 
 end OrbCore.ManagedColabAccounts

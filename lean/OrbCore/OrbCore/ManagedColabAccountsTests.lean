@@ -58,4 +58,73 @@ def run : IO Unit := do
     staleKeepingTiers none == none)
     "a pool change forces a fresh availability read but keeps the tiers it listed"
 
+  -- SWR + singleflight contract: concurrent cold reads share 1 fetch; warm (<60s) and stale (>60s)
+  -- reads return last-known availability & CCU quota immediately (<15 ms) while refreshing once in background.
+  let clock ← IO.mkRef (1000 : Nat)
+  let swrCache ← IO.mkRef none
+  let swrHub ← OrbCore.ManagedProvider.newColabPoolSwrHub
+  let accelHits ← IO.mkRef (0 : Nat)
+  let ccuVal ← IO.mkRef (2500000 : Nat)
+  let slowMs ← IO.mkRef (0 : UInt32)
+  let mockApi : OrbCore.ManagedProvider.Transport := fun req => do
+    let d ← slowMs.get
+    if d > 0 then IO.sleep d
+    if req.method == "GET" && req.path == "/accounts" then
+      return .ok (200, .obj #[("accounts", .arr #[
+        .obj #[("email", .str "a@x"), ("usable", .bool true), ("needs_login", .bool false), ("disabled", .bool false)]])])
+    if req.method == "GET" && req.path == "/notebooks" then
+      return .ok (200, .obj #[("notebooks", .arr #[])])
+    if req.method == "GET" && req.path == "/accelerators" then
+      accelHits.modify (· + 1)
+      let bal ← ccuVal.get
+      return .ok (200, .obj #[("accounts", .arr #[
+        .obj #[("account", .str "a@x"), ("tier", .str "SUBSCRIPTION_TIER_PRO_PLUS"),
+          ("ccu", .obj #[("ccu_milli", .nat bal), ("burn_milli_per_hour", .nat 0),
+            ("eligible_gpus", .arr #[.str "H100", .str "T4"]), ("eligible_tpus", .arr #[])]),
+          ("available", .arr #[.obj #[("accelerator", .str "H100"), ("eligible", .bool true)]])]])])
+    return .ok (404, .obj #[("error", .str "not_found")])
+  slowMs.set 40
+  let coldTasks ← (Array.range 6).mapM fun _ => IO.asTask (prio := .dedicated) do
+    OrbCore.ManagedProvider.readColabSnapshotSwr swrHub swrCache mockApi 60000 clock.get
+  for t in coldTasks do
+    let .ok (.ok (_, _, some x)) ← IO.wait t | throw (IO.userError "cold singleflight read failed")
+    check (((x.fieldArr? "accounts").bind (·[0]?) |>.bind (·.field? "ccu") |>.bind (·.fieldNat? "ccu_milli")) == some 2500000)
+      "cold singleflight returns initial CCU balance"
+  check ((← accelHits.get) == 1) "6 concurrent cold reads deduplicate onto 1 upstream /accelerators fetch"
+
+  -- Warm read (<60s): 0 upstream calls and <15 ms even when upstream would sleep 250 ms.
+  slowMs.set 250
+  clock.set 30000
+  let tWarm0 ← IO.monoMsNow
+  let .ok (_, _, some warmX) ← OrbCore.ManagedProvider.readColabSnapshotSwr swrHub swrCache mockApi 60000 clock.get
+    | throw (IO.userError "warm SWR read failed")
+  let warmElapsed := (← IO.monoMsNow) - tWarm0
+  check (warmElapsed < 15 && (← accelHits.get) == 1 &&
+    ((warmX.fieldArr? "accounts").bind (·[0]?) |>.bind (·.field? "ccu") |>.bind (·.fieldNat? "ccu_milli")) == some 2500000)
+    s!"warm SWR read completes in <15 ms ({warmElapsed} ms) with 0 upstream calls"
+
+  -- Stale read (>60s): returns last-known 2500000 immediately (<15 ms) and refreshes to 1900000 once in background.
+  ccuVal.set 1900000
+  slowMs.set 120
+  clock.set 75000
+  let tStale0 ← IO.monoMsNow
+  let staleTasks ← (Array.range 4).mapM fun _ => IO.asTask (prio := .dedicated) do
+    OrbCore.ManagedProvider.readColabSnapshotSwr swrHub swrCache mockApi 60000 clock.get
+  let mut staleVals : Array (Option Nat) := #[]
+  for t in staleTasks do
+    let .ok (.ok (_, _, some sx)) ← IO.wait t | throw (IO.userError "stale SWR read failed")
+    staleVals := staleVals.push ((sx.fieldArr? "accounts").bind (·[0]?) |>.bind (·.field? "ccu") |>.bind (·.fieldNat? "ccu_milli"))
+  let staleElapsed := (← IO.monoMsNow) - tStale0
+  check (staleElapsed < 15 && staleVals.all (· == some 2500000))
+    s!"stale SWR read returns last-known quota in <15 ms ({staleElapsed} ms) without blocking on 120 ms upstream"
+  -- Wait for the single background refresh task to finish and verify deduplication + updated value.
+  let bgTask ← OrbCore.ManagedProvider.ensureColabRefreshTask swrHub swrCache mockApi clock.get
+  discard <| IO.wait bgTask
+  clock.set 76000
+  let .ok (_, _, some refreshedX) ← OrbCore.ManagedProvider.readColabSnapshotSwr swrHub swrCache mockApi 60000 clock.get
+    | throw (IO.userError "post-refresh SWR read failed")
+  check ((← accelHits.get) == 2 &&
+    ((refreshedX.fieldArr? "accounts").bind (·[0]?) |>.bind (·.field? "ccu") |>.bind (·.fieldNat? "ccu_milli")) == some 1900000)
+    "concurrent stale reads trigger 1 deduplicated background refresh and update cached quota"
+
 end OrbCore.ManagedColabAccountsTests

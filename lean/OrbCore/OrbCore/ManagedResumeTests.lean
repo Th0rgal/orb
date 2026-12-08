@@ -67,6 +67,74 @@ private def runInventoryTests (root : String) : IO Unit := do
           (match offOutcome with | .error e => e == "managed_provider_extend_unsupported" | .ok _ => false) &&
           leanciSupports catOn == some true && onOutcome.isOk && (← leanciExtCalls.get) == 1)
           "lean.ci catalog and extend lifecycle follow provider.supportsExtend"
+        -- `ManagedProviderCatalogCache` SWR + singleflight contract across `loadManagedProviderCatalog`
+        -- and `ManagedColabAccounts.handle?` (<15 ms warm/stale reads + deduplicated background refresh).
+        let catClock ← IO.mkRef (1000 : Nat)
+        let catColabCache ← IO.mkRef none
+        let catColabHub ← OrbCore.ManagedProvider.newColabPoolSwrHub
+        let colabAccelCalls ← IO.mkRef (0 : Nat)
+        let colabDelayMs ← IO.mkRef (30 : UInt32)
+        let colabAvailTier ← IO.mkRef "SUBSCRIPTION_TIER_PRO_PLUS"
+        let mockColabTr : OrbCore.ManagedProvider.Transport := fun req => do
+          let d ← colabDelayMs.get
+          if d > 0 then IO.sleep d
+          if req.method == "GET" && req.path == "/accounts" then
+            return .ok (200, .obj #[("accounts", .arr #[
+              .obj #[("email", .str "p@x"), ("usable", .bool true), ("needs_login", .bool false), ("disabled", .bool false)]])])
+          if req.method == "GET" && req.path == "/notebooks" then
+            return .ok (200, .obj #[("notebooks", .arr #[])])
+          if req.method == "GET" && req.path == "/accelerators" then
+            colabAccelCalls.modify (· + 1)
+            let tier ← colabAvailTier.get
+            let avail := if tier == "SUBSCRIPTION_TIER_FREE" then
+                #[.obj #[("accelerator", .str "T4"), ("eligible", .bool true)]]
+              else
+                #[.obj #[("accelerator", .str "A100"), ("eligible", .bool true)],
+                  .obj #[("accelerator", .str "T4"), ("eligible", .bool true)]]
+            return .ok (200, .obj #[("accounts", .arr #[
+              .obj #[("account", .str "p@x"), ("tier", .str tier), ("available", .arr avail)]])])
+          return .ok (404, .obj #[("error", .str "not_found")])
+        let catCache ← OrbCore.RemoteFleetAndRelay.newManagedProviderCatalogCache 60000 catClock.get
+          catColabHub catColabCache (some fun name => if name == "colab" then some mockColabTr else none)
+        let coldCatTasks ← (Array.range 4).mapM fun _ => IO.asTask (prio := .dedicated) do
+          OrbCore.RemoteFleetAndRelay.loadManagedProviderCatalog mc core.rootDir fleet true #[] none catCache
+        for t in coldCatTasks do
+          let .ok (.ok catJv) ← IO.wait t | throw (IO.userError "cold catalog SWR load failed")
+          let colabRow := ((catJv.asArr?).getD #[]).find? (·.fieldStr? "provider" == some "colab")
+          check ((colabRow.bind (·.field? "availability") |>.bind (·.fieldStr? "status")) == some "available")
+            "cold catalog singleflight observes colab availability"
+        check ((← colabAccelCalls.get) == 1) "concurrent cold catalog loads share 1 colab probe"
+        -- Warm `/colab/accounts` shares the already-warmed `catColabCache` (<15 ms, 0 extra calls).
+        colabDelayMs.set 150
+        catClock.set 15000
+        let tAcc0 ← IO.monoMsNow
+        let some (200, acctBody) ← OrbCore.ManagedColabAccounts.handle? mc core.rootDir "GET" [] (.obj #[]) now
+          catColabCache catColabHub catClock.get (some (mockColabTr, mockColabTr))
+          | throw (IO.userError "warm colab accounts SWR failed")
+        let accElapsed := (← IO.monoMsNow) - tAcc0
+        check (accElapsed < 15 && (← colabAccelCalls.get) == 1 &&
+          (((acctBody.fieldArr? "accounts").bind (·[0]?)).bind (·.fieldStr? "tier")) == some "SUBSCRIPTION_TIER_PRO_PLUS")
+          s!"warm /colab/accounts shares catalog cache in <15 ms ({accElapsed} ms)"
+        -- Stale (>60s) `loadManagedProviderCatalog` returns last-known `available` in <15 ms and refreshes in background.
+        colabAvailTier.set "SUBSCRIPTION_TIER_FREE"
+        catClock.set 80000
+        let tCatStale0 ← IO.monoMsNow
+        let .ok staleCat ← OrbCore.RemoteFleetAndRelay.loadManagedProviderCatalog mc core.rootDir fleet true #[] none catCache
+          | throw (IO.userError "stale catalog SWR load failed")
+        let catStaleElapsed := (← IO.monoMsNow) - tCatStale0
+        let staleColabStatus := ((staleCat.asArr?).getD #[]).find? (·.fieldStr? "provider" == some "colab")
+          |>.bind (·.field? "availability") |>.bind (·.fieldStr? "status")
+        check (catStaleElapsed < 15 && staleColabStatus == some "available")
+          s!"stale catalog SWR returns last-known availability in <15 ms ({catStaleElapsed} ms)"
+        -- Wait for background refresh to complete and verify degraded (only T4 eligible) is now cached.
+        IO.sleep 450
+        catClock.set 81000
+        let .ok postRefreshCat ← OrbCore.RemoteFleetAndRelay.loadManagedProviderCatalog mc core.rootDir fleet true #[] none catCache
+          | throw (IO.userError "post-refresh catalog SWR load failed")
+        let refreshedStatus := ((postRefreshCat.asArr?).getD #[]).find? (·.fieldStr? "provider" == some "colab")
+          |>.bind (·.field? "availability") |>.bind (·.fieldStr? "status")
+        check (refreshedStatus == some "degraded" && (← colabAccelCalls.get) == 2)
+          "background catalog SWR refresh updates cached availability without duplicate upstream probes"
     let .ok _ ← provisionManagedMachine mc fleet {
       id := "orphan-reservation", sandboxName := "orb-managed-orphan-reservation", ttlMinutes := 60,
       spentCents := 1, deletableAtSec := 0

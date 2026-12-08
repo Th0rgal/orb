@@ -9,6 +9,7 @@
   so files elsewhere are written through `exec`.
   No snapshots, no stop/resume, and no provider-side lease: Core enforces the TTL.
 -/
+import Std.Sync.Mutex
 import OrbCore.ManagedProvider
 import OrbBin.PosixExt
 
@@ -192,6 +193,123 @@ abbrev ColabAvailabilityCache := IO.Ref (Option (Nat × JVal × Option JVal × O
 
 initialize colabAvailabilityCache : ColabAvailabilityCache ← IO.mkRef none
 
+/-- Fetch `/accounts` and, in parallel, `/notebooks` + `/accelerators` from `colab-api`,
+    updating `cache`. Retains prior `accelerators` when `/accelerators` fails transiently
+    so last-known tiers and CCU quota are never erased by a blip. -/
+def fetchColabSnapshot (api : Transport) (cache : ColabAvailabilityCache)
+    (nowMs : IO Nat := IO.monoMsNow) : IO (Result (JVal × Option JVal × Option JVal)) := do
+  let prevAccels := (← cache.get).bind (·.2.2.2)
+  match ← call api { method := "GET", path := "/accounts" } with
+  | .error e => return .error e
+  | .ok accounts =>
+    let items := (accounts.fieldArr? "accounts").getD #[]
+    let anyUsable := items.any (·.fieldBool? "usable" == some true)
+    let nbTask ← IO.asTask (call api { method := "GET", path := "/notebooks" })
+    let accelTask? ← if anyUsable then
+        some <$> IO.asTask (call api { method := "GET", path := "/accelerators", timeoutMs := 60000 })
+      else pure none
+    let notebooks := (← IO.ofExcept nbTask.get).toOption
+    let accelerators ← match accelTask? with
+      | none => pure prevAccels
+      | some t =>
+        match ← IO.ofExcept t.get with
+        | .ok fresh => pure (some fresh)
+        | .error _ => pure prevAccels
+    let stamp ← nowMs
+    cache.set (some (stamp, accounts, notebooks, accelerators))
+    return .ok (accounts, notebooks, accelerators)
+
+structure ColabPoolSwrState where
+  generation : Nat := 0
+  inFlight?  : Option (Nat × Task (Except IO.Error (Result (JVal × Option JVal × Option JVal)))) := none
+  deriving Inhabited
+
+/-- Singleflight SWR coordinator for `ColabAvailabilityCache` (`PROV06` pattern). -/
+structure ColabPoolSwrHub where
+  mu : Std.Mutex ColabPoolSwrState
+  deriving Nonempty
+
+def newColabPoolSwrHub : IO ColabPoolSwrHub := do
+  return { mu := ← Std.Mutex.new {} }
+
+initialize globalColabPoolSwrHub : ColabPoolSwrHub ← newColabPoolSwrHub
+
+/-- Bump generation so any pre-mutation background probe cannot overwrite newer pool state. -/
+def invalidateColabSwrGeneration (hub : ColabPoolSwrHub) : IO Unit :=
+  hub.mu.atomically do
+    modify fun st => { st with generation := st.generation + 1, inFlight? := none }
+
+/-- Join an existing in-flight Colab refresh at the current generation, or start one dedicated task. -/
+def ensureColabRefreshTask (hub : ColabPoolSwrHub) (cache : ColabAvailabilityCache)
+    (api : Transport) (nowMs : IO Nat := IO.monoMsNow) :
+    IO (Task (Except IO.Error (Result (JVal × Option JVal × Option JVal)))) :=
+  hub.mu.atomically do
+    let st ← get
+    let gen := st.generation
+    if let some (runningGen, existing) := st.inFlight? then
+      if runningGen == gen then
+        return existing
+    let prevEntry ← cache.get
+    let task ← IO.asTask (prio := .dedicated) do
+      let res ← do
+        match ← call api { method := "GET", path := "/accounts" } with
+        | .error e => pure (.error e)
+        | .ok accounts =>
+          let items := (accounts.fieldArr? "accounts").getD #[]
+          let anyUsable := items.any (·.fieldBool? "usable" == some true)
+          let nbTask ← IO.asTask (call api { method := "GET", path := "/notebooks" })
+          let accelTask? ← if anyUsable then
+              some <$> IO.asTask (call api { method := "GET", path := "/accelerators", timeoutMs := 60000 })
+            else pure none
+          let notebooks := (← IO.ofExcept nbTask.get).toOption
+          let prevAccels := prevEntry.bind (·.2.2.2)
+          let accelerators ← match accelTask? with
+            | none => pure prevAccels
+            | some t =>
+              match ← IO.ofExcept t.get with
+              | .ok fresh => pure (some fresh)
+              | .error _ => pure prevAccels
+          pure (.ok (accounts, notebooks, accelerators))
+      let stamp := max 1 (← nowMs)
+      hub.mu.atomically do
+        let cur ← get
+        let nextInFlight := match cur.inFlight? with
+          | some (g, _) => if g == gen then none else cur.inFlight?
+          | none => none
+        set { cur with inFlight? := nextInFlight }
+        if cur.generation == gen then
+          if let .ok (accounts, notebooks, accelerators) := res then
+            cache.set (some (stamp, accounts, notebooks, accelerators))
+      return res
+    set { st with inFlight? := some (gen, task) }
+    return task
+
+/-- Return last-known Colab `(accounts, notebooks, accelerators)` immediately when warm,
+    refreshing stale (`≥ freshTtlMs` or stamp `0`) or incomplete entries via deduplicated
+    background `IO.asTask`. Cold misses join the singleflight refresh task. -/
+def readColabSnapshotSwr (hub : ColabPoolSwrHub) (cache : ColabAvailabilityCache)
+    (api : Transport) (freshTtlMs : Nat := 60000) (nowMs : IO Nat := IO.monoMsNow) :
+    IO (Result (JVal × Option JVal × Option JVal)) := do
+  let now ← nowMs
+  match ← cache.get with
+  | some (stamp, accounts, notebooks, accelerators) =>
+    if accounts != .null then
+      let usableMissingAccels :=
+        accelerators.isNone &&
+        ((accounts.fieldArr? "accounts").getD #[]).any (·.fieldBool? "usable" == some true)
+      if stamp == 0 || now ≥ stamp + freshTtlMs || usableMissingAccels then
+        discard <| ensureColabRefreshTask hub cache api nowMs
+      return .ok (accounts, notebooks, accelerators)
+    let task ← ensureColabRefreshTask hub cache api nowMs
+    match ← IO.wait task with
+    | .ok res => return res
+    | .error _ => return .error { status := 503, code := "colab_api_unavailable" }
+  | none =>
+    let task ← ensureColabRefreshTask hub cache api nowMs
+    match ← IO.wait task with
+    | .ok res => return res
+    | .error _ => return .error { status := 503, code := "colab_api_unavailable" }
+
 private def unsupportedColab {α : Type} : IO (Result α) :=
   pure (.error { code := "provider_operation_unsupported" })
 
@@ -256,16 +374,9 @@ def colab (api : Transport)
         | some (stamp, a, n, x) => if now < stamp + 30000 then pure (a, n, x) else pure (JVal.null, none, none)
         | none => pure (JVal.null, none, none)
       if accounts != .null then return .ok (colabAvailabilityOf spec accounts notebooks accelerators)
-      match ← call api { method := "GET", path := "/accounts" } with
+      match ← fetchColabSnapshot api cache nowMs with
       | .error e => return .error e
-      | .ok accounts =>
-        let notebooks := (← call api { method := "GET", path := "/notebooks" }).toOption
-        -- Eligibility is only meaningful, and only answered, for usable accounts.
-        let anyUsable := ((accounts.fieldArr? "accounts").getD #[]).any (·.fieldBool? "usable" == some true)
-        let accelerators ← if anyUsable
-          then pure (← call api { method := "GET", path := "/accelerators", timeoutMs := 60000 }).toOption
-          else pure none
-        cache.set (some (now, accounts, notebooks, accelerators))
+      | .ok (accounts, notebooks, accelerators) =>
         return .ok (colabAvailabilityOf spec accounts notebooks accelerators)
     spawn := fun spec => do
       if spec.idempotencyKey.isEmpty then return .error { code := "provider_idempotency_key_required" }

@@ -448,7 +448,11 @@ function NewManagedMachine(p: { data: ManagedMachinesResponse; onClose: () => vo
 
 /** Managed cloud section of the Machines page. Renders nothing when the
  * backend lacks the endpoint or has the feature disabled. */
-export function ManagedMachines(p: { nodes?: readonly RemoteNodeView[] | null; onDestroyed?: (nodeIds: string[]) => void } = {}) {
+export function ManagedMachines(p: {
+  nodes?: readonly RemoteNodeView[] | null;
+  onDestroyed?: (nodeIds: string[]) => void;
+  onProviders?: (providers: readonly ManagedProviderInfo[]) => void;
+} = {}) {
   const managedCacheKey = () => `machines:managed:${getApiUrl()}`;
   const [data, setData] = createSignal<ManagedMachinesResponse | null | undefined>(
     isConnected() ? cachePeek<ManagedMachinesResponse>(managedCacheKey()) : undefined,
@@ -475,16 +479,30 @@ export function ManagedMachines(p: { nodes?: readonly RemoteNodeView[] | null; o
     const id = ++refreshId;
     const current = () => version === connectionVersion() && id === refreshId;
     try {
-      const r = await listManagedMachines();
+      let r = await listManagedMachines();
       if (!current()) return;
+      if (r && r.providers === undefined && r.enabled) {
+        const fallback = await listManagedProviders().catch(() => null);
+        if (!current()) return;
+        if (fallback) r = { ...r, providers: fallback };
+      }
       if (r) {
         cachePut(managedCacheKey(), r);
         if (r.providers?.length) cachePut(`machines:providers:${getApiUrl()}`, r.providers);
+        p.onProviders?.(r.providers ?? []);
+      } else {
+        p.onProviders?.([]);
       }
       setData(r); setFetchedAt(Date.now()); setLoadError(null);
-    } catch (e) { if (current()) setLoadError(managedError(e)); }
+    } catch (e) {
+      if (current()) {
+        if (data() === undefined) p.onProviders?.([]);
+        setLoadError(managedError(e));
+      }
+    }
   };
   onMount(() => {
+    if (data()?.providers) p.onProviders?.(data()!.providers!);
     if (isConnected()) void refresh();
     onCleanup(pollWhileVisible(() => (isConnected() ? refresh() : undefined), 15000, "managed"));
     const onProvidersChanged = () => { if (isConnected()) { setLoadError(null); void refresh(); } };
@@ -583,11 +601,17 @@ export function ManagedMachines(p: { nodes?: readonly RemoteNodeView[] | null; o
       <MachineProvidersCard
         providers={data()!.providers!}
         onUpdated={updated => {
-          setData(d => d && d.providers ? {
-            ...d,
-            enabled: d.enabled || updated.configured,
-            providers: d.providers.map(x => x.provider === updated.provider ? updated : x),
-          } : d);
+          setData(d => {
+            if (!d || !d.providers) return d;
+            const providers = d.providers.map(x => x.provider === updated.provider ? updated : x);
+            cachePut(`machines:providers:${getApiUrl()}`, providers);
+            p.onProviders?.(providers);
+            return {
+              ...d,
+              enabled: d.enabled || updated.configured,
+              providers,
+            };
+          });
           void refresh();
         }}
       />
