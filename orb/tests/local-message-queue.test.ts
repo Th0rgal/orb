@@ -946,3 +946,35 @@ it('keeps Core accounts transport errors queued and retries automatically when C
  expect(mocks.launch).toHaveBeenCalledTimes(2);
  expect(queuedLocalMessages('mission')).toHaveLength(0);
 });
+
+it('normalizes legacy persisted dispatching pre-spawn refusal rows into clean error state on read()', async () => {
+ mocks.active = false;
+ const refusal = 'Core accounts: Every Antigravity account Orb Core can lend is out of quota, waiting for Google verification, or signed out.';
+ const legacyId = await enqueueLocalMessage({ ...request, harness: 'antigravity', bin: 'agy', prompt: 'legacy stuck' }, 'legacy stuck');
+ const uncertainId = await enqueueLocalMessage({ ...request, harness: 'antigravity', bin: 'agy', prompt: 'real uncertain' }, 'real uncertain');
+ const storedRows = mocks.store.get('followups:account:1') as Array<Record<string, unknown>>;
+ Object.assign(storedRows[0]!, {
+  kind: 'dispatching',
+  claimedAt: Date.now() - 60_000,
+  error: `Launch outcome uncertain. Retry will check that the previous run stopped. Error: ${refusal}`,
+ });
+ Object.assign(storedRows[1]!, {
+  kind: 'dispatching',
+  claimedAt: Date.now() - 60_000,
+  error: 'Launch outcome uncertain. Retry will check that the previous run stopped. Error: connection lost',
+ });
+ stop = startLocalQueueWorker();
+ await vi.advanceTimersByTimeAsync(100);
+ const [first, second] = queuedLocalMessages('mission');
+ expect(first).toMatchObject({ id: legacyId, state: 'error', error: refusal });
+ expect(first?.claimedAt).toBeUndefined();
+ expect(second).toMatchObject({
+  id: uncertainId,
+  state: 'dispatching',
+  error: 'Launch outcome uncertain. Retry will check that the previous run stopped. Error: connection lost',
+ });
+ mocks.recover.mockClear();
+ await removeQueuedMessage(legacyId);
+ expect(mocks.recover).not.toHaveBeenCalled();
+ expect(queuedLocalMessages('mission').map(r => r.id)).toEqual([uncertainId]);
+});

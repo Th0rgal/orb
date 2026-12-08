@@ -163,6 +163,13 @@ const BACKGROUND_WAIT_MS=10*60_000;
 const offline=(error:unknown)=>/Load failed|Failed to fetch|NetworkError|network connection was lost|timed out|error sending request/i.test(String(error));
 /** Core was restarting or unreachable: the answer to the launch was lost, not refused. */
 const unreachable=(error:unknown)=>offline(error)||/\b(?:50[234]|52[0-6])\b|Bad Gateway|Service Unavailable|Gateway Time-?out|could not reach Core/i.test(String(error));
+const UNCERTAIN='Launch outcome uncertain. Retry will check that the previous run stopped. ';
+const PRE_SPAWN_REFUSAL_RE=/^(?:Local launch rejected:|Core accounts\b|Your Orb desktop is out of date\b|CLI binary for |This mission is still running locally\b)/;
+const unwrapPreSpawnRefusal=(raw?:string)=>{
+ if(!raw)return null;
+ const clean=(raw.startsWith(UNCERTAIN)?raw.slice(UNCERTAIN.length):raw).replace(/^(?:Error:\s*)+/,'');
+ return PRE_SPAWN_REFUSAL_RE.test(clean)?clean:null;
+};
 const retryable=(row:QueuedLocalMessage)=>row.state==='error'||(row.state==='dispatching'&&!!row.error)||(row.state==='accepted'&&!!row.interrupted);
 function requeue(stored:QueuedLocalMessage,cut:'restart'|'connection'|'background'){
  stored.state='queued';stored.autoResumed=true;stored.cut=cut;stored.resumes=(stored.resumes??0)+1;
@@ -186,10 +193,10 @@ const announce=(key:string,id?:string)=>{
  channel?.postMessage({key,id,tabId,at:Date.now()});
  channel?.close();
 };
+const globalLocks=globalThis as {__orbQueueLocks?:Map<string,Promise<unknown>>;__orbTryLocks?:Set<string>};
 async function locked<T>(key:string,action:()=>Promise<T>):Promise<T>{
  if(!navigator.locks?.request){
-  const locks=(globalThis as {__orbQueueLocks?:Map<string,Promise<unknown>>}).__orbQueueLocks??new Map<string,Promise<unknown>>();
-  (globalThis as {__orbQueueLocks?:Map<string,Promise<unknown>>}).__orbQueueLocks=locks;
+  const locks=globalLocks.__orbQueueLocks??=new Map();
   const previous=locks.get(key)??Promise.resolve();
   let release!:()=>void;
   const gate=new Promise<void>(resolve=>{release=resolve;});
@@ -205,18 +212,26 @@ async function tryLocked(key:string,action:(lock:unknown)=>Promise<void>):Promis
   await navigator.locks.request(key,{ifAvailable:true},action);
   return;
  }
- const locks=(globalThis as {__orbTryLocks?:Set<string>}).__orbTryLocks??new Set<string>();
- (globalThis as {__orbTryLocks?:Set<string>}).__orbTryLocks=locks;
+ const locks=globalLocks.__orbTryLocks??=new Set();
  if(locks.has(key)){await action(null);return;}
  locks.add(key);
  try{await action({name:key});}
  finally{locks.delete(key);}
 }
 const tombKey=(key:string)=>`${key}:tombstones`;
-async function read(key:string){
+async function read(key:string):Promise<QueuedLocalMessage[]>{
  const [rows,tombs]=await Promise.all([readSideThread<(LocalQueueEntry|QueuedLocalMessage)[]>(key),readSideThread<string[]>(tombKey(key))]);
  const dropped=new Set(tombs??[]);
- return (rows??[]).map(fromLocalQueueEntry).filter(row=>!dropped.has(row.id));
+ return (rows??[]).map(fromLocalQueueEntry).filter(row=>!dropped.has(row.id)).map((row):QueuedLocalMessage=>{
+  if(row.state==='dispatching'&&!row.receipt){
+   const clean=unwrapPreSpawnRefusal(row.error);
+   if(clean&&!unreachable(clean)){
+    const {claimedAt:_claimedAt,...rest}=row;
+    return {...rest,state:'error' as const,error:clean};
+   }
+  }
+  return row;
+ });
 }
 async function write(key:string,rows:QueuedLocalMessage[]){
  const normalized=rows.map(toLocalQueueEntry);
@@ -739,9 +754,7 @@ export function startLocalQueueWorker(){
       // running apply to its next follow-up, including a cleared override.
       const model = mission.model_override ?? row.request.model;
       const effort = harnessSupportsEffort(row.request.harness)
-       ? (mission.model_effort !== undefined
-          ? normalizeEffort(mission.model_effort, row.request.harness) ?? undefined
-          : normalizeEffort(row.request.effort, row.request.harness) ?? undefined)
+       ? (normalizeEffort(mission.model_effort !== undefined ? mission.model_effort : row.request.effort, row.request.harness) ?? undefined)
        : row.request.effort;
       return {pending:startLocal({...row.request,model,effort,service_tier:row.request.harness==='codex' ? mission.service_tier ?? (mission.fast_mode ? 'fast' : 'standard') : undefined,prompt:row.autoResumed?resumedPrompt(row.request.prompt,row.cut):row.request.prompt,displayPrompt:row.text,messageId:row.id,sessionId:localBinding(row.mission)?.sessionId,permissionMode:localBinding(row.mission)?.permissionMode ?? row.request.permissionMode})};
      });
@@ -759,12 +772,12 @@ export function startLocalQueueWorker(){
       if(/^Local launch deferred: directory busy/.test(msg)){stored.state='queued';stored.error='Waiting for another local mission to release this directory.';delete stored.claimedAt;return;}
       const launchConflict=classifyConflictError(error);
       if(launchConflict?.retryable||/^Local launch rejected: 409:.*already has non-terminal run/i.test(msg)){stored.state='queued';stored.retryAfter=Date.now()+400;scheduleRetry=stored.retryAfter;delete stored.error;delete stored.claimedAt;return;}
-      const preSpawn=/^(?:Local launch rejected:|Core accounts\b|Your Orb desktop is out of date\b|CLI binary for |This mission is still running locally\b)/.test(msg);
+      const preSpawn=PRE_SPAWN_REFUSAL_RE.test(msg);
       if((stored.state==='queued'||preSpawn)&&unreachable(error)&&!stored.receipt&&(stored.resumes??0)<RESUME_LIMIT){
        stored.state='queued';stored.resumes=(stored.resumes??0)+1;stored.retryAfter=Date.now()+connectionRetryDelayMs(stored.resumes);scheduleRetry=stored.retryAfter;stored.error='Waiting for the connection to come back.';delete stored.claimedAt;return;
       }
       if(stored.state==='queued'||preSpawn){stored.state='error';delete stored.claimedAt;}
-      stored.error=stored.state==='dispatching'?`Launch outcome uncertain. Retry will check that the previous run stopped. ${String(error)}`:(preSpawn?msg:String(error));
+      stored.error=stored.state==='dispatching'?`${UNCERTAIN}${String(error)}`:(preSpawn?msg:String(error));
      });
      if(scheduleRetry)scheduleRetryWake(scheduleRetry);
     }
