@@ -134,14 +134,26 @@ for (const status of [200, 503]) test(`local and remote machines render while th
   await mock(page, { withProviders: true });
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
+  let redundantProvidersCalls = 0;
   await page.route("**/api/managed-machines/providers", async route => {
+    redundantProvidersCalls++;
+    await route.fulfill({ status: 500, json: { error: "redundant_providers_fetch" } });
+  });
+  await page.route("**/api/managed-machines", async route => {
+    if (route.request().method() !== "GET") return route.fallback();
     await pending;
     await route.fulfill({ status, json: status === 200
-      ? { providers: [{ provider: "hetzner", configured: true, enabled: true }] }
+      ? {
+          machines: [],
+          budget: { spent_today_usd: 0, daily_cap_usd: 20, active: 0, max_concurrent: 3, default_ttl_minutes: 60, max_ttl_minutes: 240, default_size: "medium", max_size: "large" },
+          sizes,
+          enabled: true,
+          providers: [{ provider: "hetzner", configured: true, enabled: true, sizes: [] }],
+        }
       : { error: "unavailable" } });
   });
-  const requested = page.waitForRequest("**/api/managed-machines/providers");
-  const replied = page.waitForResponse("**/api/managed-machines/providers");
+  const requested = page.waitForRequest(req => new URL(req.url()).pathname === "/api/managed-machines" && req.method() === "GET");
+  const replied = page.waitForResponse(res => new URL(res.url()).pathname === "/api/managed-machines" && res.request().method() === "GET");
   try {
     await openMachines(page);
     await requested;
@@ -155,6 +167,7 @@ for (const status of [200, 503]) test(`local and remote machines render while th
   await replied;
   await expect(page.getByRole("button", { name: /spark online/i })).toBeVisible();
   await expect(page.locator('.fleet-provider-group[data-provider="hetzner"]')).toHaveCount(status === 200 ? 1 : 0);
+  expect(redundantProvidersCalls).toBe(0);
 });
 
 for (const theme of ["dark", "light"] as const) test.describe(theme, () => {

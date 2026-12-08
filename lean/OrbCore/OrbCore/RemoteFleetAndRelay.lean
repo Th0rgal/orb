@@ -1066,8 +1066,9 @@ def boatApiBaseUrl : IO String := do
   let raw := ((← IO.getEnv "BOAT_API_URL").getD "https://boat.dev/api/v1").trimAscii.toString
   return trimTrailingSlashes raw
 
-/-- Resolve credentials only inside Core; unsupported providers never create fake rows. -/
-def resolveManagedProvider (dataRoot provider : String) : IO (Except String ManagedProvider.Provider) := do
+/-- Resolve credentials and raw HTTP transport only inside Core; unsupported providers never create fake rows. -/
+def resolveManagedProviderTransport (dataRoot provider : String) :
+    IO (Except String (ManagedProvider.Declaration × ManagedProvider.Transport)) := do
   let prov := canonicalizeProvider provider
   let some entry := ManagedProvider.declaration? prov
     | return .error "managed_provider_not_implemented"
@@ -1078,51 +1079,225 @@ def resolveManagedProvider (dataRoot provider : String) : IO (Except String Mana
       | .error _ => pure none
   let some key := key? | return .error (prov ++ "_api_key_not_configured")
   let base := trimTrailingSlashes (((← IO.getEnv entry.apiBaseEnv).getD entry.defaultApiBase).trimAscii.toString)
-  return .ok (entry.create (ManagedProvider.httpTransport base key))
+  return .ok (entry, ManagedProvider.httpTransport base key)
 
-/-- One live catalog projection for REST and MCP. Availability never writes a toggle. -/
+/-- Resolve credentials only inside Core; unsupported providers never create fake rows. -/
+def resolveManagedProvider (dataRoot provider : String) : IO (Except String ManagedProvider.Provider) := do
+  return (← resolveManagedProviderTransport dataRoot provider).map fun (entry, transport) => entry.create transport
+
+/-- Cached availability & observed catalog fields for one `(dataRoot, provider, secretStamp)` (`PROV06` pattern). -/
+structure CachedManagedProviderObservation where
+  dataRoot       : String
+  provider       : String
+  secretStamp    : UInt64 × UInt64
+  fetchedMs      : Nat
+  availability   : JVal
+  observedFields : Array (String × JVal) := #[]
+  deriving Inhabited
+
+structure ManagedProviderCatalogCacheState where
+  entries     : Array CachedManagedProviderObservation := #[]
+  generations : Array (String × Nat) := #[]
+  inFlight    : Array (String × Nat × Task (Except IO.Error CachedManagedProviderObservation)) := #[]
+
+/-- In-memory SWR + singleflight catalog cache (`60s` fresh window, `<15 ms` warm/stale reads,
+    deduplicated background `IO.asTask` refresh modeled on `PROV06` `ProviderRuntimeHub`). -/
+structure ManagedProviderCatalogCache where
+  mu           : Std.Mutex ManagedProviderCatalogCacheState
+  freshTtlMs   : Nat := 60000
+  nowMs        : IO Nat := IO.monoMsNow
+  colabHub     : ManagedProvider.ColabPoolSwrHub := ManagedProvider.globalColabPoolSwrHub
+  colabCache   : ManagedProvider.ColabAvailabilityCache := ManagedProvider.colabAvailabilityCache
+  transportOv? : Option (String → Option ManagedProvider.Transport) := none
+
+def newManagedProviderCatalogCache (freshTtlMs : Nat := 60000) (nowMs : IO Nat := IO.monoMsNow)
+    (colabHub : ManagedProvider.ColabPoolSwrHub := ManagedProvider.globalColabPoolSwrHub)
+    (colabCache : ManagedProvider.ColabAvailabilityCache := ManagedProvider.colabAvailabilityCache)
+    (transportOv? : Option (String → Option ManagedProvider.Transport) := none) :
+    IO ManagedProviderCatalogCache := do
+  return { mu := ← Std.Mutex.new {}, freshTtlMs, nowMs, colabHub, colabCache, transportOv? }
+
+initialize globalManagedProviderCatalogCache : ManagedProviderCatalogCache ←
+  newManagedProviderCatalogCache
+
+private def managedCatalogProbeKey (dataRoot provider : String) (stamp : UInt64 × UInt64) : String :=
+  s!"{dataRoot}\x00{provider}\x00{stamp.1}:{stamp.2}"
+
+private def managedSecretStamp (dataRoot provider : String) : IO (UInt64 × UInt64) := do
+  let p := managedSecretPath dataRoot provider
+  if !(← p.pathExists) then return (0, 0)
+  let iden ← OrbBin.PosixExt.statIdentity p.toString false
+  return (iden.mtime, iden.size)
+
+private def ensureManagedProviderProbeTask (cache : ManagedProviderCatalogCache)
+    (dataRoot name : String) (secretStamp : UInt64 × UInt64) :
+    IO (Task (Except IO.Error CachedManagedProviderObservation)) :=
+  cache.mu.atomically do
+    let st ← get
+    let key := managedCatalogProbeKey dataRoot name secretStamp
+    let gen := ((st.generations.find? (·.1 == key)).map Prod.snd).getD 0
+    if let some (_, _, existing) := st.inFlight.find? (fun (k, g, _) => k == key && g == gen) then
+      return existing
+    let prev? := st.entries.find? fun e =>
+      e.dataRoot == dataRoot && e.provider == name && e.secretStamp == secretStamp
+    let task ← IO.asTask (prio := .dedicated) do
+      let resolved : Except String (ManagedProvider.Declaration × ManagedProvider.Transport) ←
+        match cache.transportOv?.bind (· name), ManagedProvider.declaration? name with
+        | some tr, some decl => pure (.ok (decl, tr))
+        | _, _ => resolveManagedProviderTransport dataRoot name
+      let (availJson, obsFields) ← match resolved with
+        | .error _ =>
+          let fallbackAvail := prev?.map (·.availability) |>.getD
+            (ManagedProvider.availabilityJson { status := .unknown, reason := "provider_unconfigured_or_unimplemented" })
+          pure (fallbackAvail, prev?.map (·.observedFields) |>.getD #[])
+        | .ok (decl, transport) => do
+          let size := (decl.sizes[0]?.map (·.name)).getD "small"
+          let spec : ManagedProvider.SpawnSpec := { name := "", size, ttlSeconds := 300, idempotencyKey := "" }
+          if name == "colab" then
+            let nowBefore ← cache.nowMs
+            let snapRes ← match ← cache.colabCache.get with
+              | some (cStamp, a, n, x) =>
+                if cStamp > 0 && nowBefore < cStamp + cache.freshTtlMs && a != .null then
+                  pure (.ok (a, n, x))
+                else
+                  let t ← ManagedProvider.ensureColabRefreshTask cache.colabHub cache.colabCache transport cache.nowMs
+                  match ← IO.wait t with
+                  | .ok r => pure r
+                  | .error _ => pure (.error { status := 503, code := "colab_api_unavailable" })
+              | none =>
+                let t ← ManagedProvider.ensureColabRefreshTask cache.colabHub cache.colabCache transport cache.nowMs
+                match ← IO.wait t with
+                | .ok r => pure r
+                | .error _ => pure (.error { status := 503, code := "colab_api_unavailable" })
+            match snapRes with
+            | .ok (accounts, notebooks, accelerators) =>
+              pure (ManagedProvider.availabilityJson (ManagedProvider.colabAvailabilityOf spec accounts notebooks accelerators), #[])
+            | .error _ =>
+              let fallbackAvail := prev?.map (·.availability) |>.getD
+                (ManagedProvider.availabilityJson { status := .unknown, reason := "provider_availability_unavailable" })
+              pure (fallbackAvail, #[])
+          else
+            let provider := decl.create transport
+            match ← provider.availability spec with
+            | .ok value =>
+              let fields ← if name == "leanci" then
+                  ManagedProvider.catalogFieldsObserved "leanci" transport
+                else pure #[]
+              pure (ManagedProvider.availabilityJson value, fields)
+            | .error _ =>
+              let fallbackAvail := prev?.map (·.availability) |>.getD
+                (ManagedProvider.availabilityJson { status := .unknown, reason := "provider_availability_unavailable" })
+              pure (fallbackAvail, prev?.map (·.observedFields) |>.getD #[])
+      let doneMs := max 1 (← cache.nowMs)
+      let obs : CachedManagedProviderObservation := {
+        dataRoot, provider := name, secretStamp, fetchedMs := doneMs
+        availability := availJson, observedFields := obsFields
+      }
+      cache.mu.atomically do
+        let cur ← get
+        let cleared := cur.inFlight.filter fun (k, g, _) => !(k == key && g == gen)
+        let curGen := ((cur.generations.find? (·.1 == key)).map Prod.snd).getD 0
+        if curGen == gen then
+          let others := cur.entries.filter fun e => !(e.dataRoot == dataRoot && e.provider == name)
+          set { cur with entries := others.push obs, inFlight := cleared }
+        else
+          set { cur with inFlight := cleared }
+      return obs
+    set { st with inFlight := st.inFlight.push (key, gen, task) }
+    return task
+
+/-- One live catalog projection for REST and MCP. Availability never writes a toggle.
+    Uses `ManagedProviderCatalogCache` (`60s` SWR + singleflight `IO.asTask`) unless an explicit
+    test `override?` provider is supplied. -/
 def loadManagedProviderCatalog (mc : ManagedComputeStore) (dataRoot : String)
     (fleet : ManagedFleetState) (isAdmin : Bool) (prefs : Array (String × Bool))
-    (override? : Option ManagedProvider.Provider := none) : IO (Except String JVal) := do
+    (override? : Option ManagedProvider.Provider := none)
+    (cache : ManagedProviderCatalogCache := globalManagedProviderCatalogCache) :
+    IO (Except String JVal) := do
   let .ok disabled ← ManagedProviderSettings.disabled mc
     | return .error "managed_provider_settings_unavailable"
   let mut configured : Array String := #[]
   for name in knownProviders do
-    if let .ok _ ← openProviderSecret dataRoot name false true then
+    if (cache.transportOv?.bind (· name)).isSome then
       configured := configured.push name
-  -- Probe provider availability concurrently so external cloud HTTP checks do not stack end-to-end.
-  let probeTasks ← knownProviders.mapM fun name => IO.asTask do
-    let resolved : Except String ManagedProvider.Provider ← match override? with
-      | some provider => pure (if provider.name == name then .ok provider else .error "mock_provider_unconfigured")
-      | none => resolveManagedProvider dataRoot name
-    let observed : ManagedProvider.Availability ← match resolved with
-      | .error _ => pure { status := .unknown, reason := "provider_unconfigured_or_unimplemented" }
-      | .ok provider => do
-        let size := ((ManagedProvider.declaration? name).bind (·.sizes[0]?)).map (·.name) |>.getD "small"
-        match ← provider.availability { name := "", size, ttlSeconds := 300, idempotencyKey := "" } with
-        | .ok value => pure value
-        | .error _ => pure { status := .unknown, reason := "provider_availability_unavailable" }
-    return (name, ManagedProvider.availabilityJson observed)
-  let observations := probeTasks.map fun t => match t.get with
-    | .ok pair => pair
-    | .error _ => ("", ManagedProvider.availabilityJson { status := .unknown, reason := "provider_availability_unavailable" })
-  match OrbBin.Json.parse (renderManagedProvidersJson fleet isAdmin prefs configured disabled observations) with
-  | .ok value =>
-    -- Clients read the instance default here instead of assuming one provider.
-    let instanceDefault ← defaultManagedProvider
-    let value := match value with
-      | .arr items => JVal.arr (items.map fun item =>
-          item.setField "is_default" (.bool (item.fieldStr? "provider" == some instanceDefault)))
-      | other => other
-    if let some provider := override? then
-      let supports ← provider.supportsExtend
+    else if let .ok _ ← openProviderSecret dataRoot name false true then
+      configured := configured.push name
+  if let some overrideProv := override? then
+    let probeTasks ← knownProviders.mapM fun name => IO.asTask do
+      let resolved : Except String ManagedProvider.Provider :=
+        if overrideProv.name == name then .ok overrideProv else .error "mock_provider_unconfigured"
+      let observed : ManagedProvider.Availability ← match resolved with
+        | .error _ => pure { status := .unknown, reason := "provider_unconfigured_or_unimplemented" }
+        | .ok provider => do
+          let size := ((ManagedProvider.declaration? name).bind (·.sizes[0]?)).map (·.name) |>.getD "small"
+          match ← provider.availability { name := "", size, ttlSeconds := 300, idempotencyKey := "" } with
+          | .ok value => pure value
+          | .error _ => pure { status := .unknown, reason := "provider_availability_unavailable" }
+      return (name, ManagedProvider.availabilityJson observed)
+    let observations := probeTasks.map fun t => match t.get with
+      | .ok pair => pair
+      | .error _ => ("", ManagedProvider.availabilityJson { status := .unknown, reason := "provider_availability_unavailable" })
+    match OrbBin.Json.parse (renderManagedProvidersJson fleet isAdmin prefs configured disabled observations) with
+    | .ok value =>
+      let instanceDefault ← defaultManagedProvider
+      let value := match value with
+        | .arr items => JVal.arr (items.map fun item =>
+            item.setField "is_default" (.bool (item.fieldStr? "provider" == some instanceDefault)))
+        | other => other
+      let supports ← overrideProv.supportsExtend
       return .ok <| match value with
         | .arr items => JVal.arr (items.map fun item =>
-            if item.fieldStr? "provider" == some provider.name then
+            if item.fieldStr? "provider" == some overrideProv.name then
               item.setField "supports_extend" (.bool supports)
             else item)
         | other => other
-    return .ok (← observeManagedProviderCatalog dataRoot value)
+    | .error _ => return .error "managed_provider_catalog_invalid"
+  let now ← cache.nowMs
+  let unconfiguredJson :=
+    ManagedProvider.availabilityJson { status := .unknown, reason := "provider_unconfigured_or_unimplemented" }
+  let unavailableJson :=
+    ManagedProvider.availabilityJson { status := .unknown, reason := "provider_availability_unavailable" }
+  let mut readyObs : Array (String × JVal × Array (String × JVal)) := #[]
+  let mut coldTasks : Array (String × Task (Except IO.Error CachedManagedProviderObservation)) := #[]
+  for name in knownProviders do
+    let resolvable ←
+      if configured.contains name then pure true
+      else if name == "boat" then (·.isSome) <$> getBoatApiKey? dataRoot dataRoot
+      else pure false
+    if !resolvable then
+      readyObs := readyObs.push (name, unconfiguredJson, #[])
+    else
+      let stamp ← managedSecretStamp dataRoot name
+      let cached? ← cache.mu.atomically do
+        return (← get).entries.find? fun e =>
+          e.dataRoot == dataRoot && e.provider == name && e.secretStamp == stamp
+      match cached? with
+      | some hit =>
+        if hit.fetchedMs == 0 || now ≥ hit.fetchedMs + cache.freshTtlMs then
+          discard <| ensureManagedProviderProbeTask cache dataRoot name stamp
+        readyObs := readyObs.push (name, hit.availability, hit.observedFields)
+      | none =>
+        let t ← ensureManagedProviderProbeTask cache dataRoot name stamp
+        coldTasks := coldTasks.push (name, t)
+  for (name, t) in coldTasks do
+    match ← IO.wait t with
+    | .ok obs => readyObs := readyObs.push (name, obs.availability, obs.observedFields)
+    | .error _ => readyObs := readyObs.push (name, unavailableJson, #[])
+  let observations := knownProviders.map fun name =>
+    match readyObs.find? (fun (n, _, _) => n == name) with
+    | some (_, avail, _) => (name, avail)
+    | none => (name, unavailableJson)
+  match OrbBin.Json.parse (renderManagedProvidersJson fleet isAdmin prefs configured disabled observations) with
+  | .ok value =>
+    let instanceDefault ← defaultManagedProvider
+    let value := match value with
+      | .arr items => JVal.arr (items.map fun item =>
+          let name := (item.fieldStr? "provider").getD ""
+          let withDefault := item.setField "is_default" (.bool (name == instanceDefault))
+          let extra := ((readyObs.find? (fun (n, _, _) => n == name)).map (·.2.2)).getD #[]
+          extra.foldl (fun acc (k, v) => acc.setField k v) withDefault)
+      | other => other
+    return .ok value
   | .error _ => return .error "managed_provider_catalog_invalid"
 
 def resolveManagedSpawnSize (provider : String) (args : JVal)
