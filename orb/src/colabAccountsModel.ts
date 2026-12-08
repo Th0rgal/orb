@@ -88,10 +88,21 @@ const TIERS: Record<string, string> = {
   SUBSCRIPTION_TIER_FREE: "Free",
 };
 
-export function colabTierLabel(tier: string | null | undefined, quota?: ColabAccountQuota | null): string | null {
+export function hasPaidColabAccess(quota?: ColabAccountQuota | null): boolean {
+  if (!quota) return false;
+  if (quota.ccu_milli > 0 || quota.eligible_tpus.length > 0) return true;
+  return quota.eligible_gpus.some(g => {
+    const up = g.toUpperCase();
+    return up !== "T4" && up !== "NONE";
+  });
+}
+
+export function colabTierLabel(tier: string | null | undefined, quota?: ColabAccountQuota | null, usable = false): string | null {
   if (!tier) return null;
-  if ((tier === "SUBSCRIPTION_TIER_FREE" || tier === "SUBSCRIPTION_TIER_NONE") && (quota?.ccu_milli ?? 0) > 0) {
-    return "Pay-As-You-Go";
+  if (tier === "SUBSCRIPTION_TIER_FREE" || tier === "SUBSCRIPTION_TIER_NONE") {
+    if (hasPaidColabAccess(quota)) return "Paid";
+    if (!quota && usable) return null;
+    return "Free";
   }
   return TIERS[tier] ?? null;
 }

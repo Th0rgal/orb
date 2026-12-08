@@ -133,11 +133,23 @@ object OrbColabAccounts {
         else -> "Unavailable"
     }
 
-    fun tierLabel(tier: String?, quota: ColabAccountQuota? = null): String? = when (tier) {
+    fun hasPaidAccess(quota: ColabAccountQuota?): Boolean {
+        if (quota == null) return false
+        if (quota.ccuMilli > 0 || quota.eligibleTpus.isNotEmpty()) return true
+        return quota.eligibleGpus.any {
+            val up = it.uppercase()
+            up != "T4" && up != "NONE"
+        }
+    }
+
+    fun tierLabel(tier: String?, quota: ColabAccountQuota? = null, usable: Boolean = false): String? = when (tier) {
         "SUBSCRIPTION_TIER_PRO_PLUS" -> "Colab Pro+"
         "SUBSCRIPTION_TIER_PRO" -> "Colab Pro"
-        "SUBSCRIPTION_TIER_NONE", "SUBSCRIPTION_TIER_FREE" ->
-            if ((quota?.ccuMilli ?: 0) > 0) "Pay-As-You-Go" else "Free"
+        "SUBSCRIPTION_TIER_NONE", "SUBSCRIPTION_TIER_FREE" -> when {
+            hasPaidAccess(quota) -> "Paid"
+            quota == null && usable -> null
+            else -> "Free"
+        }
         else -> null
     }
 
@@ -305,7 +317,7 @@ internal fun OrbColabAccountsSection(core: OrbCore) {
                 Text(
                     listOfNotNull(
                         if (status == "ready") null else OrbColabAccounts.statusLabel(a),
-                        OrbColabAccounts.tierLabel(a.tier, a.quota),
+                        OrbColabAccounts.tierLabel(a.tier, a.quota, a.usable && !a.needsLogin && !a.disabled),
                         OrbColabAccounts.usageLine(a),
                     ).joinToString(" · "),
                     color = when (status) {

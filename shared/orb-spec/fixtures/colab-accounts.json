@@ -15,7 +15,7 @@
   },
   "expected": [
     { "email": "pro@example.com", "status": "ready", "status_label": "Ready", "tier_label": "Colab Pro+", "usage_line": "3 runtimes · 1 live · ≈$0.40 in 30 days", "used_pct": 0, "quota_summary": "2,500 CCU left · ≈465 h TPU" },
-    { "email": "payg@example.com", "status": "ready", "status_label": "Ready", "tier_label": "Pay-As-You-Go", "usage_line": "13 runtimes · ≈$6.62 in 30 days", "used_pct": 33, "quota_summary": "66.8 / 100 CCU left · ≈12 h TPU" },
+    { "email": "payg@example.com", "status": "ready", "status_label": "Ready", "tier_label": "Paid", "usage_line": "13 runtimes · ≈$6.62 in 30 days", "used_pct": 33, "quota_summary": "66.8 / 100 CCU left · ≈12 h TPU" },
     { "email": "empty@example.com", "status": "exhausted", "status_label": "Out of compute units", "tier_label": "Free", "usage_line": "2 runtimes · ≈$0.50 in 30 days", "used_pct": 100, "quota_summary": "0 CCU left · Free T4/CPU only" },
     { "email": "busy@example.com", "status": "cooldown", "status_label": "Cooling down · 2 h 5 min", "tier_label": "Colab Pro", "usage_line": "1 runtime · ≈$0.10 in 30 days", "used_pct": null, "quota_summary": null },
     { "email": "free@example.com", "status": "needs_login", "status_label": "Sign in again", "tier_label": "Free", "usage_line": "No runtimes in 30 days", "used_pct": null, "quota_summary": null },

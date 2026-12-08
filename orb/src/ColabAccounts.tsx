@@ -7,6 +7,8 @@ import { For, Show, createMemo, createSignal, onMount } from "solid-js";
 import { AccountRowFrame, EmailLabel, OAuthLoginDialog, RankBadge, RankControls, rankMenuItems, type AccountRank, type OAuthLoginDriver } from "./AccountRows";
 import { ConfirmDialog } from "./Dialog";
 import { ErrorToast } from "./toast";
+import { getApiUrl } from "./api";
+import { cachePeek, cachePut } from "./pageCache";
 import { ProviderLogo } from "./ProviderLogo";
 import { ProviderUsageChip, ProviderUsageMeter } from "./ProviderUsageMeter";
 import { managedError } from "./managedMachineModel";
@@ -44,7 +46,8 @@ const STATUS_CLASS: Record<string, string> = {
 };
 
 export function ColabAccounts() {
-  const [data, setData] = createSignal<ColabAccountsResponse | null>(null);
+  const cacheKey = () => `machines:colab-accounts:${getApiUrl()}`;
+  const [data, setData] = createSignal<ColabAccountsResponse | null>(cachePeek<ColabAccountsResponse>(cacheKey()) ?? null);
   const [loadError, setLoadError] = createSignal<string | null>(null);
   const [actionError, setActionError] = createSignal<{ message: string; retry?: () => void } | null>(null);
   const [login, setLogin] = createSignal<{ email?: string } | null>(null);
@@ -52,7 +55,8 @@ export function ColabAccounts() {
   const [removeBusy, setRemoveBusy] = createSignal(false);
   const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
 
-  const load = () => listColabAccounts().then(r => { setData(r); setLoadError(null); }, e => setLoadError(managedError(e)));
+  const store = (r: ColabAccountsResponse) => { setData(cachePut(cacheKey(), r)); return r; };
+  const load = () => listColabAccounts().then(r => { store(r); setLoadError(null); }, e => setLoadError(managedError(e)));
   onMount(() => void load());
 
   const accounts = () => data()?.accounts ?? [];
@@ -69,9 +73,9 @@ export function ColabAccounts() {
   const optimistic = (next: ColabAccountsResponse, save: () => Promise<ColabAccountsResponse>, failure: string, retry: () => void) => {
     const previous = data();
     setActionError(null);
-    setData(next);
-    save().then(setData, e => {
-      setData(previous);
+    store(next);
+    save().then(store, e => {
+      if (previous) store(previous); else setData(null);
       setActionError({ message: `${failure}: ${managedError(e)}`, retry });
     });
   };
@@ -99,7 +103,7 @@ export function ColabAccounts() {
   const remove = async () => {
     const a = removing(); if (!a) return;
     setRemoveBusy(true);
-    try { setData(await removeColabAccount(a.email)); setRemoving(null); }
+    try { store(await removeColabAccount(a.email)); setRemoving(null); }
     catch (e) { setActionError({ message: `Could not remove ${a.email}: ${managedError(e)}` }); setRemoving(null); }
     finally { setRemoveBusy(false); }
   };
@@ -116,7 +120,7 @@ export function ColabAccounts() {
 
   const driver = (email?: string): OAuthLoginDriver => ({
     start: () => startColabLogin(email).then(r => ({ id: email ?? "new", url: r.url, instructions: r.instructions })),
-    submit: (_s, url) => finishColabLogin(url).then(r => { setData(r); return { status: "completed" }; }),
+    submit: (_s, url) => finishColabLogin(url).then(r => { store(r); return { status: "completed" }; }),
     describeError: e => ({ message: managedError(e) }),
   });
 
@@ -165,7 +169,7 @@ export function ColabAccounts() {
             return <Show when={acct()}>{acc => {
             const status = () => colabAccountStatus(acc());
             const showStatus = () => status() !== "ready";
-            const tier = () => colabTierLabel(acc().tier, acc().quota);
+            const tier = () => colabTierLabel(acc().tier, acc().quota, acc().usable && !acc().needs_login && !acc().disabled);
             const usedPct = () => colabQuotaUsedPct(acc().quota);
             const quotaText = () => colabQuotaSummary(acc().quota);
             const hwLine = () => colabEligibleHardwareLine(acc().quota);

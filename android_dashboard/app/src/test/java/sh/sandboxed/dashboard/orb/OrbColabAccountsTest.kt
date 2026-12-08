@@ -18,7 +18,7 @@ class OrbColabAccountsTest {
             val a = response.accounts.first { it.email == OrbJSON.str(want, "email") }
             assertEquals(OrbJSON.str(want, "status"), OrbColabAccounts.status(a))
             assertEquals(OrbJSON.str(want, "status_label"), OrbColabAccounts.statusLabel(a))
-            assertEquals(OrbJSON.str(want, "tier_label"), OrbColabAccounts.tierLabel(a.tier, a.quota))
+            assertEquals(OrbJSON.str(want, "tier_label"), OrbColabAccounts.tierLabel(a.tier, a.quota, a.usable && !a.needsLogin && !a.disabled))
             assertEquals(OrbJSON.str(want, "usage_line"), OrbColabAccounts.usageLine(a))
             assertEquals(OrbJSON.int(want, "used_pct"), OrbColabAccounts.quotaUsedPct(a.quota))
             assertEquals(OrbJSON.str(want, "quota_summary"), OrbColabAccounts.quotaSummary(a.quota))

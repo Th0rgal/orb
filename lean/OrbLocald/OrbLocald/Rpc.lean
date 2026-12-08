@@ -5637,6 +5637,7 @@ private def pendingDecisionMode (stRef : IO.Ref LocaldState) (setMode : Bool) (a
     unless ← unchanged do throw "Connection changed during decision mode operation"
     return result
 
+set_option maxHeartbeats 400000 in
 private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
     (pendingIO? : Option PendingRequestIO := none) : IO (Except String JVal) := do
   let st ← stRef.get
@@ -7997,10 +7998,20 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
       let others := s.runGenerations.filter (fun (k, _) => k != targetMissionId)
       (g, { s with runGenerations := others.push (targetMissionId, g) })
 
+    let mut preflightCoreSetup? : Option OrbBin.HarnessProxy.HarnessProxySetup := none
+    if shouldSpawnProcess && !harness.isEmpty && onCoreAccounts && cmd == "local_run_launch" then
+      match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath
+          (((connObj.fieldStr? "client_build").getD "").trimAscii.toString) with
+      | .ok setup => preflightCoreSetup? := some setup
+      | .error e => return .error e
+
     let mut acquiredCoreReceipt := false
     if cmd == "local_run_launch" then
       match ← beginCoreClientRunIfSupported stRef targetMissionId epRaw tokRaw prompt cwd model svcTier? cyber sessionId? with
-      | .error e => return .error e
+      | .error e =>
+        if let some home := preflightCoreSetup?.bind (·.loginHome?) then
+          removeAntigravityLogin home
+        return .error e
       | .ok none => pure ()
       | .ok (some (coreRunId, coreGen, corePrompt)) =>
         acquiredCoreReceipt := true
@@ -8253,8 +8264,12 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
       cbsRef.set cbs
       let mut proxySetup : OrbBin.HarnessProxy.HarnessProxySetup := {}
       if onCoreAccounts then
-        match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath
-            (((connObj.fieldStr? "client_build").getD "").trimAscii.toString) with
+        let setupRes ← match preflightCoreSetup? with
+          | some ready => pure (.ok ready)
+          | none =>
+            prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath
+              (((connObj.fieldStr? "client_build").getD "").trimAscii.toString)
+        match setupRes with
         | .ok setup =>
           proxySetup := setup
           coreAccount? := setup.account?

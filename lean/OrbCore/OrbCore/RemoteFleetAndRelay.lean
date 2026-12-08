@@ -1087,10 +1087,11 @@ def loadManagedProviderCatalog (mc : ManagedComputeStore) (dataRoot : String)
   let .ok disabled ← ManagedProviderSettings.disabled mc
     | return .error "managed_provider_settings_unavailable"
   let mut configured : Array String := #[]
-  let mut observations : Array (String × JVal) := #[]
   for name in knownProviders do
     if let .ok _ ← openProviderSecret dataRoot name false true then
       configured := configured.push name
+  -- Probe provider availability concurrently so external cloud HTTP checks do not stack end-to-end.
+  let probeTasks ← knownProviders.mapM fun name => IO.asTask do
     let resolved : Except String ManagedProvider.Provider ← match override? with
       | some provider => pure (if provider.name == name then .ok provider else .error "mock_provider_unconfigured")
       | none => resolveManagedProvider dataRoot name
@@ -1101,7 +1102,10 @@ def loadManagedProviderCatalog (mc : ManagedComputeStore) (dataRoot : String)
         match ← provider.availability { name := "", size, ttlSeconds := 300, idempotencyKey := "" } with
         | .ok value => pure value
         | .error _ => pure { status := .unknown, reason := "provider_availability_unavailable" }
-    observations := observations.push (name, ManagedProvider.availabilityJson observed)
+    return (name, ManagedProvider.availabilityJson observed)
+  let observations := probeTasks.map fun t => match t.get with
+    | .ok pair => pair
+    | .error _ => ("", ManagedProvider.availabilityJson { status := .unknown, reason := "provider_availability_unavailable" })
   match OrbBin.Json.parse (renderManagedProvidersJson fleet isAdmin prefs configured disabled observations) with
   | .ok value =>
     -- Clients read the instance default here instead of assuming one provider.

@@ -1,5 +1,6 @@
 import { For, Index, Show, Suspense, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
-import { api, connectionVersion, isAdminUser, isConnected, type RemoteNodeView } from "./api";
+import { api, connectionVersion, getApiUrl, isAdminUser, isConnected, type RemoteNodeView } from "./api";
+import { cachePeek, cachePeekArray, cachePut } from "./pageCache";
 import { swallow } from "./log";
 import { PopupMenu, type MenuEntry } from "./Menu";
 import { ConfirmDialog, Dialog, DialogButton, Field } from "./Dialog";
@@ -214,7 +215,10 @@ function ConfigureMachineProviderDialog(p: { provider: ManagedProviderInfo; onCl
 
 /** Per-provider status, optimistic Enable/Disable switch, and credential configuration. */
 export function MachineProvidersCard(p: { providers?: readonly ManagedProviderInfo[]; inSettings?: boolean; onUpdated?: (updated: ManagedProviderInfo) => void } = {}) {
-  const [standalone, setStandalone] = createSignal<ManagedProviderInfo[] | null>(null);
+  const providersCacheKey = () => `machines:providers:${getApiUrl()}`;
+  const [standalone, setStandalone] = createSignal<ManagedProviderInfo[] | null>(
+    p.providers === undefined && isConnected() ? (cachePeekArray<ManagedProviderInfo>(providersCacheKey()) ?? null) : null,
+  );
   const [busyProvider, setBusyProvider] = createSignal<string | null>(null);
   const [err, setErr] = createSignal<{ message: string; retry?: () => void } | null>(null);
   const [editing, setEditing] = createSignal<ManagedProviderInfo | null>(null);
@@ -225,7 +229,7 @@ export function MachineProvidersCard(p: { providers?: readonly ManagedProviderIn
     if (p.providers !== undefined || !isConnected()) return;
     try {
       const list = await listManagedProviders();
-      setStandalone(list);
+      setStandalone(cachePut(providersCacheKey(), list));
     } catch {
       /* keep last good snapshot */
     }
@@ -313,36 +317,43 @@ export function MachineProvidersCard(p: { providers?: readonly ManagedProviderIn
                 <div class="s-row-desc">{providerStatusLine(pr())}</div>
               </div>
               <div class="managed-provider-actions">
-                <span class="s-row-desc">My missions</span>
-                <button
-                  type="button"
-                  class={`toggle ${isProviderPersonallyEnabled(pr()) ? "on" : ""}`}
-                  role="switch"
-                  aria-checked={isProviderPersonallyEnabled(pr())}
-                  aria-label={`Use ${label()} for my missions`}
-                  title="Use for my missions"
-                  disabled={busyProvider() === id || !isProviderGloballyEnabled(pr()) || !pr().configured}
-                  onClick={() => void toggle(pr())}
-                />
-                <Show when={isAdminUser()}>
-                  <span class="s-row-desc">Global</span>
+                <Show when={isAdminUser() && id === "colab" && pr().configured}>
+                  <button type="button" class="s-btn sm quiet managed-provider-accounts-btn" aria-expanded={accountsOpen()} aria-label="Google Colab accounts"
+                    onClick={() => setAccountsOpen(v => !v)}>
+                    <span>Accounts</span>
+                    <span class={`chev p-acc-chev ${accountsOpen() ? "open" : ""}`} aria-hidden="true"><Ic.ChevronRight size={12} /></span>
+                  </button>
+                </Show>
+                <span class="managed-provider-toggle-group">
+                  <span class="s-row-desc">My missions</span>
                   <button
                     type="button"
-                    class={`toggle ${isProviderGloballyEnabled(pr()) ? "on" : ""}`}
+                    class={`toggle ${isProviderPersonallyEnabled(pr()) ? "on" : ""}`}
                     role="switch"
-                    aria-checked={isProviderGloballyEnabled(pr())}
-                    aria-label={`Enable ${label()} globally`}
-                    title="Enable globally"
-                    disabled={busyProvider() === id}
-                    onClick={() => void toggle(pr(), true)}
+                    aria-checked={isProviderPersonallyEnabled(pr())}
+                    aria-label={`Use ${label()} for my missions`}
+                    title="Use for my missions"
+                    disabled={busyProvider() === id || !isProviderGloballyEnabled(pr()) || !pr().configured}
+                    onClick={() => void toggle(pr())}
                   />
-                  <Show when={id === "colab" && pr().configured}>
-                    <button type="button" class="s-btn sm quiet" aria-expanded={accountsOpen()} aria-label="Google Colab accounts"
-                      onClick={() => setAccountsOpen(v => !v)}>Accounts</button>
-                  </Show>
+                </span>
+                <Show when={isAdminUser()}>
+                  <span class="managed-provider-toggle-group">
+                    <span class="s-row-desc">Global</span>
+                    <button
+                      type="button"
+                      class={`toggle ${isProviderGloballyEnabled(pr()) ? "on" : ""}`}
+                      role="switch"
+                      aria-checked={isProviderGloballyEnabled(pr())}
+                      aria-label={`Enable ${label()} globally`}
+                      title="Enable globally"
+                      disabled={busyProvider() === id}
+                      onClick={() => void toggle(pr(), true)}
+                    />
+                  </span>
                   <button
                     type="button"
-                    class="s-btn sm quiet"
+                    class="s-btn sm quiet managed-provider-config-btn"
                     aria-label={`Configure ${label()}`}
                     onClick={() => setEditing(pr())}
                   >
@@ -438,7 +449,10 @@ function NewManagedMachine(p: { data: ManagedMachinesResponse; onClose: () => vo
 /** Managed cloud section of the Machines page. Renders nothing when the
  * backend lacks the endpoint or has the feature disabled. */
 export function ManagedMachines(p: { nodes?: readonly RemoteNodeView[] | null; onDestroyed?: (nodeIds: string[]) => void } = {}) {
-  const [data, setData] = createSignal<ManagedMachinesResponse | null>();
+  const managedCacheKey = () => `machines:managed:${getApiUrl()}`;
+  const [data, setData] = createSignal<ManagedMachinesResponse | null | undefined>(
+    isConnected() ? cachePeek<ManagedMachinesResponse>(managedCacheKey()) : undefined,
+  );
   const [fetchedAt, setFetchedAt] = createSignal(Date.now());
   const [loadError, setLoadError] = createSignal<string | null>(null);
   const [creating, setCreating] = createSignal(false);
@@ -463,6 +477,10 @@ export function ManagedMachines(p: { nodes?: readonly RemoteNodeView[] | null; o
     try {
       const r = await listManagedMachines();
       if (!current()) return;
+      if (r) {
+        cachePut(managedCacheKey(), r);
+        if (r.providers?.length) cachePut(`machines:providers:${getApiUrl()}`, r.providers);
+      }
       setData(r); setFetchedAt(Date.now()); setLoadError(null);
     } catch (e) { if (current()) setLoadError(managedError(e)); }
   };
