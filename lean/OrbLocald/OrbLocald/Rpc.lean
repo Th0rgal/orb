@@ -5637,6 +5637,7 @@ private def pendingDecisionMode (stRef : IO.Ref LocaldState) (setMode : Bool) (a
     unless ← unchanged do throw "Connection changed during decision mode operation"
     return result
 
+set_option maxHeartbeats 400000 in
 private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
     (pendingIO? : Option PendingRequestIO := none) : IO (Except String JVal) := do
   let st ← stRef.get
