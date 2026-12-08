@@ -159,6 +159,9 @@ structure ProviderRuntimeHub where
   usageHttp : UsageHttp := liveUsageHttp
   /-- Optional raw HTTP transport override for Anthropic probes & legacy OAuth renewal tests. -/
   rawUsageHttp? : Option RawUsageHttp := none
+  /-- Optional Cloud Code relay upstream override (`path, headers, body, socksPort?`) for hermetic native gateway tests. -/
+  nativeAntigravityHttp? :
+    Option (String → Array (String × String) → ByteArray → Option UInt16 → IO (Except String OrbNetLeaf.TlsHttp.HttpsResponse)) := none
 
 def newProviderRuntimeHub : IO ProviderRuntimeHub := do
   let mu ← Std.Mutex.new ({} : ProviderHubState)

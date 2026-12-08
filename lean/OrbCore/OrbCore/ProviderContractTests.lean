@@ -1913,6 +1913,55 @@ private def nativeGatewayContract (app : CoreAppState) (owner root : String) (no
     IO.ofExcept (← setUserProviderPref app.store owner account.id false "fixture")
     unless (← call native "streamGenerateContent" body).1 == 403 && (← attempts.get) == 2 do
       throw (IO.userError "An opted-out account still attempted an upstream call")
+    -- Re-enable the account and replay `handleNativeAntigravity` 429 vs 403 pool scoping end-to-end.
+    IO.ofExcept (← setUserProviderPref app.store owner account.id true "fixture")
+    let neonToken ← IO.ofExcept (← mintNativeAntigravityToken app.store mission.id owner job account.id "gemini-4-neon" (now + 60))
+    let quota429 := "{\"error\":{\"code\":429,\"message\":\"Individual quota reached. Your quota resets in 1h.\",\"status\":\"RESOURCE_EXHAUSTED\"}}"
+    let ban403 := "{\"error\":{\"code\":403,\"message\":\"This service has been disabled in this account for violation of Terms of Service.\",\"status\":\"PERMISSION_DENIED\"}}"
+    let upstreamStatus ← IO.mkRef (429 : Nat)
+    let upstreamBody ← IO.mkRef quota429
+    let liveHub ← newProviderRuntimeHub
+    let mockedHub : ProviderRuntimeHub := { liveHub with
+      resolveTransport? := some fun _ _ => pure (.ok (some 41099))
+      nativeAntigravityHttp? := some fun _ _ _ port? => do
+        unless port? == some 41099 do return .error "missing_socks_port"
+        let stCode ← upstreamStatus.get
+        let bStr ← upstreamBody.get
+        return .ok { status := stCode, headers := #[("content-type", "application/json")], body := bStr.toUTF8 } }
+    let relayApp := { app with providerHub? := some mockedHub }
+    let callRelay := fun token rpc reqBody => postJson relayApp token ("/api/native/antigravity/v1internal:" ++ rpc) reqBody now
+    let (sCarbon429, bCarbon429) ← callRelay native "streamGenerateContent"
+      (renderCompact (.obj #[("model", .str "gemini-4-carbon-high")]))
+    unless sCarbon429 == 429 && ((bCarbon429.fieldOrNull "error").fieldStr? "status") == some "RESOURCE_EXHAUSTED" do
+      throw (IO.userError s!"handleNativeAntigravity did not forward upstream 429 untouched ({sCarbon429})")
+    -- Relayed 429 on `gemini-4-carbon` parks only `cli_quota_429:gemini-pro`, leaving `gemini-4-neon` & `claude` usable.
+    let proUsable ← OrbCore.RemoteDispatch.antigravityAccountUsable app.store (some mockedHub) account now "gemini-4-carbon"
+    let argonUsable ← OrbCore.RemoteDispatch.antigravityAccountUsable app.store (some mockedHub) account now "gemini-4-argon"
+    let flashUsable ← OrbCore.RemoteDispatch.antigravityAccountUsable app.store (some mockedHub) account now "gemini-4-neon"
+    let claudeUsable ← OrbCore.RemoteDispatch.antigravityAccountUsable app.store (some mockedHub) account now "claude-sonnet-4-6"
+    unless !proUsable && !argonUsable && flashUsable && claudeUsable do
+      throw (IO.userError s!"handleNativeAntigravity Carbon 429 did not scope to gemini-pro: pro={proUsable} argon={argonUsable} flash={flashUsable} claude={claudeUsable}")
+    let hubWinsAfterCarbon ← mockedHub.mu.atomically do
+      return ((← get).usageEntries.find? (·.providerId == account.id)).bind (·.payload.fieldArr? "antigravity_windows") |>.getD #[]
+    unless hubWinsAfterCarbon.any (fun w => w.fieldStr? "label" == some "cli_quota_429:gemini-pro") &&
+        !hubWinsAfterCarbon.any (fun w => w.fieldStr? "label" == some "cli_quota_429:gemini-flash") &&
+        !hubWinsAfterCarbon.any (fun w => w.fieldStr? "label" == some "cli_quota_429") do
+      throw (IO.userError s!"Expected cli_quota_429:gemini-pro window after Carbon 429, got {renderCompact (.arr hubWinsAfterCarbon)}")
+    -- Relayed 429 on `gemini-4-neon` adds `cli_quota_429:gemini-flash` without parking Claude.
+    let (sNeon429, _) ← callRelay neonToken "streamGenerateContent"
+      (renderCompact (.obj #[("model", .str "gemini-4-neon-medium")]))
+    let flashAfterNeon429 ← OrbCore.RemoteDispatch.antigravityAccountUsable app.store (some mockedHub) account now "gemini-4-neon"
+    let claudeAfterNeon429 ← OrbCore.RemoteDispatch.antigravityAccountUsable app.store (some mockedHub) account now "claude-sonnet-4-6"
+    unless sNeon429 == 429 && !flashAfterNeon429 && claudeAfterNeon429 do
+      throw (IO.userError s!"handleNativeAntigravity Neon 429 did not scope to gemini-flash: flash={flashAfterNeon429} claude={claudeAfterNeon429}")
+    -- Relayed 403 ToS ban parks account-wide (`cli_quota_429`), blocking Claude as well.
+    upstreamStatus.set 403
+    upstreamBody.set ban403
+    let (sBan403, _) ← callRelay neonToken "streamGenerateContent"
+      (renderCompact (.obj #[("model", .str "gemini-4-neon-medium")]))
+    let claudeAfterBan ← OrbCore.RemoteDispatch.antigravityAccountUsable app.store (some mockedHub) account now "claude-sonnet-4-6"
+    unless sBan403 == 403 && !claudeAfterBan do
+      throw (IO.userError s!"handleNativeAntigravity 403 ToS ban did not park account-wide: status={sBan403} claude={claudeAfterBan}")
     discard <| IO.ofExcept (← execParamQuery app.store.missionsDb
       "UPDATE remote_node_jobs SET state='succeeded' WHERE job_id=?1;" #[job])
     unless (← call native "fetchAdminControls" "{}").1 == 401 do
@@ -2093,6 +2142,51 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
       "{\"model\":\"gemini-4-neon\",\"relay_protocol\":3,\"client_build\":\"198d0a08b\"}" now)
     unless lentTo gNeonStillOk a "fixture-local-a" do
       throw (IO.userError "Claude 429 outcome wrongly blocked Gemini 4 Neon")
+    -- Split Gemini Pro (`carbon`/`argon`) vs Gemini Flash (`neon`): a Carbon 429 on `a` records
+    -- `cli_quota_429:gemini-pro`, blocking Carbon on `a` while leaving Neon eligible on `a`.
+    let (carbonOutSt, _) ← postJson on jwt s!"/api/control/missions/{mid}/antigravity-outcome"
+      (renderCompact (.obj #[("account_id", .str a.id), ("model", .str "gemini-4-carbon"),
+        ("error", .str "Antigravity account quota reached (429 RESOURCE_EXHAUSTED, resets in 2h).")])) now
+    unless carbonOutSt == 200 do
+      throw (IO.userError s!"Carbon 429 outcome failed ({carbonOutSt})")
+    let (sCarbonAllOut, _) ← postJson on jwt s!"/api/control/missions/{mid}/antigravity-grant"
+      "{\"model\":\"gemini-4-carbon\",\"relay_protocol\":3,\"client_build\":\"198d0a08b\"}" now
+    unless sCarbonAllOut == 409 do
+      throw (IO.userError s!"Carbon should be exhausted on A (cli_quota_429:gemini-pro) and B (Gemini · Weekly 100%), got {sCarbonAllOut}")
+    let gNeonAfterCarbon429 ← grantOk "gemini-4-neon unaffected by Carbon 429" (← postJson on jwt
+      s!"/api/control/missions/{mid}/antigravity-grant"
+      "{\"model\":\"gemini-4-neon\",\"relay_protocol\":3,\"client_build\":\"198d0a08b\"}" now)
+    unless lentTo gNeonAfterCarbon429 a "fixture-local-a" do
+      throw (IO.userError "Carbon 429 (cli_quota_429:gemini-pro) wrongly blocked Gemini 4 Neon on account A")
+    -- Exhausting Neon (`cli_quota_429:gemini-flash`) on `a` then blocks Neon on `a` as well.
+    let (neonOutSt, _) ← postJson on jwt s!"/api/control/missions/{mid}/antigravity-outcome"
+      (renderCompact (.obj #[("account_id", .str a.id), ("model", .str "gemini-4-neon"),
+        ("error", .str "Antigravity account quota reached (429 RESOURCE_EXHAUSTED, resets in 2h).")])) now
+    let (sNeonAllOut, _) ← postJson on jwt s!"/api/control/missions/{mid}/antigravity-grant"
+      "{\"model\":\"gemini-4-neon\",\"relay_protocol\":3,\"client_build\":\"198d0a08b\"}" now
+    unless neonOutSt == 200 && sNeonAllOut == 409 do
+      throw (IO.userError s!"Neon 429 (cli_quota_429:gemini-flash) did not exhaust Gemini 4 Neon ({neonOutSt}, {sNeonAllOut})")
+    let poolOf := OrbCore.RemoteDispatch.antigravityModelQuotaPool
+    let applies := fun (lbl mdl : String) =>
+      OrbCore.RemoteDispatch.antigravityWindowAppliesToModel (.obj #[("label", .str lbl)]) mdl
+    unless poolOf "gemini-4-carbon" == "gemini-pro" &&
+        poolOf "gemini-4-argon-high" == "gemini-pro" &&
+        poolOf "agy-model-medium" == "gemini-pro" &&
+        poolOf "gemini-2.5-pro" == "gemini-pro" &&
+        poolOf "gemini-4-neon" == "gemini-flash" &&
+        poolOf "antigravity/gemini-4-neon-low" == "gemini-flash" &&
+        poolOf "gemini-2.5-flash" == "gemini-flash" &&
+        poolOf "gemini-3-pro-image" == "image" &&
+        poolOf "claude-sonnet-4-6" == "claude" &&
+        poolOf "" == "gemini" &&
+        applies "cli_quota_429:gemini-pro" "gemini-4-carbon" &&
+        !applies "cli_quota_429:gemini-pro" "gemini-4-neon" &&
+        applies "cli_quota_429:gemini-flash" "gemini-4-neon" &&
+        !applies "cli_quota_429:gemini-flash" "gemini-4-carbon" &&
+        applies "Gemini · Weekly" "gemini-4-carbon" &&
+        applies "Gemini · Weekly" "gemini-4-neon" &&
+        !applies "Gemini · Weekly" "claude-sonnet-4-6" do
+      throw (IO.userError "antigravityModelQuotaPool / antigravityWindowAppliesToModel Pro vs Flash split mismatch")
   finally
     for f in files do discard <| (IO.FS.removeFile s!"{root}/auth-empty/{f}").toBaseIO
     for hp in [a, b, direct] do discard <| AccountVpnRoutes.set app.store.missionsDb hp.id none
