@@ -163,6 +163,13 @@ const BACKGROUND_WAIT_MS=10*60_000;
 const offline=(error:unknown)=>/Load failed|Failed to fetch|NetworkError|network connection was lost|timed out|error sending request/i.test(String(error));
 /** Core was restarting or unreachable: the answer to the launch was lost, not refused. */
 const unreachable=(error:unknown)=>offline(error)||/\b(?:50[234]|52[0-6])\b|Bad Gateway|Service Unavailable|Gateway Time-?out|could not reach Core/i.test(String(error));
+const UNCERTAIN_LAUNCH_PREFIX=/^Launch outcome uncertain\.\s*Retry will check that the previous run stopped\.\s*/;
+const PRE_SPAWN_REFUSAL_RE=/^(?:Local launch rejected:|Core accounts\b|Your Orb desktop is out of date\b|CLI binary for |This mission is still running locally\b)/;
+function unwrapPreSpawnRefusal(raw:string|undefined):string|null{
+ if(!raw)return null;
+ const clean=raw.replace(UNCERTAIN_LAUNCH_PREFIX,'').replace(/^(?:Error:\s*)+/,'');
+ return PRE_SPAWN_REFUSAL_RE.test(clean)?clean:null;
+}
 const retryable=(row:QueuedLocalMessage)=>row.state==='error'||(row.state==='dispatching'&&!!row.error)||(row.state==='accepted'&&!!row.interrupted);
 function requeue(stored:QueuedLocalMessage,cut:'restart'|'connection'|'background'){
  stored.state='queued';stored.autoResumed=true;stored.cut=cut;stored.resumes=(stored.resumes??0)+1;
@@ -216,7 +223,16 @@ const tombKey=(key:string)=>`${key}:tombstones`;
 async function read(key:string){
  const [rows,tombs]=await Promise.all([readSideThread<(LocalQueueEntry|QueuedLocalMessage)[]>(key),readSideThread<string[]>(tombKey(key))]);
  const dropped=new Set(tombs??[]);
- return (rows??[]).map(fromLocalQueueEntry).filter(row=>!dropped.has(row.id));
+ return (rows??[]).map(fromLocalQueueEntry).filter(row=>!dropped.has(row.id)).map(row=>{
+  if(row.state==='dispatching'&&!row.receipt){
+   const clean=unwrapPreSpawnRefusal(row.error);
+   if(clean&&!unreachable(clean)){
+    const {claimedAt:_claimedAt,...rest}=row;
+    return {...rest,state:'error',error:clean};
+   }
+  }
+  return row;
+ });
 }
 async function write(key:string,rows:QueuedLocalMessage[]){
  const normalized=rows.map(toLocalQueueEntry);
@@ -759,7 +775,7 @@ export function startLocalQueueWorker(){
       if(/^Local launch deferred: directory busy/.test(msg)){stored.state='queued';stored.error='Waiting for another local mission to release this directory.';delete stored.claimedAt;return;}
       const launchConflict=classifyConflictError(error);
       if(launchConflict?.retryable||/^Local launch rejected: 409:.*already has non-terminal run/i.test(msg)){stored.state='queued';stored.retryAfter=Date.now()+400;scheduleRetry=stored.retryAfter;delete stored.error;delete stored.claimedAt;return;}
-      const preSpawn=/^(?:Local launch rejected:|Core accounts\b|Your Orb desktop is out of date\b|CLI binary for |This mission is still running locally\b)/.test(msg);
+      const preSpawn=PRE_SPAWN_REFUSAL_RE.test(msg);
       if((stored.state==='queued'||preSpawn)&&unreachable(error)&&!stored.receipt&&(stored.resumes??0)<RESUME_LIMIT){
        stored.state='queued';stored.resumes=(stored.resumes??0)+1;stored.retryAfter=Date.now()+connectionRetryDelayMs(stored.resumes);scheduleRetry=stored.retryAfter;stored.error='Waiting for the connection to come back.';delete stored.claimedAt;return;
       }
