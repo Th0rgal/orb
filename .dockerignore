@@ -12,6 +12,9 @@ crates/**/.lake/
 docs/
 docs-site/
 orb/
+!orb/src/modelSuccessors.json
+!orb/src/projectHistoryRules.json
+!orb/src/voiceLanguages.json
 android_dashboard/
 *.md
 LICENSE
