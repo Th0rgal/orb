@@ -308,6 +308,40 @@ private def verifyRemoteGoalResume (store : CoreStore) (mid : String) : IO Unit 
     "only an explicitly blocked Goal on the displayed generation can resume once"
   discard <| execParamQuery db "DELETE FROM mission_continuations WHERE mission_id=?1;" #[mid]
 
+  -- Only claimed (phase=2) work and an already queued Goal resume block Resume Goal;
+  -- pending phase=1 wake-ups and notify-parent rows must not deadlock it.
+  let addCont : String → String → String → String → String → IO Unit := fun rid phase source reason trigger => do
+    if let .error e ← execParamQuery db
+        ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,source,created_at,updated_at) " ++
+         "VALUES(?1,?2,8,CAST(?3 AS INTEGER),0,?4,?5,'fixture',?6,?7,'t0','t0');")
+        #[s!"{mid}-{rid}", mid, phase, trigger, reason, rid, source] then
+      throw (IO.userError s!"Resume Goal continuation fixture: {e}")
+  let stopGoal : IO Unit := do
+    discard <| execParamQuery db "DELETE FROM mission_continuations WHERE mission_id=?1;" #[mid]
+    discard <| execParamQuery db "UPDATE missions SET status='interrupted',terminal_reason='remote_goal_stopped' WHERE id=?1;" #[mid]
+  stopGoal
+  addCont "claimed-wakeup" "2" "mcp" "scheduled_wakeup" "time"
+  let claimedBlocks ← resumeRemoteGoal store mid 8 20
+  stopGoal
+  addCont "pending-wakeup" "1" "mcp" "scheduled_wakeup" "time"
+  addCont "pending-notify" "1" "notify-parent" "child_mission_settled" "child_mission_terminal"
+  let pendingAllowed ← resumeRemoteGoal store mid 8 20
+  let pendingQueued ← cellOf db
+    "SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1 AND phase=1 AND reason='remote_goal' AND run_generation=8;" #[mid]
+  let pendingDuplicate ← resumeRemoteGoal store mid 8 20
+  check (claimedBlocks.toOption == some false && pendingAllowed.toOption == some true &&
+    pendingQueued == "1" && pendingDuplicate.toOption == some false)
+    "a phase=2 claim blocks Resume Goal; pending non-Goal continuations do not, and a duplicate click conflicts"
+  stopGoal
+  addCont "goal-reason" "1" "other" "remote_goal" "time"
+  let goalReasonBlocks ← resumeRemoteGoal store mid 8 20
+  stopGoal
+  addCont "goal-source" "1" "remote-goal" "other" "time"
+  let goalSourceBlocks ← resumeRemoteGoal store mid 8 20
+  check (goalReasonBlocks.toOption == some false && goalSourceBlocks.toOption == some false)
+    "a pending Goal continuation by source or reason still blocks Resume Goal"
+  discard <| execParamQuery db "DELETE FROM mission_continuations WHERE mission_id=?1;" #[mid]
+
   let jid := "failed-native-goal-job"
   discard <| execParamQuery db "UPDATE missions SET status='failed',terminal_reason='remote_job_failed',placement_job_id=?2 WHERE id=?1;" #[mid,jid]
   discard <| execParamQuery db "INSERT INTO remote_node_jobs(job_id,mission_id,state,payload_json) VALUES(?1,?2,'failed','{}');" #[jid,mid]
@@ -325,6 +359,29 @@ private def verifyRemoteGoalResume (store : CoreStore) (mid : String) : IO Unit 
   check (ordinaryFailed.toOption == some false && stillRunning.toOption == some false &&
     failedStale.toOption == some false && failed.toOption == some true && failedTwice.toOption == some false)
     "only the current failed native Goal run with no live job can resume once"
+  discard <| execParamQuery db "DELETE FROM mission_continuations WHERE mission_id=?1;" #[mid]
+
+  -- A wake-up dispatched inside an active Goal that fails stays resumable via Resume Goal.
+  let failWith : String → IO (Except String Bool) := fun payload => do
+    discard <| execParamQuery db "DELETE FROM mission_continuations WHERE mission_id=?1;" #[mid]
+    discard <| execParamQuery db "UPDATE missions SET status='failed',terminal_reason='remote_job_failed' WHERE id=?1;" #[mid]
+    discard <| execParamQuery db "UPDATE remote_node_jobs SET payload_json=?2 WHERE job_id=?1;" #[jid,payload]
+    resumeRemoteGoal store mid 8 20
+  let wakeZero ← failWith "{\"wakeup_claim\":\"c-wake\",\"wakeup_generation\":0}"
+  let wakeFuture ← failWith "{\"wakeup_claim\":\"c-wake\",\"wakeup_generation\":9}"
+  let wakeNull ← failWith "{\"wakeup_claim\":null,\"wakeup_generation\":7}"
+  check (wakeZero.toOption == some false && wakeFuture.toOption == some false && wakeNull.toOption == some false)
+    "a failed wake-up turn needs a text claim and a generation within 1..generation"
+  discard <| execParamQuery db "DELETE FROM mission_continuations WHERE mission_id=?1;" #[mid]
+  discard <| execParamQuery db "UPDATE missions SET status='failed',terminal_reason='remote_job_failed' WHERE id=?1;" #[mid]
+  discard <| execParamQuery db "UPDATE remote_node_jobs SET payload_json=?2 WHERE job_id=?1;"
+    #[jid,"{\"goal_claim\":null,\"goal_generation\":null,\"wakeup_claim\":\"c-wake\",\"wakeup_generation\":7}"]
+  addCont "failed-wake-notify" "1" "notify-parent" "child_mission_settled" "child_mission_terminal"
+  let wakeFailed ← resumeRemoteGoal store mid 8 20
+  let wakeFailedTwice ← resumeRemoteGoal store mid 8 20
+  check (wakeFailed.toOption == some true && wakeFailedTwice.toOption == some false &&
+    (← cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1 AND phase=1 AND reason='remote_goal' AND run_generation=8;" #[mid]) == "1")
+    "a failed wake-up turn inside a Goal resumes once despite a pending notify-parent continuation"
   discard <| execParamQuery db "DELETE FROM mission_continuations WHERE mission_id=?1;" #[mid]
 
 private def verifyTerminalGoalFollowupRecovery (store : CoreStore) (fd : LeanSys.Posix.Fd)
