@@ -1260,6 +1260,21 @@ private def testAntigravityProviderDenial : IO Unit := do
     ("status", .str "ERROR"), ("response", .str ""),
     ("error", .str "authentication failed or timed out")])]))
   assertEq "Silent keyringAuth timeout tags [orb:provider_unavailable] for automatic transient retry" authTimeoutErr.errorMsg? authTimeoutMsg
+  -- 8 Dec 2026, uruk (027dff7e) & local (ed796de3): transient upstream SSE EOF must surface
+  -- a clear `[orb:provider_unavailable]` diagnostic so Goal Mode / retries recover automatically.
+  let networkEofMsg := some "[orb:provider_unavailable] Antigravity lost its connection to Google mid-stream (transient network EOF). Please retry in a moment."
+  assertEq "AGY_ERROR streamGenerateContent EOF classifies as retryable provider_unavailable"
+    (agEvent "AGY_ERROR: {\"short_error\":\"agent executor error: generating and executing: request failed: Post \\\"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\\\": EOF\",\"status\":\"UNKNOWN\",\"error_code\":2,\"retryable\":true}").errorMsg? networkEofMsg
+  let localEofErr := agEvent (renderCompact (.obj #[("event", .str "result"), ("result", .obj #[
+    ("status", .str "ERROR"), ("response", .str ""),
+    ("error", .str "API error (attempt 4): request failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\": EOF")])]))
+  assertEq "Result event streamGenerateContent EOF classifies as retryable provider_unavailable"
+    localEofErr.errorMsg? networkEofMsg
+  let networkIssueErr := agEvent (renderCompact (.obj #[("event", .str "result"), ("result", .obj #[
+    ("status", .str "ERROR"), ("response", .str ""),
+    ("error", .str "There was a network issue connecting to the server, please try again.")])]))
+  assertEq "Result event network issue message classifies as retryable provider_unavailable"
+    networkIssueErr.errorMsg? networkEofMsg
   let tokenExpiredErr := agEvent "error: agent executor error: generating and executing: request failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\": oauth2: token expired and refresh token is not set"
   assertEq "Mid-turn lent OAuth access-token expiry tags [orb:token_expired] for Core grant renewal"
     (tokenExpiredErr.errorMsg?.any (fun m => m.startsWith "[orb:token_expired]" && !m.contains "daily-cloudcode-pa")) true

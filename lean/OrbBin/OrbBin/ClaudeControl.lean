@@ -2079,6 +2079,21 @@ def isAntigravityCapacityError (diagnostic : String) : Bool :=
    lower.contains "deadline_exceeded" ||
    lower.contains "504 gateway")
 
+/-- True when Antigravity failed with a transient upstream network/stream disconnect
+    (e.g. `Post "...streamGenerateContent?alt=sse": EOF`, `There was a network issue connecting
+    to the server`, `unexpected EOF`, `connection reset by peer`, `broken pipe`, `i/o timeout`). -/
+def isAntigravityNetworkError (diagnostic : String) : Bool :=
+  let lower := diagnostic.toLower
+  (antigravityOrbRefusal? diagnostic).isNone &&
+  (lower.contains "network issue connecting to the server" ||
+   (lower.contains "request failed:" && lower.contains "\": eof") ||
+   lower.contains "unexpected eof" ||
+   lower.contains "connection reset by peer" ||
+   lower.contains "broken pipe" ||
+   lower.contains "tls handshake timeout" ||
+   lower.contains "i/o timeout" ||
+   lower.contains "http2: client connection lost")
+
 /-- Publish a stable account diagnostic without echoing Google account identifiers or OAuth URLs. -/
 def antigravityAccountError? (diagnostic : String) : Option String :=
   let lower := diagnostic.toLower
@@ -2106,6 +2121,8 @@ def antigravityAccountError? (diagnostic : String) : Option String :=
     | none => some "Antigravity account quota reached (429 RESOURCE_EXHAUSTED)."
   else if isAntigravityCapacityError diagnostic then
     some "[orb:provider_unavailable] Google Antigravity servers are temporarily overloaded (503 UNAVAILABLE: no capacity available). Please retry in a moment."
+  else if isAntigravityNetworkError diagnostic then
+    some "[orb:provider_unavailable] Antigravity lost its connection to Google mid-stream (transient network EOF). Please retry in a moment."
   else none
 
 /-- The native holder and the transcript decoder share this closed diagnostic vocabulary. -/
