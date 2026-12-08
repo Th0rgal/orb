@@ -271,19 +271,20 @@ function MissionDock(p: {
     return v;
   };
   const showReconnecting = delayed(() => networkHealth() === "reconnecting", 650);
-  const localSyncActive = () => Boolean(p.mission?.local_sync_pending && !p.mission?.local_sync_error && isConnected() && !p.mission?.local_sync_local_only && networkHealth() !== "reconnecting");
-  const syncDelayed = delayed(localSyncActive, 2500);
+  const syncActive = () => Boolean(p.mission?.local_sync_pending && !p.mission?.local_sync_error && isConnected() && !p.mission?.local_sync_local_only && networkHealth() !== "reconnecting");
+  const syncDelayed = delayed(syncActive, 2500);
   const dockPill = (): [string, string, string] | null => {
     const nh = networkHealth();
     if (isConnected() && ((nh === "reconnecting" && showReconnecting()) || (nh === "slow" && (p.syncing || isWorking(p.mission?.status))))) {
       return nh === "reconnecting"
-        ? [nh, "Reconnecting", "Reconnecting live sync — messages and output are buffered safely"]
-        : [nh, "Slow link", `High network latency (${networkHealthSnapshot().srttMs} ms) — prioritizing this conversation`];
+        ? [nh, "Reconnecting", "Reconnecting live sync"]
+        : [nh, "Slow link", `Slow link (${networkHealthSnapshot().srttMs} ms)`];
     }
     const m = p.mission;
     if (!m?.local_sync_pending || m.local_sync_error) return null;
-    if (localSyncActive()) return syncDelayed() ? ["local-sync is-syncing", "Syncing…", "Saved locally · syncing to Core…"] : null;
-    return ["local-sync", "Local", "Saved locally"];
+    return syncActive()
+      ? (syncDelayed() ? ["local-sync is-syncing", "Syncing…", "Syncing to Core…"] : null)
+      : ["local-sync", "Local", "Saved locally"];
   };
   const catalogMachine = () => p.mission && localBinding(p.mission.id) ? "local" : missionAssignedNode(p.mission) ?? "core";
   const choice = () => harnessChoices(catalogMachine()).find((c) => c.backend.id === p.mission?.backend);
