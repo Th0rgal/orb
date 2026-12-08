@@ -1449,16 +1449,17 @@ def runR7CoreTests (prodValid : CoreConfig) : IO UInt32 := do
    -- Deleting the `crons` folder must not delete crons/automations and must not be resurrected by archived (or legacy tag-archived) missions.
    let mkCronsBody := "{\"path\":\"crons\"}"
    let mkCronsResp ← dispatch s!"POST /api/projects/orb/file/mkdir HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {jwt}\r\nContent-Length: {mkCronsBody.utf8ByteSize}\r\n\r\n{mkCronsBody}"
+   let r7OrbSlug := s!"{fixtureAdminId}:orb"
    let _ ← execParamQuery store.missionsDb
-     "INSERT INTO missions(id,title,status,backend,project,folder,owner_user_id) VALUES('m-arch-cron','Old cron run','acknowledged','codex','orb','crons','u-r7');" #[]
+     "INSERT INTO missions(id,title,status,backend,project,folder,owner_user_id) VALUES('m-arch-cron','Old cron run','acknowledged','codex',?1,'crons',?2);" #[r7OrbSlug, fixtureAdminId]
    let _ ← execParamQuery store.missionsDb
-     "INSERT INTO missions(id,title,status,backend,project,folder,tags,owner_user_id) VALUES('3e18a8a5-legacy','Legacy tag-archived in crons','awaiting_user','codex','orb','crons','[\"archived\",\"placement:client\"]','u-r7');" #[]
+     "INSERT INTO missions(id,title,status,backend,project,folder,tags,owner_user_id) VALUES('3e18a8a5-legacy','Legacy tag-archived in crons','awaiting_user','codex',?1,'crons','[\"archived\",\"placement:client\"]',?2);" #[r7OrbSlug, fixtureAdminId]
    let _ ← execParamQuery store.missionsDb
-     "INSERT INTO missions(id,title,status,backend,project,folder,tags,owner_user_id) VALUES('3e18a8a6-phantom','Legacy tag-archived phantom orb','awaiting_user','antigravity','orb','phantom-orb','[\"archived\"]','u-r7');" #[]
+     "INSERT INTO missions(id,title,status,backend,project,folder,tags,owner_user_id) VALUES('3e18a8a6-phantom','Legacy tag-archived phantom orb','awaiting_user','antigravity',?1,'phantom-orb','[\"archived\"]',?2);" #[r7OrbSlug, fixtureAdminId]
    let _ ← execParamQuery store.missionsDb
-     "INSERT INTO missions(id,title,status,backend,project,folder,tags,owner_user_id) VALUES('3e18a8a7-orbarch','Legacy orb-archived sub','completed','codex','orb','phantom-sub/leaf','[\"orb-archived\"]','u-r7');" #[]
+     "INSERT INTO missions(id,title,status,backend,project,folder,tags,owner_user_id) VALUES('3e18a8a7-orbarch','Legacy orb-archived sub','completed','codex',?1,'phantom-sub/leaf','[\"orb-archived\"]',?2);" #[r7OrbSlug, fixtureAdminId]
    let _ ← execParamQuery store.missionsDb
-     "INSERT INTO missions(id,title,status,backend,project,folder,tags,owner_user_id) VALUES('3e18a8a8-live','Active unarchived folder','awaiting_user','codex','orb','live-folder','[\"placement:client\"]','u-r7');" #[]
+     "INSERT INTO missions(id,title,status,backend,project,folder,tags,owner_user_id) VALUES('3e18a8a8-live','Active unarchived folder','awaiting_user','codex',?1,'live-folder','[\"placement:client\"]',?2);" #[r7OrbSlug, fixtureAdminId]
    let _ ← execParamQuery store.missionsDb
      "INSERT INTO mission_automations(id,mission_id,cron_expr,prompt,enabled,created_at) VALUES('auto-keep','m-arch-cron','0 * * * *','keep',1,'2026-11-26T00:00:00Z');" #[]
    let _ ← execParamQuery store.projectsDb
