@@ -261,6 +261,31 @@ function MissionDock(p: {
   const [modelOpen, setModelOpen] = createSignal(false);
   const [effortOpen, setEffortOpen] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
+  const delayed = (on: () => boolean, ms: number) => {
+    const [v, setV] = createSignal(false);
+    createEffect(() => {
+      if (!on()) { setV(false); return; }
+      const t = setTimeout(() => setV(true), ms);
+      onCleanup(() => clearTimeout(t));
+    });
+    return v;
+  };
+  const showReconnecting = delayed(() => networkHealth() === "reconnecting", 650);
+  const syncActive = () => Boolean(p.mission?.local_sync_pending && !p.mission?.local_sync_error && isConnected() && !p.mission?.local_sync_local_only && networkHealth() !== "reconnecting");
+  const syncDelayed = delayed(syncActive, 2500);
+  const dockPill = (): [string, string, string] | null => {
+    const nh = networkHealth();
+    if (isConnected() && ((nh === "reconnecting" && showReconnecting()) || (nh === "slow" && (p.syncing || isWorking(p.mission?.status))))) {
+      return nh === "reconnecting"
+        ? [nh, "Reconnecting", "Reconnecting live sync"]
+        : [nh, "Slow link", `Slow link (${networkHealthSnapshot().srttMs} ms)`];
+    }
+    const m = p.mission;
+    if (!m?.local_sync_pending || m.local_sync_error) return null;
+    return syncActive()
+      ? (syncDelayed() ? ["local-sync is-syncing", "Syncing…", "Syncing to Core…"] : null)
+      : ["local-sync", "Local", "Saved locally"];
+  };
   const catalogMachine = () => p.mission && localBinding(p.mission.id) ? "local" : missionAssignedNode(p.mission) ?? "core";
   const choice = () => harnessChoices(catalogMachine()).find((c) => c.backend.id === p.mission?.backend);
   const harnessName = () => choice()?.backend.name ?? p.mission?.backend ?? "";
@@ -358,15 +383,6 @@ function MissionDock(p: {
   // A memo, not a bare accessor: `on` re-runs whenever its source re-runs, and
   // `p.mission` is replaced by every refresh even when the id is unchanged.
   const missionId = createMemo(() => p.mission?.id);
-  const [showReconnecting, setShowReconnecting] = createSignal(false);
-  createEffect(() => {
-    if (networkHealth() === "reconnecting") {
-      const timer = setTimeout(() => setShowReconnecting(true), 650);
-      onCleanup(() => clearTimeout(timer));
-    } else {
-      setShowReconnecting(false);
-    }
-  });
   createEffect(on(missionId, id => {
     if (!id || participant()) return;
     refreshDestinationCatalog(catalogMachine());
@@ -470,21 +486,13 @@ function MissionDock(p: {
         </Show>
         <Show when={p.mission?.backend === "codex" && !participant()}><MissionCyber mission={p.mission!} active={p.active} onError={p.onError}/></Show>
       </Show>
-      <Show when={isConnected() && ((networkHealth() === "reconnecting" && showReconnecting()) || (networkHealth() === "slow" && (p.syncing || isWorking(p.mission?.status))))}>
-        <span
-          class={`under-link-pill ${networkHealth()}`}
-          role="status"
-          title={
-            networkHealth() === "reconnecting"
-              ? "Reconnecting live sync — messages and output are buffered safely"
-              : `High network latency (${networkHealthSnapshot().srttMs} ms) — prioritizing this conversation`
-          }
-        >
-          <i aria-hidden="true" />
-          <span class="under-link-label">
-            {networkHealth() === "reconnecting" ? "Reconnecting" : "Slow link"}
+      <Show when={dockPill()}>
+        {(pill) => (
+          <span class={`under-link-pill ${pill()[0]}`} role="status" title={pill()[2]}>
+            <i aria-hidden="true" />
+            <span class="under-link-label">{pill()[1]}</span>
           </span>
-        </span>
+        )}
       </Show>
       <div class="ctx-wrap">
         <button class="ctx" title="Context used" onClick={() => setOpen(!open())}>
@@ -2014,6 +2022,14 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             liveEvents=liveEvents.filter(event=>event.type!=="user_message"||!event.data?.queued||event.data?.id!==id);
           }}/>
           <QueuedMessages mission={p.id} editing={editingQueued()} delivered={activeTranscriptUserIds()} deliveredTexts={activeTranscriptUserTexts()} pending={clientPlaced() && !sendError() && !editingQueued() ? optimisticList().filter(item => item.waiting && !item.failed).map(item => ({id:item.id,text:item.text})) : undefined} onCancelPending={id => drafts.remove(id)} onEdit={row=>void queuedEdit.start(row)}/>
+          <Show when={mission()?.local_sync_pending && mission()?.local_sync_error}>
+            {(syncError) => (
+              <div class="dock-sync-note is-error" role="status">
+                <i class="dock-sync-dot" aria-hidden="true" />
+                <span>{syncError()}</span>
+              </div>
+            )}
+          </Show>
           <Composer
             active={p.active !== false}
             allowConcurrentSend
@@ -2104,27 +2120,6 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             onAttachments={setFollowAttach}
           />
           <ErrorToast title="Couldn’t send your message" error={p.launchError} actions={[...(p.onRetryLaunch ? [{ label: "Retry", run: p.onRetryLaunch, primary: true }] : []), ...(p.onDiscardLaunch ? [{ label: "Discard", run: p.onDiscardLaunch }] : [])]} />
-          <Show when={mission()?.local_sync_pending}>
-            {(() => {
-              const syncError = () => mission()?.local_sync_error;
-              const activelySyncing = () =>
-                !syncError() &&
-                isConnected() &&
-                !mission()?.local_sync_local_only &&
-                networkHealth() !== "reconnecting";
-              return (
-                <div
-                  class={`dock-sync-note${syncError() ? " is-error" : activelySyncing() ? " is-syncing" : ""}`}
-                  role="status"
-                >
-                  <i class="dock-sync-dot" aria-hidden="true" />
-                  <span>
-                    {syncError() || (activelySyncing() ? "Saved on this computer · syncing to Core…" : "Saved on this computer")}
-                  </span>
-                </div>
-              );
-            })()}
-          </Show>
           <Show when={coreRestarting()}><div class="send-retry-status" role="status">Orb is restarting, retrying…</div></Show>
           <ErrorToast error={sendError()} title="Couldn’t send your message" onDismiss={() => setSendError(null)}
             action={optimistic() ? { label: "Retry", run: () => { const draft = optimistic(); if (draft?.retry) draft.retry(); else if (draft) void sendMsg(draft.text, draft.images, followAttach(), draft.id); } } : undefined} />
