@@ -154,9 +154,12 @@ let
     postPatch = ''
       chmod -R u+w crates lean
 
+      # Offline: point lean-sys at the pinned local copy. turbo-lean's build.rs
+      # pin-drift gate still reads `@ "<rev>"` from the lakefile and `"rev"`
+      # from the manifest, so keep the pinned revision in both.
       awk '
         /^require «lean-sys» from git/ {
-          print "require «lean-sys» from \".lake/packages/lean-sys\""
+          print "require «lean-sys» from \".lake/packages/lean-sys\" -- pinned @ \"${leanSysPkg.rev}\""
           getline
           next
         }
@@ -171,6 +174,7 @@ let
        [{"type": "path",
          "scope": "",
          "name": "«lean-sys»",
+         "rev": "${leanSysPkg.rev}",
          "manifestFile": "lake-manifest.json",
          "inherited": false,
          "dir": ".lake/packages/lean-sys",
