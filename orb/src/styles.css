@@ -3871,7 +3871,7 @@ select.orb-select-native:disabled { cursor: default; }
 .toast-link:hover { color: var(--fg-2); }
 .toast-btn.primary { background: var(--fg); color: var(--bg); }
 .toast-btn.primary:hover { background: var(--fg); opacity: .88; }
-.toast-glyph { flex: none; align-self: flex-start; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: var(--bg-active); color: var(--fg-2); }
+.toast-glyph { flex: none; align-self: flex-start; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: var(--bg-active); color: var(--fg); }
 .toast-sub { color: var(--fg-3); font-weight: 400; }
 /* "Read <target>" stays on one line; the requester ellipsizes instead. */
 .access-target { flex: none; white-space: nowrap; }
