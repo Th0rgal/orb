@@ -2196,7 +2196,7 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
     unless verOutSt == 200 && verOutBody.fieldBool? "parked" == some true do
       throw (IO.userError s!"Verification outcome did not park the account ({verOutSt})")
     let evRows ← match ← execParamQuery app.store.missionsDb
-        "SELECT data FROM mission_events WHERE mission_id=?1 AND event_type='error' ORDER BY sequence DESC LIMIT 1;"
+        "SELECT payload FROM mission_events WHERE mission_id=?1 AND event_type='error' ORDER BY sequence DESC LIMIT 1;"
         #[mid] with
       | .ok r => pure r
       | .error e => throw (IO.userError s!"Failed to query mission_events: {e}")
