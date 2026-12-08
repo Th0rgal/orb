@@ -1104,6 +1104,7 @@ def forkOrHandoffMission
       else defaultWorkDir
     | none =>
       if srcIsCloud then defaultWorkDir
+      else if srcPlacement == "client" && remoteNodeClean?.isSome then ""
       else if !srcWorkDir.trimAscii.toString.isEmpty then srcWorkDir
       else if remoteNodeClean?.isSome then ""
       else defaultWorkDir
@@ -1137,13 +1138,27 @@ def forkOrHandoffMission
   let shareSourceWs := ((handoffWord >>> 16) &&& 1) == 1
   let freshWs := ((handoffWord >>> 24) &&& 1) == 1
 
+  let nextPlacement :=
+    match remoteNodeClean? with
+    | some rn =>
+      let low := rn.toLower
+      if low == "auto-managed" || low.startsWith "auto-managed:" || low.startsWith "managed-" then
+        "managed_vm"
+      else
+        "remote"
+    | none =>
+      if srcIsCloud then "local"
+      else srcPlacement
   let mut customTags := (stripLegacyOrbFolderTags srcExtraTags).1.filter fun t =>
     !(t.startsWith "fork-workspace:") && !(t.startsWith "forked-from:") &&
-    !(t.startsWith "fork-of:") && !(t.startsWith "remote-node:")
+    !(t.startsWith "fork-of:") && !(t.startsWith "remote-node:") &&
+    (nextPlacement == "client" || (!(t.startsWith "client-device:") && !(t.startsWith "client-device-label:")))
   customTags := customTags.push s!"forked-from:{req.sourceMissionId}"
   if !req.sideQuestion then
     customTags := customTags.push s!"fork-of:{req.sourceMissionId}"
-  if shareSourceWs && !freshWs then
+  -- Only inherit `fork-workspace:` when staying off a cross-boundary client->remote jump.
+  let crossClientToRemote := srcPlacement == "client" && nextPlacement != "client"
+  if shareSourceWs && !freshWs && !crossClientToRemote then
     customTags := customTags.push s!"fork-workspace:{forkWorkspaceOwner req.sourceMissionId ((row[8]?).getD "[]")}"
   if req.sideQuestion then
     if !customTags.contains "side-question" then
@@ -1156,17 +1171,6 @@ def forkOrHandoffMission
 
   let nextAuthMode := if req.sideQuestion then "readonly" else srcAuthMode
   let nextFolder := if req.sideQuestion then "" else srcFolder
-  let nextPlacement :=
-    match remoteNodeClean? with
-    | some rn =>
-      let low := rn.toLower
-      if low == "auto-managed" || low.startsWith "auto-managed:" || low.startsWith "managed-" then
-        "managed_vm"
-      else
-        "remote"
-    | none =>
-      if srcIsCloud then "local"
-      else srcPlacement
   let nextTitle :=
     match req.title? with
     | some t => if t.trimAscii.toString.isEmpty then srcTitle else t.trimAscii.toString

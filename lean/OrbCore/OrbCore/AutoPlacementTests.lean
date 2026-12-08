@@ -221,6 +221,18 @@ private def gatewayTests (root : String) : IO Unit := do
     discard <| sql "INSERT INTO missions(id,owner_user_id,project,status,parent_mission_id,tags) VALUES('fork-auto','alice','p','awaiting_user','free','[\"forked-from:free\",\"remote-node:Auto\",\"exclude-node:ashur\"]');"
     check ((← OrbCore.RemoteDispatch.resolveMissionRemoteNode? store none "fork-auto") == some "Auto")
       "R19: unstarted remote-node:auto fork keeps auto instead of inheriting parent's hung node"
+    -- Mission transferred from remote node (`ashur`) to client must resolve to `none`, not stale `mission_runs`/`remote_node_jobs`.
+    discard <| sql "INSERT INTO missions(id,owner_user_id,project,status,placement_kind,tags) VALUES('tx-to-client','alice','p','awaiting_user','client','[\"placement:client\",\"client-device:dev-1\"]');"
+    discard <| sql "INSERT INTO mission_runs(id,mission_id,generation,execution_state,scope_unit) VALUES('run-tx-1','tx-to-client',1,'terminal','remote-node:ashur');"
+    discard <| sql "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES('j-tx-1','tx-to-client','ashur','succeeded');"
+    discard <| sql "INSERT INTO machine_transfers(id,mission_id,request_key,revision,phase,data,created_at) VALUES('tx-1','tx-to-client','rk-1',1,'activated','{\"destination\":{\"kind\":\"client\",\"id\":\"dev-1\"}}','2026-12-07T09:04:15Z');"
+    check ((← OrbCore.RemoteDispatch.resolveMissionRemoteNode? store none "tx-to-client") == none)
+      "R19: client-transferred mission ignores stale remote runs/jobs"
+    -- Mission transferred from `ashur` to `ur` resolves to `some \"ur\"` via `machine_transfers.data`.
+    discard <| sql "INSERT INTO missions(id,owner_user_id,project,status,placement_kind,tags) VALUES('tx-to-node','alice','p','awaiting_user','remote','[\"placement:remote\"]');"
+    discard <| sql "INSERT INTO machine_transfers(id,mission_id,request_key,revision,phase,data,created_at) VALUES('tx-2','tx-to-node','rk-2',2,'activated','{\"destination\":{\"kind\":\"node\",\"id\":\"ur\"}}','2026-12-07T09:05:00Z');"
+    check ((← OrbCore.RemoteDispatch.resolveMissionRemoteNode? store none "tx-to-node") == some "ur")
+      "R19: node-transferred mission resolves destination node from machine_transfers.data"
     let autoMixedRes ← OrbCore.RemoteDispatch.resolveConcreteRemoteTargetNode none "Auto" (some (store, "fork-auto"))
     check (autoMixedRes.toOption == some "ur")
       s!"R19: mixed-case Auto resolves to healthy static node ur: {reprStr autoMixedRes}"

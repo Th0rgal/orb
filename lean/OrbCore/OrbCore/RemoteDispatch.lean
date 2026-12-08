@@ -341,14 +341,20 @@ def resolveMissionRemoteNode?
     (depth : Nat := 4) : IO (Option String) := do
   let mid := missionId.trimAscii.toString
   if mid.isEmpty then return none
-  -- 1. Committed/activated machine transfer destination
+  -- 1. Committed/activated machine transfer destination (`machine_transfers.data` JSON)
   if let .ok txRows ← execParamQuery store.missionsDb
-      "SELECT COALESCE(destination,'') FROM machine_transfers WHERE mission_id=?1 AND phase IN ('committed','activated') ORDER BY created_at DESC LIMIT 1;"
+      "SELECT COALESCE(data,'') FROM machine_transfers WHERE mission_id=?1 AND phase IN ('committed','activated') ORDER BY revision DESC, created_at DESC LIMIT 1;"
       #[mid] then
     if txRows.size > 1 then
-      let dest := (cell txRows[1]! 0).trimAscii.toString
-      if !dest.isEmpty && dest != "local" && dest != "client" then
-        return some dest
+      let rawTx := (cell txRows[1]! 0).trimAscii.toString
+      if let .ok txJv := OrbBin.Json.parse rawTx then
+        if let some destObj := txJv.field? "destination" then
+          let kind := ((destObj.fieldStr? "kind").getD "").trimAscii.toString.toLower
+          let destId := ((destObj.fieldStr? "id").getD "").trimAscii.toString
+          if kind == "node" && !destId.isEmpty && destId != "local" && destId != "client" then
+            return some destId
+          if kind == "client" || kind == "core" || kind == "local" then
+            return none
   -- 2. Mission tags and placement_kind
   let mut tags : Array String := #[]
   let mut placeKind : String := ""
@@ -360,6 +366,10 @@ def resolveMissionRemoteNode?
       tags := parseTagsArray (cell mRows[1]! 0)
       placeKind := (cell mRows[1]! 1).trimAscii.toString
       parentMid := (cell mRows[1]! 2).trimAscii.toString
+  -- A client-placed mission lives on the user's device and must never fall back to
+  -- historical remote runs/jobs recorded before a machine transfer.
+  if placeKind == "client" then
+    return none
   let mut autoFallback? : Option String := none
   if let some rn := (extractTagValue? tags "remote-node:").orElse (fun _ => extractTagValue? tags "remote_node:") then
     let rnLow := rn.toLower
