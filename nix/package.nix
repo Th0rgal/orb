@@ -5,7 +5,7 @@
 #
 # Core and all companion binaries are compiled directly from the repository's
 # Pure Lean 4 packages (`lean/OrbBin`, `lean/OrbNode`, `lean/OrbCore`,
-# `lean/OrbLocald`) with the pinned Lean 4 v4.35.0 toolchain (`lean/lean-toolchain`)
+# `lean/OrbLocald`) with the pinned Lean 4 v4.36.0 toolchain (`lean/lean-toolchain`)
 # via `turbo-lean` + `clang`/`lld` and linked against OpenSSL (`libssl`, `libcrypto`)
 # and SQLite (`libsqlite3`).
 #
@@ -48,24 +48,24 @@
     (throw "lean-sys entry missing from lean/OrbCore/lake-manifest.json")
     coreLakeManifest.packages;
 
-  leanVersion = "4.35.0";
+  leanVersion = "4.36.0";
   leanArchiveSpec =
     {
       x86_64-linux = {
         artifact = "lean-${leanVersion}-linux.tar.zst";
-        sha256 = "7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d";
+        sha256 = "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb";
       };
       aarch64-linux = {
         artifact = "lean-${leanVersion}-linux_aarch64.tar.zst";
-        sha256 = "c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028";
+        sha256 = "35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726";
       };
       aarch64-darwin = {
         artifact = "lean-${leanVersion}-darwin_aarch64.tar.zst";
-        sha256 = "c0c6f34f35ba1dcc5c4a5fd106fefab9eb5e8469712624dd2c868d51b63177c2";
+        sha256 = "49acada8749ad1343eff1224a3d2510ac61ed53363d37b5e738e8c587e7deabd";
       };
       x86_64-darwin = {
         artifact = "lean-${leanVersion}-darwin.tar.zst";
-        sha256 = "0b43be5c7ecfb36016566a41005ab62bdb04743e6bfd5837e45f796ef4750b4e";
+        sha256 = "476f9dcf7bee6a070e39a6b15cab7ada48b0086bd91d6e61aa1a454d3da409ce";
       };
     }.${
       stdenv.hostPlatform.system
@@ -102,7 +102,7 @@
     owner = "Th0rgal";
     repo = "lean-sys";
     inherit (leanSysPkg) rev;
-    hash = "sha256-TKE6Zhx4mWHFkJJbZEOQLwPQomAAYU5L3fYAiDMGwi8=";
+    hash = "sha256-jSdNwi346xSoNcDpjCI95RK8ZwMpv35g8B9o2VHXVv4=";
   };
 
   resolvedTurboLean =
@@ -160,7 +160,7 @@
     export LIBRARY_PATH="${leanToolchain}/lib:${lib.makeLibraryPath [openssl sqlite]}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
 
     # Stage pinned `lean-sys` inside `lean/OrbNetLeaf/.lake/packages/lean-sys` so
-    # `turbo-lean` and Lake 4.35 build strictly offline inside the Nix sandbox
+    # `turbo-lean` and Lake 4.36 build strictly offline inside the Nix sandbox
     # without `.git` network fetches. Keeping `lean-sys` inside `OrbNetLeaf`
     # (rather than at a sibling `../lean-sys` outside the project) lets
     # `turbo-lean` compile `LeanSys` as an in-tree dependency of `OrbNetLeaf`

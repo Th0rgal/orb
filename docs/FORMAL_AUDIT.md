@@ -13,7 +13,7 @@ SHA-256 and reported version, and the JSON audit report. This records build
 provenance; it does not claim bit-identical binaries across platforms.
 
 For a local audit, build the pinned upstream checkout using the toolchain in
-`lean/lean-toolchain` (currently Lean 4.35.0):
+`lean/lean-toolchain` (currently Lean 4.36.0):
 
 ```sh
 # In a separate checkout at the revision recorded above:

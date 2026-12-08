@@ -106,7 +106,7 @@ not executed native artifacts on those remote hosts or devices. Physical iPhone
 This document persists the complete, executable **Orb Trustworthy Shared-Lean Roadmap** across **`Th0rgal/orb`** and **`Th0rgal/turbo-lean`** (including `LeanNative` and `lean-sys`).
 
 ### Architectural Ownership Boundary
-- **Lean 4 (`v4.35.0`, `0 import Lean`, `0 sorryAx`)** owns pure decisions, admission gates, and deterministic state machines (`lean/Orb/Kernel.lean`, `lean/Orb/Spec.lean`, `lean/Orb/Stream.lean`, `lean/Orb/Scroll.lean`, and `LeanSys`).
+- **Lean 4 (`v4.36.0`, `0 import Lean`, `0 sorryAx`)** owns pure decisions, admission gates, and deterministic state machines (`lean/Orb/Kernel.lean`, `lean/Orb/Spec.lean`, `lean/Orb/Stream.lean`, `lean/Orb/Scroll.lean`, and `LeanSys`).
 - **Rust (`src/`, `crates/orb-spec/`)** owns async Tokio/Axum I/O, network transport, SQLite persistence, OS process/cgroup isolation, and cryptography.
 - **SolidJS (`orb/`) and Kotlin Compose (`android_dashboard/`)** own rendering, platform geometry, localization, and platform effects.
 - **Single Logical Implementation via Stable ABI**:
