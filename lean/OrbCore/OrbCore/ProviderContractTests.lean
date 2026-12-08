@@ -2091,9 +2091,10 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
     -- Every VPN-routed account parked: a plain refusal, no login.
     OrbCore.RemoteDispatch.recordAntigravityQuotaExhaustion (some hub) (some second.id) none now (now + 7200)
     let (s3, g3) ← grantFor on jwt mid
+    let g3Msg := (g3.fieldStr? "message").getD ""
     unless s3 == 409 && g3.fieldStr? "error" == some "antigravity_accounts_unavailable" &&
-        g3.field? "login" == none && !((g3.fieldStr? "message").getD "").isEmpty do
-      throw (IO.userError s!"All parked accounts did not refuse plainly ({s3}): {renderCompact g3}")
+        g3.field? "login" == none && g3Msg.contains "Direct mode" do
+      throw (IO.userError s!"All parked accounts did not refuse with Direct-mode hint ({s3}): {renderCompact g3}")
     -- Per-pool quota independence: an exhausted `Claude & GPT · Weekly` pool on `a` must not block
     -- `Gemini 4 Neon`, and an exhausted `Gemini · Weekly` pool on `b` must not block `Claude`.
     hub.mu.atomically do
