@@ -5637,7 +5637,472 @@ private def pendingDecisionMode (stRef : IO.Ref LocaldState) (setMode : Bool) (a
     unless ← unchanged do throw "Connection changed during decision mode operation"
     return result
 
-set_option maxHeartbeats 400000 in
+private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal) :
+    IO (Except String JVal) := do
+  ensurePersistedBindingsLoaded stRef
+  ensurePersistedOriginsLoaded stRef
+  let curSt ← stRef.get
+  let reqObj := (args.field? "request").getD args
+  let harness := (reqObj.fieldStr? "harness").getD ""
+  let binPath := (reqObj.fieldStr? "bin").getD ""
+  let cwd := (reqObj.fieldStr? "cwd").getD "."
+  let prompt := (reqObj.fieldStr? "prompt").getD (((args.field? "draft").bind (·.fieldStr? "prompt")).getD "")
+  let rawModel := (reqObj.fieldStr? "model").getD ""
+  -- "core": run on Core's provider accounts. A follow-up turn keeps the mission's choice.
+  let bindingId := (((reqObj.fieldStr? "id").orElse (fun _ => args.fieldStr? "id")).getD "").trimAscii.toString
+  let accountSource := parseAccountSource <|
+    ((reqObj.fieldStr? "account_source").orElse (fun _ => reqObj.fieldStr? "accountSource")).getD
+      (((curSt.bindingsEntries.find? (fun (k, _) => k == bindingId)).bind
+        (fun (_, bv) => bv.fieldStr? "accountSource")).getD "")
+  let onCoreAccounts := accountSource == "core"
+  let model ←
+    -- On Core accounts the model is a Core catalog id, not one from this computer's OpenCode.
+    if harness == "opencode" && !onCoreAccounts then
+      let homeOv? := if curSt.homeDir.trimAscii.toString.isEmpty then none else some curSt.homeDir.trimAscii.toString
+      let reqMdl? := if rawModel.trimAscii.toString.isEmpty then none else some rawModel
+      let (defModel?, provNames, cfgModels) ← OrbBin.ClaudeControl.readLocalOpenCodeConfigInfo homeOv?
+      let firstChoice := (OrbBin.ClaudeControl.resolveOpenCodeModelForLocal
+        reqMdl? defModel? (provNames.map Prod.fst) cfgModels).getD rawModel
+      let needsCliProbe :=
+        defModel?.isNone && cfgModels.isEmpty && !binPath.trimAscii.toString.isEmpty &&
+        (let t := rawModel.trimAscii.toString
+         t.isEmpty || t.startsWith "builtin/" || t.startsWith "sandboxed-sh/" || !(t.contains '/'))
+      if needsCliProbe then
+        match ← OrbBin.ClaudeControl.probeOpenCodeModels binPath homeOv? with
+        | .ok probed =>
+          let probedIds := probed.map Prod.fst
+          pure ((OrbBin.ClaudeControl.resolveOpenCodeModelForLocal reqMdl? probedIds[0]? #[] probedIds).getD firstChoice)
+        | .error _ => pure firstChoice
+      else
+        pure firstChoice
+    else
+      pure rawModel
+  let effort? := (reqObj.fieldStr? "effort").filter (!·.trimAscii.toString.isEmpty)
+  let svcTier? := (reqObj.fieldStr? "service_tier").orElse (fun _ => reqObj.fieldStr? "serviceTier")
+  let sessionId? := ((reqObj.fieldStr? "session_id").orElse (fun _ => reqObj.fieldStr? "sessionId")).filter (!·.trimAscii.toString.isEmpty)
+  let planMode := (reqObj.fieldBool? "planMode").getD ((reqObj.fieldBool? "plan_mode").getD false)
+  let permModeStr := ((reqObj.fieldStr? "permission_mode").orElse (fun _ => reqObj.fieldStr? "permissionMode")).getD "bypassPermissions"
+  let permMode := OrbBin.ClaudeControl.parsePermissionMode permModeStr
+  let worktreeMode := ((reqObj.fieldStr? "worktree_mode").orElse (fun _ => reqObj.fieldStr? "worktreeMode")).getD "local"
+  let cyber := (reqObj.fieldStr? "cyberAccess").getD ((reqObj.fieldStr? "cyber_access").getD "automatic")
+  let rawImgs := ((reqObj.fieldArr? "image_paths").orElse (fun _ => reqObj.fieldArr? "imagePaths")).getD #[]
+  let imgPaths := rawImgs.filterMap JVal.asStr?
+  let hasImgs := !imgPaths.isEmpty
+  let mut selectedSkills : Array (String × String × UInt8) := #[]
+  if !harness.isEmpty then
+    let home? ← do
+      match ← OrbBin.PosixExt.firstEnvNonEmpty ["ORB_SKILLS_TEST_HOME", "HOME"] with
+      | some h => pure (some h)
+      | none => pure (if curSt.homeDir.isEmpty then none else some curSt.homeDir)
+    if let some home := home? then
+      match ← selectLocalSkillsIn (System.FilePath.mk home) (System.FilePath.mk cwd) harness prompt with
+      | .error e => return .error e
+      | .ok sel => selectedSkills := sel
+    if harness == "codex" then
+      if let .error e := validateLocalCodexLaunch prompt model cyber hasImgs then
+        return .error e
+  let mut deliveredPrompt := withLocalSkillDirective prompt selectedSkills
+  let rawRunUuid ← randomUuidV4
+  let mut runReceiptId := (OrbBin.PosixExt.parseUuidCanonical? rawRunUuid).getD rawRunUuid
+  let targetMissionId ←
+    if cmd == "local_origin_launch" then
+      let rawId ← randomUuidV4
+      pure ((OrbBin.PosixExt.parseUuidCanonical? rawId).getD rawId)
+    else
+      let rid := ((reqObj.fieldStr? "id").orElse (fun _ => args.fieldStr? "id")).getD ""
+      pure (if rid.trimAscii.toString.isEmpty then runReceiptId else rid.trimAscii.toString)
+
+  let shouldSpawnProcess := !binPath.trimAscii.toString.isEmpty || ((reqObj.fieldBool? "spawn").getD false)
+  if shouldSpawnProcess && cmd == "local_run_launch" then
+    let mgr ← ensureWarmManager stRef
+    if let some activeRs ← OrbBin.ClaudeControl.getRunState? mgr targetMissionId then
+      if !activeRs.done then
+        return .error "This mission is still running locally or waiting for your answer."
+
+  let connObj := (args.field? "connection").getD args
+  let epRaw := ((connObj.fieldStr? "api_url").orElse (fun _ => connObj.fieldStr? "apiUrl")).getD curSt.bridge.configuredTarget
+  let tokRaw := (connObj.fieldStr? "token").getD ""
+
+  let mut nextGen : UInt64 ← stRef.modifyGet fun s =>
+    let prevGen := ((s.runGenerations.find? (fun (k, _) => k == targetMissionId)).map Prod.snd).getD 0
+    let g := prevGen + 1
+    let others := s.runGenerations.filter (fun (k, _) => k != targetMissionId)
+    (g, { s with runGenerations := others.push (targetMissionId, g) })
+
+  let mut preflightCoreSetup? : Option OrbBin.HarnessProxy.HarnessProxySetup := none
+  if shouldSpawnProcess && !harness.isEmpty && onCoreAccounts && cmd == "local_run_launch" then
+    match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath
+        (((connObj.fieldStr? "client_build").getD "").trimAscii.toString) with
+    | .ok setup => preflightCoreSetup? := some setup
+    | .error e => return .error e
+
+  let mut acquiredCoreReceipt := false
+  if cmd == "local_run_launch" then
+    match ← beginCoreClientRunIfSupported stRef targetMissionId epRaw tokRaw prompt cwd model svcTier? cyber sessionId? with
+    | .error e =>
+      if let some home := preflightCoreSetup?.bind (·.loginHome?) then
+        removeAntigravityLogin home
+      return .error e
+    | .ok none => pure ()
+    | .ok (some (coreRunId, coreGen, corePrompt)) =>
+      acquiredCoreReceipt := true
+      runReceiptId := coreRunId
+      nextGen := coreGen
+      deliveredPrompt := withLocalSkillDirective corePrompt selectedSkills
+      stRef.modify fun s =>
+        let others := s.runGenerations.filter (fun (k, _) => k != targetMissionId)
+        { s with runGenerations := others.push (targetMissionId, coreGen) }
+  if cmd == "local_origin_launch" then
+    let initIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
+    let draftObj := (args.field? "draft").getD (.obj #[])
+    let title := ((draftObj.fieldStr? "title").orElse (fun _ => reqObj.fieldStr? "title")).getD "Local Mission"
+    let proj := ((draftObj.fieldStr? "project").orElse (fun _ => reqObj.fieldStr? "project")).getD ""
+    let draftPrompt := ((draftObj.fieldStr? "prompt").orElse (fun _ => reqObj.fieldStr? "prompt")).getD prompt
+    let folder? := ((draftObj.fieldStr? "folder").orElse (fun _ => reqObj.fieldStr? "folder")).filter (!·.isEmpty)
+    let rawTags := ((draftObj.fieldArr? "tags").getD #[]).filterMap (·.asStr?)
+    let tags := if rawTags.contains "placement:client" then rawTags else rawTags.push "placement:client"
+    let ep := normalizeEndpointKey epRaw
+    let backendName := if harness.isEmpty then "opencode" else harness
+    let initEntry : LocalOriginEntry := {
+      id := targetMissionId
+      runId := runReceiptId
+      endpoint := ep
+      title := title
+      status := "active"
+      backend := backendName
+      workingDirectory := cwd
+      rawPrompt := draftPrompt
+      deliveredPrompt := deliveredPrompt
+      localSyncPending := true
+      localRunActive := true
+      syncSeq := 1
+      ackedSeq := 0
+      project := proj
+      folder := folder?
+      tags := tags
+      modelOverride := if model.isEmpty then none else some model
+      modelEffort := effort?
+      serviceTier := if backendName == "codex" then svcTier? else none
+      cyberAccess := if backendName == "codex" then some cyber else none
+      createdAt := initIso
+      updatedAt := initIso
+      history := #[.obj #[("role", .str "user"), ("content", .str draftPrompt)]]
+    }
+    stRef.modify fun s =>
+      let kept := s.localOrigins.filter (fun r => r.id != targetMissionId)
+      { s with localOrigins := kept.push initEntry }
+  else
+    let resumeIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
+    let displayPrompt := ((reqObj.fieldStr? "display_prompt").orElse (fun _ => reqObj.fieldStr? "displayPrompt")).getD prompt
+    let messageId? := ((reqObj.fieldStr? "message_id").orElse (fun _ => reqObj.fieldStr? "messageId")).map (·.trimAscii.toString) |>.filter (!·.isEmpty)
+    let cleanDisplay := displayPrompt.trimAscii.toString
+    let autoResumePrompt := "Your previous turn was interrupted before it finished. Check what is already done, then continue from there. Do not redo finished work."
+    let (stResumed, originChanged) ← stRef.modifyGet fun s =>
+      let found := s.localOrigins.any (fun r => r.id == targetMissionId)
+      let nextOrigins := s.localOrigins.map fun r =>
+        if r.id == targetMissionId then
+          let lastUserMatch :=
+            match r.history.back? with
+            | some lastJv =>
+              lastJv.fieldStr? "role" == some "user" &&
+              ((match messageId? with | some mid => lastJv.fieldStr? "id" == some mid | none => false) ||
+               (lastJv.fieldStr? "content").map (·.trimAscii.toString) == some cleanDisplay)
+            | none => false
+          let userEntryFields : Array (String × JVal) :=
+            match messageId? with
+            | some mid => #[("id", .str mid), ("role", .str "user"), ("content", .str displayPrompt)]
+            | none => #[("role", .str "user"), ("content", .str displayPrompt)]
+          let nextHist :=
+            if !cleanDisplay.isEmpty && cleanDisplay != autoResumePrompt && !lastUserMatch then
+              r.history.push (.obj userEntryFields)
+            else
+              r.history
+          { r with
+            localRunActive := true
+            status := "active"
+            statusMessage := none
+            syncError := none
+            modelOverride := if model.isEmpty then r.modelOverride else some model
+            syncSeq := if r.localSyncPending then r.syncSeq + 1 else r.syncSeq
+            updatedAt := resumeIso
+            history := nextHist }
+        else r
+      let s' :=
+        if found then
+          ({ s with localOrigins := nextOrigins }).enqueueNamedEvent "orb-local-origins-changed" (.obj #[("id", .str targetMissionId)])
+        else
+          { s with localOrigins := nextOrigins }
+      ((s', found), s')
+    if originChanged then persistOriginsSnapshot stResumed
+
+  let mut effectiveWorkingDir := cwd
+  let mut activeSessionId? := sessionId?
+  -- The Core account this turn runs on (Antigravity on Core accounts), shown by the desktop.
+  let mut coreAccount? : Option String := none
+  if !binPath.trimAscii.toString.isEmpty && !harness.isEmpty then
+    let mut preFields : Array (String × JVal) := #[
+      ("harness", .str harness),
+      ("bin", .str binPath),
+      ("cwd", .str cwd),
+      ("planMode", .bool planMode),
+      ("permissionMode", .str permMode.toUiWire)
+    ]
+    if !model.isEmpty then preFields := preFields.push ("model", .str model)
+    if let some eff := effort? then preFields := preFields.push ("effort", .str eff)
+    if let some sid := sessionId? then preFields := preFields.push ("sessionId", .str sid)
+    if onCoreAccounts then preFields := preFields.push ("accountSource", .str "core")
+    let preVal := JVal.obj preFields
+    stRef.modify fun s =>
+      let kept := s.bindingsEntries.filter (fun (k, _) => k != targetMissionId)
+      { s with bindingsEntries := kept.push (targetMissionId, preVal) }
+  if shouldSpawnProcess && !harness.isEmpty then
+    let mgr ← ensureWarmManager stRef
+    let settledAcquired := acquiredCoreReceipt
+    let settledRunId := runReceiptId
+    let settledGen := nextGen
+    -- Antigravity on Core accounts: the account and the home holding its lent login.
+    let lentLoginRef ← IO.mkRef (none : Option (String × String))
+    let tokenRenewalCountRef ← IO.mkRef (0 : Nat)
+    let heldExpiredErrRef ← IO.mkRef (none : Option JVal)
+    let latestSidTrackRef ← IO.mkRef sessionId?
+    let clientBuildStr := ((connObj.fieldStr? "client_build").getD "").trimAscii.toString
+    let cbsRef ← IO.mkRef ({} : OrbBin.ClaudeControl.HarnessCallbacks)
+    let cbs : OrbBin.ClaudeControl.HarnessCallbacks := {
+      onOutputEvent := fun ev => do
+        if let some sid := (ev.fieldStr? "session_id").filter (!·.isEmpty) then
+          latestSidTrackRef.set (some sid)
+        let isRecoverableTokenExpiry :=
+          onCoreAccounts && harness == "antigravity" &&
+          ev.fieldStr? "type" == some "error" &&
+          (((ev.fieldStr? "error").orElse (fun _ => ev.fieldStr? "message")).getD "").contains "[orb:token_expired]"
+        if isRecoverableTokenExpiry && (← tokenRenewalCountRef.get) < 6 then
+          heldExpiredErrRef.set (some ev)
+        else
+          stRef.modify fun s => s.publishChannelEvent "local_agents" ev (some targetMissionId)
+          notifySseWakeups
+      onControlRequest := fun ctrlReq => do
+        let payload := JVal.obj #[
+          ("id", .str ctrlReq.requestId),
+          ("method", .str ctrlReq.method),
+          ("params", ctrlReq.uiParams)
+        ]
+        stRef.modify fun s =>
+          let curEp := ((s.toolHub.findRun? targetMissionId).map (·.currentEpoch)).getD 1
+          match s.toolHub.admitSlot targetMissionId curEp ctrlReq.requestId payload false with
+          | .ok (_, _, nextHub) =>
+            ({ s with toolHub := nextHub }).publishInteractionSnapshot targetMissionId
+          | .error _ => s
+        notifySseWakeups
+      onTurnFinished := fun finalRs => do
+        let finIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
+        let termStatus := terminalStatusForLocalRun finalRs
+        let cleanTurnErr := finalRs.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
+        if let some sid := finalRs.sessionId?.filter (!·.isEmpty) then
+          latestSidTrackRef.set (some sid)
+        -- Seamless mid-turn OAuth access-token renewal for long local Core-account Antigravity turns:
+        -- when the 60m short-lived access token expires (`[orb:token_expired]`), fetch a fresh Core grant
+        -- and `--resume` the existing `agy` session without exposing a refresh token or failing the turn.
+        let resumeSid? ← latestSidTrackRef.get
+        let renewCount ← tokenRenewalCountRef.get
+        if onCoreAccounts && harness == "antigravity" && renewCount < 6 &&
+            cleanTurnErr.any (·.contains "[orb:token_expired]") && resumeSid?.isSome then
+          if let some (_, prevHome) ← lentLoginRef.get then
+            removeAntigravityLogin prevHome
+            lentLoginRef.set none
+          tokenRenewalCountRef.set (renewCount + 1)
+          match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath clientBuildStr with
+          | .ok renewedSetup =>
+            if let some home := renewedSetup.loginHome? then
+              lentLoginRef.set (some ((renewedSetup.accountId?.getD ""), home))
+            heldExpiredErrRef.set none
+            let renewCbs ← cbsRef.get
+            let renewModel? := renewedSetup.model
+            let resumePrompt := "Continue from where this turn paused when the temporary OAuth access token expired."
+            match ← OrbBin.ClaudeControl.startHarnessTurn
+                mgr targetMissionId harness (renewedSetup.bin?.getD binPath) finalRs.cwd resumePrompt nextGen
+                renewModel? effort? resumeSid?
+                permMode worktreeMode #[] renewCbs none renewedSetup.env renewedSetup.args
+                (receiptRunId? := if settledAcquired then some settledRunId else none) with
+            | .ok _ => return ()
+            | .error _ =>
+              if let some (_, h) ← lentLoginRef.get then
+                removeAntigravityLogin h
+                lentLoginRef.set none
+          | .error _ => pure ()
+        if let some heldEv ← heldExpiredErrRef.get then
+          heldExpiredErrRef.set none
+          stRef.modify fun s => s.publishChannelEvent "local_agents" heldEv (some targetMissionId)
+          notifySseWakeups
+        -- The lent login lives only for the turn. A failure is reported so Core parks the
+        -- account if Google refused it (quota, verification, terms) and the next turn rotates.
+        if let some (acctId, home) ← lentLoginRef.get then
+          removeAntigravityLogin home
+          if let some err := cleanTurnErr then
+            let stPost ← stRef.get
+            discard <| IO.asTask do
+              discard <| postCoreJson stPost epRaw.trimAscii.toString tokRaw.trimAscii.toString
+                s!"/api/control/missions/{targetMissionId}/antigravity-outcome"
+                (.obj #[("account_id", .str acctId), ("model", .str model), ("error", .str err)])
+        let (stFin, bindChangedFin) ← stRef.modifyGet fun (s : LocaldState) =>
+          let nextOrigins := s.localOrigins.map fun row =>
+            if row.id == targetMissionId then
+              let nextHist :=
+                if finalRs.text.trimAscii.toString.isEmpty then row.history
+                else row.history.push (.obj #[("role", .str "assistant"), ("content", .str finalRs.text)])
+              let keepSyncPending := cmd == "local_origin_launch" || row.localSyncPending
+              { row with
+                localRunActive := false
+                localSyncPending := keepSyncPending
+                syncSeq := if keepSyncPending then row.syncSeq + 1 else row.syncSeq
+                syncText := if keepSyncPending then finalRs.text else row.syncText
+                statusMessage := if termStatus == "failed" then cleanTurnErr else none
+                status := termStatus
+                updatedAt := finIso
+                history := nextHist }
+            else row
+          let (nextBinds, bChanged) :=
+            match finalRs.sessionId? with
+            | none => (s.bindingsEntries, false)
+            | some sid =>
+              let updated := s.bindingsEntries.map fun (bk, (bv : JVal)) =>
+                if bk == targetMissionId then (bk, JVal.setField bv "sessionId" (.str sid)) else (bk, bv)
+              (updated, s.bindingsEntries.any (fun (bk, _) => bk == targetMissionId))
+          let sBase := ({ s with localOrigins := nextOrigins, bindingsEntries := nextBinds }).enqueueNamedEvent
+            "orb-local-origins-changed" (.obj #[("id", .str targetMissionId)])
+          let s' :=
+            if bChanged then
+              let nextRev := sBase.bindingsRevision + 1
+              let nextSnap : JVal := .obj #[("revision", JVal.nat nextRev), ("bindings", .obj nextBinds)]
+              ({ sBase with bindingsRevision := nextRev }).publishChannelEvent "local_bindings" nextSnap
+            else
+              sBase
+          ((s', bChanged), s')
+        persistOriginsSnapshot stFin
+        if bindChangedFin then persistBindingsSnapshot stFin
+        notifySseWakeups
+        let needsCoreSync :=
+          !tokRaw.trimAscii.toString.isEmpty &&
+          stFin.localOrigins.any (fun r => r.id == targetMissionId && r.localSyncPending && r.ackedSeq < r.syncSeq)
+        if needsCoreSync then
+          discard <| IO.asTask do
+            syncLocalOriginToCore stRef targetMissionId epRaw tokRaw 2
+        else if settledAcquired && !tokRaw.trimAscii.toString.isEmpty && epRaw.trimAscii.toString.startsWith "https://" then
+          discard <| IO.asTask do
+            discard <| settleCoreClientRunReceipt
+              stFin targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString
+              settledRunId settledGen termStatus finalRs.text finalRs.activities
+    }
+    cbsRef.set cbs
+    let mut proxySetup : OrbBin.HarnessProxy.HarnessProxySetup := {}
+    if onCoreAccounts then
+      let setupRes ← match preflightCoreSetup? with
+        | some ready => pure (.ok ready)
+        | none =>
+          prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath
+            (((connObj.fieldStr? "client_build").getD "").trimAscii.toString)
+      match setupRes with
+      | .ok setup =>
+        proxySetup := setup
+        coreAccount? := setup.account?
+        if let some home := setup.loginHome? then
+          lentLoginRef.set (some ((setup.accountId?.getD ""), home))
+      | .error e =>
+        if acquiredCoreReceipt then
+          let stSettle ← stRef.get
+          discard <| settleCoreClientRunReceipt stSettle targetMissionId epRaw.trimAscii.toString
+            tokRaw.trimAscii.toString runReceiptId nextGen "failed"
+        if cmd == "local_origin_launch" then
+          failCoreAccountsOrigin stRef targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString e
+        else
+          let (stRoll, changedRoll) ← stRef.modifyGet fun s =>
+            let hit := s.localOrigins.any (fun r => r.id == targetMissionId)
+            let rows := s.localOrigins.map fun r =>
+              if r.id == targetMissionId then { r with localRunActive := false, status := "awaiting_user", statusMessage := some e } else r
+            let s' := if hit then ({ s with localOrigins := rows }).enqueueNamedEvent "orb-local-origins-changed" (.obj #[("id", .str targetMissionId)]) else s
+            ((s', hit), s')
+          if changedRoll then persistOriginsSnapshot stRoll
+        return .error e
+    let turnModel? := if onCoreAccounts then proxySetup.model else (if model.isEmpty then none else some model)
+    match ← OrbBin.ClaudeControl.startHarnessTurn
+        mgr targetMissionId harness (proxySetup.bin?.getD binPath) cwd deliveredPrompt nextGen
+        turnModel? effort? sessionId?
+        permMode worktreeMode imgPaths cbs none proxySetup.env proxySetup.args
+        (receiptRunId? := if acquiredCoreReceipt then some runReceiptId else none) with
+    | .error e =>
+      if let some home := proxySetup.loginHome? then removeAntigravityLogin home
+      if acquiredCoreReceipt then
+        let stSettle ← stRef.get
+        discard <| settleCoreClientRunReceipt stSettle targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString runReceiptId nextGen
+      if cmd == "local_origin_launch" then
+        stRef.modify fun s =>
+          { s with
+            localOrigins := s.localOrigins.filter (fun r => r.id != targetMissionId)
+            bindingsEntries := s.bindingsEntries.filter (fun (k, _) => k != targetMissionId) }
+      return .error e
+    | .ok rs =>
+      effectiveWorkingDir := rs.cwd
+      activeSessionId? := rs.sessionId?.orElse (fun _ => sessionId?)
+
+  let cwdCanon? ← canonicalizeExistingPath? effectiveWorkingDir
+  if !binPath.trimAscii.toString.isEmpty && !harness.isEmpty then
+    let mut bindFields : Array (String × JVal) := #[
+      ("harness", .str harness),
+      ("bin", .str binPath),
+      ("cwd", .str effectiveWorkingDir),
+      ("planMode", .bool planMode),
+      ("permissionMode", .str permMode.toUiWire)
+    ]
+    if !model.isEmpty then bindFields := bindFields.push ("model", .str model)
+    if let some eff := effort? then bindFields := bindFields.push ("effort", .str eff)
+    if onCoreAccounts then bindFields := bindFields.push ("accountSource", .str "core")
+    if let some acct := coreAccount? then bindFields := bindFields.push ("coreAccount", .str acct)
+    let latestSid? ← do
+      if let some s := activeSessionId? then pure (some s)
+      else
+        let mgr ← ensureWarmManager stRef
+        pure ((← OrbBin.ClaudeControl.getRunState? mgr targetMissionId).bind (·.sessionId?))
+    let stBind ← stRef.modifyGet fun s =>
+      let existingSid? :=
+        (s.bindingsEntries.find? (fun (k, _) => k == targetMissionId)).bind (fun (_, bv) => bv.fieldStr? "sessionId")
+      let mergedSid? := latestSid?.orElse (fun _ => existingSid?)
+      let finalFields := match mergedSid? with
+        | some sid => bindFields.push ("sessionId", .str sid)
+        | none => bindFields
+      let bindVal := JVal.obj finalFields
+      let filtered := s.bindingsEntries.filter (fun (k, _) => k != targetMissionId)
+      let nextEntries := filtered.push (targetMissionId, bindVal)
+      let nextRev := s.bindingsRevision + 1
+      let nextSnap : JVal := .obj #[("revision", JVal.nat nextRev), ("bindings", .obj nextEntries)]
+      let sPub := ({ s with bindingsRevision := nextRev, bindingsEntries := nextEntries }).publishChannelEvent "local_bindings" nextSnap
+      (sPub, sPub)
+    persistBindingsSnapshot stBind
+
+  if let some rp := cwdCanon? then
+    if rp != "/" then
+      stRef.modify fun s =>
+        if s.grantedBrowseRoots.contains rp then s else { s with grantedBrowseRoots := s.grantedBrowseRoots.push rp }
+
+  if cmd == "local_origin_launch" then
+    let (stAfter, retJson) ← stRef.modifyGet fun s =>
+      let nextOrigins := s.localOrigins.map fun r =>
+        if r.id == targetMissionId then { r with workingDirectory := effectiveWorkingDir } else r
+      let s' := { s with localOrigins := nextOrigins }
+      let outJv := (nextOrigins.find? (fun r => r.id == targetMissionId)).map LocalOriginEntry.toMissionJson |>.getD (.obj #[])
+      ((s', outJv), s')
+    persistOriginsSnapshot stAfter
+    if !tokRaw.trimAscii.toString.isEmpty then
+      discard <| IO.asTask do
+        syncLocalOriginToCore stRef targetMissionId epRaw tokRaw 2
+    return .ok retJson
+  return .ok (.obj #[
+    ("ok", .bool true),
+    ("command", .str cmd),
+    ("run_id", .str runReceiptId),
+    ("generation", JVal.uint64 nextGen),
+    ("cwd", .str effectiveWorkingDir),
+    ("delivered_prompt", .str deliveredPrompt)
+  ])
+
 private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
     (pendingIO? : Option PendingRequestIO := none) : IO (Except String JVal) := do
   let st ← stRef.get
@@ -7908,469 +8373,7 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
         ("path", .str s.path)
       ]))
   | "local_origin_launch" | "local_run_launch" =>
-    ensurePersistedBindingsLoaded stRef
-    ensurePersistedOriginsLoaded stRef
-    let curSt ← stRef.get
-    let reqObj := (args.field? "request").getD args
-    let harness := (reqObj.fieldStr? "harness").getD ""
-    let binPath := (reqObj.fieldStr? "bin").getD ""
-    let cwd := (reqObj.fieldStr? "cwd").getD "."
-    let prompt := (reqObj.fieldStr? "prompt").getD (((args.field? "draft").bind (·.fieldStr? "prompt")).getD "")
-    let rawModel := (reqObj.fieldStr? "model").getD ""
-    -- "core": run on Core's provider accounts. A follow-up turn keeps the mission's choice.
-    let bindingId := (((reqObj.fieldStr? "id").orElse (fun _ => args.fieldStr? "id")).getD "").trimAscii.toString
-    let accountSource := parseAccountSource <|
-      ((reqObj.fieldStr? "account_source").orElse (fun _ => reqObj.fieldStr? "accountSource")).getD
-        (((curSt.bindingsEntries.find? (fun (k, _) => k == bindingId)).bind
-          (fun (_, bv) => bv.fieldStr? "accountSource")).getD "")
-    let onCoreAccounts := accountSource == "core"
-    let model ←
-      -- On Core accounts the model is a Core catalog id, not one from this computer's OpenCode.
-      if harness == "opencode" && !onCoreAccounts then
-        let homeOv? := if curSt.homeDir.trimAscii.toString.isEmpty then none else some curSt.homeDir.trimAscii.toString
-        let reqMdl? := if rawModel.trimAscii.toString.isEmpty then none else some rawModel
-        let (defModel?, provNames, cfgModels) ← OrbBin.ClaudeControl.readLocalOpenCodeConfigInfo homeOv?
-        let firstChoice := (OrbBin.ClaudeControl.resolveOpenCodeModelForLocal
-          reqMdl? defModel? (provNames.map Prod.fst) cfgModels).getD rawModel
-        let needsCliProbe :=
-          defModel?.isNone && cfgModels.isEmpty && !binPath.trimAscii.toString.isEmpty &&
-          (let t := rawModel.trimAscii.toString
-           t.isEmpty || t.startsWith "builtin/" || t.startsWith "sandboxed-sh/" || !(t.contains '/'))
-        if needsCliProbe then
-          match ← OrbBin.ClaudeControl.probeOpenCodeModels binPath homeOv? with
-          | .ok probed =>
-            let probedIds := probed.map Prod.fst
-            pure ((OrbBin.ClaudeControl.resolveOpenCodeModelForLocal reqMdl? probedIds[0]? #[] probedIds).getD firstChoice)
-          | .error _ => pure firstChoice
-        else
-          pure firstChoice
-      else
-        pure rawModel
-    let effort? := (reqObj.fieldStr? "effort").filter (!·.trimAscii.toString.isEmpty)
-    let svcTier? := (reqObj.fieldStr? "service_tier").orElse (fun _ => reqObj.fieldStr? "serviceTier")
-    let sessionId? := ((reqObj.fieldStr? "session_id").orElse (fun _ => reqObj.fieldStr? "sessionId")).filter (!·.trimAscii.toString.isEmpty)
-    let planMode := (reqObj.fieldBool? "planMode").getD ((reqObj.fieldBool? "plan_mode").getD false)
-    let permModeStr := ((reqObj.fieldStr? "permission_mode").orElse (fun _ => reqObj.fieldStr? "permissionMode")).getD "bypassPermissions"
-    let permMode := OrbBin.ClaudeControl.parsePermissionMode permModeStr
-    let worktreeMode := ((reqObj.fieldStr? "worktree_mode").orElse (fun _ => reqObj.fieldStr? "worktreeMode")).getD "local"
-    let cyber := (reqObj.fieldStr? "cyberAccess").getD ((reqObj.fieldStr? "cyber_access").getD "automatic")
-    let rawImgs := ((reqObj.fieldArr? "image_paths").orElse (fun _ => reqObj.fieldArr? "imagePaths")).getD #[]
-    let imgPaths := rawImgs.filterMap JVal.asStr?
-    let hasImgs := !imgPaths.isEmpty
-    let mut selectedSkills : Array (String × String × UInt8) := #[]
-    if !harness.isEmpty then
-      let home? ← do
-        match ← OrbBin.PosixExt.firstEnvNonEmpty ["ORB_SKILLS_TEST_HOME", "HOME"] with
-        | some h => pure (some h)
-        | none => pure (if curSt.homeDir.isEmpty then none else some curSt.homeDir)
-      if let some home := home? then
-        match ← selectLocalSkillsIn (System.FilePath.mk home) (System.FilePath.mk cwd) harness prompt with
-        | .error e => return .error e
-        | .ok sel => selectedSkills := sel
-      if harness == "codex" then
-        if let .error e := validateLocalCodexLaunch prompt model cyber hasImgs then
-          return .error e
-    let mut deliveredPrompt := withLocalSkillDirective prompt selectedSkills
-    let rawRunUuid ← randomUuidV4
-    let mut runReceiptId := (OrbBin.PosixExt.parseUuidCanonical? rawRunUuid).getD rawRunUuid
-    let targetMissionId ←
-      if cmd == "local_origin_launch" then
-        let rawId ← randomUuidV4
-        pure ((OrbBin.PosixExt.parseUuidCanonical? rawId).getD rawId)
-      else
-        let rid := ((reqObj.fieldStr? "id").orElse (fun _ => args.fieldStr? "id")).getD ""
-        pure (if rid.trimAscii.toString.isEmpty then runReceiptId else rid.trimAscii.toString)
-
-    let shouldSpawnProcess := !binPath.trimAscii.toString.isEmpty || ((reqObj.fieldBool? "spawn").getD false)
-    if shouldSpawnProcess && cmd == "local_run_launch" then
-      let mgr ← ensureWarmManager stRef
-      if let some activeRs ← OrbBin.ClaudeControl.getRunState? mgr targetMissionId then
-        if !activeRs.done then
-          return .error "This mission is still running locally or waiting for your answer."
-
-    let connObj := (args.field? "connection").getD args
-    let epRaw := ((connObj.fieldStr? "api_url").orElse (fun _ => connObj.fieldStr? "apiUrl")).getD curSt.bridge.configuredTarget
-    let tokRaw := (connObj.fieldStr? "token").getD ""
-
-    let mut nextGen : UInt64 ← stRef.modifyGet fun s =>
-      let prevGen := ((s.runGenerations.find? (fun (k, _) => k == targetMissionId)).map Prod.snd).getD 0
-      let g := prevGen + 1
-      let others := s.runGenerations.filter (fun (k, _) => k != targetMissionId)
-      (g, { s with runGenerations := others.push (targetMissionId, g) })
-
-    let mut preflightCoreSetup? : Option OrbBin.HarnessProxy.HarnessProxySetup := none
-    if shouldSpawnProcess && !harness.isEmpty && onCoreAccounts && cmd == "local_run_launch" then
-      match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath
-          (((connObj.fieldStr? "client_build").getD "").trimAscii.toString) with
-      | .ok setup => preflightCoreSetup? := some setup
-      | .error e => return .error e
-
-    let mut acquiredCoreReceipt := false
-    if cmd == "local_run_launch" then
-      match ← beginCoreClientRunIfSupported stRef targetMissionId epRaw tokRaw prompt cwd model svcTier? cyber sessionId? with
-      | .error e =>
-        if let some home := preflightCoreSetup?.bind (·.loginHome?) then
-          removeAntigravityLogin home
-        return .error e
-      | .ok none => pure ()
-      | .ok (some (coreRunId, coreGen, corePrompt)) =>
-        acquiredCoreReceipt := true
-        runReceiptId := coreRunId
-        nextGen := coreGen
-        deliveredPrompt := withLocalSkillDirective corePrompt selectedSkills
-        stRef.modify fun s =>
-          let others := s.runGenerations.filter (fun (k, _) => k != targetMissionId)
-          { s with runGenerations := others.push (targetMissionId, coreGen) }
-    if cmd == "local_origin_launch" then
-      let initIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
-      let draftObj := (args.field? "draft").getD (.obj #[])
-      let title := ((draftObj.fieldStr? "title").orElse (fun _ => reqObj.fieldStr? "title")).getD "Local Mission"
-      let proj := ((draftObj.fieldStr? "project").orElse (fun _ => reqObj.fieldStr? "project")).getD ""
-      let draftPrompt := ((draftObj.fieldStr? "prompt").orElse (fun _ => reqObj.fieldStr? "prompt")).getD prompt
-      let folder? := ((draftObj.fieldStr? "folder").orElse (fun _ => reqObj.fieldStr? "folder")).filter (!·.isEmpty)
-      let rawTags := ((draftObj.fieldArr? "tags").getD #[]).filterMap (·.asStr?)
-      let tags := if rawTags.contains "placement:client" then rawTags else rawTags.push "placement:client"
-      let ep := normalizeEndpointKey epRaw
-      let backendName := if harness.isEmpty then "opencode" else harness
-      let initEntry : LocalOriginEntry := {
-        id := targetMissionId
-        runId := runReceiptId
-        endpoint := ep
-        title := title
-        status := "active"
-        backend := backendName
-        workingDirectory := cwd
-        rawPrompt := draftPrompt
-        deliveredPrompt := deliveredPrompt
-        localSyncPending := true
-        localRunActive := true
-        syncSeq := 1
-        ackedSeq := 0
-        project := proj
-        folder := folder?
-        tags := tags
-        modelOverride := if model.isEmpty then none else some model
-        modelEffort := effort?
-        serviceTier := if backendName == "codex" then svcTier? else none
-        cyberAccess := if backendName == "codex" then some cyber else none
-        createdAt := initIso
-        updatedAt := initIso
-        history := #[.obj #[("role", .str "user"), ("content", .str draftPrompt)]]
-      }
-      stRef.modify fun s =>
-        let kept := s.localOrigins.filter (fun r => r.id != targetMissionId)
-        { s with localOrigins := kept.push initEntry }
-    else
-      let resumeIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
-      let displayPrompt := ((reqObj.fieldStr? "display_prompt").orElse (fun _ => reqObj.fieldStr? "displayPrompt")).getD prompt
-      let messageId? := ((reqObj.fieldStr? "message_id").orElse (fun _ => reqObj.fieldStr? "messageId")).map (·.trimAscii.toString) |>.filter (!·.isEmpty)
-      let cleanDisplay := displayPrompt.trimAscii.toString
-      let autoResumePrompt := "Your previous turn was interrupted before it finished. Check what is already done, then continue from there. Do not redo finished work."
-      let (stResumed, originChanged) ← stRef.modifyGet fun s =>
-        let found := s.localOrigins.any (fun r => r.id == targetMissionId)
-        let nextOrigins := s.localOrigins.map fun r =>
-          if r.id == targetMissionId then
-            let lastUserMatch :=
-              match r.history.back? with
-              | some lastJv =>
-                lastJv.fieldStr? "role" == some "user" &&
-                ((match messageId? with | some mid => lastJv.fieldStr? "id" == some mid | none => false) ||
-                 (lastJv.fieldStr? "content").map (·.trimAscii.toString) == some cleanDisplay)
-              | none => false
-            let userEntryFields : Array (String × JVal) :=
-              match messageId? with
-              | some mid => #[("id", .str mid), ("role", .str "user"), ("content", .str displayPrompt)]
-              | none => #[("role", .str "user"), ("content", .str displayPrompt)]
-            let nextHist :=
-              if !cleanDisplay.isEmpty && cleanDisplay != autoResumePrompt && !lastUserMatch then
-                r.history.push (.obj userEntryFields)
-              else
-                r.history
-            { r with
-              localRunActive := true
-              status := "active"
-              statusMessage := none
-              syncError := none
-              modelOverride := if model.isEmpty then r.modelOverride else some model
-              syncSeq := if r.localSyncPending then r.syncSeq + 1 else r.syncSeq
-              updatedAt := resumeIso
-              history := nextHist }
-          else r
-        let s' :=
-          if found then
-            ({ s with localOrigins := nextOrigins }).enqueueNamedEvent "orb-local-origins-changed" (.obj #[("id", .str targetMissionId)])
-          else
-            { s with localOrigins := nextOrigins }
-        ((s', found), s')
-      if originChanged then persistOriginsSnapshot stResumed
-
-    let mut effectiveWorkingDir := cwd
-    let mut activeSessionId? := sessionId?
-    -- The Core account this turn runs on (Antigravity on Core accounts), shown by the desktop.
-    let mut coreAccount? : Option String := none
-    if !binPath.trimAscii.toString.isEmpty && !harness.isEmpty then
-      let mut preFields : Array (String × JVal) := #[
-        ("harness", .str harness),
-        ("bin", .str binPath),
-        ("cwd", .str cwd),
-        ("planMode", .bool planMode),
-        ("permissionMode", .str permMode.toUiWire)
-      ]
-      if !model.isEmpty then preFields := preFields.push ("model", .str model)
-      if let some eff := effort? then preFields := preFields.push ("effort", .str eff)
-      if let some sid := sessionId? then preFields := preFields.push ("sessionId", .str sid)
-      if onCoreAccounts then preFields := preFields.push ("accountSource", .str "core")
-      let preVal := JVal.obj preFields
-      stRef.modify fun s =>
-        let kept := s.bindingsEntries.filter (fun (k, _) => k != targetMissionId)
-        { s with bindingsEntries := kept.push (targetMissionId, preVal) }
-    if shouldSpawnProcess && !harness.isEmpty then
-      let mgr ← ensureWarmManager stRef
-      let settledAcquired := acquiredCoreReceipt
-      let settledRunId := runReceiptId
-      let settledGen := nextGen
-      -- Antigravity on Core accounts: the account and the home holding its lent login.
-      let lentLoginRef ← IO.mkRef (none : Option (String × String))
-      let tokenRenewalCountRef ← IO.mkRef (0 : Nat)
-      let heldExpiredErrRef ← IO.mkRef (none : Option JVal)
-      let latestSidTrackRef ← IO.mkRef sessionId?
-      let clientBuildStr := ((connObj.fieldStr? "client_build").getD "").trimAscii.toString
-      let cbsRef ← IO.mkRef ({} : OrbBin.ClaudeControl.HarnessCallbacks)
-      let cbs : OrbBin.ClaudeControl.HarnessCallbacks := {
-        onOutputEvent := fun ev => do
-          if let some sid := (ev.fieldStr? "session_id").filter (!·.isEmpty) then
-            latestSidTrackRef.set (some sid)
-          let isRecoverableTokenExpiry :=
-            onCoreAccounts && harness == "antigravity" &&
-            ev.fieldStr? "type" == some "error" &&
-            (((ev.fieldStr? "error").orElse (fun _ => ev.fieldStr? "message")).getD "").contains "[orb:token_expired]"
-          if isRecoverableTokenExpiry && (← tokenRenewalCountRef.get) < 6 then
-            heldExpiredErrRef.set (some ev)
-          else
-            stRef.modify fun s => s.publishChannelEvent "local_agents" ev (some targetMissionId)
-            notifySseWakeups
-        onControlRequest := fun ctrlReq => do
-          let payload := JVal.obj #[
-            ("id", .str ctrlReq.requestId),
-            ("method", .str ctrlReq.method),
-            ("params", ctrlReq.uiParams)
-          ]
-          stRef.modify fun s =>
-            let curEp := ((s.toolHub.findRun? targetMissionId).map (·.currentEpoch)).getD 1
-            match s.toolHub.admitSlot targetMissionId curEp ctrlReq.requestId payload false with
-            | .ok (_, _, nextHub) =>
-              ({ s with toolHub := nextHub }).publishInteractionSnapshot targetMissionId
-            | .error _ => s
-          notifySseWakeups
-        onTurnFinished := fun finalRs => do
-          let finIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
-          let termStatus := terminalStatusForLocalRun finalRs
-          let cleanTurnErr := finalRs.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
-          if let some sid := finalRs.sessionId?.filter (!·.isEmpty) then
-            latestSidTrackRef.set (some sid)
-          -- Seamless mid-turn OAuth access-token renewal for long local Core-account Antigravity turns:
-          -- when the 60m short-lived access token expires (`[orb:token_expired]`), fetch a fresh Core grant
-          -- and `--resume` the existing `agy` session without exposing a refresh token or failing the turn.
-          let resumeSid? ← latestSidTrackRef.get
-          let renewCount ← tokenRenewalCountRef.get
-          if onCoreAccounts && harness == "antigravity" && renewCount < 6 &&
-              cleanTurnErr.any (·.contains "[orb:token_expired]") && resumeSid?.isSome then
-            if let some (_, prevHome) ← lentLoginRef.get then
-              removeAntigravityLogin prevHome
-              lentLoginRef.set none
-            tokenRenewalCountRef.set (renewCount + 1)
-            match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath clientBuildStr with
-            | .ok renewedSetup =>
-              if let some home := renewedSetup.loginHome? then
-                lentLoginRef.set (some ((renewedSetup.accountId?.getD ""), home))
-              heldExpiredErrRef.set none
-              let renewCbs ← cbsRef.get
-              let renewModel? := renewedSetup.model
-              let resumePrompt := "Continue from where this turn paused when the temporary OAuth access token expired."
-              match ← OrbBin.ClaudeControl.startHarnessTurn
-                  mgr targetMissionId harness (renewedSetup.bin?.getD binPath) finalRs.cwd resumePrompt nextGen
-                  renewModel? effort? resumeSid?
-                  permMode worktreeMode #[] renewCbs none renewedSetup.env renewedSetup.args
-                  (receiptRunId? := if settledAcquired then some settledRunId else none) with
-              | .ok _ => return ()
-              | .error _ =>
-                if let some (_, h) ← lentLoginRef.get then
-                  removeAntigravityLogin h
-                  lentLoginRef.set none
-            | .error _ => pure ()
-          if let some heldEv ← heldExpiredErrRef.get then
-            heldExpiredErrRef.set none
-            stRef.modify fun s => s.publishChannelEvent "local_agents" heldEv (some targetMissionId)
-            notifySseWakeups
-          -- The lent login lives only for the turn. A failure is reported so Core parks the
-          -- account if Google refused it (quota, verification, terms) and the next turn rotates.
-          if let some (acctId, home) ← lentLoginRef.get then
-            removeAntigravityLogin home
-            if let some err := cleanTurnErr then
-              let stPost ← stRef.get
-              discard <| IO.asTask do
-                discard <| postCoreJson stPost epRaw.trimAscii.toString tokRaw.trimAscii.toString
-                  s!"/api/control/missions/{targetMissionId}/antigravity-outcome"
-                  (.obj #[("account_id", .str acctId), ("model", .str model), ("error", .str err)])
-          let (stFin, bindChangedFin) ← stRef.modifyGet fun (s : LocaldState) =>
-            let nextOrigins := s.localOrigins.map fun row =>
-              if row.id == targetMissionId then
-                let nextHist :=
-                  if finalRs.text.trimAscii.toString.isEmpty then row.history
-                  else row.history.push (.obj #[("role", .str "assistant"), ("content", .str finalRs.text)])
-                let keepSyncPending := cmd == "local_origin_launch" || row.localSyncPending
-                { row with
-                  localRunActive := false
-                  localSyncPending := keepSyncPending
-                  syncSeq := if keepSyncPending then row.syncSeq + 1 else row.syncSeq
-                  syncText := if keepSyncPending then finalRs.text else row.syncText
-                  statusMessage := if termStatus == "failed" then cleanTurnErr else none
-                  status := termStatus
-                  updatedAt := finIso
-                  history := nextHist }
-              else row
-            let (nextBinds, bChanged) :=
-              match finalRs.sessionId? with
-              | none => (s.bindingsEntries, false)
-              | some sid =>
-                let updated := s.bindingsEntries.map fun (bk, (bv : JVal)) =>
-                  if bk == targetMissionId then (bk, JVal.setField bv "sessionId" (.str sid)) else (bk, bv)
-                (updated, s.bindingsEntries.any (fun (bk, _) => bk == targetMissionId))
-            let sBase := ({ s with localOrigins := nextOrigins, bindingsEntries := nextBinds }).enqueueNamedEvent
-              "orb-local-origins-changed" (.obj #[("id", .str targetMissionId)])
-            let s' :=
-              if bChanged then
-                let nextRev := sBase.bindingsRevision + 1
-                let nextSnap : JVal := .obj #[("revision", JVal.nat nextRev), ("bindings", .obj nextBinds)]
-                ({ sBase with bindingsRevision := nextRev }).publishChannelEvent "local_bindings" nextSnap
-              else
-                sBase
-            ((s', bChanged), s')
-          persistOriginsSnapshot stFin
-          if bindChangedFin then persistBindingsSnapshot stFin
-          notifySseWakeups
-          let needsCoreSync :=
-            !tokRaw.trimAscii.toString.isEmpty &&
-            stFin.localOrigins.any (fun r => r.id == targetMissionId && r.localSyncPending && r.ackedSeq < r.syncSeq)
-          if needsCoreSync then
-            discard <| IO.asTask do
-              syncLocalOriginToCore stRef targetMissionId epRaw tokRaw 2
-          else if settledAcquired && !tokRaw.trimAscii.toString.isEmpty && epRaw.trimAscii.toString.startsWith "https://" then
-            discard <| IO.asTask do
-              discard <| settleCoreClientRunReceipt
-                stFin targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString
-                settledRunId settledGen termStatus finalRs.text finalRs.activities
-      }
-      cbsRef.set cbs
-      let mut proxySetup : OrbBin.HarnessProxy.HarnessProxySetup := {}
-      if onCoreAccounts then
-        let setupRes ← match preflightCoreSetup? with
-          | some ready => pure (.ok ready)
-          | none =>
-            prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath
-              (((connObj.fieldStr? "client_build").getD "").trimAscii.toString)
-        match setupRes with
-        | .ok setup =>
-          proxySetup := setup
-          coreAccount? := setup.account?
-          if let some home := setup.loginHome? then
-            lentLoginRef.set (some ((setup.accountId?.getD ""), home))
-        | .error e =>
-          if acquiredCoreReceipt then
-            let stSettle ← stRef.get
-            discard <| settleCoreClientRunReceipt stSettle targetMissionId epRaw.trimAscii.toString
-              tokRaw.trimAscii.toString runReceiptId nextGen "failed"
-          if cmd == "local_origin_launch" then
-            failCoreAccountsOrigin stRef targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString e
-          else
-            let (stRoll, changedRoll) ← stRef.modifyGet fun s =>
-              let hit := s.localOrigins.any (fun r => r.id == targetMissionId)
-              let rows := s.localOrigins.map fun r =>
-                if r.id == targetMissionId then { r with localRunActive := false, status := "awaiting_user", statusMessage := some e } else r
-              let s' := if hit then ({ s with localOrigins := rows }).enqueueNamedEvent "orb-local-origins-changed" (.obj #[("id", .str targetMissionId)]) else s
-              ((s', hit), s')
-            if changedRoll then persistOriginsSnapshot stRoll
-          return .error e
-      let turnModel? := if onCoreAccounts then proxySetup.model else (if model.isEmpty then none else some model)
-      match ← OrbBin.ClaudeControl.startHarnessTurn
-          mgr targetMissionId harness (proxySetup.bin?.getD binPath) cwd deliveredPrompt nextGen
-          turnModel? effort? sessionId?
-          permMode worktreeMode imgPaths cbs none proxySetup.env proxySetup.args
-          (receiptRunId? := if acquiredCoreReceipt then some runReceiptId else none) with
-      | .error e =>
-        if let some home := proxySetup.loginHome? then removeAntigravityLogin home
-        if acquiredCoreReceipt then
-          let stSettle ← stRef.get
-          discard <| settleCoreClientRunReceipt stSettle targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString runReceiptId nextGen
-        if cmd == "local_origin_launch" then
-          stRef.modify fun s =>
-            { s with
-              localOrigins := s.localOrigins.filter (fun r => r.id != targetMissionId)
-              bindingsEntries := s.bindingsEntries.filter (fun (k, _) => k != targetMissionId) }
-        return .error e
-      | .ok rs =>
-        effectiveWorkingDir := rs.cwd
-        activeSessionId? := rs.sessionId?.orElse (fun _ => sessionId?)
-
-    let cwdCanon? ← canonicalizeExistingPath? effectiveWorkingDir
-    if !binPath.trimAscii.toString.isEmpty && !harness.isEmpty then
-      let mut bindFields : Array (String × JVal) := #[
-        ("harness", .str harness),
-        ("bin", .str binPath),
-        ("cwd", .str effectiveWorkingDir),
-        ("planMode", .bool planMode),
-        ("permissionMode", .str permMode.toUiWire)
-      ]
-      if !model.isEmpty then bindFields := bindFields.push ("model", .str model)
-      if let some eff := effort? then bindFields := bindFields.push ("effort", .str eff)
-      if onCoreAccounts then bindFields := bindFields.push ("accountSource", .str "core")
-      if let some acct := coreAccount? then bindFields := bindFields.push ("coreAccount", .str acct)
-      let latestSid? ← do
-        if let some s := activeSessionId? then pure (some s)
-        else
-          let mgr ← ensureWarmManager stRef
-          pure ((← OrbBin.ClaudeControl.getRunState? mgr targetMissionId).bind (·.sessionId?))
-      let stBind ← stRef.modifyGet fun s =>
-        let existingSid? :=
-          (s.bindingsEntries.find? (fun (k, _) => k == targetMissionId)).bind (fun (_, bv) => bv.fieldStr? "sessionId")
-        let mergedSid? := latestSid?.orElse (fun _ => existingSid?)
-        let finalFields := match mergedSid? with
-          | some sid => bindFields.push ("sessionId", .str sid)
-          | none => bindFields
-        let bindVal := JVal.obj finalFields
-        let filtered := s.bindingsEntries.filter (fun (k, _) => k != targetMissionId)
-        let nextEntries := filtered.push (targetMissionId, bindVal)
-        let nextRev := s.bindingsRevision + 1
-        let nextSnap : JVal := .obj #[("revision", JVal.nat nextRev), ("bindings", .obj nextEntries)]
-        let sPub := ({ s with bindingsRevision := nextRev, bindingsEntries := nextEntries }).publishChannelEvent "local_bindings" nextSnap
-        (sPub, sPub)
-      persistBindingsSnapshot stBind
-
-    if let some rp := cwdCanon? then
-      if rp != "/" then
-        stRef.modify fun s =>
-          if s.grantedBrowseRoots.contains rp then s else { s with grantedBrowseRoots := s.grantedBrowseRoots.push rp }
-
-    if cmd == "local_origin_launch" then
-      let (stAfter, retJson) ← stRef.modifyGet fun s =>
-        let nextOrigins := s.localOrigins.map fun r =>
-          if r.id == targetMissionId then { r with workingDirectory := effectiveWorkingDir } else r
-        let s' := { s with localOrigins := nextOrigins }
-        let outJv := (nextOrigins.find? (fun r => r.id == targetMissionId)).map LocalOriginEntry.toMissionJson |>.getD (.obj #[])
-        ((s', outJv), s')
-      persistOriginsSnapshot stAfter
-      if !tokRaw.trimAscii.toString.isEmpty then
-        discard <| IO.asTask do
-          syncLocalOriginToCore stRef targetMissionId epRaw tokRaw 2
-      return .ok retJson
-    return .ok (.obj #[
-      ("ok", .bool true),
-      ("command", .str cmd),
-      ("run_id", .str runReceiptId),
-      ("generation", JVal.uint64 nextGen),
-      ("cwd", .str effectiveWorkingDir),
-      ("delivered_prompt", .str deliveredPrompt)
-    ])
+    handleLocalLaunch stRef cmd args
   | "local_checkpoints_list" =>
     ensurePersistedBindingsLoaded stRef
     ensurePersistedOriginsLoaded stRef
