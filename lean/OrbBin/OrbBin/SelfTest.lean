@@ -1424,6 +1424,13 @@ def runAllTests : IO UInt32 := do
     ("result", .obj #[("status", .str "ERROR"), ("error", .str verifyLine)])]))).errorMsg?
   assertEq "Antigravity verification request is named and redacted"
     (verifyMessage.any fun m => m.contains "verify this Antigravity account" && !m.contains "test-marker") true
+  let starterModelErr := "Print mode: invalid model selection (--model \"gemini-4-neon-medium\" --effort \"\"): model gemini-4-neon-medium is not recognized as a known model or custom model in settings"
+  let starterModelMsg := OrbBin.ClaudeControl.antigravityAccountError? starterModelErr
+  assertEq "Antigravity Starter plan missing model is classified and surfaced cleanly"
+    (OrbBin.ClaudeControl.isAntigravityModelUnavailable starterModelErr,
+     starterModelMsg.any (·.contains "plan does not include the selected model"),
+     starterModelMsg.any OrbBin.ClaudeControl.isAntigravityModelUnavailable)
+    (true, true, true)
   assertEq "The published verification diagnostic is still recognized"
     (verifyMessage.any OrbBin.ClaudeControl.isAntigravityVerificationError,
      OrbBin.ClaudeControl.isAntigravityVerificationError "Antigravity account quota reached (429 RESOURCE_EXHAUSTED).") (true, false)
