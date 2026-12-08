@@ -129,6 +129,34 @@ def profileSummaries (root : String) : IO (Array JVal) := do
 abbrev SaveSecret := String → AirVpnSecret → String → IO (Except String Unit)
 abbrev DeleteSecret := String → AirVpnSecret → IO (Except String Unit)
 
+def defaultSessionLimit : Nat := 5
+
+def parseSessionLimit? (raw : String) : Option Nat :=
+  match raw.trimAscii.toString.toNat? with
+  | some n => if 1 ≤ n && n ≤ 100 then some n else none
+  | none => none
+
+private def sessionLimitPath (root : String) : System.FilePath :=
+  (System.FilePath.mk root) / "airvpn-session-limit"
+
+/-- Configured AirVPN concurrent session limit (defaults to 5; supports extra purchased slots). -/
+def sessionLimit (root : String) : IO Nat := do
+  if let some env := ← IO.getEnv "ORB_AIRVPN_SESSION_LIMIT" then
+    if let some n := parseSessionLimit? env then return n
+  let path := sessionLimitPath root
+  if ← path.pathExists then
+    let raw ← try IO.FS.readFile path catch _ => pure ""
+    if let some n := parseSessionLimit? raw then return n
+  return defaultSessionLimit
+
+def saveSessionLimit (root : String) (limit : Nat) : IO (Except String Unit) := do
+  if !(1 ≤ limit && limit ≤ 100) then return .error "invalid_airvpn_session_limit"
+  try
+    IO.FS.createDirAll (System.FilePath.mk root)
+    IO.FS.writeFile (sessionLimitPath root) s!"{limit}\n"
+    return .ok ()
+  catch _ => return .error "session_limit_write_failed"
+
 def settings (root method : String) (payload : ByteArray)
     (save : SaveSecret := sealAirVpnSecret)
     (delete : DeleteSecret := deleteAirVpnSecret)
@@ -137,17 +165,19 @@ def settings (root method : String) (payload : ByteArray)
   if method == "GET" then
     let devices ← deviceNames root
     let profiles ← profileSummaries root
+    let limit ← sessionLimit root
     return (200, .obj #[
       ("api_key_configured", .bool (← airVpnSecretConfigured root .apiKey)),
-      ("session_limit", .num "5"),
+      ("session_limit", .num (toString limit)),
       ("devices", .arr (devices.map JVal.str)),
       ("profiles", .arr profiles),
       ("active_tunnels", .arr tunnels)
     ])
   if method == "POST" then
+    let limit ← sessionLimit root
     match ← activeSessions root with
     | .ok sessions =>
-      return (200, .obj #[("active_sessions", .num (toString sessions.size)), ("session_limit", .num "5")])
+      return (200, .obj #[("active_sessions", .num (toString sessions.size)), ("session_limit", .num (toString limit))])
     | .error (status, code) => return err status code
   if method == "DELETE" then
     if payload.size > 1024 then return err 413 "settings_too_large"
@@ -161,6 +191,13 @@ def settings (root method : String) (payload : ByteArray)
   if method != "PUT" then return err 405 "method_not_allowed"
   if payload.size > 32768 then return err 413 "settings_too_large"
   let .ok j := parseBytes payload | return err 400 "invalid_json"
+  if let some rawLimit := j.field? "session_limit" then
+    if (j.fieldStr? "api_key").isNone && (j.fieldStr? "device_id").isNone && (j.fieldStr? "profile").isNone then
+      let some limit := rawLimit.asNat? | return err 400 "invalid_airvpn_session_limit"
+      match ← saveSessionLimit root limit with
+      | .ok () => return (200, .obj #[("saved", .bool true), ("session_limit", .num (toString limit))])
+      | .error "invalid_airvpn_session_limit" => return err 400 "invalid_airvpn_session_limit"
+      | .error _ => return err 503 "secret_store_unavailable"
   let (secret, value) ← match j.fieldStr? "api_key", j.fieldStr? "device_id", j.fieldStr? "profile" with
     | some key, none, none => do
       let clean := key.trimAscii.toString

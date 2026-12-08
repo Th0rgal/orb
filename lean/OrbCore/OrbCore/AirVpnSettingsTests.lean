@@ -368,5 +368,19 @@ def run (root : String) : IO Unit := do
   check (delStatus == 200 && ((afterDelete.fieldArr? "devices").getD #[]).isEmpty &&
       ((afterDelete.fieldArr? "profiles").getD #[]).isEmpty)
     "device deletion clears sealed profile and summary"
+  -- Configurable session limit (e.g. purchased 15-slot AirVPN plan).
+  let (badLimit, _) ← put (.obj #[("session_limit", .num "0")])
+  let (overLimit, _) ← put (.obj #[("session_limit", .num "101")])
+  check (badLimit == 400 && overLimit == 400) "invalid session_limit rejected"
+  let (setLimit, setLimitBody) ← put (.obj #[("session_limit", .num "15")])
+  let (_, afterLimit) ← settings dir "GET" ByteArray.empty
+  check (setLimit == 200 && setLimitBody.fieldNat? "session_limit" == some 15 &&
+      afterLimit.fieldNat? "session_limit" == some 15)
+    "custom session_limit persists and is returned in settings"
+  let fiveSessions := Array.range 5 |>.map fun i =>
+    JVal.obj #[("vpn_ip", .str s!"10.128.0.{i + 2}")]
+  check ((AirVpnTunnel.checkReservation [.v4 0x0a800063] fiveSessions 5).isOk == false &&
+      (AirVpnTunnel.checkReservation [.v4 0x0a800063] fiveSessions 15).isOk == true)
+    "checkReservation honors custom session limit"
 
 end OrbCore.AirVpnSettingsTests
