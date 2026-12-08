@@ -220,15 +220,15 @@ async function tryLocked(key:string,action:(lock:unknown)=>Promise<void>):Promis
  finally{locks.delete(key);}
 }
 const tombKey=(key:string)=>`${key}:tombstones`;
-async function read(key:string){
+async function read(key:string):Promise<QueuedLocalMessage[]>{
  const [rows,tombs]=await Promise.all([readSideThread<(LocalQueueEntry|QueuedLocalMessage)[]>(key),readSideThread<string[]>(tombKey(key))]);
  const dropped=new Set(tombs??[]);
- return (rows??[]).map(fromLocalQueueEntry).filter(row=>!dropped.has(row.id)).map(row=>{
+ return (rows??[]).map(fromLocalQueueEntry).filter(row=>!dropped.has(row.id)).map((row):QueuedLocalMessage=>{
   if(row.state==='dispatching'&&!row.receipt){
    const clean=unwrapPreSpawnRefusal(row.error);
    if(clean&&!unreachable(clean)){
     const {claimedAt:_claimedAt,...rest}=row;
-    return {...rest,state:'error',error:clean};
+    return {...rest,state:'error' as const,error:clean};
    }
   }
   return row;
