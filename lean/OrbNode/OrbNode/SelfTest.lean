@@ -2565,7 +2565,7 @@ def runTests : IO UInt32 := do
   }
   let .ok logJson := OrbBin.Json.parse (String.fromUTF8! rLog.body)
     | throw (IO.userError "GET /jobs/:id/log invalid JSON")
-  check "GET /jobs/:id/log streams #eval 42 output"
+  check s!"GET /jobs/:id/log streams #eval 42 output (status {rLog.status}): {renderCompact logJson}"
     (rLog.status == 200 && logJson.fieldStr? "data" == some "42\n")
 
   -- 6. Confined `POST /jobs/:id/files` (rejects `.env` and symlinks, reads regular files)
