@@ -157,7 +157,7 @@ static void flush_scroll(void) {
     g_variant_dict_insert(&args, "m", "u", m);
     static const char js[] =
         "const fn=window.__orbWpeScroll||(window.__orbWpeScroll=(x,y,dx,dy,m)=>{"
-        "const c=window.__orbWpeScrollCache||(window.__orbWpeScrollCache={x:-1,y:-1,t:0,el:null,sc:null,ct:false});"
+        "const c=window.__orbWpeScrollCache||(window.__orbWpeScrollCache={x:-1,y:-1,t:0,el:null,sc:null,ct:false,ax:0});"
         "const now=performance.now();const lk=!!(m&16);"
         "const same=c.el&&c.el.isConnected&&(lk||(Math.abs(c.x-x)<2&&Math.abs(c.y-y)<2&&now-c.t<180));"
         "const el=same?c.el:(document.elementFromPoint(x,y)||document.documentElement);"
@@ -169,10 +169,11 @@ static void flush_scroll(void) {
         "const x=dx&&(dx<0?n.scrollLeft>0:n.scrollLeft+n.clientWidth<n.scrollWidth-0.5)?2:0;return y|x;};"
         "const wheelTo=(n)=>{if(n&&!n.contains(el))n.dispatchEvent(new WheelEvent('wheel',{bubbles:false,cancelable:false,"
         "clientX:x,clientY:y,deltaX:dx,deltaY:dy,deltaMode:0,ctrlKey:!!(m&1),shiftKey:!!(m&2),altKey:!!(m&4),metaKey:!!(m&8)}));};"
+        "const want=(Math.abs(dx)>Math.abs(dy)*1.2)?2:(Math.abs(dy)>Math.abs(dx)*1.2)?1:3;"
         "if(same&&c.sc&&c.sc.isConnected){const f=can(c.sc,dx,dy);"
-        "if(f){c.t=now;wheelTo(c.sc);c.sc.scrollBy({left:(f&2)?dx:0,top:(f&1)?dy:0,behavior:'instant'});return;}"
-        "if(c.ct||lk){c.t=now;return;}}"
-        "let cur=el,sc=null,ct=false;"
+        "if(f&&(f&want)){c.t=now;wheelTo(c.sc);c.sc.scrollBy({left:(f&2)?dx:0,top:(f&1)?dy:0,behavior:'instant'});return;}"
+        "if(lk||(c.ct&&(c.ax&want))){c.t=now;return;}}"
+        "let cur=el,sc=null,ct=false,ax=0;"
         "while(cur&&cur!==document.documentElement&&cur!==document.body){"
         "const cs=getComputedStyle(cur);"
         "const oy=cs.overflowY,ox=cs.overflowX;"
@@ -181,11 +182,11 @@ static void flush_scroll(void) {
         "const f=can(cur,sx?dx:0,sy?dy:0);"
         "const b=(sy&&dy&&(cs.overscrollBehaviorY==='contain'||cs.overscrollBehaviorY==='none'))||"
         "(sx&&dx&&(cs.overscrollBehaviorX==='contain'||cs.overscrollBehaviorX==='none'));"
-        "if(f){sc=cur;ct=b;wheelTo(cur);cur.scrollBy({left:(f&2)?dx:0,top:(f&1)?dy:0,behavior:'instant'});break;}"
-        "if(b){sc=cur;ct=true;break;}"
+        "if(f){sc=cur;ct=b;ax=(sx?2:0)|(sy?1:0);wheelTo(cur);cur.scrollBy({left:(f&2)?dx:0,top:(f&1)?dy:0,behavior:'instant'});break;}"
+        "if(b){sc=cur;ct=true;ax=(sx?2:0)|(sy?1:0);break;}"
         "cur=(cur.classList&&(cur.classList.contains('dock')||cur.classList.contains('btw-composer-dock'))&&cur.previousElementSibling)?cur.previousElementSibling:cur.parentElement;}"
-        "if(!sc){sc=document.scrollingElement||document.documentElement;sc.scrollBy({left:dx,top:dy,behavior:'instant'});}"
-        "c.x=x;c.y=y;c.t=now;c.el=el;c.sc=sc;c.ct=ct;});"
+        "if(!sc){sc=document.scrollingElement||document.documentElement;ax=3;sc.scrollBy({left:dx,top:dy,behavior:'instant'});}"
+        "c.x=x;c.y=y;c.t=now;c.el=el;c.sc=sc;c.ct=ct;c.ax=ax;});"
         "fn(x,y,dx,dy,m);";
     webkit_web_view_call_async_javascript_function(orb_host.web, js, -1, g_variant_dict_end(&args),
                                                    NULL, NULL, NULL, on_scroll_done, NULL);
@@ -281,6 +282,7 @@ void orb_view_input(uint32_t kind, int32_t a, int32_t b, uint32_t c, uint32_t mo
         if (is_stop) {
             scroll_explicit_stop = 1;
             if (!is_finger) { stop_kinetic(); return; }
+            if (scroll_coasting) return; /* ignore duplicate multi-axis axis_stop while already coasting */
             double vx = 0.0, vy = 0.0;
             estimate_fling_vel(now, &vx, &vy);
             stack_momentum(now, &vx, &vy);

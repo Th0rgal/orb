@@ -1085,6 +1085,8 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         else
           app := { app with sbCoasting := false, sbVel := 0.0, sbPrevVel := 0.0, sbPrevMs := 0 }
       else
+        app ← flushWebScroll app pendingWebScroll
+        pendingWebScroll := (0, 0)
         let stopFlags : UInt32 := 1 ||| 4 ||| (if finger then 2 else 0)
         WebView.sendInput app.wv (.scroll 0 0 (wpeMods app.mods) stopFlags)
     | .key sym mods st =>

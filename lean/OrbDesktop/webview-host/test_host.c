@@ -443,6 +443,30 @@ int main(int argc, char **argv) {
     free(r);
     check(move_brake_y1 <= move_brake_y0, "moving fingers on touchpad during coast brakes inertia immediately");
 
+    /* Horizontal kinetic coasting on a nested horizontal scroller survives a duplicate multi-axis axis_stop. */
+    r = lean_ui_wvh_eval(h,
+        "(() => { const d = document.createElement('div'); d.id='hscroll';"
+        "d.style.cssText='position:fixed;left:0;top:0;width:200px;height:120px;overflow-x:auto;overflow-y:hidden';"
+        "d.innerHTML='<div style=\"width:4000px;height:100px\"></div>'; document.body.appendChild(d); return 'ok'; })()",
+        2000, &ok, on_msg, NULL);
+    free(r);
+    input(h, ORB_WV_IN_MOVE, 60, 60, 0);
+    for (int i = 0; i < 4; i++) {
+        input(h, ORB_WV_IN_SCROLL, 24 * 64, 0, subpx_finger);
+        for (double end = now_s() + 0.016; now_s() < end;) lean_ui_wvh_pump(h, 4, on_msg, NULL), take_any(h);
+    }
+    r = lean_ui_wvh_eval(h, "String(Math.round(document.getElementById('hscroll').scrollLeft))", 2000, &ok, on_msg, NULL);
+    int hx0 = r ? atoi(r) : 0;
+    free(r);
+    input(h, ORB_WV_IN_SCROLL, 0, 0, subpx_stop);
+    for (double end = now_s() + 0.012; now_s() < end;) lean_ui_wvh_pump(h, 4, on_msg, NULL), take_any(h);
+    input(h, ORB_WV_IN_SCROLL, 0, 0, subpx_stop); /* duplicate second-axis stop must not cancel coast */
+    for (double end = now_s() + 0.35; now_s() < end;) lean_ui_wvh_pump(h, 20, on_msg, NULL), take_any(h);
+    r = lean_ui_wvh_eval(h, "String(Math.round(document.getElementById('hscroll').scrollLeft))", 2000, &ok, on_msg, NULL);
+    int hx1 = r ? atoi(r) : 0;
+    free(r);
+    check(hx1 > hx0 + 40, "horizontal kinetic inertia coasts smoothly and ignores duplicate multi-axis axis_stop");
+
     /* Held BackSpace (0xff08) and Delete (0xffff) key-repeat deletes multiple characters continuously. */
     r = lean_ui_wvh_eval(h,
         "(() => { document.body.innerHTML = '<input id=\"rep\" value=\"abcdef\" style=\"position:fixed;left:10px;top:10px\">';"
