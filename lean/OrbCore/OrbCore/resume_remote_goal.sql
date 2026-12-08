@@ -11,12 +11,20 @@ WHERE id = ?1 AND run_generation = CAST(?2 AS INTEGER) AND goal_mode = 1
       JOIN mission_runs AS r ON r.mission_id = j.mission_id AND r.remote_job_id = j.job_id
       WHERE j.mission_id = missions.id AND j.job_id = missions.placement_job_id
         AND r.generation = missions.run_generation AND r.execution_state = 'terminal'
-        AND j.state = 'failed' AND json_type(j.payload_json, '$.goal_claim') = 'text'
-        AND json_type(j.payload_json, '$.goal_generation') = 'integer'
-        AND json_extract(j.payload_json, '$.goal_generation') BETWEEN 1 AND r.generation
+        AND j.state = 'failed' AND (
+          (json_type(j.payload_json, '$.goal_claim') = 'text'
+            AND json_type(j.payload_json, '$.goal_generation') = 'integer'
+            AND json_extract(j.payload_json, '$.goal_generation') BETWEEN 1 AND r.generation) OR
+          (json_type(j.payload_json, '$.wakeup_claim') = 'text'
+            AND json_type(j.payload_json, '$.wakeup_generation') = 'integer'
+            AND json_extract(j.payload_json, '$.wakeup_generation') BETWEEN 1 AND r.generation)
+        )
     ))
   )
-  AND NOT EXISTS (SELECT 1 FROM mission_continuations WHERE mission_id = ?1 AND phase IN (1, 2))
+  AND NOT EXISTS (
+    SELECT 1 FROM mission_continuations WHERE mission_id = ?1
+      AND (phase = 2 OR (phase = 1 AND (source = 'remote-goal' OR reason = 'remote_goal')))
+  )
   AND NOT EXISTS (
     SELECT 1 FROM remote_node_jobs WHERE mission_id = ?1
       AND state NOT IN ('succeeded', 'failed', 'cancelled', 'lost', 'terminal', 'completed', 'aborted')

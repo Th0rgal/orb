@@ -262,10 +262,16 @@ A quoted marker, fenced example or ordinary assistant response remains visible.
 An owner sees one **Resume Goal** action when a remote Goal is explicitly stopped
 (`interrupted / remote_goal_stopped`) blocked (`awaiting_user / remote_goal_blocked`), or failed (`failed / remote_job_failed`).
 For a failed job, Core also requires that the placement and terminal run for the displayed
-generation identify the failed native Goal claim. An ordinary failed follow-up cannot rearm it.
+generation of a `goal_mode=1` mission identify either a failed native Goal claim
+(`goal_claim` / `goal_generation`) or a failed wake-up-dispatched turn (`wakeup_claim` /
+`wakeup_generation`), with the claim generation within `1..generation`. An ordinary failed
+follow-up cannot rearm it.
 It replaces ordinary recovery buttons in both the transcript and the failure notice. The action posts
 the displayed `run_generation` to `/api/control/missions/:id/resume-goal`. Core checks the saved session and atomically arms one continuation of
-the saved objective. A second click or stale generation receives a conflict.
+the saved objective. Pending `phase=1` non-Goal continuations (a `schedule_wakeup` or a
+`notify-parent` callback) do not block it. A `phase=2` claim, an already queued
+`remote-goal` / `remote_goal` continuation (a second click) or a stale generation receives a
+`409` conflict.
 Sending a normal follow-up after stopping starts an ordinary turn, as it does
 after Goal completion. The previous objective remains in history.
 
