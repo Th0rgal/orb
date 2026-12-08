@@ -15,7 +15,9 @@ import { verifyBundleBudget } from "../src/clientCore.ts";
 // 1157 (master sat at 1156): +0.3 kB for locald upstream_unreachable reason + origin diagnostics (#2433).
 // 1158 (master sat at 1157, 211 B over): +0.5 kB for authoritative rename reconciliation (#2452) and
 // in-place settlement of managed_machine_expired -> managed_machine_expiry_cleaned transcript notices.
-const BUDGET_KB = 1158;
+// 1159 (master sat at 1158): +0.3 kB for WPE Select mousedown/blur fix (#2489), inline local-sync pill (#2494),
+// and silent refresh on remote_goal_resume_conflict (#2497).
+const BUDGET_KB = 1159;
 const BUDGET_BYTES = BUDGET_KB * 1024;
 const LAZY = ["katex", "mermaid", "pdfjs-dist", "cytoscape"];
 const dist = path.resolve(process.argv[2] ?? "dist");

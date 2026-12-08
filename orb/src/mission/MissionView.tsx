@@ -1373,7 +1373,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       await resumeRemoteGoal(m.id, m.run_generation);
       await refresh();
     } catch (e) {
-      setSendError(launchError(e));
+      if (String(e).includes("resume_conflict")) await refresh();
+      else setSendError(launchError(e));
     } finally {
       setResumingGoal(false);
     }
