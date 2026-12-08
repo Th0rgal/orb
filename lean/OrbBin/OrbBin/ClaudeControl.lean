@@ -2079,6 +2079,15 @@ def isAntigravityCapacityError (diagnostic : String) : Bool :=
    lower.contains "deadline_exceeded" ||
    lower.contains "504 gateway")
 
+/-- True when Antigravity rejected the requested model because this account's plan does not have it
+    (e.g. `Antigravity Starter Quota` only exposing `Gemini 4 Hydrogen`, rejecting `gemini-4-neon`). -/
+def isAntigravityModelUnavailable (diagnostic : String) : Bool :=
+  let lower := diagnostic.toLower
+  (antigravityOrbRefusal? diagnostic).isNone &&
+  (lower.contains "invalid model selection" ||
+   lower.contains "is not recognized as a known model" ||
+   lower.contains "plan does not include the selected model")
+
 /-- True when Antigravity failed with a transient upstream network/stream disconnect
     (e.g. `Post "...streamGenerateContent?alt=sse": EOF`, `There was a network issue connecting
     to the server`, `unexpected EOF`, `connection reset by peer`, `broken pipe`, `i/o timeout`). -/
@@ -2121,6 +2130,8 @@ def antigravityAccountError? (diagnostic : String) : Option String :=
     | none => some "Antigravity account quota reached (429 RESOURCE_EXHAUSTED)."
   else if isAntigravityCapacityError diagnostic then
     some "[orb:provider_unavailable] Google Antigravity servers are temporarily overloaded (503 UNAVAILABLE: no capacity available). Please retry in a moment."
+  else if isAntigravityModelUnavailable diagnostic then
+    some "This Antigravity account's plan does not include the selected model. Retry to rotate to another account, or pick an available model."
   else if isAntigravityNetworkError diagnostic then
     some "[orb:provider_unavailable] Antigravity lost its connection to Google mid-stream (transient network EOF). Please retry in a moment."
   else none

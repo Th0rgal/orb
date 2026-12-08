@@ -900,6 +900,17 @@ def antigravityWindowAppliesToModel (w : JVal) (model : String) : Bool :=
         else true
       else true
 
+/-- True when an Antigravity account is on the free/starter plan (`Antigravity Starter Quota`)
+    which only exposes `Gemini 4 Hydrogen` and cannot serve Ultra-only models like Neon, Carbon,
+    Argon, Claude, or GPT. -/
+private def antigravityStarterPlanBlocksModel (payload : JVal) (model : String) : Bool :=
+  let plan := ((payload.fieldStr? "antigravity_plan").getD "").toLower
+  if !plan.contains "starter" then false
+  else
+    let m := model.trimAscii.toString.toLower
+    if m.isEmpty || m.contains "hydrogen" then false
+    else true
+
 private def antigravityAccountExhaustedOrRejected?
     (store : CoreStore) (hub? : Option ProviderRuntimeHub)
     (hp : HydratedProvider) (nowSec : UInt64) (model : String := "") : IO Bool := do
@@ -913,6 +924,7 @@ private def antigravityAccountExhaustedOrRejected?
     if let some entry := entries.find? (fun e => e.providerId == hp.id) then
       let st := entry.payload.fieldStr? "status"
       if st == some "needs_reauth" || st == some "needs_verification" then return true
+      if antigravityStarterPlanBlocksModel entry.payload model then return true
       if ((entry.payload.fieldArr? "antigravity_windows").getD #[]).any winBlocks then
         return true
   if !hp.boundOauthFile.isEmpty then
@@ -1899,6 +1911,7 @@ def antigravityRelayParkSecs? (status : Nat) (rpc body : String) : Option UInt64
 def antigravityFailureParkSecs? (errText : String) : Option UInt64 :=
   if OrbBin.ClaudeControl.isAntigravityTosBan errText then some 86400
   else if OrbBin.ClaudeControl.isAntigravityVerificationError errText then some 21600
+  else if OrbBin.ClaudeControl.isAntigravityModelUnavailable errText then some 21600
   else if OrbBin.ClaudeControl.isAntigravityQuotaError errText then
     some ((OrbBin.ClaudeControl.parseAntigravityQuotaResetSecs? errText).getD 3600)
   else none
