@@ -2280,8 +2280,11 @@ private def handleNativeAntigravity (st : CoreAppState) (req : HttpRequest) (raw
   let mut headers := #[("Authorization", "Bearer " ++ hp.oauthToken), ("Content-Type", "application/json")]
   for key in #["accept", "user-agent", "x-goog-api-client", "x-client-version"] do
     if let some value := lookupHeaderCI req.headers key then headers := headers.push (key, value)
-  let upstream ← streamingUpstreamRequest true "POST" "daily-cloudcode-pa.googleapis.com" 443
-    ("/v1internal:" ++ rpc ++ query) headers body (socksPort? := port?)
+  let upstream ← match hub.nativeAntigravityHttp? with
+    | some transport => (·.map (fun r => (r, none))) <$> transport ("/v1internal:" ++ rpc ++ query) headers body port?
+    | none =>
+      streamingUpstreamRequest true "POST" "daily-cloudcode-pa.googleapis.com" 443
+        ("/v1internal:" ++ rpc ++ query) headers body (socksPort? := port?)
   let .ok (response, pump?) := upstream | return deny 502 "native_upstream_unavailable"
   let (ctype, _) := sanitizeUpstreamHeaders response.headers
   -- A small answer, read whole (at most 64 KiB) instead of streamed.

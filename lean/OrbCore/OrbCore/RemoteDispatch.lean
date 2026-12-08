@@ -844,7 +844,10 @@ private def antigravityWindowExhaustedAt (w : JVal) (nowSec : UInt64) : Bool := 
   | some r => nowSec == 0 || r > nowSec
   | none => true
 
-/-- Quota pool family of an Antigravity model ID (`"gemini"`, `"claude"`, `"gpt"`, `"image"`).
+/-- Quota pool family of an Antigravity model ID (`"gemini-pro"`, `"gemini-flash"`, `"gemini"`,
+    `"claude"`, `"gpt"`, `"image"`). Gemini Pro (`carbon`, `argon`, `agy-*`, `pro`) and Gemini
+    Flash (`neon`, `flash`) have independent upstream 429 pools (`cli_quota_429:gemini-pro` vs
+    `cli_quota_429:gemini-flash`), so exhausting Carbon never parks Neon (or vice versa).
     When `model` is empty (`agy` invoked without `--model`), `agy` runs its default Gemini model. -/
 def antigravityModelQuotaPool (model : String) : String :=
   let raw := model.trimAscii.toString.toLower
@@ -854,14 +857,16 @@ def antigravityModelQuotaPool (model : String) : String :=
   else if has "claude" then "claude"
   else if has "gpt" then "gpt"
   else if has "image" then "image"
-  else if has "gemini" || has "carbon" || has "argon" || has "neon" || m.startsWith "agy-" then "gemini"
+  else if has "neon" || has "flash" then "gemini-flash"
+  else if has "carbon" || has "argon" || has "pro" || m.startsWith "agy-" then "gemini-pro"
+  else if has "gemini" then "gemini"
   else ""
 
 /-- Whether an `antigravity_windows` / `sandboxed_gemini_windows` entry `w` meters `model`.
     Unlabeled windows and account-wide `cli_quota_429` parks apply to every model; pool-labeled
-    windows (`"Gemini · 5h"`, `"Claude & GPT · Weekly"`, `"Image"`, `cli_quota_429:<pool>`) apply
-    only to models in that pool so an exhausted `Claude & GPT` weekly pool never blocks Gemini
-    turns (or vice versa). -/
+    windows (`"Gemini · 5h"`, `"Claude & GPT · Weekly"`, `"Image"`, `cli_quota_429:gemini-pro`,
+    `cli_quota_429:gemini-flash`, `cli_quota_429:<pool>`) apply only to models in that pool so an
+    exhausted `Claude & GPT` or `gemini-pro` pool never blocks `gemini-flash` turns (or vice versa). -/
 def antigravityWindowAppliesToModel (w : JVal) (model : String) : Bool :=
   let lbl := ((w.fieldStr? "label").getD "").trimAscii.toString.toLower
   if lbl.isEmpty || lbl == "cli_quota_429" then true
@@ -879,15 +884,10 @@ def antigravityWindowAppliesToModel (w : JVal) (model : String) : Bool :=
       else if winHasImage then
         pool == "image"
       else if winHasGemini then
-        if pool != "gemini" then false
-        else
-          let rawM := model.trimAscii.toString.toLower
-          let isFlash := (rawM.splitOn "neon").length > 1 || (rawM.splitOn "flash").length > 1
-          let isPro := (rawM.splitOn "carbon").length > 1 || (rawM.splitOn "argon").length > 1 ||
-            (rawM.splitOn "pro").length > 1 || rawM.startsWith "agy-"
-          if has "pro" && !has "flash" then !isFlash
-          else if has "flash" && !has "pro" then !isPro
-          else true
+        if pool != "gemini" && pool != "gemini-pro" && pool != "gemini-flash" then false
+        else if has "pro" && !has "flash" then pool != "gemini-flash"
+        else if has "flash" && !has "pro" then pool != "gemini-pro"
+        else true
       else true
 
 private def antigravityAccountExhaustedOrRejected?
@@ -923,9 +923,9 @@ private def antigravityAccountExhaustedOrRejected?
 /-- Record a live Antigravity CLI `429 RESOURCE_EXHAUSTED` quota hit on the account that just ran,
     both in `ProviderRuntimeHub`'s in-memory usage cache and durably in the CLIProxyAPI auth file's
     `sandboxed_gemini_windows`, so subsequent turns immediately rotate to another healthy account.
-    When `model` names a known quota pool (`gemini`, `claude`, `gpt`, `image`), only that pool is
-    parked (`cli_quota_429:<pool>`); when `model` is empty (account-wide verification / ToS ban or
-    unspecified), the whole account is parked (`cli_quota_429`). -/
+    When `model` names a known quota pool (`gemini-pro`, `gemini-flash`, `gemini`, `claude`, `gpt`,
+    `image`), only that pool is parked (`cli_quota_429:<pool>`); when `model` is empty (account-wide
+    verification / ToS ban or unspecified), the whole account is parked (`cli_quota_429`). -/
 def recordAntigravityQuotaExhaustion
     (hub? : Option ProviderRuntimeHub)
     (accountId? oauthFile? : Option String)
