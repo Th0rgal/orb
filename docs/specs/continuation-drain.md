@@ -22,30 +22,33 @@ Two coordinator missions (`24baa92d…`, `947ca1fd…`) stopped for hours:
 
 ## Rules
 
-**R1: A hung turn does not hold a wake-up indefinitely.** A turn is hung when all
-of the following hold:
+**R1: A hung remote turn is stopped, not left `active` and `healthy`.** A turn is
+hung when its mission is `active`, owns a live remote job, and has recorded no
+transcript event for the silence budget. Without any event, the job's start time
+counts as its last activity. Whether a wake-up is waiting does not matter.
 
-- its mission is `active` and owns a live remote job;
-- a time wake-up of the current `run_generation` is overdue by the silence budget;
-- the turn has recorded no transcript event for the same budget. Without a newer
-  event, the job's start time counts as its last activity.
+When this happens, the scheduler persists `cancel_requested` for the job and asks
+the node to cancel it. In one transaction it also:
 
-When this happens, the scheduler persists `cancel_requested` for the job and
-asks the node to cancel it. In one transaction it also:
-
-- moves the mission to `interrupted` with `terminal_reason = wakeup_hung_run`,
-  at the same generation;
+- moves the mission to `interrupted` with `terminal_reason = hung_run`, at the
+  same generation;
 - closes the generation's `mission_runs` row.
 
-The overdue wake-up therefore fires in the same tick. The transcript shows why
-the turn was stopped.
+Any due wake-up then fires in the same tick, and a parent waiting on the mission
+is notified. The transcript says how long the turn was silent and names its last
+event, for example a tool call that never returned.
 
-The budget is `ORB_WAKEUP_HUNG_RUN_SECS`: 3600 s by default, never below 300 s.
-It is longer than any harness tool timeout. A turn that writes even one event
-within the budget is never stopped.
+The budget is `ORB_HUNG_RUN_SECS`: 3600 s by default, never below 300 s. It is
+longer than any harness tool timeout. A turn that writes even one event within
+the budget is never stopped. An unreadable event timestamp counts as activity.
+Local (Core-host) turns are not covered, because they have no remote job.
 
-An unreadable event timestamp counts as activity. Local (Core-host) turns are
-not covered, because they have no remote job.
+This rule covers what the job poller's first-event watchdog
+(`harness_no_output`, `SANDBOXED_TURN_FIRST_EVENT_SECS`, 15 min) does not. That
+watchdog fires only for a turn that has written nothing at all. On 2026-12-09,
+mission `947ca1fd…` was stopped by that watchdog after 15 minutes of silence.
+Mission `fbd68afa…` on the same node went silent after a shell `tool_result` and
+stayed `active`/`healthy` for over an hour.
 
 **R2: Child-completion notices are folded into a single turn.** A continuation
 can win its claim and launch. Every other armed `child_mission_terminal` row of
@@ -84,7 +87,11 @@ replays the incident in order:
    and eleven children settle.
 2. A transcript event inside the budget keeps the turn alive.
 3. `uruk` is cordoned and the turn stays silent past the budget. The turn is
-   interrupted (`wakeup_hung_run`) and its job is set to `cancel_requested`.
+   interrupted (`hung_run`) and its job is set to `cancel_requested`. Two turns on
+   another node, with nothing scheduled, are stopped the same way: one has an open
+   shell call, the other went silent after a `tool_result`. One stays running at
+   20 minutes of silence; both are stopped once past the budget. Each stop names
+   the last event.
 4. The wake-up parks with `parked:node_cordoned:uruk`. No job is submitted and
    all twelve rows stay armed. The park event appears once, not once per tick.
 5. The mission is moved off the node. One turn carries the wake-up and all eleven

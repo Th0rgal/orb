@@ -478,6 +478,19 @@ private def verifyBusyMissionDrain : IO Unit := do
             source := "notify-parent", triggerKind := "child_mission_terminal", jobId := s!"m-child-{k}",
             dueEpoch := t + 86400 } t "t0"
           | throw (IO.userError "drain child notice registration")
+      -- Two more turns on another node, with nothing scheduled: one is stuck in an open
+      -- shell call, the other went silent after a tool result (ashur, 2026-12-09, where the
+      -- first-event watchdog never applied because the turn had already written events).
+      for (sid, lastKind) in #[("m-open-shell", "tool_call"), ("m-after-result", "tool_result")] do
+        sql db ("INSERT INTO missions(id,title,status,backend,working_directory,project,placement_kind,tags,run_generation,node_boot_epoch,created_at,updated_at) " ++
+          "VALUES(?1,'worker','active','opencode','','','managed','[\"remote-node:ashur\"]',1,1,'t0','t0');") #[sid]
+        sql db "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) VALUES(?1,?2,'ashur','running','{}',?3,?3);"
+          #[s!"job-{sid}", sid, iso t]
+        sql db "INSERT INTO mission_events(mission_id,event_type,payload,created_at,timestamp) VALUES(?1,'tool_call','{}',?2,?2);" #[sid, iso (t + 30)]
+        if lastKind == "tool_result" then
+          sql db "INSERT INTO mission_events(mission_id,event_type,payload,created_at,timestamp) VALUES(?1,'tool_result','{}',?2,?2);" #[sid, iso (t + 60)]
+      let workerStatus := fun (sid : String) =>
+        cellOf db "SELECT status || ':' || COALESCE(terminal_reason,'') FROM missions WHERE id=?1;" #[sid]
       let sup ← newRemoteJobSupervisor "wakeup-drain-fixture-secret" false
       let prompts ← IO.mkRef (#[] : Array String)
       let launch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun _ prompt _ _ => do
@@ -490,6 +503,7 @@ private def verifyBusyMissionDrain : IO Unit := do
       -- The wake-up is due but the turn is running: it waits, as before.
       tick (t + 1200)
       check ((← status).startsWith "active:") "a running turn keeps an overdue wake-up waiting"
+      check ((← workerStatus "m-open-shell").startsWith "active:") "a turn silent for 20 min is left running"
       -- A sign of life inside the budget keeps the turn alive.
       sql db "INSERT INTO mission_events(mission_id,event_type,payload,created_at,timestamp) VALUES(?1,'text_delta','{}',?2,?2);" #[mid, iso (t + 3000)]
       tick (t + 4300)
@@ -497,7 +511,14 @@ private def verifyBusyMissionDrain : IO Unit := do
       -- The node is cordoned while the turn hangs.
       discard <| OrbCore.RemoteFleetAndRelay.setPersistedNodeCordoned store.rootDir "uruk" true
       tick (t + 3000 + 3700)
-      check ((← status) == "interrupted:wakeup_hung_run") "a silent turn past the budget is detected as hung"
+      check ((← status) == "interrupted:hung_run") "a silent turn past the budget is detected as hung"
+      for sid in #["m-open-shell", "m-after-result"] do
+        check ((← workerStatus sid) == "interrupted:hung_run")
+          s!"{sid}: a silent turn is stopped even with no wake-up waiting, never left `active`"
+      check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-open-shell' AND event_type='error' AND payload LIKE '%tool call that never returned%';" #[]) == "1")
+        "the stop names the open tool call"
+      check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-after-result' AND event_type='error' AND payload LIKE '%tool_result%';" #[]) == "1")
+        "the stop names the last event"
       check ((← cellOf db "SELECT state FROM remote_node_jobs WHERE job_id='job-hung';" #[]) == "cancel_requested")
         "the hung job's cancellation is persisted"
       check ((← prompts.get).isEmpty) "nothing is launched for a mission pinned to a cordoned node"

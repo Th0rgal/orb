@@ -35,7 +35,7 @@ An ordinary follow-up does not cancel the next wake-up. Reading/acknowledging
 the preceding response also preserves automatic delivery of its wake-up.
 Continuations that pile up behind a busy mission follow
 [specs/continuation-drain.md](specs/continuation-drain.md). A turn that stays
-silent past an overdue wake-up is interrupted. Child-completion notices fold
+silent past the hung-run budget is interrupted. Child-completion notices fold
 into one turn. A continuation parks instead of dispatching onto a cordoned node.
 
 Requests may include `variables.__wakeup_request_id`. Its mission-scoped UUID is

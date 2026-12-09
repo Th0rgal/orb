@@ -4363,11 +4363,12 @@ def migrateLegacyAutomations (store : CoreStore) (nowSec : UInt64) : IO Nat := d
       if let .ok true := result then migrated := migrated + 1
   return migrated
 
-/-- How long a remote turn may stay silent (no transcript event) while one of its
-    mission's time wake-ups is overdue before the scheduler treats the turn as hung
-    (`docs/specs/continuation-drain.md`). `ORB_WAKEUP_HUNG_RUN_SECS`, at least 5 min. -/
-def wakeupHungRunSecs : IO UInt64 := do
-  let v := ((← IO.getEnv "ORB_WAKEUP_HUNG_RUN_SECS").bind String.toNat?).getD 3600
+/-- How long a remote turn may stay silent (no transcript event) before the scheduler
+    treats it as hung (`docs/specs/continuation-drain.md`). `ORB_HUNG_RUN_SECS`, at
+    least 5 min. The poller's first-event watchdog (`SANDBOXED_TURN_FIRST_EVENT_SECS`)
+    only covers a turn that never wrote anything; this covers one that went silent later. -/
+def hungRunSecs : IO UInt64 := do
+  let v := ((← IO.getEnv "ORB_HUNG_RUN_SECS").bind String.toNat?).getD 3600
   return (Nat.max 300 v).toUInt64
 
 /-- Why a continuation must not dispatch onto `node` now: an operator cordon or the
@@ -4383,13 +4384,13 @@ def continuationNodeBlock? (store : CoreStore) (node : String) : IO (Option Stri
   return none
 
 /-- A turn stuck in a tool call (e.g. a shell on a broken node) keeps its mission
-    `active`, and an active mission never takes a wake-up. When a time wake-up of the
-    current generation is overdue by `silence` seconds and the turn's remote job has
-    produced no transcript event for as long, the turn is hung: request cancellation
-    of the job and mark the mission `interrupted` (`wakeup_hung_run`) at the same
-    generation, so the overdue wake-up fires in the same scheduler tick. Returns the
-    mission IDs it interrupted. -/
-def interruptHungRunsBlockingWakeups
+    `active` and reported `healthy`, and an active mission never takes a wake-up.
+    When a turn's remote job has produced no transcript event for `silence` seconds,
+    the turn is hung: request cancellation of the job and mark the mission
+    `interrupted` (`hung_run`) at the same generation, so its parent is notified and
+    any due wake-up fires in the same scheduler tick. Returns the mission IDs it
+    interrupted. -/
+def interruptHungRemoteTurns
     (store : CoreStore)
     (mc? : Option ManagedComputeStore)
     (relayHub? : Option RelayHub)
@@ -4402,13 +4403,11 @@ def interruptHungRunsBlockingWakeups
   let .ok rows ← execParamQuery store.missionsDb
       ("SELECT m.id, COALESCE(m.run_generation,1), " ++
        "COALESCE((SELECT j.created_at FROM remote_node_jobs j WHERE " ++ liveJob ++ " ORDER BY j.created_at DESC LIMIT 1),''), " ++
-       "COALESCE((SELECT COALESCE(NULLIF(e.created_at,''),e.timestamp) FROM mission_events e WHERE e.mission_id=m.id ORDER BY e.id DESC LIMIT 1),'') " ++
+       "COALESCE((SELECT COALESCE(NULLIF(e.created_at,''),e.timestamp) FROM mission_events e WHERE e.mission_id=m.id ORDER BY e.id DESC LIMIT 1),''), " ++
+       "COALESCE((SELECT e.event_type FROM mission_events e WHERE e.mission_id=m.id ORDER BY e.id DESC LIMIT 1),'') " ++
        "FROM missions m WHERE m.status='active' AND COALESCE(m.placement_kind,'')<>'client' " ++
-       "AND EXISTS(SELECT 1 FROM remote_node_jobs j WHERE " ++ liveJob ++ ") " ++
-       "AND EXISTS(SELECT 1 FROM mission_continuations c WHERE c.mission_id=m.id AND c.phase=1 " ++
-       "AND c.trigger_kind='time' AND c.run_generation=COALESCE(m.run_generation,1) " ++
-       "AND c.due_epoch<=CAST(?1 AS INTEGER)) ORDER BY m.id LIMIT 16;")
-      #[s!"{cutoff}"] | return #[]
+       "AND EXISTS(SELECT 1 FROM remote_node_jobs j WHERE " ++ liveJob ++ ") ORDER BY m.id;")
+      #[] | return #[]
   let nowIso := formatEpochIso8601Utc nowSec
   let mut interrupted : Array String := #[]
   for i in [1:rows.size] do
@@ -4423,17 +4422,18 @@ def interruptHungRunsBlockingWakeups
       ((parseIso8601EpochU64? eventAt).getD 0).toNat
     if lastSec == 0 || lastSec.toUInt64 > cutoff then continue
     let silentMin := (nowSec.toNat - lastSec) / 60
+    let lastKind := (cell r 4).trimAscii.toString
     discard <| cancelActiveRemoteJobForMission store mc? relayHub? mid
-      "Turn made no progress while a wake-up was overdue"
+      s!"Turn produced no output for {silentMin} min"
     let .ok settled ← withImmediateTx store.missionsDb do
         let .ok upd ← execParamQueryUnlocked store.missionsDb
-            ("UPDATE missions SET status='interrupted', terminal_reason='wakeup_hung_run', " ++
+            ("UPDATE missions SET status='interrupted', terminal_reason='hung_run', " ++
              "state_revision=state_revision+1, updated_at=?2 WHERE id=?1 AND status='active' " ++
              "AND COALESCE(run_generation,1)=CAST(?3 AS INTEGER) RETURNING id;")
             #[mid, nowIso, gen] | return .error "hung_run_mission_write_failed"
         if upd.size ≤ 1 then return .ok false
         let .ok _ ← execParamQueryUnlocked store.missionsDb
-            ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='wakeup_hung_run', updated_at=?2 " ++
+            ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='hung_run', updated_at=?2 " ++
              "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) " ++
              "AND execution_state NOT IN ('terminal','completed','failed','aborted');")
             #[mid, nowIso, gen] | return .error "hung_run_run_write_failed"
@@ -4441,13 +4441,15 @@ def interruptHungRunsBlockingWakeups
       | continue
     if !settled then continue
     interrupted := interrupted.push mid
-    IO.eprintln s!"[wakeup] mission={mid}: turn silent for {silentMin} min with an overdue wake-up; interrupted"
+    IO.eprintln s!"[hung-run] mission={mid}: turn silent for {silentMin} min (last event: {lastKind}); interrupted"
+    let lastNote := if lastKind == "tool_call" then " Its last event was a tool call that never returned."
+      else if lastKind.isEmpty then "" else s!" Its last event was `{lastKind}`."
     emitMissionEventAndBroadcast store broadcastHub? mid "error"
       (renderCompact (.obj #[
-        ("message", .str s!"The running turn made no progress for {silentMin} min while a scheduled wake-up was overdue. Core stopped it so the wake-up can run."),
-        ("reason", .str "wakeup_hung_run")])) nowIso
+        ("message", .str s!"The running turn produced no output for {silentMin} min and was stopped.{lastNote} Resume to continue."),
+        ("reason", .str "hung_run")])) nowIso
     emitMissionEventAndBroadcast store broadcastHub? mid "mission_status_changed"
-      (renderCompact (.obj #[("status", .str "interrupted"), ("terminal_reason", .str "wakeup_hung_run")])) nowIso
+      (renderCompact (.obj #[("status", .str "interrupted"), ("terminal_reason", .str "hung_run")])) nowIso
   return interrupted
 
 /-- The other armed child-completion notices of `mid` in the scheduler page `rows`
@@ -4510,8 +4512,8 @@ def tickContinuationScheduler
     else
       let ph := String.intercalate "," (List.replicate projTerminalJobIds.size "?")
       s!"c.job_id IN ({ph})"
-  -- A hung turn must not block an overdue wake-up forever (`docs/specs/continuation-drain.md`).
-  discard <| interruptHungRunsBlockingWakeups store mc? relayHub? broadcastHub? nowSec (← wakeupHungRunSecs)
+  -- A hung turn must not stay `active` and block its wake-ups forever (`docs/specs/continuation-drain.md`).
+  discard <| interruptHungRemoteTurns store mc? relayHub? broadcastHub? nowSec (← hungRunSecs)
   -- Armed wake-ups whose owner is gone or can never resume are settled set-wise before the
   -- page is read, so they neither consume `LIMIT 256` slots nor keep a parent's child live.
   -- A fenced in-flight submission keeps its rows until it resolves. Stale-generation rows are
