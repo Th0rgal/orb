@@ -167,7 +167,8 @@ there is no node left to hold that ledger.
 
 ## Known gaps
 
-- Clients learn a worker's new parent from the next mission list or read; Core
+- Clients learn a worker's new parent from the next incremental mission list or read. Each
+  moved row advances its state revision and metadata timestamp. Core
   sends no event for it. Until then a desktop that already listed the worker
   keeps it under the archived source.
 - This replaces, for a transfer-archive, the older rule W2 of

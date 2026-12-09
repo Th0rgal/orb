@@ -1855,6 +1855,13 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check ((← cellOf "SELECT mission_id||'|'||run_generation||'|'||phase FROM mission_continuations WHERE id='tc-child';") == "t-dst|7|1" &&
         (← cellOf "SELECT mission_id||'|'||run_generation||'|'||phase FROM mission_continuations WHERE id='tc-time';") == "t-dst|7|1")
       "the source's armed child-completion and time wake-ups move to the destination at its run generation"
+    let cursor ← cellOf "SELECT updated_at FROM missions WHERE id='t-src';"
+    let delta ← require (← listMissionsJson store none (some adminId)
+      { updatedSince? := some cursor, includeArchived := true })
+    let .ok (.arr rows) := OrbBin.Json.parse delta | throw (IO.userError "invalid mission delta")
+    for child in #["t-done", "t-live", "t-old", "t-armed"] do
+      check (rows.any fun r => r.fieldStr? "id" == some child && r.fieldStr? "parent_mission_id" == some "t-dst")
+        s!"incremental sidebar sync includes the new parent of {child}"
     let (stAgain, _) ← sendRest app jwt "POST" statusPath
       "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
     check (stAgain == 200) s!"repeating the transfer-archive is idempotent (got {stAgain})"

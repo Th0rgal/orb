@@ -3692,14 +3692,14 @@ private def adoptTransferSuccessorUnlocked
        "AND instr(COALESCE(c.tags,''), '\"fork-of:' || ?1 || '\"')=0 " ++
        "UNION SELECT s.root,m.id,COALESCE(m.superseded_by_mission_id,'') FROM missions m JOIN sub s ON m.parent_mission_id=s.id " ++
        "WHERE m.id<>s.superseded_by) " ++
-       "UPDATE missions SET parent_mission_id=?2,state_revision=state_revision+1 WHERE id IN (" ++
+       "UPDATE missions SET parent_mission_id=?2,state_revision=state_revision+1,metadata_updated_at=?4 WHERE id IN (" ++
        "SELECT s.root FROM sub s JOIN missions m ON m.id=s.id WHERE " ++
        "m.status IN ('active','pending','waiting_background') " ++
        "OR EXISTS(SELECT 1 FROM mission_runs r WHERE r.mission_id=m.id AND " ++
        "r.execution_state NOT IN ('terminal','completed','failed','aborted')) " ++
        "OR EXISTS(SELECT 1 FROM mission_continuations cc WHERE cc.mission_id=m.id AND cc.phase=1)) " ++
        "AND id NOT IN (SELECT x.root FROM sub x WHERE x.id=?2);")
-      #[sourceId, successorId, owner]
+      #[sourceId, successorId, owner, updatedAt]
     if let .error e := reparent then return .error e
     let moveChildWakes ← execParamQueryUnlocked st.missionsDb
       ("UPDATE OR IGNORE mission_continuations SET mission_id=?2,run_generation=CAST(?3 AS INTEGER),updated_at=?4 " ++
@@ -3806,10 +3806,10 @@ def setMissionStatusFromClientCascade
         -- The successor remains a version of the source. Its workers retain their own subtrees.
         if transfer then
           let moved ← execParamQueryUnlocked st.missionsDb
-            ("UPDATE missions SET parent_mission_id=?2,state_revision=state_revision+1 " ++
+            ("UPDATE missions SET parent_mission_id=?2,state_revision=state_revision+1,metadata_updated_at=?3 " ++
              "WHERE parent_mission_id=?1 AND id<>?2 AND owner_user_id=(SELECT owner_user_id FROM missions WHERE id=?1) " ++
              "AND instr(COALESCE(tags,''), '\"fork-of:' || ?1 || '\"')=0;")
-            #[missionId, successorId]
+            #[missionId, successorId, updatedAt]
           if let .error e := moved then return .error e
           toArchive := toArchive.filter (· == missionId)
         for id in toArchive do
