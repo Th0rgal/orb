@@ -25,6 +25,12 @@
       "view": {"selected": "NL", "selectedLabel": "NL · Alkaid", "countries": ["NL", "DE"], "editable": true, "confirm_direct": false, "notice": "", "status": "Verified exit", "retry": false, "poll": false, "exits": ["192.0.2.20", "2001:db8:0:0:0:0:0:20"]}
     },
     {
+      "name": "verified exit with malformed server and address metadata",
+      "native": false,
+      "payload": {"countries": ["CH"], "can_configure": true, "mode": "vpn", "country": "CH", "status": "verified", "server": 1, "exits": [null, "192.0.2.3"]},
+      "view": {"selected": "CH", "selectedLabel": "CH", "exits": ["192.0.2.3"], "countries": ["CH"], "editable": true, "confirm_direct": false, "notice": "", "status": "Verified exit", "retry": false, "poll": false}
+    },
+    {
       "name": "exit reserved by another account in the category",
       "native": false,
       "payload": {"countries": ["NL"], "can_configure": true, "mode": "vpn", "country": "NL", "status": "blocked", "reason": "vpn_exit_in_use", "message": "This exit is already reserved for another account in this category."},

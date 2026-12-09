@@ -322,7 +322,7 @@ test("older backends: no names or managed endpoint", async ({ page }) => {
   await page.getByRole("button", { name: "Inference", exact: true }).click();
   await page.getByRole("button", { name: /Google Antigravity/ }).click();
   const native = page.getByRole("region", { name: "Antigravity execution", exact: true });
-    await expect(native.getByRole("status")).toHaveAttribute("title", "Available on Core, spark.");
+  await expect(native.getByRole("status")).toHaveAttribute("title", "Available on Core, spark.");
   await expect(native.getByRole("switch")).toHaveCount(0);
 });
 
