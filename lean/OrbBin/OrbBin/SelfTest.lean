@@ -1073,7 +1073,8 @@ def runOpenCodeAcpTests : IO Unit := do
   IO.FS.createDirAll (seedHome / ".opencode" / "skills")
   IO.FS.createDirAll (seedHome / "own" / ".config" / "opencode")
   IO.FS.writeFile (seedHome / "own" / ".config" / "opencode" / "package.json") "{\"dependencies\":{\"x\":\"1\"}}"
-  let seeded ← IO.Process.output { cmd := "/bin/sh", cwd := some seedHome.toString,
+  let seeded ← IO.Process.output {
+    cmd := "/bin/sh", cwd := some seedHome.toString,
     args := #["-c", OrbBin.OpenCodeCompaction.seedConfigDepsShell ++
       "XDG_CONFIG_HOME=\"$HOME/own/.config\"; " ++ OrbBin.OpenCodeCompaction.seedConfigDepsShell],
     env := #[("HOME", some seedHome.toString), ("XDG_CONFIG_HOME", none)] }
