@@ -38,7 +38,6 @@ import {
   draftWorktreeMode,
   setDraftWorktreeMode,
 } from "./ClaudePermissionPicker";
-import {trackScrollbarHover} from "./scrollbarHover";
 const WorkingDirectoryPicker = lazy(() => import("./WorkingDirectoryPicker").then(m => ({ default: m.WorkingDirectoryPicker })));
 import {MentionProjectContext} from "./PromptEditor";
 import { startLocalWakeups } from "./localWakeups";
@@ -247,12 +246,13 @@ export default function App() {
     onCleanup(() => clearTimeout(warm));
   });
   const settingsDots = createMemo(() => settingsAttention({ bunkerActive: bunkerActive(), deviceEnrolled: !deviceUnenrolled() }));
-  onMount(() => onCleanup(trackScrollbarHover()));
   onMount(() => {
     let stop: (() => void) | undefined;
     let disposed = false;
+    let stopScrollbar: (() => void) | undefined;
+    void import("./scrollbarHover").then(m => { if (!disposed) stopScrollbar = m.trackScrollbarHover(); });
     void import("./softwareInventory").then(m => { if (!disposed) stop = m.monitorSoftware(); });
-    onCleanup(() => { disposed = true; stop?.(); });
+    onCleanup(() => { disposed = true; stopScrollbar?.(); stop?.(); });
   });
   createEffect(()=>{connectionVersion();const stop=startLocalQueueWorker();onCleanup(stop);const stopDelegations=startClientDelegations(missions);onCleanup(stopDelegations);onCleanup(startLocalWakeups());});
   const [selected, setSelected] = createSignal<string | null>((() => { const saved = readString("orb.selectedConversation"); return saved && (PAGES.has(saved) || /^(m|pf|ps|sk|rm):/.test(saved)) ? settingsPageId(saved) : null; })());
