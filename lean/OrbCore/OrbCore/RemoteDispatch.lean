@@ -1255,7 +1255,7 @@ def prepareRemoteHarnessCommand
     let cmd :=
       wsPrefix ++ skillPrelude ++ fd3Prelude ++
       "orb_guard_dir=\"$HOME/.orb/compaction/\"" ++ shellSingleQuote spec.missionId ++ "; " ++ guardStage ++
-      "export ORB_COMPACTION_PLUGIN=\"$orb_guard_dir\"; " ++
+      "export ORB_COMPACTION_PLUGIN=\"$orb_guard_dir\"; " ++ OrbBin.OpenCodeCompaction.seedConfigDepsShell ++
       "command -v opencode >/dev/null 2>&1 || { echo 'opencode is not installed on this node' >&2; exit 127; }; " ++
       OrbBin.OpenCodeCompaction.withCliPauseReceipt ("if sandboxed-node opencode-acp --probe </dev/null >/dev/null 2>&1; then " ++
         runAcp ++ "; else " ++ runCli ++ "; fi <&3")

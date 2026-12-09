@@ -15,6 +15,19 @@ def withCliPauseReceipt (cmd : String) : String :=
   "trap 'rm -f -- \"$ORB_COMPACTION_RECEIPT\"' EXIT; (" ++ cmd ++ "); orb_rc=$?; " ++
   "if [ -s \"$ORB_COMPACTION_RECEIPT\" ]; then printf '%s\\n' '{\"type\":\"orb_compaction_pause\"}'; exit 1; fi; exit \"$orb_rc\")"
 
+/-- OpenCode 1.x installs `@opencode-ai/plugin` into every config directory and, once a plugin is
+    configured, waits for that install before loading plugins: on a fresh node mission home it took
+    six minutes of CPU (9 Dec 2026). Orb's plugin imports nothing from that package. `Npm.install`
+    skips a directory whose `node_modules` exists and whose lockfile root lists every requested
+    dependency, so seed exactly that in a directory without its own `node_modules` or `package.json`.
+    A project's own `.opencode` is seeded only when it already exists, never created. -/
+def seedConfigDepsShell : String :=
+  "for orb_oc_dir in \"${XDG_CONFIG_HOME:-$HOME/.config}/opencode\" \"$HOME/.opencode\" \"$PWD/.opencode\"; do " ++
+  "case \"$orb_oc_dir\" in \"$PWD/.opencode\"|\"$HOME/.opencode\") [ -d \"$orb_oc_dir\" ] || continue;; esac; " ++
+  "if [ ! -e \"$orb_oc_dir/node_modules\" ] && [ ! -e \"$orb_oc_dir/package.json\" ]; then " ++
+  "mkdir -p \"$orb_oc_dir/node_modules\" && printf '%s' '{}' > \"$orb_oc_dir/package.json\" && " ++
+  "printf '%s' '{\"lockfileVersion\":3,\"packages\":{\"\":{\"dependencies\":{\"@opencode-ai/plugin\":\"*\"}}}}' > \"$orb_oc_dir/package-lock.json\" || true; fi; done; "
+
 /-- ACP has an explicit prompt session ID, so a child session or stale receipt
     cannot pause a different prompt. Never emit receipt contents into the transcript. -/
 def hasPauseReceipt (path : System.FilePath) (sid : String) : IO Bool := do
