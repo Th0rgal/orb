@@ -1177,6 +1177,14 @@ initial dispatch. If the node or native session is missing, the API returns
 legacy remote work locally. A CLI exit alone is insufficient for goal
 success: an `end` event with `end_turn` is also required.
 
+## Moving a stopped remote mission
+
+Machine-transfer preparation checks the source inside the same transaction that
+claims the transfer. When a remote stop wins the race against the client's stop
+request, a cancelled mission can move once its bound job has a terminal receipt.
+An outstanding job for this mission, including a cancellation awaiting node
+confirmation, keeps the transfer fenced even if the run lease has already closed.
+
 ## Native Codex goals after a machine transfer
 
 Remote Codex now uses `scripts/remote_codex_app_server.py`, embedded in the node

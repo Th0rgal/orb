@@ -2437,24 +2437,26 @@ def cancelActiveRemoteJobForMission
   let markCancelState (jid targetState : String) : IO Unit := do
     if !jid.isEmpty then
       discard <| execParamQuery store.missionsDb
-        "UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');"
-        #[jid, targetState, nowIso]
+        "UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 AND mission_id=?4 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');"
+        #[jid, targetState, nowIso, missionId]
       discard <| execParamQuery store.projectsDb
         ("UPDATE remote_jobs SET state=?2, heartbeat_at=?3, " ++
          "finished_at=CASE WHEN ?2='cancelled' THEN COALESCE(finished_at,?3) ELSE finished_at END, updated_at=?3 " ++
-         "WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');")
-        #[jid, targetState, nowIso]
-    if targetState == "cancelled" then
+         "WHERE job_id=?1 AND mission_id=?4 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');")
+        #[jid, targetState, nowIso, missionId]
+    -- Each job requires its own node receipt. Other jobs still receive the
+    -- mission-wide stop intent; their pollers confirm them independently.
+    if targetState == "cancel_requested" then
       discard <| execParamQuery store.missionsDb
-        ("UPDATE remote_node_jobs SET state='cancelled', updated_at=?2 WHERE mission_id=?1 " ++
+        ("UPDATE remote_node_jobs SET state='cancel_requested', updated_at=?2 WHERE mission_id=?1 " ++
          "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested');")
         #[missionId, nowIso]
       discard <| execParamQuery store.projectsDb
-        ("UPDATE remote_jobs SET state='cancelled', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE mission_id=?1 " ++
+        ("UPDATE remote_jobs SET state='cancel_requested', updated_at=?2 WHERE mission_id=?1 AND kind='mission' " ++
          "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested');")
         #[missionId, nowIso]
   if jobId.isEmpty || nodeId.isEmpty then
-    markCancelState jobId "cancelled"
+    markCancelState jobId "cancel_requested"
     return false
   -- Persist durable cancellation intent BEFORE calling the node (`FLT-06`): if the
   -- node is partitioned, the poller and startup reattachment keep retrying `/cancel`
