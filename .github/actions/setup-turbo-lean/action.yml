@@ -213,7 +213,9 @@ runs:
           sudo apt-get install -y --no-install-recommends ccache clang
         fi
         mkdir -p "$RUNNER_TEMP/orb-cc"
-        printf '%s\n' '#!/bin/sh' 'exec /usr/bin/ccache /usr/bin/clang "$@"' > "$RUNNER_TEMP/orb-cc/clang"
+        # Lean emits deeply nested C for long `do` blocks (SelfTest/Proxy.c); the
+        # system clang's default bracket depth of 256 rejects it on some runners.
+        printf '%s\n' '#!/bin/sh' 'exec /usr/bin/ccache /usr/bin/clang -fbracket-depth=4096 "$@"' > "$RUNNER_TEMP/orb-cc/clang"
         chmod 755 "$RUNNER_TEMP/orb-cc/clang"
         {
           echo "LEAN_CC=$RUNNER_TEMP/orb-cc/clang"
