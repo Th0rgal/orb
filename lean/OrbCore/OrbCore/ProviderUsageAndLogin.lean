@@ -2120,7 +2120,7 @@ private def fetchSidecarAuthFiles (http : UsageHttp := liveUsageHttp) : IO (Arra
           provider := prov
           email := email
           disabled := disabled
-          needsReauth := !disabled && loginReason != 0
+          needsReauth := loginReason == 1 || loginReason == 3
           loginReason := loginReason
           remainingSecs := bestRem
           retryAt? := bestRetry?
@@ -4477,7 +4477,7 @@ def sidecarLoginFailureMessage (store : CoreStore) (workingDir : String)
     (matchPreferredSidecarFileForProvider? hps files hp).bind fun file =>
       if file.email.trimAscii.toString.isEmpty then none else some file.email.trimAscii.toString
   let identity := if emails.isEmpty then "the provider login" else String.intercalate ", " emails.toList
-  return some s!"Sign in again for {identity}: the login is refresh-failed, expired or quota-exhausted. See Providers for the sidecar's reported reset."
+  return some s!"Sign in again for {identity}: the login expired or its refresh was rejected."
 
 /-- Clear a matched sidecar auth file's parked state by toggling `disabled: true` then `disabled: false`
     via `PATCH /v0/management/auth-files/status` (2-second timeout per call).
@@ -4551,6 +4551,25 @@ def syncSidecarAuthFileDisabledForProvider
       | some file =>
         if file.disabled == disabled then return none
         else setSidecarAuthFileDisabled providerId file disabled
+
+/-- Delete the credential uniquely bound to this account, including disabled orphan logins.
+    A display-only match (for example, the only login of its type) cannot authorize deletion. -/
+def deleteSidecarAuthFileForProvider (store : CoreStore) (workingDir providerId : String) :
+    IO (Option (Nat × String × ByteArray)) := do
+  let accounts ← loadHydratedProviders store workingDir (includeDisabledForAll := true)
+  let some hp := accounts.find? (fun p => p.id == providerId) | return none
+  let file := accountRoutingFile accounts hp
+  if file.isEmpty then
+    if !hp.boundOauthFile.isEmpty || hp.oauthFromSidecar then
+      return some (jsonErr 409 "No unique login file is bound to this provider")
+    return none
+  let failure := some (jsonErr 502 "CLIProxyAPI could not remove the provider login")
+  let some key ← resolveCliProxyMgmtKey? | return failure
+  let base ← resolveCliProxyBaseUrl
+  match ← sendJsonRequest "DELETE" s!"{base}/v0/management/auth-files?name={urlEncodeComponent file}"
+      (some key) none #[] 5000 65536 with
+  | .ok (code, _, _) => if 200 ≤ code && code < 300 then return none else return failure
+  | .error _ => return failure
 
 /-- OpenAI-compatible model-list URL; preserve explicit API prefixes. -/
 def customModelsUrl (baseUrl : String) : String := Id.run do

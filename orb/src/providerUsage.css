@@ -26,9 +26,20 @@
 .provider-usage-group-bars { display:contents; }
 
 /* Compact quota rows: one row per pool, windows side by side. */
-.provider-usage-row { display:flex;align-items:center;flex-wrap:wrap;gap:4px 16px;min-height:22px;font-size:12px;color:var(--fg-2); }
+.provider-usage-row { display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px;min-height:22px;font-size:12px;color:var(--fg-2); }
 .provider-usage-row .provider-usage-group-title { flex:none;min-width:92px;padding:0;font-size:12px; }
 .provider-usage-chip { flex:1 1 220px;min-width:0;display:inline-flex;align-items:center;gap:6px;white-space:nowrap; }
+.provider-usage-row .provider-usage-chip:not(.provider-usage-unavailable) {
+  display:grid;
+  grid-template-columns:auto minmax(32px, 1fr) auto;
+  gap:2px 6px;
+  white-space:normal;
+}
+.provider-usage-row .provider-usage-chip-reset {
+  grid-column:1 / -1;
+  color:var(--fg-2);
+  font-size:12px;
+}
 .provider-usage-chip .p-bar { min-width:32px;height:4px;flex:1;display:inline-block; }
 .provider-usage-chip .p-bar-fill { display:block;background:var(--blue); }
 .provider-usage-chip-pct { font-variant-numeric:tabular-nums;min-width:28px; }

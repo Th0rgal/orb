@@ -138,10 +138,19 @@ for (const theme of ['dark','light']) test(`Antigravity quota groups show shared
   await expect(groups).toHaveCount(2);
   await expect(groups.locator('.provider-usage-group-title')).toHaveText(['Gemini','Claude & GPT']);
   await expect(groups.nth(1).getByRole('progressbar',{name:'Weekly usage'})).toHaveAttribute('aria-valuenow','91');
-  // Each pool is one row; resets are short inline hints with the full text as tooltip.
-  for (const g of await groups.all()) expect((await g.boundingBox())!.height).toBeLessThan(30);
-  await expect(groups.nth(0).locator('.provider-usage-chip-reset').nth(1)).toHaveText('6d');
-  await expect(groups.nth(0).locator('.provider-usage-chip').nth(1)).toHaveAttribute('title', /resets in 6d/);
+  // Every window shows the local reset time directly, including the cropped/narrow layout.
+  for (const [i, window] of usage.antigravity_windows.entries()) {
+    const expected = await page.evaluate(sec => new Intl.DateTimeFormat(undefined, {
+      month:'short', day:'numeric', hour:'numeric', minute:'2-digit',
+    }).format(sec * 1000), window.reset_at);
+    const reset = groups.locator('.provider-usage-chip-reset').nth(i);
+    await expect(reset).toBeVisible();
+    await expect(reset).toHaveText(`Resets ${expected}`);
+  }
+  await page.setViewportSize({width:700,height:700});
+  for (const group of await groups.all()) {
+    expect(await group.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
   await groups.nth(0).scrollIntoViewIfNeeded();
   await page.screenshot({path:`test-results/antigravity-quota-${info.project.name}-${theme}.png`,fullPage:true});
   // Collapsed: one chip per group, and the title keeps its width.

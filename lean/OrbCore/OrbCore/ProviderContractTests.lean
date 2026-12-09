@@ -506,17 +506,22 @@ private def sidecarParkedHealthContract
       let listed := (← getJson app jwt "/api/ai/providers" now).asArr?.getD #[]
       let listedRow := (listed.find? (fun v => v.fieldStr? "id" == some oauthOnly)).getD .null
       let disabled := (file.fieldBool? "disabled").getD false
-      let expectedStatus := if disabled then "connected" else "needs_reauth"
+      let quota := file.fieldStr? "name" == some "quota.json"
+      let expectedStatus := if disabled then "connected" else if quota then "quota_exhausted" else "needs_reauth"
       if statusOf detail != some expectedStatus || statusOf listedRow != some expectedStatus then
         failures := failures.push s!"provider list/detail must report credential status {expectedStatus}"
       let health := (← getJson app jwt "/api/model-routing/health" now).asArr?.getD #[]
       let row := (health.find? (fun v => v.fieldStr? "account_id" == some oauthOnly)).getD .null
-      if row.fieldStr? "login_message" != (if disabled then none else some "Sign in again") ||
+      if row.fieldStr? "login_message" != (if disabled || quota then none else some "Sign in again") ||
           (disabled && row.fieldStr? "account_state" != some "disabled") then
         failures := failures.push "disabled health must be distinguished from a login that requires sign-in"
-      if file.fieldStr? "name" == some "quota.json" &&
-          row.fieldStr? "parked_until" != some "2026-11-18T12:00:00Z" then
-        failures := failures.push "r32_login_reporting_fixture_and_fresh_login: reported reset changed"
+      if quota then
+        let (code, probe) ← postJson app jwt s!"/api/ai/providers/{oauthOnly}/health" "{}" now
+        if row.fieldStr? "account_state" != some "quota_exhausted" ||
+            row.fieldStr? "parked_until" != some "2026-11-18T12:00:00Z" ||
+            code != 200 || probe.fieldStr? "status" != some "quota_exhausted" ||
+            (← sidecarLoginFailureMessage app.store root #[oauthOnly]).isSome then
+          failures := failures.push "quota after sign-in must preserve its reset and never ask for another login"
       if (file.fieldBool? "disabled").getD false then
         patchCalls.set #[]
         let (code, _) ← postJson app jwt s!"/api/model-routing/health/{oauthOnly}/clear" "{}" now
@@ -856,6 +861,9 @@ private def r26SidecarToggleAndOrphanContract
       "{\"name\":\"xai-orphan.json\",\"provider\":\"xai\",\"email\":\"orphan@fixture.invalid\",\"disabled\":true,\"status\":\"disabled\",\"cooldowns\":[]}" ++
     "]}")
   let handler : String → String → IO (Nat × String) := fun reqLine reqBody => do
+    if reqLine.startsWith "DELETE /v0/management/auth-files?name=antigravity-disabled-row.json " then
+      IO.FS.removeFile s!"{root}/auth-empty/antigravity-disabled-row.json"
+      return (200, "{}")
     if reqLine.startsWith "GET /v0/management/auth-files" then
       return (200, ← sidecarFilesJsonRef.get)
     if reqLine.startsWith "PATCH /v0/management/auth-files/status" then
@@ -949,6 +957,20 @@ private def r26SidecarToggleAndOrphanContract
        (enableAgBodies[0]!.splitOn "\"name\":\"antigravity-disabled-row.json\"").length != 2 ||
        (enableAgBodies[0]!.splitOn "\"disabled\":false").length != 2 then
       failures := failures.push s!"R26 sidecar: re-enabling a disabled Antigravity row (apiKey=\"\") must re-enable its sidecar login once, got code={enableAgCode} bodies={enableAgBodies}"
+
+    let deleteStatus (id : String) : IO Nat := do
+      let raw := s!"DELETE /api/ai/providers/{id} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {jwt}\r\n\r\n"
+      let .ok req := parseRequest raw.toUTF8 none | throw (IO.userError "delete request parse failed")
+      let .ok resp ← dispatchCoreRequest app req now | throw (IO.userError "delete dispatch failed")
+      return resp.status
+    if (← deleteStatus orphanId) != 502 then
+      failures := failures.push "A failed sidecar deletion must be reported"
+    if (← deleteStatus agRowId) != 200 then
+      failures := failures.push "Deleting a disabled credential must delete its sidecar file"
+    let after := (← getJson app jwt "/api/ai/providers" now).asArr?.getD #[]
+    if after.any (fun row => row.fieldStr? "account_email" == some "ag-disabled@fixture.invalid") ||
+       !after.any (fun row => row.fieldStr? "id" == some orphanId) then
+      failures := failures.push "Refresh after delete must preserve siblings and never resurrect the deleted login"
   finally
     discard <| deleteAIProvider app.store oauthOnly
     discard <| deleteAIProvider app.store agRowId

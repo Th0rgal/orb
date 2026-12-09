@@ -285,38 +285,35 @@ def sidecar_logins():
 
 def check_sidecar(problems):
     """A Claude login the sidecar refuses to use is invisible in Core (13 Nov 2026: ten hours)."""
-    files = sidecar_logins()
-    login_problems = []
-    for entry in files:
-        status = str(entry.get("status") or "")
-        message = str(entry.get("status_message") or "")
-        quota = any(c.get("reason") in ("quota", "credential_quota", "quota_exhausted")
-                    and int(c.get("remaining_seconds") or 0) > 0
-                    for c in entry.get("cooldowns") or [])
-        if (entry.get("disabled") or status == "expired" or quota or
-                any(code in status or code in message for code in
-                    ("invalid_refresh_token", "invalid_grant", "token_expired", "auth_unavailable"))):
-            login_problems.append(entry)
     providers = {}
-    for entry in files:
-        providers.setdefault(str(entry.get("provider") or "unknown"), []).append(entry)
-    unusable = {id(entry) for entry in login_problems}
-    all_logins_unusable = any(entries and all(id(entry) in unusable for entry in entries)
-                              for entries in providers.values())
-    if all_logins_unusable:
-        problems["provider:sign-in-again"] = "Sign in again: one or more provider logins are refresh-failed, disabled, expired or quota-exhausted (see Providers)."
-    claude = [f for f in files if f.get("provider") == "claude" and not f.get("disabled") and f not in login_problems]
-    banned = {}
-    for entry in claude:
-        seconds = max([int(c.get("remaining_seconds") or 0) for c in entry.get("cooldowns") or []] or [0])
-        if seconds:
-            banned[entry.get("email") or entry.get("name") or "?"] = seconds
-    for who, seconds in banned.items():
-        if seconds > 5 * 3600:
-            until = time.strftime("%a %d %b %H:%M UTC", time.gmtime(time.time() + seconds))
-            problems[f"claude-banned:{who}"] = f"Claude login {who} is rate-limited until {until} ({seconds // 3600} h left)"
-    if claude and len(banned) == len(claude):
-        problems["claude:none"] = "no Claude login can serve requests: every one is rate-limited"
+    for entry in sidecar_logins():
+        if not entry.get("disabled"):
+            providers.setdefault(str(entry.get("provider") or "unknown"), []).append(entry)
+    for provider, entries in providers.items():
+        cooldowns = []
+        rejected = 0
+        for entry in entries:
+            status = str(entry.get("status") or "")
+            message = str(entry.get("status_message") or "")
+            if status == "expired" or any(code in status or code in message for code in
+                    ("invalid_refresh_token", "invalid_grant", "token_expired", "auth_unavailable")):
+                rejected += 1
+                continue
+            seconds = max((int(c.get("remaining_seconds") or 0) for c in entry.get("cooldowns") or []
+                           if provider == "claude" or c.get("reason") in ("quota", "credential_quota", "quota_exhausted")), default=0)
+            if seconds > 0:
+                cooldowns.append((entry, seconds))
+        if rejected == len(entries):
+            problems["provider:sign-in-again"] = "Sign in again: every enabled login for a provider has expired or its refresh was rejected (see Providers)."
+        elif rejected + len(cooldowns) == len(entries):
+            reset = time.strftime("%a %d %b %H:%M UTC", time.gmtime(time.time() + min(s for _, s in cooldowns)))
+            problems[f"{provider}:none"] = f"No {provider} login can serve requests. The earliest reported cooldown ends at {reset}."
+        elif provider == "claude":
+            for entry, seconds in cooldowns:
+                if seconds > 5 * 3600:
+                    who = entry.get("email") or entry.get("name") or "?"
+                    until = time.strftime("%a %d %b %H:%M UTC", time.gmtime(time.time() + seconds))
+                    problems[f"claude-banned:{who}"] = f"Claude login {who} is rate-limited until {until} ({seconds // 3600} h left)"
 
 
 def warn_paloma(text, opened, cleared):

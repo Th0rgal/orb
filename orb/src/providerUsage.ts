@@ -1,6 +1,24 @@
 import type { AIProvider, ProviderUsage, SubscriptionResetGrant } from "./api";
 import type { AccountHealthSnapshot } from "./routingApi";
 
+const resetDateTime = new Intl.DateTimeFormat(undefined, {
+  month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+});
+
+/** Core reports Unix seconds, milliseconds, ISO timestamps, or a remaining duration. */
+export function formatQuotaReset(value?: number | string | null): string | undefined {
+  if (value == null || value === "") return undefined;
+  if (typeof value === "string" && /^(?:\d+(?:\.\d+)?(?:ms|s|m|h|d)\s*)+$/i.test(value)) {
+    return `Resets in ${value.trim()}`;
+  }
+  const timestamp = typeof value === "number" || /^\d+$/.test(value)
+    ? Number(value) * (Number(value) < 1e12 ? 1000 : 1)
+    : Date.parse(value);
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime()) || timestamp <= 0) return undefined;
+  return `Resets ${resetDateTime.format(date)}`;
+}
+
 export function codexWindowLabel(
   minutes: number | undefined,
   fallback: string,

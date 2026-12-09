@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,7 +55,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -178,23 +176,46 @@ internal fun codexWindowLabel(
     }
 }
 
-internal fun providerQuotaWindows(detail: OrbDict?): List<Pair<String, Double>> {
+internal sealed interface QuotaReset {
+    data class At(val millis: Long) : QuotaReset
+    data class In(val duration: String) : QuotaReset
+}
+
+internal data class OrbQuotaWindow(val label: String, val used: Double, val reset: QuotaReset? = null)
+
+private val quotaDuration = Regex("""(?:\d+(?:\.\d+)?(?:ms|s|m|h|d)\s*)+""", RegexOption.IGNORE_CASE)
+
+private fun quotaReset(raw: Any?): QuotaReset? {
+    val value = when (raw) {
+        is Number -> raw.toDouble()
+        is String -> {
+            val text = raw.trim()
+            if (quotaDuration.matches(text)) return QuotaReset.In(text)
+            text.toDoubleOrNull() ?: return OrbJSON.dateEpochMs(text)?.takeIf { it > 0 }?.let { QuotaReset.At(it) }
+        }
+        else -> return null
+    }
+    val millis = if (value < 1e12) value * 1000 else value
+    return millis.takeIf { it >= 1 && it < Long.MAX_VALUE.toDouble() }?.let { QuotaReset.At(it.toLong()) }
+}
+
+internal fun providerQuotaWindows(detail: OrbDict?): List<OrbQuotaWindow> {
     if (detail == null) return emptyList()
-    val result = mutableListOf<Pair<String, Double>>()
-    fun add(label: String, key: String, scale: Double = 100.0, remaining: Boolean = false) {
+    val result = mutableListOf<OrbQuotaWindow>()
+    fun add(label: String, key: String, resetKey: String, scale: Double = 100.0, remaining: Boolean = false) {
         val raw = OrbJSON.double(detail, key) ?: return
         if (!raw.isFinite()) return
         val ratio = if (remaining) 1.0 - (raw / scale) else raw / scale
-        result.add(label to ratio.coerceIn(0.0, 1.0))
+        result.add(OrbQuotaWindow(label, ratio.coerceIn(0.0, 1.0), quotaReset(detail[resetKey])))
     }
-    add("5h", "unified_5h_utilization", scale = 1.0)
-    add("Weekly", "unified_7d_utilization", scale = 1.0)
+    add("5h", "unified_5h_utilization", "unified_5h_reset", scale = 1.0)
+    add("Weekly", "unified_7d_utilization", "unified_7d_reset", scale = 1.0)
     val primaryMins = OrbJSON.double(detail, "codex_primary_window_minutes")
     val secondaryMins = OrbJSON.double(detail, "codex_secondary_window_minutes")
     if ((primaryMins ?: 1.0) != 0.0) {
         add(
             codexWindowLabel(primaryMins, "Primary", explicitLabel = OrbJSON.str(detail, "codex_primary_window_label")),
-            "codex_primary_used_percent"
+            "codex_primary_used_percent", "codex_primary_reset_at"
         )
     }
     if ((secondaryMins ?: 1.0) != 0.0) {
@@ -206,39 +227,42 @@ internal fun providerQuotaWindows(detail: OrbDict?): List<Pair<String, Double>> 
                 otherMinutes = otherMins,
                 explicitLabel = OrbJSON.str(detail, "codex_secondary_window_label")
             ),
-            "codex_secondary_used_percent"
+            "codex_secondary_used_percent", "codex_secondary_reset_at"
         )
     }
-    add("Credits", "xai_credit_used_percent")
+    add("Credits", "xai_credit_used_percent", "xai_credit_reset")
     val kimiWindows = OrbJSON.dictList(detail["kimi_windows"])
     if (kimiWindows.isEmpty()) {
-        add("5h", "kimi_5h_used_percent")
-        add("Weekly", "kimi_weekly_used_percent")
+        add("5h", "kimi_5h_used_percent", "kimi_5h_reset")
+        add("Weekly", "kimi_weekly_used_percent", "kimi_weekly_reset")
     } else {
         for (w in kimiWindows) {
             val pct = OrbJSON.double(w, "used_percent") ?: continue
             if (pct.isFinite()) {
                 val lbl = OrbJSON.str(w, "label") ?: "Window"
-                result.add(lbl to (pct / 100.0).coerceIn(0.0, 1.0))
+                result.add(OrbQuotaWindow(lbl, (pct / 100.0).coerceIn(0.0, 1.0), quotaReset(w["reset_at"])))
             }
         }
     }
-    add("5h", "minimax_interval_remaining_percent", remaining = true)
-    add("Weekly", "minimax_weekly_remaining_percent", remaining = true)
-    add("5h", "zai_5h_used_percent")
-    add("Weekly", "zai_weekly_used_percent")
+    add("5h", "minimax_interval_remaining_percent", "minimax_interval_reset", remaining = true)
+    add("Weekly", "minimax_weekly_remaining_percent", "minimax_weekly_reset", remaining = true)
+    add("5h", "zai_5h_used_percent", "zai_5h_reset")
+    add("Weekly", "zai_weekly_used_percent", "zai_weekly_reset")
     if (detail["zai_5h_used_percent"] == null && detail["zai_weekly_used_percent"] == null) {
-        add("Tokens", "zai_tokens_percentage")
+        add("Tokens", "zai_tokens_percentage", "zai_tokens_reset")
     }
-    add("5h", "muse_5h_used_percent")
-    add("Weekly", "muse_weekly_used_percent")
-    add("Monthly", "mistral_monthly_used_percent")
-    for (w in OrbJSON.dictList(detail["antigravity_windows"])) {
-        val label = OrbJSON.str(w, "label") ?: "Window"
-        val pct = OrbJSON.double(w, "used_percent")
-        // Google omits a zero remaining fraction: a reset without a figure is spent.
-        if (pct == null) { if (w["used_percent"] == null && w["reset_at"] != null) result.add(label to 1.0); continue }
-        if (pct.isFinite()) result.add(label to (pct / 100.0).coerceIn(0.0, 1.0))
+    add("5h", "muse_5h_used_percent", "muse_5h_reset")
+    add("Weekly", "muse_weekly_used_percent", "muse_weekly_reset")
+    add("Monthly", "mistral_monthly_used_percent", "mistral_monthly_reset")
+    for (key in listOf("antigravity_windows", "anthropic_model_windows")) {
+        for (w in OrbJSON.dictList(detail[key])) {
+            val label = OrbJSON.str(w, "label") ?: "Window"
+            val reset = quotaReset(w["reset_at"])
+            // Google omits a zero remaining fraction for exhausted windows.
+            val pct = OrbJSON.double(w, "used_percent")
+                ?: if (key == "antigravity_windows" && w["used_percent"] == null && reset != null) 100.0 else continue
+            if (pct.isFinite()) result.add(OrbQuotaWindow(label, (pct / 100.0).coerceIn(0.0, 1.0), reset))
+        }
     }
     return result
 }
@@ -274,7 +298,7 @@ private fun joinNames(names: List<String>): String =
     if (names.size < 2) names.joinToString("") else names.dropLast(1).joinToString(", ") + " and " + names.last()
 
 /** Same as orb/src/providerUsage.ts quotaStatus; spec: shared/orb-spec/fixtures/quota-exhausted.json. */
-internal fun quotaStatus(windows: List<Pair<String, Double>>): OrbQuotaStatus? {
+internal fun quotaStatus(windows: List<OrbQuotaWindow>): OrbQuotaStatus? {
     val levels = LinkedHashMap<String, OrbQuotaLevel>()
     val pcts = HashMap<String, Int>()
     for ((label, used) in windows) {
@@ -297,7 +321,7 @@ internal fun quotaStatus(windows: List<Pair<String, Double>>): OrbQuotaStatus? {
     return null
 }
 
-internal fun quotaExhaustedLabel(windows: List<Pair<String, Double>>): String? =
+internal fun quotaExhaustedLabel(windows: List<OrbQuotaWindow>): String? =
     quotaStatus(windows)?.takeIf { it.level == OrbQuotaLevel.Exhausted }?.label
 
 internal fun globallyProviderEnabled(provider: OrbRow): Boolean =
@@ -1413,8 +1437,8 @@ fun OrbProvidersSettingsPage(
                                                     fontSize = 12.sp
                                                 )
                                             } else {
-                                                // One row per pool with every window the API returns (desktop: provider-usage-row).
-                                                quotaPools(windows).forEach { (pool, poolWindows) ->
+                                                // Keep each reset beside its own quota window.
+                                                windows.groupBy { quotaPool(it.label) }.forEach { (pool, poolWindows) ->
                                                     OrbQuotaPoolRow(pool, poolWindows)
                                                 }
                                             }
@@ -2241,49 +2265,40 @@ object OrbProviderLoginFlow {
     val subscriptionTypes = setOf("anthropic", "openai", "google", "xai", "kimi")
 }
 
-/** Windows grouped by pool in API order; "Gemini · 5h" → ("Gemini", "5h"). */
-internal fun quotaPools(windows: List<Pair<String, Double>>): List<Pair<String, List<Pair<String, Double>>>> {
-    val out = linkedMapOf<String, MutableList<Pair<String, Double>>>()
-    for ((label, used) in windows) {
-        val pool = quotaPool(label)
-        val short = if (pool.isEmpty()) label else label.substring(pool.length + 3)
-        out.getOrPut(pool) { mutableListOf() }.add(short to used)
-    }
-    return out.map { it.key to it.value.toList() }
-}
-
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun OrbQuotaPoolRow(pool: String, windows: List<Pair<String, Double>>) {
-    androidx.compose.foundation.layout.FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        itemVerticalAlignment = Alignment.CenterVertically
-    ) {
+private fun OrbQuotaPoolRow(pool: String, windows: List<OrbQuotaWindow>) {
+    val context = LocalContext.current
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (pool.isNotEmpty()) {
-            Text(text = pool, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(text = pool, color = OrbStyle.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
-        windows.forEach { (label, ratio) ->
-            val pct = (ratio * 100.0).roundToInt()
-            val level = OrbQuotaLevel.of(ratio)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = "$label $pct% used" }
+        windows.forEach { (label, used, reset) ->
+            val pct = (used * 100.0).roundToInt()
+            val level = OrbQuotaLevel.of(used)
+            Column(
+                modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Text(text = if (label == "7d") "Weekly" else label, color = OrbStyle.textSecondary, fontSize = 12.sp, maxLines = 1)
-                Box(modifier = Modifier.width(44.dp).height(4.dp).clip(CircleShape).background(OrbStyle.card)) {
-                    Box(modifier = Modifier.fillMaxWidth(ratio.toFloat().coerceIn(0f, 1f)).height(4.dp).clip(CircleShape).background(level.color(OrbStyle.inboxBlue)))
-                }
                 Text(
-                    text = "$pct%",
+                    text = "${label.substringAfter(" · ")} · $pct% used",
                     color = level.color(OrbStyle.textSecondary),
                     fontWeight = if (level == OrbQuotaLevel.Normal) null else FontWeight.SemiBold,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    softWrap = false
+                    fontSize = 12.sp
                 )
+                Box(modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(OrbStyle.card)) {
+                    Box(modifier = Modifier.fillMaxWidth(used.toFloat()).height(4.dp).clip(CircleShape).background(level.color(OrbStyle.inboxBlue)))
+                }
+                val resetText = when (reset) {
+                    is QuotaReset.At -> {
+                        val date = java.util.Date(reset.millis)
+                        val day = android.text.format.DateFormat.getMediumDateFormat(context).format(date)
+                        val time = android.text.format.DateFormat.getTimeFormat(context).format(date)
+                        "Resets $day, $time"
+                    }
+                    is QuotaReset.In -> "Resets in ${reset.duration}"
+                    null -> null
+                }
+                if (resetText != null) Text(text = resetText, color = OrbStyle.textSecondary, fontSize = 12.sp)
             }
         }
     }
