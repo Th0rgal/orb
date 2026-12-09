@@ -26,6 +26,8 @@ import { isOptimisticMissionId, persistableMissionRows } from "./persistableStat
 export type HierarchyFields = {
   id: string;
   state_revision?: number;
+  /** Persisted for a cached row whose parent came from another revision. */
+  hierarchy_parent_revision?: number;
   parent_mission_id?: string | null;
   callback_parent_mission_id?: string | null;
   tags?: readonly string[] | null;
@@ -351,6 +353,11 @@ const internParentOrd = (id: string | undefined): number => {
 };
 const nonEmpty = (v: string | null | undefined): string | undefined => (typeof v === "string" && v.trim() ? v : undefined);
 
+// A status patch may advance the row revision without reporting its parent.
+function parentRevision(m: HierarchyFields): number {
+  return m.hierarchy_parent_revision ?? m.state_revision ?? 0;
+}
+
 /** Core stamps title changes; a legacy row has no title clock until its first edit. */
 function predatesTitle(row: HierarchyFields, known: Seen | undefined): boolean {
   const stamp = known?.metadata_updated_at;
@@ -368,9 +375,9 @@ function observeHierarchyFactsOnly(m: HierarchyFields | null | undefined): void 
   const tags = (m.tags ?? []).filter(isHierarchyTag);
   if (parent || callback || supersededBy || superseded || tags.length) {
     const link = links.get(m.id) ?? { tags: [] };
-    if (parent && (m.state_revision ?? 0) >= (link.parentRevision ?? 0)) {
+    if (parent && parentRevision(m) >= (link.parentRevision ?? 0)) {
       link.parent = parent;
-      link.parentRevision = m.state_revision;
+      link.parentRevision = parentRevision(m);
     }
     if (callback) link.callback = callback;
     if (supersededBy) link.supersededBy = supersededBy;
@@ -426,8 +433,9 @@ export function withHierarchy<M extends HierarchyFields>(m: M): M {
   }
   if (link) {
     if (link.parent && link.parent !== m.parent_mission_id &&
-        (!nonEmpty(m.parent_mission_id) || (m.state_revision ?? 0) < (link.parentRevision ?? 0))) {
+        (!nonEmpty(m.parent_mission_id) || parentRevision(m) < (link.parentRevision ?? 0))) {
       set("parent_mission_id", link.parent);
+      set("hierarchy_parent_revision", link.parentRevision ?? 0);
     }
     if (link.callback && !nonEmpty(m.callback_parent_mission_id)) set("callback_parent_mission_id", link.callback);
     if (link.supersededBy && !nonEmpty(m.superseded_by_mission_id)) set("superseded_by_mission_id", link.supersededBy);
@@ -501,6 +509,7 @@ export function mergeMission<M extends HierarchyFields>(prev: M | undefined, inc
     // A partial status can carry a newer revision while omitting its parent.
     merged = { ...withHierarchy(prev) };
     for (const [key, value] of Object.entries(incoming)) if (value !== undefined) (merged as Record<string, unknown>)[key] = value;
+    if (merged.parent_mission_id) merged.hierarchy_parent_revision = incParent ? parentRevision(incoming) : prevLink?.parentRevision ?? 0;
   }
   return withHierarchy(merged);
 }

@@ -10,6 +10,15 @@ const row = (id: string, extra: Partial<Row> = {}): Row => ({ id, status: "activ
 
 beforeEach(() => resetMissionHierarchy());
 
+test("a status patch arriving before the transfer never advances the cached parent revision", () => {
+  const prior = row(transfer.child, transfer.before);
+  const updated = mergeMission(prior, { id: prior.id, ...transfer.partial, status: "running" }, "partial");
+  resetMissionHierarchy();
+  const moved = mergeMission(JSON.parse(JSON.stringify(updated)) as Row, row(transfer.child, transfer.after));
+  expect(moved.parent_mission_id).toBe(transfer.after.parent_mission_id);
+  expect(mergeMission(moved, { id: prior.id, parent_mission_id: "original" }, "partial").parent_mission_id).toBe(transfer.after.parent_mission_id);
+});
+
 test("a delayed project or detail row cannot undo a transferred worker's parent", () => {
   const prior = row(transfer.child, { ...transfer.before, updated_at: transfer.activity });
   const moved = row(transfer.child, { ...transfer.after, updated_at: transfer.activity });

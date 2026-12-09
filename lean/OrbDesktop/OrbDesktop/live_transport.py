@@ -1329,15 +1329,15 @@ def roster_rows(c, include_archived=False, expanded=(), rules=None, publish_proj
         # A transfer can commit between the project page and the global roster.
         # Admit any newly named ancestor with the child in its project window.
         for _, slug, *member_ids in groups:
-            members = set(member_ids)
-            todo = list(member_ids)
+            members = dict.fromkeys(mid for mid in member_ids if (by_id[mid].get('project') or 'default') == slug)
+            todo = list(members)
             while todo:
                 _, launch, callback, fork, _ = mission_hierarchy(by_id[todo.pop()])
                 parent = (launch if launch != fork else None) or callback
                 if parent and parent not in members and parent in by_id and (by_id[parent].get('project') or 'default') == slug:
-                    members.add(parent)
+                    members[parent] = None
                     todo.append(parent)
-            rows.append(('G', slug, *sorted(members)))
+            rows.append(('G', slug, *members))
         missions = by_id.values()
     rows += [('P', p['slug'], p.get('title') or p['slug'], p.get('objective'), p.get('color')) for p in projects]
     rows += mission_rows(missions)
