@@ -3114,20 +3114,19 @@ private def openAccountRequest (resolve : ResolveAccountTransport) (target : Pro
     (onKeepalive : IO Unit := pure ())
     (firstOutputTimedOut? : Option (IO.Ref Bool) := none) :
     IO (Except String (HttpsResponse × Option BodyPump)) := do
+  let startupDeadline ← match stream, target.firstByteTimeoutMs? with
+    | true, some ms => do
+      let own := (← IO.monoMsNow) + ms
+      pure (some (Nat.min own (deadline.getD own)))
+    | _, _ => pure deadline
   if port == 0 then return .error "invalid_upstream_port"
   let .ok socksPort? ← resolve target | return .error "account_vpn_unavailable"
   if !tls then
     if socksPort?.isSome then return .error "vpn_requires_tls"
     if !isPrivatePlaintextHost host then return .error "plaintext_upstream_disabled"
   if stream then
-    -- A target with its own first-byte limit gives up sooner than the call's shared pre-head budget.
-    let deadline ← match target.firstByteTimeoutMs? with
-      | some ms => do
-        let own := (← IO.monoMsNow) + ms
-        pure (some (match deadline with | some d => Nat.min d own | none => own))
-      | none => pure deadline
     return ← streamingUpstreamRequest tls method host port path headers body
-      limits.idleMs limits.totalMs deadline timedOut socksPort?
+      limits.idleMs limits.totalMs startupDeadline timedOut socksPort?
       target.firstByteTimeoutMs?.isSome onHead onFirstOutput onKeepalive firstOutputTimedOut?
   if tls then
     -- A non-streamed reply arrives in one piece after the whole generation, so the 30 s transport
@@ -3664,6 +3663,10 @@ def forwardProxyChain
                   let estimatedTokens := (retryWireBody.size + 3) / 4
                   if checkContext && estimatedTokens > retryTarget.contextLimit.toNat then
                     return none
+                  let startupRecovery ← firstOutputTimedOut.get
+                  if startupRecovery then
+                    if let some deadline := streamHeadDeadlineMs? then
+                      if (← IO.monoMsNow) ≥ deadline then return none
                   let admitted ← match effPacing? with
                     | none => pure true
                     | some tracker => do
@@ -3674,7 +3677,7 @@ def forwardProxyChain
                   let retryStartMs ← IO.monoMsNow
                   -- Startup failover shares the original deadline. A stream that already
                   -- produced output may get a fresh head budget for buffered recovery.
-                  let retryHeadDeadlineMs? := if ← firstOutputTimedOut.get then streamHeadDeadlineMs?
+                  let retryHeadDeadlineMs? := if startupRecovery then streamHeadDeadlineMs?
                     else some (retryStartMs + effStreamLimits.preHeadBudgetMs)
                   match ← measuredOpenAccountRequest attemptRecorder? transportAttempts resolveTransport retryTarget true retryTls method retryHost
                     retryPort retryPath retryHdrs retryWireBody effStreamLimits retryHeadDeadlineMs? bodyTimedOutRef? (some firstOutputTimedOut) with
