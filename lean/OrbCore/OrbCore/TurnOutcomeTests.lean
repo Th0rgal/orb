@@ -1289,6 +1289,10 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
 
       -- 5b-ii. Live Antigravity CLI 429 RESOURCE_EXHAUSTED parser, durable exhaustion recording,
       --        and automatic quota failover continuation onto the remaining healthy account.
+      let scopeFailure := "job preparation I/O error: [orb:harness_exited] Node user manager could not start a transient scope."
+      check ((OrbCore.RemoteDispatch.classifyTransientTurnFailureText? scopeFailure).isSome &&
+          (OrbCore.RemoteDispatch.antigravityFailureParkSecs? scopeFailure).isNone)
+        "scope failure must recover the turn without parking its account"
       let quotaDiag := "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 131h28m56s."
       check (OrbBin.ClaudeControl.parseAntigravityQuotaResetSecs? quotaDiag == some 473336)
         s!"expected 131h28m56s = 473336s, got {reprStr (OrbBin.ClaudeControl.parseAntigravityQuotaResetSecs? quotaDiag)}"
