@@ -447,7 +447,113 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
   sql db "DELETE FROM missions WHERE id='m-wait-grandchild';"
   check ((← deadCount ()) == some 0) "child waiting on a deleted grandchild is not live"
 
+/-- Replays the 2026-12-09 coordinator stall (`docs/specs/continuation-drain.md`): a turn
+    hangs on a node that is then cordoned while a time wake-up comes due and eleven child
+    missions settle. The hung turn is detected after the silence budget, the wake-up parks
+    on the cordoned node instead of dispatching there, and once the mission is moved one
+    turn delivers the wake-up and all eleven notices. -/
+private def verifyBusyMissionDrain : IO Unit := do
+  let root := s!"/tmp/orb-wakeup-drain-{← newUuidV4}"
+  let t : UInt64 := 1700100000
+  let iso := formatEpochIso8601Utc
+  try
+    let .ok store ← openCoreStore root | throw (IO.userError "drain store open failed")
+    try
+      let db := store.missionsDb
+      let mid := "m-coordinator"
+      OrbCore.RemoteFleetAndRelay.ensureDurableJobsTable store
+      sql db ("INSERT INTO missions(id,title,status,backend,working_directory,project,placement_kind,tags,run_generation,node_boot_epoch,created_at,updated_at) " ++
+        "VALUES(?1,'coordinator','active','codex','','','managed','[\"remote-node:uruk\"]',1,1,'t0','t0');") #[mid]
+      sql db "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) VALUES('job-hung',?1,'uruk','running','{}',?2,?2);"
+        #[mid, iso t]
+      sql db "INSERT INTO mission_events(mission_id,event_type,payload,created_at,timestamp) VALUES(?1,'tool_call','{}',?2,?2);" #[mid, iso t]
+      let .ok _ ← registerContinuation store
+        { id := "c-time", missionId := mid, requestId := "req-time", prompt := "poll the stack",
+          reason := "poll", source := "automation-manager", triggerKind := "time", dueEpoch := t + 600 } t "t0"
+        | throw (IO.userError "drain time wake-up registration")
+      for k in [0:11] do
+        let .ok _ ← registerContinuation store
+          { id := s!"c-child-{k}", missionId := mid, requestId := s!"notify-parent:m-child-{k}",
+            prompt := s!"Child mission `m-child-{k}` has settled.", reason := "child_mission_completed",
+            source := "notify-parent", triggerKind := "child_mission_terminal", jobId := s!"m-child-{k}",
+            dueEpoch := t + 86400 } t "t0"
+          | throw (IO.userError "drain child notice registration")
+      -- Two more turns on another node, with nothing scheduled: one is stuck in an open
+      -- shell call, the other went silent after a tool result (ashur, 2026-12-09, where the
+      -- first-event watchdog never applied because the turn had already written events).
+      for (sid, lastKind) in #[("m-open-shell", "tool_call"), ("m-after-result", "tool_result")] do
+        sql db ("INSERT INTO missions(id,title,status,backend,working_directory,project,placement_kind,tags,run_generation,node_boot_epoch,created_at,updated_at) " ++
+          "VALUES(?1,'worker','active','opencode','','','managed','[\"remote-node:ashur\"]',1,1,'t0','t0');") #[sid]
+        sql db "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,created_at,updated_at) VALUES(?1,?2,'ashur','running','{}',?3,?3);"
+          #[s!"job-{sid}", sid, iso t]
+        sql db "INSERT INTO mission_events(mission_id,event_type,payload,created_at,timestamp) VALUES(?1,'tool_call','{}',?2,?2);" #[sid, iso (t + 30)]
+        if lastKind == "tool_result" then
+          sql db "INSERT INTO mission_events(mission_id,event_type,payload,created_at,timestamp) VALUES(?1,'tool_result','{}',?2,?2);" #[sid, iso (t + 60)]
+      let workerStatus := fun (sid : String) =>
+        cellOf db "SELECT status || ':' || COALESCE(terminal_reason,'') FROM missions WHERE id=?1;" #[sid]
+      let sup ← newRemoteJobSupervisor "wakeup-drain-fixture-secret" false
+      let prompts ← IO.mkRef (#[] : Array String)
+      let launch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun _ prompt _ _ => do
+        prompts.modify (·.push prompt)
+        return true
+      let tick := fun (now : UInt64) =>
+        discard <| tickContinuationScheduler store none none none sup none root (some launch) (some now)
+      let status := cellOf db "SELECT status || ':' || COALESCE(terminal_reason,'') FROM missions WHERE id=?1;" #[mid]
+      let armed := cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1 AND phase=1;" #[mid]
+      -- The wake-up is due but the turn is running: it waits, as before.
+      tick (t + 1200)
+      check ((← status).startsWith "active:") "a running turn keeps an overdue wake-up waiting"
+      check ((← workerStatus "m-open-shell").startsWith "active:") "a turn silent for 20 min is left running"
+      -- A sign of life inside the budget keeps the turn alive.
+      sql db "INSERT INTO mission_events(mission_id,event_type,payload,created_at,timestamp) VALUES(?1,'text_delta','{}',?2,?2);" #[mid, iso (t + 3000)]
+      tick (t + 4300)
+      check ((← status).startsWith "active:") "a turn that made progress within the budget is not hung"
+      -- The node is cordoned while the turn hangs.
+      discard <| OrbCore.RemoteFleetAndRelay.setPersistedNodeCordoned store.rootDir "uruk" true
+      tick (t + 3000 + 3700)
+      check ((← status) == "interrupted:hung_run") "a silent turn past the budget is detected as hung"
+      for sid in #["m-open-shell", "m-after-result"] do
+        check ((← workerStatus sid) == "interrupted:hung_run")
+          s!"{sid}: a silent turn is stopped even with no wake-up waiting, never left `active`"
+      check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-open-shell' AND event_type='error' AND payload LIKE '%tool call that never returned%';" #[]) == "1")
+        "the stop names the open tool call"
+      check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-after-result' AND event_type='error' AND payload LIKE '%tool_result%';" #[]) == "1")
+        "the stop names the last event"
+      check ((← cellOf db "SELECT state FROM remote_node_jobs WHERE job_id='job-hung';" #[]) == "cancel_requested")
+        "the hung job's cancellation is persisted"
+      check ((← prompts.get).isEmpty) "nothing is launched for a mission pinned to a cordoned node"
+      check ((← cellOf db "SELECT COUNT(*) FROM remote_node_jobs WHERE mission_id=?1;" #[mid]) == "1")
+        "no job is submitted to the cordoned node"
+      check ((← cellOf db "SELECT phase || ':' || error FROM mission_continuations WHERE id='c-time';" #[]) == "1:parked:node_cordoned:uruk")
+        "the parked wake-up stays armed with its reason"
+      check ((← armed) == "12") "the parked notices all stay armed"
+      tick (t + 3000 + 3800)
+      check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='error' AND payload LIKE '%parked:node_cordoned:uruk%';" #[mid]) == "1")
+        "the park reason is shown once, not every tick"
+      -- The mission is moved off the node (here: to Core); one turn drains everything.
+      sql db ("INSERT INTO machine_transfers(id,mission_id,request_key,revision,phase,data,created_at) " ++
+        "VALUES('tx-1',?1,'k1',1,'activated','{\"destination\":{\"kind\":\"core\"}}','t1');") #[mid]
+      tick (t + 3000 + 3900)
+      let launched ← prompts.get
+      check (launched.size == 1) "the wake-up and the eleven child notices launch one turn"
+      let body := launched[0]!
+      check ((body.splitOn "poll the stack").length == 2) "the coalesced turn carries the wake-up prompt"
+      check ((List.range 11).all fun k => (body.splitOn s!"`m-child-{k}`").length == 2)
+        "the coalesced turn carries every child notice exactly once"
+      check ((← armed) == "0") "no continuation is left to drain one interrupt at a time"
+      check ((← cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1 AND phase=4 AND error='coalesced:c-time';" #[mid]) == "11")
+        "the folded notices are retired against the turn that delivered them"
+      check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='user_message';" #[mid]) == "1")
+        "one transcript entry for the coalesced turn"
+      tick (t + 3000 + 9000)
+      check ((← prompts.get).size == 1) "nothing fires again"
+    finally
+      closeCoreStore store
+  finally
+    IO.FS.removeDirAll root
+
 def run : IO Unit := do
+  verifyBusyMissionDrain
   let root := s!"/tmp/orb-wakeup-restart-{← newUuidV4}"
   let due : UInt64 := 1700003600
   try

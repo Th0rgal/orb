@@ -4382,6 +4382,112 @@ def migrateLegacyAutomations (store : CoreStore) (nowSec : UInt64) : IO Nat := d
       if let .ok true := result then migrated := migrated + 1
   return migrated
 
+/-- How long a remote turn may stay silent (no transcript event) before the scheduler
+    treats it as hung (`docs/specs/continuation-drain.md`). `ORB_HUNG_RUN_SECS`, at
+    least 5 min. The poller's first-event watchdog (`SANDBOXED_TURN_FIRST_EVENT_SECS`)
+    only covers a turn that never wrote anything; this covers one that went silent later. -/
+def hungRunSecs : IO UInt64 := do
+  let v := ((← IO.getEnv "ORB_HUNG_RUN_SECS").bind String.toNat?).getD 3600
+  return (Nat.max 300 v).toUInt64
+
+/-- Why a continuation must not dispatch onto `node` now: an operator cordon or the
+    node monitor's hung-API cordon. `auto` targets are placed by `AutoPlacement`,
+    which already skips both. -/
+def continuationNodeBlock? (store : CoreStore) (node : String) : IO (Option String) := do
+  let n := node.trimAscii.toString.toLower
+  if n.isEmpty || n == "auto" || n.startsWith "auto:" then return none
+  if (← loadPersistedNodeCordons store.rootDir).any (·.trimAscii.toString.toLower == n) then
+    return some s!"node_cordoned:{node}"
+  let hung ← try (pure (← nodeApiHangCause? store node).isSome) catch _ => pure false
+  if hung then return some s!"node_hung:{node}"
+  return none
+
+/-- A turn stuck in a tool call (e.g. a shell on a broken node) keeps its mission
+    `active` and reported `healthy`, and an active mission never takes a wake-up.
+    When a turn's remote job has produced no transcript event for `silence` seconds,
+    the turn is hung: request cancellation of the job and mark the mission
+    `interrupted` (`hung_run`) at the same generation, so its parent is notified and
+    any due wake-up fires in the same scheduler tick. Returns the mission IDs it
+    interrupted. -/
+def interruptHungRemoteTurns
+    (store : CoreStore)
+    (mc? : Option ManagedComputeStore)
+    (relayHub? : Option RelayHub)
+    (broadcastHub? : Option BroadcastHub)
+    (nowSec silence : UInt64) : IO (Array String) := do
+  if nowSec ≤ silence then return #[]
+  let cutoff := nowSec - silence
+  let liveJob := "j.mission_id=m.id AND j.state NOT IN " ++
+    "('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain')"
+  let .ok rows ← execParamQuery store.missionsDb
+      ("SELECT m.id, COALESCE(m.run_generation,1), " ++
+       "COALESCE((SELECT j.created_at FROM remote_node_jobs j WHERE " ++ liveJob ++ " ORDER BY j.created_at DESC LIMIT 1),''), " ++
+       "COALESCE((SELECT COALESCE(NULLIF(e.created_at,''),e.timestamp) FROM mission_events e WHERE e.mission_id=m.id ORDER BY e.id DESC LIMIT 1),''), " ++
+       "COALESCE((SELECT e.event_type FROM mission_events e WHERE e.mission_id=m.id ORDER BY e.id DESC LIMIT 1),'') " ++
+       "FROM missions m WHERE m.status='active' AND COALESCE(m.placement_kind,'')<>'client' " ++
+       "AND EXISTS(SELECT 1 FROM remote_node_jobs j WHERE " ++ liveJob ++ ") ORDER BY m.id;")
+      #[] | return #[]
+  let nowIso := formatEpochIso8601Utc nowSec
+  let mut interrupted : Array String := #[]
+  for i in [1:rows.size] do
+    let r := rows[i]!
+    let mid := (cell r 0).trimAscii.toString
+    let gen := (cell r 1).trimAscii.toString
+    -- Last sign of life: the newest transcript event, or the job's start if none since.
+    -- A timestamp that cannot be read counts as alive: never stop a turn on a guess.
+    let eventAt := (cell r 3).trimAscii.toString
+    if !eventAt.isEmpty && (parseIso8601EpochU64? eventAt).isNone then continue
+    let lastSec := Nat.max ((parseIso8601EpochU64? (cell r 2)).getD 0).toNat
+      ((parseIso8601EpochU64? eventAt).getD 0).toNat
+    if lastSec == 0 || lastSec.toUInt64 > cutoff then continue
+    let silentMin := (nowSec.toNat - lastSec) / 60
+    let lastKind := (cell r 4).trimAscii.toString
+    discard <| cancelActiveRemoteJobForMission store mc? relayHub? mid
+      s!"Turn produced no output for {silentMin} min"
+    let .ok settled ← withImmediateTx store.missionsDb do
+        let .ok upd ← execParamQueryUnlocked store.missionsDb
+            ("UPDATE missions SET status='interrupted', terminal_reason='hung_run', " ++
+             "state_revision=state_revision+1, updated_at=?2 WHERE id=?1 AND status='active' " ++
+             "AND COALESCE(run_generation,1)=CAST(?3 AS INTEGER) RETURNING id;")
+            #[mid, nowIso, gen] | return .error "hung_run_mission_write_failed"
+        if upd.size ≤ 1 then return .ok false
+        let .ok _ ← execParamQueryUnlocked store.missionsDb
+            ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='hung_run', updated_at=?2 " ++
+             "WHERE mission_id=?1 AND generation=CAST(?3 AS INTEGER) " ++
+             "AND execution_state NOT IN ('terminal','completed','failed','aborted');")
+            #[mid, nowIso, gen] | return .error "hung_run_run_write_failed"
+        return .ok true
+      | continue
+    if !settled then continue
+    interrupted := interrupted.push mid
+    IO.eprintln s!"[hung-run] mission={mid}: turn silent for {silentMin} min (last event: {lastKind}); interrupted"
+    let lastNote := if lastKind == "tool_call" then " Its last event was a tool call that never returned."
+      else if lastKind.isEmpty then "" else s!" Its last event was `{lastKind}`."
+    emitMissionEventAndBroadcast store broadcastHub? mid "error"
+      (renderCompact (.obj #[
+        ("message", .str s!"The running turn produced no output for {silentMin} min and was stopped.{lastNote} Resume to continue."),
+        ("reason", .str "hung_run")])) nowIso
+    emitMissionEventAndBroadcast store broadcastHub? mid "mission_status_changed"
+      (renderCompact (.obj #[("status", .str "interrupted"), ("terminal_reason", .str "hung_run")])) nowIso
+  return interrupted
+
+/-- The other armed child-completion notices of `mid` in the scheduler page `rows`
+    (`tickContinuationScheduler`'s column order, header row first) that are due with the
+    turn being launched for continuation `primary`: same generation, not yet folded into
+    another turn, not in launch backoff. Returns `(id, request_id, prompt)`. -/
+def coalescableChildNotices (rows : Array (Array String)) (primary mid : String) (gen : UInt64)
+    (consumed : Array String) : Array (String × String × String) :=
+  (rows.extract 1 rows.size).filterMap fun o =>
+    let oid := (cell o 0).trimAscii.toString
+    let kind := (cell o 4).trimAscii.toString
+    let prompt := if (cell o 5).trimAscii.toString.isEmpty then
+        "A child mission has settled. Inspect its result and continue."
+      else cell o 5
+    if oid != primary && !consumed.contains oid && (cell o 1).trimAscii.toString == mid &&
+        (cellNat o 2).toUInt64 == gen && (kind == "child_mission_terminal" || kind == "child_mission") &&
+        cellNat o 10 == 1 && wakeupRetryCount (cell o 8).trimAscii.toString == 0 && cell o 6 != "remote_goal"
+    then some (oid, cell o 9, prompt) else none
+
 /-- Evaluate due `mission_continuations` (`time` and `durable_job_terminal`) and wake idle missions. -/
 def tickContinuationScheduler
     (store : CoreStore)
@@ -4425,6 +4531,8 @@ def tickContinuationScheduler
     else
       let ph := String.intercalate "," (List.replicate projTerminalJobIds.size "?")
       s!"c.job_id IN ({ph})"
+  -- A hung turn must not stay `active` and block its wake-ups forever (`docs/specs/continuation-drain.md`).
+  discard <| interruptHungRemoteTurns store mc? relayHub? broadcastHub? nowSec (← hungRunSecs)
   -- Armed wake-ups whose owner is gone or can never resume are settled set-wise before the
   -- page is read, so they neither consume `LIMIT 256` slots nor keep a parent's child live.
   -- A fenced in-flight submission keeps its rows until it resolves. Stale-generation rows are
@@ -4473,10 +4581,15 @@ def tickContinuationScheduler
   let .ok rows := dueRes | return 0
   if rows.size ≤ 1 then return 0
   let mut fired : Nat := 0
+  -- Rows folded into a turn launched earlier in this tick, and missions parked on a
+  -- blocked node: neither is looked at again until the next tick.
+  let mut consumed : Array String := #[]
+  let mut parkedMissions : Array String := #[]
   for i in [1:rows.size] do
     let r := rows[i]!
     let cid := (cell r 0).trimAscii.toString
     let mid := (cell r 1).trimAscii.toString
+    if consumed.contains cid || parkedMissions.contains mid then continue
     let cGen := (cellNat r 2).toUInt64
     let dueEp := (cellNat r 3).toUInt64
     let trigKind := (cell r 4).trimAscii.toString
@@ -4530,6 +4643,26 @@ def tickContinuationScheduler
           -- Client-owned missions run on the user's machine, never on the Core API host.
           pure ()
         else
+          -- Placement sticks to the recorded node, so a continuation never dispatches onto a
+          -- cordoned or hung node: it stays armed, with the reason on the row and once in the
+          -- transcript, until the node is uncordoned or the mission is moved.
+          let target? ← resolveMissionRemoteNode? store mc? mid
+          let block? ← match target? with
+            | some node => continuationNodeBlock? store node
+            | none => pure none
+          if let some why := block? then
+            parkedMissions := parkedMissions.push mid
+            let parkErr := s!"parked:{why}"
+            if tries == 0 && rowErr != parkErr then
+              discard <| execParamQuery store.missionsDb
+                "UPDATE mission_continuations SET error=?2, updated_at=?3 WHERE id=?1 AND phase=1 AND request_id=?4 AND run_generation=CAST(?5 AS INTEGER);"
+                #[cid, parkErr, nowIso, requestId, s!"{cGen}"]
+              let node := target?.getD ""
+              emitMissionEventAndBroadcast store broadcastHub? mid "error"
+                (renderCompact (.obj #[
+                  ("message", .str s!"Wake-up parked: this mission runs on node `{node}`, which is {if why.startsWith "node_hung" then "not answering" else "cordoned"}. It will run once the node is back or the mission is moved to another node."),
+                  ("reason", .str parkErr), ("continuation_id", .str cid)])) nowIso
+            continue
           -- If legacy mission was parked in `completed`, normalize to `awaiting_user` so `verifyWakeupContinuationAdmit` (`op=2`) admits
           if mr.status == "completed" then
             discard <| execParamQuery store.missionsDb
@@ -4549,11 +4682,17 @@ def tickContinuationScheduler
                 let s := (cell sRows[1]! 0).trimAscii.toString
                 if !s.isEmpty then resumeSid? := some s
 
-            let effPrompt :=
+            let basePrompt :=
               if !rawPrompt.trimAscii.toString.isEmpty then rawPrompt
               else if isJobTrigKind && !jobId.isEmpty then
                 s!"Durable job `{jobId}` has reached a terminal state. Inspect its result and continue."
               else "Scheduled wakeup triggered. Inspect current status and continue."
+            -- Child-completion notices that piled up while the mission was busy ride along in
+            -- this one turn instead of each costing a turn of its own.
+            let companions := if reason == "remote_goal" then #[] else
+              coalescableChildNotices rows cid mid cGen consumed
+            consumed := consumed ++ companions.map (·.1)
+            let effPrompt := String.intercalate "\n\n" (basePrompt :: (companions.map (·.2.2)).toList)
 
             -- One transcript entry per wake-up, not one per launch attempt.
             if tries == 0 && reason != "remote_goal" then
@@ -4562,13 +4701,14 @@ def tickContinuationScheduler
                   ("type", .str "user_message"),
                   ("content", .str effPrompt),
                   ("source", .str "wakeup"),
-                  ("continuation_id", .str cid)
+                  ("continuation_id", .str cid),
+                  ("coalesced_continuation_ids", .arr (companions.map fun c => JVal.str c.1))
                 ])) nowIso
 
             let mut launchedOk := false
             let mut goalDispatchError := "remote_goal_node_missing"
             let mut transientErr? : Option String := none
-            match ← resolveMissionRemoteNode? store mc? mid with
+            match target? with
             | some targetNode =>
               let spec : RemoteTurnSpec := {
                 missionId        := mid
@@ -4649,6 +4789,13 @@ def tickContinuationScheduler
                 -- A bound remote attempt is settled by the submitter or by
                 -- reconciliation, never by the scheduler's transport result.
                 settleWakeupClaimUnlocked store claim "" launchedOk 0 nowSec
+              -- The folded notices were delivered by this turn. Not fenced by generation:
+              -- the launch may already have carried them into the new one.
+              if launchedOk then
+                for (oid, oreq, _) in companions do
+                  discard <| execParamQuery store.missionsDb
+                    "UPDATE mission_continuations SET phase=4, error=?3, updated_at=?4 WHERE id=?1 AND request_id=?2 AND phase=1;"
+                    #[oid, oreq, s!"coalesced:{cid}", nowIso]
               if let some dispErr := transientErr? then
                 let rearmed : Bool ← match ← execParamQuery store.missionsDb
                     "SELECT 1 FROM mission_continuations WHERE id=?1 AND phase=1 LIMIT 1;" #[cid] with
