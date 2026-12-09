@@ -1,4 +1,3 @@
-import { forkWithLocalBinding } from "./localFork";
 import { shallowEqual } from "./poll";
 import { followProjectFolder, seedDelivered, seededPrompt } from "./localFolder";
 import { invokeNative } from "./native";
@@ -1648,15 +1647,8 @@ export function InboxPage(p: {
                             if (!m?.id || !m.backend || isMissionParticipant(m)) return undefined;
                             return async (text: string, messageId?: string) => {
                               if (!messageId) return false;
-                              const next = await forkWithLocalBinding(m, {
-                                backend: m.backend!,
-                                model_override: m.model_override ?? "",
-                                model_effort: m.model_effort ?? "",
-                                service_tier: m.backend === "codex" ? m.service_tier : undefined,
-                                idempotency_key: `edit:${m.id}:${messageId}:${crypto.randomUUID()}`,
-                                replace_message_id: messageId,
-                                replacement: text,
-                              });
+                              const { forkEditedMessage } = await import("./localFork");
+                              const next = await forkEditedMessage(m, messageId, text);
                               markItemAndChildrenRead(currentItem());
                               p.onMissionUpdated?.(next);
                               p.onOpenMission(next.id);
