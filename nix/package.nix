@@ -115,7 +115,7 @@
     owner = "Th0rgal";
     repo = "lean-ui";
     inherit (leanUiPkg) rev;
-    hash = "sha256-GaluAiO2DCtBji7TxUS9SYCRHNeW6HOutuKk74qQEvk=";
+    hash = "sha256-9HkKQflScepbKasO/GJPK8sfLfuQZ1hRKbuK6Wb1/2M=";
   };
 
   resolvedTurboLean =
