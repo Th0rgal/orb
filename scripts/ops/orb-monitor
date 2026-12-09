@@ -12,6 +12,8 @@ Config comes from the environment (see deploy/systemd/orb-monitor.service):
   ORB_MONITOR_INBOX_MISSION mission id whose transcript receives reports (shows in the Orb Inbox)
   ORB_MONITOR_PALOMA_URL    Paloma webhook (signed with PALOMA_WEBHOOK_SECRET from Core's env file)
   ORB_MONITOR_MISSIONS_DB, ORB_MONITOR_COMPUTE_DB, ORB_MONITOR_NGINX_LOG
+  ORB_MONITOR_LEANCI_TOKEN  lean.ci admin token for /v1/admin/queue-stats (check skipped when unset)
+  ORB_MONITOR_LEANCI_URL    lean.ci API (default https://api.lean.ci)
 """
 import datetime, json, os, re, sqlite3, subprocess, sys, time, urllib.request
 
@@ -316,6 +318,36 @@ def check_sidecar(problems):
                     problems[f"claude-banned:{who}"] = f"Claude login {who} is rate-limited until {until} ({seconds // 3600} h left)"
 
 
+LEANCI_QUEUE_ALERT_SECS = 5 * 60
+
+
+def leanci_queue_stats():
+    token = ENV("ORB_MONITOR_LEANCI_TOKEN", "").strip()
+    if not token:
+        return None
+    req = urllib.request.Request(
+        ENV("ORB_MONITOR_LEANCI_URL", "https://api.lean.ci").rstrip("/") + "/v1/admin/queue-stats?hours=1",
+        headers={"Authorization": f"Bearer {token}", "User-Agent": "orb-monitor"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.load(r)
+
+
+def check_leanci_queue(problems):
+    """A lean.ci job queued > 5 min (30 Nov 2026: jobs waited up to 104 min with idle engines)."""
+    stats = leanci_queue_stats()
+    if stats is None:
+        return
+    total = stats.get("total") or {}
+    oldest = int(total.get("oldest_queued_age_secs") or 0)
+    if oldest > LEANCI_QUEUE_ALERT_SECS:
+        waiting = [p for p in stats.get("pools") or [] if int(p.get("oldest_queued_age_secs") or 0) > LEANCI_QUEUE_ALERT_SECS]
+        refusals = ", ".join(f"{r.get('pool')}/{r.get('reason')} ({r.get('jobs')})" for r in (total.get("top_refusals") or [])[:3])
+        problems["leanci:queue"] = (
+            f"lean.ci: {total.get('queued_now', 0)} job(s) queued, oldest {oldest // 60} min"
+            + (f" in {', '.join(str(p.get('pool')) for p in waiting)}" if waiting else "")
+            + (f"; refusals: {refusals}" if refusals else ""))
+
+
 def warn_paloma(text, opened, cleared):
     """POST the report to Paloma's webhook, signed like Core's own forwarder
     (GitHub-style X-Hub-Signature-256 over the raw body)."""
@@ -426,7 +458,7 @@ def main():
     except (OSError, sqlite3.Error, ValueError, TypeError):
         THRESHOLDS.update(DEFAULT_THRESHOLDS)
         problems["config:monitor"] = "cannot read valid monitor thresholds; using defaults"
-    for check in (check_health, check_proxy, check_missions, check_machines, check_units, check_builds, check_sidecar):
+    for check in (check_health, check_proxy, check_missions, check_machines, check_units, check_builds, check_sidecar, check_leanci_queue):
         try:
             check(problems, info) if check is check_health else check(problems)
         except Exception as exc:  # a broken check is itself a problem, never a crash
