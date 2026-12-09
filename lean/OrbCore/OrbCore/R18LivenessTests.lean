@@ -1781,10 +1781,11 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     let forkTags := "[\"forked-from:t-src\",\"fork-of:t-src\"]"
     for (id, status) in #[("t-src", "interrupted"), ("t-dst", "active"), ("t-live", "active"),
         ("t-armed", "awaiting_user"), ("t-done", "completed"), ("t-other", "awaiting_user"),
-        ("t-foreign", "awaiting_user")] do
+        ("t-foreign", "awaiting_user"), ("t-old", "acknowledged"), ("t-leaf", "completed")] do
       missionSql db id status "managed" 1
     exec "UPDATE missions SET owner_user_id=?1 WHERE id LIKE 't-%';" #[adminId]
-    exec "UPDATE missions SET parent_mission_id='t-src' WHERE id IN ('t-dst','t-live','t-armed','t-done','t-foreign');" #[]
+    exec "UPDATE missions SET parent_mission_id='t-src' WHERE id IN ('t-dst','t-live','t-armed','t-done','t-foreign','t-old');" #[]
+    exec "UPDATE missions SET parent_mission_id='t-done' WHERE id='t-leaf';" #[]
     exec "UPDATE missions SET tags=?1,run_generation=7 WHERE id='t-dst';" #[forkTags]
     exec "UPDATE missions SET tags=?1,owner_user_id='someone-else' WHERE id='t-foreign';" #[forkTags]
     addRun db "t-dst-run" "t-dst" "7" "running"
@@ -1845,16 +1846,37 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check ((← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-armed';") == "awaiting_user|t-dst" &&
         (← cellOf "SELECT phase FROM mission_continuations WHERE id='tc-armed';") == "1")
       "a worker waiting on its own wake-up is re-parented, not archived"
-    check ((← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-done';") == "acknowledged|t-src")
-      "a settled worker is archived with the source"
+    check ((← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-done';") == "completed|t-dst" &&
+        (← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-old';") == "acknowledged|t-dst" &&
+        (← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-leaf';") == "completed|t-done")
+      "settled and archived submissions follow the controller with their statuses and subtrees intact"
     check ((← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-foreign';") == "awaiting_user|t-src")
       "another owner's fork is neither archived nor re-parented"
     check ((← cellOf "SELECT mission_id||'|'||run_generation||'|'||phase FROM mission_continuations WHERE id='tc-child';") == "t-dst|7|1" &&
         (← cellOf "SELECT mission_id||'|'||run_generation||'|'||phase FROM mission_continuations WHERE id='tc-time';") == "t-dst|7|1")
       "the source's armed child-completion and time wake-ups move to the destination at its run generation"
+    let cursor ← cellOf "SELECT updated_at FROM missions WHERE id='t-src';"
+    let delta ← require (← listMissionsJson store none (some adminId)
+      { updatedSince? := some cursor, includeArchived := true })
+    let .ok (.arr rows) := OrbBin.Json.parse delta | throw (IO.userError "invalid mission delta")
+    for child in #["t-done", "t-live", "t-old", "t-armed"] do
+      check (rows.any fun r => r.fieldStr? "id" == some child && r.fieldStr? "parent_mission_id" == some "t-dst")
+        s!"incremental sidebar sync includes the new parent of {child}"
     let (stAgain, _) ← sendRest app jwt "POST" statusPath
       "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
     check (stAgain == 200) s!"repeating the transfer-archive is idempotent (got {stAgain})"
+    -- A pre-fix transfer left acknowledged workers under the acknowledged source.
+    exec "UPDATE missions SET parent_mission_id='t-src' WHERE id='t-old';" #[]
+    let refuseOld := fun (id : String) => pure (if id == "t-old" then #[id] else #[])
+    let refused ← setMissionStatusFromClientCascade store "t-src" "acknowledged" cursor refuseOld "t-dst"
+    check ((match refused with | .error e => e == "mission_running" | .ok _ => false) &&
+        (← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-old';") == "t-src")
+      "a retained archived worker with an unsettled fence stays under the source until retry"
+    let (stRepair, _) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
+    check (stRepair == 200 &&
+        (← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-old';") == "acknowledged|t-dst")
+      "a successful legacy transfer retry repairs the retained worker without reopening it"
     -- Plain-archiving an older ancestor of a transfer-archived source (3dd662c2 -> cd03d8bd -> 076e5b25)
     -- must not cross `superseded_by_mission_id` into the live successor or its workers.
     missionSql db "t-grand" "interrupted" "managed" 1
@@ -1946,9 +1968,9 @@ def testTransferArchiveLostReceipt (root : String) : IO Unit := do
     let (stOk, bodyOk) ← sendRest app jwt "POST" statusPath transfer
     check (stOk == 200) s!"transfer-archive succeeds once the gone node's receipt is lost (got {stOk}: {bodyOk})"
     check ((← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='l-src';") == "acknowledged|l-dst" &&
-        (← cellOf "SELECT status FROM missions WHERE id='l-wkr';") == "acknowledged" &&
+        (← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='l-wkr';") == "interrupted|l-dst" &&
         (← cellOf "SELECT status FROM missions WHERE id='l-dst';") == "active")
-      "the source and its settled worker are archived; the destination keeps running"
+      "the source is archived and the destination retains the settled worker"
     -- Blame reaches below the direct children, and only the source's own work blames it.
     for (id, status) in #[("b-src", "interrupted"), ("b-mid", "completed"), ("b-leaf", "completed")] do
       missionSql db id status "managed" 1

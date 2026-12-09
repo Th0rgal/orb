@@ -270,7 +270,8 @@ jobs:
           core_c_lines=$(wc -l < lean/OrbCore/c/orb_core_sqlite.c)
           echo "orb_core_sqlite.c LOC: $core_c_lines"
           test "$core_c_lines" -le 220
-          for ui_c in lean/OrbDesktop/c/lean_ui_wayland.c lean/OrbDesktop/c/lean_ui_text.c lean/OrbDesktop/c/lean_ui_vulkan.c lean/OrbDesktop/c/lean_ui_vk_bridge.c lean/OrbDesktop/c/lean_ui_webview.c lean/OrbDesktop/c/lean_ui_webview_ipc.c lean/OrbDesktop/c/lean_ui_webview_spawn.c; do
+          ./scripts/ensure_lean_ui.py
+          for ui_c in lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_wayland.c lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_text.c lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_vulkan.c lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_vk_bridge.c lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_webview.c lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_webview_ipc.c lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_webview_spawn.c; do
             ui_lines=$(wc -l < "$ui_c")
             echo "$ui_c LOC: $ui_lines"
             test "$ui_lines" -le 220
@@ -322,8 +323,8 @@ jobs:
           . lean/OrbNode/OrbNode/MutantSuite.lean audit-results/orb-node-mutant-audit.json
           . lean/OrbClient/OrbClient/Spec.lean audit-results/orb-client-spec-audit.json
           . lean/OrbClient/OrbClient/MutantSuite.lean audit-results/orb-client-mutant-audit.json
-          lean/OrbDesktop LeanUI/Spec/SwapchainSpec.lean audit-results/leanui-swapchain-spec-audit.json
-          lean/OrbDesktop LeanUI/Spec/MutantSuite.lean audit-results/leanui-mutant-audit.json
+          lean/OrbDesktop/.lake/packages/lean-ui/lean LeanUI/Spec/SwapchainSpec.lean audit-results/leanui-swapchain-spec-audit.json
+          lean/OrbDesktop/.lake/packages/lean-ui/lean LeanUI/Spec/MutantSuite.lean audit-results/leanui-mutant-audit.json
           . lean/OrbClient/OrbClient/Reducers.lean audit-results/orb-client-reducers-audit.json
           . lean/OrbCore/OrbCore/Spec.lean audit-results/orb-core-spec-audit.json
           . lean/OrbCore/OrbCore/MutantSuite.lean audit-results/orb-core-mutant-audit.json

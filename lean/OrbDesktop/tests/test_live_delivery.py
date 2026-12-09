@@ -1601,6 +1601,22 @@ class Delivery(unittest.TestCase):
             call(path + '/archive', body={'archived': False}, key='key-tag'),
             call(path + '/status', body={'status': 'paused'}, key='key')])
 
+    def test_global_roster_keeps_transferred_parent_over_earlier_project_page(self):
+        fixture = json.loads((PKG.parents[1] / 'shared/orb-spec/fixtures/transfer-parent-revision.json').read_text())
+        worker = dict(id=fixture['child'], project='p', status='completed', updated_at=fixture['activity'])
+        before, after = ({**worker, **fixture[key]} for key in ('before', 'after'))
+        original = dict(id=before['parent_mission_id'], project='p', status='completed')
+        successor = dict(id=after['parent_mission_id'], project='p', status='active')
+        rules = json.loads((PKG.parents[1] / 'orb/src/projectHistoryRules.json').read_text())
+        pages = {'/api/projects': {'projects': [{'slug': 'p'}]}, '/api/machines': [],
+                 f"/api/control/missions?project=p&limit={rules['pageSize']}&all=true": [original, before],
+                 '/api/control/missions?limit=200&include_ancestors=true': [successor, after]}
+        conn = type('Fixture', (), {'binding': 'bound', 'check': lambda _: None, 'get': lambda _, path: pages[path]})()
+        rows = live.roster_rows(conn, expanded=['p'], rules=rules)
+        self.assertIn(('G', 'p', *sorted([before['parent_mission_id'], after['parent_mission_id'], fixture['child']])), rows)
+        self.assertIn(live.mission_row(after), rows)
+        self.assertNotIn(live.mission_row(before), rows)
+
     def test_expanded_project_restores_older_active_worker_and_its_controller(self):
         query = '/api/control/missions?project=p&limit=2'
         def row(mid, status, **fields):

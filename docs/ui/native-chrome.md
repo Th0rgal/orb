@@ -145,3 +145,14 @@ attached native shells update in place without polling.
   trigram/prefix/substring palette ranking (`LeanSys.Search`).
 - `lean/OrbLocald/OrbLocald/SelfTest.lean` replays the fixture end-to-end against
   `dispatchRpcCommand` and verifies cold-start SQLite hydration from `ui_sidebar`.
+
+
+### Harness transfer and stale sidebar pages
+
+When Core transfers a controller to another harness, a worker can change
+`parent_mission_id` while keeping the same activity timestamp. The largest
+Core `state_revision` carrying a parent determines where the worker nests.
+A project page or detail response from before the transfer can arrive after
+the new row. The web sidebar, native chrome and Android still show the worker
+under the successor. A partial response that omits its parent keeps the
+known link. The shared replay is `transfer-parent-revision.json`.

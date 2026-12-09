@@ -233,3 +233,29 @@ test("project delete closes dialog optimistically, sends Idempotency-Key, and ro
   await expect.poll(() => idemKeys.length).toBe(2);
   expect(idemKeys[1]).toBeTruthy();
 });
+
+for (const theme of ["dark", "light"] as const) {
+  test(`Linux Inference keeps its themed canvas at the scroll limit (${theme})`, async ({ page }) => {
+    await page.addInitScript(t => localStorage.setItem("orb-theme", t), theme);
+    await openHybridApp(page);
+    const accounts = Array.from({ length: 32 }, (_, i) => ({
+      id: `key-${i}`, name: `Test key ${i}`, provider_type: "custom",
+      uses_oauth: false, status: { type: "connected" },
+    }));
+    await page.route("**/api/ai/providers", route => route.fulfill({ json: accounts }));
+    await page.evaluate(() => {
+      document.documentElement.dataset.platform = "linux";
+      window.dispatchEvent(new CustomEvent("orb:open-page", { detail: "providers" }));
+    });
+    const pane = page.locator("main > .page");
+    await expect(pane.getByText("Test key 31", { exact: true })).toBeVisible();
+    await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await pane.hover();
+    await page.mouse.wheel(0, 1000);
+    expect(await pane.evaluate(el => el.scrollTop > 0 && Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1)).toBe(true);
+    await expect(pane).toHaveCSS("overscroll-behavior-y", "none");
+    await expect(page.locator("html")).toHaveCSS("background-color",
+      theme === "dark" ? "rgb(20, 20, 20)" : "rgb(255, 255, 255)");
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  });
+}

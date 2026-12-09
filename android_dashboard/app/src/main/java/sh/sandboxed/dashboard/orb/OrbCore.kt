@@ -444,7 +444,8 @@ object OrbMissionTree {
 
     /** Parent links and `/btw` subtree markers are sticky (docs/specs/sidebar-hierarchy.md):
      * a payload that omits the link never moves a known child to the root or leaks a `/btw` worker. */
-    private val knownParents = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private data class KnownParent(val id: String, val revision: Long, val direct: Boolean)
+    private val knownParents = java.util.concurrent.ConcurrentHashMap<String, KnownParent>()
     private val knownBtw = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val seenFacts = java.util.concurrent.ConcurrentHashMap<String, Seen>()
     private val ancestorCache = java.util.concurrent.ConcurrentHashMap<String, CachedAncestor>()
@@ -848,7 +849,7 @@ object OrbMissionTree {
         if (parent.isNullOrEmpty()) {
             knownParents.remove(id)
         } else {
-            knownParents[id] = parent
+            knownParents.compute(id) { _, prior -> KnownParent(parent, (prior?.revision ?: 0L) + 1, direct = true) }
             placements.computeIfPresent(id) { _, cur ->
                 cur.copy(folder = "", optimisticFolder = cur.optimisticFolder?.let { "" })
             }
@@ -877,9 +878,7 @@ object OrbMissionTree {
         val id = mission.str("id") ?: mission.id
         if (id.isEmpty()) return
         goneIds.remove(id)
-        val payloadParent = payloadParentId(mission)
-        if (payloadParent != null) knownParents[id] = payloadParent
-        val isChild = payloadParent != null || knownParents.containsKey(id)
+        val isChild = parentId(mission) != null
         if (hasDirectBtwTag(mission)) knownBtw.add(id)
         val rawTitle = mission.str("title")
         val hasProjectKey = mission.raw.containsKey("project") && (mission.raw["project"] == null || mission.raw["project"] is String)
@@ -986,7 +985,7 @@ object OrbMissionTree {
         if (id.isNotEmpty() && knownBtw.contains(id)) return true
         val seen = mutableSetOf<String>()
         if (id.isNotEmpty()) seen.add(id)
-        var cursor = payloadParentId(mission) ?: (if (id.isNotEmpty()) knownParents[id] else null)
+        var cursor = parentId(mission)
         while (cursor != null && seen.size < 16 && seen.add(cursor)) {
             if (knownBtw.contains(cursor)) return true
             val anc = byId?.get(cursor)
@@ -994,7 +993,7 @@ object OrbMissionTree {
                 knownBtw.add(cursor)
                 return true
             }
-            cursor = (if (anc != null) payloadParentId(anc) else null) ?: knownParents[cursor]
+            cursor = if (anc != null) parentId(anc) else knownParents[cursor]?.id
         }
         return false
     }
@@ -1008,15 +1007,19 @@ object OrbMissionTree {
 
     /** The mission that launched this one. A fork is another version, never launched work. */
     fun parentId(mission: OrbRow): String? {
-        val id = mission.str("id")
-        val found = payloadParentId(mission)
-        if (id.isNullOrEmpty()) return found
-        if (found != null) { knownParents[id] = found; return found }
-        return knownParents[id]
+        val id = mission.id
+        val direct = mission.str("parent_mission_id")?.takeIf { it.isNotEmpty() && it != forkSource(mission) }
+        val found = direct ?: fallbackParentId(mission)
+        if (id.isEmpty()) return found
+        if (found == null) return knownParents[id]?.id
+        val revision = (mission.raw["state_revision"] as? Number)?.toLong() ?: 0L
+        return knownParents.compute(id) { _, prior ->
+            if (prior != null && (prior.direct && direct == null || prior.direct == (direct != null) && prior.revision > revision)) prior
+            else KnownParent(found, revision, direct != null)
+        }?.id
     }
 
-    private fun payloadParentId(mission: OrbRow): String? {
-        mission.str("parent_mission_id")?.takeIf { it.isNotEmpty() && it != forkSource(mission) }?.let { return it }
+    private fun fallbackParentId(mission: OrbRow): String? {
         mission.str(
             "callback_parent_mission_id",
             "parentMissionId",

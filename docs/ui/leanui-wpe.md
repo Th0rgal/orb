@@ -137,7 +137,7 @@ executable), and otherwise keeps the deterministic software stand-in used by `--
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
-| P0 | `nix/wpewebkit` (2.54.3) + `nixpkgs-wpe` pin, omarchnix nightly + OVH cache, weekly watch | the aarch64 build is in the OVH cache and MiniBrowser renders a page |
+| P0 | `nix/wpewebkit` (2.54.4) + `nixpkgs-wpe` pin, omarchnix nightly + OVH cache, weekly watch | the aarch64 build is in the OVH cache and MiniBrowser renders a page |
 | P1 | `orb-webview-host`, socket protocol, SHM frames; replace the placeholder backend | `orb-webview-host.tests.e2e` green on aarch64 and x86_64: load a page, click, type, JS round trip, pixels (IME moves to P3 with text-input-v3) |
 | P2 | DMA-BUF import in Vulkan; real `.image` prim | frame timings; pixel delta against the SHM path |
 | P3 | `--leanui-wpe`: native sidebar + web pane, URI scheme, `orb-locald` bootstrap | screenshot parity with the GTK shell; tested on the m2air |

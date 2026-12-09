@@ -1733,7 +1733,7 @@ def mcpExecutePrivilegedCommand
           #[("SYSTEMD_PAGER", some "cat")]
       IO.Process.output {
         cmd := "timeout"
-        args := #["120", "--"] ++ argv
+        args := #["--", "120"] ++ argv
         cwd := cwd?.map System.FilePath.mk
         env := envClean
       }
