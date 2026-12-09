@@ -264,11 +264,15 @@ def account_vpn_view(route, native_account=False):
         notice = ''
     else:
         notice = 'Import a named server profile in AirVPN Settings to enable VPN routing.'
+    exits = []
+    selected_label = selected or 'Direct'
     if vpn and route.get('status') == 'verified':
         server = route.get('server') if isinstance(route.get('server'), str) else ''
+        if server.strip():
+            selected_label = f'{selected} · {server.strip()}'
         raw_exits = route.get('exits')
         exits = [e for e in raw_exits if isinstance(e, str)] if isinstance(raw_exits, list) else []
-        status = f"Verified exit · {server} · {', '.join(exits)}"
+        status = 'Verified exit'
     elif blocked:
         msg = route.get('message')
         status = msg if isinstance(msg, str) else 'The VPN route is unavailable.'
@@ -276,6 +280,8 @@ def account_vpn_view(route, native_account=False):
         status = ''
     return {
         'selected': selected,
+        'selectedLabel': selected_label,
+        'exits': exits,
         'countries': countries,
         'editable': editable,
         'confirm_direct': bool(native_account) and editable and route['mode'] == 'direct' and route.get('saved') is not True,
@@ -310,10 +316,12 @@ def alternative_router_access(payload):
 def vpn_options_for_view(view):
     parts = [part for part in (view['status'], view['notice']) if part]
     if not view['editable'] and view['selected']:
-        parts.insert(0, 'AirVPN · ' + view['selected'])
+        parts.insert(0, view['selectedLabel'])
     if not parts:
-        parts = ['AirVPN · ' + view['selected'] if view['selected'] else 'Direct']
+        parts = [view['selectedLabel']]
     yield ('refresh' if not view['editable'] else '', '', 'Account connection', ' · '.join(parts))
+    for address in view['exits']:
+        yield ('', '', address, '')
     if view['editable']:
         for country in ('', *view['countries']):
             picked = country == view['selected']
@@ -326,7 +334,7 @@ def vpn_options_for_view(view):
                     action, caption = '', 'Selected'
             else:
                 action, caption = 'vpn', ''
-            yield (action, country, 'AirVPN · ' + country if country else 'Direct', caption)
+            yield (action, country, view['selectedLabel'] if picked else country or 'Direct', caption)
 
 
 def vpn_options(route, native_account=False):

@@ -4,103 +4,103 @@
       "name": "legacy Direct on a native account",
       "native": true,
       "payload": {"countries": ["DE", "NL"], "can_configure": true, "mode": "direct", "status": "direct", "saved": false},
-      "view": {"selected": "", "countries": ["DE", "NL"], "editable": true, "confirm_direct": true, "notice": "", "status": "", "retry": false, "poll": false}
+      "view": {"selected": "", "selectedLabel": "Direct", "countries": ["DE", "NL"], "editable": true, "confirm_direct": true, "notice": "", "status": "", "retry": false, "poll": false, "exits": []}
     },
     {
       "name": "saved Direct on a native account",
       "native": true,
       "payload": {"countries": ["DE", "NL"], "can_configure": true, "mode": "direct", "status": "direct", "saved": true},
-      "view": {"selected": "", "countries": ["DE", "NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "", "retry": false, "poll": false}
+      "view": {"selected": "", "selectedLabel": "Direct", "countries": ["DE", "NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "", "retry": false, "poll": false, "exits": []}
     },
     {
       "name": "legacy Direct on a routed account",
       "native": false,
       "payload": {"countries": ["NL"], "can_configure": true, "mode": "direct", "status": "direct", "saved": false},
-      "view": {"selected": "", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "", "retry": false, "poll": false}
+      "view": {"selected": "", "selectedLabel": "Direct", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "", "retry": false, "poll": false, "exits": []}
     },
     {
       "name": "verified country exit",
       "native": false,
       "payload": {"countries": ["DE", "NL"], "can_configure": true, "mode": "vpn", "country": "NL", "status": "verified", "server": "Alkaid", "exits": ["192.0.2.20", "2001:db8:0:0:0:0:0:20"]},
-      "view": {"selected": "NL", "countries": ["NL", "DE"], "editable": true, "confirm_direct": false, "notice": "", "status": "Verified exit · Alkaid · 192.0.2.20, 2001:db8:0:0:0:0:0:20", "retry": false, "poll": false}
+      "view": {"selected": "NL", "selectedLabel": "NL · Alkaid", "countries": ["NL", "DE"], "editable": true, "confirm_direct": false, "notice": "", "status": "Verified exit", "retry": false, "poll": false, "exits": ["192.0.2.20", "2001:db8:0:0:0:0:0:20"]}
     },
     {
       "name": "exit reserved by another account in the category",
       "native": false,
       "payload": {"countries": ["NL"], "can_configure": true, "mode": "vpn", "country": "NL", "status": "blocked", "reason": "vpn_exit_in_use", "message": "This exit is already reserved for another account in this category."},
-      "view": {"selected": "NL", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "This exit is already reserved for another account in this category.", "retry": true, "poll": false}
+      "view": {"selected": "NL", "selectedLabel": "NL", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "This exit is already reserved for another account in this category.", "retry": true, "poll": false, "exits": []}
     },
     {
       "name": "exit awaiting verification",
       "native": true,
       "payload": {"countries": ["NL"], "can_configure": true, "mode": "vpn", "country": "NL", "status": "blocked", "reason": "vpn_awaiting_verification", "message": "Waiting for exit verification."},
-      "view": {"selected": "NL", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "Waiting for exit verification.", "retry": false, "poll": true}
+      "view": {"selected": "NL", "selectedLabel": "NL", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "Waiting for exit verification.", "retry": false, "poll": true, "exits": []}
     },
     {
       "name": "tunnel that stopped on its own",
       "native": false,
       "payload": {"countries": ["NL"], "can_configure": true, "mode": "vpn", "country": "NL", "status": "blocked", "reason": "vpn_tunnel_stopped", "message": "The VPN tunnel stopped. Retry verification to start a new one."},
-      "view": {"selected": "NL", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "The VPN tunnel stopped. Retry verification to start a new one.", "retry": true, "poll": false}
+      "view": {"selected": "NL", "selectedLabel": "NL", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "The VPN tunnel stopped. Retry verification to start a new one.", "retry": true, "poll": false, "exits": []}
     },
     {
       "name": "blocked route without a message",
       "native": false,
       "payload": {"countries": ["NL"], "can_configure": true, "mode": "vpn", "country": "NL", "status": "blocked"},
-      "view": {"selected": "NL", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "The VPN route is unavailable.", "retry": true, "poll": false}
+      "view": {"selected": "NL", "selectedLabel": "NL", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "The VPN route is unavailable.", "retry": true, "poll": false, "exits": []}
     },
     {
       "name": "saved country whose profile was removed",
       "native": false,
       "payload": {"countries": ["DE", "NL"], "can_configure": true, "mode": "vpn", "country": "SE", "status": "blocked", "reason": "vpn_no_compatible_profile", "message": "Import another device profile for this country in AirVPN Settings."},
-      "view": {"selected": "SE", "countries": ["SE", "DE", "NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "Import another device profile for this country in AirVPN Settings.", "retry": true, "poll": false}
+      "view": {"selected": "SE", "selectedLabel": "SE", "countries": ["SE", "DE", "NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "Import another device profile for this country in AirVPN Settings.", "retry": true, "poll": false, "exits": []}
     },
     {
       "name": "credential whose route cannot be configured",
       "native": true,
       "payload": {"countries": ["NL"], "can_configure": false, "mode": "direct", "status": "direct", "saved": false},
-      "view": {"selected": "", "countries": ["NL"], "editable": false, "confirm_direct": false, "notice": "VPN routing is unavailable for this credential.", "status": "", "retry": false, "poll": false}
+      "view": {"selected": "", "selectedLabel": "Direct", "countries": ["NL"], "editable": false, "confirm_direct": false, "notice": "VPN routing is unavailable for this credential.", "status": "", "retry": false, "poll": false, "exits": []}
     },
     {
       "name": "answer that does not state whether the route can be changed",
       "native": true,
       "payload": {"countries": ["NL"], "mode": "direct", "status": "direct"},
-      "view": {"selected": "", "countries": ["NL"], "editable": false, "confirm_direct": false, "notice": "VPN routing is unavailable for this credential.", "status": "", "retry": false, "poll": false}
+      "view": {"selected": "", "selectedLabel": "Direct", "countries": ["NL"], "editable": false, "confirm_direct": false, "notice": "VPN routing is unavailable for this credential.", "status": "", "retry": false, "poll": false, "exits": []}
     },
     {
       "name": "credential issue reported by Core",
       "native": false,
       "payload": {"countries": [], "can_configure": false, "configuration_message": "Check the account connection, then refresh.", "mode": "direct", "status": "direct", "saved": false},
-      "view": {"selected": "", "countries": [], "editable": false, "confirm_direct": false, "notice": "Check the account connection, then refresh.", "status": "", "retry": false, "poll": false}
+      "view": {"selected": "", "selectedLabel": "Direct", "countries": [], "editable": false, "confirm_direct": false, "notice": "Check the account connection, then refresh.", "status": "", "retry": false, "poll": false, "exits": []}
     },
     {
       "name": "Direct answer that still names a country and a failure",
       "native": false,
       "payload": {"countries": ["NL"], "can_configure": true, "mode": "direct", "country": "NL", "status": "blocked", "message": "Tunnel unavailable.", "saved": true},
-      "view": {"selected": "", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "", "retry": false, "poll": false}
+      "view": {"selected": "", "selectedLabel": "Direct", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "", "retry": false, "poll": false, "exits": []}
     },
     {
       "name": "Direct answer that still names a verified exit",
       "native": false,
       "payload": {"countries": ["NL"], "can_configure": true, "mode": "direct", "country": "NL", "status": "verified", "server": "Alkaid", "exits": ["192.0.2.20"], "saved": true},
-      "view": {"selected": "", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "", "retry": false, "poll": false}
+      "view": {"selected": "", "selectedLabel": "Direct", "countries": ["NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "", "retry": false, "poll": false, "exits": []}
     },
     {
       "name": "country list with unusable entries",
       "native": false,
       "payload": {"countries": ["", 7, "NL", "NL"], "can_configure": true, "mode": "vpn", "country": "DE", "status": "verified", "server": "Alkaid", "exits": ["192.0.2.20"]},
-      "view": {"selected": "DE", "countries": ["DE", "NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "Verified exit · Alkaid · 192.0.2.20", "retry": false, "poll": false}
+      "view": {"selected": "DE", "selectedLabel": "DE · Alkaid", "countries": ["DE", "NL"], "editable": true, "confirm_direct": false, "notice": "", "status": "Verified exit", "retry": false, "poll": false, "exits": ["192.0.2.20"]}
     },
     {
       "name": "country list with no usable entry",
       "native": false,
       "payload": {"countries": ["", 7], "can_configure": true, "mode": "direct", "status": "direct", "saved": true},
-      "view": {"selected": "", "countries": [], "editable": true, "confirm_direct": false, "notice": "Import a named server profile in AirVPN Settings to enable VPN routing.", "status": "", "retry": false, "poll": false}
+      "view": {"selected": "", "selectedLabel": "Direct", "countries": [], "editable": true, "confirm_direct": false, "notice": "Import a named server profile in AirVPN Settings to enable VPN routing.", "status": "", "retry": false, "poll": false, "exits": []}
     },
     {
       "name": "no imported server profile",
       "native": false,
       "payload": {"countries": [], "can_configure": true, "mode": "direct", "status": "direct", "saved": true},
-      "view": {"selected": "", "countries": [], "editable": true, "confirm_direct": false, "notice": "Import a named server profile in AirVPN Settings to enable VPN routing.", "status": "", "retry": false, "poll": false}
+      "view": {"selected": "", "selectedLabel": "Direct", "countries": [], "editable": true, "confirm_direct": false, "notice": "Import a named server profile in AirVPN Settings to enable VPN routing.", "status": "", "retry": false, "poll": false, "exits": []}
     }
   ],
   "invalid_routes": [

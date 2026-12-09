@@ -2,27 +2,23 @@ import { For, Show, createEffect, createSignal, createUniqueId, on, onCleanup, o
 import { ChevronRight } from "./icons";
 import { connectionVersion, getRemoteNodes, listNodeAntigravityModels } from "./api";
 import { isManagedNode } from "./machines/nodes";
-import { getManagedSettings, managedError, putManagedSettings } from "./managedMachineModel";
-import { SettingsRow } from "./SettingsCard";
 
-/** "Available on Core, spark + managed machines". */
-export function availabilityLine(ready: string[], managed: boolean | null, checking: boolean): string {
-  const extra = managed ? " + managed machines" : "";
-  if (ready.length) return `Available on ${ready.join(", ")}${extra}`;
+export function availabilityLine(ready: string[], checking: boolean): string {
+  if (ready.length) return `Available on ${ready.join(", ")}`;
   if (checking) return "Checking machines…";
-  return managed ? "Available on managed machines" : "Not available on any machine";
+  return "Not available on any machine";
 }
 
 /** Short form for the header row; the full list is its tooltip. */
-export function availabilitySummary(ready: string[], managed: boolean | null, checking: boolean): string {
-  if (!ready.length) return availabilityLine(ready, managed, checking);
-  const extra = ready.length - 1 + (managed ? 1 : 0);
+export function availabilitySummary(ready: string[], checking: boolean): string {
+  if (!ready.length) return availabilityLine(ready, checking);
+  const extra = ready.length - 1;
   return `Available on ${ready[0]}${extra ? ` +${extra}` : ""}`;
 }
 
 type Machine = { id: string; label: string; phase: "loading" | "ready" | "error" };
 
-/** Native runs use this Google sign-in on every machine; checking one also hands it the login. */
+/** Show the Antigravity models Core advertises for each static destination. */
 export function AntigravityProvider() {
   const [machines, setMachines] = createSignal<Machine[]>([{ id: "core", label: "Core", phase: "loading" }]);
   const [models, setModels] = createSignal<[string, string][]>([]);
@@ -49,7 +45,6 @@ export function AntigravityProvider() {
     try {
       const result = await getRemoteNodes();
       if (disposed || request !== generation || version !== connectionVersion()) return;
-      // Managed machines come and go; the setting below covers them as a group.
       const nodes = (result.nodes ?? []).filter(node => !node.cordoned && node.status !== "offline" && !isManagedNode(node) && !node.quarantined_harnesses?.includes("antigravity"));
       setMachines(list => [...list, ...nodes.map(node => ({ id: node.id, label: node.display_name || node.id, phase: "loading" as const }))]);
       nodes.forEach(node => void check(request, version, node.id));
@@ -62,32 +57,14 @@ export function AntigravityProvider() {
     onCleanup(() => window.removeEventListener("orb:providers-refresh", reload));
   });
   onCleanup(() => { disposed = true; generation++; });
-  // null: the backend has no managed-machine settings (toggle hidden).
-  const [managed, setManaged] = createSignal<boolean | null>(null);
-  const [saving, setSaving] = createSignal(false);
-  const [settingError, setSettingError] = createSignal("");
-  createEffect(on(connectionVersion, () => { setManaged(null); void getManagedSettings().then(r => setManaged(r ? r.antigravity_on_managed : null)).catch(() => setManaged(null)); }));
-  const toggleManaged = async () => {
-    const next = !managed();
-    setSaving(true); setSettingError(""); setManaged(next);
-    try { const r = await putManagedSettings({ antigravity_on_managed: next }); setManaged(r?.antigravity_on_managed ?? next); }
-    catch (e) { setManaged(!next); setSettingError(managedError(e)); }
-    finally { setSaving(false); }
-  };
   const ready = () => machines().filter(m => m.phase === "ready");
   const failed = () => machines().filter(m => m.phase === "error");
   const checking = () => machines().some(m => m.phase === "loading");
   return <section class="p-native" aria-label="Antigravity execution">
-      <Show when={managed() !== null}>
-        <SettingsRow title="Managed machines" desc="Install Antigravity and share this sign-in on new managed VMs.">
-          <button class={`toggle ${managed() ? "on" : ""}`} role="switch" aria-checked={!!managed()} aria-label="Antigravity on managed machines" disabled={saving()} onClick={() => void toggleManaged()} />
-        </SettingsRow>
-      </Show>
-      <Show when={settingError()}><p class="s-row-desc managed-error" role="alert">{settingError()}</p></Show>
       <div class="p-native-footer">
         <span class="s-row-desc p-native-where" role="status" tabIndex={0}
-          title={`${availabilityLine(ready().map(m => m.label), managed(), checking())}. Native runs use this Google sign-in on every machine.`}>
-          {availabilitySummary(ready().map(m => m.label), managed(), checking())}
+          title={`${availabilityLine(ready().map(m => m.label), checking())}.`}>
+          {availabilitySummary(ready().map(m => m.label), checking())}
         </span>
         <Show when={checking() && ready().length}><span class="s-row-desc">Checking…</span></Show>
         <Show when={models().length}>

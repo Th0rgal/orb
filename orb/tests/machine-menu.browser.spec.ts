@@ -183,7 +183,7 @@ test("managed VMs: collapses agent-spawned VMs and starts cloud provider sizes o
         json: {
           enabled: true,
           nodes: [...nodes, userNode, ...agentNodes],
-          remote_launch: { typed: true, harnesses: ["claudecode", "codex"], proxy_url_configured: true, antigravity_on_managed: true },
+          remote_launch: { typed: true, harnesses: ["claudecode", "codex"], proxy_url_configured: true },
         },
       });
     }

@@ -408,7 +408,7 @@ nor a proxy environment variable supplies these two paths.
 
 **Owner steps.** Current Orb UI can configure the account route: open
 **Inference → the Antigravity account → Account connection**, choose
-**AirVPN · NL**, and check **Verified exit**. Keep **Allow alternative
+**NL**, and check **Verified exit**. Keep **Allow alternative
 routers** off for native-only use. Machines shows the registered node. Neither
 screen enrolls the owner/account/profile tuple. There is currently no supported
 Orb UI action or CLI command to complete trusted-owner enrollment.

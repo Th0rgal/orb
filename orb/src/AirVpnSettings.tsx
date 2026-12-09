@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal, onCleanup } from "solid-js";
 import * as apiMod from "./api";
+import { AccountVpnStatus } from "./AccountVpnStatus";
 import { AccountSettingReadError } from "./AccountSettingReadError";
 import { accountVpnRoute, accountVpnView, accountVpnWrite, type AccountVpnRoute } from "./accountVpn";
 import {
@@ -772,7 +773,7 @@ function AccountRouteSummaryRow(p: {
               return (
                 <>
                   <code>{p.account.provider_type}</code>
-                  <Show when={v().status}> · <span role="status">{v().status}</span></Show>
+                  <AccountVpnStatus view={v()} />
                   <Show when={!v().status && v().notice}> · {v().notice}</Show>
                   <Show when={error()}> · <span role="alert">{error()}</span></Show>
                 </>
@@ -809,7 +810,7 @@ function AccountRouteSummaryRow(p: {
               >
                 <option value="">Direct</option>
                 {v().countries.map((c) => (
-                  <option value={c}>AirVPN · {c}</option>
+                  <option value={c}>{c === v().selected ? v().selectedLabel : c}</option>
                 ))}
               </Select>
             </>

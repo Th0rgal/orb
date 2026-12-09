@@ -8,7 +8,7 @@ test.use({ browserName: process.env.ORB_TEST_BROWSER === 'webkit' ? 'webkit' : '
    const path=new URL(route.request().url()).pathname;
    const body=path==='/api/ai/providers' ? [{id:'xai',name:'xAI',provider_type:'xai',uses_oauth:true,status:{type:'connected'}},{id:'openai',name:'OpenAI',provider_type:'openai',uses_oauth:true,status:{type:'connected'}},{id:'agy',name:'Google Antigravity',provider_type:'antigravity',uses_oauth:true,status:{type:'connected'}}]
     :path.endsWith('/xai/usage')?entries.xai:path==='/api/ai/providers/usage'?{entries}:path.endsWith('/openai/usage')?entries.openai:path.endsWith('/agy/usage')?entries.agy
-    :path==='/api/managed-machines/settings'?{antigravity_on_managed:true}:path==='/api/providers/antigravity-models'?[['gemini','Gemini']]
+    :path==='/api/providers/antigravity-models'?[['gemini','Gemini']]
     :path==='/api/remote-nodes'?{nodes:[]}:path==='/api/projects'?{projects:[]}:[];
    return route.fulfill({json:body});
   });

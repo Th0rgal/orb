@@ -251,14 +251,12 @@ describe("multi-user RBAC, confinement, and sharing models", () => {
         default_size: "small",
         max_size: "large",
       },
-      settings: { antigravity_on_managed: true },
     };
     const emptyCatalog: ManagedCatalogState = {
       loaded: true,
       enabled: false,
       providers: [],
       budget: null,
-      settings: null,
     };
 
     expect(firstUsableAutoManagedTarget(usableCatalog)).toBe("auto-managed:boat:small");

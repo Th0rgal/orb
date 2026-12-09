@@ -380,13 +380,9 @@ export default function App() {
   const [agentVmsOpen, setAgentVmsOpen] = createSignal(false);
   const [pending24hPick, setPending24hPick] = createSignal<Pending24hLeasePrompt | null>(null);
   const [confirmed24hTarget, setConfirmed24hTarget] = createSignal<string | null>(null);
-  const [managedAntigravityAllowed, setManagedAntigravityAllowed] = createSignal(true);
   const warmManagedCatalog = (force = false) => {
     void import("./MachineCloudMenu");
-    void import("./managedMachineModel").then(async m => {
-      await m.refreshManagedCatalog(force);
-      setManagedAntigravityAllowed(m.managedCatalog().settings?.antigravity_on_managed !== false);
-    });
+    void import("./managedMachineModel").then(m => m.refreshManagedCatalog(force));
   };
   const chooseMachine = (id: string) => {
     const safeId = !isAdminUser() && (id === "core" || id === "dgx-spark-admin") ? "local" : id;
@@ -565,9 +561,6 @@ export default function App() {
     if (!isConnected() || machine === "core" || machine === "local") return { state: "unknown", note: "" };
     if (isAutoManagedTarget(machine)) {
       if (backend === "grok" || backend === "vibe") return { state: "unsupported", note: "not on Cloud VMs" };
-      if (backend === "antigravity" && !managedAntigravityAllowed()) {
-        return { state: "unsupported", note: "disabled on Cloud VMs" };
-      }
     }
     const rl = remoteLaunch();
     if (rl.state === "loading") return { state: "unknown", note: `checking ${nodeLabel(machine)}…` };

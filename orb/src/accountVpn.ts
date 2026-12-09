@@ -21,6 +21,8 @@ export interface AccountVpnRoute {
 export interface AccountVpnView {
   /** Saved country, or "" for Direct. */
   selected: string;
+  selectedLabel: string;
+  exits: string[];
   /** Selectable countries: the saved one first, then Core's imported profiles. */
   countries: string[];
   editable: boolean;
@@ -52,12 +54,15 @@ export function accountVpnView(route: AccountVpnRoute, nativeAccount: boolean): 
   const pending = blocked && route.reason === "vpn_awaiting_verification";
   return {
     selected,
+    exits: vpn && route.status === "verified" && Array.isArray(route.exits) ? route.exits : [],
+    selectedLabel: vpn && route.status === "verified" && route.server?.trim()
+      ? `${selected} · ${route.server.trim()}` : selected || "Direct",
     countries: Array.from(new Set([...(selected ? [selected] : []), ...offered])),
     editable,
     confirmDirect: nativeAccount && editable && route.mode === "direct" && route.saved !== true,
     notice: !editable ? route.configuration_message ?? "VPN routing is unavailable for this credential."
       : offered.length ? "" : "Import a named server profile in AirVPN Settings to enable VPN routing.",
-    status: vpn && route.status === "verified" ? `Verified exit · ${route.server ?? ""} · ${(route.exits ?? []).join(", ")}`
+    status: vpn && route.status === "verified" ? "Verified exit"
       : blocked ? route.message ?? "The VPN route is unavailable." : "",
     retry: blocked && !pending,
     poll: pending,
