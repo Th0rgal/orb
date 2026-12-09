@@ -294,6 +294,11 @@ def run : IO Unit := do
          (agGoalPrep.command.splitOn "sandboxed-mcp launch").length == 1 &&
          (agPrep.command.splitOn ".sandboxed-mcp.lock").length == 1 &&
          (agPrep.command.splitOn "https://orbcore.thomas.md/api/mcp/rpc").length > 1)
+      -- 9 Dec 2026, m2air: `agy` signed in from the laptop's keyring instead of the login the node
+      -- attached, so the owner's 429 parked the account Core chose. Node turns force the file login.
+      assertTrue "antigravity node turns read only the attached login file, never a desktop keyring"
+        (agPrep.envPairs.contains ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1") &&
+         agGoalPrep.envPairs.contains ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"))
 
       let fakeHome := s!"{root}/ag-home"
       IO.FS.createDirAll fakeHome

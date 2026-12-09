@@ -158,7 +158,7 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
         envOf s "HOME" == some home && envOf s "XDG_RUNTIME_DIR" == some s!"{home}/.orb-runtime" &&
         envOf s "DBUS_SESSION_BUS_ADDRESS" == some s!"unix:path={home}/.orb-runtime/no-session-bus" &&
         envOf s "XDG_CONFIG_HOME" == some s!"{home}/.config" && envOf s "HTTPS_PROXY" == some proxy &&
-        envOf s "ALL_PROXY" == some proxy &&
+        envOf s "ALL_PROXY" == some proxy && envOf s "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" == some "1" &&
         !s.env.any (fun (_, v) => (v.splitOn access).length > 1 || (v.splitOn refresh).length > 1) &&
         s.args.isEmpty && s.bin? == some agyBin && s.account? == some "b@example.com" &&
         s.accountId? == some "acct-b" && s.loginHome? == some home && s.model == some "gemini-4-carbon" &&

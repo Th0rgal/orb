@@ -140,7 +140,8 @@ turn ends with an authentication error, and the next turn gets a fresh token.
    - there is no desktop session bus (`DBUS_SESSION_BUS_ADDRESS` and
      `XDG_RUNTIME_DIR` point inside the home), because on a desktop `agy`
      reads a login from the keyring before the file and would otherwise use
-     the user's own account;
+     the user's own account. `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` also tells
+     it to read only the login file, as on fleet nodes;
    - it has its own `XDG_CONFIG_HOME`;
    - it gets the proxy environment above. Every request of `agy`, and of the
      commands it runs, goes through the account's exit. If the relay or the
