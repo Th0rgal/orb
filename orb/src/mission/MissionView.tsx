@@ -1,5 +1,5 @@
 import { missionAssignedNode, missionNode, nodeLabel } from "../machines/nodes";
-import { followProjectFolder, seedDelivered, seededPrompt } from "../localFolder";
+import { seedDelivered } from "../localFolder";
 import { canForceSlot, executionPhaseLabel, pendingTurnAllowed, isArchived, isFailedStatus, isLive, isReopenable, isRunning, isSettingsIdle, isWorking, remoteJobEnded } from "../missionStatus";
 import { errorText, log, swallow } from "../log";
 import { flushClientLink } from "../clientLink";
@@ -8,8 +8,8 @@ import { ConfirmDialog } from "../Dialog";
 import { Picker } from "../Picker";
 import { Popover } from "../Popover";
 import { RemoteQueue, type RemoteQueueHandle } from "../RemoteQueue";
-import { MissionCyber, getCyber, requireCyberSupport } from "../cyberAccess";
-import { EMPTY_GOAL_ERROR, GOAL_HARNESSES, REMOTE_GOAL_UNSUPPORTED, goalDraft, remoteGoalSupport } from "../goal";
+import { MissionCyber } from "../cyberAccess";
+import { GOAL_HARNESSES, REMOTE_GOAL_UNSUPPORTED, remoteGoalSupport } from "../goal";
 import { applyRemoteGoalEvent, remoteGoalPhase, remoteGoalStatusLabel, type RemoteGoalProjection } from "../remoteGoal";
 import {NextReminder} from "../AutomaticReminder";
 import { LazyCloudConversation, peekCloudAgentsModule } from "../cloudAgentsLoader";
@@ -25,7 +25,7 @@ const ChangeMachine = lazy(() => import("../ChangeMachine").then(module => ({ de
 const preloadMachineDestinations = (id: string) => { void import("../ChangeMachine").then(m => m.preloadMachineDestinations(id)); };
 import { adoptTransferredWorkspace } from "../machineTransfer";
 import { NativeInteraction } from "../NativeInteraction";
-import { imagePrompt, stageLocalImages, stageRemoteImages, type DraftImage } from "../imageAttachments";
+import { imagePrompt, stageRemoteImages, type DraftImage } from "../imageAttachments";
 import { ErrorToast } from "../toast";
 import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
 import { chipToAttachment, loadAttachItems, mentionedChips, type AttachChip } from "../attach";
@@ -72,7 +72,6 @@ import { isFleetNodeOnline } from "../machineLoad";
 import { pollWhileVisible } from "../poll";
 import { contextPct, contextWindow, estimateTokens, formatTokens } from "../missionContext";
 import {
-  bindWorkspace,
   localBinding,
   localLiveText,
   localActivities,
@@ -80,11 +79,8 @@ import {
   recordLocalFailure,
   localRunActive,
   reconcileLocalRun,
-  materializeMentions,
-  prepareProjectSkills,
   refreshLocalAgents,
   stopLocal,
-  writeLocalFiles,
   listMissionCheckpoints,
   restoreMissionCheckpoint,
   type CheckpointMeta,
@@ -1236,6 +1232,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       if (active?.id === id && !localBinding(id)) {
         const { reconnectLocalFork } = await import("../localFork");
         await reconnectLocalFork(active);
+        if (p.id === id && localBinding(id)) await reconcileLocalRun(id);
       }
     }).catch(console.error);
     let idleLocalSkips = 0;
@@ -1589,7 +1586,10 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     if (clientPlaced()) {
       const sendVersion=connectionVersion(),sendMission=targetMissionId;
       const active = mission();
-      if (!active || active.id !== sendMission) return false;
+      if (!active || active.id !== sendMission) {
+        setSendError("The conversation is still loading. Your draft is kept.");
+        return false;
+      }
       const { localBindingError } = await import("../localFork");
       const bindingError = await localBindingError(active);
       if (p.id !== sendMission || connectionVersion() !== sendVersion) return false;
@@ -1597,34 +1597,13 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
         setSendError(bindingError);
         return false;
       }
-      const project = mission()?.project;
-      if (!project) {
-        setSendError("This mission has no project, so its files cannot be copied. Your draft is kept.");
-        return false;
-      }
       try {
-        const next = await followProjectFolder(sendMission, project);
-        const binding = next?.binding;
-        if (!binding) throw new Error("This session runs on the computer that started it. Your draft is kept.");
-        if (binding.harness === "codex") {
-          const goal = goalDraft(text);
-          if (goal.kind === "empty") throw new Error(EMPTY_GOAL_ERROR);
-          const cyber = await getCyber(sendMission);
-          await requireCyberSupport({ model: mission()?.model_override ?? binding.model ?? "", mode: cyber.mode, remote: false, goal: goal.kind === "goal" });
-        }
-        const [plan, , imagePaths] = await Promise.all([
-          materializeMentions(project, text, chips).then(async plan => {
-            if (plan.files.length) await writeLocalFiles(binding.cwd, plan.files);
-            return plan;
-          }),
-          prepareProjectSkills(project, binding.cwd, binding.harness, binding.bin),
-          stageLocalImages(binding.cwd, images),
-        ]);
-        const sent = seededPrompt(imagePrompt(bindWorkspace(plan.prompt, binding.cwd), imagePaths, images), next?.seed);
+        const { prepareLocalFollowup } = await import("../localFollowup");
+        const { binding, sent, imagePaths, seed } = await prepareLocalFollowup(active, text, chips, images);
         if(connectionVersion()!==sendVersion||staleMission()||p.id!==sendMission)throw new Error("Conversation changed. Your draft is kept.");
         if (optEntry && !drafts.has(attemptId)) return true;
         await enqueueLocalMessage({id:sendMission,harness:binding.harness,bin:binding.bin,cwd:binding.cwd,prompt:sent,model:mission()?.model_override ?? binding.model,effort:normalizeEffort(mission()?.model_effort,binding.harness) ?? undefined,service_tier:binding.harness === "codex" ? missionSpeed(mission()??{}) : undefined,imagePaths},imagePrompt(text,imagePaths,images),{id:attemptId,replace,waiting:explicitId ? busy() : optEntry?.waiting??busy()});
-        if (next?.seed) seedDelivered(sendMission);
+        if (seed) seedDelivered(sendMission);
         drafts.remove(attemptId);
         if (chips === followAttach()) setFollowAttach([]);
         return true;

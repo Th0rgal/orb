@@ -1,6 +1,6 @@
 import { isHarness } from "./harnesses";
 import { CodexSpeedPicker, missionSpeed, requireSpeedSupport } from "./CodexSpeedPicker";
-import { localAgentForLaunch, localBinding } from "./localAgents";
+import { localBinding } from "./localAgents";
 import { runsOnThisDevice } from "./thisDevice";
 import { missionAssignedNode } from "./machines/nodes";
 import { shortModelLabel, type CodexServiceTier, type HarnessChoice, type Mission } from "./api";
@@ -136,10 +136,9 @@ export function ForkMission(p: {
           archiveState: "idle",
         });
         if (backend() === "codex") await requireSpeedSupport(model(), speed(), undefined, !!localBinding(p.mission.id));
-        const srcLocal = localBinding(p.mission.id);
-        if (srcLocal) {
-          const cli = await localAgentForLaunch(backend());
-          if (!cli?.installed || !cli.path) throw new Error(`${backend()} is not installed on this computer.`);
+        if (isLocalSource()) {
+          const { checkLocalForkHarness } = await import("./localFork");
+          await checkLocalForkHarness(p.mission, backend());
         }
         await stopSource(p.mission.id);
         payload = nextPayload;
