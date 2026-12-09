@@ -18,7 +18,7 @@
 import type { Mission, ProjectSummary } from "./api";
 import { mergeConfirmedTitle, parseMetadataUpdatedAt } from "./clientProjectionMerge";
 import type { PendingMove } from "./moves";
-import { isBtwMission, suppressShadowedOptimisticMissions, withHierarchy } from "./missionHierarchy";
+import { isBtwMission, normalizeMissionFolder, suppressShadowedOptimisticMissions, withHierarchy } from "./missionHierarchy";
 import { isArchivedMission } from "./missionStatus";
 import { forkSource, hasTypedSuperseded, missionParent } from "./missionTree";
 import { nativeInvoke } from "./native";
@@ -103,9 +103,11 @@ export function shouldAutoCollapseSidebar(narrowViewport: boolean, nativeChrome:
   return narrowViewport && !nativeChrome;
 }
 
+function wireTimestamp(value?: string | null): number {
+  return Math.max(0, Date.parse(value || "") || 0);
+}
+
 export function serializeNativeChromeMission(m: Mission): NativeChromeMissionWire {
-  const createdMs = Date.parse(m.created_at || "");
-  const updatedMs = Date.parse(m.updated_at || m.created_at || "");
   const forkOf = (forkSource(m) ?? "").trim();
   const hasProject = m.project !== undefined;
   const hasFolder = m.folder !== undefined;
@@ -122,8 +124,8 @@ export function serializeNativeChromeMission(m: Mission): NativeChromeMissionWir
     // Core archives by tagging `archived` (`POST /missions/:id/archive`), not only by status.
     acknowledged: isArchivedMission(m),
     superseded: hasTypedSuperseded(m),
-    created_at_ms: Number.isFinite(createdMs) && createdMs > 0 ? Math.floor(createdMs) : 0,
-    updated_at_ms: Number.isFinite(updatedMs) && updatedMs > 0 ? Math.floor(updatedMs) : 0,
+    created_at_ms: wireTimestamp(m.created_at),
+    updated_at_ms: wireTimestamp(m.updated_at || m.created_at),
   };
 }
 
@@ -293,13 +295,7 @@ export function parseNativeDestination(raw: string): { slug: string; folder: str
   const clean = (raw ?? "").trim().replace(/^(?:project:|proj:|folder:|pf:)/, "");
   const sep = clean.indexOf(":");
   const slug = (sep < 0 ? clean : clean.slice(0, sep)).trim();
-  const rawFolder = sep < 0 ? "" : clean.slice(sep + 1).trim();
-  const folder = rawFolder
-    .split("/")
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0 && s !== "." && s !== "..")
-    .join("/");
-  return { slug, folder };
+  return { slug, folder: normalizeMissionFolder(sep < 0 ? "" : clean.slice(sep + 1)) };
 }
 
 /** Expand a destination project and all of its ancestor folders in `orb-locald` so moved/pasted items stay visible. */

@@ -849,7 +849,7 @@ object OrbMissionTree {
         if (parent.isNullOrEmpty()) {
             knownParents.remove(id)
         } else {
-            knownParents.compute(id) { _, prior -> KnownParent(parent, prior?.revision ?: 0L, direct = true) }
+            knownParents.compute(id) { _, prior -> KnownParent(parent, (prior?.revision ?: 0L) + 1, direct = true) }
             placements.computeIfPresent(id) { _, cur ->
                 cur.copy(folder = "", optimisticFolder = cur.optimisticFolder?.let { "" })
             }
@@ -1014,7 +1014,7 @@ object OrbMissionTree {
         if (found == null) return knownParents[id]?.id
         val revision = (mission.raw["state_revision"] as? Number)?.toLong() ?: 0L
         return knownParents.compute(id) { _, prior ->
-            if (prior != null && (prior.revision > revision || prior.direct && direct == null)) prior
+            if (prior != null && (prior.direct && direct == null || prior.direct == (direct != null) && prior.revision > revision)) prior
             else KnownParent(found, revision, direct != null)
         }?.id
     }

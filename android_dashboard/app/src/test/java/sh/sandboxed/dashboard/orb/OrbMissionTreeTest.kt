@@ -96,7 +96,12 @@ class OrbMissionTreeTest {
         val row = mapOf("id" to id, "status" to "completed", "updated_at" to fixture["activity"])
         val before = OrbRow(row + OrbJSON.dict(fixture["before"])!!)
         val after = OrbRow(row + OrbJSON.dict(fixture["after"])!!)
+        OrbMissionTree.resetHierarchy()
+        OrbMissionTree.observe(OrbRow(row + OrbJSON.dict(fixture["partial"])!!))
         OrbMissionTree.observe(before)
+        assertEquals(before.str("parent_mission_id"), OrbMissionTree.parentId(m(id)))
+        OrbMissionTree.reparent(id, after.str("parent_mission_id"))
+        assertEquals(after.str("parent_mission_id"), OrbMissionTree.parentId(before))
         OrbMissionTree.observe(after)
         OrbMissionTree.observe(before)
         val parent = after.str("parent_mission_id")!!
