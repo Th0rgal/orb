@@ -503,7 +503,7 @@ if [[ "$CANARY_MODE" != skip ]]; then
   # The canary reads dev's environment from the unit's own EnvironmentFiles (fault key included).
   deployed="$(curl -fsS -m 3 http://127.0.0.1:3000/api/health | python3 -c 'import json,sys; print(json.load(sys.stdin)["build"])' || true)"
   if "$TREE/scripts/ops/orb-deploy-canary" --sha "$SHA" --deployed "$deployed" --no-restart --report; then
-    say "canaries passed"
+    say "canary gate cleared (individual outcomes recorded above)"
   elif [[ "$CANARY_MODE" == warn ]]; then
     say "canaries FAILED; ORB_DEPLOY_CANARY=warn, promoting anyway"
   else

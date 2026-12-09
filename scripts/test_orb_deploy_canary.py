@@ -12,6 +12,7 @@ import importlib.util
 import io
 import os
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -157,6 +158,27 @@ class RunPlan(unittest.TestCase):
                          (list(canary.DETERMINISTIC) + ["antigravity"], True))
         self.assertEqual(canary.promotion_plan("missing", "unknown"),
                          (list(canary.DETERMINISTIC) + ["antigravity"], True))
+
+    def test_complete_production_diff_includes_earlier_and_deleted_paths(self):
+        with tempfile.TemporaryDirectory() as repo, contextlib.chdir(repo):
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=t@example.org",
+                                                "-c", "commit.gpgsign=false", *args], text=True).strip()
+            git("init", "--quiet")
+            path = Path("lean/OrbCore/OrbCore/Control.lean")
+            path.parent.mkdir(parents=True)
+            path.write_text("Antigravity")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            path.unlink()
+            git("commit", "-qam", "remove shared Antigravity code")
+            Path("docs").mkdir()
+            Path("docs/note.md").write_text("doc")
+            git("add", ".")
+            git("commit", "-qm", "docs")
+            self.assertEqual(canary.promotion_plan(base, git("rev-parse", "HEAD")),
+                             (list(canary.DETERMINISTIC) + ["antigravity"], True))
 
     def test_live_quota_is_unverified_and_other_failures_block(self):
         def run(outcome, retry=(201, {"id": "m"}, {}), harness="antigravity"):

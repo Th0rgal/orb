@@ -3,20 +3,8 @@
 
 `orb-deploy` runs this after dev is healthy on the new build and promotes prod
 only when it exits 0. Deterministic model calls go to Core's own fault-injection
-upstream (`/__fault/v1`, `docs/specs/fault-upstream.md`), so the canary costs
-nothing and can make providers fail on purpose. Spec: docs/operations/deploy-canaries.md.
-
-Checks, in order:
-  1. restart dev Core, and launch the first mission the moment /api/health answers
-  2. one mission per harness x placement on the fault provider: each must reach a
-     real first turn (an assistant message with the fault upstream's text)
-  3. a Pi turn whose first call gets 503 must recover and answer
-  4. proxy probes: a cut stream carries [orb:stream_incomplete], a late 429 is a 429,
-     a stalled first byte still answers
-  5. a Mythos request with no marked account is 403 no_cyber_access_account
-  6. no ghost missions: a retried create coalesces, and the only canary missions
-     are the ones the canary created
-Canary missions are deleted when everything passed and kept for debugging otherwise.
+upstream (`/__fault/v1`). Antigravity uses a live Google account. See
+docs/operations/deploy-canaries.md for the change selection and outcome policy.
 
 Usage:
   orb-deploy-canary [--sha SHA --deployed SHA | --nightly] [--no-restart] [--keep] [--report] [--plan]
@@ -29,7 +17,7 @@ Environment:
   ORB_CANARY_MISSIONS_DB     dev missions DB (default: resolved as Core does, from WORKING_DIR
                              and SANDBOXED_SINGLE_TENANT_USER_ID)
   ORB_CANARY_NODE            remote node for the remote placement (default: the online node
-                             with the most free slots that dev knows; "none" skips it)
+                             on Core's node release, then a node reporting a build, then available slots)
   ORB_CANARY_HARNESSES       comma list (default claudecode,codex,opencode,pi,antigravity)
   ORB_CANARY_TURN_TIMEOUT    seconds for a first turn (default 240)
 """
@@ -468,7 +456,7 @@ def main(argv):
     res = Result()
     TOKEN = admin_token()
     created = []
-    if "--no-restart" not in argv:
+    if "--no-restart" not in argv and "--nightly" not in argv:
         subprocess.run(["systemctl", "restart", UNIT], check=True)
     health = wait_health()
     if not health:
