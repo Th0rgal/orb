@@ -149,7 +149,7 @@ class RunPlan(unittest.TestCase):
             self.assertTrue(name.isalnum() and name.islower(), name)
 
     def test_impact_accumulates_and_unknown_paths_escalate(self):
-        for paths in ([], ["orb/src/view.ts", "docs/api.md"]):
+        for paths in ([], ["orb/src/view.ts", str(Path("docs") / "note.md")]):
             self.assertEqual(canary.impact(paths), (["codex"], False))
         self.assertEqual(canary.impact(["pi/orb-extension/index.ts"]), (["codex", "pi"], False))
         self.assertEqual(canary.impact(["lean/OrbCore/OrbCore/antigravity_workspace_turn.py"]),
@@ -174,7 +174,7 @@ class RunPlan(unittest.TestCase):
             path.unlink()
             git("commit", "-qam", "remove shared Antigravity code")
             Path("docs").mkdir()
-            Path("docs/note.md").write_text("doc")
+            (Path("docs") / "note.md").write_text("doc")
             git("add", ".")
             git("commit", "-qm", "docs")
             self.assertEqual(canary.promotion_plan(base, git("rev-parse", "HEAD")),
