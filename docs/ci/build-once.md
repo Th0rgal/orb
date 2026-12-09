@@ -75,8 +75,7 @@ turbo-lean --json cache pull --url https://cas.lean.ci --repo Th0rgal/orb \
 ```
 
 A successful master Test job exports the portable records reachable from `Orb`,
-`LeanMesh`, `OrbNetLeaf`, and `OrbClient` (including its self-test) with the
-verifier that built them. The producer
+`LeanMesh`, and `OrbNetLeaf` with the verifier that built them. The producer
 checks that the package cones belong to the same checkout and toolchain. Other
 executables retain their existing cache paths.
 A separate job publishes those records with GitHub OIDC and checks a fresh
