@@ -693,7 +693,8 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
       (b, m)
     let (boundActive?, matchedActive?) := resolveIn typed
     let (boundAuth?, matchedAuth?) :=
-      if matchedActive?.isSome || (p.enabled && !includeDisabledForAll) then (boundActive?, matchedActive?)
+      -- Operations that include disabled logins must prefer their strict binding to a display fallback.
+      if boundActive?.isSome || (!includeDisabledForAll && (p.enabled || matchedActive?.isSome)) then (boundActive?, matchedActive?)
       else resolveIn allTyped
 
     let metaInfo := lookupProviderMeta p.providerType
@@ -801,7 +802,7 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
         (b, m)
       let (boundActive?, matchedActive?) := resolveLeg typed
       let (boundAuth?, matchedAuth?) :=
-        if matchedActive?.isSome || (en && !includeDisabledForAll) then (boundActive?, matchedActive?)
+        if boundActive?.isSome || (!includeDisabledForAll && (en || matchedActive?.isSome)) then (boundActive?, matchedActive?)
         else resolveLeg allTyped
       let hasApi := !aKey.isEmpty && aKey != "cli-proxy-managed"
       let hasOa := matchedAuth?.isSome || !accTok.isEmpty || (pType.toLower == "muse-code" && !refFile.isEmpty && !refFile.endsWith ".json")

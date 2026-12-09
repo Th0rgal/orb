@@ -890,6 +890,7 @@ private def r26SidecarToggleAndOrphanContract
   let orphanPath := s!"{root}/auth-empty/xai-orphan.json"
   let agRowId := "10000000-0000-4000-8000-000000000099"
   let agAuthPath := s!"{root}/auth-empty/antigravity-disabled-row.json"
+  let agSiblingPath := s!"{root}/auth-empty/antigravity-active-sibling.json"
   let supersededPath := s!"{root}/auth-empty/claude-superseded.json"
   let agLegacy := JVal.obj #[
     ("id", .str agRowId), ("provider_type", .str "antigravity"), ("name", .str "Antigravity disabled fixture"),
@@ -970,10 +971,15 @@ private def r26SidecarToggleAndOrphanContract
       return resp.status
     if (← deleteStatus orphanId) != 502 then
       failures := failures.push "A failed sidecar deletion must be reported"
+    -- A same-email active file is eligible for display fallback. The explicit disabled
+    -- filename still identifies the only credential this row can delete.
+    IO.FS.writeFile agSiblingPath
+      "{\"type\":\"antigravity\",\"email\":\"ag-disabled@fixture.invalid\",\"disabled\":false}"
     if (← deleteStatus agRowId) != 200 then
       failures := failures.push "Deleting a disabled credential must delete its sidecar file"
     let after := (← getJson app jwt "/api/ai/providers" now).asArr?.getD #[]
-    if after.any (fun row => row.fieldStr? "account_email" == some "ag-disabled@fixture.invalid") ||
+    if (← (System.FilePath.mk agAuthPath).pathExists) || !(← (System.FilePath.mk agSiblingPath).pathExists) ||
+       after.any (fun row => row.fieldStr? "id" == some agRowId) ||
        !after.any (fun row => row.fieldStr? "id" == some orphanId) then
       failures := failures.push "Refresh after delete must preserve siblings and never resurrect the deleted login"
     failOrphanDelete.set false
@@ -985,7 +991,7 @@ private def r26SidecarToggleAndOrphanContract
     discard <| deleteAIProvider app.store oauthOnly
     discard <| deleteAIProvider app.store agRowId
     IO.FS.writeFile s!"{root}/.sandboxed-sh/ai_providers.json" origProvidersRaw
-    for p in #[orphanPath, agAuthPath, supersededPath] do
+    for p in #[orphanPath, agAuthPath, agSiblingPath, supersededPath] do
       discard <| (IO.FS.removeFile p).toBaseIO
     stop.set true
     discard <| IO.wait server
