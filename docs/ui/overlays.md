@@ -40,6 +40,11 @@ shortcut hints keep their local presentation; they cannot contain commands or
 open child surfaces. Native `title` hints remain native. New interactive content
 must use the primitives above.
 
+The Bitwarden secret editor keeps one destination project for its picker, description,
+and save request. When project discovery finishes after the dialog opens, it initializes
+the destination from the selected project, configured default, or first available project.
+A refresh preserves an explicit choice. Saving requires an available destination.
+
 ## Visual contract
 
 Dark surface `#191919`, border `#333333`, one pixel. Light surfaces use the

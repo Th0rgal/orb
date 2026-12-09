@@ -322,7 +322,7 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
         self.assertIn('SHELL ["/bin/bash", "-o", "pipefail", "-c"]', source_stage)
         self.assertIn('lean/turbo-lean-revision', source_stage)
         self.assertIn('https://github.com/Th0rgal/turbo-lean.git', source_stage)
-        self.assertIn('https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown-linux-gnu/rustup-init', source_stage)
+        self.assertIn('https://static.rust-lang.org/rustup/archive/1.28.2/${RUSTUP_TARGET}/rustup-init', source_stage)
         self.assertIn('20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c', source_stage)
         self.assertIn('--default-toolchain 1.93.0', source_stage)
         self.assertIn('cargo build --release --locked', source_stage)

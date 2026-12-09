@@ -115,7 +115,7 @@ The multi-stage build produces a single image with everything pre-installed:
 - **Grok CLI** — installed via npm when available
 - **Bun** and **Node.js 20**
 - **systemd-container + debootstrap** — for container workspace isolation
-- **Desktop automation** — Sway (Wayland), grim, wtype, wlrctl, wf-recorder, Chromium, ImageMagick, Tesseract OCR
+- **Desktop automation** — Sway (Wayland), grim, wtype, wlrctl (amd64 only), wf-recorder, Chromium, ImageMagick, Tesseract OCR
 - **Utilities** — git, curl, jq, SSH client, gnupg
 
 ## Production deployment
