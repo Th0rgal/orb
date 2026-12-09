@@ -65,19 +65,23 @@ only architecture-independent artifacts, so it serves agent-core (x86_64) and
 spark (aarch64) alike; native objects are still compiled locally. Run it before
 a local build on a new checkout. Whether it saves time is not yet measured.
 The Test job also reads from Orb's public module cache at `https://cas.lean.ci`.
-Use the cache-client revision pinned in `.github/workflows/ci.yml`, the OrbCore package,
+Use the cache-client revision pinned in `.github/workflows/ci.yml`, the `lean/` Orb kernel package,
 and the `master` index when pulling it locally. The compiler stays pinned separately
 in `lean/turbo-lean-revision` for the Nix toolchain that bundles LeanNative.
 
 ```bash
 turbo-lean --json cache pull --url https://cas.lean.ci --repo Th0rgal/orb \
-  --branch master --project-dir lean/OrbCore
+  --branch master --project-dir lean
 ```
 
-A successful master Test job exports the portable records reachable from its OrbCore targets.
+A successful master Test job exports the portable records reachable from `Orb`,
+`LeanMesh`, and `OrbNetLeaf` with the verifier that built them. The producer
+checks that the package cones belong to the same checkout and toolchain. Other
+executables retain their existing cache paths.
 A separate job publishes those records with GitHub OIDC and checks a fresh
-download against the tested tree. Pull requests read with the untrusted cache
-domain. The cold-project benchmark skips this cache. Native objects and
+download against the tested tree. Pull requests can read the master namespace
+without credentials. Each PR imports into its own temporary module store in
+the same local trust domain used by the Orb build. The cold-project benchmark skips this cache. Native objects and
 deployable binaries still follow their existing paths.
 
 ## When to build locally
