@@ -98,6 +98,45 @@ index and every PR pull got a 404 until #2527 switched the export to the
 `TURBO_LEAN_HOME`, so the consumer table's `Cached (CAS)` column counts
 exactly what cas.lean.ci served.
 
+### Consumer build against the first published index (9 Dec, 21:13 UTC)
+
+Master `6caeb85d8` published the first index at 20:46 UTC: 35 modules, 105
+blobs, 43.6 MB uploaded, with a fresh read-back. The Test job of PR #2548
+(run 48405874956, `boost-jit`, empty `TURBO_LEAN_HOME`) then pulled 35
+modules and 105 blobs (155 MiB unpacked) in 4.2 s:
+
+| Package | Binaries | Engine | Actions | From cas.lean.ci | Local `.lake` | Rebuilt |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| lean | — | turbo-lean | 29 | **29** | 0 | 0 |
+| LeanMesh | — | turbo-lean | 2 | **2** | 0 | 0 |
+| OrbNetLeaf | — | turbo-lean | 11 | 5 | 0 | 6 |
+| OrbBin | 9 companion binaries | Lake fallback | 202 | 0 | 178 | 24 |
+| OrbNode | `sandboxed-node` | Lake fallback | 195 | 0 | 193 | 2 |
+| OrbCore | `orb-core` | Lake fallback | 697 | 0 | 693 | 4 |
+| OrbLocald | `orb-locald` | Lake fallback | 192 | 0 | 190 | 2 |
+| OrbClient | — | turbo-lean | 4 | **4** | 0 | 0 |
+
+cas.lean.ci served everything it holds: the `Orb`, `LeanMesh` and
+`OrbClient` cones, 35 of 35 modules, and 5 OrbNetLeaf modules through them.
+It serves none of the compile work behind the shipped binaries, because
+those packages still fall back to Lake (lever 1). The build took 172 s
+because the restored `.lake` trees replayed 1,254 Lake jobs.
+
+### Cache entries do not survive a change of lean.ci image
+
+lean.ci currently runs two images: one with the workspace at
+`/home/user/actions-runner/_work` and `HOME=/home/user`, and one at
+`/opt/actions-runner/_work` with `HOME=/home/runner`. `actions/cache` stores
+`~/.cache/...` as a path relative to the workspace. An entry saved on one
+image fails to unpack on the other ("Cannot mkdir:
+../../../../.cache/turbo-lean"), and actions/cache reports it as not found.
+The `.lake` trees inside the workspace still unpack, but the turbo-lean
+binary, the ccache directory and the turbo-lean CAS do not. That is why PR
+jobs rebuilt turbo-lean (160–210 s) and missed ccache after the new image
+appeared on 9 Dec. Pin one layout per label in lean.ci, or keep these
+caches under the workspace (`$GITHUB_WORKSPACE/.cache`) so their paths stay
+relative to it.
+
 Levers, in order:
 
 1. Build every OrbNetLeaf module OrbBin imports in the OrbNetLeaf turbo-lean
