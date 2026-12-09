@@ -634,6 +634,10 @@ no prompt, no run and no record of the outcome).
   and `terminal_reason` from the settled lease. `null` means the mission never
   dispatched a raw remote job. The row's `workspace`/`backend` still describe
   the local harness a resume would run, not the remote placement.
+- List, detail, and conversation-open reads resolve the same job from the current
+  run generation. A queued receipt exposes its node until the node reports a new
+  state. A later local generation clears the remote job even while an earlier
+  receipt is retained.
 - **Watchdog.** An Active mission with no runner is left alone while its
   accepted `mission` ledger handle (or a lease owned by the same job) was
   observed within `REMOTE_JOB_UNOBSERVED_SECS` (300 s). Past that window the
