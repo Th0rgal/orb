@@ -860,7 +860,12 @@ private def r26SidecarToggleAndOrphanContract
       "{\"name\":\"claude-secret-file.json\",\"provider\":\"claude\",\"email\":\"owner-secret@fixture.invalid\",\"disabled\":false,\"status\":\"ok\",\"cooldowns\":[]}," ++
       "{\"name\":\"xai-orphan.json\",\"provider\":\"xai\",\"email\":\"orphan@fixture.invalid\",\"disabled\":true,\"status\":\"disabled\",\"cooldowns\":[]}" ++
     "]}")
+  let failOrphanDelete ← IO.mkRef true
   let handler : String → String → IO (Nat × String) := fun reqLine reqBody => do
+    if reqLine.startsWith "DELETE /v0/management/auth-files?name=xai-orphan.json " then
+      if ← failOrphanDelete.get then return (503, "{}")
+      IO.FS.removeFile s!"{root}/auth-empty/xai-orphan.json"
+      return (200, "{}")
     if reqLine.startsWith "DELETE /v0/management/auth-files?name=antigravity-disabled-row.json " then
       IO.FS.removeFile s!"{root}/auth-empty/antigravity-disabled-row.json"
       return (200, "{}")
@@ -971,6 +976,11 @@ private def r26SidecarToggleAndOrphanContract
     if after.any (fun row => row.fieldStr? "account_email" == some "ag-disabled@fixture.invalid") ||
        !after.any (fun row => row.fieldStr? "id" == some orphanId) then
       failures := failures.push "Refresh after delete must preserve siblings and never resurrect the deleted login"
+    failOrphanDelete.set false
+    let retryCode ← deleteStatus orphanId
+    let refreshed := (← getJson app jwt "/api/ai/providers" now).asArr?.getD #[]
+    if retryCode != 200 || refreshed.any (fun row => row.fieldStr? "id" == some orphanId) then
+      failures := failures.push "Retrying deletion of a disabled orphan must remove it from the next list"
   finally
     discard <| deleteAIProvider app.store oauthOnly
     discard <| deleteAIProvider app.store agRowId
