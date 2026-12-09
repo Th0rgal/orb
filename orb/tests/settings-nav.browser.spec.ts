@@ -163,3 +163,26 @@ test("opening and leaving Settings preserves loaded sidebar projects and expande
   expect(projectsCalls).toBe(projectsCallsBeforeSettings);
   expect(projectMissionsCalls).toBe(missionsCallsBeforeSettings);
 });
+
+test("the vault submits the project chosen in the New Secret dialog", async ({ page }) => {
+  await setup(page);
+  await page.route("**/api/bitwarden/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    const json = path.endsWith("/status") ? { configured: true, bws_installed: true }
+      : path.endsWith("/projects") ? { projects: [{ id: "p1", name: "First" }, { id: "p2", name: "Second" }] }
+      : route.request().method() === "POST" ? { key: "TEST_KEY" }
+      : { secrets: [] };
+    return route.fulfill({ json });
+  });
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("orb:open-page", { detail: "bitwarden-settings" })));
+  await page.getByRole("button", { name: "New secret" }).click();
+  const dialog = page.getByRole("dialog", { name: "New Secret" });
+  await dialog.getByLabel("Name (Key)").fill("TEST_KEY");
+  await dialog.getByRole("combobox", { name: "Bitwarden Project" }).click();
+  await page.getByRole("listbox").getByRole("option", { name: "Second" }).click();
+  await expect(dialog).toContainText('Create a secret in Bitwarden project "Second".');
+  const sent = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/api/bitwarden/projects/p2/secrets"));
+  await dialog.getByRole("button", { name: "Create Secret" }).click();
+  expect((await sent).postDataJSON().key).toBe("TEST_KEY");
+  await expect(dialog).toHaveCount(0);
+});
