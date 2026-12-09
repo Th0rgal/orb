@@ -48,6 +48,7 @@ structure ProviderTarget where
   modelMaxConcurrency?  : Option UInt32 := none
   /-- Maximum input context accepted by this target, used before cross-target recovery. -/
   contextLimit            : UInt32 := 128000
+  outputLimit             : UInt32 := 32000
   /-- Longest wait for this target's response head. When it passes the attempt ends as
       `upstream_idle_timeout` and the chain moves to its next target. Unset keeps the proxy
       defaults (`StreamLimits`). -/

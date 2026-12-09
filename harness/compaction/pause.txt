@@ -1,0 +1,1 @@
+Orb context limit: the context still exceeds the model limit after rebuilding from the last summary. The turn was paused. Reduce the retained input or choose a model with a larger context window.

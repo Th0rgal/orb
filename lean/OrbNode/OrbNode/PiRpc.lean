@@ -203,6 +203,9 @@ def runPiRpcTurn
   let mut failed := false
   let mut finished := false
   let mut promptSent := false
+  let mut pendingEnd? : Option (String × JVal) := none
+  let mut canProbeCompaction := false
+  let mut legacySettlement := false
   let mut buf := ByteArray.empty
   let reportError := fun (msg : String) =>
     onLine (renderCompact (.obj #[
@@ -253,7 +256,28 @@ def runPiRpcTurn
       if clean.isEmpty then continue
       if piRpcIsFenced sess then
         continue
-      let .ok jv := OrbBin.Json.parse clean | continue
+      let .ok event := OrbBin.Json.parse clean | continue
+      -- Both supported Pi versions compact after agent_end. 1.7 emits agent_settled;
+      -- 0.73 reports isCompacting through get_state and finishes with compaction_end.
+      let kind := (event.fieldStr? "type").getD ""
+      if kind == "agent_start" then
+        pendingEnd? := none
+        legacySettlement := false
+      if kind == "agent_end" then
+        let retry := event.fieldBool? "willRetry"
+        if retry == some false || (retry.isNone && canProbeCompaction) then
+          pendingEnd? := some (clean, event)
+          legacySettlement := retry.isNone
+          if legacySettlement then send (encodePiGetState "orb-compact-state")
+          continue
+      let probe := kind == "response" && event.fieldStr? "id" == some "orb-compact-state"
+      if probe && (!legacySettlement || (event.fieldOrNull "data").fieldBool? "isCompacting" == some true) then continue
+      if kind == "compaction_end" && legacySettlement && event.fieldBool? "willRetry" == some true then
+        pendingEnd? := none
+        legacySettlement := false
+        continue
+      let settles := kind == "agent_settled" || probe || (kind == "compaction_end" && legacySettlement)
+      let (clean, jv) := (if settles then pendingEnd? else none).getD (clean, event)
       let evTy := (jv.fieldStr? "type").getD ""
       if evTy == "response" then
         let rid := (jv.fieldStr? "id").getD ""
@@ -264,6 +288,7 @@ def runPiRpcTurn
           pure ()
         else if rid == "orb-state" && ok then
           let data := jv.fieldOrNull "data"
+          canProbeCompaction := (data.fieldBool? "isCompacting").isSome
           let sid := (data.fieldStr? "sessionId").getD ""
           let sfile := (data.fieldStr? "sessionFile").getD ""
           let mdlObj := data.fieldOrNull "model"
@@ -338,6 +363,12 @@ def runPiRpcTurn
           -- A large agent_end can span log pages. Keep the output-limit evidence
           -- available as a compact driver error too.
           if msg == OrbBin.ClaudeControl.piOutputLimitError then reportError msg
+        finished := true
+      else if evTy == "extension_ui_request" && jv.fieldStr? "method" == some "notify" &&
+          jv.fieldStr? "notifyType" == some "error" &&
+          ((jv.fieldStr? "message").getD "").startsWith "Orb context limit: " then
+        reportError ((jv.fieldStr? "message").getD "Context limit reached")
+        failed := true
         finished := true
       else if evTy == "extension_error" then
         onLine clean

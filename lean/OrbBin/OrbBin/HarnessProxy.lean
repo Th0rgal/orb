@@ -7,6 +7,7 @@
   `docs/CREDENTIAL_OWNERSHIP.md` ("Local missions on Core accounts").
 -/
 import OrbBin.Json
+import OrbBin.PosixExt
 
 namespace OrbBin.HarnessProxy
 
@@ -35,11 +36,69 @@ def routerHarnesses : Array String := #["opencode", "pi", "claudecode", "codex",
 
 def isRouterHarness (harness : String) : Bool := routerHarnesses.contains harness
 
+/-- Native hooks and their shared policy, staged from the exact binary that launches the turn. -/
+def compactionPluginFiles (harness : String) : Array (String × String) :=
+  let pause := ("pause.txt", include_str "../../../harness/compaction/pause.txt")
+  let shared := ("guard.mjs", include_str "../../../harness/compaction/guard.mjs")
+  if harness == "pi" then
+    #[shared, pause, ("index.js", include_str "../../../harness/compaction/pi.mjs"),
+      ("package.json", "{\"type\":\"module\"}")]
+  else
+    #[shared, pause, ("index.mjs", include_str "../../../harness/compaction/index.mjs"),
+      ("package.json", include_str "../../../harness/compaction/package.json"),
+      ("opencode-v1.mjs", include_str "../../../harness/compaction/opencode-v1.mjs"),
+      ("opencode-v2.mjs", include_str "../../../harness/compaction/opencode-v2.mjs")]
+
+private def stageCompactionPlugin (harness dir : String) : IO (Except String Unit) := do
+  for (name, source) in compactionPluginFiles harness do
+    if let .error e ← OrbBin.PosixExt.writeAtomicPrivate0600 ((System.FilePath.mk dir) / name) source.toUTF8 then
+      return .error e
+  return .ok ()
+
+
+/-- The combined window and maximum completion accepted on one route. -/
+structure ModelLimits where
+  context : Nat
+  output : Nat
+  deriving Repr, BEq, Inhabited
+
+def ModelLimits.intersect (a b : ModelLimits) : ModelLimits :=
+  ⟨min a.context b.context, min a.output b.output⟩
+
+/-- Defaults for native protocol IDs. Custom account names are operator-editable, so their
+    endpoint-specific fallbacks are resolved on Core and travel in the launch grant. -/
+def defaultModelLimits (key : String) : ModelLimits :=
+  match key with
+  -- Direct catalog IDs, verified against https://platform.claude.com/docs/en/models/overview.
+  | "anthropic/claude-opus-5-5" | "anthropic/claude-opus-5" | "anthropic/claude-fable-5-2"
+  | "anthropic/claude-mythos-5-2" | "anthropic/claude-sonnet-5-5" | "anthropic/claude-sonnet-4-6" =>
+    ⟨1000000, 128000⟩
+  | _ => if key.startsWith "openai/gpt-" || key.startsWith "gpt-" then ⟨272000, 32000⟩
+         else ⟨200000, 32000⟩
+
+abbrev ModelPolicies := Array (String × ModelLimits)
+
+def limitsFor (policies : ModelPolicies) (key : String) : ModelLimits :=
+  ((policies.find? (fun p => p.1 == key)).map Prod.snd).getD (defaultModelLimits key)
+
+/-- Wire projection for the authenticated local launch grant. Only model IDs and limits leave Core. -/
+def modelPoliciesJson (policies : ModelPolicies) : JVal :=
+  .obj (policies.map fun (key, p) =>
+    (key, .obj #[("context", .nat p.context), ("output", .nat p.output)]))
+
+def readModelPolicies : JVal → ModelPolicies
+  | .obj rows => rows.filterMap fun (key, row) => do
+      let ctx ← row.fieldNat? "context"
+      let out ← row.fieldNat? "output"
+      guard (0 < out && out ≤ ctx && ctx ≤ 1000000000)
+      return (key, ⟨ctx, out⟩)
+  | _ => #[]
+
 /-- OpenCode configuration that routes every request through Core (`OPENCODE_CONFIG_CONTENT`).
     The key is read from `SANDBOXED_PROXY_API_KEY`, never written into the JSON. -/
-def openCodeProxyConfigJson (modelKey proxyBaseUrl : String) (mcpRpcUrl? : Option String := none) : String :=
-  let low := modelKey.toLower
-  let ctxLimit : Nat := if (low.splitOn "gpt-").length > 1 then 272000 else 200000
+def openCodeProxyConfigJson (modelKey proxyBaseUrl : String) (mcpRpcUrl? : Option String := none)
+    (policies : ModelPolicies := #[]) : String :=
+  let limits := limitsFor policies modelKey
   let modelEntry := JVal.obj #[
     ("name", .str modelKey),
     ("attachment", .bool true),
@@ -48,12 +107,13 @@ def openCodeProxyConfigJson (modelKey proxyBaseUrl : String) (mcpRpcUrl? : Optio
       ("output", .arr #[.str "text"])
     ]),
     ("limit", .obj #[
-      ("context", .nat ctxLimit),
-      ("output", .nat 32000)
+      ("context", .nat limits.context),
+      ("output", .nat limits.output)
     ])
   ]
   let baseFields : Array (String × JVal) := #[
     ("$schema", .str "https://opencode.ai/config.json"),
+    ("plugin", .arr #[.str "{env:ORB_COMPACTION_PLUGIN}"]),
     ("permission", .obj #[
       ("*", .str "allow"),
       ("external_directory", .obj #[("*", .str "allow")]),
@@ -138,7 +198,8 @@ def piProxyApiKeyRef : String := "!printenv SANDBOXED_PROXY_API_KEY"
     One implementation for node turns (`RemoteDispatch`), Core-host turns and `orb-locald`.
     `apiKey` is `piProxyApiKeyRef`, which Pi resolves from its environment, so no literal
     secret is ever written to `models.json` or passed via `argv`. -/
-def piModelsJson (proxyBaseUrl : String) (extraModels : Array (String × String) := #[]) : String := Id.run do
+def piModelsJson (proxyBaseUrl : String) (extraModels : Array (String × String) := #[])
+    (policies : ModelPolicies := #[]) : String := Id.run do
   let mut seen : Array String := #[]
   let mut entries : Array JVal := #[]
   let allPairs := defaultPiCatalogEntries ++ extraModels
@@ -146,19 +207,15 @@ def piModelsJson (proxyBaseUrl : String) (extraModels : Array (String × String)
     let cleanId := rawId.trimAscii.toString
     if !cleanId.isEmpty && !seen.contains cleanId then
       seen := seen.push cleanId
-      let low := cleanId.toLower
-      let ctxWindow : Nat :=
-        if (low.splitOn "claude-").length > 1 then 1000000
-        else if (low.splitOn "gpt-").length > 1 then 272000
-        else 200000
+      let limits := limitsFor policies cleanId
       let lbl := if rawLabel.trimAscii.toString.isEmpty then cleanId else rawLabel.trimAscii.toString
       entries := entries.push (.obj #[
         ("id", .str cleanId),
         ("name", .str lbl),
         ("reasoning", .bool true),
         ("input", .arr #[.str "text", .str "image"]),
-        ("contextWindow", .nat ctxWindow),
-        ("maxTokens", .nat 32000),
+        ("contextWindow", .nat limits.context),
+        ("maxTokens", .nat limits.output),
         ("cost", .obj #[("input", .nat 0), ("output", .nat 0), ("cacheRead", .nat 0), ("cacheWrite", .nat 0)])
       ])
   return renderCompact (.obj #[
@@ -173,23 +230,34 @@ def piModelsJson (proxyBaseUrl : String) (extraModels : Array (String × String)
     ])
   ])
 
+def openCodeModelKey (rawModel : String) : String :=
+  let raw := rawModel.trimAscii.toString
+  let stripped :=
+    if raw.startsWith "builtin/" then (raw.drop 8).toString
+    else if raw.startsWith "sandboxed-sh/" then (raw.drop 13).toString
+    else raw
+  if stripped.isEmpty then "smart" else stripped
+
+def policyKeys (harness model : String) (piCatalog : Array (String × String)) : Array String :=
+  if harness == "pi" then
+    #[normalizePiModelKey model] ++ (defaultPiCatalogEntries ++ piCatalog).map Prod.fst
+  else if harness == "opencode" then #[openCodeModelKey model]
+  else #[]
+
 /-- Environment, arguments and model for `harness` to use Core's router at `proxyBase`
     (an origin such as `https://core.example` or `http://127.0.0.1:3000`, no `/v1`)
     with a mission proxy token. Harnesses outside `routerHarnesses` are left unchanged. -/
-def harnessProxySetup (harness rawModel proxyBase proxyToken : String) : HarnessProxySetup :=
+def harnessProxySetup (harness rawModel proxyBase proxyToken : String)
+    (policies : ModelPolicies := #[]) : HarnessProxySetup :=
   let raw := rawModel.trimAscii.toString
   if harness == "pi" then
     let key := normalizePiModelKey raw
     { env := #[("SANDBOXED_PROXY_API_KEY", proxyToken), ("PI_OFFLINE", "1")]
       model := some s!"orb/{key}" }
   else if harness == "opencode" then
-    let stripped :=
-      if raw.startsWith "builtin/" then (raw.drop 8).toString
-      else if raw.startsWith "sandboxed-sh/" then (raw.drop 13).toString
-      else raw
-    let key := if stripped.isEmpty then "smart" else stripped
+    let key := openCodeModelKey raw
     { env := #[("SANDBOXED_PROXY_API_KEY", proxyToken),
-               ("OPENCODE_CONFIG_CONTENT", openCodeProxyConfigJson key proxyBase)]
+               ("OPENCODE_CONFIG_CONTENT", openCodeProxyConfigJson key proxyBase none policies)]
       model := some s!"builtin/{key}" }
   else if harness == "claudecode" then
     let bare := if raw.startsWith "anthropic/" then (raw.drop 10).toString else raw
@@ -227,7 +295,8 @@ def codexMissionHomeEnv (root missionId : String) : IO (Except String (Array (St
     its own per mission under `root` (`0700`) whose `models.json` (`piModelsJson`, no secret: the
     key stays in `SANDBOXED_PROXY_API_KEY`) declares provider `orb` at Core's router, the same
     file node turns stage. Without it Pi knows no `orb/...` model and exits 1. -/
-def piMissionAgentDirEnv (root missionId proxyBase : String) (catalog : Array (String × String)) :
+def piMissionAgentDirEnv (root missionId proxyBase : String) (catalog : Array (String × String))
+    (policies : ModelPolicies := #[]) :
     IO (Except String (Array (String × String))) := do
   let safe := !missionId.isEmpty && missionId.length ≤ 128 &&
     missionId.all (fun c => c.isAlphanum || c == '-' || c == '_')
@@ -236,20 +305,27 @@ def piMissionAgentDirEnv (root missionId proxyBase : String) (catalog : Array (S
   IO.FS.createDirAll s!"{dir}/sessions"
   let owner : IO.AccessRight := { read := true, write := true, execution := true }
   IO.setAccessRights dir { user := owner }
-  IO.FS.writeFile s!"{dir}/models.json" (piModelsJson proxyBase catalog)
+  IO.FS.writeFile s!"{dir}/models.json" (piModelsJson proxyBase catalog policies)
   IO.setAccessRights s!"{dir}/models.json" { user := { read := true, write := true } }
+  if let .error e ← stageCompactionPlugin "pi" s!"{dir}/extensions/orb-compaction" then return .error e
   return .ok #[("PI_CODING_AGENT_DIR", dir)]
 
 /-- `harnessProxySetup` plus the per-host environment both Core and `orb-locald` add: a
     per-mission `CODEX_HOME` for Codex and `PI_CODING_AGENT_DIR` for Pi, under `stateRoot`.
     `piCatalog` adds models to Pi's default catalog (Core passes everything the owner can route). -/
 def harnessProxySetupWithHome (harness rawModel proxyBase proxyToken stateRoot missionId : String)
-    (piCatalog : Array (String × String) := #[]) : IO (Except String HarnessProxySetup) := do
-  let s := harnessProxySetup harness rawModel proxyBase proxyToken
+    (piCatalog : Array (String × String) := #[]) (policies : ModelPolicies := #[]) : IO (Except String HarnessProxySetup) := do
+  let s := harnessProxySetup harness rawModel proxyBase proxyToken policies
+  if harness == "opencode" then
+    unless !missionId.isEmpty && missionId.length ≤ 128 &&
+        missionId.all (fun c => c.isAlphanum || c == '-' || c == '_') do return .error "invalid_mission_id"
+    let dir := s!"{stateRoot}/opencode-home/{missionId}/orb-compaction"
+    if let .error e ← stageCompactionPlugin harness dir then return .error e
+    return .ok { s with env := s.env.push ("ORB_COMPACTION_PLUGIN", dir) }
   let key := normalizePiModelKey rawModel
   let home : Except String (Array (String × String)) ←
     if harness == "codex" then codexMissionHomeEnv stateRoot missionId
-    else if harness == "pi" then piMissionAgentDirEnv stateRoot missionId proxyBase (#[(key, key)] ++ piCatalog)
+    else if harness == "pi" then piMissionAgentDirEnv stateRoot missionId proxyBase (#[(key, key)] ++ piCatalog) policies
     else pure (.ok #[])
   match home with
   | .error e => return .error e

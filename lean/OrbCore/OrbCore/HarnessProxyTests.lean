@@ -28,6 +28,43 @@ def run : IO Unit := do
   check ((harnessProxySetup "opencode" "" base "tok").model == some "builtin/smart") "opencode defaults to smart"
   check ((harnessProxySetup "opencode" "openai/gpt-6-astra" base "tok").model == some "builtin/openai/gpt-6-astra")
     "a provider model goes through the router, not the host's provider login"
+  check (defaultModelLimits "anthropic/claude-fable-5-2" == ⟨1000000, 128000⟩ &&
+      defaultModelLimits "other/claude-fable-5-2" == ⟨200000, 32000⟩)
+    "direct Anthropic retains its published million-token window without lending it to unrelated gateways"
+  let flat := OrbCore.ProviderUsageAndLogin.discoveryModelMetadata
+    (.obj #[("max_completion_tokens", .nat 8192)]) "example"
+  check (flat.fieldNat? "output_limit" == some 8192) "preserve an endpoint completion cap without a context field"
+  let model := "infistar/gemini-4-carbon"
+  let carbonMeta := OrbCore.ProviderUsageAndLogin.discoveryModelMetadata
+    (.obj #[("context_length", .nat 200000), ("top_provider",
+      .obj #[("context_length", .nat 360000), ("max_completion_tokens", .nat 51712)])]) "gemini-4-carbon"
+  let url := "https://gateway.test/v1"
+  let record := OrbCore.ProviderUsageAndLogin.recordAccountModelLimits
+  let accounts := record (.obj #[]) "custom" "acct" (url ++ "/models") #[carbonMeta]
+  let accounts := record accounts "groq" "a" (url ++ "/models") #[carbonMeta]
+  let accounts := record accounts "groq" "b" (url ++ "/models") #[carbonMeta.setField "context_limit" (.nat 123456)]
+  let discovery := OrbBin.Json.JVal.obj #[("account_limits", accounts)]
+  let resolve := OrbCore.ProviderUsageAndLogin.accountModelLimits discovery
+  let limits := resolve "custom" "acct" url "gemini-4-carbon"
+    (some {id := "gemini-4-carbon", contextLimit? := some 425000}) .null
+  check (limits == ⟨425000, 51712⟩ &&
+      resolve "custom" "other-account" url "gemini-4-carbon" none .null == ⟨200000, 32000⟩ &&
+      resolve "custom" "acct" "https://new.test/v1" "gemini-4-carbon" none .null == ⟨200000, 32000⟩)
+    "account overrides win per field; neither sibling accounts nor changed endpoints borrow discovery"
+  check ((resolve "groq" "a" url "gemini-4-carbon" none .null).context == 360000 &&
+      (resolve "groq" "b" url "gemini-4-carbon" none .null).context == 123456)
+    "two accounts of one builtin provider retain their own last successful limits"
+  check (resolve "custom" "unrelated" "https://infistar.ai/v1/" "gemini-4-neon" none .null == ⟨1048576, 65536⟩ &&
+      resolve "custom" "unrelated" "https://evil.test/v1" "gemini-4-neon" none .null == ⟨200000, 32000⟩ &&
+      defaultModelLimits "infistar/gemini-4-neon" == ⟨200000, 32000⟩)
+    "only the verified endpoint receives the checked-in fallback, regardless of account name"
+  let policies := #[(model, limits)]
+  let cfg := openCodeProxyConfigJson model base none policies
+  let piCfg := piModelsJson base #[(model, model)] policies
+  check (readModelPolicies (modelPoliciesJson policies) == policies &&
+      (cfg.splitOn "\"limit\":{\"context\":425000,\"output\":51712}").length == 2 &&
+      (piCfg.splitOn "\"contextWindow\":425000,\"maxTokens\":51712").length == 2)
+    "one Core policy survives local grants and configures OpenCode and Pi identically"
   let cc := harnessProxySetup "claudecode" "anthropic/claude-fable-5-2" base "tok"
   check (cc.model == some "claude-fable-5-2") "claude model is bare"
   check (envOf cc "ANTHROPIC_BASE_URL" == some base && envOf cc "ANTHROPIC_AUTH_TOKEN" == some "tok")

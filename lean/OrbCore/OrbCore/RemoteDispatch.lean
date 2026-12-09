@@ -59,6 +59,7 @@ structure RemoteJobSupervisor where
   devMode           : Bool
   telemetrySink?    : Option TelemetrySink := none
   providerHub?      : Option ProviderRuntimeHub := none
+  modelPolicies : String → Array String → IO ModelPolicies := fun _ _ => pure #[]
   vpnPool?          : Option AccountVpnPool.Pool := none
   vpnCoordinatorDir : String := ""
   vpnMeshRelayUrl?  : Option (String → String → Option String) := none
@@ -98,6 +99,18 @@ private def isSafeWorkspaceIdSeg (s : String) : Bool :=
   s != "." &&
   s != ".." &&
   !s.toList.any (fun c => c == '/' || c == '\\' || c.toNat == 0)
+
+/-- Use same-directory atomic renames so a concurrent resume never reads a partially written
+    plugin. Paths and file names are supplied solely by the runner. -/
+private def stageRemoteCompactionPlugin (harness : String) : String × Array (String × String) := Id.run do
+  let mut cmd := "(umask 077; mkdir -p \"$orb_guard_dir\" || exit 1; "
+  let mut vars := #[]
+  for (file, source) in compactionPluginFiles harness do
+    let key := s!"ORB_GUARD_FILE_{vars.size}"
+    vars := vars.push (key, base64Encode source.toUTF8)
+    cmd := cmd ++ "orb_guard_tmp=$(mktemp \"$orb_guard_dir/.stage.XXXXXX\") && printf %s \"$" ++ key ++
+      "\" | base64 -d > \"$orb_guard_tmp\" && mv -f \"$orb_guard_tmp\" \"$orb_guard_dir/" ++ file ++ "\" || exit 1; "
+  return (cmd ++ ") || exit 1; ", vars)
 
 private def parseTagsArray (raw : String) : Array String :=
   match OrbBin.Json.parse raw with
@@ -1166,7 +1179,8 @@ def prepareRemoteHarnessCommand
     -- Gather the complete Orb Core routable model catalog (chains + curated + user-configured + current override)
     -- so mid-session `set_model` can switch to any model on the same persistent JSONL session.
     let extraCatalog ← piCatalogFor store spec.ownerUserId bootstrapAdminId modelKey
-    let modelsJson := OrbBin.HarnessProxy.piModelsJson proxyBase extraCatalog
+    let policies ← sup.modelPolicies spec.ownerUserId (policyKeys "pi" modelKey extraCatalog)
+    let modelsJson := OrbBin.HarnessProxy.piModelsJson proxyBase extraCatalog policies
     let modelsB64 := base64Encode modelsJson.toUTF8
     let extB64 := base64Encode embeddedPiOrbExtensionTs.toUTF8
     let effClean := modelEffort
@@ -1177,6 +1191,7 @@ def prepareRemoteHarnessCommand
       if isSafeWorkspaceIdSeg spec.missionId then spec.missionId else "mission"
     -- Stage per-mission `0700` PI_CODING_AGENT_DIR, `0600` models.json (no literal secrets),
     -- persistent mission session `.jsonl`, and Orb extension without placing any token in argv.
+    let (guardStage, guardVars) := stageRemoteCompactionPlugin "pi"
     let piStagePrelude :=
       s!"(umask 077; orb_pi_root=\"${"{HOME:-/tmp}"}/.pi/orb-missions/{safeMissionSeg}\"; " ++
       "mkdir -p \"$orb_pi_root/sessions\" \"$orb_pi_root/extensions/orb-extension\" && chmod 700 \"$orb_pi_root\" \"$orb_pi_root/sessions\"; " ++
@@ -1187,6 +1202,7 @@ def prepareRemoteHarnessCommand
       "printf %s \"$ORB_PI_EXT_B64\" | base64 -d > \"$orb_ext_tmp\" && " ++
       "mv -f \"$orb_ext_tmp\" \"$orb_pi_root/extensions/orb-extension/index.ts\"; fi) || exit 1; " ++
       s!"export PI_CODING_AGENT_DIR=\"${"{HOME:-/tmp}"}/.pi/orb-missions/{safeMissionSeg}\"; " ++
+      "orb_guard_dir=\"$PI_CODING_AGENT_DIR/extensions/orb-compaction\"; " ++ guardStage ++
       "orb_pi_session=\"$PI_CODING_AGENT_DIR/sessions/mission.jsonl\"; " ++
       "orb_pi_ext=\"$PI_CODING_AGENT_DIR/extensions/orb-extension/index.ts\"; "
     let rpcInner :=
@@ -1200,7 +1216,7 @@ def prepareRemoteHarnessCommand
       "if sandboxed-node pi-rpc --probe </dev/null >/dev/null 2>&1; then " ++
       rpcInner ++ "; else " ++ cliFallback ++ "; fi <&3"
     let mut envs : Array (String × String) :=
-      skillEnvs ++ promptEnvs ++ mcpEnvs ++ #[
+      skillEnvs ++ promptEnvs ++ mcpEnvs ++ guardVars ++ #[
         ("SANDBOXED_PROXY_API_KEY", pTok),
         ("NO_COLOR", "1"),
         ("PI_OFFLINE", "1"),
@@ -1219,13 +1235,9 @@ def prepareRemoteHarnessCommand
     let pTok ← match ← mintMissionProxyToken store spec.missionId spec.ownerUserId (nowSec + 86400) with
       | .ok t => pure t
       | .error e => return .error s!"failed to mint mission proxy token: {e}"
-    let rawModel := spec.modelOverride.trimAscii.toString
-    let strippedModel :=
-      if rawModel.startsWith "builtin/" then (rawModel.drop 8).toString
-      else if rawModel.startsWith "sandboxed-sh/" then (rawModel.drop 13).toString
-      else rawModel
-    let modelKey := if strippedModel.isEmpty then "smart" else strippedModel
-    let ocCfg := openCodeProxyConfigJson modelKey proxyBase mcpRpcUrl?
+    let modelKey := openCodeModelKey spec.modelOverride
+    let policies ← sup.modelPolicies spec.ownerUserId #[modelKey]
+    let ocCfg := openCodeProxyConfigJson modelKey proxyBase mcpRpcUrl? policies
     let planArg := if isPlanPrompt || spec.authorityMode == "readonly" && false then " --agent plan" else if isPlanPrompt then " --agent plan" else ""
     let sessArg :=
       match resumeSid? with
@@ -1238,13 +1250,17 @@ def prepareRemoteHarnessCommand
     let acpInner := s!"sandboxed-node opencode-acp{acpPlan}{sessArg} --model {shellSingleQuote s!"builtin/{modelKey}"}"
     let runAcp := if mcpRpcUrl?.isSome then acpInner else wrapWithRemoteMcp "opencode" acpInner
     let runCli := if mcpRpcUrl?.isSome then inner else wrapWithRemoteMcp "opencode" inner
+    unless isSafeWorkspaceIdSeg spec.missionId do return .error "invalid_mission_id"
+    let (guardStage, guardVars) := stageRemoteCompactionPlugin "opencode"
     let cmd :=
       wsPrefix ++ skillPrelude ++ fd3Prelude ++
+      "orb_guard_dir=\"$HOME/.orb/compaction/\"" ++ shellSingleQuote spec.missionId ++ "; " ++ guardStage ++
+      "export ORB_COMPACTION_PLUGIN=\"$orb_guard_dir\"; " ++
       "command -v opencode >/dev/null 2>&1 || { echo 'opencode is not installed on this node' >&2; exit 127; }; " ++
-      "if sandboxed-node opencode-acp --probe </dev/null >/dev/null 2>&1; then " ++
-      runAcp ++ "; else " ++ runCli ++ "; fi <&3"
+      OrbBin.OpenCodeCompaction.withCliPauseReceipt ("if sandboxed-node opencode-acp --probe </dev/null >/dev/null 2>&1; then " ++
+        runAcp ++ "; else " ++ runCli ++ "; fi <&3")
     let envs :=
-      skillEnvs ++ promptEnvs ++ mcpEnvs ++ #[
+      skillEnvs ++ promptEnvs ++ mcpEnvs ++ guardVars ++ #[
         ("SANDBOXED_PROXY_API_KEY", pTok),
         ("NO_COLOR", "1"),
         ("OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS", "600000"),

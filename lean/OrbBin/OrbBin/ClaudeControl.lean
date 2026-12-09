@@ -13,6 +13,7 @@ import OrbBin.PosixExt
 import OrbBin.GitWorkspace
 import OrbBin.AcpGoal
 import OrbBin.Redact
+import OrbBin.OpenCodeCompaction
 
 namespace OrbBin.ClaudeControl
 
@@ -362,6 +363,7 @@ def LocalActivityItem.toJVal (a : LocalActivityItem) : JVal := Id.run do
   let mut fields : Array (String × JVal) := #[
     ("id", .str a.id),
     ("tool_call_id", .str (a.toolUseId?.getD a.id)),
+    ("name", .str a.label),
     ("tool_name", .str a.label),
     ("label", .str a.label),
     ("done", .bool a.done),
@@ -1918,11 +1920,24 @@ def toolErrorText? (errField? : Option String) (content : JVal) : Option String 
     ((blk.fieldOrNull "content").fieldStr? "text").orElse (fun _ => blk.fieldStr? "text")
   (errField?.orElse (fun _ => fromContent?)).filter (!·.trimAscii.toString.isEmpty) |>.map (fun e => (e.take 500).toString)
 
+private def compactionActivity (id status text : String) : OneShotLineParsed :=
+  let running := status == "in_progress"
+  let failed := status == "failed" || status == "cancelled"
+  let aid := s!"compaction-{id}"
+  { activity? := some {
+      id := aid, toolUseId? := some aid, kind := "tool",
+      label := if running then "Compacting conversation" else if failed then "Compaction interrupted" else "Compacted conversation",
+      status := if running then "running" else if failed then "failed" else "completed",
+      done := !running, failed, result? := if text.isEmpty then none else some (text.take OrbBin.OpenCodeCompaction.maxSummaryChars).toString } }
+
 /-- Map one OpenCode ACP `session/update` payload onto the shared line result. -/
 def parseOpenCodeAcpUpdate (u : JVal) : OneShotLineParsed :=
   let kind := (u.fieldStr? "sessionUpdate").getD ""
   let text := ((u.fieldOrNull "content").fieldStr? "text").getD ""
-  if kind == "agent_message_chunk" then
+  if kind == "compaction_update" then
+    let summary := (u.fieldArr? "summary").getD #[] |>.filterMap (·.fieldStr? "text")
+    compactionActivity ((u.fieldStr? "compactionId").getD "") ((u.fieldStr? "status").getD "") (String.intercalate "\n" summary.toList)
+  else if kind == "agent_message_chunk" then
     let clean := if isOpenCodeCompactionSummary text then "" else text
     { textDelta := clean, isChunk := true, messageId? := u.fieldStr? "messageId" }
   else if kind == "agent_thought_chunk" then
@@ -2192,6 +2207,12 @@ def parsePiRpcEvent (rawLine : String) : OneShotLineParsed := Id.run do
   if trimmed.isEmpty then return {}
   let .ok jv := OrbBin.Json.parse trimmed | return {}
   let ty := (jv.fieldStr? "type").getD ""
+  if ty == "compaction_end" || ty == "auto_compaction_end" then
+    let result := jv.fieldOrNull "result"
+    let text := (result.fieldStr? "summary").getD ""
+    let status := if jv.fieldBool? "aborted" == some true || (jv.fieldStr? "errorMessage").isSome then "failed" else "completed"
+    let id := (result.fieldStr? "firstKeptEntryId").getD ""
+    return compactionActivity s!"pi-{id}-{hash rawLine}" status text
   if ty == "pi_session" then
     let sid? :=
       (jv.fieldStr? "sessionFile").filter (!·.trimAscii.toString.isEmpty)
@@ -2364,6 +2385,8 @@ def parseOneShotHarnessEvent (harness : String) (rawLine : String) : OneShotLine
     let ty := (jv.fieldStr? "type").getD ""
     if harness == "opencode" && (jv.fieldStr? "method") == some "session/update" then
       return parseOpenCodeAcpUpdate ((jv.fieldOrNull "params").fieldOrNull "update")
+    if harness == "opencode" && ty == "orb_compaction_pause" then
+      return { errorMsg? := some OrbBin.OpenCodeCompaction.pauseMessage }
     if ty == "acp_session" then
       return { sessionId? := (jv.fieldStr? "sessionId").filter (!·.isEmpty) }
     if ty == "error" then
@@ -2622,7 +2645,7 @@ private def spawnAcp (bin : String) (env : Array String) (turn : OpenCodeAcpTurn
   let shArgs := #["-c", "cd \"$1\" && shift && exec \"$@\"", "sh", turn.cwd, bin, "acp"]
   spawnPgrp "/bin/sh" shArgs env (pipeStdin := true) (nullStdio := true) (pipeStdout := true)
 
-private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpTurn)
+private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (env : Array String) (receipt : System.FilePath) (turn : OpenCodeAcpTurn)
     (onLine : String → IO Unit) (onSpawn : Int64 → IO Unit) : IO UInt32 := do
   onSpawn sp.pid
   let send := fun (b : ByteArray) => do discard <| writeFdAll sp.stdinFd b
@@ -2646,7 +2669,8 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
   let mut waitingChildren := false
   let mut bgFollowupRounds : Nat := 0
   let mut buf := ByteArray.empty
-  let initCaps : JVal := .obj #[("_meta", .obj #[("opencode/child-session-updates", .bool true)])]
+  let mut legacySummaries := OrbBin.OpenCodeCompaction.LegacyReader.init env
+  let initCaps : JVal := .obj #[("session", .obj #[("compaction", .obj #[])]), ("_meta", .obj #[("opencode/child-session-updates", .bool true)])]
   send (acpRequest 1 "initialize" (.obj #[("protocolVersion", .nat 1), ("clientCapabilities", initCaps)]))
   let isStopping := do
     sp.lock.atomically do
@@ -2665,7 +2689,8 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
         let stopping ← isStopping
         if !stopping then
           failed := true
-          report "OpenCode ACP process ended before the turn finished"
+          report (if ← OrbBin.OpenCodeCompaction.hasPauseReceipt receipt sid then OrbBin.OpenCodeCompaction.pauseMessage
+            else "OpenCode ACP process ended before the turn finished")
       break
     let (lines, rem) := drainNewlineByteLines (buf ++ chunk)
     buf := rem
@@ -2675,8 +2700,12 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
       let id? := (m.field? "id").bind (fun v => match v with | .num r => r.toNat? | _ => none)
       match method?, id? with
       | some "session/update", _ =>
+        let params := m.fieldOrNull "params"
+        let rawUpd := params.fieldOrNull "update"
+        let (reader, internal) ← legacySummaries.consume ((params.fieldStr? "sessionId").getD sid) rawUpd onLine
+        legacySummaries := reader
+        if internal then continue
         onLine ln
-        let rawUpd := (m.fieldOrNull "params").fieldOrNull "update"
         if let some shId := extractOpenCodeBgShellId? rawUpd then
           if !bgShells.contains shId then bgShells := bgShells.push shId
         if turn.goalObjective?.isSome then
@@ -2741,7 +2770,9 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
             | [] => send (acpRequest activePromptId "session/prompt" (.obj #[("sessionId", .str sid),
                 ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str initialPrompt)]])]))
         else if rid == activePromptId then
-          if let some e := err? then
+          if ← OrbBin.OpenCodeCompaction.hasPauseReceipt receipt sid then
+            failed := true; report OrbBin.OpenCodeCompaction.pauseMessage; finished := true
+          else if let some e := err? then
             failed := true; report e; finished := true
           else
             let stopReason := ((m.fieldOrNull "result").fieldStr? "stopReason").getD ""
@@ -2783,6 +2814,7 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
                     ("prompt", .arr #[.obj #[("type", .str "text"), ("text", .str nextPrompt)]])]))
       | none, none => pure ()
       if finished then break
+  discard <| legacySummaries.flush onLine (!failed && !(← isStopping))
   -- The agent stays up for further prompts: closing stdin ends it; after a 3 s grace
   -- period SIGTERM to its process group covers a hang.
   closeFdRaw sp.stdinFd
@@ -2799,11 +2831,10 @@ private def driveOpenCodeAcpTurn (sp : HarnessProcessGroup) (turn : OpenCodeAcpT
 
 def runOpenCodeAcpTurn (bin : String) (env : Array String) (turn : OpenCodeAcpTurn)
     (onLine : String → IO Unit) (onSpawn : Int64 → IO Unit := fun _ => pure ())
-    (spawned? : Option SpawnedPgrp := none) : IO UInt32 := do
-  let sp ← match spawned? with
-    | some sp => pure sp
-    | none => spawnAcp bin env turn
-  driveOpenCodeAcpTurn (← ownGroup sp) turn onLine onSpawn
+    : IO UInt32 := IO.FS.withTempFile fun _ receipt => do
+  let env := (env.filter (!·.startsWith "ORB_COMPACTION_RECEIPT=")).push s!"ORB_COMPACTION_RECEIPT={receipt}"
+  let sp ← spawnAcp bin env turn
+  driveOpenCodeAcpTurn (← ownGroup sp) env receipt turn onLine onSpawn
 
 /-- Persisted manifest for a file-spooled one-shot local harness run, allowing a restarted
     `orb-locald` to reattach to a still-running process or recover a completed answer. -/
@@ -3280,13 +3311,18 @@ def startHarnessTurn
         cwd := effectiveCwd, prompt := delivered, model? := resolvedModel?, effort? := effort?,
         sessionId? := effSid?, plan := permissionMode == .plan || isPlanPrompt,
         goalObjective? := goalObj? }
-      let .ok sp ← (spawnRegistered (spawnAcp actualBin envStrs turn)).toBaseIO
-        | return .error "acp_launch_failed_or_fenced"
+      let (_, receipt) ← IO.FS.createTempFile
+      let acpEnv := (envStrs.filter (!·.startsWith "ORB_COMPACTION_RECEIPT=")).push s!"ORB_COMPACTION_RECEIPT={receipt}"
+      let .ok sp ← (spawnRegistered (spawnAcp actualBin acpEnv turn)).toBaseIO
+        | do
+          discard <| (IO.FS.removeFile receipt).toBaseIO
+          return .error "acp_launch_failed_or_fenced"
       discard <| IO.asTask (prio := .dedicated) do
-        let code ← try driveOpenCodeAcpTurn sp turn handleLine (fun _ => pure ())
+        let code ← try driveOpenCodeAcpTurn sp acpEnv receipt turn handleLine (fun _ => pure ())
           catch e => do
             handleLine (renderCompact (.obj #[("type", .str "error"), ("error", .obj #[("message", .str s!"Failed to start opencode: {e}")])]))
             pure 1
+        discard <| (IO.FS.removeFile receipt).toBaseIO
         finishTurn sp code none
       return .ok (← stRef.get)
 
@@ -3304,6 +3340,7 @@ def startHarnessTurn
     let stdinFromPromptFile (ref : String) : String :=
       s!"if [ -n \"{ref}\" ]; then exec 0<\"{ref}\"; rm -f -- \"{ref}\"; fi; "
 
+    let cliCommand := if harness == "opencode" then OrbBin.OpenCodeCompaction.withCliPauseReceipt "\"$@\"" else "\"$@\""
     if let (some spoolDir, some safeId) := (mgr.spoolDir?, sanitizeSpoolId? id) then
       let spoolPrepared ← (do
         IO.FS.createDirAll spoolDir
@@ -3317,7 +3354,7 @@ def startHarnessTurn
       if let .ok (spoolPath, exitPath, spoolHandle) := spoolPrepared then
         let shScript :=
           stdinFromPromptFile "$4" ++
-          "spool=\"$2\"; exitf=\"$3\"; errf=\"$5\"; if cd \"$1\"; then shift 5; (umask 077; : > \"$errf\"); \"$@\" >> \"$spool\" 2>> \"$errf\"; ec=$?; else ec=$?; fi; printf '%s\\n' \"$ec\" > \"$exitf.tmp\" && mv -f \"$exitf.tmp\" \"$exitf\"; exit \"$ec\""
+          "spool=\"$2\"; exitf=\"$3\"; errf=\"$5\"; if cd \"$1\"; then shift 5; (umask 077; : > \"$errf\"); " ++ cliCommand ++ " >> \"$spool\" 2>> \"$errf\"; ec=$?; else ec=$?; fi; printf '%s\\n' \"$ec\" > \"$exitf.tmp\" && mv -f \"$exitf.tmp\" \"$exitf\"; exit \"$ec\""
         let errPath := oneShotStderrPath spoolPath.toString
         let shArgs := #["-c", shScript, "sh", effectiveCwd, spoolPath.toString, exitPath.toString, promptFile, errPath,
           actualBin] ++ cliArgs
@@ -3356,7 +3393,8 @@ def startHarnessTurn
 
     -- Keep stderr (otherwise discarded) in a private mkstemp file for the failure message.
     let (_, errFp) ← IO.FS.createTempFile
-    let shArgs := #["-c", stdinFromPromptFile "$2" ++ "f=\"$3\"; cd \"$1\" && shift 3 && exec \"$@\" 2>\"$f\"", "sh",
+    let foregroundCmd := if harness == "opencode" then cliCommand else "exec " ++ cliCommand
+    let shArgs := #["-c", stdinFromPromptFile "$2" ++ "f=\"$3\"; cd \"$1\" && shift 3 && " ++ foregroundCmd ++ " 2>\"$f\"", "sh",
       effectiveCwd, promptFile, errFp.toString, actualBin] ++ cliArgs
     let spawned ← match ← (spawnRegistered (spawnPgrp "/bin/sh" shArgs envStrs (pipeStdin := false) (nullStdio := true) (pipeStdout := true))).toBaseIO with
       | .error e =>

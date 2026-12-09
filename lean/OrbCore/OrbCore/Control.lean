@@ -851,7 +851,7 @@ def parseChainTargetsJson
     (hydratedProvs : Array HydratedProvider := #[])
     (cliProxyUrl : String := "")
     (cliProxyKey : String := "")
-    (googleMaxConcurrency? : Option UInt32 := some 10) : Array ProviderTarget := Id.run do
+    (googleMaxConcurrency? : Option UInt32 := some 10) (discovery : JVal := .null) : Array ProviderTarget := Id.run do
   match OrbBin.Json.parse rawJson with
   | .ok (.arr items) =>
     let mut out : Array ProviderTarget := #[]
@@ -923,7 +923,6 @@ def parseChainTargetsJson
       let inlineMdlRpm? := (parseOptionalBoundedU32 it "model_rpm_limit" 1 100000).toOption.join
       let inlineMdlTpm? := (parseOptionalBoundedU64 it "model_tpm_limit" 1 1000000000).toOption.join
       let inlineMdlConc? := (parseOptionalBoundedU32 it "model_max_concurrency" 1 1024).toOption.join
-      let inlineCtxLimit? := (parseOptionalBoundedU32 it "context_limit" 1 1000000000).toOption.join
       if inlineKey?.isNone && inlineUrl?.isNone && !matchedHydratedList.isEmpty then
         let mut entryTargets : Array ProviderTarget := #[]
         for hp in matchedHydratedList do
@@ -932,7 +931,10 @@ def parseChainTargetsJson
           let isAg := effProvType == "antigravity" || provRaw == "antigravity" || provRaw.startsWith "antigravity:"
           let mdl := if isAg then canonicalAntigravityProxyModelId mdlRaw else mdlRaw
           let matchedModel? := row?.bind (fun p => p.customModels.find? (fun cm => cm.id == mdl || cm.id == mdlRaw))
-          let inlineContextLimit := inlineCtxLimit?.orElse (fun _ => matchedModel?.bind (·.contextLimit?)) |>.getD 128000
+          let legacyModel? := if row?.isSome then none else
+            (hp.customModels.find? (fun cm => cm.fieldStr? "id" == some mdlRaw)).bind fun cm =>
+              (parseCustomModelsStrict #[cm]).toOption.bind (·[0]?)
+          let limits := accountModelLimits discovery effProvType hp.id hp.baseUrl mdlRaw (matchedModel?.orElse fun _ => legacyModel?) it
           let effAcctRpm? := inlineAcctRpm?.orElse (fun _ => hp.rpmLimit?.orElse (fun _ => row?.bind (·.rpmLimit?)))
           let effAcctConc? := (inlineAcctConc?.orElse (fun _ => hp.maxConcurrency?.orElse (fun _ => row?.bind (·.maxConcurrency?)))).orElse
             (fun _ => if isGoogleConcurrencyProvider effProvType provRaw then googleMaxConcurrency? else none)
@@ -963,7 +965,8 @@ def parseChainTargetsJson
                 modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
                 modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
                 firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
-                contextLimit           := inlineContextLimit
+                contextLimit := limits.context.toUInt32
+                outputLimit := limits.output.toUInt32
                 sourceAccountIds       := #[hp.id]
                 sourceCredentials      := #[(hp.id, cred)]
                 sourceAccountCaps      := match effAcctConc? with | some c => #[(hp.id, c)] | none => #[]
@@ -990,7 +993,8 @@ def parseChainTargetsJson
                   modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
                   modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
                   firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
-                  contextLimit           := inlineContextLimit
+                  contextLimit := limits.context.toUInt32
+                  outputLimit := limits.output.toUInt32
                   sourceAccountIds       := #[hp.id]
                   sourceAccountCaps      := match effAcctConc? with | some c => #[(hp.id, c)] | none => #[]
                 }
@@ -1007,7 +1011,8 @@ def parseChainTargetsJson
                   modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
                   modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
                   firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
-                  contextLimit           := inlineContextLimit
+                  contextLimit := limits.context.toUInt32
+                  outputLimit := limits.output.toUInt32
                   sourceAccountIds       := #[hp.id]
                   sourceAccountCaps      := match effAcctConc? with | some c => #[(hp.id, c)] | none => #[]
                 }
@@ -1024,6 +1029,8 @@ def parseChainTargetsJson
               else none
             entryTargets := entryTargets.set! idx {
               prev with
+              contextLimit := min prev.contextLimit target.contextLimit
+              outputLimit := min prev.outputLimit target.outputLimit
               sourceAccountIds := mergedIds
               sourceCredentials := mergedCreds
               sourceAccountCaps := mergedCaps
@@ -1037,7 +1044,7 @@ def parseChainTargetsJson
           let isAg := effProvType == "antigravity" || provRaw == "antigravity" || provRaw.startsWith "antigravity:"
           let mdl := if isAg then canonicalAntigravityProxyModelId mdlRaw else mdlRaw
           let matchedModel? := p.customModels.find? (fun cm => cm.id == mdl || cm.id == mdlRaw)
-          let inlineContextLimit := inlineCtxLimit?.orElse (fun _ => matchedModel?.bind (·.contextLimit?)) |>.getD 128000
+          let limits := accountModelLimits discovery effProvType p.id p.baseUrl mdlRaw matchedModel? it
           let effAcctRpm? := inlineAcctRpm?.orElse (fun _ => p.rpmLimit?)
           let effAcctConc? := (inlineAcctConc?.orElse (fun _ => p.maxConcurrency?)).orElse
             (fun _ => if isGoogleConcurrencyProvider effProvType provRaw then googleMaxConcurrency? else none)
@@ -1057,7 +1064,8 @@ def parseChainTargetsJson
                 modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
                 modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
                 firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
-                contextLimit           := inlineContextLimit
+                contextLimit := limits.context.toUInt32
+                outputLimit := limits.output.toUInt32
                 sourceAccountIds       := #[p.id]
                 sourceAccountCaps      := match effAcctConc? with | some c => #[(p.id, c)] | none => #[]
               }
@@ -1074,7 +1082,8 @@ def parseChainTargetsJson
                 modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
                 modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
                 firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
-                contextLimit           := inlineContextLimit
+                contextLimit := limits.context.toUInt32
+                outputLimit := limits.output.toUInt32
                 sourceAccountIds       := #[p.id]
                 sourceAccountCaps      := match effAcctConc? with | some c => #[(p.id, c)] | none => #[]
               }
@@ -1091,6 +1100,8 @@ def parseChainTargetsJson
               else none
             entryTargets := entryTargets.set! idx {
               prev with
+              contextLimit := min prev.contextLimit target.contextLimit
+              outputLimit := min prev.outputLimit target.outputLimit
               sourceAccountIds := mergedIds
               sourceCredentials := mergedCreds
               sourceAccountCaps := mergedCaps
@@ -1105,8 +1116,9 @@ def parseChainTargetsJson
       let isAg := effProvType == "antigravity" || provRaw == "antigravity" || provRaw.startsWith "antigravity:"
       let mdl := if isAg then canonicalAntigravityProxyModelId mdlRaw else mdlRaw
       let matchedModel? := matchedProv?.bind (fun p => p.customModels.find? (fun cm => cm.id == mdl || cm.id == mdlRaw))
-      let inlineContextLimit :=
-        inlineCtxLimit?.orElse (fun _ => matchedModel?.bind (·.contextLimit?)) |>.getD 128000
+      let accountUrl := (matchedHydrated?.map (·.baseUrl)).orElse (fun _ => matchedProv?.map (·.baseUrl))
+      let limits := accountModelLimits discovery effProvType ((matchedProv?.map (·.id)).getD acctRaw)
+        (accountUrl.getD "") mdlRaw matchedModel? it
 
       -- When `providers`/`hydratedProvs` are populated (live store hydration) and every matching account is disabled
       -- with no inline credentials, skip this unconfigured/disabled entry instead of emitting an unauthenticated dead target!
@@ -1155,7 +1167,8 @@ def parseChainTargetsJson
             modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
             modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
             firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
-            contextLimit          := inlineContextLimit
+            contextLimit := limits.context.toUInt32
+            outputLimit := limits.output.toUInt32
             sourceAccountIds      := fallbackSourceIds
           }
         else
@@ -1188,7 +1201,8 @@ def parseChainTargetsJson
               modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
               modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
               firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
-              contextLimit          := inlineContextLimit
+              contextLimit := limits.context.toUInt32
+              outputLimit := limits.output.toUInt32
               sourceAccountIds      := fallbackSourceIds
             }
           else
@@ -1205,7 +1219,8 @@ def parseChainTargetsJson
               modelTpmLimit?         := inlineMdlTpm?.orElse (fun _ => matchedModel?.bind (·.tpmLimit?))
               modelMaxConcurrency?   := inlineMdlConc?.orElse (fun _ => matchedModel?.bind (·.maxConcurrency?))
               firstByteTimeoutMs? := matchedModel?.bind (·.firstByteTimeoutSecs?) |>.map (·.toNat * 1000)
-              contextLimit          := inlineContextLimit
+              contextLimit := limits.context.toUInt32
+              outputLimit := limits.output.toUInt32
               sourceAccountIds      := fallbackSourceIds
             }
     return out
@@ -1233,6 +1248,7 @@ def loadRoutingChainsFromStore (st : CoreStore) (workingDir : String := "") : IO
   let providers ← listAIProviders st
   let effWorkDir := if workingDir.isEmpty then st.rootDir else workingDir
   let hydratedProvs ← loadHydratedProviders st effWorkDir
+  let discovery ← readDataJsonFile effWorkDir st.rootDir "model-discovery.json"
   let cliKey := ((← lookupInstanceEnv? "CLI_PROXY_API_KEY").getD "").trimAscii.toString
   let cliUrl ← resolveCliProxyBaseUrl
   let googleMax ← resolveGoogleMaxConcurrency st.rootDir
@@ -1247,12 +1263,12 @@ def loadRoutingChainsFromStore (st : CoreStore) (workingDir : String := "") : IO
     let mj := (r[2]?).getD "[]"
     let strip := if r[3]? == some "-1" then cid == "builtin/assistant" else r[3]? == some "1"
     let isDef := if explicitDefault then r[4]? == some "1" else cid == "builtin/smart"
-    out := out.push { id := cid, name := nm, targets := parseChainTargetsJson mj providers hydratedProvs cliUrl cliKey (some googleMax), stripThinking := strip, isDefault := isDef }
+    out := out.push { id := cid, name := nm, targets := parseChainTargetsJson mj providers hydratedProvs cliUrl cliKey (some googleMax) discovery, stripThinking := strip, isDefault := isDef }
   -- Immutable defaults are a derived view, not a second mutable config store.
   -- Persisted ids (even empty/unavailable chains) always win over stock entries.
   for (id, name, entries) in OrbCore.ProxyModelRouting.stockChains do
     if !out.any (fun c => c.id == id) then
-      out := out.push { id := id, name := name, targets := parseChainTargetsJson (OrbCore.ProxyModelRouting.entriesJson entries) providers hydratedProvs cliUrl cliKey (some googleMax), stripThinking := (id == "builtin/assistant"), isDefault := (!explicitDefault && id == "builtin/smart") }
+      out := out.push { id := id, name := name, targets := parseChainTargetsJson (OrbCore.ProxyModelRouting.entriesJson entries) providers hydratedProvs cliUrl cliKey (some googleMax) discovery, stripThinking := (id == "builtin/assistant"), isDefault := (!explicitDefault && id == "builtin/smart") }
   return out
 
 private def optU32Json (v? : Option UInt32) : String :=
@@ -1294,56 +1310,88 @@ private def findMatchingRoutingChain? (chains : Array RoutingChain) (m : String)
     chains. Unknown bare names do not become CLIProxy model ids or default routes.
     A custom-provider model that is the first target of a saved chain resolves to that
     chain (`customModelChain?`). -/
-private def directRoutingChain? (st : CoreAppState) (chains : Array RoutingChain)
-    (requested path : String) : IO (Option RoutingChain) := do
-  let providers ← listAIProviders st.store
+private def prepareDirectRouteResolver (store : CoreStore) (workingDir : String) (chains : Array RoutingChain)
+    (requestedModels : Array String) :
+    IO (String → String → Option RoutingChain) := do
+  let providers ← listAIProviders store
   let mut customModels : Array (String × String) := #[]
   for p in providers do
     if p.providerType == "custom" then
       let name := OrbCore.ProxyModelRouting.customProviderName p.name
       for model in p.customModels do customModels := customModels.push (name, model.id)
   -- Preserve successful discovery membership without contacting an upstream.
-  for fp in #[s!"{st.store.rootDir}/model-discovery.json", s!"{st.cfg.workingDir}/.sandboxed-sh/model-discovery.json"] do
-    if let some raw ← (try some <$> IO.FS.readFile fp catch _ => pure none) then
-      if let .ok discovery := OrbBin.Json.parse raw then
-        if discovery.fieldNat? "schema_version" == some 1 then
-          for observation in (discovery.fieldArr? "connections").getD #[] do
-            let pid := (observation.fieldStr? "provider_id").getD ""
-            for p in providers do
-              let name := OrbCore.ProxyModelRouting.customProviderName p.name
-              if p.providerType == "custom" && (pid == name || pid == p.id || pid == s!"custom:{p.id}") then
-                let success := observation.fieldOrNull "last_success"
-                let models := (success.fieldArr? "models").getD #[]
-                let fallback := if success.isNull || success.fieldStr? "completeness" == some "partial" then
-                    (observation.fieldArr? "fallback_models").getD #[] else #[]
-                for model in models ++ fallback do
-                  if let some id := model.fieldStr? "id" then customModels := customModels.push (name, id)
-  let some (provider, model) := OrbCore.ProxyModelRouting.directEntry? requested path customModels
-    | return none
-  let hydrated ← loadHydratedProviders st.store st.cfg.workingDir
+  let discovery ← readDataJsonFile workingDir store.rootDir "model-discovery.json"
+  if discovery.fieldNat? "schema_version" == some 1 then
+    for observation in (discovery.fieldArr? "connections").getD #[] do
+      let pid := (observation.fieldStr? "provider_id").getD ""
+      for p in providers do
+        let name := OrbCore.ProxyModelRouting.customProviderName p.name
+        if p.providerType == "custom" && (pid == name || pid == p.id || pid == s!"custom:{p.id}") then
+          let success := observation.fieldOrNull "last_success"
+          let models := (success.fieldArr? "models").getD #[]
+          let fallback := if success.isNull || success.fieldStr? "completeness" == some "partial" then
+              (observation.fieldArr? "fallback_models").getD #[] else #[]
+          for model in models ++ fallback do
+            if let some id := model.fieldStr? "id" then customModels := customModels.push (name, id)
+  -- Reject unknown IDs before probing sidecar account state, including on the proxy hot path.
+  unless requestedModels.any (fun key =>
+      (OrbCore.ProxyModelRouting.directEntry? key "" customModels).isSome) do
+    return fun _ _ => none
+  let hydrated ← loadHydratedProviders store workingDir
   let cliKey := ((← lookupInstanceEnv? "CLI_PROXY_API_KEY").getD "").trimAscii.toString
   let cliUrl ← resolveCliProxyBaseUrl
-  let googleMax ← resolveGoogleMaxConcurrency st.store.rootDir
-  let targets := (parseChainTargetsJson (OrbCore.ProxyModelRouting.entriesJson #[(provider, model)])
-    providers hydrated cliUrl cliKey (some googleMax)).filter (fun t => !t.apiKey.isEmpty)
-  -- Explicit in-memory chain snapshots can be the configured standard accounts
-  -- (including hermetic transports). Do not resurrect them over disabled store rows.
-  let hasConfiguredOwner := providers.any (fun p => p.providerType == provider || p.id == provider ||
-      (p.providerType == "custom" && OrbCore.ProxyModelRouting.customProviderName p.name == provider)) ||
-    hydrated.any (fun p => p.providerType == provider || p.id == provider)
-  let targets := if targets.isEmpty && !hasConfiguredOwner then
-      (chains.flatMap (·.targets)).filter (fun t =>
-        t.provider == provider && t.modelId == model && !t.apiKey.isEmpty)
-    else targets
-  -- A custom model that leads a saved chain runs on that chain, so its fallback applies
-  -- (`docs/INFERENCE_PROTOCOLS.md`, "Direct custom-provider models").
-  if let some led := OrbCore.ProxyModelRouting.customModelChain? chains provider model
-      (targets.map (·.accountId)) then
-    return some led
-  -- Structural guarantee: a direct route can only carry the requested model.
-  let keep := fun (t : ProviderTarget) =>
-    t.modelId == model || t.modelId == canonicalAntigravityProxyModelId model
-  return some { id := requested, name := requested, targets := targets.filter keep }
+  let googleMax ← resolveGoogleMaxConcurrency store.rootDir
+  return fun requested path => Id.run do
+    let some (provider, model) := OrbCore.ProxyModelRouting.directEntry? requested path customModels
+      | return none
+    let targets := (parseChainTargetsJson (OrbCore.ProxyModelRouting.entriesJson #[(provider, model)])
+      providers hydrated cliUrl cliKey (some googleMax) discovery).filter (fun t => !t.apiKey.isEmpty)
+    -- Explicit in-memory chain snapshots can be the configured standard accounts
+    -- (including hermetic transports). Do not resurrect them over disabled store rows.
+    let hasConfiguredOwner := providers.any (fun p => p.providerType == provider || p.id == provider ||
+        (p.providerType == "custom" && OrbCore.ProxyModelRouting.customProviderName p.name == provider)) ||
+      hydrated.any (fun p => p.providerType == provider || p.id == provider)
+    let targets := if targets.isEmpty && !hasConfiguredOwner then
+        (chains.flatMap (·.targets)).filter (fun t =>
+          t.provider == provider && t.modelId == model && !t.apiKey.isEmpty)
+      else targets
+    -- A custom model that leads a saved chain runs on that chain, so its fallback applies
+    -- (`docs/INFERENCE_PROTOCOLS.md`, "Direct custom-provider models").
+    if let some led := OrbCore.ProxyModelRouting.customModelChain? chains provider model
+        (targets.map (·.accountId)) then
+      return some led
+    -- Structural guarantee: a direct route can only carry the requested model.
+    let keep := fun (t : ProviderTarget) =>
+      t.modelId == model || t.modelId == canonicalAntigravityProxyModelId model
+    return some { id := requested, name := requested, targets := targets.filter keep }
+
+private def directRoutingChain? (st : CoreAppState) (chains : Array RoutingChain)
+    (requested path : String) : IO (Option RoutingChain) := do
+  let resolve ← prepareDirectRouteResolver st.store st.cfg.workingDir chains #[requested]
+  return resolve requested path
+
+private def routeModelLimits? (chain : RoutingChain) : Option OrbBin.HarnessProxy.ModelLimits := do
+  let first ← chain.targets[0]?
+  let limitsOf := fun (t : ProviderTarget) =>
+    (⟨t.contextLimit.toNat, min t.contextLimit.toNat t.outputLimit.toNat⟩ : OrbBin.HarnessProxy.ModelLimits)
+  return chain.targets.foldl (fun budget t => budget.intersect (limitsOf t)) (limitsOf first)
+
+/-- Launch a harness with the smallest window and completion cap across possible targets.
+    Use the proxy's exact saved-chain lookup, first-target alias and per-user filtering. -/
+def harnessModelPolicies (store : CoreStore) (workingDir : String) (chains : Array RoutingChain)
+    (owner : String) (keys : Array String) : IO OrbBin.HarnessProxy.ModelPolicies := do
+  let resolve ← if keys.any (fun key => (findMatchingRoutingChain? chains key).isNone) then
+      prepareDirectRouteResolver store workingDir chains keys
+    else pure (fun _ _ => none)
+  let prefs ← getUserProviderPrefs store owner
+  let mut policies : OrbBin.HarnessProxy.ModelPolicies := #[]
+  for key in keys do
+    unless policies.any (fun p => p.1 == key) do
+      let chain? := (findMatchingRoutingChain? chains key).orElse fun _ => resolve key "/v1/chat/completions"
+      if let some chain := chain? then
+        if let some limits := routeModelLimits? (filterChainTargetsForUserPrefs chain prefs) then
+          policies := policies.push (key, limits)
+  return policies
 
 private def selectRoutingChainForBody (chains : Array RoutingChain) (body : ByteArray) : RoutingChain :=
   let reqModel? :=
@@ -2403,6 +2451,10 @@ def enrichProxyModelsResponse (chains : Array RoutingChain) (providers : Array A
           | some o, none | some o, some .null =>
             if o > 0 then it.setField "output_limit" (.nat o.toNat) else it
           | _, _ => it
+        let withRouteLimits (item : JVal) (chain : RoutingChain) : JVal :=
+          match routeModelLimits? chain with
+          | none => item
+          | some budget => (item.setField "context_limit" (.nat budget.context)).setField "output_limit" (.nat budget.output)
         Id.run do
           let mut outItems : Array JVal := #[]
           let mut seenIds : Array String := #[]
@@ -2410,25 +2462,23 @@ def enrichProxyModelsResponse (chains : Array RoutingChain) (providers : Array A
             match it.fieldStr? "id" with
             | some mid =>
               seenIds := seenIds.push mid
-              let (ctx?, out?) := lookupLimits mid
-              outItems := outItems.push (attachLimits it ctx? out?)
+              if let some chain := chains.find? (·.id == mid) then
+                outItems := outItems.push (withRouteLimits it chain)
+              else
+                let (ctx?, out?) := lookupLimits mid
+                outItems := outItems.push (attachLimits it ctx? out?)
             | none =>
               outItems := outItems.push it
           for c in chains do
             if !c.id.isEmpty && !seenIds.contains c.id then
               seenIds := seenIds.push c.id
-              let first? := c.targets[0]?
-              let (mCtx?, mOut?) := match first? with
-                | some t => lookupLimits t.modelId
-                | none => (none, none)
-              let ctx? := mCtx?.orElse (fun _ => first?.bind fun t => if t.contextLimit > 0 then some t.contextLimit else none)
               let base : JVal := .obj #[
                 ("id", .str c.id),
                 ("object", .str "model"),
                 ("owned_by", .str "orbrouter"),
                 ("name", .str (if c.name.isEmpty then c.id else c.name))
               ]
-              outItems := outItems.push (attachLimits base ctx? mOut?)
+              outItems := outItems.push (withRouteLimits base c)
           for (mid, cm, owner) in customMeta do
             if !mid.isEmpty && !seenIds.contains mid then
               seenIds := seenIds.push mid
@@ -3441,8 +3491,11 @@ def resolveLocalCoreHarnessSetup
             OrbCore.RemoteDispatch.piCatalogFor st.store ownerUserId st.bootstrapAdminId
               (OrbBin.HarnessProxy.normalizePiModelKey rawModel)
           else pure #[]
+        let keys := OrbBin.HarnessProxy.policyKeys normHarness rawModel piCatalog
+        let policies ← if keys.isEmpty then pure #[] else
+          harnessModelPolicies st.store st.cfg.workingDir (← st.chainsRef.get) ownerUserId keys
         match ← OrbBin.HarnessProxy.harnessProxySetupWithHome normHarness rawModel
-            s!"http://{host}:{boundPort}" tok s!"{st.store.rootDir}/core-turns" missionId piCatalog with
+            s!"http://{host}:{boundPort}" tok s!"{st.store.rootDir}/core-turns" missionId piCatalog policies with
         | .error e => return .error s!"local harness setup failed: {e}"
         | .ok s =>
           -- Core runs as root: Claude refuses to skip permissions as root unless told it is sandboxed.
@@ -7178,7 +7231,18 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       match ← mintMissionProxyToken st.store mid ownerUid exp with
       | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
       | .ok pTok =>
-        return .ok (mkJson 201 s!"\{\"mission_id\":{jsonEscape mid},\"token\":{jsonEscape pTok},\"expires_at\":{exp}}")
+        let request := (OrbBin.Json.parseBytes req.bodySlice.toByteArray).toOption.getD .null
+        let harness := (request.fieldStr? "harness").getD ""
+        let model := (request.fieldStr? "model").getD mRec.modelOverride
+        let catalog ← if harness == "pi" then
+            OrbCore.RemoteDispatch.piCatalogFor st.store ownerUid st.bootstrapAdminId
+              (OrbBin.HarnessProxy.normalizePiModelKey model)
+          else pure #[]
+        let keys := OrbBin.HarnessProxy.policyKeys harness model catalog
+        let policies ← if keys.isEmpty then pure #[] else
+          harnessModelPolicies st.store st.cfg.workingDir (← st.chainsRef.get) ownerUid keys
+        return .ok (mkJson 201 (renderCompact (.obj #[("mission_id", .str mid), ("token", .str pTok),
+          ("expires_at", .uint64 exp), ("model_policies", OrbBin.HarnessProxy.modelPoliciesJson policies)])))
 
   -- Antigravity on Core accounts for a mission on the user's computer (`orb-locald`). Each turn
   -- asks for a grant; Core chooses the account then, so an exhausted or parked one is replaced.
@@ -11519,7 +11583,10 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
     let providerHub := { baseProviderHub with
       resolveTransport? := some (fun provider account => AccountVpnRoutes.resolve store.missionsDb account fun pref =>
         AccountVpnPool.allocate vpnPool store.rootDir vpnCoordinatorDir store.missionsDb account provider pref) }
-    let remoteSup := { remoteSup with providerHub? := some providerHub }
+    let remoteSup := { remoteSup with
+      providerHub? := some providerHub
+      modelPolicies := fun owner keys => do
+        harnessModelPolicies store cfg.workingDir (← chainsRef.get) owner keys }
     let appState : CoreAppState := {
       cfg := cfg
       store := store
@@ -11589,7 +11656,11 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
       if effMeshHost.isEmpty then none
       else some fun provider account =>
         AccountVpnRelay.proxyUrl (effectiveJwtSecret cfg) listener.port provider account effMeshHost "socks5h"
-    let providerHub := { providerHub with accountRelayUrl? := relayUrl? }
+    let providerHub := { providerHub with
+      accountRelayUrl? := relayUrl?
+      onModelLimitsChanged := do
+        let fresh ← loadRoutingChainsFromStore store cfg.workingDir
+        discard <| publishRoutingChainsUpdate appState fresh (forceBump := false) }
     let remoteSup := { remoteSup with
       providerHub? := some providerHub
       vpnPool? := some vpnPool
