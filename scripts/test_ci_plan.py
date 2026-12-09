@@ -466,7 +466,7 @@ class PlanTest(unittest.TestCase):
         self.assertIn("needs: test", publish)
         self.assertIn("id-token: write", publish)
         self.assertIn("github.ref == 'refs/heads/master' && github.event_name != 'pull_request'", publish)
-        self.assertIn("needs.test.outputs.module_pack_artifact", publish)
+        self.assertIn("needs.test.outputs.module_cache_artifact", publish)
 
     def test_github_output(self):
         with tempfile.TemporaryDirectory() as d:

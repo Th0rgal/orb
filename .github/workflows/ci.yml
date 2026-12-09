@@ -107,22 +107,26 @@ jobs:
     needs: plan
     if: (needs.plan.outputs.run_test == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     outputs:
-      module_pack_artifact: ${{ steps.upload-cas.outputs.artifact-id }}
-      module_cache_artifact: ${{ steps.upload-module-cache.outputs.artifact-id }}
+      module_cache_artifact: ${{ steps.upload-module-scope.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup-turbo-lean
 
+      - name: Install the module-cache transport
+        id: module-cli
+        if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@7fa70dcc0850a8e570caa89d2bc86568d01b6134
       - name: Restore OrbCore modules from lean.ci
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
         continue-on-error: true
         timeout-minutes: 5
         env:
+          CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
           CACHE_TRUST: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && 'trusted' || 'untrusted' }}
         run: |
-          turbo-lean --no-daemon --json cache pull --url https://cas.lean.ci \
+          "$CACHE_CLIENT" --no-daemon --json cache pull --url https://cas.lean.ci \
             --repo Th0rgal/orb --branch master --project-dir lean/OrbCore --trust-domain "$CACHE_TRUST"
 
       - name: Install native build dependencies
@@ -216,7 +220,6 @@ jobs:
         continue-on-error: true
         run: python3 scripts/orb_release.py pack-cas --out "$RUNNER_TEMP/lean-cas" --tree "${{ needs.plan.outputs.tree_hash }}" --commit "$GITHUB_SHA"
       - name: Upload Lean cache pack
-        id: upload-cas
         if: steps.cas.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@v4
@@ -226,21 +229,30 @@ jobs:
           retention-days: 7
           compression-level: 0
           if-no-files-found: error
-      - name: Stage the tested module-cache publisher
-        if: steps.cas.outcome == 'success' && github.repository == 'Th0rgal/orb' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+      - name: Export only the reachable portable cache actions for this tree
+        id: module-scope
+        if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
+        env:
+          CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
         run: |
-          stage="$RUNNER_TEMP/module-cli"
+          set -euo pipefail
+          stage="$RUNNER_TEMP/module-cache"
           mkdir -p "$stage"
-          install -m 755 "$(command -v turbo-lean)" "$stage/turbo-lean"
-          (cd "$stage" && sha256sum turbo-lean > SHA256SUMS)
-      - name: Upload inputs for the authenticated cache publisher
-        id: upload-module-cache
-        if: steps.cas.outcome == 'success' && github.repository == 'Th0rgal/orb' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+          "$CACHE_CLIENT" --no-daemon --json cache scope --repo Th0rgal/orb \
+            --project-dir lean/OrbCore --out "$stage/scope.json" --pack-out "$stage/modules.tlpack"
+          jq -e --arg tree "$(git rev-parse 'HEAD^{tree}')" \
+            '.tree == $tree and (.actions | length > 0)' "$stage/scope.json"
+          (cd "$stage" && sha256sum scope.json modules.tlpack > SHA256SUMS)
+      - name: Stage the scoped portable pack for the publisher
+        id: upload-module-scope
+        if: steps.module-scope.outcome == 'success' && github.repository == 'Th0rgal/orb' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: orb-module-cache-publisher
-          path: ${{ runner.temp }}/module-cli
+          name: orb-module-cache
+          path: ${{ runner.temp }}/module-cache
           compression-level: 0
+          if-no-files-found: error
           retention-days: 1
       # setup-turbo-lean's post step archives the CAS and every .lake tree. CAS
       # blobs no .lake tree links accumulate across runs: master's archive
@@ -262,8 +274,13 @@ jobs:
   publish-module-cache:
     name: Publish and verify Orb module cache
     needs: test
-    if: needs.test.outputs.module_pack_artifact != '' && needs.test.outputs.module_cache_artifact != '' && github.repository == 'Th0rgal/orb' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    if: needs.test.outputs.module_cache_artifact != '' && github.repository == 'Th0rgal/orb' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
     runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-4vcpu-ubuntu-2604' || 'ubuntu-latest' }}
+    concurrency:
+      group: publish-orb-module-cache-master
+      cancel-in-progress: false
+    # CAS outages must not prevent deployment of exact-tree binaries already tested.
+    continue-on-error: true
     timeout-minutes: 25
     permissions:
       contents: read
@@ -272,32 +289,34 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Install the module-cache transport
+        id: module-cli
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@7fa70dcc0850a8e570caa89d2bc86568d01b6134
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ needs.test.outputs.module_cache_artifact }}
           path: ${{ runner.temp }}/module-cache
           merge-multiple: true
-      - uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ needs.test.outputs.module_pack_artifact }}
-          path: ${{ runner.temp }}/module-cache
-          merge-multiple: true
       - name: Publish tested portable modules and verify a clean restore
+        env:
+          CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/module-cache"
-          (cd "$stage" && sha256sum -c SHA256SUMS && \
-            echo "$(jq -er .pack_sha256 manifest.json)  lean-cas.tlpack" | sha256sum -c -)
-          cli="$stage/turbo-lean"
-          chmod +x "$cli"
+          (cd "$stage" && sha256sum -c SHA256SUMS)
+          if [[ "$(git ls-remote origin refs/heads/master | cut -f1)" != "$GITHUB_SHA" ]]; then
+            echo "A newer master commit will publish the module index"
+            exit 0
+          fi
           export TURBO_LEAN_HOME
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-publish-XXXXXX")
-          "$cli" --no-daemon import "$stage/lean-cas.tlpack" --allow-unattested-trusted
+          "$CACHE_CLIENT" --no-daemon import "$stage/modules.tlpack" --allow-unattested-trusted
           args=(--url https://cas.lean.ci --repo Th0rgal/orb --branch master --project-dir lean/OrbCore)
-          "$cli" --no-daemon --json cache push "${args[@]}" | tee "$stage/push.json"
+          "$CACHE_CLIENT" --no-daemon --json cache push "${args[@]}" --scope "$stage/scope.json" | tee "$stage/push.json"
           jq -e '.transport == "cas" and .cas.blobs > 0' "$stage/push.json"
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-readback-XXXXXX")
-          "$cli" --no-daemon --json cache pull "${args[@]}" --trust-domain untrusted | tee "$stage/pull.json"
+          env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+            "$CACHE_CLIENT" --no-daemon --json cache pull "${args[@]}" --trust-domain untrusted | tee "$stage/pull.json"
           jq -e --arg tree "$(git rev-parse 'HEAD^{tree}')" \
             '.tree == $tree and .cas.downloaded_blobs > 0' "$stage/pull.json"
 

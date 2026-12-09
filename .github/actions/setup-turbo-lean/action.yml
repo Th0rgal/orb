@@ -51,10 +51,6 @@ runs:
             [[ ! -e "$path" ]] || { echo "Unexpected existing project output: $path"; exit 1; }
           done
           echo "Cold $GITHUB_JOB at $GITHUB_SHA: empty CAS $cas; no Lake builds, desktop binaries or Docker prebuilds"
-        elif [[ "$GITHUB_JOB" == test && "$GITHUB_REPOSITORY" == Th0rgal/orb && "$GITHUB_REF" == refs/heads/master ]]; then
-          # Only portable records produced in this checkout or pulled from Orb's
-          # own public namespace may be included in the public module cache.
-          cas=$(mktemp -d "$RUNNER_TEMP/orb-publishable-XXXXXX")
         fi
         echo "TURBO_LEAN_HOME=$cas" >> "$GITHUB_ENV"
         os_name="$(uname -s)"
