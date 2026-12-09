@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check the launcher/embedding contract; tests/test_live_delivery.py exercises the wire."""
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -16,6 +17,8 @@ SCRIPT = (ROOT / "scripts/orb_desktop_dev.sh").read_text()
 def test_live_core_bootstrap_reads_saved_connection() -> None:
     transport = ROOT / 'lean/OrbDesktop/OrbDesktop/live_transport.py'
     assert 'include_str "live_transport.py"' in CORE
+    digest = hashlib.sha256(transport.read_bytes()).hexdigest()[:16]
+    assert f'-- live_transport.py sha256: {digest}' in CORE, 'update the transport digest in Core.lean'
     # Run the embedded helper in isolation with a temporary HOME. An explicit
     # missing ORB_STATE_DIR must not fall back to another user's saved token.
     with tempfile.TemporaryDirectory() as home:
