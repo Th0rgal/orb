@@ -4559,15 +4559,16 @@ def deleteSidecarAuthFileForProvider (store : CoreStore) (workingDir providerId 
   let accounts ← loadHydratedProviders store workingDir (includeDisabledForAll := true)
   let some hp := accounts.find? (fun p => p.id == providerId) | return none
   let file := accountRoutingFile accounts hp
-  if file.isEmpty then
-    if !hp.boundOauthFile.isEmpty || hp.oauthFromSidecar then
-      return some (jsonErr 409 "No unique login file is bound to this provider")
-    return none
+  -- A shared or display-only credential belongs to the pool. Only remove the Core row.
+  if file.isEmpty then return none
   let failure := some (jsonErr 502 "CLIProxyAPI could not remove the provider login")
   let some key ← resolveCliProxyMgmtKey? | return failure
   let base ← resolveCliProxyBaseUrl
   match ← sendJsonRequest "DELETE" s!"{base}/v0/management/auth-files?name={urlEncodeComponent file}"
       (some key) none #[] 5000 65536 with
+  | .ok (404, _, _) =>
+    if (← scanCliProxyAuthFiles).any (fun af => af.fileName == file) then return failure
+    return none
   | .ok (code, _, _) => if 200 ≤ code && code < 300 then return none else return failure
   | .error _ => return failure
 
