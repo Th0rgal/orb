@@ -285,6 +285,22 @@ def runFastMemoryBrokerTests
     return 1
 
   -- (b) Loopback Hindsight MCP server + `executeMemoryMcpTool` + `/api/mcp/*` routes + managed/bunker denials
+  -- Hindsight can return a single result larger than lean-sys's generic stream cap.
+  let padding := String.join (List.replicate 4096 (String.ofList (List.replicate 1024 'x')))
+  let largeReply := "data: {\"result\":1,\"padding\":\"" ++ padding ++ "\"}\n\n"
+  let .ok large := parseMcpUpstreamBody "text/event-stream" largeReply
+    | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: large MCP SSE reply"; return 1
+  unless large.fieldNat? "result" == some 1 do
+    closeCoreStore store
+    IO.eprintln "[orb-core-test] FAIL: large MCP SSE result mismatch"
+    return 1
+  let legacyReply := "  data: {\"result\":0}\n\tdata: {\"error\":\"latest\"}"
+  let .ok parsedLegacy := parseMcpUpstreamBody "text/event-stream" legacyReply
+    | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: legacy MCP SSE missing final delimiter"; return 1
+  if parsedLegacy.fieldStr? "error" != some "latest" then
+    closeCoreStore store
+    IO.eprintln "[orb-core-test] FAIL: legacy MCP SSE must return the last reply"
+    return 1
   let .ok (memListenFd, memPort) ← tcpListen "127.0.0.1" 0 16
     | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: loopback Hindsight fixture listen failed"; return 1
   let _ ← IO.asTask (prio := .dedicated) do
@@ -293,14 +309,25 @@ def runFastMemoryBrokerTests
         let _ ← readHttpRequestFromFd cfd none 2000
         let (ct, body) :=
           if idx == 0 then
-            ("text/event-stream", "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"structuredContent\":{\"hits\":[{\"path\":\"projects/orb.md\",\"title\":\"Orb Architecture\"}]}}}\n\n")
+            ("text/event-stream",
+             ": heartbeat\r\n\r\nevent: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\r\n" ++
+             "data: \"result\":{\"structuredContent\":{\"hits\":[{\"path\":\"projects/orb.md\",\"title\":\"Orb Architecture\"}]}}}\r\n\r\n" ++
+             "data: [DONE]\r\n\r\n")
           else if idx == 1 then
             ("application/json", "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"# Orb Architecture\\nPure Lean 4.\"}]}}")
           else if idx == 2 then
             ("application/json", "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"structuredContent\":{\"entries\":[\"projects/orb.md\"]}}}")
           else
             ("application/json", "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"structuredContent\":{\"memories\":[\"Thomas prefers Lean 4 over Rust\"]}}}")
-        let wire := s!"HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {body.utf8ByteSize}\r\nConnection: close\r\n\r\n{body}".toUTF8
+        let wire := if idx == 0 then
+          let bytes := body.toUTF8
+          -- Split the first CRLF across HTTP chunks.
+          let split := ": heartbeat\r".utf8ByteSize
+          s!"HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".toUTF8 ++
+            encodeHttpChunk (bytes.extract 0 split) ++ encodeHttpChunk (bytes.extract split bytes.size) ++
+            encodeHttpChunk ByteArray.empty
+        else
+          s!"HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {body.utf8ByteSize}\r\nConnection: close\r\n\r\n{body}".toUTF8
         discard <| writeAll cfd wire false
         discard <| closeFd cfd
     discard <| closeFd memListenFd
