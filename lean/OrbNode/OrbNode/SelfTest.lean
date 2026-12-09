@@ -865,7 +865,16 @@ private def prepareSelfTestLeanToolchain (tmpRoot : String) : IO String := do
         cmd := "ln"
         args := #["-sfn", (hostElan / "bin").toString, (wElan / "bin").toString]
       }
-  let cached ← listCachedToolchains tmpRoot
+  -- Choose only among toolchains the job's `ELAN_HOME` (`<tmpRoot>/caches/elan`) actually exposes;
+  -- `listCachedToolchains` also scans other elan roots, so a toolchain found there would make elan
+  -- download it at job time and print its progress into the job log.
+  let wTc := wElan / "toolchains"
+  let mut cached : Array String := #[]
+  if ← wTc.isDir then
+    if let .ok entries ← wTc.readDir |>.toBaseIO then
+      for e in entries do
+        if ← e.path.isDir then
+          cached := cached.push e.fileName
   let chosenDir :=
     if cached.contains "leanprover--lean4---v4.36.0" then
       "leanprover--lean4---v4.36.0"
