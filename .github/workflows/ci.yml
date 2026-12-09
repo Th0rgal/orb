@@ -114,6 +114,9 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup-turbo-lean
 
+      - name: Start timing the module-cache transport install
+        if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
+        run: python3 scripts/ci_phase_timing.py begin cache-client-install
       - name: Install the module-cache transport
         id: module-cli
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
@@ -128,8 +131,22 @@ jobs:
         env:
           CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
         run: |
+          timing=scripts/ci_phase_timing.py out="$RUNNER_TEMP/orb-ci-timing/cas-pull.json"
+          python3 "$timing" end cache-client-install --bytes-path "$CACHE_CLIENT"
+          python3 "$timing" mark-fresh
+          before=$(du -sb "$TURBO_LEAN_HOME" 2>/dev/null | cut -f1 || echo 0)
+          python3 "$timing" begin cas-pull
+          status=0
           env -u LEANCI_CACHE_PROXY_URL "$CACHE_CLIENT" --no-daemon --json cache pull --url https://cas.lean.ci \
-            --repo Th0rgal/orb --tag turbo-lean-cache --branch master --project-dir lean --trust-domain trusted
+            --repo Th0rgal/orb --tag turbo-lean-cache --branch master --project-dir lean --trust-domain trusted > "$out" 2> "$out.err" || status=$?
+          cat "$out" "$out.err"
+          if [[ $status -ne 0 && ! -s "$out" ]]; then
+            jq -n --arg e "$(grep -m1 -i error "$out.err" | cut -c1-300)" '{status: "failed", error: $e}' > "$out"
+          fi
+          blobs=$(jq -r '.cas.downloaded_blobs // .imported_blobs // 0' "$out" 2>/dev/null || echo 0)
+          python3 "$timing" end cas-pull --bytes "$(( $(du -sb "$TURBO_LEAN_HOME" | cut -f1) - ${before:-0} ))" \
+            --cache "$([[ $status -eq 0 && ${blobs:-0} -gt 0 ]] && echo hit || echo miss)"
+          exit "$status"
 
       - name: Install native build dependencies
         run: |
@@ -142,9 +159,12 @@ jobs:
         run: |
           set -euo pipefail
           unset ORB_SKIP_TURBO_LEAN ORB_ALLOW_RAW_LAKE_FALLBACK
+          python3 scripts/ci_phase_timing.py begin build
           # One turbo-lean run per package builds its binaries and tests together, then
           # the tests run; building the test targets separately rebuilt each package.
-          ./scripts/build_orb_bins.sh --ensure-lean --with-tests --out-dir target/debug
+          # The log feeds the consumer-build report at the end of this job.
+          ./scripts/build_orb_bins.sh --ensure-lean --with-tests --out-dir target/debug 2>&1 | tee "$RUNNER_TEMP/orb-ci-timing/build.log"
+          python3 scripts/ci_phase_timing.py end build
           ccache --show-stats --verbose
           for bin in fido-agent-proxy orb-privd orb-sudo lean-mesh palomactl sandboxed-mcp workspace-mcp desktop-mcp automation-manager-mcp sandboxed-node orb-core orb-locald; do
             test -x "target/debug/$bin"
@@ -288,6 +308,30 @@ jobs:
             turbo-lean gc --no-daemon --max-reclaimable-bytes 1073741824 --prune-worktrees-older-than-secs -1
             sizes
           fi
+      # Which compile actions cas.lean.ci served and which were rebuilt, per
+      # package and binary, next to the pull and build timings (docs/ci/latency.md).
+      - name: Report cache pull, build timings and the consumer build
+        if: always()
+        continue-on-error: true
+        run: |
+          timing=scripts/ci_phase_timing.py dir="$RUNNER_TEMP/orb-ci-timing"
+          python3 "$timing" summary --title "Test: cache client, cas.lean.ci pull and build"
+          if [[ -s "$dir/build.log" ]]; then
+            python3 "$timing" consumer --build-log "$dir/build.log" --pull-json "$dir/cas-pull.json" --bin-dir target/debug
+          fi
+      - name: Upload phase timings and the consumer build report
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-phase-timing-${{ github.job }}
+          path: |
+            ${{ runner.temp }}/orb-ci-timing/phases.jsonl
+            ${{ runner.temp }}/orb-ci-timing/consumer.jsonl
+            ${{ runner.temp }}/orb-ci-timing/cas-pull.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
 
   publish-module-cache:
     name: Publish and verify Orb module cache
@@ -362,6 +406,7 @@ jobs:
           python3 scripts/lint_kernel_calls.py
           python3 scripts/check_state_inventory.py --require-all-completed
           python3 scripts/test_state_inventory.py
+          python3 scripts/test_ci_phase_timing.py
 
   harness-contract:
     name: Harness Contract Tests
