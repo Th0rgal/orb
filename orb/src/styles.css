@@ -192,6 +192,15 @@
 /* Queued messages sit a step below the composer, as in Cursor. */
 :root { --queue-bg: color-mix(in srgb, var(--bg-elev) 50%, var(--bg)); }
 html, body, #root, .app { height: 100%; margin: 0; background: transparent; }
+/* With a native Linux sidebar the WebView owns only the content pane. Paint its
+   viewport too, so WPE never exposes its default gray canvas at a scroll edge. */
+:root[data-platform="linux"]:has(.app[data-native-chrome="true"]) {
+  background-color: var(--bg);
+  overflow: clip;
+}
+:root[data-platform="linux"] .app[data-native-chrome="true"] .main > .page {
+  overscroll-behavior-y: none;
+}
 body {
   /* Transparent so the macOS vibrancy shows through the sidebar. */
   color: var(--fg);
