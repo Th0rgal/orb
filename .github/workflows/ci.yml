@@ -166,7 +166,7 @@ jobs:
           producer: ${{ steps.module-producer.outputs.binary }}
           project-dir: lean
           targets: Orb
-          additional-projects: '{"LeanMesh":["LeanMesh"],"OrbNetLeaf":["OrbNetLeaf"]}'
+          additional-projects: '{"LeanMesh":["LeanMesh"],"OrbClient":["OrbClient","orb-client-test"]}'
           stage-dir: ${{ runner.temp }}/module-cache
       - name: Verify the module scope and checksum the public pack
         id: module-scope
