@@ -416,9 +416,14 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-turbo-lean
 
+      - name: Install policy test dependencies
+        run: |
+          deps=$(mktemp -d "$RUNNER_TEMP/policy-python.XXXXXX")
+          python3 -m pip install --target "$deps" 'PyYAML>=6,<7' 'ruamel.yaml' 'cryptography'
+          echo "PYTHONPATH=$deps${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+
       - name: Test project skill preparation and ownership
         run: |
-          python3 -m pip install --user 'PyYAML>=6,<7' 'ruamel.yaml' 'cryptography'
           python3 -m unittest discover -s tests -p project_skills_test.py
           python3 -m unittest discover -s tests -p library_skills_test.py
 
