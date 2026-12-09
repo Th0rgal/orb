@@ -3666,7 +3666,7 @@ def archiveTreeForkFilterSql (skipForks : Bool) : String :=
 private def adoptTransferSuccessorUnlocked
     (st : CoreStore) (sourceId successorId updatedAt : String) : IO (Except String Unit) := do
   let q ← execParamQueryUnlocked st.missionsDb
-    ("SELECT id,COALESCE(status,''),COALESCE(owner_user_id,''),COALESCE(tags,'[]'),COALESCE(run_generation,1) " ++
+    ("SELECT id,COALESCE(status,''),COALESCE(owner_user_id,''),COALESCE(tags,'[]'),COALESCE(run_generation,1),COALESCE(parent_mission_id,'') " ++
      "FROM missions WHERE id IN (?1,?2);")
     #[sourceId, successorId]
   match q with
@@ -3680,7 +3680,7 @@ private def adoptTransferSuccessorUnlocked
       | return .error "successor_not_found"
     let owner := (src[2]?).getD ""
     if (succ[2]?).getD "" != owner then return .error "successor_owner_mismatch"
-    if !(parseStringJsonArray ((succ[3]?).getD "[]")).contains s!"fork-of:{sourceId}" then
+    if (succ[5]?).getD "" != sourceId || !(parseStringJsonArray ((succ[3]?).getD "[]")).contains s!"fork-of:{sourceId}" then
       return .error "successor_not_fork"
     if Orb.LifecycleEffectFence.isArchivedMissionStatus ((succ[1]?).getD "").trimAscii.toString then
       return .error "successor_archived"
@@ -3692,7 +3692,7 @@ private def adoptTransferSuccessorUnlocked
        "AND instr(COALESCE(c.tags,''), '\"fork-of:' || ?1 || '\"')=0 " ++
        "UNION SELECT s.root,m.id,COALESCE(m.superseded_by_mission_id,'') FROM missions m JOIN sub s ON m.parent_mission_id=s.id " ++
        "WHERE m.id<>s.superseded_by) " ++
-       "UPDATE missions SET parent_mission_id=?2 WHERE id IN (" ++
+       "UPDATE missions SET parent_mission_id=?2,state_revision=state_revision+1 WHERE id IN (" ++
        "SELECT s.root FROM sub s JOIN missions m ON m.id=s.id WHERE " ++
        "m.status IN ('active','pending','waiting_background') " ++
        "OR EXISTS(SELECT 1 FROM mission_runs r WHERE r.mission_id=m.id AND " ++
@@ -3797,12 +3797,21 @@ def setMissionStatusFromClientCascade
         if !blockers.isEmpty then
           if let some ref := blockedBy? then ref.set blockers
           return .error "mission_running"
-        if toArchive.isEmpty then return .ok #[]
         for id in toArchive do
           let fenced ← fenceArchiveFor id
           if !fenced.isEmpty then
             if let some ref := blockedBy? then ref.set fenced
             return .error "mission_running"
+        -- Keep the receipt and native-process fences above before adopting settled work.
+        -- The successor remains a version of the source. Its workers retain their own subtrees.
+        if transfer then
+          let moved ← execParamQueryUnlocked st.missionsDb
+            ("UPDATE missions SET parent_mission_id=?2,state_revision=state_revision+1 " ++
+             "WHERE parent_mission_id=?1 AND id<>?2 AND owner_user_id=(SELECT owner_user_id FROM missions WHERE id=?1) " ++
+             "AND instr(COALESCE(tags,''), '\"fork-of:' || ?1 || '\"')=0;")
+            #[missionId, successorId]
+          if let .error e := moved then return .error e
+          toArchive := toArchive.filter (· == missionId)
         for id in toArchive do
           let upd ← execParamQueryUnlocked st.missionsDb
             "UPDATE missions SET status='acknowledged',state_revision=state_revision+1,run_generation=run_generation+1,updated_at=?2 WHERE id=?1;"

@@ -1781,10 +1781,11 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     let forkTags := "[\"forked-from:t-src\",\"fork-of:t-src\"]"
     for (id, status) in #[("t-src", "interrupted"), ("t-dst", "active"), ("t-live", "active"),
         ("t-armed", "awaiting_user"), ("t-done", "completed"), ("t-other", "awaiting_user"),
-        ("t-foreign", "awaiting_user")] do
+        ("t-foreign", "awaiting_user"), ("t-old", "acknowledged"), ("t-leaf", "completed")] do
       missionSql db id status "managed" 1
     exec "UPDATE missions SET owner_user_id=?1 WHERE id LIKE 't-%';" #[adminId]
-    exec "UPDATE missions SET parent_mission_id='t-src' WHERE id IN ('t-dst','t-live','t-armed','t-done','t-foreign');" #[]
+    exec "UPDATE missions SET parent_mission_id='t-src' WHERE id IN ('t-dst','t-live','t-armed','t-done','t-foreign','t-old');" #[]
+    exec "UPDATE missions SET parent_mission_id='t-done' WHERE id='t-leaf';" #[]
     exec "UPDATE missions SET tags=?1,run_generation=7 WHERE id='t-dst';" #[forkTags]
     exec "UPDATE missions SET tags=?1,owner_user_id='someone-else' WHERE id='t-foreign';" #[forkTags]
     addRun db "t-dst-run" "t-dst" "7" "running"
@@ -1845,8 +1846,10 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check ((← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-armed';") == "awaiting_user|t-dst" &&
         (← cellOf "SELECT phase FROM mission_continuations WHERE id='tc-armed';") == "1")
       "a worker waiting on its own wake-up is re-parented, not archived"
-    check ((← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-done';") == "acknowledged|t-src")
-      "a settled worker is archived with the source"
+    check ((← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-done';") == "completed|t-dst" &&
+        (← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-old';") == "acknowledged|t-dst" &&
+        (← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-leaf';") == "completed|t-done")
+      "settled and archived submissions follow the controller with their statuses and subtrees intact"
     check ((← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-foreign';") == "awaiting_user|t-src")
       "another owner's fork is neither archived nor re-parented"
     check ((← cellOf "SELECT mission_id||'|'||run_generation||'|'||phase FROM mission_continuations WHERE id='tc-child';") == "t-dst|7|1" &&
@@ -1946,9 +1949,9 @@ def testTransferArchiveLostReceipt (root : String) : IO Unit := do
     let (stOk, bodyOk) ← sendRest app jwt "POST" statusPath transfer
     check (stOk == 200) s!"transfer-archive succeeds once the gone node's receipt is lost (got {stOk}: {bodyOk})"
     check ((← cellOf "SELECT status||'|'||superseded_by_mission_id FROM missions WHERE id='l-src';") == "acknowledged|l-dst" &&
-        (← cellOf "SELECT status FROM missions WHERE id='l-wkr';") == "acknowledged" &&
+        (← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='l-wkr';") == "interrupted|l-dst" &&
         (← cellOf "SELECT status FROM missions WHERE id='l-dst';") == "active")
-      "the source and its settled worker are archived; the destination keeps running"
+      "the source is archived and the destination retains the settled worker"
     -- Blame reaches below the direct children, and only the source's own work blames it.
     for (id, status) in #[("b-src", "interrupted"), ("b-mid", "completed"), ("b-leaf", "completed")] do
       missionSql db id status "managed" 1

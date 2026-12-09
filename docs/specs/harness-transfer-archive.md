@@ -67,11 +67,11 @@ as before and old rows need no migration.
 **T3. The successor takes over the coordinator role.** In the same transaction
 as the archive:
 
-- each direct child of the source that is still live moves under the successor
-  (`parent_mission_id = successor`). Live means: it or a mission below it is
-  `active`, `pending` or `waiting_background`, has an open run, or holds an
-  armed wake-up. Forks of the source, archived children and children of another
-  owner do not move;
+- each same-owner direct sub-mission follows the controller to its successor.
+  Its status, folder and descendants stay intact, including completed, interrupted
+  and already archived submissions. Conversation versions retain their fork links.
+  The transaction first moves live work, then checks the existing archive fences
+  before moving settled work. An unresolved remote receipt can still refuse the transfer;
 - the source's armed `child_mission_terminal` wake-ups move to the successor
   with the successor's `run_generation`, so the new agent receives the
   completions of the workers it inherited. The earliest armed `time` wake-up
@@ -80,8 +80,7 @@ as the archive:
   runs and are revoked with it, as in any archive;
 - the source records `superseded_by_mission_id = successor`.
 
-Settled children stay under the source and are archived with it, as before. If
-the archive is refused, none of this is kept.
+Only the replaced controller is archived. A refusal rolls back the entire transfer.
 
 **T4. A plain archive stops at superseded successors.** Without
 `successor_mission_id` the whole tree — ordinary forks included — must be
