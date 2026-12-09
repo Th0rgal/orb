@@ -18,7 +18,7 @@ test("a delayed project or detail row cannot undo a transferred worker's parent"
   expect(serializeNativeChromeMission(prior as Mission).parent_mission_id).toBe(transfer.after.parent_mission_id);
   expect(mergeMission(moved, prior).parent_mission_id).toBe(transfer.after.parent_mission_id);
   expect(stickHierarchy({ ...prior, state_revision: undefined }).parent_mission_id).toBe(transfer.after.parent_mission_id);
-  expect(mergeMission(prior, { id: prior.id, status: "running" }, "partial").parent_mission_id).toBe(transfer.after.parent_mission_id);
+  expect(mergeMission(prior, { id: prior.id, ...transfer.partial, status: "running" }, "partial").parent_mission_id).toBe(transfer.after.parent_mission_id);
 });
 
 test("a full row replaces the old one but never drops its parent links", () => {

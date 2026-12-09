@@ -444,7 +444,7 @@ object OrbMissionTree {
 
     /** Parent links and `/btw` subtree markers are sticky (docs/specs/sidebar-hierarchy.md):
      * a payload that omits the link never moves a known child to the root or leaks a `/btw` worker. */
-    private data class KnownParent(val id: String, val revision: Long)
+    private data class KnownParent(val id: String, val revision: Long, val direct: Boolean)
     private val knownParents = java.util.concurrent.ConcurrentHashMap<String, KnownParent>()
     private val knownBtw = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val seenFacts = java.util.concurrent.ConcurrentHashMap<String, Seen>()
@@ -849,7 +849,7 @@ object OrbMissionTree {
         if (parent.isNullOrEmpty()) {
             knownParents.remove(id)
         } else {
-            knownParents.compute(id) { _, prior -> KnownParent(parent, prior?.revision ?: 0L) }
+            knownParents.compute(id) { _, prior -> KnownParent(parent, prior?.revision ?: 0L, direct = true) }
             placements.computeIfPresent(id) { _, cur ->
                 cur.copy(folder = "", optimisticFolder = cur.optimisticFolder?.let { "" })
             }
@@ -1008,17 +1008,18 @@ object OrbMissionTree {
     /** The mission that launched this one. A fork is another version, never launched work. */
     fun parentId(mission: OrbRow): String? {
         val id = mission.id
-        val found = payloadParentId(mission)
+        val direct = mission.str("parent_mission_id")?.takeIf { it.isNotEmpty() && it != forkSource(mission) }
+        val found = direct ?: fallbackParentId(mission)
         if (id.isEmpty()) return found
         if (found == null) return knownParents[id]?.id
         val revision = (mission.raw["state_revision"] as? Number)?.toLong() ?: 0L
         return knownParents.compute(id) { _, prior ->
-            if (prior != null && prior.revision > revision) prior else KnownParent(found, revision)
+            if (prior != null && (prior.revision > revision || prior.direct && direct == null)) prior
+            else KnownParent(found, revision, direct != null)
         }?.id
     }
 
-    private fun payloadParentId(mission: OrbRow): String? {
-        mission.str("parent_mission_id")?.takeIf { it.isNotEmpty() && it != forkSource(mission) }?.let { return it }
+    private fun fallbackParentId(mission: OrbRow): String? {
         mission.str(
             "callback_parent_mission_id",
             "parentMissionId",

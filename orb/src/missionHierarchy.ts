@@ -498,7 +498,8 @@ export function mergeMission<M extends HierarchyFields>(prev: M | undefined, inc
   } else if (mode === "full" || !prev) {
     merged = incoming as M;
   } else {
-    merged = { ...prev };
+    // A partial status can carry a newer revision while omitting its parent.
+    merged = { ...withHierarchy(prev) };
     for (const [key, value] of Object.entries(incoming)) if (value !== undefined) (merged as Record<string, unknown>)[key] = value;
   }
   return withHierarchy(merged);

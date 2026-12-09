@@ -102,6 +102,7 @@ class OrbMissionTreeTest {
         val parent = after.str("parent_mission_id")!!
         assertEquals(parent, OrbMissionTree.parentId(before))
         assertEquals(parent, OrbMissionTree.parentId(m(id)))
+        assertEquals(parent, OrbMissionTree.parentId(OrbRow(row + OrbJSON.dict(fixture["partial"])!!)))
         val tree = OrbMissionTree.nest(listOf(m(parent), before))
         assertEquals(listOf(id), tree.single().children.map { it.id })
     }
