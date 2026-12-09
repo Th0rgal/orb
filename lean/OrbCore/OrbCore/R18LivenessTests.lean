@@ -1865,6 +1865,18 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     let (stAgain, _) ← sendRest app jwt "POST" statusPath
       "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
     check (stAgain == 200) s!"repeating the transfer-archive is idempotent (got {stAgain})"
+    -- A pre-fix transfer left acknowledged workers under the acknowledged source.
+    exec "UPDATE missions SET parent_mission_id='t-src' WHERE id='t-old';" #[]
+    let refuseOld := fun (id : String) => pure (if id == "t-old" then #[id] else #[])
+    let refused ← setMissionStatusFromClientCascade store "t-src" "acknowledged" cursor refuseOld "t-dst"
+    check ((match refused with | .error e => e == "mission_running" | .ok _ => false) &&
+        (← cellOf "SELECT parent_mission_id FROM missions WHERE id='t-old';") == "t-src")
+      "a retained archived worker with an unsettled fence stays under the source until retry"
+    let (stRepair, _) ← sendRest app jwt "POST" statusPath
+      "{\"status\":\"acknowledged\",\"successor_mission_id\":\"t-dst\"}"
+    check (stRepair == 200 &&
+        (← cellOf "SELECT status||'|'||parent_mission_id FROM missions WHERE id='t-old';") == "acknowledged|t-dst")
+      "a successful legacy transfer retry repairs the retained worker without reopening it"
     -- Plain-archiving an older ancestor of a transfer-archived source (3dd662c2 -> cd03d8bd -> 076e5b25)
     -- must not cross `superseded_by_mission_id` into the live successor or its workers.
     missionSql db "t-grand" "interrupted" "managed" 1

@@ -3797,7 +3797,12 @@ def setMissionStatusFromClientCascade
         if !blockers.isEmpty then
           if let some ref := blockedBy? then ref.set blockers
           return .error "mission_running"
-        for id in toArchive do
+        -- A legacy transfer may have already archived both controller and workers.
+        -- Check retained workers before moving them even when their status will stay archived.
+        let toFence := if transfer && rows.size > 2 then
+          (rows.extract 1 rows.size).filterMap (·[0]?)
+        else toArchive
+        for id in toFence do
           let fenced ← fenceArchiveFor id
           if !fenced.isEmpty then
             if let some ref := blockedBy? then ref.set fenced
