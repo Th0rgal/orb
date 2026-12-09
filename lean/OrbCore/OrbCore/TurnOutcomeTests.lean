@@ -1542,17 +1542,6 @@ def run : IO Unit := do
       discard <| execParamQuery db "UPDATE mission_continuations SET phase=2 WHERE mission_id='m-goal-dispatch';" #[]
       let .ok (fd, port) ← LeanSys.Posix.tcpListen "127.0.0.1" 0 8
         | throw (IO.userError "Goal mock node listen failed")
-      let accepted ← IO.asTask do
-        let .ok conn ← LeanSys.Posix.tcpAcceptPoll fd 5000 | return false
-        try
-          let .ok req ← readCoreHttpRequestFromFd conn | return false
-          let body := "{\"accepted\":true}"
-          let response := s!"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.utf8ByteSize}\r\nConnection: close\r\n\r\n{body}"
-          let _ ← LeanSys.Posix.writeAll conn response.toUTF8
-          return req.method == "POST" && req.path == "/jobs" &&
-            ((String.fromUTF8? req.bodySlice.toByteArray).getD "").contains "resume '019ad719-730d-7777-9221-e0eabcd44611' -"
-        finally
-          discard <| LeanSys.Posix.closeFd conn
       setenvVar "SANDBOXED_REMOTE_NODES_ENABLED" "true"
       setenvVar "SANDBOXED_REMOTE_NODES" s!"mockgoal=http://127.0.0.1:{port}|TURN_OUTCOME_MOCK_TOK"
       setenvVar "TURN_OUTCOME_MOCK_TOK" "goal-mock-token"
@@ -1609,8 +1598,17 @@ def run : IO Unit := do
          finally
            discard <| LeanSys.Posix.closeFd followupFd
            setenvVar "SANDBOXED_REMOTE_NODES" s!"mockgoal=http://127.0.0.1:{port}|TURN_OUTCOME_MOCK_TOK"
+         -- Start the blocking peer only when its client runs. An earlier accept
+         -- can occupy the sole Lean worker needed by the unrelated follow-up test.
+         let accepted ← IO.asTask (prio := .dedicated) do
+           withMockNodeRequest fd fun conn req => do
+             mockNodeReply conn "200 OK" "{\"accepted\":true}"
+             check (req.method == "POST" && req.path == "/jobs" &&
+               ((String.fromUTF8? req.bodySlice.toByteArray).getD "").contains "resume '019ad719-730d-7777-9221-e0eabcd44611' -")
+               "Goal scheduler submits a resume of the existing Codex session"
          let fired ← tickContinuationScheduler store none none none sup none root (some launch) (some 22)
-         check ((← IO.ofExcept accepted.get) && fired == 1 && (← launches.get) == 0 &&
+         IO.ofExcept accepted.get
+         check (fired == 1 && (← launches.get) == 0 &&
            (← statusOf "m-goal-dispatch") == "active") "Goal scheduler recovers a claimed intent in the same Codex thread"
          let replayed ← tickContinuationScheduler store none none none sup none root (some launch) (some 22)
          check (replayed == 0) "a recovered claim is not dispatched twice"
