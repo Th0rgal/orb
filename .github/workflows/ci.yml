@@ -159,7 +159,7 @@ jobs:
         run: echo "binary=$(command -v turbo-lean)" >> "$GITHUB_OUTPUT"
       - name: Export the verified Orb library targets using the producing verifier
         if: steps.module-producer.outcome == 'success'
-        uses: Th0rgal/turbo-lean/.github/actions/stage-cache-cones@e554fe7e217156db3cd5fe7ad8dd6d8ca6f3941f
+        uses: Th0rgal/turbo-lean/.github/actions/stage-cache-cones@50ef81e87f6ea5fdbc4a2ec3c6d682a04d9e4dad
         env:
           TURBO_LEAN_EMIT_C: "1"
         with:
