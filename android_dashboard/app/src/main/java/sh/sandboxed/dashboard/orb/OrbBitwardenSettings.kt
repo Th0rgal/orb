@@ -1,7 +1,6 @@
 package sh.sandboxed.dashboard.orb
 
 import android.content.Context
-import android.content.ContextWrapper
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
@@ -67,7 +66,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -77,6 +75,26 @@ object OrbBitwardenApi {
     const val BASE = "/api/bitwarden"
 
     suspend fun broker(core: OrbCore): OrbDict = core.fetchDict("$BASE/broker")
+
+    /** Core returns named lists and reports BWS errors in a successful HTTP response.
+     * Older servers return the list directly. Only server-issued IDs can be save targets. */
+    fun listRows(value: Any?, field: String): List<OrbRow> {
+        val envelope = OrbJSON.dict(value)
+        OrbJSON.str(envelope, "error")?.let { throw OrbError(it) }
+        return OrbJSON.dictList(envelope?.get(field) ?: value).mapNotNull { item ->
+            OrbJSON.str(item, "id")?.let { OrbRow(it, item) }
+        }
+    }
+
+    suspend fun projects(core: OrbCore) = listRows(core.request("$BASE/projects"), "projects")
+
+    fun selectProject(projects: List<OrbRow>, selected: String?, default: String?): String? =
+        selected?.takeIf { id -> projects.any { it.id == id } }
+            ?: default?.takeIf { id -> projects.any { it.id == id } }
+            ?: projects.firstOrNull()?.id
+
+    fun secretsForProject(secrets: List<OrbRow>, projectId: String?): List<OrbRow> =
+        secrets.filter { projectId != null && it.str("projectId", "project_id") == projectId }
 
     fun pending(broker: OrbDict): List<OrbRow> =
         OrbJSON.dictList(broker["requests"]).map { OrbRow(it) }.filter { it.str("status") == "pending" }
@@ -112,18 +130,9 @@ object OrbBitwardenApi {
     }
 }
 
-private fun Context.findFragmentActivity(): FragmentActivity? {
-    var ctx: Context? = this
-    while (ctx is ContextWrapper) {
-        if (ctx is FragmentActivity) return ctx
-        ctx = ctx.baseContext
-    }
-    return null
-}
-
 /** Device-owner gate (biometric or device credential). Unlocks only in onAuthenticationSucceeded. */
 private fun authenticateOwner(context: Context, onResult: (Boolean, String?) -> Unit) {
-    val activity = context.findFragmentActivity()
+    val activity = context.fragmentActivity()
     val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
         BiometricManager.Authenticators.DEVICE_CREDENTIAL
     if (activity == null) {
@@ -193,6 +202,7 @@ fun OrbBitwardenSettingsPage(
     var showAccountSettings by remember { mutableStateOf(false) }
 
     var editorTarget by remember { mutableStateOf<OrbRow?>(null) }
+    var editorProjectId by remember { mutableStateOf<String?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
     var editorKey by remember { mutableStateOf("") }
     var editorValue by remember { mutableStateOf("") }
@@ -212,14 +222,8 @@ fun OrbBitwardenSettingsPage(
         }
     }
 
-    suspend fun loadSecrets(projectId: String?) {
-        if (projectId == null) {
-            secrets = emptyList()
-            return
-        }
-        runCatching {
-            core.fetchRows("${OrbBitwardenApi.BASE}/projects/${core.encodeComponent(projectId)}/secrets", null)
-        }.onSuccess { secrets = it }.onFailure { error = it.message }
+    suspend fun loadSecrets() {
+        secrets = OrbBitwardenApi.listRows(core.request("${OrbBitwardenApi.BASE}/secrets"), "secrets")
     }
 
     suspend fun loadAll() {
@@ -227,12 +231,9 @@ fun OrbBitwardenSettingsPage(
         try {
             status = core.fetchDict("${OrbBitwardenApi.BASE}/status")
             if (OrbJSON.bool(status, "configured") == true) {
-                projects = core.fetchRows("${OrbBitwardenApi.BASE}/projects", null)
-                val start = selectedProjectId?.takeIf { id -> projects.any { it.id == id } }
-                    ?: OrbJSON.str(status, "default_project_id")?.takeIf { id -> projects.any { it.id == id } }
-                    ?: projects.firstOrNull()?.id
-                selectedProjectId = start
-                loadSecrets(start)
+                projects = OrbBitwardenApi.projects(core)
+                selectedProjectId = OrbBitwardenApi.selectProject(projects, selectedProjectId, OrbJSON.str(status, "default_project_id"))
+                loadSecrets()
             }
         } catch (e: Throwable) {
             error = e.message
@@ -328,7 +329,7 @@ fun OrbBitwardenSettingsPage(
         notice?.let { Text(it, color = OrbStyle.success, fontSize = 12.sp) }
 
         val needle = filter.trim().lowercase()
-        val visibleSecrets = secrets.filter {
+        val visibleSecrets = OrbBitwardenApi.secretsForProject(secrets, selectedProjectId).filter {
             needle.isEmpty() || (it.str("key") ?: "").lowercase().contains(needle) ||
                 (it.str("note") ?: "").lowercase().contains(needle)
         }
@@ -366,12 +367,13 @@ fun OrbBitwardenSettingsPage(
                                     OrbBwChip(p.str("name") ?: p.id, selected = p.id == selectedProjectId) {
                                         selectedProjectId = p.id
                                         revealed.clear()
-                                        scope.launch { loadSecrets(p.id) }
                                     }
                                 }
                             }
                             OrbBwCircleButton(Icons.Default.Add, "New secret") {
+                                error = null
                                 editorTarget = null
+                                editorProjectId = selectedProjectId
                                 editorKey = ""
                                 editorValue = ""
                                 editorNote = ""
@@ -636,7 +638,7 @@ fun OrbBitwardenSettingsPage(
         }
     }
 
-    if (editorOpen) {
+    if (editorOpen && unlocked) {
         AlertDialog(
             onDismissRequest = { editorOpen = false },
             containerColor = OrbStyle.elevated,
@@ -644,13 +646,24 @@ fun OrbBitwardenSettingsPage(
             title = { Text(if (editorTarget == null) "New secret" else "Edit secret", fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (editorTarget == null) {
+                        Text(if (projects.isEmpty()) "No Bitwarden projects available" else "Project", color = OrbStyle.textSecondary, fontSize = 13.sp)
+                        Row(modifier = Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            projects.forEach { project ->
+                                OrbBwChip(project.str("name") ?: project.id, selected = project.id == editorProjectId) {
+                                    editorProjectId = project.id
+                                }
+                            }
+                        }
+                    }
+                    error?.let { Text(it, color = OrbStyle.error, fontSize = 12.sp) }
                     OrbBwField("Key", editorKey) { editorKey = it }
                     OrbBwField("Value", editorValue, secret = true) { editorValue = it }
                     OrbBwField("Note", editorNote) { editorNote = it }
                 }
             },
             confirmButton = {
-                TextButton(enabled = editorKey.isNotBlank() && !busy, onClick = {
+                TextButton(enabled = editorKey.isNotBlank() && !busy && (editorTarget != null || projects.any { it.id == editorProjectId }), onClick = {
                     val target = editorTarget
                     act {
                         if (target != null) {
@@ -661,15 +674,19 @@ fun OrbBitwardenSettingsPage(
                             )
                             revealed.remove(target.id)
                         } else {
-                            val pid = selectedProjectId ?: throw OrbError("Choose a project first.")
-                            core.request(
+                            val pid = editorProjectId ?: throw OrbError("Choose a Bitwarden project.")
+                            OrbApprovalKey.signedRequest(
+                                core, context.fragmentActivity(), "POST",
                                 "${OrbBitwardenApi.BASE}/projects/${core.encodeComponent(pid)}/secrets",
-                                method = "POST",
+                                summary = "Create Bitwarden secret",
                                 body = mapOf("key" to editorKey.trim(), "value" to editorValue, "note" to editorNote.ifBlank { null })
                             )
+                            selectedProjectId = pid
+                            revealed.clear()
                         }
                         editorOpen = false
-                        loadSecrets(selectedProjectId)
+                        editorValue = ""
+                        loadSecrets()
                     }
                 }) { Text("Save", color = Color.White, fontWeight = FontWeight.SemiBold) }
             },
@@ -693,7 +710,7 @@ fun OrbBitwardenSettingsPage(
                     act {
                         core.request("${OrbBitwardenApi.BASE}/secrets/${core.encodeComponent(target.id)}", method = "DELETE")
                         revealed.remove(target.id)
-                        loadSecrets(selectedProjectId)
+                        loadSecrets()
                     }
                 }) { Text("Delete", color = OrbStyle.error, fontWeight = FontWeight.SemiBold) }
             },
