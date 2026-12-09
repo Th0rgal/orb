@@ -1264,3 +1264,7 @@ instance and confirm its old scopes are empty before replacing its binary;
 legacy global scopes are not blindly stopped by the new startup sweep.
 
 Desktop can reopen a completed mission without a cached launch receipt or a live job. A fixed node recorded in its placement tags supplies the machine name and model catalog when the structured node fields are absent. A scheduler selector does not identify the machine that ran the job.
+
+The remote first-output timeout starts when the node first reports the job
+running. A job may spend longer than that timeout waiting for a slot. Once it
+starts, subsequent running receipts preserve its original first-output deadline.

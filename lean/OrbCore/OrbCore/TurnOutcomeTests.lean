@@ -1458,6 +1458,12 @@ private def verifyConcurrentResumeFenced
 
 set_option maxRecDepth 2000 in
 def run : IO Unit := do
+  -- A 28-minute slot wait followed by the first running poll still has 15 minutes to emit.
+  let queued := firstOutputDeadline none false 1680 900
+  let started := firstOutputDeadline queued true 1681 900
+  check (queued.isNone && started == some 2581) "queued time consumed the first-output budget"
+  check (firstOutputDeadline started true 2581 900 == started) "polling extended the running deadline"
+  check ((firstOutputDeadline none true 1681 0).isNone) "disabled first-output watchdog armed"
   OrbCore.CloudHttpAndWorkerTests.run
   checkSidecarAuthFileDuplicated
   r24_lost_reply_is_uncertain_not_rejected
