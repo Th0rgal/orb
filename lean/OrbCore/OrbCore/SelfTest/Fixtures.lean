@@ -243,7 +243,7 @@ def runManagedMcpProviderContractTests (root : String) : IO Unit := do
       let onDefault ← call "leanci" "spawn_managed_machine" (.obj lease)
       let defaultId := ((resultOf onDefault).fieldStr? "id").getD ""
       check ((resultOf onDefault).fieldStr? "provider" == some "leanci" &&
-        ((resultOf onDefault).field? "provider_fallback").isNone &&
+        fallbackOf onDefault == .null &&
         (← rented.get).size == beforeDefault + 1 && (← rented.get).back? == some ("leanci", "small"))
         s!"an unnamed spawn uses the instance default: {OrbBin.Json.renderCompact onDefault}"
       -- When lean.ci's supportsExtend flips true (via lifecycle.extend discovery),
