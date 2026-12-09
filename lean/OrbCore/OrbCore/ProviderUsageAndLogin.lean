@@ -5289,6 +5289,32 @@ def dispatchProviderAndAiRoute
         ("total_ms", failTotJv),
         ("fallback_depth", JVal.nat (((r[9]?).bind String.toNat?).getD 0))
       ])
+    -- Attempt rows describe upstream dispatches, including failed fallback targets. Keep
+    -- their samples separate from the logical request counts above. The same owner/mission
+    -- predicate protects both tables, including old mission-only attribution.
+    let mut attemptWhere := baseWhere ++ outScope.clause
+    let mut attemptArgs := wArgs
+    for (param, column) in #[("attempt_provider", "provider"), ("attempt_model", "model"),
+                             ("attempt_request_id", "request_id")] do
+      if let some value := qParam? qMap param then
+        attemptArgs := attemptArgs.push value
+        attemptWhere := attemptWhere ++ s!" AND {column}=?{attemptArgs.size}"
+    let .ok attempts ← execParamQuery store.missionsDb
+        ("SELECT timestamp,request_id,attempt_index,chain_id,provider,model,account_id,upstream_request_id," ++
+         "status,http_status,head_ms,first_output_ms,total_ms,stream,keepalive_frames FROM proxy_attempts " ++
+         attemptWhere ++ " ORDER BY id DESC LIMIT 50;") attemptArgs
+      | return some (jsonErr 500 "Proxy attempt timing query failed")
+    let recentAttempts := (attempts.extract 1 attempts.size).map fun row =>
+      let str (col : Nat) := JVal.str ((row[col]?).getD "")
+      let num (col : Nat) := (parseOptNat row[col]?).map JVal.nat |>.getD .null
+      JVal.obj #[
+        ("timestamp", str 0), ("request_id", str 1), ("attempt_index", num 2),
+        ("chain_id", str 3), ("provider", str 4), ("model", str 5),
+        ("account_id", if effAdmin then str 6 else .null), ("upstream_request_id", str 7),
+        ("status", str 8), ("http_status", num 9), ("head_ms", num 10),
+        ("first_output_ms", num 11), ("total_ms", num 12),
+        ("stream", .bool (row[13]? == some "1")), ("keepalive_frames", num 14)
+      ]
     let mut seriesArr : Array JVal := #[]
     let mut bucketSecsJv : JVal := .null
     if let (some span, some startSec) := (winSecs?, winStartSec?) then
@@ -5346,7 +5372,8 @@ def dispatchProviderAndAiRoute
       ("bucket_secs", bucketSecsJv),
       ("by_chain", .arr chains),
       ("by_provider", .arr groups),
-      ("recent_failures", .arr recentFailures)
+      ("recent_failures", .arr recentFailures),
+      ("recent_attempts", .arr recentAttempts)
     ]))
 
   if method == "GET" && segs == ["api", "ai", "proxy", "timing"] then

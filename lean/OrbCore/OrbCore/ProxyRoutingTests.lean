@@ -62,11 +62,11 @@ def slowProviderPolicy : IO Unit := do
       discard <| IO.wait done.result?
       discard <| closeFd cfd
     discard <| closeFd silentFd
+  let sse := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
   let answering ← IO.asTask (prio := .dedicated) do
     if let .ok cfd ← tcpAcceptPoll okFd 10000 then
       discard <| pollReadable cfd 2000
       discard <| readStreamChunk cfd 65536
-      let sse := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
       discard <| writeAll cfd (s!"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Request-Id: req-second\r\nContent-Length: {sse.utf8ByteSize}\r\n\r\n" ++ sse).toUTF8 false
       discard <| closeFd cfd
     discard <| closeFd okFd
@@ -81,7 +81,9 @@ def slowProviderPolicy : IO Unit := do
       forwardProxyChain slowChain "POST" "/v1/chat/completions" #[] "{\"model\":\"m\",\"stream\":true}".toUTF8
     finally done.resolve ()
   let waited := (← IO.monoMsNow) - t0
-  if let some pump := out.stream? then discard <| pump (fun _ => pure true)
+  let some pump := out.stream? | throw (IO.userError "slow provider: missing fallback stream")
+  let (burst, complete) ← pump (fun _ => pure true)
+  check (complete && burst == sse.toUTF8) "single-write fallback must preserve the complete burst"
   discard <| IO.wait silent
   discard <| IO.wait answering
   check (out.status == 200 && out.selectedAccount == "answers" && out.attemptsUsed == 2)
@@ -191,6 +193,25 @@ where
   let delta1 := "data: {\"choices\":[{\"delta\":{\"content\":\"e2e-first\"}}]}\n\n"
   let delta2 := "data: {\"choices\":[{\"delta\":{\"content\":\"-second\"}}]}\n\n"
   let tail := "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+  -- First target accepts immediately but only supplies keepalives and an assistant role
+  -- until after its first-output deadline. It would otherwise finish successfully.
+  let .ok (stalledLfd, stalledPort) ← tcpListen "127.0.0.1" 0 2
+    | throw (IO.userError "proxy streaming e2e: stalled listen failed")
+  let stalled ← IO.asTask (prio := .dedicated) do
+    let accepted ← tcpAcceptPoll stalledLfd 5000
+    discard <| closeFd stalledLfd
+    if let .ok fd := accepted then
+      discard <| pollReadable fd 2000
+      discard <| readStreamChunk fd 65536
+      let role := "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"
+      let head := "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nX-Request-Id: e2e-stalled\r\n\r\n"
+      discard <| writeAll fd (head.toUTF8 ++ encodeHttpChunk (role ++ ": pulse\n\n").toUTF8) false
+      for _ in [:24] do
+        IO.sleep 50
+        unless (← writeAll fd (encodeHttpChunk ": pulse\n\n".toUTF8) false).isOk do break
+      let late := "data: {\"choices\":[{\"delta\":{\"content\":\"too late\"}}]}\n\n" ++ tail
+      discard <| writeAll fd (encodeHttpChunk late.toUTF8 ++ encodeHttpChunk ByteArray.empty) false
+      discard <| closeFd fd
   let release ← IO.Promise.new
   let .ok (uLfd, uPort) ← tcpListen "127.0.0.1" 0 4
     | throw (IO.userError "proxy streaming e2e: upstream listen failed")
@@ -198,8 +219,10 @@ where
     if let .ok ufd ← tcpAcceptPoll uLfd 5000 then
       discard <| pollReadable ufd 2000
       discard <| readStreamChunk ufd 65536
-      discard <| writeAll ufd (("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" ++
-        "Transfer-Encoding: chunked\r\n\r\n").toUTF8 ++ encodeHttpChunk delta1.toUTF8) false
+      let head := "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nX-Request-Id: e2e-answer\r\n\r\n"
+      discard <| writeAll ufd head.toUTF8 false
+      IO.sleep 100
+      discard <| writeAll ufd (encodeHttpChunk delta1.toUTF8) false
       discard <| IO.wait release.result?
       discard <| writeAll ufd (encodeHttpChunk delta2.toUTF8 ++ encodeHttpChunk tail.toUTF8 ++ encodeHttpChunk ByteArray.empty) false
       discard <| closeFd ufd
@@ -210,7 +233,10 @@ where
     let managed ← IO.mkRef ({} : ManagedFleetState)
     let chains ← IO.mkRef #[({
       id := "e2e-stream", name := "e2e-stream",
-      targets := #[{ accountId := "e2e-acct", provider := "openai", baseUrl := s!"http://127.0.0.1:{uPort}", apiKey := "k", modelId := "m" }]
+      targets := #[
+        { accountId := "e2e-stalled", provider := "custom", baseUrl := s!"http://127.0.0.1:{stalledPort}",
+          apiKey := "k", modelId := "stalled", firstByteTimeoutMs? := some 300 },
+        { accountId := "e2e-acct", provider := "openai", baseUrl := s!"http://127.0.0.1:{uPort}", apiKey := "k", modelId := "m" }]
     } : RoutingChain)]
     let cooldowns ← IO.mkRef (#[] : Array AccountCooldown)
     let seq ← IO.mkRef (1 : UInt64)
@@ -257,15 +283,28 @@ where
       | .error _ => done := true
     discard <| closeFd cfd
     let _ := srv.get
-    let _ := upstream.get
+    IO.ofExcept upstream.get
+    IO.ofExcept stalled.get
     let wireText := (String.fromUTF8? wire).getD ""
     check ((wireText.splitOn delta2).length > 1 && (wireText.splitOn "data: [DONE]").length > 1 && wireText.endsWith "0\r\n\r\n")
       s!"HTTP E2E stream completes cleanly after release: {wireText}"
+    check (!(wireText.contains "too late") && !(wireText.contains "\"role\":\"assistant\""))
+      "stalled target's buffered role and late output never leak into the fallback stream"
     let .ok rows ← execParamQuery store.missionsDb
         "SELECT status, http_status FROM proxy_outcomes ORDER BY id DESC LIMIT 1;" #[]
       | throw (IO.userError "proxy streaming e2e: query proxy_outcomes failed")
     check (rows.size > 1 && rows[1]! == #["ok", "200"])
       s!"HTTP E2E stream records ok/200 in proxy_outcomes: {rows}"
+    let .ok timings ← execParamQuery store.missionsDb
+        ("SELECT upstream_request_id, http_status, stream, " ++
+         "keepalive_frames > 0, head_ms IS NOT NULL AND total_ms >= head_ms, " ++
+         "first_output_ms IS NULL, first_output_ms BETWEEN head_ms AND total_ms " ++
+         "FROM proxy_attempts WHERE chain_id='e2e-stream' " ++
+         "ORDER BY attempt_index;") #[]
+      | throw (IO.userError "proxy streaming e2e: query attempt timings failed")
+    check (timings.size == 3 && timings[1]!.extract 0 6 == #["e2e-stalled","200","1","1","1","1"] &&
+        timings[2]! == #["e2e-answer","200","1","0","1","0","1"])
+      s!"stalled response has a head only; fallback has its own ordered head/output/completion: {timings}"
   finally
     closeCoreStore store
     discard <| (IO.FS.removeDirAll root).toBaseIO
@@ -492,7 +531,8 @@ where
   check (rComplete && (← rEmitted.get) == rExpected && rCopy == rExpected)
     s!"responses tool_call cut must preserve response.id and close after output_index 0: complete={rComplete} body={String.fromUTF8? rCopy}"
 
-  let namedTool := "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_fc\",\"function\":{\"name\":\"functionCall\",\"arguments\":\"{}\"}}]}}]}\n\n"
+  let namedTool := "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_fc\",\"function\":{\"name\":\"functionCall\",\"arguments\":\"{\"}}]}}]}\n\n"
+  let namedToolEnd := "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]}}]}\n\n"
   let .ok (fcLfd, fcPort) ← tcpListen "127.0.0.1" 0 4 | throw (IO.userError "named functionCall tool: listen failed")
   let fcUpstream ← IO.asTask (prio := .dedicated) do
     if let .ok cfd ← tcpAcceptPoll fcLfd 5000 then
@@ -500,17 +540,19 @@ where
       discard <| readStreamChunk cfd 65536
       discard <| writeAll cfd (("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" ++
         "Transfer-Encoding: chunked\r\n\r\n").toUTF8 ++ encodeHttpChunk namedTool.toUTF8) false
+      IO.sleep 650
+      discard <| writeAll cfd (encodeHttpChunk namedToolEnd.toUTF8) false
       discard <| closeFd cfd
     discard <| closeFd fcLfd
   let fcCh : RoutingChain := {
     id := "fc-tool", name := "fc-tool",
-    targets := #[{ accountId := "fc-tool", provider := "openai", baseUrl := s!"http://127.0.0.1:{fcPort}", apiKey := "k", modelId := "m" }]
+    targets := #[{ accountId := "fc-tool", provider := "openai", baseUrl := s!"http://127.0.0.1:{fcPort}", apiKey := "k", modelId := "m", firstByteTimeoutMs? := some 300 }]
   }
   let fcOut ← forwardProxyChain fcCh "POST" "/v1/chat/completions" #[] "{\"model\":\"m\",\"stream\":true}".toUTF8
   let some fcPump := fcOut.stream? | throw (IO.userError "named functionCall tool: missing pump")
   let (fcCopy, fcComplete) ← fcPump (fun _ => pure true)
   IO.ofExcept fcUpstream.get
-  check (fcComplete && fcCopy == (namedTool ++ finish).toUTF8)
+  check (fcComplete && fcCopy == (namedTool ++ namedToolEnd ++ finish).toUTF8)
     s!"chat tool literally named functionCall must close as chat completions, not Gemini: {String.fromUTF8? fcCopy}"
 
   -- (4) Anthropic zero-argument `tool_use` sending empty `"partial_json": ""` must keep `"{}"`
@@ -633,10 +675,10 @@ where
   let t3Req ← t3BodyRef.get
   check ((t3Req.splitOn "secret-sig").length == 1 && (t3Req.splitOn "\"model\":\"m3\"").length > 1)
     s!"cross-target recovery must strip provider-bound thinking and rewrite model for t3: {t3Req}"
-  let some selRef := out.streamSelectedAccountRef? | throw (IO.userError "pre-commit recovery: missing selected account ref")
+  let some selRef := out.streamSourceRef? | throw (IO.userError "pre-commit recovery: missing selected account ref")
   let some attRef := out.streamAttemptsRef? | throw (IO.userError "pre-commit recovery: missing attempts ref")
-  check ((← selRef.get) == "t3" && (← attRef.get) == 3)
-    s!"pre-commit recovery metadata expected account=t3 attempts=3, got account={← selRef.get} attempts={← attRef.get}"
+  check ((← selRef.get).target.accountId == "t3" && (← attRef.get) == 3)
+    s!"pre-commit recovery metadata expected account=t3 attempts=3, got account={(← selRef.get).target.accountId} attempts={← attRef.get}"
 
  runAnthropicServerToolTests : IO Unit := do
   -- (a) Anthropic `server_tool_use` `input_json_delta` must NOT block subsequent `text_delta`

@@ -340,6 +340,11 @@ abbrev BodyEmit := ByteArray → IO Bool
     usage accounting along with whether the body completed normally. -/
 abbrev BodyPump := BodyEmit → IO (ByteArray × Bool)
 
+/-- Identity and response headers of the attempt whose body is being relayed. -/
+structure StreamSource where
+  target : ProviderTarget
+  headers : Array (String × String)
+
 /-- Upstream proxy attempt outcome. -/
 structure ProxyOutcome where
   status             : Nat
@@ -358,7 +363,7 @@ structure ProxyOutcome where
   /-- Set for a committed 2xx streamed reply: `body` is empty and the pump relays it. -/
   stream?            : Option BodyPump := none
   /-- Mutable metadata updated if recovery opens a different target after headers are sent. -/
-  streamSelectedAccountRef? : Option (IO.Ref String) := none
+  streamSourceRef? : Option (IO.Ref StreamSource) := none
   streamAttemptsRef?       : Option (IO.Ref Nat) := none
   deriving Inhabited
 
@@ -1485,6 +1490,7 @@ def classifyProxyStreamOutcome
   let some text := String.fromUTF8? body
     | return "stream_incomplete"
   let mut sawDataFrame := false
+  let mut sawNonPingData := false
   let mut sawModelProtocol := false
   let mut sawTerminalFinish := false
   let mut sawDone := false
@@ -1506,6 +1512,7 @@ def classifyProxyStreamOutcome
       else if !payload.isEmpty then
         match OrbBin.Json.parse payload with
         | .ok jv =>
+          if jv.fieldStr? "type" != some "ping" then sawNonPingData := true
           if jsonFieldIndicatesError jv then
             sawError := true
           if jsonEventIsStructuredModelPayload jv then
@@ -1513,11 +1520,12 @@ def classifyProxyStreamOutcome
           if jsonEventHasTerminalFinish jv then
             sawTerminalFinish := true
         | .error _ =>
+          sawNonPingData := true
           if containsSubstring payload "[DONE]" || containsSubstring payload "\"error\"" ||
              containsSubstring payload "\"choices\"" || containsSubstring payload "\"tool_calls\"" ||
              containsSubstring payload "\"delta\"" then
             sawError := true
-  if sawError then
+  if sawError || (containsSubstring contentType.toLower "text/event-stream" && !sawNonPingData && !sawDone) then
     return "stream_incomplete"
   if sawDataFrame && (sawModelProtocol || sawDone) && !sawTerminalFinish then
     return "stream_incomplete"
@@ -2010,56 +2018,13 @@ private def openLoopbackUpstreamReader (method host : String) (port : UInt16) (p
     timedOut := sawTimeout.get
   }
 
-/-- One upstream call that relays a 2xx body as it arrives. A non-2xx (or bodyless)
-    reply is read whole so the failover logic sees the same `HttpsResponse` as before. -/
-def streamingUpstreamRequest (isTls : Bool) (method host : String) (port : UInt16) (path : String)
-    (headers : Array (String × String)) (body : ByteArray)
-    (idleLimitMs : Nat := upstreamIdleLimitMs)
-    (totalLimitMs : Nat := upstreamTotalLimitMs)
-    (headDeadlineMs? : Option Nat := none)
-    (bodyTimedOutRef? : Option (IO.Ref Bool) := none)
-    (socksPort? : Option UInt16 := none) :
-    IO (Except String (HttpsResponse × Option BodyPump)) := do
-  if socksPort?.isSome && !isTls then return .error "vpn_requires_tls"
-  let headCommitted ← IO.mkRef false
-  let opened ← if isTls then
-      openTlsUpstreamReader method host port path headers body idleLimitMs totalLimitMs headDeadlineMs? (some headCommitted) socksPort?
-    else
-      openLoopbackUpstreamReader method host port path headers body idleLimitMs totalLimitMs headDeadlineMs? (some headCommitted)
-  let r ← match opened with
-    | .ok r => pure r
-    | .error e => return .error e
-  match ← readUpstreamHead r with
-  | .error e =>
-    r.close
-    return .error e
-  | .ok (status, hdrs, isChunked, contentLen?, tail) =>
-    headCommitted.set true
-    let framing := bodyFramingFor isChunked contentLen?
-    if status ≥ 200 && status < 300 && !isBodylessHttpResponse method status then
-      return .ok ({ status, headers := hdrs, body := ByteArray.empty },
-        some fun emit => do
-          if !(← emit ByteArray.empty) then
-            r.close
-            return (ByteArray.empty, false)
-          let (copy, complete) ← pumpUpstreamBody r framing tail emit
-          if let some ref := bodyTimedOutRef? then
-            if complete then
-              ref.set false
-            else
-              ref.set (← r.timedOut)
-          return (copy, complete))
-    else
-      let whole ← if isBodylessHttpResponse method status then do r.close; pure ByteArray.empty
-        else (·.1) <$> pumpUpstreamBody r framing tail (fun _ => pure true)
-      return .ok ({ status, headers := hdrs, body := whole }, none)
-
 /-- Return `(start, endExclusive)` byte ranges of every complete SSE event
     delimited by `\n\n` or `\r\n\r\n` in `body` starting from `fromOffset`. -/
-private def sseCompleteFrameRanges (body : ByteArray) (fromOffset : Nat := 0) : Array (Nat × Nat) := Id.run do
+private def sseCompleteFrameRanges (body : ByteArray) (fromOffset : Nat := 0)
+    (scannedBytes : Nat := 0) : Array (Nat × Nat) := Id.run do
   let mut ranges : Array (Nat × Nat) := #[]
   let mut start := fromOffset
-  let mut i := fromOffset
+  let mut i := Nat.max fromOffset scannedBytes
   while i < body.size do
     if body[i]! == 10 &&
         ((i ≥ start + 1 && body[i - 1]! == 10) ||
@@ -2068,37 +2033,6 @@ private def sseCompleteFrameRanges (body : ByteArray) (fromOffset : Nat := 0) : 
       start := i + 1
     i := i + 1
   return ranges
-
-private def sseFrameIsCommentOnly (frame : String) : Bool := Id.run do
-  let mut sawComment := false
-  for rawLine in frame.splitOn "\n" do
-    let line := rawLine.trimAscii.toString
-    if line.isEmpty then continue
-    if line.startsWith ":" then
-      sawComment := true
-    else
-      return false
-  return sawComment
-
-private def sseFrameIsPingOnly (frame : String) : Bool := Id.run do
-  let mut sawPing := false
-  for rawLine in frame.splitOn "\n" do
-    let line := rawLine.trimAscii.toString
-    if line.isEmpty || line.startsWith ":" || line.startsWith "event:" ||
-       line.startsWith "id:" || line.startsWith "retry:" then
-      continue
-    if line.startsWith "data:" then
-      let payload := (line.drop 5).toString.trimAscii.toString
-      match OrbBin.Json.parse payload with
-      | .ok jv =>
-        if jv.fieldStr? "type" == some "ping" then
-          sawPing := true
-        else
-          return false
-      | .error _ => return false
-    else
-      return false
-  return sawPing
 
 private def jsonEventHasToolCall (jv : JVal) : Bool :=
   let hasOpenAiTool := ((jv.fieldArr? "choices").getD #[]).any fun c =>
@@ -2143,6 +2077,127 @@ private def jsonEventCommitsVisibleOutput (jv : JVal) : Bool :=
     (typ == "response.output_text.delta" || typ == "response.refusal.delta") &&
     !((jv.fieldStr? "delta").getD "").isEmpty
   openAiCommit || geminiCommit || anthropicCommit || responsesCommit
+
+private structure SseFrameSignals where
+  commentOnly : Bool := false
+  pingOnly : Bool := false
+  model : Bool := false
+  tool : Bool := false
+  visible : Bool := false
+  done : Bool := false
+
+/-- Startup timing and the downstream replay fence recognize the same model events. -/
+private def classifySseFrame (frame : String) : SseFrameSignals := Id.run do
+  let mut signals : SseFrameSignals := {}
+  let mut comment := false
+  let mut otherLine := false
+  let mut ping := false
+  let mut otherData := false
+  for rawLine in frame.splitOn "\n" do
+    let line := rawLine.trimAscii.toString
+    if line.isEmpty then continue
+    if line.startsWith ":" then
+      comment := true
+      continue
+    otherLine := true
+    if line.startsWith "event:" then
+      if (line.drop 6).toString.trimAscii.toString == "error" then
+        signals := { signals with model := true }
+      continue
+    if line.startsWith "id:" || line.startsWith "retry:" then continue
+    if line.startsWith "data:" then
+      let payload := (line.drop 5).toString.trimAscii.toString
+      if payload.startsWith "[DONE]" then
+        signals := { signals with model := true, done := true }
+      else if let .ok jv := OrbBin.Json.parse payload then
+        if jv.fieldStr? "type" == some "ping" then
+          ping := true
+          continue
+        signals := { signals with
+          model := signals.model || jsonEventIsStructuredModelPayload jv
+          tool := signals.tool || jsonEventHasToolCall jv
+          visible := signals.visible || jsonEventCommitsVisibleOutput jv }
+    otherData := true
+  return { signals with commentOnly := comment && !otherLine, pingOnly := ping && !otherData }
+
+/-- One upstream call that relays a 2xx body as it arrives. A non-2xx (or bodyless)
+    reply is read whole so the failover logic sees the same `HttpsResponse` as before. -/
+def streamingUpstreamRequest (isTls : Bool) (method host : String) (port : UInt16) (path : String)
+    (headers : Array (String × String)) (body : ByteArray)
+    (idleLimitMs : Nat := upstreamIdleLimitMs)
+    (totalLimitMs : Nat := upstreamTotalLimitMs)
+    (headDeadlineMs? : Option Nat := none)
+    (bodyTimedOutRef? : Option (IO.Ref Bool) := none)
+    (socksPort? : Option UInt16 := none)
+    (throughFirstOutput : Bool := false)
+    (onHead : IO Unit := pure ()) (onFirstOutput : IO Unit := pure ())
+    (onKeepalive : IO Unit := pure ())
+    (firstOutputTimedOut? : Option (IO.Ref Bool) := none) :
+    IO (Except String (HttpsResponse × Option BodyPump)) := do
+  if socksPort?.isSome && !isTls then return .error "vpn_requires_tls"
+  let headCommitted ← IO.mkRef false
+  let opened ← if isTls then
+      openTlsUpstreamReader method host port path headers body idleLimitMs totalLimitMs headDeadlineMs? (some headCommitted) socksPort?
+    else
+      openLoopbackUpstreamReader method host port path headers body idleLimitMs totalLimitMs headDeadlineMs? (some headCommitted)
+  let r ← match opened with
+    | .ok r => pure r
+    | .error e => return .error e
+  match ← readUpstreamHead r with
+  | .error e =>
+    r.close
+    return .error e
+  | .ok (status, hdrs, isChunked, contentLen?, tail) =>
+    onHead
+    let isSse := ((lookupHeader? hdrs "content-type").getD "").toLower.startsWith "text/event-stream"
+    let hasBody := status ≥ 200 && status < 300 && !isBodylessHttpResponse method status
+    headCommitted.set (!(throughFirstOutput && hasBody))
+    let framing := bodyFramingFor isChunked contentLen?
+    if hasBody then
+      return .ok ({ status, headers := hdrs, body := ByteArray.empty },
+        some fun emit => do
+          if !(← emit ByteArray.empty) then
+            r.close
+            return (ByteArray.empty, false)
+          let pending ← IO.mkRef ByteArray.empty
+          let skippingOversize ← IO.mkRef false
+          let observed ← IO.mkRef false
+          let markOutput := do
+            observed.set true
+            headCommitted.set true
+            onFirstOutput
+          let observe (piece : ByteArray) : IO Unit := do
+            if piece.isEmpty || (← observed.get) then return
+            if !isSse then return ← markOutput
+            let previous ← pending.swap ByteArray.empty
+            let scanned := previous.size
+            let combined := previous ++ piece
+            let mut consumed := 0
+            for (start, stop) in sseCompleteFrameRanges combined (scannedBytes := scanned) do
+              consumed := stop
+              if ← skippingOversize.swap false then continue
+              if stop - start > maxStreamCopyBytes then continue
+              let some frame := String.fromUTF8? (combined.extract start stop) | continue
+              let signals := classifySseFrame frame
+              if signals.commentOnly || signals.pingOnly then onKeepalive
+              if signals.tool || signals.visible then return ← markOutput
+            if combined.size - consumed > maxStreamCopyBytes || (← skippingOversize.get) then
+              skippingOversize.set true
+              pending.set (combined.extract (combined.size - 2) combined.size)
+            else if consumed == 0 then pending.set combined
+            else pending.set (combined.extract consumed combined.size)
+          let (copy, complete) ← pumpUpstreamBody r framing tail fun piece => do
+            observe piece
+            emit piece
+          let timedOut := !complete && (← r.timedOut)
+          if let some ref := firstOutputTimedOut? then
+            ref.set (throughFirstOutput && timedOut && !(← observed.get))
+          if let some ref := bodyTimedOutRef? then ref.set timedOut
+          return (copy, complete))
+    else
+      let whole ← if isBodylessHttpResponse method status then do r.close; pure ByteArray.empty
+        else (·.1) <$> pumpUpstreamBody r framing tail (fun _ => pure true)
+      return .ok ({ status, headers := hdrs, body := whole }, none)
 
 private def isCompleteToolArgsJson (raw : String) : Bool :=
   match OrbBin.Json.parse raw with
@@ -2689,44 +2744,18 @@ private def committingPrefixBoundary (body : ByteArray) (alreadyCommitted : Bool
   for (s, e) in sseCompleteFrameRanges body do
     let some frame := String.fromUTF8? (body.extract s e)
       | break
-    if sseFrameIsCommentOnly frame then
+    let signals := classifySseFrame frame
+    if signals.commentOnly then
       if alreadyCommitted || sawCommit || flushEnd == s then
         flushEnd := e
       continue
-    let mut frameHasTool := false
-    let mut frameCommits := false
-    let mut frameIsModel := false
-    let mut frameIsDone := false
-    let frameIsPing := sseFrameIsPingOnly frame
-    for rawLine in frame.splitOn "\n" do
-      let trimmed := rawLine.trimAscii.toString
-      if trimmed.startsWith "event:" then
-        let evName := (trimmed.drop 6).toString.trimAscii.toString
-        if evName == "error" then
-          frameIsModel := true
-        continue
-      if !trimmed.startsWith "data:" then continue
-      let payload := (trimmed.drop 5).toString.trimAscii.toString
-      if payload.isEmpty then continue
-      if payload == "[DONE]" || payload.startsWith "[DONE]" then
-        frameIsModel := true
-        frameIsDone := true
-        continue
-      if let .ok jv := OrbBin.Json.parse payload then
-        if jsonEventIsStructuredModelPayload jv then
-          frameIsModel := true
-        if jsonEventHasToolCall jv then
-          frameHasTool := true
-        if jsonEventCommitsVisibleOutput jv then
-          frameCommits := true
-    if frameIsModel || frameIsPing then
-      sawModel := true
+    if signals.model || signals.pingOnly then sawModel := true
     -- `[DONE]` tells the client the reply is complete. It stays in the recovery buffer until the
     -- end-of-stream classification confirms a terminal finish, so a relay that closes a truncated
     -- reply with `[DONE]` cannot make the client accept partial output as a finished turn.
-    if frameHasTool || frameIsDone then
+    if signals.tool || signals.done then
       break
-    if frameCommits then
+    if signals.visible then
       sawCommit := true
       flushEnd := e
     else if alreadyCommitted || sawCommit then
@@ -2998,7 +3027,7 @@ def recoverBufferedStream
     if (← modeRef.get) == some false then
       result := some (← readEmittedCopy, complete)
       continue
-    if (← modeRef.get) == none && complete then
+    if (← modeRef.get) == none && complete && !containsSubstring contentType.toLower "text/event-stream" then
       discard <| recordEmit buffered
       result := some (← readEmittedCopy, true)
       continue
@@ -3080,7 +3109,10 @@ abbrev ResolveAccountTransport := ProviderTarget → IO (Except String (Option U
 private def openAccountRequest (resolve : ResolveAccountTransport) (target : ProviderTarget)
     (stream tls : Bool) (method host : String) (port : UInt16) (path : String)
     (headers : Array (String × String)) (body : ByteArray) (limits : StreamLimits)
-    (deadline : Option Nat) (timedOut : Option (IO.Ref Bool)) :
+    (deadline : Option Nat) (timedOut : Option (IO.Ref Bool))
+    (onHead : IO Unit := pure ()) (onFirstOutput : IO Unit := pure ())
+    (onKeepalive : IO Unit := pure ())
+    (firstOutputTimedOut? : Option (IO.Ref Bool) := none) :
     IO (Except String (HttpsResponse × Option BodyPump)) := do
   if port == 0 then return .error "invalid_upstream_port"
   let .ok socksPort? ← resolve target | return .error "account_vpn_unavailable"
@@ -3096,6 +3128,7 @@ private def openAccountRequest (resolve : ResolveAccountTransport) (target : Pro
       | none => pure deadline
     return ← streamingUpstreamRequest tls method host port path headers body
       limits.idleMs limits.totalMs deadline timedOut socksPort?
+      target.firstByteTimeoutMs?.isSome onHead onFirstOutput onKeepalive firstOutputTimedOut?
   if tls then
     -- A non-streamed reply arrives in one piece after the whole generation, so the 30 s transport
     -- default would cut any upstream slower than that. Wait as long as a streamed call may stay idle,
@@ -3104,6 +3137,87 @@ private def openAccountRequest (resolve : ResolveAccountTransport) (target : Pro
     return (← httpsRequest method host port path headers body (timeoutMs := firstByteMs)
       (socksPort? := socksPort?)).map (·, none)
   return (← loopbackHttpRequest method host port path headers body).map (·, none)
+
+/-- The caller supplies one ID per logical request; transport retries share that ID. -/
+structure AttemptRecorder where
+  requestId : String
+  write : ProxyAttemptRecord → IO Unit
+
+private def measuredOpenAccountRequest (recorder? : Option AttemptRecorder) (counter : IO.Ref Nat)
+    (resolve : ResolveAccountTransport) (target : ProviderTarget) (stream tls : Bool)
+    (method host : String) (port : UInt16) (path : String) (headers : Array (String × String))
+    (body : ByteArray) (limits : StreamLimits) (deadline : Option Nat)
+    (timedOut : Option (IO.Ref Bool)) (firstOutputTimedOut? : Option (IO.Ref Bool) := none) :
+    IO (Except String (HttpsResponse × Option BodyPump)) := do
+  let some recorder := recorder? | return ← openAccountRequest resolve target stream tls method host port path
+    headers body limits deadline timedOut (firstOutputTimedOut? := firstOutputTimedOut?)
+  let timedOut ← match timedOut with
+    | some ref => pure (some ref)
+    | none => some <$> IO.mkRef false
+  let index ← counter.modifyGet fun n => (n + 1, n + 1)
+  let startedAt := formatEpochIso8601Utc (← coreEpochSec)
+  let start ← IO.monoMsNow
+  let head ← IO.mkRef (none : Option Nat)
+  let output ← IO.mkRef (none : Option Nat)
+  let keepalives ← IO.mkRef 0
+  let finish (status : String) (httpStatus? : Option Nat) (upstreamId : String) : IO Unit := do
+    -- Telemetry failure must not change the result of a provider call.
+    try
+      recorder.write {
+        requestId := recorder.requestId
+        attemptIndex := index
+        startedAt := startedAt
+        provider := target.provider
+        model := target.modelId
+        accountId := target.accountId
+        status := status
+        upstreamRequestId := upstreamId
+        httpStatus? := httpStatus?
+        headMs? := ← head.get
+        firstOutputMs? := ← output.get
+        keepaliveFrames := ← keepalives.get
+        totalMs := (← IO.monoMsNow) - start
+        stream := stream
+      }
+    catch _ => pure ()
+  let opened ← try
+    openAccountRequest resolve target stream tls method host port path headers body limits deadline timedOut
+      (onHead := do head.set (some ((← IO.monoMsNow) - start)))
+      (onFirstOutput := do output.set (some ((← IO.monoMsNow) - start)))
+      (onKeepalive := keepalives.modify (· + 1)) (firstOutputTimedOut? := firstOutputTimedOut?)
+  catch err =>
+    finish "transport_error" none ""
+    throw err
+  match opened with
+  | .error reason =>
+    finish (if reason == "upstream_idle_timeout" then reason else "transport_error") none ""
+    return .error reason
+  | .ok (resp, pump?) =>
+    let httpStatus := some resp.status
+    let upstreamId := upstreamRequestId resp.headers
+    let some pump := pump? | do
+      finish (if resp.status ≥ 200 && resp.status < 300 then "ok" else "http_error") httpStatus upstreamId
+      return .ok (resp, none)
+    return .ok (resp, some fun emit => do
+      let bytesSeen ← IO.mkRef 0
+      let closed ← IO.mkRef false
+      try
+        let (copy, ok) ← pump fun chunk => do
+          bytesSeen.modify (· + chunk.size)
+          let accepted ← emit chunk
+          unless accepted do closed.set true
+          return accepted
+        let timeout ← match timedOut with | some r => r.get | none => pure false
+        let status := if ← closed.get then "consumer_closed"
+          else if timeout then "upstream_idle_timeout"
+          else if !ok then "stream_incomplete"
+          else if copy.size != (← bytesSeen.get) then "framing_complete"
+          else classifyProxyStreamOutcome (sanitizeUpstreamHeaders resp.headers).1 stream copy true false
+        finish status httpStatus upstreamId
+        return (copy, ok)
+      catch err =>
+        finish "transport_error" httpStatus upstreamId
+        throw err)
 
 /- Execute a bounded `/v1/*` proxy forward across `chain.targets` with proactive pacing spillover,
     sticky `firstByteCommitted` pin enforcement via `Orb.HarnessCloud.stepProviderAttemptSlice` /
@@ -3128,12 +3242,14 @@ def forwardProxyChain
     (streamLimits? : Option StreamLimits := none)
     (bodyTimedOutRef? : Option (IO.Ref Bool) := none)
     (resolveTransport : ResolveAccountTransport := fun _ => pure (.ok none))
-    (attemptClearSeq? : Option UInt64 := none) :
+    (attemptClearSeq? : Option UInt64 := none)
+    (attemptRecorder? : Option AttemptRecorder := none) :
     IO ProxyOutcome := do
   let body := applyStripThinkingToChatBody chain.stripThinking relPath body
   let body := applyCompactionGuardsToChatBody relPath body
   let wantsStream := requestWantsStream relPath body
   let effStreamLimits := streamLimits?.getD {}
+  let transportAttempts ← IO.mkRef 0
   let callStartMs ← IO.monoMsNow
   let streamHeadDeadlineMs? : Option Nat :=
     if wantsStream then some (callStartMs + effStreamLimits.preHeadBudgetMs) else none
@@ -3446,13 +3562,14 @@ def forwardProxyChain
     else
       let (isTls, host, port, fullPath, reqHdrs, outBody) := upstreamRequest tgt relPath extraHeaders body
       let attemptStartMs ← IO.monoMsNow
+      let firstOutputTimedOut ← IO.mkRef false
       let respRes : Except String (HttpsResponse × Option BodyPump) ←
         try
           match mockTransport? with
           | some mockFn => pure ((← mockFn tgt).map (·, none))
           | none =>
-            openAccountRequest resolveTransport tgt wantsStream isTls method host port fullPath
-              reqHdrs outBody effStreamLimits streamHeadDeadlineMs? bodyTimedOutRef?
+            measuredOpenAccountRequest attemptRecorder? transportAttempts resolveTransport tgt wantsStream isTls method host port fullPath
+              reqHdrs outBody effStreamLimits streamHeadDeadlineMs? bodyTimedOutRef? (some firstOutputTimedOut)
         catch e =>
           if let some tracker := effPacing? then
             releaseTargetSlot tracker tgt
@@ -3524,7 +3641,7 @@ def forwardProxyChain
               pinnedAccountId := nextSlice.pinnedAccountId
               verdictCode := vCode
             }
-          let streamSelectedAccountRef ← IO.mkRef tgt.accountId
+          let streamSourceRef ← IO.mkRef ({ target := tgt, headers := resp.headers } : StreamSource)
           let streamAttemptsRef ← IO.mkRef (idx + 1)
           let recoveryPump? : Option BodyPump ←
             match pump? with
@@ -3555,16 +3672,18 @@ def forwardProxyChain
                   if !admitted then
                     return none
                   let retryStartMs ← IO.monoMsNow
-                  let retryHeadDeadlineMs? : Option Nat :=
-                    some (retryStartMs + effStreamLimits.preHeadBudgetMs)
-                  match ← openAccountRequest resolveTransport retryTarget true retryTls method retryHost
-                    retryPort retryPath retryHdrs retryWireBody effStreamLimits retryHeadDeadlineMs? bodyTimedOutRef? with
+                  -- Startup failover shares the original deadline. A stream that already
+                  -- produced output may get a fresh head budget for buffered recovery.
+                  let retryHeadDeadlineMs? := if ← firstOutputTimedOut.get then streamHeadDeadlineMs?
+                    else some (retryStartMs + effStreamLimits.preHeadBudgetMs)
+                  match ← measuredOpenAccountRequest attemptRecorder? transportAttempts resolveTransport retryTarget true retryTls method retryHost
+                    retryPort retryPath retryHdrs retryWireBody effStreamLimits retryHeadDeadlineMs? bodyTimedOutRef? (some firstOutputTimedOut) with
                   | .ok (retryResp, some p) =>
                     if let some ref := bodyTimedOutRef? then
                       ref.set false
                     if let some tracker := effPacing? then
                       recordObservedHeaders tracker (pacingAccountKey retryTarget) retryResp.headers
-                    streamSelectedAccountRef.set retryTarget.accountId
+                    streamSourceRef.set { target := retryTarget, headers := retryResp.headers }
                     streamAttemptsRef.modify (· + 1)
                     pure (some fun emit => do
                       try
@@ -3594,10 +3713,15 @@ def forwardProxyChain
                     if targetFitsContext targets[k]! strippedBody then
                       anyFits := true
                       break
+                  if ← firstOutputTimedOut.get then
+                    if let some deadline := streamHeadDeadlineMs? then
+                      if (← IO.monoMsNow) ≥ deadline then return (false, false, false)
+                    if anyFits then return (false, true, true)
                   return (sameAvail, hasNext, anyFits)
                 let openNextFallback : IO (Option BodyPump) := do
                   if isCommitted then
                     return none
+                  sameProviderTriedRef.set true
                   let mut opened : Option BodyPump := none
                   while opened.isNone do
                     let nextIdx ← nextFallbackIdxRef.get
@@ -3630,7 +3754,7 @@ def forwardProxyChain
             pinnedAccountId := nextSlice.pinnedAccountId
             verdictCode := vCode
             stream? := recoveryPump?
-            streamSelectedAccountRef? := if recoveryPump?.isSome then some streamSelectedAccountRef else none
+            streamSourceRef? := if recoveryPump?.isSome then some streamSourceRef else none
             streamAttemptsRef? := if recoveryPump?.isSome then some streamAttemptsRef else none
           }
         -- A `429` that took minutes to arrive is the provider timing out, not this account's rate
