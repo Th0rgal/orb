@@ -74,9 +74,10 @@ turbo-lean --json cache pull --url https://cas.lean.ci --repo Th0rgal/orb \
   --branch master --project-dir lean
 ```
 
-A successful master Test job exports the portable records reachable from the `Orb`
-kernel target using the verifier that built them. The other native packages use
-separate Lake project roots and retain their existing cache paths.
+A successful master Test job exports the portable records reachable from `Orb`,
+`LeanMesh`, and `OrbNetLeaf` with the verifier that built them. The producer
+checks that the package cones belong to the same checkout and toolchain. Other
+executables retain their existing cache paths.
 A separate job publishes those records with GitHub OIDC and checks a fresh
 download against the tested tree. Pull requests can read the master namespace
 without credentials. Each PR imports into its own temporary module store in

@@ -121,7 +121,7 @@ jobs:
       - name: Isolate pull request module writes
         if: env.ORB_COLD_PROJECT != '1' && github.event_name == 'pull_request'
         run: echo "TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-pr-cas-XXXXXX")" >> "$GITHUB_ENV"
-      - name: Restore Orb kernel modules from lean.ci
+      - name: Restore portable Orb modules from lean.ci
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
         continue-on-error: true
         timeout-minutes: 5
@@ -238,17 +238,18 @@ jobs:
         id: module-producer
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
         run: echo "binary=$(command -v turbo-lean)" >> "$GITHUB_OUTPUT"
-      - name: Export the verified Orb kernel using the producing verifier
+      - name: Export the verified Orb library targets using the producing verifier
         if: steps.module-producer.outcome == 'success'
-        uses: Th0rgal/turbo-lean/.github/actions/stage-cache-cones@b5db2bf2d3f0855ab23ec9a8fecb1ab4fd7a4c98
+        uses: Th0rgal/turbo-lean/.github/actions/stage-cache-cones@e554fe7e217156db3cd5fe7ad8dd6d8ca6f3941f
         env:
           TURBO_LEAN_EMIT_C: "1"
         with:
           producer: ${{ steps.module-producer.outputs.binary }}
           project-dir: lean
           targets: Orb
+          additional-projects: '{"LeanMesh":["LeanMesh"],"OrbNetLeaf":["OrbNetLeaf"]}'
           stage-dir: ${{ runner.temp }}/module-cache
-      - name: Verify the kernel scope and checksum the public pack
+      - name: Verify the module scope and checksum the public pack
         id: module-scope
         if: steps.module-producer.outcome == 'success'
         run: |
