@@ -5054,6 +5054,36 @@ private def providerStatusOverrideOf (ev : ProviderHealthEvidence) (rejected : B
 /-! ## Unified Dispatcher for AI Providers, Proxy Analytics, Model-Routing Health/Test & Catalog -/
 
 set_option maxHeartbeats 1200000 in
+/-- Drop Orb's own Antigravity CLI `429` parks (`cli_quota_429`, `cli_quota_429:<pool>`, written by
+    `RemoteDispatch.recordAntigravityQuotaExhaustion`) from the account's cached usage and its login
+    file. An operator's Clear must reach them: on 9 Dec 2026 a laptop turn that signed in from the
+    desktop keyring recorded the owner's 429 on the account Core had chosen, parking it for 83 h
+    while Google reported its quota unused, and Clear left that park in place. -/
+def clearAntigravityQuotaParks (hub : ProviderRuntimeHub) (accountId oauthFile : String) : IO Unit := do
+  let isPark := fun (label : String) => label == "cli_quota_429" || label.startsWith "cli_quota_429:"
+  hub.mu.atomically do
+    let st ← get
+    let entries := st.usageEntries.map fun e =>
+      if e.providerId != accountId then e else
+        let wins := (e.payload.fieldArr? "antigravity_windows").getD #[]
+        { e with payload := e.payload.setField "antigravity_windows"
+            (.arr (wins.filter fun w => !isPark ((w.fieldStr? "label").getD ""))) }
+    set { st with usageEntries := entries }
+  if oauthFile.isEmpty then return
+  for dir in ← candidateCliProxyAuthDirs do
+    let fp := System.FilePath.mk s!"{dir}/{oauthFile}"
+    if ← fp.pathExists then
+      if let some raw ← (try some <$> IO.FS.readFile fp catch _ => pure none) then
+        if let .ok jv := OrbBin.Json.parse raw then
+          let next? : Option JVal := match jv.field? "sandboxed_gemini_windows" with
+            | some (.arr ws) => some (.arr (ws.filter fun w => !isPark ((w.fieldStr? "label").getD "")))
+            | some (.obj kvs) => some (.obj (kvs.filter fun (k, _) => !isPark k))
+            | _ => none
+          if let some next := next? then
+            -- In place, as `recordAntigravityQuotaExhaustion` writes it: the sidecar owns the file's mode.
+            try IO.FS.writeFile fp (renderCompact (jv.setField "sandboxed_gemini_windows" next)) catch _ => pure ()
+      break
+
 def dispatchProviderAndAiRoute
     (hub : ProviderRuntimeHub)
     (store : CoreStore)
@@ -5722,6 +5752,8 @@ def dispatchProviderAndAiRoute
     advanceClearedOutcomeWatermarks healthTracker? matchClear explicitClearKeys maxOutcomeId
       (fallbackFence? := some hub.legacyClearFence)
     if let some hp := matchedProv? then
+      if hp.providerType == "antigravity" then
+        clearAntigravityQuotaParks hub hp.id hp.boundOauthFile
       let sidecarFiles ← fetchSidecarAuthFiles
       -- Recovery retains enabled-only matching even when reporting also sees old disabled files.
       let recoveryFile? := matchPreferredSidecarFileForProvider? hps sidecarFiles hp
