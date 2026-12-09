@@ -267,6 +267,14 @@ export function BitwardenSettings(p: { initialProjectSlug?: string } = {}) {
       (selectedProjectId() || bwProjects()[0]?.name || ""),
   );
 
+  const editorProject = createMemo(() => bwProjects().find(project => project.id === secretProjectDraft()));
+  createEffect(() => {
+    if (editorMode() !== "create" || secretProjectDraft()) return;
+    const projects = bwProjects();
+    const initial = projects.find(project => project.id === status()?.default_project_id) ?? projects[0];
+    if (initial) setSecretProjectDraft(initial.id);
+  });
+
   const filteredSecrets = createMemo(() => {
     const q = search().trim().toLowerCase();
     if (!q) return secrets();
@@ -332,7 +340,7 @@ export function BitwardenSettings(p: { initialProjectSlug?: string } = {}) {
     setSecretKeyDraft("");
     setSecretValueDraft("");
     setSecretNoteDraft("");
-    setSecretProjectDraft(selectedProjectId() || bwProjects()[0]?.id || "");
+    setSecretProjectDraft(selectedProjectId());
     setShowDraftValue(false);
     setEditorMode("create");
   };
@@ -376,7 +384,7 @@ export function BitwardenSettings(p: { initialProjectSlug?: string } = {}) {
     setToastError("");
     try {
       if (editorMode() === "create") {
-        const targetProject = secretProjectDraft() || selectedProjectId();
+        const targetProject = editorProject()?.id;
         if (!targetProject) {
           setToastError("No Bitwarden project is available. Check the Bitwarden connection, then choose a project.");
           return;
@@ -395,7 +403,7 @@ export function BitwardenSettings(p: { initialProjectSlug?: string } = {}) {
           key,
           value: secretValueDraft(),
           note: secretNoteDraft(),
-          project_id: secretProjectDraft() || selectedProjectId(),
+          project_id: editorProject()?.id,
         });
         if (revealed()[target.id] !== undefined) {
           setRevealed((prev) => ({ ...prev, [target.id]: updated.value }));
@@ -902,11 +910,9 @@ export function BitwardenSettings(p: { initialProjectSlug?: string } = {}) {
           size="standard"
           title={editorMode() === "create" ? "New Secret" : `Edit ${editingSecret()?.key ?? "Secret"}`}
           description={
-            editorMode() === "create"
-              ? currentProjectName()
-                ? `Create a secret in Bitwarden project "${currentProjectName()}".`
-                : "No Bitwarden project is available yet. Check the connection above."
-              : `Update secret in Bitwarden project "${currentProjectName()}".`
+            editorProject()
+              ? `${editorMode() === "create" ? "Create a secret" : "Update secret"} in Bitwarden project "${editorProject()!.name}".`
+              : loading() ? "Loading Bitwarden projects…" : "Choose an available Bitwarden project."
           }
           busy={savingSecret()}
           onClose={() => setEditorMode(null)}
@@ -917,7 +923,7 @@ export function BitwardenSettings(p: { initialProjectSlug?: string } = {}) {
               </DialogButton>
               <DialogButton
                 variant="primary"
-                disabled={savingSecret() || secretValueLoading() || !secretKeyDraft().trim()}
+                disabled={savingSecret() || secretValueLoading() || !secretKeyDraft().trim() || !editorProject()}
                 onClick={() => void handleSaveSecret()}
               >
                 {savingSecret()
@@ -995,13 +1001,14 @@ export function BitwardenSettings(p: { initialProjectSlug?: string } = {}) {
               />
             </Field>
 
-            <Show when={bwProjects().length > 1}>
+            <Show when={bwProjects().length > 1 || (bwProjects().length > 0 && !editorProject())}>
               <Field label="Bitwarden Project">
                 <Select
-                  value={secretProjectDraft()}
+                  value={editorProject()?.id ?? ""}
                   aria-label="Bitwarden Project"
                   onChange={(e) => setSecretProjectDraft(e.currentTarget.value)}
                 >
+                  <Show when={!editorProject()}><option value="" disabled>Choose a project</option></Show>
                   <For each={bwProjects()}>
                     {(proj) => <option value={proj.id}>{proj.name}</option>}
                   </For>
