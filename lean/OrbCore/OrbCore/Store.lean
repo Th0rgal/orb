@@ -241,6 +241,15 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS local_origins (mission_id TEXT PRIMARY KEY, origin TEXT NOT NULL, sequence INTEGER NOT NULL DEFAULT 0, terminal INTEGER NOT NULL DEFAULT 0);" ++
   "CREATE TABLE IF NOT EXISTS proxy_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cost_cents INTEGER NOT NULL DEFAULT 0, provider TEXT, account_id TEXT, api_key_id TEXT, api_key_name TEXT, mission_id TEXT, caller_kind TEXT, purpose TEXT, reasoning_tokens INTEGER NOT NULL DEFAULT 0, account_bound INTEGER NOT NULL DEFAULT 0, owner_user_id TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS proxy_outcomes (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, chain_id TEXT NOT NULL, provider TEXT, account_id TEXT, model TEXT, status TEXT NOT NULL, http_status INTEGER, retries INTEGER NOT NULL DEFAULT 0, ttft_ms INTEGER, total_ms INTEGER, fallback_depth INTEGER NOT NULL DEFAULT 0, stream INTEGER NOT NULL DEFAULT 0, superseded INTEGER NOT NULL DEFAULT 0, mission_id TEXT NOT NULL DEFAULT '', owner_user_id TEXT NOT NULL DEFAULT '');" ++
+  "CREATE TABLE IF NOT EXISTS proxy_attempts (" ++
+    "id INTEGER PRIMARY KEY, request_id TEXT NOT NULL, attempt_index INTEGER NOT NULL, timestamp TEXT NOT NULL, " ++
+    "chain_id TEXT NOT NULL, mission_id TEXT NOT NULL, owner_user_id TEXT NOT NULL, provider TEXT NOT NULL, " ++
+    "model TEXT NOT NULL, account_id TEXT NOT NULL, upstream_request_id TEXT NOT NULL, status TEXT NOT NULL, " ++
+    "http_status INTEGER, head_ms INTEGER, first_output_ms INTEGER, total_ms INTEGER NOT NULL, stream INTEGER NOT NULL, keepalive_frames INTEGER NOT NULL);" ++
+  "CREATE INDEX IF NOT EXISTS idx_proxy_attempts_owner ON proxy_attempts(owner_user_id,id);" ++
+  -- Delete in batches to bound disk usage without a cleanup scan on each attempt.
+  "CREATE TRIGGER IF NOT EXISTS prune_proxy_attempts AFTER INSERT ON proxy_attempts WHEN NEW.id % 256 = 0 " ++
+    "BEGIN DELETE FROM proxy_attempts WHERE id <= NEW.id - 50000; END;" ++
   "CREATE TABLE IF NOT EXISTS usage_rollup_1m (bucket_unix_min INTEGER NOT NULL, pool_id TEXT NOT NULL, root_mission_id TEXT NOT NULL DEFAULT '', mission_id TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', total_tokens INTEGER NOT NULL DEFAULT 0, billable_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, request_count INTEGER NOT NULL DEFAULT 0, rate_limit_429_count INTEGER NOT NULL DEFAULT 0, est_cost_millicents INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bucket_unix_min, pool_id, root_mission_id, mission_id, model));" ++
   "CREATE TABLE IF NOT EXISTS compute_rollup_1m (bucket_unix_min INTEGER NOT NULL, machine_class TEXT NOT NULL, node_id TEXT NOT NULL DEFAULT '', root_mission_id TEXT NOT NULL DEFAULT '', mission_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '', vcpu_allocated REAL NOT NULL DEFAULT 0, vcpu_busy REAL NOT NULL DEFAULT 0, ram_gb_allocated REAL NOT NULL DEFAULT 0, cost_millicents INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(bucket_unix_min, machine_class, node_id, root_mission_id, mission_id, state));" ++
   "CREATE TABLE IF NOT EXISTS mission_orchestration_meta (mission_id TEXT PRIMARY KEY, root_mission_id TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT '', wave_label TEXT NOT NULL DEFAULT '', depends_on_json TEXT NOT NULL DEFAULT '[]', queued_at TEXT NOT NULL DEFAULT '', first_started_at TEXT NOT NULL DEFAULT '', completed_at TEXT NOT NULL DEFAULT '', active_run_ms INTEGER NOT NULL DEFAULT 0, estimated_duration_ms INTEGER NOT NULL DEFAULT 0, placement_node_id TEXT NOT NULL DEFAULT '', allocated_vcpu REAL NOT NULL DEFAULT 0, stall_kind TEXT NOT NULL DEFAULT '');" ++
@@ -1606,6 +1615,36 @@ def execParamQuery (db : SqliteDb) (sql : String) (params : Array String) : IO (
   db.mu.atomically do
     if ← db.closedRef.get then return .error "sqlite_closed"
     sqliteQueryRowsRaw db.handle sql params
+
+/-- One upstream attempt. Times are monotonic durations since the start of this attempt,
+    with an absent sample when the corresponding event was never observed. -/
+structure ProxyAttemptRecord where
+  requestId : String
+  attemptIndex : Nat
+  startedAt : String
+  provider : String
+  model : String
+  accountId : String := ""
+  upstreamRequestId : String := ""
+  status : String
+  httpStatus? : Option Nat := none
+  headMs? : Option Nat := none
+  firstOutputMs? : Option Nat := none
+  totalMs : Nat
+  stream : Bool
+  keepaliveFrames : Nat := 0
+
+def recordProxyAttempt (store : CoreStore) (chainId missionId ownerUserId : String)
+    (attempt : ProxyAttemptRecord) : IO Unit := do
+  let optionalNat (n : Option Nat) := (n.map toString).getD ""
+  discard <| execParamQuery store.missionsDb
+    ("INSERT INTO proxy_attempts(request_id,attempt_index,timestamp,chain_id,mission_id,owner_user_id," ++
+     "provider,model,account_id,upstream_request_id,status,http_status,head_ms,first_output_ms,total_ms,stream,keepalive_frames) " ++
+     "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,NULLIF(?12,''),NULLIF(?13,''),NULLIF(?14,''),?15,?16,?17);")
+    #[attempt.requestId, toString attempt.attemptIndex, attempt.startedAt, chainId, missionId, ownerUserId,
+      attempt.provider, attempt.model, attempt.accountId, attempt.upstreamRequestId, attempt.status,
+      optionalNat attempt.httpStatus?, optionalNat attempt.headMs?, optionalNat attempt.firstOutputMs?,
+      toString attempt.totalMs, if attempt.stream then "1" else "0", toString attempt.keepaliveFrames]
 
 /-- Convert Unix epoch seconds (`1970-01-01T00:00:00Z = 0`) into canonical ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`)
     using the Howard Hinnant civil-from-days algorithm (`0 import Lean`, `SM-07`). -/

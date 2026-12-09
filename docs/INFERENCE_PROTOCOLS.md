@@ -218,13 +218,30 @@ appears only later in some chain keeps its one-target route.
 To give a flaky custom model a fallback, save a chain whose first entry is
 that model, and set its `first_byte_timeout_secs` (see
 [pacing](#provider-rate-limit-and-concurrency-pacing)) so a silent gateway
-hands over to the next target in about a minute instead of after the 20 min
-shared pre-head budget. For Infistar models we recommend **60 s**. The limit
-applies only until the response head arrives (and to the whole reply of a
-non-streamed call), so it leaves a slow but working channel room while
-cutting a stuck one off. Raise it if `proxy_outcomes` show healthy Infistar
-heads close to it. Core does not default it: for a non-streamed call the same
-value bounds the whole reply, which would cut long generations.
+can hand over to the next target. On a streamed request this is one deadline
+from dispatch through first useful model output. A quick HTTP 200 followed by
+SSE comments, pings or role-only events still consumes that budget. A burst
+containing the full answer is valid. For a buffered request the same setting
+bounds the whole reply. Choose it from observed healthy times for that model.
+
+### Measuring fallback attempts
+
+`GET /api/ai/proxy/health` includes up to 50 finished upstream attempts in
+`recent_attempts`. For example, query `?attempt_model=gemini-4-neon`, then
+use `?attempt_request_id=<request_id>` to see every retained attempt on that
+request, ordered by `attempt_index` when reconstructing the sequence.
+`upstream_request_id` is the provider's identifier for one attempt.
+
+* `head_ms`, `first_output_ms` and `total_ms` are elapsed times from attempt
+  start. Subtract the first two to measure silence after headers. A null
+  means the milestone was unobserved, including on buffered transports.
+* `keepalive_frames` counts upstream keepalive frames before useful output.
+  A 200 with heartbeats, a null first-output time and an idle timeout
+  identifies a backend that accepted the stream but never produced output.
+* Use the logical request outcomes for success rates. Use attempt status,
+  HTTP status, model and provider request ID to diagnose failed attempts
+  hidden by a successful fallback. These observations cannot establish the
+  provider's queue time, internal retries, cache hit or final charge.
 
 ## Turn-level recovery
 
@@ -248,13 +265,12 @@ vectors are `shared/orb-spec/fixtures/error-classes.json`.
 ## Mid-stream contract (`/v1/chat/completions`, streaming)
 
 This is the canonical contract for what the router does after a stream's
-headers were sent. Regression tests: `src/api/proxy.rs` `latency_tests`,
-`src/api/proxy_timing.rs`, `src/api/control/remote_failure.rs`.
+headers were sent. Regression coverage lives in
+`lean/OrbCore/OrbCore/ProxyRoutingTests.lean`.
 
-1. **First content.** A stream response is returned only after the first
-   upstream content chunk (text, reasoning, tool call, function call or
-   audio). Failures before that fall through the chain (`first_token_timeout_for`,
-   90 s for Gemini thinking models, 45 s otherwise).
+1. **First output.** A configured per-model startup deadline stays active
+   after the upstream headers arrive until a recognized model delta. This
+   milestone is independent of the client commitment boundary below.
 2. **Idleness is measured on raw upstream bytes**, before SSE translation:
    keepalive comments, thought-only events and partial lines count as
    activity even when the translator emits nothing for them.
@@ -280,7 +296,10 @@ headers were sent. Regression tests: `src/api/proxy.rs` `latency_tests`,
    is dropped and the same request is re-routed, at most
    `PROXY_MID_STREAM_STALL_RETRIES` (2) times: first to the same provider for
    warm-cache continuity, then to the next chain target when its context
-   limit admits the request. Provider-bound reasoning (OpenAI encrypted
+   limit admits the request. When a configured first-output deadline expires,
+   a context-compatible alternate takes precedence over that same-provider
+   retry. Startup failover shares the remaining request startup budget.
+   Provider-bound reasoning (OpenAI encrypted
    reasoning and Anthropic signed thinking) is stripped only on that target
    change. The proxy buffers the uncommitted prefix, so two attempts cannot
    mix and no tool call can be delivered twice. Keepalives continue while the
@@ -318,7 +337,8 @@ directly in the proxy router (`src/ai_providers.rs`, `src/provider_health.rs`,
    - Per-model level (`CustomModel`): optional `rpm_limit` (`1..=100_000`),
      `tpm_limit` (`> 0`), and `max_concurrency` (`1..=1024`).
    - Per-model `first_byte_timeout_secs` (`5..=3600`) is not a pacing limit: it is
-     the longest wait for that model's response head. When it passes, the attempt
+     a streaming startup deadline through first useful output (or a whole-reply
+     deadline on buffered calls). When it passes, the attempt
      ends as `upstream_idle_timeout` and the chain moves to its next target. Unset
      keeps the proxy defaults (20 min shared pre-head budget for streamed calls,
      10 min for non-streamed ones). Use it for a provider that sometimes stays
