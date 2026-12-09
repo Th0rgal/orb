@@ -11,7 +11,6 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-UPSTREAM = "https://github.com/Th0rgal/lean-ui.git"
 
 
 def git(repo, *args, check=True):
@@ -20,16 +19,16 @@ def git(repo, *args, check=True):
     )
 
 
-def seed_for(rev):
+def seed_for(rev, upstream):
     common = git(ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
     roots = [ROOT]
     if common.returncode == 0:
         roots.append(Path(common.stdout.strip()).parent)
     for root in roots:
         for seed in (root.parent / "lean-ui", root / "lean/OrbDesktop/.lake/packages/lean-ui"):
-            if (seed / ".git").exists() and git(seed, "cat-file", "-e", rev, check=False).returncode == 0:
+            if (seed / ".git").exists() and git(seed, "rev-parse", "--verify", "--quiet", rev + "^{commit}", check=False).returncode == 0:
                 return str(seed)
-    return UPSTREAM
+    return upstream
 
 
 def materialize(package):
@@ -42,6 +41,7 @@ def materialize(package):
         # Nix supplies a fixed-output source and rewrites this to a path dependency.
         return
     rev = entry["rev"]
+    upstream = entry["url"]
     if entry["type"] != "git" or not re.fullmatch(r"[0-9a-f]{40}", rev):
         raise SystemExit(f"Invalid lean-ui pin in {manifest}")
 
@@ -55,14 +55,19 @@ def materialize(package):
                 raise SystemExit(f"Cannot verify {target}. Move it aside and rerun.")
             if git(target, "status", "--porcelain").stdout:
                 raise SystemExit(f"Local changes in {target}. Preserve them before updating.")
+            if git(target, "config", "--get", "remote.origin.url", check=False).stdout.strip() != upstream:
+                git(target, "config", "remote.origin.url", upstream)
             if git(target, "rev-parse", "HEAD").stdout.strip() != rev:
-                if git(target, "cat-file", "-e", rev, check=False).returncode:
-                    git(target, "fetch", "--no-tags", seed_for(rev), rev)
+                if git(target, "rev-parse", "--verify", "--quiet", rev + "^{commit}", check=False).returncode:
+                    git(target, "fetch", "--quiet", "--no-tags", seed_for(rev, upstream), rev)
                 git(target, "checkout", "--quiet", "--detach", rev)
         else:
             with tempfile.TemporaryDirectory(dir=packages) as tmp:
                 staged = Path(tmp) / "lean-ui"
-                git(packages, "clone", "--quiet", "--no-checkout", seed_for(rev), str(staged))
+                staged.mkdir()
+                git(staged, "init", "--quiet")
+                git(staged, "remote", "add", "origin", upstream)
+                git(staged, "fetch", "--quiet", "--no-tags", seed_for(rev, upstream), rev)
                 git(staged, "checkout", "--quiet", "--detach", rev)
                 staged.rename(target)
         if not (target / "lean/lakefile.lean").is_file():

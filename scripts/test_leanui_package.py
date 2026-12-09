@@ -17,13 +17,12 @@ class LeanUiPackageTests(unittest.TestCase):
             seed.mkdir()
             package.git(seed, "init", "--quiet")
             (seed / "lean").mkdir()
-            revisions = []
-            for label in ("first", "second"):
+            def commit(label):
                 (seed / "lean/lakefile.lean").write_text(label)
                 package.git(seed, "add", "lean/lakefile.lean")
                 package.git(seed, "-c", "user.email=t@example.org", "-c", "user.name=Test",
                             "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", label)
-                revisions.append(package.git(seed, "rev-parse", "HEAD").stdout.strip())
+                return package.git(seed, "rev-parse", "HEAD").stdout.strip()
 
             orb = root / "orb"
             orb.mkdir()
@@ -31,12 +30,17 @@ class LeanUiPackageTests(unittest.TestCase):
             manifest = orb / "lake-manifest.json"
             cache = orb / ".lake/packages/lean-ui"
             with patch.object(package, "ROOT", orb):
-                for revision in revisions:
+                upstream = "https://example.invalid/lean-ui.git"
+                for label in ("first", "second"):
+                    revision = commit(label)
+                    commit("unrelated tip")
                     manifest.write_text(json.dumps({"packages": [
-                        {"type": "git", "name": "«lean-ui»", "rev": revision}
+                        {"type": "git", "name": "«lean-ui»", "rev": revision, "url": upstream}
                     ]}))
                     package.materialize(orb)
                     self.assertEqual(package.git(cache, "rev-parse", "HEAD").stdout.strip(), revision)
+                    self.assertEqual(package.git(cache, "remote", "get-url", "origin").stdout.strip(), upstream)
+                    package.git(cache, "remote", "set-url", "origin", str(seed))
 
                 (cache / "lean/lakefile.lean").write_text("local edits")
                 with self.assertRaisesRegex(SystemExit, "Local changes"):

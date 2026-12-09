@@ -64,6 +64,7 @@
         WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS = "1";
         ORB_WEBVIEW_HOST = "${host}/bin/orb-webview-host";
       } ''
+        set -o pipefail
         export HOME="$TMPDIR" XDG_RUNTIME_DIR="$TMPDIR/run"
         mkdir -p "$XDG_RUNTIME_DIR" "$out"
         ${host}/bin/test-webview-host "$out/frame.ppm" | tee "$out/log"
