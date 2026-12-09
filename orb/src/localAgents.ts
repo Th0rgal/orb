@@ -119,6 +119,13 @@ export async function rememberBinding(id: string, binding: LocalBinding) {
  const invoke=desktopInvoke();if(!invoke)throw Error('Native storage unavailable.');
  applyBindings(await invoke('local_binding_set',{id,binding}) as BindingSnapshot);
 }
+/** Bind a newly discovered fork without replacing another window's selection. */
+export async function insertForkBinding(id: string, binding: LocalBinding) {
+  const invoke = desktopInvoke();
+  if (!invoke) throw new Error("Native storage unavailable.");
+  applyBindings(await invoke("local_binding_set", { id, binding, ifAbsent: true }) as BindingSnapshot);
+}
+
 /** The conversation no longer runs on this computer (a machine transfer moved it away): drop its
  * binding, so nothing treats it as local any more (docs/client-placement-device.md). An older
  * orb-locald stores the null, which reads as unbound too. */

@@ -1,3 +1,4 @@
+import { forkWithLocalBinding, reconnectLocalFork } from "../localFork";
 import { missionAssignedNode, missionNode, nodeLabel } from "../machines/nodes";
 import { followProjectFolder, seedDelivered, seededPrompt } from "../localFolder";
 import { canForceSlot, executionPhaseLabel, pendingTurnAllowed, isArchived, isFailedStatus, isLive, isReopenable, isRunning, isSettingsIdle, isWorking, remoteJobEnded } from "../missionStatus";
@@ -110,7 +111,6 @@ import {
   updateMissionSettings,
   type Mission,
   type RemoteLaunchCapability,
-  forkMission,
 } from "../api";
 
 import { harnessChoices, refreshHarnessChoices, refreshDestinationCatalog } from "../harnessPick";
@@ -1233,7 +1233,9 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       if (localBinding(id)) await reconcileLocalRun(id);
     };
     const refreshLocal = () => reconcile().catch(console.error);
-    refreshLocal();
+    void reconcile().then(async () => {
+      if (p.id === id && !localBinding(id) && mission()) await reconnectLocalFork(mission()!);
+    }).catch(console.error);
     let idleLocalSkips = 0;
     const stopPoll = pollWhileVisible(() => {
       if (!localRunActive(id)) {
@@ -1592,9 +1594,17 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           return false;
         }
       }
+      if (!localBinding(sendMission) && mission()) {
+        try { await reconnectLocalFork(mission()!); }
+        catch (error) {
+          setSendError(`Couldn’t reconnect this computer’s workspace: ${error instanceof Error ? error.message : String(error)}. Your draft is kept.`);
+          return false;
+        }
+        if (p.id !== sendMission || connectionVersion() !== sendVersion) return false;
+      }
       if (!localBinding(sendMission)) {
         const device = missionClientLabel(mission());
-        setSendError(`This session runs on ${device && device !== "This computer" ? device : "the device that started it"}. Open Orb there to continue. Your draft is kept.`);
+        setSendError(device === "This computer" ? "This computer’s workspace binding is missing. Your draft is kept." : `This session runs on ${device || "the device that started it"}. Open Orb there to continue. Your draft is kept.`);
         return false;
       }
       const project = mission()?.project;
@@ -1764,7 +1774,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
 
   const replaceFrom = async (source: Mission, messageId: string, text: string) => {
     try {
-      const next = await forkMission(source.id, { backend: source.backend!, model_override: source.model_override ?? "", model_effort: source.model_effort ?? "", service_tier: source.backend === "codex" ? source.service_tier : undefined, idempotency_key: `edit:${source.id}:${messageId}:${crypto.randomUUID()}`, replace_message_id: messageId, replacement: text });
+      const next = await forkWithLocalBinding(source, { backend: source.backend!, model_override: source.model_override ?? "", model_effort: source.model_effort ?? "", service_tier: source.backend === "codex" ? source.service_tier : undefined, idempotency_key: `edit:${source.id}:${messageId}:${crypto.randomUUID()}`, replace_message_id: messageId, replacement: text });
       p.onFork?.(next);
       void stopSource(source.id).catch(() => undefined);
       return true;

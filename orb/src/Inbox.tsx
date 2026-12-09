@@ -1,3 +1,4 @@
+import { forkWithLocalBinding } from "./localFork";
 import { shallowEqual } from "./poll";
 import { followProjectFolder, seedDelivered, seededPrompt } from "./localFolder";
 import { invokeNative } from "./native";
@@ -24,7 +25,6 @@ import {
   archiveMission,
   cancelMission,
   connectionVersion,
-  forkMission,
   isClientPlacement,
   isMissionParticipant,
   isConnected,
@@ -1648,7 +1648,7 @@ export function InboxPage(p: {
                             if (!m?.id || !m.backend || isMissionParticipant(m)) return undefined;
                             return async (text: string, messageId?: string) => {
                               if (!messageId) return false;
-                              const next = await forkMission(m.id, {
+                              const next = await forkWithLocalBinding(m, {
                                 backend: m.backend!,
                                 model_override: m.model_override ?? "",
                                 model_effort: m.model_effort ?? "",

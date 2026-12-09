@@ -1,9 +1,10 @@
+import { forkWithLocalBinding } from "./localFork";
 import { isHarness } from "./harnesses";
 import { CodexSpeedPicker, missionSpeed, requireSpeedSupport } from "./CodexSpeedPicker";
-import { localAgentForLaunch, localBinding, rememberBinding } from "./localAgents";
+import { localAgentForLaunch, localBinding } from "./localAgents";
 import { runsOnThisDevice } from "./thisDevice";
 import { missionAssignedNode } from "./machines/nodes";
-import { forkMission, shortModelLabel, type CodexServiceTier, type HarnessChoice, type Mission } from "./api";
+import { shortModelLabel, type CodexServiceTier, type HarnessChoice, type Mission } from "./api";
 import { ErrorNotice } from "./ErrorNotice";
 import { For, Show, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
 import { effortLabel, supportedEfforts } from "./effort";
@@ -145,14 +146,7 @@ export function ForkMission(p: {
         payload = nextPayload;
         putTransfer({ sourceId: p.mission.id, targetSignature: sig, payload, stage: "source_stopped", archiveState: "idle" });
       }
-      const srcLocal = localBinding(p.mission.id);
-      let destLocalPath = "";
-      if (srcLocal) {
-        const cli = await localAgentForLaunch(payload.backend);
-        if (!cli?.installed || !cli.path) throw new Error(`${payload.backend} is not installed on this computer.`);
-        destLocalPath = cli.path;
-      }
-      const next = await forkMission(p.mission.id, payload);
+      const next = await forkWithLocalBinding(p.mission, payload);
       const immediate = destinationStartupOutcome(next, []);
       if (immediate === "running") {
         putTransfer({ sourceId: p.mission.id, targetSignature: sig, payload, destination: next, stage: "running", archiveState: "idle" });
@@ -162,17 +156,6 @@ export function ForkMission(p: {
       } else {
         putTransfer({ sourceId: p.mission.id, targetSignature: sig, payload, destination: next, stage: "destination_starting", archiveState: "idle" });
         watchTransferDestination(p.mission.id, next.id);
-      }
-      if (srcLocal && destLocalPath) {
-        await rememberBinding(next.id, {
-          harness: payload.backend,
-          bin: destLocalPath,
-          cwd: srcLocal.cwd,
-          model: payload.model_override || undefined,
-          effort: payload.model_effort || undefined,
-          permissionMode: srcLocal.permissionMode,
-          worktreeMode: srcLocal.worktreeMode,
-        });
       }
       p.onFork(next);
       usageTelemetry.action("fork", "mission");
