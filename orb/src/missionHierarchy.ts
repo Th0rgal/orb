@@ -25,6 +25,7 @@ import { isOptimisticMissionId, persistableMissionRows } from "./persistableStat
 
 export type HierarchyFields = {
   id: string;
+  state_revision?: number;
   parent_mission_id?: string | null;
   callback_parent_mission_id?: string | null;
   tags?: readonly string[] | null;
@@ -330,7 +331,7 @@ export const isHierarchyTag = (tag: string) =>
 
 const isDirectBtwTag = (tag: string) => tag.startsWith("btw-parent:") || tag === "btw-subagent";
 
-type Link = { parent?: string; callback?: string; supersededBy?: string; superseded?: boolean; tags: string[] };
+type Link = { parent?: string; parentRevision?: number; callback?: string; supersededBy?: string; superseded?: boolean; tags: string[] };
 type Seen = { title?: string | null; metadata_updated_at?: string; project?: string | null; folder?: string; status?: string };
 
 const links = new Map<string, Link>();
@@ -367,7 +368,10 @@ function observeHierarchyFactsOnly(m: HierarchyFields | null | undefined): void 
   const tags = (m.tags ?? []).filter(isHierarchyTag);
   if (parent || callback || supersededBy || superseded || tags.length) {
     const link = links.get(m.id) ?? { tags: [] };
-    if (parent) link.parent = parent;
+    if (parent && (m.state_revision ?? 0) >= (link.parentRevision ?? 0)) {
+      link.parent = parent;
+      link.parentRevision = m.state_revision;
+    }
     if (callback) link.callback = callback;
     if (supersededBy) link.supersededBy = supersededBy;
     if (superseded) link.superseded = true;
@@ -421,7 +425,10 @@ export function withHierarchy<M extends HierarchyFields>(m: M): M {
     set("metadata_updated_at", known.metadata_updated_at);
   }
   if (link) {
-    if (link.parent && !nonEmpty(m.parent_mission_id)) set("parent_mission_id", link.parent);
+    if (link.parent && link.parent !== m.parent_mission_id &&
+        (!nonEmpty(m.parent_mission_id) || (m.state_revision ?? 0) < (link.parentRevision ?? 0))) {
+      set("parent_mission_id", link.parent);
+    }
     if (link.callback && !nonEmpty(m.callback_parent_mission_id)) set("callback_parent_mission_id", link.callback);
     if (link.supersededBy && !nonEmpty(m.superseded_by_mission_id)) set("superseded_by_mission_id", link.supersededBy);
     if (link.tags.length) {

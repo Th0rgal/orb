@@ -1,0 +1,6 @@
+{
+  "child": "quorum",
+  "before": {"parent_mission_id": "original", "state_revision": 30},
+  "after": {"parent_mission_id": "successor", "state_revision": 31},
+  "activity": "2026-12-09T08:19:52Z"
+}

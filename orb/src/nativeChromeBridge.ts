@@ -18,7 +18,7 @@
 import type { Mission, ProjectSummary } from "./api";
 import { mergeConfirmedTitle, parseMetadataUpdatedAt } from "./clientProjectionMerge";
 import type { PendingMove } from "./moves";
-import { isBtwMission, suppressShadowedOptimisticMissions } from "./missionHierarchy";
+import { isBtwMission, suppressShadowedOptimisticMissions, withHierarchy } from "./missionHierarchy";
 import { isArchivedMission } from "./missionStatus";
 import { forkSource, hasTypedSuperseded, missionParent } from "./missionTree";
 import { nativeInvoke } from "./native";
@@ -115,7 +115,7 @@ export function serializeNativeChromeMission(m: Mission): NativeChromeMissionWir
     status: m.status || "completed",
     ...(hasProject ? { project: (m.project ?? "").trim() || null } : {}),
     ...(hasFolder ? { folder: (m.folder ?? "").trim() } : {}),
-    parent_mission_id: (missionParent(m) ?? "").trim(),
+    parent_mission_id: (missionParent(withHierarchy(m)) ?? "").trim(),
     fork_of: forkOf,
     is_fork: Boolean(forkOf),
     is_btw: isBtwMission(m),

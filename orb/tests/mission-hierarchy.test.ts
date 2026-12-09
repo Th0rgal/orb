@@ -1,3 +1,6 @@
+import transfer from "../../shared/orb-spec/fixtures/transfer-parent-revision.json";
+import { serializeNativeChromeMission } from "../src/nativeChromeBridge";
+import type { Mission } from "../src/api";
 import { beforeEach, expect, test } from "vitest";
 import { configureParentResolver, excludeBtwMissions, isBtwMission, mergeMission, observeMission, openBeyondPage, partialList, partitionArchivedMissions, reconcileMissionList, removedMissionId, reparentMission, resetMissionHierarchy, resolvedParents, resolveParent, stickHierarchy, withHierarchy, type HierarchyFields, type Misses } from "../src/missionHierarchy";
 import { nestMissions, type NestedMission } from "../src/missionTree";
@@ -6,6 +9,17 @@ type Row = HierarchyFields & { status: string; updated_at?: string; status_messa
 const row = (id: string, extra: Partial<Row> = {}): Row => ({ id, status: "active", title: id, tags: [], updated_at: "2026-10-20T00:00:00Z", ...extra });
 
 beforeEach(() => resetMissionHierarchy());
+
+test("a delayed project or detail row cannot undo a transferred worker's parent", () => {
+  const prior = row(transfer.child, { ...transfer.before, updated_at: transfer.activity });
+  const moved = row(transfer.child, { ...transfer.after, updated_at: transfer.activity });
+  stickHierarchy(prior);
+  stickHierarchy(moved);
+  expect(serializeNativeChromeMission(prior as Mission).parent_mission_id).toBe(transfer.after.parent_mission_id);
+  expect(mergeMission(moved, prior).parent_mission_id).toBe(transfer.after.parent_mission_id);
+  expect(stickHierarchy({ ...prior, state_revision: undefined }).parent_mission_id).toBe(transfer.after.parent_mission_id);
+  expect(mergeMission(prior, { id: prior.id, status: "running" }, "partial").parent_mission_id).toBe(transfer.after.parent_mission_id);
+});
 
 test("a full row replaces the old one but never drops its parent links", () => {
   const child = row("c", { parent_mission_id: "p", callback_parent_mission_id: null, tags: ["worker-dispatch:x"], status_message: "busy" });
