@@ -72,7 +72,7 @@ it("keeps a newer Direct selection when an older verification read finishes", as
   finishRead({ ...pending, status: "verified", reason: undefined, server: "west" });
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(select.value).toBe("");
-  expect(screen.queryByText(/Verified exit/)).toBeNull();
+  expect(screen.queryByRole("list", { name: "Verified exit addresses" })).toBeNull();
 });
 
 it("rereads a shared account when returning to its window after another user changes the VPN", async () => {
@@ -133,7 +133,7 @@ it("clears the confirmed route and offers Retry when a focus reread fails", asyn
   window.dispatchEvent(new Event("focus"));
   const retry = await screen.findByRole("button", { name: "Retry connection settings" });
   expect(screen.queryByLabelText("Account connection")).toBeNull();
-  expect(screen.queryByText(/Verified exit/)).toBeNull();
+  expect(screen.queryByRole("list", { name: "Verified exit addresses" })).toBeNull();
   fireEvent.click(retry);
   const select = await screen.findByLabelText("Account connection") as HTMLSelectElement;
   expect(select.value).toBe("");

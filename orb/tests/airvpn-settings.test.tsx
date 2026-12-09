@@ -184,7 +184,7 @@ describe("AirVpnSettings page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     fireEvent.click(await screen.findByRole("button", { name: "Remove profile" }));
     await screen.findByText("No AirVPN profile is imported for NL.");
-    expect(screen.queryByText(/Verified exit/)).toBeNull();
+    expect(screen.queryByRole("list", { name: "Verified exit addresses" })).toBeNull();
 
     // A failed focus reread must clear the confirmed route and show Retry.
     failRouteRead = true;

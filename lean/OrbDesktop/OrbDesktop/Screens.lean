@@ -912,25 +912,30 @@ private def routeSettingsBody (st : DesktopState) (page : AccountRoutePage) (hov
   let rowW := colW - 2 * pad
   let rowH := pxToSub 52
   let settings := page.options.getD []
+  let infoLine := fun (row : AccountRouteOption) => row.action.isEmpty && row.value.isEmpty && row.detail.isEmpty
+  let infoH := pxToSub 18
+  let cardH := settings.foldl (fun h row => h + (if infoLine row then infoH else rowH)) 0
   let options := settings.mapIdx fun i row =>
-    let button := match row.action with
-      | "routers" => if row.value == "off" then "Turn off" else "Turn on"
-      | "vpn" =>
-        if row.detail == "Confirm Direct route" then "Confirm"
-        else if row.detail == "Retry verification" then "Retry"
-        else "Select"
-      | "refresh" =>
-        if row.title == "Account connection" &&
-            row.detail != "Could not load. Retry" &&
-            row.detail != "Update Core to configure account VPNs." then "Refresh"
-        else "Retry"
-      | _ => ""
-    let body := buildSettingsRow theme rowW rowH row.title row.detail button
-      (isButton := true) (hasBottomBorder := i + 1 < settings.length)
-    if row.action.isEmpty || page.pending.isSome || page.failed then body
-    else inventoryTarget theme hover (providerRouteId i) rowW rowH body
+    if infoLine row then screenTextLine theme rowW infoH (pxToSub 12) infoH pal.textSecondary row.title
+    else
+      let button := match row.action with
+        | "routers" => if row.value == "off" then "Turn off" else "Turn on"
+        | "vpn" =>
+          if row.detail == "Confirm Direct route" then "Confirm"
+          else if row.detail == "Retry verification" then "Retry"
+          else "Select"
+        | "refresh" =>
+          if row.title == "Account connection" &&
+              row.detail != "Could not load. Retry" &&
+              row.detail != "Update Core to configure account VPNs." then "Refresh"
+          else "Retry"
+        | _ => ""
+      let body := buildSettingsRow theme rowW rowH row.title row.detail button
+        (isButton := true) (hasBottomBorder := i + 1 < settings.length)
+      if row.action.isEmpty || page.pending.isSome || page.failed then body
+      else inventoryTarget theme hover (providerRouteId i) rowW rowH body
   let card := WidgetNode.rrect
-    (BoxStyle.col 0 |>.withPadding (Edges.xy pad 0) |>.withFixedSize colW (rowH * options.length))
+    (BoxStyle.col 0 |>.withPadding (Edges.xy pad 0) |>.withFixedSize colW cardH)
     pal.elevatedSurface (CornerRadii.uniform (pxToSub 8))
     (BorderStyle.uniform theme.borderWidth pal.borderSubtle) options
   let status := if page.failed then
