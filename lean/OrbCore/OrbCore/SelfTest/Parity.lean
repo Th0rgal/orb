@@ -1025,6 +1025,16 @@ def runProdParityAndMissionMoveTests (_baseCfg : CoreConfig) : IO UInt32 := do
   if paRunJv.fieldBool? "ok" != some true || paRunRes.fieldBool? "allow_exec" != some true ||
      paRunRes.fieldInt? "exit_code" != some 0 || !((paRunRes.fieldStr? "stdout").getD "").contains "Linux" then
     return (← fail s!"MCP execute_privileged_command uname -s failed: {paRunBody}")
+  let hostnameArgs := OrbBin.Json.JVal.obj #[("target_host", .str "agent-core"), ("request_id", .str paExecReqId),
+    ("argv", .arr #[.str "uname", .str "-n"])]
+  let hostnameCall := OrbBin.Json.JVal.obj #[("name", .str "execute_privileged_command"), ("arguments", hostnameArgs)]
+  let (hostnameStatus, hostnameBody) ← sendJson "POST" "/api/mcp/call" hsJwt (OrbBin.Json.renderCompact hostnameCall)
+  let hostnameResult := ((OrbBin.Json.parse hostnameBody).toOption.getD (.obj #[])).fieldOrNull "result"
+  let expectedHostname ← IO.Process.output { cmd := "uname", args := #["-n"] }
+  if hostnameStatus != 200 || hostnameResult.fieldInt? "exit_code" != some 0 ||
+     expectedHostname.exitCode != 0 || expectedHostname.stdout.trimAscii.isEmpty ||
+     hostnameResult.fieldStr? "stdout" != some expectedHostname.stdout then
+    return (← fail s!"MCP local hostname via approved request failed: {hostnameBody}")
   let (_, paMetaBody) ← sendJson "POST" "/api/mcp/call" hsJwt
     "{\"name\":\"execute_privileged_command\",\"arguments\":{\"target_host\":\"agent-core\",\"argv\":[\"uname;-s\"]}}"
   if ((OrbBin.Json.parse paMetaBody).toOption.getD (.obj #[])).fieldBool? "ok" != some false then
