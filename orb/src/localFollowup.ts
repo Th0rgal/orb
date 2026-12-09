@@ -13,11 +13,12 @@ export async function prepareLocalFollowup(mission: Mission, text: string, chips
   const next = await followProjectFolder(mission.id, project);
   const binding = next?.binding;
   if (!binding) throw new Error("This session runs on the computer that started it. Your draft is kept.");
+  const model = mission.model_override ?? binding.model;
   if (binding.harness === "codex") {
     const goal = goalDraft(text);
     if (goal.kind === "empty") throw new Error(EMPTY_GOAL_ERROR);
     const cyber = await getCyber(mission.id);
-    await requireCyberSupport({ model: mission.model_override ?? binding.model ?? "", mode: cyber.mode, remote: false, goal: goal.kind === "goal" });
+    await requireCyberSupport({ model: model ?? "", mode: cyber.mode, remote: false, goal: goal.kind === "goal" });
   }
   const [plan, , imagePaths] = await Promise.all([
     materializeMentions(project, text, chips).then(async plan => {
@@ -28,5 +29,5 @@ export async function prepareLocalFollowup(mission: Mission, text: string, chips
     stageLocalImages(binding.cwd, images),
   ]);
   const sent = seededPrompt(imagePrompt(bindWorkspace(plan.prompt, binding.cwd), imagePaths, images), next?.seed);
-  return { binding, sent, imagePaths, seed: next?.seed };
+  return { binding, model, sent, imagePaths, seed: next?.seed };
 }

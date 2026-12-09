@@ -1599,10 +1599,12 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       }
       try {
         const { prepareLocalFollowup } = await import("../localFollowup");
-        const { binding, sent, imagePaths, seed } = await prepareLocalFollowup(active, text, chips, images);
+        const current = mission();
+        if (current?.id !== sendMission) throw new Error("Conversation changed. Your draft is kept.");
+        const { binding, model, sent, imagePaths, seed } = await prepareLocalFollowup(current, text, chips, images);
         if(connectionVersion()!==sendVersion||staleMission()||p.id!==sendMission)throw new Error("Conversation changed. Your draft is kept.");
         if (optEntry && !drafts.has(attemptId)) return true;
-        await enqueueLocalMessage({id:sendMission,harness:binding.harness,bin:binding.bin,cwd:binding.cwd,prompt:sent,model:mission()?.model_override ?? binding.model,effort:normalizeEffort(mission()?.model_effort,binding.harness) ?? undefined,service_tier:binding.harness === "codex" ? missionSpeed(mission()??{}) : undefined,imagePaths},imagePrompt(text,imagePaths,images),{id:attemptId,replace,waiting:explicitId ? busy() : optEntry?.waiting??busy()});
+        await enqueueLocalMessage({id:sendMission,harness:binding.harness,bin:binding.bin,cwd:binding.cwd,prompt:sent,model,effort:normalizeEffort(current.model_effort,binding.harness) ?? undefined,service_tier:binding.harness === "codex" ? missionSpeed(current) : undefined,imagePaths},imagePrompt(text,imagePaths,images),{id:attemptId,replace,waiting:explicitId ? busy() : optEntry?.waiting??busy()});
         if (seed) seedDelivered(sendMission);
         drafts.remove(attemptId);
         if (chips === followAttach()) setFollowAttach([]);
