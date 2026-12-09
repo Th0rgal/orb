@@ -3175,8 +3175,9 @@ private def measuredOpenAccountRequest (recorder? : Option AttemptRecorder) (cou
     (body : ByteArray) (limits : StreamLimits) (deadline : Option Nat)
     (timedOut : Option (IO.Ref Bool)) (firstOutputTimedOut? : Option (IO.Ref Bool) := none) :
     IO (Except String (HttpsResponse × Option BodyPump)) := do
-  let some recorder := recorder? | return ← openAccountRequest resolve target stream tls method host port path
-    headers body limits deadline timedOut (firstOutputTimedOut? := firstOutputTimedOut?)
+  let some recorder := recorder? | do
+    return ← openAccountRequest resolve target stream tls method host port path headers body limits deadline timedOut
+      (firstOutputTimedOut? := firstOutputTimedOut?)
   let timedOut ← match timedOut with
     | some ref => pure (some ref)
     | none => some <$> IO.mkRef false
@@ -3234,10 +3235,12 @@ private def measuredOpenAccountRequest (recorder? : Option AttemptRecorder) (cou
           unless accepted do closed.set true
           return accepted
         let timeout ← match timedOut with | some r => r.get | none => pure false
-        let status := if ← closed.get then "consumer_closed"
+        let consumerClosed ← closed.get
+        let totalBytes ← bytesSeen.get
+        let status := if consumerClosed then "consumer_closed"
           else if timeout then "upstream_idle_timeout"
           else if !ok then "stream_incomplete"
-          else if copy.size != (← bytesSeen.get) then "framing_complete"
+          else if copy.size != totalBytes then "framing_complete"
           else classifyProxyStreamOutcome (sanitizeUpstreamHeaders resp.headers).1 stream copy true false
         finish status httpStatus upstreamId
         return (copy, ok)
