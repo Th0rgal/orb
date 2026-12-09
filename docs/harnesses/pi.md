@@ -29,6 +29,11 @@ it, the driver reports `Pi RPC process ended before agent_end`
 (`Orb.Kernel.piRpcEndedBeforeAgentEnd`), which Core classifies as
 `harness_exited` and retries.
 
+A final assistant message with `stopReason: "length"` and no visible text fails with
+`pi_output_limit`. This includes a tools-and-reasoning turn that exhausts the model's
+token budget after compaction. Completed tool calls remain in the transcript. Core
+does not repeat them automatically. If the model supplied partial text, Orb displays it.
+
 ## Skills & Context Parity
 
 - `OrbCore.Skills.nativeDirectory "pi"` maps to `.pi/skills`.

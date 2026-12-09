@@ -7,6 +7,7 @@
 -/
 import Std
 import Orb.Kernel
+import Orb.ErrorCode
 import OrbBin.Json
 import OrbBin.PosixExt
 import OrbBin.GitWorkspace
@@ -2153,6 +2154,36 @@ private def antigravityFailure (event : JVal) (diagnostic : JVal) : String := Id
         "Antigravity ended the turn without an assistant response."].contains text then return text
   return (antigravityAccountError? (renderCompact diagnostic)).getD "Antigravity turn failed"
 
+/-- A terminal length stop can spend its final token on reasoning after running tools. -/
+def piOutputLimitError : String :=
+  s!"{Orb.ErrorCode.tag "pi_output_limit"} Pi reached the model's token limit before producing a reply. Continue with less context or a smaller tool result."
+
+/-- Read only the final message in this Pi run. Earlier tool results and reasoning
+    are not assistant text. A run that Pi will retry has no terminal outcome yet. -/
+def parsePiAgentEnd (event : JVal) : OneShotLineParsed := Id.run do
+  if event.fieldBool? "willRetry" == some true then return {}
+  let some last := ((event.fieldArr? "messages").getD #[]).back? | return {}
+  let reason := (last.fieldStr? "stopReason").getD "stop"
+  let assistant := last.fieldStr? "role" == some "assistant"
+  let blocks := (last.fieldArr? "content").getD #[]
+  let text := if assistant then String.join ((blocks.filterMap fun block =>
+    if block.fieldStr? "type" == some "text" then block.fieldStr? "text" else none).toList) else ""
+  let error? :=
+    if reason == "error" || reason == "aborted" then
+      some (((last.fieldStr? "errorMessage").getD s!"Pi agent stopped with reason: {reason}").take 1000 |>.toString)
+    else if assistant && reason == "length" && text.trimAscii.toString.isEmpty then some piOutputLimitError
+    else none
+  let usage := last.fieldOrNull "usage"
+  return {
+    textDelta := text
+    finalTextFallback := true
+    model? := (last.fieldStr? "model").filter (!·.trimAscii.toString.isEmpty)
+    inputTokens? := usage.fieldUInt64? "input"
+    outputTokens? := usage.fieldUInt64? "output"
+    cacheReadTokens? := usage.fieldUInt64? "cacheRead"
+    errorMsg? := error?
+  }
+
 /-- Parse one Pi `--mode rpc` / `--mode json` event line into `OneShotLineParsed`.
     Strictly separates `thinking_delta` from `text_delta`, correlates `toolCallId` on
     `tool_execution_start`/`tool_execution_end`, and surfaces RPC/agent errors fail-closed. -/
@@ -2262,23 +2293,7 @@ def parsePiRpcEvent (rawLine : String) : OneShotLineParsed := Id.run do
         |>.orElse (fun _ => jv.fieldStr? "message")
         |>.getD "Pi harness error"
     return { errorMsg? := some ((rawMsg.take 1000).toString) }
-  if ty == "agent_end" then
-    let msgs := (jv.fieldArr? "messages").getD #[]
-    if let some last := msgs.back? then
-      let sr := (last.fieldStr? "stopReason").getD "stop"
-      let usage := last.fieldOrNull "usage"
-      let err? :=
-        if sr == "error" || sr == "aborted" then
-          some (((last.fieldStr? "errorMessage").getD s!"Pi agent stopped with reason: {sr}").take 1000 |>.toString)
-        else none
-      return {
-        model? := (last.fieldStr? "model").filter (!·.trimAscii.toString.isEmpty)
-        inputTokens? := usage.fieldUInt64? "input"
-        outputTokens? := usage.fieldUInt64? "output"
-        cacheReadTokens? := usage.fieldUInt64? "cacheRead"
-        errorMsg? := err?
-      }
-    return {}
+  if ty == "agent_end" then return parsePiAgentEnd jv
   return {}
 
 /-- Extract session ID, assistant text, tool activities, thinking, and structured JSON errors from a single stdout line. -/

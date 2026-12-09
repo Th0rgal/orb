@@ -68,6 +68,24 @@ private def failResponseParse (endpoint : String) (status : Nat) (body : ByteArr
     (jobState : String) (finished : Bool) : IO Unit :=
   throw (IO.userError s!"failed parsing {endpoint} JSON: status={status}, body={responseBodyPrefix body}, job_state={jobState}, finished={finished}")
 
+private def runPiOutputLimitTest (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
+  -- A completed tool followed by a length stop with no assistant text is a failed
+  -- turn. The compact error survives even when agent_end contains a long tool result.
+  let limitPiScript := s!"{tmpRoot}/mock-pi-limit.sh"
+  IO.FS.writeFile limitPiScript
+    ("#!/bin/sh\nread -r a; read -r b; read -r c\n" ++
+     "printf '%s\\n' '{\"type\":\"tool_execution_end\",\"toolCallId\":\"t1\"}'\n" ++
+     "printf '%s\\n' '{\"type\":\"agent_end\",\"messages\":[{\"role\":\"toolResult\",\"content\":[{\"type\":\"text\",\"text\":\"tool output\"}]},{\"role\":\"assistant\",\"stopReason\":\"length\",\"content\":[]}]}'\n")
+  let _ ← IO.Process.output { cmd := "chmod", args := #["755", limitPiScript] }
+  let limitLinesRef ← IO.mkRef (#[] : Array String)
+  let limitRc ← OrbNode.PiRpc.runPiRpcTurn {
+    cwd := tmpRoot, prompt := "finish", binPath := limitPiScript, model? := some "builtin/smart"
+  } #[] (fun ln => limitLinesRef.modify (·.push ln))
+  let limitLines ← limitLinesRef.get
+  check "pi-rpc reports an empty length stop after tool activity and exits nonzero"
+    (limitRc != 0 && limitLines.any (fun l => l.contains "tool_execution_end") &&
+     limitLines.any (fun l => l.contains "[orb:pi_output_limit]"))
+
 /-- Roadmap R2 regression tests: oversized command (`E2BIG`) and missing binary (`ENOENT`)
     report their cause in both the job `error` field and the job log, not bare exit 127 + empty log. -/
 private def runR2ExecFailureTests
@@ -3770,6 +3788,7 @@ def runTests : IO UInt32 := do
      (sentStdin.splitOn "\"type\":\"set_auto_retry\",\"enabled\":false").length > 1 &&
      retryLines.any (fun l => (l.splitOn "PI_RETRY_OK").length > 1) &&
      !retryLines.any (fun l => (l.splitOn "willRetry").length > 1 || (l.splitOn "Unknown command").length > 1))
+  runPiOutputLimitTest check tmpRoot
   -- A Pi that dies before its final `agent_end` reports the shared text Core classifies as transient.
   let deadPiScript := s!"{tmpRoot}/mock-pi-dead.sh"
   IO.FS.writeFile deadPiScript "#!/bin/sh\nread -r a\nread -r b\nread -r c\nexit 3\n"
