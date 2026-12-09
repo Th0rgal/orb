@@ -274,7 +274,6 @@ function AdminAirVpnPanels(p: { onMutated?: () => void }) {
       >
         <SettingsCard
           title="Subscription & sessions"
-          hint="AirVPN allows up to 5 concurrent WireGuard sessions across Orb and external devices."
         >
           <SettingsRow
             title="API key"
