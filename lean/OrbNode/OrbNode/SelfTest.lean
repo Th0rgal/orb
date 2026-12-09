@@ -2962,6 +2962,22 @@ def runTests : IO UInt32 := do
     (replay.status == 200 && replayJson.fieldBool? "changed" == some false)
   let agCred2 := renderCompact (.obj #[
     ("access_token", .str "tok-b"), ("refresh_token", .str "tok-r"), ("expires_at", JVal.int 1900000000000)])
+  let otherPut := { (slotPut agCred2) with
+    rawPath := "/managed-auth/antigravity?slot=slot2&default=false",
+    query := #[("slot", "slot2"), ("default", "false")] }
+  let firstHome := System.FilePath.mk tmpRoot / "agy-first-turn"
+  let secondHome := System.FilePath.mk tmpRoot / "agy-second-turn"
+  let firstAttach ← prepareManagedAuthWorkspace rt.cfg.managedAuth #["antigravity:slot1"] firstHome.toString
+  let secondWrite ← antigravityAuthPutResponse rt.cfg.managedAuth otherPut
+  let secondAttach ← prepareManagedAuthWorkspace rt.cfg.managedAuth #["antigravity:slot2"] secondHome.toString
+  let profileToken := fun (home : System.FilePath) => home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+  let tokenA ← IO.FS.readBinFile (profileToken firstHome)
+  let tokenB ← IO.FS.readBinFile (profileToken secondHome)
+  let rotateAttach ← prepareManagedAuthWorkspace rt.cfg.managedAuth #["antigravity:slot2"] firstHome.toString
+  check "Rotating one mission to another account uses its slot and preserves parallel mission credentials"
+    (firstAttach.isOk && secondWrite.status == 200 && secondAttach.isOk && rotateAttach.isOk &&
+     tokenA != tokenB && (← IO.FS.readBinFile (profileToken firstHome)) == tokenB &&
+     (← IO.FS.readBinFile (profileToken secondHome)) == tokenB)
   let racers ← (List.range 8).mapM fun i =>
     IO.asTask (prio := .dedicated) (antigravityAuthPutResponse rt.cfg.managedAuth
       (slotPut (if i % 2 == 0 then agCred else agCred2)))

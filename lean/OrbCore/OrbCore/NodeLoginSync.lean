@@ -1,11 +1,11 @@
 /-
   OrbCore.NodeLoginSync: push one account login to a remote node before a launch.
 
-  A VPN-routed Antigravity account runs only from its own node slot, so Core writes the login
+  A Core-selected Antigravity account runs only from its own node slot, so Core writes the login
   there (`PUT /managed-auth/antigravity?slot=<slot>&default=false`) before every dispatch. The
   write is retried on transient outcomes, serialized per (node, slot) so overlapping dispatches
   for one mission (a wake-up and the user's messages) never race, and a failure names its reason
-  (`antigravity_vpn_login_sync_failed:<reason>`) without ever carrying the credential.
+  (`antigravity_login_sync_failed:<reason>`) without ever carrying the credential.
 -/
 import Std.Sync.Mutex
 import OrbBin.Json
@@ -70,11 +70,12 @@ def reasonTransient (reason : String) : Bool :=
     | [] => false
   else false
 
-def syncFailedPrefix : String := "antigravity_vpn_login_sync_failed:"
+def syncFailedPrefix : String := "antigravity_login_sync_failed:"
 
 /-- A dispatch error a later retry can clear (today: a transient login sync failure). -/
 def transientDispatchError (err : String) : Bool :=
-  err.startsWith syncFailedPrefix && reasonTransient (err.drop syncFailedPrefix.length).toString
+  [syncFailedPrefix, "antigravity_vpn_login_sync_failed:"].any fun prefix_ =>
+    err.startsWith prefix_ && reasonTransient (err.drop prefix_.length).toString
 
 /-- Waits between tries: 3 tries inside about 2 s of backoff (plus each call's own timeout). -/
 def retryDelaysMs : Array Nat := #[400, 1500]

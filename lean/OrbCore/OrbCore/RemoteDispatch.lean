@@ -1398,47 +1398,35 @@ def prepareRemoteHarnessCommand
           (allowVpn := sup.vpnPool?.isSome && sup.vpnMeshRelayUrl?.isSome)
           (vpnBlocked := antigravityVpnBlocked store sup)
           (model := spec.modelOverride)
-    -- A VPN-routed account runs from its own login slot and only through the account relay.
-    let mut vpnSlot? : Option String := none
+    let mut loginSlot? : Option String := none
+    let mut selectedId? := bound?
+    let mut needsVpn := false
     if let some oauthFile := adminDirectOauth? then
-      if !oauthFile.isEmpty then
-        if let some hp := (← loadHydratedProviders store coreWorkDir).find? (fun hp =>
-            hp.providerType == "antigravity" && hp.enabled && hp.boundOauthFile == oauthFile) then
-          match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb hp.id with
-          | .ok (.direct _) => pure ()
-          | .ok _ => vpnSlot? := some (antigravityLoginSlot hp.id)
-          | .error _ => return .error "antigravity_vpn_route_store_unavailable"
-    if let some oauthFile := adminDirectOauth? then
-      match vpnSlot? with
-      | none =>
-        -- Fail closed, as for a VPN slot: the turn runs as the account Core chose or not at all.
-        -- A node that keeps its own sign-in (`SANDBOXED_NODE_ANTIGRAVITY_LOCAL_ONLY`) answers 409;
-        -- ignoring that ran agy as the node's own login, a ToS-banned account the operator had
-        -- deleted from Core (dev, 2 Dec 2026: uruk).
-        if let some payload ← readAdminAntigravitySyncPayload? oauthFile then
-          match ← (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT" "/managed-auth/antigravity" (some payload) #[] 8000).toBaseIO with
-          | .ok (.ok (code, _, _, _, _)) =>
-            if code == 409 then return .error "antigravity_node_keeps_own_login"
-            unless 200 ≤ code && code < 300 do return .error "antigravity_login_sync_failed"
-          | _ => return .error "antigravity_login_sync_failed"
-      | some slot =>
-        -- Fail closed: without its own slot on the node this account must not run at all.
-        if slot.isEmpty then return .error "antigravity_vpn_login_unavailable"
-        let some payload ← readAdminAntigravitySyncPayload? oauthFile
-          | return .error "antigravity_vpn_login_unavailable"
-        -- Serialized per (node, slot) and retried on transient outcomes; logs carry reasons only.
-        let attempt : IO OrbCore.NodeLoginSync.Attempt := do
-          let r ← (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT"
-            s!"/managed-auth/antigravity?slot={slot}&default=false" (some payload) #[] 8000).toBaseIO
-          return OrbCore.NodeLoginSync.classify (match r with
-            | .ok (.ok (code, _, jv?, _, _)) => .ok (code, jv?)
-            | .ok (.error e) => .error e
-            | .error e => .error (toString e))
-        let log := fun (line : String) =>
-          IO.eprintln s!"[antigravity-login-sync] mission={spec.missionId} node={effNodeId} slot={slot}: {line}"
-        if let .error reason ← OrbCore.NodeLoginSync.syncWithRetry OrbCore.NodeLoginSync.loginSyncLocks
-            s!"{effNodeId}/{slot}" attempt (log := log) then
-          return .error (OrbCore.NodeLoginSync.syncFailedPrefix ++ reason)
+      let some account := (← loadHydratedProviders store coreWorkDir).find? (fun hp =>
+          hp.providerType == "antigravity" && hp.enabled && hp.boundOauthFile == oauthFile && !oauthFile.isEmpty)
+        | return .error "antigravity_login_unavailable"
+      selectedId? := some account.id
+      let slot := antigravityLoginSlot account.id
+      if slot.isEmpty then return .error "antigravity_login_unavailable"
+      match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb account.id with
+      | .ok (.direct _) => pure ()
+      | .ok (.vpn _) => needsVpn := true
+      | .error _ => return .error "antigravity_vpn_route_store_unavailable"
+      let some payload ← readAdminAntigravitySyncPayload? oauthFile
+        | return .error "antigravity_login_unavailable"
+      loginSlot? := some slot
+      let attempt : IO OrbCore.NodeLoginSync.Attempt := do
+        let r ← (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT"
+          s!"/managed-auth/antigravity?slot={slot}&default=false" (some payload) #[] 8000).toBaseIO
+        return OrbCore.NodeLoginSync.classify (match r with
+          | .ok (.ok (code, _, jv?, _, _)) => .ok (code, jv?)
+          | .ok (.error e) => .error e
+          | .error e => .error (toString e))
+      let log := fun (line : String) =>
+        IO.eprintln s!"[antigravity-login-sync] mission={spec.missionId} node={effNodeId} slot={slot}: {line}"
+      if let .error reason ← OrbCore.NodeLoginSync.syncWithRetry OrbCore.NodeLoginSync.loginSyncLocks
+          s!"{effNodeId}/{slot}" attempt (log := log) then
+        return .error (OrbCore.NodeLoginSync.syncFailedPrefix ++ reason)
     if !legacyAdmin && adminDirectOauth?.isNone then
       let some hub := sup.providerHub? | return .error "native_subscription_disabled"
       unless (← NativeSharedWorkspace.executionEnabled) && !sup.devMode do return .error "native_subscription_disabled"
@@ -1468,26 +1456,20 @@ def prepareRemoteHarnessCommand
       let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++ "exec python3 -I -c " ++ shellSingleQuote worker ++ " " ++ args
       return .ok { command := cmd, envPairs := skillEnvs ++ promptEnvs ++ #[
         ("ORB_NATIVE_CORE", apiBase), ("ORB_NATIVE_ANTIGRAVITY_TOKEN", bearer)], managedAuth := #[], proxyToken := bearer, antigravityAccountId? := some account }
-    let agyAcctId? ← match bound? with
-      | some a => pure (some a)
-      | none =>
-        let hydrated ← loadHydratedProviders store coreWorkDir
-        pure ((hydrated.find? (fun hp => hp.providerType == "antigravity" && hp.enabled &&
-          adminDirectOauth?.all (fun f => f.isEmpty || hp.boundOauthFile == f))).map (·.id))
-    let vpnEnvs ← match ← resolveAntigravityVpnProxyEnvs store sup agyAcctId? apiBase with
+    let vpnEnvs ← match ← resolveAntigravityVpnProxyEnvs store sup selectedId? apiBase with
       | .ok es => pure es
       | .error e => return .error e
-    if vpnSlot?.isSome && vpnEnvs.isEmpty then return .error "antigravity_vpn_relay_unconfigured"
+    if needsVpn && vpnEnvs.isEmpty then return .error "antigravity_vpn_relay_unconfigured"
     let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++
       "command -v agy >/dev/null 2>&1 || { echo 'agy is not installed on this node' >&2; exit 127; }; " ++
       invocation spec.modelOverride
     let envs := skillEnvs ++ promptEnvs ++ mcpEnvs ++ vpnEnvs ++ #[("NO_COLOR", "1")]
     return .ok {
       command := cmd, envPairs := envs, proxyToken := "",
-      managedAuth := match vpnSlot? with
+      managedAuth := match loginSlot? with
         | some slot => #[s!"antigravity:{slot}"]
         | none => #["antigravity"],
-      antigravityAccountId? := agyAcctId?, antigravityOauthFile? := adminDirectOauth?
+      antigravityAccountId? := selectedId?, antigravityOauthFile? := adminDirectOauth?
     }
 
   else

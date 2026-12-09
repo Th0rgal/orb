@@ -1137,6 +1137,16 @@ private def wrapWithSystemdScope
   if let some pathVal ← IO.getEnv "PATH" then
     if !(sEnv.any (fun (k, _) => k == "PATH")) then
       sEnv := sEnv.push ("PATH", pathVal)
+  -- Connecting to the user bus can succeed while the manager cannot start a scope.
+  -- Probe with the node's environment only, before handing any mission data to the wrapper.
+  if let some rtDir := userRt? then
+    let probe ← (IO.Process.output {
+      cmd := "timeout"
+      args := #["-k", "1", "5", "systemd-run", "--user", "--scope", "--quiet", "--", "/usr/bin/true"]
+      env := #[("XDG_RUNTIME_DIR", some rtDir), ("DBUS_SESSION_BUS_ADDRESS", some s!"unix:path={rtDir}/bus")]
+    }).toBaseIO
+    unless (probe.toOption.map (·.exitCode)) == some 0 do
+      throw (IO.userError "[orb:harness_exited] Node user manager could not start a transient scope.")
   let supportsExpandEnv ← detectSystemdExpandEnvironmentFlag
   let sArgs := buildSystemdScopeArgs mode unit memMax memHigh cpuWeight? cpuQuota?
     timeoutSecs? trampExe (envPairs.map Prod.fst) prog args supportsExpandEnv
