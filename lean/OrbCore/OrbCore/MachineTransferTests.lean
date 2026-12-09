@@ -149,6 +149,39 @@ def run : IO Unit := do
       "{\"op\":\"prepare\",\"light\":true,\"destination\":{\"kind\":\"core\"}}"
     assertTrue "member cannot prepare transfer targeting Core" (rDenyCore.status == 403)
 
+    -- The node can settle a queued job before hostedStop completes. Replay
+    -- ChangeMachine's cancel, detail poll, and prepare requests in that order.
+    let stoppedMid := "dddddddd-1111-4222-8333-444444444444"
+    let .ok () ← upsertMission store {
+      id := stoppedMid, title := "Cancelled remote source", status := "cancelled", backend := "pi",
+      modelOverride := "", workingDirectory := wsDir, updatedAt := "t0", ownerUserId := adminId,
+      placementKind := "remote", runGeneration := 4, tagsJson := "[\"remote-node:uruk\"]"
+    } | throw (IO.userError "seed stopped source")
+    let updateStop := fun (stmt : String) => do
+      let .ok _ ← execParamQuery store.missionsDb stmt #[stoppedMid]
+        | throw (IO.userError "seed source job receipt")
+      pure ()
+    updateStop "UPDATE missions SET placement_job_id='stop-bound' WHERE id=?1;"
+    updateStop "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('stop-run',?1,4,'terminal','stop-bound');"
+    let stopPath := s!"/api/control/missions/{stoppedMid}"
+    let prepareStopped := dispatch "POST" (stopPath ++ "/machine-transfer") adminHdrs
+      "{\"op\":\"prepare\",\"light\":true,\"destination\":{\"kind\":\"node\",\"id\":\"ashur-adm\"}}"
+    assertTrue "a cancelled remote mission needs the bound job's receipt" ((← prepareStopped).status == 409)
+    updateStop "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES('stop-bound',?1,'uruk','cancelled'),('stop-other',?1,'uruk','queued');"
+    let cancelled ← dispatch "POST" (stopPath ++ "/cancel") adminHdrs ""
+    assertTrue "stop acknowledges a mission already settled as cancelled" (cancelled.status == 200)
+    let detail ← dispatch "GET" (stopPath ++ "?include_history=false") adminHdrs ""
+    let .ok stopped := OrbBin.Json.parseBytes detail.body | throw (IO.userError "parse stopped source")
+    assertTrue "the client observes the stopped mission" (detail.status == 200 && stopped.fieldStr? "status" == some "cancelled")
+    let .ok pending ← execParamQuery store.missionsDb
+      "SELECT state FROM remote_node_jobs WHERE mission_id=?1 AND job_id='stop-other';" #[stoppedMid]
+      | throw (IO.userError "read sibling cancellation")
+    assertTrue "other jobs retain cancellation intent until their own node replies"
+      ((pending[1]?.bind (·[0]?)) == some "cancel_requested")
+    assertTrue "the bound job's receipt cannot settle another queued or cancelling job" ((← prepareStopped).status == 409)
+    updateStop "UPDATE remote_node_jobs SET state='cancelled' WHERE mission_id=?1 AND job_id='stop-other';"
+    assertTrue "prepare after confirmed cancellation succeeds" ((← prepareStopped).status == 200)
+
     -- 2. Light transfer: remote node (uruk) -> client (This computer)
     let prepBody := renderCompact (.obj #[
       ("op", .str "prepare"),

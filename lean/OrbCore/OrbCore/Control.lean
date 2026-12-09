@@ -6489,8 +6489,16 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         discard <| OrbCore.SecretAndApproval.reapPrivilegeLeases st.store nowEpochSec
         return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"run_generation\":{gen}}")
       | .error "mission_not_found" => return .ok (mkJson 404 "{\"error\":\"mission_not_found\"}")
+      | .error "mission_terminal" =>
+        -- The node observer may settle cancellation while the client is stopping
+        -- the source. A repeated cancel is acknowledged for that stopped mission.
+        if cleanPath.endsWith "/cancel" then
+          if let some m ← getMission? st.store mid then
+            if m.status == "cancelled" then
+              return .ok (mkJson 200 s!"\{\"ok\":true,\"mission_id\":{jsonEscape mid},\"run_generation\":{m.runGeneration}}")
+        return .ok (mkJson 409 "{\"error\":\"mission_terminal\"}")
       | .error e =>
-        if e.startsWith "interrupt_rejected:" || e == "interrupt_cas_lost" || e == "mission_terminal" || e == "fence_cas_lost" then
+        if e.startsWith "interrupt_rejected:" || e == "interrupt_cas_lost" || e == "fence_cas_lost" then
           return .ok (mkJson 409 s!"\{\"error\":{jsonEscape e}}")
         return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
 
