@@ -2696,6 +2696,10 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   let proxyReqStartMs ← IO.monoMsNow
   let attemptRequestId ← newUuidV4
   let attemptChainId := if routeKind == "chain" then dispatchChain.id else routeKind
+  let attemptRecorder : AttemptRecorder := {
+    requestId := attemptRequestId
+    write := recordProxyAttempt st.store attemptChainId (attrMid?.getD "") (proxyOwnerUserId?.getD "")
+  }
   let out ← forwardProxyChain dispatchChain req.method cleanPath #[] forwardBody
     st.proxyMockTransport? headersAlreadyCommitted st.pacingTracker?
     (skipAccountIds := skipAccountIds)
@@ -2706,8 +2710,7 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
     (authEvidence? := some authEvidence)
     (streamLimits? := st.proxyStreamLimits?)
     (bodyTimedOutRef? := some bodyTimedOutRef)
-    (attemptRecorder? := some { requestId := attemptRequestId, write :=
-       recordProxyAttempt st.store attemptChainId (attrMid?.getD "") (proxyOwnerUserId?.getD "") })
+    (attemptRecorder? := some attemptRecorder)
     (attemptClearSeq? := startClearSeq?)
     (resolveTransport := fun target => do
       let some owner := target.sidecarCredential? |
