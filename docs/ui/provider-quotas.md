@@ -30,3 +30,10 @@ percentage sits immediately beside its pool label in a subtle bounded group;
 never spread label and value across a wide empty column. Quota colors and numeric
 values retain the existing shared thresholds. Other authentication/error states
 remain explicit. Regression checks cover partial and whole-account exhaustion.
+
+On desktop, shrinking or growing the Inference viewport while reading the last
+row keeps the bottom visible. Resizing while reading earlier rows preserves the
+reading position. A thumb held through a resize uses the new track and can
+reach the last row. Expanding a provider keeps its heading in view and its
+details reachable by scrolling. These cases are exercised in
+`orb/tests/inference-resize.browser.spec.ts`.
