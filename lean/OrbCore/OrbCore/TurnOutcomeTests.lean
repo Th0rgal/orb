@@ -805,8 +805,8 @@ def r24_failed_remote_cancel_survives_ledger_rewrite (store : CoreStore) (root :
     | throw (IO.userError "cancel job fixture failed")
   let args := JVal.obj #[("mission_id", .str "m-tools"), ("idempotency_key", .str "r24-cancel-failed")]
   discard <| OrbCore.McpGateway.dispatchMcpToolCall store none none none {} root claims "cancel_mission" args 4000000000
-  check ((← cellOf store.missionsDb "SELECT state FROM remote_node_jobs WHERE job_id='r24-cancel-job';") == "cancelled")
-    "helper rewrites ledger despite missing node"
+  check ((← cellOf store.missionsDb "SELECT state FROM remote_node_jobs WHERE job_id='r24-cancel-job';") == "cancel_requested")
+    "helper records cancellation intent despite missing node; only the node's receipt settles it"
   check ((← cellOf store.projectsDb "SELECT state FROM mcp_actions_v1 WHERE retry_key='r24-cancel-failed';") == "uncertain")
     "failed cancellation remains uncertain after ledger rewrite"
   let replay ← OrbCore.McpGateway.dispatchMcpToolCall store none none none {} root claims "cancel_mission" args 4000000000
