@@ -23,7 +23,6 @@ test('Inference preserves reading position and keeps its last provider reachable
   await expect(providers).toHaveCount(accounts.length);
   await expect(scroller.getByRole('heading', { name: 'Inference', exact: true })).toBeInViewport();
   const gap = () => scroller.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
-  const top = () => scroller.evaluate(el => el.scrollTop);
   const atBottom = async () => {
     await expect.poll(gap).toBeLessThanOrEqual(2);
     await expect(providers.last()).toBeInViewport({ ratio: 1 });
@@ -57,19 +56,34 @@ test('Inference preserves reading position and keeps its last provider reachable
   await resized(940, 510);
   await expect.poll(async () => Math.abs((await readingRow.boundingBox())!.y - anchor.y)).toBeLessThanOrEqual(2);
 
-  const bounds = (await scroller.boundingBox())!;
-  await page.mouse.move(bounds.x + bounds.width - 6, bounds.y + bounds.height / 2);
-  const thumb = page.locator('.transcript-scroll-thumb');
-  await expect(thumb).toBeVisible();
-  const handle = (await thumb.boundingBox())!;
-  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(handle.x + handle.width / 2, bounds.y + bounds.height - 1, { steps: 8 });
-  await page.mouse.up();
+  const dragToBottom = async (resizeWhileDragging: boolean) => {
+    let bounds = (await scroller.boundingBox())!;
+    await page.mouse.move(bounds.x + bounds.width - 6, bounds.y + bounds.height / 2);
+    const thumb = page.locator('.transcript-scroll-thumb');
+    await expect(thumb).toBeVisible();
+    const handle = (await thumb.boundingBox())!;
+    const startX = handle.x + handle.width / 2;
+    const startY = handle.y + handle.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    if (resizeWhileDragging) {
+      await page.mouse.move(startX, startY + 12, { steps: 3 });
+      await resized(940, 640);
+      await expect(thumb).toHaveClass(/dragging/);
+      bounds = (await scroller.boundingBox())!;
+    }
+    await page.mouse.move(bounds.x + bounds.width - 6, bounds.y + bounds.height - 1, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(gap).toBeLessThanOrEqual(2);
+  };
+  await dragToBottom(true);
   await atBottom();
 
-  const before = await top();
-  await providers.last().click();
-  await expect.poll(top).toBeGreaterThan(before);
-  await expect.poll(gap).toBeLessThanOrEqual(2);
+  const last = providers.last();
+  const headingY = (await last.boundingBox())!.y;
+  await last.click();
+  await expect(last).toHaveAttribute('aria-expanded', 'true');
+  await expect.poll(async () => Math.abs((await last.boundingBox())!.y - headingY)).toBeLessThanOrEqual(2);
+  await dragToBottom(false);
+  await expect(scroller.locator('.p-acc-body').last()).toBeInViewport({ ratio: 1 });
 });
