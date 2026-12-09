@@ -19,7 +19,7 @@ TREE = "a" * 40
 def fake_root(tmp: Path) -> Path:
     root = tmp / "repo"
     (root / "lean").mkdir(parents=True)
-    (root / "lean" / "lean-toolchain").write_text("leanprover/lean4:v4.35.0\n")
+    (root / "lean" / "lean-toolchain").write_text("leanprover/lean4:v4.36.0\n")
     (root / "lean" / "turbo-lean-revision").write_text("rev\n")
     for name, rel in r.RELEASE_BINS.items():
         p = root / rel

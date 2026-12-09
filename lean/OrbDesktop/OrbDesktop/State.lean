@@ -932,7 +932,7 @@ def defaultSidebarRows (scr : ScreenId) : List ChromeSidebarRow :=
   , { widgetId := 102, rowId := "nav:machines", kind := "nav", title := "Compute Fleet", shortcut := "⌘2", badge := 4, selected := isMachines }
   , { widgetId := 103, rowId := "nav:settings", kind := "footer", title := "Settings", selected := isSettings }
   , { widgetId := 108, rowId := "section:projects", kind := "section", title := "Projects" }
-  , { widgetId := 104, rowId := "proj:lean-ui", kind := "project", depth := 0, title := "lean-ui (Native Shell)", subtitle := "v4.35.0" }
+  , { widgetId := 104, rowId := "proj:lean-ui", kind := "project", depth := 0, title := "lean-ui (Native Shell)", subtitle := "v4.36.0" }
   , { widgetId := 105, rowId := "m:m-active", kind := "mission", depth := 1, title := "W3: OrbDesktop Shell", status := "running", shortcut := "m-active", selected := isTranscript }
   , { widgetId := 106, rowId := "m:m-diff", kind := "mission", depth := 1, title := "W2B: Split Diff Viewer", status := "completed", shortcut := "m-diff", selected := isDiff }
   , { widgetId := 107, rowId := "m:m-spec", kind := "mission", depth := 1, title := "W1: 124/124 Spec Gate", status := "completed", shortcut := "m-spec" }

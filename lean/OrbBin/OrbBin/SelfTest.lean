@@ -838,9 +838,9 @@ private def runMultiUserPrivdBrokerTests (tmpDir : System.FilePath) : IO Unit :=
   let sharedElan := tmpDir / "shared-elan"
   let logDir := tmpDir / "privd-logs"
   IO.FS.createDirAll (sharedElan / "bin")
-  IO.FS.createDirAll (sharedElan / "toolchains" / "leanprover--lean4---v4.35.0")
+  IO.FS.createDirAll (sharedElan / "toolchains" / "leanprover--lean4---v4.36.0")
   IO.FS.writeFile (sharedElan / "bin" / "lean") "#!/bin/sh\necho lean-mock\n"
-  IO.FS.writeFile (sharedElan / "settings.toml") "default_toolchain = \"leanprover/lean4:v4.35.0\"\n"
+  IO.FS.writeFile (sharedElan / "settings.toml") "default_toolchain = \"leanprover/lean4:v4.36.0\"\n"
   IO.FS.createDirAll homeRoot
   IO.FS.createDirAll stateDir
   IO.FS.createDirAll logDir

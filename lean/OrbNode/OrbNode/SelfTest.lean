@@ -865,13 +865,22 @@ private def prepareSelfTestLeanToolchain (tmpRoot : String) : IO String := do
         cmd := "ln"
         args := #["-sfn", (hostElan / "bin").toString, (wElan / "bin").toString]
       }
-  let cached ← listCachedToolchains tmpRoot
+  -- Choose only among toolchains the job's `ELAN_HOME` (`<tmpRoot>/caches/elan`) actually exposes;
+  -- `listCachedToolchains` also scans other elan roots, so a toolchain found there would make elan
+  -- download it at job time and print its progress into the job log.
+  let wTc := wElan / "toolchains"
+  let mut cached : Array String := #[]
+  if ← wTc.isDir then
+    if let .ok entries ← wTc.readDir |>.toBaseIO then
+      for e in entries do
+        if ← e.path.isDir then
+          cached := cached.push e.fileName
   let chosenDir :=
-    if cached.contains "leanprover--lean4---v4.35.0" then
-      "leanprover--lean4---v4.35.0"
+    if cached.contains "leanprover--lean4---v4.36.0" then
+      "leanprover--lean4---v4.36.0"
     else
       (cached.find? (fun s => s.startsWith "leanprover--lean4---")).getD
-        (cached[0]?.getD "leanprover--lean4---v4.35.0")
+        (cached[0]?.getD "leanprover--lean4---v4.36.0")
   return elanDirNameToToolchain chosenDir ++ "\n"
 
 /-- Section 12: Round-2 regression checks (split UTF-8 log slicing, >150 KiB SQLite stdin,
@@ -2565,7 +2574,7 @@ def runTests : IO UInt32 := do
   }
   let .ok logJson := OrbBin.Json.parse (String.fromUTF8! rLog.body)
     | throw (IO.userError "GET /jobs/:id/log invalid JSON")
-  check "GET /jobs/:id/log streams #eval 42 output"
+  check s!"GET /jobs/:id/log streams #eval 42 output (status {rLog.status}): {renderCompact logJson}"
     (rLog.status == 200 && logJson.fieldStr? "data" == some "42\n")
 
   -- 6. Confined `POST /jobs/:id/files` (rejects `.env` and symlinks, reads regular files)

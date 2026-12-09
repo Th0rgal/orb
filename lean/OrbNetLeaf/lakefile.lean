@@ -10,7 +10,7 @@ package «orb-net-leaf» where
   moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
 
 require «lean-sys» from git
-  "https://github.com/Th0rgal/lean-sys.git" @ "bbe3183d3fd57ee662405f0c63fde890fb878324"
+  "https://github.com/Th0rgal/lean-sys.git" @ "7546f17aa37e689fd66e352daa2a6f460f48b0c4"
 
 target orb_net_leaf_o pkg : FilePath := do
   let oFile := pkg.buildDir / "c" / "orb_net_leaf.o"

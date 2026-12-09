@@ -7,7 +7,7 @@ flags make the scalar profile explicit. No fallback implementation is generated.
 
 ```sh
 python3 scripts/build_orb_kernel_wasm.py \
-  --lean-bin-dir /path/to/lean-4.35.0/bin \
+  --lean-bin-dir /path/to/lean-4.36.0/bin \
   --out /path/to/orb_kernel.wasm \
   --receipt /path/to/new-build-receipt.json
 ```
