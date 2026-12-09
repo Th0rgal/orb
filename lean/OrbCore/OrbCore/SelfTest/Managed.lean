@@ -285,7 +285,16 @@ def runFastMemoryBrokerTests
     return 1
 
   -- (b) Loopback Hindsight MCP server + `executeMemoryMcpTool` + `/api/mcp/*` routes + managed/bunker denials
-  let legacyReply := "data: {\"result\":0}\ndata: {\"error\":\"latest\"}"
+  -- Hindsight can return a single result larger than lean-sys's generic stream cap.
+  let padding := String.join (List.replicate 4096 (String.ofList (List.replicate 1024 'x')))
+  let largeReply := "data: {\"result\":1,\"padding\":\"" ++ padding ++ "\"}\n\n"
+  let .ok large := parseMcpUpstreamBody "text/event-stream" largeReply
+    | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: large MCP SSE reply"; return 1
+  unless large.fieldNat? "result" == some 1 do
+    closeCoreStore store
+    IO.eprintln "[orb-core-test] FAIL: large MCP SSE result mismatch"
+    return 1
+  let legacyReply := "  data: {\"result\":0}\n\tdata: {\"error\":\"latest\"}"
   let .ok parsedLegacy := parseMcpUpstreamBody "text/event-stream" legacyReply
     | do closeCoreStore store; IO.eprintln "[orb-core-test] FAIL: legacy MCP SSE missing final delimiter"; return 1
   if parsedLegacy.fieldStr? "error" != some "latest" then

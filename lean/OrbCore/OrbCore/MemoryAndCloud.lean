@@ -165,12 +165,23 @@ def parseMcpUpstreamBody (contentType bodyText : String) : Except String JVal :=
     return .error "Empty response body from upstream Hindsight MCP server"
   let ctLow := contentType.toLower
   if containsSubstr ctLow "text/event-stream" || trimmed.startsWith "event:" || trimmed.startsWith "data:" then
-    -- sendRequest has already bounded and collected this HTTP response. End its last
-    -- event explicitly for gateways that omit the final blank line.
-    let bytes := bodyText.toUTF8
+    -- Legacy Hindsight gateways can indent data fields. Preserve their order even
+    -- when the same body mixes indented and standard fields.
+    let wire := if bodyText.contains " data:" || bodyText.contains "\tdata:" then
+      String.intercalate "\n" ((bodyText.splitOn "\n").map fun line =>
+        let field := line.trimAsciiStart
+        if field.startsWith "data:" then field.toString else line)
+      else bodyText
+    let bytes := wire.toUTF8
+    -- sendRequest caps the entire response at 16 MiB. A single valid reply may
+    -- exceed the decoder's generic 4 MiB carry default.
     let decoder := LeanSys.Sse.SseEventStream.init (bytes.size + 2)
-    let input := LeanSys.Posix.ByteSlice.ofByteArray (bytes ++ "\n\n".toUTF8)
-    if let some (_, events) := decoder.pushChunk? input then
+    if let some (tailState, events) := decoder.pushChunk? (.ofByteArray bytes) then
+      -- Finish a legacy unterminated event without copying the complete body.
+      let events := if tailState.carry.isEmpty && tailState.dataLines.isEmpty then events else
+        match tailState.pushChunk? (.ofByteArray "\n\n".toUTF8) with
+        | some (_, tailEvents) => events ++ tailEvents
+        | none => events
       let isReply (value : JVal) := (value.field? "result").isSome || (value.field? "error").isSome
       for ev in events.reverse do
         match OrbBin.Json.parse ev.data with
