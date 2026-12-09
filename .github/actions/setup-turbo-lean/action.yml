@@ -8,6 +8,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        python3 scripts/ci_phase_timing.py begin lean-toolchain
         echo "TURBO_LEAN_TELEMETRY=off" >> "$GITHUB_ENV"
         echo "LEAN_NATIVE_TELEMETRY=off" >> "$GITHUB_ENV"
         echo "TURBO_LEAN_NO_DAEMON=1" >> "$GITHUB_ENV"
@@ -66,7 +67,9 @@ runs:
           fi
         fi
         lean_dest="$HOME/.elan/toolchains/leanprover--lean4---v4.36.0"
+        lean_cache=hit lean_bytes=()
         if [[ ! -x "$lean_dest/bin/lean" ]]; then
+          lean_cache=miss
           if [[ "$os_name" == "Linux" && "$arch_name" == "x86_64" ]]; then
             lean_url="https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst"
             lean_sha256="2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb"
@@ -92,12 +95,15 @@ runs:
           fi
           mkdir -p "$lean_dest"
           tar --zstd -xf "$lean_archive" --strip-components=1 -C "$lean_dest"
+          lean_bytes=(--bytes "$(wc -c < "$lean_archive")")
           rm -f "$lean_archive"
         fi
         mkdir -p "$HOME/.local"
         ln -sfn "$lean_dest" "$HOME/.local/lean-4.36.0"
         echo "$lean_dest/bin" >> "$GITHUB_PATH"
         "$lean_dest/bin/lean" --version
+        python3 scripts/ci_phase_timing.py end lean-toolchain --cache "$lean_cache" ${lean_bytes[@]+"${lean_bytes[@]}"}
+        python3 scripts/ci_phase_timing.py begin turbo-lean-restore
 
     - name: Restore cached turbo-lean release binary
       id: cache-bin
@@ -113,6 +119,9 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        python3 scripts/ci_phase_timing.py end turbo-lean-restore \
+          --cache "${{ steps.cache-bin.outputs.cache-hit == 'true' && 'hit' || 'miss' }}" --bytes-path ~/.cache/turbo-lean/bin
+        python3 scripts/ci_phase_timing.py begin turbo-lean-build
         export PATH="$HOME/.elan/toolchains/leanprover--lean4---v4.36.0/bin:$HOME/.cargo/bin:$PATH"
         revision="$(tr -d '[:space:]' < lean/turbo-lean-revision)"
         [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
@@ -187,6 +196,7 @@ runs:
 
         echo "$bin_dir" >> "$GITHUB_PATH"
         "$bin_path" --version
+        python3 scripts/ci_phase_timing.py end turbo-lean-build --cache "$([[ $cache_valid -eq 1 ]] && echo hit || echo miss)"
 
     - name: Save cached turbo-lean release binary
       if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.build-bin.outputs.need-save == 'true' && steps.cache-bin.outputs.cache-hit != 'true'
@@ -207,7 +217,10 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        python3 scripts/ci_phase_timing.py begin ccache-install
+        cc_cache=hit
         if [[ ! -x /usr/bin/ccache || ! -x /usr/bin/clang ]]; then
+          cc_cache=miss
           ./scripts/ci_harden_ubuntu_apt.sh
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ccache clang
@@ -257,7 +270,10 @@ runs:
           echo 'CCACHE_NODIRECT=1'
           echo 'CCACHE_MAXSIZE=2G'
         } >> "$GITHUB_ENV"
+        python3 scripts/ci_phase_timing.py end ccache-install --cache "$cc_cache"
+        python3 scripts/ci_phase_timing.py begin ccache-restore
     - name: Restore native C compiler cache (read-only PRs and non-default branches)
+      id: cc-restore
       if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && (github.event_name != 'push' || github.ref != 'refs/heads/master')
       uses: actions/cache/restore@v5
       with:
@@ -267,6 +283,7 @@ runs:
           orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
           orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-
     - name: Restore and save native C compiler cache
+      id: cc-cache
       if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && github.event_name == 'push' && github.ref == 'refs/heads/master'
       uses: actions/cache@v5
       with:
@@ -275,7 +292,17 @@ runs:
         restore-keys: |
           orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
           orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-
+    - name: Time the native C compiler cache restore
+      if: steps.cc-restore.outcome == 'success' || steps.cc-cache.outcome == 'success'
+      shell: bash
+      run: |
+        python3 scripts/ci_phase_timing.py end ccache-restore --bytes-path "$CCACHE_DIR" \
+          --cache "${{ (steps.cc-restore.outputs.cache-hit == 'true' || steps.cc-cache.outputs.cache-hit == 'true') && 'hit' || (steps.cc-restore.outputs.cache-matched-key != '' || steps.cc-cache.outputs.cache-matched-key != '') && 'partial' || 'miss' }}"
+    - name: Start timing the Lean CAS restore
+      shell: bash
+      run: python3 scripts/ci_phase_timing.py begin lean-cas-restore
     - name: Restore Lean CAS and Lake artifacts (pull requests and read-only events)
+      id: lean-restore
       if: env.ORB_COLD_PROJECT != '1' && (github.event_name != 'push' || github.ref != 'refs/heads/master') && !(github.job == 'docker' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
       uses: actions/cache/restore@v5
       with:
@@ -291,6 +318,7 @@ runs:
     # build on the same-repository PR's merge ref; a later push can restore it
     # without publishing anything to master or trusting another PR's binaries.
     - name: Restore and save Lean CAS and Lake artifacts
+      id: lean-cache
       if: env.ORB_COLD_PROJECT != '1' && ((github.event_name == 'push' && github.ref == 'refs/heads/master') || (github.job == 'docker' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
       uses: actions/cache@v5
       with:
@@ -303,6 +331,28 @@ runs:
           lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-
           lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-
           lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-
+    # Per-phase timings: a table in the step summary and one JSON line per
+    # phase in the `ci-phase-timing-<job>` artifact (scripts/ci_phase_timing.py,
+    # docs/ci/latency.md). Cache saves run as post steps; time them from the
+    # job log with `ci_phase_timing.py from-log`.
+    - name: Report setup phase timings
+      shell: bash
+      run: |
+        if [[ "${{ steps.lean-restore.outcome }}${{ steps.lean-cache.outcome }}" == *success* ]]; then
+          python3 scripts/ci_phase_timing.py end lean-cas-restore \
+            --bytes-path ~/.cache/turbo-lean/cas --bytes-path 'lean/*/.lake/build' --bytes-path 'lean/*/.lake/packages' \
+            --cache "${{ (steps.lean-restore.outputs.cache-hit == 'true' || steps.lean-cache.outputs.cache-hit == 'true') && 'hit' || (steps.lean-restore.outputs.cache-matched-key != '' || steps.lean-cache.outputs.cache-matched-key != '') && 'partial' || 'miss' }}"
+        fi
+        python3 scripts/ci_phase_timing.py summary --title "setup-turbo-lean phases ($GITHUB_JOB)"
+    - name: Upload phase timings
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: ci-phase-timing-${{ github.job }}
+        path: ${{ runner.temp }}/orb-ci-timing/phases.jsonl
+        if-no-files-found: ignore
+        overwrite: true
+        retention-days: 14
     - name: Report Test archive contents before compilation
       if: github.job == 'test' && env.CCACHE_DIR != ''
       shell: bash

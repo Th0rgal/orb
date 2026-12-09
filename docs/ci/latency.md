@@ -56,6 +56,61 @@ Re-run the measurement with the `gh api .../actions/runs` and
 - **Split `OrbCore/Control.lean`** (710 KB of Lean, the largest `-O3` C file):
   any change that reaches it recompiles that C file for ~5 min, serially.
 
+## Setup phases and the cas.lean.ci consumer build (9 Dec 2026)
+
+Every job that uses `setup-turbo-lean` now times its phases and writes them
+to its step summary and, one JSON line per phase (job, run, phase, seconds,
+bytes, cache hit/partial/miss), to the `ci-phase-timing-<job>` artifact.
+The Test job adds the cache-client install, the cas.lean.ci pull and the
+build, and a consumer-build table: per package and the binaries it
+produces, how many compile actions came from the turbo-lean CAS, from a
+restored `.lake` tree, and were rebuilt. `scripts/ci_phase_timing.py
+from-log <job log> --jobs-json <job json>` computes the same rows from a
+downloaded log, from the runner's per-step `duration_ms` markers.
+
+Measured over the 15 successful lean.ci `Test` jobs of 7–9 Dec 2026
+(`lean-8vcpu-ubuntu-2604`):
+
+| Phase | p50 s | min–max s | What it is |
+| --- | ---: | ---: | --- |
+| `lean-toolchain` | 10 | 8–16 | download and unpack Lean 4.36.0 (fresh VM every job) |
+| `turbo-lean-restore` + `-build` | 0.2 | 0.1–169 | cargo build of turbo-lean when the binary cache misses (2 of 15) |
+| `ccache-install` | **162** | 3–253 | `apt-get install ccache clang`: the image lacks clang on most VMs |
+| `ccache-restore`, `lean-cas-restore` | 0.3, 4 | ≤ 12 | 3 MB and ~325 MB archives |
+| `cache-client-install` | 165–275 | | builds the cache client on a cache miss (saved on master only) |
+| `cas-pull` | 1 | | 404: master has never published an index |
+| `build` | 887 | 107–2,419 | 12 native binaries plus self-tests |
+
+Consumer build, every one of those jobs: `lean`, `LeanMesh`, `OrbNetLeaf`
+and `OrbClient` build through turbo-lean (40 of 46 modules cached).
+`OrbBin`, `OrbNode`, `OrbCore` and `OrbLocald` – 11 of the 12 binaries –
+**fall back to raw Lake on every run**, so no CAS can serve them: 571 of
+1,264 Lake jobs rebuilt on a PR that touches Lean, the rest replayed from
+the restored `.lake` trees. The cause is the first refusal: OrbNetLeaf's
+turbo-lean run (targets `LeanSys`, `OrbNetLeaf`) leaves `OrbNetLeaf.Spec`
+/ `OrbNetLeaf.HpackQpack` unbuilt, so OrbBin's turbo-lean refuses the
+"outside this project" dependency, falls back to Lake, and each downstream
+package refuses OrbBin the same way. The same cause made the master-only
+`cache scope --project-dir lean/OrbCore` export (#2522) fail every Test run
+("Cannot resolve cache scope for OrbCore"), so master never published an
+index and every PR pull got a 404 until #2527 switched the export to the
+`Orb`, `LeanMesh` and `OrbClient` cones. PRs now pull into an empty
+`TURBO_LEAN_HOME`, so the consumer table's `Cached (CAS)` column counts
+exactly what cas.lean.ci served.
+
+Levers, in order:
+
+1. Build every OrbNetLeaf module OrbBin imports in the OrbNetLeaf turbo-lean
+   run (and likewise OrbBin for OrbNode/OrbCore/OrbLocald) so those packages
+   stop falling back to Lake. Until then cas.lean.ci cannot serve 11 of 12
+   binaries whatever is published.
+2. Bake `ccache` and `clang` into the lean.ci image, or cache the `.deb`s:
+   162 s p50 of every Test, kernel-abi and parity job.
+3. Save the turbo-lean binary and the cache client from PR runs too, or
+   prebuild them as release assets: up to 169 s and 275 s on a miss.
+4. Split `OrbCore/Control.lean` if compile time still dominates once
+   OrbCore builds through turbo-lean.
+
 ## Jobs lean.ci never picks up
 
 CI run 46548967300 (PR #2378, 1 Dec): `Test` (`lean-8vcpu`) was queued at
