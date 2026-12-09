@@ -56,3 +56,19 @@ device.
 Cases: `shared/orb-spec/fixtures/client-placement-device.json`, checked by
 `orb/tests/client-placement-device.test.ts`, `OrbClientPlacementDeviceTest`
 (Android) and `ClientPlacementDeviceTests` (iOS).
+
+### Reconnecting a local conversation fork
+
+Desktop transcript edits, Inbox edits, and agent transfers use the same local fork
+binding flow. Opening an older unbound fork retries the same operation. Core
+must identify the caller as owner of both missions, name this device on both,
+and confirm the direct fork, project, and shared workspace. The immediate
+parent must already have a native binding on this computer. The child inherits
+the parent's local directory and launch settings, starts with a fresh session,
+and uses its own backend and model. A different harness must be installed locally.
+An existing child binding wins. Reconnecting neither sends a message nor alters
+a draft. A different device, a participant, or an unverified fork cannot acquire
+the workspace through this operation.
+
+Android SideSystem launches follow-ups through its local run RPC and does not
+look up this desktop binding. A phone cannot reconnect a laptop workspace.
