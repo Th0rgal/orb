@@ -76,3 +76,54 @@ it("uses the scanned executable for the destination harness on creation", async 
   expect(transferred).not.toHaveProperty("permissionMode");
   expect(transferred).not.toHaveProperty("planMode");
 });
+
+it("recovers a summary on open and rejects ambiguous workspace provenance on the parent", async () => {
+  const hint = { ...child, tags: undefined, parent_mission_id: undefined };
+  await reconnectLocalFork(hint);
+  expect(calls.insert).toHaveBeenCalledTimes(1);
+  calls.insert.mockClear();
+  calls.get.mockImplementation(async id => id === parentId ? {
+    ...parent, tags: [...parent.tags!, "fork-workspace:", "fork-workspace:unrelated"],
+  } : child);
+  await reconnectLocalFork(hint);
+  expect(calls.insert).not.toHaveBeenCalled();
+});
+
+it("accepts refreshed binding objects, but preserves an intervening child binding", async () => {
+  calls.binding.mockImplementation(id => id === parentId ? { ...binding } : undefined);
+  await reconnectLocalFork(child);
+  expect(calls.insert).toHaveBeenCalledTimes(1);
+  calls.insert.mockClear();
+  let childBinding: LocalBinding | undefined;
+  calls.get.mockImplementation(async id => id === parentId ? parent : { ...child, backend: "claudecode" });
+  calls.binding.mockImplementation(id => id === parentId ? binding : childBinding);
+  calls.cli.mockImplementation(async () => {
+    childBinding = binding;
+    return { installed: true, path: "/local/claude" };
+  });
+  await reconnectLocalFork(child);
+  expect(calls.insert).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["claudecode", "claudecode", true, true],
+  ["codex", "codex", false, true],
+  ["claudecode", "codex", false, false],
+])("scopes permissions and accounts on %s to %s", async (from, to, permissions, accounts) => {
+  const src = { ...binding, harness: from };
+  calls.get.mockImplementation(async id => id === parentId ? { ...parent, backend: from } : { ...child, backend: to });
+  calls.binding.mockImplementation(id => id === parentId ? src : undefined);
+  calls.cli.mockResolvedValue({ installed: true, path: "/local/target" });
+  await reconnectLocalFork(child);
+  const target = calls.insert.mock.calls[0][1];
+  expect(target.permissionMode).toBe(permissions ? "bypassPermissions" : undefined);
+  expect(target.accountSource).toBe(accounts ? "core" : undefined);
+  expect(target.planMode).toBe(accounts ? true : undefined);
+});
+
+it("refuses an unavailable local transfer harness before committing a fork", async () => {
+  calls.cli.mockResolvedValue({ installed: false });
+  await expect(forkWithLocalBinding(parent, { backend: "pi", model_override: "", model_effort: "", idempotency_key: "transfer" }))
+    .rejects.toThrow("pi is not installed");
+  expect(calls.fork).not.toHaveBeenCalled();
+});

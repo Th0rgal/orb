@@ -28,10 +28,11 @@ function ownedHere(mission: Mission, device: string) {
 
 /** Reconnect only from a device-owned binding. Core metadata never supplies executable or path. */
 export async function reconnectLocalFork(hint: Mission) {
-  if (!nativeInvoke() || !isClientPlacement(hint) || !sharedParent(hint) || localBinding(hint.id)) return;
+  if (!nativeInvoke() || !isClientPlacement(hint) || localBinding(hint.id)) return;
   const version = connectionVersion();
   const device = await machineIdentity();
-  if (clientPlacementDevice(hint)?.id !== device) return;
+  const hintedDevice = clientPlacementDevice(hint)?.id;
+  if (hintedDevice && hintedDevice !== device) return;
   const child = await getMission(hint.id, detail);
   await reconnectVerified(child, device, version);
 }
@@ -40,11 +41,13 @@ async function reconnectVerified(child: Mission, device: string, version: number
   const parentId = sharedParent(child);
   if (version !== connectionVersion() || !parentId || !ownedHere(child, device) || !isHarness(child.backend)) return;
   const parent = await getMission(parentId, detail);
-  if (parent.id !== parentId || !ownedHere(parent, device) || parent.owner_username !== child.owner_username ||
+  const workspaceTags = parent.tags?.filter(t => t.startsWith("fork-workspace:")) ?? [];
+  const workspaceOwner = workspaceTags.length ? tag(parent, "fork-workspace:") : parent.id;
+  if (!workspaceOwner || parent.id !== parentId || !ownedHere(parent, device) || parent.owner_username !== child.owner_username ||
       parent.project !== child.project || parent.working_directory !== child.working_directory ||
-      tag(child, "fork-workspace:") !== (tag(parent, "fork-workspace:") || parent.id)) return;
+      tag(child, "fork-workspace:") !== workspaceOwner) return;
   await refreshLocalBindings();
-  const source = localBinding(parent.id);
+  let source = localBinding(parent.id);
   if (!source?.cwd || !source.bin || source.harness !== parent.backend || localBinding(child.id)) return;
   const sameHarness = source.harness === child.backend;
   let bin = source.bin;
@@ -53,7 +56,10 @@ async function reconnectVerified(child: Mission, device: string, version: number
     if (!cli?.installed || !cli.path) throw new Error(`${child.backend} is not installed on this computer.`);
     bin = cli.path;
   }
-  if (version !== connectionVersion() || localBinding(parent.id) !== source) return;
+  const latest = localBinding(parent.id);
+  if (version !== connectionVersion() || localBinding(child.id) || !latest ||
+      latest.harness !== source.harness || latest.cwd !== source.cwd || latest.bin !== source.bin) return;
+  source = latest;
   await insertForkBinding(child.id, {
     harness: child.backend, bin, cwd: source.cwd, model: child.model_override || undefined,
     effort: child.model_effort || undefined, worktreeMode: source.worktreeMode,
@@ -63,9 +69,19 @@ async function reconnectVerified(child: Mission, device: string, version: number
   });
 }
 
+/** Validate a harness change before stopping the source or committing a resumed transfer. */
+export async function checkLocalForkHarness(source: Mission, backend: string) {
+  if (!isClientPlacement(source) || source.backend === backend || !nativeInvoke()) return;
+  if (!localBinding(source.id) && clientPlacementDevice(source)?.id !== await machineIdentity()) return;
+  const cli = await localAgentForLaunch(backend);
+  if (!cli?.installed || !cli.path) throw new Error(`${backend} is not installed on this computer.`);
+}
+
 /** All desktop conversation fork entry points attach the destination to its local workspace. */
 export async function forkWithLocalBinding(source: Mission, body: Parameters<typeof forkMission>[1]) {
   const version = connectionVersion();
+  if (!body.remote_node_id) await checkLocalForkHarness(source, body.backend);
+  if (version !== connectionVersion()) throw new Error("Connection changed before creating the fork.");
   const child = await forkMission(source.id, body);
   if (isClientPlacement(source) && nativeInvoke() && version === connectionVersion()) {
     // Core's creation response can be a summary without ownership or placement fields.
