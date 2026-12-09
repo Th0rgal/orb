@@ -2490,7 +2490,8 @@ structure MissionListFilter where
 /-- The current generation owns its job. A placement-only legacy row can supply
     the binding if no run owns it in an earlier generation of this mission. -/
 def missionRemoteJobJoinSql : String :=
-  " LEFT JOIN mission_runs job_run ON job_run.mission_id=m.id AND job_run.generation=m.run_generation " ++
+  " LEFT JOIN mission_runs job_run ON job_run.rowid=(SELECT r.rowid FROM mission_runs r " ++
+  "WHERE r.mission_id=m.id AND r.generation=m.run_generation ORDER BY r.rowid DESC LIMIT 1) " ++
   "LEFT JOIN remote_node_jobs job ON job.mission_id=m.id AND job.job_id=CASE " ++
   "WHEN job_run.mission_id IS NOT NULL THEN NULLIF(job_run.remote_job_id,'') " ++
   "WHEN m.placement_job_id<>'' AND NOT EXISTS (SELECT 1 FROM mission_runs prior WHERE prior.mission_id=m.id " ++
