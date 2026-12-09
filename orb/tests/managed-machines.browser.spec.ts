@@ -243,7 +243,7 @@ for (const theme of ["dark", "light"] as const) test.describe(theme, () => {
     await page.getByRole("button", { name: "Inference", exact: true }).click();
     await page.getByRole("button", { name: /Google Antigravity/ }).click();
     const native = page.getByRole("region", { name: "Antigravity execution", exact: true });
-    await expect(native.getByRole("status")).toHaveAttribute("title", new RegExp("^" + "Available on Core, spark".replace(/[+]/g, "\\+") + "\\."));
+    await expect(native.getByRole("status")).toHaveAttribute("title", "Available on Core, spark.");
     const toggle = native.getByRole("switch", { name: "Antigravity on managed machines" });
     await expect(toggle).toHaveCount(0);
     await page.screenshot({ path: `${shots}/antigravity-card-${theme}.png`, fullPage: true });
@@ -322,7 +322,7 @@ test("older backends: no names or managed endpoint", async ({ page }) => {
   await page.getByRole("button", { name: "Inference", exact: true }).click();
   await page.getByRole("button", { name: /Google Antigravity/ }).click();
   const native = page.getByRole("region", { name: "Antigravity execution", exact: true });
-  await expect(native.getByRole("status")).toHaveAttribute("title", new RegExp("^" + "Available on Core, spark".replace(/[+]/g, "\\+") + "\\."));
+    await expect(native.getByRole("status")).toHaveAttribute("title", "Available on Core, spark.");
   await expect(native.getByRole("switch")).toHaveCount(0);
 });
 

@@ -27,7 +27,7 @@ test.use({ browserName: process.env.ORB_TEST_BROWSER === 'webkit' ? 'webkit' : '
   const footer=agy.getByRole('region',{name:'Antigravity execution',exact:true});
   const detail=await agy.locator('.p-detail').boundingBox();
   expect((await footer.boundingBox())!.y).toBeGreaterThanOrEqual(detail!.y+detail!.height);
-  await expect(footer.getByRole('switch')).toHaveAttribute('aria-checked','true');
+  await expect(footer.getByRole('status')).toHaveText('Available on Core');
   expect(await agy.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
   const xai=page.locator('.p-acc-wrap').filter({has:page.locator('.s-row-title',{hasText:'xAI'})});
   await xai.locator('.p-acc-btn').focus();await page.keyboard.press('Enter');
