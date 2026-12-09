@@ -7,7 +7,7 @@ precedence. The default is `native`. Accepted aliases are `arm64` for
 requests fail before downloads, compilation or staging. This is an architecture
 selector, not an OS selector: run on Linux for Linux output.
 
-The supported toolchain is native Lean 4.35.0 plus native C tools and OpenSSL
+The supported toolchain is native Lean 4.36.0 plus native C tools and OpenSSL
 headers/libraries. A cross C compiler alone cannot cross-build Lean's runtime,
 package shims and cached objects. No cross mode is implemented. Do not override
 `LEAN_CC` with a foreign compiler or copy `.lake` caches from another architecture.
@@ -39,8 +39,8 @@ ldd target/aarch64-linux/orb-privd
 
 Expect `ELF 64-bit LSB ... ARM aarch64` for all three and no `not found` in
 `ldd`. Keep that output as deployment evidence. `--ensure-lean` downloads the
-SHA-256-checked Linux aarch64 v4.35.0 release if `lake` is absent. If `lake`
-is already on PATH (including elan shims), ensure its pinned v4.35.0 toolchain
+SHA-256-checked Linux aarch64 v4.36.0 release if `lake` is absent. If `lake`
+is already on PATH (including elan shims), ensure its pinned v4.36.0 toolchain
 is installed and usable first. It does not replace an existing `lake`.
 
 Do not set `LEAN_CC=/usr/bin/clang`: the system clang links without the C++

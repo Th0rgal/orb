@@ -489,7 +489,7 @@ private theorem mcpWord_reconcile (rs acc st drop res : UInt8)
     (hrec : (drop == 1 || acc == 3 || st == 4 || rs == 4) = true) :
     mcpWord rs acc st drop res = 259 := by
   unfold mcpWord verifyMcpActionOutcome
-  simp [hc, hrec]; decide
+  simp [hc, hrec]
 
 private theorem mcpWord_pending (rs acc st drop res : UInt8)
     (hc : (decide (rs ≤ 5) && decide (acc ≤ 3) && decide (st ≤ 4) &&
@@ -509,7 +509,7 @@ private theorem mcpWord_rejected (rs acc st drop res : UInt8)
     (hd0 : (drop == 0 && acc != 3) = true) :
     mcpWord rs acc st drop res = 16777474 := by
   unfold mcpWord verifyMcpActionOutcome
-  simp [hc, hrec, hpend, hok, hd0]; decide
+  simp [hc, hrec, hpend, hok, hd0]
 
 private theorem mcpWord_rejected_no_retry (rs acc st drop res : UInt8)
     (hc : (decide (rs ≤ 5) && decide (acc ≤ 3) && decide (st ≤ 4) &&
@@ -520,7 +520,7 @@ private theorem mcpWord_rejected_no_retry (rs acc st drop res : UInt8)
     (hd0 : (drop == 0 && acc != 3) = false) :
     mcpWord rs acc st drop res = 258 := by
   unfold mcpWord verifyMcpActionOutcome
-  simp [hc, hrec, hpend, hok, hd0]; decide
+  simp [hc, hrec, hpend, hok, hd0]
 
 private theorem mcpWord_accepted (rs acc st drop res : UInt8)
     (hc : (decide (rs ≤ 5) && decide (acc ≤ 3) && decide (st ≤ 4) &&
@@ -530,7 +530,7 @@ private theorem mcpWord_accepted (rs acc st drop res : UInt8)
     (hok : (rs == 2 && res == 1 && decide (acc ≤ 1) && st != 3) = true) :
     mcpWord rs acc st drop res = 65793 := by
   unfold mcpWord verifyMcpActionOutcome
-  simp [hc, hrec, hpend, hok]; decide
+  simp [hc, hrec, hpend, hok]
 
 def mcpActionOutcomeMetaGate : MetaGateSpec McpActionOutcomeCheck McpActionOutcomeDomainSafe where
   gate c :=

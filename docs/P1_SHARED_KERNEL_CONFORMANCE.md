@@ -18,7 +18,7 @@ Use reviewed compiler executables and the pinned LeanSys checkout explicitly:
 python3 scripts/run_shared_kernel_conformance.py \
   --turbo-root /path/to/turbo-lean \
   --lean-sys-root /path/to/lean-sys \
-  --lean-bin-dir /path/to/lean-4.35.0/bin \
+  --lean-bin-dir /path/to/lean-4.36.0/bin \
   --expected-orb-head FULL_REVIEWED_ORB_SHA \
   --expected-turbo-head FULL_REVIEWED_TURBO_SHA \
   --out /path/to/new-evidence-directory
