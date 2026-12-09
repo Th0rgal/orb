@@ -2808,7 +2808,12 @@ def dispatchMcpToolCall
       let onlyDev := fun (values : Array JVal) => values.filter (fun value => value.fieldStr? "scope" == some "dev_operator")
       return mcpOk (.obj #[("requests", .arr (onlyDev ((listing.fieldArr? "requests").getD #[]))),
         ("grants", .arr ((onlyDev ((listing.fieldArr? "grants").getD #[])).map (·.removeField "lease_token")))])
-    return mcpOk listing
+    -- Fleet audit history is opt-in. A routine grant check otherwise injects
+    -- unrelated command history into the next model turn.
+    let limit := min 50 ((args.fieldNat? "audit_limit").getD 0)
+    let compact := #["audit", "command_audit", "bunker_incidents"].foldl (fun (acc : JVal) key =>
+      acc.setField key (.arr (((listing.fieldArr? key).getD #[]).extract 0 limit))) listing
+    return mcpOk compact
 
   | "revoke_privileged_access" =>
     let gid := (args.fieldStr? "request_id").orElse (fun _ =>

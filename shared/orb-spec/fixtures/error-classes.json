@@ -23,6 +23,7 @@
     "no_cyber_access_account": "permanent",
     "only_reserved_accounts": "permanent",
     "context_length_exceeded": "permanent",
+    "pi_output_limit": "permanent",
     "out_of_credit": "permanent",
     "client_or_auth_error": "permanent",
     "transport_validation": "permanent",
@@ -90,6 +91,11 @@
     {
       "name": "Mythos without a marked account",
       "text": "403 \"no_cyber_access_account\"",
+      "expected": "permanent"
+    },
+    {
+      "name": "Pi stopped at its token limit after running tools",
+      "text": "[orb:pi_output_limit] Pi reached the model token limit",
       "expected": "permanent"
     },
     {

@@ -218,6 +218,53 @@ private def verifyCodexGoalEcho (store : CoreStore) (sup : RemoteJobSupervisor)
     (← cellOf db "SELECT status FROM missions WHERE id=?1;" #[mid]) == "completed")
     "the Goal is completed and its final message contains a single answer and the marker"
 
+private def verifyPiOutputLimit (store : CoreStore) (sup : RemoteJobSupervisor)
+    (fd : LeanSys.Posix.Fd) (root mid : String) (reattach : Bool) : IO Unit := do
+  let db := store.missionsDb
+  let jid := "job-" ++ mid
+  let .ok _ ← execParamQuery db
+    "UPDATE missions SET backend='pi',placement_job_id=?2,terminal_reason='remote_node_job' WHERE id=?1;" #[mid, jid]
+    | throw (IO.userError "Pi output limit fixture")
+  let .ok _ ← execParamQuery db
+    "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES(?1,?2,'mockgoalchecks','running');" #[jid, mid]
+    | throw (IO.userError "Pi job fixture")
+  -- Split agent_end inside an earlier tool result. Completed tools are real work, but
+  -- their presence cannot turn the final assistant length stop into an answer.
+  let page1 := "{\"type\":\"tool_execution_end\",\"toolCallId\":\"t\",\"toolName\":\"read\",\"result\":\"ok\"}\n" ++
+    "{\"type\":\"agent_end\",\"messages\":[{\"role\":\"toolResult\",\"content\":[{\"type\":\"text\",\"text\":\""
+  let page2 := "ok\"}]},{\"role\":\"assistant\",\"stopReason\":\"length\",\"content\":[]}]}\n"
+  let split := page1.utf8ByteSize
+  let len := split + page2.utf8ByteSize
+  let window := fun (off next : Nat) (chunk : String) => renderCompact (.obj #[
+    ("offset", .nat off), ("next_offset", .nat next), ("log_len", .nat len), ("data", .str chunk)])
+  if reattach then
+    let .ok _ ← execParamQuery db
+      "INSERT INTO remote_log_offsets(job_id,published_offset,terminal_code) VALUES(?1,CAST(?2 AS INTEGER),'pi_output_limit');"
+      #[jid, s!"{len}"] | throw (IO.userError "Pi restart fixture")
+  let responder ← IO.asTask do
+    if reattach then
+      withMockNodeRequest fd fun conn _ => mockNodeReply conn "200 OK" (window len len "")
+    else
+      withMockNodeRequest fd fun conn _ => mockNodeReply conn "200 OK" (window 0 split page1)
+      withMockNodeRequest fd fun conn _ => mockNodeReply conn "200 OK" (window split len page2)
+    withMockNodeRequest fd fun conn _ => mockNodeReply conn "200 OK" "{\"state\":\"succeeded\",\"exit_code\":0}"
+    withMockNodeRequest fd fun conn _ => mockNodeReply conn "200 OK" (window len len "")
+  spawnRemoteJobPoller store none none none sup root mid "pi" "mockgoalchecks" jid "" (if reattach then len else 0)
+  IO.ofExcept responder.get
+  for _ in [:100] do
+    if (← cellOf db "SELECT status FROM missions WHERE id=?1;" #[mid]) != "active" then break
+    IO.sleep 20
+  check ((← cellOf db "SELECT status || ':' || terminal_reason FROM missions WHERE id=?1;" #[mid]) == "failed:pi_output_limit" &&
+    (← cellOf db "SELECT json_extract(payload,'$.code') FROM mission_events WHERE mission_id=?1 AND event_type='error';" #[mid]) == "pi_output_limit" &&
+    (← cellOf db "SELECT COUNT(*) FROM mission_continuations WHERE mission_id=?1;" #[mid]) == "0")
+    "Pi output limit produces a durable failed turn with an actionable transcript error and no replay"
+  check ((← cellOf db "SELECT state FROM remote_node_jobs WHERE job_id=?1;" #[jid]) == "succeeded" &&
+    (← cellOf db "SELECT published_offset || ':' || terminal_code FROM remote_log_offsets WHERE job_id=?1;" #[jid]) == s!"{len}:pi_output_limit")
+    "Pi output limit preserves the node receipt and its log checkpoint"
+  unless reattach do
+    check ((← cellOf db "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='tool_result';" #[mid]) == "1")
+      "Pi output-limit settlement preserves already completed tools"
+
 private def verifyCodexGoalEchoBoundaries (store : CoreStore) (mid : String) : IO Unit := do
   let marker := "<!-- GOAL_COMPLETE -->"
   let jid := "codex-boundary"
@@ -1652,6 +1699,9 @@ def run : IO Unit := do
          newMission "m-codex-goal-echo" "[\"remote-node:mockgoalchecks\"]"
          verifyCodexGoalEcho store sup checksFd root "m-codex-goal-echo"
          verifyCodexGoalEchoBoundaries store "m-codex-goal-echo"
+         for (mid, reattach) in #[("m-pi-length", false), ("m-pi-length-restart", true)] do
+           newMission mid "[\"remote-node:mockgoalchecks\"]"
+           verifyPiOutputLimit store sup checksFd root mid reattach
          for (mid, capped) in #[("m-goal-log-failed", false), ("m-goal-log-capped", true)] do
            newMission mid "[\"remote-node:mockgoalchecks\"]"
            verifyIncompleteGoalDrain store sup checksFd root mid capped

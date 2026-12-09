@@ -627,6 +627,12 @@ no prompt, no run and no record of the outcome).
   mission Active. The poll loop refreshes the ledger heartbeat and the lease on
   every successful observation and finishes the lease with the terminal
   reason. `GET /api/control/missions/:id` exposes it as `execution`.
+- **Pi output-limit stops.** When the terminal Pi assistant message has an empty
+  reply and reports a length stop, Core settles the run as failed with
+  `pi_output_limit` and emits that error in the transcript. Older nodes may
+  report process exit zero. The job ledger keeps that receipt. The log cursor
+  checkpoints the stop code so reattachment preserves the outcome. Tool results
+  remain visible and Core does not automatically repeat the turn.
 - **Placement read model.** Mission reads carry a `remote_job` block:
   `job_id`, `node_id`, `phase` (`observed`, `unobserved`, `submit_ambiguous`,
   `finished`, `lease_only`), the last node-reported `node_state`/`exit_code`
