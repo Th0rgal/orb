@@ -7,24 +7,28 @@ after a Core restart, VPN refusals for local harnesses, ghost missions from retr
 
 ## What it checks
 
-1. **Restart, then launch at once.** Restarts `sandboxed-sh-dev` and launches the first mission
-   the moment `/api/health` answers, on the exact build being deployed.
-2. **Harness × placement.** One mission per harness (Claude Code, Codex, OpenCode, Pi,
-   Antigravity) × placement (Core host; remote node `ORB_CANARY_NODE`, default `uruk`) on the
-   fault upstream (`docs/specs/fault-upstream.md`). Each must reach a real first turn: an
-   assistant message with the fault upstream's text. Antigravity runs on dev's own Google accounts,
-   so it passes on a real reply or a refusal at launch that names an error code. A launched turn
-   that fails is a failure. When every dev Antigravity account is banned, disabled or parked
-   (`/api/model-routing/health`), the Antigravity cells are SKIPped with the reason, since a
-   failed turn would say nothing about Orb.
-3. **503 recovery.** A Pi mission on `fault-503x1` must answer after its first call got 503
-   (typed errors: `docs/specs/typed-errors.md`).
-4. **Proxy probes.** A cut stream reaches the client with `[orb:stream_incomplete]`; a late 429
-   is a 429; a stalled first byte still answers; a 503 is a 503.
-5. **Mythos.** `claude-mythos-*` with no CVP-marked account is `403 no_cyber_access_account`
-   (dev must have no marked account).
-6. **No ghost missions.** Every create is retried with the same `idempotency_key` and must
-   coalesce; the only canary-titled missions are the ones the canary created.
+Every promotion uses the revision reported by production health as the baseline. The planner
+compares that tree with the complete candidate tree, including deletions. The deployer restarts
+dev once, checks the build SHA, and immediately runs the selected checks on dev.
+
+- Every promotion launches Codex on Core and on an online remote node against the deterministic
+  fault upstream. Each launch must return a real first turn. Repeating each create must confirm
+  the original mission ID. The final mission inventory checks for duplicate launches.
+- Client and documentation changes require only that smoke check. Pi-specific changes add Pi on
+  both placements and its 503 recovery test. Antigravity-specific changes add live Google turns.
+- Shared execution, proxy, access, deployment, and unrecognized paths select all four deterministic
+  harnesses, the Pi recovery test, proxy stream/429/503 probes, and the Mythos access check.
+  Changed runtime files that name Antigravity in either revision also select the live probe.
+  An unavailable revision or diff selects every check.
+- The nightly systemd timer checks Antigravity on both placements against dev without restarting
+  Core. A confirmed Google quota error is reported as unverified, including the reset interval
+  when supplied. Launch, authentication, routing, and other turn failures fail the check. A missing
+  remote node fails coverage. Nightly checks share the deployment lock.
+
+Install `deploy/systemd/orb-antigravity-canary.{service,timer}` into `/etc/systemd/system`, run
+`systemctl daemon-reload` and `systemctl enable --now orb-antigravity-canary.timer`.
+Preview a promotion from the release checkout with
+`scripts/ops/orb-deploy-canary --deployed <prod-sha> --sha <candidate-sha> --plan`.
 
 Not covered: the client/locald placement (needs a desktop `orb-locald`); list it under
 "Not verified live" in the PR when a change touches it.
