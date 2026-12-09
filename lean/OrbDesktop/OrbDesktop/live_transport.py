@@ -1170,6 +1170,13 @@ def mission_row(m):
             *mission_settings(m), *mission_hierarchy(m), str(int('archived' in (m.get('tags') or []))))
 
 
+def newer_mission_row(preferred, other):
+    """Core reparents on a state revision without changing conversation activity."""
+    if other and (other.get('state_revision') or 0) > (preferred.get('state_revision') or 0):
+        return other
+    return preferred
+
+
 def project_history(get, slug, rules, *, inbox_hidden=None):
     """Project history plus older open work under the shared desktop policy."""
     page_size = rules['pageSize']
@@ -1190,8 +1197,9 @@ def project_history(get, slug, rules, *, inbox_hidden=None):
             raise ValueError('invalid project page')
         for row in page:
             mid = row['id']
-            known.setdefault(mid, row)
+            known[mid] = newer_mission_row(known.get(mid, row), row)
             if mid in members:
+                members[mid] = known[mid]
                 continue
             status = row.get('status')
             if status in rules['recent']:
@@ -1304,7 +1312,7 @@ def roster_rows(c, include_archived=False, expanded=(), rules=None, publish_proj
         except urllib.error.HTTPError as error:
             if error.code != 404:
                 raise
-    rows = [('C', c.binding), *groups]
+    rows = [('C', c.binding)]
     if inbox_for is not None:
         try:
             rows += inbox_snapshot(c, projects, inbox_for, rules, inbox_windows, current)
@@ -1317,7 +1325,19 @@ def roster_rows(c, include_archived=False, expanded=(), rules=None, publish_proj
             rows.append(('I', 'refreshing'))
     if groups:
         by_id = {m['id']: m for m in missions}
-        by_id.update(by_project)
+        by_id.update({mid: newer_mission_row(row, by_id.get(mid)) for mid, row in by_project.items()})
+        # A transfer can commit between the project page and the global roster.
+        # Admit any newly named ancestor with the child in its project window.
+        for _, slug, *member_ids in groups:
+            members = dict.fromkeys(mid for mid in member_ids if (by_id[mid].get('project') or 'default') == slug)
+            todo = list(members)
+            while todo:
+                _, launch, callback, fork, _ = mission_hierarchy(by_id[todo.pop()])
+                parent = (launch if launch != fork else None) or callback
+                if parent and parent not in members and parent in by_id and (by_id[parent].get('project') or 'default') == slug:
+                    members[parent] = None
+                    todo.append(parent)
+            rows.append(('G', slug, *members))
         missions = by_id.values()
     rows += [('P', p['slug'], p.get('title') or p['slug'], p.get('objective'), p.get('color')) for p in projects]
     rows += mission_rows(missions)

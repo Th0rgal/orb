@@ -90,6 +90,29 @@ class OrbMissionTreeTest {
     }
 
     @Test
+    fun transferredWorkerStaysUnderSuccessorWhenAnOlderProjectPageArrives() {
+        val fixture = OrbSpec.dict("fixtures/transfer-parent-revision.json")
+        val id = fixture["child"] as String
+        val row = mapOf("id" to id, "status" to "completed", "updated_at" to fixture["activity"])
+        val before = OrbRow(row + OrbJSON.dict(fixture["before"])!!)
+        val after = OrbRow(row + OrbJSON.dict(fixture["after"])!!)
+        OrbMissionTree.resetHierarchy()
+        OrbMissionTree.observe(OrbRow(row + OrbJSON.dict(fixture["partial"])!!))
+        OrbMissionTree.observe(before)
+        assertEquals(before.str("parent_mission_id"), OrbMissionTree.parentId(m(id)))
+        OrbMissionTree.reparent(id, after.str("parent_mission_id"))
+        assertEquals(after.str("parent_mission_id"), OrbMissionTree.parentId(before))
+        OrbMissionTree.observe(after)
+        OrbMissionTree.observe(before)
+        val parent = after.str("parent_mission_id")!!
+        assertEquals(parent, OrbMissionTree.parentId(before))
+        assertEquals(parent, OrbMissionTree.parentId(m(id)))
+        assertEquals(parent, OrbMissionTree.parentId(OrbRow(row + OrbJSON.dict(fixture["partial"])!!)))
+        val tree = OrbMissionTree.nest(listOf(m(parent), before))
+        assertEquals(listOf(id), tree.single().children.map { it.id })
+    }
+
+    @Test
     fun parentLinkIsStickyAcrossPayloadsThatOmitIt() {
         OrbMissionTree.resetHierarchy()
         val full = m("sticky-c", "callback_parent_mission_id" to "sticky-p")
