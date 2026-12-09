@@ -120,7 +120,7 @@ class RunnerSelectionTest(unittest.TestCase):
     # Linux job or an accidental ubuntu-24.04 -> ubuntu-latest change fails.
     FALLBACKS = {
         "ci.yml": {
-            "plan": "ubuntu-latest", "test": "ubuntu-latest",
+            "plan": "ubuntu-latest", "test": "ubuntu-latest", "publish-module-cache": "ubuntu-latest",
             "fmt": "ubuntu-latest", "harness-contract": "ubuntu-latest",
             "capability-matrix": "ubuntu-latest", "policy-lint": "ubuntu-latest",
             "orb-build": "ubuntu-24.04", "orb-unit": "ubuntu-24.04", "orb-browser": "ubuntu-24.04",
@@ -454,8 +454,19 @@ class PlanTest(unittest.TestCase):
     def test_ci_jobs_are_gated_or_always(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         ids = re.findall(r"(?m)^  ([a-z0-9-]+):$", ci.split("\njobs:\n", 1)[1])
-        known = set(ci_plan.all_jobs(DOMAINS)) | {"plan", "ci-ok", "orb-build"}
+        known = set(ci_plan.all_jobs(DOMAINS)) | {"plan", "ci-ok", "orb-build", "publish-module-cache"}
         self.assertEqual(sorted(set(ids) - known), [], "ci.yml job missing from domains")
+
+    def test_public_module_cache_publication_is_separate_from_pr_builds(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        test = ci.split("\n  test:\n", 1)[1].split("\n  publish-module-cache:\n", 1)[0]
+        publish = ci.split("\n  publish-module-cache:\n", 1)[1].split("\n  fmt:\n", 1)[0]
+        self.assertNotIn("id-token: write", test)
+        self.assertIn("env.ORB_COLD_PROJECT != '1'", test)
+        self.assertIn("needs: test", publish)
+        self.assertIn("id-token: write", publish)
+        self.assertIn("github.ref == 'refs/heads/master' && github.event_name != 'pull_request'", publish)
+        self.assertIn("needs.test.outputs.module_pack_artifact", publish)
 
     def test_github_output(self):
         with tempfile.TemporaryDirectory() as d:

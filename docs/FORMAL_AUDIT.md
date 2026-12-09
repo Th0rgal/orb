@@ -2,8 +2,8 @@
 
 The reviewed turbo-lean source revision is recorded in
 [`lean/turbo-lean-revision`](../lean/turbo-lean-revision). It currently pins
-`a49cea4b3c47b8267bcbd844b5f96adfb36f6a70` from
-[Th0rgal/turbo-lean](https://github.com/Th0rgal/turbo-lean/commit/a49cea4b3c47b8267bcbd844b5f96adfb36f6a70).
+`bbe4acfefe14126764fdc22a4248595225b229d3` from
+[Th0rgal/turbo-lean](https://github.com/Th0rgal/turbo-lean/commit/bbe4acfefe14126764fdc22a4248595225b229d3).
 Its package version is `0.1.0`; that version alone does not identify the source.
 
 The Kernel ABI workflow checks out that exact revision, verifies the checkout

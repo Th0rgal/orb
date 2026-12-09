@@ -64,7 +64,19 @@ turbo-lean CAS (`$TURBO_LEAN_HOME` or `~/.cache/turbo-lean`). The pack holds
 only architecture-independent artifacts, so it serves agent-core (x86_64) and
 spark (aarch64) alike; native objects are still compiled locally. Run it before
 a local build on a new checkout. Whether it saves time is not yet measured.
-CI runners keep sharing their CAS through the Actions cache as before.
+The Test job also reads from Orb's public module cache at `https://cas.lean.ci`.
+Use the OrbCore package and the `master` index when pulling it locally:
+
+```bash
+turbo-lean --json cache pull --url https://cas.lean.ci --repo Th0rgal/orb \
+  --branch master --project-dir lean/OrbCore
+```
+
+A successful master Test job exports portable records from its isolated store.
+A separate job publishes those records with GitHub OIDC and checks a fresh
+download against the tested tree. Pull requests read with the untrusted cache
+domain. The cold-project benchmark skips this cache. Native objects and
+deployable binaries still follow their existing paths.
 
 ## When to build locally
 

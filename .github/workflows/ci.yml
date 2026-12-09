@@ -106,9 +106,24 @@ jobs:
     # Skip CI on draft PRs unless explicitly requested
     needs: plan
     if: (needs.plan.outputs.run_test == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    outputs:
+      module_pack_artifact: ${{ steps.upload-cas.outputs.artifact-id }}
+      module_cache_artifact: ${{ steps.upload-module-cache.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup-turbo-lean
+
+      - name: Restore OrbCore modules from lean.ci
+        if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CACHE_TRUST: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && 'trusted' || 'untrusted' }}
+        run: |
+          turbo-lean --no-daemon --json cache pull --url https://cas.lean.ci \
+            --repo Th0rgal/orb --branch master --project-dir lean/OrbCore --trust-domain "$CACHE_TRUST"
 
       - name: Install native build dependencies
         run: |
@@ -201,6 +216,7 @@ jobs:
         continue-on-error: true
         run: python3 scripts/orb_release.py pack-cas --out "$RUNNER_TEMP/lean-cas" --tree "${{ needs.plan.outputs.tree_hash }}" --commit "$GITHUB_SHA"
       - name: Upload Lean cache pack
+        id: upload-cas
         if: steps.cas.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@v4
@@ -210,6 +226,22 @@ jobs:
           retention-days: 7
           compression-level: 0
           if-no-files-found: error
+      - name: Stage the tested module-cache publisher
+        if: steps.cas.outcome == 'success' && github.repository == 'Th0rgal/orb' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        run: |
+          stage="$RUNNER_TEMP/module-cli"
+          mkdir -p "$stage"
+          install -m 755 "$(command -v turbo-lean)" "$stage/turbo-lean"
+          (cd "$stage" && sha256sum turbo-lean > SHA256SUMS)
+      - name: Upload inputs for the authenticated cache publisher
+        id: upload-module-cache
+        if: steps.cas.outcome == 'success' && github.repository == 'Th0rgal/orb' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: orb-module-cache-publisher
+          path: ${{ runner.temp }}/module-cli
+          compression-level: 0
+          retention-days: 1
       # setup-turbo-lean's post step archives the CAS and every .lake tree. CAS
       # blobs no .lake tree links accumulate across runs: master's archive
       # reached 7.4 GB on 1 Dec (restored 3.3 GB) and its save took 9.7 min of
@@ -226,6 +258,48 @@ jobs:
             turbo-lean gc --no-daemon --max-reclaimable-bytes 1073741824 --prune-worktrees-older-than-secs -1
             sizes
           fi
+
+  publish-module-cache:
+    name: Publish and verify Orb module cache
+    needs: test
+    if: needs.test.outputs.module_pack_artifact != '' && needs.test.outputs.module_cache_artifact != '' && github.repository == 'Th0rgal/orb' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-4vcpu-ubuntu-2604' || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.test.outputs.module_cache_artifact }}
+          path: ${{ runner.temp }}/module-cache
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.test.outputs.module_pack_artifact }}
+          path: ${{ runner.temp }}/module-cache
+          merge-multiple: true
+      - name: Publish tested portable modules and verify a clean restore
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/module-cache"
+          (cd "$stage" && sha256sum -c SHA256SUMS && \
+            echo "$(jq -er .pack_sha256 manifest.json)  lean-cas.tlpack" | sha256sum -c -)
+          cli="$stage/turbo-lean"
+          chmod +x "$cli"
+          export TURBO_LEAN_HOME
+          TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-publish-XXXXXX")
+          "$cli" --no-daemon import "$stage/lean-cas.tlpack" --allow-unattested-trusted
+          args=(--url https://cas.lean.ci --repo Th0rgal/orb --branch master --project-dir lean/OrbCore)
+          "$cli" --no-daemon --json cache push "${args[@]}" | tee "$stage/push.json"
+          jq -e '.transport == "cas" and .cas.blobs > 0' "$stage/push.json"
+          TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-readback-XXXXXX")
+          "$cli" --no-daemon --json cache pull "${args[@]}" --trust-domain untrusted | tee "$stage/pull.json"
+          jq -e --arg tree "$(git rev-parse 'HEAD^{tree}')" \
+            '.tree == $tree and .cas.downloaded_blobs > 0' "$stage/pull.json"
 
   fmt:
     name: Format & Hygiene
