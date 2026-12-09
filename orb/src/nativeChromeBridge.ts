@@ -484,10 +484,6 @@ export function installNativeChromeWindowHandlers(
     handlers.setSidebarOpen(next);
     return next;
   };
-  nw.__ORB_SELECT_MISSION__ = selectMission;
-  nw.__ORB_NATIVE_NAV__ = nativeNav;
-  nw.__ORB_NATIVE_EXPAND__ = nativeExpand;
-  nw.__ORB_TOGGLE_NATIVE_SIDEBAR__ = toggleSidebar;
   const missionAction = (action: string, missionId: string, arg?: string): boolean => {
     const id = (missionId ?? "")
       .trim()
@@ -498,7 +494,6 @@ export function installNativeChromeWindowHandlers(
     if (!id || !NATIVE_MISSION_ACTIONS.includes(action) || !handlers.missionAction) return false;
     return handlers.missionAction(action as NativeMissionAction, id, (arg ?? "").trim());
   };
-  nw.__ORB_NATIVE_MISSION_ACTION__ = missionAction;
   const projectAction = (action: string, slug: string, arg?: string): boolean => {
     const clean = (slug ?? "").trim().replace(/^(?:project:|proj:|folder:|pf:)/, "");
     if (!clean || !NATIVE_PROJECT_ACTIONS.includes(action) || !handlers.projectAction) return false;
@@ -507,14 +502,19 @@ export function installNativeChromeWindowHandlers(
       ? handlers.projectAction(action as NativeProjectAction, clean, trimmedArg)
       : handlers.projectAction(action as NativeProjectAction, clean);
   };
-  nw.__ORB_NATIVE_PROJECT_ACTION__ = projectAction;
+  const bindings = {
+    __ORB_SELECT_MISSION__: selectMission,
+    __ORB_NATIVE_NAV__: nativeNav,
+    __ORB_NATIVE_EXPAND__: nativeExpand,
+    __ORB_TOGGLE_NATIVE_SIDEBAR__: toggleSidebar,
+    __ORB_NATIVE_MISSION_ACTION__: missionAction,
+    __ORB_NATIVE_PROJECT_ACTION__: projectAction,
+  } satisfies Partial<NativeChromeWindow>;
+  Object.assign(nw, bindings);
   return () => {
-    if (nw.__ORB_NATIVE_PROJECT_ACTION__ === projectAction) delete nw.__ORB_NATIVE_PROJECT_ACTION__;
-    if (nw.__ORB_NATIVE_MISSION_ACTION__ === missionAction) delete nw.__ORB_NATIVE_MISSION_ACTION__;
-    if (nw.__ORB_SELECT_MISSION__ === selectMission) delete nw.__ORB_SELECT_MISSION__;
-    if (nw.__ORB_NATIVE_NAV__ === nativeNav) delete nw.__ORB_NATIVE_NAV__;
-    if (nw.__ORB_NATIVE_EXPAND__ === nativeExpand) delete nw.__ORB_NATIVE_EXPAND__;
-    if (nw.__ORB_TOGGLE_NATIVE_SIDEBAR__ === toggleSidebar) delete nw.__ORB_TOGGLE_NATIVE_SIDEBAR__;
+    for (const key of Object.keys(bindings) as (keyof typeof bindings)[]) {
+      if (nw[key] === bindings[key]) delete nw[key];
+    }
   };
 }
 
