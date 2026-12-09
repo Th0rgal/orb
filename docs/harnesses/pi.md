@@ -72,12 +72,8 @@ For every remote or proxied Pi mission, OrbCore stages a per-mission `PI_CODING_
    `cli_bundle_version`. The root `update-node-harnesses --only pi` route is retired; it left
    root-owned directories that blocked AutoUpdate.
 
-2. **Install/stage the Orb Pi extension on each node:**
-   ```bash
-   install -d -m 755 /opt/sandboxed-tools/pi-orb-extension
-   install -m 644 pi/orb-extension/index.ts /opt/sandboxed-tools/pi-orb-extension/index.ts
-   ```
-   (OrbCore also falls back to `$ORB_PI_EXTENSION_PATH`, `/opt/sandboxed-tools/pi-orb-extension/index.ts`, or a mission-staged copy from Core.)
+2. **Pi extension:** Core stages its embedded bridge on every remote turn, including resumed
+   sessions. Set `ORB_PI_EXTENSION_PATH` to an explicit file to override the bundled version.
 
 3. **Verify `turbo-lean mcp` JSON-RPC handshake on each build/FV node (`uruk`, `ashur`, `dgx-spark`):**
    ```bash
@@ -99,3 +95,9 @@ For every remote or proxied Pi mission, OrbCore stages a per-mission `PI_CODING_
 - Formal proofs & two-sided regressions: `lean/Orb/Spec.lean`.
 - Human Spec Card: [`docs/spec-cards/pi-harness.md`](../spec-cards/pi-harness.md).
 - Audit command: `turbo-lean --json audit-spec lean/Orb/Spec.lean`.
+
+Pi passes at most 16 KiB of text from each bridged MCP result to the next model turn.
+Oversized results include a truncation notice, and their full payload is omitted from Pi's
+session details. This also applies when the visible text is small but the structured details
+are large. Routine `list_privileged_access` calls return the caller's requests and grants.
+Administrators can request a bounded audit with `audit_limit` (up to 50 entries per list).

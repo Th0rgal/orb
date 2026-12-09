@@ -1005,6 +1005,16 @@ def runProdParityAndMissionMoveTests (_baseCfg : CoreConfig) : IO UInt32 := do
   if mcpListPaSt != 200 || (mcpListPaBody.splitOn "\"lease_token\":\"orb-pl-").length < 2 then
     return (← fail s!"MCP list_privileged_access did not return owner lease_token: {mcpListPaSt} {mcpListPaBody}")
 
+  let listing := ((OrbBin.Json.parse mcpListPaBody).toOption.getD (.obj #[])).fieldOrNull "result"
+  for key in #["audit", "command_audit", "bunker_incidents"] do
+    unless listing.fieldArr? key == some #[] do
+      return (← fail "MCP grant lookup included unsolicited fleet audit history")
+  let (_, auditBody) ← sendJson "POST" "/api/mcp/call" hsJwt
+    "{\"name\":\"list_privileged_access\",\"arguments\":{\"audit_limit\":1}}"
+  let withAudit := ((OrbBin.Json.parse auditBody).toOption.getD (.obj #[])).fieldOrNull "result"
+  unless ((withAudit.fieldArr? "audit").getD #[]).size == 1 do
+    return (← fail "explicit MCP privilege audit limit was not respected")
+
   let (paRevSt, paRevBody) ← sendJson "DELETE" s!"/api/privilege-access/{paReqId}" hsJwt ""
   if paRevSt != 200 || (paRevBody.splitOn "\"state\":\"revoked\"").length < 2 then
     return (← fail s!"DELETE /api/privilege-access/:id failed: {paRevSt} {paRevBody}")

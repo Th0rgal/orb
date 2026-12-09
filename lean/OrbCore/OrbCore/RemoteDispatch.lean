@@ -505,8 +505,7 @@ def piCatalogFor (store : CoreStore) (ownerUserId bootstrapAdminId modelKey : St
       extra := extra.push (v, (opt.fieldStr? "label").getD v)
   return extra
 
-/-- Embedded copy of `pi/orb-extension/index.ts` staged automatically on nodes that do not yet
-    have `/opt/sandboxed-tools/pi-orb-extension/index.ts` pre-installed. -/
+/-- The versioned Pi MCP bridge shipped with this Core release. -/
 private def embeddedPiOrbExtensionTs : String :=
   include_str "../../../pi/orb-extension/index.ts"
 
@@ -1187,9 +1186,9 @@ def prepareRemoteHarnessCommand
       "printf %s \"$ORB_PI_MODELS_JSON_B64\" | base64 -d > \"$orb_pi_root/models.json\" && chmod 600 \"$orb_pi_root/models.json\"; " ++
       "if [ -n \"${ORB_PI_EXTENSION_PATH:-}\" ] && [ -f \"$ORB_PI_EXTENSION_PATH\" ]; then " ++
       "ln -sfn \"$ORB_PI_EXTENSION_PATH\" \"$orb_pi_root/extensions/orb-extension/index.ts\"; " ++
-      "elif [ -f /opt/sandboxed-tools/pi-orb-extension/index.ts ]; then " ++
-      "ln -sfn /opt/sandboxed-tools/pi-orb-extension/index.ts \"$orb_pi_root/extensions/orb-extension/index.ts\"; " ++
-      "else printf %s \"$ORB_PI_EXT_B64\" | base64 -d > \"$orb_pi_root/extensions/orb-extension/index.ts\" && chmod 600 \"$orb_pi_root/extensions/orb-extension/index.ts\"; fi) || exit 1; " ++
+      "else orb_ext_tmp=$(mktemp \"$orb_pi_root/extensions/orb-extension/.index.XXXXXX\") && " ++
+      "printf %s \"$ORB_PI_EXT_B64\" | base64 -d > \"$orb_ext_tmp\" && " ++
+      "mv -f \"$orb_ext_tmp\" \"$orb_pi_root/extensions/orb-extension/index.ts\"; fi) || exit 1; " ++
       s!"export PI_CODING_AGENT_DIR=\"${"{HOME:-/tmp}"}/.pi/orb-missions/{safeMissionSeg}\"; " ++
       "orb_pi_session=\"$PI_CODING_AGENT_DIR/sessions/mission.jsonl\"; " ++
       "orb_pi_ext=\"$PI_CODING_AGENT_DIR/extensions/orb-extension/index.ts\"; "

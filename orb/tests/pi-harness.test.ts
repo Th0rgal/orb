@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { GOAL_HARNESSES, HARNESSES, REMOTE_PROXY_HARNESSES, SIDE_QUESTION_HARNESSES, harnessName, isHarness } from "../src/harnesses";
 import { normalizeEffort, supportedEfforts } from "../src/effort";
 import { CWD_SCOPED_SESSIONS } from "../src/localFolder";
@@ -21,4 +21,42 @@ describe("Pi harness desktop wiring (#2258)", () => {
     expect(normalizeEffort("xhigh", "pi")).toBe("xhigh");
     expect(normalizeEffort("max", "pi")).toBeNull();
   });
+});
+
+describe("Pi MCP result budget", () => {
+  it("bounds both the next model input and the persisted tool details", async () => {
+    const { formatMcpContent } = await import("../../pi/orb-extension/index");
+    const result = { content: [{ type: "text", text: "🍊".repeat(165000) }] };
+    const bounded = formatMcpContent(result);
+    expect(Buffer.byteLength(bounded.content[0].text)).toBeLessThanOrEqual(16384);
+    expect(bounded.content[0].text).toContain("Orb truncated");
+    expect(bounded.content[0].text).not.toContain("�");
+    expect(bounded.details).toEqual({ truncated: true, originalBytes: 660000 });
+    const small = { content: [{ type: "text", text: "ok" }] };
+    expect(formatMcpContent(small)).toEqual({ ...small, details: small });
+    expect(formatMcpContent({ ...small, structuredContent: result }).details).toMatchObject({ truncated: true });
+  });
+  it("bounds a legacy saved result on resume without modifying the original session", async () => {
+    const { default: install } = await import("../../pi/orb-extension/index");
+    vi.stubEnv("ORB_PI_DISABLE_TURBO_LEAN_MCP", "1");
+    vi.stubEnv("SANDBOXED_MCP_URL", "");
+    vi.stubEnv("SANDBOXED_MCP_API_URL", "");
+    const on = vi.fn();
+    try {
+      await install({ registerFlag: vi.fn(), on } as never);
+      const hook = on.mock.calls.find(([name]) => name === "context")![1];
+      const original = { role: "toolResult", toolName: "sandboxed__list_privileged_access", toolCallId: "t",
+        content: [{ type: "text", text: "x".repeat(650576) }] };
+      const user = { role: "user", content: "follow up" };
+      const { messages } = hook({ messages: [original, user] });
+      expect(messages[0].toolCallId).toBe("t");
+      expect(messages[0].content[0].text).toContain("Orb truncated");
+      expect(messages[1]).toBe(user);
+      expect(original.content[0].text.length).toBe(650576);
+      expect(hook({ messages })).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
 });
