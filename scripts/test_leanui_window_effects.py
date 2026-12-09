@@ -7,8 +7,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 LEAN_UI = ROOT / "lean/OrbDesktop/.lake/packages/lean-ui"
-if not (LEAN_UI / "lean/LeanUI/Style.lean").is_file():
-    subprocess.run(["bash", str(ROOT / "scripts/ensure_lean_ui.sh")], cwd=ROOT, check=True)
+subprocess.run(["python3", str(ROOT / "scripts/ensure_lean_ui.py")], cwd=ROOT, check=True)
 WAYLAND = (LEAN_UI / "lean/LeanUI/Wayland.lean").read_text()
 STYLE = (LEAN_UI / "lean/LeanUI/Style.lean").read_text()
 SCREENS = (ROOT / "lean/OrbDesktop/OrbDesktop/Screens.lean").read_text()

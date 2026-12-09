@@ -288,10 +288,8 @@ run_lean_pkg_build() {
   local pkg_dir="$1"
   shift
   ensure_lean_sys_pkg "$pkg_dir"
-  if [[ -f "$ROOT_DIR/scripts/ensure_lean_ui.sh" ]]; then
-    # shellcheck source=ensure_lean_ui.sh
-    source "$ROOT_DIR/scripts/ensure_lean_ui.sh"
-    ensure_lean_ui_pkg "$pkg_dir" "$ROOT_DIR"
+  if [[ -f "$ROOT_DIR/scripts/ensure_lean_ui.py" ]]; then
+    python3 "$ROOT_DIR/scripts/ensure_lean_ui.py" "$pkg_dir"
   fi
   (
     cd "$pkg_dir"

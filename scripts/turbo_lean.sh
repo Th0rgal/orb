@@ -14,10 +14,8 @@ if [[ -f "$PWD/lake-manifest.json" && -f "$script_dir/ensure_lean_sys.sh" ]]; th
   source "$script_dir/ensure_lean_sys.sh"
   ensure_lean_sys_pkg "$PWD" "$script_dir/.."
 fi
-if [[ -f "$PWD/lake-manifest.json" && -f "$script_dir/ensure_lean_ui.sh" ]]; then
-  # shellcheck source=ensure_lean_ui.sh
-  source "$script_dir/ensure_lean_ui.sh"
-  ensure_lean_ui_pkg "$PWD" "$script_dir/.."
+if [[ -f "$PWD/lake-manifest.json" && -f "$script_dir/ensure_lean_ui.py" ]]; then
+  python3 "$script_dir/ensure_lean_ui.py" "$PWD"
 fi
 cli="${TURBO_LEAN_CLI:-turbo-lean}"
 help="$("$cli" --help)"

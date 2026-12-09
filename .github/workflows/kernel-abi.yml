@@ -270,7 +270,7 @@ jobs:
           core_c_lines=$(wc -l < lean/OrbCore/c/orb_core_sqlite.c)
           echo "orb_core_sqlite.c LOC: $core_c_lines"
           test "$core_c_lines" -le 220
-          ./scripts/ensure_lean_ui.sh
+          ./scripts/ensure_lean_ui.py
           for ui_c in lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_wayland.c lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_text.c lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_vulkan.c lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_vk_bridge.c lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_webview.c lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_webview_ipc.c lean/OrbDesktop/.lake/packages/lean-ui/c/lean_ui_webview_spawn.c; do
             ui_lines=$(wc -l < "$ui_c")
             echo "$ui_c LOC: $ui_lines"

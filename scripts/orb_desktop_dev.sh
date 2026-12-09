@@ -299,7 +299,7 @@ elif [[ "$OS_NAME" == "Linux" ]]; then
   if [[ -n "${ORB_WEBVIEW_HOST:-}" && -x "${ORB_WEBVIEW_HOST}" ]]; then
     :
   elif command -v pkg-config >/dev/null 2>&1 && pkg-config --exists wpe-webkit-2.0 wpe-platform-headless-2.0 2>/dev/null; then
-    "$ROOT_DIR/scripts/ensure_lean_ui.sh"
+    "$ROOT_DIR/scripts/ensure_lean_ui.py"
     LEAN_UI_PKG="$ROOT_DIR/lean/OrbDesktop/.lake/packages/lean-ui"
     if [[ "$FORCE_REBUILD" == "1" || "$MODE" == "bundle" || ! -x "$STAGE_BIN_DIR/orb-webview-host" ]] || \
        [[ -n "$(find "$LEAN_UI_PKG/webview-host" "$LEAN_UI_PKG/c" -maxdepth 1 \( -name '*.c' -o -name '*.h' \) -newer "$STAGE_BIN_DIR/orb-webview-host" -print -quit 2>/dev/null)" ]]; then

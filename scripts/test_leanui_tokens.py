@@ -9,8 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def ensure_lean_ui_root() -> Path:
     pkg = ROOT / 'lean/OrbDesktop/.lake/packages/lean-ui'
-    if not (pkg / 'lean/LeanUI/Style.lean').is_file():
-        subprocess.run(['bash', str(ROOT / 'scripts/ensure_lean_ui.sh')], cwd=ROOT, check=True)
+    subprocess.run(['python3', str(ROOT / 'scripts/ensure_lean_ui.py')], cwd=ROOT, check=True)
     return pkg
 DIRECT = {
     'canvas': 'bg', 'surface': 'bg-inset', 'elevatedSurface': 'bg-elev', 'header': 'bg',
