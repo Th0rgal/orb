@@ -5066,8 +5066,8 @@ def clearAntigravityQuotaParks (hub : ProviderRuntimeHub) (accountId oauthFile :
     let entries := st.usageEntries.map fun e =>
       if e.providerId != accountId then e else
         let wins := (e.payload.fieldArr? "antigravity_windows").getD #[]
-        { e with payload := e.payload.setField "antigravity_windows"
-            (.arr (wins.filter fun w => !isPark ((w.fieldStr? "label").getD ""))) }
+        let kept := wins.filter fun w => !isPark ((w.fieldStr? "label").getD "")
+        { e with payload := e.payload.setField "antigravity_windows" (.arr kept) }
     set { st with usageEntries := entries }
   if oauthFile.isEmpty then return
   for dir in ← candidateCliProxyAuthDirs do
