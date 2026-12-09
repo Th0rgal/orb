@@ -316,18 +316,24 @@ def stepPiJsonLine (st : HarnessParserState) (line : String) : HarnessParserStat
             |>.getD "pi_error"
         let _ := piNormalizeTag .processError
         { st with sawActivity := true, lastStopReason := "error", emittedEvents := st.emittedEvents.push (.TurnResult st.missionId true msg) }
-      else if evType == "agent_end" then
-        let msgs := (jv.fieldArr? "messages").getD #[]
-        let last? := msgs.back?
-        let stopReason := (last?.bind (·.fieldStr? "stopReason")).getD "stop"
-        let isErr := stopReason == "error" || stopReason == "aborted"
-        let tag : PiExtractedEventTag := if isErr then .agentEndError else .agentEndOk
+      else if evType == "agent_end" && jv.fieldBool? "willRetry" != some true then
+        let parsed := OrbBin.ClaudeControl.parsePiAgentEnd jv
+        let next := if !st.sawUserText && !parsed.textDelta.trimAscii.toString.isEmpty then
+          { st with
+            sawUserText := true
+            sawActivity := true
+            emittedEvents := st.emittedEvents.push (.TextDelta st.missionId parsed.textDelta) }
+          else st
+        let tag := if parsed.errorMsg?.isSome then PiExtractedEventTag.agentEndError else .agentEndOk
         match piNormalizeTag tag with
         | .turnError =>
-          let msg := (last?.bind (·.fieldStr? "errorMessage")).getD s!"Pi agent ended with stopReason={stopReason}"
-          { st with lastStopReason := stopReason, emittedEvents := st.emittedEvents.push (.TurnResult st.missionId true msg) }
+          let last := ((jv.fieldArr? "messages").getD #[]).back?
+          let reason := (last.bind (·.fieldStr? "stopReason")).getD "error"
+          { next with
+            lastStopReason := reason
+            emittedEvents := next.emittedEvents.push (.TurnResult st.missionId true (parsed.errorMsg?.getD reason)) }
         | .turnOk =>
-          { st with lastStopReason := "end_turn", emittedEvents := st.emittedEvents.push (.TurnResult st.missionId false "end_turn") }
+          { next with lastStopReason := "end_turn", emittedEvents := next.emittedEvents.push (.TurnResult st.missionId false "end_turn") }
         | _ => st
       else st
 
@@ -648,6 +654,12 @@ def pi_rpc_error_and_agent_end_error_contract : Bool :=
   let r1 := stepPiJsonLine { missionId := "m-pi-3" } "{\"type\":\"response\",\"id\":\"orb-switch\",\"command\":\"set_model\",\"success\":false,\"error\":\"Model not found\"}"
   let r2 := stepPiJsonLine { missionId := "m-pi-3" } "{\"type\":\"agent_end\",\"messages\":[{\"role\":\"assistant\",\"stopReason\":\"error\",\"errorMessage\":\"upstream 503\"}]}"
   let r3 := stepPiJsonLine { missionId := "m-pi-3" } "{\"type\":\"agent_end\",\"messages\":[{\"role\":\"assistant\",\"stopReason\":\"stop\"}]}"
+  let r4 := stepPiJsonLine { missionId := "m-pi-3" }
+    "{\"type\":\"agent_end\",\"messages\":[{\"role\":\"assistant\",\"stopReason\":\"length\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"private\"}]}]}"
+  let r5 := stepPiJsonLine { missionId := "m-pi-3" }
+    "{\"type\":\"agent_end\",\"messages\":[{\"role\":\"assistant\",\"stopReason\":\"length\",\"content\":[{\"type\":\"text\",\"text\":\"partial\"}]}]}"
+  r4.emittedEvents == #[.TurnResult "m-pi-3" true OrbBin.ClaudeControl.piOutputLimitError] &&
+  r5.emittedEvents == #[.TextDelta "m-pi-3" "partial", .TurnResult "m-pi-3" false "end_turn"] &&
   r1.emittedEvents == #[.TurnResult "m-pi-3" true "Model not found"] &&
   r2.emittedEvents == #[.TurnResult "m-pi-3" true "upstream 503"] &&
   r3.emittedEvents == #[.TurnResult "m-pi-3" false "end_turn"]

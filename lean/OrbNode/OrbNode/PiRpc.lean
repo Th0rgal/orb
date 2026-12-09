@@ -9,6 +9,7 @@
 import Orb.Kernel
 import Orb.PiHarness
 import OrbBin.Json
+import OrbBin.ClaudeControl
 import OrbBin.PosixExt
 
 namespace OrbNode.PiRpc
@@ -332,12 +333,11 @@ def runPiRpcTurn
         onLine clean
         let (sNext, _) := piRpcStep sess .turnEnd
         sess := sNext
-        -- Inspect final assistant message stopReason for errors
-        let msgs := (jv.fieldArr? "messages").getD #[]
-        if let some last := msgs.back? then
-          let sr := (last.fieldStr? "stopReason").getD ""
-          if sr == "error" || sr == "aborted" then
-            failed := true
+        if let some msg := (OrbBin.ClaudeControl.parsePiAgentEnd jv).errorMsg? then
+          failed := true
+          -- A large agent_end can span log pages. Keep the output-limit evidence
+          -- available as a compact driver error too.
+          if msg == OrbBin.ClaudeControl.piOutputLimitError then reportError msg
         finished := true
       else if evTy == "extension_error" then
         onLine clean

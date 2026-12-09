@@ -55,6 +55,7 @@ def registry : Array (String × ErrorClass) := #[
   ("no_cyber_access_account",  .permanent),
   ("only_reserved_accounts",   .permanent),
   ("context_length_exceeded",  .permanent),
+  ("pi_output_limit",          .permanent),
   ("out_of_credit",            .permanent),
   ("client_or_auth_error",     .permanent),
   ("transport_validation",     .permanent),

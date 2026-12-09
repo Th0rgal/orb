@@ -18,7 +18,9 @@ function normalizeSchema(raw?: JsonObj): JsonObj {
   return { type: "object", properties: {}, additionalProperties: true };
 }
 
-function formatMcpContent(result: unknown): { content: Array<{ type: "text"; text: string }>; details: unknown } {
+const MCP_RESULT_BYTES = 16 * 1024;
+
+export function formatMcpContent(result: unknown): { content: Array<{ type: "text"; text: string }>; details: unknown } {
   const obj = (result && typeof result === "object" ? result : {}) as JsonObj;
   const items = Array.isArray(obj.content) ? obj.content : [];
   const texts: string[] = [];
@@ -28,7 +30,19 @@ function formatMcpContent(result: unknown): { content: Array<{ type: "text"; tex
     }
   }
   const text = texts.length > 0 ? texts.join("\n") : JSON.stringify(result ?? {});
-  return { content: [{ type: "text", text }], details: result ?? {} };
+  const bytes = Buffer.byteLength(text);
+  if (bytes > MCP_RESULT_BYTES) {
+    const marker = `\n[Orb truncated this ${bytes}-byte tool result. Use a narrower query for more detail.]`;
+    const encoded = Buffer.from(text);
+    let end = MCP_RESULT_BYTES - Buffer.byteLength(marker);
+    while ((encoded[end] & 0xc0) === 0x80) end--;
+    return { content: [{ type: "text", text: encoded.toString("utf8", 0, end) + marker }],
+      details: { truncated: true, originalBytes: bytes } };
+  }
+  // Pi persists details in its session and repeats them in later RPC envelopes.
+  const detailBytes = Buffer.byteLength(JSON.stringify(result ?? {}));
+  const details = detailBytes > MCP_RESULT_BYTES ? { truncated: true, originalBytes: detailBytes } : result ?? {};
+  return { content: [{ type: "text", text }], details };
 }
 
 async function httpMcpRpc(url: string, token: string, body: JsonObj, sessionId?: string): Promise<{ data: JsonObj | null; sessionId?: string }> {
@@ -204,6 +218,23 @@ export default async function orbExtension(pi: ExtensionAPI): Promise<void> {
       turboClient = null;
     }
   }
+
+  // Sessions saved by an older bridge can still contain the original, oversized result.
+  // Limit only the model-facing copy; leave the saved session and other tools intact.
+  pi.on("context", (event) => {
+    let changed = false;
+    const messages = event.messages.map((message) => {
+      if (message.role !== "toolResult" ||
+          !(message.toolName.startsWith("sandboxed__") || message.toolName.startsWith("turbo_lean__"))) return message;
+      // Every version of this bridge emits one text block, including for multi-block MCP input.
+      const [block] = message.content;
+      if (message.content.length !== 1 || block.type !== "text" || Buffer.byteLength(block.text) <= MCP_RESULT_BYTES) return message;
+      const bounded = formatMcpContent({ content: message.content });
+      changed = true;
+      return { ...message, content: bounded.content, details: bounded.details };
+    });
+    if (changed) return { messages };
+  });
 
   pi.on("session_start", () => {
     const base = isReadOnly() ? ["read", "grep", "find", "ls"] : ["read", "bash", "edit", "write", "grep", "find", "ls"];
