@@ -24,7 +24,7 @@ it("saves only the expanded account and retries a saved route when a slot opens"
     method: "PUT", body: JSON.stringify({ mode: "vpn", country: "NL" }),
   });
   fireEvent.click(screen.getByRole("button", { name: "Retry verification" }));
-  await screen.findByText("Verified exit · west · 192.0.2.20");
+  await screen.findByText("192.0.2.20");
 });
 
 it("shows why the selected account cannot route and rereads it after reconnection", async () => {
@@ -48,7 +48,7 @@ it("rereads a pending exit on visibility and stops when the row closes", async (
   const { unmount } = render(() => <AccountVpnSettings account="pending" />);
   await screen.findByText("Waiting for exit verification.");
   document.dispatchEvent(new Event("visibilitychange"));
-  await screen.findByText("Verified exit · west · 192.0.2.20");
+  await screen.findByText("192.0.2.20");
   unmount();
   document.dispatchEvent(new Event("visibilitychange"));
   await Promise.resolve();
@@ -72,7 +72,7 @@ it("keeps a newer Direct selection when an older verification read finishes", as
   finishRead({ ...pending, status: "verified", reason: undefined, server: "west" });
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(select.value).toBe("");
-  expect(screen.queryByText(/Verified exit/)).toBeNull();
+  expect(screen.queryByRole("list", { name: "Verified exit addresses" })).toBeNull();
 });
 
 it("rereads a shared account when returning to its window after another user changes the VPN", async () => {
@@ -84,7 +84,7 @@ it("rereads a shared account when returning to its window after another user cha
   const select = await screen.findByLabelText("Account connection") as HTMLSelectElement;
   expect(select.value).toBe("");
   window.dispatchEvent(new Event("focus"));
-  await screen.findByText("Verified exit · west · 192.0.2.20");
+  await screen.findByText("192.0.2.20");
   expect(select.value).toBe("NL");
   expect(vi.mocked(api).mock.calls).toEqual(Array(2).fill(["/api/ai/providers/shared/vpn", undefined]));
 });
@@ -129,11 +129,11 @@ it("clears the confirmed route and offers Retry when a focus reread fails", asyn
     .mockRejectedValueOnce(new Error("Core disconnected"))
     .mockResolvedValueOnce({ mode: "direct", status: "direct", countries: ["NL"], can_configure: true });
   render(() => <AccountVpnSettings account="reread-fail" />);
-  await screen.findByText("Verified exit · west · 192.0.2.20");
+  await screen.findByText("192.0.2.20");
   window.dispatchEvent(new Event("focus"));
   const retry = await screen.findByRole("button", { name: "Retry connection settings" });
   expect(screen.queryByLabelText("Account connection")).toBeNull();
-  expect(screen.queryByText(/Verified exit/)).toBeNull();
+  expect(screen.queryByRole("list", { name: "Verified exit addresses" })).toBeNull();
   fireEvent.click(retry);
   const select = await screen.findByLabelText("Account connection") as HTMLSelectElement;
   expect(select.value).toBe("");

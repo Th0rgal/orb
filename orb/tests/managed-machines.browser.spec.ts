@@ -12,7 +12,7 @@ const iso = (offsetMin: number) => new Date(Date.now() + offsetMin * 60_000).toI
 const view = (o: Record<string, unknown>) => ({ provider: "boat", provider_id: "bx_7f3k2", image: "sandboxed-node:2026.10", size: "medium", cpu: 4, ram_gb: 8,
   state: "online", created_at: iso(-50), expires_at: iso(70), cost_usd: 0.1, usd_per_hour: 0.12, ledger_closed: false, ...o });
 
-type Opts = { unlimited?: boolean; managed?: "404" | "disabled"; createError?: unknown; holdCreate?: boolean; holdDelete?: boolean; settings?: boolean | "404"; theme?: "dark" | "light"; spend?: unknown[]; stopped?: boolean; withProviders?: boolean; largeFleet?: boolean };
+type Opts = { unlimited?: boolean; managed?: "404" | "disabled"; createError?: unknown; holdCreate?: boolean; holdDelete?: boolean; theme?: "dark" | "light"; spend?: unknown[]; stopped?: boolean; withProviders?: boolean; largeFleet?: boolean };
 async function mock(page: Page, opts: Opts = {}) {
   const providers = (opts.withProviders || opts.largeFleet) ? [
     { provider: "boat", display_name: "boat.dev", configured: true, enabled: true, credential_source: "bitwarden", key_hint: "••••1234", supports_snapshots: true, supports_free_stop: true, sizes },
@@ -41,7 +41,7 @@ async function mock(page: Page, opts: Opts = {}) {
   ] : [];
   const budget = { spent_today_usd: 1.24, daily_cap_usd: 20, active: 1, max_concurrent: 3, default_ttl_minutes: 60, max_ttl_minutes: 240, default_size: "medium", max_size: "large" } as Record<string, unknown> & { active: number };
   if (opts.unlimited) Object.assign(budget, { daily_cap_usd: null, max_concurrent: null, spent_today_usd: 0.11 });
-  const state = { calls: [] as string[], settings: opts.settings ?? true, releaseCreate: () => {}, releaseDelete: () => {}, advance: (_id: string, _s: Record<string, unknown>) => {} };
+  const state = { calls: [] as string[], releaseCreate: () => {}, releaseDelete: () => {}, advance: (_id: string, _s: Record<string, unknown>) => {} };
   state.advance = (id, patch) => Object.assign(machines.find(m => m.id === id)!, patch);
   let n = 0;
   await page.addInitScript(t => {
@@ -51,12 +51,6 @@ async function mock(page: Page, opts: Opts = {}) {
   }, opts.theme ?? "dark");
   await page.route("**/api/**", async route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname, method = req.method();
-    if (path === "/api/managed-machines/settings") {
-      state.calls.push(`${method} ${path}${req.postData() ? ` ${req.postData()}` : ""}`);
-      if (state.settings === "404") return route.fulfill({ status: 404, body: "" });
-      if (method === "PUT") state.settings = JSON.parse(req.postData()!).antigravity_on_managed;
-      return route.fulfill({ json: { antigravity_on_managed: state.settings } });
-    }
     if (path === "/api/managed-machines/snapshots") return route.fulfill({ json: { snapshots } });
     if (path === "/api/managed-machines/providers" && method === "GET") {
       if (!providers) return route.fulfill({ status: 404, body: "" });
@@ -243,20 +237,16 @@ for (const theme of ["dark", "light"] as const) test.describe(theme, () => {
     await page.screenshot({ path: `${shots}/machine-picker-${theme}.png` });
   });
 
-  test("Antigravity card covers managed machines with a toggle", async ({ page }) => {
-    const api = await mock(page, { theme });
+  test("Antigravity card shows available machines", async ({ page }) => {
+    await mock(page, { theme });
     await page.goto("/");
     await page.getByRole("button", { name: "Inference", exact: true }).click();
     await page.getByRole("button", { name: /Google Antigravity/ }).click();
     const native = page.getByRole("region", { name: "Antigravity execution", exact: true });
-    await expect(native.getByRole("status")).toHaveAttribute("title", new RegExp("^" + "Available on Core, spark + managed machines".replace(/[+]/g, "\\+") + "\\."));
+    await expect(native.getByRole("status")).toHaveAttribute("title", "Available on Core, spark.");
     const toggle = native.getByRole("switch", { name: "Antigravity on managed machines" });
-    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await expect(toggle).toHaveCount(0);
     await page.screenshot({ path: `${shots}/antigravity-card-${theme}.png`, fullPage: true });
-    await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-checked", "false");
-    expect(api.calls).toContain('PUT /api/managed-machines/settings {"antigravity_on_managed":false}');
-    await expect(native.getByRole("status")).toHaveAttribute("title", new RegExp("^" + "Available on Core, spark".replace(/[+]/g, "\\+") + "\\."));
   });
 });
 
@@ -324,15 +314,15 @@ test("new machine sheet survives outside clicks; Escape closes it", async ({ pag
   await expect(dialog).toHaveCount(0);
 });
 
-test("older backends: no names, no settings, no managed endpoint", async ({ page }) => {
-  await mock(page, { managed: "404", settings: "404" });
+test("older backends: no names or managed endpoint", async ({ page }) => {
+  await mock(page, { managed: "404" });
   await openMachines(page);
   await expect(page.getByRole("button", { name: /spark online/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Managed (boat.dev)" })).toHaveCount(0);
   await page.getByRole("button", { name: "Inference", exact: true }).click();
   await page.getByRole("button", { name: /Google Antigravity/ }).click();
   const native = page.getByRole("region", { name: "Antigravity execution", exact: true });
-  await expect(native.getByRole("status")).toHaveAttribute("title", new RegExp("^" + "Available on Core, spark".replace(/[+]/g, "\\+") + "\\."));
+  await expect(native.getByRole("status")).toHaveAttribute("title", "Available on Core, spark.");
   await expect(native.getByRole("switch")).toHaveCount(0);
 });
 

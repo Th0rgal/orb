@@ -465,8 +465,7 @@ Creation paths:
     the parent's machine, so waiting parents never starve their own host slots.
   - When `remote_node_id` was omitted and Boat provisioning is disabled or the
     child's effective backend fails `managed_backend_auth_precheck` (`grok` has
-    no login on `orb-node-base`; `vibe` lacks `vibe-acp` on `orb-node-base`;
-    `antigravity` requires `antigravity_on_managed` + an allowed owner), Core
+    no login on `orb-node-base`; `vibe` lacks `vibe-acp` on `orb-node-base`), Core
     falls back cleanly to `"auto"` (fleet-wide least-loaded static scheduler),
     never pinning to the parent's node.
   - Explicit `remote_node_id = "auto-managed[:provider[:size]]"` keeps

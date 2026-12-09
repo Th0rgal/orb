@@ -91,7 +91,7 @@ for (const theme of ["light", "dark"]) test(`account VPN retry and Direct select
   await expect(routes).toHaveCount(0);
   expect(changes).toHaveLength(0);
   await select.click();
-  const netherlands = routes.getByRole("option", { name: "AirVPN · NL" });
+  const netherlands = routes.getByRole("option", { name: "NL" });
   expect(await netherlands.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   for (const button of ["right", "middle"] as const) {
     await netherlands.click({ button });
@@ -106,9 +106,15 @@ for (const theme of ["light", "dark"]) test(`account VPN retry and Direct select
   await netherlands.click();
   await expect(page.getByText("All five AirVPN sessions are in use.")).toBeVisible();
   await page.getByRole("button", { name: "Retry verification" }).click();
-  const verified = page.getByText("Verified exit · west · 192.0.2.35");
+  const verified = page.getByText("192.0.2.35");
   await expect(page.getByText("Waiting for exit verification.")).toBeVisible();
   await expect(verified).toBeVisible({ timeout: 10000 });
+  await expect(select.locator("option:checked")).toHaveText("NL · west");
+  const ipv6 = page.getByText("2001:db8:abcd:abcd:abcd:abcd:abcd:1234", { exact: true });
+  const firstIP = (await verified.boundingBox())!;
+  expect((await ipv6.boundingBox())!.y).toBeGreaterThanOrEqual(firstIP.y + firstIP.height);
+  const title = page.getByText("Account connection", { exact: true });
+  expect(await title.evaluate(el => el.getClientRects().length)).toBe(1);
   const countryBox = (await select.boundingBox())!;
   const statusBox = (await verified.boundingBox())!;
   expect(Math.max(statusBox.x - countryBox.x - countryBox.width,

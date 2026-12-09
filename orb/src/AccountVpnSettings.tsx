@@ -1,6 +1,7 @@
 import { Show, Suspense, createEffect, createResource, createSignal, onCleanup } from "solid-js";
 import { api, connectionVersion } from "./api";
 import { pollWhileVisible } from "./poll";
+import { AccountVpnStatus } from "./AccountVpnStatus";
 import { AccountSettingReadError } from "./AccountSettingReadError";
 import { accountVpnRoute, accountVpnView, accountVpnWrite } from "./accountVpn";
 import { Select } from "./Select";
@@ -70,7 +71,7 @@ export function AccountVpnSettings(p: { account: string; nativeAccount?: boolean
     }
   };
   const activeReadError = () => readError() ?? route.error;
-  return <SettingsRow title="Account connection" desc="Route this account through AirVPN or connect directly.">
+  return <SettingsRow title={<span class="p-vpn-title">Account connection</span>}>
     <Suspense fallback={<span class="p-ctrl-skel" aria-hidden="true" />}>
       <Show when={!activeReadError()} fallback={<AccountSettingReadError error={activeReadError()} path={uri(p.account)}
         updateMessage="Update Core to configure account VPNs." retryLabel="Retry connection settings" retry={retryRead} />}>
@@ -83,7 +84,7 @@ export function AccountVpnSettings(p: { account: string; nativeAccount?: boolean
                 void save(selected);
               }}>
               <option value="">Direct</option>
-              {v().countries.map(c => <option value={c}>AirVPN · {c}</option>)}
+              {v().countries.map(c => <option value={c}>{c === v().selected ? v().selectedLabel : c}</option>)}
             </Select>
             <Show when={v().confirmDirect}>
               <button class="s-btn" disabled={busy()} onClick={() => void save("")}>Confirm Direct route</button>
@@ -95,9 +96,7 @@ export function AccountVpnSettings(p: { account: string; nativeAccount?: boolean
             </Show>
           </div>
           <Show when={v().notice}><span class="s-row-desc">{v().notice}</span></Show>
-          <Show when={v().status}>
-            <span classList={{ "s-row-desc": r().status === "verified" }} role="status">{v().status}</span>
-          </Show>
+          <AccountVpnStatus view={v()} />
         </div>; }}</Show>
       </Show>
     </Suspense>
