@@ -962,24 +962,6 @@ function ReAuthDialog(p: { provider: AIProvider; onClose: () => void; onDone: ()
   );
 }
 
-/** ISO timestamp, epoch-seconds string, or relative ("2s") → readable label. */
-function fmtReset(v: string): string {
-  if (/^\d+$/.test(v)) return fmtResetEpoch(v.length > 12 ? Number(v) / 1000 : Number(v));
-  const t = Date.parse(v);
-  if (Number.isNaN(t)) return v;
-  return fmtResetEpoch(t / 1000);
-}
-
-function fmtResetEpoch(sec: number): string {
-  const delta = sec * 1000 - Date.now();
-  if (delta <= 0) return "now";
-  const mins = Math.round(delta / 60000);
-  if (mins < 60) return `in ${mins}m`;
-  const hours = Math.round(mins / 60);
-  if (hours < 48) return `in ${hours}h`;
-  return `in ${Math.round(hours / 24)}d`;
-}
-
 const DetailBar = ProviderUsageMeter;
 const Chip = ProviderUsageChip;
 
@@ -1014,8 +996,8 @@ function UsageDetail(p: { usage: ProviderUsage; disabled?: boolean; headerEmail?
 
       <Show when={type() === "anthropic" && (u().unified_5h_utilization != null || u().unified_7d_utilization != null)}>
         <div class="provider-usage-row">
-          <Show when={u().unified_5h_utilization != null}><Chip label="5h" usedPct={(u().unified_5h_utilization ?? 0) * 100} reset={u().unified_5h_reset ? `reset ${fmtReset(u().unified_5h_reset!)}` : undefined} /></Show>
-          <Show when={u().unified_7d_utilization != null}><Chip label="Weekly" usedPct={(u().unified_7d_utilization ?? 0) * 100} reset={u().unified_7d_reset ? `reset ${fmtReset(u().unified_7d_reset!)}` : undefined} /></Show>
+          <Show when={u().unified_5h_utilization != null}><Chip label="5h" usedPct={(u().unified_5h_utilization ?? 0) * 100} reset={u().unified_5h_reset} /></Show>
+          <Show when={u().unified_7d_utilization != null}><Chip label="Weekly" usedPct={(u().unified_7d_utilization ?? 0) * 100} reset={u().unified_7d_reset} /></Show>
         </div>
       </Show>
 
@@ -1024,25 +1006,25 @@ function UsageDetail(p: { usage: ProviderUsage; disabled?: boolean; headerEmail?
           <div class="p-detail-meta"><span>plan: {u().codex_plan_type}</span></div>
         </Show>
         <div class="provider-usage-row">
-          <Chip label={codexWindowLabel(u().codex_primary_window_minutes, "Primary window", undefined, u().codex_primary_window_label)} usedPct={u().codex_primary_used_percent ?? 0} reset={u().codex_primary_reset_at ? `reset ${fmtResetEpoch(u().codex_primary_reset_at!)}` : undefined} />
+          <Chip label={codexWindowLabel(u().codex_primary_window_minutes, "Primary window", undefined, u().codex_primary_window_label)} usedPct={u().codex_primary_used_percent ?? 0} reset={u().codex_primary_reset_at} />
           <Show when={u().codex_secondary_used_percent != null && u().codex_secondary_window_minutes !== 0}>
-            <Chip label={codexWindowLabel(u().codex_secondary_window_minutes, "Secondary window", u().codex_primary_window_minutes, u().codex_secondary_window_label)} usedPct={u().codex_secondary_used_percent ?? 0} reset={u().codex_secondary_reset_at ? `reset ${fmtResetEpoch(u().codex_secondary_reset_at!)}` : undefined} />
+            <Chip label={codexWindowLabel(u().codex_secondary_window_minutes, "Secondary window", u().codex_primary_window_minutes, u().codex_secondary_window_label)} usedPct={u().codex_secondary_used_percent ?? 0} reset={u().codex_secondary_reset_at} />
           </Show>
         </div>
       </Show>
       <Show when={type() === "openai" && u().requests_limit != null}>
-        <DetailBar label="Requests" usedPct={100 - ((u().requests_remaining ?? 0) / (u().requests_limit ?? 1)) * 100} reset={u().requests_reset ? `reset ${fmtReset(u().requests_reset!)}` : undefined} />
+        <DetailBar label="Requests" usedPct={100 - ((u().requests_remaining ?? 0) / (u().requests_limit ?? 1)) * 100} reset={u().requests_reset} />
       </Show>
 
       <Show when={type() === "kimi"}>
         <div class="provider-usage-row"><For each={kimiWindows(u())}>{window =>
-          <Chip label={window.label} usedPct={window.used_percent ?? 0} reset={window.reset_at ? `reset ${fmtResetEpoch(window.reset_at)}` : undefined} />
+          <Chip label={window.label} usedPct={window.used_percent ?? 0} reset={window.reset_at} />
         }</For></div>
       </Show>
 
       <Show when={type() === "xai"}>
         <Show when={u().xai_credit_used_percent != null}>
-          <DetailBar label={u().xai_credit_label || "Credits"} usedPct={u().xai_credit_used_percent ?? 0} reset={u().xai_credit_reset ? `reset ${fmtResetEpoch(u().xai_credit_reset!)}` : undefined} />
+          <DetailBar label={u().xai_credit_label || "Credits"} usedPct={u().xai_credit_used_percent ?? 0} reset={u().xai_credit_reset} />
         </Show>
         <Show when={Number.isFinite(u().xai_prepaid_usd) && u().xai_prepaid_usd! > 0}><div class="p-detail-meta"><span>Prepaid balance: ${u().xai_prepaid_usd?.toFixed(2)}</span></div></Show>
         <Show when={Number.isFinite(u().xai_on_demand_cap) && u().xai_on_demand_cap! > 0}
@@ -1059,8 +1041,8 @@ function UsageDetail(p: { usage: ProviderUsage; disabled?: boolean; headerEmail?
           {(m) => (
             <div class="p-model">
               <div class="p-model-name">{m.model}</div>
-              <DetailBar label="5h" usedPct={100 - m.interval_remaining_percent} reset={m.interval_reset > 0 ? `reset ${fmtResetEpoch(m.interval_reset)}` : undefined} />
-              <DetailBar label="Weekly" usedPct={100 - m.weekly_remaining_percent} reset={m.weekly_reset > 0 ? `reset ${fmtResetEpoch(m.weekly_reset)}` : undefined} />
+              <DetailBar label="5h" usedPct={100 - m.interval_remaining_percent} reset={m.interval_reset} />
+              <DetailBar label="Weekly" usedPct={100 - m.weekly_remaining_percent} reset={m.weekly_reset} />
             </div>
           )}
         </For>
@@ -1074,7 +1056,7 @@ function UsageDetail(p: { usage: ProviderUsage; disabled?: boolean; headerEmail?
         <For each={windowGroups(codingPlanWindows(u()))}>{g =>
           <div class="provider-usage-row" classList={{ "provider-usage-group": !!g.name }}>
             <Show when={g.name}><span class="provider-usage-group-title">{g.name}</span></Show>
-            <For each={g.windows}>{w => <Chip label={w.label} usedPct={w.used * 100} reset={w.reset ? `reset ${fmtResetEpoch(w.reset)}` : undefined} />}</For>
+            <For each={g.windows}>{w => <Chip label={w.label} usedPct={w.used * 100} reset={w.reset} />}</For>
             <Show when={type() === "antigravity" && g.name === "Gemini"}>
               <For each={["5h", "Weekly"].filter(label => !g.windows.some(w => w.label === label || w.label.startsWith(`${label} (`)))}>{label =>
                 <span class="provider-usage-chip provider-usage-unavailable" title="This quota window is not included in the current Core usage response. It is not necessarily unused or unlimited.">
@@ -1084,7 +1066,7 @@ function UsageDetail(p: { usage: ProviderUsage; disabled?: boolean; headerEmail?
             </Show>
           </div>}</For>
         <Show when={u().zai_mcp_percentage != null}>
-          <DetailBar label="MCP" usedPct={u().zai_mcp_percentage ?? 0} reset={u().zai_mcp_reset ? `reset ${fmtResetEpoch(u().zai_mcp_reset!)}` : undefined} />
+          <DetailBar label="MCP" usedPct={u().zai_mcp_percentage ?? 0} reset={u().zai_mcp_reset} />
         </Show>
       </Show>
 
@@ -1176,8 +1158,11 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
     : stLabel();
   const canReconnect = () => !!p.onReconnect && reconnectable(a);
   const mistralSubscription = () => isAdminUser() && a.provider_type === "mistral" && a.uses_oauth;
-  // Core sends an informational message ("Connected via OAuth") for healthy accounts; only a problem is worth showing.
-  const problem = () => status() === "connected" || status() === "disabled" || status() === "disabled_by_provider" ? undefined : (a.status.reason || a.status.message);
+  const problem = () => {
+    const source = a.status.type;
+    if (source !== status() || ["connected", "ready", "disabled", "disabled_by_provider"].includes(source)) return undefined;
+    return a.status.reason || a.status.message;
+  };
   const isKeyRow = () => !(a.provider_type === "mistral" && a.uses_oauth) && ((a.has_api_key === true && a.has_oauth === false) || !a.uses_oauth);
   const editLabel = () => manages() && isKeyRow() ? "Edit API key" : "Edit settings";
   const [localOpen, setLocalOpen] = createSignal(false);

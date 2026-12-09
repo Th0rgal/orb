@@ -8423,11 +8423,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           | some e =>
             if e.createdByUserId.isEmpty || e.createdByUserId != caller.userId then
               return .ok (mkJson 403 "{\"error\":\"not_account_owner\"}")
-        -- Disable any matched CLIProxyAPI sidecar login before deleting the Core row so a
-        -- removed OAuth provider cannot respawn as an active (`enabled: true`) synthetic row.
-        if isAdm || existing?.isSome then
-          if let some (code, ctype, body) ← syncSidecarAuthFileDisabledForProvider st.store st.cfg.workingDir pid true then
-            return .ok { status := code, contentType := ctype, corsOrigin? := reqOrigin?, body := body }
+        if let some (code, ctype, body) ← deleteSidecarAuthFileForProvider st.store st.cfg.workingDir pid then
+          return .ok { status := code, contentType := ctype, corsOrigin? := reqOrigin?, body := body }
         match ← deleteAIProvider st.store pid with
         | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
         | .ok () =>

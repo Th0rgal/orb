@@ -12,7 +12,7 @@ class OrbQuotaExhaustedTest {
         val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/quota-exhausted.json")["cases"])
         check(cases.isNotEmpty())
         for (c in cases) {
-            val windows = OrbJSON.dictList(c["windows"]).map { (it["label"] as String) to (it["used"] as Number).toDouble() }
+            val windows = OrbJSON.dictList(c["windows"]).map { OrbQuotaWindow(it["label"] as String, (it["used"] as Number).toDouble()) }
             @Suppress("UNCHECKED_CAST")
             val expected = (c["expected"] as? Map<String, Any?>)?.let { e ->
                 OrbQuotaStatus(OrbQuotaLevel.values().first { it.wire == e["level"] }, e["label"] as String, e["accountWide"] as Boolean)
@@ -34,7 +34,26 @@ class OrbQuotaExhaustedTest {
     @Test
     fun antigravityResetWithoutFigureIsSpent() {
         val detail: OrbDict = mapOf("antigravity_windows" to listOf(mapOf("label" to "Gemini · 5h", "reset_at" to 2_000_000_000.0)))
-        assertEquals(listOf("Gemini · 5h" to 1.0), providerQuotaWindows(detail))
+        assertEquals(listOf(OrbQuotaWindow("Gemini · 5h", 1.0, QuotaReset.At(2_000_000_000_000L))), providerQuotaWindows(detail))
+    }
+
+    @Test
+    fun eachQuotaWindowHasItsOwnReset() {
+        val detail: OrbDict = mapOf(
+            "unified_5h_utilization" to 0.6,
+            "unified_5h_reset" to "2033-05-18T03:33:20Z",
+            "unified_7d_utilization" to 0.85,
+            "unified_7d_reset" to "2h 5m",
+            "xai_credit_used_percent" to 3,
+            "xai_credit_reset" to "invalid",
+            "anthropic_model_windows" to listOf(mapOf("label" to "Fable · Weekly", "used_percent" to 22, "reset_at" to 2_000_003_600))
+        )
+        assertEquals(listOf(
+            OrbQuotaWindow("5h", 0.6, QuotaReset.At(2_000_000_000_000L)),
+            OrbQuotaWindow("Weekly", 0.85, QuotaReset.In("2h 5m")),
+            OrbQuotaWindow("Credits", 0.03),
+            OrbQuotaWindow("Fable · Weekly", 0.22, QuotaReset.At(2_000_003_600_000L))
+        ), providerQuotaWindows(detail))
     }
 
     @Test
@@ -45,7 +64,7 @@ class OrbQuotaExhaustedTest {
             "codex_secondary_used_percent" to 50.0,
             "codex_secondary_window_minutes" to 10080.0
         )
-        assertEquals(listOf("5h" to 0.25, "Weekly" to 0.50), providerQuotaWindows(standard))
+        assertEquals(listOf(OrbQuotaWindow("5h", 0.25), OrbQuotaWindow("Weekly", 0.50)), providerQuotaWindows(standard))
 
         val promax: OrbDict = mapOf(
             "codex_plan_type" to "promax",
@@ -54,7 +73,7 @@ class OrbQuotaExhaustedTest {
             "codex_secondary_used_percent" to 68.0,
             "codex_secondary_window_minutes" to 10080.0
         )
-        assertEquals(listOf("Weekly" to 0.12, "Weekly (secondary)" to 0.68), providerQuotaWindows(promax))
+        assertEquals(listOf(OrbQuotaWindow("Weekly", 0.12), OrbQuotaWindow("Weekly (secondary)", 0.68)), providerQuotaWindows(promax))
 
         val named: OrbDict = mapOf(
             "codex_plan_type" to "promax",
@@ -65,7 +84,7 @@ class OrbQuotaExhaustedTest {
             "codex_secondary_window_minutes" to 10080.0,
             "codex_secondary_window_label" to "Codex"
         )
-        assertEquals(listOf("General" to 0.12, "Codex" to 0.68), providerQuotaWindows(named))
+        assertEquals(listOf(OrbQuotaWindow("General", 0.12), OrbQuotaWindow("Codex", 0.68)), providerQuotaWindows(named))
     }
 
     @Test
