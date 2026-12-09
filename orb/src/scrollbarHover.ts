@@ -9,6 +9,17 @@ export function trackScrollbarHover() {
   let pointer: {x: number; y: number} | null = null;
   let scrollUntil = 0;
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
+  // Keep the bottom visible when a page's viewport changes, even after its
+  // overlay thumb fades. Reading elsewhere leaves native scrolling in charge.
+  let page: HTMLElement | null = null;
+  let pageAtBottom = false;
+  const atBottom = (el: HTMLElement) => el.scrollHeight - el.clientHeight - el.scrollTop <= 2;
+  const pageResize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+    if (!page?.isConnected) { pageResize?.disconnect(); page = null; return; }
+    if (pageAtBottom && !drag) page.scrollTop = page.scrollHeight;
+    pageAtBottom = atBottom(page);
+    if (current === page) draw();
+  });
   const selector = '.scroll, .btw-thread, .page, .s-body, .file-view > .md';
   const canScrollY = (el: HTMLElement) => {
     if (!el.isConnected || el.clientHeight <= 0 || el.scrollHeight <= el.clientHeight + 1) return false;
@@ -19,7 +30,7 @@ export function trackScrollbarHover() {
     const r = el.getBoundingClientRect();
     return !!pointer && pointer.x >= r.right - 48 && pointer.x <= r.right && pointer.y >= r.top && pointer.y <= r.bottom;
   };
-  let drag: {pointer: number; y: number; top: number; ratio: number; grab: number} | null = null;
+  let drag: {pointer: number; y: number; top: number; ratio: number; track: number; trackTop: number; width: number; grabFraction: number} | null = null;
   const clear = () => { if (drag) return; current = null; thumb.hidden = true; thumb.classList.remove('hovered'); };
   const geometry = () => {
     if (!current || !canScrollY(current)) return null;
@@ -65,9 +76,19 @@ export function trackScrollbarHover() {
     if (drag && current) {
       if (event.pointerId !== drag.pointer) return;
       const g = geometry();
-      const base = drag.top + (event.clientY - drag.y) * drag.ratio;
       if (g && g.travel > 0) {
-        const grab = Math.min(drag.grab, g.height);
+        const grab = drag.grabFraction * g.height;
+        // A window resize changes the physical track. Re-anchor the grip to
+        // the new track. Content-only virtualization retains drag sensitivity.
+        if (drag.track !== g.track || drag.trackTop !== g.rect.top || drag.width !== g.rect.width) {
+          drag.track = g.track;
+          drag.trackTop = g.rect.top;
+          drag.width = g.rect.width;
+          drag.y = g.rect.top + 4 + grab;
+          drag.top = 0;
+          drag.ratio = g.range / g.travel;
+        }
+        const base = drag.top + (event.clientY - drag.y) * drag.ratio;
         const minY = g.rect.top + 4 + grab;
         const maxY = g.bottom - 4 - (g.height - grab);
         if (event.clientY <= minY) {
@@ -76,9 +97,12 @@ export function trackScrollbarHover() {
           const target = current;
           target.scrollTop = target.scrollHeight - target.clientHeight;
           if (typeof requestAnimationFrame === 'function') {
+            const activeDrag = drag;
             requestAnimationFrame(() => {
-              if (target.isConnected && pointer && pointer.y >= maxY) {
-                target.scrollTop = target.scrollHeight - target.clientHeight;
+              if (current !== target || drag !== activeDrag || !pointer) return;
+              const latest = geometry();
+              if (latest && pointer.y >= latest.bottom - 4 - latest.height * (1 - activeDrag.grabFraction)) {
+                target.scrollTop = latest.range;
               }
             });
           }
@@ -88,8 +112,6 @@ export function trackScrollbarHover() {
         } else {
           current.scrollTop = base;
         }
-      } else {
-        current.scrollTop = base;
       }
       draw(); return;
     }
@@ -113,7 +135,7 @@ export function trackScrollbarHover() {
     const grab = Math.max(0, Math.min(g.height, event.clientY - thumbTop));
     // Virtualized turns can change scrollHeight while dragging. Recomputing
     // this ratio would amplify the entire pointer delta on every resize.
-    drag = {pointer: event.pointerId, y: event.clientY, top: current.scrollTop, ratio: g.range / g.travel, grab};
+    drag = {pointer: event.pointerId, y: event.clientY, top: current.scrollTop, ratio: g.range / g.travel, track: g.track, trackTop: g.rect.top, width: g.rect.width, grabFraction: grab / g.height};
     thumb.setPointerCapture(event.pointerId);
     thumb.classList.add('dragging');
   };
@@ -136,6 +158,14 @@ export function trackScrollbarHover() {
   const scrolling = (event: Event) => {
     const target = event.target;
     if (!(target instanceof HTMLElement) || !target.matches(selector)) return;
+    if (target.matches('.page')) {
+      if (page !== target) {
+        pageResize?.disconnect();
+        page = target;
+        pageResize?.observe(page);
+      }
+      pageAtBottom = atBottom(target);
+    }
     if (!drag) current = target;
     scrollUntil = Date.now() + 900;
     clearTimeout(hideTimer);
@@ -159,6 +189,7 @@ export function trackScrollbarHover() {
     document.removeEventListener('click', settle, true);
     document.removeEventListener('keyup', settle, true);
     clearTimeout(hideTimer);
+    pageResize?.disconnect();
     thumb.remove();
     document.removeEventListener('pointermove', move, true);
     document.removeEventListener('pointerup', up, true);
