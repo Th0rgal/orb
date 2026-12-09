@@ -147,41 +147,34 @@ class RunPlan(unittest.TestCase):
         for name in cooling:  # Core addresses a custom provider by the alphanumeric slug of its name
             self.assertTrue(name.isalnum() and name.islower(), name)
 
-    def test_antigravity_failed_turn_fails_refusal_or_reply_passes(self):
-        # 1 Dec run 20261201T104405Z-5f59d8: "status=failed Antigravity turn failed" passed.
-        def run(create_result, outcome):
-            res = canary.Result()
-            with patch.object(canary, "HARNESSES", ["antigravity"]), \
-                    patch.object(canary, "EXPECT", {"antigravity": "clean"}), \
-                    patch.object(canary, "create", lambda *a, **k: create_result), \
-                    patch.object(canary, "wait_first_turn", lambda *a, **k: outcome):
-                canary.launch_matrix(res, [], [("remote", "uruk")])
-            return res
-        failed = run((201, {"id": "m-1"}, {}), ("error", "status=failed Antigravity turn failed"))
-        self.assertEqual(failed.failed, 1, failed.lines)
-        replied = run((201, {"id": "m-1"}, {}), ("turn", "Hello"))
-        self.assertEqual(replied.failed, 0, replied.lines)
-        refused = run((502, {"error": "antigravity_vpn_exit_unavailable"}, {}), ("timeout", ""))
-        self.assertEqual(refused.failed, 0, refused.lines)
-        uncoded = run((502, "Bad Gateway", {}), ("timeout", ""))
-        self.assertEqual(uncoded.failed, 1, uncoded.lines)
+    def test_impact_accumulates_and_unknown_paths_escalate(self):
+        for paths in ([], ["orb/src/view.ts", "docs/api.md"]):
+            self.assertEqual(canary.impact(paths), (["codex"], False))
+        self.assertEqual(canary.impact(["pi/orb-extension/index.ts"]), (["codex", "pi"], False))
+        self.assertEqual(canary.impact(["lean/OrbCore/OrbCore/antigravity_workspace_turn.py"]),
+                         (["codex", "antigravity"], False))
+        self.assertEqual(canary.impact(["deploy/new", "orb/src/view.ts"], True),
+                         (list(canary.DETERMINISTIC) + ["antigravity"], True))
+        self.assertEqual(canary.promotion_plan("missing", "unknown"),
+                         (list(canary.DETERMINISTIC) + ["antigravity"], True))
 
-    def test_antigravity_skipped_only_when_every_dev_account_is_unusable(self):
-        acct = lambda state, **kw: {"provider_id": "antigravity", "account_state": state, **kw}
-        banned = [acct("degraded", disabled_by_provider=True), acct("healthy", cooldown_secs_remaining=86000),
-                  acct("quota_exhausted"), {"provider_id": "kimi", "account_state": "healthy"}]
-        why = canary.antigravity_unusable(banned)
-        self.assertIn("no usable Antigravity account on dev", why)
-        self.assertIn("1 disabled_by_provider", why)
-        # One account that may serve a turn (degraded can recover): the cell runs and must reply.
-        self.assertIsNone(canary.antigravity_unusable(banned + [acct("degraded")]))
-        self.assertEqual(canary.antigravity_unusable([]), "dev has no Antigravity account")
-        res = canary.Result()
-        with patch.object(canary, "HARNESSES", ["antigravity"]), \
-                patch.object(canary, "create", lambda *a, **k: self.fail("a skipped cell must not launch")):
-            canary.launch_matrix(res, [], [("remote", "uruk")], {"antigravity": why})
-        self.assertEqual(res.failed, 0)
-        self.assertTrue(res.lines[0].startswith("SKIP antigravity@remote: no usable Antigravity account"), res.lines)
+    def test_live_quota_is_unverified_and_other_failures_block(self):
+        def run(outcome, retry=(201, {"id": "m"}, {}), harness="antigravity"):
+            res = canary.Result()
+            with patch.object(canary, "create", side_effect=[(201, {"id": "m"}, {}), retry]), \
+                    patch.object(canary, "wait_first_turn", return_value=outcome):
+                canary.launch_matrix(res, [], [("remote", "uruk")], [harness])
+            return res
+        quota = ("error", "status=failed Antigravity account quota reached (429 RESOURCE_EXHAUSTED, resets in 94h8m59s).")
+        result = run(quota)
+        self.assertEqual(result.failed, 0)
+        self.assertIn("unverified:", result.lines[0])
+        self.assertEqual(run(quota, harness="codex").failed, 1)
+        self.assertEqual(run(("error", "status=failed 429")).failed, 1)
+        self.assertEqual(run(("error", "status=failed invalid credentials")).failed, 1)
+        self.assertEqual(run(("turn", "OK")).failed, 0)
+        for retry in [(502, {}, {}), (200, {}, {}), (201, {"id": "other"}, {})]:
+            self.assertEqual(run(("turn", "OK"), retry).failed, 1)
 
     def test_antigravity_turn_counts_any_reply(self):
         reply = [{"event_type": "assistant_message", "content": "Ready whenever you are!"}]

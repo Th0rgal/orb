@@ -2,7 +2,7 @@
 """orb-deploy-canary: launch real missions on dev Core before prod is promoted.
 
 `orb-deploy` runs this after dev is healthy on the new build and promotes prod
-only when it exits 0. Every model call goes to Core's own fault-injection
+only when it exits 0. Deterministic model calls go to Core's own fault-injection
 upstream (`/__fault/v1`, `docs/specs/fault-upstream.md`), so the canary costs
 nothing and can make providers fail on purpose. Spec: docs/operations/deploy-canaries.md.
 
@@ -19,7 +19,7 @@ Checks, in order:
 Canary missions are deleted when everything passed and kept for debugging otherwise.
 
 Usage:
-  orb-deploy-canary [--sha SHA] [--no-restart] [--keep] [--report] [--plan]
+  orb-deploy-canary [--sha SHA --deployed SHA | --nightly] [--no-restart] [--keep] [--report] [--plan]
   orb-deploy-canary --api METHOD PATH [JSON]    one admin call to dev Core (what `devapi` runs)
 Environment:
   ORB_CANARY_PORT            dev Core port (default 3002)
@@ -59,13 +59,42 @@ REPLY_TEXT = "Orb fault upstream: ok."
 RUN = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:6]
 TITLE = f"[canary {RUN}]"
 
-# What each harness is expected to do per placement. "turn": a real first turn on the
-# fault provider. "clean": Antigravity runs on its own Google login, never on the fault
-# provider, so the canary only requires a clean outcome (a turn, or a refusal with a code
-# and no mission left behind).
-EXPECT = {h: "clean" if h == "antigravity" else "turn" for h in HARNESSES}
-# Client/locald placement needs a desktop's orb-locald; it is not scriptable from the
-# Core host and is reported as not covered.
+DETERMINISTIC = ("codex", "claudecode", "opencode", "pi")
+PI_PATHS = {"lean/OrbNode/OrbNode/PiRpc.lean", "lean/Orb/PiHarness.lean", "lean/Orb/PiHarnessSpec.lean"}
+AG_PATHS = {"lean/OrbCore/OrbCore/antigravity_workspace_turn.py", "lean/OrbBin/OrbBin/antigravity_native_launch.py",
+            "lean/OrbCore/OrbCore/antigravity_goal_settings.json"}
+CLIENT_DIRS = ("orb/", "android_dashboard/", "macos_shell/", "lean/OrbDesktop/", "docs/", "docs-site/")
+
+
+def impact(paths, ag_changed=False):
+    """Always exercise the same deterministic smoke launch on both placements."""
+    full = False
+    harnesses = {"codex"}
+    for path in paths:
+        if path.startswith(CLIENT_DIRS):
+            continue
+        if path in PI_PATHS or path.startswith("pi/"):
+            harnesses.add("pi")
+        elif path in AG_PATHS:
+            ag_changed = True
+        else:
+            full = True
+    selected = [h for h in DETERMINISTIC if full or h in harnesses]
+    return selected + (["antigravity"] if ag_changed else []), full
+
+
+def promotion_plan(base, sha):
+    # Both sides of a rename matter. Never narrow coverage using an unknown production revision.
+    if all(re.fullmatch(r"[a-f0-9]{40}", rev or "") for rev in (base, sha)):
+        args = ["git", "diff", "--no-renames", base, sha]
+        try:
+            paths = subprocess.check_output(args + ["--name-only", "-z", "--"]).split(b"\0")
+            ag = subprocess.check_output(args + ["--name-only", "-i", "-G", "antigravity|agy", "--",
+                                                 "lean/OrbCore", "lean/OrbBin", "lean/OrbNode", "catalog", "scripts/ops"])
+            return impact([os.fsdecode(p) for p in paths if p], bool(ag))
+        except subprocess.CalledProcessError:
+            pass
+    return list(DETERMINISTIC) + ["antigravity"], True
 
 
 def remote_node(nodes, release_sha=""):
@@ -293,70 +322,33 @@ def wait_first_turn(mid, timeout, any_reply=False):
     return "timeout", f"status={last}"
 
 
-# Account states that cannot serve a turn now (Core parks banned, unverified and exhausted
-# accounts; #2389). "degraded" is not here: it may recover on the next turn.
-UNUSABLE_ACCOUNT_STATES = {"disabled_by_provider", "disabled", "cooldown", "cooling_down", "quota_exhausted",
-                           "exhausted", "auth_failed", "rate_limited", "needs_verification"}
-
-
-def antigravity_unusable(accounts):
-    """Why dev cannot run an Antigravity turn at all, or None when an account may serve one.
-
-    Antigravity runs on dev's own Google accounts, never the fault upstream. When every one is
-    banned or parked, a failed turn says nothing about Orb, so the cell is skipped with the
-    reason instead of failing on every deploy (1 Dec 2026: dev's accounts were ToS-banned).
-    `accounts` is /api/model-routing/health."""
-    ag = [a for a in accounts if isinstance(a, dict) and a.get("provider_id") == "antigravity"]
-    if not ag:
-        return "dev has no Antigravity account"
-    def unusable(a):
-        cooling = max(a.get("cooldown_secs_remaining") or 0, a.get("cooldown_remaining_secs") or 0)
-        return bool(a.get("disabled_by_provider") or a.get("disabled") or cooling > 0 or
-                    a.get("account_state") in UNUSABLE_ACCOUNT_STATES)
-    if not all(unusable(a) for a in ag):
-        return None
-    states = {}
-    for a in ag:
-        st = "disabled_by_provider" if a.get("disabled_by_provider") else (a.get("account_state") or "unknown")
-        states[st] = states.get(st, 0) + 1
-    return "no usable Antigravity account on dev (" + ", ".join(f"{n} {st}" for st, n in sorted(states.items())) + ")"
-
-
-def launch_matrix(res, created, placements, skip=None):
+def launch_matrix(res, created, placements, harnesses):
     model = f"{PROVIDER}/fault-ok"
-    skip = skip or {}
     for placement, node in placements:
-        for harness in HARNESSES:
+        for harness in harnesses:
             name = f"{harness}@{placement}"
-            if skip.get(harness):
-                res.skip(name, skip[harness])
-                continue
             key = f"canary-{RUN}-{name}"
             status, body, _ = create(harness, None if harness == "antigravity" else model, node,
                                      "Reply with one short sentence.", key)
             mid = body.get("id") if isinstance(body, dict) else None
-            if EXPECT[harness] == "clean" and not mid:
-                code = body.get("error") if isinstance(body, dict) else None
-                if status >= 400 and code:
-                    res.ok(name, f"refused cleanly {status} {code}")
-                else:
-                    res.fail(name, f"refused without a code: {status} {str(body)[:200]}")
-                continue
             if not mid:
                 res.fail(name, f"create returned {status}: {str(body)[:200]}")
                 continue
             created.append(mid)
             # A retried create with the same key must coalesce, never make a second mission.
-            s2, b2, h2 = create(harness, None if harness == "antigravity" else model, node,
+            s2, b2, _ = create(harness, None if harness == "antigravity" else model, node,
                                 "Reply with one short sentence.", key)
+            if not (200 <= s2 < 300 and isinstance(b2, dict) and b2.get("id") == mid):
+                res.fail(f"{name} retry", f"HTTP {s2}, retry did not confirm the original mission id")
             if isinstance(b2, dict) and b2.get("id") not in (None, mid):
                 created.append(b2["id"])
-                res.fail(f"{name} retry", f"a retried create made a second mission {b2['id']}")
-            outcome, detail = wait_first_turn(mid, TURN_TIMEOUT, any_reply=EXPECT[harness] == "clean")
-            # Antigravity passes on a refusal at launch (above) or a real reply; a launched turn
-            # that fails is a failure, as for every other harness.
+            outcome, detail = wait_first_turn(mid, TURN_TIMEOUT, any_reply=harness == "antigravity")
             if outcome == "turn":
-                res.ok(name, detail)
+                res.ok(name, "first turn received")
+            elif harness == "antigravity" and outcome == "error" and re.fullmatch(
+                r"status=failed Antigravity account quota reached \(429 RESOURCE_EXHAUSTED(?:, resets in [0-9dhms.]+)?\)\.", detail
+            ):
+                res.skip(name, f"unverified: {detail}")
             else:
                 res.fail(name, f"{outcome}: {detail}")
 
@@ -464,11 +456,15 @@ def main(argv):
         print(resp if isinstance(resp, str) else json.dumps(resp, indent=1))
         print(f"HTTP {status}")
         return 0 if 200 <= status < 300 else 1
-    if "--plan" in argv:
-        print(f"harnesses={HARNESSES} remote node={NODE or 'auto'} expect={EXPECT}")
-        print("not covered: client/locald placement (needs a desktop orb-locald)")
-        return 0
     sha = argv[argv.index("--sha") + 1] if "--sha" in argv else ""
+    harnesses, full = HARNESSES, True
+    if "--deployed" in argv:
+        harnesses, full = promotion_plan(argv[argv.index("--deployed") + 1], sha)
+    elif "--nightly" in argv:
+        harnesses, full = ["antigravity"], False
+    print(f"canary harnesses={','.join(harnesses)} full={full} remote node={NODE or 'auto'}")
+    if "--plan" in argv:
+        return 0
     res = Result()
     TOKEN = admin_token()
     created = []
@@ -479,7 +475,7 @@ def main(argv):
         res.fail("dev health", "dev Core did not answer /api/health within 120 s")
     elif sha and health.get("build") != sha:
         res.fail("dev health", f"dev runs {health.get('build')}, not {sha}")
-    elif ensure_fault_provider(res):
+    elif harnesses == ["antigravity"] or ensure_fault_provider(res):
         res.ok("dev health", f"build {health.get('build', '?')}")
         status, body, _ = call("GET", "/api/remote-nodes")
         listed = (body.get("static_nodes") or body.get("nodes") or []) if status == 200 and isinstance(body, dict) else []
@@ -491,25 +487,26 @@ def main(argv):
         if node:
             res.info(f"remote node: {node} ({note})")
         else:
-            res.skip("remote placement", f"not configured: {note}")
-        hst, health, _ = call("GET", "/api/model-routing/health")
-        accounts = health if isinstance(health, list) else (health or {}).get("accounts", []) if isinstance(health, dict) else []
-        skip = {"antigravity": antigravity_unusable(accounts)} if hst == 200 and "antigravity" in HARNESSES else {}
-        launch_matrix(res, created, placements, skip)
-        pi_failover(res, created, node)
-        proxy_probes(res)
-        mythos_probe(res)
+            res.fail("remote placement", note)
+        launch_matrix(res, created, placements, harnesses=harnesses)
+        if "pi" in harnesses:
+            pi_failover(res, created, node)
+        if full:
+            proxy_probes(res)
+            mythos_probe(res)
         ghost_check(res, created)
     res.skip("client/locald placement", "needs a desktop orb-locald; not scriptable from the Core host")
     passed = res.failed == 0
     if passed and "--keep" not in argv:
         cleanup(created)
-    head = f"[orb-deploy-canary] {'PASS' if passed else 'FAIL'} {sha[:12] or 'dev'} run {RUN}: " \
+    gaps = [line for line in res.lines if ": unverified:" in line]
+    state = "FAIL" if not passed else "UNVERIFIED" if gaps else "PASS"
+    head = f"[orb-deploy-canary] {state} {sha[:12] or 'dev'} run {RUN}: " \
            f"{res.failed} failure(s)" + ("" if passed else f"; canary missions kept on dev: {TITLE}")
     text = "\n".join([head] + res.lines)
     print(text)
     if "--report" in argv:
-        report(text[:1800])
+        report(("\n".join([head] + gaps + [line for line in res.lines if line not in gaps]))[:1800])
     return 0 if passed else 1
 
 

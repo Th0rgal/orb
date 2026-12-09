@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the Antigravity integration on Orb dev nightly
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 UTC
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

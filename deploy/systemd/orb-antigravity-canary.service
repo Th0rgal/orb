@@ -1,0 +1,8 @@
+[Unit]
+Description=Verify a live Antigravity turn on Orb dev Core and a fleet node
+After=sandboxed-sh-dev.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/flock -w 1800 /run/lock/orb-deploy.lock /usr/local/sbin/orb-deploy-canary --nightly --no-restart --report
