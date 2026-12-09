@@ -311,11 +311,11 @@ sudo apt-get update -qq
 sudo apt-get install -y -qq --no-install-recommends build-essential pkg-config libssl-dev libsqlite3-dev bubblewrap curl ca-certificates git sqlite3 zstd python3 >/dev/null
 rm -rf "$HOME/src" && mkdir -p "$HOME/src" && tar -xf "$HOME/src.tar" -C "$HOME/src"
 cd "$HOME/src"
-lean_dest="$HOME/.local/lean-4.35.0"
+lean_dest="$HOME/.local/lean-4.36.0"
 if [[ ! -x "$lean_dest/bin/lean" ]]; then
-  lean_archive="/tmp/lean-4.35.0.tar.zst"
-  curl --retry 5 --retry-all-errors -fsSL "https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux.tar.zst" -o "$lean_archive"
-  echo "7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d  ${lean_archive}" | sha256sum -c -
+  lean_archive="/tmp/lean-4.36.0.tar.zst"
+  curl --retry 5 --retry-all-errors -fsSL "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst" -o "$lean_archive"
+  echo "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb  ${lean_archive}" | sha256sum -c -
   mkdir -p "$lean_dest"
   tar --zstd -xf "$lean_archive" --strip-components=1 -C "$lean_dest"
   rm -f "$lean_archive"

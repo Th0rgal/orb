@@ -7,32 +7,32 @@ target triple = "x86_64-unknown-linux-gnu"
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_verify_writer_reuse(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a4, 0
-  %cmp_eq_27.not.i = icmp eq i8 %a5, 1
-  %narrow.i = or i1 %cmp_eq_16.not.i, %cmp_eq_27.not.i
-  %cmp_eq_45.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_56.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_67.not.i = icmp eq i8 %a3, 0
-  %narrow1.i = and i1 %cmp_eq_56.not.i, %cmp_eq_67.not.i
-  %narrow2.i = and i1 %cmp_eq_45.not.i, %narrow1.i
-  %sel_88.v.i = select i1 %cmp_eq_5.not.i, i1 %narrow2.i, i1 %narrow.i
-  %res = zext i1 %sel_88.v.i to i8
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.not.i = icmp eq i8 %a4, 0
+  %t31.not.i = icmp eq i8 %a5, 1
+  %narrow.i = or i1 %t18.not.i, %t31.not.i
+  %t51.not.i = icmp eq i8 %a1, 1
+  %t64.not.i = icmp eq i8 %a2, 1
+  %t77.not.i = icmp eq i8 %a3, 0
+  %narrow1.i = and i1 %t64.not.i, %t77.not.i
+  %narrow2.i = and i1 %t51.not.i, %narrow1.i
+  %sel_100.v.i = select i1 %t5.not.i, i1 %narrow2.i, i1 %narrow.i
+  %res = zext i1 %sel_100.v.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_verify_lease_mode(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp ne i8 %a0, 0
-  %cmp_eq_16.not.i = icmp ne i8 %a1, 1
-  %cmp_eq_25.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_36.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_47.not.i = icmp ne i8 %a3, 1
-  %narrow.i = or i1 %cmp_eq_36.not.i, %cmp_eq_47.not.i
-  %narrow2.i = or i1 %cmp_eq_25.not.i, %narrow.i
-  %narrow3.i = and i1 %cmp_eq_16.not.i, %narrow2.i
-  %narrow4.i = and i1 %cmp_eq_5.not.i, %narrow3.i
+  %t5.not.i = icmp ne i8 %a0, 0
+  %t18.not.i = icmp ne i8 %a1, 1
+  %t29.not.i = icmp eq i8 %a0, 1
+  %t42.not.i = icmp eq i8 %a2, 1
+  %t55.not.i = icmp ne i8 %a3, 1
+  %narrow.i = or i1 %t42.not.i, %t55.not.i
+  %narrow2.i = or i1 %t29.not.i, %narrow.i
+  %narrow3.i = and i1 %t18.not.i, %narrow2.i
+  %narrow4.i = and i1 %t5.not.i, %narrow3.i
   %res = zext i1 %narrow4.i to i8
   ret i8 %res
 }
@@ -40,13 +40,13 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_verify_track_hold(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a3, 1
-  %narrow.i = or i1 %cmp_eq_27.not.i, %cmp_eq_38.not.i
-  %narrow1.i = or i1 %cmp_eq_16.not.i, %narrow.i
-  %narrow2.i = or i1 %cmp_eq_5.not.i, %narrow1.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.not.i = icmp eq i8 %a1, 1
+  %t31.not.i = icmp eq i8 %a2, 1
+  %t44.not.i = icmp eq i8 %a3, 1
+  %narrow.i = or i1 %t31.not.i, %t44.not.i
+  %narrow1.i = or i1 %t18.not.i, %narrow.i
+  %narrow2.i = or i1 %t5.not.i, %narrow1.i
   %res = zext i1 %narrow2.i to i8
   ret i8 %res
 }
@@ -54,11 +54,11 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_verify_repo_disjoint(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 0
-  %narrow.i = and i1 %cmp_eq_16.not.i, %cmp_eq_27.not.i
-  %narrow1.i = and i1 %cmp_eq_5.not.i, %narrow.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.not.i = icmp eq i8 %a1, 1
+  %t31.not.i = icmp eq i8 %a2, 0
+  %narrow.i = and i1 %t18.not.i, %t31.not.i
+  %narrow1.i = and i1 %t5.not.i, %narrow.i
   %res = zext i1 %narrow1.i to i8
   ret i8 %res
 }
@@ -66,74 +66,72 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_verify_remote_outbox(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i8 zeroext %a7, i8 zeroext %a8) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_9.not.i = icmp ne i8 %a0, 0
-  %cmp_eq_18.not.i = icmp eq i8 %a7, 0
-  %cmp_eq_27.not.i = icmp eq i8 %a8, 1
-  %narrow.i = or i1 %cmp_eq_18.not.i, %cmp_eq_27.not.i
-  %narrow9.i = and i1 %cmp_eq_9.not.i, %narrow.i
-  %sel_43.i = zext i1 %narrow9.i to i8
-  %cmp_eq_55.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_82.not.i = icmp eq i8 %a5, 1
+  %t9.not.not.i = icmp eq i8 %a0, 0
+  %t20.not.i = icmp eq i8 %a7, 0
+  %t31.not.i = icmp eq i8 %a8, 1
+  %narrow.i = or i1 %t20.not.i, %t31.not.i
+  %t61.not.i = icmp eq i8 %a1, 1
+  %t94.not.i = icmp eq i8 %a5, 1
   %0 = or i8 %a4, %a6
   %1 = or i8 %0, %a1
   %2 = icmp eq i8 %1, 0
-  %3 = and i1 %cmp_eq_82.not.i, %2
-  %cmp_eq_121.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_132.not.i = icmp eq i8 %a3, 0
-  %4 = and i1 %cmp_eq_121.not.i, %cmp_eq_132.not.i
-  %5 = and i1 %cmp_eq_55.not.i, %4
-  %6 = or i1 %5, %3
-  %sel_151.i = select i1 %6, i8 1, i8 %sel_43.i
-  %sel_156.i = select i1 %cmp_eq_9.not.i, i8 %sel_43.i, i8 %sel_151.i
-  ret i8 %sel_156.i
+  %.not15.not19.i = and i1 %t94.not.i, %2
+  %t137.not.i = icmp eq i8 %a2, 1
+  %t150.not.i = icmp eq i8 %a3, 0
+  %.not.not18.i = and i1 %t137.not.i, %t150.not.i
+  %.not13.not17.i = and i1 %t61.not.i, %.not.not18.i
+  %.not11.not.i = or i1 %.not13.not17.i, %.not15.not19.i
+  %narrow16.i = select i1 %t9.not.not.i, i1 %.not11.not.i, i1 %narrow.i
+  %res = zext i1 %narrow16.i to i8
+  ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_verify_job_transition(i8 zeroext %a0, i8 zeroext %a1) local_unnamed_addr #0 {
 entry:
-  %ext1 = zext i8 %a1 to i64
-  %cmp_eq_7.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_16.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_25.not.i = icmp eq i8 %a0, 5
-  %cmp_eq_34.not.i = icmp eq i8 %a1, 4
-  %narrow.i = and i1 %cmp_eq_25.not.i, %cmp_eq_34.not.i
-  %sel_46.i = zext i1 %narrow.i to i8
-  %0 = add nsw i64 %ext1, -6
-  %1 = icmp ult i64 %0, -4
-  %sel_73.i = select i1 %1, i8 %sel_46.i, i8 1
-  %sel_78.i = select i1 %cmp_eq_16.not.i, i8 %sel_73.i, i8 %sel_46.i
-  %2 = icmp ult i64 %0, -5
-  %sel_96.i = select i1 %2, i8 %sel_78.i, i8 1
-  %sel_101.i = select i1 %cmp_eq_7.not.i, i8 %sel_96.i, i8 %sel_78.i
-  ret i8 %sel_101.i
+  %t7.not.i = icmp eq i8 %a0, 0
+  %t18.not.i = icmp eq i8 %a0, 1
+  %t29.not.i = icmp eq i8 %a0, 5
+  %t40.not.i = icmp eq i8 %a1, 4
+  %narrow.i = and i1 %t29.not.i, %t40.not.i
+  %0 = add i8 %a1, -2
+  %1 = icmp ult i8 %0, 4
+  %2 = select i1 %t18.not.i, i1 %1, i1 false
+  %narrow11.i = or i1 %narrow.i, %2
+  %3 = add i8 %a1, -1
+  %4 = icmp ult i8 %3, 5
+  %5 = select i1 %t7.not.i, i1 %4, i1 false
+  %narrow12.i = select i1 %5, i1 true, i1 %narrow11.i
+  %res = zext i1 %narrow12.i to i8
+  ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_verify_bundle_budget(i8 zeroext %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_le_14.not.not.i = icmp ugt i64 %a1, %a2
-  %cmp_le_23.not.not.i = icmp ule i64 %a1, %a4
-  %sel_31.i = zext i1 %cmp_le_23.not.not.i to i8
-  %sel_35.i = select i1 %cmp_le_14.not.not.i, i8 0, i8 %sel_31.i
-  %cmp_le_39.not.not.i = icmp ugt i64 %a1, %a3
-  %sel_48.i = select i1 %cmp_le_39.not.not.i, i8 0, i8 %sel_31.i
-  %sel_53.i = select i1 %cmp_eq_5.not.i, i8 %sel_48.i, i8 %sel_35.i
-  ret i8 %sel_53.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t16.not.not.i = icmp ugt i64 %a1, %a2
+  %t27.not.not.i = icmp ule i64 %a1, %a4
+  %sel_37.i = zext i1 %t27.not.not.i to i8
+  %sel_41.i = select i1 %t16.not.not.i, i8 0, i8 %sel_37.i
+  %t45.not.not.i = icmp ugt i64 %a1, %a3
+  %sel_56.i = select i1 %t45.not.not.i, i8 0, i8 %sel_37.i
+  %sel_61.i = select i1 %t5.not.i, i8 %sel_56.i, i8 %sel_41.i
+  ret i8 %sel_61.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_verify_token_rotation(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_18.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_29.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_40.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_49.not.i = icmp eq i8 %a4, 1
-  %0 = and i1 %cmp_eq_29.not.i, %cmp_eq_40.not.i
-  %1 = or i1 %cmp_eq_18.not.i, %0
-  %narrow.i = and i1 %cmp_eq_49.not.i, %1
-  %narrow2.i = and i1 %cmp_eq_5.not.i, %narrow.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t20.not.i = icmp eq i8 %a1, 1
+  %t33.not.i = icmp eq i8 %a2, 1
+  %t46.not.i = icmp eq i8 %a3, 1
+  %t57.not.i = icmp eq i8 %a4, 1
+  %0 = and i1 %t33.not.i, %t46.not.i
+  %1 = or i1 %t20.not.i, %0
+  %narrow.i = and i1 %t57.not.i, %1
+  %narrow2.i = and i1 %t5.not.i, %narrow.i
   %res = zext i1 %narrow2.i to i8
   ret i8 %res
 }
@@ -141,19 +139,19 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_verify_approval(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_49.not.i = icmp eq i8 %a4, 1
-  %cmp_lt_60.not.i = icmp ult i8 %a5, 2
-  %cmp_eq_71.not.i = icmp eq i8 %a6, 1
-  %narrow.i = or i1 %cmp_lt_60.not.i, %cmp_eq_71.not.i
-  %narrow1.i = and i1 %cmp_eq_49.not.i, %narrow.i
-  %narrow2.i = and i1 %cmp_eq_38.not.i, %narrow1.i
-  %narrow3.i = and i1 %cmp_eq_27.not.i, %narrow2.i
-  %narrow4.i = and i1 %cmp_eq_16.not.i, %narrow3.i
-  %narrow5.i = and i1 %cmp_eq_5.not.i, %narrow4.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.not.i = icmp eq i8 %a1, 1
+  %t31.not.i = icmp eq i8 %a2, 1
+  %t44.not.i = icmp eq i8 %a3, 1
+  %t57.not.i = icmp eq i8 %a4, 1
+  %t70.i = icmp ult i8 %a5, 2
+  %t83.not.i = icmp eq i8 %a6, 1
+  %narrow.i = or i1 %t70.i, %t83.not.i
+  %0 = and i1 %t44.not.i, %t57.not.i
+  %1 = and i1 %t31.not.i, %0
+  %2 = and i1 %t18.not.i, %1
+  %3 = and i1 %t5.not.i, %2
+  %narrow5.i = select i1 %3, i1 %narrow.i, i1 false
   %res = zext i1 %narrow5.i to i8
   ret i8 %res
 }
@@ -161,16 +159,16 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_verify_log_window(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_le_3.not.not.i = icmp ule i64 %a0, %a4
-  %cmp_le_12.not.not.i = icmp ule i64 %a1, %a2
-  %cmp_le_21.not.not.i = icmp ule i64 %a2, %a3
-  %cmp_le_30.not.not.i = icmp ule i64 %a5, %a1
-  %alu_38.i = sub i64 %a4, %a0
-  %cmp_le_42.not.not.i = icmp uge i64 %alu_38.i, %a5
-  %narrow.i = and i1 %cmp_le_30.not.not.i, %cmp_le_42.not.not.i
-  %narrow6.i = and i1 %cmp_le_21.not.not.i, %narrow.i
-  %narrow7.i = and i1 %cmp_le_12.not.not.i, %narrow6.i
-  %narrow8.i = and i1 %cmp_le_3.not.not.i, %narrow7.i
+  %t3.not.not.i = icmp ule i64 %a0, %a4
+  %t14.not.not.i = icmp ule i64 %a1, %a2
+  %t25.not.not.i = icmp ule i64 %a2, %a3
+  %t36.not.not.i = icmp ule i64 %a5, %a1
+  %alu_46.i = sub i64 %a4, %a0
+  %t50.not.not.i = icmp ule i64 %a5, %alu_46.i
+  %narrow.i = and i1 %t36.not.not.i, %t50.not.not.i
+  %narrow6.i = and i1 %t25.not.not.i, %narrow.i
+  %narrow7.i = and i1 %t14.not.not.i, %narrow6.i
+  %narrow8.i = and i1 %t3.not.not.i, %narrow7.i
   %res = zext i1 %narrow8.i to i8
   ret i8 %res
 }
@@ -190,50 +188,49 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_proxy_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i32 %a3, i32 %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_11.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_22.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_31.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_40.not.i = icmp eq i8 %a0, 0
-  %cmp_lt_51.not.i = icmp ult i32 %a3, %a4
+  %t11.not.i = icmp eq i8 %a0, 1
+  %t24.not.i = icmp eq i8 %a1, 1
+  %t35.not.i = icmp eq i8 %a2, 1
+  %t46.not.i = icmp eq i8 %a0, 0
+  %t59.not.i = icmp ult i32 %a3, %a4
   %0 = add i32 %a3, 1
-  %cmp_le_64.not.not.i = icmp ult i32 %0, 2
-  %sel_72.i = select i1 %cmp_le_64.not.not.i, i32 256, i32 66048
-  %1 = and i1 %cmp_eq_40.not.i, %cmp_lt_51.not.i
-  %sel_80.i = select i1 %1, i32 %sel_72.i, i32 768
-  %sel_84.i = select i1 %cmp_eq_31.not.i, i32 %sel_80.i, i32 0
-  %sel_87.i = select i1 %cmp_le_64.not.not.i, i32 257, i32 66049
-  %sel_95.i = select i1 %1, i32 %sel_87.i, i32 769
-  %sel_99.i = select i1 %cmp_eq_31.not.i, i32 %sel_95.i, i32 1
-  %2 = or i1 %cmp_eq_11.not.i, %cmp_eq_22.not.i
-  %sel_109.i = select i1 %2, i32 %sel_99.i, i32 %sel_84.i
-  ret i32 %sel_109.i
+  %t74.not.not.i = icmp ult i32 %0, 2
+  %sel_84.i = select i1 %t74.not.not.i, i32 256, i32 66048
+  %1 = select i1 %t46.not.i, i1 %t59.not.i, i1 false
+  %sel_92.i = select i1 %1, i32 %sel_84.i, i32 768
+  %sel_96.i = select i1 %t35.not.i, i32 %sel_92.i, i32 0
+  %sel_99.i = select i1 %t74.not.not.i, i32 257, i32 66049
+  %sel_107.i = select i1 %1, i32 %sel_99.i, i32 769
+  %sel_111.i = select i1 %t35.not.i, i32 %sel_107.i, i32 1
+  %2 = or i1 %t11.not.i, %t24.not.i
+  %sel_121.i = select i1 %2, i32 %sel_111.i, i32 %sel_96.i
+  ret i32 %sel_121.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_stream_deadlines(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i8 zeroext %a5, i8 zeroext %a6, i8 zeroext %a7) local_unnamed_addr #0 {
 entry:
-  %cmp_lt_9.not.i = icmp ult i64 %a3, %a4
-  %cmp_le_18.not.not.i = icmp ugt i64 %a1, %a0
-  %cmp_le_27.not.not.i = icmp ugt i64 %a3, %a2
-  %cmp_eq_36.not.i = icmp eq i8 %a6, 1
-  %cmp_eq_45.not.i = icmp eq i8 %a7, 1
-  %0 = and i1 %cmp_eq_36.not.i, %cmp_eq_45.not.i
-  %sel_57.i = select i1 %0, i32 65536, i32 0
-  %sel_64.i = select i1 %0, i32 65792, i32 256
-  %sel_69.i = select i1 %cmp_le_27.not.not.i, i32 %sel_57.i, i32 %sel_64.i
-  %cmp_eq_73.not.i = icmp eq i8 %a5, 1
-  %sel_85.i = select i1 %0, i32 65537, i32 1
-  %sel_92.i = select i1 %0, i32 65793, i32 257
-  %sel_97.i = select i1 %cmp_le_27.not.not.i, i32 %sel_85.i, i32 %sel_92.i
-  %sel_102.i = select i1 %cmp_eq_73.not.i, i32 %sel_97.i, i32 %sel_69.i
-  %sel_107.i = select i1 %cmp_le_18.not.not.i, i32 %sel_69.i, i32 %sel_102.i
-  %cmp_le_111.not.not.i = icmp ugt i64 %a4, %a2
-  %sel_121.i = select i1 %cmp_le_111.not.not.i, i32 %sel_57.i, i32 %sel_64.i
-  %sel_126.i = select i1 %cmp_le_111.not.not.i, i32 %sel_85.i, i32 %sel_92.i
-  %sel_131.i = select i1 %cmp_eq_73.not.i, i32 %sel_126.i, i32 %sel_121.i
-  %sel_136.i = select i1 %cmp_le_18.not.not.i, i32 %sel_121.i, i32 %sel_131.i
-  %sel_141.i = select i1 %cmp_lt_9.not.i, i32 %sel_136.i, i32 %sel_107.i
-  ret i32 %sel_141.i
+  %t9.not.i = icmp ult i64 %a3, %a4
+  %t20.not.not.i = icmp ugt i64 %a1, %a0
+  %t31.not.not.i = icmp ugt i64 %a3, %a2
+  %t42.not.i = icmp eq i8 %a6, 1
+  %t53.not.i = icmp eq i8 %a7, 1
+  %0 = and i1 %t42.not.i, %t53.not.i
+  %sel_67.i = select i1 %0, i32 65536, i32 0
+  %sel_74.i = select i1 %0, i32 65792, i32 256
+  %sel_79.i = select i1 %t31.not.not.i, i32 %sel_67.i, i32 %sel_74.i
+  %t83.not.i = icmp ne i8 %a5, 1
+  %sel_97.i = select i1 %0, i32 65537, i32 1
+  %sel_104.i = select i1 %0, i32 65793, i32 257
+  %sel_109.i = select i1 %t31.not.not.i, i32 %sel_97.i, i32 %sel_104.i
+  %1 = or i1 %t20.not.not.i, %t83.not.i
+  %sel_119.i = select i1 %1, i32 %sel_79.i, i32 %sel_109.i
+  %t123.not.not.i = icmp ugt i64 %a4, %a2
+  %sel_135.i = select i1 %t123.not.not.i, i32 %sel_67.i, i32 %sel_74.i
+  %sel_140.i = select i1 %t123.not.not.i, i32 %sel_97.i, i32 %sel_104.i
+  %sel_150.i = select i1 %1, i32 %sel_135.i, i32 %sel_140.i
+  %sel_155.i = select i1 %t9.not.i, i32 %sel_150.i, i32 %sel_119.i
+  ret i32 %sel_155.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -241,98 +238,97 @@ define dso_local i32 @orb_breaker_step(i8 zeroext %a0, i32 %a1, i32 %a2) local_u
 entry:
   %ext1 = zext i32 %a1 to i64
   %ext2 = zext i32 %a2 to i64
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_14.not.i = icmp eq i8 %a0, 4
-  %cmp_eq_23.not.i = icmp eq i8 %a0, 2
-  %cmp_eq_32.not.i = icmp eq i8 %a0, 3
-  %cmp_eq_41.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_50.not.i = icmp eq i8 %a0, 6
-  %sel_58.i = select i1 %cmp_eq_50.not.i, i32 1, i32 65536
-  %sel_62.i = select i1 %cmp_eq_41.not.i, i32 65792, i32 %sel_58.i
-  %sel_70.i = select i1 %cmp_eq_32.not.i, i32 65537, i32 %sel_62.i
-  %sel_75.i = select i1 %cmp_eq_23.not.i, i32 65793, i32 %sel_70.i
+  %t5.not.i = icmp eq i8 %a0, 0
+  %t16.not.i = icmp eq i8 %a0, 4
+  %t27.not.i = icmp eq i8 %a0, 2
+  %t38.not.i = icmp eq i8 %a0, 3
+  %t49.not.i = icmp eq i8 %a0, 1
+  %t60.not.i = icmp eq i8 %a0, 6
+  %sel_70.i = select i1 %t60.not.i, i32 1, i32 65536
+  %sel_74.i = select i1 %t49.not.i, i32 65792, i32 %sel_70.i
+  %sel_82.i = select i1 %t38.not.i, i32 65537, i32 %sel_74.i
+  %sel_87.i = select i1 %t27.not.i, i32 65793, i32 %sel_82.i
   %0 = add nsw i64 %ext2, -1
   %.not.i = icmp ult i64 %0, %ext1
-  %sel_106.i = select i1 %.not.i, i32 65536, i32 0
-  %sel_111.i = select i1 %cmp_eq_14.not.i, i32 %sel_106.i, i32 %sel_75.i
-  %res = select i1 %cmp_eq_5.not.i, i32 0, i32 %sel_111.i
+  %sel_122.i = select i1 %.not.i, i32 65536, i32 0
+  %sel_127.i = select i1 %t16.not.i, i32 %sel_122.i, i32 %sel_87.i
+  %res = select i1 %t5.not.i, i32 0, i32 %sel_127.i
   ret i32 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_mission_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i32 %a5, i32 %a6, i32 %a7, i32 %a8, i32 %a9) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_25.not.i = icmp eq i8 %a1, 2
-  %cmp_eq_36.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_47.not.i = icmp eq i8 %a3, 1
-  %cmp_le_68.not.not.i = icmp eq i32 %a6, 0
-  %cmp_eq_77.not.i = icmp eq i8 %a4, 1
+  %t5.not.i = icmp eq i8 %a0, 0
+  %t18.not.i = icmp eq i8 %a1, 1
+  %t29.not.i = icmp eq i8 %a1, 2
+  %t42.not.i = icmp eq i8 %a2, 1
+  %t55.not.i = icmp eq i8 %a3, 1
+  %t78.not.not.i = icmp eq i32 %a6, 0
+  %t89.not.i = icmp eq i8 %a4, 1
   %0 = add i32 %a5, 1
-  %cmp_le_90.not.not.i = icmp eq i32 %0, 0
-  %cmp_eq_99.not.i = icmp eq i32 %a9, 1
+  %t104.not.not.i = icmp eq i32 %0, 0
+  %t115.not.i = icmp eq i32 %a9, 1
   %1 = add i32 %a7, 1
-  %cmp_lt_114.not.i = icmp ugt i32 %1, %a8
-  %2 = and i1 %cmp_lt_114.not.i, %cmp_eq_99.not.i
-  %sel_126.i = select i1 %2, i8 6, i8 7
-  %3 = or i1 %cmp_eq_77.not.i, %cmp_le_90.not.not.i
-  %sel_136.i = select i1 %3, i8 %sel_126.i, i8 5
-  %cmp_le_142.not.not.i = icmp ult i32 %0, %a6
-  %sel_151.i = select i1 %cmp_le_142.not.not.i, i8 %sel_126.i, i8 5
-  %sel_164.i = select i1 %cmp_le_68.not.not.i, i8 5, i8 %sel_126.i
-  %sel_169.i = select i1 %cmp_eq_77.not.i, i8 %sel_164.i, i8 %sel_151.i
-  %sel_174.i = select i1 %cmp_le_68.not.not.i, i8 %sel_136.i, i8 %sel_169.i
-  %4 = select i1 %cmp_eq_47.not.i, i8 4, i8 %sel_174.i
-  %5 = select i1 %cmp_eq_36.not.i, i8 3, i8 %4
-  %6 = select i1 %cmp_eq_25.not.i, i8 2, i8 %5
-  %7 = select i1 %cmp_eq_16.not.i, i8 1, i8 %6
-  %res = select i1 %cmp_eq_5.not.i, i8 0, i8 %7
+  %t132.not.i = icmp ult i32 %a8, %1
+  %2 = select i1 %t115.not.i, i1 %t132.not.i, i1 false
+  %sel_146.i = select i1 %2, i8 6, i8 7
+  %3 = select i1 %t89.not.i, i1 true, i1 %t104.not.not.i
+  %sel_156.i = select i1 %3, i8 %sel_146.i, i8 5
+  %t162.not.not.i = icmp ugt i32 %a6, %0
+  %4 = select i1 %t89.not.i, i1 true, i1 %t162.not.not.i
+  %sel_193.i = select i1 %4, i8 %sel_146.i, i8 5
+  %sel_198.i = select i1 %t78.not.not.i, i8 %sel_156.i, i8 %sel_193.i
+  %5 = select i1 %t55.not.i, i8 4, i8 %sel_198.i
+  %6 = select i1 %t42.not.i, i8 3, i8 %5
+  %7 = select i1 %t29.not.i, i8 2, i8 %6
+  %8 = select i1 %t18.not.i, i8 1, i8 %7
+  %res = select i1 %t5.not.i, i8 0, i8 %8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_reconcile_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i8 zeroext %a7, i8 zeroext %a8, i8 zeroext %a9, i8 zeroext %a10, i8 zeroext %a11, i8 zeroext %a12) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a5, 1
-  %cmp_eq_49.not.i = icmp eq i8 %a6, 1
-  %cmp_eq_60.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_69.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_78.not.i = icmp eq i8 %a0, 2
-  %cmp_eq_89.not.i = icmp eq i8 %a10, 1
-  %cmp_eq_100.not.i = icmp eq i8 %a11, 1
-  %cmp_eq_111.not.i = icmp eq i8 %a12, 0
-  %0 = and i1 %cmp_eq_100.not.i, %cmp_eq_111.not.i
-  %1 = and i1 %cmp_eq_89.not.i, %0
-  %2 = and i1 %cmp_eq_78.not.i, %1
-  %sel_131.i = select i1 %2, i8 3, i8 0
+  %t5.not.i = icmp eq i8 %a1, 1
+  %t18.not.i = icmp eq i8 %a2, 1
+  %t31.not.i = icmp eq i8 %a4, 1
+  %t44.not.i = icmp eq i8 %a5, 1
+  %t57.not.i = icmp eq i8 %a6, 1
+  %t70.not.i = icmp eq i8 %a0, 0
+  %t81.not.i = icmp eq i8 %a0, 1
+  %t92.not.i = icmp eq i8 %a0, 2
+  %t105.not.i = icmp eq i8 %a10, 1
+  %t118.not.i = icmp eq i8 %a11, 1
+  %t131.not.i = icmp eq i8 %a12, 0
+  %0 = and i1 %t118.not.i, %t131.not.i
+  %1 = and i1 %t105.not.i, %0
+  %2 = and i1 %t92.not.i, %1
+  %sel_153.i = select i1 %2, i8 3, i8 0
   %3 = or i8 %a9, %a8
   %4 = icmp eq i8 %3, 0
-  %sel_160.i = select i1 %4, i8 2, i8 0
-  %sel_165.i = select i1 %cmp_eq_69.not.i, i8 %sel_160.i, i8 %sel_131.i
+  %sel_186.i = select i1 %4, i8 2, i8 0
+  %sel_191.i = select i1 %t81.not.i, i8 %sel_186.i, i8 %sel_153.i
   %5 = or i8 %a7, %a3
   %narrow.i = icmp eq i8 %5, 0
-  %sel_194.i = zext i1 %narrow.i to i8
-  %sel_199.i = select i1 %cmp_eq_60.not.i, i8 %sel_194.i, i8 %sel_165.i
-  %6 = or i1 %cmp_eq_38.not.i, %cmp_eq_49.not.i
-  %7 = or i1 %cmp_eq_27.not.i, %6
-  %8 = or i1 %cmp_eq_16.not.i, %7
-  %9 = or i1 %cmp_eq_5.not.i, %8
-  %res = select i1 %9, i8 0, i8 %sel_199.i
+  %sel_224.i = zext i1 %narrow.i to i8
+  %sel_229.i = select i1 %t70.not.i, i8 %sel_224.i, i8 %sel_191.i
+  %6 = or i1 %t44.not.i, %t57.not.i
+  %7 = or i1 %t31.not.i, %6
+  %8 = or i1 %t18.not.i, %7
+  %9 = or i1 %t5.not.i, %8
+  %res = select i1 %9, i8 0, i8 %sel_229.i
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_queue_step(i8 zeroext %a0, i8 zeroext %a1) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_14.not.i = icmp eq i8 %a0, 2
-  %cmp_eq_28.not.i = icmp eq i8 %a1, 1
-  %0 = and i1 %cmp_eq_5.not.i, %cmp_eq_28.not.i
-  %1 = select i1 %cmp_eq_14.not.i, i32 65537, i32 1
+  %t5.not.i = icmp eq i8 %a0, 0
+  %t16.not.i = icmp eq i8 %a0, 2
+  %t32.not.i = icmp eq i8 %a1, 1
+  %0 = and i1 %t5.not.i, %t32.not.i
+  %1 = select i1 %t16.not.i, i32 65537, i32 1
   %res = select i1 %0, i32 256, i32 %1
   ret i32 %res
 }
@@ -340,133 +336,133 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_vm_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i8 zeroext %a7, i32 %a8, i32 %a9, i32 %a10, i32 %a11, i32 %a12, i64 %a13, i64 %a14) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_16.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a5, 0
-  %cmp_eq_38.not.i = icmp eq i8 %a6, 1
-  %cmp_eq_49.not.i = icmp eq i8 %a7, 1
-  %narrow.i = or i1 %cmp_eq_38.not.i, %cmp_eq_49.not.i
-  %narrow2.i = and i1 %cmp_eq_27.not.i, %narrow.i
-  %narrow3.i = or i1 %cmp_eq_16.not.i, %narrow2.i
-  %cmp_le_79.not.not.i = icmp ule i8 %a1, %a2
-  %cmp_lt_94.not.i = icmp ult i32 %a8, %a9
-  %cmp_le_103.not.not.i = icmp ule i64 %a13, %a14
-  %cmp_le_114.i = icmp ugt i32 %a10, 4
-  %cmp_le_127.not.not.i = icmp ule i32 %a10, %a11
-  %cmp_le_138.i = icmp ult i32 %a12, 91
-  %cmp_eq_149.not.i = icmp eq i8 %a3, 0
-  %narrow4.i = and i1 %cmp_eq_149.not.i, %cmp_le_138.i
-  %narrow5.i = and i1 %cmp_le_127.not.not.i, %narrow4.i
-  %narrow6.i = and i1 %cmp_le_114.i, %narrow5.i
-  %narrow7.i = and i1 %cmp_le_103.not.not.i, %narrow6.i
-  %narrow8.i = and i1 %cmp_lt_94.not.i, %narrow7.i
-  %narrow9.i = and i1 %cmp_le_79.not.not.i, %narrow8.i
-  %sel_186.v.i = select i1 %cmp_eq_5.not.i, i1 %narrow9.i, i1 %narrow3.i
-  %res = zext i1 %sel_186.v.i to i8
+  %t5.not.i = icmp eq i8 %a0, 0
+  %t18.not.i = icmp eq i8 %a4, 1
+  %t31.not.i = icmp eq i8 %a5, 0
+  %t44.not.i = icmp eq i8 %a6, 1
+  %t57.not.i = icmp eq i8 %a7, 1
+  %narrow.i = or i1 %t44.not.i, %t57.not.i
+  %narrow2.i = and i1 %t31.not.i, %narrow.i
+  %narrow3.i = or i1 %t18.not.i, %narrow2.i
+  %t89.not.not.i = icmp ule i8 %a1, %a2
+  %t106.not.i = icmp ult i32 %a8, %a9
+  %t117.not.not.i = icmp ule i64 %a13, %a14
+  %t130.i = icmp ugt i32 %a10, 4
+  %t145.not.not.i = icmp ule i32 %a10, %a11
+  %t158.i = icmp ult i32 %a12, 91
+  %t171.not.i = icmp eq i8 %a3, 0
+  %narrow4.i = and i1 %t171.not.i, %t158.i
+  %0 = and i1 %t106.not.i, %t117.not.not.i
+  %1 = select i1 %t89.not.not.i, i1 %0, i1 false
+  %2 = select i1 %1, i1 %t130.i, i1 false
+  %3 = select i1 %2, i1 %t145.not.not.i, i1 false
+  %narrow9.i = select i1 %3, i1 %narrow4.i, i1 false
+  %sel_210.v.i = select i1 %t5.not.i, i1 %narrow9.i, i1 %narrow3.i
+  %res = zext i1 %sel_210.v.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @lp_orb_x2dspec_Orb_Kernel_accessStep___redArg(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_11.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_20.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_29.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a2, 1
-  %0 = and i1 %cmp_eq_20.not.i, %cmp_eq_29.not.i
-  %1 = and i1 %cmp_eq_11.not.i, %0
-  %2 = select i1 %cmp_eq_38.not.i, i32 257, i32 256
-  %cmp_eq_64.not.i = icmp eq i8 %a1, 1
+  %t11.not.i = icmp eq i8 %a0, 1
+  %t22.not.i = icmp eq i8 %a3, 1
+  %t33.not.i = icmp eq i8 %a4, 1
+  %t44.not.i = icmp eq i8 %a2, 1
+  %0 = and i1 %t22.not.i, %t33.not.i
+  %1 = and i1 %t11.not.i, %0
+  %t72.not.i = icmp eq i8 %a1, 1
+  %2 = select i1 %t44.not.i, i32 257, i32 256
   %3 = select i1 %1, i32 %2, i32 0
-  %4 = select i1 %cmp_eq_64.not.i, i32 65793, i32 %3
-  %res = select i1 %cmp_eq_11.not.i, i32 %4, i32 0
+  %4 = select i1 %t72.not.i, i32 65793, i32 %3
+  %res = select i1 %t11.not.i, i32 %4, i32 0
   ret i32 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_access_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_11.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_20.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_29.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a2, 1
-  %0 = and i1 %cmp_eq_20.not.i, %cmp_eq_29.not.i
-  %1 = and i1 %cmp_eq_11.not.i, %0
-  %2 = select i1 %cmp_eq_38.not.i, i32 257, i32 256
-  %cmp_eq_64.not.i = icmp eq i8 %a1, 1
+  %t11.not.i = icmp eq i8 %a0, 1
+  %t22.not.i = icmp eq i8 %a3, 1
+  %t33.not.i = icmp eq i8 %a4, 1
+  %t44.not.i = icmp eq i8 %a2, 1
+  %0 = and i1 %t22.not.i, %t33.not.i
+  %1 = and i1 %t11.not.i, %0
+  %t72.not.i = icmp eq i8 %a1, 1
+  %2 = select i1 %t44.not.i, i32 257, i32 256
   %3 = select i1 %1, i32 %2, i32 0
-  %4 = select i1 %cmp_eq_64.not.i, i32 65793, i32 %3
-  %res = select i1 %cmp_eq_11.not.i, i32 %4, i32 0
+  %4 = select i1 %t72.not.i, i32 65793, i32 %3
+  %res = select i1 %t11.not.i, i32 %4, i32 0
   ret i32 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_workfold_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 3
-  %cmp_eq_16.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_25.not.i = icmp eq i8 %a0, 2
-  %cmp_eq_36.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_47.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_58.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_67.not.i = icmp eq i8 %a5, 1
-  %cmp_eq_78.not.i = icmp eq i8 %a4, 1
-  %sel_86.i = select i1 %cmp_eq_67.not.i, i32 257, i32 1
-  %sel_90.i = select i1 %cmp_eq_78.not.i, i32 %sel_86.i, i32 0
-  %sel_95.i = select i1 %cmp_eq_67.not.i, i32 257, i32 %sel_90.i
-  %0 = and i1 %cmp_eq_47.not.i, %cmp_eq_58.not.i
-  %1 = and i1 %cmp_eq_36.not.i, %0
-  %2 = and i1 %cmp_eq_25.not.i, %1
-  %sel_111.i = select i1 %2, i32 %sel_95.i, i32 0
-  %sel_116.i = select i1 %cmp_eq_16.not.i, i32 %sel_86.i, i32 %sel_111.i
-  %res = select i1 %cmp_eq_5.not.i, i32 257, i32 %sel_116.i
+  %t5.not.i = icmp eq i8 %a0, 3
+  %t18.not.i = icmp eq i8 %a0, 1
+  %t29.not.i = icmp eq i8 %a0, 2
+  %t42.not.i = icmp eq i8 %a1, 0
+  %t55.not.i = icmp eq i8 %a2, 1
+  %t68.not.i = icmp eq i8 %a3, 1
+  %t79.not.i = icmp eq i8 %a5, 1
+  %t92.not.i = icmp eq i8 %a4, 1
+  %sel_102.i = select i1 %t79.not.i, i32 257, i32 1
+  %sel_106.i = select i1 %t92.not.i, i32 %sel_102.i, i32 0
+  %sel_111.i = select i1 %t79.not.i, i32 257, i32 %sel_106.i
+  %0 = and i1 %t55.not.i, %t68.not.i
+  %1 = and i1 %t42.not.i, %0
+  %2 = and i1 %t29.not.i, %1
+  %sel_127.i = select i1 %2, i32 %sel_111.i, i32 0
+  %sel_132.i = select i1 %t18.not.i, i32 %sel_102.i, i32 %sel_127.i
+  %res = select i1 %t5.not.i, i32 257, i32 %sel_132.i
   ret i32 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_taskcard_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 1
-  %0 = select i1 %cmp_eq_27.not.i, i8 2, i8 3
-  %1 = select i1 %cmp_eq_16.not.i, i8 1, i8 %0
-  %res = select i1 %cmp_eq_5.not.i, i8 0, i8 %1
+  %t5.not.i = icmp eq i8 %a0, 0
+  %t18.not.i = icmp eq i8 %a1, 1
+  %t31.not.i = icmp eq i8 %a2, 1
+  %0 = select i1 %t31.not.i, i8 2, i8 3
+  %1 = select i1 %t18.not.i, i8 1, i8 %0
+  %res = select i1 %t5.not.i, i8 0, i8 %1
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_sidebar_visibility(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_13.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_24.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_33.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_42.not.i = icmp eq i8 %a3, 1
+  %t13.not.i = icmp eq i8 %a0, 1
+  %t26.not.i = icmp eq i8 %a1, 1
+  %t37.not.i = icmp eq i8 %a2, 1
+  %t48.not.i = icmp eq i8 %a3, 1
   %0 = or i8 %a5, %a4
   %1 = icmp eq i8 %0, 0
-  %2 = and i1 %cmp_eq_42.not.i, %1
-  %sel_76.i = select i1 %2, i32 65536, i32 0
-  %sel_87.i = select i1 %2, i32 65792, i32 256
-  %sel_93.i = select i1 %cmp_eq_33.not.i, i32 %sel_87.i, i32 %sel_76.i
-  %sel_104.i = select i1 %2, i32 65537, i32 1
-  %3 = or i1 %cmp_eq_13.not.i, %cmp_eq_24.not.i
-  %sel_131.i = select i1 %3, i32 %sel_104.i, i32 %sel_93.i
-  ret i32 %sel_131.i
+  %2 = and i1 %t48.not.i, %1
+  %sel_88.i = select i1 %2, i32 65536, i32 0
+  %sel_99.i = select i1 %2, i32 65792, i32 256
+  %sel_105.i = select i1 %t37.not.i, i32 %sel_99.i, i32 %sel_88.i
+  %sel_116.i = select i1 %2, i32 65537, i32 1
+  %3 = or i1 %t13.not.i, %t26.not.i
+  %sel_143.i = select i1 %3, i32 %sel_116.i, i32 %sel_105.i
+  ret i32 %sel_143.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_admission_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i64 %a3, i64 %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_14.not.i = icmp eq i8 %a0, 2
-  %cmp_eq_25.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_36.not.i = icmp eq i8 %a2, 0
-  %cmp_le_45.not.not.i = icmp ule i64 %a3, %a4
-  %narrow.i = and i1 %cmp_eq_36.not.i, %cmp_le_45.not.not.i
-  %narrow2.i = and i1 %cmp_eq_25.not.i, %narrow.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t16.not.i = icmp eq i8 %a0, 2
+  %t29.not.i = icmp eq i8 %a1, 1
+  %t42.not.i = icmp eq i8 %a2, 0
+  %t53.not.not.i = icmp ule i64 %a3, %a4
+  %narrow.i = and i1 %t42.not.i, %t53.not.not.i
+  %narrow2.i = and i1 %t29.not.i, %narrow.i
   %0 = zext i1 %narrow2.i to i32
-  %1 = select i1 %cmp_eq_14.not.i, i32 65536, i32 %0
-  %res = select i1 %cmp_eq_5.not.i, i32 256, i32 %1
+  %1 = select i1 %t16.not.i, i32 65536, i32 %0
+  %res = select i1 %t5.not.i, i32 256, i32 %1
   ret i32 %res
 }
 
@@ -474,132 +470,128 @@ entry:
 define dso_local i64 @orb_account_cooldown_secs(i64 %a0, i64 %a1, i32 %a2) local_unnamed_addr #0 {
 entry:
   %ext2 = zext i32 %a2 to i64
-  %cmp_le_4.not.not.i = icmp eq i64 %a0, 0
-  %cmp_lt_29.i = icmp ult i32 %a2, 2
-  br i1 %cmp_le_4.not.not.i, label %ite_then_11.i, label %ite_else_12.i
+  %t4.not.not.i = icmp eq i64 %a0, 0
+  %t33.i = icmp ult i32 %a2, 2
+  br i1 %t4.not.not.i, label %ite_then_13.i, label %ite_else_14.i
 
-ite_then_11.i:                                    ; preds = %entry
-  %cmp_lt_16.i = icmp ult i64 %a1, 601
-  br i1 %cmp_lt_16.i, label %ite_then_23.i, label %ite_else_24.i
+ite_then_13.i:                                    ; preds = %entry
+  %t18.i = icmp ult i64 %a1, 601
+  br i1 %t18.i, label %ite_then_27.i, label %ite_else_28.i
 
-ite_then_23.i:                                    ; preds = %ite_then_11.i
-  br i1 %cmp_lt_29.i, label %probe_orb_account_cooldown_secs.exit, label %ite_else_37.i
+ite_then_27.i:                                    ; preds = %ite_then_13.i
+  br i1 %t33.i, label %probe_orb_account_cooldown_secs.exit, label %ite_else_43.i
 
-ite_else_37.i:                                    ; preds = %ite_then_23.i
-  %alu_42.i = add nuw nsw i64 %ext2, 4294967295
-  %alu_43.i = and i64 %alu_42.i, 4294967295
-  %cmp_lt_48.i = icmp ult i64 %alu_43.i, 21
-  br i1 %cmp_lt_48.i, label %ite_then_55.i, label %probe_orb_account_cooldown_secs.exit
+ite_else_43.i:                                    ; preds = %ite_then_27.i
+  %alu_48.i = add nuw nsw i64 %ext2, 4294967295
+  %alu_49.i = and i64 %alu_48.i, 4294967295
+  %t54.i = icmp ult i64 %alu_49.i, 21
+  br i1 %t54.i, label %ite_then_63.i, label %probe_orb_account_cooldown_secs.exit
 
-ite_then_55.i:                                    ; preds = %ite_else_37.i
-  %sh_amt_63.i = and i64 %alu_42.i, 63
-  %div_raw_7176.i = lshr i64 600, %sh_amt_63.i
-  %alu_8777.i = shl i64 600, %sh_amt_63.i
-  %cmp_lt_76.inv.i = icmp ult i64 %div_raw_7176.i, 600
-  %spec.select.i = select i1 %cmp_lt_76.inv.i, i64 600, i64 %alu_8777.i
+ite_then_63.i:                                    ; preds = %ite_else_43.i
+  %t71.i = and i64 %alu_48.i, 63
+  %t8176.i = lshr i64 600, %t71.i
+  %alu_10077.i = shl i64 600, %t71.i
+  %t87.inv.i = icmp ult i64 %t8176.i, 600
+  %spec.select.i = select i1 %t87.inv.i, i64 600, i64 %alu_10077.i
   br label %probe_orb_account_cooldown_secs.exit
 
-ite_else_24.i:                                    ; preds = %ite_then_11.i
-  br i1 %cmp_lt_29.i, label %probe_orb_account_cooldown_secs.exit, label %ite_else_103.i
+ite_else_28.i:                                    ; preds = %ite_then_13.i
+  br i1 %t33.i, label %probe_orb_account_cooldown_secs.exit, label %ite_else_118.i
 
-ite_else_103.i:                                   ; preds = %ite_else_24.i
-  %alu_124.i = add nuw nsw i64 %ext2, 4294967295
-  %alu_125.i = and i64 %alu_124.i, 4294967295
-  %cmp_lt_131.i = icmp ult i64 %alu_125.i, 21
-  br i1 %cmp_lt_131.i, label %ite_then_138.i, label %ite_else_139.i
+ite_else_118.i:                                   ; preds = %ite_else_28.i
+  %alu_141.i = add nuw nsw i64 %ext2, 4294967295
+  %alu_142.i = and i64 %alu_141.i, 4294967295
+  %t148.i = icmp ult i64 %alu_142.i, 21
+  br i1 %t148.i, label %ite_then_157.i, label %ite_else_158.i
 
-ite_then_138.i:                                   ; preds = %ite_else_103.i
-  %sh_amt_147.i = and i64 %alu_124.i, 63
-  %div_raw_15674.i = lshr i64 %a1, %sh_amt_147.i
-  %cmp_lt_161.i = icmp ugt i64 %div_raw_15674.i, 599
-  %alu_17275.i = shl i64 600, %sh_amt_147.i
-  %spec.select78.i = select i1 %cmp_lt_161.i, i64 %alu_17275.i, i64 %a1
+ite_then_157.i:                                   ; preds = %ite_else_118.i
+  %t166.i = and i64 %alu_141.i, 63
+  %t17774.i = lshr i64 %a1, %t166.i
+  %t183.i = icmp ugt i64 %t17774.i, 599
+  %alu_19675.i = shl i64 600, %t166.i
+  %spec.select78.i = select i1 %t183.i, i64 %alu_19675.i, i64 %a1
   br label %probe_orb_account_cooldown_secs.exit
 
-ite_else_139.i:                                   ; preds = %ite_else_103.i
+ite_else_158.i:                                   ; preds = %ite_else_118.i
   %.arg_v1.i = tail call i64 @llvm.umin.i64(i64 %a1, i64 629145600)
   br label %probe_orb_account_cooldown_secs.exit
 
-ite_else_12.i:                                    ; preds = %entry
-  %cmp_lt_196.not.i = icmp ult i64 %a0, %a1
-  br i1 %cmp_lt_196.not.i, label %ite_else_204.i, label %ite_then_203.i
+ite_else_14.i:                                    ; preds = %entry
+  %t222.not.i = icmp ult i64 %a0, %a1
+  br i1 %t222.not.i, label %ite_else_232.i, label %ite_then_231.i
 
-ite_then_203.i:                                   ; preds = %ite_else_12.i
-  br i1 %cmp_lt_29.i, label %probe_orb_account_cooldown_secs.exit, label %ite_else_219.i
+ite_then_231.i:                                   ; preds = %ite_else_14.i
+  br i1 %t33.i, label %probe_orb_account_cooldown_secs.exit, label %ite_else_249.i
 
-ite_else_219.i:                                   ; preds = %ite_then_203.i
-  %alu_244.i = add nuw nsw i64 %ext2, 4294967295
-  %alu_245.i = and i64 %alu_244.i, 4294967295
-  %cmp_lt_252.i = icmp ult i64 %alu_245.i, 21
-  br i1 %cmp_lt_252.i, label %ite_then_259.i, label %probe_orb_account_cooldown_secs.exit
+ite_else_249.i:                                   ; preds = %ite_then_231.i
+  %alu_276.i = add nuw nsw i64 %ext2, 4294967295
+  %alu_277.i = and i64 %alu_276.i, 4294967295
+  %t284.i = icmp ult i64 %alu_277.i, 21
+  br i1 %t284.i, label %ite_then_293.i, label %probe_orb_account_cooldown_secs.exit
 
-ite_then_259.i:                                   ; preds = %ite_else_219.i
-  %sh_amt_269.i = and i64 %alu_244.i, 63
-  %div_raw_27871.i = lshr i64 %a0, %sh_amt_269.i
-  %cmp_lt_284.not.i = icmp ult i64 %div_raw_27871.i, %a0
-  %alu_29672.i = select i1 %cmp_lt_284.not.i, i64 0, i64 %sh_amt_269.i
-  %spec.select79.i = shl i64 %a0, %alu_29672.i
+ite_then_293.i:                                   ; preds = %ite_else_249.i
+  %t303.i = and i64 %alu_276.i, 63
+  %t31471.i = lshr i64 %a0, %t303.i
+  %t321.not.i = icmp ult i64 %t31471.i, %a0
+  %alu_33572.i = select i1 %t321.not.i, i64 0, i64 %t303.i
+  %spec.select79.i = shl i64 %a0, %alu_33572.i
   br label %probe_orb_account_cooldown_secs.exit
 
-ite_else_204.i:                                   ; preds = %ite_else_12.i
-  br i1 %cmp_lt_29.i, label %ite_then_332.i, label %ite_else_333.i
+ite_else_232.i:                                   ; preds = %ite_else_14.i
+  br i1 %t33.i, label %probe_orb_account_cooldown_secs.exit, label %ite_else_376.i
 
-ite_then_332.i:                                   ; preds = %ite_else_204.i
-  %arg_v1.arg_v0.i = tail call i64 @llvm.umin.i64(i64 %a1, i64 %a0)
+ite_else_376.i:                                   ; preds = %ite_else_232.i
+  %alu_403.i = add nuw nsw i64 %ext2, 4294967295
+  %alu_404.i = and i64 %alu_403.i, 4294967295
+  %t411.i = icmp ult i64 %alu_404.i, 21
+  br i1 %t411.i, label %ite_then_420.i, label %ite_else_421.i
+
+ite_then_420.i:                                   ; preds = %ite_else_376.i
+  %t430.i = and i64 %alu_403.i, 63
+  %t44168.i = lshr i64 %a1, %t430.i
+  %t448.not.i = icmp ult i64 %t44168.i, %a0
+  %alu_46269.i = shl i64 %a0, %t430.i
+  %spec.select80.i = select i1 %t448.not.i, i64 %a1, i64 %alu_46269.i
   br label %probe_orb_account_cooldown_secs.exit
 
-ite_else_333.i:                                   ; preds = %ite_else_204.i
-  %alu_358.i = add nuw nsw i64 %ext2, 4294967295
-  %alu_359.i = and i64 %alu_358.i, 4294967295
-  %cmp_lt_366.i = icmp ult i64 %alu_359.i, 21
-  br i1 %cmp_lt_366.i, label %ite_then_373.i, label %ite_else_374.i
-
-ite_then_373.i:                                   ; preds = %ite_else_333.i
-  %sh_amt_383.i = and i64 %alu_358.i, 63
-  %div_raw_39268.i = lshr i64 %a1, %sh_amt_383.i
-  %cmp_lt_398.not.i = icmp ult i64 %div_raw_39268.i, %a0
-  %alu_41069.i = shl i64 %a0, %sh_amt_383.i
-  %spec.select80.i = select i1 %cmp_lt_398.not.i, i64 %a1, i64 %alu_41069.i
+ite_else_421.i:                                   ; preds = %ite_else_376.i
+  %alu_46867.i = lshr i64 %a1, 20
+  %t472.not.i = icmp ult i64 %alu_46867.i, %a0
+  %alu_485.i = shl i64 %a0, 20
+  %spec.select81.i = select i1 %t472.not.i, i64 %a1, i64 %alu_485.i
   br label %probe_orb_account_cooldown_secs.exit
 
-ite_else_374.i:                                   ; preds = %ite_else_333.i
-  %alu_41667.i = lshr i64 %a1, 20
-  %cmp_lt_420.not.i = icmp ult i64 %alu_41667.i, %a0
-  %alu_431.i = shl i64 %a0, 20
-  %spec.select81.i = select i1 %cmp_lt_420.not.i, i64 %a1, i64 %alu_431.i
-  br label %probe_orb_account_cooldown_secs.exit
-
-probe_orb_account_cooldown_secs.exit:             ; preds = %ite_then_23.i, %ite_else_37.i, %ite_then_55.i, %ite_else_24.i, %ite_then_138.i, %ite_else_139.i, %ite_then_203.i, %ite_else_219.i, %ite_then_259.i, %ite_then_332.i, %ite_then_373.i, %ite_else_374.i
-  %common.ret.op.i = phi i64 [ 600, %ite_then_23.i ], [ 600, %ite_else_37.i ], [ 600, %ite_else_24.i ], [ %.arg_v1.i, %ite_else_139.i ], [ %a0, %ite_then_203.i ], [ %a0, %ite_else_219.i ], [ %arg_v1.arg_v0.i, %ite_then_332.i ], [ %spec.select.i, %ite_then_55.i ], [ %spec.select78.i, %ite_then_138.i ], [ %spec.select79.i, %ite_then_259.i ], [ %spec.select80.i, %ite_then_373.i ], [ %spec.select81.i, %ite_else_374.i ]
+probe_orb_account_cooldown_secs.exit:             ; preds = %ite_then_27.i, %ite_else_43.i, %ite_then_63.i, %ite_else_28.i, %ite_then_157.i, %ite_else_158.i, %ite_then_231.i, %ite_else_249.i, %ite_then_293.i, %ite_else_232.i, %ite_then_420.i, %ite_else_421.i
+  %common.ret.op.i = phi i64 [ %spec.select80.i, %ite_then_420.i ], [ %spec.select78.i, %ite_then_157.i ], [ 600, %ite_then_27.i ], [ %spec.select81.i, %ite_else_421.i ], [ 600, %ite_else_43.i ], [ %a0, %ite_then_231.i ], [ %spec.select.i, %ite_then_63.i ], [ 600, %ite_else_28.i ], [ %.arg_v1.i, %ite_else_158.i ], [ %spec.select79.i, %ite_then_293.i ], [ %a0, %ite_else_249.i ], [ %a0, %ite_else_232.i ]
   ret i64 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_cost_cents_step(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7) local_unnamed_addr #0 {
 entry:
-  %cmp_le_3.not.not.i = icmp ugt i64 %a2, %a0
-  br i1 %cmp_le_3.not.not.i, label %ite_then_10.i, label %ite_else_11.i
+  %t3.not.not.i = icmp ugt i64 %a2, %a0
+  br i1 %t3.not.not.i, label %ite_then_12.i, label %ite_else_13.i
 
-ite_then_10.i:                                    ; preds = %entry
-  %alu_15.i = mul i64 %a5, %a1
-  %alu_19.i = mul i64 %a6, %a2
+ite_then_12.i:                                    ; preds = %entry
+  %alu_17.i = mul i64 %a5, %a1
+  %alu_21.i = mul i64 %a6, %a2
+  %alu_24.i = add i64 %alu_21.i, %alu_17.i
   br label %probe_orb_cost_cents_step.exit
 
-ite_else_11.i:                                    ; preds = %entry
-  %alu_36.i = sub i64 %a0, %a2
-  %alu_40.i = mul i64 %alu_36.i, %a4
-  %alu_43.i = mul i64 %a5, %a1
-  %alu_46.i = add i64 %alu_43.i, %alu_40.i
-  %alu_49.i = mul i64 %a6, %a2
+ite_else_13.i:                                    ; preds = %entry
+  %alu_38.i = sub nuw i64 %a0, %a2
+  %alu_42.i = mul i64 %a4, %alu_38.i
+  %alu_45.i = mul i64 %a5, %a1
+  %alu_48.i = add i64 %alu_45.i, %alu_42.i
+  %alu_51.i = mul i64 %a6, %a2
+  %alu_54.i = add i64 %alu_48.i, %alu_51.i
   br label %probe_orb_cost_cents_step.exit
 
-probe_orb_cost_cents_step.exit:                   ; preds = %ite_then_10.i, %ite_else_11.i
-  %alu_49.sink.i = phi i64 [ %alu_49.i, %ite_else_11.i ], [ %alu_15.i, %ite_then_10.i ]
-  %alu_46.sink.i = phi i64 [ %alu_46.i, %ite_else_11.i ], [ %alu_19.i, %ite_then_10.i ]
-  %alu_55.i = mul i64 %a7, %a3
-  %alu_52.i = add i64 %alu_55.i, 5000000
-  %alu_58.i = add i64 %alu_52.i, %alu_49.sink.i
-  %common.ret.op.in.i = add i64 %alu_58.i, %alu_46.sink.i
+probe_orb_cost_cents_step.exit:                   ; preds = %ite_then_12.i, %ite_else_13.i
+  %alu_54.sink.i = phi i64 [ %alu_54.i, %ite_else_13.i ], [ %alu_24.i, %ite_then_12.i ]
+  %alu_57.i = mul i64 %a7, %a3
+  %alu_60.i = add i64 %alu_57.i, 5000000
+  %common.ret.op.in.i = add i64 %alu_60.i, %alu_54.sink.i
   %common.ret.op.i = udiv i64 %common.ret.op.in.i, 10000000
   ret i64 %common.ret.op.i
 }
@@ -607,146 +599,146 @@ probe_orb_cost_cents_step.exit:                   ; preds = %ite_then_10.i, %ite
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_stream_loop_step(i8 zeroext %a0, i8 zeroext %a1, i32 %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6, i64 %a7, i64 %a8) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_lt_16.i = icmp ult i32 %a3, 257
-  %cmp_lt_25.not.i = icmp ult i64 %a8, %a7
-  %cmp_eq_34.not.i = icmp eq i32 %a3, 0
-  %cmp_lt_45.i = icmp ugt i32 %a4, 1
-  %alu_57.i.narrow = mul i32 %a4, %a3
-  %cmp_lt_64.not.i = icmp ugt i32 %alu_57.i.narrow, %a2
-  %cmp_eq_75.not.i = icmp eq i8 %a1, 1
-  %cmp_le_88.not.not.i = icmp ule i32 %a4, %a5
-  %cmp_le_99.not.not.i = icmp ugt i32 %a6, 1
-  %narrow.i = and i1 %cmp_le_88.not.not.i, %cmp_le_99.not.not.i
-  %0 = zext i1 %narrow.i to i8
-  %1 = select i1 %cmp_eq_75.not.i, i8 2, i8 %0
-  %2 = select i1 %cmp_lt_64.not.i, i8 0, i8 %1
-  %3 = select i1 %cmp_lt_45.i, i8 %2, i8 0
-  %4 = select i1 %cmp_eq_34.not.i, i8 0, i8 %3
-  %5 = select i1 %cmp_lt_25.not.i, i8 2, i8 %4
-  %6 = select i1 %cmp_lt_16.i, i8 %5, i8 2
-  %res = select i1 %cmp_eq_5.not.i, i8 2, i8 %6
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.i = icmp ugt i32 %a3, 256
+  %t29.not.i = icmp ult i64 %a8, %a7
+  %t40.not.i = icmp eq i32 %a3, 0
+  %t53.i = icmp ult i32 %a4, 2
+  %alu_67.i.narrow = mul i32 %a4, %a3
+  %t74.not.i = icmp ult i32 %a2, %alu_67.i.narrow
+  %t87.not.i = icmp eq i8 %a1, 1
+  %t102.not.not.i = icmp ule i32 %a4, %a5
+  %t115.i = icmp ugt i32 %a6, 1
+  %narrow.i = select i1 %t102.not.not.i, i1 %t115.i, i1 false
+  %0 = select i1 %t40.not.i, i1 true, i1 %t53.i
+  %1 = select i1 %0, i1 true, i1 %t74.not.i
+  %.not.i = or i1 %t18.i, %t29.not.i
+  %2 = select i1 %t5.not.i, i1 true, i1 %.not.i
+  %3 = zext i1 %narrow.i to i8
+  %4 = select i1 %t87.not.i, i8 2, i8 %3
+  %5 = select i1 %1, i8 0, i8 %4
+  %res = select i1 %2, i8 2, i8 %5
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_job_ledger_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_9.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_20.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_29.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a1, 1
-  %narrow.i = and i1 %cmp_eq_29.not.i, %cmp_eq_38.not.i
+  %t9.not.i = icmp eq i8 %a2, 1
+  %t22.not.i = icmp eq i8 %a3, 1
+  %t33.not.i = icmp eq i8 %a0, 1
+  %t44.not.i = icmp eq i8 %a1, 1
+  %narrow.i = and i1 %t33.not.i, %t44.not.i
   %0 = zext i1 %narrow.i to i32
-  %1 = select i1 %cmp_eq_20.not.i, i32 256, i32 %0
-  %res = select i1 %cmp_eq_9.not.i, i32 512, i32 %1
+  %1 = select i1 %t22.not.i, i32 256, i32 %0
+  %res = select i1 %t9.not.i, i32 512, i32 %1
   ret i32 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_proc_liveness_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i32 %a4, i64 %a5, i64 %a6) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_27.not.i = icmp ne i8 %a2, 1
-  %cmp_lt_38.i = icmp ugt i32 %a4, 19
-  %cmp_eq_49.not.i = icmp ne i8 %a3, 1
-  %cmp_eq_58.not.i = icmp eq i64 %a6, %a5
-  %narrow.i = or i1 %cmp_eq_49.not.i, %cmp_eq_58.not.i
-  %narrow1.i = and i1 %cmp_lt_38.i, %narrow.i
-  %narrow2.i = and i1 %cmp_eq_27.not.i, %narrow1.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.not.i = icmp eq i8 %a1, 1
+  %t31.not.i = icmp ne i8 %a2, 1
+  %t44.i = icmp ugt i32 %a4, 19
+  %t57.not.i = icmp ne i8 %a3, 1
+  %t68.not.i = icmp eq i64 %a6, %a5
+  %narrow.i = or i1 %t57.not.i, %t68.not.i
+  %narrow1.i = and i1 %t44.i, %narrow.i
+  %narrow2.i = select i1 %t31.not.i, i1 %narrow1.i, i1 false
   %0 = zext i1 %narrow2.i to i8
-  %1 = select i1 %cmp_eq_16.not.i, i8 2, i8 %0
-  %res = select i1 %cmp_eq_5.not.i, i8 0, i8 %1
+  %1 = select i1 %t18.not.i, i8 2, i8 %0
+  %res = select i1 %t5.not.i, i8 0, i8 %1
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_pr_gate_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i8 zeroext %a7, i8 zeroext %a8, i8 zeroext %a9) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a3, 0
-  %cmp_eq_49.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_60.not.i = icmp eq i8 %a5, 1
-  %cmp_eq_71.not.i = icmp eq i8 %a6, 1
-  %cmp_eq_82.not.i = icmp eq i8 %a7, 1
-  %cmp_eq_93.not.i = icmp eq i8 %a8, 1
-  %cmp_eq_104.not.i = icmp eq i8 %a9, 1
-  %0 = and i1 %cmp_eq_93.not.i, %cmp_eq_104.not.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.not.i = icmp eq i8 %a1, 1
+  %t31.not.i = icmp eq i8 %a2, 1
+  %t44.not.i = icmp eq i8 %a3, 0
+  %t57.not.i = icmp eq i8 %a4, 1
+  %t70.not.i = icmp eq i8 %a5, 1
+  %t83.not.i = icmp eq i8 %a6, 1
+  %t96.not.i = icmp eq i8 %a7, 1
+  %t109.not.i = icmp eq i8 %a8, 1
+  %t122.not.i = icmp eq i8 %a9, 1
+  %0 = and i1 %t109.not.i, %t122.not.i
   %1 = select i1 %0, i8 8, i8 9
-  %2 = select i1 %cmp_eq_82.not.i, i8 7, i8 %1
-  %3 = select i1 %cmp_eq_71.not.i, i8 6, i8 %2
-  %4 = select i1 %cmp_eq_60.not.i, i8 5, i8 %3
-  %5 = select i1 %cmp_eq_49.not.i, i8 4, i8 %4
-  %6 = select i1 %cmp_eq_38.not.i, i8 3, i8 %5
-  %7 = select i1 %cmp_eq_27.not.i, i8 2, i8 %6
-  %8 = select i1 %cmp_eq_16.not.i, i8 1, i8 %7
-  %res = select i1 %cmp_eq_5.not.i, i8 0, i8 %8
+  %2 = select i1 %t96.not.i, i8 7, i8 %1
+  %3 = select i1 %t83.not.i, i8 6, i8 %2
+  %4 = select i1 %t70.not.i, i8 5, i8 %3
+  %5 = select i1 %t57.not.i, i8 4, i8 %4
+  %6 = select i1 %t44.not.i, i8 3, i8 %5
+  %7 = select i1 %t31.not.i, i8 2, i8 %6
+  %8 = select i1 %t18.not.i, i8 1, i8 %7
+  %res = select i1 %t5.not.i, i8 0, i8 %8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_turn_summary_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_50.not.i = icmp eq i8 %a1, 0
-  switch i8 %a0, label %ite_then_44.i [
-    i8 2, label %ite_else_19.i
-    i8 3, label %ite_else_32.i
-    i8 1, label %ite_else_45.i
+  %t56.not.i = icmp eq i8 %a1, 0
+  switch i8 %a0, label %ite_then_50.i [
+    i8 2, label %ite_else_21.i
+    i8 3, label %ite_else_36.i
+    i8 1, label %ite_else_51.i
   ]
 
-ite_then_44.i:                                    ; preds = %entry
-  br i1 %cmp_eq_50.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_57.i
+ite_then_50.i:                                    ; preds = %entry
+  br i1 %t56.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_65.i
 
-ite_then_57.i:                                    ; preds = %ite_then_44.i
-  %cmp_eq_63.not.i = icmp eq i8 %a2, 1
-  br i1 %cmp_eq_63.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_70.i
+ite_then_65.i:                                    ; preds = %ite_then_50.i
+  %t71.not.i = icmp eq i8 %a2, 1
+  br i1 %t71.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_80.i
 
-ite_then_70.i:                                    ; preds = %ite_then_57.i
-  %cmp_eq_76.not.i = icmp eq i8 %a3, 1
-  %..i = select i1 %cmp_eq_76.not.i, i32 33554432, i32 50331648
+ite_then_80.i:                                    ; preds = %ite_then_65.i
+  %t86.not.i = icmp eq i8 %a3, 1
+  %..i = select i1 %t86.not.i, i32 33554432, i32 50331648
   br label %probe_orb_turn_summary_step.exit
 
-ite_else_45.i:                                    ; preds = %entry
-  br i1 %cmp_eq_50.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_113.i
+ite_else_51.i:                                    ; preds = %entry
+  br i1 %t56.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_129.i
 
-ite_then_113.i:                                   ; preds = %ite_else_45.i
-  %cmp_eq_119.not.i = icmp eq i8 %a2, 1
-  br i1 %cmp_eq_119.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_126.i
+ite_then_129.i:                                   ; preds = %ite_else_51.i
+  %t135.not.i = icmp eq i8 %a2, 1
+  br i1 %t135.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_144.i
 
-ite_then_126.i:                                   ; preds = %ite_then_113.i
-  %cmp_eq_132.not.i = icmp eq i8 %a3, 1
-  %.16.i = select i1 %cmp_eq_132.not.i, i32 33554432, i32 50331648
+ite_then_144.i:                                   ; preds = %ite_then_129.i
+  %t150.not.i = icmp eq i8 %a3, 1
+  %.16.i = select i1 %t150.not.i, i32 33554432, i32 50331648
   br label %probe_orb_turn_summary_step.exit
 
-ite_else_32.i:                                    ; preds = %entry
-  br i1 %cmp_eq_50.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_199.i
+ite_else_36.i:                                    ; preds = %entry
+  br i1 %t56.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_227.i
 
-ite_then_199.i:                                   ; preds = %ite_else_32.i
-  %cmp_eq_205.not.i = icmp eq i8 %a2, 1
-  br i1 %cmp_eq_205.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_212.i
+ite_then_227.i:                                   ; preds = %ite_else_36.i
+  %t233.not.i = icmp eq i8 %a2, 1
+  br i1 %t233.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_242.i
 
-ite_then_212.i:                                   ; preds = %ite_then_199.i
-  %cmp_eq_218.not.i = icmp eq i8 %a3, 1
-  %.17.i = select i1 %cmp_eq_218.not.i, i32 33554435, i32 50331651
+ite_then_242.i:                                   ; preds = %ite_then_227.i
+  %t248.not.i = icmp eq i8 %a3, 1
+  %.17.i = select i1 %t248.not.i, i32 33554435, i32 50331651
   br label %probe_orb_turn_summary_step.exit
 
-ite_else_19.i:                                    ; preds = %entry
-  br i1 %cmp_eq_50.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_242.i
+ite_else_21.i:                                    ; preds = %entry
+  br i1 %t56.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_276.i
 
-ite_then_242.i:                                   ; preds = %ite_else_19.i
-  %cmp_eq_248.not.i = icmp eq i8 %a2, 1
-  br i1 %cmp_eq_248.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_255.i
+ite_then_276.i:                                   ; preds = %ite_else_21.i
+  %t282.not.i = icmp eq i8 %a2, 1
+  br i1 %t282.not.i, label %probe_orb_turn_summary_step.exit, label %ite_then_291.i
 
-ite_then_255.i:                                   ; preds = %ite_then_242.i
-  %cmp_eq_261.not.i = icmp eq i8 %a3, 1
-  %.18.i = select i1 %cmp_eq_261.not.i, i32 33554690, i32 50331906
+ite_then_291.i:                                   ; preds = %ite_then_276.i
+  %t297.not.i = icmp eq i8 %a3, 1
+  %.18.i = select i1 %t297.not.i, i32 33554690, i32 50331906
   br label %probe_orb_turn_summary_step.exit
 
-probe_orb_turn_summary_step.exit:                 ; preds = %ite_then_44.i, %ite_then_57.i, %ite_then_70.i, %ite_else_45.i, %ite_then_113.i, %ite_then_126.i, %ite_else_32.i, %ite_then_199.i, %ite_then_212.i, %ite_else_19.i, %ite_then_242.i, %ite_then_255.i
-  %common.ret.op.i = phi i32 [ %..i, %ite_then_70.i ], [ 16777216, %ite_then_57.i ], [ 0, %ite_then_44.i ], [ %.16.i, %ite_then_126.i ], [ 16777216, %ite_then_113.i ], [ 65537, %ite_else_45.i ], [ %.17.i, %ite_then_212.i ], [ 16777219, %ite_then_199.i ], [ 3, %ite_else_32.i ], [ %.18.i, %ite_then_255.i ], [ 16777474, %ite_then_242.i ], [ 258, %ite_else_19.i ]
+probe_orb_turn_summary_step.exit:                 ; preds = %ite_then_50.i, %ite_then_65.i, %ite_then_80.i, %ite_else_51.i, %ite_then_129.i, %ite_then_144.i, %ite_else_36.i, %ite_then_227.i, %ite_then_242.i, %ite_else_21.i, %ite_then_276.i, %ite_then_291.i
+  %common.ret.op.i = phi i32 [ %..i, %ite_then_80.i ], [ 16777219, %ite_then_227.i ], [ %.17.i, %ite_then_242.i ], [ 16777216, %ite_then_65.i ], [ %.16.i, %ite_then_144.i ], [ 0, %ite_then_50.i ], [ 65537, %ite_else_51.i ], [ 16777474, %ite_then_276.i ], [ 16777216, %ite_then_129.i ], [ 3, %ite_else_36.i ], [ %.18.i, %ite_then_291.i ], [ 258, %ite_else_21.i ]
   ret i32 %common.ret.op.i
 }
 
@@ -756,155 +748,155 @@ entry:
   %ext1 = zext i8 %a1 to i64
   %ext3 = zext i8 %a3 to i64
   switch i8 %a0, label %probe_orb_usage_limit_status.exit [
-    i8 0, label %ite_else_13.i
-    i8 1, label %ite_else_26.i
-    i8 2, label %ite_else_39.i
+    i8 0, label %ite_else_15.i
+    i8 1, label %ite_else_30.i
+    i8 2, label %ite_else_45.i
   ]
 
-ite_else_39.i:                                    ; preds = %entry
-  %cmp_eq_47.not.i = icmp ne i8 %a4, 1
-  %cmp_lt_60.not.not.i = icmp eq i64 %a5, 0
-  %or.cond.i = or i1 %cmp_eq_47.not.i, %cmp_lt_60.not.not.i
-  br i1 %or.cond.i, label %probe_orb_usage_limit_status.exit, label %ite_else_68.i
+ite_else_45.i:                                    ; preds = %entry
+  %t53.not.i = icmp ne i8 %a4, 1
+  %t68.not.not.i = icmp eq i64 %a5, 0
+  %or.cond.i = or i1 %t53.not.i, %t68.not.not.i
+  br i1 %or.cond.i, label %probe_orb_usage_limit_status.exit, label %ite_else_78.i
 
-ite_else_68.i:                                    ; preds = %ite_else_39.i
-  %alu_72.i = udiv i64 %a5, 60
-  %alu_74.i = udiv i64 %a5, 3600
-  %alu_76.i = udiv i64 %a5, 86400
-  %cmp_lt_79.i = icmp ugt i64 %a5, 3599
-  br i1 %cmp_lt_79.i, label %ite_then_86.i, label %ite_else_290.i
+ite_else_78.i:                                    ; preds = %ite_else_45.i
+  %alu_82.i = udiv i64 %a5, 60
+  %alu_84.i = udiv i64 %a5, 3600
+  %alu_86.i = udiv i64 %a5, 86400
+  %t89.i = icmp ugt i64 %a5, 3599
+  br i1 %t89.i, label %ite_then_98.i, label %ite_else_327.i
 
-ite_then_86.i:                                    ; preds = %ite_else_68.i
-  %cmp_lt_91.i = icmp ugt i64 %a5, 172799
-  br i1 %cmp_lt_91.i, label %ite_then_117.i, label %ite_then_242.i
+ite_then_98.i:                                    ; preds = %ite_else_78.i
+  %t103.i = icmp ugt i64 %a5, 172799
+  br i1 %t103.i, label %ite_then_134.i, label %ite_then_274.i
 
-ite_then_117.i:                                   ; preds = %ite_then_86.i
-  %cmp_lt_123.i = icmp ult i64 %a5, 1449551462400
-  br i1 %cmp_lt_123.i, label %ite_then_130.i, label %probe_orb_usage_limit_status.exit
+ite_then_134.i:                                   ; preds = %ite_then_98.i
+  %t140.i = icmp ult i64 %a5, 1449551462400
+  br i1 %t140.i, label %ite_then_149.i, label %probe_orb_usage_limit_status.exit
 
-ite_then_130.i:                                   ; preds = %ite_then_117.i
-  %alu_135.i = shl i64 %alu_76.i, 40
-  %alu_137.i = or disjoint i64 %alu_135.i, 12884901890
+ite_then_149.i:                                   ; preds = %ite_then_134.i
+  %alu_154.i = shl i64 %alu_86.i, 40
+  %alu_156.i = or disjoint i64 %alu_154.i, 12884901890
   br label %probe_orb_usage_limit_status.exit
 
-ite_then_242.i:                                   ; preds = %ite_then_86.i
-  %alu_247.i = shl nuw nsw i64 %alu_74.i, 40
-  %alu_249.i = or disjoint i64 %alu_247.i, 8589934594
+ite_then_274.i:                                   ; preds = %ite_then_98.i
+  %alu_279.i = shl nuw nsw i64 %alu_84.i, 40
+  %alu_281.i = or disjoint i64 %alu_279.i, 8589934594
   br label %probe_orb_usage_limit_status.exit
 
-ite_else_290.i:                                   ; preds = %ite_else_68.i
-  %cmp_le_346.not.i = icmp ult i64 %a5, 60
-  br i1 %cmp_le_346.not.i, label %probe_orb_usage_limit_status.exit, label %ite_then_367.i
+ite_else_327.i:                                   ; preds = %ite_else_78.i
+  %t389.not.i = icmp ult i64 %a5, 60
+  br i1 %t389.not.i, label %probe_orb_usage_limit_status.exit, label %ite_then_414.i
 
-ite_then_367.i:                                   ; preds = %ite_else_290.i
-  %alu_372.i = shl nuw nsw i64 %alu_72.i, 40
-  %alu_374.i = or disjoint i64 %alu_372.i, 4294967298
+ite_then_414.i:                                   ; preds = %ite_else_327.i
+  %alu_419.i = shl nuw nsw i64 %alu_82.i, 40
+  %alu_421.i = or disjoint i64 %alu_419.i, 4294967298
   br label %probe_orb_usage_limit_status.exit
 
-ite_else_26.i:                                    ; preds = %entry
-  %0 = add nsw i64 %ext1, -5
-  %or.cond82.i = icmp ult i64 %0, -4
-  br i1 %or.cond82.i, label %probe_orb_usage_limit_status.exit, label %ite_else_506.i
+ite_else_30.i:                                    ; preds = %entry
+  %0 = add i8 %a1, -5
+  %or.cond82.i = icmp ult i8 %0, -4
+  br i1 %or.cond82.i, label %probe_orb_usage_limit_status.exit, label %ite_else_569.i
 
-ite_else_506.i:                                   ; preds = %ite_else_26.i
-  switch i8 %a1, label %ite_then_635.i [
-    i8 1, label %ite_else_623.i
-    i8 2, label %ite_else_636.i
+ite_else_569.i:                                   ; preds = %ite_else_30.i
+  switch i8 %a1, label %ite_then_714.i [
+    i8 1, label %ite_else_700.i
+    i8 2, label %ite_else_715.i
   ]
 
-ite_then_635.i:                                   ; preds = %ite_else_506.i
-  %alu_610.i = shl nuw nsw i64 %ext1, 8
-  %alu_642.i = or disjoint i64 %alu_610.i, 1
+ite_then_714.i:                                   ; preds = %ite_else_569.i
+  %alu_685.i = shl nuw nsw i64 %ext1, 8
+  %alu_721.i = or disjoint i64 %alu_685.i, 1
   br label %probe_orb_usage_limit_status.exit
 
-ite_else_636.i:                                   ; preds = %ite_else_506.i
-  %cmp_eq_650.not.i = icmp ne i8 %a2, 1
-  %cmp_le_671.i = icmp ugt i8 %a3, 100
-  %or.cond83.i = or i1 %cmp_eq_650.not.i, %cmp_le_671.i
-  br i1 %or.cond83.i, label %probe_orb_usage_limit_status.exit, label %ite_else_679.i
+ite_else_715.i:                                   ; preds = %ite_else_569.i
+  %t729.not.i = icmp ne i8 %a2, 1
+  %t752.i = icmp ugt i8 %a3, 100
+  %or.cond83.i = select i1 %t729.not.i, i1 true, i1 %t752.i
+  br i1 %or.cond83.i, label %probe_orb_usage_limit_status.exit, label %ite_else_762.i
 
-ite_else_679.i:                                   ; preds = %ite_else_636.i
-  %alu_693.i = shl nuw nsw i64 %ext3, 24
-  %alu_702.i = or disjoint i64 %alu_693.i, 66049
+ite_else_762.i:                                   ; preds = %ite_else_715.i
+  %alu_776.i = shl nuw nsw i64 %ext3, 24
+  %alu_785.i = or disjoint i64 %alu_776.i, 66049
   br label %probe_orb_usage_limit_status.exit
 
-ite_else_623.i:                                   ; preds = %ite_else_506.i
-  %cmp_eq_708.not.i = icmp ne i8 %a2, 1
-  %cmp_le_729.i = icmp ugt i8 %a3, 100
-  %or.cond84.i = or i1 %cmp_eq_708.not.i, %cmp_le_729.i
-  br i1 %or.cond84.i, label %probe_orb_usage_limit_status.exit, label %ite_else_737.i
+ite_else_700.i:                                   ; preds = %ite_else_569.i
+  %t791.not.i = icmp ne i8 %a2, 1
+  %t814.i = icmp ugt i8 %a3, 100
+  %or.cond84.i = select i1 %t791.not.i, i1 true, i1 %t814.i
+  br i1 %or.cond84.i, label %probe_orb_usage_limit_status.exit, label %ite_else_824.i
 
-ite_else_737.i:                                   ; preds = %ite_else_623.i
-  %alu_751.i = shl nuw nsw i64 %ext3, 24
-  %alu_760.i = or disjoint i64 %alu_751.i, 65793
+ite_else_824.i:                                   ; preds = %ite_else_700.i
+  %alu_838.i = shl nuw nsw i64 %ext3, 24
+  %alu_847.i = or disjoint i64 %alu_838.i, 65793
   br label %probe_orb_usage_limit_status.exit
 
-ite_else_13.i:                                    ; preds = %entry
+ite_else_15.i:                                    ; preds = %entry
   br label %probe_orb_usage_limit_status.exit
 
-probe_orb_usage_limit_status.exit:                ; preds = %entry, %ite_else_39.i, %ite_then_117.i, %ite_then_130.i, %ite_then_242.i, %ite_else_290.i, %ite_then_367.i, %ite_else_26.i, %ite_then_635.i, %ite_else_636.i, %ite_else_679.i, %ite_else_623.i, %ite_else_737.i, %ite_else_13.i
-  %common.ret.op.i = phi i64 [ %alu_137.i, %ite_then_130.i ], [ %alu_249.i, %ite_then_242.i ], [ %alu_374.i, %ite_then_367.i ], [ %alu_642.i, %ite_then_635.i ], [ %alu_702.i, %ite_else_679.i ], [ %alu_760.i, %ite_else_737.i ], [ 0, %ite_else_13.i ], [ 3, %entry ], [ 2, %ite_else_39.i ], [ -1086626725886, %ite_then_117.i ], [ 1103806595074, %ite_else_290.i ], [ 1, %ite_else_26.i ], [ 513, %ite_else_636.i ], [ 257, %ite_else_623.i ]
+probe_orb_usage_limit_status.exit:                ; preds = %entry, %ite_else_45.i, %ite_then_134.i, %ite_then_149.i, %ite_then_274.i, %ite_else_327.i, %ite_then_414.i, %ite_else_30.i, %ite_then_714.i, %ite_else_715.i, %ite_else_762.i, %ite_else_700.i, %ite_else_824.i, %ite_else_15.i
+  %common.ret.op.i = phi i64 [ 1103806595074, %ite_else_327.i ], [ 3, %entry ], [ 2, %ite_else_45.i ], [ %alu_156.i, %ite_then_149.i ], [ %alu_721.i, %ite_then_714.i ], [ 0, %ite_else_15.i ], [ %alu_847.i, %ite_else_824.i ], [ 257, %ite_else_700.i ], [ -1086626725886, %ite_then_134.i ], [ %alu_785.i, %ite_else_762.i ], [ 513, %ite_else_715.i ], [ %alu_421.i, %ite_then_414.i ], [ %alu_281.i, %ite_then_274.i ], [ 1, %ite_else_30.i ]
   ret i64 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_relative_time_bucket(i64 %a0) local_unnamed_addr #0 {
 entry:
-  %cmp_lt_2.i = icmp ugt i64 %a0, 44
-  br i1 %cmp_lt_2.i, label %ite_then_9.i, label %probe_orb_relative_time_bucket.exit
+  %t2.i = icmp ugt i64 %a0, 44
+  br i1 %t2.i, label %ite_then_11.i, label %probe_orb_relative_time_bucket.exit
 
-ite_then_9.i:                                     ; preds = %entry
-  %cmp_lt_14.i = icmp ugt i64 %a0, 3599
-  br i1 %cmp_lt_14.i, label %ite_then_21.i, label %ite_else_22.i
+ite_then_11.i:                                    ; preds = %entry
+  %t16.i = icmp ugt i64 %a0, 3599
+  br i1 %t16.i, label %ite_then_25.i, label %ite_else_26.i
 
-ite_then_21.i:                                    ; preds = %ite_then_9.i
-  %cmp_lt_26.i = icmp ugt i64 %a0, 86399
-  br i1 %cmp_lt_26.i, label %ite_then_33.i, label %ite_else_34.i
+ite_then_25.i:                                    ; preds = %ite_then_11.i
+  %t30.i = icmp ugt i64 %a0, 86399
+  br i1 %t30.i, label %ite_then_39.i, label %ite_else_40.i
 
-ite_then_33.i:                                    ; preds = %ite_then_21.i
-  %cmp_lt_38.i = icmp ugt i64 %a0, 604799
-  br i1 %cmp_lt_38.i, label %ite_then_45.i, label %ite_else_46.i
+ite_then_39.i:                                    ; preds = %ite_then_25.i
+  %t44.i = icmp ugt i64 %a0, 604799
+  br i1 %t44.i, label %ite_then_53.i, label %ite_else_54.i
 
-ite_then_45.i:                                    ; preds = %ite_then_33.i
-  %cmp_lt_52.i = icmp ult i64 %a0, 2597596220620800
-  br i1 %cmp_lt_52.i, label %ite_then_59.i, label %probe_orb_relative_time_bucket.exit
+ite_then_53.i:                                    ; preds = %ite_then_39.i
+  %t60.i = icmp ult i64 %a0, 2597596220620800
+  br i1 %t60.i, label %ite_then_69.i, label %probe_orb_relative_time_bucket.exit
 
-ite_then_59.i:                                    ; preds = %ite_then_45.i
-  %alu_49.i = udiv i64 %a0, 604800
-  %alu_64.i = shl nuw nsw i64 %alu_49.i, 8
-  %alu_66.i = or disjoint i64 %alu_64.i, 4
+ite_then_69.i:                                    ; preds = %ite_then_53.i
+  %alu_57.i = udiv i64 %a0, 604800
+  %alu_74.i = shl nuw nsw i64 %alu_57.i, 8
+  %alu_76.i = or disjoint i64 %alu_74.i, 4
   br label %probe_orb_relative_time_bucket.exit
 
-ite_else_46.i:                                    ; preds = %ite_then_33.i
-  %alu_70.lhs.trunc.i = trunc i64 %a0 to i32
-  %alu_7010.i = udiv i32 %alu_70.lhs.trunc.i, 86400
-  %0 = shl nuw nsw i32 %alu_7010.i, 8
+ite_else_54.i:                                    ; preds = %ite_then_39.i
+  %alu_80.lhs.trunc.i = trunc i64 %a0 to i32
+  %alu_8010.i = udiv i32 %alu_80.lhs.trunc.i, 86400
+  %0 = shl nuw nsw i32 %alu_8010.i, 8
   %1 = or disjoint i32 %0, 3
-  %alu_74.i = zext nneg i32 %1 to i64
+  %alu_84.i = zext nneg i32 %1 to i64
   br label %probe_orb_relative_time_bucket.exit
 
-ite_else_34.i:                                    ; preds = %ite_then_21.i
-  %alu_77.lhs.trunc.i = trunc i64 %a0 to i32
-  %alu_7711.i = udiv i32 %alu_77.lhs.trunc.i, 3600
-  %2 = shl nuw nsw i32 %alu_7711.i, 8
+ite_else_40.i:                                    ; preds = %ite_then_25.i
+  %alu_87.lhs.trunc.i = trunc i64 %a0 to i32
+  %alu_8711.i = udiv i32 %alu_87.lhs.trunc.i, 3600
+  %2 = shl nuw nsw i32 %alu_8711.i, 8
   %3 = or disjoint i32 %2, 2
-  %alu_81.i = zext nneg i32 %3 to i64
+  %alu_91.i = zext nneg i32 %3 to i64
   br label %probe_orb_relative_time_bucket.exit
 
-ite_else_22.i:                                    ; preds = %ite_then_9.i
-  %cmp_le_87.not.i = icmp ult i64 %a0, 60
-  br i1 %cmp_le_87.not.i, label %probe_orb_relative_time_bucket.exit, label %ite_else_95.i
+ite_else_26.i:                                    ; preds = %ite_then_11.i
+  %t97.not.i = icmp ult i64 %a0, 60
+  br i1 %t97.not.i, label %probe_orb_relative_time_bucket.exit, label %ite_else_107.i
 
-ite_else_95.i:                                    ; preds = %ite_else_22.i
-  %alu_84.lhs.trunc.i = trunc i64 %a0 to i16
-  %alu_8412.i = udiv i16 %alu_84.lhs.trunc.i, 60
-  %4 = shl nuw nsw i16 %alu_8412.i, 8
+ite_else_107.i:                                   ; preds = %ite_else_26.i
+  %alu_94.lhs.trunc.i = trunc i64 %a0 to i16
+  %alu_9412.i = udiv i16 %alu_94.lhs.trunc.i, 60
+  %4 = shl nuw nsw i16 %alu_9412.i, 8
   %5 = or disjoint i16 %4, 1
-  %alu_102.i = zext nneg i16 %5 to i64
+  %alu_114.i = zext nneg i16 %5 to i64
   br label %probe_orb_relative_time_bucket.exit
 
-probe_orb_relative_time_bucket.exit:              ; preds = %entry, %ite_then_45.i, %ite_then_59.i, %ite_else_46.i, %ite_else_34.i, %ite_else_22.i, %ite_else_95.i
-  %common.ret.op.i = phi i64 [ %alu_66.i, %ite_then_59.i ], [ %alu_74.i, %ite_else_46.i ], [ %alu_81.i, %ite_else_34.i ], [ %alu_102.i, %ite_else_95.i ], [ 1099511627524, %ite_then_45.i ], [ 257, %ite_else_22.i ], [ 0, %entry ]
+probe_orb_relative_time_bucket.exit:              ; preds = %entry, %ite_then_53.i, %ite_then_69.i, %ite_else_54.i, %ite_else_40.i, %ite_else_26.i, %ite_else_107.i
+  %common.ret.op.i = phi i64 [ %alu_76.i, %ite_then_69.i ], [ 257, %ite_else_26.i ], [ %alu_84.i, %ite_else_54.i ], [ %alu_91.i, %ite_else_40.i ], [ 1099511627524, %ite_then_53.i ], [ %alu_114.i, %ite_else_107.i ], [ 0, %entry ]
   ret i64 %common.ret.op.i
 }
 
@@ -914,177 +906,176 @@ entry:
   %ext0 = zext i32 %a0 to i64
   %ext1 = zext i32 %a1 to i64
   %ext3 = zext i32 %a3 to i64
-  %cmp_le_9.i = icmp ugt i8 %a2, 2
-  %alu_20.i = shl nuw i64 %ext1, 32
-  %alu_23.i = or disjoint i64 %alu_20.i, %ext0
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 2
-  %cmp_eq_38.not.i = icmp eq i8 %a2, 1
-  %alu_46.i = xor i64 %ext3, 4294967295
-  %cmp_le_53.not.not.i = icmp ult i64 %alu_46.i, %ext0
-  %cmp_le_62.not.not.i = icmp eq i32 %a1, -1
-  %alu_71.i = add i64 %alu_20.i, 4294967296
-  %alu_77.i = or disjoint i64 %alu_71.i, 4294967295
-  %sel_81.i = select i1 %cmp_le_62.not.not.i, i64 -1, i64 %alu_77.i
-  %alu_86.i = add nuw nsw i64 %ext3, %ext0
-  %alu_87.i = and i64 %alu_86.i, 4294967295
-  %alu_91.i = or i64 %alu_86.i, -4294967296
-  %alu_94.i = or disjoint i64 %alu_87.i, %alu_71.i
-  %sel_99.i = select i1 %cmp_le_62.not.not.i, i64 %alu_91.i, i64 %alu_94.i
-  %sel_104.i = select i1 %cmp_le_53.not.not.i, i64 %sel_81.i, i64 %sel_99.i
-  %cmp_lt_108.not.not.i = icmp eq i32 %a3, 0
-  %sel_123.i.v = select i1 %cmp_le_62.not.not.i, i64 -4294967296, i64 %alu_71.i
-  %sel_140.i.v = select i1 %cmp_lt_108.not.not.i, i64 %ext0, i64 %ext3
-  %sel_140.i = or disjoint i64 %sel_123.i.v, %sel_140.i.v
-  %sel_145.i = select i1 %cmp_eq_38.not.i, i64 %sel_140.i, i64 %sel_104.i
-  %sel_155.i = select i1 %cmp_eq_27.not.i, i64 %sel_123.i.v, i64 %sel_145.i
-  %sel_160.i = select i1 %cmp_le_9.i, i64 %alu_23.i, i64 %sel_155.i
-  ret i64 %sel_160.i
+  %t9.i = icmp ugt i8 %a2, 2
+  %alu_22.i = shl nuw i64 %ext1, 32
+  %alu_25.i = or disjoint i64 %alu_22.i, %ext0
+  %t29.not.i = icmp eq i8 %a2, 2
+  %t42.not.i = icmp eq i8 %a2, 1
+  %alu_52.i = xor i64 %ext3, 4294967295
+  %t59.not.not.i = icmp ult i64 %alu_52.i, %ext0
+  %t70.not.not.i = icmp eq i32 %a1, -1
+  %alu_81.i = add i64 %alu_22.i, 4294967296
+  %alu_87.i = or disjoint i64 %alu_81.i, 4294967295
+  %sel_91.i = select i1 %t70.not.not.i, i64 -1, i64 %alu_87.i
+  %alu_96.i = add nuw nsw i64 %ext3, %ext0
+  %alu_97.i = and i64 %alu_96.i, 4294967295
+  %alu_101.i = or i64 %alu_96.i, -4294967296
+  %alu_104.i = or disjoint i64 %alu_97.i, %alu_81.i
+  %sel_109.i = select i1 %t70.not.not.i, i64 %alu_101.i, i64 %alu_104.i
+  %sel_114.i = select i1 %t59.not.not.i, i64 %sel_91.i, i64 %sel_109.i
+  %t118.not.not.i = icmp eq i32 %a3, 0
+  %sel_135.v.i = select i1 %t70.not.not.i, i64 -4294967296, i64 %alu_81.i
+  %sel_152.v.i = select i1 %t118.not.not.i, i64 %ext0, i64 %ext3
+  %sel_152.i = or disjoint i64 %sel_152.v.i, %sel_135.v.i
+  %sel_157.i = select i1 %t42.not.i, i64 %sel_152.i, i64 %sel_114.i
+  %sel_167.i = select i1 %t29.not.i, i64 %sel_135.v.i, i64 %sel_157.i
+  %sel_172.i = select i1 %t9.i, i64 %alu_25.i, i64 %sel_167.i
+  ret i64 %sel_172.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_attribution_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %ext0 = zext i8 %a0 to i64
-  %ext1 = zext i8 %a1 to i64
-  %cmp_le_11.i = icmp ugt i8 %a0, 6
-  %cmp_eq_20.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_29.not.i = icmp eq i8 %a1, 6
-  %cmp_eq_54.not.i = icmp eq i8 %a1, 4
-  %cmp_eq_67.not.i = icmp eq i8 %a1, 3
-  %cmp_eq_80.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_89.not.i = icmp eq i8 %a1, 2
-  %cmp_eq_98.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_115.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_133.not.i = icmp eq i8 %a1, 5
-  %sel_156.i = select i1 %cmp_eq_20.not.i, i64 256, i64 0
-  %cmp_eq_160.not.i = icmp eq i8 %a0, 5
-  %cmp_eq_187.not.i = icmp eq i8 %a0, 3
-  %cmp_eq_196.not.i = icmp eq i8 %a0, 4
-  %cmp_eq_205.not.i = icmp eq i8 %a0, 6
-  %sel_225.v.i = select i1 %cmp_eq_20.not.i, i64 %ext0, i64 %ext1
-  %sel_225.i = or disjoint i64 %sel_225.v.i, 256
-  %sel_230.i = select i1 %cmp_eq_29.not.i, i64 262, i64 6
-  %sel_235.i = select i1 %cmp_eq_205.not.i, i64 %sel_230.i, i64 %ext0
-  %sel_240.i = select i1 %cmp_eq_54.not.i, i64 260, i64 4
-  %sel_245.i = select i1 %cmp_eq_196.not.i, i64 %sel_240.i, i64 %sel_235.i
-  %sel_250.i = select i1 %cmp_eq_67.not.i, i64 259, i64 3
-  %sel_255.i = select i1 %cmp_eq_187.not.i, i64 %sel_250.i, i64 %sel_245.i
-  %0 = and i1 %cmp_eq_89.not.i, %cmp_eq_98.not.i
-  %sel_265.i = select i1 %0, i64 %sel_225.i, i64 %ext0
-  %sel_270.i = select i1 %cmp_eq_115.not.i, i64 %sel_225.i, i64 %ext0
-  %sel_275.i = select i1 %cmp_eq_80.not.i, i64 %sel_270.i, i64 %sel_265.i
-  %1 = add nsw i64 %ext0, -1
-  %2 = icmp ult i64 %1, 2
-  %sel_285.i = select i1 %2, i64 %sel_275.i, i64 %sel_255.i
-  %sel_290.i = select i1 %cmp_eq_133.not.i, i64 261, i64 %ext0
-  %sel_295.i = select i1 %cmp_eq_89.not.i, i64 258, i64 %sel_290.i
-  %sel_300.i = select i1 %cmp_eq_80.not.i, i64 257, i64 %sel_295.i
-  %sel_305.i = select i1 %cmp_eq_160.not.i, i64 %sel_300.i, i64 %sel_285.i
-  %sel_310.i = select i1 %cmp_eq_20.not.i, i64 %sel_225.i, i64 %sel_305.i
-  %sel_315.i = select i1 %cmp_le_11.i, i64 %sel_156.i, i64 %sel_310.i
-  %res = trunc i64 %sel_315.i to i32
-  ret i32 %res
+  %ext0 = zext i8 %a0 to i32
+  %ext1 = zext i8 %a1 to i32
+  %t11.i = icmp ugt i8 %a0, 6
+  %t22.not.i = icmp eq i8 %a1, 0
+  %t33.not.i = icmp eq i8 %a1, 6
+  %t60.not.i = icmp eq i8 %a1, 4
+  %t75.not.i = icmp eq i8 %a1, 3
+  %t90.not.i = icmp eq i8 %a1, 1
+  %t101.not.i = icmp eq i8 %a1, 2
+  %t112.not.i = icmp eq i8 %a3, 1
+  %t131.not.i = icmp eq i8 %a2, 1
+  %t151.not.i = icmp eq i8 %a1, 5
+  %sel_176.i = select i1 %t22.not.i, i32 256, i32 0
+  %t180.not.i = icmp eq i8 %a0, 5
+  %t213.not.i = icmp eq i8 %a0, 3
+  %t224.not.i = icmp eq i8 %a0, 4
+  %t235.not.i = icmp eq i8 %a0, 6
+  %sel_257.v.i = select i1 %t22.not.i, i32 %ext0, i32 %ext1
+  %sel_257.i = or disjoint i32 %sel_257.v.i, 256
+  %sel_262.i = select i1 %t33.not.i, i32 262, i32 6
+  %sel_267.i = select i1 %t235.not.i, i32 %sel_262.i, i32 %ext0
+  %sel_272.i = select i1 %t60.not.i, i32 260, i32 4
+  %sel_277.i = select i1 %t224.not.i, i32 %sel_272.i, i32 %sel_267.i
+  %sel_282.i = select i1 %t75.not.i, i32 259, i32 3
+  %sel_287.i = select i1 %t213.not.i, i32 %sel_282.i, i32 %sel_277.i
+  %0 = and i1 %t101.not.i, %t112.not.i
+  %sel_297.i = select i1 %0, i32 %sel_257.i, i32 %ext0
+  %sel_302.i = select i1 %t131.not.i, i32 %sel_257.i, i32 %ext0
+  %sel_307.i = select i1 %t90.not.i, i32 %sel_302.i, i32 %sel_297.i
+  %1 = add i8 %a0, -1
+  %2 = icmp ult i8 %1, 2
+  %sel_317.i = select i1 %2, i32 %sel_307.i, i32 %sel_287.i
+  %sel_322.i = select i1 %t151.not.i, i32 261, i32 %ext0
+  %sel_327.i = select i1 %t101.not.i, i32 258, i32 %sel_322.i
+  %sel_332.i = select i1 %t90.not.i, i32 257, i32 %sel_327.i
+  %sel_337.i = select i1 %t180.not.i, i32 %sel_332.i, i32 %sel_317.i
+  %sel_342.i = select i1 %t22.not.i, i32 %sel_257.i, i32 %sel_337.i
+  %sel_347.i = select i1 %t11.i, i32 %sel_176.i, i32 %sel_342.i
+  ret i32 %sel_347.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_schedule_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i64 %a6, i64 %a7, i64 %a8) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_18.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_29.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a3, 1
-  %cmp_lt_47.not.i = icmp ult i64 %a6, %a7
-  %cmp_le_56.not.not.i = icmp ugt i64 %a7, %a8
-  %cmp_eq_67.not.i = icmp eq i8 %a5, 1
-  %0 = or i1 %cmp_eq_67.not.i, %cmp_le_56.not.not.i
-  %sel_79.i = select i1 %0, i8 4, i8 3
-  %sel_83.i = select i1 %cmp_lt_47.not.i, i8 %sel_79.i, i8 4
-  %1 = or i1 %cmp_eq_29.not.i, %cmp_eq_38.not.i
-  %sel_91.i = select i1 %1, i8 0, i8 %sel_83.i
-  %cmp_eq_97.not.i = icmp eq i8 %a1, 1
-  %not.cmp_eq_38.not.i = xor i1 %cmp_eq_38.not.i, true
-  %sel_105.i = zext i1 %not.cmp_eq_38.not.i to i8
-  %sel_109.i = select i1 %cmp_eq_97.not.i, i8 2, i8 %sel_105.i
-  %sel_114.i = select i1 %cmp_eq_18.not.i, i8 %sel_109.i, i8 %sel_91.i
-  %res = select i1 %cmp_eq_5.not.i, i8 %sel_114.i, i8 0
+  %t5.not.i = icmp eq i8 %a4, 1
+  %t20.not.i = icmp eq i8 %a0, 0
+  %t33.not.i = icmp eq i8 %a2, 1
+  %t44.not.i = icmp eq i8 %a3, 1
+  %t55.not.i = icmp ult i64 %a6, %a7
+  %t66.not.not.i = icmp ule i64 %a7, %a8
+  %t79.not.i = icmp ne i8 %a5, 1
+  %0 = and i1 %t79.not.i, %t55.not.i
+  %1 = and i1 %0, %t66.not.not.i
+  %sel_97.i = select i1 %1, i8 3, i8 4
+  %2 = or i1 %t33.not.i, %t44.not.i
+  %sel_105.i = select i1 %2, i8 0, i8 %sel_97.i
+  %t111.not.i = icmp eq i8 %a1, 1
+  %not.t44.not.i = xor i1 %t44.not.i, true
+  %sel_121.i = zext i1 %not.t44.not.i to i8
+  %sel_125.i = select i1 %t111.not.i, i8 2, i8 %sel_121.i
+  %sel_130.i = select i1 %t20.not.i, i8 %sel_125.i, i8 %sel_105.i
+  %res = select i1 %t5.not.i, i8 %sel_130.i, i8 0
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_stats_settle_step(i64 %a0, i64 %a1, i8 zeroext %a2) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a2, 1
-  %sel_28.i = tail call i64 @llvm.uadd.sat.i64(i64 %a1, i64 %a0)
-  %sel_33.i = select i1 %cmp_eq_5.not.i, i64 %a0, i64 %sel_28.i
-  ret i64 %sel_33.i
+  %t5.not.i = icmp eq i8 %a2, 1
+  %sel_32.i = tail call i64 @llvm.uadd.sat.i64(i64 %a1, i64 %a0)
+  %sel_37.i = select i1 %t5.not.i, i64 %a0, i64 %sel_32.i
+  ret i64 %sel_37.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_privilege_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i64 %a7, i64 %a8, i64 %a9) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_16.not.i = icmp eq i8 %a6, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a5, 0
-  %cmp_le_36.not.not.i = icmp ugt i64 %a8, %a7
-  %cmp_le_45.not.not.i = icmp ugt i64 %a9, %a7
-  %cmp_eq_56.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_67.not.i = icmp eq i8 %a2, 1
-  %cmp_le_82.not.not.i = icmp ugt i8 %a3, %a4
-  %cmp_lt_91.i = icmp ugt i8 %a3, 1
-  %0 = select i1 %cmp_lt_91.i, i32 1, i32 257
-  %1 = and i1 %cmp_eq_56.not.i, %cmp_eq_67.not.i
-  %2 = select i1 %cmp_le_82.not.not.i, i32 0, i32 %0
-  %3 = and i1 %cmp_le_36.not.not.i, %cmp_le_45.not.not.i
-  %4 = and i1 %cmp_eq_27.not.i, %3
-  %5 = select i1 %1, i32 %2, i32 0
-  %6 = or i1 %cmp_eq_5.not.i, %cmp_eq_16.not.i
-  %7 = select i1 %4, i32 %5, i32 65536
-  %res = select i1 %6, i32 65536, i32 %7
+  %t5.not.i = icmp eq i8 %a1, 0
+  %t18.not.i = icmp eq i8 %a6, 1
+  %t31.not.i = icmp ne i8 %a5, 0
+  %t42.not.not.i = icmp ule i64 %a8, %a7
+  %t53.not.not.i = icmp ule i64 %a9, %a7
+  %t66.not.i = icmp eq i8 %a0, 1
+  %t79.not.i = icmp eq i8 %a2, 1
+  %t96.not.not.i = icmp ule i8 %a3, %a4
+  %t107.i = icmp ugt i8 %a3, 1
+  %0 = and i1 %t66.not.i, %t79.not.i
+  %1 = select i1 %0, i1 %t96.not.not.i, i1 false
+  %.not4.i = or i1 %t42.not.not.i, %t53.not.not.i
+  %2 = or i1 %t18.not.i, %.not4.i
+  %3 = or i1 %t31.not.i, %2
+  %4 = or i1 %t5.not.i, %3
+  %5 = select i1 %t107.i, i32 1, i32 257
+  %6 = select i1 %1, i32 %5, i32 0
+  %res = select i1 %4, i32 65536, i32 %6
   ret i32 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_bunker_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_le_13.i = icmp ugt i8 %a0, 2
-  %cmp_eq_22.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_31.not.i = icmp eq i8 %a3, 2
-  %cmp_eq_40.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_49.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_58.not.i = icmp eq i8 %a4, 1
-  %sel_66.i = select i1 %cmp_eq_58.not.i, i32 0, i32 257
-  %sel_76.i = select i1 %cmp_eq_58.not.i, i32 0, i32 65794
-  %0 = or i1 %cmp_eq_22.not.i, %cmp_eq_31.not.i
-  %sel_85.i = select i1 %0, i32 65794, i32 %sel_76.i
-  %cmp_eq_89.not.i = icmp eq i8 %a0, 2
-  %cmp_eq_98.not.i = icmp eq i8 %a0, 1
-  %sel_107.i = select i1 %cmp_eq_98.not.i, i32 %sel_66.i, i32 0
-  %1 = or i1 %cmp_eq_40.not.i, %cmp_eq_49.not.i
-  %sel_115.i = select i1 %1, i32 257, i32 %sel_107.i
-  %sel_120.i = select i1 %cmp_eq_89.not.i, i32 %sel_76.i, i32 %sel_115.i
-  %sel_128.i = select i1 %0, i32 65794, i32 %sel_120.i
-  %sel_133.i = select i1 %cmp_le_13.i, i32 %sel_85.i, i32 %sel_128.i
-  ret i32 %sel_133.i
+  %t13.i = icmp ugt i8 %a0, 2
+  %t24.not.i = icmp eq i8 %a1, 1
+  %t35.not.i = icmp eq i8 %a3, 2
+  %t46.not.i = icmp eq i8 %a2, 1
+  %t57.not.i = icmp eq i8 %a3, 1
+  %t68.not.i = icmp ne i8 %a4, 1
+  %sel_88.i = select i1 %t68.not.i, i32 65794, i32 0
+  %0 = or i1 %t24.not.i, %t35.not.i
+  %sel_97.i = select i1 %0, i32 65794, i32 %sel_88.i
+  %t101.not.i = icmp eq i8 %a0, 2
+  %t112.not.i = icmp eq i8 %a0, 1
+  %1 = and i1 %t112.not.i, %t68.not.i
+  %2 = or i1 %t57.not.i, %1
+  %3 = or i1 %t46.not.i, %2
+  %sel_131.i = select i1 %3, i32 257, i32 0
+  %sel_136.i = select i1 %t101.not.i, i32 %sel_88.i, i32 %sel_131.i
+  %sel_144.i = select i1 %0, i32 65794, i32 %sel_136.i
+  %sel_149.i = select i1 %t13.i, i32 %sel_97.i, i32 %sel_144.i
+  ret i32 %sel_149.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_deploy_gate_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i32 %a7) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_9.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_18.not.i = icmp ne i8 %a0, 1
-  %cmp_eq_30.not.i = icmp eq i8 %a5, 1
-  %cmp_eq_53.not.i = icmp eq i8 %a2, 0
-  %cmp_eq_76.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_101.not.i = icmp eq i32 %a7, 0
-  %cmp_eq_112.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_133.not.i = icmp eq i8 %a6, 0
-  %narrow.i = or i1 %cmp_eq_18.not.i, %cmp_eq_30.not.i
-  %sel_150.v.i = and i1 %cmp_eq_133.not.i, %narrow.i
-  %0 = or i1 %cmp_eq_112.not.i, %cmp_eq_101.not.i
-  %1 = and i1 %cmp_eq_76.not.i, %0
-  %2 = and i1 %cmp_eq_53.not.i, %1
-  %narrow19.i = and i1 %sel_150.v.i, %2
-  %narrow20.i = and i1 %cmp_eq_9.not.i, %narrow19.i
+  %t9.not.i = icmp eq i8 %a1, 1
+  %t20.not.i = icmp ne i8 %a0, 1
+  %t34.not.i = icmp eq i8 %a5, 1
+  %t59.not.i = icmp eq i8 %a2, 0
+  %t84.not.i = icmp eq i8 %a3, 1
+  %t111.not.i = icmp eq i32 %a7, 0
+  %t124.not.i = icmp eq i8 %a4, 1
+  %t147.not.i = icmp eq i8 %a6, 0
+  %narrow.i = or i1 %t20.not.i, %t34.not.i
+  %sel_166.v.i = and i1 %t147.not.i, %narrow.i
+  %0 = or i1 %t124.not.i, %t111.not.i
+  %1 = and i1 %t84.not.i, %0
+  %2 = and i1 %t59.not.i, %1
+  %narrow19.i = and i1 %sel_166.v.i, %2
+  %narrow20.i = and i1 %t9.not.i, %narrow19.i
   %res = zext i1 %narrow20.i to i8
   ret i8 %res
 }
@@ -1092,96 +1083,96 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local noundef i64 @orb_scroll_max_top(i64 %a0, i64 %a1) local_unnamed_addr #0 {
 entry:
-  %sel_15.i = tail call noundef i64 @llvm.usub.sat.i64(i64 %a0, i64 %a1)
-  ret i64 %sel_15.i
+  %sel_17.i = tail call noundef i64 @llvm.usub.sat.i64(i64 %a0, i64 %a1)
+  ret i64 %sel_17.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_scroll_clamp_top(i64 %a0, i64 %a1, i64 %a2) local_unnamed_addr #0 {
 entry:
-  %cmp_le_3.not.not.i = icmp ugt i64 %a1, %a0
-  %alu_23.i = sub i64 %a0, %a1
-  %sel_37.i = tail call i64 @llvm.umin.i64(i64 %alu_23.i, i64 %a2)
-  %sel_42.i = select i1 %cmp_le_3.not.not.i, i64 0, i64 %sel_37.i
-  ret i64 %sel_42.i
+  %t3.not.not.i = icmp ugt i64 %a1, %a0
+  %alu_27.i = sub i64 %a0, %a1
+  %sel_43.i = tail call i64 @llvm.umin.i64(i64 %a2, i64 %alu_27.i)
+  %sel_48.i = select i1 %t3.not.not.i, i64 0, i64 %sel_43.i
+  ret i64 %sel_48.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_scroll_gap(i64 %a0, i64 %a1, i64 %a2) local_unnamed_addr #0 {
 entry:
-  %cmp_le_3.not.not.i = icmp ugt i64 %a1, %a0
-  %alu_29.i = sub i64 %a0, %a1
-  %cmp_le_33.not.not.i = icmp ult i64 %alu_29.i, %a2
-  %sel_82.i = tail call i64 @llvm.usub.sat.i64(i64 %alu_29.i, i64 %a2)
-  %0 = or i1 %cmp_le_3.not.not.i, %cmp_le_33.not.not.i
-  %sel_101.i = select i1 %0, i64 0, i64 %sel_82.i
-  ret i64 %sel_101.i
+  %t3.not.not.i = icmp ugt i64 %a1, %a0
+  %alu_33.i = sub i64 %a0, %a1
+  %t37.not.not.i = icmp ugt i64 %a2, %alu_33.i
+  %sel_92.i = tail call i64 @llvm.usub.sat.i64(i64 %alu_33.i, i64 %a2)
+  %0 = or i1 %t3.not.not.i, %t37.not.not.i
+  %sel_111.i = select i1 %0, i64 0, i64 %sel_92.i
+  ret i64 %sel_111.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_scroll_layout_step(i8 zeroext %a0, i64 %a1, i64 %a2, i64 %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_le_14.not.not.i = icmp ugt i64 %a2, %a1
-  %alu_34.i = sub i64 %a1, %a2
-  %sel_48.i = tail call i64 @llvm.umin.i64(i64 %alu_34.i, i64 %a3)
-  %sel_53.i = select i1 %cmp_le_14.not.not.i, i64 0, i64 %sel_48.i
-  %sel_57.i = tail call i64 @llvm.usub.sat.i64(i64 %a1, i64 %a2)
-  %sel_62.i = select i1 %cmp_eq_5.not.i, i64 %sel_57.i, i64 %sel_53.i
-  ret i64 %sel_62.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t16.not.not.i = icmp ugt i64 %a2, %a1
+  %alu_40.i = sub i64 %a1, %a2
+  %sel_56.i = tail call i64 @llvm.umin.i64(i64 %a3, i64 %alu_40.i)
+  %sel_61.i = select i1 %t16.not.not.i, i64 0, i64 %sel_56.i
+  %sel_65.i = tail call i64 @llvm.usub.sat.i64(i64 %a1, i64 %a2)
+  %sel_70.i = select i1 %t5.not.i, i64 %sel_65.i, i64 %sel_61.i
+  ret i64 %sel_70.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_scroll_user_step(i64 %a0, i64 %a1, i64 %a2, i64 %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_le_3.not.not.i = icmp ugt i64 %a1, %a0
-  %alu_66.i = sub i64 %a0, %a1
-  %cmp_le_70.not.not.i = icmp ult i64 %alu_66.i, %a2
-  %alu_141.i = sub i64 %alu_66.i, %a2
-  %cmp_le_145.not.not.i = icmp ule i64 %alu_141.i, %a3
-  %narrow28.i = or i1 %cmp_le_70.not.not.i, %cmp_le_145.not.not.i
-  %narrow.i = or i1 %cmp_le_3.not.not.i, %narrow28.i
-  %res = zext i1 %narrow.i to i8
+  %t3.not.not.i = icmp ugt i64 %a1, %a0
+  %alu_76.i = sub i64 %a0, %a1
+  %t80.not.not.i = icmp ugt i64 %a2, %alu_76.i
+  %alu_161.i = sub i64 %alu_76.i, %a2
+  %t165.not.not.i = icmp ule i64 %alu_161.i, %a3
+  %narrow.i = or i1 %t80.not.not.i, %t165.not.not.i
+  %narrow28.i = or i1 %t3.not.not.i, %narrow.i
+  %res = zext i1 %narrow28.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local noundef i64 @orb_scroll_jump_step(i64 %a0, i64 %a1) local_unnamed_addr #0 {
 entry:
-  %sel_15.i = tail call noundef i64 @llvm.usub.sat.i64(i64 %a0, i64 %a1)
-  ret i64 %sel_15.i
+  %sel_17.i = tail call noundef i64 @llvm.usub.sat.i64(i64 %a0, i64 %a1)
+  ret i64 %sel_17.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_scroll_correct(i8 zeroext %a0, i64 %a1, i64 %a2, i64 %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_le_14.not.not.i = icmp ugt i64 %a2, %a1
-  %alu_34.i = sub i64 %a1, %a2
-  %sel_48.i = tail call i64 @llvm.umin.i64(i64 %alu_34.i, i64 %a3)
-  %sel_53.i = select i1 %cmp_le_14.not.not.i, i64 0, i64 %sel_48.i
-  %sel_57.i = tail call i64 @llvm.usub.sat.i64(i64 %a1, i64 %a2)
-  %sel_62.i = select i1 %cmp_eq_5.not.i, i64 %sel_57.i, i64 %sel_53.i
-  ret i64 %sel_62.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t16.not.not.i = icmp ugt i64 %a2, %a1
+  %alu_40.i = sub i64 %a1, %a2
+  %sel_56.i = tail call i64 @llvm.umin.i64(i64 %a3, i64 %alu_40.i)
+  %sel_61.i = select i1 %t16.not.not.i, i64 0, i64 %sel_56.i
+  %sel_65.i = tail call i64 @llvm.usub.sat.i64(i64 %a1, i64 %a2)
+  %sel_70.i = select i1 %t5.not.i, i64 %sel_65.i, i64 %sel_61.i
+  ret i64 %sel_70.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_scroll_shows_jump(i8 zeroext %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 0
-  %cmp_le_13.i = icmp ult i64 %a2, -24
-  %alu_20.i = add i64 %a2, 24
-  %cmp_lt_24.not.i = icmp ult i64 %alu_20.i, %a1
-  %cmp_le_33.not.not.i = icmp ule i64 %a2, %a1
-  %alu_96.i = sub i64 %a1, %a2
-  %cmp_le_100.not.not.i = icmp uge i64 %alu_96.i, %a3
-  %alu_171.i = sub i64 %alu_96.i, %a3
-  %cmp_lt_175.not.i = icmp ugt i64 %alu_171.i, %a4
-  %narrow31.i = and i1 %cmp_le_100.not.not.i, %cmp_lt_175.not.i
-  %narrow.i = and i1 %cmp_le_33.not.not.i, %narrow31.i
-  %narrow32.i = and i1 %cmp_lt_24.not.i, %narrow.i
-  %narrow33.i = and i1 %cmp_le_13.i, %narrow32.i
-  %narrow34.i = and i1 %cmp_eq_5.not.i, %narrow33.i
+  %t5.not.i = icmp eq i8 %a0, 0
+  %t15.i = icmp ult i64 %a2, -24
+  %alu_24.i = add i64 %a2, 24
+  %t28.not.i = icmp ult i64 %alu_24.i, %a1
+  %t39.not.not.i = icmp ule i64 %a2, %a1
+  %alu_112.i = sub i64 %a1, %a2
+  %t116.not.not.not.i = icmp ule i64 %a3, %alu_112.i
+  %alu_197.i = sub i64 %alu_112.i, %a3
+  %t201.not.i = icmp ult i64 %a4, %alu_197.i
+  %narrow.i = and i1 %t116.not.not.not.i, %t201.not.i
+  %narrow31.i = and i1 %t39.not.not.i, %narrow.i
+  %narrow32.i = and i1 %t28.not.i, %narrow31.i
+  %narrow33.i = and i1 %t15.i, %narrow32.i
+  %narrow34.i = and i1 %t5.not.i, %narrow33.i
   %res = zext i1 %narrow34.i to i8
   ret i8 %res
 }
@@ -1192,26 +1183,26 @@ entry:
   %ext1 = zext i32 %a1 to i64
   %ext2 = zext i32 %a2 to i64
   %ext3 = zext i32 %a3 to i64
-  %cmp_eq_9.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_18.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_27.not.i = icmp eq i32 %a2, 0
-  %alu_35.i = xor i64 %ext2, 4294967295
-  %cmp_le_42.not.not.i = icmp ult i64 %alu_35.i, %ext1
-  %alu_52.i = add nuw nsw i64 %ext2, %ext1
-  %alu_53.i = and i64 %alu_52.i, 4294967295
-  %alu_57.i = or disjoint i64 %alu_53.i, -9223372036854775808
-  %sel_61.i = select i1 %cmp_le_42.not.not.i, i64 -9223372032559808513, i64 %alu_57.i
-  %sel_68.i = select i1 %cmp_eq_27.not.i, i64 %ext1, i64 %sel_61.i
-  %sel_72.i = select i1 %cmp_eq_18.not.i, i64 %sel_68.i, i64 0
-  %alu_77.i = xor i64 %ext3, 4294967295
-  %cmp_le_84.not.not.i = icmp ult i64 %alu_77.i, %ext2
-  %alu_96.i = add nuw nsw i64 %ext3, %ext2
-  %alu_101.i = shl i64 %alu_96.i, 32
-  %alu_103.i = and i64 %alu_101.i, 9223372032559808512
-  %sel_111.v.i = select i1 %cmp_le_84.not.not.i, i64 9223372032559808512, i64 %alu_103.i
-  %sel_111.i = or disjoint i64 %sel_111.v.i, %ext1
-  %sel_116.i = select i1 %cmp_eq_9.not.i, i64 %sel_111.i, i64 %sel_72.i
-  ret i64 %sel_116.i
+  %t9.not.i = icmp eq i8 %a0, 0
+  %t20.not.i = icmp eq i8 %a0, 1
+  %t31.not.i = icmp eq i32 %a2, 0
+  %alu_41.i = xor i64 %ext2, 4294967295
+  %t48.not.not.i = icmp ult i64 %alu_41.i, %ext1
+  %alu_60.i = add nuw nsw i64 %ext2, %ext1
+  %alu_61.i = and i64 %alu_60.i, 4294967295
+  %alu_65.i = or disjoint i64 %alu_61.i, -9223372036854775808
+  %sel_69.i = select i1 %t48.not.not.i, i64 -9223372032559808513, i64 %alu_65.i
+  %sel_76.i = select i1 %t31.not.i, i64 %ext1, i64 %sel_69.i
+  %sel_80.i = select i1 %t20.not.i, i64 %sel_76.i, i64 0
+  %alu_85.i = xor i64 %ext3, 4294967295
+  %t92.not.not.i = icmp ult i64 %alu_85.i, %ext2
+  %alu_106.i = add nuw nsw i64 %ext3, %ext2
+  %alu_111.i = shl i64 %alu_106.i, 32
+  %alu_113.i = and i64 %alu_111.i, 9223372032559808512
+  %sel_121.v.i = select i1 %t92.not.not.i, i64 9223372032559808512, i64 %alu_113.i
+  %sel_121.i = or disjoint i64 %sel_121.v.i, %ext1
+  %sel_126.i = select i1 %t9.not.i, i64 %sel_121.i, i64 %sel_80.i
+  ret i64 %sel_126.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -1221,35 +1212,23 @@ entry:
   %ext1 = zext i32 %a1 to i64
   %ext2 = zext i8 %a2 to i64
   %ext3 = zext i32 %a3 to i64
-  %cmp_eq_11.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_22.not.i = icmp eq i8 %a2, %a0
-  %alu_33.i = shl nuw i64 %ext1, 32
-  %alu_36.i = or disjoint i64 %alu_33.i, %ext0
-  %cmp_le_42.not.not.i = icmp ugt i32 %a1, %a3
-  %cmp_le_51.i = icmp ult i32 %a3, 3
-  %0 = or i1 %cmp_le_42.not.not.i, %cmp_le_51.i
-  %sel_67.i = select i1 %0, i64 %alu_36.i, i64 %ext0
-  %sel_72.i = select i1 %cmp_eq_22.not.i, i64 %sel_67.i, i64 %alu_36.i
-  %alu_94.i = shl nuw i64 %ext3, 32
-  %alu_97.i = select i1 %cmp_le_51.i, i64 0, i64 %alu_94.i
-  %1 = add nsw i64 %ext2, -1
-  %2 = icmp ult i64 %1, 2
-  %sel_102.i = select i1 %2, i64 %alu_97.i, i64 0
-  %sel_117.i = select i1 %cmp_eq_11.not.i, i64 %sel_102.i, i64 %sel_72.i
-  %sel_127.i = select i1 %0, i64 %alu_33.i, i64 0
-  %sel_132.i = select i1 %cmp_eq_22.not.i, i64 %sel_127.i, i64 %alu_33.i
-  %sel_151.i = select i1 %cmp_eq_11.not.i, i64 %sel_102.i, i64 %sel_132.i
-  %sel_161.i = select i1 %0, i64 %sel_117.i, i64 %sel_151.i
-  %sel_166.i = select i1 %cmp_eq_22.not.i, i64 %sel_161.i, i64 %sel_117.i
-  %alu_171.i = or disjoint i64 %alu_33.i, %ext2
-  %sel_182.i = select i1 %0, i64 %alu_171.i, i64 %ext2
-  %sel_187.i = select i1 %cmp_eq_22.not.i, i64 %sel_182.i, i64 %alu_171.i
-  %sel_205.i = or disjoint i64 %sel_102.i, %ext2
-  %sel_210.i = select i1 %cmp_eq_11.not.i, i64 %sel_205.i, i64 %sel_187.i
-  %sel_215.i = select i1 %cmp_le_51.i, i64 %sel_151.i, i64 %sel_210.i
-  %sel_225.i = select i1 %2, i64 %sel_215.i, i64 %sel_151.i
-  %sel_230.i = select i1 %cmp_eq_11.not.i, i64 %sel_225.i, i64 %sel_166.i
-  ret i64 %sel_230.i
+  %t11.not.i = icmp eq i8 %a0, 0
+  %t24.not.i = icmp eq i8 %a2, %a0
+  %alu_37.i = shl nuw i64 %ext1, 32
+  %t46.not.not.i = icmp ule i32 %a1, %a3
+  %t57.i = icmp ugt i32 %a3, 2
+  %0 = and i1 %t46.not.not.i, %t57.i
+  %1 = select i1 %t24.not.i, i1 %0, i1 false
+  %sel_80.i = or disjoint i64 %alu_37.i, %ext0
+  %alu_106.i = shl nuw i64 %ext3, 32
+  %2 = add i8 %a2, -1
+  %3 = icmp ult i8 %2, 2
+  %4 = select i1 %3, i1 %t57.i, i1 false
+  %sel_178.i = select i1 %1, i64 0, i64 %sel_80.i
+  %5 = or disjoint i64 %alu_106.i, %ext2
+  %sel_237.i = select i1 %4, i64 %5, i64 0
+  %sel_242.i = select i1 %t11.not.i, i64 %sel_237.i, i64 %sel_178.i
+  ret i64 %sel_242.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -1278,15 +1257,14 @@ entry:
   %alu_86.i = and i64 %alu_39.i, %alu_80.i
   %alu_92.i = or i64 %alu_86.i, %alu_76.i
   %alu_96.i = add nuw nsw i64 %ext6, 4294967293
-  %3 = xor i64 %ext6, -1
-  %alu_116.i = and i64 %alu_96.i, %3
-  %alu_117.i = lshr i64 %alu_116.i, 31
-  %alu_120.i = and i64 %alu_117.i, 1
+  %alu_97.i = xor i64 %ext6, 2147483648
+  %alu_116.i = and i64 %alu_97.i, %alu_96.i
+  %alu_120.i = lshr i64 %alu_116.i, 31
   %alu_123.i = xor i64 %alu_120.i, 1
-  %4 = xor i64 %ext5, 4294967294
-  %alu_127.neg.i = add nuw nsw i64 %4, 1
-  %5 = xor i64 %ext5, 4294967293
-  %alu_150.neg.i = add nuw nsw i64 %5, 1
+  %3 = xor i64 %ext5, 4294967294
+  %alu_127.neg.i = add nuw nsw i64 %3, 1
+  %4 = xor i64 %ext5, 4294967293
+  %alu_150.neg.i = add nuw nsw i64 %4, 1
   %alu_13438.i = and i64 %alu_127.neg.i, %alu_150.neg.i
   %alu_175.demorgan.i = lshr i64 %alu_13438.i, 31
   %alu_175.i = xor i64 %alu_175.demorgan.i, -1
@@ -1295,23 +1273,23 @@ entry:
   %alu_199.i = xor i64 %ext5, %ext1
   %alu_205.i = sub nsw i64 0, %alu_199.i
   %alu_224.i = sub nsw i64 %ext6, %ext2
-  %alu_1340.i = xor i64 %ext6, %ext2
-  %alu_22539.i = xor i64 %alu_224.i, %ext2
-  %alu_23041.i = or i64 %alu_22539.i, %alu_1340.i
-  %alu_1342.i = xor i64 %alu_23041.i, %ext6
-  %alu_24843.i = or i64 %alu_1342.i, %alu_205.i
-  %alu_261.demorgan.i = lshr i64 %alu_24843.i, 31
+  %alu_230.i = xor i64 %ext6, %ext2
+  %alu_236.i = xor i64 %alu_224.i, %ext2
+  %alu_242.i = or i64 %alu_236.i, %alu_230.i
+  %alu_248.i = xor i64 %alu_242.i, %ext6
+  %alu_20639.i = or i64 %alu_248.i, %alu_205.i
+  %alu_261.demorgan.i = lshr i64 %alu_20639.i, 31
   %alu_261.i = xor i64 %alu_261.demorgan.i, -1
   %alu_267.i = and i64 %alu_123.i, %alu_261.i
-  %6 = icmp eq i64 %alu_267.i, 0
-  %alu_283.i = select i1 %6, i64 %ext1, i64 0
+  %5 = icmp eq i64 %alu_267.i, 0
+  %alu_283.i = select i1 %5, i64 %ext1, i64 0
   %alu_287.i = sub nsw i64 0, %ext1
   %alu_288.i = lshr i64 %alu_287.i, 31
-  %7 = or i64 %alu_288.i, 4294967294
-  %alu_300.neg.i = add nuw nsw i64 %7, 1
-  %8 = and i64 %alu_300.neg.i, %alu_187.i
-  %alu_310.i = and i64 %8, %ext5
-  %alu_314.i = sub nsw i64 4294967294, %7
+  %6 = or i64 %alu_288.i, 4294967294
+  %alu_300.neg.i = add nuw nsw i64 %6, 1
+  %7 = and i64 %ext5, %alu_187.i
+  %alu_310.i = and i64 %7, %alu_300.neg.i
+  %alu_314.i = xor i64 %alu_300.neg.i, 4294967295
   %alu_320.i = and i64 %alu_283.i, %alu_314.i
   %alu_326.i = or i64 %alu_320.i, %alu_310.i
   %alu_331.i = add nuw nsw i64 %ext7, 1
@@ -1319,161 +1297,159 @@ entry:
   %alu_357.i = select i1 %.not.i, i64 0, i64 4294967295
   %alu_362.i = and i64 %alu_357.i, %alu_331.i
   %alu_366.i = xor i64 %alu_357.i, 4294967295
-  %alu_376.i = or i64 %alu_362.i, %alu_366.i
-  %9 = xor i64 %ext3, 4294967294
-  %alu_380.neg.i = add nuw nsw i64 %9, 1
-  %alu_403.i = sub nsw i64 0, %alu_92.i
-  %alu_40444.i = or i64 %alu_380.neg.i, %alu_403.i
-  %alu_422.demorgan.i = lshr i64 %alu_40444.i, 31
-  %alu_422.i = xor i64 %alu_422.demorgan.i, -1
-  %alu_426.i = sub nsw i64 0, %alu_326.i
-  %alu_427.i = lshr i64 %alu_426.i, 31
-  %alu_436.i = and i64 %alu_427.i, 1
-  %alu_439.i = xor i64 %alu_436.i, 1
-  %alu_445.i = and i64 %alu_439.i, %alu_422.i
-  %alu_449.i = sub nsw i64 0, %alu_445.i
-  %alu_455.i = and i64 %alu_376.i, %alu_449.i
-  %alu_459.i = add nuw nsw i64 %alu_445.i, 4294967295
-  %alu_465.i = and i64 %alu_459.i, %ext8
-  %alu_471.i = or i64 %alu_465.i, %alu_455.i
-  %10 = xor i64 %alu_326.i, 4294967294
-  %alu_475.neg.i = add nuw nsw i64 %10, 1
-  %alu_480.i = lshr i64 %alu_475.neg.i, 31
-  %11 = or i64 %alu_480.i, 4294967294
+  %alu_372.i = or i64 %alu_362.i, %alu_366.i
+  %8 = xor i64 %ext3, 4294967294
+  %alu_376.neg.i = add nuw nsw i64 %8, 1
+  %alu_383.i = lshr i64 %alu_376.neg.i, 31
+  %alu_418.demorgan.i = or i64 %alu_92.i, %alu_383.i
+  %alu_418.i = xor i64 %alu_418.demorgan.i, -1
+  %alu_422.i = sub nsw i64 0, %alu_326.i
+  %alu_423.i = lshr i64 %alu_422.i, 31
+  %alu_432.i = and i64 %alu_423.i, 1
+  %alu_435.i = xor i64 %alu_432.i, 1
+  %alu_441.i = and i64 %alu_435.i, %alu_418.i
+  %alu_445.i = sub nsw i64 0, %alu_441.i
+  %alu_451.i = and i64 %alu_372.i, %alu_445.i
+  %alu_455.i = add nuw nsw i64 %alu_441.i, 4294967295
+  %alu_461.i = and i64 %alu_455.i, %ext8
+  %alu_467.i = or i64 %alu_461.i, %alu_451.i
+  %9 = xor i64 %alu_326.i, 4294967294
+  %alu_471.neg.i = add nuw nsw i64 %9, 1
+  %alu_476.i = lshr i64 %alu_471.neg.i, 31
+  %10 = or i64 %alu_476.i, 4294967294
+  %alu_488.neg.i = add nuw nsw i64 %10, 1
+  %11 = xor i64 %alu_326.i, 4294967293
   %alu_492.neg.i = add nuw nsw i64 %11, 1
-  %12 = xor i64 %alu_326.i, 4294967293
-  %alu_496.neg.i = add nuw nsw i64 %12, 1
-  %alu_501.i = lshr i64 %alu_496.neg.i, 31
-  %13 = or i64 %alu_501.i, 1022
-  %alu_513.neg.i = add nuw nsw i64 %13, 1
-  %alu_521.i = and i64 %alu_513.neg.i, 512
-  %alu_529.i = and i64 %alu_492.neg.i, 256
-  %alu_533.i = sub nsw i64 4294967294, %11
-  %alu_539.i = and i64 %alu_521.i, %alu_533.i
-  %alu_545.i = or disjoint i64 %alu_529.i, %alu_539.i
-  %alu_555.i = shl nuw nsw i64 %alu_445.i, 16
-  %14 = or disjoint i64 %alu_545.i, %alu_555.i
-  %alu_568.i = shl nuw i64 %alu_471.i, 32
-  %15 = or disjoint i64 %14, %alu_568.i
-  %alu_571.i = or disjoint i64 %15, %alu_92.i
-  ret i64 %alu_571.i
+  %alu_497.i = lshr i64 %alu_492.neg.i, 31
+  %12 = or i64 %alu_497.i, 1022
+  %alu_509.neg.i = add nuw nsw i64 %12, 1
+  %alu_517.i = and i64 %alu_509.neg.i, 512
+  %alu_522.i = and i64 %alu_488.neg.i, 4294967295
+  %alu_525.i = and i64 %alu_488.neg.i, 256
+  %alu_529.i = xor i64 %alu_522.i, 4294967295
+  %alu_535.i = and i64 %alu_517.i, %alu_529.i
+  %alu_541.i = or disjoint i64 %alu_525.i, %alu_535.i
+  %alu_551.i = shl nuw nsw i64 %alu_441.i, 16
+  %13 = or disjoint i64 %alu_541.i, %alu_551.i
+  %alu_564.i = shl nuw i64 %alu_467.i, 32
+  %14 = or disjoint i64 %13, %alu_564.i
+  %alu_567.i = or disjoint i64 %14, %alu_92.i
+  ret i64 %alu_567.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_stream_token_cost_step(i64 %a0, i64 %a1, i64 %a2) local_unnamed_addr #0 {
 entry:
   %alu_1.i = xor i64 %a2, -1
-  %cmp_le_5.not.not.i = icmp ult i64 %alu_1.i, %a1
-  %alu_27.i = add i64 %a2, %a1
-  %sel_45.i = tail call i64 @llvm.uadd.sat.i64(i64 %alu_27.i, i64 %a0)
-  %sel_50.i = select i1 %cmp_le_5.not.not.i, i64 -1, i64 %sel_45.i
-  ret i64 %sel_50.i
+  %t5.not.not.i = icmp ugt i64 %a1, %alu_1.i
+  %alu_31.i = add i64 %a2, %a1
+  %sel_51.i = tail call i64 @llvm.uadd.sat.i64(i64 %alu_31.i, i64 %a0)
+  %sel_56.i = select i1 %t5.not.not.i, i64 -1, i64 %sel_51.i
+  ret i64 %sel_56.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_mission_state_classify(i8 zeroext %a0) local_unnamed_addr #0 {
 entry:
-  %cmp_le_5.i = icmp ugt i8 %a0, 8
-  %cmp_le_14.i = icmp ugt i8 %a0, 10
-  %cmp_le_23.i = icmp ugt i8 %a0, 15
-  %cmp_eq_32.not.i = icmp eq i8 %a0, 16
-  %cmp_le_41.i = icmp ugt i8 %a0, 21
-  %cmp_le_50.i = icmp ugt i8 %a0, 23
-  %cmp_eq_59.not.i = icmp eq i8 %a0, 24
-  %cmp_le_68.i = icmp ugt i8 %a0, 26
-  %cmp_le_77.i = icmp ugt i8 %a0, 28
-  %0 = select i1 %cmp_le_77.i, i8 9, i8 8
-  %1 = select i1 %cmp_le_68.i, i8 %0, i8 7
-  %2 = select i1 %cmp_eq_59.not.i, i8 5, i8 %1
-  %3 = select i1 %cmp_le_50.i, i8 %2, i8 6
-  %4 = select i1 %cmp_le_41.i, i8 %3, i8 2
-  %5 = select i1 %cmp_eq_32.not.i, i8 1, i8 %4
-  %6 = select i1 %cmp_le_23.i, i8 %5, i8 0
-  %7 = select i1 %cmp_le_14.i, i8 %6, i8 4
-  %res = select i1 %cmp_le_5.i, i8 %7, i8 3
+  %t5.i = icmp ugt i8 %a0, 8
+  %t16.i = icmp ugt i8 %a0, 10
+  %t27.i = icmp ugt i8 %a0, 15
+  %t38.not.i = icmp eq i8 %a0, 16
+  %t49.i = icmp ugt i8 %a0, 21
+  %t60.i = icmp ugt i8 %a0, 23
+  %t71.not.i = icmp eq i8 %a0, 24
+  %t82.i = icmp ugt i8 %a0, 26
+  %t93.i = icmp ugt i8 %a0, 28
+  %0 = select i1 %t93.i, i8 9, i8 8
+  %1 = select i1 %t82.i, i8 %0, i8 7
+  %2 = select i1 %t71.not.i, i8 5, i8 %1
+  %3 = select i1 %t60.i, i8 %2, i8 6
+  %4 = select i1 %t49.i, i8 %3, i8 2
+  %5 = select i1 %t38.not.i, i8 1, i8 %4
+  %6 = select i1 %t27.i, i8 %5, i8 0
+  %7 = select i1 %t16.i, i8 %6, i8 4
+  %res = select i1 %t5.i, i8 %7, i8 3
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_mission_sort_rank(i8 zeroext %a0) local_unnamed_addr #0 {
 entry:
-  %cmp_le_5.i = icmp ugt i8 %a0, 8
-  %cmp_le_14.i = icmp ugt i8 %a0, 10
-  %cmp_le_23.i = icmp ugt i8 %a0, 15
-  %cmp_eq_32.not.i = icmp eq i8 %a0, 16
-  %cmp_le_41.i = icmp ugt i8 %a0, 21
-  %cmp_le_50.i = icmp ugt i8 %a0, 23
-  %cmp_eq_59.not.i = icmp eq i8 %a0, 24
-  %cmp_le_68.i = icmp ugt i8 %a0, 26
-  %cmp_le_77.i = icmp ugt i8 %a0, 28
-  %0 = select i1 %cmp_le_77.i, i8 9, i8 8
-  %1 = select i1 %cmp_le_68.i, i8 %0, i8 7
-  %2 = select i1 %cmp_eq_59.not.i, i8 5, i8 %1
-  %3 = select i1 %cmp_le_50.i, i8 %2, i8 6
-  %4 = select i1 %cmp_le_41.i, i8 %3, i8 2
-  %5 = select i1 %cmp_eq_32.not.i, i8 1, i8 %4
-  %6 = select i1 %cmp_le_23.i, i8 %5, i8 0
-  %7 = select i1 %cmp_le_14.i, i8 %6, i8 4
-  %res = select i1 %cmp_le_5.i, i8 %7, i8 3
+  %t5.i = icmp ugt i8 %a0, 8
+  %t16.i = icmp ugt i8 %a0, 10
+  %t27.i = icmp ugt i8 %a0, 15
+  %t38.not.i = icmp eq i8 %a0, 16
+  %t49.i = icmp ugt i8 %a0, 21
+  %t60.i = icmp ugt i8 %a0, 23
+  %t71.not.i = icmp eq i8 %a0, 24
+  %t82.i = icmp ugt i8 %a0, 26
+  %t93.i = icmp ugt i8 %a0, 28
+  %0 = select i1 %t93.i, i8 9, i8 8
+  %1 = select i1 %t82.i, i8 %0, i8 7
+  %2 = select i1 %t71.not.i, i8 5, i8 %1
+  %3 = select i1 %t60.i, i8 %2, i8 6
+  %4 = select i1 %t49.i, i8 %3, i8 2
+  %5 = select i1 %t38.not.i, i8 1, i8 %4
+  %6 = select i1 %t27.i, i8 %5, i8 0
+  %7 = select i1 %t16.i, i8 %6, i8 4
+  %res = select i1 %t5.i, i8 %7, i8 3
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_mission_flags(i8 zeroext %a0) local_unnamed_addr #0 {
 entry:
-  %ext0 = zext i8 %a0 to i64
-  %cmp_le_18.i = icmp ugt i8 %a0, 10
-  br i1 %cmp_le_18.i, label %ite_then_25.i, label %probe_orb_mission_flags.exit
+  %t20.i = icmp ugt i8 %a0, 10
+  br i1 %t20.i, label %ite_then_29.i, label %probe_orb_mission_flags.exit
 
-ite_then_25.i:                                    ; preds = %entry
-  %cmp_le_31.i = icmp ugt i8 %a0, 15
-  br i1 %cmp_le_31.i, label %ite_then_38.i, label %ite_else_39.i
+ite_then_29.i:                                    ; preds = %entry
+  %t35.i = icmp ugt i8 %a0, 15
+  br i1 %t35.i, label %ite_then_44.i, label %ite_else_45.i
 
-ite_then_38.i:                                    ; preds = %ite_then_25.i
-  %cmp_eq_44.not.i = icmp eq i8 %a0, 16
-  br i1 %cmp_eq_44.not.i, label %probe_orb_mission_flags.exit, label %ite_then_51.i
+ite_then_44.i:                                    ; preds = %ite_then_29.i
+  %t50.not.i = icmp eq i8 %a0, 16
+  br i1 %t50.not.i, label %probe_orb_mission_flags.exit, label %ite_then_59.i
 
-ite_then_51.i:                                    ; preds = %ite_then_38.i
-  %cmp_le_57.i = icmp ugt i8 %a0, 21
-  br i1 %cmp_le_57.i, label %ite_then_64.i, label %ite_then_829.i
+ite_then_59.i:                                    ; preds = %ite_then_44.i
+  %t65.i = icmp ugt i8 %a0, 21
+  br i1 %t65.i, label %ite_then_74.i, label %ite_then_949.i
 
-ite_then_64.i:                                    ; preds = %ite_then_51.i
-  %cmp_le_70.i = icmp ugt i8 %a0, 23
-  br i1 %cmp_le_70.i, label %ite_then_77.i, label %ite_then_728.i
+ite_then_74.i:                                    ; preds = %ite_then_59.i
+  %t80.i = icmp ugt i8 %a0, 23
+  br i1 %t80.i, label %ite_then_89.i, label %ite_then_834.i
 
-ite_then_77.i:                                    ; preds = %ite_then_64.i
-  %cmp_eq_83.not.i = icmp eq i8 %a0, 24
-  br i1 %cmp_eq_83.not.i, label %probe_orb_mission_flags.exit, label %ite_then_90.i
+ite_then_89.i:                                    ; preds = %ite_then_74.i
+  %t95.not.i = icmp eq i8 %a0, 24
+  br i1 %t95.not.i, label %probe_orb_mission_flags.exit, label %ite_then_104.i
 
-ite_then_90.i:                                    ; preds = %ite_then_77.i
-  %cmp_le_96.i = icmp ugt i8 %a0, 26
-  br i1 %cmp_le_96.i, label %ite_then_103.i, label %probe_orb_mission_flags.exit
+ite_then_104.i:                                   ; preds = %ite_then_89.i
+  %t110.i = icmp ugt i8 %a0, 26
+  br i1 %t110.i, label %ite_then_119.i, label %probe_orb_mission_flags.exit
 
-ite_then_103.i:                                   ; preds = %ite_then_90.i
-  %cmp_le_109.i = icmp ugt i8 %a0, 28
-  %spec.select.i = select i1 %cmp_le_109.i, i32 0, i32 128
+ite_then_119.i:                                   ; preds = %ite_then_104.i
+  %t125.i = icmp ugt i8 %a0, 28
+  %spec.select.i = select i1 %t125.i, i32 0, i32 128
   br label %probe_orb_mission_flags.exit
 
-ite_then_728.i:                                   ; preds = %ite_then_64.i
-  %cmp_eq_734.not.i = icmp eq i8 %a0, 22
-  %..i = select i1 %cmp_eq_734.not.i, i32 152, i32 128
+ite_then_834.i:                                   ; preds = %ite_then_74.i
+  %t840.not.i = icmp eq i8 %a0, 22
+  %..i = select i1 %t840.not.i, i32 152, i32 128
   br label %probe_orb_mission_flags.exit
 
-ite_then_829.i:                                   ; preds = %ite_then_51.i
+ite_then_949.i:                                   ; preds = %ite_then_59.i
   %switch.selectcmp.case1.i = icmp eq i8 %a0, 17
   %switch.selectcmp.case2.i = icmp eq i8 %a0, 20
   %switch.selectcmp99.i = or i1 %switch.selectcmp.case1.i, %switch.selectcmp.case2.i
   %0 = select i1 %switch.selectcmp99.i, i32 190, i32 166
   br label %probe_orb_mission_flags.exit
 
-ite_else_39.i:                                    ; preds = %ite_then_25.i
-  %1 = add nsw i64 %ext0, -11
-  %switch.selectcmp101.i = icmp ult i64 %1, 2
-  %2 = select i1 %switch.selectcmp101.i, i32 12, i32 4
+ite_else_45.i:                                    ; preds = %ite_then_29.i
+  %switch.selectcmp101.inv.i = icmp ugt i8 %a0, 12
+  %1 = select i1 %switch.selectcmp101.inv.i, i32 4, i32 12
   br label %probe_orb_mission_flags.exit
 
-probe_orb_mission_flags.exit:                     ; preds = %entry, %ite_then_38.i, %ite_then_77.i, %ite_then_90.i, %ite_then_103.i, %ite_then_728.i, %ite_then_829.i, %ite_else_39.i
-  %common.ret.op.i = phi i32 [ 8, %ite_then_77.i ], [ %..i, %ite_then_728.i ], [ 60, %ite_then_38.i ], [ 1, %entry ], [ %spec.select.i, %ite_then_103.i ], [ %0, %ite_then_829.i ], [ %2, %ite_else_39.i ], [ 202, %ite_then_90.i ]
+probe_orb_mission_flags.exit:                     ; preds = %entry, %ite_then_44.i, %ite_then_89.i, %ite_then_104.i, %ite_then_119.i, %ite_then_834.i, %ite_then_949.i, %ite_else_45.i
+  %common.ret.op.i = phi i32 [ %0, %ite_then_949.i ], [ 1, %entry ], [ %..i, %ite_then_834.i ], [ %1, %ite_else_45.i ], [ %spec.select.i, %ite_then_119.i ], [ 60, %ite_then_44.i ], [ 8, %ite_then_89.i ], [ 202, %ite_then_104.i ]
   ret i32 %common.ret.op.i
 }
 
@@ -1481,163 +1457,151 @@ probe_orb_mission_flags.exit:                     ; preds = %entry, %ite_then_38
 define dso_local zeroext i8 @orb_mission_inbox_section(i8 zeroext %a0) local_unnamed_addr #0 {
 entry:
   %ext0 = zext i8 %a0 to i64
-  %cmp_le_14.i = icmp ugt i8 %a0, 10
-  %cmp_le_23.i = icmp ugt i8 %a0, 15
-  %cmp_eq_32.not.i = icmp eq i8 %a0, 16
-  %cmp_le_41.i = icmp ugt i8 %a0, 21
-  %cmp_le_50.i = icmp ugt i8 %a0, 23
-  %cmp_le_68.i = icmp ugt i8 %a0, 26
-  %0 = add nsw i64 %ext0, -24
-  %1 = icmp ult i64 %0, 3
+  %t16.i = icmp ugt i8 %a0, 10
+  %t49.i = icmp ugt i8 %a0, 21
+  %t60.i = icmp ugt i8 %a0, 23
+  %t82.i = icmp ugt i8 %a0, 26
+  %0 = add i8 %a0, -24
+  %1 = icmp ult i8 %0, 3
   %2 = and i64 %ext0, 253
   %3 = icmp eq i64 %2, 20
   %4 = and i64 %ext0, 254
   %5 = icmp eq i64 %4, 16
   %6 = or i1 %5, %3
-  %7 = add nsw i64 %ext0, -11
-  %8 = icmp ult i64 %7, 2
+  %7 = add i8 %a0, -11
+  %8 = icmp ult i8 %7, 2
   %9 = or i1 %8, %6
   %10 = select i1 %9, i1 true, i1 %1
-  %sel_180.i = select i1 %10, i8 2, i8 3
-  %sel_183.i = select i1 %cmp_le_68.i, i8 3, i8 2
-  %sel_198.i = select i1 %cmp_le_50.i, i8 %sel_183.i, i8 %sel_180.i
-  %11 = select i1 %cmp_le_41.i, i8 %sel_198.i, i8 1
-  %12 = select i1 %cmp_eq_32.not.i, i8 1, i8 %11
-  %13 = select i1 %cmp_le_23.i, i8 %12, i8 1
-  %res = select i1 %cmp_le_14.i, i8 %13, i8 0
+  %sel_212.i = select i1 %10, i8 2, i8 3
+  %sel_215.i = select i1 %t82.i, i8 3, i8 2
+  %sel_230.i = select i1 %t60.i, i8 %sel_215.i, i8 %sel_212.i
+  %11 = select i1 %t49.i, i8 %sel_230.i, i8 1
+  %res = select i1 %t16.i, i8 %11, i8 0
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_connection_issue_classify(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_22.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_31.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_40.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_49.not.i = icmp eq i8 %a1, 1
-  %sel_57.i = select i1 %cmp_eq_49.not.i, i32 1073741825, i32 1342177281
-  %sel_61.i = select i1 %cmp_eq_40.not.i, i32 805306369, i32 %sel_57.i
-  %cmp_eq_65.not.i = icmp eq i8 %a3, 1
-  %sel_79.i = select i1 %cmp_eq_31.not.i, i32 268435457, i32 %sel_61.i
-  %sel_121.i = select i1 %cmp_eq_49.not.i, i32 1073742081, i32 1342177537
-  %sel_125.i = select i1 %cmp_eq_40.not.i, i32 805306625, i32 %sel_121.i
-  %sel_129.i = select i1 %cmp_eq_65.not.i, i32 536936705, i32 %sel_125.i
-  %sel_139.i = select i1 %cmp_eq_40.not.i, i32 %sel_129.i, i32 %sel_121.i
-  %sel_143.i = select i1 %cmp_eq_31.not.i, i32 268435713, i32 %sel_139.i
-  %sel_146.i = select i1 %cmp_eq_49.not.i, i32 1090519297, i32 1358954753
-  %sel_150.i = select i1 %cmp_eq_40.not.i, i32 822083841, i32 %sel_146.i
-  %sel_154.i = select i1 %cmp_eq_65.not.i, i32 553713921, i32 %sel_150.i
-  %sel_159.i = select i1 %cmp_eq_40.not.i, i32 %sel_154.i, i32 %sel_146.i
-  %sel_163.i = select i1 %cmp_eq_31.not.i, i32 285212929, i32 %sel_159.i
-  %sel_168.i = select i1 %cmp_eq_40.not.i, i32 %sel_163.i, i32 %sel_143.i
-  %sel_178.i = select i1 %cmp_eq_22.not.i, i32 %sel_168.i, i32 %sel_79.i
-  %res = select i1 %cmp_eq_5.not.i, i32 %sel_178.i, i32 0
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t24.not.i = icmp eq i8 %a1, 0
+  %t35.not.i = icmp eq i8 %a4, 1
+  %t46.not.i = icmp eq i8 %a2, 1
+  %t57.not.i = icmp eq i8 %a1, 1
+  %sel_67.i = select i1 %t57.not.i, i32 1073741825, i32 1342177281
+  %sel_71.i = select i1 %t46.not.i, i32 805306369, i32 %sel_67.i
+  %t75.not.i = icmp eq i8 %a3, 1
+  %sel_91.i = select i1 %t35.not.i, i32 268435457, i32 %sel_71.i
+  %sel_133.i = select i1 %t57.not.i, i32 1073742081, i32 1342177537
+  %sel_155.i = select i1 %t35.not.i, i32 268435713, i32 %sel_133.i
+  %sel_166.i = select i1 %t75.not.i, i32 553713921, i32 822083841
+  %sel_175.i = select i1 %t35.not.i, i32 285212929, i32 %sel_166.i
+  %sel_180.i = select i1 %t46.not.i, i32 %sel_175.i, i32 %sel_155.i
+  %sel_190.i = select i1 %t24.not.i, i32 %sel_180.i, i32 %sel_91.i
+  %res = select i1 %t5.not.i, i32 %sel_190.i, i32 0
   ret i32 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_worked_duration_bucket(i64 %a0) local_unnamed_addr #0 {
 entry:
-  %cmp_lt_2.i = icmp ugt i64 %a0, 59
-  br i1 %cmp_lt_2.i, label %ite_then_9.i, label %ite_else_10.i
+  %t2.i = icmp ugt i64 %a0, 59
+  br i1 %t2.i, label %ite_then_11.i, label %ite_else_12.i
 
-ite_then_9.i:                                     ; preds = %entry
-  %cmp_lt_14.i = icmp ugt i64 %a0, 3599
-  br i1 %cmp_lt_14.i, label %ite_then_21.i, label %ite_else_22.i
+ite_then_11.i:                                    ; preds = %entry
+  %t16.i = icmp ugt i64 %a0, 3599
+  br i1 %t16.i, label %ite_then_25.i, label %ite_else_26.i
 
-ite_then_21.i:                                    ; preds = %ite_then_9.i
-  %cmp_lt_26.i = icmp ugt i64 %a0, 86399
-  br i1 %cmp_lt_26.i, label %ite_then_33.i, label %ite_else_34.i
+ite_then_25.i:                                    ; preds = %ite_then_11.i
+  %t30.i = icmp ugt i64 %a0, 86399
+  br i1 %t30.i, label %ite_then_39.i, label %ite_else_40.i
 
-ite_then_33.i:                                    ; preds = %ite_then_21.i
-  %alu_37.i = udiv i64 %a0, 3600
-  %cmp_le_42.i = icmp ugt i64 %a0, 371085174374399
-  br i1 %cmp_le_42.i, label %ite_then_49.i, label %ite_else_50.i
+ite_then_39.i:                                    ; preds = %ite_then_25.i
+  %alu_43.i = udiv i64 %a0, 3600
+  %t48.i = icmp ugt i64 %a0, 371085174374399
+  br i1 %t48.i, label %ite_then_57.i, label %ite_else_58.i
 
-ite_then_49.i:                                    ; preds = %ite_then_33.i
-  %alu_53.i = urem i64 %alu_37.i, 24
-  %alu_55.i = shl nuw nsw i64 %alu_53.i, 8
-  %alu_59.i = or disjoint i64 %alu_55.i, -4294967293
+ite_then_57.i:                                    ; preds = %ite_then_39.i
+  %alu_61.i = urem i64 %alu_43.i, 24
+  %alu_63.i = shl nuw nsw i64 %alu_61.i, 8
+  %alu_67.i = or disjoint i64 %alu_63.i, -4294967293
   br label %probe_orb_worked_duration_bucket.exit
 
-ite_else_50.i:                                    ; preds = %ite_then_33.i
-  %alu_39.i = udiv i64 %a0, 86400
-  %alu_63.i = urem i64 %alu_37.i, 24
-  %alu_65.i = shl nuw nsw i64 %alu_63.i, 8
-  %alu_69.i = shl nuw i64 %alu_39.i, 32
-  %alu_67.i = or disjoint i64 %alu_65.i, %alu_69.i
-  %alu_72.i = or disjoint i64 %alu_67.i, 3
+ite_else_58.i:                                    ; preds = %ite_then_39.i
+  %alu_45.i = udiv i64 %a0, 86400
+  %alu_71.i = urem i64 %alu_43.i, 24
+  %alu_73.i = shl nuw nsw i64 %alu_71.i, 8
+  %alu_77.i = shl nuw i64 %alu_45.i, 32
+  %alu_75.i = or disjoint i64 %alu_73.i, %alu_77.i
+  %alu_80.i = or disjoint i64 %alu_75.i, 3
   br label %probe_orb_worked_duration_bucket.exit
 
-ite_else_34.i:                                    ; preds = %ite_then_21.i
-  %alu_75.lhs.trunc.i = trunc i64 %a0 to i32
-  %alu_7512.i = udiv i32 %alu_75.lhs.trunc.i, 60
-  %alu_7713.i = udiv i32 %alu_75.lhs.trunc.i, 3600
-  %alu_77.zext.i = zext nneg i32 %alu_7713.i to i64
-  %alu_79.lhs.trunc.i = trunc i32 %alu_7512.i to i16
-  %alu_7914.i = urem i16 %alu_79.lhs.trunc.i, 60
-  %0 = shl nuw nsw i16 %alu_7914.i, 8
-  %alu_81.i = zext nneg i16 %0 to i64
-  %alu_85.i = shl nuw nsw i64 %alu_77.zext.i, 32
-  %alu_83.i = or disjoint i64 %alu_85.i, %alu_81.i
-  %alu_88.i = or disjoint i64 %alu_83.i, 2
+ite_else_40.i:                                    ; preds = %ite_then_25.i
+  %alu_83.lhs.trunc.i = trunc i64 %a0 to i32
+  %alu_8312.i = udiv i32 %alu_83.lhs.trunc.i, 60
+  %alu_8513.i = udiv i32 %alu_83.lhs.trunc.i, 3600
+  %alu_85.zext.i = zext nneg i32 %alu_8513.i to i64
+  %alu_87.lhs.trunc.i = trunc i32 %alu_8312.i to i16
+  %alu_8714.i = urem i16 %alu_87.lhs.trunc.i, 60
+  %0 = shl nuw nsw i16 %alu_8714.i, 8
+  %alu_89.i = zext nneg i16 %0 to i64
+  %alu_93.i = shl nuw nsw i64 %alu_85.zext.i, 32
+  %alu_91.i = or disjoint i64 %alu_93.i, %alu_89.i
+  %alu_96.i = or disjoint i64 %alu_91.i, 2
   br label %probe_orb_worked_duration_bucket.exit
 
-ite_else_22.i:                                    ; preds = %ite_then_9.i
-  %alu_91.lhs.trunc.i = trunc i64 %a0 to i16
-  %alu_9115.i = udiv i16 %alu_91.lhs.trunc.i, 60
-  %alu_91.zext.i = zext nneg i16 %alu_9115.i to i64
-  %alu_9316.i = urem i16 %alu_91.lhs.trunc.i, 60
-  %1 = shl nuw nsw i16 %alu_9316.i, 8
-  %alu_95.i = zext nneg i16 %1 to i64
-  %alu_99.i = shl nuw nsw i64 %alu_91.zext.i, 32
-  %alu_97.i = or disjoint i64 %alu_99.i, %alu_95.i
-  %alu_102.i = or disjoint i64 %alu_97.i, 1
+ite_else_26.i:                                    ; preds = %ite_then_11.i
+  %alu_99.lhs.trunc.i = trunc i64 %a0 to i16
+  %alu_9915.i = udiv i16 %alu_99.lhs.trunc.i, 60
+  %alu_99.zext.i = zext nneg i16 %alu_9915.i to i64
+  %1 = shl nuw nsw i64 %a0, 8
+  %2 = mul nuw nsw i64 %alu_99.zext.i, 4294951936
+  %alu_105.i = add nuw nsw i64 %2, %1
+  %alu_110.i = or disjoint i64 %alu_105.i, 1
   br label %probe_orb_worked_duration_bucket.exit
 
-ite_else_10.i:                                    ; preds = %entry
-  %alu_105.i = shl nuw nsw i64 %a0, 32
+ite_else_12.i:                                    ; preds = %entry
+  %alu_113.i = shl nuw nsw i64 %a0, 32
   br label %probe_orb_worked_duration_bucket.exit
 
-probe_orb_worked_duration_bucket.exit:            ; preds = %ite_then_49.i, %ite_else_50.i, %ite_else_34.i, %ite_else_22.i, %ite_else_10.i
-  %common.ret.op.i = phi i64 [ %alu_59.i, %ite_then_49.i ], [ %alu_72.i, %ite_else_50.i ], [ %alu_88.i, %ite_else_34.i ], [ %alu_102.i, %ite_else_22.i ], [ %alu_105.i, %ite_else_10.i ]
+probe_orb_worked_duration_bucket.exit:            ; preds = %ite_then_57.i, %ite_else_58.i, %ite_else_40.i, %ite_else_26.i, %ite_else_12.i
+  %common.ret.op.i = phi i64 [ %alu_67.i, %ite_then_57.i ], [ %alu_80.i, %ite_else_58.i ], [ %alu_96.i, %ite_else_40.i ], [ %alu_110.i, %ite_else_26.i ], [ %alu_113.i, %ite_else_12.i ]
   ret i64 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_turn_outcome_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 2
-  %cmp_eq_36.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_45.not.i = icmp eq i8 %a1, 1
-  %sel_53.i = select i1 %cmp_eq_45.not.i, i32 256, i32 0
-  %sel_56.i = select i1 %cmp_eq_45.not.i, i32 257, i32 1
-  %sel_61.i = select i1 %cmp_eq_36.not.i, i32 %sel_56.i, i32 %sel_53.i
-  %cmp_eq_67.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_78.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_87.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_98.not.i = icmp eq i8 %a5, 1
-  %0 = and i1 %cmp_eq_87.not.i, %cmp_eq_98.not.i
-  %sel_112.i = select i1 %0, i32 1, i32 %sel_61.i
-  %sel_116.i = select i1 %cmp_eq_78.not.i, i32 256, i32 %sel_112.i
-  %sel_121.i = select i1 %cmp_eq_67.not.i, i32 %sel_61.i, i32 %sel_116.i
-  %sel_126.i = select i1 %cmp_eq_27.not.i, i32 %sel_121.i, i32 %sel_61.i
-  %1 = icmp ult i8 %a2, 2
-  %res = select i1 %1, i32 0, i32 %sel_126.i
+  %t31.not.i = icmp eq i8 %a2, 2
+  %t42.not.i = icmp eq i8 %a0, 1
+  %t53.not.i = icmp eq i8 %a1, 1
+  %sel_63.i = select i1 %t53.not.i, i32 256, i32 0
+  %sel_66.i = select i1 %t53.not.i, i32 257, i32 1
+  %sel_71.i = select i1 %t42.not.i, i32 %sel_66.i, i32 %sel_63.i
+  %t77.not.i = icmp ne i8 %a3, 1
+  %t90.not.i = icmp eq i8 %a4, 1
+  %t101.not.i = icmp eq i8 %a1, 0
+  %t114.not.i = icmp eq i8 %a5, 1
+  %0 = and i1 %t101.not.i, %t114.not.i
+  %sel_130.i = select i1 %0, i32 1, i32 %sel_71.i
+  %sel_134.i = select i1 %t90.not.i, i32 256, i32 %sel_130.i
+  %1 = and i1 %t31.not.i, %t77.not.i
+  %sel_144.i = select i1 %1, i32 %sel_134.i, i32 %sel_71.i
+  %2 = icmp ult i8 %a2, 2
+  %res = select i1 %2, i32 0, i32 %sel_144.i
   ret i32 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_numeric_cell_scan(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a3, 1
-  %narrow.i = and i1 %cmp_eq_27.not.i, %cmp_eq_38.not.i
-  %narrow1.i = and i1 %cmp_eq_16.not.i, %narrow.i
-  %narrow2.i = and i1 %cmp_eq_5.not.i, %narrow1.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.not.i = icmp eq i8 %a1, 1
+  %t31.not.i = icmp eq i8 %a2, 1
+  %t44.not.i = icmp eq i8 %a3, 1
+  %narrow.i = and i1 %t31.not.i, %t44.not.i
+  %narrow1.i = and i1 %t18.not.i, %narrow.i
+  %narrow2.i = and i1 %t5.not.i, %narrow1.i
   %res = zext i1 %narrow2.i to i8
   ret i8 %res
 }
@@ -1647,151 +1611,112 @@ define dso_local i64 @orb_file_ref_line_span(i32 %a0, i32 %a1, i32 %a2) local_un
 entry:
   %ext0 = zext i32 %a0 to i64
   %ext1 = zext i32 %a1 to i64
-  %cmp_eq_29.not.i = icmp eq i32 %a2, 0
-  %cmp_le_40.not.not.i = icmp ugt i32 %a1, %a2
-  %alu_50.i = sub nsw i64 %ext1, %ext0
-  %alu_54.i = shl i64 %alu_50.i, 32
-  %alu_61.i = add i64 %alu_54.i, 4294967297
-  %sel_65.i = select i1 %cmp_le_40.not.not.i, i64 0, i64 %alu_61.i
-  %sel_70.i = select i1 %cmp_eq_29.not.i, i64 %alu_61.i, i64 %sel_65.i
+  %t33.not.i = icmp ne i32 %a2, 0
+  %t46.not.not.i = icmp ugt i32 %a1, %a2
+  %alu_58.i = sub nsw i64 %ext1, %ext0
+  %alu_62.i = shl i64 %alu_58.i, 32
+  %alu_69.i = add i64 %alu_62.i, 4294967297
+  %.not.i = select i1 %t33.not.i, i1 %t46.not.not.i, i1 false
   %0 = add nsw i64 %ext0, -1
-  %.not.i = icmp ult i64 %0, %ext1
-  %sel_78.i = select i1 %.not.i, i64 %sel_70.i, i64 0
-  ret i64 %sel_78.i
+  %1 = icmp uge i64 %0, %ext1
+  %2 = select i1 %1, i1 true, i1 %.not.i
+  %sel_86.i = select i1 %2, i64 0, i64 %alu_69.i
+  ret i64 %sel_86.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_machine_action_admitted(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_7.not.i = icmp eq i8 %a1, 0
-  %cmp_le_16.i = icmp ugt i8 %a0, 3
-  %cmp_le_25.i = icmp ugt i8 %a0, 2
-  %cmp_eq_34.not.i = icmp eq i8 %a0, 6
-  %0 = and i1 %cmp_eq_34.not.i, %cmp_eq_7.not.i
-  %sel_53.i = select i1 %0, i32 50331648, i32 16777216
-  %sel_58.i = select i1 %cmp_eq_34.not.i, i32 %sel_53.i, i32 0
-  %sel_72.i = select i1 %0, i32 50397184, i32 16842752
-  %sel_77.i = select i1 %cmp_eq_34.not.i, i32 %sel_72.i, i32 65536
-  %sel_82.i = select i1 %cmp_le_25.i, i32 %sel_58.i, i32 %sel_77.i
-  %sel_96.i = select i1 %0, i32 50331904, i32 16777472
-  %sel_101.i = select i1 %cmp_eq_34.not.i, i32 %sel_96.i, i32 256
-  %sel_115.i = select i1 %0, i32 50397440, i32 16843008
-  %sel_120.i = select i1 %cmp_eq_34.not.i, i32 %sel_115.i, i32 65792
-  %sel_125.i = select i1 %cmp_le_25.i, i32 %sel_101.i, i32 %sel_120.i
-  %sel_130.i = select i1 %cmp_eq_7.not.i, i32 %sel_125.i, i32 %sel_82.i
-  %sel_135.i = select i1 %cmp_le_25.i, i32 %sel_58.i, i32 %sel_130.i
-  %sel_149.i = select i1 %0, i32 50331649, i32 16777217
-  %sel_154.i = select i1 %cmp_eq_34.not.i, i32 %sel_149.i, i32 1
-  %sel_168.i = select i1 %0, i32 50397185, i32 16842753
-  %sel_173.i = select i1 %cmp_eq_34.not.i, i32 %sel_168.i, i32 65537
-  %sel_178.i = select i1 %cmp_le_25.i, i32 %sel_154.i, i32 %sel_173.i
-  %sel_192.i = select i1 %0, i32 50331905, i32 16777473
-  %sel_197.i = select i1 %cmp_eq_34.not.i, i32 %sel_192.i, i32 257
-  %sel_211.i = select i1 %0, i32 50397441, i32 16843009
-  %sel_216.i = select i1 %cmp_eq_34.not.i, i32 %sel_211.i, i32 65793
-  %sel_221.i = select i1 %cmp_le_25.i, i32 %sel_197.i, i32 %sel_216.i
-  %sel_226.i = select i1 %cmp_eq_7.not.i, i32 %sel_221.i, i32 %sel_178.i
-  %sel_231.i = select i1 %cmp_le_25.i, i32 %sel_154.i, i32 %sel_226.i
-  %sel_236.i = select i1 %cmp_le_16.i, i32 %sel_135.i, i32 %sel_231.i
-  %cmp_eq_242.not.i = icmp eq i8 %a2, 0
-  %1 = and i1 %cmp_eq_34.not.i, %cmp_eq_242.not.i
-  %sel_261.i = select i1 %1, i32 50331648, i32 16777216
-  %sel_266.i = select i1 %cmp_eq_34.not.i, i32 %sel_261.i, i32 0
-  %sel_280.i = select i1 %1, i32 50397184, i32 16842752
-  %sel_285.i = select i1 %cmp_eq_34.not.i, i32 %sel_280.i, i32 65536
-  %sel_290.i = select i1 %cmp_le_25.i, i32 %sel_266.i, i32 %sel_285.i
-  %sel_304.i = select i1 %1, i32 50331904, i32 16777472
-  %sel_309.i = select i1 %cmp_eq_34.not.i, i32 %sel_304.i, i32 256
-  %sel_323.i = select i1 %1, i32 50397440, i32 16843008
-  %sel_328.i = select i1 %cmp_eq_34.not.i, i32 %sel_323.i, i32 65792
-  %sel_333.i = select i1 %cmp_le_25.i, i32 %sel_309.i, i32 %sel_328.i
-  %sel_338.i = select i1 %cmp_eq_242.not.i, i32 %sel_333.i, i32 %sel_290.i
-  %sel_343.i = select i1 %cmp_le_25.i, i32 %sel_266.i, i32 %sel_338.i
-  %sel_357.i = select i1 %1, i32 50331649, i32 16777217
-  %sel_362.i = select i1 %cmp_eq_34.not.i, i32 %sel_357.i, i32 1
-  %sel_376.i = select i1 %1, i32 50397185, i32 16842753
-  %sel_381.i = select i1 %cmp_eq_34.not.i, i32 %sel_376.i, i32 65537
-  %sel_386.i = select i1 %cmp_le_25.i, i32 %sel_362.i, i32 %sel_381.i
-  %sel_400.i = select i1 %1, i32 50331905, i32 16777473
-  %sel_405.i = select i1 %cmp_eq_34.not.i, i32 %sel_400.i, i32 257
-  %sel_419.i = select i1 %1, i32 50397441, i32 16843009
-  %sel_424.i = select i1 %cmp_eq_34.not.i, i32 %sel_419.i, i32 65793
-  %sel_429.i = select i1 %cmp_le_25.i, i32 %sel_405.i, i32 %sel_424.i
-  %sel_434.i = select i1 %cmp_eq_242.not.i, i32 %sel_429.i, i32 %sel_386.i
-  %sel_439.i = select i1 %cmp_le_25.i, i32 %sel_362.i, i32 %sel_434.i
-  %sel_444.i = select i1 %cmp_le_16.i, i32 %sel_343.i, i32 %sel_439.i
-  %sel_449.i = select i1 %cmp_eq_7.not.i, i32 %sel_444.i, i32 %sel_236.i
-  ret i32 %sel_449.i
+  %t7.not.i = icmp eq i8 %a1, 0
+  %t18.i = icmp ugt i8 %a0, 3
+  %t29.i = icmp ugt i8 %a0, 2
+  %t40.not.i = icmp eq i8 %a0, 6
+  %sel_50.i = select i1 %t7.not.i, i32 50331648, i32 16777216
+  %sel_54.i = select i1 %t40.not.i, i32 %sel_50.i, i32 0
+  %sel_81.i = select i1 %t7.not.i, i32 50331649, i32 16777217
+  %sel_85.i = select i1 %t40.not.i, i32 %sel_81.i, i32 1
+  %sel_92.i = select i1 %t40.not.i, i32 16842753, i32 65537
+  %sel_99.i = select i1 %t40.not.i, i32 50397441, i32 65793
+  %sel_104.i = select i1 %t7.not.i, i32 %sel_99.i, i32 %sel_92.i
+  %sel_109.i = select i1 %t29.i, i32 %sel_85.i, i32 %sel_104.i
+  %sel_114.i = select i1 %t18.i, i32 %sel_54.i, i32 %sel_109.i
+  %t120.not.i = icmp eq i8 %a2, 0
+  %sel_130.i = select i1 %t120.not.i, i32 50331648, i32 16777216
+  %sel_134.i = select i1 %t40.not.i, i32 %sel_130.i, i32 0
+  %sel_161.i = select i1 %t120.not.i, i32 50331649, i32 16777217
+  %sel_165.i = select i1 %t40.not.i, i32 %sel_161.i, i32 1
+  %sel_184.i = select i1 %t120.not.i, i32 %sel_99.i, i32 %sel_92.i
+  %sel_189.i = select i1 %t29.i, i32 %sel_165.i, i32 %sel_184.i
+  %sel_194.i = select i1 %t18.i, i32 %sel_134.i, i32 %sel_189.i
+  %sel_199.i = select i1 %t7.not.i, i32 %sel_194.i, i32 %sel_114.i
+  ret i32 %sel_199.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_send_flow_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i32 %a6) local_unnamed_addr #0 {
 entry:
-  %ext6 = zext i32 %a6 to i64
-  %cmp_eq_13.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_24.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_35.not.i = icmp eq i8 %a2, 1
-  %cmp_lt_44.not.not.i = icmp eq i8 %a5, 0
-  %cmp_eq_80.not.i = icmp eq i32 %a6, 409
-  %sel_88.i = select i1 %cmp_eq_80.not.i, i32 196608, i32 0
-  %0 = and i64 %ext6, 4294967294
-  %1 = icmp eq i64 %0, 404
-  %sel_96.i = select i1 %1, i32 131072, i32 %sel_88.i
-  %2 = add nsw i64 %ext6, -300
-  %3 = icmp ult i64 %2, -100
-  %sel_114.i = select i1 %3, i32 %sel_96.i, i32 65536
-  %sel_135.i = select i1 %cmp_eq_80.not.i, i32 196864, i32 256
-  %sel_143.i = select i1 %1, i32 131328, i32 %sel_135.i
-  %sel_152.i = select i1 %3, i32 %sel_143.i, i32 65792
+  %t13.not.i = icmp eq i8 %a1, 0
+  %t26.not.i = icmp eq i8 %a0, 0
+  %t39.not.i = icmp eq i8 %a2, 1
+  %t50.not.not.i = icmp eq i8 %a5, 0
+  %t94.not.i = icmp eq i32 %a6, 409
+  %sel_104.i = select i1 %t94.not.i, i32 196608, i32 0
+  %0 = and i32 %a6, -2
+  %1 = icmp eq i32 %0, 404
+  %sel_112.i = select i1 %1, i32 131072, i32 %sel_104.i
+  %2 = add i32 %a6, -300
+  %3 = icmp ult i32 %2, -100
+  %sel_132.i = select i1 %3, i32 %sel_112.i, i32 65536
+  %sel_157.i = select i1 %t94.not.i, i32 196864, i32 256
+  %sel_165.i = select i1 %1, i32 131328, i32 %sel_157.i
+  %sel_174.i = select i1 %3, i32 %sel_165.i, i32 65792
   %4 = or i8 %a4, %a3
-  %5 = icmp eq i8 %4, 0
-  %sel_162.i = select i1 %5, i32 %sel_152.i, i32 %sel_114.i
-  %sel_167.i = select i1 %cmp_lt_44.not.not.i, i32 %sel_114.i, i32 %sel_162.i
-  %sel_170.i = select i1 %cmp_eq_80.not.i, i32 196610, i32 2
-  %sel_178.i = select i1 %1, i32 131074, i32 %sel_170.i
-  %sel_187.i = select i1 %3, i32 %sel_178.i, i32 65538
-  %sel_190.i = select i1 %cmp_eq_80.not.i, i32 196866, i32 258
-  %sel_198.i = select i1 %1, i32 131330, i32 %sel_190.i
-  %sel_207.i = select i1 %3, i32 %sel_198.i, i32 65794
-  %sel_217.i = select i1 %5, i32 %sel_207.i, i32 %sel_187.i
-  %sel_222.i = select i1 %cmp_lt_44.not.not.i, i32 %sel_187.i, i32 %sel_217.i
-  %sel_227.i = select i1 %cmp_eq_35.not.i, i32 %sel_222.i, i32 %sel_167.i
-  %sel_230.i = select i1 %cmp_eq_80.not.i, i32 196609, i32 1
-  %sel_238.i = select i1 %1, i32 131073, i32 %sel_230.i
-  %sel_247.i = select i1 %3, i32 %sel_238.i, i32 65537
-  %sel_250.i = select i1 %cmp_eq_80.not.i, i32 196865, i32 257
-  %sel_258.i = select i1 %1, i32 131329, i32 %sel_250.i
-  %sel_267.i = select i1 %3, i32 %sel_258.i, i32 65793
-  %sel_277.i = select i1 %5, i32 %sel_267.i, i32 %sel_247.i
-  %sel_282.i = select i1 %cmp_lt_44.not.not.i, i32 %sel_247.i, i32 %sel_277.i
-  %sel_287.i = select i1 %cmp_eq_24.not.i, i32 %sel_282.i, i32 %sel_227.i
-  %sel_292.i = select i1 %cmp_eq_13.not.i, i32 %sel_167.i, i32 %sel_287.i
-  ret i32 %sel_292.i
+  %5 = icmp ne i8 %4, 0
+  %6 = or i1 %t50.not.not.i, %5
+  %sel_189.i = select i1 %6, i32 %sel_132.i, i32 %sel_174.i
+  %sel_192.i = select i1 %t94.not.i, i32 196610, i32 2
+  %sel_200.i = select i1 %1, i32 131074, i32 %sel_192.i
+  %sel_209.i = select i1 %3, i32 %sel_200.i, i32 65538
+  %sel_212.i = select i1 %t94.not.i, i32 196866, i32 258
+  %sel_220.i = select i1 %1, i32 131330, i32 %sel_212.i
+  %sel_229.i = select i1 %3, i32 %sel_220.i, i32 65794
+  %sel_244.i = select i1 %6, i32 %sel_209.i, i32 %sel_229.i
+  %sel_249.i = select i1 %t39.not.i, i32 %sel_244.i, i32 %sel_189.i
+  %sel_252.i = select i1 %t94.not.i, i32 196609, i32 1
+  %sel_260.i = select i1 %1, i32 131073, i32 %sel_252.i
+  %sel_269.i = select i1 %3, i32 %sel_260.i, i32 65537
+  %sel_272.i = select i1 %t94.not.i, i32 196865, i32 257
+  %sel_280.i = select i1 %1, i32 131329, i32 %sel_272.i
+  %sel_289.i = select i1 %3, i32 %sel_280.i, i32 65793
+  %sel_304.i = select i1 %6, i32 %sel_269.i, i32 %sel_289.i
+  %sel_309.i = select i1 %t26.not.i, i32 %sel_304.i, i32 %sel_249.i
+  %sel_314.i = select i1 %t13.not.i, i32 %sel_189.i, i32 %sel_309.i
+  ret i32 %sel_314.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_wire_validate_frame(i32 %a0, i32 %a1, i32 %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6, i32 %a7, i32 %a8, i32 %a9, i32 %a10) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i32 %a0, 1330790999
-  %cmp_eq_16.not.i = icmp eq i32 %a1, 1
-  %cmp_eq_31.not.i = icmp eq i32 %a3, %a2
-  %cmp_le_42.i = icmp ult i32 %a4, 24
-  %cmp_le_55.not.not.i = icmp ugt i32 %a4, %a8
+  %t5.not.i = icmp eq i32 %a0, 1330790999
+  %t18.not.i = icmp eq i32 %a1, 1
+  %t35.not.i = icmp eq i32 %a2, %a3
+  %t48.i = icmp ult i32 %a4, 24
+  %t63.not.not.i = icmp ugt i32 %a4, %a8
   %0 = add i32 %a4, -24
-  %cmp_le_72.not.not.i = icmp ult i32 %0, %a5
-  %cmp_le_85.not.not.i = icmp ugt i32 %a6, %a5
-  %alu_97.i.narrow = sub i32 %a5, %a6
-  %cmp_le_104.not.not.i = icmp ult i32 %alu_97.i.narrow, %a7
-  %cmp_le_119.not.not.i = icmp ugt i32 %a10, %a9
-  %1 = or i1 %cmp_le_85.not.not.i, %cmp_le_104.not.not.i
-  %2 = or i1 %cmp_le_72.not.not.i, %1
-  %3 = select i1 %cmp_le_119.not.not.i, i8 5, i8 0
-  %4 = select i1 %2, i8 3, i8 %3
-  %5 = select i1 %cmp_le_55.not.not.i, i8 4, i8 %4
-  %6 = select i1 %cmp_le_42.i, i8 3, i8 %5
-  %7 = and i1 %cmp_eq_5.not.i, %cmp_eq_16.not.i
-  %8 = select i1 %cmp_eq_31.not.i, i8 %6, i8 2
-  %res = select i1 %7, i8 %8, i8 1
+  %t82.not.not.i = icmp ugt i32 %a5, %0
+  %t97.not.not.i = icmp ugt i32 %a6, %a5
+  %alu_111.i.narrow = sub i32 %a5, %a6
+  %t118.not.not.i = icmp ugt i32 %a7, %alu_111.i.narrow
+  %t135.not.not.i = icmp ugt i32 %a10, %a9
+  %1 = select i1 %t82.not.not.i, i1 true, i1 %t97.not.not.i
+  %2 = select i1 %1, i1 true, i1 %t118.not.not.i
+  %3 = and i1 %t5.not.i, %t18.not.i
+  %4 = select i1 %t135.not.not.i, i8 5, i8 0
+  %5 = select i1 %2, i8 3, i8 %4
+  %6 = select i1 %t63.not.not.i, i8 4, i8 %5
+  %7 = select i1 %t48.i, i8 3, i8 %6
+  %8 = select i1 %t35.not.i, i8 %7, i8 2
+  %res = select i1 %3, i8 %8, i8 1
   ret i8 %res
 }
 
@@ -1802,28 +1727,28 @@ entry:
   %ext1 = zext i8 %a1 to i64
   %ext2 = zext i32 %a2 to i64
   %ext3 = zext i32 %a3 to i64
-  %alu_3.i = shl nuw nsw i64 %ext1, 8
-  %alu_20.i = or disjoint i64 %alu_3.i, %ext0
+  %alu_14.i = shl nuw nsw i64 %ext1, 8
+  %alu_20.i = or disjoint i64 %alu_14.i, %ext0
   %alu_24.i = shl nuw nsw i64 %ext2, 16
   %alu_28.i = and i64 %alu_24.i, 4294901760
   %alu_34.i = or disjoint i64 %alu_28.i, %alu_20.i
-  %alu_7.i = shl nuw i64 %ext3, 32
-  %alu_44.i = or disjoint i64 %alu_34.i, %alu_7.i
+  %alu_41.i = shl nuw i64 %ext3, 32
+  %alu_44.i = or disjoint i64 %alu_34.i, %alu_41.i
   ret i64 %alu_44.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_wire_schema_migrate_step(i32 %a0, i32 %a1, i32 %a2, i64 %a3, i64 %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_9.not.i = icmp eq i32 %a0, %a2
-  %cmp_lt_22.not.i = icmp ult i32 %a0, %a1
-  %alu_32.i.narrow = sub i32 %a1, %a0
-  %cmp_eq_37.not.i = icmp eq i32 %alu_32.i.narrow, 1
+  %t9.not.i = icmp eq i32 %a0, %a2
+  %t24.not.i = icmp ult i32 %a0, %a1
+  %alu_36.i.narrow = sub i32 %a1, %a0
+  %t41.not.i = icmp eq i32 %alu_36.i.narrow, 1
   %0 = add i64 %a3, -1
   %narrow.i = icmp ult i64 %0, %a4
-  %narrow5.i = and i1 %cmp_eq_37.not.i, %narrow.i
-  %narrow6.i = and i1 %cmp_lt_22.not.i, %narrow5.i
-  %narrow7.i = and i1 %cmp_eq_9.not.i, %narrow6.i
+  %narrow5.i = and i1 %t41.not.i, %narrow.i
+  %1 = select i1 %t9.not.i, i1 %t24.not.i, i1 false
+  %narrow7.i = select i1 %1, i1 %narrow5.i, i1 false
   %res = zext i1 %narrow7.i to i8
   ret i8 %res
 }
@@ -1831,43 +1756,43 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_effect_admissible(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i8 zeroext %a7, i8 zeroext %a8, i8 zeroext %a9, i8 zeroext %a10, i8 zeroext %a11) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a11, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_31.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_40.not.i = icmp eq i8 %a0, 2
-  %cmp_eq_49.not.i = icmp eq i8 %a0, 3
-  %cmp_eq_58.not.i = icmp eq i8 %a0, 4
-  %cmp_eq_67.not.i = icmp eq i8 %a0, 5
-  %cmp_eq_76.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_85.not.i = icmp eq i8 %a5, 1
-  %sel_93.i = zext i1 %cmp_eq_85.not.i to i8
-  %0 = and i1 %cmp_eq_67.not.i, %cmp_eq_76.not.i
-  %sel_101.i = select i1 %0, i8 %sel_93.i, i8 0
-  %cmp_eq_107.not.i = icmp eq i8 %a9, 1
-  %cmp_eq_118.not.i = icmp eq i8 %a10, 1
-  %cmp_eq_127.not.i = icmp eq i8 %a4, 0
-  %sel_135.i = zext i1 %cmp_eq_127.not.i to i8
-  %1 = and i1 %cmp_eq_107.not.i, %cmp_eq_118.not.i
-  %2 = and i1 %cmp_eq_76.not.i, %1
-  %sel_147.i = select i1 %2, i8 %sel_135.i, i8 0
-  %sel_152.i = select i1 %cmp_eq_58.not.i, i8 %sel_147.i, i8 %sel_101.i
-  %cmp_eq_158.not.i = icmp eq i8 %a6, 1
+  %t5.not.i = icmp eq i8 %a11, 1
+  %t18.not.i = icmp eq i8 %a0, 0
+  %t35.not.i = icmp eq i8 %a0, 1
+  %t46.not.i = icmp eq i8 %a0, 2
+  %t57.not.i = icmp eq i8 %a0, 3
+  %t68.not.i = icmp eq i8 %a0, 4
+  %t79.not.i = icmp eq i8 %a0, 5
+  %t90.not.i = icmp eq i8 %a1, 1
+  %t101.not.i = icmp eq i8 %a5, 1
+  %sel_111.i = zext i1 %t101.not.i to i8
+  %0 = and i1 %t79.not.i, %t90.not.i
+  %sel_119.i = select i1 %0, i8 %sel_111.i, i8 0
+  %t125.not.i = icmp eq i8 %a9, 1
+  %t138.not.i = icmp eq i8 %a10, 1
+  %t149.not.i = icmp eq i8 %a4, 0
+  %sel_159.i = zext i1 %t149.not.i to i8
+  %1 = and i1 %t125.not.i, %t138.not.i
+  %2 = and i1 %t90.not.i, %1
+  %sel_171.i = select i1 %2, i8 %sel_159.i, i8 0
+  %sel_176.i = select i1 %t68.not.i, i8 %sel_171.i, i8 %sel_119.i
+  %t182.not.i = icmp eq i8 %a6, 1
   %3 = or i8 %a8, %a7
   %narrow.i = icmp eq i8 %3, 0
-  %narrow12.i = and i1 %cmp_eq_158.not.i, %narrow.i
-  %sel_196.i = zext i1 %narrow12.i to i8
-  %sel_201.i = select i1 %cmp_eq_49.not.i, i8 %sel_196.i, i8 %sel_152.i
-  %cmp_eq_207.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_218.not.i = icmp eq i8 %a3, 1
-  %4 = and i1 %cmp_eq_207.not.i, %cmp_eq_218.not.i
-  %5 = and i1 %cmp_eq_76.not.i, %4
-  %sel_235.i = select i1 %5, i8 %sel_135.i, i8 0
-  %sel_240.i = select i1 %cmp_eq_40.not.i, i8 %sel_235.i, i8 %sel_201.i
-  %6 = and i1 %cmp_eq_76.not.i, %cmp_eq_127.not.i
-  %sel_248.i = select i1 %6, i8 %sel_93.i, i8 0
-  %sel_253.i = select i1 %cmp_eq_31.not.i, i8 %sel_248.i, i8 %sel_240.i
-  %7 = select i1 %cmp_eq_16.not.i, i8 1, i8 %sel_253.i
-  %res = select i1 %cmp_eq_5.not.i, i8 %7, i8 0
+  %narrow12.i = and i1 %t182.not.i, %narrow.i
+  %sel_226.i = zext i1 %narrow12.i to i8
+  %sel_231.i = select i1 %t57.not.i, i8 %sel_226.i, i8 %sel_176.i
+  %t237.not.i = icmp eq i8 %a2, 1
+  %t250.not.i = icmp eq i8 %a3, 1
+  %4 = and i1 %t237.not.i, %t250.not.i
+  %5 = and i1 %t90.not.i, %4
+  %sel_269.i = select i1 %5, i8 %sel_159.i, i8 0
+  %sel_274.i = select i1 %t46.not.i, i8 %sel_269.i, i8 %sel_231.i
+  %6 = and i1 %t90.not.i, %t149.not.i
+  %sel_282.i = select i1 %6, i8 %sel_111.i, i8 0
+  %sel_287.i = select i1 %t35.not.i, i8 %sel_282.i, i8 %sel_274.i
+  %7 = select i1 %t18.not.i, i8 1, i8 %sel_287.i
+  %res = select i1 %t5.not.i, i8 %7, i8 0
   ret i8 %res
 }
 
@@ -1903,22 +1828,22 @@ entry:
   %alu_110.i = shl nuw nsw i64 %alu_77.i, 16
   %alu_116.i = and i64 %alu_102.i, %alu_77.i
   %alu_153.i = sub nsw i64 %ext6, %ext7
-  %alu_10536.i = xor i64 %ext7, %ext6
-  %alu_15435.i = xor i64 %alu_153.i, %ext7
-  %alu_15937.i = or i64 %alu_15435.i, %alu_10536.i
-  %alu_10538.i = xor i64 %alu_15937.i, %ext6
+  %alu_159.i = xor i64 %ext7, %ext6
+  %alu_165.i = xor i64 %alu_153.i, %ext7
+  %alu_171.i = or i64 %alu_165.i, %alu_159.i
+  %alu_177.i = xor i64 %alu_171.i, %ext6
   %alu_120.not.i = sub nsw i64 0, %ext7
-  %4 = or i64 %alu_120.not.i, %ext7
-  %5 = and i64 %alu_10538.i, %4
+  %4 = or i64 %ext7, %alu_120.not.i
+  %5 = and i64 %alu_177.i, %4
   %alu_186.i = lshr i64 %5, 31
   %alu_190.i = xor i64 %alu_186.i, -1
   %alu_196.i = and i64 %alu_102.i, %alu_190.i
-  %alu_2839.i1 = xor i32 %a2, %a1
-  %alu_2839.i = zext i32 %alu_2839.i1 to i64
-  %alu_206.i = sub nsw i64 0, %alu_2839.i
-  %alu_20240.i = or i64 %alu_2839.i, %alu_206.i
-  %alu_212.i = lshr i64 %alu_20240.i, 31
-  %alu_229.i = and i64 %alu_23.i, %alu_212.i
+  %alu_202.i1 = xor i32 %a2, %a1
+  %alu_202.i = zext i32 %alu_202.i1 to i64
+  %alu_206.i = sub nsw i64 0, %alu_202.i
+  %alu_212.i = or i64 %alu_202.i, %alu_206.i
+  %alu_216.i = lshr i64 %alu_212.i, 31
+  %alu_229.i = and i64 %alu_216.i, %alu_23.i
   %alu_233.i = sub i64 %a8, %a9
   %alu_236.i = xor i64 %a9, %a8
   %alu_239.i = xor i64 %alu_233.i, %a9
@@ -1927,9 +1852,9 @@ entry:
   %alu_247.i = lshr i64 %alu_245.i, 63
   %alu_254.i = and i64 %alu_247.i, %alu_52.i
   %alu_258.i = sub nsw i64 0, %ext2
-  %alu_2841.i = or i64 %alu_258.i, %ext2
-  %alu_264.i = lshr i64 %alu_2841.i, 31
-  %alu_268.i = and i64 %alu_264.i, 1
+  %alu_259.i = and i64 %alu_258.i, 2147483648
+  %alu_264.i = or i64 %alu_259.i, %ext2
+  %alu_268.i = lshr i64 %alu_264.i, 31
   %alu_271.i = xor i64 %alu_268.i, 1
   %alu_287.i = shl nuw nsw i64 %alu_20.i, 1
   %alu_293.i = or disjoint i64 %alu_23.i, %alu_287.i
@@ -1946,16 +1871,16 @@ entry:
   %alu_353.i = sub nsw i64 0, %alu_196.i
   %alu_359.i = and i64 %alu_311.i, %alu_353.i
   %7 = icmp eq i64 %alu_196.i, 0
-  %alu_369.masked.i = select i1 %7, i64 %alu_349.i, i64 0
-  %alu_376.i = or i64 %alu_369.masked.i, %alu_359.i
+  %alu_369.i = select i1 %7, i64 %alu_349.i, i64 0
+  %alu_375.i = or i64 %alu_369.i, %alu_359.i
   %alu_379.i = sub nsw i64 0, %alu_116.i
   %alu_380.i = and i64 %alu_379.i, 4294967295
   %alu_385.i = and i64 %alu_307.i, %alu_379.i
   %alu_389.i = xor i64 %alu_380.i, 4294967295
-  %alu_395.i = and i64 %alu_376.i, %alu_389.i
+  %alu_395.i = and i64 %alu_375.i, %alu_389.i
   %alu_401.i = or i64 %alu_385.i, %alu_395.i
-  %alu_420.i = or i64 %alu_323.i, %alu_116.i
-  %alu_425.i = or i64 %alu_420.i, %alu_196.i
+  %alu_419.i = or i64 %alu_323.i, %alu_116.i
+  %alu_425.i = or i64 %alu_419.i, %alu_196.i
   %alu_433.i = add nuw nsw i64 %alu_425.i, 4294967295
   %alu_439.i = and i64 %alu_433.i, %ext2
   %alu_446.i = shl nuw i64 %alu_439.i, 32
@@ -1968,331 +1893,287 @@ define dso_local i64 @orb_route_argmin_step(i8 zeroext %a0, i32 %a1, i64 %a2, i3
 entry:
   %ext1 = zext i32 %a1 to i64
   %ext3 = zext i32 %a3 to i64
-  %cmp_eq_11.not.i = icmp eq i8 %a5, 1
-  %cmp_eq_20.not.i = icmp eq i8 %a0, 1
-  %alu_3.i = shl nuw i64 %ext1, 32
-  %alu_36.i = or disjoint i64 %alu_3.i, 1
-  %sel_45.i = select i1 %cmp_eq_20.not.i, i64 %alu_36.i, i64 0
-  %alu_5.i = shl nuw i64 %ext3, 32
-  %alu_51.i = or disjoint i64 %alu_5.i, 257
-  %cmp_eq_60.not.i = icmp eq i8 %a0, 0
-  %cmp_lt_69.not.i = icmp ult i64 %a4, %a2
-  %0 = or i1 %cmp_eq_60.not.i, %cmp_lt_69.not.i
-  %1 = and i1 %0, %cmp_eq_11.not.i
-  %sel_94.i = select i1 %1, i64 %alu_51.i, i64 %sel_45.i
-  ret i64 %sel_94.i
+  %t9.not.i = icmp eq i8 %a5, 1
+  %t20.not.i = icmp eq i8 %a0, 1
+  %alu_31.i = shl nuw i64 %ext1, 32
+  %alu_38.i = or disjoint i64 %alu_31.i, 1
+  %sel_47.i = select i1 %t20.not.i, i64 %alu_38.i, i64 0
+  %t53.not.i = icmp eq i8 %a0, 0
+  %t64.not.i = icmp ult i64 %a4, %a2
+  %alu_75.i = shl nuw i64 %ext3, 32
+  %alu_77.i = or disjoint i64 %alu_75.i, 257
+  %0 = or i1 %t53.not.i, %t64.not.i
+  %1 = and i1 %t9.not.i, %0
+  %sel_92.i = select i1 %1, i64 %alu_77.i, i64 %sel_47.i
+  ret i64 %sel_92.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_mission_control_step(i8 zeroext %a0, i32 %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i8 zeroext %a7, i8 zeroext %a8) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_21.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_30.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_39.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_48.not.i = icmp eq i32 %a1, 0
-  %cmp_eq_57.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_66.not.i = icmp eq i8 %a5, 1
-  %cmp_eq_75.not.i = icmp eq i8 %a8, 1
-  %cmp_eq_87.not.i = icmp eq i8 %a6, 1
-  %cmp_eq_96.not.i = icmp eq i8 %a7, 1
-  %0 = and i1 %cmp_eq_87.not.i, %cmp_eq_96.not.i
-  %1 = and i1 %cmp_eq_66.not.i, %0
-  %2 = or i1 %cmp_eq_75.not.i, %1
-  %sel_152.i = select i1 %2, i64 4294967553, i64 257
-  %sel_156.i = select i1 %cmp_eq_57.not.i, i64 %sel_152.i, i64 4294967553
-  %3 = and i1 %cmp_eq_48.not.i, %cmp_eq_39.not.i
-  %sel_164.i = select i1 %3, i64 %sel_156.i, i64 257
-  %4 = or i1 %cmp_eq_21.not.i, %cmp_eq_30.not.i
-  %sel_172.i = select i1 %4, i64 257, i64 %sel_164.i
-  %sel_189.i = select i1 %2, i64 4294967302, i64 6
-  %sel_193.i = select i1 %cmp_eq_57.not.i, i64 %sel_189.i, i64 4294967302
-  %sel_201.i = select i1 %3, i64 %sel_193.i, i64 6
-  %sel_209.i = select i1 %4, i64 6, i64 %sel_201.i
-  %sel_226.i = select i1 %2, i64 4294968067, i64 771
-  %sel_230.i = select i1 %cmp_eq_57.not.i, i64 %sel_226.i, i64 4294968067
-  %sel_238.i = select i1 %3, i64 %sel_230.i, i64 771
-  %sel_246.i = select i1 %4, i64 771, i64 %sel_238.i
-  %sel_251.i = select i1 %cmp_eq_75.not.i, i64 %sel_246.i, i64 %sel_209.i
-  %sel_268.i = select i1 %2, i64 4294967554, i64 258
-  %sel_272.i = select i1 %cmp_eq_57.not.i, i64 %sel_268.i, i64 4294967554
-  %sel_280.i = select i1 %3, i64 %sel_272.i, i64 258
-  %sel_288.i = select i1 %4, i64 258, i64 %sel_280.i
-  %sel_303.i = select i1 %1, i64 %sel_288.i, i64 %sel_251.i
-  %sel_308.i = select i1 %cmp_eq_57.not.i, i64 %sel_303.i, i64 %sel_172.i
-  %sel_318.i = select i1 %3, i64 %sel_308.i, i64 5
-  %sel_360.i = select i1 %cmp_eq_30.not.i, i64 4, i64 %sel_318.i
-  %sel_402.i = select i1 %cmp_eq_21.not.i, i64 65536, i64 %sel_360.i
-  ret i64 %sel_402.i
+  %t21.not.i = icmp ne i8 %a0, 1
+  %t32.not.i = icmp ne i8 %a3, 1
+  %t43.not.i = icmp eq i8 %a2, 1
+  %t54.not.i = icmp eq i32 %a1, 0
+  %t65.not.i = icmp ne i8 %a4, 1
+  %t76.not.i = icmp eq i8 %a5, 1
+  %t87.not.i = icmp eq i8 %a8, 1
+  %t101.not.i = icmp eq i8 %a6, 1
+  %t112.not.i = icmp eq i8 %a7, 1
+  %0 = and i1 %t101.not.i, %t112.not.i
+  %1 = and i1 %t76.not.i, %0
+  %2 = or i1 %t87.not.i, %1
+  %3 = or i1 %t65.not.i, %2
+  %4 = and i1 %t54.not.i, %3
+  %5 = and i1 %t43.not.i, %4
+  %6 = and i1 %t32.not.i, %5
+  %7 = select i1 %t21.not.i, i1 %6, i1 false
+  %sel_190.i = select i1 %7, i64 4294967553, i64 257
+  %sel_227.i = select i1 %7, i64 4294967302, i64 6
+  %sel_264.i = select i1 %7, i64 4294968067, i64 771
+  %sel_269.i = select i1 %t87.not.i, i64 %sel_264.i, i64 %sel_227.i
+  %sel_306.i = select i1 %7, i64 4294967554, i64 258
+  %sel_321.i = select i1 %1, i64 %sel_306.i, i64 %sel_269.i
+  %sel_326.i = select i1 %t65.not.i, i64 %sel_190.i, i64 %sel_321.i
+  %8 = and i1 %t54.not.i, %t43.not.i
+  %sel_336.i = select i1 %8, i64 %sel_326.i, i64 5
+  %sel_378.i = select i1 %t32.not.i, i64 %sel_336.i, i64 4
+  %sel_420.i = select i1 %t21.not.i, i64 %sel_378.i, i64 65536
+  ret i64 %sel_420.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_fork_home_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_9.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_18.not.i = icmp eq i8 %a0, 0
-  %0 = or i1 %cmp_eq_18.not.i, %cmp_eq_9.not.i
-  %sel_30.i = select i1 %0, i64 131072, i64 335007580160
-  %cmp_eq_34.not.i = icmp eq i8 %a5, 1
-  %sel_46.i = select i1 %0, i64 131842, i64 335007580930
-  %sel_53.i = select i1 %0, i64 131843, i64 335007580931
-  %sel_58.i = select i1 %cmp_eq_34.not.i, i64 %sel_53.i, i64 %sel_46.i
-  %sel_63.i = select i1 %cmp_eq_9.not.i, i64 %sel_58.i, i64 %sel_30.i
-  %sel_75.i = select i1 %cmp_eq_18.not.i, i64 131329, i64 %sel_63.i
-  %cmp_eq_81.not.i = icmp eq i8 %a2, 0
-  %1 = or i1 %cmp_eq_18.not.i, %cmp_eq_81.not.i
-  %sel_93.i = select i1 %1, i64 131072, i64 335007580160
-  %sel_100.i = select i1 %1, i64 131842, i64 335007580930
-  %sel_107.i = select i1 %1, i64 131843, i64 335007580931
-  %sel_112.i = select i1 %cmp_eq_34.not.i, i64 %sel_107.i, i64 %sel_100.i
-  %sel_117.i = select i1 %cmp_eq_81.not.i, i64 %sel_112.i, i64 %sel_93.i
-  %sel_129.i = select i1 %cmp_eq_18.not.i, i64 131329, i64 %sel_117.i
-  %cmp_eq_135.not.i = icmp eq i8 %a3, 1
-  %2 = or i1 %cmp_eq_18.not.i, %cmp_eq_135.not.i
-  %sel_147.i = select i1 %2, i64 131072, i64 335007580160
-  %sel_154.i = select i1 %2, i64 131842, i64 335007580930
-  %sel_161.i = select i1 %2, i64 131843, i64 335007580931
-  %sel_166.i = select i1 %cmp_eq_34.not.i, i64 %sel_161.i, i64 %sel_154.i
-  %sel_171.i = select i1 %cmp_eq_135.not.i, i64 %sel_166.i, i64 %sel_147.i
-  %sel_183.i = select i1 %cmp_eq_18.not.i, i64 131329, i64 %sel_171.i
-  %cmp_eq_189.not.i = icmp eq i8 %a4, 1
-  %3 = or i1 %cmp_eq_18.not.i, %cmp_eq_189.not.i
-  %sel_201.i = select i1 %3, i64 131072, i64 335007580160
-  %sel_208.i = select i1 %3, i64 131842, i64 335007580930
-  %sel_215.i = select i1 %3, i64 131843, i64 335007580931
-  %sel_220.i = select i1 %cmp_eq_34.not.i, i64 %sel_215.i, i64 %sel_208.i
-  %sel_225.i = select i1 %cmp_eq_189.not.i, i64 %sel_220.i, i64 %sel_201.i
-  %sel_237.i = select i1 %cmp_eq_18.not.i, i64 131329, i64 %sel_225.i
-  %sel_242.i = select i1 %cmp_eq_135.not.i, i64 %sel_237.i, i64 %sel_183.i
-  %sel_247.i = select i1 %cmp_eq_81.not.i, i64 %sel_242.i, i64 %sel_129.i
-  %sel_252.i = select i1 %cmp_eq_9.not.i, i64 %sel_247.i, i64 %sel_75.i
-  ret i64 %sel_252.i
+  %t9.not.i = icmp eq i8 %a1, 1
+  %t20.not.i = icmp eq i8 %a0, 0
+  %t31.not.i = icmp eq i8 %a5, 1
+  %sel_41.i = select i1 %t31.not.i, i64 131843, i64 131842
+  %sel_49.i = select i1 %t20.not.i, i64 131329, i64 335007580160
+  %t55.not.i = icmp eq i8 %a2, 0
+  %t76.not.i = icmp eq i8 %a3, 1
+  %t97.not.i = icmp eq i8 %a4, 1
+  %sel_108.i = select i1 %t97.not.i, i64 %sel_41.i, i64 335007580160
+  %sel_112.i = select i1 %t20.not.i, i64 131329, i64 %sel_108.i
+  %0 = and i1 %t55.not.i, %t76.not.i
+  %1 = and i1 %t9.not.i, %0
+  %sel_127.i = select i1 %1, i64 %sel_112.i, i64 %sel_49.i
+  ret i64 %sel_127.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_privd_command_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i8 zeroext %a7) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_le_49.i = icmp ugt i8 %a1, 2
-  %cmp_eq_60.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_71.not.i = icmp eq i8 %a2, 2
-  %cmp_eq_80.not.i = icmp eq i8 %a2, 3
-  %cmp_eq_89.not.i = icmp eq i8 %a2, 4
-  %cmp_eq_98.not.i = icmp eq i8 %a1, 2
-  %cmp_eq_107.not.i = icmp eq i8 %a7, 0
-  %0 = and i1 %cmp_eq_98.not.i, %cmp_eq_107.not.i
-  %1 = and i1 %cmp_eq_89.not.i, %0
-  %sel_123.i = select i1 %1, i64 1795, i64 541165880832
-  %cmp_le_127.not.not.i = icmp eq i8 %a1, 0
-  %sel_136.i = select i1 %cmp_le_127.not.not.i, i64 %sel_123.i, i64 1794
-  %sel_141.i = select i1 %cmp_eq_80.not.i, i64 %sel_136.i, i64 %sel_123.i
-  %cmp_eq_147.not.i = icmp eq i8 %a3, 1
-  %sel_156.i = select i1 %cmp_eq_147.not.i, i64 1794, i64 %sel_141.i
-  %sel_161.i = select i1 %cmp_le_127.not.not.i, i64 %sel_123.i, i64 %sel_156.i
-  %sel_166.i = select i1 %cmp_eq_71.not.i, i64 %sel_161.i, i64 %sel_141.i
-  %sel_170.i = select i1 %cmp_eq_60.not.i, i64 1793, i64 %sel_166.i
-  %sel_174.i = select i1 %cmp_le_49.i, i64 541165880832, i64 %sel_170.i
-  %2 = or i8 %a5, %a4
-  %3 = or i8 %2, %a6
-  %4 = icmp eq i8 %3, 0
-  %5 = and i1 %cmp_eq_5.not.i, %4
-  %sel_190.i = select i1 %5, i64 %sel_174.i, i64 541165880832
-  ret i64 %sel_190.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t57.i = icmp ult i8 %a1, 3
+  %t70.not.i = icmp eq i8 %a2, 1
+  %t83.not.i = icmp eq i8 %a2, 2
+  %t94.not.i = icmp eq i8 %a2, 3
+  %t105.not.i = icmp eq i8 %a2, 4
+  %t116.not.i = icmp eq i8 %a1, 2
+  %t127.not.i = icmp eq i8 %a7, 0
+  %0 = and i1 %t116.not.i, %t127.not.i
+  %1 = and i1 %t105.not.i, %0
+  %sel_145.i = select i1 %1, i64 1795, i64 541165880832
+  %t149.not.not.i = icmp ne i8 %a1, 0
+  %sel_160.i = select i1 %t149.not.not.i, i64 1794, i64 541165880832
+  %sel_165.i = select i1 %t94.not.i, i64 %sel_160.i, i64 %sel_145.i
+  %t171.not.i = icmp eq i8 %a3, 1
+  %2 = and i1 %t83.not.i, %t171.not.i
+  %3 = and i1 %t149.not.not.i, %2
+  %sel_192.i = select i1 %3, i64 1794, i64 %sel_165.i
+  %sel_196.i = select i1 %t70.not.i, i64 1793, i64 %sel_192.i
+  %4 = or i8 %a5, %a4
+  %5 = or i8 %4, %a6
+  %6 = icmp eq i8 %5, 0
+  %7 = and i1 %t5.not.i, %6
+  %8 = select i1 %7, i1 %t57.i, i1 false
+  %sel_216.i = select i1 %8, i64 %sel_196.i, i64 541165880832
+  ret i64 %sel_216.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_ssh_identity_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_16.not.i = icmp eq i8 %a0, 1
-  %sel_24.i = select i1 %cmp_eq_16.not.i, i64 335007450624, i64 335007450112
-  %sel_27.i = select i1 %cmp_eq_16.not.i, i64 1793, i64 1282
-  %cmp_eq_38.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_54.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_70.not.i = icmp eq i8 %a5, 1
-  %cmp_eq_86.not.i = icmp eq i8 %a6, 0
-  %sel_96.i = select i1 %cmp_eq_86.not.i, i64 %sel_27.i, i64 %sel_24.i
-  %cmp_eq_102.not.i = icmp eq i8 %a1, 1
-  %0 = and i1 %cmp_eq_16.not.i, %cmp_eq_102.not.i
-  %sel_117.i = select i1 %0, i64 %sel_24.i, i64 %sel_96.i
-  %1 = and i1 %cmp_eq_54.not.i, %cmp_eq_70.not.i
-  %2 = and i1 %cmp_eq_38.not.i, %1
-  %3 = or i8 %a6, %a2
-  %4 = icmp eq i8 %3, 0
-  %5 = and i1 %2, %4
-  %sel_142.i = select i1 %5, i64 %sel_117.i, i64 %sel_24.i
-  ret i64 %sel_142.i
+  %t7.not.i = icmp eq i8 %a2, 0
+  %t18.not.i = icmp eq i8 %a0, 1
+  %sel_28.i = select i1 %t18.not.i, i64 335007450624, i64 335007450112
+  %t34.not.i = icmp eq i8 %a3, 1
+  %t47.not.i = icmp eq i8 %a4, 1
+  %t60.not.i = icmp eq i8 %a5, 1
+  %t73.not.i = icmp eq i8 %a6, 0
+  %t89.not.i = icmp eq i8 %a1, 1
+  %sel_101.i = select i1 %t89.not.i, i64 %sel_28.i, i64 1793
+  %sel_106.i = select i1 %t18.not.i, i64 %sel_101.i, i64 1282
+  %0 = and i1 %t60.not.i, %t73.not.i
+  %1 = and i1 %t47.not.i, %0
+  %2 = and i1 %t34.not.i, %1
+  %3 = and i1 %t7.not.i, %2
+  %sel_131.i = select i1 %3, i64 %sel_106.i, i64 %sel_28.i
+  ret i64 %sel_131.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_agent_event_normalize_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i32 %a4, i32 %a5, i32 %a6, i32 %a7) local_unnamed_addr #0 {
 entry:
-  %cmp_le_21.not.not.i = icmp ugt i32 %a6, %a7
-  %cmp_le_27.i = icmp ugt i8 %a0, 5
-  %cmp_eq_33.not.i = icmp eq i32 %a4, 1
-  %cmp_eq_42.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_51.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_60.not.i = icmp eq i8 %a1, 7
+  %t21.not.not.i = icmp ugt i32 %a6, %a7
+  %t28.i = icmp ugt i8 %a0, 5
+  %t35.not.i = icmp ne i32 %a4, 1
+  %t46.not.i = icmp ne i8 %a1, 0
+  %t57.not.i = icmp ne i8 %a1, 1
+  %t68.not.i = icmp ne i8 %a1, 7
   %0 = tail call i32 @llvm.umin.i32(i32 %a6, i32 %a7)
-  %sel_82.v.v.i = zext i32 %0 to i64
-  %sel_82.v.i = shl nuw i64 %sel_82.v.v.i, 32
-  %sel_82.i = or disjoint i64 %sel_82.v.i, 2048
-  %sel_94.i = or disjoint i64 %sel_82.v.i, 2049
-  %cmp_eq_101.not.i = icmp eq i32 %a5, 0
-  %cmp_eq_110.not.i = icmp eq i8 %a1, 2
-  %cmp_eq_119.not.i = icmp eq i8 %a1, 3
-  %cmp_eq_128.not.i = icmp eq i8 %a1, 4
-  %cmp_eq_137.not.i = icmp eq i8 %a1, 5
-  %cmp_eq_146.not.i = icmp eq i8 %a1, 6
-  %sel_160.i = or disjoint i64 %sel_82.v.i, 3338
-  %sel_165.i = select i1 %cmp_eq_60.not.i, i64 %sel_160.i, i64 %sel_94.i
-  %sel_174.i = or disjoint i64 %sel_82.v.i, 3337
-  %sel_179.i = select i1 %cmp_eq_146.not.i, i64 %sel_174.i, i64 %sel_165.i
-  %sel_188.i = or disjoint i64 %sel_82.v.i, 2312
-  %sel_193.i = select i1 %cmp_eq_137.not.i, i64 %sel_188.i, i64 %sel_179.i
-  %cmp_eq_197.not.i = icmp eq i8 %a2, 1
-  %sel_225.v.i = select i1 %cmp_eq_197.not.i, i64 3334, i64 3335
-  %sel_225.i = or disjoint i64 %sel_82.v.i, %sel_225.v.i
-  %sel_230.i = select i1 %cmp_eq_128.not.i, i64 %sel_225.i, i64 %sel_193.i
-  %cmp_eq_234.not.i = icmp eq i8 %a3, 1
-  %sel_248.i = or disjoint i64 %sel_82.v.i, 3333
-  %sel_253.i = select i1 %cmp_eq_234.not.i, i64 %sel_248.i, i64 %sel_94.i
-  %sel_258.i = select i1 %cmp_eq_119.not.i, i64 %sel_253.i, i64 %sel_230.i
-  %sel_267.i = or disjoint i64 %sel_82.v.i, 2820
-  %sel_272.i = select i1 %cmp_eq_234.not.i, i64 %sel_267.i, i64 %sel_94.i
-  %sel_277.i = select i1 %cmp_eq_110.not.i, i64 %sel_272.i, i64 %sel_258.i
-  %sel_286.i = or disjoint i64 %sel_82.v.i, 2307
-  %sel_291.i = select i1 %cmp_eq_51.not.i, i64 %sel_286.i, i64 %sel_277.i
-  %sel_300.i = or disjoint i64 %sel_82.v.i, 2306
-  %sel_305.i = select i1 %cmp_eq_42.not.i, i64 %sel_300.i, i64 %sel_291.i
-  %sel_310.i = select i1 %cmp_eq_101.not.i, i64 %sel_305.i, i64 %sel_94.i
-  %sel_315.i = select i1 %cmp_eq_60.not.i, i64 %sel_310.i, i64 %sel_94.i
-  %sel_320.i = select i1 %cmp_le_27.i, i64 %sel_94.i, i64 %sel_315.i
-  %sel_325.i = select i1 %cmp_le_21.not.not.i, i64 %sel_82.i, i64 %sel_320.i
-  %sel_330.i = select i1 %cmp_eq_51.not.i, i64 %sel_310.i, i64 %sel_94.i
-  %sel_335.i = select i1 %cmp_le_27.i, i64 %sel_94.i, i64 %sel_330.i
-  %sel_340.i = select i1 %cmp_le_21.not.not.i, i64 %sel_82.i, i64 %sel_335.i
-  %sel_345.i = select i1 %cmp_eq_51.not.i, i64 %sel_340.i, i64 %sel_325.i
-  %sel_350.i = select i1 %cmp_eq_42.not.i, i64 %sel_310.i, i64 %sel_94.i
-  %sel_355.i = select i1 %cmp_le_27.i, i64 %sel_94.i, i64 %sel_350.i
-  %sel_360.i = select i1 %cmp_le_21.not.not.i, i64 %sel_82.i, i64 %sel_355.i
-  %sel_365.i = select i1 %cmp_eq_42.not.i, i64 %sel_360.i, i64 %sel_345.i
-  %sel_370.i = select i1 %cmp_eq_33.not.i, i64 %sel_310.i, i64 %sel_94.i
-  %sel_375.i = select i1 %cmp_le_27.i, i64 %sel_94.i, i64 %sel_370.i
-  %sel_380.i = select i1 %cmp_le_21.not.not.i, i64 %sel_82.i, i64 %sel_375.i
-  %sel_385.i = select i1 %cmp_eq_33.not.i, i64 %sel_380.i, i64 %sel_365.i
-  ret i64 %sel_385.i
+  %sel_92.v.v.i = zext i32 %0 to i64
+  %sel_92.v.i = shl nuw i64 %sel_92.v.v.i, 32
+  %sel_92.i = or disjoint i64 %sel_92.v.i, 2048
+  %sel_105.i = or disjoint i64 %sel_92.v.i, 2049
+  %t113.not.i = icmp eq i32 %a5, 0
+  %t124.not.i = icmp eq i8 %a1, 2
+  %t135.not.i = icmp eq i8 %a1, 3
+  %t146.not.i = icmp eq i8 %a1, 4
+  %t157.not.i = icmp eq i8 %a1, 5
+  %t168.not.i = icmp eq i8 %a1, 6
+  %sel_184.i = or disjoint i64 %sel_92.v.i, 3338
+  %sel_189.i = select i1 %t68.not.i, i64 %sel_105.i, i64 %sel_184.i
+  %sel_198.i = or disjoint i64 %sel_92.v.i, 3337
+  %sel_203.i = select i1 %t168.not.i, i64 %sel_198.i, i64 %sel_189.i
+  %sel_212.i = or disjoint i64 %sel_92.v.i, 2312
+  %sel_217.i = select i1 %t157.not.i, i64 %sel_212.i, i64 %sel_203.i
+  %t221.not.i = icmp eq i8 %a2, 1
+  %sel_251.v.i = select i1 %t221.not.i, i64 3334, i64 3335
+  %sel_251.i = or disjoint i64 %sel_92.v.i, %sel_251.v.i
+  %sel_256.i = select i1 %t146.not.i, i64 %sel_251.i, i64 %sel_217.i
+  %t260.not.i = icmp eq i8 %a3, 1
+  %sel_276.i = or disjoint i64 %sel_92.v.i, 3333
+  %sel_281.i = select i1 %t260.not.i, i64 %sel_276.i, i64 %sel_105.i
+  %sel_286.i = select i1 %t135.not.i, i64 %sel_281.i, i64 %sel_256.i
+  %sel_295.i = or disjoint i64 %sel_92.v.i, 2820
+  %sel_300.i = select i1 %t260.not.i, i64 %sel_295.i, i64 %sel_105.i
+  %sel_305.i = select i1 %t124.not.i, i64 %sel_300.i, i64 %sel_286.i
+  %sel_314.i = or disjoint i64 %sel_92.v.i, 2307
+  %sel_319.i = select i1 %t57.not.i, i64 %sel_305.i, i64 %sel_314.i
+  %sel_328.i = or disjoint i64 %sel_92.v.i, 2306
+  %sel_333.i = select i1 %t46.not.i, i64 %sel_319.i, i64 %sel_328.i
+  %sel_338.i = select i1 %t113.not.i, i64 %sel_333.i, i64 %sel_105.i
+  %1 = or i1 %t28.i, %t68.not.i
+  %sel_348.i = select i1 %1, i64 %sel_105.i, i64 %sel_338.i
+  %sel_353.i = select i1 %t21.not.not.i, i64 %sel_92.i, i64 %sel_348.i
+  %2 = or i1 %t28.i, %t57.not.i
+  %sel_363.i = select i1 %2, i64 %sel_105.i, i64 %sel_338.i
+  %sel_368.i = select i1 %t21.not.not.i, i64 %sel_92.i, i64 %sel_363.i
+  %sel_373.i = select i1 %t57.not.i, i64 %sel_353.i, i64 %sel_368.i
+  %3 = or i1 %t28.i, %t46.not.i
+  %sel_383.i = select i1 %3, i64 %sel_105.i, i64 %sel_338.i
+  %sel_388.i = select i1 %t21.not.not.i, i64 %sel_92.i, i64 %sel_383.i
+  %sel_393.i = select i1 %t46.not.i, i64 %sel_373.i, i64 %sel_388.i
+  %4 = or i1 %t28.i, %t35.not.i
+  %sel_403.i = select i1 %4, i64 %sel_105.i, i64 %sel_338.i
+  %sel_408.i = select i1 %t21.not.not.i, i64 %sel_92.i, i64 %sel_403.i
+  %sel_413.i = select i1 %t35.not.i, i64 %sel_393.i, i64 %sel_408.i
+  ret i64 %sel_413.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_transcript_reduce_step(i64 %a0, i64 %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4) local_unnamed_addr #0 {
 entry:
-  %ext3 = zext i8 %a3 to i64
-  %cmp_lt_7.not.i = icmp ult i64 %a0, %a1
-  %cmp_eq_18.not.i = icmp eq i8 %a2, 1
-  %alu_14.i = shl i64 %a0, 32
-  %alu_30.i = or disjoint i64 %alu_14.i, 512
-  %sel_35.i = select i1 %cmp_eq_18.not.i, i64 %alu_30.i, i64 %alu_14.i
-  %cmp_eq_39.not.i = icmp eq i8 %a3, 4
-  %cmp_eq_48.not.i = icmp eq i8 %a3, 5
-  %cmp_eq_111.not.i = icmp eq i8 %a3, 8
-  %alu_188.i = shl i64 %a1, 32
-  %alu_195.i = or disjoint i64 %alu_188.i, 512
-  %sel_200.i = select i1 %cmp_eq_18.not.i, i64 %alu_195.i, i64 %alu_188.i
-  %sel_209.v.i = select i1 %cmp_eq_18.not.i, i64 771, i64 259
-  %sel_209.i = or disjoint i64 %sel_209.v.i, %alu_188.i
-  %0 = and i64 %ext3, 254
-  %1 = icmp eq i64 %0, 2
-  %2 = or i1 %cmp_eq_111.not.i, %1
-  %sel_224.i = select i1 %2, i64 %sel_209.i, i64 %sel_200.i
-  %sel_233.v.i = select i1 %cmp_eq_18.not.i, i64 1282, i64 258
-  %sel_233.i = or disjoint i64 %sel_233.v.i, %alu_188.i
-  %3 = add nsw i64 %ext3, -9
-  %4 = icmp ult i64 %3, 2
-  %5 = icmp eq i64 %0, 6
-  %6 = or i1 %cmp_eq_48.not.i, %5
-  %7 = select i1 %6, i1 true, i1 %4
-  %sel_258.i = select i1 %7, i64 %sel_233.i, i64 %sel_224.i
-  %alu_260.i = or disjoint i64 %alu_188.i, 769
-  %sel_265.i = select i1 %cmp_eq_39.not.i, i64 %alu_260.i, i64 %sel_258.i
-  %sel_275.i = select i1 %cmp_lt_7.not.i, i64 %sel_265.i, i64 %sel_35.i
-  ret i64 %sel_275.i
+  %t7.not.i = icmp ult i64 %a0, %a1
+  %t20.not.i = icmp eq i8 %a2, 1
+  %alu_16.i = shl i64 %a0, 32
+  %alu_34.i = or disjoint i64 %alu_16.i, 512
+  %sel_39.i = select i1 %t20.not.i, i64 %alu_34.i, i64 %alu_16.i
+  %t43.not.i = icmp eq i8 %a3, 4
+  %t54.not.i = icmp eq i8 %a3, 5
+  %t131.not.i = icmp eq i8 %a3, 8
+  %alu_210.i = shl i64 %a1, 32
+  %alu_217.i = or disjoint i64 %alu_210.i, 512
+  %sel_222.i = select i1 %t20.not.i, i64 %alu_217.i, i64 %alu_210.i
+  %sel_231.v.i = select i1 %t20.not.i, i64 771, i64 259
+  %sel_231.i = or disjoint i64 %sel_231.v.i, %alu_210.i
+  %0 = and i8 %a3, -2
+  %1 = icmp eq i8 %0, 2
+  %2 = or i1 %t131.not.i, %1
+  %sel_246.i = select i1 %2, i64 %sel_231.i, i64 %sel_222.i
+  %sel_255.v.i = select i1 %t20.not.i, i64 1282, i64 258
+  %sel_255.i = or disjoint i64 %sel_255.v.i, %alu_210.i
+  %3 = add i8 %a3, -9
+  %4 = icmp ult i8 %3, 2
+  %5 = icmp eq i8 %0, 6
+  %6 = or i1 %t54.not.i, %5
+  %7 = or i1 %4, %6
+  %sel_280.i = select i1 %7, i64 %sel_255.i, i64 %sel_246.i
+  %alu_282.i = or disjoint i64 %alu_210.i, 769
+  %sel_287.i = select i1 %t43.not.i, i64 %alu_282.i, i64 %sel_280.i
+  %sel_297.i = select i1 %t7.not.i, i64 %sel_287.i, i64 %sel_39.i
+  ret i64 %sel_297.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_cursor_page_step(i64 %a0, i64 %a1, i64 %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6) local_unnamed_addr #0 {
 entry:
   %ext6 = zext i32 %a6 to i64
-  %cmp_eq_11.not.i = icmp eq i32 %a3, 1
-  %cmp_eq_20.not.i = icmp eq i32 %a3, 0
-  %cmp_lt_29.not.i = icmp ult i64 %a0, %a2
-  %cmp_eq_35.not.i = icmp eq i32 %a4, 0
-  %cmp_lt_44.not.i = icmp ult i64 %a2, %a1
-  %cmp_eq_50.not.i = icmp eq i32 %a5, 1
-  %alu_7.i = shl nuw i64 %ext6, 32
-  %alu_65.i = add i64 %alu_7.i, 4294967296
-  %alu_74.i = or disjoint i64 %alu_7.i, 514
-  %alu_76.i = or disjoint i64 %alu_65.i, 769
-  %alu_85.i = or disjoint i64 %alu_7.i, 1538
-  %alu_87.i = or disjoint i64 %alu_65.i, 1793
-  %sel_107.i = select i1 %cmp_lt_29.not.i, i64 %alu_76.i, i64 %alu_74.i
-  %sel_118.i = select i1 %cmp_lt_29.not.i, i64 %alu_87.i, i64 %alu_85.i
-  %sel_124.i = select i1 %cmp_eq_50.not.i, i64 %sel_118.i, i64 %sel_107.i
-  %sel_137.i = select i1 %cmp_lt_44.not.i, i64 %alu_76.i, i64 %alu_74.i
-  %sel_148.i = select i1 %cmp_lt_44.not.i, i64 %alu_87.i, i64 %alu_85.i
-  %sel_154.i = select i1 %cmp_eq_50.not.i, i64 %sel_148.i, i64 %sel_137.i
-  %sel_159.i = select i1 %cmp_lt_29.not.i, i64 %sel_154.i, i64 %sel_124.i
-  %sel_170.i = select i1 %cmp_eq_35.not.i, i64 %alu_76.i, i64 %alu_74.i
-  %sel_181.i = select i1 %cmp_eq_35.not.i, i64 %alu_87.i, i64 %alu_85.i
-  %sel_187.i = select i1 %cmp_eq_50.not.i, i64 %sel_181.i, i64 %sel_170.i
-  %sel_192.i = select i1 %cmp_lt_29.not.i, i64 %sel_187.i, i64 %sel_124.i
-  %sel_198.i = select i1 %cmp_eq_35.not.i, i64 %sel_192.i, i64 %sel_159.i
-  %sel_208.i = select i1 %cmp_eq_20.not.i, i64 %alu_76.i, i64 %alu_74.i
-  %sel_219.i = select i1 %cmp_eq_20.not.i, i64 %alu_87.i, i64 %alu_85.i
-  %sel_225.i = select i1 %cmp_eq_50.not.i, i64 %sel_219.i, i64 %sel_208.i
-  %sel_230.i = select i1 %cmp_eq_20.not.i, i64 %sel_154.i, i64 %sel_225.i
-  %sel_236.i = select i1 %cmp_eq_20.not.i, i64 %sel_187.i, i64 %sel_225.i
-  %sel_242.i = select i1 %cmp_eq_35.not.i, i64 %sel_236.i, i64 %sel_230.i
-  %sel_247.i = select i1 %cmp_eq_20.not.i, i64 %sel_242.i, i64 %sel_198.i
-  %cmp_eq_251.not.i = icmp eq i32 %a4, 1
-  %cmp_le_260.not.not.i = icmp ugt i64 %a1, %a0
-  %sel_276.v.i = select i1 %cmp_eq_50.not.i, i64 1536, i64 512
-  %sel_276.i = or disjoint i64 %alu_7.i, %sel_276.v.i
-  %sel_348.i = select i1 %cmp_le_260.not.not.i, i64 %sel_247.i, i64 %sel_276.i
-  %0 = and i1 %cmp_eq_11.not.i, %cmp_eq_251.not.i
-  %sel_358.i = select i1 %0, i64 %sel_348.i, i64 %sel_247.i
-  ret i64 %sel_358.i
+  %t11.not.i = icmp eq i32 %a3, 1
+  %t22.not.i = icmp eq i32 %a3, 0
+  %t33.not.i = icmp ult i64 %a0, %a2
+  %t40.not.i = icmp eq i32 %a4, 0
+  %t51.not.i = icmp ult i64 %a2, %a1
+  %t58.not.i = icmp eq i32 %a5, 1
+  %alu_69.i = shl nuw i64 %ext6, 32
+  %alu_75.i = add i64 %alu_69.i, 4294967296
+  %alu_84.i = or disjoint i64 %alu_69.i, 514
+  %alu_86.i = or disjoint i64 %alu_75.i, 769
+  %alu_95.i = or disjoint i64 %alu_69.i, 1538
+  %alu_97.i = or disjoint i64 %alu_75.i, 1793
+  %sel_118.i = select i1 %t33.not.i, i64 %alu_86.i, i64 %alu_84.i
+  %sel_129.i = select i1 %t33.not.i, i64 %alu_97.i, i64 %alu_95.i
+  %sel_135.i = select i1 %t58.not.i, i64 %sel_129.i, i64 %sel_118.i
+  %sel_149.i = select i1 %t51.not.i, i64 %alu_86.i, i64 %alu_84.i
+  %sel_160.i = select i1 %t51.not.i, i64 %alu_97.i, i64 %alu_95.i
+  %sel_166.i = select i1 %t58.not.i, i64 %sel_160.i, i64 %sel_149.i
+  %sel_171.i = select i1 %t33.not.i, i64 %sel_166.i, i64 %sel_135.i
+  %sel_182.i = select i1 %t40.not.i, i64 %alu_86.i, i64 %alu_84.i
+  %sel_193.i = select i1 %t40.not.i, i64 %alu_97.i, i64 %alu_95.i
+  %sel_199.i = select i1 %t58.not.i, i64 %sel_193.i, i64 %sel_182.i
+  %sel_204.i = select i1 %t33.not.i, i64 %sel_199.i, i64 %sel_135.i
+  %sel_210.i = select i1 %t40.not.i, i64 %sel_204.i, i64 %sel_171.i
+  %sel_254.i = select i1 %t40.not.i, i64 %sel_199.i, i64 %sel_166.i
+  %sel_259.i = select i1 %t22.not.i, i64 %sel_254.i, i64 %sel_210.i
+  %t263.not.i = icmp eq i32 %a4, 1
+  %t274.not.not.i = icmp ule i64 %a1, %a0
+  %sel_292.v.i = select i1 %t58.not.i, i64 1536, i64 512
+  %sel_292.i = or disjoint i64 %alu_69.i, %sel_292.v.i
+  %0 = and i1 %t274.not.not.i, %t263.not.i
+  %1 = and i1 %t11.not.i, %0
+  %sel_374.i = select i1 %1, i64 %sel_292.i, i64 %sel_259.i
+  ret i64 %sel_374.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_sidebar_merge_step(i32 %a0, i32 %a1, i64 %a2, i64 %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_9.not.i = icmp eq i32 %a0, 0
-  %cmp_eq_22.not.i = icmp eq i32 %a0, %a1
-  %cmp_le_28.not.not.i = icmp ugt i64 %a2, %a3
-  %cmp_eq_34.not.i = icmp eq i8 %a5, 1
-  %cmp_eq_43.not.i = icmp eq i8 %a4, 1
-  %0 = or i1 %cmp_eq_22.not.i, %cmp_eq_43.not.i
-  %sel_58.i = select i1 %0, i64 1795, i64 4294969091
-  %sel_68.i = select i1 %0, i64 1282, i64 4294968578
-  %sel_75.i = select i1 %0, i64 1281, i64 4294968577
-  %sel_80.i = select i1 %cmp_le_28.not.not.i, i64 %sel_68.i, i64 %sel_75.i
-  %sel_85.i = select i1 %cmp_eq_22.not.i, i64 %sel_80.i, i64 %sel_58.i
-  %sel_92.i = select i1 %0, i64 1024, i64 4294968320
-  %sel_104.i = select i1 %cmp_eq_22.not.i, i64 1028, i64 %sel_92.i
-  %sel_109.i = select i1 %cmp_eq_43.not.i, i64 %sel_104.i, i64 %sel_85.i
-  %sel_116.i = select i1 %0, i64 3843, i64 4294971139
-  %sel_123.i = select i1 %0, i64 3330, i64 4294970626
-  %sel_130.i = select i1 %0, i64 3329, i64 4294970625
-  %sel_135.i = select i1 %cmp_le_28.not.not.i, i64 %sel_123.i, i64 %sel_130.i
-  %sel_140.i = select i1 %cmp_eq_22.not.i, i64 %sel_135.i, i64 %sel_116.i
-  %sel_147.i = select i1 %0, i64 3072, i64 4294970368
-  %sel_159.i = select i1 %cmp_eq_22.not.i, i64 3076, i64 %sel_147.i
-  %sel_164.i = select i1 %cmp_eq_43.not.i, i64 %sel_159.i, i64 %sel_140.i
-  %sel_169.i = select i1 %cmp_eq_34.not.i, i64 %sel_164.i, i64 %sel_109.i
-  %sel_196.i = select i1 %cmp_eq_43.not.i, i64 1024, i64 4294969091
-  %sel_223.i = select i1 %cmp_eq_43.not.i, i64 3072, i64 4294971139
-  %sel_228.i = select i1 %cmp_eq_34.not.i, i64 %sel_223.i, i64 %sel_196.i
-  %sel_233.i = select i1 %cmp_eq_9.not.i, i64 %sel_228.i, i64 %sel_169.i
-  ret i64 %sel_233.i
+  %t9.not.i = icmp eq i32 %a0, 0
+  %t24.not.i = icmp eq i32 %a0, %a1
+  %t31.not.not.i = icmp ugt i64 %a2, %a3
+  %t38.not.i = icmp eq i8 %a5, 1
+  %t49.not.i = icmp eq i8 %a4, 1
+  %0 = or i1 %t24.not.i, %t49.not.i
+  %sel_71.i = select i1 %0, i64 1282, i64 4294968578
+  %sel_78.i = select i1 %0, i64 1281, i64 4294968577
+  %sel_83.i = select i1 %t31.not.not.i, i64 %sel_71.i, i64 %sel_78.i
+  %sel_87.i = select i1 %t24.not.i, i64 %sel_83.i, i64 4294969091
+  %sel_106.i = select i1 %t24.not.i, i64 1028, i64 1024
+  %sel_111.i = select i1 %t49.not.i, i64 %sel_106.i, i64 %sel_87.i
+  %sel_118.i = select i1 %0, i64 3330, i64 4294970626
+  %sel_125.i = select i1 %0, i64 3329, i64 4294970625
+  %sel_130.i = select i1 %t31.not.not.i, i64 %sel_118.i, i64 %sel_125.i
+  %sel_134.i = select i1 %t24.not.i, i64 %sel_130.i, i64 4294971139
+  %sel_153.i = select i1 %t24.not.i, i64 3076, i64 3072
+  %sel_158.i = select i1 %t49.not.i, i64 %sel_153.i, i64 %sel_134.i
+  %sel_163.i = select i1 %t38.not.i, i64 %sel_158.i, i64 %sel_111.i
+  %sel_185.i = select i1 %t49.not.i, i64 1024, i64 4294969091
+  %sel_207.i = select i1 %t49.not.i, i64 3072, i64 4294971139
+  %sel_212.i = select i1 %t38.not.i, i64 %sel_207.i, i64 %sel_185.i
+  %sel_217.i = select i1 %t9.not.i, i64 %sel_212.i, i64 %sel_163.i
+  ret i64 %sel_217.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -2300,24 +2181,23 @@ define dso_local i64 @orb_scroll_epoch_step(i32 %a0, i32 %a1, i8 zeroext %a2, i8
 entry:
   %ext5 = zext i32 %a5 to i64
   %ext6 = zext i32 %a6 to i64
-  %cmp_lt_17.not.i = icmp ult i32 %a1, %a0
-  %cmp_lt_28.not.not.i = icmp eq i8 %a2, 0
-  %cmp_eq_36.not.i = icmp eq i32 %a5, %a6
-  %cmp_eq_45.not.i = icmp eq i8 %a3, 1
-  %alu_57.i = shl nuw i64 %ext6, 32
-  %alu_60.i = or disjoint i64 %alu_57.i, 1026
-  %sel_65.i = select i1 %cmp_lt_28.not.not.i, i64 %alu_57.i, i64 %alu_60.i
-  %alu_69.i = shl nuw i64 %ext5, 32
-  %alu_71.i = or disjoint i64 %alu_69.i, 1281
-  %cmp_eq_80.not.i = icmp eq i8 %a4, 0
-  %sel_96.i = select i1 %cmp_lt_28.not.not.i, i64 %alu_71.i, i64 %alu_60.i
-  %0 = and i1 %cmp_eq_45.not.i, %cmp_eq_80.not.i
-  %sel_106.i = select i1 %0, i64 %sel_96.i, i64 %sel_65.i
-  %sel_127.i = select i1 %cmp_eq_36.not.i, i64 %sel_65.i, i64 %sel_106.i
-  %sel_150.i = select i1 %0, i64 %alu_71.i, i64 %alu_57.i
-  %sel_167.i = select i1 %cmp_eq_36.not.i, i64 %alu_57.i, i64 %sel_150.i
-  %sel_172.i = select i1 %cmp_lt_17.not.i, i64 %sel_167.i, i64 %sel_127.i
-  ret i64 %sel_172.i
+  %t17.not.i = icmp ult i32 %a1, %a0
+  %t30.not.not.i = icmp eq i8 %a2, 0
+  %t39.not.i = icmp eq i32 %a5, %a6
+  %t50.not.i = icmp ne i8 %a3, 1
+  %alu_65.i = shl nuw i64 %ext6, 32
+  %alu_68.i = or disjoint i64 %alu_65.i, 1026
+  %sel_73.i = select i1 %t30.not.not.i, i64 %alu_65.i, i64 %alu_68.i
+  %t77.not.i = icmp ne i8 %a4, 0
+  %alu_88.i = shl nuw i64 %ext5, 32
+  %alu_90.i = or disjoint i64 %alu_88.i, 1281
+  %sel_96.i = select i1 %t30.not.not.i, i64 %alu_90.i, i64 %alu_68.i
+  %.not.i = or i1 %t50.not.i, %t77.not.i
+  %0 = or i1 %.not.i, %t39.not.i
+  %sel_127.i = select i1 %0, i64 %sel_73.i, i64 %sel_96.i
+  %sel_155.i = select i1 %0, i64 %alu_65.i, i64 %alu_90.i
+  %sel_160.i = select i1 %t17.not.i, i64 %sel_155.i, i64 %sel_127.i
+  ret i64 %sel_160.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -2326,23 +2206,22 @@ entry:
   %ext2 = zext i32 %a2 to i64
   %ext3 = zext i32 %a3 to i64
   %ext4 = zext i32 %a4 to i64
-  %cmp_le_15.not.i = icmp ult i8 %a0, 4
-  %cmp_le_21.not.not.i = icmp eq i32 %a1, 0
-  %cmp_eq_33.not.i = icmp eq i8 %a5, 1
-  %alu_7.i = shl nuw nsw i64 %ext3, 16
-  %alu_42.i = and i64 %alu_7.i, 4294901760
-  %alu_47.i = xor i64 %alu_42.i, %ext2
-  %alu_9.i = shl nuw nsw i64 %ext4, 24
-  %alu_52.i = and i64 %alu_9.i, 4278190080
-  %alu_57.i = xor i64 %alu_47.i, %alu_52.i
-  %alu_62.i = shl nuw i64 %alu_57.i, 32
-  %sel_71.v.i = select i1 %cmp_eq_33.not.i, i64 769, i64 257
-  %sel_71.i = or disjoint i64 %alu_62.i, %sel_71.v.i
-  %cmp_le_83.i = icmp ugt i32 %a1, 2
-  %sel_92.i = select i1 %cmp_le_83.i, i64 0, i64 %sel_71.i
-  %sel_96.i = select i1 %cmp_le_15.not.i, i64 %sel_92.i, i64 0
-  %sel_101.i = select i1 %cmp_le_21.not.not.i, i64 0, i64 %sel_96.i
-  ret i64 %sel_101.i
+  %t15.i = icmp ugt i8 %a0, 3
+  %t37.not.i = icmp eq i8 %a5, 1
+  %alu_47.i = shl nuw nsw i64 %ext3, 16
+  %alu_48.i = and i64 %alu_47.i, 4294901760
+  %alu_53.i = xor i64 %alu_48.i, %ext2
+  %alu_57.i = shl nuw nsw i64 %ext4, 24
+  %alu_58.i = and i64 %alu_57.i, 4278190080
+  %alu_63.i = xor i64 %alu_53.i, %alu_58.i
+  %alu_68.i = shl nuw i64 %alu_63.i, 32
+  %sel_77.v.i = select i1 %t37.not.i, i64 769, i64 257
+  %sel_77.i = or disjoint i64 %alu_68.i, %sel_77.v.i
+  %0 = add i32 %a1, -3
+  %1 = icmp ult i32 %0, -2
+  %2 = select i1 %1, i1 true, i1 %t15.i
+  %sel_109.i = select i1 %2, i64 0, i64 %sel_77.i
+  ret i64 %sel_109.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -2350,120 +2229,103 @@ define dso_local i64 @orb_wire_apply_patch_step(i64 %a0, i64 %a1, i8 zeroext %a2
 entry:
   %ext3 = zext i32 %a3 to i64
   %ext5 = zext i32 %a5 to i64
-  %cmp_eq_11.not.i = icmp eq i8 %a2, 1
-  %cmp_le_20.i = icmp ugt i8 %a4, 2
-  %cmp_lt_26.not.i = icmp ult i64 %a0, %a1
-  %cmp_eq_38.not.i = icmp eq i8 %a4, 0
-  %cmp_eq_47.not.i = icmp eq i8 %a4, 1
-  %alu_7.i = shl nuw i64 %ext5, 32
-  %alu_93.i = or disjoint i64 %alu_7.i, 260
-  %sel_97.i = select i1 %cmp_eq_47.not.i, i64 %alu_93.i, i64 260
-  %sel_101.i = select i1 %cmp_eq_38.not.i, i64 260, i64 %sel_97.i
-  %sel_105.i = select i1 %cmp_lt_26.not.i, i64 %sel_101.i, i64 260
-  %sel_109.i = select i1 %cmp_le_20.i, i64 260, i64 %sel_105.i
-  %alu_111.i = or disjoint i64 %alu_7.i, 769
-  %sel_115.i = select i1 %cmp_eq_47.not.i, i64 %alu_111.i, i64 769
-  %sel_119.i = select i1 %cmp_eq_38.not.i, i64 769, i64 %sel_115.i
-  %sel_123.i = select i1 %cmp_lt_26.not.i, i64 %sel_119.i, i64 769
-  %sel_132.i = select i1 %cmp_eq_47.not.i, i64 %sel_123.i, i64 %sel_109.i
-  %sel_155.i = select i1 %cmp_eq_38.not.i, i64 259, i64 %sel_132.i
-  %sel_160.i = select i1 %cmp_lt_26.not.i, i64 %sel_155.i, i64 2
-  %sel_165.i = select i1 %cmp_le_20.i, i64 0, i64 %sel_160.i
-  %alu_3.i = shl nuw i64 %ext3, 32
-  %alu_204.i = or disjoint i64 %alu_3.i, 260
-  %sel_209.i = select i1 %cmp_eq_38.not.i, i64 %alu_204.i, i64 %sel_97.i
-  %sel_214.i = select i1 %cmp_lt_26.not.i, i64 %sel_209.i, i64 %alu_204.i
-  %sel_219.i = select i1 %cmp_le_20.i, i64 %alu_204.i, i64 %sel_214.i
-  %alu_221.i = or disjoint i64 %alu_3.i, 769
-  %sel_226.i = select i1 %cmp_eq_38.not.i, i64 %alu_221.i, i64 %sel_115.i
-  %sel_231.i = select i1 %cmp_lt_26.not.i, i64 %sel_226.i, i64 %alu_221.i
-  %sel_241.i = select i1 %cmp_eq_47.not.i, i64 %sel_231.i, i64 %sel_219.i
-  %alu_331.i = or disjoint i64 %alu_3.i, 514
-  %alu_348.i = or disjoint i64 %alu_3.i, 771
-  %sel_368.i = select i1 %cmp_eq_38.not.i, i64 %alu_348.i, i64 %sel_241.i
-  %sel_373.i = select i1 %cmp_lt_26.not.i, i64 %sel_368.i, i64 %alu_331.i
-  %sel_378.i = select i1 %cmp_le_20.i, i64 %alu_3.i, i64 %sel_373.i
-  %sel_388.i = select i1 %cmp_eq_11.not.i, i64 %sel_378.i, i64 %sel_165.i
-  ret i64 %sel_388.i
+  %t11.not.i = icmp eq i8 %a2, 1
+  %t22.i = icmp ugt i8 %a4, 2
+  %t33.not.i = icmp ult i64 %a0, %a1
+  %t44.not.i = icmp eq i8 %a4, 0
+  %t55.not.i = icmp eq i8 %a4, 1
+  %alu_66.i = shl nuw i64 %ext5, 32
+  %alu_78.i = or disjoint i64 %alu_66.i, 769
+  %sel_91.i = select i1 %t55.not.i, i64 %alu_78.i, i64 260
+  %sel_106.i = select i1 %t44.not.i, i64 259, i64 %sel_91.i
+  %sel_110.i = select i1 %t33.not.i, i64 %sel_106.i, i64 2
+  %sel_114.i = select i1 %t22.i, i64 0, i64 %sel_110.i
+  %alu_118.i = shl nuw i64 %ext3, 32
+  %alu_192.i = or disjoint i64 %alu_118.i, 514
+  %alu_194.i = or disjoint i64 %alu_118.i, 771
+  %sel_204.i = select i1 %t44.not.i, i64 %alu_194.i, i64 %sel_91.i
+  %sel_209.i = select i1 %t33.not.i, i64 %sel_204.i, i64 %alu_192.i
+  %sel_214.i = select i1 %t22.i, i64 %alu_118.i, i64 %sel_209.i
+  %sel_224.i = select i1 %t11.not.i, i64 %sel_214.i, i64 %sel_114.i
+  ret i64 %sel_224.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_wire_machine_step(i32 %a0, i64 %a1, i64 %a2, i8 zeroext %a3, i8 zeroext %a4, i32 %a5, i32 %a6) local_unnamed_addr #0 {
 entry:
-  %cmp_le_17.not.not.i = icmp ugt i32 %a6, %a5
-  %cmp_le_23.not.not.i = icmp eq i32 %a0, 0
-  %cmp_lt_32.not.i = icmp ult i64 %a1, %a2
-  %cmp_eq_38.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_47.not.i = icmp eq i8 %a3, 0
+  %t17.not.not.i = icmp ugt i32 %a6, %a5
+  %t24.not.not.i = icmp eq i32 %a0, 0
+  %t35.not.i = icmp ult i64 %a1, %a2
+  %t42.not.i = icmp eq i8 %a4, 1
+  %t53.not.i = icmp eq i8 %a3, 0
   %alu_11.i = shl i64 %a1, 32
-  %alu_61.i = or disjoint i64 %alu_11.i, 5
-  %alu_66.i = shl i64 %a2, 32
-  %alu_94.i = or disjoint i64 %alu_11.i, 2
-  %alu_118.i = or disjoint i64 %alu_11.i, 3
-  %alu_142.i = or disjoint i64 %alu_11.i, 4
-  %alu_166.i = or disjoint i64 %alu_11.i, 769
-  %alu_168.i = or disjoint i64 %alu_66.i, 769
-  %0 = and i1 %cmp_lt_32.not.i, %cmp_eq_38.not.i
-  %sel_178.i = select i1 %0, i64 %alu_168.i, i64 %alu_166.i
-  %1 = or i1 %cmp_le_23.not.not.i, %cmp_le_17.not.not.i
-  %sel_188.i = select i1 %1, i64 %alu_166.i, i64 %sel_178.i
-  %sel_193.i = select i1 %cmp_eq_38.not.i, i64 %sel_188.i, i64 %alu_142.i
-  %sel_198.i = select i1 %cmp_lt_32.not.i, i64 %sel_193.i, i64 %alu_118.i
-  %sel_203.i = select i1 %cmp_le_23.not.not.i, i64 %alu_94.i, i64 %sel_198.i
-  %sel_208.i = select i1 %cmp_le_17.not.not.i, i64 %alu_61.i, i64 %sel_203.i
-  %alu_210.i = or disjoint i64 %alu_11.i, 257
-  %alu_212.i = or disjoint i64 %alu_66.i, 257
-  %sel_222.i = select i1 %0, i64 %alu_212.i, i64 %alu_210.i
-  %sel_232.i = select i1 %1, i64 %alu_210.i, i64 %sel_222.i
-  %sel_237.i = select i1 %cmp_eq_38.not.i, i64 %sel_232.i, i64 %alu_142.i
-  %sel_242.i = select i1 %cmp_lt_32.not.i, i64 %sel_237.i, i64 %alu_118.i
-  %sel_247.i = select i1 %cmp_le_23.not.not.i, i64 %alu_94.i, i64 %sel_242.i
-  %sel_252.i = select i1 %cmp_le_17.not.not.i, i64 %alu_61.i, i64 %sel_247.i
-  %sel_257.i = select i1 %cmp_eq_47.not.i, i64 %sel_252.i, i64 %sel_208.i
-  %cmp_le_261.i = icmp ugt i8 %a3, 5
-  %sel_351.i = select i1 %cmp_le_261.i, i64 %alu_166.i, i64 %alu_168.i
-  %sel_356.i = select i1 %cmp_lt_32.not.i, i64 %sel_351.i, i64 %alu_166.i
-  %sel_366.i = select i1 %1, i64 %alu_166.i, i64 %sel_356.i
-  %sel_371.i = select i1 %cmp_le_261.i, i64 %alu_142.i, i64 %sel_366.i
-  %sel_376.i = select i1 %cmp_lt_32.not.i, i64 %sel_371.i, i64 %alu_118.i
-  %sel_381.i = select i1 %cmp_le_23.not.not.i, i64 %alu_94.i, i64 %sel_376.i
-  %sel_386.i = select i1 %cmp_le_17.not.not.i, i64 %alu_61.i, i64 %sel_381.i
-  %sel_391.i = select i1 %cmp_le_261.i, i64 %alu_210.i, i64 %alu_212.i
-  %sel_396.i = select i1 %cmp_lt_32.not.i, i64 %sel_391.i, i64 %alu_210.i
-  %sel_406.i = select i1 %1, i64 %alu_210.i, i64 %sel_396.i
-  %sel_411.i = select i1 %cmp_le_261.i, i64 %alu_142.i, i64 %sel_406.i
-  %sel_416.i = select i1 %cmp_lt_32.not.i, i64 %sel_411.i, i64 %alu_118.i
-  %sel_421.i = select i1 %cmp_le_23.not.not.i, i64 %alu_94.i, i64 %sel_416.i
-  %sel_426.i = select i1 %cmp_le_17.not.not.i, i64 %alu_61.i, i64 %sel_421.i
-  %sel_431.i = select i1 %cmp_eq_47.not.i, i64 %sel_426.i, i64 %sel_386.i
-  %sel_436.i = select i1 %cmp_eq_38.not.i, i64 %sel_431.i, i64 %sel_257.i
-  %cmp_le_440.i = icmp ugt i32 %a0, 2
-  %2 = or i1 %cmp_le_440.i, %cmp_le_17.not.not.i
-  %sel_495.i = select i1 %2, i64 %alu_166.i, i64 %sel_178.i
-  %sel_500.i = select i1 %cmp_eq_38.not.i, i64 %sel_495.i, i64 %alu_142.i
-  %sel_505.i = select i1 %cmp_lt_32.not.i, i64 %sel_500.i, i64 %alu_118.i
-  %sel_510.i = select i1 %cmp_le_440.i, i64 %alu_94.i, i64 %sel_505.i
-  %sel_515.i = select i1 %cmp_le_17.not.not.i, i64 %alu_61.i, i64 %sel_510.i
-  %sel_525.i = select i1 %2, i64 %alu_210.i, i64 %sel_222.i
-  %sel_530.i = select i1 %cmp_eq_38.not.i, i64 %sel_525.i, i64 %alu_142.i
-  %sel_535.i = select i1 %cmp_lt_32.not.i, i64 %sel_530.i, i64 %alu_118.i
-  %sel_540.i = select i1 %cmp_le_440.i, i64 %alu_94.i, i64 %sel_535.i
-  %sel_545.i = select i1 %cmp_le_17.not.not.i, i64 %alu_61.i, i64 %sel_540.i
-  %sel_550.i = select i1 %cmp_eq_47.not.i, i64 %sel_545.i, i64 %sel_515.i
-  %sel_600.i = select i1 %2, i64 %alu_166.i, i64 %sel_356.i
-  %sel_605.i = select i1 %cmp_le_261.i, i64 %alu_142.i, i64 %sel_600.i
-  %sel_610.i = select i1 %cmp_lt_32.not.i, i64 %sel_605.i, i64 %alu_118.i
-  %sel_615.i = select i1 %cmp_le_440.i, i64 %alu_94.i, i64 %sel_610.i
-  %sel_620.i = select i1 %cmp_le_17.not.not.i, i64 %alu_61.i, i64 %sel_615.i
-  %sel_630.i = select i1 %2, i64 %alu_210.i, i64 %sel_396.i
-  %sel_635.i = select i1 %cmp_le_261.i, i64 %alu_142.i, i64 %sel_630.i
-  %sel_640.i = select i1 %cmp_lt_32.not.i, i64 %sel_635.i, i64 %alu_118.i
-  %sel_645.i = select i1 %cmp_le_440.i, i64 %alu_94.i, i64 %sel_640.i
-  %sel_650.i = select i1 %cmp_le_17.not.not.i, i64 %alu_61.i, i64 %sel_645.i
-  %sel_655.i = select i1 %cmp_eq_47.not.i, i64 %sel_650.i, i64 %sel_620.i
-  %sel_660.i = select i1 %cmp_eq_38.not.i, i64 %sel_655.i, i64 %sel_550.i
-  %sel_665.i = select i1 %cmp_le_23.not.not.i, i64 %sel_436.i, i64 %sel_660.i
-  ret i64 %sel_665.i
+  %alu_70.i = or disjoint i64 %alu_11.i, 5
+  %alu_76.i = shl i64 %a2, 32
+  %alu_104.i = or disjoint i64 %alu_11.i, 2
+  %alu_128.i = or disjoint i64 %alu_11.i, 3
+  %alu_152.i = or disjoint i64 %alu_11.i, 4
+  %alu_176.i = or disjoint i64 %alu_11.i, 769
+  %alu_178.i = or disjoint i64 %alu_76.i, 769
+  %0 = and i1 %t35.not.i, %t42.not.i
+  %sel_188.i = select i1 %0, i64 %alu_178.i, i64 %alu_176.i
+  %1 = or i1 %t24.not.not.i, %t17.not.not.i
+  %sel_198.i = select i1 %1, i64 %alu_176.i, i64 %sel_188.i
+  %sel_203.i = select i1 %t42.not.i, i64 %sel_198.i, i64 %alu_152.i
+  %sel_208.i = select i1 %t35.not.i, i64 %sel_203.i, i64 %alu_128.i
+  %sel_213.i = select i1 %t24.not.not.i, i64 %alu_104.i, i64 %sel_208.i
+  %sel_218.i = select i1 %t17.not.not.i, i64 %alu_70.i, i64 %sel_213.i
+  %alu_220.i = or disjoint i64 %alu_11.i, 257
+  %alu_222.i = or disjoint i64 %alu_76.i, 257
+  %sel_232.i = select i1 %0, i64 %alu_222.i, i64 %alu_220.i
+  %sel_242.i = select i1 %1, i64 %alu_220.i, i64 %sel_232.i
+  %sel_247.i = select i1 %t42.not.i, i64 %sel_242.i, i64 %alu_152.i
+  %sel_252.i = select i1 %t35.not.i, i64 %sel_247.i, i64 %alu_128.i
+  %sel_257.i = select i1 %t24.not.not.i, i64 %alu_104.i, i64 %sel_252.i
+  %sel_262.i = select i1 %t17.not.not.i, i64 %alu_70.i, i64 %sel_257.i
+  %sel_267.i = select i1 %t53.not.i, i64 %sel_262.i, i64 %sel_218.i
+  %t271.i = icmp ult i8 %a3, 6
+  %2 = select i1 %t35.not.i, i1 %t271.i, i1 false
+  %sel_368.i = select i1 %2, i64 %alu_178.i, i64 %alu_176.i
+  %sel_378.i = select i1 %1, i64 %alu_176.i, i64 %sel_368.i
+  %sel_383.i = select i1 %t271.i, i64 %sel_378.i, i64 %alu_152.i
+  %sel_388.i = select i1 %t35.not.i, i64 %sel_383.i, i64 %alu_128.i
+  %sel_393.i = select i1 %t24.not.not.i, i64 %alu_104.i, i64 %sel_388.i
+  %sel_398.i = select i1 %t17.not.not.i, i64 %alu_70.i, i64 %sel_393.i
+  %sel_408.i = select i1 %2, i64 %alu_222.i, i64 %alu_220.i
+  %sel_418.i = select i1 %1, i64 %alu_220.i, i64 %sel_408.i
+  %sel_423.i = select i1 %t271.i, i64 %sel_418.i, i64 %alu_152.i
+  %sel_428.i = select i1 %t35.not.i, i64 %sel_423.i, i64 %alu_128.i
+  %sel_433.i = select i1 %t24.not.not.i, i64 %alu_104.i, i64 %sel_428.i
+  %sel_438.i = select i1 %t17.not.not.i, i64 %alu_70.i, i64 %sel_433.i
+  %sel_443.i = select i1 %t53.not.i, i64 %sel_438.i, i64 %sel_398.i
+  %sel_448.i = select i1 %t42.not.i, i64 %sel_443.i, i64 %sel_267.i
+  %t452.i = icmp ugt i32 %a0, 2
+  %3 = select i1 %t17.not.not.i, i1 true, i1 %t452.i
+  %sel_509.i = select i1 %3, i64 %alu_176.i, i64 %sel_188.i
+  %sel_514.i = select i1 %t42.not.i, i64 %sel_509.i, i64 %alu_152.i
+  %sel_519.i = select i1 %t35.not.i, i64 %sel_514.i, i64 %alu_128.i
+  %sel_524.i = select i1 %t452.i, i64 %alu_104.i, i64 %sel_519.i
+  %sel_529.i = select i1 %t17.not.not.i, i64 %alu_70.i, i64 %sel_524.i
+  %sel_539.i = select i1 %3, i64 %alu_220.i, i64 %sel_232.i
+  %sel_544.i = select i1 %t42.not.i, i64 %sel_539.i, i64 %alu_152.i
+  %sel_549.i = select i1 %t35.not.i, i64 %sel_544.i, i64 %alu_128.i
+  %sel_554.i = select i1 %t452.i, i64 %alu_104.i, i64 %sel_549.i
+  %sel_559.i = select i1 %t17.not.not.i, i64 %alu_70.i, i64 %sel_554.i
+  %sel_564.i = select i1 %t53.not.i, i64 %sel_559.i, i64 %sel_529.i
+  %sel_614.i = select i1 %3, i64 %alu_176.i, i64 %sel_368.i
+  %sel_619.i = select i1 %t271.i, i64 %sel_614.i, i64 %alu_152.i
+  %sel_624.i = select i1 %t35.not.i, i64 %sel_619.i, i64 %alu_128.i
+  %sel_629.i = select i1 %t452.i, i64 %alu_104.i, i64 %sel_624.i
+  %sel_634.i = select i1 %t17.not.not.i, i64 %alu_70.i, i64 %sel_629.i
+  %sel_644.i = select i1 %3, i64 %alu_220.i, i64 %sel_408.i
+  %sel_649.i = select i1 %t271.i, i64 %sel_644.i, i64 %alu_152.i
+  %sel_654.i = select i1 %t35.not.i, i64 %sel_649.i, i64 %alu_128.i
+  %sel_659.i = select i1 %t452.i, i64 %alu_104.i, i64 %sel_654.i
+  %sel_664.i = select i1 %t17.not.not.i, i64 %alu_70.i, i64 %sel_659.i
+  %sel_669.i = select i1 %t53.not.i, i64 %sel_664.i, i64 %sel_634.i
+  %sel_674.i = select i1 %t42.not.i, i64 %sel_669.i, i64 %sel_564.i
+  %sel_679.i = select i1 %t24.not.not.i, i64 %sel_448.i, i64 %sel_674.i
+  ret i64 %sel_679.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -2503,8 +2365,8 @@ entry:
   %alu_117.i = lshr i64 %alu_110.neg.i, 31
   %alu_129.i = xor i64 %alu_117.i, -1
   %alu_137.i = sub nsw i64 2, %ext6
-  %alu_137.masked.i = lshr i64 %alu_137.i, 31
-  %alu_164.i = xor i64 %alu_137.masked.i, -1
+  %alu_138.i = lshr i64 %alu_137.i, 31
+  %alu_164.i = xor i64 %alu_138.i, -1
   %5 = xor i64 %ext5, 4294967294
   %alu_170.neg.i = add nuw nsw i64 %5, 1
   %alu_177.i = lshr i64 %alu_170.neg.i, 31
@@ -2562,32 +2424,30 @@ entry:
   %alu_460.i = and i64 %alu_448.neg.i, %ext7
   %alu_464.i = sub nsw i64 4294967294, %12
   %alu_470.i = and i64 %alu_431.i, %alu_464.i
-  %alu_477.i = or i64 %alu_470.i, %alu_460.i
+  %alu_476.i = or i64 %alu_470.i, %alu_460.i
   %alu_480.i = sub nsw i64 0, %alu_189.i
-  %alu_486.i = and i64 %alu_477.i, %alu_480.i
+  %alu_486.i = and i64 %alu_476.i, %alu_480.i
   %13 = icmp eq i64 %alu_186.i, 0
   %alu_496.i = select i1 %13, i64 0, i64 %alu_431.i
-  %alu_503.i = or i64 %alu_486.i, %alu_496.i
+  %alu_502.i = or i64 %alu_486.i, %alu_496.i
   %alu_506.i = sub nsw i64 0, %alu_396.i
-  %alu_507.i = and i64 %alu_506.i, 4294967295
-  %alu_512.i = and i64 %alu_507.i, %alu_503.i
-  %alu_516.i = xor i64 %alu_507.i, 4294967295
+  %alu_512.i = and i64 %alu_502.i, %alu_506.i
+  %alu_516.i = xor i64 %alu_506.i, 4294967295
   %alu_522.i = and i64 %alu_516.i, %ext7
   %alu_528.i = or i64 %alu_522.i, %alu_512.i
   %alu_532.i = and i64 %alu_506.i, 257
   %alu_536.i = and i64 %alu_516.i, 2
+  %alu_542.i = or disjoint i64 %alu_532.i, %alu_536.i
   %alu_546.i = shl nuw nsw i64 %alu_348.i, 9
+  %alu_552.i = or disjoint i64 %alu_542.i, %alu_546.i
   %alu_556.i = shl nuw nsw i64 %alu_54.i, 10
-  %alu_546.masked.i = and i64 %alu_546.i, 4294966784
   %alu_568.i = and i64 %alu_298.i, %alu_79.i
   %alu_574.i = and i64 %alu_568.i, %alu_396.i
   %alu_578.i = shl nuw nsw i64 %alu_574.i, 11
-  %alu_542.i = or disjoint i64 %alu_532.i, %alu_556.i
-  %alu_552.masked.i = or disjoint i64 %alu_536.i, %alu_542.i
-  %alu_563.i = or disjoint i64 %alu_552.masked.i, %alu_578.i
-  %alu_584.i = or i64 %alu_563.i, %alu_546.masked.i
   %alu_591.i = shl nuw i64 %alu_528.i, 32
-  %alu_594.i = add nuw nsw i64 %alu_584.i, %alu_591.i
+  %alu_562.i = or disjoint i64 %alu_578.i, %alu_556.i
+  %alu_584.i = or i64 %alu_552.i, %alu_562.i
+  %alu_594.i = or i64 %alu_584.i, %alu_591.i
   ret i64 %alu_594.i
 }
 
@@ -2595,175 +2455,171 @@ entry:
 define dso_local i64 @orb_transcript_fold_step(i64 %a0, i64 %a1, i32 %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
   %ext2 = zext i32 %a2 to i64
-  %cmp_eq_9.not.i = icmp eq i8 %a3, 1
-  %cmp_le_18.not.not.i = icmp ugt i64 %a1, %a0
-  %alu_26.i = sub i64 %a1, %a0
-  %cmp_eq_29.not.i = icmp eq i64 %alu_26.i, 1
-  %cmp_eq_35.not.i = icmp eq i8 %a4, 4
-  %cmp_eq_41.not.i = icmp eq i8 %a4, 5
-  %cmp_eq_68.not.i = icmp eq i8 %a4, 9
-  %cmp_eq_77.not.i = icmp eq i8 %a4, 10
-  %cmp_eq_101.not.i = icmp eq i8 %a4, 8
-  %alu_110.i = shl nuw i64 %ext2, 32
-  %alu_112.i = or disjoint i64 %alu_110.i, 2051
-  %alu_123.i = or disjoint i64 %alu_110.i, 4
-  %alu_125.i = or disjoint i64 %alu_110.i, 260
-  %sel_130.i = select i1 %cmp_eq_101.not.i, i64 %alu_125.i, i64 %alu_123.i
-  %cmp_le_134.not.not.i = icmp eq i32 %a2, -1
-  %alu_143.i = add i64 %alu_110.i, 4294967296
-  %alu_149.i = or disjoint i64 %alu_143.i, 257
-  %sel_153.i = select i1 %cmp_le_134.not.not.i, i64 -4294967039, i64 %alu_149.i
-  %alu_155.i = or disjoint i64 %alu_143.i, 1281
-  %sel_159.i = select i1 %cmp_le_134.not.not.i, i64 -4294966015, i64 %alu_155.i
-  %sel_164.i = select i1 %cmp_eq_9.not.i, i64 %sel_159.i, i64 %sel_153.i
-  %sel_169.i = select i1 %cmp_eq_77.not.i, i64 %sel_164.i, i64 %sel_130.i
-  %alu_171.i = or disjoint i64 %alu_110.i, 769
-  %alu_173.i = or disjoint i64 %alu_143.i, 769
-  %sel_177.i = select i1 %cmp_le_134.not.not.i, i64 -4294966527, i64 %alu_173.i
-  %sel_187.i = select i1 %cmp_eq_35.not.i, i64 %alu_171.i, i64 %sel_169.i
-  %sel_192.i = select i1 %cmp_eq_29.not.i, i64 %sel_187.i, i64 %alu_112.i
-  %alu_194.i = or disjoint i64 %alu_110.i, 2
-  %alu_196.i = or disjoint i64 %alu_143.i, 2
-  %sel_200.i = select i1 %cmp_le_134.not.not.i, i64 -4294967294, i64 %alu_196.i
-  %0 = and i1 %cmp_eq_29.not.i, %cmp_eq_77.not.i
-  %sel_210.i = select i1 %0, i64 %sel_200.i, i64 %alu_194.i
-  %sel_215.i = select i1 %cmp_le_18.not.not.i, i64 %sel_192.i, i64 %sel_210.i
-  %sel_221.i = select i1 %cmp_eq_77.not.i, i64 %sel_164.i, i64 %alu_125.i
-  %sel_226.i = select i1 %cmp_eq_35.not.i, i64 %alu_171.i, i64 %sel_221.i
-  %sel_231.i = select i1 %cmp_eq_29.not.i, i64 %sel_226.i, i64 %alu_112.i
-  %sel_236.i = select i1 %cmp_le_18.not.not.i, i64 %sel_231.i, i64 %sel_210.i
+  %t9.not.i = icmp eq i8 %a3, 1
+  %t20.not.not.i = icmp ugt i64 %a1, %a0
+  %alu_30.i = sub i64 %a1, %a0
+  %t33.not.i = icmp eq i64 %alu_30.i, 1
+  %t40.not.i = icmp eq i8 %a4, 4
+  %t47.not.i = icmp eq i8 %a4, 5
+  %t80.not.i = icmp eq i8 %a4, 9
+  %t91.not.i = icmp eq i8 %a4, 10
+  %t120.not.i = icmp eq i8 %a4, 8
+  %alu_131.i = shl nuw i64 %ext2, 32
+  %alu_133.i = or disjoint i64 %alu_131.i, 2051
+  %alu_147.i = or disjoint i64 %alu_131.i, 4
+  %alu_149.i = or disjoint i64 %alu_131.i, 260
+  %sel_154.i = select i1 %t120.not.i, i64 %alu_149.i, i64 %alu_147.i
+  %t158.not.not.i = icmp eq i32 %a2, -1
+  %alu_169.i = add i64 %alu_131.i, 4294967296
+  %alu_175.i = or disjoint i64 %alu_169.i, 257
+  %sel_179.i = select i1 %t158.not.not.i, i64 -4294967039, i64 %alu_175.i
+  %alu_181.i = or disjoint i64 %alu_169.i, 1281
+  %sel_185.i = select i1 %t158.not.not.i, i64 -4294966015, i64 %alu_181.i
+  %sel_190.i = select i1 %t9.not.i, i64 %sel_185.i, i64 %sel_179.i
+  %sel_195.i = select i1 %t91.not.i, i64 %sel_190.i, i64 %sel_154.i
+  %alu_197.i = or disjoint i64 %alu_131.i, 769
+  %alu_199.i = or disjoint i64 %alu_169.i, 769
+  %sel_203.i = select i1 %t158.not.not.i, i64 -4294966527, i64 %alu_199.i
+  %sel_213.i = select i1 %t40.not.i, i64 %alu_197.i, i64 %sel_195.i
+  %sel_218.i = select i1 %t33.not.i, i64 %sel_213.i, i64 %alu_133.i
+  %alu_220.i = or disjoint i64 %alu_131.i, 2
+  %alu_222.i = or disjoint i64 %alu_169.i, 2
+  %sel_226.i = select i1 %t158.not.not.i, i64 -4294967294, i64 %alu_222.i
+  %0 = and i1 %t33.not.i, %t91.not.i
+  %sel_236.i = select i1 %0, i64 %sel_226.i, i64 %alu_220.i
+  %sel_241.i = select i1 %t20.not.not.i, i64 %sel_218.i, i64 %sel_236.i
+  %sel_247.i = select i1 %t91.not.i, i64 %sel_190.i, i64 %alu_149.i
+  %sel_252.i = select i1 %t40.not.i, i64 %alu_197.i, i64 %sel_247.i
+  %sel_257.i = select i1 %t33.not.i, i64 %sel_252.i, i64 %alu_133.i
+  %sel_262.i = select i1 %t20.not.not.i, i64 %sel_257.i, i64 %sel_236.i
   %1 = and i8 %a4, -2
   %2 = icmp eq i8 %1, 2
-  %sel_246.i = select i1 %2, i64 %sel_236.i, i64 %sel_215.i
-  %sel_253.i = select i1 %cmp_eq_35.not.i, i64 %sel_177.i, i64 %sel_164.i
-  %sel_258.i = select i1 %cmp_eq_29.not.i, i64 %sel_253.i, i64 %alu_112.i
-  %sel_264.i = select i1 %cmp_eq_29.not.i, i64 %sel_200.i, i64 %alu_194.i
-  %sel_269.i = select i1 %cmp_le_18.not.not.i, i64 %sel_258.i, i64 %sel_264.i
+  %sel_272.i = select i1 %2, i64 %sel_262.i, i64 %sel_241.i
+  %sel_279.i = select i1 %t40.not.i, i64 %sel_203.i, i64 %sel_190.i
+  %sel_284.i = select i1 %t33.not.i, i64 %sel_279.i, i64 %alu_133.i
   %3 = icmp eq i8 %1, 6
-  %4 = or i1 %cmp_eq_68.not.i, %3
-  %5 = or i1 %cmp_eq_41.not.i, %4
-  %sel_315.i = select i1 %5, i64 %sel_269.i, i64 %sel_246.i
-  %sel_386.i = select i1 %cmp_le_18.not.not.i, i64 %sel_315.i, i64 %alu_194.i
-  %alu_388.i = or disjoint i64 %alu_110.i, 2563
-  %alu_390.i = or disjoint i64 %alu_110.i, 516
-  %alu_392.i = or disjoint i64 %alu_110.i, 772
-  %sel_397.i = select i1 %cmp_eq_101.not.i, i64 %alu_392.i, i64 %alu_390.i
-  %sel_402.i = select i1 %cmp_eq_77.not.i, i64 %sel_164.i, i64 %sel_397.i
-  %sel_407.i = select i1 %cmp_eq_35.not.i, i64 %alu_171.i, i64 %sel_402.i
-  %sel_412.i = select i1 %cmp_eq_29.not.i, i64 %sel_407.i, i64 %alu_388.i
-  %alu_414.i = or disjoint i64 %alu_110.i, 514
-  %alu_416.i = or disjoint i64 %alu_143.i, 514
-  %sel_420.i = select i1 %cmp_le_134.not.not.i, i64 -4294966782, i64 %alu_416.i
-  %sel_430.i = select i1 %0, i64 %sel_420.i, i64 %alu_414.i
-  %sel_435.i = select i1 %cmp_le_18.not.not.i, i64 %sel_412.i, i64 %sel_430.i
-  %sel_441.i = select i1 %cmp_eq_77.not.i, i64 %sel_164.i, i64 %alu_392.i
-  %sel_446.i = select i1 %cmp_eq_35.not.i, i64 %alu_171.i, i64 %sel_441.i
-  %sel_451.i = select i1 %cmp_eq_29.not.i, i64 %sel_446.i, i64 %alu_388.i
-  %sel_456.i = select i1 %cmp_le_18.not.not.i, i64 %sel_451.i, i64 %sel_430.i
-  %sel_466.i = select i1 %2, i64 %sel_456.i, i64 %sel_435.i
-  %sel_477.i = select i1 %cmp_eq_29.not.i, i64 %sel_253.i, i64 %alu_388.i
-  %sel_483.i = select i1 %cmp_eq_29.not.i, i64 %sel_420.i, i64 %alu_414.i
-  %sel_488.i = select i1 %cmp_le_18.not.not.i, i64 %sel_477.i, i64 %sel_483.i
-  %sel_534.i = select i1 %5, i64 %sel_488.i, i64 %sel_466.i
-  %sel_605.i = select i1 %cmp_le_18.not.not.i, i64 %sel_534.i, i64 %alu_414.i
-  %sel_610.i = select i1 %cmp_eq_9.not.i, i64 %sel_605.i, i64 %sel_386.i
-  ret i64 %sel_610.i
+  %4 = or i1 %t80.not.i, %3
+  %5 = or i1 %t47.not.i, %4
+  %sel_341.i = select i1 %5, i64 %sel_284.i, i64 %sel_272.i
+  %sel_412.i = select i1 %t20.not.not.i, i64 %sel_341.i, i64 %alu_220.i
+  %alu_414.i = or disjoint i64 %alu_131.i, 2563
+  %alu_416.i = or disjoint i64 %alu_131.i, 516
+  %alu_418.i = or disjoint i64 %alu_131.i, 772
+  %sel_423.i = select i1 %t120.not.i, i64 %alu_418.i, i64 %alu_416.i
+  %sel_428.i = select i1 %t91.not.i, i64 %sel_190.i, i64 %sel_423.i
+  %sel_433.i = select i1 %t40.not.i, i64 %alu_197.i, i64 %sel_428.i
+  %sel_438.i = select i1 %t33.not.i, i64 %sel_433.i, i64 %alu_414.i
+  %alu_440.i = or disjoint i64 %alu_131.i, 514
+  %alu_442.i = or disjoint i64 %alu_169.i, 514
+  %sel_446.i = select i1 %t158.not.not.i, i64 -4294966782, i64 %alu_442.i
+  %sel_456.i = select i1 %0, i64 %sel_446.i, i64 %alu_440.i
+  %sel_461.i = select i1 %t20.not.not.i, i64 %sel_438.i, i64 %sel_456.i
+  %sel_467.i = select i1 %t91.not.i, i64 %sel_190.i, i64 %alu_418.i
+  %sel_472.i = select i1 %t40.not.i, i64 %alu_197.i, i64 %sel_467.i
+  %sel_477.i = select i1 %t33.not.i, i64 %sel_472.i, i64 %alu_414.i
+  %sel_482.i = select i1 %t20.not.not.i, i64 %sel_477.i, i64 %sel_456.i
+  %sel_492.i = select i1 %2, i64 %sel_482.i, i64 %sel_461.i
+  %sel_503.i = select i1 %t33.not.i, i64 %sel_279.i, i64 %alu_414.i
+  %sel_560.i = select i1 %5, i64 %sel_503.i, i64 %sel_492.i
+  %sel_631.i = select i1 %t20.not.not.i, i64 %sel_560.i, i64 %alu_440.i
+  %sel_636.i = select i1 %t9.not.i, i64 %sel_631.i, i64 %sel_412.i
+  ret i64 %sel_636.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_outbox_crash_reconcile_step(i32 %a0, i32 %a1, i32 %a2, i64 %a3, i64 %a4, i32 %a5, i32 %a6) local_unnamed_addr #0 {
 entry:
-  %cmp_le_15.not.not.i = icmp ugt i32 %a1, %a0
-  br i1 %cmp_le_15.not.not.i, label %probe_orb_outbox_crash_reconcile_step.exit, label %ite_else_23.i
+  %t15.not.not.i = icmp ugt i32 %a1, %a0
+  br i1 %t15.not.not.i, label %probe_orb_outbox_crash_reconcile_step.exit, label %ite_else_25.i
 
-ite_else_23.i:                                    ; preds = %entry
-  %alu_296.i.narrow = sub i32 %a0, %a1
-  %alu_297.i = zext i32 %alu_296.i.narrow to i64
-  %cmp_eq_302.not.i = icmp eq i64 %a3, %a4
-  %cmp_lt_1369.not.not.i = icmp eq i32 %a0, %a1
-  br i1 %cmp_eq_302.not.i, label %ite_else_1066.i, label %ite_else_318.i
+ite_else_25.i:                                    ; preds = %entry
+  %narrow = sub nuw i32 %a0, %a1
+  %alu_191.i = zext i32 %narrow to i64
+  %t197.not.i = icmp eq i64 %a3, %a4
+  %t847.not.not.i = icmp eq i32 %a0, %a1
+  br i1 %t197.not.i, label %ite_else_688.i, label %ite_else_216.i
 
-ite_else_318.i:                                   ; preds = %ite_else_23.i
-  br i1 %cmp_lt_1369.not.not.i, label %probe_orb_outbox_crash_reconcile_step.exit, label %ite_else_550.i
+ite_else_216.i:                                   ; preds = %ite_else_25.i
+  br i1 %t847.not.not.i, label %probe_orb_outbox_crash_reconcile_step.exit, label %ite_else_301.i
 
-ite_else_550.i:                                   ; preds = %ite_else_318.i
-  %cmp_eq_774.not.i = icmp eq i32 %a6, 0
-  %alu_1045.i = shl nuw i64 %alu_297.i, 32
-  br i1 %cmp_eq_774.not.i, label %ite_then_1037.i, label %ite_else_905.i
+ite_else_301.i:                                   ; preds = %ite_else_216.i
+  %t376.not.i = icmp eq i32 %a6, 0
+  %alu_666.i = shl nuw i64 %alu_191.i, 32
+  br i1 %t376.not.i, label %ite_then_658.i, label %ite_else_517.i
 
-ite_else_905.i:                                   ; preds = %ite_else_550.i
-  %alu_944.i = or disjoint i64 %alu_1045.i, 1793
+ite_else_517.i:                                   ; preds = %ite_else_301.i
+  %alu_558.i = or disjoint i64 %alu_666.i, 1793
   br label %probe_orb_outbox_crash_reconcile_step.exit
 
-ite_then_1037.i:                                  ; preds = %ite_else_550.i
-  %alu_1047.i = or disjoint i64 %alu_1045.i, 515
+ite_then_658.i:                                   ; preds = %ite_else_301.i
+  %alu_668.i = or disjoint i64 %alu_666.i, 515
   br label %probe_orb_outbox_crash_reconcile_step.exit
 
-ite_else_1066.i:                                  ; preds = %ite_else_23.i
-  br i1 %cmp_lt_1369.not.not.i, label %ite_then_1386.i, label %ite_else_1377.i
+ite_else_688.i:                                   ; preds = %ite_else_25.i
+  br i1 %t847.not.not.i, label %ite_then_856.i, label %ite_else_857.i
 
-ite_then_1386.i:                                  ; preds = %ite_else_1066.i
-  %cmp_eq_1395.not.i = icmp eq i32 %a5, 0
-  %spec.select.i = select i1 %cmp_eq_1395.not.i, i64 2, i64 1026
+ite_then_856.i:                                   ; preds = %ite_else_688.i
+  %t865.not.i = icmp eq i32 %a5, 0
+  %..i = select i1 %t865.not.i, i64 2, i64 1026
   br label %probe_orb_outbox_crash_reconcile_step.exit
 
-ite_else_1377.i:                                  ; preds = %ite_else_1066.i
-  %cmp_eq_1680.not.i = icmp eq i32 %a6, 0
-  %cmp_eq_2639.not.i = icmp eq i32 %a5, 0
-  br i1 %cmp_eq_1680.not.i, label %ite_else_1688.i, label %ite_then_1687.i
+ite_else_857.i:                                   ; preds = %ite_else_688.i
+  %t1016.not.i = icmp eq i32 %a6, 0
+  %t1875.not.i = icmp eq i32 %a5, 0
+  br i1 %t1016.not.i, label %ite_else_1026.i, label %ite_then_1025.i
 
-ite_then_1687.i:                                  ; preds = %ite_else_1377.i
-  br i1 %cmp_eq_2639.not.i, label %ite_else_1701.i, label %ite_then_1700.i
+ite_then_1025.i:                                  ; preds = %ite_else_857.i
+  br i1 %t1875.not.i, label %ite_else_1041.i, label %ite_then_1040.i
 
-ite_then_1700.i:                                  ; preds = %ite_then_1687.i
-  %cmp_eq_1708.not.i = icmp eq i32 %a5, %a6
-  br i1 %cmp_eq_1708.not.i, label %ite_else_1716.i, label %ite_then_1779.i
+ite_then_1040.i:                                  ; preds = %ite_then_1025.i
+  %t1048.not.i = icmp eq i32 %a5, %a6
+  br i1 %t1048.not.i, label %ite_else_1058.i, label %ite_then_1117.i
 
-ite_then_1779.i:                                  ; preds = %ite_then_1700.i
-  %alu_1787.i = shl nuw i64 %alu_297.i, 32
-  %alu_1789.i = or disjoint i64 %alu_1787.i, 1027
+ite_then_1117.i:                                  ; preds = %ite_then_1040.i
+  %alu_1125.i = shl nuw i64 %alu_191.i, 32
+  %alu_1127.i = or disjoint i64 %alu_1125.i, 1027
   br label %probe_orb_outbox_crash_reconcile_step.exit
 
-ite_else_1716.i:                                  ; preds = %ite_then_1700.i
-  %cmp_lt_2024.not.i = icmp ugt i32 %alu_296.i.narrow, %a2
-  %alu_2257.i = shl nuw i64 %alu_297.i, 32
-  br i1 %cmp_lt_2024.not.i, label %ite_else_2220.i, label %ite_then_2088.i
+ite_else_1058.i:                                  ; preds = %ite_then_1040.i
+  %t1222.not.i = icmp ult i32 %a2, %narrow
+  %alu_1470.i = shl nuw i64 %alu_191.i, 32
+  br i1 %t1222.not.i, label %ite_else_1431.i, label %ite_then_1291.i
 
-ite_then_2088.i:                                  ; preds = %ite_else_1716.i
-  %alu_2098.i = or disjoint i64 %alu_2257.i, 1027
+ite_then_1291.i:                                  ; preds = %ite_else_1058.i
+  %alu_1301.i = or disjoint i64 %alu_1470.i, 1027
   br label %probe_orb_outbox_crash_reconcile_step.exit
 
-ite_else_2220.i:                                  ; preds = %ite_else_1716.i
-  %alu_2259.i = or disjoint i64 %alu_2257.i, 1281
+ite_else_1431.i:                                  ; preds = %ite_else_1058.i
+  %alu_1472.i = or disjoint i64 %alu_1470.i, 1281
   br label %probe_orb_outbox_crash_reconcile_step.exit
 
-ite_else_1701.i:                                  ; preds = %ite_then_1687.i
-  %cmp_lt_2333.not.i = icmp ugt i32 %alu_296.i.narrow, %a2
-  %alu_2566.i = shl nuw i64 %alu_297.i, 32
-  br i1 %cmp_lt_2333.not.i, label %ite_else_2529.i, label %ite_then_2461.i
+ite_else_1041.i:                                  ; preds = %ite_then_1025.i
+  %t1550.not.i = icmp ult i32 %a2, %narrow
+  %alu_1798.i = shl nuw i64 %alu_191.i, 32
+  br i1 %t1550.not.i, label %ite_else_1759.i, label %ite_then_1687.i
 
-ite_then_2461.i:                                  ; preds = %ite_else_1701.i
-  %alu_2471.i = or disjoint i64 %alu_2566.i, 3
+ite_then_1687.i:                                  ; preds = %ite_else_1041.i
+  %alu_1697.i = or disjoint i64 %alu_1798.i, 3
   br label %probe_orb_outbox_crash_reconcile_step.exit
 
-ite_else_2529.i:                                  ; preds = %ite_else_1701.i
-  %alu_2568.i = or disjoint i64 %alu_2566.i, 1281
+ite_else_1759.i:                                  ; preds = %ite_else_1041.i
+  %alu_1800.i = or disjoint i64 %alu_1798.i, 1281
   br label %probe_orb_outbox_crash_reconcile_step.exit
 
-ite_else_1688.i:                                  ; preds = %ite_else_1377.i
-  %alu_2730.i = shl nuw i64 %alu_297.i, 32
-  br i1 %cmp_eq_2639.not.i, label %ite_then_2722.i, label %ite_then_2675.i
+ite_else_1026.i:                                  ; preds = %ite_else_857.i
+  %alu_1974.i = shl nuw i64 %alu_191.i, 32
+  br i1 %t1875.not.i, label %ite_then_1966.i, label %ite_then_1916.i
 
-ite_then_2675.i:                                  ; preds = %ite_else_1688.i
-  %alu_2685.i = or disjoint i64 %alu_2730.i, 1027
+ite_then_1916.i:                                  ; preds = %ite_else_1026.i
+  %alu_1926.i = or disjoint i64 %alu_1974.i, 1027
   br label %probe_orb_outbox_crash_reconcile_step.exit
 
-ite_then_2722.i:                                  ; preds = %ite_else_1688.i
-  %alu_2732.i = or disjoint i64 %alu_2730.i, 3
+ite_then_1966.i:                                  ; preds = %ite_else_1026.i
+  %alu_1976.i = or disjoint i64 %alu_1974.i, 3
   br label %probe_orb_outbox_crash_reconcile_step.exit
 
-probe_orb_outbox_crash_reconcile_step.exit:       ; preds = %entry, %ite_else_318.i, %ite_else_905.i, %ite_then_1037.i, %ite_then_1386.i, %ite_then_1779.i, %ite_then_2088.i, %ite_else_2220.i, %ite_then_2461.i, %ite_else_2529.i, %ite_then_2675.i, %ite_then_2722.i
-  %common.ret.op.i = phi i64 [ %alu_944.i, %ite_else_905.i ], [ %alu_1047.i, %ite_then_1037.i ], [ %alu_1789.i, %ite_then_1779.i ], [ %alu_2098.i, %ite_then_2088.i ], [ %alu_2259.i, %ite_else_2220.i ], [ %alu_2471.i, %ite_then_2461.i ], [ %alu_2568.i, %ite_else_2529.i ], [ %alu_2685.i, %ite_then_2675.i ], [ %alu_2732.i, %ite_then_2722.i ], [ 514, %ite_else_318.i ], [ %spec.select.i, %ite_then_1386.i ], [ 0, %entry ]
+probe_orb_outbox_crash_reconcile_step.exit:       ; preds = %entry, %ite_else_216.i, %ite_else_517.i, %ite_then_658.i, %ite_then_856.i, %ite_then_1117.i, %ite_then_1291.i, %ite_else_1431.i, %ite_then_1687.i, %ite_else_1759.i, %ite_then_1916.i, %ite_then_1966.i
+  %common.ret.op.i = phi i64 [ %alu_1127.i, %ite_then_1117.i ], [ %alu_1472.i, %ite_else_1431.i ], [ %alu_1976.i, %ite_then_1966.i ], [ %alu_668.i, %ite_then_658.i ], [ %alu_1697.i, %ite_then_1687.i ], [ %alu_558.i, %ite_else_517.i ], [ %alu_1926.i, %ite_then_1916.i ], [ %alu_1800.i, %ite_else_1759.i ], [ %alu_1301.i, %ite_then_1291.i ], [ 514, %ite_else_216.i ], [ 0, %entry ], [ %..i, %ite_then_856.i ]
   ret i64 %common.ret.op.i
 }
 
@@ -2790,21 +2646,21 @@ entry:
   %alu_62.i = or i64 %alu_56.i, %alu_33.i
   %alu_66.i = shl nuw nsw i64 %alu_62.i, 9
   %alu_70.i = sub nsw i64 0, %ext1
-  %alu_355.i = or i64 %alu_70.i, %ext1
-  %alu_76.i = lshr i64 %alu_355.i, 31
+  %alu_76.i = or i64 %ext1, %alu_70.i
+  %alu_80.i = lshr i64 %alu_76.i, 31
   %alu_91.i = sub nsw i64 0, %ext0
-  %alu_156.i = or i64 %alu_91.i, %ext0
-  %alu_97.i = lshr i64 %alu_156.i, 31
-  %alu_101.i = and i64 %alu_97.i, 1
+  %alu_92.i = and i64 %alu_91.i, 2147483648
+  %alu_97.i = or i64 %alu_92.i, %ext0
+  %alu_101.i = lshr i64 %alu_97.i, 31
   %alu_104.i = xor i64 %alu_101.i, 1
-  %alu_357.i = xor i64 %ext1, %ext0
-  %alu_114.i = sub nsw i64 0, %alu_357.i
-  %alu_11058.i = or i64 %alu_357.i, %alu_114.i
-  %alu_120.i = lshr i64 %alu_11058.i, 31
-  %alu_124.i = and i64 %alu_120.i, 1
+  %alu_110.i = xor i64 %ext1, %ext0
+  %alu_114.i = sub nsw i64 0, %alu_110.i
+  %alu_115.i = and i64 %alu_114.i, 2147483648
+  %alu_120.i = or i64 %alu_115.i, %alu_110.i
+  %alu_124.i = lshr i64 %alu_120.i, 31
   %alu_127.i = xor i64 %alu_124.i, 1
   %alu_133.i = or i64 %alu_127.i, %alu_104.i
-  %alu_139.i = and i64 %alu_133.i, %alu_76.i
+  %alu_139.i = and i64 %alu_133.i, %alu_80.i
   %2 = xor i64 %ext5, 4294967293
   %alu_143.neg.i = add nuw nsw i64 %2, 1
   %alu_150.i = lshr i64 %alu_143.neg.i, 31
@@ -2831,32 +2687,30 @@ entry:
   %4 = xor i64 %ext5, 4294967294
   %alu_249.neg.i = add nuw nsw i64 %4, 1
   %alu_256.i = lshr i64 %alu_249.neg.i, 31
-  %alu_265.i = and i64 %alu_256.i, 1
-  %alu_268.i = xor i64 %alu_265.i, 1
-  %alu_274.i = or i64 %alu_268.i, %alu_162.i
+  %alu_268.i = xor i64 %alu_256.i, 1
+  %alu_274.i = or i64 %alu_162.i, %alu_268.i
   %alu_280.i = sub nsw i64 %ext2, %ext3
-  %alu_561.i = xor i64 %ext3, %ext2
-  %alu_28159.i = xor i64 %alu_280.i, %ext3
-  %alu_298.i = or i64 %alu_28159.i, %alu_561.i
+  %alu_281.i = and i64 %alu_280.i, 2147483648
+  %alu_286.i = xor i64 %ext3, %ext2
+  %alu_292.i = xor i64 %alu_281.i, %ext3
+  %alu_298.i = or i64 %alu_292.i, %alu_286.i
   %alu_304.i = xor i64 %alu_298.i, %ext2
-  %alu_305.i = lshr i64 %alu_304.i, 31
-  %alu_308.i = and i64 %alu_305.i, 1
+  %alu_308.i = lshr i64 %alu_304.i, 31
   %alu_313.i = sub nsw i64 %ext3, %ext2
-  %alu_31460.i = xor i64 %alu_313.i, %ext2
-  %alu_331.i = or i64 %alu_31460.i, %alu_561.i
+  %alu_314.i = and i64 %alu_313.i, 2147483648
+  %alu_325.i = xor i64 %alu_314.i, %ext2
+  %alu_331.i = or i64 %alu_325.i, %alu_286.i
   %alu_337.i = xor i64 %alu_331.i, %ext3
-  %alu_338.i = lshr i64 %alu_337.i, 31
-  %alu_341.i = and i64 %alu_338.i, 1
+  %alu_341.i = lshr i64 %alu_337.i, 31
   %alu_344.i = xor i64 %alu_341.i, 1
   %alu_348.i = sub nsw i64 0, %alu_274.i
   %alu_354.i = and i64 %alu_308.i, %alu_348.i
-  %5 = icmp eq i64 %alu_274.i, 0
-  %alu_364.i = select i1 %5, i64 %alu_344.i, i64 0
+  %alu_358.i = xor i64 %alu_348.i, 4294967295
+  %alu_364.i = and i64 %alu_358.i, %alu_344.i
   %alu_370.i = or i64 %alu_364.i, %alu_354.i
   %alu_376.i = and i64 %alu_274.i, %alu_33.i
-  %alu_380.i = xor i64 %alu_376.i, -1
-  %6 = and i64 %alu_139.i, %alu_380.i
-  %alu_392.i = and i64 %6, %alu_274.i
+  %5 = and i64 %alu_139.i, %alu_21.i
+  %alu_392.i = and i64 %5, %alu_274.i
   %alu_398.i = and i64 %alu_392.i, %alu_195.i
   %alu_404.i = and i64 %alu_398.i, %alu_245.i
   %alu_410.i = and i64 %alu_404.i, %alu_370.i
@@ -2865,66 +2719,68 @@ entry:
   %alu_441.i = select i1 %.not.i, i64 0, i64 4294967295
   %alu_446.i = and i64 %alu_441.i, %alu_415.i
   %alu_450.i = xor i64 %alu_441.i, 4294967295
-  %alu_460.i = or i64 %alu_446.i, %alu_450.i
-  %alu_464.i = sub nsw i64 0, %alu_410.i
-  %alu_470.i = and i64 %alu_460.i, %alu_464.i
-  %alu_474.i = add nuw nsw i64 %alu_410.i, 4294967295
-  %alu_480.i = and i64 %alu_474.i, %ext2
-  %alu_486.i = or i64 %alu_480.i, %alu_470.i
-  %alu_490.neg.i = add nuw nsw i64 %alu_139.i, 7
-  %alu_494.neg.i = add nuw nsw i64 %alu_195.i, 7
-  %alu_498.neg.i = add nuw nsw i64 %alu_245.i, 7
-  %alu_502.neg.i = add nuw nsw i64 %alu_370.i, 7
-  %alu_510.i = and i64 %alu_502.neg.i, 7
-  %alu_514.i = sub nsw i64 0, %alu_370.i
-  %alu_518.i = and i64 %alu_514.i, 257
-  %alu_524.i = or i64 %alu_510.i, %alu_518.i
-  %alu_532.i = and i64 %alu_498.neg.i, 6
-  %alu_536.i = sub nsw i64 0, %alu_245.i
-  %alu_542.i = and i64 %alu_524.i, %alu_536.i
-  %alu_548.i = or i64 %alu_542.i, %alu_532.i
-  %alu_556.i = and i64 %alu_494.neg.i, 5
-  %alu_560.i = sub nsw i64 0, %alu_195.i
-  %alu_566.i = and i64 %alu_548.i, %alu_560.i
-  %alu_572.i = or i64 %alu_566.i, %alu_556.i
-  %alu_580.i = and i64 %alu_490.neg.i, 4
-  %alu_584.i = sub nsw i64 0, %alu_139.i
-  %alu_590.i = and i64 %alu_572.i, %alu_584.i
-  %alu_600.i = sub nsw i64 0, %alu_376.i
-  %alu_604.i = and i64 %alu_600.i, 3
-  %7 = icmp eq i64 %alu_376.i, 0
-  %8 = or i64 %alu_590.i, %alu_580.i
-  %alu_614.masked.i = select i1 %7, i64 %8, i64 0
-  %alu_620.masked.i = or disjoint i64 %alu_604.i, %alu_66.i
-  %alu_627.i = or i64 %alu_614.masked.i, %alu_620.masked.i
-  %alu_633.i = shl nuw i64 %alu_486.i, 32
-  %alu_636.i = add nuw nsw i64 %alu_627.i, %alu_633.i
-  ret i64 %alu_636.i
+  %alu_456.i = or i64 %alu_446.i, %alu_450.i
+  %alu_460.i = sub nsw i64 0, %alu_410.i
+  %alu_466.i = and i64 %alu_456.i, %alu_460.i
+  %alu_470.i = add nuw nsw i64 %alu_410.i, 4294967295
+  %alu_476.i = and i64 %alu_470.i, %ext2
+  %alu_482.i = or i64 %alu_476.i, %alu_466.i
+  %6 = xor i64 %alu_139.i, 4294967294
+  %alu_486.neg.i = add nuw nsw i64 %6, 1
+  %alu_490.neg.i = add nuw nsw i64 %alu_195.i, 7
+  %alu_494.neg.i = add nuw nsw i64 %alu_245.i, 7
+  %7 = xor i64 %alu_370.i, 4294967294
+  %alu_498.neg.i = add nuw nsw i64 %7, 1
+  %alu_506.i = and i64 %alu_498.neg.i, 7
+  %alu_510.i = sub nsw i64 510, %7
+  %alu_514.i = and i64 %alu_510.i, 257
+  %alu_520.i = or i64 %alu_506.i, %alu_514.i
+  %alu_528.i = and i64 %alu_494.neg.i, 6
+  %alu_532.i = sub nsw i64 0, %alu_245.i
+  %alu_538.i = and i64 %alu_520.i, %alu_532.i
+  %alu_544.i = or i64 %alu_538.i, %alu_528.i
+  %alu_552.i = and i64 %alu_490.neg.i, 5
+  %alu_556.i = sub nsw i64 0, %alu_195.i
+  %alu_562.i = and i64 %alu_544.i, %alu_556.i
+  %alu_568.i = or i64 %alu_562.i, %alu_552.i
+  %alu_576.i = and i64 %alu_486.neg.i, 4
+  %alu_580.i = sub nsw i64 4294967294, %6
+  %alu_586.i = and i64 %alu_568.i, %alu_580.i
+  %alu_592.i = or i64 %alu_586.i, %alu_576.i
+  %alu_596.i = sub nsw i64 0, %alu_376.i
+  %alu_597.i = and i64 %alu_596.i, 4294967295
+  %alu_600.i = and i64 %alu_596.i, 3
+  %alu_604.i = xor i64 %alu_597.i, 4294967295
+  %alu_610.i = and i64 %alu_592.i, %alu_604.i
+  %alu_616.i = or disjoint i64 %alu_600.i, %alu_66.i
+  %alu_622.i = or i64 %alu_616.i, %alu_610.i
+  %alu_629.i = shl nuw i64 %alu_482.i, 32
+  %alu_632.i = or disjoint i64 %alu_622.i, %alu_629.i
+  ret i64 %alu_632.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_auth_toctou_execute_step(i8 zeroext %a0, i8 zeroext %a1, i32 %a2, i32 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i64 %a8, i64 %a9) local_unnamed_addr #0 {
 entry:
-  %ext0 = zext i8 %a0 to i64
-  %cmp_eq_5.not.i = icmp eq i8 %a1, 0
-  %cmp_lt_34.not.i = icmp ult i64 %a6, %a7
-  %cmp_eq_42.not.i = icmp eq i64 %a4, 0
-  %cmp_eq_51.not.i = icmp eq i64 %a4, %a5
-  %cmp_eq_62.not.i = icmp eq i32 %a2, 0
-  %cmp_eq_75.not.i = icmp eq i32 %a2, %a3
-  %cmp_eq_83.not.i = icmp eq i64 %a8, 0
-  %cmp_eq_92.not.i = icmp eq i64 %a8, %a9
-  %0 = select i1 %cmp_eq_92.not.i, i32 257, i32 518
-  %1 = select i1 %cmp_eq_83.not.i, i32 518, i32 %0
-  %2 = select i1 %cmp_eq_75.not.i, i32 %1, i32 517
-  %3 = select i1 %cmp_eq_62.not.i, i32 517, i32 %2
-  %4 = select i1 %cmp_eq_51.not.i, i32 %3, i32 516
-  %5 = select i1 %cmp_eq_42.not.i, i32 516, i32 %4
-  %6 = add nsw i64 %ext0, -4
-  %7 = icmp ult i64 %6, -3
-  %8 = select i1 %cmp_lt_34.not.i, i32 %5, i32 515
-  %9 = select i1 %7, i32 514, i32 %8
-  %res = select i1 %cmp_eq_5.not.i, i32 %9, i32 513
+  %t5.not.i = icmp eq i8 %a1, 0
+  %t40.not.i = icmp ult i64 %a6, %a7
+  %t50.not.i = icmp eq i64 %a4, 0
+  %t61.not.i = icmp ne i64 %a4, %a5
+  %t74.not.i = icmp eq i32 %a2, 0
+  %t89.not.i = icmp ne i32 %a2, %a3
+  %t99.not.i = icmp eq i64 %a8, 0
+  %t110.not.i = icmp ne i64 %a8, %a9
+  %0 = or i1 %t99.not.i, %t110.not.i
+  %1 = or i1 %t74.not.i, %t89.not.i
+  %2 = or i1 %t50.not.i, %t61.not.i
+  %3 = add i8 %a0, -4
+  %4 = icmp ult i8 %3, -3
+  %5 = select i1 %0, i32 518, i32 257
+  %6 = select i1 %1, i32 517, i32 %5
+  %7 = select i1 %2, i32 516, i32 %6
+  %8 = select i1 %t40.not.i, i32 %7, i32 515
+  %9 = select i1 %4, i32 514, i32 %8
+  %res = select i1 %t5.not.i, i32 %9, i32 513
   ret i32 %res
 }
 
@@ -2936,22 +2792,20 @@ entry:
   %ext2 = zext i32 %a2 to i64
   %ext3 = zext i32 %a3 to i64
   %alu_12.i = sub nsw i64 %ext3, %ext2
+  %alu_13.i = and i64 %alu_12.i, 2147483648
   %alu_18.i = xor i64 %ext3, %ext2
-  %alu_24.i = xor i64 %alu_12.i, %ext2
+  %alu_24.i = xor i64 %alu_13.i, %ext2
   %alu_30.i = or i64 %alu_24.i, %alu_18.i
   %alu_36.i = xor i64 %alu_30.i, %ext3
-  %alu_37.i = lshr i64 %alu_36.i, 31
-  %alu_40.i = and i64 %alu_37.i, 1
+  %alu_40.i = lshr i64 %alu_36.i, 31
   %alu_43.i = xor i64 %alu_40.i, 1
   %alu_47.i = sub nsw i64 0, %alu_43.i
-  %alu_48.i = and i64 %alu_12.i, 4294967295
-  %alu_53.i = and i64 %alu_48.i, %alu_47.i
+  %alu_53.i = and i64 %alu_12.i, %alu_47.i
   %alu_59.i = sub nsw i64 %alu_53.i, %ext1
   %alu_65.i = xor i64 %alu_53.i, %ext1
-  %alu_6068.i = xor i64 %alu_59.i, %ext1
-  %alu_6068.masked.i = and i64 %alu_6068.i, 2147483648
-  %alu_78.i = or i64 %alu_6068.masked.i, %alu_65.i
-  %alu_83.i = xor i64 %alu_78.i, %alu_53.i
+  %alu_71.i = xor i64 %alu_59.i, %ext1
+  %alu_77.i = or i64 %alu_71.i, %alu_65.i
+  %alu_83.i = xor i64 %alu_77.i, %alu_53.i
   %alu_87.i = lshr i64 %alu_83.i, 31
   %alu_90.i = xor i64 %alu_87.i, -1
   %alu_94.i = sub i64 %a6, %a4
@@ -2968,18 +2822,18 @@ entry:
   %alu_142.i = xor i64 %alu_136.i, %a5
   %alu_145.i = or i64 %alu_142.i, %alu_139.i
   %alu_148.i = xor i64 %alu_145.i, %alu_133.i
-  %isnotneg69.inv.i = icmp slt i64 %alu_148.i, 0
-  %alu_161.i = select i1 %isnotneg69.inv.i, i64 0, i64 %alu_125.i
+  %isnotneg68.inv.i = icmp slt i64 %alu_148.i, 0
+  %alu_161.i = select i1 %isnotneg68.inv.i, i64 0, i64 %alu_125.i
   %alu_167.i = sub nsw i64 %ext1, %alu_53.i
-  %alu_167.masked.i = and i64 %alu_167.i, 2147483648
-  %alu_179.masked.i = xor i64 %alu_167.masked.i, %alu_53.i
-  %alu_186.i = or i64 %alu_179.masked.i, %alu_65.i
-  %alu_191.i = xor i64 %alu_186.i, %ext1
+  %alu_179.i = xor i64 %alu_167.i, %alu_53.i
+  %alu_185.i = or i64 %alu_179.i, %alu_65.i
+  %alu_191.i = xor i64 %alu_185.i, %ext1
   %alu_198.i = sub nsw i64 0, %ext1
-  %alu_371.i = or i64 %alu_198.i, %ext1
-  %alu_210.i = lshr i64 %alu_371.i, 31
+  %alu_199.i = and i64 %alu_198.i, 2147483648
+  %alu_210.i = or i64 %alu_199.i, %ext1
+  %alu_214.i = lshr i64 %alu_210.i, 31
   %alu_217.i = sub nsw i64 0, %ext2
-  %alu_573.i = or i64 %alu_217.i, %ext2
+  %alu_229.i = or i64 %ext2, %alu_217.i
   %alu_236.i = sub i64 %a7, %a8
   %alu_239.i = xor i64 %a8, %a7
   %alu_242.i = xor i64 %alu_236.i, %a8
@@ -2995,12 +2849,12 @@ entry:
   %alu_296.neg.i = add nuw nsw i64 %4, 1
   %alu_303.i = lshr i64 %alu_296.neg.i, 31
   %alu_315.i = xor i64 %alu_303.i, -1
-  %5 = and i64 %alu_210.i, %alu_315.i
+  %5 = and i64 %alu_214.i, %alu_315.i
   %alu_327.i = and i64 %5, %alu_125.i
   %alu_333.i = and i64 %alu_327.i, %alu_250.i
   %6 = xor i64 %ext0, 4294967293
   %7 = sub nsw i64 4294967294, %6
-  %8 = and i64 %alu_573.i, %7
+  %8 = and i64 %alu_229.i, %7
   %9 = lshr i64 %8, 31
   %alu_368.i = and i64 %alu_125.i, %9
   %10 = xor i64 %ext0, 4294967292
@@ -3008,7 +2862,7 @@ entry:
   %alu_379.i = lshr i64 %alu_372.neg.i, 31
   %.demorgan.i = or i64 %alu_250.i, %alu_379.i
   %11 = xor i64 %.demorgan.i, -1
-  %12 = and i64 %alu_210.i, %11
+  %12 = and i64 %alu_214.i, %11
   %alu_409.i = and i64 %12, %alu_125.i
   %alu_413.i = add nuw nsw i64 %ext1, 1
   %alu_419.i = or i64 %alu_333.i, %alu_409.i
@@ -3036,12 +2890,12 @@ entry:
   %alu_529.i = select i1 %16, i64 %alu_509.i, i64 0
   %alu_535.i = or i64 %alu_529.i, %alu_519.i
   %alu_547.i = or i64 %alu_419.i, %alu_368.i
-  %alu_554.i = or i64 %alu_547.i, %alu_292.i
+  %alu_553.i = or i64 %alu_547.i, %alu_292.i
   %alu_561.i = shl nuw nsw i64 %ext0, 1
   %alu_565.i = or i64 %alu_561.i, 257
-  %alu_569.i = sub nsw i64 0, %alu_554.i
+  %alu_569.i = sub nsw i64 0, %alu_553.i
   %alu_575.i = and i64 %alu_565.i, %alu_569.i
-  %alu_579.i = add nuw nsw i64 %alu_554.i, 3
+  %alu_579.i = add nuw nsw i64 %alu_553.i, 3
   %alu_583.i = and i64 %alu_579.i, 2
   %alu_589.i = or i64 %alu_583.i, %alu_575.i
   %alu_593.i = sub nsw i64 0, %alu_125.i
@@ -3063,418 +2917,360 @@ entry:
   %ext3 = zext i32 %a3 to i64
   %ext4 = zext i32 %a4 to i64
   %ext5 = zext i32 %a5 to i64
-  %cmp_lt_13.not.not.i = icmp eq i32 %a5, 0
-  %cmp_le_21.not.not.i = icmp ugt i32 %a1, %a2
-  br i1 %cmp_le_21.not.not.i, label %ite_then_28.i, label %ite_else_29.i
+  %t13.not.not.i = icmp eq i32 %a5, 0
+  %t22.not.not.i = icmp ugt i32 %a1, %a2
+  br i1 %t22.not.not.i, label %ite_then_31.i, label %ite_else_32.i
 
-ite_then_28.i:                                    ; preds = %entry
-  %alu_576.i = shl nuw i64 %ext2, 32
+ite_then_31.i:                                    ; preds = %entry
+  %alu_202.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_29.i:                                    ; preds = %entry
-  %cmp_le_3484.not.not.i = icmp ugt i32 %a2, %a0
-  br i1 %cmp_le_3484.not.not.i, label %ite_then_3491.i, label %ite_else_3492.i
+ite_else_32.i:                                    ; preds = %entry
+  %t3741.not.not.i = icmp ugt i32 %a2, %a0
+  br i1 %t3741.not.not.i, label %ite_then_3750.i, label %ite_else_3751.i
 
-ite_then_3491.i:                                  ; preds = %ite_else_29.i
-  %alu_3661.i = shl nuw i64 %ext2, 32
+ite_then_3750.i:                                  ; preds = %ite_else_32.i
+  %alu_3921.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_3492.i:                                  ; preds = %ite_else_29.i
-  %cmp_le_6945.not.not.i = icmp ugt i32 %a0, %a3
-  %cmp_le_6954.not.not.i = icmp ugt i32 %a4, %a3
-  %cmp_le_7006.not.not.i = icmp ugt i32 %a5, %a3
-  br i1 %cmp_le_6954.not.not.i, label %ite_then_6961.i, label %ite_else_6962.i
+ite_else_3751.i:                                  ; preds = %ite_else_32.i
+  %t7458.not.not.i = icmp ugt i32 %a0, %a3
+  %t7468.not.not.i = icmp ugt i32 %a4, %a3
+  br i1 %t7468.not.not.i, label %ite_then_7477.i, label %ite_else_7478.i
 
-ite_then_6961.i:                                  ; preds = %ite_else_3492.i
-  %cmp_le_6971.not.not.i = icmp ugt i32 %a1, %a3
-  br i1 %cmp_le_6971.not.not.i, label %ite_then_6978.i, label %ite_else_6979.i
+ite_then_7477.i:                                  ; preds = %ite_else_3751.i
+  %t7487.not.not.i = icmp ugt i32 %a1, %a3
+  br i1 %t7487.not.not.i, label %ite_then_7496.i, label %ite_else_7497.i
 
-ite_then_6978.i:                                  ; preds = %ite_then_6961.i
-  %alu_7115.i = shl nuw i64 %ext2, 32
+ite_then_7496.i:                                  ; preds = %ite_then_7477.i
+  %alu_7645.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_6979.i:                                  ; preds = %ite_then_6961.i
-  %cmp_le_7837.not.not.i = icmp ugt i32 %a2, %a3
-  br i1 %cmp_le_7837.not.not.i, label %ite_then_7844.i, label %ite_else_7845.i
+ite_else_7497.i:                                  ; preds = %ite_then_7477.i
+  %t8417.not.not.i = icmp ugt i32 %a2, %a3
+  br i1 %t8417.not.not.i, label %ite_then_8426.i, label %ite_else_8427.i
 
-ite_then_7844.i:                                  ; preds = %ite_else_6979.i
-  %alu_7964.i = shl nuw i64 %ext2, 32
+ite_then_8426.i:                                  ; preds = %ite_else_7497.i
+  %alu_8556.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_7845.i:                                  ; preds = %ite_else_6979.i
-  br i1 %cmp_le_7006.not.not.i, label %ite_then_8278.i, label %ite_else_8279.i
+ite_else_8427.i:                                  ; preds = %ite_else_7497.i
+  %t8437.not.not.i = icmp ugt i32 %a5, %a3
+  br i1 %t8437.not.not.i, label %ite_then_8892.i, label %ite_else_8893.i
 
-ite_then_8278.i:                                  ; preds = %ite_else_7845.i
-  %cmp_le_8287.not.i = icmp eq i32 %a3, 0
-  br i1 %cmp_le_8287.not.i, label %ite_else_8412.i, label %ite_else_8322.i
+ite_then_8892.i:                                  ; preds = %ite_else_8427.i
+  %t8901.not.i = icmp eq i32 %a3, 0
+  br i1 %t8901.not.i, label %ite_else_9037.i, label %ite_else_8941.i
 
-ite_else_8322.i:                                  ; preds = %ite_then_8278.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_8335.i, label %ite_else_8336.i
+ite_else_8941.i:                                  ; preds = %ite_then_8892.i
+  br i1 %t7458.not.not.i, label %ite_then_8955.i, label %ite_else_8956.i
 
-ite_then_8335.i:                                  ; preds = %ite_else_8322.i
-  %alu_8342.i = shl nuw i64 %ext2, 32
+ite_then_8955.i:                                  ; preds = %ite_else_8941.i
+  %alu_8962.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_8336.i:                                  ; preds = %ite_else_8322.i
-  %alu_8349.i = shl nuw i64 %ext3, 32
-  %alu_8351.i = or disjoint i64 %alu_8349.i, 257
+ite_else_8956.i:                                  ; preds = %ite_else_8941.i
+  %alu_8969.i = shl nuw i64 %ext3, 32
+  %alu_8971.i = or disjoint i64 %alu_8969.i, 257
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_8412.i:                                  ; preds = %ite_then_8278.i
-  %alu_8432.i = shl nuw i64 %ext2, 32
-  %spec.select1699.i = select i1 %cmp_le_6945.not.not.i, i64 %alu_8432.i, i64 257
+ite_else_9037.i:                                  ; preds = %ite_then_8892.i
+  %alu_9058.i = shl nuw i64 %ext2, 32
+  %spec.select1700.i = select i1 %t7458.not.not.i, i64 %alu_9058.i, i64 257
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_8279.i:                                  ; preds = %ite_else_7845.i
-  %alu_8470.i = sub nsw i64 %ext3, %ext5
-  %alu_8471.i = and i64 %alu_8470.i, 4294967295
-  %cmp_le_8481.not.not.i = icmp ult i64 %alu_8471.i, %ext3
-  br i1 %cmp_le_8481.not.not.i, label %ite_then_8506.i, label %ite_else_8489.i
+ite_else_8893.i:                                  ; preds = %ite_else_8427.i
+  br i1 %t13.not.not.i, label %ite_then_9248.i, label %ite_else_9149.i
 
-ite_then_8506.i:                                  ; preds = %ite_else_8279.i
-  br i1 %cmp_lt_13.not.not.i, label %ite_then_8515.i, label %ite_else_8516.i
+ite_else_9149.i:                                  ; preds = %ite_else_8893.i
+  br i1 %t7458.not.not.i, label %ite_then_9163.i, label %ite_else_9164.i
 
-ite_then_8515.i:                                  ; preds = %ite_then_8506.i
-  %alu_8522.i = shl nuw i64 %ext2, 32
+ite_then_9163.i:                                  ; preds = %ite_else_9149.i
+  %alu_9170.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_8516.i:                                  ; preds = %ite_then_8506.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_8529.i, label %ite_else_8530.i
-
-ite_then_8529.i:                                  ; preds = %ite_else_8516.i
-  %alu_8536.i = shl nuw i64 %ext2, 32
+ite_else_9164.i:                                  ; preds = %ite_else_9149.i
+  %alu_9177.i = shl nuw i64 %ext3, 32
+  %alu_9179.i = or disjoint i64 %alu_9177.i, 257
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_8530.i:                                  ; preds = %ite_else_8516.i
-  %alu_8543.i = shl nuw i64 %ext3, 32
-  %alu_8545.i = or disjoint i64 %alu_8543.i, 257
+ite_then_9248.i:                                  ; preds = %ite_else_8893.i
+  %alu_9255.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_8489.i:                                  ; preds = %ite_else_8279.i
-  %cmp_lt_8593.not.i = icmp ugt i64 %alu_8471.i, %ext3
-  br i1 %cmp_lt_8593.not.i, label %ite_else_8601.i, label %ite_then_8600.i
+ite_else_7478.i:                                  ; preds = %ite_else_3751.i
+  %t9328.not.not.i = icmp ugt i32 %a1, %a4
+  %t9367.not.not.i = icmp ugt i32 %a5, %a3
+  br i1 %t9328.not.not.i, label %ite_then_9337.i, label %ite_else_9338.i
 
-ite_then_8600.i:                                  ; preds = %ite_else_8489.i
-  br i1 %cmp_lt_13.not.not.i, label %ite_then_8609.i, label %ite_else_8610.i
+ite_then_9337.i:                                  ; preds = %ite_else_7478.i
+  %t9347.not.not.i = icmp ugt i32 %a2, %a1
+  br i1 %t9347.not.not.i, label %ite_then_9356.i, label %ite_else_9357.i
 
-ite_then_8609.i:                                  ; preds = %ite_then_8600.i
-  %alu_8616.i = shl nuw i64 %ext2, 32
+ite_then_9356.i:                                  ; preds = %ite_then_9337.i
+  br i1 %t9367.not.not.i, label %ite_else_9465.i, label %ite_else_9377.i
+
+ite_else_9465.i:                                  ; preds = %ite_then_9356.i
+  %alu_9486.i = shl nuw i64 %ext2, 32
+  %alu_9495.i = or disjoint i64 %alu_9486.i, 769
+  %spec.select.i = select i1 %t7458.not.not.i, i64 %alu_9486.i, i64 %alu_9495.i
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_8610.i:                                  ; preds = %ite_then_8600.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_8623.i, label %ite_else_8624.i
+ite_else_9377.i:                                  ; preds = %ite_then_9356.i
+  %alu_9582.i = sub nuw nsw i64 %ext3, %ext5
+  %t9593.not.not.i = icmp ult i64 %alu_9582.i, %ext2
+  br i1 %t9593.not.not.i, label %ite_else_9623.i, label %ite_else_9723.i
 
-ite_then_8623.i:                                  ; preds = %ite_else_8610.i
-  %alu_8630.i = shl nuw i64 %ext2, 32
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_8624.i:                                  ; preds = %ite_else_8610.i
-  %alu_8637.i = shl nuw i64 %alu_8471.i, 32
-  %alu_8639.i = or disjoint i64 %alu_8637.i, 257
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_8601.i:                                  ; preds = %ite_else_8489.i
-  br i1 %cmp_lt_13.not.not.i, label %ite_then_8647.i, label %ite_else_8648.i
-
-ite_then_8647.i:                                  ; preds = %ite_else_8601.i
-  %alu_8654.i = shl nuw i64 %ext2, 32
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_8648.i:                                  ; preds = %ite_else_8601.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_8661.i, label %ite_else_8662.i
-
-ite_then_8661.i:                                  ; preds = %ite_else_8648.i
-  %alu_8668.i = shl nuw i64 %ext2, 32
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_8662.i:                                  ; preds = %ite_else_8648.i
-  %alu_8675.i = shl nuw i64 %alu_8471.i, 32
-  %alu_8677.i = or disjoint i64 %alu_8675.i, 769
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_6962.i:                                  ; preds = %ite_else_3492.i
-  %cmp_le_8686.not.not.i = icmp ugt i32 %a1, %a4
-  br i1 %cmp_le_8686.not.not.i, label %ite_then_8693.i, label %ite_else_8694.i
-
-ite_then_8693.i:                                  ; preds = %ite_else_6962.i
-  %cmp_le_8703.not.not.i = icmp ugt i32 %a2, %a1
-  br i1 %cmp_le_8703.not.not.i, label %ite_then_8710.i, label %ite_else_8711.i
-
-ite_then_8710.i:                                  ; preds = %ite_then_8693.i
-  br i1 %cmp_le_7006.not.not.i, label %ite_else_8810.i, label %ite_else_8729.i
-
-ite_else_8810.i:                                  ; preds = %ite_then_8710.i
-  %alu_8830.i = shl nuw i64 %ext2, 32
-  %alu_8839.i = or disjoint i64 %alu_8830.i, 769
-  %spec.select.i = select i1 %cmp_le_6945.not.not.i, i64 %alu_8830.i, i64 %alu_8839.i
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_8729.i:                                  ; preds = %ite_then_8710.i
-  %alu_8920.i = sub nsw i64 %ext3, %ext5
-  %alu_8921.i = and i64 %alu_8920.i, 4294967295
-  %cmp_le_8931.not.not.i = icmp ult i64 %alu_8921.i, %ext2
-  br i1 %cmp_le_8931.not.not.i, label %ite_else_8957.i, label %ite_else_9051.i
-
-ite_else_8957.i:                                  ; preds = %ite_else_8729.i
-  %alu_9010.i = shl nuw i64 %ext2, 32
-  br i1 %cmp_lt_13.not.not.i, label %probe_orb_stream_bounded_commit_step.exit, label %ite_else_9004.i
-
-ite_else_9004.i:                                  ; preds = %ite_else_8957.i
-  %alu_9033.i = or disjoint i64 %alu_9010.i, 769
-  %spec.select1703.i = select i1 %cmp_le_6945.not.not.i, i64 %alu_9010.i, i64 %alu_9033.i
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_9051.i:                                  ; preds = %ite_else_8729.i
-  br i1 %cmp_lt_13.not.not.i, label %ite_then_9097.i, label %ite_else_9098.i
-
-ite_then_9097.i:                                  ; preds = %ite_else_9051.i
-  %alu_9104.i = shl nuw i64 %ext2, 32
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_9098.i:                                  ; preds = %ite_else_9051.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_9111.i, label %ite_else_9112.i
-
-ite_then_9111.i:                                  ; preds = %ite_else_9098.i
-  %alu_9118.i = shl nuw i64 %ext2, 32
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_9112.i:                                  ; preds = %ite_else_9098.i
-  %alu_9125.i = shl nuw i64 %alu_8921.i, 32
-  %alu_9127.i = or disjoint i64 %alu_9125.i, 769
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_8711.i:                                  ; preds = %ite_then_8693.i
-  br i1 %cmp_le_7006.not.not.i, label %ite_else_9188.i, label %ite_else_9145.i
-
-ite_else_9188.i:                                  ; preds = %ite_else_8711.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_9201.i, label %ite_else_9202.i
-
-ite_then_9201.i:                                  ; preds = %ite_else_9188.i
-  %alu_9208.i = shl nuw i64 %ext2, 32
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_9202.i:                                  ; preds = %ite_else_9188.i
-  %alu_9215.i = shl nuw i64 %ext1, 32
-  %alu_9217.i = or disjoint i64 %alu_9215.i, 257
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_9145.i:                                  ; preds = %ite_else_8711.i
-  %alu_9336.i = sub nsw i64 %ext3, %ext5
-  %alu_9337.i = and i64 %alu_9336.i, 4294967295
-  %cmp_le_9347.not.not.i = icmp ult i64 %alu_9337.i, %ext1
-  br i1 %cmp_le_9347.not.not.i, label %ite_then_9372.i, label %ite_else_9355.i
-
-ite_then_9372.i:                                  ; preds = %ite_else_9145.i
-  br i1 %cmp_lt_13.not.not.i, label %ite_then_9381.i, label %ite_else_9382.i
-
-ite_then_9381.i:                                  ; preds = %ite_then_9372.i
-  %alu_9388.i = shl nuw i64 %ext2, 32
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_9382.i:                                  ; preds = %ite_then_9372.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_9395.i, label %ite_else_9396.i
-
-ite_then_9395.i:                                  ; preds = %ite_else_9382.i
-  %alu_9402.i = shl nuw i64 %ext2, 32
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_9396.i:                                  ; preds = %ite_else_9382.i
-  %alu_9409.i = shl nuw i64 %ext1, 32
-  %alu_9411.i = or disjoint i64 %alu_9409.i, 257
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_9355.i:                                  ; preds = %ite_else_9145.i
-  %cmp_lt_9459.not.i = icmp ugt i64 %alu_9337.i, %ext1
-  br i1 %cmp_lt_9459.not.i, label %ite_else_9467.i, label %ite_then_9466.i
-
-ite_then_9466.i:                                  ; preds = %ite_else_9355.i
-  br i1 %cmp_lt_13.not.not.i, label %ite_then_9475.i, label %ite_else_9476.i
-
-ite_then_9475.i:                                  ; preds = %ite_then_9466.i
-  %alu_9482.i = shl nuw i64 %ext2, 32
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_9476.i:                                  ; preds = %ite_then_9466.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_9489.i, label %ite_else_9490.i
-
-ite_then_9489.i:                                  ; preds = %ite_else_9476.i
-  %alu_9496.i = shl nuw i64 %ext2, 32
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_9490.i:                                  ; preds = %ite_else_9476.i
-  %alu_9503.i = shl nuw i64 %alu_9337.i, 32
-  %alu_9505.i = or disjoint i64 %alu_9503.i, 257
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_9467.i:                                  ; preds = %ite_else_9355.i
-  br i1 %cmp_lt_13.not.not.i, label %ite_then_9513.i, label %ite_else_9514.i
-
-ite_then_9513.i:                                  ; preds = %ite_else_9467.i
-  %alu_9520.i = shl nuw i64 %ext2, 32
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_9514.i:                                  ; preds = %ite_else_9467.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_9527.i, label %ite_else_9528.i
-
-ite_then_9527.i:                                  ; preds = %ite_else_9514.i
-  %alu_9534.i = shl nuw i64 %ext2, 32
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_9528.i:                                  ; preds = %ite_else_9514.i
-  %alu_9541.i = shl nuw i64 %alu_9337.i, 32
-  %alu_9543.i = or disjoint i64 %alu_9541.i, 769
-  br label %probe_orb_stream_bounded_commit_step.exit
-
-ite_else_8694.i:                                  ; preds = %ite_else_6962.i
-  %cmp_le_9552.not.not.i = icmp ugt i32 %a2, %a4
-  br i1 %cmp_le_9552.not.not.i, label %ite_then_9559.i, label %ite_else_9560.i
-
-ite_then_9559.i:                                  ; preds = %ite_else_8694.i
-  br i1 %cmp_le_7006.not.not.i, label %ite_else_9659.i, label %ite_else_9578.i
-
-ite_else_9659.i:                                  ; preds = %ite_then_9559.i
+ite_else_9623.i:                                  ; preds = %ite_else_9377.i
   %alu_9679.i = shl nuw i64 %ext2, 32
-  %alu_9688.i = or disjoint i64 %alu_9679.i, 769
-  %spec.select1704.i = select i1 %cmp_le_6945.not.not.i, i64 %alu_9679.i, i64 %alu_9688.i
+  br i1 %t13.not.not.i, label %probe_orb_stream_bounded_commit_step.exit, label %ite_else_9673.i
+
+ite_else_9673.i:                                  ; preds = %ite_else_9623.i
+  %alu_9703.i = or disjoint i64 %alu_9679.i, 769
+  %spec.select1712.i = select i1 %t7458.not.not.i, i64 %alu_9679.i, i64 %alu_9703.i
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_9578.i:                                  ; preds = %ite_then_9559.i
-  %alu_9769.i = sub nsw i64 %ext3, %ext5
-  %alu_9770.i = and i64 %alu_9769.i, 4294967295
-  %cmp_le_9780.not.not.i = icmp ult i64 %alu_9770.i, %ext2
-  br i1 %cmp_le_9780.not.not.i, label %ite_else_9806.i, label %ite_else_9900.i
+ite_else_9723.i:                                  ; preds = %ite_else_9377.i
+  br i1 %t13.not.not.i, label %ite_then_9772.i, label %ite_else_9773.i
 
-ite_else_9806.i:                                  ; preds = %ite_else_9578.i
-  %alu_9859.i = shl nuw i64 %ext2, 32
-  br i1 %cmp_lt_13.not.not.i, label %probe_orb_stream_bounded_commit_step.exit, label %ite_else_9853.i
-
-ite_else_9853.i:                                  ; preds = %ite_else_9806.i
-  %alu_9882.i = or disjoint i64 %alu_9859.i, 769
-  %spec.select1705.i = select i1 %cmp_le_6945.not.not.i, i64 %alu_9859.i, i64 %alu_9882.i
+ite_then_9772.i:                                  ; preds = %ite_else_9723.i
+  %alu_9779.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_9900.i:                                  ; preds = %ite_else_9578.i
-  br i1 %cmp_lt_13.not.not.i, label %ite_then_9946.i, label %ite_else_9947.i
+ite_else_9773.i:                                  ; preds = %ite_else_9723.i
+  br i1 %t7458.not.not.i, label %ite_then_9787.i, label %ite_else_9788.i
 
-ite_then_9946.i:                                  ; preds = %ite_else_9900.i
-  %alu_9953.i = shl nuw i64 %ext2, 32
+ite_then_9787.i:                                  ; preds = %ite_else_9773.i
+  %alu_9794.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_9947.i:                                  ; preds = %ite_else_9900.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_9960.i, label %ite_else_9961.i
-
-ite_then_9960.i:                                  ; preds = %ite_else_9947.i
-  %alu_9967.i = shl nuw i64 %ext2, 32
+ite_else_9788.i:                                  ; preds = %ite_else_9773.i
+  %alu_9801.i = shl nuw i64 %alu_9582.i, 32
+  %alu_9803.i = or disjoint i64 %alu_9801.i, 769
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_9961.i:                                  ; preds = %ite_else_9947.i
-  %alu_9974.i = shl nuw i64 %alu_9770.i, 32
-  %alu_9976.i = or disjoint i64 %alu_9974.i, 769
+ite_else_9357.i:                                  ; preds = %ite_then_9337.i
+  br i1 %t9367.not.not.i, label %ite_else_9871.i, label %ite_else_9823.i
+
+ite_else_9871.i:                                  ; preds = %ite_else_9357.i
+  br i1 %t7458.not.not.i, label %ite_then_9885.i, label %ite_else_9886.i
+
+ite_then_9885.i:                                  ; preds = %ite_else_9871.i
+  %alu_9892.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_9560.i:                                  ; preds = %ite_else_8694.i
-  br i1 %cmp_le_7006.not.not.i, label %ite_then_9993.i, label %ite_else_9994.i
-
-ite_then_9993.i:                                  ; preds = %ite_else_9560.i
-  %cmp_le_10002.not.i = icmp eq i32 %a4, 0
-  br i1 %cmp_le_10002.not.i, label %ite_else_10127.i, label %ite_else_10037.i
-
-ite_else_10037.i:                                 ; preds = %ite_then_9993.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_10050.i, label %ite_else_10051.i
-
-ite_then_10050.i:                                 ; preds = %ite_else_10037.i
-  %alu_10057.i = shl nuw i64 %ext2, 32
+ite_else_9886.i:                                  ; preds = %ite_else_9871.i
+  %alu_9899.i = shl nuw i64 %ext1, 32
+  %alu_9901.i = or disjoint i64 %alu_9899.i, 257
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_10051.i:                                 ; preds = %ite_else_10037.i
-  %alu_10064.i = shl nuw i64 %ext4, 32
-  %alu_10066.i = or disjoint i64 %alu_10064.i, 257
+ite_else_9823.i:                                  ; preds = %ite_else_9357.i
+  %alu_10028.i = sub nuw nsw i64 %ext3, %ext5
+  %t10039.not.not.i = icmp ult i64 %alu_10028.i, %ext1
+  br i1 %t10039.not.not.i, label %ite_then_10068.i, label %ite_else_10049.i
+
+ite_then_10068.i:                                 ; preds = %ite_else_9823.i
+  br i1 %t13.not.not.i, label %ite_then_10078.i, label %ite_else_10079.i
+
+ite_then_10078.i:                                 ; preds = %ite_then_10068.i
+  %alu_10085.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_10127.i:                                 ; preds = %ite_then_9993.i
-  %alu_10147.i = shl nuw i64 %ext2, 32
-  %spec.select1702.i = select i1 %cmp_le_6945.not.not.i, i64 %alu_10147.i, i64 257
+ite_else_10079.i:                                 ; preds = %ite_then_10068.i
+  br i1 %t7458.not.not.i, label %ite_then_10093.i, label %ite_else_10094.i
+
+ite_then_10093.i:                                 ; preds = %ite_else_10079.i
+  %alu_10100.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_9994.i:                                  ; preds = %ite_else_9560.i
-  %alu_10185.i = sub nsw i64 %ext3, %ext5
-  %alu_10186.i = and i64 %alu_10185.i, 4294967295
-  %cmp_le_10196.not.not.i = icmp ult i64 %alu_10186.i, %ext4
-  br i1 %cmp_le_10196.not.not.i, label %ite_then_10221.i, label %ite_else_10204.i
-
-ite_then_10221.i:                                 ; preds = %ite_else_9994.i
-  br i1 %cmp_lt_13.not.not.i, label %ite_then_10230.i, label %ite_else_10231.i
-
-ite_then_10230.i:                                 ; preds = %ite_then_10221.i
-  %alu_10237.i = shl nuw i64 %ext2, 32
+ite_else_10094.i:                                 ; preds = %ite_else_10079.i
+  %alu_10107.i = shl nuw i64 %ext1, 32
+  %alu_10109.i = or disjoint i64 %alu_10107.i, 257
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_10231.i:                                 ; preds = %ite_then_10221.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_10244.i, label %ite_else_10245.i
+ite_else_10049.i:                                 ; preds = %ite_else_9823.i
+  %t10159.not.i = icmp ugt i64 %alu_10028.i, %ext1
+  br i1 %t10159.not.i, label %ite_else_10169.i, label %ite_then_10168.i
 
-ite_then_10244.i:                                 ; preds = %ite_else_10231.i
-  %alu_10251.i = shl nuw i64 %ext2, 32
+ite_then_10168.i:                                 ; preds = %ite_else_10049.i
+  br i1 %t13.not.not.i, label %ite_then_10178.i, label %ite_else_10179.i
+
+ite_then_10178.i:                                 ; preds = %ite_then_10168.i
+  %alu_10185.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_10245.i:                                 ; preds = %ite_else_10231.i
-  %alu_10258.i = shl nuw i64 %ext4, 32
-  %alu_10260.i = or disjoint i64 %alu_10258.i, 257
+ite_else_10179.i:                                 ; preds = %ite_then_10168.i
+  br i1 %t7458.not.not.i, label %ite_then_10193.i, label %ite_else_10194.i
+
+ite_then_10193.i:                                 ; preds = %ite_else_10179.i
+  %alu_10200.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_10204.i:                                 ; preds = %ite_else_9994.i
-  %cmp_lt_10308.not.i = icmp ugt i64 %alu_10186.i, %ext4
-  br i1 %cmp_lt_10308.not.i, label %ite_else_10316.i, label %ite_then_10315.i
-
-ite_then_10315.i:                                 ; preds = %ite_else_10204.i
-  br i1 %cmp_lt_13.not.not.i, label %ite_then_10324.i, label %ite_else_10325.i
-
-ite_then_10324.i:                                 ; preds = %ite_then_10315.i
-  %alu_10331.i = shl nuw i64 %ext2, 32
+ite_else_10194.i:                                 ; preds = %ite_else_10179.i
+  %alu_10207.i = shl nuw i64 %alu_10028.i, 32
+  %alu_10209.i = or disjoint i64 %alu_10207.i, 257
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_10325.i:                                 ; preds = %ite_then_10315.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_10338.i, label %ite_else_10339.i
+ite_else_10169.i:                                 ; preds = %ite_else_10049.i
+  br i1 %t13.not.not.i, label %ite_then_10218.i, label %ite_else_10219.i
 
-ite_then_10338.i:                                 ; preds = %ite_else_10325.i
-  %alu_10345.i = shl nuw i64 %ext2, 32
+ite_then_10218.i:                                 ; preds = %ite_else_10169.i
+  %alu_10225.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_10339.i:                                 ; preds = %ite_else_10325.i
-  %alu_10352.i = shl nuw i64 %alu_10186.i, 32
-  %alu_10354.i = or disjoint i64 %alu_10352.i, 257
+ite_else_10219.i:                                 ; preds = %ite_else_10169.i
+  br i1 %t7458.not.not.i, label %ite_then_10233.i, label %ite_else_10234.i
+
+ite_then_10233.i:                                 ; preds = %ite_else_10219.i
+  %alu_10240.i = shl nuw i64 %ext2, 32
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_10316.i:                                 ; preds = %ite_else_10204.i
-  br i1 %cmp_lt_13.not.not.i, label %ite_then_10362.i, label %ite_else_10363.i
-
-ite_then_10362.i:                                 ; preds = %ite_else_10316.i
-  %alu_10369.i = shl nuw i64 %ext2, 32
+ite_else_10234.i:                                 ; preds = %ite_else_10219.i
+  %alu_10247.i = shl nuw i64 %alu_10028.i, 32
+  %alu_10249.i = or disjoint i64 %alu_10247.i, 769
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_10363.i:                                 ; preds = %ite_else_10316.i
-  br i1 %cmp_le_6945.not.not.i, label %ite_then_10376.i, label %ite_else_10377.i
+ite_else_9338.i:                                  ; preds = %ite_else_7478.i
+  %t10258.not.not.i = icmp ugt i32 %a2, %a4
+  br i1 %t10258.not.not.i, label %ite_then_10267.i, label %ite_else_10268.i
 
-ite_then_10376.i:                                 ; preds = %ite_else_10363.i
-  %alu_10383.i = shl nuw i64 %ext2, 32
+ite_then_10267.i:                                 ; preds = %ite_else_9338.i
+  br i1 %t9367.not.not.i, label %ite_else_10376.i, label %ite_else_10288.i
+
+ite_else_10376.i:                                 ; preds = %ite_then_10267.i
+  %alu_10397.i = shl nuw i64 %ext2, 32
+  %alu_10406.i = or disjoint i64 %alu_10397.i, 769
+  %spec.select1713.i = select i1 %t7458.not.not.i, i64 %alu_10397.i, i64 %alu_10406.i
   br label %probe_orb_stream_bounded_commit_step.exit
 
-ite_else_10377.i:                                 ; preds = %ite_else_10363.i
-  %alu_10390.i = shl nuw i64 %alu_10186.i, 32
-  %alu_10392.i = or disjoint i64 %alu_10390.i, 769
+ite_else_10288.i:                                 ; preds = %ite_then_10267.i
+  %alu_10493.i = sub nuw nsw i64 %ext3, %ext5
+  %t10504.not.not.i = icmp ult i64 %alu_10493.i, %ext2
+  br i1 %t10504.not.not.i, label %ite_else_10534.i, label %ite_else_10634.i
+
+ite_else_10534.i:                                 ; preds = %ite_else_10288.i
+  %alu_10590.i = shl nuw i64 %ext2, 32
+  br i1 %t13.not.not.i, label %probe_orb_stream_bounded_commit_step.exit, label %ite_else_10584.i
+
+ite_else_10584.i:                                 ; preds = %ite_else_10534.i
+  %alu_10614.i = or disjoint i64 %alu_10590.i, 769
+  %spec.select1714.i = select i1 %t7458.not.not.i, i64 %alu_10590.i, i64 %alu_10614.i
   br label %probe_orb_stream_bounded_commit_step.exit
 
-probe_orb_stream_bounded_commit_step.exit:        ; preds = %ite_then_28.i, %ite_then_3491.i, %ite_then_6978.i, %ite_then_7844.i, %ite_then_8335.i, %ite_else_8336.i, %ite_else_8412.i, %ite_then_8515.i, %ite_then_8529.i, %ite_else_8530.i, %ite_then_8609.i, %ite_then_8623.i, %ite_else_8624.i, %ite_then_8647.i, %ite_then_8661.i, %ite_else_8662.i, %ite_else_8810.i, %ite_else_8957.i, %ite_else_9004.i, %ite_then_9097.i, %ite_then_9111.i, %ite_else_9112.i, %ite_then_9201.i, %ite_else_9202.i, %ite_then_9381.i, %ite_then_9395.i, %ite_else_9396.i, %ite_then_9475.i, %ite_then_9489.i, %ite_else_9490.i, %ite_then_9513.i, %ite_then_9527.i, %ite_else_9528.i, %ite_else_9659.i, %ite_else_9806.i, %ite_else_9853.i, %ite_then_9946.i, %ite_then_9960.i, %ite_else_9961.i, %ite_then_10050.i, %ite_else_10051.i, %ite_else_10127.i, %ite_then_10230.i, %ite_then_10244.i, %ite_else_10245.i, %ite_then_10324.i, %ite_then_10338.i, %ite_else_10339.i, %ite_then_10362.i, %ite_then_10376.i, %ite_else_10377.i
-  %common.ret.op.i = phi i64 [ %alu_8342.i, %ite_then_8335.i ], [ %alu_8351.i, %ite_else_8336.i ], [ %alu_8522.i, %ite_then_8515.i ], [ %alu_8536.i, %ite_then_8529.i ], [ %alu_8545.i, %ite_else_8530.i ], [ %alu_8616.i, %ite_then_8609.i ], [ %alu_8630.i, %ite_then_8623.i ], [ %alu_8639.i, %ite_else_8624.i ], [ %alu_8654.i, %ite_then_8647.i ], [ %alu_8668.i, %ite_then_8661.i ], [ %alu_8677.i, %ite_else_8662.i ], [ %alu_9104.i, %ite_then_9097.i ], [ %alu_9118.i, %ite_then_9111.i ], [ %alu_9127.i, %ite_else_9112.i ], [ %alu_9208.i, %ite_then_9201.i ], [ %alu_9217.i, %ite_else_9202.i ], [ %alu_9388.i, %ite_then_9381.i ], [ %alu_9402.i, %ite_then_9395.i ], [ %alu_9411.i, %ite_else_9396.i ], [ %alu_9482.i, %ite_then_9475.i ], [ %alu_9496.i, %ite_then_9489.i ], [ %alu_9505.i, %ite_else_9490.i ], [ %alu_9520.i, %ite_then_9513.i ], [ %alu_9534.i, %ite_then_9527.i ], [ %alu_9543.i, %ite_else_9528.i ], [ %alu_9953.i, %ite_then_9946.i ], [ %alu_9967.i, %ite_then_9960.i ], [ %alu_9976.i, %ite_else_9961.i ], [ %alu_10057.i, %ite_then_10050.i ], [ %alu_10066.i, %ite_else_10051.i ], [ %alu_10237.i, %ite_then_10230.i ], [ %alu_10251.i, %ite_then_10244.i ], [ %alu_10260.i, %ite_else_10245.i ], [ %alu_10331.i, %ite_then_10324.i ], [ %alu_10345.i, %ite_then_10338.i ], [ %alu_10354.i, %ite_else_10339.i ], [ %alu_10369.i, %ite_then_10362.i ], [ %alu_10383.i, %ite_then_10376.i ], [ %alu_10392.i, %ite_else_10377.i ], [ %spec.select1699.i, %ite_else_8412.i ], [ %spec.select1702.i, %ite_else_10127.i ], [ %spec.select.i, %ite_else_8810.i ], [ %alu_9010.i, %ite_else_8957.i ], [ %spec.select1703.i, %ite_else_9004.i ], [ %spec.select1704.i, %ite_else_9659.i ], [ %alu_9859.i, %ite_else_9806.i ], [ %spec.select1705.i, %ite_else_9853.i ], [ %alu_7964.i, %ite_then_7844.i ], [ %alu_7115.i, %ite_then_6978.i ], [ %alu_576.i, %ite_then_28.i ], [ %alu_3661.i, %ite_then_3491.i ]
+ite_else_10634.i:                                 ; preds = %ite_else_10288.i
+  br i1 %t13.not.not.i, label %ite_then_10683.i, label %ite_else_10684.i
+
+ite_then_10683.i:                                 ; preds = %ite_else_10634.i
+  %alu_10690.i = shl nuw i64 %ext2, 32
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+ite_else_10684.i:                                 ; preds = %ite_else_10634.i
+  br i1 %t7458.not.not.i, label %ite_then_10698.i, label %ite_else_10699.i
+
+ite_then_10698.i:                                 ; preds = %ite_else_10684.i
+  %alu_10705.i = shl nuw i64 %ext2, 32
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+ite_else_10699.i:                                 ; preds = %ite_else_10684.i
+  %alu_10712.i = shl nuw i64 %alu_10493.i, 32
+  %alu_10714.i = or disjoint i64 %alu_10712.i, 769
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+ite_else_10268.i:                                 ; preds = %ite_else_9338.i
+  br i1 %t9367.not.not.i, label %ite_then_10733.i, label %ite_else_10734.i
+
+ite_then_10733.i:                                 ; preds = %ite_else_10268.i
+  %t10742.not.i = icmp eq i32 %a4, 0
+  br i1 %t10742.not.i, label %ite_else_10878.i, label %ite_else_10782.i
+
+ite_else_10782.i:                                 ; preds = %ite_then_10733.i
+  br i1 %t7458.not.not.i, label %ite_then_10796.i, label %ite_else_10797.i
+
+ite_then_10796.i:                                 ; preds = %ite_else_10782.i
+  %alu_10803.i = shl nuw i64 %ext2, 32
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+ite_else_10797.i:                                 ; preds = %ite_else_10782.i
+  %alu_10810.i = shl nuw i64 %ext4, 32
+  %alu_10812.i = or disjoint i64 %alu_10810.i, 257
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+ite_else_10878.i:                                 ; preds = %ite_then_10733.i
+  %alu_10899.i = shl nuw i64 %ext2, 32
+  %spec.select1704.i = select i1 %t7458.not.not.i, i64 %alu_10899.i, i64 257
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+ite_else_10734.i:                                 ; preds = %ite_else_10268.i
+  %alu_10939.i = sub nuw nsw i64 %ext3, %ext5
+  %t10950.not.not.i = icmp ult i64 %alu_10939.i, %ext4
+  br i1 %t10950.not.not.i, label %ite_else_10990.i, label %ite_else_10960.i
+
+ite_else_10990.i:                                 ; preds = %ite_else_10734.i
+  br i1 %t7458.not.not.i, label %ite_then_11004.i, label %ite_else_11005.i
+
+ite_then_11004.i:                                 ; preds = %ite_else_10990.i
+  %alu_11011.i = shl nuw i64 %ext2, 32
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+ite_else_11005.i:                                 ; preds = %ite_else_10990.i
+  %alu_11018.i = shl nuw i64 %ext4, 32
+  %alu_11020.i = or disjoint i64 %alu_11018.i, 257
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+ite_else_10960.i:                                 ; preds = %ite_else_10734.i
+  %t11070.not.i = icmp ugt i64 %alu_10939.i, %ext4
+  br i1 %t11070.not.i, label %ite_else_11080.i, label %ite_then_11079.i
+
+ite_then_11079.i:                                 ; preds = %ite_else_10960.i
+  br i1 %t13.not.not.i, label %ite_then_11089.i, label %ite_else_11090.i
+
+ite_then_11089.i:                                 ; preds = %ite_then_11079.i
+  %alu_11096.i = shl nuw i64 %ext2, 32
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+ite_else_11090.i:                                 ; preds = %ite_then_11079.i
+  br i1 %t7458.not.not.i, label %ite_then_11104.i, label %ite_else_11105.i
+
+ite_then_11104.i:                                 ; preds = %ite_else_11090.i
+  %alu_11111.i = shl nuw i64 %ext2, 32
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+ite_else_11105.i:                                 ; preds = %ite_else_11090.i
+  %alu_11118.i = shl nuw i64 %alu_10939.i, 32
+  %alu_11120.i = or disjoint i64 %alu_11118.i, 257
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+ite_else_11080.i:                                 ; preds = %ite_else_10960.i
+  br i1 %t13.not.not.i, label %ite_then_11129.i, label %ite_else_11130.i
+
+ite_then_11129.i:                                 ; preds = %ite_else_11080.i
+  %alu_11136.i = shl nuw i64 %ext2, 32
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+ite_else_11130.i:                                 ; preds = %ite_else_11080.i
+  br i1 %t7458.not.not.i, label %ite_then_11144.i, label %ite_else_11145.i
+
+ite_then_11144.i:                                 ; preds = %ite_else_11130.i
+  %alu_11151.i = shl nuw i64 %ext2, 32
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+ite_else_11145.i:                                 ; preds = %ite_else_11130.i
+  %alu_11158.i = shl nuw i64 %alu_10939.i, 32
+  %alu_11160.i = or disjoint i64 %alu_11158.i, 769
+  br label %probe_orb_stream_bounded_commit_step.exit
+
+probe_orb_stream_bounded_commit_step.exit:        ; preds = %ite_then_31.i, %ite_then_3750.i, %ite_then_7496.i, %ite_then_8426.i, %ite_then_8955.i, %ite_else_8956.i, %ite_else_9037.i, %ite_then_9163.i, %ite_else_9164.i, %ite_then_9248.i, %ite_else_9465.i, %ite_else_9623.i, %ite_else_9673.i, %ite_then_9772.i, %ite_then_9787.i, %ite_else_9788.i, %ite_then_9885.i, %ite_else_9886.i, %ite_then_10078.i, %ite_then_10093.i, %ite_else_10094.i, %ite_then_10178.i, %ite_then_10193.i, %ite_else_10194.i, %ite_then_10218.i, %ite_then_10233.i, %ite_else_10234.i, %ite_else_10376.i, %ite_else_10534.i, %ite_else_10584.i, %ite_then_10683.i, %ite_then_10698.i, %ite_else_10699.i, %ite_then_10796.i, %ite_else_10797.i, %ite_else_10878.i, %ite_then_11004.i, %ite_else_11005.i, %ite_then_11089.i, %ite_then_11104.i, %ite_else_11105.i, %ite_then_11129.i, %ite_then_11144.i, %ite_else_11145.i
+  %common.ret.op.i = phi i64 [ %alu_202.i, %ite_then_31.i ], [ %alu_9170.i, %ite_then_9163.i ], [ %alu_11160.i, %ite_else_11145.i ], [ %spec.select1704.i, %ite_else_10878.i ], [ %alu_9794.i, %ite_then_9787.i ], [ %alu_11151.i, %ite_then_11144.i ], [ %alu_9901.i, %ite_else_9886.i ], [ %alu_10109.i, %ite_else_10094.i ], [ %alu_11136.i, %ite_then_11129.i ], [ %alu_11120.i, %ite_else_11105.i ], [ %alu_11111.i, %ite_then_11104.i ], [ %alu_11096.i, %ite_then_11089.i ], [ %alu_9779.i, %ite_then_9772.i ], [ %alu_3921.i, %ite_then_3750.i ], [ %alu_10803.i, %ite_then_10796.i ], [ %spec.select.i, %ite_else_9465.i ], [ %alu_10249.i, %ite_else_10234.i ], [ %alu_10705.i, %ite_then_10698.i ], [ %alu_8962.i, %ite_then_8955.i ], [ %alu_8971.i, %ite_else_8956.i ], [ %alu_10209.i, %ite_else_10194.i ], [ %alu_9179.i, %ite_else_9164.i ], [ %alu_8556.i, %ite_then_8426.i ], [ %alu_11020.i, %ite_else_11005.i ], [ %alu_10714.i, %ite_else_10699.i ], [ %alu_10225.i, %ite_then_10218.i ], [ %alu_11011.i, %ite_then_11004.i ], [ %alu_10590.i, %ite_else_10534.i ], [ %alu_10690.i, %ite_then_10683.i ], [ %alu_7645.i, %ite_then_7496.i ], [ %spec.select1712.i, %ite_else_9673.i ], [ %spec.select1714.i, %ite_else_10584.i ], [ %alu_10185.i, %ite_then_10178.i ], [ %alu_9803.i, %ite_else_9788.i ], [ %spec.select1700.i, %ite_else_9037.i ], [ %alu_10240.i, %ite_then_10233.i ], [ %alu_9679.i, %ite_else_9623.i ], [ %alu_10200.i, %ite_then_10193.i ], [ %alu_10085.i, %ite_then_10078.i ], [ %alu_10100.i, %ite_then_10093.i ], [ %alu_9892.i, %ite_then_9885.i ], [ %alu_10812.i, %ite_else_10797.i ], [ %alu_9255.i, %ite_then_9248.i ], [ %spec.select1713.i, %ite_else_10376.i ]
   ret i64 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_slice_bounds(i64 %a0, i64 %a1, i64 %a2) local_unnamed_addr #0 {
 entry:
-  %cmp_le_3.not.not.i = icmp ule i64 %a0, %a2
-  %alu_11.i = sub i64 %a2, %a0
-  %cmp_le_15.not.not.i = icmp uge i64 %alu_11.i, %a1
-  %narrow.i = and i1 %cmp_le_3.not.not.i, %cmp_le_15.not.not.i
+  %t3.not.not.i = icmp ule i64 %a0, %a2
+  %alu_13.i = sub i64 %a2, %a0
+  %t17.not.not.i = icmp ule i64 %a1, %alu_13.i
+  %narrow.i = and i1 %t3.not.not.i, %t17.not.not.i
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -3483,14 +3279,15 @@ entry:
 define dso_local zeroext i8 @leansys_verify_wal_frame(i32 %a0, i32 %a1, i64 %a2, i64 %a3, i64 %a4) local_unnamed_addr #0 {
 entry:
   %ext1 = zext i32 %a1 to i64
-  %cmp_eq_5.not.i = icmp eq i32 %a0, 1280530771
-  %cmp_eq_36.not.i = icmp eq i64 %ext1, %a2
-  %cmp_eq_45.not.i = icmp eq i64 %a3, %a4
-  %narrow.i = and i1 %cmp_eq_36.not.i, %cmp_eq_45.not.i
-  %0 = add nsw i64 %ext1, -1
-  %1 = icmp ult i64 %0, 16777216
-  %narrow4.i = and i1 %1, %narrow.i
-  %narrow5.i = select i1 %cmp_eq_5.not.i, i1 %narrow4.i, i1 false
+  %t5.not.i = icmp eq i32 %a0, 1280530771
+  %t18.not.not.i = icmp ne i32 %a1, 0
+  %t29.i = icmp ult i32 %a1, 16777217
+  %t42.not.i = icmp eq i64 %a2, %ext1
+  %t53.not.i = icmp eq i64 %a3, %a4
+  %narrow.i = and i1 %t42.not.i, %t53.not.i
+  %narrow3.i = and i1 %t29.i, %narrow.i
+  %0 = and i1 %t5.not.i, %t18.not.not.i
+  %narrow5.i = select i1 %0, i1 %narrow3.i, i1 false
   %res = zext i1 %narrow5.i to i8
   ret i8 %res
 }
@@ -3498,11 +3295,11 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_cas_digest(i64 %a0, i64 %a1, i8 zeroext %a2) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_2.not.i = icmp ne i64 %a0, 0
-  %cmp_eq_11.not.i = icmp eq i64 %a0, %a1
-  %cmp_eq_22.not.i = icmp eq i8 %a2, 0
-  %narrow.i = and i1 %cmp_eq_11.not.i, %cmp_eq_22.not.i
-  %narrow2.i = and i1 %cmp_eq_2.not.i, %narrow.i
+  %t2.not.i = icmp ne i64 %a0, 0
+  %t13.not.i = icmp eq i64 %a0, %a1
+  %t26.not.i = icmp eq i8 %a2, 0
+  %narrow.i = and i1 %t13.not.i, %t26.not.i
+  %narrow2.i = and i1 %t2.not.i, %narrow.i
   %res = zext i1 %narrow2.i to i8
   ret i8 %res
 }
@@ -3510,13 +3307,13 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_check_http_bounds(i32 %a0, i64 %a1, i64 %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_le_5.i = icmp ult i32 %a0, 33
-  %cmp_le_13.i = icmp ult i64 %a1, 4194305
-  %cmp_eq_22.not.i = icmp eq i64 %a2, %a1
-  %cmp_eq_33.not.i = icmp eq i8 %a3, 1
-  %narrow.i = and i1 %cmp_eq_22.not.i, %cmp_eq_33.not.i
-  %narrow2.i = and i1 %cmp_le_13.i, %narrow.i
-  %narrow3.i = and i1 %cmp_le_5.i, %narrow2.i
+  %t5.i = icmp ult i32 %a0, 33
+  %t15.i = icmp ult i64 %a1, 4194305
+  %t26.not.i = icmp eq i64 %a2, %a1
+  %t39.not.i = icmp eq i8 %a3, 1
+  %narrow.i = and i1 %t26.not.i, %t39.not.i
+  %narrow2.i = and i1 %t15.i, %narrow.i
+  %narrow3.i = and i1 %t5.i, %narrow2.i
   %res = zext i1 %narrow3.i to i8
   ret i8 %res
 }
@@ -3524,36 +3321,36 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_jsonl_tape(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i32 %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_le_3.not.not.i = icmp ule i64 %a0, %a4
-  %alu_11.i = sub i64 %a4, %a0
-  %cmp_le_15.not.not.i = icmp uge i64 %alu_11.i, %a1
-  %cmp_le_24.not.not.i = icmp ule i64 %a2, %a4
-  %alu_32.i = sub i64 %a4, %a2
-  %cmp_le_36.not.not.i = icmp uge i64 %alu_32.i, %a3
-  %alu_44.i = add i64 %a1, %a0
-  %cmp_le_48.not.not.i = icmp ule i64 %alu_44.i, %a2
-  %cmp_le_59.i = icmp ult i32 %a5, 65
-  %narrow.i = and i1 %cmp_le_48.not.not.i, %cmp_le_59.i
-  %narrow9.i = and i1 %cmp_le_36.not.not.i, %narrow.i
-  %narrow10.i = and i1 %cmp_le_24.not.not.i, %narrow9.i
-  %narrow11.i = and i1 %cmp_le_15.not.not.i, %narrow10.i
-  %narrow12.i = and i1 %cmp_le_3.not.not.i, %narrow11.i
-  %res = zext i1 %narrow12.i to i8
+  %t3.not.not.i = icmp ule i64 %a0, %a4
+  %alu_13.i = sub i64 %a4, %a0
+  %t17.not.not.i = icmp ule i64 %a1, %alu_13.i
+  %t28.not.not.i = icmp ule i64 %a2, %a4
+  %alu_38.i = sub i64 %a4, %a2
+  %t42.not.not.i = icmp ule i64 %a3, %alu_38.i
+  %alu_52.i = add i64 %a1, %a0
+  %t56.not.not.i = icmp ule i64 %alu_52.i, %a2
+  %t69.i = icmp ult i32 %a5, 65
+  %0 = and i1 %t56.not.not.i, %t42.not.not.i
+  %1 = and i1 %t28.not.not.i, %0
+  %2 = and i1 %t17.not.not.i, %1
+  %3 = and i1 %t3.not.not.i, %2
+  %narrow.i = select i1 %3, i1 %t69.i, i1 false
+  %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_ring_cursor(i64 %a0, i64 %a1, i64 %a2, i64 %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_lt_2.not.not.i = icmp ne i64 %a2, 0
-  %cmp_le_11.not.not.i = icmp ule i64 %a1, %a0
-  %alu_19.i = sub i64 %a0, %a1
-  %cmp_le_23.not.not.i = icmp ule i64 %alu_19.i, %a2
-  %alu_31.i = sub i64 %a2, %alu_19.i
-  %cmp_le_35.not.not.i = icmp uge i64 %alu_31.i, %a3
-  %narrow.i = and i1 %cmp_le_23.not.not.i, %cmp_le_35.not.not.i
-  %narrow6.i = and i1 %cmp_le_11.not.not.i, %narrow.i
-  %narrow7.i = and i1 %cmp_lt_2.not.not.i, %narrow6.i
+  %t2.not.not.i = icmp ne i64 %a2, 0
+  %t13.not.not.i = icmp ule i64 %a1, %a0
+  %alu_23.i = sub i64 %a0, %a1
+  %t27.not.not.i = icmp ule i64 %alu_23.i, %a2
+  %alu_37.i = sub i64 %a2, %alu_23.i
+  %t41.not.not.i = icmp ule i64 %a3, %alu_37.i
+  %narrow.i = and i1 %t27.not.not.i, %t41.not.not.i
+  %narrow6.i = and i1 %t13.not.not.i, %narrow.i
+  %narrow7.i = and i1 %t2.not.not.i, %narrow6.i
   %res = zext i1 %narrow7.i to i8
   ret i8 %res
 }
@@ -3561,15 +3358,15 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_sst_block(i32 %a0, i32 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i32 %a0, 1280529236
-  %cmp_le_14.not.not.i = icmp ule i64 %a2, %a3
-  %cmp_le_23.not.not.i = icmp ule i64 %a3, %a4
-  %cmp_eq_34.not.i = icmp eq i32 %a1, 0
-  %cmp_eq_42.not.i = icmp ne i64 %a5, 0
-  %narrow.i = or i1 %cmp_eq_34.not.i, %cmp_eq_42.not.i
-  %narrow2.i = and i1 %cmp_le_23.not.not.i, %narrow.i
-  %narrow3.i = and i1 %cmp_le_14.not.not.i, %narrow2.i
-  %narrow4.i = and i1 %cmp_eq_5.not.i, %narrow3.i
+  %t5.not.i = icmp eq i32 %a0, 1280529236
+  %t16.not.not.i = icmp ule i64 %a2, %a3
+  %t27.not.not.i = icmp ule i64 %a3, %a4
+  %t40.not.i = icmp eq i32 %a1, 0
+  %t50.not.i = icmp ne i64 %a5, 0
+  %narrow.i = or i1 %t40.not.i, %t50.not.i
+  %narrow2.i = and i1 %t27.not.not.i, %narrow.i
+  %narrow3.i = and i1 %t16.not.not.i, %narrow2.i
+  %narrow4.i = and i1 %t5.not.i, %narrow3.i
   %res = zext i1 %narrow4.i to i8
   ret i8 %res
 }
@@ -3577,25 +3374,25 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_poll_interest(i32 %a0, i32 %a1, i32 %a2, i32 %a3, i32 %a4, i32 %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_le_9.not.not.i = icmp ule i32 %a0, %a1
-  %cmp_le_18.i = icmp ult i32 %a1, 1025
-  %cmp_lt_33.not.i = icmp ult i32 %a2, %a3
-  %cmp_le_48.not.not.i = icmp ule i32 %a4, %a5
-  %narrow.i = and i1 %cmp_lt_33.not.i, %cmp_le_48.not.not.i
-  %narrow2.i = and i1 %cmp_le_18.i, %narrow.i
-  %narrow3.i = and i1 %cmp_le_9.not.not.i, %narrow2.i
-  %res = zext i1 %narrow3.i to i8
+  %t9.not.not.i = icmp ule i32 %a0, %a1
+  %t20.i = icmp ult i32 %a1, 1025
+  %t37.not.i = icmp ult i32 %a2, %a3
+  %t54.not.not.i = icmp ule i32 %a4, %a5
+  %0 = and i1 %t9.not.not.i, %t20.i
+  %1 = select i1 %0, i1 %t37.not.i, i1 false
+  %narrow.i = select i1 %1, i1 %t54.not.not.i, i1 false
+  %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_rlimit_budget(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_le_3.not.not.i = icmp ule i64 %a0, %a1
-  %cmp_le_12.not.not.i = icmp ule i64 %a2, %a3
-  %cmp_le_21.not.not.i = icmp ule i64 %a4, %a5
-  %narrow.i = and i1 %cmp_le_12.not.not.i, %cmp_le_21.not.not.i
-  %narrow1.i = and i1 %cmp_le_3.not.not.i, %narrow.i
+  %t3.not.not.i = icmp ule i64 %a0, %a1
+  %t14.not.not.i = icmp ule i64 %a2, %a3
+  %t25.not.not.i = icmp ule i64 %a4, %a5
+  %narrow.i = and i1 %t14.not.not.i, %t25.not.not.i
+  %narrow1.i = and i1 %t3.not.not.i, %narrow.i
   %res = zext i1 %narrow1.i to i8
   ret i8 %res
 }
@@ -3617,15 +3414,15 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_composite_key_order(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_lt_3.not.i = icmp ult i64 %a0, %a3
-  %cmp_eq_12.not.i = icmp eq i64 %a0, %a3
-  %cmp_lt_21.not.i = icmp ult i64 %a1, %a4
-  %cmp_eq_30.not.i = icmp eq i64 %a1, %a4
-  %cmp_le_39.not.not.i = icmp ule i64 %a2, %a5
-  %narrow.i = and i1 %cmp_eq_30.not.i, %cmp_le_39.not.not.i
-  %narrow5.i = or i1 %cmp_lt_21.not.i, %narrow.i
-  %narrow6.i = and i1 %cmp_eq_12.not.i, %narrow5.i
-  %narrow7.i = or i1 %cmp_lt_3.not.i, %narrow6.i
+  %t3.not.i = icmp ult i64 %a0, %a3
+  %t14.not.i = icmp eq i64 %a0, %a3
+  %t25.not.i = icmp ult i64 %a1, %a4
+  %t36.not.i = icmp eq i64 %a1, %a4
+  %t47.not.not.i = icmp ule i64 %a2, %a5
+  %narrow.i = and i1 %t36.not.i, %t47.not.not.i
+  %narrow5.i = or i1 %t25.not.i, %narrow.i
+  %narrow6.i = and i1 %t14.not.i, %narrow5.i
+  %narrow7.i = or i1 %t3.not.i, %narrow6.i
   %res = zext i1 %narrow7.i to i8
   ret i8 %res
 }
@@ -3633,14 +3430,14 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_token_auth(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i64 %a4, i64 %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_7.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_18.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_29.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a3, 1
-  %cmp_lt_47.not.i = icmp ult i64 %a4, %a5
-  %narrow.i = and i1 %cmp_eq_38.not.i, %cmp_lt_47.not.i
-  %0 = and i1 %cmp_eq_18.not.i, %cmp_eq_29.not.i
-  %1 = or i1 %cmp_eq_7.not.i, %0
+  %t7.not.i = icmp eq i8 %a0, 1
+  %t20.not.i = icmp eq i8 %a1, 1
+  %t33.not.i = icmp eq i8 %a2, 1
+  %t44.not.i = icmp eq i8 %a3, 1
+  %t55.not.i = icmp ult i64 %a4, %a5
+  %narrow.i = and i1 %t44.not.i, %t55.not.i
+  %0 = and i1 %t20.not.i, %t33.not.i
+  %1 = or i1 %t7.not.i, %0
   %narrow2.i = and i1 %1, %narrow.i
   %res = zext i1 %narrow2.i to i8
   ret i8 %res
@@ -3649,14 +3446,14 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_log_window(i64 %a0, i64 %a1, i64 %a2, i64 %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_le_3.not.not.i = icmp ule i64 %a0, %a1
-  %cmp_le_12.not.not.i = icmp ule i64 %a1, %a2
-  %alu_20.i = sub i64 %a1, %a0
-  %cmp_le_24.not.not.i = icmp ule i64 %alu_20.i, %a3
-  %cmp_le_32.i = icmp ult i64 %a3, 262145
-  %narrow.i = and i1 %cmp_le_24.not.not.i, %cmp_le_32.i
-  %narrow5.i = and i1 %cmp_le_12.not.not.i, %narrow.i
-  %narrow6.i = and i1 %cmp_le_3.not.not.i, %narrow5.i
+  %t3.not.not.i = icmp ule i64 %a0, %a1
+  %t14.not.not.i = icmp ule i64 %a1, %a2
+  %alu_24.i = sub i64 %a1, %a0
+  %t28.not.not.i = icmp ule i64 %alu_24.i, %a3
+  %t38.i = icmp ult i64 %a3, 262145
+  %narrow.i = and i1 %t28.not.not.i, %t38.i
+  %narrow5.i = and i1 %t14.not.not.i, %narrow.i
+  %narrow6.i = and i1 %t3.not.not.i, %narrow5.i
   %res = zext i1 %narrow6.i to i8
   ret i8 %res
 }
@@ -3664,27 +3461,27 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_jsonrpc_frame(i8 zeroext %a0, i8 zeroext %a1, i32 %a2, i64 %a3) local_unnamed_addr #0 {
 entry:
-  %ext2 = zext i32 %a2 to i64
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_le_16.not.i = icmp ult i8 %a1, 2
-  %cmp_le_44.i = icmp ult i64 %a3, 4194305
-  %0 = add nsw i64 %ext2, -1
-  %1 = icmp ult i64 %0, 128
-  %narrow2.i = and i1 %cmp_le_44.i, %1
-  %2 = and i1 %cmp_eq_5.not.i, %cmp_le_16.not.i
-  %narrow3.i = select i1 %2, i1 %narrow2.i, i1 false
-  %res = zext i1 %narrow3.i to i8
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.i = icmp ult i8 %a1, 2
+  %t31.not.not.i = icmp ne i32 %a2, 0
+  %t42.i = icmp ult i32 %a2, 129
+  %t52.i = icmp ult i64 %a3, 4194305
+  %narrow.i = and i1 %t42.i, %t52.i
+  %0 = and i1 %t18.i, %t31.not.not.i
+  %1 = select i1 %t5.not.i, i1 %0, i1 false
+  %narrow4.i = select i1 %1, i1 %narrow.i, i1 false
+  %res = zext i1 %narrow4.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_gate_admit(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 1
-  %narrow.i = and i1 %cmp_eq_16.not.i, %cmp_eq_27.not.i
-  %narrow1.i = and i1 %cmp_eq_5.not.i, %narrow.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.not.i = icmp eq i8 %a1, 1
+  %t31.not.i = icmp eq i8 %a2, 1
+  %narrow.i = and i1 %t18.not.i, %t31.not.i
+  %narrow1.i = and i1 %t5.not.i, %narrow.i
   %res = zext i1 %narrow1.i to i8
   ret i8 %res
 }
@@ -3692,40 +3489,31 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_mmap_seqlock(i32 %a0, i32 %a1, i32 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i64 %a8) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i32 %a0, 1280527693
-  br i1 %cmp_eq_5.not.i, label %ite_else_13.i, label %probe_leansys_verify_mmap_seqlock.exit
-
-ite_else_13.i:                                    ; preds = %entry
-  %0 = xor i32 %a2, %a1
-  %1 = zext i32 %0 to i64
-  %cmp_eq_39.not.i = icmp ne i64 %a3, %a4
-  %alu_51.i = and i64 %a3, 1
-  %2 = or i64 %alu_51.i, %1
-  %3 = icmp ne i64 %2, 0
-  %or.cond2.not4.i = or i1 %cmp_eq_39.not.i, %3
-  %cmp_le_68.not.not.i = icmp ugt i64 %a6, %a5
-  %or.cond3.i = or i1 %or.cond2.not4.i, %cmp_le_68.not.not.i
-  br i1 %or.cond3.i, label %probe_leansys_verify_mmap_seqlock.exit, label %ite_else_76.i
-
-ite_else_76.i:                                    ; preds = %ite_else_13.i
-  %cmp_le_82.not.not.i = icmp ule i64 %a7, %a8
-  %4 = zext i1 %cmp_le_82.not.not.i to i8
-  br label %probe_leansys_verify_mmap_seqlock.exit
-
-probe_leansys_verify_mmap_seqlock.exit:           ; preds = %entry, %ite_else_13.i, %ite_else_76.i
-  %common.ret.op.i = phi i8 [ 0, %entry ], [ 0, %ite_else_13.i ], [ %4, %ite_else_76.i ]
-  ret i8 %common.ret.op.i
+  %t5.not.i = icmp ne i32 %a0, 1280527693
+  %t27.not.i = icmp ne i32 %a1, %a2
+  %or.cond.not9.i = or i1 %t5.not.i, %t27.not.i
+  %t43.not.i = icmp ne i64 %a3, %a4
+  %or.cond4.not8.i = or i1 %or.cond.not9.i, %t43.not.i
+  %t66.not.i = trunc i64 %a3 to i1
+  %or.cond5.not7.i = or i1 %or.cond4.not8.i, %t66.not.i
+  %t76.not.not.i = icmp ugt i64 %a6, %a5
+  %or.cond6.i = or i1 %or.cond5.not7.i, %t76.not.not.i
+  %t92.not.not.i = icmp ule i64 %a7, %a8
+  %not.or.cond6.i = xor i1 %or.cond6.i, true
+  %narrow.i = and i1 %t92.not.not.i, %not.or.cond6.i
+  %res = zext i1 %narrow.i to i8
+  ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_proc_stat_fields(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_lt_3.not.i = icmp ult i64 %a0, %a1
-  %alu_10.i = add i64 %a1, 2
-  %cmp_le_14.not.not.i = icmp ule i64 %alu_10.i, %a2
-  %cmp_le_23.not.not.i = icmp ule i64 %a3, %a4
-  %narrow.i = and i1 %cmp_le_14.not.not.i, %cmp_le_23.not.not.i
-  %narrow2.i = and i1 %cmp_lt_3.not.i, %narrow.i
+  %t3.not.i = icmp ult i64 %a0, %a1
+  %alu_12.i = add i64 %a1, 2
+  %t16.not.not.i = icmp ule i64 %alu_12.i, %a2
+  %t27.not.not.i = icmp ule i64 %a3, %a4
+  %narrow.i = and i1 %t16.not.not.i, %t27.not.not.i
+  %narrow2.i = and i1 %t3.not.i, %narrow.i
   %res = zext i1 %narrow2.i to i8
   ret i8 %res
 }
@@ -3733,40 +3521,41 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_sse_frame_scan(i64 %a0, i64 %a1, i64 %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %ext3 = zext i8 %a3 to i64
-  %cmp_le_11.not.not.i = icmp ule i64 %a0, %a2
-  %alu_19.i = sub i64 %a2, %a0
-  %0 = and i8 %a4, -64
-  %cmp_lt_74.not.not.i = icmp ult i8 %a5, -64
-  %1 = icmp ne i8 %0, -128
-  %narrow.i = and i1 %1, %cmp_lt_74.not.not.i
-  %2 = add nsw i64 %ext3, -1
-  %3 = icmp ult i64 %2, 4
-  %narrow8.i = and i1 %3, %narrow.i
-  %4 = add i64 %a1, -1
-  %5 = icmp ult i64 %4, %alu_19.i
-  %6 = and i1 %cmp_le_11.not.not.i, %5
-  %narrow11.i = select i1 %6, i1 %narrow8.i, i1 false
-  %res = zext i1 %narrow11.i to i8
+  %t2.not.not.i = icmp ne i64 %a1, 0
+  %t13.not.not.i = icmp ule i64 %a0, %a2
+  %alu_23.i = sub i64 %a2, %a0
+  %t27.not.not.i = icmp ule i64 %a1, %alu_23.i
+  %t40.not.not.i = icmp ne i8 %a3, 0
+  %t51.i = icmp ult i8 %a3, 5
+  %t88.i = icmp ult i8 %a5, -64
+  %0 = icmp sgt i8 %a4, -65
+  %1 = and i1 %t51.i, %0
+  %2 = and i1 %t27.not.not.i, %t40.not.not.i
+  %3 = and i1 %t13.not.not.i, %2
+  %4 = and i1 %t2.not.not.i, %3
+  %5 = select i1 %4, i1 %1, i1 false
+  %narrow9.i = select i1 %5, i1 %t88.i, i1 false
+  %res = zext i1 %narrow9.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_gfm_pipe_scan(i64 %a0, i64 %a1, i64 %a2, i32 %a3, i32 %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %ext3 = zext i32 %a3 to i64
-  %cmp_le_11.not.not.i = icmp ule i64 %a0, %a2
-  %alu_19.i = sub i64 %a2, %a0
-  %cmp_eq_56.not.i = icmp eq i32 %a3, %a4
-  %cmp_eq_67.not.i = icmp eq i8 %a5, 0
-  %narrow.i = and i1 %cmp_eq_56.not.i, %cmp_eq_67.not.i
-  %0 = add nsw i64 %ext3, -1
-  %1 = icmp ult i64 %0, 64
-  %narrow7.i = and i1 %1, %narrow.i
-  %2 = add i64 %a1, -1
-  %3 = icmp ult i64 %2, %alu_19.i
-  %4 = and i1 %cmp_le_11.not.not.i, %3
-  %narrow10.i = select i1 %4, i1 %narrow7.i, i1 false
+  %t2.not.not.i = icmp ne i64 %a1, 0
+  %t13.not.not.i = icmp ule i64 %a0, %a2
+  %alu_23.i = sub i64 %a2, %a0
+  %t27.not.not.i = icmp ule i64 %a1, %alu_23.i
+  %t40.not.not.i = icmp ne i32 %a3, 0
+  %t51.i = icmp ult i32 %a3, 65
+  %t66.not.i = icmp eq i32 %a3, %a4
+  %t79.not.i = icmp eq i8 %a5, 0
+  %narrow.i = and i1 %t66.not.i, %t79.not.i
+  %narrow6.i = and i1 %t51.i, %narrow.i
+  %0 = and i1 %t27.not.not.i, %t40.not.not.i
+  %1 = and i1 %t13.not.not.i, %0
+  %2 = and i1 %t2.not.not.i, %1
+  %narrow10.i = select i1 %2, i1 %narrow6.i, i1 false
   %res = zext i1 %narrow10.i to i8
   ret i8 %res
 }
@@ -3774,23 +3563,22 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_tag_scan(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %ext5 = zext i8 %a5 to i64
-  %cmp_lt_2.not.not.i = icmp ne i64 %a1, 0
-  %cmp_le_11.not.not.i = icmp ule i64 %a0, %a4
-  %alu_19.i = sub i64 %a4, %a0
-  %cmp_le_23.not.not.i = icmp uge i64 %alu_19.i, %a1
-  %cmp_le_32.not.not.i = icmp ule i64 %a0, %a2
-  %alu_40.i = sub i64 %a2, %a0
-  %cmp_le_44.not.not.i = icmp ule i64 %alu_40.i, %a1
-  %alu_52.i = sub i64 %a1, %alu_40.i
-  %cmp_le_56.not.not.i = icmp uge i64 %alu_52.i, %a3
-  %0 = add nsw i64 %ext5, -1
-  %narrow.i = icmp ult i64 %0, 3
-  %1 = and i1 %cmp_le_44.not.not.i, %cmp_le_56.not.not.i
-  %2 = and i1 %cmp_le_32.not.not.i, %1
-  %3 = and i1 %cmp_le_23.not.not.i, %2
-  %4 = and i1 %cmp_le_11.not.not.i, %3
-  %5 = and i1 %cmp_lt_2.not.not.i, %4
+  %t2.not.not.i = icmp ne i64 %a1, 0
+  %t13.not.not.i = icmp ule i64 %a0, %a4
+  %alu_23.i = sub i64 %a4, %a0
+  %t27.not.not.i = icmp ule i64 %a1, %alu_23.i
+  %t38.not.not.i = icmp ule i64 %a0, %a2
+  %alu_48.i = sub i64 %a2, %a0
+  %t52.not.not.i = icmp ule i64 %alu_48.i, %a1
+  %alu_62.i = sub i64 %a1, %alu_48.i
+  %t66.not.not.i = icmp ule i64 %a3, %alu_62.i
+  %0 = add i8 %a5, -1
+  %narrow.i = icmp ult i8 %0, 3
+  %1 = and i1 %t52.not.not.i, %t66.not.not.i
+  %2 = and i1 %t38.not.not.i, %1
+  %3 = and i1 %t27.not.not.i, %2
+  %4 = and i1 %t13.not.not.i, %3
+  %5 = and i1 %t2.not.not.i, %4
   %narrow16.i = select i1 %5, i1 %narrow.i, i1 false
   %res = zext i1 %narrow16.i to i8
   ret i8 %res
@@ -3799,36 +3587,37 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @leansys_transcript_index(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_le_11.not.not.i = icmp ugt i64 %a0, %a2
-  %alu_19.i = sub i64 %a2, %a0
-  %alu_33.i = mul i64 %a4, -7046029254386353131
-  %0 = xor i64 %alu_33.i, %a3
-  %alu_36.i = xor i64 %0, %a1
-  %alu_38.i = mul i64 %alu_36.i, -4658895280553007687
-  %alu_40.i = lshr i64 %alu_38.i, 30
-  %alu_43.i = xor i64 %alu_40.i, %alu_38.i
-  %alu_45.i = mul i64 %alu_43.i, -7723592293110705685
-  %alu_47.i = lshr i64 %alu_45.i, 31
-  %alu_50.i = xor i64 %alu_47.i, %alu_45.i
-  %sel_62.i = tail call i64 @llvm.umax.i64(i64 %alu_50.i, i64 1)
+  %t13.not.not.i = icmp ugt i64 %a0, %a2
+  %alu_23.i = sub i64 %a2, %a0
+  %alu_39.i = mul i64 %a4, -7046029254386353131
+  %0 = xor i64 %alu_39.i, %a3
+  %alu_42.i = xor i64 %0, %a1
+  %alu_44.i = mul i64 %alu_42.i, -4658895280553007687
+  %alu_46.i = lshr i64 %alu_44.i, 30
+  %alu_49.i = xor i64 %alu_46.i, %alu_44.i
+  %alu_51.i = mul i64 %alu_49.i, -7723592293110705685
+  %alu_53.i = lshr i64 %alu_51.i, 31
+  %alu_56.i = xor i64 %alu_53.i, %alu_51.i
+  %t59.not.i = icmp eq i64 %0, %a1
+  %sel_70.i = select i1 %t59.not.i, i64 1, i64 %alu_56.i
   %1 = add i64 %a1, -1
-  %2 = icmp uge i64 %1, %alu_19.i
-  %3 = or i1 %cmp_le_11.not.not.i, %2
-  %sel_74.i = select i1 %3, i64 0, i64 %sel_62.i
-  ret i64 %sel_74.i
+  %2 = icmp uge i64 %1, %alu_23.i
+  %3 = or i1 %t13.not.not.i, %2
+  %sel_82.i = select i1 %3, i64 0, i64 %sel_70.i
+  ret i64 %sel_82.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_par_chunk(i64 %a0, i64 %a1, i64 %a2, i64 %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_lt_3.not.i = icmp ult i64 %a0, %a1
-  %cmp_le_12.not.not.i = icmp ule i64 %a1, %a2
-  %alu_20.i = sub i64 %a1, %a0
-  %cmp_le_24.not.not.i = icmp uge i64 %alu_20.i, %a3
-  %cmp_eq_33.not.i = icmp eq i64 %a1, %a2
-  %narrow.i = or i1 %cmp_eq_33.not.i, %cmp_le_24.not.not.i
-  %narrow6.i = and i1 %cmp_le_12.not.not.i, %narrow.i
-  %narrow7.i = and i1 %cmp_lt_3.not.i, %narrow6.i
+  %t3.not.i = icmp ult i64 %a0, %a1
+  %t14.not.not.i = icmp ule i64 %a1, %a2
+  %alu_24.i = sub i64 %a1, %a0
+  %t28.not.not.i = icmp ule i64 %a3, %alu_24.i
+  %t39.not.i = icmp eq i64 %a1, %a2
+  %narrow.i = or i1 %t39.not.i, %t28.not.not.i
+  %narrow6.i = and i1 %t14.not.not.i, %narrow.i
+  %narrow7.i = and i1 %t3.not.i, %narrow6.i
   %res = zext i1 %narrow7.i to i8
   ret i8 %res
 }
@@ -3836,21 +3625,21 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_arena_disjoint(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_le_3.not.not.i = icmp ule i64 %a0, %a4
-  %alu_11.i = sub i64 %a4, %a0
-  %cmp_le_15.not.not.i = icmp uge i64 %alu_11.i, %a1
-  %cmp_le_24.not.not.i = icmp ule i64 %a2, %a4
-  %alu_32.i = sub i64 %a4, %a2
-  %cmp_le_36.not.not.i = icmp uge i64 %alu_32.i, %a3
-  %alu_44.i = add i64 %a1, %a0
-  %cmp_le_48.not.not.i = icmp ule i64 %alu_44.i, %a2
-  %alu_56.i = add i64 %a3, %a2
-  %cmp_le_60.not.not.i = icmp ule i64 %alu_56.i, %a0
-  %narrow.i = or i1 %cmp_le_48.not.not.i, %cmp_le_60.not.not.i
-  %narrow12.i = and i1 %cmp_le_36.not.not.i, %narrow.i
-  %narrow13.i = and i1 %cmp_le_24.not.not.i, %narrow12.i
-  %narrow14.i = and i1 %cmp_le_15.not.not.i, %narrow13.i
-  %narrow15.i = and i1 %cmp_le_3.not.not.i, %narrow14.i
+  %t3.not.not.i = icmp ule i64 %a0, %a4
+  %alu_13.i = sub i64 %a4, %a0
+  %t17.not.not.i = icmp ule i64 %a1, %alu_13.i
+  %t28.not.not.i = icmp ule i64 %a2, %a4
+  %alu_38.i = sub i64 %a4, %a2
+  %t42.not.not.i = icmp ule i64 %a3, %alu_38.i
+  %alu_52.i = add i64 %a1, %a0
+  %t56.not.not.i = icmp ule i64 %alu_52.i, %a2
+  %alu_66.i = add i64 %a3, %a2
+  %t70.not.not.i = icmp ule i64 %alu_66.i, %a0
+  %narrow.i = or i1 %t56.not.not.i, %t70.not.not.i
+  %narrow12.i = and i1 %t42.not.not.i, %narrow.i
+  %narrow13.i = and i1 %t28.not.not.i, %narrow12.i
+  %narrow14.i = and i1 %t17.not.not.i, %narrow13.i
+  %narrow15.i = and i1 %t3.not.not.i, %narrow14.i
   %res = zext i1 %narrow15.i to i8
   ret i8 %res
 }
@@ -3858,9 +3647,9 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_snapshot_visibility(i64 %a0, i64 %a1, i8 zeroext %a2) local_unnamed_addr #0 {
 entry:
-  %cmp_le_3.not.not.i = icmp ule i64 %a0, %a1
-  %cmp_eq_14.not.i = icmp eq i8 %a2, 0
-  %narrow.i = and i1 %cmp_le_3.not.not.i, %cmp_eq_14.not.i
+  %t3.not.not.i = icmp ule i64 %a0, %a1
+  %t16.not.i = icmp eq i8 %a2, 0
+  %narrow.i = and i1 %t3.not.not.i, %t16.not.i
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -3868,36 +3657,36 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_http_route_match(i8 zeroext %a0, i8 zeroext %a1, i32 %a2, i32 %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 1
-  %cmp_lt_31.not.i = icmp ult i32 %a2, %a3
-  %cmp_le_40.i = icmp ult i32 %a3, 65
-  %narrow.i = and i1 %cmp_lt_31.not.i, %cmp_le_40.i
-  %narrow2.i = and i1 %cmp_eq_16.not.i, %narrow.i
-  %narrow3.i = and i1 %cmp_eq_5.not.i, %narrow2.i
-  %res = zext i1 %narrow3.i to i8
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.not.i = icmp eq i8 %a1, 1
+  %t35.not.i = icmp ult i32 %a2, %a3
+  %t46.i = icmp ult i32 %a3, 65
+  %0 = and i1 %t5.not.i, %t18.not.i
+  %1 = and i1 %t35.not.i, %t46.i
+  %narrow.i = select i1 %0, i1 %1, i1 false
+  %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_counterexample_triage(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_20.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_29.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_47.not.i = icmp eq i8 %a3, 3
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t22.not.i = icmp eq i8 %a1, 1
+  %t33.not.i = icmp eq i8 %a1, 0
+  %t55.not.i = icmp eq i8 %a3, 3
   %0 = or i8 %a2, %a1
   %1 = icmp eq i8 %0, 0
-  %narrow9.i = and i1 %1, %cmp_eq_47.not.i
-  %cmp_eq_67.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_76.not.i = icmp eq i8 %a3, 2
-  %2 = and i1 %cmp_eq_67.not.i, %cmp_eq_76.not.i
-  %3 = and i1 %cmp_eq_29.not.i, %2
+  %narrow9.i = and i1 %1, %t55.not.i
+  %t77.not.i = icmp eq i8 %a2, 1
+  %t88.not.i = icmp eq i8 %a3, 2
+  %2 = and i1 %t77.not.i, %t88.not.i
+  %3 = and i1 %t33.not.i, %2
   %narrow.i = or i1 %narrow9.i, %3
-  %cmp_eq_99.not.i = icmp eq i8 %a3, 1
-  %4 = and i1 %cmp_eq_20.not.i, %cmp_eq_99.not.i
+  %t113.not.i = icmp eq i8 %a3, 1
+  %4 = and i1 %t22.not.i, %t113.not.i
   %narrow10.i = or i1 %4, %narrow.i
-  %narrow11.i = and i1 %cmp_eq_5.not.i, %narrow10.i
+  %narrow11.i = and i1 %t5.not.i, %narrow10.i
   %res = zext i1 %narrow11.i to i8
   ret i8 %res
 }
@@ -3905,17 +3694,17 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_dag_wave_step(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_2.not.i = icmp eq i64 %a0, 0
-  %cmp_lt_10.not.not.i = icmp ne i64 %a1, 0
-  %cmp_le_19.not.not.i = icmp ule i64 %a2, %a3
-  %alu_27.i = sub i64 %a3, %a2
-  %cmp_le_31.not.not.i = icmp uge i64 %alu_27.i, %a1
+  %t2.not.i = icmp eq i64 %a0, 0
+  %t12.not.not.i = icmp ne i64 %a1, 0
+  %t23.not.not.i = icmp ule i64 %a2, %a3
+  %alu_33.i = sub i64 %a3, %a2
+  %t37.not.not.i = icmp ule i64 %a1, %alu_33.i
   %0 = add i64 %a4, -1
   %narrow.i = icmp ult i64 %0, %a5
-  %narrow5.i = and i1 %cmp_le_31.not.not.i, %narrow.i
-  %narrow6.i = and i1 %cmp_le_19.not.not.i, %narrow5.i
-  %narrow7.i = and i1 %cmp_lt_10.not.not.i, %narrow6.i
-  %narrow8.i = and i1 %cmp_eq_2.not.i, %narrow7.i
+  %narrow5.i = and i1 %t37.not.not.i, %narrow.i
+  %narrow6.i = and i1 %t23.not.not.i, %narrow5.i
+  %narrow7.i = and i1 %t12.not.not.i, %narrow6.i
+  %narrow8.i = and i1 %t2.not.i, %narrow7.i
   %res = zext i1 %narrow8.i to i8
   ret i8 %res
 }
@@ -3923,20 +3712,20 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_ios_jetsam_budget(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i8 zeroext %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_lt_2.not.not.i = icmp ne i64 %a1, 0
-  %cmp_eq_10.not.i = icmp eq i64 %a3, 16383
-  %cmp_le_19.not.not.i = icmp ule i64 %a0, %a2
-  %alu_27.i = sub i64 %a2, %a0
-  %cmp_le_31.not.not.i = icmp uge i64 %alu_27.i, %a1
-  %cmp_le_42.i = icmp ult i8 %a4, 2
-  %cmp_eq_51.not.i = icmp eq i8 %a4, 0
-  %cmp_le_59.i = icmp ult i64 %a2, 25165825
-  %narrow.i = or i1 %cmp_le_59.i, %cmp_eq_51.not.i
-  %narrow6.i = and i1 %cmp_le_42.i, %narrow.i
-  %narrow7.i = and i1 %cmp_le_31.not.not.i, %narrow6.i
-  %narrow8.i = and i1 %cmp_le_19.not.not.i, %narrow7.i
-  %narrow9.i = and i1 %cmp_eq_10.not.i, %narrow8.i
-  %narrow10.i = and i1 %cmp_lt_2.not.not.i, %narrow9.i
+  %t2.not.not.i = icmp ne i64 %a1, 0
+  %t12.not.i = icmp eq i64 %a3, 16383
+  %t23.not.not.i = icmp ule i64 %a0, %a2
+  %alu_33.i = sub i64 %a2, %a0
+  %t37.not.not.i = icmp ule i64 %a1, %alu_33.i
+  %t50.i = icmp ult i8 %a4, 2
+  %t61.not.i = icmp eq i8 %a4, 0
+  %t71.i = icmp ult i64 %a2, 25165825
+  %narrow.i = or i1 %t71.i, %t61.not.i
+  %narrow6.i = and i1 %t50.i, %narrow.i
+  %0 = and i1 %t23.not.not.i, %t37.not.not.i
+  %1 = and i1 %t12.not.i, %0
+  %2 = and i1 %t2.not.not.i, %1
+  %narrow10.i = select i1 %2, i1 %narrow6.i, i1 false
   %res = zext i1 %narrow10.i to i8
   ret i8 %res
 }
@@ -3944,27 +3733,27 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_worker_budget(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i8 zeroext %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_le_19.i = icmp ult i64 %a1, 65
-  %cmp_lt_27.not.not.i = icmp ne i64 %a3, 0
-  %cmp_le_36.not.not.i = icmp ule i64 %a0, %a2
-  %alu_43.i = shl i64 %a1, 3
-  %cmp_le_47.not.not.i = icmp uge i64 %alu_43.i, %a2
-  %cmp_le_58.i = icmp ult i8 %a4, 3
-  %cmp_eq_67.not.i = icmp ne i8 %a4, 1
-  %cmp_eq_76.not.i = icmp ne i8 %a4, 2
-  %cmp_le_84.i = icmp ult i64 %a1, 10
-  %narrow.i = or i1 %cmp_le_84.i, %cmp_eq_76.not.i
-  %cmp_le_99.i = icmp ult i64 %a1, 7
-  %.not.i = or i1 %cmp_le_99.i, %cmp_eq_67.not.i
+  %t23.i = icmp ult i64 %a1, 65
+  %t33.not.not.i = icmp ne i64 %a3, 0
+  %t44.not.not.i = icmp ule i64 %a0, %a2
+  %alu_53.i = shl i64 %a1, 3
+  %t57.not.not.i = icmp ule i64 %a2, %alu_53.i
+  %t70.i = icmp ult i8 %a4, 3
+  %t81.not.i = icmp ne i8 %a4, 1
+  %t92.not.i = icmp ne i8 %a4, 2
+  %t102.i = icmp ult i64 %a1, 10
+  %narrow.i = or i1 %t102.i, %t92.not.i
+  %t119.i = icmp ult i64 %a1, 7
+  %.not.i = or i1 %t119.i, %t81.not.i
   %narrow11.i = and i1 %.not.i, %narrow.i
-  %narrow12.i = and i1 %cmp_le_58.i, %narrow11.i
-  %narrow13.i = and i1 %cmp_le_47.not.not.i, %narrow12.i
-  %narrow14.i = and i1 %cmp_le_36.not.not.i, %narrow13.i
-  %narrow15.i = and i1 %cmp_lt_27.not.not.i, %narrow14.i
-  %0 = add i64 %a0, -1
-  %1 = icmp ult i64 %0, %a1
-  %2 = and i1 %1, %cmp_le_19.i
-  %narrow18.i = select i1 %2, i1 %narrow15.i, i1 false
+  %narrow12.i = and i1 %t70.i, %narrow11.i
+  %0 = and i1 %t44.not.not.i, %t57.not.not.i
+  %1 = and i1 %t33.not.not.i, %0
+  %2 = and i1 %t23.i, %1
+  %3 = add i64 %a0, -1
+  %4 = icmp ult i64 %3, %a1
+  %5 = and i1 %4, %2
+  %narrow18.i = select i1 %5, i1 %narrow12.i, i1 false
   %res = zext i1 %narrow18.i to i8
   ret i8 %res
 }
@@ -3972,23 +3761,23 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_page_aligned_buffer(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_lt_2.not.not.i = icmp ne i64 %a0, 0
-  %cmp_eq_27.not.i = icmp eq i64 %a5, 4095
-  %cmp_eq_35.not.i = icmp eq i64 %a5, 16383
-  %alu_43.i = or i64 %a2, %a0
-  %alu_46.i = and i64 %alu_43.i, %a5
-  %cmp_eq_49.not.i = icmp eq i64 %alu_46.i, 0
-  %cmp_le_58.not.not.i = icmp ule i64 %a3, %a4
-  %alu_66.i = sub i64 %a4, %a3
-  %cmp_le_70.not.not.i = icmp uge i64 %alu_66.i, %a2
-  %narrow.i = and i1 %cmp_le_58.not.not.i, %cmp_le_70.not.not.i
-  %narrow10.i = and i1 %cmp_eq_49.not.i, %narrow.i
-  %0 = or i1 %cmp_eq_27.not.i, %cmp_eq_35.not.i
+  %t2.not.not.i = icmp ne i64 %a0, 0
+  %t33.not.i = icmp eq i64 %a5, 4095
+  %t43.not.i = icmp eq i64 %a5, 16383
+  %alu_53.i = or i64 %a2, %a0
+  %alu_56.i = and i64 %a5, %alu_53.i
+  %t59.not.i = icmp eq i64 %alu_56.i, 0
+  %t70.not.not.i = icmp ule i64 %a3, %a4
+  %alu_80.i = sub i64 %a4, %a3
+  %t84.not.not.i = icmp ule i64 %a2, %alu_80.i
+  %narrow.i = and i1 %t70.not.not.i, %t84.not.not.i
+  %narrow10.i = and i1 %t59.not.i, %narrow.i
+  %0 = or i1 %t33.not.i, %t43.not.i
   %narrow11.i = and i1 %0, %narrow10.i
   %1 = add i64 %a1, -1
   %2 = icmp ult i64 %1, %a2
   %narrow13.i = and i1 %2, %narrow11.i
-  %narrow14.i = and i1 %cmp_lt_2.not.not.i, %narrow13.i
+  %narrow14.i = and i1 %t2.not.not.i, %narrow13.i
   %res = zext i1 %narrow14.i to i8
   ret i8 %res
 }
@@ -3998,86 +3787,86 @@ define dso_local zeroext i8 @leansys_select_isa(i64 %a0, i64 %a1, i8 zeroext %a2
 entry:
   %ext2 = zext i8 %a2 to i64
   %ext3 = zext i8 %a3 to i64
-  %cmp_lt_5.not.not.i = icmp eq i8 %a2, 0
-  %cmp_le_27.i = icmp ugt i8 %a3, 6
-  %cmp_eq_45.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_54.not.i = icmp eq i8 %a2, 2
-  %cmp_eq_63.not.i = icmp eq i8 %a2, 3
-  %cmp_eq_72.not.i = icmp eq i8 %a2, 4
-  %cmp_eq_81.not.i = icmp eq i8 %a2, 5
-  %cmp_eq_90.not.i = icmp eq i8 %a2, 6
-  %cmp_eq_98.not.i = icmp eq i64 %a1, -1
-  %alu_106.i = and i64 %a1, %a0
-  %cmp_eq_110.not.i = icmp eq i64 %alu_106.i, %a1
-  %sel_121.i = select i1 %cmp_eq_110.not.i, i8 %a2, i8 0
-  %sel_125.i = select i1 %cmp_eq_98.not.i, i8 %sel_121.i, i8 0
-  %cmp_eq_128.not.i = icmp eq i64 %a1, 64512
-  %sel_137.i = select i1 %cmp_eq_128.not.i, i8 %sel_121.i, i8 0
-  %sel_142.i = select i1 %cmp_eq_90.not.i, i8 %sel_137.i, i8 %sel_125.i
-  %cmp_eq_145.not.i = icmp eq i64 %a1, 31744
-  %sel_154.i = select i1 %cmp_eq_145.not.i, i8 %sel_121.i, i8 0
-  %sel_159.i = select i1 %cmp_eq_81.not.i, i8 %sel_154.i, i8 %sel_142.i
-  %cmp_eq_162.not.i = icmp eq i64 %a1, 927
-  %sel_171.i = select i1 %cmp_eq_162.not.i, i8 %sel_121.i, i8 0
-  %sel_176.i = select i1 %cmp_eq_72.not.i, i8 %sel_171.i, i8 %sel_159.i
-  %cmp_eq_179.not.i = icmp eq i64 %a1, 895
-  %sel_188.i = select i1 %cmp_eq_179.not.i, i8 %sel_121.i, i8 0
-  %sel_193.i = select i1 %cmp_eq_63.not.i, i8 %sel_188.i, i8 %sel_176.i
-  %cmp_eq_196.not.i = icmp eq i64 %a1, 799
-  %sel_205.i = select i1 %cmp_eq_196.not.i, i8 %sel_121.i, i8 0
-  %sel_210.i = select i1 %cmp_eq_54.not.i, i8 %sel_205.i, i8 %sel_193.i
-  %cmp_eq_213.not.i = icmp eq i64 %a1, 775
-  %sel_222.i = select i1 %cmp_eq_213.not.i, i8 %sel_121.i, i8 0
-  %sel_227.i = select i1 %cmp_eq_45.not.i, i8 %sel_222.i, i8 %sel_210.i
-  %0 = add nsw i64 %ext2, -1
-  %1 = icmp uge i64 %0, %ext3
-  %2 = or i1 %cmp_le_27.i, %1
-  %3 = select i1 %cmp_lt_5.not.not.i, i1 true, i1 %2
-  %res = select i1 %3, i8 0, i8 %sel_227.i
+  %t31.i = icmp ugt i8 %a3, 6
+  %t42.not.i = icmp eq i8 %a2, 0
+  %t53.not.i = icmp eq i8 %a2, 1
+  %t64.not.i = icmp eq i8 %a2, 2
+  %t75.not.i = icmp eq i8 %a2, 3
+  %t86.not.i = icmp eq i8 %a2, 4
+  %t97.not.i = icmp eq i8 %a2, 5
+  %t108.not.i = icmp eq i8 %a2, 6
+  %t118.not.i = icmp eq i64 %a1, -1
+  %alu_128.i = and i64 %a1, %a0
+  %t132.not.i = icmp eq i64 %alu_128.i, %a1
+  %sel_145.i = select i1 %t132.not.i, i8 %a2, i8 0
+  %sel_149.i = select i1 %t118.not.i, i8 %sel_145.i, i8 0
+  %t152.not.i = icmp eq i64 %a1, 64512
+  %sel_163.i = select i1 %t152.not.i, i8 %sel_145.i, i8 0
+  %sel_168.i = select i1 %t108.not.i, i8 %sel_163.i, i8 %sel_149.i
+  %t171.not.i = icmp eq i64 %a1, 31744
+  %sel_182.i = select i1 %t171.not.i, i8 %sel_145.i, i8 0
+  %sel_187.i = select i1 %t97.not.i, i8 %sel_182.i, i8 %sel_168.i
+  %t190.not.i = icmp eq i64 %a1, 927
+  %sel_201.i = select i1 %t190.not.i, i8 %sel_145.i, i8 0
+  %sel_206.i = select i1 %t86.not.i, i8 %sel_201.i, i8 %sel_187.i
+  %t209.not.i = icmp eq i64 %a1, 895
+  %sel_220.i = select i1 %t209.not.i, i8 %sel_145.i, i8 0
+  %sel_225.i = select i1 %t75.not.i, i8 %sel_220.i, i8 %sel_206.i
+  %t228.not.i = icmp eq i64 %a1, 799
+  %sel_239.i = select i1 %t228.not.i, i8 %sel_145.i, i8 0
+  %sel_244.i = select i1 %t64.not.i, i8 %sel_239.i, i8 %sel_225.i
+  %t247.not.i = icmp eq i64 %a1, 775
+  %sel_258.i = select i1 %t247.not.i, i8 %sel_145.i, i8 0
+  %sel_263.i = select i1 %t53.not.i, i8 %sel_258.i, i8 %sel_244.i
+  %0 = or i1 %t42.not.i, %t31.i
+  %1 = add nsw i64 %ext2, -1
+  %2 = icmp uge i64 %1, %ext3
+  %3 = select i1 %2, i1 true, i1 %0
+  %res = select i1 %3, i8 0, i8 %sel_263.i
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_isa_selection(i64 %a0, i64 %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_le_9.not.not.i = icmp ugt i8 %a2, %a3
-  %cmp_le_18.i = icmp ugt i8 %a3, 6
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 0
-  %cmp_eq_36.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_45.not.i = icmp eq i8 %a2, 2
-  %cmp_eq_54.not.i = icmp eq i8 %a2, 3
-  %cmp_eq_63.not.i = icmp eq i8 %a2, 4
-  %cmp_eq_72.not.i = icmp eq i8 %a2, 5
-  %cmp_eq_81.not.i = icmp eq i8 %a2, 6
-  %cmp_eq_89.not.i = icmp eq i64 %a1, -1
-  %alu_97.i = and i64 %a1, %a0
-  %cmp_eq_101.not.i = icmp eq i64 %alu_97.i, %a1
-  %narrow.i = or i1 %cmp_eq_101.not.i, %cmp_eq_27.not.i
-  %sel_113.i = zext i1 %narrow.i to i8
-  %sel_117.i = select i1 %cmp_eq_89.not.i, i8 %sel_113.i, i8 0
-  %cmp_eq_120.not.i = icmp eq i64 %a1, 64512
-  %sel_129.i = select i1 %cmp_eq_120.not.i, i8 %sel_113.i, i8 0
-  %sel_134.i = select i1 %cmp_eq_81.not.i, i8 %sel_129.i, i8 %sel_117.i
-  %cmp_eq_137.not.i = icmp eq i64 %a1, 31744
-  %sel_146.i = select i1 %cmp_eq_137.not.i, i8 %sel_113.i, i8 0
-  %sel_151.i = select i1 %cmp_eq_72.not.i, i8 %sel_146.i, i8 %sel_134.i
-  %cmp_eq_154.not.i = icmp eq i64 %a1, 927
-  %sel_163.i = select i1 %cmp_eq_154.not.i, i8 %sel_113.i, i8 0
-  %sel_168.i = select i1 %cmp_eq_63.not.i, i8 %sel_163.i, i8 %sel_151.i
-  %cmp_eq_171.not.i = icmp eq i64 %a1, 895
-  %sel_180.i = select i1 %cmp_eq_171.not.i, i8 %sel_113.i, i8 0
-  %sel_185.i = select i1 %cmp_eq_54.not.i, i8 %sel_180.i, i8 %sel_168.i
-  %cmp_eq_188.not.i = icmp eq i64 %a1, 799
-  %sel_197.i = select i1 %cmp_eq_188.not.i, i8 %sel_113.i, i8 0
-  %sel_202.i = select i1 %cmp_eq_45.not.i, i8 %sel_197.i, i8 %sel_185.i
-  %cmp_eq_205.not.i = icmp eq i64 %a1, 775
-  %sel_214.i = select i1 %cmp_eq_205.not.i, i8 %sel_113.i, i8 0
-  %sel_219.i = select i1 %cmp_eq_36.not.i, i8 %sel_214.i, i8 %sel_202.i
-  %cmp_eq_222.not.i = icmp eq i64 %a1, 263
-  %sel_231.i = select i1 %cmp_eq_222.not.i, i8 %sel_113.i, i8 0
-  %sel_236.i = select i1 %cmp_eq_27.not.i, i8 %sel_231.i, i8 %sel_219.i
-  %0 = or i1 %cmp_le_9.not.not.i, %cmp_le_18.i
-  %res = select i1 %0, i8 0, i8 %sel_236.i
+  %t9.not.not.i = icmp ugt i8 %a2, %a3
+  %t20.i = icmp ugt i8 %a3, 6
+  %t31.not.i = icmp eq i8 %a2, 0
+  %t42.not.i = icmp eq i8 %a2, 1
+  %t53.not.i = icmp eq i8 %a2, 2
+  %t64.not.i = icmp eq i8 %a2, 3
+  %t75.not.i = icmp eq i8 %a2, 4
+  %t86.not.i = icmp eq i8 %a2, 5
+  %t97.not.i = icmp eq i8 %a2, 6
+  %t107.not.i = icmp eq i64 %a1, -1
+  %alu_117.i = and i64 %a1, %a0
+  %t121.not.i = icmp eq i64 %alu_117.i, %a1
+  %narrow.i = or i1 %t31.not.i, %t121.not.i
+  %sel_135.i = zext i1 %narrow.i to i8
+  %sel_139.i = select i1 %t107.not.i, i8 %sel_135.i, i8 0
+  %t142.not.i = icmp eq i64 %a1, 64512
+  %sel_153.i = select i1 %t142.not.i, i8 %sel_135.i, i8 0
+  %sel_158.i = select i1 %t97.not.i, i8 %sel_153.i, i8 %sel_139.i
+  %t161.not.i = icmp eq i64 %a1, 31744
+  %sel_172.i = select i1 %t161.not.i, i8 %sel_135.i, i8 0
+  %sel_177.i = select i1 %t86.not.i, i8 %sel_172.i, i8 %sel_158.i
+  %t180.not.i = icmp eq i64 %a1, 927
+  %sel_191.i = select i1 %t180.not.i, i8 %sel_135.i, i8 0
+  %sel_196.i = select i1 %t75.not.i, i8 %sel_191.i, i8 %sel_177.i
+  %t199.not.i = icmp eq i64 %a1, 895
+  %sel_210.i = select i1 %t199.not.i, i8 %sel_135.i, i8 0
+  %sel_215.i = select i1 %t64.not.i, i8 %sel_210.i, i8 %sel_196.i
+  %t218.not.i = icmp eq i64 %a1, 799
+  %sel_229.i = select i1 %t218.not.i, i8 %sel_135.i, i8 0
+  %sel_234.i = select i1 %t53.not.i, i8 %sel_229.i, i8 %sel_215.i
+  %t237.not.i = icmp eq i64 %a1, 775
+  %sel_248.i = select i1 %t237.not.i, i8 %sel_135.i, i8 0
+  %sel_253.i = select i1 %t42.not.i, i8 %sel_248.i, i8 %sel_234.i
+  %t256.not.i = icmp eq i64 %a1, 263
+  %sel_267.i = select i1 %t256.not.i, i8 %sel_135.i, i8 0
+  %sel_272.i = select i1 %t31.not.i, i8 %sel_267.i, i8 %sel_253.i
+  %0 = or i1 %t9.not.not.i, %t20.i
+  %res = select i1 %0, i8 0, i8 %sel_272.i
   ret i8 %res
 }
 
@@ -4085,9 +3874,9 @@ entry:
 define dso_local zeroext i8 @leansys_verify_fd_bounds(i64 %a0, i32 %a1) local_unnamed_addr #0 {
 entry:
   %ext1 = zext i32 %a1 to i64
-  %cmp_le_2.i = icmp ult i64 %a0, 2147483648
-  %cmp_eq_15.not.i = icmp eq i64 %ext1, %a0
-  %narrow.i = and i1 %cmp_le_2.i, %cmp_eq_15.not.i
+  %t2.i = icmp ult i64 %a0, 2147483648
+  %t17.not.i = icmp eq i64 %a0, %ext1
+  %narrow.i = and i1 %t2.i, %t17.not.i
   %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
@@ -4095,38 +3884,38 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_vm_lifecycle_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_7.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_18.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_29.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_40.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_49.not.i = icmp eq i8 %a0, 2
-  %cmp_eq_58.not.i = icmp eq i8 %a3, 0
-  %cmp_eq_67.not.i = icmp eq i8 %a6, 1
-  %sel_75.i = select i1 %cmp_eq_67.not.i, i32 65537, i32 259
-  %sel_79.i = select i1 %cmp_eq_58.not.i, i32 1, i32 %sel_75.i
-  %cmp_eq_85.not.i = icmp eq i8 %a5, 1
-  %sel_94.i = select i1 %cmp_eq_85.not.i, i32 258, i32 %sel_75.i
-  %sel_98.i = select i1 %cmp_eq_58.not.i, i32 1, i32 %sel_94.i
-  %sel_103.i = select i1 %cmp_eq_49.not.i, i32 %sel_98.i, i32 %sel_79.i
-  %cmp_eq_109.not.i = icmp eq i8 %a4, 0
-  %sel_118.i = select i1 %cmp_eq_109.not.i, i32 0, i32 %sel_79.i
-  %sel_123.i = select i1 %cmp_eq_40.not.i, i32 %sel_118.i, i32 %sel_103.i
-  %0 = or i1 %cmp_eq_29.not.i, %cmp_eq_18.not.i
-  %sel_131.i = select i1 %0, i32 0, i32 %sel_123.i
-  %sel_136.i = select i1 %cmp_eq_7.not.i, i32 %sel_75.i, i32 %sel_131.i
-  ret i32 %sel_136.i
+  %t7.not.i = icmp eq i8 %a2, 1
+  %t20.not.i = icmp eq i8 %a1, 1
+  %t33.not.i = icmp eq i8 %a0, 0
+  %t46.not.i = icmp eq i8 %a0, 1
+  %t57.not.i = icmp eq i8 %a0, 2
+  %t68.not.i = icmp eq i8 %a3, 0
+  %t79.not.i = icmp eq i8 %a6, 1
+  %sel_89.i = select i1 %t79.not.i, i32 65537, i32 259
+  %sel_93.i = select i1 %t68.not.i, i32 1, i32 %sel_89.i
+  %t99.not.i = icmp eq i8 %a5, 1
+  %sel_110.i = select i1 %t99.not.i, i32 258, i32 %sel_89.i
+  %sel_114.i = select i1 %t68.not.i, i32 1, i32 %sel_110.i
+  %sel_119.i = select i1 %t57.not.i, i32 %sel_114.i, i32 %sel_93.i
+  %t125.not.i = icmp eq i8 %a4, 0
+  %sel_136.i = select i1 %t125.not.i, i32 0, i32 %sel_93.i
+  %sel_141.i = select i1 %t46.not.i, i32 %sel_136.i, i32 %sel_119.i
+  %0 = or i1 %t33.not.i, %t20.not.i
+  %sel_149.i = select i1 %0, i32 0, i32 %sel_141.i
+  %sel_154.i = select i1 %t7.not.i, i32 %sel_89.i, i32 %sel_149.i
+  ret i32 %sel_154.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_vm_claim_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a3, 1
-  %0 = or i1 %cmp_eq_27.not.i, %cmp_eq_38.not.i
-  %1 = and i1 %cmp_eq_16.not.i, %0
-  %2 = and i1 %cmp_eq_5.not.i, %1
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.not.i = icmp eq i8 %a1, 1
+  %t31.not.i = icmp eq i8 %a2, 1
+  %t44.not.i = icmp eq i8 %a3, 1
+  %0 = or i1 %t31.not.i, %t44.not.i
+  %1 = and i1 %t18.not.i, %0
+  %2 = and i1 %t5.not.i, %1
   %res = select i1 %2, i32 257, i32 512
   ret i32 %res
 }
@@ -4134,12 +3923,12 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_compute_secret_gate(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_9.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_18.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 0
-  %0 = and i1 %cmp_eq_18.not.i, %cmp_eq_27.not.i
-  %cmp_eq_45.not.i = icmp eq i8 %a3, 0
-  %1 = and i1 %cmp_eq_9.not.i, %cmp_eq_45.not.i
+  %t9.not.i = icmp eq i8 %a0, 1
+  %t20.not.i = icmp eq i8 %a1, 1
+  %t31.not.i = icmp eq i8 %a2, 0
+  %0 = and i1 %t20.not.i, %t31.not.i
+  %t51.not.i = icmp eq i8 %a3, 0
+  %1 = and i1 %t9.not.i, %t51.not.i
   %2 = or i1 %0, %1
   %res = select i1 %2, i32 512, i32 257
   ret i32 %res
@@ -4162,7 +3951,7 @@ entry:
   %alu_35.i = lshr i64 %alu_33.i, 63
   %alu_40.i = sub i64 %a1, %a0
   %alu_43.i = sub i64 %a3, %alu_40.i
-  %alu_46.i = xor i64 %alu_40.i, %a3
+  %alu_46.i = xor i64 %a3, %alu_40.i
   %alu_49.i = xor i64 %alu_43.i, %alu_40.i
   %alu_52.i = or i64 %alu_49.i, %alu_46.i
   %alu_55.i = xor i64 %alu_52.i, %a3
@@ -4191,7 +3980,7 @@ entry:
   %alu_157.i = or i64 %alu_154.i, %alu_151.i
   %alu_160.i = xor i64 %alu_157.i, %a6
   %alu_162.i = lshr i64 %alu_160.i, 63
-  %.not58.i = icmp eq i64 %alu_75.i, 0
+  %.not59.i = icmp eq i64 %alu_75.i, 0
   %0 = icmp ne i64 %alu_110.i, 0
   %alu_180.i = zext i1 %0 to i64
   %alu_187.i = or i64 %alu_35.i, %alu_180.i
@@ -4203,7 +3992,7 @@ entry:
   %alu_227.i = select i1 %.not57.i, i64 0, i64 %1
   %alu_231.i = xor i64 %alu_227.i, -1
   %alu_237.i = and i64 %alu_162.i, %alu_231.i
-  %alu_259.i = select i1 %.not58.i, i64 1, i64 2
+  %alu_259.i = select i1 %.not59.i, i64 1, i64 2
   %alu_263.i = sub nsw i64 0, %alu_187.i
   %alu_264.i = and i64 %alu_263.i, 4294967295
   %alu_267.i = and i64 %alu_263.i, 3
@@ -4217,20 +4006,20 @@ entry:
   %alu_307.i = or disjoint i64 %alu_301.i, %alu_291.i
   %alu_311.i = sub nsw i64 0, %alu_237.i
   %alu_315.i = and i64 %alu_311.i, 5
-  %3 = icmp eq i64 %alu_237.i, 0
+  %alu_319.i = add nuw nsw i64 %alu_237.i, 7
+  %alu_325.i = and i64 %alu_307.i, %alu_319.i
   %alu_349.i = shl nuw nsw i64 %alu_187.i, 10
-  %alu_325.masked.masked.i = select i1 %3, i64 %alu_307.i, i64 0
   %alu_359.i = shl nuw nsw i64 %alu_227.i, 11
   %alu_369.i = shl nuw nsw i64 %alu_162.i, 12
   %alu_379.i = shl nuw i64 %alu_271.i, 32
   %alu_386.i = and i64 %alu_379.i, 25769803776
-  %alu_332.masked.i = select i1 %.not58.i, i64 256, i64 768
-  %alu_335.masked.i = or disjoint i64 %alu_349.i, %alu_332.masked.i
-  %alu_355.i = or disjoint i64 %alu_386.i, %alu_335.masked.i
-  %alu_356.i = or disjoint i64 %alu_369.i, %alu_355.i
-  %alu_365.i = or disjoint i64 %alu_359.i, %alu_356.i
+  %alu_331.i = select i1 %.not59.i, i64 256, i64 768
+  %alu_335.i = or disjoint i64 %alu_349.i, %alu_331.i
+  %alu_345.i = or disjoint i64 %alu_386.i, %alu_335.i
+  %alu_355.i = or disjoint i64 %alu_369.i, %alu_345.i
+  %alu_365.i = or disjoint i64 %alu_359.i, %alu_355.i
   %alu_375.i = or disjoint i64 %alu_365.i, %alu_315.i
-  %alu_389.i = or i64 %alu_325.masked.masked.i, %alu_375.i
+  %alu_389.i = or i64 %alu_325.i, %alu_375.i
   %alu_396.i = and i64 %alu_389.i, %alu_16.neg.i
   %alu_398.i = and i64 %alu_16.neg.i, 309237645312
   %alu_400.i = xor i64 %alu_398.i, 309237645312
@@ -4241,102 +4030,100 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_node_disk_admission_step(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_le_5.not.not.i = icmp ugt i64 %a3, %a2
-  %cmp_le_14.not.not.i = icmp ugt i64 %a1, %a0
-  %cmp_eq_23.not.i = icmp eq i8 %a5, 0
-  %cmp_le_31.not.i = icmp eq i64 %a3, 0
-  %alu_69.i = sub i64 0, %a3
-  %cmp_lt_73.not.i = icmp ult i64 %alu_69.i, %a4
-  %0 = shl i64 %alu_69.i, 2
-  %alu_87.i = and i64 %0, -4294967296
-  %sel_104.v.i = select i1 %cmp_lt_73.not.i, i64 769, i64 257
-  %sel_109.i = or disjoint i64 %sel_104.v.i, %alu_87.i
-  %sel_130.i = select i1 %cmp_le_31.not.i, i64 %sel_109.i, i64 0
-  %sel_134.i = select i1 %cmp_eq_23.not.i, i64 %sel_130.i, i64 2
-  %alu_137.i = sub i64 %a0, %a1
-  %cmp_le_141.not.not.i = icmp ult i64 %alu_137.i, %a3
-  %alu_174.i = sub i64 %alu_137.i, %a3
-  %cmp_lt_178.not.i = icmp ult i64 %alu_174.i, %a4
-  %cmp_lt_185.i = icmp ult i64 %alu_174.i, 4611686018427387904
-  %1 = shl i64 %alu_174.i, 2
-  %alu_192.i = and i64 %1, -4294967296
-  %sel_209.v.i = select i1 %cmp_lt_178.not.i, i64 769, i64 257
-  %sel_209.i = select i1 %cmp_le_141.not.not.i, i64 0, i64 %sel_209.v.i
-  %sel_214.i = or disjoint i64 %sel_209.i, %alu_192.i
-  %sel_220.i = select i1 %cmp_lt_178.not.i, i64 -4294966527, i64 -4294967039
-  %sel_224.i = select i1 %cmp_le_141.not.not.i, i64 -4294967296, i64 %sel_220.i
-  %sel_230.i = select i1 %cmp_lt_185.i, i64 %sel_214.i, i64 %sel_224.i
-  %sel_235.i = select i1 %cmp_le_141.not.not.i, i64 0, i64 %sel_230.i
-  %sel_239.i = select i1 %cmp_eq_23.not.i, i64 %sel_235.i, i64 2
-  %sel_244.i = select i1 %cmp_le_14.not.not.i, i64 %sel_134.i, i64 %sel_239.i
-  %cmp_le_247.not.i = icmp eq i64 %a2, 0
-  %alu_279.i = sub i64 0, %a2
-  %cmp_lt_283.not.i = icmp ult i64 %alu_279.i, %a4
-  %2 = shl i64 %alu_279.i, 2
-  %alu_297.i = and i64 %2, -4294967296
-  %sel_314.v.i = select i1 %cmp_lt_283.not.i, i64 769, i64 257
-  %sel_319.i = or disjoint i64 %sel_314.v.i, %alu_297.i
-  %sel_340.i = select i1 %cmp_le_247.not.i, i64 %sel_319.i, i64 0
-  %sel_344.i = select i1 %cmp_eq_23.not.i, i64 %sel_340.i, i64 2
-  %cmp_le_348.not.not.i = icmp ult i64 %alu_137.i, %a2
-  %alu_381.i = sub i64 %alu_137.i, %a2
-  %cmp_lt_385.not.i = icmp ult i64 %alu_381.i, %a4
-  %cmp_lt_392.i = icmp ult i64 %alu_381.i, 4611686018427387904
-  %3 = shl i64 %alu_381.i, 2
-  %alu_399.i = and i64 %3, -4294967296
-  %sel_416.v.i = select i1 %cmp_lt_385.not.i, i64 769, i64 257
-  %sel_416.i = select i1 %cmp_le_348.not.not.i, i64 0, i64 %sel_416.v.i
-  %sel_421.i = or disjoint i64 %sel_416.i, %alu_399.i
-  %sel_427.i = select i1 %cmp_lt_385.not.i, i64 -4294966527, i64 -4294967039
-  %sel_431.i = select i1 %cmp_le_348.not.not.i, i64 -4294967296, i64 %sel_427.i
-  %sel_437.i = select i1 %cmp_lt_392.i, i64 %sel_421.i, i64 %sel_431.i
-  %sel_442.i = select i1 %cmp_le_348.not.not.i, i64 0, i64 %sel_437.i
-  %sel_446.i = select i1 %cmp_eq_23.not.i, i64 %sel_442.i, i64 2
-  %sel_451.i = select i1 %cmp_le_14.not.not.i, i64 %sel_344.i, i64 %sel_446.i
-  %sel_456.i = select i1 %cmp_le_5.not.not.i, i64 %sel_244.i, i64 %sel_451.i
-  ret i64 %sel_456.i
+  %t5.not.not.i = icmp ugt i64 %a3, %a2
+  %t16.not.not.i = icmp ugt i64 %a1, %a0
+  %t27.not.i = icmp eq i8 %a5, 0
+  %t37.not.i = icmp eq i64 %a3, 0
+  %alu_77.i = sub i64 0, %a3
+  %t81.not.i = icmp ugt i64 %a4, %alu_77.i
+  %0 = shl i64 %alu_77.i, 2
+  %alu_98.i = and i64 %0, -4294967296
+  %sel_116.v.i = select i1 %t81.not.i, i64 769, i64 257
+  %sel_121.i = or disjoint i64 %sel_116.v.i, %alu_98.i
+  %sel_142.i = select i1 %t37.not.i, i64 %sel_121.i, i64 0
+  %sel_146.i = select i1 %t27.not.i, i64 %sel_142.i, i64 2
+  %alu_149.i = sub i64 %a0, %a1
+  %t153.not.not.i = icmp ugt i64 %a3, %alu_149.i
+  %alu_188.i = sub i64 %alu_149.i, %a3
+  %t192.not.i = icmp ult i64 %alu_188.i, %a4
+  %t200.i = icmp ult i64 %alu_188.i, 4611686018427387904
+  %1 = shl i64 %alu_188.i, 2
+  %alu_209.i = and i64 %1, -4294967296
+  %sel_227.v.i = select i1 %t192.not.i, i64 769, i64 257
+  %sel_227.i = select i1 %t153.not.not.i, i64 0, i64 %sel_227.v.i
+  %sel_232.i = or disjoint i64 %sel_227.i, %alu_209.i
+  %sel_238.i = select i1 %t192.not.i, i64 -4294966527, i64 -4294967039
+  %sel_248.i = select i1 %t200.i, i64 %sel_232.i, i64 %sel_238.i
+  %sel_253.i = select i1 %t153.not.not.i, i64 0, i64 %sel_248.i
+  %sel_257.i = select i1 %t27.not.i, i64 %sel_253.i, i64 2
+  %sel_262.i = select i1 %t16.not.not.i, i64 %sel_146.i, i64 %sel_257.i
+  %t265.not.i = icmp eq i64 %a2, 0
+  %alu_299.i = sub i64 0, %a2
+  %t303.not.i = icmp ugt i64 %a4, %alu_299.i
+  %2 = shl i64 %alu_299.i, 2
+  %alu_320.i = and i64 %2, -4294967296
+  %sel_338.v.i = select i1 %t303.not.i, i64 769, i64 257
+  %sel_343.i = or disjoint i64 %sel_338.v.i, %alu_320.i
+  %sel_364.i = select i1 %t265.not.i, i64 %sel_343.i, i64 0
+  %sel_368.i = select i1 %t27.not.i, i64 %sel_364.i, i64 2
+  %t372.not.not.i = icmp ugt i64 %a2, %alu_149.i
+  %alu_407.i = sub i64 %alu_149.i, %a2
+  %t411.not.i = icmp ult i64 %alu_407.i, %a4
+  %t419.i = icmp ult i64 %alu_407.i, 4611686018427387904
+  %3 = shl i64 %alu_407.i, 2
+  %alu_428.i = and i64 %3, -4294967296
+  %sel_446.v.i = select i1 %t411.not.i, i64 769, i64 257
+  %sel_446.i = select i1 %t372.not.not.i, i64 0, i64 %sel_446.v.i
+  %sel_451.i = or disjoint i64 %sel_446.i, %alu_428.i
+  %sel_457.i = select i1 %t411.not.i, i64 -4294966527, i64 -4294967039
+  %sel_467.i = select i1 %t419.i, i64 %sel_451.i, i64 %sel_457.i
+  %sel_472.i = select i1 %t372.not.not.i, i64 0, i64 %sel_467.i
+  %sel_476.i = select i1 %t27.not.i, i64 %sel_472.i, i64 2
+  %sel_481.i = select i1 %t16.not.not.i, i64 %sel_368.i, i64 %sel_476.i
+  %sel_486.i = select i1 %t5.not.not.i, i64 %sel_262.i, i64 %sel_481.i
+  ret i64 %sel_486.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_vm_cap_admit(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i32 %a5, i32 %a6, i32 %a7, i32 %a8, i32 %a9, i32 %a10) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a3, 0
-  %cmp_lt_42.not.i = icmp ult i32 %a5, %a6
-  %0 = or i1 %cmp_eq_27.not.i, %cmp_lt_42.not.i
-  %sel_54.i = select i1 %0, i32 257, i32 512
-  %cmp_eq_70.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_79.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_88.not.i = icmp eq i8 %a2, 0
-  %cmp_lt_99.not.i = icmp ult i32 %a9, %a10
-  %cmp_eq_108.not.i = icmp eq i8 %a1, 0
-  %cmp_lt_119.not.i = icmp ult i32 %a7, %a8
-  %1 = or i1 %cmp_eq_108.not.i, %cmp_lt_119.not.i
-  %2 = or i1 %cmp_eq_88.not.i, %cmp_lt_99.not.i
-  %3 = and i1 %1, %2
-  %4 = or i1 %cmp_eq_70.not.i, %cmp_eq_79.not.i
-  %5 = and i1 %4, %3
-  %sel_149.i = select i1 %5, i32 257, i32 512
-  %sel_154.i = select i1 %cmp_eq_16.not.i, i32 %sel_149.i, i32 %sel_54.i
-  %res = select i1 %cmp_eq_5.not.i, i32 512, i32 %sel_154.i
+  %t5.not.i = icmp eq i8 %a4, 1
+  %t18.not.i = icmp eq i8 %a0, 1
+  %t31.not.i = icmp eq i8 %a3, 0
+  %t48.not.i = icmp ult i32 %a5, %a6
+  %0 = select i1 %t31.not.i, i1 true, i1 %t48.not.i
+  %sel_62.i = select i1 %0, i32 257, i32 512
+  %t78.not.i = icmp eq i8 %a1, 1
+  %t89.not.i = icmp eq i8 %a2, 1
+  %t100.not.i = icmp eq i8 %a2, 0
+  %t113.not.i = icmp ult i32 %a9, %a10
+  %t124.not.i = icmp eq i8 %a1, 0
+  %t137.not.i = icmp ult i32 %a7, %a8
+  %1 = select i1 %t124.not.i, i1 true, i1 %t137.not.i
+  %2 = select i1 %t100.not.i, i1 true, i1 %t113.not.i
+  %3 = or i1 %t78.not.i, %t89.not.i
+  %4 = select i1 %3, i1 %2, i1 false
+  %5 = select i1 %4, i1 %1, i1 false
+  %sel_169.i = select i1 %5, i32 257, i32 512
+  %sel_174.i = select i1 %t18.not.i, i32 %sel_169.i, i32 %sel_62.i
+  %res = select i1 %t5.not.i, i32 512, i32 %sel_174.i
   ret i32 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_slot_bypass_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_lt_20.not.i = icmp ult i32 %a3, %a4
-  %sel_28.i = select i1 %cmp_lt_20.not.i, i32 257, i32 512
-  %cmp_eq_34.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_45.not.i = icmp eq i8 %a2, 1
-  %cmp_lt_60.not.i = icmp ult i32 %a5, %a6
-  %sel_68.i = select i1 %cmp_lt_60.not.i, i32 258, i32 512
-  %sel_72.i = select i1 %cmp_eq_45.not.i, i32 %sel_68.i, i32 514
-  %sel_76.i = select i1 %cmp_eq_34.not.i, i32 513, i32 %sel_72.i
-  %sel_81.i = select i1 %cmp_eq_5.not.i, i32 %sel_76.i, i32 %sel_28.i
-  ret i32 %sel_81.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t22.not.i = icmp ult i32 %a3, %a4
+  %sel_32.i = select i1 %t22.not.i, i32 257, i32 512
+  %t38.not.i = icmp eq i8 %a1, 1
+  %t51.not.i = icmp eq i8 %a2, 1
+  %t68.not.i = icmp ult i32 %a5, %a6
+  %sel_78.i = select i1 %t68.not.i, i32 258, i32 512
+  %sel_82.i = select i1 %t51.not.i, i32 %sel_78.i, i32 514
+  %sel_86.i = select i1 %t38.not.i, i32 513, i32 %sel_82.i
+  %sel_91.i = select i1 %t5.not.i, i32 %sel_86.i, i32 %sel_32.i
+  ret i32 %sel_91.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -4346,212 +4133,203 @@ entry:
   %ext4 = zext i32 %a4 to i64
   %ext5 = zext i32 %a5 to i64
   %ext6 = zext i32 %a6 to i64
-  %cmp_eq_17.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_26.not.i = icmp eq i8 %a2, 1
-  %cmp_le_32.not.not.i = icmp eq i32 %a6, 0
-  %alu_41.i = shl nuw i64 %ext4, 32
-  %alu_43.i = or disjoint i64 %alu_41.i, 513
-  %alu_48.i = or disjoint i64 %alu_41.i, 514
-  %alu_50.i = or disjoint i64 %alu_41.i, 515
-  %cmp_lt_56.not.i = icmp ult i32 %a3, %a6
-  %cmp_lt_67.not.i = icmp ult i32 %a6, %a3
-  %alu_74.i = or disjoint i64 %alu_41.i, 259
-  %alu_79.i = sub nsw i64 %ext3, %ext6
-  %alu_80.i = and i64 %alu_79.i, 4294967295
-  %cmp_le_86.not.not.i = icmp ugt i64 %alu_80.i, %ext5
-  %alu_96.i = sub nsw i64 %alu_79.i, %ext5
-  %alu_97.i = and i64 %alu_96.i, 4294967295
-  %alu_100.i = xor i64 %alu_97.i, 4294967295
-  %cmp_le_107.not.not.i = icmp ult i64 %alu_100.i, %ext4
-  %alu_117.i = add nsw i64 %alu_96.i, %ext4
-  %alu_118.i = shl i64 %alu_117.i, 32
-  %alu_124.i = or disjoint i64 %alu_118.i, 259
-  %sel_128.i = select i1 %cmp_le_107.not.not.i, i64 -4294967037, i64 %alu_124.i
-  %0 = and i1 %cmp_lt_67.not.i, %cmp_le_86.not.not.i
-  %sel_160.i = select i1 %0, i64 %sel_128.i, i64 %alu_74.i
-  %alu_165.i = sub nsw i64 %ext6, %ext3
-  %alu_166.i = and i64 %alu_165.i, 4294967295
-  %cmp_le_172.not.not.i = icmp ult i64 %alu_166.i, %ext4
-  %alu_182.i = sub nsw i64 %ext4, %alu_165.i
-  %alu_183.i = shl i64 %alu_182.i, 32
-  %alu_189.i = or disjoint i64 %alu_183.i, 259
-  %sel_193.i = select i1 %cmp_le_172.not.not.i, i64 %alu_189.i, i64 259
-  %sel_198.i = select i1 %cmp_lt_56.not.i, i64 %sel_193.i, i64 %sel_160.i
-  %alu_200.i = or disjoint i64 %alu_41.i, 1282
-  %alu_202.i = or disjoint i64 %alu_118.i, 1282
-  %sel_206.i = select i1 %cmp_le_107.not.not.i, i64 -4294966014, i64 %alu_202.i
-  %sel_222.i = select i1 %0, i64 %sel_206.i, i64 %alu_200.i
-  %alu_224.i = or disjoint i64 %alu_183.i, 1282
-  %sel_228.i = select i1 %cmp_le_172.not.not.i, i64 %alu_224.i, i64 1282
-  %sel_233.i = select i1 %cmp_lt_56.not.i, i64 %sel_228.i, i64 %sel_222.i
-  %sel_238.i = select i1 %cmp_lt_67.not.i, i64 %sel_233.i, i64 %sel_198.i
-  %alu_264.i = or disjoint i64 %alu_183.i, 1281
-  %sel_268.i = select i1 %cmp_le_172.not.not.i, i64 %alu_264.i, i64 1281
-  %sel_278.i = select i1 %cmp_lt_56.not.i, i64 %sel_268.i, i64 %sel_238.i
-  %sel_283.i = select i1 %cmp_le_32.not.not.i, i64 %alu_50.i, i64 %sel_278.i
-  %sel_288.i = select i1 %cmp_eq_26.not.i, i64 %sel_283.i, i64 %alu_48.i
-  %sel_293.i = select i1 %cmp_eq_17.not.i, i64 %sel_288.i, i64 %alu_43.i
-  %cmp_le_299.not.not.i = icmp ugt i32 %a6, %a7
-  %sel_309.i = select i1 %cmp_le_299.not.not.i, i64 %alu_50.i, i64 %sel_278.i
-  %sel_314.i = select i1 %cmp_eq_26.not.i, i64 %sel_309.i, i64 %alu_48.i
-  %sel_319.i = select i1 %cmp_eq_17.not.i, i64 %sel_314.i, i64 %alu_43.i
-  %sel_324.i = select i1 %cmp_le_32.not.not.i, i64 %sel_293.i, i64 %sel_319.i
-  %cmp_eq_330.not.i = icmp eq i8 %a1, 1
-  %sel_347.i = select i1 %cmp_eq_330.not.i, i64 %alu_43.i, i64 %sel_324.i
-  %sel_352.i = select i1 %cmp_eq_17.not.i, i64 %sel_347.i, i64 %alu_43.i
-  ret i64 %sel_352.i
+  %t17.not.i = icmp eq i8 %a0, 1
+  %t28.not.i = icmp eq i8 %a2, 1
+  %t35.not.not.i = icmp eq i32 %a6, 0
+  %alu_46.i = shl nuw i64 %ext4, 32
+  %alu_48.i = or disjoint i64 %alu_46.i, 513
+  %alu_54.i = or disjoint i64 %alu_46.i, 514
+  %alu_56.i = or disjoint i64 %alu_46.i, 515
+  %t62.not.i = icmp ult i32 %a3, %a6
+  %t75.not.i = icmp ult i32 %a6, %a3
+  %alu_84.i = or disjoint i64 %alu_46.i, 259
+  %alu_89.i = sub nsw i64 %ext3, %ext6
+  %alu_90.i = and i64 %alu_89.i, 4294967295
+  %t96.not.not.i = icmp ugt i64 %alu_90.i, %ext5
+  %alu_108.i = sub nsw i64 %alu_89.i, %ext5
+  %alu_109.i = and i64 %alu_108.i, 4294967295
+  %alu_112.i = xor i64 %alu_109.i, 4294967295
+  %t119.not.not.i = icmp ult i64 %alu_112.i, %ext4
+  %alu_131.i = add nsw i64 %alu_108.i, %ext4
+  %alu_132.i = shl i64 %alu_131.i, 32
+  %alu_181.i = sub nsw i64 %ext6, %ext3
+  %alu_182.i = and i64 %alu_181.i, 4294967295
+  %t188.not.not.i = icmp ult i64 %alu_182.i, %ext4
+  %alu_200.i = sub nsw i64 %ext4, %alu_181.i
+  %alu_201.i = shl i64 %alu_200.i, 32
+  %alu_218.i = or disjoint i64 %alu_46.i, 1282
+  %alu_220.i = or disjoint i64 %alu_132.i, 1282
+  %sel_224.i = select i1 %t119.not.not.i, i64 -4294966014, i64 %alu_220.i
+  %sel_240.i = select i1 %t96.not.not.i, i64 %sel_224.i, i64 %alu_218.i
+  %sel_256.i = select i1 %t75.not.i, i64 %sel_240.i, i64 %alu_84.i
+  %alu_282.i = or disjoint i64 %alu_201.i, 1281
+  %sel_286.i = select i1 %t188.not.not.i, i64 %alu_282.i, i64 1281
+  %sel_296.i = select i1 %t62.not.i, i64 %sel_286.i, i64 %sel_256.i
+  %sel_301.i = select i1 %t35.not.not.i, i64 %alu_56.i, i64 %sel_296.i
+  %sel_306.i = select i1 %t28.not.i, i64 %sel_301.i, i64 %alu_54.i
+  %sel_311.i = select i1 %t17.not.i, i64 %sel_306.i, i64 %alu_48.i
+  %t317.not.not.i = icmp ugt i32 %a6, %a7
+  %sel_329.i = select i1 %t317.not.not.i, i64 %alu_56.i, i64 %sel_296.i
+  %sel_334.i = select i1 %t28.not.i, i64 %sel_329.i, i64 %alu_54.i
+  %sel_339.i = select i1 %t17.not.i, i64 %sel_334.i, i64 %alu_48.i
+  %sel_344.i = select i1 %t35.not.not.i, i64 %sel_311.i, i64 %sel_339.i
+  %t350.not.i = icmp ne i8 %a1, 1
+  %0 = and i1 %t17.not.i, %t350.not.i
+  %sel_374.i = select i1 %0, i64 %sel_344.i, i64 %alu_48.i
+  ret i64 %sel_374.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_node_lane_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i32 %a5, i32 %a6, i32 %a7, i32 %a8, i32 %a9, i32 %a10) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_24.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_35.not.i = icmp eq i8 %a1, 1
-  %cmp_lt_46.not.i = icmp ult i32 %a5, %a6
-  %sel_54.i = select i1 %cmp_lt_46.not.i, i32 257, i32 513
-  %cmp_eq_60.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_71.not.i = icmp eq i8 %a4, 1
-  %cmp_lt_82.not.i = icmp ult i32 %a9, %a10
-  %sel_90.i = select i1 %cmp_lt_82.not.i, i32 259, i32 515
-  %sel_94.i = select i1 %cmp_lt_46.not.i, i32 257, i32 %sel_90.i
-  %0 = or i1 %cmp_eq_60.not.i, %cmp_eq_71.not.i
-  %sel_104.i = select i1 %0, i32 %sel_54.i, i32 %sel_94.i
-  %sel_109.i = select i1 %cmp_eq_35.not.i, i32 %sel_104.i, i32 %sel_54.i
-  %sel_112.i = select i1 %cmp_lt_46.not.i, i32 257, i32 515
-  %sel_116.i = select i1 %cmp_lt_82.not.i, i32 260, i32 %sel_112.i
-  %sel_121.i = select i1 %cmp_eq_24.not.i, i32 %sel_116.i, i32 %sel_109.i
-  %cmp_lt_131.not.i = icmp ult i32 %a7, %a8
-  %sel_139.i = select i1 %cmp_lt_131.not.i, i32 258, i32 514
-  %sel_144.i = select i1 %cmp_eq_5.not.i, i32 %sel_139.i, i32 %sel_121.i
-  ret i32 %sel_144.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t26.not.i = icmp eq i8 %a2, 1
+  %t39.not.i = icmp eq i8 %a1, 1
+  %t52.not.i = icmp ult i32 %a5, %a6
+  %sel_62.i = select i1 %t52.not.i, i32 257, i32 513
+  %t68.not.i = icmp ne i8 %a3, 1
+  %t81.not.i = icmp ne i8 %a4, 1
+  %t94.not.i = icmp ult i32 %a9, %a10
+  %sel_104.i = select i1 %t94.not.i, i32 259, i32 515
+  %sel_108.i = select i1 %t52.not.i, i32 257, i32 %sel_104.i
+  %0 = and i1 %t39.not.i, %t81.not.i
+  %1 = and i1 %t68.not.i, %0
+  %sel_123.i = select i1 %1, i32 %sel_108.i, i32 %sel_62.i
+  %sel_126.i = select i1 %t52.not.i, i32 257, i32 515
+  %sel_130.i = select i1 %t94.not.i, i32 260, i32 %sel_126.i
+  %sel_135.i = select i1 %t26.not.i, i32 %sel_130.i, i32 %sel_123.i
+  %t145.not.i = icmp ult i32 %a7, %a8
+  %sel_155.i = select i1 %t145.not.i, i32 258, i32 514
+  %sel_160.i = select i1 %t5.not.i, i32 %sel_155.i, i32 %sel_135.i
+  ret i32 %sel_160.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_wire_verify_slice_io(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_le_5.i = icmp ugt i8 %a5, 1
-  %cmp_eq_13.not.i = icmp eq i64 %a1, 0
-  %cmp_eq_21.not.i = icmp eq i64 %a0, 0
-  %cmp_eq_29.not.i = icmp eq i64 %a3, 0
-  %cmp_eq_37.not.i = icmp eq i64 %a2, 0
-  %cmp_eq_46.not.i = icmp eq i8 %a5, 1
+  %t5.i = icmp ugt i8 %a5, 1
+  %t15.not.i = icmp eq i64 %a1, 0
+  %t25.not.i = icmp eq i64 %a0, 0
+  %t35.not.i = icmp eq i64 %a3, 0
+  %t45.not.i = icmp ne i64 %a2, 0
+  %t56.not.i = icmp eq i8 %a5, 1
   %0 = sub i64 0, %a0
-  %cmp_le_59.not.not.i = icmp ult i64 %0, %a1
+  %t71.not.not.i = icmp ugt i64 %a1, %0
   %1 = sub i64 0, %a2
-  %cmp_le_72.not.not.i = icmp ult i64 %1, %a3
-  %cmp_le_81.not.not.i = icmp ugt i64 %a1, %a2
-  %cmp_le_90.not.not.i = icmp ugt i64 %a3, %a0
-  %alu_98.i = sub i64 %a0, %a3
-  %cmp_le_102.not.not.i = icmp ult i64 %alu_98.i, %a2
-  %cmp_le_111.not.not.i = icmp ugt i64 %a4, %a3
-  %sel_119.i = select i1 %cmp_le_111.not.not.i, i8 5, i8 0
-  %2 = or i1 %cmp_le_90.not.not.i, %cmp_le_102.not.not.i
-  %alu_130.i = sub i64 %a2, %a1
-  %cmp_le_134.not.not.i = icmp ult i64 %alu_130.i, %a0
-  %3 = or i1 %cmp_le_81.not.not.i, %cmp_le_134.not.not.i
-  %4 = and i1 %3, %2
-  %sel_149.i = select i1 %4, i8 9, i8 %sel_119.i
-  %5 = or i1 %cmp_eq_13.not.i, %cmp_eq_29.not.i
-  %sel_159.i = select i1 %5, i8 %sel_119.i, i8 %sel_149.i
-  %sel_163.i = select i1 %cmp_le_72.not.not.i, i8 8, i8 %sel_159.i
-  %sel_168.i = select i1 %cmp_eq_29.not.i, i8 %sel_119.i, i8 %sel_163.i
-  %sel_173.i = select i1 %cmp_eq_37.not.i, i8 %sel_159.i, i8 %sel_168.i
-  %alu_192.i = add i64 %a3, %a2
-  %cmp_le_195.i = icmp ugt i64 %alu_192.i, 4294967296
-  %6 = or i64 %a3, %a2
-  %7 = icmp ugt i64 %6, 4294967295
-  %8 = or i1 %7, %cmp_le_195.i
-  %sel_212.i = select i1 %8, i8 8, i8 %sel_159.i
-  %sel_217.i = select i1 %cmp_eq_46.not.i, i8 %sel_212.i, i8 %sel_173.i
-  %sel_221.i = select i1 %cmp_le_59.not.not.i, i8 8, i8 %sel_217.i
-  %sel_225.i = select i1 %cmp_le_5.i, i8 8, i8 %sel_217.i
-  %9 = or i1 %cmp_eq_21.not.i, %cmp_eq_13.not.i
-  %sel_235.i = select i1 %9, i8 %sel_225.i, i8 %sel_221.i
-  %alu_254.i = add i64 %a1, %a0
-  %cmp_le_257.i = icmp ugt i64 %alu_254.i, 4294967296
-  %10 = or i64 %a1, %a0
-  %11 = icmp ugt i64 %10, 4294967295
-  %12 = or i1 %11, %cmp_le_257.i
-  %sel_274.i = select i1 %12, i8 8, i8 %sel_217.i
-  %sel_279.i = select i1 %cmp_eq_46.not.i, i8 %sel_274.i, i8 %sel_235.i
-  %sel_283.i = select i1 %cmp_eq_37.not.i, i8 7, i8 %sel_279.i
-  %sel_288.i = select i1 %cmp_eq_29.not.i, i8 %sel_279.i, i8 %sel_283.i
-  %sel_292.i = select i1 %cmp_eq_21.not.i, i8 7, i8 %sel_288.i
-  %sel_297.i = select i1 %cmp_eq_13.not.i, i8 %sel_288.i, i8 %sel_292.i
-  %res = select i1 %cmp_le_5.i, i8 6, i8 %sel_297.i
+  %t86.not.not.i = icmp ugt i64 %a3, %1
+  %t97.not.not.i = icmp ule i64 %a1, %a2
+  %t108.not.not.i = icmp ule i64 %a3, %a0
+  %alu_118.i = sub i64 %a0, %a3
+  %t122.not.not.i = icmp ule i64 %a2, %alu_118.i
+  %t133.not.not.i = icmp ugt i64 %a4, %a3
+  %sel_143.i = select i1 %t133.not.not.i, i8 5, i8 0
+  %.not.i = and i1 %t108.not.not.i, %t122.not.not.i
+  %alu_154.i = sub i64 %a2, %a1
+  %t158.not.not.i = icmp ule i64 %a0, %alu_154.i
+  %.not47.i = and i1 %t97.not.not.i, %t158.not.not.i
+  %.not46.i = or i1 %.not47.i, %.not.i
+  %2 = or i1 %t35.not.i, %.not46.i
+  %3 = or i1 %t15.not.i, %2
+  %sel_185.i = select i1 %3, i8 %sel_143.i, i8 9
+  %sel_189.i = select i1 %t86.not.not.i, i8 8, i8 %sel_185.i
+  %sel_194.i = select i1 %t35.not.i, i8 %sel_143.i, i8 %sel_189.i
+  %sel_199.i = select i1 %t45.not.i, i8 %sel_194.i, i8 %sel_185.i
+  %alu_222.i = add i64 %a3, %a2
+  %t225.i = icmp ugt i64 %alu_222.i, 4294967296
+  %4 = or i64 %a3, %a2
+  %5 = icmp ugt i64 %4, 4294967295
+  %6 = or i1 %5, %t225.i
+  %sel_244.i = select i1 %6, i8 8, i8 %sel_185.i
+  %sel_249.i = select i1 %t56.not.i, i8 %sel_244.i, i8 %sel_199.i
+  %sel_253.i = select i1 %t71.not.not.i, i8 8, i8 %sel_249.i
+  %sel_257.i = select i1 %t5.i, i8 8, i8 %sel_249.i
+  %7 = or i1 %t25.not.i, %t15.not.i
+  %sel_267.i = select i1 %7, i8 %sel_257.i, i8 %sel_253.i
+  %alu_290.i = add i64 %a1, %a0
+  %t293.i = icmp ugt i64 %alu_290.i, 4294967296
+  %8 = or i64 %a1, %a0
+  %9 = icmp ugt i64 %8, 4294967295
+  %10 = or i1 %9, %t293.i
+  %sel_312.i = select i1 %10, i8 8, i8 %sel_249.i
+  %sel_317.i = select i1 %t56.not.i, i8 %sel_312.i, i8 %sel_267.i
+  %11 = or i1 %t45.not.i, %t35.not.i
+  %12 = xor i1 %t25.not.i, true
+  %13 = or i1 %t15.not.i, %12
+  %14 = and i1 %13, %11
+  %15 = select i1 %14, i8 %sel_317.i, i8 7
+  %res = select i1 %t5.i, i8 6, i8 %15
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_wire_encode_slice_step(i64 %a0, i64 %a1, i64 %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6, i8 zeroext %a7) local_unnamed_addr #0 {
 entry:
-  %ext3 = zext i32 %a3 to i64
   %ext4 = zext i32 %a4 to i64
   %ext5 = zext i32 %a5 to i64
   %ext6 = zext i32 %a6 to i64
-  %cmp_le_25.i = icmp ugt i32 %a4, 8191
-  %cmp_le_36.i = icmp ugt i32 %a5, 65535
-  %alu_46.i = shl nuw nsw i64 %ext4, 3
-  %alu_52.i = add nuw nsw i64 %ext5, 24
-  %alu_56.i = add nuw nsw i64 %alu_52.i, %alu_46.i
-  %alu_57.i = and i64 %alu_56.i, 4294967295
-  %cmp_le_63.not.not.i = icmp ugt i64 %alu_57.i, %ext6
-  %cmp_le_74.i = icmp ugt i8 %a7, 1
-  %cmp_eq_86.not.i = icmp eq i32 %a5, 0
-  %cmp_eq_94.not.i = icmp eq i64 %a0, 0
-  %cmp_eq_102.not.i = icmp eq i64 %a2, 0
-  %cmp_eq_110.not.i = icmp eq i64 %a1, 0
-  %cmp_eq_119.not.i = icmp eq i8 %a7, 1
+  %t29.i = icmp ugt i32 %a4, 8191
+  %t42.i = icmp ugt i32 %a5, 65535
+  %alu_54.i = shl nuw nsw i64 %ext4, 3
+  %alu_60.i = add nuw nsw i64 %ext5, 24
+  %alu_64.i = add nuw nsw i64 %alu_60.i, %alu_54.i
+  %alu_65.i = and i64 %alu_64.i, 4294967295
+  %t71.not.not.i = icmp ugt i64 %alu_65.i, %ext6
+  %t84.i = icmp ugt i8 %a7, 1
+  %t98.not.i = icmp eq i32 %a5, 0
+  %t108.not.i = icmp eq i64 %a0, 0
+  %t118.not.i = icmp eq i64 %a2, 0
+  %t128.not.i = icmp ne i64 %a1, 0
+  %t139.not.i = icmp eq i8 %a7, 1
   %0 = sub i64 0, %a0
-  %cmp_le_132.not.not.i = icmp ugt i64 %ext5, %0
+  %t154.not.not.i = icmp ugt i64 %ext5, %0
   %1 = sub i64 0, %a1
-  %cmp_le_145.not.not.i = icmp ult i64 %1, %a2
-  %cmp_le_154.not.not.i = icmp ugt i64 %ext5, %a1
-  %cmp_le_163.not.not.i = icmp ugt i64 %a2, %a0
-  %alu_171.i = sub i64 %a0, %a2
-  %cmp_le_175.not.not.i = icmp ult i64 %alu_171.i, %a1
-  %cmp_le_184.not.not.i = icmp ugt i64 %alu_57.i, %a2
-  %sel_192.i = select i1 %cmp_le_184.not.not.i, i8 5, i8 0
-  %2 = or i1 %cmp_le_163.not.not.i, %cmp_le_175.not.not.i
-  %alu_203.i = sub i64 %a1, %ext5
-  %cmp_le_207.not.not.i = icmp ult i64 %alu_203.i, %a0
-  %3 = or i1 %cmp_le_154.not.not.i, %cmp_le_207.not.not.i
-  %4 = and i1 %2, %3
-  %sel_222.i = select i1 %4, i8 9, i8 %sel_192.i
-  %5 = or i1 %cmp_eq_102.not.i, %cmp_eq_86.not.i
-  %sel_232.i = select i1 %5, i8 %sel_192.i, i8 %sel_222.i
-  %sel_236.i = select i1 %cmp_le_145.not.not.i, i8 8, i8 %sel_232.i
-  %sel_241.i = select i1 %cmp_eq_102.not.i, i8 %sel_192.i, i8 %sel_236.i
-  %sel_246.i = select i1 %cmp_eq_110.not.i, i8 %sel_232.i, i8 %sel_241.i
-  %alu_265.i = add i64 %a2, %a1
-  %cmp_le_268.i = icmp ugt i64 %alu_265.i, 4294967296
-  %6 = or i64 %a2, %a1
-  %7 = icmp ugt i64 %6, 4294967295
-  %8 = or i1 %7, %cmp_le_268.i
-  %sel_285.i = select i1 %8, i8 8, i8 %sel_232.i
-  %sel_290.i = select i1 %cmp_eq_119.not.i, i8 %sel_285.i, i8 %sel_246.i
-  %sel_294.i = select i1 %cmp_le_132.not.not.i, i8 8, i8 %sel_290.i
-  %sel_298.i = select i1 %cmp_le_74.i, i8 8, i8 %sel_290.i
-  %9 = or i1 %cmp_eq_94.not.i, %cmp_eq_86.not.i
-  %sel_308.i = select i1 %9, i8 %sel_298.i, i8 %sel_294.i
-  %cmp_le_311.i = icmp ugt i64 %a0, 4294967295
-  %alu_327.i = add i64 %ext5, %a0
-  %cmp_le_330.i = icmp ugt i64 %alu_327.i, 4294967296
-  %10 = or i1 %cmp_le_311.i, %cmp_le_330.i
-  %sel_347.i = select i1 %10, i8 8, i8 %sel_290.i
-  %sel_352.i = select i1 %cmp_eq_119.not.i, i8 %sel_347.i, i8 %sel_308.i
-  %sel_356.i = select i1 %cmp_eq_110.not.i, i8 7, i8 %sel_352.i
-  %sel_361.i = select i1 %cmp_eq_102.not.i, i8 %sel_352.i, i8 %sel_356.i
-  %sel_365.i = select i1 %cmp_eq_94.not.i, i8 7, i8 %sel_361.i
-  %sel_370.i = select i1 %cmp_eq_86.not.i, i8 %sel_361.i, i8 %sel_365.i
-  %11 = select i1 %cmp_le_74.i, i8 6, i8 %sel_370.i
-  %12 = or i1 %cmp_le_25.i, %cmp_le_36.i
-  %13 = select i1 %cmp_le_63.not.not.i, i8 4, i8 %11
-  %14 = add nsw i64 %ext3, -65536
-  %15 = icmp ult i64 %14, -65535
-  %16 = select i1 %12, i8 3, i8 %13
-  %res = select i1 %15, i8 2, i8 %16
+  %t169.not.not.i = icmp ugt i64 %a2, %1
+  %t180.not.not.i = icmp uge i64 %a1, %ext5
+  %t191.not.not.i = icmp ule i64 %a2, %a0
+  %alu_201.i = sub i64 %a0, %a2
+  %t205.not.not.i = icmp ule i64 %a1, %alu_201.i
+  %t216.not.not.i = icmp ugt i64 %alu_65.i, %a2
+  %sel_226.i = select i1 %t216.not.not.i, i8 5, i8 0
+  %.not.i = and i1 %t191.not.not.i, %t205.not.not.i
+  %alu_237.i = sub i64 %a1, %ext5
+  %t241.not.not.i = icmp ule i64 %a0, %alu_237.i
+  %.not52.i = and i1 %t180.not.not.i, %t241.not.not.i
+  %.not51.i = or i1 %.not.i, %.not52.i
+  %2 = or i1 %t118.not.i, %.not51.i
+  %3 = or i1 %t98.not.i, %2
+  %sel_268.i = select i1 %3, i8 %sel_226.i, i8 9
+  %sel_272.i = select i1 %t169.not.not.i, i8 8, i8 %sel_268.i
+  %sel_277.i = select i1 %t118.not.i, i8 %sel_226.i, i8 %sel_272.i
+  %sel_282.i = select i1 %t128.not.i, i8 %sel_277.i, i8 %sel_268.i
+  %alu_305.i = add i64 %a2, %a1
+  %t308.i = icmp ugt i64 %alu_305.i, 4294967296
+  %4 = or i64 %a2, %a1
+  %5 = icmp ugt i64 %4, 4294967295
+  %6 = or i1 %5, %t308.i
+  %sel_327.i = select i1 %6, i8 8, i8 %sel_268.i
+  %sel_332.i = select i1 %t139.not.i, i8 %sel_327.i, i8 %sel_282.i
+  %sel_336.i = select i1 %t154.not.not.i, i8 8, i8 %sel_332.i
+  %sel_340.i = select i1 %t84.i, i8 8, i8 %sel_332.i
+  %7 = or i1 %t108.not.i, %t98.not.i
+  %sel_350.i = select i1 %7, i8 %sel_340.i, i8 %sel_336.i
+  %t353.i = icmp ugt i64 %a0, 4294967295
+  %alu_373.i = add i64 %a0, %ext5
+  %t376.i = icmp ugt i64 %alu_373.i, 4294967296
+  %8 = or i1 %t353.i, %t376.i
+  %sel_395.i = select i1 %8, i8 8, i8 %sel_332.i
+  %sel_400.i = select i1 %t139.not.i, i8 %sel_395.i, i8 %sel_350.i
+  %9 = or i1 %t128.not.i, %t118.not.i
+  %10 = xor i1 %t108.not.i, true
+  %11 = or i1 %t98.not.i, %10
+  %12 = and i1 %9, %11
+  %13 = select i1 %t29.i, i1 true, i1 %t42.i
+  %14 = add i32 %a3, -65536
+  %15 = icmp ult i32 %14, -65535
+  %16 = select i1 %12, i8 %sel_400.i, i8 7
+  %17 = select i1 %t84.i, i8 6, i8 %16
+  %18 = select i1 %t71.not.not.i, i8 4, i8 %17
+  %19 = select i1 %13, i8 3, i8 %18
+  %res = select i1 %15, i8 2, i8 %19
   ret i8 %res
 }
 
@@ -4562,70 +4340,68 @@ entry:
   %ext8 = zext i32 %a8 to i64
   %ext9 = zext i32 %a9 to i64
   %ext10 = zext i32 %a10 to i64
-  %cmp_le_23.i = icmp ugt i8 %a2, 1
-  %cmp_eq_32.not.i = icmp eq i32 %a3, 1330790999
-  %cmp_eq_43.not.i = icmp eq i64 %ext7, %a1
-  %alu_51.i = and i64 %ext9, 7
-  %alu_84.i = add i32 %a10, %a9
-  %cmp_eq_91.not.i = icmp eq i32 %alu_84.i, %a8
-  %alu_99.i = add i32 %a8, 24
-  %cmp_eq_106.not.i = icmp eq i32 %alu_99.i, %a7
-  %0 = and i1 %cmp_eq_106.not.i, %cmp_eq_91.not.i
-  %1 = or i64 %ext10, %ext9
-  %2 = and i64 %1, 4294901760
-  %3 = or disjoint i64 %2, %alu_51.i
-  %4 = icmp eq i64 %3, 0
-  %5 = and i1 %0, %4
-  %6 = select i1 %cmp_eq_43.not.i, i1 %5, i1 false
-  %sel_134.i = select i1 %6, i8 0, i8 3
-  %cmp_eq_138.not.i = icmp eq i32 %a4, 1
-  %cmp_eq_149.not.i = icmp eq i32 %a6, %a5
-  %cmp_le_158.i = icmp ult i32 %a7, 24
-  %cmp_le_169.not.not.i = icmp ugt i32 %a7, %a11
-  %alu_177.i = add nuw nsw i64 %ext7, 4294967272
-  %alu_178.i = and i64 %alu_177.i, 4294967295
-  %cmp_le_184.not.not.i = icmp ult i64 %alu_178.i, %ext8
-  %cmp_le_195.not.not.i = icmp ugt i32 %a9, %a8
-  %alu_205.i = sub nsw i64 %ext8, %ext9
-  %alu_206.i = and i64 %alu_205.i, 4294967295
-  %cmp_le_212.not.not.i = icmp ult i64 %alu_206.i, %ext10
-  %7 = or i1 %cmp_le_195.not.not.i, %cmp_le_212.not.not.i
-  %8 = or i1 %cmp_le_184.not.not.i, %7
-  %sel_230.i = select i1 %8, i8 3, i8 %sel_134.i
-  %sel_234.i = select i1 %cmp_le_169.not.not.i, i8 4, i8 %sel_230.i
-  %sel_238.i = select i1 %cmp_le_158.i, i8 3, i8 %sel_234.i
-  %sel_242.i = select i1 %cmp_eq_149.not.i, i8 %sel_238.i, i8 2
-  %9 = and i1 %cmp_eq_32.not.i, %cmp_eq_138.not.i
-  %sel_250.i = select i1 %9, i8 %sel_242.i, i8 1
-  %cmp_eq_253.not.i = icmp eq i64 %a1, 0
-  %cmp_eq_261.not.i = icmp eq i64 %a0, 0
-  %cmp_eq_270.not.i = icmp eq i8 %a2, 1
-  %10 = sub i64 0, %a0
-  %cmp_le_283.not.not.i = icmp ult i64 %10, %a1
-  %sel_293.i = select i1 %cmp_le_283.not.not.i, i8 8, i8 %sel_250.i
-  %sel_297.i = select i1 %cmp_le_23.i, i8 8, i8 %sel_250.i
-  %11 = or i1 %cmp_eq_261.not.i, %cmp_eq_253.not.i
-  %sel_307.i = select i1 %11, i8 %sel_297.i, i8 %sel_293.i
-  %alu_326.i = add i64 %a1, %a0
-  %cmp_le_329.i = icmp ugt i64 %alu_326.i, 4294967296
-  %12 = or i64 %a1, %a0
-  %13 = icmp ugt i64 %12, 4294967295
-  %14 = or i1 %13, %cmp_le_329.i
-  %sel_346.i = select i1 %14, i8 8, i8 %sel_250.i
-  %sel_351.i = select i1 %cmp_eq_270.not.i, i8 %sel_346.i, i8 %sel_307.i
-  %sel_355.i = select i1 %cmp_eq_261.not.i, i8 7, i8 %sel_351.i
-  %sel_360.i = select i1 %cmp_eq_253.not.i, i8 %sel_351.i, i8 %sel_355.i
-  %res = select i1 %cmp_le_23.i, i8 6, i8 %sel_360.i
+  %t23.i = icmp ugt i8 %a2, 1
+  %t34.not.i = icmp eq i32 %a3, 1330790999
+  %t47.not.i = icmp ne i64 %a1, %ext7
+  %alu_57.i = and i64 %ext9, 7
+  %t62.not.i = icmp ne i64 %alu_57.i, 0
+  %alu_96.i = add i32 %a10, %a9
+  %t103.not.i = icmp ne i32 %a8, %alu_96.i
+  %alu_113.i = add i32 %a8, 24
+  %t120.not.i = icmp ne i32 %a7, %alu_113.i
+  %0 = or i64 %ext10, %ext9
+  %1 = icmp ugt i64 %0, 65535
+  %.not37.i = or i1 %t47.not.i, %t62.not.i
+  %t154.not.i = icmp eq i32 %a4, 1
+  %t167.not.i = icmp eq i32 %a5, %a6
+  %t178.i = icmp ult i32 %a7, 24
+  %t191.not.not.i = icmp ugt i32 %a7, %a11
+  %alu_201.i = add nuw nsw i64 %ext7, 4294967272
+  %alu_202.i = and i64 %alu_201.i, 4294967295
+  %t208.not.not.i = icmp ult i64 %alu_202.i, %ext8
+  %t221.not.not.i = icmp ugt i32 %a9, %a8
+  %alu_233.i = sub nsw i64 %ext8, %ext9
+  %alu_234.i = and i64 %alu_233.i, 4294967295
+  %t240.not.not.i = icmp ult i64 %alu_234.i, %ext10
+  %2 = or i1 %t240.not.not.i, %.not37.i
+  %3 = select i1 %t208.not.not.i, i1 true, i1 %t221.not.not.i
+  %4 = select i1 %3, i1 true, i1 %2
+  %5 = select i1 %4, i1 true, i1 %1
+  %6 = select i1 %5, i1 true, i1 %t103.not.i
+  %7 = select i1 %6, i1 true, i1 %t120.not.i
+  %sel_260.i = select i1 %7, i8 3, i8 0
+  %sel_264.i = select i1 %t191.not.not.i, i8 4, i8 %sel_260.i
+  %sel_268.i = select i1 %t178.i, i8 3, i8 %sel_264.i
+  %sel_272.i = select i1 %t167.not.i, i8 %sel_268.i, i8 2
+  %8 = and i1 %t34.not.i, %t154.not.i
+  %sel_280.i = select i1 %8, i8 %sel_272.i, i8 1
+  %t283.not.i = icmp ne i64 %a1, 0
+  %t293.not.i = icmp eq i64 %a0, 0
+  %t304.not.i = icmp eq i8 %a2, 1
+  %9 = sub i64 0, %a0
+  %t319.not.not.not.i = icmp ule i64 %a1, %9
+  %10 = or i1 %t293.not.i, %t319.not.not.not.i
+  %sel_341.i = select i1 %10, i8 %sel_280.i, i8 8
+  %alu_364.i = add i64 %a1, %a0
+  %t367.i = icmp ugt i64 %alu_364.i, 4294967296
+  %11 = or i64 %a1, %a0
+  %12 = icmp ugt i64 %11, 4294967295
+  %13 = or i1 %12, %t367.i
+  %sel_386.i = select i1 %13, i8 8, i8 %sel_280.i
+  %sel_391.i = select i1 %t304.not.i, i8 %sel_386.i, i8 %sel_341.i
+  %.not.i = and i1 %t293.not.i, %t283.not.i
+  %14 = select i1 %.not.i, i8 7, i8 %sel_391.i
+  %res = select i1 %t23.i, i8 6, i8 %14
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_unix_path_bounds(i64 %a0, i8 zeroext %a1) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_21.not.i = icmp eq i8 %a1, 1
+  %t25.not.i = icmp eq i8 %a1, 1
   %0 = add i64 %a0, -1
   %1 = icmp ult i64 %0, 103
-  %narrow2.i = and i1 %1, %cmp_eq_21.not.i
+  %narrow2.i = and i1 %1, %t25.not.i
   %res = zext i1 %narrow2.i to i8
   ret i8 %res
 }
@@ -4636,40 +4412,40 @@ entry:
   %alu_2.i = or i64 %a1, %a0
   %alu_5.i = or i64 %alu_2.i, %a2
   %alu_8.i = or i64 %alu_5.i, %a3
-  %cmp_eq_11.not.i = icmp ne i64 %alu_8.i, 0
+  %t11.not.i = icmp ne i64 %alu_8.i, 0
   %0 = icmp eq i64 %a0, %a4
   %1 = icmp eq i64 %a1, %a5
-  %2 = and i1 %0, %1
-  %3 = icmp eq i64 %a2, %a6
-  %4 = and i1 %2, %3
-  %5 = icmp eq i64 %a3, %a7
-  %cmp_eq_40.i = and i1 %4, %5
-  %cmp_eq_51.not.i = icmp eq i8 %a8, 0
-  %narrow.i = and i1 %cmp_eq_40.i, %cmp_eq_51.not.i
-  %narrow5.i = and i1 %cmp_eq_11.not.i, %narrow.i
-  %res = zext i1 %narrow5.i to i8
+  %.not10.not15.i = and i1 %0, %1
+  %2 = icmp eq i64 %a2, %a6
+  %.not8.not12.i = and i1 %.not10.not15.i, %2
+  %3 = icmp eq i64 %a3, %a7
+  %t55.not.i = icmp eq i8 %a8, 0
+  %4 = and i1 %3, %t55.not.i
+  %narrow.i = and i1 %.not8.not12.i, %4
+  %narrow16.i = and i1 %t11.not.i, %narrow.i
+  %res = zext i1 %narrow16.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_sigv4_envelope(i64 %a0, i64 %a1, i64 %a2, i32 %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %ext3 = zext i32 %a3 to i64
-  %cmp_eq_5.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a5, 1
-  %alu_59.i = xor i64 %a2, -1
-  %cmp_le_63.not.not.i = icmp uge i64 %alu_59.i, %a0
-  %alu_71.i = add i64 %a2, %a0
-  %cmp_lt_75.not.i = icmp ugt i64 %alu_71.i, %a1
-  %narrow.i = and i1 %cmp_le_63.not.not.i, %cmp_lt_75.not.i
+  %t5.not.i = icmp eq i8 %a4, 1
+  %t18.not.i = icmp eq i8 %a5, 1
+  %t31.not.not.i = icmp ne i32 %a3, 0
+  %t42.i = icmp ult i32 %a3, 33
+  %alu_71.i = xor i64 %a2, -1
+  %t75.not.not.i = icmp ule i64 %a0, %alu_71.i
+  %alu_85.i = add i64 %a2, %a0
+  %t89.not.i = icmp ult i64 %a1, %alu_85.i
+  %narrow.i = and i1 %t75.not.not.i, %t89.not.i
   %0 = add i64 %a2, -1
   %1 = icmp ult i64 %0, 604800
   %narrow7.i = and i1 %1, %narrow.i
-  %2 = add nsw i64 %ext3, -1
-  %3 = icmp ult i64 %2, 32
-  %narrow9.i = and i1 %3, %narrow7.i
-  %4 = and i1 %cmp_eq_5.not.i, %cmp_eq_16.not.i
-  %narrow11.i = select i1 %4, i1 %narrow9.i, i1 false
+  %narrow8.i = and i1 %t42.i, %narrow7.i
+  %2 = and i1 %t31.not.not.i, %t18.not.i
+  %3 = and i1 %t5.not.i, %2
+  %narrow11.i = select i1 %3, i1 %narrow8.i, i1 false
   %res = zext i1 %narrow11.i to i8
   ret i8 %res
 }
@@ -4677,11 +4453,11 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_cgroup_v2_budget(i64 %a0, i64 %a1, i64 %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_13.not.i = icmp eq i64 %a2, 0
-  %cmp_le_22.not.not.i = icmp ule i64 %a0, %a1
-  %narrow.i = and i1 %cmp_le_22.not.not.i, %cmp_eq_13.not.i
-  %narrow1.i = and i1 %narrow.i, %cmp_eq_5.not.i
+  %t5.not.i = icmp eq i8 %a3, 1
+  %t15.not.i = icmp eq i64 %a2, 0
+  %t26.not.not.i = icmp ule i64 %a0, %a1
+  %narrow.i = and i1 %t26.not.not.i, %t15.not.i
+  %narrow1.i = and i1 %t5.not.i, %narrow.i
   %res = zext i1 %narrow1.i to i8
   ret i8 %res
 }
@@ -4693,37 +4469,36 @@ entry:
   %ext1 = zext i32 %a1 to i64
   %ext2 = zext i32 %a2 to i64
   %ext4 = zext i32 %a4 to i64
-  %cmp_lt_5.not.not.i = icmp ne i32 %a2, 0
-  %cmp_le_14.i = icmp ult i32 %a2, 4097
-  %alu_22.i = add nuw nsw i64 %ext2, 4294967295
-  %alu_28.i = and i64 %alu_22.i, %ext2
-  %cmp_eq_33.not.i = icmp eq i64 %alu_28.i, 0
-  %0 = trunc i64 %alu_22.i to i32
-  %cmp_eq_46.not.i = icmp eq i32 %0, %a3
-  %alu_60.i = sub nsw i64 %ext1, %ext0
-  %alu_61.i = and i64 %alu_60.i, 4294967295
-  %cmp_le_67.not.not.i = icmp ule i64 %alu_61.i, %ext2
-  %alu_79.i = sub nsw i64 %ext2, %alu_60.i
-  %alu_80.i = and i64 %alu_79.i, 4294967295
-  %cmp_le_86.not.not.i = icmp uge i64 %alu_80.i, %ext4
-  %narrow.i = and i1 %cmp_le_67.not.not.i, %cmp_le_86.not.not.i
-  %narrow8.i = and i1 %cmp_eq_46.not.i, %narrow.i
-  %narrow9.i = and i1 %cmp_eq_33.not.i, %narrow8.i
-  %narrow10.i = and i1 %cmp_le_14.i, %narrow9.i
-  %narrow11.i = select i1 %cmp_lt_5.not.not.i, i1 %narrow10.i, i1 false
-  %res = zext i1 %narrow11.i to i8
+  %alu_26.i = add nuw nsw i64 %ext2, 4294967295
+  %alu_32.i = and i64 %alu_26.i, %ext2
+  %t37.not.i = icmp eq i64 %alu_32.i, 0
+  %0 = trunc i64 %alu_26.i to i32
+  %t52.not.i = icmp eq i32 %a3, %0
+  %alu_68.i = sub nsw i64 %ext1, %ext0
+  %alu_69.i = and i64 %alu_68.i, 4294967295
+  %t75.not.not.i = icmp ule i64 %alu_69.i, %ext2
+  %alu_89.i = sub nsw i64 %ext2, %alu_68.i
+  %alu_90.i = and i64 %alu_89.i, 4294967295
+  %t96.not.not.i = icmp uge i64 %alu_90.i, %ext4
+  %1 = and i1 %t52.not.i, %t37.not.i
+  %2 = add i32 %a2, -1
+  %3 = icmp ult i32 %2, 4096
+  %4 = select i1 %3, i1 %1, i1 false
+  %5 = select i1 %4, i1 %t75.not.not.i, i1 false
+  %narrow.i = select i1 %5, i1 %t96.not.not.i, i1 false
+  %res = zext i1 %narrow.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_borrowed_view(i64 %a0, i64 %a1, i64 %a2, i64 %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_le_22.not.not.i = icmp ule i64 %a2, %a1
-  %alu_30.i = sub i64 %a1, %a2
-  %cmp_le_34.not.not.i = icmp uge i64 %alu_30.i, %a3
-  %narrow.i = and i1 %cmp_le_22.not.not.i, %cmp_le_34.not.not.i
+  %t26.not.not.i = icmp ule i64 %a2, %a1
+  %alu_36.i = sub i64 %a1, %a2
+  %t40.not.not.i = icmp ule i64 %a3, %alu_36.i
+  %narrow.i = and i1 %t26.not.not.i, %t40.not.not.i
   %0 = sub i64 0, %a0
-  %1 = icmp ugt i64 %0, %a1
+  %1 = icmp ult i64 %a1, %0
   %narrow6.i = and i1 %1, %narrow.i
   %res = zext i1 %narrow6.i to i8
   ret i8 %res
@@ -4732,56 +4507,55 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_step_reactor(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i32 %a4, i32 %a5, i8 zeroext %a6) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a6, 0
-  %cmp_le_14.not.not.i = icmp ule i64 %a1, %a0
-  %cmp_le_23.not.not.i = icmp ule i64 %a2, %a3
-  %cmp_le_38.not.not.i = icmp ule i32 %a4, %a5
-  %cmp_le_47.i = icmp ult i32 %a5, 1025
-  %narrow.i = and i1 %cmp_le_38.not.not.i, %cmp_le_47.i
-  %narrow2.i = and i1 %cmp_le_23.not.not.i, %narrow.i
-  %narrow3.i = and i1 %cmp_le_14.not.not.i, %narrow2.i
-  %narrow4.i = and i1 %cmp_eq_5.not.i, %narrow3.i
-  %res = zext i1 %narrow4.i to i8
+  %t5.not.i = icmp eq i8 %a6, 0
+  %t16.not.not.i = icmp ule i64 %a1, %a0
+  %t27.not.not.i = icmp ule i64 %a2, %a3
+  %t44.not.not.i = icmp ule i32 %a4, %a5
+  %t55.i = icmp ult i32 %a5, 1025
+  %0 = and i1 %t16.not.not.i, %t27.not.not.i
+  %1 = and i1 %0, %t5.not.i
+  %2 = and i1 %t44.not.not.i, %t55.i
+  %narrow3.i = select i1 %1, i1 %2, i1 false
+  %res = zext i1 %narrow3.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @leansys_verify_stream_relay(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i64 %a8, i64 %a9, i64 %a10) local_unnamed_addr #0 {
 entry:
-  %cmp_lt_24.not.not.i = icmp eq i64 %a10, 0
-  %cmp_le_33.not.not.i = icmp ugt i64 %a9, %a10
-  %cmp_eq_46.not.i = icmp eq i8 %a2, 0
-  %cmp_le_55.not.not.i = icmp ugt i64 %a6, %a7
-  %cmp_eq_64.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_89.not.i = icmp eq i64 %a9, 0
+  %t5.not.i = icmp eq i8 %a0, 0
+  %t18.not.i = icmp eq i8 %a1, 0
+  %t28.not.not.i = icmp ne i64 %a10, 0
+  %t39.not.not.i = icmp ule i64 %a9, %a10
+  %t54.not.i = icmp eq i8 %a2, 0
+  %t65.not.not.i = icmp ule i64 %a6, %a7
+  %t76.not.i = icmp eq i8 %a3, 1
+  %t107.not.i = icmp eq i64 %a9, 0
   %0 = add i64 %a8, -1
-  %.not.i = icmp ult i64 %0, %a6
-  %1 = and i1 %.not.i, %cmp_eq_89.not.i
-  %2 = and i1 %cmp_eq_64.not.i, %1
-  %sel_109.i = select i1 %2, i8 1, i8 2
-  %sel_113.i = select i1 %cmp_le_55.not.not.i, i8 0, i8 %sel_109.i
-  %sel_118.i = select i1 %cmp_eq_46.not.i, i8 %sel_109.i, i8 %sel_113.i
-  %cmp_le_122.not.not.i = icmp ugt i64 %a4, %a5
-  %sel_131.i = select i1 %cmp_le_122.not.not.i, i8 0, i8 %sel_118.i
-  %sel_136.i = select i1 %cmp_eq_46.not.i, i8 %sel_131.i, i8 %sel_113.i
-  %3 = or i1 %cmp_lt_24.not.not.i, %cmp_le_33.not.not.i
-  %4 = or i8 %a1, %a0
-  %5 = icmp eq i8 %4, 0
-  %6 = select i1 %3, i8 0, i8 %sel_136.i
-  %res = select i1 %5, i8 %6, i8 0
+  %1 = icmp ult i64 %0, %a6
+  %2 = and i1 %t76.not.i, %t107.not.i
+  %3 = and i1 %1, %2
+  %t142.not.not.i = icmp ule i64 %a4, %a5
+  %4 = select i1 %t54.not.i, i1 %t142.not.not.i, i1 %t65.not.not.i
+  %.not11.i = and i1 %4, %t39.not.not.i
+  %5 = and i1 %t18.not.i, %.not11.i
+  %6 = and i1 %t28.not.not.i, %5
+  %7 = and i1 %t5.not.i, %6
+  %8 = select i1 %3, i8 1, i8 2
+  %res = select i1 %7, i8 %8, i8 0
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_fleet_endpoint_gate(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a3, 0
-  %narrow.i = and i1 %cmp_eq_27.not.i, %cmp_eq_38.not.i
-  %narrow1.i = and i1 %cmp_eq_16.not.i, %narrow.i
-  %narrow2.i = and i1 %cmp_eq_5.not.i, %narrow1.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.not.i = icmp eq i8 %a1, 1
+  %t31.not.i = icmp eq i8 %a2, 1
+  %t44.not.i = icmp eq i8 %a3, 0
+  %narrow.i = and i1 %t31.not.i, %t44.not.i
+  %narrow1.i = and i1 %t18.not.i, %narrow.i
+  %narrow2.i = and i1 %t5.not.i, %narrow1.i
   %res = zext i1 %narrow2.i to i8
   ret i8 %res
 }
@@ -4789,29 +4563,29 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_prefill_deadline_ms(i64 %a0, i64 %a1, i64 %a2, i64 %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_le_3.not.not.i = icmp ule i64 %a3, %a1
-  %cmp_eq_15.not.i = icmp eq i64 %a2, 0
-  %or.cond.i = or i1 %cmp_eq_15.not.i, %cmp_le_3.not.not.i
-  br i1 %or.cond.i, label %probe_orb_prefill_deadline_ms.exit, label %ite_then_22.i
+  %t3.not.not.i = icmp ule i64 %a3, %a1
+  %t17.not.i = icmp eq i64 %a2, 0
+  %or.cond.i = or i1 %t17.not.i, %t3.not.not.i
+  br i1 %or.cond.i, label %probe_orb_prefill_deadline_ms.exit, label %ite_then_26.i
 
-ite_then_22.i:                                    ; preds = %entry
-  %alu_26.i = lshr i64 %a0, 10
-  %cmp_eq_29.i = icmp ugt i64 %a0, 1023
-  br i1 %cmp_eq_29.i, label %ite_then_36.i, label %probe_orb_prefill_deadline_ms.exit
+ite_then_26.i:                                    ; preds = %entry
+  %alu_30.i = lshr i64 %a0, 10
+  %t33.not.i = icmp eq i64 %alu_30.i, 0
+  br i1 %t33.not.i, label %probe_orb_prefill_deadline_ms.exit, label %ite_then_42.i
 
-ite_then_36.i:                                    ; preds = %ite_then_22.i
-  %alu_41.i = sub i64 %a3, %a1
-  %div_raw_50.i = udiv i64 %alu_41.i, %a2
-  %cmp_lt_56.not.i = icmp ult i64 %div_raw_50.i, %alu_26.i
-  br i1 %cmp_lt_56.not.i, label %probe_orb_prefill_deadline_ms.exit, label %ite_then_63.i
+ite_then_42.i:                                    ; preds = %ite_then_26.i
+  %alu_47.i = sub i64 %a3, %a1
+  %t57.i = udiv i64 %alu_47.i, %a2
+  %t64.not.i = icmp ult i64 %t57.i, %alu_30.i
+  br i1 %t64.not.i, label %probe_orb_prefill_deadline_ms.exit, label %ite_then_73.i
 
-ite_then_63.i:                                    ; preds = %ite_then_36.i
-  %alu_68.i = mul i64 %alu_26.i, %a2
-  %alu_71.i = add i64 %alu_68.i, %a1
+ite_then_73.i:                                    ; preds = %ite_then_42.i
+  %alu_78.i = mul i64 %a2, %alu_30.i
+  %alu_81.i = add i64 %alu_78.i, %a1
   br label %probe_orb_prefill_deadline_ms.exit
 
-probe_orb_prefill_deadline_ms.exit:               ; preds = %entry, %ite_then_22.i, %ite_then_36.i, %ite_then_63.i
-  %common.ret.op.i = phi i64 [ %alu_71.i, %ite_then_63.i ], [ %a3, %ite_then_36.i ], [ %a1, %ite_then_22.i ], [ %a1, %entry ]
+probe_orb_prefill_deadline_ms.exit:               ; preds = %entry, %ite_then_26.i, %ite_then_42.i, %ite_then_73.i
+  %common.ret.op.i = phi i64 [ %alu_81.i, %ite_then_73.i ], [ %a1, %entry ], [ %a3, %ite_then_42.i ], [ %a1, %ite_then_26.i ]
   ret i64 %common.ret.op.i
 }
 
@@ -4819,46 +4593,33 @@ probe_orb_prefill_deadline_ms.exit:               ; preds = %entry, %ite_then_22
 define dso_local i64 @orb_scroll_policy_gap(i64 %a0, i64 %a1, i64 %a2) local_unnamed_addr #0 {
 entry:
   %alu_2.i = sub i64 %a0, %a2
-  %cmp_eq_20.i = icmp sgt i64 %a0, -1
-  %cmp_eq_23.i = icmp sgt i64 %a2, -1
-  %alu_26.i = sub i64 %alu_2.i, %a1
-  %cmp_eq_39.i = icmp sgt i64 %alu_2.i, -1
-  %cmp_eq_42.i = icmp sgt i64 %a1, -1
-  %cmp_eq_45.i = icmp sgt i64 %alu_26.i, -1
-  %sel_49.i = select i1 %cmp_eq_42.i, i64 %alu_26.i, i64 -9223372036854775808
-  %sel_53.i = select i1 %cmp_eq_45.i, i64 -9223372036854775808, i64 %sel_49.i
-  %sel_63.i = select i1 %cmp_eq_42.i, i64 %sel_53.i, i64 -9223372036854775808
-  %sel_68.i = select i1 %cmp_eq_39.i, i64 %alu_26.i, i64 %sel_63.i
-  %sel_72.i = tail call i64 @llvm.umin.i64(i64 %alu_26.i, i64 -9223372036854775808)
-  %sel_76.i = select i1 %cmp_eq_45.i, i64 -9223372036854775808, i64 %sel_72.i
-  %sel_81.i = select i1 %cmp_eq_45.i, i64 %alu_26.i, i64 %sel_72.i
-  %sel_86.i = select i1 %cmp_eq_42.i, i64 %sel_76.i, i64 %sel_81.i
-  %sel_91.i = select i1 %cmp_eq_39.i, i64 %alu_26.i, i64 %sel_86.i
-  %sel_95.i = select i1 %cmp_eq_45.i, i64 %sel_91.i, i64 9223372036854775807
-  %sel_100.i = select i1 %cmp_eq_42.i, i64 %sel_68.i, i64 %sel_95.i
-  %sel_105.i = tail call i64 @llvm.umax.i64(i64 %alu_26.i, i64 -9223372036854775808)
-  %sel_111.i = select i1 %cmp_eq_42.i, i64 %sel_105.i, i64 %alu_26.i
-  %sel_121.i = select i1 %cmp_eq_39.i, i64 %sel_100.i, i64 %sel_111.i
-  %alu_123.i = sub i64 -9223372036854775808, %a1
-  %sel_183.i = tail call i64 @llvm.umax.i64(i64 %alu_123.i, i64 -9223372036854775808)
-  %sel_189.i = select i1 %cmp_eq_42.i, i64 %sel_183.i, i64 %alu_123.i
-  %sel_196.i = select i1 %cmp_eq_23.i, i64 %sel_121.i, i64 %sel_189.i
-  %sel_201.i = select i1 %cmp_eq_39.i, i64 %sel_189.i, i64 %sel_196.i
-  %sel_211.i = select i1 %cmp_eq_23.i, i64 %sel_201.i, i64 %sel_189.i
-  %sel_216.i = select i1 %cmp_eq_20.i, i64 %sel_121.i, i64 %sel_211.i
-  %sel_231.i = select i1 %cmp_eq_39.i, i64 %sel_100.i, i64 %sel_189.i
-  %sel_236.i = select i1 %cmp_eq_23.i, i64 %sel_189.i, i64 %sel_231.i
-  %sel_241.i = select i1 %cmp_eq_20.i, i64 %sel_121.i, i64 %sel_236.i
-  %alu_243.i = sub i64 9223372036854775807, %a1
-  %0 = and i64 %alu_243.i, %a1
+  %t23.i = icmp sgt i64 %a0, -1
+  %t27.i = icmp slt i64 %a2, 0
+  %alu_31.i = sub i64 %alu_2.i, %a1
+  %t46.i = icmp sgt i64 %alu_2.i, -1
+  %t50.i = icmp sgt i64 %a1, -1
+  %0 = and i64 %alu_31.i, %a1
   %.not.not.i = icmp sgt i64 %0, -1
-  %sel_298.i = select i1 %.not.not.i, i64 %alu_243.i, i64 9223372036854775807
-  %sel_316.i = select i1 %cmp_eq_39.i, i64 %sel_241.i, i64 %sel_298.i
-  %sel_321.i = select i1 %cmp_eq_23.i, i64 %sel_216.i, i64 %sel_316.i
-  %sel_327.i = select i1 %cmp_eq_39.i, i64 %sel_189.i, i64 %sel_111.i
-  %sel_333.i = select i1 %cmp_eq_23.i, i64 %sel_327.i, i64 %sel_121.i
-  %sel_343.i = select i1 %cmp_eq_20.i, i64 %sel_321.i, i64 %sel_333.i
-  ret i64 %sel_343.i
+  %sel_64.i = select i1 %.not.not.i, i64 %alu_31.i, i64 9223372036854775807
+  %sel_68.i = tail call i64 @llvm.umax.i64(i64 %alu_31.i, i64 -9223372036854775808)
+  %sel_73.i = select i1 %t50.i, i64 %sel_68.i, i64 %alu_31.i
+  %sel_78.i = select i1 %t46.i, i64 %sel_64.i, i64 %sel_73.i
+  %alu_80.i = sub i64 -9223372036854775808, %a1
+  %sel_103.i = tail call i64 @llvm.umax.i64(i64 %alu_80.i, i64 -9223372036854775808)
+  %sel_108.i = select i1 %t50.i, i64 %sel_103.i, i64 %alu_80.i
+  %1 = and i1 %t27.i, %t46.i
+  %sel_154.i = select i1 %1, i64 %sel_64.i, i64 %sel_108.i
+  %sel_159.i = select i1 %t23.i, i64 %sel_78.i, i64 %sel_154.i
+  %alu_161.i = sub i64 9223372036854775807, %a1
+  %2 = and i64 %alu_161.i, %a1
+  %.not.not55.i = icmp sgt i64 %2, -1
+  %sel_180.i = select i1 %.not.not55.i, i64 %alu_161.i, i64 9223372036854775807
+  %sel_195.i = select i1 %t46.i, i64 %sel_159.i, i64 %sel_180.i
+  %sel_200.i = select i1 %t27.i, i64 %sel_195.i, i64 %sel_78.i
+  %sel_206.i = select i1 %t46.i, i64 %sel_108.i, i64 %sel_73.i
+  %sel_217.i = select i1 %t27.i, i64 %sel_78.i, i64 %sel_206.i
+  %sel_222.i = select i1 %t23.i, i64 %sel_200.i, i64 %sel_217.i
+  ret i64 %sel_222.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -4944,10 +4705,9 @@ entry:
   %11 = icmp eq i64 %alu_258.i, 0
   %alu_304.i = select i1 %11, i64 %alu_293.i, i64 0
   %alu_307.i = or i64 %alu_304.i, %alu_299.i
-  %alu_309.i = xor i64 %alu_307.i, -9223372036854775808
-  %alu_311.i = sub i64 -9223372036854775808, %alu_309.i
-  %alu_316.i = xor i64 %alu_311.i, %alu_309.i
-  %alu_319.i = or i64 %alu_316.i, %alu_304.i
+  %12 = xor i64 %alu_307.i, 9223372036854775807
+  %alu_309.neg.i = add i64 %12, 1
+  %alu_319.i = or i64 %alu_309.neg.i, %alu_304.i
   %isnotneg.inv.i = icmp slt i64 %alu_319.i, 0
   %alu_332.i = select i1 %isnotneg.inv.i, i64 0, i64 %alu_307.i
   %alu_334.i = xor i64 %alu_228.i, -9223372036854775808
@@ -4957,14 +4717,13 @@ entry:
   %alu_345.i = xor i64 %alu_339.i, %alu_334.i
   %alu_348.i = or i64 %alu_345.i, %alu_342.i
   %alu_351.i = xor i64 %alu_348.i, %alu_336.i
-  %isnotneg48.i = icmp slt i64 %alu_351.i, 0
-  %alu_374.i = select i1 %isnotneg48.i, i64 %alu_332.i, i64 %alu_228.i
-  %alu_376.i = xor i64 %alu_374.i, -9223372036854775808
-  %alu_378.i = sub i64 -9223372036854775808, %alu_376.i
-  %alu_383.i = xor i64 %alu_378.i, %alu_376.i
-  %alu_386.i = or i64 %alu_383.i, %alu_374.i
-  %isnotneg.inv49.i = icmp slt i64 %alu_386.i, 0
-  %alu_399.i = select i1 %isnotneg.inv49.i, i64 0, i64 %alu_374.i
+  %isnotneg.i = icmp slt i64 %alu_351.i, 0
+  %alu_374.i = select i1 %isnotneg.i, i64 %alu_332.i, i64 %alu_228.i
+  %13 = xor i64 %alu_374.i, 9223372036854775807
+  %alu_376.neg.i = add i64 %13, 1
+  %alu_386.i = or i64 %alu_376.neg.i, %alu_374.i
+  %isnotneg48.inv.i = icmp slt i64 %alu_386.i, 0
+  %alu_399.i = select i1 %isnotneg48.inv.i, i64 0, i64 %alu_374.i
   ret i64 %alu_399.i
 }
 
@@ -4978,252 +4737,247 @@ entry:
   %0 = xor i64 %ext1, 4294967294
   %alu_12.neg.i = add nuw nsw i64 %0, 1
   %alu_21.i = lshr i64 %alu_12.neg.i, 31
-  %alu_33.i = and i64 %alu_21.i, 1
-  %alu_39.i = xor i64 %alu_33.i, 1
-  %alu_46.i = shl nuw nsw i64 %alu_39.i, 9
-  %alu_51.i = xor i64 %a4, -9223372036854775808
-  %alu_54.i = sub i64 -9223372036854775808, %alu_51.i
-  %alu_60.i = xor i64 %alu_54.i, %alu_51.i
-  %alu_63.i = or i64 %alu_60.i, %a4
-  %isnotneg.inv.i = icmp slt i64 %alu_63.i, 0
-  %alu_80.i = select i1 %isnotneg.inv.i, i64 0, i64 %a4
-  %alu_83.i = sub i64 4294967295, %alu_80.i
-  %alu_92.i = or i64 %alu_83.i, %alu_80.i
-  %isnotneg.inv310.i = icmp slt i64 %alu_92.i, 0
-  %alu_115.i = select i1 %isnotneg.inv310.i, i64 0, i64 4294967295
-  %alu_120.i = and i64 %alu_115.i, %alu_80.i
-  %alu_126.i = xor i64 %alu_115.i, 4294967295
-  %alu_138.i = or i64 %alu_120.i, %alu_126.i
-  %alu_142.i = sub i64 1073741823, %a4
-  %alu_151.i = or i64 %alu_142.i, %a4
-  %isnotneg.i = icmp sgt i64 %alu_151.i, -1
-  %alu_175.i = sub i64 -1073741825, %a4
-  %1 = and i64 %alu_175.i, %a4
-  %2 = icmp slt i64 %1, 0
-  %3 = or i1 %2, %isnotneg.i
+  %t35.i = and i64 %alu_21.i, 1
+  %alu_40.i = xor i64 %t35.i, 1
+  %t49.i = shl nuw nsw i64 %alu_40.i, 9
+  %alu_53.i = xor i64 %a4, -9223372036854775808
+  %1 = sub i64 -9223372036854775808, %a4
+  %2 = or i64 %1, %a4
+  %isneg.inv.i = icmp slt i64 %2, 0
+  %alu_83.i = select i1 %isneg.inv.i, i64 0, i64 %a4
+  %alu_86.i = sub i64 4294967295, %alu_83.i
+  %alu_95.i = or i64 %alu_86.i, %alu_83.i
+  %isnotneg.inv.i = icmp slt i64 %alu_95.i, 0
+  %alu_119.i = select i1 %isnotneg.inv.i, i64 0, i64 4294967295
+  %alu_124.i = and i64 %alu_119.i, %alu_83.i
+  %alu_130.i = xor i64 %alu_119.i, 4294967295
+  %alu_136.i = or i64 %alu_124.i, %alu_130.i
+  %alu_140.i = sub i64 1073741823, %a4
+  %alu_149.i = or i64 %alu_140.i, %a4
+  %isnotneg.i = icmp slt i64 %alu_149.i, 0
+  %alu_174.i = sub i64 -1073741825, %a4
+  %3 = and i64 %alu_174.i, %a4
+  %4 = icmp sgt i64 %3, -1
+  %.not336.i = and i1 %4, %isnotneg.i
   %alu_202.i = sub i64 1073741823, %a5
   %alu_211.i = or i64 %alu_202.i, %a5
-  %isnotneg312.i = icmp sgt i64 %alu_211.i, -1
-  %alu_235.i = sub i64 -1073741825, %a5
-  %4 = and i64 %alu_235.i, %a5
-  %5 = icmp slt i64 %4, 0
-  %6 = or i1 %5, %isnotneg312.i
-  %alu_264314.i = and i1 %3, %6
-  %alu_268.i = sub i64 1073741823, %a6
-  %alu_277.i = or i64 %alu_268.i, %a6
-  %isnotneg315.i = icmp sgt i64 %alu_277.i, -1
-  %alu_301.i = sub i64 -1073741825, %a6
-  %7 = and i64 %alu_301.i, %a6
-  %8 = icmp slt i64 %7, 0
-  %9 = or i1 %8, %isnotneg315.i
-  %alu_330317.i = and i1 %alu_264314.i, %9
-  %alu_334.i = sub i64 1073741823, %a7
-  %alu_343.i = or i64 %alu_334.i, %a7
-  %isnotneg318.i = icmp sgt i64 %alu_343.i, -1
-  %alu_367.i = sub i64 -1073741825, %a7
-  %10 = and i64 %alu_367.i, %a7
-  %11 = icmp slt i64 %10, 0
-  %12 = or i1 %11, %isnotneg318.i
-  %alu_396320.i = and i1 %alu_330317.i, %12
-  %alu_400.i = sub i64 %a5, %a6
-  %alu_403.i = lshr i64 %a5, 63
-  %alu_409.i = lshr i64 %a6, 63
-  %alu_415.i = lshr i64 %alu_400.i, 63
-  %alu_423.i = xor i64 %alu_403.i, 1
-  %alu_429.i = and i64 %alu_423.i, %alu_409.i
-  %alu_435.i = and i64 %alu_429.i, %alu_415.i
-  %alu_441.i = xor i64 %alu_409.i, 1
-  %alu_453.i = xor i64 %alu_415.i, -1
-  %13 = and i64 %alu_403.i, %alu_453.i
-  %alu_459.i = and i64 %13, %alu_441.i
-  %alu_465.i = sub nsw i64 0, %alu_459.i
-  %alu_468.i = and i64 %alu_465.i, -9223372036854775808
-  %14 = icmp eq i64 %alu_459.i, 0
-  %alu_474.i = select i1 %14, i64 %alu_400.i, i64 0
-  %alu_477.i = or i64 %alu_474.i, %alu_468.i
-  %alu_482.i = sub nsw i64 0, %alu_435.i
-  %alu_485.i = and i64 %alu_482.i, 9223372036854775807
-  %15 = icmp eq i64 %alu_435.i, 0
-  %alu_491.i = select i1 %15, i64 %alu_477.i, i64 0
-  %alu_494.i = or i64 %alu_491.i, %alu_485.i
-  %alu_497.i = xor i64 %alu_494.i, -9223372036854775808
-  %alu_500.i = sub i64 -9223372036854775808, %alu_497.i
-  %alu_506.i = xor i64 %alu_500.i, %alu_497.i
-  %alu_509.i = or i64 %alu_506.i, %alu_491.i
-  %isnotneg321.inv.i = icmp slt i64 %alu_509.i, 0
-  %alu_526.i = select i1 %isnotneg321.inv.i, i64 0, i64 %alu_494.i
-  %alu_529.i = xor i64 %a7, -9223372036854775808
-  %alu_532.i = xor i64 %alu_526.i, -9223372036854775808
-  %alu_535.i = sub i64 %alu_532.i, %alu_529.i
-  %alu_538.i = xor i64 %alu_526.i, %a7
-  %alu_541.i = xor i64 %alu_535.i, %alu_529.i
-  %alu_544.i = or i64 %alu_541.i, %alu_538.i
-  %alu_547.i = xor i64 %alu_544.i, %alu_532.i
-  %isnotneg322323.i = icmp slt i64 %alu_547.i, 0
-  %alu_576.i = select i1 %isnotneg322323.i, i64 %alu_526.i, i64 %a7
-  %alu_579.i = xor i64 %alu_576.i, -9223372036854775808
-  %alu_582.i = sub i64 -9223372036854775808, %alu_579.i
-  %alu_588.i = xor i64 %alu_582.i, %alu_579.i
-  %alu_591.i = or i64 %alu_588.i, %alu_576.i
-  %isnotneg324.inv.i = icmp slt i64 %alu_591.i, 0
-  %alu_608.i = select i1 %isnotneg324.inv.i, i64 0, i64 %alu_576.i
-  %alu_611.i = add i64 %a7, %a4
-  %alu_614.i = lshr i64 %a4, 63
-  %alu_620.i = lshr i64 %a7, 63
-  %alu_626.i = lshr i64 %alu_611.i, 63
-  %alu_646.demorgan.i = or i64 %alu_620.i, %alu_614.i
-  %alu_646.i = xor i64 %alu_646.demorgan.i, -1
-  %alu_652.i = and i64 %alu_626.i, %alu_646.i
-  %alu_664.i = xor i64 %alu_626.i, -1
-  %16 = and i64 %alu_614.i, %alu_664.i
-  %alu_670.i = and i64 %16, %alu_620.i
-  %alu_676.i = sub nsw i64 0, %alu_670.i
-  %alu_679.i = and i64 %alu_676.i, -9223372036854775808
-  %17 = icmp eq i64 %alu_670.i, 0
-  %alu_685.i = select i1 %17, i64 %alu_611.i, i64 0
-  %alu_688.i = or i64 %alu_685.i, %alu_679.i
-  %alu_693.i = sub nsw i64 0, %alu_652.i
-  %alu_696.i = and i64 %alu_693.i, 9223372036854775807
-  %18 = icmp eq i64 %alu_652.i, 0
-  %alu_702.i = select i1 %18, i64 %alu_688.i, i64 0
-  %alu_705.i = or i64 %alu_702.i, %alu_696.i
-  %alu_708.i = xor i64 %alu_705.i, -9223372036854775808
-  %alu_711.i = sub i64 %alu_532.i, %alu_708.i
-  %alu_714.i = xor i64 %alu_526.i, %alu_702.i
-  %alu_717.i = xor i64 %alu_711.i, %alu_708.i
-  %alu_720.i = or i64 %alu_717.i, %alu_714.i
-  %alu_723.i = xor i64 %alu_720.i, %alu_532.i
-  %isnotneg325326.i = icmp slt i64 %alu_723.i, 0
-  %alu_752.i = select i1 %isnotneg325326.i, i64 %alu_526.i, i64 %alu_705.i
-  %alu_755.i = xor i64 %alu_752.i, -9223372036854775808
-  %alu_758.i = sub i64 -9223372036854775808, %alu_755.i
-  %alu_764.i = xor i64 %alu_758.i, %alu_755.i
-  %alu_767.i = or i64 %alu_764.i, %alu_752.i
-  %isnotneg327.inv.i = icmp slt i64 %alu_767.i, 0
-  %alu_789.i = sub nsw i64 0, %alu_39.i
-  %alu_792.i = and i64 %alu_526.i, %alu_789.i
-  %19 = icmp eq i64 %alu_33.i, 0
-  %20 = select i1 %19, i1 true, i1 %isnotneg327.inv.i
-  %alu_798.i = select i1 %20, i64 0, i64 %alu_752.i
-  %alu_801.i = or i64 %alu_798.i, %alu_792.i
-  %alu_808.i = sub nsw i64 0, %ext0
-  %alu_809.i = lshr i64 %alu_808.i, 31
-  %21 = or i64 %alu_809.i, -2
-  %alu_827.neg.i = add nsw i64 %21, 1
-  %22 = xor i64 %ext0, 4294967294
-  %alu_833.neg.i = add nuw nsw i64 %22, 1
-  %alu_842.i = lshr i64 %alu_833.neg.i, 31
-  %alu_854.i = and i64 %alu_842.i, 1
-  %alu_860.i = xor i64 %alu_854.i, 1
-  %23 = xor i64 %ext0, 4294967293
-  %alu_866.neg.i = add nuw nsw i64 %23, 1
-  %alu_875.i = lshr i64 %alu_866.neg.i, 31
-  %alu_887.i = and i64 %alu_875.i, 1
-  %alu_893.i = xor i64 %alu_887.i, 1
-  %alu_899.i = or i64 %alu_860.i, %alu_893.i
-  %alu_905.i = sub nsw i64 0, %alu_899.i
-  %alu_908.i = and i64 %alu_608.i, %alu_905.i
-  %24 = icmp eq i64 %alu_899.i, 0
-  %alu_914.i = select i1 %24, i64 %alu_526.i, i64 0
-  %alu_917.i = or i64 %alu_908.i, %alu_914.i
-  %alu_925.i = and i64 %alu_801.i, %alu_827.neg.i
-  %alu_928.i = sub nsw i64 4294967294, %21
-  %alu_931.i = and i64 %alu_917.i, %alu_928.i
-  %alu_934.i = or i64 %alu_925.i, %alu_931.i
-  %alu_937.i = sub i64 %a5, %alu_608.i
-  %alu_940.i = lshr i64 %alu_608.i, 63
-  %alu_946.i = lshr i64 %alu_937.i, 63
-  %alu_954.i = and i64 %alu_940.i, %alu_423.i
-  %alu_960.i = and i64 %alu_954.i, %alu_946.i
-  %.demorgan.i = or i64 %alu_946.i, %alu_940.i
-  %25 = xor i64 %.demorgan.i, -1
-  %alu_984.i = and i64 %alu_403.i, %25
-  %alu_990.i = sub nsw i64 0, %alu_984.i
-  %alu_993.i = and i64 %alu_990.i, -9223372036854775808
-  %26 = icmp eq i64 %alu_984.i, 0
-  %alu_999.i = select i1 %26, i64 %alu_937.i, i64 0
-  %alu_1002.i = or i64 %alu_999.i, %alu_993.i
-  %alu_1007.i = sub nsw i64 0, %alu_960.i
-  %alu_1010.i = and i64 %alu_1007.i, 9223372036854775807
-  %27 = icmp eq i64 %alu_960.i, 0
-  %alu_1016.i = select i1 %27, i64 %alu_1002.i, i64 0
-  %alu_1019.i = or i64 %alu_1016.i, %alu_1010.i
-  %alu_1022.i = sub i64 %alu_1019.i, %a6
-  %alu_1025.i = lshr i64 %alu_1016.i, 63
-  %alu_1031.i = lshr i64 %alu_1022.i, 63
-  %alu_1039.i = xor i64 %alu_1025.i, -1
-  %alu_1045.i = and i64 %alu_409.i, %alu_1039.i
-  %alu_1051.i = and i64 %alu_1045.i, %alu_1031.i
-  %alu_1063.i = xor i64 %alu_1031.i, -1
-  %28 = and i64 %alu_441.i, %alu_1063.i
-  %alu_1069.i = and i64 %28, %alu_1025.i
-  %alu_1075.i = sub nsw i64 0, %alu_1069.i
-  %alu_1078.i = and i64 %alu_1075.i, -9223372036854775808
-  %29 = icmp eq i64 %alu_1069.i, 0
-  %alu_1084.i = select i1 %29, i64 %alu_1022.i, i64 0
-  %alu_1087.i = or i64 %alu_1084.i, %alu_1078.i
-  %alu_1092.i = sub nsw i64 0, %alu_1051.i
-  %alu_1095.i = and i64 %alu_1092.i, 9223372036854775800
-  %30 = icmp eq i64 %alu_1051.i, 0
-  %alu_1101.i = select i1 %30, i64 %alu_1087.i, i64 0
-  %alu_1104.i = or i64 %alu_1101.i, %alu_1095.i
-  %alu_1107.i = xor i64 %alu_608.i, -9223372036854775808
-  %alu_1110.i = sub i64 %alu_1107.i, %alu_51.i
-  %alu_1113.i = xor i64 %alu_608.i, %a4
-  %alu_1116.i = xor i64 %alu_1110.i, %alu_51.i
-  %alu_1119.i = or i64 %alu_1116.i, %alu_1113.i
-  %alu_1122.i = xor i64 %alu_1119.i, %alu_1107.i
-  %alu_1125.i = lshr i64 %alu_1122.i, 63
-  %alu_1140.not.i = add i64 %alu_1104.i, -24
-  %alu_1146.i = or i64 %alu_1140.not.i, %alu_1101.i
-  %isneg.i = icmp slt i64 %alu_1146.i, 0
-  %alu_1146.i.lobit = lshr i64 %alu_1146.i, 63
-  %alu_1181.i = or i64 %alu_1146.i.lobit, %alu_39.i
-  %31 = xor i64 %ext3, 4294967294
-  %alu_1205.neg.i = add nuw nsw i64 %31, 1
-  %alu_1214.i = lshr i64 %alu_1205.neg.i, 31
-  %32 = and i64 %alu_1214.i, %alu_1125.i
-  %alu_1250.i = and i64 %32, %alu_39.i
-  %33 = xor i64 %alu_1250.i, -1
-  %alu_1274.i = select i1 %isneg.i, i64 1, i64 %33
+  %isnotneg311.i = icmp slt i64 %alu_211.i, 0
+  %alu_236.i = sub i64 -1073741825, %a5
+  %5 = and i64 %alu_236.i, %a5
+  %6 = icmp sgt i64 %5, -1
+  %.not338.i = and i1 %6, %isnotneg311.i
+  %alu_266313.not334.i = or i1 %.not336.i, %.not338.i
+  %alu_270.i = sub i64 1073741823, %a6
+  %alu_279.i = or i64 %alu_270.i, %a6
+  %isnotneg314.i = icmp slt i64 %alu_279.i, 0
+  %alu_304.i = sub i64 -1073741825, %a6
+  %7 = and i64 %alu_304.i, %a6
+  %8 = icmp sgt i64 %7, -1
+  %.not340.i = and i1 %8, %isnotneg314.i
+  %alu_334316.not331.i = or i1 %alu_266313.not334.i, %.not340.i
+  %alu_338.i = sub i64 1073741823, %a7
+  %alu_347.i = or i64 %alu_338.i, %a7
+  %isnotneg317.i = icmp slt i64 %alu_347.i, 0
+  %alu_372.i = sub i64 -1073741825, %a7
+  %9 = and i64 %alu_372.i, %a7
+  %10 = icmp sgt i64 %9, -1
+  %.not342.i = and i1 %10, %isnotneg317.i
+  %alu_402319.not.i = or i1 %alu_334316.not331.i, %.not342.i
+  %alu_406.i = sub i64 %a5, %a6
+  %t411.i = lshr i64 %a5, 63
+  %t418.i = lshr i64 %a6, 63
+  %t425.i = lshr i64 %alu_406.i, 63
+  %alu_432.i = xor i64 %t411.i, 1
+  %alu_438.i = and i64 %alu_432.i, %t418.i
+  %alu_444.i = and i64 %alu_438.i, %t425.i
+  %alu_450.i = xor i64 %t418.i, 1
+  %alu_462.i = xor i64 %t425.i, -1
+  %11 = and i64 %t411.i, %alu_462.i
+  %alu_468.i = and i64 %11, %alu_450.i
+  %alu_474.i = sub nsw i64 0, %alu_468.i
+  %alu_477.i = and i64 %alu_474.i, -9223372036854775808
+  %12 = icmp eq i64 %alu_468.i, 0
+  %alu_483.i = select i1 %12, i64 %alu_406.i, i64 0
+  %alu_486.i = or i64 %alu_483.i, %alu_477.i
+  %alu_491.i = sub nsw i64 0, %alu_444.i
+  %alu_494.i = and i64 %alu_491.i, 9223372036854775807
+  %13 = icmp eq i64 %alu_444.i, 0
+  %alu_500.i = select i1 %13, i64 %alu_486.i, i64 0
+  %alu_503.i = or i64 %alu_500.i, %alu_494.i
+  %14 = xor i64 %alu_503.i, 9223372036854775807
+  %alu_506.neg.i = add i64 %14, 1
+  %alu_518.i = or i64 %alu_506.neg.i, %alu_500.i
+  %isnotneg320.inv.i = icmp slt i64 %alu_518.i, 0
+  %alu_536.i = select i1 %isnotneg320.inv.i, i64 0, i64 %alu_503.i
+  %alu_539.i = xor i64 %a7, -9223372036854775808
+  %alu_542.i = xor i64 %alu_536.i, -9223372036854775808
+  %alu_545.i = sub i64 %alu_542.i, %alu_539.i
+  %alu_548.i = xor i64 %alu_536.i, %a7
+  %alu_551.i = xor i64 %alu_545.i, %alu_539.i
+  %alu_554.i = or i64 %alu_551.i, %alu_548.i
+  %alu_557.i = xor i64 %alu_554.i, %alu_542.i
+  %isnotneg321.i = icmp slt i64 %alu_557.i, 0
+  %alu_587.i = select i1 %isnotneg321.i, i64 %alu_536.i, i64 %a7
+  %15 = xor i64 %alu_587.i, 9223372036854775807
+  %alu_590.neg.i = add i64 %15, 1
+  %alu_602.i = or i64 %alu_590.neg.i, %alu_587.i
+  %isnotneg322.inv.i = icmp slt i64 %alu_602.i, 0
+  %alu_620.i = select i1 %isnotneg322.inv.i, i64 0, i64 %alu_587.i
+  %alu_623.i = add i64 %a7, %a4
+  %t628.i = lshr i64 %a4, 63
+  %t635.i = lshr i64 %a7, 63
+  %t642.i = lshr i64 %alu_623.i, 63
+  %alu_661.demorgan.i = or i64 %t635.i, %t628.i
+  %alu_661.i = xor i64 %alu_661.demorgan.i, -1
+  %alu_667.i = and i64 %t642.i, %alu_661.i
+  %alu_679.i = xor i64 %t642.i, -1
+  %16 = and i64 %t628.i, %alu_679.i
+  %alu_685.i = and i64 %16, %t635.i
+  %alu_691.i = sub nsw i64 0, %alu_685.i
+  %alu_694.i = and i64 %alu_691.i, -9223372036854775808
+  %17 = icmp eq i64 %alu_685.i, 0
+  %alu_700.i = select i1 %17, i64 %alu_623.i, i64 0
+  %alu_703.i = or i64 %alu_700.i, %alu_694.i
+  %alu_708.i = sub nsw i64 0, %alu_667.i
+  %alu_711.i = and i64 %alu_708.i, 9223372036854775807
+  %18 = icmp eq i64 %alu_667.i, 0
+  %alu_717.i = select i1 %18, i64 %alu_703.i, i64 0
+  %alu_720.i = or i64 %alu_717.i, %alu_711.i
+  %alu_723.i = xor i64 %alu_720.i, -9223372036854775808
+  %alu_726.i = sub i64 %alu_542.i, %alu_723.i
+  %alu_729.i = xor i64 %alu_536.i, %alu_717.i
+  %alu_732.i = xor i64 %alu_726.i, %alu_723.i
+  %alu_735.i = or i64 %alu_732.i, %alu_729.i
+  %alu_738.i = xor i64 %alu_735.i, %alu_542.i
+  %isnotneg323.i = icmp slt i64 %alu_738.i, 0
+  %alu_768.i = select i1 %isnotneg323.i, i64 %alu_536.i, i64 %alu_720.i
+  %19 = xor i64 %alu_768.i, 9223372036854775807
+  %alu_771.neg.i = add i64 %19, 1
+  %alu_783.i = or i64 %alu_771.neg.i, %alu_768.i
+  %isnotneg325.inv.i = icmp slt i64 %alu_783.i, 0
+  %alu_806.i = sub nsw i64 0, %alu_40.i
+  %alu_809.i = and i64 %alu_536.i, %alu_806.i
+  %20 = icmp eq i64 %t35.i, 0
+  %21 = select i1 %20, i1 true, i1 %isnotneg325.inv.i
+  %alu_815.i = select i1 %21, i64 0, i64 %alu_768.i
+  %alu_818.i = or i64 %alu_815.i, %alu_809.i
+  %alu_825.i = sub nsw i64 0, %ext0
+  %alu_826.i = lshr i64 %alu_825.i, 31
+  %22 = or i64 %alu_826.i, -2
+  %alu_845.neg.i = add nsw i64 %22, 1
+  %23 = xor i64 %ext0, 4294967294
+  %alu_851.neg.i = add nuw nsw i64 %23, 1
+  %alu_860.i = lshr i64 %alu_851.neg.i, 31
+  %t874.i = and i64 %alu_860.i, 1
+  %alu_879.i = xor i64 %t874.i, 1
+  %24 = xor i64 %ext0, 4294967293
+  %alu_885.neg.i = add nuw nsw i64 %24, 1
+  %alu_894.i = lshr i64 %alu_885.neg.i, 31
+  %t908.i = and i64 %alu_894.i, 1
+  %alu_913.i = xor i64 %t908.i, 1
+  %alu_919.i = or i64 %alu_879.i, %alu_913.i
+  %alu_925.i = sub nsw i64 0, %alu_919.i
+  %alu_928.i = and i64 %alu_620.i, %alu_925.i
+  %25 = icmp eq i64 %alu_919.i, 0
+  %alu_934.i = select i1 %25, i64 %alu_536.i, i64 0
+  %alu_937.i = or i64 %alu_928.i, %alu_934.i
+  %alu_945.i = and i64 %alu_818.i, %alu_845.neg.i
+  %alu_948.i = sub nsw i64 4294967294, %22
+  %alu_951.i = and i64 %alu_937.i, %alu_948.i
+  %alu_954.i = or i64 %alu_945.i, %alu_951.i
+  %alu_957.i = sub i64 %a5, %alu_620.i
+  %t962.i = lshr i64 %alu_620.i, 63
+  %t969.i = lshr i64 %alu_957.i, 63
+  %alu_976.i = and i64 %t962.i, %alu_432.i
+  %alu_982.i = and i64 %alu_976.i, %t969.i
+  %.demorgan.i = or i64 %t969.i, %t962.i
+  %26 = xor i64 %.demorgan.i, -1
+  %alu_1006.i = and i64 %t411.i, %26
+  %alu_1012.i = sub nsw i64 0, %alu_1006.i
+  %alu_1015.i = and i64 %alu_1012.i, -9223372036854775808
+  %27 = icmp eq i64 %alu_1006.i, 0
+  %alu_1021.i = select i1 %27, i64 %alu_957.i, i64 0
+  %alu_1024.i = or i64 %alu_1021.i, %alu_1015.i
+  %alu_1029.i = sub nsw i64 0, %alu_982.i
+  %alu_1032.i = and i64 %alu_1029.i, 9223372036854775807
+  %28 = icmp eq i64 %alu_982.i, 0
+  %alu_1038.i = select i1 %28, i64 %alu_1024.i, i64 0
+  %alu_1041.i = or i64 %alu_1038.i, %alu_1032.i
+  %alu_1044.i = sub i64 %alu_1041.i, %a6
+  %t1049.i = lshr i64 %alu_1038.i, 63
+  %t1056.i = lshr i64 %alu_1044.i, 63
+  %alu_1063.i = xor i64 %t1049.i, -1
+  %alu_1069.i = and i64 %t418.i, %alu_1063.i
+  %alu_1075.i = and i64 %alu_1069.i, %t1056.i
+  %alu_1087.i = xor i64 %t1056.i, -1
+  %29 = and i64 %alu_450.i, %alu_1087.i
+  %alu_1093.i = and i64 %29, %t1049.i
+  %alu_1099.i = sub nsw i64 0, %alu_1093.i
+  %alu_1102.i = and i64 %alu_1099.i, -9223372036854775808
+  %30 = icmp eq i64 %alu_1093.i, 0
+  %alu_1108.i = select i1 %30, i64 %alu_1044.i, i64 0
+  %alu_1111.i = or i64 %alu_1108.i, %alu_1102.i
+  %alu_1116.i = sub nsw i64 0, %alu_1075.i
+  %alu_1119.i = and i64 %alu_1116.i, 9223372036854775800
+  %31 = icmp eq i64 %alu_1075.i, 0
+  %alu_1125.i = select i1 %31, i64 %alu_1111.i, i64 0
+  %alu_1128.i = or i64 %alu_1125.i, %alu_1119.i
+  %alu_1131.i = xor i64 %alu_620.i, -9223372036854775808
+  %alu_1134.i = sub i64 %alu_1131.i, %alu_53.i
+  %alu_1137.i = xor i64 %alu_620.i, %a4
+  %alu_1140.i = xor i64 %alu_1134.i, %alu_53.i
+  %alu_1143.i = or i64 %alu_1140.i, %alu_1137.i
+  %alu_1146.i = xor i64 %alu_1143.i, %alu_1131.i
+  %t1151.i = lshr i64 %alu_1146.i, 63
+  %alu_1165.not.i = add i64 %alu_1128.i, -24
+  %alu_1171.i = or i64 %alu_1165.not.i, %alu_1125.i
+  %isneg326.i = icmp slt i64 %alu_1171.i, 0
+  %alu_1171.i.lobit = lshr i64 %alu_1171.i, 63
+  %alu_1207.i = or i64 %alu_1171.i.lobit, %alu_40.i
+  %32 = xor i64 %ext3, 4294967294
+  %alu_1231.neg.i = add nuw nsw i64 %32, 1
+  %alu_1240.i = lshr i64 %alu_1231.neg.i, 31
+  %33 = and i64 %alu_1240.i, %t1151.i
+  %alu_1277.i = and i64 %33, %alu_40.i
   %34 = xor i64 %ext2, 4294967294
-  %alu_1286.neg.i = add nuw nsw i64 %34, 1
-  %alu_1295.i = lshr i64 %alu_1286.neg.i, 31
-  %alu_1313.i = xor i64 %alu_1295.i, -1
-  %alu_1319.i = and i64 %alu_893.i, %alu_1313.i
-  %alu_1325.i = or i64 %alu_1319.i, %alu_860.i
-  %35 = and i64 %alu_893.i, %alu_1274.i
-  %alu_1337.i = and i64 %35, %alu_39.i
-  %alu_1355.i = or i64 %alu_1337.i, %alu_887.i
-  %isneg328.inv.i = icmp slt i64 %alu_1122.i, 0
-  %alu_1199.i = select i1 %isneg328.inv.i, i64 0, i64 %alu_1325.i
-  %alu_1367.i = and i64 %alu_1181.i, %alu_1199.i
-  %36 = icmp eq i64 %alu_1325.i, 0
-  %alu_1379.i = select i1 %36, i64 %alu_1355.i, i64 0
-  %alu_1386.i = or i64 %alu_1379.i, %alu_1367.i
-  %alu_1392.i = and i64 %alu_827.neg.i, 8388607
-  %alu_1397.i = and i64 %alu_39.i, %alu_827.neg.i
-  %alu_1403.i = xor i64 %alu_1392.i, 8388607
-  %alu_1409.i = and i64 %alu_1386.i, %alu_1403.i
-  %alu_1415.i = or i64 %alu_1409.i, %alu_1397.i
-  %alu_1422.i = shl nuw nsw i64 %alu_1415.i, 9
-  %alu_1434.i = shl i64 %alu_934.i, 32
-  %alu_1429.i = or disjoint i64 %alu_1422.i, %alu_1434.i
-  %alu_1443.i = or disjoint i64 %alu_1429.i, 257
-  %alu_1456.i = shl nuw i64 %alu_138.i, 32
-  %alu_1448.i = or disjoint i64 %alu_1456.i, %alu_46.i
-  %alu_1460.i = or disjoint i64 %alu_1448.i, 3
-  %alu_1471.i = or disjoint i64 %alu_1448.i, 2
-  %alu_1479.i = sub nsw i64 3, %ext0
-  %alu_1497.i = lshr i64 %alu_1479.i, 31
-  %37 = or i64 %alu_1497.i, -2
-  %alu_1516.neg.i = add nsw i64 %37, 1
-  %alu_1534.i = select i1 %alu_396320.i, i64 %alu_1443.i, i64 %alu_1460.i
-  %alu_1542.i = and i64 %alu_1534.i, %alu_1516.neg.i
-  %alu_1545.i = sub nsw i64 -2, %37
-  %alu_1548.i = and i64 %alu_1471.i, %alu_1545.i
-  %alu_1551.i = or i64 %alu_1542.i, %alu_1548.i
-  ret i64 %alu_1551.i
+  %alu_1313.neg.i = add nuw nsw i64 %34, 1
+  %alu_1322.i = lshr i64 %alu_1313.neg.i, 31
+  %alu_1341.i = xor i64 %alu_1322.i, -1
+  %alu_1347.i = and i64 %alu_913.i, %alu_1341.i
+  %alu_1353.i = or i64 %alu_1347.i, %alu_879.i
+  %35 = xor i64 %alu_1277.i, -1
+  %36 = select i1 %isneg326.i, i64 1, i64 %35
+  %37 = and i64 %36, %alu_40.i
+  %alu_1383.i = or i64 %37, %t908.i
+  %isneg327.inv.i = icmp slt i64 %alu_1146.i, 0
+  %alu_1225.i = select i1 %isneg327.inv.i, i64 0, i64 %alu_1353.i
+  %alu_1395.i = and i64 %alu_1207.i, %alu_1225.i
+  %38 = icmp eq i64 %alu_1353.i, 0
+  %alu_1407.i = select i1 %38, i64 %alu_1383.i, i64 0
+  %alu_1413.i = or i64 %alu_1395.i, %alu_1407.i
+  %alu_1420.i = and i64 %alu_845.neg.i, 4294967295
+  %alu_1425.i = and i64 %alu_40.i, %alu_845.neg.i
+  %alu_1431.i = xor i64 %alu_1420.i, 4294967295
+  %alu_1437.i = and i64 %alu_1413.i, %alu_1431.i
+  %alu_1443.i = or i64 %alu_1437.i, %alu_1425.i
+  %t1452.i = shl nuw nsw i64 %alu_1443.i, 9
+  %alu_1463.i = shl i64 %alu_954.i, 32
+  %alu_1458.i = or i64 %alu_1463.i, %t1452.i
+  %alu_1473.i = or disjoint i64 %alu_1458.i, 257
+  %t1488.i = shl nuw i64 %alu_136.i, 32
+  %alu_1478.i = or disjoint i64 %t1488.i, %t49.i
+  %alu_1491.i = or disjoint i64 %alu_1478.i, 3
+  %alu_1502.i = or disjoint i64 %alu_1478.i, 2
+  %alu_1507.i = sub nsw i64 3, %ext0
+  %alu_1508.i = lshr i64 %alu_1507.i, 31
+  %39 = or i64 %alu_1508.i, -2
+  %alu_1545.neg.i = add nsw i64 %39, 1
+  %alu_1563.i = select i1 %alu_402319.not.i, i64 %alu_1491.i, i64 %alu_1473.i
+  %alu_1571.i = and i64 %alu_1563.i, %alu_1545.neg.i
+  %alu_1574.i = sub nsw i64 -2, %39
+  %alu_1577.i = and i64 %alu_1502.i, %alu_1574.i
+  %alu_1580.i = or i64 %alu_1571.i, %alu_1577.i
+  ret i64 %alu_1580.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -5235,384 +4989,377 @@ entry:
   %ext7 = zext i8 %a7 to i64
   %ext8 = zext i8 %a8 to i64
   %0 = xor i64 %ext4, 4294967294
-  %alu_17.neg.i = add nuw nsw i64 %0, 1
+  %alu_14.neg.i = add nuw nsw i64 %0, 1
   %1 = icmp ugt i8 %a4, 1
   %2 = icmp eq i64 %a1, 0
-  %alu_66.i = zext i1 %2 to i64
+  %alu_65.i = zext i1 %2 to i64
   %3 = icmp ne i64 %a0, 0
-  %alu_76.i = zext i1 %3 to i64
-  %alu_84.i = or i64 %alu_66.i, %alu_76.i
+  %t77.i = zext i1 %3 to i64
+  %alu_84.i = or i64 %alu_65.i, %t77.i
   %4 = icmp eq i64 %a3, 0
-  %alu_102.i = zext i1 %4 to i64
+  %alu_103.i = zext i1 %4 to i64
   %5 = icmp ne i64 %a2, 0
-  %alu_112.i = zext i1 %5 to i64
-  %alu_120.i = or i64 %alu_102.i, %alu_112.i
-  %alu_126.i = and i64 %alu_120.i, %alu_84.i
-  %alu_130.i = sub i64 4294967295, %a0
-  %alu_157.i = sub i64 4294967295, %a1
-  %alu_190.i = add i64 %a1, %a0
-  %alu_193.i = sub i64 4294967296, %alu_190.i
-  %6 = or i64 %alu_130.i, %alu_157.i
-  %7 = or i64 %6, %alu_193.i
+  %t115.i = zext i1 %5 to i64
+  %alu_122.i = or i64 %alu_103.i, %t115.i
+  %alu_128.i = and i64 %alu_122.i, %alu_84.i
+  %alu_132.i = sub i64 4294967295, %a0
+  %alu_160.i = sub i64 4294967295, %a1
+  %alu_194.i = add i64 %a1, %a0
+  %alu_197.i = sub i64 4294967296, %alu_194.i
+  %6 = or i64 %alu_132.i, %alu_160.i
+  %7 = or i64 %6, %alu_197.i
   %8 = or i64 %7, %a0
   %9 = or i64 %8, %a1
-  %10 = or i64 %9, %alu_190.i
-  %alu_228.i = xor i64 %alu_76.i, 1
-  %alu_238.i = add i64 %a0, -1
-  %alu_241.i = xor i64 %a1, -1
-  %alu_244.i = sub i64 %alu_241.i, %alu_238.i
-  %alu_247.i = xor i64 %alu_238.i, %alu_241.i
-  %alu_250.i = xor i64 %alu_244.i, %alu_238.i
-  %alu_253.i = or i64 %alu_250.i, %alu_247.i
-  %11 = xor i64 %alu_253.i, %a1
-  %alu_267.i = lshr i64 %11, 63
-  %12 = or i64 %alu_228.i, %alu_267.i
-  %alu_273.i = or i64 %12, %alu_66.i
-  %alu_288.i = lshr i64 %alu_17.neg.i, 31
-  %13 = or i64 %alu_288.i, 4294967294
-  %alu_306.neg.i = add nuw nsw i64 %13, 1
-  %alu_313.i = and i64 %alu_306.neg.i, 4294967295
-  %14 = and i64 %alu_306.neg.i, 1
-  %alu_222488.inv.i = icmp slt i64 %10, 0
-  %alu_318.i = select i1 %alu_222488.inv.i, i64 0, i64 %14
-  %alu_324.i = xor i64 %alu_313.i, 4294967295
-  %alu_330.i = and i64 %alu_324.i, %alu_273.i
-  %alu_336.i = or i64 %alu_330.i, %alu_318.i
-  %alu_340.i = sub i64 4294967295, %a2
-  %alu_367.i = sub i64 4294967295, %a3
-  %alu_400.i = add i64 %a3, %a2
-  %alu_403.i = sub i64 4294967296, %alu_400.i
-  %15 = or i64 %alu_340.i, %alu_367.i
-  %16 = or i64 %15, %alu_403.i
-  %17 = or i64 %16, %a2
-  %18 = or i64 %17, %a3
-  %19 = or i64 %18, %alu_400.i
-  %alu_438.i = xor i64 %alu_112.i, 1
-  %alu_448.i = add i64 %a2, -1
-  %alu_451.i = xor i64 %a3, -1
-  %alu_454.i = sub i64 %alu_451.i, %alu_448.i
-  %alu_457.i = xor i64 %alu_448.i, %alu_451.i
-  %alu_460.i = xor i64 %alu_454.i, %alu_448.i
-  %alu_463.i = or i64 %alu_460.i, %alu_457.i
-  %20 = xor i64 %alu_463.i, %a3
-  %alu_477.i = lshr i64 %20, 63
-  %21 = or i64 %alu_438.i, %alu_477.i
-  %alu_483.i = or i64 %21, %alu_102.i
-  %alu_432491.inv.i = icmp slt i64 %19, 0
-  %alu_489.i = select i1 %alu_432491.inv.i, i64 0, i64 %14
-  %alu_495.i = and i64 %alu_324.i, %alu_483.i
-  %alu_501.i = or i64 %alu_495.i, %alu_489.i
-  %alu_507.i = and i64 %alu_336.i, %alu_501.i
-  %alu_517.i = sub i64 %a2, %a1
-  %alu_520.i = xor i64 %a2, %a1
-  %alu_523.i = xor i64 %alu_517.i, %a1
-  %alu_526.i = or i64 %alu_523.i, %alu_520.i
-  %alu_529.i = xor i64 %alu_526.i, %a2
-  %alu_544.i = sub i64 %alu_517.i, %a0
-  %alu_547.i = xor i64 %alu_517.i, %a0
-  %alu_550.i = xor i64 %alu_544.i, %a0
-  %alu_553.i = or i64 %alu_550.i, %alu_547.i
-  %alu_556.i = xor i64 %alu_553.i, %alu_517.i
-  %22 = or i64 %alu_556.i, %alu_529.i
-  %alu_583.i = sub i64 %a0, %a3
-  %alu_586.i = xor i64 %a3, %a0
-  %alu_589.i = xor i64 %alu_583.i, %a3
-  %alu_592.i = or i64 %alu_589.i, %alu_586.i
-  %alu_595.i = xor i64 %alu_592.i, %a0
-  %alu_610.i = sub i64 %alu_583.i, %a2
-  %alu_613.i = xor i64 %alu_583.i, %a2
-  %alu_616.i = xor i64 %alu_610.i, %a2
-  %alu_619.i = or i64 %alu_616.i, %alu_613.i
-  %alu_622.i = xor i64 %alu_619.i, %alu_583.i
-  %23 = or i64 %alu_622.i, %alu_595.i
-  %24 = and i64 %23, %22
-  %25 = icmp sgt i64 %24, -1
-  %26 = or i1 %4, %25
-  %alu_645497.i = or i1 %2, %26
-  %alu_649.i = add i64 %a3, -32
-  %alu_661.i = and i64 %alu_649.i, %alu_451.i
-  %alu_684.neg.i = add nuw nsw i64 %alu_126.i, 7
-  %27 = xor i64 %alu_507.i, 4294967294
-  %alu_690.neg.i = add nuw nsw i64 %27, 1
-  %isneg.i = icmp slt i64 %alu_661.i, 0
-  %alu_709.i = select i1 %isneg.i, i64 5, i64 0
-  %alu_721.i = select i1 %alu_645497.i, i64 0, i64 4294967295
-  %alu_726.i = and i64 %alu_721.i, 9
-  %alu_732.i = xor i64 %alu_721.i, -1
-  %alu_738.i = and i64 %alu_709.i, %alu_732.i
-  %alu_744.i = or i64 %alu_726.i, %alu_738.i
-  %alu_756.i = and i64 %alu_690.neg.i, 8
-  %alu_762.i = sub nsw i64 14, %27
-  %alu_768.i = and i64 %alu_762.i, %alu_744.i
-  %alu_774.i = or i64 %alu_756.i, %alu_768.i
-  %alu_786.i = and i64 %alu_684.neg.i, 7
-  %alu_792.i = sub nsw i64 0, %alu_126.i
-  %alu_798.i = and i64 %alu_774.i, %alu_792.i
-  %alu_804.i = or i64 %alu_798.i, %alu_786.i
-  %alu_811.i = select i1 %1, i64 4294967295, i64 0
-  %alu_816.i = and i64 %alu_811.i, 6
-  %alu_822.i = xor i64 %alu_811.i, -1
-  %alu_828.i = and i64 %alu_804.i, %alu_822.i
-  %alu_835.i = or disjoint i64 %alu_828.i, %alu_816.i
-  %28 = xor i64 %ext6, 4294967294
-  %alu_842.neg.i = add nuw nsw i64 %28, 1
-  %alu_851.i = lshr i64 %alu_842.neg.i, 31
-  %alu_863.i = and i64 %alu_851.i, 1
-  %alu_869.i = xor i64 %alu_863.i, 1
-  %alu_876.i = shl nuw nsw i64 %alu_869.i, 9
-  %alu_881.i = xor i64 %a9, -9223372036854775808
-  %alu_884.i = sub i64 -9223372036854775808, %alu_881.i
-  %alu_890.i = xor i64 %alu_884.i, %alu_881.i
-  %alu_893.i = or i64 %alu_890.i, %a9
-  %isnotneg.inv.i = icmp slt i64 %alu_893.i, 0
-  %alu_910.i = select i1 %isnotneg.inv.i, i64 0, i64 %a9
-  %alu_913.i = sub i64 4294967295, %alu_910.i
-  %alu_922.i = or i64 %alu_913.i, %alu_910.i
-  %isnotneg.inv498.i = icmp slt i64 %alu_922.i, 0
-  %alu_945.i = select i1 %isnotneg.inv498.i, i64 0, i64 4294967295
-  %alu_950.i = and i64 %alu_945.i, %alu_910.i
-  %alu_956.i = xor i64 %alu_945.i, 4294967295
-  %alu_968.i = or i64 %alu_950.i, %alu_956.i
-  %alu_982.i = shl nuw i64 %alu_968.i, 32
-  %alu_974.i = or disjoint i64 %alu_982.i, %alu_876.i
-  %alu_986.i = or i64 %alu_974.i, %alu_835.i
-  %alu_995.i = sub i64 1073741823, %a9
-  %alu_1004.i = or i64 %alu_995.i, %a9
-  %isnotneg.i = icmp sgt i64 %alu_1004.i, -1
-  %alu_1028.i = sub i64 -1073741825, %a9
-  %29 = and i64 %alu_1028.i, %a9
-  %30 = icmp slt i64 %29, 0
-  %31 = or i1 %30, %isnotneg.i
-  %alu_1055.i = sub i64 1073741823, %a10
-  %alu_1064.i = or i64 %alu_1055.i, %a10
-  %isnotneg500.i = icmp sgt i64 %alu_1064.i, -1
-  %alu_1088.i = sub i64 -1073741825, %a10
-  %32 = and i64 %alu_1088.i, %a10
-  %33 = icmp slt i64 %32, 0
-  %34 = or i1 %33, %isnotneg500.i
-  %alu_1117502.i = and i1 %31, %34
-  %alu_1121.i = sub i64 1073741823, %a11
-  %alu_1130.i = or i64 %alu_1121.i, %a11
-  %isnotneg503.i = icmp sgt i64 %alu_1130.i, -1
-  %alu_1154.i = sub i64 -1073741825, %a11
-  %35 = and i64 %alu_1154.i, %a11
-  %36 = icmp slt i64 %35, 0
-  %37 = or i1 %36, %isnotneg503.i
-  %alu_1183505.i = and i1 %alu_1117502.i, %37
-  %alu_1187.i = sub i64 1073741823, %a12
-  %alu_1196.i = or i64 %alu_1187.i, %a12
-  %isnotneg506.i = icmp sgt i64 %alu_1196.i, -1
-  %alu_1220.i = sub i64 -1073741825, %a12
-  %38 = and i64 %alu_1220.i, %a12
-  %39 = icmp slt i64 %38, 0
-  %40 = or i1 %39, %isnotneg506.i
-  %alu_1249508.i = and i1 %alu_1183505.i, %40
-  %alu_1253.i = sub i64 %a10, %a11
-  %alu_1256.i = lshr i64 %a10, 63
-  %alu_1262.i = lshr i64 %a11, 63
-  %alu_1268.i = lshr i64 %alu_1253.i, 63
-  %alu_1276.i = xor i64 %alu_1256.i, 1
-  %alu_1282.i = and i64 %alu_1276.i, %alu_1262.i
-  %alu_1288.i = and i64 %alu_1282.i, %alu_1268.i
-  %alu_1294.i = xor i64 %alu_1262.i, 1
-  %alu_1306.i = xor i64 %alu_1268.i, -1
-  %41 = and i64 %alu_1256.i, %alu_1306.i
-  %alu_1312.i = and i64 %41, %alu_1294.i
-  %alu_1318.i = sub nsw i64 0, %alu_1312.i
-  %alu_1321.i = and i64 %alu_1318.i, -9223372036854775808
-  %42 = icmp eq i64 %alu_1312.i, 0
-  %alu_1327.i = select i1 %42, i64 %alu_1253.i, i64 0
-  %alu_1330.i = or i64 %alu_1327.i, %alu_1321.i
-  %alu_1335.i = sub nsw i64 0, %alu_1288.i
-  %alu_1338.i = and i64 %alu_1335.i, 9223372036854775807
-  %43 = icmp eq i64 %alu_1288.i, 0
-  %alu_1344.i = select i1 %43, i64 %alu_1330.i, i64 0
-  %alu_1347.i = or i64 %alu_1344.i, %alu_1338.i
-  %alu_1350.i = xor i64 %alu_1347.i, -9223372036854775808
-  %alu_1353.i = sub i64 -9223372036854775808, %alu_1350.i
-  %alu_1359.i = xor i64 %alu_1353.i, %alu_1350.i
-  %alu_1362.i = or i64 %alu_1359.i, %alu_1344.i
-  %isnotneg509.inv.i = icmp slt i64 %alu_1362.i, 0
-  %alu_1379.i = select i1 %isnotneg509.inv.i, i64 0, i64 %alu_1347.i
-  %alu_1382.i = xor i64 %a12, -9223372036854775808
-  %alu_1385.i = xor i64 %alu_1379.i, -9223372036854775808
-  %alu_1388.i = sub i64 %alu_1385.i, %alu_1382.i
-  %alu_1391.i = xor i64 %alu_1379.i, %a12
-  %alu_1394.i = xor i64 %alu_1388.i, %alu_1382.i
-  %alu_1397.i = or i64 %alu_1394.i, %alu_1391.i
-  %alu_1400.i = xor i64 %alu_1397.i, %alu_1385.i
-  %isnotneg510511.i = icmp slt i64 %alu_1400.i, 0
-  %alu_1429.i = select i1 %isnotneg510511.i, i64 %alu_1379.i, i64 %a12
-  %alu_1432.i = xor i64 %alu_1429.i, -9223372036854775808
-  %alu_1435.i = sub i64 -9223372036854775808, %alu_1432.i
-  %alu_1441.i = xor i64 %alu_1435.i, %alu_1432.i
-  %alu_1444.i = or i64 %alu_1441.i, %alu_1429.i
-  %isnotneg512.inv.i = icmp slt i64 %alu_1444.i, 0
-  %alu_1461.i = select i1 %isnotneg512.inv.i, i64 0, i64 %alu_1429.i
-  %alu_1464.i = add i64 %a12, %a9
-  %alu_1467.i = lshr i64 %a9, 63
-  %alu_1473.i = lshr i64 %a12, 63
-  %alu_1479.i = lshr i64 %alu_1464.i, 63
-  %alu_1499.demorgan.i = or i64 %alu_1473.i, %alu_1467.i
-  %alu_1499.i = xor i64 %alu_1499.demorgan.i, -1
-  %alu_1505.i = and i64 %alu_1479.i, %alu_1499.i
-  %alu_1517.i = xor i64 %alu_1479.i, -1
-  %44 = and i64 %alu_1467.i, %alu_1517.i
-  %alu_1523.i = and i64 %44, %alu_1473.i
-  %alu_1529.i = sub nsw i64 0, %alu_1523.i
-  %alu_1532.i = and i64 %alu_1529.i, -9223372036854775808
-  %45 = icmp eq i64 %alu_1523.i, 0
-  %alu_1538.i = select i1 %45, i64 %alu_1464.i, i64 0
-  %alu_1541.i = or i64 %alu_1538.i, %alu_1532.i
-  %alu_1546.i = sub nsw i64 0, %alu_1505.i
-  %alu_1549.i = and i64 %alu_1546.i, 9223372036854775807
-  %46 = icmp eq i64 %alu_1505.i, 0
-  %alu_1555.i = select i1 %46, i64 %alu_1541.i, i64 0
-  %alu_1558.i = or i64 %alu_1555.i, %alu_1549.i
-  %alu_1561.i = xor i64 %alu_1558.i, -9223372036854775808
-  %alu_1564.i = sub i64 %alu_1385.i, %alu_1561.i
-  %alu_1567.i = xor i64 %alu_1379.i, %alu_1555.i
-  %alu_1570.i = xor i64 %alu_1564.i, %alu_1561.i
-  %alu_1573.i = or i64 %alu_1570.i, %alu_1567.i
-  %alu_1576.i = xor i64 %alu_1573.i, %alu_1385.i
-  %isnotneg513514.i = icmp slt i64 %alu_1576.i, 0
-  %alu_1605.i = select i1 %isnotneg513514.i, i64 %alu_1379.i, i64 %alu_1558.i
-  %alu_1608.i = xor i64 %alu_1605.i, -9223372036854775808
-  %alu_1611.i = sub i64 -9223372036854775808, %alu_1608.i
-  %alu_1617.i = xor i64 %alu_1611.i, %alu_1608.i
-  %alu_1620.i = or i64 %alu_1617.i, %alu_1605.i
-  %isnotneg515.inv.i = icmp slt i64 %alu_1620.i, 0
-  %alu_1642.i = sub nsw i64 0, %alu_869.i
-  %alu_1645.i = and i64 %alu_1379.i, %alu_1642.i
-  %47 = icmp eq i64 %alu_863.i, 0
-  %48 = select i1 %47, i1 true, i1 %isnotneg515.inv.i
-  %alu_1651.i = select i1 %48, i64 0, i64 %alu_1605.i
-  %alu_1654.i = or i64 %alu_1651.i, %alu_1645.i
-  %alu_1661.i = sub nsw i64 0, %ext5
-  %alu_1662.i = lshr i64 %alu_1661.i, 31
-  %49 = or i64 %alu_1662.i, -2
-  %alu_1680.neg.i = add nsw i64 %49, 1
-  %50 = xor i64 %ext5, 4294967294
-  %alu_1686.neg.i = add nuw nsw i64 %50, 1
-  %alu_1695.i = lshr i64 %alu_1686.neg.i, 31
-  %alu_1707.i = and i64 %alu_1695.i, 1
-  %alu_1713.i = xor i64 %alu_1707.i, 1
-  %51 = xor i64 %ext5, 4294967293
-  %alu_1719.neg.i = add nuw nsw i64 %51, 1
-  %alu_1728.i = lshr i64 %alu_1719.neg.i, 31
-  %alu_1740.i = and i64 %alu_1728.i, 1
-  %alu_1746.i = xor i64 %alu_1740.i, 1
-  %alu_1752.i = or i64 %alu_1713.i, %alu_1746.i
-  %alu_1758.i = sub nsw i64 0, %alu_1752.i
-  %alu_1761.i = and i64 %alu_1461.i, %alu_1758.i
-  %52 = icmp eq i64 %alu_1752.i, 0
-  %alu_1767.i = select i1 %52, i64 %alu_1379.i, i64 0
-  %alu_1770.i = or i64 %alu_1761.i, %alu_1767.i
-  %alu_1778.i = and i64 %alu_1654.i, %alu_1680.neg.i
-  %alu_1781.i = sub nsw i64 4294967294, %49
-  %alu_1784.i = and i64 %alu_1770.i, %alu_1781.i
-  %alu_1787.i = or i64 %alu_1778.i, %alu_1784.i
-  %alu_1790.i = sub i64 %a10, %alu_1461.i
-  %alu_1793.i = lshr i64 %alu_1461.i, 63
-  %alu_1799.i = lshr i64 %alu_1790.i, 63
-  %alu_1807.i = and i64 %alu_1793.i, %alu_1276.i
-  %alu_1813.i = and i64 %alu_1807.i, %alu_1799.i
-  %.demorgan.i = or i64 %alu_1799.i, %alu_1793.i
-  %53 = xor i64 %.demorgan.i, -1
-  %alu_1837.i = and i64 %alu_1256.i, %53
-  %alu_1843.i = sub nsw i64 0, %alu_1837.i
-  %alu_1846.i = and i64 %alu_1843.i, -9223372036854775808
-  %54 = icmp eq i64 %alu_1837.i, 0
-  %alu_1852.i = select i1 %54, i64 %alu_1790.i, i64 0
-  %alu_1855.i = or i64 %alu_1852.i, %alu_1846.i
-  %alu_1860.i = sub nsw i64 0, %alu_1813.i
-  %alu_1863.i = and i64 %alu_1860.i, 9223372036854775807
-  %55 = icmp eq i64 %alu_1813.i, 0
-  %alu_1869.i = select i1 %55, i64 %alu_1855.i, i64 0
-  %alu_1872.i = or i64 %alu_1869.i, %alu_1863.i
-  %alu_1875.i = sub i64 %alu_1872.i, %a11
-  %alu_1878.i = lshr i64 %alu_1869.i, 63
-  %alu_1884.i = lshr i64 %alu_1875.i, 63
-  %alu_1892.i = xor i64 %alu_1878.i, -1
-  %alu_1898.i = and i64 %alu_1262.i, %alu_1892.i
-  %alu_1904.i = and i64 %alu_1898.i, %alu_1884.i
-  %alu_1916.i = xor i64 %alu_1884.i, -1
-  %56 = and i64 %alu_1294.i, %alu_1916.i
-  %alu_1922.i = and i64 %56, %alu_1878.i
-  %alu_1928.i = sub nsw i64 0, %alu_1922.i
-  %alu_1931.i = and i64 %alu_1928.i, -9223372036854775808
-  %57 = icmp eq i64 %alu_1922.i, 0
-  %alu_1937.i = select i1 %57, i64 %alu_1875.i, i64 0
-  %alu_1940.i = or i64 %alu_1937.i, %alu_1931.i
-  %alu_1945.i = sub nsw i64 0, %alu_1904.i
-  %alu_1948.i = and i64 %alu_1945.i, 9223372036854775800
-  %58 = icmp eq i64 %alu_1904.i, 0
-  %alu_1954.i = select i1 %58, i64 %alu_1940.i, i64 0
-  %alu_1957.i = or i64 %alu_1954.i, %alu_1948.i
-  %alu_1960.i = xor i64 %alu_1461.i, -9223372036854775808
-  %alu_1963.i = sub i64 %alu_1960.i, %alu_881.i
-  %alu_1966.i = xor i64 %alu_1461.i, %a9
-  %alu_1969.i = xor i64 %alu_1963.i, %alu_881.i
-  %alu_1972.i = or i64 %alu_1969.i, %alu_1966.i
-  %alu_1975.i = xor i64 %alu_1972.i, %alu_1960.i
-  %alu_1978.i = lshr i64 %alu_1975.i, 63
-  %alu_1993.not.i = add i64 %alu_1957.i, -24
-  %alu_1999.i = or i64 %alu_1993.not.i, %alu_1954.i
-  %isneg516.i = icmp slt i64 %alu_1999.i, 0
-  %alu_1999.i.lobit = lshr i64 %alu_1999.i, 63
-  %alu_2034.i = or i64 %alu_1999.i.lobit, %alu_869.i
-  %59 = xor i64 %ext8, 4294967294
-  %alu_2058.neg.i = add nuw nsw i64 %59, 1
-  %alu_2067.i = lshr i64 %alu_2058.neg.i, 31
-  %60 = and i64 %alu_2067.i, %alu_1978.i
-  %alu_2103.i = and i64 %60, %alu_869.i
-  %61 = xor i64 %alu_2103.i, -1
-  %alu_2127.i = select i1 %isneg516.i, i64 1, i64 %61
-  %62 = xor i64 %ext7, 4294967294
-  %alu_2139.neg.i = add nuw nsw i64 %62, 1
-  %alu_2148.i = lshr i64 %alu_2139.neg.i, 31
-  %alu_2166.i = xor i64 %alu_2148.i, -1
-  %alu_2172.i = and i64 %alu_1746.i, %alu_2166.i
-  %alu_2178.i = or i64 %alu_2172.i, %alu_1713.i
-  %63 = and i64 %alu_1746.i, %alu_2127.i
-  %alu_2190.i = and i64 %63, %alu_869.i
-  %alu_2208.i = or i64 %alu_2190.i, %alu_1740.i
-  %isneg517.inv.i = icmp slt i64 %alu_1975.i, 0
-  %alu_2052.i = select i1 %isneg517.inv.i, i64 0, i64 %alu_2178.i
-  %alu_2220.i = and i64 %alu_2034.i, %alu_2052.i
-  %64 = icmp eq i64 %alu_2178.i, 0
-  %alu_2232.i = select i1 %64, i64 %alu_2208.i, i64 0
-  %alu_2239.i = or i64 %alu_2232.i, %alu_2220.i
-  %alu_2245.i = and i64 %alu_1680.neg.i, 8388607
-  %alu_2250.i = and i64 %alu_869.i, %alu_1680.neg.i
-  %alu_2256.i = xor i64 %alu_2245.i, 8388607
-  %alu_2262.i = and i64 %alu_2239.i, %alu_2256.i
-  %alu_2268.i = or i64 %alu_2262.i, %alu_2250.i
-  %alu_2275.i = shl nuw nsw i64 %alu_2268.i, 9
-  %alu_2287.i = shl i64 %alu_1787.i, 32
-  %alu_2282.i = or disjoint i64 %alu_2275.i, %alu_2287.i
-  %alu_2296.i = or disjoint i64 %alu_2282.i, 257
-  %alu_2307.i = or disjoint i64 %alu_974.i, 3
-  %alu_2318.i = or disjoint i64 %alu_974.i, 2
-  %alu_2326.i = sub nsw i64 3, %ext5
-  %alu_2344.i = lshr i64 %alu_2326.i, 31
-  %65 = or i64 %alu_2344.i, -2
-  %alu_2363.neg.i = add nsw i64 %65, 1
-  %alu_2381.i = select i1 %alu_1249508.i, i64 %alu_2296.i, i64 %alu_2307.i
-  %alu_2389.i = and i64 %alu_2381.i, %alu_2363.neg.i
-  %alu_2392.i = sub nsw i64 -2, %65
-  %alu_2395.i = and i64 %alu_2318.i, %alu_2392.i
-  %alu_2398.i = or i64 %alu_2389.i, %alu_2395.i
-  %alu_2403.i = sub nsw i64 0, %alu_835.i
-  %alu_2409.i = or i64 %alu_828.i, %alu_2403.i
-  %alu_2416.i = lshr i64 %alu_2409.i, 31
-  %66 = or i64 %alu_2416.i, -2
-  %alu_2422.neg.i = add nsw i64 %66, 1
-  %alu_2431.i = and i64 %alu_2398.i, %alu_2422.neg.i
-  %alu_2434.i = sub nsw i64 -2, %66
-  %alu_2437.i = and i64 %alu_2434.i, %alu_986.i
-  %alu_2440.i = or i64 %alu_2431.i, %alu_2437.i
-  ret i64 %alu_2440.i
+  %10 = or i64 %9, %alu_194.i
+  %alu_233.i = xor i64 %t77.i, 1
+  %alu_243.i = add i64 %a0, -1
+  %alu_246.i = xor i64 %a1, -1
+  %alu_249.i = sub i64 %alu_246.i, %alu_243.i
+  %alu_252.i = xor i64 %alu_243.i, %alu_246.i
+  %alu_255.i = xor i64 %alu_249.i, %alu_243.i
+  %alu_258.i = or i64 %alu_255.i, %alu_252.i
+  %11 = xor i64 %alu_258.i, %a1
+  %alu_273.i = lshr i64 %11, 63
+  %12 = or i64 %alu_233.i, %alu_273.i
+  %alu_279.i = or i64 %12, %alu_65.i
+  %alu_294.i = lshr i64 %alu_14.neg.i, 31
+  %alu_313.neg.i = add nuw nsw i64 %alu_294.i, 1
+  %13 = and i64 %alu_313.neg.i, 1
+  %alu_227489.inv.i = icmp slt i64 %10, 0
+  %alu_325.i = select i1 %alu_227489.inv.i, i64 0, i64 %13
+  %alu_331.i = xor i64 %alu_313.neg.i, 4294967295
+  %alu_337.i = and i64 %alu_331.i, %alu_279.i
+  %alu_343.i = or i64 %alu_337.i, %alu_325.i
+  %alu_347.i = sub i64 4294967295, %a2
+  %alu_375.i = sub i64 4294967295, %a3
+  %alu_409.i = add i64 %a3, %a2
+  %alu_412.i = sub i64 4294967296, %alu_409.i
+  %14 = or i64 %alu_347.i, %alu_375.i
+  %15 = or i64 %14, %alu_412.i
+  %16 = or i64 %15, %a2
+  %17 = or i64 %16, %a3
+  %18 = or i64 %17, %alu_409.i
+  %alu_448.i = xor i64 %t115.i, 1
+  %alu_458.i = add i64 %a2, -1
+  %alu_461.i = xor i64 %a3, -1
+  %alu_464.i = sub i64 %alu_461.i, %alu_458.i
+  %alu_467.i = xor i64 %alu_458.i, %alu_461.i
+  %alu_470.i = xor i64 %alu_464.i, %alu_458.i
+  %alu_473.i = or i64 %alu_470.i, %alu_467.i
+  %19 = xor i64 %alu_473.i, %a3
+  %alu_488.i = lshr i64 %19, 63
+  %20 = or i64 %alu_448.i, %alu_488.i
+  %alu_494.i = or i64 %20, %alu_103.i
+  %alu_442492.inv.i = icmp slt i64 %18, 0
+  %alu_500.i = select i1 %alu_442492.inv.i, i64 0, i64 %13
+  %alu_506.i = and i64 %alu_331.i, %alu_494.i
+  %alu_512.i = or i64 %alu_506.i, %alu_500.i
+  %alu_518.i = and i64 %alu_343.i, %alu_512.i
+  %alu_528.i = sub i64 %a2, %a1
+  %alu_531.i = xor i64 %a2, %a1
+  %alu_534.i = xor i64 %alu_528.i, %a1
+  %alu_537.i = or i64 %alu_534.i, %alu_531.i
+  %alu_540.i = xor i64 %alu_537.i, %a2
+  %alu_556.i = sub i64 %alu_528.i, %a0
+  %alu_559.i = xor i64 %alu_528.i, %a0
+  %alu_562.i = xor i64 %alu_556.i, %a0
+  %alu_565.i = or i64 %alu_562.i, %alu_559.i
+  %alu_568.i = xor i64 %alu_565.i, %alu_528.i
+  %21 = or i64 %alu_568.i, %alu_540.i
+  %alu_596.i = sub i64 %a0, %a3
+  %alu_599.i = xor i64 %a3, %a0
+  %alu_602.i = xor i64 %alu_596.i, %a3
+  %alu_605.i = or i64 %alu_602.i, %alu_599.i
+  %alu_608.i = xor i64 %alu_605.i, %a0
+  %alu_624.i = sub i64 %alu_596.i, %a2
+  %alu_627.i = xor i64 %alu_596.i, %a2
+  %alu_630.i = xor i64 %alu_624.i, %a2
+  %alu_633.i = or i64 %alu_630.i, %alu_627.i
+  %alu_636.i = xor i64 %alu_633.i, %alu_596.i
+  %22 = or i64 %alu_636.i, %alu_608.i
+  %23 = and i64 %22, %21
+  %24 = icmp sgt i64 %23, -1
+  %25 = or i1 %4, %24
+  %alu_660498.i = or i1 %2, %25
+  %alu_700.neg.i = add nuw nsw i64 %alu_128.i, 7
+  %26 = xor i64 %alu_518.i, 4294967294
+  %alu_706.neg.i = add nuw nsw i64 %26, 1
+  %27 = sub i64 31, %a3
+  %28 = or i64 %27, %a3
+  %isneg.inv.i = icmp slt i64 %28, 0
+  %alu_725.i = select i1 %isneg.inv.i, i64 0, i64 5
+  %alu_737.i = select i1 %alu_660498.i, i64 0, i64 4294967295
+  %alu_742.i = and i64 %alu_737.i, 9
+  %alu_748.i = xor i64 %alu_737.i, -1
+  %alu_754.i = and i64 %alu_725.i, %alu_748.i
+  %alu_760.i = or i64 %alu_742.i, %alu_754.i
+  %alu_772.i = and i64 %alu_706.neg.i, 8
+  %alu_778.i = sub nsw i64 4294967294, %26
+  %alu_784.i = and i64 %alu_760.i, %alu_778.i
+  %alu_790.i = or i64 %alu_784.i, %alu_772.i
+  %alu_802.i = and i64 %alu_700.neg.i, 7
+  %alu_808.i = sub nsw i64 0, %alu_128.i
+  %alu_814.i = and i64 %alu_790.i, %alu_808.i
+  %alu_820.i = or i64 %alu_814.i, %alu_802.i
+  %alu_827.i = select i1 %1, i64 4294967295, i64 0
+  %alu_832.i = and i64 %alu_827.i, 6
+  %alu_838.i = xor i64 %alu_827.i, 4294967295
+  %alu_844.i = and i64 %alu_820.i, %alu_838.i
+  %alu_850.i = or i64 %alu_844.i, %alu_832.i
+  %29 = xor i64 %ext6, 4294967294
+  %alu_858.neg.i = add nuw nsw i64 %29, 1
+  %alu_867.i = lshr i64 %alu_858.neg.i, 31
+  %t881.i = and i64 %alu_867.i, 1
+  %alu_886.i = xor i64 %t881.i, 1
+  %t895.i = shl nuw nsw i64 %alu_886.i, 9
+  %alu_899.i = xor i64 %a9, -9223372036854775808
+  %30 = sub i64 -9223372036854775808, %a9
+  %31 = or i64 %30, %a9
+  %isneg.inv499.i = icmp slt i64 %31, 0
+  %alu_929.i = select i1 %isneg.inv499.i, i64 0, i64 %a9
+  %alu_932.i = sub i64 4294967295, %alu_929.i
+  %alu_941.i = or i64 %alu_932.i, %alu_929.i
+  %isnotneg.inv.i = icmp slt i64 %alu_941.i, 0
+  %alu_965.i = select i1 %isnotneg.inv.i, i64 0, i64 4294967295
+  %alu_970.i = and i64 %alu_965.i, %alu_929.i
+  %alu_976.i = xor i64 %alu_965.i, 4294967295
+  %alu_982.i = or i64 %alu_970.i, %alu_976.i
+  %t998.i = shl nuw i64 %alu_982.i, 32
+  %alu_988.i = or disjoint i64 %t998.i, %t895.i
+  %alu_1001.i = or i64 %alu_850.i, %alu_988.i
+  %alu_1010.i = sub i64 1073741823, %a9
+  %alu_1019.i = or i64 %alu_1010.i, %a9
+  %isnotneg.i = icmp slt i64 %alu_1019.i, 0
+  %alu_1044.i = sub i64 -1073741825, %a9
+  %32 = and i64 %alu_1044.i, %a9
+  %33 = icmp sgt i64 %32, -1
+  %.not526.i = and i1 %33, %isnotneg.i
+  %alu_1072.i = sub i64 1073741823, %a10
+  %alu_1081.i = or i64 %alu_1072.i, %a10
+  %isnotneg501.i = icmp slt i64 %alu_1081.i, 0
+  %alu_1106.i = sub i64 -1073741825, %a10
+  %34 = and i64 %alu_1106.i, %a10
+  %35 = icmp sgt i64 %34, -1
+  %.not528.i = and i1 %35, %isnotneg501.i
+  %alu_1136503.not524.i = or i1 %.not526.i, %.not528.i
+  %alu_1140.i = sub i64 1073741823, %a11
+  %alu_1149.i = or i64 %alu_1140.i, %a11
+  %isnotneg504.i = icmp slt i64 %alu_1149.i, 0
+  %alu_1174.i = sub i64 -1073741825, %a11
+  %36 = and i64 %alu_1174.i, %a11
+  %37 = icmp sgt i64 %36, -1
+  %.not530.i = and i1 %37, %isnotneg504.i
+  %alu_1204506.not521.i = or i1 %alu_1136503.not524.i, %.not530.i
+  %alu_1208.i = sub i64 1073741823, %a12
+  %alu_1217.i = or i64 %alu_1208.i, %a12
+  %isnotneg507.i = icmp slt i64 %alu_1217.i, 0
+  %alu_1242.i = sub i64 -1073741825, %a12
+  %38 = and i64 %alu_1242.i, %a12
+  %39 = icmp sgt i64 %38, -1
+  %.not532.i = and i1 %39, %isnotneg507.i
+  %alu_1272509.not.i = or i1 %alu_1204506.not521.i, %.not532.i
+  %alu_1276.i = sub i64 %a10, %a11
+  %t1281.i = lshr i64 %a10, 63
+  %t1288.i = lshr i64 %a11, 63
+  %t1295.i = lshr i64 %alu_1276.i, 63
+  %alu_1302.i = xor i64 %t1281.i, 1
+  %alu_1308.i = and i64 %alu_1302.i, %t1288.i
+  %alu_1314.i = and i64 %alu_1308.i, %t1295.i
+  %alu_1320.i = xor i64 %t1288.i, 1
+  %alu_1332.i = xor i64 %t1295.i, -1
+  %40 = and i64 %t1281.i, %alu_1332.i
+  %alu_1338.i = and i64 %40, %alu_1320.i
+  %alu_1344.i = sub nsw i64 0, %alu_1338.i
+  %alu_1347.i = and i64 %alu_1344.i, -9223372036854775808
+  %41 = icmp eq i64 %alu_1338.i, 0
+  %alu_1353.i = select i1 %41, i64 %alu_1276.i, i64 0
+  %alu_1356.i = or i64 %alu_1353.i, %alu_1347.i
+  %alu_1361.i = sub nsw i64 0, %alu_1314.i
+  %alu_1364.i = and i64 %alu_1361.i, 9223372036854775807
+  %42 = icmp eq i64 %alu_1314.i, 0
+  %alu_1370.i = select i1 %42, i64 %alu_1356.i, i64 0
+  %alu_1373.i = or i64 %alu_1370.i, %alu_1364.i
+  %43 = xor i64 %alu_1373.i, 9223372036854775807
+  %alu_1376.neg.i = add i64 %43, 1
+  %alu_1388.i = or i64 %alu_1376.neg.i, %alu_1370.i
+  %isnotneg510.inv.i = icmp slt i64 %alu_1388.i, 0
+  %alu_1406.i = select i1 %isnotneg510.inv.i, i64 0, i64 %alu_1373.i
+  %alu_1409.i = xor i64 %a12, -9223372036854775808
+  %alu_1412.i = xor i64 %alu_1406.i, -9223372036854775808
+  %alu_1415.i = sub i64 %alu_1412.i, %alu_1409.i
+  %alu_1418.i = xor i64 %alu_1406.i, %a12
+  %alu_1421.i = xor i64 %alu_1415.i, %alu_1409.i
+  %alu_1424.i = or i64 %alu_1421.i, %alu_1418.i
+  %alu_1427.i = xor i64 %alu_1424.i, %alu_1412.i
+  %isnotneg511.i = icmp slt i64 %alu_1427.i, 0
+  %alu_1457.i = select i1 %isnotneg511.i, i64 %alu_1406.i, i64 %a12
+  %44 = xor i64 %alu_1457.i, 9223372036854775807
+  %alu_1460.neg.i = add i64 %44, 1
+  %alu_1472.i = or i64 %alu_1460.neg.i, %alu_1457.i
+  %isnotneg512.inv.i = icmp slt i64 %alu_1472.i, 0
+  %alu_1490.i = select i1 %isnotneg512.inv.i, i64 0, i64 %alu_1457.i
+  %alu_1493.i = add i64 %a12, %a9
+  %t1498.i = lshr i64 %a9, 63
+  %t1505.i = lshr i64 %a12, 63
+  %t1512.i = lshr i64 %alu_1493.i, 63
+  %alu_1531.demorgan.i = or i64 %t1505.i, %t1498.i
+  %alu_1531.i = xor i64 %alu_1531.demorgan.i, -1
+  %alu_1537.i = and i64 %t1512.i, %alu_1531.i
+  %alu_1549.i = xor i64 %t1512.i, -1
+  %45 = and i64 %t1498.i, %alu_1549.i
+  %alu_1555.i = and i64 %45, %t1505.i
+  %alu_1561.i = sub nsw i64 0, %alu_1555.i
+  %alu_1564.i = and i64 %alu_1561.i, -9223372036854775808
+  %46 = icmp eq i64 %alu_1555.i, 0
+  %alu_1570.i = select i1 %46, i64 %alu_1493.i, i64 0
+  %alu_1573.i = or i64 %alu_1570.i, %alu_1564.i
+  %alu_1578.i = sub nsw i64 0, %alu_1537.i
+  %alu_1581.i = and i64 %alu_1578.i, 9223372036854775807
+  %47 = icmp eq i64 %alu_1537.i, 0
+  %alu_1587.i = select i1 %47, i64 %alu_1573.i, i64 0
+  %alu_1590.i = or i64 %alu_1587.i, %alu_1581.i
+  %alu_1593.i = xor i64 %alu_1590.i, -9223372036854775808
+  %alu_1596.i = sub i64 %alu_1412.i, %alu_1593.i
+  %alu_1599.i = xor i64 %alu_1406.i, %alu_1587.i
+  %alu_1602.i = xor i64 %alu_1596.i, %alu_1593.i
+  %alu_1605.i = or i64 %alu_1602.i, %alu_1599.i
+  %alu_1608.i = xor i64 %alu_1605.i, %alu_1412.i
+  %isnotneg513.i = icmp slt i64 %alu_1608.i, 0
+  %alu_1638.i = select i1 %isnotneg513.i, i64 %alu_1406.i, i64 %alu_1590.i
+  %48 = xor i64 %alu_1638.i, 9223372036854775807
+  %alu_1641.neg.i = add i64 %48, 1
+  %alu_1653.i = or i64 %alu_1641.neg.i, %alu_1638.i
+  %isnotneg515.inv.i = icmp slt i64 %alu_1653.i, 0
+  %alu_1676.i = sub nsw i64 0, %alu_886.i
+  %alu_1679.i = and i64 %alu_1406.i, %alu_1676.i
+  %49 = icmp eq i64 %t881.i, 0
+  %50 = select i1 %49, i1 true, i1 %isnotneg515.inv.i
+  %alu_1685.i = select i1 %50, i64 0, i64 %alu_1638.i
+  %alu_1688.i = or i64 %alu_1685.i, %alu_1679.i
+  %alu_1695.i = sub nsw i64 0, %ext5
+  %alu_1696.i = lshr i64 %alu_1695.i, 31
+  %51 = or i64 %alu_1696.i, -2
+  %alu_1715.neg.i = add nsw i64 %51, 1
+  %52 = xor i64 %ext5, 4294967294
+  %alu_1721.neg.i = add nuw nsw i64 %52, 1
+  %alu_1730.i = lshr i64 %alu_1721.neg.i, 31
+  %t1744.i = and i64 %alu_1730.i, 1
+  %alu_1749.i = xor i64 %t1744.i, 1
+  %53 = xor i64 %ext5, 4294967293
+  %alu_1755.neg.i = add nuw nsw i64 %53, 1
+  %alu_1764.i = lshr i64 %alu_1755.neg.i, 31
+  %t1778.i = and i64 %alu_1764.i, 1
+  %alu_1783.i = xor i64 %t1778.i, 1
+  %alu_1789.i = or i64 %alu_1749.i, %alu_1783.i
+  %alu_1795.i = sub nsw i64 0, %alu_1789.i
+  %alu_1798.i = and i64 %alu_1490.i, %alu_1795.i
+  %54 = icmp eq i64 %alu_1789.i, 0
+  %alu_1804.i = select i1 %54, i64 %alu_1406.i, i64 0
+  %alu_1807.i = or i64 %alu_1798.i, %alu_1804.i
+  %alu_1815.i = and i64 %alu_1688.i, %alu_1715.neg.i
+  %alu_1818.i = sub nsw i64 4294967294, %51
+  %alu_1821.i = and i64 %alu_1807.i, %alu_1818.i
+  %alu_1824.i = or i64 %alu_1815.i, %alu_1821.i
+  %alu_1827.i = sub i64 %a10, %alu_1490.i
+  %t1832.i = lshr i64 %alu_1490.i, 63
+  %t1839.i = lshr i64 %alu_1827.i, 63
+  %alu_1846.i = and i64 %t1832.i, %alu_1302.i
+  %alu_1852.i = and i64 %alu_1846.i, %t1839.i
+  %.demorgan.i = or i64 %t1839.i, %t1832.i
+  %55 = xor i64 %.demorgan.i, -1
+  %alu_1876.i = and i64 %t1281.i, %55
+  %alu_1882.i = sub nsw i64 0, %alu_1876.i
+  %alu_1885.i = and i64 %alu_1882.i, -9223372036854775808
+  %56 = icmp eq i64 %alu_1876.i, 0
+  %alu_1891.i = select i1 %56, i64 %alu_1827.i, i64 0
+  %alu_1894.i = or i64 %alu_1891.i, %alu_1885.i
+  %alu_1899.i = sub nsw i64 0, %alu_1852.i
+  %alu_1902.i = and i64 %alu_1899.i, 9223372036854775807
+  %57 = icmp eq i64 %alu_1852.i, 0
+  %alu_1908.i = select i1 %57, i64 %alu_1894.i, i64 0
+  %alu_1911.i = or i64 %alu_1908.i, %alu_1902.i
+  %alu_1914.i = sub i64 %alu_1911.i, %a11
+  %t1919.i = lshr i64 %alu_1908.i, 63
+  %t1926.i = lshr i64 %alu_1914.i, 63
+  %alu_1933.i = xor i64 %t1919.i, -1
+  %alu_1939.i = and i64 %t1288.i, %alu_1933.i
+  %alu_1945.i = and i64 %alu_1939.i, %t1926.i
+  %alu_1957.i = xor i64 %t1926.i, -1
+  %58 = and i64 %alu_1320.i, %alu_1957.i
+  %alu_1963.i = and i64 %58, %t1919.i
+  %alu_1969.i = sub nsw i64 0, %alu_1963.i
+  %alu_1972.i = and i64 %alu_1969.i, -9223372036854775808
+  %59 = icmp eq i64 %alu_1963.i, 0
+  %alu_1978.i = select i1 %59, i64 %alu_1914.i, i64 0
+  %alu_1981.i = or i64 %alu_1978.i, %alu_1972.i
+  %alu_1986.i = sub nsw i64 0, %alu_1945.i
+  %alu_1989.i = and i64 %alu_1986.i, 9223372036854775800
+  %60 = icmp eq i64 %alu_1945.i, 0
+  %alu_1995.i = select i1 %60, i64 %alu_1981.i, i64 0
+  %alu_1998.i = or i64 %alu_1995.i, %alu_1989.i
+  %alu_2001.i = xor i64 %alu_1490.i, -9223372036854775808
+  %alu_2004.i = sub i64 %alu_2001.i, %alu_899.i
+  %alu_2007.i = xor i64 %alu_1490.i, %a9
+  %alu_2010.i = xor i64 %alu_2004.i, %alu_899.i
+  %alu_2013.i = or i64 %alu_2010.i, %alu_2007.i
+  %alu_2016.i = xor i64 %alu_2013.i, %alu_2001.i
+  %t2021.i = lshr i64 %alu_2016.i, 63
+  %alu_2035.not.i = add i64 %alu_1998.i, -24
+  %alu_2041.i = or i64 %alu_2035.not.i, %alu_1995.i
+  %isneg516.i = icmp slt i64 %alu_2041.i, 0
+  %alu_2041.i.lobit = lshr i64 %alu_2041.i, 63
+  %alu_2077.i = or i64 %alu_2041.i.lobit, %alu_886.i
+  %61 = xor i64 %ext8, 4294967294
+  %alu_2101.neg.i = add nuw nsw i64 %61, 1
+  %alu_2110.i = lshr i64 %alu_2101.neg.i, 31
+  %62 = and i64 %alu_2110.i, %t2021.i
+  %alu_2147.i = and i64 %62, %alu_886.i
+  %63 = xor i64 %ext7, 4294967294
+  %alu_2183.neg.i = add nuw nsw i64 %63, 1
+  %alu_2192.i = lshr i64 %alu_2183.neg.i, 31
+  %alu_2211.i = xor i64 %alu_2192.i, -1
+  %alu_2217.i = and i64 %alu_1783.i, %alu_2211.i
+  %alu_2223.i = or i64 %alu_2217.i, %alu_1749.i
+  %64 = xor i64 %alu_2147.i, -1
+  %65 = select i1 %isneg516.i, i64 1, i64 %64
+  %66 = and i64 %65, %alu_886.i
+  %alu_2253.i = or i64 %66, %t1778.i
+  %isneg517.inv.i = icmp slt i64 %alu_2016.i, 0
+  %alu_2095.i = select i1 %isneg517.inv.i, i64 0, i64 %alu_2223.i
+  %alu_2265.i = and i64 %alu_2077.i, %alu_2095.i
+  %67 = icmp eq i64 %alu_2223.i, 0
+  %alu_2277.i = select i1 %67, i64 %alu_2253.i, i64 0
+  %alu_2283.i = or i64 %alu_2265.i, %alu_2277.i
+  %alu_2290.i = and i64 %alu_1715.neg.i, 4294967295
+  %alu_2295.i = and i64 %alu_886.i, %alu_1715.neg.i
+  %alu_2301.i = xor i64 %alu_2290.i, 4294967295
+  %alu_2307.i = and i64 %alu_2283.i, %alu_2301.i
+  %alu_2313.i = or i64 %alu_2307.i, %alu_2295.i
+  %t2322.i = shl nuw nsw i64 %alu_2313.i, 9
+  %alu_2333.i = shl i64 %alu_1824.i, 32
+  %alu_2328.i = or i64 %alu_2333.i, %t2322.i
+  %alu_2343.i = or disjoint i64 %alu_2328.i, 257
+  %alu_2354.i = or disjoint i64 %alu_988.i, 3
+  %alu_2365.i = or disjoint i64 %alu_988.i, 2
+  %alu_2370.i = sub nsw i64 3, %ext5
+  %alu_2371.i = lshr i64 %alu_2370.i, 31
+  %68 = or i64 %alu_2371.i, -2
+  %alu_2408.neg.i = add nsw i64 %68, 1
+  %alu_2426.i = select i1 %alu_1272509.not.i, i64 %alu_2354.i, i64 %alu_2343.i
+  %alu_2434.i = and i64 %alu_2426.i, %alu_2408.neg.i
+  %alu_2437.i = sub nsw i64 -2, %68
+  %alu_2440.i = and i64 %alu_2365.i, %alu_2437.i
+  %alu_2443.i = or i64 %alu_2434.i, %alu_2440.i
+  %alu_2448.i = sub nsw i64 0, %alu_850.i
+  %alu_2454.i = or i64 %alu_844.i, %alu_2448.i
+  %t2463.i = lshr i64 %alu_2454.i, 31
+  %69 = or i64 %t2463.i, -2
+  %alu_2468.neg.i = add nsw i64 %69, 1
+  %alu_2477.i = and i64 %alu_2443.i, %alu_2468.neg.i
+  %alu_2480.i = sub nsw i64 -2, %69
+  %alu_2483.i = and i64 %alu_2480.i, %alu_1001.i
+  %alu_2486.i = or i64 %alu_2477.i, %alu_2483.i
+  ret i64 %alu_2486.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -5626,239 +5373,238 @@ entry:
   %ext9 = zext i32 %a9 to i64
   %ext10 = zext i32 %a10 to i64
   %0 = xor i64 %ext4, 4294967294
-  %alu_17.neg.i = add nuw nsw i64 %0, 1
+  %alu_14.neg.i = add nuw nsw i64 %0, 1
   %1 = icmp ugt i8 %a4, 1
   %2 = icmp eq i64 %a1, 0
-  %alu_66.i = zext i1 %2 to i64
+  %alu_65.i = zext i1 %2 to i64
   %3 = icmp ne i64 %a0, 0
-  %alu_76.i = zext i1 %3 to i64
-  %alu_84.i = or i64 %alu_66.i, %alu_76.i
+  %t77.i = zext i1 %3 to i64
+  %alu_84.i = or i64 %alu_65.i, %t77.i
   %4 = icmp eq i64 %a3, 0
-  %alu_102.i = zext i1 %4 to i64
+  %alu_103.i = zext i1 %4 to i64
   %5 = icmp ne i64 %a2, 0
-  %alu_112.i = zext i1 %5 to i64
-  %alu_120.i = or i64 %alu_102.i, %alu_112.i
-  %alu_126.i = and i64 %alu_120.i, %alu_84.i
-  %alu_130.i = sub i64 4294967295, %a0
-  %alu_157.i = sub i64 4294967295, %a1
-  %alu_190.i = add i64 %a1, %a0
-  %alu_193.i = sub i64 4294967296, %alu_190.i
-  %6 = or i64 %alu_130.i, %alu_157.i
-  %7 = or i64 %6, %alu_193.i
+  %t115.i = zext i1 %5 to i64
+  %alu_122.i = or i64 %alu_103.i, %t115.i
+  %alu_128.i = and i64 %alu_122.i, %alu_84.i
+  %alu_132.i = sub i64 4294967295, %a0
+  %alu_160.i = sub i64 4294967295, %a1
+  %alu_194.i = add i64 %a1, %a0
+  %alu_197.i = sub i64 4294967296, %alu_194.i
+  %6 = or i64 %alu_132.i, %alu_160.i
+  %7 = or i64 %6, %alu_197.i
   %8 = or i64 %7, %a0
   %9 = or i64 %8, %a1
-  %10 = or i64 %9, %alu_190.i
-  %alu_228.i = xor i64 %alu_76.i, 1
-  %alu_238.i = add i64 %a0, -1
-  %alu_241.i = xor i64 %a1, -1
-  %alu_244.i = sub i64 %alu_241.i, %alu_238.i
-  %alu_247.i = xor i64 %alu_238.i, %alu_241.i
-  %alu_250.i = xor i64 %alu_244.i, %alu_238.i
-  %alu_253.i = or i64 %alu_250.i, %alu_247.i
-  %11 = xor i64 %alu_253.i, %a1
-  %alu_267.i = lshr i64 %11, 63
-  %12 = or i64 %alu_228.i, %alu_267.i
-  %alu_273.i = or i64 %12, %alu_66.i
-  %alu_288.i = lshr i64 %alu_17.neg.i, 31
-  %13 = or i64 %alu_288.i, 4294967294
-  %alu_306.neg.i = add nuw nsw i64 %13, 1
-  %alu_313.i = and i64 %alu_306.neg.i, 4294967295
-  %14 = and i64 %alu_306.neg.i, 1
-  %alu_222262.inv.i = icmp slt i64 %10, 0
-  %alu_318.i = select i1 %alu_222262.inv.i, i64 0, i64 %14
-  %alu_324.i = xor i64 %alu_313.i, 4294967295
-  %alu_330.i = and i64 %alu_324.i, %alu_273.i
-  %alu_336.i = or i64 %alu_330.i, %alu_318.i
-  %alu_340.i = sub i64 4294967295, %a2
-  %alu_367.i = sub i64 4294967295, %a3
-  %alu_400.i = add i64 %a3, %a2
-  %alu_403.i = sub i64 4294967296, %alu_400.i
-  %15 = or i64 %alu_340.i, %alu_367.i
-  %16 = or i64 %15, %alu_403.i
-  %17 = or i64 %16, %a2
-  %18 = or i64 %17, %a3
-  %19 = or i64 %18, %alu_400.i
-  %alu_438.i = xor i64 %alu_112.i, 1
-  %alu_448.i = add i64 %a2, -1
-  %alu_451.i = xor i64 %a3, -1
-  %alu_454.i = sub i64 %alu_451.i, %alu_448.i
-  %alu_457.i = xor i64 %alu_448.i, %alu_451.i
-  %alu_460.i = xor i64 %alu_454.i, %alu_448.i
-  %alu_463.i = or i64 %alu_460.i, %alu_457.i
-  %20 = xor i64 %alu_463.i, %a3
-  %alu_477.i = lshr i64 %20, 63
-  %21 = or i64 %alu_438.i, %alu_477.i
-  %alu_483.i = or i64 %21, %alu_102.i
-  %alu_432265.inv.i = icmp slt i64 %19, 0
-  %alu_489.i = select i1 %alu_432265.inv.i, i64 0, i64 %14
-  %alu_495.i = and i64 %alu_324.i, %alu_483.i
-  %alu_501.i = or i64 %alu_495.i, %alu_489.i
-  %alu_507.i = and i64 %alu_336.i, %alu_501.i
-  %alu_517.i = sub i64 %a2, %a1
-  %alu_520.i = xor i64 %a2, %a1
-  %alu_523.i = xor i64 %alu_517.i, %a1
-  %alu_526.i = or i64 %alu_523.i, %alu_520.i
-  %alu_529.i = xor i64 %alu_526.i, %a2
-  %alu_544.i = sub i64 %alu_517.i, %a0
-  %alu_547.i = xor i64 %alu_517.i, %a0
-  %alu_550.i = xor i64 %alu_544.i, %a0
-  %alu_553.i = or i64 %alu_550.i, %alu_547.i
-  %alu_556.i = xor i64 %alu_553.i, %alu_517.i
-  %22 = or i64 %alu_556.i, %alu_529.i
-  %alu_583.i = sub i64 %a0, %a3
-  %alu_586.i = xor i64 %a3, %a0
-  %alu_589.i = xor i64 %alu_583.i, %a3
-  %alu_592.i = or i64 %alu_589.i, %alu_586.i
-  %alu_595.i = xor i64 %alu_592.i, %a0
-  %alu_610.i = sub i64 %alu_583.i, %a2
-  %alu_613.i = xor i64 %alu_583.i, %a2
-  %alu_616.i = xor i64 %alu_610.i, %a2
-  %alu_619.i = or i64 %alu_616.i, %alu_613.i
-  %alu_622.i = xor i64 %alu_619.i, %alu_583.i
-  %23 = or i64 %alu_622.i, %alu_595.i
-  %24 = and i64 %23, %22
-  %25 = icmp sgt i64 %24, -1
-  %26 = or i1 %4, %25
-  %alu_645271.i = or i1 %2, %26
-  %alu_649.i = add i64 %a3, -32
-  %alu_661.i = and i64 %alu_649.i, %alu_451.i
-  %alu_684.neg.i = add nuw nsw i64 %alu_126.i, 7
-  %27 = xor i64 %alu_507.i, 4294967294
-  %alu_690.neg.i = add nuw nsw i64 %27, 1
-  %isneg.i = icmp slt i64 %alu_661.i, 0
-  %alu_709.i = select i1 %isneg.i, i64 5, i64 0
-  %alu_721.i = select i1 %alu_645271.i, i64 0, i64 4294967295
-  %alu_726.i = and i64 %alu_721.i, 9
-  %alu_732.i = xor i64 %alu_721.i, -1
-  %alu_738.i = and i64 %alu_709.i, %alu_732.i
-  %alu_744.i = or i64 %alu_726.i, %alu_738.i
-  %alu_756.i = and i64 %alu_690.neg.i, 8
-  %alu_762.i = sub nsw i64 14, %27
-  %alu_768.i = and i64 %alu_762.i, %alu_744.i
-  %alu_774.i = or i64 %alu_756.i, %alu_768.i
-  %alu_786.i = and i64 %alu_684.neg.i, 7
-  %alu_792.i = sub nsw i64 0, %alu_126.i
-  %alu_798.i = and i64 %alu_774.i, %alu_792.i
-  %alu_804.i = or i64 %alu_798.i, %alu_786.i
-  %alu_811.i = select i1 %1, i64 4294967295, i64 0
-  %alu_816.i = and i64 %alu_811.i, 6
-  %alu_822.i = xor i64 %alu_811.i, -1
-  %alu_828.i = and i64 %alu_804.i, %alu_822.i
-  %alu_835.i = or disjoint i64 %alu_828.i, %alu_816.i
-  %alu_852.i = sub nsw i64 0, %ext10
-  %alu_847273.i = or i64 %alu_852.i, %ext10
-  %alu_877.i = sub nsw i64 %ext7, %ext6
-  %alu_883.i = xor i64 %ext7, %ext6
-  %alu_878274.i = xor i64 %alu_877.i, %ext6
-  %alu_895.i = or i64 %alu_878274.i, %alu_883.i
-  %alu_901.i = xor i64 %alu_895.i, %ext7
-  %alu_926.i = sub nsw i64 %ext5, %ext7
-  %alu_932.i = xor i64 %ext7, %ext5
-  %alu_927275.i = xor i64 %alu_926.i, %ext7
-  %alu_944.i = or i64 %alu_927275.i, %alu_932.i
-  %alu_950.i = xor i64 %alu_944.i, %ext5
-  %28 = or i64 %alu_901.i, %alu_950.i
-  %29 = xor i64 %28, -1
-  %30 = and i64 %alu_847273.i, %29
-  %alu_969.i = lshr i64 %30, 31
-  %alu_975.i = sub nsw i64 %ext8, %ext5
-  %alu_843277.i = xor i64 %ext8, %ext5
-  %alu_976276.i = xor i64 %alu_975.i, %ext5
-  %alu_981278.i = or i64 %alu_976276.i, %alu_843277.i
-  %alu_843279.i = xor i64 %alu_981278.i, %ext8
-  %alu_999.i = lshr i64 %alu_843279.i, 31
-  %alu_1006.i = and i64 %alu_999.i, 1
-  %alu_1012.i = xor i64 %alu_1006.i, 1
-  %alu_1018.i = and i64 %alu_1012.i, %alu_969.i
-  %alu_1024.i = sub nsw i64 %ext8, %ext9
-  %alu_1030.i = xor i64 %ext9, %ext8
-  %alu_1025280.i = xor i64 %alu_1024.i, %ext9
-  %alu_1042.i = or i64 %alu_1025280.i, %alu_1030.i
-  %alu_1048.i = xor i64 %alu_1042.i, %ext8
-  %alu_1049.i = lshr i64 %alu_1048.i, 31
-  %31 = or i64 %alu_1049.i, 4294967294
-  %alu_1061.neg.i = add nuw nsw i64 %31, 1
-  %alu_1073.i = and i64 %alu_1061.neg.i, %ext9
-  %alu_1079.i = sub nsw i64 4294967294, %31
-  %alu_1085.i = and i64 %alu_1079.i, %ext8
-  %alu_1091.i = or i64 %alu_1085.i, %alu_1073.i
-  %alu_1097.i = sub nsw i64 %alu_1091.i, %ext6
-  %alu_1104.i = xor i64 %alu_1091.i, %ext6
-  %alu_1098281.i = xor i64 %alu_1097.i, %ext6
-  %alu_1115.i = or i64 %alu_1098281.i, %alu_1104.i
-  %alu_1115.masked.i = and i64 %alu_1115.i, 2147483648
-  %alu_1122.i = xor i64 %alu_1115.masked.i, %alu_1091.i
-  %alu_1128.i = lshr i64 %alu_1122.i, 31
-  %alu_1134.neg.i = add nuw nsw i64 %alu_1128.i, 4294967295
-  %alu_1146.i = and i64 %alu_1134.neg.i, %alu_1091.i
-  %alu_1152.i = sub nsw i64 0, %alu_1128.i
-  %alu_1158.i = and i64 %alu_1152.i, %ext6
-  %alu_1164.i = or i64 %alu_1146.i, %alu_1158.i
-  %alu_1170.i = sub nsw i64 %alu_1164.i, %ext7
-  %alu_1177.i = xor i64 %alu_1164.i, %ext7
-  %alu_1171282.i = xor i64 %alu_1170.i, %ext7
-  %alu_1188.i = or i64 %alu_1171282.i, %alu_1177.i
-  %alu_1188.masked.i = and i64 %alu_1188.i, 2147483648
-  %alu_1195.i = xor i64 %alu_1188.masked.i, %alu_1164.i
-  %alu_1201.i = lshr i64 %alu_1195.i, 31
-  %32 = xor i64 %alu_1201.i, 4294967294
-  %alu_1207.neg.i = add nuw nsw i64 %32, 1
-  %alu_1219.i = and i64 %alu_1207.neg.i, %alu_1164.i
-  %alu_1225.i = sub nsw i64 4294967294, %32
-  %alu_1231.i = and i64 %alu_1225.i, %ext7
-  %alu_1237.i = or i64 %alu_1231.i, %alu_1219.i
-  %alu_1243.i = sub nsw i64 %ext8, %ext10
-  %alu_843283.i = xor i64 %ext10, %ext8
-  %alu_1255.i = xor i64 %alu_1243.i, %ext10
-  %alu_1261.i = or i64 %alu_1255.i, %alu_843283.i
-  %alu_1267.i = xor i64 %alu_1261.i, %ext8
-  %alu_1268.i = lshr i64 %alu_1267.i, 31
-  %33 = or i64 %alu_1268.i, 4294967294
-  %alu_1280.neg.i = add nuw nsw i64 %33, 1
-  %alu_1287.i = and i64 %alu_1243.i, 4294967295
-  %alu_1292.i = and i64 %alu_1287.i, %alu_1280.neg.i
-  %alu_1298.i = sub nsw i64 %alu_1292.i, %alu_1237.i
-  %alu_1304.i = xor i64 %alu_1237.i, %alu_1292.i
-  %alu_1298.masked.i = and i64 %alu_1298.i, 2147483648
-  %alu_1311.i = xor i64 %alu_1298.masked.i, %alu_1237.i
-  %alu_1316.i = or i64 %alu_1311.i, %alu_1304.i
-  %alu_1322.i = xor i64 %alu_1316.i, %alu_1292.i
-  %alu_1329.i = lshr i64 %alu_1322.i, 31
-  %34 = xor i64 %alu_1329.i, 4294967294
-  %alu_1335.neg.i = add nuw nsw i64 %34, 1
-  %alu_1347.i = and i64 %alu_1335.neg.i, %alu_1292.i
-  %alu_1353.i = sub nsw i64 4294967294, %34
-  %alu_1359.i = and i64 %alu_1353.i, %alu_1237.i
-  %alu_1366.i = or i64 %alu_1347.i, %alu_1359.i
-  %alu_1371.i = sub nsw i64 %alu_1164.i, %alu_1366.i
-  %alu_1378.i = xor i64 %alu_1366.i, %alu_1164.i
-  %alu_1383.i = xor i64 %alu_1371.i, %alu_1366.i
-  %alu_1389.i = or i64 %alu_1383.i, %alu_1378.i
-  %alu_1389.masked.i = and i64 %alu_1389.i, 2147483648
-  %alu_1396.i = xor i64 %alu_1389.masked.i, %alu_1164.i
-  %35 = lshr i64 %alu_1396.i, 22
-  %alu_1411.i = and i64 %35, 4294966784
-  %alu_1424.i = shl nuw i64 %alu_1366.i, 32
-  %alu_1416.i = or disjoint i64 %alu_1411.i, %alu_1424.i
-  %alu_1428.i = or disjoint i64 %alu_1416.i, 257
-  %alu_841.i = shl nuw i64 %ext7, 32
-  %alu_1437.i = or disjoint i64 %alu_841.i, 3
-  %alu_1442.i = or disjoint i64 %alu_835.i, %alu_841.i
-  %alu_1447.i = sub nsw i64 0, %alu_835.i
-  %alu_1453.i = or i64 %alu_828.i, %alu_1447.i
-  %alu_1460.i = lshr i64 %alu_1453.i, 31
-  %36 = or i64 %alu_1460.i, -2
-  %alu_1466.neg.i = add nsw i64 %36, 1
-  %alu_1472.i = sub nsw i64 0, %alu_1018.i
-  %alu_1475.i = and i64 %alu_1428.i, %alu_1472.i
-  %37 = icmp eq i64 %alu_1018.i, 0
-  %alu_1481.i = select i1 %37, i64 %alu_1437.i, i64 0
-  %alu_1484.i = or i64 %alu_1475.i, %alu_1481.i
-  %alu_1492.i = and i64 %alu_1484.i, %alu_1466.neg.i
-  %alu_1495.i = sub nsw i64 -2, %36
-  %alu_1498.i = and i64 %alu_1495.i, %alu_1442.i
-  %alu_1501.i = or i64 %alu_1492.i, %alu_1498.i
-  ret i64 %alu_1501.i
+  %10 = or i64 %9, %alu_194.i
+  %alu_233.i = xor i64 %t77.i, 1
+  %alu_243.i = add i64 %a0, -1
+  %alu_246.i = xor i64 %a1, -1
+  %alu_249.i = sub i64 %alu_246.i, %alu_243.i
+  %alu_252.i = xor i64 %alu_243.i, %alu_246.i
+  %alu_255.i = xor i64 %alu_249.i, %alu_243.i
+  %alu_258.i = or i64 %alu_255.i, %alu_252.i
+  %11 = xor i64 %alu_258.i, %a1
+  %alu_273.i = lshr i64 %11, 63
+  %12 = or i64 %alu_233.i, %alu_273.i
+  %alu_279.i = or i64 %12, %alu_65.i
+  %alu_294.i = lshr i64 %alu_14.neg.i, 31
+  %alu_313.neg.i = add nuw nsw i64 %alu_294.i, 1
+  %13 = and i64 %alu_313.neg.i, 1
+  %alu_227263.inv.i = icmp slt i64 %10, 0
+  %alu_325.i = select i1 %alu_227263.inv.i, i64 0, i64 %13
+  %alu_331.i = xor i64 %alu_313.neg.i, 4294967295
+  %alu_337.i = and i64 %alu_331.i, %alu_279.i
+  %alu_343.i = or i64 %alu_337.i, %alu_325.i
+  %alu_347.i = sub i64 4294967295, %a2
+  %alu_375.i = sub i64 4294967295, %a3
+  %alu_409.i = add i64 %a3, %a2
+  %alu_412.i = sub i64 4294967296, %alu_409.i
+  %14 = or i64 %alu_347.i, %alu_375.i
+  %15 = or i64 %14, %alu_412.i
+  %16 = or i64 %15, %a2
+  %17 = or i64 %16, %a3
+  %18 = or i64 %17, %alu_409.i
+  %alu_448.i = xor i64 %t115.i, 1
+  %alu_458.i = add i64 %a2, -1
+  %alu_461.i = xor i64 %a3, -1
+  %alu_464.i = sub i64 %alu_461.i, %alu_458.i
+  %alu_467.i = xor i64 %alu_458.i, %alu_461.i
+  %alu_470.i = xor i64 %alu_464.i, %alu_458.i
+  %alu_473.i = or i64 %alu_470.i, %alu_467.i
+  %19 = xor i64 %alu_473.i, %a3
+  %alu_488.i = lshr i64 %19, 63
+  %20 = or i64 %alu_448.i, %alu_488.i
+  %alu_494.i = or i64 %20, %alu_103.i
+  %alu_442266.inv.i = icmp slt i64 %18, 0
+  %alu_500.i = select i1 %alu_442266.inv.i, i64 0, i64 %13
+  %alu_506.i = and i64 %alu_331.i, %alu_494.i
+  %alu_512.i = or i64 %alu_506.i, %alu_500.i
+  %alu_518.i = and i64 %alu_343.i, %alu_512.i
+  %alu_528.i = sub i64 %a2, %a1
+  %alu_531.i = xor i64 %a2, %a1
+  %alu_534.i = xor i64 %alu_528.i, %a1
+  %alu_537.i = or i64 %alu_534.i, %alu_531.i
+  %alu_540.i = xor i64 %alu_537.i, %a2
+  %alu_556.i = sub i64 %alu_528.i, %a0
+  %alu_559.i = xor i64 %alu_528.i, %a0
+  %alu_562.i = xor i64 %alu_556.i, %a0
+  %alu_565.i = or i64 %alu_562.i, %alu_559.i
+  %alu_568.i = xor i64 %alu_565.i, %alu_528.i
+  %21 = or i64 %alu_568.i, %alu_540.i
+  %alu_596.i = sub i64 %a0, %a3
+  %alu_599.i = xor i64 %a3, %a0
+  %alu_602.i = xor i64 %alu_596.i, %a3
+  %alu_605.i = or i64 %alu_602.i, %alu_599.i
+  %alu_608.i = xor i64 %alu_605.i, %a0
+  %alu_624.i = sub i64 %alu_596.i, %a2
+  %alu_627.i = xor i64 %alu_596.i, %a2
+  %alu_630.i = xor i64 %alu_624.i, %a2
+  %alu_633.i = or i64 %alu_630.i, %alu_627.i
+  %alu_636.i = xor i64 %alu_633.i, %alu_596.i
+  %22 = or i64 %alu_636.i, %alu_608.i
+  %23 = and i64 %22, %21
+  %24 = icmp sgt i64 %23, -1
+  %25 = or i1 %4, %24
+  %alu_660272.i = or i1 %2, %25
+  %alu_700.neg.i = add nuw nsw i64 %alu_128.i, 7
+  %26 = xor i64 %alu_518.i, 4294967294
+  %alu_706.neg.i = add nuw nsw i64 %26, 1
+  %27 = sub i64 31, %a3
+  %28 = or i64 %27, %a3
+  %isneg.inv.i = icmp slt i64 %28, 0
+  %alu_725.i = select i1 %isneg.inv.i, i64 0, i64 5
+  %alu_737.i = select i1 %alu_660272.i, i64 0, i64 4294967295
+  %alu_742.i = and i64 %alu_737.i, 9
+  %alu_748.i = xor i64 %alu_737.i, -1
+  %alu_754.i = and i64 %alu_725.i, %alu_748.i
+  %alu_760.i = or i64 %alu_742.i, %alu_754.i
+  %alu_772.i = and i64 %alu_706.neg.i, 8
+  %alu_778.i = sub nsw i64 4294967294, %26
+  %alu_784.i = and i64 %alu_760.i, %alu_778.i
+  %alu_790.i = or i64 %alu_784.i, %alu_772.i
+  %alu_802.i = and i64 %alu_700.neg.i, 7
+  %alu_808.i = sub nsw i64 0, %alu_128.i
+  %alu_814.i = and i64 %alu_790.i, %alu_808.i
+  %alu_820.i = or i64 %alu_814.i, %alu_802.i
+  %alu_827.i = select i1 %1, i64 4294967295, i64 0
+  %alu_832.i = and i64 %alu_827.i, 6
+  %alu_838.i = xor i64 %alu_827.i, 4294967295
+  %alu_844.i = and i64 %alu_820.i, %alu_838.i
+  %alu_850.i = or i64 %alu_844.i, %alu_832.i
+  %alu_868.i = sub nsw i64 0, %ext10
+  %alu_880.i = or i64 %ext10, %alu_868.i
+  %alu_894.i = sub nsw i64 %ext7, %ext6
+  %alu_900.i = xor i64 %ext7, %ext6
+  %alu_906.i = xor i64 %alu_894.i, %ext6
+  %alu_912.i = or i64 %alu_906.i, %alu_900.i
+  %29 = xor i64 %alu_912.i, %ext7
+  %30 = xor i64 %29, 2147483648
+  %31 = and i64 %alu_880.i, %30
+  %alu_944.i = sub nsw i64 %ext5, %ext7
+  %alu_950.i = xor i64 %ext7, %ext5
+  %alu_956.i = xor i64 %alu_944.i, %ext7
+  %alu_962.i = or i64 %alu_956.i, %alu_950.i
+  %32 = xor i64 %alu_962.i, %ext5
+  %33 = xor i64 %32, 2147483648
+  %34 = and i64 %31, %33
+  %alu_994.i = sub nsw i64 %ext8, %ext5
+  %alu_995.i = and i64 %alu_994.i, 2147483648
+  %alu_1000.i = xor i64 %ext8, %ext5
+  %alu_1006.i = xor i64 %alu_995.i, %ext5
+  %alu_1012.i = or i64 %alu_1006.i, %alu_1000.i
+  %35 = xor i64 %alu_1012.i, %ext8
+  %36 = xor i64 %35, 2147483648
+  %37 = and i64 %34, %36
+  %alu_1038.i = lshr i64 %37, 31
+  %alu_1044.i = sub nsw i64 %ext8, %ext9
+  %alu_1050.i = xor i64 %ext9, %ext8
+  %alu_1056.i = xor i64 %alu_1044.i, %ext9
+  %alu_1062.i = or i64 %alu_1056.i, %alu_1050.i
+  %alu_1068.i = xor i64 %alu_1062.i, %ext8
+  %t1077.i = lshr i64 %alu_1068.i, 31
+  %38 = or i64 %t1077.i, 4294967294
+  %alu_1082.neg.i = add nuw nsw i64 %38, 1
+  %alu_1094.i = and i64 %alu_1082.neg.i, %ext9
+  %alu_1100.i = sub nsw i64 4294967294, %38
+  %alu_1106.i = and i64 %alu_1100.i, %ext8
+  %alu_1112.i = or i64 %alu_1106.i, %alu_1094.i
+  %alu_1118.i = sub nsw i64 %alu_1112.i, %ext6
+  %alu_1119.i = and i64 %alu_1118.i, 2147483648
+  %alu_1124.i = xor i64 %alu_1112.i, %ext6
+  %alu_1130.i = xor i64 %alu_1119.i, %ext6
+  %alu_1136.i = or i64 %alu_1130.i, %alu_1124.i
+  %alu_1142.i = xor i64 %alu_1136.i, %alu_1112.i
+  %t1151.i = lshr i64 %alu_1142.i, 31
+  %39 = xor i64 %t1151.i, 4294967294
+  %alu_1156.neg.i = add nuw nsw i64 %39, 1
+  %alu_1168.i = and i64 %alu_1156.neg.i, %alu_1112.i
+  %alu_1174.i = sub nsw i64 4294967294, %39
+  %alu_1180.i = and i64 %alu_1174.i, %ext6
+  %alu_1186.i = or i64 %alu_1180.i, %alu_1168.i
+  %alu_1192.i = sub nsw i64 %alu_1186.i, %ext7
+  %alu_1193.i = and i64 %alu_1192.i, 2147483648
+  %alu_1198.i = xor i64 %alu_1186.i, %ext7
+  %alu_1204.i = xor i64 %alu_1193.i, %ext7
+  %alu_1210.i = or i64 %alu_1204.i, %alu_1198.i
+  %alu_1216.i = xor i64 %alu_1210.i, %alu_1186.i
+  %t1225.i = lshr i64 %alu_1216.i, 31
+  %40 = xor i64 %t1225.i, 4294967294
+  %alu_1230.neg.i = add nuw nsw i64 %40, 1
+  %alu_1242.i = and i64 %alu_1230.neg.i, %alu_1186.i
+  %alu_1248.i = sub nsw i64 4294967294, %40
+  %alu_1254.i = and i64 %alu_1248.i, %ext7
+  %alu_1260.i = or i64 %alu_1254.i, %alu_1242.i
+  %alu_1266.i = sub nsw i64 %ext8, %ext10
+  %alu_1272.i = xor i64 %ext10, %ext8
+  %alu_1278.i = xor i64 %alu_1266.i, %ext10
+  %alu_1284.i = or i64 %alu_1278.i, %alu_1272.i
+  %alu_1290.i = xor i64 %alu_1284.i, %ext8
+  %t1299.i = lshr i64 %alu_1290.i, 31
+  %41 = or i64 %t1299.i, 4294967294
+  %alu_1304.neg.i = add nuw nsw i64 %41, 1
+  %alu_1311.i = and i64 %alu_1266.i, 4294967295
+  %alu_1316.i = and i64 %alu_1311.i, %alu_1304.neg.i
+  %alu_1322.i = sub nsw i64 %alu_1316.i, %alu_1260.i
+  %alu_1323.i = and i64 %alu_1322.i, 2147483648
+  %alu_1328.i = xor i64 %alu_1260.i, %alu_1316.i
+  %alu_1334.i = xor i64 %alu_1323.i, %alu_1260.i
+  %alu_1340.i = or i64 %alu_1334.i, %alu_1328.i
+  %alu_1346.i = xor i64 %alu_1340.i, %alu_1316.i
+  %t1355.i = lshr i64 %alu_1346.i, 31
+  %42 = xor i64 %t1355.i, 4294967294
+  %alu_1360.neg.i = add nuw nsw i64 %42, 1
+  %alu_1372.i = and i64 %alu_1360.neg.i, %alu_1316.i
+  %alu_1378.i = xor i64 %alu_1360.neg.i, 4294967295
+  %alu_1384.i = and i64 %alu_1378.i, %alu_1260.i
+  %alu_1390.i = or i64 %alu_1384.i, %alu_1372.i
+  %alu_1396.i = sub nsw i64 %alu_1186.i, %alu_1390.i
+  %alu_1397.i = and i64 %alu_1396.i, 2147483648
+  %alu_1402.i = xor i64 %alu_1390.i, %alu_1186.i
+  %alu_1408.i = xor i64 %alu_1397.i, %alu_1390.i
+  %alu_1414.i = or i64 %alu_1408.i, %alu_1402.i
+  %alu_1420.i = xor i64 %alu_1414.i, %alu_1186.i
+  %43 = lshr i64 %alu_1420.i, 22
+  %t1437.i = and i64 %43, 4398046510592
+  %t1453.i = shl nuw i64 %alu_1390.i, 32
+  %alu_1443.i = or i64 %t1453.i, %t1437.i
+  %alu_1456.i = or disjoint i64 %alu_1443.i, 257
+  %t1463.i = shl nuw i64 %ext7, 32
+  %alu_1466.i = or disjoint i64 %t1463.i, 3
+  %alu_1471.i = or disjoint i64 %alu_850.i, %t1463.i
+  %alu_1476.i = sub nsw i64 0, %alu_850.i
+  %alu_1482.i = or i64 %alu_844.i, %alu_1476.i
+  %t1491.i = lshr i64 %alu_1482.i, 31
+  %44 = or i64 %t1491.i, -2
+  %alu_1496.neg.i = add nsw i64 %44, 1
+  %alu_1502.i = sub nsw i64 0, %alu_1038.i
+  %alu_1505.i = and i64 %alu_1456.i, %alu_1502.i
+  %45 = icmp eq i64 %alu_1038.i, 0
+  %alu_1511.i = select i1 %45, i64 %alu_1466.i, i64 0
+  %alu_1514.i = or i64 %alu_1505.i, %alu_1511.i
+  %alu_1522.i = and i64 %alu_1514.i, %alu_1496.neg.i
+  %alu_1525.i = sub nsw i64 -2, %44
+  %alu_1528.i = and i64 %alu_1525.i, %alu_1471.i
+  %alu_1531.i = or i64 %alu_1522.i, %alu_1528.i
+  ret i64 %alu_1531.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -5869,537 +5615,525 @@ entry:
   %ext8 = zext i8 %a8 to i64
   %ext9 = zext i8 %a9 to i64
   %0 = xor i64 %ext4, 4294967294
-  %alu_17.neg.i = add nuw nsw i64 %0, 1
+  %alu_14.neg.i = add nuw nsw i64 %0, 1
   %1 = icmp ugt i8 %a4, 1
   %2 = icmp eq i64 %a1, 0
-  %alu_66.i = zext i1 %2 to i64
+  %alu_65.i = zext i1 %2 to i64
   %3 = icmp ne i64 %a0, 0
-  %alu_76.i = zext i1 %3 to i64
-  %alu_84.i = or i64 %alu_66.i, %alu_76.i
+  %t77.i = zext i1 %3 to i64
+  %alu_84.i = or i64 %alu_65.i, %t77.i
   %4 = icmp eq i64 %a3, 0
-  %alu_102.i = zext i1 %4 to i64
+  %alu_103.i = zext i1 %4 to i64
   %5 = icmp ne i64 %a2, 0
-  %alu_112.i = zext i1 %5 to i64
-  %alu_120.i = or i64 %alu_102.i, %alu_112.i
-  %alu_126.i = and i64 %alu_120.i, %alu_84.i
-  %alu_130.i = sub i64 4294967295, %a0
-  %alu_157.i = sub i64 4294967295, %a1
-  %alu_190.i = add i64 %a1, %a0
-  %alu_193.i = sub i64 4294967296, %alu_190.i
-  %6 = or i64 %alu_130.i, %alu_157.i
-  %7 = or i64 %6, %alu_193.i
+  %t115.i = zext i1 %5 to i64
+  %alu_122.i = or i64 %alu_103.i, %t115.i
+  %alu_128.i = and i64 %alu_122.i, %alu_84.i
+  %alu_132.i = sub i64 4294967295, %a0
+  %alu_160.i = sub i64 4294967295, %a1
+  %alu_194.i = add i64 %a1, %a0
+  %alu_197.i = sub i64 4294967296, %alu_194.i
+  %6 = or i64 %alu_132.i, %alu_160.i
+  %7 = or i64 %6, %alu_197.i
   %8 = or i64 %7, %a0
   %9 = or i64 %8, %a1
-  %10 = or i64 %9, %alu_190.i
-  %alu_228.i = xor i64 %alu_76.i, 1
-  %alu_238.i = add i64 %a0, -1
-  %alu_241.i = xor i64 %a1, -1
-  %alu_244.i = sub i64 %alu_241.i, %alu_238.i
-  %alu_247.i = xor i64 %alu_238.i, %alu_241.i
-  %alu_250.i = xor i64 %alu_244.i, %alu_238.i
-  %alu_253.i = or i64 %alu_250.i, %alu_247.i
-  %11 = xor i64 %alu_253.i, %a1
-  %alu_267.i = lshr i64 %11, 63
-  %12 = or i64 %alu_228.i, %alu_267.i
-  %alu_273.i = or i64 %12, %alu_66.i
-  %alu_288.i = lshr i64 %alu_17.neg.i, 31
-  %13 = or i64 %alu_288.i, 4294967294
-  %alu_306.neg.i = add nuw nsw i64 %13, 1
-  %alu_313.i = and i64 %alu_306.neg.i, 4294967295
-  %14 = and i64 %alu_306.neg.i, 1
-  %alu_222275.inv.i = icmp slt i64 %10, 0
-  %alu_318.i = select i1 %alu_222275.inv.i, i64 0, i64 %14
-  %alu_324.i = xor i64 %alu_313.i, 4294967295
-  %alu_330.i = and i64 %alu_324.i, %alu_273.i
-  %alu_336.i = or i64 %alu_330.i, %alu_318.i
-  %alu_340.i = sub i64 4294967295, %a2
-  %alu_367.i = sub i64 4294967295, %a3
-  %alu_400.i = add i64 %a3, %a2
-  %alu_403.i = sub i64 4294967296, %alu_400.i
-  %15 = or i64 %alu_340.i, %alu_367.i
-  %16 = or i64 %15, %alu_403.i
-  %17 = or i64 %16, %a2
-  %18 = or i64 %17, %a3
-  %19 = or i64 %18, %alu_400.i
-  %alu_438.i = xor i64 %alu_112.i, 1
-  %alu_448.i = add i64 %a2, -1
-  %alu_451.i = xor i64 %a3, -1
-  %alu_454.i = sub i64 %alu_451.i, %alu_448.i
-  %alu_457.i = xor i64 %alu_448.i, %alu_451.i
-  %alu_460.i = xor i64 %alu_454.i, %alu_448.i
-  %alu_463.i = or i64 %alu_460.i, %alu_457.i
-  %20 = xor i64 %alu_463.i, %a3
-  %alu_477.i = lshr i64 %20, 63
-  %21 = or i64 %alu_438.i, %alu_477.i
-  %alu_483.i = or i64 %21, %alu_102.i
-  %alu_432278.inv.i = icmp slt i64 %19, 0
-  %alu_489.i = select i1 %alu_432278.inv.i, i64 0, i64 %14
-  %alu_495.i = and i64 %alu_324.i, %alu_483.i
-  %alu_501.i = or i64 %alu_495.i, %alu_489.i
-  %alu_507.i = and i64 %alu_336.i, %alu_501.i
-  %alu_517.i = sub i64 %a2, %a1
-  %alu_520.i = xor i64 %a2, %a1
-  %alu_523.i = xor i64 %alu_517.i, %a1
-  %alu_526.i = or i64 %alu_523.i, %alu_520.i
-  %alu_529.i = xor i64 %alu_526.i, %a2
-  %alu_544.i = sub i64 %alu_517.i, %a0
-  %alu_547.i = xor i64 %alu_517.i, %a0
-  %alu_550.i = xor i64 %alu_544.i, %a0
-  %alu_553.i = or i64 %alu_550.i, %alu_547.i
-  %alu_556.i = xor i64 %alu_553.i, %alu_517.i
-  %22 = or i64 %alu_556.i, %alu_529.i
-  %alu_583.i = sub i64 %a0, %a3
-  %alu_586.i = xor i64 %a3, %a0
-  %alu_589.i = xor i64 %alu_583.i, %a3
-  %alu_592.i = or i64 %alu_589.i, %alu_586.i
-  %alu_595.i = xor i64 %alu_592.i, %a0
-  %alu_610.i = sub i64 %alu_583.i, %a2
-  %alu_613.i = xor i64 %alu_583.i, %a2
-  %alu_616.i = xor i64 %alu_610.i, %a2
-  %alu_619.i = or i64 %alu_616.i, %alu_613.i
-  %alu_622.i = xor i64 %alu_619.i, %alu_583.i
-  %23 = or i64 %alu_622.i, %alu_595.i
-  %24 = and i64 %23, %22
-  %25 = icmp sgt i64 %24, -1
-  %26 = or i1 %4, %25
-  %alu_645284.i = or i1 %2, %26
-  %alu_649.i = add i64 %a3, -32
-  %alu_661.i = and i64 %alu_649.i, %alu_451.i
-  %alu_684.neg.i = add nuw nsw i64 %alu_126.i, 7
-  %27 = xor i64 %alu_507.i, 4294967294
-  %alu_690.neg.i = add nuw nsw i64 %27, 1
-  %isneg.i = icmp slt i64 %alu_661.i, 0
-  %alu_709.i = select i1 %isneg.i, i64 5, i64 0
-  %alu_721.i = select i1 %alu_645284.i, i64 0, i64 4294967295
-  %alu_726.i = and i64 %alu_721.i, 9
-  %alu_732.i = xor i64 %alu_721.i, -1
-  %alu_738.i = and i64 %alu_709.i, %alu_732.i
-  %alu_744.i = or i64 %alu_726.i, %alu_738.i
-  %alu_756.i = and i64 %alu_690.neg.i, 8
-  %alu_762.i = sub nsw i64 14, %27
-  %alu_768.i = and i64 %alu_762.i, %alu_744.i
-  %alu_774.i = or i64 %alu_756.i, %alu_768.i
-  %alu_786.i = and i64 %alu_684.neg.i, 7
-  %alu_792.i = sub nsw i64 0, %alu_126.i
-  %alu_798.i = and i64 %alu_774.i, %alu_792.i
-  %alu_804.i = or i64 %alu_798.i, %alu_786.i
-  %alu_811.i = select i1 %1, i64 4294967295, i64 0
-  %alu_816.i = and i64 %alu_811.i, 6
-  %alu_822.i = xor i64 %alu_811.i, -1
-  %alu_828.i = and i64 %alu_804.i, %alu_822.i
-  %alu_835.i = or disjoint i64 %alu_828.i, %alu_816.i
-  %28 = xor i64 %ext8, 4294967294
-  %alu_846.neg.i = add nuw nsw i64 %28, 1
-  %alu_855.i = lshr i64 %alu_846.neg.i, 31
-  %alu_867.i = and i64 %alu_855.i, 1
-  %alu_873.i = xor i64 %alu_867.i, 1
-  %alu_880.i = shl nuw nsw i64 %alu_873.i, 9
-  %alu_885.i = sub i64 %a5, %a6
-  %alu_888.i = xor i64 %a6, %a5
-  %alu_891.i = xor i64 %alu_885.i, %a6
-  %alu_894.i = or i64 %alu_891.i, %alu_888.i
-  %alu_897.i = xor i64 %alu_894.i, %a5
-  %alu_900.i = lshr i64 %alu_897.i, 63
-  %alu_908.neg.i = add nuw nsw i64 %alu_900.i, 4294967295
-  %alu_918.i = sub i64 %a6, %a5
-  %29 = xor i64 %alu_918.i, -2
-  %alu_921.neg.i = add i64 %29, 1
-  %alu_927.i = or i64 %alu_921.neg.i, %alu_918.i
-  %isnotneg.inv.i = icmp slt i64 %alu_927.i, 0
-  %alu_944.i = select i1 %isnotneg.inv.i, i64 0, i64 %alu_900.i
-  %30 = xor i64 %ext9, 4294967291
-  %alu_950.neg.i = add nuw nsw i64 %30, 1
-  %alu_959.i = lshr i64 %alu_950.neg.i, 31
-  %31 = or i64 %alu_959.i, 4294967294
-  %alu_977.neg.i = add nuw nsw i64 %31, 1
-  %32 = insertelement <4 x i64> poison, i64 %ext9, i64 0
-  %33 = shufflevector <4 x i64> %32, <4 x i64> poison, <4 x i32> zeroinitializer
-  %34 = xor <4 x i64> %33, <i64 4294967289, i64 4294967290, i64 4294967288, i64 4294967286>
-  %35 = add nuw nsw <4 x i64> %34, <i64 1, i64 1, i64 1, i64 1>
-  %36 = lshr <4 x i64> %35, <i64 31, i64 31, i64 31, i64 31>
-  %37 = and <4 x i64> %36, <i64 1, i64 1, i64 1, i64 1>
-  %38 = xor <4 x i64> %37, <i64 1, i64 1, i64 1, i64 1>
-  %39 = xor i64 %ext9, 4294967285
-  %alu_1133.neg.i = add nuw nsw i64 %39, 1
-  %alu_1142.i = lshr i64 %alu_1133.neg.i, 31
-  %alu_1154.i = and i64 %alu_1142.i, 1
-  %alu_1160.i = xor i64 %alu_1154.i, 1
-  %40 = tail call i64 @llvm.vector.reduce.or.v4i64(<4 x i64> %38)
-  %op.rdx = or i64 %40, %alu_1160.i
-  %41 = xor i64 %ext9, 4294967293
-  %alu_1172.neg.i = add nuw nsw i64 %41, 1
-  %alu_1181.i = lshr i64 %alu_1172.neg.i, 31
-  %alu_1193.i = and i64 %alu_1181.i, 1
-  %alu_1199.i = xor i64 %alu_1193.i, 1
-  %42 = xor i64 %ext9, 4294967292
-  %alu_1205.neg.i = add nuw nsw i64 %42, 1
-  %alu_1214.i = lshr i64 %alu_1205.neg.i, 31
-  %alu_1226.i = and i64 %alu_1214.i, 1
-  %alu_1232.i = xor i64 %alu_1226.i, 1
-  %alu_1238.i = or i64 %alu_1199.i, %alu_1232.i
-  %43 = xor i64 %ext9, 4294967287
-  %alu_1244.neg.i = add nuw nsw i64 %43, 1
-  %alu_1253.i = lshr i64 %alu_1244.neg.i, 31
-  %alu_1265.i = and i64 %alu_1253.i, 1
-  %alu_1271.i = xor i64 %alu_1265.i, 1
-  %alu_1277.i = or i64 %alu_1238.i, %alu_1271.i
-  %alu_1283.i = sub nsw i64 0, %alu_873.i
-  %alu_1289.i = and i64 %alu_1283.i, 1281
-  %44 = icmp eq i64 %alu_867.i, 0
-  %alu_1301.i = select i1 %44, i64 0, i64 257
-  %alu_1307.i = or i64 %alu_1289.i, %alu_1301.i
-  %alu_1313.i = or disjoint i64 %alu_880.i, 260
-  %alu_1319.i = or disjoint i64 %alu_880.i, 4
-  %alu_1325.i = sub nsw i64 0, %alu_1277.i
-  %alu_1331.i = and i64 %alu_1313.i, %alu_1325.i
-  %45 = icmp eq i64 %alu_1277.i, 0
-  %alu_1343.i = select i1 %45, i64 %alu_1319.i, i64 0
-  %alu_1350.i = or i64 %alu_1343.i, %alu_1331.i
-  %alu_1355.i = sub nsw i64 0, %op.rdx
-  %alu_1361.i = and i64 %alu_1307.i, %alu_1355.i
-  %46 = icmp eq i64 %op.rdx, 0
-  %alu_1373.i = select i1 %46, i64 %alu_1350.i, i64 0
-  %alu_1379.i = or i64 %alu_1373.i, %alu_1361.i
-  %alu_1391.i = and i64 %alu_977.neg.i, 769
-  %alu_1397.i = sub nsw i64 4294967294, %31
-  %alu_1403.i = and i64 %alu_1379.i, %alu_1397.i
-  %alu_1410.i = or i64 %alu_1403.i, %alu_1391.i
-  %alu_1415.i = or disjoint i64 %alu_880.i, 2
-  %alu_1421.i = or disjoint i64 %alu_880.i, 2051
-  %alu_1427.i = sub nsw i64 0, %alu_944.i
-  %alu_1433.i = and i64 %alu_1410.i, %alu_1427.i
-  %47 = icmp eq i64 %alu_944.i, 0
-  %alu_1445.i = select i1 %47, i64 %alu_1421.i, i64 0
-  %alu_1452.i = or i64 %alu_1433.i, %alu_1445.i
-  %alu_1458.i = and i64 %alu_908.neg.i, 4294967295
-  %alu_1463.i = and i64 %alu_1415.i, %alu_1458.i
-  %alu_1469.i = xor i64 %alu_1458.i, 4294967295
-  %alu_1475.i = and i64 %alu_1452.i, %alu_1469.i
-  %alu_1481.i = or i64 %alu_1463.i, %alu_1475.i
-  %alu_1487.i = and i64 %op.rdx, %alu_944.i
-  %alu_1496.i = add nuw nsw i64 %ext7, 1
+  %10 = or i64 %9, %alu_194.i
+  %alu_233.i = xor i64 %t77.i, 1
+  %alu_243.i = add i64 %a0, -1
+  %alu_246.i = xor i64 %a1, -1
+  %alu_249.i = sub i64 %alu_246.i, %alu_243.i
+  %alu_252.i = xor i64 %alu_243.i, %alu_246.i
+  %alu_255.i = xor i64 %alu_249.i, %alu_243.i
+  %alu_258.i = or i64 %alu_255.i, %alu_252.i
+  %11 = xor i64 %alu_258.i, %a1
+  %alu_273.i = lshr i64 %11, 63
+  %12 = or i64 %alu_233.i, %alu_273.i
+  %alu_279.i = or i64 %12, %alu_65.i
+  %alu_294.i = lshr i64 %alu_14.neg.i, 31
+  %alu_313.neg.i = add nuw nsw i64 %alu_294.i, 1
+  %13 = and i64 %alu_313.neg.i, 1
+  %alu_227276.inv.i = icmp slt i64 %10, 0
+  %alu_325.i = select i1 %alu_227276.inv.i, i64 0, i64 %13
+  %alu_331.i = xor i64 %alu_313.neg.i, 4294967295
+  %alu_337.i = and i64 %alu_331.i, %alu_279.i
+  %alu_343.i = or i64 %alu_337.i, %alu_325.i
+  %alu_347.i = sub i64 4294967295, %a2
+  %alu_375.i = sub i64 4294967295, %a3
+  %alu_409.i = add i64 %a3, %a2
+  %alu_412.i = sub i64 4294967296, %alu_409.i
+  %14 = or i64 %alu_347.i, %alu_375.i
+  %15 = or i64 %14, %alu_412.i
+  %16 = or i64 %15, %a2
+  %17 = or i64 %16, %a3
+  %18 = or i64 %17, %alu_409.i
+  %alu_448.i = xor i64 %t115.i, 1
+  %alu_458.i = add i64 %a2, -1
+  %alu_461.i = xor i64 %a3, -1
+  %alu_464.i = sub i64 %alu_461.i, %alu_458.i
+  %alu_467.i = xor i64 %alu_458.i, %alu_461.i
+  %alu_470.i = xor i64 %alu_464.i, %alu_458.i
+  %alu_473.i = or i64 %alu_470.i, %alu_467.i
+  %19 = xor i64 %alu_473.i, %a3
+  %alu_488.i = lshr i64 %19, 63
+  %20 = or i64 %alu_448.i, %alu_488.i
+  %alu_494.i = or i64 %20, %alu_103.i
+  %alu_442279.inv.i = icmp slt i64 %18, 0
+  %alu_500.i = select i1 %alu_442279.inv.i, i64 0, i64 %13
+  %alu_506.i = and i64 %alu_331.i, %alu_494.i
+  %alu_512.i = or i64 %alu_506.i, %alu_500.i
+  %alu_518.i = and i64 %alu_343.i, %alu_512.i
+  %alu_528.i = sub i64 %a2, %a1
+  %alu_531.i = xor i64 %a2, %a1
+  %alu_534.i = xor i64 %alu_528.i, %a1
+  %alu_537.i = or i64 %alu_534.i, %alu_531.i
+  %alu_540.i = xor i64 %alu_537.i, %a2
+  %alu_556.i = sub i64 %alu_528.i, %a0
+  %alu_559.i = xor i64 %alu_528.i, %a0
+  %alu_562.i = xor i64 %alu_556.i, %a0
+  %alu_565.i = or i64 %alu_562.i, %alu_559.i
+  %alu_568.i = xor i64 %alu_565.i, %alu_528.i
+  %21 = or i64 %alu_568.i, %alu_540.i
+  %alu_596.i = sub i64 %a0, %a3
+  %alu_599.i = xor i64 %a3, %a0
+  %alu_602.i = xor i64 %alu_596.i, %a3
+  %alu_605.i = or i64 %alu_602.i, %alu_599.i
+  %alu_608.i = xor i64 %alu_605.i, %a0
+  %alu_624.i = sub i64 %alu_596.i, %a2
+  %alu_627.i = xor i64 %alu_596.i, %a2
+  %alu_630.i = xor i64 %alu_624.i, %a2
+  %alu_633.i = or i64 %alu_630.i, %alu_627.i
+  %alu_636.i = xor i64 %alu_633.i, %alu_596.i
+  %22 = or i64 %alu_636.i, %alu_608.i
+  %23 = and i64 %22, %21
+  %24 = icmp sgt i64 %23, -1
+  %25 = or i1 %4, %24
+  %alu_660285.i = or i1 %2, %25
+  %alu_700.neg.i = add nuw nsw i64 %alu_128.i, 7
+  %26 = xor i64 %alu_518.i, 4294967294
+  %alu_706.neg.i = add nuw nsw i64 %26, 1
+  %27 = sub i64 31, %a3
+  %28 = or i64 %27, %a3
+  %isneg.inv.i = icmp slt i64 %28, 0
+  %alu_725.i = select i1 %isneg.inv.i, i64 0, i64 5
+  %alu_737.i = select i1 %alu_660285.i, i64 0, i64 4294967295
+  %alu_742.i = and i64 %alu_737.i, 9
+  %alu_748.i = xor i64 %alu_737.i, -1
+  %alu_754.i = and i64 %alu_725.i, %alu_748.i
+  %alu_760.i = or i64 %alu_742.i, %alu_754.i
+  %alu_772.i = and i64 %alu_706.neg.i, 8
+  %alu_778.i = sub nsw i64 4294967294, %26
+  %alu_784.i = and i64 %alu_760.i, %alu_778.i
+  %alu_790.i = or i64 %alu_784.i, %alu_772.i
+  %alu_802.i = and i64 %alu_700.neg.i, 7
+  %alu_808.i = sub nsw i64 0, %alu_128.i
+  %alu_814.i = and i64 %alu_790.i, %alu_808.i
+  %alu_820.i = or i64 %alu_814.i, %alu_802.i
+  %alu_827.i = select i1 %1, i64 4294967295, i64 0
+  %alu_832.i = and i64 %alu_827.i, 6
+  %alu_838.i = xor i64 %alu_827.i, 4294967295
+  %alu_844.i = and i64 %alu_820.i, %alu_838.i
+  %alu_850.i = or i64 %alu_844.i, %alu_832.i
+  %29 = xor i64 %ext8, 4294967294
+  %alu_862.neg.i = add nuw nsw i64 %29, 1
+  %alu_871.i = lshr i64 %alu_862.neg.i, 31
+  %t885.i = and i64 %alu_871.i, 1
+  %alu_890.i = xor i64 %t885.i, 1
+  %t899.i = shl nuw nsw i64 %alu_890.i, 9
+  %alu_903.i = sub i64 %a5, %a6
+  %alu_906.i = xor i64 %a6, %a5
+  %alu_909.i = xor i64 %alu_903.i, %a6
+  %alu_912.i = or i64 %alu_909.i, %alu_906.i
+  %alu_915.i = xor i64 %alu_912.i, %a5
+  %t920.i = lshr i64 %alu_915.i, 63
+  %alu_927.neg.i = add nuw nsw i64 %t920.i, 4294967295
+  %alu_937.i = sub i64 %a6, %a5
+  %30 = xor i64 %alu_937.i, -2
+  %alu_940.neg.i = add i64 %30, 1
+  %alu_946.i = or i64 %alu_940.neg.i, %alu_937.i
+  %isnotneg.inv.i = icmp slt i64 %alu_946.i, 0
+  %alu_964.i = select i1 %isnotneg.inv.i, i64 0, i64 %t920.i
+  %31 = xor i64 %ext9, 4294967291
+  %alu_970.neg.i = add nuw nsw i64 %31, 1
+  %alu_979.i = lshr i64 %alu_970.neg.i, 31
+  %32 = or i64 %alu_979.i, 4294967294
+  %alu_998.neg.i = add nuw nsw i64 %32, 1
+  %33 = insertelement <4 x i64> poison, i64 %ext9, i64 0
+  %34 = shufflevector <4 x i64> %33, <4 x i64> poison, <4 x i32> zeroinitializer
+  %35 = xor <4 x i64> %34, <i64 4294967290, i64 4294967289, i64 4294967288, i64 4294967286>
+  %36 = add nuw nsw <4 x i64> %35, splat (i64 1)
+  %37 = lshr <4 x i64> %36, splat (i64 31)
+  %38 = trunc <4 x i64> %37 to <4 x i2>
+  %39 = and <4 x i2> %38, splat (i2 1)
+  %40 = xor <4 x i2> %39, splat (i2 1)
+  %41 = xor i64 %ext9, 4294967285
+  %alu_1158.neg.i = add nuw nsw i64 %41, 1
+  %alu_1167.i = lshr i64 %alu_1158.neg.i, 31
+  %t1181.i = and i64 %alu_1167.i, 1
+  %alu_1186.i = xor i64 %t1181.i, 1
+  %42 = tail call i2 @llvm.vector.reduce.or.v4i2(<4 x i2> %40)
+  %43 = zext nneg i2 %42 to i64
+  %op.rdx = or i64 %alu_1186.i, %43
+  %44 = xor i64 %ext9, 4294967293
+  %alu_1198.neg.i = add nuw nsw i64 %44, 1
+  %alu_1207.i = lshr i64 %alu_1198.neg.i, 31
+  %t1221.i = and i64 %alu_1207.i, 1
+  %alu_1226.i = xor i64 %t1221.i, 1
+  %45 = xor i64 %ext9, 4294967292
+  %alu_1232.neg.i = add nuw nsw i64 %45, 1
+  %alu_1241.i = lshr i64 %alu_1232.neg.i, 31
+  %t1255.i = and i64 %alu_1241.i, 1
+  %alu_1260.i = xor i64 %t1255.i, 1
+  %alu_1266.i = or i64 %alu_1226.i, %alu_1260.i
+  %46 = xor i64 %ext9, 4294967287
+  %alu_1272.neg.i = add nuw nsw i64 %46, 1
+  %alu_1281.i = lshr i64 %alu_1272.neg.i, 31
+  %t1295.i = and i64 %alu_1281.i, 1
+  %alu_1300.i = xor i64 %t1295.i, 1
+  %alu_1306.i = or i64 %alu_1266.i, %alu_1300.i
+  %alu_1312.i = sub nsw i64 0, %alu_890.i
+  %alu_1318.i = and i64 %alu_1312.i, 1281
+  %47 = icmp eq i64 %t885.i, 0
+  %alu_1330.i = select i1 %47, i64 0, i64 257
+  %alu_1336.i = or i64 %alu_1318.i, %alu_1330.i
+  %alu_1342.i = or disjoint i64 %t899.i, 260
+  %alu_1348.i = or disjoint i64 %t899.i, 4
+  %alu_1354.i = sub nsw i64 0, %alu_1306.i
+  %alu_1360.i = and i64 %alu_1342.i, %alu_1354.i
+  %48 = icmp eq i64 %alu_1306.i, 0
+  %alu_1372.i = select i1 %48, i64 %alu_1348.i, i64 0
+  %alu_1378.i = or i64 %alu_1372.i, %alu_1360.i
+  %alu_1384.i = sub nsw i64 0, %op.rdx
+  %alu_1390.i = and i64 %alu_1336.i, %alu_1384.i
+  %49 = icmp eq i64 %op.rdx, 0
+  %alu_1402.i = select i1 %49, i64 %alu_1378.i, i64 0
+  %alu_1408.i = or i64 %alu_1402.i, %alu_1390.i
+  %alu_1420.i = and i64 %alu_998.neg.i, 769
+  %alu_1426.i = sub nsw i64 4294967294, %32
+  %alu_1432.i = and i64 %alu_1408.i, %alu_1426.i
+  %alu_1438.i = or i64 %alu_1432.i, %alu_1420.i
+  %alu_1444.i = or disjoint i64 %t899.i, 2
+  %alu_1450.i = or disjoint i64 %t899.i, 2051
+  %alu_1456.i = sub nsw i64 0, %alu_964.i
+  %alu_1462.i = and i64 %alu_1438.i, %alu_1456.i
+  %50 = icmp eq i64 %alu_964.i, 0
+  %alu_1474.i = select i1 %50, i64 %alu_1450.i, i64 0
+  %alu_1480.i = or i64 %alu_1462.i, %alu_1474.i
+  %alu_1487.i = and i64 %alu_927.neg.i, 4294967295
+  %alu_1492.i = and i64 %alu_1444.i, %alu_1487.i
+  %alu_1498.i = xor i64 %alu_1487.i, 4294967295
+  %alu_1504.i = and i64 %alu_1480.i, %alu_1498.i
+  %alu_1510.i = or i64 %alu_1492.i, %alu_1504.i
+  %alu_1516.i = and i64 %op.rdx, %alu_964.i
+  %alu_1522.i = add nuw nsw i64 %ext7, 1
   %.not.i = icmp eq i32 %a7, -1
-  %alu_1531.i = select i1 %.not.i, i64 0, i64 4294967295
-  %alu_1536.i = and i64 %alu_1531.i, %alu_1496.i
-  %alu_1542.i = xor i64 %alu_1531.i, 4294967295
-  %alu_1554.i = or i64 %alu_1536.i, %alu_1542.i
-  %alu_1560.i = sub nsw i64 0, %alu_1487.i
-  %alu_1566.i = and i64 %alu_1554.i, %alu_1560.i
-  %alu_1572.i = add nuw nsw i64 %alu_1487.i, 4294967295
-  %alu_1578.i = and i64 %alu_1572.i, %ext7
-  %alu_1584.i = or i64 %alu_1578.i, %alu_1566.i
-  %alu_1592.i = shl nuw i64 %alu_1584.i, 32
-  %alu_1596.i = or disjoint i64 %alu_1481.i, %alu_1592.i
-  %alu_1607.i = shl nuw i64 %ext7, 32
-  %48 = or disjoint i64 %alu_880.i, %alu_1607.i
-  %alu_1611.i = or i64 %alu_835.i, %48
-  %alu_1616.i = sub nsw i64 0, %alu_835.i
-  %alu_1622.i = or i64 %alu_828.i, %alu_1616.i
-  %alu_1629.i = lshr i64 %alu_1622.i, 31
-  %49 = or i64 %alu_1629.i, -2
-  %alu_1635.neg.i = add nsw i64 %49, 1
-  %alu_1644.i = and i64 %alu_1596.i, %alu_1635.neg.i
-  %alu_1647.i = sub nsw i64 -2, %49
-  %alu_1650.i = and i64 %alu_1647.i, %alu_1611.i
-  %alu_1653.i = or i64 %alu_1644.i, %alu_1650.i
-  ret i64 %alu_1653.i
+  %alu_1558.i = select i1 %.not.i, i64 0, i64 4294967295
+  %alu_1563.i = and i64 %alu_1558.i, %alu_1522.i
+  %alu_1569.i = xor i64 %alu_1558.i, 4294967295
+  %alu_1575.i = or i64 %alu_1563.i, %alu_1569.i
+  %alu_1581.i = sub nsw i64 0, %alu_1516.i
+  %alu_1587.i = and i64 %alu_1575.i, %alu_1581.i
+  %alu_1593.i = add nuw nsw i64 %alu_1516.i, 4294967295
+  %alu_1599.i = and i64 %alu_1593.i, %ext7
+  %alu_1605.i = or i64 %alu_1599.i, %alu_1587.i
+  %t1615.i = shl nuw i64 %alu_1605.i, 32
+  %alu_1618.i = or disjoint i64 %alu_1510.i, %t1615.i
+  %t1631.i = shl nuw i64 %ext7, 32
+  %51 = or disjoint i64 %t899.i, %t1631.i
+  %alu_1634.i = or i64 %alu_850.i, %51
+  %alu_1639.i = sub nsw i64 0, %alu_850.i
+  %alu_1645.i = or i64 %alu_844.i, %alu_1639.i
+  %t1654.i = lshr i64 %alu_1645.i, 31
+  %52 = or i64 %t1654.i, -2
+  %alu_1659.neg.i = add nsw i64 %52, 1
+  %alu_1668.i = and i64 %alu_1618.i, %alu_1659.neg.i
+  %alu_1671.i = sub nsw i64 -2, %52
+  %alu_1674.i = and i64 %alu_1671.i, %alu_1634.i
+  %alu_1677.i = or i64 %alu_1668.i, %alu_1674.i
+  ret i64 %alu_1677.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_placement_merge_step(i64 %a0, i64 %a1, i32 %a2, i32 %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_le_11.i = icmp ugt i8 %a4, 3
-  br i1 %cmp_le_11.i, label %ite_then_18.i, label %ite_else_19.i
+  %t11.i = icmp ugt i8 %a4, 3
+  br i1 %t11.i, label %ite_then_20.i, label %ite_else_21.i
 
-ite_then_18.i:                                    ; preds = %entry
-  %cmp_le_23.i = icmp ugt i64 %a0, 4294967295
-  br i1 %cmp_le_23.i, label %probe_orb_placement_merge_step.exit, label %ite_else_31.i
+ite_then_20.i:                                    ; preds = %entry
+  %t25.i = icmp ugt i64 %a0, 4294967295
+  br i1 %t25.i, label %probe_orb_placement_merge_step.exit, label %ite_else_35.i
 
-ite_else_31.i:                                    ; preds = %ite_then_18.i
-  %alu_388.i = shl nuw i64 %a0, 32
-  %alu_390.i = or disjoint i64 %alu_388.i, 2
+ite_else_35.i:                                    ; preds = %ite_then_20.i
+  %alu_438.i = shl nuw i64 %a0, 32
+  %alu_440.i = or disjoint i64 %alu_438.i, 2
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_19.i:                                    ; preds = %entry
-  switch i8 %a4, label %ite_then_817.i [
-    i8 2, label %ite_else_805.i
-    i8 3, label %ite_else_818.i
+ite_else_21.i:                                    ; preds = %entry
+  switch i8 %a4, label %ite_then_909.i [
+    i8 2, label %ite_else_895.i
+    i8 3, label %ite_else_910.i
   ]
 
-ite_then_817.i:                                   ; preds = %ite_else_19.i
-  %cmp_eq_823.not.i = icmp eq i8 %a5, 1
-  br i1 %cmp_eq_823.not.i, label %ite_else_831.i, label %ite_then_830.i
+ite_then_909.i:                                   ; preds = %ite_else_21.i
+  %t915.not.i = icmp eq i8 %a5, 1
+  br i1 %t915.not.i, label %ite_else_925.i, label %ite_then_924.i
 
-ite_then_830.i:                                   ; preds = %ite_then_817.i
-  %cmp_le_835.i = icmp ugt i64 %a0, 4294967295
-  br i1 %cmp_le_835.i, label %probe_orb_placement_merge_step.exit, label %ite_else_843.i
+ite_then_924.i:                                   ; preds = %ite_then_909.i
+  %t929.i = icmp ugt i64 %a0, 4294967295
+  br i1 %t929.i, label %probe_orb_placement_merge_step.exit, label %ite_else_939.i
 
-ite_else_843.i:                                   ; preds = %ite_then_830.i
-  %alu_1247.i = shl nuw i64 %a0, 32
-  %alu_1249.i = or disjoint i64 %alu_1247.i, 3
+ite_else_939.i:                                   ; preds = %ite_then_924.i
+  %alu_1395.i = shl nuw i64 %a0, 32
+  %alu_1397.i = or disjoint i64 %alu_1395.i, 3
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_831.i:                                   ; preds = %ite_then_817.i
-  %cmp_eq_1609.not.i = icmp eq i32 %a2, 0
-  br i1 %cmp_eq_1609.not.i, label %ite_else_1617.i, label %ite_then_1616.i
+ite_else_925.i:                                   ; preds = %ite_then_909.i
+  %t1789.not.i = icmp eq i32 %a2, 0
+  br i1 %t1789.not.i, label %ite_else_1799.i, label %ite_then_1798.i
 
-ite_then_1616.i:                                  ; preds = %ite_else_831.i
-  %cmp_lt_1622.not.i = icmp ult i64 %a0, %a1
-  br i1 %cmp_lt_1622.not.i, label %ite_else_1630.i, label %ite_then_1629.i
+ite_then_1798.i:                                  ; preds = %ite_else_925.i
+  %t1804.not.i = icmp ult i64 %a0, %a1
+  br i1 %t1804.not.i, label %ite_else_1814.i, label %ite_then_1813.i
 
-ite_then_1629.i:                                  ; preds = %ite_then_1616.i
-  %cmp_eq_1635.not.i = icmp eq i8 %a4, 1
-  br i1 %cmp_eq_1635.not.i, label %ite_else_1643.i, label %ite_then_1642.i
+ite_then_1813.i:                                  ; preds = %ite_then_1798.i
+  %t1819.not.i = icmp eq i8 %a4, 1
+  br i1 %t1819.not.i, label %ite_else_1829.i, label %ite_then_1828.i
 
-ite_then_1642.i:                                  ; preds = %ite_then_1629.i
-  %cmp_le_1647.i = icmp ugt i64 %a0, 4294967295
-  br i1 %cmp_le_1647.i, label %probe_orb_placement_merge_step.exit, label %ite_then_2302.i
+ite_then_1828.i:                                  ; preds = %ite_then_1813.i
+  %t1833.i = icmp ugt i64 %a0, 4294967295
+  br i1 %t1833.i, label %probe_orb_placement_merge_step.exit, label %ite_then_2568.i
 
-ite_then_2302.i:                                  ; preds = %ite_then_1642.i
-  %alu_2309.i = shl nuw i64 %a0, 32
-  %alu_2311.i = or disjoint i64 %alu_2309.i, 5
+ite_then_2568.i:                                  ; preds = %ite_then_1828.i
+  %alu_2575.i = shl nuw i64 %a0, 32
+  %alu_2577.i = or disjoint i64 %alu_2575.i, 5
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_1643.i:                                  ; preds = %ite_then_1629.i
-  %cmp_eq_2423.not.i = icmp eq i32 %a3, %a2
-  br i1 %cmp_eq_2423.not.i, label %ite_else_2431.i, label %ite_then_2430.i
+ite_else_1829.i:                                  ; preds = %ite_then_1813.i
+  %t2695.not.i = icmp eq i32 %a3, %a2
+  br i1 %t2695.not.i, label %ite_else_2705.i, label %ite_then_2704.i
 
-ite_then_2430.i:                                  ; preds = %ite_else_1643.i
-  %cmp_le_2435.i = icmp ugt i64 %a0, 4294967295
-  br i1 %cmp_le_2435.i, label %probe_orb_placement_merge_step.exit, label %ite_then_3113.i
+ite_then_2704.i:                                  ; preds = %ite_else_1829.i
+  %t2709.i = icmp ugt i64 %a0, 4294967295
+  br i1 %t2709.i, label %probe_orb_placement_merge_step.exit, label %ite_then_3469.i
 
-ite_then_3113.i:                                  ; preds = %ite_then_2430.i
-  %alu_3120.i = shl nuw i64 %a0, 32
-  %alu_3122.i = or disjoint i64 %alu_3120.i, 5
+ite_then_3469.i:                                  ; preds = %ite_then_2704.i
+  %alu_3476.i = shl nuw i64 %a0, 32
+  %alu_3478.i = or disjoint i64 %alu_3476.i, 5
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_2431.i:                                  ; preds = %ite_else_1643.i
-  %cmp_le_3209.not.not.i = icmp ugt i64 %a0, %a1
-  %cmp_le_3221.i = icmp ugt i64 %a0, 4294967295
-  br i1 %cmp_le_3209.not.not.i, label %ite_then_3216.i, label %ite_else_3217.i
+ite_else_2705.i:                                  ; preds = %ite_else_1829.i
+  %t3569.not.not.i = icmp ugt i64 %a0, %a1
+  %t3583.i = icmp ugt i64 %a0, 4294967295
+  br i1 %t3569.not.not.i, label %ite_then_3578.i, label %ite_else_3579.i
 
-ite_then_3216.i:                                  ; preds = %ite_else_2431.i
-  br i1 %cmp_le_3221.i, label %probe_orb_placement_merge_step.exit, label %ite_then_3920.i
+ite_then_3578.i:                                  ; preds = %ite_else_2705.i
+  br i1 %t3583.i, label %probe_orb_placement_merge_step.exit, label %ite_then_4366.i
 
-ite_then_3920.i:                                  ; preds = %ite_then_3216.i
-  %alu_3927.i = shl nuw i64 %a0, 32
-  %alu_3929.i = or disjoint i64 %alu_3927.i, 5
+ite_then_4366.i:                                  ; preds = %ite_then_3578.i
+  %alu_4373.i = shl nuw i64 %a0, 32
+  %alu_4375.i = or disjoint i64 %alu_4373.i, 5
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_3217.i:                                  ; preds = %ite_else_2431.i
-  br i1 %cmp_le_3221.i, label %probe_orb_placement_merge_step.exit, label %ite_else_4694.i
+ite_else_3579.i:                                  ; preds = %ite_else_2705.i
+  br i1 %t3583.i, label %probe_orb_placement_merge_step.exit, label %ite_else_5226.i
 
-ite_else_4694.i:                                  ; preds = %ite_else_3217.i
-  %alu_4708.i = shl nuw i64 %a1, 32
-  %alu_4710.i = or disjoint i64 %alu_4708.i, 1793
+ite_else_5226.i:                                  ; preds = %ite_else_3579.i
+  %alu_5240.i = shl nuw i64 %a1, 32
+  %alu_5242.i = or disjoint i64 %alu_5240.i, 1793
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_1630.i:                                  ; preds = %ite_then_1616.i
-  switch i8 %a4, label %ite_then_4788.i [
-    i8 0, label %ite_else_4776.i
-    i8 1, label %ite_else_4789.i
-  ]
+ite_else_1814.i:                                  ; preds = %ite_then_1798.i
+  %0 = icmp eq i8 %a4, 0
+  br i1 %0, label %ite_else_5312.i, label %ite_else_5327.i
 
-ite_then_4788.i:                                  ; preds = %ite_else_1630.i
-  %0 = or i64 %a1, %a0
-  %or.cond.not.i = icmp ult i64 %0, 4294967296
-  br i1 %or.cond.not.i, label %ite_else_5436.i, label %probe_orb_placement_merge_step.exit
-
-ite_else_5436.i:                                  ; preds = %ite_then_4788.i
-  %alu_5515.i = shl nuw i64 %a1, 32
-  %alu_5517.i = or disjoint i64 %alu_5515.i, 1793
-  br label %probe_orb_placement_merge_step.exit
-
-ite_else_4789.i:                                  ; preds = %ite_else_1630.i
-  %cmp_lt_5569.not.i = icmp ult i32 %a3, %a2
+ite_else_5327.i:                                  ; preds = %ite_else_1814.i
+  %t6193.not.i = icmp ult i32 %a3, %a2
   %1 = or i64 %a1, %a0
-  %or.cond1830.not.i = icmp ult i64 %1, 4294967296
-  br i1 %cmp_lt_5569.not.i, label %ite_else_5577.i, label %ite_then_5576.i
+  %or.cond1829.not.i = icmp ult i64 %1, 4294967296
+  br i1 %t6193.not.i, label %ite_else_6203.i, label %ite_then_6202.i
 
-ite_then_5576.i:                                  ; preds = %ite_else_4789.i
-  br i1 %or.cond1830.not.i, label %ite_else_6224.i, label %probe_orb_placement_merge_step.exit
+ite_then_6202.i:                                  ; preds = %ite_else_5327.i
+  br i1 %or.cond1829.not.i, label %ite_else_6928.i, label %probe_orb_placement_merge_step.exit
 
-ite_else_6224.i:                                  ; preds = %ite_then_5576.i
-  %alu_6303.i = shl nuw i64 %a1, 32
-  %alu_6305.i = or disjoint i64 %alu_6303.i, 1793
+ite_else_6928.i:                                  ; preds = %ite_then_6202.i
+  %alu_7013.i = shl nuw i64 %a1, 32
+  %alu_7015.i = or disjoint i64 %alu_7013.i, 1793
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_5577.i:                                  ; preds = %ite_else_4789.i
-  br i1 %or.cond1830.not.i, label %ite_else_6997.i, label %probe_orb_placement_merge_step.exit
+ite_else_6203.i:                                  ; preds = %ite_else_5327.i
+  br i1 %or.cond1829.not.i, label %ite_else_7787.i, label %probe_orb_placement_merge_step.exit
 
-ite_else_6997.i:                                  ; preds = %ite_else_5577.i
-  %alu_7076.i = shl nuw i64 %a1, 32
-  %alu_7078.i = or disjoint i64 %alu_7076.i, 1281
+ite_else_7787.i:                                  ; preds = %ite_else_6203.i
+  %alu_7872.i = shl nuw i64 %a1, 32
+  %alu_7874.i = or disjoint i64 %alu_7872.i, 1281
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_4776.i:                                  ; preds = %ite_else_1630.i
+ite_else_5312.i:                                  ; preds = %ite_else_1814.i
   %2 = or i64 %a1, %a0
-  %or.cond1831.not.i = icmp ult i64 %2, 4294967296
-  br i1 %or.cond1831.not.i, label %ite_else_7770.i, label %probe_orb_placement_merge_step.exit
+  %or.cond1830.not.i = icmp ult i64 %2, 4294967296
+  br i1 %or.cond1830.not.i, label %ite_else_8646.i, label %probe_orb_placement_merge_step.exit
 
-ite_else_7770.i:                                  ; preds = %ite_else_4776.i
-  %alu_7849.i = shl nuw i64 %a1, 32
-  %alu_7851.i = or disjoint i64 %alu_7849.i, 1281
+ite_else_8646.i:                                  ; preds = %ite_else_5312.i
+  %alu_8731.i = shl nuw i64 %a1, 32
+  %alu_8733.i = or disjoint i64 %alu_8731.i, 1281
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_1617.i:                                  ; preds = %ite_else_831.i
-  %cmp_eq_7901.not.i = icmp eq i8 %a4, 1
-  %cmp_le_10259.not.not.i = icmp ugt i64 %a0, %a1
-  br i1 %cmp_eq_7901.not.i, label %ite_else_7909.i, label %ite_then_7908.i
+ite_else_1799.i:                                  ; preds = %ite_else_925.i
+  %t8785.not.i = icmp eq i8 %a4, 1
+  %t11407.not.not.i = icmp ugt i64 %a0, %a1
+  br i1 %t8785.not.i, label %ite_else_8795.i, label %ite_then_8794.i
 
-ite_then_7908.i:                                  ; preds = %ite_else_1617.i
-  br i1 %cmp_le_10259.not.not.i, label %ite_then_7921.i, label %ite_else_7922.i
+ite_then_8794.i:                                  ; preds = %ite_else_1799.i
+  br i1 %t11407.not.not.i, label %ite_then_8809.i, label %ite_else_8810.i
 
-ite_then_7921.i:                                  ; preds = %ite_then_7908.i
-  %cmp_le_7926.i = icmp ugt i64 %a0, 4294967295
-  br i1 %cmp_le_7926.i, label %probe_orb_placement_merge_step.exit, label %ite_then_8662.i
+ite_then_8809.i:                                  ; preds = %ite_then_8794.i
+  %t8814.i = icmp ugt i64 %a0, 4294967295
+  br i1 %t8814.i, label %probe_orb_placement_merge_step.exit, label %ite_then_9636.i
 
-ite_then_8662.i:                                  ; preds = %ite_then_7921.i
-  %alu_8669.i = shl nuw i64 %a0, 32
-  %alu_8671.i = or disjoint i64 %alu_8669.i, 4
+ite_then_9636.i:                                  ; preds = %ite_then_8809.i
+  %alu_9643.i = shl nuw i64 %a0, 32
+  %alu_9645.i = or disjoint i64 %alu_9643.i, 4
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_7922.i:                                  ; preds = %ite_then_7908.i
-  %cmp_lt_8700.not.i = icmp ult i64 %a0, %a1
-  br i1 %cmp_lt_8700.not.i, label %ite_else_8708.i, label %ite_then_8707.i
+ite_else_8810.i:                                  ; preds = %ite_then_8794.i
+  %t9674.not.i = icmp ult i64 %a0, %a1
+  br i1 %t9674.not.i, label %ite_else_9684.i, label %ite_then_9683.i
 
-ite_then_8707.i:                                  ; preds = %ite_else_7922.i
-  %cmp_le_8712.i = icmp ugt i64 %a0, 4294967295
-  br i1 %cmp_le_8712.i, label %probe_orb_placement_merge_step.exit, label %ite_else_9449.i
+ite_then_9683.i:                                  ; preds = %ite_else_8810.i
+  %t9688.i = icmp ugt i64 %a0, 4294967295
+  br i1 %t9688.i, label %probe_orb_placement_merge_step.exit, label %ite_else_10511.i
 
-ite_else_9449.i:                                  ; preds = %ite_then_8707.i
-  %alu_9463.i = shl nuw i64 %a1, 32
-  %alu_9465.i = or disjoint i64 %alu_9463.i, 257
+ite_else_10511.i:                                 ; preds = %ite_then_9683.i
+  %alu_10525.i = shl nuw i64 %a1, 32
+  %alu_10527.i = or disjoint i64 %alu_10525.i, 257
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_8708.i:                                  ; preds = %ite_else_7922.i
+ite_else_9684.i:                                  ; preds = %ite_else_8810.i
   %3 = or i64 %a1, %a0
-  %or.cond1832.not.i = icmp ult i64 %3, 4294967296
-  br i1 %or.cond1832.not.i, label %ite_else_10222.i, label %probe_orb_placement_merge_step.exit
+  %or.cond1831.not.i = icmp ult i64 %3, 4294967296
+  br i1 %or.cond1831.not.i, label %ite_else_11370.i, label %probe_orb_placement_merge_step.exit
 
-ite_else_10222.i:                                 ; preds = %ite_else_8708.i
-  %alu_10236.i = shl nuw i64 %a1, 32
-  %alu_10238.i = or disjoint i64 %alu_10236.i, 1281
+ite_else_11370.i:                                 ; preds = %ite_else_9684.i
+  %alu_11384.i = shl nuw i64 %a1, 32
+  %alu_11386.i = or disjoint i64 %alu_11384.i, 1281
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_7909.i:                                  ; preds = %ite_else_1617.i
-  br i1 %cmp_le_10259.not.not.i, label %ite_then_10266.i, label %ite_else_10267.i
+ite_else_8795.i:                                  ; preds = %ite_else_1799.i
+  br i1 %t11407.not.not.i, label %ite_then_11416.i, label %ite_else_11417.i
 
-ite_then_10266.i:                                 ; preds = %ite_else_7909.i
-  %cmp_le_10271.i = icmp ugt i64 %a0, 4294967295
-  br i1 %cmp_le_10271.i, label %probe_orb_placement_merge_step.exit, label %ite_then_11007.i
+ite_then_11416.i:                                 ; preds = %ite_else_8795.i
+  %t11421.i = icmp ugt i64 %a0, 4294967295
+  br i1 %t11421.i, label %probe_orb_placement_merge_step.exit, label %ite_then_12243.i
 
-ite_then_11007.i:                                 ; preds = %ite_then_10266.i
-  %alu_11014.i = shl nuw i64 %a0, 32
-  %alu_11016.i = or disjoint i64 %alu_11014.i, 4
+ite_then_12243.i:                                 ; preds = %ite_then_11416.i
+  %alu_12250.i = shl nuw i64 %a0, 32
+  %alu_12252.i = or disjoint i64 %alu_12250.i, 4
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_10267.i:                                 ; preds = %ite_else_7909.i
+ite_else_11417.i:                                 ; preds = %ite_else_8795.i
   %4 = or i64 %a1, %a0
-  %or.cond1833.not.i = icmp ult i64 %4, 4294967296
-  br i1 %or.cond1833.not.i, label %ite_else_11781.i, label %probe_orb_placement_merge_step.exit
+  %or.cond1832.not.i = icmp ult i64 %4, 4294967296
+  br i1 %or.cond1832.not.i, label %ite_else_13103.i, label %probe_orb_placement_merge_step.exit
 
-ite_else_11781.i:                                 ; preds = %ite_else_10267.i
-  %alu_11795.i = shl nuw i64 %a1, 32
-  %alu_11797.i = or disjoint i64 %alu_11795.i, 1281
+ite_else_13103.i:                                 ; preds = %ite_else_11417.i
+  %alu_13117.i = shl nuw i64 %a1, 32
+  %alu_13119.i = or disjoint i64 %alu_13117.i, 1281
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_818.i:                                   ; preds = %ite_else_19.i
-  %cmp_eq_11818.not.i = icmp eq i32 %a2, 0
-  br i1 %cmp_eq_11818.not.i, label %ite_else_11826.i, label %ite_then_11825.i
+ite_else_910.i:                                   ; preds = %ite_else_21.i
+  %t13140.not.i = icmp eq i32 %a2, 0
+  br i1 %t13140.not.i, label %ite_else_13150.i, label %ite_then_13149.i
 
-ite_then_11825.i:                                 ; preds = %ite_else_818.i
-  %cmp_eq_11833.not.i = icmp eq i32 %a3, %a2
-  %cmp_le_12618.i = icmp ugt i64 %a0, 4294967295
-  br i1 %cmp_eq_11833.not.i, label %ite_else_11841.i, label %ite_then_11840.i
+ite_then_13149.i:                                 ; preds = %ite_else_910.i
+  %t13157.not.i = icmp eq i32 %a3, %a2
+  %t14030.i = icmp ugt i64 %a0, 4294967295
+  br i1 %t13157.not.i, label %ite_else_13167.i, label %ite_then_13166.i
 
-ite_then_11840.i:                                 ; preds = %ite_then_11825.i
-  br i1 %cmp_le_12618.i, label %probe_orb_placement_merge_step.exit, label %ite_else_11853.i
+ite_then_13166.i:                                 ; preds = %ite_then_13149.i
+  br i1 %t14030.i, label %probe_orb_placement_merge_step.exit, label %ite_else_13181.i
 
-ite_else_11853.i:                                 ; preds = %ite_then_11840.i
-  %alu_12380.i = shl nuw i64 %a0, 32
-  %alu_12382.i = or disjoint i64 %alu_12380.i, 6
+ite_else_13181.i:                                 ; preds = %ite_then_13166.i
+  %alu_13772.i = shl nuw i64 %a0, 32
+  %alu_13774.i = or disjoint i64 %alu_13772.i, 6
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_11841.i:                                 ; preds = %ite_then_11825.i
-  br i1 %cmp_le_12618.i, label %probe_orb_placement_merge_step.exit, label %ite_else_12626.i
+ite_else_13167.i:                                 ; preds = %ite_then_13149.i
+  br i1 %t14030.i, label %probe_orb_placement_merge_step.exit, label %ite_else_14040.i
 
-ite_else_12626.i:                                 ; preds = %ite_else_11841.i
-  %alu_13153.i = shl nuw i64 %a0, 32
-  %alu_13155.i = or disjoint i64 %alu_13153.i, 1793
+ite_else_14040.i:                                 ; preds = %ite_else_13167.i
+  %alu_14631.i = shl nuw i64 %a0, 32
+  %alu_14633.i = or disjoint i64 %alu_14631.i, 1793
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_11826.i:                                 ; preds = %ite_else_818.i
-  %cmp_le_13391.i = icmp ugt i64 %a0, 4294967295
-  br i1 %cmp_le_13391.i, label %probe_orb_placement_merge_step.exit, label %ite_else_13399.i
+ite_else_13150.i:                                 ; preds = %ite_else_910.i
+  %t14889.i = icmp ugt i64 %a0, 4294967295
+  br i1 %t14889.i, label %probe_orb_placement_merge_step.exit, label %ite_else_14899.i
 
-ite_else_13399.i:                                 ; preds = %ite_else_11826.i
-  %alu_13926.i = shl nuw i64 %a0, 32
-  %alu_13928.i = or disjoint i64 %alu_13926.i, 6
+ite_else_14899.i:                                 ; preds = %ite_else_13150.i
+  %alu_15490.i = shl nuw i64 %a0, 32
+  %alu_15492.i = or disjoint i64 %alu_15490.i, 6
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_805.i:                                   ; preds = %ite_else_19.i
-  %cmp_eq_14165.not.i = icmp eq i8 %a5, 1
-  br i1 %cmp_eq_14165.not.i, label %ite_else_14173.i, label %ite_then_14172.i
+ite_else_895.i:                                   ; preds = %ite_else_21.i
+  %t15749.not.i = icmp eq i8 %a5, 1
+  br i1 %t15749.not.i, label %ite_else_15759.i, label %ite_then_15758.i
 
-ite_then_14172.i:                                 ; preds = %ite_else_805.i
-  %cmp_le_14177.i = icmp ugt i64 %a0, 4294967295
-  br i1 %cmp_le_14177.i, label %probe_orb_placement_merge_step.exit, label %ite_else_14185.i
+ite_then_15758.i:                                 ; preds = %ite_else_895.i
+  %t15763.i = icmp ugt i64 %a0, 4294967295
+  br i1 %t15763.i, label %probe_orb_placement_merge_step.exit, label %ite_else_15773.i
 
-ite_else_14185.i:                                 ; preds = %ite_then_14172.i
-  %alu_14720.i = shl nuw i64 %a0, 32
-  %alu_14722.i = or disjoint i64 %alu_14720.i, 3
+ite_else_15773.i:                                 ; preds = %ite_then_15758.i
+  %alu_16372.i = shl nuw i64 %a0, 32
+  %alu_16374.i = or disjoint i64 %alu_16372.i, 3
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_14173.i:                                 ; preds = %ite_else_805.i
-  %cmp_eq_14951.not.i = icmp eq i32 %a3, 0
-  %cmp_le_15736.i = icmp ugt i64 %a0, 4294967295
-  br i1 %cmp_eq_14951.not.i, label %ite_else_14959.i, label %ite_then_14958.i
+ite_else_15759.i:                                 ; preds = %ite_else_895.i
+  %t16623.not.i = icmp eq i32 %a3, 0
+  %t17496.i = icmp ugt i64 %a0, 4294967295
+  br i1 %t16623.not.i, label %ite_else_16633.i, label %ite_then_16632.i
 
-ite_then_14958.i:                                 ; preds = %ite_else_14173.i
-  br i1 %cmp_le_15736.i, label %probe_orb_placement_merge_step.exit, label %ite_else_14971.i
+ite_then_16632.i:                                 ; preds = %ite_else_15759.i
+  br i1 %t17496.i, label %probe_orb_placement_merge_step.exit, label %ite_else_16647.i
 
-ite_else_14971.i:                                 ; preds = %ite_then_14958.i
-  %alu_15506.i = shl nuw i64 %a0, 32
-  %alu_15508.i = or disjoint i64 %alu_15506.i, 1281
+ite_else_16647.i:                                 ; preds = %ite_then_16632.i
+  %alu_17246.i = shl nuw i64 %a0, 32
+  %alu_17248.i = or disjoint i64 %alu_17246.i, 1281
   br label %probe_orb_placement_merge_step.exit
 
-ite_else_14959.i:                                 ; preds = %ite_else_14173.i
-  br i1 %cmp_le_15736.i, label %probe_orb_placement_merge_step.exit, label %ite_else_15744.i
+ite_else_16633.i:                                 ; preds = %ite_else_15759.i
+  br i1 %t17496.i, label %probe_orb_placement_merge_step.exit, label %ite_else_17506.i
 
-ite_else_15744.i:                                 ; preds = %ite_else_14959.i
-  %alu_16279.i = shl nuw i64 %a0, 32
-  %alu_16281.i = or disjoint i64 %alu_16279.i, 3
+ite_else_17506.i:                                 ; preds = %ite_else_16633.i
+  %alu_18105.i = shl nuw i64 %a0, 32
+  %alu_18107.i = or disjoint i64 %alu_18105.i, 3
   br label %probe_orb_placement_merge_step.exit
 
-probe_orb_placement_merge_step.exit:              ; preds = %ite_then_18.i, %ite_else_31.i, %ite_then_830.i, %ite_else_843.i, %ite_then_1642.i, %ite_then_2302.i, %ite_then_2430.i, %ite_then_3113.i, %ite_then_3216.i, %ite_then_3920.i, %ite_else_3217.i, %ite_else_4694.i, %ite_then_4788.i, %ite_else_5436.i, %ite_then_5576.i, %ite_else_6224.i, %ite_else_5577.i, %ite_else_6997.i, %ite_else_4776.i, %ite_else_7770.i, %ite_then_7921.i, %ite_then_8662.i, %ite_then_8707.i, %ite_else_9449.i, %ite_else_8708.i, %ite_else_10222.i, %ite_then_10266.i, %ite_then_11007.i, %ite_else_10267.i, %ite_else_11781.i, %ite_then_11840.i, %ite_else_11853.i, %ite_else_11841.i, %ite_else_12626.i, %ite_else_11826.i, %ite_else_13399.i, %ite_then_14172.i, %ite_else_14185.i, %ite_then_14958.i, %ite_else_14971.i, %ite_else_14959.i, %ite_else_15744.i
-  %common.ret.op.i = phi i64 [ %alu_2311.i, %ite_then_2302.i ], [ %alu_3122.i, %ite_then_3113.i ], [ %alu_3929.i, %ite_then_3920.i ], [ %alu_4710.i, %ite_else_4694.i ], [ %alu_5517.i, %ite_else_5436.i ], [ %alu_6305.i, %ite_else_6224.i ], [ %alu_7078.i, %ite_else_6997.i ], [ %alu_7851.i, %ite_else_7770.i ], [ %alu_8671.i, %ite_then_8662.i ], [ %alu_9465.i, %ite_else_9449.i ], [ %alu_10238.i, %ite_else_10222.i ], [ %alu_11016.i, %ite_then_11007.i ], [ %alu_11797.i, %ite_else_11781.i ], [ -4294967294, %ite_then_18.i ], [ -4294967293, %ite_then_830.i ], [ -4294967291, %ite_then_1642.i ], [ -4294967291, %ite_then_2430.i ], [ -4294967291, %ite_then_3216.i ], [ -4294967292, %ite_then_7921.i ], [ -4294967292, %ite_then_10266.i ], [ -4294967290, %ite_then_11840.i ], [ -4294965503, %ite_else_11841.i ], [ -4294967290, %ite_else_11826.i ], [ -4294967293, %ite_then_14172.i ], [ -4294966015, %ite_then_14958.i ], [ -4294967293, %ite_else_14959.i ], [ -4294965503, %ite_else_3217.i ], [ -4294965503, %ite_then_4788.i ], [ -4294965503, %ite_then_5576.i ], [ -4294966015, %ite_else_5577.i ], [ -4294966015, %ite_else_4776.i ], [ -4294967039, %ite_then_8707.i ], [ -4294966015, %ite_else_8708.i ], [ -4294966015, %ite_else_10267.i ], [ %alu_390.i, %ite_else_31.i ], [ %alu_1249.i, %ite_else_843.i ], [ %alu_12382.i, %ite_else_11853.i ], [ %alu_13155.i, %ite_else_12626.i ], [ %alu_13928.i, %ite_else_13399.i ], [ %alu_14722.i, %ite_else_14185.i ], [ %alu_15508.i, %ite_else_14971.i ], [ %alu_16281.i, %ite_else_15744.i ]
+probe_orb_placement_merge_step.exit:              ; preds = %ite_then_20.i, %ite_else_35.i, %ite_then_924.i, %ite_else_939.i, %ite_then_1828.i, %ite_then_2568.i, %ite_then_2704.i, %ite_then_3469.i, %ite_then_3578.i, %ite_then_4366.i, %ite_else_3579.i, %ite_else_5226.i, %ite_then_6202.i, %ite_else_6928.i, %ite_else_6203.i, %ite_else_7787.i, %ite_else_5312.i, %ite_else_8646.i, %ite_then_8809.i, %ite_then_9636.i, %ite_then_9683.i, %ite_else_10511.i, %ite_else_9684.i, %ite_else_11370.i, %ite_then_11416.i, %ite_then_12243.i, %ite_else_11417.i, %ite_else_13103.i, %ite_then_13166.i, %ite_else_13181.i, %ite_else_13167.i, %ite_else_14040.i, %ite_else_13150.i, %ite_else_14899.i, %ite_then_15758.i, %ite_else_15773.i, %ite_then_16632.i, %ite_else_16647.i, %ite_else_16633.i, %ite_else_17506.i
+  %common.ret.op.i = phi i64 [ %alu_13774.i, %ite_else_13181.i ], [ %alu_13119.i, %ite_else_13103.i ], [ %alu_17248.i, %ite_else_16647.i ], [ -4294967290, %ite_else_13150.i ], [ %alu_5242.i, %ite_else_5226.i ], [ -4294967292, %ite_then_8809.i ], [ %alu_4375.i, %ite_then_4366.i ], [ -4294967291, %ite_then_1828.i ], [ -4294967294, %ite_then_20.i ], [ -4294966015, %ite_else_9684.i ], [ %alu_15492.i, %ite_else_14899.i ], [ -4294966015, %ite_then_16632.i ], [ %alu_8733.i, %ite_else_8646.i ], [ %alu_18107.i, %ite_else_17506.i ], [ -4294965503, %ite_then_6202.i ], [ -4294966015, %ite_else_11417.i ], [ %alu_11386.i, %ite_else_11370.i ], [ %alu_12252.i, %ite_then_12243.i ], [ -4294967290, %ite_then_13166.i ], [ %alu_1397.i, %ite_else_939.i ], [ -4294966015, %ite_else_5312.i ], [ -4294967293, %ite_then_924.i ], [ %alu_440.i, %ite_else_35.i ], [ -4294967292, %ite_then_11416.i ], [ %alu_3478.i, %ite_then_3469.i ], [ %alu_7015.i, %ite_else_6928.i ], [ %alu_2577.i, %ite_then_2568.i ], [ -4294965503, %ite_else_3579.i ], [ -4294965503, %ite_else_13167.i ], [ -4294967291, %ite_then_2704.i ], [ %alu_7874.i, %ite_else_7787.i ], [ %alu_16374.i, %ite_else_15773.i ], [ -4294967291, %ite_then_3578.i ], [ %alu_10527.i, %ite_else_10511.i ], [ -4294967039, %ite_then_9683.i ], [ %alu_14633.i, %ite_else_14040.i ], [ -4294966015, %ite_else_6203.i ], [ -4294967293, %ite_then_15758.i ], [ %alu_9645.i, %ite_then_9636.i ], [ -4294967293, %ite_else_16633.i ]
   ret i64 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_proxy_sse_scan_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_15.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_24.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_33.not.i = icmp eq i8 %a0, 2
-  %cmp_eq_42.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_51.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_60.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_69.not.i = icmp eq i8 %a5, 1
-  %sel_77.i = select i1 %cmp_eq_69.not.i, i32 258, i32 2
-  %sel_80.i = select i1 %cmp_eq_69.not.i, i32 770, i32 514
-  %0 = or i1 %cmp_eq_15.not.i, %cmp_eq_60.not.i
-  %sel_90.i = select i1 %0, i32 %sel_80.i, i32 %sel_77.i
-  %sel_95.i = select i1 %cmp_eq_51.not.i, i32 %sel_77.i, i32 %sel_90.i
-  %sel_99.i = select i1 %cmp_eq_42.not.i, i32 3, i32 %sel_95.i
-  %sel_103.i = select i1 %cmp_eq_33.not.i, i32 %sel_99.i, i32 1
-  %sel_107.i = select i1 %cmp_eq_24.not.i, i32 0, i32 %sel_103.i
-  %sel_111.i = select i1 %cmp_eq_42.not.i, i32 515, i32 %sel_95.i
-  %sel_115.i = select i1 %cmp_eq_33.not.i, i32 %sel_111.i, i32 513
-  %sel_119.i = select i1 %cmp_eq_24.not.i, i32 512, i32 %sel_115.i
-  %sel_124.i = select i1 %cmp_eq_15.not.i, i32 %sel_119.i, i32 %sel_107.i
-  ret i32 %sel_124.i
+  %t15.not.i = icmp ne i8 %a2, 1
+  %t26.not.i = icmp eq i8 %a0, 0
+  %t37.not.i = icmp eq i8 %a0, 2
+  %t48.not.i = icmp eq i8 %a1, 1
+  %t59.not.i = icmp eq i8 %a4, 1
+  %t70.not.i = icmp ne i8 %a3, 1
+  %t81.not.i = icmp eq i8 %a5, 1
+  %sel_91.i = select i1 %t81.not.i, i32 258, i32 2
+  %sel_94.i = select i1 %t81.not.i, i32 770, i32 514
+  %.not.i = and i1 %t15.not.i, %t70.not.i
+  %0 = or i1 %t59.not.i, %.not.i
+  %sel_109.i = select i1 %0, i32 %sel_91.i, i32 %sel_94.i
+  %sel_113.i = select i1 %t48.not.i, i32 3, i32 %sel_109.i
+  %sel_117.i = select i1 %t37.not.i, i32 %sel_113.i, i32 1
+  %sel_121.i = select i1 %t26.not.i, i32 0, i32 %sel_117.i
+  %sel_125.i = select i1 %t48.not.i, i32 515, i32 %sel_109.i
+  %sel_129.i = select i1 %t37.not.i, i32 %sel_125.i, i32 513
+  %sel_133.i = select i1 %t26.not.i, i32 512, i32 %sel_129.i
+  %sel_138.i = select i1 %t15.not.i, i32 %sel_121.i, i32 %sel_133.i
+  ret i32 %sel_138.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -6410,36 +6144,36 @@ entry:
   %ext4 = zext i32 %a4 to i64
   %ext5 = zext i32 %a5 to i64
   %ext6 = zext i32 %a6 to i64
-  %cmp_eq_7.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_18.not.i = icmp eq i8 %a1, 1
-  %cmp_lt_27.not.i = icmp ult i64 %a8, %a7
-  %cmp_eq_38.not.i = icmp eq i32 %a4, 0
-  %cmp_lt_49.i = icmp ugt i32 %a6, 1
-  %cmp_lt_64.not.i = icmp ult i32 %a2, %a3
-  %alu_78.i = add nuw nsw i64 %ext4, %ext3
-  %cmp_le_82.not.not.i = icmp ult i64 %alu_78.i, %ext2
-  %sel_99.i = select i1 %cmp_lt_49.i, i64 4294967809, i64 4294968067
-  %cmp_lt_111.not.not.i = icmp eq i32 %a5, -1
-  %sel_136.i = select i1 %cmp_le_82.not.not.i, i64 -4294966525, i64 -4294967037
-  %alu_139.i = add nuw nsw i64 %ext5, 1
-  %alu_140.i = and i64 %alu_139.i, 4294967295
-  %cmp_le_146.not.not.i = icmp ult i64 %alu_140.i, %ext6
-  %alu_155.i = shl nuw i64 %alu_140.i, 32
-  %sel_164.v.i = select i1 %cmp_le_146.not.not.i, i64 513, i64 771
-  %sel_173.v.i = select i1 %cmp_le_146.not.not.i, i64 1, i64 259
-  %sel_178.v.i = select i1 %cmp_le_82.not.not.i, i64 %sel_164.v.i, i64 %sel_173.v.i
-  %sel_178.i = or disjoint i64 %sel_178.v.i, %alu_155.i
-  %sel_183.i = select i1 %cmp_lt_111.not.not.i, i64 %sel_136.i, i64 %sel_178.i
-  %sel_188.i = select i1 %cmp_le_82.not.not.i, i64 %sel_99.i, i64 %sel_183.i
-  %alu_192.i = shl nuw i64 %ext5, 32
-  %sel_197.i = select i1 %cmp_lt_64.not.i, i64 %alu_192.i, i64 %sel_188.i
-  %alu_199.i = or disjoint i64 %alu_192.i, 2
-  %sel_204.i = select i1 %cmp_lt_49.i, i64 %sel_197.i, i64 %alu_199.i
-  %0 = or i1 %cmp_eq_38.not.i, %cmp_lt_27.not.i
-  %1 = or i1 %cmp_eq_18.not.i, %0
-  %2 = or i1 %cmp_eq_7.not.i, %1
-  %sel_224.i = select i1 %2, i64 %alu_199.i, i64 %sel_204.i
-  ret i64 %sel_224.i
+  %t7.not.i = icmp eq i8 %a0, 1
+  %t20.not.i = icmp eq i8 %a1, 1
+  %t31.not.i = icmp ult i64 %a8, %a7
+  %t44.not.i = icmp eq i32 %a4, 0
+  %t57.i = icmp ult i32 %a6, 2
+  %t74.not.i = icmp ult i32 %a2, %a3
+  %alu_90.i = add nuw nsw i64 %ext4, %ext3
+  %t94.not.not.i = icmp ult i64 %alu_90.i, %ext2
+  %t105.i = icmp ugt i32 %a6, 1
+  %sel_115.i = select i1 %t105.i, i64 4294967809, i64 4294968067
+  %t127.not.not.i = icmp eq i32 %a5, -1
+  %alu_159.i = add nuw nsw i64 %ext5, 1
+  %alu_160.i = and i64 %alu_159.i, 4294967295
+  %t166.not.not.i = icmp ult i64 %alu_160.i, %ext6
+  %alu_177.i = shl nuw i64 %alu_160.i, 32
+  %sel_186.v.i = select i1 %t166.not.not.i, i64 513, i64 771
+  %sel_195.v.i = select i1 %t166.not.not.i, i64 1, i64 259
+  %sel_200.v.i = select i1 %t94.not.not.i, i64 %sel_186.v.i, i64 %sel_195.v.i
+  %sel_200.i = or disjoint i64 %sel_200.v.i, %alu_177.i
+  %sel_205.i = select i1 %t127.not.not.i, i64 -4294967037, i64 %sel_200.i
+  %sel_210.i = select i1 %t94.not.not.i, i64 %sel_115.i, i64 %sel_205.i
+  %alu_214.i = shl nuw i64 %ext5, 32
+  %sel_219.i = select i1 %t74.not.i, i64 %alu_214.i, i64 %sel_210.i
+  %alu_221.i = or disjoint i64 %alu_214.i, 2
+  %0 = or i1 %t44.not.i, %t31.not.i
+  %1 = or i1 %t20.not.i, %0
+  %2 = or i1 %t7.not.i, %1
+  %3 = select i1 %2, i1 true, i1 %t57.i
+  %sel_246.i = select i1 %3, i64 %alu_221.i, i64 %sel_219.i
+  ret i64 %sel_246.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -6477,119 +6211,113 @@ entry:
   %5 = insertelement <2 x i64> poison, i64 %ext0, i64 0
   %6 = shufflevector <2 x i64> %5, <2 x i64> poison, <2 x i32> zeroinitializer
   %7 = xor <2 x i64> %6, <i64 4294966766, i64 4294966792>
-  %8 = add nuw nsw <2 x i64> %7, <i64 1, i64 1>
-  %9 = and <2 x i64> %8, <i64 2147483648, i64 2147483648>
+  %8 = add nuw nsw <2 x i64> %7, splat (i64 1)
+  %9 = and <2 x i64> %8, splat (i64 2147483648)
   %10 = or <2 x i64> %9, %6
-  %11 = lshr <2 x i64> %10, <i64 31, i64 31>
-  %12 = xor <2 x i64> %11, <i64 1, i64 1>
+  %11 = lshr <2 x i64> %10, splat (i64 31)
+  %12 = xor <2 x i64> %11, splat (i64 1)
   %shift = shufflevector <2 x i64> %12, <2 x i64> poison, <2 x i32> <i32 1, i32 poison>
-  %13 = or <2 x i64> %12, %shift
-  %alu_174.i = extractelement <2 x i64> %13, i64 0
-  %alu_178.i = add nuw nsw i64 %ext0, 4294966796
-  %14 = xor i64 %ext0, -1
-  %alu_198.i = and i64 %alu_178.i, %14
-  %alu_199.i = lshr i64 %alu_198.i, 31
-  %alu_202.i = and i64 %alu_199.i, 1
-  %alu_205.i = xor i64 %alu_202.i, 1
+  %foldExtExtBinop = or <2 x i64> %12, %shift
+  %alu_174.i = extractelement <2 x i64> %foldExtExtBinop, i64 0
   %alu_209.i = add nuw nsw i64 %ext0, 4294966696
-  %alu_229.i = and i64 %alu_209.i, %14
-  %alu_230.i = lshr i64 %alu_229.i, 31
-  %alu_238.i = and i64 %alu_205.i, %alu_230.i
-  %15 = xor i64 %ext0, 4294966866
-  %alu_242.neg.i = add nuw nsw i64 %15, 1
+  %alu_178.not.i = sub nuw nsw i64 12884902387, %ext0
+  %alu_210.i = xor i64 %ext0, 2147483648
+  %alu_229.i = and i64 %alu_210.i, %alu_209.i
+  %13 = and i64 %alu_229.i, %alu_178.not.i
+  %alu_238.i = lshr i64 %13, 31
+  %14 = xor i64 %ext0, 4294966866
+  %alu_242.neg.i = add nuw nsw i64 %14, 1
   %alu_252.i = or i64 %alu_242.neg.i, %ext0
   %alu_256.i = lshr i64 %alu_252.i, 31
-  %16 = or i64 %alu_256.i, 4294967294
-  %alu_259.neg.i = add nuw nsw i64 %16, 1
-  %17 = xor i64 %ext0, 4294966893
-  %alu_263.neg.i = add nuw nsw i64 %17, 1
+  %15 = or i64 %alu_256.i, 4294967294
+  %alu_259.neg.i = add nuw nsw i64 %15, 1
+  %16 = xor i64 %ext0, 4294966893
+  %alu_263.neg.i = add nuw nsw i64 %16, 1
   %alu_273.i = or i64 %alu_263.neg.i, %ext0
   %alu_277.i = lshr i64 %alu_273.i, 31
-  %18 = or i64 %alu_277.i, 4294967294
-  %alu_280.neg.i = add nuw nsw i64 %18, 1
+  %17 = or i64 %alu_277.i, 4294967294
+  %alu_280.neg.i = add nuw nsw i64 %17, 1
   %alu_284.i = sub nsw i64 0, %alu_238.i
   %alu_288.i = and i64 %alu_284.i, 5
   %alu_292.i = sub nsw i64 0, %alu_174.i
   %alu_296.i = and i64 %alu_292.i, 4
-  %19 = icmp eq i64 %alu_174.i, 0
-  %alu_306.i = select i1 %19, i64 %alu_288.i, i64 0
+  %18 = icmp eq i64 %alu_174.i, 0
+  %alu_306.i = select i1 %18, i64 %alu_288.i, i64 0
   %alu_312.i = or i64 %alu_306.i, %alu_296.i
   %alu_316.i = sub nsw i64 0, %alu_126.i
   %alu_320.i = and i64 %alu_316.i, 3
-  %20 = icmp eq i64 %alu_126.i, 0
-  %alu_330.i = select i1 %20, i64 %alu_312.i, i64 0
+  %19 = icmp eq i64 %alu_126.i, 0
+  %alu_330.i = select i1 %19, i64 %alu_312.i, i64 0
   %alu_336.i = or i64 %alu_330.i, %alu_320.i
   %alu_344.i = and i64 %alu_280.neg.i, 2
-  %alu_348.i = sub nsw i64 4294967294, %18
+  %alu_348.i = sub nsw i64 4294967294, %17
   %alu_354.i = and i64 %alu_336.i, %alu_348.i
   %alu_360.i = or i64 %alu_354.i, %alu_344.i
+  %alu_365.i = and i64 %alu_259.neg.i, 4294967295
   %alu_370.i = and i64 %alu_72.i, %alu_259.neg.i
-  %alu_374.i = sub nsw i64 4294967294, %16
+  %alu_374.i = xor i64 %alu_365.i, 4294967295
   %alu_380.i = and i64 %alu_360.i, %alu_374.i
-  %alu_387.i = or i64 %alu_380.i, %alu_370.i
+  %alu_386.i = or i64 %alu_380.i, %alu_370.i
   %.not.i = icmp eq i64 %a4, 0
-  %alu_407.i = select i1 %.not.i, i64 3600, i64 0
-  %alu_415.i = or i64 %alu_407.i, %a4
-  %21 = xor i64 %alu_387.i, 4294967293
-  %alu_418.neg.i = add nuw nsw i64 %21, 1
+  %alu_415.i = select i1 %.not.i, i64 3600, i64 %a4
+  %20 = xor i64 %alu_386.i, 4294967293
+  %alu_418.neg.i = add nuw nsw i64 %20, 1
   %alu_428.i = or i64 %alu_418.neg.i, %alu_380.i
   %alu_432.i = lshr i64 %alu_428.i, 31
-  %22 = or i64 %alu_432.i, -2
-  %alu_435.neg.i = add nsw i64 %22, 1
+  %21 = or i64 %alu_432.i, -2
+  %alu_435.neg.i = add nsw i64 %21, 1
   %alu_442.i = and i64 %alu_435.neg.i, 300
-  %alu_444.i = sub nsw i64 14, %22
+  %alu_444.i = sub nsw i64 14, %21
   %alu_446.i = and i64 %alu_444.i, 15
   %alu_449.i = or i64 %alu_442.i, %alu_446.i
-  %23 = icmp eq i64 %a3, 0
-  %alu_469.i = select i1 %23, i64 %alu_449.i, i64 0
-  %alu_477.i = or i64 %alu_469.i, %a3
+  %.not53.i = icmp eq i64 %a3, 0
+  %alu_477.i = select i1 %.not53.i, i64 %alu_449.i, i64 %a3
   %alu_480.i = sub i64 %alu_415.i, %alu_477.i
-  %alu_483.i = xor i64 %alu_477.i, %a4
+  %alu_483.i = xor i64 %alu_477.i, %alu_415.i
   %alu_486.i = xor i64 %alu_480.i, %alu_477.i
   %alu_489.i = or i64 %alu_486.i, %alu_483.i
-  %alu_492.i = xor i64 %alu_489.i, %a4
-  %isnotneg53.i = icmp slt i64 %alu_492.i, 0
-  %alu_515.i = select i1 %isnotneg53.i, i64 %alu_415.i, i64 %alu_477.i
+  %alu_492.i = xor i64 %alu_489.i, %alu_415.i
+  %isnotneg.i = icmp slt i64 %alu_492.i, 0
+  %alu_515.i = select i1 %isnotneg.i, i64 %alu_415.i, i64 %alu_477.i
   %alu_517.i = sub i64 4294967295, %alu_515.i
   %alu_525.i = or i64 %alu_517.i, %alu_515.i
-  %isnotneg.inv.i = icmp slt i64 %alu_525.i, 0
-  %alu_541.i = select i1 %isnotneg.inv.i, i64 0, i64 4294967295
+  %isnotneg54.inv.i = icmp slt i64 %alu_525.i, 0
+  %alu_541.i = select i1 %isnotneg54.inv.i, i64 0, i64 4294967295
   %alu_546.i = and i64 %alu_541.i, %alu_515.i
   %alu_550.i = xor i64 %alu_541.i, 4294967295
-  %alu_560.i = or i64 %alu_546.i, %alu_550.i
-  %24 = xor i64 %alu_387.i, 4294967294
-  %alu_564.neg.i = add nuw nsw i64 %24, 1
-  %alu_569.i = and i64 %alu_564.neg.i, 2147483648
-  %alu_574.i = or i64 %alu_569.i, %alu_380.i
-  %alu_578.i = lshr i64 %alu_574.i, 31
-  %alu_581.i = xor i64 %alu_578.i, 1
-  %25 = xor i64 %alu_387.i, 4294967291
-  %alu_585.neg.i = add nuw nsw i64 %25, 1
-  %alu_590.i = and i64 %alu_585.neg.i, 2147483648
-  %alu_595.i = or i64 %alu_590.i, %alu_380.i
-  %alu_599.i = lshr i64 %alu_595.i, 31
-  %alu_602.i = xor i64 %alu_599.i, 1
-  %alu_608.i = or i64 %alu_581.i, %alu_602.i
-  %26 = xor i64 %alu_387.i, 4294967290
-  %alu_612.neg.i = add nuw nsw i64 %26, 1
-  %alu_617.i = and i64 %alu_612.neg.i, 2147483648
-  %alu_622.i = or i64 %alu_617.i, %alu_380.i
-  %alu_626.i = lshr i64 %alu_622.i, 31
-  %alu_629.i = xor i64 %alu_626.i, 1
-  %alu_636.i = or i64 %alu_608.i, %alu_629.i
-  %alu_639.i = shl nuw nsw i64 %alu_636.i, 9
-  %alu_640.i = and i64 %alu_639.i, 4294966784
-  %alu_656.i = shl nuw i64 %alu_560.i, 32
-  %27 = or disjoint i64 %alu_656.i, %alu_640.i
-  %alu_649.i = or i64 %alu_387.i, %27
-  %alu_659.i = or i64 %alu_649.i, 256
-  %alu_662.i = sub nsw i64 0, %alu_387.i
-  %alu_668.i = or i64 %alu_380.i, %alu_662.i
-  %alu_672.i = lshr i64 %alu_668.i, 31
-  %28 = or i64 %alu_672.i, -2
-  %alu_682.i = sub nsw i64 -2, %28
-  %alu_685.i = and i64 %alu_659.i, %alu_682.i
-  ret i64 %alu_685.i
+  %alu_556.i = or i64 %alu_546.i, %alu_550.i
+  %22 = xor i64 %alu_386.i, 4294967294
+  %alu_560.neg.i = add nuw nsw i64 %22, 1
+  %alu_565.i = and i64 %alu_560.neg.i, 2147483648
+  %alu_570.i = or i64 %alu_565.i, %alu_380.i
+  %alu_574.i = lshr i64 %alu_570.i, 31
+  %alu_577.i = xor i64 %alu_574.i, 1
+  %23 = xor i64 %alu_386.i, 4294967291
+  %alu_581.neg.i = add nuw nsw i64 %23, 1
+  %alu_586.i = and i64 %alu_581.neg.i, 2147483648
+  %alu_591.i = or i64 %alu_586.i, %alu_380.i
+  %alu_595.i = lshr i64 %alu_591.i, 31
+  %alu_598.i = xor i64 %alu_595.i, 1
+  %alu_604.i = or i64 %alu_577.i, %alu_598.i
+  %24 = xor i64 %alu_386.i, 4294967290
+  %alu_608.neg.i = add nuw nsw i64 %24, 1
+  %alu_613.i = and i64 %alu_608.neg.i, 2147483648
+  %alu_618.i = or i64 %alu_613.i, %alu_380.i
+  %alu_622.i = lshr i64 %alu_618.i, 31
+  %alu_625.i = xor i64 %alu_622.i, 1
+  %alu_631.i = or i64 %alu_604.i, %alu_625.i
+  %alu_635.i = shl nuw nsw i64 %alu_631.i, 9
+  %alu_652.i = shl nuw i64 %alu_556.i, 32
+  %25 = or i64 %alu_635.i, %alu_652.i
+  %alu_645.i = or i64 %25, %alu_386.i
+  %alu_655.i = or i64 %alu_645.i, 256
+  %alu_658.i = sub nsw i64 0, %alu_386.i
+  %alu_664.i = or i64 %alu_380.i, %alu_658.i
+  %alu_668.i = lshr i64 %alu_664.i, 31
+  %26 = or i64 %alu_668.i, -2
+  %alu_678.i = sub nsw i64 -2, %26
+  %alu_681.i = and i64 %alu_655.i, %alu_678.i
+  ret i64 %alu_681.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -6621,19 +6349,19 @@ entry:
   %alu_82.i = lshr i64 %alu_81.i, 31
   %alu_91.i = and i64 %alu_82.i, 1
   %alu_104.i = sub nsw i64 0, %ext8
-  %alu_10180.i = or i64 %alu_104.i, %ext8
-  %alu_110.i = lshr i64 %alu_10180.i, 31
-  %0 = or i64 %alu_110.i, 4294967294
-  %1 = and i64 %alu_110.i, 1
+  %alu_110.i = or i64 %ext8, %alu_104.i
+  %alu_114.i = lshr i64 %alu_110.i, 31
+  %0 = or i64 %alu_114.i, 4294967294
+  %1 = and i64 %alu_114.i, 1
   %alu_126.i = xor i64 %1, 1
   %alu_128.i = sub nsw i64 4294967294, %0
   %alu_131.i = and i64 %alu_128.i, %ext8
   %alu_134.i = or i64 %alu_131.i, %alu_126.i
   %alu_139.i = sub nsw i64 0, %ext11
-  %alu_13681.i = or i64 %alu_139.i, %ext11
-  %alu_145.i = lshr i64 %alu_13681.i, 31
-  %2 = or i64 %alu_145.i, 4294967294
-  %3 = and i64 %alu_145.i, 1
+  %alu_145.i = or i64 %ext11, %alu_139.i
+  %alu_149.i = lshr i64 %alu_145.i, 31
+  %2 = or i64 %alu_149.i, 4294967294
+  %3 = and i64 %alu_149.i, 1
   %alu_161.i = xor i64 %3, 1
   %alu_163.i = sub nsw i64 4294967294, %2
   %alu_166.i = and i64 %alu_163.i, %ext11
@@ -6652,24 +6380,22 @@ entry:
   %alu_254.i = and i64 %alu_245.i, 1
   %alu_257.i = xor i64 %alu_254.i, 1
   %alu_267.i = sub nsw i64 %ext12, %ext9
-  %alu_26084.i = xor i64 %ext12, %ext9
-  %alu_26882.i = xor i64 %alu_267.i, %ext9
-  %alu_285.i = or i64 %alu_26882.i, %alu_26084.i
+  %alu_268.i = and i64 %alu_267.i, 2147483648
+  %alu_273.i = xor i64 %ext12, %ext9
+  %alu_279.i = xor i64 %alu_268.i, %ext9
+  %alu_285.i = or i64 %alu_279.i, %alu_273.i
   %alu_291.i = xor i64 %alu_285.i, %ext12
+  %alu_295.i = lshr i64 %alu_291.i, 31
   %alu_300.i = sub nsw i64 %ext9, %ext12
-  %alu_30183.i = xor i64 %alu_300.i, %ext12
-  %alu_27385.i = or i64 %alu_30183.i, %alu_26084.i
-  %alu_26286.i = xor i64 %alu_27385.i, %ext9
-  %.mask.i = and i64 %alu_26286.i, 2147483648
-  %isneg.not.i = icmp eq i64 %.mask.i, 0
-  %alu_341.i = select i1 %isneg.not.i, i64 %alu_257.i, i64 0
-  %.mask87.i = and i64 %alu_291.i, 2147483648
-  %isneg.not88.i = icmp eq i64 %.mask87.i, 0
-  %alu_346.i = select i1 %isneg.not88.i, i64 0, i64 4294967295
-  %alu_349.i = and i64 %alu_346.i, 1
-  %alu_353.i = xor i64 %alu_346.i, -1
-  %alu_359.i = and i64 %alu_341.i, %alu_353.i
-  %alu_365.i = or i64 %alu_349.i, %alu_359.i
+  %alu_312.i = xor i64 %alu_300.i, %ext12
+  %alu_318.i = or i64 %alu_312.i, %alu_273.i
+  %alu_324.i = xor i64 %alu_318.i, %ext9
+  %alu_328.mask.i = and i64 %alu_324.i, 2147483648
+  %5 = icmp eq i64 %alu_328.mask.i, 0
+  %6 = icmp eq i64 %alu_295.i, 0
+  %7 = select i1 %6, i1 %5, i1 false
+  %alu_359.i = select i1 %7, i64 %alu_257.i, i64 0
+  %alu_365.i = or i64 %alu_359.i, %alu_295.i
   %alu_369.i = sub i64 %a14, %a13
   %alu_372.i = xor i64 %a14, %a13
   %alu_375.i = xor i64 %alu_369.i, %a13
@@ -6679,23 +6405,24 @@ entry:
   %alu_394.i = xor i64 %alu_388.i, %a14
   %alu_397.i = or i64 %alu_394.i, %alu_372.i
   %alu_400.i = xor i64 %alu_397.i, %a13
-  %isneg89.i = icmp slt i64 %alu_381.i, 0
-  %alu_422.i = select i1 %isneg89.i, i64 4294967295, i64 0
+  %isneg.i = icmp slt i64 %alu_400.i, 0
+  %alu_411.i = select i1 %isneg.i, i64 0, i64 4294967295
+  %isneg81.i = icmp slt i64 %alu_381.i, 0
+  %alu_422.i = select i1 %isneg81.i, i64 4294967295, i64 0
   %alu_425.i = and i64 %alu_422.i, 1
-  %5 = xor i64 %alu_422.i, -1
-  %isneg.inv.i = icmp slt i64 %alu_400.i, 0
-  %alu_417.i = select i1 %isneg.inv.i, i64 0, i64 %5
-  %alu_435.i = and i64 %alu_365.i, %alu_417.i
+  %alu_429.i = xor i64 %alu_422.i, -1
+  %alu_417.i = and i64 %alu_411.i, %alu_429.i
+  %alu_435.i = and i64 %alu_417.i, %alu_365.i
   %alu_441.i = or i64 %alu_435.i, %alu_425.i
-  %alu_447.i = sub nsw i64 %alu_200.i, %alu_225.i
-  %6 = ashr i64 %alu_447.i, 31
-  %alu_480.i = sub nsw i64 %alu_225.i, %alu_200.i
-  %7 = lshr i64 %alu_480.i, 31
-  %alu_529.i = and i64 %6, 1
-  %8 = or i64 %7, %6
-  %9 = xor i64 %8, -1
-  %alu_539.i = and i64 %alu_441.i, %9
-  %alu_546.i = or i64 %alu_539.i, %alu_529.i
+  %8 = icmp ult i64 %alu_200.i, %alu_225.i
+  %9 = icmp ult i64 %alu_225.i, %alu_200.i
+  %alu_515.i = select i1 %9, i64 0, i64 4294967295
+  %alu_526.i = select i1 %8, i64 4294967295, i64 0
+  %alu_529.i = and i64 %alu_526.i, 1
+  %alu_533.i = xor i64 %alu_526.i, -1
+  %alu_521.i = and i64 %alu_515.i, %alu_533.i
+  %alu_539.i = and i64 %alu_521.i, %alu_441.i
+  %alu_545.i = or disjoint i64 %alu_539.i, %alu_529.i
   %alu_549.i = sub i64 %alu_176.i, %alu_183.i
   %alu_552.i = xor i64 %alu_176.i, %alu_183.i
   %alu_555.i = xor i64 %alu_549.i, %alu_183.i
@@ -6705,741 +6432,730 @@ entry:
   %alu_574.i = xor i64 %alu_568.i, %alu_176.i
   %alu_577.i = or i64 %alu_574.i, %alu_552.i
   %alu_580.i = xor i64 %alu_577.i, %alu_183.i
-  %isneg90.i = icmp slt i64 %alu_580.i, 0
-  %alu_591.i = select i1 %isneg90.i, i64 0, i64 4294967295
-  %isneg91.i = icmp slt i64 %alu_561.i, 0
-  %alu_602.i = select i1 %isneg91.i, i64 4294967295, i64 0
+  %isneg83.i = icmp slt i64 %alu_580.i, 0
+  %alu_591.i = select i1 %isneg83.i, i64 0, i64 4294967295
+  %isneg85.i = icmp slt i64 %alu_561.i, 0
+  %alu_602.i = select i1 %isneg85.i, i64 4294967295, i64 0
   %alu_605.i = and i64 %alu_602.i, 1
   %alu_609.i = xor i64 %alu_602.i, -1
   %alu_597.i = and i64 %alu_591.i, %alu_609.i
-  %alu_615.i = and i64 %alu_597.i, %alu_546.i
+  %alu_615.i = and i64 %alu_597.i, %alu_545.i
   %alu_621.i = or i64 %alu_615.i, %alu_605.i
-  %alu_627.i = sub nsw i64 %alu_66.i, %alu_91.i
-  %10 = ashr i64 %alu_627.i, 31
-  %alu_660.i = sub nsw i64 %alu_91.i, %alu_66.i
-  %11 = lshr i64 %alu_660.i, 31
-  %alu_709.i = and i64 %10, 1
-  %12 = or i64 %11, %10
-  %13 = xor i64 %12, -1
-  %alu_719.i = and i64 %alu_621.i, %13
-  %alu_726.i = or i64 %alu_719.i, %alu_709.i
-  %alu_731.i = sub nsw i64 %alu_16.i, %alu_41.i
-  %14 = ashr i64 %alu_731.i, 31
-  %alu_764.i = sub nsw i64 %alu_41.i, %alu_16.i
-  %15 = lshr i64 %alu_764.i, 31
-  %alu_813.i = and i64 %14, 1
-  %16 = or i64 %15, %14
-  %17 = xor i64 %16, -1
-  %alu_823.i = and i64 %alu_726.i, %17
-  %alu_830.i = or i64 %alu_823.i, %alu_813.i
-  %res = trunc i64 %alu_830.i to i8
+  %10 = icmp ult i64 %alu_66.i, %alu_91.i
+  %11 = icmp ult i64 %alu_91.i, %alu_66.i
+  %alu_695.i = select i1 %11, i64 0, i64 4294967295
+  %alu_706.i = select i1 %10, i64 4294967295, i64 0
+  %alu_709.i = and i64 %alu_706.i, 1
+  %alu_713.i = xor i64 %alu_706.i, -1
+  %alu_701.i = and i64 %alu_695.i, %alu_713.i
+  %alu_719.i = and i64 %alu_701.i, %alu_621.i
+  %alu_725.i = or disjoint i64 %alu_719.i, %alu_709.i
+  %12 = icmp ult i64 %alu_16.i, %alu_41.i
+  %13 = icmp ult i64 %alu_41.i, %alu_16.i
+  %alu_799.i = select i1 %13, i64 0, i64 255
+  %alu_810.i = select i1 %12, i64 4294967295, i64 0
+  %alu_813.i = and i64 %alu_810.i, 1
+  %alu_817.i = xor i64 %alu_810.i, -1
+  %alu_805.i = and i64 %alu_799.i, %alu_817.i
+  %alu_823.i = and i64 %alu_805.i, %alu_725.i
+  %alu_829.i = or i64 %alu_823.i, %alu_813.i
+  %res = trunc i64 %alu_829.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_pool_pacer_step(i8 zeroext %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_2.not.i = icmp eq i64 %a3, 0
-  br i1 %cmp_eq_2.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_9.i
+  %t2.not.i = icmp eq i64 %a3, 0
+  br i1 %t2.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_11.i
 
-ite_then_9.i:                                     ; preds = %entry
-  %cmp_le_16.i = icmp ugt i64 %a3, 100000000000
-  br i1 %cmp_le_16.i, label %ite_then_23.i, label %ite_else_24.i
+ite_then_11.i:                                    ; preds = %entry
+  %t18.i = icmp ugt i64 %a3, 100000000000
+  br i1 %t18.i, label %ite_then_27.i, label %ite_else_28.i
 
-ite_then_23.i:                                    ; preds = %ite_then_9.i
-  %cmp_le_28.i = icmp ugt i64 %a1, 12000000000000000
-  %cmp_le_40.i = icmp ugt i64 %a2, 120000
-  br i1 %cmp_le_28.i, label %ite_then_35.i, label %ite_else_36.i
+ite_then_27.i:                                    ; preds = %ite_then_11.i
+  %t32.i = icmp ugt i64 %a1, 12000000000000000
+  %t46.i = icmp ugt i64 %a2, 120000
+  br i1 %t32.i, label %ite_then_41.i, label %ite_else_42.i
 
-ite_then_35.i:                                    ; preds = %ite_then_23.i
-  br i1 %cmp_le_40.i, label %ite_then_47.i, label %ite_else_48.i
+ite_then_41.i:                                    ; preds = %ite_then_27.i
+  br i1 %t46.i, label %ite_then_55.i, label %ite_else_56.i
 
-ite_then_47.i:                                    ; preds = %ite_then_35.i
-  %cmp_le_52.i = icmp ugt i64 %a4, 200000000000
-  br i1 %cmp_le_52.i, label %ite_then_59.i, label %ite_else_60.i
+ite_then_55.i:                                    ; preds = %ite_then_41.i
+  %t60.i = icmp ugt i64 %a4, 200000000000
+  br i1 %t60.i, label %ite_then_69.i, label %ite_else_70.i
 
-ite_then_59.i:                                    ; preds = %ite_then_47.i
-  %cmp_eq_65.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_65.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_72.i
+ite_then_69.i:                                    ; preds = %ite_then_55.i
+  %t75.not.i = icmp eq i8 %a0, 0
+  br i1 %t75.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_84.i
 
-ite_then_72.i:                                    ; preds = %ite_then_59.i
+ite_then_84.i:                                    ; preds = %ite_then_69.i
   %arg_v5..i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_60.i:                                    ; preds = %ite_then_47.i
-  %alu_92.i = mul nuw nsw i64 %a4, 60000
-  %cmp_eq_138.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_138.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_145.i
+ite_else_70.i:                                    ; preds = %ite_then_55.i
+  %alu_106.i = mul nuw nsw i64 %a4, 60000
+  %t158.not.i = icmp eq i8 %a0, 0
+  br i1 %t158.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_167.i
 
-ite_then_145.i:                                   ; preds = %ite_else_60.i
-  %cmp_eq_150.not.i = icmp eq i64 %a4, 0
-  br i1 %cmp_eq_150.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_157.i
+ite_then_167.i:                                   ; preds = %ite_else_70.i
+  %t172.not.i = icmp eq i64 %a4, 0
+  br i1 %t172.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_181.i
 
-ite_then_157.i:                                   ; preds = %ite_then_145.i
-  %alu_161.i = add nuw nsw i64 %alu_92.i, 99999999999
-  %alu_163.i = udiv i64 %alu_161.i, 100000000000
-  %arg_v5.alu_163.i = tail call i64 @llvm.umin.i64(i64 %alu_163.i, i64 %a5)
+ite_then_181.i:                                   ; preds = %ite_then_167.i
+  %alu_185.i = add nuw nsw i64 %alu_106.i, 99999999968
+  %alu_187.i = udiv i64 %alu_185.i, 100000000000
+  %arg_v5.alu_187.i = tail call i64 @llvm.umin.i64(i64 %alu_187.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_48.i:                                    ; preds = %ite_then_35.i
-  %alu_183.i = mul nuw nsw i64 %a2, 100000000000
-  %cmp_le_332.i = icmp ugt i64 %a4, 200000000000
-  br i1 %cmp_le_332.i, label %ite_then_339.i, label %ite_else_340.i
+ite_else_56.i:                                    ; preds = %ite_then_41.i
+  %alu_209.i = mul nuw nsw i64 %a2, 100000000000
+  %t378.i = icmp ugt i64 %a4, 200000000000
+  br i1 %t378.i, label %ite_then_387.i, label %ite_else_388.i
 
-ite_then_339.i:                                   ; preds = %ite_else_48.i
-  %cmp_le_347.not.i = icmp eq i64 %a2, 120000
-  %cmp_eq_391.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_le_347.not.i, label %ite_else_355.i, label %ite_then_354.i
+ite_then_387.i:                                   ; preds = %ite_else_56.i
+  %t395.not.i = icmp eq i64 %a2, 120000
+  %t445.not.i = icmp eq i8 %a0, 0
+  br i1 %t395.not.i, label %ite_else_405.i, label %ite_then_404.i
 
-ite_then_354.i:                                   ; preds = %ite_then_339.i
-  br i1 %cmp_eq_391.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_367.i
+ite_then_404.i:                                   ; preds = %ite_then_387.i
+  br i1 %t445.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_419.i
 
-ite_then_367.i:                                   ; preds = %ite_then_354.i
+ite_then_419.i:                                   ; preds = %ite_then_404.i
   %arg_v5.614.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_355.i:                                   ; preds = %ite_then_339.i
-  br i1 %cmp_eq_391.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_410.i
+ite_else_405.i:                                   ; preds = %ite_then_387.i
+  br i1 %t445.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_468.i
 
-ite_then_410.i:                                   ; preds = %ite_else_355.i
+ite_then_468.i:                                   ; preds = %ite_else_405.i
   %arg_v5.615.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_340.i:                                   ; preds = %ite_else_48.i
-  %alu_437.i = mul nuw nsw i64 %a4, 60000
-  %cmp_le_443.not.not.i = icmp ugt i64 %alu_437.i, %alu_183.i
-  br i1 %cmp_le_443.not.not.i, label %ite_then_450.i, label %ite_else_451.i
+ite_else_388.i:                                   ; preds = %ite_else_56.i
+  %alu_497.i = mul nuw nsw i64 %a4, 60000
+  %t503.not.not.i = icmp ugt i64 %alu_497.i, %alu_209.i
+  br i1 %t503.not.not.i, label %ite_then_512.i, label %ite_else_513.i
 
-ite_then_450.i:                                   ; preds = %ite_else_340.i
-  %cmp_eq_456.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_456.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_463.i
+ite_then_512.i:                                   ; preds = %ite_else_388.i
+  %t518.not.i = icmp eq i8 %a0, 0
+  br i1 %t518.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_527.i
 
-ite_then_463.i:                                   ; preds = %ite_then_450.i
+ite_then_527.i:                                   ; preds = %ite_then_512.i
   %arg_v5.616.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_451.i:                                   ; preds = %ite_else_340.i
-  %reass.sub.i = sub nsw i64 %alu_437.i, %alu_183.i
-  %alu_483.i = add nsw i64 %reass.sub.i, 12000000000000000
-  %cmp_eq_488.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_488.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_495.i
+ite_else_513.i:                                   ; preds = %ite_else_388.i
+  %reass.sub.i = sub nsw i64 %alu_497.i, %alu_209.i
+  %alu_549.i = add nsw i64 %reass.sub.i, 12000000000000000
+  %t554.not.i = icmp eq i8 %a0, 0
+  br i1 %t554.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_563.i
 
-ite_then_495.i:                                   ; preds = %ite_else_451.i
-  %cmp_eq_500.not.i = icmp eq i64 %alu_483.i, 0
-  br i1 %cmp_eq_500.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_507.i
+ite_then_563.i:                                   ; preds = %ite_else_513.i
+  %t568.not.i = icmp eq i64 %alu_549.i, 0
+  br i1 %t568.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_577.i
 
-ite_then_507.i:                                   ; preds = %ite_then_495.i
-  %alu_511.i = add nsw i64 %reass.sub.i, 12000099999999999
-  %alu_513.i = udiv i64 %alu_511.i, 100000000000
-  %arg_v5.alu_513.i = tail call i64 @llvm.umin.i64(i64 %alu_513.i, i64 %a5)
+ite_then_577.i:                                   ; preds = %ite_then_563.i
+  %alu_581.i = add nsw i64 %reass.sub.i, 12000099999999968
+  %alu_583.i = udiv i64 %alu_581.i, 100000000000
+  %arg_v5.alu_583.i = tail call i64 @llvm.umin.i64(i64 %alu_583.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_36.i:                                    ; preds = %ite_then_23.i
-  br i1 %cmp_le_40.i, label %ite_then_541.i, label %ite_else_542.i
+ite_else_42.i:                                    ; preds = %ite_then_27.i
+  br i1 %t46.i, label %ite_then_615.i, label %ite_else_616.i
 
-ite_then_541.i:                                   ; preds = %ite_else_36.i
-  %cmp_le_547.not.i = icmp eq i64 %a1, 12000000000000000
-  %cmp_le_693.i = icmp ugt i64 %a4, 200000000000
-  br i1 %cmp_le_547.not.i, label %ite_else_555.i, label %ite_then_554.i
+ite_then_615.i:                                   ; preds = %ite_else_42.i
+  %t621.not.i = icmp eq i64 %a1, 12000000000000000
+  %t787.i = icmp ugt i64 %a4, 200000000000
+  br i1 %t621.not.i, label %ite_else_631.i, label %ite_then_630.i
 
-ite_then_554.i:                                   ; preds = %ite_then_541.i
-  br i1 %cmp_le_693.i, label %ite_then_566.i, label %ite_else_567.i
+ite_then_630.i:                                   ; preds = %ite_then_615.i
+  br i1 %t787.i, label %ite_then_644.i, label %ite_else_645.i
 
-ite_then_566.i:                                   ; preds = %ite_then_554.i
-  %cmp_eq_572.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_572.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_579.i
+ite_then_644.i:                                   ; preds = %ite_then_630.i
+  %t650.not.i = icmp eq i8 %a0, 0
+  br i1 %t650.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_659.i
 
-ite_then_579.i:                                   ; preds = %ite_then_566.i
+ite_then_659.i:                                   ; preds = %ite_then_644.i
   %arg_v5.617.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_567.i:                                   ; preds = %ite_then_554.i
-  %alu_599.i = mul nuw nsw i64 %a4, 60000
-  %cmp_eq_645.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_645.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_652.i
+ite_else_645.i:                                   ; preds = %ite_then_630.i
+  %alu_681.i = mul nuw nsw i64 %a4, 60000
+  %t733.not.i = icmp eq i8 %a0, 0
+  br i1 %t733.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_742.i
 
-ite_then_652.i:                                   ; preds = %ite_else_567.i
-  %cmp_eq_657.not.i = icmp eq i64 %a4, 0
-  br i1 %cmp_eq_657.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_664.i
+ite_then_742.i:                                   ; preds = %ite_else_645.i
+  %t747.not.i = icmp eq i64 %a4, 0
+  br i1 %t747.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_756.i
 
-ite_then_664.i:                                   ; preds = %ite_then_652.i
-  %alu_668.i = add nuw nsw i64 %alu_599.i, 99999999999
-  %alu_670.i = udiv i64 %alu_668.i, 100000000000
-  %arg_v5.alu_670.i = tail call i64 @llvm.umin.i64(i64 %alu_670.i, i64 %a5)
+ite_then_756.i:                                   ; preds = %ite_then_742.i
+  %alu_760.i = add nuw nsw i64 %alu_681.i, 99999999968
+  %alu_762.i = udiv i64 %alu_760.i, 100000000000
+  %arg_v5.alu_762.i = tail call i64 @llvm.umin.i64(i64 %alu_762.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_555.i:                                   ; preds = %ite_then_541.i
-  br i1 %cmp_le_693.i, label %ite_else_716.i, label %ite_else_812.i
+ite_else_631.i:                                   ; preds = %ite_then_615.i
+  br i1 %t787.i, label %ite_else_814.i, label %ite_else_922.i
 
-ite_else_716.i:                                   ; preds = %ite_else_555.i
-  %cmp_eq_752.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_752.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_771.i
+ite_else_814.i:                                   ; preds = %ite_else_631.i
+  %t854.not.i = icmp eq i8 %a0, 0
+  br i1 %t854.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_877.i
 
-ite_then_771.i:                                   ; preds = %ite_else_716.i
+ite_then_877.i:                                   ; preds = %ite_else_814.i
   %arg_v5.618.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_812.i:                                   ; preds = %ite_else_555.i
-  %alu_798.i = mul nuw nsw i64 %a4, 60000
-  %cmp_eq_849.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_849.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_856.i
+ite_else_922.i:                                   ; preds = %ite_else_631.i
+  %alu_906.i = mul nuw nsw i64 %a4, 60000
+  %t963.not.i = icmp eq i8 %a0, 0
+  br i1 %t963.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_972.i
 
-ite_then_856.i:                                   ; preds = %ite_else_812.i
-  %cmp_eq_861.not.i = icmp eq i64 %a4, 0
-  br i1 %cmp_eq_861.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_868.i
+ite_then_972.i:                                   ; preds = %ite_else_922.i
+  %t977.not.i = icmp eq i64 %a4, 0
+  br i1 %t977.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_986.i
 
-ite_then_868.i:                                   ; preds = %ite_then_856.i
-  %alu_872.i = add nuw nsw i64 %alu_798.i, 99999999999
-  %alu_874.i = udiv i64 %alu_872.i, 100000000000
-  %arg_v5.alu_874.i = tail call i64 @llvm.umin.i64(i64 %alu_874.i, i64 %a5)
+ite_then_986.i:                                   ; preds = %ite_then_972.i
+  %alu_990.i = add nuw nsw i64 %alu_906.i, 99999999968
+  %alu_992.i = udiv i64 %alu_990.i, 100000000000
+  %arg_v5.alu_992.i = tail call i64 @llvm.umin.i64(i64 %alu_992.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_542.i:                                   ; preds = %ite_else_36.i
-  %alu_895.i = mul nuw nsw i64 %a2, 100000000000
-  %cmp_le_899.not.not.i = icmp ugt i64 %alu_895.i, %a1
-  br i1 %cmp_le_899.not.not.i, label %ite_then_906.i, label %ite_else_907.i
+ite_else_616.i:                                   ; preds = %ite_else_42.i
+  %alu_1015.i = mul nuw nsw i64 %a2, 100000000000
+  %t1019.not.not.i = icmp ugt i64 %alu_1015.i, %a1
+  br i1 %t1019.not.not.i, label %ite_then_1028.i, label %ite_else_1029.i
 
-ite_then_906.i:                                   ; preds = %ite_else_542.i
-  %cmp_le_911.i = icmp ugt i64 %a4, 200000000000
-  br i1 %cmp_le_911.i, label %ite_then_918.i, label %ite_else_919.i
+ite_then_1028.i:                                  ; preds = %ite_else_616.i
+  %t1033.i = icmp ugt i64 %a4, 200000000000
+  br i1 %t1033.i, label %ite_then_1042.i, label %ite_else_1043.i
 
-ite_then_918.i:                                   ; preds = %ite_then_906.i
-  %cmp_eq_924.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_924.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_931.i
+ite_then_1042.i:                                  ; preds = %ite_then_1028.i
+  %t1048.not.i = icmp eq i8 %a0, 0
+  br i1 %t1048.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1057.i
 
-ite_then_931.i:                                   ; preds = %ite_then_918.i
+ite_then_1057.i:                                  ; preds = %ite_then_1042.i
   %arg_v5.619.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_919.i:                                   ; preds = %ite_then_906.i
-  %alu_951.i = mul nuw nsw i64 %a4, 60000
-  %cmp_eq_997.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_997.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1004.i
+ite_else_1043.i:                                  ; preds = %ite_then_1028.i
+  %alu_1079.i = mul nuw nsw i64 %a4, 60000
+  %t1131.not.i = icmp eq i8 %a0, 0
+  br i1 %t1131.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1140.i
 
-ite_then_1004.i:                                  ; preds = %ite_else_919.i
-  %cmp_eq_1009.not.i = icmp eq i64 %a4, 0
-  br i1 %cmp_eq_1009.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1016.i
+ite_then_1140.i:                                  ; preds = %ite_else_1043.i
+  %t1145.not.i = icmp eq i64 %a4, 0
+  br i1 %t1145.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1154.i
 
-ite_then_1016.i:                                  ; preds = %ite_then_1004.i
-  %alu_1020.i = add nuw nsw i64 %alu_951.i, 99999999999
-  %alu_1022.i = udiv i64 %alu_1020.i, 100000000000
-  %arg_v5.alu_1022.i = tail call i64 @llvm.umin.i64(i64 %alu_1022.i, i64 %a5)
+ite_then_1154.i:                                  ; preds = %ite_then_1140.i
+  %alu_1158.i = add nuw nsw i64 %alu_1079.i, 99999999968
+  %alu_1160.i = udiv i64 %alu_1158.i, 100000000000
+  %arg_v5.alu_1160.i = tail call i64 @llvm.umin.i64(i64 %alu_1160.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_907.i:                                   ; preds = %ite_else_542.i
-  %alu_1042.i = sub nsw i64 %a1, %alu_895.i
-  %cmp_le_1046.i = icmp ugt i64 %a4, 200000000000
-  br i1 %cmp_le_1046.i, label %ite_then_1053.i, label %ite_else_1054.i
+ite_else_1029.i:                                  ; preds = %ite_else_616.i
+  %alu_1182.i = sub nuw nsw i64 %a1, %alu_1015.i
+  %t1186.i = icmp ugt i64 %a4, 200000000000
+  br i1 %t1186.i, label %ite_then_1195.i, label %ite_else_1196.i
 
-ite_then_1053.i:                                  ; preds = %ite_else_907.i
-  %0 = add nsw i64 %alu_1042.i, -1
-  %cmp_le_1061.i = icmp ult i64 %0, 12000000000000000
-  br i1 %cmp_le_1061.i, label %ite_then_1068.i, label %ite_else_1069.i
+ite_then_1195.i:                                  ; preds = %ite_else_1029.i
+  %.not.i = icmp eq i64 %a1, %alu_1015.i
+  %t1253.not.i = icmp eq i8 %a0, 0
+  br i1 %.not.i, label %ite_else_1213.i, label %ite_then_1212.i
 
-ite_then_1068.i:                                  ; preds = %ite_then_1053.i
-  %cmp_eq_1074.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_1074.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1081.i
+ite_then_1212.i:                                  ; preds = %ite_then_1195.i
+  br i1 %t1253.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1227.i
 
-ite_then_1081.i:                                  ; preds = %ite_then_1068.i
+ite_then_1227.i:                                  ; preds = %ite_then_1212.i
   %arg_v5.620.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_1069.i:                                  ; preds = %ite_then_1053.i
-  %alu_1100.i = add nsw i64 %alu_1042.i, 12000000000000000
-  %cmp_eq_1105.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_1105.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1112.i
+ite_else_1213.i:                                  ; preds = %ite_then_1195.i
+  br i1 %t1253.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1276.i
 
-ite_then_1112.i:                                  ; preds = %ite_else_1069.i
-  %cmp_eq_1117.not.i = icmp eq i64 %alu_1100.i, 0
-  br i1 %cmp_eq_1117.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1124.i
-
-ite_then_1124.i:                                  ; preds = %ite_then_1112.i
-  %alu_1128.i = add nsw i64 %alu_1042.i, 12000099999999999
-  %alu_1130.i = udiv i64 %alu_1128.i, 100000000000
-  %arg_v5.alu_1130.i = tail call i64 @llvm.umin.i64(i64 %alu_1130.i, i64 %a5)
+ite_then_1276.i:                                  ; preds = %ite_else_1213.i
+  %alu_1280.i = add nuw nsw i64 %alu_1182.i, 12000099999999999
+  %alu_1282.i = udiv i64 %alu_1280.i, 100000000000
+  %arg_v5.alu_1282.i = tail call i64 @llvm.umin.i64(i64 %alu_1282.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_1054.i:                                  ; preds = %ite_else_907.i
-  %alu_1151.i = mul nuw nsw i64 %a4, 60000
-  %alu_1153.i = sub nsw i64 12000000000000000, %alu_1042.i
-  %cmp_le_1157.not.not.i = icmp ugt i64 %alu_1151.i, %alu_1153.i
-  br i1 %cmp_le_1157.not.not.i, label %ite_then_1164.i, label %ite_else_1165.i
+ite_else_1196.i:                                  ; preds = %ite_else_1029.i
+  %alu_1305.i = mul nuw nsw i64 %a4, 60000
+  %alu_1307.i = sub nuw nsw i64 12000000000000000, %alu_1182.i
+  %t1311.not.not.i = icmp ugt i64 %alu_1305.i, %alu_1307.i
+  br i1 %t1311.not.not.i, label %ite_then_1320.i, label %ite_else_1321.i
 
-ite_then_1164.i:                                  ; preds = %ite_else_1054.i
-  %cmp_eq_1170.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_1170.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1177.i
+ite_then_1320.i:                                  ; preds = %ite_else_1196.i
+  %t1326.not.i = icmp eq i8 %a0, 0
+  br i1 %t1326.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1335.i
 
-ite_then_1177.i:                                  ; preds = %ite_then_1164.i
+ite_then_1335.i:                                  ; preds = %ite_then_1320.i
   %arg_v5.621.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_1165.i:                                  ; preds = %ite_else_1054.i
-  %alu_1197.i = add nsw i64 %alu_1151.i, %alu_1042.i
-  %cmp_eq_1202.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_1202.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1209.i
+ite_else_1321.i:                                  ; preds = %ite_else_1196.i
+  %alu_1357.i = add nuw nsw i64 %alu_1305.i, %alu_1182.i
+  %t1362.not.i = icmp eq i8 %a0, 0
+  br i1 %t1362.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1371.i
 
-ite_then_1209.i:                                  ; preds = %ite_else_1165.i
-  %cmp_eq_1214.not.i = icmp eq i64 %alu_1197.i, 0
-  br i1 %cmp_eq_1214.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1221.i
+ite_then_1371.i:                                  ; preds = %ite_else_1321.i
+  %t1376.not.i = icmp eq i64 %alu_1357.i, 0
+  br i1 %t1376.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1385.i
 
-ite_then_1221.i:                                  ; preds = %ite_then_1209.i
-  %alu_1225.i = add nsw i64 %alu_1197.i, 99999999999
-  %alu_1227.i = udiv i64 %alu_1225.i, 100000000000
-  %arg_v5.alu_1227.i = tail call i64 @llvm.umin.i64(i64 %alu_1227.i, i64 %a5)
+ite_then_1385.i:                                  ; preds = %ite_then_1371.i
+  %alu_1389.i = add nuw nsw i64 %alu_1357.i, 99999999999
+  %alu_1391.i = udiv i64 %alu_1389.i, 100000000000
+  %arg_v5.alu_1391.i = tail call i64 @llvm.umin.i64(i64 %alu_1391.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_24.i:                                    ; preds = %ite_then_9.i
-  %alu_1247.i = mul nuw nsw i64 %a3, 120000
-  %cmp_le_1251.not.not.i = icmp ult i64 %alu_1247.i, %a1
-  %cmp_le_1266.i = icmp ugt i64 %a2, 120000
-  br i1 %cmp_le_1251.not.not.i, label %ite_then_1258.i, label %ite_else_1259.i
+ite_else_28.i:                                    ; preds = %ite_then_11.i
+  %alu_1413.i = mul nuw nsw i64 %a3, 120000
+  %t1417.not.not.i = icmp ugt i64 %a1, %alu_1413.i
+  %t1434.i = icmp ugt i64 %a2, 120000
+  br i1 %t1417.not.not.i, label %ite_then_1426.i, label %ite_else_1427.i
 
-ite_then_1258.i:                                  ; preds = %ite_else_24.i
-  br i1 %cmp_le_1266.i, label %ite_else_1292.i, label %ite_else_1274.i
+ite_then_1426.i:                                  ; preds = %ite_else_28.i
+  br i1 %t1434.i, label %ite_else_1464.i, label %ite_else_1444.i
 
-ite_else_1292.i:                                  ; preds = %ite_then_1258.i
-  %cmp_le_1576.i = icmp ugt i64 %a4, 200000000000
-  br i1 %cmp_le_1576.i, label %ite_then_1583.i, label %ite_else_1584.i
+ite_else_1464.i:                                  ; preds = %ite_then_1426.i
+  %t1784.i = icmp ugt i64 %a4, 200000000000
+  br i1 %t1784.i, label %ite_then_1793.i, label %ite_else_1794.i
 
-ite_then_1583.i:                                  ; preds = %ite_else_1292.i
-  %cmp_le_1594.not.i = icmp eq i64 %a3, 100000000000
-  %cmp_eq_1671.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_le_1594.not.i, label %ite_else_1602.i, label %ite_then_1601.i
+ite_then_1793.i:                                  ; preds = %ite_else_1464.i
+  %t1804.not.i = icmp eq i64 %a3, 100000000000
+  %t1891.not.i = icmp eq i8 %a0, 0
+  br i1 %t1804.not.i, label %ite_else_1814.i, label %ite_then_1813.i
 
-ite_then_1601.i:                                  ; preds = %ite_then_1583.i
-  br i1 %cmp_eq_1671.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1628.i
+ite_then_1813.i:                                  ; preds = %ite_then_1793.i
+  br i1 %t1891.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1844.i
 
-ite_then_1628.i:                                  ; preds = %ite_then_1601.i
-  %alu_1632.i = add nsw i64 %a3, -1
-  %alu_1635.i = add nuw nsw i64 %alu_1632.i, %alu_1247.i
-  %div_raw_1644.i = udiv i64 %alu_1635.i, %a3
-  %arg_v5.sel_1646.i = tail call i64 @llvm.umin.i64(i64 %div_raw_1644.i, i64 %a5)
+ite_then_1844.i:                                  ; preds = %ite_then_1813.i
+  %alu_1848.i = add nsw i64 %a3, -1
+  %alu_1851.i = add nuw nsw i64 %alu_1848.i, %alu_1413.i
+  %t1861.i = udiv i64 %alu_1851.i, %a3
+  %arg_v5.t1861.i = tail call i64 @llvm.umin.i64(i64 %t1861.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_1602.i:                                  ; preds = %ite_then_1583.i
-  br i1 %cmp_eq_1671.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1690.i
+ite_else_1814.i:                                  ; preds = %ite_then_1793.i
+  br i1 %t1891.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1914.i
 
-ite_then_1690.i:                                  ; preds = %ite_else_1602.i
-  %arg_v5.alu_1703.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
+ite_then_1914.i:                                  ; preds = %ite_else_1814.i
+  %arg_v5.t1931.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_1584.i:                                  ; preds = %ite_else_1292.i
-  %alu_1731.i = mul nuw nsw i64 %a4, 60000
-  %cmp_le_1738.not.not.i = icmp ugt i64 %alu_1731.i, %alu_1247.i
-  %cmp_eq_1753.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_le_1738.not.not.i, label %ite_then_1745.i, label %ite_else_1746.i
+ite_else_1794.i:                                  ; preds = %ite_else_1464.i
+  %alu_1959.i = mul nuw nsw i64 %a4, 60000
+  %t1966.not.not.i = icmp ugt i64 %alu_1959.i, %alu_1413.i
+  %t1983.not.i = icmp eq i8 %a0, 0
+  br i1 %t1966.not.not.i, label %ite_then_1975.i, label %ite_else_1976.i
 
-ite_then_1745.i:                                  ; preds = %ite_else_1584.i
-  br i1 %cmp_eq_1753.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1772.i
+ite_then_1975.i:                                  ; preds = %ite_else_1794.i
+  br i1 %t1983.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2006.i
 
-ite_then_1772.i:                                  ; preds = %ite_then_1745.i
-  %alu_1776.i = add nsw i64 %a3, -1
-  %alu_1779.i = add nuw nsw i64 %alu_1776.i, %alu_1247.i
-  %div_raw_1788.i = udiv i64 %alu_1779.i, %a3
-  %arg_v5.sel_1790.i = tail call i64 @llvm.umin.i64(i64 %div_raw_1788.i, i64 %a5)
+ite_then_2006.i:                                  ; preds = %ite_then_1975.i
+  %alu_2010.i = add nsw i64 %a3, -1
+  %alu_2013.i = add nuw nsw i64 %alu_2010.i, %alu_1413.i
+  %t2023.i = udiv i64 %alu_2013.i, %a3
+  %arg_v5.t2023.i = tail call i64 @llvm.umin.i64(i64 %t2023.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_1746.i:                                  ; preds = %ite_else_1584.i
-  br i1 %cmp_eq_1753.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1823.i
+ite_else_1976.i:                                  ; preds = %ite_else_1794.i
+  br i1 %t1983.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2063.i
 
-ite_then_1823.i:                                  ; preds = %ite_else_1746.i
-  %cmp_eq_1828.not.i = icmp eq i64 %a4, 0
-  br i1 %cmp_eq_1828.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1835.i
+ite_then_2063.i:                                  ; preds = %ite_else_1976.i
+  %t2068.not.i = icmp eq i64 %a4, 0
+  br i1 %t2068.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2077.i
 
-ite_then_1835.i:                                  ; preds = %ite_then_1823.i
-  %alu_1839.i = add nsw i64 %a3, -1
-  %alu_1842.i = add nuw nsw i64 %alu_1839.i, %alu_1731.i
-  %div_raw_1851.i = udiv i64 %alu_1842.i, %a3
-  %arg_v5.sel_1853.i = tail call i64 @llvm.umin.i64(i64 %div_raw_1851.i, i64 %a5)
+ite_then_2077.i:                                  ; preds = %ite_then_2063.i
+  %alu_2081.i = add nsw i64 %a3, -1
+  %alu_2084.i = add nuw nsw i64 %alu_2081.i, %alu_1959.i
+  %t2094.i = udiv i64 %alu_2084.i, %a3
+  %arg_v5.t2094.i = tail call i64 @llvm.umin.i64(i64 %t2094.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_1274.i:                                  ; preds = %ite_then_1258.i
-  %alu_1877.i = mul nuw nsw i64 %a3, %a2
-  %cmp_le_1881.not.not.i = icmp ugt i64 %alu_1877.i, %alu_1247.i
-  br i1 %cmp_le_1881.not.not.i, label %ite_then_1888.i, label %ite_else_1889.i
+ite_else_1444.i:                                  ; preds = %ite_then_1426.i
+  %alu_2123.i = mul nuw nsw i64 %a3, %a2
+  %t2127.not.not.i = icmp ugt i64 %alu_2123.i, %alu_1413.i
+  br i1 %t2127.not.not.i, label %ite_then_2136.i, label %ite_else_2137.i
 
-ite_then_1888.i:                                  ; preds = %ite_else_1274.i
-  %cmp_le_1895.i = icmp ugt i64 %a4, 200000000000
-  br i1 %cmp_le_1895.i, label %ite_then_1902.i, label %ite_else_1903.i
+ite_then_2136.i:                                  ; preds = %ite_else_1444.i
+  %t2143.i = icmp ugt i64 %a4, 200000000000
+  br i1 %t2143.i, label %ite_then_2152.i, label %ite_else_2153.i
 
-ite_then_1902.i:                                  ; preds = %ite_then_1888.i
-  %cmp_le_1910.not.i = icmp eq i64 %a3, 100000000000
-  %cmp_eq_1984.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_le_1910.not.i, label %ite_else_1918.i, label %ite_then_1917.i
+ite_then_2152.i:                                  ; preds = %ite_then_2136.i
+  %t2160.not.i = icmp eq i64 %a3, 100000000000
+  %t2244.not.i = icmp eq i8 %a0, 0
+  br i1 %t2160.not.i, label %ite_else_2170.i, label %ite_then_2169.i
 
-ite_then_1917.i:                                  ; preds = %ite_then_1902.i
-  br i1 %cmp_eq_1984.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1944.i
+ite_then_2169.i:                                  ; preds = %ite_then_2152.i
+  br i1 %t2244.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2200.i
 
-ite_then_1944.i:                                  ; preds = %ite_then_1917.i
-  %alu_1948.i = add nsw i64 %a3, -1
-  %alu_1951.i = add nuw nsw i64 %alu_1948.i, %alu_1247.i
-  %div_raw_1960.i = udiv i64 %alu_1951.i, %a3
-  %arg_v5.sel_1962.i = tail call i64 @llvm.umin.i64(i64 %div_raw_1960.i, i64 %a5)
+ite_then_2200.i:                                  ; preds = %ite_then_2169.i
+  %alu_2204.i = add nsw i64 %a3, -1
+  %alu_2207.i = add nuw nsw i64 %alu_2204.i, %alu_1413.i
+  %t2217.i = udiv i64 %alu_2207.i, %a3
+  %arg_v5.t2217.i = tail call i64 @llvm.umin.i64(i64 %t2217.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_1918.i:                                  ; preds = %ite_then_1902.i
-  br i1 %cmp_eq_1984.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_1991.i
+ite_else_2170.i:                                  ; preds = %ite_then_2152.i
+  br i1 %t2244.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2253.i
 
-ite_then_1991.i:                                  ; preds = %ite_else_1918.i
-  %arg_v5.alu_2003.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
+ite_then_2253.i:                                  ; preds = %ite_else_2170.i
+  %arg_v5.t2269.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_1903.i:                                  ; preds = %ite_then_1888.i
-  %alu_2029.i = mul nuw nsw i64 %a4, 60000
-  %cmp_le_2034.not.not.i = icmp ugt i64 %alu_2029.i, %alu_1247.i
-  %cmp_eq_2049.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_le_2034.not.not.i, label %ite_then_2041.i, label %ite_else_2042.i
+ite_else_2153.i:                                  ; preds = %ite_then_2136.i
+  %alu_2295.i = mul nuw nsw i64 %a4, 60000
+  %t2300.not.not.i = icmp ugt i64 %alu_2295.i, %alu_1413.i
+  %t2317.not.i = icmp eq i8 %a0, 0
+  br i1 %t2300.not.not.i, label %ite_then_2309.i, label %ite_else_2310.i
 
-ite_then_2041.i:                                  ; preds = %ite_else_1903.i
-  br i1 %cmp_eq_2049.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2068.i
+ite_then_2309.i:                                  ; preds = %ite_else_2153.i
+  br i1 %t2317.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2340.i
 
-ite_then_2068.i:                                  ; preds = %ite_then_2041.i
-  %alu_2072.i = add nsw i64 %a3, -1
-  %alu_2075.i = add nuw nsw i64 %alu_2072.i, %alu_1247.i
-  %div_raw_2084.i = udiv i64 %alu_2075.i, %a3
-  %arg_v5.sel_2086.i = tail call i64 @llvm.umin.i64(i64 %div_raw_2084.i, i64 %a5)
+ite_then_2340.i:                                  ; preds = %ite_then_2309.i
+  %alu_2344.i = add nsw i64 %a3, -1
+  %alu_2347.i = add nuw nsw i64 %alu_2344.i, %alu_1413.i
+  %t2357.i = udiv i64 %alu_2347.i, %a3
+  %arg_v5.t2357.i = tail call i64 @llvm.umin.i64(i64 %t2357.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_2042.i:                                  ; preds = %ite_else_1903.i
-  br i1 %cmp_eq_2049.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2117.i
+ite_else_2310.i:                                  ; preds = %ite_else_2153.i
+  br i1 %t2317.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2395.i
 
-ite_then_2117.i:                                  ; preds = %ite_else_2042.i
-  %cmp_eq_2122.not.i = icmp eq i64 %a4, 0
-  br i1 %cmp_eq_2122.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2129.i
+ite_then_2395.i:                                  ; preds = %ite_else_2310.i
+  %t2400.not.i = icmp eq i64 %a4, 0
+  br i1 %t2400.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2409.i
 
-ite_then_2129.i:                                  ; preds = %ite_then_2117.i
-  %alu_2133.i = add nsw i64 %a3, -1
-  %alu_2136.i = add nuw nsw i64 %alu_2133.i, %alu_2029.i
-  %div_raw_2145.i = udiv i64 %alu_2136.i, %a3
-  %arg_v5.sel_2147.i = tail call i64 @llvm.umin.i64(i64 %div_raw_2145.i, i64 %a5)
+ite_then_2409.i:                                  ; preds = %ite_then_2395.i
+  %alu_2413.i = add nsw i64 %a3, -1
+  %alu_2416.i = add nuw nsw i64 %alu_2413.i, %alu_2295.i
+  %t2426.i = udiv i64 %alu_2416.i, %a3
+  %arg_v5.t2426.i = tail call i64 @llvm.umin.i64(i64 %t2426.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_1889.i:                                  ; preds = %ite_else_1274.i
-  %alu_2167.i = sub nsw i64 %alu_1247.i, %alu_1877.i
-  %cmp_le_2173.i = icmp ugt i64 %a4, 200000000000
-  br i1 %cmp_le_2173.i, label %ite_then_2180.i, label %ite_else_2181.i
+ite_else_2137.i:                                  ; preds = %ite_else_1444.i
+  %alu_2451.i = sub nuw nsw i64 %alu_1413.i, %alu_2123.i
+  %t2457.i = icmp ugt i64 %a4, 200000000000
+  br i1 %t2457.i, label %ite_then_2466.i, label %ite_else_2467.i
 
-ite_then_2180.i:                                  ; preds = %ite_else_1889.i
-  %cmp_le_2191.i = icmp ult i64 %alu_1877.i, 12000000000000000
-  br i1 %cmp_le_2191.i, label %ite_then_2198.i, label %ite_else_2199.i
+ite_then_2466.i:                                  ; preds = %ite_else_2137.i
+  %t2477.i = icmp ult i64 %alu_2123.i, 12000000000000000
+  br i1 %t2477.i, label %ite_then_2486.i, label %ite_else_2487.i
 
-ite_then_2198.i:                                  ; preds = %ite_then_2180.i
-  %cmp_eq_2206.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_2206.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2225.i
+ite_then_2486.i:                                  ; preds = %ite_then_2466.i
+  %t2494.not.i = icmp eq i8 %a0, 0
+  br i1 %t2494.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2517.i
 
-ite_then_2225.i:                                  ; preds = %ite_then_2198.i
-  %alu_2229.i = add nsw i64 %a3, -1
-  %alu_2232.i = add nuw nsw i64 %alu_2229.i, %alu_1247.i
-  %div_raw_2241.i = udiv i64 %alu_2232.i, %a3
-  %arg_v5.sel_2243.i = tail call i64 @llvm.umin.i64(i64 %div_raw_2241.i, i64 %a5)
+ite_then_2517.i:                                  ; preds = %ite_then_2486.i
+  %alu_2521.i = add nsw i64 %a3, -1
+  %alu_2524.i = add nuw nsw i64 %alu_2521.i, %alu_1413.i
+  %t2534.i = udiv i64 %alu_2524.i, %a3
+  %arg_v5.t2534.i = tail call i64 @llvm.umin.i64(i64 %t2534.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_2199.i:                                  ; preds = %ite_then_2180.i
-  %alu_2262.i = add nsw i64 %alu_2167.i, 12000000000000000
-  %cmp_eq_2268.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_2268.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2287.i
+ite_else_2487.i:                                  ; preds = %ite_then_2466.i
+  %alu_2558.i = add nuw nsw i64 %alu_2451.i, 12000000000000000
+  %t2564.not.i = icmp eq i8 %a0, 0
+  br i1 %t2564.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2587.i
 
-ite_then_2287.i:                                  ; preds = %ite_else_2199.i
-  %alu_2291.i = add nsw i64 %a3, -1
-  %alu_2294.i = add nuw nsw i64 %alu_2291.i, %alu_2262.i
-  %div_raw_2303.i = udiv i64 %alu_2294.i, %a3
-  %arg_v5.sel_2305.i = tail call i64 @llvm.umin.i64(i64 %div_raw_2303.i, i64 %a5)
+ite_then_2587.i:                                  ; preds = %ite_else_2487.i
+  %alu_2591.i = add nsw i64 %a3, -1
+  %alu_2594.i = add nuw nsw i64 %alu_2591.i, %alu_2558.i
+  %t2604.i = udiv i64 %alu_2594.i, %a3
+  %arg_v5.t2604.i = tail call i64 @llvm.umin.i64(i64 %t2604.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_2181.i:                                  ; preds = %ite_else_1889.i
-  %alu_2328.i = mul nuw nsw i64 %a4, 60000
-  %cmp_le_2335.not.not.i = icmp ugt i64 %alu_2328.i, %alu_1877.i
-  br i1 %cmp_le_2335.not.not.i, label %ite_then_2342.i, label %ite_else_2343.i
+ite_else_2467.i:                                  ; preds = %ite_else_2137.i
+  %alu_2632.i = mul nuw nsw i64 %a4, 60000
+  %t2639.not.not.i = icmp ugt i64 %alu_2632.i, %alu_2123.i
+  br i1 %t2639.not.not.i, label %ite_then_2648.i, label %ite_else_2649.i
 
-ite_then_2342.i:                                  ; preds = %ite_else_2181.i
-  %cmp_eq_2350.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_2350.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2369.i
+ite_then_2648.i:                                  ; preds = %ite_else_2467.i
+  %t2656.not.i = icmp eq i8 %a0, 0
+  br i1 %t2656.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2679.i
 
-ite_then_2369.i:                                  ; preds = %ite_then_2342.i
-  %alu_2373.i = add nsw i64 %a3, -1
-  %alu_2376.i = add nuw nsw i64 %alu_2373.i, %alu_1247.i
-  %div_raw_2385.i = udiv i64 %alu_2376.i, %a3
-  %arg_v5.sel_2387.i = tail call i64 @llvm.umin.i64(i64 %div_raw_2385.i, i64 %a5)
+ite_then_2679.i:                                  ; preds = %ite_then_2648.i
+  %alu_2683.i = add nsw i64 %a3, -1
+  %alu_2686.i = add nuw nsw i64 %alu_2683.i, %alu_1413.i
+  %t2696.i = udiv i64 %alu_2686.i, %a3
+  %arg_v5.t2696.i = tail call i64 @llvm.umin.i64(i64 %t2696.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_2343.i:                                  ; preds = %ite_else_2181.i
-  %alu_2407.i = add nsw i64 %alu_2167.i, %alu_2328.i
-  %cmp_eq_2413.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_2413.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2420.i
+ite_else_2649.i:                                  ; preds = %ite_else_2467.i
+  %alu_2721.i = add nuw nsw i64 %alu_2451.i, %alu_2632.i
+  %t2727.not.i = icmp eq i8 %a0, 0
+  br i1 %t2727.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2736.i
 
-ite_then_2420.i:                                  ; preds = %ite_else_2343.i
-  %cmp_eq_2425.not.i = icmp eq i64 %alu_2407.i, 0
-  br i1 %cmp_eq_2425.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2432.i
+ite_then_2736.i:                                  ; preds = %ite_else_2649.i
+  %t2741.not.i = icmp eq i64 %alu_2721.i, 0
+  br i1 %t2741.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2750.i
 
-ite_then_2432.i:                                  ; preds = %ite_then_2420.i
-  %alu_2436.i = add nsw i64 %a3, -1
-  %alu_2439.i = add nsw i64 %alu_2436.i, %alu_2407.i
-  %div_raw_2448.i = udiv i64 %alu_2439.i, %a3
-  %arg_v5.sel_2450.i = tail call i64 @llvm.umin.i64(i64 %div_raw_2448.i, i64 %a5)
+ite_then_2750.i:                                  ; preds = %ite_then_2736.i
+  %alu_2754.i = add nsw i64 %a3, -1
+  %alu_2757.i = add nuw nsw i64 %alu_2754.i, %alu_2721.i
+  %t2767.i = udiv i64 %alu_2757.i, %a3
+  %arg_v5.t2767.i = tail call i64 @llvm.umin.i64(i64 %t2767.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_1259.i:                                  ; preds = %ite_else_24.i
-  br i1 %cmp_le_1266.i, label %ite_then_2480.i, label %ite_else_2481.i
+ite_else_1427.i:                                  ; preds = %ite_else_28.i
+  br i1 %t1434.i, label %ite_then_2804.i, label %ite_else_2805.i
 
-ite_then_2480.i:                                  ; preds = %ite_else_1259.i
-  %cmp_le_2491.not.not.i = icmp ugt i64 %alu_1247.i, %a1
-  br i1 %cmp_le_2491.not.not.i, label %ite_then_2498.i, label %ite_else_2499.i
+ite_then_2804.i:                                  ; preds = %ite_else_1427.i
+  %t2815.not.not.i = icmp ugt i64 %alu_1413.i, %a1
+  br i1 %t2815.not.not.i, label %ite_then_2824.i, label %ite_else_2825.i
 
-ite_then_2498.i:                                  ; preds = %ite_then_2480.i
-  %cmp_le_2505.i = icmp ugt i64 %a4, 200000000000
-  br i1 %cmp_le_2505.i, label %ite_then_2512.i, label %ite_else_2513.i
+ite_then_2824.i:                                  ; preds = %ite_then_2804.i
+  %t2831.i = icmp ugt i64 %a4, 200000000000
+  br i1 %t2831.i, label %ite_then_2840.i, label %ite_else_2841.i
 
-ite_then_2512.i:                                  ; preds = %ite_then_2498.i
-  %cmp_le_2520.not.i = icmp eq i64 %a3, 100000000000
-  %cmp_eq_2594.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_le_2520.not.i, label %ite_else_2528.i, label %ite_then_2527.i
+ite_then_2840.i:                                  ; preds = %ite_then_2824.i
+  %t2848.not.i = icmp eq i64 %a3, 100000000000
+  %t2932.not.i = icmp eq i8 %a0, 0
+  br i1 %t2848.not.i, label %ite_else_2858.i, label %ite_then_2857.i
 
-ite_then_2527.i:                                  ; preds = %ite_then_2512.i
-  br i1 %cmp_eq_2594.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2554.i
+ite_then_2857.i:                                  ; preds = %ite_then_2840.i
+  br i1 %t2932.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2888.i
 
-ite_then_2554.i:                                  ; preds = %ite_then_2527.i
-  %alu_2558.i = add nsw i64 %a3, -1
-  %alu_2561.i = add nuw nsw i64 %alu_2558.i, %alu_1247.i
-  %div_raw_2570.i = udiv i64 %alu_2561.i, %a3
-  %arg_v5.sel_2572.i = tail call i64 @llvm.umin.i64(i64 %div_raw_2570.i, i64 %a5)
+ite_then_2888.i:                                  ; preds = %ite_then_2857.i
+  %alu_2892.i = add nsw i64 %a3, -1
+  %alu_2895.i = add nuw nsw i64 %alu_2892.i, %alu_1413.i
+  %t2905.i = udiv i64 %alu_2895.i, %a3
+  %arg_v5.t2905.i = tail call i64 @llvm.umin.i64(i64 %t2905.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_2528.i:                                  ; preds = %ite_then_2512.i
-  br i1 %cmp_eq_2594.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2601.i
+ite_else_2858.i:                                  ; preds = %ite_then_2840.i
+  br i1 %t2932.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2941.i
 
-ite_then_2601.i:                                  ; preds = %ite_else_2528.i
-  %arg_v5.alu_2613.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
+ite_then_2941.i:                                  ; preds = %ite_else_2858.i
+  %arg_v5.t2957.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_2513.i:                                  ; preds = %ite_then_2498.i
-  %alu_2639.i = mul nuw nsw i64 %a4, 60000
-  %cmp_le_2644.not.not.i = icmp ugt i64 %alu_2639.i, %alu_1247.i
-  %cmp_eq_2659.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_le_2644.not.not.i, label %ite_then_2651.i, label %ite_else_2652.i
+ite_else_2841.i:                                  ; preds = %ite_then_2824.i
+  %alu_2983.i = mul nuw nsw i64 %a4, 60000
+  %t2988.not.not.i = icmp ugt i64 %alu_2983.i, %alu_1413.i
+  %t3005.not.i = icmp eq i8 %a0, 0
+  br i1 %t2988.not.not.i, label %ite_then_2997.i, label %ite_else_2998.i
 
-ite_then_2651.i:                                  ; preds = %ite_else_2513.i
-  br i1 %cmp_eq_2659.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2678.i
+ite_then_2997.i:                                  ; preds = %ite_else_2841.i
+  br i1 %t3005.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3028.i
 
-ite_then_2678.i:                                  ; preds = %ite_then_2651.i
-  %alu_2682.i = add nsw i64 %a3, -1
-  %alu_2685.i = add nuw nsw i64 %alu_2682.i, %alu_1247.i
-  %div_raw_2694.i = udiv i64 %alu_2685.i, %a3
-  %arg_v5.sel_2696.i = tail call i64 @llvm.umin.i64(i64 %div_raw_2694.i, i64 %a5)
+ite_then_3028.i:                                  ; preds = %ite_then_2997.i
+  %alu_3032.i = add nsw i64 %a3, -1
+  %alu_3035.i = add nuw nsw i64 %alu_3032.i, %alu_1413.i
+  %t3045.i = udiv i64 %alu_3035.i, %a3
+  %arg_v5.t3045.i = tail call i64 @llvm.umin.i64(i64 %t3045.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_2652.i:                                  ; preds = %ite_else_2513.i
-  br i1 %cmp_eq_2659.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2727.i
+ite_else_2998.i:                                  ; preds = %ite_else_2841.i
+  br i1 %t3005.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3083.i
 
-ite_then_2727.i:                                  ; preds = %ite_else_2652.i
-  %cmp_eq_2732.not.i = icmp eq i64 %a4, 0
-  br i1 %cmp_eq_2732.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2739.i
+ite_then_3083.i:                                  ; preds = %ite_else_2998.i
+  %t3088.not.i = icmp eq i64 %a4, 0
+  br i1 %t3088.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3097.i
 
-ite_then_2739.i:                                  ; preds = %ite_then_2727.i
-  %alu_2743.i = add nsw i64 %a3, -1
-  %alu_2746.i = add nuw nsw i64 %alu_2743.i, %alu_2639.i
-  %div_raw_2755.i = udiv i64 %alu_2746.i, %a3
-  %arg_v5.sel_2757.i = tail call i64 @llvm.umin.i64(i64 %div_raw_2755.i, i64 %a5)
+ite_then_3097.i:                                  ; preds = %ite_then_3083.i
+  %alu_3101.i = add nsw i64 %a3, -1
+  %alu_3104.i = add nuw nsw i64 %alu_3101.i, %alu_2983.i
+  %t3114.i = udiv i64 %alu_3104.i, %a3
+  %arg_v5.t3114.i = tail call i64 @llvm.umin.i64(i64 %t3114.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_2499.i:                                  ; preds = %ite_then_2480.i
-  %alu_2777.i = sub nsw i64 %a1, %alu_1247.i
-  %cmp_le_2783.i = icmp ugt i64 %a4, 200000000000
-  br i1 %cmp_le_2783.i, label %ite_then_2790.i, label %ite_else_2791.i
+ite_else_2825.i:                                  ; preds = %ite_then_2804.i
+  %alu_3139.i = sub nuw nsw i64 %a1, %alu_1413.i
+  %t3145.i = icmp ugt i64 %a4, 200000000000
+  br i1 %t3145.i, label %ite_then_3154.i, label %ite_else_3155.i
 
-ite_then_2790.i:                                  ; preds = %ite_else_2499.i
-  %alu_2798.i = sub nsw i64 %alu_1247.i, %alu_2777.i
-  %cmp_le_2801.i = icmp ult i64 %alu_2798.i, 12000000000000000
-  br i1 %cmp_le_2801.i, label %ite_then_2808.i, label %ite_else_2809.i
+ite_then_3154.i:                                  ; preds = %ite_else_2825.i
+  %alu_3162.i = sub nsw i64 %alu_1413.i, %alu_3139.i
+  %t3165.i = icmp ult i64 %alu_3162.i, 12000000000000000
+  br i1 %t3165.i, label %ite_then_3174.i, label %ite_else_3175.i
 
-ite_then_2808.i:                                  ; preds = %ite_then_2790.i
-  %cmp_eq_2816.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_2816.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2835.i
+ite_then_3174.i:                                  ; preds = %ite_then_3154.i
+  %t3182.not.i = icmp eq i8 %a0, 0
+  br i1 %t3182.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3205.i
 
-ite_then_2835.i:                                  ; preds = %ite_then_2808.i
-  %alu_2839.i = add nsw i64 %a3, -1
-  %alu_2842.i = add nuw nsw i64 %alu_2839.i, %alu_1247.i
-  %div_raw_2851.i = udiv i64 %alu_2842.i, %a3
-  %arg_v5.sel_2853.i = tail call i64 @llvm.umin.i64(i64 %div_raw_2851.i, i64 %a5)
+ite_then_3205.i:                                  ; preds = %ite_then_3174.i
+  %alu_3209.i = add nsw i64 %a3, -1
+  %alu_3212.i = add nuw nsw i64 %alu_3209.i, %alu_1413.i
+  %t3222.i = udiv i64 %alu_3212.i, %a3
+  %arg_v5.t3222.i = tail call i64 @llvm.umin.i64(i64 %t3222.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_2809.i:                                  ; preds = %ite_then_2790.i
-  %alu_2872.i = add nsw i64 %alu_2777.i, 12000000000000000
-  %cmp_eq_2878.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_2878.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2897.i
+ite_else_3175.i:                                  ; preds = %ite_then_3154.i
+  %alu_3246.i = add nuw nsw i64 %alu_3139.i, 12000000000000000
+  %t3252.not.i = icmp eq i8 %a0, 0
+  br i1 %t3252.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3275.i
 
-ite_then_2897.i:                                  ; preds = %ite_else_2809.i
-  %alu_2901.i = add nsw i64 %a3, -1
-  %alu_2904.i = add nuw nsw i64 %alu_2901.i, %alu_2872.i
-  %div_raw_2913.i = udiv i64 %alu_2904.i, %a3
-  %arg_v5.sel_2915.i = tail call i64 @llvm.umin.i64(i64 %div_raw_2913.i, i64 %a5)
-  br label %probe_orb_pool_pacer_step.exit
-
-ite_else_2791.i:                                  ; preds = %ite_else_2499.i
-  %alu_2938.i = mul nuw nsw i64 %a4, 60000
-  %alu_2941.i = sub nsw i64 %alu_1247.i, %alu_2777.i
-  %cmp_le_2945.not.not.i = icmp ugt i64 %alu_2938.i, %alu_2941.i
-  br i1 %cmp_le_2945.not.not.i, label %ite_then_2952.i, label %ite_else_2953.i
-
-ite_then_2952.i:                                  ; preds = %ite_else_2791.i
-  %cmp_eq_2960.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_2960.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_2979.i
-
-ite_then_2979.i:                                  ; preds = %ite_then_2952.i
-  %alu_2983.i = add nsw i64 %a3, -1
-  %alu_2986.i = add nuw nsw i64 %alu_2983.i, %alu_1247.i
-  %div_raw_2995.i = udiv i64 %alu_2986.i, %a3
-  %arg_v5.sel_2997.i = tail call i64 @llvm.umin.i64(i64 %div_raw_2995.i, i64 %a5)
-  br label %probe_orb_pool_pacer_step.exit
-
-ite_else_2953.i:                                  ; preds = %ite_else_2791.i
-  %alu_3017.i = add nsw i64 %alu_2777.i, %alu_2938.i
-  %cmp_eq_3023.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_3023.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3030.i
-
-ite_then_3030.i:                                  ; preds = %ite_else_2953.i
-  %cmp_eq_3035.not.i = icmp eq i64 %alu_3017.i, 0
-  br i1 %cmp_eq_3035.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3042.i
-
-ite_then_3042.i:                                  ; preds = %ite_then_3030.i
-  %alu_3046.i = add nsw i64 %a3, -1
-  %alu_3049.i = add nsw i64 %alu_3046.i, %alu_3017.i
-  %div_raw_3058.i = udiv i64 %alu_3049.i, %a3
-  %arg_v5.sel_3060.i = tail call i64 @llvm.umin.i64(i64 %div_raw_3058.i, i64 %a5)
-  br label %probe_orb_pool_pacer_step.exit
-
-ite_else_2481.i:                                  ; preds = %ite_else_1259.i
-  %alu_3084.i = mul nuw nsw i64 %a3, %a2
-  %cmp_le_3088.not.not.i = icmp ugt i64 %alu_3084.i, %a1
-  br i1 %cmp_le_3088.not.not.i, label %ite_then_3095.i, label %ite_else_3096.i
-
-ite_then_3095.i:                                  ; preds = %ite_else_2481.i
-  %cmp_le_3102.i = icmp ugt i64 %a4, 200000000000
-  br i1 %cmp_le_3102.i, label %ite_then_3109.i, label %ite_else_3110.i
-
-ite_then_3109.i:                                  ; preds = %ite_then_3095.i
-  %cmp_le_3117.not.i = icmp eq i64 %a3, 100000000000
-  %cmp_eq_3191.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_le_3117.not.i, label %ite_else_3125.i, label %ite_then_3124.i
-
-ite_then_3124.i:                                  ; preds = %ite_then_3109.i
-  br i1 %cmp_eq_3191.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3151.i
-
-ite_then_3151.i:                                  ; preds = %ite_then_3124.i
-  %alu_3155.i = add nsw i64 %a3, -1
-  %alu_3158.i = add nuw nsw i64 %alu_3155.i, %alu_1247.i
-  %div_raw_3167.i = udiv i64 %alu_3158.i, %a3
-  %arg_v5.sel_3169.i = tail call i64 @llvm.umin.i64(i64 %div_raw_3167.i, i64 %a5)
-  br label %probe_orb_pool_pacer_step.exit
-
-ite_else_3125.i:                                  ; preds = %ite_then_3109.i
-  br i1 %cmp_eq_3191.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3198.i
-
-ite_then_3198.i:                                  ; preds = %ite_else_3125.i
-  %arg_v5.alu_3210.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
-  br label %probe_orb_pool_pacer_step.exit
-
-ite_else_3110.i:                                  ; preds = %ite_then_3095.i
-  %alu_3236.i = mul nuw nsw i64 %a4, 60000
-  %cmp_le_3241.not.not.i = icmp ugt i64 %alu_3236.i, %alu_1247.i
-  %cmp_eq_3256.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_le_3241.not.not.i, label %ite_then_3248.i, label %ite_else_3249.i
-
-ite_then_3248.i:                                  ; preds = %ite_else_3110.i
-  br i1 %cmp_eq_3256.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3275.i
-
-ite_then_3275.i:                                  ; preds = %ite_then_3248.i
+ite_then_3275.i:                                  ; preds = %ite_else_3175.i
   %alu_3279.i = add nsw i64 %a3, -1
-  %alu_3282.i = add nuw nsw i64 %alu_3279.i, %alu_1247.i
-  %div_raw_3291.i = udiv i64 %alu_3282.i, %a3
-  %arg_v5.sel_3293.i = tail call i64 @llvm.umin.i64(i64 %div_raw_3291.i, i64 %a5)
+  %alu_3282.i = add nuw nsw i64 %alu_3279.i, %alu_3246.i
+  %t3292.i = udiv i64 %alu_3282.i, %a3
+  %arg_v5.t3292.i = tail call i64 @llvm.umin.i64(i64 %t3292.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_3249.i:                                  ; preds = %ite_else_3110.i
-  br i1 %cmp_eq_3256.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3324.i
+ite_else_3155.i:                                  ; preds = %ite_else_2825.i
+  %alu_3320.i = mul nuw nsw i64 %a4, 60000
+  %alu_3323.i = sub nsw i64 %alu_1413.i, %alu_3139.i
+  %t3327.not.not.i = icmp ugt i64 %alu_3320.i, %alu_3323.i
+  br i1 %t3327.not.not.i, label %ite_then_3336.i, label %ite_else_3337.i
 
-ite_then_3324.i:                                  ; preds = %ite_else_3249.i
-  %cmp_eq_3329.not.i = icmp eq i64 %a4, 0
-  br i1 %cmp_eq_3329.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3336.i
+ite_then_3336.i:                                  ; preds = %ite_else_3155.i
+  %t3344.not.i = icmp eq i8 %a0, 0
+  br i1 %t3344.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3367.i
 
-ite_then_3336.i:                                  ; preds = %ite_then_3324.i
-  %alu_3340.i = add nsw i64 %a3, -1
-  %alu_3343.i = add nuw nsw i64 %alu_3340.i, %alu_3236.i
-  %div_raw_3352.i = udiv i64 %alu_3343.i, %a3
-  %arg_v5.sel_3354.i = tail call i64 @llvm.umin.i64(i64 %div_raw_3352.i, i64 %a5)
+ite_then_3367.i:                                  ; preds = %ite_then_3336.i
+  %alu_3371.i = add nsw i64 %a3, -1
+  %alu_3374.i = add nuw nsw i64 %alu_3371.i, %alu_1413.i
+  %t3384.i = udiv i64 %alu_3374.i, %a3
+  %arg_v5.t3384.i = tail call i64 @llvm.umin.i64(i64 %t3384.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_3096.i:                                  ; preds = %ite_else_2481.i
-  %alu_3374.i = sub nsw i64 %a1, %alu_3084.i
-  %cmp_le_3380.i = icmp ugt i64 %a4, 200000000000
-  br i1 %cmp_le_3380.i, label %ite_then_3387.i, label %ite_else_3388.i
+ite_else_3337.i:                                  ; preds = %ite_else_3155.i
+  %alu_3409.i = add nuw nsw i64 %alu_3139.i, %alu_3320.i
+  %t3415.not.i = icmp eq i8 %a0, 0
+  br i1 %t3415.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3424.i
 
-ite_then_3387.i:                                  ; preds = %ite_else_3096.i
-  %alu_3395.i = sub nsw i64 %alu_1247.i, %alu_3374.i
-  %cmp_le_3398.i = icmp ult i64 %alu_3395.i, 12000000000000000
-  br i1 %cmp_le_3398.i, label %ite_then_3405.i, label %ite_else_3406.i
+ite_then_3424.i:                                  ; preds = %ite_else_3337.i
+  %t3429.not.i = icmp eq i64 %alu_3409.i, 0
+  br i1 %t3429.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3438.i
 
-ite_then_3405.i:                                  ; preds = %ite_then_3387.i
-  %cmp_eq_3413.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_3413.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3432.i
-
-ite_then_3432.i:                                  ; preds = %ite_then_3405.i
-  %alu_3436.i = add nsw i64 %a3, -1
-  %alu_3439.i = add nuw nsw i64 %alu_3436.i, %alu_1247.i
-  %div_raw_3448.i = udiv i64 %alu_3439.i, %a3
-  %arg_v5.sel_3450.i = tail call i64 @llvm.umin.i64(i64 %div_raw_3448.i, i64 %a5)
+ite_then_3438.i:                                  ; preds = %ite_then_3424.i
+  %alu_3442.i = add nsw i64 %a3, -1
+  %alu_3445.i = add nuw nsw i64 %alu_3442.i, %alu_3409.i
+  %t3455.i = udiv i64 %alu_3445.i, %a3
+  %arg_v5.t3455.i = tail call i64 @llvm.umin.i64(i64 %t3455.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_3406.i:                                  ; preds = %ite_then_3387.i
-  %alu_3469.i = add nsw i64 %alu_3374.i, 12000000000000000
-  %cmp_eq_3475.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_3475.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3482.i
+ite_else_2805.i:                                  ; preds = %ite_else_1427.i
+  %alu_3484.i = mul nuw nsw i64 %a3, %a2
+  %t3488.not.not.i = icmp ugt i64 %alu_3484.i, %a1
+  br i1 %t3488.not.not.i, label %ite_then_3497.i, label %ite_else_3498.i
 
-ite_then_3482.i:                                  ; preds = %ite_else_3406.i
-  %cmp_eq_3487.not.i = icmp eq i64 %alu_3469.i, 0
-  br i1 %cmp_eq_3487.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3494.i
+ite_then_3497.i:                                  ; preds = %ite_else_2805.i
+  %t3504.i = icmp ugt i64 %a4, 200000000000
+  br i1 %t3504.i, label %ite_then_3513.i, label %ite_else_3514.i
 
-ite_then_3494.i:                                  ; preds = %ite_then_3482.i
-  %alu_3498.i = add nsw i64 %a3, -1
-  %alu_3501.i = add nuw nsw i64 %alu_3498.i, %alu_3469.i
-  %div_raw_3510.i = udiv i64 %alu_3501.i, %a3
-  %arg_v5.sel_3512.i = tail call i64 @llvm.umin.i64(i64 %div_raw_3510.i, i64 %a5)
+ite_then_3513.i:                                  ; preds = %ite_then_3497.i
+  %t3521.not.i = icmp eq i64 %a3, 100000000000
+  %t3605.not.i = icmp eq i8 %a0, 0
+  br i1 %t3521.not.i, label %ite_else_3531.i, label %ite_then_3530.i
+
+ite_then_3530.i:                                  ; preds = %ite_then_3513.i
+  br i1 %t3605.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3561.i
+
+ite_then_3561.i:                                  ; preds = %ite_then_3530.i
+  %alu_3565.i = add nsw i64 %a3, -1
+  %alu_3568.i = add nuw nsw i64 %alu_3565.i, %alu_1413.i
+  %t3578.i = udiv i64 %alu_3568.i, %a3
+  %arg_v5.t3578.i = tail call i64 @llvm.umin.i64(i64 %t3578.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_3388.i:                                  ; preds = %ite_else_3096.i
-  %alu_3535.i = mul nuw nsw i64 %a4, 60000
-  %alu_3538.i = sub nsw i64 %alu_1247.i, %alu_3374.i
-  %cmp_le_3542.not.not.i = icmp ugt i64 %alu_3535.i, %alu_3538.i
-  br i1 %cmp_le_3542.not.not.i, label %ite_then_3549.i, label %ite_else_3550.i
+ite_else_3531.i:                                  ; preds = %ite_then_3513.i
+  br i1 %t3605.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3614.i
 
-ite_then_3549.i:                                  ; preds = %ite_else_3388.i
-  %cmp_eq_3557.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_3557.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3576.i
-
-ite_then_3576.i:                                  ; preds = %ite_then_3549.i
-  %alu_3580.i = add nsw i64 %a3, -1
-  %alu_3583.i = add nuw nsw i64 %alu_3580.i, %alu_1247.i
-  %div_raw_3592.i = udiv i64 %alu_3583.i, %a3
-  %arg_v5.sel_3594.i = tail call i64 @llvm.umin.i64(i64 %div_raw_3592.i, i64 %a5)
+ite_then_3614.i:                                  ; preds = %ite_else_3531.i
+  %arg_v5.t3630.i = tail call i64 @llvm.umin.i64(i64 %a5, i64 120000)
   br label %probe_orb_pool_pacer_step.exit
 
-ite_else_3550.i:                                  ; preds = %ite_else_3388.i
-  %alu_3614.i = add nsw i64 %alu_3374.i, %alu_3535.i
-  %cmp_eq_3620.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_3620.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3627.i
+ite_else_3514.i:                                  ; preds = %ite_then_3497.i
+  %alu_3656.i = mul nuw nsw i64 %a4, 60000
+  %t3661.not.not.i = icmp ugt i64 %alu_3656.i, %alu_1413.i
+  %t3678.not.i = icmp eq i8 %a0, 0
+  br i1 %t3661.not.not.i, label %ite_then_3670.i, label %ite_else_3671.i
 
-ite_then_3627.i:                                  ; preds = %ite_else_3550.i
-  %cmp_eq_3632.not.i = icmp eq i64 %alu_3614.i, 0
-  br i1 %cmp_eq_3632.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3639.i
+ite_then_3670.i:                                  ; preds = %ite_else_3514.i
+  br i1 %t3678.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3701.i
 
-ite_then_3639.i:                                  ; preds = %ite_then_3627.i
-  %alu_3643.i = add nsw i64 %a3, -1
-  %alu_3646.i = add nsw i64 %alu_3643.i, %alu_3614.i
-  %div_raw_3655.i = udiv i64 %alu_3646.i, %a3
-  %arg_v5.sel_3657.i = tail call i64 @llvm.umin.i64(i64 %div_raw_3655.i, i64 %a5)
+ite_then_3701.i:                                  ; preds = %ite_then_3670.i
+  %alu_3705.i = add nsw i64 %a3, -1
+  %alu_3708.i = add nuw nsw i64 %alu_3705.i, %alu_1413.i
+  %t3718.i = udiv i64 %alu_3708.i, %a3
+  %arg_v5.t3718.i = tail call i64 @llvm.umin.i64(i64 %t3718.i, i64 %a5)
   br label %probe_orb_pool_pacer_step.exit
 
-probe_orb_pool_pacer_step.exit:                   ; preds = %entry, %ite_then_59.i, %ite_then_72.i, %ite_else_60.i, %ite_then_145.i, %ite_then_157.i, %ite_then_354.i, %ite_then_367.i, %ite_else_355.i, %ite_then_410.i, %ite_then_450.i, %ite_then_463.i, %ite_else_451.i, %ite_then_495.i, %ite_then_507.i, %ite_then_566.i, %ite_then_579.i, %ite_else_567.i, %ite_then_652.i, %ite_then_664.i, %ite_else_716.i, %ite_then_771.i, %ite_else_812.i, %ite_then_856.i, %ite_then_868.i, %ite_then_918.i, %ite_then_931.i, %ite_else_919.i, %ite_then_1004.i, %ite_then_1016.i, %ite_then_1068.i, %ite_then_1081.i, %ite_else_1069.i, %ite_then_1112.i, %ite_then_1124.i, %ite_then_1164.i, %ite_then_1177.i, %ite_else_1165.i, %ite_then_1209.i, %ite_then_1221.i, %ite_then_1601.i, %ite_then_1628.i, %ite_else_1602.i, %ite_then_1690.i, %ite_then_1745.i, %ite_then_1772.i, %ite_else_1746.i, %ite_then_1823.i, %ite_then_1835.i, %ite_then_1917.i, %ite_then_1944.i, %ite_else_1918.i, %ite_then_1991.i, %ite_then_2041.i, %ite_then_2068.i, %ite_else_2042.i, %ite_then_2117.i, %ite_then_2129.i, %ite_then_2198.i, %ite_then_2225.i, %ite_else_2199.i, %ite_then_2287.i, %ite_then_2342.i, %ite_then_2369.i, %ite_else_2343.i, %ite_then_2420.i, %ite_then_2432.i, %ite_then_2527.i, %ite_then_2554.i, %ite_else_2528.i, %ite_then_2601.i, %ite_then_2651.i, %ite_then_2678.i, %ite_else_2652.i, %ite_then_2727.i, %ite_then_2739.i, %ite_then_2808.i, %ite_then_2835.i, %ite_else_2809.i, %ite_then_2897.i, %ite_then_2952.i, %ite_then_2979.i, %ite_else_2953.i, %ite_then_3030.i, %ite_then_3042.i, %ite_then_3124.i, %ite_then_3151.i, %ite_else_3125.i, %ite_then_3198.i, %ite_then_3248.i, %ite_then_3275.i, %ite_else_3249.i, %ite_then_3324.i, %ite_then_3336.i, %ite_then_3405.i, %ite_then_3432.i, %ite_else_3406.i, %ite_then_3482.i, %ite_then_3494.i, %ite_then_3549.i, %ite_then_3576.i, %ite_else_3550.i, %ite_then_3627.i, %ite_then_3639.i
-  %common.ret.op.i = phi i64 [ %arg_v5..i, %ite_then_72.i ], [ 12000000000000000, %ite_then_59.i ], [ %arg_v5.alu_163.i, %ite_then_157.i ], [ 0, %ite_then_145.i ], [ %alu_92.i, %ite_else_60.i ], [ %arg_v5.614.i, %ite_then_367.i ], [ 12000000000000000, %ite_then_354.i ], [ %arg_v5.615.i, %ite_then_410.i ], [ %arg_v5.616.i, %ite_then_463.i ], [ 12000000000000000, %ite_then_450.i ], [ %arg_v5.alu_513.i, %ite_then_507.i ], [ 0, %ite_then_495.i ], [ %alu_483.i, %ite_else_451.i ], [ %arg_v5.617.i, %ite_then_579.i ], [ 12000000000000000, %ite_then_566.i ], [ %arg_v5.alu_670.i, %ite_then_664.i ], [ 0, %ite_then_652.i ], [ %alu_599.i, %ite_else_567.i ], [ %arg_v5.618.i, %ite_then_771.i ], [ 12000000000000000, %ite_else_716.i ], [ %arg_v5.alu_874.i, %ite_then_868.i ], [ 0, %ite_then_856.i ], [ %alu_798.i, %ite_else_812.i ], [ %arg_v5.619.i, %ite_then_931.i ], [ 12000000000000000, %ite_then_918.i ], [ %arg_v5.alu_1022.i, %ite_then_1016.i ], [ 0, %ite_then_1004.i ], [ %alu_951.i, %ite_else_919.i ], [ %arg_v5.620.i, %ite_then_1081.i ], [ 12000000000000000, %ite_then_1068.i ], [ %arg_v5.alu_1130.i, %ite_then_1124.i ], [ 0, %ite_then_1112.i ], [ %alu_1100.i, %ite_else_1069.i ], [ %arg_v5.621.i, %ite_then_1177.i ], [ 12000000000000000, %ite_then_1164.i ], [ %arg_v5.alu_1227.i, %ite_then_1221.i ], [ 0, %ite_then_1209.i ], [ %alu_1197.i, %ite_else_1165.i ], [ %arg_v5.sel_1646.i, %ite_then_1628.i ], [ %alu_1247.i, %ite_then_1601.i ], [ %arg_v5.alu_1703.i, %ite_then_1690.i ], [ 12000000000000000, %ite_else_1602.i ], [ %arg_v5.sel_1790.i, %ite_then_1772.i ], [ %alu_1247.i, %ite_then_1745.i ], [ %arg_v5.sel_1853.i, %ite_then_1835.i ], [ 0, %ite_then_1823.i ], [ %alu_1731.i, %ite_else_1746.i ], [ %arg_v5.sel_1962.i, %ite_then_1944.i ], [ %alu_1247.i, %ite_then_1917.i ], [ %arg_v5.alu_2003.i, %ite_then_1991.i ], [ 12000000000000000, %ite_else_1918.i ], [ %arg_v5.sel_2086.i, %ite_then_2068.i ], [ %alu_1247.i, %ite_then_2041.i ], [ %arg_v5.sel_2147.i, %ite_then_2129.i ], [ 0, %ite_then_2117.i ], [ %alu_2029.i, %ite_else_2042.i ], [ %arg_v5.sel_2243.i, %ite_then_2225.i ], [ %alu_1247.i, %ite_then_2198.i ], [ %arg_v5.sel_2305.i, %ite_then_2287.i ], [ %alu_2262.i, %ite_else_2199.i ], [ %arg_v5.sel_2387.i, %ite_then_2369.i ], [ %alu_1247.i, %ite_then_2342.i ], [ %arg_v5.sel_2450.i, %ite_then_2432.i ], [ 0, %ite_then_2420.i ], [ %alu_2407.i, %ite_else_2343.i ], [ %arg_v5.sel_2572.i, %ite_then_2554.i ], [ %alu_1247.i, %ite_then_2527.i ], [ %arg_v5.alu_2613.i, %ite_then_2601.i ], [ 12000000000000000, %ite_else_2528.i ], [ %arg_v5.sel_2696.i, %ite_then_2678.i ], [ %alu_1247.i, %ite_then_2651.i ], [ %arg_v5.sel_2757.i, %ite_then_2739.i ], [ 0, %ite_then_2727.i ], [ %alu_2639.i, %ite_else_2652.i ], [ %arg_v5.sel_2853.i, %ite_then_2835.i ], [ %alu_1247.i, %ite_then_2808.i ], [ %arg_v5.sel_2915.i, %ite_then_2897.i ], [ %alu_2872.i, %ite_else_2809.i ], [ %arg_v5.sel_2997.i, %ite_then_2979.i ], [ %alu_1247.i, %ite_then_2952.i ], [ %arg_v5.sel_3060.i, %ite_then_3042.i ], [ 0, %ite_then_3030.i ], [ %alu_3017.i, %ite_else_2953.i ], [ %arg_v5.sel_3169.i, %ite_then_3151.i ], [ %alu_1247.i, %ite_then_3124.i ], [ %arg_v5.alu_3210.i, %ite_then_3198.i ], [ 12000000000000000, %ite_else_3125.i ], [ %arg_v5.sel_3293.i, %ite_then_3275.i ], [ %alu_1247.i, %ite_then_3248.i ], [ %arg_v5.sel_3354.i, %ite_then_3336.i ], [ 0, %ite_then_3324.i ], [ %alu_3236.i, %ite_else_3249.i ], [ %arg_v5.sel_3450.i, %ite_then_3432.i ], [ %alu_1247.i, %ite_then_3405.i ], [ %arg_v5.sel_3512.i, %ite_then_3494.i ], [ 0, %ite_then_3482.i ], [ %alu_3469.i, %ite_else_3406.i ], [ %arg_v5.sel_3594.i, %ite_then_3576.i ], [ %alu_1247.i, %ite_then_3549.i ], [ %arg_v5.sel_3657.i, %ite_then_3639.i ], [ 0, %ite_then_3627.i ], [ %alu_3614.i, %ite_else_3550.i ], [ 0, %entry ], [ 12000000000000000, %ite_else_355.i ]
+ite_else_3671.i:                                  ; preds = %ite_else_3514.i
+  br i1 %t3678.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3756.i
+
+ite_then_3756.i:                                  ; preds = %ite_else_3671.i
+  %t3761.not.i = icmp eq i64 %a4, 0
+  br i1 %t3761.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3770.i
+
+ite_then_3770.i:                                  ; preds = %ite_then_3756.i
+  %alu_3774.i = add nsw i64 %a3, -1
+  %alu_3777.i = add nuw nsw i64 %alu_3774.i, %alu_3656.i
+  %t3787.i = udiv i64 %alu_3777.i, %a3
+  %arg_v5.t3787.i = tail call i64 @llvm.umin.i64(i64 %t3787.i, i64 %a5)
+  br label %probe_orb_pool_pacer_step.exit
+
+ite_else_3498.i:                                  ; preds = %ite_else_2805.i
+  %alu_3812.i = sub nuw nsw i64 %a1, %alu_3484.i
+  %t3818.i = icmp ugt i64 %a4, 200000000000
+  br i1 %t3818.i, label %ite_then_3827.i, label %ite_else_3828.i
+
+ite_then_3827.i:                                  ; preds = %ite_else_3498.i
+  %alu_3835.i = sub nsw i64 %alu_1413.i, %alu_3812.i
+  %t3838.i = icmp ult i64 %alu_3835.i, 12000000000000000
+  br i1 %t3838.i, label %ite_then_3847.i, label %ite_else_3848.i
+
+ite_then_3847.i:                                  ; preds = %ite_then_3827.i
+  %t3855.not.i = icmp eq i8 %a0, 0
+  br i1 %t3855.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3878.i
+
+ite_then_3878.i:                                  ; preds = %ite_then_3847.i
+  %alu_3882.i = add nsw i64 %a3, -1
+  %alu_3885.i = add nuw nsw i64 %alu_3882.i, %alu_1413.i
+  %t3895.i = udiv i64 %alu_3885.i, %a3
+  %arg_v5.t3895.i = tail call i64 @llvm.umin.i64(i64 %t3895.i, i64 %a5)
+  br label %probe_orb_pool_pacer_step.exit
+
+ite_else_3848.i:                                  ; preds = %ite_then_3827.i
+  %alu_3919.i = add nuw nsw i64 %alu_3812.i, 12000000000000000
+  %t3925.not.i = icmp eq i8 %a0, 0
+  br i1 %t3925.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_3948.i
+
+ite_then_3948.i:                                  ; preds = %ite_else_3848.i
+  %alu_3952.i = add nsw i64 %a3, -1
+  %alu_3955.i = add nuw nsw i64 %alu_3952.i, %alu_3919.i
+  %t3965.i = udiv i64 %alu_3955.i, %a3
+  %arg_v5.t3965.i = tail call i64 @llvm.umin.i64(i64 %t3965.i, i64 %a5)
+  br label %probe_orb_pool_pacer_step.exit
+
+ite_else_3828.i:                                  ; preds = %ite_else_3498.i
+  %alu_3993.i = mul nuw nsw i64 %a4, 60000
+  %alu_3996.i = sub nsw i64 %alu_1413.i, %alu_3812.i
+  %t4000.not.not.i = icmp ugt i64 %alu_3993.i, %alu_3996.i
+  br i1 %t4000.not.not.i, label %ite_then_4009.i, label %ite_else_4010.i
+
+ite_then_4009.i:                                  ; preds = %ite_else_3828.i
+  %t4017.not.i = icmp eq i8 %a0, 0
+  br i1 %t4017.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_4040.i
+
+ite_then_4040.i:                                  ; preds = %ite_then_4009.i
+  %alu_4044.i = add nsw i64 %a3, -1
+  %alu_4047.i = add nuw nsw i64 %alu_4044.i, %alu_1413.i
+  %t4057.i = udiv i64 %alu_4047.i, %a3
+  %arg_v5.t4057.i = tail call i64 @llvm.umin.i64(i64 %t4057.i, i64 %a5)
+  br label %probe_orb_pool_pacer_step.exit
+
+ite_else_4010.i:                                  ; preds = %ite_else_3828.i
+  %alu_4082.i = add nuw nsw i64 %alu_3812.i, %alu_3993.i
+  %t4088.not.i = icmp eq i8 %a0, 0
+  br i1 %t4088.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_4097.i
+
+ite_then_4097.i:                                  ; preds = %ite_else_4010.i
+  %t4102.not.i = icmp eq i64 %alu_4082.i, 0
+  br i1 %t4102.not.i, label %probe_orb_pool_pacer_step.exit, label %ite_then_4111.i
+
+ite_then_4111.i:                                  ; preds = %ite_then_4097.i
+  %alu_4115.i = add nsw i64 %a3, -1
+  %alu_4118.i = add nuw nsw i64 %alu_4115.i, %alu_4082.i
+  %t4128.i = udiv i64 %alu_4118.i, %a3
+  %arg_v5.t4128.i = tail call i64 @llvm.umin.i64(i64 %t4128.i, i64 %a5)
+  br label %probe_orb_pool_pacer_step.exit
+
+probe_orb_pool_pacer_step.exit:                   ; preds = %entry, %ite_then_69.i, %ite_then_84.i, %ite_else_70.i, %ite_then_167.i, %ite_then_181.i, %ite_then_404.i, %ite_then_419.i, %ite_else_405.i, %ite_then_468.i, %ite_then_512.i, %ite_then_527.i, %ite_else_513.i, %ite_then_563.i, %ite_then_577.i, %ite_then_644.i, %ite_then_659.i, %ite_else_645.i, %ite_then_742.i, %ite_then_756.i, %ite_else_814.i, %ite_then_877.i, %ite_else_922.i, %ite_then_972.i, %ite_then_986.i, %ite_then_1042.i, %ite_then_1057.i, %ite_else_1043.i, %ite_then_1140.i, %ite_then_1154.i, %ite_then_1212.i, %ite_then_1227.i, %ite_else_1213.i, %ite_then_1276.i, %ite_then_1320.i, %ite_then_1335.i, %ite_else_1321.i, %ite_then_1371.i, %ite_then_1385.i, %ite_then_1813.i, %ite_then_1844.i, %ite_else_1814.i, %ite_then_1914.i, %ite_then_1975.i, %ite_then_2006.i, %ite_else_1976.i, %ite_then_2063.i, %ite_then_2077.i, %ite_then_2169.i, %ite_then_2200.i, %ite_else_2170.i, %ite_then_2253.i, %ite_then_2309.i, %ite_then_2340.i, %ite_else_2310.i, %ite_then_2395.i, %ite_then_2409.i, %ite_then_2486.i, %ite_then_2517.i, %ite_else_2487.i, %ite_then_2587.i, %ite_then_2648.i, %ite_then_2679.i, %ite_else_2649.i, %ite_then_2736.i, %ite_then_2750.i, %ite_then_2857.i, %ite_then_2888.i, %ite_else_2858.i, %ite_then_2941.i, %ite_then_2997.i, %ite_then_3028.i, %ite_else_2998.i, %ite_then_3083.i, %ite_then_3097.i, %ite_then_3174.i, %ite_then_3205.i, %ite_else_3175.i, %ite_then_3275.i, %ite_then_3336.i, %ite_then_3367.i, %ite_else_3337.i, %ite_then_3424.i, %ite_then_3438.i, %ite_then_3530.i, %ite_then_3561.i, %ite_else_3531.i, %ite_then_3614.i, %ite_then_3670.i, %ite_then_3701.i, %ite_else_3671.i, %ite_then_3756.i, %ite_then_3770.i, %ite_then_3847.i, %ite_then_3878.i, %ite_else_3848.i, %ite_then_3948.i, %ite_then_4009.i, %ite_then_4040.i, %ite_else_4010.i, %ite_then_4097.i, %ite_then_4111.i
+  %common.ret.op.i = phi i64 [ %arg_v5..i, %ite_then_84.i ], [ %alu_1413.i, %ite_then_2169.i ], [ %arg_v5.t3114.i, %ite_then_3097.i ], [ %arg_v5.t3895.i, %ite_then_3878.i ], [ 0, %ite_then_3756.i ], [ %arg_v5.t2426.i, %ite_then_2409.i ], [ %arg_v5.alu_187.i, %ite_then_181.i ], [ 12000000000000000, %ite_then_69.i ], [ %alu_2721.i, %ite_else_2649.i ], [ 0, %ite_then_167.i ], [ %alu_1413.i, %ite_then_3670.i ], [ %arg_v5.t3787.i, %ite_then_3770.i ], [ %arg_v5.t2534.i, %ite_then_2517.i ], [ %arg_v5.t2269.i, %ite_then_2253.i ], [ 12000000000000000, %ite_else_3531.i ], [ %arg_v5.t3718.i, %ite_then_3701.i ], [ %arg_v5.t2094.i, %ite_then_2077.i ], [ %alu_1413.i, %ite_then_3530.i ], [ %arg_v5.t3630.i, %ite_then_3614.i ], [ %alu_1413.i, %ite_then_1975.i ], [ %arg_v5.614.i, %ite_then_419.i ], [ %alu_106.i, %ite_else_70.i ], [ %arg_v5.t2905.i, %ite_then_2888.i ], [ %arg_v5.615.i, %ite_then_468.i ], [ 12000000000000000, %ite_then_404.i ], [ %arg_v5.t3045.i, %ite_then_3028.i ], [ %arg_v5.t1931.i, %ite_then_1914.i ], [ %arg_v5.616.i, %ite_then_527.i ], [ 0, %ite_then_2736.i ], [ %alu_1413.i, %ite_then_2309.i ], [ %arg_v5.alu_583.i, %ite_then_577.i ], [ 12000000000000000, %ite_then_512.i ], [ %alu_1413.i, %ite_then_2648.i ], [ 0, %ite_then_563.i ], [ %arg_v5.617.i, %ite_then_659.i ], [ %alu_549.i, %ite_else_513.i ], [ %arg_v5.t2767.i, %ite_then_2750.i ], [ %alu_3409.i, %ite_else_3337.i ], [ %arg_v5.t3578.i, %ite_then_3561.i ], [ 0, %ite_then_3424.i ], [ %arg_v5.alu_762.i, %ite_then_756.i ], [ 12000000000000000, %ite_then_644.i ], [ %arg_v5.t2357.i, %ite_then_2340.i ], [ 0, %ite_then_742.i ], [ 0, %ite_then_2395.i ], [ %alu_1413.i, %ite_then_3336.i ], [ %arg_v5.t3455.i, %ite_then_3438.i ], [ %arg_v5.618.i, %ite_then_877.i ], [ %alu_681.i, %ite_else_645.i ], [ 0, %ite_then_2063.i ], [ %alu_1413.i, %ite_then_2997.i ], [ 12000000000000000, %ite_else_2858.i ], [ %alu_3246.i, %ite_else_3175.i ], [ %arg_v5.t3384.i, %ite_then_3367.i ], [ %arg_v5.alu_992.i, %ite_then_986.i ], [ 12000000000000000, %ite_else_814.i ], [ %alu_2558.i, %ite_else_2487.i ], [ 0, %ite_then_972.i ], [ %arg_v5.619.i, %ite_then_1057.i ], [ %alu_906.i, %ite_else_922.i ], [ %arg_v5.t2696.i, %ite_then_2679.i ], [ 0, %entry ], [ %arg_v5.t2217.i, %ite_then_2200.i ], [ %alu_1413.i, %ite_then_3174.i ], [ %arg_v5.alu_1160.i, %ite_then_1154.i ], [ 12000000000000000, %ite_then_1042.i ], [ 12000000000000000, %ite_else_2170.i ], [ 0, %ite_then_1140.i ], [ %arg_v5.620.i, %ite_then_1227.i ], [ %alu_1079.i, %ite_else_1043.i ], [ %alu_2983.i, %ite_else_2998.i ], [ %arg_v5.alu_1282.i, %ite_then_1276.i ], [ 12000000000000000, %ite_then_1212.i ], [ %arg_v5.t3292.i, %ite_then_3275.i ], [ 12000000000000000, %ite_else_405.i ], [ %arg_v5.621.i, %ite_then_1335.i ], [ %alu_1413.i, %ite_then_2486.i ], [ %arg_v5.t2604.i, %ite_then_2587.i ], [ %arg_v5.alu_1391.i, %ite_then_1385.i ], [ 12000000000000000, %ite_then_1320.i ], [ %arg_v5.t3222.i, %ite_then_3205.i ], [ 0, %ite_then_1371.i ], [ %alu_4082.i, %ite_else_4010.i ], [ 0, %ite_then_4097.i ], [ %alu_3656.i, %ite_else_3671.i ], [ %alu_1413.i, %ite_then_4009.i ], [ %arg_v5.t4128.i, %ite_then_4111.i ], [ %alu_2295.i, %ite_else_2310.i ], [ %arg_v5.t2957.i, %ite_then_2941.i ], [ %alu_3919.i, %ite_else_3848.i ], [ %arg_v5.t4057.i, %ite_then_4040.i ], [ %alu_1413.i, %ite_then_1813.i ], [ %arg_v5.t2023.i, %ite_then_2006.i ], [ %alu_1413.i, %ite_then_3847.i ], [ %arg_v5.t3965.i, %ite_then_3948.i ], [ 12000000000000000, %ite_else_1814.i ], [ %alu_1413.i, %ite_then_2857.i ], [ %arg_v5.t1861.i, %ite_then_1844.i ], [ %alu_1357.i, %ite_else_1321.i ], [ %alu_1959.i, %ite_else_1976.i ], [ 0, %ite_then_3083.i ], [ 12000000000000000, %ite_else_1213.i ]
   ret i64 %common.ret.op.i
 }
 
@@ -7448,23 +7164,23 @@ define dso_local i32 @orb_confinement_scan_step(i8 zeroext %a0, i8 zeroext %a1, 
 entry:
   %ext6 = zext i32 %a6 to i64
   %ext7 = zext i32 %a7 to i64
-  %cmp_eq_5.not.i = icmp eq i32 %a7, 0
-  %cmp_eq_38.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_49.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_60.not.i = icmp eq i8 %a2, 0
-  %cmp_eq_71.not.i = icmp eq i8 %a5, 0
-  %cmp_eq_82.not.i = icmp eq i8 %a3, 0
-  %cmp_eq_93.not.i = icmp eq i8 %a4, 0
-  %0 = select i1 %cmp_eq_93.not.i, i32 256, i32 7
-  %1 = select i1 %cmp_eq_82.not.i, i32 %0, i32 6
-  %2 = select i1 %cmp_eq_71.not.i, i32 %1, i32 5
-  %3 = select i1 %cmp_eq_60.not.i, i32 %2, i32 4
-  %4 = select i1 %cmp_eq_49.not.i, i32 %3, i32 3
-  %5 = add nsw i64 %ext6, -1
-  %.not.i = icmp ult i64 %5, %ext7
-  %6 = select i1 %cmp_eq_38.not.i, i32 %4, i32 2
-  %7 = select i1 %.not.i, i32 %6, i32 1
-  %res = select i1 %cmp_eq_5.not.i, i32 1, i32 %7
+  %t5.not.i = icmp eq i32 %a7, 0
+  %t44.not.i = icmp eq i8 %a0, 0
+  %t57.not.i = icmp eq i8 %a1, 0
+  %t70.not.i = icmp eq i8 %a2, 0
+  %t83.not.i = icmp eq i8 %a5, 0
+  %t96.not.i = icmp eq i8 %a3, 0
+  %t109.not.i = icmp eq i8 %a4, 0
+  %0 = add nsw i64 %ext6, -1
+  %.not.i = icmp uge i64 %0, %ext7
+  %1 = select i1 %t5.not.i, i1 true, i1 %.not.i
+  %2 = select i1 %t109.not.i, i32 256, i32 7
+  %3 = select i1 %t96.not.i, i32 %2, i32 6
+  %4 = select i1 %t83.not.i, i32 %3, i32 5
+  %5 = select i1 %t70.not.i, i32 %4, i32 4
+  %6 = select i1 %t57.not.i, i32 %5, i32 3
+  %7 = select i1 %t44.not.i, i32 %6, i32 2
+  %res = select i1 %1, i32 1, i32 %7
   ret i32 %res
 }
 
@@ -7474,21 +7190,21 @@ entry:
   %alu_2.i = or i64 %a1, %a0
   %alu_5.i = or i64 %alu_2.i, %a2
   %alu_8.i = or i64 %alu_5.i, %a3
-  %cmp_eq_11.not.i = icmp eq i64 %alu_8.i, 0
-  %0 = icmp eq i64 %a0, %a4
-  %1 = icmp eq i64 %a1, %a5
-  %2 = and i1 %0, %1
-  %3 = icmp eq i64 %a2, %a6
-  %4 = and i1 %2, %3
-  %5 = icmp eq i64 %a3, %a7
-  %cmp_eq_42.i = and i1 %4, %5
-  %cmp_eq_51.not.i = icmp eq i8 %a8, 1
-  %6 = and i1 %cmp_eq_42.i, %cmp_eq_51.not.i
-  %cmp_eq_69.not.i = icmp eq i8 %a9, 1
-  %7 = select i1 %6, i32 1, i32 256
-  %8 = select i1 %cmp_eq_69.not.i, i32 2, i32 %7
-  %9 = select i1 %cmp_eq_42.i, i32 %8, i32 256
-  %res = select i1 %cmp_eq_11.not.i, i32 3, i32 %9
+  %t11.not.i = icmp eq i64 %alu_8.i, 0
+  %0 = icmp ne i64 %a0, %a4
+  %1 = icmp ne i64 %a1, %a5
+  %.not12.i = or i1 %0, %1
+  %2 = icmp ne i64 %a2, %a6
+  %.not10.i = or i1 %.not12.i, %2
+  %3 = icmp ne i64 %a3, %a7
+  %t44.not.i = or i1 %.not10.i, %3
+  %t55.not.i = icmp ne i8 %a8, 1
+  %4 = or i1 %t44.not.i, %t55.not.i
+  %t75.not.i = icmp eq i8 %a9, 1
+  %5 = select i1 %4, i32 256, i32 1
+  %6 = select i1 %t75.not.i, i32 2, i32 %5
+  %7 = select i1 %t44.not.i, i32 256, i32 %6
+  %res = select i1 %t11.not.i, i32 3, i32 %7
   ret i32 %res
 }
 
@@ -7499,18 +7215,18 @@ entry:
   %ext1 = zext i32 %a1 to i64
   %ext2 = zext i32 %a2 to i64
   %alu_14.i = add nuw nsw i64 %ext2, %ext1
-  %cmp_lt_18.not.i = icmp ugt i64 %alu_14.i, %ext0
-  %cmp_eq_29.not.i = icmp eq i8 %a5, 1
-  %cmp_eq_40.not.i = icmp eq i8 %a4, 0
-  %cmp_lt_49.not.not.i = icmp eq i32 %a2, 0
-  %cmp_eq_60.not.i = icmp eq i8 %a3, 0
-  %cmp_lt_71.not.i = icmp ult i32 %a1, %a0
-  %0 = select i1 %cmp_lt_71.not.i, i32 1, i32 257
-  %1 = select i1 %cmp_eq_60.not.i, i32 %0, i32 1
-  %2 = select i1 %cmp_lt_49.not.not.i, i32 %1, i32 2
-  %3 = select i1 %cmp_eq_40.not.i, i32 %2, i32 3
-  %4 = select i1 %cmp_eq_29.not.i, i32 %3, i32 4
-  %res = select i1 %cmp_lt_18.not.i, i32 0, i32 %4
+  %t18.not.i = icmp ugt i64 %alu_14.i, %ext0
+  %t31.not.i = icmp eq i8 %a5, 1
+  %t44.not.i = icmp eq i8 %a4, 0
+  %t55.not.not.i = icmp eq i32 %a2, 0
+  %t68.not.i = icmp eq i8 %a3, 0
+  %t81.not.i = icmp uge i32 %a1, %a0
+  %0 = select i1 %t68.not.i, i1 %t81.not.i, i1 false
+  %1 = select i1 %0, i32 257, i32 1
+  %2 = select i1 %t55.not.not.i, i32 %1, i32 2
+  %3 = select i1 %t44.not.i, i32 %2, i32 3
+  %4 = select i1 %t31.not.i, i32 %3, i32 4
+  %res = select i1 %t18.not.i, i32 0, i32 %4
   ret i32 %res
 }
 
@@ -7519,52 +7235,48 @@ define dso_local i64 @orb_fts5_lexer_step(i32 %a0, i32 %a1, i32 %a2, i32 %a3, i3
 entry:
   %ext3 = zext i32 %a3 to i64
   %ext4 = zext i32 %a4 to i64
-  %cmp_eq_7.not.i = icmp eq i32 %a3, 0
-  %cmp_le_18.not.not.i = icmp ugt i32 %a3, %a4
-  %cmp_lt_29.i = icmp ult i32 %a0, 3
-  %cmp_lt_40.i = icmp ult i32 %a1, 4
-  %cmp_eq_49.not.i = icmp eq i32 %a0, 0
-  %cmp_eq_60.not.i = icmp eq i32 %a0, 1
-  %cmp_eq_69.not.i = icmp eq i32 %a1, 2
-  %cmp_eq_78.not.i = icmp eq i32 %a1, 1
-  %cmp_lt_87.not.not.i = icmp eq i32 %a2, 0
-  %alu_96.i = shl nuw i64 %ext4, 32
-  %alu_98.i = or disjoint i64 %alu_96.i, 131328
-  %cmp_eq_102.not.i = icmp eq i32 %a1, 0
-  %alu_109.i = or disjoint i64 %alu_96.i, 131329
-  %sel_114.i = select i1 %cmp_eq_102.not.i, i64 %alu_109.i, i64 %alu_98.i
-  %sel_119.i = select i1 %cmp_lt_87.not.not.i, i64 %alu_98.i, i64 %sel_114.i
-  %sel_124.i = select i1 %cmp_eq_78.not.i, i64 %alu_109.i, i64 %sel_119.i
-  %alu_126.i = or disjoint i64 %alu_96.i, 256
-  %alu_136.i = add nuw nsw i64 %ext4, 1
-  %alu_137.i = and i64 %alu_136.i, 4294967295
-  %alu_141.i = shl nuw i64 %alu_137.i, 32
-  %sel_150.i = or disjoint i64 %alu_141.i, 261
-  %sel_155.i = select i1 %cmp_lt_87.not.not.i, i64 %alu_126.i, i64 %sel_150.i
-  %sel_160.i = select i1 %cmp_eq_69.not.i, i64 %sel_155.i, i64 %sel_124.i
-  %cmp_eq_164.not.i = icmp eq i32 %a1, 3
-  %alu_171.i = or disjoint i64 %alu_141.i, 258
-  %alu_178.i = or disjoint i64 %alu_141.i, 131334
-  %sel_184.i = select i1 %cmp_eq_78.not.i, i64 %alu_178.i, i64 %alu_171.i
-  %cmp_lt_190.not.i = icmp ult i64 %alu_137.i, %ext3
-  %sel_200.i = select i1 %cmp_lt_190.not.i, i64 %alu_178.i, i64 %alu_171.i
-  %sel_205.i = select i1 %cmp_eq_69.not.i, i64 %sel_200.i, i64 %sel_184.i
-  %cmp_le_209.i = icmp ult i32 %a2, 2
-  %alu_216.i = or disjoint i64 %alu_141.i, 259
-  %sel_221.i = select i1 %cmp_le_209.i, i64 %sel_205.i, i64 %alu_216.i
-  %sel_226.i = select i1 %cmp_eq_164.not.i, i64 %sel_221.i, i64 %sel_205.i
-  %alu_228.i = or disjoint i64 %alu_96.i, 65793
-  %sel_233.i = select i1 %cmp_eq_78.not.i, i64 %alu_228.i, i64 %sel_226.i
-  %sel_238.i = select i1 %cmp_eq_60.not.i, i64 %sel_233.i, i64 %sel_160.i
-  %alu_242.i = or disjoint i64 %alu_96.i, 131332
-  %sel_247.i = select i1 %cmp_eq_69.not.i, i64 %alu_242.i, i64 %alu_126.i
-  %sel_252.i = select i1 %cmp_eq_78.not.i, i64 %alu_228.i, i64 %sel_247.i
-  %sel_257.i = select i1 %cmp_eq_49.not.i, i64 %sel_252.i, i64 %sel_238.i
-  %0 = and i1 %cmp_lt_29.i, %cmp_lt_40.i
-  %1 = and i1 %0, %cmp_le_18.not.not.i
-  %sel_272.i = select i1 %1, i64 %sel_257.i, i64 %alu_96.i
-  %sel_277.i = select i1 %cmp_eq_7.not.i, i64 %alu_96.i, i64 %sel_272.i
-  ret i64 %sel_277.i
+  %t7.not.i = icmp eq i32 %a3, 0
+  %t20.not.not.i = icmp ule i32 %a3, %a4
+  %t33.i = icmp ugt i32 %a0, 2
+  %t46.i = icmp ugt i32 %a1, 3
+  %t57.not.i = icmp eq i32 %a0, 0
+  %t70.not.i = icmp eq i32 %a0, 1
+  %t81.not.i = icmp eq i32 %a1, 2
+  %t92.not.i = icmp eq i32 %a1, 1
+  %t103.not.not.i = icmp ne i32 %a2, 0
+  %alu_114.i = shl nuw i64 %ext4, 32
+  %t120.not.i = icmp eq i32 %a1, 0
+  %.not.i = and i1 %t120.not.i, %t103.not.not.i
+  %0 = or i1 %t92.not.i, %.not.i
+  %sel_144.v.i = select i1 %0, i64 131329, i64 131328
+  %sel_144.i = or disjoint i64 %sel_144.v.i, %alu_114.i
+  %alu_146.i = or disjoint i64 %alu_114.i, 256
+  %alu_156.i = add nuw nsw i64 %ext4, 1
+  %alu_157.i = and i64 %alu_156.i, 4294967295
+  %alu_161.i = shl nuw i64 %alu_157.i, 32
+  %sel_170.i = or disjoint i64 %alu_161.i, 261
+  %sel_175.i = select i1 %t103.not.not.i, i64 %sel_170.i, i64 %alu_146.i
+  %sel_180.i = select i1 %t81.not.i, i64 %sel_175.i, i64 %sel_144.i
+  %t184.not.i = icmp eq i32 %a1, 3
+  %t202.not.i = icmp ult i64 %alu_157.i, %ext3
+  %1 = select i1 %t81.not.i, i1 %t202.not.i, i1 false
+  %sel_224.v.i = select i1 %1, i64 131334, i64 258
+  %t228.i = icmp ugt i32 %a2, 1
+  %2 = select i1 %t184.not.i, i1 %t228.i, i1 false
+  %sel_247.v.i = select i1 %2, i64 259, i64 %sel_224.v.i
+  %sel_247.i = or disjoint i64 %sel_247.v.i, %alu_161.i
+  %alu_249.i = or disjoint i64 %alu_114.i, 65793
+  %sel_254.i = select i1 %t92.not.i, i64 %alu_249.i, i64 %sel_247.i
+  %sel_259.i = select i1 %t70.not.i, i64 %sel_254.i, i64 %sel_180.i
+  %alu_263.i = or disjoint i64 %alu_114.i, 131332
+  %sel_268.i = select i1 %t81.not.i, i64 %alu_263.i, i64 %alu_146.i
+  %sel_273.i = select i1 %t92.not.i, i64 %alu_249.i, i64 %sel_268.i
+  %sel_278.i = select i1 %t57.not.i, i64 %sel_273.i, i64 %sel_259.i
+  %3 = select i1 %t7.not.i, i1 true, i1 %t20.not.not.i
+  %4 = select i1 %3, i1 true, i1 %t33.i
+  %5 = select i1 %4, i1 true, i1 %t46.i
+  %sel_298.i = select i1 %5, i64 %alu_114.i, i64 %sel_278.i
+  ret i64 %sel_298.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -7572,60 +7284,59 @@ define dso_local i64 @orb_utf8_utf16_window_step(i32 %a0, i32 %a1, i32 %a2, i32 
 entry:
   %ext0 = zext i32 %a0 to i64
   %ext1 = zext i32 %a1 to i64
-  %ext2 = zext i32 %a2 to i64
   %ext3 = zext i32 %a3 to i64
   %ext4 = zext i32 %a4 to i64
-  %cmp_le_13.i = icmp ugt i32 %a2, 127
-  %cmp_lt_69.not.not.i = icmp ugt i32 %a4, %a3
-  %alu_65.i = shl nuw i64 %ext3, 32
-  %alu_78.i = add i64 %alu_65.i, 4294967296
-  %alu_99.i = add nuw nsw i64 %ext3, 2
-  %cmp_lt_103.not.i = icmp ugt i64 %alu_99.i, %ext4
-  %alu_112.i = shl i64 %alu_99.i, 32
-  %alu_141.i = add nuw nsw i64 %ext0, 4
-  %cmp_lt_145.not.i = icmp ugt i64 %alu_141.i, %ext1
-  %alu_165.i = or disjoint i64 %alu_112.i, 131332
-  %0 = add nsw i64 %ext2, -245
-  %1 = icmp ult i64 %0, -5
-  %2 = select i1 %1, i1 true, i1 %cmp_lt_145.not.i
-  %3 = select i1 %2, i1 true, i1 %cmp_lt_103.not.i
-  %sel_187.i = select i1 %3, i64 %alu_65.i, i64 %alu_165.i
-  %alu_198.i = add nuw nsw i64 %ext0, 3
-  %cmp_lt_202.not.i = icmp ugt i64 %alu_198.i, %ext1
-  %alu_209.i = or disjoint i64 %alu_78.i, 65795
-  %sel_214.i = select i1 %cmp_lt_69.not.not.i, i64 %alu_209.i, i64 %alu_65.i
-  %sel_219.i = select i1 %cmp_lt_202.not.i, i64 %alu_65.i, i64 %sel_214.i
-  %4 = add nsw i64 %ext2, -240
-  %5 = icmp ult i64 %4, -16
-  %sel_244.i = select i1 %5, i64 %sel_187.i, i64 %sel_219.i
-  %alu_255.i = add nuw nsw i64 %ext0, 2
-  %cmp_lt_259.not.i = icmp ugt i64 %alu_255.i, %ext1
-  %alu_266.i = or disjoint i64 %alu_78.i, 65794
-  %sel_271.i = select i1 %cmp_lt_69.not.not.i, i64 %alu_266.i, i64 %alu_65.i
-  %sel_276.i = select i1 %cmp_lt_259.not.i, i64 %alu_65.i, i64 %sel_271.i
-  %6 = add nsw i64 %ext2, -224
-  %7 = icmp ult i64 %6, -30
-  %sel_301.i = select i1 %7, i64 %sel_244.i, i64 %sel_276.i
-  %cmp_lt_307.not.not.i = icmp ugt i32 %a1, %a0
-  %alu_314.i = or disjoint i64 %alu_78.i, 65793
-  %8 = and i1 %cmp_lt_307.not.not.i, %cmp_lt_69.not.not.i
-  %sel_324.i = select i1 %8, i64 %alu_314.i, i64 %alu_65.i
-  %sel_344.i = select i1 %cmp_le_13.i, i64 %sel_301.i, i64 %sel_324.i
-  ret i64 %sel_344.i
+  %t13.i = icmp ugt i32 %a2, 127
+  %t79.not.not.i = icmp ule i32 %a4, %a3
+  %alu_75.i = shl nuw i64 %ext3, 32
+  %alu_90.i = add i64 %alu_75.i, 4294967296
+  %alu_111.i = add nuw nsw i64 %ext3, 2
+  %t115.not.i = icmp ugt i64 %alu_111.i, %ext4
+  %alu_126.i = shl i64 %alu_111.i, 32
+  %alu_157.i = add nuw nsw i64 %ext0, 4
+  %t161.not.i = icmp ugt i64 %alu_157.i, %ext1
+  %alu_183.i = or disjoint i64 %alu_126.i, 131332
+  %0 = add i32 %a2, -245
+  %1 = icmp ult i32 %0, -5
+  %2 = select i1 %1, i1 true, i1 %t161.not.i
+  %3 = select i1 %2, i1 true, i1 %t115.not.i
+  %sel_205.i = select i1 %3, i64 %alu_75.i, i64 %alu_183.i
+  %alu_218.i = add nuw nsw i64 %ext0, 3
+  %t222.not.i = icmp ugt i64 %alu_218.i, %ext1
+  %alu_231.i = or disjoint i64 %alu_90.i, 65795
+  %4 = select i1 %t222.not.i, i1 true, i1 %t79.not.not.i
+  %sel_241.i = select i1 %4, i64 %alu_75.i, i64 %alu_231.i
+  %5 = add i32 %a2, -240
+  %6 = icmp ult i32 %5, -16
+  %sel_266.i = select i1 %6, i64 %sel_205.i, i64 %sel_241.i
+  %alu_279.i = add nuw nsw i64 %ext0, 2
+  %t283.not.i = icmp ugt i64 %alu_279.i, %ext1
+  %alu_292.i = or disjoint i64 %alu_90.i, 65794
+  %7 = select i1 %t283.not.i, i1 true, i1 %t79.not.not.i
+  %sel_302.i = select i1 %7, i64 %alu_75.i, i64 %alu_292.i
+  %8 = add i32 %a2, -224
+  %9 = icmp ult i32 %8, -30
+  %sel_327.i = select i1 %9, i64 %sel_266.i, i64 %sel_302.i
+  %t333.not.not.i = icmp ule i32 %a1, %a0
+  %alu_342.i = or disjoint i64 %alu_90.i, 65793
+  %.not.i = select i1 %t333.not.not.i, i1 true, i1 %t79.not.not.i
+  %sel_352.i = select i1 %.not.i, i64 %alu_75.i, i64 %alu_342.i
+  %sel_372.i = select i1 %t13.i, i64 %sel_327.i, i64 %sel_352.i
+  ret i64 %sel_372.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_model_account_admit(i32 %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp ne i32 %a0, 0
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 2
-  %cmp_eq_36.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_47.not.i = icmp eq i8 %a3, 0
-  %narrow.i = and i1 %cmp_eq_36.not.i, %cmp_eq_47.not.i
-  %narrow2.i = or i1 %cmp_eq_27.not.i, %narrow.i
-  %narrow3.i = and i1 %cmp_eq_16.not.i, %narrow2.i
-  %narrow4.i = and i1 %cmp_eq_5.not.i, %narrow3.i
+  %t5.not.i = icmp ne i32 %a0, 0
+  %t18.not.i = icmp eq i8 %a1, 0
+  %t31.not.i = icmp eq i8 %a2, 2
+  %t42.not.i = icmp eq i8 %a2, 1
+  %t55.not.i = icmp eq i8 %a3, 0
+  %narrow.i = and i1 %t42.not.i, %t55.not.i
+  %narrow2.i = or i1 %t31.not.i, %narrow.i
+  %narrow3.i = and i1 %t18.not.i, %narrow2.i
+  %narrow4.i = and i1 %t5.not.i, %narrow3.i
   %res = zext i1 %narrow4.i to i8
   ret i8 %res
 }
@@ -7635,69 +7346,67 @@ define dso_local i64 @orb_model_account_score(i32 %a0, i8 zeroext %a1, i8 zeroex
 entry:
   %ext5 = zext i32 %a5 to i64
   %ext6 = zext i32 %a6 to i64
-  %cmp_eq_13.not.i = icmp eq i32 %a0, 0
-  %cmp_eq_24.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_33.not.i = icmp eq i8 %a2, 2
-  %cmp_eq_42.not.i = icmp eq i8 %a4, 1
-  %alu_9.i = shl nuw nsw i64 %ext6, 16
-  %cmp_le_55.i = icmp ugt i32 %a5, 65535
-  %alu_64.i = or disjoint i64 %alu_9.i, 1688849860329471
-  %alu_62.i = or i64 %alu_9.i, %ext5
-  %alu_69.i = or disjoint i64 %alu_62.i, 1688849860263936
-  %sel_74.i = select i1 %cmp_le_55.i, i64 %alu_64.i, i64 %alu_69.i
-  %alu_99.i = or disjoint i64 %ext5, 1125899906842624
-  %sel_103.i = select i1 %cmp_le_55.i, i64 1125899906908159, i64 %alu_99.i
-  %sel_113.i = select i1 %cmp_eq_42.not.i, i64 %sel_103.i, i64 %sel_74.i
-  %alu_117.i = or disjoint i64 %alu_9.i, 562949953486847
-  %alu_120.i = or disjoint i64 %alu_62.i, 562949953421312
-  %sel_125.i = select i1 %cmp_le_55.i, i64 %alu_117.i, i64 %alu_120.i
-  %sel_152.i = tail call i64 @llvm.umin.i64(i64 %ext5, i64 65535)
-  %sel_162.i = select i1 %cmp_eq_42.not.i, i64 %sel_152.i, i64 %sel_125.i
-  %sel_167.i = select i1 %cmp_eq_33.not.i, i64 %sel_162.i, i64 %sel_113.i
-  %cmp_eq_171.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_182.not.i = icmp eq i8 %a3, 0
-  %0 = and i1 %cmp_eq_171.not.i, %cmp_eq_182.not.i
-  %sel_196.i = select i1 %0, i64 %sel_167.i, i64 -1
-  %sel_201.i = select i1 %cmp_eq_33.not.i, i64 %sel_162.i, i64 %sel_196.i
-  %sel_205.i = select i1 %cmp_eq_24.not.i, i64 %sel_201.i, i64 -1
-  %sel_209.i = select i1 %cmp_eq_13.not.i, i64 -1, i64 %sel_205.i
-  ret i64 %sel_209.i
+  %t13.not.i = icmp eq i32 %a0, 0
+  %t26.not.i = icmp ne i8 %a1, 0
+  %t37.not.i = icmp eq i8 %a2, 2
+  %t48.not.i = icmp eq i8 %a4, 1
+  %alu_59.i = shl nuw nsw i64 %ext6, 16
+  %t63.i = icmp ugt i32 %a5, 65535
+  %alu_74.i = or disjoint i64 %alu_59.i, 1688849860329471
+  %alu_72.i = or i64 %alu_59.i, %ext5
+  %alu_79.i = or disjoint i64 %alu_72.i, 1688849860263936
+  %sel_84.i = select i1 %t63.i, i64 %alu_74.i, i64 %alu_79.i
+  %0 = tail call i64 @llvm.umin.i64(i64 %ext5, i64 65535)
+  %sel_90.i = or disjoint i64 %0, 1125899906842624
+  %sel_95.i = select i1 %t48.not.i, i64 %sel_90.i, i64 %sel_84.i
+  %alu_99.i = or disjoint i64 %alu_59.i, 562949953486847
+  %alu_102.i = or disjoint i64 %alu_72.i, 562949953421312
+  %sel_107.i = select i1 %t63.i, i64 %alu_99.i, i64 %alu_102.i
+  %sel_117.i = select i1 %t48.not.i, i64 %0, i64 %sel_107.i
+  %t126.not.i = icmp eq i8 %a2, 1
+  %t139.not.i = icmp eq i8 %a3, 0
+  %1 = and i1 %t126.not.i, %t139.not.i
+  %sel_155.i = select i1 %1, i64 %sel_95.i, i64 -1
+  %sel_160.i = select i1 %t37.not.i, i64 %sel_117.i, i64 %sel_155.i
+  %2 = or i1 %t13.not.i, %t26.not.i
+  %sel_168.i = select i1 %2, i64 -1, i64 %sel_160.i
+  ret i64 %sel_168.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_epoch_fence_step(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i32 %a6, i32 %a7, i64 %a8) local_unnamed_addr #0 {
 entry:
   %ext6 = zext i32 %a6 to i64
-  %cmp_eq_7.not.i = icmp eq i64 %a8, %a0
-  %cmp_eq_15.not.i = icmp eq i64 %a0, 0
-  %cmp_eq_24.not.i = icmp eq i64 %a3, %a2
-  %cmp_eq_29.not.i = icmp eq i64 %a2, 0
-  %cmp_eq_38.not.i = icmp eq i64 %a5, %a4
-  %cmp_eq_43.not.i = icmp eq i64 %a4, 0
-  %cmp_eq_54.not.i = icmp eq i32 %a7, %a6
-  %cmp_lt_60.not.not.i = icmp eq i32 %a6, -1
-  %cmp_eq_66.not.i = icmp eq i32 %a6, 0
-  %alu_75.i = shl nuw i64 %ext6, 32
-  %alu_77.i = or disjoint i64 %alu_75.i, 5
-  %alu_93.i = or disjoint i64 %alu_75.i, 2
-  %alu_101.i = or disjoint i64 %alu_75.i, 3
-  %alu_109.i = or disjoint i64 %alu_75.i, 4
-  %alu_124.i = add i64 %alu_75.i, 4294967553
-  %sel_130.i = select i1 %cmp_lt_60.not.not.i, i64 -4294967290, i64 %alu_124.i
-  %sel_135.i = select i1 %cmp_eq_38.not.i, i64 %sel_130.i, i64 %alu_109.i
-  %sel_140.i = select i1 %cmp_eq_24.not.i, i64 %sel_135.i, i64 %alu_101.i
-  %sel_145.i = select i1 %cmp_eq_54.not.i, i64 %sel_140.i, i64 %alu_93.i
-  %sel_150.i = select i1 %cmp_eq_7.not.i, i64 %sel_145.i, i64 %alu_77.i
-  %sel_158.i = select i1 %cmp_eq_66.not.i, i64 0, i64 %sel_150.i
-  %0 = or i1 %cmp_eq_29.not.i, %cmp_eq_43.not.i
-  %1 = or i1 %cmp_eq_15.not.i, %0
-  %sel_173.i = select i1 %1, i64 %alu_75.i, i64 %sel_158.i
-  %cmp_eq_177.not.i = icmp eq i64 %a8, %a1
-  %sel_187.i = select i1 %cmp_eq_177.not.i, i64 %sel_145.i, i64 %alu_77.i
-  %sel_192.i = select i1 %cmp_eq_66.not.i, i64 0, i64 %sel_187.i
-  %sel_207.i = select i1 %1, i64 %alu_75.i, i64 %sel_192.i
-  %sel_212.i = select i1 %cmp_eq_7.not.i, i64 %sel_207.i, i64 %sel_173.i
-  ret i64 %sel_212.i
+  %t7.not.i = icmp eq i64 %a8, %a0
+  %t17.not.i = icmp eq i64 %a0, 0
+  %t28.not.i = icmp eq i64 %a3, %a2
+  %t34.not.i = icmp eq i64 %a2, 0
+  %t45.not.i = icmp eq i64 %a5, %a4
+  %t51.not.i = icmp eq i64 %a4, 0
+  %t64.not.i = icmp eq i32 %a7, %a6
+  %t71.not.not.i = icmp eq i32 %a6, -1
+  %t78.not.i = icmp eq i32 %a6, 0
+  %alu_89.i = shl nuw i64 %ext6, 32
+  %alu_91.i = or disjoint i64 %alu_89.i, 5
+  %alu_108.i = or disjoint i64 %alu_89.i, 2
+  %alu_117.i = or disjoint i64 %alu_89.i, 3
+  %alu_126.i = or disjoint i64 %alu_89.i, 4
+  %alu_142.i = add i64 %alu_89.i, 4294967553
+  %sel_148.i = select i1 %t71.not.not.i, i64 -4294967290, i64 %alu_142.i
+  %sel_153.i = select i1 %t45.not.i, i64 %sel_148.i, i64 %alu_126.i
+  %sel_158.i = select i1 %t28.not.i, i64 %sel_153.i, i64 %alu_117.i
+  %sel_163.i = select i1 %t64.not.i, i64 %sel_158.i, i64 %alu_108.i
+  %sel_168.i = select i1 %t7.not.i, i64 %sel_163.i, i64 %alu_91.i
+  %sel_176.i = select i1 %t78.not.i, i64 0, i64 %sel_168.i
+  %0 = or i1 %t34.not.i, %t51.not.i
+  %1 = or i1 %t17.not.i, %0
+  %sel_191.i = select i1 %1, i64 %alu_89.i, i64 %sel_176.i
+  %t195.not.i = icmp eq i64 %a8, %a1
+  %sel_207.i = select i1 %t195.not.i, i64 %sel_163.i, i64 %alu_91.i
+  %sel_212.i = select i1 %t78.not.i, i64 0, i64 %sel_207.i
+  %sel_227.i = select i1 %1, i64 %alu_89.i, i64 %sel_212.i
+  %sel_232.i = select i1 %t7.not.i, i64 %sel_227.i, i64 %sel_191.i
+  ret i64 %sel_232.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -7710,23 +7419,23 @@ entry:
   %0 = xor i64 %ext3, 4294967294
   %alu_14.neg.i = add nuw nsw i64 %0, 1
   %alu_21.i = lshr i64 %alu_14.neg.i, 31
-  %1 = icmp eq i64 %a4, %a5
+  %1 = icmp ne i64 %a4, %a5
+  %.not.i = icmp eq i64 %a4, 0
   %2 = and i64 %alu_21.i, 1
   %3 = xor i64 %2, 1
-  %.not.i = icmp eq i64 %a4, 0
-  %4 = select i1 %1, i64 %3, i64 0
-  %alu_70.i = select i1 %.not.i, i64 0, i64 %4
+  %4 = or i1 %.not.i, %1
+  %alu_70.i = select i1 %4, i64 0, i64 %3
   %alu_74.i = sub nsw i64 5, %ext0
   %5 = xor i64 %ext0, 4294967290
   %alu_78.neg.i = add nuw nsw i64 %5, 1
-  %alu_94.i = lshr i64 %alu_74.i, 31
-  %alu_98.i = and i64 %alu_94.i, 1
+  %alu_75.i = lshr i64 %alu_74.i, 31
+  %alu_98.i = and i64 %alu_75.i, 1
   %alu_101.i = xor i64 %alu_98.i, 1
   %alu_105.i = sub nsw i64 5, %ext2
   %6 = xor i64 %ext2, 4294967290
   %alu_109.neg.i = add nuw nsw i64 %6, 1
-  %alu_125.i = lshr i64 %alu_105.i, 31
-  %alu_132.i = xor i64 %alu_125.i, -1
+  %alu_106.i = lshr i64 %alu_105.i, 31
+  %alu_132.i = xor i64 %alu_106.i, -1
   %alu_138.i = and i64 %alu_101.i, %alu_132.i
   %alu_144.i = and i64 %alu_70.i, %alu_138.i
   %7 = xor i64 %ext0, 4294967292
@@ -7769,7 +7478,7 @@ entry:
   %alu_349.i = and i64 %alu_345.i, 5
   %13 = icmp eq i64 %alu_338.i, 0
   %alu_359.i = select i1 %13, i64 0, i64 %ext0
-  %alu_365.i = or i64 %alu_359.i, %alu_349.i
+  %alu_365.i = or i64 %alu_349.i, %alu_359.i
   %alu_369.i = sub nsw i64 0, %ext2
   %alu_370.i = lshr i64 %alu_369.i, 31
   %14 = or i64 %alu_370.i, 4294967294
@@ -7804,419 +7513,412 @@ entry:
   %alu_523.i = and i64 %alu_318.i, %alu_466.neg.i
   %alu_527.i = sub nsw i64 4294967294, %20
   %alu_533.i = and i64 %alu_513.i, %alu_527.i
-  %alu_540.i = or i64 %alu_533.i, %alu_523.i
+  %alu_539.i = or i64 %alu_533.i, %alu_523.i
   %alu_549.i = and i64 %alu_308.i, %alu_445.neg.i
   %alu_553.i = sub nsw i64 4294967294, %18
-  %alu_559.i = and i64 %alu_540.i, %alu_553.i
+  %alu_559.i = and i64 %alu_539.i, %alu_553.i
+  %alu_565.i = or i64 %alu_559.i, %alu_549.i
   %alu_569.i = sub nsw i64 0, %alu_424.i
   %alu_575.i = and i64 %alu_298.i, %alu_569.i
   %22 = icmp eq i64 %alu_421.i, 0
-  %23 = or i64 %alu_559.i, %alu_549.i
-  %alu_585.masked.i = select i1 %22, i64 0, i64 %23
-  %alu_592.i = or i64 %alu_585.masked.i, %alu_575.i
+  %alu_585.i = select i1 %22, i64 0, i64 %alu_565.i
+  %alu_591.i = or i64 %alu_585.i, %alu_575.i
   %alu_595.i = sub nsw i64 0, %alu_403.i
   %alu_601.i = and i64 %alu_251.i, %alu_595.i
-  %24 = icmp eq i64 %alu_400.i, 0
-  %alu_611.i = select i1 %24, i64 0, i64 %alu_592.i
+  %23 = icmp eq i64 %alu_400.i, 0
+  %alu_611.i = select i1 %23, i64 0, i64 %alu_591.i
   %alu_617.i = or i64 %alu_611.i, %alu_601.i
-  %25 = and i64 %alu_382.neg.i, %alu_204.i
-  %alu_627.i = and i64 %25, %ext0
+  %24 = and i64 %alu_382.neg.i, %alu_204.i
+  %alu_627.i = and i64 %24, %ext0
   %alu_631.i = sub nsw i64 4294967294, %14
   %alu_637.i = and i64 %alu_617.i, %alu_631.i
-  %alu_644.i = or i64 %alu_637.i, %alu_627.i
+  %alu_643.i = or i64 %alu_637.i, %alu_627.i
   %alu_647.i = sub nsw i64 0, %alu_144.i
-  %alu_653.i = and i64 %alu_644.i, %alu_647.i
+  %alu_648.i = and i64 %alu_647.i, 4294967295
+  %alu_653.i = and i64 %alu_648.i, %alu_643.i
   %alu_657.i = add nuw nsw i64 %alu_144.i, 255
   %alu_663.i = and i64 %alu_657.i, %ext0
   %alu_669.i = or i64 %alu_653.i, %alu_663.i
-  %alu_676.i = xor i64 %alu_669.i, %ext0
-  %alu_679.i = sub nsw i64 0, %alu_676.i
+  %alu_675.i = xor i64 %alu_669.i, %ext0
+  %alu_679.i = sub nsw i64 0, %alu_675.i
   %alu_680.i = and i64 %alu_679.i, 2147483648
   %alu_685.i = or i64 %alu_680.i, %alu_653.i
   %alu_689.i = lshr i64 %alu_685.i, 31
-  %26 = xor i64 %alu_669.i, 4294967293
-  %alu_701.neg.i = add nuw nsw i64 %26, 1
-  %alu_705.i = and i64 %alu_701.neg.i, 2147483648
-  %alu_710.i = or i64 %alu_705.i, %alu_653.i
+  %25 = xor i64 %alu_669.i, 4294967293
+  %alu_700.neg.i = add nuw nsw i64 %25, 1
+  %alu_710.i = or i64 %alu_700.neg.i, %alu_653.i
   %alu_714.i = lshr i64 %alu_710.i, 31
-  %27 = xor i64 %alu_714.i, 254
+  %26 = or i64 %alu_714.i, 4294967294
   %alu_721.i = sub nsw i64 0, %alu_669.i
-  %alu_721.masked.i = and i64 %alu_721.i, 2147483648
-  %alu_728.i = or i64 %alu_721.masked.i, %alu_653.i
-  %alu_731.i = lshr i64 %alu_728.i, 31
-  %alu_734.i = xor i64 %alu_731.i, 1
-  %28 = xor i64 %alu_669.i, 4294967292
-  %alu_739.neg.i = add nuw nsw i64 %28, 1
-  %alu_743.i = and i64 %alu_739.neg.i, 2147483648
-  %alu_748.i = or i64 %alu_743.i, %alu_653.i
-  %alu_752.i = lshr i64 %alu_748.i, 31
-  %alu_755.i = xor i64 %alu_752.i, 1
-  %alu_761.i = or i64 %alu_755.i, %alu_734.i
-  %alu_771.i = add nuw nsw i64 %alu_761.i, 255
-  %alu_785.i = xor i64 %alu_714.i, 1
-  %alu_789.i = sub nsw i64 254, %27
-  %29 = and i64 %alu_789.i, %alu_771.i
-  %alu_795.i = and i64 %29, %ext1
+  %27 = xor i64 %alu_669.i, 4294967292
+  %alu_738.neg.i = add nuw nsw i64 %27, 1
+  %alu_74873.i = and i64 %alu_738.neg.i, %alu_721.i
+  %28 = or i64 %alu_74873.i, %alu_653.i
+  %29 = and i64 %28, 2147483648
+  %.not74.i = icmp eq i64 %29, 0
+  %alu_777.i = select i1 %.not74.i, i64 0, i64 %ext1
+  %30 = and i64 %alu_714.i, 1
+  %alu_785.i = xor i64 %30, 1
+  %alu_789.i = sub nsw i64 4294967294, %26
+  %alu_795.i = and i64 %alu_777.i, %alu_789.i
   %alu_801.i = or i64 %alu_795.i, %alu_785.i
   %alu_805.i = sub nsw i64 0, %alu_689.i
   %alu_806.i = and i64 %alu_805.i, 4294967295
-  %alu_811.i = and i64 %alu_801.i, %alu_805.i
+  %alu_811.i = and i64 %alu_801.i, %alu_806.i
   %alu_815.i = xor i64 %alu_806.i, 4294967295
   %alu_821.i = and i64 %alu_815.i, %ext1
   %alu_827.i = or i64 %alu_811.i, %alu_821.i
   %alu_833.i = or i64 %alu_403.i, %alu_424.i
   %alu_839.i = and i64 %alu_833.i, %alu_341.i
-  %alu_843.neg.i = add nuw nsw i64 %alu_70.i, 7
+  %alu_843.neg.i = add nuw nsw i64 %alu_70.i, 4294967295
   %alu_857.i = shl nuw nsw i64 %alu_669.i, 16
+  %alu_861.i = or disjoint i64 %alu_857.i, 257
+  %alu_867.i = and i64 %alu_861.i, %alu_805.i
   %alu_871.i = and i64 %alu_815.i, 2
+  %alu_877.i = or disjoint i64 %alu_871.i, %alu_867.i
   %alu_881.i = sub nsw i64 0, %alu_839.i
   %alu_885.i = and i64 %alu_881.i, 3
-  %30 = icmp eq i64 %alu_839.i, 0
-  %alu_861.i = and i64 %alu_857.i, 4294901760
-  %alu_867.i = or disjoint i64 %alu_861.i, 257
-  %alu_867.masked.i = and i64 %alu_867.i, %alu_805.i
-  %31 = or disjoint i64 %alu_871.i, %alu_867.masked.i
-  %alu_895.masked.i = select i1 %30, i64 %31, i64 0
-  %alu_902.i = or i64 %alu_895.masked.i, %alu_885.i
-  %alu_909.i = sub nsw i64 0, %alu_138.i
+  %31 = icmp eq i64 %alu_839.i, 0
+  %alu_895.i = select i1 %31, i64 %alu_877.i, i64 0
+  %alu_901.i = or i64 %alu_895.i, %alu_885.i
+  %32 = sub nsw i64 0, %alu_138.i
+  %alu_920.i = and i64 %alu_843.neg.i, 4294967295
   %alu_923.i = and i64 %alu_843.neg.i, 4
-  %alu_927.i = sub nsw i64 0, %alu_70.i
-  %alu_915.i = and i64 %alu_927.i, %alu_909.i
-  %alu_933.i = and i64 %alu_915.i, %alu_902.i
-  %alu_940.i = or i64 %alu_933.i, %alu_923.i
+  %alu_927.i = xor i64 %alu_920.i, 4294967295
+  %alu_915.i = and i64 %alu_927.i, %32
+  %alu_933.i = and i64 %alu_915.i, %alu_901.i
+  %alu_939.i = or i64 %alu_923.i, %alu_933.i
   %alu_946.i = shl nuw nsw i64 %alu_827.i, 32
-  %alu_949.i = add nuw nsw i64 %alu_946.i, %alu_940.i
+  %alu_949.i = or disjoint i64 %alu_939.i, %alu_946.i
   ret i64 %alu_949.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_crash_boundary_step(i32 %a0, i32 %a1, i64 %a2, i32 %a3, i64 %a4, i64 %a5, i32 %a6, i32 %a7) local_unnamed_addr #0 {
 entry:
-  %cmp_le_15.not.not.i = icmp ugt i32 %a1, %a0
-  %cmp_eq_2429.not.i = icmp eq i64 %a2, 0
-  %or.cond.i = or i1 %cmp_le_15.not.not.i, %cmp_eq_2429.not.i
-  br i1 %or.cond.i, label %probe_orb_crash_boundary_step.exit, label %ite_else_2445.i
+  %t15.not.not.i = icmp ugt i32 %a1, %a0
+  %t209.not.i = icmp eq i64 %a2, 0
+  %or.cond.i = or i1 %t15.not.not.i, %t209.not.i
+  br i1 %or.cond.i, label %probe_orb_crash_boundary_step.exit, label %ite_then_218.i
 
-ite_else_2445.i:                                  ; preds = %entry
-  %alu_2617.i.narrow = sub i32 %a0, %a1
-  %alu_2618.i = zext i32 %alu_2617.i.narrow to i64
-  %cmp_eq_2624.not.i = icmp eq i64 %a4, %a5
-  %cmp_lt_3416.not.not.i = icmp eq i32 %a0, %a1
-  br i1 %cmp_eq_2624.not.i, label %ite_else_3262.i, label %ite_else_2641.i
+ite_then_218.i:                                   ; preds = %entry
+  %narrow = sub nuw i32 %a0, %a1
+  %alu_225.i = zext i32 %narrow to i64
+  %t232.not.i = icmp eq i64 %a4, %a5
+  %t907.not.not.i = icmp eq i32 %a0, %a1
+  br i1 %t232.not.i, label %ite_else_743.i, label %ite_else_252.i
 
-ite_else_2641.i:                                  ; preds = %ite_else_2445.i
-  br i1 %cmp_lt_3416.not.not.i, label %probe_orb_crash_boundary_step.exit, label %ite_else_2723.i
+ite_else_252.i:                                   ; preds = %ite_then_218.i
+  br i1 %t907.not.not.i, label %probe_orb_crash_boundary_step.exit, label %ite_else_340.i
 
-ite_else_2723.i:                                  ; preds = %ite_else_2641.i
-  %cmp_eq_2956.not.i = icmp eq i32 %a7, 0
-  %alu_3240.i = shl nuw i64 %alu_2618.i, 32
-  br i1 %cmp_eq_2956.not.i, label %ite_then_3232.i, label %ite_else_3095.i
+ite_else_340.i:                                   ; preds = %ite_else_252.i
+  %t418.not.i = icmp eq i32 %a7, 0
+  %alu_720.i = shl nuw i64 %alu_225.i, 32
+  br i1 %t418.not.i, label %ite_then_712.i, label %ite_else_566.i
 
-ite_else_3095.i:                                  ; preds = %ite_else_2723.i
-  %alu_3134.i = or disjoint i64 %alu_3240.i, 1793
+ite_else_566.i:                                   ; preds = %ite_else_340.i
+  %alu_607.i = or disjoint i64 %alu_720.i, 1793
   br label %probe_orb_crash_boundary_step.exit
 
-ite_then_3232.i:                                  ; preds = %ite_else_2723.i
-  %alu_3242.i = or disjoint i64 %alu_3240.i, 515
+ite_then_712.i:                                   ; preds = %ite_else_340.i
+  %alu_722.i = or disjoint i64 %alu_720.i, 515
   br label %probe_orb_crash_boundary_step.exit
 
-ite_else_3262.i:                                  ; preds = %ite_else_2445.i
-  br i1 %cmp_lt_3416.not.not.i, label %ite_then_3434.i, label %ite_else_3424.i
+ite_else_743.i:                                   ; preds = %ite_then_218.i
+  br i1 %t907.not.not.i, label %ite_then_916.i, label %ite_else_917.i
 
-ite_then_3434.i:                                  ; preds = %ite_else_3262.i
-  %cmp_eq_3444.not.i = icmp eq i32 %a6, 0
-  %spec.select.i = select i1 %cmp_eq_3444.not.i, i64 2, i64 1026
+ite_then_916.i:                                   ; preds = %ite_else_743.i
+  %t926.not.i = icmp eq i32 %a6, 0
+  %spec.select.i = select i1 %t926.not.i, i64 2, i64 1026
   br label %probe_orb_crash_boundary_step.exit
 
-ite_else_3424.i:                                  ; preds = %ite_else_3262.i
-  %cmp_eq_3738.not.i = icmp eq i32 %a7, 0
-  %cmp_eq_4733.not.i = icmp eq i32 %a6, 0
-  br i1 %cmp_eq_3738.not.i, label %ite_else_3746.i, label %ite_then_3745.i
+ite_else_917.i:                                   ; preds = %ite_else_743.i
+  %t1081.not.i = icmp eq i32 %a7, 0
+  %t1968.not.i = icmp eq i32 %a6, 0
+  br i1 %t1081.not.i, label %ite_else_1091.i, label %ite_then_1090.i
 
-ite_then_3745.i:                                  ; preds = %ite_else_3424.i
-  br i1 %cmp_eq_4733.not.i, label %ite_else_3759.i, label %ite_then_3758.i
+ite_then_1090.i:                                  ; preds = %ite_else_917.i
+  br i1 %t1968.not.i, label %ite_else_1106.i, label %ite_then_1105.i
 
-ite_then_3758.i:                                  ; preds = %ite_then_3745.i
-  %cmp_eq_3766.not.i = icmp eq i32 %a6, %a7
-  br i1 %cmp_eq_3766.not.i, label %ite_else_3774.i, label %ite_then_3841.i
+ite_then_1105.i:                                  ; preds = %ite_then_1090.i
+  %t1113.not.i = icmp eq i32 %a6, %a7
+  br i1 %t1113.not.i, label %ite_else_1123.i, label %ite_then_1185.i
 
-ite_then_3841.i:                                  ; preds = %ite_then_3758.i
-  %alu_3849.i = shl nuw i64 %alu_2618.i, 32
-  %alu_3851.i = or disjoint i64 %alu_3849.i, 1027
+ite_then_1185.i:                                  ; preds = %ite_then_1105.i
+  %alu_1193.i = shl nuw i64 %alu_225.i, 32
+  %alu_1195.i = or disjoint i64 %alu_1193.i, 1027
   br label %probe_orb_crash_boundary_step.exit
 
-ite_else_3774.i:                                  ; preds = %ite_then_3758.i
-  %cmp_lt_4094.not.i = icmp ugt i32 %alu_2617.i.narrow, %a3
-  %alu_4336.i = shl nuw i64 %alu_2618.i, 32
-  br i1 %cmp_lt_4094.not.i, label %ite_else_4299.i, label %ite_then_4162.i
+ite_else_1123.i:                                  ; preds = %ite_then_1105.i
+  %t1293.not.i = icmp ult i32 %a3, %narrow
+  %alu_1549.i = shl nuw i64 %alu_225.i, 32
+  br i1 %t1293.not.i, label %ite_else_1510.i, label %ite_then_1365.i
 
-ite_then_4162.i:                                  ; preds = %ite_else_3774.i
-  %alu_4172.i = or disjoint i64 %alu_4336.i, 1027
+ite_then_1365.i:                                  ; preds = %ite_else_1123.i
+  %alu_1375.i = or disjoint i64 %alu_1549.i, 1027
   br label %probe_orb_crash_boundary_step.exit
 
-ite_else_4299.i:                                  ; preds = %ite_else_3774.i
-  %alu_4338.i = or disjoint i64 %alu_4336.i, 1281
+ite_else_1510.i:                                  ; preds = %ite_else_1123.i
+  %alu_1551.i = or disjoint i64 %alu_1549.i, 1281
   br label %probe_orb_crash_boundary_step.exit
 
-ite_else_3759.i:                                  ; preds = %ite_then_3745.i
-  %cmp_lt_4415.not.i = icmp ugt i32 %alu_2617.i.narrow, %a3
-  %alu_4657.i = shl nuw i64 %alu_2618.i, 32
-  br i1 %cmp_lt_4415.not.i, label %ite_else_4620.i, label %ite_then_4549.i
+ite_else_1106.i:                                  ; preds = %ite_then_1090.i
+  %t1632.not.i = icmp ult i32 %a3, %narrow
+  %alu_1888.i = shl nuw i64 %alu_225.i, 32
+  br i1 %t1632.not.i, label %ite_else_1849.i, label %ite_then_1774.i
 
-ite_then_4549.i:                                  ; preds = %ite_else_3759.i
-  %alu_4559.i = or disjoint i64 %alu_4657.i, 3
+ite_then_1774.i:                                  ; preds = %ite_else_1106.i
+  %alu_1784.i = or disjoint i64 %alu_1888.i, 3
   br label %probe_orb_crash_boundary_step.exit
 
-ite_else_4620.i:                                  ; preds = %ite_else_3759.i
-  %alu_4659.i = or disjoint i64 %alu_4657.i, 1281
+ite_else_1849.i:                                  ; preds = %ite_else_1106.i
+  %alu_1890.i = or disjoint i64 %alu_1888.i, 1281
   br label %probe_orb_crash_boundary_step.exit
 
-ite_else_3746.i:                                  ; preds = %ite_else_3424.i
-  %alu_4828.i = shl nuw i64 %alu_2618.i, 32
-  br i1 %cmp_eq_4733.not.i, label %ite_then_4820.i, label %ite_then_4771.i
+ite_else_1091.i:                                  ; preds = %ite_else_917.i
+  %alu_2071.i = shl nuw i64 %alu_225.i, 32
+  br i1 %t1968.not.i, label %ite_then_2063.i, label %ite_then_2011.i
 
-ite_then_4771.i:                                  ; preds = %ite_else_3746.i
-  %alu_4781.i = or disjoint i64 %alu_4828.i, 1027
+ite_then_2011.i:                                  ; preds = %ite_else_1091.i
+  %alu_2021.i = or disjoint i64 %alu_2071.i, 1027
   br label %probe_orb_crash_boundary_step.exit
 
-ite_then_4820.i:                                  ; preds = %ite_else_3746.i
-  %alu_4830.i = or disjoint i64 %alu_4828.i, 3
+ite_then_2063.i:                                  ; preds = %ite_else_1091.i
+  %alu_2073.i = or disjoint i64 %alu_2071.i, 3
   br label %probe_orb_crash_boundary_step.exit
 
-probe_orb_crash_boundary_step.exit:               ; preds = %entry, %ite_else_2641.i, %ite_else_3095.i, %ite_then_3232.i, %ite_then_3434.i, %ite_then_3841.i, %ite_then_4162.i, %ite_else_4299.i, %ite_then_4549.i, %ite_else_4620.i, %ite_then_4771.i, %ite_then_4820.i
-  %common.ret.op.i = phi i64 [ %alu_3134.i, %ite_else_3095.i ], [ %alu_3242.i, %ite_then_3232.i ], [ %alu_3851.i, %ite_then_3841.i ], [ %alu_4172.i, %ite_then_4162.i ], [ %alu_4338.i, %ite_else_4299.i ], [ %alu_4559.i, %ite_then_4549.i ], [ %alu_4659.i, %ite_else_4620.i ], [ %alu_4781.i, %ite_then_4771.i ], [ %alu_4830.i, %ite_then_4820.i ], [ 514, %ite_else_2641.i ], [ %spec.select.i, %ite_then_3434.i ], [ 0, %entry ]
+probe_orb_crash_boundary_step.exit:               ; preds = %entry, %ite_else_252.i, %ite_else_566.i, %ite_then_712.i, %ite_then_916.i, %ite_then_1185.i, %ite_then_1365.i, %ite_else_1510.i, %ite_then_1774.i, %ite_else_1849.i, %ite_then_2011.i, %ite_then_2063.i
+  %common.ret.op.i = phi i64 [ 0, %entry ], [ %alu_1375.i, %ite_then_1365.i ], [ %alu_722.i, %ite_then_712.i ], [ %spec.select.i, %ite_then_916.i ], [ %alu_1195.i, %ite_then_1185.i ], [ %alu_607.i, %ite_else_566.i ], [ %alu_2073.i, %ite_then_2063.i ], [ %alu_1784.i, %ite_then_1774.i ], [ %alu_1890.i, %ite_else_1849.i ], [ %alu_1551.i, %ite_else_1510.i ], [ %alu_2021.i, %ite_then_2011.i ], [ 514, %ite_else_252.i ]
   ret i64 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_activation_rollback_admit(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a2, 0
-  %cmp_le_16.i = icmp ult i8 %a0, 11
-  %cmp_le_27.i = icmp ult i8 %a1, 11
-  %cmp_eq_36.not.i = icmp ne i8 %a0, 3
-  %cmp_eq_65.not.i = icmp eq i8 %a0, %a1
+  %t5.not.i = icmp eq i8 %a2, 0
+  %t18.i = icmp ult i8 %a0, 11
+  %t31.i = icmp ult i8 %a1, 11
+  %t42.not.i = icmp ne i8 %a0, 3
+  %t77.not.i = icmp eq i8 %a0, %a1
   %0 = icmp ult i8 %a0, 2
-  %narrow6.i = or i1 %0, %cmp_eq_65.not.i
-  %narrow.i = and i1 %cmp_eq_36.not.i, %narrow6.i
-  %narrow7.i = and i1 %cmp_le_27.i, %narrow.i
-  %narrow8.i = and i1 %cmp_le_16.i, %narrow7.i
-  %narrow9.i = and i1 %cmp_eq_5.not.i, %narrow8.i
-  %res = zext i1 %narrow9.i to i8
+  %narrow6.i = or i1 %0, %t77.not.i
+  %1 = and i1 %t42.not.i, %t31.i
+  %2 = select i1 %t5.not.i, i1 %t18.i, i1 false
+  %3 = and i1 %1, %narrow6.i
+  %narrow8.i = select i1 %2, i1 %3, i1 false
+  %res = zext i1 %narrow8.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_remote_replay_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i32 %a7, i32 %a8) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_15.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_24.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_33.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_42.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_51.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_60.not.i = icmp eq i8 %a4, 0
-  %cmp_eq_75.not.i = icmp eq i8 %a5, 0
-  %cmp_eq_84.not.i = icmp eq i8 %a4, 1
-  %cmp_lt_95.not.i = icmp ult i32 %a7, %a8
-  %cmp_eq_104.not.i = icmp eq i8 %a6, 1
-  %0 = and i1 %cmp_eq_104.not.i, %cmp_lt_95.not.i
-  %1 = and i1 %cmp_eq_84.not.i, %0
-  %sel_120.i = select i1 %1, i32 772, i32 773
-  %sel_131.i = select i1 %1, i32 1796, i32 1797
-  %sel_136.i = select i1 %cmp_eq_75.not.i, i32 %sel_131.i, i32 %sel_120.i
-  %sel_140.i = select i1 %cmp_eq_60.not.i, i32 259, i32 %sel_136.i
-  %sel_144.i = select i1 %cmp_eq_51.not.i, i32 258, i32 %sel_140.i
-  %sel_148.i = select i1 %cmp_eq_42.not.i, i32 %sel_144.i, i32 257
-  %2 = and i1 %cmp_eq_24.not.i, %cmp_eq_33.not.i
-  %sel_156.i = select i1 %2, i32 %sel_148.i, i32 0
-  %3 = and i1 %cmp_eq_51.not.i, %cmp_eq_84.not.i
-  %4 = and i1 %cmp_eq_75.not.i, %3
-  %5 = and i1 %cmp_eq_33.not.i, %4
-  %6 = and i1 %cmp_eq_42.not.i, %5
-  %sel_175.i = select i1 %6, i32 262, i32 0
-  %sel_180.i = select i1 %cmp_eq_15.not.i, i32 %sel_175.i, i32 %sel_156.i
-  ret i32 %sel_180.i
+  %t15.not.i = icmp eq i8 %a0, 1
+  %t26.not.i = icmp eq i8 %a0, 0
+  %t37.not.i = icmp eq i8 %a2, 1
+  %t48.not.i = icmp eq i8 %a1, 1
+  %t59.not.i = icmp eq i8 %a3, 1
+  %t70.not.i = icmp eq i8 %a4, 0
+  %t87.not.i = icmp eq i8 %a5, 0
+  %t98.not.i = icmp eq i8 %a4, 1
+  %t111.not.i = icmp ult i32 %a7, %a8
+  %t122.not.i = icmp eq i8 %a6, 1
+  %0 = and i1 %t122.not.i, %t111.not.i
+  %1 = select i1 %t98.not.i, i1 %0, i1 false
+  %sel_140.i = select i1 %1, i32 772, i32 773
+  %sel_151.i = select i1 %1, i32 1796, i32 1797
+  %sel_156.i = select i1 %t87.not.i, i32 %sel_151.i, i32 %sel_140.i
+  %sel_160.i = select i1 %t70.not.i, i32 259, i32 %sel_156.i
+  %sel_164.i = select i1 %t59.not.i, i32 258, i32 %sel_160.i
+  %sel_168.i = select i1 %t48.not.i, i32 %sel_164.i, i32 257
+  %2 = and i1 %t26.not.i, %t37.not.i
+  %sel_176.i = select i1 %2, i32 %sel_168.i, i32 0
+  %3 = and i1 %t59.not.i, %t98.not.i
+  %4 = and i1 %t87.not.i, %3
+  %5 = and i1 %t37.not.i, %4
+  %6 = and i1 %t48.not.i, %5
+  %sel_195.i = select i1 %6, i32 262, i32 0
+  %sel_200.i = select i1 %t15.not.i, i32 %sel_195.i, i32 %sel_176.i
+  ret i32 %sel_200.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_memory_tool_gate(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i8 zeroext %a7, i32 %a8, i32 %a9, i32 %a10, i32 %a11) local_unnamed_addr #0 {
 entry:
-  %ext8 = zext i32 %a8 to i64
-  %ext9 = zext i32 %a9 to i64
   switch i8 %a1, label %probe_orb_memory_tool_gate.exit [
-    i8 1, label %ite_else_31.i
-    i8 2, label %ite_else_44.i
-    i8 0, label %ite_else_57.i
+    i8 1, label %ite_else_33.i
+    i8 2, label %ite_else_48.i
+    i8 0, label %ite_else_63.i
   ]
 
-ite_else_57.i:                                    ; preds = %entry
-  %cmp_eq_1078.not.i = icmp eq i8 %a2, 0
-  br i1 %cmp_eq_1078.not.i, label %ite_else_1086.i, label %ite_then_1085.i
+ite_else_63.i:                                    ; preds = %entry
+  %t1217.not.i = icmp eq i8 %a2, 0
+  br i1 %t1217.not.i, label %ite_else_1227.i, label %ite_then_1226.i
 
-ite_then_1085.i:                                  ; preds = %ite_else_57.i
-  %cmp_eq_1091.not.i = icmp eq i8 %a6, 1
-  %0 = add nsw i64 %ext8, -1
-  %1 = icmp uge i64 %0, %ext9
-  %cmp_le_1370.i = icmp ult i32 %a11, 256
-  %or.cond658.i = or i1 %1, %cmp_le_1370.i
-  %cmp_le_1453.not.not.i = icmp eq i32 %a10, 0
-  %or.cond659.i = or i1 %cmp_le_1453.not.not.i, %or.cond658.i
-  br i1 %or.cond659.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_1461.i
+ite_then_1226.i:                                  ; preds = %ite_else_63.i
+  %t1232.not.i = icmp eq i8 %a6, 1
+  %0 = add i32 %a8, -1
+  %1 = icmp uge i32 %0, %a9
+  %t1548.i = icmp ult i32 %a11, 256
+  %or.cond658.i = select i1 %1, i1 true, i1 %t1548.i
+  %t1642.not.not.i = icmp eq i32 %a10, 0
+  %or.cond659.i = or i1 %t1642.not.not.i, %or.cond658.i
+  br i1 %or.cond659.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_1652.i
 
-ite_else_1461.i:                                  ; preds = %ite_then_1085.i
-  %cmp_le_1547.i = icmp ult i8 %a0, 4
-  %cmp_le_1561.i = icmp ult i8 %a7, 2
-  %or.cond587.not684.i = and i1 %cmp_le_1547.i, %cmp_le_1561.i
+ite_else_1652.i:                                  ; preds = %ite_then_1226.i
+  %t1748.i = icmp ugt i8 %a0, 3
+  %t1764.i = icmp ugt i8 %a7, 1
+  %or.cond587.not684.not686.i = select i1 %t1748.i, i1 true, i1 %t1764.i
   %2 = or i8 %a4, %a3
-  %3 = icmp eq i8 %2, 0
-  %brmerge590.not.i = and i1 %3, %or.cond587.not684.i
-  br i1 %brmerge590.not.i, label %ite_else_1591.i, label %probe_orb_memory_tool_gate.exit
+  %3 = icmp ne i8 %2, 0
+  %brmerge590.i = or i1 %3, %or.cond587.not684.not686.i
+  br i1 %brmerge590.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_1799.i
 
-ite_else_1591.i:                                  ; preds = %ite_else_1461.i
-  %cmp_le_1538.not.not.i = icmp ule i32 %a10, %a11
-  %narrow.i = and i1 %cmp_eq_1091.not.i, %cmp_le_1538.not.not.i
+ite_else_1799.i:                                  ; preds = %ite_else_1652.i
+  %t1738.not.not.i = icmp ule i32 %a10, %a11
+  %narrow.i = select i1 %t1232.not.i, i1 %t1738.not.not.i, i1 false
   br label %probe_orb_memory_tool_gate.exit
 
-ite_else_1086.i:                                  ; preds = %ite_else_57.i
-  %cmp_eq_2113.not.i = icmp eq i8 %a5, 1
-  br i1 %cmp_eq_2113.not.i, label %ite_else_3155.i, label %ite_then_2120.i
+ite_else_1227.i:                                  ; preds = %ite_else_63.i
+  %t2388.not.i = icmp eq i8 %a5, 1
+  br i1 %t2388.not.i, label %ite_else_3568.i, label %ite_then_2397.i
 
-ite_then_2120.i:                                  ; preds = %ite_else_1086.i
-  %cmp_eq_2126.not.i = icmp eq i8 %a6, 1
-  %4 = add nsw i64 %ext8, -1
-  %5 = icmp uge i64 %4, %ext9
-  %cmp_le_2902.i = icmp ult i32 %a11, 256
-  %or.cond662.i = or i1 %5, %cmp_le_2902.i
-  %cmp_le_2985.not.not.i = icmp eq i32 %a10, 0
-  %or.cond663.i = or i1 %cmp_le_2985.not.not.i, %or.cond662.i
-  br i1 %or.cond663.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_2993.i
+ite_then_2397.i:                                  ; preds = %ite_else_1227.i
+  %t2403.not.i = icmp eq i8 %a6, 1
+  %4 = add i32 %a8, -1
+  %5 = icmp uge i32 %4, %a9
+  %t3281.i = icmp ult i32 %a11, 256
+  %or.cond662.i = select i1 %5, i1 true, i1 %t3281.i
+  %t3375.not.not.i = icmp eq i32 %a10, 0
+  %or.cond663.i = or i1 %t3375.not.not.i, %or.cond662.i
+  br i1 %or.cond663.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_3385.i
 
-ite_else_2993.i:                                  ; preds = %ite_then_2120.i
-  %cmp_le_3079.i = icmp ult i8 %a0, 4
-  %cmp_le_3093.i = icmp ult i8 %a7, 2
-  %or.cond601.not685.i = and i1 %cmp_le_3079.i, %cmp_le_3093.i
-  %cmp_eq_3107.not.i = icmp eq i8 %a4, 0
-  %or.cond602.i = and i1 %cmp_eq_3107.not.i, %or.cond601.not685.i
-  br i1 %or.cond602.i, label %ite_else_3123.i, label %probe_orb_memory_tool_gate.exit
+ite_else_3385.i:                                  ; preds = %ite_then_2397.i
+  %t3481.i = icmp ult i8 %a0, 4
+  %t3497.i = icmp ult i8 %a7, 2
+  %or.cond601.not687.i = select i1 %t3481.i, i1 %t3497.i, i1 false
+  %t3513.not.i = icmp eq i8 %a4, 0
+  %or.cond602.i = and i1 %t3513.not.i, %or.cond601.not687.i
+  br i1 %or.cond602.i, label %ite_else_3532.i, label %probe_orb_memory_tool_gate.exit
 
-ite_else_3123.i:                                  ; preds = %ite_else_2993.i
-  %cmp_le_3070.not.not.i = icmp ule i32 %a10, %a11
-  %narrow686.i = and i1 %cmp_eq_2126.not.i, %cmp_le_3070.not.not.i
+ite_else_3532.i:                                  ; preds = %ite_else_3385.i
+  %t3471.not.not.i = icmp ule i32 %a10, %a11
+  %narrow688.i = select i1 %t2403.not.i, i1 %t3471.not.not.i, i1 false
   br label %probe_orb_memory_tool_gate.exit
 
-ite_else_3155.i:                                  ; preds = %ite_else_1086.i
-  %6 = add nsw i64 %ext8, -1
-  %7 = icmp uge i64 %6, %ext9
-  %cmp_le_3916.i = icmp ult i32 %a11, 256
-  %or.cond666.i = or i1 %7, %cmp_le_3916.i
-  %cmp_le_3999.not.not.i = icmp eq i32 %a10, 0
-  %or.cond667.i = or i1 %cmp_le_3999.not.not.i, %or.cond666.i
-  br i1 %or.cond667.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_4007.i
+ite_else_3568.i:                                  ; preds = %ite_else_1227.i
+  %6 = add i32 %a8, -1
+  %7 = icmp uge i32 %6, %a9
+  %t4428.i = icmp ult i32 %a11, 256
+  %or.cond666.i = select i1 %7, i1 true, i1 %t4428.i
+  %t4522.not.not.i = icmp eq i32 %a10, 0
+  %or.cond667.i = or i1 %t4522.not.not.i, %or.cond666.i
+  br i1 %or.cond667.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_4532.i
 
-ite_else_4007.i:                                  ; preds = %ite_else_3155.i
-  %cmp_le_4093.i = icmp ult i8 %a0, 4
-  %cmp_le_4107.i = icmp ult i8 %a7, 2
-  %or.cond609.not687.i = and i1 %cmp_le_4093.i, %cmp_le_4107.i
-  %cmp_eq_4121.not.i = icmp eq i8 %a4, 0
-  %or.cond610.i = and i1 %cmp_eq_4121.not.i, %or.cond609.not687.i
-  %cmp_le_4084.not.not.i = icmp ule i32 %a10, %a11
-  %spec.select.i = and i1 %or.cond610.i, %cmp_le_4084.not.not.i
+ite_else_4532.i:                                  ; preds = %ite_else_3568.i
+  %t4628.i = icmp ult i8 %a0, 4
+  %t4644.i = icmp ult i8 %a7, 2
+  %or.cond609.not689.i = select i1 %t4628.i, i1 %t4644.i, i1 false
+  %t4660.not.i = icmp eq i8 %a4, 0
+  %or.cond610.i = and i1 %t4660.not.i, %or.cond609.not689.i
+  %t4618.not.not.i = icmp ule i32 %a10, %a11
+  %spec.select.i = select i1 %or.cond610.i, i1 %t4618.not.not.i, i1 false
   br label %probe_orb_memory_tool_gate.exit
 
-ite_else_44.i:                                    ; preds = %entry
-  %cmp_eq_4161.not.i = icmp eq i8 %a2, 0
-  br i1 %cmp_eq_4161.not.i, label %ite_else_4169.i, label %ite_then_4168.i
+ite_else_48.i:                                    ; preds = %entry
+  %t4705.not.i = icmp eq i8 %a2, 0
+  br i1 %t4705.not.i, label %ite_else_4715.i, label %ite_then_4714.i
 
-ite_then_4168.i:                                  ; preds = %ite_else_44.i
-  %cmp_eq_4174.not.i = icmp eq i8 %a3, 0
-  %8 = add nsw i64 %ext8, -1
-  %9 = icmp uge i64 %8, %ext9
-  %cmp_le_4433.i = icmp ult i32 %a11, 256
-  %or.cond670.i = or i1 %9, %cmp_le_4433.i
-  %cmp_le_4516.not.not.i = icmp eq i32 %a10, 0
-  %or.cond671.i = or i1 %cmp_le_4516.not.not.i, %or.cond670.i
-  br i1 %or.cond671.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_4524.i
+ite_then_4714.i:                                  ; preds = %ite_else_48.i
+  %t4720.not.i = icmp eq i8 %a3, 0
+  %8 = add i32 %a8, -1
+  %9 = icmp uge i32 %8, %a9
+  %t5013.i = icmp ult i32 %a11, 256
+  %or.cond670.i = select i1 %9, i1 true, i1 %t5013.i
+  %t5107.not.not.i = icmp eq i32 %a10, 0
+  %or.cond671.i = or i1 %t5107.not.not.i, %or.cond670.i
+  br i1 %or.cond671.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_5117.i
 
-ite_else_4524.i:                                  ; preds = %ite_then_4168.i
-  %cmp_le_4610.i = icmp ult i8 %a0, 4
-  %cmp_le_4624.i = icmp ult i8 %a7, 2
-  %or.cond621.not688.i = and i1 %cmp_le_4610.i, %cmp_le_4624.i
-  %cmp_eq_4638.not.i = icmp eq i8 %a4, 0
-  %or.cond622.i = and i1 %cmp_eq_4638.not.i, %or.cond621.not688.i
-  br i1 %or.cond622.i, label %ite_else_4646.i, label %probe_orb_memory_tool_gate.exit
+ite_else_5117.i:                                  ; preds = %ite_then_4714.i
+  %t5213.i = icmp ult i8 %a0, 4
+  %t5229.i = icmp ult i8 %a7, 2
+  %or.cond621.not690.i = select i1 %t5213.i, i1 %t5229.i, i1 false
+  %t5245.not.i = icmp eq i8 %a4, 0
+  %or.cond622.i = and i1 %t5245.not.i, %or.cond621.not690.i
+  br i1 %or.cond622.i, label %ite_else_5255.i, label %probe_orb_memory_tool_gate.exit
 
-ite_else_4646.i:                                  ; preds = %ite_else_4524.i
-  %cmp_le_4601.not.not.i = icmp ule i32 %a10, %a11
-  %narrow689.i = and i1 %cmp_eq_4174.not.i, %cmp_le_4601.not.not.i
+ite_else_5255.i:                                  ; preds = %ite_else_5117.i
+  %t5203.not.not.i = icmp ule i32 %a10, %a11
+  %narrow691.i = select i1 %t4720.not.i, i1 %t5203.not.not.i, i1 false
   br label %probe_orb_memory_tool_gate.exit
 
-ite_else_4169.i:                                  ; preds = %ite_else_44.i
-  %10 = add nsw i64 %ext8, -1
-  %11 = icmp uge i64 %10, %ext9
-  %cmp_le_4930.i = icmp ult i32 %a11, 256
-  %or.cond674.i = or i1 %11, %cmp_le_4930.i
-  %cmp_le_5013.not.not.i = icmp eq i32 %a10, 0
-  %or.cond675.i = or i1 %cmp_le_5013.not.not.i, %or.cond674.i
-  br i1 %or.cond675.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_5021.i
+ite_else_4715.i:                                  ; preds = %ite_else_48.i
+  %10 = add i32 %a8, -1
+  %11 = icmp uge i32 %10, %a9
+  %t5575.i = icmp ult i32 %a11, 256
+  %or.cond674.i = select i1 %11, i1 true, i1 %t5575.i
+  %t5669.not.not.i = icmp eq i32 %a10, 0
+  %or.cond675.i = or i1 %t5669.not.not.i, %or.cond674.i
+  br i1 %or.cond675.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_5679.i
 
-ite_else_5021.i:                                  ; preds = %ite_else_4169.i
-  %cmp_le_5107.i = icmp ult i8 %a0, 4
-  %cmp_le_5121.i = icmp ult i8 %a7, 2
-  %or.cond629.not690.i = and i1 %cmp_le_5107.i, %cmp_le_5121.i
-  %cmp_eq_5135.not.i = icmp eq i8 %a4, 0
-  %or.cond630.i = and i1 %cmp_eq_5135.not.i, %or.cond629.not690.i
-  %cmp_le_5098.not.not.i = icmp ule i32 %a10, %a11
-  %spec.select694.i = and i1 %or.cond630.i, %cmp_le_5098.not.not.i
+ite_else_5679.i:                                  ; preds = %ite_else_4715.i
+  %t5775.i = icmp ult i8 %a0, 4
+  %t5791.i = icmp ult i8 %a7, 2
+  %or.cond629.not692.i = select i1 %t5775.i, i1 %t5791.i, i1 false
+  %t5807.not.i = icmp eq i8 %a4, 0
+  %or.cond630.i = and i1 %t5807.not.i, %or.cond629.not692.i
+  %t5765.not.not.i = icmp ule i32 %a10, %a11
+  %spec.select696.i = select i1 %or.cond630.i, i1 %t5765.not.not.i, i1 false
   br label %probe_orb_memory_tool_gate.exit
 
-ite_else_31.i:                                    ; preds = %entry
-  %cmp_eq_5175.not.i = icmp eq i8 %a2, 0
-  br i1 %cmp_eq_5175.not.i, label %ite_else_5183.i, label %ite_then_5182.i
+ite_else_33.i:                                    ; preds = %entry
+  %t5852.not.i = icmp eq i8 %a2, 0
+  br i1 %t5852.not.i, label %ite_else_5862.i, label %ite_then_5861.i
 
-ite_then_5182.i:                                  ; preds = %ite_else_31.i
-  %cmp_eq_5188.not.i = icmp eq i8 %a3, 0
-  %12 = add nsw i64 %ext8, -1
-  %13 = icmp uge i64 %12, %ext9
-  %cmp_le_5447.i = icmp ult i32 %a11, 256
-  %or.cond678.i = or i1 %13, %cmp_le_5447.i
-  %cmp_le_5530.not.not.i = icmp eq i32 %a10, 0
-  %or.cond679.i = or i1 %cmp_le_5530.not.not.i, %or.cond678.i
-  br i1 %or.cond679.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_5538.i
+ite_then_5861.i:                                  ; preds = %ite_else_33.i
+  %t5867.not.i = icmp eq i8 %a3, 0
+  %12 = add i32 %a8, -1
+  %13 = icmp uge i32 %12, %a9
+  %t6160.i = icmp ult i32 %a11, 256
+  %or.cond678.i = select i1 %13, i1 true, i1 %t6160.i
+  %t6254.not.not.i = icmp eq i32 %a10, 0
+  %or.cond679.i = or i1 %t6254.not.not.i, %or.cond678.i
+  br i1 %or.cond679.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_6264.i
 
-ite_else_5538.i:                                  ; preds = %ite_then_5182.i
-  %cmp_le_5624.i = icmp ult i8 %a0, 4
-  %cmp_le_5638.i = icmp ult i8 %a7, 2
-  %or.cond641.not691.i = and i1 %cmp_le_5624.i, %cmp_le_5638.i
-  %cmp_eq_5652.not.i = icmp eq i8 %a4, 0
-  %or.cond642.i = and i1 %cmp_eq_5652.not.i, %or.cond641.not691.i
-  br i1 %or.cond642.i, label %ite_else_5660.i, label %probe_orb_memory_tool_gate.exit
+ite_else_6264.i:                                  ; preds = %ite_then_5861.i
+  %t6360.i = icmp ult i8 %a0, 4
+  %t6376.i = icmp ult i8 %a7, 2
+  %or.cond641.not693.i = select i1 %t6360.i, i1 %t6376.i, i1 false
+  %t6392.not.i = icmp eq i8 %a4, 0
+  %or.cond642.i = and i1 %t6392.not.i, %or.cond641.not693.i
+  br i1 %or.cond642.i, label %ite_else_6402.i, label %probe_orb_memory_tool_gate.exit
 
-ite_else_5660.i:                                  ; preds = %ite_else_5538.i
-  %cmp_le_5615.not.not.i = icmp ule i32 %a10, %a11
-  %narrow692.i = and i1 %cmp_eq_5188.not.i, %cmp_le_5615.not.not.i
+ite_else_6402.i:                                  ; preds = %ite_else_6264.i
+  %t6350.not.not.i = icmp ule i32 %a10, %a11
+  %narrow694.i = select i1 %t5867.not.i, i1 %t6350.not.not.i, i1 false
   br label %probe_orb_memory_tool_gate.exit
 
-ite_else_5183.i:                                  ; preds = %ite_else_31.i
-  %14 = add nsw i64 %ext8, -1
-  %15 = icmp uge i64 %14, %ext9
-  %cmp_le_5944.i = icmp ult i32 %a11, 256
-  %or.cond682.i = or i1 %15, %cmp_le_5944.i
-  %cmp_le_6027.not.not.i = icmp eq i32 %a10, 0
-  %or.cond683.i = or i1 %cmp_le_6027.not.not.i, %or.cond682.i
-  br i1 %or.cond683.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_6035.i
+ite_else_5862.i:                                  ; preds = %ite_else_33.i
+  %14 = add i32 %a8, -1
+  %15 = icmp uge i32 %14, %a9
+  %t6722.i = icmp ult i32 %a11, 256
+  %or.cond682.i = select i1 %15, i1 true, i1 %t6722.i
+  %t6816.not.not.i = icmp eq i32 %a10, 0
+  %or.cond683.i = or i1 %t6816.not.not.i, %or.cond682.i
+  br i1 %or.cond683.i, label %probe_orb_memory_tool_gate.exit, label %ite_else_6826.i
 
-ite_else_6035.i:                                  ; preds = %ite_else_5183.i
-  %cmp_le_6121.i = icmp ult i8 %a0, 4
-  %cmp_le_6135.i = icmp ult i8 %a7, 2
-  %or.cond649.not693.i = and i1 %cmp_le_6121.i, %cmp_le_6135.i
-  %cmp_eq_6149.not.i = icmp eq i8 %a4, 0
-  %or.cond650.i = and i1 %cmp_eq_6149.not.i, %or.cond649.not693.i
-  %cmp_le_6112.not.not.i = icmp ule i32 %a10, %a11
-  %spec.select695.i = and i1 %or.cond650.i, %cmp_le_6112.not.not.i
+ite_else_6826.i:                                  ; preds = %ite_else_5862.i
+  %t6922.i = icmp ult i8 %a0, 4
+  %t6938.i = icmp ult i8 %a7, 2
+  %or.cond649.not695.i = select i1 %t6922.i, i1 %t6938.i, i1 false
+  %t6954.not.i = icmp eq i8 %a4, 0
+  %or.cond650.i = and i1 %t6954.not.i, %or.cond649.not695.i
+  %t6912.not.not.i = icmp ule i32 %a10, %a11
+  %spec.select697.i = select i1 %or.cond650.i, i1 %t6912.not.not.i, i1 false
   br label %probe_orb_memory_tool_gate.exit
 
-probe_orb_memory_tool_gate.exit:                  ; preds = %entry, %ite_then_1085.i, %ite_else_1461.i, %ite_else_1591.i, %ite_then_2120.i, %ite_else_2993.i, %ite_else_3123.i, %ite_else_3155.i, %ite_else_4007.i, %ite_then_4168.i, %ite_else_4524.i, %ite_else_4646.i, %ite_else_4169.i, %ite_else_5021.i, %ite_then_5182.i, %ite_else_5538.i, %ite_else_5660.i, %ite_else_5183.i, %ite_else_6035.i
-  %common.ret.op.shrunk.i = phi i1 [ false, %ite_else_1461.i ], [ false, %ite_else_2993.i ], [ false, %ite_else_4524.i ], [ false, %ite_else_5538.i ], [ %narrow.i, %ite_else_1591.i ], [ %narrow686.i, %ite_else_3123.i ], [ %narrow689.i, %ite_else_4646.i ], [ %narrow692.i, %ite_else_5660.i ], [ false, %ite_then_1085.i ], [ false, %ite_then_2120.i ], [ false, %ite_else_3155.i ], [ false, %ite_then_4168.i ], [ false, %ite_else_4169.i ], [ false, %ite_then_5182.i ], [ false, %ite_else_5183.i ], [ false, %entry ], [ %spec.select.i, %ite_else_4007.i ], [ %spec.select694.i, %ite_else_5021.i ], [ %spec.select695.i, %ite_else_6035.i ]
+probe_orb_memory_tool_gate.exit:                  ; preds = %entry, %ite_then_1226.i, %ite_else_1652.i, %ite_else_1799.i, %ite_then_2397.i, %ite_else_3385.i, %ite_else_3532.i, %ite_else_3568.i, %ite_else_4532.i, %ite_then_4714.i, %ite_else_5117.i, %ite_else_5255.i, %ite_else_4715.i, %ite_else_5679.i, %ite_then_5861.i, %ite_else_6264.i, %ite_else_6402.i, %ite_else_5862.i, %ite_else_6826.i
+  %common.ret.op.shrunk.i = phi i1 [ false, %ite_else_6264.i ], [ false, %ite_else_5862.i ], [ %narrow.i, %ite_else_1799.i ], [ false, %ite_else_4715.i ], [ false, %ite_then_5861.i ], [ false, %ite_else_5117.i ], [ %narrow691.i, %ite_else_5255.i ], [ false, %entry ], [ false, %ite_then_4714.i ], [ false, %ite_then_2397.i ], [ false, %ite_else_3568.i ], [ false, %ite_else_3385.i ], [ %spec.select696.i, %ite_else_5679.i ], [ %narrow688.i, %ite_else_3532.i ], [ false, %ite_else_1652.i ], [ %spec.select697.i, %ite_else_6826.i ], [ false, %ite_then_1226.i ], [ %narrow694.i, %ite_else_6402.i ], [ %spec.select.i, %ite_else_4532.i ]
   %res = zext i1 %common.ret.op.shrunk.i to i8
   ret i8 %res
 }
@@ -8224,11 +7926,11 @@ probe_orb_memory_tool_gate.exit:                  ; preds = %entry, %ite_then_10
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_upload_cleanup_gate(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 1
-  %narrow.i = or i1 %cmp_eq_16.not.i, %cmp_eq_27.not.i
-  %narrow1.i = and i1 %cmp_eq_5.not.i, %narrow.i
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.not.i = icmp eq i8 %a1, 0
+  %t31.not.i = icmp eq i8 %a2, 1
+  %narrow.i = or i1 %t18.not.i, %t31.not.i
+  %narrow1.i = and i1 %t5.not.i, %narrow.i
   %res = zext i1 %narrow1.i to i8
   ret i8 %res
 }
@@ -8243,23 +7945,23 @@ entry:
   %ext4 = zext i32 %a4 to i64
   %ext5 = zext i8 %a5 to i64
   %alu_14.i = sub nsw i64 0, %ext0
-  %alu_128.i = or i64 %alu_14.i, %ext0
-  %alu_20.i = lshr i64 %alu_128.i, 31
-  %alu_24.i = and i64 %alu_20.i, 1
+  %alu_15.i = and i64 %alu_14.i, 2147483648
+  %alu_20.i = or i64 %alu_15.i, %ext0
+  %alu_24.i = lshr i64 %alu_20.i, 31
   %alu_27.i = xor i64 %alu_24.i, 1
   %alu_31.i = sub nsw i64 0, %ext1
-  %alu_329.i = or i64 %alu_31.i, %ext1
-  %alu_37.i = lshr i64 %alu_329.i, 31
-  %alu_41.i = and i64 %alu_37.i, 1
+  %alu_32.i = and i64 %alu_31.i, 2147483648
+  %alu_37.i = or i64 %alu_32.i, %ext1
+  %alu_41.i = lshr i64 %alu_37.i, 31
   %alu_44.i = xor i64 %alu_41.i, 1
   %alu_48.i = sub nsw i64 0, %ext2
-  %alu_530.i = or i64 %alu_48.i, %ext2
-  %alu_54.i = lshr i64 %alu_530.i, 31
-  %alu_61.i = xor i64 %alu_54.i, -1
+  %alu_54.i = or i64 %ext2, %alu_48.i
+  %alu_58.i = lshr i64 %alu_54.i, 31
+  %alu_61.i = xor i64 %alu_58.i, -1
   %alu_65.i = sub nsw i64 0, %ext3
-  %alu_731.i = or i64 %alu_65.i, %ext3
-  %alu_71.i = lshr i64 %alu_731.i, 31
-  %alu_75.i = and i64 %alu_71.i, 1
+  %alu_66.i = and i64 %alu_65.i, 2147483648
+  %alu_71.i = or i64 %alu_66.i, %ext3
+  %alu_75.i = lshr i64 %alu_71.i, 31
   %alu_78.i = xor i64 %alu_75.i, 1
   %0 = and i64 %alu_27.i, %alu_61.i
   %alu_90.i = and i64 %0, %alu_44.i
@@ -8275,11 +7977,11 @@ entry:
   %3 = and i64 %alu_27.i, %alu_154.i
   %alu_166.i = and i64 %3, %alu_44.i
   %alu_176.i = and i64 %alu_78.i, %alu_27.i
-  %alu_182.i = and i64 %alu_176.i, %alu_37.i
+  %alu_182.i = and i64 %alu_176.i, %alu_41.i
   %alu_192.i = and i64 %alu_44.i, %alu_27.i
-  %alu_198.i = and i64 %alu_192.i, %alu_54.i
+  %alu_198.i = and i64 %alu_192.i, %alu_58.i
   %alu_204.i = and i64 %alu_198.i, %alu_78.i
-  %alu_214.i = and i64 %alu_71.i, %alu_27.i
+  %alu_214.i = and i64 %alu_75.i, %alu_27.i
   %alu_218.i = sub nsw i64 0, %alu_214.i
   %alu_222.i = and i64 %alu_218.i, 6
   %alu_226.i = add nuw nsw i64 %alu_214.i, 7
@@ -8294,89 +7996,88 @@ entry:
   %alu_268.i = and i64 %alu_264.i, 4
   %5 = icmp eq i64 %alu_182.i, 0
   %alu_278.i = select i1 %5, i64 %alu_260.i, i64 0
+  %alu_284.i = or i64 %alu_278.i, %alu_268.i
   %alu_288.i = sub nsw i64 0, %alu_166.i
   %alu_292.i = and i64 %alu_288.i, 3
   %6 = icmp eq i64 %alu_166.i, 0
-  %7 = or i64 %alu_278.i, %alu_268.i
-  %alu_302.masked.i = select i1 %6, i64 %7, i64 0
-  %alu_309.i = or i64 %alu_302.masked.i, %alu_292.i
+  %alu_302.i = select i1 %6, i64 %alu_284.i, i64 0
+  %alu_308.i = or i64 %alu_302.i, %alu_292.i
   %alu_313.i = select i1 %1, i64 4294967295, i64 0
   %alu_316.i = and i64 %alu_313.i, 2
   %alu_320.i = xor i64 %alu_313.i, -1
-  %alu_326.i = and i64 %alu_309.i, %alu_320.i
-  %8 = icmp eq i64 %alu_96.i, 0
-  %9 = or i64 %alu_326.i, %alu_316.i
-  %alu_350.masked.i = select i1 %8, i64 %9, i64 0
-  %alu_357.i = or i64 %alu_350.masked.i, %alu_96.i
-  %res = trunc i64 %alu_357.i to i8
+  %alu_326.i = and i64 %alu_308.i, %alu_320.i
+  %alu_332.i = or disjoint i64 %alu_326.i, %alu_316.i
+  %7 = icmp eq i64 %alu_96.i, 0
+  %alu_356.i = select i1 %7, i64 %alu_332.i, i64 %alu_96.i
+  %res = trunc i64 %alu_356.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_composer_default_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_18.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_27.not.i = icmp eq i8 %a3, 1
-  %cmp_eq_41.not.i = icmp eq i8 %a2, 1
-  %0 = and i1 %cmp_eq_18.not.i, %cmp_eq_41.not.i
-  %1 = select i1 %cmp_eq_27.not.i, i8 2, i8 3
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t20.not.i = icmp eq i8 %a1, 0
+  %t31.not.i = icmp eq i8 %a3, 1
+  %t47.not.i = icmp eq i8 %a2, 1
+  %0 = and i1 %t20.not.i, %t47.not.i
+  %1 = select i1 %t31.not.i, i8 2, i8 3
   %2 = select i1 %0, i8 1, i8 %1
-  %res = select i1 %cmp_eq_5.not.i, i8 0, i8 %2
+  %res = select i1 %t5.not.i, i8 0, i8 %2
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_cloud_handoff_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a4, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_49.not.i = icmp eq i8 %a3, 1
-  %0 = and i1 %cmp_eq_38.not.i, %cmp_eq_49.not.i
-  %1 = select i1 %0, i32 16777473, i32 0
-  %2 = and i1 %cmp_eq_5.not.i, %cmp_eq_16.not.i
-  %3 = select i1 %cmp_eq_27.not.i, i32 %1, i32 65537
-  %res = select i1 %2, i32 %3, i32 0
+  %t5.not.i = icmp eq i8 %a2, 1
+  %t18.not.i = icmp eq i8 %a4, 1
+  %t31.not.i = icmp eq i8 %a0, 1
+  %t44.not.i = icmp eq i8 %a1, 0
+  %t57.not.i = icmp eq i8 %a3, 1
+  %0 = and i1 %t44.not.i, %t57.not.i
+  %1 = and i1 %t5.not.i, %t18.not.i
+  %2 = select i1 %0, i32 16777473, i32 0
+  %3 = select i1 %t31.not.i, i32 %2, i32 65537
+  %res = select i1 %1, i32 %3, i32 0
   ret i32 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_fast_poll_delay_ms(i8 zeroext %a0, i64 %a1, i32 %a2) local_unnamed_addr #0 {
 entry:
-  %cmp_le_5.i = icmp ult i32 %a2, 4
-  %cmp_eq_14.not.i = icmp eq i32 %a2, 3
-  %cmp_eq_23.not.i = icmp eq i32 %a2, 2
-  %cmp_eq_32.not.i = icmp eq i32 %a2, 1
-  %cmp_eq_43.not.i = icmp eq i8 %a0, 1
-  %cmp_lt_51.i = icmp ugt i64 %a1, 3999
-  %cmp_lt_59.i = icmp ugt i64 %a1, 14999
-  %sel_67.i = select i1 %cmp_lt_59.i, i64 500, i64 200
-  %sel_71.i = select i1 %cmp_lt_51.i, i64 %sel_67.i, i64 80
-  %sel_75.i = select i1 %cmp_eq_43.not.i, i64 500, i64 %sel_71.i
-  %sel_79.i = select i1 %cmp_eq_32.not.i, i64 1000, i64 %sel_75.i
-  %sel_83.i = select i1 %cmp_eq_23.not.i, i64 2000, i64 %sel_79.i
-  %sel_87.i = select i1 %cmp_eq_14.not.i, i64 4000, i64 %sel_83.i
-  %sel_91.i = select i1 %cmp_le_5.i, i64 %sel_87.i, i64 5000
-  ret i64 %sel_91.i
+  %t5.i = icmp ult i32 %a2, 4
+  %t16.not.i = icmp eq i32 %a2, 3
+  %t27.not.i = icmp eq i32 %a2, 2
+  %t38.not.i = icmp eq i32 %a2, 1
+  %t51.not.i = icmp eq i8 %a0, 1
+  %t61.i = icmp ugt i64 %a1, 3999
+  %t71.i = icmp ugt i64 %a1, 14999
+  %sel_81.i = select i1 %t71.i, i64 500, i64 200
+  %sel_85.i = select i1 %t61.i, i64 %sel_81.i, i64 80
+  %sel_89.i = select i1 %t51.not.i, i64 500, i64 %sel_85.i
+  %sel_93.i = select i1 %t38.not.i, i64 1000, i64 %sel_89.i
+  %sel_97.i = select i1 %t27.not.i, i64 2000, i64 %sel_93.i
+  %sel_101.i = select i1 %t16.not.i, i64 4000, i64 %sel_97.i
+  %sel_105.i = select i1 %t5.i, i64 %sel_101.i, i64 5000
+  ret i64 %sel_105.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_mcp_preflight_cache_gate(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i64 %a4, i64 %a5) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_16.not.i = icmp eq i8 %a1, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 1
-  %cmp_eq_38.not.i = icmp eq i8 %a3, 1
-  %cmp_le_63.not.not.i = icmp ule i64 %a4, %a5
+  %t5.not.i = icmp eq i8 %a0, 1
+  %t18.not.i = icmp eq i8 %a1, 1
+  %t31.not.i = icmp eq i8 %a2, 1
+  %t44.not.i = icmp eq i8 %a3, 1
+  %t75.not.not.i = icmp ule i64 %a4, %a5
   %0 = add i64 %a5, -1
   %1 = icmp ult i64 %0, 300
-  %narrow3.i = and i1 %cmp_le_63.not.not.i, %1
-  %narrow.i = and i1 %cmp_eq_38.not.i, %narrow3.i
-  %narrow4.i = and i1 %cmp_eq_27.not.i, %narrow.i
-  %narrow5.i = and i1 %cmp_eq_16.not.i, %narrow4.i
-  %narrow6.i = and i1 %cmp_eq_5.not.i, %narrow5.i
+  %narrow3.i = and i1 %t75.not.not.i, %1
+  %narrow.i = and i1 %t44.not.i, %narrow3.i
+  %narrow4.i = and i1 %t31.not.i, %narrow.i
+  %narrow5.i = and i1 %t18.not.i, %narrow4.i
+  %narrow6.i = and i1 %t5.not.i, %narrow5.i
   %res = zext i1 %narrow6.i to i8
   ret i8 %res
 }
@@ -8384,130 +8085,122 @@ entry:
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_codex_goal_launch_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6, i8 zeroext %a7, i8 zeroext %a8) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_19.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_28.not.i = icmp eq i8 %a8, 0
-  %cmp_eq_37.not.i = icmp eq i8 %a5, 0
-  %cmp_eq_46.not.i = icmp eq i8 %a3, 0
-  %cmp_eq_55.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_64.not.i = icmp eq i8 %a2, 0
-  %sel_72.i = select i1 %cmp_eq_55.not.i, i32 7, i32 768
-  %sel_76.i = select i1 %cmp_eq_64.not.i, i32 %sel_72.i, i32 7
-  %sel_80.i = select i1 %cmp_eq_55.not.i, i32 6, i32 %sel_76.i
-  %cmp_eq_85.not.i = icmp eq i8 %a4, 0
-  %cmp_eq_94.not.i = icmp eq i8 %a6, 0
-  %sel_102.i = select i1 %cmp_eq_94.not.i, i32 4, i32 5
-  %sel_106.i = select i1 %cmp_eq_85.not.i, i32 3, i32 %sel_102.i
-  %sel_111.i = select i1 %cmp_eq_28.not.i, i32 %sel_106.i, i32 %sel_80.i
-  %sel_116.i = select i1 %cmp_eq_37.not.i, i32 %sel_106.i, i32 %sel_80.i
-  %sel_121.i = select i1 %cmp_eq_46.not.i, i32 %sel_116.i, i32 %sel_111.i
-  %sel_125.i = select i1 %cmp_eq_37.not.i, i32 2, i32 %sel_121.i
-  %sel_129.i = select i1 %cmp_eq_28.not.i, i32 %sel_125.i, i32 1
-  %cmp_eq_135.not.i = icmp eq i8 %a7, 0
-  %sel_143.i = select i1 %cmp_eq_19.not.i, i32 5, i32 768
-  %sel_147.i = select i1 %cmp_eq_94.not.i, i32 4, i32 %sel_143.i
-  %sel_151.i = select i1 %cmp_eq_85.not.i, i32 3, i32 %sel_147.i
-  %sel_155.i = select i1 %cmp_eq_28.not.i, i32 %sel_151.i, i32 768
-  %sel_159.i = select i1 %cmp_eq_37.not.i, i32 %sel_151.i, i32 768
-  %sel_164.i = select i1 %cmp_eq_46.not.i, i32 %sel_159.i, i32 %sel_155.i
-  %sel_168.i = select i1 %cmp_eq_37.not.i, i32 2, i32 %sel_164.i
-  %sel_172.i = select i1 %cmp_eq_28.not.i, i32 %sel_168.i, i32 1
-  %sel_186.i = select i1 %cmp_eq_94.not.i, i32 4, i32 256
-  %sel_190.i = select i1 %cmp_eq_85.not.i, i32 3, i32 %sel_186.i
-  %sel_194.i = select i1 %cmp_eq_28.not.i, i32 %sel_190.i, i32 256
-  %sel_198.i = select i1 %cmp_eq_37.not.i, i32 %sel_190.i, i32 256
-  %sel_203.i = select i1 %cmp_eq_46.not.i, i32 %sel_198.i, i32 %sel_194.i
-  %sel_207.i = select i1 %cmp_eq_37.not.i, i32 2, i32 %sel_203.i
-  %sel_211.i = select i1 %cmp_eq_28.not.i, i32 %sel_207.i, i32 1
-  %sel_216.i = select i1 %cmp_eq_135.not.i, i32 %sel_211.i, i32 %sel_172.i
-  %sel_221.i = select i1 %cmp_eq_19.not.i, i32 %sel_216.i, i32 %sel_129.i
-  ret i32 %sel_221.i
+  %t19.not.i = icmp eq i8 %a0, 0
+  %t30.not.i = icmp eq i8 %a8, 0
+  %t41.not.i = icmp eq i8 %a5, 0
+  %t52.not.i = icmp eq i8 %a3, 0
+  %t63.not.i = icmp eq i8 %a4, 0
+  %t74.not.i = icmp eq i8 %a6, 0
+  %t85.not.i = icmp eq i8 %a1, 0
+  %t96.not.i = icmp eq i8 %a2, 0
+  %sel_106.i = select i1 %t96.not.i, i32 768, i32 7
+  %sel_110.i = select i1 %t85.not.i, i32 6, i32 %sel_106.i
+  %sel_114.i = select i1 %t74.not.i, i32 4, i32 5
+  %sel_118.i = select i1 %t63.not.i, i32 3, i32 %sel_114.i
+  %sel_123.i = select i1 %t52.not.i, i32 %sel_110.i, i32 %sel_118.i
+  %sel_127.i = select i1 %t41.not.i, i32 2, i32 %sel_123.i
+  %sel_131.i = select i1 %t30.not.i, i32 %sel_127.i, i32 1
+  %t137.not.i = icmp eq i8 %a7, 0
+  %sel_147.i = select i1 %t19.not.i, i32 5, i32 768
+  %sel_151.i = select i1 %t74.not.i, i32 4, i32 %sel_147.i
+  %sel_155.i = select i1 %t63.not.i, i32 3, i32 %sel_151.i
+  %sel_159.i = select i1 %t52.not.i, i32 768, i32 %sel_155.i
+  %sel_163.i = select i1 %t41.not.i, i32 2, i32 %sel_159.i
+  %sel_167.i = select i1 %t30.not.i, i32 %sel_163.i, i32 1
+  %sel_177.i = select i1 %t74.not.i, i32 4, i32 256
+  %sel_181.i = select i1 %t63.not.i, i32 3, i32 %sel_177.i
+  %sel_185.i = select i1 %t52.not.i, i32 256, i32 %sel_181.i
+  %sel_189.i = select i1 %t41.not.i, i32 2, i32 %sel_185.i
+  %sel_193.i = select i1 %t30.not.i, i32 %sel_189.i, i32 1
+  %sel_198.i = select i1 %t137.not.i, i32 %sel_193.i, i32 %sel_167.i
+  %sel_203.i = select i1 %t19.not.i, i32 %sel_198.i, i32 %sel_131.i
+  ret i32 %sel_203.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_codex_goal_preact_filter(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i8 zeroext %a6) local_unnamed_addr #0 {
 entry:
-  %cmp_eq_5.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_16.not.i = icmp eq i8 %a2, 0
-  %cmp_eq_51.not.i = icmp eq i8 %a0, 2
-  %cmp_eq_60.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_69.not.i = icmp ne i8 %a6, 0
-  %narrow.i = or i1 %cmp_eq_16.not.i, %cmp_eq_69.not.i
-  %narrow4.i = and i1 %cmp_eq_60.not.i, %narrow.i
-  %sel_85.i = zext i1 %narrow4.i to i8
-  %cmp_eq_91.not.i = icmp eq i8 %a5, 0
-  %sel_100.i = select i1 %cmp_eq_91.not.i, i8 %sel_85.i, i8 1
-  %sel_105.i = select i1 %cmp_eq_51.not.i, i8 %sel_100.i, i8 %sel_85.i
-  %0 = or i8 %a4, %a3
-  %1 = icmp eq i8 %0, 0
-  %2 = select i1 %1, i8 %sel_105.i, i8 0
-  %3 = select i1 %cmp_eq_16.not.i, i8 0, i8 %2
-  %res = select i1 %cmp_eq_5.not.i, i8 %3, i8 0
+  %t5.not.i = icmp eq i8 %a1, 0
+  %t18.not.i = icmp eq i8 %a2, 0
+  %t59.not.i = icmp eq i8 %a0, 2
+  %t70.not.i = icmp eq i8 %a0, 1
+  %t81.not.i = icmp ne i8 %a6, 0
+  %narrow.i = or i1 %t18.not.i, %t81.not.i
+  %narrow4.i = and i1 %t70.not.i, %narrow.i
+  %t105.not.i = icmp ne i8 %a5, 0
+  %0 = and i1 %t59.not.i, %t105.not.i
+  %narrow5.i = or i1 %0, %narrow4.i
+  %1 = or i8 %a4, %a3
+  %2 = icmp eq i8 %1, 0
+  %narrow7.i = and i1 %2, %narrow5.i
+  %not.t18.not.i = xor i1 %t18.not.i, true
+  %narrow8.i = and i1 %narrow7.i, %not.t18.not.i
+  %narrow9.i = and i1 %t5.not.i, %narrow8.i
+  %res = zext i1 %narrow9.i to i8
   ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i64 @orb_skill_slash_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i32 %a4, i32 %a5, i32 %a6, i32 %a7) local_unnamed_addr #0 {
 entry:
-  %ext0 = zext i8 %a0 to i64
-  %ext4 = zext i32 %a4 to i64
-  %ext5 = zext i32 %a5 to i64
   %ext6 = zext i32 %a6 to i64
-  %cmp_eq_40.not.i = icmp eq i8 %a3, 0
-  %cmp_eq_51.not.i = icmp eq i8 %a1, 0
-  %cmp_eq_62.not.i = icmp eq i8 %a2, 0
-  %alu_71.i = shl nuw i64 %ext6, 32
-  %alu_73.i = or disjoint i64 %alu_71.i, 4
-  %cmp_eq_79.not.i = icmp eq i32 %a7, 0
-  %cmp_le_90.not.not.i = icmp ugt i32 %a7, %a6
-  %alu_119.i = add i64 %alu_71.i, 4294967296
-  %0 = add nsw i64 %ext0, -1
-  %1 = icmp ult i64 %0, 2
-  %sel_137.v.i = select i1 %1, i64 65792, i64 131328
-  %sel_137.i = or disjoint i64 %alu_119.i, %sel_137.v.i
-  %alu_139.i = or disjoint i64 %alu_71.i, 5
-  %sel_144.i = select i1 %cmp_le_90.not.not.i, i64 %sel_137.i, i64 %alu_139.i
-  %sel_149.i = select i1 %cmp_eq_79.not.i, i64 %alu_139.i, i64 %sel_144.i
-  %sel_154.i = select i1 %cmp_eq_62.not.i, i64 %sel_149.i, i64 %alu_73.i
-  %alu_156.i = or disjoint i64 %alu_71.i, 3
-  %sel_161.i = select i1 %cmp_eq_51.not.i, i64 %alu_156.i, i64 %sel_154.i
-  %alu_163.i = or disjoint i64 %alu_71.i, 2
-  %sel_168.i = select i1 %cmp_eq_40.not.i, i64 %alu_163.i, i64 %sel_161.i
-  %alu_170.i = or disjoint i64 %alu_71.i, 1
-  %2 = add nsw i64 %ext4, -1
-  %.not.i = icmp ult i64 %2, %ext5
-  %sel_185.i = select i1 %.not.i, i64 %sel_168.i, i64 %alu_170.i
-  ret i64 %sel_185.i
+  %t46.not.i = icmp eq i8 %a3, 0
+  %t59.not.i = icmp eq i8 %a1, 0
+  %t72.not.i = icmp eq i8 %a2, 0
+  %alu_83.i = shl nuw i64 %ext6, 32
+  %alu_85.i = or disjoint i64 %alu_83.i, 4
+  %t91.not.i = icmp eq i32 %a7, 0
+  %t104.not.not.i = icmp ule i32 %a7, %a6
+  %alu_139.i = add i64 %alu_83.i, 4294967296
+  %0 = add i8 %a0, -1
+  %1 = icmp ult i8 %0, 2
+  %sel_157.v.i = select i1 %1, i64 65792, i64 131328
+  %sel_157.i = or disjoint i64 %alu_139.i, %sel_157.v.i
+  %alu_159.i = or disjoint i64 %alu_83.i, 5
+  %2 = select i1 %t91.not.i, i1 true, i1 %t104.not.not.i
+  %sel_169.i = select i1 %2, i64 %alu_159.i, i64 %sel_157.i
+  %sel_174.i = select i1 %t72.not.i, i64 %sel_169.i, i64 %alu_85.i
+  %alu_176.i = or disjoint i64 %alu_83.i, 3
+  %sel_181.i = select i1 %t59.not.i, i64 %alu_176.i, i64 %sel_174.i
+  %alu_183.i = or disjoint i64 %alu_83.i, 2
+  %sel_188.i = select i1 %t46.not.i, i64 %alu_183.i, i64 %sel_181.i
+  %alu_190.i = or disjoint i64 %alu_83.i, 1
+  %3 = add i32 %a4, -1
+  %.not = icmp ult i32 %3, %a5
+  %sel_205.i = select i1 %.not, i64 %sel_188.i, i64 %alu_190.i
+  ret i64 %sel_205.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_worktree_decision_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i32 %a6, i32 %a7, i32 %a8, i32 %a9) local_unnamed_addr #0 {
 entry:
-  %ext6 = zext i32 %a6 to i64
-  %ext7 = zext i32 %a7 to i64
-  %cmp_eq_9.not.i = icmp eq i8 %a0, 0
-  %cmp_eq_18.not.i = icmp eq i8 %a0, 1
-  %cmp_eq_27.not.i = icmp eq i8 %a2, 0
-  %cmp_eq_36.not.i = icmp eq i8 %a5, 0
-  %cmp_eq_47.not.i = icmp eq i8 %a3, 0
-  %cmp_eq_91.not.i = icmp eq i8 %a4, 0
-  %cmp_eq_102.not.i = icmp eq i32 %a9, 0
-  %cmp_le_115.not.not.i = icmp ugt i32 %a9, %a8
-  %sel_123.i = select i1 %cmp_le_115.not.not.i, i32 257, i32 6
-  %sel_127.i = select i1 %cmp_eq_102.not.i, i32 6, i32 %sel_123.i
-  %sel_131.i = select i1 %cmp_eq_91.not.i, i32 %sel_127.i, i32 5
-  %0 = add nsw i64 %ext6, -1
-  %.not.i = icmp ult i64 %0, %ext7
-  %sel_143.i = select i1 %.not.i, i32 %sel_131.i, i32 4
-  %sel_147.i = select i1 %cmp_eq_47.not.i, i32 4, i32 %sel_143.i
-  %sel_151.i = select i1 %cmp_eq_36.not.i, i32 3, i32 %sel_147.i
-  %sel_155.i = select i1 %cmp_eq_27.not.i, i32 2, i32 %sel_151.i
-  %sel_159.i = select i1 %cmp_eq_18.not.i, i32 %sel_155.i, i32 7
-  %cmp_eq_165.not.i = icmp eq i8 %a1, 0
-  %1 = or i1 %cmp_eq_27.not.i, %cmp_eq_36.not.i
-  %sel_177.i = select i1 %1, i32 1, i32 513
-  %sel_181.i = select i1 %cmp_eq_165.not.i, i32 256, i32 %sel_177.i
-  %sel_186.i = select i1 %cmp_eq_9.not.i, i32 %sel_181.i, i32 %sel_159.i
-  ret i32 %sel_186.i
+  %t9.not.i = icmp eq i8 %a0, 0
+  %t20.not.i = icmp eq i8 %a0, 1
+  %t31.not.i = icmp eq i8 %a2, 0
+  %t42.not.i = icmp eq i8 %a5, 0
+  %t55.not.i = icmp eq i8 %a3, 0
+  %t68.not.i = icmp eq i32 %a6, 0
+  %t81.not.i = icmp eq i32 %a7, 0
+  %t94.not.i = icmp ult i32 %a7, %a6
+  %t107.not.i = icmp eq i8 %a4, 0
+  %t120.not.i = icmp eq i32 %a9, 0
+  %t135.not.not.i = icmp ule i32 %a9, %a8
+  %0 = select i1 %t120.not.i, i1 true, i1 %t135.not.not.i
+  %sel_149.i = select i1 %0, i32 6, i32 257
+  %sel_153.i = select i1 %t107.not.i, i32 %sel_149.i, i32 5
+  %1 = or i1 %t68.not.i, %t81.not.i
+  %2 = or i1 %t55.not.i, %1
+  %3 = select i1 %2, i1 true, i1 %t94.not.i
+  %sel_169.i = select i1 %3, i32 4, i32 %sel_153.i
+  %sel_173.i = select i1 %t42.not.i, i32 3, i32 %sel_169.i
+  %sel_177.i = select i1 %t31.not.i, i32 2, i32 %sel_173.i
+  %sel_181.i = select i1 %t20.not.i, i32 %sel_177.i, i32 7
+  %t187.not.i = icmp eq i8 %a1, 0
+  %4 = or i1 %t31.not.i, %t42.not.i
+  %sel_201.i = select i1 %4, i32 1, i32 513
+  %sel_205.i = select i1 %t187.not.i, i32 256, i32 %sel_201.i
+  %sel_210.i = select i1 %t9.not.i, i32 %sel_205.i, i32 %sel_181.i
+  ret i32 %sel_210.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -8518,369 +8211,369 @@ entry:
   %ext7 = zext i32 %a7 to i64
   %ext8 = zext i32 %a8 to i64
   %ext9 = zext i32 %a9 to i64
-  %cmp_eq_5.not.i = icmp eq i8 %a0, 0
-  br i1 %cmp_eq_5.not.i, label %probe_orb_repo_diff_budget_step.exit, label %ite_then_12.i
+  %t5.not.i = icmp eq i8 %a0, 0
+  br i1 %t5.not.i, label %probe_orb_repo_diff_budget_step.exit, label %ite_then_14.i
 
-ite_then_12.i:                                    ; preds = %entry
-  %cmp_eq_20.not.i = icmp eq i8 %a1, 0
-  br i1 %cmp_eq_20.not.i, label %probe_orb_repo_diff_budget_step.exit, label %ite_then_27.i
+ite_then_14.i:                                    ; preds = %entry
+  %t22.not.i = icmp eq i8 %a1, 0
+  br i1 %t22.not.i, label %probe_orb_repo_diff_budget_step.exit, label %ite_then_31.i
 
-ite_then_27.i:                                    ; preds = %ite_then_12.i
-  %cmp_eq_35.not.i = icmp eq i32 %a8, 0
-  %cmp_eq_50.not.i = icmp eq i32 %a9, 0
-  %or.cond = select i1 %cmp_eq_35.not.i, i1 true, i1 %cmp_eq_50.not.i
-  br i1 %or.cond, label %probe_orb_repo_diff_budget_step.exit, label %ite_then_57.i
+ite_then_31.i:                                    ; preds = %ite_then_14.i
+  %t39.not.i = icmp eq i32 %a8, 0
+  %t56.not.i = icmp eq i32 %a9, 0
+  %or.cond.i = or i1 %t39.not.i, %t56.not.i
+  br i1 %or.cond.i, label %probe_orb_repo_diff_budget_step.exit, label %ite_then_65.i
 
-ite_then_57.i:                                    ; preds = %ite_then_27.i
-  %alu_78.i = add nuw nsw i64 %ext4, %ext3
-  %cmp_eq_82.not.i = icmp eq i8 %a2, 0
-  br i1 %cmp_eq_82.not.i, label %ite_else_90.i, label %ite_else_104.i
+ite_then_65.i:                                    ; preds = %ite_then_31.i
+  %alu_86.i = add nuw nsw i64 %ext4, %ext3
+  %t90.not.i = icmp eq i8 %a2, 0
+  br i1 %t90.not.i, label %ite_else_100.i, label %ite_else_116.i
 
-ite_else_104.i:                                   ; preds = %ite_then_57.i
-  %cmp_lt_1298.not.not.i = icmp ult i64 %alu_78.i, %ext8
-  %cmp_lt_1313.not.i = icmp ult i32 %a9, %a7
-  %cmp_lt_1611.not.not.i = icmp eq i32 %a5, 0
-  %cmp_lt_1632.not.not.i = icmp eq i32 %a6, 0
-  br i1 %cmp_lt_1298.not.not.i, label %ite_then_1305.i, label %ite_else_1306.i
+ite_else_116.i:                                   ; preds = %ite_then_65.i
+  %t884.not.not.i = icmp ult i64 %alu_86.i, %ext8
+  %t901.not.i = icmp ult i32 %a9, %a7
+  %t1093.not.not.i = icmp eq i32 %a5, 0
+  %t1108.not.not.i = icmp eq i32 %a6, 0
+  br i1 %t884.not.not.i, label %ite_then_893.i, label %ite_else_894.i
 
-ite_then_1305.i:                                  ; preds = %ite_else_104.i
-  br i1 %cmp_lt_1313.not.i, label %ite_else_1321.i, label %ite_then_1320.i
+ite_then_893.i:                                   ; preds = %ite_else_116.i
+  br i1 %t901.not.i, label %ite_else_911.i, label %ite_then_910.i
 
-ite_then_1320.i:                                  ; preds = %ite_then_1305.i
-  %alu_1384.i = shl nuw i64 %ext7, 32
-  br i1 %cmp_lt_1611.not.not.i, label %ite_then_1341.i, label %ite_else_1334.i
+ite_then_910.i:                                   ; preds = %ite_then_893.i
+  %alu_972.i = shl nuw i64 %ext7, 32
+  br i1 %t1093.not.not.i, label %ite_then_925.i, label %ite_else_926.i
 
-ite_then_1341.i:                                  ; preds = %ite_then_1320.i
-  br i1 %cmp_lt_1632.not.not.i, label %ite_else_1370.i, label %ite_else_1401.i
+ite_then_925.i:                                   ; preds = %ite_then_910.i
+  br i1 %t1108.not.not.i, label %ite_else_958.i, label %ite_else_991.i
 
-ite_else_1370.i:                                  ; preds = %ite_then_1341.i
-  %alu_1386.i = or disjoint i64 %alu_1384.i, 768
+ite_else_958.i:                                   ; preds = %ite_then_925.i
+  %alu_974.i = or disjoint i64 %alu_972.i, 768
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_1401.i:                                  ; preds = %ite_then_1341.i
-  %alu_1417.i = or disjoint i64 %alu_1384.i, 131840
+ite_else_991.i:                                   ; preds = %ite_then_925.i
+  %alu_1007.i = or disjoint i64 %alu_972.i, 131840
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_1334.i:                                  ; preds = %ite_then_1320.i
-  br i1 %cmp_lt_1632.not.not.i, label %ite_else_1559.i, label %ite_else_1590.i
+ite_else_926.i:                                   ; preds = %ite_then_910.i
+  br i1 %t1108.not.not.i, label %ite_else_1039.i, label %ite_else_1072.i
 
-ite_else_1559.i:                                  ; preds = %ite_else_1334.i
-  %alu_1575.i = or disjoint i64 %alu_1384.i, 66304
+ite_else_1039.i:                                  ; preds = %ite_else_926.i
+  %alu_1055.i = or disjoint i64 %alu_972.i, 66304
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_1590.i:                                  ; preds = %ite_else_1334.i
-  %alu_1606.i = or disjoint i64 %alu_1384.i, 197376
+ite_else_1072.i:                                  ; preds = %ite_else_926.i
+  %alu_1088.i = or disjoint i64 %alu_972.i, 197376
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_1321.i:                                  ; preds = %ite_then_1305.i
-  %alu_1661.i = shl nuw i64 %ext9, 32
-  br i1 %cmp_lt_1611.not.not.i, label %ite_then_1626.i, label %ite_else_1619.i
+ite_else_911.i:                                   ; preds = %ite_then_893.i
+  %alu_1141.i = shl nuw i64 %ext9, 32
+  br i1 %t1093.not.not.i, label %ite_then_1102.i, label %ite_else_1103.i
 
-ite_then_1626.i:                                  ; preds = %ite_else_1321.i
-  br i1 %cmp_lt_1632.not.not.i, label %ite_then_1654.i, label %ite_then_1685.i
+ite_then_1102.i:                                  ; preds = %ite_else_911.i
+  br i1 %t1108.not.not.i, label %ite_then_1134.i, label %ite_then_1167.i
 
-ite_then_1654.i:                                  ; preds = %ite_then_1626.i
-  %alu_1663.i = or disjoint i64 %alu_1661.i, 2816
+ite_then_1134.i:                                  ; preds = %ite_then_1102.i
+  %alu_1143.i = or disjoint i64 %alu_1141.i, 2816
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_then_1685.i:                                  ; preds = %ite_then_1626.i
-  %alu_1694.i = or disjoint i64 %alu_1661.i, 133888
+ite_then_1167.i:                                  ; preds = %ite_then_1102.i
+  %alu_1176.i = or disjoint i64 %alu_1141.i, 133888
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_1619.i:                                  ; preds = %ite_else_1321.i
-  br i1 %cmp_lt_1632.not.not.i, label %ite_then_1843.i, label %ite_then_1874.i
+ite_else_1103.i:                                  ; preds = %ite_else_911.i
+  br i1 %t1108.not.not.i, label %ite_then_1215.i, label %ite_then_1248.i
 
-ite_then_1843.i:                                  ; preds = %ite_else_1619.i
-  %alu_1852.i = or disjoint i64 %alu_1661.i, 68352
+ite_then_1215.i:                                  ; preds = %ite_else_1103.i
+  %alu_1224.i = or disjoint i64 %alu_1141.i, 68352
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_then_1874.i:                                  ; preds = %ite_else_1619.i
-  %alu_1883.i = or disjoint i64 %alu_1661.i, 199424
+ite_then_1248.i:                                  ; preds = %ite_else_1103.i
+  %alu_1257.i = or disjoint i64 %alu_1141.i, 199424
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_1306.i:                                  ; preds = %ite_else_104.i
-  br i1 %cmp_lt_1313.not.i, label %ite_else_1906.i, label %ite_then_1905.i
+ite_else_894.i:                                   ; preds = %ite_else_116.i
+  br i1 %t901.not.i, label %ite_else_1282.i, label %ite_then_1281.i
 
-ite_then_1905.i:                                  ; preds = %ite_else_1306.i
-  %alu_1969.i = shl nuw i64 %ext7, 32
-  br i1 %cmp_lt_1611.not.not.i, label %ite_then_1926.i, label %ite_else_1919.i
+ite_then_1281.i:                                  ; preds = %ite_else_894.i
+  %alu_1343.i = shl nuw i64 %ext7, 32
+  br i1 %t1093.not.not.i, label %ite_then_1296.i, label %ite_else_1297.i
 
-ite_then_1926.i:                                  ; preds = %ite_then_1905.i
-  br i1 %cmp_lt_1632.not.not.i, label %ite_else_1955.i, label %ite_else_1986.i
+ite_then_1296.i:                                  ; preds = %ite_then_1281.i
+  br i1 %t1108.not.not.i, label %ite_else_1329.i, label %ite_else_1362.i
 
-ite_else_1955.i:                                  ; preds = %ite_then_1926.i
-  %alu_1971.i = or disjoint i64 %alu_1969.i, 1792
+ite_else_1329.i:                                  ; preds = %ite_then_1296.i
+  %alu_1345.i = or disjoint i64 %alu_1343.i, 1792
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_1986.i:                                  ; preds = %ite_then_1926.i
-  %alu_2002.i = or disjoint i64 %alu_1969.i, 132864
+ite_else_1362.i:                                  ; preds = %ite_then_1296.i
+  %alu_1378.i = or disjoint i64 %alu_1343.i, 132864
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_1919.i:                                  ; preds = %ite_then_1905.i
-  br i1 %cmp_lt_1632.not.not.i, label %ite_else_2144.i, label %ite_else_2175.i
+ite_else_1297.i:                                  ; preds = %ite_then_1281.i
+  br i1 %t1108.not.not.i, label %ite_else_1410.i, label %ite_else_1443.i
 
-ite_else_2144.i:                                  ; preds = %ite_else_1919.i
-  %alu_2160.i = or disjoint i64 %alu_1969.i, 67328
+ite_else_1410.i:                                  ; preds = %ite_else_1297.i
+  %alu_1426.i = or disjoint i64 %alu_1343.i, 67328
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_2175.i:                                  ; preds = %ite_else_1919.i
-  %alu_2191.i = or disjoint i64 %alu_1969.i, 198400
+ite_else_1443.i:                                  ; preds = %ite_else_1297.i
+  %alu_1459.i = or disjoint i64 %alu_1343.i, 198400
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_1906.i:                                  ; preds = %ite_else_1306.i
-  %alu_2246.i = shl nuw i64 %ext9, 32
-  br i1 %cmp_lt_1611.not.not.i, label %ite_then_2211.i, label %ite_else_2204.i
+ite_else_1282.i:                                  ; preds = %ite_else_894.i
+  %alu_1512.i = shl nuw i64 %ext9, 32
+  br i1 %t1093.not.not.i, label %ite_then_1473.i, label %ite_else_1474.i
 
-ite_then_2211.i:                                  ; preds = %ite_else_1906.i
-  br i1 %cmp_lt_1632.not.not.i, label %ite_then_2239.i, label %ite_then_2270.i
+ite_then_1473.i:                                  ; preds = %ite_else_1282.i
+  br i1 %t1108.not.not.i, label %ite_then_1505.i, label %ite_then_1538.i
 
-ite_then_2239.i:                                  ; preds = %ite_then_2211.i
-  %alu_2248.i = or disjoint i64 %alu_2246.i, 3840
+ite_then_1505.i:                                  ; preds = %ite_then_1473.i
+  %alu_1514.i = or disjoint i64 %alu_1512.i, 3840
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_then_2270.i:                                  ; preds = %ite_then_2211.i
-  %alu_2279.i = or disjoint i64 %alu_2246.i, 134912
+ite_then_1538.i:                                  ; preds = %ite_then_1473.i
+  %alu_1547.i = or disjoint i64 %alu_1512.i, 134912
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_2204.i:                                  ; preds = %ite_else_1906.i
-  br i1 %cmp_lt_1632.not.not.i, label %ite_then_2428.i, label %ite_then_2459.i
+ite_else_1474.i:                                  ; preds = %ite_else_1282.i
+  br i1 %t1108.not.not.i, label %ite_then_1586.i, label %ite_then_1619.i
 
-ite_then_2428.i:                                  ; preds = %ite_else_2204.i
-  %alu_2437.i = or disjoint i64 %alu_2246.i, 69376
+ite_then_1586.i:                                  ; preds = %ite_else_1474.i
+  %alu_1595.i = or disjoint i64 %alu_1512.i, 69376
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_then_2459.i:                                  ; preds = %ite_else_2204.i
-  %alu_2468.i = or disjoint i64 %alu_2246.i, 200448
+ite_then_1619.i:                                  ; preds = %ite_else_1474.i
+  %alu_1628.i = or disjoint i64 %alu_1512.i, 200448
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_90.i:                                    ; preds = %ite_then_57.i
-  %cmp_lt_2481.not.not.i = icmp eq i64 %alu_78.i, 0
-  br i1 %cmp_lt_2481.not.not.i, label %ite_then_2504.i, label %ite_else_2489.i
+ite_else_100.i:                                   ; preds = %ite_then_65.i
+  %t1641.not.not.i = icmp eq i64 %alu_86.i, 0
+  br i1 %t1641.not.not.i, label %ite_then_1668.i, label %ite_else_1651.i
 
-ite_then_2504.i:                                  ; preds = %ite_else_90.i
-  %cmp_lt_2512.not.i = icmp ult i32 %a9, %a7
-  %cmp_lt_2810.not.not.i = icmp eq i32 %a5, 0
-  %cmp_lt_2831.not.not.i = icmp eq i32 %a6, 0
-  br i1 %cmp_lt_2512.not.i, label %ite_else_2520.i, label %ite_then_2519.i
+ite_then_1668.i:                                  ; preds = %ite_else_100.i
+  %t1676.not.i = icmp ult i32 %a9, %a7
+  %t1868.not.not.i = icmp eq i32 %a5, 0
+  %t1883.not.not.i = icmp eq i32 %a6, 0
+  br i1 %t1676.not.i, label %ite_else_1686.i, label %ite_then_1685.i
 
-ite_then_2519.i:                                  ; preds = %ite_then_2504.i
-  %alu_2583.i = shl nuw i64 %ext7, 32
-  br i1 %cmp_lt_2810.not.not.i, label %ite_then_2540.i, label %ite_else_2533.i
+ite_then_1685.i:                                  ; preds = %ite_then_1668.i
+  %alu_1747.i = shl nuw i64 %ext7, 32
+  br i1 %t1868.not.not.i, label %ite_then_1700.i, label %ite_else_1701.i
 
-ite_then_2540.i:                                  ; preds = %ite_then_2519.i
-  br i1 %cmp_lt_2831.not.not.i, label %ite_else_2569.i, label %ite_else_2600.i
+ite_then_1700.i:                                  ; preds = %ite_then_1685.i
+  br i1 %t1883.not.not.i, label %ite_else_1733.i, label %ite_else_1766.i
 
-ite_else_2569.i:                                  ; preds = %ite_then_2540.i
-  %alu_2585.i = or disjoint i64 %alu_2583.i, 256
+ite_else_1733.i:                                  ; preds = %ite_then_1700.i
+  %alu_1749.i = or disjoint i64 %alu_1747.i, 256
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_2600.i:                                  ; preds = %ite_then_2540.i
-  %alu_2616.i = or disjoint i64 %alu_2583.i, 131328
+ite_else_1766.i:                                  ; preds = %ite_then_1700.i
+  %alu_1782.i = or disjoint i64 %alu_1747.i, 131328
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_2533.i:                                  ; preds = %ite_then_2519.i
-  br i1 %cmp_lt_2831.not.not.i, label %ite_else_2758.i, label %ite_else_2789.i
+ite_else_1701.i:                                  ; preds = %ite_then_1685.i
+  br i1 %t1883.not.not.i, label %ite_else_1814.i, label %ite_else_1847.i
 
-ite_else_2758.i:                                  ; preds = %ite_else_2533.i
-  %alu_2774.i = or disjoint i64 %alu_2583.i, 65792
+ite_else_1814.i:                                  ; preds = %ite_else_1701.i
+  %alu_1830.i = or disjoint i64 %alu_1747.i, 65792
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_2789.i:                                  ; preds = %ite_else_2533.i
-  %alu_2805.i = or disjoint i64 %alu_2583.i, 196864
+ite_else_1847.i:                                  ; preds = %ite_else_1701.i
+  %alu_1863.i = or disjoint i64 %alu_1747.i, 196864
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_2520.i:                                  ; preds = %ite_then_2504.i
-  %alu_2860.i = shl nuw i64 %ext9, 32
-  br i1 %cmp_lt_2810.not.not.i, label %ite_then_2825.i, label %ite_else_2818.i
+ite_else_1686.i:                                  ; preds = %ite_then_1668.i
+  %alu_1916.i = shl nuw i64 %ext9, 32
+  br i1 %t1868.not.not.i, label %ite_then_1877.i, label %ite_else_1878.i
 
-ite_then_2825.i:                                  ; preds = %ite_else_2520.i
-  br i1 %cmp_lt_2831.not.not.i, label %ite_then_2853.i, label %ite_then_2884.i
+ite_then_1877.i:                                  ; preds = %ite_else_1686.i
+  br i1 %t1883.not.not.i, label %ite_then_1909.i, label %ite_then_1942.i
 
-ite_then_2853.i:                                  ; preds = %ite_then_2825.i
-  %alu_2862.i = or disjoint i64 %alu_2860.i, 2304
+ite_then_1909.i:                                  ; preds = %ite_then_1877.i
+  %alu_1918.i = or disjoint i64 %alu_1916.i, 2304
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_then_2884.i:                                  ; preds = %ite_then_2825.i
-  %alu_2893.i = or disjoint i64 %alu_2860.i, 133376
+ite_then_1942.i:                                  ; preds = %ite_then_1877.i
+  %alu_1951.i = or disjoint i64 %alu_1916.i, 133376
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_2818.i:                                  ; preds = %ite_else_2520.i
-  br i1 %cmp_lt_2831.not.not.i, label %ite_then_3042.i, label %ite_then_3073.i
+ite_else_1878.i:                                  ; preds = %ite_else_1686.i
+  br i1 %t1883.not.not.i, label %ite_then_1990.i, label %ite_then_2023.i
 
-ite_then_3042.i:                                  ; preds = %ite_else_2818.i
-  %alu_3051.i = or disjoint i64 %alu_2860.i, 67840
+ite_then_1990.i:                                  ; preds = %ite_else_1878.i
+  %alu_1999.i = or disjoint i64 %alu_1916.i, 67840
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_then_3073.i:                                  ; preds = %ite_else_2818.i
-  %alu_3082.i = or disjoint i64 %alu_2860.i, 198912
+ite_then_2023.i:                                  ; preds = %ite_else_1878.i
+  %alu_2032.i = or disjoint i64 %alu_1916.i, 198912
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_2489.i:                                  ; preds = %ite_else_90.i
-  %cmp_lt_3683.not.i = icmp ugt i64 %alu_78.i, %ext8
-  %cmp_lt_4283.not.i = icmp ult i32 %a9, %a7
-  %cmp_lt_4581.not.not.i = icmp eq i32 %a5, 0
-  %cmp_lt_4602.not.not.i = icmp eq i32 %a6, 0
-  br i1 %cmp_lt_3683.not.i, label %ite_else_3691.i, label %ite_then_3690.i
+ite_else_1651.i:                                  ; preds = %ite_else_100.i
+  %t2419.not.i = icmp ugt i64 %alu_86.i, %ext8
+  %t2807.not.i = icmp ult i32 %a9, %a7
+  %t2999.not.not.i = icmp eq i32 %a5, 0
+  %t3014.not.not.i = icmp eq i32 %a6, 0
+  br i1 %t2419.not.i, label %ite_else_2429.i, label %ite_then_2428.i
 
-ite_then_3690.i:                                  ; preds = %ite_else_2489.i
-  br i1 %cmp_lt_4283.not.i, label %ite_else_3706.i, label %ite_then_3705.i
+ite_then_2428.i:                                  ; preds = %ite_else_1651.i
+  br i1 %t2807.not.i, label %ite_else_2446.i, label %ite_then_2445.i
 
-ite_then_3705.i:                                  ; preds = %ite_then_3690.i
-  %alu_3769.i = shl nuw i64 %ext7, 32
-  br i1 %cmp_lt_4581.not.not.i, label %ite_then_3726.i, label %ite_else_3719.i
+ite_then_2445.i:                                  ; preds = %ite_then_2428.i
+  %alu_2507.i = shl nuw i64 %ext7, 32
+  br i1 %t2999.not.not.i, label %ite_then_2460.i, label %ite_else_2461.i
 
-ite_then_3726.i:                                  ; preds = %ite_then_3705.i
-  br i1 %cmp_lt_4602.not.not.i, label %ite_else_3755.i, label %ite_else_3786.i
+ite_then_2460.i:                                  ; preds = %ite_then_2445.i
+  br i1 %t3014.not.not.i, label %ite_else_2493.i, label %ite_else_2526.i
 
-ite_else_3755.i:                                  ; preds = %ite_then_3726.i
-  %alu_3771.i = or disjoint i64 %alu_3769.i, 768
+ite_else_2493.i:                                  ; preds = %ite_then_2460.i
+  %alu_2509.i = or disjoint i64 %alu_2507.i, 768
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_3786.i:                                  ; preds = %ite_then_3726.i
-  %alu_3802.i = or disjoint i64 %alu_3769.i, 131840
+ite_else_2526.i:                                  ; preds = %ite_then_2460.i
+  %alu_2542.i = or disjoint i64 %alu_2507.i, 131840
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_3719.i:                                  ; preds = %ite_then_3705.i
-  br i1 %cmp_lt_4602.not.not.i, label %ite_else_3944.i, label %ite_else_3975.i
+ite_else_2461.i:                                  ; preds = %ite_then_2445.i
+  br i1 %t3014.not.not.i, label %ite_else_2574.i, label %ite_else_2607.i
 
-ite_else_3944.i:                                  ; preds = %ite_else_3719.i
-  %alu_3960.i = or disjoint i64 %alu_3769.i, 66304
+ite_else_2574.i:                                  ; preds = %ite_else_2461.i
+  %alu_2590.i = or disjoint i64 %alu_2507.i, 66304
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_3975.i:                                  ; preds = %ite_else_3719.i
-  %alu_3991.i = or disjoint i64 %alu_3769.i, 197376
+ite_else_2607.i:                                  ; preds = %ite_else_2461.i
+  %alu_2623.i = or disjoint i64 %alu_2507.i, 197376
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_3706.i:                                  ; preds = %ite_then_3690.i
-  %alu_4046.i = shl nuw i64 %ext9, 32
-  br i1 %cmp_lt_4581.not.not.i, label %ite_then_4011.i, label %ite_else_4004.i
+ite_else_2446.i:                                  ; preds = %ite_then_2428.i
+  %alu_2676.i = shl nuw i64 %ext9, 32
+  br i1 %t2999.not.not.i, label %ite_then_2637.i, label %ite_else_2638.i
 
-ite_then_4011.i:                                  ; preds = %ite_else_3706.i
-  br i1 %cmp_lt_4602.not.not.i, label %ite_then_4039.i, label %ite_then_4070.i
+ite_then_2637.i:                                  ; preds = %ite_else_2446.i
+  br i1 %t3014.not.not.i, label %ite_then_2669.i, label %ite_then_2702.i
 
-ite_then_4039.i:                                  ; preds = %ite_then_4011.i
-  %alu_4048.i = or disjoint i64 %alu_4046.i, 2816
+ite_then_2669.i:                                  ; preds = %ite_then_2637.i
+  %alu_2678.i = or disjoint i64 %alu_2676.i, 2816
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_then_4070.i:                                  ; preds = %ite_then_4011.i
-  %alu_4079.i = or disjoint i64 %alu_4046.i, 133888
+ite_then_2702.i:                                  ; preds = %ite_then_2637.i
+  %alu_2711.i = or disjoint i64 %alu_2676.i, 133888
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_4004.i:                                  ; preds = %ite_else_3706.i
-  br i1 %cmp_lt_4602.not.not.i, label %ite_then_4228.i, label %ite_then_4259.i
+ite_else_2638.i:                                  ; preds = %ite_else_2446.i
+  br i1 %t3014.not.not.i, label %ite_then_2750.i, label %ite_then_2783.i
 
-ite_then_4228.i:                                  ; preds = %ite_else_4004.i
-  %alu_4237.i = or disjoint i64 %alu_4046.i, 68352
+ite_then_2750.i:                                  ; preds = %ite_else_2638.i
+  %alu_2759.i = or disjoint i64 %alu_2676.i, 68352
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_then_4259.i:                                  ; preds = %ite_else_4004.i
-  %alu_4268.i = or disjoint i64 %alu_4046.i, 199424
+ite_then_2783.i:                                  ; preds = %ite_else_2638.i
+  %alu_2792.i = or disjoint i64 %alu_2676.i, 199424
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_3691.i:                                  ; preds = %ite_else_2489.i
-  br i1 %cmp_lt_4283.not.i, label %ite_else_4291.i, label %ite_then_4290.i
+ite_else_2429.i:                                  ; preds = %ite_else_1651.i
+  br i1 %t2807.not.i, label %ite_else_2817.i, label %ite_then_2816.i
 
-ite_then_4290.i:                                  ; preds = %ite_else_3691.i
-  %alu_4354.i = shl nuw i64 %ext7, 32
-  br i1 %cmp_lt_4581.not.not.i, label %ite_then_4311.i, label %ite_else_4304.i
+ite_then_2816.i:                                  ; preds = %ite_else_2429.i
+  %alu_2878.i = shl nuw i64 %ext7, 32
+  br i1 %t2999.not.not.i, label %ite_then_2831.i, label %ite_else_2832.i
 
-ite_then_4311.i:                                  ; preds = %ite_then_4290.i
-  br i1 %cmp_lt_4602.not.not.i, label %ite_else_4340.i, label %ite_else_4371.i
+ite_then_2831.i:                                  ; preds = %ite_then_2816.i
+  br i1 %t3014.not.not.i, label %ite_else_2864.i, label %ite_else_2897.i
 
-ite_else_4340.i:                                  ; preds = %ite_then_4311.i
-  %alu_4356.i = or disjoint i64 %alu_4354.i, 1792
+ite_else_2864.i:                                  ; preds = %ite_then_2831.i
+  %alu_2880.i = or disjoint i64 %alu_2878.i, 1792
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_4371.i:                                  ; preds = %ite_then_4311.i
-  %alu_4387.i = or disjoint i64 %alu_4354.i, 132864
+ite_else_2897.i:                                  ; preds = %ite_then_2831.i
+  %alu_2913.i = or disjoint i64 %alu_2878.i, 132864
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_4304.i:                                  ; preds = %ite_then_4290.i
-  br i1 %cmp_lt_4602.not.not.i, label %ite_else_4529.i, label %ite_else_4560.i
+ite_else_2832.i:                                  ; preds = %ite_then_2816.i
+  br i1 %t3014.not.not.i, label %ite_else_2945.i, label %ite_else_2978.i
 
-ite_else_4529.i:                                  ; preds = %ite_else_4304.i
-  %alu_4545.i = or disjoint i64 %alu_4354.i, 67328
+ite_else_2945.i:                                  ; preds = %ite_else_2832.i
+  %alu_2961.i = or disjoint i64 %alu_2878.i, 67328
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_4560.i:                                  ; preds = %ite_else_4304.i
-  %alu_4576.i = or disjoint i64 %alu_4354.i, 198400
+ite_else_2978.i:                                  ; preds = %ite_else_2832.i
+  %alu_2994.i = or disjoint i64 %alu_2878.i, 198400
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_4291.i:                                  ; preds = %ite_else_3691.i
-  %alu_4631.i = shl nuw i64 %ext9, 32
-  br i1 %cmp_lt_4581.not.not.i, label %ite_then_4596.i, label %ite_else_4589.i
+ite_else_2817.i:                                  ; preds = %ite_else_2429.i
+  %alu_3047.i = shl nuw i64 %ext9, 32
+  br i1 %t2999.not.not.i, label %ite_then_3008.i, label %ite_else_3009.i
 
-ite_then_4596.i:                                  ; preds = %ite_else_4291.i
-  br i1 %cmp_lt_4602.not.not.i, label %ite_then_4624.i, label %ite_then_4655.i
+ite_then_3008.i:                                  ; preds = %ite_else_2817.i
+  br i1 %t3014.not.not.i, label %ite_then_3040.i, label %ite_then_3073.i
 
-ite_then_4624.i:                                  ; preds = %ite_then_4596.i
-  %alu_4633.i = or disjoint i64 %alu_4631.i, 3840
+ite_then_3040.i:                                  ; preds = %ite_then_3008.i
+  %alu_3049.i = or disjoint i64 %alu_3047.i, 3840
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_then_4655.i:                                  ; preds = %ite_then_4596.i
-  %alu_4664.i = or disjoint i64 %alu_4631.i, 134912
+ite_then_3073.i:                                  ; preds = %ite_then_3008.i
+  %alu_3082.i = or disjoint i64 %alu_3047.i, 134912
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_else_4589.i:                                  ; preds = %ite_else_4291.i
-  br i1 %cmp_lt_4602.not.not.i, label %ite_then_4813.i, label %ite_then_4844.i
+ite_else_3009.i:                                  ; preds = %ite_else_2817.i
+  br i1 %t3014.not.not.i, label %ite_then_3121.i, label %ite_then_3154.i
 
-ite_then_4813.i:                                  ; preds = %ite_else_4589.i
-  %alu_4822.i = or disjoint i64 %alu_4631.i, 69376
+ite_then_3121.i:                                  ; preds = %ite_else_3009.i
+  %alu_3130.i = or disjoint i64 %alu_3047.i, 69376
   br label %probe_orb_repo_diff_budget_step.exit
 
-ite_then_4844.i:                                  ; preds = %ite_else_4589.i
-  %alu_4853.i = or disjoint i64 %alu_4631.i, 200448
+ite_then_3154.i:                                  ; preds = %ite_else_3009.i
+  %alu_3163.i = or disjoint i64 %alu_3047.i, 200448
   br label %probe_orb_repo_diff_budget_step.exit
 
-probe_orb_repo_diff_budget_step.exit:             ; preds = %entry, %ite_then_12.i, %ite_then_27.i, %ite_else_1370.i, %ite_else_1401.i, %ite_else_1559.i, %ite_else_1590.i, %ite_then_1654.i, %ite_then_1685.i, %ite_then_1843.i, %ite_then_1874.i, %ite_else_1955.i, %ite_else_1986.i, %ite_else_2144.i, %ite_else_2175.i, %ite_then_2239.i, %ite_then_2270.i, %ite_then_2428.i, %ite_then_2459.i, %ite_else_2569.i, %ite_else_2600.i, %ite_else_2758.i, %ite_else_2789.i, %ite_then_2853.i, %ite_then_2884.i, %ite_then_3042.i, %ite_then_3073.i, %ite_else_3755.i, %ite_else_3786.i, %ite_else_3944.i, %ite_else_3975.i, %ite_then_4039.i, %ite_then_4070.i, %ite_then_4228.i, %ite_then_4259.i, %ite_else_4340.i, %ite_else_4371.i, %ite_else_4529.i, %ite_else_4560.i, %ite_then_4624.i, %ite_then_4655.i, %ite_then_4813.i, %ite_then_4844.i
-  %common.ret.op.i = phi i64 [ %alu_1386.i, %ite_else_1370.i ], [ %alu_1417.i, %ite_else_1401.i ], [ %alu_1575.i, %ite_else_1559.i ], [ %alu_1606.i, %ite_else_1590.i ], [ %alu_1663.i, %ite_then_1654.i ], [ %alu_1694.i, %ite_then_1685.i ], [ %alu_1852.i, %ite_then_1843.i ], [ %alu_1883.i, %ite_then_1874.i ], [ %alu_1971.i, %ite_else_1955.i ], [ %alu_2002.i, %ite_else_1986.i ], [ %alu_2160.i, %ite_else_2144.i ], [ %alu_2191.i, %ite_else_2175.i ], [ %alu_2248.i, %ite_then_2239.i ], [ %alu_2279.i, %ite_then_2270.i ], [ %alu_2437.i, %ite_then_2428.i ], [ %alu_2468.i, %ite_then_2459.i ], [ %alu_2585.i, %ite_else_2569.i ], [ %alu_2616.i, %ite_else_2600.i ], [ %alu_2774.i, %ite_else_2758.i ], [ %alu_2805.i, %ite_else_2789.i ], [ %alu_2862.i, %ite_then_2853.i ], [ %alu_2893.i, %ite_then_2884.i ], [ %alu_3051.i, %ite_then_3042.i ], [ %alu_3082.i, %ite_then_3073.i ], [ %alu_3771.i, %ite_else_3755.i ], [ %alu_3802.i, %ite_else_3786.i ], [ %alu_3960.i, %ite_else_3944.i ], [ %alu_3991.i, %ite_else_3975.i ], [ %alu_4048.i, %ite_then_4039.i ], [ %alu_4079.i, %ite_then_4070.i ], [ %alu_4237.i, %ite_then_4228.i ], [ %alu_4268.i, %ite_then_4259.i ], [ %alu_4356.i, %ite_else_4340.i ], [ %alu_4387.i, %ite_else_4371.i ], [ %alu_4545.i, %ite_else_4529.i ], [ %alu_4576.i, %ite_else_4560.i ], [ %alu_4633.i, %ite_then_4624.i ], [ %alu_4664.i, %ite_then_4655.i ], [ %alu_4822.i, %ite_then_4813.i ], [ %alu_4853.i, %ite_then_4844.i ], [ 3, %ite_then_27.i ], [ 2, %ite_then_12.i ], [ 1, %entry ]
+probe_orb_repo_diff_budget_step.exit:             ; preds = %entry, %ite_then_14.i, %ite_then_31.i, %ite_else_958.i, %ite_else_991.i, %ite_else_1039.i, %ite_else_1072.i, %ite_then_1134.i, %ite_then_1167.i, %ite_then_1215.i, %ite_then_1248.i, %ite_else_1329.i, %ite_else_1362.i, %ite_else_1410.i, %ite_else_1443.i, %ite_then_1505.i, %ite_then_1538.i, %ite_then_1586.i, %ite_then_1619.i, %ite_else_1733.i, %ite_else_1766.i, %ite_else_1814.i, %ite_else_1847.i, %ite_then_1909.i, %ite_then_1942.i, %ite_then_1990.i, %ite_then_2023.i, %ite_else_2493.i, %ite_else_2526.i, %ite_else_2574.i, %ite_else_2607.i, %ite_then_2669.i, %ite_then_2702.i, %ite_then_2750.i, %ite_then_2783.i, %ite_else_2864.i, %ite_else_2897.i, %ite_else_2945.i, %ite_else_2978.i, %ite_then_3040.i, %ite_then_3073.i, %ite_then_3121.i, %ite_then_3154.i
+  %common.ret.op.i = phi i64 [ 2, %ite_then_14.i ], [ 3, %ite_then_31.i ], [ 1, %entry ], [ %alu_1547.i, %ite_then_1538.i ], [ %alu_1595.i, %ite_then_1586.i ], [ %alu_3163.i, %ite_then_3154.i ], [ %alu_1224.i, %ite_then_1215.i ], [ %alu_3130.i, %ite_then_3121.i ], [ %alu_1999.i, %ite_then_1990.i ], [ %alu_3082.i, %ite_then_3073.i ], [ %alu_1257.i, %ite_then_1248.i ], [ %alu_3049.i, %ite_then_3040.i ], [ %alu_2994.i, %ite_else_2978.i ], [ %alu_1749.i, %ite_else_1733.i ], [ %alu_2961.i, %ite_else_2945.i ], [ %alu_1951.i, %ite_then_1942.i ], [ %alu_2913.i, %ite_else_2897.i ], [ %alu_1345.i, %ite_else_1329.i ], [ %alu_2880.i, %ite_else_2864.i ], [ %alu_1628.i, %ite_then_1619.i ], [ %alu_1378.i, %ite_else_1362.i ], [ %alu_2792.i, %ite_then_2783.i ], [ %alu_1918.i, %ite_then_1909.i ], [ %alu_2759.i, %ite_then_2750.i ], [ %alu_1426.i, %ite_else_1410.i ], [ %alu_2711.i, %ite_then_2702.i ], [ %alu_1863.i, %ite_else_1847.i ], [ %alu_2678.i, %ite_then_2669.i ], [ %alu_2623.i, %ite_else_2607.i ], [ %alu_1459.i, %ite_else_1443.i ], [ %alu_2590.i, %ite_else_2574.i ], [ %alu_1514.i, %ite_then_1505.i ], [ %alu_2509.i, %ite_else_2493.i ], [ %alu_974.i, %ite_else_958.i ], [ %alu_1782.i, %ite_else_1766.i ], [ %alu_1007.i, %ite_else_991.i ], [ %alu_2542.i, %ite_else_2526.i ], [ %alu_1055.i, %ite_else_1039.i ], [ %alu_1830.i, %ite_else_1814.i ], [ %alu_1088.i, %ite_else_1072.i ], [ %alu_1143.i, %ite_then_1134.i ], [ %alu_2032.i, %ite_then_2023.i ], [ %alu_1176.i, %ite_then_1167.i ]
   ret i64 %common.ret.op.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local zeroext i8 @orb_sidebar_move_target_admit(i8 zeroext %a0, i8 zeroext %a1, i32 %a2, i32 %a3, i32 %a4, i32 %a5, i32 %a6) local_unnamed_addr #0 {
 entry:
-  %cmp_le_17.i = icmp ugt i8 %a0, 3
-  %cmp_eq_26.not.i = icmp ne i8 %a0, 1
-  %cmp_eq_35.not.i = icmp eq i8 %a0, 2
-  %cmp_eq_46.not.i = icmp ne i32 %a2, %a5
-  %sel_54.i = zext i1 %cmp_eq_46.not.i to i8
-  %sel_58.i = select i1 %cmp_eq_26.not.i, i8 %sel_54.i, i8 0
-  %sel_62.i = select i1 %cmp_le_17.i, i8 0, i8 %sel_58.i
-  %cmp_eq_68.not.i = icmp ne i32 %a3, %a6
-  %narrow.i = and i1 %cmp_eq_26.not.i, %cmp_eq_68.not.i
-  %sel_80.i = zext i1 %narrow.i to i8
-  %sel_84.i = select i1 %cmp_le_17.i, i8 0, i8 %sel_80.i
-  %sel_89.i = select i1 %cmp_eq_46.not.i, i8 %sel_62.i, i8 %sel_84.i
-  %cmp_eq_95.not.i = icmp ne i32 %a4, %a6
-  %sel_103.i = zext i1 %cmp_eq_95.not.i to i8
-  %sel_107.i = select i1 %cmp_eq_26.not.i, i8 %sel_103.i, i8 0
-  %sel_111.i = select i1 %cmp_le_17.i, i8 0, i8 %sel_107.i
-  %sel_116.i = select i1 %cmp_eq_46.not.i, i8 %sel_62.i, i8 %sel_111.i
-  %sel_121.i = select i1 %cmp_eq_35.not.i, i8 %sel_116.i, i8 %sel_89.i
-  %cmp_eq_130.not.i = icmp eq i8 %a1, 1
-  %sel_139.i = select i1 %cmp_eq_130.not.i, i8 0, i8 %sel_54.i
-  %sel_143.i = select i1 %cmp_le_17.i, i8 0, i8 %sel_139.i
-  %sel_160.i = select i1 %cmp_eq_130.not.i, i8 0, i8 %sel_103.i
-  %sel_164.i = select i1 %cmp_le_17.i, i8 0, i8 %sel_160.i
-  %sel_169.i = select i1 %cmp_eq_46.not.i, i8 %sel_143.i, i8 %sel_164.i
-  %sel_184.i = select i1 %cmp_eq_26.not.i, i8 %sel_121.i, i8 %sel_169.i
-  %cmp_eq_188.not.i = icmp eq i32 %a2, 0
-  %cmp_eq_197.not.i = icmp eq i32 %a5, 0
-  %sel_206.i = select i1 %cmp_eq_188.not.i, i8 %sel_58.i, i8 0
-  %sel_210.i = select i1 %cmp_eq_188.not.i, i8 %sel_80.i, i8 0
-  %sel_215.i = select i1 %cmp_eq_46.not.i, i8 %sel_206.i, i8 %sel_210.i
-  %sel_219.i = select i1 %cmp_eq_188.not.i, i8 %sel_107.i, i8 0
-  %sel_224.i = select i1 %cmp_eq_46.not.i, i8 %sel_206.i, i8 %sel_219.i
-  %sel_229.i = select i1 %cmp_eq_35.not.i, i8 %sel_224.i, i8 %sel_215.i
-  %sel_238.i = select i1 %cmp_eq_188.not.i, i8 %sel_139.i, i8 0
-  %sel_251.i = select i1 %cmp_eq_188.not.i, i8 %sel_160.i, i8 0
-  %sel_256.i = select i1 %cmp_eq_46.not.i, i8 %sel_238.i, i8 %sel_251.i
-  %sel_271.i = select i1 %cmp_eq_26.not.i, i8 %sel_229.i, i8 %sel_256.i
-  %sel_276.i = select i1 %cmp_eq_197.not.i, i8 %sel_271.i, i8 %sel_184.i
-  %sel_280.i = select i1 %cmp_eq_188.not.i, i8 0, i8 %sel_276.i
-  %sel_285.i = select i1 %cmp_le_17.i, i8 %sel_184.i, i8 %sel_280.i
-  ret i8 %sel_285.i
+  %t17.i = icmp ugt i8 %a0, 3
+  %t28.not.i = icmp ne i8 %a0, 1
+  %t39.not.i = icmp eq i8 %a0, 2
+  %t52.not.i = icmp ne i32 %a2, %a5
+  %sel_62.i = zext i1 %t52.not.i to i8
+  %sel_66.i = select i1 %t28.not.i, i8 %sel_62.i, i8 0
+  %sel_70.i = select i1 %t17.i, i8 0, i8 %sel_66.i
+  %t76.not.i = icmp ne i32 %a3, %a6
+  %narrow.i = and i1 %t28.not.i, %t76.not.i
+  %sel_90.i = zext i1 %narrow.i to i8
+  %sel_94.i = select i1 %t17.i, i8 0, i8 %sel_90.i
+  %sel_99.i = select i1 %t52.not.i, i8 %sel_70.i, i8 %sel_94.i
+  %t105.not.i = icmp ne i32 %a4, %a6
+  %sel_115.i = zext i1 %t105.not.i to i8
+  %sel_119.i = select i1 %t28.not.i, i8 %sel_115.i, i8 0
+  %sel_123.i = select i1 %t17.i, i8 0, i8 %sel_119.i
+  %sel_128.i = select i1 %t52.not.i, i8 %sel_70.i, i8 %sel_123.i
+  %sel_133.i = select i1 %t39.not.i, i8 %sel_128.i, i8 %sel_99.i
+  %t137.not.i = icmp eq i8 %a1, 1
+  %sel_148.i = select i1 %t137.not.i, i8 0, i8 %sel_62.i
+  %sel_152.i = select i1 %t17.i, i8 0, i8 %sel_148.i
+  %sel_156.i = select i1 %t137.not.i, i8 0, i8 %sel_115.i
+  %sel_160.i = select i1 %t17.i, i8 0, i8 %sel_156.i
+  %sel_165.i = select i1 %t52.not.i, i8 %sel_152.i, i8 %sel_160.i
+  %sel_170.i = select i1 %t28.not.i, i8 %sel_133.i, i8 %sel_165.i
+  %t174.not.i = icmp eq i32 %a2, 0
+  %t185.not.i = icmp eq i32 %a5, 0
+  %sel_196.i = select i1 %t174.not.i, i8 %sel_66.i, i8 0
+  %sel_200.i = select i1 %t174.not.i, i8 %sel_90.i, i8 0
+  %sel_205.i = select i1 %t52.not.i, i8 %sel_196.i, i8 %sel_200.i
+  %sel_209.i = select i1 %t174.not.i, i8 %sel_119.i, i8 0
+  %sel_214.i = select i1 %t52.not.i, i8 %sel_196.i, i8 %sel_209.i
+  %sel_219.i = select i1 %t39.not.i, i8 %sel_214.i, i8 %sel_205.i
+  %sel_223.i = select i1 %t174.not.i, i8 %sel_148.i, i8 0
+  %sel_227.i = select i1 %t174.not.i, i8 %sel_156.i, i8 0
+  %sel_232.i = select i1 %t52.not.i, i8 %sel_223.i, i8 %sel_227.i
+  %sel_237.i = select i1 %t28.not.i, i8 %sel_219.i, i8 %sel_232.i
+  %sel_242.i = select i1 %t185.not.i, i8 %sel_237.i, i8 %sel_170.i
+  %0 = or i1 %t17.i, %t174.not.i
+  %res = select i1 %0, i8 0, i8 %sel_242.i
+  ret i8 %res
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -8898,269 +8591,259 @@ entry:
   %ext9 = zext i32 %a9 to i64
   %ext10 = zext i32 %a10 to i64
   %ext11 = zext i32 %a11 to i64
-  %alu_33.i = sub nsw i64 3, %ext0
+  %alu_30.i = sub nsw i64 3, %ext0
   %0 = xor i64 %ext0, 4294967292
-  %alu_39.neg.i = add nuw nsw i64 %0, 1
-  %alu_57.i = lshr i64 %alu_33.i, 31
-  %alu_81.i = sub nsw i64 5, %ext1
+  %alu_36.neg.i = add nuw nsw i64 %0, 1
+  %alu_31.i = lshr i64 %alu_30.i, 31
+  %alu_76.i = sub nsw i64 5, %ext1
   %1 = xor i64 %ext1, 4294967290
-  %alu_87.neg.i = add nuw nsw i64 %1, 1
-  %alu_105.i = lshr i64 %alu_81.i, 31
-  %alu_112.i = and i64 %alu_105.i, 1
-  %alu_118.i = xor i64 %alu_112.i, 1
-  %2 = and i64 %alu_118.i, %alu_57.i
-  %alu_130.i = xor i64 %2, %alu_112.i
-  %alu_145.i = lshr i64 %alu_87.neg.i, 31
-  %alu_157.i = and i64 %alu_145.i, 1
-  %alu_163.i = xor i64 %alu_157.i, 1
-  %alu_169.i = sub nsw i64 0, %ext1
-  %alu_170.i = lshr i64 %alu_169.i, 31
-  %alu_182.i = and i64 %alu_170.i, 1
-  %alu_188.i = xor i64 %alu_182.i, 1
-  %alu_194.i = sub nsw i64 0, %ext0
-  %alu_195.i = lshr i64 %alu_194.i, 31
-  %alu_207.i = and i64 %alu_195.i, 1
-  %alu_213.i = xor i64 %alu_207.i, 1
+  %alu_82.neg.i = add nuw nsw i64 %1, 1
+  %alu_77.i = lshr i64 %alu_76.i, 31
+  %t109.i = and i64 %alu_77.i, 1
+  %alu_114.i = xor i64 %t109.i, 1
+  %2 = and i64 %alu_114.i, %alu_31.i
+  %alu_126.i = xor i64 %2, %t109.i
+  %alu_141.i = lshr i64 %alu_82.neg.i, 31
+  %t155.i = and i64 %alu_141.i, 1
+  %alu_160.i = xor i64 %t155.i, 1
+  %alu_166.i = sub nsw i64 0, %ext1
+  %alu_167.i = lshr i64 %alu_166.i, 31
+  %t181.i = and i64 %alu_167.i, 1
+  %alu_186.i = xor i64 %t181.i, 1
+  %alu_192.i = sub nsw i64 0, %ext0
+  %alu_193.i = lshr i64 %alu_192.i, 31
+  %t207.i = and i64 %alu_193.i, 1
+  %alu_212.i = xor i64 %t207.i, 1
   %3 = xor i64 %ext1, 4294967294
-  %alu_219.neg.i = add nuw nsw i64 %3, 1
-  %alu_228.i = lshr i64 %alu_219.neg.i, 31
-  %4 = or i64 %alu_228.i, 4294967294
+  %alu_218.neg.i = add nuw nsw i64 %3, 1
+  %alu_227.i = lshr i64 %alu_218.neg.i, 31
+  %4 = or i64 %alu_227.i, 4294967294
   %alu_246.neg.i = add nuw nsw i64 %4, 1
   %5 = xor i64 %ext1, 4294967293
   %alu_252.neg.i = add nuw nsw i64 %5, 1
   %alu_261.i = lshr i64 %alu_252.neg.i, 31
   %6 = or i64 %alu_261.i, 4294967294
-  %alu_279.neg.i = add nuw nsw i64 %6, 1
+  %alu_280.neg.i = add nuw nsw i64 %6, 1
   %7 = xor i64 %ext1, 4294967292
-  %alu_285.neg.i = add nuw nsw i64 %7, 1
-  %alu_294.i = lshr i64 %alu_285.neg.i, 31
-  %8 = or i64 %alu_294.i, 4294967294
-  %alu_312.neg.i = add nuw nsw i64 %8, 1
+  %alu_286.neg.i = add nuw nsw i64 %7, 1
+  %alu_295.i = lshr i64 %alu_286.neg.i, 31
+  %8 = or i64 %alu_295.i, 4294967294
+  %alu_314.neg.i = add nuw nsw i64 %8, 1
   %9 = xor i64 %ext0, 4294967294
-  %alu_318.neg.i = add nuw nsw i64 %9, 1
-  %alu_327.i = lshr i64 %alu_318.neg.i, 31
-  %alu_339.i = and i64 %alu_327.i, 1
-  %alu_345.i = xor i64 %alu_339.i, 1
-  %alu_351.i = add nuw nsw i64 %ext6, 4294967036
+  %alu_320.neg.i = add nuw nsw i64 %9, 1
+  %alu_329.i = lshr i64 %alu_320.neg.i, 31
+  %t343.i = and i64 %alu_329.i, 1
+  %alu_348.i = xor i64 %t343.i, 1
+  %alu_354.i = add nuw nsw i64 %ext6, 4294967036
   %10 = xor i64 %ext6, -1
-  %alu_375.i = and i64 %alu_351.i, %10
-  %alu_376.i = lshr i64 %alu_375.i, 31
-  %alu_382.i = and i64 %alu_376.i, 1
-  %alu_388.i = xor i64 %alu_382.i, 1
-  %alu_400.i = add nuw nsw i64 %ext5, 4294967260
-  %11 = xor i64 %ext5, -1
-  %alu_424.i = and i64 %alu_400.i, %11
-  %alu_425.i = lshr i64 %alu_424.i, 31
-  %12 = and i64 %alu_345.i, %alu_388.i
-  %alu_437.i = and i64 %12, %alu_425.i
-  %alu_443.i = sub nsw i64 0, %alu_437.i
-  %alu_444.i = and i64 %alu_443.i, 4294967295
-  %alu_449.i = and i64 %alu_443.i, 258
-  %alu_455.i = xor i64 %alu_444.i, 4294967295
-  %alu_461.i = and i64 %alu_455.i, %ext0
-  %alu_467.i = or i64 %alu_461.i, %alu_449.i
-  %13 = xor i64 %ext0, 4294967293
-  %alu_479.neg.i = add nuw nsw i64 %13, 1
-  %alu_488.i = lshr i64 %alu_479.neg.i, 31
-  %alu_500.i = and i64 %alu_488.i, 1
-  %alu_506.i = xor i64 %alu_500.i, 1
-  %alu_512.i = or i64 %alu_345.i, %alu_506.i
-  %alu_518.i = xor i64 %alu_425.i, -1
-  %alu_524.i = and i64 %alu_512.i, %alu_518.i
-  %alu_539.i = lshr i64 %alu_39.neg.i, 31
-  %alu_551.i = and i64 %alu_539.i, 1
-  %alu_557.i = xor i64 %alu_551.i, 1
-  %alu_563.i = or i64 %alu_524.i, %alu_557.i
-  %alu_569.i = and i64 %alu_425.i, %alu_506.i
-  %alu_575.i = sub nsw i64 0, %alu_569.i
-  %alu_581.i = and i64 %alu_575.i, 2
-  %14 = or disjoint i64 %alu_581.i, %alu_569.i
-  %alu_599.i = xor i64 %14, 1
-  %alu_605.i = sub nsw i64 0, %alu_563.i
-  %alu_606.i = and i64 %alu_605.i, 255
-  %alu_611.i = and i64 %alu_605.i, 3
-  %15 = icmp eq i64 %alu_563.i, 0
-  %alu_647.i = add nuw nsw i64 %ext10, 4294967260
-  %16 = xor i64 %ext10, -1
-  %alu_671.i = and i64 %alu_647.i, %16
-  %alu_672.i = lshr i64 %alu_671.i, 31
-  %alu_678.i = and i64 %alu_672.i, 1
-  %alu_684.i = xor i64 %alu_678.i, 1
-  %alu_690.i = add nuw nsw i64 %ext11, 4294967260
-  %17 = xor i64 %ext11, -1
-  %alu_714.i = and i64 %alu_690.i, %17
-  %alu_715.i = lshr i64 %alu_714.i, 31
-  %alu_727.i = and i64 %alu_684.i, %alu_715.i
-  %alu_733.i = sub nsw i64 36, %ext10
-  %alu_734.i = and i64 %alu_733.i, 4294967295
-  %alu_739.i = mul nuw nsw i64 %alu_734.i, 10
-  %alu_742.i = add nuw nsw i64 %alu_739.i, 35
-  %div_raw_751.i = udiv i64 %alu_742.i, 36
-  %alu_760.i = sub nsw i64 36, %ext11
-  %alu_761.i = and i64 %alu_760.i, 4294967295
-  %alu_766.i = mul nuw nsw i64 %alu_761.i, 10
-  %alu_769.i = add nuw nsw i64 %alu_766.i, 35
-  %div_raw_778.i = udiv i64 %alu_769.i, 36
-  %18 = icmp eq i64 %alu_678.i, 0
-  %alu_788.i = select i1 %18, i64 0, i64 4294967295
-  %alu_793.i = and i64 %alu_788.i, %div_raw_751.i
-  %alu_799.i = sub nsw i64 0, %alu_727.i
-  %alu_811.i = sub nsw i64 0, %alu_793.i
-  %alu_812.i = and i64 %alu_811.i, 2147483648
-  %alu_823.i = or i64 %alu_812.i, %alu_793.i
-  %alu_830.i = lshr i64 %alu_823.i, 31
-  %alu_836.i = sub nsw i64 0, %alu_830.i
-  %alu_842.i = and i64 %alu_793.i, %alu_836.i
-  %19 = icmp ult i64 %alu_823.i, 2147483648
-  %20 = select i1 %19, i64 %alu_799.i, i64 0
-  %alu_854.i = and i64 %20, %div_raw_778.i
-  %alu_861.i = or i64 %alu_854.i, %alu_842.i
-  %alu_866.i = sub nsw i64 10, %alu_861.i
-  %alu_866.masked.i = and i64 %alu_866.i, 2147483648
-  %alu_890.i = or i64 %alu_866.masked.i, %alu_861.i
-  %alu_897.i = lshr i64 %alu_890.i, 31
-  %alu_903.i = sub nsw i64 0, %alu_897.i
-  %alu_909.i = and i64 %alu_903.i, 10
-  %alu_915.i = add nuw nsw i64 %alu_897.i, 255
-  %alu_921.i = and i64 %alu_915.i, %alu_861.i
-  %alu_927.i = or i64 %alu_921.i, %alu_909.i
-  %alu_933.i = sub nsw i64 0, %div_raw_751.i
-  %alu_945.i = or i64 %div_raw_751.i, %alu_933.i
-  %alu_964.i = sub nsw i64 0, %div_raw_778.i
-  %alu_976.i = or i64 %div_raw_778.i, %alu_964.i
-  %21 = and i64 %alu_976.i, %alu_714.i
-  %22 = lshr i64 %21, 31
-  %alu_989.i = and i64 %22, %alu_684.i
-  %alu_995.i = sub nsw i64 0, %alu_989.i
-  %23 = and i64 %alu_671.i, 2147483648
-  %.mask.i = and i64 %23, %alu_945.i
-  %isneg.not.i = icmp eq i64 %.mask.i, 0
-  %alu_1008.i = select i1 %isneg.not.i, i64 0, i64 4294967295
-  %alu_1013.i = and i64 %alu_1008.i, 131072
-  %alu_1019.i = and i64 %alu_1008.i, 262144
-  %alu_1001.i = xor i64 %alu_1019.i, 262144
-  %alu_1025.i = and i64 %alu_1001.i, %alu_995.i
-  %alu_1031.i = or disjoint i64 %alu_1025.i, %alu_1013.i
-  %alu_1037.i = and i64 %alu_606.i, %alu_927.i
-  %alu_1043.i = and i64 %alu_1031.i, %alu_605.i
-  %.neg.i = mul nuw nsw i64 %alu_524.i, 768
-  %alu_1050.i = and i64 %.neg.i, 512
-  %alu_1070.i = shl nuw nsw i64 %alu_1037.i, 24
-  %alu_623.masked.masked.i = select i1 %15, i64 %alu_599.i, i64 0
-  %alu_630.masked.i = or disjoint i64 %alu_1050.i, %alu_611.i
-  %alu_1057.masked.i = or i64 %alu_630.masked.i, %alu_623.masked.masked.i
-  %alu_1063.masked.i = or i64 %alu_1057.masked.i, %alu_1043.i
-  %alu_1078.i = or i64 %alu_1063.masked.i, %alu_1070.i
-  %24 = xor i64 %ext3, 4294967294
-  %alu_1083.neg.i = add nuw nsw i64 %24, 1
-  %alu_1092.i = lshr i64 %alu_1083.neg.i, 31
-  %alu_1104.i = and i64 %alu_1092.i, 1
-  %alu_1110.i = xor i64 %alu_1104.i, 1
-  %alu_1122.i = sub nsw i64 0, %ext8
-  %alu_17241.i = or i64 %alu_1122.i, %ext8
-  %alu_1128.i = lshr i64 %alu_17241.i, 31
-  %alu_1116.i = and i64 %alu_1128.i, %alu_1110.i
-  %alu_1141.i = and i64 %alu_1116.i, %alu_563.i
-  %alu_1147.i = sub nsw i64 0, %alu_1141.i
-  %alu_17242.i = xor i64 %ext9, %ext8
-  %alu_1177.i = sub nsw i64 0, %alu_17242.i
-  %alu_1171243.i = or i64 %alu_17242.i, %alu_1177.i
-  %alu_1183.i = lshr i64 %alu_1171243.i, 31
-  %alu_1196.i = xor i64 %alu_1183.i, -1
-  %25 = and i64 %alu_1110.i, %alu_1196.i
-  %26 = and i64 %25, %alu_1128.i
-  %alu_1202.i = and i64 %26, %alu_557.i
-  %alu_1208.i = add nuw nsw i64 %ext7, 4294966846
-  %27 = xor i64 %ext7, -1
-  %alu_1232.i = and i64 %alu_1208.i, %27
-  %alu_1233.i = lshr i64 %alu_1232.i, 31
-  %alu_1239.i = and i64 %alu_1233.i, 1
-  %alu_1245.i = xor i64 %alu_1239.i, 1
-  %alu_1251.i = and i64 %alu_1202.i, %alu_1245.i
-  %alu_1257.i = sub nsw i64 0, %alu_1251.i
-  %alu_1263.i = and i64 %alu_1257.i, 771
-  %alu_1269.i = add nuw nsw i64 %alu_1251.i, 255
-  %alu_1275.i = and i64 %alu_1269.i, %ext0
-  %alu_1281.i = or i64 %alu_1275.i, %alu_1263.i
-  %alu_1293.i = and i64 %alu_1202.i, %alu_1233.i
-  %alu_1299.i = sub nsw i64 0, %alu_1293.i
-  %28 = xor i64 %ext4, 4294967294
-  %alu_1311.neg.i = add nuw nsw i64 %28, 1
-  %alu_1320.i = lshr i64 %alu_1311.neg.i, 31
-  %alu_1332.i = and i64 %alu_1320.i, 1
-  %alu_1338.i = xor i64 %alu_1332.i, 1
-  %alu_1344.i = and i64 %alu_1128.i, %alu_1338.i
-  %alu_1350.i = sub nsw i64 0, %alu_1344.i
-  %alu_1356.i = and i64 %alu_1350.i, 66560
-  %alu_1362.i = add nuw nsw i64 %alu_1344.i, 131071
-  %alu_1368.i = and i64 %alu_1362.i, 67072
-  %alu_1374.i = or i64 %alu_1368.i, %alu_1356.i
-  %alu_1380.i = sub nsw i64 0, %alu_506.i
-  %alu_1386.i = and i64 %alu_1380.i, 66816
-  %29 = icmp eq i64 %alu_500.i, 0
-  %alu_1398.i = select i1 %29, i64 0, i64 %alu_1374.i
-  %alu_1404.i = or i64 %alu_1398.i, %alu_1386.i
-  %30 = icmp eq i64 %alu_339.i, 0
-  %alu_1422.i = select i1 %30, i64 0, i64 %alu_1404.i
-  %alu_1428.i = sub nsw i64 0, %alu_213.i
-  %alu_1429.i = and i64 %alu_1428.i, 4294967295
-  %alu_1434.i = xor i64 %alu_1429.i, 4294967295
-  %alu_1440.i = and i64 %alu_1434.i, 1536
-  %31 = xor i64 %ext2, 4294967294
-  %alu_1446.neg.i = add nuw nsw i64 %31, 1
-  %alu_1455.i = lshr i64 %alu_1446.neg.i, 31
-  %32 = and i64 %alu_1455.i, 1
-  %alu_1485.i = xor i64 %32, 1
-  %alu_1497.i = and i64 %alu_1281.i, %alu_312.neg.i
-  %alu_1503.i = sub nsw i64 4294967294, %8
-  %alu_1509.i = and i64 %alu_1422.i, %alu_1503.i
-  %alu_1516.i = or i64 %alu_1497.i, %alu_1509.i
-  %alu_1522.i = and i64 %alu_279.neg.i, 4294967295
-  %alu_1527.i = and i64 %alu_1078.i, %alu_279.neg.i
-  %alu_1533.i = xor i64 %alu_1522.i, 4294967295
-  %alu_1539.i = and i64 %alu_1516.i, %alu_1533.i
-  %alu_1545.i = or i64 %alu_1527.i, %alu_1539.i
-  %alu_1552.i = and i64 %alu_246.neg.i, 4294967295
-  %alu_1557.i = and i64 %alu_467.i, %alu_246.neg.i
-  %alu_1563.i = xor i64 %alu_1552.i, 4294967295
-  %alu_1569.i = and i64 %alu_1545.i, %alu_1563.i
-  %alu_1575.i = or i64 %alu_1569.i, %alu_1557.i
-  %alu_1587.i = sub nsw i64 0, %alu_188.i
-  %alu_1593.i = and i64 %alu_1485.i, %alu_1587.i
-  %33 = icmp eq i64 %alu_182.i, 0
-  %34 = select i1 %33, i64 0, i64 %alu_1575.i
-  %alu_1605.i = and i64 %34, %alu_1434.i
-  %alu_1611.i = or i64 %alu_1605.i, %alu_1593.i
-  %alu_1617.i = sub nsw i64 0, %alu_163.i
-  %alu_1623.i = and i64 %alu_1440.i, %alu_1617.i
-  %35 = icmp eq i64 %alu_157.i, 0
-  %alu_1635.i = select i1 %35, i64 0, i64 %alu_1611.i
-  %alu_1647.i = sub nsw i64 0, %alu_130.i
-  %alu_1653.i = and i64 %alu_1647.i, 1536
-  %36 = icmp eq i64 %alu_130.i, 0
-  %37 = or i64 %alu_1635.i, %alu_1623.i
-  %alu_1665.masked.i = select i1 %36, i64 %37, i64 0
-  %alu_1677.i = or i64 %alu_188.i, %alu_213.i
-  %alu_1684.i = or i64 %alu_1677.i, %alu_163.i
-  %alu_1689.i = or i64 %alu_1684.i, %alu_130.i
-  %38 = and i64 %ext8, %alu_1147.i
-  %alu_1701.i = and i64 %38, %alu_279.neg.i
-  %39 = and i64 %alu_312.neg.i, %alu_1299.i
-  %40 = and i64 %39, %alu_1533.i
-  %alu_1707.i = and i64 %40, %ext9
-  %alu_1714.i = or i64 %alu_1707.i, %alu_1701.i
-  %alu_473.i = and i64 %alu_246.neg.i, %ext9
-  %alu_1719.i = and i64 %alu_473.i, %alu_455.i
-  %alu_1725.i = and i64 %alu_1714.i, %alu_1563.i
-  %alu_1731.i = or i64 %alu_1725.i, %alu_1719.i
-  %alu_1737.i = sub nsw i64 0, %alu_1689.i
-  %alu_1738.i = and i64 %alu_1737.i, 4294967295
-  %alu_1743.i = xor i64 %alu_1738.i, 4294967295
-  %alu_1749.i = and i64 %alu_1731.i, %alu_1743.i
-  %alu_1757.i = shl nuw i64 %alu_1749.i, 32
-  %alu_1672.i = or disjoint i64 %alu_1757.i, %alu_1653.i
-  %alu_1761.i = or i64 %alu_1665.masked.i, %alu_1672.i
-  ret i64 %alu_1761.i
+  %alu_378.i = and i64 %alu_354.i, %10
+  %t387.i = lshr i64 %alu_378.i, 31
+  %alu_392.i = xor i64 %t387.i, -1
+  %alu_404.i = add nuw nsw i64 %ext5, 4294967260
+  %alu_405.i = xor i64 %ext5, 2147483648
+  %alu_428.i = and i64 %alu_405.i, %alu_404.i
+  %t437.i = lshr i64 %alu_428.i, 31
+  %11 = and i64 %alu_348.i, %alu_392.i
+  %alu_442.i = and i64 %11, %t437.i
+  %alu_448.i = sub nsw i64 0, %alu_442.i
+  %alu_454.i = and i64 %alu_448.i, 258
+  %alu_460.i = xor i64 %alu_448.i, 4294967295
+  %alu_466.i = and i64 %alu_460.i, %ext0
+  %alu_472.i = or i64 %alu_466.i, %alu_454.i
+  %12 = xor i64 %ext0, 4294967293
+  %alu_484.neg.i = add nuw nsw i64 %12, 1
+  %alu_493.i = lshr i64 %alu_484.neg.i, 31
+  %t507.i = and i64 %alu_493.i, 1
+  %alu_512.i = xor i64 %t507.i, 1
+  %alu_518.i = or i64 %alu_348.i, %alu_512.i
+  %alu_524.i = xor i64 %t437.i, -1
+  %alu_530.i = and i64 %alu_518.i, %alu_524.i
+  %alu_545.i = lshr i64 %alu_36.neg.i, 31
+  %t559.i = and i64 %alu_545.i, 1
+  %alu_564.i = xor i64 %t559.i, 1
+  %alu_570.i = or i64 %alu_530.i, %alu_564.i
+  %alu_576.i = and i64 %t437.i, %alu_512.i
+  %alu_582.i = sub nsw i64 0, %alu_576.i
+  %alu_588.i = and i64 %alu_582.i, 2
+  %13 = or disjoint i64 %alu_588.i, %alu_576.i
+  %alu_606.i = xor i64 %13, 1
+  %alu_612.i = sub nsw i64 0, %alu_570.i
+  %alu_618.i = and i64 %alu_612.i, 3
+  %alu_624.i = add nuw nsw i64 %alu_570.i, 3
+  %alu_630.i = and i64 %alu_606.i, %alu_624.i
+  %alu_654.i = add nuw nsw i64 %ext10, 4294967260
+  %14 = and i64 %ext10, 2147483648
+  %alu_655.i = xor i64 %14, 2147483648
+  %alu_678.i = and i64 %alu_655.i, %alu_654.i
+  %t687.i = lshr exact i64 %alu_678.i, 31
+  %alu_692.i = xor i64 %t687.i, -1
+  %alu_698.i = add nuw nsw i64 %ext11, 4294967260
+  %alu_699.i = xor i64 %ext11, 2147483648
+  %alu_722.i = and i64 %alu_699.i, %alu_698.i
+  %t731.i = lshr i64 %alu_722.i, 31
+  %alu_736.i = and i64 %t731.i, %alu_692.i
+  %alu_742.i = sub nsw i64 36, %ext10
+  %alu_743.i = and i64 %alu_742.i, 4294967295
+  %alu_748.i = mul nuw nsw i64 %alu_743.i, 10
+  %alu_751.i = add nuw nsw i64 %alu_748.i, 34
+  %t761.i = udiv i64 %alu_751.i, 36
+  %alu_771.i = sub nsw i64 36, %ext11
+  %alu_772.i = and i64 %alu_771.i, 4294967295
+  %alu_777.i = mul nuw nsw i64 %alu_772.i, 10
+  %alu_780.i = add nuw nsw i64 %alu_777.i, 34
+  %t790.i = udiv i64 %alu_780.i, 36
+  %alu_800.i = sub nsw i64 0, %t687.i
+  %alu_806.i = and i64 %t761.i, %alu_800.i
+  %alu_812.i = sub nsw i64 0, %alu_736.i
+  %alu_824.i = sub nsw i64 0, %alu_806.i
+  %alu_825.i = and i64 %alu_824.i, 2147483648
+  %alu_836.i = or i64 %alu_825.i, %alu_806.i
+  %t845.i = lshr i64 %alu_836.i, 31
+  %alu_850.i = sub nsw i64 0, %t845.i
+  %alu_856.i = and i64 %alu_806.i, %alu_850.i
+  %15 = icmp eq i64 %t845.i, 0
+  %16 = select i1 %15, i64 %alu_812.i, i64 0
+  %alu_868.i = and i64 %16, %t790.i
+  %alu_874.i = or i64 %alu_868.i, %alu_856.i
+  %alu_880.i = sub nsw i64 10, %alu_874.i
+  %alu_881.i = and i64 %alu_880.i, 2147483648
+  %alu_898.i = or i64 %alu_881.i, %alu_874.i
+  %t913.i = lshr i64 %alu_898.i, 31
+  %alu_918.i = sub nsw i64 0, %t913.i
+  %alu_924.i = and i64 %alu_918.i, 10
+  %alu_930.i = add nuw nsw i64 %t913.i, 255
+  %alu_936.i = and i64 %alu_930.i, %alu_874.i
+  %alu_942.i = or i64 %alu_936.i, %alu_924.i
+  %alu_948.i = sub nsw i64 0, %t761.i
+  %alu_960.i = or i64 %t761.i, %alu_948.i
+  %t687242.i = and i64 %alu_960.i, %alu_678.i
+  %alu_974.i = lshr exact i64 %t687242.i, 31
+  %alu_980.i = sub nsw i64 0, %t790.i
+  %alu_992.i = or i64 %t790.i, %alu_980.i
+  %t1001.i = lshr i64 %alu_992.i, 31
+  %alu_1006.i = and i64 %t1001.i, %alu_736.i
+  %alu_1012.i = sub nsw i64 0, %alu_1006.i
+  %alu_1018.i = and i64 %alu_1012.i, 262144
+  %alu_1024.i = sub nsw i64 0, %alu_974.i
+  %alu_1030.i = and i64 %alu_1024.i, 131072
+  %alu_1036.i = xor i64 %alu_1024.i, 4294967295
+  %alu_1042.i = and i64 %alu_1018.i, %alu_1036.i
+  %alu_1048.i = or disjoint i64 %alu_1042.i, %alu_1030.i
+  %alu_1054.i = and i64 %alu_942.i, %alu_612.i
+  %alu_1060.i = and i64 %alu_1048.i, %alu_612.i
+  %.neg.i = mul nuw nsw i64 %alu_530.i, 768
+  %t1069.i = and i64 %.neg.i, 512
+  %t1090.i = shl nuw nsw i64 %alu_1054.i, 24
+  %alu_636.i = or disjoint i64 %t1069.i, %alu_618.i
+  %alu_1075.i = or i64 %alu_636.i, %alu_630.i
+  %alu_1081.i = or i64 %alu_1075.i, %alu_1060.i
+  %alu_1096.i = or i64 %alu_1081.i, %t1090.i
+  %17 = xor i64 %ext3, 4294967294
+  %alu_1102.neg.i = add nuw nsw i64 %17, 1
+  %alu_1111.i = lshr i64 %alu_1102.neg.i, 31
+  %alu_1130.i = xor i64 %alu_1111.i, 1
+  %alu_1142.i = sub nsw i64 0, %ext8
+  %alu_1148.i = or i64 %ext8, %alu_1142.i
+  %t1157.i = lshr i64 %alu_1148.i, 31
+  %alu_1136.i = and i64 %t1157.i, %alu_1130.i
+  %alu_1162.i = and i64 %alu_1136.i, %alu_570.i
+  %alu_1168.i = sub nsw i64 0, %alu_1162.i
+  %alu_1192.i = xor i64 %ext9, %ext8
+  %alu_1198.i = sub nsw i64 0, %alu_1192.i
+  %alu_1204.i = or i64 %alu_1192.i, %alu_1198.i
+  %t1213.i = lshr i64 %alu_1204.i, 31
+  %alu_1218.i = xor i64 %t1213.i, -1
+  %18 = and i64 %alu_1130.i, %alu_1218.i
+  %19 = and i64 %18, %t1157.i
+  %alu_1224.i = and i64 %19, %alu_564.i
+  %alu_1230.i = add nuw nsw i64 %ext7, 4294966846
+  %alu_1231.i = xor i64 %ext7, 2147483648
+  %alu_1254.i = and i64 %alu_1231.i, %alu_1230.i
+  %t1263.i = lshr i64 %alu_1254.i, 31
+  %alu_1268.i = xor i64 %t1263.i, 1
+  %alu_1274.i = and i64 %alu_1224.i, %alu_1268.i
+  %alu_1280.i = sub nsw i64 0, %alu_1274.i
+  %alu_1286.i = and i64 %alu_1280.i, 771
+  %20 = icmp eq i64 %alu_1274.i, 0
+  %alu_1298.i = select i1 %20, i64 %ext0, i64 0
+  %alu_1304.i = or i64 %alu_1298.i, %alu_1286.i
+  %alu_1316.i = and i64 %alu_1224.i, %t1263.i
+  %alu_1322.i = sub nsw i64 0, %alu_1316.i
+  %21 = xor i64 %ext4, 4294967294
+  %alu_1334.neg.i = add nuw nsw i64 %21, 1
+  %alu_1343.i = lshr i64 %alu_1334.neg.i, 31
+  %t1357.i = and i64 %alu_1343.i, 1
+  %alu_1362.i = xor i64 %t1357.i, 1
+  %alu_1368.i = and i64 %t1157.i, %alu_1362.i
+  %alu_1374.i = sub nsw i64 0, %alu_1368.i
+  %alu_1380.i = and i64 %alu_1374.i, 66560
+  %alu_1386.i = add nuw nsw i64 %alu_1368.i, 131071
+  %alu_1392.i = and i64 %alu_1386.i, 67072
+  %alu_1398.i = or i64 %alu_1392.i, %alu_1380.i
+  %alu_1404.i = sub nsw i64 0, %alu_512.i
+  %alu_1410.i = and i64 %alu_1404.i, 66816
+  %22 = icmp eq i64 %t507.i, 0
+  %alu_1422.i = select i1 %22, i64 0, i64 %alu_1398.i
+  %alu_1428.i = or i64 %alu_1422.i, %alu_1410.i
+  %23 = icmp eq i64 %t343.i, 0
+  %alu_1446.i = select i1 %23, i64 0, i64 %alu_1428.i
+  %alu_1452.i = sub nsw i64 0, %alu_212.i
+  %alu_1458.i = xor i64 %alu_1452.i, 4294967295
+  %alu_1464.i = and i64 %alu_1458.i, 1536
+  %24 = xor i64 %ext2, 4294967294
+  %alu_1470.neg.i = add nuw nsw i64 %24, 1
+  %alu_1479.i = lshr i64 %alu_1470.neg.i, 31
+  %25 = and i64 %alu_1479.i, 1
+  %alu_1510.i = xor i64 %25, 1
+  %alu_1522.i = and i64 %alu_1304.i, %alu_314.neg.i
+  %alu_1528.i = sub nsw i64 4294967294, %8
+  %alu_1534.i = and i64 %alu_1446.i, %alu_1528.i
+  %alu_1540.i = or i64 %alu_1522.i, %alu_1534.i
+  %alu_1552.i = and i64 %alu_1096.i, %alu_280.neg.i
+  %alu_1558.i = xor i64 %alu_280.neg.i, 4294967295
+  %alu_1564.i = and i64 %alu_1540.i, %alu_1558.i
+  %alu_1570.i = or i64 %alu_1552.i, %alu_1564.i
+  %alu_1582.i = and i64 %alu_472.i, %alu_246.neg.i
+  %alu_1588.i = xor i64 %alu_246.neg.i, 4294967295
+  %alu_1594.i = and i64 %alu_1570.i, %alu_1588.i
+  %alu_1600.i = or i64 %alu_1594.i, %alu_1582.i
+  %alu_1612.i = sub nsw i64 0, %alu_186.i
+  %alu_1618.i = and i64 %alu_1510.i, %alu_1612.i
+  %26 = icmp eq i64 %t181.i, 0
+  %27 = select i1 %26, i64 0, i64 %alu_1600.i
+  %alu_1630.i = and i64 %27, %alu_1458.i
+  %alu_1636.i = or i64 %alu_1630.i, %alu_1618.i
+  %alu_1642.i = sub nsw i64 0, %alu_160.i
+  %alu_1648.i = and i64 %alu_1464.i, %alu_1642.i
+  %28 = icmp eq i64 %t155.i, 0
+  %alu_1660.i = select i1 %28, i64 0, i64 %alu_1636.i
+  %alu_1666.i = or i64 %alu_1660.i, %alu_1648.i
+  %alu_1672.i = sub nsw i64 0, %alu_126.i
+  %alu_1673.i = and i64 %alu_1672.i, 4294967295
+  %alu_1678.i = and i64 %alu_1672.i, 1536
+  %alu_1684.i = xor i64 %alu_1673.i, 4294967295
+  %alu_1690.i = and i64 %alu_1666.i, %alu_1684.i
+  %alu_1696.i = or i64 %alu_1678.i, %alu_1690.i
+  %alu_1702.i = or i64 %alu_186.i, %alu_212.i
+  %alu_1708.i = or i64 %alu_1702.i, %alu_160.i
+  %alu_1714.i = or i64 %alu_1708.i, %alu_126.i
+  %29 = and i64 %ext8, %alu_1168.i
+  %alu_1726.i = and i64 %29, %alu_280.neg.i
+  %30 = and i64 %alu_314.neg.i, %alu_1322.i
+  %31 = and i64 %30, %alu_1558.i
+  %alu_1732.i = and i64 %31, %ext9
+  %alu_1738.i = or i64 %alu_1732.i, %alu_1726.i
+  %alu_478.i = and i64 %alu_246.neg.i, %ext9
+  %alu_1744.i = and i64 %alu_478.i, %alu_460.i
+  %alu_1750.i = and i64 %alu_1738.i, %alu_1588.i
+  %alu_1756.i = or i64 %alu_1750.i, %alu_1744.i
+  %alu_1762.i = sub nsw i64 0, %alu_1714.i
+  %alu_1763.i = and i64 %alu_1762.i, 4294967295
+  %alu_1768.i = xor i64 %alu_1763.i, 4294967295
+  %alu_1774.i = and i64 %alu_1756.i, %alu_1768.i
+  %t1784.i = shl nuw i64 %alu_1774.i, 32
+  %alu_1787.i = or disjoint i64 %alu_1696.i, %t1784.i
+  ret i64 %alu_1787.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -9173,188 +8856,184 @@ entry:
   %ext10 = zext i8 %a10 to i64
   %ext11 = zext i8 %a11 to i64
   %ext12 = zext i8 %a12 to i64
-  %alu_25.i = sub nsw i64 3, %ext0
   %0 = xor i64 %ext0, 4294967292
-  %alu_31.neg.i = add nuw nsw i64 %0, 1
-  %alu_73.i = sub nsw i64 1, %ext9
-  %alu_98196.i = or i64 %alu_73.i, %alu_25.i
-  %alu_124.i = sub nsw i64 1, %ext10
-  %alu_149197.i = or i64 %alu_98196.i, %alu_124.i
-  %alu_175.i = sub nsw i64 1, %ext11
+  %alu_28.neg.i = add nuw nsw i64 %0, 1
   %1 = xor i64 %ext11, 4294967294
-  %alu_181.neg.i = add nuw nsw i64 %1, 1
-  %alu_200198.i = or i64 %alu_149197.i, %alu_175.i
-  %alu_226.i = sub nsw i64 1, %ext12
-  %alu_251.i = lshr i64 %alu_226.i, 31
-  %alu_257.i = and i64 %alu_251.i, 1
-  %alu_263.i = xor i64 %alu_257.i, 1
-  %alu_275.i = sub nsw i64 0, %ext1
-  %alu_3199.i = or i64 %alu_275.i, %ext1
-  %2 = xor i64 %alu_200198.i, -1
-  %3 = and i64 %alu_3199.i, %2
-  %alu_269.i = lshr i64 %3, 31
-  %alu_294.i = and i64 %alu_263.i, %alu_269.i
-  %4 = icmp ne i64 %a4, 0
-  %alu_304.i = zext i1 %4 to i64
-  %alu_312.i = sub nsw i64 0, %ext12
-  %alu_313.i = lshr i64 %alu_312.i, 31
-  %alu_325.i = and i64 %alu_313.i, 1
-  %alu_331.i = xor i64 %alu_325.i, 1
-  %alu_337.i = sub nsw i64 0, %ext10
-  %alu_338.i = lshr i64 %alu_337.i, 31
-  %alu_350.i = and i64 %alu_338.i, 1
-  %alu_356.i = xor i64 %alu_350.i, 1
-  %alu_362.i = and i64 %alu_331.i, %alu_304.i
-  %5 = icmp eq i64 %a6, %a4
-  %alu_389.i = select i1 %5, i64 %alu_362.i, i64 0
-  %6 = icmp eq i64 %a6, 0
-  %alu_413.i = select i1 %6, i64 %alu_362.i, i64 0
-  %alu_428.i = lshr i64 %alu_181.neg.i, 31
-  %alu_446.i = xor i64 %alu_428.i, -1
-  %alu_456.i = sub i64 %a7, %a8
-  %alu_459.i = xor i64 %a8, %a7
-  %alu_462.i = xor i64 %alu_456.i, %a8
-  %alu_465.i = or i64 %alu_462.i, %alu_459.i
-  %alu_468.i = xor i64 %alu_465.i, %a7
-  %alu_471.i = lshr i64 %alu_468.i, 63
-  %7 = and i64 %alu_413.i, %alu_446.i
-  %alu_479.i = and i64 %7, %alu_471.i
-  %alu_494.i = lshr i64 %alu_31.neg.i, 31
-  %alu_512.i = xor i64 %alu_494.i, -1
-  %alu_518.i = or i64 %alu_479.i, %alu_389.i
-  %alu_524.i = and i64 %alu_518.i, %alu_512.i
-  %alu_530.i = sub nsw i64 0, %ext0
-  %alu_531.i = lshr i64 %alu_530.i, 31
-  %alu_543.i = and i64 %alu_531.i, 1
-  %alu_549.i = xor i64 %alu_543.i, 1
-  %alu_555.i = sub nsw i64 %ext2, %ext1
-  %alu_561.i = xor i64 %ext2, %ext1
-  %alu_556200.i = xor i64 %alu_555.i, %ext1
-  %alu_573.i = or i64 %alu_556200.i, %alu_561.i
-  %alu_579.i = xor i64 %alu_573.i, %ext2
-  %alu_580.i = lshr i64 %alu_579.i, 31
-  %alu_586.i = and i64 %alu_580.i, 1
-  %alu_592.i = xor i64 %alu_586.i, 1
-  %alu_622.i = sub nsw i64 0, %ext9
-  %alu_623.i = lshr i64 %alu_622.i, 31
-  %alu_641.i = xor i64 %alu_623.i, -1
-  %8 = and i64 %alu_304.i, %alu_641.i
-  %9 = and i64 %8, %alu_356.i
-  %10 = and i64 %9, %alu_549.i
-  %11 = and i64 %10, %alu_592.i
-  %alu_647.i = and i64 %11, %alu_471.i
-  %alu_653.i = and i64 %alu_647.i, %alu_331.i
-  %alu_660.i = or i64 %alu_524.i, %alu_653.i
-  %alu_665.i = and i64 %alu_660.i, %alu_294.i
-  %12 = xor i64 %ext0, 4294967293
-  %alu_671.neg.i = add nuw nsw i64 %12, 1
-  %alu_680.i = lshr i64 %alu_671.neg.i, 31
-  %alu_692.i = and i64 %alu_680.i, 1
-  %alu_698.i = xor i64 %alu_692.i, 1
-  %13 = icmp eq i64 %a4, %a5
-  %alu_725.i = zext i1 %13 to i64
-  %alu_737.i = or i64 %alu_313.i, %alu_725.i
-  %14 = and i64 %alu_737.i, %alu_304.i
-  %alu_743.i = and i64 %14, %alu_698.i
-  %alu_7201.i1 = xor i32 %a3, %a1
-  %alu_7201.i = zext i32 %alu_7201.i1 to i64
-  %alu_755.i = sub nsw i64 0, %alu_7201.i
-  %alu_749202.i = or i64 %alu_7201.i, %alu_755.i
-  %alu_761.i = lshr i64 %alu_749202.i, 31
-  %alu_774.i = xor i64 %alu_761.i, -1
-  %alu_792.i = sub nsw i64 4294967294, %ext1
-  %15 = and i64 %alu_792.i, %ext1
-  %alu_804.i = lshr i64 %15, 31
-  %alu_811.i = xor i64 %alu_804.i, 1
-  %alu_829.i = xor i64 %alu_743.i, %alu_304.i
-  %16 = xor i64 %ext0, 4294967294
-  %alu_835.neg.i = add nuw nsw i64 %16, 1
-  %alu_844.i = lshr i64 %alu_835.neg.i, 31
-  %17 = or i64 %alu_844.i, 4294967294
-  %alu_862.neg.i = add nuw nsw i64 %17, 1
-  %alu_868.i = sub nsw i64 0, %alu_698.i
-  %alu_869.i = and i64 %alu_868.i, 4294967295
-  %alu_874.i = and i64 %alu_829.i, %alu_868.i
-  %alu_880.i = xor i64 %alu_869.i, 4294967295
-  %alu_886.i = and i64 %alu_524.i, %alu_880.i
-  %alu_893.i = or i64 %alu_886.i, %alu_874.i
-  %alu_899.i = and i64 %alu_862.neg.i, 4294967295
-  %18 = and i64 %alu_811.i, %alu_774.i
-  %alu_904.i = and i64 %18, %alu_862.neg.i
-  %alu_910.i = xor i64 %alu_899.i, 4294967295
-  %alu_916.i = and i64 %alu_893.i, %alu_910.i
-  %alu_922.i = or i64 %alu_916.i, %alu_904.i
-  %alu_928.i = sub nsw i64 0, %alu_549.i
-  %alu_929.i = and i64 %alu_928.i, 4294967295
-  %alu_934.i = and i64 %alu_592.i, %alu_928.i
-  %alu_940.i = xor i64 %alu_929.i, 4294967295
-  %alu_946.i = and i64 %alu_922.i, %alu_940.i
-  %alu_952.i = or i64 %alu_946.i, %alu_934.i
-  %alu_958.i = and i64 %alu_952.i, %alu_294.i
-  %alu_964.neg.i = add nuw nsw i64 %alu_958.i, 4294967295
-  %alu_970.i = add nuw nsw i64 %ext1, 1
-  %alu_976.i = and i64 %alu_862.neg.i, %alu_970.i
-  %alu_982.i = and i64 %alu_910.i, %ext1
-  %alu_988.i = or i64 %alu_982.i, %alu_976.i
-  %alu_994.i = and i64 %alu_928.i, %ext2
-  %alu_1000.i = and i64 %alu_988.i, %alu_940.i
-  %alu_1007.i = or i64 %alu_1000.i, %alu_994.i
-  %alu_1018.i = and i64 %alu_964.neg.i, %ext1
-  %alu_1024.i = sub nsw i64 0, %alu_958.i
-  %alu_1030.i = and i64 %alu_1007.i, %alu_1024.i
-  %alu_1036.i = or i64 %alu_1018.i, %alu_1030.i
-  %alu_1042.i = and i64 %alu_356.i, %alu_304.i
-  %19 = icmp eq i64 %alu_586.i, 0
-  %alu_1049.i = select i1 %19, i64 0, i64 4294967295
-  %alu_1054.i = and i64 %alu_1049.i, %alu_304.i
-  %alu_1060.i = xor i64 %alu_1049.i, -1
-  %alu_1066.i = and i64 %alu_1042.i, %alu_1060.i
-  %alu_1072.i = or i64 %alu_1066.i, %alu_1054.i
-  %alu_1078.i = or i64 %alu_958.i, %alu_725.i
-  %20 = and i64 %alu_1078.i, %alu_304.i
-  %alu_1090.i = and i64 %20, %alu_868.i
-  %alu_1096.i = and i64 %alu_1042.i, %alu_880.i
-  %alu_1102.i = or i64 %alu_1090.i, %alu_1096.i
-  %alu_1108.i = and i64 %alu_1072.i, %alu_928.i
-  %alu_1114.i = and i64 %alu_1102.i, %alu_940.i
-  %alu_1121.i = or i64 %alu_1114.i, %alu_1108.i
-  %alu_1132.i = xor i64 %alu_665.i, -1
-  %21 = and i64 %alu_1121.i, %alu_1132.i
-  %22 = and i64 %21, %alu_331.i
-  %alu_1144.i = and i64 %22, %alu_294.i
-  %23 = and i64 %alu_749202.i, 2147483648
-  %24 = icmp eq i64 %23, 0
-  %alu_1180.i = select i1 %24, i64 5, i64 2
-  %alu_1186.i = sub nsw i64 0, %alu_743.i
-  %alu_1198.i = sub nsw i64 0, %alu_331.i
-  %alu_1204.i = and i64 %alu_1198.i, 4
-  %25 = icmp eq i64 %alu_325.i, 0
-  %alu_1216.i = select i1 %25, i64 0, i64 3
-  %alu_1222.i = or disjoint i64 %alu_1204.i, %alu_1216.i
-  %alu_1192.i = and i64 %alu_868.i, 3
-  %alu_1228.i = and i64 %alu_1192.i, %alu_1186.i
-  %alu_1234.i = and i64 %alu_1222.i, %alu_880.i
-  %alu_1240.i = or i64 %alu_1234.i, %alu_1228.i
-  %alu_1246.i = and i64 %alu_1180.i, %alu_862.neg.i
-  %alu_1252.i = and i64 %alu_1240.i, %alu_910.i
-  %alu_1258.i = or i64 %alu_1252.i, %alu_1246.i
-  %alu_1264.i = and i64 %alu_928.i, 2
-  %alu_1270.i = and i64 %alu_1258.i, %alu_940.i
-  %alu_1276.i = or i64 %alu_1270.i, %alu_1264.i
-  %26 = icmp eq i64 %alu_958.i, 0
-  %alu_1300.i = select i1 %26, i64 %alu_1276.i, i64 0
-  %alu_1306.i = or i64 %alu_1300.i, %alu_958.i
-  %alu_1312.i = sub nsw i64 0, %alu_294.i
-  %alu_1318.i = and i64 %alu_1306.i, %alu_1312.i
-  %alu_1325.i = shl nuw nsw i64 %alu_958.i, 8
-  %alu_1339.i = shl nuw nsw i64 %alu_1144.i, 9
-  %alu_1353.i = shl nuw nsw i64 %alu_665.i, 10
-  %alu_1368.i = shl nuw i64 %alu_1036.i, 32
-  %alu_1332.masked.i = or disjoint i64 %alu_1325.i, %alu_1353.i
-  %alu_1347.i = or i64 %alu_1318.i, %alu_1332.masked.i
-  %alu_1360.i = or i64 %alu_1347.i, %alu_1368.i
-  %alu_1372.i = or i64 %alu_1360.i, %alu_1339.i
-  ret i64 %alu_1372.i
+  %alu_178.neg.i = add nuw nsw i64 %1, 1
+  %alu_274.i = sub nsw i64 0, %ext1
+  %alu_275.i = and i64 %alu_274.i, 2147483648
+  %alu_280.i = or i64 %alu_275.i, %ext1
+  %2 = add nsw i64 %ext12, -2
+  %3 = add nsw i64 %ext11, -2
+  %4 = add nsw i64 %ext10, -2
+  %5 = add nsw i64 %ext9, -2
+  %6 = add nsw i64 %ext0, -4
+  %7 = and i64 %alu_280.i, %6
+  %8 = and i64 %7, %5
+  %9 = and i64 %8, %4
+  %10 = and i64 %9, %3
+  %11 = and i64 %10, %2
+  %alu_294.i = lshr i64 %11, 31
+  %12 = icmp ne i64 %a4, 0
+  %t306.i = zext i1 %12 to i64
+  %alu_313.i = sub nsw i64 0, %ext12
+  %alu_314.i = lshr i64 %alu_313.i, 31
+  %t328.i = and i64 %alu_314.i, 1
+  %alu_333.i = xor i64 %t328.i, 1
+  %alu_339.i = sub nsw i64 0, %ext10
+  %alu_340.i = lshr i64 %alu_339.i, 31
+  %alu_359.i = xor i64 %alu_340.i, 1
+  %alu_365.i = and i64 %alu_333.i, %t306.i
+  %13 = icmp eq i64 %a6, %a4
+  %alu_393.i = select i1 %13, i64 %alu_365.i, i64 0
+  %14 = icmp eq i64 %a6, 0
+  %alu_418.i = select i1 %14, i64 %alu_365.i, i64 0
+  %alu_433.i = lshr i64 %alu_178.neg.i, 31
+  %alu_452.i = xor i64 %alu_433.i, -1
+  %alu_462.i = sub i64 %a7, %a8
+  %alu_465.i = xor i64 %a8, %a7
+  %alu_468.i = xor i64 %alu_462.i, %a8
+  %alu_471.i = or i64 %alu_468.i, %alu_465.i
+  %alu_474.i = xor i64 %alu_471.i, %a7
+  %t479.i = lshr i64 %alu_474.i, 63
+  %15 = and i64 %alu_418.i, %alu_452.i
+  %alu_486.i = and i64 %15, %t479.i
+  %alu_501.i = lshr i64 %alu_28.neg.i, 31
+  %alu_520.i = xor i64 %alu_501.i, -1
+  %alu_526.i = or i64 %alu_486.i, %alu_393.i
+  %alu_532.i = and i64 %alu_526.i, %alu_520.i
+  %alu_538.i = sub nsw i64 0, %ext0
+  %alu_539.i = lshr i64 %alu_538.i, 31
+  %t553.i = and i64 %alu_539.i, 1
+  %alu_558.i = xor i64 %t553.i, 1
+  %alu_564.i = sub nsw i64 %ext2, %ext1
+  %alu_565.i = and i64 %alu_564.i, 2147483648
+  %alu_570.i = xor i64 %ext2, %ext1
+  %alu_576.i = xor i64 %alu_565.i, %ext1
+  %alu_582.i = or i64 %alu_576.i, %alu_570.i
+  %alu_588.i = xor i64 %alu_582.i, %ext2
+  %t597.i = lshr i64 %alu_588.i, 31
+  %alu_602.i = xor i64 %t597.i, 1
+  %alu_632.i = sub nsw i64 0, %ext9
+  %alu_633.i = lshr i64 %alu_632.i, 31
+  %alu_652.i = xor i64 %alu_633.i, -1
+  %16 = and i64 %t306.i, %alu_652.i
+  %17 = and i64 %16, %alu_359.i
+  %18 = and i64 %17, %alu_558.i
+  %19 = and i64 %18, %alu_602.i
+  %alu_658.i = and i64 %19, %t479.i
+  %alu_664.i = and i64 %alu_658.i, %alu_333.i
+  %alu_670.i = or i64 %alu_532.i, %alu_664.i
+  %alu_676.i = and i64 %alu_670.i, %alu_294.i
+  %20 = xor i64 %ext0, 4294967293
+  %alu_682.neg.i = add nuw nsw i64 %20, 1
+  %alu_691.i = lshr i64 %alu_682.neg.i, 31
+  %t705.i = and i64 %alu_691.i, 1
+  %alu_710.i = xor i64 %t705.i, 1
+  %21 = icmp eq i64 %a4, %a5
+  %alu_738.i = zext i1 %21 to i64
+  %alu_750.i = or i64 %alu_314.i, %alu_738.i
+  %22 = and i64 %alu_750.i, %t306.i
+  %alu_756.i = and i64 %22, %alu_710.i
+  %alu_762.i1 = xor i32 %a3, %a1
+  %alu_762.i = zext i32 %alu_762.i1 to i64
+  %alu_768.i = sub nsw i64 0, %alu_762.i
+  %alu_769.i = and i64 %alu_768.i, 2147483648
+  %alu_774.i = or i64 %alu_769.i, %alu_762.i
+  %t783.i = lshr i64 %alu_774.i, 31
+  %alu_788.i = xor i64 %t783.i, -1
+  %alu_800.i = xor i64 %ext1, 2147483648
+  %23 = sub nsw i64 4294967294, %ext1
+  %alu_806.i = and i64 %23, 2147483648
+  %alu_812.i = or i64 %alu_806.i, %alu_800.i
+  %alu_818.i = xor i64 %alu_812.i, %ext1
+  %t827.i = lshr i64 %alu_818.i, 31
+  %alu_844.i = xor i64 %alu_756.i, %t306.i
+  %24 = xor i64 %ext0, 4294967294
+  %alu_850.neg.i = add nuw nsw i64 %24, 1
+  %alu_859.i = lshr i64 %alu_850.neg.i, 31
+  %25 = or i64 %alu_859.i, 4294967294
+  %alu_878.neg.i = add nuw nsw i64 %25, 1
+  %alu_884.i = sub nsw i64 0, %alu_710.i
+  %alu_890.i = and i64 %alu_844.i, %alu_884.i
+  %alu_896.i = xor i64 %alu_884.i, 4294967295
+  %alu_902.i = and i64 %alu_532.i, %alu_896.i
+  %alu_908.i = or i64 %alu_902.i, %alu_890.i
+  %26 = and i64 %t827.i, %alu_788.i
+  %alu_920.i = and i64 %26, %alu_878.neg.i
+  %alu_926.i = xor i64 %alu_878.neg.i, 4294967295
+  %alu_932.i = and i64 %alu_908.i, %alu_926.i
+  %alu_938.i = or i64 %alu_932.i, %alu_920.i
+  %alu_944.i = sub nsw i64 0, %alu_558.i
+  %alu_945.i = and i64 %alu_944.i, 4294967295
+  %alu_950.i = and i64 %alu_602.i, %alu_945.i
+  %alu_956.i = xor i64 %alu_945.i, 4294967295
+  %alu_962.i = and i64 %alu_938.i, %alu_956.i
+  %alu_968.i = or i64 %alu_962.i, %alu_950.i
+  %alu_974.i = and i64 %alu_968.i, %alu_294.i
+  %alu_980.neg.i = add nuw nsw i64 %alu_974.i, 4294967295
+  %alu_986.i = add nuw nsw i64 %ext1, 1
+  %alu_992.i = and i64 %alu_878.neg.i, %alu_986.i
+  %alu_998.i = and i64 %alu_926.i, %ext1
+  %alu_1004.i = or i64 %alu_998.i, %alu_992.i
+  %alu_1010.i = and i64 %alu_944.i, %ext2
+  %alu_1016.i = and i64 %alu_1004.i, %alu_956.i
+  %alu_1022.i = or i64 %alu_1016.i, %alu_1010.i
+  %alu_1034.i = and i64 %alu_980.neg.i, %ext1
+  %alu_1040.i = sub nsw i64 0, %alu_974.i
+  %alu_1046.i = and i64 %alu_1022.i, %alu_1040.i
+  %alu_1052.i = or i64 %alu_1034.i, %alu_1046.i
+  %alu_1058.i = and i64 %alu_359.i, %t306.i
+  %alu_1070.i = and i64 %t597.i, %t306.i
+  %27 = icmp eq i64 %t597.i, 0
+  %alu_1082.i = select i1 %27, i64 %alu_1058.i, i64 0
+  %alu_1088.i = or i64 %alu_1082.i, %alu_1070.i
+  %alu_1094.i = or i64 %alu_974.i, %alu_738.i
+  %28 = and i64 %alu_1094.i, %alu_884.i
+  %alu_1106.i = and i64 %28, %t306.i
+  %alu_1112.i = and i64 %alu_1058.i, %alu_896.i
+  %alu_1118.i = or i64 %alu_1106.i, %alu_1112.i
+  %alu_1124.i = and i64 %alu_1088.i, %alu_944.i
+  %alu_1130.i = and i64 %alu_1118.i, %alu_956.i
+  %alu_1136.i = or i64 %alu_1130.i, %alu_1124.i
+  %29 = xor i64 %alu_670.i, -1
+  %30 = and i64 %alu_1136.i, %29
+  %31 = and i64 %30, %alu_333.i
+  %alu_1160.i = and i64 %31, %alu_294.i
+  %alu_1172.i = sub nsw i64 0, %t783.i
+  %alu_1178.i = and i64 %alu_1172.i, 2
+  %alu_1184.i = add nuw nsw i64 %t783.i, 7
+  %alu_1190.i = and i64 %alu_1184.i, 5
+  %alu_1196.i = or disjoint i64 %alu_1190.i, %alu_1178.i
+  %alu_1202.i = sub nsw i64 0, %alu_756.i
+  %alu_1214.i = sub nsw i64 0, %alu_333.i
+  %alu_1220.i = and i64 %alu_1214.i, 4
+  %32 = icmp eq i64 %t328.i, 0
+  %alu_1232.i = select i1 %32, i64 0, i64 3
+  %alu_1238.i = or disjoint i64 %alu_1220.i, %alu_1232.i
+  %alu_1208.i = and i64 %alu_884.i, 3
+  %alu_1244.i = and i64 %alu_1208.i, %alu_1202.i
+  %alu_1250.i = and i64 %alu_1238.i, %alu_896.i
+  %alu_1256.i = or i64 %alu_1250.i, %alu_1244.i
+  %alu_1262.i = and i64 %alu_1196.i, %alu_878.neg.i
+  %alu_1268.i = and i64 %alu_1256.i, %alu_926.i
+  %alu_1274.i = or i64 %alu_1268.i, %alu_1262.i
+  %alu_1280.i = and i64 %alu_944.i, 2
+  %alu_1286.i = and i64 %alu_1274.i, %alu_956.i
+  %alu_1292.i = or i64 %alu_1286.i, %alu_1280.i
+  %33 = icmp eq i64 %alu_974.i, 0
+  %alu_1322.i = select i1 %33, i64 %alu_1292.i, i64 %alu_974.i
+  %alu_1328.i = sub nsw i64 0, %alu_294.i
+  %alu_1334.i = and i64 %alu_1322.i, %alu_1328.i
+  %t1343.i = shl nuw nsw i64 %alu_974.i, 8
+  %t1358.i = shl nuw nsw i64 %alu_1160.i, 9
+  %t1373.i = shl nuw nsw i64 %alu_676.i, 10
+  %t1389.i = shl nuw i64 %alu_1052.i, 32
+  %alu_1349.i = or i64 %t1343.i, %t1373.i
+  %alu_1364.i = or i64 %alu_1349.i, %alu_1334.i
+  %alu_1379.i = or i64 %alu_1364.i, %t1389.i
+  %alu_1392.i = or i64 %alu_1379.i, %t1358.i
+  ret i64 %alu_1392.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -9371,236 +9050,231 @@ entry:
   %ext8 = zext i32 %a8 to i64
   %ext9 = zext i32 %a9 to i64
   %ext10 = zext i32 %a10 to i64
-  %alu_29.i = sub nsw i64 2, %ext0
-  %alu_77.i = sub nsw i64 4, %ext1
+  %alu_26.i = sub nsw i64 2, %ext0
+  %alu_72.i = sub nsw i64 4, %ext1
   %0 = xor i64 %ext1, 4294967291
-  %alu_83.neg.i = add nuw nsw i64 %0, 1
-  %alu_77.masked246.i = or i64 %alu_77.i, %alu_29.i
-  %alu_133.i = sub nsw i64 1, %ext2
-  %alu_158247.i = or i64 %alu_77.masked246.i, %alu_133.i
-  %alu_184.i = sub nsw i64 1, %ext3
+  %alu_78.neg.i = add nuw nsw i64 %0, 1
+  %alu_73248.i = or i64 %alu_72.i, %alu_26.i
+  %alu_126.i = sub nsw i64 1, %ext2
+  %alu_127249.i = or i64 %alu_73248.i, %alu_126.i
+  %alu_178.i = sub nsw i64 1, %ext3
   %1 = xor i64 %ext3, 4294967294
-  %alu_190.neg.i = add nuw nsw i64 %1, 1
-  %alu_209248.i = or i64 %alu_158247.i, %alu_184.i
-  %alu_238.i = sub nsw i64 3, %ext4
-  %alu_256249.i = or i64 %alu_209248.i, %alu_238.i
-  %alu_289.i = sub nsw i64 3, %ext5
-  %alu_307250.i = or i64 %alu_256249.i, %alu_289.i
-  %alu_340.i = sub nsw i64 1, %ext6
+  %alu_184.neg.i = add nuw nsw i64 %1, 1
+  %alu_179250.i = or i64 %alu_127249.i, %alu_178.i
+  %alu_230.i = sub nsw i64 3, %ext4
+  %alu_231251.i = or i64 %alu_179250.i, %alu_230.i
+  %alu_282.i = sub nsw i64 3, %ext5
+  %alu_283252.i = or i64 %alu_231251.i, %alu_282.i
+  %alu_334.i = sub nsw i64 1, %ext6
   %2 = xor i64 %ext6, 4294967294
-  %alu_346.neg.i = add nuw nsw i64 %2, 1
-  %alu_365.i = lshr i64 %alu_340.i, 31
-  %alu_371.i = and i64 %alu_365.i, 1
-  %alu_377.i = xor i64 %alu_371.i, 1
-  %alu_389.i = sub nsw i64 0, %ext8
-  %alu_15251.i = or i64 %alu_389.i, %ext8
-  %3 = xor i64 %alu_307250.i, -1
-  %4 = and i64 %alu_15251.i, %3
-  %alu_383.i = lshr i64 %4, 31
-  %alu_408.i = and i64 %alu_383.i, %alu_377.i
-  %alu_423.i = lshr i64 %alu_83.neg.i, 31
-  %alu_435.i = and i64 %alu_423.i, 1
-  %alu_441.i = xor i64 %alu_435.i, 1
-  %alu_447.i = xor i64 %ext5, %ext4
-  %alu_455.i = sub nsw i64 0, %alu_447.i
-  %alu_456.i = lshr i64 %alu_455.i, 31
-  %alu_468.i = and i64 %alu_456.i, 1
-  %alu_486.i = or i64 %alu_468.i, %alu_441.i
-  %alu_492.i = xor i64 %alu_486.i, 1
+  %alu_340.neg.i = add nuw nsw i64 %2, 1
+  %alu_335253.i = or i64 %alu_283252.i, %alu_334.i
+  %alu_384.i = sub nsw i64 0, %ext8
+  %alu_385.i = and i64 %alu_384.i, 2147483648
+  %alu_390.i = or i64 %alu_385.i, %ext8
+  %3 = xor i64 %alu_335253.i, -1
+  %4 = and i64 %alu_390.i, %3
+  %alu_404.i = lshr i64 %4, 31
+  %alu_419.i = lshr i64 %alu_78.neg.i, 31
+  %t433.i = and i64 %alu_419.i, 1
+  %alu_438.i = xor i64 %t433.i, 1
+  %alu_444.i = xor i64 %ext5, %ext4
+  %alu_452.i = sub nsw i64 0, %alu_444.i
+  %alu_453.i = lshr i64 %alu_452.i, 31
+  %t467.i = and i64 %alu_453.i, 1
+  %alu_484.i = or i64 %t467.i, %alu_438.i
+  %alu_490.i = xor i64 %alu_484.i, 1
   %5 = xor i64 %ext1, 4294967293
-  %alu_498.neg.i = add nuw nsw i64 %5, 1
-  %alu_507.i = lshr i64 %alu_498.neg.i, 31
-  %alu_519.i = and i64 %alu_507.i, 1
-  %alu_525.i = xor i64 %alu_519.i, 1
+  %alu_496.neg.i = add nuw nsw i64 %5, 1
+  %alu_505.i = lshr i64 %alu_496.neg.i, 31
+  %alu_524.i = xor i64 %alu_505.i, 1
   %6 = xor i64 %ext9, 4294966891
-  %alu_537.neg.i = add nuw nsw i64 %6, 1
+  %alu_536.neg.i = add nuw nsw i64 %6, 1
   %7 = xor i64 %ext9, 4294966794
   %alu_568.neg.i = add nuw nsw i64 %7, 1
-  %alu_17252253.i = and i64 %alu_568.neg.i, %alu_537.neg.i
-  %8 = or i64 %alu_17252253.i, %ext9
-  %9 = lshr i64 %8, 31
-  %alu_599.i = xor i64 %9, -1
-  %10 = and i64 %alu_525.i, %alu_599.i
-  %alu_605.i = and i64 %10, %alu_492.i
-  %11 = xor i64 %ext1, 4294967294
-  %alu_611.neg.i = add nuw nsw i64 %11, 1
-  %alu_620.i = lshr i64 %alu_611.neg.i, 31
-  %alu_638.i = xor i64 %alu_620.i, -1
-  %alu_650.i = xor i64 %alu_605.i, %alu_525.i
-  %alu_656.i = or i64 %alu_650.i, %alu_638.i
-  %alu_662.i = and i64 %alu_656.i, %alu_492.i
-  %alu_668.i = add nuw nsw i64 %ext7, 4294967041
-  %alu_705.i = add nuw nsw i64 %ext7, 1
-  %12 = and i64 %ext7, 2147483648
-  %alu_692.i = xor i64 %12, 2147483648
-  %.mask.i = and i64 %alu_692.i, %alu_668.i
-  %isneg.not.i = icmp eq i64 %.mask.i, 0
-  %alu_712.i = select i1 %isneg.not.i, i64 0, i64 4294967295
-  %alu_717.i = and i64 %alu_712.i, %alu_705.i
-  %alu_723.i = and i64 %alu_712.i, 255
-  %alu_729.i = xor i64 %alu_723.i, 255
-  %alu_735.i = or i64 %alu_729.i, %alu_717.i
-  %alu_741.i = sub nsw i64 255, %ext8
-  %alu_759.i = or i64 %alu_741.i, %ext8
-  %alu_765.i = lshr i64 %alu_759.i, 31
-  %13 = or i64 %alu_765.i, 4294967294
-  %alu_778.neg.i = add nuw nsw i64 %13, 1
-  %alu_790.i = and i64 %alu_778.neg.i, %ext8
-  %alu_796.i = sub nsw i64 254, %13
-  %alu_802.i = and i64 %alu_796.i, 255
-  %alu_808.i = or i64 %alu_790.i, %alu_802.i
-  %alu_823.i = lshr i64 %alu_190.neg.i, 31
-  %alu_835.i = and i64 %alu_823.i, 1
-  %alu_841.i = xor i64 %alu_835.i, 1
-  %alu_847.i = sub nsw i64 0, %alu_605.i
-  %alu_848.i = and i64 %alu_847.i, 4294967295
-  %alu_853.i = and i64 %alu_847.i, 1
-  %alu_859.i = xor i64 %alu_848.i, 4294967295
-  %alu_865.i = and i64 %alu_859.i, %alu_841.i
-  %alu_871.i = or i64 %alu_865.i, %alu_853.i
-  %alu_877.i = sub nsw i64 0, %alu_486.i
-  %alu_878.i = and i64 %alu_877.i, 4294967295
-  %alu_883.i = xor i64 %alu_878.i, 4294967295
-  %alu_895.i = sub nsw i64 0, %alu_408.i
-  %alu_896.i = and i64 %alu_895.i, 4294967295
-  %14 = and i64 %alu_871.i, %alu_895.i
-  %alu_901.i = and i64 %14, %alu_883.i
-  %alu_907.i = xor i64 %alu_896.i, 4294967295
-  %alu_913.i = and i64 %alu_907.i, %alu_841.i
-  %alu_919.i = or i64 %alu_901.i, %alu_913.i
-  %alu_925.i = sub nsw i64 255, %ext7
-  %alu_943.i = or i64 %alu_925.i, %ext7
-  %alu_949.i = lshr i64 %alu_943.i, 31
-  %15 = or i64 %alu_949.i, 4294967294
-  %alu_962.neg.i = add nuw nsw i64 %15, 1
-  %alu_974.i = and i64 %alu_962.neg.i, %ext7
-  %alu_980.i = sub nsw i64 254, %15
-  %alu_986.i = and i64 %alu_980.i, 255
-  %alu_992.i = or i64 %alu_974.i, %alu_986.i
-  %alu_998.i = sub nsw i64 %alu_735.i, %alu_808.i
-  %alu_1004.i = xor i64 %alu_735.i, %alu_790.i
-  %alu_998.masked.i = and i64 %alu_998.i, 2147483648
-  %alu_1011.masked.i = xor i64 %alu_998.masked.i, %alu_790.i
-  %alu_1016.masked.i = or i64 %alu_1011.masked.i, %alu_1004.i
-  %alu_1023.i = xor i64 %alu_1016.masked.i, %alu_717.i
-  %alu_1029.i = lshr i64 %alu_1023.i, 31
-  %16 = xor i64 %alu_1029.i, 4294967294
-  %alu_1035.neg.i = add nuw nsw i64 %16, 1
-  %alu_1047.i = and i64 %alu_1035.neg.i, %alu_735.i
-  %alu_1053.i = sub nsw i64 4294967294, %16
-  %alu_1059.i = and i64 %alu_1053.i, %alu_808.i
-  %alu_1065.i = or i64 %alu_1047.i, %alu_1059.i
-  %alu_1071.i = sub nsw i64 0, %ext1
-  %alu_1072.i = lshr i64 %alu_1071.i, 31
-  %alu_1084.i = and i64 %alu_1072.i, 1
-  %alu_1090.i = xor i64 %alu_1084.i, 1
-  %alu_1096.i = or i64 %alu_486.i, %alu_1090.i
-  %alu_1102.i = sub nsw i64 0, %alu_662.i
-  %alu_1103.i = and i64 %alu_1102.i, 4294967295
-  %alu_1108.i = and i64 %alu_735.i, %alu_1102.i
-  %alu_1114.i = xor i64 %alu_1103.i, 4294967295
-  %alu_1120.i = and i64 %alu_1114.i, %alu_992.i
-  %alu_1126.i = or i64 %alu_1120.i, %alu_1108.i
-  %alu_1132.i = and i64 %alu_1065.i, %alu_847.i
-  %alu_1138.i = and i64 %alu_1126.i, %alu_859.i
-  %alu_1144.i = or i64 %alu_1132.i, %alu_1138.i
-  %17 = icmp eq i64 %alu_1096.i, 0
-  %alu_1162.i = select i1 %17, i64 %alu_1144.i, i64 0
-  %alu_1174.i = and i64 %alu_992.i, %alu_907.i
-  %alu_1168.i = and i64 %alu_895.i, 65535
-  %alu_1168.masked.i = and i64 %alu_1168.i, %alu_1162.i
-  %alu_1181.i = or i64 %alu_1168.masked.i, %alu_1174.i
-  %18 = xor i64 %ext0, 4294967294
-  %alu_1186.neg.i = add nuw nsw i64 %18, 1
-  %alu_1195.i = lshr i64 %alu_1186.neg.i, 31
-  %alu_1207.i = and i64 %alu_1195.i, 1
-  %alu_1213.i = xor i64 %alu_1207.i, 1
-  %alu_1219.i = or i64 %alu_441.i, %alu_1213.i
-  %alu_1225.i = sub nsw i64 0, %alu_1219.i
-  %alu_1231.i = and i64 %alu_1225.i, 2
-  %alu_1237.i = sub nsw i64 %alu_735.i, %ext8
-  %alu_1244.i = xor i64 %alu_717.i, %ext8
-  %alu_1238256.i = xor i64 %alu_1237.i, %ext8
-  %alu_1255.i = or i64 %alu_1238256.i, %alu_1244.i
-  %alu_1262.i = xor i64 %alu_1255.i, %alu_717.i
-  %alu_1268.i = lshr i64 %alu_1262.i, 31
-  %19 = and i64 %alu_1268.i, 1
-  %alu_1286.i = xor i64 %19, 1
-  %alu_1290.i = sub i64 %a11, %a12
-  %alu_1293.i = xor i64 %a12, %a11
-  %alu_1296.i = xor i64 %alu_1290.i, %a12
-  %alu_1299.i = or i64 %alu_1296.i, %alu_1293.i
-  %alu_1302.i = xor i64 %alu_1299.i, %a11
-  %isnotneg.inv.i = icmp slt i64 %alu_1302.i, 0
-  %alu_1319.i = select i1 %isnotneg.inv.i, i64 0, i64 %alu_1213.i
-  %alu_1325.i = sub nsw i64 0, %alu_1319.i
-  %alu_1331.i = and i64 %alu_1325.i, 2
-  %alu_1337.i = add nuw nsw i64 %alu_1319.i, 255
-  %alu_1343.i = and i64 %alu_1337.i, %ext0
-  %alu_1349.i = or i64 %alu_1343.i, %alu_1331.i
+  %alu_580255.i = and i64 %alu_568.neg.i, %alu_536.neg.i
+  %t557254.i = or i64 %alu_580255.i, %ext9
+  %alu_600.demorgan.i = lshr i64 %t557254.i, 31
+  %alu_600.i = xor i64 %alu_600.demorgan.i, -1
+  %8 = and i64 %alu_524.i, %alu_600.i
+  %alu_606.i = and i64 %8, %alu_490.i
+  %9 = xor i64 %ext1, 4294967294
+  %alu_612.neg.i = add nuw nsw i64 %9, 1
+  %alu_621.i = lshr i64 %alu_612.neg.i, 31
+  %alu_640.i = xor i64 %alu_621.i, -1
+  %10 = and i64 %alu_600.demorgan.i, %alu_524.i
+  %11 = or i64 %10, %alu_640.i
+  %alu_664.i = and i64 %11, %alu_490.i
+  %alu_670.i = add nuw nsw i64 %ext7, 4294967041
+  %alu_671.i = xor i64 %ext7, 2147483648
+  %alu_694.i = and i64 %alu_671.i, %alu_670.i
+  %t703.i = lshr i64 %alu_694.i, 31
+  %alu_708.i = add nuw nsw i64 %ext7, 1
+  %alu_714.i = sub nsw i64 0, %t703.i
+  %alu_715.i = and i64 %alu_708.i, 4294967295
+  %alu_720.i = and i64 %alu_715.i, %alu_714.i
+  %alu_726.i = add nuw nsw i64 %t703.i, 255
+  %alu_732.i = and i64 %alu_726.i, 255
+  %alu_738.i = or i64 %alu_732.i, %alu_720.i
+  %alu_744.i = sub nsw i64 255, %ext8
+  %alu_762.i = or i64 %alu_744.i, %ext8
+  %t777.i = lshr i64 %alu_762.i, 31
+  %12 = or i64 %t777.i, 4294967294
+  %alu_782.neg.i = add nuw nsw i64 %12, 1
+  %alu_794.i = and i64 %alu_782.neg.i, %ext8
+  %alu_800.i = sub nsw i64 254, %12
+  %alu_806.i = and i64 %alu_800.i, 255
+  %alu_812.i = or i64 %alu_794.i, %alu_806.i
+  %alu_827.i = lshr i64 %alu_184.neg.i, 31
+  %t841.i = and i64 %alu_827.i, 1
+  %alu_846.i = xor i64 %t841.i, 1
+  %alu_852.i = sub nsw i64 0, %alu_606.i
+  %alu_858.i = and i64 %alu_852.i, 1
+  %alu_864.i = xor i64 %alu_852.i, 4294967295
+  %alu_870.i = and i64 %alu_864.i, %alu_846.i
+  %alu_876.i = or i64 %alu_870.i, %alu_858.i
+  %alu_882.i = sub nsw i64 0, %alu_484.i
+  %alu_883.i = and i64 %alu_882.i, 4294967295
+  %alu_888.i = xor i64 %alu_883.i, 4294967295
+  %alu_900.i = sub nsw i64 0, %alu_404.i
+  %alu_901.i = and i64 %alu_900.i, 4294967295
+  %13 = and i64 %alu_876.i, %alu_900.i
+  %alu_906.i = and i64 %13, %alu_888.i
+  %alu_912.i = xor i64 %alu_901.i, 4294967295
+  %alu_918.i = and i64 %alu_912.i, %alu_846.i
+  %alu_924.i = or i64 %alu_906.i, %alu_918.i
+  %alu_930.i = sub nsw i64 255, %ext7
+  %alu_948.i = or i64 %alu_930.i, %ext7
+  %t963.i = lshr i64 %alu_948.i, 31
+  %14 = or i64 %t963.i, 4294967294
+  %alu_968.neg.i = add nuw nsw i64 %14, 1
+  %alu_980.i = and i64 %alu_968.neg.i, %ext7
+  %alu_986.i = sub nsw i64 254, %14
+  %alu_992.i = and i64 %alu_986.i, 255
+  %alu_998.i = or i64 %alu_980.i, %alu_992.i
+  %alu_1004.i = sub nsw i64 %alu_738.i, %alu_812.i
+  %alu_1005.i = and i64 %alu_1004.i, 2147483648
+  %alu_1010.i = xor i64 %alu_794.i, %alu_720.i
+  %alu_1016.i = xor i64 %alu_1005.i, %alu_794.i
+  %alu_1022.i = or i64 %alu_1016.i, %alu_1010.i
+  %alu_1028.i = xor i64 %alu_1022.i, %alu_720.i
+  %t1037.i = lshr i64 %alu_1028.i, 31
+  %15 = xor i64 %t1037.i, 4294967294
+  %alu_1042.neg.i = add nuw nsw i64 %15, 1
+  %alu_1054.i = and i64 %alu_1042.neg.i, %alu_738.i
+  %alu_1060.i = sub nsw i64 4294967294, %15
+  %alu_1066.i = and i64 %alu_1060.i, %alu_812.i
+  %alu_1072.i = or i64 %alu_1054.i, %alu_1066.i
+  %alu_1078.i = sub nsw i64 0, %ext1
+  %alu_1079.i = lshr i64 %alu_1078.i, 31
+  %t1093.i = and i64 %alu_1079.i, 1
+  %alu_1098.i = xor i64 %t1093.i, 1
+  %alu_1104.i = or i64 %alu_484.i, %alu_1098.i
+  %alu_1110.i = sub nsw i64 0, %alu_664.i
+  %alu_1116.i = and i64 %alu_738.i, %alu_1110.i
+  %alu_1122.i = xor i64 %alu_1110.i, 4294967295
+  %alu_1128.i = and i64 %alu_1122.i, %alu_998.i
+  %alu_1134.i = or i64 %alu_1128.i, %alu_1116.i
+  %alu_1140.i = and i64 %alu_1072.i, %alu_852.i
+  %alu_1146.i = and i64 %alu_1134.i, %alu_864.i
+  %alu_1152.i = or i64 %alu_1140.i, %alu_1146.i
+  %alu_1158.i = sub nsw i64 0, %alu_1104.i
+  %alu_1159.i = and i64 %alu_1158.i, 4294967295
+  %alu_1164.i = xor i64 %alu_1159.i, 65535
+  %16 = and i64 %alu_1164.i, %alu_1152.i
+  %alu_1176.i = and i64 %16, %alu_900.i
+  %alu_1182.i = and i64 %alu_998.i, %alu_912.i
+  %alu_1188.i = or i64 %alu_1176.i, %alu_1182.i
+  %17 = xor i64 %ext0, 4294967294
+  %alu_1194.neg.i = add nuw nsw i64 %17, 1
+  %alu_1203.i = lshr i64 %alu_1194.neg.i, 31
+  %t1217.i = and i64 %alu_1203.i, 1
+  %alu_1222.i = xor i64 %t1217.i, 1
+  %alu_1228.i = or i64 %alu_438.i, %alu_1222.i
+  %alu_1234.i = sub nsw i64 0, %alu_1228.i
+  %alu_1240.i = and i64 %alu_1234.i, 2
+  %alu_1246.i = sub nsw i64 %alu_738.i, %ext8
+  %alu_1252.i = xor i64 %alu_720.i, %ext8
+  %alu_1258.i = xor i64 %alu_1246.i, %ext8
+  %alu_1264.i = or i64 %alu_1258.i, %alu_1252.i
+  %alu_1270.i = xor i64 %alu_1264.i, %alu_720.i
+  %t1279.i = lshr i64 %alu_1270.i, 31
+  %18 = and i64 %t1279.i, 1
+  %alu_1296.i = xor i64 %18, 1
+  %alu_1300.i = sub i64 %a11, %a12
+  %alu_1303.i = xor i64 %a12, %a11
+  %alu_1306.i = xor i64 %alu_1300.i, %a12
+  %alu_1309.i = or i64 %alu_1306.i, %alu_1303.i
+  %alu_1312.i = xor i64 %alu_1309.i, %a11
+  %isnotneg.inv.i = icmp slt i64 %alu_1312.i, 0
+  %alu_1330.i = select i1 %isnotneg.inv.i, i64 0, i64 %alu_1222.i
+  %alu_1336.i = sub nsw i64 0, %alu_1330.i
+  %alu_1342.i = and i64 %alu_1336.i, 2
+  %19 = icmp eq i64 %alu_1330.i, 0
+  %alu_1354.i = select i1 %19, i64 %ext0, i64 0
+  %alu_1360.i = or i64 %alu_1354.i, %alu_1342.i
   %20 = xor i64 %ext1, 4294967292
-  %alu_1355.neg.i = add nuw nsw i64 %20, 1
-  %alu_1364.i = lshr i64 %alu_1355.neg.i, 31
-  %21 = or i64 %alu_1364.i, 4294967294
-  %alu_1382.neg.i = add nuw nsw i64 %21, 1
-  %alu_1394.i = and i64 %alu_1349.i, %alu_1382.neg.i
-  %alu_1400.i = sub nsw i64 254, %21
-  %alu_1406.i = and i64 %alu_1400.i, %ext0
-  %alu_1412.i = or i64 %alu_1394.i, %alu_1406.i
-  %alu_1418.i = and i64 %alu_1286.i, %alu_1102.i
-  %alu_1424.i = and i64 %alu_1412.i, %alu_1114.i
-  %alu_1430.i = or i64 %alu_1424.i, %alu_1418.i
-  %22 = icmp eq i64 %alu_1084.i, 0
-  %alu_1448.i = select i1 %22, i64 0, i64 %alu_1430.i
-  %alu_1466.i = add nuw nsw i64 %alu_919.i, 4294967295
-  %alu_1472.i = and i64 %alu_1448.i, %alu_1466.i
-  %alu_1479.i = or i64 %alu_1472.i, %alu_919.i
-  %alu_1484.i = and i64 %alu_1231.i, %alu_877.i
-  %alu_1490.i = and i64 %alu_1479.i, %alu_883.i
-  %alu_1496.i = or i64 %alu_1490.i, %alu_1484.i
-  %alu_1502.i = and i64 %alu_1496.i, %alu_896.i
-  %alu_1508.i = and i64 %alu_907.i, %ext0
-  %alu_1514.i = or i64 %alu_1502.i, %alu_1508.i
-  %23 = xor i64 %alu_1514.i, 4294967293
-  %alu_1520.neg.i = add nuw nsw i64 %23, 1
-  %alu_1527.i = and i64 %alu_1520.neg.i, 2147483648
-  %alu_1532.i = or i64 %alu_1527.i, %alu_1502.i
-  %alu_1539.i = lshr i64 %alu_1532.i, 31
-  %alu_1545.i = xor i64 %alu_1539.i, -1
-  %alu_1551.i = and i64 %alu_1213.i, %alu_1545.i
-  %alu_1557.i = or i64 %alu_1551.i, %alu_441.i
-  %alu_1569.i = xor i64 %alu_919.i, -1
-  %24 = and i64 %alu_1557.i, %alu_1569.i
-  %alu_1575.i = and i64 %24, %alu_408.i
-  %alu_1590.i = lshr i64 %alu_346.neg.i, 31
-  %alu_1602.i = and i64 %alu_1590.i, 1
-  %alu_1608.i = xor i64 %alu_1602.i, 1
-  %alu_1614.i = and i64 %alu_408.i, %alu_1608.i
-  %alu_1620.i = sub nsw i64 0, %alu_1614.i
-  %alu_1626.i = and i64 %alu_1620.i, %ext10
-  %alu_1639.i = shl nuw nsw i64 %alu_919.i, 9
-  %25 = xor i64 %alu_1514.i, 4294967294
-  %alu_1652.neg.i = add nuw nsw i64 %25, 1
-  %alu_1664.i = or i64 %alu_1652.neg.i, %alu_1502.i
-  %alu_1671.i = lshr i64 %alu_1664.i, 31
-  %alu_1677.i = xor i64 %alu_1671.i, -1
-  %alu_1683.i = and i64 %alu_408.i, %alu_1677.i
-  %alu_1690.i = shl nuw nsw i64 %alu_1683.i, 10
-  %alu_1704.i = shl nuw nsw i64 %alu_1575.i, 11
-  %alu_1718.i = shl nuw nsw i64 %alu_1614.i, 12
-  %alu_1732.i = shl nuw nsw i64 %alu_1181.i, 16
-  %26 = or i64 %alu_1718.i, %alu_1639.i
-  %27 = or i64 %26, %alu_1732.i
-  %28 = or i64 %27, %alu_1690.i
-  %29 = or i64 %28, %alu_1704.i
-  %alu_1725.i = or i64 %29, %alu_1514.i
-  %alu_1739.i = or i64 %alu_1725.i, 256
-  %alu_1745.i = and i64 %alu_1739.i, %alu_896.i
-  %alu_1751.i = and i64 %alu_907.i, 255
-  %alu_1757.i = or i64 %alu_1751.i, %alu_1745.i
-  %alu_1765.i = shl nuw i64 %alu_1626.i, 32
-  %alu_1769.i = or disjoint i64 %alu_1757.i, %alu_1765.i
-  ret i64 %alu_1769.i
+  %alu_1366.neg.i = add nuw nsw i64 %20, 1
+  %alu_1375.i = lshr i64 %alu_1366.neg.i, 31
+  %21 = or i64 %alu_1375.i, 4294967294
+  %alu_1394.neg.i = add nuw nsw i64 %21, 1
+  %alu_1406.i = and i64 %alu_1360.i, %alu_1394.neg.i
+  %alu_1412.i = sub nsw i64 254, %21
+  %alu_1418.i = and i64 %alu_1412.i, %ext0
+  %alu_1424.i = or i64 %alu_1406.i, %alu_1418.i
+  %alu_1430.i = and i64 %alu_1296.i, %alu_1110.i
+  %alu_1436.i = and i64 %alu_1424.i, %alu_1122.i
+  %alu_1442.i = or i64 %alu_1436.i, %alu_1430.i
+  %22 = icmp eq i64 %t1093.i, 0
+  %alu_1460.i = select i1 %22, i64 0, i64 %alu_1442.i
+  %alu_1478.i = add nuw nsw i64 %alu_924.i, 4294967295
+  %alu_1484.i = and i64 %alu_1460.i, %alu_1478.i
+  %alu_1490.i = or i64 %alu_1484.i, %alu_924.i
+  %alu_1496.i = and i64 %alu_1240.i, %alu_882.i
+  %alu_1502.i = and i64 %alu_1490.i, %alu_888.i
+  %alu_1508.i = or i64 %alu_1502.i, %alu_1496.i
+  %alu_1514.i = and i64 %alu_1508.i, %alu_901.i
+  %alu_1520.i = and i64 %alu_912.i, %ext0
+  %alu_1526.i = or i64 %alu_1514.i, %alu_1520.i
+  %23 = xor i64 %alu_1526.i, 4294967293
+  %alu_1532.neg.i = add nuw nsw i64 %23, 1
+  %alu_1544.i = or i64 %alu_1532.neg.i, %alu_1514.i
+  %t1553.i = lshr i64 %alu_1544.i, 31
+  %alu_1558.i = xor i64 %t1553.i, -1
+  %alu_1564.i = and i64 %alu_1222.i, %alu_1558.i
+  %alu_1570.i = or i64 %alu_1564.i, %alu_438.i
+  %alu_1582.i = xor i64 %alu_924.i, -1
+  %24 = and i64 %alu_1570.i, %alu_1582.i
+  %alu_1588.i = and i64 %24, %alu_404.i
+  %alu_1603.i = lshr i64 %alu_340.neg.i, 31
+  %t1617.i = and i64 %alu_1603.i, 1
+  %alu_1622.i = xor i64 %t1617.i, 1
+  %alu_1628.i = and i64 %alu_404.i, %alu_1622.i
+  %alu_1634.i = sub nsw i64 0, %alu_1628.i
+  %alu_1640.i = and i64 %alu_1634.i, %ext10
+  %t1655.i = shl nuw nsw i64 %alu_924.i, 9
+  %25 = xor i64 %alu_1526.i, 4294967294
+  %alu_1667.neg.i = add nuw nsw i64 %25, 1
+  %alu_1679.i = or i64 %alu_1667.neg.i, %alu_1514.i
+  %t1688.i = lshr i64 %alu_1679.i, 31
+  %alu_1693.i = xor i64 %t1688.i, -1
+  %alu_1699.i = and i64 %alu_404.i, %alu_1693.i
+  %t1708.i = shl nuw nsw i64 %alu_1699.i, 10
+  %t1723.i = shl nuw nsw i64 %alu_1588.i, 11
+  %t1738.i = shl nuw nsw i64 %alu_1628.i, 12
+  %t1753.i = shl nuw nsw i64 %alu_1188.i, 16
+  %26 = or i64 %t1738.i, %t1655.i
+  %27 = or i64 %26, %t1753.i
+  %28 = or i64 %27, %t1708.i
+  %29 = or i64 %28, %t1723.i
+  %alu_1744.i = or i64 %29, %alu_1526.i
+  %alu_1759.i = or i64 %alu_1744.i, 256
+  %alu_1765.i = and i64 %alu_1759.i, %alu_901.i
+  %alu_1771.i = and i64 %alu_912.i, 255
+  %alu_1777.i = or i64 %alu_1771.i, %alu_1765.i
+  %t1787.i = shl nuw i64 %alu_1640.i, 32
+  %alu_1790.i = or disjoint i64 %alu_1777.i, %t1787.i
+  ret i64 %alu_1790.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
@@ -9614,112 +9288,114 @@ entry:
   %ext5 = zext i32 %a5 to i64
   %ext6 = zext i8 %a6 to i64
   %alu_14.i = sub nsw i64 0, %ext5
-  %alu_1174.i = or i64 %alu_14.i, %ext5
+  %alu_26.i = or i64 %ext5, %alu_14.i
   %alu_35.i = sub nsw i64 %ext2, %ext1
   %alu_41.i = xor i64 %ext2, %ext1
-  %alu_3675.i = xor i64 %alu_35.i, %ext1
-  %alu_53.i = or i64 %alu_3675.i, %alu_41.i
-  %alu_59.i = xor i64 %alu_53.i, %ext2
+  %alu_47.i = xor i64 %alu_35.i, %ext1
+  %alu_53.i = or i64 %alu_47.i, %alu_41.i
+  %0 = xor i64 %alu_53.i, %ext2
+  %1 = xor i64 %0, 2147483648
+  %2 = and i64 %alu_26.i, %1
   %alu_78.i = sub nsw i64 %ext0, %ext2
   %alu_84.i = xor i64 %ext2, %ext0
-  %alu_7976.i = xor i64 %alu_78.i, %ext2
-  %alu_96.i = or i64 %alu_7976.i, %alu_84.i
-  %alu_102.i = xor i64 %alu_96.i, %ext0
-  %0 = or i64 %alu_59.i, %alu_102.i
-  %1 = xor i64 %0, -1
-  %2 = and i64 %alu_1174.i, %1
-  %alu_115.i = lshr i64 %2, 31
+  %alu_90.i = xor i64 %alu_78.i, %ext2
+  %alu_96.i = or i64 %alu_90.i, %alu_84.i
+  %3 = xor i64 %alu_96.i, %ext0
+  %4 = xor i64 %3, 2147483648
+  %5 = and i64 %2, %4
   %alu_121.i = sub nsw i64 %ext3, %ext0
-  %alu_778.i = xor i64 %ext3, %ext0
-  %alu_12277.i = xor i64 %alu_121.i, %ext0
-  %alu_12779.i = or i64 %alu_12277.i, %alu_778.i
-  %alu_780.i = xor i64 %alu_12779.i, %ext3
-  %alu_145.i = lshr i64 %alu_780.i, 31
-  %alu_149.i = and i64 %alu_145.i, 1
-  %alu_152.i = xor i64 %alu_149.i, 1
-  %alu_158.i = and i64 %alu_152.i, %alu_115.i
+  %alu_122.i = and i64 %alu_121.i, 2147483648
+  %alu_127.i = xor i64 %ext3, %ext0
+  %alu_133.i = xor i64 %alu_122.i, %ext0
+  %alu_139.i = or i64 %alu_133.i, %alu_127.i
+  %6 = xor i64 %alu_139.i, %ext3
+  %7 = xor i64 %6, 2147483648
+  %8 = and i64 %5, %7
+  %alu_158.i = lshr i64 %8, 31
   %alu_164.i = sub nsw i64 %ext3, %ext4
   %alu_170.i = xor i64 %ext4, %ext3
-  %alu_16581.i = xor i64 %alu_164.i, %ext4
-  %alu_182.i = or i64 %alu_16581.i, %alu_170.i
+  %alu_176.i = xor i64 %alu_164.i, %ext4
+  %alu_182.i = or i64 %alu_176.i, %alu_170.i
   %alu_188.i = xor i64 %alu_182.i, %ext3
-  %alu_189.i = lshr i64 %alu_188.i, 31
-  %3 = or i64 %alu_189.i, 4294967294
-  %alu_195.neg.i = add nuw nsw i64 %3, 1
+  %alu_192.i = lshr i64 %alu_188.i, 31
+  %9 = or i64 %alu_192.i, 4294967294
+  %alu_195.neg.i = add nuw nsw i64 %9, 1
   %alu_205.i = and i64 %alu_195.neg.i, %ext4
-  %alu_209.i = sub nsw i64 4294967294, %3
+  %alu_209.i = sub nsw i64 4294967294, %9
   %alu_215.i = and i64 %alu_209.i, %ext3
   %alu_221.i = or i64 %alu_215.i, %alu_205.i
   %alu_227.i = sub nsw i64 %alu_221.i, %ext1
-  %alu_234.i = xor i64 %alu_221.i, %ext1
-  %alu_22882.i = xor i64 %alu_227.i, %ext1
-  %alu_245.i = or i64 %alu_22882.i, %alu_234.i
-  %alu_245.masked.i = and i64 %alu_245.i, 2147483648
-  %alu_252.i = xor i64 %alu_245.masked.i, %alu_221.i
-  %alu_255.i = lshr i64 %alu_252.i, 31
-  %alu_258.neg.i = add nuw nsw i64 %alu_255.i, 4294967295
+  %alu_228.i = and i64 %alu_227.i, 2147483648
+  %alu_233.i = xor i64 %alu_221.i, %ext1
+  %alu_239.i = xor i64 %alu_228.i, %ext1
+  %alu_245.i = or i64 %alu_239.i, %alu_233.i
+  %alu_251.i = xor i64 %alu_245.i, %alu_221.i
+  %alu_255.i = lshr i64 %alu_251.i, 31
+  %10 = xor i64 %alu_255.i, 4294967294
+  %alu_258.neg.i = add nuw nsw i64 %10, 1
   %alu_268.i = and i64 %alu_258.neg.i, %alu_221.i
-  %alu_272.i = sub nsw i64 0, %alu_255.i
+  %alu_272.i = sub nsw i64 4294967294, %10
   %alu_278.i = and i64 %alu_272.i, %ext1
-  %alu_284.i = or i64 %alu_268.i, %alu_278.i
+  %alu_284.i = or i64 %alu_278.i, %alu_268.i
   %alu_290.i = sub nsw i64 %alu_284.i, %ext2
-  %alu_297.i = xor i64 %alu_284.i, %ext2
-  %alu_29183.i = xor i64 %alu_290.i, %ext2
-  %alu_308.i = or i64 %alu_29183.i, %alu_297.i
-  %alu_308.masked.i = and i64 %alu_308.i, 2147483648
-  %alu_315.i = xor i64 %alu_308.masked.i, %alu_284.i
-  %alu_318.i = lshr i64 %alu_315.i, 31
-  %4 = xor i64 %alu_318.i, 4294967294
-  %alu_321.neg.i = add nuw nsw i64 %4, 1
+  %alu_291.i = and i64 %alu_290.i, 2147483648
+  %alu_296.i = xor i64 %alu_284.i, %ext2
+  %alu_302.i = xor i64 %alu_291.i, %ext2
+  %alu_308.i = or i64 %alu_302.i, %alu_296.i
+  %alu_314.i = xor i64 %alu_308.i, %alu_284.i
+  %alu_318.i = lshr i64 %alu_314.i, 31
+  %11 = xor i64 %alu_318.i, 4294967294
+  %alu_321.neg.i = add nuw nsw i64 %11, 1
   %alu_331.i = and i64 %alu_321.neg.i, %alu_284.i
-  %alu_335.i = sub nsw i64 4294967294, %4
+  %alu_335.i = sub nsw i64 4294967294, %11
   %alu_341.i = and i64 %alu_335.i, %ext2
   %alu_347.i = or i64 %alu_341.i, %alu_331.i
   %alu_353.i = sub nsw i64 %ext3, %ext5
-  %alu_784.i = xor i64 %ext5, %ext3
+  %alu_359.i = xor i64 %ext5, %ext3
   %alu_365.i = xor i64 %alu_353.i, %ext5
-  %alu_371.i = or i64 %alu_365.i, %alu_784.i
+  %alu_371.i = or i64 %alu_365.i, %alu_359.i
   %alu_377.i = xor i64 %alu_371.i, %ext3
-  %alu_378.i = lshr i64 %alu_377.i, 31
-  %5 = or i64 %alu_378.i, 4294967294
-  %alu_384.neg.i = add nuw nsw i64 %5, 1
+  %alu_381.i = lshr i64 %alu_377.i, 31
+  %12 = or i64 %alu_381.i, 4294967294
+  %alu_384.neg.i = add nuw nsw i64 %12, 1
   %alu_389.i = and i64 %alu_353.i, 4294967295
   %alu_394.i = and i64 %alu_389.i, %alu_384.neg.i
   %alu_400.i = sub nsw i64 %alu_394.i, %alu_347.i
+  %alu_401.i = and i64 %alu_400.i, 2147483648
   %alu_406.i = xor i64 %alu_347.i, %alu_394.i
-  %alu_400.masked.i = and i64 %alu_400.i, 2147483648
-  %alu_413.i = xor i64 %alu_400.masked.i, %alu_347.i
-  %alu_418.i = or i64 %alu_413.i, %alu_406.i
+  %alu_412.i = xor i64 %alu_401.i, %alu_347.i
+  %alu_418.i = or i64 %alu_412.i, %alu_406.i
   %alu_424.i = xor i64 %alu_418.i, %alu_394.i
   %alu_428.i = lshr i64 %alu_424.i, 31
-  %6 = xor i64 %alu_428.i, 4294967294
-  %alu_431.neg.i = add nuw nsw i64 %6, 1
+  %13 = xor i64 %alu_428.i, 4294967294
+  %alu_431.neg.i = add nuw nsw i64 %13, 1
   %alu_441.i = and i64 %alu_431.neg.i, %alu_394.i
-  %alu_445.i = sub nsw i64 4294967294, %6
+  %alu_445.i = xor i64 %alu_431.neg.i, 4294967295
   %alu_451.i = and i64 %alu_445.i, %alu_347.i
-  %alu_458.i = or i64 %alu_441.i, %alu_451.i
-  %alu_463.i = sub nsw i64 %alu_284.i, %alu_458.i
-  %alu_470.i = xor i64 %alu_458.i, %alu_284.i
-  %alu_475.i = xor i64 %alu_463.i, %alu_458.i
-  %alu_481.i = or i64 %alu_475.i, %alu_470.i
-  %alu_481.masked.i = and i64 %alu_481.i, 2147483648
-  %alu_488.i = xor i64 %alu_481.masked.i, %alu_284.i
-  %alu_491.i = lshr i64 %alu_488.i, 31
+  %alu_457.i = or i64 %alu_451.i, %alu_441.i
+  %alu_463.i = sub nsw i64 %alu_284.i, %alu_457.i
+  %alu_464.i = and i64 %alu_463.i, 2147483648
+  %alu_469.i = xor i64 %alu_457.i, %alu_284.i
+  %alu_475.i = xor i64 %alu_464.i, %alu_457.i
+  %alu_481.i = or i64 %alu_475.i, %alu_469.i
+  %alu_487.i = xor i64 %alu_481.i, %alu_284.i
+  %alu_491.i = lshr i64 %alu_487.i, 31
   %alu_494.i = shl nuw nsw i64 %alu_491.i, 9
   %alu_498.i = or disjoint i64 %alu_494.i, 257
   %alu_502.i = sub nsw i64 0, %alu_158.i
   %alu_508.i = and i64 %alu_498.i, %alu_502.i
-  %alu_514.i = and i64 %alu_458.i, %alu_502.i
-  %7 = icmp eq i64 %alu_158.i, 0
-  %alu_524.i = select i1 %7, i64 %ext2, i64 0
+  %alu_514.i = and i64 %alu_457.i, %alu_502.i
+  %14 = icmp eq i64 %alu_158.i, 0
+  %alu_524.i = select i1 %14, i64 %ext2, i64 0
   %alu_530.i = or i64 %alu_514.i, %alu_524.i
   %alu_538.i = sub nsw i64 1, %ext6
-  %8 = xor i64 %ext6, 4294967294
-  %alu_542.neg.i = add nuw nsw i64 %8, 1
-  %alu_559.i = lshr i64 %alu_538.i, 31
-  %alu_562.i = and i64 %alu_559.i, 1
+  %15 = xor i64 %ext6, 4294967294
+  %alu_542.neg.i = add nuw nsw i64 %15, 1
+  %alu_539.i = lshr i64 %alu_538.i, 31
+  %alu_562.i = and i64 %alu_539.i, 1
   %alu_565.i = xor i64 %alu_562.i, 1
-  %alu_578.i = and i64 %alu_565.i, %alu_502.i
+  %alu_569.i = lshr i64 %alu_502.i, 8
+  %alu_578.i = and i64 %alu_569.i, %alu_565.i
   %alu_589.i = lshr i64 %alu_542.neg.i, 31
   %alu_598.i = and i64 %alu_589.i, 1
   %alu_601.i = xor i64 %alu_598.i, 1
@@ -9746,38 +9422,37 @@ entry:
   %alu_48.i = zext nneg i32 %1 to i64
   %alu_54.i = zext i1 %0 to i64
   %alu_62.i = or i64 %alu_48.i, %alu_54.i
-  %isneg51.i = icmp ult i32 %a2, 100
+  %isneg52.i = icmp ult i32 %a2, 100
   %2 = shl nuw nsw i64 %alu_48.i, 31
   %3 = and i64 %2, 140733193388032
-  %alu_96.i = select i1 %isneg51.i, i64 214748364800, i64 %3
+  %alu_96.i = select i1 %isneg52.i, i64 214748364800, i64 %3
   %alu_99.i = or disjoint i64 %alu_96.i, %alu_62.i
   %4 = tail call i32 @llvm.umin.i32(i32 %a0, i32 60000)
   %alu_129.i = zext nneg i32 %4 to i64
   %5 = tail call i32 @llvm.umin.i32(i32 %a1, i32 60000)
   %alu_162.i = sub nsw i64 %alu_129.i, %alu_62.i
-  %alu_200.i = tail call i64 @llvm.abs.i64(i64 %alu_162.i, i1 true)
+  %alu_185.i = sub nsw i64 %alu_62.i, %alu_129.i
+  %alu_192.i = tail call i64 @llvm.smax.i64(i64 %alu_162.i, i64 0)
+  %isneg55.i = icmp slt i64 %alu_162.i, 0
+  %alu_197.i = select i1 %isneg55.i, i64 %alu_185.i, i64 0
+  %alu_200.i = or i64 %alu_197.i, %alu_192.i
   %narrow = mul nuw nsw i32 %5, 3
   %alu_202.i = zext nneg i32 %narrow to i64
-  %alu_205.i = add nuw nsw i64 %alu_200.i, %alu_202.i
-  %6 = icmp ult i64 %alu_205.i, 240004
-  %7 = shl nuw nsw i64 %alu_205.i, 30
-  %8 = and i64 %7, 9223372032559808512
-  %isneg53.i = icmp ult i64 %alu_205.i, 40
-  %9 = select i1 %6, i64 %8, i64 257698037760000
+  %alu_205.i = add i64 %alu_200.i, %alu_202.i
+  %6 = tail call i64 @llvm.umin.i64(i64 %alu_205.i, i64 240003)
+  %isneg58.i = icmp ult i64 %alu_205.i, 40
   %alu_269.i = mul nuw nsw i64 %alu_129.i, 7
   %alu_272.i = add nuw nsw i64 %alu_62.i, %alu_269.i
   %alu_274.i = lshr i64 %alu_272.i, 3
   %alu_276.i = add nsw i64 %alu_274.i, -1
-  %10 = icmp ult i64 %alu_272.i, 480008
-  %alu_320.i = select i1 %10, i64 %alu_274.i, i64 60000
   %alu_326.i = lshr i64 %alu_276.i, 63
-  %isnotneg.i = icmp ugt i64 %alu_272.i, 7
-  %alu_331.i = select i1 %isnotneg.i, i64 %alu_320.i, i64 0
-  %alu_334.i = or i64 %alu_326.i, %alu_331.i
-  %alu_336.i = select i1 %isneg53.i, i64 42949672960, i64 %9
-  %alu_339.i = or i64 %alu_334.i, %alu_336.i
-  %11 = icmp eq i32 %a0, 0
-  %alu_367.i = select i1 %11, i64 %alu_99.i, i64 %alu_339.i
+  %7 = shl nuw nsw i64 %6, 30
+  %8 = and i64 %7, 281470681743360
+  %alu_336.i = select i1 %isneg58.i, i64 42949672960, i64 %8
+  %9 = or disjoint i64 %alu_326.i, %alu_336.i
+  %alu_339.i = or i64 %9, %alu_274.i
+  %.not.i = icmp eq i32 %a0, 0
+  %alu_367.i = select i1 %.not.i, i64 %alu_99.i, i64 %alu_339.i
   ret i64 %alu_367.i
 }
 
@@ -9791,20 +9466,19 @@ entry:
   %2 = icmp ne i64 %1, 0
   %alu_5766.i = or i1 %0, %2
   %3 = icmp ult i32 %a0, 401
-  %narrow.not.i = or i1 %3, %alu_5766.i
+  %narrow.not.i = select i1 %3, i1 true, i1 %alu_5766.i
   %alu_97.i = select i1 %narrow.not.i, i64 6, i64 3
   %alu_111.i = select i1 %alu_5766.i, i64 2, i64 %alu_97.i
   %4 = icmp ne i32 %a4, 0
-  %alu_12867.i = or i1 %4, %alu_5766.i
+  %alu_12869.i = or i1 %4, %alu_5766.i
   %not.narrow.not.i = xor i1 %narrow.not.i, true
   %alu_131.i = zext i1 %not.narrow.not.i to i64
   %alu_133.i = select i1 %narrow.not.i, i64 4, i64 0
   %alu_136.i = or disjoint i64 %alu_133.i, %alu_131.i
-  %5 = shl nuw nsw i64 %alu_136.i, 8
-  %6 = tail call i32 @llvm.umin.i32(i32 %a0, i32 60000)
-  %alu_175.i = zext nneg i32 %6 to i64
-  %7 = tail call i32 @llvm.umin.i32(i32 %a1, i32 60000)
-  %alu_205.i = zext nneg i32 %7 to i64
+  %5 = tail call i32 @llvm.umin.i32(i32 %a0, i32 60000)
+  %alu_175.i = zext nneg i32 %5 to i64
+  %6 = tail call i32 @llvm.umin.i32(i32 %a1, i32 60000)
+  %alu_205.i = zext nneg i32 %6 to i64
   %alu_239.i = tail call i64 @llvm.umin.i64(i64 %ext2, i64 4)
   %.not.i = icmp eq i32 %a0, 0
   %alu_254.i = shl nuw nsw i64 %alu_205.i, 2
@@ -9813,28 +9487,25 @@ entry:
   %alu_273.i = select i1 %.not.i, i64 10000, i64 %alu_259.i
   %alu_275.i = mul nuw nsw i64 %alu_239.i, 2000
   %alu_278.i = add nuw nsw i64 %alu_273.i, %alu_275.i
-  %alu_280.i = add nsw i64 %alu_278.i, -8000
-  %8 = xor i64 %alu_278.i, -1
-  %alu_290.i = and i64 %alu_280.i, %8
-  %alu_324.i = tail call i64 @llvm.umin.i64(i64 %alu_278.i, i64 30000)
-  %isneg70.i = icmp slt i64 %alu_290.i, 0
-  %9 = shl nuw nsw i64 %alu_324.i, 16
-  %10 = tail call i64 @llvm.umin.i64(i64 %alu_257.i, i64 22000)
-  %11 = tail call i64 @llvm.umax.i64(i64 %10, i64 5000)
-  %12 = shl nuw nsw i64 %11, 32
+  %7 = tail call i64 @llvm.umax.i64(i64 %alu_278.i, i64 8000)
+  %alu_338.i = tail call i64 @llvm.umin.i64(i64 %7, i64 30000)
+  %8 = tail call i64 @llvm.umax.i64(i64 %alu_257.i, i64 5000)
+  %9 = tail call i64 @llvm.umin.i64(i64 %8, i64 22000)
   %alu_410.i = shl nuw nsw i64 %alu_205.i, 1
   %alu_413.i = add nuw nsw i64 %alu_410.i, %alu_175.i
-  %13 = tail call i64 @llvm.umin.i64(i64 %alu_413.i, i64 12500)
-  %14 = tail call i64 @llvm.umax.i64(i64 %13, i64 3500)
-  %15 = shl nuw nsw i64 %14, 48
-  %alu_485.i = select i1 %alu_12867.i, i64 0, i64 %5
-  %alu_490.i = select i1 %isneg70.i, i64 524288000, i64 %9
-  %16 = add nuw nsw i64 %12, 703700326678528000
-  %17 = add nuw nsw i64 %16, %15
-  %alu_500.i = select i1 %.not.i, i64 1688884220002304000, i64 %17
-  %alu_488.i = or disjoint i64 %alu_500.i, %alu_111.i
-  %alu_493.i = or disjoint i64 %alu_488.i, %alu_485.i
-  %alu_503.i = or i64 %alu_493.i, %alu_490.i
+  %10 = tail call i64 @llvm.umax.i64(i64 %alu_413.i, i64 3500)
+  %11 = tail call i64 @llvm.umin.i64(i64 %10, i64 12500)
+  %12 = shl nuw nsw i64 %alu_136.i, 8
+  %alu_485.i = select i1 %alu_12869.i, i64 0, i64 %12
+  %alu_488.i = or disjoint i64 %alu_111.i, %alu_485.i
+  %alu_490.i = shl nuw nsw i64 %alu_338.i, 16
+  %alu_493.i = or disjoint i64 %alu_488.i, %alu_490.i
+  %13 = shl nuw nsw i64 %11, 48
+  %14 = shl nuw nsw i64 %9, 32
+  %15 = add nuw nsw i64 %14, 703700326678528000
+  %16 = add nuw nsw i64 %15, %13
+  %alu_500.i = select i1 %.not.i, i64 1688884220002304000, i64 %16
+  %alu_503.i = or disjoint i64 %alu_493.i, %alu_500.i
   ret i64 %alu_503.i
 }
 
@@ -9854,25 +9525,25 @@ entry:
   %alu_110.i = select i1 %.not.i, i32 401, i32 394022
   %4 = icmp eq i8 %a5, 1
   %5 = icmp eq i8 %a6, 1
-  %alu_14536.i = or i1 %4, %5
-  %alu_159.i = select i1 %alu_14536.i, i32 401, i32 525096
+  %alu_14537.i = or i1 %4, %5
+  %alu_159.i = select i1 %alu_14537.i, i32 401, i32 525096
   %alu_172.i = select i1 %5, i32 656166, i32 525096
   %alu_186.i = select i1 %4, i32 401, i32 %alu_172.i
   %alu_191.i = select i1 %4, i32 401, i32 525096
-  %.not37.i = icmp eq i8 %a4, 0
-  %6 = icmp eq i8 %a4, 1
-  %7 = icmp eq i8 %a4, 2
-  %8 = icmp eq i8 %a4, 3
-  %9 = icmp eq i8 %a4, 4
-  %alu_278.i = select i1 %9, i32 %alu_191.i, i32 787238
-  %alu_293.i = select i1 %8, i32 %alu_186.i, i32 %alu_278.i
-  %alu_308.i = select i1 %7, i32 %alu_159.i, i32 %alu_293.i
-  %alu_323.i = select i1 %6, i32 %alu_110.i, i32 %alu_308.i
-  %10 = select i1 %.not37.i, i32 401, i32 %alu_323.i
-  %11 = select i1 %3, i32 %10, i32 787238
-  %isneg38.i = icmp slt i64 %alu_2235.i, 0
-  %12 = select i1 %2, i32 %11, i32 262950
-  %res = select i1 %isneg38.i, i32 131874, i32 %12
+  %.not50.i = icmp eq i8 %a4, 0
+  %.not48.i = icmp eq i8 %a4, 1
+  %.not46.i = icmp eq i8 %a4, 2
+  %.not44.i = icmp eq i8 %a4, 3
+  %.not42.i = icmp eq i8 %a4, 4
+  %alu_278.i = select i1 %.not42.i, i32 %alu_191.i, i32 787238
+  %alu_293.i = select i1 %.not44.i, i32 %alu_186.i, i32 %alu_278.i
+  %alu_308.i = select i1 %.not46.i, i32 %alu_159.i, i32 %alu_293.i
+  %alu_323.i = select i1 %.not48.i, i32 %alu_110.i, i32 %alu_308.i
+  %isneg54.i = icmp slt i64 %alu_2235.i, 0
+  %6 = select i1 %.not50.i, i32 401, i32 %alu_323.i
+  %7 = select i1 %3, i32 %6, i32 787238
+  %8 = select i1 %2, i32 %7, i32 262950
+  %res = select i1 %isneg54.i, i32 131874, i32 %8
   ret i32 %res
 }
 
@@ -9910,13 +9581,13 @@ entry:
   %alu_84.i = add nuw nsw i64 %ext6, %ext1
   %alu_87.i = add nuw nsw i64 %ext6, %ext4
   %0 = or i64 %alu_84.i, %alu_87.i
-  %alu_12435.i = icmp ugt i64 %0, 1073741823
-  %1 = icmp ne i8 %a0, 0
-  %2 = icmp ugt i64 %alu_84.i, %ext2
-  %alu_15836.i = and i1 %1, %2
-  %3 = icmp ne i8 %a3, 0
-  %4 = icmp ugt i64 %alu_87.i, %ext5
-  %alu_19237.i = and i1 %3, %4
+  %alu_12437.i = icmp ult i64 %0, 1073741824
+  %1 = icmp eq i8 %a0, 0
+  %2 = icmp ule i64 %alu_84.i, %ext2
+  %alu_15838.not.i = or i1 %1, %2
+  %3 = icmp eq i8 %a3, 0
+  %4 = icmp ule i64 %alu_87.i, %ext5
+  %alu_19239.not.i = or i1 %3, %4
   %alu_195.i = shl nuw nsw i64 %alu_47.i, 4
   %alu_197.i = shl nuw i64 %alu_81.i, 34
   %alu_200.i = or disjoint i64 %alu_197.i, %alu_195.i
@@ -9927,54 +9598,49 @@ entry:
   %alu_211.i = or disjoint i64 %alu_200.i, 2
   %alu_213.i = or disjoint i64 %alu_200.i, 4
   %alu_215.i = or disjoint i64 %alu_200.i, 6
-  %alu_230.i = select i1 %alu_12435.i, i64 %alu_215.i, i64 %alu_209.i
-  %alu_245.i = select i1 %alu_19237.i, i64 %alu_213.i, i64 %alu_230.i
-  %alu_260.i = select i1 %alu_15836.i, i64 %alu_211.i, i64 %alu_245.i
+  %alu_230.i = select i1 %alu_12437.i, i64 %alu_209.i, i64 %alu_215.i
+  %alu_245.i = select i1 %alu_19239.not.i, i64 %alu_230.i, i64 %alu_213.i
+  %alu_260.i = select i1 %alu_15838.not.i, i64 %alu_245.i, i64 %alu_211.i
   ret i64 %alu_260.i
 }
 
 ; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable
 define dso_local i32 @orb_privd_user_exec_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i32 %a5, i32 %a6, i8 zeroext %a7, i8 zeroext %a8, i8 zeroext %a9) local_unnamed_addr #0 {
 entry:
-  %ext1 = zext i8 %a1 to i64
-  %ext8 = zext i8 %a8 to i64
-  %alu_11.i = zext i32 %a5 to i64
-  %alu_13.i = zext i32 %a6 to i64
-  %0 = add nsw i64 %alu_11.i, -2000
-  %1 = icmp ult i64 %0, 63534
-  %2 = add nsw i64 %alu_13.i, -2000
-  %3 = icmp ult i64 %2, 63534
+  %ext1 = zext i8 %a1 to i32
+  %ext8 = zext i8 %a8 to i32
+  %0 = add i32 %a5, -2000
+  %1 = icmp ult i32 %0, 63534
+  %2 = add i32 %a6, -2000
+  %3 = icmp ult i32 %2, 63534
   %alu_10831.not.i = and i1 %1, %3
-  %4 = xor i64 %ext1, -2
-  %alu_130.neg.i = add nsw i64 %4, 1
+  %4 = xor i32 %ext1, 1022
+  %alu_130.neg.i = add nuw nsw i32 %4, 1
   %5 = icmp ult i8 %a3, 2
   %6 = icmp ne i8 %a3, 0
   %7 = icmp eq i8 %a2, 0
   %alu_19032.not.i = or i1 %7, %6
-  %8 = xor i64 %ext8, -2
-  %alu_231.neg.i = add nsw i64 %8, 1
+  %8 = xor i32 %ext8, 4094
+  %alu_231.neg.i = add nuw nsw i32 %8, 1
   %isneg.not.i = icmp eq i8 %a9, 1
-  %alu_273.i = select i1 %isneg.not.i, i64 0, i64 2304
-  %alu_277.i = zext i1 %isneg.not.i to i64
-  %alu_280.i = or disjoint i64 %alu_273.i, %alu_277.i
-  %alu_286.i = and i64 %alu_231.neg.i, 2048
-  %isneg.not33.i = icmp eq i64 %8, -1
-  %alu_291.i = select i1 %isneg.not33.i, i64 %alu_280.i, i64 0
-  %alu_294.i = or i64 %alu_291.i, %alu_286.i
+  %alu_280.i = select i1 %isneg.not.i, i32 1, i32 2304
+  %alu_286.i = and i32 %alu_231.neg.i, 2048
+  %isneg.not33.i = icmp eq i8 %a8, 1
+  %alu_291.i = select i1 %isneg.not33.i, i32 %alu_280.i, i32 0
+  %alu_294.i = or i32 %alu_291.i, %alu_286.i
   %isneg.not35.i = icmp eq i8 %a7, 1
-  %alu_308.i = select i1 %isneg.not35.i, i64 %alu_294.i, i64 1792
-  %alu_322.i = select i1 %alu_10831.not.i, i64 %alu_308.i, i64 1536
-  %isneg.not38.i = icmp eq i8 %a4, 1
-  %alu_336.i = select i1 %isneg.not38.i, i64 %alu_322.i, i64 1280
-  %alu_350.i = select i1 %alu_19032.not.i, i64 %alu_336.i, i64 1024
-  %alu_364.i = select i1 %5, i64 %alu_350.i, i64 768
-  %alu_370.i = and i64 %alu_130.neg.i, 512
-  %isneg.not40.i = icmp eq i64 %4, -1
-  %alu_375.i = select i1 %isneg.not40.i, i64 %alu_364.i, i64 0
-  %alu_378.i = or i64 %alu_375.i, %alu_370.i
-  %isneg.not42.i = icmp eq i8 %a0, 1
-  %9 = trunc i64 %alu_378.i to i32
-  %res = select i1 %isneg.not42.i, i32 %9, i32 256
+  %alu_308.i = select i1 %isneg.not35.i, i32 %alu_294.i, i32 1792
+  %alu_322.i = select i1 %alu_10831.not.i, i32 %alu_308.i, i32 1536
+  %isneg.not39.i = icmp eq i8 %a4, 1
+  %alu_336.i = select i1 %isneg.not39.i, i32 %alu_322.i, i32 1280
+  %alu_350.i = select i1 %alu_19032.not.i, i32 %alu_336.i, i32 1024
+  %alu_364.i = select i1 %5, i32 %alu_350.i, i32 768
+  %alu_370.i = and i32 %alu_130.neg.i, 512
+  %isneg.not43.i = icmp eq i8 %a1, 1
+  %alu_375.i = select i1 %isneg.not43.i, i32 %alu_364.i, i32 0
+  %alu_378.i = or i32 %alu_375.i, %alu_370.i
+  %isneg.not45.i = icmp eq i8 %a0, 1
+  %res = select i1 %isneg.not45.i, i32 %alu_378.i, i32 256
   ret i32 %res
 }
 
@@ -9994,13 +9660,13 @@ declare i64 @llvm.umin.i64(i64, i64) #1
 declare i64 @llvm.umax.i64(i64, i64) #1
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.abs.i64(i64, i1 immarg) #1
+declare i64 @llvm.smax.i64(i64, i64) #1
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
 declare i32 @llvm.umin.i32(i32, i32) #1
 
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
-declare i64 @llvm.vector.reduce.or.v4i64(<4 x i64>) #1
+declare i2 @llvm.vector.reduce.or.v4i2(<4 x i2>) #1
 
 attributes #0 = { mustprogress nofree norecurse nosync nounwind willreturn memory(none) uwtable }
 attributes #1 = { nocallback nofree nosync nounwind speculatable willreturn memory(none) }

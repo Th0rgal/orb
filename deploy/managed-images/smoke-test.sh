@@ -58,7 +58,7 @@ for t in claude codex opencode pi gemini agy lake lean elan turbo-lean lean-nati
   as_node sh -c "command -v $t" >/dev/null || fail "$t not on PATH for $NU"
 done
 check "lake --version" as_node lake --version
-check "lean default v4.35.0" as_node sh -c "lean --version | grep -F 'version 4.35.0'"
+check "lean default v4.36.0" as_node sh -c "lean --version | grep -F 'version 4.36.0'"
 check "turbo-lean --version" as_node turbo-lean --version
 check "lean-native --version" as_node lean-native --version
 check "certified-search --help" as_node certified-search --help
@@ -78,9 +78,9 @@ open Lake DSL
 package smoke
 @[default_target] lean_lib Smoke
 EOF
-as_node sh -c "echo 'leanprover/lean4:v4.35.0' >'$proj/lean-toolchain'; printf 'theorem smoke_add : 2 + 2 = 4 := rfl\ndef hello : String := \"orb\"\n' >'$proj/Smoke.lean'"
+as_node sh -c "echo 'leanprover/lean4:v4.36.0' >'$proj/lean-toolchain'; printf 'theorem smoke_add : 2 + 2 = 4 := rfl\ndef hello : String := \"orb\"\n' >'$proj/Smoke.lean'"
 check "lake build tiny project (as $NU)" as_node sh -c "cd '$proj' && timeout 300 lake build"
-check "no extra toolchain downloaded" sh -c "[ \"\$(sudo ls $EH/toolchains)\" = leanprover--lean4---v4.35.0 ]"
+check "no extra toolchain downloaded" sh -c "[ \"\$(sudo ls $EH/toolchains)\" = leanprover--lean4---v4.36.0 ]"
 sudo rm -rf "$proj"
 
 # --- sandboxed-node as orbnode: authenticated heartbeat

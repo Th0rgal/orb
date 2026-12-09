@@ -1945,7 +1945,6 @@ def routeArgminMetaGate : MetaGateSpec RouteArgminCheck
     unfold routeArgminStep
     rw [pack32_lo]
     simp [h]
-    decide
   posWitness := ⟨1, 10, 500, 20, 300, 1⟩
   negWitness := ⟨1, 10, 500, 20, 600, 1⟩
   nonVacuous := rfl
@@ -1962,7 +1961,7 @@ theorem route_argmin_selects_strictly_better_eligible (bestId candId : UInt32) (
   refine ⟨?_, ?_, by decide, by decide⟩
   · unfold routeArgminStep
     rw [pack32_lo]
-    simp; decide
+    simp
   · unfold routeArgminStep
     rw [pack32_hi]
     simp
@@ -2032,7 +2031,7 @@ theorem archived_mission_never_revives
     ((missionControlStep 1 writers lease deliv res sc lv ro fb &&& 0xFFFFFFFF) &&& 65536) = 65536 ∧
     (missionControlStep 1 writers lease deliv res sc lv ro fb >>> 32) = 0 := by
   unfold missionControlStep
-  simp; decide
+  simp
 
 /-- Corollary 59 (`ScopedAuthority` & `EffectSafety` — `orb_mission_control_step`):
     When Codex session lineage or rollout is unverified (`(sc == 1 && lv == 1 && ro == 1) = false`),
@@ -2081,7 +2080,7 @@ theorem single_step_writer_admission_and_delivered_flag_gate
     ((missionControlStep arch writers lease 1 res sc lv ro fb &&& 0xFFFFFFFF) &&& 256) = 0 ∧
     (missionControlStep arch writers lease deliv res sc lv ro fb >>> 32) ≤ 1 ∧
     missionControlStep 0 0 1 0 0 sc lv ro fb = 4294967553 := by
-  refine ⟨?_, ?_, ?_, by unfold missionControlStep; simp; decide⟩
+  refine ⟨?_, ?_, ?_, by unfold missionControlStep; simp⟩
   · unfold missionControlStep
     rw [pack32_lo]
     cases ha : (arch == 1) <;>
@@ -2507,7 +2506,7 @@ theorem ssh_identity_never_leaks_control_plane_secrets_and_enforces_codex_gate
       (simp_all; try decide)
   · unfold sshIdentityStep
     cases hb : (sym == 0 && pubOk == 1 && pjOk == 1 && cyberOk == 1 && goalExh == 0) <;>
-      (simp_all; decide)
+      (simp_all; try decide)
   · unfold sshIdentityStep
     rw [pack32_hi]
     simp
@@ -2565,17 +2564,11 @@ def agentEventNormalizeMetaGate : MetaGateSpec AgentEventNormalizeCheck
     unfold agentEventNormalizeStep at h
     rw [pack32_lo] at h
     cases hb : decide (a.payloadBytes ≤ a.maxPayloadBytes)
-    · simp_all;
-      exfalso;
-      revert h;
-      decide
+    · simp_all
     · cases hv : (decide (a.harnessKind ≤ 5) &&
         (a.sessionMatchesExp == 1 || a.rawEventKind == 0 || a.rawEventKind == 1 || a.rawEventKind == 7) &&
         (a.isDuplicateTurnTool == 0))
-      · simp_all;
-        exfalso;
-        revert h;
-        decide
+      · simp_all
       · cases hr0 : (a.rawEventKind == 0)
         · cases hr1 : (a.rawEventKind == 1)
           · cases hr2 : (a.rawEventKind == 2)
@@ -2617,13 +2610,13 @@ def agentEventNormalizeMetaGate : MetaGateSpec AgentEventNormalizeCheck
                 · cases hr5 : (a.rawEventKind == 5)
                   · cases hr6 : (a.rawEventKind == 6)
                     · cases hr7 : (a.rawEventKind == 7) <;> (simp_all; try decide)
-                    · simp_all; decide
-                  · simp_all; decide
-                · cases hc : (a.isCompleted == 1) <;> (simp_all; decide)
+                    · simp_all
+                  · simp_all
+                · cases hc : (a.isCompleted == 1) <;> (simp_all; try decide)
               · cases ht : (a.hasNonEmptyText == 1) <;> (simp_all; try decide)
             · cases ht : (a.hasNonEmptyText == 1) <;> (simp_all; try decide)
-          · simp_all; decide
-        · simp_all; decide
+          · simp_all
+        · simp_all
   posWitness := ⟨4, 3, 1, 1, 1, 0, 128, 4096⟩
   negWitness := ⟨4, 3, 1, 1, 0, 0, 128, 4096⟩
   nonVacuous := rfl
@@ -2645,7 +2638,7 @@ theorem agent_event_normalizer_total_bounded_and_closes_thinking
     cases hb : decide (bytes ≤ maxBytes)
     · simp_all
     · cases hv : (decide (hk ≤ 5) && (sess == 1 || rk == 0 || rk == 1 || rk == 7) && (dup == 0))
-      · simp_all; decide
+      · simp_all
       · cases hr0 : (rk == 0)
         · cases hr1 : (rk == 1)
           · cases hr2 : (rk == 2)
@@ -2653,14 +2646,14 @@ theorem agent_event_normalizer_total_bounded_and_closes_thinking
               · cases hr4 : (rk == 4)
                 · cases hr5 : (rk == 5)
                   · cases hr6 : (rk == 6)
-                    · cases hr7 : (rk == 7) <;> (simp_all; decide)
-                    · simp_all; decide
-                  · simp_all; decide
-                · cases hc : (ic == 1) <;> (simp_all; decide)
-              · cases ht : (txt == 1) <;> (simp_all; decide)
-            · cases ht : (txt == 1) <;> (simp_all; decide)
-          · simp_all; decide
-        · simp_all; decide
+                    · cases hr7 : (rk == 7) <;> (simp_all; try decide)
+                    · simp_all
+                  · simp_all
+                · cases hc : (ic == 1) <;> (simp_all; try decide)
+              · cases ht : (txt == 1) <;> (simp_all; try decide)
+            · cases ht : (txt == 1) <;> (simp_all; try decide)
+          · simp_all
+        · simp_all
   · unfold agentEventNormalizeStep
     rw [pack32_hi]
     cases hb : decide (bytes ≤ maxBytes)
@@ -3776,7 +3769,6 @@ def vmClaimMetaGate : MetaGateSpec VmClaimCheck
   complete c h := by
     unfold vmClaimStep
     simp [h]
-    decide
   posWitness := ⟨1, 1, 0, 1⟩
   negWitness := ⟨1, 0, 1, 1⟩
   nonVacuous := rfl
@@ -11350,10 +11342,10 @@ def cloudHandoffMetaGate : MetaGateSpec CloudHandoffCheck
     rw [beq_iff_eq] at htn htp
     simp only [htn, htp, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ↓reduceIte]
     cases hs : (c.sourceIsCloud == 1)
-    · simp [hs]; decide
+    · simp [hs]
     · rw [beq_iff_eq] at hs
       simp only [hs, bne_self_eq_false, Bool.false_or, beq_self_eq_true, ↓reduceIte] at hsrc ⊢
-      simp [hsrc]; decide
+      simp [hsrc]
   posWitness := ⟨1, 0, 1, 1, 1⟩
   negWitness := ⟨1, 1, 1, 1, 1⟩
   nonVacuous := by decide

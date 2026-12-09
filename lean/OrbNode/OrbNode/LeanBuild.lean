@@ -74,8 +74,8 @@ def hasInstalledToolchains (elanRoot : System.FilePath) : IO Bool := do
   | .error _ =>
     return false
 
-/-- Convert an elan toolchain directory name (e.g. `leanprover--lean4---v4.35.0`) back to its
-    `lean-toolchain` string (`leanprover/lean4:v4.35.0`). -/
+/-- Convert an elan toolchain directory name (e.g. `leanprover--lean4---v4.36.0`) back to its
+    `lean-toolchain` string (`leanprover/lean4:v4.36.0`). -/
 def elanDirNameToToolchain (dirName : String) : String :=
   match dirName.splitOn "---" with
   | [repoPart, verPart] =>

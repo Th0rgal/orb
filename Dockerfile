@@ -23,23 +23,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && case "$BUILD_ARCH" in \
          amd64) \
            LEAN_PLATFORM=linux; \
-           LEAN_SHA256=7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d; \
+           LEAN_SHA256=2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb; \
            RUSTUP_TARGET=x86_64-unknown-linux-gnu; \
            RUSTUP_SHA256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c ;; \
          arm64) \
            LEAN_PLATFORM=linux_aarch64; \
-           LEAN_SHA256=c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028; \
+           LEAN_SHA256=35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726; \
            RUSTUP_TARGET=aarch64-unknown-linux-gnu; \
            RUSTUP_SHA256=e3853c5a252fca15252d07cb23a1bdd9377a8c6f3efa01531109281ae47f841c ;; \
          *) echo "Unsupported Docker build architecture: $BUILD_ARCH" >&2; exit 1 ;; \
        esac \
-    && LEAN_ARCHIVE="/tmp/lean-4.35.0-${LEAN_PLATFORM}.tar.zst" \
+    && LEAN_ARCHIVE="/tmp/lean-4.36.0-${LEAN_PLATFORM}.tar.zst" \
     && curl --retry 5 --retry-all-errors -fsSL \
-       "https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-${LEAN_PLATFORM}.tar.zst" \
+       "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-${LEAN_PLATFORM}.tar.zst" \
        -o "$LEAN_ARCHIVE" \
     && echo "${LEAN_SHA256}  ${LEAN_ARCHIVE}" | sha256sum -c - \
-    && mkdir -p /opt/lean-4.35.0 \
-    && tar --zstd -xf "$LEAN_ARCHIVE" --strip-components=1 -C /opt/lean-4.35.0 \
+    && mkdir -p /opt/lean-4.36.0 \
+    && tar --zstd -xf "$LEAN_ARCHIVE" --strip-components=1 -C /opt/lean-4.36.0 \
     && rm -f "$LEAN_ARCHIVE" \
     && RUSTUP_ARCHIVE="/tmp/rustup-init" \
     && curl --retry 5 --retry-all-errors -fsSL \
@@ -49,7 +49,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && chmod 0755 "$RUSTUP_ARCHIVE" \
     && RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo "$RUSTUP_ARCHIVE" -y --no-modify-path --profile minimal --default-toolchain 1.93.0 \
     && rm -f "$RUSTUP_ARCHIVE"
-ENV RUSTUP_HOME="/opt/rustup" CARGO_HOME="/opt/cargo" PATH="/opt/lean-4.35.0/bin:/opt/cargo/bin:${PATH}"
+ENV RUSTUP_HOME="/opt/rustup" CARGO_HOME="/opt/cargo" PATH="/opt/lean-4.36.0/bin:/opt/cargo/bin:${PATH}"
 
 WORKDIR /build
 

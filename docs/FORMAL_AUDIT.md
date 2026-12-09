@@ -2,8 +2,8 @@
 
 The reviewed turbo-lean source revision is recorded in
 [`lean/turbo-lean-revision`](../lean/turbo-lean-revision). It currently pins
-`7ba3bddc0fe048d336fbf932d195ef75c1f6328c` from
-[Th0rgal/turbo-lean](https://github.com/Th0rgal/turbo-lean/commit/7ba3bddc0fe048d336fbf932d195ef75c1f6328c).
+`a49cea4b3c47b8267bcbd844b5f96adfb36f6a70` from
+[Th0rgal/turbo-lean](https://github.com/Th0rgal/turbo-lean/commit/a49cea4b3c47b8267bcbd844b5f96adfb36f6a70).
 Its package version is `0.1.0`; that version alone does not identify the source.
 
 The Kernel ABI workflow checks out that exact revision, verifies the checkout
@@ -13,7 +13,7 @@ SHA-256 and reported version, and the JSON audit report. This records build
 provenance; it does not claim bit-identical binaries across platforms.
 
 For a local audit, build the pinned upstream checkout using the toolchain in
-`lean/lean-toolchain` (currently Lean 4.35.0):
+`lean/lean-toolchain` (currently Lean 4.36.0):
 
 ```sh
 # In a separate checkout at the revision recorded above:

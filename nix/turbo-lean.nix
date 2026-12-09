@@ -28,24 +28,24 @@
 }:
 let
   version = "0.1.0-${builtins.substring 0 7 (turboLeanSrc.rev or "82a9406")}";
-  leanVersion = "4.35.0";
+  leanVersion = "4.36.0";
   leanArchiveSpec =
     {
       x86_64-linux = {
         artifact = "lean-${leanVersion}-linux.tar.zst";
-        sha256 = "7289597a44543246c9227b8cae501767e095ce17f6d448b95fc4a8dc97268f6d";
+        sha256 = "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb";
       };
       aarch64-linux = {
         artifact = "lean-${leanVersion}-linux_aarch64.tar.zst";
-        sha256 = "c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028";
+        sha256 = "35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726";
       };
       aarch64-darwin = {
         artifact = "lean-${leanVersion}-darwin_aarch64.tar.zst";
-        sha256 = "c0c6f34f35ba1dcc5c4a5fd106fefab9eb5e8469712624dd2c868d51b63177c2";
+        sha256 = "49acada8749ad1343eff1224a3d2510ac61ed53363d37b5e738e8c587e7deabd";
       };
       x86_64-darwin = {
         artifact = "lean-${leanVersion}-darwin.tar.zst";
-        sha256 = "0b43be5c7ecfb36016566a41005ab62bdb04743e6bfd5837e45f796ef4750b4e";
+        sha256 = "476f9dcf7bee6a070e39a6b15cab7ada48b0086bd91d6e61aa1a454d3da409ce";
       };
     }.${stdenv.hostPlatform.system}
       or (throw "Unsupported system for Lean ${leanVersion}: ${stdenv.hostPlatform.system}");
@@ -154,9 +154,12 @@ let
     postPatch = ''
       chmod -R u+w crates lean
 
+      # Offline: point lean-sys at the pinned local copy. turbo-lean's build.rs
+      # pin-drift gate still reads `@ "<rev>"` from the lakefile and `"rev"`
+      # from the manifest, so keep the pinned revision in both.
       awk '
         /^require «lean-sys» from git/ {
-          print "require «lean-sys» from \".lake/packages/lean-sys\""
+          print "require «lean-sys» from \".lake/packages/lean-sys\" -- pinned @ \"${leanSysPkg.rev}\""
           getline
           next
         }
@@ -171,6 +174,7 @@ let
        [{"type": "path",
          "scope": "",
          "name": "«lean-sys»",
+         "rev": "${leanSysPkg.rev}",
          "manifestFile": "lake-manifest.json",
          "inherited": false,
          "dir": ".lake/packages/lean-sys",

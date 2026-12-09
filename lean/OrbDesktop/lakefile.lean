@@ -20,69 +20,28 @@ lean_lib «LeanUIRuntime» where
   roots := #[`LeanUI.FFI, `LeanUI.Json, `LeanUI.WebView, `LeanUI.Wayland, `LeanUI.Text, `LeanUI.Shaders, `LeanUI.VulkanStructs, `LeanUI.VulkanDevice, `LeanUI.VulkanSwapchain, `LeanUI.VulkanPipeline, `LeanUI.Vulkan, `LeanUI.Runtime, `LeanUI.Canary, `OrbDesktop.EmbeddedSidebar, `OrbDesktop.Core, `OrbDesktop.RepaintCheck, `OrbDesktop.WpeSidebar, `OrbDesktop.WpePalette, `OrbDesktop.WpeShell, `OrbDesktop.BenchWebView, `OrbDesktop.Main]
   precompileModules := false
 
-target lean_ui_wayland_o pkg : FilePath := do
-  let oFile := pkg.buildDir / "c" / "lean_ui_wayland.o"
-  let srcJob ← inputTextFile <| pkg.dir / "c" / "lean_ui_wayland.c"
-  let leanIncludeDir ← getLeanIncludeDir
+-- C11 leaf shims in `c/`. Inlined inside `extern_lib` (no top-level `target` blocks) so
+-- `turbo-lean` untrusted static Lake config validation accepts prebuilt `liblean_ui_c.a`.
+extern_lib liblean_ui_c pkg := do
   let cDir := pkg.dir / "c"
-  buildO oFile srcJob #["-I", leanIncludeDir.toString, "-I", cDir.toString] #["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC"] ((← IO.getEnv "LEAN_CC").getD "cc")
-
-target lean_ui_text_o pkg : FilePath := do
-  let oFile := pkg.buildDir / "c" / "lean_ui_text.o"
-  let srcJob ← inputTextFile <| pkg.dir / "c" / "lean_ui_text.c"
   let leanIncludeDir ← getLeanIncludeDir
-  let cDir := pkg.dir / "c"
+  let cc := (← IO.getEnv "LEAN_CC").getD "cc"
+  let baseInc := #["-I", leanIncludeDir.toString, "-I", cDir.toString]
+  let cFlags := #["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC"]
+  let wlO ← buildO (pkg.buildDir / "c" / "lean_ui_wayland.o") (← inputTextFile <| cDir / "lean_ui_wayland.c") baseInc cFlags cc
   -- FreeType and HarfBuzz keep their headers in a subdirectory; Nix sets
   -- LEANUI_TEXT_CFLAGS to its store paths, other hosts use the system ones.
   let textFlags : Array String :=
     match (← IO.getEnv "LEANUI_TEXT_CFLAGS") with
     | some f => ((f.splitOn " ").filter (· ≠ "")).toArray
     | none => #["-I/usr/include/freetype2", "-I/usr/include/harfbuzz"]
-  buildO oFile srcJob (#["-I", leanIncludeDir.toString, "-I", cDir.toString] ++ textFlags) #["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC"] ((← IO.getEnv "LEAN_CC").getD "cc")
-
-target lean_ui_vulkan_o pkg : FilePath := do
-  let oFile := pkg.buildDir / "c" / "lean_ui_vulkan.o"
-  let srcJob ← inputTextFile <| pkg.dir / "c" / "lean_ui_vulkan.c"
-  let leanIncludeDir ← getLeanIncludeDir
-  let cDir := pkg.dir / "c"
-  buildO oFile srcJob #["-I", leanIncludeDir.toString, "-I", cDir.toString] #["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-fPIC"] ((← IO.getEnv "LEAN_CC").getD "cc")
-
-target lean_ui_vk_bridge_o pkg : FilePath := do
-  let oFile := pkg.buildDir / "c" / "lean_ui_vk_bridge.o"
-  let srcJob ← inputTextFile <| pkg.dir / "c" / "lean_ui_vk_bridge.c"
-  let leanIncludeDir ← getLeanIncludeDir
-  let cDir := pkg.dir / "c"
-  buildO oFile srcJob #["-I", leanIncludeDir.toString, "-I", cDir.toString] #["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC"] ((← IO.getEnv "LEAN_CC").getD "cc")
-
-target lean_ui_webview_o pkg : FilePath := do
-  let oFile := pkg.buildDir / "c" / "lean_ui_webview.o"
-  let srcJob ← inputTextFile <| pkg.dir / "c" / "lean_ui_webview.c"
-  let leanIncludeDir ← getLeanIncludeDir
-  let cDir := pkg.dir / "c"
-  buildO oFile srcJob #["-I", leanIncludeDir.toString, "-I", cDir.toString] #["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC"] ((← IO.getEnv "LEAN_CC").getD "cc")
-
-target lean_ui_webview_ipc_o pkg : FilePath := do
-  let oFile := pkg.buildDir / "c" / "lean_ui_webview_ipc.o"
-  let srcJob ← inputTextFile <| pkg.dir / "c" / "lean_ui_webview_ipc.c"
-  let leanIncludeDir ← getLeanIncludeDir
-  let cDir := pkg.dir / "c"
-  buildO oFile srcJob #["-I", leanIncludeDir.toString, "-I", cDir.toString] #["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC"] ((← IO.getEnv "LEAN_CC").getD "cc")
-
-target lean_ui_webview_spawn_o pkg : FilePath := do
-  let oFile := pkg.buildDir / "c" / "lean_ui_webview_spawn.o"
-  let srcJob ← inputTextFile <| pkg.dir / "c" / "lean_ui_webview_spawn.c"
-  let leanIncludeDir ← getLeanIncludeDir
-  let cDir := pkg.dir / "c"
-  buildO oFile srcJob #["-I", leanIncludeDir.toString, "-I", cDir.toString] #["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC"] ((← IO.getEnv "LEAN_CC").getD "cc")
-
-extern_lib liblean_ui_c pkg := do
-  let wlO ← lean_ui_wayland_o.fetch
-  let txO ← lean_ui_text_o.fetch
-  let vkO ← lean_ui_vulkan_o.fetch
-  let vkBridgeO ← lean_ui_vk_bridge_o.fetch
-  let webviewO ← lean_ui_webview_o.fetch
-  let webviewIpcO ← lean_ui_webview_ipc_o.fetch
-  let webviewSpawnO ← lean_ui_webview_spawn_o.fetch
+  let txO ← buildO (pkg.buildDir / "c" / "lean_ui_text.o") (← inputTextFile <| cDir / "lean_ui_text.c") (baseInc ++ textFlags) cFlags cc
+  -- The CPU rasterizer helpers must round exactly like the shader: no fused multiply-add.
+  let vkO ← buildO (pkg.buildDir / "c" / "lean_ui_vulkan.o") (← inputTextFile <| cDir / "lean_ui_vulkan.c") baseInc #["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off", "-fPIC"] cc
+  let vkBridgeO ← buildO (pkg.buildDir / "c" / "lean_ui_vk_bridge.o") (← inputTextFile <| cDir / "lean_ui_vk_bridge.c") baseInc cFlags cc
+  let webviewO ← buildO (pkg.buildDir / "c" / "lean_ui_webview.o") (← inputTextFile <| cDir / "lean_ui_webview.c") baseInc cFlags cc
+  let webviewIpcO ← buildO (pkg.buildDir / "c" / "lean_ui_webview_ipc.o") (← inputTextFile <| cDir / "lean_ui_webview_ipc.c") baseInc cFlags cc
+  let webviewSpawnO ← buildO (pkg.buildDir / "c" / "lean_ui_webview_spawn.o") (← inputTextFile <| cDir / "lean_ui_webview_spawn.c") baseInc cFlags cc
   buildStaticLib (pkg.staticLibDir / nameToStaticLib "lean_ui_c") #[wlO, txO, vkO, vkBridgeO, webviewO, webviewIpcO, webviewSpawnO]
 
 lean_exe «orb-desktop-native» where

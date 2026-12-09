@@ -12,7 +12,7 @@ open-work statements rather than claiming phase acceptance.
 **P1/P3 local evidence now exists.** turbo-lean Stage 1D #280 merged at
 `e585ba96f58cb06414ce5e3216f3ffc0ce235300` after exact-head green CI and a
 clean Codex review (and `lean/turbo-lean-revision` is currently pinned to
-`7ba3bddc0fe048d336fbf932d195ef75c1f6328c`). At
+`a49cea4b3c47b8267bcbd844b5f96adfb36f6a70`). At
 the historical execution head Orb `3c70e5ada278a4e37e0180255f360aa2ff5fe86c` /
 Turbo `e585ba96f58cb06414ce5e3216f3ffc0ce235300` / LeanSys
 `c089f3e31dbd36f2bde2219913d5b9c90da670be`, the six-engine kernel conformance
@@ -106,7 +106,7 @@ not executed native artifacts on those remote hosts or devices. Physical iPhone
 This document persists the complete, executable **Orb Trustworthy Shared-Lean Roadmap** across **`Th0rgal/orb`** and **`Th0rgal/turbo-lean`** (including `LeanNative` and `lean-sys`).
 
 ### Architectural Ownership Boundary
-- **Lean 4 (`v4.35.0`, `0 import Lean`, `0 sorryAx`)** owns pure decisions, admission gates, and deterministic state machines (`lean/Orb/Kernel.lean`, `lean/Orb/Spec.lean`, `lean/Orb/Stream.lean`, `lean/Orb/Scroll.lean`, and `LeanSys`).
+- **Lean 4 (`v4.36.0`, `0 import Lean`, `0 sorryAx`)** owns pure decisions, admission gates, and deterministic state machines (`lean/Orb/Kernel.lean`, `lean/Orb/Spec.lean`, `lean/Orb/Stream.lean`, `lean/Orb/Scroll.lean`, and `LeanSys`).
 - **Rust (`src/`, `crates/orb-spec/`)** owns async Tokio/Axum I/O, network transport, SQLite persistence, OS process/cgroup isolation, and cryptography.
 - **SolidJS (`orb/`) and Kotlin Compose (`android_dashboard/`)** own rendering, platform geometry, localization, and platform effects.
 - **Single Logical Implementation via Stable ABI**:

@@ -2178,12 +2178,12 @@ theorem r5_vm_destroy_refines_kernel_vmLifecycleStep
       rw [hpend]
       unfold vmLifecycleStep
       by_cases httl : (ttlExpired == 1) = true
-      · simp [httl]; decide
+      · simp [httl]
       · by_cases hown : (ownerLive == 1) = true
         · simp [httl, hown]
         · by_cases hidle : (idleElapsed == 0) = true
-          · simp [httl, hown, hidle]; decide
-          · simp [httl, hown, hidle]; decide
+          · simp [httl, hown, hidle]
+          · simp [httl, hown, hidle]
 
  /-- `verifyVmClaimAdmit` (`claim` / `reclaim`) refines `Orb.Kernel.vmClaimStep` (`orb_vm_claim_step`)
     in both directions for the live same-tenant case (`sameTenant = 1`):
@@ -2301,8 +2301,8 @@ theorem r5_remote_job_refines_kernel_outbox_and_ledger_gates
     have htent : (if (2 : UInt8) = 2 then (1 : UInt8) else 0) = 1 := by decide
     rw [hcond, htent]
     by_cases hc : (isAcc == 1 && expectsCont == 1) = true
-    · simp [hc]; decide
-    · simp [hc]; decide
+    · simp [hc]
+    · simp [hc]
   · constructor
     · rintro ⟨ha, he⟩
       unfold jobLedgerStep
@@ -2320,7 +2320,6 @@ theorem r5_remote_job_refines_kernel_outbox_and_ledger_gates
     · unfold effectOutboxStep
       have hbNe : (boot != 0) = true := bne_iff_ne.mpr hb0
       simp [hbNe]
-      decide
   · rintro ⟨hp0, hb0⟩
     have hbPos : 0 < boot.toNat := by
       have hne : boot.toNat ≠ 0 := fun hz => hb0 (u64_eq_of_toNat_eq _ 0 hz)
@@ -2337,7 +2336,6 @@ theorem r5_remote_job_refines_kernel_outbox_and_ledger_gates
     · unfold effectOutboxStep
       have hbNe : (boot != 0) = true := bne_iff_ne.mpr hb0
       simp [hbNe]
-      decide
 
 /-- `verifyProcLivenessAdmit` refines `Orb.Kernel.procLivenessStep` (`orb_proc_liveness_step`)
     on a clean `/proc` sample (`procReadError = 0`, `fieldsAfterComm ≥ 20`, `hasExpectedTicks = 1`):
@@ -2475,17 +2473,17 @@ theorem r5_relay_refines_kernel_effectOutboxStep
       exact ⟨hbPos, rfl, hlPos, .uncertain, rfl, rfl, .reconcile, rfl, by decide, rfl, hlPos, rfl⟩
     refine ⟨by simpa [relayCommandMetaGate] using hlease, ?_, by simpa [relayCommandMetaGate] using hack, ?_,
       by simpa [relayCommandMetaGate] using hunc, ?_, by simpa [relayCommandMetaGate] using hrec, ?_⟩
-    · unfold effectOutboxStep; simp [hbNe]; decide
-    · unfold effectOutboxStep; simp [hbNe]; decide
-    · unfold effectOutboxStep; simp [hbNe]; decide
-    · unfold effectOutboxStep; simp [hbNe]; decide
+    · unfold effectOutboxStep; simp [hbNe]
+    · unfold effectOutboxStep; simp [hbNe]
+    · unfold effectOutboxStep; simp [hbNe]
+    · unfold effectOutboxStep; simp [hbNe]
   · intro hb0
     have hbNe : (boot != 0) = true := bne_iff_ne.mpr hb0
     refine ⟨by simp [verifyRelayCommandAdmit], by simp [verifyRelayCommandAdmit], ?_, ?_, ?_, ?_⟩
-    · unfold effectOutboxStep; simp [hbNe]; decide
-    · unfold effectOutboxStep; simp [hbNe]; decide
-    · unfold effectOutboxStep; simp [hbNe]; decide
-    · unfold effectOutboxStep; simp [hbNe]; decide
+    · unfold effectOutboxStep; simp [hbNe]
+    · unfold effectOutboxStep; simp [hbNe]
+    · unfold effectOutboxStep; simp [hbNe]
+    · unfold effectOutboxStep; simp [hbNe]
 
 /-! ## 7. Orthogonal `R5WorldState` Footprint Disjointness & 10-Pair Commutativity -/
 

@@ -191,9 +191,9 @@ class MultiUserPrivdTests(unittest.TestCase):
             home_root.mkdir(mode=0o755)
             state_dir.mkdir(mode=0o700)
             (shared_elan / "bin").mkdir(parents=True, mode=0o755)
-            (shared_elan / "toolchains" / "leanprover--lean4---v4.35.0").mkdir(parents=True, mode=0o755)
+            (shared_elan / "toolchains" / "leanprover--lean4---v4.36.0").mkdir(parents=True, mode=0o755)
             (shared_elan / "bin" / "lean").write_text("#!/bin/sh\necho lean\n")
-            (shared_elan / "settings.toml").write_text('default_toolchain = "v4.35.0"\n')
+            (shared_elan / "settings.toml").write_text('default_toolchain = "v4.36.0"\n')
 
             old_env = {
                 k: os.environ.get(k)
@@ -227,7 +227,7 @@ class MultiUserPrivdTests(unittest.TestCase):
                 alice_home = Path(ens["home_dir"])
                 mission_cwd = Path(ens["mission_cwd"])
                 self.assertEqual(alice_home.stat().st_mode & 0o777, 0o700)
-                self.assertTrue((alice_home / ".elan" / "toolchains" / "leanprover--lean4---v4.35.0").is_symlink())
+                self.assertTrue((alice_home / ".elan" / "toolchains" / "leanprover--lean4---v4.36.0").is_symlink())
                 self.assertTrue((mission_cwd / "opencode.json").is_file())
 
                 # Reject node_admin_only for member

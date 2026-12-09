@@ -1136,7 +1136,7 @@ def default_lean_bin_dir() -> Path:
             [lean_exe, "--print-prefix"], text=True
         ).strip()
         return Path(prefix) / "bin"
-    fallback = Path("/var/lib/sandboxed-node/work/caches/elan/toolchains/leanprover--lean4---v4.35.0/bin")
+    fallback = Path("/var/lib/sandboxed-node/work/caches/elan/toolchains/leanprover--lean4---v4.36.0/bin")
     return fallback
 
 
