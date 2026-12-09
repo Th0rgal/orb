@@ -148,6 +148,9 @@ jobs:
           sudo modprobe wireguard 2>/dev/null || true
           sudo ORB_TETHER_TEST_ALLOW_SKIP=1 unshare --net python3 scripts/test_mac_tether_routes.py target/debug/orb-privd
 
+      - name: Check Bitwarden partial updates and backend profile selection
+        run: python3 lean/OrbCore/OrbCore/test_bitwarden_edit.py
+
       - name: Replay delayed remote ACP logs against mixed-format mission history
         run: python3 scripts/test_remote_acp_ingest.py target/debug/orb-core
 
