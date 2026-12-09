@@ -693,7 +693,8 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
       (b, m)
     let (boundActive?, matchedActive?) := resolveIn typed
     let (boundAuth?, matchedAuth?) :=
-      if matchedActive?.isSome || (p.enabled && !includeDisabledForAll) then (boundActive?, matchedActive?)
+      -- Operations that include disabled logins must prefer their strict binding to a display fallback.
+      if boundActive?.isSome || (!includeDisabledForAll && (p.enabled || matchedActive?.isSome)) then (boundActive?, matchedActive?)
       else resolveIn allTyped
 
     let metaInfo := lookupProviderMeta p.providerType
@@ -801,7 +802,7 @@ def loadHydratedProviders (store : CoreStore) (workingDir : String)
         (b, m)
       let (boundActive?, matchedActive?) := resolveLeg typed
       let (boundAuth?, matchedAuth?) :=
-        if matchedActive?.isSome || (en && !includeDisabledForAll) then (boundActive?, matchedActive?)
+        if boundActive?.isSome || (!includeDisabledForAll && (en || matchedActive?.isSome)) then (boundActive?, matchedActive?)
         else resolveLeg allTyped
       let hasApi := !aKey.isEmpty && aKey != "cli-proxy-managed"
       let hasOa := matchedAuth?.isSome || !accTok.isEmpty || (pType.toLower == "muse-code" && !refFile.isEmpty && !refFile.endsWith ".json")
@@ -2120,7 +2121,7 @@ private def fetchSidecarAuthFiles (http : UsageHttp := liveUsageHttp) : IO (Arra
           provider := prov
           email := email
           disabled := disabled
-          needsReauth := !disabled && loginReason != 0
+          needsReauth := loginReason == 1 || loginReason == 3
           loginReason := loginReason
           remainingSecs := bestRem
           retryAt? := bestRetry?
@@ -4477,7 +4478,7 @@ def sidecarLoginFailureMessage (store : CoreStore) (workingDir : String)
     (matchPreferredSidecarFileForProvider? hps files hp).bind fun file =>
       if file.email.trimAscii.toString.isEmpty then none else some file.email.trimAscii.toString
   let identity := if emails.isEmpty then "the provider login" else String.intercalate ", " emails.toList
-  return some s!"Sign in again for {identity}: the login is refresh-failed, expired or quota-exhausted. See Providers for the sidecar's reported reset."
+  return some s!"Sign in again for {identity}: the login expired or its refresh was rejected."
 
 /-- Clear a matched sidecar auth file's parked state by toggling `disabled: true` then `disabled: false`
     via `PATCH /v0/management/auth-files/status` (2-second timeout per call).
@@ -4551,6 +4552,26 @@ def syncSidecarAuthFileDisabledForProvider
       | some file =>
         if file.disabled == disabled then return none
         else setSidecarAuthFileDisabled providerId file disabled
+
+/-- Delete the credential uniquely bound to this account, including disabled orphan logins.
+    A display-only match (for example, the only login of its type) cannot authorize deletion. -/
+def deleteSidecarAuthFileForProvider (store : CoreStore) (workingDir providerId : String) :
+    IO (Option (Nat × String × ByteArray)) := do
+  let accounts ← loadHydratedProviders store workingDir (includeDisabledForAll := true)
+  let some hp := accounts.find? (fun p => p.id == providerId) | return none
+  let file := accountRoutingFile accounts hp
+  -- A shared or display-only credential belongs to the pool. Only remove the Core row.
+  if file.isEmpty then return none
+  let failure := some (jsonErr 502 "CLIProxyAPI could not remove the provider login")
+  let some key ← resolveCliProxyMgmtKey? | return failure
+  let base ← resolveCliProxyBaseUrl
+  match ← sendJsonRequest "DELETE" s!"{base}/v0/management/auth-files?name={urlEncodeComponent file}"
+      (some key) none #[] 5000 65536 with
+  | .ok (404, _, _) =>
+    if (← scanCliProxyAuthFiles).any (fun af => af.fileName == file) then return failure
+    return none
+  | .ok (code, _, _) => if 200 ≤ code && code < 300 then return none else return failure
+  | .error _ => return failure
 
 /-- OpenAI-compatible model-list URL; preserve explicit API prefixes. -/
 def customModelsUrl (baseUrl : String) : String := Id.run do
@@ -5289,6 +5310,32 @@ def dispatchProviderAndAiRoute
         ("total_ms", failTotJv),
         ("fallback_depth", JVal.nat (((r[9]?).bind String.toNat?).getD 0))
       ])
+    -- Attempt rows describe upstream dispatches, including failed fallback targets. Keep
+    -- their samples separate from the logical request counts above. The same owner/mission
+    -- predicate protects both tables, including old mission-only attribution.
+    let mut attemptWhere := baseWhere ++ outScope.clause
+    let mut attemptArgs := wArgs
+    for (param, column) in #[("attempt_provider", "provider"), ("attempt_model", "model"),
+                             ("attempt_request_id", "request_id")] do
+      if let some value := qParam? qMap param then
+        attemptArgs := attemptArgs.push value
+        attemptWhere := attemptWhere ++ s!" AND {column}=?{attemptArgs.size}"
+    let .ok attempts ← execParamQuery store.missionsDb
+        ("SELECT timestamp,request_id,attempt_index,chain_id,provider,model,account_id,upstream_request_id," ++
+         "status,http_status,head_ms,first_output_ms,total_ms,stream,keepalive_frames FROM proxy_attempts " ++
+         attemptWhere ++ " ORDER BY id DESC LIMIT 50;") attemptArgs
+      | return some (jsonErr 500 "Proxy attempt timing query failed")
+    let recentAttempts := (attempts.extract 1 attempts.size).map fun row =>
+      let str (col : Nat) := JVal.str ((row[col]?).getD "")
+      let num (col : Nat) := (parseOptNat row[col]?).map JVal.nat |>.getD .null
+      JVal.obj #[
+        ("timestamp", str 0), ("request_id", str 1), ("attempt_index", num 2),
+        ("chain_id", str 3), ("provider", str 4), ("model", str 5),
+        ("account_id", if effAdmin then str 6 else .null), ("upstream_request_id", str 7),
+        ("status", str 8), ("http_status", num 9), ("head_ms", num 10),
+        ("first_output_ms", num 11), ("total_ms", num 12),
+        ("stream", .bool (row[13]? == some "1")), ("keepalive_frames", num 14)
+      ]
     let mut seriesArr : Array JVal := #[]
     let mut bucketSecsJv : JVal := .null
     if let (some span, some startSec) := (winSecs?, winStartSec?) then
@@ -5346,7 +5393,8 @@ def dispatchProviderAndAiRoute
       ("bucket_secs", bucketSecsJv),
       ("by_chain", .arr chains),
       ("by_provider", .arr groups),
-      ("recent_failures", .arr recentFailures)
+      ("recent_failures", .arr recentFailures),
+      ("recent_attempts", .arr recentAttempts)
     ]))
 
   if method == "GET" && segs == ["api", "ai", "proxy", "timing"] then

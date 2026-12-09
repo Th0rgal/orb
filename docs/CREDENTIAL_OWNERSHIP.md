@@ -111,8 +111,10 @@ and code to CLIProxyAPI; CLIProxyAPI exchanges, stores and renews the tokens.
 The management key and tokens are never returned to the UI.
 
 Reconnect includes `provider_id` and verifies that the selected account received
-new credentials before reporting completion. Disable/delete actions update the
-proxy store as well. Login sessions expire after 15 minutes and can be cancelled
+new credentials before reporting completion. Disable keeps the login file for
+re-enabling. Delete removes the uniquely bound login file from CLIProxyAPI
+before removing the Core row, including when the login is disabled.
+Login sessions expire after 15 minutes and can be cancelled
 with `DELETE /api/ai/providers/cli-proxy-login/:id`.
 
 ## Deployment

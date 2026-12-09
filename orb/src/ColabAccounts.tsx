@@ -205,7 +205,7 @@ export function ColabAccounts() {
                       <ProviderUsageChip
                         label={`${formatColabCcu(acc().quota!.ccu_milli)} CCU`}
                         usedPct={usedPct()!}
-                        reset={tpuHint()}
+                        hint={tpuHint()}
                       />
                     </div>
                   </Show>

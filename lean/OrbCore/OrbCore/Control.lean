@@ -2694,6 +2694,8 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
         pure (t.accountId, r.transientStreak))
     | none => pure #[]
   let proxyReqStartMs ← IO.monoMsNow
+  let attemptRequestId ← newUuidV4
+  let attemptChainId := if routeKind == "chain" then dispatchChain.id else routeKind
   let out ← forwardProxyChain dispatchChain req.method cleanPath #[] forwardBody
     st.proxyMockTransport? headersAlreadyCommitted st.pacingTracker?
     (skipAccountIds := skipAccountIds)
@@ -2704,6 +2706,8 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
     (authEvidence? := some authEvidence)
     (streamLimits? := st.proxyStreamLimits?)
     (bodyTimedOutRef? := some bodyTimedOutRef)
+    (attemptRecorder? := some { requestId := attemptRequestId, write :=
+       recordProxyAttempt st.store attemptChainId (attrMid?.getD "") (proxyOwnerUserId?.getD "") })
     (attemptClearSeq? := startClearSeq?)
     (resolveTransport := fun target => do
       let some owner := target.sidecarCredential? |
@@ -2724,10 +2728,10 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
       if let .error e ← AccountVpnPool.allocate pool st.store.rootDir st.vpnCoordinatorDir st.store.missionsDb
           target.accountId owner.provider selected then return .error e
       return .ok none)
-  let selectedAccountAfterStream : IO String := do
-    match out.streamSelectedAccountRef? with
-    | some ref => ref.get
-    | none => pure out.selectedAccount
+  let sourceAfterStream : IO (Option StreamSource) := do
+    match out.streamSourceRef? with
+    | some ref => return some (← ref.get)
+    | none => return none
   let attemptsAfterStream : IO Nat := do
     match out.streamAttemptsRef? with
     | some ref => ref.get
@@ -2806,12 +2810,14 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
   -- stream they run once the stream has ended.
   let accountBody : ByteArray → IO Unit := fun body => do
     if out.status ≥ 200 && out.status < 300 then
-      let selectedAccount ← selectedAccountAfterStream
+      let source? ← sourceAfterStream
+      let selectedAccount := (source?.map (·.target.accountId)).getD out.selectedAccount
       if let some ownerUid := proxyOwnerUserId? then
-        let estCents := estimateProxyUsageCostCents out.headers body
+        let estCents := estimateProxyUsageCostCents ((source?.map (·.headers)).getD out.headers) body
         if estCents > 0 then
           discard <| addUserSpendCents st.store ownerUid utcDay estCents 0 s!"{nowEpochSec}"
-      let usedTarget? := dispatchChain.targets.find? (fun t => t.accountId == selectedAccount)
+      let usedTarget? := (source?.map (·.target)).orElse fun _ =>
+        dispatchChain.targets.find? (fun t => t.accountId == selectedAccount)
       let usedMissionId := attrMid?.getD ""
       let callerKind ←
         if usedMissionId.isEmpty then pure "api"
@@ -2891,9 +2897,12 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
                  let copy ← streamCopyRef.get
                  let ok ← streamOkRef.get
                  let timedOut ← bodyTimedOutRef.get
-                 let finalAccount ← selectedAccountAfterStream
+                 let source? ← sourceAfterStream
+                 let finalAccount := (source?.map (·.target.accountId)).getD out.selectedAccount
+                 let finalRequestId := (source?.map (fun src => upstreamRequestId src.headers)).getD out.upstreamRequestId
                  let finalAttempts ← attemptsAfterStream
-                 let finalTarget? := dispatchChain.targets.find? (fun t => t.accountId == finalAccount)
+                 let finalTarget? := (source?.map (·.target)).orElse fun _ =>
+                   dispatchChain.targets.find? (fun t => t.accountId == finalAccount)
                  let finalProvider := (finalTarget?.map (·.provider)).getD ((servedTarget?.map (·.provider)).getD "")
                  let finalModel := (finalTarget?.map (·.modelId)).filter (!·.isEmpty) |>.getD effectiveModel
                  let finalStreamMs := (← IO.monoMsNow) - proxyReqStartMs
@@ -2913,7 +2922,7 @@ private def handleProxyRequest (st : CoreAppState) (req : HttpRequest) (cleanPat
                        finalProvider, finalAccount, finalModel, rawRequestedModel,
                        streamStatus, toString out.status,
                        toString (finalAttempts - 1), firstChunkParam, toString finalStreamMs,
-                       finalAttrMid, finalProxyOwnerUid, out.upstreamRequestId] with
+                       finalAttrMid, finalProxyOwnerUid, finalRequestId] with
                    | .ok rows => pure ((rows[1]?.bind (·[0]?)).filter (!·.isEmpty))
                    | .error _ => pure none
                  if streamStatus == "ok" then
@@ -8423,11 +8432,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           | some e =>
             if e.createdByUserId.isEmpty || e.createdByUserId != caller.userId then
               return .ok (mkJson 403 "{\"error\":\"not_account_owner\"}")
-        -- Disable any matched CLIProxyAPI sidecar login before deleting the Core row so a
-        -- removed OAuth provider cannot respawn as an active (`enabled: true`) synthetic row.
-        if isAdm || existing?.isSome then
-          if let some (code, ctype, body) ← syncSidecarAuthFileDisabledForProvider st.store st.cfg.workingDir pid true then
-            return .ok { status := code, contentType := ctype, corsOrigin? := reqOrigin?, body := body }
+        if let some (code, ctype, body) ← deleteSidecarAuthFileForProvider st.store st.cfg.workingDir pid then
+          return .ok { status := code, contentType := ctype, corsOrigin? := reqOrigin?, body := body }
         match ← deleteAIProvider st.store pid with
         | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
         | .ok () =>

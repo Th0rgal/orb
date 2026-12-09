@@ -2132,7 +2132,24 @@ def run (root : String) : IO Unit := do
         r.fieldBool? "is_healthy" == some true &&
         r.fieldBool? "is_degraded" == some false))
       "member /api/model-routing/health keeps only enabled configured providers"
+    for uid in #["admin", "member"] do
+      recordProxyAttempt store "fixture" "" uid {
+        requestId := uid ++ "-attempt", attemptIndex := 1, startedAt := nowIsoReal,
+        provider := "fixture", model := "fixture-model", accountId := accountMarker,
+        status := "upstream_idle_timeout", httpStatus? := some 200, headMs? := some 0,
+        totalMs := 150, stream := true, keepaliveFrames := 2
+      }
     let (_, mProxyHealthDoc) ← send "GET" "/api/ai/proxy/health" member (.obj #[]) stWithProviders
+    let attemptRows := (mProxyHealthDoc.fieldArr? "recent_attempts").getD #[]
+    check (attemptRows.size == 1 && attemptRows.any (fun row =>
+      row.fieldStr? "request_id" == some "member-attempt" &&
+      row.field? "account_id" == some .null && row.field? "first_output_ms" == some .null &&
+      row.fieldNat? "head_ms" == some 0 && row.fieldNat? "total_ms" == some 150 &&
+      row.fieldNat? "keepalive_frames" == some 2))
+      "member attempt timing is scoped and zero latency differs from unseen output"
+    let (_, otherAttemptDoc) ← send "GET" "/api/ai/proxy/health?attempt_request_id=admin-attempt" member (.obj #[]) stWithProviders
+    check (otherAttemptDoc.fieldArr? "recent_attempts" == some #[])
+      "a request-id filter cannot reveal another caller's attempt"
     let mProxyTot := mProxyHealthDoc.fieldOrNull "totals"
     check (mProxyHealthDoc.field? "since" == mProxyHealthDoc.field? "window_start" &&
       mProxyHealthDoc.fieldArr? "groups" == some #[] &&

@@ -58,12 +58,13 @@ class MonitorSidecarCheckTest(unittest.TestCase):
 
     def test_r32_reports_quota_login_once_without_duplicate_outage(self):
         found = self.problems([dict(login("claude-a.json", 471_600), email="a@example.test")])
-        self.assertEqual(sorted(found), ["provider:sign-in-again"])
+        self.assertEqual(sorted(found), ["claude:none"])
+        self.assertIn("cooldown ends at", found["claude:none"])
 
     def test_r32_working_login_does_not_hide_another_login_quota(self):
         files = [dict(login("claude-a.json", 900), email="a@example.test"), login("claude-b.json", 0),
                  login("antigravity-x.json", 430_000, provider="antigravity")]
-        self.assertEqual(list(self.problems(files)), ["provider:sign-in-again"])
+        self.assertEqual(list(self.problems(files)), ["antigravity:none"])
 
 
 if __name__ == "__main__":

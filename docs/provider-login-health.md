@@ -2,13 +2,13 @@
 
 ## Contract
 
-Core owns the interpretation of CLIProxyAPI login health. A refresh-failed
-(`invalid_refresh_token`), expired, or quota-exhausted login with a
-reported reset is represented as `needs_reauth`, with the user-facing action
-**Sign in again**. Desktop, iOS and Android Providers cards and mission errors
-must preserve that classification rather than reporting generic overload.
+Core reports `needs_reauth` when a sidecar login expires or its refresh is rejected.
+Desktop and Android show **Sign in again** for these accounts. An active login
+can still have a quota cooldown after reconnecting. Core reports
+`quota_exhausted` and the sidecar's reset time for that account. The same
+distinction applies to mission errors and monitor alerts.
 
-A disabled sidecar login has account state `disabled`. Disabling it does not supply evidence of login rejection or require signing in again.
+A disabled sidecar login has account state `disabled`.
 
 The kernel assigns a distinct login-unavailable reporting reason code. Login
 failure is not a transient server failure. Health reporting records the
@@ -20,7 +20,7 @@ accounts or reveal auth file names, email addresses or credential contents.
 
 `orb-monitor` emits one change notification for the affected login-health
 incident. Repeated polls of the same incident must not emit duplicate alerts.
-A newly completed login clears the rejection and its reported parking state;
+A newly completed login clears the rejection and any parking caused by that rejection;
 a failed or incomplete login does not. Health matching includes disabled
 logins, but clearing a cooldown must never re-enable a disabled login.
 

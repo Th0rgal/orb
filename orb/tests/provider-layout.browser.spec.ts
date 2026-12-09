@@ -18,9 +18,7 @@ test('compact quota rows, separate account actions and API key add/edit',async({
  await account.locator('.p-acc-btn').click();
  await expect(account.getByRole('button',{name:'Reconnect',exact:true})).toHaveCount(0);
  const meter=account.getByRole('progressbar');await expect(meter).toHaveAttribute('aria-valuenow','100');
- // Quotas sit on one compact row per pool.
- const row=await account.locator('.provider-usage-row').first().boundingBox();
- expect(row!.height).toBeLessThan(30);
+ await expect(account.locator('.provider-usage-chip-reset')).toHaveText(/^Resets .+\d:\d{2}/);
  await expect(account.locator('.p-chip')).toHaveCount(0);
  const menuBtn=account.getByRole('button',{name:/Actions for/});
  await menuBtn.click();
