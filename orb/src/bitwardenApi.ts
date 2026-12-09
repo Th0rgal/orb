@@ -116,7 +116,7 @@ export const updateBitwardenSecret = (
   secretId: string,
   payload: { key?: string; value?: string; note?: string; project_id?: string },
 ) =>
-  signedApi<BitwardenSecretDetail>(
+  signedApi<BitwardenSecretSummary>(
     "PUT",
     `/api/bitwarden/secrets/${encodeURIComponent(secretId)}`,
     payload,

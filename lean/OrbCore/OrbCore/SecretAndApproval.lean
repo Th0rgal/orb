@@ -200,6 +200,20 @@ private def runBwsJson (bwsToken : String) (args : Array String) : IO (Except St
   | .ok jv => return .ok jv
   | .error _ => return .error "bws returned invalid JSON"
 
+/-- Use a pipe for update fields and the token. Neither argv nor stderr carries secret data. -/
+private def editBitwardenSecret (token id dataRoot : String) (fields : JVal) : IO (Except String JVal) := do
+  try
+    let request := JVal.obj #[("token", .str token), ("id", .str id),
+      ("lock_dir", .str dataRoot), ("fields", fields)]
+    let out ← IO.Process.output {
+      cmd := "/usr/bin/timeout"
+      args := #["--kill-after=5", "60", "/usr/bin/python3", "-I", "-X", "utf8", "-c", include_str "bitwarden_edit.py"] }
+      (some (renderCompact request))
+    if out.exitCode == 0 then
+      if let .ok detail := OrbBin.Json.parse out.stdout then return .ok detail
+    return .error "bitwarden_edit_failed"
+  catch _ => return .error "bitwarden_edit_failed"
+
 /-- `bws --version`, or none when the CLI is missing. -/
 private def bwsVersion? : IO (Option String) := do
   let out ← (try some <$> IO.Process.output { cmd := "bws", args := #["--version"] } catch _ => pure none)
@@ -1975,7 +1989,11 @@ def dispatchSecretAndApprovalRoutes?
   let okJson (code : Nat) (s : String) : Option (Nat × String × String) :=
     some (code, "application/json", s)
 
-  let needsSignature := method == "POST" &&
+  let secretDetailId := match cleanPath.splitOn "/" with
+    | ["", "api", "bitwarden", "secrets", id, "reveal"] => if method == "GET" then some id else none
+    | ["", "api", "bitwarden", "secrets", id] => if method == "PUT" then some id else none
+    | _ => none
+  let needsSignature := secretDetailId.isSome || method == "POST" &&
     (cleanPath == "/api/approvals/approve-all" ||
       (cleanPath.startsWith "/api/privilege-access/" &&
         (cleanPath.endsWith "/approve" || cleanPath.endsWith "/bunker" ||
@@ -2217,6 +2235,29 @@ def dispatchSecretAndApprovalRoutes?
   if cleanPath == "/api/bitwarden" || cleanPath.startsWith "/api/bitwarden/" then
     if !isAdmin then
       return okJson 403 "{\"error\":\"admin_required\"}"
+    if let some rawId := secretDetailId then
+      let some id := parseUuidCanonical? rawId
+        | return okJson 400 "{\"error\":\"invalid_secret_id\"}"
+      let some token ← resolveBwsToken? workingDir dataRoot
+        | return okJson 409 "{\"error\":\"bitwarden_not_configured\"}"
+      if method == "GET" then
+        match ← runBwsJson token #["secret", "get", id] with
+        | .ok detail => return okJson 200 (renderCompact detail)
+        | .error _ => return okJson 502 "{\"error\":\"bitwarden_reveal_failed\"}"
+      let .ok (.obj fields) := OrbBin.Json.parseBytes bodyBytes
+        | return okJson 400 "{\"error\":\"invalid_secret_update\"}"
+      if fields.isEmpty then return okJson 400 "{\"error\":\"empty_secret_update\"}"
+      for (name, value) in fields do
+        if name == "project_id" && value == .null then continue
+        let some v := value.asStr? | return okJson 400 "{\"error\":\"invalid_secret_update\"}"
+        unless ["key", "value", "note", "project_id"].contains name do
+          return okJson 400 "{\"error\":\"invalid_secret_update\"}"
+        if (name == "key" && v.trimAscii.isEmpty) ||
+            (name == "project_id" && (parseUuidCanonical? v).isNone) then
+          return okJson 400 "{\"error\":\"invalid_secret_update\"}"
+      match ← editBitwardenSecret token id dataRoot (.obj fields) with
+      | .ok detail => return okJson 200 (renderCompact detail)
+      | .error _ => return okJson 502 "{\"error\":\"bitwarden_edit_failed\"}"
     if method == "GET" && cleanPath == "/api/bitwarden/status" then
       let tok? ← resolveBwsToken? workingDir dataRoot
       let ver? ← bwsVersion?

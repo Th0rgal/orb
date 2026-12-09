@@ -222,6 +222,13 @@ fun OrbBitwardenSettingsPage(
         }
     }
 
+    suspend fun revealSecret(secret: OrbRow): OrbDict = OrbJSON.dict(
+        OrbApprovalKey.signedRequest(
+            core, context.fragmentActivity(), "GET", "${OrbBitwardenApi.BASE}/secrets/${core.encodeComponent(secret.id)}/reveal",
+            body = null, summary = "Reveal Bitwarden secret"
+        )
+    ) ?: throw OrbError("Invalid Bitwarden response")
+
     suspend fun loadSecrets() {
         secrets = OrbBitwardenApi.listRows(core.request("${OrbBitwardenApi.BASE}/secrets"), "secrets")
     }
@@ -418,7 +425,7 @@ fun OrbBitwardenSettingsPage(
                             ) {
                                 act {
                                     val v = revealed[secret.id] ?: OrbJSON.rawStr(
-                                        core.fetchDict("${OrbBitwardenApi.BASE}/secrets/${core.encodeComponent(secret.id)}/reveal"),
+                                        revealSecret(secret),
                                         "value"
                                     ) ?: ""
                                     OrbStyle.copyToClipboard(context, v)
@@ -435,7 +442,7 @@ fun OrbBitwardenSettingsPage(
                                     revealed.remove(secret.id)
                                 } else {
                                     act {
-                                        val d = core.fetchDict("${OrbBitwardenApi.BASE}/secrets/${core.encodeComponent(secret.id)}/reveal")
+                                        val d = revealSecret(secret)
                                         revealed[secret.id] = OrbJSON.rawStr(d, "value") ?: ""
                                     }
                                 }
@@ -453,7 +460,7 @@ fun OrbBitwardenSettingsPage(
                                             menuOpen = false
                                             act {
                                                 val v = revealed[secret.id] ?: OrbJSON.rawStr(
-                                                    core.fetchDict("${OrbBitwardenApi.BASE}/secrets/${core.encodeComponent(secret.id)}/reveal"),
+                                                    revealSecret(secret),
                                                     "value"
                                                 ) ?: ""
                                                 OrbStyle.copyToClipboard(context, v)
@@ -475,7 +482,7 @@ fun OrbBitwardenSettingsPage(
                                         onClick = {
                                             menuOpen = false
                                             act {
-                                                val d = core.fetchDict("${OrbBitwardenApi.BASE}/secrets/${core.encodeComponent(secret.id)}/reveal")
+                                                val d = revealSecret(secret)
                                                 editorTarget = secret
                                                 editorKey = secret.str("key") ?: ""
                                                 editorValue = OrbJSON.rawStr(d, "value") ?: ""
@@ -667,10 +674,16 @@ fun OrbBitwardenSettingsPage(
                     val target = editorTarget
                     act {
                         if (target != null) {
-                            core.request(
+                            OrbApprovalKey.signedRequest(
+                                core, context.fragmentActivity(), "PUT",
                                 "${OrbBitwardenApi.BASE}/secrets/${core.encodeComponent(target.id)}",
-                                method = "PUT",
-                                body = mapOf("key" to editorKey.trim(), "value" to editorValue, "note" to editorNote, "project_id" to selectedProjectId)
+                                summary = "Edit Bitwarden secret",
+                                body = buildMap {
+                                    put("key", editorKey.trim())
+                                    put("value", editorValue)
+                                    put("note", editorNote)
+                                    selectedProjectId?.let { put("project_id", it) }
+                                }
                             )
                             revealed.remove(target.id)
                         } else {

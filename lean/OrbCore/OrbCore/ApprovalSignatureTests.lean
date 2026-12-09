@@ -175,6 +175,19 @@ def run (root : String) : IO Unit := do
       now := now, send := send, sign := sign,
       header := fun path body => header store sign path body now,
       newRequest := newRequest, leaseCount := leaseCount }
+    for (method, path, body) in [
+        ("GET", "/api/bitwarden/secrets/invalid/reveal", ""),
+        ("PUT", "/api/bitwarden/secrets/invalid", "{\"value\":\"test\"}")] do
+      let (unsigned, _) ← send method path body "" now
+      check (unsigned == 403) "Bitwarden secret detail requires an enrolled signature"
+      let signed ← header store sign path body now method
+      let (mismatch, _) ← send method path (body ++ " ") signed now
+      check (mismatch == 403) "Bitwarden signature binds the exact request body"
+      let (authorized, reply) ← send method path body signed now
+      check (authorized == 400 && reply.fieldStr? "error" == some "invalid_secret_id")
+        "an exact signed request reaches the private Bitwarden handler"
+      let (replay, _) ← send method path body signed now
+      check (replay == 403) "Bitwarden secret signatures cannot be replayed"
     testUnsignedRefused h
     testBadSignatureRefused h
     testUnknownDeviceRefused h

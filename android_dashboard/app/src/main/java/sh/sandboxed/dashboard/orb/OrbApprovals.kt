@@ -239,7 +239,7 @@ object OrbApprovalKey {
                 core.request(
                     "/api/approvals/challenge",
                     "POST",
-                    body = mapOf("method" to method, "path" to path, "body" to text, "summary" to summary),
+                    body = mapOf("method" to method, "path" to path, "body_sha256" to sha256Hex(text.toByteArray(Charsets.UTF_8)), "summary" to summary),
                     explicitBaseURL = originBaseURL,
                     explicitToken = originToken
                 )

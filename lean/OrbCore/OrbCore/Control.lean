@@ -10427,7 +10427,9 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         let doc := (OrbBin.Json.parse sBody).toOption
         pure <| (doc.map (fun j => renderCompact (j.setField "desktop_controls" (.arr items)))).getD sBody
       else pure sBody
-    return .ok { status := sCode, contentType := sCtype, corsOrigin? := reqOrigin?, body := sBody.toUTF8 }
+    let headers := if cleanPath.startsWith "/api/bitwarden/secrets/" then
+        #[("Cache-Control", "no-store")] else #[]
+    return .ok { status := sCode, contentType := sCtype, corsOrigin? := reqOrigin?, extraHdrs := headers, body := sBody.toUTF8 }
 
   if let some mst := st.managedStore? then
     if let some (rCode, rCtype, rBody) ← dispatchRemoteFleetAndRelayRoutes?
