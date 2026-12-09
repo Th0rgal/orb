@@ -288,6 +288,9 @@ run_lean_pkg_build() {
   local pkg_dir="$1"
   shift
   ensure_lean_sys_pkg "$pkg_dir"
+  if [[ -f "$ROOT_DIR/scripts/ensure_lean_ui.py" ]]; then
+    python3 "$ROOT_DIR/scripts/ensure_lean_ui.py" "$pkg_dir"
+  fi
   (
     cd "$pkg_dir"
     # LIBRARY_PATH is a compiler search path here, but Orb's runtime reads it

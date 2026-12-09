@@ -493,18 +493,19 @@ def verifyDesktopEdges (view : Runtime.RuntimeState DesktopState → IO Runtime.
 
     let label ac := shape ac rt.primaryFont 120 (Theme.bodyText st.theme)
     let mut ac : Text.GlyphAtlasCache := {}
-    for i in [:(Text.maxResolvedRuns + 2)] do ac := (← label ac s!"label{i}").1
+    let shapeCap := ac.shapedRuns.cap
+    for i in [:(max Text.maxResolvedRuns shapeCap + 2)] do ac := (← label ac s!"label{i}").1
     let boundary := String.ofList (List.replicate (Text.maxShapeCacheBytes / 2) 'é') -- exactly maxShapeCacheBytes UTF-8 bytes
     ac := (← label ac boundary).1
-    let shaped := ac.shapeCache.map (·.text)
+    let shaped := (ac.shapedRuns.entries.map (·.2.1.text)).toArray
     let resolved := ac.resolved.map (·.text)
-    unless shaped.size == 64 && resolved.size == Text.maxResolvedRuns && ac.resolvedMap.size == Text.maxResolvedRuns &&
-        shaped.back? == some boundary && resolved.back? == some boundary &&
+    unless shaped.size == shapeCap && resolved.size == Text.maxResolvedRuns && ac.resolvedMap.size == Text.maxResolvedRuns &&
+        shaped[0]? == some boundary && resolved.back? == some boundary &&
         !shaped.contains "label0" && !resolved.contains "label0" do
       throw <| IO.userError "shape caches: expected bounded short-label retention"
     for text in [boundary ++ "x", String.ofList (List.replicate 4096 'w')] do
       let (next, runs) ← label ac text
-      unless runs.any (fun r => !r.glyphs.isEmpty) && next.shapeCache.map (·.text) == shaped &&
+      unless runs.any (fun r => !r.glyphs.isEmpty) && (next.shapedRuns.entries.map (·.2.1.text)).toArray == shaped &&
           next.resolved.map (·.text) == resolved && next.resolvedMap.size == Text.maxResolvedRuns do
         throw <| IO.userError s!"shape caches: oversized {text.utf8ByteSize}-byte input not shaped or retained keys changed"
       ac := next

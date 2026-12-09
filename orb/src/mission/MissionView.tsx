@@ -1,4 +1,3 @@
-import { forkWithLocalBinding, reconnectLocalFork } from "../localFork";
 import { missionAssignedNode, missionNode, nodeLabel } from "../machines/nodes";
 import { followProjectFolder, seedDelivered, seededPrompt } from "../localFolder";
 import { canForceSlot, executionPhaseLabel, pendingTurnAllowed, isArchived, isFailedStatus, isLive, isReopenable, isRunning, isSettingsIdle, isWorking, remoteJobEnded } from "../missionStatus";
@@ -29,7 +28,6 @@ import { NativeInteraction } from "../NativeInteraction";
 import { imagePrompt, stageLocalImages, stageRemoteImages, type DraftImage } from "../imageAttachments";
 import { ErrorToast } from "../toast";
 import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
-import { missionClientLabel } from "../thisDevice";
 import { chipToAttachment, loadAttachItems, mentionedChips, type AttachChip } from "../attach";
 import { shallowEqual } from "../poll";
 import { Show, Suspense, batch, createMemo, createSignal, createEffect, lazy, on, onCleanup, onMount, untrack } from "solid-js";
@@ -1234,7 +1232,11 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     };
     const refreshLocal = () => reconcile().catch(console.error);
     void reconcile().then(async () => {
-      if (p.id === id && !localBinding(id) && mission()) await reconnectLocalFork(mission()!);
+      const active = mission();
+      if (active?.id === id && !localBinding(id)) {
+        const { reconnectLocalFork } = await import("../localFork");
+        await reconnectLocalFork(active);
+      }
     }).catch(console.error);
     let idleLocalSkips = 0;
     const stopPoll = pollWhileVisible(() => {
@@ -1586,25 +1588,13 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     if(explicitId&&optimisticList().length&&!drafts.has(explicitId))drafts.clear();
     if (clientPlaced()) {
       const sendVersion=connectionVersion(),sendMission=targetMissionId;
-      try {
-        await import("../localAgents").then(m => m.refreshLocalBindings());
-      } catch (error) {
-        if (!localBinding(sendMission)) {
-          setSendError(`Couldn’t restore this computer’s session: ${error instanceof Error ? error.message : String(error)}. Your draft is kept.`);
-          return false;
-        }
-      }
-      if (!localBinding(sendMission) && mission()) {
-        try { await reconnectLocalFork(mission()!); }
-        catch (error) {
-          setSendError(`Couldn’t reconnect this computer’s workspace: ${error instanceof Error ? error.message : String(error)}. Your draft is kept.`);
-          return false;
-        }
-        if (p.id !== sendMission || connectionVersion() !== sendVersion) return false;
-      }
-      if (!localBinding(sendMission)) {
-        const device = missionClientLabel(mission());
-        setSendError(device === "This computer" ? "This computer’s workspace binding is missing. Your draft is kept." : `This session runs on ${device || "the device that started it"}. Open Orb there to continue. Your draft is kept.`);
+      const active = mission();
+      if (!active || active.id !== sendMission) return false;
+      const { localBindingError } = await import("../localFork");
+      const bindingError = await localBindingError(active);
+      if (p.id !== sendMission || connectionVersion() !== sendVersion) return false;
+      if (bindingError) {
+        setSendError(bindingError);
         return false;
       }
       const project = mission()?.project;
@@ -1774,7 +1764,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
 
   const replaceFrom = async (source: Mission, messageId: string, text: string) => {
     try {
-      const next = await forkWithLocalBinding(source, { backend: source.backend!, model_override: source.model_override ?? "", model_effort: source.model_effort ?? "", service_tier: source.backend === "codex" ? source.service_tier : undefined, idempotency_key: `edit:${source.id}:${messageId}:${crypto.randomUUID()}`, replace_message_id: messageId, replacement: text });
+      const { forkEditedMessage } = await import("../localFork");
+      const next = await forkEditedMessage(source, messageId, text);
       p.onFork?.(next);
       void stopSource(source.id).catch(() => undefined);
       return true;

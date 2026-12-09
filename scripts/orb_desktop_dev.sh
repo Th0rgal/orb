@@ -299,20 +299,22 @@ elif [[ "$OS_NAME" == "Linux" ]]; then
   if [[ -n "${ORB_WEBVIEW_HOST:-}" && -x "${ORB_WEBVIEW_HOST}" ]]; then
     :
   elif command -v pkg-config >/dev/null 2>&1 && pkg-config --exists wpe-webkit-2.0 wpe-platform-headless-2.0 2>/dev/null; then
+    "$ROOT_DIR/scripts/ensure_lean_ui.py"
+    LEAN_UI_PKG="$ROOT_DIR/lean/OrbDesktop/.lake/packages/lean-ui"
     if [[ "$FORCE_REBUILD" == "1" || "$MODE" == "bundle" || ! -x "$STAGE_BIN_DIR/orb-webview-host" ]] || \
-       [[ -n "$(find "$ROOT_DIR/lean/OrbDesktop/webview-host" "$ROOT_DIR/lean/OrbDesktop/c" -maxdepth 1 \( -name '*.c' -o -name '*.h' \) -newer "$STAGE_BIN_DIR/orb-webview-host" -print -quit 2>/dev/null)" ]]; then
+       [[ -n "$(find "$LEAN_UI_PKG/webview-host" "$LEAN_UI_PKG/c" -maxdepth 1 \( -name '*.c' -o -name '*.h' \) -newer "$STAGE_BIN_DIR/orb-webview-host" -print -quit 2>/dev/null)" ]]; then
       notify_gui_build
       echo "==> Compiling orb-webview-host (WPE WebKit)..."
       WV_CC="${CC:-cc}"
-      "$WV_CC" -std=gnu11 -O2 -Wall -Wextra -Werror -I"$ROOT_DIR/lean/OrbDesktop/c" \
-        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_main.c" \
-        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_view.c" \
-        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_input.c" \
-        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_shell.c" \
-        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_locald.c" \
-        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_ime.c" \
-        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_clipboard.c" \
-        "$ROOT_DIR/lean/OrbDesktop/webview-host/host_theme.c" \
+      "$WV_CC" -std=gnu11 -O2 -Wall -Wextra -Werror -I"$LEAN_UI_PKG/c" \
+        "$LEAN_UI_PKG/webview-host/host_main.c" \
+        "$LEAN_UI_PKG/webview-host/host_view.c" \
+        "$LEAN_UI_PKG/webview-host/host_input.c" \
+        "$LEAN_UI_PKG/webview-host/host_shell.c" \
+        "$LEAN_UI_PKG/webview-host/host_locald.c" \
+        "$LEAN_UI_PKG/webview-host/host_ime.c" \
+        "$LEAN_UI_PKG/webview-host/host_clipboard.c" \
+        "$LEAN_UI_PKG/webview-host/host_theme.c" \
         -o "$STAGE_BIN_DIR/orb-webview-host" \
         $(pkg-config --cflags --libs wpe-webkit-2.0 wpe-platform-headless-2.0) -lm
     fi
