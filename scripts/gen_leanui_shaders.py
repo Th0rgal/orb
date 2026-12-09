@@ -24,7 +24,16 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SHADERS_DIR = ROOT / "shaders"
-OUT_LEAN = ROOT / "lean/OrbDesktop/LeanUI/Shaders.lean"
+
+
+def ensure_lean_ui_root() -> pathlib.Path:
+    pkg = ROOT / "lean/OrbDesktop/.lake/packages/lean-ui"
+    if not (pkg / "lean/LeanUI/Shaders.lean").is_file():
+        subprocess.run(["bash", str(ROOT / "scripts/ensure_lean_ui.sh")], cwd=ROOT, check=True)
+    return pkg
+
+
+OUT_LEAN = ensure_lean_ui_root() / "lean/LeanUI/Shaders.lean"
 
 STAGES = [
     ("sceneSdfVertSpv", SHADERS_DIR / "scene_sdf.glsl", "vert", ["-DVERTEX_SHADER"]),

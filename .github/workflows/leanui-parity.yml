@@ -18,6 +18,7 @@ on:
       - 'lean/OrbDesktop/lake-manifest.json'
       - 'lean/OrbCore/OrbCore/current_bubble.sql'
       - 'scripts/build_orb_bins.sh'
+      - 'scripts/ensure_lean_ui.sh'
       - 'scripts/orb_desktop_dev.sh'
       - 'scripts/leanui_*'
       - 'scripts/test_leanui_*'

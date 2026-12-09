@@ -14,6 +14,11 @@ if [[ -f "$PWD/lake-manifest.json" && -f "$script_dir/ensure_lean_sys.sh" ]]; th
   source "$script_dir/ensure_lean_sys.sh"
   ensure_lean_sys_pkg "$PWD" "$script_dir/.."
 fi
+if [[ -f "$PWD/lake-manifest.json" && -f "$script_dir/ensure_lean_ui.sh" ]]; then
+  # shellcheck source=ensure_lean_ui.sh
+  source "$script_dir/ensure_lean_ui.sh"
+  ensure_lean_ui_pkg "$PWD" "$script_dir/.."
+fi
 cli="${TURBO_LEAN_CLI:-turbo-lean}"
 help="$("$cli" --help)"
 flags=()

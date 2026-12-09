@@ -7,7 +7,10 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-C_DIR = ROOT / "lean" / "OrbDesktop" / "c"
+LEAN_UI = ROOT / "lean" / "OrbDesktop" / ".lake" / "packages" / "lean-ui"
+if not (LEAN_UI / "c" / "lean_ui_webview.c").is_file():
+    subprocess.run(["bash", str(ROOT / "scripts" / "ensure_lean_ui.sh")], cwd=ROOT, check=True)
+C_DIR = LEAN_UI / "c"
 
 
 class LeanUIWebViewTests(unittest.TestCase):

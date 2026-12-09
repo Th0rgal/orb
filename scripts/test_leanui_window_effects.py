@@ -2,15 +2,19 @@
 """Focused U8 checks for LeanUI's compositor-facing window effects and badges."""
 from pathlib import Path
 import re
+import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WAYLAND = (ROOT / "lean/OrbDesktop/LeanUI/Wayland.lean").read_text()
-STYLE = (ROOT / "lean/OrbDesktop/LeanUI/Style.lean").read_text()
+LEAN_UI = ROOT / "lean/OrbDesktop/.lake/packages/lean-ui"
+if not (LEAN_UI / "lean/LeanUI/Style.lean").is_file():
+    subprocess.run(["bash", str(ROOT / "scripts/ensure_lean_ui.sh")], cwd=ROOT, check=True)
+WAYLAND = (LEAN_UI / "lean/LeanUI/Wayland.lean").read_text()
+STYLE = (LEAN_UI / "lean/LeanUI/Style.lean").read_text()
 SCREENS = (ROOT / "lean/OrbDesktop/OrbDesktop/Screens.lean").read_text()
 CHROME = (ROOT / "lean/OrbDesktop/OrbDesktop/Chrome.lean").read_text()
 MAIN = (ROOT / "lean/OrbDesktop/OrbDesktop/Main.lean").read_text()
-VK_PIPE = (ROOT / "lean/OrbDesktop/LeanUI/VulkanPipeline.lean").read_text()
+VK_PIPE = (LEAN_UI / "lean/LeanUI/VulkanPipeline.lean").read_text()
 CSS = (ROOT / "orb/src/styles.css").read_text()
 PACKAGE = (ROOT / "nix/desktop.nix").read_text()
 RULES = (ROOT / "nix/orb-desktop.hyprland.conf").read_text()

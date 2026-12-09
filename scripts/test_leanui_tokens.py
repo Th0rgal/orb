@@ -1,9 +1,17 @@
 """Palette contract with the actual CSS source, including composited tokens."""
 from pathlib import Path
 import re
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def ensure_lean_ui_root() -> Path:
+    pkg = ROOT / 'lean/OrbDesktop/.lake/packages/lean-ui'
+    if not (pkg / 'lean/LeanUI/Style.lean').is_file():
+        subprocess.run(['bash', str(ROOT / 'scripts/ensure_lean_ui.sh')], cwd=ROOT, check=True)
+    return pkg
 DIRECT = {
     'canvas': 'bg', 'surface': 'bg-inset', 'elevatedSurface': 'bg-elev', 'header': 'bg',
     'border': 'stroke', 'borderSubtle': 'stroke-soft', 'textPrimary': 'fg',
@@ -34,7 +42,7 @@ def mix(a, b, fraction):
 class TokenTests(unittest.TestCase):
     def test_dark_and_light(self):
         css = (ROOT/'orb/src/styles.css').read_text()
-        lean = (ROOT/'lean/OrbDesktop/LeanUI/Style.lean').read_text()
+        lean = (ensure_lean_ui_root()/'lean/LeanUI/Style.lean').read_text()
         dark = re.search(r':root\s*\{(.*?)\n\}', css, re.S)[1]
         light = re.search(r':root\[data-theme="light"\]\s*\{(.*?)\n\}', css, re.S)[1]
         for theme, block in [('Dark', dark), ('Light', light)]:

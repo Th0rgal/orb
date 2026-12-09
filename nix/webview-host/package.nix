@@ -8,6 +8,7 @@
 {
   lib,
   stdenv,
+  fetchFromGitHub,
   pkg-config,
   wpewebkit,
   libxkbcommon,
@@ -17,15 +18,17 @@
   dejavu_fonts,
   mesa,
 }: let
-  src = lib.fileset.toSource {
-    root = ../../lean/OrbDesktop;
-    fileset = lib.fileset.unions [
-      ../../lean/OrbDesktop/c/lean_ui_webview_proto.h
-      ../../lean/OrbDesktop/c/lean_ui_webview_ipc.h
-      ../../lean/OrbDesktop/c/lean_ui_webview_ipc.c
-      ../../lean/OrbDesktop/c/lean_ui_webview_spawn.c
-      ../../lean/OrbDesktop/webview-host
-    ];
+  desktopLakeManifest = lib.importJSON ../../lean/OrbDesktop/lake-manifest.json;
+  leanUiPkg =
+    lib.findFirst
+    (p: p.name == "«lean-ui»" || p.name == "lean-ui")
+    (throw "lean-ui entry missing from lean/OrbDesktop/lake-manifest.json")
+    desktopLakeManifest.packages;
+  src = fetchFromGitHub {
+    owner = "Th0rgal";
+    repo = "lean-ui";
+    inherit (leanUiPkg) rev;
+    hash = "sha256-GaluAiO2DCtBji7TxUS9SYCRHNeW6HOutuKk74qQEvk=";
   };
   host = stdenv.mkDerivation {
     pname = "orb-webview-host";

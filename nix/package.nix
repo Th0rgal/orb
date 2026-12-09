@@ -42,11 +42,17 @@
 }: let
   orbPackageJson = lib.importJSON ../orb/package.json;
   coreLakeManifest = lib.importJSON ../lean/OrbCore/lake-manifest.json;
+  desktopLakeManifest = lib.importJSON ../lean/OrbDesktop/lake-manifest.json;
   leanSysPkg =
     lib.findFirst
     (p: p.name == "«lean-sys»" || p.name == "lean-sys")
     (throw "lean-sys entry missing from lean/OrbCore/lake-manifest.json")
     coreLakeManifest.packages;
+  leanUiPkg =
+    lib.findFirst
+    (p: p.name == "«lean-ui»" || p.name == "lean-ui")
+    (throw "lean-ui entry missing from lean/OrbDesktop/lake-manifest.json")
+    desktopLakeManifest.packages;
 
   leanVersion = "4.35.0";
   leanArchiveSpec =
@@ -103,6 +109,13 @@
     repo = "lean-sys";
     inherit (leanSysPkg) rev;
     hash = "sha256-TKE6Zhx4mWHFkJJbZEOQLwPQomAAYU5L3fYAiDMGwi8=";
+  };
+
+  pinnedLeanUi = fetchFromGitHub {
+    owner = "Th0rgal";
+    repo = "lean-ui";
+    inherit (leanUiPkg) rev;
+    hash = "sha256-GaluAiO2DCtBji7TxUS9SYCRHNeW6HOutuKk74qQEvk=";
   };
 
   resolvedTurboLean =
@@ -267,6 +280,7 @@
     bins,
     deps ? [],
     keepLake ? false,
+    extraSetup ? "",
   }:
     stdenv.mkDerivation (commonAttrs
       // {
@@ -275,6 +289,7 @@
           runHook preBuild
           ${restoreLake deps}
           ${buildEnv}
+          ${extraSetup}
           mkdir -p "$TMPDIR/orb-bins"
           ${lib.optionalString keepLake "export ORB_BUILD_PACKAGE_LIBS=1"}
           ${lib.optionalString (deps != []) "export ORB_SKIP_UPSTREAM_DEP_BUILDS=1"}
@@ -347,9 +362,47 @@
 
   leanDesktop = mkLeanLayer {
     pname = "orb-lean-desktop";
-    src = leanSource [(lib.fileset.difference ../lean/OrbDesktop ../lean/OrbDesktop/webview-host) ../orb/src/modelSuccessors.json ../orb/src/projectHistoryRules.json ../orb/src/voiceLanguages.json];
+    src = leanSource [../lean/OrbDesktop ../scripts/ensure_lean_ui.sh ../orb/src/modelSuccessors.json ../orb/src/projectHistoryRules.json ../orb/src/voiceLanguages.json];
     bins = ["orb-desktop-native"];
     deps = [leanBase];
+    extraSetup = ''
+      mkdir -p lean/OrbDesktop/.lake/packages
+      rm -rf lean/OrbDesktop/.lake/packages/lean-ui
+      cp -R "${pinnedLeanUi}" lean/OrbDesktop/.lake/packages/lean-ui
+      chmod -R u+w lean/OrbDesktop/.lake/packages/lean-ui
+      python3 - <<'PY'
+      import json, pathlib, re
+
+      lf = pathlib.Path("lean/OrbDesktop/lakefile.lean")
+      lf.write_text(
+          re.sub(
+              r'require\s+«lean-ui»\s+from\s+git\s+"[^"]+"\s*@\s*"[^"]+"(?:\s*/\s*"[^"]+")?',
+              'require «lean-ui» from ".lake/packages/lean-ui/lean"',
+              lf.read_text(),
+          )
+      )
+
+      mf = pathlib.Path("lean/OrbDesktop/lake-manifest.json")
+      data = json.loads(mf.read_text())
+      new_pkgs = []
+      for entry in data.get("packages", []):
+          if entry.get("name") in ("«lean-ui»", "lean-ui"):
+              new_pkgs.append({
+                  "type": "path",
+                  "scope": entry.get("scope", ""),
+                  "name": entry["name"],
+                  "manifestFile": entry.get("manifestFile", "lake-manifest.json"),
+                  "inherited": entry.get("inherited", False),
+                  "dir": ".lake/packages/lean-ui/lean",
+                  "copy": False,
+                  "configFile": entry.get("configFile", "lakefile.lean"),
+              })
+          else:
+              new_pkgs.append(entry)
+      data["packages"] = new_pkgs
+      mf.write_text(json.dumps(data, indent=1) + "\n")
+      PY
+    '';
   };
 
   includeDesktop = (buildDesktop || desktopOnly) && stdenv.hostPlatform.isLinux;
