@@ -210,7 +210,11 @@ private def revokeMissionTethersOnStatusSql : String :=
   "AND c.job_id=mac_tether_requests.id AND c.trigger_kind='mac_tether_approval' AND c.phase=1)); " ++
   "UPDATE tether_lifecycle_epoch SET epoch=epoch+1 WHERE changes()>0;"
 
+def remoteNodeJobsSchemaSql : String :=
+  "CREATE TABLE IF NOT EXISTS remote_node_jobs (job_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL DEFAULT '', node_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'queued', payload_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');"
+
 def missionsSchemaSql : String :=
+  remoteNodeJobsSchemaSql ++
   "CREATE TABLE IF NOT EXISTS node_api_hangs(node_id TEXT PRIMARY KEY COLLATE NOCASE,incident_id TEXT NOT NULL,strikes INTEGER NOT NULL DEFAULT 1);" ++
   "CREATE TABLE IF NOT EXISTS missions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'awaiting_user', backend TEXT NOT NULL DEFAULT 'codex', model_override TEXT, model_effort TEXT, working_directory TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '', placement_revision INTEGER NOT NULL DEFAULT 0, parent_mission_id TEXT, created_at TEXT NOT NULL DEFAULT '', metadata_updated_at TEXT, short_description TEXT, github_pr TEXT, origin TEXT, origin_session_id TEXT, workspace_name TEXT, resumable INTEGER NOT NULL DEFAULT 0, requires_local_disk INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]', session_id TEXT, deferred_goal TEXT, goal_mode INTEGER NOT NULL DEFAULT 0, goal_objective TEXT NOT NULL DEFAULT '', workspace_id TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000', terminal_reason TEXT, updated_at TEXT NOT NULL DEFAULT '', opened_at TEXT, agent TEXT, config_profile TEXT, total_cost_cents INTEGER NOT NULL DEFAULT 0, history_json TEXT NOT NULL DEFAULT '[]', authority_mode TEXT NOT NULL DEFAULT 'writer' CHECK(authority_mode IN ('readonly','writer')), placement_kind TEXT NOT NULL DEFAULT 'managed', superseded_by_mission_id TEXT NOT NULL DEFAULT '', orphaned_at TEXT NOT NULL DEFAULT '', reserved_disk_gib INTEGER NOT NULL DEFAULT 0, state_revision INTEGER NOT NULL DEFAULT 1, owner_epoch INTEGER NOT NULL DEFAULT 1, run_generation INTEGER NOT NULL DEFAULT 1, node_boot_epoch INTEGER NOT NULL DEFAULT 1, track TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', owner_user_id TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','member')), unix_username TEXT UNIQUE, session_epoch INTEGER NOT NULL DEFAULT 1, disabled INTEGER NOT NULL DEFAULT 0, daily_spend_cap_cents INTEGER, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', password_seeded INTEGER NOT NULL DEFAULT 0);" ++
@@ -1687,11 +1691,6 @@ private def nextEventSeqSql : String :=
     admitted. `interrupted` is truthful and resumable. Never call this from a CLI or
     a second process: there, `active` local turns are owned by the running server. -/
 def interruptTurnsLostToRestart (mDb : SqliteDb) : IO Nat := do
-  discard <| execParamQuery mDb
-    ("CREATE TABLE IF NOT EXISTS remote_node_jobs (" ++
-     "job_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL DEFAULT '', node_id TEXT NOT NULL DEFAULT '', " ++
-     "state TEXT NOT NULL DEFAULT 'queued', payload_json TEXT NOT NULL DEFAULT '{}', " ++
-     "created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');") #[]
   -- Every "does this mission still have a live job" check correlates on `mission_id`. Without the
   -- index each one scanned the whole table per mission (27 s for the hung-node check on prod).
   discard <| execParamQuery mDb
@@ -2490,6 +2489,27 @@ structure MissionListFilter where
   workspaceId?     : Option String := none
   deriving Repr, DecidableEq, Inhabited
 
+/-- The current generation owns its job. A placement-only legacy row can supply
+    the binding if no run owns it in an earlier generation of this mission. -/
+def missionRemoteJobJoinSql : String :=
+  " LEFT JOIN mission_runs job_run ON job_run.rowid=(SELECT r.rowid FROM mission_runs r " ++
+  "WHERE r.mission_id=m.id AND r.generation=m.run_generation ORDER BY r.rowid DESC LIMIT 1) " ++
+  "LEFT JOIN remote_node_jobs job ON job.mission_id=m.id AND job.job_id=CASE " ++
+  "WHEN job_run.mission_id IS NOT NULL THEN NULLIF(job_run.remote_job_id,'') " ++
+  "WHEN m.placement_job_id<>'' AND NOT EXISTS (SELECT 1 FROM mission_runs prior WHERE prior.mission_id=m.id " ++
+  "AND prior.remote_job_id=m.placement_job_id) THEN m.placement_job_id END "
+
+/-- Public execution evidence shared by list and single-mission reads. The
+    node submission payload contains private dispatch metadata and is excluded. -/
+def missionRemoteJobJsonSql : String :=
+  "CASE WHEN job.job_id IS NULL THEN 'null' ELSE json_object(" ++
+  "'job_id',job.job_id,'node_id',job.node_id,'node_state',job.state,'phase',CASE " ++
+  "WHEN job.state IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted') THEN 'finished' " ++
+  "WHEN job.state='uncertain' THEN 'submit_ambiguous' " ++
+  "WHEN job.state IN ('queued','running','launching') THEN 'observed' ELSE 'unobserved' END," ++
+  "'lease_state',NULLIF(job_run.execution_state,''),'heartbeat_at',NULLIF(job.updated_at,'')," ++
+  "'terminal_reason',CASE WHEN job_run.execution_state='terminal' THEN NULLIF(job_run.terminal_reason,'') END) END"
+
 /-- List missions from `missions.db` joined with `mission_terminal_evidence` as JSON (`SM-01`, `SM-02`),
     preserving `total_cost_cents` telemetry, typed authority/placement/revision columns, `#1545` folder/placement
     metadata, and unified `health_verdict`.
@@ -2638,8 +2658,8 @@ def listMissionsJson
     "COALESCE(m.agent,'') AS agent," ++
     "COALESCE(m.resumable,0) AS resumable," ++
     liveChildrenCountSql ++ " AS live_children_count," ++
-    autonomousDecisionsSql ++ " AS autonomous_decisions " ++
-    "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id = m.id " ++
+    autonomousDecisionsSql ++ " AS autonomous_decisions," ++ missionRemoteJobJsonSql ++ ",m.run_generation " ++
+    "FROM missions m LEFT JOIN mission_terminal_evidence e ON e.mission_id = m.id " ++ missionRemoteJobJoinSql ++
     selection
   let rows ← execParamQuery st.missionsDb sql params
   let .ok rs := rows | return .error (match rows with | .error e => e | .ok _ => "missions_query_failed")
@@ -2830,7 +2850,7 @@ def listMissionsJson
             s!"\"superseded_by_mission_id\":{jsonEscape superBy},\"orphaned_at\":{jsonEscape orphAt}," ++
             s!"\"reserved_disk_gib\":{diskGib},\"state_revision\":{stateRev}," ++
             s!"\"viewer_role\":{jsonEscape viewerRole},\"owner_username\":{jsonEscape ownerUname},\"shared_with\":{sharedWithJson}," ++
-            s!"\"autonomous_decisions\":{r[44]?.getD "[]"}," ++
+            s!"\"autonomous_decisions\":{r[44]?.getD "[]"},\"remote_job\":{r[45]?.getD "null"},\"run_generation\":{(r[46]?.bind String.toNat?).getD 1}," ++
             s!"\"health_verdict\":{jsonEscape verdict},\"terminal_evidence\":{evJson},\"continuation\":{contJson},\"tags\":{tagsOut}}"
           )
     return "[" ++ String.intercalate "," items.toList ++ "]"

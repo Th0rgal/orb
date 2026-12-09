@@ -758,6 +758,36 @@ def runR3cdRound3BlockerTests
      (bDet4.splitOn "\"disk-gib:24\"").length != 2 then
     return (← failWith s!"R4-BLOCK-2 missionDetailJson field/tag parity failed: status={sDet4} body={bDet4}")
 
+  -- Core can hold a running lease while the node waits for a slot. The open
+  -- bundle, detail refresh and sidebar refresh must agree on this generation.
+  let queuedMid := "m-node-slot"
+  let .ok () ← upsertMission store {
+    id := queuedMid, title := "Node slot", status := "active", ownerUserId := fixtureAdminId,
+    backend := "pi", modelOverride := "", workingDirectory := store.rootDir, updatedAt := formatEpochIso8601Utc nowSec
+  }
+    | return (← failWith "seed queued mission")
+  for stmt in #[
+    "UPDATE missions SET run_generation=3,placement_job_id='slot-old' WHERE id=?1;",
+    "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES('slot-old',?1,'ashur','succeeded'),('slot-new',?1,'uruk','queued');",
+    "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('slot-r2',?1,2,'terminal','slot-old'),('slot-r3',?1,3,'running','slot-new');"
+  ] do
+    let .ok _ ← execParamQuery store.missionsDb stmt #[queuedMid] | return (← failWith "seed slot receipts")
+  for generation in #[3,4] do
+    if generation == 4 then
+      let .ok _ ← execParamQuery store.missionsDb "UPDATE missions SET run_generation=4 WHERE id=?1;" #[queuedMid]
+        | return (← failWith "advance slot generation")
+    for path in #["/api/control/missions/m-node-slot/open", "/api/control/missions/m-node-slot?include_history=false", "/api/control/missions?limit=1000"] do
+      let .ok (200, body) ← sendTestHttp appSt validJwt "GET" path "" nowSec | return (← failWith s!"GET {path}")
+      let .ok j := OrbBin.Json.parse body | return (← failWith "slot projection json")
+      let row := match j with
+        | .arr rows => (rows.find? (fun row => row.fieldStr? "id" == some queuedMid)).getD .null
+        | _ => (j.field? "mission").getD j
+      let job := row.fieldOrNull "remote_job"
+      if row.fieldNat? "run_generation" != some generation ||
+         (generation == 3 && (job.fieldStr? "node_state" != some "queued" || job.fieldStr? "job_id" != some "slot-new" ||
+          job.fieldStr? "node_id" != some "uruk" || job.fieldStr? "phase" != some "observed" || job.fieldStr? "lease_state" != some "running")) ||
+         (generation == 4 && !job.isNull) then
+        return (← failWith s!"invalid generation {generation} slot projection from {path}")
   -- R4-BLOCK-3 (`registerContinuation` multi-row time-wakeup replacement revokes extra armed rows so at most 1 armed time row remains):
   let .ok () ← upsertMission store {
     id := "m-r4b-multi-time", title := "Multi Time Wakeup Replace", status := "awaiting_user",
