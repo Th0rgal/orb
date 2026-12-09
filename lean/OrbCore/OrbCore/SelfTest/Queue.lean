@@ -780,7 +780,7 @@ def runR3cdRound3BlockerTests
       let .ok (200, body) ← sendTestHttp appSt validJwt "GET" path "" nowSec | return (← failWith s!"GET {path}")
       let .ok j := OrbBin.Json.parse body | return (← failWith "slot projection json")
       let row := match j with
-        | .arr rows => (rows.find? (fun row => row.fieldStr? "id" == some queuedMid)).getD .null
+        | .arr rows => (rows.find? (fun (row : OrbBin.Json.JVal) => row.fieldStr? "id" == some queuedMid)).getD .null
         | _ => (j.field? "mission").getD j
       let job := row.fieldOrNull "remote_job"
       if row.fieldNat? "run_generation" != some generation ||
