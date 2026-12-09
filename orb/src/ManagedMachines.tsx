@@ -15,7 +15,7 @@ import {
   MANAGED_GROUP_PREVIEW_LIMIT, allowedSizes, budgetFull, budgetLeft, exceedsBudget, initialManagedProvider, budgetLine, canExtendMachine, canStopMachine, costLine, credentialSourceLabel, groupMachinesByProvider, isProviderPersonallyEnabled, isProviderGloballyEnabled, isProviderUsable, listManagedProviders, managedSectionTitle, providerGroupSummary, providerLabel, providerStatusLine, sizeLabel, specLine, stopManagedMachine, ttlFraction, ttlShort, createManagedMachine, destroyManagedMachine, estimateCost, extendManagedMachine, isLive,
   isStarting, listManagedMachines, liveCost, machineName, managedNodeIds, managedError, minutesLabel, recentMachines, setManagedProviderPreference, sizeSpec, stateLabel, ttlLeft, ttlUrgent, updateManagedProvider,
   spendDayDetail, spendFraction, spendSummary, spendWeekday,
-  machineOwner, reapLine, usd, usdPerHour, isStopped, resumeManagedMachine, listManagedSnapshots, deleteManagedSnapshot, snapshotLine, type ManagedSnapshot, type CreateManagedMachine, type DailySpend, type ManagedBudget, type ManagedMachine, type ManagedMachinesResponse, type ManagedProviderInfo, type ManagedProviderPatch, type ManagedSize,
+  machineCounts, machineCountsLine, provenanceLine, machineOwner, reapLine, usd, usdPerHour, isStopped, resumeManagedMachine, listManagedSnapshots, deleteManagedSnapshot, snapshotLine, type ManagedSnapshot, type CreateManagedMachine, type DailySpend, type ManagedBudget, type ManagedMachine, type ManagedMachinesResponse, type ManagedProviderInfo, type ManagedProviderPatch, type ManagedSize,
 } from "./managedMachineModel";
 
 const openMission = (id: string) => window.dispatchEvent(new CustomEvent("orb:open-page", { detail: `m:${id}` }));
@@ -141,6 +141,7 @@ function ManagedRow(p: { m: ManagedMachine; fetchedAt: number; disk?: number | n
       </div>
       <Show when={live() && ownerKind() === "none" && p.m.reason}><div class="managed-line2 managed-no-owner-reason">{p.m.reason}</div></Show>
       <Show when={reapLine(p.m, now())}>{line => <div class="managed-line2 managed-reap">{line()}</div>}</Show>
+      <Show when={provenanceLine(p.m)}>{line => <div class="managed-line2 managed-provenance" data-testid="managed-provenance">{line()}</div>}</Show>
       <div class="managed-line2">
         <span class="managed-spec">{specLine({ cpu: p.m.cpu, ram_gb: p.m.ram_gb, disk_gb: p.disk })}</span>
         <Show when={live()} fallback={<Show when={!failed() || p.m.destroyed_at}><span class="managed-cost">Final {usd(p.m.cost_usd)}{p.m.ledger_closed ? " · ledger closed" : " · ledger open"}</span></Show>}>
@@ -624,6 +625,7 @@ export function ManagedMachines(p: {
       <Show when={data()!.daily_spend} fallback={<div class="m-note managed-budget">{budgetLine(data()!.budget)}</div>}>
         {days => <SpendChart days={days()} budget={data()!.budget} />}
       </Show>
+      <div class="m-note managed-counts" data-testid="managed-counts">{machineCountsLine(machineCounts(data()!.machines))}</div>
       <ErrorToast error={actionError()} onDismiss={() => setActionError(null)} />
       <div class="m-list s-card managed-list">
         <For each={liveGroups().map(g => g.provider)}>{provider => {

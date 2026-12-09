@@ -1,4 +1,5 @@
 import OrbCore.ManagedProviderRegistry
+import OrbCore.Managed
 
 namespace OrbCore.ManagedProviderLeanciTests
 
@@ -68,17 +69,35 @@ def run : IO Unit := do
     entry.readinessDeadlineSecs == 480 && !entry.supportsStopResume && entry.supportsSnapshots &&
     !entry.supportsExtend && entry.sizes.size == 6) "declaration"
   check ((declaration? "retired-provider").isNone && (leanciProfile? "retired-profile").isNone) "unknown names rejected"
-  -- lean.ci is the owner's own infrastructure: every size is free, for any lease.
-  check (entry.sizes.all (·.milliCentsPerHour == 0) &&
-    leanciProfiles.all (fun p => (quote "leanci" p.size.name 720).toOption == some 0) &&
-    (quote "leanci" "small" 60).toOption == some 0 && (quote "leanci" "medium" 5).toOption == some 0 &&
+  -- lean.ci is priced at its OVH engine cost per vCPU-hour, so its machines compare with Boat's.
+  check (leanciMilliCentsPerVcpuHourOf none == 835 && leanciMilliCentsPerVcpuHourOf (some "0.835") == 835 &&
+    leanciMilliCentsPerVcpuHourOf (some " 1.2 ") == 1200 && leanciMilliCentsPerVcpuHourOf (some "2") == 2000 &&
+    leanciMilliCentsPerVcpuHourOf (some ".5") == 500 && leanciMilliCentsPerVcpuHourOf (some "0") == 0 &&
+    leanciMilliCentsPerVcpuHourOf (some "0.0001") == 835 && leanciMilliCentsPerVcpuHourOf (some "abc") == 835 &&
+    leanciMilliCentsPerVcpuHourOf (some "-1") == 835 && leanciMilliCentsPerVcpuHourOf (some "") == 835 &&
+    leanciMilliCentsPerVcpuHourOf (some "1.2.3") == 835)
+    "the vCPU-hour rate reads cents with up to three decimals; anything else keeps the OVH default"
+  check ((leanciProfilesAt 835).map (·.size.milliCentsPerHour) == #[1670, 3340, 6680, 13360, 20040, 26720] &&
+    (leanciProfilesAt 0).all (·.size.milliCentsPerHour == 0) &&
+    (leanciProfilesAt 835).all (fun p => p.size.milliCentsPerHour == p.size.cpu.toUInt64 * 835) &&
+    leanciProfiles.map (·.size) == (leanciProfilesAt leanciMilliCentsPerVcpuHour).map (·.size))
+    "every size costs its vCPUs times the rate; rate 0 is free"
+  -- Boat's list price is 0.9 cents per vCPU-hour; the default lean.ci rate sits just under it.
+  check ((leanciProfilesAt 835).all (fun p => p.size.milliCentsPerHour ≤ p.size.cpu.toUInt64 * 900)) "comparable with Boat"
+  let rate := leanciMilliCentsPerVcpuHour
+  let expectQuote (cpu ttl : UInt64) : UInt64 := (cpu * rate * ttl + 59999) / 60000
+  check (entry.sizes.all (fun size => size.milliCentsPerHour == size.cpu.toUInt64 * rate) &&
+    leanciProfiles.all (fun p => (quote "leanci" p.size.name 720).toOption == some (expectQuote p.size.cpu.toUInt64 720)) &&
+    (quote "leanci" "small" 60).toOption == some (expectQuote 2 60) &&
+    (quote "leanci" "medium" 5).toOption == some (expectQuote 4 5) &&
+    (rate != 835 || ((quote "leanci" "small" 60).toOption == some 2 && (quote "leanci" "2xlarge" 720).toOption == some 321)) &&
     !(quote "leanci" "3xlarge" 720).isOk && !(quote "leanci" "small" 721).isOk &&
-    !(quote "leanci" "huge" 60).isOk) "zero price for every size and the 720-minute cap"
+    !(quote "leanci" "huge" 60).isOk) "quotes round the configured rate up to whole cents; the 720-minute cap"
   let leanciCatalog := JVal.obj (catalogFields "leanci")
   let catalogSizes := (leanciCatalog.fieldArr? "sizes").getD #[]
   check (catalogSizes.size == 6 &&
-    catalogSizes.all (fun size => (size.field? "usd_per_hour").map renderCompact == some "0.00000"))
-    "the catalog prices every lean.ci size at 0.00000 USD per hour"
+    (rate != 835 || (catalogSizes[0]!.field? "usd_per_hour").map renderCompact == some "0.01670"))
+    "the catalog prices lean.ci small at 0.01670 USD per hour by default"
   -- The extend call is ready for the day `supportsExtend` is switched on.
   let extendRequest := leanciExtendRequest "aaaaaaaa-0000-4000-8000-000000000001" 600
   check (extendRequest.method == "POST" && extendRequest.path == "/vms/aaaaaaaa-0000-4000-8000-000000000001/extend" &&
@@ -309,5 +328,69 @@ def run : IO Unit := do
   check ((← requests.get).back!.path == "/vms/capabilities?repo=Layr-Labs%2Fevm.fast") "repo query"
   discard <| observe { spec with fromSnapshot := "11111111-2222-3333-4444-555555555555" }
   check ((← requests.get).back!.path == "/vms/capabilities?snapshot_id=11111111-2222-3333-4444-555555555555") "snapshot query"
+
+
+  -- A create refused for room (lean.ci 503, its 429 vCPU quota, or an explicit
+  -- `provider_at_capacity`) is the capacity refusal the provider choice falls back on.
+  let createReply ← IO.mkRef ((503 : Nat), JVal.null)
+  let refusing := leanci (fun req => do
+    if req.method == "POST" && req.path == "/vms" then return .ok (← createReply.get)
+    return .ok (404, .null)) (← IO.mkRef #[]) (pure 0)
+  let refusalOf (reply : Nat × JVal) : IO String := do
+    createReply.set reply
+    match ← refusing.spawn { spec with idempotencyKey := "cap" } with
+    | .error e => return s!"{e.status}:{e.code}"
+    | .ok _ => return "created"
+  check ((← refusalOf (503, .null)) == "503:provider_at_capacity" &&
+    (← refusalOf (503, .obj #[("ok", .bool false), ("code", .str "unavailable")])) == "503:provider_at_capacity" &&
+    (← refusalOf (429, .obj #[("code", .str "concurrency_cap_exceeded")])) == "503:provider_at_capacity" &&
+    (← refusalOf (409, .obj #[("code", .str "provider_at_capacity")])) == "503:provider_at_capacity")
+    "503, 429 and provider_at_capacity on POST /vms are a capacity refusal"
+  check ((← refusalOf (500, .null)) == "500:provider_http_error" &&
+    (← refusalOf (400, .obj #[("code", .str "bad_request")])) == "400:provider_http_error" &&
+    (← refusalOf (422, .null)) == "422:provider_http_error")
+    "other failures keep their status: a 5xx stays uncertain, a 4xx stays a definitive error"
+  let gateway : ProviderError := { status := 502, code := "provider_http_error" }
+  let lost : ProviderError := { status := 0, code := "provider_transport_failed_outcome_uncertain" }
+  check (leanciCreateRefusal gateway == gateway && leanciCreateRefusal lost == lost)
+    "a gateway error or a lost connection is never taken as a refusal: the VM may exist"
+
+  -- The fallback after a refused create (`chooseManagedProviderAfterRefusal`).
+  let defaultChoice : OrbCore.Managed.ManagedProviderChoice := { provider := "leanci" }
+  let boatTakes : String → Id (Option String) := fun _ => pure none
+  let boatFull : String → Id (Option String) := fun p => pure (if p == "boat" then some "provider_at_capacity" else none)
+  let after (named? : Option String) (pinned : Bool) (choice : OrbCore.Managed.ManagedProviderChoice)
+      (error : String) (refusal : String → Id (Option String)) :=
+    Id.run (OrbCore.Managed.chooseManagedProviderAfterRefusal named? pinned choice error refusal)
+  check (after none false defaultChoice "provider_at_capacity" boatTakes ==
+      some { provider := "boat", fallbackFrom := "leanci", fallbackReason := "provider_at_capacity" })
+    "an unnamed spawn refused for capacity by the default moves to Boat, with the reason"
+  check ((after (some "leanci") false defaultChoice "provider_at_capacity" boatTakes).isNone &&
+    (after none true defaultChoice "provider_at_capacity" boatTakes).isNone &&
+    (after none false defaultChoice "provider_http_error" boatTakes).isNone &&
+    (after none false defaultChoice "provider_transport_failed_outcome_uncertain:vm-1" boatTakes).isNone &&
+    (after none false defaultChoice "provider_at_capacity" boatFull).isNone &&
+    (after none false { provider := "boat" } "provider_at_capacity" boatTakes).isNone &&
+    (after none false { provider := "boat", fallbackFrom := "leanci", fallbackReason := "default_provider_at_capacity" }
+      "provider_at_capacity" boatTakes).isNone)
+    "named, pinned, other errors, a full fallback, or an already moved request keep the error"
+
+  -- The row keeps the decision and its spawn-to-ready time.
+  let stamped := ({ provider := "boat", fallbackFrom := "leanci", fallbackReason := "provider_at_capacity" } :
+    OrbCore.Managed.ManagedProviderChoice).stamp { id := "vm-1", sandboxName := "orb-managed-x", provider := "boat" }
+  check (stamped.fallbackFrom == "leanci" && stamped.fallbackReason == "provider_at_capacity" &&
+    (OrbCore.Managed.providerFallbackJVal "boat" "leanci" "provider_at_capacity" |> renderCompact) ==
+      "{\"from\":\"leanci\",\"to\":\"boat\",\"reason\":\"provider_at_capacity\"}" &&
+    OrbCore.Managed.providerFallbackJVal "leanci" "" "" == .null) "fallback stamp and wire shape"
+  let item (m : OrbCore.Managed.ManagedMachine) : JVal :=
+    (OrbBin.Json.parse (OrbCore.Managed.renderManagedMachineItemJson m)).toOption.getD .null
+  let readyItem := item { stamped with createdAtSec := 1000, readyAtSec := 1094 }
+  let waitingItem := item { id := "vm-2", sandboxName := "orb-managed-y", provider := "leanci", createdAtSec := 1000 }
+  check (readyItem.fieldUInt64? "spawn_to_ready_sec" == some 94 && readyItem.fieldUInt64? "ready_at_sec" == some 1094 &&
+    ((readyItem.field? "provider_fallback").bind (·.fieldStr? "reason")) == some "provider_at_capacity" &&
+    waitingItem.field? "spawn_to_ready_sec" == some .null && waitingItem.field? "ready_at_sec" == some .null &&
+    waitingItem.field? "provider_fallback" == some .null &&
+    OrbCore.Managed.managedSpawnToReadySec? { stamped with createdAtSec := 0, readyAtSec := 50 } == none)
+    "machine items report the fallback and the spawn-to-ready time, null until known"
 
 end OrbCore.ManagedProviderLeanciTests

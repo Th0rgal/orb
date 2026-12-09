@@ -591,42 +591,56 @@ def dispatchMcpToolCall
   -- The provider of a spawn that may omit it: the one named, else the instance default,
   -- else its fallback when the default cannot take the request now. A snapshot or a
   -- fork (`pinned`) lives at one provider and is never moved.
+  let spawnNamedProvider? (spawnArgs : JVal) : Option String :=
+    ((spawnArgs.fieldStr? "provider").map canonicalizeProvider).filter (!·.isEmpty)
+  -- A snapshot or a fork lives at one provider and is never moved.
+  let spawnPinned (spawnArgs : JVal) (pinned : Bool) : Bool :=
+    pinned || !((spawnArgs.fieldStr? "from_snapshot").orElse
+      (fun _ => spawnArgs.fieldStr? "managed_from_snapshot") |>.getD "").trimAscii.toString.isEmpty
+  -- Why `candidate` cannot take this spawn now (`none` = it can).
+  let spawnRefusal (mc : ManagedComputeStore) (spawnArgs : JVal) (candidate : String) : IO (Option String) := do
+    let fleet ← match ← loadManagedFleet mc defaultFleet.enabled defaultFleet.boatEnabled
+        defaultFleet.dailyCapCents defaultFleet.spentTodayCents defaultFleet.maxConcurrent with
+      | .ok f => pure f
+      | .error _ => pure defaultFleet
+    let prefs ← if managedPreferenceUserId.isEmpty then pure #[] else getUserManagedPrefs mc managedPreferenceUserId
+    let user? ← getUserById? store callerUserId
+    let (inferenceSpent, computeSpent) ← if callerUserId.isEmpty then pure (0, 0)
+      else getUserSpentTodayCents store callerUserId (nowIso.take 10).toString
+    managedSpawnRefusal mc store.rootDir fleet prefs callerUserId candidate spawnArgs
+      (inferenceSpent + computeSpent) (user?.bind (·.dailySpendCapCents?)) managedProvisioningOverride?
+
+  -- The provider of a spawn that may omit it: the one named, else the instance default,
+  -- else its fallback when the default cannot take the request now. A snapshot or a
+  -- fork (`pinned`) lives at one provider and is never moved.
   let chooseSpawnProvider (spawnArgs : JVal) (pinned : Bool) : IO ManagedProviderChoice := do
-    let named? := ((spawnArgs.fieldStr? "provider").map canonicalizeProvider).filter (!·.isEmpty)
+    let named? := spawnNamedProvider? spawnArgs
     let instanceDefault ← defaultManagedProvider
     let some mc := mc? | return { provider := named?.getD instanceDefault }
-    let snapshot := ((spawnArgs.fieldStr? "from_snapshot").orElse
-      (fun _ => spawnArgs.fieldStr? "managed_from_snapshot") |>.getD "").trimAscii.toString
     -- A retry stays with the provider its first attempt reserved on, so one key rents once.
+    -- A live reservation wins over one a capacity refusal closed before the fallback.
     if let (none, some key) := (named?, (spawnArgs.fieldStr? "idempotency_key").filter (!·.isEmpty)) then
       let requestKey := scopedManagedRequestKey callerUserId callerMid key
+      let mut closed? : Option String := none
       for candidate in #[instanceDefault, managedFallbackProvider] do
-        if (← getManagedMachineByRequestKey? mc candidate requestKey).isSome then return { provider := candidate }
-    chooseManagedProvider named? instanceDefault (pinned || !snapshot.isEmpty) fun candidate => do
-      let fleet ← match ← loadManagedFleet mc defaultFleet.enabled defaultFleet.boatEnabled
-          defaultFleet.dailyCapCents defaultFleet.spentTodayCents defaultFleet.maxConcurrent with
-        | .ok f => pure f
-        | .error _ => pure defaultFleet
-      let prefs ← if managedPreferenceUserId.isEmpty then pure #[] else getUserManagedPrefs mc managedPreferenceUserId
-      let user? ← getUserById? store callerUserId
-      let (inferenceSpent, computeSpent) ← if callerUserId.isEmpty then pure (0, 0)
-        else getUserSpentTodayCents store callerUserId (nowIso.take 10).toString
-      managedSpawnRefusal mc store.rootDir fleet prefs callerUserId candidate spawnArgs
-        (inferenceSpent + computeSpent) (user?.bind (·.dailySpendCapCents?)) managedProvisioningOverride?
+        if let some prior ← getManagedMachineByRequestKey? mc candidate requestKey then
+          if prior.status != "destroyed" then return { provider := candidate }
+          if closed?.isNone then closed? := some candidate
+      if let some candidate := closed? then return { provider := candidate }
+    chooseManagedProvider named? instanceDefault (spawnPinned spawnArgs pinned) (spawnRefusal mc spawnArgs)
 
   let resolveSpawnSize (provider : String) (spawnArgs : JVal) : IO (Except String String) :=
     resolveObservedSpawnSize store.rootDir provider spawnArgs managedProvisioningOverride?.isNone
 
   -- One spawn path for `spawn_managed_machine` and `start_mission(auto-managed)`:
   -- same provider decision, admission, pricing, project-scoped snapshot resolution and bootstrap.
-  let spawnForCaller (spawnArgs : JVal) (forkOfProviderId : String) :
+  let spawnWithChoice (spawnArgs : JVal) (forkOfProviderId : String) (choice : ManagedProviderChoice) :
       IO (Except (String × String) (ManagedMachine × ManagedProviderChoice)) := do
     let some mc := mc? | return .error ("unavailable", "managed compute store not configured")
     let fleet ← match ← loadManagedFleet mc defaultFleet.enabled defaultFleet.boatEnabled
         defaultFleet.dailyCapCents defaultFleet.spentTodayCents defaultFleet.maxConcurrent with
       | .ok f => pure f
       | .error _ => pure defaultFleet
-    let choice ← chooseSpawnProvider spawnArgs (!forkOfProviderId.isEmpty)
     let prov := choice.provider
     let prefs ← if managedPreferenceUserId.isEmpty then pure #[] else getUserManagedPrefs mc managedPreferenceUserId
     if !isUserManagedProviderEnabled prefs prov then
@@ -648,7 +662,7 @@ def dispatchMcpToolCall
     let userCap? := callerUser?.bind (·.dailySpendCapCents?)
     let userAdmission? := managedUserAdmissionOf ((callerUser?.map (·.role)).getD "") userCap?
       infSpent cmpSpent (← memberMaxMachines)
-    let m : ManagedMachine := {
+    let m : ManagedMachine := choice.stamp {
       id := mid
       sandboxName := sName
       provider := prov
@@ -676,6 +690,20 @@ def dispatchMcpToolCall
     match ← spawnConfiguredManagedWorker mc store.rootDir fleet m spawnArgs "" managedProvisioningOverride? userAdmission? resolvedSnapshot forkOfProviderId with
     | .error e => return .error (if e == "provider_at_capacity" then e else "spawn_rejected", e)
     | .ok spawned => return .ok (spawned.machine, choice)
+
+  let spawnForCaller (spawnArgs : JVal) (forkOfProviderId : String) :
+      IO (Except (String × String) (ManagedMachine × ManagedProviderChoice)) := do
+    let pinned := !forkOfProviderId.isEmpty
+    let choice ← chooseSpawnProvider spawnArgs pinned
+    match ← spawnWithChoice spawnArgs forkOfProviderId choice with
+    | .ok spawned => return .ok spawned
+    | .error (code, e) =>
+      -- The default refused the create itself for capacity: rent from the fallback instead.
+      let some mc := mc? | return .error (code, e)
+      match ← chooseManagedProviderAfterRefusal (spawnNamedProvider? spawnArgs) (spawnPinned spawnArgs pinned)
+          choice e (spawnRefusal mc spawnArgs) with
+      | some next => spawnWithChoice spawnArgs forkOfProviderId next
+      | none => return .error (code, e)
 
   -- Enforce tenant ownership BEFORE dispatch and idempotent replay. An MCP role
   -- describes mission delegation, never authority over another user's objects.

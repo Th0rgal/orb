@@ -44,7 +44,13 @@ export interface ManagedMachine {
   reap_reason?: string | null;
   error?: string | null;
   ledger_closed: boolean;
+  /** Set when the instance default could not take the rental and this provider did. */
+  provider_fallback?: ProviderFallback | null;
+  /** Seconds from the reservation to the node's first relay poll; null until ready. */
+  spawn_to_ready_sec?: number | null;
 }
+
+export interface ProviderFallback { from: string; to: string; reason: string }
 
 export interface ManagedSize {
   size: string;
@@ -401,6 +407,48 @@ export function providerGroupSummary(machines: readonly Pick<ManagedMachine, "st
     return `${stoppedCount} stopped`;
   }
   return `${machines.length} ${machines.length === 1 ? "machine" : "machines"}`;
+}
+
+/** Active machines, stopped (resumable) machines, and the missions using either. */
+export interface MachineCounts { active: number; stopped: number; missions: number }
+export function machineCounts(machines: readonly Pick<ManagedMachine, "state" | "owner_mission_id" | "active_mission_ids">[]): MachineCounts {
+  const missions = new Set<string>();
+  let active = 0, stopped = 0;
+  for (const m of machines) {
+    if (isLive(m)) active++;
+    else if (isStopped(m)) stopped++;
+    else continue;
+    if (m.owner_mission_id) missions.add(m.owner_mission_id);
+    for (const id of m.active_mission_ids ?? []) if (id) missions.add(id);
+  }
+  return { active, stopped, missions: missions.size };
+}
+
+/** "3 active · 1 stopped · 2 missions". */
+export const machineCountsLine = (c: MachineCounts) =>
+  `${c.active} active · ${c.stopped} stopped · ${c.missions} ${c.missions === 1 ? "mission" : "missions"}`;
+
+/** Why a provider was skipped: "provider_at_capacity" -> "at capacity". */
+export const fallbackReasonLabel = (reason: string) => ({
+  provider_at_capacity: "at capacity", default_provider_at_capacity: "at capacity",
+  provider_disabled: "disabled", provider_disabled_for_user: "off for you",
+  managed_provider_unavailable: "not configured", managed_spawn_rejected: "over its limit",
+}[reason] ?? reason.replace(/_/g, " "));
+
+/** "45 s", "1 min 34 s", "1 h 05 min". */
+export function secondsLabel(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ""}`;
+  return `${Math.floor(s / 3600)} h ${String(Math.floor(s % 3600 / 60)).padStart(2, "0")} min`;
+}
+
+/** "Fell back from lean.ci (at capacity) · Ready in 1 min 34 s"; null when there is neither. */
+export function provenanceLine(m: Pick<ManagedMachine, "provider_fallback" | "spawn_to_ready_sec">): string | null {
+  const parts: string[] = [];
+  if (m.provider_fallback?.from) parts.push(`Fell back from ${providerLabel(m.provider_fallback.from)} (${fallbackReasonLabel(m.provider_fallback.reason)})`);
+  if (m.spawn_to_ready_sec != null) parts.push(`Ready in ${secondsLabel(m.spawn_to_ready_sec)}`);
+  return parts.length ? parts.join(" · ") : null;
 }
 
 export function managedSectionTitle(providers?: readonly ManagedProviderInfo[], machines?: readonly Pick<ManagedMachine, "provider">[]): string {

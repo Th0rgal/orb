@@ -2184,6 +2184,11 @@ def dispatchRemoteFleetAndRelayRoutes?
             status := "provisioning"
             nodeBootEpoch := 1
             deletableAtSec := nowEpochSec + m.ttlMinutes * 60
+            -- A new rental: its own creation time, readiness and provider decision.
+            createdAtSec := 0
+            readyAtSec := 0
+            fallbackFrom := ""
+            fallbackReason := ""
           }
           match ← provisionManagedMachine mc fleet forked nowEpochSec with
           | .error e => return some (jsonErr 409 e)

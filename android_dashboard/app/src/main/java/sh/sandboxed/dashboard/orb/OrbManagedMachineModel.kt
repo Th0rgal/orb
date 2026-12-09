@@ -42,8 +42,17 @@ data class ManagedMachine(
     val rootMissionId: String? = null,
     val activeMissionIds: List<String> = emptyList(),
     val deletableAt: String? = null,
-    val hasExecutedJob: Boolean = false
+    val hasExecutedJob: Boolean = false,
+    /** Set when the instance default could not take the rental and this provider did. */
+    val providerFallback: ProviderFallback? = null,
+    /** Seconds from the reservation to the node's first relay poll; null until ready. */
+    val spawnToReadySec: Long? = null
 )
+
+data class ProviderFallback(val from: String, val to: String, val reason: String)
+
+/** Active machines, stopped (resumable) machines, and the missions using either. */
+data class MachineCounts(val active: Int, val stopped: Int, val missions: Int)
 
 data class ManagedSize(
     val size: String,
@@ -218,7 +227,13 @@ object OrbManagedMachines {
             rootMissionId = OrbJSON.str(d, "root_mission_id"),
             activeMissionIds = activeIds,
             deletableAt = OrbJSON.str(d, "deletable_at"),
-            hasExecutedJob = OrbJSON.bool(d, "has_executed_job") ?: false
+            hasExecutedJob = OrbJSON.bool(d, "has_executed_job") ?: false,
+            providerFallback = (d["provider_fallback"] as? Map<*, *>)?.let { f ->
+                val from = f["from"] as? String
+                if (from.isNullOrEmpty()) null
+                else ProviderFallback(from, f["to"] as? String ?: "", f["reason"] as? String ?: "")
+            },
+            spawnToReadySec = (d["spawn_to_ready_sec"] as? Number)?.toLong()
         )
     }
 
@@ -715,6 +730,52 @@ object OrbManagedMachines {
         "idle_user_owned", "working_owner_idle" -> "idle"
         "owner_missing" -> "owner deleted"
         else -> reason.replaceFirst(Regex("^owner_"), "owner ").replace(Regex("_idle$"), ", idle").replace('_', ' ')
+    }
+
+    fun machineCounts(machines: List<ManagedMachine>): MachineCounts {
+        val missions = mutableSetOf<String>()
+        var active = 0
+        var stopped = 0
+        for (m in machines) {
+            when {
+                isLive(m) -> active++
+                isStopped(m) -> stopped++
+                else -> continue
+            }
+            m.ownerMissionId?.takeIf { it.isNotEmpty() }?.let { missions += it }
+            m.activeMissionIds.filter { it.isNotEmpty() }.forEach { missions += it }
+        }
+        return MachineCounts(active, stopped, missions.size)
+    }
+
+    /** "3 active · 1 stopped · 2 missions". */
+    fun machineCountsLine(c: MachineCounts): String =
+        "${c.active} active · ${c.stopped} stopped · ${c.missions} ${if (c.missions == 1) "mission" else "missions"}"
+
+    /** Why a provider was skipped: "provider_at_capacity" -> "at capacity". */
+    fun fallbackReasonLabel(reason: String): String = when (reason) {
+        "provider_at_capacity", "default_provider_at_capacity" -> "at capacity"
+        "provider_disabled" -> "disabled"
+        "provider_disabled_for_user" -> "off for you"
+        "managed_provider_unavailable" -> "not configured"
+        "managed_spawn_rejected" -> "over its limit"
+        else -> reason.replace('_', ' ')
+    }
+
+    /** "45 s", "1 min 34 s", "1 h 05 min". */
+    fun secondsLabel(sec: Long): String {
+        val s = maxOf(0L, sec)
+        if (s < 60) return "$s s"
+        if (s < 3600) return "${s / 60} min" + (if (s % 60 != 0L) " ${s % 60} s" else "")
+        return String.format(Locale.US, "%d h %02d min", s / 3600, s % 3600 / 60)
+    }
+
+    /** "Fell back from lean.ci (at capacity) · Ready in 1 min 34 s"; null when there is neither. */
+    fun provenanceLine(m: ManagedMachine): String? {
+        val parts = mutableListOf<String>()
+        m.providerFallback?.let { parts += "Fell back from ${providerLabel(it.from)} (${fallbackReasonLabel(it.reason)})" }
+        m.spawnToReadySec?.let { parts += "Ready in ${secondsLabel(it)}" }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }
 
     /** "Reaps in 5 min (owner completed)", "Reap due (…)"; null when nothing is scheduled. */

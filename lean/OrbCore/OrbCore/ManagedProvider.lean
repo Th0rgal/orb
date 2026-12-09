@@ -184,7 +184,7 @@ def call (transport : Transport) (req : Request) : IO (Result JVal) := do
     if 200 ≤ status && status < 300 then return .ok body
     -- Only use an allowlisted code: arbitrary upstream text can contain secrets.
     let raw := (body.fieldStr? "code").orElse (fun _ => body.fieldStr? "error") |>.getD ""
-    let code := if raw == "stop_failed" then raw else "provider_http_error"
+    let code := if raw == "stop_failed" || raw == "provider_at_capacity" then raw else "provider_http_error"
     return .error { status, code }
 
 def callUnit (transport : Transport) (req : Request) : IO (Result Unit) := do
