@@ -1,7 +1,9 @@
 import { connectionVersion, forkMission, getMission, type Mission } from "./api";
 import { machineIdentity, nativeInvoke } from "./clientRuns";
 import { isHarness } from "./harnesses";
+import { supportsCoreAccounts } from "./localAccounts";
 import { insertForkBinding, localAgentForLaunch, localBinding, refreshLocalBindings } from "./localAgents";
+import { missionClientLabel } from "./thisDevice";
 import { log } from "./log";
 import { clientPlacementDevice, isClientPlacement } from "./missionTree";
 
@@ -44,8 +46,9 @@ async function reconnectVerified(child: Mission, device: string, version: number
   await refreshLocalBindings();
   const source = localBinding(parent.id);
   if (!source?.cwd || !source.bin || source.harness !== parent.backend || localBinding(child.id)) return;
+  const sameHarness = source.harness === child.backend;
   let bin = source.bin;
-  if (source.harness !== child.backend) {
+  if (!sameHarness) {
     const cli = await localAgentForLaunch(child.backend);
     if (!cli?.installed || !cli.path) throw new Error(`${child.backend} is not installed on this computer.`);
     bin = cli.path;
@@ -53,8 +56,10 @@ async function reconnectVerified(child: Mission, device: string, version: number
   if (version !== connectionVersion() || localBinding(parent.id) !== source) return;
   await insertForkBinding(child.id, {
     harness: child.backend, bin, cwd: source.cwd, model: child.model_override || undefined,
-    effort: child.model_effort || undefined, permissionMode: source.permissionMode,
-    planMode: source.planMode, worktreeMode: source.worktreeMode, accountSource: source.accountSource,
+    effort: child.model_effort || undefined, worktreeMode: source.worktreeMode,
+    ...(sameHarness && child.backend === "claudecode" && { permissionMode: source.permissionMode }),
+    ...(sameHarness && { planMode: source.planMode }),
+    ...(sameHarness && supportsCoreAccounts(child.backend) && { accountSource: source.accountSource }),
   });
 }
 
@@ -73,4 +78,32 @@ export async function forkWithLocalBinding(source: Mission, body: Parameters<typ
     }
   }
   return child;
+}
+
+
+/** Fork at the edited transcript message, preserving the selected harness settings. */
+export function forkEditedMessage(source: Mission, messageId: string, text: string) {
+  if (!source.backend) throw new Error("Conversation backend unavailable.");
+  return forkWithLocalBinding(source, {
+    backend: source.backend, model_override: source.model_override ?? "", model_effort: source.model_effort ?? "",
+    service_tier: source.backend === "codex" ? source.service_tier : undefined,
+    idempotency_key: `edit:${source.id}:${messageId}:${crypto.randomUUID()}`,
+    replace_message_id: messageId, replacement: text,
+  });
+}
+
+/** Resolve binding errors before the composer commits its draft to a local run. */
+export async function localBindingError(mission: Mission): Promise<string | null> {
+  try {
+    await refreshLocalBindings();
+    if (!localBinding(mission.id)) await reconnectLocalFork(mission);
+  } catch (error) {
+    if (!localBinding(mission.id)) {
+      return `Couldn’t restore this computer’s session: ${error instanceof Error ? error.message : String(error)}. Your draft is kept.`;
+    }
+  }
+  if (localBinding(mission.id)) return null;
+  const device = missionClientLabel(mission);
+  return device === "This computer" ? "This computer’s workspace binding is missing. Your draft is kept." :
+    `This session runs on ${device || "the device that started it"}. Open Orb there to continue. Your draft is kept.`;
 }

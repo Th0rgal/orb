@@ -1,4 +1,3 @@
-import { forkWithLocalBinding } from "./localFork";
 import { isHarness } from "./harnesses";
 import { CodexSpeedPicker, missionSpeed, requireSpeedSupport } from "./CodexSpeedPicker";
 import { localAgentForLaunch, localBinding } from "./localAgents";
@@ -146,6 +145,7 @@ export function ForkMission(p: {
         payload = nextPayload;
         putTransfer({ sourceId: p.mission.id, targetSignature: sig, payload, stage: "source_stopped", archiveState: "idle" });
       }
+      const { forkWithLocalBinding } = await import("./localFork");
       const next = await forkWithLocalBinding(p.mission, payload);
       const immediate = destinationStartupOutcome(next, []);
       if (immediate === "running") {
