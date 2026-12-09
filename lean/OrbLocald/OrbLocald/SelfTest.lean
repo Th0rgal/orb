@@ -65,6 +65,29 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
   total := total + 1
   if (← assertTrue "core_accounts_env_matches_core_harness_proxy_setup" parityOk) then passed := passed + 1
 
+  let modelKey := "infistar/gemini-4-carbon"
+  let policy : OrbBin.HarnessProxy.ModelPolicies := #[(modelKey, ⟨455000, 49000⟩)]
+  let grant := OrbBin.Json.renderCompact (.obj #[("token", .str tok),
+    ("model_policies", OrbBin.HarnessProxy.modelPoliciesJson policy)])
+  let mut policyOk := true
+  for h in #["opencode", "pi"] do
+    let grantPost : CorePost := fun _ body => do
+      if body.fieldStr? "harness" != some h || body.fieldStr? "model" != some modelKey then
+        return .error "missing launch model"
+      return .ok (201, grant.toUTF8)
+    match ← coreAccountsSetup grantPost h modelKey base root "m-policy" with
+    | .error _ => policyOk := false
+    | .ok setup =>
+      if h == "opencode" then
+        let config := (envOf setup "OPENCODE_CONFIG_CONTENT").getD ""
+        policyOk := policyOk && (config.splitOn "\"context\":455000,\"output\":49000").length == 2
+      else
+        let config ← IO.FS.readFile s!"{root}/pi-home/m-policy/models.json"
+        policyOk := policyOk && (config.splitOn "\"contextWindow\":455000,\"maxTokens\":49000").length == 2 &&
+          setup.model == some s!"orb/{modelKey}" && (envOf setup "SANDBOXED_PROXY_API_KEY").isSome
+  total := total + 1
+  if (← assertTrue "core_accounts_applies_current_model_policy_to_both_harnesses" policyOk) then passed := passed + 1
+
   let cc ← coreAccountsSetup lend "claudecode" "anthropic/claude-fable-5-2" base root "m-1"
   let cx ← coreAccountsSetup lend "codex" "openai/gpt-6-astra" base root "m-1"
   let oc ← coreAccountsSetup lend "opencode" "builtin/smart" base root "m-1"

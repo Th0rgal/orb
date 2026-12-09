@@ -30,6 +30,7 @@ import OrbCore.Cyber
 import LeanSys.Auth
 import LeanSys.Http
 import OrbBin.Json
+import OrbBin.HarnessProxy
 import OrbBin.PosixExt
 import OrbBin.Sqlite
 import OrbBin.HttpClient
@@ -153,6 +154,7 @@ structure ProviderRuntimeHub where
   /-- Per-account generation-fenced `AuthSidecar` rotation handles (`PROV10`). -/
   anthropicRotations : IO.Ref (Array (String × OrbCore.AuthSidecar.AuthRotationHandle))
   usageProbe? : Option (String → IO JVal) := none
+  onModelLimitsChanged : IO Unit := pure ()
   resolveTransport? : Option (String → String → ResolveTransport) := none
   accountRelayUrl? : Option (String → String → Option String) := none
   /-- Vendor JSON transport of the usage adapters. Only tests replace it. -/
@@ -4593,12 +4595,85 @@ def builtinModelsUrl? : String → Option String
   | "kimi"        => some "https://api.kimi.com/coding/v1/models"
   | _             => none
 
+/-- Only persist positive, bounded token counts from model discovery. OpenRouter-compatible
+    catalogs publish per-endpoint bounds under top_provider; prefer those over model-wide bounds. -/
+def discoveryModelMetadata (row : JVal) (id : String) : JVal := Id.run do
+  let positive := fun (n : Option Nat) => n.filter (fun v => 0 < v && v ≤ 1000000000)
+  let top := row.fieldOrNull "top_provider"
+  let ctx := (positive (top.fieldNat? "context_length")).orElse fun _ =>
+    (positive (row.fieldNat? "context_length")).orElse fun _ => positive (row.fieldNat? "context_limit")
+  let out := (positive (top.fieldNat? "max_completion_tokens")).orElse fun _ =>
+    (positive (row.fieldNat? "max_completion_tokens")).orElse fun _ =>
+    (positive (row.fieldNat? "max_output_tokens")).orElse fun _ => positive (row.fieldNat? "output_limit")
+  let mut model := JVal.obj #[("id", .str id), ("name", .str id)]
+  if let some n := ctx then model := model.setField "context_limit" (.nat n)
+  if let some n := out then model := model.setField "output_limit" (.nat n)
+  return model
+
+/-- The catalog membership of a builtin provider is shared. Its token limits belong to the
+    account and endpoint that returned them. The digest keeps endpoint parameters private. -/
+private def modelPolicyEndpointKey (providerType modelsUrl : String) : String :=
+  bytesToHexLower (sha256Bytes (renderCompact (.arr #[.str providerType, .str modelsUrl])).toUTF8)
+
+private def accountModelsUrl? (providerType baseUrl : String) : Option String :=
+  if !baseUrl.isEmpty then some (customModelsUrl baseUrl) else builtinModelsUrl? providerType
+
+def recordAccountModelLimits (accounts : JVal) (providerType accountId modelsUrl : String)
+    (models : Array JVal) : JVal :=
+  let budgets := models.filterMap fun row => do
+    let id ← row.fieldStr? "id"
+    guard ((row.fieldNat? "context_limit").isSome || (row.fieldNat? "output_limit").isSome)
+    return (id, (row.removeField "id").removeField "name")
+  accounts.setField accountId (.obj #[("endpoint", .str (modelPolicyEndpointKey providerType modelsUrl)),
+    ("models", .obj budgets)])
+
+private def endpointModelDefaults (providerType baseUrl modelId : String) : OrbBin.HarnessProxy.ModelLimits :=
+  let url := customModelsUrl baseUrl
+  match url, modelId with
+  | "https://infistar.ai/v1/models", "gemini-4-neon"
+  | "https://api.surplusintelligence.ai/v1/models", "gemini-4-neon" => ⟨1048576, 65536⟩
+  | "https://api.surplusintelligence.ai/v1/models", "gemini-4-carbon" => ⟨1048576, 524288⟩
+  | _, _ =>
+    let direct := baseUrl.isEmpty ||
+      (providerType == "anthropic" && url == "https://api.anthropic.com/v1/models") ||
+      (providerType == "openai" && url == "https://api.openai.com/v1/models")
+    OrbBin.HarnessProxy.defaultModelLimits (if direct then s!"{providerType}/{modelId}" else "")
+
+/-- Resolve independently configured bounds for the same provider account and exact model.
+    A saved per-target setting takes precedence over that account's model setting. -/
+def accountModelLimits (discovery : JVal) (providerType accountId baseUrl modelId : String)
+    (configured? : Option CustomModelConfig) (entry : JVal) : OrbBin.HarnessProxy.ModelLimits :=
+  let inlineUrl := (entry.fieldStr? "base_url").orElse (fun _ => entry.fieldStr? "baseUrl")
+    |>.filter (!·.isEmpty)
+  let effectiveUrl := inlineUrl.getD baseUrl
+  let modelsUrl? := accountModelsUrl? providerType effectiveUrl
+  let inlineKey := (entry.fieldStr? "api_key").orElse (fun _ => entry.fieldStr? "apiKey")
+  let sameAccount := modelsUrl? == accountModelsUrl? providerType baseUrl &&
+    !(inlineKey.any (fun key => !key.isEmpty))
+  let defaults := endpointModelDefaults providerType effectiveUrl modelId
+  let observed? := do
+    guard sameAccount
+    let modelsUrl ← modelsUrl?
+    let account ← (discovery.fieldOrNull "account_limits").field? accountId
+    guard (account.fieldStr? "endpoint" == some (modelPolicyEndpointKey providerType modelsUrl))
+    (account.fieldOrNull "models").field? modelId
+  let configured? := if sameAccount then configured? else none
+  let bound := fun (field : String) (operator? : Option UInt32) (fallback : Nat) =>
+    let valid := fun (n : Option Nat) => n.filter (fun v => 0 < v && v ≤ 1000000000)
+    ((valid (entry.fieldNat? field)).orElse (fun _ => valid (operator?.map UInt32.toNat))
+      |>.orElse (fun _ => valid (observed?.bind (·.fieldNat? field)))).getD fallback
+  let ctx := bound "context_limit" (configured?.bind (·.contextLimit?)) defaults.context
+  let out := bound "output_limit" (configured?.bind (·.outputLimit?)) defaults.output
+  ⟨ctx, min ctx out⟩
+
 /-- Refresh server-owned custom and built-in provider model discovery. Persist allowlisted
     model metadata, retaining the last successful observation when an upstream is unavailable. -/
 def refreshCustomModelDiscovery (store : CoreStore) (workingDir : String) (hub : ProviderRuntimeHub) : IO Unit := do
   let old ← readDataJsonFile workingDir store.rootDir "model-discovery.json"
   let mut connections := (old.fieldArr? "connections").getD #[]
   let mut touched := false
+  let oldLimits := (old.field? "account_limits").getD (.obj #[])
+  let mut accountLimits := oldLimits
   let stamp := formatEpochIso8601Utc (← nowEpoch)
   for hp in (← loadHydratedProviders store workingDir) do
     let pType := hp.providerType.trimAscii.toString.toLower
@@ -4634,16 +4709,19 @@ def refreshCustomModelDiscovery (store : CoreStore) (workingDir : String) (hub :
                 if !id.isEmpty && customProviderModelAllowed hp.name hp.baseUrl id &&
                     customProviderModelAllowed hp.id hp.baseUrl id &&
                     !models.any (fun m => m.fieldStr? "id" == some id) then
-                  models := models.push (.obj #[("id", .str id), ("name", .str id)])
+                  models := models.push (discoveryModelMetadata row id)
+              accountLimits := recordAccountModelLimits accountLimits pType hp.id modelsUrl models
+              let membership := models.map fun model => (model.removeField "context_limit").removeField "output_limit"
               observation := observation.setField "status" (.str "discovered")
                 |>.setField "source" (.str "discovery")
                 |>.setField "last_success" (.obj #[("observed_at", .str stamp),
-                  ("completeness", .str "complete"), ("models", .arr models)])
+                  ("completeness", .str "complete"), ("models", .arr membership)])
         | _ => pure ()
         connections := (connections.filter (fun c => c.fieldStr? "provider_id" != some pid)).push observation
   if touched then
     writeDataJsonFile workingDir store.rootDir "model-discovery.json"
-      (.obj #[("schema_version", JVal.nat 1), ("connections", .arr connections)])
+      (.obj #[("schema_version", JVal.nat 1), ("connections", .arr connections), ("account_limits", accountLimits)])
+    if accountLimits != oldLimits then hub.onModelLimitsChanged
 
 /-- Trigger a non-blocking background refresh of `model-discovery.json` at most once per
     `maxAgeSecs` (default 6h), coalesced via `hub.mu` so concurrent callers never stampede. -/
@@ -5014,7 +5092,7 @@ def dispatchProviderAndAiRoute
     let rawRes := if disc.isNull then JVal.obj #[("schema_version", JVal.nat 1), ("connections", .arr #[])] else disc
     let hps ← loadHydratedProviders store workingDir
     let allConns := ((rawRes.fieldArr? "connections").getD #[]).map (filterDiscoveryConnectionModels hps)
-    let res := rawRes.setField "connections" (.arr allConns)
+    let res := (rawRes.removeField "account_limits").setField "connections" (.arr allConns)
     if effAdmin then
       return some (jsonResp 200 res)
     let conns := allConns.filterMap fun c =>

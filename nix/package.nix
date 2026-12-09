@@ -145,6 +145,7 @@
     ../lean/LeanMesh
     ../lean/OrbNetLeaf
     ../lean/OrbBin
+    ../harness/compaction
     ../scripts/build_orb_bins.sh
     ../scripts/turbo_lean.sh
     ../scripts/ensure_lean_sys.sh

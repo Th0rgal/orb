@@ -3789,6 +3789,36 @@ def runTests : IO UInt32 := do
      retryLines.any (fun l => (l.splitOn "PI_RETRY_OK").length > 1) &&
      !retryLines.any (fun l => (l.splitOn "willRetry").length > 1 || (l.splitOn "Unknown command").length > 1))
   runPiOutputLimitTest check tmpRoot
+  -- Pi 1.7 can decide compaction after the provisional agent_end. A pause must supersede
+  -- that candidate, and a healthy agent_settled must publish it exactly once.
+  for pause in #[false, true] do
+    let mock := s!"{tmpRoot}/mock-pi-compact-{pause}.sh"
+    let terminal := if pause then
+        "{\"type\":\"extension_ui_request\",\"method\":\"notify\",\"notifyType\":\"error\",\"message\":\"Orb context limit: compacted request exceeds capacity\"}"
+      else "{\"type\":\"agent_settled\",\"aborted\":false}"
+    IO.FS.writeFile mock ("#!/bin/sh\nread -r a\nread -r b\nread -r c\n" ++
+      "printf '%s\\n' '{\"type\":\"agent_end\",\"willRetry\":false,\"messages\":[]}'\n" ++
+      "printf '%s\\n' '" ++ terminal ++ "'\n")
+    let _ ← IO.Process.output { cmd := "chmod", args := #["755", mock] }
+    let seen ← IO.mkRef (#[] : Array String)
+    let rc ← OrbNode.PiRpc.runPiRpcTurn { cwd := tmpRoot, prompt := "smoke", binPath := mock }
+      #[] (fun line => seen.modify (·.push line))
+    let events ← seen.get
+    check s!"pi-rpc settlement with compaction pause={pause}" ((rc != 0) == pause &&
+      (events.any (fun line => (line.splitOn "Orb context limit").length > 1)) == pause &&
+      (events.any (fun line => (line.splitOn "agent_end").length > 1)) == !pause)
+  let oldCompact := s!"{tmpRoot}/mock-pi-073-compact.sh"
+  IO.FS.writeFile oldCompact ("#!/bin/sh\nread -r a\nread -r b\nread -r c\n" ++
+    "printf '%s\\n' '{\"type\":\"response\",\"id\":\"orb-state\",\"success\":true,\"data\":{\"isCompacting\":false}}'\n" ++
+    "printf '%s\\n' '{\"type\":\"agent_end\",\"messages\":[]}'\n" ++
+    "read -r probe\nprintf '%s\\n' '{\"type\":\"response\",\"id\":\"orb-compact-state\",\"success\":true,\"data\":{\"isCompacting\":true}}'\n" ++
+    "printf '%s\\n' '{\"type\":\"extension_ui_request\",\"method\":\"notify\",\"notifyType\":\"error\",\"message\":\"Orb context limit: mock pause\"}'\n")
+  let _ ← IO.Process.output { cmd := "chmod", args := #["755", oldCompact] }
+  let oldSeen ← IO.mkRef (#[] : Array String)
+  let oldRc ← OrbNode.PiRpc.runPiRpcTurn { cwd := tmpRoot, prompt := "smoke", binPath := oldCompact }
+    #[] (fun line => oldSeen.modify (·.push line))
+  check "Pi 0.73 waits for threshold compaction before settling" (oldRc != 0 &&
+    (← oldSeen.get).any (fun line => (line.splitOn "Orb context limit: mock pause").length > 1))
   -- A Pi that dies before its final `agent_end` reports the shared text Core classifies as transient.
   let deadPiScript := s!"{tmpRoot}/mock-pi-dead.sh"
   IO.FS.writeFile deadPiScript "#!/bin/sh\nread -r a\nread -r b\nread -r c\nexit 3\n"

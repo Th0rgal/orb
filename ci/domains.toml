@@ -97,6 +97,7 @@ paths = [
   "lean/OrbLocald/*",
   "lean/OrbNetLeaf/*",
   "pi/*",
+  "harness/compaction/*",
   "shaders/*",
   "scripts/test_account_vpn_transport.py",
   "scripts/test_airvpn_sidecar.py",
