@@ -19,19 +19,31 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential pkg-config git libssl-dev libsqlite3-dev bubblewrap zstd ca-certificates curl python3 \
     && rm -rf /var/lib/apt/lists/* \
-    && LEAN_ARCHIVE="/tmp/lean-4.36.0-linux.tar.zst" \
-    && LEAN_SHA256="2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb" \
+    && BUILD_ARCH="$(dpkg --print-architecture)" \
+    && case "$BUILD_ARCH" in \
+         amd64) \
+           LEAN_PLATFORM=linux; \
+           LEAN_SHA256=2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb; \
+           RUSTUP_TARGET=x86_64-unknown-linux-gnu; \
+           RUSTUP_SHA256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c ;; \
+         arm64) \
+           LEAN_PLATFORM=linux_aarch64; \
+           LEAN_SHA256=35471998152191ef809418ce5bf61f8fc5f209e5e3be05b48bdc4949fdb3e726; \
+           RUSTUP_TARGET=aarch64-unknown-linux-gnu; \
+           RUSTUP_SHA256=e3853c5a252fca15252d07cb23a1bdd9377a8c6f3efa01531109281ae47f841c ;; \
+         *) echo "Unsupported Docker build architecture: $BUILD_ARCH" >&2; exit 1 ;; \
+       esac \
+    && LEAN_ARCHIVE="/tmp/lean-4.36.0-${LEAN_PLATFORM}.tar.zst" \
     && curl --retry 5 --retry-all-errors -fsSL \
-       "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst" \
+       "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-${LEAN_PLATFORM}.tar.zst" \
        -o "$LEAN_ARCHIVE" \
     && echo "${LEAN_SHA256}  ${LEAN_ARCHIVE}" | sha256sum -c - \
     && mkdir -p /opt/lean-4.36.0 \
     && tar --zstd -xf "$LEAN_ARCHIVE" --strip-components=1 -C /opt/lean-4.36.0 \
     && rm -f "$LEAN_ARCHIVE" \
     && RUSTUP_ARCHIVE="/tmp/rustup-init" \
-    && RUSTUP_SHA256="20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c" \
     && curl --retry 5 --retry-all-errors -fsSL \
-       "https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown-linux-gnu/rustup-init" \
+       "https://static.rust-lang.org/rustup/archive/1.28.2/${RUSTUP_TARGET}/rustup-init" \
        -o "$RUSTUP_ARCHIVE" \
     && echo "${RUSTUP_SHA256}  ${RUSTUP_ARCHIVE}" | sha256sum -c - \
     && chmod 0755 "$RUSTUP_ARCHIVE" \
@@ -90,12 +102,15 @@ FROM ubuntu:24.04 AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
 
 # -- Core system deps --------------------------------------------------------
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Ubuntu 24.04 publishes wlrctl only for amd64.
+RUN set -- \
+    && if [ "$(dpkg --print-architecture)" = amd64 ]; then set -- wlrctl; fi \
+    && apt-get update && apt-get install -y --no-install-recommends \
     git curl jq sqlite3 libsqlite3-0 libssl3t64 zstd unzip openssh-client ca-certificates gnupg python3 python3-yaml caddy \
     # nspawn / container workspaces
     systemd-container debootstrap util-linux \
     # Wayland app streaming and automation
-    sway grim wtype wlrctl wf-recorder wayvnc cage imagemagick \
+    sway grim wtype "$@" wf-recorder wayvnc cage imagemagick \
     tesseract-ocr at-spi2-core \
     fonts-liberation fonts-dejavu fonts-noto \
     # Chromium
