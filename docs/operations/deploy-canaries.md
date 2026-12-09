@@ -18,7 +18,7 @@ dev once, checks the build SHA, and immediately runs the selected checks on dev.
   both placements and its 503 recovery test. Antigravity-specific changes add live Google turns.
 - Shared execution, proxy, access, deployment, and unrecognized paths select all four deterministic
   harnesses, the Pi recovery test, proxy stream/429/503 probes, and the Mythos access check.
-  Changes mentioning Antigravity in shared runtime, ops, or catalog code also select the live probe.
+  Changed runtime files that name Antigravity in either revision also select the live probe.
   An unavailable revision or diff selects every check.
 - The nightly systemd timer checks Antigravity on both placements against dev without restarting
   Core. A confirmed Google quota error is reported as unverified, including the reset interval

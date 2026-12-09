@@ -21,6 +21,7 @@ Environment:
   ORB_CANARY_HARNESSES       comma list (default claudecode,codex,opencode,pi,antigravity)
   ORB_CANARY_TURN_TIMEOUT    seconds for a first turn (default 240)
 """
+import argparse
 import hashlib, hmac, http.client, json, os, re, subprocess, sys, time, urllib.error, urllib.request, uuid
 
 ENV = os.environ.get
@@ -76,11 +77,20 @@ def promotion_plan(base, sha):
     if all(re.fullmatch(r"[a-f0-9]{40}", rev or "") for rev in (base, sha)):
         args = ["git", "diff", "--no-renames", base, sha]
         try:
-            paths = subprocess.check_output(args + ["--name-only", "-z", "--"]).split(b"\0")
-            ag = subprocess.check_output(args + ["--name-only", "-i", "-G", "antigravity|agy", "--",
-                                                 "lean/OrbCore", "lean/OrbBin", "lean/OrbNode", "catalog", "scripts/ops"])
-            return impact([os.fsdecode(p) for p in paths if p], bool(ag))
-        except subprocess.CalledProcessError:
+            raw = subprocess.check_output(args + ["--name-only", "-z", "--"])
+            paths = [os.fsdecode(p) for p in raw.split(b"\0") if p]
+            runtime = [p for p in paths if not p.startswith(CLIENT_DIRS)]
+            live = any("antigravity" in p.lower() for p in runtime)
+            if runtime and not live:
+                # A line inside a shared adapter can change without naming the provider.
+                # Search both revisions so deletions and renames retain their coverage.
+                scan = subprocess.run(["git", "--literal-pathspecs", "grep", "-qIiE", "antigravity|\\bagy\\b",
+                                       base, sha, "--", *runtime])
+                if scan.returncode not in (0, 1):
+                    raise subprocess.CalledProcessError(scan.returncode, scan.args)
+                live = scan.returncode == 0
+            return impact(paths, live)
+        except (OSError, subprocess.CalledProcessError):
             pass
     return list(DETERMINISTIC) + ["antigravity"], True
 
@@ -319,7 +329,7 @@ def launch_matrix(res, created, placements, harnesses):
             status, body, _ = create(harness, None if harness == "antigravity" else model, node,
                                      "Reply with one short sentence.", key)
             mid = body.get("id") if isinstance(body, dict) else None
-            if not mid:
+            if not (200 <= status < 300 and isinstance(mid, str) and mid):
                 res.fail(name, f"create returned {status}: {str(body)[:200]}")
                 continue
             created.append(mid)
@@ -444,19 +454,29 @@ def main(argv):
         print(resp if isinstance(resp, str) else json.dumps(resp, indent=1))
         print(f"HTTP {status}")
         return 0 if 200 <= status < 300 else 1
-    sha = argv[argv.index("--sha") + 1] if "--sha" in argv else ""
+    parser = argparse.ArgumentParser(description="Run the Orb deployment canaries")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--deployed", metavar="PRODUCTION_SHA")
+    mode.add_argument("--nightly", action="store_true")
+    parser.add_argument("--sha", default="")
+    for flag in ("plan", "no-restart", "keep", "report"):
+        parser.add_argument(f"--{flag}", action="store_true")
+    opts = parser.parse_args(argv)
+    sha = opts.sha
     harnesses, full = HARNESSES, True
-    if "--deployed" in argv:
-        harnesses, full = promotion_plan(argv[argv.index("--deployed") + 1], sha)
-    elif "--nightly" in argv:
+    if opts.deployed is not None:
+        if not re.fullmatch(r"[a-f0-9]{40}", sha):
+            parser.error("--deployed requires --sha with the full candidate revision")
+        harnesses, full = promotion_plan(opts.deployed, sha)
+    elif opts.nightly:
         harnesses, full = ["antigravity"], False
     print(f"canary harnesses={','.join(harnesses)} full={full} remote node={NODE or 'auto'}")
-    if "--plan" in argv:
+    if opts.plan:
         return 0
     res = Result()
     TOKEN = admin_token()
     created = []
-    if "--no-restart" not in argv and "--nightly" not in argv:
+    if not opts.no_restart and not opts.nightly:
         subprocess.run(["systemctl", "restart", UNIT], check=True)
     health = wait_health()
     if not health:
@@ -477,7 +497,7 @@ def main(argv):
         else:
             res.fail("remote placement", note)
         launch_matrix(res, created, placements, harnesses=harnesses)
-        if "pi" in harnesses:
+        if node and "pi" in harnesses:
             pi_failover(res, created, node)
         if full:
             proxy_probes(res)
@@ -485,7 +505,7 @@ def main(argv):
         ghost_check(res, created)
     res.skip("client/locald placement", "needs a desktop orb-locald; not scriptable from the Core host")
     passed = res.failed == 0
-    if passed and "--keep" not in argv:
+    if passed and not opts.keep:
         cleanup(created)
     gaps = [line for line in res.lines if ": unverified:" in line]
     state = "FAIL" if not passed else "UNVERIFIED" if gaps else "PASS"
@@ -493,8 +513,9 @@ def main(argv):
            f"{res.failed} failure(s)" + ("" if passed else f"; canary missions kept on dev: {TITLE}")
     text = "\n".join([head] + res.lines)
     print(text)
-    if "--report" in argv:
-        report(("\n".join([head] + gaps + [line for line in res.lines if line not in gaps]))[:1800])
+    if opts.report:
+        priority = [line for line in res.lines if line.startswith("FAIL ")] + gaps
+        report(("\n".join([head] + priority + [line for line in res.lines if line not in priority]))[:1800])
     return 0 if passed else 1
 
 
