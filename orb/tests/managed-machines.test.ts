@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/api";
 import { machineOwner, reapLine, allowedSizes, budgetLine, managedNodeIds, estimateCost, isManagedNode, liveCost, managedError, minutesLabel, recentMachines, ttlLeft, ttlUrgent, usd, usdPerHour, type ManagedMachine } from "../src/managedMachineModel";
 import { ttlChoices } from "../src/ManagedMachines";
-import { canExtendMachine } from "../src/managedMachineModel";
+import { canExtendMachine, fallbackReasonLabel, machineCounts, machineCountsLine, provenanceLine, secondsLabel } from "../src/managedMachineModel";
 
 const now = Date.parse("2026-10-21T12:00:00Z");
 const machine = (over: Partial<ManagedMachine>): ManagedMachine => ({ id: "a", provider: "boat", provider_id: "p", node_id: "managed-a", image: "img", size: "small", cpu: 2, ram_gb: 4,
@@ -19,6 +19,27 @@ describe("managed lifecycle capabilities", () => {
 });
 
 describe("managed machine formatting", () => {
+  it("counts active and stopped machines and the missions using them", () => {
+    const rows = [
+      machine({ id: "a", state: "online", owner_mission_id: "m1", active_mission_ids: ["m1", "m2"] }),
+      machine({ id: "b", state: "provisioning", owner_mission_id: null, owner_kind: "user" }),
+      machine({ id: "c", state: "stopped", owner_mission_id: "m3" }),
+      machine({ id: "d", state: "destroyed", owner_mission_id: "m4" }),
+      machine({ id: "e", state: "failed", owner_mission_id: "m5" }),
+    ];
+    expect(machineCounts(rows)).toEqual({ active: 2, stopped: 1, missions: 3 });
+    expect(machineCountsLine({ active: 0, stopped: 0, missions: 1 })).toBe("0 active · 0 stopped · 1 mission");
+  });
+  it("explains a provider fallback and the time to ready", () => {
+    expect(secondsLabel(45)).toBe("45 s"); expect(secondsLabel(60)).toBe("1 min"); expect(secondsLabel(94)).toBe("1 min 34 s");
+    expect(secondsLabel(3900)).toBe("1 h 05 min");
+    expect(fallbackReasonLabel("default_provider_at_capacity")).toBe("at capacity");
+    expect(fallbackReasonLabel("some_new_reason")).toBe("some new reason");
+    expect(provenanceLine(machine({}))).toBeNull();
+    expect(provenanceLine(machine({ provider_fallback: { from: "leanci", to: "boat", reason: "provider_disabled" } })))
+      .toBe("Fell back from lean.ci (disabled)");
+    expect(provenanceLine(machine({ spawn_to_ready_sec: 0 }))).toBe("Ready in 0 s");
+  });
   it("formats money", () => {
     expect(usd(0)).toBe("$0.00"); expect(usd(0.004)).toBe("<$0.01"); expect(usd(12.3)).toBe("$12.30"); expect(usd(undefined)).toBe("—");
     expect(usdPerHour(0.045)).toBe("$0.045/h"); expect(usdPerHour(1.2)).toBe("$1.20/h");
@@ -217,6 +238,12 @@ describe("ownership and reaping", () => {
     expect(managedSectionTitle(resp.providers, resp.machines)).toBe("Managed cloud");
     expect(canStopMachine(resp.machines[0]!, resp.providers)).toBe(false);
     expect(resp.machines[0]!.size).toBe("cpx42");
+    // Fallback, time to ready and the separate counts (spec: provider_fallback, spawn_to_ready_sec).
+    expect(resp.machines.map(m => provenanceLine(m))).toEqual([
+      "Ready in 1 min 34 s",
+      "Fell back from lean.ci (at capacity) · Ready in 3 min 32 s",
+    ]);
+    expect(machineCountsLine(machineCounts(resp.machines))).toBe("1 active · 1 stopped · 2 missions");
     const vastRtx = resp.providers?.find(p => p.provider === "vastai")?.sizes.find(s => s.size === "rtx4090");
     expect(vastRtx?.gpu).toBe("RTX 4090");
     const colabA100 = resp.providers?.find(p => p.provider === "colab")?.sizes.find(s => s.size === "a100");

@@ -326,10 +326,50 @@ class OrbManagedMachinesTest {
         assertEquals("arm64", r.providers[2].sizes.first { it.size == "cax31" }.arch)
         assertEquals("RTX 4090", r.providers[3].sizes.first { it.size == "rtx4090" }.gpu)
         assertEquals(0.675, r.providers[5].sizes.first { it.size == "a100" }.usdPerHour, 1e-9)
-        assertEquals(1, r.machines.size)
+        assertEquals(2, r.machines.size)
         assertEquals("hetzner", r.machines[0].provider)
         assertEquals("cpx42", r.machines[0].size)
         assertFalse(OrbManagedMachines.canStop(r.machines[0], r.providers))
+        // Fallback, time to ready and the separate counts, same text as desktop.
+        assertEquals(
+            listOf("Ready in 1 min 34 s", "Fell back from lean.ci (at capacity) · Ready in 3 min 32 s"),
+            r.machines.map { OrbManagedMachines.provenanceLine(it) }
+        )
+        assertEquals(ProviderFallback("leanci", "boat", "provider_at_capacity"), r.machines[1].providerFallback)
+        assertNull(r.machines[0].providerFallback)
+        assertEquals(
+            "1 active · 1 stopped · 2 missions",
+            OrbManagedMachines.machineCountsLine(OrbManagedMachines.machineCounts(r.machines))
+        )
+    }
+
+    @Test
+    fun countsMachinesAndExplainsFallbackAndReadiness() {
+        val base = OrbManagedMachines.parse(OrbSpec.dict("fixtures/managed-machines-response.json")).machines[0]
+        val rows = listOf(
+            base.copy(id = "a", state = "online", ownerMissionId = "m1", activeMissionIds = listOf("m1", "m2")),
+            base.copy(id = "b", state = "provisioning", ownerMissionId = null, ownerKind = "user", activeMissionIds = emptyList()),
+            base.copy(id = "c", state = "stopped", ownerMissionId = "m3", activeMissionIds = emptyList()),
+            base.copy(id = "d", state = "destroyed", ownerMissionId = "m4", activeMissionIds = emptyList()),
+            base.copy(id = "e", state = "failed", ownerMissionId = "m5", activeMissionIds = emptyList())
+        )
+        assertEquals(MachineCounts(2, 1, 3), OrbManagedMachines.machineCounts(rows))
+        assertEquals("0 active · 0 stopped · 1 mission", OrbManagedMachines.machineCountsLine(MachineCounts(0, 0, 1)))
+        assertEquals("45 s", OrbManagedMachines.secondsLabel(45))
+        assertEquals("1 min", OrbManagedMachines.secondsLabel(60))
+        assertEquals("1 min 34 s", OrbManagedMachines.secondsLabel(94))
+        assertEquals("1 h 05 min", OrbManagedMachines.secondsLabel(3900))
+        assertEquals("at capacity", OrbManagedMachines.fallbackReasonLabel("default_provider_at_capacity"))
+        assertEquals("some new reason", OrbManagedMachines.fallbackReasonLabel("some_new_reason"))
+        assertNull(OrbManagedMachines.provenanceLine(base.copy(providerFallback = null, spawnToReadySec = null)))
+        assertEquals(
+            "Fell back from lean.ci (disabled)",
+            OrbManagedMachines.provenanceLine(base.copy(providerFallback = ProviderFallback("leanci", "boat", "provider_disabled"), spawnToReadySec = null))
+        )
+        assertEquals("Ready in 0 s", OrbManagedMachines.provenanceLine(base.copy(spawnToReadySec = 0)))
+        val parsed = OrbManagedMachines.parseMachine(mapOf("id" to "x", "provider_fallback" to null, "spawn_to_ready_sec" to null))!!
+        assertNull(parsed.providerFallback)
+        assertNull(parsed.spawnToReadySec)
     }
 
     @Test

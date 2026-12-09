@@ -431,6 +431,12 @@ fun OrbManagedMachinesBlock(
             color = OrbStyle.textSecondary,
             fontSize = 12.sp
         )
+        Text(
+            text = OrbManagedMachines.machineCountsLine(OrbManagedMachines.machineCounts(d.machines)),
+            color = OrbStyle.textSecondary,
+            fontSize = 12.sp,
+            modifier = Modifier.testTag("managed.counts")
+        )
         loadError?.let { Text("Couldn’t refresh managed machines. $it", color = OrbStyle.warning, fontSize = 12.sp) }
         if (confirm == null) actionError?.let { Text(it, color = OrbStyle.warning, fontSize = 12.sp) }
 
@@ -888,6 +894,9 @@ private fun ManagedMachineRow(
                 }
                 OrbManagedMachines.reapLine(m, now)?.let {
                     Text(it, color = OrbStyle.warning, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OrbManagedMachines.provenanceLine(m)?.let {
+                    Text(it, color = secondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 if (OrbManagedMachines.isLive(m)) when (OrbManagedMachines.owner(m)) {
                     is OrbManagedMachines.Owner.User -> Text("You", color = secondary, fontSize = 11.sp, maxLines = 1)

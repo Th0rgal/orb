@@ -90,6 +90,13 @@ structure ManagedMachine where
   image : String := ""
   expiryProviderState : String := ""
   expiryCleanupState : String := ""
+  /-- The instance default this machine replaced, and why (`provider_fallback`); empty
+      when the first choice was used. -/
+  fallbackFrom : String := ""
+  fallbackReason : String := ""
+  /-- When the first boot's node first polled the relay (0 = not yet). With
+      `createdAtSec` it gives the spawn-to-ready time. -/
+  readyAtSec : UInt64 := 0
   deriving Repr, DecidableEq
 
 /-- Legacy rows used the provider ID as Core's ID. New boots keep these identities separate. -/
@@ -354,7 +361,8 @@ def managedComputeDdl : String :=
   "phase_code INTEGER NOT NULL,active_compute_eligible INTEGER NOT NULL," ++
   "owner_user_id TEXT NOT NULL DEFAULT '',provider_id TEXT NOT NULL DEFAULT ''," ++
   "created_at_sec INTEGER NOT NULL DEFAULT 0,expires_at_sec INTEGER NOT NULL DEFAULT 0," ++
-  "last_poll_sec INTEGER NOT NULL DEFAULT 0,request_key TEXT NOT NULL DEFAULT '',image TEXT NOT NULL DEFAULT '');" ++
+  "last_poll_sec INTEGER NOT NULL DEFAULT 0,request_key TEXT NOT NULL DEFAULT '',image TEXT NOT NULL DEFAULT ''," ++
+  "fallback_from TEXT NOT NULL DEFAULT '',fallback_reason TEXT NOT NULL DEFAULT '',ready_at_sec INTEGER NOT NULL DEFAULT 0);" ++
   "CREATE INDEX IF NOT EXISTS idx_managed_machines_owner ON managed_machines(owner_user_id);" ++
   "CREATE TABLE IF NOT EXISTS managed_provider_settings(provider TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL DEFAULT '');" ++
   coreMonitorSettingsDdl ++
@@ -405,6 +413,9 @@ def managedAdditiveAlters : Array String := #[
   "ALTER TABLE managed_machines ADD COLUMN last_poll_sec INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE managed_machines ADD COLUMN request_key TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE managed_machines ADD COLUMN image TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE managed_machines ADD COLUMN fallback_from TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE managed_machines ADD COLUMN fallback_reason TEXT NOT NULL DEFAULT '';",
+  "ALTER TABLE managed_machines ADD COLUMN ready_at_sec INTEGER NOT NULL DEFAULT 0;",
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_provider_identity ON managed_machines(provider,provider_id) WHERE provider_id<>'';",
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_request ON managed_machines(provider,request_key) WHERE request_key<>'';",
   "CREATE INDEX IF NOT EXISTS managed_cost_reservation_day ON managed_cost_reservations(owner_user_id,day_start);",
@@ -462,11 +473,34 @@ def chooseManagedProvider {m : Type → Type} [Monad m] (named? : Option String)
   if (← refusal managedFallbackProvider).isSome then return { provider := defaultProvider }
   return { provider := managedFallbackProvider, fallbackFrom := defaultProvider, fallbackReason := reason }
 
+/-- The second provider decision of a spawn that may omit the provider: the instance
+    default was chosen, but its create itself was refused for lack of capacity
+    (`provider_at_capacity`, for example lean.ci answering `POST /vms` with 503 or 429,
+    after nothing was rented). The request then goes to `managedFallbackProvider`, as
+    `chooseManagedProvider` would have sent it had the refusal come before the create.
+    `none` (keep the error) for a named or pinned request, one already moved, any other
+    error, or a fallback that cannot take the request either. -/
+def chooseManagedProviderAfterRefusal {m : Type → Type} [Monad m] (named? : Option String)
+    (pinned : Bool) (choice : ManagedProviderChoice) (error : String)
+    (refusal : String → m (Option String)) : m (Option ManagedProviderChoice) := do
+  if named?.isSome || pinned || !choice.fallbackFrom.isEmpty ||
+      choice.provider == managedFallbackProvider || error != "provider_at_capacity" then return none
+  if (← refusal managedFallbackProvider).isSome then return none
+  return some { provider := managedFallbackProvider, fallbackFrom := choice.provider, fallbackReason := error }
+
+/-- Record the choice on the machine it rents, so the row keeps why it is not at the default. -/
+def ManagedProviderChoice.stamp (choice : ManagedProviderChoice) (m : ManagedMachine) : ManagedMachine :=
+  { m with fallbackFrom := choice.fallbackFrom, fallbackReason := choice.fallbackReason }
+
+/-- `provider_fallback: {from, to, reason}`, or `null` when the first choice was used. -/
+def providerFallbackJVal (provider fallbackFrom fallbackReason : String) : JVal :=
+  if fallbackFrom.isEmpty then .null
+  else .obj #[("from", .str fallbackFrom), ("to", .str provider), ("reason", .str fallbackReason)]
+
 /-- `provider_fallback: {from, to, reason}` on a spawn result; absent when the first choice was used. -/
 def ManagedProviderChoice.annotate (choice : ManagedProviderChoice) (item : JVal) : JVal :=
   if choice.fallbackFrom.isEmpty then item
-  else item.setField "provider_fallback" (.obj #[("from", .str choice.fallbackFrom),
-    ("to", .str choice.provider), ("reason", .str choice.fallbackReason)])
+  else item.setField "provider_fallback" (providerFallbackJVal choice.provider choice.fallbackFrom choice.fallbackReason)
 
 def statusOfPhase (phaseCode : UInt8) : String :=
   if phaseCode == 0 then "provisioning"
@@ -525,6 +559,9 @@ private def machineFromRow (row : Array String) : ManagedMachine :=
     image := cell row 21
     expiryProviderState := cell row 23
     expiryCleanupState := cell row 24
+    fallbackFrom := cell row 25
+    fallbackReason := cell row 26
+    readyAtSec := cellU64 row 27
   }
 
 private def vmSliceOf (row : Array String) : VmSliceState :=
@@ -607,7 +644,7 @@ def setUserManagedPref (st : ManagedComputeStore) (userId provider : String) (en
 
 private def loadMachineRows (db : SqliteDb) : IO (Except String (Array (Array String))) :=
   execParamQuery db
-    "SELECT id,sandbox_name,provider,size,status,owner_mission,ttl_minutes,spent_cents,cordoned,node_boot_epoch,deletable_at_sec,owner_kind,requested_by_mission_id,phase_code,active_compute_eligible,owner_user_id,provider_id,created_at_sec,expires_at_sec,last_poll_sec,request_key,image,EXISTS(SELECT 1 FROM managed_resume_intents r WHERE r.machine_id=managed_machines.id AND r.state IN ('pending','aborting')),(SELECT observed_state FROM managed_expirations e WHERE e.machine_id=managed_machines.id AND e.boot_epoch=managed_machines.node_boot_epoch),(SELECT state FROM managed_expirations e WHERE e.machine_id=managed_machines.id AND e.boot_epoch=managed_machines.node_boot_epoch) FROM managed_machines ORDER BY id ASC;" #[]
+    "SELECT id,sandbox_name,provider,size,status,owner_mission,ttl_minutes,spent_cents,cordoned,node_boot_epoch,deletable_at_sec,owner_kind,requested_by_mission_id,phase_code,active_compute_eligible,owner_user_id,provider_id,created_at_sec,expires_at_sec,last_poll_sec,request_key,image,EXISTS(SELECT 1 FROM managed_resume_intents r WHERE r.machine_id=managed_machines.id AND r.state IN ('pending','aborting')),(SELECT observed_state FROM managed_expirations e WHERE e.machine_id=managed_machines.id AND e.boot_epoch=managed_machines.node_boot_epoch),(SELECT state FROM managed_expirations e WHERE e.machine_id=managed_machines.id AND e.boot_epoch=managed_machines.node_boot_epoch),fallback_from,fallback_reason,ready_at_sec FROM managed_machines ORDER BY id ASC;" #[]
 
 def saveManagedFleetConfig (st : ManagedComputeStore) (enabled boatEnabled : Bool)
     (dailyCapCents spentTodayCents maxConcurrent : UInt64) : IO (Except String Unit) := do
@@ -844,15 +881,16 @@ private def machineParams (m : ManagedMachine) (slice : VmSliceState) : Array St
     s!"{m.ttlMinutes}", s!"{m.spentCents}", if m.cordoned then "1" else "0",
     s!"{slice.nodeBootEpoch}", s!"{slice.deletableAt}", m.ownerKind, m.requestedByMissionId,
     s!"{slice.phaseCode}", s!"{slice.activeComputeEligible}", m.ownerUserId, m.providerId,
-    s!"{m.createdAtSec}", s!"{m.expiresAtSec}", s!"{m.lastPollSec}", m.requestKey, m.image
+    s!"{m.createdAtSec}", s!"{m.expiresAtSec}", s!"{m.lastPollSec}", m.requestKey, m.image,
+    m.fallbackFrom, m.fallbackReason, s!"{m.readyAtSec}"
   ]
 
 private def upsertMachineTx (db : SqliteDb) (m : ManagedMachine) (slice : VmSliceState) :
     IO (Except String Unit) := do
   let sql :=
-    "INSERT INTO managed_machines(id,sandbox_name,provider,size,status,owner_mission,ttl_minutes,spent_cents,cordoned,node_boot_epoch,deletable_at_sec,owner_kind,requested_by_mission_id,phase_code,active_compute_eligible,owner_user_id,provider_id,created_at_sec,expires_at_sec,last_poll_sec,request_key,image) " ++
-    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22) " ++
-    "ON CONFLICT(id) DO UPDATE SET sandbox_name=excluded.sandbox_name,provider=excluded.provider,size=excluded.size,status=excluded.status,owner_mission=excluded.owner_mission,ttl_minutes=excluded.ttl_minutes,spent_cents=excluded.spent_cents,cordoned=excluded.cordoned,node_boot_epoch=excluded.node_boot_epoch,deletable_at_sec=excluded.deletable_at_sec,owner_kind=excluded.owner_kind,requested_by_mission_id=excluded.requested_by_mission_id,phase_code=excluded.phase_code,active_compute_eligible=excluded.active_compute_eligible,owner_user_id=excluded.owner_user_id,provider_id=excluded.provider_id,created_at_sec=excluded.created_at_sec,expires_at_sec=excluded.expires_at_sec,last_poll_sec=excluded.last_poll_sec,request_key=excluded.request_key,image=excluded.image;"
+    "INSERT INTO managed_machines(id,sandbox_name,provider,size,status,owner_mission,ttl_minutes,spent_cents,cordoned,node_boot_epoch,deletable_at_sec,owner_kind,requested_by_mission_id,phase_code,active_compute_eligible,owner_user_id,provider_id,created_at_sec,expires_at_sec,last_poll_sec,request_key,image,fallback_from,fallback_reason,ready_at_sec) " ++
+    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25) " ++
+    "ON CONFLICT(id) DO UPDATE SET sandbox_name=excluded.sandbox_name,provider=excluded.provider,size=excluded.size,status=excluded.status,owner_mission=excluded.owner_mission,ttl_minutes=excluded.ttl_minutes,spent_cents=excluded.spent_cents,cordoned=excluded.cordoned,node_boot_epoch=excluded.node_boot_epoch,deletable_at_sec=excluded.deletable_at_sec,owner_kind=excluded.owner_kind,requested_by_mission_id=excluded.requested_by_mission_id,phase_code=excluded.phase_code,active_compute_eligible=excluded.active_compute_eligible,owner_user_id=excluded.owner_user_id,provider_id=excluded.provider_id,created_at_sec=excluded.created_at_sec,expires_at_sec=excluded.expires_at_sec,last_poll_sec=excluded.last_poll_sec,request_key=excluded.request_key,image=excluded.image,fallback_from=excluded.fallback_from,fallback_reason=excluded.fallback_reason,ready_at_sec=excluded.ready_at_sec;"
   match ← execParamQueryUnlocked db sql (machineParams m slice) with
   | .error e => return .error e
   | .ok _ => return .ok ()
@@ -860,7 +898,7 @@ private def upsertMachineTx (db : SqliteDb) (m : ManagedMachine) (slice : VmSlic
 private def selectMachineTx (db : SqliteDb) (machineId : String) :
     IO (Except String (Option (ManagedMachine × VmSliceState))) := do
   match ← execParamQueryUnlocked db
-      "SELECT id,sandbox_name,provider,size,status,owner_mission,ttl_minutes,spent_cents,cordoned,node_boot_epoch,deletable_at_sec,owner_kind,requested_by_mission_id,phase_code,active_compute_eligible,owner_user_id,provider_id,created_at_sec,expires_at_sec,last_poll_sec,request_key,image,EXISTS(SELECT 1 FROM managed_resume_intents r WHERE r.machine_id=managed_machines.id AND r.state IN ('pending','aborting')),(SELECT observed_state FROM managed_expirations e WHERE e.machine_id=managed_machines.id AND e.boot_epoch=managed_machines.node_boot_epoch),(SELECT state FROM managed_expirations e WHERE e.machine_id=managed_machines.id AND e.boot_epoch=managed_machines.node_boot_epoch) FROM managed_machines WHERE id=?1;"
+      "SELECT id,sandbox_name,provider,size,status,owner_mission,ttl_minutes,spent_cents,cordoned,node_boot_epoch,deletable_at_sec,owner_kind,requested_by_mission_id,phase_code,active_compute_eligible,owner_user_id,provider_id,created_at_sec,expires_at_sec,last_poll_sec,request_key,image,EXISTS(SELECT 1 FROM managed_resume_intents r WHERE r.machine_id=managed_machines.id AND r.state IN ('pending','aborting')),(SELECT observed_state FROM managed_expirations e WHERE e.machine_id=managed_machines.id AND e.boot_epoch=managed_machines.node_boot_epoch),(SELECT state FROM managed_expirations e WHERE e.machine_id=managed_machines.id AND e.boot_epoch=managed_machines.node_boot_epoch),fallback_from,fallback_reason,ready_at_sec FROM managed_machines WHERE id=?1;"
       #[machineId] with
   | .error e => return .error e
   | .ok rows =>
@@ -1629,7 +1667,7 @@ def provisionManagedMachine (st : ManagedComputeStore) (fleet : ManagedFleetStat
   -- Reserving provider capacity is not evidence of node readiness. Only an
   -- authenticated relay poll may emit the verified `provision` event.
   let reserved := { machine with
-    status := "provisioning", lastPollSec := 0,
+    status := "provisioning", lastPollSec := 0, readyAtSec := 0,
     createdAtSec := if machine.createdAtSec == 0 then nowEpoch else machine.createdAtSec,
     expiresAtSec := if machine.expiresAtSec == 0 then nowEpoch + machine.ttlMinutes * 60 else machine.expiresAtSec
   }
@@ -1856,7 +1894,9 @@ private def recordManagedPollTx (st : ManagedComputeStore) (machineId : String)
     let .ok _ ← execParamQueryUnlocked st.db
         "UPDATE managed_resume_intents SET state='completed' WHERE machine_id=?1 AND expected_boot=?2 AND state='pending';"
         #[machineId, s!"{bootEpoch}"] | return .error "managed_resume_commit_failed"
-  let .ok () ← upsertMachineTx st.db { m with lastPollSec := max m.lastPollSec nowEpoch } next
+  -- The first boot's first poll is when the machine became ready for work.
+  let readyAtSec := if m.readyAtSec == 0 && slice.phaseCode == 0 && next.phaseCode == 1 then nowEpoch else m.readyAtSec
+  let .ok () ← upsertMachineTx st.db { m with lastPollSec := max m.lastPollSec nowEpoch, readyAtSec } next
     | return .error "managed_poll_store_failed"
   return .ok next.nodeBootEpoch
 
@@ -2286,11 +2326,17 @@ private def optNatJson (value : Option Nat) : String :=
   | some n => toString n
   | none => "null"
 
+/-- Seconds from the reservation to the first boot's first relay poll; `none` until
+    then, and for rows older than the column. -/
+def managedSpawnToReadySec? (m : ManagedMachine) : Option Nat :=
+  if m.readyAtSec == 0 || m.createdAtSec == 0 || m.readyAtSec < m.createdAtSec then none
+  else some (m.readyAtSec - m.createdAtSec).toNat
+
 def managedMachineInstance (name : String) : String :=
   if name.startsWith "orb-managed-dev-" then "dev" else "prod"
 
 def renderManagedMachineItemJson (m : ManagedMachine) : String :=
-  s!"\{\"instance\":{jsonEscape (managedMachineInstance m.sandboxName)},\"id\":{jsonEscape m.id},\"name\":{jsonEscape m.sandboxName},\"sandbox_name\":{jsonEscape m.sandboxName},\"provider\":{jsonEscape m.provider},\"provider_id\":{jsonEscape (ManagedProvider.publicProviderId m.provider m.effectiveProviderId)},\"node_id\":{jsonEscape s!"managed-{m.id}"},\"image\":{jsonEscape m.image},\"size\":{jsonEscape m.size},\"cpu\":{optNatJson ((managedSizeSpec? m.provider m.size).map (·.cpu))},\"ram_gb\":{optNatJson ((managedSizeSpec? m.provider m.size).map (·.ramGb))},\"state\":{jsonEscape m.status},\"owner_mission\":{jsonEscape m.ownerMission},\"owner_mission_id\":{if m.ownerMission.isEmpty then "null" else jsonEscape m.ownerMission},\"owner_kind\":{if m.ownerKind.isEmpty then "\"user\"" else jsonEscape m.ownerKind},\"node_boot_epoch\":{m.nodeBootEpoch},\"last_poll_sec\":{m.lastPollSec},\"created_at_sec\":{m.createdAtSec},\"expires_at_sec\":{m.expiresAtSec},\"created_at\":{jsonEscape (formatEpochIso8601Utc m.createdAtSec)},\"expires_at\":{jsonEscape (formatEpochIso8601Utc m.expiresAtSec)},\"deletable_at\":{if m.deletableAtSec == 0 then "null" else jsonEscape (formatEpochIso8601Utc m.deletableAtSec)},\"deletable_at_sec\":{m.deletableAtSec},\"spent_cents\":{m.spentCents},\"cost_usd\":{formatCentsUsd2 m.spentCents},\"usd_per_hour\":{managedUsdPerHourJson m.provider m.size},\"expiry_provider_state\":{jsonEscape m.expiryProviderState},\"expiry_cleanup_state\":{jsonEscape m.expiryCleanupState},\"ledger_closed\":{if m.status == "destroyed" || m.expiryCleanupState == "completed" then "true" else "false"},\"cordoned\":{if m.cordoned then "true" else "false"}}"
+  s!"\{\"instance\":{jsonEscape (managedMachineInstance m.sandboxName)},\"id\":{jsonEscape m.id},\"name\":{jsonEscape m.sandboxName},\"sandbox_name\":{jsonEscape m.sandboxName},\"provider\":{jsonEscape m.provider},\"provider_id\":{jsonEscape (ManagedProvider.publicProviderId m.provider m.effectiveProviderId)},\"node_id\":{jsonEscape s!"managed-{m.id}"},\"image\":{jsonEscape m.image},\"size\":{jsonEscape m.size},\"cpu\":{optNatJson ((managedSizeSpec? m.provider m.size).map (·.cpu))},\"ram_gb\":{optNatJson ((managedSizeSpec? m.provider m.size).map (·.ramGb))},\"state\":{jsonEscape m.status},\"owner_mission\":{jsonEscape m.ownerMission},\"owner_mission_id\":{if m.ownerMission.isEmpty then "null" else jsonEscape m.ownerMission},\"owner_kind\":{if m.ownerKind.isEmpty then "\"user\"" else jsonEscape m.ownerKind},\"node_boot_epoch\":{m.nodeBootEpoch},\"last_poll_sec\":{m.lastPollSec},\"created_at_sec\":{m.createdAtSec},\"expires_at_sec\":{m.expiresAtSec},\"created_at\":{jsonEscape (formatEpochIso8601Utc m.createdAtSec)},\"expires_at\":{jsonEscape (formatEpochIso8601Utc m.expiresAtSec)},\"deletable_at\":{if m.deletableAtSec == 0 then "null" else jsonEscape (formatEpochIso8601Utc m.deletableAtSec)},\"deletable_at_sec\":{m.deletableAtSec},\"spent_cents\":{m.spentCents},\"cost_usd\":{formatCentsUsd2 m.spentCents},\"usd_per_hour\":{managedUsdPerHourJson m.provider m.size},\"expiry_provider_state\":{jsonEscape m.expiryProviderState},\"expiry_cleanup_state\":{jsonEscape m.expiryCleanupState},\"ledger_closed\":{if m.status == "destroyed" || m.expiryCleanupState == "completed" then "true" else "false"},\"cordoned\":{if m.cordoned then "true" else "false"},\"provider_fallback\":{renderCompact (providerFallbackJVal m.provider m.fallbackFrom m.fallbackReason)},\"ready_at_sec\":{if m.readyAtSec == 0 then "null" else toString m.readyAtSec},\"spawn_to_ready_sec\":{optNatJson (managedSpawnToReadySec? m)}}"
 
 def renderManagedMachinesJson
     (st : ManagedFleetState)

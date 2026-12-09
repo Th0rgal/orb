@@ -430,6 +430,8 @@ uncertain creation, retry conflicts, and admission before provider I/O.
 | `deletable_at` | Optional provider minimum-lease timestamp (e.g. Scaleway Apple Silicon 24h `deletable_at`) before which provider deletion is forbidden. |
 | `owner_kind` | `mission` or `user` (created from Orb/API without a mission). Absent = legacy row, shown as "No owner". |
 | `owner_user_id` | Tenant whose mission store holds the owner. Set from the authenticated caller, never from a body. |
+| `provider_fallback` | `{from, to, reason}` when the instance default could not take the rental and `to` did; `null` otherwise. Stored on the row (`fallback_from`, `fallback_reason`), so history keeps why a machine is not at the default. |
+| `ready_at_sec`, `spawn_to_ready_sec` | When the first boot's node first polled the relay, and the seconds from the reservation (`created_at_sec`) to then. `null` until ready and for rows older than the columns. A resume does not change them. |
 
 Provider choice (`chooseManagedProvider`, one function for every MCP spawn path):
 
@@ -440,6 +442,7 @@ Provider choice (`chooseManagedProvider`, one function for every MCP spawn path)
 | Names none, default cannot take it now, `boat` can | `boat`; the result carries `provider_fallback: {from, to, reason}`. |
 | Names none, neither can | The default; the caller gets the default's own error. Nothing is rented. |
 | Names none, with a snapshot, or a fork | The default (a snapshot or a source disk lives at one provider). |
+| Names none, the default accepted it but its create was refused for capacity | `boat`, if it can take it (`chooseManagedProviderAfterRefusal`); reason `provider_at_capacity`. |
 
 "Cannot take it" is `managedSpawnRefusal`: the user has not enabled the provider, it is
 not configured, the operator disabled it, the size (same name) is not offered now, spend
@@ -449,9 +452,17 @@ retry with the same idempotency key stays on the provider its first attempt rese
 no `provider` means `boat`, `auto` means the instance default if the user enabled it,
 else the first provider they enabled.
 
-lean.ci sizes are priced at zero: quote, recorded cost and daily spend add nothing, and
-neither the global nor a user's daily cap refuses a zero-cost machine (concurrency, TTL
-and the fleet switch still apply). Extension is per provider (`Provider.supportsExtend`,
+A capacity refusal at create time is `provider_at_capacity`: lean.ci answering `POST /vms`
+with 503, or with 429 (`concurrency_cap_exceeded`, the workspace's vCPU quota). Both come
+before lean.ci stores a VM, so the reservation is closed and refunded at once, like a 4xx;
+other 5xx replies and lost connections stay uncertain and are reconciled by name.
+
+lean.ci sizes are priced at an internal rate per vCPU-hour,
+`SANDBOXED_MANAGED_LEANCI_CENTS_PER_VCPU_HOUR` (default 0.835 cents: an OVH Game-2 engine,
+32 vCPUs, about USD 195 a month), so a lean.ci machine's cost compares with Boat's
+(0.9 cents per vCPU-hour) and counts toward the daily caps like any rental. A rate of 0
+makes lean.ci free again; neither the global nor a user's daily cap refuses a zero-cost
+machine (concurrency, TTL and the fleet switch still apply). Extension is per provider (`Provider.supportsExtend`,
 `supports_extend` in the catalog): declared for boat and colab, discovered for lean.ci
 from `lifecycle.extend` of `GET /vms/capabilities` (absent block = not supported).
 

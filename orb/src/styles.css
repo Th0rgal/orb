@@ -4208,6 +4208,7 @@ select.orb-select-native:disabled { cursor: default; }
 .managed-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 20px 0 8px; }
 .managed-head .s-section-title { margin: 0; }
 .managed-budget { margin: 0 0 8px; font-variant-numeric: tabular-nums; }
+.managed-counts { margin: 0 0 8px; font-variant-numeric: tabular-nums; }
 .managed-list .m-row { padding: 10px 14px; border-radius: 0; }
 .managed-list .m-name { display: flex; align-items: center; gap: 0; }
 .managed-list .m-meta { gap: 0; flex-wrap: wrap; }

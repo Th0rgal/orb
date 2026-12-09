@@ -23,33 +23,58 @@ structure LeanciProfile where
   /-- Sent as `memory_mib` when the size differs from the label's default RAM. -/
   memoryMiB : Option UInt64 := none
 
-/-- Sizes decided by Thomas (plan, lean.ci item 3). lean.ci is the owner's own
-    infrastructure, so every size is priced at zero: a lean.ci machine adds nothing to
-    a quote, to its recorded cost or to the daily spend. Disk is the root
-    filesystem a guest reports. Only `small` has been measured (2026-11-13, dev):
-    98 GB, of which about 14 GB is free on a fresh VM, the rest being the image
-    and toolchains; `/workspace` is on the same filesystem. The larger sizes still
+/-- lean.ci's internal price of one vCPU-hour, in milli-cents, from
+    `SANDBOXED_MANAGED_LEANCI_CENTS_PER_VCPU_HOUR` (cents, up to three decimals).
+    The default, 0.835 cents, is the OVH engine cost: a Game-2 (Ryzen 9 9950X3D,
+    32 vCPUs) in Gravelines lists at about EUR 180 / USD 195 a month before tax,
+    so 19500 cents / 730 h / 32 vCPUs. Boat's list price is 0.9 cents per vCPU-hour,
+    so a lean.ci machine's recorded cost compares with a Boat machine of the same
+    size. `0` makes lean.ci free again (no quote, no daily spend). An unparsable
+    value keeps the default. -/
+def leanciMilliCentsPerVcpuHourOf (raw? : Option String) : UInt64 := Id.run do
+  let default : UInt64 := 835
+  let some raw := raw? | return default
+  let text := raw.trimAscii.toString
+  let (whole, frac) := match text.splitOn "." with
+    | [w] => (w, "")
+    | [w, f] => (w, f)
+    | _ => ("", "x")
+  if frac.length > 3 || (whole.isEmpty && frac.isEmpty) then return default
+  let some w := (if whole.isEmpty then some 0 else whole.toNat?) | return default
+  let some f := (if frac.isEmpty then some 0 else frac.toNat?) | return default
+  return (w * 1000 + f * 10 ^ (3 - frac.length)).toUInt64
+
+initialize leanciMilliCentsPerVcpuHour : UInt64 ←
+  return leanciMilliCentsPerVcpuHourOf (← IO.getEnv "SANDBOXED_MANAGED_LEANCI_CENTS_PER_VCPU_HOUR")
+
+/-- Sizes decided by Thomas (plan, lean.ci item 3), priced at `rate` milli-cents
+    per vCPU-hour (`leanciMilliCentsPerVcpuHour`). Disk is the root filesystem a
+    guest reports. Only `small` has been measured (2026-11-13, dev): 98 GB, of
+    which about 14 GB is free on a fresh VM, the rest being the image and
+    toolchains; `/workspace` is on the same filesystem. The larger sizes still
     carry the planned figures. -/
-def leanciProfiles : Array LeanciProfile := #[
-  { size := { name := "small", cpu := 2, ramGb := 8, diskGb := 98, milliCentsPerHour := 0 },
+def leanciProfilesAt (rate : UInt64) : Array LeanciProfile := #[
+  { size := { name := "small", cpu := 2, ramGb := 8, diskGb := 98, milliCentsPerHour := 2 * rate },
     runnerLabel := "lean-2vcpu-ubuntu-2604" },
-  { size := { name := "default", cpu := 4, ramGb := 16, diskGb := 75, milliCentsPerHour := 0 },
+  { size := { name := "default", cpu := 4, ramGb := 16, diskGb := 75, milliCentsPerHour := 4 * rate },
     aliases := #["medium"], runnerLabel := "lean-4vcpu-ubuntu-2604" },
-  { size := { name := "large", cpu := 8, ramGb := 16, diskGb := 100, milliCentsPerHour := 0 },
+  { size := { name := "large", cpu := 8, ramGb := 16, diskGb := 100, milliCentsPerHour := 8 * rate },
     runnerLabel := "lean-8vcpu-ubuntu-2604", memoryMiB := some 16384 },
-  { size := { name := "xlarge", cpu := 16, ramGb := 32, diskGb := 150, milliCentsPerHour := 0 },
+  { size := { name := "xlarge", cpu := 16, ramGb := 32, diskGb := 150, milliCentsPerHour := 16 * rate },
     runnerLabel := "lean-16vcpu-ubuntu-2604", memoryMiB := some 32768 },
-  { size := { name := "lean-24vcpu", cpu := 24, ramGb := 96, diskGb := 175, milliCentsPerHour := 0 },
+  { size := { name := "lean-24vcpu", cpu := 24, ramGb := 96, diskGb := 175, milliCentsPerHour := 24 * rate },
     runnerLabel := "lean-24vcpu-ubuntu-2604" },
-  { size := { name := "2xlarge", cpu := 32, ramGb := 96, diskGb := 200, milliCentsPerHour := 0 },
+  { size := { name := "2xlarge", cpu := 32, ramGb := 96, diskGb := 200, milliCentsPerHour := 32 * rate },
     runnerLabel := "lean-32vcpu-ubuntu-2604", memoryMiB := some 98304 }
 ]
+
+def leanciProfiles : Array LeanciProfile := leanciProfilesAt leanciMilliCentsPerVcpuHour
 
 def leanciProfile? (size : String) : Option LeanciProfile :=
   leanciProfiles.find? (fun p => p.size.name == size || p.aliases.contains size || p.runnerLabel == size)
 
 /-- Orb caps leases at 720 minutes although lean.ci accepts up to 86,400 s.
-    The quote is zero for every size while the rates above are zero. -/
+    Rounded up to whole cents, like every provider's quote. -/
 def leanciQuoteCents (size : String) (ttlMinutes : UInt64) : Result UInt64 := do
   if ttlMinutes < 5 || ttlMinutes > 720 then throw { code := "provider_invalid_ttl" }
   let some profile := leanciProfile? size | throw { code := "provider_invalid_size" }
@@ -226,6 +251,17 @@ def leanciExtendRequest (id : String) (ttlSeconds : UInt64) : Request := {
   body := some (.obj #[("ttl_secs", JVal.uint64 ttlSeconds)])
 }
 
+/-- A `POST /vms` refused for lack of room is a capacity refusal, the same one a
+    saturated `GET /vms/capabilities` gives (`provider_at_capacity`), so an unnamed
+    spawn falls back to Boat. lean.ci answers 429 (`concurrency_cap_exceeded`, the
+    workspace's vCPU quota) before it stores anything, and 503 (its proxy with no
+    upstream, or an explicit `provider_at_capacity`) without a VM; either way no
+    machine was created, so the refusal is definitive. -/
+def leanciCreateRefusal (e : ProviderError) : ProviderError :=
+  if e.status == 503 || e.status == 429 || e.code == "provider_at_capacity" then
+    { e with status := 503, code := "provider_at_capacity" }
+  else e
+
 private def unsupported {α : Type} : IO (Result α) :=
   pure (.error { code := "provider_operation_unsupported" })
 
@@ -274,7 +310,7 @@ def leanci (transport : Transport) (cache : LeanciCapabilityCache := leanciCapab
         timeoutMs := 120000
       }
       match ← call transport request with
-      | .error e => return .error e
+      | .error e => return .error (leanciCreateRefusal e)
       | .ok reply => return leanciMachine reply
   get := fun id => do
     match ← call transport { method := "GET", path := vmPath id } with

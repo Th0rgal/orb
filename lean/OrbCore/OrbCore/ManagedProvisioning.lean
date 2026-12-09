@@ -256,7 +256,10 @@ def spawnManagedWorker (mc : ManagedComputeStore) (fleet : ManagedFleetState)
     | .error e =>
       -- Definitive refusal can close the reservation and refund its cost ledger entry;
       -- transport/5xx/malformed responses are uncertain and must be reconciled using its stable name.
-      if e.status == 400 || e.status == 401 || e.status == 403 || e.status == 422 then
+      -- A capacity refusal (`provider_at_capacity`) rented nothing either, and
+      -- leaves the request free to fall back to another provider.
+      if e.status == 400 || e.status == 401 || e.status == 403 || e.status == 422 ||
+          e.code == "provider_at_capacity" then
         discard <| applyVmLifecycle mc reserved.id {
           opCode := Orb.ManagedNode.VmOp.encode .destroy, ownerLive := 0, idleElapsed := 1,
           presentedBootEpoch := reserved.nodeBootEpoch, nowEpoch := (← runtime.nowEpoch)

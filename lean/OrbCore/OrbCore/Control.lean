@@ -3735,65 +3735,81 @@ private def resolveManagedTarget
     | none => #[]
   let choiceArgs := JVal.obj (namedFields ++ sizeFields ++ rentFields)
   let instanceDefault ← defaultManagedProvider
-  let choice ← chooseManagedProvider namedProvider? instanceDefault (!requestedSnapshot.isEmpty) fun candidate =>
+  let refusal (candidate : String) : IO (Option String) :=
     managedSpawnRefusal mst st.store.rootDir live uPrefs ownerUid candidate choiceArgs
       (infS + cmpS) effCap? st.managedProvisioningOverride?
-  let prov := choice.provider
-  if !isKnownProvider prov then
-    return .error <| .preflight (400, "{\"error\":\"unknown_provider\"}")
-  if !isUserManagedProviderEnabled uPrefs prov then
-    return .error <| .preflight (403, "{\"error\":\"provider_disabled_for_user\",\"message\":\"This cloud provider is disabled in your preferences.\"}")
-  let providerEnabled ← match ← ManagedProviderSettings.isEnabled mst prov with
+  let choice ← chooseManagedProvider namedProvider? instanceDefault (!requestedSnapshot.isEmpty) refusal
+  -- One rental at `choice`: preflight refusals are final, the create's outcome is returned.
+  let attempt (choice : ManagedProviderChoice) :
+      IO (Except ManagedTargetFailure (Except String ManagedProvisioning.SpawnResult × UInt64)) := do
+    let prov := choice.provider
+    if !isKnownProvider prov then
+      return .error <| .preflight (400, "{\"error\":\"unknown_provider\"}")
+    if !isUserManagedProviderEnabled uPrefs prov then
+      return .error <| .preflight (403, "{\"error\":\"provider_disabled_for_user\",\"message\":\"This cloud provider is disabled in your preferences.\"}")
+    let providerEnabled ← match ← ManagedProviderSettings.isEnabled mst prov with
+      | .ok value => pure value
+      | .error e => return .error <| .preflight (503, renderCompact (.obj #[("error", .str e)]))
+    if !providerEnabled then
+      return .error <| .preflight (409, renderCompact (.obj #[("error", .str "provider_disabled"), ("provider", .str prov)]))
+    let sz ← match ← resolveObservedSpawnSize st.store.rootDir prov (.obj sizeFields) st.managedProvisioningOverride?.isNone with
+      | .ok s => pure s
+      | .error e => return .error <| .preflight (400, renderCompact (.obj #[("error", .str e)]))
+    let estCents ← match quoteManagedSpawnCents prov sz ttlMins (st.managedProvisioningOverride?.map Prod.fst) with
+      | .ok cents => pure cents
+      | .error e => return .error <| .preflight (400, renderCompact (.obj #[("error", .str e)]))
+    let denyCode := admitManagedSpawnMultiUser live estCents (infS + cmpS) effCap? ttlMins.toUInt32
+    if denyCode == 2 then
+      return .error <| .preflight (429, "{\"error\":\"daily_spend_cap_exceeded\",\"scope\":\"user\"}")
+    if denyCode != 0 then
+      if estCents > live.dailyCapCents || live.spentTodayCents > live.dailyCapCents - estCents then
+        return .error <| .preflight (429, "{\"error\":\"daily_spend_cap_exceeded\",\"scope\":\"global\"}")
+      return .error <| .preflight (429, renderCompact (.obj #[("error", .str "managed_concurrency_limit_reached"),
+        ("max_concurrent", JVal.uint64 live.maxConcurrent)]))
+    let userAdmission? := managedUserAdmissionOf effRole effCap? infS cmpS (← memberMaxMachines)
+    let vmId ← nextUniqueId st "vm" nowEpochSec
+    let sbName ← newManagedSandboxName ""
+    let vmRec : ManagedMachine := choice.stamp {
+      id := vmId
+      sandboxName := sbName
+      provider := prov
+      size := sz
+      status := "provisioning"
+      ownerMission := missionId
+      ttlMinutes := ttlMins
+      spentCents := estCents
+      cordoned := false
+      nodeBootEpoch := 1
+      deletableAtSec := nowEpochSec
+      expiresAtSec := nowEpochSec + ttlMins * 60
+      ownerKind := if missionId.isEmpty then "user" else "mission"
+      requestedByMissionId := missionId
+      ownerUserId := ownerUid
+    }
+    let resolvedSnapshot ← if requestedSnapshot.isEmpty then pure "" else do
+      let snapshotProvider ← match st.managedProvisioningOverride? with
+        | some pair => pure pair.1
+        | none => match ← resolveManagedProvider st.store.rootDir prov with
+          | .ok p => pure p
+          | .error e => return .error <| .preflight (409, renderCompact (.obj #[("error", .str e)]))
+      let unscopeProj := (unscopeProjectSlugForOwner ownerUid st.bootstrapAdminId missionProject).getD missionProject
+      match ← resolveProjectSnapshot st.store snapshotProvider unscopeProj requestedSnapshot with
+      | .ok name => pure name
+      | .error e => return .error <| .preflight (409, renderCompact (.obj #[("error", .str e)]))
+    let spawnArgs := JVal.obj (#[("provider", .str prov), ("size", .str sz)] ++ rentFields)
+    return .ok (← spawnConfiguredManagedWorker mst st.store.rootDir live vmRec spawnArgs "" st.managedProvisioningOverride? userAdmission? resolvedSnapshot, estCents)
+  let result : Except String ManagedProvisioning.SpawnResult × UInt64 ← match ← attempt choice with
+    | .error failure => return .error failure
+    | .ok (.error e, cents) =>
+      -- The default refused the create itself for capacity: rent from the fallback instead.
+      match ← chooseManagedProviderAfterRefusal namedProvider? (!requestedSnapshot.isEmpty) choice e refusal with
+      | none => pure (.error e, cents)
+      | some next => match ← attempt next with
+        | .error failure => return .error failure
+        | .ok value => pure value
     | .ok value => pure value
-    | .error e => return .error <| .preflight (503, renderCompact (.obj #[("error", .str e)]))
-  if !providerEnabled then
-    return .error <| .preflight (409, renderCompact (.obj #[("error", .str "provider_disabled"), ("provider", .str prov)]))
-  let sz ← match ← resolveObservedSpawnSize st.store.rootDir prov (.obj sizeFields) st.managedProvisioningOverride?.isNone with
-    | .ok s => pure s
-    | .error e => return .error <| .preflight (400, renderCompact (.obj #[("error", .str e)]))
-  let estCents ← match quoteManagedSpawnCents prov sz ttlMins (st.managedProvisioningOverride?.map Prod.fst) with
-    | .ok cents => pure cents
-    | .error e => return .error <| .preflight (400, renderCompact (.obj #[("error", .str e)]))
-  let denyCode := admitManagedSpawnMultiUser live estCents (infS + cmpS) effCap? ttlMins.toUInt32
-  if denyCode == 2 then
-    return .error <| .preflight (429, "{\"error\":\"daily_spend_cap_exceeded\",\"scope\":\"user\"}")
-  if denyCode != 0 then
-    if estCents > live.dailyCapCents || live.spentTodayCents > live.dailyCapCents - estCents then
-      return .error <| .preflight (429, "{\"error\":\"daily_spend_cap_exceeded\",\"scope\":\"global\"}")
-    return .error <| .preflight (429, renderCompact (.obj #[("error", .str "managed_concurrency_limit_reached"),
-      ("max_concurrent", JVal.uint64 live.maxConcurrent)]))
-  let userAdmission? := managedUserAdmissionOf effRole effCap? infS cmpS (← memberMaxMachines)
-  let vmId ← nextUniqueId st "vm" nowEpochSec
-  let sbName ← newManagedSandboxName ""
-  let vmRec : ManagedMachine := {
-    id := vmId
-    sandboxName := sbName
-    provider := prov
-    size := sz
-    status := "provisioning"
-    ownerMission := missionId
-    ttlMinutes := ttlMins
-    spentCents := estCents
-    cordoned := false
-    nodeBootEpoch := 1
-    deletableAtSec := nowEpochSec
-    expiresAtSec := nowEpochSec + ttlMins * 60
-    ownerKind := if missionId.isEmpty then "user" else "mission"
-    requestedByMissionId := missionId
-    ownerUserId := ownerUid
-  }
-  let resolvedSnapshot ← if requestedSnapshot.isEmpty then pure "" else do
-    let snapshotProvider ← match st.managedProvisioningOverride? with
-      | some pair => pure pair.1
-      | none => match ← resolveManagedProvider st.store.rootDir prov with
-        | .ok p => pure p
-        | .error e => return .error <| .preflight (409, renderCompact (.obj #[("error", .str e)]))
-    let unscopeProj := (unscopeProjectSlugForOwner ownerUid st.bootstrapAdminId missionProject).getD missionProject
-    match ← resolveProjectSnapshot st.store snapshotProvider unscopeProj requestedSnapshot with
-    | .ok name => pure name
-    | .error e => return .error <| .preflight (409, renderCompact (.obj #[("error", .str e)]))
-  let spawnArgs := JVal.obj (#[("provider", .str prov), ("size", .str sz)] ++ rentFields)
-  match ← spawnConfiguredManagedWorker mst st.store.rootDir live vmRec spawnArgs "" st.managedProvisioningOverride? userAdmission? resolvedSnapshot with
+  let (outcome, estCents) := result
+  match outcome with
   | .error e =>
     let status :=
       if e == "provider_at_capacity" || e == "managed_provider_availability_unavailable" then 503
