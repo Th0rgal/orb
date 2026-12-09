@@ -1067,6 +1067,22 @@ def runOpenCodeAcpTests : IO Unit := do
     OrbBin.OpenCodeCompaction.withCliPauseReceipt "printf ses_mock > \"$ORB_COMPACTION_RECEIPT\"; exit 0"] }
   assertTrue "OpenCode CLI fallback emits a terminal pause even when the CLI reports success"
     (cliReceipt.exitCode != 0 && (parseOneShotHarnessEvent "opencode" cliReceipt.stdout).errorMsg? == some OrbBin.OpenCodeCompaction.pauseMessage)
+  -- Seeding satisfies OpenCode 1.x's `Npm.install` skip check, and never touches a directory
+  -- that already has its own dependencies or a project `.opencode` that does not exist.
+  let seedHome := tmpDir / "oc-seed-home"
+  IO.FS.createDirAll (seedHome / ".opencode" / "skills")
+  IO.FS.createDirAll (seedHome / "own" / ".config" / "opencode")
+  IO.FS.writeFile (seedHome / "own" / ".config" / "opencode" / "package.json") "{\"dependencies\":{\"x\":\"1\"}}"
+  let seeded ← IO.Process.output { cmd := "/bin/sh", cwd := some seedHome.toString,
+    args := #["-c", OrbBin.OpenCodeCompaction.seedConfigDepsShell ++
+      "XDG_CONFIG_HOME=\"$HOME/own/.config\"; " ++ OrbBin.OpenCodeCompaction.seedConfigDepsShell],
+    env := #[("HOME", some seedHome.toString), ("XDG_CONFIG_HOME", none)] }
+  let lock ← IO.FS.readFile (seedHome / ".opencode" / "package-lock.json")
+  assertTrue "OpenCode config directories are seeded so plugin loading skips the dependency install"
+    (seeded.exitCode == 0 && (← (seedHome / ".opencode" / "node_modules").isDir) &&
+     (← (seedHome / ".config" / "opencode" / "node_modules").isDir) &&
+     (lock.splitOn "\"@opencode-ai/plugin\"").length == 2 &&
+     !(← (seedHome / "own" / ".config" / "opencode" / "node_modules").pathExists))
   let acpFailed := parseOneShotHarnessEvent "opencode"
     "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t9\",\"kind\":\"other\",\"status\":\"failed\",\"title\":\"sandboxed_memory_recall\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"Upstream Hindsight MCP transport failed\"}}],\"rawOutput\":{\"error\":\"Upstream Hindsight MCP transport failed\"}}}}"
   let jsonFailed := parseOneShotHarnessEvent "opencode"
