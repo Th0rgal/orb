@@ -30,7 +30,7 @@ import {
   savePersistedSidebar,
   savePersistedTranscript,
 } from "../src/persistentCache";
-import { SOFTWARE_STARTUP_DELAY_MS, monitorSoftware } from "../src/softwareInventory";
+import { SOFTWARE_STARTUP_DELAY_MS, monitorSoftware, softwareRefreshing } from "../src/softwareInventory";
 import { setMultiplexSyncEnabledForTest, streamMission } from "../src/stream";
 import {
   classifyClientRequestPriority,
@@ -123,19 +123,32 @@ describe("poor-network resilience suite", () => {
   it("defers monitorSoftware() initial network sweep by 8000 ms and cancels cleanly", async () => {
     vi.useFakeTimers();
     setConnection("https://orbcore.thomas.md", "tok-test");
-    const fetchSpy = vi.fn(async () => Response.json({ nodes: [] }));
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) =>
+      Response.json(new URL(String(input)).pathname === "/api/remote-nodes"
+        ? { nodes: [] }
+        : { checked_at: 1, components: [], jobs: [], runtime: {} }),
+    );
     vi.stubGlobal("fetch", fetchSpy);
 
     const stop = monitorSoftware();
-    expect(SOFTWARE_STARTUP_DELAY_MS).toBe(8000);
-    expect(fetchSpy).not.toHaveBeenCalled();
+    try {
+      expect(SOFTWARE_STARTUP_DELAY_MS).toBe(8000);
+      vi.advanceTimersByTime(SOFTWARE_STARTUP_DELAY_MS - 1);
+      expect(fetchSpy).not.toHaveBeenCalled();
 
-    vi.advanceTimersByTime(7900);
-    expect(fetchSpy).not.toHaveBeenCalled();
-
-    vi.advanceTimersByTime(200);
-    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    stop();
+      vi.advanceTimersByTime(1);
+      // The node list is only the first stage. Keep fetch mocked until the
+      // inventory request has also settled and released its transport slot.
+      await vi.waitFor(() => {
+        expect(fetchSpy.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+          "/api/remote-nodes",
+          "/api/software",
+        ]);
+        expect(softwareRefreshing()).toBe(false);
+      });
+    } finally {
+      stop();
+    }
   });
 
   it("scales sync-ws pong deadlines adaptively under slow RTT instead of killing healthy sockets at 2500 ms", async () => {
