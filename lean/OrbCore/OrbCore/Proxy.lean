@@ -1465,6 +1465,9 @@ private def jsonEventIsStructuredModelPayload (jv : JVal) : Bool :=
       t.startsWith "message_" || t.startsWith "content_block_" || t.startsWith "response."
     | none => false
 
+private def isSsePingEvent (line : String) : Bool :=
+  line.startsWith "event:" && (line.drop 6).toString.trimAscii.toString == "ping"
+
 /-- Classify a completed or cut streamed body into `"ok"`, `"stream_incomplete"`, or `"upstream_idle_timeout"`.
     - If `timedOut` is true, returns `"upstream_idle_timeout"`.
     - If `!framingComplete` (missing terminating chunk, short `Content-Length`, or unclean EOF), returns `"stream_incomplete"`.
@@ -1491,12 +1494,20 @@ def classifyProxyStreamOutcome
     | return "stream_incomplete"
   let mut sawDataFrame := false
   let mut sawNonPingData := false
+  let mut frameHasOpaqueData := false
+  let mut frameIsPing := false
   let mut sawModelProtocol := false
   let mut sawTerminalFinish := false
   let mut sawDone := false
   let mut sawError := false
   for rawLine in text.splitOn "\n" do
     let line := rawLine.trimAscii.toString
+    if line.isEmpty then
+      if frameHasOpaqueData && !frameIsPing then sawNonPingData := true
+      frameHasOpaqueData := false
+      frameIsPing := false
+      continue
+    if line.startsWith "event:" then frameIsPing := isSsePingEvent line
     if line.startsWith "data:" then
       sawDataFrame := true
       let payload := (line.drop 5).toString.trimAscii.toString
@@ -1512,19 +1523,21 @@ def classifyProxyStreamOutcome
       else if !payload.isEmpty then
         match OrbBin.Json.parse payload with
         | .ok jv =>
-          if jv.fieldStr? "type" != some "ping" then sawNonPingData := true
+          if jv.fieldStr? "type" != some "ping" then frameHasOpaqueData := true
           if jsonFieldIndicatesError jv then
             sawError := true
           if jsonEventIsStructuredModelPayload jv then
             sawModelProtocol := true
+            sawNonPingData := true
           if jsonEventHasTerminalFinish jv then
             sawTerminalFinish := true
         | .error _ =>
-          sawNonPingData := true
+          frameHasOpaqueData := true
           if containsSubstring payload "[DONE]" || containsSubstring payload "\"error\"" ||
              containsSubstring payload "\"choices\"" || containsSubstring payload "\"tool_calls\"" ||
              containsSubstring payload "\"delta\"" then
             sawError := true
+  if frameHasOpaqueData && !frameIsPing then sawNonPingData := true
   if sawError || (containsSubstring contentType.toLower "text/event-stream" && !sawNonPingData && !sawDone) then
     return "stream_incomplete"
   if sawDataFrame && (sawModelProtocol || sawDone) && !sawTerminalFinish then
@@ -2092,6 +2105,7 @@ private def classifySseFrame (frame : String) : SseFrameSignals := Id.run do
   let mut comment := false
   let mut otherLine := false
   let mut ping := false
+  let mut namedPing := false
   let mut otherData := false
   for rawLine in frame.splitOn "\n" do
     let line := rawLine.trimAscii.toString
@@ -2101,6 +2115,7 @@ private def classifySseFrame (frame : String) : SseFrameSignals := Id.run do
       continue
     otherLine := true
     if line.startsWith "event:" then
+      namedPing := isSsePingEvent line
       if (line.drop 6).toString.trimAscii.toString == "error" then
         signals := { signals with model := true }
       continue
@@ -2118,7 +2133,8 @@ private def classifySseFrame (frame : String) : SseFrameSignals := Id.run do
           tool := signals.tool || jsonEventHasToolCall jv
           visible := signals.visible || jsonEventCommitsVisibleOutput jv }
     otherData := true
-  return { signals with commentOnly := comment && !otherLine, pingOnly := ping && !otherData }
+  let heartbeat := (ping && !otherData) || (namedPing && !signals.model && !signals.tool && !signals.visible)
+  return { signals with commentOnly := comment && !otherLine, pingOnly := heartbeat }
 
 /-- One upstream call that relays a 2xx body as it arrives. A non-2xx (or bodyless)
     reply is read whole so the failover logic sees the same `HttpsResponse` as before. -/
@@ -3091,7 +3107,18 @@ def recoverBufferedStream
             discard <| recordEmit (← cutTail emitted buffered)
             result := some (← readEmittedCopy, false)
       else if code == 2 && (ending &&& 256) != 0 then
-        match ← retry 1 with
+        let mut next ← retry 1
+        if next.isNone then
+          -- A context-fitting alternate can lose its pacing slot before it opens.
+          -- Recheck the shared deadline and warm-retry gate after scanning alternates.
+          if let some probe := probeRecovery? then
+            let (warmAvailable, _, _) ← probe
+            let warm := Orb.Kernel.streamRecoveryStep
+              1 commBit completeCalls retriesUsed.toUInt32 maxRetries.toUInt32
+              (if warmAvailable then 1 else 0) 0 0
+            if (warm &&& 0xFF) == 1 then
+              next ← retry 0
+        match next with
         | some nextPump =>
           retriesUsed := retriesUsed + 1
           pump := nextPump
@@ -3674,6 +3701,7 @@ def forwardProxyChain
                       tryAcquireTargetSlot tracker retryTarget nowMs.toUInt64
                   if !admitted then
                     return none
+                  sameProviderTriedRef.set true
                   let retryStartMs ← IO.monoMsNow
                   -- Startup failover shares the original deadline. A stream that already
                   -- produced output may get a fresh head budget for buffered recovery.
@@ -3724,7 +3752,6 @@ def forwardProxyChain
                 let openNextFallback : IO (Option BodyPump) := do
                   if isCommitted then
                     return none
-                  sameProviderTriedRef.set true
                   let mut opened : Option BodyPump := none
                   while opened.isNone do
                     let nextIdx ← nextFallbackIdxRef.get
