@@ -392,20 +392,13 @@ export function ChangeMachine(p: { mission: Mission; choices: HarnessChoice[]; c
         onSubmenuChange={setProviderSubmenu}
         onSelectSize={(prov, size) => {
           const targetId = formatAutoManagedTarget(prov.provider, size.size);
-          const allowedHarnesses = [
-            "claudecode",
-            "codex",
-            "pi",
-            "opencode",
-            ...(managedCatalog().settings?.antigravity_on_managed !== false ? ["antigravity"] : []),
-          ];
           setProviderSubmenu(undefined);
           setPendingCloudSpec({ provider: prov, size });
           setSelected({
             machine: { kind: "node", id: targetId },
             label: nodeLabel(targetId),
             available: true,
-            harnesses: allowedHarnesses,
+            harnesses: ["claudecode", "codex", "pi", "opencode", "antigravity"],
           });
           setError("");
           queueMicrotask(() => root.querySelector<HTMLSelectElement>("select")?.focus());

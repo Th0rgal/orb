@@ -2416,12 +2416,12 @@ internal fun AccountVpnSettings(core: OrbCore, account: String, nativeAccount: B
     view?.let { current ->
         Box {
             TextButton(enabled = current.editable && !busy, onClick = { menu = true }) {
-                Text("Account connection · " + if (current.selected.isEmpty()) "Direct" else "AirVPN · ${current.selected}")
+                Text("Account connection · ${current.selectedLabel}")
             }
             androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 (listOf("") + current.countries).forEach { country ->
                     androidx.compose.material3.DropdownMenuItem(
-                        text = { Text(if (country.isEmpty()) "Direct" else "AirVPN · $country") },
+                        text = { Text(if (country == current.selected) current.selectedLabel else country.ifEmpty { "Direct" }) },
                         onClick = { menu = false; scope.launch { update(country) } }
                     )
                 }
@@ -2435,6 +2435,7 @@ internal fun AccountVpnSettings(core: OrbCore, account: String, nativeAccount: B
             TextButton(enabled = !busy, onClick = { scope.launch { update() } }) { Text("Refresh connection settings") }
         }
         if (current.status.isNotEmpty()) Text(current.status)
+        current.exits.forEach { address -> Text(address) }
         if (current.retry) {
             TextButton(enabled = current.editable && !busy, onClick = { scope.launch { update(current.selected) } }) {
                 Text("Retry verification")

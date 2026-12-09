@@ -135,8 +135,8 @@ private def privilegeBrokerToolsJson : String :=
   "\"wait_secs\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":25,\"default\":0,\"description\":\"Optional synchronous wait in seconds (0..25) before returning pending with auto_resume.\"}," ++
   "\"reason\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":500,\"description\":\"Why root/deploy access is needed; shown on Thomas's Touch ID / Face ID prompt.\"}}}}," ++
   "{\"name\":\"list_privileged_access\"," ++
-  "\"description\":\"List this mission's privileged/root access requests, active lease tokens, and current Bunker Mode state.\"," ++
-  "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{}}}," ++
+  "\"description\":\"List this mission's privileged/root access requests, active lease tokens, and optionally a bounded audit history.\"," ++
+  "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"audit_limit\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":50,\"default\":0,\"description\":\"Number of entries per audit list (administrators only).\"}}}}," ++
   "{\"name\":\"revoke_privileged_access\"," ++
   "\"description\":\"Revoke an active privileged/root access grant early as soon as your privileged task is complete.\"," ++
   "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"request_id\"],\"properties\":{" ++

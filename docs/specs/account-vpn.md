@@ -3,7 +3,9 @@
 A connected account defaults to Direct. Choosing VPN reserves a route to a
 country for that account, including when a sidecar selects the credential.
 Core owns the setting and the route lifecycle. Desktop and mobile display
-Core's country, route status and most recently verified public exit.
+the verified route as country code and server name (for example, **CH · Achird**),
+with each public exit address on its own line. Country choices and pending routes
+show the country code until Core verifies a server.
 
 A signed-in member can read and change the connection of any provider account visible to them. The route belongs to the account. Other users of that account see the same country and use the same exit. An administrator can configure any account and manages the shared AirVPN credentials and profiles on the dedicated `Models → AirVPN` settings page (`airvpn-settings`). `GET /api/settings/airvpn` returns non-secret profile metadata (`device`, `country`, `server`), the AirVPN session limit, and live verified tunnel summaries (`device`, `country`, `server`, `exits`, `accounts`); `DELETE /api/settings/airvpn` drains any active tunnel using the named `device_id` under the pool lock before removing its sealed secret. A personal choice to skip a shared provider affects only the member’s missions.
 

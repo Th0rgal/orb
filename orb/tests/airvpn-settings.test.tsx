@@ -178,13 +178,13 @@ describe("AirVpnSettings page", () => {
     });
 
     render(() => <AirVpnSettings />);
-    await screen.findByText("Verified exit · Alcyone · 213.152.161.155");
+    await screen.findByText("213.152.161.155");
 
     // Removing the profile must refresh Account routes immediately.
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     fireEvent.click(await screen.findByRole("button", { name: "Remove profile" }));
     await screen.findByText("No AirVPN profile is imported for NL.");
-    expect(screen.queryByText(/Verified exit/)).toBeNull();
+    expect(screen.queryByRole("list", { name: "Verified exit addresses" })).toBeNull();
 
     // A failed focus reread must clear the confirmed route and show Retry.
     failRouteRead = true;
@@ -243,7 +243,7 @@ describe("AirVpnSettings page", () => {
     });
 
     render(() => <AirVpnSettings />);
-    await screen.findByText("Verified exit · Alcyone · 213.152.161.155");
+    await screen.findByText("213.152.161.155");
 
     // Switch filter to "VPN routed only" and fail reread on acct-vpn: row stays visible with Retry and never claims 0 VPN accounts.
     fireEvent.change(screen.getByLabelText("Filter account routes"), { target: { value: "vpn" } });
@@ -257,7 +257,7 @@ describe("AirVpnSettings page", () => {
     // Recover acct-vpn via single-row Retry (does not trigger bulk read of acct-direct).
     failVpnRead = false;
     fireEvent.click(retry);
-    await screen.findByText("Verified exit · Alcyone · 213.152.161.155");
+    await screen.findByText("213.152.161.155");
     expect(directReads).toBe(1);
 
     // Switch back to all, start a bulk refresh via admin API key save, and save NL on acct-direct while bulk read is in flight.

@@ -4,10 +4,10 @@ import { jsonSignal } from "./storage";
  * router, see docs/CREDENTIAL_OWNERSHIP.md) or this computer's own CLI login. */
 export type LocalAccountSource = "core" | "local";
 
-/** Harnesses `orb-locald` can run on Core's accounts. Claude Code, Codex and OpenCode use
+/** Harnesses `orb-locald` can run on Core's accounts. Claude Code, Codex, OpenCode and Pi use
  * Core's model router; Antigravity runs on a per-turn grant for an account Core chooses
  * (docs/ANTIGRAVITY.md, "Local missions on Core accounts"). */
-export const CORE_ACCOUNT_HARNESSES = ["claudecode", "codex", "opencode", "antigravity"] as const;
+export const CORE_ACCOUNT_HARNESSES = ["claudecode", "codex", "opencode", "pi", "antigravity"] as const;
 
 /** Antigravity's relay ties itself to `agy` with a Linux-only signal, so on macOS it keeps the
  * local sign-in for now. */

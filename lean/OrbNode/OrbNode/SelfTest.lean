@@ -68,6 +68,24 @@ private def failResponseParse (endpoint : String) (status : Nat) (body : ByteArr
     (jobState : String) (finished : Bool) : IO Unit :=
   throw (IO.userError s!"failed parsing {endpoint} JSON: status={status}, body={responseBodyPrefix body}, job_state={jobState}, finished={finished}")
 
+private def runPiOutputLimitTest (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
+  -- A completed tool followed by a length stop with no assistant text is a failed
+  -- turn. The compact error survives even when agent_end contains a long tool result.
+  let limitPiScript := s!"{tmpRoot}/mock-pi-limit.sh"
+  IO.FS.writeFile limitPiScript
+    ("#!/bin/sh\nread -r a; read -r b; read -r c\n" ++
+     "printf '%s\\n' '{\"type\":\"tool_execution_end\",\"toolCallId\":\"t1\"}'\n" ++
+     "printf '%s\\n' '{\"type\":\"agent_end\",\"messages\":[{\"role\":\"toolResult\",\"content\":[{\"type\":\"text\",\"text\":\"tool output\"}]},{\"role\":\"assistant\",\"stopReason\":\"length\",\"content\":[]}]}'\n")
+  let _ ← IO.Process.output { cmd := "chmod", args := #["755", limitPiScript] }
+  let limitLinesRef ← IO.mkRef (#[] : Array String)
+  let limitRc ← OrbNode.PiRpc.runPiRpcTurn {
+    cwd := tmpRoot, prompt := "finish", binPath := limitPiScript, model? := some "builtin/smart"
+  } #[] (fun ln => limitLinesRef.modify (·.push ln))
+  let limitLines ← limitLinesRef.get
+  check "pi-rpc reports an empty length stop after tool activity and exits nonzero"
+    (limitRc != 0 && limitLines.any (fun l => l.contains "tool_execution_end") &&
+     limitLines.any (fun l => l.contains "[orb:pi_output_limit]"))
+
 /-- Roadmap R2 regression tests: oversized command (`E2BIG`) and missing binary (`ENOENT`)
     report their cause in both the job `error` field and the job log, not bare exit 127 + empty log. -/
 private def runR2ExecFailureTests
@@ -2944,6 +2962,22 @@ def runTests : IO UInt32 := do
     (replay.status == 200 && replayJson.fieldBool? "changed" == some false)
   let agCred2 := renderCompact (.obj #[
     ("access_token", .str "tok-b"), ("refresh_token", .str "tok-r"), ("expires_at", JVal.int 1900000000000)])
+  let otherPut := { (slotPut agCred2) with
+    rawPath := "/managed-auth/antigravity?slot=slot2&default=false",
+    query := #[("slot", "slot2"), ("default", "false")] }
+  let firstHome := System.FilePath.mk tmpRoot / "agy-first-turn"
+  let secondHome := System.FilePath.mk tmpRoot / "agy-second-turn"
+  let firstAttach ← prepareManagedAuthWorkspace rt.cfg.managedAuth #["antigravity:slot1"] firstHome.toString
+  let secondWrite ← antigravityAuthPutResponse rt.cfg.managedAuth otherPut
+  let secondAttach ← prepareManagedAuthWorkspace rt.cfg.managedAuth #["antigravity:slot2"] secondHome.toString
+  let profileToken := fun (home : System.FilePath) => home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+  let tokenA ← IO.FS.readBinFile (profileToken firstHome)
+  let tokenB ← IO.FS.readBinFile (profileToken secondHome)
+  let rotateAttach ← prepareManagedAuthWorkspace rt.cfg.managedAuth #["antigravity:slot2"] firstHome.toString
+  check "Rotating one mission to another account uses its slot and preserves parallel mission credentials"
+    (firstAttach.isOk && secondWrite.status == 200 && secondAttach.isOk && rotateAttach.isOk &&
+     tokenA != tokenB && (← IO.FS.readBinFile (profileToken firstHome)) == tokenB &&
+     (← IO.FS.readBinFile (profileToken secondHome)) == tokenB)
   let racers ← (List.range 8).mapM fun i =>
     IO.asTask (prio := .dedicated) (antigravityAuthPutResponse rt.cfg.managedAuth
       (slotPut (if i % 2 == 0 then agCred else agCred2)))
@@ -3770,6 +3804,37 @@ def runTests : IO UInt32 := do
      (sentStdin.splitOn "\"type\":\"set_auto_retry\",\"enabled\":false").length > 1 &&
      retryLines.any (fun l => (l.splitOn "PI_RETRY_OK").length > 1) &&
      !retryLines.any (fun l => (l.splitOn "willRetry").length > 1 || (l.splitOn "Unknown command").length > 1))
+  runPiOutputLimitTest check tmpRoot
+  -- Pi 1.7 can decide compaction after the provisional agent_end. A pause must supersede
+  -- that candidate, and a healthy agent_settled must publish it exactly once.
+  for pause in #[false, true] do
+    let mock := s!"{tmpRoot}/mock-pi-compact-{pause}.sh"
+    let terminal := if pause then
+        "{\"type\":\"extension_ui_request\",\"method\":\"notify\",\"notifyType\":\"error\",\"message\":\"Orb context limit: compacted request exceeds capacity\"}"
+      else "{\"type\":\"agent_settled\",\"aborted\":false}"
+    IO.FS.writeFile mock ("#!/bin/sh\nread -r a\nread -r b\nread -r c\n" ++
+      "printf '%s\\n' '{\"type\":\"agent_end\",\"willRetry\":false,\"messages\":[]}'\n" ++
+      "printf '%s\\n' '" ++ terminal ++ "'\n")
+    let _ ← IO.Process.output { cmd := "chmod", args := #["755", mock] }
+    let seen ← IO.mkRef (#[] : Array String)
+    let rc ← OrbNode.PiRpc.runPiRpcTurn { cwd := tmpRoot, prompt := "smoke", binPath := mock }
+      #[] (fun line => seen.modify (·.push line))
+    let events ← seen.get
+    check s!"pi-rpc settlement with compaction pause={pause}" ((rc != 0) == pause &&
+      (events.any (fun line => (line.splitOn "Orb context limit").length > 1)) == pause &&
+      (events.any (fun line => (line.splitOn "agent_end").length > 1)) == !pause)
+  let oldCompact := s!"{tmpRoot}/mock-pi-073-compact.sh"
+  IO.FS.writeFile oldCompact ("#!/bin/sh\nread -r a\nread -r b\nread -r c\n" ++
+    "printf '%s\\n' '{\"type\":\"response\",\"id\":\"orb-state\",\"success\":true,\"data\":{\"isCompacting\":false}}'\n" ++
+    "printf '%s\\n' '{\"type\":\"agent_end\",\"messages\":[]}'\n" ++
+    "read -r probe\nprintf '%s\\n' '{\"type\":\"response\",\"id\":\"orb-compact-state\",\"success\":true,\"data\":{\"isCompacting\":true}}'\n" ++
+    "printf '%s\\n' '{\"type\":\"extension_ui_request\",\"method\":\"notify\",\"notifyType\":\"error\",\"message\":\"Orb context limit: mock pause\"}'\n")
+  let _ ← IO.Process.output { cmd := "chmod", args := #["755", oldCompact] }
+  let oldSeen ← IO.mkRef (#[] : Array String)
+  let oldRc ← OrbNode.PiRpc.runPiRpcTurn { cwd := tmpRoot, prompt := "smoke", binPath := oldCompact }
+    #[] (fun line => oldSeen.modify (·.push line))
+  check "Pi 0.73 waits for threshold compaction before settling" (oldRc != 0 &&
+    (← oldSeen.get).any (fun line => (line.splitOn "Orb context limit: mock pause").length > 1))
   -- A Pi that dies before its final `agent_end` reports the shared text Core classifies as transient.
   let deadPiScript := s!"{tmpRoot}/mock-pi-dead.sh"
   IO.FS.writeFile deadPiScript "#!/bin/sh\nread -r a\nread -r b\nread -r c\nexit 3\n"

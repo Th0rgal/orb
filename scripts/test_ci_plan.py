@@ -463,6 +463,8 @@ class PlanTest(unittest.TestCase):
         publish = ci.split("\n  publish-module-cache:\n", 1)[1].split("\n  fmt:\n", 1)[0]
         self.assertNotIn("id-token: write", test)
         self.assertIn("env.ORB_COLD_PROJECT != '1'", test)
+        self.assertIn('mktemp -d "$RUNNER_TEMP/orb-pr-cas-XXXXXX"', test)
+        self.assertIn("--repo Th0rgal/orb --tag turbo-lean-cache --branch master", test)
         self.assertIn("needs: test", publish)
         self.assertIn("id-token: write", publish)
         self.assertIn("github.ref == 'refs/heads/master' && github.event_name != 'pull_request'", publish)

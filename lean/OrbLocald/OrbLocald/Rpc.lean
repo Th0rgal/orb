@@ -4820,8 +4820,9 @@ abbrev CorePost := String → JVal → IO (Except String (Nat × ByteArray))
 
 /-- Ask Core for a mission proxy token. Error text never contains the token: a successful
     response body is only read for its fields, and only refusals are quoted. -/
-def mintCoreProxyToken (post : CorePost) (missionId : String) : IO (Except String (String × UInt64)) := do
-  match ← post s!"/api/control/missions/{missionId}/proxy-token" (.obj #[]) with
+def mintCoreProxyToken (post : CorePost) (missionId harness model : String) :
+    IO (Except String (String × OrbBin.HarnessProxy.ModelPolicies)) := do
+  match ← post s!"/api/control/missions/{missionId}/proxy-token" (.obj #[("harness", .str harness), ("model", .str model)]) with
   | .error e => return .error s!"Core accounts: could not reach Core for a model token ({e})."
   | .ok (status, body) =>
     if !(200 ≤ status && status < 300) then
@@ -4833,7 +4834,7 @@ def mintCoreProxyToken (post : CorePost) (missionId : String) : IO (Except Strin
       | return .error "Core accounts: Core sent an unreadable model token response."
     let some tok := (jv.fieldStr? "token").map (·.trimAscii.toString) |>.filter (·.startsWith "orb-mpt-v1_")
       | return .error "Core accounts: Core sent no model token."
-    return .ok (tok, (jv.fieldUInt64? "expires_at").getD 0)
+    return .ok (tok, OrbBin.HarnessProxy.readModelPolicies (jv.fieldOrNull "model_policies"))
 
 /-- Core's answer for one Antigravity turn: the account, its login and its VPN exit. -/
 structure CoreAntigravityAccount where
@@ -4985,10 +4986,11 @@ def coreAccountsSetup (post : CorePost) (harness model apiUrl stateRoot missionI
     | return .error "Core accounts need an HTTPS connection to Orb Core."
   if harness == "antigravity" then
     return ← coreAntigravitySetup post model stateRoot missionId harnessBin clientBuild
-  match ← mintCoreProxyToken post missionId with
+  match ← mintCoreProxyToken post missionId harness model with
   | .error e => return .error e
-  | .ok (tok, _) =>
-    match ← OrbBin.HarnessProxy.harnessProxySetupWithHome harness model base tok stateRoot missionId with
+  | .ok (tok, policies) =>
+    let catalog := policies.map fun (key, _) => (key, key)
+    match ← OrbBin.HarnessProxy.harnessProxySetupWithHome harness model base tok stateRoot missionId catalog policies with
     | .error e => return .error s!"Core accounts: {e}"
     | .ok setup => return .ok setup
 

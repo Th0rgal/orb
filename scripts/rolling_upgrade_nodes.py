@@ -2638,7 +2638,8 @@ def main(argv=None):
         help="Remote worker as HOST or HOST:/path/to/jobs.db (repeatable; auto-discovered from Core if omitted)",
     )
     parser.add_argument("--local-jobs-db", help="Optional local runner jobs.db path on Core host")
-    parser.add_argument("--ssh-config", default="/root/.config/sandboxed-sh/development-identity/current/ssh/config")
+    fleet_ssh_config = "/root/.config/sandboxed-sh/development-identity/current/ssh/config"
+    parser.add_argument("--ssh-config", default=fleet_ssh_config if os.access(fleet_ssh_config, os.R_OK) else None)
     parser.add_argument("--api-url", help="Core API base URL (auto-discovered from local process if omitted)")
     parser.add_argument("--token-env", default="SANDBOXED_API_TOKEN", help="Env var holding Core API bearer token")
     parser.add_argument("--staged-suffix", default=".new", help="Suffix of staged binary (default: .new)")

@@ -243,6 +243,23 @@ request, ordered by `attempt_index` when reconstructing the sequence.
   hidden by a successful fallback. These observations cannot establish the
   provider's queue time, internal retries, cache hit or final charge.
 
+## Context limits and automatic compaction
+
+Core resolves the combined context window and maximum completion for each model and supplies them to OpenCode and Pi at launch. An explicit route or account limit takes precedence over endpoint discovery. A missing field falls back independently to the exact provider/model default, then the harness fallback. A fallback chain advertises the smallest limits among its eligible targets. The maximum completion describes provider capability. Each harness reserves space for the next reply using its own compaction policy.
+
+| Endpoint and model | Context tokens | Maximum completion tokens | Evidence |
+| --- | ---: | ---: | --- |
+| Infistar Gemini 4 Neon | 1,048,576 | 65,536 | Orb operator account configuration, December 9, 2026 |
+| Infistar Gemini 4 Carbon | 200,000 | 32,000 | Provisional Orb fallback. The authenticated endpoint returned the model ID with no numeric limits. |
+| Surplus Intelligence Gemini 4 Neon | 1,048,576 | 65,536 | Endpoint discovery, December 9, 2026 |
+| Surplus Intelligence Gemini 4 Carbon | 1,048,576 | 524,288 | Endpoint discovery, December 9, 2026 |
+
+Surplus advertises the context in `context_length` and the maximum completion in `top_provider.max_completion_tokens`. Read the gateway that will serve the request. Google documents a unified Carbon context, and Infistar documents endpoint-dependent capabilities. [Surplus model list](https://api.surplusintelligence.ai/v1/models) · [Infistar models API](https://doc.infistar.ai/en/api-reference/models) · [Google Carbon model limits](https://docs.cloud.google.com/gemini/platform/models/gemini/4-carbon)
+
+An automatic summary starts a recovery attempt. Its own small token count cannot prove that the ordinary conversation now fits. The first ordinary model request after a checkpoint must use the reduced context. If it is already over budget, the adapter may reuse the durable checkpoint and retained tool exchanges once without another summarization inference. If the rebuilt context still exceeds the budget, stop the turn and surface the context error. A successful ordinary request below budget rearms compaction for later conversation growth. Recovering a session must preserve this decision. The transcript presents the compaction as activity with an expandable summary.
+
+The regression case has a 200,000-token Carbon window. Ordinary steps after compaction reported 226,489, 229,194 and 231,542 tokens, including cached input. Replaying these observations must admit at most one automatic summarization inference for the episode, including across restart. A separate replay must allow another compaction after a successful ordinary request and subsequent growth.
+
 ## Turn-level recovery
 
 When a harness turn still fails, Core's one classifier

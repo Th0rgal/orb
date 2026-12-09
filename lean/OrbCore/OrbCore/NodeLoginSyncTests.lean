@@ -49,7 +49,9 @@ def run : IO Unit := do
   check ((classify (.error "connection reset by peer")).reason == "transport") "transport"
   check ((classify (.ok (500, errBody "Bearer sk-secret value"))).reason == "http_500")
     "a node code that is not snake case is dropped, never logged"
-  check (transientDispatchError "antigravity_vpn_login_sync_failed:http_409" &&
+  check (transientDispatchError (syncFailedPrefix ++ "timeout") &&
+    !transientDispatchError (syncFailedPrefix ++ "http_409_managed_auth_local_only") &&
+    transientDispatchError "antigravity_vpn_login_sync_failed:http_409" &&
     transientDispatchError "antigravity_vpn_login_sync_failed:timeout" &&
     transientDispatchError "antigravity_vpn_login_sync_failed:http_500_write_failed" &&
     !transientDispatchError "antigravity_vpn_login_sync_failed:http_409_managed_auth_local_only" &&

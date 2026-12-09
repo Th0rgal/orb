@@ -331,7 +331,7 @@ private def pollingRouteState : DesktopState :=
       { p with polling := true, options := some [
           ⟨"", "", "Account connection", "Waiting for exit verification."⟩,
           ⟨"vpn", "", "Direct", ""⟩,
-          ⟨"", "NL", "AirVPN · NL", "Selected"⟩] } }
+          ⟨"", "NL", "NL", "Selected"⟩] } }
 -- While awaiting verification, the selected country is not retryable, while switching routes remains enabled and cancels polling.
 #guard (stepDesktopEvent 120 vp pollingRouteState (.activate (providerRouteId 2))).1.accountRoutePage.any
   (fun p => p.pending.isNone && p.polling)
@@ -1091,7 +1091,7 @@ def main (args : List String) : IO Unit := do
       let opts1 := p1.options.getD []
       unless p1.polling &&
           opts1.any (fun r => r.title == "Account connection" && r.detail == "Waiting for exit verification.") &&
-          opts1.any (fun r => r.title == "AirVPN · NL" && r.action.isEmpty && r.detail == "Selected") &&
+          opts1.any (fun r => r.title == "NL" && r.action.isEmpty && r.detail == "Selected") &&
           !opts1.any (fun r => r.detail == "Retry verification") do
         throw (IO.userError s!"pending route offered retry or failed to arm polling: {repr p1}")
       let (box1, _) := renderWidgetTree 120 (pxToSub 900) (pxToSub 600) pending.initialFocusState pending.theme
@@ -1117,11 +1117,11 @@ def main (args : List String) : IO Unit := do
       let rePending ← waitUntil retrying 300 (fun s => s.accountRoutePage.any (fun p => p.pending.isNone && p.polling))
         "retry write did not enter pending reread state"
       let settled ← waitUntil rePending 500
-        (fun s => s.accountRoutePage.any (fun p => !p.polling && (p.options.getD []).any (·.detail == "Verified exit · Alkaid · 192.0.2.20")))
+        (fun s => s.accountRoutePage.any (fun p => !p.polling && (p.options.getD []).any (·.detail == "Verified exit")))
         "retried pending route did not reread until verified"
       let some p3 := settled.accountRoutePage | throw (IO.userError "missing settled route page")
       let opts3 := p3.options.getD []
-      unless !p3.polling && opts3.any (fun r => r.title == "AirVPN · NL" && r.action.isEmpty && r.detail == "Selected") &&
+      unless !p3.polling && opts3.any (fun r => r.title == "NL · Alkaid" && r.action.isEmpty && r.detail == "Selected") &&
           !opts3.any (fun r => r.detail == "Retry verification") do
         throw (IO.userError s!"settled verified route invalid: {repr p3}")
       -- Settled page remains quiescent and stops issuing account-route reads.
@@ -1634,7 +1634,7 @@ private def routeButtonsText (opts : List AccountRouteOption) : String :=
   let rendered := routeButtonsText [
     ⟨"", "", "Account connection", "Direct"⟩,
     ⟨"vpn", "", "Direct", "Confirm Direct route"⟩,
-    ⟨"vpn", "NL", "AirVPN · NL", ""⟩]
+    ⟨"vpn", "NL", "NL", ""⟩]
   rendered.contains "Confirm" && rendered.contains "Select" && !rendered.contains "Retry"
 
 #guard

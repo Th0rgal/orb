@@ -59,6 +59,7 @@ structure RemoteJobSupervisor where
   devMode           : Bool
   telemetrySink?    : Option TelemetrySink := none
   providerHub?      : Option ProviderRuntimeHub := none
+  modelPolicies : String → Array String → IO ModelPolicies := fun _ _ => pure #[]
   vpnPool?          : Option AccountVpnPool.Pool := none
   vpnCoordinatorDir : String := ""
   vpnMeshRelayUrl?  : Option (String → String → Option String) := none
@@ -98,6 +99,18 @@ private def isSafeWorkspaceIdSeg (s : String) : Bool :=
   s != "." &&
   s != ".." &&
   !s.toList.any (fun c => c == '/' || c == '\\' || c.toNat == 0)
+
+/-- Use same-directory atomic renames so a concurrent resume never reads a partially written
+    plugin. Paths and file names are supplied solely by the runner. -/
+private def stageRemoteCompactionPlugin (harness : String) : String × Array (String × String) := Id.run do
+  let mut cmd := "(umask 077; mkdir -p \"$orb_guard_dir\" || exit 1; "
+  let mut vars := #[]
+  for (file, source) in compactionPluginFiles harness do
+    let key := s!"ORB_GUARD_FILE_{vars.size}"
+    vars := vars.push (key, base64Encode source.toUTF8)
+    cmd := cmd ++ "orb_guard_tmp=$(mktemp \"$orb_guard_dir/.stage.XXXXXX\") && printf %s \"$" ++ key ++
+      "\" | base64 -d > \"$orb_guard_tmp\" && mv -f \"$orb_guard_tmp\" \"$orb_guard_dir/" ++ file ++ "\" || exit 1; "
+  return (cmd ++ ") || exit 1; ", vars)
 
 private def parseTagsArray (raw : String) : Array String :=
   match OrbBin.Json.parse raw with
@@ -482,9 +495,6 @@ def missionHasManagedPlacement (store : CoreStore) (mc? : Option ManagedComputeS
 
 private def ensureDurableJobsTableLocal (store : CoreStore) : IO Unit := do
   OrbCore.RemoteFleetAndRelay.ensureDurableJobsTable store
-  discard <| execParamQuery store.missionsDb
-    "CREATE TABLE IF NOT EXISTS remote_log_offsets (job_id TEXT PRIMARY KEY, published_offset INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '');"
-    #[]
   discard <| execParamQuery store.projectsDb
     ("CREATE TABLE IF NOT EXISTS remote_jobs (" ++
      "job_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, node_id TEXT NOT NULL, kind TEXT NOT NULL, " ++
@@ -505,8 +515,7 @@ def piCatalogFor (store : CoreStore) (ownerUserId bootstrapAdminId modelKey : St
       extra := extra.push (v, (opt.fieldStr? "label").getD v)
   return extra
 
-/-- Embedded copy of `pi/orb-extension/index.ts` staged automatically on nodes that do not yet
-    have `/opt/sandboxed-tools/pi-orb-extension/index.ts` pre-installed. -/
+/-- The versioned Pi MCP bridge shipped with this Core release. -/
 private def embeddedPiOrbExtensionTs : String :=
   include_str "../../../pi/orb-extension/index.ts"
 
@@ -1170,7 +1179,8 @@ def prepareRemoteHarnessCommand
     -- Gather the complete Orb Core routable model catalog (chains + curated + user-configured + current override)
     -- so mid-session `set_model` can switch to any model on the same persistent JSONL session.
     let extraCatalog ← piCatalogFor store spec.ownerUserId bootstrapAdminId modelKey
-    let modelsJson := OrbBin.HarnessProxy.piModelsJson proxyBase extraCatalog
+    let policies ← sup.modelPolicies spec.ownerUserId (policyKeys "pi" modelKey extraCatalog)
+    let modelsJson := OrbBin.HarnessProxy.piModelsJson proxyBase extraCatalog policies
     let modelsB64 := base64Encode modelsJson.toUTF8
     let extB64 := base64Encode embeddedPiOrbExtensionTs.toUTF8
     let effClean := modelEffort
@@ -1181,16 +1191,18 @@ def prepareRemoteHarnessCommand
       if isSafeWorkspaceIdSeg spec.missionId then spec.missionId else "mission"
     -- Stage per-mission `0700` PI_CODING_AGENT_DIR, `0600` models.json (no literal secrets),
     -- persistent mission session `.jsonl`, and Orb extension without placing any token in argv.
+    let (guardStage, guardVars) := stageRemoteCompactionPlugin "pi"
     let piStagePrelude :=
       s!"(umask 077; orb_pi_root=\"${"{HOME:-/tmp}"}/.pi/orb-missions/{safeMissionSeg}\"; " ++
       "mkdir -p \"$orb_pi_root/sessions\" \"$orb_pi_root/extensions/orb-extension\" && chmod 700 \"$orb_pi_root\" \"$orb_pi_root/sessions\"; " ++
       "printf %s \"$ORB_PI_MODELS_JSON_B64\" | base64 -d > \"$orb_pi_root/models.json\" && chmod 600 \"$orb_pi_root/models.json\"; " ++
       "if [ -n \"${ORB_PI_EXTENSION_PATH:-}\" ] && [ -f \"$ORB_PI_EXTENSION_PATH\" ]; then " ++
       "ln -sfn \"$ORB_PI_EXTENSION_PATH\" \"$orb_pi_root/extensions/orb-extension/index.ts\"; " ++
-      "elif [ -f /opt/sandboxed-tools/pi-orb-extension/index.ts ]; then " ++
-      "ln -sfn /opt/sandboxed-tools/pi-orb-extension/index.ts \"$orb_pi_root/extensions/orb-extension/index.ts\"; " ++
-      "else printf %s \"$ORB_PI_EXT_B64\" | base64 -d > \"$orb_pi_root/extensions/orb-extension/index.ts\" && chmod 600 \"$orb_pi_root/extensions/orb-extension/index.ts\"; fi) || exit 1; " ++
+      "else orb_ext_tmp=$(mktemp \"$orb_pi_root/extensions/orb-extension/.index.XXXXXX\") && " ++
+      "printf %s \"$ORB_PI_EXT_B64\" | base64 -d > \"$orb_ext_tmp\" && " ++
+      "mv -f \"$orb_ext_tmp\" \"$orb_pi_root/extensions/orb-extension/index.ts\"; fi) || exit 1; " ++
       s!"export PI_CODING_AGENT_DIR=\"${"{HOME:-/tmp}"}/.pi/orb-missions/{safeMissionSeg}\"; " ++
+      "orb_guard_dir=\"$PI_CODING_AGENT_DIR/extensions/orb-compaction\"; " ++ guardStage ++
       "orb_pi_session=\"$PI_CODING_AGENT_DIR/sessions/mission.jsonl\"; " ++
       "orb_pi_ext=\"$PI_CODING_AGENT_DIR/extensions/orb-extension/index.ts\"; "
     let rpcInner :=
@@ -1204,7 +1216,7 @@ def prepareRemoteHarnessCommand
       "if sandboxed-node pi-rpc --probe </dev/null >/dev/null 2>&1; then " ++
       rpcInner ++ "; else " ++ cliFallback ++ "; fi <&3"
     let mut envs : Array (String × String) :=
-      skillEnvs ++ promptEnvs ++ mcpEnvs ++ #[
+      skillEnvs ++ promptEnvs ++ mcpEnvs ++ guardVars ++ #[
         ("SANDBOXED_PROXY_API_KEY", pTok),
         ("NO_COLOR", "1"),
         ("PI_OFFLINE", "1"),
@@ -1223,13 +1235,9 @@ def prepareRemoteHarnessCommand
     let pTok ← match ← mintMissionProxyToken store spec.missionId spec.ownerUserId (nowSec + 86400) with
       | .ok t => pure t
       | .error e => return .error s!"failed to mint mission proxy token: {e}"
-    let rawModel := spec.modelOverride.trimAscii.toString
-    let strippedModel :=
-      if rawModel.startsWith "builtin/" then (rawModel.drop 8).toString
-      else if rawModel.startsWith "sandboxed-sh/" then (rawModel.drop 13).toString
-      else rawModel
-    let modelKey := if strippedModel.isEmpty then "smart" else strippedModel
-    let ocCfg := openCodeProxyConfigJson modelKey proxyBase mcpRpcUrl?
+    let modelKey := openCodeModelKey spec.modelOverride
+    let policies ← sup.modelPolicies spec.ownerUserId #[modelKey]
+    let ocCfg := openCodeProxyConfigJson modelKey proxyBase mcpRpcUrl? policies
     let planArg := if isPlanPrompt || spec.authorityMode == "readonly" && false then " --agent plan" else if isPlanPrompt then " --agent plan" else ""
     let sessArg :=
       match resumeSid? with
@@ -1242,13 +1250,17 @@ def prepareRemoteHarnessCommand
     let acpInner := s!"sandboxed-node opencode-acp{acpPlan}{sessArg} --model {shellSingleQuote s!"builtin/{modelKey}"}"
     let runAcp := if mcpRpcUrl?.isSome then acpInner else wrapWithRemoteMcp "opencode" acpInner
     let runCli := if mcpRpcUrl?.isSome then inner else wrapWithRemoteMcp "opencode" inner
+    unless isSafeWorkspaceIdSeg spec.missionId do return .error "invalid_mission_id"
+    let (guardStage, guardVars) := stageRemoteCompactionPlugin "opencode"
     let cmd :=
       wsPrefix ++ skillPrelude ++ fd3Prelude ++
+      "orb_guard_dir=\"$HOME/.orb/compaction/\"" ++ shellSingleQuote spec.missionId ++ "; " ++ guardStage ++
+      "export ORB_COMPACTION_PLUGIN=\"$orb_guard_dir\"; " ++ OrbBin.OpenCodeCompaction.seedConfigDepsShell ++
       "command -v opencode >/dev/null 2>&1 || { echo 'opencode is not installed on this node' >&2; exit 127; }; " ++
-      "if sandboxed-node opencode-acp --probe </dev/null >/dev/null 2>&1; then " ++
-      runAcp ++ "; else " ++ runCli ++ "; fi <&3"
+      OrbBin.OpenCodeCompaction.withCliPauseReceipt ("if sandboxed-node opencode-acp --probe </dev/null >/dev/null 2>&1; then " ++
+        runAcp ++ "; else " ++ runCli ++ "; fi <&3")
     let envs :=
-      skillEnvs ++ promptEnvs ++ mcpEnvs ++ #[
+      skillEnvs ++ promptEnvs ++ mcpEnvs ++ guardVars ++ #[
         ("SANDBOXED_PROXY_API_KEY", pTok),
         ("NO_COLOR", "1"),
         ("OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS", "600000"),
@@ -1386,47 +1398,35 @@ def prepareRemoteHarnessCommand
           (allowVpn := sup.vpnPool?.isSome && sup.vpnMeshRelayUrl?.isSome)
           (vpnBlocked := antigravityVpnBlocked store sup)
           (model := spec.modelOverride)
-    -- A VPN-routed account runs from its own login slot and only through the account relay.
-    let mut vpnSlot? : Option String := none
+    let mut loginSlot? : Option String := none
+    let mut selectedId? := bound?
+    let mut needsVpn := false
     if let some oauthFile := adminDirectOauth? then
-      if !oauthFile.isEmpty then
-        if let some hp := (← loadHydratedProviders store coreWorkDir).find? (fun hp =>
-            hp.providerType == "antigravity" && hp.enabled && hp.boundOauthFile == oauthFile) then
-          match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb hp.id with
-          | .ok (.direct _) => pure ()
-          | .ok _ => vpnSlot? := some (antigravityLoginSlot hp.id)
-          | .error _ => return .error "antigravity_vpn_route_store_unavailable"
-    if let some oauthFile := adminDirectOauth? then
-      match vpnSlot? with
-      | none =>
-        -- Fail closed, as for a VPN slot: the turn runs as the account Core chose or not at all.
-        -- A node that keeps its own sign-in (`SANDBOXED_NODE_ANTIGRAVITY_LOCAL_ONLY`) answers 409;
-        -- ignoring that ran agy as the node's own login, a ToS-banned account the operator had
-        -- deleted from Core (dev, 2 Dec 2026: uruk).
-        if let some payload ← readAdminAntigravitySyncPayload? oauthFile then
-          match ← (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT" "/managed-auth/antigravity" (some payload) #[] 8000).toBaseIO with
-          | .ok (.ok (code, _, _, _, _)) =>
-            if code == 409 then return .error "antigravity_node_keeps_own_login"
-            unless 200 ≤ code && code < 300 do return .error "antigravity_login_sync_failed"
-          | _ => return .error "antigravity_login_sync_failed"
-      | some slot =>
-        -- Fail closed: without its own slot on the node this account must not run at all.
-        if slot.isEmpty then return .error "antigravity_vpn_login_unavailable"
-        let some payload ← readAdminAntigravitySyncPayload? oauthFile
-          | return .error "antigravity_vpn_login_unavailable"
-        -- Serialized per (node, slot) and retried on transient outcomes; logs carry reasons only.
-        let attempt : IO OrbCore.NodeLoginSync.Attempt := do
-          let r ← (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT"
-            s!"/managed-auth/antigravity?slot={slot}&default=false" (some payload) #[] 8000).toBaseIO
-          return OrbCore.NodeLoginSync.classify (match r with
-            | .ok (.ok (code, _, jv?, _, _)) => .ok (code, jv?)
-            | .ok (.error e) => .error e
-            | .error e => .error (toString e))
-        let log := fun (line : String) =>
-          IO.eprintln s!"[antigravity-login-sync] mission={spec.missionId} node={effNodeId} slot={slot}: {line}"
-        if let .error reason ← OrbCore.NodeLoginSync.syncWithRetry OrbCore.NodeLoginSync.loginSyncLocks
-            s!"{effNodeId}/{slot}" attempt (log := log) then
-          return .error (OrbCore.NodeLoginSync.syncFailedPrefix ++ reason)
+      let some account := (← loadHydratedProviders store coreWorkDir).find? (fun hp =>
+          hp.providerType == "antigravity" && hp.enabled && hp.boundOauthFile == oauthFile && !oauthFile.isEmpty)
+        | return .error "antigravity_login_unavailable"
+      selectedId? := some account.id
+      let slot := antigravityLoginSlot account.id
+      if slot.isEmpty then return .error "antigravity_login_unavailable"
+      match ← OrbCore.AccountVpnRoutes.snapshot store.missionsDb account.id with
+      | .ok (.direct _) => pure ()
+      | .ok (.vpn _) => needsVpn := true
+      | .error _ => return .error "antigravity_vpn_route_store_unavailable"
+      let some payload ← readAdminAntigravitySyncPayload? oauthFile
+        | return .error "antigravity_login_unavailable"
+      loginSlot? := some slot
+      let attempt : IO OrbCore.NodeLoginSync.Attempt := do
+        let r ← (callRemoteNodeHttpOpt relayHub? mc? effNodeId "PUT"
+          s!"/managed-auth/antigravity?slot={slot}&default=false" (some payload) #[] 8000).toBaseIO
+        return OrbCore.NodeLoginSync.classify (match r with
+          | .ok (.ok (code, _, jv?, _, _)) => .ok (code, jv?)
+          | .ok (.error e) => .error e
+          | .error e => .error (toString e))
+      let log := fun (line : String) =>
+        IO.eprintln s!"[antigravity-login-sync] mission={spec.missionId} node={effNodeId} slot={slot}: {line}"
+      if let .error reason ← OrbCore.NodeLoginSync.syncWithRetry OrbCore.NodeLoginSync.loginSyncLocks
+          s!"{effNodeId}/{slot}" attempt (log := log) then
+        return .error (OrbCore.NodeLoginSync.syncFailedPrefix ++ reason)
     if !legacyAdmin && adminDirectOauth?.isNone then
       let some hub := sup.providerHub? | return .error "native_subscription_disabled"
       unless (← NativeSharedWorkspace.executionEnabled) && !sup.devMode do return .error "native_subscription_disabled"
@@ -1456,26 +1456,20 @@ def prepareRemoteHarnessCommand
       let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++ "exec python3 -I -c " ++ shellSingleQuote worker ++ " " ++ args
       return .ok { command := cmd, envPairs := skillEnvs ++ promptEnvs ++ #[
         ("ORB_NATIVE_CORE", apiBase), ("ORB_NATIVE_ANTIGRAVITY_TOKEN", bearer)], managedAuth := #[], proxyToken := bearer, antigravityAccountId? := some account }
-    let agyAcctId? ← match bound? with
-      | some a => pure (some a)
-      | none =>
-        let hydrated ← loadHydratedProviders store coreWorkDir
-        pure ((hydrated.find? (fun hp => hp.providerType == "antigravity" && hp.enabled &&
-          adminDirectOauth?.all (fun f => f.isEmpty || hp.boundOauthFile == f))).map (·.id))
-    let vpnEnvs ← match ← resolveAntigravityVpnProxyEnvs store sup agyAcctId? apiBase with
+    let vpnEnvs ← match ← resolveAntigravityVpnProxyEnvs store sup selectedId? apiBase with
       | .ok es => pure es
       | .error e => return .error e
-    if vpnSlot?.isSome && vpnEnvs.isEmpty then return .error "antigravity_vpn_relay_unconfigured"
+    if needsVpn && vpnEnvs.isEmpty then return .error "antigravity_vpn_relay_unconfigured"
     let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++
       "command -v agy >/dev/null 2>&1 || { echo 'agy is not installed on this node' >&2; exit 127; }; " ++
       invocation spec.modelOverride
     let envs := skillEnvs ++ promptEnvs ++ mcpEnvs ++ vpnEnvs ++ #[("NO_COLOR", "1")]
     return .ok {
       command := cmd, envPairs := envs, proxyToken := "",
-      managedAuth := match vpnSlot? with
+      managedAuth := match loginSlot? with
         | some slot => #[s!"antigravity:{slot}"]
         | none => #["antigravity"],
-      antigravityAccountId? := agyAcctId?, antigravityOauthFile? := adminDirectOauth?
+      antigravityAccountId? := selectedId?, antigravityOauthFile? := adminDirectOauth?
     }
 
   else
@@ -2195,10 +2189,13 @@ def antigravityVerifyAction? (backend message : String) (acct? : Option String) 
 /-- The `error` event payload of a failed turn: its message, plus `code` and `account_action`
     when the account needs its owner's verification (`antigravityVerifyAction?`). -/
 def turnErrorPayload (backend message : String) (acct? : Option String) : JVal :=
-  match antigravityVerifyAction? backend message acct? with
-  | some action => .obj #[("message", .str message), ("code", .str "antigravity_verification_required"),
-      ("account_action", action)]
-  | none => .obj #[("message", .str message)]
+  if backend == "pi" && message == OrbBin.ClaudeControl.piOutputLimitError then
+    .obj #[("message", .str message), ("code", .str "pi_output_limit")]
+  else
+    match antigravityVerifyAction? backend message acct? with
+    | some action => .obj #[("message", .str message), ("code", .str "antigravity_verification_required"),
+        ("account_action", action)]
+    | none => .obj #[("message", .str message)]
 
 /-- Only protocol events are assistant output for native agy. Its raw log can contain an
     interactive login URL or a partial JSON line when bounded by the node's tail limit. -/
@@ -2231,9 +2228,10 @@ private def consumeRemoteLogPage (store : CoreStore) (broadcastHub? : Option Bro
   if !lines.isEmpty || terminalEof then
     let published := nextOffset - tail.utf8ByteSize
     discard <| execParamQuery store.missionsDb
-      ("INSERT INTO remote_log_offsets(job_id,published_offset,updated_at) VALUES(?1,CAST(?2 AS INTEGER),?3) " ++
-       "ON CONFLICT(job_id) DO UPDATE SET published_offset=excluded.published_offset,updated_at=excluded.updated_at;")
-      #[jobId, s!"{published}", formatEpochIso8601Utc (← nowEpoch)]
+      ("INSERT INTO remote_log_offsets(job_id,published_offset,updated_at,terminal_code) VALUES(?1,CAST(?2 AS INTEGER),?3,?4) " ++
+       "ON CONFLICT(job_id) DO UPDATE SET published_offset=excluded.published_offset,updated_at=excluded.updated_at,terminal_code=excluded.terminal_code;")
+      #[jobId, s!"{published}", formatEpochIso8601Utc (← nowEpoch),
+        if backend == "pi" && next.lastError? == some OrbBin.ClaudeControl.piOutputLimitError then "pi_output_limit" else ""]
   return (next, tail)
 
 private def validRemoteLogWindow (offset next len : Nat) (chunk : String) : Bool :=
@@ -2437,24 +2435,26 @@ def cancelActiveRemoteJobForMission
   let markCancelState (jid targetState : String) : IO Unit := do
     if !jid.isEmpty then
       discard <| execParamQuery store.missionsDb
-        "UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');"
-        #[jid, targetState, nowIso]
+        "UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 AND mission_id=?4 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');"
+        #[jid, targetState, nowIso, missionId]
       discard <| execParamQuery store.projectsDb
         ("UPDATE remote_jobs SET state=?2, heartbeat_at=?3, " ++
          "finished_at=CASE WHEN ?2='cancelled' THEN COALESCE(finished_at,?3) ELSE finished_at END, updated_at=?3 " ++
-         "WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');")
-        #[jid, targetState, nowIso]
-    if targetState == "cancelled" then
+         "WHERE job_id=?1 AND mission_id=?4 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');")
+        #[jid, targetState, nowIso, missionId]
+    -- Each job requires its own node receipt. Other jobs still receive the
+    -- mission-wide stop intent; their pollers confirm them independently.
+    if targetState == "cancel_requested" then
       discard <| execParamQuery store.missionsDb
-        ("UPDATE remote_node_jobs SET state='cancelled', updated_at=?2 WHERE mission_id=?1 " ++
+        ("UPDATE remote_node_jobs SET state='cancel_requested', updated_at=?2 WHERE mission_id=?1 " ++
          "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested');")
         #[missionId, nowIso]
       discard <| execParamQuery store.projectsDb
-        ("UPDATE remote_jobs SET state='cancelled', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE mission_id=?1 " ++
+        ("UPDATE remote_jobs SET state='cancel_requested', updated_at=?2 WHERE mission_id=?1 AND kind='mission' " ++
          "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost','submitting','uncertain','cancel_requested');")
         #[missionId, nowIso]
   if jobId.isEmpty || nodeId.isEmpty then
-    markCancelState jobId "cancelled"
+    markCancelState jobId "cancel_requested"
     return false
   -- Persist durable cancellation intent BEFORE calling the node (`FLT-06`): if the
   -- node is partitioned, the poller and startup reattachment keep retrying `/cancel`
@@ -2593,6 +2593,11 @@ private def activateRemoteRunUnlocked (store : CoreStore) (mid jid gen nowIso : 
   if changed.size ≤ 1 then return .error "remote_goal_dispatch_fenced"
   return .ok changed
 
+/-- The first-output clock starts with the first confirmed running receipt.
+    Time waiting for a node slot is outside the harness's execution budget. -/
+def firstOutputDeadline (previous : Option UInt64) (running : Bool) (now budget : UInt64) : Option UInt64 :=
+  if running && budget > 0 then some (previous.getD (now + budget)) else none
+
 mutual
 
 /-- Background poller streaming NDJSON logs and terminal state for an active `OrbNode` job. -/
@@ -2639,6 +2644,11 @@ partial def spawnRemoteJobPoller
     let mut acc : RemoteStreamAcc := {}
     let mut unreachableNotified : Bool := false
     if initialOffset > 0 then
+      if backend == "pi" then
+        if let .ok rows ← execParamQuery store.missionsDb
+            "SELECT terminal_code FROM remote_log_offsets WHERE job_id=?1;" #[jobId] then
+          if rows.size > 1 && cell rows[1]! 0 == "pi_output_limit" then
+            acc := { acc with lastError? := some OrbBin.ClaudeControl.piOutputLimitError }
       if let .ok tdRows ← execParamQuery store.missionsDb
           ("SELECT COALESCE(payload,''), COALESCE(content,'') FROM mission_events " ++
            "WHERE mission_id=?1 AND event_type='text_delta' " ++
@@ -2666,7 +2676,7 @@ partial def spawnRemoteJobPoller
     -- stream, which logs the error but does not exit) would otherwise hang the turn forever.
     -- Only fresh turns are watched: a poller resumed mid-turn may be inside a long tool call.
     let firstEventSecs := ((← IO.getEnv "SANDBOXED_TURN_FIRST_EVENT_SECS").bind String.toNat?).getD 900
-    let turnStartSec ← nowEpoch
+    let mut firstOutputDeadline? : Option UInt64 := none
     while keepRunning do
       IO.sleep 350
       -- The poller must not retry an unreachable node after its store shuts down.
@@ -2881,8 +2891,9 @@ partial def spawnRemoteJobPoller
                "finished_at=CASE WHEN ?2 IN ('succeeded','failed','cancelled','lost') THEN ?3 ELSE finished_at END, updated_at=?3 " ++
                "WHERE job_id=?1 AND (state<>'cancel_requested' OR ?2 IN ('succeeded','failed','cancelled','lost'));")
               #[jobId, jState, nowIso]
-            if jState == "running" && initialOffset == 0 && firstEventSecs > 0 && !acc.sawActivity &&
-                nowSec ≥ turnStartSec + firstEventSecs.toUInt64 then
+            let confirmedRunning := jState == "running" && (jv.fieldStr? "state").isSome
+            firstOutputDeadline? := firstOutputDeadline firstOutputDeadline? confirmedRunning nowSec firstEventSecs.toUInt64
+            if initialOffset == 0 && !acc.sawActivity && firstOutputDeadline?.any (nowSec ≥ ·) then
               keepRunning := false
               let hdrs := #[("x-sandboxed-cancel-actor", "core"), ("x-sandboxed-cancel-reason", "No harness output")]
               discard <| callRemoteNodeHttpOpt relayHub? mc? effNodeId "POST" s!"/jobs/{jobId}/cancel" (some (.obj #[])) hdrs 8000
@@ -2909,9 +2920,14 @@ partial def spawnRemoteJobPoller
               keepRunning := false
               if !proxyTok.isEmpty then
                 revokeSingleMissionProxyToken store proxyTok
+              -- Older Pi nodes exit zero even when agent_end reports an empty output-limit stop.
+              -- The job ledger above records the process receipt; the turn follows the harness outcome.
+              let piLimit := backend == "pi" && acc.lastError? == some OrbBin.ClaudeControl.piOutputLimitError
+              let turnState := if jState == "succeeded" && piLimit then "failed" else jState
               let termReason :=
-                if jState == "succeeded" then "completed"
-                else if jState == "cancelled" then "cancelled"
+                if turnState == "succeeded" then "completed"
+                else if turnState == "cancelled" then "cancelled"
+                else if turnState == "failed" && piLimit then "pi_output_limit"
                 else "remote_job_failed"
               discard <| execParamQuery store.missionsDb
                 "UPDATE mission_runs SET execution_state='terminal', terminal_reason=?2, updated_at=?3 WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
@@ -2931,24 +2947,24 @@ partial def spawnRemoteJobPoller
               let nodeErr? := ((jv.fieldStr? "error").filter (!·.trimAscii.toString.isEmpty)).map fun msg =>
                 if backend == "antigravity" then (OrbBin.ClaudeControl.antigravityAccountError? msg).getD msg else msg
               let logTail := missionLogTail backend ((jv.fieldStr? "log_tail").getD "")
-              let exitCode := (jv.fieldInt? "exit_code").getD (if jState == "succeeded" then 0 else 1)
+              let exitCode := (jv.fieldInt? "exit_code").getD (if turnState == "succeeded" then 0 else 1)
               let finalText :=
                 if !acc.text.trimAscii.toString.isEmpty then acc.text
-                else if jState == "succeeded" && !logTail.trimAscii.toString.isEmpty &&
+                else if turnState == "succeeded" && !logTail.trimAscii.toString.isEmpty &&
                         backend != "opencode" && backend != "pi" && backend != "claudecode" && backend != "claude" && backend != "codex" && backend != "antigravity" then
                   logTail.trimAscii.toString
                 else ""
-              let finalText ← if isGoal && backend == "codex" && jState == "succeeded" then
+              let finalText ← if isGoal && backend == "codex" && turnState == "succeeded" then
                 codexGoalFinalText store missionId jobId finalText else pure finalText
-              if jState == "succeeded" && !finalText.isEmpty then
+              if turnState == "succeeded" && !finalText.isEmpty then
                 emitMissionEventAndBroadcast store broadcastHub? missionId "assistant_message"
                   (renderCompact (.obj #[("content", .str finalText)])) nowIso
-              else if jState != "succeeded" && jState != "cancelled" then
+              else if turnState != "succeeded" && turnState != "cancelled" then
                 let errMsg :=
                   acc.lastError?
                     |>.orElse (fun _ => nodeErr?)
                     |>.getD (if !logTail.trimAscii.toString.isEmpty then (logTail.trimAscii.toString.take 600).toString
-                             else s!"Remote job `{jobId}` {jState} (exit_code={exitCode})")
+                             else s!"Remote job `{jobId}` {turnState} (exit_code={exitCode})")
                 emitMissionEventAndBroadcast store broadcastHub? missionId "error"
                   (renderCompact (turnErrorPayload backend errMsg agyAcctId?)) nowIso
               if curSid?.isNone then
@@ -2975,7 +2991,7 @@ partial def spawnRemoteJobPoller
                   outputTokens?    := acc.outputTokens?
                   cacheReadTokens? := acc.cacheReadTokens?
                   costCents        := (mRec?.map (·.totalCostCents)).getD 0
-                  interrupted      := jState != "succeeded"
+                  interrupted      := turnState != "succeeded"
                 }
                 observeControlTurnFinished tSink missionId turnUsage ownerUid? ownerUname? nowSec
               if proxyTok.isEmpty then
@@ -2990,7 +3006,7 @@ partial def spawnRemoteJobPoller
                   (ownerUserId := (mRec?.map MissionRecord.ownerUserId).getD "")
 
               let nextQueued? ←
-                if jState == "cancelled" || !(← pollerOwnsGeneration) || (isGoal && jState == "succeeded" && !finalDrained) then pure none
+                if turnState == "cancelled" || !(← pollerOwnsGeneration) || (isGoal && turnState == "succeeded" && !finalDrained) then pure none
                 else claimNextQueuedFollowup? store missionId curRunGen nowIso
               match nextQueued?, mRec? with
               | some (qUid, nextMsgId, nextPrompt), some mr =>
@@ -3076,7 +3092,7 @@ partial def spawnRemoteJobPoller
                 return ()
               | _, _ =>
                 if !(← pollerOwnsGeneration) then break
-                if jState == "succeeded" then
+                if turnState == "succeeded" then
                   if let some goal := (mRec?.filter (·.goalMode)).map (·.goalObjective) then
                     match ← settleRemoteGoal store missionId jobId goal finalText capturedGen nowSec
                       (curSid?.any (resumableGoalSession backend)) finalDrained with
@@ -3107,7 +3123,7 @@ partial def spawnRemoteJobPoller
                     decisionArmed := cellNat cRows[1]! 1 > 0
                 -- A "succeeded" job with no text and no tool call did no work.
                 let emptyVerdict? ←
-                  if jState == "succeeded" && finalText.isEmpty && !decisionArmed && (← pollerOwnsGeneration) then
+                  if turnState == "succeeded" && finalText.isEmpty && !decisionArmed && (← pollerOwnsGeneration) then
                     settleEmptyTurn store broadcastHub? missionId nowIso nowSec
                   else pure none
                 let transientErrHint? :=
@@ -3119,12 +3135,12 @@ partial def spawnRemoteJobPoller
                     | none =>
                       if !logTail.trimAscii.toString.isEmpty then some ((logTail.trimAscii.toString.take 600).toString) else none
                 let agyQuotaVerdict? ←
-                  if backend == "antigravity" && jState != "succeeded" && jState != "cancelled" && (← pollerOwnsGeneration) then
+                  if backend == "antigravity" && turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
                     settleAntigravityQuotaFailover store sup.providerHub? broadcastHub? coreWorkDir missionId nowIso nowSec transientErrHint? agyAcctId? agyOauthFile?
                   else pure none
                 let transientVerdict? ←
                   if let some v := agyQuotaVerdict? then pure (some v)
-                  else if jState != "succeeded" && jState != "cancelled" && (← pollerOwnsGeneration) then
+                  else if turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
                     settleTransientTurnFailure store broadcastHub? missionId nowIso nowSec transientErrHint?
                   else pure none
                 let mut curTermReason := ""
@@ -3136,17 +3152,17 @@ partial def spawnRemoteJobPoller
                 let nextMissionStatus :=
                   if let some verdict := emptyVerdict? then verdict
                   else if let some (tStatus, _) := transientVerdict? then tStatus
-                  else if jState == "succeeded" then
+                  else if turnState == "succeeded" then
                     if armedWakeups > 0 then "awaiting_user" else "completed"
-                  else if jState == "cancelled" then
+                  else if turnState == "cancelled" then
                     if isProvErr then "interrupted" else "cancelled"
                   else "failed"
                 let nextTermReason :=
                   if emptyVerdict?.isSome then (if nextMissionStatus == "failed" then "empty_turn" else "empty_turn_retry")
                   else if let some (_, tReason) := transientVerdict? then tReason
                   else if nextMissionStatus == "awaiting_user" then "awaiting_wakeup"
-                  else if jState == "cancelled" && isProvErr then "provider_error"
-                  else if jState == "cancelled" && termReason.isEmpty then "remote_job_cancelled"
+                  else if turnState == "cancelled" && isProvErr then "provider_error"
+                  else if turnState == "cancelled" && termReason.isEmpty then "remote_job_cancelled"
                   else termReason
                 if transientVerdict?.isSome then
                   discard <| execParamQuery store.missionsDb
@@ -3155,7 +3171,7 @@ partial def spawnRemoteJobPoller
                 -- Only the observer that owns the current generation may settle
                 -- the mission. A stale poller still closes its own job ledger,
                 -- but cannot overwrite a newer turn's status or an already-settled turn.
-                if jState == "cancelled" then
+                if turnState == "cancelled" then
                   discard <| applyLateRemoteCancelFence store broadcastHub? missionId jobId
                     nextMissionStatus nextTermReason finalText nowIso capturedGen.toNat
                 else if let .ok updated ← execParamQuery store.missionsDb

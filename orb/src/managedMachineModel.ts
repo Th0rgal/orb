@@ -195,18 +195,6 @@ export const managedNodeIds = (m: Pick<ManagedMachine, "id" | "node_id">) => [..
 export const machineName = (m: Pick<ManagedMachine, "name" | "id">) => m.name || m.id;
 export const isStarting = (m: Pick<ManagedMachine, "state">) => m.state === "provisioning" || m.state === "enrolling";
 
-export interface ManagedSettings { antigravity_on_managed: boolean }
-/** `null` when the backend has no settings endpoint. */
-export async function getManagedSettings(): Promise<ManagedSettings | null> {
-  try { return await api<ManagedSettings>("/api/managed-machines/settings", { method: "GET" }); }
-  catch (error) { if (error instanceof ApiError && (error.status === 404 || error.status === 405)) return null; throw error; }
-}
-export const putManagedSettings = async (body: ManagedSettings) => {
-  const saved = await api<ManagedSettings>("/api/managed-machines/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("orb:managed-providers-changed"));
-  return saved;
-};
-
 /** `null` when the backend predates per-provider configuration (404). */
 export async function listManagedProviders(): Promise<ManagedProviderInfo[] | null> {
   try {
@@ -624,7 +612,6 @@ export interface ManagedCatalogState {
   enabled: boolean;
   providers: ManagedProviderInfo[];
   budget: ManagedBudget | null;
-  settings: ManagedSettings | null;
 }
 
 const EMPTY_CATALOG: ManagedCatalogState = {
@@ -632,7 +619,6 @@ const EMPTY_CATALOG: ManagedCatalogState = {
   enabled: false,
   providers: [],
   budget: null,
-  settings: null,
 };
 
 const [managedCatalog, setManagedCatalog] = createSignal<ManagedCatalogState>(EMPTY_CATALOG);
@@ -655,13 +641,10 @@ export async function refreshManagedCatalog(force = false): Promise<void> {
   let run: Promise<void> | null = null;
   run = (async () => {
     try {
-      const [res, settings] = await Promise.all([
-        listManagedMachines().catch(() => null),
-        getManagedSettings().catch(() => null),
-      ]);
+      const res = await listManagedMachines().catch(() => null);
       if (version !== connectionVersion()) return;
       if (!res) {
-        setManagedCatalog({ loaded: true, enabled: false, providers: [], budget: null, settings });
+        setManagedCatalog({ loaded: true, enabled: false, providers: [], budget: null });
         setDefaultAutoManagedTarget(null);
         return;
       }
@@ -689,7 +672,6 @@ export async function refreshManagedCatalog(force = false): Promise<void> {
         enabled: Boolean(res.enabled) || providers.some(isProviderUsable),
         providers,
         budget: res.budget ?? null,
-        settings,
       };
       setManagedCatalog(nextCat);
       setDefaultAutoManagedTarget(firstUsableAutoManagedTarget(nextCat));

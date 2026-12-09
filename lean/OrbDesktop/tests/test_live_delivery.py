@@ -386,7 +386,7 @@ class Delivery(unittest.TestCase):
         rows = output.getvalue().splitlines()
         self.assertEqual(rows[0], 'unconfirmed')
         self.assertIn('D\t\t\tDirect\tSelected', rows)
-        self.assertEqual(rows.count('D\tvpn\tNL\tAirVPN · NL\t'), 1)
+        self.assertEqual(rows.count('D\tvpn\tNL\tNL\t'), 1)
         self.assertIn('D\trouters\ton\tAlternative routers\tOff · Native Antigravity only', rows)
 
     def test_account_settings_keep_independent_sections_and_skip_unauthorized_controls(self):
@@ -398,7 +398,8 @@ class Delivery(unittest.TestCase):
             rows = list(live.account_route_rows(c, 'ok', True))
             self.assertEqual(rows, [
                 ('refresh', '', 'Account connection',
-                 'AirVPN · NL · Verified exit · fixture · 192.0.2.1 · VPN routing is unavailable for this credential.'),
+                 'NL · fixture · Verified exit · VPN routing is unavailable for this credential.'),
+                ('', '', '192.0.2.1', ''),
                 ('refresh', '', 'Alternative routers', 'Could not load. Retry'),
             ])
             c.get.side_effect = [live.urllib.error.HTTPError('x', code, 'Unavailable', {}, None) for code in (403, 404)]
@@ -413,7 +414,7 @@ class Delivery(unittest.TestCase):
         blocked = {'can_configure': True, 'countries': ['FI'], 'mode': 'vpn', 'country': 'NL',
                    'status': 'blocked', 'message': 'Tunnel unavailable.'}
         rows = list(live.vpn_options(blocked))
-        self.assertIn(('vpn', 'NL', 'AirVPN · NL', 'Retry verification'), rows)
+        self.assertIn(('vpn', 'NL', 'NL', 'Retry verification'), rows)
         self.assertIn(('vpn', '', 'Direct', ''), rows)
         with patch.object(live, 'Connection') as conn:
             c = conn.return_value
@@ -438,8 +439,8 @@ class Delivery(unittest.TestCase):
             c.request.assert_called_once_with('/api/ai/providers/shared%2Faccount/vpn',
                 body={'mode': 'vpn', 'country': 'NL'}, method='PUT', deadline=120)
             saved = output.getvalue()
-            self.assertIn('Verified exit · fixture · 192.0.2.35', saved)
-            self.assertIn('D\t\tNL\tAirVPN · NL\tSelected', saved)
+            self.assertIn('D\t\t\t192.0.2.35\t', saved)
+            self.assertIn('D\t\tNL\tNL · fixture\tSelected', saved)
             c.binding = 'thomas'
             live.account_routes('thomas', 'shared/account', 'openai', '', '')
             self.assertEqual(output.getvalue(), saved * 2)
@@ -467,12 +468,15 @@ class Delivery(unittest.TestCase):
                 if expected['notice']:
                     self.assertIn(expected['notice'], header_row[3])
                 if not expected['status'] and not expected['notice']:
-                    self.assertEqual(header_row[3], 'AirVPN · ' + expected['selected'] if expected['selected'] else 'Direct')
+                    self.assertEqual(header_row[3], expected['selectedLabel'])
 
+                address_count = len(expected['exits'])
+                self.assertEqual(choice_rows[:address_count], [('', '', ip, '') for ip in expected['exits']])
+                choice_rows = choice_rows[address_count:]
                 if expected['editable']:
                     self.assertEqual([r[1] for r in choice_rows], ['', *expected['countries']])
                     self.assertEqual([r[2] for r in choice_rows],
-                                     ['Direct', *('AirVPN · ' + c for c in expected['countries'])])
+                                     ['Direct', *(expected['selectedLabel'] if c == expected['selected'] else c for c in expected['countries'])])
                     for action, value, _, detail in choice_rows:
                         if value == expected['selected']:
                             if expected['retry']:
@@ -567,7 +571,7 @@ class Delivery(unittest.TestCase):
             first = run()
             sleep.assert_not_called()
             self.assertEqual(first[0], 'routes\tpoll')
-            self.assertIn('D\t\tNL\tAirVPN · NL\tSelected', first)
+            self.assertIn('D\t\tNL\tNL\tSelected', first)
             self.assertFalse(any('Retry verification' in line for line in first))
 
             still_pending = run(poll='poll')
@@ -579,7 +583,7 @@ class Delivery(unittest.TestCase):
             failed = run(poll='poll')
             self.assertEqual([c.args[0] for c in sleep.call_args_list], [5, 5])
             self.assertEqual(failed[0], 'routes')
-            self.assertIn('D\tvpn\tNL\tAirVPN · NL\tRetry verification', failed)
+            self.assertIn('D\tvpn\tNL\tNL\tRetry verification', failed)
 
             retried = run(action='vpn', value='NL', poll='poll')
             self.assertEqual([c.args[0] for c in sleep.call_args_list], [5, 5])
@@ -591,8 +595,8 @@ class Delivery(unittest.TestCase):
             settled = run(poll='poll')
             self.assertEqual([c.args[0] for c in sleep.call_args_list], [5, 5, 5])
             self.assertEqual(settled[0], 'routes')
-            self.assertIn('D\t\t\tAccount connection\tVerified exit · Alkaid · 192.0.2.20', settled)
-            self.assertIn('D\t\tNL\tAirVPN · NL\tSelected', settled)
+            self.assertIn('D\t\t\tAccount connection\tVerified exit', settled)
+            self.assertIn('D\t\tNL\tNL · Alkaid\tSelected', settled)
 
     def test_pending_account_route_rereads_until_settled_over_core_wire(self):
         awaiting = {'countries': ['NL'], 'can_configure': True, 'mode': 'vpn', 'country': 'NL',

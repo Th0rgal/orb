@@ -26,6 +26,12 @@ The stdio transport permits eight concurrent requests. Cancelling an MCP wait
 does not cancel accepted work. Frames are bounded to 1 MiB before allocation.
 Session revocation and mission scope are checked again before queued dispatch.
 
+For Hindsight memory calls, Core accepts plain JSON or a bounded HTTP response
+containing SSE. The shared lean-sys decoder joins the data fields of each
+event before Core selects the last JSON-RPC result or error. Transport chunk
+boundaries, CRLF line endings, comments and a trailing `[DONE]` event leave
+the selected reply unchanged. Core also accepts a final event ending at EOF.
+
 The trusted launcher exchanges an owner login for a one-hour `mcp1.` credential.
 That credential cannot call ordinary API routes or mint broader grants. Active
 mission sessions renew with identical privileges. The client refreshes its

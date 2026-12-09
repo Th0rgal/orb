@@ -313,9 +313,6 @@ it("collapses agent-spawned VMs and provisions a new Cloud VM only when Move is 
         ],
       };
     }
-    if (path === "/api/managed-machines/settings") {
-      return { antigravity_on_managed: true };
-    }
     return {};
   }) as any);
   const lightAction: transfers.TransferAction = {
@@ -420,7 +417,6 @@ it("restores cloud target on failed preparation so retrying Move provisions a fr
         ],
       };
     }
-    if (path === "/api/managed-machines/settings") return { antigravity_on_managed: true };
     return {};
   }) as any);
 

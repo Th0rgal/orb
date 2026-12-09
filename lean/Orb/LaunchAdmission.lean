@@ -67,7 +67,7 @@ def coreRouterHarnesses : Array String := #["opencode", "pi", "claudecode", "cod
 def remoteRouterOnlyHarnesses : Array String := #["claudecode", "opencode", "pi", "codex"]
 
 /-- Harnesses a mission on this computer can run on Core's accounts. -/
-def clientCoreAccountHarnesses : Array String := #["claudecode", "codex", "opencode"]
+def clientCoreAccountHarnesses : Array String := #["claudecode", "codex", "opencode", "pi"]
 
 /-- Provider category (`Orb.AccountVpn.canonicalCategory`) whose login a harness uses when it
     runs without Core's router: Claude Code uses a Claude login, Codex a ChatGPT login, Grok an xAI

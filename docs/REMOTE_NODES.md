@@ -627,6 +627,12 @@ no prompt, no run and no record of the outcome).
   mission Active. The poll loop refreshes the ledger heartbeat and the lease on
   every successful observation and finishes the lease with the terminal
   reason. `GET /api/control/missions/:id` exposes it as `execution`.
+- **Pi output-limit stops.** When the terminal Pi assistant message has an empty
+  reply and reports a length stop, Core settles the run as failed with
+  `pi_output_limit` and emits that error in the transcript. Older nodes may
+  report process exit zero. The job ledger keeps that receipt. The log cursor
+  checkpoints the stop code so reattachment preserves the outcome. Tool results
+  remain visible and Core does not automatically repeat the turn.
 - **Placement read model.** Mission reads carry a `remote_job` block:
   `job_id`, `node_id`, `phase` (`observed`, `unobserved`, `submit_ambiguous`,
   `finished`, `lease_only`), the last node-reported `node_state`/`exit_code`
@@ -634,6 +640,10 @@ no prompt, no run and no record of the outcome).
   and `terminal_reason` from the settled lease. `null` means the mission never
   dispatched a raw remote job. The row's `workspace`/`backend` still describe
   the local harness a resume would run, not the remote placement.
+- List, detail, and conversation-open reads resolve the same job from the current
+  run generation. A queued receipt exposes its node until the node reports a new
+  state. A later local generation clears the remote job even while an earlier
+  receipt is retained.
 - **Watchdog.** An Active mission with no runner is left alone while its
   accepted `mission` ledger handle (or a lease owned by the same job) was
   observed within `REMOTE_JOB_UNOBSERVED_SECS` (300 s). Past that window the
@@ -1167,6 +1177,14 @@ initial dispatch. If the node or native session is missing, the API returns
 legacy remote work locally. A CLI exit alone is insufficient for goal
 success: an `end` event with `end_turn` is also required.
 
+## Moving a stopped remote mission
+
+Machine-transfer preparation checks the source inside the same transaction that
+claims the transfer. When a remote stop wins the race against the client's stop
+request, a cancelled mission can move once its bound job has a terminal receipt.
+An outstanding job for this mission, including a cancellation awaiting node
+confirmation, keeps the transfer fenced even if the run lease has already closed.
+
 ## Native Codex goals after a machine transfer
 
 Remote Codex now uses `scripts/remote_codex_app_server.py`, embedded in the node
@@ -1264,3 +1282,7 @@ instance and confirm its old scopes are empty before replacing its binary;
 legacy global scopes are not blindly stopped by the new startup sweep.
 
 Desktop can reopen a completed mission without a cached launch receipt or a live job. A fixed node recorded in its placement tags supplies the machine name and model catalog when the structured node fields are absent. A scheduler selector does not identify the machine that ran the job.
+
+The remote first-output timeout starts when the node first reports the job
+running. A job may spend longer than that timeout waiting for a slot. Once it
+starts, subsequent running receipts preserve its original first-output deadline.

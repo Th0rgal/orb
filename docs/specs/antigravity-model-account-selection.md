@@ -1,5 +1,18 @@
 # Antigravity Model-Compatible Account Selection and Node Profile Isolation
 
+## Remote launch and recovery
+
+For a Core-selected administrator account, both Direct and VPN turns install the
+chosen login in its account slot with `default=false`. The job requests that
+same slot. An unavailable credential ends preparation before the CLI starts.
+Connecting another account adds a candidate at its configured priority. A
+model-specific quota refusal on the current account lets a subsequent turn
+use the next eligible account.
+
+Before a user-scoped job launches, the worker must be able to start a trivial
+transient scope within five seconds. A failed probe enters bounded harness
+recovery and leaves every provider account eligible under its existing policy.
+
 ## Problem
 
 Google Antigravity rolls EAP models out per Google account. In particular,
@@ -408,7 +421,7 @@ nor a proxy environment variable supplies these two paths.
 
 **Owner steps.** Current Orb UI can configure the account route: open
 **Inference → the Antigravity account → Account connection**, choose
-**AirVPN · NL**, and check **Verified exit**. Keep **Allow alternative
+**NL**, and check the assigned server and exit addresses. Keep **Allow alternative
 routers** off for native-only use. Machines shows the registered node. Neither
 screen enrolls the owner/account/profile tuple. There is currently no supported
 Orb UI action or CLI command to complete trusted-owner enrollment.

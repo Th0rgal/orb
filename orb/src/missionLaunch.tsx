@@ -1,6 +1,5 @@
 import { isRecord, readJson, writeJson } from "./storage";
 import { isAutoManagedTarget, missionNode, nodeLabel } from "./machines/nodes";
-import { managedCatalog } from "./managedMachineModel";
 import { REMOTE_PROXY_HARNESSES } from "./harnesses";
 import { canForceSlot, hasFailureTerminalReason, isQueued, missionActivity, missionPresentation, queueWaitLabel, remoteJobFailed } from "./missionStatus";
 import type { DraftImage } from "./imageAttachments";
@@ -139,10 +138,6 @@ export function remoteLaunchPreflight(fleet: RemoteNodesResponse, nodeId: string
     if (!capability || capability.typed !== true) return TYPED_LAUNCH_UNSUPPORTED;
     if (pick.backend === "grok" || pick.backend === "vibe") {
       return `${harnessName(pick.backend)} is not supported on managed cloud VMs (${destination}). Choose Claude Code, Codex, OpenCode, or Antigravity, or pick Core; your draft is kept.`;
-    }
-    const cat = managedCatalog();
-    if (pick.backend === "antigravity" && cat.loaded && cat.settings?.antigravity_on_managed === false) {
-      return `Antigravity is disabled on managed cloud VMs. Enable it in Manage machines or choose another harness; your draft is kept.`;
     }
     const harnesses = Array.isArray(capability.harnesses) ? capability.harnesses : [];
     if (!harnesses.includes(pick.backend)) {

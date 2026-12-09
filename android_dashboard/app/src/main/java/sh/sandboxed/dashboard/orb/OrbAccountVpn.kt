@@ -6,6 +6,8 @@ object OrbAccountVpn {
     data class View(
         /** Saved country, or "" for Direct. */
         val selected: String,
+        val selectedLabel: String,
+        val exits: List<String>,
         /** Selectable countries: the saved one first, then Core's imported profiles. */
         val countries: List<String>,
         val editable: Boolean,
@@ -55,8 +57,16 @@ object OrbAccountVpn {
         val editable = route["can_configure"] == true
         val blocked = vpn && route["status"] == "blocked"
         val pending = blocked && route["reason"] == "vpn_awaiting_verification"
+        val server = (route["server"] as? String).orEmpty().trim()
         return View(
             selected = selected,
+            selectedLabel = when {
+                selected.isEmpty() -> "Direct"
+                route["status"] == "verified" && server.isNotEmpty() -> "$selected · $server"
+                else -> selected
+            },
+            exits = if (vpn && route["status"] == "verified")
+                (route["exits"] as? List<*>)?.filterIsInstance<String>().orEmpty() else emptyList(),
             countries = (listOf(selected) + offered).filter { it.isNotEmpty() }.distinct(),
             editable = editable,
             confirmDirect = nativeAccount && editable && route["mode"] == "direct" && route["saved"] != true,
@@ -66,10 +76,7 @@ object OrbAccountVpn {
                 else -> ""
             },
             status = when {
-                vpn && route["status"] == "verified" -> {
-                    val exits = (route["exits"] as? List<*>)?.filterIsInstance<String>().orEmpty().joinToString(", ")
-                    "Verified exit · ${route["server"] as? String ?: ""} · $exits"
-                }
+                vpn && route["status"] == "verified" -> "Verified exit"
                 blocked -> route["message"] as? String ?: "The VPN route is unavailable."
                 else -> ""
             },

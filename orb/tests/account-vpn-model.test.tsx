@@ -46,11 +46,14 @@ test.each(fixture.routes)("account connection row renders: $name", async c => {
   const select = await screen.findByLabelText("Account connection") as HTMLSelectElement;
   expect(select.value).toBe(c.view.selected);
   expect(select.disabled).toBe(!c.view.editable);
-  expect(Array.from(select.options).map(o => o.textContent)).toEqual(["Direct", ...c.view.countries.map(x => `AirVPN · ${x}`)]);
+  expect(Array.from(select.options).map(o => o.textContent)).toEqual(["Direct", ...c.view.countries.map(x => x === c.view.selected ? c.view.selectedLabel : x)]);
   expect(screen.queryAllByRole("button", { name: "Confirm Direct route" })).toHaveLength(c.view.confirm_direct ? 1 : 0);
   expect(screen.queryAllByRole("button", { name: "Retry verification" })).toHaveLength(c.view.retry ? 1 : 0);
   expect(screen.queryAllByRole("button", { name: "Refresh connection settings" })).toHaveLength(c.view.editable ? 0 : 1);
-  expect(screen.queryByRole("status")?.textContent ?? "").toBe(c.view.status);
+  if (c.view.exits.length) {
+    const list = screen.getByRole("list", { name: "Verified exit addresses" });
+    expect(Array.from(list.children, item => item.textContent)).toEqual(c.view.exits);
+  } else expect(screen.queryByRole("status")?.textContent ?? "").toBe(c.view.status);
   if (c.view.notice) screen.getByText(c.view.notice);
   else expect(screen.queryByText(/VPN routing is unavailable|Import a named server profile/)).toBeNull();
 });

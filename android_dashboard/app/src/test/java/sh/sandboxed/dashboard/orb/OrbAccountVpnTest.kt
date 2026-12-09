@@ -18,6 +18,8 @@ class OrbAccountVpnTest {
             assertNotNull(name, route)
             val expected = OrbJSON.dict(case["view"])!!
             assertEquals(name, OrbAccountVpn.View(
+                exits = (expected["exits"] as List<*>).map { it as String },
+                selectedLabel = expected["selectedLabel"] as String,
                 selected = expected["selected"] as String,
                 countries = (expected["countries"] as List<*>).map { it as String },
                 editable = expected["editable"] as Boolean,

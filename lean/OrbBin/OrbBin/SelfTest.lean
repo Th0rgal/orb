@@ -980,7 +980,7 @@ def runOpenCodeAcpTests : IO Unit := do
   let acpLog := tmpDir / "mock-acp-methods.log"
   let acpPy :=
     "#!/usr/bin/env python3\n" ++
-    "import sys, json, time\n" ++
+    "import sys, json, time, os\n" ++
     s!"log = open('{acpLog}', 'w')\n" ++
     "def out(o):\n    print(json.dumps(o), flush=True)\n" ++
     "def upd(u):\n    out({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'ses_mock','update':u}})\n" ++
@@ -994,8 +994,14 @@ def runOpenCodeAcpTests : IO Unit := do
     "    elif meth == 'session/new': out({'jsonrpc':'2.0','id':m['id'],'result':{'sessionId':'ses_mock'}})\n" ++
     "    elif meth == 'session/set_config_option': out({'jsonrpc':'2.0','id':m['id'],'result':{}})\n" ++
     "    elif meth == 'session/prompt':\n" ++
+    "        if 'ORB_FIXTURE_PAUSE_SESSION' in os.environ:\n" ++
+    "            with open(os.environ['ORB_COMPACTION_RECEIPT'],'w') as f: f.write(os.environ['ORB_FIXTURE_PAUSE_SESSION'])\n" ++
+    "            out({'jsonrpc':'2.0','id':m['id'],'error':{'code':-32603,'message':'Unexpected server error'}}); continue\n" ++
     "        out({'jsonrpc':'2.0','id':99,'method':'session/request_permission','params':{'options':[{'optionId':'no','kind':'reject_once'},{'optionId':'yes','kind':'allow_once'}]}})\n" ++
     "        upd({'sessionUpdate':'agent_thought_chunk','content':{'type':'text','text':'thinking'}})\n" ++
+    "        upd({'sessionUpdate':'agent_thought_chunk','messageId':'thought-part','content':{'text':'internal deliberation'}})\n" ++
+    "        for piece in ['Internal ', 'recap.']:\n" ++
+    "            upd({'sessionUpdate':'agent_message_chunk','messageId':'recap','content':{'text':piece}})\n" ++
     "        for piece in ['Hello', ' world', '!']:\n" ++
     "            upd({'sessionUpdate':'agent_message_chunk','messageId':'msg_1','content':{'type':'text','text':piece}})\n" ++
     "            time.sleep(0.3)\n" ++
@@ -1007,7 +1013,15 @@ def runOpenCodeAcpTests : IO Unit := do
   let _ ← chmod mockAcpBin.toString 0o755
   let acpLinesRef ← IO.mkRef (#[] : Array (Nat × String))
   let acpT0 ← IO.monoMsNow
-  let acpEnv := (← currentEnvPairs).map fun (k, v) => s!"{k}={v}"
+  let dbPath := (tmpDir / "metadata.db").toString
+  let db ← OrbBin.Sqlite.sqliteOpenRaw dbPath
+  let .ok _ ← OrbBin.Sqlite.sqliteExecRaw db
+      ("CREATE TABLE message (id TEXT,session_id TEXT,data TEXT); CREATE TABLE part (id TEXT,session_id TEXT,message_id TEXT);" ++
+       "INSERT INTO message VALUES ('recap','ses_mock','{\"role\":\"assistant\",\"summary\":true,\"agent\":\"compaction\"}');" ++
+       "INSERT INTO part VALUES ('thought-part','ses_mock','recap');")
+    | throw (IO.userError "create OpenCode message metadata fixture")
+  OrbBin.Sqlite.sqliteCloseRaw db
+  let acpEnv := ((← currentEnvPairs).map fun (k, v) => s!"{k}={v}").push s!"OPENCODE_DB={dbPath}"
   let acpCode ← runOpenCodeAcpTurn mockAcpBin.toString acpEnv
     { cwd := tmpDir.toString, prompt := "hi", model? := some "builtin/smart", sessionId? := some "ses_gone" }
     (fun ln => do acpLinesRef.modify (·.push ((← IO.monoMsNow) - acpT0, ln)))
@@ -1030,6 +1044,45 @@ def runOpenCodeAcpTests : IO Unit := do
   assertTrue "OpenCode ACP maps thinking and tool updates"
     (parsedAcp.any (fun pl => pl.thinking? == some "thinking") &&
      parsedAcp.any (fun pl => (pl.activity?.map (fun a => a.done && a.label == "shell" && a.kind == "command")) == some true))
+  let recapRows := parsedAcp.filterMap fun p => p.activity?.filter (·.label == "Compacted conversation")
+  assertTrue "legacy ACP summary chunks become one expandable activity without leaking internal reasoning"
+    (recapRows.size == 1 && (recapRows[0]?.bind (·.result?)) == some "Internal recap." &&
+     !parsedAcp.any (fun p => p.thinking? == some "internal deliberation"))
+  let modern := parseOpenCodeAcpUpdate (.obj #[("sessionUpdate", .str "compaction_update"),
+    ("compactionId", .str "c1"), ("status", .str "completed"),
+    ("summary", .arr #[.obj #[("type", .str "text"), ("text", .str "Modern recap.")]])])
+  let piSummary := parsePiRpcEvent "{\"type\":\"compaction_end\",\"result\":{\"summary\":\"Pi recap.\",\"firstKeptEntryId\":\"e1\"}}"
+  assertTrue "ACP 2 and Pi summaries use activity results, not assistant text"
+    (modern.textDelta.isEmpty && modern.activity?.bind (·.result?) == some "Modern recap." &&
+     piSummary.textDelta.isEmpty && piSummary.activity?.bind (·.result?) == some "Pi recap.")
+  -- Read before the pause fixtures below: each mock run truncates the method log.
+  let acpMethods ← IO.FS.readFile acpLog
+  for (receiptSession, expected) in [("ses_mock", OrbBin.OpenCodeCompaction.pauseMessage), ("ses_other", "Unexpected server error")] do
+    let emitted ← IO.mkRef (#[] : Array String)
+    let rc ← runOpenCodeAcpTurn mockAcpBin.toString (acpEnv.push s!"ORB_FIXTURE_PAUSE_SESSION={receiptSession}")
+      { cwd := tmpDir.toString, prompt := "compact" } (fun ln => emitted.modify (·.push ln))
+    let error? := (← emitted.get).findSome? (fun ln => (parseOneShotHarnessEvent "opencode" ln).errorMsg?)
+    assertTrue "only a matching ACP session pause receipt replaces the generic server error" (rc != 0 && error? == some expected)
+  let cliReceipt ← IO.Process.output { cmd := "/bin/sh", args := #["-c",
+    OrbBin.OpenCodeCompaction.withCliPauseReceipt "printf ses_mock > \"$ORB_COMPACTION_RECEIPT\"; exit 0"] }
+  assertTrue "OpenCode CLI fallback emits a terminal pause even when the CLI reports success"
+    (cliReceipt.exitCode != 0 && (parseOneShotHarnessEvent "opencode" cliReceipt.stdout).errorMsg? == some OrbBin.OpenCodeCompaction.pauseMessage)
+  -- Seeding satisfies OpenCode 1.x's `Npm.install` skip check, and never touches a directory
+  -- that already has its own dependencies or a project `.opencode` that does not exist.
+  let seedHome := tmpDir / "oc-seed-home"
+  IO.FS.createDirAll (seedHome / ".opencode" / "skills")
+  IO.FS.createDirAll (seedHome / "own" / ".config" / "opencode")
+  IO.FS.writeFile (seedHome / "own" / ".config" / "opencode" / "package.json") "{\"dependencies\":{\"x\":\"1\"}}"
+  let seeded ← IO.Process.output { cmd := "/bin/sh", cwd := some seedHome.toString,
+    args := #["-c", OrbBin.OpenCodeCompaction.seedConfigDepsShell ++
+      "XDG_CONFIG_HOME=\"$HOME/own/.config\"; " ++ OrbBin.OpenCodeCompaction.seedConfigDepsShell],
+    env := #[("HOME", some seedHome.toString), ("XDG_CONFIG_HOME", none)] }
+  let lock ← IO.FS.readFile (seedHome / ".opencode" / "package-lock.json")
+  assertTrue "OpenCode config directories are seeded so plugin loading skips the dependency install"
+    (seeded.exitCode == 0 && (← (seedHome / ".opencode" / "node_modules").isDir) &&
+     (← (seedHome / ".config" / "opencode" / "node_modules").isDir) &&
+     (lock.splitOn "\"@opencode-ai/plugin\"").length == 2 &&
+     !(← (seedHome / "own" / ".config" / "opencode" / "node_modules").pathExists))
   let acpFailed := parseOneShotHarnessEvent "opencode"
     "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t9\",\"kind\":\"other\",\"status\":\"failed\",\"title\":\"sandboxed_memory_recall\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"Upstream Hindsight MCP transport failed\"}}],\"rawOutput\":{\"error\":\"Upstream Hindsight MCP transport failed\"}}}}"
   let jsonFailed := parseOneShotHarnessEvent "opencode"
@@ -1041,7 +1094,6 @@ def runOpenCodeAcpTests : IO Unit := do
      ((acpFailed.activity?.map (fun a => (a.toJVal.fieldStr? "error"))).join) == some "Upstream Hindsight MCP transport failed" &&
      (jsonFailed.activity?.bind (·.error?)) == some "file not found" &&
      (acpDone.activity?.bind (·.error?)) == none)
-  let acpMethods ← IO.FS.readFile acpLog
   assertTrue "OpenCode ACP resumes, falls back to a new session, sets the model, then prompts"
     ((acpMethods.splitOn "session/resume \"ses_gone\"").length > 1 &&
      (acpMethods.splitOn "session/set_config_option \"model\"").length > 1 &&

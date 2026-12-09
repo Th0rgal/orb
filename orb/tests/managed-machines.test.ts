@@ -130,11 +130,9 @@ describe("managed machine names and v2 states", () => {
     expect(placeholder({ key: "pending-1", request: {}, size, error: "Daily budget reached." })).toMatchObject({ state: "failed", error: "Daily budget reached." });
   });
   it("describes Antigravity availability", () => {
-    expect(availabilityLine(["Core", "spark"], true, false)).toBe("Available on Core, spark + managed machines");
-    expect(availabilityLine(["Core"], false, false)).toBe("Available on Core");
-    expect(availabilityLine(["Core"], null, false)).toBe("Available on Core");
-    expect(availabilityLine([], true, false)).toBe("Available on managed machines");
-    expect(availabilityLine([], null, true)).toBe("Checking machines…");
+    expect(availabilityLine(["Core", "spark"], false)).toBe("Available on Core, spark");
+    expect(availabilityLine([], false)).toBe("Not available on any machine");
+    expect(availabilityLine([], true)).toBe("Checking machines…");
   });
 });
 

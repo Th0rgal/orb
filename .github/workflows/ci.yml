@@ -117,17 +117,19 @@ jobs:
       - name: Install the module-cache transport
         id: module-cli
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@7fa70dcc0850a8e570caa89d2bc86568d01b6134
-      - name: Restore OrbCore modules from lean.ci
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@b058245639dd8546e6a8cae2a40fa85fe1e6e05a
+      - name: Isolate pull request module writes
+        if: env.ORB_COLD_PROJECT != '1' && github.event_name == 'pull_request'
+        run: echo "TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-pr-cas-XXXXXX")" >> "$GITHUB_ENV"
+      - name: Restore portable Orb modules from lean.ci
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
         continue-on-error: true
         timeout-minutes: 5
         env:
           CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
-          CACHE_TRUST: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && 'trusted' || 'untrusted' }}
         run: |
-          "$CACHE_CLIENT" --no-daemon --json cache pull --url https://cas.lean.ci \
-            --repo Th0rgal/orb --branch master --project-dir lean/OrbCore --trust-domain "$CACHE_TRUST"
+          env -u LEANCI_CACHE_PROXY_URL "$CACHE_CLIENT" --no-daemon --json cache pull --url https://cas.lean.ci \
+            --repo Th0rgal/orb --tag turbo-lean-cache --branch master --project-dir lean --trust-domain trusted
 
       - name: Install native build dependencies
         run: |
@@ -151,6 +153,30 @@ jobs:
           done
           cp lean/OrbCore/.lake/build/bin/orb-airvpn-sidecar-test target/debug/orb-airvpn-sidecar-test
 
+      - name: Locate the verifier that built the Orb kernel
+        id: module-producer
+        if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
+        run: echo "binary=$(command -v turbo-lean)" >> "$GITHUB_OUTPUT"
+      - name: Export the verified Orb library targets using the producing verifier
+        if: steps.module-producer.outcome == 'success'
+        uses: Th0rgal/turbo-lean/.github/actions/stage-cache-cones@50ef81e87f6ea5fdbc4a2ec3c6d682a04d9e4dad
+        env:
+          TURBO_LEAN_EMIT_C: "1"
+        with:
+          producer: ${{ steps.module-producer.outputs.binary }}
+          project-dir: lean
+          targets: Orb
+          additional-projects: '{"LeanMesh":["LeanMesh"],"OrbClient":["OrbClient","orb-client-test"]}'
+          stage-dir: ${{ runner.temp }}/module-cache
+      - name: Verify the module scope and checksum the public pack
+        id: module-scope
+        if: steps.module-producer.outcome == 'success'
+        run: |
+          cd "$RUNNER_TEMP/module-cache"
+          jq -e --arg tree "$(git -C "$GITHUB_WORKSPACE" rev-parse 'HEAD^{tree}')" \
+            '.tree == $tree and .project == "lean/" and (.actions | length > 0)' scope.json
+          sha256sum scope.json cache.tlpack > SHA256SUMS
+
       - name: Upload prebuilt Lean binaries for downstream CI jobs
         if: env.ORB_COLD_PROJECT != '1'
         uses: actions/upload-artifact@v4
@@ -165,7 +191,10 @@ jobs:
         # The full run is recorded in the PR (ashur, real module).
         run: |
           sudo modprobe wireguard 2>/dev/null || true
-          sudo ORB_TETHER_TEST_ALLOW_SKIP=1 unshare --net python3 scripts/test_mac_tether_routes.py target/debug/orb-privd
+          # The stock Ubuntu wg AppArmor profile permits key reads under /etc/wireguard.
+          # TemporaryDirectory creates and removes a private subdirectory for this fixture.
+          [[ -d /etc/wireguard ]] || sudo install -d -m 0700 /etc/wireguard
+          sudo TMPDIR=/etc/wireguard ORB_TETHER_TEST_ALLOW_SKIP=1 unshare --net python3 scripts/test_mac_tether_routes.py target/debug/orb-privd
 
       - name: Check Bitwarden partial updates and backend profile selection
         run: python3 lean/OrbCore/OrbCore/test_bitwarden_edit.py
@@ -232,20 +261,6 @@ jobs:
           retention-days: 7
           compression-level: 0
           if-no-files-found: error
-      - name: Export only the reachable portable cache actions for this tree
-        id: module-scope
-        if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
-        env:
-          CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
-        run: |
-          set -euo pipefail
-          stage="$RUNNER_TEMP/module-cache"
-          mkdir -p "$stage"
-          "$CACHE_CLIENT" --no-daemon --json cache scope --repo Th0rgal/orb \
-            --project-dir lean/OrbCore --out "$stage/scope.json" --pack-out "$stage/modules.tlpack"
-          jq -e --arg tree "$(git rev-parse 'HEAD^{tree}')" \
-            '.tree == $tree and (.actions | length > 0)' "$stage/scope.json"
-          (cd "$stage" && sha256sum scope.json modules.tlpack > SHA256SUMS)
       - name: Stage the scoped portable pack for the publisher
         id: upload-module-scope
         if: steps.module-scope.outcome == 'success' && github.repository == 'Th0rgal/orb' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
@@ -294,7 +309,7 @@ jobs:
           persist-credentials: false
       - name: Install the module-cache transport
         id: module-cli
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@7fa70dcc0850a8e570caa89d2bc86568d01b6134
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@b058245639dd8546e6a8cae2a40fa85fe1e6e05a
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ needs.test.outputs.module_cache_artifact }}
@@ -313,8 +328,8 @@ jobs:
           fi
           export TURBO_LEAN_HOME
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-publish-XXXXXX")
-          "$CACHE_CLIENT" --no-daemon import "$stage/modules.tlpack" --allow-unattested-trusted
-          args=(--url https://cas.lean.ci --repo Th0rgal/orb --branch master --project-dir lean/OrbCore)
+          "$CACHE_CLIENT" --no-daemon import "$stage/cache.tlpack" --allow-unattested-trusted
+          args=(--url https://cas.lean.ci --repo Th0rgal/orb --branch master --project-dir lean)
           "$CACHE_CLIENT" --no-daemon --json cache push "${args[@]}" --scope "$stage/scope.json" | tee "$stage/push.json"
           jq -e '.transport == "cas" and .cas.blobs > 0' "$stage/push.json"
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-readback-XXXXXX")
@@ -401,9 +416,14 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-turbo-lean
 
+      - name: Install policy test dependencies
+        run: |
+          deps=$(mktemp -d "$RUNNER_TEMP/policy-python.XXXXXX")
+          python3 -m pip install --target "$deps" 'PyYAML>=6,<7' 'ruamel.yaml' 'cryptography'
+          echo "PYTHONPATH=$deps${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+
       - name: Test project skill preparation and ownership
         run: |
-          python3 -m pip install --user 'PyYAML>=6,<7' 'ruamel.yaml' 'cryptography'
           python3 -m unittest discover -s tests -p project_skills_test.py
           python3 -m unittest discover -s tests -p library_skills_test.py
 

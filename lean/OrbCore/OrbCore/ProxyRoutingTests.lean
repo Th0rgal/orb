@@ -2197,11 +2197,11 @@ private def infistarDirectRouting (store : CoreStore) (chainsRef : IO.Ref (Array
   let .ok () ← upsertAIProvider store {
     id := "prov-infistar", providerType := "custom", name := "Infistar", enabled := true,
     baseUrl := "http://127.0.0.1:9", apiKey := "sk-infistar-fixture",
-    customModels := #[{ id := "fail503-neon" }, { id := "lone-neon" }]
+    customModels := #[{ id := "fail503-neon" }, { id := "lone-neon", contextLimit? := some 1048576, outputLimit? := some 65536 }]
   } | throw (IO.userError "infistar provider fixture")
   let infChain : RoutingChain := { id := "infistar-neon-fallback", name := "Infistar Neon", targets := #[
     { accountId := "prov-infistar", provider := "infistar", baseUrl := "http://127.0.0.1:9",
-      apiKey := "sk-infistar-fixture", modelId := "fail503-neon" },
+      apiKey := "sk-infistar-fixture", modelId := "fail503-neon", contextLimit := 1048576, outputLimit := 65536 },
     { accountId := "codex-fixture", provider := "openai", baseUrl := "http://127.0.0.1:9",
       apiKey := "k", modelId := "gpt-6.1-sol" }] }
   let codexLed : RoutingChain := { id := "codex-led", name := "Codex led", targets := #[
@@ -2210,6 +2210,13 @@ private def infistarDirectRouting (store : CoreStore) (chainsRef : IO.Ref (Array
     { accountId := "prov-infistar", provider := "infistar", baseUrl := "http://127.0.0.1:9",
       apiKey := "sk-infistar-fixture", modelId := "lone-neon" }] }
   chainsRef.modify fun cs => (cs.push infChain).push codexLed
+  let policies ← harnessModelPolicies store store.rootDir (← chainsRef.get) ""
+    #["infistar/fail503-neon", "infistar-neon-fallback", "infistar/lone-neon"]
+  let budget := OrbBin.HarnessProxy.limitsFor policies
+  check (budget "infistar/fail503-neon" == ⟨128000, 32000⟩ &&
+      budget "infistar-neon-fallback" == budget "infistar/fail503-neon" &&
+      budget "infistar/lone-neon" == ⟨1048576, 65536⟩)
+    "direct Infistar model uses configured caps; saved chain and first-target alias both fit smaller fallback"
   attempts.set #[]
   let infResp ← post "infistar/fail503-neon"
   check (infResp.status == 200 && (← attempts.get) == #["fail503-neon", "gpt-6.1-sol"])
@@ -2726,7 +2733,7 @@ def run : IO Unit := do
     let oblitChain : RoutingChain := {
       id := "obliterated", name := "Obliterated",
       targets := #[{ accountId := "ef-1", provider := "ethereumfoundation", baseUrl := "https://inference.ethereum.foundation/v1",
-                     apiKey := "fixture-only", modelId := "glm-5.3-flash-uncensored", contextLimit := 1048576 }]
+                     apiKey := "fixture-only", modelId := "glm-5.3-flash-uncensored", contextLimit := 1048576, outputLimit := 32768 }]
     }
     let enrichedModels := enrichProxyModelsResponse #[oblitChain] #[efProv] sampleModelsUpstream
     let enrichedJv := (String.fromUTF8? enrichedModels).bind (fun s => (OrbBin.Json.parse s).toOption) |>.getD .null
