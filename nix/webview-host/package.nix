@@ -8,6 +8,7 @@
 {
   lib,
   stdenv,
+  fetchFromGitHub,
   pkg-config,
   wpewebkit,
   libxkbcommon,
@@ -17,15 +18,17 @@
   dejavu_fonts,
   mesa,
 }: let
-  src = lib.fileset.toSource {
-    root = ../../lean/OrbDesktop;
-    fileset = lib.fileset.unions [
-      ../../lean/OrbDesktop/c/lean_ui_webview_proto.h
-      ../../lean/OrbDesktop/c/lean_ui_webview_ipc.h
-      ../../lean/OrbDesktop/c/lean_ui_webview_ipc.c
-      ../../lean/OrbDesktop/c/lean_ui_webview_spawn.c
-      ../../lean/OrbDesktop/webview-host
-    ];
+  desktopLakeManifest = lib.importJSON ../../lean/OrbDesktop/lake-manifest.json;
+  leanUiPkg =
+    lib.findFirst
+    (p: p.name == "«lean-ui»" || p.name == "lean-ui")
+    (throw "lean-ui entry missing from lean/OrbDesktop/lake-manifest.json")
+    desktopLakeManifest.packages;
+  src = fetchFromGitHub {
+    owner = "Th0rgal";
+    repo = "lean-ui";
+    inherit (leanUiPkg) rev;
+    hash = "sha256-9HkKQflScepbKasO/GJPK8sfLfuQZ1hRKbuK6Wb1/2M=";
   };
   host = stdenv.mkDerivation {
     pname = "orb-webview-host";
@@ -61,6 +64,7 @@
         WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS = "1";
         ORB_WEBVIEW_HOST = "${host}/bin/orb-webview-host";
       } ''
+        set -o pipefail
         export HOME="$TMPDIR" XDG_RUNTIME_DIR="$TMPDIR/run"
         mkdir -p "$XDG_RUNTIME_DIR" "$out"
         ${host}/bin/test-webview-host "$out/frame.ppm" | tee "$out/log"

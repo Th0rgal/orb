@@ -98,7 +98,9 @@ class LeanUIVulkanTests(unittest.TestCase):
         cls.bin = find_bin()
 
     def test_01_c_shims_under_220_loc(self):
-        for cfile in sorted((ROOT / "lean/OrbDesktop/c").glob("*.c")):
+        lean_ui_c = ROOT / "lean/OrbDesktop/.lake/packages/lean-ui/c"
+        subprocess.run(["python3", str(ROOT / "scripts/ensure_lean_ui.py")], cwd=ROOT, check=True)
+        for cfile in sorted(lean_ui_c.glob("*.c")):
             lines = len(cfile.read_text().splitlines())
             self.assertLessEqual(lines, 220, f"{cfile.name} has {lines} LOC > 220")
 

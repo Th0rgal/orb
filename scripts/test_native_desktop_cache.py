@@ -14,7 +14,7 @@ def main():
     command = [str(ROOT / "scripts/build_orb_bins.sh"), "--only",
                "orb-desktop-native", "--out-dir", str(ROOT / "target/native")]
     subprocess.run(command, cwd=ROOT, env=env, check=True)
-    source = ROOT / "lean/OrbDesktop/LeanUI/Style.lean"
+    source = ROOT / "lean/OrbDesktop/OrbDesktop/State.lean"
     original = source.read_bytes()
     try:
         source.write_bytes(original + b'\n#check native_desktop_cache_probe\n')

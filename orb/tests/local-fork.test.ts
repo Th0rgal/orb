@@ -22,7 +22,7 @@ const parent = { id: parentId, placement_kind: "client", owner_username: "alice"
 const child = { ...parent, id: childId, parent_mission_id: parentId, model_override: "chosen",
   tags: [...parent.tags!, ...["forked-from:", "fork-of:", "fork-workspace:"].map(t => t + parentId)] };
 const binding: LocalBinding = { harness: "codex", cwd: "/local", bin: "/bin/codex", accountSource: "core",
-  sessionId: "parent-session", transferId: "old-transfer" };
+  permissionMode: "bypassPermissions", planMode: true, sessionId: "parent-session", transferId: "old-transfer" };
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -71,4 +71,8 @@ it("uses the scanned executable for the destination harness on creation", async 
   calls.cli.mockResolvedValue({ installed: true, path: "/local/pi" });
   await forkWithLocalBinding(parent, { backend: "pi", model_override: "", model_effort: "", idempotency_key: "transfer" });
   expect(calls.insert).toHaveBeenCalledWith(childId, expect.objectContaining({ bin: "/local/pi", harness: "pi" }));
+  const transferred = calls.insert.mock.calls[0][1];
+  expect(transferred).not.toHaveProperty("accountSource");
+  expect(transferred).not.toHaveProperty("permissionMode");
+  expect(transferred).not.toHaveProperty("planMode");
 });
