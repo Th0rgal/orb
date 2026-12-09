@@ -1463,7 +1463,10 @@ def prepareRemoteHarnessCommand
     let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++
       "command -v agy >/dev/null 2>&1 || { echo 'agy is not installed on this node' >&2; exit 127; }; " ++
       invocation spec.modelOverride
-    let envs := skillEnvs ++ promptEnvs ++ mcpEnvs ++ vpnEnvs ++ #[("NO_COLOR", "1")]
+    -- The node attaches the chosen login as a file; the CLI must not sign in from a desktop
+    -- keyring instead, or a 429 of the machine owner's account parks the chosen one.
+    let envs := skillEnvs ++ promptEnvs ++ mcpEnvs ++ vpnEnvs ++
+      #[OrbBin.HarnessProxy.antigravityFileLoginEnv, ("NO_COLOR", "1")]
     return .ok {
       command := cmd, envPairs := envs, proxyToken := "",
       managedAuth := match loginSlot? with

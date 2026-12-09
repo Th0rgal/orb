@@ -5,6 +5,14 @@
 For a Core-selected administrator account, both Direct and VPN turns install the
 chosen login in its account slot with `default=false`. The job requests that
 same slot. An unavailable credential ends preparation before the CLI starts.
+The job environment sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`
+(`HarnessProxy.antigravityFileLoginEnv`), so `agy` signs in only from that
+slot's file. Without it, on a node with a desktop session `agy` signs in from
+the OS keyring first. On 9 Dec 2026 a turn on the laptop node m2air ran as the
+laptop owner's account while Core had chosen another one. The owner's
+`429 RESOURCE_EXHAUSTED` then parked the chosen account, the only one with Gemini
+quota left. Every later Neon turn found no usable account and fell back to the
+first, exhausted one.
 Connecting another account adds a candidate at its configured priority. A
 model-specific quota refusal on the current account lets a subsequent turn
 use the next eligible account.

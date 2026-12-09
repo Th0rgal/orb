@@ -371,14 +371,24 @@ def localClientOutdatedMessage (clientBuild : String) : String :=
   let shown := if !b.isEmpty && b.length ≤ 40 && b.all (fun c => c.isAlphanum || c == '-' || c == '.') then b else "unknown"
   s!"Your Orb desktop is out of date (build {shown}). Run `rebuild`, then reopen Orb."
 
+/-- Makes `agy` (1.5.21+) read its login only from `$HOME/.gemini/antigravity-cli/antigravity-oauth-token`.
+    Without it, on a machine with a desktop session (a laptop node), `agy` signs in from the OS
+    keyring before that file, so a turn Core started on one account ran as the machine owner's
+    own Google account and that account's 429 parked the chosen one (9 Dec 2026, m2air). Every
+    turn that runs `agy` on a login Orb wrote carries it: node turns
+    (`RemoteDispatch.prepareRemoteHarnessCommand`) and local ones (`antigravityTurnEnv`). -/
+def antigravityFileLoginEnv : String × String := ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+
 /-- Environment of a local Antigravity turn in the mission's private `home`: the CLI reads the
-    login there, cannot reach the desktop keyring (no session bus: Go clients fall back to
-    `$XDG_RUNTIME_DIR/bus`), reads no config of the user's, and sends every
-    request through `proxyEnv` (the account relay, `RemoteDispatch.antigravityVpnProxyEnvPairs`). -/
+    login there and never the keyring (`antigravityFileLoginEnv`; nor can it reach the desktop
+    session bus: Go clients fall back to `$XDG_RUNTIME_DIR/bus`), reads no config of the user's,
+    and sends every request through `proxyEnv` (the account relay,
+    `RemoteDispatch.antigravityVpnProxyEnvPairs`). -/
 def antigravityTurnEnv (home : String) (proxyEnv : Array (String × String)) : Array (String × String) :=
   #[("HOME", home),
     ("XDG_RUNTIME_DIR", s!"{home}/.orb-runtime"),
     ("DBUS_SESSION_BUS_ADDRESS", s!"unix:path={home}/.orb-runtime/no-session-bus"),
-    ("XDG_CONFIG_HOME", s!"{home}/.config")] ++ proxyEnv
+    ("XDG_CONFIG_HOME", s!"{home}/.config"),
+    antigravityFileLoginEnv] ++ proxyEnv
 
 end OrbBin.HarnessProxy

@@ -1321,6 +1321,34 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
         | .ok rs => pure rs
         | .error e => throw (IO.userError e)
       check (contRows.size == 2) s!"expected 1 armed antigravity-quota-failover continuation, got {contRows.size - 1}"
+      -- 5b-iii. Replay of 9 Dec 2026 (mission 947ca1fd on `gemini-4-neon`): a 429 on the account that
+      --         ran parks it for Neon's pool, the next Neon dispatch moves to the other account, and
+      --         Carbon (another pool) may still use the first. On prod the second dispatch went back
+      --         to the exhausted account only because the one healthy account had been parked by a
+      --         laptop turn that signed in from its keyring (`antigravityFileLoginEnv`).
+      IO.FS.writeFile s!"{authDir}/antigravity-ben.json" (renderCompact (.obj #[
+        ("type", .str "antigravity"), ("prefix", .str "ag-ben"),
+        ("access_token", .str "tok-ben"), ("refresh_token", .str "ref-ben"),
+        ("email", .str "ben@example.test"), ("disabled", .bool false)
+      ]))
+      let neonBefore ← OrbCore.RemoteDispatch.adminDirectAntigravityStaticTarget?
+        store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none 1000 (model := "gemini-4-neon")
+      check (neonBefore == some "antigravity-ben.json") s!"Neon starts on the priority-0 account, got {reprStr neonBefore}"
+      execute "INSERT INTO missions(id,status,title,backend,model_override,run_generation,created_at,updated_at) VALUES('m-agy-neon','active','Neon','antigravity','gemini-4-neon',1,'2026-12-09T19:31:50Z','2026-12-09T19:31:50Z');"
+      let neonVerdict? ← OrbCore.RemoteDispatch.settleAntigravityQuotaFailover
+        store none none workRoot "m-agy-neon" "2026-12-09T19:32:12Z" 1000
+        (some "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 96h23m35s.")
+        (some "ag-ben") (some "antigravity-ben.json")
+      check (neonVerdict? == some ("awaiting_user", "antigravity_quota_failover"))
+        s!"a Neon 429 with another healthy account must fail over, got {reprStr neonVerdict?}"
+      let neonAfter ← OrbCore.RemoteDispatch.adminDirectAntigravityStaticTarget?
+        store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none 1000 (model := "gemini-4-neon")
+      check (neonAfter == some "antigravity-admin.json")
+        s!"the next Neon dispatch must pick the other account, got {reprStr neonAfter}"
+      let carbonAfter ← OrbCore.RemoteDispatch.adminDirectAntigravityStaticTarget?
+        store workRoot "ashur" "u-admin" "u-admin" none .unrestricted false staticNodes none 1000 (model := "gemini-4-carbon")
+      check (carbonAfter == some "antigravity-ben.json")
+        s!"a Neon park must leave Carbon's pool on the first account, got {reprStr carbonAfter}"
 
       -- 5c. Cross-harness migration (`session_id = NULL` on a mission with prior assistant turns)
       --     carries over mission board + recent conversation history without altering brand-new missions.
