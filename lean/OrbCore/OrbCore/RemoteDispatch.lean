@@ -2593,6 +2593,11 @@ private def activateRemoteRunUnlocked (store : CoreStore) (mid jid gen nowIso : 
   if changed.size ≤ 1 then return .error "remote_goal_dispatch_fenced"
   return .ok changed
 
+/-- The first-output clock starts with the first confirmed running receipt.
+    Time waiting for a node slot is outside the harness's execution budget. -/
+def firstOutputDeadline (previous : Option UInt64) (running : Bool) (now budget : UInt64) : Option UInt64 :=
+  if running && budget > 0 then some (previous.getD (now + budget)) else none
+
 mutual
 
 /-- Background poller streaming NDJSON logs and terminal state for an active `OrbNode` job. -/
@@ -2671,7 +2676,7 @@ partial def spawnRemoteJobPoller
     -- stream, which logs the error but does not exit) would otherwise hang the turn forever.
     -- Only fresh turns are watched: a poller resumed mid-turn may be inside a long tool call.
     let firstEventSecs := ((← IO.getEnv "SANDBOXED_TURN_FIRST_EVENT_SECS").bind String.toNat?).getD 900
-    let turnStartSec ← nowEpoch
+    let mut firstOutputDeadline? : Option UInt64 := none
     while keepRunning do
       IO.sleep 350
       -- The poller must not retry an unreachable node after its store shuts down.
@@ -2886,8 +2891,9 @@ partial def spawnRemoteJobPoller
                "finished_at=CASE WHEN ?2 IN ('succeeded','failed','cancelled','lost') THEN ?3 ELSE finished_at END, updated_at=?3 " ++
                "WHERE job_id=?1 AND (state<>'cancel_requested' OR ?2 IN ('succeeded','failed','cancelled','lost'));")
               #[jobId, jState, nowIso]
-            if jState == "running" && initialOffset == 0 && firstEventSecs > 0 && !acc.sawActivity &&
-                nowSec ≥ turnStartSec + firstEventSecs.toUInt64 then
+            let confirmedRunning := jState == "running" && (jv.fieldStr? "state").isSome
+            firstOutputDeadline? := firstOutputDeadline firstOutputDeadline? confirmedRunning nowSec firstEventSecs.toUInt64
+            if initialOffset == 0 && !acc.sawActivity && firstOutputDeadline?.any (nowSec ≥ ·) then
               keepRunning := false
               let hdrs := #[("x-sandboxed-cancel-actor", "core"), ("x-sandboxed-cancel-reason", "No harness output")]
               discard <| callRemoteNodeHttpOpt relayHub? mc? effNodeId "POST" s!"/jobs/{jobId}/cancel" (some (.obj #[])) hdrs 8000
