@@ -429,9 +429,7 @@ fun OrbSecretsSettingsPage(core: OrbCore, onBack: () -> Unit) {
         val projectsTask = if (needProjects) {
             async {
                 runCatching {
-                    (core.request("/api/bitwarden/projects") as? List<*>).orEmpty()
-                        .mapNotNull { it as? Map<*, *> }
-                        .associate { (it["id"] as? String ?: "") to (it["name"] as? String ?: "") }
+                    OrbBitwardenApi.projects(core).associate { it.id to (it.str("name") ?: it.id) }
                 }
             }
         } else null
