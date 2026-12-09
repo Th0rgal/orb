@@ -210,7 +210,11 @@ private def revokeMissionTethersOnStatusSql : String :=
   "AND c.job_id=mac_tether_requests.id AND c.trigger_kind='mac_tether_approval' AND c.phase=1)); " ++
   "UPDATE tether_lifecycle_epoch SET epoch=epoch+1 WHERE changes()>0;"
 
+def remoteNodeJobsSchemaSql : String :=
+  "CREATE TABLE IF NOT EXISTS remote_node_jobs (job_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL DEFAULT '', node_id TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'queued', payload_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');"
+
 def missionsSchemaSql : String :=
+  remoteNodeJobsSchemaSql ++
   "CREATE TABLE IF NOT EXISTS node_api_hangs(node_id TEXT PRIMARY KEY COLLATE NOCASE,incident_id TEXT NOT NULL,strikes INTEGER NOT NULL DEFAULT 1);" ++
   "CREATE TABLE IF NOT EXISTS missions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'awaiting_user', backend TEXT NOT NULL DEFAULT 'codex', model_override TEXT, model_effort TEXT, working_directory TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', folder TEXT NOT NULL DEFAULT '', placement_revision INTEGER NOT NULL DEFAULT 0, parent_mission_id TEXT, created_at TEXT NOT NULL DEFAULT '', metadata_updated_at TEXT, short_description TEXT, github_pr TEXT, origin TEXT, origin_session_id TEXT, workspace_name TEXT, resumable INTEGER NOT NULL DEFAULT 0, requires_local_disk INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]', session_id TEXT, deferred_goal TEXT, goal_mode INTEGER NOT NULL DEFAULT 0, goal_objective TEXT NOT NULL DEFAULT '', workspace_id TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000', terminal_reason TEXT, updated_at TEXT NOT NULL DEFAULT '', opened_at TEXT, agent TEXT, config_profile TEXT, total_cost_cents INTEGER NOT NULL DEFAULT 0, history_json TEXT NOT NULL DEFAULT '[]', authority_mode TEXT NOT NULL DEFAULT 'writer' CHECK(authority_mode IN ('readonly','writer')), placement_kind TEXT NOT NULL DEFAULT 'managed', superseded_by_mission_id TEXT NOT NULL DEFAULT '', orphaned_at TEXT NOT NULL DEFAULT '', reserved_disk_gib INTEGER NOT NULL DEFAULT 0, state_revision INTEGER NOT NULL DEFAULT 1, owner_epoch INTEGER NOT NULL DEFAULT 1, run_generation INTEGER NOT NULL DEFAULT 1, node_boot_epoch INTEGER NOT NULL DEFAULT 1, track TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', owner_user_id TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','member')), unix_username TEXT UNIQUE, session_epoch INTEGER NOT NULL DEFAULT 1, disabled INTEGER NOT NULL DEFAULT 0, daily_spend_cap_cents INTEGER, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', password_seeded INTEGER NOT NULL DEFAULT 0);" ++
@@ -2844,6 +2848,19 @@ def isStatusMovable (status : String) : Bool :=
 def isLiveMissionStatus (status : String) : Bool :=
   status == "active" || status == "pending" || status == "waiting_background"
 
+/-- The node's terminal receipt for the job identified by the same run/placement
+    binding used by remote cancellation. A stop may already have advanced the
+    mission generation while closing the lease for its source job. -/
+private def transferSourceReceiptsSql : String :=
+  let terminal := "('succeeded','failed','cancelled','lost','terminal','completed','aborted')"
+  "WITH src(jid) AS (SELECT COALESCE((SELECT COALESCE(NULLIF(r.remote_job_id,'')," ++
+  "CASE WHEN r.owner_actor_id LIKE 'remote-job:%' THEN substr(r.owner_actor_id,12) END) " ++
+  "FROM mission_runs r WHERE r.mission_id=m.id ORDER BY generation DESC,rowid DESC LIMIT 1)," ++
+  "NULLIF(m.placement_job_id,'')) FROM missions m WHERE m.id=?1) " ++
+  "SELECT src.jid IS NOT NULL,EXISTS(SELECT 1 FROM remote_node_jobs j WHERE j.mission_id=?1 " ++
+  "AND j.job_id=src.jid AND j.state IN " ++ terminal ++ "),EXISTS(SELECT 1 FROM remote_node_jobs j " ++
+  "WHERE j.mission_id=?1 AND j.state NOT IN " ++ terminal ++ ") FROM src;"
+
 /-- Transactional fence-checked machine-transfer initiation gated by `verifyTransferFence` (`OrbCore.Spec`). -/
 def startMachineTransfer (st : CoreStore) (t : TransferRecord) : IO (Except String TransferRecord) := do
   let nowSec ← coreEpochSec
@@ -2865,12 +2882,22 @@ def startMachineTransfer (st : CoreStore) (t : TransferRecord) : IO (Except Stri
     let .ok gr := genRows | return .error "transfer_gen_query_failed"
     let storedGen := (((gr[1]?.bind (·[0]?)).bind String.toNat?).getD 0).toUInt64
     let mRows ← execParamQueryUnlocked st.missionsDb
-      "SELECT status, updated_at FROM missions WHERE id=?1;" #[t.missionId]
+      "SELECT status, updated_at, terminal_reason FROM missions WHERE id=?1;" #[t.missionId]
     let .ok mr := mRows | return .error "transfer_mission_query_failed"
     if mr.size ≤ 1 then return .error "mission_not_found"
     let status := (mr[1]?.bind (·[0]?)).getD ""
     let rev := (mr[1]?.bind (·[1]?)).getD ""
-    let movable : UInt8 := if isStatusMovable status && rev == t.sourceRevision then 1 else 0
+    let .ok receiptRows ← execParamQueryUnlocked st.missionsDb transferSourceReceiptsSql #[t.missionId]
+      | return .error "transfer_source_receipt_query_failed"
+    let some receipt := receiptRows[1]? | return .error "transfer_source_receipt_query_failed"
+    let bound := receipt[0]? == some "1"
+    let stopped := receipt[1]? == some "1"
+    let sourceStopped := status == "cancelled" || (status == "interrupted" &&
+      ["hosted_stop", "remote_goal_stopped"].contains ((mr[1]?.bind (·[2]?)).getD ""))
+    if receipt[2]? != some "0" || (sourceStopped && bound && !stopped) then
+      return .error "Source remote job termination has not been confirmed"
+    let statusOk := isStatusMovable status || (status == "cancelled" && stopped)
+    let movable : UInt8 := if statusOk && rev == t.sourceRevision then 1 else 0
     let activeFlag : UInt8 := if activeCnt > 0 then 1 else 0
     let nonTermFlag : UInt8 := if nonTermCnt > 0 then 1 else 0
     let leaseContendedFlag : UInt8 := if liveLeaseCnt > 0 then 1 else 0
