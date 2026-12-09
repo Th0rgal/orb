@@ -181,6 +181,8 @@ def run (root : String) : IO Unit := do
       let (unsigned, _) ← send method path body "" now
       check (unsigned == 403) "Bitwarden secret detail requires an enrolled signature"
       let signed ← header store sign path body now method
+      let (mismatch, _) ← send method path (body ++ " ") signed now
+      check (mismatch == 403) "Bitwarden signature binds the exact request body"
       let (authorized, reply) ← send method path body signed now
       check (authorized == 400 && reply.fieldStr? "error" == some "invalid_secret_id")
         "an exact signed request reaches the private Bitwarden handler"

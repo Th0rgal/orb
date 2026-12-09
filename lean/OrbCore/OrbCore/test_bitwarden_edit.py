@@ -15,10 +15,14 @@ class SecretUpdateTests(unittest.TestCase):
                               project_id=UUID(int=3), key="key", note="note", value="old")
         api = Mock()
         api.get.return_value.data = old
-        edit(api, str(old.id), {"value": " replacement\n"})
+        api.update.return_value.data.to_dict.return_value = {"id": str(old.id), "value": "private"}
+        self.assertNotIn("value", edit(api, str(old.id), {"value": " replacement\n"}))
         api.update.assert_called_once_with(old.organization_id, old.id, "key", " replacement\n", "note", [old.project_id])
         edit(api, str(old.id), {"project_id": str(UUID(int=4)), "note": ""})
         self.assertEqual(api.update.call_args.args, (old.organization_id, old.id, "key", "old", "", [UUID(int=4)]))
+
+        edit(api, str(old.id), {"project_id": None})
+        self.assertEqual(api.update.call_args.args[-1], [])
 
     def test_same_token_profile_and_server_override_as_bws(self):
         with tempfile.TemporaryDirectory() as tmp:

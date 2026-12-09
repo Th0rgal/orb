@@ -203,17 +203,13 @@ private def runBwsJson (bwsToken : String) (args : Array String) : IO (Except St
 /-- Use a pipe for update fields and the token. Neither argv nor stderr carries secret data. -/
 private def editBitwardenSecret (token id dataRoot : String) (fields : JVal) : IO (Except String JVal) := do
   try
-    let child ← IO.Process.spawn {
-      cmd := "/usr/bin/python3", args := #["-I", "-c", include_str "bitwarden_edit.py"],
-      stdin := .piped, stdout := .piped, stderr := .null }
-    let (input, running) ← child.takeStdin
     let request := JVal.obj #[("token", .str token), ("id", .str id),
       ("lock_dir", .str dataRoot), ("fields", fields)]
-    input.putStr (renderCompact request ++ "\n")
-    input.flush
-    let reply ← running.stdout.getLine
-    if (← running.wait) == 0 then
-      if let .ok detail := OrbBin.Json.parse reply then return .ok detail
+    let out ← IO.Process.output { cmd := "/usr/bin/timeout",
+      args := #["--kill-after=5", "60", "/usr/bin/python3", "-I", "-X", "utf8", "-c", include_str "bitwarden_edit.py"] }
+      (some (renderCompact request))
+    if out.exitCode == 0 then
+      if let .ok detail := OrbBin.Json.parse out.stdout then return .ok detail
     return .error "bitwarden_edit_failed"
   catch _ => return .error "bitwarden_edit_failed"
 
@@ -2251,6 +2247,7 @@ def dispatchSecretAndApprovalRoutes?
         | return okJson 400 "{\"error\":\"invalid_secret_update\"}"
       if fields.isEmpty then return okJson 400 "{\"error\":\"empty_secret_update\"}"
       for (name, value) in fields do
+        if name == "project_id" && value == .null then continue
         let some v := value.asStr? | return okJson 400 "{\"error\":\"invalid_secret_update\"}"
         unless ["key", "value", "note", "project_id"].contains name do
           return okJson 400 "{\"error\":\"invalid_secret_update\"}"

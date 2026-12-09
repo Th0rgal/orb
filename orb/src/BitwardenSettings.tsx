@@ -399,14 +399,15 @@ export function BitwardenSettings(p: { initialProjectSlug?: string } = {}) {
         await loadSecretsForProject(selectedProjectId());
       } else if (editorMode() === "edit" && editingSecret()) {
         const target = editingSecret()!;
+        const value = secretValueDraft();
         const updated = await updateBitwardenSecret(target.id, {
           key,
-          value: secretValueDraft(),
+          value,
           note: secretNoteDraft(),
           project_id: editorProject()?.id,
         });
         if (revealed()[target.id] !== undefined) {
-          setRevealed((prev) => ({ ...prev, [target.id]: updated.value }));
+          setRevealed((prev) => ({ ...prev, [target.id]: value }));
         }
         setNotice(`Updated secret ${updated.key}.`);
         setEditorMode(null);

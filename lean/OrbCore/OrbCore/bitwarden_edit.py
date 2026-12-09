@@ -10,12 +10,15 @@ from uuid import UUID
 
 def edit(secrets, secret_id, fields):
     current = secrets.get(secret_id).data
-    project = UUID(fields["project_id"]) if "project_id" in fields else current.project_id
-    return secrets.update(
+    project = fields.get("project_id", current.project_id)
+    projects = [UUID(str(project))] if project is not None else []
+    result = secrets.update(
         current.organization_id, current.id, fields.get("key", current.key),
         fields.get("value", current.value), fields.get("note", current.note),
-        [project] if project is not None else None,
+        projects,
     ).data.to_dict()
+    result.pop("value", None)
+    return result
 
 
 def server_settings(token):

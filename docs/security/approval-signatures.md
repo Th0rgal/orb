@@ -25,3 +25,13 @@ verification. Enrollment requires the one-time out-of-band code stored at
 cannot silently replace or add an enrolled key. Device removal and approval
 mode changes use the same signed request path. This change does not attest
 device hardware or biometric policy.
+
+Bitwarden secret reveal (`GET /api/bitwarden/secrets/{uuid}/reveal`) and update
+(`PUT /api/bitwarden/secrets/{uuid}`) require administrator access and an
+enrolled device signature. Both responses use `Cache-Control: no-store`.
+Both clients send a digest to the challenge endpoint. An update preserves
+omitted fields and returns metadata. Only reveal returns the stored value. On Linux Core hosts with
+`bws` installed, `orb-deploy` uses `uv` to install the hash-pinned Python SDK
+in `/usr/local/lib/orb/bitwarden-sdk-2.1.0`. The update helper receives the
+request and machine account token on stdin. The SDK reads the same server
+override and profile settings as the CLI.

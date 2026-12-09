@@ -161,6 +161,21 @@ self_test() { # orb-core-test, orb-node-test
 
 TREE_HASH="$(git rev-parse "$SHA^{tree}")"
 RELEASE_DIR="${ORB_DEPLOY_RELEASES:-/var/lib/orb-deploy/releases}/$TREE_HASH"
+# The official SDK accepts secret updates over stdin through Core's embedded adapter.
+# Stage the versioned dependencies completely before either service starts using them.
+BW_SDK_DIR=/usr/local/lib/orb/bitwarden-sdk-2.1.0
+if command -v bws >/dev/null && [[ ! -d "$BW_SDK_DIR" ]]; then
+  install -d -m 755 /usr/local/lib/orb
+  BW_SDK_STAGE="$(mktemp -d /usr/local/lib/orb/.bitwarden-sdk.XXXXXXXX)"
+  if ! uv pip install --python /usr/bin/python3 --target "$BW_SDK_STAGE" --only-binary=:all: --require-hashes \
+      -r "$TREE/lean/OrbCore/OrbCore/bitwarden-sdk-requirements.txt"; then
+    rm -rf "$BW_SDK_STAGE"
+    exit 1
+  fi
+  chmod -R a+rX "$BW_SDK_STAGE"
+  mv -T "$BW_SDK_STAGE" "$BW_SDK_DIR"
+fi
+
 FROM_CI=0
 if [[ "${ORB_DEPLOY_BUILD:-0}" != 1 ]]; then
   say "fetch CI release for tree $TREE_HASH"
@@ -338,19 +353,6 @@ printf '%s\n' "[Service]" "EnvironmentFile=$FAULT_ENV" > /etc/systemd/system/san
 set_build sandboxed-sh-dev "$SHA"; systemctl daemon-reload
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 install -d -m 755 /usr/local/lib/orb /usr/local/lib/orb/guest /usr/local/sbin /usr/local/libexec
-# The official SDK accepts secret updates over stdin through Core's embedded adapter.
-# Stage the versioned dependencies completely before either service starts using them.
-BW_SDK_DIR=/usr/local/lib/orb/bitwarden-sdk-2.1.0
-if [[ ! -d "$BW_SDK_DIR" ]]; then
-  BW_SDK_STAGE="$(mktemp -d /usr/local/lib/orb/.bitwarden-sdk.XXXXXXXX)"
-  if ! uv pip install --python /usr/bin/python3 --target "$BW_SDK_STAGE" --only-binary=:all: --require-hashes \
-      -r "$TREE/lean/OrbCore/OrbCore/bitwarden-sdk-requirements.txt"; then
-    rm -rf "$BW_SDK_STAGE"
-    exit 1
-  fi
-  chmod 755 "$BW_SDK_STAGE"
-  mv -T "$BW_SDK_STAGE" "$BW_SDK_DIR"
-fi
 PROVISION_BACKUP=""
 if [[ -f /usr/local/lib/orb/orb-node-provision.sh ]]; then
   PROVISION_BACKUP="/usr/local/lib/orb/orb-node-provision.sh.pre-deploy-$TS"
