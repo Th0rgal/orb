@@ -121,7 +121,7 @@ jobs:
       - name: Isolate pull request module writes
         if: env.ORB_COLD_PROJECT != '1' && github.event_name == 'pull_request'
         run: echo "TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-pr-cas-XXXXXX")" >> "$GITHUB_ENV"
-      - name: Restore OrbCore modules from lean.ci
+      - name: Restore Orb kernel modules from lean.ci
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
         continue-on-error: true
         timeout-minutes: 5
@@ -129,7 +129,7 @@ jobs:
           CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
         run: |
           env -u LEANCI_CACHE_PROXY_URL "$CACHE_CLIENT" --no-daemon --json cache pull --url https://cas.lean.ci \
-            --repo Th0rgal/orb --tag turbo-lean-cache --branch master --project-dir lean/OrbCore --trust-domain trusted
+            --repo Th0rgal/orb --tag turbo-lean-cache --branch master --project-dir lean --trust-domain trusted
 
       - name: Install native build dependencies
         run: |
@@ -234,21 +234,28 @@ jobs:
           retention-days: 7
           compression-level: 0
           if-no-files-found: error
-      - name: Export only the reachable portable cache actions for this tree
-        id: module-scope
+      - name: Locate the verifier that built the Orb kernel
+        id: module-producer
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
+        run: echo "binary=$(command -v turbo-lean)" >> "$GITHUB_OUTPUT"
+      - name: Export the verified Orb kernel using the producing verifier
+        if: steps.module-producer.outcome == 'success'
+        uses: Th0rgal/turbo-lean/.github/actions/stage-cache-cones@b5db2bf2d3f0855ab23ec9a8fecb1ab4fd7a4c98
         env:
           TURBO_LEAN_EMIT_C: "1"
-          CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
+        with:
+          producer: ${{ steps.module-producer.outputs.binary }}
+          project-dir: lean
+          targets: Orb
+          stage-dir: ${{ runner.temp }}/module-cache
+      - name: Verify the kernel scope and checksum the public pack
+        id: module-scope
+        if: steps.module-producer.outcome == 'success'
         run: |
-          set -euo pipefail
-          stage="$RUNNER_TEMP/module-cache"
-          mkdir -p "$stage"
-          "$CACHE_CLIENT" --no-daemon --json cache scope --repo Th0rgal/orb \
-            --project-dir lean/OrbCore --out "$stage/scope.json" --pack-out "$stage/modules.tlpack"
-          jq -e --arg tree "$(git rev-parse 'HEAD^{tree}')" \
-            '.tree == $tree and (.actions | length > 0)' "$stage/scope.json"
-          (cd "$stage" && sha256sum scope.json modules.tlpack > SHA256SUMS)
+          cd "$RUNNER_TEMP/module-cache"
+          jq -e --arg tree "$(git -C "$GITHUB_WORKSPACE" rev-parse 'HEAD^{tree}')" \
+            '.tree == $tree and .project == "lean/" and (.actions | length > 0)' scope.json
+          sha256sum scope.json cache.tlpack > SHA256SUMS
       - name: Stage the scoped portable pack for the publisher
         id: upload-module-scope
         if: steps.module-scope.outcome == 'success' && github.repository == 'Th0rgal/orb' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
@@ -316,8 +323,8 @@ jobs:
           fi
           export TURBO_LEAN_HOME
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-publish-XXXXXX")
-          "$CACHE_CLIENT" --no-daemon import "$stage/modules.tlpack" --allow-unattested-trusted
-          args=(--url https://cas.lean.ci --repo Th0rgal/orb --branch master --project-dir lean/OrbCore)
+          "$CACHE_CLIENT" --no-daemon import "$stage/cache.tlpack" --allow-unattested-trusted
+          args=(--url https://cas.lean.ci --repo Th0rgal/orb --branch master --project-dir lean)
           "$CACHE_CLIENT" --no-daemon --json cache push "${args[@]}" --scope "$stage/scope.json" | tee "$stage/push.json"
           jq -e '.transport == "cas" and .cas.blobs > 0' "$stage/push.json"
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-readback-XXXXXX")
