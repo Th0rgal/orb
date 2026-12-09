@@ -73,3 +73,31 @@ it('ignores inline .md.md-compact turns so descender overhang never draws a phan
  expect(thumb.hidden).toBe(true);
  stop();scroller.remove();
 });
+
+it('keeps the grabbed point under the pointer when the viewport shrinks mid-drag', () => {
+ const scroller = document.createElement('div');
+ scroller.className = 'scroll';
+ document.body.append(scroller);
+ let viewport = 500;
+ Object.defineProperties(scroller, {clientHeight: {get: () => viewport}, scrollHeight: {value: 2000}});
+ scroller.getBoundingClientRect = () => new DOMRect(100, 50, 700, viewport);
+ const stop = trackScrollbarHover();
+ try {
+  const thumb = document.querySelector<HTMLElement>('.transcript-scroll-thumb')!;
+  thumb.setPointerCapture = () => {};
+  const pointer = (target: EventTarget, type: string, y: number) => {
+   const event = new MouseEvent(type, {clientX: 795, clientY: y, button: 0, bubbles: true});
+   Object.defineProperty(event, 'pointerId', {value: 1});
+   target.dispatchEvent(event);
+  };
+  pointer(document, 'pointermove', 100);
+  const centerY = () => parseFloat(thumb.style.top) + parseFloat(thumb.style.height) / 2;
+  pointer(thumb, 'pointerdown', centerY());
+  viewport = 300;
+  pointer(document, 'pointermove', 160);
+  expect(centerY()).toBeCloseTo(160);
+ } finally {
+  stop();
+  scroller.remove();
+ }
+});
