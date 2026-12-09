@@ -205,7 +205,8 @@ private def editBitwardenSecret (token id dataRoot : String) (fields : JVal) : I
   try
     let request := JVal.obj #[("token", .str token), ("id", .str id),
       ("lock_dir", .str dataRoot), ("fields", fields)]
-    let out ← IO.Process.output { cmd := "/usr/bin/timeout",
+    let out ← IO.Process.output {
+      cmd := "/usr/bin/timeout"
       args := #["--kill-after=5", "60", "/usr/bin/python3", "-I", "-X", "utf8", "-c", include_str "bitwarden_edit.py"] }
       (some (renderCompact request))
     if out.exitCode == 0 then
