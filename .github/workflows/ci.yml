@@ -3,9 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       revision:
-        description: Published master commit SHA
+        description: Commit to verify
         type: string
         required: true
+      stage_only:
+        description: Verify portable cones before publication
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -24,7 +28,28 @@ jobs:
       - uses: ./.github/actions/setup-turbo-lean
       - uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@b058245639dd8546e6a8cae2a40fa85fe1e6e05a
         id: client
+      - name: Build eligible package targets
+        if: inputs.stage_only
+        id: producer
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "binary=$(command -v turbo-lean)" >> "$GITHUB_OUTPUT"
+          for spec in 'lean Orb' 'lean/LeanMesh LeanMesh' 'lean/OrbClient OrbClient orb-client-test'; do
+            read -ra args <<< "$spec"
+            (cd "${args[0]}" && turbo-lean --no-daemon build "${args[@]:1}" --project-dir . --trust-domain trusted)
+          done
+      - name: Stage and verify scoped artifacts
+        if: inputs.stage_only
+        uses: Th0rgal/turbo-lean/.github/actions/stage-cache-cones@50ef81e87f6ea5fdbc4a2ec3c6d682a04d9e4dad
+        with:
+          producer: ${{ steps.producer.outputs.binary }}
+          project-dir: lean
+          targets: Orb
+          additional-projects: '{"LeanMesh":["LeanMesh"],"OrbClient":["OrbClient","orb-client-test"]}'
+          stage-dir: ${{ runner.temp }}/stage
       - name: Compare empty and public stores on the same machine and commit
+        if: ${{ !inputs.stage_only }}
         shell: bash
         env:
           CACHE_CLIENT: ${{ steps.client.outputs.binary }}
