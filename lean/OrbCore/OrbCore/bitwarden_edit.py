@@ -33,8 +33,12 @@ def server_settings(token):
             with path.open("rb") as config:
                 profiles = tomllib.load(config).get("profiles", {})
         name = os.environ.get("BWS_PROFILE")
-        token_id = token.split(".", 2)[1]
-        profile = profiles[name] if name else profiles.get(token_id, profiles.get("default"))
+        # bws parses the access-token UUID before using its canonical form as a profile key.
+        if name is not None:
+            profile = profiles[name]
+        else:
+            token_id = str(UUID(token.split(".", 2)[1]))
+            profile = profiles.get(token_id, profiles.get("default"))
         if profile is None:
             return None
         base = profile.get("server_base", "")

@@ -27,9 +27,10 @@ class SecretUpdateTests(unittest.TestCase):
     def test_same_token_profile_and_server_override_as_bws(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "config"
-            config.write_text('[profiles."token-id"]\nserver_identity="https://id.example"\nserver_api="https://api.example"\n')
+            token_id = "a4e18a4a-92e1-4ad3-98a8-07ba2b9729c9"
+            config.write_text(f'[profiles."{token_id}"]\nserver_identity="https://id.example"\nserver_api="https://api.example"\n')
             with patch.dict(os.environ, {"BWS_CONFIG_FILE": str(config)}, clear=True):
-                self.assertEqual(server_settings("0.token-id.test:test"), {
+                self.assertEqual(server_settings(f"0.{token_id.upper()}.test:test"), {
                     "apiUrl": "https://api.example", "identityUrl": "https://id.example"})
             with patch.dict(os.environ, {"BWS_SERVER_URL": "https://bw.example/"}, clear=True):
                 self.assertEqual(server_settings("0.token-id.test:test")["apiUrl"], "https://bw.example/api")
