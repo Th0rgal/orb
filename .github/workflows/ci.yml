@@ -117,17 +117,19 @@ jobs:
       - name: Install the module-cache transport
         id: module-cli
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@7fa70dcc0850a8e570caa89d2bc86568d01b6134
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@b058245639dd8546e6a8cae2a40fa85fe1e6e05a
+      - name: Isolate pull request module writes
+        if: env.ORB_COLD_PROJECT != '1' && github.event_name == 'pull_request'
+        run: echo "TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-pr-cas-XXXXXX")" >> "$GITHUB_ENV"
       - name: Restore OrbCore modules from lean.ci
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
         continue-on-error: true
         timeout-minutes: 5
         env:
           CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
-          CACHE_TRUST: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && 'trusted' || 'untrusted' }}
         run: |
-          "$CACHE_CLIENT" --no-daemon --json cache pull --url https://cas.lean.ci \
-            --repo Th0rgal/orb --branch master --project-dir lean/OrbCore --trust-domain "$CACHE_TRUST"
+          env -u LEANCI_CACHE_PROXY_URL "$CACHE_CLIENT" --no-daemon --json cache pull --url https://cas.lean.ci \
+            --repo Th0rgal/orb --tag turbo-lean-cache --branch master --project-dir lean/OrbCore --trust-domain trusted
 
       - name: Install native build dependencies
         run: |
@@ -236,6 +238,7 @@ jobs:
         id: module-scope
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
         env:
+          TURBO_LEAN_EMIT_C: "1"
           CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
         run: |
           set -euo pipefail
@@ -294,7 +297,7 @@ jobs:
           persist-credentials: false
       - name: Install the module-cache transport
         id: module-cli
-        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@7fa70dcc0850a8e570caa89d2bc86568d01b6134
+        uses: Th0rgal/turbo-lean/.github/actions/install-cache-client@b058245639dd8546e6a8cae2a40fa85fe1e6e05a
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ needs.test.outputs.module_cache_artifact }}

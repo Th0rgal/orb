@@ -76,8 +76,9 @@ turbo-lean --json cache pull --url https://cas.lean.ci --repo Th0rgal/orb \
 
 A successful master Test job exports the portable records reachable from its OrbCore targets.
 A separate job publishes those records with GitHub OIDC and checks a fresh
-download against the tested tree. Pull requests read with the untrusted cache
-domain. The cold-project benchmark skips this cache. Native objects and
+download against the tested tree. Pull requests can read the master namespace
+without credentials. Each PR imports into its own temporary module store in
+the same local trust domain used by the Orb build. The cold-project benchmark skips this cache. Native objects and
 deployable binaries still follow their existing paths.
 
 ## When to build locally
