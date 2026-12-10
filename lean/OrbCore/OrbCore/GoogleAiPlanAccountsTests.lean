@@ -219,7 +219,7 @@ private def nodeCommandTests (tmp : String) : IO Unit := do
   writeExec s!"{bin}/sandboxed-node" "#!/bin/sh\nexit 1\n"
   writeExec s!"{bin}/curl" "#!/bin/sh\ncat > \"$CURL_OUT\"\n"
   let curlOut := s!"{tmp}/curl.out"
-  let cmd := "exec 3</dev/null; " ++ OrbCore.RemoteDispatch.openCodePlanCommand "google-ai-plan/gemini-4-neon" false
+  let cmd := "exec 3</dev/null; " ++ OrbCore.RemoteDispatch.openCodePlanCommand "google-ai-plan/gemini-4-neon" false "test-node"
   let path := ((← IO.getEnv "PATH").getD "/usr/bin:/bin")
   let out ← IO.Process.output { cmd := "sh", args := #["-c", cmd], env := #[
     ("PATH", some s!"{bin}:{path}"), ("HOME", some tmp), ("TMPDIR", some tmp), ("CURL_OUT", some curlOut),
@@ -233,6 +233,27 @@ private def nodeCommandTests (tmp : String) : IO Unit := do
   check (!hasSub cmd "orb-plan-v1_lease" && !hasSub (out.stdout ++ out.stderr) "n1") "no secret in argv or output"
   let left ← (System.FilePath.mk tmp).readDir
   check (!left.any (·.fileName.startsWith "orb-plan-oc.")) "the turn directory is removed"
+
+/-- A plan turn stops before staging the sign-in on a machine whose harness is older than the plan
+    needs, naming the machine and the version it found (Pi 0.73.1 on ashur, 2026-12-10). -/
+private def versionGuardTests (tmp : String) : IO Unit := do
+  let bin := s!"{tmp}/guard-bin"
+  IO.FS.createDirAll bin
+  let path := ((← IO.getEnv "PATH").getD "/usr/bin:/bin")
+  let runGuard (out : String) : IO IO.Process.Output := do
+    writeExec s!"{bin}/pi" s!"#!/bin/sh\necho '{out}'\n"
+    IO.Process.output { cmd := "sh", args := #["-c",
+      OrbCore.RemoteDispatch.planVersionGuardShell "pi" "pi" "ashur" "echo cleaned >&2; " ++ "echo ran"],
+      env := #[("PATH", some s!"{bin}:{path}")] }
+  let old ← runGuard "0.73.1"
+  check (old.exitCode == 1 && !hasSub old.stdout "ran" && hasSub old.stderr "cleaned" &&
+      hasSub old.stderr "ashur has Pi 0.73.1; the Google AI Ultra plan needs Pi 1.9.0 or newer.")
+    s!"an old Pi stops the turn with why: {old.stderr}"
+  for ver in ["1.9.0", "pi 1.10.2", "2.0"] do
+    let r ← runGuard ver
+    check (r.exitCode == 0 && hasSub r.stdout "ran") s!"Pi {ver} runs the turn: {r.stderr}"
+  let unread ← runGuard "unknown"
+  check (unread.exitCode == 1 && hasSub unread.stderr "ashur has Pi of unknown version") "an unreadable version stops the turn"
 
 /-- Poll a sign-in until it has finished (`completed` / `failed`), as the clients do. -/
 private def awaitSignIn (id userId : String) : IO (Option (String × String)) :=
@@ -312,6 +333,7 @@ def run : IO Unit := do
     failoverTests root
     hostTurnTests root tmp
     nodeCommandTests tmp
+    versionGuardTests tmp
     signInTests root tmp
   finally
     try IO.FS.removeDirAll tmp catch _ => pure ()

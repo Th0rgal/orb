@@ -1153,6 +1153,21 @@ def planWriteBackShell : String :=
 def planUnsetShell : String :=
   "unset ORB_PLAN_LOGIN_B64 ORB_PLAN_LEASE ORB_PLAN_WRITEBACK_URL; "
 
+/-- Stop a Google AI Ultra plan turn before it stages the lent sign-in when the machine's `harness`
+    binary (`bin`, a shell word) is older than the plan needs (`GoogleAiPlan.minVersion`): the turn
+    fails at once with which machine has which version, instead of the harness's own "Unknown
+    provider". `cleanup` runs first. Nodes resync their harness bundle only when idle, so a busy node
+    can still hold an old release. -/
+def planVersionGuardShell (harness bin nodeId : String) (cleanup : String := "") : String :=
+  let want := ".".intercalate ((OrbBin.GoogleAiPlan.minVersion harness).map toString)
+  let name := OrbBin.GoogleAiPlan.harnessName harness
+  s!"orb_hv=$({bin} --version 2>/dev/null | grep -Eo '[0-9]+([.][0-9]+)+' | head -n 1); " ++
+  "[ -n \"$orb_hv\" ] && awk -v a=\"$orb_hv\" -v b=" ++ want ++
+  " 'BEGIN { n = split(b, y, \".\"); split(a, x, \".\"); for (i = 1; i <= n; i++) { " ++
+  "if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }; exit 0 }' || { " ++ cleanup ++
+  "echo " ++ shellSingleQuote s!"{nodeId} has {name} " ++ "\"${orb_hv:-of unknown version}\"" ++
+  shellSingleQuote s!"; the Google AI Ultra plan needs {name} {want} or newer." ++ " >&2; exit 1; }; "
+
 /-- A Google AI Ultra plan turn of `harness` on another machine: the owner's account whose sign-in
     can run now (`GoogleAiPlanAccounts.choose`, passing over accounts whose VPN route waits), lent to
     this turn, and that account's VPN exit through Core's relay. The environment carries the
@@ -1230,7 +1245,7 @@ def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : Strin
     turn gets private data, config and state directories with the lent sign-in imported, a fresh
     session (the conversation so far arrives in the prompt), and no Orb configuration: the model is
     OpenCode's own provider. The sign-in OpenCode refreshed goes back to Core afterwards. -/
-def openCodePlanCommand (model : String) (plan : Bool) : String :=
+def openCodePlanCommand (model : String) (plan : Bool) (nodeId : String) : String :=
   let m := shellSingleQuote model
   let acp := if plan then " --plan" else ""
   let agent := if plan then " --agent plan" else ""
@@ -1239,6 +1254,7 @@ def openCodePlanCommand (model : String) (plan : Bool) : String :=
   "orb_oc2=$(command -v opencode-v2 2>/dev/null); " ++
   "if [ -z \"$orb_oc2\" ] && opencode --version 2>/dev/null | grep -Eq '(^|[ v])2[.]'; then orb_oc2=$(command -v opencode); fi; " ++
   "[ -n \"$orb_oc2\" ] || { rm -rf \"$orb_plan_oc\"; echo 'Google AI Ultra plan turns need OpenCode 2.5.1 or newer on this machine (opencode-v2).' >&2; exit 127; }; " ++
+  planVersionGuardShell "opencode" "\"$orb_oc2\"" nodeId "rm -rf \"$orb_plan_oc\"; " ++
   "mkdir -p \"$orb_plan_oc/bin\" \"$orb_plan_oc/data\" \"$orb_plan_oc/config\" \"$orb_plan_oc/state\" && ln -s \"$orb_oc2\" \"$orb_plan_oc/bin/opencode\" || exit 1; " ++
   "export PATH=\"$orb_plan_oc/bin:$PATH\" XDG_DATA_HOME=\"$orb_plan_oc/data\" XDG_CONFIG_HOME=\"$orb_plan_oc/config\" " ++
   "XDG_STATE_HOME=\"$orb_plan_oc/state\" XDG_CACHE_HOME=\"${HOME:-/tmp}/.cache/orb-plan-opencode\" OPENCODE_CONFIG_CONTENT='{}'; " ++
@@ -1371,7 +1387,8 @@ def prepareRemoteHarnessCommand
     -- A plan turn sends the sign-in Pi refreshed back to Core, then removes it from the node.
     let cmd :=
       if planTurn then
-        wsPrefix ++ skillPrelude ++ fd3Prelude ++ planWriteBackShell ++ piStagePrelude ++ planUnsetShell ++ run ++
+        wsPrefix ++ skillPrelude ++ fd3Prelude ++ planWriteBackShell ++ planVersionGuardShell "pi" "pi" effNodeId ++
+          piStagePrelude ++ planUnsetShell ++ run ++
         "; orb_rc=$?; orb_plan_back \"$PI_CODING_AGENT_DIR/auth.json\"; rm -f \"$PI_CODING_AGENT_DIR/auth.json\"; exit $orb_rc"
       else wsPrefix ++ skillPrelude ++ fd3Prelude ++ piStagePrelude ++ run
     let mut envs : Array (String × String) :=
@@ -1392,7 +1409,7 @@ def prepareRemoteHarnessCommand
     let planEnv ← match ← preparePlanTurn store sup coreWorkDir spec "opencode" apiBase nowSec with
       | .ok e => pure e
       | .error e => return .error e
-    let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++ openCodePlanCommand spec.modelOverride.trimAscii.toString isPlanPrompt
+    let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++ openCodePlanCommand spec.modelOverride.trimAscii.toString isPlanPrompt effNodeId
     return .ok { command := cmd, envPairs := skillEnvs ++ promptEnvs ++ mcpEnvs ++ planEnv ++ #[("NO_COLOR", "1")],
                  managedAuth := #[], proxyToken := "" }
 
@@ -2367,6 +2384,30 @@ def turnErrorPayload (backend message : String) (acct? : Option String) : JVal :
         ("account_action", action)]
     | none => .obj #[("message", .str message)]
 
+/-- The exit code of a node's bare exit error (`command exited with code 1`; `Some(1)` from nodes
+    before 2026-12) and the detail the node added after `: `, if any. -/
+def parseNodeExitError? (err : String) : Option (Int × String) := do
+  let e := err.trimAscii.toString
+  let pre := "command exited with "
+  guard (e.startsWith pre)
+  let rest := (e.drop pre.length).toString
+  let (codeTok, detail) := match rest.splitOn ": " with
+    | c :: ds@(_ :: _) => (c, ": ".intercalate ds)
+    | _ => (rest, "")
+  let code ← (((codeTok.replace "Some(" "").replace ")" "").replace "code " "").trimAscii.toString.toInt?
+  pure (code, detail.trimAscii.toString)
+
+/-- The error a failed node job shows: a node's bare exit error becomes "pi exited with code 1"
+    with what the harness last printed (`logErrorTail` of the job's log tail, scrubbed), or the
+    node's own detail (scrubbed); any other node error is kept as it is. -/
+def remoteExitError (backend nodeErr logTail : String) : String :=
+  match parseNodeExitError? nodeErr with
+  | none => nodeErr
+  | some (code, detail) =>
+    let tail := if detail.isEmpty then OrbBin.ClaudeControl.logErrorTail logTail
+      else OrbBin.Redact.stderrTail detail 400
+    OrbBin.ClaudeControl.exitErrorText backend code tail
+
 /-- Only protocol events are assistant output for native agy. Its raw log can contain an
     interactive login URL or a partial JSON line when bounded by the node's tail limit. -/
 private def missionLogTail (backend raw : String) : String :=
@@ -3124,9 +3165,10 @@ partial def spawnRemoteJobPoller
                 -- Stale poller: its own `remote_node_jobs`/`remote_jobs`/`mission_runs` receipt
                 -- is recorded above; do NOT touch the newer run's transcript, status, or queue.
                 break
-              let nodeErr? := ((jv.fieldStr? "error").filter (!·.trimAscii.toString.isEmpty)).map fun msg =>
-                if backend == "antigravity" then (OrbBin.ClaudeControl.antigravityAccountError? msg).getD msg else msg
               let logTail := missionLogTail backend ((jv.fieldStr? "log_tail").getD "")
+              let nodeErr? := ((jv.fieldStr? "error").filter (!·.trimAscii.toString.isEmpty)).map fun msg =>
+                let msg := remoteExitError backend msg logTail
+                if backend == "antigravity" then (OrbBin.ClaudeControl.antigravityAccountError? msg).getD msg else msg
               -- A Google AI Ultra plan turn: what its end says about the lent sign-in; the lease ends.
               let planErr? := if turnState == "succeeded" then none
                 else some ((acc.lastError?.orElse (fun _ => nodeErr?)).getD logTail)

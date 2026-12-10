@@ -522,7 +522,7 @@ def readJobLogTailBounded (logPath? : Option String) (tailMax : Nat := 65536) : 
 def formatJobExitError (codeInt : Int) (logPath? : Option String) (oomKilled : Bool := false) : IO (Option String) := do
   if codeInt == 0 then
     return none
-  let base := s!"command exited with Some({codeInt})"
+  let base := s!"command exited with code {codeInt}"
   if oomKilled then
     return some s!"{base}: killed by cgroup OOM limit"
   if codeInt == 126 || codeInt == 127 then

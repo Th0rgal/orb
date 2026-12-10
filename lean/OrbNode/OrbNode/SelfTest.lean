@@ -3701,7 +3701,7 @@ def runTests : IO UInt32 := do
   let oomErr? ← formatJobExitError 137 none true
   let okOomErr? ← formatJobExitError 0 none true
   check "formatJobExitError surfaces cgroup OOM kills on non-zero exit"
-    (oomErr? == some "command exited with Some(137): killed by cgroup OOM limit" && okOomErr? == none)
+    (oomErr? == some "command exited with code 137: killed by cgroup OOM limit" && okOomErr? == none)
 
   let parentWs := System.FilePath.mk tmpRoot / "23bad383-5b27-4b83-9a84-d86d34223509"
   IO.FS.createDirAll parentWs
@@ -3778,7 +3778,7 @@ def runTests : IO UInt32 := do
      forkLogData.trimAscii.toString == "FORK_OK|babylon-parent|literal" &&
      (forkLogData.splitOn "Invalid environment variable name").length == 1)
 
-  -- Also verify genuine non-zero exit populates `error == "command exited with Some(78)"`
+  -- Also verify genuine non-zero exit populates `error == "command exited with code 78"`
   let missForkJobId := "ef7e8c9a-3cdb-4f80-9233-01162184601d"
   let missForkLease := signLeaseToken rt.cfg.token {
     missionId := btwMissionId, nodeId := rt.cfg.nodeId, scope := .jobSubmit,
@@ -3814,10 +3814,10 @@ def runTests : IO UInt32 := do
       missJobRec? := r?
       break
   rt ← mtxFork.atomically get
-  check "non-zero job exit records error == 'command exited with Some(78)'"
+  check "non-zero job exit records error == 'command exited with code 78'"
     (missJobRec?.map (·.state) == some .failed &&
      missJobRec?.bind (·.exitCode?) == some 78 &&
-     missJobRec?.bind (·.error?) == some "command exited with Some(78)")
+     missJobRec?.bind (·.error?) == some "command exited with code 78")
 
   runR2ExecFailureTests check tmpRoot btwMissionId mtxFork xferFork authHdrs nowForkEp
 
