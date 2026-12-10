@@ -1519,6 +1519,8 @@ it('reports an unstarted Core turn instead of an empty model completion when a s
 
 it('defaults /btw to Pi on Orb routing and asks for get_capabilities on configuration facts',async()=>{
  localStorage.removeItem(sideQuestionKey('settings:btw'));
+ // The default model reads the pickers' loaded catalog; a send never fetches it (CI hung on a real fetch).
+ const fetchSpy=vi.spyOn(globalThis,'fetch').mockImplementation(()=>new Promise(()=>{}));
  vi.mocked(getMission).mockImplementation(async(id)=>({id,status:id==='pi-parent'?'active':'awaiting_user',history:[],tags:[],title:'Main',created_at:'',updated_at:''}));
  vi.mocked(api).mockResolvedValue({id:'pi-child'});
  await askBtwAgent('pi-parent','Which models can I use?','Main context',[],new AbortController().signal,()=>{});
@@ -1526,6 +1528,8 @@ it('defaults /btw to Pi on Orb routing and asks for get_capabilities on configur
  expect(body).toMatchObject({backend:'pi',model_override:'builtin/smart'});
  expect(body.side_question).toContain('call get_capabilities first');
  expect(btwSession('pi-parent')).toMatchObject({id:'pi-child',harness:'pi',model:'builtin/smart'});
+ expect(fetchSpy).not.toHaveBeenCalled();
+ fetchSpy.mockRestore();
 });
 
 it('uses the Google AI Ultra plan model for a Pi /btw while the pickers offer it, unless the user chose a model',async()=>{

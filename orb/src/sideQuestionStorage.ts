@@ -25,18 +25,13 @@ function lastModels(): ModelCatalog | undefined {
   } catch { return undefined; }
 }
 
+/** The /btw harness and model. The default model reads the catalog the pickers already loaded
+ * (memory or the offline cache) and never fetches it: a send or retry must not wait on it. */
 export function btwConfig(models: ModelCatalog | undefined = lastModels()): BtwConfig {
   const saved = readJson<Partial<BtwConfig>>(sideQuestionKey('settings:btw'), {}, isRecord);
   const harness = typeof saved.harness === 'string' && saved.harness ? saved.harness : BTW_DEFAULT_HARNESS;
   const model = typeof saved.model === 'string' && saved.model.trim() ? saved.model : btwDefaultModel(harness, models);
   return { harness, model };
-}
-
-/** `btwConfig` once the pickers' catalog is loaded (for a launch right after startup). */
-export async function resolveBtwConfig(): Promise<BtwConfig> {
-  const known = lastModels();
-  if (known) return btwConfig(known);
-  try { return btwConfig(await apiModule.listBackendModels()); } catch { return btwConfig(undefined); }
 }
 
 export type SavedSideQuestion = {

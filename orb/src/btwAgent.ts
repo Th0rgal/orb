@@ -6,7 +6,7 @@ import {deliverAssistantText,flushClientLink} from './clientLink';
 import {prepareBtwContext,type ConversationCursor} from './btwContext';
 import {ApiError,api,getMission,cancelMission,sendMissionMessage,appendClientTranscript,setClientMissionStatus,type Mission,connectionVersion,hasTypedSuperseded,isClientPlacement,isTransientNetworkError,supersededSuccessorId} from './api';
 import {note} from './diagnostics';
-import {resolveBtwConfig,BTW_DEFAULT_HARNESS,BTW_ROUTED_MODEL,reconcileSavedSideQuestion,resetSideQuestionStorageForTest,sideQuestionKey,BTW_HISTORY_LIMIT} from './sideQuestionStorage';
+import {btwConfig,BTW_DEFAULT_HARNESS,BTW_ROUTED_MODEL,reconcileSavedSideQuestion,resetSideQuestionStorageForTest,sideQuestionKey,BTW_HISTORY_LIMIT} from './sideQuestionStorage';
 import {forkSource} from './missionTree';
 import {localBinding,restoreLocalBindings,localAgentForLaunch,resolveLocalHarnessModel,rememberBinding,startLocal,followLocal,stopLocal,localActivities,reconcileLocalRun,recoverLocalLaunch} from './localAgents';
 import {enqueueLocalMessage,queuedLocalMessages} from './localMessageQueue';
@@ -454,7 +454,7 @@ export async function askBtwAgent(parent:string,question:string,context:string,h
   // Placement decides where the snapshot is written. getMission falls back to
   // this computer's origin journal when Core is slow, and that journal still
   // says placement:client after a transfer, so read Core's record directly.
-  const source=await getMission(parent,{coreOnly:true,includeHistory:false}),config=await resolveBtwConfig();
+  const source=await getMission(parent,{coreOnly:true,includeHistory:false}),config=btwConfig();
   const machine=source.machine_transfer?.destination;
   let local=machine?machine.kind==='client':isClientPlacement(source);
   const node=machine?.kind==='node'?machine.id:machine?.kind==='core'?undefined:missionAssignedNode(source);
@@ -624,7 +624,7 @@ export async function queueBtwFollowUp(
   currentSide(parent,s,undefined,version),
   getMission(parent,{coreOnly:true,includeHistory:false}),
  ]);
- const config=await resolveBtwConfig();
+ const config=btwConfig();
  const machine=source.machine_transfer?.destination;
  const local=s.local||(machine?machine.kind==='client':isClientPlacement(source));
  const node=machine?.kind==='node'?machine.id:machine?.kind==='core'?undefined:missionAssignedNode(source);
