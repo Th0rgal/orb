@@ -44,22 +44,22 @@ export function GooglePlanSection(p: { account: string; email?: string }) {
   onMount(() => { if (account()?.manage) void prepareGooglePlanSignIn(p.account).catch(() => undefined); });
   return (
     <Show when={account()?.manage && !googlePlanOverview().ended}>
-      <section class="p-plan" aria-label="Google AI Ultra plan" data-testid="google-plan-section">
-        <span class="p-plan-label" title="A monthly allowance for OpenCode and Pi, separate from Gemini and Claude & GPT, until 9 January 2027. Sign in with this account's Google account.">AI Ultra plan</span>
+      <section class="p-gplan" aria-label="Google AI Ultra plan" data-testid="google-plan-section">
+        <span class="p-gplan-label" title="A monthly allowance for OpenCode and Pi, separate from Gemini and Claude & GPT, until 9 January 2027. Sign in with this account's Google account.">AI Ultra plan</span>
         <For each={GOOGLE_PLAN_HARNESSES}>{h => (
-          <span class="p-plan-item">
-            <span class="p-plan-name">{GOOGLE_PLAN_NAMES[h]}</span>
-            <span class={`p-plan-status ${login(h)?.status ?? "none"}`}>{login(h) ? googlePlanStatusLabel(login(h)!) : "Not connected"}</span>
+          <span class="p-gplan-item">
+            <span class="p-gplan-name">{GOOGLE_PLAN_NAMES[h]}</span>
+            <span class={`p-gplan-status ${login(h)?.status ?? "none"}`}>{login(h) ? googlePlanStatusLabel(login(h)!) : "Not connected"}</span>
             <Show when={login(h) && login(h)!.status !== "ok" && login(h)!.status !== "reconnect"}>
-              <button type="button" class="p-plan-act" disabled={busy()} onClick={() => void change(h, "clear")}>Clear</button>
+              <button type="button" class="p-gplan-act" disabled={busy()} onClick={() => void change(h, "clear")}>Clear</button>
             </Show>
-            <button type="button" class="p-plan-act" disabled={busy()} onClick={() => setConnecting(h)}>{login(h) ? "Reconnect" : "Connect"}</button>
+            <button type="button" class="p-gplan-act" disabled={busy()} onClick={() => setConnecting(h)}>{login(h) ? "Reconnect" : "Connect"}</button>
             <Show when={login(h)}>
-              <button type="button" class="p-plan-act" disabled={busy()} onClick={() => void change(h, "disconnect")}>Disconnect</button>
+              <button type="button" class="p-gplan-act" disabled={busy()} onClick={() => void change(h, "disconnect")}>Disconnect</button>
             </Show>
           </span>
         )}</For>
-        <Show when={error()}><p role="alert" class="inline-error p-plan-error">{error()}</p></Show>
+        <Show when={error()}><p role="alert" class="inline-error p-gplan-error">{error()}</p></Show>
       </section>
       <Show when={connecting()}>{h => (
         <OAuthLoginDialog
