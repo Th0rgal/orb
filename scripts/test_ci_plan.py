@@ -183,8 +183,10 @@ class RunnerSelectionTest(unittest.TestCase):
                 enabled = (variable == "true" and repo == "Th0rgal/orb"
                            and (trusted or same_repo_pr))
                 for job, fallback in fallbacks.items():
-                    # lean.ci labels are minimums; idle engines burst them larger.
-                    size = 8 if job == "test" else 4
+                    # lean.ci labels are minimums; idle engines burst them larger. The
+                    # module-cache publish has a label of its own: lean.ci authorizes cache
+                    # writes by the job it booted a runner for.
+                    size = {"test": 8, "publish-module-cache": 2}.get(job, 4)
                     routed = enabled and job not in self.HOSTED_ONLY[workflow]
                     expected = f"lean-{size}vcpu-ubuntu-2604" if routed else fallback
                     with self.subTest(workflow=workflow, job=job, **context):
