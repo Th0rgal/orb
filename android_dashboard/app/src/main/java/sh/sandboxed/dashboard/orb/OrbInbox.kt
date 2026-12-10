@@ -877,7 +877,9 @@ data class OrbInboxItem(
     val completedChildCount: Int,
     val runningChildCount: Int,
     val failedChildCount: Int,
-    val failedChildren: List<OrbInboxChildFailure>
+    val failedChildren: List<OrbInboxChildFailure>,
+    /** The mission's own text (question, error or last reply), before any AI summary replaces it. */
+    val ownText: String = ""
 )
 
 object OrbInboxModel {
@@ -1173,7 +1175,8 @@ object OrbInboxModel {
                     completedChildCount = completedKids,
                     runningChildCount = runningKids,
                     failedChildCount = failedKids,
-                    failedChildren = failedList
+                    failedChildren = failedList,
+                    ownText = classified.summary
                 )
             )
         }
