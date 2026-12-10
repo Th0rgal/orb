@@ -220,14 +220,17 @@ private def sanitizeRelPath? (raw : String) : Option String := Id.run do
     characters and protected or secret names (`OrbNode.Transfer.isProtectedSegment`) are refused,
     so they never reach the disk or the node. -/
 def workspaceRelPath? (root owner raw : String) : Option String :=
-  let norm := (String.ofList (raw.toList.map (fun c => if c == '\\' then '/' else c))).trimAscii.toString
-  let abs := norm.startsWith "/"
-  let segs := (norm.splitOn "/").filter (fun s => !s.isEmpty && s != ".")
-  if norm.any (fun c => c.toNat < 0x20 || c.toNat == 0x7F) then none
+  let norm : String := (String.ofList (raw.toList.map (fun (c : Char) => if c == '\\' then '/' else c))).trimAscii.toString
+  let abs : Bool := norm.startsWith "/"
+  let segs : List String := (norm.splitOn "/").filter (fun (s : String) => !s.isEmpty && s != ".")
+  let control : Bool := norm.toList.any (fun (c : Char) => c.toNat < 0x20 || c.toNat == 0x7F)
+  if control then none
   else if segs.isEmpty then (if abs then none else some "")
   else
-    let clean := (if abs then "/" else "") ++ String.intercalate "/" segs
-    match OrbCore.MissionAttachments.normalizePath (if root.isEmpty then #[] else #[root]) owner clean with
+    let clean : String := (if abs then "/" else "") ++ String.intercalate "/" segs
+    let roots : Array String := if root.isEmpty then #[] else #[root]
+    let res : Except String String := OrbCore.MissionAttachments.normalizePath roots owner clean
+    match res with
     | .ok rel => some rel
     | .error _ => none
 
