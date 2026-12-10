@@ -90,7 +90,7 @@ import { createProjectTree, missionFolder, missionIdFromTreeId, type Node, type 
 import { MachineBadge, missionMachine, missionCopyId, rowDetail, ROW_TIP_ID, launchedToggle as launchedToggleView, type RowTipContent } from "./tree/missionRow";
 import { FileSkeleton } from "./Skeleton";
 import { excludeBtwMissions, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, type Misses, type PlacementCommitItem, reconcileMissionList, resolvedParents, stickHierarchy, withHierarchy } from "./missionHierarchy";
-import { forkLeaders, missionParent, missionSubtree, missionTreeRows, archiveOnlyRows, isSupersededInTree, ARCHIVE_DAY_MS, ARCHIVE_WEEK_MS, filterArchivedMissionsByAge, expandMissionDescendants } from "./missionTree";
+import { forkLeaders, linkSupersedeChains, missionParent, missionSubtree, missionTreeRows, archiveOnlyRows, isSupersededInTree, ARCHIVE_DAY_MS, ARCHIVE_WEEK_MS, filterArchivedMissionsByAge, expandMissionDescendants } from "./missionTree";
 
 export { isMissionDeleting } from "./tree/selection";
 export { missionMachine, rowDetail, missionCopyId, type RowTipContent } from "./tree/missionRow";
@@ -190,7 +190,8 @@ export function LiveProjectsSection(p: {
     const sel = p.selected();
     return sel?.startsWith("m:") ? sel.slice(2) : sel?.startsWith("ms:") ? sel.slice(3) : null;
   });
-  const visibleMissions = (slug: string) => {
+  /** Every row of a project the tree knows, archived and superseded versions included (F3 lineage). */
+  const projectMissionRows = (slug: string) => {
     // Pending moves: rows leave their old project and appear in the new one at once.
     // The per-project fetch pages history and walks parents. Until it lands,
     // the conversations already on the activity list are the list.
@@ -213,11 +214,14 @@ export function LiveProjectsSection(p: {
     // Parents the resolver fetched by id (paged out of this project's list) are listed as context.
     for (const m of [...withCurrent, ...extraArchived]) shown.add(m.id);
     const fetchedParents = withMovedMissions(resolvedParents<Mission>()).filter(m => (m.project ?? "") === slug && !shown.has(m.id) && !listedIds.has(m.id));
-    const allRows = withArchiveStatuses(excludeBtwMissions([...withCurrent, ...extraArchived, ...fetchedParents]))
-      .filter(m => !deleting.has(m.id));
+    return linkSupersedeChains(withArchiveStatuses(excludeBtwMissions([...withCurrent, ...extraArchived, ...fetchedParents]))
+      .filter(m => !deleting.has(m.id)));
+  };
+  const visibleMissionRows = (allRows: Mission[]) => {
     const byId = new Map(allRows.map(m => [m.id, m]));
     return missionTreeRows(allRows, m => !isArchived(m) && (!isSupersededInTree(m, byId) || isSelectedMissionId(m.id)));
   };
+  const visibleMissions = (slug: string) => visibleMissionRows(projectMissionRows(slug));
   const allKnownMissions = (): Mission[] => {
     const byId = new Map<string, Mission>();
     for (const m of p.activityMissions ?? []) byId.set(m.id, m);
@@ -326,7 +330,7 @@ export function LiveProjectsSection(p: {
   });
   const { tree, archiveNodes } = createProjectTree({
     projects, expanded, missions, dirs, dirErrors, archiveExpanded,
-    visibleMissions: slug => visibleMissions(slug), archivedMissionRows: () => archivedMissionRows(), selected: () => p.selected(),
+    projectMissionRows: slug => projectMissionRows(slug), visibleMissionRows: rows => visibleMissionRows(rows), archivedMissionRows: () => archivedMissionRows(), selected: () => p.selected(),
   });
   setDeletingIds(new Set<string>());
   onCleanup(() => {
@@ -2621,7 +2625,7 @@ export function LiveProjectsSection(p: {
     if (!mission?.project || isArchived(mission)) return "";
     const parents: string[] = [], seen = new Set([mission.id]);
     const rows = missions[mission.project] ?? [];
-    const leader = forkLeaders(rows.filter(m => !isArchived(m))).get(mission.id);
+    const leader = forkLeaders(rows.filter(m => !isArchived(m)), rows).get(mission.id);
     let root = mission;
     if (leader && leader.id !== mission.id && !seen.has(leader.id)) {
       seen.add(leader.id);

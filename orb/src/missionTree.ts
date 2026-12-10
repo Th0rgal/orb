@@ -85,6 +85,62 @@ export function forkSource(mission: Omit<Linked, "id">): string | undefined {
   return mission.parent_mission_id && LEGACY_FORK_TITLE.test(mission.title ?? "") ? mission.parent_mission_id : undefined;
 }
 
+/** F3: a harness transfer stores its destination X as a child of the source P (`fork-of:P`)
+ * and sets `P.superseded_by_mission_id = X`. The chain is one conversation, shown as one row:
+ * - a copy of X that lost its `fork-of:` tag gets it back from that link, so a successor is a
+ *   version of its predecessor, never launched work inside it;
+ * - work launched by a stopped, superseded version belongs to the newest version of the chain
+ *   (Core moves it on a transfer-archive; older rows are re-homed here, for display only).
+ * Only a successor that is a version (child or `fork-of:` of P) forms a chain: a retried
+ * attempt superseded by its own controller still hides with its descendants.
+ * Returns the same row objects when nothing changes. */
+export function linkSupersedeChains<M extends Linked>(rows: readonly M[], known: readonly Linked[] = rows): M[] {
+  const byId = new Map<string, Linked>();
+  for (const m of known) byId.set(m.id, m);
+  for (const m of rows) byId.set(m.id, m);
+  const versionSuccessor = (p: Linked): string | undefined => {
+    const next = supersededSuccessorId(p);
+    const x = next ? byId.get(next) : undefined;
+    return x && (x.parent_mission_id?.trim() === p.id || forkSource(x) === p.id) ? next : undefined;
+  };
+  if (![...byId.values()].some(versionSuccessor)) return rows as M[];
+  const newest = (id: string): string => {
+    const seen = new Set<string>([id]);
+    let current = id;
+    for (let row = byId.get(current); row && !isWorking(row.status?.toLowerCase()); row = byId.get(current)) {
+      const next = versionSuccessor(row);
+      if (!next || seen.has(next)) break;
+      seen.add(next);
+      current = next;
+    }
+    return current;
+  };
+  return rows.map(m => {
+    const parent = m.parent_mission_id?.trim();
+    const p = parent ? byId.get(parent) : undefined;
+    if (!parent || !p) return m;
+    if (versionSuccessor(p) === m.id) return forkSource(m) ? m : { ...m, tags: [...(m.tags ?? []), `fork-of:${parent}`] };
+    if (forkSource(m) === parent) return m;
+    const head = newest(parent);
+    return head === parent || head === m.id ? m : { ...m, parent_mission_id: head };
+  });
+}
+
+/** The newest version of a conversation: follows version successors (F3) through known,
+ * stopped, superseded rows. Entry points that name an old id (Inbox, search) open this. */
+export function latestVersionId(id: string, lookup: (id: string) => (Linked & { status?: string | null }) | undefined): string {
+  const seen = new Set<string>([id]);
+  let current = id;
+  for (;;) {
+    const row = lookup(current);
+    const next = row && !isWorking(row.status?.toLowerCase()) ? supersededSuccessorId(row) : undefined;
+    const successor = next ? lookup(next) : undefined;
+    if (!next || seen.has(next) || !successor || (successor.parent_mission_id?.trim() !== current && forkSource(successor) !== current)) return current;
+    seen.add(next);
+    current = next;
+  }
+}
+
 /** The mission that launched this one. A fork is never launched work. */
 export const missionParent = (mission: Omit<Linked, "id">): string | undefined =>
   (forkSource(mission) === mission.parent_mission_id ? undefined : mission.parent_mission_id) || mission.callback_parent_mission_id || undefined;
@@ -103,9 +159,16 @@ const isRetiredVersion = (mission: Omit<Linked, "id">) =>
 
 /** Groups the listed forks of one conversation; maps each version to its group's leader
  * using the normative (unretired, live, effectiveActivity, forkDepth) rank (F1). */
-export function forkLeaders<M extends Linked & Dated>(missions: readonly M[]): Map<string, M> {
-  const byId = new Map(missions.map(m => [m.id, m]));
-  const lineage = (mission: M): { rootId: string; depth: number; ancestors: string[] } => {
+export function forkLeaders<M extends Linked & Dated>(missions: readonly M[], known: readonly Linked[] = []): Map<string, M> {
+  return forkGroups(missions, known).leaders;
+}
+
+/** Lineage resolves through `known` rows too (archived or superseded versions hidden from
+ * the tree), so the listed versions of one conversation form one group (F3). */
+function forkGroups<M extends Linked & Dated>(missions: readonly M[], known: readonly Linked[]): { leaders: Map<string, M>; rootOf: (id: string) => Linked | undefined } {
+  const byId = new Map<string, Linked>(known.map(m => [m.id, m]));
+  for (const m of missions) byId.set(m.id, m);
+  const lineage = (mission: Linked): { rootId: string; depth: number; ancestors: string[] } => {
     const seen = new Set<string>();
     const ancestors: string[] = [];
     let current = mission;
@@ -117,6 +180,10 @@ export function forkLeaders<M extends Linked & Dated>(missions: readonly M[]): M
     return { rootId: current.id, depth: ancestors.length, ancestors };
   };
   const info = new Map(missions.map(m => [m.id, lineage(m)]));
+  const rootOf = (id: string): Linked | undefined => {
+    const row = byId.get(id);
+    return row ? byId.get((info.get(id) ?? lineage(row)).rootId) : undefined;
+  };
   const groups = new Map<string, M[]>();
   for (const mission of missions) {
     const rootId = info.get(mission.id)!.rootId;
@@ -150,15 +217,17 @@ export function forkLeaders<M extends Linked & Dated>(missions: readonly M[]): M
     const leader = group.reduce((best, m) => beats(m, best) ? m : best);
     for (const mission of group) leaders.set(mission.id, leader);
   }
-  return leaders;
+  return { leaders, rootOf };
 }
 
 /** Roots keep the order of the list, and so do the children of each mission.
  * A mission whose parent is not in the list is held under `opts.placeholder`
  * (one stand-in per missing parent, placed where its first child would be);
  * without one, or when it returns undefined (parent confirmed gone), it is a root. */
-export function nestMissions<M extends Linked & Dated>(missions: M[], opts: { placeholder?: (parentId: string, child: M) => M | undefined } = {}): NestedMission<M>[] {
-  const leaders = forkLeaders(missions);
+export function nestMissions<M extends Linked & Dated>(listed: M[], opts: { placeholder?: (parentId: string, child: M) => M | undefined; known?: readonly Linked[] } = {}): NestedMission<M>[] {
+  const known = opts.known?.length ? linkSupersedeChains(opts.known, [...opts.known, ...listed]) : [];
+  const missions = linkSupersedeChains(listed, [...known, ...listed]);
+  const { leaders, rootOf } = forkGroups(missions, known);
   const nodes = new Map(missions.map(mission => [mission.id, { mission, children: [] as NestedMission<M>[] }]));
   const roots: NestedMission<M>[] = [];
   const versions = new Map<string, NestedMission<M>[]>();
@@ -170,8 +239,9 @@ export function nestMissions<M extends Linked & Dated>(missions: M[], opts: { pl
       versions.set(leader.id, [...(versions.get(leader.id) ?? []), { ...node, version: true }]);
       continue;
     }
-    // A leading fork takes the place of the conversation it continues.
-    const placeOf = leader ? missions.find(m => leaders.get(m.id) === leader && !forkSource(m) ) ?? mission : mission;
+    // The current version takes the place of the conversation it continues: where its first
+    // version sits, even when that version is archived and not listed (F3).
+    const placeOf = forkSource(mission) ? (rootOf(mission.id) as M | undefined) ?? mission : mission;
     const parentId = missionParent(placeOf);
     const parent = parentId ? nodes.get(parentId) : undefined;
     if (parent && parent !== node && !reaches(nodes, parent.mission, mission.id)) parent.children.push(node);

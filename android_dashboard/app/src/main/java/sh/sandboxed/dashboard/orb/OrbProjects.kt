@@ -1619,7 +1619,10 @@ fun OrbProjectPage(
         }
     }
 
-    val filteredMissions = remember(projectMissions, filter, searchQuery) {
+    val chainedMissions = remember(projectMissions) { OrbMissionTree.linkSupersedeChains(projectMissions) }
+
+    val filteredMissions = remember(chainedMissions, filter, searchQuery) {
+        val projectMissions = chainedMissions
         val byId = projectMissions.associateBy { it.id }
         val matchesFilter: (OrbRow) -> Boolean = { m ->
             val archived = OrbMissionTree.isArchived(m)
@@ -1645,11 +1648,11 @@ fun OrbProjectPage(
         }
     }
 
-    val nestedRoots = remember(filteredMissions, searchQuery, projectSlug) {
+    val nestedRoots = remember(filteredMissions, chainedMissions, searchQuery, projectSlug) {
         if (searchQuery.trim().isNotEmpty()) {
             filteredMissions.map { OrbNestedMission(it, emptyList(), 0) }
         } else {
-            OrbMissionTree.nest(filteredMissions, placeholder = OrbMissionTree.placeholderParent(projectSlug))
+            OrbMissionTree.nest(filteredMissions, placeholder = OrbMissionTree.placeholderParent(projectSlug), known = chainedMissions)
         }
     }
 

@@ -42,6 +42,8 @@ structure ChromeMissionInput where
   isBtwDirect     : Bool := false
   acknowledged    : Bool := false
   superseded      : Bool := false
+  /-- `superseded_by_mission_id`: the successor that replaced this mission (F3 supersede chains). -/
+  supersededById  : String := ""
   createdAtMs     : UInt64 := 0
   updatedAtMs     : UInt64 := 0
   deriving Repr, Inhabited, BEq
@@ -390,6 +392,7 @@ def parseMissionInput? (jv : JVal) (fallbackProject : String := "") : Option Chr
     isBtwDirect := isBtwDirect
     acknowledged := ack
     superseded := sup
+    supersededById := succId
     createdAtMs := parseCreatedAtMs jv
     updatedAtMs := parseUpdatedAtMs jv
   }
@@ -439,6 +442,7 @@ def mergeMissionInputs (inputs : Array ChromeMissionInput) : Array ChromeMission
           isFork := inc.isFork || ex.isFork || !mergedForkSrc.isEmpty
           isBtwDirect := inc.isBtwDirect || ex.isBtwDirect
           superseded := inc.superseded || ex.superseded
+          supersededById := if inc.supersededById.isEmpty then ex.supersededById else inc.supersededById
           createdAtMs := mergedCreated
         }
       else
@@ -452,6 +456,7 @@ def mergeMissionInputs (inputs : Array ChromeMissionInput) : Array ChromeMission
           isFork := ex.isFork || inc.isFork || !mergedForkSrc.isEmpty
           isBtwDirect := ex.isBtwDirect || inc.isBtwDirect
           superseded := ex.superseded || inc.superseded
+          supersededById := if ex.supersededById.isEmpty then inc.supersededById else ex.supersededById
         }
   return acc
 
@@ -495,6 +500,55 @@ private def isSupersededInTree
       curParent := (parentOf row.id).getD ""
       steps := steps + 1
   return false
+
+/-- F3 supersede chains (`linkSupersedeChains` in `orb/src/missionTree.ts`, Android
+    `OrbMissionTree.linkSupersedeChains`). A harness transfer stores its destination X as a child of
+    the source P and sets `P.superseded_by_mission_id = X`; the chain is one conversation, one row:
+    - X is a version of P (`forkSourceId := P`), never launched work, even when its copy lost the
+      `fork-of:` tag; a merged copy whose launched parent equals its fork source has no launched parent;
+    - work launched by a stopped, superseded version is shown under the chain's newest version.
+    Only a successor that is a version of P (its child or `fork-of:P`) forms a chain: a retried attempt
+    superseded by its own controller still hides with its descendants. -/
+def linkSupersedeChainInputs (rows : Array ChromeMissionInput) : Array ChromeMissionInput := Id.run do
+  let mut byId : Std.HashMap String ChromeMissionInput := {}
+  for r in rows do
+    byId := byId.insert r.id r
+  let versionSuccessor := fun (p : ChromeMissionInput) =>
+    if p.supersededById.isEmpty then none
+    else
+      match byId[p.supersededById]? with
+      | some x => if x.parentMissionId == p.id || x.forkSourceId == p.id then some x.id else none
+      | none => none
+  let selfForkParent := fun (m : ChromeMissionInput) => !m.parentMissionId.isEmpty && m.parentMissionId == m.forkSourceId
+  if !rows.any (fun r => (versionSuccessor r).isSome || selfForkParent r) then
+    return rows
+  let newest := fun (start : String) => Id.run do
+    let mut cur := start
+    let mut seen : Array String := #[start]
+    for _ in [0:rows.size] do
+      match byId[cur]? with
+      | none => break
+      | some row =>
+        if isWorkingMissionStatus row.status then break
+        match versionSuccessor row with
+        | none => break
+        | some nxt =>
+          if seen.contains nxt then break
+          seen := seen.push nxt
+          cur := nxt
+    return cur
+  return rows.map fun m0 =>
+    let m := if selfForkParent m0 then { m0 with parentMissionId := "" } else m0
+    if m.parentMissionId.isEmpty then m
+    else
+      match byId[m.parentMissionId]? with
+      | none => m
+      | some p =>
+        if versionSuccessor p == some m.id then
+          { m with forkSourceId := p.id, parentMissionId := "", isFork := true }
+        else
+          let head := newest p.id
+          if head == p.id || head == m.id then m else { m with parentMissionId := head }
 
 /-- Exclude `/btw` side sessions and every worker/descendant in their subtree (`excludeBtwMissions` in `orb/src/missionHierarchy.ts`). -/
 def excludeBtwMissionInputs (rows : Array ChromeMissionInput) : Array ChromeMissionInput := Id.run do
@@ -797,7 +851,7 @@ def projectSidebarRows (st : ChromeScopeState) (filterQuery : String := "") : Ar
   ]
 
   -- Note: `st.missions` is already deduplicated on sync/hydration; run `excludeBtwMissionInputs` + `sortMissions` in O(N log N).
-  let rawMerged := sortMissions (excludeBtwMissionInputs (mergeMissionInputs st.missions))
+  let rawMerged := sortMissions (linkSupersedeChainInputs (excludeBtwMissionInputs (mergeMissionInputs st.missions)))
   let mut rawById : Std.HashMap String ChromeMissionInput := {}
   for m in rawMerged do
     rawById := rawById.insert m.id m

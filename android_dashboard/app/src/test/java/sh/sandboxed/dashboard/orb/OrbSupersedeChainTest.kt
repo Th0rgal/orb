@@ -1,0 +1,49 @@
+package sh.sandboxed.dashboard.orb
+
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Test
+
+/** shared/orb-spec/fixtures/supersede-chain.json (F3, orb/docs/specs/sidebar-hierarchy.md): a harness
+ * transfer chain is one project row, the same cases as desktop and orb-locald. */
+class OrbSupersedeChainTest {
+    private val fixture = OrbSpec.dict("fixtures/supersede-chain.json")
+
+    @Before
+    fun clearHierarchy() = OrbMissionTree.resetHierarchy()
+
+    /** The project tree as `OrbProjects` builds it: link chains, hide archived/superseded rows, nest with every known row. */
+    private fun projectTree(rows: List<OrbRow>): List<Triple<String, Int, Boolean>> {
+        val chained = OrbMissionTree.linkSupersedeChains(rows)
+        val byId = chained.associateBy { it.id }
+        val visible = OrbMissionTree.treeRows(chained) { !OrbMissionTree.isArchived(it) && !OrbMissionTree.isSupersededInTree(it, byId) }
+        val out = mutableListOf<Triple<String, Int, Boolean>>()
+        fun walk(node: OrbNestedMission, depth: Int) {
+            out.add(Triple(node.id, depth, node.version))
+            node.children.forEach { walk(it, depth + 1) }
+        }
+        OrbMissionTree.nest(visible, known = chained).forEach { walk(it, 0) }
+        return out
+    }
+
+    @Test
+    fun supersedeChainIsOneRow() {
+        val cases = OrbJSON.dictList(fixture["cases"])
+        check(cases.isNotEmpty())
+        for (c in cases) {
+            OrbMissionTree.resetHierarchy()
+            val name = c["name"].toString()
+            val rows = OrbJSON.dictList(c["missions"]).map { OrbRow(it) }
+            val expected = (c["expected"] as List<*>).map { e ->
+                val t = e as List<*>
+                Triple(t[0] as String, (t[1] as Number).toInt(), t[2] as Boolean)
+            }
+            assertEquals(name, expected, projectTree(rows))
+            val byId = rows.associateBy { it.id }
+            for (pair in c["open"] as List<*>) {
+                val (id, head) = (pair as List<*>).map { it as String }
+                assertEquals("$name open $id", head, OrbMissionTree.latestVersionId(id) { byId[it] })
+            }
+        }
+    }
+}

@@ -29,7 +29,7 @@ import { swallow } from "./log";
 import { connectClientLink, reportClientHarnesses, type RemoteStart } from "./clientLink";
 import {requireSpeedSupport} from './CodexSpeedPicker';
 import { Menu } from "./Menu";
-import { missionParent } from "./missionTree";
+import { latestVersionId, missionParent } from "./missionTree";
 import { btwParentId, isBtwMission, isOptimisticMissionId, isPartialList, mergeMission, normalizeMissionFolder, OPTIMISTIC_MISSION_PREFIX, partitionArchivedMissions, reconcileMissionList, removedMissionId, type Misses, type PlacementCommitItem, resetMissionHierarchy, resolvedParent, sidebarCacheRows, stickHierarchy, trackOptimisticCreate } from "./missionHierarchy";
 import { parseMetadataUpdatedAt } from "./clientProjectionMerge";
 import { hintSideQuestionOpen, sideQuestionKey } from "./sideQuestionStorage";
@@ -2717,7 +2717,7 @@ export default function App() {
                   missions={inboxMissions()}
                   projects={liveProjects()}
                   loading={missionsLoading()}
-                  onOpenMission={(id) => { usageTelemetry.action("inbox_open", "inbox"); open(`m:${id}`); }}
+                  onOpenMission={(id) => { usageTelemetry.action("inbox_open", "inbox"); open(`m:${latestVersionId(id, findKnownMission)}`); }}
                   onOpenSettings={openSettings}
                   onOpenInboxSettings={() => open("inbox-summaries")}
                   onNewAgent={() => open(null)}
@@ -2919,7 +2919,7 @@ export default function App() {
             onClose={() => setSearchOpen(false)}
             onOpenMission={missionId => {
               setSearchOpen(false);
-              open(`m:${missionId}`);
+              open(`m:${latestVersionId(missionId, findKnownMission)}`);
             }}
             onOpenHit={(hit, query) => {
               requestSearchTarget({

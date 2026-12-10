@@ -20,7 +20,7 @@ import { mergeConfirmedTitle, parseMetadataUpdatedAt } from "./clientProjectionM
 import type { PendingMove } from "./moves";
 import { isBtwMission, normalizeMissionFolder, suppressShadowedOptimisticMissions, withHierarchy } from "./missionHierarchy";
 import { isArchivedMission } from "./missionStatus";
-import { forkSource, hasTypedSuperseded, missionParent } from "./missionTree";
+import { forkSource, hasTypedSuperseded, missionParent, supersededSuccessorId } from "./missionTree";
 import { nativeInvoke } from "./native";
 
 export type NativeChromeMissionWire = {
@@ -35,6 +35,8 @@ export type NativeChromeMissionWire = {
   is_btw: boolean;
   acknowledged: boolean;
   superseded: boolean;
+  /** The successor that replaced this mission; `orb-locald` links supersede chains with it (F3). */
+  superseded_by_mission_id: string;
   created_at_ms: number;
   updated_at_ms: number;
 };
@@ -124,6 +126,7 @@ export function serializeNativeChromeMission(m: Mission): NativeChromeMissionWir
     // Core archives by tagging `archived` (`POST /missions/:id/archive`), not only by status.
     acknowledged: isArchivedMission(m),
     superseded: hasTypedSuperseded(m),
+    superseded_by_mission_id: supersededSuccessorId(m) ?? "",
     created_at_ms: wireTimestamp(m.created_at),
     updated_at_ms: wireTimestamp(m.updated_at || m.created_at),
   };

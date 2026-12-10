@@ -2706,6 +2706,51 @@ private def runPostParityTailChecks (validTok tmpStateDir : String) : IO (Nat ×
       if (← assertTrue "native_chrome_expansion_survives_new_mission_and_refresh" keepOpenOk) then
         ncPassed := ncPassed + 1
 
+      -- F3 supersede chains (`shared/orb-spec/fixtures/supersede-chain.json`, same cases as desktop
+      -- `supersede-chain.test.ts` and Android `OrbSupersedeChainTest`): a harness transfer chain is
+      -- one row, placed where its first version sits and holding work any version launched.
+      let f3Path := fixPath.toString.replace "native-chrome-sidebar.json" "supersede-chain.json"
+      let f3Cases : Array JVal ←
+        try
+          match OrbBin.Json.parse (← IO.FS.readFile f3Path) with
+          | .ok jv => pure ((jv.fieldArr? "cases").getD #[])
+          | .error _ => pure #[]
+        catch _ => pure #[]
+      let f3Dir := chromeDir ++ "/supersede-chain"
+      try IO.FS.createDirAll f3Dir catch _ => pure ()
+      let f3Ref ← IO.mkRef ({ launchToken := validTok, orbStateDir := f3Dir } : LocaldState)
+      ncTotal := ncTotal + 1
+      let mut f3Ok := !f3Cases.isEmpty
+      let mut f3Rev : Nat := 1
+      for fc in f3Cases do
+        let f3Scope := s!"scope:f3:{(fc.fieldStr? "name").getD ""}"
+        let _ ← dispatchRpcCommand f3Ref "native_chrome_sync_state" (.obj #[
+          ("scope", .str f3Scope), ("revision", .nat f3Rev), ("selected", .str "new-agent"),
+          ("projects", .arr #[.obj #[("slug", .str "perso"), ("name", .str "Perso"), ("folders", .arr #[])]]),
+          ("missions", .arr ((fc.fieldArr? "missions").getD #[]))])
+        f3Rev := f3Rev + 1
+        -- Open every mission row so the whole tree is listed.
+        let mut missionRows : Array JVal := #[]
+        for _ in [0:6] do
+          match ← dispatchRpcCommand f3Ref "native_chrome_get_rows" (.obj #[("scope", .str f3Scope)]) with
+          | .error _ => missionRows := #[]
+          | .ok rj =>
+            missionRows := ((rj.fieldArr? "rows").getD #[]).filter (fun r => r.fieldStr? "kind" == some "mission")
+            let closed := missionRows.filter fun r =>
+              (r.fieldBool? "expandable").getD false && !((r.fieldBool? "expanded").getD false)
+            for r in closed do
+              let _ ← dispatchRpcCommand f3Ref "native_chrome_toggle_expand"
+                (.obj #[("scope", .str f3Scope), ("row_id", .str ((r.fieldStr? "row_id").getD "")), ("expanded", .bool true)])
+        let got := missionRows.map fun r => ((r.fieldStr? "row_id").getD "", (r.fieldNat? "depth").getD 0)
+        let expected := ((fc.fieldArr? "expected").getD #[]).map fun e =>
+          let t := (e.asArr?).getD #[]
+          ("m:" ++ (t[0]?.bind (·.asStr?)).getD "", ((t[1]?.bind (·.asNat?)).getD 0) + 1)
+        if got != expected then
+          IO.eprintln s!"native_chrome_supersede_chain_fixtures {(fc.fieldStr? "name").getD ""}: got {got} expected {expected}"
+          f3Ok := false
+      if (← assertTrue "native_chrome_supersede_chain_fixtures" f3Ok) then
+        ncPassed := ncPassed + 1
+
       -- Folder/file expansion + empty project/folder notes + 1,500-mission O(N log N) latency bound
       let mut bigMissions : Array JVal := #[]
       for i in [0:1500] do
