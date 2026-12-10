@@ -151,14 +151,14 @@ def openCodeSignedIn (binPath : String) : IO Bool := do
 /-- One harness's plan row for the desktop: sign-in, the last status a turn reported and when. -/
 def statusRow (harness : String) (signedIn : Bool) (status : Option (Status × String × Nat))
     (nowEpoch : Nat) : JVal :=
-  let (st, detail, at) := status.getD (.ok, "", 0)
+  let (st, detail, statusAt) := status.getD (.ok, "", 0)
   JVal.obj #[
     ("harness", .str harness),
     ("provider", .str ((providerFor? harness).getD "")),
     ("signed_in", .bool signedIn),
     ("status", .str (if nowEpoch ≥ pilotEndEpoch then Status.ended.key else st.key)),
     ("detail", .str detail),
-    ("status_at", JVal.nat at),
+    ("status_at", JVal.nat statusAt),
     ("login_command", .str ((loginCommand? harness).getD "")),
     ("pilot_end", JVal.nat pilotEndEpoch),
     ("models", .arr (if signedIn && nowEpoch < pilotEndEpoch then
