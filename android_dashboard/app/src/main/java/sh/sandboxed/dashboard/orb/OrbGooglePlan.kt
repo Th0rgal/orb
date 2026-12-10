@@ -147,12 +147,7 @@ internal fun OrbGooglePlanSection(
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = "AI Ultra plan: a monthly allowance for OpenCode and Pi, separate from Gemini and Claude & GPT, " +
-                "until 9 January 2027 (personal Ultra plans on Gmail). Sign in with this account's Google account. ${OrbGooglePlan.NOTICE}",
-            color = OrbStyle.textSecondary,
-            fontSize = 12.sp
-        )
+        Text("AI Ultra plan", color = OrbStyle.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         OrbGooglePlan.HARNESSES.forEach { harness ->
             val login = account.logins.firstOrNull { it.harness == harness }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -269,6 +264,7 @@ private fun OrbGooglePlanSignInSheet(
         ) {
             Text("Connect the AI Ultra plan for $name", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             if (!email.isNullOrEmpty()) Text("Google account: $email", color = OrbStyle.textSecondary, fontSize = 12.sp)
+            Text(OrbGooglePlan.NOTICE, color = OrbStyle.textSecondary, fontSize = 12.sp)
             Text(message, color = OrbStyle.textSecondary, fontSize = 12.sp)
             url?.let { link ->
                 Row {
