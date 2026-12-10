@@ -189,7 +189,7 @@ jobs:
           additional-projects: >-
             {
             "LeanMesh": ["LeanMesh"],
-            "OrbNetLeaf": ["OrbNetLeaf", "orb-net-leaf-test"],
+            "OrbNetLeaf": ["LeanSys", "OrbNetLeaf", "orb-net-leaf-test"],
             "OrbBin": ["OrbBin", "fido-agent-proxy", "orb-privd", "orb-sudo", "lean-mesh-cli", "palomactl", "sandboxed-mcp", "workspace-mcp", "desktop-mcp", "automation-manager-mcp", "orb-bin-test"],
             "OrbNode": ["OrbNode", "orb-node", "orb-node-test"],
             "OrbCore": ["OrbCore", "orb-core", "orb-core-test", "orb-spec-runner", "orb-airvpn-sidecar-test"],
