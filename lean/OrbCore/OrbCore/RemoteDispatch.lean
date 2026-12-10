@@ -3122,10 +3122,10 @@ partial def spawnRemoteJobPoller
                 else some ((acc.lastError?.orElse (fun _ => nodeErr?)).getD logTail)
               discard <| OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId planErr? nowSec.toNat
               -- Refused on its sign-in before any output: rerun at once on the next account.
+              let planProduced := !acc.text.trimAscii.isEmpty || (← turnProducedOutput store missionId)
               let planVerdict? ←
                 if turnState == "succeeded" || turnState == "cancelled" then pure none
-                else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr?
-                  (!acc.text.trimAscii.isEmpty || (← turnProducedOutput store missionId))
+                else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced
               let exitCode := (jv.fieldInt? "exit_code").getD (if turnState == "succeeded" then 0 else 1)
               let finalText :=
                 if !acc.text.trimAscii.toString.isEmpty then acc.text
