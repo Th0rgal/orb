@@ -17,6 +17,9 @@ import {
   usableManagedProviders,
   usd,
   usdPerHour,
+  waitsForCapacity,
+  WAITS_FOR_CAPACITY_LABEL,
+  WAITS_FOR_CAPACITY_TITLE,
   type ManagedCatalogState,
   type ManagedProviderInfo,
   type ManagedSize,
@@ -176,6 +179,11 @@ export function CloudVmProviderRows(p: {
                       <span class="menu-title">{sizeLabel(s.size)}</span>
                       <span class="machine-inline-note">{compactSizeSpec(s)}</span>
                     </span>
+                    <Show when={waitsForCapacity(s)}>
+                      <span class="machine-size-badge" title={WAITS_FOR_CAPACITY_TITLE}>
+                        {WAITS_FOR_CAPACITY_LABEL}
+                      </span>
+                    </Show>
                     <Show when={is24hCommitmentSize(s)}>
                       <span class="machine-size-badge" title="24-hour minimum billing lease required by provider">
                         24h min

@@ -13,7 +13,7 @@ import { useNow } from "./time";
 import * as Ic from "./icons";
 import {
   MANAGED_GROUP_PREVIEW_LIMIT, allowedSizes, budgetFull, budgetLeft, exceedsBudget, initialManagedProvider, budgetLine, canExtendMachine, canStopMachine, costLine, credentialSourceLabel, groupMachinesByProvider, isProviderPersonallyEnabled, isProviderGloballyEnabled, isProviderUsable, listManagedProviders, managedSectionTitle, providerGroupSummary, providerLabel, providerStatusLine, sizeLabel, specLine, stopManagedMachine, ttlFraction, ttlShort, createManagedMachine, destroyManagedMachine, estimateCost, extendManagedMachine, isLive,
-  isStarting, listManagedMachines, liveCost, machineName, managedNodeIds, managedError, minutesLabel, recentMachines, setManagedProviderPreference, sizeSpec, stateLabel, ttlLeft, ttlUrgent, updateManagedProvider,
+  isStarting, listManagedMachines, waitsForCapacity, WAITS_FOR_CAPACITY_LABEL, WAITS_FOR_CAPACITY_TITLE, liveCost, machineName, managedNodeIds, managedError, minutesLabel, recentMachines, setManagedProviderPreference, sizeSpec, stateLabel, ttlLeft, ttlUrgent, updateManagedProvider,
   spendDayDetail, spendFraction, spendSummary, spendWeekday,
   machineCounts, machineCountsLine, provenanceLine, machineOwner, reapLine, usd, usdPerHour, isStopped, resumeManagedMachine, listManagedSnapshots, deleteManagedSnapshot, snapshotLine, type ManagedSnapshot, type CreateManagedMachine, type DailySpend, type ManagedBudget, type ManagedMachine, type ManagedMachinesResponse, type ManagedProviderInfo, type ManagedProviderPatch, type ManagedSize,
 } from "./managedMachineModel";
@@ -426,7 +426,7 @@ function NewManagedMachine(p: { data: ManagedMachinesResponse; onClose: () => vo
       <div class="field"><label>Size</label>
         <div class="managed-sizes" role="radiogroup" aria-label="Size">
           <For each={sizes()}>{s => <button type="button" role="radio" aria-checked={s.size === size()} class={`managed-size ${s.size === size() ? "on" : ""}`} onClick={() => { setSize(s.size); setAllow24h(false); }}>
-            <span class="managed-size-check" aria-hidden="true"><Show when={s.size === size()}><Ic.CheckIcon size={14} /></Show></span><span class="managed-size-name">{sizeLabel(s.size)}</span><span class="managed-size-spec">{sizeSpec(s)}</span><span class="managed-size-rate">{usdPerHour(s.usd_per_hour)}</span>
+            <span class="managed-size-check" aria-hidden="true"><Show when={s.size === size()}><Ic.CheckIcon size={14} /></Show></span><span class="managed-size-name">{sizeLabel(s.size)}</span><span class="managed-size-spec" title={waitsForCapacity(s) ? WAITS_FOR_CAPACITY_TITLE : undefined}>{sizeSpec(s)}<Show when={waitsForCapacity(s)}> · {WAITS_FOR_CAPACITY_LABEL.toLowerCase()}</Show></span><span class="managed-size-rate">{usdPerHour(s.usd_per_hour)}</span>
           </button>}</For>
         </div>
       </div>

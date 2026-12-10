@@ -204,10 +204,22 @@ contract was read from the server source (`lfglabs-dev/lean.ci`,
   client cannot interpret is `unknown`. Both reject before any reservation.
   The observed service has 3 online engines, 96 schedulable vCPUs, 323796 MiB
   schedulable memory and 107520 MiB largest bootable memory. Pool totals must
-  never be used as single-VM capacity. Catalog filtering uses the same profile
-  check when capabilities are available; failed lookups retain the conservative
-  six-size declaration. Explicit memory is aligned to 1024 MiB and bounded by
-  4096..=107520 MiB and live capacity. `2xlarge` remains 32 vCPU/96 GiB.
+  never be used as single-VM capacity. When capabilities are available the
+  catalog lists every size the pool can ever boot (an engine online, the vCPUs
+  within one engine's total `pool.total_vcpus / online_engines`, the RAM within
+  `limits.memory_mib.max` and 107520 MiB), each with `capacity`:
+  `available_now` (the same profile check as admission) or `waits_for_capacity`
+  (CI holds the cores now). A reply without `pool.total_vcpus` lists only the
+  sizes available now; failed lookups retain the six-size declaration without
+  `capacity`. A `waits_for_capacity` size is not queued at lean.ci: Orb's 480 s
+  readiness deadline covers both queueing and boot, so an explicit
+  `provider=leanci` spawn fails fast with `provider_at_capacity`, and an
+  unnamed spawn falls back to Boat with `provider_fallback`. Sizes carry
+  lean.ci's runner-profile RAM (2/4/8/16/24/32 vCPU: 8/16/32/64/96/96 GiB),
+  sent as `memory_mib`; when `managed_sizes` lists a size at less RAM than
+  that, the label's own profile entry decides launchability. Explicit memory is
+  aligned to 1024 MiB and bounded by 4096..=107520 MiB and live capacity.
+  `2xlarge` remains 32 vCPU/96 GiB.
 
 Its mock transport uses UUID identifiers and the server's status codes, and
 rejects what the server rejects (POST uploads, string commands, unknown labels).

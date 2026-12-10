@@ -207,9 +207,61 @@ def run : IO Unit := do
     ("vcpus", .nat 16), ("memory_mib", .nat 32768), ("max_launchable_now", .nat 1)]])
   let .ok xlarge := leanciSpawnBody { spec with size := "xlarge" } | throw (IO.userError "xlarge body")
   let .ok large := leanciSpawnBody { spec with size := "large" } | throw (IO.userError "large body")
-  check ((leanciCatalogProfiles managed).map (·.size.name) == #["xlarge"] &&
-    xlarge.fieldUInt64? "memory_mib" == some 32768 && large.fieldUInt64? "memory_mib" == some 16384)
+  check ((leanciCatalogProfiles managed).map (·.1.size.name) == #["xlarge"] &&
+    xlarge.fieldUInt64? "memory_mib" == some 65536 && large.fieldUInt64? "memory_mib" == some 32768)
     "managed catalog takes precedence and launches with the advertised RAM"
+  -- lean.ci's runner profiles: 8 vCPU is 32 GiB, 16 vCPU 64 GiB (lfglabs-dev/lean.ci runner_profiles).
+  check (leanciProfiles.map (fun p => (p.size.cpu, p.size.ramGb)) ==
+      #[(2, 8), (4, 16), (8, 32), (16, 64), (24, 96), (32, 96)] &&
+    leanciProfiles.all (fun p => (p.memoryMiB.getD (p.size.ramGb.toUInt64 * 1024)) == p.size.ramGb.toUInt64 * 1024 &&
+      p.size.ramGb.toUInt64 * 1024 ≤ leanciMaxBootableMemoryMiB))
+    "every size has its label's RAM, within the bootable ceiling"
+  -- A lean.ci whose managed_sizes still lists large at 16 GiB: the 8-vCPU profile,
+  -- launchable at 32 GiB, answers for large; a full profile is still saturated.
+  let staleManaged (launchable : Nat) : JVal :=
+    (live.setField "managed_sizes" (.arr #[.obj #[
+      ("size", .str "large"), ("runner_label", .str "lean-8vcpu-ubuntu-2604"),
+      ("vcpus", .nat 8), ("memory_mib", .nat 16384), ("max_launchable_now", .nat 2)]])).setField "profiles"
+      (.arr #[.obj #[("runner_label", .str "lean-8vcpu-ubuntu-2604"),
+        ("default_memory_mib", .nat 32768), ("max_launchable_now", .nat launchable),
+        ("blocking_reason", if launchable == 0 then .str "pool_vcpus" else .null)]])
+  check ((leanciAvailabilityOf { spec with size := "large" } (staleManaged 1)).status == .available &&
+    (leanciAvailabilityOf { spec with size := "large" } (staleManaged 0)).status == .saturated)
+    "large at 32 GiB uses the 8-vCPU profile when managed_sizes still says 16 GiB"
+  -- CI holds 24 of each engine's 32 vCPUs: only sizes up to 8 vCPU fit now, but
+  -- every size the pool can boot stays listed, marked waits_for_capacity.
+  let busyProfile (profile : LeanciProfile) : JVal :=
+    let fits := profile.size.cpu ≤ 8
+    .obj #[("runner_label", .str profile.runnerLabel), ("default_memory_mib", .nat (profile.size.ramGb * 1024)),
+      ("max_launchable_now", .nat (if fits then 3 else 0)), ("blocking_reason", if fits then .null else .str "pool_vcpus")]
+  let busy : JVal := .obj #[
+    ("pool", .obj #[("online_engines", .nat 3), ("total_vcpus", .nat 96),
+      ("largest_single_vm", .obj #[("vcpus", .nat 8), ("memory_mib", .nat 54272)])]),
+    ("effective", .obj #[("schedulable_vcpus", .nat 24), ("schedulable_memory_mib", .nat 196608),
+      ("largest_bootable_vm", .obj #[("vcpus", .nat 8), ("memory_mib", .nat 54272)])]),
+    ("limits", .obj #[("memory_mib", .obj #[("min", .nat 4096), ("max", .nat 107520), ("step", .nat 1024)])]),
+    ("profiles", .arr (leanciProfiles.map busyProfile))]
+  let busyCatalog := leanciCatalogProfiles busy
+  let busySizes := ((JVal.obj (catalogFields "leanci" (some busy))).fieldArr? "sizes").getD #[]
+  check (busyCatalog.map (fun (p, c) => (p.size.name, c.wire)) == #[
+      ("small", "available_now"), ("default", "available_now"), ("large", "available_now"),
+      ("xlarge", "waits_for_capacity"), ("lean-24vcpu", "waits_for_capacity"), ("2xlarge", "waits_for_capacity")] &&
+    busySizes.map (fun (item : JVal) => (item.fieldStr? "size", item.fieldStr? "capacity")) == #[
+      (some "small", some "available_now"), (some "default", some "available_now"),
+      (some "large", some "available_now"), (some "xlarge", some "waits_for_capacity"),
+      (some "lean-24vcpu", some "waits_for_capacity"), (some "2xlarge", some "waits_for_capacity")] &&
+    (leanciAvailabilityOf { spec with size := "xlarge" } busy).status == .saturated &&
+    (leanciAvailabilityOf { spec with size := "xlarge" } busy).reason == "pool_vcpus")
+    "every bootable size stays listed with its live state; a waiting size is refused as saturated"
+  -- Sizes beyond one engine or the per-VM RAM ceiling, or an empty pool, are not listed.
+  let halfPool := busy.setField "pool" (.obj #[("online_engines", .nat 2), ("total_vcpus", .nat 32)])
+  let lowCeiling := busy.setField "limits" (.obj #[("memory_mib", .obj #[("max", .nat 65536)])])
+  let emptyPool := busy.setField "pool" (.obj #[("online_engines", .nat 0), ("total_vcpus", .nat 0)])
+  check ((leanciCatalogProfiles halfPool).map (·.1.size.name) == #["small", "default", "large", "xlarge"] &&
+    (leanciCatalogProfiles lowCeiling).map (·.1.size.name) == #["small", "default", "large", "xlarge"] &&
+    (leanciCatalogProfiles emptyPool).isEmpty &&
+    (((JVal.obj (catalogFields "leanci")).fieldArr? "sizes").getD #[]).all (fun (item : JVal) => (item.field? "capacity").isNone))
+    "a size beyond one engine or the RAM ceiling is hidden; without an observation sizes carry no live state"
   let heterogeneous (ceiling : Option Nat) (slot : JVal) : JVal := .obj (
     (ceiling.map (fun value => #[("largest_bootable_memory_mib", JVal.nat value)])).getD #[] ++ #[
     ("pool", .obj #[("online_engines", .nat 2)]),
@@ -218,7 +270,7 @@ def run : IO Unit := do
     ("profiles", .arr #[.obj #[("runner_label", .str "lean-16vcpu-ubuntu-2604"),
       ("default_memory_mib", .nat 65536), ("max_launchable_now", .nat 1)]])])
   let mixed := heterogeneous (some 65536) (.obj #[("vcpus", .nat 32), ("memory_mib", .nat 32768)])
-  check ((leanciCatalogProfiles mixed).map (·.size.name) == #["xlarge"] &&
+  check ((leanciCatalogProfiles mixed).map (·.1.size.name) == #["xlarge"] &&
     (leanciAvailabilityOf { spec with size := "xlarge" } mixed).status == .available)
     "heterogeneous pool uses profile launchability, not the CPU-first selected engine"
   let withoutSlotMemory := heterogeneous (some 107520) (.obj #[("vcpus", .nat 32)])

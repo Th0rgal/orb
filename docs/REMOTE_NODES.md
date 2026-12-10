@@ -1246,10 +1246,19 @@ On Linux with systemd, each job scope sets `MemoryMax` and `MemoryHigh`
 is 80% of host RAM divided between `SANDBOXED_NODE_CAPACITY` foreground slots
 and the `SANDBOXED_NODE_SIDE_CAPACITY` side-question slots, at least 256 MiB
 (`OrbNode.Spec.jobMemoryLimitBytes`); `SANDBOXED_NODE_JOB_MEMORY_BYTES` overrides
-it. Managed VMs keep the defaults (1 + 2 slots), so a turn gets about 27% of the
-VM's RAM (4.3 GB of 16 GB); MCP `get_capabilities` reports it per size
-(`compute.providers[].sizes[].turn_memory_max_mb`). This reserves memory for the node API,
-OS, and other host services; native subagents share their parent job budget.
+it. A fleet node with the default 1 + 2 slots thus gives a turn about 27% of
+its RAM. This reserves memory for the node API, OS, and other host services;
+native subagents share their parent job budget.
+With `SANDBOXED_NODE_JOB_MEMORY_POOL=shared`, which Core writes into every
+managed VM's enrollment env (a VM rented for one mission), a job may use the
+whole 80 % instead of one slot's share: every job scope joins the node's
+`orbjobs_<hash>.slice`, capped (`systemctl set-property --runtime`) at that
+same 80 % with swap off, so concurrent jobs share the budget rather than
+oversubscribe it. If the manager refuses the slice, jobs keep per-slot
+ceilings. Fleet nodes do not set it and keep per-slot ceilings. A turn on a
+16 GB managed VM may thus use about 13.7 GB; MCP `get_capabilities` reports it
+per size (`compute.providers[].sizes[].turn_memory_max_mb`,
+`OrbNode.Spec.jobMemoryCeilingBytes`).
 Synchronous `/execute` leases use the same containment and job deadline. Their
 stdout and stderr are drained separately while commands run, retaining at most
 a conservative raw-byte budget fitting 16 MiB of JSON per stream (including

@@ -2540,7 +2540,12 @@ def run (root : String) : IO Unit := do
     let providers := (capCompute.fieldArr? "providers").getD #[]
     let sized := providers.any fun p => ((p.fieldArr? "sizes").getD #[]).any fun z =>
       (z.fieldNat? "ram_gb").isSome && (z.fieldNat? "turn_memory_max_mb").isSome
-    check (sameIds && leaks.isEmpty && !providers.isEmpty && sized &&
+    -- A managed VM's turn shares 80 % of the VM's RAM, not a third of it.
+    let shared80 := providers.all fun p => ((p.fieldArr? "sizes").getD #[]).all fun z =>
+      match z.fieldNat? "ram_gb", z.fieldNat? "turn_memory_max_mb" with
+      | some ram, some cap => ram == 0 || cap == ram * 800
+      | _, _ => true
+    check (sameIds && leaks.isEmpty && !providers.isEmpty && sized && shared80 &&
         (capCompute.fieldOrNull "turn_memory").fieldNat? "managed_vm_slots" == some 3 &&
         (capModels.fieldArr? "accounts").isSome && (capResult.fieldArr? "tools").isSome)
       s!"get_capabilities_models_and_compute (picker={pickerSt}, sameIds={sameIds}, leaks={leaks}, providers={providers.size}, sized={sized})"

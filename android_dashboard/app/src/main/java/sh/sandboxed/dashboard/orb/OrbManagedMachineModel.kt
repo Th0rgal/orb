@@ -62,7 +62,10 @@ data class ManagedSize(
     val usdPerHour: Double,
     val gpu: String? = null,
     val arch: String? = null,
-    val minBillingHours: Int? = null
+    val minBillingHours: Int? = null,
+    /** lean.ci only, from its live capabilities: "available_now", or "waits_for_capacity"
+     *  when the pool can boot this size but no engine has room now. Null: unknown. */
+    val capacity: String? = null
 )
 
 data class ManagedProviderAvailability(
@@ -151,7 +154,8 @@ object OrbManagedMachines {
             usdPerHour = OrbJSON.double(d, "usd_per_hour") ?: 0.0,
             gpu = OrbJSON.str(d, "gpu"),
             arch = OrbJSON.str(d, "arch"),
-            minBillingHours = OrbJSON.int(d, "min_billing_hours")
+            minBillingHours = OrbJSON.int(d, "min_billing_hours"),
+            capacity = OrbJSON.str(d, "capacity")
         )
     }
 
@@ -430,6 +434,14 @@ object OrbManagedMachines {
     }
 
     fun is24hCommitmentSize(size: ManagedSize?): Boolean = (size?.minBillingHours ?: 0) >= 24
+
+    /** True when the provider lists this size but has no room for it now. Starting it with
+     *  the provider named fails at once (`provider_at_capacity`); it is not queued. */
+    fun waitsForCapacity(size: ManagedSize?): Boolean = size?.capacity == "waits_for_capacity"
+
+    const val WAITS_FOR_CAPACITY_LABEL = "Waits for capacity"
+    const val WAITS_FOR_CAPACITY_HINT =
+        "No engine has room for this size now. Starting it fails at once instead of queueing; try again later or pick a size available now."
 
     fun compactSizeSpec(s: ManagedSize): String {
         val parts = mutableListOf("${s.cpu} vCPU · ${num(s.ramGb)} GB")

@@ -36,6 +36,10 @@ def sizeJson (size : Size) : JVal := .obj #[
     toString (size.milliCentsPerHour.toNat % 100000)))
 ]
 
+/-- Catalog fields of `provider`. A lean.ci catalog observed from `capabilities`
+    lists every size its pool can ever boot, each with `capacity`: `available_now`
+    or `waits_for_capacity` (`LeanciCapacity`). Without an observation, sizes carry
+    no `capacity`: their live state is unknown. -/
 def catalogFields (provider : String) (capabilities : Option JVal := none) : Array (String × JVal) :=
   match declaration? provider with
   | none => #[
@@ -51,9 +55,10 @@ def catalogFields (provider : String) (capabilities : Option JVal := none) : Arr
       ("readiness_deadline_secs", JVal.uint64 entry.readinessDeadlineSecs),
       ("bootstrap_mode", .str (match entry.bootstrapMode with
         | .execSystemd => "exec_systemd" | .execSupervised => "exec_supervised")),
-      ("sizes", .arr ((if provider == "leanci" then
-        (capabilities.map (fun body => (leanciCatalogProfiles body).map (·.size))).getD entry.sizes
-        else entry.sizes).map sizeJson))]
+      ("sizes", .arr (match provider, capabilities with
+        | "leanci", some body => (leanciCatalogProfiles body).map (fun (profile, capacity) =>
+            (sizeJson profile.size).setField "capacity" (.str capacity.wire))
+        | _, _ => entry.sizes.map sizeJson))]
 
 def catalogFieldsObserved (provider : String) (transport : Transport)
     (cache : LeanciCapabilityCache := leanciCapabilityCache) (nowMs : IO Nat := IO.monoMsNow)

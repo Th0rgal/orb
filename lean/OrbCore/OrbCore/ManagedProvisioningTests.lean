@@ -11,6 +11,11 @@ private def check (condition : Bool) (label : String) : IO Unit := do
 /-- Virtual-time full provisioning replay, including token exchange and a first
     authenticated poll. The mock guest never executes scripts or opens a socket. -/
 def run (root : String) : IO Unit := do
+  -- A managed VM's node shares one job-memory budget (80 % of RAM), not a per-slot split.
+  let env := enrollmentEnv { id := "mm-env", sandboxName := "orb-managed-mm-env" } "https://core.example" "tok"
+  check ((env.splitOn "\n").contains "SANDBOXED_NODE_JOB_MEMORY_POOL=\"shared\"" &&
+    (env.splitOn "\n").contains "SANDBOXED_NODE_ID=\"managed-mm-env\"")
+    "enrollment env asks the node for a shared job-memory pool"
   let .ok mc ← openManagedComputeStore s!"{root}/provisioning.db"
     | throw (IO.userError "provisioning store open failed")
   try

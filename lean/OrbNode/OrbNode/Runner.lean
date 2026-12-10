@@ -45,6 +45,9 @@ structure NodeConfig where
   dedicatedOwner?     : Option String := none
   adminOnly           : Bool := false
   managedSandbox      : Bool := false
+  /-- `SANDBOXED_NODE_JOB_MEMORY_POOL=shared` (Core writes it for managed VMs):
+      job scopes share one memory budget instead of a per-slot split. -/
+  sharedJobMemory     : Bool := false
   privdSocket         : String := "/run/orb-privd.sock"
   capacityTotal       : UInt32 := 1
   sideCapacity        : UInt32 := 2
@@ -288,6 +291,8 @@ def loadConfigFromEnv : IO NodeConfig := do
     isTruthyEnv (← IO.getEnv "SANDBOXED_NODE_ADMIN_ONLY")
   let managedSandbox :=
     isTruthyEnv (← IO.getEnv "SANDBOXED_NODE_MANAGED_SANDBOX")
+  let sharedJobMemory :=
+    ((← IO.getEnv "SANDBOXED_NODE_JOB_MEMORY_POOL").map (·.trimAscii.toString.toLower)) == some "shared"
   let privdSocket :=
     ((← IO.getEnv "ORB_PRIVD_SOCKET").map (·.trimAscii.toString)
       |>.filter (!·.isEmpty)).getD "/run/orb-privd.sock"
@@ -337,6 +342,7 @@ def loadConfigFromEnv : IO NodeConfig := do
     dedicatedOwner? := ← IO.getEnv "ORB_NODE_DEDICATED_OWNER_ID"
     adminOnly := adminOnly
     managedSandbox := managedSandbox
+    sharedJobMemory := sharedJobMemory
     privdSocket := privdSocket
     capacityTotal := capacitySettings.capacityTotal
     sideCapacity := capacitySettings.sideCapacity
@@ -967,6 +973,13 @@ private def nodeScopePrefix (nodeId workDir : String) : String :=
   let hex16 := (bytesToHexLower (sha256Bytes raw)).take 32 |>.toString
   s!"sandboxed-node-{hex16}"
 
+/-- The slice that holds every job scope of this node when job memory is shared.
+    No `-` in the name: systemd reads dashes in a slice name as nesting. -/
+def nodeJobSlice (nodeId workDir : String) : String :=
+  let raw := (nodeId ++ String.singleton (Char.ofNat 0) ++ workDir).toUTF8
+  let hex := ((bytesToHexLower (sha256Bytes raw)).take 32).toString
+  s!"orbjobs_{hex}.slice"
+
 private def detectSystemdScopeMode : IO (Option (SystemdScopeMode × Option String)) := do
   if !(← (System.FilePath.mk "/run/systemd/system").isDir) then
     return none
@@ -1023,14 +1036,21 @@ private def parseJobCpuQuota (raw? : Option String) : Option String := do
     | _ => none
   else none
 
-private def computeJobMemoryLimitBytes (cfg : NodeConfig) : IO UInt64 := do
-  if let some raw ← IO.getEnv "SANDBOXED_NODE_JOB_MEMORY_BYTES" then
-    if let some n := raw.trimAscii.toString.toNat? then
-      if n > 0 then
-        return n.toUInt64
+/-- A job's memory ceiling (`OrbNode.Spec.jobMemoryCeilingBytes`) with the
+    `SANDBOXED_NODE_JOB_MEMORY_BYTES` override; an unknown RAM total counts as 8 GiB. -/
+def jobMemoryCeilingBytes (total : UInt64) (capacity side : UInt32) (shared : Bool)
+    (override? : Option UInt64 := none) : UInt64 :=
+  match override?.filter (· > 0) with
+  | some n => n
+  | none =>
+    OrbNode.Spec.jobMemoryCeilingBytes (if total > 0 then total else 8 * 1024 * 1024 * 1024)
+      capacity.toUInt64 side.toUInt64 shared
+
+private def computeJobMemoryLimitBytes (cfg : NodeConfig) (shared : Bool := false) : IO UInt64 := do
+  let override? := (← IO.getEnv "SANDBOXED_NODE_JOB_MEMORY_BYTES").bind
+    (fun raw => raw.trimAscii.toString.toNat?.map (·.toUInt64))
   let st ← OrbNode.Posix.hostStats cfg.workDir
-  let total := if st.memTotalBytes > 0 then st.memTotalBytes else (8 * 1024 * 1024 * 1024)
-  return OrbNode.Spec.jobMemoryLimitBytes total cfg.capacityTotal.toUInt64 cfg.sideCapacity.toUInt64
+  return jobMemoryCeilingBytes st.memTotalBytes cfg.capacityTotal cfg.sideCapacity shared override?
 
 private def resolveTrampolineExe : IO (Option String) := do
   match ← (IO.appPath).toBaseIO with
@@ -1073,11 +1093,13 @@ def buildSystemdScopeArgs
     (trampExe : String)
     (envKeys : Array String)
     (prog : String) (args : Array String)
-    (supportsExpandEnvNo : Bool := true) : Array String := Id.run do
+    (supportsExpandEnvNo : Bool := true) (slice? : Option String := none) : Array String := Id.run do
   let mut sArgs : Array String := #[]
   if mode == .user then
     sArgs := sArgs.push "--user"
   sArgs := sArgs.push "--scope"
+  if let some slice := slice? then
+    sArgs := sArgs.push s!"--slice={slice}"
   if supportsExpandEnvNo then
     sArgs := sArgs.push "--expand-environment=no"
   sArgs := sArgs ++ #[
@@ -1108,6 +1130,23 @@ def buildSystemdScopeArgs
   sArgs := sArgs ++ args
   return sArgs
 
+/-- Cap the job slice at `bytes` (swap off) before a scope joins it. `systemctl
+    set-property --runtime` also loads a slice that does not exist yet. `false`
+    when the manager refused, so the caller falls back to per-slot ceilings. -/
+private def ensureJobSlice (mode : SystemdScopeMode) (userRt? : Option String) (slice : String)
+    (bytes : UInt64) : IO Bool := do
+  let base : Array String := if mode == .user then #["--user"] else #[]
+  let env : Array (String × Option String) := match mode, userRt? with
+    | .user, some rtDir => #[("XDG_RUNTIME_DIR", some rtDir), ("DBUS_SESSION_BUS_ADDRESS", some s!"unix:path={rtDir}/bus")]
+    | _, _ => #[]
+  match ← (IO.Process.output {
+      cmd := "systemctl"
+      args := base ++ #["set-property", "--runtime", slice, s!"MemoryMax={bytes}",
+        s!"MemoryHigh={(bytes / 10) * 9}", "MemorySwapMax=0"]
+      env := env }).toBaseIO with
+  | .ok out => return out.exitCode == 0
+  | .error _ => return false
+
 /-- Wrap `(prog, args, envPairs)` in a transient `systemd-run --scope` unit when a usable systemd
     manager is available on Linux; degrades cleanly to direct `-pgid` spawn in container/test hosts. -/
 private def wrapWithSystemdScope
@@ -1122,7 +1161,11 @@ private def wrapWithSystemdScope
   let kindTag := if isSync then "sync" else "job"
   let unit := s!"{nodeScopePrefix cfg.nodeId cfg.workDir}-{kindTag}-{cleanHex}.scope"
   let scope : SystemdScope := { unit := unit, mode := mode, userRuntimeDir := userRt? }
-  let memMax ← computeJobMemoryLimitBytes cfg
+  -- Shared job memory: each scope may use the whole budget, the slice caps them together.
+  let slice := nodeJobSlice cfg.nodeId cfg.workDir
+  let sharedBudget ← if cfg.sharedJobMemory then computeJobMemoryLimitBytes cfg true else pure 0
+  let shared ← if cfg.sharedJobMemory then ensureJobSlice mode userRt? slice sharedBudget else pure false
+  let memMax ← if shared then pure sharedBudget else computeJobMemoryLimitBytes cfg
   let memHigh := (memMax / 10) * 9
   let cpuWeight? := parseJobCpuWeight (← IO.getEnv "SANDBOXED_NODE_JOB_CPU_WEIGHT")
   let cpuQuota? := parseJobCpuQuota (← IO.getEnv "SANDBOXED_NODE_JOB_CPU_QUOTA")
@@ -1148,6 +1191,7 @@ private def wrapWithSystemdScope
   let supportsExpandEnv ← detectSystemdExpandEnvironmentFlag
   let sArgs := buildSystemdScopeArgs mode unit memMax memHigh cpuWeight? cpuQuota?
     timeoutSecs? trampExe (envPairs.map Prod.fst) prog args supportsExpandEnv
+    (if shared then some slice else none)
   return ("systemd-run", sArgs, sEnv, some scope)
 
 /-- Query whether `systemd` recorded `Result=oom-kill` on `scope?` before teardown resets it. -/

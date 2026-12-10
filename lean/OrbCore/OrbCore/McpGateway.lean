@@ -456,14 +456,17 @@ def servedModelsJson (store : CoreStore) (missionId : String) : IO JVal := do
       ("provider", .str (r[2]?.getD "")), ("requests", JVal.nat ((r[3]?.bind String.toNat?).getD 0))])
 
 /-- One size of a managed provider's catalog with the memory cap a turn gets on it
-    (`OrbNode.Spec.jobMemoryLimitBytes` at a managed VM's default slots). -/
+    (`OrbNode.Spec.jobMemoryCeilingBytes` with a managed VM's shared job-memory pool)
+    and, for lean.ci, its live `capacity` (`available_now` / `waits_for_capacity`). -/
 def capabilitySizeJson (size : JVal) : JVal :=
   let ramGb := (size.fieldNat? "ram_gb").getD 0
-  let capBytes := OrbNode.Spec.jobMemoryLimitBytes (ramGb.toUInt64 * 1000 * 1000 * 1000)
+  let capBytes := OrbNode.Spec.jobMemoryCeilingBytes (ramGb.toUInt64 * 1000 * 1000 * 1000)
     OrbNode.Spec.defaultNodeCapacity.toUInt64 OrbNode.Spec.defaultSideCapacity.toUInt64
+    OrbNode.Spec.managedVmSharedJobMemory
   .obj #[("size", size.fieldOrNull "size"), ("cpu", size.fieldOrNull "cpu"), ("ram_gb", size.fieldOrNull "ram_gb"),
     ("disk_gb", size.fieldOrNull "disk_gb"), ("usd_per_hour", size.fieldOrNull "usd_per_hour"),
-    ("turn_memory_max_mb", if ramGb == 0 then .null else JVal.nat (capBytes.toNat / 1000000))]
+    ("turn_memory_max_mb", if ramGb == 0 then .null else JVal.nat (capBytes.toNat / 1000000)),
+    ("capacity", size.fieldOrNull "capacity")]
 
 /-- The `compute` section of `get_capabilities`: the managed provider catalog that
     `list_managed_machines` returns (without its settings fields), and the memory cap of one turn
@@ -480,12 +483,12 @@ def capabilityComputeJson (catalog : JVal) : JVal :=
   .obj #[
     ("providers", .arr providers),
     ("turn_memory", .obj #[
-      ("memory_max", .str "max(256 MiB, 80% of the VM's RAM / (SANDBOXED_NODE_CAPACITY + SANDBOXED_NODE_SIDE_CAPACITY))"),
+      ("memory_max", .str "max(256 MiB, 80% of the VM's RAM), shared by every turn on the VM (SANDBOXED_NODE_JOB_MEMORY_POOL=shared)"),
       ("memory_high", .str "90% of memory_max"),
       ("managed_vm_slots", JVal.nat (OrbNode.Spec.defaultNodeCapacity + OrbNode.Spec.defaultSideCapacity)),
-      ("managed_vm_ram_pct", .num "26.7"),
+      ("managed_vm_ram_pct", .num "80"),
       ("override_env", .str "SANDBOXED_NODE_JOB_MEMORY_BYTES"),
-      ("note", .str "Each turn (and the builds it starts) runs in one systemd scope with this cap; a managed VM keeps the node defaults, so a 16 GB VM gives a turn about 4.3 GB.")])]
+      ("note", .str "Each turn (and the builds it starts) runs in one systemd scope; on a managed VM one turn may use 80% of the RAM (about 13.7 GB of 16 GB) and one slice caps all turns together at that budget. Fleet nodes split 80% over their slots.")])]
 
 /-- Execute a non-memory MCP tool call from `POST /api/mcp/call` and return the serialized JSON response body.
     `authenticatedUserId` must come from Control's verified Core principal, never tool

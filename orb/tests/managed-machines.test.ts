@@ -2,7 +2,19 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/api";
 import { machineOwner, reapLine, allowedSizes, budgetLine, managedNodeIds, estimateCost, isManagedNode, liveCost, managedError, minutesLabel, recentMachines, ttlLeft, ttlUrgent, usd, usdPerHour, type ManagedMachine } from "../src/managedMachineModel";
 import { ttlChoices } from "../src/ManagedMachines";
-import { canExtendMachine, fallbackReasonLabel, machineCounts, machineCountsLine, provenanceLine, secondsLabel } from "../src/managedMachineModel";
+import { canExtendMachine, fallbackReasonLabel, machineCounts, machineCountsLine, provenanceLine, secondsLabel, waitsForCapacity, type ManagedSize } from "../src/managedMachineModel";
+import managedFixture from "../../shared/orb-spec/fixtures/managed-machines-response.json";
+
+describe("lean.ci size capacity", () => {
+  it("marks sizes the pool can boot but has no room for now, from the shared fixture", () => {
+    const providers = (managedFixture as unknown as { providers: { provider: string; sizes: ManagedSize[] }[] }).providers;
+    const sizes = providers.find(p => p.provider === "leanci")!.sizes;
+    expect(sizes.filter(s => waitsForCapacity(s)).map(s => s.size)).toEqual(["lean-16vcpu-ubuntu-2604"]);
+    expect(waitsForCapacity(sizes.find(s => s.size === "lean-8vcpu-ubuntu-2604"))).toBe(false);
+    expect(waitsForCapacity(sizes.find(s => s.size === "lean-2vcpu-ubuntu-2604"))).toBe(false);
+    expect(waitsForCapacity(null)).toBe(false);
+  });
+});
 
 const now = Date.parse("2026-10-21T12:00:00Z");
 const machine = (over: Partial<ManagedMachine>): ManagedMachine => ({ id: "a", provider: "boat", provider_id: "p", node_id: "managed-a", image: "img", size: "small", cpu: 2, ram_gb: 4,
