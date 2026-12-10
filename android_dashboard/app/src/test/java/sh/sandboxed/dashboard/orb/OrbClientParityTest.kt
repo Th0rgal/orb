@@ -293,4 +293,18 @@ class OrbClientParityTest {
         assertTrue(OrbMissionTree.hasBlockingFolderMissions(listOf(archived, active), "crons"))
         assertFalse(OrbMissionTree.hasBlockingFolderMissions(listOf(active), "cron"))
     }
+
+    /** Regression: an empty-looking folder holding only launched, /btw, archived or superseded missions deletes. */
+    @Test
+    fun folderDeleteBlockingSharedFixture() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/folder-delete-blocking.json")["cases"])
+        assertEquals(3, cases.size)
+        for (item in cases) {
+            val missions = OrbJSON.dictList(item["missions"]).map { OrbRow(it) }
+            val folder = item["folder"] as String
+            val project = item["project"] as String
+            assertEquals(item["name"] as String, OrbJSON.strList(item, "blocking"), OrbMissionTree.blockingFolderMissions(missions, folder, project).map { it.id })
+            assertEquals(item["name"] as String, item["message"] as String?, OrbMissionTree.folderWorkMessage(missions, folder, project))
+        }
+    }
 }

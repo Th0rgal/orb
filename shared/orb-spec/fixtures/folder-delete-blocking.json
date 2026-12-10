@@ -1,0 +1,45 @@
+{
+  "description": "Which missions block deleting a project folder. A mission blocks only when the sidebar lists it as a row of that folder: archived, superseded and launched (child, /btw) missions never block, whatever their own folder field says. Read by orb/tests/file-actions.test.ts and android OrbClientParityTest.",
+  "cases": [
+    {
+      "name": "empty-looking folder holding only hidden missions",
+      "project": "orb",
+      "folder": "infrastructure",
+      "missions": [
+        { "id": "arch-1", "title": "Archived", "status": "acknowledged", "project": "orb", "folder": "infrastructure" },
+        { "id": "tag-arch-1", "title": "Tag archived", "status": "awaiting_user", "project": "orb", "folder": "infrastructure", "tags": ["archived"] },
+        { "id": "sup-1", "title": "Superseded", "status": "completed", "project": "orb", "folder": "infrastructure/old", "superseded_by_mission_id": "next-1" },
+        { "id": "child-1", "title": "Launched worker", "status": "awaiting_user", "project": "orb", "folder": "infrastructure", "parent_mission_id": "parent-1" },
+        { "id": "btw-1", "title": "Side question", "status": "completed", "project": "orb", "folder": "infrastructure", "parent_mission_id": "parent-1", "tags": ["btw-parent:parent-1"] },
+        { "id": "sibling-1", "title": "Sibling folder", "status": "awaiting_user", "project": "orb", "folder": "infrastructure-old" },
+        { "id": "other-1", "title": "Other project", "status": "awaiting_user", "project": "other", "folder": "infrastructure" },
+        { "id": "parent-1", "title": "Parent", "status": "awaiting_user", "project": "orb", "folder": "" }
+      ],
+      "blocking": [],
+      "message": null
+    },
+    {
+      "name": "one live mission in a subfolder",
+      "project": "orb",
+      "folder": "infrastructure",
+      "missions": [
+        { "id": "arch-1", "title": "Archived", "status": "acknowledged", "project": "orb", "folder": "infrastructure" },
+        { "id": "live-1", "title": "Deploy canary", "status": "completed", "project": "orb", "folder": "infrastructure/deploy" }
+      ],
+      "blocking": ["live-1"],
+      "message": "\"Deploy canary\" is still in this folder. Move or archive it before deleting the folder."
+    },
+    {
+      "name": "several live missions",
+      "project": "orb",
+      "folder": "infrastructure",
+      "missions": [
+        { "id": "live-1", "title": "Deploy canary", "status": "awaiting_user", "project": "orb", "folder": "infrastructure" },
+        { "id": "live-2", "title": "", "status": "failed", "project": "orb", "folder": "infrastructure" },
+        { "id": "live-3", "title": "Monitor", "status": "active", "project": "orb", "folder": "infrastructure/a" }
+      ],
+      "blocking": ["live-1", "live-2", "live-3"],
+      "message": "3 agents are still in this folder (\"Deploy canary\", \"live-2\" and 1 more). Move or archive them before deleting the folder."
+    }
+  ]
+}

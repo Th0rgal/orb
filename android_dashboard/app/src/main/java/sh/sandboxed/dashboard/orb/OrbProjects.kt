@@ -1912,8 +1912,8 @@ fun OrbProjectPage(
 
     fun performDeleteFolder(folderPath: String) {
         if (pendingFolderDeletes.containsKey(folderPath)) return
-        if (OrbMissionTree.hasBlockingFolderMissions(projectMissions, folderPath)) {
-            folderActionError = "Move or archive the agents in \"$folderPath\" before deleting it."
+        OrbMissionTree.folderWorkMessage(projectMissions, folderPath)?.let {
+            folderActionError = it
             return
         }
         folderActionError = null
@@ -1926,8 +1926,8 @@ fun OrbProjectPage(
                     "/api/control/missions?project=$encoded&folder_prefix=$encodedPath&limit=200",
                     null
                 )
-                if (OrbMissionTree.hasBlockingFolderMissions(check, folderPath)) {
-                    folderActionError = "Move or archive the agents in \"$folderPath\" before deleting it."
+                OrbMissionTree.folderWorkMessage(check, folderPath)?.let {
+                    folderActionError = it
                     return@launch
                 }
                 for (legacy in OrbMissionTree.legacyTagArchivedInFolder(check, folderPath)) {
