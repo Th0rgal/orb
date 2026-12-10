@@ -58,6 +58,7 @@ import OrbCore.PrivdNodeAuthTests
 import OrbCore.NodeReleaseTests
 import OrbCore.StreamableMcpTests
 import OrbCore.MachineTransferTests
+import OrbCore.MissionAttachmentsTests
 import OrbCore.SelfTest.Fixtures
 import OrbCore.SelfTest.Queue
 import OrbCore.SelfTest.Managed
@@ -223,6 +224,7 @@ def runSuite (emitLogPath? : Option String) : IO UInt32 := do
     OrbCore.ManagedTtlTests.run tmpRoot
     OrbCore.ManagedHarvestTests.run tmpRoot
     OrbCore.AutoPlacementTests.run tmpRoot
+    OrbCore.MissionAttachmentsTests.run tmpRoot
     OrbCore.HarnessProxyTests.run
     OrbCore.LaunchAdmissionTests.run
     OrbCore.AccountActionTests.run

@@ -1065,28 +1065,12 @@ def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
       | return (rt, textResp 400 "invalid UTF-8 body", preLaunches, #[])
     let .ok jv := OrbBin.Json.parse bodyStr
       | return (rt, textResp 400 "invalid JSON body", preLaunches, #[])
-    let (some rawMid, some rawTid, some side, some opVal) :=
-        (jv.fieldStr? "mission_id", jv.fieldStr? "transfer_id", jv.fieldStr? "side", jv.field? "operation")
-      | return (rt, textResp 400 "missing mission_id, transfer_id, side, or operation", preLaunches, #[])
-    let (some mid, some tid) := (parseUuidCanonical? rawMid, parseUuidCanonical? rawTid)
-      | return (rt, textResp 400 "invalid UUID", preLaunches, #[])
-    if side != "source" && side != "destination" then
-      return (rt, textResp 400 "Invalid side", preLaunches, #[])
-    let srcMid := ((jv.fieldStr? "source_mission_id") >>= parseUuidCanonical?).getD mid
-    if rt.ledger.missionHasLiveJobs mid || rt.ledger.missionHasLiveJobs srcMid then
+    let fr ← match FilesRequest.parse jv with
+      | .ok fr => pure fr
+      | .error msg => return (rt, textResp 400 msg, preLaunches, #[])
+    if fr.fencedMissions.any (fun m => rt.ledger.missionHasLiveJobs m) then
       return (rt, textResp 409 "Source execution has not terminated", preLaunches, #[])
-    let area := System.FilePath.mk rt.cfg.workDir / ".transfers" / tid / side
-    let srcTransfer? := (jv.fieldStr? "source_transfer") >>= parseUuidCanonical?
-    let sourceDir := match srcTransfer? with
-      | some stid => System.FilePath.mk rt.cfg.workDir / ".transfers" / stid / "destination" / "workspace"
-      | none => System.FilePath.mk rt.cfg.workDir / srcMid
-    let opName := (opVal.fieldStr? "op").getD ""
-    if side == "source" && srcTransfer?.isNone && (opName == "inventory" || opName == "snapshot") then
-      let sst ← statPath sourceDir.toString
-      let wst ← statPath rt.cfg.workDir
-      if !sst.exists_ && wst.exists_ && wst.isDir && !wst.isSymlink then
-        IO.FS.createDirAll sourceDir
-    match ← operateTransfer area (some sourceDir) opVal with
+    match ← fr.run rt.cfg.workDir with
     | .ok res => return (rt, jsonResp 200 res, preLaunches, #[])
     | .error msg => return (rt, textResp 409 msg, preLaunches, #[])
   | "POST", ["machine-transfer", "archive", "pack"] =>
@@ -1776,20 +1760,15 @@ def handleRequestConcurrent
       | return textResp 400 "invalid UTF-8 body"
     let .ok jv := OrbBin.Json.parse bodyStr
       | return textResp 400 "invalid JSON body"
-    let (some rawMid, some rawTid, some side, some opVal) :=
-        (jv.fieldStr? "mission_id", jv.fieldStr? "transfer_id", jv.fieldStr? "side", jv.field? "operation")
-      | return textResp 400 "missing mission_id, transfer_id, side, or operation"
-    let (some mid, some tid) := (parseUuidCanonical? rawMid, parseUuidCanonical? rawTid)
-      | return textResp 400 "invalid UUID"
-    if side != "source" && side != "destination" then
-      return textResp 400 "Invalid side"
-    let srcMid := ((jv.fieldStr? "source_mission_id") >>= parseUuidCanonical?).getD mid
+    let fr ← match FilesRequest.parse jv with
+      | .ok fr => pure fr
+      | .error msg => return textResp 400 msg
     let (gate, preLaunches) ← mtx.atomically do
       let (rt, preL) ← tickRuntimeReserve (← get)
       set rt
       if !verifyBearerHeader (req.header? "authorization") rt.cfg.token rt.cfg.tokenPrevious? then
         return (Except.error (textResp 401 "invalid node token"), preL)
-      if rt.ledger.missionHasLiveJobs mid || rt.ledger.missionHasLiveJobs srcMid then
+      if fr.fencedMissions.any (fun m => rt.ledger.missionHasLiveJobs m) then
         return (Except.error (textResp 409 "Source execution has not terminated"), preL)
       return (Except.ok rt.cfg.workDir, preL)
     if !preLaunches.isEmpty then
@@ -1797,19 +1776,9 @@ def handleRequestConcurrent
     match gate with
     | .error errResp => return errResp
     | .ok workDir =>
-      let area := System.FilePath.mk workDir / ".transfers" / tid / side
-      let srcTransfer? := (jv.fieldStr? "source_transfer") >>= parseUuidCanonical?
-      let sourceDir := match srcTransfer? with
-        | some stid => System.FilePath.mk workDir / ".transfers" / stid / "destination" / "workspace"
-        | none => System.FilePath.mk workDir / srcMid
-      let opName := (opVal.fieldStr? "op").getD ""
       let res ← transferMtx.atomically do
-        if side == "source" && srcTransfer?.isNone && (opName == "inventory" || opName == "snapshot") then
-          let sst ← statPath sourceDir.toString
-          let wst ← statPath workDir
-          if !sst.exists_ && wst.exists_ && wst.isDir && !wst.isSymlink then
-            IO.FS.createDirAll sourceDir
-        operateTransfer area (some sourceDir) opVal
+        let out ← fr.run workDir
+        return out
       match res with
       | .ok out => return jsonResp 200 out
       | .error msg => return textResp 409 msg

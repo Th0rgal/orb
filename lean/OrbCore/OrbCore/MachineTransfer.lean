@@ -454,13 +454,17 @@ def handleMachineTransferGet
   ]
   return (200, renderCompact view)
 
-private def executeSideTransferOp
+/-- Run one `OrbNode.Transfer.operateTransfer` operation on `side` of a transfer, on Core or on a
+    node through `POST /machine-transfer/files`. `extraFields` are added to the node request
+    (`attachments: true` for `start_mission` attachments, `OrbCore.MissionAttachments`). -/
+def executeSideTransferOp
     (relayHub? : Option RelayHub)
     (mc? : Option ManagedComputeStore)
     (coreWorkDir missionId transferId side : String)
     (target : MachineTarget)
     (missionWorkDir : String)
-    (operation : JVal) : IO (Except (Nat × String) JVal) := do
+    (operation : JVal)
+    (extraFields : Array (String × JVal) := #[]) : IO (Except (Nat × String) JVal) := do
   match target with
   | .client _ =>
     return .error (400, "Client-side transfer operations must run on the client")
@@ -487,7 +491,7 @@ private def executeSideTransferOp
     if side == "source" then
       if let some prevTid := extractSourceTransferFromWorkDir missionWorkDir then
         bodyFields := bodyFields.push ("source_transfer", .str prevTid)
-    match ← callRemoteNodeHttpOpt relayHub? mc? nodeId "POST" "/machine-transfer/files" (some (.obj bodyFields)) #[] 60000 with
+    match ← callRemoteNodeHttpOpt relayHub? mc? nodeId "POST" "/machine-transfer/files" (some (.obj (bodyFields ++ extraFields))) #[] 60000 with
     | .error e => return .error (502, s!"Remote node {nodeId} transfer failed: {e}")
     | .ok (code, respBody, _, _, _) =>
       if code < 200 || code ≥ 300 then
@@ -601,6 +605,9 @@ def handleMachineTransferPost
     if phase == "activated" || phase == "cancelled" then
       return (409, s!"\{\"error\":\"Transfer is already {phase}\"}")
     let opName := ((operation.fieldStr? "op").getD "").trimAscii.toString
+    -- Installing and discarding, and snapshots of named paths, belong to attachment copies.
+    if opName == "install" || opName == "discard" || (operation.field? "paths").isSome then
+      return (400, "{\"error\":\"unsupported_transfer_operation\"}")
     -- Core always serves `.paloma/transfers/<tid>/conversation.txt` on `source` `read`.
     if side == "source" && opName == "read" && operation.fieldStr? "path" == some (conversationRelPath transferId) then
       let convBytes ← buildConversationArchiveBytes store missionId
