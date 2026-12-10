@@ -69,6 +69,24 @@ it("leaves a restart to a caller with its own retry", async () => {
   expect(post).toHaveBeenCalledTimes(1);
 });
 
+// orb-locald's answer once every edge failed for ~20 s (a Core deploy): the incident showed it raw.
+const locald502 = '{"error":"upstream_unreachable","reason":"tls_failed","origin":"https://orbcore.thomas.md","tried":["https://orbcore.thomas.md","https://agent-backend.thomas.md","https://agent-backend.nico-best-pc-ever.ovh"],"attempts":12,"elapsed_ms":19000}';
+
+it("names the configured origin, never the last edge, and keeps JSON out of the message", () => {
+  const detail = plainErrorDetail(locald502);
+  expect(detail).toBe("Orb is restarting or unreachable (orbcore.thomas.md, 3 routes tried, TLS failed). Please retry; your draft is kept.");
+  expect(new ApiError(502, detail).message).not.toMatch(/[{}]|nico-best-pc-ever/);
+  expect(plainErrorDetail('{"error":"upstream_unreachable"}')).toBe(CORE_UNREACHABLE_DETAIL);
+});
+
+it("treats orb-locald's upstream_unreachable as a Core restart and keeps the send", async () => {
+  const receipt = { id: "m1", queued: false, message_accepted: true };
+  const post = vi.fn().mockRejectedValueOnce(new ApiError(502, plainErrorDetail(locald502))).mockResolvedValue(receipt);
+  const restarting: boolean[] = [];
+  await expect(postWhileTurnRuns(post, () => false, async () => {}, r => restarting.push(r))).resolves.toBe(receipt);
+  expect(restarting).toEqual([true, false]);
+});
+
 it("stops when the connection changes", async () => {
   const post = vi.fn().mockRejectedValue(running());
   await expect(postWhileTurnRuns(post, () => true, async () => {})).rejects.toThrow("Connection changed");
