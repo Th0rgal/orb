@@ -368,7 +368,66 @@ def ancestorConcurrencyAdmission (root : String) : IO Unit := do
     finally closeManagedComputeStore st
   finally closeCoreStore core
 
+private def machineColumns (st : ManagedComputeStore) : IO (Array (Array String)) := do
+  require (← execParamQuery st.db
+    "SELECT name,type,\"notnull\",COALESCE(dflt_value,'<none>'),pk FROM pragma_table_info('managed_machines') ORDER BY cid;" #[])
+
+/-- A never-ready machine that did not fall back stores NULL readiness and fallback, not
+    `0`/`''`. A database built by #2541 (those columns `NOT NULL`, holding `0`/`''`) is
+    rebuilt on open into the fresh schema, with its `0`/`''` turned into NULL and every
+    other value kept. -/
+def nullableMachineColumns (root : String) : IO Unit := do
+  let fresh ← require (← openManagedComputeStore (root ++ "/nulls-fresh.db"))
+  let freshColumns ← machineColumns fresh
+  try
+    configure fresh
+    discard <| require (← provisionManagedMachine fresh fleet (machine "never-ready" 1) 86390)
+    let rows ← require (← execParamQuery fresh.db
+      "SELECT ready_at_sec IS NULL,fallback_from IS NULL,fallback_reason IS NULL,created_at_sec FROM managed_machines WHERE id='never-ready';" #[])
+    check (rows.size == 2 && cell rows[1]! 0 == "1" && cell rows[1]! 1 == "1" && cell rows[1]! 2 == "1" &&
+      cell rows[1]! 3 == "86390") "nullableMachineColumns: a never-ready machine stores NULL readiness and fallback"
+    let some (loaded, _) ← getManagedMachine? fresh "never-ready"
+      | throw (IO.userError "nullableMachineColumns: machine missing")
+    check (loaded.readyAtSec == 0 && loaded.fallbackFrom.isEmpty && loaded.fallbackReason.isEmpty)
+      "nullableMachineColumns: NULL reads back as absent"
+  finally closeManagedComputeStore fresh
+  let path := root ++ "/nulls-2541.db"
+  let old ← require (← openManagedComputeStore path)
+  try
+    let notNull := "fallback_from TEXT NOT NULL DEFAULT '',fallback_reason TEXT NOT NULL DEFAULT '',ready_at_sec INTEGER NOT NULL DEFAULT 0"
+    let oldColumns := (managedMachinesColumns.splitOn "fallback_from TEXT,fallback_reason TEXT,ready_at_sec INTEGER").head! ++ notNull
+    discard <| require (← sqliteExecRaw old.db.handle
+      ("DROP TABLE managed_machines;CREATE TABLE managed_machines(" ++ oldColumns ++ ");" ++
+       "INSERT INTO managed_machines(id,sandbox_name,provider,size,status,owner_mission,ttl_minutes,spent_cents,cordoned,node_boot_epoch,deletable_at_sec,owner_kind,requested_by_mission_id,phase_code,active_compute_eligible,owner_user_id,provider_id,created_at_sec,expires_at_sec,last_poll_sec,request_key,image,fallback_from,fallback_reason,ready_at_sec) VALUES" ++
+       "('waiting','orb-managed-waiting','boat','small','provisioning','',60,1,0,1,0,'user','',0,0,'alice','bx-1',100,3700,0,'','','','',0)," ++
+       "('fell-back','orb-managed-fell-back','boat','small','ready','',60,1,0,1,0,'user','',1,1,'alice','bx-2',100,3700,150,'','','leanci','provider_at_capacity',190);"))
+    check ((← machineColumns old).any (fun c => cell c 0 == "ready_at_sec" && cell c 2 == "1"))
+      "nullableMachineColumns: fixture has the #2541 NOT NULL schema"
+  finally closeManagedComputeStore old
+  let migrated ← require (← openManagedComputeStore path)
+  try
+    check ((← machineColumns migrated) == freshColumns)
+      "nullableMachineColumns: a migrated database has the fresh schema"
+    let rows ← require (← execParamQuery migrated.db
+      ("SELECT id,ready_at_sec IS NULL,fallback_from IS NULL,fallback_reason IS NULL,COALESCE(ready_at_sec,''),COALESCE(fallback_from,'')," ++
+       "provider_id,created_at_sec,expires_at_sec,last_poll_sec,spent_cents FROM managed_machines ORDER BY id;") #[])
+    check (rows.size == 3 &&
+      rows[1]! == #["fell-back", "0", "0", "0", "190", "leanci", "bx-2", "100", "3700", "150", "1"] &&
+      rows[2]! == #["waiting", "1", "1", "1", "", "", "bx-1", "100", "3700", "0", "1"])
+      "nullableMachineColumns: the migration turns 0 and '' into NULL and keeps everything else"
+    let indexes ← require (← execParamQuery migrated.db
+      "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND tbl_name='managed_machines' AND name LIKE 'idx_managed_%';" #[])
+    check (cell indexes[1]! 0 == "3") "nullableMachineColumns: the rebuilt table keeps its indexes"
+  finally closeManagedComputeStore migrated
+  -- Reopening an already migrated database changes nothing.
+  let again ← require (← openManagedComputeStore path)
+  try
+    check ((← machineColumns again) == freshColumns && (← getManagedMachine? again "fell-back").isSome)
+      "nullableMachineColumns: the migration is idempotent"
+  finally closeManagedComputeStore again
+
 def run (root : String) : IO Unit := do
+  try nullableMachineColumns root catch e => throw (IO.userError s!"nullableMachineColumns: {e}")
   try midnightAndReload root catch e => throw (IO.userError s!"midnightAndReload: {e}")
   try liveCommitmentAfterReload root catch e => throw (IO.userError s!"liveCommitmentAfterReload: {e}")
   try oldSchemaNonzeroLiveCommitment root catch e => throw (IO.userError s!"oldSchemaNonzeroLiveCommitment: {e}")

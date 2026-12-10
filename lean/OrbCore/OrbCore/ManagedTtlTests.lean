@@ -338,6 +338,24 @@ private def reaperTests (root : String) : IO Unit := do
       (← inspectMachine mc resolve "no-such-machine" 1500).fieldStr? "error" == some "managed_machine_not_found" &&
       (← destroys.get).size == destroysBefore && (← machine mc fresh.id).status == "ready")
       "inspect rejects malformed ids and mutates nothing"
+    -- A retained stopped disk is kept for `stoppedRetentionSec` after its expiry, then deleted.
+    discard <| requireOk (← tick mc core fleet resolve (1300 + stoppedRetentionSec - 1)) "before retention ends"
+    check (!(← destroys.get).contains archived.providerId && !(← destroys.get).contains archiveObserved.providerId &&
+      (← machine mc archived.id).status == "stopped" && (← machine mc archiveObserved.id).status == "stopped")
+      "a stopped disk is kept for the whole retention period"
+    let retentionEnd ← requireOk (← tick mc core fleet resolve (1300 + stoppedRetentionSec)) "retention end tick"
+    let reapedIds := ((retentionEnd.fieldArr? "reaped").getD #[]).map (·.fieldStr? "id")
+    check ((← destroys.get).contains archived.providerId && (← destroys.get).contains archiveObserved.providerId &&
+      (← machine mc archived.id).status == "destroyed" && (← machine mc archiveObserved.id).status == "destroyed" &&
+      reapedIds.contains (some archived.id) && reapedIds.contains (some archiveObserved.id))
+      "after the retention period the stopped disk is deleted at the provider and the row destroyed"
+    let deletedEvents ← requireOk (← execParamQuery core.missionsDb
+      ("SELECT COUNT(*) FROM mission_events WHERE mission_id='ttl-owner' AND " ++
+       "json_extract(payload,'$.code')='managed_machine_stopped_disk_deleted';") #[]) "deleted disk events"
+    let destroysAfterReap := (← destroys.get).size
+    discard <| requireOk (← tick mc core fleet resolve (1301 + stoppedRetentionSec)) "after retention tick"
+    check (cell deletedEvents[1]! 0 == "2" && (← destroys.get).size == destroysAfterReap)
+      "the owner is told once per deleted disk and nothing is deleted twice"
   finally
     closeManagedComputeStore mc
     closeCoreStore core
@@ -367,8 +385,8 @@ private def deadlineTests (root : String) : IO Unit := do
     discard <| requireOk (← tick mc core fleet resolve 5000) "deadline assignment tick"
     check ((← machine mc "no-deadline-gone").expiresAtSec == 5000 + 3600 &&
       (← machine mc "no-deadline-live").expiresAtSec == 5000 + 3600 &&
-      (← machine mc "no-deadline-stopped").expiresAtSec == 0 && (← destroys.get).isEmpty)
-      "live rows get one TTL from discovery; stopped rows and the provider are untouched"
+      (← machine mc "no-deadline-stopped").expiresAtSec == 5000 + 3600 && (← destroys.get).isEmpty)
+      "live and stopped rows get one TTL from discovery; the provider is untouched"
     discard <| requireOk (← tick mc core fleet resolve 8599) "before deadline"
     check ((← machine mc "no-deadline-gone").status == "ready" && (← destroys.get).isEmpty) "nothing is reaped before the deadline"
     discard <| requireOk (← tick mc core fleet resolve 8600) "deadline tick"
@@ -382,6 +400,12 @@ private def deadlineTests (root : String) : IO Unit := do
       "the bound billable guest is destroyed at the provider and its lease closed"
     discard <| requireOk (← tick mc core fleet resolve 8660) "repeat"
     check ((← destroys.get).size == 1) "cleanup is not repeated"
+    check ((← machine mc "no-deadline-stopped").status == "stopped" &&
+      (← machine mc "no-deadline-stopped").expiryCleanupState == "completed")
+      "a legacy stopped row with no sandbox expires and keeps its stopped state for the retention period"
+    discard <| requireOk (← tick mc core fleet resolve (8600 + stoppedRetentionSec)) "legacy stopped retention end"
+    check ((← machine mc "no-deadline-stopped").status == "destroyed" && (← destroys.get).size == 1)
+      "after retention a legacy stopped row with no sandbox closes without a provider delete"
   finally
     closeManagedComputeStore mc
     closeCoreStore core

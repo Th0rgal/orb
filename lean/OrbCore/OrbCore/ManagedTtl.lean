@@ -261,9 +261,34 @@ private def reconcileSilentManagedMachine (mc : ManagedComputeStore) (store : Co
       nowEpoch observedState usage
     return some (.obj #[("id", .str m.id), ("provider_state", .str observedState), ("was_billable", .bool false)])
 
+/-- How long an expired machine's stopped (archived) disk is kept for `resume_managed_machine`
+    before the TTL pass deletes it at the provider. Boat keeps an archived sandbox until it is
+    deleted, so without this bound every stopped machine kept its disk forever. -/
+def stoppedRetentionSec : UInt64 := 7 * 86400
+
+/-- Delete an expired machine's retained stopped disk once `stoppedRetentionSec` has passed,
+    through the provider's destroy and the kernel's `destroy` admission. A resume started
+    since the fleet snapshot keeps it. `none` leaves it for the next pass. -/
+private def reapRetainedStopped (mc : ManagedComputeStore) (store : CoreStore) (m : ManagedMachine)
+    (resolve : Resolver) (nowEpoch : UInt64) : IO (Option JVal) := do
+  let some (current, _) ← getManagedMachine? mc m.id | return none
+  if current.status != "stopped" || current.nodeBootEpoch != m.nodeBootEpoch then return none
+  let .ok provider ← resolve current.provider | return none
+  -- An empty id means the expiry pass found no sandbox by name: nothing to delete remotely.
+  if !current.providerId.isEmpty then
+    if !(← provider.destroy current.providerId).isOk then return none
+  let .ok _ ← applyVmLifecycle mc current.id {
+      opCode := Orb.ManagedNode.VmOp.encode .destroy, ownerLive := 0, idleElapsed := 1,
+      presentedBootEpoch := current.nodeBootEpoch, nowEpoch
+    } (some current.providerId) | return none
+  discard <| eventOnce store current "managed_machine_stopped_disk_deleted"
+    s!"Stopped VM {current.sandboxName} (managed-{current.id}) was not resumed within {stoppedRetentionSec / 86400} days of its TTL; its archived disk was deleted at the provider." nowEpoch "deleted"
+  return some (.obj #[("id", .str current.id), ("provider_state", .str "deleted"), ("was_billable", .bool false)])
+
 /-- TTL is an explicit hard boundary, including busy guests. Provider errors keep
     cleanup pending; an expiry never becomes successful just because polls stop.
-    Already nonbilling archived disks are retained rather than deleting recoverable work. -/
+    Already nonbilling archived disks are retained for `stoppedRetentionSec` rather than
+    deleting recoverable work at once, then deleted. -/
 def tick (mc : ManagedComputeStore) (store : CoreStore) (defaults : ManagedFleetState)
     (resolve : Resolver) (nowEpoch : UInt64) : IO (Except String JVal) := do
   let .ok extensions ← pendingManagedExtensions mc | return .error "managed_extension_read_failed"
@@ -302,6 +327,10 @@ def tick (mc : ManagedComputeStore) (store : CoreStore) (defaults : ManagedFleet
       -- Retry the closing notice after a crash; `eventOnce` deduplicates.
       discard <| eventOnce store m "managed_machine_expiry_cleaned"
         s!"Expired VM {m.sandboxName}: provider cleanup was verified and its compute lease is closed." nowEpoch (cell prior[1]! 0)
+      if m.status == "stopped" && nowEpoch ≥ m.expiresAtSec + stoppedRetentionSec then
+        match ← reapRetainedStopped mc store m resolve nowEpoch with
+        | some entry => reaped := reaped.push entry
+        | none => pending := pending.push (.str m.id)
       continue
     if m.status == "destroyed" then continue
     if m.status == "provisioning" then reconcileExpiredResume mc m resolve nowEpoch
@@ -382,11 +411,11 @@ def tick (mc : ManagedComputeStore) (store : CoreStore) (defaults : ManagedFleet
     let retainedStopped := provider.isStopped state && state != "deleted" && state != "destroyed"
     discard <| eventOnce store claimed "managed_machine_expiry_cleaned"
       (if retainedStopped then
-        s!"Expired VM {m.sandboxName} was already stopped at the provider. Its nonbilling archived disk was retained for recovery."
+        s!"Expired VM {m.sandboxName} was already stopped at the provider. Its nonbilling archived disk is retained for recovery for {stoppedRetentionSec / 86400} days, then deleted."
        else s!"Expired VM {m.sandboxName} was verified deleted/stopped at the provider; its compute lease is closed.") nowEpoch state usage
     if retainedStopped then
       wakeCoordinatingOwner store claimed "stopped" "managed_machine_expired_stopped"
-        (s!"Managed VM {claimed.sandboxName} (managed-{claimed.id}) reached its TTL and is now stopped with its nonbilling archived disk retained. " ++
+        (s!"Managed VM {claimed.sandboxName} (managed-{claimed.id}) reached its TTL and is now stopped with its nonbilling archived disk retained for {stoppedRetentionSec / 86400} days. " ++
          s!"Active worker turns on it stay paused until resumed: call resume_managed_machine (machine_id=\"{claimed.id}\") to resume and harvest/reconcile work, or cancel_mission / destroy_managed_machine to close them out.")
         nowEpoch
     reaped := reaped.push (.obj #[("id",.str m.id),("provider_state",.str state),
