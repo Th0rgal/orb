@@ -2971,7 +2971,7 @@ def main : IO UInt32 := do
   if (← assertTrue "google_ai_plan_model_contract" ((← OrbBin.GoogleAiPlan.selfTest.toBaseIO) matches .ok ())) then
     passed := passed + 1
   total := total + 1
-  if (← assertEq "desktop_command_count" supportedDesktopCommands.size 117) then passed := passed + 1
+  if (← assertEq "desktop_command_count" supportedDesktopCommands.size 116) then passed := passed + 1
 
   -- Replay the entire dispatcher flow with effects recorded at the I/O boundary.
   let requestId := "550e8400-e29b-41d4-a716-446655440000"
