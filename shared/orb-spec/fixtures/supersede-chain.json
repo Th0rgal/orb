@@ -1,0 +1,51 @@
+{
+  "description": "F3 supersede chains (orb/docs/specs/sidebar-hierarchy.md): a harness transfer chain is one sidebar row. Replayed by orb/tests/supersede-chain.test.ts (desktop web tree), OrbMissionTreeTest (Android) and the orb-locald self-test native_chrome_supersede_chain_fixtures. `expected` is the project's mission tree with every row expanded, depth-first: [id, depth, version]. Launched children come before earlier versions.",
+  "cases": [
+    {
+      "name": "natation_chain",
+      "note": "Production chain on 9 Dec 2026: antigravity -> codex -> opencode. Each successor is stored as a child of its source.",
+      "missions": [
+        { "id": "641f4a08-0a7c-44a8-944c-c344965b06ae", "title": "natation", "status": "acknowledged", "backend": "antigravity", "project": "perso", "folder": "", "parent_mission_id": null, "superseded_by_mission_id": "0e71af50-19e9-4416-998a-14375ab2d0d0", "tags": ["pr-writer", "placement:managed", "remote-node:uruk"], "created_at": "2026-11-29T18:52:14Z", "updated_at": "2026-12-09T08:19:52Z" },
+        { "id": "0e71af50-19e9-4416-998a-14375ab2d0d0", "title": "natation", "status": "acknowledged", "backend": "codex", "project": "perso", "folder": "", "parent_mission_id": "641f4a08-0a7c-44a8-944c-c344965b06ae", "superseded_by_mission_id": "ef235b8e-f69f-4a54-a463-843803dceca5", "tags": ["pr-writer", "placement:remote", "forked-from:641f4a08-0a7c-44a8-944c-c344965b06ae", "fork-of:641f4a08-0a7c-44a8-944c-c344965b06ae", "fork-workspace:641f4a08-0a7c-44a8-944c-c344965b06ae", "remote-node:uruk"], "created_at": "2026-12-09T08:19:48Z", "updated_at": "2026-12-09T09:07:38Z" },
+        { "id": "ef235b8e-f69f-4a54-a463-843803dceca5", "title": "natation", "status": "awaiting_user", "backend": "opencode", "project": "perso", "folder": "", "parent_mission_id": "0e71af50-19e9-4416-998a-14375ab2d0d0", "superseded_by_mission_id": "", "tags": ["pr-writer", "placement:remote", "forked-from:0e71af50-19e9-4416-998a-14375ab2d0d0", "fork-of:0e71af50-19e9-4416-998a-14375ab2d0d0", "fork-workspace:641f4a08-0a7c-44a8-944c-c344965b06ae", "remote-node:ashur"], "created_at": "2026-12-09T09:07:22Z", "updated_at": "2026-12-10T16:41:57Z" }
+      ],
+      "expected": [["ef235b8e-f69f-4a54-a463-843803dceca5", 0, false]],
+      "open": [["641f4a08-0a7c-44a8-944c-c344965b06ae", "ef235b8e-f69f-4a54-a463-843803dceca5"], ["0e71af50-19e9-4416-998a-14375ab2d0d0", "ef235b8e-f69f-4a54-a463-843803dceca5"], ["ef235b8e-f69f-4a54-a463-843803dceca5", "ef235b8e-f69f-4a54-a463-843803dceca5"]]
+    },
+    {
+      "name": "untagged_successors",
+      "note": "A payload that lost the fork-of: tags: the superseded_by links alone keep the chain one row.",
+      "missions": [
+        { "id": "s1", "title": "natation", "status": "acknowledged", "project": "perso", "parent_mission_id": null, "superseded_by_mission_id": "s2", "tags": [], "created_at": "2026-11-29T18:52:14Z", "updated_at": "2026-12-09T08:19:52Z" },
+        { "id": "s2", "title": "natation", "status": "acknowledged", "project": "perso", "parent_mission_id": "s1", "superseded_by_mission_id": "s3", "tags": [], "created_at": "2026-12-09T08:19:48Z", "updated_at": "2026-12-09T09:07:38Z" },
+        { "id": "s3", "title": "natation", "status": "awaiting_user", "project": "perso", "parent_mission_id": "s2", "superseded_by_mission_id": "", "tags": [], "created_at": "2026-12-09T09:07:22Z", "updated_at": "2026-12-10T16:41:57Z" }
+      ],
+      "expected": [["s3", 0, false]],
+      "open": [["s1", "s3"], ["s2", "s3"]]
+    },
+    {
+      "name": "chain_keeps_root_place_and_children",
+      "note": "The chain's first version was launched by a controller; a worker launched by a middle version was not moved by Core. The head sits under the controller and holds the worker.",
+      "missions": [
+        { "id": "ctl", "title": "controller", "status": "active", "project": "perso", "parent_mission_id": null, "tags": [], "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-10T10:00:00Z" },
+        { "id": "c1", "title": "natation", "status": "acknowledged", "project": "perso", "parent_mission_id": "ctl", "superseded_by_mission_id": "c2", "tags": [], "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-03T00:00:00Z" },
+        { "id": "c2", "title": "natation", "status": "acknowledged", "project": "perso", "parent_mission_id": "c1", "superseded_by_mission_id": "c3", "tags": ["forked-from:c1", "fork-of:c1"], "created_at": "2026-12-03T00:00:00Z", "updated_at": "2026-12-04T00:00:00Z" },
+        { "id": "w-old", "title": "worker", "status": "completed", "project": "perso", "parent_mission_id": "c2", "tags": [], "created_at": "2026-12-03T12:00:00Z", "updated_at": "2026-12-03T13:00:00Z" },
+        { "id": "c3", "title": "natation", "status": "awaiting_user", "project": "perso", "parent_mission_id": "c2", "superseded_by_mission_id": "", "tags": ["forked-from:c2", "fork-of:c2"], "created_at": "2026-12-04T00:00:00Z", "updated_at": "2026-12-05T00:00:00Z" }
+      ],
+      "expected": [["ctl", 0, false], ["c3", 1, false], ["w-old", 2, false]],
+      "open": [["c1", "c3"], ["w-old", "w-old"]]
+    },
+    {
+      "name": "retry_superseded_by_controller_stays_hidden",
+      "note": "Not a chain: a stopped attempt superseded by its own controller hides with its descendants.",
+      "missions": [
+        { "id": "main", "title": "Main controller", "status": "active", "project": "perso", "parent_mission_id": null, "tags": [], "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-10T10:00:00Z" },
+        { "id": "attempt", "title": "attempt", "status": "interrupted", "project": "perso", "parent_mission_id": "main", "superseded_by_mission_id": "main", "tags": [], "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-03T00:00:00Z" },
+        { "id": "attempt-child", "title": "attempt child", "status": "failed", "project": "perso", "parent_mission_id": "attempt", "tags": [], "created_at": "2026-12-02T01:00:00Z", "updated_at": "2026-12-03T01:00:00Z" }
+      ],
+      "expected": [["main", 0, false]],
+      "open": [["attempt", "attempt"]]
+    }
+  ]
+}

@@ -163,6 +163,38 @@ before selecting `m:<next.id>`. When a transfer enters `running` and starts
 archiving `sourceId`, `orb:mission-archived` hides `sourceId` optimistically at
 once and rolls back via `orb:mission-archive-failed` only on server failure.
 
+**F3. A supersede chain is one row.** A harness transfer (desktop "Transfer to
+another agent", MCP `update_mission_settings` with a new backend) forks: Core
+stores the destination X as a child of the source P (`parent_mission_id = P`,
+`fork-of:P`) and sets `P.superseded_by_mission_id = X`. Repeated transfers make
+a chain (production, 9 Dec 2026: `natation` 641f4a08 antigravity → 0e71af50
+codex → ef235b8e opencode). The chain is one conversation, so on every client
+(`linkSupersedeChains` in `orb/src/missionTree.ts`, `linkSupersedeChainInputs`
+in `orb-locald`'s `NativeChrome.lean`, `OrbMissionTree.linkSupersedeChains` on
+Android):
+
+1. X is a version of P, never launched work inside it. When P names X as its
+   successor and X is P's child or `fork-of:P`, X gets the `fork-of:P` link
+   even from a payload that lost its tags; a merged row whose launched parent
+   equals its fork source has no launched parent.
+2. Fork lineage resolves through every known row, including archived and
+   superseded versions the tree hides, so the listed versions of one chain form
+   one group. The newest version (F1 leader) is shown where the chain's first
+   version sits: under that version's launched parent, in its project.
+3. Work launched by a stopped, superseded version is shown under the chain's
+   newest version. Core moves it at a transfer-archive (T3 in
+   `docs/specs/harness-transfer-archive.md`); older rows are re-homed for
+   display only.
+4. Inbox and search open the newest version when they name an old one
+   (`latestVersionId`). Earlier versions stay reachable from the head's
+   versions and the Archived section.
+
+A mission superseded by something that is not its version (a retried attempt
+replaced by its own controller) is not a chain: it hides with its descendants.
+Shared cases: `shared/orb-spec/fixtures/supersede-chain.json`, replayed by
+`orb/tests/supersede-chain.test.ts`, `OrbSupersedeChainTest` and the
+`orb-locald` self-test `native_chrome_supersede_chain_fixtures`.
+
 **W1. Idle-worker watchdog never wakes retired parents.** Core's
 `notify_parents_of_idle_children` (`src/api/supervision.rs`) sends
 `[worker-watchdog]` notifications only when `parent.status` is one of

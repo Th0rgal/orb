@@ -74,7 +74,10 @@ export function createProjectTree(deps: {
   dirs: Record<string, ProjectFileEntry[]>;
   dirErrors: Record<string, string | null>;
   archiveExpanded: Record<string, boolean>;
-  visibleMissions: (slug: string) => Mission[];
+  /** Every row of a project, hidden archived and superseded versions included. */
+  projectMissionRows: (slug: string) => Mission[];
+  /** The rows of `projectMissionRows` the tree shows. */
+  visibleMissionRows: (rows: Mission[]) => Mission[];
   archivedMissionRows: () => Mission[];
   selected: () => string | null;
 }) {
@@ -165,8 +168,9 @@ export function createProjectTree(deps: {
   );
   const projectNodes = mapArray(projectSlugs, slug => {
     const projectTitle = createMemo(() => projectBySlug().get(slug)?.title ?? slug);
-    const visibleForProject = createMemo(() => deps.visibleMissions(slug));
-    const rootsForProject = createMemo(() => nestMissions(visibleForProject(), { placeholder: placeholderParent(slug) }));
+    const knownForProject = createMemo(() => deps.projectMissionRows(slug));
+    const visibleForProject = createMemo(() => deps.visibleMissionRows(knownForProject()));
+    const rootsForProject = createMemo(() => nestMissions(visibleForProject(), { placeholder: placeholderParent(slug), known: knownForProject() }));
     return createMemo((): Node => buildProjectNode(slug, projectTitle(), visibleForProject, rootsForProject));
   });
   const tree = createMemo((): Node[] => projectNodes().map(read => read()));

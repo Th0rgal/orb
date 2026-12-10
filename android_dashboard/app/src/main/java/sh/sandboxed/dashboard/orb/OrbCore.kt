@@ -1298,16 +1298,79 @@ object OrbMissionTree {
         }
     }
 
+    /**
+     * F3 (`orb/docs/specs/sidebar-hierarchy.md`, desktop `linkSupersedeChains`): a harness transfer
+     * stores its destination X as a child of the source P and sets `P.superseded_by_mission_id = X`.
+     * The chain is one conversation: a successor without its `fork-of:` tag gets it back, and work
+     * launched by a stopped, superseded version is shown under the chain's newest version. Only a
+     * successor that is a version of P (its child or `fork-of:P`) forms a chain.
+     */
+    fun linkSupersedeChains(rows: List<OrbRow>, known: List<OrbRow> = rows): List<OrbRow> {
+        val byId = LinkedHashMap<String, OrbRow>(known.size + rows.size)
+        for (m in known) byId[m.id] = m
+        for (m in rows) byId[m.id] = m
+        fun versionSuccessor(p: OrbRow): String? {
+            val next = p.supersededSuccessorId() ?: return null
+            val x = byId[next] ?: return null
+            return if (x.str("parent_mission_id")?.trim() == p.id || forkSource(x) == p.id) next else null
+        }
+        if (byId.values.none { versionSuccessor(it) != null }) return rows
+        fun newest(id: String): String {
+            val seen = mutableSetOf(id)
+            var current = id
+            while (true) {
+                val row = byId[current] ?: break
+                if (isLive(row)) break
+                val next = versionSuccessor(row) ?: break
+                if (!seen.add(next)) break
+                current = next
+            }
+            return current
+        }
+        return rows.map { m ->
+            val parent = m.str("parent_mission_id")?.trim()?.takeIf { it.isNotEmpty() } ?: return@map m
+            val p = byId[parent] ?: return@map m
+            if (versionSuccessor(p) == m.id) {
+                if (forkSource(m) != null) m
+                else OrbRow(m.id, m.raw + ("tags" to OrbJSON.strList(m.raw, "tags") + "fork-of:$parent"))
+            } else if (forkSource(m) == parent) {
+                m
+            } else {
+                val head = newest(parent)
+                if (head == parent || head == m.id) m else OrbRow(m.id, m.raw + ("parent_mission_id" to head))
+            }
+        }
+    }
+
+    /** The newest version of a conversation: follows version successors (F3) through known, stopped,
+     * superseded rows. Entry points that name an old id (Inbox, notifications) open this. */
+    fun latestVersionId(id: String, lookup: (String) -> OrbRow?): String {
+        val seen = mutableSetOf(id)
+        var current = id
+        while (true) {
+            val row = lookup(current) ?: return current
+            if (isLive(row)) return current
+            val next = row.supersededSuccessorId() ?: return current
+            val successor = lookup(next) ?: return current
+            if (successor.str("parent_mission_id")?.trim() != current && forkSource(successor) != current) return current
+            if (!seen.add(next)) return current
+            current = next
+        }
+    }
+
     fun nest(
-        missions: List<OrbRow>,
-        placeholder: ((String, OrbRow) -> OrbRow?)? = null
+        listed: List<OrbRow>,
+        placeholder: ((String, OrbRow) -> OrbRow?)? = null,
+        known: List<OrbRow> = emptyList()
     ): List<OrbNestedMission> {
-        val deduped = OrbContinuation.collapse(missions)
+        val linkedKnown = if (known.isEmpty()) known else linkSupersedeChains(known, known + listed)
+        val deduped = OrbContinuation.collapse(linkSupersedeChains(listed, linkedKnown + listed))
         val byId = deduped.associateBy { it.id }
         val childrenByParent = mutableMapOf<String, MutableList<OrbRow>>()
         val placeholders = mutableMapOf<String, OrbRow>()
         val roots = mutableListOf<OrbRow>()
-        val leaders = forkLeaders(deduped)
+        val groups = forkGroups(deduped, linkedKnown)
+        val leaders = groups.leaders
         val versionsByLeader = mutableMapOf<String, MutableList<OrbRow>>()
 
         for (mission in deduped) {
@@ -1316,8 +1379,9 @@ object OrbMissionTree {
                 versionsByLeader.getOrPut(leader.id) { mutableListOf() }.add(mission)
                 continue
             }
-            // A leading fork takes the place of the conversation it continues.
-            val place = leader?.let { l -> deduped.firstOrNull { leaders[it.id]?.id == l.id && forkSource(it) == null } } ?: mission
+            // The current version takes the place of the conversation it continues: where its first
+            // version sits, even when that version is archived and not listed (F3).
+            val place = if (forkSource(mission) != null) groups.rootOf(mission.id) ?: mission else mission
             val parent = parentId(place)
             val parentRow = if (parent != null) byId[parent] else null
             if (parent != null && parentRow != null && parent != mission.id && !reaches(byId, parentRow, mission.id)) {
@@ -1366,9 +1430,17 @@ object OrbMissionTree {
 
     /** Maps each listed fork to its conversation's leader using the normative
      * `(unretired, live, effectiveActivity, forkDepth)` rank (`docs/specs/sidebar-hierarchy.md` F1). */
-    fun forkLeaders(missions: List<OrbRow>): Map<String, OrbRow> {
-        val byId = LinkedHashMap<String, OrbRow>(missions.size)
-        for (mission in missions) byId.putIfAbsent(mission.id, mission)
+    fun forkLeaders(missions: List<OrbRow>, known: List<OrbRow> = emptyList()): Map<String, OrbRow> =
+        forkGroups(missions, known).leaders
+
+    class ForkGroups(val leaders: Map<String, OrbRow>, val rootOf: (String) -> OrbRow?)
+
+    /** Lineage resolves through `known` rows too (archived or superseded versions hidden from the
+     * tree), so the listed versions of one conversation form one group (F3). */
+    fun forkGroups(missions: List<OrbRow>, known: List<OrbRow>): ForkGroups {
+        val byId = LinkedHashMap<String, OrbRow>(known.size + missions.size)
+        for (mission in known) byId[mission.id] = mission
+        for (mission in missions) byId[mission.id] = mission
         data class Lineage(val rootId: String, val depth: Int, val ancestors: List<String>)
         fun lineage(mission: OrbRow): Lineage {
             var current = mission
@@ -1384,6 +1456,7 @@ object OrbMissionTree {
             return Lineage(current.id, ancestors.size, ancestors)
         }
         val info = missions.associate { it.id to lineage(it) }
+        val rootOf: (String) -> OrbRow? = { id -> byId[id]?.let { row -> byId[(info[id] ?: lineage(row)).rootId] } }
         val leaders = mutableMapOf<String, OrbRow>()
         for (group in missions.groupBy { info.getValue(it.id).rootId }.values) {
             if (group.size < 2) continue
@@ -1417,7 +1490,7 @@ object OrbMissionTree {
             }
             for (mission in group) leaders[mission.id] = leader
         }
-        return leaders
+        return ForkGroups(leaders, rootOf)
     }
 
     fun flatten(nodes: List<OrbNestedMission>, expandedIds: Set<String>): List<OrbNestedMission> {
