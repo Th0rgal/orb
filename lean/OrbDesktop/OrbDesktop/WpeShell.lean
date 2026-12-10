@@ -4,6 +4,7 @@ import LeanUI.Runtime
 import OrbDesktop.EmbeddedSidebar
 import OrbDesktop.WpeSidebar
 import OrbDesktop.WpePalette
+import OrbDesktop.PageWatchdog
 
 /-!
 # `orb-desktop-native --leanui-wpe` (P3 of docs/ui/leanui-wpe.md)
@@ -335,6 +336,8 @@ structure App where
   clipText : String := ""
   /-- Unconfirmed mission selection `(kind, target, lastSentMs, retries)` replayed across page load / slow hydration. -/
   pendingSelect : Option (String × String × Nat × Nat) := none
+  /-- Pings the page while the window is in use; `hung` shows the Restart notice (`PageWatchdog`). -/
+  watchdog : PageWatchdog.Model := {}
 
 /-- A CSS cursor keyword as a Wayland `wp_cursor_shape_device_v1` shape. -/
 def cursorShapeOf (css : String) : UInt32 :=
@@ -505,6 +508,20 @@ private def full (rt : RuntimeState App) : Damage :=
 private def runJs (wv : WebView.Handle) (js : String) : IO Unit :=
   WebView.execJS wv js
 
+/-- The page watchdog's Restart: relaunch this binary with the same arguments once this process
+    has exited (it then drops its `orb-webview-host`, whose stuck page process exits with it), and
+    leave the window loop. -/
+private def restartShell : IO Unit := do
+  let exe ← IO.FS.realPath "/proc/self/exe"
+  let args := (((← IO.FS.readFile "/proc/self/cmdline").splitOn "\x00").drop 1).filter (!·.isEmpty)
+  let pid ← IO.Process.getPID
+  discard <| IO.Process.spawn {
+    cmd := "/bin/sh"
+    args := #["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; shift; exec \"$@\"",
+              "orb-restart", toString pid, exe.toString] ++ args.toArray
+    stdin := .null, stdout := .null, stderr := .null }
+  throw (IO.userError "restarting because the web page stopped responding")
+
 /-- Copy text to both the Wayland clipboard (`wl-copy`) and the WebView / single-owner fallback. -/
 private def copyClipText (app : App) (txt : String) : IO App := do
   if !txt.isEmpty then
@@ -653,7 +670,13 @@ private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App
       if let some (kind, target, _, tries) := nextPending then
         runJs app.wv (WpeSidebar.jsAction (.select kind target))
         nextPending := some (kind, target, ← IO.monoMsNow, tries + 1)
-    return ({ app with listening := true, pendingSelect := nextPending }, false)
+    let watchdog := PageWatchdog.pageLoaded app.watchdog (← IO.monoMsNow)
+    return ({ app with listening := true, pendingSelect := nextPending, watchdog }, app.watchdog.hung)
+  | "__leanui_pong" =>
+    let nowMs ← IO.monoMsNow
+    if app.watchdog.hung then
+      IO.eprintln s!"orb-desktop --leanui-wpe: the web page answers again after {(nowMs - app.watchdog.hungSinceMs) / 1000} s"
+    return ({ app with watchdog := PageWatchdog.answered app.watchdog nowMs }, app.watchdog.hung)
   | "native_chrome_sync_state" =>
     if let .ok body := args.getStr? then runJs app.wv (WpeSidebar.jsSync body)
     return (app, false)
@@ -776,6 +799,14 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
           if btn == 0x113 && app.canBack then runJs app.wv (WpeSidebar.jsAction (.nav "history-back"))
           else if btn == 0x114 && app.canForward then runJs app.wv (WpeSidebar.jsAction (.nav "history-forward"))
         continue
+    -- The page watchdog's notice sits over the page, which cannot take the click while it hangs.
+    if let .pointerButton _ _ 0x110 true := ev then
+      if app.watchdog.hung then
+        let toLogical (v : Int) : Int := v * 120 / max 1 (sc : Int)
+        let paneX := toLogical sbWi
+        let paneW := toLogical ((rt.vulkan.width : Int) - sbWi)
+        if PageWatchdog.inRect (PageWatchdog.buttonRect paneX paneW) (toLogical app.pointer.1) (toLogical app.pointer.2) then
+          restartShell
     let palKey : Option (UInt32 × UInt32 × Bool) := match ev with
       | .key sym mods .pressed => some (sym, mods, false)
       | .key sym mods .repeated => some (sym, mods, true)
@@ -1185,6 +1216,16 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     let (a, repaint) ← handleMessage app msg sc
     app := a
     if repaint then damage := full rt
+  -- A page whose script never returns cannot report itself: ping it while the window is in use.
+  let wdNow ← IO.monoMsNow
+  if PageWatchdog.shouldPing app.watchdog wdNow app.listening rt.windowFocused && app.wv.raw != 0 then
+    runJs app.wv PageWatchdog.pingJs
+    app := { app with watchdog := PageWatchdog.sent app.watchdog wdNow }
+  let wd := PageWatchdog.check app.watchdog wdNow
+  if wd.hung && !app.watchdog.hung then
+    IO.eprintln "orb-desktop --leanui-wpe: the web page stopped answering; showing the Restart notice"
+    damage := full rt
+  app := { app with watchdog := wd }
   -- Replay an unconfirmed mission selection if the page was still booting or busy on the first send.
   if let some (kind, target, sentMs, tries) := app.pendingSelect then
     let nowMs ← IO.monoMsNow
@@ -1384,6 +1425,34 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
     let blitH := min h img.height
     if blitW > 0 && blitH > 0 then
       scene := scene.push (.image 0 ⟨0, 0, (blitW : Int), (blitH : Int)⟩ ⟨(sbW : Int), 0, (blitW : Int), (blitH : Int)⟩ 0 img.generation)
+  -- The page watchdog's notice: the page cannot draw while its script hangs, so the shell does.
+  if rt.app.watchdog.hung then
+    let paneX : Int := (sbW * 120 / max 1 sc : Nat)
+    let paneW : Int := ((w - min w sbW) * 120 / max 1 sc : Nat)
+    let (nx, ny, nw, nh) := PageWatchdog.noticeRect paneX paneW
+    let (_, _, bw, bh) := PageWatchdog.buttonRect paneX paneW
+    let txt := { (Theme.bodyText theme) with sizeSub := pxToSub 13, lineHeightSub := pxToSub 18, color := palC.textPrimary }
+    let sh : ShadowStyle := {
+      offsetX := 0, offsetY := Int.ofNat (pxToSub 3), blur := pxToSub 12, spread := 0, color := palC.shadowColor
+    }
+    let button := WidgetNode.box
+      (BoxStyle.row 0 |>.withAlign .center |>.withJustify .center
+        |>.withFixedSize (pxToSub bw.toNat) (pxToSub bh.toNat)
+        |>.withBg palC.surface |>.withRadius (pxToSub 6) |>.withBorder theme.borderWidth palC.borderStrong)
+      [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun txt "Restart Orb"]]
+    -- Padding 10 puts the button where `PageWatchdog.buttonRect` hit-tests it.
+    let card := WidgetNode.box
+      (BoxStyle.row 0 |>.withAlign .center |>.withJustify .spaceBetween |>.withPadding (Edges.xy (pxToSub 10) 0)
+        |>.withFixedSize (pxToSub nw.toNat) (pxToSub nh.toNat)
+        |>.withBg palC.elevatedSurface |>.withRadius (pxToSub 8)
+        |>.withBorder theme.borderWidth palC.border |>.withShadow sh)
+      [chromeLabel (pxToSub 18) [LeanUI.Widgets.overlaySynthRun txt "Orb stopped responding"], button]
+    let (ac, shaped) ← shape atlas.beginUploads sc card
+    let box := layoutNode sc none palC.focusRing (pxToSub nx.toNat) (pxToSub ny.toNat)
+      (pxToSub nw.toNat) (pxToSub nh.toNat) shaped.toLayoutNode
+    let out := buildSceneFromLayout sc {} theme shaped box (recordNodes := false)
+    atlas := ac.finishUploads
+    scene := scene ++ out.prims
   -- Cursor-style inline sidebar row rename editor (1px `--focus-border`, zero outer halo).
   if let some ir := rt.app.inlineRename then
     if m.visible && ir.boxRect.w > 0 && ir.boxRect.h > 0 then
@@ -1512,8 +1581,12 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
     let rt ← try
         runWindow { rt0 with app := { placeholder with wv } } onEvent (view shape) pollFrame
           (hasProducer := fun _ => true) (images := fun app => app.image.toArray) (extraFd := fd)
-          (animationVisible := fun rt => rt.app.sbCoasting || rt.app.pendingSelect.isSome || (rt.windowFocused && rt.app.running && rt.app.sidebarVisible))
-          (animationPeriodMs := fun rt => if rt.app.sbCoasting then 16 else 83)
+          (animationVisible := fun rt => rt.app.sbCoasting || rt.app.pendingSelect.isSome || (rt.windowFocused && rt.app.running && rt.app.sidebarVisible) ||
+            PageWatchdog.needsTimer rt.app.watchdog)
+          (animationPeriodMs := fun rt =>
+            if rt.app.sbCoasting then 16
+            else if rt.app.pendingSelect.isSome || (rt.windowFocused && rt.app.running && rt.app.sidebarVisible) then 83
+            else PageWatchdog.checkEveryMs)
           (cursorShape := cursorAt)
           (imeSessionKey := fun app =>
             if app.inlineRename.isSome then "inline-rename"

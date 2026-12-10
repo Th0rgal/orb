@@ -1,5 +1,6 @@
 import * as drafts from "./composerDrafts";
 import * as apiModule from './api';
+import { tokenClaims } from './tokenClaims';
 import { doesTurnAnswerPending, type SideAttachment, type SideExchange } from './sideQuestionClient';
 import { isRecord, readJson } from "./storage";
 
@@ -33,8 +34,8 @@ export function sideQuestionKey(mission: string): string {
   try {
     const token = apiModule.getJwt();
     if (token) {
-      const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-      account = String(payload.sub ?? payload.user_id ?? 'authenticated');
+      const claims = tokenClaims(token);
+      account = String(claims?.sub ?? claims?.user_id ?? 'authenticated');
     }
   } catch { account = 'authenticated'; }
   const apiUrl = 'getApiUrl' in apiModule && typeof apiModule.getApiUrl === 'function' ? apiModule.getApiUrl() : '';

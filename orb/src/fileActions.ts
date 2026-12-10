@@ -10,6 +10,7 @@ import {
   type MissionPlacementItem,
 } from "./api";
 import { writeClipboardReference } from "./clipboard";
+import { tokenClaims } from "./tokenClaims";
 import { localContextFile } from "./projectContext";
 import { applyServerPlacementEvent, moveMission, moveMissions, planMissionMoves } from "./missionMove";
 import { isArchivable, isArchived, isArchivedMission } from "./missionStatus";
@@ -23,11 +24,8 @@ export interface ItemsClipboard { items: ClipboardItem[]; copy: boolean; backend
 const prefix = "orb:file:";
 const itemsPrefix = "orb:items:";
 function clipboardAccount(): string {
-  try {
-    const payload = getJwt()?.split(".")[1];
-    const sub = payload && JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))).sub;
-    return typeof sub === "string" ? sub : "";
-  } catch { return ""; }
+  const sub = tokenClaims(getJwt())?.sub;
+  return typeof sub === "string" ? sub : "";
 }
 export const fileParent = (path: string) => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 export const fileName = (path: string) => path.split("/").at(-1)!;
