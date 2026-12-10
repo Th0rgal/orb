@@ -209,6 +209,20 @@ export function localHistoryToStreamEvents(
     });
 }
 
+/**
+ * The one merge of a client mission's local-origin history (orb-locald's
+ * per-turn record: complete, but without tool rows or hidden prompts) with
+ * Core's event stream (in sequence order, but possibly windowed or missing
+ * rows the local run has not synced yet). Returns null when Core already shows
+ * everything the local history holds. See docs/client-placement-device.md.
+ *
+ * Both lists are in the order things happened, and the merge keeps both
+ * orders: each local row is aligned to the next Core row with the same
+ * identity (its message id; for a row without one, the same role and text,
+ * never past a Core row carrying another local row's id) and the Core row is
+ * shown in its place. Rows only one side holds stay between the same aligned
+ * neighbours, and a message id is shown once.
+ */
 export function reconcileLocalOriginEvents(
   missionId: string,
   remoteStream: ReadonlyArray<StreamEvent>,
@@ -225,14 +239,62 @@ export function reconcileLocalOriginEvents(
   if (localReplies < remoteReplies || (localReplies === remoteReplies && countTurns(localEvents) <= countTurns(remoteStream))) {
     return null;
   }
-  const localIds = new Set(localEvents.map(e => String(e.data?.id ?? "")).filter(Boolean));
-  let lastMatchedIdx = -1;
-  remoteStream.forEach((ev, idx) => {
-    const eid = ev.eventId || (typeof ev.data?.id === "string" ? ev.data.id : "");
-    if (eid && localIds.has(eid)) lastMatchedIdx = idx;
+  const idOf = (ev: StreamEvent) => ev.eventId || (typeof ev.data?.id === "string" ? ev.data.id : "");
+  const isMessage = (ev: StreamEvent) => ev.type === "user_message" || ev.type === "assistant_message";
+  const text = (ev: StreamEvent) => String(ev.data?.content ?? "").trim();
+  const synthetic = (id: string) => !id || id.startsWith(`local:${missionId}:`);
+  const localIds = new Set(localEvents.map(idOf).filter(id => !synthetic(id)));
+  // Align each local row to the next Core row with the same identity.
+  const match: number[] = [];
+  let cursor = 0;
+  for (const ev of localEvents) {
+    const id = idOf(ev);
+    let found = -1;
+    for (let j = cursor; j < remoteStream.length; j++) {
+      const remote = remoteStream[j];
+      if (!isMessage(remote)) continue;
+      const rid = idOf(remote);
+      if (!synthetic(id)) {
+        if (rid === id && remote.type === ev.type) { found = j; break; }
+        continue;
+      }
+      if (rid && localIds.has(rid)) break;
+      if (remote.type === ev.type && text(remote) === text(ev)) { found = j; break; }
+    }
+    match.push(found);
+    if (found >= 0) cursor = found + 1;
+  }
+  if (remoteStream.length && match.every(j => j < 0)) return null;
+  const out: StreamEvent[] = [];
+  const shown = new Set<string>();
+  let changed = false;
+  const push = (ev: StreamEvent, local: boolean) => {
+    const id = isMessage(ev) ? idOf(ev) : "";
+    if (id && shown.has(id)) { changed ||= !local; return; }
+    if (id) shown.add(id);
+    changed ||= local;
+    out.push(ev);
+  };
+  let remoteAt = 0, localAt = 0;
+  // Rows only one side holds, between two aligned rows. Core-only rows belong
+  // to the turn of the gap's last local user message.
+  const flushGap = (remoteEnd: number, localEnd: number) => {
+    const gap = localEvents.slice(localAt, localEnd);
+    let lastUser = -1;
+    gap.forEach((ev, i) => { if (ev.type === "user_message") lastUser = i; });
+    for (const ev of gap.slice(0, lastUser + 1)) push(ev, true);
+    for (const ev of remoteStream.slice(remoteAt, remoteEnd)) push(ev, false);
+    for (const ev of gap.slice(lastUser + 1)) push(ev, true);
+  };
+  match.forEach((j, i) => {
+    if (j < 0) return;
+    flushGap(j, i);
+    push(remoteStream[j], false);
+    remoteAt = j + 1;
+    localAt = i + 1;
   });
-  const trailing = lastMatchedIdx >= 0 ? remoteStream.slice(lastMatchedIdx + 1) : (remoteStream.length === 0 ? [] : null);
-  return trailing ? [...localEvents, ...trailing] : null;
+  flushGap(remoteStream.length, localEvents.length);
+  return changed ? out : null;
 }
 
 function MissionDock(p: {
