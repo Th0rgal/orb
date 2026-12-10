@@ -32,9 +32,6 @@ structure Model where
 def pingJs : String :=
   "window.webkit.messageHandlers.orbNative.postMessage({command:'__leanui_pong'});'ok'"
 
-/-- The message command of the answer. -/
-def answerCommand : String := "__leanui_pong"
-
 /-- Send a ping on this wake? Only once the page has loaded and the window is in use. -/
 def shouldPing (w : Model) (nowMs : Nat) (pageReady inUse : Bool) : Bool :=
   pageReady && inUse && w.sentMs.isNone && nowMs ≥ w.lastAnswerMs + pingEveryMs
