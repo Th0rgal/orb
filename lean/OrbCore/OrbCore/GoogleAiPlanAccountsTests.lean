@@ -33,6 +33,10 @@ private def piLogin (refresh : String) : String :=
   "{\"google-ai-ultra\":{\"type\":\"oauth\",\"access\":\"acc-" ++ refresh ++ "\",\"refresh\":\"" ++ refresh ++
     "\",\"expires\":1,\"dpopKey\":{\"kty\":\"EC\",\"d\":\"secret-key-" ++ refresh ++ "\"}}}"
 
+/-- The sign-in Core keeps for Pi (`connect`'s input): the `google-ai-ultra` entry, not the file. -/
+private def piKept (refresh : String) : String :=
+  (OrbBin.GoogleAiPlan.loginOf? "pi" (piLogin refresh)).getD ""
+
 /-- Choice and outcomes on a state built in memory. -/
 private def choiceTests : IO Unit := do
   let now := 1797000000
@@ -85,12 +89,12 @@ private def choiceTests : IO Unit := do
 /-- Lending, write-back and outcomes on a real state file and the sealed store. -/
 private def lendTests (root : String) : IO Unit := do
   let now := 1797000000
-  check (← connect root "acct-1" "pi" (piLogin "r1") now).isOk "connect seals"
+  check (← connect root "acct-1" "pi" (piKept "r1") now).isOk "connect seals"
   check (← connect root "acct-1" "opencode" "[{\"id\":\"c1\"}]" now).isOk "connect opencode"
   let stateText ← IO.FS.readFile (statePath root)
   check (!hasSub stateText "r1" && !hasSub stateText "secret-key") "the state file holds no credential"
   let .ok (login, token) ← lend root "m1" "acct-1" "pi" (now + 10) | check false "lend"; return
-  check ((OrbBin.GoogleAiPlan.piLogin? (piLogin "r1")).map renderCompact == some login) "lend returns the kept sign-in"
+  check (login == piKept "r1" && !login.isEmpty) "lend returns the kept sign-in"
   check ((← lend root "m2" "acct-1" "pi" (now + 11)).isOk == false) "one turn per sign-in"
   check ((← lend root "m2" "acct-1" "opencode" (now + 11)).isOk) "the other harness's sign-in is separate"
   let st ← load root
@@ -142,7 +146,7 @@ private def lendTests (root : String) : IO Unit := do
 /-- Turns on Core's host: Pi's `auth.json` and OpenCode's import/export with a fake OpenCode. -/
 private def hostTurnTests (root tmp : String) : IO Unit := do
   let now := 1797000000
-  discard <| connect root "acct-2" "pi" (piLogin "h1") now
+  discard <| connect root "acct-2" "pi" (piKept "h1") now
   let .ok env ← prepareHostTurn root "mission-pi" "acct-2" "pi" "pi" now | check false "prepare pi"; return
   let some dir := (env.find? (·.1 == "PI_CODING_AGENT_DIR")).map (·.2) | check false "pi env"; return
   let auth := s!"{dir}/auth.json"
