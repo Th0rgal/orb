@@ -384,8 +384,18 @@ jobs:
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-publish-XXXXXX")
           "$CACHE_CLIENT" --no-daemon import "$stage/cache.tlpack" --allow-unattested-trusted
           args=(--url https://cas.lean.ci --repo Th0rgal/orb --branch master --project-dir lean)
-          "$CACHE_CLIENT" --no-daemon --json cache push "${args[@]}" --keep 20 --scope "$stage/scope.json" | tee "$stage/push.json"
-          jq -e '.transport == "cas" and .cas.blobs > 0' "$stage/push.json"
+          # cas.lean.ci has transient storage errors (HTTP 500). The client then falls back to
+          # GitHub Releases, which this job never uses (no GH_TOKEN), so retry the CAS push.
+          for attempt in 1 2 3; do
+            if "$CACHE_CLIENT" --no-daemon --json cache push "${args[@]}" --keep 20 --scope "$stage/scope.json" > "$stage/push.json" &&
+               jq -e '.transport == "cas" and .cas.blobs > 0' "$stage/push.json" >/dev/null; then
+              break
+            fi
+            [[ $attempt -lt 3 ]] || { cat "$stage/push.json"; exit 1; }
+            echo "cas.lean.ci push attempt $attempt failed; retrying in $((attempt * 30)) s"
+            sleep $((attempt * 30))
+          done
+          cat "$stage/push.json"
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-readback-XXXXXX")
           env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
             "$CACHE_CLIENT" --no-daemon --json cache pull "${args[@]}" --trust-domain untrusted | tee "$stage/pull.json"
