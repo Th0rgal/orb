@@ -374,6 +374,7 @@ jobs:
       - name: Publish tested portable modules and verify a clean restore
         env:
           CACHE_CLIENT: ${{ steps.module-cli.outputs.binary }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/module-cache"
@@ -387,8 +388,9 @@ jobs:
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-publish-XXXXXX")
           "$CACHE_CLIENT" --no-daemon import "$stage/cache.tlpack" --allow-unattested-trusted
           args=(--url https://cas.lean.ci --repo Th0rgal/orb --branch master --project-dir lean)
-          # cas.lean.ci has transient storage errors (HTTP 500). The client then falls back to
-          # GitHub Releases, which this job never uses (no GH_TOKEN), so retry the CAS push.
+          # cas.lean.ci can have transient storage errors; retry the CAS push and require
+          # transport == "cas" (GH_TOKEN is set so gh CLI calls do not fail on missing auth,
+          # while job permissions stay contents: read).
           for attempt in 1 2 3; do
             if "$CACHE_CLIENT" --no-daemon --json cache push "${args[@]}" --keep 20 --scope "$stage/scope.json" > "$stage/push.json" &&
                jq -e '.transport == "cas" and .cas.blobs > 0' "$stage/push.json" >/dev/null; then
