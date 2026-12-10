@@ -2084,6 +2084,7 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     WpeSidebar.selfTest
     WpeShell.selfTest
     WpePalette.selfTest
+    PageWatchdog.selfTest
   catch e =>
     IO.eprintln s!"orb-desktop self-test: WPE sidebar regression: {e}"
     return 1
