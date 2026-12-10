@@ -330,6 +330,14 @@ def jsListen : String :=
   "window.__TAURI__&&window.__TAURI__.event.listen('native_chrome_rows_changed'," ++
   "()=>window.webkit.messageHandlers.orbNative.postMessage({command:'__leanui_rows_changed'}));'ok'"
 
+/-- Tells the shell, at most once per frame, that the page scrolled (any scroller: wheel, momentum,
+    keys, script) or resized, so it replays the pointer and `:hover` follows the content. -/
+def jsHoverReplay : String :=
+  "(()=>{if(window.__orbHoverReplay)return;window.__orbHoverReplay=1;let q=0;" ++
+  "const f=()=>{if(q)return;q=1;requestAnimationFrame(()=>{q=0;" ++
+  "window.webkit.messageHandlers.orbNative.postMessage({command:'__leanui_scrolled'})})};" ++
+  "addEventListener('scroll',f,{capture:true,passive:true});addEventListener('resize',f,{passive:true})})();'ok'"
+
 /-- The page call for an action (`eval_wv_target` / `toggle_row_expand` of `gtk_chrome.c`). -/
 def jsAction : Action → String
   | .select kind target =>
