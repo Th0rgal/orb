@@ -851,7 +851,8 @@ def readAdminAntigravitySyncPayload? (boundFile : String) : IO (Option JVal) := 
     node writes for an account slot (`OrbNode.Server.installAntigravityAuth`). Returns the
     directory to use as `HOME`. A turn then runs as the account Core chose, never as whatever login
     the host has. -/
-def installCoreHostAntigravityLogin (root missionId oauthFile : String) : IO (Except String String) := do
+def installCoreHostAntigravityLogin (root missionId oauthFile : String) (accountId : String := "") :
+    IO (Except String String) := do
   let some payload ← readAdminAntigravitySyncPayload? oauthFile
     | return .error "antigravity_login_unavailable"
   let safeMission := String.ofList (missionId.toList.filter fun c => c.isAlphanum || c == '-' || c == '_')
@@ -863,7 +864,20 @@ def installCoreHostAntigravityLogin (root missionId oauthFile : String) : IO (Ex
   if let .error _ ← ensurePrivateDir0700 home then return .error "antigravity_login_unavailable"
   let file := home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
   if let .error _ ← writeAtomicPrivate0600 file doc.toUTF8 then return .error "antigravity_login_unavailable"
+  -- Which account this turn runs as, so its end can park that account and fail over
+  -- (`coreHostAntigravityAccount?`, `Control.onTurnFinished`).
+  if !accountId.isEmpty then
+    discard <| writeAtomicPrivate0600 (home / ".orb-antigravity-account") accountId.toUTF8
   return .ok home.toString
+
+/-- The account `installCoreHostAntigravityLogin` last gave `missionId`'s Core-host turns. -/
+def coreHostAntigravityAccount? (root missionId : String) : IO (Option String) := do
+  let safeMission := String.ofList (missionId.toList.filter fun c => c.isAlphanum || c == '-' || c == '_')
+  if safeMission.isEmpty then return none
+  let file := System.FilePath.mk root / "core-turns" / "agy-home" / safeMission / ".orb-antigravity-account"
+  let raw ← try IO.FS.readFile file catch _ => pure ""
+  let id := raw.trimAscii.toString
+  return if id.isEmpty then none else some id
 
 private def antigravityWindowExhaustedAt (w : JVal) (nowSec : UInt64) : Bool := Id.run do
   let rawPct := match w.field? "used_percent" with

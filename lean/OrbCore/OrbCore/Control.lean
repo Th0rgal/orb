@@ -3437,9 +3437,25 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       else pure none
     if let some (_, some why) := planVerdict? then
       discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str why)])) ts generation?
+    -- An Antigravity turn out of quota (or refused on its account) parks that account and
+    -- reruns on the next one, as a node turn does (`RemoteDispatch.settleAntigravityQuotaFailover`).
+    let agyQuotaVerdict? ←
+      if isErr && owner.backend == "antigravity" then do
+        let bound? := match ← nativeMissionAccount? st.store missionId with
+          | .ok b => b
+          | .error _ => none
+        let acct? ← match bound? with
+          | some a => pure (some a)
+          | none => OrbCore.RemoteDispatch.coreHostAntigravityAccount? st.store.rootDir missionId
+        let hydrated ← loadHydratedProviders st.store st.cfg.workingDir
+        let oauth? := acct?.bind fun a => (hydrated.find? (·.id == a)).map (·.boundOauthFile)
+        OrbCore.RemoteDispatch.settleAntigravityQuotaFailover st.store st.providerHub? st.broadcastHub?
+          st.cfg.workingDir missionId ts nowSec finalSnap.error? acct? oauth?
+      else pure none
     let transientVerdict? ←
       if let some (planStatus, _) := planVerdict? then
         pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
+      else if let some v := agyQuotaVerdict? then pure (some v)
       else if isErr then
         OrbCore.RemoteDispatch.settleTransientTurnFailure st.store st.broadcastHub? missionId ts nowSec finalSnap.error? (retryable := !isSideQ)
       else pure none
@@ -3768,7 +3784,7 @@ def resolveLocalCoreHarnessSetup
         | some pref => allocateSocks hp.id pref
         | none => pure (.ok { model := model? })
       let .ok setup := routed | return routed
-      match ← OrbCore.RemoteDispatch.installCoreHostAntigravityLogin st.store.rootDir missionId hp.boundOauthFile with
+      match ← OrbCore.RemoteDispatch.installCoreHostAntigravityLogin st.store.rootDir missionId hp.boundOauthFile hp.id with
       | .error e => return .error e
       | .ok home => return .ok { setup with env := setup.env.push ("HOME", home) }
   else
