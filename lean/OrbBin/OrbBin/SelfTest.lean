@@ -970,6 +970,63 @@ private def runMultiUserPrivdBrokerTests (tmpDir : System.FilePath) : IO Unit :=
     cleanupPrivdEnv
     throw e
 
+/-- Pi 1.9 `--mode json` events captured on 2026-12-10 (reasoning text redacted, cut to the
+    first 12 text deltas; `agent_end` carries their concatenation, as Pi sends it). -/
+def piCapturedStream : Array String := #[
+  "{\"type\":\"agent_start\"}",
+  "{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\",\"content\":[],\"api\":\"openai-completions\",\"provider\":\"orb\",\"model\":\"builtin/fast\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"thinking_start\",\"contentIndex\":0}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"thinking_delta\",\"contentIndex\":0,\"delta\":\"(reasoning)\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"thinking_delta\",\"contentIndex\":0,\"delta\":\"(reasoning)\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"text_start\",\"contentIndex\":1}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\"The bicycle's\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\" origins trace back to\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\" the early nineteenth\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\" century, when Germans\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\" began building\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\" \\\"\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\"running\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\" machines\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\"\\\" \\u2014\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\" wooden\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\" devices\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":1,\"delta\":\" with two\"}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":4273,\"output\":372,\"cacheRead\":0,\"cacheWrite\":0,\"reasoning\":26,\"totalTokens\":4645,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0,\"totalFromProvider\":false}},\"assistantMessageEvent\":{\"type\":\"thinking_end\",\"contentIndex\":0}}",
+  "{\"type\":\"message_update\",\"usage\":{\"input\":4273,\"output\":372,\"cacheRead\":0,\"cacheWrite\":0,\"reasoning\":26,\"totalTokens\":4645,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0,\"totalFromProvider\":false}},\"assistantMessageEvent\":{\"type\":\"text_end\",\"contentIndex\":1}}",
+  "{\"type\":\"agent_end\",\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"The bicycle's origins trace back to the early nineteenth century, when Germans began building \\\"running machines\\\" \\u2014 wooden devices with two\"}],\"stopReason\":\"stop\",\"usage\":{\"input\":12,\"output\":40,\"cacheRead\":0}}],\"willRetry\":false}"]
+
+/-- Replays a captured Pi stream through the one-shot parser and the text join that Core's
+    remote poller (`ingestRemoteHarnessLine`) and orb-locald local runs apply line by line:
+    every `text_delta` becomes its own growing snapshot, reasoning never enters the reply, and
+    the closing `agent_end` (whole text, `finalTextFallback`) adds nothing after a streamed reply. -/
+def runPiStreamReplayTests : IO Unit := do
+  let mut text := ""
+  let mut last? : Option String := none
+  let mut snapshots : Array String := #[]
+  let mut thoughts : Nat := 0
+  for ln in piCapturedStream do
+    let parsed := parseOneShotHarnessEvent "pi" ln
+    if parsed.thinking?.isSome then thoughts := thoughts + 1
+    if parsed.textDelta.isEmpty then continue
+    let (piece, nextLast) := joinHarnessText "pi" text last? parsed
+    last? := nextLast
+    if piece.isEmpty then continue
+    text := text ++ piece
+    snapshots := snapshots.push text
+  let deltas := piCapturedStream.filterMap fun ln =>
+    match OrbBin.Json.parse ln with
+    | .ok jv =>
+      let ame := jv.fieldOrNull "assistantMessageEvent"
+      if ame.fieldStr? "type" == some "text_delta" then ame.fieldStr? "delta" else none
+    | .error _ => none
+  assertEq "Pi: one streamed snapshot per captured text_delta" snapshots.size 12
+  assertEq "Pi: fixture holds 12 text deltas" deltas.size 12
+  assertTrue "Pi: each snapshot extends the previous one by exactly its delta"
+    ((List.range snapshots.size).all fun i =>
+      snapshots[i]! == (if i == 0 then "" else snapshots[i - 1]!) ++ deltas[i]!)
+  assertEq "Pi: the streamed text equals the final message" text (String.join deltas.toList)
+  assertTrue "Pi: reasoning is surfaced separately, never as reply text" (thoughts == 2 && (text.splitOn "(reasoning)").length == 1)
+
 /-- OpenCode over ACP against a scripted mock agent (`python3`). -/
 def runOpenCodeAcpTests : IO Unit := do
   let tmpDir : System.FilePath := s!"/tmp/orb-bin-acp-{← IO.monoNanosNow}"
@@ -1544,6 +1601,7 @@ def runAllTests : IO UInt32 := do
     (OrbBin.ClaudeControl.normalizeAntigravityCliModel "antigravity/gemini-4-neon-low" none) ("gemini-4-neon-low", none)
   testAntigravityProviderDenial
   runOpenCodeAcpTests
+  runPiStreamReplayTests
   IO.println "=== OrbBin Wave 1 Companion Binaries Self-Test ==="
 
   -- 1. Spec gates & framing
