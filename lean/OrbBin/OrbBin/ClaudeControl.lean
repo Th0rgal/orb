@@ -1873,8 +1873,11 @@ def buildOneShotHarnessInvocation
       args := args ++ #["--thinking", e]
     if let some s := sid? then
       args := args ++ #["--session", s]
+    -- Plan mode is the read-only built-in tool set. Pi itself has no `--plan`: only Orb's Pi
+    -- extension defines it, and a local turn may run without that extension (`pi` exits 1
+    -- with "Unknown option: --plan").
     if permissionMode == .plan then
-      args := args.push "--plan"
+      args := args ++ #["--tools", "read,grep,find,ls"]
     for img in imagePaths do
       let cleanImg := img.trimAscii.toString
       if !cleanImg.isEmpty then args := args.push s!"@{cleanImg}"
