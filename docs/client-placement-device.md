@@ -57,6 +57,33 @@ Cases: `shared/orb-spec/fixtures/client-placement-device.json`, checked by
 `orb/tests/client-placement-device.test.ts`, `OrbClientPlacementDeviceTest`
 (Android) and `ClientPlacementDeviceTests` (iOS).
 
+### Merging local history with Core's events
+
+A mission running here has two records of its conversation: orb-locald's
+local-origin history (every user message and final reply, but no tool rows,
+no hidden prompts such as "Resumed after interruption", and no Core id on
+replies) and Core's event stream (sequence-ordered, possibly a window, and
+missing what the local run has not synced yet). `reconcileLocalOriginEvents`
+(`orb/src/mission/MissionView.tsx`) is the only place they meet:
+
+- Both lists are already in the order things happened; the merge keeps both
+  orders and never sorts by timestamp.
+- A local row is aligned to the next Core row with the same message id, or,
+  without an id, the same role and text, never past a Core row carrying
+  another local row's id. The aligned Core row is shown, so later live
+  replays dedupe against Core's identity.
+- Rows only one side holds stay between the same aligned neighbours; Core-only
+  rows (tool calls, the resume prompt) follow the gap's last local user
+  message. Nothing is appended after the newest local row, and a message id
+  is shown once.
+
+Regression (mission "Relay", 2026-12-10): an interrupted turn's resume prompt
+and reply were recorded by Core before the next user message, but the old
+merge appended Core's rows after the last local id it recognised, showing the
+reply again below the newer message. `orb/tests/client-transcript-delivery.test.ts`
+replays it. Android shows the local history alone for its own SideSystem runs
+and does not merge with Core, so it has no counterpart.
+
 ### Reconnecting a local conversation fork
 
 Desktop transcript edits, Inbox edits, and agent transfers use the same local fork
