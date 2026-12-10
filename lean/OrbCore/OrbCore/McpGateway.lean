@@ -27,6 +27,7 @@ import OrbCore.ProxyModelRouting
 import OrbCore.CloudHttpAndWorker
 import OrbCore.ProjectFilesAndController
 import OrbCore.MissionBoard
+import OrbCore.MissionAttachments
 
 namespace OrbCore.McpGateway
 
@@ -1364,6 +1365,27 @@ def dispatchMcpToolCall
     if isConsult && prompt.isEmpty then
       return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "invalid_request"
         "consult_model requires a non-empty `question`" nowIso
+    -- Attachments are copied from the calling mission's workspace into the child's
+    -- `.paloma/attachments/` before its first turn (`docs/specs/mission-attachments.md`).
+    -- They are checked here, before anything is rented or created.
+    let rawAttachments := (args.field? "attachments").getD .null
+    let mut attachments : Array OrbCore.MissionAttachments.Attachment := #[]
+    let mut attachSource? : Option OrbCore.MissionAttachments.Workspace := none
+    if rawAttachments != JVal.null && rawAttachments != JVal.arr #[] then
+      if callerMid.isEmpty then
+        return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "attachment_refused"
+          "attachment_refused: attachments are copied from the calling mission's workspace, and this session has no mission" nowIso
+      if !((args.fieldStr? "working_directory").getD "").trimAscii.isEmpty then
+        return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "attachment_refused"
+          "attachment_refused: attachments go to the child's own workspace; omit `working_directory`" nowIso
+      let source ← match ← OrbCore.MissionAttachments.callerWorkspace store mc? callerMid with
+        | .ok ws => pure ws
+        | .error e => return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "attachment_refused" s!"attachment_refused: {e}" nowIso
+      match OrbCore.MissionAttachments.parseAttachments rawAttachments source.roots source.missionId with
+      | .ok atts =>
+        attachments := atts
+        attachSource? := some source
+      | .error e => return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "attachment_refused" s!"attachment_refused: {e}" nowIso
     let rawProj := (args.fieldStr? "project").getD callerProj
     let checkedProj ← match checkProjectScope claims rawProj with
       | .ok p => pure p
@@ -1538,6 +1560,17 @@ def dispatchMcpToolCall
       | .noneEligible =>
         releaseRented
         return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "failed" "no_eligible_node" nowIso "placement_failed"
+    -- Attachments are placed on one machine, so the child is recorded on that concrete
+    -- machine rather than on `auto` or a name, which could resolve elsewhere at dispatch.
+    let inheritedRn? ← match attachSource?, inheritedRn? with
+      | some _, some rn =>
+        match ← resolveConcreteRemoteTargetNode mc? rn (if parentMid.isEmpty then none else some (store, parentMid)) with
+        | .ok concrete => pure (some concrete)
+        | .error e =>
+          releaseRented
+          return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "failed"
+            s!"attachment_failed: no machine for the child to receive its attachments ({e})" nowIso "attachment_failed"
+      | _, _ => pure inheritedRn?
     if let (some owner, some target) := (user?, inheritedRn?) then
       let (_, nodes) ← loadStaticRemoteNodes
       if let .error _ ← authorizeRemotePlacement mc? owner target nodes then
@@ -1593,6 +1626,22 @@ def dispatchMcpToolCall
           releaseRented
           return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "failed" pErr nowIso "invalid_arguments"
     let mid ← newUuidV4
+    -- Copy the attachments before the child exists: a failure leaves no mission and no job.
+    let mut attachResult? : Option JVal := none
+    if let some source := attachSource? then
+      let some childNode := inheritedRn?
+        | releaseRented
+          return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "failed"
+            "attachment_failed: the child has no machine to receive its attachments" nowIso "attachment_failed"
+      let dest : OrbCore.MissionAttachments.Workspace :=
+        { machine := .node childNode, missionId := forkWorkspaceOwner mid tagsJson }
+      match ← OrbCore.MissionAttachments.stageAttachments relayHub? mc? workingDir source dest attachments with
+      | .ok staged => attachResult? := some staged
+      | .error e =>
+        releaseRented
+        return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "failed"
+          s!"attachment_failed: {e}" nowIso "attachment_failed"
+    let prompt := if attachResult?.isSome && !prompt.isEmpty then prompt ++ OrbCore.MissionAttachments.promptNote attachments else prompt
     -- The model name the turn is launched with. Empty means the harness's own default.
     let sentModel := if (backend == "opencode" || backend == "pi") && modelOv.isEmpty then "builtin/smart" else modelOv
     let initRev : UInt64 := if effProj.isEmpty && folder.isEmpty then 0 else 1
@@ -1698,6 +1747,11 @@ def dispatchMcpToolCall
       ("notify_parent", .bool notifyParentArmed),
       ("notify_parent_continuation_id", match notifyContId? with | some cid => .str cid | none => .null)
     ]
+    if let some staged := attachResult? then
+      resFields := resFields.push ("attachments", (staged.field? "attachments").getD (.arr #[]))
+      let skipped := (staged.fieldArr? "skipped").getD #[]
+      if !skipped.isEmpty then
+        resFields := resFields.push ("attachments_skipped", .arr skipped)
     if !notifyParentArmed then
       resFields := resFields.push (
         "delivery_note",

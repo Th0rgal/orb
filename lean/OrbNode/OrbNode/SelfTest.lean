@@ -2786,6 +2786,77 @@ def runTests : IO UInt32 := do
   check "machine-transfer browse reads verified destination file"
     (rBrw.status == 200 && brwJson.fieldStr? "content" == some "hello-browser")
 
+  -- 8b. `start_mission` attachments over `/machine-transfer/files` (`attachments: true`):
+  --     a snapshot of named paths only, blocks copied to another mission's transfer area,
+  --     `install` into `<workDir>/<child>/.paloma/attachments/`, and `discard`.
+  IO.FS.createDirAll (mDir / "pack" / "sub")
+  let ddOut ← IO.Process.output {
+    cmd := "dd", args := #["if=/dev/urandom", s!"of={(mDir / "pack" / "big.bin").toString}", "bs=1000", "count=1600", "status=none"] }
+  check "attachment fixture: 1.6 MB file larger than one transfer block" (ddOut.exitCode == 0)
+  IO.FS.writeFile (mDir / "pack" / "sub" / "a.txt") "nested\n"
+  IO.FS.writeFile (mDir / "pack" / ".env") "SECRET=1\n"
+  IO.FS.writeFile (mDir / "note.txt") "single file\n"
+  let attChild := "55555555-5555-4555-8555-555555555555"
+  let attTid := "66666666-6666-4666-8666-666666666666"
+  let attPostAs (attachments : Bool) (mid side : String) (op : JVal) : IO (Nat × JVal) := do
+    let body := renderCompact (.obj #[
+      ("mission_id", .str mid), ("transfer_id", .str attTid), ("side", .str side),
+      ("operation", op), ("attachments", .bool attachments)])
+    let (_, r) ← handleRequest rt {
+      method := "POST", rawPath := "/machine-transfer/files", path := "/machine-transfer/files",
+      query := #[], headers := authHdrs, body := body.toUTF8 }
+    return (r.status, (OrbBin.Json.parse (String.fromUTF8! r.body)).toOption.getD .null)
+  let attPost := attPostAs true
+  match FilesRequest.parse (.obj #[("mission_id", .str missionId), ("transfer_id", .str attTid),
+      ("side", .str "source"), ("operation", .obj #[("op", .str "read")]), ("attachments", .bool true)]) with
+  | .ok fr => check "an attachment copy is not fenced by the calling mission's live jobs" fr.fencedMissions.isEmpty
+  | .error e => check s!"FilesRequest.parse accepts an attachment request: {e}" false
+  let (escSt, _) ← attPost missionId "source" (.obj #[("op", .str "snapshot"), ("paths", .arr #[.str "../escape"])])
+  let (secSt, _) ← attPost missionId "source" (.obj #[("op", .str "snapshot"), ("paths", .arr #[.str "pack/.env"])])
+  let (invSt, _) ← attPost missionId "source" (.obj #[("op", .str "inventory")])
+  let (plainInstallSt, _) ← attPostAs false attChild "destination" (.obj #[("op", .str "install")])
+  check "attachment snapshot refuses `..` and protected paths; attachment copies run only their own operations"
+    (escSt == 409 && secSt == 409 && invSt == 409 && plainInstallSt == 409)
+  let (snapSt, attManifest) ← attPost missionId "source"
+    (.obj #[("op", .str "snapshot"), ("paths", .arr #[.str "pack", .str "note.txt"])])
+  let attFiles := ((attManifest.fieldArr? "files").getD #[]).filterMap (·.fieldStr? "path")
+  check s!"attachment snapshot holds the named paths only, leaving protected files behind: {renderCompact attManifest}"
+    (snapSt == 200 && attFiles == #["note.txt", "pack/big.bin", "pack/sub/a.txt"] &&
+     ((attManifest.fieldArr? "excluded").getD #[]).contains (.str "pack/.env"))
+  let (stageSt, _) ← attPost attChild "destination" (.obj #[("op", .str "stage"),
+    ("manifest", .obj #[("files", (attManifest.field? "files").getD (.arr #[])), ("bytes", (attManifest.field? "bytes").getD (JVal.nat 0))])])
+  let mut copyOk := stageSt == 200
+  for f in (attManifest.fieldArr? "files").getD #[] do
+    let path := (f.fieldStr? "path").getD ""
+    let size := (f.fieldUInt64? "bytes").getD 0
+    let mut off : UInt64 := 0
+    while off < size do
+      let (rdSt, rd) ← attPost missionId "source" (.obj #[("op", .str "read"), ("path", .str path), ("offset", JVal.uint64 off)])
+      let (wrSt, _) ← attPost attChild "destination" (.obj #[("op", .str "write"), ("path", .str path),
+        ("offset", JVal.uint64 off), ("data", .str ((rd.fieldStr? "data").getD ""))])
+      copyOk := copyOk && rdSt == 200 && wrSt == 200
+      off := off + transferBlockBytes.toUInt64
+  let (verSt, _) ← attPost attChild "destination" (.obj #[("op", .str "verify")])
+  let (instSt, inst) ← attPost attChild "destination" (.obj #[("op", .str "install")])
+  let (againSt, _) ← attPost attChild "destination" (.obj #[("op", .str "install")])
+  let placed := System.FilePath.mk tmpRoot / attChild / ".paloma" / "attachments"
+  let srcBig ← IO.FS.readBinFile (mDir / "pack" / "big.bin")
+  let dstBig ← IO.FS.readBinFile (placed / "pack" / "big.bin")
+  let dstNested ← IO.FS.readFile (placed / "pack" / "sub" / "a.txt")
+  let dstNote ← IO.FS.readFile (placed / "note.txt")
+  check s!"attachments land byte-identical under <workDir>/<child>/.paloma/attachments/, and install is idempotent: {renderCompact inst}"
+    (copyOk && verSt == 200 && instSt == 200 && againSt == 200 &&
+     bytesToHexLower (sha256Bytes dstBig) == bytesToHexLower (sha256Bytes srcBig) && dstBig.size == 1600000 &&
+     dstNested == "nested\n" && dstNote == "single file\n" &&
+     !(← (placed / "pack" / ".env").pathExists) &&
+     ((inst.fieldArr? "files").getD #[]).size == 3)
+  let (discSrcSt, _) ← attPost missionId "source" (.obj #[("op", .str "discard")])
+  let (discDstSt, _) ← attPost attChild "destination" (.obj #[("op", .str "discard")])
+  check "attachment discard removes both transfer areas"
+    (discSrcSt == 200 && discDstSt == 200 &&
+     !(← (System.FilePath.mk tmpRoot / ".transfers" / attTid / "source").pathExists) &&
+     !(← (System.FilePath.mk tmpRoot / ".transfers" / attTid / "destination").pathExists))
+
   -- 9. `long_running` timeout rules, `companion_of` lane admission (`Orb.Kernel.nodeLaneStep`), and `steer_between_tools`
   let lrNone := OrbNode.Runner.computeJobTimeoutSecs "raw_command" (.obj #[("long_running", .bool true)]) 14400
   let lrExplicit := OrbNode.Runner.computeJobTimeoutSecs "raw_command" (.obj #[("long_running", .bool true), ("timeout_secs", JVal.uint64 90000)]) 14400

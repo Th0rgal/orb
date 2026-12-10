@@ -24,6 +24,10 @@ def maxTransferFiles : Nat := 50000
 def maxTransferRows : Nat := 2000
 def excludedListedCap : Nat := 5000
 
+/-- Where `start_mission` attachments land, relative to the child's workspace
+    (`docs/specs/mission-attachments.md`). -/
+def attachmentsRel : String := ".paloma/attachments"
+
 def outsideLinkReason : String := "link points outside the workspace"
 def unusualLinkReason : String := "link target is not portable"
 def specialFileReason : String := "socket, pipe or device"
@@ -402,15 +406,21 @@ private def streamCopyFile (src dst : System.FilePath) : IO (Except String UInt6
   discard <| (hOut.flush).toBaseIO
   return .ok copied
 
+/-- Walk `sourceRoot` into a manifest. A non-empty `only` limits the walk to those relative paths
+    (attachments): their ancestors are descended through real directories and nothing else is
+    listed, so the rest of the workspace is neither read nor excluded. -/
 private def walkWorkspace
-    (sourceRoot : System.FilePath) (roots : Array String) (omitList inclList : Array String) :
+    (sourceRoot : System.FilePath) (roots : Array String) (omitList inclList : Array String)
+    (only : Array String := #[]) :
     IO (Except String TransferManifest) := do
   let rst ← statPath sourceRoot.toString
   if !rst.exists_ then
     return .error "Source workspace directory does not exist"
   if rst.isSymlink || !rst.isDir then
     return .error "Source workspace unavailable"
-  let rootIgnored := (← gitIgnoredPaths sourceRoot "").getD {}
+  let mut rootIgnored : Std.HashMap String Unit := {}
+  if only.isEmpty then
+    rootIgnored := (← gitIgnoredPaths sourceRoot "").getD {}
   let mut pending : Array (System.FilePath × String × Bool × Std.HashMap String Unit) :=
     #[(sourceRoot, "", false, rootIgnored)]
   let mut files : Array TransferEntry := #[]
@@ -430,6 +440,10 @@ private def walkWorkspace
         return .error "Invalid checkpoint path"
       let rel := if relPfx.isEmpty then item.fileName else s!"{relPfx}/{item.fileName}"
       let st ← statPath item.path.toString
+      if !only.isEmpty && !only.any (fun p => rel == p || rel.startsWith (p ++ "/")) then
+        if st.isDir && !st.isSymlink && only.any (fun p => p.startsWith (rel ++ "/")) then
+          pending := pending.push (item.path, rel, false, ({} : Std.HashMap String Unit))
+        continue
       let incHere := chosen || inclList.contains rel
       let topLevel := !(rel.contains '/')
       let isLeftBehind :=
@@ -616,8 +630,17 @@ def operateTransfer
       | .error e => return .error e
     if area.toString == src.toString || area.toString.startsWith (src.toString ++ "/") then
       return .error "Checkpoint directory must be outside the workspace"
-    let (omitList, inclList) ← loadSelection area
-    let mut m ← match ← walkWorkspace src roots omitList inclList with
+    -- `paths` (attachments) snapshots only those paths, each in full: what Git ignores and
+    -- rebuildable folders are included, protected files are still left behind.
+    let only := ((opJson.fieldArr? "paths").getD #[]).filterMap JVal.asStr?
+    if only.size > maxTransferRows then
+      return .error "Too many selected paths"
+    for p in only do
+      if !validRelativeCheckpointPath p then return .error "Invalid checkpoint path"
+      if (p.splitOn "/").any isProtectedSegment then
+        return .error "Credentials and generated configuration cannot be moved"
+    let (omitList, inclList) ← if only.isEmpty then loadSelection area else pure (#[], only)
+    let mut m ← match ← walkWorkspace src roots omitList inclList only with
       | .ok v => pure v
       | .error e => return .error e
     if ← root.pathExists then
@@ -640,12 +663,12 @@ def operateTransfer
       if copied != f.bytes || dstSz != f.bytes || dstSha != f.sha256.toLower then
         return .error s!"File changed during snapshot: {f.path}"
       let _ ← chmod dstFile.toString (if f.executable then 0o700 else 0o600)
-    let afterWalk ← match ← walkWorkspace src roots omitList inclList with
+    let afterWalk ← match ← walkWorkspace src roots omitList inclList only with
       | .ok v => pure v
       | .error e => return .error e
     if afterWalk != m then
       return .error "Workspace changed during snapshot; stop all writers and retry"
-    let repos := m.excluded.filter isRepositoryRel
+    let repos := if only.isEmpty then m.excluded.filter isRepositoryRel else #[]
     for gitRel in repos do
       let repoRel :=
         if gitRel == ".git" then ""
@@ -869,6 +892,51 @@ def operateTransfer
       ("files", JVal.nat m.files.size),
       ("links", JVal.nat m.links.size)
     ])
+  | "install" =>
+    -- Attachments: move the verified checkpoint into `<workspace>/.paloma/attachments/`.
+    -- `source?` is the receiving mission's workspace. A retry finds its own files in place;
+    -- a different file already there is never overwritten.
+    let some dest := source? | return .error "Destination workspace unavailable"
+    if !(← (area / "verified").pathExists) then return .error "Checkpoint is not verified"
+    let .ok raw ← IO.FS.readFile manifestFile |>.toBaseIO | return .error "Failed reading manifest"
+    let .ok jv := OrbBin.Json.parse raw | return .error "Corrupt manifest"
+    let some m := TransferManifest.fromJson? jv | return .error "Corrupt manifest"
+    let dstSt ← statPath dest.toString
+    if dstSt.exists_ && (dstSt.isSymlink || !dstSt.isDir) then
+      return .error "Destination workspace unavailable"
+    IO.FS.createDirAll dest
+    let mut rows : Array JVal := #[]
+    for f in m.files do
+      let rel := s!"{attachmentsRel}/{f.path}"
+      let target ← match ← confinedCheckpointPath dest rel with
+        | .ok v => pure v
+        | .error e => return .error e
+      let tst ← statPath target.toString
+      if tst.exists_ then
+        let same ← match ← streamFileSizeAndSha256 target with
+          | .ok (sz, sha) => pure (tst.isReg && sz == f.bytes && sha == f.sha256.toLower)
+          | .error _ => pure false
+        if !same then return .error s!"{rel} already exists"
+      else
+        let src ← match ← confinedCheckpointPath root f.path with
+          | .ok v => pure v
+          | .error e => return .error e
+        if let some par := target.parent then IO.FS.createDirAll par
+        if let .error _ ← (IO.FS.rename src target).toBaseIO then
+          -- Another filesystem: copy, then check what landed.
+          if let .error e ← streamCopyFile src target then return .error e
+          match ← streamFileSizeAndSha256 target with
+          | .ok (sz, sha) =>
+            if sz != f.bytes || sha != f.sha256.toLower then return .error s!"Checkpoint mismatch: {f.path}"
+          | .error e => return .error e
+          let _ ← chmod target.toString (if f.executable then 0o700 else 0o600)
+      rows := rows.push (.obj #[("path", .str rel), ("bytes", JVal.uint64 f.bytes), ("sha256", .str f.sha256.toLower)])
+    return .ok (.obj #[("root", .str dest.toString), ("files", .arr rows), ("bytes", JVal.uint64 m.bytes)])
+  | "discard" =>
+    if ← area.pathExists then
+      if let .error e ← (IO.FS.removeDirAll area).toBaseIO then
+        return .error s!"Failed removing transfer area: {e}"
+    return .ok (.obj #[("ok", .bool true)])
   | _ => return .error s!"Unknown transfer operation '{opName}'"
 
 private def padZeroBytes (n : Nat) : ByteArray := Id.run do
@@ -1298,5 +1366,72 @@ def unpackTransferArchive (area : System.FilePath) (archiveBytes : ByteArray) : 
   let res ← unpackTransferArchiveFromFile area inArchive
   try IO.FS.removeFile inArchive catch _ => pure ()
   return res
+
+/-! ## `POST /machine-transfer/files`
+
+One parser and one runner for the route, shared by both node request paths and by the tests'
+fake nodes. -/
+
+/-- Operations an attachment copy may run (`attachments: true`); `install` and `discard` and a
+    snapshot's `paths` belong to attachment copies only. -/
+def attachmentOps : Array String := #["snapshot", "read", "stage", "write", "verify", "install", "discard"]
+
+structure FilesRequest where
+  missionId       : String
+  transferId      : String
+  side            : String
+  operation       : JVal
+  sourceMissionId : String
+  sourceTransfer? : Option String
+  attachments     : Bool
+
+def FilesRequest.parse (jv : JVal) : Except String FilesRequest := do
+  let (some rawMid, some rawTid, some side, some operation) :=
+      (jv.fieldStr? "mission_id", jv.fieldStr? "transfer_id", jv.fieldStr? "side", jv.field? "operation")
+    | throw "missing mission_id, transfer_id, side, or operation"
+  let (some missionId, some transferId) := (parseUuidCanonical? rawMid, parseUuidCanonical? rawTid)
+    | throw "invalid UUID"
+  if side != "source" && side != "destination" then
+    throw "Invalid side"
+  return {
+    missionId := missionId
+    transferId := transferId
+    side := side
+    operation := operation
+    sourceMissionId := ((jv.fieldStr? "source_mission_id") >>= parseUuidCanonical?).getD missionId
+    sourceTransfer? := (jv.fieldStr? "source_transfer") >>= parseUuidCanonical?
+    attachments := (jv.fieldBool? "attachments").getD false
+  }
+
+/-- Missions whose live jobs refuse this request. An attachment copy reads only the named paths
+    into the transfer area and writes only under `.paloma/attachments`, so it runs beside the
+    live mission that asked for it. -/
+def FilesRequest.fencedMissions (r : FilesRequest) : Array String :=
+  if r.attachments then #[] else #[r.missionId, r.sourceMissionId]
+
+/-- Run the request against `<workDir>/.transfers/<tid>/<side>`. The workspace is
+    `<workDir>/<source mission>`, or the destination root of an earlier transfer. -/
+def FilesRequest.run (r : FilesRequest) (workDir : String) : IO (Except String JVal) := do
+  let opName := (r.operation.fieldStr? "op").getD ""
+  let hasPaths := (r.operation.field? "paths").isSome
+  if r.attachments then
+    if !attachmentOps.contains opName then
+      return .error s!"Operation '{opName}' is not an attachment operation"
+    if opName == "snapshot" && ((r.operation.fieldArr? "paths").getD #[]).isEmpty then
+      return .error "An attachment snapshot needs paths"
+  else if opName == "install" || opName == "discard" || hasPaths then
+    return .error s!"Operation '{opName}' belongs to attachment copies"
+  let area := System.FilePath.mk workDir / ".transfers" / r.transferId / r.side
+  let sourceDir := match r.sourceTransfer? with
+    | some stid => System.FilePath.mk workDir / ".transfers" / stid / "destination" / "workspace"
+    | none => System.FilePath.mk workDir / r.sourceMissionId
+  -- A whole-workspace move of a mission that never wrote anything moves an empty folder;
+  -- an attachment names files, so a missing workspace is an error instead.
+  if !r.attachments && r.side == "source" && r.sourceTransfer?.isNone && (opName == "inventory" || opName == "snapshot") then
+    let sst ← statPath sourceDir.toString
+    let wst ← statPath workDir
+    if !sst.exists_ && wst.exists_ && wst.isDir && !wst.isSymlink then
+      IO.FS.createDirAll sourceDir
+  operateTransfer area (some sourceDir) r.operation
 
 end OrbNode.Transfer
