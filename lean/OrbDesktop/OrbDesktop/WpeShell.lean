@@ -279,6 +279,11 @@ structure App where
   grab : Option Bool := none
   /-- Pointer position in device pixels. -/
   pointer : Int × Int := (0, 0)
+  /-- The pointer is over the window (between a motion and `wl_pointer.leave`). -/
+  pointerInside : Bool := false
+  /-- The page moved under a still pointer (scroll, momentum, resize): WebKit keeps `:hover` on
+      the element that was under it until the pointer moves, so the frame replays the position. -/
+  hoverStale : Bool := false
   canBack : Bool := false
   canForward : Bool := false
   /-- The page's sidebar listener is installed. -/
@@ -625,6 +630,16 @@ private def openSidebarMenuAt (app : App) (lx ly : Int) : IO (App × Bool) := do
   return ({ app with contextMenu := none, grab := none, pressedHit := none, buttons := [] }, false)
 
 /-- Handles one `orbNative` message from the page; returns whether the window must repaint. -/
+/-- Web-pane position to replay as a pointer motion once the page moved under a still pointer, so
+    hover follows the content; `none` when the pointer is off the page or a press, the palette, a
+    menu, an inline rename or a sidebar resize owns it. -/
+def hoverReplayAt? (app : App) (sbWi : Int) (paletteOpen : Bool) : Option (Int × Int) :=
+  if app.pointerInside && app.buttons.isEmpty && app.grab.isNone && !paletteOpen &&
+     app.contextMenu.isNone && app.inlineRename.isNone && !app.resizingSidebar &&
+     app.pointer.1 ≥ sbWi then
+    some (app.pointer.1 - sbWi, app.pointer.2)
+  else none
+
 private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App × Bool) := do
   let some (cmd, args) := WpeSidebar.parseMessage msg | return (app, false)
   let flag (k : String) := (args.getObjValAs? Bool k).toOption.getD false
@@ -633,6 +648,7 @@ private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App
     let mut nextPending := app.pendingSelect
     if app.wv.raw != 0 then
       runJs app.wv WpeSidebar.jsListen
+      runJs app.wv WpeSidebar.jsHoverReplay
       runJs app.wv WpeSidebar.jsFetchRows
       if let some (kind, target, _, tries) := nextPending then
         runJs app.wv (WpeSidebar.jsAction (.select kind target))
@@ -656,6 +672,7 @@ private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App
     let running := m.rowMeta.any fun r => r.kind == "mission" && liveBadgeKind r.status == "loader"
     return ({ app with running, pendingSelect := nextPending }, true)
   | "__leanui_rows_changed" => runJs app.wv WpeSidebar.jsFetchRows; return (app, false)
+  | "__leanui_scrolled" => return ({ app with hoverStale := true }, false)
   | "set_native_sidebar" =>
     app.sidebar.modify fun m => { m with visible := if args.isNull then !m.visible else flag "open" }
     return (app, true)
@@ -727,7 +744,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     let sz := (bw - min bw curSbW, bh, sc)
     if sz != a.sentSize && sz.1 > 0 && sz.2.1 > 0 then
       WebView.resize a.wv sz.1.toUInt32 sz.2.1.toUInt32 sz.2.2.toUInt32
-      return { a with sentSize := sz }
+      return { a with sentSize := sz, hoverStale := true }
     return a
   app ← syncWebSize app sbW
   let isFingerScroll : Bool := rt.wayland.axisSource == 1 || rt.wayland.axisSource == 2
@@ -977,6 +994,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
         app := { app with pointer := (dx, dy), sbCoasting := false, sbVel := 0.0, sbPrevVel := 0.0, sbPrevMs := 0 }
       else
         app := { app with pointer := (dx, dy) }
+      app := { app with pointerInside := true }
       if app.resizingSidebar then
         let lx : Int := dx * 120 / max 1 (sc : Int)
         let clamped : Nat := (max (sidebarMinW : Int) (min (sidebarMaxW : Int) lx)).toNat
@@ -1125,7 +1143,8 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       if app.sidebarHover.isSome then
         damage := full rt
       app := { app with grab := none, pressedHit := none, buttons := [], resizingSidebar := false,
-                        sbScrollRem := 0, sbVel := 0.0, sbCoasting := false, sidebarHover := none }
+                        sbScrollRem := 0, sbVel := 0.0, sbCoasting := false, sidebarHover := none,
+                        pointerInside := false, hoverStale := false }
     | .text t =>
       -- Non-ASCII UTF-8 from XKB dead-key / Compose / non-US layouts commits directly through OrbIme.
       if t.utf8ByteSize > 1 then WebView.sendInput app.wv (.imeCommit 0 0 t)
@@ -1188,6 +1207,10 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     app ← syncWebSize app sbW
     damage := full rt
   let sbWiNow : Int := sidebarDevW sc visible app.sidebarWidth
+  if app.hoverStale then
+    if let some (x, y) := hoverReplayAt? app sbWiNow palNow.isOpen then
+      WebView.sendInput app.wv (.pointerMove (Int32.ofInt x) (Int32.ofInt y) (wpeMods app.mods))
+    app := { app with hoverStale := false }
   let nextHover : Option Nat :=
     if !palNow.isOpen && app.contextMenu.isNone && app.inlineRename.isNone && !app.resizingSidebar &&
        visible && app.grab != some false && app.pointer.1 < sbWiNow &&
@@ -1239,6 +1262,7 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
       | _ => none
     if !app.listening then
       runJs app.wv WpeSidebar.jsListen
+      runJs app.wv WpeSidebar.jsHoverReplay
       runJs app.wv WpeSidebar.jsFetchRows
     return ({ app with image := some img, gen, takenAt := rt.framesRendered, listening := true, imageId, retiring }, full rt)
 
@@ -1517,6 +1541,15 @@ def selfTest : IO Unit := do
   let sidebarCache ← IO.mkRef ({} : EmbeddedSidebarCache)
   let palette ← IO.mkRef ({} : WpePalette.Model)
   let app0 : App := { wv := ⟨0⟩, sidebar, sidebarCache, palette }
+  -- Hover replay after the page moved under a still pointer: only over the web pane, never while
+  -- a press, the palette or the pointer leaving owns it.
+  let over : App := { app0 with pointer := (900, 400), pointerInside := true }
+  unless hoverReplayAt? over 264 false == some (636, 400) &&
+         hoverReplayAt? over 1000 false == none &&
+         hoverReplayAt? over 264 true == none &&
+         hoverReplayAt? { over with buttons := [0x110], grab := some false } 264 false == none &&
+         hoverReplayAt? { over with pointerInside := false } 264 false == none do
+    throw (IO.userError "WpeShell: hoverReplayAt? mismatch")
   let evs : Array Event := #[.imeBatch 0 0 "你" "" 0 0, .preedit "ni" 2 2]
   let owned := applyEventBatch ({ app := app0, lastImeOwner := some externalTextOwner } : RuntimeState App) evs onEvent
   unless owned.app.pending.size == 2 do
