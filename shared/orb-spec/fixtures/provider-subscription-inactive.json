@@ -1,0 +1,5 @@
+{
+  "status": 403,
+  "body": "{\"error\":{\"message\":\"Your current subscription does not have access to Kimi Code right now. Upgrade your plan to keep coding with Kimi Code: https://www.kimi.com/code/#pricing\",\"type\":\"permission_denied_error\"}}",
+  "expected_message": "Your current subscription does not have access to Kimi Code right now. Upgrade your plan to keep coding with Kimi Code: https://www.kimi.com/code/#pricing"
+}

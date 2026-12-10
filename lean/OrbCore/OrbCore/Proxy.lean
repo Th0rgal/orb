@@ -630,9 +630,28 @@ def providerDisabledHint (body : String) : Bool :=
   containsSubstring low "violation of terms" ||
   containsSubstring low "violation of our terms"
 
+/-- A `403` saying the login's subscription does not cover this product. Kimi answers
+    `403 permission_denied_error` "Your current subscription does not have access to Kimi Code
+    right now. Upgrade your plan …" for a login without an active Kimi Code plan. Retrying or
+    re-authenticating does not help, so the account is parked like a provider disable, with the
+    provider's message, until an operator clears it or signs in again. -/
+def subscriptionAccessHint (body : String) : Bool :=
+  let low := body.toLower
+  containsSubstring low "subscription does not have access" ||
+  containsSubstring low "subscription doesn't have access" ||
+  containsSubstring low "subscription does not include" ||
+  containsSubstring low "no active subscription" ||
+  containsSubstring low "subscription is not active" ||
+  containsSubstring low "subscription is inactive" ||
+  containsSubstring low "subscription has expired"
+
+/-- A `403` that refuses the account as a whole: banned/disabled, or no subscription for this product. -/
+def providerAccountRefusedHint (body : String) : Bool :=
+  providerDisabledHint body || subscriptionAccessHint body
+
 /-- Provider-supplied explanation for a terminal account disable, when the response carries one. -/
 def providerDisabledMessage? (status : Nat) (body : String) : Option String :=
-  if status != 403 || !providerDisabledHint body then none
+  if status != 403 || !providerAccountRefusedHint body then none
   else
     let fallback := "Provider disabled this account"
     match OrbBin.Json.parse body with
@@ -655,7 +674,7 @@ def providerFailureReasonCode (status : Nat) (body : String) : UInt8 :=
   else if status == 402 then 3
   else if status == 401 then 5
   else if status == 403 then
-    if providerDisabledHint body then 6
+    if providerAccountRefusedHint body then 6
     else if authHint body then 5 else 0
   else if status == 503 && (modelCooldownHint body || quotaHint body) then 2
   else if status ≥ 500 && status < 600 then 4

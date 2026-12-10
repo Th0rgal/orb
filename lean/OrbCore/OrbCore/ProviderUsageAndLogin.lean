@@ -1784,6 +1784,9 @@ private def kimiWindowJv (w : KimiWindow) : JVal := Id.run do
   if let some r := w.reset? then fields := fields.push ("reset_at", JVal.uint64 r)
   return .obj fields
 
+/-- What the Inference row says for a Kimi login without an active Kimi Code subscription. -/
+def kimiNoPlanMessage : String := "Kimi Code subscription inactive"
+
 /-- Pure Kimi Coding usage projector (`GET https://api.kimi.com/coding/v1/usages`).
     Reads both payload families: a `data[]` list of windows, or `usage` (the weekly window) plus
     `limits[]`. Every reported window is kept in `kimi_windows` with the vendor's own label; the
@@ -1848,7 +1851,17 @@ def projectKimiUsage (body : JVal) (nowSec : UInt64 := 0) : Array (String × JVa
 
   if !ordered.isEmpty then
     fields := fields.push ("kimi_windows", .arr (ordered.map kimiWindowJv))
+  -- `{}` (no plan, no window) is what Kimi answers for a login without an active Kimi Code
+  -- subscription; such a login is refused with `403 permission_denied_error`, never healthy.
+  if fields.isEmpty then
+    fields := fields.push ("kimi_subscription_active", .bool false)
+    fields := fields.push ("error", .str kimiNoPlanMessage)
   return (fields, optWins, selectPrimaryOptimizeWindow optWins)
+
+/-- The usage `status` for a Kimi login whose usage payload reports neither a plan nor a window. -/
+def kimiUsageStatus (fields : Array (String × JVal)) : String :=
+  if fields.any (fun f => f.1 == "kimi_subscription_active" && f.2 == .bool false) then "no_plan"
+  else "connected"
 
 /-- Pure xAI / Grok billing + settings projector. -/
 def projectXaiBillingUsage (billing : JVal) (settings? : Option JVal := none) : Array (String × JVal) × Array JVal × JVal := Id.run do
@@ -2458,6 +2471,7 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
           if let some kJv := body? then
             kimiOAuthOk := true
             let (fields, windows, primary) := projectKimiUsage kJv nowSec
+            statusStr := kimiUsageStatus fields
             extraFields := extraFields ++ fields
             optWindows := windows
             primaryWin := primary

@@ -127,6 +127,9 @@ export function effectiveProviderStatus(a: AIProvider, usage?: ProviderUsage, he
   if (health?.account_state === "out_of_credit") return "out_of_credit";
   if (health?.account_state === "auth_failed") return "auth_failed";
   if (a.status.type === "needs_reauth" || usage?.status === "needs_reauth") return "needs_reauth";
+  // The usage endpoint reports no plan at all (Kimi `{}`): the login works but its
+  // subscription does not cover the product, so requests are refused.
+  if (usage?.status === "no_plan") return "no_plan";
   if (usage?.error) return "error";
   const quota = usage ? quotaStatus(usageWindows(usage)) : null;
   if (quota?.level === "exhausted") return quota.accountWide ? "quota_exhausted" : "pool_exhausted";

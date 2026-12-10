@@ -528,6 +528,8 @@ internal fun providerStatusSubtitle(provider: OrbRow, detail: OrbDict?, health: 
             else -> "Disabled"
         }
         detailStatus == "needs_verification" -> "Verification required"
+        // Same as desktop effectiveProviderStatus: Kimi's usage `{}` (no plan, no window).
+        detailStatus == "no_plan" -> "No active plan"
         providerLoginStatusLabel(statusType) != null -> providerLoginStatusLabel(statusType)!!
         providerLoginStatusLabel(detailStatus) != null -> providerLoginStatusLabel(detailStatus)!!
         detailError.isNotEmpty() -> "Usage unavailable"
@@ -1365,7 +1367,7 @@ fun OrbProvidersSettingsPage(
                                     rawSubtitle
                                 }
                                 val healthState = providerHealth?.str("account_state").orEmpty()
-                                val quotaLevel = if (healthState == "disabled_by_provider" || healthState == "disabled") OrbQuotaLevel.Exhausted
+                                val quotaLevel = if (healthState == "disabled_by_provider" || healthState == "disabled" || OrbJSON.str(detail, "status") == "no_plan") OrbQuotaLevel.Exhausted
                                     else providerQuotaStatus(provider, detail)?.level ?: OrbQuotaLevel.Normal
                                 val expanded = expandedIds.contains(pid)
                                 val windows = providerQuotaWindows(detail)

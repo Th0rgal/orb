@@ -64,6 +64,7 @@ const BUCKETS: { statuses: string[]; one: string; many: string; tone: GroupTone;
   { statuses: ["needs_verification"], one: "needs verification", many: "need verification", tone: "attention", attention: true },
   { statuses: ["disabled_by_provider"], one: "disabled by provider", many: "disabled by provider", tone: "attention", attention: true },
   { statuses: ["out_of_credit"], one: "out of credit", many: "out of credit", tone: "exhausted", attention: true },
+  { statuses: ["no_plan"], one: "no active plan", many: "no active plan", tone: "exhausted", attention: true },
   { statuses: ["error"], one: "error", many: "errors", tone: "attention", attention: true },
   { statuses: ["quota_exhausted", "pool_exhausted"], one: "limit reached", many: "limit reached", tone: "exhausted" },
   { statuses: ["quota_warning"], one: "near limit", many: "near limit", tone: "warning" },

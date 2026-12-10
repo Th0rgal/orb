@@ -2001,8 +2001,9 @@ def runStreamingPumpContracts : IO Unit := do
 /-- R26: a replayed Antigravity `403 TOS_VIOLATION` fixture parks the login terminally.
     The first request reaches the upstream and records the provider's message; the second and
     every later request makes zero upstream attempts until an operator clears the account. -/
-def r26ProviderDisabledIsTerminal : IO Unit := do
-  let fixtureRaw ← IO.FS.readFile "shared/orb-spec/fixtures/provider-disabled-by-provider.json"
+def r26ProviderDisabledIsTerminal
+    (fixturePath : String := "shared/orb-spec/fixtures/provider-disabled-by-provider.json") : IO Unit := do
+  let fixtureRaw ← IO.FS.readFile fixturePath
   let .ok fixture := OrbBin.Json.parse fixtureRaw
     | throw (IO.userError "provider-disabled fixture parse failed")
   let status := fixture.fieldNat? "status" |>.getD 403
@@ -2344,6 +2345,8 @@ def run : IO Unit := do
   infistarRecoveryFixture
   runStreamingPumpContracts
   r26ProviderDisabledIsTerminal
+  -- Kimi's `403 permission_denied_error` for a login without a Kimi Code plan parks the same way.
+  r26ProviderDisabledIsTerminal "shared/orb-spec/fixtures/provider-subscription-inactive.json"
   -- A spent Antigravity quota cools only that model: Opus 4.6 and Gemini stay eligible.
   let agClaude := OrbCore.ProxyModelRouting.antigravityPoolAccount "claude-opus-5-5-high"
   let agGemini := OrbCore.ProxyModelRouting.antigravityPoolAccount "gemini-4-carbon-eap"
