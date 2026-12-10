@@ -1082,9 +1082,15 @@ private fun ManagedNewMachineDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(OrbManagedMachines.sizeLabel(s.size), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             Text("${s.cpu} vCPU · ${s.ramGb.toInt()} GB" + (s.gpu?.let { " · $it" } ?: ""), color = OrbStyle.textSecondary, fontSize = 11.sp)
+                            if (OrbManagedMachines.waitsForCapacity(s)) {
+                                Text(OrbManagedMachines.WAITS_FOR_CAPACITY_LABEL, color = OrbStyle.warning, fontSize = 11.sp)
+                            }
                         }
                         Text(OrbManagedMachines.usdPerHour(s.usdPerHour), color = OrbStyle.textSecondary, fontSize = 12.sp)
                     }
+                }
+                if (OrbManagedMachines.waitsForCapacity(sizes.firstOrNull { it.size == size })) {
+                    Text(OrbManagedMachines.WAITS_FOR_CAPACITY_HINT, color = OrbStyle.textSecondary, fontSize = 12.sp)
                 }
                 Text("TTL", color = OrbStyle.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

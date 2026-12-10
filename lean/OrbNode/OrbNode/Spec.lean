@@ -787,9 +787,11 @@ theorem resolveQueuedCallerRole_none_unowned_defaults_admin :
 
 A node runs each turn (job) in its own systemd scope whose `MemoryMax` is 80 % of the host's RAM
 split evenly over the node's turn slots (main capacity plus side capacity), at least 256 MiB, and
-whose `MemoryHigh` is 90 % of that. A node started without `SANDBOXED_NODE_CAPACITY` /
-`SANDBOXED_NODE_SIDE_CAPACITY` (every managed VM) has 1 + 2 slots, so a turn may use about 27 % of
-the VM's RAM (4.3 GB of 16 GB). `SANDBOXED_NODE_JOB_MEMORY_BYTES` overrides it. -/
+whose `MemoryHigh` is 90 % of that: a fleet node with the default 1 + 2 slots gives a turn about
+27 % of its RAM. A managed VM is rented for one mission, so Core enrolls it with
+`SANDBOXED_NODE_JOB_MEMORY_POOL=shared`: a turn may use the whole 80 %, and one slice capped at the
+same 80 % holds every job scope, so concurrent turns share the budget instead of oversubscribing
+it. `SANDBOXED_NODE_JOB_MEMORY_BYTES` overrides both. -/
 
 def defaultNodeCapacity : Nat := 1
 def defaultSideCapacity : Nat := 2
@@ -800,5 +802,17 @@ def jobMemoryLimitBytes (memTotalBytes capacity sideCapacity : UInt64) : UInt64 
 #guard jobMemoryLimitBytes (16 * 1024 * 1024 * 1024) 1 2 == 4581298448
 #guard jobMemoryLimitBytes (1024 * 1024 * 1024) 1 2 == 286331152
 #guard jobMemoryLimitBytes (512 * 1024 * 1024) 1 2 == 256 * 1024 * 1024
+
+/-- One turn's ceiling: the per-slot split, or with a shared pool the whole budget. -/
+def jobMemoryCeilingBytes (memTotalBytes capacity sideCapacity : UInt64) (shared : Bool) : UInt64 :=
+  if shared then max (256 * 1024 * 1024) (memTotalBytes / 5 * 4)
+  else jobMemoryLimitBytes memTotalBytes capacity sideCapacity
+
+/-- Core enrolls every managed VM with a shared job-memory pool. -/
+def managedVmSharedJobMemory : Bool := true
+
+#guard jobMemoryCeilingBytes (16 * 1024 * 1024 * 1024) 1 2 false == 4581298448
+#guard jobMemoryCeilingBytes (16 * 1024 * 1024 * 1024) 1 2 true == 13743895344
+#guard jobMemoryCeilingBytes (512 * 1024 * 1024) 1 2 true == 429496728
 
 end OrbNode.Spec

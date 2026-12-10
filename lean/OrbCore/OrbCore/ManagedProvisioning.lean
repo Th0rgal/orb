@@ -30,7 +30,10 @@ def enrollmentEnv (machine : ManagedMachine) (coreUrl token : String) : String :
   "SANDBOXED_NODE_ENROLL_TOKEN=" ++ jsonEscape token ++ "\n" ++
   "SANDBOXED_NODE_ID=" ++ jsonEscape s!"managed-{machine.id}" ++ "\n" ++
   "SANDBOXED_NODE_WORK_DIR=/var/lib/orb-node/work\n" ++
-  "SANDBOXED_NODE_CREDENTIAL_FILE=/var/lib/orb-node/node.cred\n"
+  "SANDBOXED_NODE_CREDENTIAL_FILE=/var/lib/orb-node/node.cred\n" ++
+  -- A managed VM is rented for one mission: its turn may use 80 % of the VM's RAM,
+  -- with every job sharing that budget, instead of a per-slot split (27 % on 1+2 slots).
+  "SANDBOXED_NODE_JOB_MEMORY_POOL=" ++ jsonEscape "shared" ++ "\n"
 
 private def execFailed (body : JVal) : Bool :=
   let code := (body.fieldInt? "exitCode").orElse (fun _ => body.fieldInt? "exit_code")

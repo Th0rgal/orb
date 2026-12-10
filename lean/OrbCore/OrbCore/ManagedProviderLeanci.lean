@@ -20,7 +20,7 @@ structure LeanciProfile where
   size : Size
   aliases : Array String := #[]
   runnerLabel : String
-  /-- Sent as `memory_mib` when the size differs from the label's default RAM. -/
+  /-- Sent as `memory_mib`, so the VM gets the catalogue's RAM whatever the label's default. -/
   memoryMiB : Option UInt64 := none
 
 /-- lean.ci's internal price of one vCPU-hour, in milli-cents, from
@@ -52,16 +52,18 @@ initialize leanciMilliCentsPerVcpuHour : UInt64 ←
     guest reports. Only `small` has been measured (2026-11-13, dev): 98 GB, of
     which about 14 GB is free on a fresh VM, the rest being the image and
     toolchains; `/workspace` is on the same filesystem. The larger sizes still
-    carry the planned figures. -/
+    carry the planned disk figures. RAM is lean.ci's runner profile for the label
+    (`runner_profiles`: 2 vCPU 8 GiB, 4 → 16, 8 → 32, 16 → 64, 24 → 96, 32 → 96),
+    every one under `leanciMaxBootableMemoryMiB`. -/
 def leanciProfilesAt (rate : UInt64) : Array LeanciProfile := #[
   { size := { name := "small", cpu := 2, ramGb := 8, diskGb := 98, milliCentsPerHour := 2 * rate },
     runnerLabel := "lean-2vcpu-ubuntu-2604" },
   { size := { name := "default", cpu := 4, ramGb := 16, diskGb := 75, milliCentsPerHour := 4 * rate },
     aliases := #["medium"], runnerLabel := "lean-4vcpu-ubuntu-2604" },
-  { size := { name := "large", cpu := 8, ramGb := 16, diskGb := 100, milliCentsPerHour := 8 * rate },
-    runnerLabel := "lean-8vcpu-ubuntu-2604", memoryMiB := some 16384 },
-  { size := { name := "xlarge", cpu := 16, ramGb := 32, diskGb := 150, milliCentsPerHour := 16 * rate },
-    runnerLabel := "lean-16vcpu-ubuntu-2604", memoryMiB := some 32768 },
+  { size := { name := "large", cpu := 8, ramGb := 32, diskGb := 100, milliCentsPerHour := 8 * rate },
+    runnerLabel := "lean-8vcpu-ubuntu-2604", memoryMiB := some 32768 },
+  { size := { name := "xlarge", cpu := 16, ramGb := 64, diskGb := 150, milliCentsPerHour := 16 * rate },
+    runnerLabel := "lean-16vcpu-ubuntu-2604", memoryMiB := some 65536 },
   { size := { name := "lean-24vcpu", cpu := 24, ramGb := 96, diskGb := 175, milliCentsPerHour := 24 * rate },
     runnerLabel := "lean-24vcpu-ubuntu-2604" },
   { size := { name := "2xlarge", cpu := 32, ramGb := 96, diskGb := 200, milliCentsPerHour := 32 * rate },
@@ -144,17 +146,25 @@ def leanciAvailabilityOf (spec : SpawnSpec) (body : JVal) : Availability :=
       | some profile =>
         let bootable := (effective.field? "largest_bootable_vm").getD .null
         let memory := (spec.memoryMiB.orElse (fun _ => profile.memoryMiB)).getD (profile.size.ramGb.toUInt64 * 1024)
-        let (entry, memoryField) := match body.field? "managed_sizes" with
+        -- `managed_sizes` (x86 engines only) is preferred. When its entry is
+        -- smaller than this size's RAM (a lean.ci that still lists `large` at
+        -- 16 GiB), the label's own profile, launchable at that RAM, answers instead.
+        let profileEntry := (((body.fieldArr? "profiles").getD #[]).find?
+          (·.fieldStr? "runner_label" == some profile.runnerLabel)).map (·, "default_memory_mib")
+        let covers : JVal × String → Bool := fun (item, field) =>
+          memory ≤ (item.fieldUInt64? field).getD 0
+        let chosen : Option JVal × String := match body.field? "managed_sizes" with
           | some _ =>
-            let item := ((body.fieldArr? "managed_sizes").getD #[]).find? (fun (item : JVal) =>
+            let managed := (((body.fieldArr? "managed_sizes").getD #[]).find? (fun (item : JVal) =>
               item.fieldStr? "size" == some profile.size.name &&
               item.fieldStr? "runner_label" == some profile.runnerLabel &&
-              item.fieldUInt64? "vcpus" == some profile.size.cpu.toUInt64 &&
-              item.fieldUInt64? "memory_mib" == some (profile.size.ramGb.toUInt64 * 1024))
-            (item, "memory_mib")
-          | none =>
-            (((body.fieldArr? "profiles").getD #[]).find? (·.fieldStr? "runner_label" == some profile.runnerLabel),
-              "default_memory_mib")
+              item.fieldUInt64? "vcpus" == some profile.size.cpu.toUInt64)).map (·, "memory_mib")
+            match managed, profileEntry with
+            | some m, some p => if !covers m && covers p then (some p.1, p.2) else (some m.1, m.2)
+            | some m, none => (some m.1, m.2)
+            | none, _ => (none, "memory_mib")
+          | none => (profileEntry.map (·.1), "default_memory_mib")
+        let (entry, memoryField) := chosen
         let memoryCeiling := min leanciMaxBootableMemoryMiB
           (((body.fieldUInt64? "largest_bootable_memory_mib").orElse
             (fun _ => effective.fieldUInt64? "largest_bootable_memory_mib")).getD leanciMaxBootableMemoryMiB)
@@ -181,9 +191,47 @@ def leanciAvailabilityOf (spec : SpawnSpec) (body : JVal) : Availability :=
         | none => { status := .unknown, reason := "capabilities_incomplete" }
   | _, _ => { status := .unknown, reason := "capabilities_incomplete" }
 
-def leanciCatalogProfiles (body : JVal) : Array LeanciProfile :=
-  leanciProfiles.filter fun profile =>
-    (leanciAvailabilityOf { name := "", size := profile.size.name, ttlSeconds := 300, idempotencyKey := "" } body).status == .available
+/-- Whether lean.ci's pool can ever boot `profile`, busy or not: at least one engine
+    online, the label known, the vCPUs within one engine's total and the RAM within
+    the per-VM ceiling. One engine's total is `pool.total_vcpus / online_engines`,
+    raised to the free vCPUs of its emptiest engine (never more than its total).
+    `none` when the reply predates `pool.total_vcpus`. -/
+def leanciEverBootable? (profile : LeanciProfile) (body : JVal) : Option Bool := do
+  let pool ← body.field? "pool"
+  let engines ← pool.fieldUInt64? "online_engines"
+  let total ← pool.fieldUInt64? "total_vcpus"
+  if engines == 0 then return false
+  let largestFree := (((pool.field? "largest_single_vm").bind (·.fieldUInt64? "vcpus"))).getD 0
+  let engineVcpus := max (total / engines) largestFree
+  let ceiling := min leanciMaxBootableMemoryMiB
+    ((((body.field? "limits").bind (·.field? "memory_mib")).bind (·.fieldUInt64? "max")).getD leanciMaxBootableMemoryMiB)
+  let memory := profile.memoryMiB.getD (profile.size.ramGb.toUInt64 * 1024)
+  let known := ((body.fieldArr? "profiles").getD #[]).any (·.fieldStr? "runner_label" == some profile.runnerLabel)
+  return known && profile.size.cpu.toUInt64 ≤ engineVcpus && memory ≤ ceiling
+
+/-- A size's live state in the catalogue: `available_now`, or `waits_for_capacity`
+    when the pool can boot it but no engine has room for it now (CI holds most of
+    each engine's vCPUs). Spawning a waiting size fails fast with
+    `provider_at_capacity`; it is never queued at lean.ci, since Orb's readiness
+    deadline would expire while it waits. An unnamed spawn then falls back to Boat. -/
+inductive LeanciCapacity where
+  | availableNow
+  | waitsForCapacity
+  deriving Repr, BEq
+
+def LeanciCapacity.wire : LeanciCapacity → String
+  | .availableNow => "available_now"
+  | .waitsForCapacity => "waits_for_capacity"
+
+/-- Every size the pool can ever boot, each with its live state. A reply without
+    `pool.total_vcpus` (an older lean.ci) lists only the sizes available now. -/
+def leanciCatalogProfiles (body : JVal) : Array (LeanciProfile × LeanciCapacity) :=
+  leanciProfiles.filterMap fun profile =>
+    let now := (leanciAvailabilityOf
+      { name := "", size := profile.size.name, ttlSeconds := 300, idempotencyKey := "" } body).status == .available
+    if now then some (profile, .availableNow)
+    else if leanciEverBootable? profile body == some true then some (profile, .waitsForCapacity)
+    else none
 
 abbrev LeanciCapabilityCache := IO.Ref (Array (String × Nat × JVal))
 

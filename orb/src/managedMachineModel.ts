@@ -61,6 +61,9 @@ export interface ManagedSize {
   gpu?: string | null;
   arch?: string | null;
   min_billing_hours?: number | null;
+  /** lean.ci only, from its live capabilities: `available_now`, or `waits_for_capacity`
+   *  when the pool can boot this size but no engine has room now. Absent: unknown. */
+  capacity?: "available_now" | "waits_for_capacity" | string | null;
 }
 
 export interface ManagedProviderAvailability {
@@ -742,6 +745,15 @@ export function findManagedSize(
 
 export const is24hCommitmentSize = (size?: Pick<ManagedSize, "min_billing_hours"> | null): boolean =>
   (size?.min_billing_hours ?? 0) >= 24;
+
+/** True when the provider lists this size but has no room for it now. Spawning it
+ *  with the provider named fails at once (`provider_at_capacity`); it is not queued. */
+export const waitsForCapacity = (s?: Pick<ManagedSize, "capacity"> | null): boolean =>
+  s?.capacity === "waits_for_capacity";
+
+export const WAITS_FOR_CAPACITY_LABEL = "Waits for capacity";
+export const WAITS_FOR_CAPACITY_TITLE =
+  "No engine has room for this size now. Starting it fails at once instead of queueing; try again later or pick a size available now. Without a named provider, Orb uses Boat instead.";
 
 /** Compact size spec for menu submenus: "8 vCPU · 16 GB" (+ GPU/arch when present). */
 export const compactSizeSpec = (s: Pick<ManagedSize, "cpu" | "ram_gb" | "gpu" | "arch">): string =>

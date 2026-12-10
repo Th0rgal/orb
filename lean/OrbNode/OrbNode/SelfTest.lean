@@ -3675,6 +3675,29 @@ def runTests : IO UInt32 := do
   let idxDashLegacy := (legacyScopeArgs.findIdx? (· == "--")).getD 999
   check "buildSystemdScopeArgs passes --property=OOMPolicy=continue before '--' in all modes"
     (idxOomUser < idxDashUser && idxOomSys < idxDashSys && idxOomLegacy < idxDashLegacy)
+  -- Job memory: fleet nodes split 80 % of RAM per slot; a managed VM's shared pool
+  -- lets one turn use the whole 80 %, with the job slice capping all jobs together.
+  let gib : UInt64 := 1024 * 1024 * 1024
+  let slicedArgs := buildSystemdScopeArgs .user "u.scope" (32 * gib) (29 * gib) none none none
+    "/usr/local/bin/sandboxed-node" #["PATH"] "bash" #["-lc", "true"] true (some "orbjobs_ab.slice")
+  let idxSlice := (slicedArgs.findIdx? (· == "--slice=orbjobs_ab.slice")).getD 999
+  let idxDashSliced := (slicedArgs.findIdx? (· == "--")).getD 0
+  let jobSlice := nodeJobSlice "managed-x" "/var/lib/orb-node/work"
+  check "job memory: per-slot split by default, whole budget when shared, override wins, slice only when asked"
+    (nodeJobMemoryCeilingBytes (40 * gib) 1 2 false == 32 * gib / 3 &&
+     nodeJobMemoryCeilingBytes (40 * gib) 2 1 false == 32 * gib / 3 &&
+     nodeJobMemoryCeilingBytes (40 * gib) 4 2 false == 32 * gib / 6 &&
+     nodeJobMemoryCeilingBytes (40 * gib) 1 2 true == 32 * gib &&
+     nodeJobMemoryCeilingBytes 0 1 2 true == 8 * gib / 5 * 4 &&
+     nodeJobMemoryCeilingBytes (40 * gib) 1 2 true (some (4 * gib)) == 4 * gib &&
+     nodeJobMemoryCeilingBytes (40 * gib) 1 2 false (some (4 * gib)) == 4 * gib &&
+     nodeJobMemoryCeilingBytes (40 * gib) 1 2 true (some 0) == 32 * gib &&
+     nodeJobMemoryCeilingBytes (1024 * 1024) 1 2 false == 256 * 1024 * 1024 &&
+     idxSlice < idxDashSliced && slicedArgs[1]? == some "--scope" &&
+     !pureUserArgs.any (·.startsWith "--slice=") && !pureSysArgs.any (·.startsWith "--slice=") &&
+     jobSlice.startsWith "orbjobs_" && jobSlice.endsWith ".slice" && !jobSlice.contains '-' &&
+     jobSlice == nodeJobSlice "managed-x" "/var/lib/orb-node/work" &&
+     jobSlice != nodeJobSlice "managed-y" "/var/lib/orb-node/work")
   let oomErr? ← formatJobExitError 137 none true
   let okOomErr? ← formatJobExitError 0 none true
   check "formatJobExitError surfaces cgroup OOM kills on non-zero exit"
