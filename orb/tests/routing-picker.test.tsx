@@ -46,5 +46,18 @@ it("shows distinct model IDs behind shared names and removes exact ID duplicates
   expect(choices[1].textContent).toContain("mistral-medium-3.5");
   expect(choices[2].textContent).toContain("mistral-vibe-cli-latest");
   fireEvent.pointerDown(choices[1]);
-  expect(onInput).toHaveBeenCalledWith("mistral-medium-3.5");
+  expect(onInput).toHaveBeenLastCalledWith("mistral-medium-3.5");
+});
+
+it("keeps the chosen option when the field's pending text is committed as it loses focus", () => {
+  let value = "infis";
+  const onInput = vi.fn((v: string) => { value = v; });
+  render(() => <RoutingPicker label="Provider" value={value} onInput={onInput} options={[{ id: "custom:prov-1", name: "Infistar" }]} />);
+  const box = screen.getByRole("combobox") as HTMLInputElement;
+  box.focus();
+  fireEvent.input(box, { target: { value: "infis" } });
+  // An input method commits "infis" again when the field blurs.
+  box.addEventListener("blur", () => fireEvent.input(box, { target: { value: "infis" } }));
+  fireEvent.pointerDown(screen.getByRole("option"));
+  expect(onInput).toHaveBeenLastCalledWith("custom:prov-1");
 });
