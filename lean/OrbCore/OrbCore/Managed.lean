@@ -531,8 +531,12 @@ def chooseManagedProviderAfterRefusal {m : Type → Type} [Monad m] (named? : Op
       (error != "provider_at_capacity" && error != "provider_wait_exceeded") then return none
   if (← refusal managedFallbackProvider).isSome then return none
   let mapped := if choice.provider == "leanci" then size?.bind leanciClosestBoatSize else none
-  return some { provider := managedFallbackProvider, fallbackFrom := choice.provider, fallbackReason := error,
-    size? := mapped }
+  return some {
+    provider := managedFallbackProvider
+    fallbackFrom := choice.provider
+    fallbackReason := error
+    size? := mapped
+  }
 
 def noteManagedQueueWait (wait : ManagedQueueWait) : IO Unit :=
   managedQueueWaits.modify fun all => (all.filter (·.machineId != wait.machineId)).push wait
