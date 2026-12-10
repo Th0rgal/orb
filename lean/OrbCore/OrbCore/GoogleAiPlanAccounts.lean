@@ -427,12 +427,14 @@ def signInCommand (bin : String) (args : Array String) : String :=
   "stty cols 4000 rows 50 2>/dev/null; exec " ++
     String.intercalate " " ((#[bin] ++ args).toList.map OrbBin.PosixExt.shellSingleQuote)
 
+/-- Collect the harness's output line by line. `Handle.read n` waits for `n` bytes or the end, and
+    the harness prints its link and then waits for the paste, so a fixed-size read never returns;
+    each line it prints (the link's included) ends with a newline. -/
 private def pumpOutput (child : SignInChild) (out : IO.Ref String) : IO Unit := do
   repeat
-    let chunk ← try child.stdout.read 4096 catch _ => pure ByteArray.empty
-    if chunk.isEmpty then break
-    let text := String.ofList (chunk.toList.map fun b => if b < 128 then Char.ofNat b.toNat else '?')
-    out.modify fun s => if s.length > 65536 then s else s ++ text
+    let line ← try child.stdout.getLine catch _ => pure ""
+    if line.isEmpty then break
+    out.modify fun s => if s.length > 65536 then s else s ++ line
 
 /-- Poll `check` every 200 ms for up to `secs`. -/
 def waitFor {α : Type} (secs : Nat) (check : IO (Option α)) : IO (Option α) := do
