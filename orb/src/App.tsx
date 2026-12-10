@@ -63,7 +63,7 @@ import { localAccountSource } from "./localAccounts";
 import { MachineLoadBadge, byLeastLoaded, firstAvailableNodeId, recordFleet, recordMissions } from "./machineLoad";
 import { imagePrompt, stageLocalImages, stageRemoteImages, type DraftImage } from "./imageAttachments";
 import { FilePanelProvider, FilePanelButton } from "./FilePanel";
-import { ErrorToast, SlotActiveContext, notify } from "./toast";
+import { ErrorToast, SlotActiveContext, notify, notifyCopied } from "./toast";
 import { copyText } from "./clipboard";
 import type { ApprovalConfirmationPrompt } from "./tree/moves";
 const ApprovalTransferDialog = lazy(() => import("./ApprovalTransferDialog"));
@@ -1286,7 +1286,7 @@ export default function App() {
         return true;
       }
       case "copy-id":
-        void copyText(missionCopyId(mission)).catch(fail("Couldn’t copy the mission ID"));
+        void copyText(missionCopyId(mission)).then(() => notifyCopied("Mission ID"), fail("Couldn’t copy the mission ID"));
         return true;
       case "settings":
         return open(`ms:${id}`);

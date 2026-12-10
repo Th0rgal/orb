@@ -4,7 +4,7 @@ import { isArchivable, isArchivedMission, isReopenable, isRunning, isLive, isWor
 import { localRunActive } from "./localAgents";
 import { swallow } from "./log";
 import { useTooltip } from "./Tooltip";
-import { ErrorToast } from "./toast";
+import { ErrorToast, notifyCopied } from "./toast";
 import {nativeComposerDrop} from "./composerDrop";
 import {backgroundUploads,cancelBackgroundUpload,formatFileSize,pauseBackgroundUpload,resumeBackgroundUpload,type UploadSource} from "./uploads";
 import {subscribeProjectContext} from "./projectContext";
@@ -1429,6 +1429,7 @@ export function LiveProjectsSection(p: {
     const id = missionCopyId(mission);
     try {
       await copyText(id);
+      notifyCopied("Mission ID");
     } catch (e) {
       setActionError(e instanceof Error ? e.message : String(e));
     }

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { clearConnection, setConnection } from "../src/api";
 import { CloudConversation } from "../src/CloudAgents";
 import { CloudProviders } from "../src/CloudProviders";
-import { ErrorToast, SlotActiveContext, StatusToast, notify } from "../src/toast";
+import { ErrorToast, SlotActiveContext, StatusToast, clearToasts, notify, notifyCopied } from "../src/toast";
 
 const rect = (left: number, top: number, right: number, bottom: number): DOMRect => ({
   x: left,
@@ -462,5 +462,20 @@ describe("unified workspace ErrorToast & Toaster", () => {
     expect(await screen.findByRole("alert")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(retryA).toHaveBeenCalledOnce();
+  });
+
+  it("confirms a menu copy quietly: one replacing toast that hides itself", async () => {
+    vi.useFakeTimers();
+    try {
+      clearToasts();
+      notifyCopied("Mission ID");
+      notifyCopied("Mission ID");
+      const shown = document.querySelectorAll(".toast-title");
+      expect([...shown].map(n => n.textContent)).toEqual(["Mission ID copied"]);
+      vi.advanceTimersByTime(1700);
+      expect(document.querySelectorAll(".toast-title")).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
