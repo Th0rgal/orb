@@ -25,7 +25,7 @@ describe("Pi harness desktop wiring (#2258)", () => {
 
 describe("Pi read-only MCP allowlist", () => {
   it("keeps the reads a /btw needs and drops every mutating tool", async () => {
-    const { isReadOnlyMcpTool } = await import("../../pi/orb-extension/index");
+    const { isReadOnlyMcpTool } = await import("../../lean/OrbCore/pi/orb-extension/index");
     for (const tool of ["get_capabilities", "memory_recall", "memory_search_knowledge", "memory_get_knowledge_page",
       "memory_get_knowledge_tree", "read_mission_board", "read_project_board", "get_mission", "get_mission_events",
       "list_missions", "list_managed_machines", "get_budget", "get_consult_result"]) {
@@ -42,7 +42,7 @@ describe("Pi read-only MCP allowlist", () => {
 
 describe("Pi MCP result budget", () => {
   it("bounds both the next model input and the persisted tool details", async () => {
-    const { formatMcpContent } = await import("../../pi/orb-extension/index");
+    const { formatMcpContent } = await import("../../lean/OrbCore/pi/orb-extension/index");
     const result = { content: [{ type: "text", text: "🍊".repeat(165000) }] };
     const bounded = formatMcpContent(result);
     expect(Buffer.byteLength(bounded.content[0].text)).toBeLessThanOrEqual(16384);
@@ -54,7 +54,7 @@ describe("Pi MCP result budget", () => {
     expect(formatMcpContent({ ...small, structuredContent: result }).details).toMatchObject({ truncated: true });
   });
   it("bounds a legacy saved result on resume without modifying the original session", async () => {
-    const { default: install } = await import("../../pi/orb-extension/index");
+    const { default: install } = await import("../../lean/OrbCore/pi/orb-extension/index");
     vi.stubEnv("ORB_PI_DISABLE_TURBO_LEAN_MCP", "1");
     vi.stubEnv("SANDBOXED_MCP_URL", "");
     vi.stubEnv("SANDBOXED_MCP_API_URL", "");

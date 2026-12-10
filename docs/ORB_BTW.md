@@ -26,7 +26,7 @@ returns the caller's picker catalog per harness with each provider account's liv
 status (`models`), and the managed compute catalog with the per-turn memory cap
 on a managed VM (`compute`). A side question runs read-only; a read-only Pi keeps
 the read tools of Orb's MCP (`READONLY_SANDBOXED_TOOLS` in
-`pi/orb-extension/index.ts`), and Core refuses every mutating tool to it anyway.
+`lean/OrbCore/pi/orb-extension/index.ts`), and Core refuses every mutating tool to it anyway.
 
 A Pi side conversation keeps its context across follow-ups: on a fleet node every
 turn resumes the mission's `sessions/mission.jsonl`; on Core's host and through

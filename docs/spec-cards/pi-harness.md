@@ -6,7 +6,7 @@
   - `lean/Orb/PiHarnessSpec.lean` (`piRpcStickyFence`, `PiRpcContract`, `piMcpPolicyMetaGate`, `piMcpScopedAuthority`, two-sided regression theorems & mutants)
   - `lean/OrbNode/OrbNode/PiRpc.lean` (`sandboxed-node pi-rpc` subprocess driver)
   - `lean/OrbCore/OrbCore/Harness.lean` (`stepPiJsonLine` + contract tests)
-  - `pi/orb-extension/index.ts` (minimal MCP & policy bridge)
+  - `lean/OrbCore/pi/orb-extension/index.ts` (minimal MCP & policy bridge)
 - **Intent & violation harm (1 sentence):** Ensure Pi RPC sessions never emit post-abort/post-exit deltas, never corrupt active model state during tool calls or failed `set_model` switches, never leak secrets into `argv` or allow writes in `readonly`/plan mode or path traversal on session JSONL files, and never leak `thinking` blocks into user-facing prose.
 
 ## Requirement Mapping
@@ -46,6 +46,6 @@
 - **Unchecked (caller obligations & TCB):**
   - OS `umask`/`chmod`/`lstat` syscalls that populate `agentDirMode0700`, `configFileMode0600`, `sessionPathConfined`, and `secretsInArgv` in `OrbCore.RemoteDispatch` and `OrbNode.PiRpc`.
   - Raw JSONL parsing (`OrbBin.Json.parse`) extracting `PiExtractedEventTag` from `pi --mode rpc` stdout (`extractInTcb`).
-  - Node.js / Pi runtime (`@mariozechner/pi-coding-agent`) and TypeScript extension (`pi/orb-extension/index.ts`) execution semantics, HTTP transport to Core's Streamable HTTP MCP endpoint, and stdio IPC with `turbo-lean mcp`.
+  - Node.js / Pi runtime (`@mariozechner/pi-coding-agent`) and TypeScript extension (`lean/OrbCore/pi/orb-extension/index.ts`) execution semantics, HTTP transport to Core's Streamable HTTP MCP endpoint, and stdio IPC with `turbo-lean mcp`.
 - **Outside scope:**
   - Upstream LLM provider behavior, network/TLS transport faults, Linux cgroup/systemd isolation (covered by separate specs), and interactive TUI mode of Pi.

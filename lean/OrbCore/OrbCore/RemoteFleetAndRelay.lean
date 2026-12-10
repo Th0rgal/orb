@@ -10,6 +10,7 @@
      `/api/nodes/:name/{cordon,uncordon,capacity}`, and `/api/durable-jobs*`.
   (`0 import Lean`, `0 sorryAx`).
 -/
+import OrbCore.FleetState
 import Std.Sync.Mutex
 import Orb.LaunchAdmission
 import LeanSys.Auth
@@ -1083,43 +1084,6 @@ def resolveManagedProviderTransport (dataRoot provider : String) :
 /-- Resolve credentials only inside Core; unsupported providers never create fake rows. -/
 def resolveManagedProvider (dataRoot provider : String) : IO (Except String ManagedProvider.Provider) := do
   return (← resolveManagedProviderTransport dataRoot provider).map fun (entry, transport) => entry.create transport
-
-/-- Cached availability & observed catalog fields for one `(dataRoot, provider, secretStamp)` (`PROV06` pattern). -/
-structure CachedManagedProviderObservation where
-  dataRoot       : String
-  provider       : String
-  secretStamp    : UInt64 × UInt64
-  fetchedMs      : Nat
-  availability   : JVal
-  observedFields : Array (String × JVal) := #[]
-  deriving Inhabited
-
-structure ManagedProviderCatalogCacheState where
-  entries     : Array CachedManagedProviderObservation := #[]
-  generations : Array (String × Nat) := #[]
-  inFlight    : Array (String × Nat × Task (Except IO.Error CachedManagedProviderObservation)) := #[]
-  deriving Inhabited
-
-/-- In-memory SWR + singleflight catalog cache (`60s` fresh window, `<15 ms` warm/stale reads,
-    deduplicated background `IO.asTask` refresh modeled on `PROV06` `ProviderRuntimeHub`). -/
-structure ManagedProviderCatalogCache where
-  mu           : Std.Mutex ManagedProviderCatalogCacheState
-  freshTtlMs   : Nat := 60000
-  nowMs        : IO Nat := IO.monoMsNow
-  colabHub     : ManagedProvider.ColabPoolSwrHub := ManagedProvider.globalColabPoolSwrHub
-  colabCache   : ManagedProvider.ColabAvailabilityCache := ManagedProvider.colabAvailabilityCache
-  transportOv? : Option (String → Option ManagedProvider.Transport) := none
-  deriving Nonempty
-
-def newManagedProviderCatalogCache (freshTtlMs : Nat := 60000) (nowMs : IO Nat := IO.monoMsNow)
-    (colabHub : ManagedProvider.ColabPoolSwrHub := ManagedProvider.globalColabPoolSwrHub)
-    (colabCache : ManagedProvider.ColabAvailabilityCache := ManagedProvider.colabAvailabilityCache)
-    (transportOv? : Option (String → Option ManagedProvider.Transport) := none) :
-    IO ManagedProviderCatalogCache := do
-  return { mu := ← Std.Mutex.new {}, freshTtlMs, nowMs, colabHub, colabCache, transportOv? }
-
-initialize globalManagedProviderCatalogCache : ManagedProviderCatalogCache ←
-  newManagedProviderCatalogCache
 
 private def managedCatalogProbeKey (dataRoot provider : String) (stamp : UInt64 × UInt64) : String :=
   s!"{dataRoot}\x00{provider}\x00{stamp.1}:{stamp.2}"

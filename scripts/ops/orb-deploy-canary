@@ -62,7 +62,7 @@ def impact(paths, ag_changed=False):
     for path in paths:
         if path.startswith(CLIENT_DIRS):
             continue
-        if path in PI_PATHS or path.startswith("pi/"):
+        if path in PI_PATHS or path.startswith("lean/OrbCore/pi/"):
             harnesses.add("pi")
         elif path in AG_PATHS:
             ag_changed = True

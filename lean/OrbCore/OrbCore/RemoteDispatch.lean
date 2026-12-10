@@ -518,7 +518,7 @@ def piCatalogFor (store : CoreStore) (ownerUserId bootstrapAdminId modelKey : St
 
 /-- The versioned Pi MCP bridge shipped with this Core release. -/
 private def embeddedPiOrbExtensionTs : String :=
-  include_str "../../../pi/orb-extension/index.ts"
+  include_str "../pi/orb-extension/index.ts"
 
 /-- Hosts an Antigravity turn's commands reach directly instead of through the account relay:
     loopback and GitHub. Only Google must see the account's exit; GitHub's Go client (`gh`)
