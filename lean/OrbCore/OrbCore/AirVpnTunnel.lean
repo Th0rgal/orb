@@ -19,6 +19,9 @@ structure Tunnel where
   its process id to another process, so the child is never polled, signalled
   or awaited again. -/
   reaped : IO.Ref Bool
+  /-- The last exit this child was seen to use, with when and for which server and country.
+  While the child lives, a check within `verifiedTtlMs` reuses it instead of probing again. -/
+  verified : IO.Ref (Option (Nat × String × String × VerifiedTunnel))
 
 /-- The first check that sees the exit also reaps the child, which frees its
 process id. Every later check answers from the record. Callers hold the
@@ -76,16 +79,25 @@ private def start (profile : DeviceProfile) (port : UInt16) : IO (Except String 
   let some result ← IO.wait started.result? | return .error "vpn_start_failed"
   let sessionEvidence ← IO.mkRef none
   let reaped ← IO.mkRef false
-  return result.map fun child => ⟨child, port, profile.addresses, sessionEvidence, release, owner, reaped⟩
+  let verified ← IO.mkRef none
+  return result.map fun child => ⟨child, port, profile.addresses, sessionEvidence, release, owner, reaped, verified⟩
 
 private def ownsSession (addresses : List ExitAddress) (session : JVal) : Bool :=
   ((session.fieldStr? "vpn_ip").bind AirVpnObservation.parseExit?).any addresses.contains
+
+/-- How long a verified exit is trusted while its tunnel's child keeps running (Thomas, 10 Dec
+2026: Connect and back-to-back turns re-probed the exit every time, 3–10 s each). A child that
+exits is never trusted again (`exited`), and a failed probe clears the record. -/
+def verifiedTtlMs : Nat := 30000
 
 /-- The caller must hold the allocation lock while associating this observation
 with a live generation and publishing the admitted binding. -/
 def Tunnel.verify (t : Tunnel) (root server country : String) : IO (Option VerifiedTunnel) := do
   if ← t.exited then return none
   let now ← IO.monoMsNow
+  if let some (checkedAt, s, c, ev) ← t.verified.get then
+    if s == server && c == country && now >= checkedAt && now - checkedAt < verifiedTtlMs then
+      return some ev
   -- Keep only this child's matching session rows. Every dispatch still probes
   -- the actual exit, and a replacement child starts with an empty cache.
   let recent := (← t.sessionEvidence.get).filter fun (checked, _) => now >= checked && now - checked < 10000
@@ -98,6 +110,7 @@ def Tunnel.verify (t : Tunnel) (root server country : String) : IO (Option Verif
   let evidence ← AirVpnObservation.observe t.port ipv6 server country sessions
   if ← t.exited then return none
   if evidence.isSome && recent.isNone then t.sessionEvidence.set (some (now, sessions))
+  t.verified.set (evidence.map fun ev => (now, server, country, ev))
   return evidence
 
 def checkReservation (addresses : List ExitAddress) (sessions : Array JVal)
