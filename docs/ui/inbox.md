@@ -184,3 +184,34 @@ To capture the IDs of the visible badges for a read-only comparison, evaluate
 trial with `ORB_TRACE_INBOX_IDS=1`. Its stderr prints `Inbox badge IDs:` when
 the displayed snapshot changes. Capture both for the same account and selected
 mission. Opening an unread conversation changes the receipt being compared.
+
+## Android notifications
+
+`OrbNotificationModel.plan` (Android, `OrbNotificationModel.kt`) derives the
+shade from the Inbox items in one place; `OrbNotifications.reconcile` only
+renders it. Tests: `OrbNotificationModelTest`.
+
+- **Overview.** Running missions, unread completions and unread failures share
+  one silent, updating notification (`3 running · 2 ready`). It reuses the
+  background-connection (foreground service) notification, so there is no
+  second permanent card. Expanding it lists up to six short lines, failures
+  first.
+- **Needs you.** Only a pending question, an approval or plan review, a blocked
+  mission, or a finished turn that asks a question gets its own card. These are
+  the only interruptive notifications. The card title is the short mission
+  name; the subtext is `Needs you · <project>`; the body is the actual
+  question. Approvals get **Review**, questions get **Reply** (inline reply).
+  Two or more cards collapse under an explicit group summary.
+- **Content accuracy.** A failure shows the mission's own error (remote job
+  error, `error`, last own text, `terminal_reason`), never the AI summary,
+  which may describe an earlier successful turn. A completion uses the AI
+  summary only when it was written for the current update.
+- **Lifecycle.** A card's identity is its pending call id (or state, status
+  and question text): reconnects, summary refreshes and timestamp bumps never
+  re-alert, and a dismissed card stays dismissed until the question changes.
+  Cards for missions that were read, resolved or resumed are removed.
+- **Icons.** The status bar uses the monochrome `ic_stat_orb` glyph; the large
+  icon is the Orb image with a colour + symbol badge (amber `?`/`!`, red `×`,
+  green `✓`). No emoji prefixes.
+
+Desktop has no OS-notification equivalent of this overview yet (parity gap).

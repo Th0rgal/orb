@@ -9,7 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
-import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -22,7 +21,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
-import sh.sandboxed.dashboard.R
 
 /** Pure decisions for the background bridge, kept free of Android types so they unit-test on the JVM. */
 object OrbNotificationBridgePolicy {
@@ -56,6 +54,7 @@ class OrbNotificationService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundCompat()
+        isRunning = true
         if (scope == null) {
             val s = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             scope = s
@@ -65,6 +64,7 @@ class OrbNotificationService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         scope?.cancel()
         scope = null
         super.onDestroy()
@@ -73,19 +73,13 @@ class OrbNotificationService : Service() {
     private fun startForegroundCompat() {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_BRIDGE, "Orb — background connection", NotificationManager.IMPORTANCE_MIN).apply {
-                description = "Keeps Orb listening for approvals and decisions while the app is closed."
+            NotificationChannel(CHANNEL_BRIDGE, "Overview", NotificationManager.IMPORTANCE_MIN).apply {
+                description = "One quiet, updating summary of running and finished missions. Keeps Orb listening for approvals while the app is closed."
                 setShowBadge(false)
             }
         )
-        val n: Notification = NotificationCompat.Builder(this, CHANNEL_BRIDGE)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Orb is listening for approvals")
-            .setOngoing(true)
-            .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .build()
+        OrbNotifications.init(applicationContext, startBridge = false)
+        val n: Notification = OrbNotifications.foregroundNotification(this)
         startForeground(FGS_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
     }
 
@@ -136,7 +130,10 @@ class OrbNotificationService : Service() {
 
     companion object {
         const val CHANNEL_BRIDGE = "orb_bridge"
-        private const val FGS_ID = 0x0FB1D6E
+        const val FGS_ID = 0x0FB1D6E
+
+        @Volatile var isRunning = false
+            private set
 
         fun start(context: Context) {
             try {
