@@ -263,3 +263,11 @@ allow = [
   "OrbNode.Posix=OrbNode.Posix.pollPid=orb_node_poll_pid",
   "OrbNode.Posix=OrbNode.Posix.killPgrp=orb_node_kill_pgrp",
 ]
+
+# `initialize` taints every importer in another package unless attested here. The
+# module holds only orb-privd's process-wide refs and locks, and turbo-lean still
+# refuses it if it ever reads host state. Keep the list to exact module names.
+[host_effects]
+trust_pure_elab = [
+  "OrbBin.PrivdState",
+]

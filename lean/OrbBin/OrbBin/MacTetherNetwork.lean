@@ -1,5 +1,6 @@
 import OrbBin.PosixExt
 import OrbBin.Json
+import OrbBin.PrivdState
 import Std.Sync.Mutex
 
 namespace OrbBin.MacTetherNetwork
@@ -64,8 +65,6 @@ private def ownedLink? (l : Link) : IO (Option Bool) := do
   -- a crash between the two still leaves a journaled, attributable device.
   return some ((row.fieldOrNull "linkinfo").fieldStr? "info_kind" == some "wireguard" &&
     row.fieldStr? "group" == some l.table && (alias.isEmpty || alias == l.alias))
-
-initialize networkLock : Std.Mutex Unit ← Std.Mutex.new ()
 
 private def removeFileIfPresent (file : System.FilePath) : IO Unit := do
   if (← statPath file.toString).exists_ then IO.FS.removeFile file

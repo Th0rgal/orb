@@ -179,18 +179,23 @@ jobs:
         run: echo "binary=$(command -v turbo-lean)" >> "$GITHUB_OUTPUT"
       - name: Export the verified Orb library targets using the producing verifier
         if: steps.module-producer.outcome == 'success'
-        uses: Th0rgal/turbo-lean/.github/actions/stage-cache-cones@50ef81e87f6ea5fdbc4a2ec3c6d682a04d9e4dad
+        uses: Th0rgal/turbo-lean/.github/actions/stage-cache-cones@19b3f3c97c6951304f7cd6a4fa4ccb3b503acb4b
         env:
           TURBO_LEAN_EMIT_C: "1"
         with:
           producer: ${{ steps.module-producer.outputs.binary }}
           project-dir: lean
           targets: Orb
-          # turbo-lean 539bdff cannot export the OrbNetLeaf, OrbBin, OrbNode or
-          # OrbCore cones yet: `export --cone` expands the DAG untrusted and
-          # rejects packages with custom C targets ("Untrusted verification
-          # rejects dynamic Lake recipes"), docs/ci/latency.md.
-          additional-projects: '{"LeanMesh":["LeanMesh"],"OrbClient":["OrbClient","orb-client-test"]}'
+          additional-projects: >-
+            {
+            "LeanMesh": ["LeanMesh"],
+            "OrbNetLeaf": ["OrbNetLeaf", "orb-net-leaf-test"],
+            "OrbBin": ["OrbBin", "fido-agent-proxy", "orb-privd", "orb-sudo", "lean-mesh-cli", "palomactl", "sandboxed-mcp", "workspace-mcp", "desktop-mcp", "automation-manager-mcp", "orb-bin-test"],
+            "OrbNode": ["OrbNode", "orb-node", "orb-node-test"],
+            "OrbCore": ["OrbCore", "orb-core", "orb-core-test", "orb-spec-runner", "orb-airvpn-sidecar-test"],
+            "OrbLocald": ["OrbLocald", "orb-locald", "orb-locald-test"],
+            "OrbClient": ["OrbClient", "orb-client-test"]
+            }
           stage-dir: ${{ runner.temp }}/module-cache
       - name: Verify the module scope and checksum the public pack
         id: module-scope

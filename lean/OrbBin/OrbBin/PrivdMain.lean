@@ -13,6 +13,7 @@ import OrbBin.PosixExt
 import OrbBin.Json
 import OrbBin.HttpClient
 import OrbBin.PrivdShared
+import OrbBin.PrivdState
 import Std.Sync.Mutex
 
 namespace OrbBin.Privd
@@ -617,8 +618,6 @@ def handleEnsureMissionUser (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (peer :
 
 private def privdStateDir : IO String := do
   return stripTrailingSlash ((← getEnvNonEmpty "ORB_PRIVD_STATE_DIR").getD "/run/orb-privd-jobs")
-
-initialize privdSystemdExpandEnvCache : IO.Ref (Option Bool) ← IO.mkRef none
 
 def escapeSystemdExecArgDollar (arg : String) : String :=
   String.intercalate "$$" (arg.splitOn "$")
@@ -1284,8 +1283,6 @@ private def verifyTetherForPrivd (cfg : PrivdConfig) (reqId leaseTok mid : Strin
     if desktop != (tether.fieldStr? "effective_scope" == some "desktop_control") then
       return .error "Tether scope mismatch"
     return .ok tether
-
-initialize desktopLeaseLock : Std.Mutex Unit ← Std.Mutex.new ()
 
 private def handleDesktopControl (cfd : LeanSys.Posix.Fd) (cfg : PrivdConfig) (peer : PeerCred)
     (req : JVal) (action : String) : IO Unit := do
