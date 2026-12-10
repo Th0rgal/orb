@@ -32,6 +32,7 @@ import OrbCore.TelemetryAndVoice
 import OrbCore.AccountVpnPool
 import OrbCore.AccountVpnRelay
 import OrbCore.NodeLoginSync
+import OrbCore.GoogleAiPlanAccounts
 
 namespace OrbCore.RemoteDispatch
 
@@ -554,7 +555,8 @@ def resolveAntigravityVpnProxyEnvs
     (store : CoreStore)
     (sup : RemoteJobSupervisor)
     (accountId? : Option String)
-    (apiBase : String) : IO (Except String (Array (String × String))) := do
+    (apiBase : String)
+    (http : Bool := false) : IO (Except String (Array (String × String))) := do
   let some acct := accountId?.map (·.trimAscii.toString) |>.filter (!·.isEmpty) | return .ok #[]
   let .ok pref? ← OrbCore.AccountVpnRoutes.read store.missionsDb acct
     | return .error "antigravity_vpn_route_store_unavailable"
@@ -565,6 +567,8 @@ def resolveAntigravityVpnProxyEnvs
     return .error s!"antigravity_vpn_unavailable:{e}"
   let some buildUrl := sup.vpnMeshRelayUrl? | return .error "antigravity_vpn_relay_unconfigured"
   let some proxyUrl := buildUrl "antigravity" acct | return .error "antigravity_vpn_relay_unconfigured"
+  -- OpenCode and Pi (`fetch` in Bun and Node) speak only HTTP `CONNECT` to a proxy.
+  let proxyUrl := if http then OrbCore.AccountVpnRelay.httpProxyUrl proxyUrl else proxyUrl
   return .ok (antigravityVpnProxyEnvPairs proxyUrl apiBase)
 
 /-- Provider category whose login a harness uses without Core's router
@@ -1123,6 +1127,90 @@ def adminDirectAntigravityStaticTarget?
   let chosen? ← chooseAntigravityAccount? store hub? nowSec activeAdminAg vpnBlocked model
   return some ((chosen?.map (·.boundOauthFile)).getD "")
 
+/-- The Antigravity accounts whose Google AI Ultra plan sign-ins a turn of `ownerUserId` may
+    borrow, in priority order: enabled (also for them), and for a member only accounts they added,
+    as for Antigravity on Core accounts (`Control.issueLocalAntigravityGrant`). -/
+def planCandidates (store : CoreStore) (coreWorkDir ownerUserId : String) : IO (Array String) := do
+  let owner? ← if ownerUserId.isEmpty then pure none else getUserById? store ownerUserId
+  let admin := ownerUserId.isEmpty || owner?.any (·.role == "admin")
+  let prefs ← if ownerUserId.isEmpty then pure #[] else getUserProviderPrefs store ownerUserId
+  return ((← loadHydratedProviders store coreWorkDir).filter fun hp =>
+    hp.providerType == "antigravity" && hp.enabled && isUserProviderEnabled prefs hp.id &&
+      (admin || providerAddedBy hp ownerUserId)).map (·.id)
+
+/-- Shell function `orb_plan_back FILE`: send the sign-in a plan turn's harness left in `FILE` back
+    to Core under the turn's lease (`GoogleAiPlanAccounts.handleTurnLogin`), straight to Core's API
+    (its host is in `NO_PROXY`). The lease and the sign-in travel in the body, never in `argv`. -/
+def planWriteBackShell : String :=
+  "orb_plan_back() { [ -s \"$1\" ] || return 0; " ++
+  "printf '{\"lease\":\"%s\",\"login_b64\":\"%s\"}' \"$orb_plan_lease\" \"$(base64 < \"$1\" | tr -d '\\n\\r')\" | " ++
+  "curl -fsS -m 30 -X PUT -H 'Content-Type: application/json' --data-binary @- \"$orb_plan_url\" >/dev/null 2>&1 || " ++
+  "echo 'Orb could not save the refreshed Google AI Ultra plan sign-in.' >&2; }; " ++
+  "orb_plan_lease=$ORB_PLAN_LEASE; orb_plan_url=$ORB_PLAN_WRITEBACK_URL; "
+
+/-- Remove the lent sign-in and its lease from the environment the harness (and every command it
+    runs) inherits, once the turn's files are staged. -/
+def planUnsetShell : String :=
+  "unset ORB_PLAN_LOGIN_B64 ORB_PLAN_LEASE ORB_PLAN_WRITEBACK_URL; "
+
+/-- A Google AI Ultra plan turn of `harness` on another machine: the owner's account whose sign-in
+    can run now (`GoogleAiPlanAccounts.choose`, passing over accounts whose VPN route waits), lent to
+    this turn, and that account's VPN exit through Core's relay. The environment carries the
+    sign-in's file (`ORB_PLAN_LOGIN_B64`), the lease and where to write back; the command stages
+    and removes them (`planWriteBackShell`, `planUnsetShell`). The harness talks to Google itself. -/
+def preparePlanTurn (store : CoreStore) (sup : RemoteJobSupervisor) (coreWorkDir : String)
+    (spec : RemoteTurnSpec) (harness apiBase : String) (nowSec : UInt64) :
+    IO (Except String (Array (String × String))) := do
+  if apiBase.isEmpty then
+    return .error "SANDBOXED_PUBLIC_URL must be configured for Google AI Ultra plan turns on other machines"
+  let root := store.rootDir
+  let plans ← OrbCore.GoogleAiPlanAccounts.load root
+  let candidates ← planCandidates store coreWorkDir spec.ownerUserId
+  let account ← match ← OrbCore.GoogleAiPlanAccounts.choose plans candidates harness nowSec.toNat
+      (antigravityVpnBlocked store sup) with
+    | .ok a => pure a
+    | .error e => return .error e
+  let vpnEnv ← match ← resolveAntigravityVpnProxyEnvs store sup (some account) apiBase (http := true) with
+    | .ok e => pure e
+    | .error e => return .error e
+  let (login, token) ← match ← OrbCore.GoogleAiPlanAccounts.lend root spec.missionId account harness nowSec.toNat with
+    | .ok r => pure r
+    | .error e => return .error e
+  let some file := OrbBin.GoogleAiPlan.loginFile? harness login
+    | OrbCore.GoogleAiPlanAccounts.release root spec.missionId; return .error "google_ai_plan_login_unreadable"
+  return .ok (vpnEnv ++ #[
+    ("ORB_PLAN_LOGIN_B64", base64Encode file.toUTF8),
+    ("ORB_PLAN_LEASE", token),
+    ("ORB_PLAN_WRITEBACK_URL", s!"{apiBase}/api/google-ai-plan/turn-login")])
+
+/-- The command of an OpenCode plan turn on a node. Nodes keep OpenCode 1.x as `opencode` for
+    every other turn; the plan needs OpenCode >= 2.5.1, shipped beside it as `opencode-v2`, which
+    the turn puts first on `PATH` as `opencode` (so `sandboxed-node opencode-acp` runs it too). The
+    turn gets private data, config and state directories with the lent sign-in imported, a fresh
+    session (the conversation so far arrives in the prompt), and no Orb configuration: the model is
+    OpenCode's own provider. The sign-in OpenCode refreshed goes back to Core afterwards. -/
+def openCodePlanCommand (model : String) (plan : Bool) : String :=
+  let m := shellSingleQuote model
+  let acp := if plan then " --plan" else ""
+  let agent := if plan then " --agent plan" else ""
+  "orb_plan_oc=$(umask 077 && mktemp -d \"${TMPDIR:-/tmp}/orb-plan-oc.XXXXXX\") || exit 1; " ++
+  planWriteBackShell ++
+  "orb_oc2=$(command -v opencode-v2 2>/dev/null); " ++
+  "if [ -z \"$orb_oc2\" ] && opencode --version 2>/dev/null | grep -Eq '(^|[ v])2[.]'; then orb_oc2=$(command -v opencode); fi; " ++
+  "[ -n \"$orb_oc2\" ] || { rm -rf \"$orb_plan_oc\"; echo 'Google AI Ultra plan turns need OpenCode 2.5.1 or newer on this machine (opencode-v2).' >&2; exit 127; }; " ++
+  "mkdir -p \"$orb_plan_oc/bin\" \"$orb_plan_oc/data\" \"$orb_plan_oc/config\" \"$orb_plan_oc/state\" && ln -s \"$orb_oc2\" \"$orb_plan_oc/bin/opencode\" || exit 1; " ++
+  "export PATH=\"$orb_plan_oc/bin:$PATH\" XDG_DATA_HOME=\"$orb_plan_oc/data\" XDG_CONFIG_HOME=\"$orb_plan_oc/config\" " ++
+  "XDG_STATE_HOME=\"$orb_plan_oc/state\" XDG_CACHE_HOME=\"${HOME:-/tmp}/.cache/orb-plan-opencode\" OPENCODE_CONFIG_CONTENT='{}'; " ++
+  "(umask 077; printf %s \"$ORB_PLAN_LOGIN_B64\" | base64 -d > \"$orb_plan_oc/login.json\") && " ++
+  "opencode auth import \"$orb_plan_oc/login.json\" --standalone >/dev/null 2>&1; orb_imp=$?; rm -f \"$orb_plan_oc/login.json\"; " ++
+  planUnsetShell ++
+  "[ \"$orb_imp\" = 0 ] || { rm -rf \"$orb_plan_oc\"; echo 'OpenCode could not import the Google AI Ultra plan sign-in.' >&2; exit 1; }; " ++
+  "if sandboxed-node opencode-acp --probe </dev/null >/dev/null 2>&1; then " ++
+  s!"sandboxed-node opencode-acp{acp} --model {m}; " ++
+  s!"else opencode run --standalone --format json --thinking --auto{agent} --model {m}; fi <&3; orb_rc=$?; " ++
+  "opencode auth export google-ai-plan --standalone > \"$orb_plan_oc/login.out\" 2>/dev/null; " ++
+  "orb_plan_back \"$orb_plan_oc/login.out\"; rm -rf \"$orb_plan_oc\"; exit $orb_rc"
+
 def prepareRemoteHarnessCommand
     (store : CoreStore)
     (mc? : Option ManagedComputeStore)
@@ -1131,9 +1219,10 @@ def prepareRemoteHarnessCommand
     (coreWorkDir effNodeId jobId : String)
     (spec : RemoteTurnSpec)
     (nowSec : UInt64) : IO (Except String PreparedRemoteCommand) := do
-  -- Google AI Ultra plan models never run on Core's accounts or through its router.
-  if let some why := OrbBin.GoogleAiPlan.refusal? spec.backend spec.modelOverride true nowSec.toNat then
+  -- A Google AI Ultra plan model runs only in the harness that names it, until the pilot ends.
+  if let some why := OrbBin.GoogleAiPlan.refusal? spec.backend.trimAscii.toString.toLower spec.modelOverride nowSec.toNat then
     return .error why
+  let planTurn := OrbBin.GoogleAiPlan.isPlanModel spec.modelOverride
   let tags := parseTagsArray spec.tagsJson
   let wsPrefix := buildWorkspacePrefix coreWorkDir spec.workingDirectory tags
   let (apiBase, proxyBase) ← resolveRemoteCallbackUrls sup effNodeId
@@ -1158,7 +1247,9 @@ def prepareRemoteHarnessCommand
       (trimmedPrompt.drop 5).trimAscii.toString
     else
       spec.prompt
-  let resumeSid? := spec.resumeSessionId?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
+  -- An OpenCode plan turn starts a fresh session in a private data directory (`openCodePlanCommand`).
+  let resumeSid? := if planTurn && spec.backend.trimAscii.toString.toLower == "opencode" then none
+    else spec.resumeSessionId?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
   let deliveredPrompt ←
     if resumeSid?.isNone && !spec.sideQuestion && spec.goalDispatch?.isNone then
       buildFreshSessionTranscriptHandoff store spec.missionId deliveredPrompt
@@ -1186,7 +1277,15 @@ def prepareRemoteHarnessCommand
     let pTok ← match ← mintMissionProxyToken store spec.missionId spec.ownerUserId (nowSec + 86400) with
       | .ok t => pure t
       | .error e => return .error s!"failed to mint mission proxy token: {e}"
-    let modelKey := normalizePiModelKey spec.modelOverride
+    -- A plan model is Pi's own provider (`google-ai-ultra/…`), with the lent sign-in in `auth.json`.
+    let mut planEnv : Array (String × String) := #[]
+    if planTurn then
+      match ← preparePlanTurn store sup coreWorkDir spec "pi" apiBase nowSec with
+      | .ok e => planEnv := e
+      | .error e => return .error e
+    let modelKey := if planTurn then "builtin/smart" else normalizePiModelKey spec.modelOverride
+    let (piProvider, piModel) := if planTurn then ("google-ai-ultra", OrbBin.GoogleAiPlan.bareModel spec.modelOverride)
+      else ("orb", modelKey)
     -- Gather the complete Orb Core routable model catalog (chains + curated + user-configured + current override)
     -- so mid-session `set_model` can switch to any model on the same persistent JSONL session.
     let extraCatalog ← piCatalogFor store spec.ownerUserId bootstrapAdminId modelKey
@@ -1211,23 +1310,31 @@ def prepareRemoteHarnessCommand
       "ln -sfn \"$ORB_PI_EXTENSION_PATH\" \"$orb_pi_root/extensions/orb-extension/index.ts\"; " ++
       "else orb_ext_tmp=$(mktemp \"$orb_pi_root/extensions/orb-extension/.index.XXXXXX\") && " ++
       "printf %s \"$ORB_PI_EXT_B64\" | base64 -d > \"$orb_ext_tmp\" && " ++
-      "mv -f \"$orb_ext_tmp\" \"$orb_pi_root/extensions/orb-extension/index.ts\"; fi) || exit 1; " ++
+      "mv -f \"$orb_ext_tmp\" \"$orb_pi_root/extensions/orb-extension/index.ts\"; fi; " ++
+      -- A plan turn's lent sign-in; any other turn leaves none behind.
+      "if [ -n \"${ORB_PLAN_LOGIN_B64:-}\" ]; then printf %s \"$ORB_PLAN_LOGIN_B64\" | base64 -d > \"$orb_pi_root/auth.json\" && " ++
+      "chmod 600 \"$orb_pi_root/auth.json\"; else rm -f \"$orb_pi_root/auth.json\"; fi) || exit 1; " ++
       s!"export PI_CODING_AGENT_DIR=\"${"{HOME:-/tmp}"}/.pi/orb-missions/{safeMissionSeg}\"; " ++
       "orb_guard_dir=\"$PI_CODING_AGENT_DIR/extensions/orb-compaction\"; " ++ guardStage ++
       "orb_pi_session=\"$PI_CODING_AGENT_DIR/sessions/mission.jsonl\"; " ++
       "orb_pi_ext=\"$PI_CODING_AGENT_DIR/extensions/orb-extension/index.ts\"; "
     let rpcInner :=
-      s!"sandboxed-node pi-rpc --provider orb --model {shellSingleQuote modelKey}{effArg}{planArg} --session \"$orb_pi_session\" --extension \"$orb_pi_ext\""
+      s!"sandboxed-node pi-rpc --provider {piProvider} --model {shellSingleQuote piModel}{effArg}{planArg} --session \"$orb_pi_session\" --extension \"$orb_pi_ext\""
     -- `pi -p` reads the piped prompt from stdin; it is never an argument (128 KiB exec limit).
     let cliFallback :=
-      s!"pi --mode json -p --provider orb --model {shellSingleQuote modelKey}{effArg}{planArg} --session \"$orb_pi_session\" --extension \"$orb_pi_ext\""
-    let cmd :=
-      wsPrefix ++ skillPrelude ++ fd3Prelude ++ piStagePrelude ++
+      s!"pi --mode json -p --provider {piProvider} --model {shellSingleQuote piModel}{effArg}{planArg} --session \"$orb_pi_session\" --extension \"$orb_pi_ext\""
+    let run :=
       "command -v pi >/dev/null 2>&1 || { echo 'pi is not installed on this node' >&2; exit 127; }; " ++
       "if sandboxed-node pi-rpc --probe </dev/null >/dev/null 2>&1; then " ++
       rpcInner ++ "; else " ++ cliFallback ++ "; fi <&3"
+    -- A plan turn sends the sign-in Pi refreshed back to Core, then removes it from the node.
+    let cmd :=
+      if planTurn then
+        wsPrefix ++ skillPrelude ++ fd3Prelude ++ planWriteBackShell ++ piStagePrelude ++ planUnsetShell ++ run ++
+        "; orb_rc=$?; orb_plan_back \"$PI_CODING_AGENT_DIR/auth.json\"; rm -f \"$PI_CODING_AGENT_DIR/auth.json\"; exit $orb_rc"
+      else wsPrefix ++ skillPrelude ++ fd3Prelude ++ piStagePrelude ++ run
     let mut envs : Array (String × String) :=
-      skillEnvs ++ promptEnvs ++ mcpEnvs ++ guardVars ++ #[
+      skillEnvs ++ promptEnvs ++ mcpEnvs ++ guardVars ++ planEnv ++ #[
         ("SANDBOXED_PROXY_API_KEY", pTok),
         ("NO_COLOR", "1"),
         ("PI_OFFLINE", "1"),
@@ -1239,6 +1346,14 @@ def prepareRemoteHarnessCommand
     if readOnlyFlag then
       envs := envs.push ("ORB_PI_READONLY", "1")
     return .ok { command := cmd, envPairs := envs, managedAuth := #[], proxyToken := pTok }
+
+  else if harness == "opencode" && planTurn then
+    let planEnv ← match ← preparePlanTurn store sup coreWorkDir spec "opencode" apiBase nowSec with
+      | .ok e => pure e
+      | .error e => return .error e
+    let cmd := wsPrefix ++ skillPrelude ++ fd3Prelude ++ openCodePlanCommand spec.modelOverride.trimAscii.toString isPlanPrompt
+    return .ok { command := cmd, envPairs := skillEnvs ++ promptEnvs ++ mcpEnvs ++ planEnv ++ #[("NO_COLOR", "1")],
+                 managedAuth := #[], proxyToken := "" }
 
   else if harness == "opencode" then
     if proxyBase.isEmpty then
@@ -2961,6 +3076,10 @@ partial def spawnRemoteJobPoller
               let nodeErr? := ((jv.fieldStr? "error").filter (!·.trimAscii.toString.isEmpty)).map fun msg =>
                 if backend == "antigravity" then (OrbBin.ClaudeControl.antigravityAccountError? msg).getD msg else msg
               let logTail := missionLogTail backend ((jv.fieldStr? "log_tail").getD "")
+              -- A Google AI Ultra plan turn: what its end says about the lent sign-in; the lease ends.
+              discard <| OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId
+                (if turnState == "succeeded" then none
+                 else some ((acc.lastError?.orElse (fun _ => nodeErr?)).getD logTail)) nowSec.toNat
               let exitCode := (jv.fieldInt? "exit_code").getD (if turnState == "succeeded" then 0 else 1)
               let finalText :=
                 if !acc.text.trimAscii.toString.isEmpty then acc.text

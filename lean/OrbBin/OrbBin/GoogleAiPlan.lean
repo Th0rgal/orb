@@ -3,12 +3,14 @@
   runs through 9 January 2027 with its own monthly allowance (separate from the Gemini app,
   AI Studio and Antigravity limits). See `docs/harnesses/google-ai-plan.md`.
 
-  Orb uses it only through the official harnesses, on the computer where the user signed in:
-  OpenCode >= 2.5.1 (provider `google-ai-plan`) and Pi >= 1.9.0 (provider `google-ai-ultra`).
-  Google forbids proxies, so a plan model never goes through Core's router or another relay:
-  Orb passes the model to the harness, which talks to Google itself with its own sign-in, and Orb
-  never reads, copies or forwards the plan token. Everything Orb knows about the plan here comes
-  from the harness: whether it is signed in, and the errors its turns end with.
+  Orb uses it only through the official harnesses: OpenCode >= 2.5.1 (provider `google-ai-plan`)
+  and Pi >= 1.9.0 (provider `google-ai-ultra`). Each sign-in is the harness's own (its Google
+  client, PKCE, a DPoP-bound refresh token), made on Core with the harness's own login command
+  and kept sealed per Antigravity account (`OrbCore.GoogleAiPlanAccounts`). A turn borrows it on
+  the machine that runs the harness; requests go from the harness straight to Google, never
+  through Core's router. This module holds what Core, nodes and `orb-locald` share: the models,
+  the providers, the login command and its output, the credential shapes, and the reading of a
+  plan turn's error.
 -/
 import Std
 import OrbBin.Json
@@ -28,16 +30,34 @@ def models : Array (String × String) := #[
   ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite")
 ]
 
+/-- The harnesses that run the plan. -/
+def harnesses : Array String := #["opencode", "pi"]
+
 /-- The harness's own provider for the plan; `none` for a harness without it. -/
 def providerFor? : String → Option String
   | "opencode" => some "google-ai-plan"
   | "pi" => some "google-ai-ultra"
   | _ => none
 
-/-- The harness command that signs in to the plan (interactive: a browser and a terminal). -/
-def loginCommand? : String → Option String
-  | "opencode" => some "opencode auth login google-ai-plan --method google"
-  | "pi" => some "pi auth login google-ai-ultra"
+/-- The oldest release of the harness that has the plan. -/
+def minVersion : String → List Nat
+  | "opencode" => [2, 5, 1]
+  | "pi" => [1, 9, 0]
+  | _ => []
+
+/-- Display name of a plan harness. -/
+def harnessName : String → String
+  | "opencode" => "OpenCode"
+  | "pi" => "Pi"
+  | h => h
+
+/-- The harness's own plan sign-in, run in a terminal: it prints Google's link and then reads the
+    final redirect address (the browser is elsewhere, so its loopback page cannot load). OpenCode
+    runs its own private server (`--standalone`) instead of a shared background service, so the
+    sign-in lands in the data directory Orb gave it. -/
+def signInArgs? : String → Option (Array String)
+  | "opencode" => some #["auth", "login", "google-ai-plan", "--method", "google", "--standalone"]
+  | "pi" => some #["auth", "login", "google-ai-ultra", "--no-browser"]
   | _ => none
 
 private def hasSub (s pat : String) : Bool := (s.splitOn pat).length > 1
@@ -47,16 +67,22 @@ def isPlanModel (model : String) : Bool :=
   let m := model.trimAscii.toString
   m.startsWith "google-ai-plan/" || m.startsWith "google-ai-ultra/"
 
+/-- The model id without the harness's provider (`gemini-4-neon`). -/
+def bareModel (model : String) : String :=
+  let m := model.trimAscii.toString
+  match m.splitOn "/" with
+  | _ :: rest@(_ :: _) => String.intercalate "/" rest
+  | _ => m
+
 /-- The plan's models as `harness` names them, with picker labels. -/
 def modelIds (harness : String) : Array (String × String) :=
   match providerFor? harness with
   | some p => models.map fun (id, label) => (s!"{p}/{id}", s!"{label} · Google AI Ultra plan")
   | none => #[]
 
-/-- Why a turn may not run `model` on `harness`, or `none` when it may. A plan model runs only in
-    the harness that names it that way, on this computer's own sign-in (never Core's accounts or
-    router), and only until the pilot ends. -/
-def refusal? (harness model : String) (onCoreAccounts : Bool) (nowEpoch : Nat) : Option String :=
+/-- Why a turn may not run `model` on `harness`, or `none` when it may: a plan model runs only in
+    the harness that names it that way, and only until the pilot ends. -/
+def refusal? (harness model : String) (nowEpoch : Nat) : Option String :=
   if !isPlanModel model then none
   else if nowEpoch ≥ pilotEndEpoch then
     some "Google's AI Ultra plan pilot for third-party apps ended on 9 January 2027."
@@ -66,12 +92,9 @@ def refusal? (harness model : String) (onCoreAccounts : Bool) (nowEpoch : Nat) :
     | some p =>
       if !model.trimAscii.toString.startsWith (p ++ "/") then
         some s!"In this harness the Google AI Ultra plan models are named {p}/…"
-      else if onCoreAccounts then
-        some ("Google AI Ultra plan models run only with this computer's own sign-in: Google does " ++
-          "not allow them through Orb's router. Choose this computer's account for this harness.")
       else none
 
-/-- What a plan turn's end says about the plan on this computer. -/
+/-- What a plan turn's end says about the plan sign-in it ran on. -/
 inductive Status where
   | ok
   | monthly
@@ -101,6 +124,28 @@ def resetHint (err : String) : String :=
   | none => ""
   | some rest => ((rest.takeWhile (fun c => c != '.' && c != ')' && c != '\n')).toString).trimAscii.toString
 
+private def unitSecs (u : String) : Nat :=
+  if u.startsWith "mo" then 30 * 86400
+  else if u.startsWith "w" then 7 * 86400
+  else if u.startsWith "d" then 86400
+  else if u.startsWith "h" then 3600
+  else if u.startsWith "m" then 60
+  else 0
+
+/-- Seconds until the allowance resets, from `resetHint` ("12 days", "3d 4h", "5 hours"); a day
+    when the hint says nothing usable. -/
+def resetSecs (hint : String) : Nat :=
+  let words := ((hint.toLower.replace "," " ").splitOn " ").filter (!·.isEmpty)
+  let step := fun (acc : Nat × Option Nat) (tok : String) =>
+    let digits := (tok.takeWhile Char.isDigit).toString
+    let rest := (tok.drop digits.length).toString
+    match digits.toNat?, acc.2 with
+    | some n, _ => if rest.isEmpty then (acc.1, some n) else (acc.1 + n * unitSecs rest, none)
+    | none, some n => (acc.1 + n * unitSecs tok, none)
+    | none, none => (acc.1, none)
+  let total := (words.foldl step (0, none)).1
+  if total == 0 then 86400 else total
+
 /-- The plan status a finished plan turn reports, from the error it ended with (`none`: success).
     `none` when the error says nothing about the plan (a burst limit the harness retried, a network
     error, a model not on the plan): the status then stays as it was. Matches the messages of
@@ -118,65 +163,135 @@ def classify? (err? : Option String) : Option (Status × String) :=
     else if hasSub l "plan is currently unavailable" || hasSub l "service_disabled" then some (.ended, "")
     else none
 
-/-- Pi's own check of its plan sign-in (`pi auth check --provider google-ai-ultra --no-refresh`,
-    Pi >= 1.9.0): `"ready"`, `"invalid"` (signed in, but Google no longer accepts it) or
-    `"not_ready"`. Pi prints only the status; Orb never reads the credential. -/
-def piAuthState (binPath : String) : IO String := do
-  if binPath.trimAscii.toString.isEmpty then return "not_ready"
-  match ← (IO.Process.output {
-      cmd := binPath, args := #["auth", "check", "--provider", "google-ai-ultra", "--json", "--no-refresh"]
-      env := #[("CI", some "1"), ("NO_COLOR", some "1")] }).toBaseIO with
-  | .error _ => return "not_ready"
-  | .ok out =>
-    match parse out.stdout.trimAscii.toString with
-    | .ok v =>
-      match v.fieldStr? "status" with
-      | some "ready" => return "ready"
-      | some "invalid" => return "invalid"
-      | _ => return "not_ready"
-    | .error _ => return "not_ready"
+/-! ## The harness's sign-in and its credential -/
 
-/-- OpenCode holds a plan sign-in: `opencode auth list` (>= 2.5.1) names the plan's integration. -/
-def openCodeSignedIn (binPath : String) : IO Bool := do
-  if binPath.trimAscii.toString.isEmpty then return false
-  match ← (IO.Process.output {
-      cmd := binPath, args := #["auth", "list"]
-      env := #[("CI", some "1"), ("NO_COLOR", some "1")] }).toBaseIO with
-  | .error _ => return false
-  | .ok out =>
-    if out.exitCode != 0 then return false
-    let l := (out.stdout ++ out.stderr).toLower
-    return hasSub l "google-ai-plan" || hasSub l "google ai ultra"
+/-- The value of `key` in a URL's query string. -/
+def queryParam? (url key : String) : Option String :=
+  let query := match url.splitOn "?" with
+    | _ :: rest@(_ :: _) => String.intercalate "?" rest
+    | _ => ""
+  let query := (query.takeWhile (· != '#')).toString
+  (query.splitOn "&").findSome? fun kv =>
+    match kv.splitOn "=" with
+    | k :: v@(_ :: _) => if k == key then some (String.intercalate "=" v) else none
+    | _ => none
 
-/-- One harness's plan row for the desktop: sign-in, the last status a turn reported and when. -/
-def statusRow (harness : String) (signedIn : Bool) (status : Option (Status × String × Nat))
-    (nowEpoch : Nat) : JVal :=
-  let (st, detail, statusAt) := status.getD (.ok, "", 0)
-  JVal.obj #[
-    ("harness", .str harness),
-    ("provider", .str ((providerFor? harness).getD "")),
-    ("signed_in", .bool signedIn),
-    ("status", .str (if nowEpoch ≥ pilotEndEpoch then Status.ended.key else st.key)),
-    ("detail", .str detail),
-    ("status_at", JVal.nat statusAt),
-    ("login_command", .str ((loginCommand? harness).getD "")),
-    ("pilot_end", JVal.nat pilotEndEpoch),
-    ("models", .arr (if signedIn && nowEpoch < pilotEndEpoch then
-      (modelIds harness).map fun (id, label) => .arr #[.str id, .str label] else #[]))
-  ]
+private def urlChar (c : Char) : Bool :=
+  c.toNat > 32 && c.toNat < 127 && c != '"' && c != '\'' && c != '<' && c != '>' && c != '\\'
+
+/-- Google's sign-in link in what the harness's login printed: the first
+    `https://accounts.google.com/` address, up to the first character no URL holds. -/
+def signInUrl? (out : String) : Option String :=
+  match (out.splitOn "https://accounts.google.com/").drop 1 |>.head? with
+  | none => none
+  | some rest =>
+    let tail := (rest.takeWhile urlChar).toString
+    if tail.isEmpty || (queryParam? tail "state").isNone then none
+    else some ("https://accounts.google.com/" ++ tail)
+
+/-- The address the user pasted, when it is the harness's loopback redirect for the sign-in that
+    printed `authUrl` (same `state`, a `code`) and safe to type into its terminal: one line of
+    plain URL characters. The harness checks the state again itself. -/
+def acceptRedirect? (authUrl pasted : String) : Option String :=
+  let p := pasted.trimAscii.toString
+  let state := (queryParam? authUrl "state").getD ""
+  if p.isEmpty || p.length > 4096 || state.isEmpty || !p.all urlChar then none
+  else if !(p.startsWith "http://127.0.0.1:" || p.startsWith "http://localhost:") then none
+  else if queryParam? p "state" != some state then none
+  else if ((queryParam? p "code").getD "").isEmpty then none
+  else some p
+
+/-- Pi's plan sign-in in its `auth.json` (`{"google-ai-ultra": {"type": "oauth", ...}}`), when it
+    holds a refresh token. -/
+def piLogin? (authJson : String) : Option JVal := do
+  let v ← (parse authJson).toOption
+  let entry ← v.field? "google-ai-ultra"
+  let refresh ← entry.fieldStr? "refresh"
+  if refresh.isEmpty then none else some entry
+
+/-- OpenCode's plan sign-in as `opencode auth export google-ai-plan` prints it (what
+    `opencode auth import` reads back), when it holds anything. -/
+def openCodeLogin? (out : String) : Option String :=
+  match parse out.trimAscii.toString with
+  | .ok (.arr xs) => if xs.isEmpty then none else some (renderCompact (.arr xs))
+  | .ok (.obj kvs) => if kvs.isEmpty then none else some (renderCompact (.obj kvs))
+  | _ => none
+
+/-- The sign-in Core keeps for `harness`, from what the harness wrote: Pi's `auth.json` or
+    OpenCode's export. -/
+def loginOf? (harness raw : String) : Option String :=
+  match harness with
+  | "pi" => (piLogin? raw).map renderCompact
+  | "opencode" => openCodeLogin? raw
+  | _ => none
+
+/-- The file a turn gives the harness for a kept sign-in: Pi's `auth.json` holding only that
+    entry, or OpenCode's export to import. -/
+def loginFile? (harness login : String) : Option String :=
+  match harness with
+  | "pi" => (parse login).toOption.map fun entry => renderCompact (.obj #[("google-ai-ultra", entry)])
+  | "opencode" => openCodeLogin? login
+  | _ => none
+
+/-- OpenCode's private directories for one plan turn or sign-in: its data (where the sign-in
+    lives), config and state stay in `dir`; its cache is `cacheDir`. `OPENCODE_CONFIG_CONTENT`
+    keeps Orb's router configuration out: plan models are OpenCode's own provider. Every OpenCode
+    command on it runs `--standalone` (its own server, not a shared background service). -/
+def openCodeEnv (dir cacheDir : String) : Array (String × String) :=
+  #[("XDG_DATA_HOME", s!"{dir}/data"), ("XDG_CONFIG_HOME", s!"{dir}/config"),
+    ("XDG_STATE_HOME", s!"{dir}/state"), ("XDG_CACHE_HOME", cacheDir), ("OPENCODE_CONFIG_CONTENT", "{}")]
+
+/-- The version a harness's `--version` printed (`opencode v2.5.1`, `1.9.0`). -/
+def parseVersion? (out : String) : Option (List Nat) :=
+  ((out.replace "\n" " ").splitOn " ").findSome? fun tok =>
+    let t := (tok.trimAscii.toString.dropWhile (· == 'v')).toString
+    let parts := t.splitOn "."
+    if parts.length ≥ 2 && parts.all (fun p => !p.isEmpty && p.all Char.isDigit) then
+      some (parts.map String.toNat!)
+    else none
+
+/-- `version ≥ min`, component by component (a missing component is 0). -/
+def versionAtLeast : List Nat → List Nat → Bool
+  | _, [] => true
+  | [], b :: bs => b == 0 && versionAtLeast [] bs
+  | a :: as, b :: bs => if a != b then a > b else versionAtLeast as bs
+
+/-- Plain text of terminal output: escape sequences and carriage returns removed. -/
+def plainText (s : String) : String := Id.run do
+  let mut out : Array Char := #[]
+  let mut esc := false
+  for c in s.toList do
+    if esc then
+      if c.isAlpha || c == '~' then esc := false
+    else if c.toNat == 27 then esc := true
+    else if c == '\r' then pure ()
+    else if c.toNat ≥ 32 || c == '\n' then out := out.push c
+  return String.ofList out.toList
+
+/-- Why a harness's sign-in failed, from its output: its last line that says so, without any
+    address (an address may carry the sign-in's state). -/
+def failureLine (out : String) : String :=
+  let lines := ((plainText out).splitOn "\n").map (·.trimAscii.toString)
+  let says := fun (l : String) =>
+    let low := l.toLower
+    !l.isEmpty && !hasSub low "http" && (hasSub low "fail" || hasSub low "error" || hasSub low "denied" || hasSub low "mismatch")
+  match (lines.filter says).getLast? with
+  | some l => (l.take 240).toString
+  | none => "The sign-in did not finish."
 
 def selfTest : IO Unit := do
   let now := 1797000000
   unless isPlanModel "google-ai-plan/gemini-4-carbon" && isPlanModel "google-ai-ultra/gemini-4-neon" &&
       !isPlanModel "orb/builtin/smart" && !isPlanModel "google/gemini-4-carbon" do
     throw (IO.userError "GoogleAiPlan: isPlanModel")
-  unless refusal? "opencode" "google-ai-plan/gemini-4-carbon" false now == none &&
-      refusal? "pi" "google-ai-ultra/gemini-4-neon" false now == none &&
-      (refusal? "pi" "google-ai-ultra/gemini-4-neon" true now).isSome &&
-      (refusal? "opencode" "google-ai-ultra/gemini-4-neon" false now).isSome &&
-      (refusal? "codex" "google-ai-plan/gemini-4-carbon" false now).isSome &&
-      (refusal? "pi" "google-ai-ultra/gemini-4-neon" false pilotEndEpoch).isSome &&
-      refusal? "pi" "orb/builtin/smart" true now == none do
+  unless bareModel "google-ai-ultra/gemini-4-neon" == "gemini-4-neon" && bareModel "gemini-4-neon" == "gemini-4-neon" do
+    throw (IO.userError "GoogleAiPlan: bareModel")
+  unless refusal? "opencode" "google-ai-plan/gemini-4-carbon" now == none &&
+      refusal? "pi" "google-ai-ultra/gemini-4-neon" now == none &&
+      (refusal? "opencode" "google-ai-ultra/gemini-4-neon" now).isSome &&
+      (refusal? "codex" "google-ai-plan/gemini-4-carbon" now).isSome &&
+      (refusal? "pi" "google-ai-ultra/gemini-4-neon" pilotEndEpoch).isSome &&
+      refusal? "pi" "orb/builtin/smart" now == none do
     throw (IO.userError "GoogleAiPlan: refusal?")
   let oc := "You've reached your monthly Google AI Ultra allowance in third-party apps. It resets in 12 days. Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset."
   let pi := "Monthly Google AI Ultra allowance reached (resets in 3d 4h). Use a Gemini API key until then."
@@ -189,11 +304,45 @@ def selfTest : IO Unit := do
       classify? (some "Couldn't reach Google. Check your connection and try again.") == none &&
       classify? none == some (.ok, "") do
     throw (IO.userError "GoogleAiPlan: classify?")
+  unless resetSecs "12 days" == 12 * 86400 && resetSecs "3d 4h" == 3 * 86400 + 4 * 3600 &&
+      resetSecs "5 hours, 30 minutes" == 5 * 3600 + 30 * 60 && resetSecs "" == 86400 && resetSecs "soon" == 86400 do
+    throw (IO.userError "GoogleAiPlan: resetSecs")
   unless (modelIds "pi").map (·.1) == #["google-ai-ultra/gemini-4-hydrogen", "google-ai-ultra/gemini-4-neon",
       "google-ai-ultra/gemini-4-carbon", "google-ai-ultra/gemini-3.5-flash-lite"] && (modelIds "codex").isEmpty do
     throw (IO.userError "GoogleAiPlan: modelIds")
-  let row := statusRow "pi" true (some (.monthly, "3d", 5)) pilotEndEpoch
-  unless row.fieldStr? "status" == some "ended" && (row.fieldArr? "models").map (·.size) == some 0 do
-    throw (IO.userError "GoogleAiPlan: statusRow after the pilot")
+  -- What Pi 1.9.0 and OpenCode 2.5.1 print under a pty (recorded 10 Dec 2026, ids shortened).
+  let piOut := "Open this URL to sign in:\r\n  https://accounts.google.com/o/oauth2/v2/auth?client_id=x.apps.googleusercontent.com&redirect_uri=http%3A%2F%2F127.0.0.1%3A40175%2Foauth2callback&response_type=code&state=UpFo-wYs&nonce=E9Y\r\nRequests on the Google AI Ultra plan follow Google's Unpaid Services terms.\r\nContinue with Google in your browser. If the browser is on another machine, paste the final URL from its address bar here: (http://127.0.0.1:40175/oauth2callback): "
+  let ocOut := "\x1b[?25l│\r\n●  https://accounts.google.com/o/oauth2/v2/auth?client_id=y&state=Ljcz0Go-tBCp&nonce=aSj\x1b[0m\r\n│\r\n◇  Waiting for authorization..."
+  let piUrl := (signInUrl? piOut).getD ""
+  unless piUrl.startsWith "https://accounts.google.com/o/oauth2/v2/auth?client_id=x" && piUrl.endsWith "nonce=E9Y" &&
+      queryParam? piUrl "state" == some "UpFo-wYs" && (signInUrl? ocOut).bind (queryParam? · "state") == some "Ljcz0Go-tBCp" &&
+      signInUrl? "Waiting for authorization..." == none do
+    throw (IO.userError "GoogleAiPlan: signInUrl?")
+  unless acceptRedirect? piUrl " http://127.0.0.1:40175/oauth2callback?code=4/0Ab&state=UpFo-wYs\n" ==
+        some "http://127.0.0.1:40175/oauth2callback?code=4/0Ab&state=UpFo-wYs" &&
+      acceptRedirect? piUrl "http://127.0.0.1:40175/oauth2callback?code=4/0Ab&state=other" == none &&
+      acceptRedirect? piUrl "http://127.0.0.1:40175/oauth2callback?state=UpFo-wYs" == none &&
+      acceptRedirect? piUrl "https://evil.example/cb?code=1&state=UpFo-wYs" == none &&
+      acceptRedirect? piUrl "http://127.0.0.1:1/cb?code=1&state=UpFo-wYs\n/quit" == none do
+    throw (IO.userError "GoogleAiPlan: acceptRedirect?")
+  let auth := "{\"google-ai-ultra\":{\"type\":\"oauth\",\"access\":\"a\",\"refresh\":\"r\",\"expires\":1,\"dpopKey\":{\"kty\":\"EC\"}},\"other\":{\"type\":\"api\"}}"
+  let some kept := loginOf? "pi" auth | throw (IO.userError "GoogleAiPlan: piLogin?")
+  unless (parse ((loginFile? "pi" kept).getD "")).toOption.bind (·.field? "other") |>.isNone do
+    throw (IO.userError "GoogleAiPlan: Pi's lent auth.json holds only the plan entry")
+  unless (piLogin? ((loginFile? "pi" kept).getD "")).bind (·.fieldStr? "refresh") == some "r" &&
+      loginOf? "pi" "{\"google-ai-ultra\":{\"type\":\"oauth\",\"refresh\":\"\"}}" == none &&
+      loginOf? "opencode" "[]" == none && loginOf? "opencode" "[{\"id\":\"c1\"}]" == some "[{\"id\":\"c1\"}]" &&
+      loginOf? "codex" auth == none do
+    throw (IO.userError "GoogleAiPlan: loginOf?")
+  unless (parseVersion? "opencode v2.5.1\n").map (versionAtLeast · (minVersion "opencode")) == some true &&
+      (parseVersion? "1.19.3").map (versionAtLeast · (minVersion "opencode")) == some false &&
+      (parseVersion? "1.9.0").map (versionAtLeast · (minVersion "pi")) == some true &&
+      (parseVersion? "1.7.0").map (versionAtLeast · (minVersion "pi")) == some false &&
+      parseVersion? "unknown" == none do
+    throw (IO.userError "GoogleAiPlan: versions")
+  unless failureLine "Open this URL\r\nFailed to log in to Google AI Ultra plan: Sign-in state mismatch\r\n" ==
+        "Failed to log in to Google AI Ultra plan: Sign-in state mismatch" &&
+      failureLine "error at http://127.0.0.1:1/?code=secret" == "The sign-in did not finish." do
+    throw (IO.userError "GoogleAiPlan: failureLine")
 
 end OrbBin.GoogleAiPlan

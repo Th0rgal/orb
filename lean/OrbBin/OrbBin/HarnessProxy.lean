@@ -29,6 +29,10 @@ structure HarnessProxySetup where
   accountId? : Option String := none
   /-- Private home holding the account's lent login; it is removed when the turn ends. -/
   loginHome? : Option String := none
+  /-- A Google AI Ultra plan turn on a sign-in Core lent (`OrbCore.GoogleAiPlanAccounts`): the
+      turn's lease token and the private directory holding the sign-in. -/
+  planLease? : Option String := none
+  planHome? : Option String := none
 
 /-- Harnesses that can take Core's router as their model endpoint. Antigravity (`agy`) has no
     base-URL setting, so it is not one of them. -/

@@ -903,6 +903,29 @@ def deleteAirVpnSecret (rootDir : String) (secret : AirVpnSecret) : IO (Except S
   finally
     closeFdRaw lock.toInt32
 
+/-- A Google AI Ultra plan sign-in Core keeps for one Antigravity account and harness
+    (`GoogleAiPlanAccounts.slotOf`), in the same Core-only encrypted store. -/
+private def planLoginSlot? (slot : String) : Option String :=
+  if !slot.isEmpty && slot.length ≤ 96 && slot.all (fun c =>
+      ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c ≤ '9') || c == '-') then
+    some ("google-ai-plan-" ++ slot)
+  else none
+
+def sealPlanLogin (rootDir slot value : String) : IO (Except String Unit) := do
+  let some name := planLoginSlot? slot | return .error "invalid_plan_login_slot"
+  if value.trimAscii.isEmpty then return .error "empty_plan_login"
+  sealReservedValue rootDir name value
+
+def openPlanLogin (rootDir slot : String) : IO (Except String String) := do
+  let some name := planLoginSlot? slot | return .error "invalid_plan_login_slot"
+  openReservedValue rootDir name
+
+def deletePlanLogin (rootDir slot : String) : IO Unit := do
+  let some name := planLoginSlot? slot | return
+  let path := managedSecretPath rootDir name
+  if ← path.pathExists then
+    try IO.FS.removeFile path catch _ => pure ()
+
 def observeManagedProviderCatalog (dataRoot : String) (catalog : JVal)
     (transport? : Option ManagedProvider.Transport := none)
     (cache : ManagedProvider.LeanciCapabilityCache := ManagedProvider.leanciCapabilityCache) : IO JVal := do

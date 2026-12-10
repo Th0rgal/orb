@@ -52,6 +52,7 @@ import OrbCore.ResourcesAndSystem
 import OrbCore.DevOperator
 import OrbCore.McpGateway
 import OrbCore.Maintenance
+import OrbCore.GoogleAiPlanAccounts
 import OrbNetLeaf.TlsHttp
 import OrbNetLeaf.Pty
 import OrbNetLeaf.Gzip
@@ -2273,6 +2274,54 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
       ("model", .str model), ("login", login),
       ("proxy_env", .obj (proxyEnv.map fun (k, v) => (k, JVal.str v)))]))
 
+/-- `POST /api/control/missions/:id/google-ai-plan-grant` (`{"harness", "model"}`): a Google AI
+    Ultra plan sign-in for one OpenCode or Pi turn of the caller's own mission on their computer
+    (`orb-locald`), as a fleet node gets it: the sign-in's file (`login_b64`), the lease token that
+    writes the refreshed sign-in back and ends the turn (`PUT /api/google-ai-plan/turn-login`), and
+    the account's VPN exit (`proxy_env`, Core's relay over the mesh, HTTP `CONNECT`). The account is
+    the one `GoogleAiPlanAccounts.choose` picks among the caller's; refusals are `409` with a plain
+    `message`. See `docs/harnesses/google-ai-plan.md`. -/
+private def issueLocalPlanGrant (st : CoreAppState) (caller : CallerPrincipal) (mid : String)
+    (req : HttpRequest) (now : UInt64) : IO (Nat × String) := do
+  let refuse := fun (status : Nat) (code msg : String) =>
+    (status, renderCompact (.obj #[("error", .str code), ("message", .str msg)]))
+  if let some (code, body) ← authorizeMissionOp st caller mid true then
+    return (code, body)
+  let some mission ← getMission? st.store mid | return refuse 404 "mission_not_found" "Mission not found."
+  if caller.disabled || mission.ownerUserId != caller.userId then
+    return refuse 403 "owner_required" "Only the mission's owner can run it on Core accounts."
+  if mission.placementKind != "client" then
+    return refuse 409 "not_local_mission" "This mission does not run on your computer."
+  let body := (OrbBin.Json.parseBytes req.bodySlice.toByteArray).toOption.getD (.obj #[])
+  let harness := ((body.fieldStr? "harness").getD "").trimAscii.toString.toLower
+  let model := ((body.fieldStr? "model").getD "").trimAscii.toString
+  unless OrbBin.GoogleAiPlan.isPlanModel model do
+    return refuse 400 "not_plan_model" "Choose a Google AI Ultra plan model."
+  if let some why := OrbBin.GoogleAiPlan.refusal? harness model now.toNat then
+    return refuse 409 "google_ai_plan_refused" why
+  let some sup := st.remoteSup?
+    | return refuse 503 "google_ai_plan_unavailable" "Orb Core cannot lend plan sign-ins right now."
+  let plans ← OrbCore.GoogleAiPlanAccounts.load st.store.rootDir
+  let candidates ← OrbCore.RemoteDispatch.planCandidates st.store st.cfg.workingDir caller.userId
+  let account ← match ← OrbCore.GoogleAiPlanAccounts.choose plans candidates harness now.toNat
+      (OrbCore.RemoteDispatch.antigravityVpnBlocked st.store sup) with
+    | .ok a => pure a
+    | .error e => return refuse 409 "google_ai_plan_unavailable" e
+  let host := ((lookupHeaderCI req.headers "host").getD "").trimAscii.toString
+  let proxyEnv ← match ← OrbCore.RemoteDispatch.resolveAntigravityVpnProxyEnvs st.store sup (some account)
+      (if host.isEmpty then "" else s!"https://{host}") (http := true) with
+    | .ok e => pure e
+    | .error e => return refuse 503 "antigravity_vpn_unavailable" s!"The account's VPN exit is unavailable ({e}). Try again in a minute."
+  let (login, token) ← match ← OrbCore.GoogleAiPlanAccounts.lend st.store.rootDir mid account harness now.toNat with
+    | .ok r => pure r
+    | .error e => return refuse 409 e "This Google AI Ultra plan sign-in is in use by another turn. Try again when it ends."
+  let some file := OrbBin.GoogleAiPlan.loginFile? harness login
+    | OrbCore.GoogleAiPlanAccounts.release st.store.rootDir mid; return refuse 409 "google_ai_plan_login_unreadable" "Reconnect the AI Ultra plan on this account in Inference."
+  return (201, renderCompact (.obj #[
+    ("mission_id", .str mid), ("account_id", .str account), ("harness", .str harness), ("model", .str model),
+    ("login_b64", .str (OrbBin.PosixExt.base64Encode file.toUTF8)), ("lease", .str token),
+    ("proxy_env", .obj (proxyEnv.map fun (k, v) => (k, JVal.str v)))]))
+
 /-- `POST /api/control/missions/:id/antigravity-outcome` (`{"account_id", "error"}`): a turn on
     the user's computer failed on its Antigravity account. The CLI talks to Google through the
     account's VPN exit, so Core does not see Google's answer; the computer reports the CLI's
@@ -3355,6 +3404,10 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     else
       discard <| appendMissionEvent st.store missionId evType (renderCompact payload) ts generation?
   onTurnFinished := fun finalSnap => do
+    -- A Google AI Ultra plan turn: keep the sign-in its harness refreshed, record its outcome.
+    OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId
+      (if finalSnap.error?.isSome || (finalSnap.exitCode?.getD 0) != 0 then some (finalSnap.error?.getD "") else none)
+      (← coreEpochSec).toNat
     let some owner ← getMission? st.store missionId | return
     if owner.runGeneration != finalSnap.generation || owner.status != "active" then return
     let nowSec ← coreEpochSec
@@ -3457,6 +3510,127 @@ private def resolveConfinedCoreMissionGitDir (st : CoreAppState) (m : MissionRec
   | .ok safeDir => return .ok safeDir
   | .error err => return .error (400, s!"\{\"error\":{jsonEscape err}}")
 
+/-- Open (or reuse) the VPN exit of Antigravity account `acctId` on Core (`AccountVpnPool`). -/
+private def defaultVpnAllocate (st : CoreAppState) : String → AccountVpnRoutes.Preference → IO (Except String UInt16) :=
+  fun acctId pref => do
+    let some pool := st.vpnPool? | return .error "antigravity_vpn_coordinator_unavailable"
+    AccountVpnPool.allocate pool st.store.rootDir st.vpnCoordinatorDir st.store.missionsDb acctId "antigravity" pref
+
+/-- Proxy environment that sends a Google AI Ultra plan sign-in or turn on Core's host through
+    `account`'s VPN exit (Core's relay, over HTTP `CONNECT` as OpenCode and Pi speak it); empty for
+    a Direct account. Fails closed when the route is set but its exit cannot be had. -/
+private def planVpnEnv (st : CoreAppState) (account : String)
+    (allocate : String → AccountVpnRoutes.Preference → IO (Except String UInt16)) :
+    IO (Except String (Array (String × String))) := do
+  match ← AccountVpnRoutes.read st.store.missionsDb account with
+  | .error _ => return .error "antigravity_vpn_route_store_unavailable"
+  | .ok none => return .ok #[]
+  | .ok (some pref) =>
+    if let .error e ← allocate account pref then return .error (Orb.LaunchAdmission.vpnExitRefusal e)
+    let some url := st.vpnRelayPort?.bind (fun port =>
+        AccountVpnRelay.proxyUrl (effectiveJwtSecret st.cfg) port "antigravity" account "127.0.0.1" "http")
+      | return .error "antigravity_vpn_relay_unconfigured"
+    return .ok (OrbCore.RemoteDispatch.antigravityVpnProxyEnvPairs url "")
+
+/-- A Google AI Ultra plan turn on Core's host: the owner's account whose sign-in for the harness
+    can run now (`GoogleAiPlanAccounts.choose`), lent to the turn in a private directory
+    (`GoogleAiPlanAccounts.prepareHostTurn`), with that account's VPN exit. The model is the
+    harness's own provider: Core's router is never involved. -/
+private def planHostSetup (st : CoreAppState) (missionId ownerUserId harness model : String) (nowSec : UInt64)
+    (allocate : String → AccountVpnRoutes.Preference → IO (Except String UInt16)) :
+    IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
+  let bin ← match ← OrbCore.GoogleAiPlanAccounts.harnessBinary? harness with
+    | .ok b => pure b
+    | .error e => return .error e
+  let plans ← OrbCore.GoogleAiPlanAccounts.load st.store.rootDir
+  let candidates ← OrbCore.RemoteDispatch.planCandidates st.store st.cfg.workingDir ownerUserId
+  let vpnBlocked := fun (acct : String) => do
+    match ← AccountVpnRoutes.read st.store.missionsDb acct with
+    | .ok (some pref) => return (← allocate acct pref).toOption.isNone
+    | _ => return false
+  let account ← match ← OrbCore.GoogleAiPlanAccounts.choose plans candidates harness nowSec.toNat vpnBlocked with
+    | .ok a => pure a
+    | .error e => return .error e
+  let proxyEnv ← match ← planVpnEnv st account allocate with
+    | .ok e => pure e
+    | .error e => return .error e
+  match ← OrbCore.GoogleAiPlanAccounts.prepareHostTurn st.store.rootDir missionId account harness bin nowSec.toNat with
+  | .error e => return .error e
+  | .ok env => return .ok { env := env ++ proxyEnv, model := some model, bin? := some bin, accountId? := some account }
+
+/-- Google's notice for every plan sign-in (its Unpaid Services terms). -/
+def googlePlanNotice : String :=
+  "Google's Unpaid Services terms apply: Google may log, review and use these prompts and code to improve its products."
+
+/-- `/api/google-ai-plan…`: the Google AI Ultra plan sign-ins of Antigravity accounts
+    (`GoogleAiPlanAccounts`). `GET` lists them for the accounts the caller sees, with the plan models
+    each harness offers; `POST sign-in` (`provider_id`, `harness`) starts the harness's own sign-in on
+    Core through the account's VPN exit and answers Google's link; `POST sign-in/:id` (`url`) finishes
+    it with the address the browser ended on; `DELETE sign-in/:id` cancels it; `POST logins/disconnect`
+    and `POST logins/clear` (`provider_id`, `harness`) forget a sign-in or its status. Only an admin
+    or the member who added the account manages its sign-ins. No answer holds a credential. -/
+private def handleGoogleAiPlan (st : CoreAppState) (caller : CallerPrincipal) (req : HttpRequest)
+    (cleanPath : String) (now : UInt64) : IO (Option (Nat × String)) := do
+  let segs := (cleanPath.splitOn "/").filter (!·.isEmpty)
+  unless segs.take 2 == ["api", "google-ai-plan"] do return none
+  let fail := fun (status : Nat) (msg : String) =>
+    some (status, renderCompact (.obj #[("error", .str msg), ("message", .str msg)]))
+  if caller.disabled then return fail 403 "user_disabled"
+  let admin := caller.role == "admin" || caller.isLegacyUnscoped
+  let root := st.store.rootDir
+  let accounts := (← loadHydratedProviders st.store st.cfg.workingDir).filter (·.providerType == "antigravity")
+  let manages := fun (hp : HydratedProvider) => admin || providerAddedBy hp caller.userId
+  let body := (OrbBin.Json.parseBytes req.bodySlice.toByteArray).toOption.getD (.obj #[])
+  let pid := (body.fieldStr? "provider_id").getD ""
+  let harness := (body.fieldStr? "harness").getD ""
+  let target? := accounts.find? fun hp => hp.id == pid && manages hp
+  match req.method, segs.drop 2 with
+  | "GET", [] =>
+    let plans ← OrbCore.GoogleAiPlanAccounts.load root
+    let listed := accounts.filter fun hp => providerListedFor hp admin caller.userId
+    return some (200, renderCompact (OrbCore.GoogleAiPlanAccounts.overview plans
+      (listed.map fun hp => (hp.id, manages hp)) now.toNat))
+  | "POST", ["sign-in"] =>
+    unless OrbBin.GoogleAiPlan.harnesses.contains harness do return fail 400 "Choose OpenCode or Pi."
+    if now.toNat ≥ OrbBin.GoogleAiPlan.pilotEndEpoch then
+      return fail 409 "Google's AI Ultra plan pilot for third-party apps ended on 9 January 2027."
+    let some hp := target? | return fail 404 "Account not found."
+    let bin ← match ← OrbCore.GoogleAiPlanAccounts.harnessBinary? harness with
+      | .ok b => pure b
+      | .error e => return fail 503 e
+    let proxyEnv ← match ← planVpnEnv st hp.id (defaultVpnAllocate st) with
+      | .ok e => pure e
+      | .error e => return fail 503 e
+    match ← OrbCore.GoogleAiPlanAccounts.startSignIn root hp.id harness caller.userId bin proxyEnv now.toNat with
+    | .error e => return fail 502 e
+    | .ok (id, url) =>
+      appendProviderAuditLog st.store caller.userId (if admin then "admin" else "member") "google_ai_plan_sign_in_start"
+        hp.id #[s!"harness:{harness}"] (formatEpochIso8601Utc now)
+      return some (200, renderCompact (.obj #[("session_id", .str id), ("auth_url", .str url), ("flow", .str "code"),
+        ("instructions", .str s!"Sign in with this account's Google account in your browser, then paste the address it ends on. {googlePlanNotice}")]))
+  | "POST", ["sign-in", id] =>
+    let url := (body.fieldStr? "url").getD ""
+    match ← OrbCore.GoogleAiPlanAccounts.submitSignIn root id caller.userId url admin now.toNat with
+    | .ok () =>
+      appendProviderAuditLog st.store caller.userId (if admin then "admin" else "member") "google_ai_plan_connected"
+        "" #[] (formatEpochIso8601Utc now)
+      return some (200, "{\"status\":\"completed\",\"message\":\"Connected\"}")
+    | .error e => return some (200, renderCompact (.obj #[("status", .str "failed"), ("message", .str e)]))
+  | "DELETE", ["sign-in", id] =>
+    OrbCore.GoogleAiPlanAccounts.cancelSignIn id caller.userId admin
+    return some (200, "{\"status\":\"ok\"}")
+  | "POST", ["logins", action] =>
+    let some hp := target? | return fail 404 "Account not found."
+    unless OrbBin.GoogleAiPlan.harnesses.contains harness do return fail 400 "Choose OpenCode or Pi."
+    if action == "disconnect" then
+      OrbCore.GoogleAiPlanAccounts.disconnect root hp.id harness
+    else if action == "clear" then
+      OrbCore.GoogleAiPlanAccounts.clearStatus root hp.id harness now.toNat
+    else return fail 404 "not_found"
+    let plans ← OrbCore.GoogleAiPlanAccounts.load root
+    return some (200, renderCompact (.obj #[("logins", .arr (OrbCore.GoogleAiPlanAccounts.rows plans hp.id now.toNat))]))
+  | _, _ => return fail 404 "not_found"
+
 /-- Resolve proxy environment variables, CLI args, and model name for a local Core
     harness turn (`launchLocalCoreMissionTurn`). Routes router-backed harnesses
     (`opencode`, `claudecode`, `codex`, `grok`) through Core's local router when bound
@@ -3474,9 +3648,13 @@ def resolveLocalCoreHarnessSetup
   let normHarness := if hLow == "claude" then "claudecode" else hLow
   let cleanModel := rawModel.trimAscii.toString
   let model? := if cleanModel.isEmpty then none else some cleanModel
-  -- Google AI Ultra plan models never run on Core's accounts or through its router.
-  if let some why := OrbBin.GoogleAiPlan.refusal? normHarness cleanModel true nowSec.toNat then
+  -- A Google AI Ultra plan model runs only in the harness that names it, until the pilot ends,
+  -- on a sign-in Core lends the turn: never through Core's router.
+  if let some why := OrbBin.GoogleAiPlan.refusal? normHarness cleanModel nowSec.toNat then
     return .error why
+  let allocate := allocateVpn?.getD (defaultVpnAllocate st)
+  if OrbBin.GoogleAiPlan.isPlanModel cleanModel then
+    return ← planHostSetup st missionId ownerUserId normHarness cleanModel nowSec allocate
   if Orb.LaunchAdmission.coreRouterHarnesses.contains normHarness then
     if boundPort > 0 then
       match ← mintMissionProxyToken st.store missionId ownerUserId (nowSec + 86400) with
@@ -3517,13 +3695,6 @@ def resolveLocalCoreHarnessSetup
   else if normHarness == "antigravity" then
     let .ok bound? ← nativeMissionAccount? st.store missionId
       | return .error "antigravity_binding_unavailable"
-    let allocate := fun (acctId : String) (pref : AccountVpnRoutes.Preference) => do
-      match allocateVpn? with
-      | some fn => fn acctId pref
-      | none =>
-        let some pool := st.vpnPool?
-          | return .error "antigravity_vpn_coordinator_unavailable"
-        AccountVpnPool.allocate pool st.store.rootDir st.vpnCoordinatorDir st.store.missionsDb acctId "antigravity" pref
     let allocateSocks := fun (acctId : String) (pref : AccountVpnRoutes.Preference) => do
       match ← allocate acctId pref with
       | .error e => return .error (Orb.LaunchAdmission.vpnExitRefusal e)
@@ -3697,6 +3868,10 @@ private def launchLocalCoreMissionTurn
   let setup ← match setupRes with
     | .ok s => pure s
     | .error err => return ← failLaunch err
+  -- A Google AI Ultra plan turn runs the harness binary that has the plan (`opencode-v2`), and an
+  -- OpenCode one starts a fresh session in its private data directory.
+  let binOverride := setup.bin?.getD binOverride
+  let sessionId? := if normHarness == "opencode" && OrbBin.GoogleAiPlan.isPlanModel model then none else sessionId?
   -- A fresh harness session (a transfer fork, a backend change) gets the conversation so far,
   -- as node turns do; a side question starts from its own prompt only.
   let deliveredPrompt ←
@@ -3714,7 +3889,9 @@ private def launchLocalCoreMissionTurn
           "UPDATE missions SET working_directory=?2 WHERE id=?1;" #[missionId, safeWt]
         return .ok safeWt
     return .ok safeCwd
-  | .error err => failLaunch err
+  | .error err =>
+    OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId (some err) nowSec.toNat
+    failLaunch err
 
 def launchLocalWakeup (st : CoreAppState) (mr : MissionRecord) (prompt : String)
     (sid? : Option String) (claim : WakeupClaim) : IO Bool := do
@@ -5073,6 +5250,16 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
   if cleanPath.startsWith "/api/native/antigravity/v1internal:" then
     unless st.cfg.nativeSubscriptionEnabled && !st.cfg.devMode do return .ok (mkJson 404 "{}")
     return .ok (← handleNativeAntigravity st req rawTarget nowEpochSec)
+
+  -- The machine that ran a Google AI Ultra plan turn saves the sign-in its harness refreshed,
+  -- authorised by the turn's lease token alone (`GoogleAiPlanAccounts.handleTurnLogin`).
+  if cleanPath == "/api/google-ai-plan/turn-login" && (req.method == "PUT" || req.method == "POST") then
+    let body := req.bodySlice.toByteArray
+    if body.size > 262144 then return .ok (mkJson 413 "{\"error\":\"too_large\"}")
+    let jv := (OrbBin.Json.parseBytes body).toOption.getD (.obj #[])
+    let token := ((lookupHeaderCI req.headers "x-orb-plan-lease").orElse (fun _ => jv.fieldStr? "lease")).getD ""
+    let (code, out) ← OrbCore.GoogleAiPlanAccounts.handleTurnLogin st.store.rootDir token.trimAscii.toString jv nowEpochSec.toNat
+    return .ok (mkJson code (renderCompact out))
 
   -- 1. Public Health Endpoint (`GET /api/health`)
   if req.method == "GET" && cleanPath == "/api/health" then
@@ -7252,12 +7439,21 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         return .ok (mkJson 201 (renderCompact (.obj #[("mission_id", .str mid), ("token", .str pTok),
           ("expires_at", .uint64 exp), ("model_policies", OrbBin.HarnessProxy.modelPoliciesJson policies)])))
 
+  -- Google AI Ultra plan sign-ins on Antigravity accounts (`/api/google-ai-plan…`).
+  if let some (code, body) ← handleGoogleAiPlan st caller req cleanPath nowEpochSec then
+    return .ok (mkJson code body)
+
   -- Antigravity on Core accounts for a mission on the user's computer (`orb-locald`). Each turn
   -- asks for a grant; Core chooses the account then, so an exhausted or parked one is replaced.
   if let some params := matchRoutePattern? "/api/control/missions/:id/antigravity-grant" rawTarget then
     if req.method == "POST" then
       let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
       let (code, body) ← issueLocalAntigravityGrant st caller mid req nowEpochSec
+      return .ok (mkJson code body)
+  if let some params := matchRoutePattern? "/api/control/missions/:id/google-ai-plan-grant" rawTarget then
+    if req.method == "POST" then
+      let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
+      let (code, body) ← issueLocalPlanGrant st caller mid req nowEpochSec
       return .ok (mkJson code body)
   if let some params := matchRoutePattern? "/api/control/missions/:id/antigravity-outcome" rawTarget then
     if req.method == "POST" then
@@ -8635,13 +8831,21 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       mkOpt "mistral/mistral-vibe-cli-latest" "Mistral Vibe" "Native Mistral Vibe CLI"
     ]
     let renderArr (xs : Array String) : String := "[" ++ String.intercalate "," xs.toList ++ "]"
+    -- Google AI Ultra plan models, once an account the caller's turns may borrow has a sign-in
+    -- for the harness (`GoogleAiPlanAccounts.offers`).
+    let plans ← OrbCore.GoogleAiPlanAccounts.load st.store.rootDir
+    let planAccounts ← OrbCore.RemoteDispatch.planCandidates st.store st.cfg.workingDir caller.userId
+    let planModels := fun (h : String) =>
+      if OrbCore.GoogleAiPlanAccounts.offers plans planAccounts h nowEpochSec.toNat then
+        (OrbBin.GoogleAiPlan.modelIds h).map fun (id, label) => mkOpt id label googlePlanNotice
+      else #[]
     let payload :=
       "{\"backends\":{" ++
       s!"\"claudecode\":{renderArr claudeModels}," ++
       s!"\"codex\":{renderArr codexModels}," ++
       s!"\"grok\":{renderArr grokModels}," ++
-      s!"\"pi\":{renderArr opencodeModels}," ++
-      s!"\"opencode\":{renderArr opencodeModels}," ++
+      s!"\"pi\":{renderArr (opencodeModels ++ planModels "pi")}," ++
+      s!"\"opencode\":{renderArr (opencodeModels ++ planModels "opencode")}," ++
       s!"\"antigravity\":{renderArr agyModels}," ++
       s!"\"vibe\":{renderArr vibeModels}" ++
       "}}"

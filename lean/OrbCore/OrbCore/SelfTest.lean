@@ -54,6 +54,7 @@ import OrbCore.ApprovalSignatureTests
 import OrbCore.SettingsTransferTests
 import OrbCore.MacTetherTests
 import OrbCore.NodeLoginSyncTests
+import OrbCore.GoogleAiPlanAccountsTests
 import OrbCore.PrivdNodeAuthTests
 import OrbCore.NodeReleaseTests
 import OrbCore.StreamableMcpTests
@@ -117,6 +118,7 @@ def runSuite (emitLogPath? : Option String) : IO UInt32 := do
   try
     OrbCore.WakeupRestartTests.run
     OrbCore.NodeLoginSyncTests.run
+    OrbCore.GoogleAiPlanAccountsTests.run
     OrbCore.TurnOutcomeTests.run
     OrbCore.RemoteGoalTests.run
   catch e =>

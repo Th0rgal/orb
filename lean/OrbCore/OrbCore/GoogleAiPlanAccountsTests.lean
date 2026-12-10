@@ -1,0 +1,261 @@
+/-
+  Google AI Ultra plan sign-ins per Antigravity account (`GoogleAiPlanAccounts`): account choice,
+  outcomes, lending and write-back, the Core-host and node turn setups, the sign-in driver against
+  a fake harness behind a fake `script`, the relay's HTTP `CONNECT` credential, and that no answer,
+  state file or log line holds a credential. Nothing here reaches Google.
+-/
+import OrbCore.GoogleAiPlanAccounts
+import OrbCore.AccountVpnRelay
+import OrbCore.RemoteDispatch
+
+namespace OrbCore.GoogleAiPlanAccountsTests
+
+open OrbBin.Json OrbCore.GoogleAiPlanAccounts
+
+private def check (ok : Bool) (label : String) : IO Unit := do
+  unless ok do throw (IO.userError s!"google ai plan accounts: {label}")
+
+private def hasSub (s pat : String) : Bool := (s.splitOn pat).length > 1
+
+private def writeExec (path content : String) : IO Unit := do
+  IO.FS.writeFile path content
+  discard <| IO.Process.output { cmd := "chmod", args := #["700", path] }
+
+private def okIs (r : Except String String) (v : String) : Bool :=
+  match r with
+  | .ok x => x == v
+  | .error _ => false
+
+private def mode (path : String) : IO Nat := do
+  return ((← OrbBin.PosixExt.statPath path).mode &&& 0o777).toNat
+
+private def piLogin (refresh : String) : String :=
+  "{\"google-ai-ultra\":{\"type\":\"oauth\",\"access\":\"acc-" ++ refresh ++ "\",\"refresh\":\"" ++ refresh ++
+    "\",\"expires\":1,\"dpopKey\":{\"kty\":\"EC\",\"d\":\"secret-key-" ++ refresh ++ "\"}}}"
+
+/-- Choice and outcomes on a state built in memory. -/
+private def choiceTests : IO Unit := do
+  let now := 1797000000
+  let st : State := {
+    logins := #[
+      { account := "a", harness := "pi", status := "monthly_used", detail := "3 days", parkedUntil := now + 3 * 86400 },
+      { account := "b", harness := "pi", status := "reconnect" },
+      { account := "c", harness := "pi" },
+      { account := "c", harness := "opencode", status := "not_eligible" },
+      { account := "d", harness := "pi" }],
+    leases := #[{ mission := "m0", account := "d", harness := "pi", tokenSha := "x", startedAt := now, expires := now + 60 }] }
+  check (usable st "c" "pi" now && !usable st "a" "pi" now && !usable st "b" "pi" now && !usable st "d" "pi" now &&
+    !usable st "c" "opencode" now && !usable st "e" "pi" now) "usable"
+  check (usable st "a" "pi" (now + 3 * 86400) && usable st "d" "pi" (now + 61)) "a park and a lease run out"
+  let never : String → IO Bool := fun _ => pure false
+  check (okIs (← choose st #["a", "b", "c", "d"] "pi" now never) "c") "choose passes over parked, reconnect and leased"
+  check (okIs (← choose st #["d", "c"] "pi" now never) "c") "priority order among usable"
+  match ← choose st #["c"] "pi" now (fun a => pure (a == "c")) with
+  | .error e => check (hasSub e "VPN route") "a waiting route is refused, not run"
+  | .ok _ => check false "a waiting route is refused, not run"
+  match ← choose st #["a"] "pi" now never with
+  | .error e => check (hasSub e "monthly" && hasSub e "72 h") s!"monthly refusal says when: {e}"
+  | .ok _ => check false "monthly refusal"
+  match ← choose st #["d"] "pi" now never with
+  | .error e => check (hasSub e "in use") s!"leased refusal: {e}"
+  | .ok _ => check false "leased refusal"
+  match ← choose st #["b"] "pi" now never with
+  | .error e => check (hasSub e "sign in again") s!"reconnect refusal: {e}"
+  | .ok _ => check false "reconnect refusal"
+  match ← choose st #["x", "y"] "opencode" now never with
+  | .error e => check (hasSub e "No account") "no sign-in"
+  | .ok _ => check false "no sign-in"
+  -- Outcomes.
+  let l : Login := { account := "c", harness := "pi" }
+  let monthly := applyOutcome l now (.monthly, "12 days")
+  check (monthly.status == "monthly_used" && monthly.parkedUntil == now + 12 * 86400) "monthly parks until the reset"
+  check ((applyOutcome monthly now (.ok, "")).parkedUntil == 0 && (applyOutcome monthly now (.ok, "")).status == "ok") "success clears"
+  check ((applyOutcome l now (.reconnect, "")).status == "reconnect" && (applyOutcome l now (.ineligible, "")).status == "not_eligible") "reconnect, not eligible"
+  check (shownStatus monthly (now + 12 * 86400) == "ok" && shownStatus l OrbBin.GoogleAiPlan.pilotEndEpoch == "ended") "shown status"
+  -- What the pickers and the Inference page get: models per harness, statuses, never a credential.
+  check (offers st #["c"] "pi" now && !offers st #["c"] "opencode" now && !offers st #["x"] "pi" now &&
+    offers st #["a"] "pi" now) "models for a harness with a sign-in Google has not refused"
+  check (!offers st #["c"] "pi" OrbBin.GoogleAiPlan.pilotEndEpoch) "no models after the pilot"
+  let ov := overview st #[("c", true), ("b", false)] now
+  check (((ov.fieldArr? "accounts").getD #[]).size == 2 && ov.fieldBool? "ended" == some false) "overview"
+  -- State round trip.
+  let back := State.ofJson ((parse (renderCompact st.toJson)).toOption.getD .null)
+  check (back.logins == st.logins && back.leases == st.leases) "state JSON round trip"
+
+/-- Lending, write-back and outcomes on a real state file and the sealed store. -/
+private def lendTests (root : String) : IO Unit := do
+  let now := 1797000000
+  check (← connect root "acct-1" "pi" (piLogin "r1") now).isOk "connect seals"
+  check (← connect root "acct-1" "opencode" "[{\"id\":\"c1\"}]" now).isOk "connect opencode"
+  let stateText ← IO.FS.readFile (statePath root)
+  check (!hasSub stateText "r1" && !hasSub stateText "secret-key") "the state file holds no credential"
+  let .ok (login, token) ← lend root "m1" "acct-1" "pi" (now + 10) | check false "lend"; return
+  check ((OrbBin.GoogleAiPlan.piLogin? (piLogin "r1")).map renderCompact == some login) "lend returns the kept sign-in"
+  check ((← lend root "m2" "acct-1" "pi" (now + 11)).isOk == false) "one turn per sign-in"
+  check ((← lend root "m2" "acct-1" "opencode" (now + 11)).isOk) "the other harness's sign-in is separate"
+  let st ← load root
+  check (!hasSub (renderCompact st.toJson) token) "the state file holds only the lease token's hash"
+  -- Write-back by lease token.
+  let (code401, _) ← handleTurnLogin root "orb-plan-v1_wrong" (.obj #[]) (now + 20)
+  check (code401 == 401) "an unknown lease is refused"
+  let refreshed := piLogin "r2"
+  let body := JVal.obj #[("login_b64", .str (OrbBin.PosixExt.base64Encode refreshed.toUTF8))]
+  let (code, out) ← handleTurnLogin root token body (now + 20)
+  check (code == 200 && out.fieldBool? "stored" == some true) "write-back stored"
+  check (!hasSub (renderCompact out) "r2" && !hasSub (renderCompact out) token) "the answer holds no secret"
+  let .ok sealed ← OrbCore.Managed.openPlanLogin root (slotOf "acct-1" "pi") | check false "open sealed"
+  check (hasSub sealed "\"r2\"" && !hasSub sealed "other") "the refreshed sign-in replaced the old one"
+  -- A garbage write-back is ignored.
+  let (_, out2) ← handleTurnLogin root token (.obj #[("login_b64", .str (OrbBin.PosixExt.base64Encode "{}".toUTF8))]) (now + 21)
+  check (out2.fieldBool? "stored" == some false) "a write-back without a sign-in is not stored"
+  -- Finishing with Google's monthly message parks Pi's sign-in only.
+  let monthlyErr := "Monthly Google AI Ultra allowance reached (resets in 3d 4h). Use a Gemini API key until then."
+  let (_, _) ← handleTurnLogin root token (.obj #[("finished", .bool true), ("error", .str monthlyErr)]) (now + 30)
+  let st ← load root
+  check ((findLogin? st "acct-1" "pi").map (·.status) == some "monthly_used" &&
+    (findLogin? st "acct-1" "pi").map (·.parkedUntil) == some (now + 30 + 3 * 86400 + 4 * 3600)) "monthly parks"
+  check ((findLogin? st "acct-1" "opencode").map (·.status) == some "ok") "the other harness is untouched"
+  check (!st.leases.any (·.mission == "m1")) "finishing ends the lease"
+  check ((← handleTurnLogin root token body (now + 31)).1 == 401) "an ended lease cannot write back"
+  -- A reconnect during a turn wins over that turn's write-back.
+  discard <| finish root "m2" none (now + 35)
+  let .ok (_, t3) ← lend root "m3" "acct-1" "opencode" (now + 40) | check false "lend m3"; return
+  check ((← lend root "m3" "acct-1" "opencode" (now + 40)).isOk) "a newer turn of the same mission replaces its lease"
+  let st ← load root
+  let some lease := st.leases.find? (·.mission == "m3") | check false "lease m3"; return
+  discard <| connect root "acct-1" "opencode" "[{\"id\":\"c9\"}]" (now + 41)
+  check (match ← storeBack root lease "[{\"id\":\"old\"}]" with | .error e => e == "google_ai_plan_login_replaced" | .ok _ => false) "reconnect wins"
+  check ((← handleTurnLogin root t3 body (now + 42)).1 == 401) "the replaced lease token is dead"
+  -- Success clears, reconnect marks, and a remote poller's finish without a lease is a no-op.
+  discard <| lend root "m4" "acct-1" "pi" (now + 50 + 4 * 86400)
+  discard <| finish root "m4" none (now + 51 + 4 * 86400)
+  check ((findLogin? (← load root) "acct-1" "pi").map (·.status) == some "ok") "success clears"
+  discard <| lend root "m5" "acct-1" "pi" (now + 60 + 4 * 86400)
+  discard <| finish root "m5" (some "Your Google AI Ultra plan sign-in is no longer valid. Run /login to sign in again.") (now + 61 + 4 * 86400)
+  check ((findLogin? (← load root) "acct-1" "pi").map (·.status) == some "reconnect") "reconnect"
+  check ((← finish root "no-lease" none now).isNone) "finish without a lease"
+  clearStatus root "acct-1" "pi" now
+  check ((findLogin? (← load root) "acct-1" "pi").map (·.status) == some "ok") "clear"
+  disconnect root "acct-1" "pi"
+  check (!(hasLogin (← load root) "acct-1" "pi") && (← OrbCore.Managed.openPlanLogin root (slotOf "acct-1" "pi")).isOk == false) "disconnect forgets and deletes"
+
+/-- Turns on Core's host: Pi's `auth.json` and OpenCode's import/export with a fake OpenCode. -/
+private def hostTurnTests (root tmp : String) : IO Unit := do
+  let now := 1797000000
+  discard <| connect root "acct-2" "pi" (piLogin "h1") now
+  let .ok env ← prepareHostTurn root "mission-pi" "acct-2" "pi" "pi" now | check false "prepare pi"; return
+  let some dir := (env.find? (·.1 == "PI_CODING_AGENT_DIR")).map (·.2) | check false "pi env"; return
+  let auth := s!"{dir}/auth.json"
+  check ((← mode auth) == 0o600 && (← mode dir) == 0o700) "Pi's lent auth.json is 0600 in a 0700 directory"
+  check ((OrbBin.GoogleAiPlan.piLogin? (← IO.FS.readFile auth)).bind (·.fieldStr? "refresh") == some "h1") "Pi reads the lent sign-in"
+  IO.FS.writeFile auth (piLogin "h2")
+  finishHostTurn root "mission-pi" none (now + 5)
+  check (!(← System.FilePath.pathExists auth)) "the lent sign-in leaves the host"
+  let .ok sealed ← OrbCore.Managed.openPlanLogin root (slotOf "acct-2" "pi") | check false "sealed pi"
+  check (hasSub sealed "\"h2\"") "Pi's refreshed sign-in is kept"
+  -- OpenCode, with a fake OpenCode 2.5.1 that stores the import in its data directory.
+  let fake := s!"{tmp}/opencode-v2"
+  writeExec fake ("#!/bin/sh\ncase \"$1 $2\" in\n" ++
+    "  \"auth import\") mkdir -p \"$XDG_DATA_HOME/opencode\" && cp \"$3\" \"$XDG_DATA_HOME/opencode/cred.json\";;\n" ++
+    "  \"auth export\") cat \"$XDG_DATA_HOME/opencode/cred.json\";;\n" ++
+    "  \"run --standalone\") [ -z \"$ORB_PLAN_LOGIN_B64$ORB_PLAN_LEASE\" ] || { echo leaked >&2; exit 9; }; " ++
+    "printf '[{\"id\":\"c1\",\"refresh\":\"o3\"}]' > \"$XDG_DATA_HOME/opencode/cred.json\"; echo '{\"type\":\"text\"}';;\n" ++
+    "  *) echo 'opencode v2.5.1';;\nesac\n")
+  discard <| connect root "acct-2" "opencode" "[{\"id\":\"c1\",\"refresh\":\"o1\"}]" now
+  let .ok ocEnv ← prepareHostTurn root "mission-oc" "acct-2" "opencode" fake now | check false "prepare opencode"; return
+  let some data := (ocEnv.find? (·.1 == "XDG_DATA_HOME")).map (·.2) | check false "opencode env"; return
+  check (hasSub (← IO.FS.readFile s!"{data}/opencode/cred.json") "o1") "OpenCode imported the lent sign-in"
+  check (ocEnv.any (· == ("OPENCODE_CONFIG_CONTENT", "{}"))) "no router configuration"
+  IO.FS.writeFile s!"{data}/opencode/cred.json" "[{\"id\":\"c1\",\"refresh\":\"o2\"}]"
+  finishHostTurn root "mission-oc" (some "You've reached your monthly Google AI Ultra allowance in third-party apps. It resets in 12 days.") (now + 5)
+  check (!(← System.FilePath.pathExists data)) "OpenCode's turn directory is removed"
+  let .ok ocSealed ← OrbCore.Managed.openPlanLogin root (slotOf "acct-2" "opencode") | check false "sealed opencode"
+  check (hasSub ocSealed "o2") "OpenCode's refreshed sign-in is kept"
+  check ((findLogin? (← load root) "acct-2" "opencode").map (·.status) == some "monthly_used") "outcome recorded"
+
+/-- A node's OpenCode plan command, run with fakes: imports, runs without the lent secrets in its
+    environment, and writes the refreshed sign-in back under the lease. -/
+private def nodeCommandTests (tmp : String) : IO Unit := do
+  let bin := s!"{tmp}/node-bin"
+  IO.FS.createDirAll bin
+  writeExec s!"{bin}/opencode-v2" ("#!/bin/sh\ncase \"$1 $2\" in\n" ++
+    "  \"auth import\") mkdir -p \"$XDG_DATA_HOME/opencode\" && cp \"$3\" \"$XDG_DATA_HOME/opencode/cred.json\";;\n" ++
+    "  \"auth export\") cat \"$XDG_DATA_HOME/opencode/cred.json\";;\n" ++
+    "  \"run --standalone\") [ -z \"$ORB_PLAN_LOGIN_B64$ORB_PLAN_LEASE\" ] || { echo leaked >&2; exit 9; }; " ++
+    "printf '[{\"id\":\"c1\",\"refresh\":\"n2\"}]' > \"$XDG_DATA_HOME/opencode/cred.json\"; echo '{\"type\":\"text\"}';;\n" ++
+    "  *) echo 'opencode v2.5.1';;\nesac\n")
+  writeExec s!"{bin}/sandboxed-node" "#!/bin/sh\nexit 1\n"
+  writeExec s!"{bin}/curl" "#!/bin/sh\ncat > \"$CURL_OUT\"\n"
+  let curlOut := s!"{tmp}/curl.out"
+  let cmd := "exec 3</dev/null; " ++ OrbCore.RemoteDispatch.openCodePlanCommand "google-ai-plan/gemini-4-neon" false
+  let path := ((← IO.getEnv "PATH").getD "/usr/bin:/bin")
+  let out ← IO.Process.output { cmd := "sh", args := #["-c", cmd], env := #[
+    ("PATH", some s!"{bin}:{path}"), ("HOME", some tmp), ("TMPDIR", some tmp), ("CURL_OUT", some curlOut),
+    ("ORB_PLAN_LOGIN_B64", some (OrbBin.PosixExt.base64Encode "[{\"id\":\"c1\",\"refresh\":\"n1\"}]".toUTF8)),
+    ("ORB_PLAN_LEASE", some "orb-plan-v1_lease"), ("ORB_PLAN_WRITEBACK_URL", some "https://core.example/api/google-ai-plan/turn-login")] }
+  check (out.exitCode == 0) s!"node command ran: {out.stderr}"
+  let some sent := (parse (← IO.FS.readFile curlOut)).toOption | check false "write-back body"; return
+  check (sent.fieldStr? "lease" == some "orb-plan-v1_lease") "write-back carries the lease"
+  check (((sent.fieldStr? "login_b64").bind OrbBin.PosixExt.base64Decode?).bind String.fromUTF8? == some "[{\"id\":\"c1\",\"refresh\":\"n2\"}]")
+    "write-back carries the refreshed sign-in"
+  check (!hasSub cmd "orb-plan-v1_lease" && !hasSub (out.stdout ++ out.stderr) "n1") "no secret in argv or output"
+  let left ← (System.FilePath.mk tmp).readDir
+  check (!left.any (·.fileName.startsWith "orb-plan-oc.")) "the turn directory is removed"
+
+/-- The harness's sign-in, driven through a fake `script` and a fake Pi. -/
+private def signInTests (root tmp : String) : IO Unit := do
+  let now := 1797000000
+  let launcher := s!"{tmp}/fake-script"
+  writeExec launcher "#!/bin/sh\n# script -q -e -f -c CMD /dev/null\nexec sh -c \"$5\"\n"
+  let pi := s!"{tmp}/fake-pi"
+  writeExec pi ("#!/bin/sh\n[ \"$1 $2 $3 $4\" = 'auth login google-ai-ultra --no-browser' ] || exit 3\n" ++
+    "echo 'Open this URL to sign in:'\n" ++
+    "echo '  https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=S1&nonce=n'\n" ++
+    "printf 'paste the final URL from its address bar here: '\nread url\necho\n" ++
+    "case \"$url\" in *state=S1*) ;; *) echo 'Failed to log in to Google AI Ultra plan: Sign-in state mismatch'; exit 1;; esac\n" ++
+    "[ \"$HTTPS_PROXY\" = 'http://relay.example:1' ] || { echo 'Failed: no VPN proxy'; exit 1; }\n" ++
+    "mkdir -p \"$PI_CODING_AGENT_DIR\"\n" ++
+    "printf '%s' '" ++ piLogin "s1" ++ "' > \"$PI_CODING_AGENT_DIR/auth.json\"\necho 'Logged in'\n")
+  let proxy := #[("HTTPS_PROXY", "http://relay.example:1")]
+  let .ok (id, url) ← startSignIn root "acct-3" "pi" "user-1" pi proxy now launcher 10
+    | check false "sign-in starts"; return
+  check (url == "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=S1&nonce=n") s!"link: {url}"
+  check ((← submitSignIn root id "user-2" "http://127.0.0.1:1/cb?code=c&state=S1" false now).isOk == false) "another user cannot finish it"
+  check ((← submitSignIn root id "user-1" "http://127.0.0.1:1/cb?code=c&state=WRONG" false now).isOk == false) "a wrong paste is refused"
+  check (← submitSignIn root id "user-1" "http://127.0.0.1:1/cb?code=c&state=S1" false now 10).isOk "the sign-in finishes"
+  let .ok sealed ← OrbCore.Managed.openPlanLogin root (slotOf "acct-3" "pi") | check false "signed-in login sealed"
+  check (hasSub sealed "\"s1\"") "the harness's sign-in is kept"
+  check (hasLogin (← load root) "acct-3" "pi") "the account shows the sign-in"
+  check (!(← System.FilePath.pathExists s!"{root}/google-ai-plan/sign-in/{id}")) "the sign-in directory is removed"
+  -- A harness that fails says why, without any address.
+  let .ok (id2, _) ← startSignIn root "acct-3" "pi" "user-1" pi #[] now launcher 10 | check false "second sign-in"; return
+  match ← submitSignIn root id2 "user-1" "http://127.0.0.1:1/cb?code=c&state=S1" false now 10 with
+  | .error e => check (e == "Failed: no VPN proxy") s!"failure line: {e}"
+  | .ok () => check false "a sign-in without its VPN exit fails"
+
+private def relayTests : IO Unit := do
+  check (OrbCore.AccountVpnRelay.httpProxyUrl "socks5h://u:p@10.0.0.1:1080" == "http://u:p@10.0.0.1:1080") "http proxy url"
+  let cred := OrbBin.PosixExt.base64Encode "antigravity%2Facct-1:abc123".toUTF8
+  let head := s!"CONNECT generativelanguage.googleapis.com:443 HTTP/1.1\r\nHost: generativelanguage.googleapis.com:443\r\nProxy-Authorization: Basic {cred}\r\n\r\n"
+  check (OrbCore.AccountVpnRelay.parseConnect? head == some ("generativelanguage.googleapis.com", 443, "antigravity/acct-1", "abc123"))
+    "CONNECT with Basic credential"
+  check (OrbCore.AccountVpnRelay.parseConnect? "CONNECT host:443 HTTP/1.1\r\n\r\n" == none) "CONNECT without credential"
+  check (OrbCore.AccountVpnRelay.parseConnect? "GET http://x/ HTTP/1.1\r\n\r\n" == none) "not CONNECT"
+
+def run : IO Unit := do
+  OrbBin.GoogleAiPlan.selfTest
+  choiceTests
+  relayTests
+  let tmp := s!"/tmp/orb-google-ai-plan-test-{← OrbBin.PosixExt.newUuidV4}"
+  IO.FS.createDirAll tmp
+  try
+    let root := s!"{tmp}/root"
+    IO.FS.createDirAll root
+    lendTests root
+    hostTurnTests root tmp
+    nodeCommandTests tmp
+    signInTests root tmp
+  finally
+    try IO.FS.removeDirAll tmp catch _ => pure ()
+
+end OrbCore.GoogleAiPlanAccountsTests

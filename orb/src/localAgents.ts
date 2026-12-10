@@ -16,7 +16,7 @@ import { scanMentions, type AttachChip } from "./attach";
 import { api, getApiUrl, getJwt, isConnected, listProjectFiles, readProjectFile } from "./api";
 import { classifyConflictError } from "./conflictClassification";
 import { CLIENT_DEVICE_LABEL_TAG } from "./missionTree";
-import { isGooglePlanModel, refreshGooglePlan } from "./googleAiPlan";
+import { isGooglePlanModel } from "./googleAiPlan";
 
 function savedLocalFailures(): Record<string,string> {
   return readJson<Record<string,string>>("orb.localFailures", {}, isRecord);
@@ -250,7 +250,6 @@ function probeLocalHarnessModels(id: string, path: string): Promise<[string, str
   return req;
 }
 function refreshLocalModels() {
-  if (installed().some(row => (row.id === "opencode" || row.id === "pi") && row.installed)) void refreshGooglePlan(pathOverrides());
   for (const id of Object.keys(LOCAL_MODEL_COMMANDS)) {
     const path = installed().find(row => row.id === id)?.path;
     if (path) void probeLocalHarnessModels(id, path);
