@@ -137,8 +137,12 @@ private def leanciMachine (body : JVal) : Result Machine := do
   let id := (vm.fieldStr? "id").getD ""
   if id.trimAscii.toString.isEmpty then throw { code := "provider_missing_machine_id" }
   let (position, eta) := leanciQueueInfo vm
-  return { providerId := id, name := (vm.fieldStr? "name").getD "", state := (vm.fieldStr? "status").getD "unknown",
-    queuePosition := position, etaSecs := eta }
+  return {
+    providerId := id
+    name := (vm.fieldStr? "name").getD ""
+    state := (vm.fieldStr? "status").getD "unknown"
+    queuePosition := position
+    etaSecs := eta }
 
 private def vmPath (id : String) : String := "/vms/" ++ urlEncodeComponent id
 
