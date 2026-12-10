@@ -37,7 +37,7 @@ import kotlinx.coroutines.launch
  * Core, lent to one turn at a time. Core owns the state (`GET /api/google-ai-plan`); the plan's
  * models reach the pickers through Core's model catalog. Mirrors desktop `googleAiPlan.ts`.
  */
-object OrbGooglePlan {
+internal object OrbGooglePlan {
     const val NOTICE =
         "Google's Unpaid Services terms apply: Google may log, review and use these prompts and code to improve its products."
     val HARNESSES = listOf("opencode", "pi")
