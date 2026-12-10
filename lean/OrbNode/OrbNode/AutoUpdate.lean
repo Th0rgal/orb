@@ -8,6 +8,7 @@
   - Declarative harness CLI bundle resync (`agy`, `claude`, `codex`, `opencode`) when idle and drifted.
   (`0 import Lean`, `0 sorryAx`).
 -/
+import OrbNode.ProcessState
 import Std.Sync.Mutex
 import LeanSys.Auth
 import LeanSys.Posix
@@ -305,9 +306,6 @@ def findDriftedCliHarnesses
     | some (_, repVer) => !cliVersionMatches repVer spec.version
 
 /-! ### Local CLI Version Probe (TTL-Cached) -/
-
-private initialize cliVersionCache : Std.Mutex (UInt64 × Array (String × String)) ←
-  Std.Mutex.new (0, #[])
 
 def invalidateCliVersionCache : IO Unit :=
   cliVersionCache.atomically (set ((0 : UInt64), (#[] : Array (String × String))))
@@ -971,10 +969,6 @@ def isAllowedCoreUrl (rawUrl : String) : Bool :=
   u.startsWith "https://" ||
   u.startsWith "http://10.88.0.1:" || u == "http://10.88.0.1" ||
   u.startsWith "http://127.0.0.1:" || u == "http://127.0.0.1"
-
-/-- The last heartbeat problem logged, so a node that cannot reach Core says so once per
-    distinct reason (and once when it recovers) instead of every poll, or never. -/
-initialize lastHeartbeatProblem : IO.Ref String ← IO.mkRef ""
 
 /-- Log a heartbeat problem when it differs from the last one logged; `""` means it worked.
     Until 1 Dec 2026 a failed heartbeat was silent: uruk and dgx-spark never reached Core for
