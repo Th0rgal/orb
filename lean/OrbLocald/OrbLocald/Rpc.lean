@@ -5024,7 +5024,9 @@ def corePlanSetup (post : CorePost) (harness model stateRoot missionId harnessBi
   let loginPath := System.FilePath.mk home / "login.json"
   if let .error _ ← OrbBin.PosixExt.writeAtomicPrivate0600 loginPath file.toUTF8 then
     return ← giveBack "Core accounts: could not write the plan sign-in."
-  let out? ← try some <$> IO.Process.output { cmd := bin, args := #["auth", "import", loginPath.toString, "--standalone"]
+  let out? ← try some <$> IO.Process.output {
+      cmd := bin
+      args := #["auth", "import", loginPath.toString, "--standalone"]
       env := env.map fun (k, v) => (k, some v) } catch _ => pure none
   try IO.FS.removeFile loginPath catch _ => pure ()
   unless out?.any (·.exitCode == 0) do
@@ -5044,7 +5046,9 @@ def finishCorePlanTurn (post : CorePost) (harness : String) (setup : OrbBin.Harn
     else match setup.bin? with
       | none => pure none
       | some bin => do
-        let out? ← try some <$> IO.Process.output { cmd := bin, args := #["auth", "export", "google-ai-plan", "--standalone"]
+        let out? ← try some <$> IO.Process.output {
+            cmd := bin
+            args := #["auth", "export", "google-ai-plan", "--standalone"]
             env := setup.env.map fun (k, v) => (k, some v) } catch _ => pure none
         pure ((out?.filter (·.exitCode == 0)).map (·.stdout))
   let mut body : Array (String × JVal) := #[("lease", .str lease), ("finished", .bool true),
