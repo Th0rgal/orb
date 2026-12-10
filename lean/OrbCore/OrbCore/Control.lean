@@ -11935,6 +11935,7 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
     let vpnPool ← Std.Mutex.new ({} : AccountVpnPool.PoolState)
     let vpnCoordinatorDir := (← IO.getEnv "ORB_AIRVPN_COORDINATOR_DIR").getD ""
     let providerHub := { baseProviderHub with
+      healthTracker? := some healthTracker
       resolveTransport? := some (fun provider account => AccountVpnRoutes.resolve store.missionsDb account fun pref =>
         AccountVpnPool.allocate vpnPool store.rootDir vpnCoordinatorDir store.missionsDb account provider pref) }
     let remoteSup := { remoteSup with

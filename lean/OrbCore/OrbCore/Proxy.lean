@@ -649,6 +649,14 @@ def subscriptionAccessHint (body : String) : Bool :=
 def providerAccountRefusedHint (body : String) : Bool :=
   providerDisabledHint body || subscriptionAccessHint body
 
+/-- True when `disabledMessage` comes from an inactive subscription / missing plan
+    (`subscriptionAccessHint` or `"Kimi Code subscription inactive"`), never a terminal
+    provider/TOS ban (`providerDisabledHint`). Such an account automatically returns to
+    routing once a proxy request or usage read succeeds again. -/
+def isSubscriptionAccessParkMessage (msg : String) : Bool :=
+  !providerDisabledHint msg &&
+  (subscriptionAccessHint msg || msg.trimAscii.toString == "Kimi Code subscription inactive")
+
 /-- Provider-supplied explanation for a terminal account disable, when the response carries one. -/
 def providerDisabledMessage? (status : Nat) (body : String) : Option String :=
   if status != 403 || !providerAccountRefusedHint body then none
@@ -1165,6 +1173,29 @@ def clearAccountCooldowns
         (Orb.HarnessCloudSpec.clearDualCooldownRecords
           (fun s : String => s) (·.accountId) id [] cs.toList pick).2.toArray
 
+/-- Clear `disabledByProvider` on accounts matching `pick` that were parked for an inactive
+    subscription (`isSubscriptionAccessParkMessage`), leaving terminal provider/TOS bans untouched. -/
+def reactivateSubscriptionParkedAccounts (tracker : ProviderHealthTracker) (pick : String → Bool) : IO Bool :=
+  tracker.health.atomically do
+    let st ← get
+    let anyHit := st.accounts.any fun r =>
+      pick r.accountId && r.disabledByProvider && isSubscriptionAccessParkMessage r.disabledMessage
+    if !anyHit then return false
+    let nextClearSeq := if st.clearSeq < 0xFFFFFFFFFFFFFFFF then st.clearSeq + 1 else st.clearSeq
+    let nextAccounts := st.accounts.map fun r =>
+      if pick r.accountId && r.disabledByProvider && isSubscriptionAccessParkMessage r.disabledMessage then
+        { r with
+          disabledByProvider := false
+          disabledMessage := ""
+          cooldown? := none
+          consecutiveTrips := 0
+          transientStreak := 0
+          clearedAtSeq := nextClearSeq
+          banClearedAtSeq := nextClearSeq }
+      else r
+    set { st with accounts := nextAccounts, clearSeq := nextClearSeq }
+    return true
+
 /-- Atomically expire elapsed cooldowns in `ProviderHealthTracker` and mirror the active set into
     `proxyCooldownsRef` under `tracker.health`'s mutex, normalizing epoch units via
     `Orb.HarnessCloudSpec.normalizeEpochSec` and preserving active legacy-only cooldowns
@@ -1315,8 +1346,11 @@ def stepHealthAttemptPure
       if verdict == 1 then 0
       else if tripped then nextConsecutive
       else rec0.consecutiveTrips
+    let subParkCleared :=
+      verdict == 1 && rec0.disabledByProvider && isSubscriptionAccessParkMessage rec0.disabledMessage
     let disabledMessage :=
       if failCode == 6 then (providerDisabledMessage? status respBody).getD rec0.disabledMessage
+      else if subParkCleared then ""
       else rec0.disabledMessage
     let rec1 : AccountHealthRecord := {
       rec0 with
@@ -1326,7 +1360,7 @@ def stepHealthAttemptPure
       poisonedSub := if verdict == 1 then false else (rec0.poisonedSub || poisonSub)
       cooldown? := if failCode == 6 then none else nextCool?
       lastVerdictCode := verdict
-      disabledByProvider := rec0.disabledByProvider || failCode == 6
+      disabledByProvider := (rec0.disabledByProvider && !subParkCleared) || failCode == 6
       disabledMessage := disabledMessage
     }
     ({ hst with accounts := upsertAccountHealth hst.accounts rec1 }, sliceOut, verdict, effs)

@@ -165,6 +165,8 @@ structure ProviderRuntimeHub where
   /-- Optional Cloud Code relay upstream override (`path, headers, body, socksPort?`) for hermetic native gateway tests. -/
   nativeAntigravityHttp? :
     Option (String → Array (String × String) → ByteArray → Option UInt16 → IO (Except String OrbNetLeaf.TlsHttp.HttpsResponse)) := none
+  /-- Live proxy health tracker, used to reactivate subscription-parked accounts (e.g. Kimi) once usage reads active again. -/
+  healthTracker? : Option ProviderHealthTracker := none
 
 def newProviderRuntimeHub : IO ProviderRuntimeHub := do
   let mu ← Std.Mutex.new ({} : ProviderHubState)
@@ -3205,15 +3207,44 @@ def usageStaleAfterSecs : UInt64 := 600
 private def usageProbeOnDemandOnly (hp : HydratedProvider) : Bool :=
   hp.providerType.toLower == "openai" && !hp.hasApiKey && hp.hasOAuth
 
+private def isFileAccountHash (s : String) : Bool :=
+  s.length == 64 && s.toList.all (fun c => ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'f'))
+
+/-- Canonical cooldown/health/auth-evidence keys owned by a hydrated provider row:
+    its row id, optional routing `modelPrefix`, `custom:<id>` for custom providers,
+    and `cliproxyapi:<provider_type>` for OAuth-only accounts. -/
+def providerHealthKeys (hp : HydratedProvider) : Array String := Id.run do
+  let mut keys : Array String := #[hp.id]
+  if !hp.modelPrefix.isEmpty && !keys.contains hp.modelPrefix then
+    keys := keys.push hp.modelPrefix
+  if hp.providerType == "custom" then
+    let ck := s!"custom:{hp.id}"
+    if !keys.contains ck then keys := keys.push ck
+  if hp.hasOAuth && !hp.hasApiKey then
+    let sk := s!"cliproxyapi:{hp.providerType}"
+    if !keys.contains sk then keys := keys.push sk
+  return keys
+
+/-- Whether a proxy account/cooldown/auth-health key belongs to `hp` (including
+    Antigravity per-model pool keys `cliproxyapi:antigravity:<model>` while excluding
+    64-hex per-file account hashes and IDs owned by another provider row). -/
+def matchesProviderHealthKey (hps : Array HydratedProvider) (hp : HydratedProvider) (k : String) : Bool :=
+  (providerHealthKeys hp).contains k ||
+  (hp.hasOAuth && !hp.hasApiKey && hp.providerType == "antigravity" &&
+    k.startsWith "cliproxyapi:antigravity:" &&
+    !isFileAccountHash (k.drop "cliproxyapi:antigravity:".length).toString &&
+    !hps.any (fun other => other.id == k && other.id != hp.id))
+
 /-- Merge a fresh usage probe into cache while preserving last-good quota data across transient
     errors and surfacing explicit `last_success_at` / `last_error` / `last_error_at` (`PROV06`).
-    Auth/verification refusals (`needs_reauth`, `needs_verification`) always supersede last-good. -/
+    Auth/verification refusals (`needs_reauth`, `needs_verification`) and inactive subscription
+    states (`no_plan`) always supersede last-good. -/
 def mergeUsageRefreshResult (prev? : Option CachedUsageEntry) (providerId : String)
     (fresh : JVal) (ts : UInt64) (tsIso : String) : CachedUsageEntry :=
   let st := ((fresh.fieldStr? "status").getD "").trimAscii.toString.toLower
   let errMsg := ((fresh.fieldStr? "error").getD "").trimAscii.toString
   let statusCode := (fresh.fieldNat? "status_code").getD 0
-  let isAuthOrVerify := st == "needs_reauth" || st == "needs_verification"
+  let isAuthOrVerify := st == "needs_reauth" || st == "needs_verification" || st == "no_plan"
   let isRateLimited := !isAuthOrVerify && statusCode == 429
   let isTransientErr := !isAuthOrVerify && !isRateLimited && (st == "error" || !errMsg.isEmpty)
   if isAuthOrVerify then
@@ -3314,6 +3345,11 @@ private def finishUsageRefreshWithResult (hub : ProviderRuntimeHub) (store : Cor
     else if releaseClaim then
       set { st with refreshingProviderIds := cleared, inFlightUsageTasks := clearedTasks }
     return entry
+  if hp.providerType.toLower == "kimi" &&
+      ((fresh.fieldStr? "status").getD "").trimAscii.toString.toLower == "connected" then
+    if let some tracker := hub.healthTracker? then
+      let hps ← loadHydratedProviders store workingDir
+      discard <| reactivateSubscriptionParkedAccounts tracker (matchesProviderHealthKey hps hp)
   return (fresh, merged, ts)
 
 /-- Singleflight task joiner for provider usage refreshes (`PROV06`). If a refresh for `hp.id` at
@@ -3915,34 +3951,6 @@ private def mapLoginSlug (raw : String) : Option (String × String × String) :=
   | "antigravity" => some ("antigravity", "antigravity", "redirect")
   | "muse-code" | "meta" => some ("meta", "meta", "redirect")
   | _ => none
-
-private def isFileAccountHash (s : String) : Bool :=
-  s.length == 64 && s.toList.all (fun c => ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'f'))
-
-/-- Canonical cooldown/health/auth-evidence keys owned by a hydrated provider row:
-    its row id, optional routing `modelPrefix`, `custom:<id>` for custom providers,
-    and `cliproxyapi:<provider_type>` for OAuth-only accounts. -/
-def providerHealthKeys (hp : HydratedProvider) : Array String := Id.run do
-  let mut keys : Array String := #[hp.id]
-  if !hp.modelPrefix.isEmpty && !keys.contains hp.modelPrefix then
-    keys := keys.push hp.modelPrefix
-  if hp.providerType == "custom" then
-    let ck := s!"custom:{hp.id}"
-    if !keys.contains ck then keys := keys.push ck
-  if hp.hasOAuth && !hp.hasApiKey then
-    let sk := s!"cliproxyapi:{hp.providerType}"
-    if !keys.contains sk then keys := keys.push sk
-  return keys
-
-/-- Whether a proxy account/cooldown/auth-health key belongs to `hp` (including
-    Antigravity per-model pool keys `cliproxyapi:antigravity:<model>` while excluding
-    64-hex per-file account hashes and IDs owned by another provider row). -/
-def matchesProviderHealthKey (hps : Array HydratedProvider) (hp : HydratedProvider) (k : String) : Bool :=
-  (providerHealthKeys hp).contains k ||
-  (hp.hasOAuth && !hp.hasApiKey && hp.providerType == "antigravity" &&
-    k.startsWith "cliproxyapi:antigravity:" &&
-    !isFileAccountHash (k.drop "cliproxyapi:antigravity:".length).toString &&
-    !hps.any (fun other => other.id == k && other.id != hp.id))
 
 private structure AccountOutcomeSummary where
   accountId        : String
@@ -5112,6 +5120,7 @@ def dispatchProviderAndAiRoute
     (isAdmin isLegacyUnscoped : Bool)
     (healthTracker? : Option ProviderHealthTracker := none)
     (probeBearer? : Option String := none) : IO (Option (Nat × String × ByteArray)) := do
+  let hub := if hub.healthTracker?.isSome || healthTracker?.isNone then hub else { hub with healthTracker? := healthTracker? }
   let segs := (cleanPath.splitOn "/").filter (!·.isEmpty)
   let qMap := parseQueryMap rawTarget
   let effAdmin := isLegacyUnscoped || isAdmin
