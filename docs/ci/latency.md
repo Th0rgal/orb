@@ -203,6 +203,27 @@ every module of the 12 binaries from cas.lean.ci: 5 of 528 actions came
 from it on PR #2557, 35 on PR #2548. Measured numbers follow below once master has
 published.
 
+PR #2568's own Test job confirmed the build side: every package, OrbNode
+included (31 actions), built through turbo-lean, and the export staged 274
+trusted module actions across 28 target cones.
+
+### Every tested master commit publishes (10 Dec 2026)
+
+After #2568, master's runs for `36c4680f1` and `f1fe89470` passed Test but
+published nothing: the publish job skipped itself ("A newer master commit
+will publish the module index") whenever master had moved on by the time it
+ran, and on a busy master that is almost always. PRs then pull an index that
+lacks the new cones.
+
+The publish job now always pushes the tested commit's cones. That is safe:
+modules are content-addressed, `latest.json` holds one entry per tree, and
+`cache pull` takes the entry of the nearest first-parent ancestor of the PR's
+merge commit (within 30 commits; the Test checkout has full history), falling
+back only when none is published. The index keeps 20 entries (`--keep 20`,
+the client's maximum; the default 5 is too few for a busy master). Publish
+jobs share one concurrency group, so a burst of merges publishes the newest
+pending commit and skips the ones in between.
+
 Remaining levers:
 
 1. Bake `ccache` and `clang` into the lean.ci image. `ccache-install` takes
