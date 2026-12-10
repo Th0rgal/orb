@@ -72,10 +72,15 @@ class OrbNotificationService : Service() {
 
     private fun startForegroundCompat() {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        // A channel's importance is frozen once created: installs that first made
+        // "orb_bridge" at LOW kept a status-bar icon. Use a fresh id so MIN applies.
+        LEGACY_BRIDGE_CHANNELS.forEach { runCatching { nm.deleteNotificationChannel(it) } }
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_BRIDGE, "Overview", NotificationManager.IMPORTANCE_MIN).apply {
                 description = "One quiet, updating summary of running and finished missions. Keeps Orb listening for approvals while the app is closed."
                 setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
             }
         )
         OrbNotifications.init(applicationContext, startBridge = false)
@@ -129,7 +134,8 @@ class OrbNotificationService : Service() {
     }
 
     companion object {
-        const val CHANNEL_BRIDGE = "orb_bridge"
+        const val CHANNEL_BRIDGE = "orb_overview"
+        private val LEGACY_BRIDGE_CHANNELS = listOf("orb_bridge")
         const val FGS_ID = 0x0FB1D6E
 
         @Volatile var isRunning = false
