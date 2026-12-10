@@ -2713,7 +2713,7 @@ def forceQueuedRemoteJobForMission
     (nowSec : UInt64) : IO (Except (Nat × String × String) String) := do
   ensureDurableJobsTableLocal store
   let nowIso := formatEpochIso8601Utc nowSec
-  let reserved ← withImmediateTx store.missionsDb do
+  let reserved ← withImmediateTx (α := Except (Nat × String × String) (String × String × String)) store.missionsDb do
     let query := execParamQueryUnlocked store.missionsDb
     let .ok rows ← query
         ("SELECT COALESCE(job.job_id,''), COALESCE(job.node_id,''), COALESCE(job.state,''), " ++
