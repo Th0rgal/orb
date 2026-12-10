@@ -234,11 +234,15 @@ def run(driver, parent_mount):
                     probes6 = len(ipv6_probes)
                     command("ip6tables", "-t", "nat", "-A", "INPUT", "-s", ipv6[original], "-d", receiver6,
                             "-p", "tcp", "--dport", "443", "-j", "SNAT", "--to-source", ipv6[other])
+                    # A verified exit is trusted for 30 s (AirVpnTunnel.verifiedTtlMs); an exit
+                    # that changes is caught by the first check after that.
+                    time.sleep(30.1)
                     assert request("repeat") == replacement
                     assert exit_probes[probes] == original and exit_probes[-1] == replacement
                     assert ipv6_probes[probes6] == ipv6[other] and ipv6_probes[-1] == ipv6[replacement]
                     assert observed[before:] == [replacement], "provider reached before replacement verification"
                     change_exit(replacement, other)
+                    time.sleep(30.1)
                     assert request("expect-blocked") == "blocked"
                     assert observed[before:] == [replacement], "provider reached during exit collision"
                     assert request("other") == other
