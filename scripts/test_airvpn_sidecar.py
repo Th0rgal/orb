@@ -528,3 +528,4 @@ if __name__ == "__main__":
     parser.add_argument("--orb-configure", type=Path, help="Path to the orb-airvpn-sidecar-test executable")
     opts = parser.parse_args()
     run(str(opts.binary.resolve()), opts.reconnect, str(opts.orb_configure.resolve()) if opts.orb_configure else None)
+# Throwaway: measures cas.lean.ci hits; do not merge.
