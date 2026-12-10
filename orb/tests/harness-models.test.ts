@@ -6,6 +6,15 @@ import { refreshNodeAntigravityModels } from "../src/harnessPick";
 const core = [{ backend: {id:"antigravity",name:"Google Antigravity"}, models:[{value:"agy-model",label:"Google Antigravity — Gemini 4 Carbon"}] }];
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 describe("destination account models", () => {
+  it("offers this computer's Google AI Ultra plan models only on this computer", () => {
+    const plan = { pi: [["google-ai-ultra/gemini-4-neon", "Gemini 4 Neon · Google AI Ultra plan"]] as [string, string][] };
+    const pi = [{ backend: { id: "pi", name: "Pi" }, models: [{ value: "builtin/smart", label: "Smart" }] }];
+    const local = destinationHarnessChoices(pi, "local", undefined, false, [], [], false, plan);
+    expect(local.find(c => c.backend.id === "pi")?.models.map(m => m.value)).toEqual(["builtin/smart", "google-ai-ultra/gemini-4-neon"]);
+    expect(destinationHarnessChoices(pi, "core", undefined, false, [], [], true, plan)[0].models.map(m => m.value)).toEqual(["builtin/smart"]);
+    const opencode = destinationHarnessChoices([], "local", undefined, false, [], [], false, { opencode: [["google-ai-plan/gemini-4-carbon", "Gemini 4 Carbon · Google AI Ultra plan"]] });
+    expect(opencode.map(c => c.backend.id)).toEqual(["opencode"]);
+  });
   it("offers installed local Vibe without a Core Mistral account or catalog entry", () => {
     const choices = destinationHarnessChoices([], "local", [], true);
     expect(choices.map(choice => choice.backend.id)).toEqual(["vibe"]);

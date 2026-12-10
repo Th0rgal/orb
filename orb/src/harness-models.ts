@@ -1,5 +1,6 @@
 import type { HarnessChoice } from "./api";
 import { harnessRank } from "./harnesses";
+import { GOOGLE_PLAN_NOTICE } from "./googleAiPlan";
 
 /** Native account models belong to an execution destination. On Core, remote
  * nodes, and this computer when Antigravity runs on Core's accounts, Core's
@@ -13,6 +14,7 @@ export function destinationHarnessChoices(
   localClaudeModels: [string, string][] = [],
   localOpenCodeModels: [string, string][] = [],
   antigravityUsesCore = machine !== "local",
+  googlePlanModels: Partial<Record<"opencode" | "pi", [string, string][]>> = {},
 ): HarnessChoice[] {
   const coreAntigravity = core.find(choice => choice.backend.id === "antigravity");
   const choices = core.filter(choice => choice.backend.id !== "antigravity" && choice.backend.id !== "gemini");
@@ -55,6 +57,22 @@ export function destinationHarnessChoices(
       models: antigravityModels,
     });
     choices.sort((a, b) => harnessRank(a.backend.id) - harnessRank(b.backend.id));
+  }
+  // The Google AI Ultra plan runs only through this computer's own OpenCode/Pi sign-in.
+  if (machine === "local") {
+    for (const [id, name] of [["opencode", "OpenCode"], ["pi", "Pi"]] as const) {
+      const plan = googlePlanModels[id] ?? [];
+      if (!plan.length) continue;
+      const extra = plan.map(([value, label]) => ({ value, label, description: GOOGLE_PLAN_NOTICE }));
+      const index = choices.findIndex(choice => choice.backend.id === id);
+      if (index >= 0) {
+        const known = new Set(choices[index].models.map(m => m.value));
+        choices[index] = { ...choices[index], models: [...choices[index].models, ...extra.filter(m => !known.has(m.value))] };
+      } else {
+        choices.push({ backend: { id, name, ...(id === "opencode" ? { native_plan: true } : {}) }, models: extra });
+        choices.sort((a, b) => harnessRank(a.backend.id) - harnessRank(b.backend.id));
+      }
+    }
   }
   return choices;
 }

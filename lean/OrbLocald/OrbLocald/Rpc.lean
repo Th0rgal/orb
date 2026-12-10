@@ -9,6 +9,7 @@ import OrbBin.Sqlite
 import OrbBin.GitWorkspace
 import OrbBin.ClaudeControl
 import OrbBin.HarnessProxy
+import OrbBin.GoogleAiPlan
 import OrbLocald.Spec
 import OrbLocald.NativeChrome
 
@@ -1013,7 +1014,7 @@ def supportedDesktopCommands : Array String := #[
   "local_run_launch", "local_run_reconcile",
   "local_interaction", "local_interaction_subscribe", "local_interaction_unsubscribe", "local_interaction_answer",
   "local_agents_cyber_capabilities", "local_codex_speed_options", "local_agents_scan",
-  "local_antigravity_models", "local_claude_models", "local_opencode_models", "local_agents_workspace", "local_agents_directory",
+  "local_antigravity_models", "local_claude_models", "local_opencode_models", "local_google_ai_plan", "local_agents_workspace", "local_agents_directory",
   "local_agents_write", "local_agents_poll", "local_agents_subscribe", "local_agents_unsubscribe", "local_agents_stop",
   "local_wakeups_sync", "local_wakeups_cancel", "local_wakeups_discard",
   "local_session_git", "local_machine_transfer", "local_machine_identity",
@@ -1403,6 +1404,36 @@ private def bindingsFilePath? (st : LocaldState) : Option System.FilePath :=
 
 private def originsFilePath? (st : LocaldState) : Option System.FilePath :=
   (resolveOrbStateDir st).map (· / "local-origins.json")
+
+/-- The Google AI Ultra plan status each harness's last plan turn reported (`OrbBin.GoogleAiPlan`):
+    `{"<harness>": {"status", "detail", "at"}}`, no credential. -/
+private def googlePlanFilePath? (st : LocaldState) : Option System.FilePath :=
+  (resolveOrbStateDir st).map (· / "google-ai-plan.json")
+
+private def readGooglePlanStatuses (st : LocaldState) : IO JVal := do
+  let some path := googlePlanFilePath? st | return .obj #[]
+  let raw ← try IO.FS.readFile path catch _ => return .obj #[]
+  match OrbBin.Json.parse raw with
+  | .ok v@(.obj _) => return v
+  | _ => return .obj #[]
+
+private def googlePlanStatusOf (all : JVal) (harness : String) :
+    Option (OrbBin.GoogleAiPlan.Status × String × Nat) := do
+  let row ← all.field? harness
+  let st ← (row.fieldStr? "status").bind OrbBin.GoogleAiPlan.Status.ofKey?
+  return (st, (row.fieldStr? "detail").getD "", (row.fieldNat? "at").getD 0)
+
+/-- Records what a finished Google AI Ultra plan turn says about the plan (a no-op for any other
+    model, and for errors that say nothing about the plan). -/
+private def noteGooglePlanTurn (st : LocaldState) (harness model : String) (err? : Option String) : IO Unit := do
+  unless OrbBin.GoogleAiPlan.isPlanModel model do return
+  let some (status, detail) := OrbBin.GoogleAiPlan.classify? err? | return
+  let some path := googlePlanFilePath? st | return
+  let all ← readGooglePlanStatuses st
+  let row := JVal.obj #[("status", .str status.key), ("detail", .str detail),
+    ("at", JVal.nat (← OrbBin.PosixExt.nowEpoch).toNat)]
+  let next := all.setField harness row
+  discard <| OrbBin.PosixExt.writeAtomicPrivate0600 path ((renderCompact next ++ "\n").toUTF8)
 
 private def uiPrefsFilePath? (st : LocaldState) : Option System.FilePath :=
   (resolveOrbStateDir st).map (· / "ui-prefs.json")
@@ -5658,8 +5689,11 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
         (fun (_, bv) => bv.fieldStr? "accountSource")).getD "")
   let onCoreAccounts := accountSource == "core"
   let model ←
+    -- A Google AI Ultra plan model is the harness's own provider: passed through as chosen.
+    if OrbBin.GoogleAiPlan.isPlanModel rawModel then
+      pure rawModel.trimAscii.toString
     -- On Core accounts the model is a Core catalog id, not one from this computer's OpenCode.
-    if harness == "opencode" && !onCoreAccounts then
+    else if harness == "opencode" && !onCoreAccounts then
       let homeOv? := if curSt.homeDir.trimAscii.toString.isEmpty then none else some curSt.homeDir.trimAscii.toString
       let reqMdl? := if rawModel.trimAscii.toString.isEmpty then none else some rawModel
       let (defModel?, provNames, cfgModels) ← OrbBin.ClaudeControl.readLocalOpenCodeConfigInfo homeOv?
@@ -5679,6 +5713,8 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
         pure firstChoice
     else
       pure rawModel
+  if let some why := OrbBin.GoogleAiPlan.refusal? harness model onCoreAccounts (← OrbBin.PosixExt.nowEpoch).toNat then
+    return .error why
   let effort? := (reqObj.fieldStr? "effort").filter (!·.trimAscii.toString.isEmpty)
   let svcTier? := (reqObj.fieldStr? "service_tier").orElse (fun _ => reqObj.fieldStr? "serviceTier")
   let sessionId? := ((reqObj.fieldStr? "session_id").orElse (fun _ => reqObj.fieldStr? "sessionId")).filter (!·.trimAscii.toString.isEmpty)
@@ -5899,6 +5935,8 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
         let finIso := formatUtcIso8601 (← OrbBin.PosixExt.nowEpoch)
         let termStatus := terminalStatusForLocalRun finalRs
         let cleanTurnErr := finalRs.error?.map (·.trimAscii.toString) |>.filter (!·.isEmpty)
+        if !finalRs.stopping then
+          noteGooglePlanTurn (← stRef.get) harness model cleanTurnErr
         if let some sid := finalRs.sessionId?.filter (!·.isEmpty) then
           latestSidTrackRef.set (some sid)
         -- Seamless mid-turn OAuth access-token renewal for long local Core-account Antigravity turns:
@@ -7602,6 +7640,29 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
     match ← OrbBin.ClaudeControl.probeOpenCodeModels p homeOv? with
     | .ok models => return .ok (.arr (models.map fun (id, lbl) => .arr #[.str id, .str lbl]))
     | .error e => return .error e
+  | "local_google_ai_plan" =>
+    -- This computer's Google AI Ultra plan in OpenCode and Pi: sign-in, last status, models.
+    let cur ← stRef.get
+    let reqObj := (args.field? "request").getD args
+    let ov := (reqObj.field? "overrides").getD (.obj #[])
+    let all ← readGooglePlanStatuses cur
+    let now := (← OrbBin.PosixExt.nowEpoch).toNat
+    let mut rows : Array JVal := #[]
+    for (harness, bin) in #[("opencode", "opencode"), ("pi", "pi")] do
+      let path? ← resolveAgentExecutable? cur.homeDir bin (ov.fieldStr? harness)
+      -- Pi says itself when Google stopped accepting its sign-in; that wins over the last turn.
+      let (signedIn, invalid) ← match path? with
+        | none => pure (false, false)
+        | some p =>
+          if harness == "pi" then
+            let st ← OrbBin.GoogleAiPlan.piAuthState p
+            pure (st != "not_ready", st == "invalid")
+          else pure (← OrbBin.GoogleAiPlan.openCodeSignedIn p, false)
+      let status := if invalid then some (OrbBin.GoogleAiPlan.Status.reconnect, "", now)
+        else googlePlanStatusOf all harness
+      rows := rows.push ((OrbBin.GoogleAiPlan.statusRow harness signedIn status now).setField
+        "installed" (.bool path?.isSome))
+    return .ok (.arr rows)
   | "local_antigravity_models" =>
     let p := (args.fieldStr? "path").getD ""
     match ← OrbBin.ClaudeControl.probeAntigravityModels p with

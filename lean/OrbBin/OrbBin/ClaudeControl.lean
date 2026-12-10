@@ -14,6 +14,7 @@ import OrbBin.GitWorkspace
 import OrbBin.AcpGoal
 import OrbBin.Redact
 import OrbBin.OpenCodeCompaction
+import OrbBin.GoogleAiPlan
 
 namespace OrbBin.ClaudeControl
 
@@ -1867,7 +1868,9 @@ def buildOneShotHarnessInvocation
   else if harness == "pi" then
     let mut args := #["--mode", "json", "-p"]
     if let some m := mdl? then
-      let cleanM := if m.startsWith "orb/" then m else s!"orb/{m}"
+      -- Plan models are Pi's own provider (`google-ai-ultra/…`), straight to Google; every other
+      -- model is Orb's router (`orb/…`).
+      let cleanM := if m.startsWith "orb/" || OrbBin.GoogleAiPlan.isPlanModel m then m else s!"orb/{m}"
       args := args ++ #["--model", cleanM]
     if let some e := eff? then
       args := args ++ #["--thinking", e]

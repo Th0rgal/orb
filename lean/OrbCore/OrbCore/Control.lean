@@ -3474,6 +3474,9 @@ def resolveLocalCoreHarnessSetup
   let normHarness := if hLow == "claude" then "claudecode" else hLow
   let cleanModel := rawModel.trimAscii.toString
   let model? := if cleanModel.isEmpty then none else some cleanModel
+  -- Google AI Ultra plan models never run on Core's accounts or through its router.
+  if let some why := OrbBin.GoogleAiPlan.refusal? normHarness cleanModel true nowSec.toNat then
+    return .error why
   if Orb.LaunchAdmission.coreRouterHarnesses.contains normHarness then
     if boundPort > 0 then
       match ← mintMissionProxyToken st.store missionId ownerUserId (nowSec + 86400) with
