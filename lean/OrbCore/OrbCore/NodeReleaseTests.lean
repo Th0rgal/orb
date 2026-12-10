@@ -149,8 +149,10 @@ def run : IO Unit := do
        (cliHarnesses.bind (·.field? "claude")).isSome &&
        (cliHarnesses.bind (·.field? "codex")).isSome &&
        (cliHarnesses.bind (·.field? "opencode")).isSome &&
-       piEntry.bind (·.fieldStr? "version") == some "1.7.0" &&
-       piEntry.bind (·.fieldStr? "url") == some "https://github.com/earendil-works/pi/releases/download/v1.7.0/pi-linux-x64.tar.gz")
+       piEntry.bind (·.fieldStr? "version") == some "1.9.0" &&
+       piEntry.bind (·.fieldStr? "url") == some "https://github.com/earendil-works/pi/releases/download/v1.9.0/pi-linux-x64.tar.gz" &&
+       (cliHarnesses.bind (·.field? "opencode")).bind (·.fieldStr? "version") == some "1.19.3" &&
+       (cliHarnesses.bind (·.field? "opencode-v2")).bind (·.fieldStr? "bin") == some "opencode-v2")
 
     -- 3. Rollback report persisted in node_update_status.json
     let reports ← OrbCore.NodeRelease.loadNodeUpdateReports root
@@ -192,9 +194,11 @@ def run : IO Unit := do
     let armNodeBin := (armJv.field? "binaries").bind (·.field? "sandboxed-node")
     let armAgyUrl := (((armJv.field? "cli_bundle").bind (·.field? "harnesses")).bind (·.field? "agy")).bind (·.fieldStr? "url")
     let armPiUrl := (((armJv.field? "cli_bundle").bind (·.field? "harnesses")).bind (·.field? "pi")).bind (·.fieldStr? "url")
+    let armOc2Url := (((armJv.field? "cli_bundle").bind (·.field? "harnesses")).bind (·.field? "opencode-v2")).bind (·.fieldStr? "url")
     assertTrue "aarch64 manifest does not leak host binaries when ORB_NODE_RELEASE_DIR lacks aarch64 and hydrates arm64 pi URL"
       (armNodeBin == some .null && armAgyUrl == some "" &&
-       armPiUrl == some "https://github.com/earendil-works/pi/releases/download/v1.7.0/pi-linux-arm64.tar.gz")
+       armPiUrl == some "https://github.com/earendil-works/pi/releases/download/v1.9.0/pi-linux-arm64.tar.gz" &&
+       armOc2Url == some "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz")
 
     -- 6. Default host fallback paths remain intact when ORB_NODE_RELEASE_DIR is unset
     unsetenvVar "ORB_NODE_RELEASE_DIR"

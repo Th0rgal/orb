@@ -51,9 +51,13 @@ GEMINI_SHA256=97f1f7f1e7e189054d27edfb9c62c6a45cec15b678840dfdde3c0ccd87fab376
 OPENCODE_VERSION=1.19.3
 OPENCODE_URL=https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_VERSION/opencode-linux-x64-baseline.tar.gz
 OPENCODE_SHA256=531cff2441129c30f0edd5878af494108ad07f5feb46d7ee29a2a5b830a5765d
-PI_VERSION=1.7.0
+PI_VERSION=1.9.0
 PI_URL=https://github.com/earendil-works/pi/releases/download/v$PI_VERSION/pi-linux-x64.tar.gz
-PI_SHA256=42f7ed67e83f727fe51dd2746d50dc45c7d1784159a9518296a282402ac68f4a
+PI_SHA256=fd0226bf0c1d11de33d7915d61fabc06f06c0549e9a5f2d4d936636a0293e842
+# OpenCode 2.x beside the default 1.x, only for Google AI Ultra plan turns (docs/harnesses/google-ai-plan.md).
+OPENCODE_V2_VERSION=2.5.1
+OPENCODE_V2_URL=https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_V2_VERSION/opencode-linux-x64-baseline.tar.gz
+OPENCODE_V2_SHA256=44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
 NODEJS_VERSION=22.20.0
 NODEJS_URL=https://nodejs.org/dist/v$NODEJS_VERSION/node-v$NODEJS_VERSION-linux-x64.tar.xz
 NODEJS_SHA256=00bbd05e306ea68b6e13e17360d0e2f680b493ef95f2fea1c4296ff7437530bc
@@ -194,6 +198,16 @@ if [ ! -x "$d/opencode" ]; then
   sudo chmod 755 "$d/opencode"
 fi
 sudo ln -sfn "$d/opencode" $ORB_BIN/opencode
+
+log "harness: opencode-v2 $OPENCODE_V2_VERSION (Google AI Ultra plan turns only)"
+d=$TOOLS/opencode-v2/$OPENCODE_V2_VERSION
+if [ ! -x "$d/opencode" ]; then
+  fetch "$OPENCODE_V2_URL" "$OPENCODE_V2_SHA256" "$DL/oc2.tgz"
+  sudo mkdir -p "$d"
+  sudo tar -xzf "$DL/oc2.tgz" -C "$d" --no-same-owner opencode
+  sudo chmod 755 "$d/opencode"
+fi
+sudo ln -sfn "$d/opencode" $ORB_BIN/opencode-v2
 
 log "harness: pi $PI_VERSION (standalone Linux x64 bundle)"
 d=$TOOLS/pi/$PI_VERSION
