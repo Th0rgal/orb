@@ -11,7 +11,7 @@ vi.mock('../src/composerDrafts',()=>({
  },
 }));
 vi.mock('../src/btwContext',()=>({prepareBtwContext:vi.fn(async(_s:any,context:string)=>({context,cursor:{sequence:10,visibleHash:'hash'}}))}));
-import {it,expect,vi,afterEach} from 'vitest';
+import {it,expect,vi,afterEach,beforeEach} from 'vitest';
 import {askBtwAgent,btwSession,resetBtwThreadCache,stopBtw,btwTurnEvents} from '../src/btwAgent';
 import {startLocal,localBinding,resolveLocalHarnessModel,rememberBinding} from '../src/localAgents';
 import {sideQuestionKey} from '../src/sideQuestionStorage';
@@ -19,6 +19,8 @@ vi.mock('../src/localAgents',()=>({localBinding:vi.fn(()=>undefined),restoreLoca
 import {ApiError,api,getMission,sendMissionMessage,cancelMission} from '../src/api';
 vi.mock('../src/api',async original=>({...await original<typeof import('../src/api')>(),api:vi.fn(),getMission:vi.fn(),sendMissionMessage:vi.fn(),cancelMission:vi.fn(),appendClientTranscript:vi.fn(),setClientMissionStatus:vi.fn()}));
 vi.mock('../src/stream',async original=>({...await original<typeof import('../src/stream')>(),streamMission:vi.fn(()=>vi.fn()),getMissionEvents:vi.fn(async()=>[{event_type:'assistant_message',content:'Actual response',sequence:1,id:1,timestamp:''}])}));
+// These fixtures were written for an OpenCode /btw; the Pi default has its own tests below.
+beforeEach(()=>{localStorage.setItem(sideQuestionKey('settings:btw'),JSON.stringify({harness:'opencode',model:'builtin/smart'}));});
 afterEach(async()=>{resetBtwThreadCache();sideThreadStore.clear();localStorage.clear();vi.clearAllMocks();const {getMissionEvents,streamMission}=await import('../src/stream');vi.mocked(getMissionEvents).mockResolvedValue([{event_type:'assistant_message',content:'Actual response',sequence:1,id:1,timestamp:''}]);vi.mocked(streamMission).mockImplementation(()=>vi.fn());});
 it('creates a distinct side agent and never sends to the parent',async()=>{
  vi.mocked(getMission).mockImplementation(async(id)=>({id,status:id==='parent'?'active':'awaiting_user',history:[],tags:[],title:'Main',created_at:'',updated_at:''}));
@@ -1513,4 +1515,30 @@ it('reports an unstarted Core turn instead of an empty model completion when a s
   'No response was captured from the side agent (awaiting_user). The side agent turn did not start on Core; retry to start a clean side session.'
  );
  expect(btwSession('unborn-parent')?.brokenSession).toBe(true);
+});
+
+it('defaults /btw to Pi on Orb routing and asks for get_capabilities on configuration facts',async()=>{
+ localStorage.removeItem(sideQuestionKey('settings:btw'));
+ vi.mocked(getMission).mockImplementation(async(id)=>({id,status:id==='pi-parent'?'active':'awaiting_user',history:[],tags:[],title:'Main',created_at:'',updated_at:''}));
+ vi.mocked(api).mockResolvedValue({id:'pi-child'});
+ await askBtwAgent('pi-parent','Which models can I use?','Main context',[],new AbortController().signal,()=>{});
+ const body=JSON.parse(String((vi.mocked(api).mock.calls.find(c=>c[0]==='/api/control/missions/pi-parent/btw/agent')![1] as RequestInit).body));
+ expect(body).toMatchObject({backend:'pi',model_override:'builtin/smart'});
+ expect(body.side_question).toContain('call get_capabilities first');
+ expect(btwSession('pi-parent')).toMatchObject({id:'pi-child',harness:'pi',model:'builtin/smart'});
+});
+
+it('uses the Google AI Ultra plan model for a Pi /btw while the pickers offer it, unless the user chose a model',async()=>{
+ const {btwConfig,btwDefaultModel,BTW_PLAN_MODEL}=await import('../src/sideQuestionStorage');
+ const withPlan={pi:[{value:'builtin/smart'},{value:BTW_PLAN_MODEL}],opencode:[{value:'google-ai-plan/gemini-4-carbon'}]};
+ const withoutPlan={pi:[{value:'builtin/smart'}]};
+ expect(btwDefaultModel('pi',withPlan)).toBe('google-ai-ultra/gemini-4-carbon');
+ expect(btwDefaultModel('pi',withoutPlan)).toBe('builtin/smart');
+ expect(btwDefaultModel('pi',undefined)).toBe('builtin/smart');
+ expect(btwDefaultModel('opencode',withPlan)).toBe('builtin/smart');
+ localStorage.removeItem(sideQuestionKey('settings:btw'));
+ expect(btwConfig(withPlan)).toEqual({harness:'pi',model:BTW_PLAN_MODEL});
+ expect(btwConfig(withoutPlan)).toEqual({harness:'pi',model:'builtin/smart'});
+ localStorage.setItem(sideQuestionKey('settings:btw'),JSON.stringify({harness:'pi',model:'anthropic/claude-opus-5-5'}));
+ expect(btwConfig(withPlan)).toEqual({harness:'pi',model:'anthropic/claude-opus-5-5'});
 });

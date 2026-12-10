@@ -783,4 +783,22 @@ theorem resolveQueuedCallerRole_none_unowned_defaults_admin :
 #guard resolveQueuedCallerRole none "orb_u1" "" == "member"
 #guard resolveQueuedCallerRole none "" "" == "admin"
 
+/-! ## Per-turn memory cap
+
+A node runs each turn (job) in its own systemd scope whose `MemoryMax` is 80 % of the host's RAM
+split evenly over the node's turn slots (main capacity plus side capacity), at least 256 MiB, and
+whose `MemoryHigh` is 90 % of that. A node started without `SANDBOXED_NODE_CAPACITY` /
+`SANDBOXED_NODE_SIDE_CAPACITY` (every managed VM) has 1 + 2 slots, so a turn may use about 27 % of
+the VM's RAM (4.3 GB of 16 GB). `SANDBOXED_NODE_JOB_MEMORY_BYTES` overrides it. -/
+
+def defaultNodeCapacity : Nat := 1
+def defaultSideCapacity : Nat := 2
+
+def jobMemoryLimitBytes (memTotalBytes capacity sideCapacity : UInt64) : UInt64 :=
+  max (256 * 1024 * 1024) ((memTotalBytes / 5 * 4) / max 1 (capacity + sideCapacity))
+
+#guard jobMemoryLimitBytes (16 * 1024 * 1024 * 1024) 1 2 == 4581298448
+#guard jobMemoryLimitBytes (1024 * 1024 * 1024) 1 2 == 286331152
+#guard jobMemoryLimitBytes (512 * 1024 * 1024) 1 2 == 256 * 1024 * 1024
+
 end OrbNode.Spec

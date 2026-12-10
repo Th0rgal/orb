@@ -1,7 +1,14 @@
 # Orb side agents (`/btw`)
 
 `/btw` opens an independent agent conversation in the side panel. Settings → Btw
-selects its harness and model; the defaults are OpenCode and `builtin/smart`.
+selects its harness and model. The default harness is Pi. Until the user saves a
+model, a Pi `/btw` runs `google-ai-ultra/gemini-4-carbon` while the pickers'
+catalog (`/api/providers/backend-models`) lists it, that is while an account the
+user's turns may borrow has a usable Google AI Ultra plan sign-in for Pi (its own
+quota), and `builtin/smart` otherwise. One rule per client: desktop
+`btwDefaultModel` (`orb/src/sideQuestionStorage.ts`), Android
+`OrbSideAgent.defaultModel`. A plan turn that fails falls back through the usual
+plan refusal and account switch.
 Settings apply to the next question. Changing the harness, model, or source
 placement creates a fresh agent session with the previous side conversation as
 context.
@@ -11,6 +18,20 @@ The agent runs on the source mission's host and in its working directory. It
 has the harness's normal tools and permissions, with no extra Orb tool filter
 or token budget. Files are shared: edits are immediately visible to the main
 agent. Side questions do not enter the main agent's prompt or stop its run.
+
+Every `/btw` prompt tells the agent to call MCP `get_capabilities` first for
+configuration facts (models, accounts, machines, limits) and to prefer live tools
+over Hindsight memory and skills for current configuration. `get_capabilities`
+returns the caller's picker catalog per harness with each provider account's live
+status (`models`), and the managed compute catalog with the per-turn memory cap
+on a managed VM (`compute`). A side question runs read-only; a read-only Pi keeps
+the read tools of Orb's MCP (`READONLY_SANDBOXED_TOOLS` in
+`pi/orb-extension/index.ts`), and Core refuses every mutating tool to it anyway.
+
+A Pi side conversation keeps its context across follow-ups: on a fleet node every
+turn resumes the mission's `sessions/mission.jsonl`; on Core's host and through
+`orb-locald` with Core accounts, the first turn opens
+`$PI_CODING_AGENT_DIR/sessions/mission.jsonl` and later turns resume that path.
 
 Each turn includes the recorded main conversation, the current visible
 transcript, and side conversation history. This is historical context, not a

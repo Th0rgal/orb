@@ -5100,6 +5100,150 @@ private def sessionAuthRoute? (st : CoreAppState) (req : HttpRequest) (path : St
   | .ok (.inl (u, next, nextExp)) =>
     return some (200, sessionGrantJson (effectiveJwtSecret st.cfg) u now (some (next, nextExp)))
 
+/-- The harness model pickers' catalog for `caller` (`GET /api/providers/backend-models`): per
+    harness, the model ids the desktop and Android pickers offer, with the Google AI Ultra plan
+    models once an account the caller's turns may borrow has a sign-in for the harness. MCP
+    `get_capabilities` returns the same catalog (`mcpModelsCatalog`). -/
+def renderBackendModelsJson (st : CoreAppState) (caller : CallerPrincipal) (rawTarget : String)
+    (nowEpochSec : UInt64) : IO String := do
+  let isAdm := caller.isLegacyUnscoped || caller.role == "admin"
+  let mkOpt (val lbl desc : String) : String :=
+    if desc.isEmpty then
+      s!"\{\"value\":{jsonEscape val},\"label\":{jsonEscape lbl}}"
+    else
+      s!"\{\"value\":{jsonEscape val},\"label\":{jsonEscape lbl},\"description\":{jsonEscape desc}}"
+  let claudeModels : Array String := #[
+    mkOpt "claude-opus-5-5" "Claude (Subscription) — Claude Opus 5.5" "Default for complex agentic coding, always-adaptive thinking, 1M context",
+    mkOpt "claude-opus-5" "Claude (Subscription) — Claude Opus 5" "Complex agentic coding, adaptive thinking, 1M context",
+    mkOpt "claude-fable-5-2" "Claude (Subscription) — Claude Fable 5.2" "Demanding reasoning and long-horizon agentic work, adaptive thinking (efforts low..max), 1M context",
+    mkOpt "claude-mythos-5-2" "Claude (Subscription) — Claude Mythos 5.2" "Mythos-class reasoning and cyber/life-sciences research (requires verified organization access), 1M context",
+    mkOpt "claude-sonnet-5-5" "Claude (Subscription) — Claude Sonnet 5.5" "Latest Sonnet, efficient for routine tasks",
+    mkOpt "claude-sonnet-4-6" "Claude (Subscription) — Claude Sonnet 4.6" "Balanced speed and capability",
+    mkOpt "claude-haiku-5-5" "Claude (Subscription) — Claude Haiku 5.5" "Latest Haiku, fastest for quick answers"
+  ]
+  let codexModels : Array String := #[
+    mkOpt "gpt-6.2-sol" "OpenAI (Subscription) — GPT-6.2 Sol" "Newest Codex flagship for complex reasoning and coding. Default.",
+    mkOpt "gpt-6.1-sol" "OpenAI (Subscription) — GPT-6.1 Sol" "Previous Codex flagship (efforts low..ultra).",
+    mkOpt "gpt-6.1-terra" "OpenAI (Subscription) — GPT-6.1 Terra" "GPT-6.1 model with lower cost than Sol (efforts low..ultra).",
+    mkOpt "gpt-6.2-astra" "OpenAI (Subscription) — GPT-6.2 Astra" "OpenAI's most capable Codex model for the hardest projects (efforts low..max), 272K context.",
+    mkOpt "gpt-6-astra" "OpenAI (Subscription) — GPT-6 Astra" "OpenAI's GPT-6 flagship in Codex (efforts low..ultra).",
+    mkOpt "gpt-6-sol" "OpenAI (Subscription) — GPT-6 Sol" "GPT-6 model for complex reasoning and coding (efforts low..ultra).",
+    mkOpt "gpt-6-luna" "OpenAI (Subscription) — GPT-6 Luna" "GPT-6 model optimized for speed and cost (efforts low..max).",
+    mkOpt "gpt-5.6" "OpenAI (Subscription) — GPT-5.6" "Flagship GPT-5.6 reasoning and coding model",
+    mkOpt "gpt-5.5-codex" "OpenAI (Subscription) — GPT-5.5 Codex" "Codex-optimized coding model"
+  ]
+  let grokModels : Array String := #[
+    mkOpt "grok-4.7" "xAI — Grok 4.7" "Latest flagship Grok model",
+    mkOpt "grok-4.7-build-fast" "xAI — Grok 4.7 Build (Fast)" "Faster Grok 4.7 variant for coding agents",
+    mkOpt "grok-4.6" "xAI — Grok 4.6" "Previous flagship Grok model",
+    mkOpt "grok-build-latest" "xAI — Grok Build (Latest)" "Rolling Grok Build alias"
+  ]
+  let mut opencodeModels : Array String := #[
+    mkOpt "anthropic/claude-opus-5-5" "Anthropic — Claude Opus 5.5" "",
+    mkOpt "anthropic/claude-opus-5" "Anthropic — Claude Opus 5" "",
+    mkOpt "anthropic/claude-fable-5-2" "Anthropic — Claude Fable 5.2" "",
+    mkOpt "anthropic/claude-mythos-5-2" "Anthropic — Claude Mythos 5.2" "",
+    mkOpt "anthropic/claude-sonnet-5-5" "Anthropic — Claude Sonnet 5.5" "",
+    mkOpt "anthropic/claude-sonnet-4-6" "Anthropic — Claude Sonnet 4.6" "",
+    mkOpt "openai/gpt-6.1-sol" "OpenAI — GPT-6.1 Sol" "",
+    mkOpt "openai/gpt-6-astra" "OpenAI — GPT-6 Astra" "",
+    mkOpt "xai/grok-4.7" "xAI — Grok 4.7" "",
+    mkOpt "muse/muse-wonder-1.0" "Meta Muse — Muse Wonder 1.0" "",
+    mkOpt "muse/muse-ember-1.0" "Meta Muse — Muse Ember 1.0" "",
+    mkOpt "muse/muse-spark-1.3-contributor" "Meta Muse — Muse Spark 1.3 Contributor" "",
+    mkOpt "muse/muse-spark-1.3" "Meta Muse — Muse Spark 1.3" ""
+  ]
+  let mut seenOpenCode : Array String := #[
+    "anthropic/claude-opus-5-5", "anthropic/claude-opus-5", "anthropic/claude-fable-5-2",
+    "anthropic/claude-mythos-5-2", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-4-6",
+    "openai/gpt-6.1-sol", "openai/gpt-6-astra", "xai/grok-4.7",
+    "muse/muse-wonder-1.0", "muse/muse-ember-1.0", "muse/muse-spark-1.3-contributor", "muse/muse-spark-1.3"
+  ]
+  let configured ← configuredOpenCodeOptions st.store caller.userId isAdm
+  let discovered ← discoveredOpenCodeOptions st.store st.cfg.workingDir caller.userId isAdm
+  for opt in configured ++ discovered do
+    let val := (opt.fieldStr? "value").getD ""
+    if !val.isEmpty && !seenOpenCode.contains val then
+      seenOpenCode := seenOpenCode.push val
+      opencodeModels := opencodeModels.push (renderCompact opt)
+  let pHub ← match st.providerHub? with | some h => pure h | none => newProviderRuntimeHub
+  maybeRefreshDiscoveryAsync st.store st.cfg.workingDir pHub
+  let pairs ← nativeCatalogForRequest (← NativeCanary.load) pHub st.store st.cfg.workingDir caller.userId rawTarget isAdm false false
+  let agyModels := pairs.map fun (mId, mLbl) => mkOpt mId mLbl ""
+  let vibeModels : Array String := #[
+    mkOpt "mistral/mistral-vibe-cli-latest" "Mistral Vibe" "Native Mistral Vibe CLI"
+  ]
+  let renderArr (xs : Array String) : String := "[" ++ String.intercalate "," xs.toList ++ "]"
+  -- Google AI Ultra plan models, once an account the caller's turns may borrow has a sign-in
+  -- for the harness (`GoogleAiPlanAccounts.offers`).
+  let plans ← OrbCore.GoogleAiPlanAccounts.load st.store.rootDir
+  let planAccounts ← OrbCore.RemoteDispatch.planCandidates st.store st.cfg.workingDir caller.userId
+  let planModels := fun (h : String) =>
+    if OrbCore.GoogleAiPlanAccounts.offers plans planAccounts h nowEpochSec.toNat then
+      (OrbBin.GoogleAiPlan.modelIds h).map fun (id, label) => mkOpt id label googlePlanNotice
+    else #[]
+  let payload :=
+    "{\"backends\":{" ++
+    s!"\"claudecode\":{renderArr claudeModels}," ++
+    s!"\"codex\":{renderArr codexModels}," ++
+    s!"\"grok\":{renderArr grokModels}," ++
+    s!"\"pi\":{renderArr (opencodeModels ++ planModels "pi")}," ++
+    s!"\"opencode\":{renderArr (opencodeModels ++ planModels "opencode")}," ++
+    s!"\"antigravity\":{renderArr agyModels}," ++
+    s!"\"vibe\":{renderArr vibeModels}" ++
+    "}}"
+  return payload
+
+/-- The `models` section of MCP `get_capabilities`: the pickers' catalog for the caller
+    (`renderBackendModelsJson`, the same ids the desktop and Android pickers offer) compacted to
+    ids per harness (at most `perHarness` each) with each label once, plus every provider account
+    the caller sees with its live status from the routing health snapshot
+    (`GET /api/model-routing/health`). It carries no credential, token or account secret. -/
+def mcpModelsCatalog (st : CoreAppState) (userId : String) (isAdmin : Bool) (nowEpochSec : UInt64)
+    (perHarness : Nat := 40) (maxAccounts : Nat := 60) : IO JVal := do
+  let caller : CallerPrincipal := { userId := userId, username := "", role := if isAdmin then "admin" else "member" }
+  let raw ← renderBackendModelsJson st caller "" nowEpochSec
+  let backends := ((OrbBin.Json.parse raw).toOption.getD (.obj #[])).fieldOrNull "backends"
+  let mut harnesses : Array (String × JVal) := #[]
+  let mut labels : Array (String × JVal) := #[]
+  let mut truncated : Array (String × JVal) := #[]
+  if let .obj entries := backends then
+    for (harness, opts) in entries do
+      let all := opts.asArr?.getD #[]
+      let mut ids : Array JVal := #[]
+      for o in all.extract 0 perHarness do
+        let id := (o.fieldStr? "value").getD ""
+        if id.isEmpty then continue
+        ids := ids.push (.str id)
+        if !labels.any (·.1 == id) then
+          labels := labels.push (id, .str ((o.fieldStr? "label").getD id))
+      harnesses := harnesses.push (harness, .arr ids)
+      if all.size > perHarness then truncated := truncated.push (harness, JVal.nat (all.size - perHarness))
+  let pHub ← match st.providerHub? with | some h => pure h | none => newProviderRuntimeHub
+  let health ← dispatchProviderAndAiRoute pHub st.store st.cfg.workingDir st.cfg.port st.pacingTracker?
+    st.proxyCooldownsRef "GET" "/api/model-routing/health" "/api/model-routing/health" ByteArray.empty
+    userId isAdmin false (healthTracker? := st.healthTracker?)
+  let rows : Array JVal := match health with
+    | some (200, _, body) =>
+      ((String.fromUTF8? body).bind fun t => (OrbBin.Json.parse t).toOption).bind JVal.asArr? |>.getD #[]
+    | _ => #[]
+  let accounts := (rows.extract 0 maxAccounts).map fun (r : JVal) =>
+    let disabled := (r.fieldBool? "disabled").getD false
+    let degraded := (r.fieldBool? "is_degraded").getD false
+    let needsSignIn := r.fieldStr? "login_status" == some "needs_reauth"
+    JVal.obj #[
+      ("account_id", r.fieldOrNull "account_id"), ("provider", r.fieldOrNull "provider_id"),
+      ("state", r.fieldOrNull "account_state"),
+      ("usable_now", .bool (!disabled && !degraded && !needsSignIn)),
+      ("needs_sign_in", .bool needsSignIn),
+      ("cooldown_secs_remaining", r.fieldOrNull "cooldown_secs_remaining"),
+      ("remaining_quota_pct", r.fieldOrNull "remaining_quota_pct")]
+  return .obj #[
+    ("harnesses", .obj harnesses), ("labels", .obj labels), ("truncated", .obj truncated),
+    ("accounts", .arr accounts),
+    ("accounts_truncated", JVal.nat (rows.size - min rows.size maxAccounts)),
+    ("note", .str "Model ids are exactly what the pickers offer for each harness. An account that is not usable_now is cooling down, out of quota, disabled or needs a new sign-in; turns move to another usable account.")]
+
 set_option maxHeartbeats 1600000 in
 private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowEpochSec : UInt64) : IO (Except ByteArray CoreHttpResponse) := do
   let legacyManagedPrefix := "/api/managed/machines"
@@ -5972,6 +6116,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                 else
                   return .ok none)
             st.cloudHub?
+            (capabilityModels? := some fun uid isAdm => mcpModelsCatalog st uid isAdm nowEpochSec)
           return (200, outJson)
 
       if req.method == "POST" && cleanPath == "/api/mcp/call" then
@@ -8791,93 +8936,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         return .ok { status := pCode, contentType := pCtype, corsOrigin? := reqOrigin?, body := pBody }
 
   if req.method == "GET" && cleanPath == "/api/providers/backend-models" then
-    let isAdm := caller.isLegacyUnscoped || caller.role == "admin"
-    let mkOpt (val lbl desc : String) : String :=
-      if desc.isEmpty then
-        s!"\{\"value\":{jsonEscape val},\"label\":{jsonEscape lbl}}"
-      else
-        s!"\{\"value\":{jsonEscape val},\"label\":{jsonEscape lbl},\"description\":{jsonEscape desc}}"
-    let claudeModels : Array String := #[
-      mkOpt "claude-opus-5-5" "Claude (Subscription) — Claude Opus 5.5" "Default for complex agentic coding, always-adaptive thinking, 1M context",
-      mkOpt "claude-opus-5" "Claude (Subscription) — Claude Opus 5" "Complex agentic coding, adaptive thinking, 1M context",
-      mkOpt "claude-fable-5-2" "Claude (Subscription) — Claude Fable 5.2" "Demanding reasoning and long-horizon agentic work, adaptive thinking (efforts low..max), 1M context",
-      mkOpt "claude-mythos-5-2" "Claude (Subscription) — Claude Mythos 5.2" "Mythos-class reasoning and cyber/life-sciences research (requires verified organization access), 1M context",
-      mkOpt "claude-sonnet-5-5" "Claude (Subscription) — Claude Sonnet 5.5" "Latest Sonnet, efficient for routine tasks",
-      mkOpt "claude-sonnet-4-6" "Claude (Subscription) — Claude Sonnet 4.6" "Balanced speed and capability",
-      mkOpt "claude-haiku-5-5" "Claude (Subscription) — Claude Haiku 5.5" "Latest Haiku, fastest for quick answers"
-    ]
-    let codexModels : Array String := #[
-      mkOpt "gpt-6.2-sol" "OpenAI (Subscription) — GPT-6.2 Sol" "Newest Codex flagship for complex reasoning and coding. Default.",
-      mkOpt "gpt-6.1-sol" "OpenAI (Subscription) — GPT-6.1 Sol" "Previous Codex flagship (efforts low..ultra).",
-      mkOpt "gpt-6.1-terra" "OpenAI (Subscription) — GPT-6.1 Terra" "GPT-6.1 model with lower cost than Sol (efforts low..ultra).",
-      mkOpt "gpt-6.2-astra" "OpenAI (Subscription) — GPT-6.2 Astra" "OpenAI's most capable Codex model for the hardest projects (efforts low..max), 272K context.",
-      mkOpt "gpt-6-astra" "OpenAI (Subscription) — GPT-6 Astra" "OpenAI's GPT-6 flagship in Codex (efforts low..ultra).",
-      mkOpt "gpt-6-sol" "OpenAI (Subscription) — GPT-6 Sol" "GPT-6 model for complex reasoning and coding (efforts low..ultra).",
-      mkOpt "gpt-6-luna" "OpenAI (Subscription) — GPT-6 Luna" "GPT-6 model optimized for speed and cost (efforts low..max).",
-      mkOpt "gpt-5.6" "OpenAI (Subscription) — GPT-5.6" "Flagship GPT-5.6 reasoning and coding model",
-      mkOpt "gpt-5.5-codex" "OpenAI (Subscription) — GPT-5.5 Codex" "Codex-optimized coding model"
-    ]
-    let grokModels : Array String := #[
-      mkOpt "grok-4.7" "xAI — Grok 4.7" "Latest flagship Grok model",
-      mkOpt "grok-4.7-build-fast" "xAI — Grok 4.7 Build (Fast)" "Faster Grok 4.7 variant for coding agents",
-      mkOpt "grok-4.6" "xAI — Grok 4.6" "Previous flagship Grok model",
-      mkOpt "grok-build-latest" "xAI — Grok Build (Latest)" "Rolling Grok Build alias"
-    ]
-    let mut opencodeModels : Array String := #[
-      mkOpt "anthropic/claude-opus-5-5" "Anthropic — Claude Opus 5.5" "",
-      mkOpt "anthropic/claude-opus-5" "Anthropic — Claude Opus 5" "",
-      mkOpt "anthropic/claude-fable-5-2" "Anthropic — Claude Fable 5.2" "",
-      mkOpt "anthropic/claude-mythos-5-2" "Anthropic — Claude Mythos 5.2" "",
-      mkOpt "anthropic/claude-sonnet-5-5" "Anthropic — Claude Sonnet 5.5" "",
-      mkOpt "anthropic/claude-sonnet-4-6" "Anthropic — Claude Sonnet 4.6" "",
-      mkOpt "openai/gpt-6.1-sol" "OpenAI — GPT-6.1 Sol" "",
-      mkOpt "openai/gpt-6-astra" "OpenAI — GPT-6 Astra" "",
-      mkOpt "xai/grok-4.7" "xAI — Grok 4.7" "",
-      mkOpt "muse/muse-wonder-1.0" "Meta Muse — Muse Wonder 1.0" "",
-      mkOpt "muse/muse-ember-1.0" "Meta Muse — Muse Ember 1.0" "",
-      mkOpt "muse/muse-spark-1.3-contributor" "Meta Muse — Muse Spark 1.3 Contributor" "",
-      mkOpt "muse/muse-spark-1.3" "Meta Muse — Muse Spark 1.3" ""
-    ]
-    let mut seenOpenCode : Array String := #[
-      "anthropic/claude-opus-5-5", "anthropic/claude-opus-5", "anthropic/claude-fable-5-2",
-      "anthropic/claude-mythos-5-2", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-4-6",
-      "openai/gpt-6.1-sol", "openai/gpt-6-astra", "xai/grok-4.7",
-      "muse/muse-wonder-1.0", "muse/muse-ember-1.0", "muse/muse-spark-1.3-contributor", "muse/muse-spark-1.3"
-    ]
-    let configured ← configuredOpenCodeOptions st.store caller.userId isAdm
-    let discovered ← discoveredOpenCodeOptions st.store st.cfg.workingDir caller.userId isAdm
-    for opt in configured ++ discovered do
-      let val := (opt.fieldStr? "value").getD ""
-      if !val.isEmpty && !seenOpenCode.contains val then
-        seenOpenCode := seenOpenCode.push val
-        opencodeModels := opencodeModels.push (renderCompact opt)
-    let pHub ← match st.providerHub? with | some h => pure h | none => newProviderRuntimeHub
-    maybeRefreshDiscoveryAsync st.store st.cfg.workingDir pHub
-    let pairs ← nativeCatalogForRequest (← NativeCanary.load) pHub st.store st.cfg.workingDir caller.userId rawTarget isAdm false false
-    let agyModels := pairs.map fun (mId, mLbl) => mkOpt mId mLbl ""
-    let vibeModels : Array String := #[
-      mkOpt "mistral/mistral-vibe-cli-latest" "Mistral Vibe" "Native Mistral Vibe CLI"
-    ]
-    let renderArr (xs : Array String) : String := "[" ++ String.intercalate "," xs.toList ++ "]"
-    -- Google AI Ultra plan models, once an account the caller's turns may borrow has a sign-in
-    -- for the harness (`GoogleAiPlanAccounts.offers`).
-    let plans ← OrbCore.GoogleAiPlanAccounts.load st.store.rootDir
-    let planAccounts ← OrbCore.RemoteDispatch.planCandidates st.store st.cfg.workingDir caller.userId
-    let planModels := fun (h : String) =>
-      if OrbCore.GoogleAiPlanAccounts.offers plans planAccounts h nowEpochSec.toNat then
-        (OrbBin.GoogleAiPlan.modelIds h).map fun (id, label) => mkOpt id label googlePlanNotice
-      else #[]
-    let payload :=
-      "{\"backends\":{" ++
-      s!"\"claudecode\":{renderArr claudeModels}," ++
-      s!"\"codex\":{renderArr codexModels}," ++
-      s!"\"grok\":{renderArr grokModels}," ++
-      s!"\"pi\":{renderArr (opencodeModels ++ planModels "pi")}," ++
-      s!"\"opencode\":{renderArr (opencodeModels ++ planModels "opencode")}," ++
-      s!"\"antigravity\":{renderArr agyModels}," ++
-      s!"\"vibe\":{renderArr vibeModels}" ++
-      "}}"
-    return .ok (mkJson 200 payload)
+    return .ok (mkJson 200 (← renderBackendModelsJson st caller rawTarget nowEpochSec))
 
   -- Model Routing Controls (`"/api/model-routing"` / `/api/model-routing/chains`)
   if cleanPath.startsWith "/api/model-routing" then

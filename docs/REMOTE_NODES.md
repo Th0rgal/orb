@@ -1244,7 +1244,11 @@ the existing side mission rather than silently accepting another job.
 On Linux with systemd, each job scope sets `MemoryMax` and `MemoryHigh`
 (90% of the ceiling), with swap disabled for the job. By default the ceiling
 is 80% of host RAM divided between `SANDBOXED_NODE_CAPACITY` foreground slots
-and the additional side-question slot. This reserves memory for the node API,
+and the `SANDBOXED_NODE_SIDE_CAPACITY` side-question slots, at least 256 MiB
+(`OrbNode.Spec.jobMemoryLimitBytes`); `SANDBOXED_NODE_JOB_MEMORY_BYTES` overrides
+it. Managed VMs keep the defaults (1 + 2 slots), so a turn gets about 27% of the
+VM's RAM (4.3 GB of 16 GB); MCP `get_capabilities` reports it per size
+(`compute.providers[].sizes[].turn_memory_max_mb`). This reserves memory for the node API,
 OS, and other host services; native subagents share their parent job budget.
 Synchronous `/execute` leases use the same containment and job deadline. Their
 stdout and stderr are drained separately while commands run, retaining at most

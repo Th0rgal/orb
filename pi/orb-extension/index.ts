@@ -18,6 +18,28 @@ function normalizeSchema(raw?: JsonObj): JsonObj {
   return { type: "object", properties: {}, additionalProperties: true };
 }
 
+/** Orb MCP tools a read-only (plan, `/btw`) Pi turn keeps: reads of configuration, missions,
+ * boards, machines, budgets, consult results and memory. Core refuses every mutating tool to a
+ * read-only mission anyway (`isMutatingControlTool`); this keeps them out of the model's tools. */
+export const READONLY_SANDBOXED_TOOLS: ReadonlySet<string> = new Set([
+  "get_capabilities", "get_action", "wait_actions",
+  "get_mission", "get_mission_events", "get_mission_health", "get_mission_diagnostics",
+  "list_missions", "list_active_missions", "list_mission_shared_files", "list_mission_access",
+  "read_mission_board", "read_project_board", "list_projects", "get_project", "get_project_grant",
+  "list_managed_machines", "list_managed_snapshots", "get_compute_fleet", "get_budget",
+  "get_consult_result", "get_cloud_execution", "list_cloud_accounts", "list_macbook_tethers",
+  "list_workspaces", "get_workspace", "list_workspace_templates", "get_workspace_template",
+  "get_dev_access", "read_dev_logs", "list_privileged_access",
+  "memory_recall", "memory_search_knowledge", "memory_get_knowledge_page", "memory_get_knowledge_tree",
+]);
+
+/** Whether a registered bridge tool stays active in read-only mode. */
+export function isReadOnlyMcpTool(registeredName: string): boolean {
+  if (registeredName.startsWith("turbo_lean__")) return true;
+  const prefix = "sandboxed__";
+  return registeredName.startsWith(prefix) && READONLY_SANDBOXED_TOOLS.has(registeredName.slice(prefix.length));
+}
+
 const MCP_RESULT_BYTES = 16 * 1024;
 
 export function formatMcpContent(result: unknown): { content: Array<{ type: "text"; text: string }>; details: unknown } {
@@ -238,9 +260,7 @@ export default async function orbExtension(pi: ExtensionAPI): Promise<void> {
 
   pi.on("session_start", () => {
     const base = isReadOnly() ? ["read", "grep", "find", "ls"] : ["read", "bash", "edit", "write", "grep", "find", "ls"];
-    const allowedMcp = isReadOnly()
-      ? registeredMcpTools.filter((n) => n.startsWith("turbo_lean__") || n.includes("read") || n.includes("get_") || n.includes("list_") || n.includes("search"))
-      : registeredMcpTools;
+    const allowedMcp = isReadOnly() ? registeredMcpTools.filter(isReadOnlyMcpTool) : registeredMcpTools;
     pi.setActiveTools([...base, ...allowedMcp]);
   });
 

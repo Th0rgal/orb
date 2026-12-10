@@ -1527,6 +1527,18 @@ function catalogStorageKey(path: string, token = getJwt()): string {
   return `orb.catalog:${hash >>> 0}:${path}`;
 }
 
+/** The last `/api/providers/backend-models` catalog this connection loaded (memory or the
+ * offline cache), per harness, without a request. */
+export function lastBackendModels(): Record<string, BackendModelOption[]> | undefined {
+  const key = catalogStorageKey("/api/providers/backend-models");
+  let value = catalogMemory.get(key);
+  if (value === undefined) {
+    try { const stored = localStorage.getItem(key); if (stored) value = JSON.parse(stored); } catch { /* no cache */ }
+  }
+  const backends = (value as { backends?: unknown } | undefined)?.backends;
+  return backends && typeof backends === "object" ? backends as Record<string, BackendModelOption[]> : undefined;
+}
+
 /** Small read-only catalogs keep local launch available across offline restarts. */
 async function cachedCatalog<T>(path:string, valid?: (value: unknown) => boolean, force = false, allowCachedFallback = true):Promise<T>{
  const version=connectionVersion(),token=getJwt();

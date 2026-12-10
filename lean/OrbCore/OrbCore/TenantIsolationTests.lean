@@ -2522,6 +2522,28 @@ def run (root : String) : IO Unit := do
     let mptOk ← authenticateProxyRequest st #[("authorization", s!"Bearer {mptTok}")] now
     check (mcpCapDoc.fieldBool? "ok" == some true && mptOk)
       s!"r12_mission_mcp_and_proxy_credentials_resolve_principal (mcpOk={mcpCapDoc.fieldBool? "ok"}, mptOk={mptOk})"
+    -- 5b. get_capabilities_models_and_compute: the caller's picker catalog (same ids as
+    -- `/api/providers/backend-models`), the managed compute catalog and the per-turn memory cap,
+    -- with no credential field in either.
+    let capResult := mcpCapDoc.fieldOrNull "result"
+    let capModels := capResult.fieldOrNull "models"
+    let capCompute := capResult.fieldOrNull "compute"
+    let (pickerSt, pickerDoc) ← send "GET" "/api/providers/backend-models" member
+    let mut sameIds := pickerSt == 200
+    for h in #["claudecode", "codex", "pi", "opencode"] do
+      let picker := ((((pickerDoc.fieldOrNull "backends").fieldArr? h).getD #[]).filterMap (·.fieldStr? "value")).extract 0 40
+      let caps := (((capModels.fieldOrNull "harnesses").fieldArr? h).getD #[]).filterMap JVal.asStr?
+      sameIds := sameIds && !picker.isEmpty && picker == caps
+    let capText := (renderCompact capModels ++ renderCompact capCompute).toLower
+    let leaks := #["api_key", "apikey", "token", "password", "secret", "key_hint", "credential", "bearer"].filter
+      (fun w => (capText.splitOn w).length > 1)
+    let providers := (capCompute.fieldArr? "providers").getD #[]
+    let sized := providers.any fun p => ((p.fieldArr? "sizes").getD #[]).any fun z =>
+      (z.fieldNat? "ram_gb").isSome && (z.fieldNat? "turn_memory_max_mb").isSome
+    check (sameIds && leaks.isEmpty && !providers.isEmpty && sized &&
+        (capCompute.fieldOrNull "turn_memory").fieldNat? "managed_vm_slots" == some 3 &&
+        (capModels.fieldArr? "accounts").isSome && (capResult.fieldArr? "tools").isSome)
+      s!"get_capabilities_models_and_compute (picker={pickerSt}, sameIds={sameIds}, leaks={leaks}, providers={providers.size}, sized={sized})"
     -- 6. r12_node_token_credentials_resolve_principal
     let r12Vm : ManagedMachine := {
       id := "mm-r12-node-1", sandboxName := "orb-managed-mm-r12-node-1", provider := "boat",

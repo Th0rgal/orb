@@ -7,6 +7,21 @@ import org.junit.Test
 
 class OrbSideAgentTest {
     @Test
+    fun btwDefaultsToPiAndThePlanModelWhileCoreOffersIt() {
+        assertEquals("pi", OrbSideAgent.DEFAULT_HARNESS)
+        val withPlan: OrbDict = mapOf("backends" to mapOf(
+            "pi" to listOf(mapOf("value" to "builtin/smart"), mapOf("value" to OrbSideAgent.PLAN_MODEL, "label" to "Gemini 4 Carbon")),
+            "opencode" to listOf(mapOf("value" to "google-ai-plan/gemini-4-carbon"))
+        ))
+        val withoutPlan: OrbDict = mapOf("pi" to listOf(mapOf("value" to "builtin/smart")))
+        assertEquals("google-ai-ultra/gemini-4-carbon", OrbSideAgent.defaultModel("pi", withPlan))
+        assertEquals("builtin/smart", OrbSideAgent.defaultModel("pi", withoutPlan))
+        assertEquals("builtin/smart", OrbSideAgent.defaultModel("pi", emptyMap()))
+        assertEquals("builtin/smart", OrbSideAgent.defaultModel("opencode", withPlan))
+        assertTrue(OrbSideAgent.prompt("ctx", "Which models?").contains("call get_capabilities first"))
+    }
+
+    @Test
     fun mergeTurnsDeduplicatesCollidingIdsAndBoundsVisibleWindow() {
         val perThread = (0 until 25).map { threadIdx ->
             val count = if (threadIdx == 0) 11 else 10

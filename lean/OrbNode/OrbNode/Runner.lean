@@ -291,9 +291,9 @@ def loadConfigFromEnv : IO NodeConfig := do
   let privdSocket :=
     ((← IO.getEnv "ORB_PRIVD_SOCKET").map (·.trimAscii.toString)
       |>.filter (!·.isEmpty)).getD "/run/orb-privd.sock"
-  let cap := ((← IO.getEnv "SANDBOXED_NODE_CAPACITY") >>= String.toNat?).getD 1
+  let cap := ((← IO.getEnv "SANDBOXED_NODE_CAPACITY") >>= String.toNat?).getD OrbNode.Spec.defaultNodeCapacity
   let capClamped : UInt32 := (max 1 (min 256 cap)).toUInt32
-  let sideCap := ((← IO.getEnv "SANDBOXED_NODE_SIDE_CAPACITY") >>= String.toNat?).getD 2
+  let sideCap := ((← IO.getEnv "SANDBOXED_NODE_SIDE_CAPACITY") >>= String.toNat?).getD OrbNode.Spec.defaultSideCapacity
   let coordCap := ((← IO.getEnv "SANDBOXED_NODE_COORDINATOR_CAPACITY") >>= String.toNat?).getD 2
   let maxQueued := ((← IO.getEnv "SANDBOXED_NODE_MAX_QUEUED") >>= String.toNat?).getD (capClamped.toNat * 4)
   let maxJobSecs := ((← IO.getEnv "SANDBOXED_NODE_MAX_JOB_SECS") >>= String.toNat?).getD 14400
@@ -1030,8 +1030,7 @@ private def computeJobMemoryLimitBytes (cfg : NodeConfig) : IO UInt64 := do
         return n.toUInt64
   let st ← OrbNode.Posix.hostStats cfg.workDir
   let total := if st.memTotalBytes > 0 then st.memTotalBytes else (8 * 1024 * 1024 * 1024)
-  let denom := cfg.capacityTotal.toUInt64 + cfg.sideCapacity.toUInt64
-  return max (256 * 1024 * 1024) ((total / 5 * 4) / max 1 denom)
+  return OrbNode.Spec.jobMemoryLimitBytes total cfg.capacityTotal.toUInt64 cfg.sideCapacity.toUInt64
 
 private def resolveTrampolineExe : IO (Option String) := do
   match ← (IO.appPath).toBaseIO with
