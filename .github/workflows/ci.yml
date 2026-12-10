@@ -375,15 +375,16 @@ jobs:
           set -euo pipefail
           stage="$RUNNER_TEMP/module-cache"
           (cd "$stage" && sha256sum -c SHA256SUMS)
-          if [[ "$(git ls-remote origin refs/heads/master | cut -f1)" != "$GITHUB_SHA" ]]; then
-            echo "A newer master commit will publish the module index"
-            exit 0
-          fi
+          # Publish every tested master commit, even when master has moved on: the
+          # modules are content-addressed, and `latest.json` keeps one entry per tree
+          # (up to 20, the client's maximum), so a PR pull takes the nearest published
+          # first-parent ancestor of its base. Skipping superseded commits left a busy
+          # master with no index at all (docs/ci/latency.md).
           export TURBO_LEAN_HOME
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-publish-XXXXXX")
           "$CACHE_CLIENT" --no-daemon import "$stage/cache.tlpack" --allow-unattested-trusted
           args=(--url https://cas.lean.ci --repo Th0rgal/orb --branch master --project-dir lean)
-          "$CACHE_CLIENT" --no-daemon --json cache push "${args[@]}" --scope "$stage/scope.json" | tee "$stage/push.json"
+          "$CACHE_CLIENT" --no-daemon --json cache push "${args[@]}" --keep 20 --scope "$stage/scope.json" | tee "$stage/push.json"
           jq -e '.transport == "cas" and .cas.blobs > 0' "$stage/push.json"
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-readback-XXXXXX")
           env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
