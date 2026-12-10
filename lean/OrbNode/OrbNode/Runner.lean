@@ -3,6 +3,7 @@
   Bounded Log Byte-Range Slicing (`<= 256 KiB` newline-cut), and Process-Group (`-pgid`)
   Zero-Orphan Execution for `/execute`, `raw_command`, and `lean_build`.
 -/
+import OrbNode.ProcessState
 import Std.Sync.Mutex
 import LeanSys.Posix
 import LeanSys.Auth
@@ -1043,8 +1044,6 @@ private def resolveTrampolineExe : IO (Option String) := do
     return none
   | .error _ => return none
 
-initialize systemdExpandEnvCache : IO.Ref (Option Bool) ← IO.mkRef none
-
 def systemdHelpSupportsExpandEnvironment (helpText : String) : Bool :=
   (helpText.splitOn "--expand-environment").length > 1
 
@@ -1523,10 +1522,6 @@ private def detectLeanRuntimeReady (workDir : String) : IO Bool := do
     let cand := System.FilePath.mk d / "lake"
     if (← cand.pathExists) && !(← cand.isDir) then return true
   return false
-
-private initialize binaryShaCache :
-    Std.Mutex (Std.HashMap String (UInt64 × IO.FS.SystemTime × String)) ←
-  Std.Mutex.new {}
 
 private def computeBinarySha256? (fp : System.FilePath) : IO (Option String) := do
   if !(← fp.pathExists) || (← fp.isDir) then return none

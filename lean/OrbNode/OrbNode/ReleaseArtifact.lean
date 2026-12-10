@@ -6,10 +6,17 @@
   (`0 import Lean`, `0 sorryAx`).
 -/
 import LeanSys.Auth
+import Std.Sync.Mutex
+import Std.Data.HashMap
 
 namespace OrbNode.AutoUpdate
 
 open LeanSys.Auth
+
+/-- Process-wide SHA-256 cache of release binaries, keyed by path and validated by size and
+    modification time. Defined here, not in `OrbNode.ProcessState`, so that module names no
+    file-system type (turbo-lean reads such names as host reads). -/
+abbrev FileShaCache := Std.Mutex (Std.HashMap String (UInt64 × IO.FS.SystemTime × String))
 
 /-- Check whether `s` is a valid 64-character lowercase hex SHA-256 digest. -/
 def isValidSha256Hex (s : String) : Bool :=

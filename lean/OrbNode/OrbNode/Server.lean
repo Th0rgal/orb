@@ -2,6 +2,7 @@
   OrbNode.Server: Complete Concurrent HTTP/1.1 `:3088` Worker Server & Route Dispatcher
   enforcing `OrbNode.Spec` Bearer & HMAC Lease Gates across all 26 routes.
 -/
+import OrbNode.ProcessState
 import Std.Sync.Mutex
 import LeanSys.Auth
 import OrbBin.PosixExt
@@ -646,10 +647,6 @@ private def nativeJobFile (rt : NodeRuntime) (jid : String) (req : HttpRequest) 
   match ← userNativeJobFile rt.cfg.privdSocket rec.execUnixUser rec.missionId file with
   | .error _ => return textResp 400 "native_file_unavailable"
   | .ok result => return jsonResp 200 result
-
-/-- Serializes Core-driven Antigravity login writes on this node, so overlapping dispatches for the
-    same slot (a wake-up and the user's messages) never interleave their writes. -/
-initialize antigravityAuthWriteLock : Std.Mutex Unit ← Std.Mutex.new ()
 
 /-- Install a Core-provided Antigravity login into the default profile and/or a named slot.
     Same-node writers wait on `antigravityAuthWriteLock`; an identical payload is a no-op
