@@ -250,7 +250,7 @@ function probeLocalHarnessModels(id: string, path: string): Promise<[string, str
   return req;
 }
 function refreshLocalModels() {
-  void refreshGooglePlan(pathOverrides());
+  if (installed().some(row => (row.id === "opencode" || row.id === "pi") && row.installed)) void refreshGooglePlan(pathOverrides());
   for (const id of Object.keys(LOCAL_MODEL_COMMANDS)) {
     const path = installed().find(row => row.id === id)?.path;
     if (path) void probeLocalHarnessModels(id, path);
