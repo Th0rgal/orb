@@ -629,7 +629,6 @@ private def openSidebarMenuAt (app : App) (lx ly : Int) : IO (App × Bool) := do
                          grab := none, pressedHit := none, buttons := [] }, true)
   return ({ app with contextMenu := none, grab := none, pressedHit := none, buttons := [] }, false)
 
-/-- Handles one `orbNative` message from the page; returns whether the window must repaint. -/
 /-- Web-pane position to replay as a pointer motion once the page moved under a still pointer, so
     hover follows the content; `none` when the pointer is off the page or a press, the palette, a
     menu, an inline rename or a sidebar resize owns it. -/
@@ -640,6 +639,7 @@ def hoverReplayAt? (app : App) (sbWi : Int) (paletteOpen : Bool) : Option (Int �
     some (app.pointer.1 - sbWi, app.pointer.2)
   else none
 
+/-- Handles one `orbNative` message from the page; returns whether the window must repaint. -/
 private def handleMessage (app : App) (msg : String) (sc : Nat := 120) : IO (App × Bool) := do
   let some (cmd, args) := WpeSidebar.parseMessage msg | return (app, false)
   let flag (k : String) := (args.getObjValAs? Bool k).toOption.getD false
