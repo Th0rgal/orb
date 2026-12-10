@@ -1094,6 +1094,19 @@ button.under-model { color: inherit; }
 .p-native-controls > .s-btn { margin-left: auto; }
 .p-native-failed { margin: 6px 0 0; padding: 0; list-style: none; color: var(--fg-3); font-size: 12px; }
 .p-native-failed li { display: flex; align-items: center; gap: 8px; }
+/* Google AI Ultra plan: one line, label column aligned with the quota rows above. */
+.p-plan { grid-column: 1 / -1; display: grid; grid-template-columns: 172px minmax(0,1fr) minmax(0,1fr); align-items: baseline; column-gap: 16px; row-gap: 4px; padding-top: 10px; border-top: 1px solid var(--stroke-soft); font-size: 13px; }
+.p-plan-label { font-weight: 500; color: var(--fg); cursor: help; }
+.p-plan-item { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; min-width: 0; }
+.p-plan-name { color: var(--fg-2); }
+.p-plan-status { color: var(--fg-3); }
+.p-plan-status.monthly_used, .p-plan-status.reconnect { color: var(--warning); }
+.p-plan-status.not_eligible, .p-plan-status.ended { color: var(--danger); }
+.p-plan-act { padding: 0; border: 0; background: none; color: var(--fg-2); font: inherit; font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.p-plan-act:hover { color: var(--fg); }
+.p-plan-act:disabled { opacity: .5; cursor: default; }
+.p-plan-error { grid-column: 1 / -1; margin: 0; }
+@container (max-width: 520px) { .p-plan { grid-template-columns: 1fr; } }
 .p-native-retry { padding: 0; color: var(--fg-2); font-size: 12px; text-decoration: underline; }
 .p-native-retry:hover { color: var(--fg); }
 .p-native-models-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; color: var(--fg-3); font-size: 12px; }

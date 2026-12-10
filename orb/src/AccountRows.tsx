@@ -136,6 +136,8 @@ export function OAuthLoginDialog(p: {
   /** Label and placeholder of the paste field. */
   pasteLabel?: (session: OAuthLoginSession) => string;
   pastePlaceholder?: (session: OAuthLoginSession) => string;
+  /** One line shown above the steps (e.g. terms the sign-in agrees to). */
+  notice?: string;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -280,6 +282,7 @@ export function OAuthLoginDialog(p: {
         </>
       }
     >
+      <Show when={p.notice}><p class="s-row-desc">{p.notice}</p></Show>
       <Show when={phase() === "starting"}>
         <p class="s-lead">Starting the account login…</p>
       </Show>
