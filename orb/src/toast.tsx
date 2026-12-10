@@ -75,6 +75,12 @@ export function notify(t: Omit<Toast, "id" | "key"> & { key?: string }): number 
   return id;
 }
 
+/** Quiet confirmation for a copy that has no visible effect of its own (a menu's "Copy ID"
+ * closes the menu at once). One key, so repeated copies replace each other. */
+export function notifyCopied(what: string): number {
+  return notify({ kind: "info", key: "copied", icon: <CheckIcon />, title: `${what} copied`, timeout: 1600 });
+}
+
 /** Remove a toast without calling its onDismiss (the owner already knows). */
 export function dismissToast(idOrKey: number | string) {
   setToasts(list => list.filter(t => {
