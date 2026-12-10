@@ -1,0 +1,60 @@
+name: Prune superseded caches
+
+# The repository's Actions cache holds 10 GB and evicts the least recently used
+# entries. Every master push saved another ~850 MB `.lake` tree per Lean job and
+# never removed the one it replaced, so the Test job's ccache was evicted within
+# the hour and pull requests compiled every C object cold (docs/ci/latency.md).
+#
+# After each master build, keep only the newest master entry of each
+# `lean-build-…-<job>` and `orb-cc-v2-…-<job>` family. This job checks out no
+# code and runs only for master, so pull request code never gets `actions: write`.
+on:
+  workflow_run:
+    workflows: [CI, Kernel ABI, LeanUI parity]
+    types: [completed]
+    branches: [master]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: cache-prune
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Delete superseded master caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100&ref=refs/heads/master" \
+            --jq '.actions_caches[] | [.id, .key, .created_at] | @tsv' > caches.tsv
+          # Family = key without its trailing commit or content hash. Newest first,
+          # keep the first entry of each family, delete the rest.
+          python3 - <<'EOF' > superseded.txt
+          import re
+          rows = [line.rstrip("\n").split("\t") for line in open("caches.tsv") if line.strip()]
+          rows.sort(key=lambda r: r[2], reverse=True)
+          seen = set()
+          for cache_id, key, _ in rows:
+              if not re.match(r"(lean-build|orb-cc-v2)-", key):
+                  continue
+              family = re.sub(r"-[0-9a-f]{40,64}$", "", key)
+              if family in seen:
+                  print(cache_id, key)
+              else:
+                  seen.add(family)
+          EOF
+          while read -r id key; do
+            echo "delete $key"
+            gh api -X DELETE "repos/$GH_REPO/actions/caches/$id" || true
+          done < superseded.txt
+          echo "deleted $(wc -l < superseded.txt) superseded entries"

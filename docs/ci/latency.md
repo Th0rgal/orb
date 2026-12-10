@@ -253,6 +253,55 @@ unchanged tree miss the index the producer just published (OrbNetLeaf 22 of
 26, OrbCore 119 of 226). Compare the consumer's module keys with `scope.json`
 from master's export to find which input differs.
 
+### Why an unchanged tree still rebuilt (10 Dec 2026)
+
+No key input differs between producer and consumer. The 192 rebuilt modules
+are exactly turbo-lean's `tainted` count in each package (OrbNode 14, OrbCore
+119, …): root-package modules turbo-lean never caches, plus every module of
+the same package that imports one. There are two kinds of taint source:
+
+1. `@[extern]` modules (OrbNetLeaf.Crypto/Pty/TlsHttp, OrbBin.PosixExt/Sqlite,
+   OrbNode.Posix, OrbCore.Store/ConformanceRunner). turbo-lean caches them only
+   when the project binds the shim sources: `[ffi] cache_sources = ["c/**"]`
+   (#2591). That clears OrbNetLeaf and OrbBin completely.
+2. A root module whose file has both `initialize` and a host read (the
+   whole-file rule for root packages): OrbCore.Control, GoogleAiPlanAccounts,
+   ManagedProviderColab, ManagedProviderLeanci, NodeRelease,
+   ProviderUsageAndLogin; OrbNode.AutoUpdate, Runner, Server; OrbLocald.Rpc. A
+   static model of the rule (it reproduces the observed counts) leaves OrbCore
+   at 103 of 149 tainted modules after (1), OrbNode at 9 and OrbLocald at 4. The
+   cure is the `OrbBin.PrivdState` pattern: move each `initialize` into a module
+   with no host reads. `ManagedProviderLeanci` reads
+   `SANDBOXED_MANAGED_LEANCI_CENTS_PER_VCPU_HOUR` *in* its `initialize`, and the
+   pure `registry` depends on that value, so it alone keeps 101 OrbCore modules
+   tainted until the rate becomes a runtime value.
+
+The LeanSys library was also missing from the exported cones (OrbNetLeaf's
+build compiles all of it), so 16 LeanSys modules rebuilt; #2591 exports it.
+
+Module compilation was not the larger cost, though. Lake's `link_exe` step
+(compiling each module's `.c` to an object, then linking) took 667 s of the
+1,238 s build on PR #2586: OrbCore 467 s, OrbNode 118 s, OrbLocald 54 s,
+OrbBin 27 s. It recompiles cached modules' C too, so only ccache saves it. The
+PR's ccache missed 325 of 331 compiles, because the Test job's ccache was gone:
+
+- The Actions cache is at its 10 GB limit and evicts the least recently used
+  entries. Each master push saved another ~850 MB `.lake` tree for
+  `orb-desktop-shell` (six copies, 4.85 GB) and never removed the old ones, so
+  the Test job's ccache, saved at the end of each master run, was evicted
+  within the hour. The PR restored `kernel-abi`'s 6.8 MiB ccache instead.
+- The pull-request `.lake` restore key put the job after the source hash, the
+  reverse of master's save key, so its fallback restored whichever job saved
+  last (`kernel-abi`), never the Test job's tree.
+
+`cache-prune.yml` now keeps only the newest master entry of each
+`lean-build-…-<job>` and `orb-cc-v2-…-<job>` family after every master build
+(no checkout; pull request code never gets `actions: write`), and the PR
+restore key uses master's layout.
+
+The clang out-of-memory fallback (ENOMEM spawning `clang` in OrbBin's native
+step) happened once in seven Test runs, so clang concurrency stays as it is.
+
 Remaining levers:
 
 1. Bake `ccache` and `clang` into the lean.ci image. `ccache-install` takes
