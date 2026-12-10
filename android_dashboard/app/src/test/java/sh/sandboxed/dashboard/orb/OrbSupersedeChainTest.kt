@@ -43,6 +43,9 @@ class OrbSupersedeChainTest {
             for (pair in c["open"] as List<*>) {
                 val (id, head) = (pair as List<*>).map { it as String }
                 assertEquals("$name open $id", head, OrbMissionTree.latestVersionId(id) { byId[it] })
+                byId[id]?.let { row ->
+                    assertEquals("$name latestVersion $id", head, OrbMissionTree.latestVersion(row, rows).id)
+                }
             }
         }
     }

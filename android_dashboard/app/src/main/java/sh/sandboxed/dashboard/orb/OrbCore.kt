@@ -1358,6 +1358,14 @@ object OrbMissionTree {
         }
     }
 
+    /** Resolve [mission] to the newest version row in [missions] (for Inbox, deep links, and notifications). */
+    fun latestVersion(mission: OrbRow, missions: List<OrbRow>): OrbRow {
+        if (mission.id.isBlank() || missions.isEmpty()) return mission
+        val byId = linkSupersedeChains(missions).associateBy { it.id }
+        val headId = latestVersionId(mission.id) { byId[it] }
+        return byId[headId] ?: missions.firstOrNull { it.id == headId } ?: mission
+    }
+
     fun nest(
         listed: List<OrbRow>,
         placeholder: ((String, OrbRow) -> OrbRow?)? = null,

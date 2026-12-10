@@ -1921,6 +1921,17 @@ fun OrbInboxView(
         item.failedChildren.forEach { OrbMissionUnreadStore.markSeen(it.row) }
     }
 
+    val chainedMissionsById = remember(missions) {
+        OrbMissionTree.linkSupersedeChains(missions).associateBy { it.id }
+    }
+
+    fun openLatestMission(mission: OrbRow, project: OrbRow) {
+        val headId = OrbMissionTree.latestVersionId(mission.id) { chainedMissionsById[it] }
+        val latest = chainedMissionsById[headId] ?: missions.firstOrNull { it.id == headId } ?: mission
+        val resolvedProject = if (latest.id != mission.id) OrbInboxModel.resolveProject(latest, projects) else project
+        onSelectMission(latest, resolvedProject)
+    }
+
     fun togglePeek(item: OrbInboxItem) {
         if (peekedItemId == item.id) {
             peekedItemId = null
@@ -1957,10 +1968,13 @@ fun OrbInboxView(
         }
     }
 
-    LaunchedEffect(OrbNotifications.pendingInboxFocus, allItems) {
+    LaunchedEffect(OrbNotifications.pendingInboxFocus, allItems, chainedMissionsById) {
         val target = OrbNotifications.pendingInboxFocus ?: return@LaunchedEffect
+        val latestTargetId = OrbMissionTree.latestVersionId(target.missionId) { chainedMissionsById[it] }
         val matched = allItems.firstOrNull {
-            it.id.equals(target.missionId, ignoreCase = true) ||
+            it.id.equals(latestTargetId, ignoreCase = true) ||
+                it.id.lowercase().startsWith(latestTargetId.lowercase()) ||
+                it.id.equals(target.missionId, ignoreCase = true) ||
                 it.id.lowercase().startsWith(target.missionId.lowercase())
         } ?: return@LaunchedEffect
         OrbNotifications.consumeInboxFocus()
@@ -2327,12 +2341,14 @@ fun OrbInboxView(
                                         .heightIn(min = 48.dp)
                                         .orbPressClickable(
                                             onPressDown = {
+                                                val headId = OrbMissionTree.latestVersionId(mission.id) { chainedMissionsById[it] }
+                                                val latest = chainedMissionsById[headId] ?: mission
                                                 core.prefetchMissionSingle(
-                                                    mission.id,
-                                                    isCloud = mission.str("backend")?.startsWith("cloud_") == true
+                                                    latest.id,
+                                                    isCloud = latest.str("backend")?.startsWith("cloud_") == true
                                                 )
                                             }
-                                        ) { onSelectMission(mission, project) }
+                                        ) { openLatestMission(mission, project) }
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2480,11 +2496,11 @@ fun OrbInboxView(
                                     onSelectMission = {
                                         UsageTelemetry.trackAction(UsageTelemetry.Action.InboxOpen, "inbox")
                                         markItemAndChildrenRead(item)
-                                        onSelectMission(item.mission, item.project)
+                                        openLatestMission(item.mission, item.project)
                                     },
                                     onSelectFailedChild = { failedChild ->
                                         markItemAndChildrenRead(item)
-                                        onSelectMission(failedChild, item.project)
+                                        openLatestMission(failedChild, item.project)
                                     },
                                     onTogglePeek = { togglePeek(item) },
                                     onToggleRead = { OrbMissionUnreadStore.toggleUnread(item.mission) },
@@ -2565,11 +2581,11 @@ fun OrbInboxView(
                                     onSelectMission = {
                                         UsageTelemetry.trackAction(UsageTelemetry.Action.InboxOpen, "inbox")
                                         markItemAndChildrenRead(item)
-                                        onSelectMission(item.mission, item.project)
+                                        openLatestMission(item.mission, item.project)
                                     },
                                     onSelectFailedChild = { failedChild ->
                                         markItemAndChildrenRead(item)
-                                        onSelectMission(failedChild, item.project)
+                                        openLatestMission(failedChild, item.project)
                                     },
                                     onTogglePeek = { togglePeek(item) },
                                     onToggleRead = { OrbMissionUnreadStore.toggleUnread(item.mission) },
