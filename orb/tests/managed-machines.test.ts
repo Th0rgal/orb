@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/api";
 import { machineOwner, reapLine, allowedSizes, budgetLine, managedNodeIds, estimateCost, isManagedNode, liveCost, managedError, minutesLabel, recentMachines, ttlLeft, ttlUrgent, usd, usdPerHour, type ManagedMachine } from "../src/managedMachineModel";
 import { ttlChoices } from "../src/ManagedMachines";
-import { canExtendMachine, fallbackReasonLabel, machineCounts, machineCountsLine, provenanceLine, secondsLabel, waitsForCapacity, type ManagedSize } from "../src/managedMachineModel";
+import { canExtendMachine, fallbackReasonLabel, machineCounts, machineCountsLine, provenanceLine, secondsLabel, queueLine, waitsForCapacity, type ManagedQueueWait, type ManagedSize } from "../src/managedMachineModel";
 import managedFixture from "../../shared/orb-spec/fixtures/managed-machines-response.json";
+import queueFixture from "../../shared/orb-spec/fixtures/managed-queue-wait.json";
 
 describe("lean.ci size capacity", () => {
   it("marks sizes the pool can boot but has no room for now, from the shared fixture", () => {
@@ -13,6 +14,15 @@ describe("lean.ci size capacity", () => {
     expect(waitsForCapacity(sizes.find(s => s.size === "lean-8vcpu-ubuntu-2604"))).toBe(false);
     expect(waitsForCapacity(sizes.find(s => s.size === "lean-2vcpu-ubuntu-2604"))).toBe(false);
     expect(waitsForCapacity(null)).toBe(false);
+  });
+
+  it("describes a spawn waiting in lean.ci's queue from the shared fixture", () => {
+    const fixture = queueFixture as unknown as { now_offset_secs: number; machine: ManagedMachine; cases: { override: Partial<ManagedQueueWait>; line: string }[] };
+    const queue = fixture.machine.queue!;
+    const at = Date.parse(queue.queued_at) + fixture.now_offset_secs * 1000;
+    for (const c of fixture.cases) expect(queueLine({ queue: { ...queue, ...c.override } }, at)).toBe(c.line);
+    expect(queueLine({ queue: null })).toBe("");
+    expect((managedFixture as unknown as { machines: ManagedMachine[] }).machines.every(m => queueLine(m) === "")).toBe(true);
   });
 });
 

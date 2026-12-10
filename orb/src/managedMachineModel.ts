@@ -48,9 +48,24 @@ export interface ManagedMachine {
   provider_fallback?: ProviderFallback | null;
   /** Seconds from the reservation to the node's first relay poll; null until ready. */
   spawn_to_ready_sec?: number | null;
+  /** Present while the provider (lean.ci) holds the machine in its queue for capacity. */
+  queue?: ManagedQueueWait | null;
 }
 
 export interface ProviderFallback { from: string; to: string; reason: string }
+
+/** A spawn waiting in its provider's queue: lean.ci boots it when an engine has room.
+ *  `position` and `eta_secs` are null when the provider does not report them. */
+export interface ManagedQueueWait {
+  state: "waiting_for_capacity" | string;
+  queued_at: string;
+  waited_secs: number;
+  max_wait_secs: number;
+  /** Set when the request moves to Boat after this long in the queue. */
+  fallback_after_secs?: number | null;
+  position?: number | null;
+  eta_secs?: number | null;
+}
 
 export interface ManagedSize {
   size: string;
@@ -746,14 +761,32 @@ export function findManagedSize(
 export const is24hCommitmentSize = (size?: Pick<ManagedSize, "min_billing_hours"> | null): boolean =>
   (size?.min_billing_hours ?? 0) >= 24;
 
-/** True when the provider lists this size but has no room for it now. Spawning it
- *  with the provider named fails at once (`provider_at_capacity`); it is not queued. */
+const waitSpan = (secs: number): string => secs < 60 ? `${Math.max(0, Math.round(secs))} s` : `${Math.round(secs / 60)} min`;
+
+/** "Waiting for capacity · 4 min of 30 min · ETA 6 min · #2 in queue" for a queued
+ *  machine; "" otherwise. The waited time counts from `queued_at`. */
+export function queueLine(m: Pick<ManagedMachine, "queue">, now = Date.now()): string {
+  const q = m.queue;
+  if (!q) return "";
+  const since = Date.parse(q.queued_at);
+  const waited = Number.isFinite(since) ? Math.max(q.waited_secs, (now - since) / 1000) : q.waited_secs;
+  return [
+    "Waiting for capacity",
+    `${waitSpan(waited)} of ${waitSpan(q.max_wait_secs)}`,
+    q.eta_secs != null ? `ETA ${waitSpan(q.eta_secs)}` : "",
+    q.position != null ? `#${q.position} in queue` : "",
+    q.fallback_after_secs != null ? `Boat after ${waitSpan(q.fallback_after_secs)}` : "",
+  ].filter(Boolean).join(" · ");
+}
+
+/** True when the provider lists this size but has no room for it now. Starting it
+ *  waits in the provider's queue (`queue` on the machine) until an engine has room. */
 export const waitsForCapacity = (s?: Pick<ManagedSize, "capacity"> | null): boolean =>
   s?.capacity === "waits_for_capacity";
 
 export const WAITS_FOR_CAPACITY_LABEL = "Waits for capacity";
 export const WAITS_FOR_CAPACITY_TITLE =
-  "No engine has room for this size now. Starting it fails at once instead of queueing; try again later or pick a size available now. Without a named provider, Orb uses Boat instead.";
+  "No engine has room for this size now. It waits in lean.ci's queue and boots when one does, up to 30 minutes by default; sizes Boat can match move to Boat after about 3 minutes when no provider was named.";
 
 /** Compact size spec for menu submenus: "8 vCPU · 16 GB" (+ GPU/arch when present). */
 export const compactSizeSpec = (s: Pick<ManagedSize, "cpu" | "ram_gb" | "gpu" | "arch">): string =>

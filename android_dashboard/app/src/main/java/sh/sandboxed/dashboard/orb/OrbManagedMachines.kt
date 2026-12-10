@@ -895,6 +895,9 @@ private fun ManagedMachineRow(
                 OrbManagedMachines.reapLine(m, now)?.let {
                     Text(it, color = OrbStyle.warning, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                OrbManagedMachines.queueLine(m.queue, now)?.let {
+                    Text(it, color = secondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
                 OrbManagedMachines.provenanceLine(m)?.let {
                     Text(it, color = secondary, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }

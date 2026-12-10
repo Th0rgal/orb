@@ -1552,16 +1552,20 @@ def spawnConfiguredManagedWorker (mc : ManagedComputeStore) (dataRoot : String)
     (override? : Option (ManagedProvider.Provider × ManagedProvisioning.BootstrapConfig) := none)
     (userAdmission? : Option ManagedUserAdmission := none)
     (resolvedSnapshot : String := "")
-    (forkOfProviderId : String := "") :
+    (forkOfProviderId : String := "")
+    (mayFallBack : Bool := false) :
     IO (Except String ManagedProvisioning.SpawnResult) := do
   match ← prepareConfiguredManagedSpawn dataRoot machine args idempotencyKey override? resolvedSnapshot with
   | .error e => return .error e
   | .ok (provider, bootstrap, spec) =>
+    -- A size lean.ci cannot boot now waits in its queue (`max_wait_minutes`); one
+    -- Boat can match waits only briefly when the request may move to Boat.
+    let wait ← ManagedProvisioning.capacityWaitOf args spec mayFallBack
     -- A fork is a spawn whose disk comes from a running machine: the same
     -- reservation, admission, bootstrap and readiness rules apply to it.
     let provider := if forkOfProviderId.isEmpty then provider else
       { provider with spawn := fun forkSpec => provider.fork forkOfProviderId forkSpec }
-    ManagedProvisioning.spawnManagedWorker mc fleet machine provider spec bootstrap {} userAdmission?
+    ManagedProvisioning.spawnManagedWorker mc fleet machine provider spec bootstrap {} userAdmission? wait
 
 /-- Reconcile only Core-owned records against a complete provider list. Exact
     names repair pre-cutover bindings; known IDs and boot epochs fence stale lists.

@@ -108,11 +108,23 @@ def leanciSpawnBody (spec : SpawnSpec) : Result JVal := do
     throw { code := "provider_snapshot_id_required" }
   return .obj fields
 
+/-- A queued VM's place and estimated seconds until boot, when this lean.ci reports
+    them: `queue_position` / `eta_secs` (or `estimated_wait_secs`) on the VM, or the
+    same inside a `queue` object. Absent on a deployment that does not expose them. -/
+def leanciQueueInfo (vm : JVal) : Option Nat × Option Nat :=
+  let queue := (vm.field? "queue").getD .null
+  let first (keys : List String) (obj : JVal) : Option Nat := keys.findSome? (obj.fieldNat? ·)
+  ((first ["queue_position", "position"] vm).orElse (fun _ => first ["position", "queue_position"] queue),
+   (first ["eta_secs", "estimated_wait_secs", "eta_seconds"] vm).orElse
+     (fun _ => first ["eta_secs", "estimated_wait_secs", "eta_seconds"] queue))
+
 private def leanciMachine (body : JVal) : Result Machine := do
   let vm := (body.field? "vm").getD body
   let id := (vm.fieldStr? "id").getD ""
   if id.trimAscii.toString.isEmpty then throw { code := "provider_missing_machine_id" }
-  return { providerId := id, name := (vm.fieldStr? "name").getD "", state := (vm.fieldStr? "status").getD "unknown" }
+  let (position, eta) := leanciQueueInfo vm
+  return { providerId := id, name := (vm.fieldStr? "name").getD "", state := (vm.fieldStr? "status").getD "unknown",
+    queuePosition := position, etaSecs := eta }
 
 private def vmPath (id : String) : String := "/vms/" ++ urlEncodeComponent id
 
@@ -131,10 +143,38 @@ private def leanciSnapshots (transport : Transport) : IO (Result (Array (String 
     if parsed.size != items.size then return .error { code := "provider_invalid_snapshot_list" }
     return .ok parsed
 
+/-- Whether lean.ci's pool can ever boot `cpu` vCPUs with `memory` MiB of the
+    `label` profile, busy or not: at least one engine online, the label known, the
+    vCPUs within one engine's total and the RAM within the per-VM ceiling. One
+    engine's total is `pool.total_vcpus / online_engines`, raised to the free vCPUs
+    of its emptiest engine (never more than its total). `none` when the reply
+    predates `pool.total_vcpus`. -/
+def leanciFitsPool? (label : String) (cpu : Nat) (memory : UInt64) (body : JVal) : Option Bool := do
+  let pool ← body.field? "pool"
+  let engines ← pool.fieldUInt64? "online_engines"
+  let total ← pool.fieldUInt64? "total_vcpus"
+  if engines == 0 then return false
+  let largestFree := (((pool.field? "largest_single_vm").bind (·.fieldUInt64? "vcpus"))).getD 0
+  let engineVcpus := max (total / engines) largestFree
+  let ceiling := min leanciMaxBootableMemoryMiB
+    ((((body.field? "limits").bind (·.field? "memory_mib")).bind (·.fieldUInt64? "max")).getD leanciMaxBootableMemoryMiB)
+  let known := ((body.fieldArr? "profiles").getD #[]).any (·.fieldStr? "runner_label" == some label)
+  return known && cpu.toUInt64 ≤ engineVcpus && memory ≤ ceiling
+
+def leanciEverBootable? (profile : LeanciProfile) (body : JVal) : Option Bool :=
+  leanciFitsPool? profile.runnerLabel profile.size.cpu
+    (profile.memoryMiB.getD (profile.size.ramGb.toUInt64 * 1024)) body
+
+/-- Reasons a size the pool can boot is refused now only because engines are busy;
+    lean.ci queues such a VM (`queued`, its `pending_spawns`) until one has room. The
+    workspace quota (`quota_vcpus`) is not one: lean.ci refuses that create with 429. -/
+def leanciWaitableReasons : Array String :=
+  #["pool_vcpus", "pool_memory", "profile_not_bootable", "no_schedulable_vcpus", "largest_bootable_memory_mib"]
+
 /-- Capacity for one request, from `GET /vms/capabilities`. Pool exhaustion and a
     profile that cannot boot now are `saturated`; a reply this client cannot
     interpret is `unknown`, which admission rejects. -/
-def leanciAvailabilityOf (spec : SpawnSpec) (body : JVal) : Availability :=
+def leanciAvailabilityNow (spec : SpawnSpec) (body : JVal) : Availability :=
   let pool := (body.field? "pool").getD .null
   let effective := (body.field? "effective").getD .null
   match pool.fieldUInt64? "online_engines", effective.fieldUInt64? "schedulable_vcpus" with
@@ -191,29 +231,29 @@ def leanciAvailabilityOf (spec : SpawnSpec) (body : JVal) : Availability :=
         | none => { status := .unknown, reason := "capabilities_incomplete" }
   | _, _ => { status := .unknown, reason := "capabilities_incomplete" }
 
-/-- Whether lean.ci's pool can ever boot `profile`, busy or not: at least one engine
-    online, the label known, the vCPUs within one engine's total and the RAM within
-    the per-VM ceiling. One engine's total is `pool.total_vcpus / online_engines`,
-    raised to the free vCPUs of its emptiest engine (never more than its total).
-    `none` when the reply predates `pool.total_vcpus`. -/
-def leanciEverBootable? (profile : LeanciProfile) (body : JVal) : Option Bool := do
-  let pool ← body.field? "pool"
-  let engines ← pool.fieldUInt64? "online_engines"
-  let total ← pool.fieldUInt64? "total_vcpus"
-  if engines == 0 then return false
-  let largestFree := (((pool.field? "largest_single_vm").bind (·.fieldUInt64? "vcpus"))).getD 0
-  let engineVcpus := max (total / engines) largestFree
-  let ceiling := min leanciMaxBootableMemoryMiB
-    ((((body.field? "limits").bind (·.field? "memory_mib")).bind (·.fieldUInt64? "max")).getD leanciMaxBootableMemoryMiB)
-  let memory := profile.memoryMiB.getD (profile.size.ramGb.toUInt64 * 1024)
-  let known := ((body.fieldArr? "profiles").getD #[]).any (·.fieldStr? "runner_label" == some profile.runnerLabel)
-  return known && profile.size.cpu.toUInt64 ≤ engineVcpus && memory ≤ ceiling
+/-- Capacity for one request. A size that cannot boot now only because the engines
+    are busy, which the pool can boot and the workspace quota allows, is `degraded`
+    with reason `waits_for_capacity`: a spawn of it is accepted and waits in lean.ci's
+    queue (`ManagedProvisioning.CapacityWait`). Everything else is
+    `leanciAvailabilityNow`. -/
+def leanciAvailabilityOf (spec : SpawnSpec) (body : JVal) : Availability :=
+  let now := leanciAvailabilityNow spec body
+  if now.status != .saturated || !leanciWaitableReasons.contains now.reason then now
+  else match leanciProfile? spec.size with
+    | none => now
+    | some profile =>
+      let memory := (spec.memoryMiB.orElse (fun _ => profile.memoryMiB)).getD (profile.size.ramGb.toUInt64 * 1024)
+      let quotaOk := match (body.field? "quota").bind (·.fieldUInt64? "available_vcpus") with
+        | some free => profile.size.cpu.toUInt64 ≤ free
+        | none => true
+      if quotaOk && leanciFitsPool? profile.runnerLabel profile.size.cpu memory body == some true then
+        { status := .degraded, reason := "waits_for_capacity" }
+      else now
 
 /-- A size's live state in the catalogue: `available_now`, or `waits_for_capacity`
     when the pool can boot it but no engine has room for it now (CI holds most of
-    each engine's vCPUs). Spawning a waiting size fails fast with
-    `provider_at_capacity`; it is never queued at lean.ci, since Orb's readiness
-    deadline would expire while it waits. An unnamed spawn then falls back to Boat. -/
+    each engine's vCPUs). Spawning a waiting size waits in
+    lean.ci's queue (`ManagedProvisioning.CapacityWait`). -/
 inductive LeanciCapacity where
   | availableNow
   | waitsForCapacity
@@ -232,6 +272,31 @@ def leanciCatalogProfiles (body : JVal) : Array (LeanciProfile × LeanciCapacity
     if now then some (profile, .availableNow)
     else if leanciEverBootable? profile body == some true then some (profile, .waitsForCapacity)
     else none
+
+/-- Boat's largest size is 16 vCPU / 32 GB: a lean.ci request within that can fall
+    back to Boat after a short wait; a larger one (`xlarge` at 64 GB, `lean-24vcpu`,
+    `2xlarge`, or more than 32 GB asked) only waits in lean.ci's queue. -/
+def leanciBoatMatchable (size : String) (memoryMiB : Option UInt64 := none) : Bool :=
+  match leanciProfile? size with
+  | none => false
+  | some profile =>
+    let memory := (memoryMiB.orElse (fun _ => profile.memoryMiB)).getD (profile.size.ramGb.toUInt64 * 1024)
+    profile.size.cpu ≤ 16 && memory ≤ 32 * 1024
+
+private def boundedNatOf (raw? : Option String) (default lo hi : Nat) : Nat :=
+  match (raw?.bind (·.trimAscii.toString.toNat?)) with
+  | some n => if lo ≤ n && n ≤ hi then n else default
+  | none => default
+
+/-- The longest a spawn waits in lean.ci's queue, in minutes:
+    `SANDBOXED_MANAGED_LEANCI_MAX_WAIT_MINUTES` (1..720, default 30). A spawn's own
+    `max_wait_minutes` overrides it within the same bounds. -/
+def leanciMaxWaitMinutesOf (raw? : Option String) : Nat := boundedNatOf raw? 30 1 720
+
+/-- How long a spawn Boat can match waits in lean.ci's queue before Orb cancels it
+    and rents from Boat: `SANDBOXED_MANAGED_LEANCI_FALLBACK_AFTER_SECS` (10..3600,
+    default 180). -/
+def leanciFallbackAfterSecsOf (raw? : Option String) : Nat := boundedNatOf raw? 180 10 3600
 
 abbrev LeanciCapabilityCache := IO.Ref (Array (String × Nat × JVal))
 
@@ -319,6 +384,7 @@ def leanci (transport : Transport) (cache : LeanciCapabilityCache := leanciCapab
   readinessDeadlineSecs := 480
   isReady := fun s => s == "running"
   isStopped := fun s => #["stopped", "parked", "failed", "reaped", "deleted", "error"].contains s
+  isQueued := fun s => s == "queued"
   quoteCents := leanciQuoteCents
   supportsExtend := do
     match ← leanciCapabilities transport cache nowMs

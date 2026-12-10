@@ -1,0 +1,44 @@
+{
+  "description": "A lean.ci spawn waiting in lean.ci's queue for capacity, as list_managed_machines and GET /api/managed-machines show it, and the line desktop and Android render for it 240 s after queued_at.",
+  "now_offset_secs": 240,
+  "machine": {
+    "id": "mm2001",
+    "name": "xlarge-a",
+    "provider": "leanci",
+    "provider_id": "aaaaaaaa-0000-4000-8000-000000000001",
+    "node_id": "managed-mm2001",
+    "image": "",
+    "size": "xlarge",
+    "cpu": 16,
+    "ram_gb": 64,
+    "state": "provisioning",
+    "created_at": "2026-12-10T10:00:00Z",
+    "expires_at": "2026-12-10T12:00:00Z",
+    "cost_usd": 0.27,
+    "usd_per_hour": 0.1336,
+    "ledger_closed": false,
+    "queue": {
+      "state": "waiting_for_capacity",
+      "queued_at": "2026-12-10T10:00:00Z",
+      "waited_secs": 235,
+      "max_wait_secs": 1800,
+      "fallback_after_secs": null,
+      "position": 2,
+      "eta_secs": 360
+    }
+  },
+  "cases": [
+    {
+      "override": {},
+      "line": "Waiting for capacity · 4 min of 30 min · ETA 6 min · #2 in queue"
+    },
+    {
+      "override": { "position": null, "eta_secs": null, "fallback_after_secs": 180 },
+      "line": "Waiting for capacity · 4 min of 30 min · Boat after 3 min"
+    },
+    {
+      "override": { "waited_secs": 30, "max_wait_secs": 600, "position": null, "eta_secs": 45 },
+      "line": "Waiting for capacity · 4 min of 10 min · ETA 45 s"
+    }
+  ]
+}

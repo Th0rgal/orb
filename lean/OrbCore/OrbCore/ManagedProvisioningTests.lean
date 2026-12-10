@@ -8,9 +8,165 @@ open OrbCore.Managed OrbCore.ManagedProvider OrbCore.ManagedProvisioning OrbCore
 private def check (condition : Bool) (label : String) : IO Unit := do
   unless condition do throw (IO.userError s!"managed provisioning: {label}")
 
+/-- lean.ci's queue, in virtual time: a spawn lean.ci accepts as `queued` waits for
+    capacity within `CapacityWait`. A big size waits past the readiness deadline and
+    boots; one that never gets room is cancelled at its maximum wait; a size Boat can
+    match is cancelled after the short threshold so the caller can rent from Boat; and
+    a cancelled queued VM never boots or receives anything. -/
+def runQueueWaits (root : String) : IO Unit := do
+  let .ok mc ← openManagedComputeStore s!"{root}/queue-waits.db"
+    | throw (IO.userError "queue store open failed")
+  try
+    let clock ← IO.mkRef (0 : UInt64)
+    let runtime : Runtime := {
+      nowEpoch := do return 1000 + (← clock.get) / 1000
+      monotonicMs := clock.get
+      sleepMs := fun ms => clock.modify (· + ms.toUInt64)
+    }
+    -- The mock lean.ci: a VM stays `queued` until `bootAtMs`; DELETE cancels it for
+    -- good, as lean.ci's `finalize_vm` drops it from `pending_spawns`.
+    let bootAtMs ← IO.mkRef (none : Option UInt64)
+    let deleted ← IO.mkRef (#[] : Array String)
+    let created ← IO.mkRef (0 : Nat)
+    let requests ← IO.mkRef (#[] : Array Request)
+    let seenWaits ← IO.mkRef (#[] : Array ManagedQueueWait)
+    let vmId (n : Nat) : String := s!"aaaaaaaa-0000-4000-8000-{String.ofList (List.replicate (12 - (toString n).length) '0')}{n}"
+    let statusOf (id : String) : IO String := do
+      if (← deleted.get).contains id then return "deleted"
+      match ← bootAtMs.get with
+      | some at_ => if (← clock.get) ≥ at_ then return "running" else return "queued"
+      | none => return "queued"
+    let transport : Transport := fun req => do
+      requests.modify (·.push req)
+      if req.method == "POST" && req.path == "/vms" then
+        created.modify (· + 1)
+        let id := vmId (← created.get)
+        return .ok (202, .obj #[("vm", .obj #[("id", .str id), ("name", .str ((req.body.getD .null).fieldStr? "name" |>.getD "")),
+          ("status", .str "queued"), ("queue_position", .nat 1), ("eta_secs", .nat 300)])])
+      let id := ((req.path.splitOn "/").toArray[2]?).getD ""
+      if req.method == "GET" && req.path == "/vms/" ++ id then
+        let status ← statusOf id
+        if status == "queued" then seenWaits.set (← managedQueueWaits.get)
+        return .ok (200, .obj #[("vm", .obj #[("id", .str id), ("status", .str status),
+          ("queue_position", if status == "queued" then .nat 1 else .null),
+          ("eta_secs", if status == "queued" then .nat 300 else .null)])])
+      if req.method == "DELETE" && req.path == "/vms/" ++ id then
+        deleted.modify (·.push id)
+        return .ok (200, .obj #[])
+      if (← statusOf id) != "running" then return .ok (409, .null)
+      if req.method == "PUT" && req.path == "/vms/" ++ id ++ "/files" then return .ok (200, .obj #[])
+      if req.method == "POST" && req.path == "/vms/" ++ id ++ "/exec" then
+        let script := (((req.body.getD .null).fieldArr? "command").bind (·[2]?)).bind JVal.asStr? |>.getD ""
+        if (script.splitOn "sudo bash").length > 1 then
+          let .ok rows ← execParamQuery mc.db
+              "SELECT m.id,t.enroll_token,t.node_boot_epoch FROM managed_machines m JOIN managed_node_tokens t ON t.machine_id=m.id WHERE m.provider_id=?1;" #[id]
+            | return .error { code := "mock_enrollment_missing" }
+          if rows.size < 2 then return .error { code := "mock_enrollment_missing" }
+          let mid := cell rows[1]! 0
+          let boot := cellU64 rows[1]! 2
+          let .ok (_, token) ← enrollManagedNode mc mid (cell rows[1]! 1) (some boot)
+            | return .error { code := "mock_enrollment_failed" }
+          let .ok booted ← authenticateNodeToken mc mid token (some boot)
+            | return .error { code := "mock_authentication_failed" }
+          let .ok _ ← recordAuthenticatedManagedPoll mc mid booted (← runtime.nowEpoch)
+            | return .error { code := "mock_poll_failed" }
+        return .ok (200, .obj #[("ok", .bool true), ("exit_code", .nat 0)])
+      return .ok (404, .null)
+    let leanciProvider := leanci transport (← IO.mkRef #[]) (do return (← clock.get).toNat)
+    -- Capacity is busy but the pool can boot the size: lean.ci queues it.
+    let provider : Provider := { leanciProvider with
+      availability := fun _ => pure (.ok { status := .degraded, reason := "waits_for_capacity" }) }
+    let fleet : ManagedFleetState := { enabled := true, boatEnabled := true }
+    let cfg : BootstrapConfig := { coreUrl := "https://core.example", script := "#!/bin/bash\nexit 0\n" }
+    let machineFor (id size : String) : ManagedMachine := {
+      id := id, sandboxName := s!"orb-managed-{id}", provider := "leanci", size := size, ttlMinutes := 120,
+      spentCents := 1, nodeBootEpoch := 1, deletableAtSec := 1000 }
+    let specFor (m : ManagedMachine) : SpawnSpec := {
+      name := m.sandboxName, size := m.size, ttlSeconds := m.ttlMinutes * 60, idempotencyKey := s!"key-{m.id}" }
+    let callsTo (id : String) : IO (Array Request) := do
+      return (← requests.get).filter (fun r => r.path.startsWith ("/vms/" ++ id ++ "/"))
+
+    -- The wait policy: a big size only waits; a size Boat can match waits briefly
+    -- when the request may move to Boat; never more than half the lease.
+    let bigSpec := specFor (machineFor "policy" "xlarge")
+    let smallSpec := specFor (machineFor "policy" "large")
+    let bigWait ← capacityWaitOf (.obj #[]) bigSpec true
+    let smallWait ← capacityWaitOf (.obj #[]) smallSpec true
+    let namedWait ← capacityWaitOf (.obj #[]) smallSpec false
+    let askedWait ← capacityWaitOf (.obj #[("max_wait_minutes", .nat 10)]) bigSpec false
+    let shortLease ← capacityWaitOf (.obj #[]) { bigSpec with ttlSeconds := 1800 } false
+    check (bigWait == ({ maxWaitSecs := 1800 } : CapacityWait) &&
+      smallWait == ({ maxWaitSecs := 1800, fallbackAfterSecs? := some 180 } : CapacityWait) &&
+      namedWait == ({ maxWaitSecs := 1800 } : CapacityWait) && askedWait.maxWaitSecs == 600 && shortLease.maxWaitSecs == 900)
+      "wait policy: 30 min by default, 3 min before Boat for sizes it matches, bounded by half the lease"
+
+    -- 1. A big size waits 20 minutes in lean.ci's queue, far past the 480 s readiness
+    --    deadline, then boots and enrols; the list showed it waiting meanwhile.
+    clock.set 0
+    bootAtMs.set (some (20 * 60 * 1000))
+    let big := machineFor "queue-big" "xlarge"
+    let .ok waited ← spawnManagedWorker mc fleet big provider (specFor big) cfg runtime none bigWait
+      | throw (IO.userError "a queued big size must boot once lean.ci has room")
+    let shown ← seenWaits.get
+    check (waited.machine.status == "ready" && waited.machine.lastPollSec > 0 && (← clock.get) ≥ 20 * 60 * 1000 &&
+      shown.any (fun w => w.machineId == big.id && w.maxWaitSecs == 1800 && w.fallbackAfterSecs?.isNone &&
+        w.position? == some 1 && w.etaSecs? == some 300 && w.queuedSinceSec == 1000) &&
+      (← managedQueueWaits.get).isEmpty && (← deleted.get).isEmpty)
+      "a big size waits in lean.ci's queue past the readiness deadline, then boots; its wait was visible"
+    let listed ← annotateManagedQueueWaits (.obj #[("machines", .arr #[.obj #[("id", .str "other")]])])
+    noteManagedQueueWait { machineId := "other", queuedSinceSec := 1000, waitedSecs := 90, maxWaitSecs := 1800 }
+    let listedWaiting ← annotateManagedQueueWaits (.obj #[("machines", .arr #[.obj #[("id", .str "other")]])])
+    clearManagedQueueWait "other"
+    let queueOf (doc : JVal) := ((doc.fieldArr? "machines").bind (·[0]?)).bind (·.field? "queue")
+    check ((queueOf listed).isNone &&
+      ((queueOf listedWaiting).bind (·.fieldStr? "state")) == some "waiting_for_capacity" &&
+      ((queueOf listedWaiting).bind (·.fieldNat? "waited_secs")) == some 90 &&
+      ((queueOf listedWaiting).bind (·.field? "eta_secs")) == some .null)
+      "the machine list shows a waiting machine's queue, with a null ETA when lean.ci gives none"
+
+    -- 2. A big size that never gets room is cancelled at its maximum wait.
+    clock.set 0
+    bootAtMs.set none
+    let stuck := machineFor "queue-timeout" "xlarge"
+    let timedOut ← spawnManagedWorker mc fleet stuck provider (specFor stuck) cfg runtime none bigWait
+    let stuckId := vmId (← created.get)
+    check (match timedOut with | .error e => e == "provider_capacity_timeout" | .ok _ => false)
+      "a big size still queued at its maximum wait fails with provider_capacity_timeout"
+    let some (stuckRow, _) ← getManagedMachine? mc stuck.id | throw (IO.userError "timed-out row missing")
+    check ((← clock.get) ≥ 1800 * 1000 && (← clock.get) < 1800 * 1000 + 10000 &&
+      (← deleted.get).contains stuckId && stuckRow.status == "destroyed" && (← managedQueueWaits.get).isEmpty)
+      "the timed-out VM is cancelled at lean.ci and its reservation closed"
+
+    -- 3. A size Boat can match, when the request may move to Boat, is cancelled after
+    --    the short threshold; the caller then rents from Boat (`provider_wait_exceeded`).
+    clock.set 0
+    let small := machineFor "queue-small" "large"
+    let exceeded ← spawnManagedWorker mc fleet small provider (specFor small) cfg runtime none smallWait
+    let smallId := vmId (← created.get)
+    check (match exceeded with | .error e => e == "provider_wait_exceeded" | .ok _ => false)
+      "a size Boat can match gives up on lean.ci's queue after the threshold"
+    check ((← clock.get) ≥ 180 * 1000 && (← clock.get) < 190 * 1000 && (← deleted.get).contains smallId)
+      "it is cancelled at lean.ci about 3 minutes in"
+    check (Id.run (chooseManagedProviderAfterRefusal none false { provider := "leanci" } "provider_wait_exceeded"
+        (fun _ => pure none) (some "large")) ==
+      some { provider := "boat", fallbackFrom := "leanci", fallbackReason := "provider_wait_exceeded", size? := some "xlarge" })
+      "the fallback rents Boat's closest size and records provider_wait_exceeded"
+
+    -- 4. A cancelled queued VM never boots: capacity frees up after the cancellation,
+    --    yet lean.ci reports it deleted and Orb never sent it a file or a command.
+    bootAtMs.set (some 0)
+    let .ok after ← provider.get stuckId | throw (IO.userError "cancelled VM lookup failed")
+    let .ok afterSmall ← provider.get smallId | throw (IO.userError "cancelled VM lookup failed")
+    check (after.state == "deleted" && afterSmall.state == "deleted" && provider.isStopped after.state &&
+      (← callsTo stuckId).isEmpty && (← callsTo smallId).isEmpty)
+      "a cancelled queued VM never boots and never receives the enrolment"
+  finally
+    closeManagedComputeStore mc
+
 /-- Virtual-time full provisioning replay, including token exchange and a first
     authenticated poll. The mock guest never executes scripts or opens a socket. -/
 def run (root : String) : IO Unit := do
+  runQueueWaits root
   -- A managed VM's node shares one job-memory budget (80 % of RAM), not a per-slot split.
   let env := enrollmentEnv { id := "mm-env", sandboxName := "orb-managed-mm-env" } "https://core.example" "tok"
   check ((env.splitOn "\n").contains "SANDBOXED_NODE_JOB_MEMORY_POOL=\"shared\"" &&

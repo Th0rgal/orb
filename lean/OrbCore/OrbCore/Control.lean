@@ -3988,7 +3988,9 @@ private def resolveManagedTarget
   let refusal (candidate : String) : IO (Option String) :=
     managedSpawnRefusal mst st.store.rootDir live uPrefs ownerUid candidate choiceArgs
       (infS + cmpS) effCap? st.managedProvisioningOverride?
+  -- A lean.ci size Boat cannot match waits in lean.ci's queue; it never moves to Boat.
   let choice ← chooseManagedProvider namedProvider? instanceDefault (!requestedSnapshot.isEmpty) refusal
+    (!(instanceDefault == "leanci" && leanciQueuesOnly namedSize?))
   -- One rental at `choice`: preflight refusals are final, the create's outcome is returned.
   let attempt (choice : ManagedProviderChoice) :
       IO (Except ManagedTargetFailure (Except String ManagedProvisioning.SpawnResult × UInt64)) := do
@@ -4002,9 +4004,11 @@ private def resolveManagedTarget
       | .error e => return .error <| .preflight (503, renderCompact (.obj #[("error", .str e)]))
     if !providerEnabled then
       return .error <| .preflight (409, renderCompact (.obj #[("error", .str "provider_disabled"), ("provider", .str prov)]))
-    let sz ← match ← resolveObservedSpawnSize st.store.rootDir prov (.obj sizeFields) st.managedProvisioningOverride?.isNone with
-      | .ok s => pure s
-      | .error e => return .error <| .preflight (400, renderCompact (.obj #[("error", .str e)]))
+    let sz ← match choice.size? with
+      | some s => pure s
+      | none => match ← resolveObservedSpawnSize st.store.rootDir prov (.obj sizeFields) st.managedProvisioningOverride?.isNone with
+        | .ok s => pure s
+        | .error e => return .error <| .preflight (400, renderCompact (.obj #[("error", .str e)]))
     let estCents ← match quoteManagedSpawnCents prov sz ttlMins (st.managedProvisioningOverride?.map Prod.fst) with
       | .ok cents => pure cents
       | .error e => return .error <| .preflight (400, renderCompact (.obj #[("error", .str e)]))
@@ -4047,12 +4051,18 @@ private def resolveManagedTarget
       | .ok name => pure name
       | .error e => return .error <| .preflight (409, renderCompact (.obj #[("error", .str e)]))
     let spawnArgs := JVal.obj (#[("provider", .str prov), ("size", .str sz)] ++ rentFields)
-    return .ok (← spawnConfiguredManagedWorker mst st.store.rootDir live vmRec spawnArgs "" st.managedProvisioningOverride? userAdmission? resolvedSnapshot, estCents)
+    -- lean.ci may cancel a queued spawn Boat can match after a short wait, but only
+    -- when this request could then really move to Boat.
+    let mayFallBack ← if prov == "leanci" && choice.mayFallBack namedProvider? (!requestedSnapshot.isEmpty) namedSize? then do
+        let boatRefusal ← refusal managedFallbackProvider
+        pure boatRefusal.isNone
+      else pure false
+    return .ok (← spawnConfiguredManagedWorker mst st.store.rootDir live vmRec spawnArgs "" st.managedProvisioningOverride? userAdmission? resolvedSnapshot "" mayFallBack, estCents)
   let result : Except String ManagedProvisioning.SpawnResult × UInt64 ← match ← attempt choice with
     | .error failure => return .error failure
     | .ok (.error e, cents) =>
       -- The default refused the create itself for capacity: rent from the fallback instead.
-      match ← chooseManagedProviderAfterRefusal namedProvider? (!requestedSnapshot.isEmpty) choice e refusal with
+      match ← chooseManagedProviderAfterRefusal namedProvider? (!requestedSnapshot.isEmpty) choice e refusal namedSize? with
       | none => pure (.error e, cents)
       | some next => match ← attempt next with
         | .error failure => return .error failure
@@ -4062,7 +4072,8 @@ private def resolveManagedTarget
   match outcome with
   | .error e =>
     let status :=
-      if e == "provider_at_capacity" || e == "managed_provider_availability_unavailable" then 503
+      if e == "provider_at_capacity" || e == "managed_provider_availability_unavailable" ||
+          e == "provider_capacity_timeout" || e == "provider_wait_exceeded" then 503
       else if e == "managed_user_spend_cap_exceeded" || e == "managed_user_machine_limit_reached" then 429
       else 409
     return .error <| .provisioning (status, renderCompact (.obj #[("error", .str e)]))
@@ -9159,8 +9170,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           let .ok catalog ← loadManagedProviderCatalog mst st.store.rootDir live (caller.role == "admin") uPrefs
               (st.managedProvisioningOverride?.map Prod.fst)
             | return .ok (mkJson 503 "{\"error\":\"managed_provider_catalog_unavailable\"}")
-          let machines := (OrbBin.Json.parse (renderManagedMachinesJson live callerUidOpt
-            (caller.role == "admin") uPrefs (infS + cmpS) caller.dailySpendCapCents?)).toOption.getD (.obj #[])
+          let machines ← annotateManagedQueueWaits ((OrbBin.Json.parse (renderManagedMachinesJson live callerUidOpt
+            (caller.role == "admin") uPrefs (infS + cmpS) caller.dailySpendCapCents?)).toOption.getD (.obj #[]))
           return .ok (mkJson 200 (renderCompact (machines.setField "providers" catalog)))
     else if req.method == "POST" then
       if let some (cCode, cBody) := checkPlacementForCaller caller 3 0 then
@@ -9293,7 +9304,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       if waitReady then
         match ← work with
         | .error e =>
-          let status := if e == "provider_at_capacity" || e == "managed_provider_availability_unavailable" then 503 else 409
+          let status := if #["provider_at_capacity", "managed_provider_availability_unavailable", "provider_capacity_timeout", "provider_wait_exceeded"].contains e then 503 else 409
           return .ok (mkJson status s!"\{\"error\":{jsonEscape e}}")
         | .ok item => return .ok (mkJson 201 (renderCompact item))
       let actionKey ← if providerRetryKey.trimAscii.toString.isEmpty then newUuidV4 else pure providerRetryKey
@@ -9304,7 +9315,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         st.managedProvisioningOverride? resolvedSnapshot
       match ← ManagedSpawnActions.submit st.store actionOwner actionKey actionArgs work admit preview with
       | .error e =>
-        let status := if e == "provider_at_capacity" || e == "managed_provider_availability_unavailable" then 503 else 409
+        let status := if #["provider_at_capacity", "managed_provider_availability_unavailable", "provider_capacity_timeout", "provider_wait_exceeded"].contains e then 503 else 409
         return .ok (mkJson status (renderCompact (.obj #[("error", .str e)])))
       | .ok accepted => return .ok (actionReply accepted preview)
 
