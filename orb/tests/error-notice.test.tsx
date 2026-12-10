@@ -62,6 +62,8 @@ describe("provider usage limits", () => {
     expect(describeError('502 {"error":"upstream_unreachable"}')).toMatchObject({ title: "Can’t reach the backend", message: expect.stringContaining("Couldn’t connect to the backend.") });
     expect(describeError('502 {"error":"upstream_unreachable","reason":"connection_refused","origin":"https://orbcore.thomas.md"}')).toMatchObject({ title: "Can’t reach the backend", message: expect.stringContaining("`orbcore.thomas.md` refused the connection") });
     expect(describeError('502 {"error":"upstream_unreachable","reason":"timeout","origin":"https://orbcore.thomas.md"}')).toMatchObject({ title: "Can’t reach the backend", message: expect.stringContaining("`orbcore.thomas.md` timed out") });
+    expect(describeError("502 Orb is restarting or unreachable (orbcore.thomas.md, 3 routes tried, TLS failed). Please retry; your draft is kept.")).toEqual({
+      tone: "warning", title: "Orb is restarting or unreachable", message: "Retry in a moment; your draft is kept. (orbcore.thomas.md, 3 routes tried, TLS failed)" });
   });
   it("renders hung-node notices as warnings with inline code spans instead of literal backticks or Mission failed", () => {
     const raw = "Node `ashur` answers ping but its API is unresponsive.";

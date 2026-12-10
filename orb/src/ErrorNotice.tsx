@@ -96,6 +96,8 @@ export function describeError(raw: string, fallback = "Something went wrong", ba
   if (/Antigravity ended without a SUCCESS result/i.test(raw)) return err("Antigravity stopped before completing its turn", `The CLI exited early without a final result. ${CONV_SAVED}; resume to ${CONT_STEP}`);
   const agyLimit = raw.match(/Antigravity prompts must be at most (\d+ KiB)/i);
   if (agyLimit) return { nonResumable: true, title: `Antigravity prompt exceeds ${agyLimit[1]}`, message: `Shorten the message or put large context in workspace files so the prompt stays within ${agyLimit[1]}. Your draft is kept.` };
+  const restarting = raw.match(/Orb is restarting or unreachable(?: \(([^)]*)\))?/);
+  if (restarting) return err("Orb is restarting or unreachable", `Retry in a moment; your draft is kept.${restarting[1] ? ` (${restarting[1]})` : ""}`, "warning");
   if (/upstream_(?:stream_)?unreachable|no_failover_origins/i.test(raw)) {
     const r = raw.match(/"reason":"([^"]+)"/)?.[1], o = raw.match(/"origin":"https?:\/\/([^"]+)"/)?.[1], h = o ? `\`${o}\`` : "the backend";
     const m: Record<string, string> = { timeout: "timed out", connection_refused: "refused the connection", dns_failed: "failed DNS", tls_failed: "failed TLS", connection_closed: "closed the connection" };

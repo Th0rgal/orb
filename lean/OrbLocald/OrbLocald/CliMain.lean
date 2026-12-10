@@ -261,8 +261,14 @@ private def handleTransportProxyRequest (stRef : IO.Ref LocaldState) (isShardPor
       let mut idx : Nat := 0
       let mut done := false
       let mut canReuse := false
+      -- The configured origin, before health ranking: what the user set and what errors name.
+      let primary := baseOrigins[0]?.getD (origins[0]?.getD "")
+      let reqStartMs := nowInitMs
+      let mut round : Nat := 0
+      let mut attempts : Nat := 0
       while idx < origins.size && !done do
         let orig := origins[idx]!
+        attempts := attempts + 1
         if wantSse then
           match parseOriginHostPort orig with
           | some (true, host, port, pfx) =>
@@ -316,11 +322,16 @@ private def handleTransportProxyRequest (stRef : IO.Ref LocaldState) (isShardPor
           | .ok pooled =>
             let up := pooled.response
             let retryStatus := up.status == 429 || (500 ≤ up.status && up.status ≤ 599)
+            let tStatus ← IO.monoMsNow
             if retryStatus then
-              let tFail ← IO.monoMsNow
-              recordOriginFailure stRef orig tFail
+              recordOriginFailure stRef orig tStatus
             if retryStatus && canFailoverRequest req.method hasIdem (idx + 1) origins then
               idx := idx + 1
+            else if retryStatus && isEdgeGatewayStatus up.status &&
+                canRetryOriginRound req.method hasIdem (tStatus - reqStartMs) round then
+              IO.sleep (coreRestartBackoffMs round).toUInt32
+              round := round + 1
+              idx := 0
             else
               let isComputeBound := isComputeBoundProxyRequest req.method relPath
               let srtt ←
@@ -379,13 +390,15 @@ private def handleTransportProxyRequest (stRef : IO.Ref LocaldState) (isShardPor
             recordOriginFailure stRef orig tFail
             if canFailoverRequest req.method hasIdem (idx + 1) origins then
               idx := idx + 1
+            else if canRetryOriginRound req.method hasIdem (tFail - reqStartMs) round then
+              -- Every edge failed: most often Core is restarting. Start the rotation again.
+              IO.sleep (coreRestartBackoffMs round).toUInt32
+              round := round + 1
+              idx := 0
             else
-              let cleanOrig := if isHeaderValueClean orig then orig else ""
-              let payload := renderCompact (.obj #[
-                ("error", .str "upstream_unreachable"),
-                ("reason", .str (classifyUpstreamError errMsg)),
-                ("origin", .str cleanOrig)
-              ])
+              let clean (o : String) : String := if isHeaderValueClean o then o else ""
+              let payload := renderCompact (upstreamUnreachablePayload (clean primary)
+                (origins.map clean) (classifyUpstreamError errMsg) attempts (tFail - reqStartMs))
               let sent ← sendJsonHttp fd 502 origin? payload keepAlive
               canReuse := keepAlive && sent
               done := true

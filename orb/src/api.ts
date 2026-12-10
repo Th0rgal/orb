@@ -990,11 +990,34 @@ export function isTransientNetworkError(error: unknown): boolean {
 }
 
 /** What a refusal says to a person. A proxy page (nginx's `502 Bad Gateway`
- * while Core restarts) is markup, never shown as is. */
-export const plainErrorDetail = (text: string) => /^\s*</.test(text) ? CORE_UNREACHABLE_DETAIL : text;
+ * while Core restarts) is markup, and orb-locald's `upstream_unreachable` is JSON:
+ * neither is shown as is. */
+export const plainErrorDetail = (text: string) =>
+  /^\s*</.test(text) ? CORE_UNREACHABLE_DETAIL : upstreamUnreachableDetail(text) ?? text;
 const GATEWAY_STATUSES = [502, 503, 504, 520, 521, 522, 523, 524];
 /** The proxy answered because Core did not (restarting, or down). */
 export const CORE_UNREACHABLE_DETAIL = "Orb is restarting or unreachable. Please retry; your draft is kept.";
+const isCoreUnreachableDetail = (detail: string) => !detail || detail.startsWith("Orb is restarting or unreachable");
+
+const UPSTREAM_REASONS: Record<string, string> = {
+  timeout: "timed out", connection_refused: "refused the connection", dns_failed: "DNS failed",
+  tls_failed: "TLS failed", connection_closed: "connection closed", connect_failed: "couldn’t connect",
+};
+/** orb-locald answers 502 `{"error":"upstream_unreachable",…}` when no edge reached Core,
+ * after retrying for about 20 s (a deploy restarts Core). Every hosted edge fronts the same
+ * Core, so this is the same restart as a proxy page: name the origin the user configured,
+ * how many edges were tried, and the last failure. */
+export function upstreamUnreachableDetail(text: string): string | null {
+  if (!/upstream_(?:stream_)?unreachable/.test(text)) return null;
+  let body: { error?: unknown; origin?: unknown; reason?: unknown; tried?: unknown };
+  try { body = JSON.parse(text); } catch { return null; }
+  if (body?.error !== "upstream_unreachable" && body?.error !== "upstream_stream_unreachable") return null;
+  const host = typeof body.origin === "string" ? body.origin.replace(/^https?:\/\//, "").replace(/\/+$/, "") : "";
+  const edges = Array.isArray(body.tried) ? body.tried.length : 0;
+  const reason = typeof body.reason === "string" ? UPSTREAM_REASONS[body.reason] : undefined;
+  const facts = [host, edges > 1 ? `${edges} routes tried` : "", reason ?? ""].filter(Boolean).join(", ");
+  return `Orb is restarting or unreachable${facts ? ` (${facts})` : ""}. Please retry; your draft is kept.`;
+}
 
 export function api<T>(
   path: string,
@@ -1080,7 +1103,7 @@ function isFastRetryableError(error: unknown, init?: RequestInit): boolean {
   if (init?.signal?.aborted) return false;
   if (error instanceof RequestTimeoutError || isAbortError(error)) return false;
   if (error instanceof InvalidApiResponseError) return error.streamReadFailed;
-  if (error instanceof ApiError && error.status === 502 && /upstream_unreachable/i.test(error.detail)) return true;
+  // orb-locald already retried every edge for ~20 s before answering `upstream_unreachable`.
   return error instanceof TypeError && /load failed|failed to fetch|networkerror|network connection|internet connection|could not connect/i.test(error.message);
 }
 
@@ -2712,7 +2735,7 @@ export const CORE_RESTART_GIVE_UP_MS = 30_000;
 export const isCoreRestarting = (error: unknown) => {
   if (error instanceof ApiError) {
     if (error.status === 409) return error.detail.includes("message_outcome_uncertain");
-    return GATEWAY_STATUSES.includes(error.status) && (!error.detail || error.detail === CORE_UNREACHABLE_DETAIL);
+    return GATEWAY_STATUSES.includes(error.status) && isCoreUnreachableDetail(error.detail);
   }
   return error instanceof TypeError && isTransientNetworkError(error);
 };

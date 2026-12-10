@@ -3284,6 +3284,27 @@ def main : IO UInt32 := do
   if (← assertTrue "failover_post_without_idem_blocked" (!(canFailoverRequest "POST" false 1 defaultFailoverOrigins))) then passed := passed + 1
   total := total + 1
   if (← assertTrue "failover_post_with_idem_allowed" (canFailoverRequest "POST" true 2 defaultFailoverOrigins)) then passed := passed + 1
+  -- A Core restart fails every edge at once: retry the rotation for ~20 s, then name the primary.
+  total := total + 1
+  if (← assertTrue "core_restart_retry_rounds_bounded"
+      (canRetryOriginRound "GET" false 0 0 && canRetryOriginRound "POST" true 9000 3 &&
+       !canRetryOriginRound "POST" false 0 0 && !canRetryOriginRound "GET" false 13500 3 &&
+       -- Fast failures: rounds start at 0.5, 1.5, 3.5, 6.5, 9.5, 12.5 s, the last attempt by ~16 s.
+       (List.range 6).foldl (fun (acc : Nat × Bool) r =>
+         (acc.1 + coreRestartBackoffMs r, acc.2 && canRetryOriginRound "GET" false acc.1 r)) (0, true) == (12500, true))) then
+    passed := passed + 1
+  total := total + 1
+  if (← assertTrue "edge_gateway_status_only"
+      (isEdgeGatewayStatus 502 && isEdgeGatewayStatus 522 && !isEdgeGatewayStatus 503 && !isEdgeGatewayStatus 500)) then
+    passed := passed + 1
+  total := total + 1
+  let unreach := upstreamUnreachablePayload "https://orbcore.thomas.md" (candidateOriginsFor "https://orbcore.thomas.md") "tls_failed" 9 18000
+  if (← assertTrue "upstream_unreachable_names_primary_and_edges"
+      (unreach.fieldStr? "origin" == some "https://orbcore.thomas.md" &&
+       unreach.fieldStr? "error" == some "upstream_unreachable" &&
+       ((unreach.fieldArr? "tried").map (·.size)) == some 3 &&
+       unreach.fieldNat? "attempts" == some 9)) then
+    passed := passed + 1
 
   -- 4. Channel subscribe / initial snapshot / unsubscribe / __orb_poll_events lifecycle
   let sub1 ← dispatchRpcCommand stRef "local_bindings_subscribe" (.obj #[])

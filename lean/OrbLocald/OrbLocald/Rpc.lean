@@ -189,6 +189,42 @@ def canFailoverRequest (method : String) (hasIdempotencyKey : Bool)
   let countU8 : UInt8 := UInt8.ofNat (min origins.size 255)
   verifyTransportWriteRetry safeFlag idemFlag nextU8 countU8 == 1
 
+/-- Every hosted edge fronts the same Core, so a Core restart (a deploy: ~10–15 s) fails them all
+    at once. A request that may fail over (`canFailoverRequest`'s notion: a safe method or an
+    `Idempotency-Key`) starts the rotation again after a short backoff while fewer than
+    `coreRestartRetryStartMs` have passed, which bounds the whole wait to about 20 s, under the
+    desktop's 30 s request timeout. -/
+def coreRestartRetryStartMs : Nat := 16000
+
+def coreRestartBackoffMs (round : Nat) : Nat :=
+  match round with
+  | 0 => 500
+  | 1 => 1000
+  | 2 => 2000
+  | _ => 3000
+
+def canRetryOriginRound (method : String) (hasIdempotencyKey : Bool) (elapsedMs round : Nat) : Bool :=
+  (isSafeHttpMethod method || hasIdempotencyKey) &&
+    elapsedMs + coreRestartBackoffMs round < coreRestartRetryStartMs
+
+/-- An edge answering for a Core it cannot reach (gateway errors, Cloudflare 52x), as opposed to
+    an error Core itself returned. -/
+def isEdgeGatewayStatus (status : Nat) : Bool :=
+  status == 502 || status == 504 || (520 ≤ status && status ≤ 524) || status == 530
+
+/-- The 502 body when no edge answered: names the origin the user configured (`primary`), not the
+    last edge tried, plus every edge tried, the last failure, and how long Orb kept trying. -/
+def upstreamUnreachablePayload (primary : String) (tried : Array String) (reason : String)
+    (attempts elapsedMs : Nat) : JVal :=
+  .obj #[
+    ("error", .str "upstream_unreachable"),
+    ("reason", .str reason),
+    ("origin", .str primary),
+    ("tried", .arr (tried.map .str)),
+    ("attempts", JVal.nat attempts),
+    ("elapsed_ms", JVal.nat elapsedMs)
+  ]
+
 private def isHexChar (c : Char) : Bool :=
   ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F')
 
