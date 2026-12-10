@@ -1038,7 +1038,7 @@ private def parseJobCpuQuota (raw? : Option String) : Option String := do
 
 /-- A job's memory ceiling (`OrbNode.Spec.jobMemoryCeilingBytes`) with the
     `SANDBOXED_NODE_JOB_MEMORY_BYTES` override; an unknown RAM total counts as 8 GiB. -/
-def jobMemoryCeilingBytes (total : UInt64) (capacity side : UInt32) (shared : Bool)
+def nodeJobMemoryCeilingBytes (total : UInt64) (capacity side : UInt32) (shared : Bool)
     (override? : Option UInt64 := none) : UInt64 :=
   match override?.filter (· > 0) with
   | some n => n
@@ -1050,7 +1050,7 @@ private def computeJobMemoryLimitBytes (cfg : NodeConfig) (shared : Bool := fals
   let override? := (← IO.getEnv "SANDBOXED_NODE_JOB_MEMORY_BYTES").bind
     (fun raw => raw.trimAscii.toString.toNat?.map (·.toUInt64))
   let st ← OrbNode.Posix.hostStats cfg.workDir
-  return jobMemoryCeilingBytes st.memTotalBytes cfg.capacityTotal cfg.sideCapacity shared override?
+  return nodeJobMemoryCeilingBytes st.memTotalBytes cfg.capacityTotal cfg.sideCapacity shared override?
 
 private def resolveTrampolineExe : IO (Option String) := do
   match ← (IO.appPath).toBaseIO with

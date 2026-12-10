@@ -3684,15 +3684,15 @@ def runTests : IO UInt32 := do
   let idxDashSliced := (slicedArgs.findIdx? (· == "--")).getD 0
   let jobSlice := nodeJobSlice "managed-x" "/var/lib/orb-node/work"
   check "job memory: per-slot split by default, whole budget when shared, override wins, slice only when asked"
-    (jobMemoryCeilingBytes (40 * gib) 1 2 false == 32 * gib / 3 &&
-     jobMemoryCeilingBytes (40 * gib) 2 1 false == 32 * gib / 3 &&
-     jobMemoryCeilingBytes (40 * gib) 4 2 false == 32 * gib / 6 &&
-     jobMemoryCeilingBytes (40 * gib) 1 2 true == 32 * gib &&
-     jobMemoryCeilingBytes 0 1 2 true == 8 * gib / 5 * 4 &&
-     jobMemoryCeilingBytes (40 * gib) 1 2 true (some (4 * gib)) == 4 * gib &&
-     jobMemoryCeilingBytes (40 * gib) 1 2 false (some (4 * gib)) == 4 * gib &&
-     jobMemoryCeilingBytes (40 * gib) 1 2 true (some 0) == 32 * gib &&
-     jobMemoryCeilingBytes (1024 * 1024) 1 2 false == 256 * 1024 * 1024 &&
+    (nodeJobMemoryCeilingBytes (40 * gib) 1 2 false == 32 * gib / 3 &&
+     nodeJobMemoryCeilingBytes (40 * gib) 2 1 false == 32 * gib / 3 &&
+     nodeJobMemoryCeilingBytes (40 * gib) 4 2 false == 32 * gib / 6 &&
+     nodeJobMemoryCeilingBytes (40 * gib) 1 2 true == 32 * gib &&
+     nodeJobMemoryCeilingBytes 0 1 2 true == 8 * gib / 5 * 4 &&
+     nodeJobMemoryCeilingBytes (40 * gib) 1 2 true (some (4 * gib)) == 4 * gib &&
+     nodeJobMemoryCeilingBytes (40 * gib) 1 2 false (some (4 * gib)) == 4 * gib &&
+     nodeJobMemoryCeilingBytes (40 * gib) 1 2 true (some 0) == 32 * gib &&
+     nodeJobMemoryCeilingBytes (1024 * 1024) 1 2 false == 256 * 1024 * 1024 &&
      idxSlice < idxDashSliced && slicedArgs[1]? == some "--scope" &&
      !pureUserArgs.any (·.startsWith "--slice=") && !pureSysArgs.any (·.startsWith "--slice=") &&
      jobSlice.startsWith "orbjobs_" && jobSlice.endsWith ".slice" && !jobSlice.contains '-' &&
