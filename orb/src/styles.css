@@ -2008,6 +2008,18 @@ button.fork-trigger:hover { color: var(--fg); }
 .file-source-code .highlight { background:var(--bg-active); }
 .file-reference { display:inline;padding:0;border:0;color:inherit;font:inherit;text-align:inherit;text-decoration:underline;text-decoration-color:var(--stroke);text-underline-offset:3px;cursor:pointer;user-select:text;-webkit-user-select:text; }
 .file-reference:hover { color:var(--blue);text-decoration-color:currentColor; }
+.file-reference:focus-visible { outline:1px solid var(--focus-border);outline-offset:1px; }
+.file-reference:focus:not(:focus-visible) { outline:none; }
+.file-link-unresolved { text-decoration-style:dashed; }
+.file-link-download { display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;margin-left:3px;padding:0;border:0;border-radius:var(--radius-sm);background:transparent;color:var(--fg-3);vertical-align:-3px;cursor:pointer; }
+.file-link-download:hover { color:var(--fg);background:var(--bg-active); }
+.file-link-download:focus { outline:none; }
+.file-link-download:focus-visible { outline:1px solid var(--focus-border); }
+.file-link-download.is-busy { opacity:.55;cursor:progress; }
+.file-link-error { margin-left:6px;color:var(--danger);font-size:.92em; }
+.file-link-retry { margin-left:6px;padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline;cursor:pointer; }
+.file-link-retry:focus { outline:none; }
+.file-link-retry:focus-visible { outline:1px solid var(--focus-border); }
 .file-search { border-bottom:1px solid var(--stroke);padding:8px 12px; }
 .file-search input { width:100%;padding:8px;background:var(--bg-active);border:1px solid var(--stroke);border-radius: var(--radius-sm);color:var(--fg); }
 .file-search-results { max-height:260px;overflow:auto; }

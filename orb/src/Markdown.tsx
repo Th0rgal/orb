@@ -169,9 +169,9 @@ export function renderInlineAst(nodes: InlineNode[]): JSX.Element[] {
         );
       }
       case "file_link":
-        return <FileReference raw={n.raw}>{renderInlineAst(n.children)}</FileReference>;
+        return <FileReference raw={n.raw} link>{renderInlineAst(n.children)}</FileReference>;
       case "file_ref":
-        return <FileReference raw={n.raw}>{n.label}</FileReference>;
+        return <FileReference raw={n.raw} link>{n.label}</FileReference>;
       case "unavailable_file":
         return <UnavailableFile label={n.label} path={n.path} />;
       case "workspace_img":

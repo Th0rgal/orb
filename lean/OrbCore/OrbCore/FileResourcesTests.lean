@@ -16,6 +16,10 @@ private def check (ok : Bool) (label : String) : IO Unit := do
 private def remoteMid : String := "74e67cf3-693e-47b5-b6f6-032210a6fac3"
 private def deadMid : String := "74e67cf3-693e-47b5-b6f6-032210a6fac4"
 private def localMid : String := "74e67cf3-693e-47b5-b6f6-032210a6fac5"
+/-- A fork of `remoteMid` that borrows its node workspace (`fork-workspace:`) and has no job yet. -/
+private def forkMid : String := "74e67cf3-693e-47b5-b6f6-032210a6fac6"
+/-- The same kind of fork, owned by someone who cannot open `remoteMid`. -/
+private def foreignForkMid : String := "74e67cf3-693e-47b5-b6f6-032210a6fac7"
 private def nodeRoot : String := s!"/var/lib/sandboxed-node/work/{remoteMid}"
 
 private def fileReq (mid action : String) (extra : Array (String × JVal) := #[]) : JVal :=
@@ -31,7 +35,25 @@ private def matchPaths (reply : JVal) (index : Nat) : Array String :=
 private def byteValues (reply : JVal) : Array Nat :=
   ((reply.fieldArr? "bytes").getD #[]).filterMap JVal.asNat?
 
+/-- Workspace-relative paths: an absolute path only inside the workspace, never `..` or a secret. -/
+private def pathRules : IO Unit := do
+  let ws := "/srv/ws"
+  let owner := "63f51d2e-3d3b-4b8c-9a93-7f711c74fd74"
+  for (raw, want) in #[
+      ("build/libs/out.jar", some "build/libs/out.jar"),
+      ("./build//libs/./out.jar", some "build/libs/out.jar"),
+      ("", some ""), (".", some ""),
+      ("/srv/ws/build/out.jar", some "build/out.jar"),
+      (s!"/var/lib/sandboxed-node/{owner}/oraxen/build/libs/oraxen-1.222.1.jar", some "oraxen/build/libs/oraxen-1.222.1.jar"),
+      ("/srv/other/out.jar", none), ("/etc/passwd", none), ("/", none), ("/srv/ws", none),
+      ("../out.jar", none), ("build/../../out.jar", none), ("/srv/ws/../etc/passwd", none),
+      (".env", none), ("config/.env.local", none), ("keys/server.pem", none), (".git/config", none),
+      (".ssh/id_ed25519", none), ("a\x01b", none)] do
+    let got := workspaceRelPath? ws owner raw
+    check (got == want) s!"workspaceRelPath? {raw}: {got} (want {want})"
+
 def run (root : String) : IO Unit := do
+  pathRules
   let workDir := s!"{root}/file-resources"
   IO.FS.createDirAll workDir
   let .ok store ← openCoreStore s!"{workDir}/store" 0 "prod"
@@ -53,6 +75,11 @@ def run (root : String) : IO Unit := do
   sql "INSERT INTO missions(id,title,status,backend,working_directory,owner_user_id) VALUES(?1,'remote','completed','antigravity','','owner');" #[remoteMid]
   sql "INSERT INTO missions(id,title,status,backend,working_directory,project,owner_user_id) VALUES(?1,'dead','completed','antigravity','','frproj','owner');" #[deadMid]
   sql "INSERT INTO missions(id,title,status,backend,working_directory,owner_user_id) VALUES(?1,'local','completed','codex',?2,'owner');" #[localMid, localWs]
+  sql "INSERT INTO missions(id,title,status,backend,working_directory,tags,owner_user_id) VALUES(?1,'fork','completed','opencode','',?2,'owner');"
+    #[forkMid, s!"[\"remote-node:frnode\",\"fork-of:{remoteMid}\",\"fork-workspace:{remoteMid}\"]"]
+  sql "INSERT INTO missions(id,title,status,backend,working_directory,tags,owner_user_id) VALUES(?1,'foreign fork','completed','opencode','',?2,'stranger');"
+    #[foreignForkMid, s!"[\"remote-node:frnode\",\"fork-workspace:{remoteMid}\"]"]
+  IO.FS.writeFile s!"{localWs}/.env" "SECRET=1"
   sql "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES('job-fr-1',?1,'frnode','succeeded','2026-11-30T10:00:00Z');" #[remoteMid]
   sql "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES('job-fr-2',?1,'frdead','succeeded','2026-11-30T10:00:00Z');" #[deadMid]
   -- A mission with a workspace on this host keeps it even if it once ran on a node.
@@ -160,6 +187,45 @@ def run (root : String) : IO Unit := do
     check (locDlSt == 200 && byteValues locDl == #[1, 2, 3] && locDl.fieldNat? "size" == some 3 && locDl.fieldNat? "next" == some 3)
       s!"local download answers a `bytes` chunk: {locDlSt} {renderCompact locDl}"
     check ((← seenRef.get).size == seenBefore) "a local workspace never calls the node"
+
+    -- An absolute path inside a workspace on this host resolves; outside it, or a secret, never does.
+    let (absSt, abs) ← post (fileReq localMid "resolve" #[("paths", .arr #[
+      .str s!"{localWs}/artifacts/y.png", .str s!"{workDir}/store/missions.db", .str ".env", .str s!"{localWs}/.env"])])
+    check (absSt == 200 && matchPaths abs 0 == #["artifacts/y.png"] && matchPaths abs 1 == #[] &&
+        matchPaths abs 2 == #[] && matchPaths abs 3 == #[])
+      s!"local absolute paths stay inside the workspace: {absSt} {renderCompact abs}"
+    let (absDlSt, absDl) ← post (fileReq localMid "download" #[("path", .str s!"{localWs}/artifacts/y.png")])
+    check (absDlSt == 200 && byteValues absDl == #[1, 2, 3]) s!"an absolute workspace path downloads: {absDlSt}"
+    let (secretSt, _) ← post (fileReq localMid "download" #[("path", .str ".env")])
+    let (outsideSt, _) ← post (fileReq localMid "download" #[("path", .str s!"{workDir}/store/missions.db")])
+    check (secretSt == 400 && outsideSt == 400) s!"secrets and outside paths are refused: {secretSt} {outsideSt}"
+    let (rangeSt, range) ← post (fileReq localMid "download" #[("path", .str "artifacts/y.png"), ("offset", JVal.nat 1)])
+    check (rangeSt == 200 && byteValues range == #[2, 3] && range.fieldNat? "next" == some 3 && range.fieldNat? "size" == some 3)
+      s!"download reads from the offset: {rangeSt} {renderCompact range}"
+
+    -- A fork reads the node workspace it borrows: Core names it to the node and maps the
+    -- absolute path the agent linked to a workspace-relative one.
+    let forkBefore := (← seenRef.get).size
+    let (forkRootsSt, forkRoots) ← post (fileReq forkMid "roots")
+    let forkWs := (source? forkRoots "workspace").getD .null
+    check (forkRootsSt == 200 && forkWs.fieldStr? "machine" == some "frnode" && forkWs.fieldBool? "available" == some true)
+      s!"a fork lists the workspace it borrows: {forkRootsSt} {renderCompact forkRoots}"
+    let (forkResSt, forkRes) ← post (fileReq forkMid "resolve" #[("paths", .arr #[
+      .str s!"/var/lib/sandboxed-node/{remoteMid}/artifacts/x.png", .str "/etc/passwd.png", .str ".env"])])
+    check (forkResSt == 200 && matchPaths forkRes 0 == #["artifacts/x.png"] && matchPaths forkRes 1 == #[] && matchPaths forkRes 2 == #[])
+      s!"a fork resolves an absolute link inside the borrowed workspace: {forkResSt} {renderCompact forkRes}"
+    let (forkDlSt, forkDl) ← post (fileReq forkMid "download" #[("path", .str s!"/var/lib/sandboxed-node/{remoteMid}/artifacts/x.png")])
+    check (forkDlSt == 200 && byteValues forkDl == #[137, 80, 78, 71]) s!"a fork downloads from the borrowed workspace: {forkDlSt}"
+    let forkSeen := (← seenRef.get).extract forkBefore (← seenRef.get).size
+    check (forkSeen.size == 3 && forkSeen.all (fun r => (r.splitOn s!"\"workspace_owner\":\"{remoteMid}\"").length == 2) &&
+        !forkSeen.any (fun r => (r.splitOn "passwd").length > 1 || (r.splitOn ".env").length > 1))
+      s!"every fork op names the borrowed workspace and nothing outside it reaches the node: {forkSeen}"
+
+    -- Borrowing never widens access: a fork whose owner cannot open the source mission gets no workspace.
+    let foreignBefore := (← seenRef.get).size
+    let (foreignSt, foreign) ← postAs "stranger" false (fileReq foreignForkMid "roots")
+    check (foreignSt == 200 && (source? foreign "workspace").isNone && (← seenRef.get).size == foreignBefore)
+      s!"a fork of a mission its caller cannot open lists no workspace: {foreignSt} {renderCompact foreign}"
     IO.println "PASS file_resources_remote_node_workspace"
   finally
     stopRef.set true

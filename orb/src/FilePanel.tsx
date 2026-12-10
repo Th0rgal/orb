@@ -32,7 +32,10 @@ import {
 import { usageTelemetry } from "./usageTelemetry";
 import {
   createFileClient,
+  downloadFileBlob,
+  downloadFileChunks,
   fileScopeKey,
+  LINK_DOWNLOAD_LIMIT,
   parseFileTarget,
   relativeFilePath,
   type FileScope,
@@ -51,6 +54,7 @@ import { ErrorToast } from "./toast";
 import { connectionVersion } from "./api";
 import { localBinding } from "./localAgents";
 import * as Ic from "./icons";
+import { saveBlob, saveFileName } from "./saveFile";
 
 import { imageByteLimit, imageMime } from "./imageTypes";
 import { scrollKeeper } from "./mission/scrollPolicy";
@@ -547,10 +551,15 @@ export function FilePanelProvider(p: {
       });
       return g === generation ? result : null;
     },
-    resolve(raw) {
+    resolve(raw, fresh) {
       const parsed = parseFileTarget(raw);
       if (!parsed) return Promise.resolve([]);
       const path = parsed.path;
+      if (fresh) {
+        cache.delete(path);
+        // A retry also re-asks for the roots: the node may have come back.
+        if (!sources().length || sources().some((s) => !s.available)) rootPromise = undefined;
+      }
       if (!cache.has(path))
         cache.set(
           path,
@@ -576,6 +585,11 @@ export function FilePanelProvider(p: {
     search(query) {
       setOpened(true);
       setSearch(query);
+    },
+    async download(ref) {
+      const g = generation, c = client;
+      const blob = await downloadFileBlob((source, op) => c.call(source, op), ref, { limit: LINK_DOWNLOAD_LIMIT });
+      if (g === generation) await saveBlob(blob, saveFileName(ref.name || ref.path));
     },
   };
   createEffect(() => {
@@ -912,18 +926,12 @@ export function FilePanelProvider(p: {
     const ref = selected();
     if (!ref) throw new Error("No file selected");
     const c = client;
-    const chunks: Uint8Array[] = [];
-    let offset = 0, total = 1;
-    while (offset < total) {
-      signal.throwIfAborted();
-      const part = await c.call(ref.source, {action:"download",path:ref.path,offset});
-      signal.throwIfAborted();
-      if (part.size === undefined || part.size > 50 * 1024 * 1024) throw new Error("File preview is limited to 50 MB. Open the full file externally.");
-      if (!part.bytes?.length || part.next !== offset + part.bytes.length) throw new Error("Incomplete file download");
-      chunks.push(new Uint8Array(part.bytes));
-      offset = part.next; total = part.size;
-    }
-    const bytes = new Uint8Array(offset);
+    const chunks = await downloadFileChunks((source, op) => c.call(source, op), ref, {
+      signal,
+      limit: 50 * 1024 * 1024,
+      tooBig: "File preview is limited to 50 MB. Open the full file externally.",
+    });
+    const bytes = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.length, 0));
     let position = 0;
     for (const chunk of chunks) { bytes.set(chunk, position); position += chunk.length; }
     return bytes;
@@ -990,29 +998,18 @@ export function FilePanelProvider(p: {
       [key]: { received: 0, total: initialTotal, abort },
     }));
     try {
-      const chunks: Uint8Array[] = [];
-      let offset = 0,
-        total = Math.max(1, initialTotal);
-      while (offset < total) {
-        abort.signal.throwIfAborted();
-        const r = await client.call(ref.source, {
-          action: "download",
-          path: ref.path,
-          offset,
-        });
-        abort.signal.throwIfAborted();
-        if (!r.bytes?.length) break;
-        chunks.push(new Uint8Array(r.bytes));
-        offset = r.next!;
-        total = r.size!;
-        setDownloads((prev) =>
-          prev[key]
-            ? { ...prev, [key]: { ...prev[key], received: offset, total } }
-            : prev,
-        );
-      }
+      const c = client;
+      const blob = await downloadFileBlob((source, op) => c.call(source, op), ref, {
+        signal: abort.signal,
+        onProgress: (received, total) =>
+          setDownloads((prev) =>
+            prev[key]
+              ? { ...prev, [key]: { ...prev[key], received, total } }
+              : prev,
+          ),
+      });
       abort.signal.throwIfAborted();
-      const url = URL.createObjectURL(new Blob(chunks as BlobPart[]));
+      const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
       a.download = ref.name;

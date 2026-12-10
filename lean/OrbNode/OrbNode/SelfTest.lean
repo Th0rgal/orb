@@ -61,6 +61,36 @@ private def testNativeFileAdmission : IO Unit := do
   assertTrue "native job stopped" ((admittedNativeFile? {job with state := .cancelled} j).isNone)
   assertTrue "native grant absent" ((admittedNativeFile? {job with payloadJson := "{}"} j).isNone)
 
+/-- A fork's file links: the browser opens the workspace the fork borrows (`workspace_owner`), and
+    only a canonical mission id directly under the work root; inside it, an absolute path to a
+    file resolves, while a path outside it or a secret does not. -/
+private def testForkWorkspaceFileBrowser : IO Unit := do
+  let fork := "8860fa5b-6421-4b85-8b53-a545a0237b3b"
+  let owner := "63f51d2e-3d3b-4b8c-9a93-7f711c74fd74"
+  let pid ← OrbBin.PosixExt.getpid
+  let workDir := s!"/tmp/orb-node-fork-browser-{pid}"
+  try IO.FS.removeDirAll workDir catch _ => pure ()
+  IO.FS.createDirAll s!"{workDir}/{owner}/build/libs"
+  IO.FS.createDirAll s!"{workDir}/{fork}"
+  IO.FS.writeFile s!"{workDir}/{owner}/build/libs/out.jar" "jar"
+  IO.FS.writeFile s!"{workDir}/{owner}/.env" "SECRET=1"
+  let borrowed := JVal.obj #[("workspace_owner", .str owner)]
+  assertTrue "fork browser opens the borrowed workspace" (jobBrowserRoot workDir fork borrowed == s!"{workDir}/{owner}")
+  assertTrue "a job without an owner keeps its own folder" (jobBrowserRoot workDir fork (.obj #[]) == s!"{workDir}/{fork}")
+  for bad in #["../etc", "/etc", "63f51d2e", s!"{owner}/../x", ""] do
+    assertTrue s!"owner `{bad}` is not a path" (jobBrowserRoot workDir fork (.obj #[("workspace_owner", .str bad)]) == s!"{workDir}/{fork}")
+  let resolve (root : String) (paths : Array String) : IO (Array Nat) := do
+    match ← executeFileBrowser root (.obj #[("action", .str "resolve"), ("paths", .arr (paths.map JVal.str))]) with
+    | .ok jv => return ((jv.fieldArr? "results").getD #[]).map fun r => ((r.fieldArr? "matches").getD #[]).size
+    | .error e => throw (IO.userError s!"FAIL: fork browser resolve: {e}")
+  let root := jobBrowserRoot workDir fork borrowed
+  let counts ← resolve root #[s!"{workDir}/{owner}/build/libs/out.jar", "build/libs/out.jar",
+    s!"{workDir}/{fork}/out.jar", "/etc/hostname", ".env", s!"{workDir}/{owner}/.env"]
+  assertTrue s!"fork browser resolves inside, refuses outside and secrets: {counts}" (counts == #[1, 1, 0, 0, 0, 0])
+  let own ← resolve (jobBrowserRoot workDir fork (.obj #[])) #["build/libs/out.jar"]
+  assertTrue "the fork's own folder does not have the file" (own == #[0])
+  try IO.FS.removeDirAll workDir catch _ => pure ()
+
 private def responseBodyPrefix (body : ByteArray) : String :=
   ((String.fromUTF8? body).getD "").take 300 |>.toString
 
@@ -2232,6 +2262,7 @@ def runTests : IO UInt32 := do
 
   -- Multi-User Phase 2: LeaseClaims v2, ORB_NODE_ADMIN_ONLY=1 defense-in-depth, zero managed_auth leak, and live orb-privd job + file browser
   testNativeFileAdmission
+  testForkWorkspaceFileBrowser
   let nowMu ← OrbNode.Posix.nowEpoch
   let memberClaims : LeaseClaims := {
     missionId := "dddddddd-dddd-4ddd-8ddd-dddddddddddd"

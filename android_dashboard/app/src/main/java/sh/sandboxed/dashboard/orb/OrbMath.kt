@@ -33,18 +33,23 @@ object OrbMath {
         return true
     }
 
+    private val hrefScheme = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
+    private val lineSuffix = Regex("(?::\\d+(?:[-:]\\d+)*|#L\\d+(?:C\\d+)?(?:-L?\\d+(?:C\\d+)?)?)$")
+    private val fileName = Regex("(?:^|/)[\\w. ()@~-]+\\.[A-Za-z0-9_-]{1,12}$")
+
+    /**
+     * A link to a file the agent produced: `file:///…`, `sandbox:…`, an absolute path, or a
+     * workspace-relative path to a file (`build/libs/out.jar`, `./report.pdf`), as desktop's
+     * `parseFileTarget` reads it. These open the file sheet, which fetches the file through
+     * Core's workspace file API (and offers the share sheet); they never navigate.
+     */
     fun isArtifactHref(raw: String): Boolean {
         val t = raw.trim()
-        return t.startsWith("file:///") ||
-            t.startsWith("sandbox:") ||
-            t.startsWith("/mnt/data/") ||
-            t.startsWith("/workspace/") ||
-            t.startsWith("/srv/") ||
-            t.startsWith("/Users/") ||
-            t.startsWith("/root/") ||
-            t.startsWith("/home/") ||
-            t.startsWith("/var/") ||
-            t.startsWith("/tmp/")
+        if (t.startsWith("file:///") || t.startsWith("sandbox:")) return true
+        if (t.isEmpty() || t.startsWith("//") || t.startsWith("#") || hrefScheme.containsMatchIn(t)) return false
+        if (t.any { it == '\n' || it == '\r' || it == '\u0000' } || t.contains("...") || t.contains("…")) return false
+        if (t.startsWith("/")) return true
+        return fileName.containsMatchIn(t.removePrefix("./").replace(lineSuffix, ""))
     }
 
     fun containsMathOrMedia(source: String): Boolean {

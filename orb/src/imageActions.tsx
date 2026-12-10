@@ -1,7 +1,7 @@
 import { Show, createSignal, onCleanup } from "solid-js";
 import { PopupMenu, type MenuEntry } from "./Menu";
 import { copyText } from "./clipboard";
-import { nativeInvoke } from "./native";
+import { saveBlob, saveFileName } from "./saveFile";
 import { imageMime } from "./imageTypes";
 import * as Ic from "./icons";
 
@@ -20,30 +20,16 @@ export async function imageBlob(src: string): Promise<Blob> {
 
 /** The label as a file name, keeping its extension or adding one from the bytes' type. */
 export function imageFileName(label: string, mime: string): string {
-  const base = (label.split(/[\\/]/).at(-1) ?? "").replace(/[\0-\x1f:*?"<>|#]/g, "").trim() || "image";
+  const base = saveFileName(label, "image");
   if (imageMime(base)) return base;
   return `${base}.${EXTENSIONS[mime.split(";")[0].toLowerCase()] ?? "png"}`;
 }
-
-const base64 = async (blob: Blob) => {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(binary);
-};
 
 /** Opens the native Save dialog in Orb desktop (the user picks the path; the
  * webview never names one), or a browser download elsewhere. Resolves false when cancelled. */
 export async function saveImage(src: string, label: string): Promise<boolean> {
   const blob = await imageBlob(src);
-  const name = imageFileName(label, blob.type || imageMime(label) || "image/png");
-  const invoke = nativeInvoke();
-  if (invoke) return (await invoke<string | null>("save_file_as", { name, dataBase64: await base64(blob) })) !== null;
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return true;
+  return saveBlob(blob, imageFileName(label, blob.type || imageMime(label) || "image/png"));
 }
 
 /** Copies image data; the clipboard only accepts PNG everywhere, so other types are re-encoded. */
