@@ -2499,6 +2499,11 @@ def missionRemoteJobJoinSql : String :=
   "WHEN m.placement_job_id<>'' AND NOT EXISTS (SELECT 1 FROM mission_runs prior WHERE prior.mission_id=m.id " ++
   "AND prior.remote_job_id=m.placement_job_id) THEN m.placement_job_id END "
 
+/-- SQL predicate: the `remote_node_jobs` row (`payload_json` column, optionally qualified)
+    holds the operator force-slot reservation written by `forceQueuedRemoteJobForMission`. -/
+def operatorForcedJobSql (payloadCol : String := "payload_json") : String :=
+  s!"(json_valid({payloadCol}) AND json_extract({payloadCol},'$.operator_forced')=1)"
+
 /-- Public execution evidence shared by list and single-mission reads. The
     node submission payload contains private dispatch metadata and is excluded. -/
 def missionRemoteJobJsonSql : String :=
@@ -2508,7 +2513,8 @@ def missionRemoteJobJsonSql : String :=
   "WHEN job.state='uncertain' THEN 'submit_ambiguous' " ++
   "WHEN job.state IN ('queued','running','launching') THEN 'observed' ELSE 'unobserved' END," ++
   "'lease_state',NULLIF(job_run.execution_state,''),'heartbeat_at',NULLIF(job.updated_at,'')," ++
-  "'terminal_reason',CASE WHEN job_run.execution_state='terminal' THEN NULLIF(job_run.terminal_reason,'') END) END"
+  "'terminal_reason',CASE WHEN job_run.execution_state='terminal' THEN NULLIF(job_run.terminal_reason,'') END," ++
+  s!"'forced',json(CASE WHEN {operatorForcedJobSql "job.payload_json"} THEN 'true' ELSE 'false' END)) END"
 
 /-- List missions from `missions.db` joined with `mission_terminal_evidence` as JSON (`SM-01`, `SM-02`),
     preserving `total_cost_cents` telemetry, typed authority/placement/revision columns, `#1545` folder/placement

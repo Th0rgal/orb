@@ -98,6 +98,7 @@ lean_lib «OrbCoreTests» where
     .one `OrbCore.SessionRefreshTests,
     .one `OrbCore.DevSpendingTests,
     .one `OrbCore.FileResourcesTests,
+    .one `OrbCore.ForceSlotTests,
     .one `OrbCore.HarnessProxyTests,
     .one `OrbCore.LegacyMigrationTests,
     .one `OrbCore.LocalOriginTests,
