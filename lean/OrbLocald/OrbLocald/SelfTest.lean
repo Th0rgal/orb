@@ -141,7 +141,8 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
     return .ok (201, (renderCompact (.obj #[("account_id", .str "acct-b"), ("account_label", .str "b@example.com"),
       ("model", .str "gemini-4-carbon"),
       ("login", .obj #[("access_token", .str access), ("expires_at", .nat 1796132591000)]),
-      ("proxy_env", .obj #[("HTTPS_PROXY", .str proxy), ("ALL_PROXY", .str proxy), ("NO_PROXY", .str "127.0.0.1,localhost,::1,core.example")])])).toUTF8)
+      ("proxy_env", .obj #[("HTTPS_PROXY", .str proxy), ("ALL_PROXY", .str proxy), ("NO_PROXY", .str "127.0.0.1,localhost,::1,core.example")]),
+      ("mcp_token", .str "mcp1.scoped-m1-tok")])).toUTF8)
   callsRef.set #[]
   let agyBin := "/bin/sh"
   let ag ← coreAccountsSetup lendAgy "antigravity" "gemini-4-carbon" base root "m-1" agyBin "f6a461a02"
@@ -185,19 +186,34 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
   if (← assertTrue "core_accounts_antigravity_login_is_removed_after_the_turn_and_on_restart"
       (goneAfterTurn && !(← loginFile.pathExists))) then passed := passed + 1
 
-  -- Private Antigravity home hydrates local MCP, git/ssh/gh configs and forwards host GH_TOKEN
-  -- while keeping Google OAuth login isolated in `.gemini/antigravity-cli`.
+  -- Private Antigravity home writes a mission-scoped 0600 `mcp_config.json` (never symlinking or
+  -- mutating the user's missionless external `mcp_config.json`, while preserving other MCP servers),
+  -- links git/ssh/gh/skills configs, and forwards host GH_TOKEN.
   let fakeRealHome := s!"{root}/fake-real-home"
   let fakePrivHome := s!"{root}/fake-priv-home"
   IO.FS.createDirAll (System.FilePath.mk s!"{fakeRealHome}/.gemini/config/skills")
   IO.FS.createDirAll (System.FilePath.mk s!"{fakeRealHome}/.config/gh")
   IO.FS.createDirAll (System.FilePath.mk s!"{fakeRealHome}/.ssh")
-  IO.FS.writeFile (System.FilePath.mk s!"{fakeRealHome}/.gemini/config/mcp_config.json") "{\"mcpServers\":{\"sandboxed\":{}}}\n"
+  let origRealMcp := "{\"mcpServers\":{\"sandboxed\":{\"serverUrl\":\"https://old.example/api/mcp/rpc\"},\"custom\":{\"command\":\"/bin/echo\"}}}\n"
+  IO.FS.writeFile (System.FilePath.mk s!"{fakeRealHome}/.gemini/config/mcp_config.json") origRealMcp
   IO.FS.writeFile (System.FilePath.mk s!"{fakeRealHome}/.gitconfig") "[user]\n\tname = Test\n"
   IO.FS.createDirAll (System.FilePath.mk s!"{fakePrivHome}/.gemini/config")
   IO.FS.createDirAll (System.FilePath.mk s!"{fakePrivHome}/.config")
+  -- Simulate a stale symlink left by an earlier orb-locald release.
+  discard <| (IO.Process.output {
+    cmd := "ln",
+    args := #["-sfn", s!"{fakeRealHome}/.gemini/config/mcp_config.json", s!"{fakePrivHome}/.gemini/config/mcp_config.json"]
+  }).toBaseIO
   hydrateAntigravityPrivateHome fakeRealHome fakePrivHome
-  let mcpLinked ← (System.FilePath.mk s!"{fakePrivHome}/.gemini/config/mcp_config.json").pathExists
+  writeAntigravityPrivateMcpConfig fakeRealHome fakePrivHome base "m-gh" "mcp1.scoped-mgh-tok"
+  let privMcpSt ← OrbBin.PosixExt.statPath s!"{fakePrivHome}/.gemini/config/mcp_config.json"
+  let privMcpRaw := (← (IO.FS.readFile (System.FilePath.mk s!"{fakePrivHome}/.gemini/config/mcp_config.json")).toBaseIO).toOption.getD ""
+  let realMcpAfter := (← (IO.FS.readFile (System.FilePath.mk s!"{fakeRealHome}/.gemini/config/mcp_config.json")).toBaseIO).toOption.getD ""
+  let mcpScopedOk :=
+    !privMcpSt.isSymlink && privMcpSt.isReg && (privMcpSt.mode &&& 0o077) == 0 &&
+    (privMcpRaw.splitOn "mcp1.scoped-mgh-tok").length > 1 &&
+    (privMcpRaw.splitOn "\"custom\"").length > 1 &&
+    realMcpAfter == origRealMcp
   let skillsLinked ← (System.FilePath.mk s!"{fakePrivHome}/.gemini/config/skills").pathExists
   let gitLinked ← (System.FilePath.mk s!"{fakePrivHome}/.gitconfig").pathExists
   let sshLinked ← (System.FilePath.mk s!"{fakePrivHome}/.ssh").pathExists
@@ -214,7 +230,7 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
       | .error _ => false
   total := total + 1
   if (← assertTrue "core_accounts_antigravity_hydrates_mcp_dev_configs_and_gh_token"
-      (mcpLinked && skillsLinked && gitLinked && sshLinked && ghLinked && ghForwarded)) then passed := passed + 1
+      (mcpScopedOk && skillsLinked && gitLinked && sshLinked && ghLinked && ghForwarded)) then passed := passed + 1
 
   -- Fail closed: no VPN route from Core, no login, or an outdated desktop; never a secret in text.
   let noRoute ← coreAccountsSetup (fakeCore 201 (renderCompact (.obj #[("account_id", .str "a"),

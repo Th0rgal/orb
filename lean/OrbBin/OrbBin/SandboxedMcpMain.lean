@@ -1020,7 +1020,7 @@ def McpClient.handleRpc (c : McpClient) (req : JVal) (cancelled : IO.Ref Bool) :
               ("content", .arr #[.obj #[("type", .str "text"), ("text", .str (renderCompact errPayload))]])
             ]
             return jsonRpcSuccess idVal res
-      let (enrichedArgs, pendingTetherKeys?) ← match ← prepareMacTetherCallArgs c toolName arguments with
+      let (enrichedArgs0, pendingTetherKeys?) ← match ← prepareMacTetherCallArgs c toolName arguments with
         | .ok pair => pure pair
         | .error keyErr =>
           let errPayload := JVal.obj #[("error", .obj #[("code", .str "local_keygen_failed"), ("message", .str keyErr), ("retryable", .bool false)])]
@@ -1030,6 +1030,25 @@ def McpClient.handleRpc (c : McpClient) (req : JVal) (cancelled : IO.Ref Bool) :
             ("content", .arr #[.obj #[("type", .str "text"), ("text", .str (renderCompact errPayload))]])
           ]
           return jsonRpcSuccess idVal res
+      let defaultMidTools := #[
+        "read_mission_board", "get_mission", "get_mission_health",
+        "get_mission_diagnostics", "get_mission_events", "list_mission_shared_files", "get_budget"
+      ]
+      let enrichedArgs ← do
+        if !defaultMidTools.contains toolName then
+          pure enrichedArgs0
+        else
+          let existingMid :=
+            ((enrichedArgs0.fieldStr? "mission_id").orElse (fun _ => enrichedArgs0.fieldStr? "id")).getD ""
+          if !existingMid.trimAscii.isEmpty then
+            pure enrichedArgs0
+          else
+            let envMid? ← match c.missionId?.filter (!·.trimAscii.isEmpty) with
+              | some m => pure (some m.trimAscii.toString)
+              | none => firstEnvNonEmpty ["SANDBOXED_SH_MISSION_ID", "MISSION_ID"]
+            match envMid? with
+            | some m => pure (enrichedArgs0.setField "mission_id" (.str m))
+            | none => pure enrichedArgs0
       let isMutating :=
         OrbBin.McpCatalog.isMutatingControlTool toolName ||
         (enrichedArgs.field? "idempotency_key").isSome

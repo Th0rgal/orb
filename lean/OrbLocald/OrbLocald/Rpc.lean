@@ -3999,6 +3999,7 @@ structure CoreAntigravityAccount where
   refreshToken : String
   expiresAtMs : Nat
   proxyEnv : Array (String × String)
+  mcpToken : String := ""
 
 /-- Ask Core for this turn's Antigravity account. Error text never contains the login: a
     successful answer is only read for its fields, and only refusals are quoted. Without a proxy
@@ -4036,7 +4037,8 @@ def fetchCoreAntigravityAccount (post : CorePost) (missionId model : String) (cl
     return .ok { accountId := ((jv.fieldStr? "account_id").getD "").trimAscii.toString
                  label := ((jv.fieldStr? "account_label").getD "").trimAscii.toString
                  accessToken := access, refreshToken := refresh
-                 expiresAtMs := (login.fieldNat? "expires_at").getD 0, proxyEnv }
+                 expiresAtMs := (login.fieldNat? "expires_at").getD 0, proxyEnv
+                 mcpToken := ((jv.fieldStr? "mcp_token").getD "").trimAscii.toString }
 
 /-- The login file of a mission's private Antigravity home. -/
 def antigravityLoginFile (home : String) : System.FilePath :=
@@ -4062,8 +4064,12 @@ def hydrateAntigravityPrivateHome (realHome privateHome : String) : IO Unit := d
   let linkIfExists (src dst : String) : IO Unit := do
     if ← System.FilePath.pathExists src then
       discard <| (IO.Process.output { cmd := "ln", args := #["-sfn", src, dst] }).toBaseIO
-  -- Antigravity MCP & skills (never link `.gemini/antigravity-cli` which holds the lent login).
-  linkIfExists s!"{srcRoot}/.gemini/config/mcp_config.json" s!"{privateHome}/.gemini/config/mcp_config.json"
+  -- Antigravity skills & rules (never link `.gemini/antigravity-cli` or `mcp_config.json`, which
+  -- must hold a mission-scoped MCP session instead of the user's missionless external token).
+  let privMcpPath := s!"{privateHome}/.gemini/config/mcp_config.json"
+  let privMcpSt ← OrbBin.PosixExt.statPath privMcpPath
+  if privMcpSt.isSymlink then
+    discard <| (IO.FS.removeFile privMcpPath).toBaseIO
   linkIfExists s!"{srcRoot}/.gemini/config/skills" s!"{privateHome}/.gemini/config/skills"
   linkIfExists s!"{srcRoot}/.gemini/config/rules" s!"{privateHome}/.gemini/config/rules"
   -- Git, SSH, GitHub CLI config, and local toolchains.
@@ -4092,11 +4098,80 @@ private def resolveHostGhToken? : IO (Option String) := do
     return none
   | .error _ => return none
 
+/-- Write a private `0600` `.gemini/config/mcp_config.json` inside `privateHome` so `agy` calls
+    Core's `sandboxed` MCP with a mission-scoped executor token (`read_mission_board` and
+    `write_mission_board` know their own `missionId`), while preserving any other MCP servers
+    configured in `realHome` and never mutating `realHome`. -/
+def writeAntigravityPrivateMcpConfig
+    (realHome privateHome apiBase missionId mcpToken : String) : IO Unit := do
+  let srcRoot := realHome.trimAscii.toString
+  let privMcpPath := System.FilePath.mk s!"{privateHome}/.gemini/config/mcp_config.json"
+  let privSt ← OrbBin.PosixExt.statPath privMcpPath.toString
+  if privSt.isSymlink then
+    discard <| (IO.FS.removeFile privMcpPath).toBaseIO
+  let mut otherServers : Array (String × JVal) := #[]
+  let mut existingSandboxed? : Option JVal := none
+  if !srcRoot.isEmpty && srcRoot != privateHome then
+    let srcMcp := System.FilePath.mk s!"{srcRoot}/.gemini/config/mcp_config.json"
+    if ← srcMcp.pathExists then
+      if let .ok raw ← (IO.FS.readFile srcMcp).toBaseIO then
+        if let .ok parsed := OrbBin.Json.parse raw then
+          if let some (.obj srvs) := parsed.field? "mcpServers" then
+            for (k, v) in srvs do
+              if k == "sandboxed" then existingSandboxed? := some v
+              else otherServers := otherServers.push (k, v)
+  let existingCmd? : Option String ← do
+    match existingSandboxed?.bind (·.fieldStr? "command") with
+    | some cmd =>
+      let clean := cmd.trimAscii.toString
+      if !clean.isEmpty && (← System.FilePath.pathExists clean) then pure (some clean)
+      else pure none
+    | none => pure none
+  let cleanTok := mcpToken.trimAscii.toString
+  let cleanBase := OrbBin.PosixExt.stripTrailingSlash apiBase.trimAscii.toString
+  let sandboxedEntry? : Option JVal :=
+    if !cleanTok.isEmpty && !cleanBase.isEmpty then
+      match existingCmd? with
+      | some bin =>
+        some (.obj #[
+          ("command", .str bin),
+          ("args", .arr #[]),
+          ("env", .obj #[
+            ("SANDBOXED_MCP_API_URL", .str cleanBase),
+            ("SANDBOXED_MCP_TOKEN", .str cleanTok),
+            ("SANDBOXED_SH_MISSION_ID", .str missionId)
+          ]),
+          ("disabled", .bool false)
+        ])
+      | none =>
+        some (.obj #[
+          ("serverUrl", .str s!"{cleanBase}/api/mcp/rpc"),
+          ("headers", .obj #[("Authorization", .str s!"Bearer {cleanTok}")]),
+          ("disabled", .bool false)
+        ])
+    else
+      match existingSandboxed? with
+      | some sb =>
+        let baseEnvPairs : Array (String × JVal) :=
+          match sb.field? "env" with
+          | some (.obj kvs) => kvs.filter (fun (k, _) => k != "SANDBOXED_SH_MISSION_ID")
+          | _ => #[]
+        let nextEnv := JVal.obj (baseEnvPairs.push ("SANDBOXED_SH_MISSION_ID", .str missionId))
+        some (sb.setField "env" nextEnv)
+      | none => none
+  let finalServers :=
+    match sandboxedEntry? with
+    | some sb => otherServers.push ("sandboxed", sb)
+    | none => otherServers
+  if !finalServers.isEmpty then
+    let outDoc := renderCompact (.obj #[("mcpServers", .obj finalServers)]) ++ "\n"
+    discard <| OrbBin.PosixExt.writeAtomicPrivate0600 privMcpPath outDoc.toUTF8
+
 /-- One Antigravity turn on Core accounts, as on a fleet node: the account's login in the
     mission's private home under `stateRoot` (`agy-home/<mission>`, `0700`, never the user's own
     `agy` or keyring), and every request through the account's VPN exit. Linux only: elsewhere the
     CLI's keyring is not the D-Bus one this isolates. -/
-def coreAntigravitySetup (post : CorePost) (model stateRoot missionId agyBin : String) (clientBuild : String := "") :
+def coreAntigravitySetup (post : CorePost) (model base stateRoot missionId agyBin : String) (clientBuild : String := "") :
     IO (Except String OrbBin.HarnessProxy.HarnessProxySetup) := do
   if System.Platform.isOSX || System.Platform.isWindows then
     return .error "Core accounts for Antigravity run only on Linux for now; use Local login."
@@ -4119,6 +4194,7 @@ def coreAntigravitySetup (post : CorePost) (model stateRoot missionId agyBin : S
   match ← fetchCoreAntigravityAccount post missionId model clientBuild with
   | .error e => return .error e
   | .ok acct =>
+    writeAntigravityPrivateMcpConfig realHome home base missionId acct.mcpToken
     let doc := OrbBin.HarnessProxy.antigravityLoginDocument acct.accessToken acct.refreshToken
       (formatUtcIso8601 (acct.expiresAtMs / 1000).toUInt64)
     if let .error _ ← OrbBin.PosixExt.writeAtomicPrivate0600 (antigravityLoginFile home) doc.toUTF8 then
@@ -4228,7 +4304,7 @@ def coreAccountsSetup (post : CorePost) (harness model apiUrl stateRoot missionI
   let some base := coreRouterBase? apiUrl
     | return .error "Core accounts need an HTTPS connection to Orb Core."
   if harness == "antigravity" then
-    return ← coreAntigravitySetup post model stateRoot missionId harnessBin clientBuild
+    return ← coreAntigravitySetup post model base stateRoot missionId harnessBin clientBuild
   -- A Google AI Ultra plan model runs on a sign-in Core lends, never through its router.
   if OrbBin.GoogleAiPlan.isPlanModel model then
     return ← corePlanSetup post harness model stateRoot missionId harnessBin

@@ -2133,6 +2133,36 @@ def commitsBehindInHistory (history clientSha : String) : Option Nat :=
   let shas := (history.splitOn "\n").map (·.trimAscii.toString.toLower) |>.filter (!·.isEmpty)
   shas.findIdx? (·.startsWith clientSha)
 
+/-- Mint a mission-scoped `executor` MCP token (`mcp1.*`) recorded in `mcp_sessions_v1`,
+    so Antigravity turns running in an isolated private `HOME` (on Core or via `orb-locald`
+    Core accounts) call `read_mission_board` and `write_mission_board` with their own `missionId`. -/
+private def mintMissionExecutorMcpToken
+    (st : CoreAppState) (ownerUserId missionId project : String) (nowSec : UInt64) : IO String := do
+  let sid ← nextMcpSessionUuid st
+  let exp := nowSec + 86400
+  let hardExp := nowSec + 86400 * 7
+  let cleanProj := project.trimAscii.toString
+  let projScopedFlag := if cleanProj.isEmpty then "0" else "1"
+  let insRes ← execParamQuery st.store.projectsDb
+    ("INSERT OR REPLACE INTO mcp_sessions_v1(id,owner,mission_id,expires_at,revoked,subject_kind,client_label,host_hint,project_scope,project_scoped,hard_expires_at) " ++
+     "VALUES(?1,?2,?3,CAST(?4 AS INTEGER),0,'mission','antigravity_turn','orb_core',?5,CAST(?6 AS INTEGER),CAST(?7 AS INTEGER));")
+    #[sid, ownerUserId, missionId, toString exp, cleanProj, projScopedFlag, toString hardExp]
+  if let .error _ := insRes then
+    discard <| execParamQuery st.store.projectsDb
+      ("INSERT OR REPLACE INTO mcp_sessions_v1(id,owner,mission_id,expires_at,revoked,subject_kind,client_label,host_hint,project_scope,hard_expires_at) " ++
+       "VALUES(?1,?2,?3,CAST(?4 AS INTEGER),0,'mission','antigravity_turn','orb_core',?5,CAST(?6 AS INTEGER));")
+      #[sid, ownerUserId, missionId, toString exp, cleanProj, toString hardExp]
+  let claims : McpSessionClaims := {
+    sessionId     := sid
+    missionId     := missionId
+    role          := "executor"
+    project       := cleanProj
+    isExternal    := false
+    expiresAt     := exp
+    hardExpiresAt := hardExp
+  }
+  return mintScopedMcpToken st.cfg.jwtSecret claims
+
 /-- `POST /api/control/missions/:id/antigravity-grant` (`{"model", "relay_protocol",
     "client_build"}`): the account for one Antigravity turn of the caller's own mission placed on
     their computer, as a fleet node gets it: the account's login (`login`) and the proxy
@@ -2264,10 +2294,12 @@ private def issueLocalAntigravityGrant (st : CoreAppState) (caller : CallerPrinc
       if isAdmin || providerAddedBy hp caller.userId then
         (if hp.accountEmail.isEmpty then hp.name else hp.accountEmail)
       else "Shared Antigravity account"
+    let mcpTok ← mintMissionExecutorMcpToken st mission.ownerUserId mid mission.project now
     return (201, renderCompact (.obj #[
       ("mission_id", .str mid), ("account_id", .str hp.id), ("account_label", .str label),
       ("model", .str model), ("login", login),
-      ("proxy_env", .obj (proxyEnv.map fun (k, v) => (k, JVal.str v)))]))
+      ("proxy_env", .obj (proxyEnv.map fun (k, v) => (k, JVal.str v))),
+      ("mcp_token", .str mcpTok)]))
 
 /-- `POST /api/control/missions/:id/google-ai-plan-grant` (`{"harness", "model"}`): a Google AI
     Ultra plan sign-in for one OpenCode or Pi turn of the caller's own mission on their computer
@@ -3786,7 +3818,25 @@ def resolveLocalCoreHarnessSetup
       let .ok setup := routed | return routed
       match ← OrbCore.RemoteDispatch.installCoreHostAntigravityLogin st.store.rootDir missionId hp.boundOauthFile hp.id with
       | .error e => return .error e
-      | .ok home => return .ok { setup with env := setup.env.push ("HOME", home) }
+      | .ok home =>
+        if boundPort > 0 then
+          let proj := ((← getMission? st.store missionId).map (·.project)).getD ""
+          let host := if st.cfg.host == "0.0.0.0" || st.cfg.host.isEmpty then "127.0.0.1" else st.cfg.host
+          let apiBase := s!"http://{host}:{boundPort}"
+          let mcpTok ← mintMissionExecutorMcpToken st ownerUserId missionId proj nowSec
+          let mcpDoc := renderCompact (.obj #[
+            ("mcpServers", .obj #[
+              ("sandboxed", .obj #[
+                ("serverUrl", .str s!"{apiBase}/api/mcp/rpc"),
+                ("headers", .obj #[("Authorization", .str s!"Bearer {mcpTok}")]),
+                ("disabled", .bool false)
+              ])
+            ])
+          ]) ++ "\n"
+          let cfgDir := System.FilePath.mk home / ".gemini" / "config"
+          discard <| OrbBin.PosixExt.ensurePrivateDir0700 cfgDir
+          discard <| OrbBin.PosixExt.writeAtomicPrivate0600 (cfgDir / "mcp_config.json") mcpDoc.toUTF8
+        return .ok { setup with env := setup.env.push ("HOME", home) }
   else
     return .ok { model := model? }
 
