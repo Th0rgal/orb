@@ -169,13 +169,18 @@ def run(driver, parent_mount):
                         held.stdin.flush()
                         assert select.select([held.stdout], [], [], 15)[0]
                         assert held.stdout.readline().strip() == routes["a"]
+                    # A verified exit is trusted for 30 s while its tunnel's child lives
+                    # (AirVpnTunnel.verifiedTtlMs, 315cad594): no AirVPN poll, no exit probe.
+                    # The first repeat warms that record, whatever the fixture's startup took.
+                    repeat()
+                    queries, probes = len(max_sessions), len(exit_probes)
                     repeat()
                     assert len(max_sessions) == queries, "repeated request polled AirVPN again"
-                    assert exit_probes[probes:] == [routes["a"]], "repeat must independently verify its exit"
-                    time.sleep(10.1)
+                    assert exit_probes[probes:] == [], "repeat within 30 s must reuse the verified exit"
+                    time.sleep(30.1)
                     repeat()
                     assert len(max_sessions) == queries + 1, "expired session evidence must be refreshed"
-                    assert exit_probes[probes:] == [routes["a"], routes["a"]]
+                    assert exit_probes[probes:] == [routes["a"]], "an expired verification must probe the exit again"
 
                     # An independent Core has an empty in-memory pool. It must
                     # count the other process's two sessions before dialing.
