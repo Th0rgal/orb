@@ -28,6 +28,7 @@ import OrbCore.R17Tests
 import OrbCore.R16aSecretTests
 import OrbCore.LocalOriginTests
 import OrbCore.FileResourcesTests
+import OrbCore.ForceSlotTests
 import OrbCore.ManagedTtlTests
 import OrbCore.ManagedHarvestTests
 import OrbCore.AutoPlacementTests
@@ -223,6 +224,7 @@ def runSuite (emitLogPath? : Option String) : IO UInt32 := do
     OrbCore.R17Tests.run tmpRoot
     OrbCore.LocalOriginTests.run s!"{tmpRoot}/local-origin"
     OrbCore.FileResourcesTests.run tmpRoot
+    OrbCore.ForceSlotTests.run tmpRoot
     OrbCore.ManagedTtlTests.run tmpRoot
     OrbCore.ManagedHarvestTests.run tmpRoot
     OrbCore.AutoPlacementTests.run tmpRoot

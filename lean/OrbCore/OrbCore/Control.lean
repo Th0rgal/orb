@@ -6933,6 +6933,39 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           return .ok (mkJson 409 s!"\{\"error\":{jsonEscape e}}")
         return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
 
+  -- Operator "Run now" (`POST /api/control/missions/:id/force-slot`): start a mission whose job is
+  -- queued behind a full node in the node's one extra operator slot (`forceQueuedRemoteJobForMission`),
+  -- answering the updated mission like `GET /api/control/missions/:id`.
+  if let some params := matchRoutePattern? "/api/control/missions/:id/force-slot" rawTarget then
+    if req.method == "POST" then
+      let mid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
+      if let some (cCode, cBody) := (← authorizeMissionOp st caller mid true) then
+        return .ok (mkJson cCode cBody)
+      let idemKey := ((lookupHeaderCI req.headers "idempotency-key").map (·.trimAscii.toString)).getD ""
+      let idemScope := s!"force_slot:{mid}:{caller.userId}"
+      if !idemKey.isEmpty then
+        match ← claimIdempotencySlot st.store idemScope idemKey s!"{nowEpochSec}" with
+        | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
+        | .ok (.Replayed rec) => return .ok (mkJson rec.statusCode rec.bodyJson)
+        | .ok .InFlight => return .ok (mkJson 409 "{\"error\":\"idempotency_key_in_flight\"}")
+        | .ok .Claimed => pure ()
+      let finish (code : Nat) (body : String) : IO (Except ByteArray CoreHttpResponse) := do
+        if !idemKey.isEmpty then
+          if 200 ≤ code && code < 300 then
+            discard <| recordOrReplayIdempotency st.store idemScope idemKey code body s!"{nowEpochSec}"
+          else
+            discard <| refuseIdempotencySlot st.store idemScope idemKey code body s!"{nowEpochSec}"
+        return .ok (mkJson code body)
+      match ← forceQueuedRemoteJobForMission st.store st.managedStore? st.relayHub? mid caller.isDevOperator nowEpochSec with
+      | .error (code, err, msg) =>
+        return (← finish code (renderCompact (.obj #[("error", .str err), ("message", .str msg)])))
+      | .ok _ =>
+        let callerOpt := if caller.isLegacyUnscoped then none else some caller.userId
+        match ← missionDetailJson st.store mid callerOpt st.bootstrapAdminId with
+        | .ok (some body) => return (← finish 200 body)
+        | .ok none => return (← finish 404 "{\"error\":\"mission_not_found\"}")
+        | .error e => return (← finish 500 s!"\{\"error\":{jsonEscape e}}")
+
   -- Client status change (`POST /api/control/missions/:id/status`): archive (`acknowledged`),
   -- reopen (`paused`, `awaiting_user`) or mark a stopped mission. Never applied over a live run.
   if let some params := matchRoutePattern? "/api/control/missions/:id/status" rawTarget then

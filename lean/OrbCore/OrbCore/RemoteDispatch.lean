@@ -2696,6 +2696,102 @@ def cancelActiveRemoteJobForMission
   | .error _ =>
     return false
 
+/-- Operator "Run now" (`POST /api/control/missions/:id/force-slot`): start the mission's current
+    remote job, queued behind a full worker pool on its node, in that node's one extra operator
+    slot. `Orb.Kernel.slotBypassStep` (`orb_slot_bypass_step`) decides from Core's job ledger: the
+    caller is a person (never an agent pass), the job is `queued` and not already forced, and no
+    other forced job is live on the node. Core writes the reservation (`$.operator_forced` in the
+    job's private payload) before asking the node and withdraws it if the node does not accept;
+    the node enforces its own single forced slot as well (`reserveForceJob`).
+    Returns the node id, or `(httpStatus, error, message)`. -/
+def forceQueuedRemoteJobForMission
+    (store : CoreStore)
+    (mc? : Option ManagedComputeStore)
+    (relayHub? : Option RelayHub)
+    (missionId : String)
+    (isAgentCaller : Bool)
+    (nowSec : UInt64) : IO (Except (Nat × String × String) String) := do
+  ensureDurableJobsTableLocal store
+  let nowIso := formatEpochIso8601Utc nowSec
+  let reserved ← withImmediateTx store.missionsDb do
+    let query := execParamQueryUnlocked store.missionsDb
+    let .ok rows ← query
+        ("SELECT COALESCE(job.job_id,''), COALESCE(job.node_id,''), COALESCE(job.state,''), " ++
+         s!"CASE WHEN {operatorForcedJobSql "job.payload_json"} THEN 1 ELSE 0 END, COALESCE(m.owner_user_id,'') " ++
+         "FROM missions m" ++ missionRemoteJobJoinSql ++ "WHERE m.id=?1;") #[missionId]
+      | return .error "force_slot_read_failed"
+    if rows.size ≤ 1 then return .ok (.error (404, "mission_not_found", "Mission not found"))
+    let jobId := (cell rows[1]! 0).trimAscii.toString
+    let nodeId := (cell rows[1]! 1).trimAscii.toString
+    let jobState := (cell rows[1]! 2).trimAscii.toString
+    let alreadyForced := cellNat rows[1]! 3 == 1
+    let ownerUserId := (cell rows[1]! 4).trimAscii.toString
+    let waiting := !jobId.isEmpty && !nodeId.isEmpty && jobState == "queued" && !alreadyForced
+    let .ok others ← query
+        ("SELECT COUNT(*) FROM remote_node_jobs WHERE node_id=?1 AND job_id<>?2 " ++
+         "AND state NOT IN ('succeeded','failed','cancelled','lost','terminal','completed','aborted','unreachable') " ++
+         "AND " ++ operatorForcedJobSql ++ ";") #[nodeId, jobId]
+      | return .error "force_slot_read_failed"
+    let forcedRunning := if others.size > 1 then cellNat others[1]! 0 else 0
+    let gate := Orb.Kernel.slotBypassStep 1 (if isAgentCaller then 1 else 0) (if waiting then 1 else 0)
+      0 0 forcedRunning.toUInt32 1
+    if gate == 513 then
+      return .ok (.error (403, "operator_required", "Only a person can start a queued mission in the operator slot"))
+    if gate == 514 then
+      let msg :=
+        if alreadyForced then "This mission was already started in the operator slot"
+        else "This mission is not waiting for a worker slot"
+      return .ok (.error (409, "not_waiting_for_slot", msg))
+    if gate != 258 then
+      return .ok (.error (409, "force_slot_busy",
+        s!"The operator slot on {nodeId} is already in use; wait for the forced job to finish"))
+    let .ok _ ← query
+        ("UPDATE remote_node_jobs SET payload_json=json_set(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END," ++
+         "'$.operator_forced',1), updated_at=?2 WHERE job_id=?1;") #[jobId, nowIso]
+      | return .error "force_slot_write_failed"
+    return .ok (.ok (jobId, nodeId, ownerUserId))
+  let (jobId, nodeId, ownerUserId) ← match reserved with
+    | .error e => return .error (500, "force_slot_failed", e)
+    | .ok (.error refusal) => return .error refusal
+    | .ok (.ok r) => pure r
+  let release (status : Nat) (code msg : String) : IO (Except (Nat × String × String) String) := do
+    discard <| execParamQuery store.missionsDb
+      "UPDATE remote_node_jobs SET payload_json=json_remove(payload_json,'$.operator_forced') WHERE job_id=?1 AND json_valid(payload_json);"
+      #[jobId]
+    return .error (status, code, msg)
+  -- The node verifies a `job:force` lease bound to this mission and job, signed with its own secret.
+  let (_, staticNodes) ← loadStaticRemoteNodes
+  let auth? ← do
+    if let some sn := staticNodes.find? (fun n => n.id == nodeId) then
+      pure ((← resolveStaticNodeToken? sn).map fun tok => (sn.id, tok))
+    else match mc? with
+      | none => pure none
+      | some mc =>
+        match ← resolveManagedMachineId? mc nodeId with
+        | none => pure none
+        | some machineId => getManagedNodeAuth? mc machineId
+  let some (leaseNodeId, nodeSecret) := auth?
+    | release 409 "node_unavailable" s!"Remote node {nodeId} is no longer registered in Core"
+  let owner? ← if ownerUserId.isEmpty then pure none else getUserById? store ownerUserId
+  let callerRole := match owner? with
+    | some u => if u.role == "member" then "member" else "admin"
+    | none => "admin"
+  let unixUser? := owner?.bind fun u => (u.unixUsername?.map (·.trimAscii.toString)).filter (!·.isEmpty)
+  let leaseTok := signRemoteNodeLeaseToken nodeSecret missionId leaseNodeId "job:force" (nowSec + 300)
+    (some jobId) ownerUserId callerRole unixUser?
+  let body : JVal := .obj #[("mission_id", .str missionId), ("lease_token", .str leaseTok)]
+  match ← callRemoteNodeHttpOpt relayHub? mc? nodeId "POST" s!"/jobs/{jobId}/force" (some body) #[] 10000 with
+  | .error e => release 502 "node_unreachable" s!"Could not reach {nodeId}: {e}"
+  | .ok (status, respTxt, _, _, _) =>
+    if 200 ≤ status && status < 300 then
+      return .ok nodeId
+    if status == 409 && (respTxt.splitOn "slot").length > 1 then
+      release 409 "force_slot_busy" s!"The operator slot on {nodeId} is already in use; wait for the forced job to finish"
+    else if status == 409 || status == 404 then
+      release 409 "not_waiting_for_slot" s!"The job is no longer queued on {nodeId}"
+    else
+      release 502 "node_rejected" s!"{nodeId} refused to start the job (HTTP {status})"
+
 private def claimNextQueuedFollowup?
     (store : CoreStore)
     (missionId : String)
