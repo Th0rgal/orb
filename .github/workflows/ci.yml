@@ -186,6 +186,10 @@ jobs:
           producer: ${{ steps.module-producer.outputs.binary }}
           project-dir: lean
           targets: Orb
+          # turbo-lean 539bdff cannot export the OrbNetLeaf, OrbBin, OrbNode or
+          # OrbCore cones yet: `export --cone` expands the DAG untrusted and
+          # rejects packages with custom C targets ("Untrusted verification
+          # rejects dynamic Lake recipes"), docs/ci/latency.md.
           additional-projects: '{"LeanMesh":["LeanMesh"],"OrbClient":["OrbClient","orb-client-test"]}'
           stage-dir: ${{ runner.temp }}/module-cache
       - name: Verify the module scope and checksum the public pack

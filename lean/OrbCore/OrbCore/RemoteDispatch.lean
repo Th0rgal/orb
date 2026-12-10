@@ -844,7 +844,7 @@ def readAdminAntigravitySyncPayload? (boundFile : String) : IO (Option JVal) := 
 
 /-- Give a Core-host `agy` turn the login of `oauthFile` (a sidecar credential), in a private home of
     its mission (`<root>/core-turns/agy-home/<mission>`, like Codex's `CODEX_HOME`), in the shape a
-    node writes for an account slot (`OrbNode.FileBrowser.installAntigravityAuth`). Returns the
+    node writes for an account slot (`OrbNode.Server.installAntigravityAuth`). Returns the
     directory to use as `HOME`. A turn then runs as the account Core chose, never as whatever login
     the host has. -/
 def installCoreHostAntigravityLogin (root missionId oauthFile : String) : IO (Except String String) := do

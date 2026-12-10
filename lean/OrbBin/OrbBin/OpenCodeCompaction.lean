@@ -5,7 +5,7 @@ namespace OrbBin.OpenCodeCompaction
 
 open OrbBin.Json OrbBin.Sqlite
 
-def pauseMessage := (include_str "../../../harness/compaction/pause.txt").trimAscii.toString
+def pauseMessage := (include_str "../harness/compaction/pause.txt").trimAscii.toString
 
 /-- Wrap an OpenCode CLI invocation, including the ACP wrapper on older fleet nodes.
     The private receipt contains only the paused root session ID. Emit a typed marker
