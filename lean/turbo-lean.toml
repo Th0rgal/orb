@@ -263,6 +263,10 @@ allow = [
   "OrbNode.Posix=OrbNode.Posix.pollPid=orb_node_poll_pid",
   "OrbNode.Posix=OrbNode.Posix.killPgrp=orb_node_kill_pgrp",
 ]
+# Cache root-package `@[extern]` modules (and their importers): each package's own C
+# shims under `c/` are bound into those modules' keys. Without this they rebuild on
+# every run. Packages are never precompiled, so Lean never loads a shim while elaborating.
+cache_sources = ["c/**"]
 
 # `initialize` taints every importer in another package unless attested here. The
 # module holds only orb-privd's process-wide refs and locks, and turbo-lean still
