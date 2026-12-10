@@ -143,6 +143,34 @@ private def lendTests (root : String) : IO Unit := do
   disconnect root "acct-1" "pi"
   check (!(hasLogin (← load root) "acct-1" "pi") && (← OrbCore.Managed.openPlanLogin root (slotOf "acct-1" "pi")).isOk == false) "disconnect forgets and deletes"
 
+/-- Switching accounts mid-turn (`RemoteDispatch.settlePlanFailover`, orb-locald's rerun): account A
+    runs out of its monthly allowance before any output, the turn runs again on B and succeeds; once
+    B runs out too, the next choice is refused with when the allowance resets. -/
+private def failoverTests (root : String) : IO Unit := do
+  let now := 1797000000
+  let never : String → IO Bool := fun _ => pure false
+  discard <| connect root "acct-a" "pi" (piKept "a1") now
+  discard <| connect root "acct-b" "pi" (piKept "b1") now
+  let candidates := #["acct-a", "acct-b"]
+  check (okIs (← choose (← load root) candidates "pi" now never) "acct-a") "the turn starts on A"
+  discard <| lend root "m-fo" "acct-a" "pi" now
+  let monthly := "Monthly Google AI Ultra allowance reached (resets in 2d). Use a Gemini API key until then."
+  check (OrbBin.GoogleAiPlan.switchesAccount (some monthly)) "a monthly refusal switches accounts"
+  discard <| finish root "m-fo" (some monthly) (now + 1)
+  check (okIs (← choose (← load root) candidates "pi" (now + 2) never) "acct-b") "the rerun runs on B"
+  discard <| lend root "m-fo" "acct-b" "pi" (now + 2)
+  discard <| finish root "m-fo" none (now + 3)
+  let st ← load root
+  check ((findLogin? st "acct-b" "pi").map (·.status) == some "ok" &&
+    (findLogin? st "acct-a" "pi").map (·.status) == some "monthly_used") "B succeeded, A stays parked"
+  discard <| lend root "m-fo" "acct-b" "pi" (now + 4)
+  discard <| finish root "m-fo" (some monthly) (now + 5)
+  let st ← load root
+  check (!candidates.any (usable st · "pi" (now + 6))) "no account left"
+  match ← choose st candidates "pi" (now + 6) never with
+  | .error e => check (hasSub e "monthly" && hasSub e "resets in about") s!"all exhausted: {e}"
+  | .ok _ => check false "all exhausted is refused"
+
 /-- Turns on Core's host: Pi's `auth.json` and OpenCode's import/export with a fake OpenCode. -/
 private def hostTurnTests (root tmp : String) : IO Unit := do
   let now := 1797000000
@@ -256,6 +284,7 @@ def run : IO Unit := do
     let root := s!"{tmp}/root"
     IO.FS.createDirAll root
     lendTests root
+    failoverTests root
     hostTurnTests root tmp
     nodeCommandTests tmp
     signInTests root tmp

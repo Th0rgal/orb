@@ -5959,6 +5959,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
     let lentLoginRef ← IO.mkRef (none : Option (String × String))
     -- A Google AI Ultra plan turn on Core accounts: the setup holding its lent sign-in.
     let planTurnRef ← IO.mkRef (none : Option OrbBin.HarnessProxy.HarnessProxySetup)
+    let planSwitchCountRef ← IO.mkRef (0 : Nat)
     let tokenRenewalCountRef ← IO.mkRef (0 : Nat)
     let heldExpiredErrRef ← IO.mkRef (none : Option JVal)
     let latestSidTrackRef ← IO.mkRef sessionId?
@@ -6001,6 +6002,29 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
           let stPost ← stRef.get
           finishCorePlanTurn (fun path body => postCoreJson stPost epRaw.trimAscii.toString tokRaw.trimAscii.toString path body)
             harness plan cleanTurnErr
+          -- Google refused the lent sign-in (monthly allowance used, sign in again, not eligible)
+          -- before the turn produced anything: Core parked or marked it, so the same turn runs again
+          -- at once on the next account Core lends. When none is left, the turn ends as it did.
+          let switches ← planSwitchCountRef.get
+          if !finalRs.stopping && switches < 8 && OrbBin.GoogleAiPlan.switchesAccount cleanTurnErr &&
+              finalRs.text.trimAscii.isEmpty then
+            planSwitchCountRef.set (switches + 1)
+            match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath clientBuildStr with
+            | .ok nextSetup =>
+              planTurnRef.set (some nextSetup)
+              let cbsNow ← cbsRef.get
+              match ← OrbBin.ClaudeControl.startHarnessTurn
+                  mgr targetMissionId harness (nextSetup.bin?.getD binPath) finalRs.cwd deliveredPrompt nextGen
+                  nextSetup.model effort? sessionId?
+                  permMode worktreeMode imgPaths cbsNow none nextSetup.env nextSetup.args
+                  (receiptRunId? := if settledAcquired then some settledRunId else none) with
+              | .ok _ => return ()
+              | .error e =>
+                planTurnRef.set none
+                let stNext ← stRef.get
+                finishCorePlanTurn (fun path body => postCoreJson stNext epRaw.trimAscii.toString tokRaw.trimAscii.toString path body)
+                  harness nextSetup (some e)
+            | .error _ => pure ()
         if let some sid := finalRs.sessionId?.filter (!·.isEmpty) then
           latestSidTrackRef.set (some sid)
         -- Seamless mid-turn OAuth access-token renewal for long local Core-account Antigravity turns:

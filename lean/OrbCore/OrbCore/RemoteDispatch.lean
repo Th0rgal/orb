@@ -1183,6 +1183,47 @@ def preparePlanTurn (store : CoreStore) (sup : RemoteJobSupervisor) (coreWorkDir
     ("ORB_PLAN_LEASE", token),
     ("ORB_PLAN_WRITEBACK_URL", s!"{apiBase}/api/google-ai-plan/turn-login")])
 
+/-- Whether a turn produced anything since the last user message: a tool call or result, or an
+    assistant message (thinking aside). -/
+def turnProducedOutput (store : CoreStore) (missionId : String) : IO Bool := do
+  match ← execParamQuery store.missionsDb
+      ("SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type IN ('tool_call','tool_result','assistant_message') " ++
+       "AND id > COALESCE((SELECT MAX(id) FROM mission_events WHERE mission_id=?1 AND event_type='user_message'),0);") #[missionId] with
+  | .ok rs => return ((rs[1]?.bind (·[0]?)).bind String.toNat?).getD 1 > 0
+  | .error _ => return true
+
+/-- A Google AI Ultra plan turn that Google refused on its sign-in (monthly allowance used, sign in
+    again, not eligible: `GoogleAiPlan.switchesAccount`) before it produced anything runs again at
+    once, with the same prompt, on the next usable account: `GoogleAiPlanAccounts.finish` already
+    parked or marked the sign-in, and a one-shot continuation (`source='google-ai-plan-failover'`)
+    goes through the same dispatch, which chooses again on the same machine. Each switch takes one
+    sign-in out of rotation, so reruns end when the accounts do; the turn then fails with why
+    (`GoogleAiPlanAccounts.unavailableReason`). The intermediate error is not shown. Call after
+    `finish`. Returns the mission status to write and the error to show instead of the turn's own,
+    or `none` when this is not such a turn. One rule for Core-host and node turns. -/
+def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : String) (nowSec : UInt64)
+    (err? : Option String) (produced : Bool) : IO (Option (String × Option String)) := do
+  if produced || !OrbBin.GoogleAiPlan.switchesAccount err? then return none
+  let some mission ← getMission? store missionId | return none
+  unless OrbBin.GoogleAiPlan.isPlanModel mission.modelOverride do return none
+  let harness := mission.backend.trimAscii.toString.toLower
+  let plans ← OrbCore.GoogleAiPlanAccounts.load store.rootDir
+  let candidates ← planCandidates store coreWorkDir mission.ownerUserId
+  unless candidates.any (OrbCore.GoogleAiPlanAccounts.usable plans · harness nowSec.toNat) do
+    return some ("failed", some (OrbCore.GoogleAiPlanAccounts.unavailableReason plans candidates harness nowSec.toNat))
+  let prompt := match ← execParamQuery store.missionsDb
+      "SELECT COALESCE(payload,'') FROM mission_events WHERE mission_id=?1 AND event_type='user_message' ORDER BY id DESC LIMIT 1;"
+      #[missionId] with
+    | .ok rs => (((rs[1]?.bind (·[0]?)).bind fun p => (OrbBin.Json.parse p).toOption).bind (·.fieldStr? "content")).getD ""
+    | .error _ => ""
+  if prompt.trimAscii.isEmpty then return none
+  let cid ← newUuidV4
+  let armed ← execParamQuery store.missionsDb
+    ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,reason,prompt,request_id,job_id,source,error,recurrence,stop_after_first,created_at,updated_at) " ++
+     "SELECT ?1,id,COALESCE(run_generation,1),1,CAST(?3 AS INTEGER),'time','google_ai_plan_failover',?4,?1,'','google-ai-plan-failover','','',1,?5,?5 FROM missions WHERE id=?2;")
+    #[cid, missionId, s!"{nowSec}", prompt, nowIso]
+  return if armed.isOk then some ("awaiting_user", none) else none
+
 /-- The command of an OpenCode plan turn on a node. Nodes keep OpenCode 1.x as `opencode` for
     every other turn; the plan needs OpenCode >= 2.5.1, shipped beside it as `opencode-v2`, which
     the turn puts first on `PATH` as `opencode` (so `sandboxed-node opencode-acp` runs it too). The
@@ -3077,9 +3118,14 @@ partial def spawnRemoteJobPoller
                 if backend == "antigravity" then (OrbBin.ClaudeControl.antigravityAccountError? msg).getD msg else msg
               let logTail := missionLogTail backend ((jv.fieldStr? "log_tail").getD "")
               -- A Google AI Ultra plan turn: what its end says about the lent sign-in; the lease ends.
-              discard <| OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId
-                (if turnState == "succeeded" then none
-                 else some ((acc.lastError?.orElse (fun _ => nodeErr?)).getD logTail)) nowSec.toNat
+              let planErr? := if turnState == "succeeded" then none
+                else some ((acc.lastError?.orElse (fun _ => nodeErr?)).getD logTail)
+              discard <| OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId planErr? nowSec.toNat
+              -- Refused on its sign-in before any output: rerun at once on the next account.
+              let planVerdict? ←
+                if turnState == "succeeded" || turnState == "cancelled" then pure none
+                else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr?
+                  (!acc.text.trimAscii.isEmpty || (← turnProducedOutput store missionId))
               let exitCode := (jv.fieldInt? "exit_code").getD (if turnState == "succeeded" then 0 else 1)
               let finalText :=
                 if !acc.text.trimAscii.toString.isEmpty then acc.text
@@ -3092,7 +3138,7 @@ partial def spawnRemoteJobPoller
               if turnState == "succeeded" && !finalText.isEmpty then
                 emitMissionEventAndBroadcast store broadcastHub? missionId "assistant_message"
                   (renderCompact (.obj #[("content", .str finalText)])) nowIso
-              else if turnState != "succeeded" && turnState != "cancelled" then
+              else if turnState != "succeeded" && turnState != "cancelled" && planVerdict?.isNone then
                 let errMsg :=
                   acc.lastError?
                     |>.orElse (fun _ => nodeErr?)
@@ -3100,6 +3146,9 @@ partial def spawnRemoteJobPoller
                              else s!"Remote job `{jobId}` {turnState} (exit_code={exitCode})")
                 emitMissionEventAndBroadcast store broadcastHub? missionId "error"
                   (renderCompact (turnErrorPayload backend errMsg agyAcctId?)) nowIso
+              if let some why := planVerdict?.bind (·.2) then
+                emitMissionEventAndBroadcast store broadcastHub? missionId "error"
+                  (renderCompact (.obj #[("message", .str why), ("code", .str "google_ai_plan_unavailable")])) nowIso
               if curSid?.isNone then
                 if let .ok sRows ← execParamQuery store.missionsDb "SELECT COALESCE(session_id,'') FROM missions WHERE id=?1;" #[missionId] then
                   if sRows.size > 1 then
@@ -3272,7 +3321,9 @@ partial def spawnRemoteJobPoller
                     settleAntigravityQuotaFailover store sup.providerHub? broadcastHub? coreWorkDir missionId nowIso nowSec transientErrHint? agyAcctId? agyOauthFile?
                   else pure none
                 let transientVerdict? ←
-                  if let some v := agyQuotaVerdict? then pure (some v)
+                  if let some (planStatus, _) := planVerdict? then
+                    pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
+                  else if let some v := agyQuotaVerdict? then pure (some v)
                   else if turnState != "succeeded" && turnState != "cancelled" && (← pollerOwnsGeneration) then
                     settleTransientTurnFailure store broadcastHub? missionId nowIso nowSec transientErrHint?
                   else pure none

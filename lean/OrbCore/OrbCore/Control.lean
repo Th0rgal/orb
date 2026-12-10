@@ -3435,8 +3435,18 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       if !isErr && finalSnap.text.trimAscii.toString.isEmpty && !decisionArmed then
         OrbCore.RemoteDispatch.settleEmptyTurn st.store st.broadcastHub? missionId ts nowSec (retryable := !isSideQ)
       else pure none
-    let transientVerdict? ←
+    -- A Google AI Ultra plan turn refused on its sign-in before any output reruns on the next account.
+    let planVerdict? ←
       if isErr then
+        OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error?
+          (!finalSnap.text.trimAscii.isEmpty || (← OrbCore.RemoteDispatch.turnProducedOutput st.store missionId))
+      else pure none
+    if let some (_, some why) := planVerdict? then
+      discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str why)])) ts generation?
+    let transientVerdict? ←
+      if let some (planStatus, _) := planVerdict? then
+        pure (some (planStatus, if planStatus == "failed" then "google_ai_plan_unavailable" else "google_ai_plan_failover"))
+      else if isErr then
         OrbCore.RemoteDispatch.settleTransientTurnFailure st.store st.broadcastHub? missionId ts nowSec finalSnap.error? (retryable := !isSideQ)
       else pure none
     let nextStatus :=

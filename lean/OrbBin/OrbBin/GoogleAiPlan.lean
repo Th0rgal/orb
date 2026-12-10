@@ -163,6 +163,14 @@ def classify? (err? : Option String) : Option (Status × String) :=
     else if hasSub l "plan is currently unavailable" || hasSub l "service_disabled" then some (.ended, "")
     else none
 
+/-- A turn's end that takes its sign-in out of rotation (monthly allowance used, sign in again,
+    not eligible), so the same turn can run on another account's sign-in. The pilot's end is not:
+    no other account has the plan then. -/
+def switchesAccount (err? : Option String) : Bool :=
+  match classify? err? with
+  | some (.monthly, _) | some (.reconnect, _) | some (.ineligible, _) => true
+  | _ => false
+
 /-! ## The harness's sign-in and its credential -/
 
 /-- The value of `key` in a URL's query string. -/
@@ -304,6 +312,10 @@ def selfTest : IO Unit := do
       classify? (some "Couldn't reach Google. Check your connection and try again.") == none &&
       classify? none == some (.ok, "") do
     throw (IO.userError "GoogleAiPlan: classify?")
+  unless switchesAccount (some oc) && switchesAccount (some "Your Google account doesn't have an eligible Google AI Ultra plan.") &&
+      !switchesAccount none && !switchesAccount (some "The Google AI Ultra plan is currently unavailable in Pi.") &&
+      !switchesAccount (some "Couldn't reach Google.") do
+    throw (IO.userError "GoogleAiPlan: switchesAccount")
   unless resetSecs "12 days" == 12 * 86400 && resetSecs "3d 4h" == 3 * 86400 + 4 * 3600 &&
       resetSecs "5 hours, 30 minutes" == 5 * 3600 + 30 * 60 && resetSecs "" == 86400 && resetSecs "soon" == 86400 do
     throw (IO.userError "GoogleAiPlan: resetSecs")
