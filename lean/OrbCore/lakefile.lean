@@ -28,10 +28,53 @@ extern_lib liborb_core_sqlite pkg := do
   let name := nameToStaticLib "orb_core_sqlite"
   buildStaticLib (pkg.staticLibDir / name) #[shimO]
 
+-- Files the library embeds with `include_str`. Declared as inputs inside the package so
+-- turbo-lean can verify, cache and reuse the embedding modules and everything importing them.
+input_file embeddedAntigravityGoalSettings where
+  path := "OrbCore/antigravity_goal_settings.json"
+  text := true
+
+input_file embeddedAntigravityWorkspaceTurn where
+  path := "OrbCore/antigravity_workspace_turn.py"
+  text := true
+
+input_file embeddedBitwardenEdit where
+  path := "OrbCore/bitwarden_edit.py"
+  text := true
+
+input_file embeddedCurrentBubble where
+  path := "OrbCore/current_bubble.sql"
+  text := true
+
+input_file embeddedNativeDirectChildIds where
+  path := "OrbCore/native_direct_child_ids.sql"
+  text := true
+
+input_file embeddedNativeDirectChild where
+  path := "OrbCore/native_direct_child.sql"
+  text := true
+
+input_file embeddedNativeGoalPlacement where
+  path := "OrbCore/native_goal_placement.sql"
+  text := true
+
+input_file embeddedNativeSharedWorkspace where
+  path := "OrbCore/native_shared_workspace.sql"
+  text := true
+
+input_file embeddedResumeRemoteGoal where
+  path := "OrbCore/resume_remote_goal.sql"
+  text := true
+
+input_file embeddedPiOrbExtensionIndex where
+  path := "pi/orb-extension/index.ts"
+  text := true
+
 @[default_target]
 lean_lib «OrbCore» where
   roots := #[`OrbCore]
   precompileModules := false
+  needs := #[embeddedAntigravityGoalSettings, embeddedAntigravityWorkspaceTurn, embeddedBitwardenEdit, embeddedCurrentBubble, embeddedNativeDirectChildIds, embeddedNativeDirectChild, embeddedNativeGoalPlacement, embeddedNativeSharedWorkspace, embeddedResumeRemoteGoal, embeddedPiOrbExtensionIndex]
 
 /-- Test-only modules, compiled with clang `-O0` instead of `-O3`: the generated C of
     `SelfTest` and the large `*Tests` modules dominated native build time and none of

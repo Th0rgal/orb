@@ -76,7 +76,7 @@ COPY shared/ shared/
 COPY catalog/ catalog/
 COPY scripts/ scripts/
 # Lean embeds these files at compile time.
-COPY pi/orb-extension/index.ts pi/orb-extension/
+COPY lean/OrbCore/pi/orb-extension/index.ts pi/orb-extension/
 COPY orb/src/modelSuccessors.json orb/src/projectHistoryRules.json orb/src/voiceLanguages.json orb/src/
 
 ARG LEAN_BINARIES="orb-core desktop-mcp workspace-mcp automation-manager-mcp sandboxed-mcp"

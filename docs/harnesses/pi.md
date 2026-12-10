@@ -7,7 +7,7 @@ Pi (`@mariozechner/pi-coding-agent`) is Orb's FV-first coding harness successor 
   - `Orb.Kernel.PiMcpPolicyInput` / `Orb.Kernel.piMcpConfigGate` + `Orb.Kernel.piSessionRelPathSafe`: secrets never in `argv`, `0700` per-mission `PI_CODING_AGENT_DIR`, `0600` config files, confined `.jsonl` session paths (zero `..`), read-only/plan mutation blocking.
   - `OrbNode.PiRpc` (`sandboxed-node pi-rpc`): pure-Lean subprocess driver piloting `pi --mode rpc --session <mission.jsonl>` over strict LF-delimited JSONL (`stdin`/`stdout`), applying `piRpcStep`, and cleanly terminating the process group and any child `turbo-lean mcp` stdio process on exit/abort.
   - `OrbCore.Harness.stepPiJsonLine`: JSONL normalization into `AgentEvent` with strict `Thinking` vs. `TextDelta` separation, `toolCallId` correlation (including `sandboxed__*` and `turbo_lean__*`), and fail-closed `TurnResult(isError := true, ...)` on RPC/process errors.
-- **Minimal Pi TypeScript extension (`pi/orb-extension/index.ts`)**:
+- **Minimal Pi TypeScript extension (`lean/OrbCore/pi/orb-extension/index.ts`)**:
   - Zero domain state; bridges the two MCP servers into Pi's tool registry:
     1. `sandboxed` over **Streamable HTTP** (`SANDBOXED_MCP_URL` + `Authorization: Bearer $SANDBOXED_MCP_TOKEN`, tools prefixed `sandboxed__*`).
     2. `turbo-lean` over **stdio** (`turbo-lean mcp`, tools prefixed `turbo_lean__*`, auto-enabled when `turbo-lean` is available on `PATH`).
@@ -53,7 +53,7 @@ For every remote or proxied Pi mission, OrbCore stages a per-mission `PI_CODING_
 - `models.json` (`0600`): registers provider `"orb"` (`api: "openai-completions"`, `baseUrl: "{proxyBase}/v1"`, `apiKey: "!printenv SANDBOXED_PROXY_API_KEY"`, `authHeader: true`) listing **the entire Orb Core routable model catalog** (all routing chains `builtin/*` + curated provider models + user-configured models), not only the initial model.
   - Pi runs the `apiKey` command, which prints `SANDBOXED_PROXY_API_KEY` from Pi's own environment, so no secret token is written to `argv` or stored in plaintext in `models.json`. A `!command` is the one form both Pi 0.73 (bare value = env var name) and Pi 1.7 (bare value = literal, `$NAME` = env var) resolve the same way; a bare name made Pi 1.7 send the literal string and get `401 unauthorized_proxy`.
   - Because every routable Orb model is registered in `models.json`, mid-session model switching (`PATCH /api/control/missions/:id/settings` with `model_override` / `model_effort`, or RPC `{"type":"set_model","provider":"orb","modelId":"..."}`) works cleanly against the exact same persistent JSONL session file (`--session <mission_dir>/session.jsonl`).
-- `extensions/orb-extension/index.ts` (linked/staged from `pi/orb-extension/index.ts` or passed via `--extension`).
+- `extensions/orb-extension/index.ts` (linked/staged from `lean/OrbCore/pi/orb-extension/index.ts` or passed via `--extension`).
 
 ## Fleet Topology & Verification (`turbo-lean mcp` + `pi`)
 

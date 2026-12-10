@@ -151,7 +151,7 @@ class RunPlan(unittest.TestCase):
     def test_impact_accumulates_and_unknown_paths_escalate(self):
         for paths in ([], ["orb/src/view.ts", str(Path("docs") / "note.md")]):
             self.assertEqual(canary.impact(paths), (["codex"], False))
-        self.assertEqual(canary.impact(["pi/orb-extension/index.ts"]), (["codex", "pi"], False))
+        self.assertEqual(canary.impact(["lean/OrbCore/pi/orb-extension/index.ts"]), (["codex", "pi"], False))
         self.assertEqual(canary.impact(["lean/OrbCore/OrbCore/antigravity_workspace_turn.py"]),
                          (["codex", "antigravity"], False))
         self.assertEqual(canary.impact(["deploy/new", "orb/src/view.ts"], True),
