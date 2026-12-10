@@ -667,7 +667,9 @@ def dispatchMcpToolCall
           if prior.status != "destroyed" then return { provider := candidate }
           if closed?.isNone then closed? := some candidate
       if let some candidate := closed? then return { provider := candidate }
+    -- A lean.ci size Boat cannot match waits in lean.ci's queue; it never moves to Boat.
     chooseManagedProvider named? instanceDefault (spawnPinned spawnArgs pinned) (spawnRefusal mc spawnArgs)
+      (!(instanceDefault == "leanci" && leanciQueuesOnly (spawnArgs.fieldStr? "size")))
 
   let resolveSpawnSize (provider : String) (spawnArgs : JVal) : IO (Except String String) :=
     resolveObservedSpawnSize store.rootDir provider spawnArgs managedProvisioningOverride?.isNone
@@ -685,9 +687,18 @@ def dispatchMcpToolCall
     let prefs ← if managedPreferenceUserId.isEmpty then pure #[] else getUserManagedPrefs mc managedPreferenceUserId
     if !isUserManagedProviderEnabled prefs prov then
       return .error ("provider_disabled_for_user", "This cloud provider is disabled in your preferences.")
-    let sz ← match ← resolveSpawnSize prov spawnArgs with
-      | .ok size => pure size
-      | .error e => return .error ("invalid_arguments", e)
+    let sz ← match choice.size? with
+      | some size => pure size
+      | none => match ← resolveSpawnSize prov spawnArgs with
+        | .ok size => pure size
+        | .error e => return .error ("invalid_arguments", e)
+    -- lean.ci may cancel a queued spawn Boat can match after a short wait, but only
+    -- when this request could then really move to Boat.
+    let mayFallBack ← if prov == "leanci" && choice.mayFallBack (spawnNamedProvider? spawnArgs)
+        (spawnPinned spawnArgs (!forkOfProviderId.isEmpty)) (spawnArgs.fieldStr? "size") then do
+        let boatRefusal ← spawnRefusal mc spawnArgs managedFallbackProvider
+        pure boatRefusal.isNone
+      else pure false
     let ttl := (spawnArgs.fieldUInt64? "ttl_minutes").getD 60
     let sName ← newManagedSandboxName ((spawnArgs.fieldStr? "name").getD "")
     let mid ← newUuidV4
@@ -727,8 +738,9 @@ def dispatchMcpToolCall
       match ← resolveProjectSnapshot store provider (← snapshotProject) requestedSnapshot with
       | .ok name => pure name
       | .error e => return .error ("spawn_rejected", e)
-    match ← spawnConfiguredManagedWorker mc store.rootDir fleet m spawnArgs "" managedProvisioningOverride? userAdmission? resolvedSnapshot forkOfProviderId with
-    | .error e => return .error (if e == "provider_at_capacity" then e else "spawn_rejected", e)
+    match ← spawnConfiguredManagedWorker mc store.rootDir fleet m spawnArgs "" managedProvisioningOverride? userAdmission? resolvedSnapshot forkOfProviderId mayFallBack with
+    | .error e => return .error (if #["provider_at_capacity", "provider_capacity_timeout", "provider_wait_exceeded"].contains e
+        then e else "spawn_rejected", e)
     | .ok spawned => return .ok (spawned.machine, choice)
 
   let spawnForCaller (spawnArgs : JVal) (forkOfProviderId : String) :
@@ -741,7 +753,7 @@ def dispatchMcpToolCall
       -- The default refused the create itself for capacity: rent from the fallback instead.
       let some mc := mc? | return .error (code, e)
       match ← chooseManagedProviderAfterRefusal (spawnNamedProvider? spawnArgs) (spawnPinned spawnArgs pinned)
-          choice e (spawnRefusal mc spawnArgs) with
+          choice e (spawnRefusal mc spawnArgs) (spawnArgs.fieldStr? "size") with
       | some next => spawnWithChoice spawnArgs forkOfProviderId next
       | none => return .error (code, e)
 
@@ -2449,7 +2461,8 @@ def dispatchMcpToolCall
         continue
       if ← canManageMachine m then shown := shown.push m
     let raw := renderManagedMachinesJson { fleet with machines := shown } scopedUid? userIsAdmin prefs userComputeSpent userCap?
-    return mcpOk ((((OrbBin.Json.parse raw).toOption.getD (.obj #[])).setField "providers" catalog).setField
+    let listed ← annotateManagedQueueWaits ((OrbBin.Json.parse raw).toOption.getD (.obj #[]))
+    return mcpOk (((listed).setField "providers" catalog).setField
       "default_provider" (.str (← defaultManagedProvider)))
 
   | "get_budget" =>

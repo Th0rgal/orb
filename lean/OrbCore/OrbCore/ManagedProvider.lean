@@ -23,6 +23,11 @@ structure Machine where
   providerId : String
   name : String := ""
   state : String := "unknown"
+  /-- While the provider holds the machine in its queue (`Provider.isQueued`):
+      its place in the queue and the provider's estimate of seconds until it boots,
+      when the provider reports them. -/
+  queuePosition : Option Nat := none
+  etaSecs : Option Nat := none
   deriving Repr, BEq
 
 structure Snapshot where
@@ -69,6 +74,9 @@ structure Provider where
   isReady : String → Bool
   isStopped : String → Bool
   quoteCents : String → UInt64 → Result UInt64
+  /-- The provider accepted the machine but has not started booting it: it waits in
+      the provider's own queue for capacity (lean.ci `queued`). -/
+  isQueued : String → Bool := fun _ => false
   spawn : SpawnSpec → IO (Result Machine)
   get : String → IO (Result Machine)
   list : IO (Result (Array Machine))

@@ -467,7 +467,29 @@ structure ManagedProviderChoice where
   provider : String
   fallbackFrom : String := ""
   fallbackReason : String := ""
+  /-- The size to rent at `provider` when a fallback maps it (`leanciClosestBoatSize`);
+      `none` resolves the request's own size at `provider`. -/
+  size? : Option String := none
   deriving Repr, BEq
+
+/-- A lean.ci size Boat cannot match (`leanciBoatMatchable`): it only waits in lean.ci's
+    queue and is never moved to Boat. `none` (no size named) is not one. -/
+def leanciQueuesOnly (size? : Option String) : Bool :=
+  match size? with
+  | some size => (ManagedProvider.leanciProfile? size).isSome && !ManagedProvider.leanciBoatMatchable size
+  | none => false
+
+/-- The smallest Boat size with at least the vCPUs and RAM of lean.ci's `size`, the
+    size a lean.ci spawn falls back to after its wait. -/
+def leanciClosestBoatSize (size : String) : Option String := do
+  let profile ← ManagedProvider.leanciProfile? size
+  let boat ← ManagedProvider.declaration? "boat"
+  let fits := boat.sizes.filter fun b => b.cpu ≥ profile.size.cpu && b.ramGb ≥ profile.size.ramGb
+  let best ← fits.foldl (fun best b => match best with
+    | none => some b
+    | some cur => if b.cpu < cur.cpu || (b.cpu == cur.cpu && b.ramGb < cur.ramGb) then some b else best)
+    (none : Option ManagedProvider.Size)
+  return best.name
 
 /-- The one provider decision of every spawn path that may omit the provider.
     `refusal p` says why `p` cannot take the request now (`none` = it can).
@@ -475,29 +497,83 @@ structure ManagedProviderChoice where
     - Otherwise the instance default is used when it can take the request.
     - When it cannot, `managedFallbackProvider` is used if it can; the result records why.
     - When neither can, or the request is `pinned` to one provider (a snapshot or a fork
-      lives at one provider), the default stays, so the caller gets the default's own error. -/
+      lives at one provider), or `mayFallBack` is off (a lean.ci size Boat cannot match,
+      `leanciQueuesOnly`), the default stays, so the caller gets the default's own error. -/
 def chooseManagedProvider {m : Type → Type} [Monad m] (named? : Option String) (defaultProvider : String)
-    (pinned : Bool) (refusal : String → m (Option String)) : m ManagedProviderChoice := do
+    (pinned : Bool) (refusal : String → m (Option String)) (mayFallBack : Bool := true) : m ManagedProviderChoice := do
   if let some provider := named? then return { provider := provider }
-  if pinned || defaultProvider == managedFallbackProvider then return { provider := defaultProvider }
+  if pinned || !mayFallBack || defaultProvider == managedFallbackProvider then return { provider := defaultProvider }
   let some reason ← refusal defaultProvider | return { provider := defaultProvider }
   if (← refusal managedFallbackProvider).isSome then return { provider := defaultProvider }
   return { provider := managedFallbackProvider, fallbackFrom := defaultProvider, fallbackReason := reason }
 
+/-- Whether a spawn at `choice` may still move to `managedFallbackProvider`: the
+    provider was not named, the request is not pinned, it has not moved already, it is
+    not at the fallback itself, and it is not a lean.ci size Boat cannot match. -/
+def ManagedProviderChoice.mayFallBack (choice : ManagedProviderChoice) (named? : Option String)
+    (pinned : Bool) (size? : Option String := none) : Bool :=
+  named?.isNone && !pinned && choice.fallbackFrom.isEmpty && choice.provider != managedFallbackProvider &&
+    !(choice.provider == "leanci" && leanciQueuesOnly size?)
+
 /-- The second provider decision of a spawn that may omit the provider: the instance
     default was chosen, but its create itself was refused for lack of capacity
     (`provider_at_capacity`, for example lean.ci answering `POST /vms` with 503 or 429,
-    after nothing was rented). The request then goes to `managedFallbackProvider`, as
-    `chooseManagedProvider` would have sent it had the refusal come before the create.
-    `none` (keep the error) for a named or pinned request, one already moved, any other
+    after nothing was rented), or lean.ci held it queued past the short wait of a size
+    Boat can match (`provider_wait_exceeded`; the queued VM was cancelled). The request
+    then goes to `managedFallbackProvider`, at `leanciClosestBoatSize` of the size the
+    caller named. `none` (keep the error) when `mayFallBack` says no, for any other
     error, or a fallback that cannot take the request either. -/
 def chooseManagedProviderAfterRefusal {m : Type → Type} [Monad m] (named? : Option String)
     (pinned : Bool) (choice : ManagedProviderChoice) (error : String)
-    (refusal : String → m (Option String)) : m (Option ManagedProviderChoice) := do
-  if named?.isSome || pinned || !choice.fallbackFrom.isEmpty ||
-      choice.provider == managedFallbackProvider || error != "provider_at_capacity" then return none
+    (refusal : String → m (Option String)) (size? : Option String := none) : m (Option ManagedProviderChoice) := do
+  if !choice.mayFallBack named? pinned size? ||
+      (error != "provider_at_capacity" && error != "provider_wait_exceeded") then return none
   if (← refusal managedFallbackProvider).isSome then return none
-  return some { provider := managedFallbackProvider, fallbackFrom := choice.provider, fallbackReason := error }
+  let mapped := if choice.provider == "leanci" then size?.bind leanciClosestBoatSize else none
+  return some { provider := managedFallbackProvider, fallbackFrom := choice.provider, fallbackReason := error,
+    size? := mapped }
+
+/-- A spawn waiting in its provider's queue for capacity: since when, how long it has
+    waited at its last observation, its bounds, and the provider's position and ETA
+    when it reports them. Held only in memory by the process running the wait
+    (`ManagedProvisioning.bootstrapAndWait`), which removes it when the wait ends. -/
+structure ManagedQueueWait where
+  machineId : String
+  queuedSinceSec : UInt64
+  waitedSecs : UInt64
+  maxWaitSecs : UInt64
+  fallbackAfterSecs? : Option UInt64 := none
+  position? : Option Nat := none
+  etaSecs? : Option Nat := none
+  deriving Repr, BEq
+
+initialize managedQueueWaits : IO.Ref (Array ManagedQueueWait) ← IO.mkRef #[]
+
+def noteManagedQueueWait (wait : ManagedQueueWait) : IO Unit :=
+  managedQueueWaits.modify fun all => (all.filter (·.machineId != wait.machineId)).push wait
+
+def clearManagedQueueWait (machineId : String) : IO Unit :=
+  managedQueueWaits.modify fun all => all.filter (·.machineId != machineId)
+
+/-- `queue` of a machine waiting for capacity, as the machine list shows it. -/
+def managedQueueWaitJson (wait : ManagedQueueWait) : JVal := .obj #[
+  ("state", .str "waiting_for_capacity"),
+  ("queued_at", .str (formatEpochIso8601Utc wait.queuedSinceSec)),
+  ("waited_secs", JVal.uint64 wait.waitedSecs),
+  ("max_wait_secs", JVal.uint64 wait.maxWaitSecs),
+  ("fallback_after_secs", match wait.fallbackAfterSecs? with | some v => JVal.uint64 v | none => .null),
+  ("position", match wait.position? with | some v => .nat v | none => .null),
+  ("eta_secs", match wait.etaSecs? with | some v => .nat v | none => .null)]
+
+/-- Add `queue` to every listed machine that is waiting in its provider's queue. -/
+def annotateManagedQueueWaits (doc : JVal) : IO JVal := do
+  let waits ← managedQueueWaits.get
+  if waits.isEmpty then return doc
+  let some machines := doc.fieldArr? "machines" | return doc
+  return doc.setField "machines" (.arr (machines.map fun (item : JVal) =>
+    match (item.fieldStr? "id").bind (fun id => waits.find? (·.machineId == id)) with
+    | some wait => item.setField "queue" (managedQueueWaitJson wait)
+    | none => item))
 
 /-- Record the choice on the machine it rents, so the row keeps why it is not at the default. -/
 def ManagedProviderChoice.stamp (choice : ManagedProviderChoice) (m : ManagedMachine) : ManagedMachine :=

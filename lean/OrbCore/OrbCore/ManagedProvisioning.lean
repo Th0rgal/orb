@@ -19,6 +19,32 @@ structure SpawnResult where
   machine : ManagedMachine
   created : Bool
 
+/-- How long a spawn may wait in its provider's queue (`Provider.isQueued`) before it
+    boots. `maxWaitSecs` bounds every wait: past it the queued machine is cancelled and
+    the spawn fails with `provider_capacity_timeout`. `fallbackAfterSecs?`, set only for
+    a request that may move to Boat (`ManagedProviderChoice.mayFallBack`) at a size Boat
+    can match, cancels it sooner with `provider_wait_exceeded` so the caller rents from
+    Boat. The readiness deadline counts from when the machine leaves the queue. -/
+structure CapacityWait where
+  maxWaitSecs : UInt64 := 1800
+  fallbackAfterSecs? : Option UInt64 := none
+  deriving Repr, BEq
+
+/-- The wait of one spawn: `max_wait_minutes` in `args`, else
+    `SANDBOXED_MANAGED_LEANCI_MAX_WAIT_MINUTES` (default 30), never more than half the
+    lease, since the wait spends lease time; and for a lean.ci size Boat can match, when
+    the request may fall back, `SANDBOXED_MANAGED_LEANCI_FALLBACK_AFTER_SECS` (default 180). -/
+def capacityWaitOf (args : JVal) (spec : ManagedProvider.SpawnSpec) (mayFallBack : Bool) : IO CapacityWait := do
+  let envMinutes := ManagedProvider.leanciMaxWaitMinutesOf (← IO.getEnv "SANDBOXED_MANAGED_LEANCI_MAX_WAIT_MINUTES")
+  let minutes := match args.fieldNat? "max_wait_minutes" with
+    | some n => if 1 ≤ n && n ≤ 720 then n else envMinutes
+    | none => envMinutes
+  let maxWaitSecs := max 60 (min (minutes.toUInt64 * 60) (spec.ttlSeconds / 2))
+  let fallback := ManagedProvider.leanciFallbackAfterSecsOf (← IO.getEnv "SANDBOXED_MANAGED_LEANCI_FALLBACK_AFTER_SECS")
+  let fallbackAfterSecs? := if mayFallBack && ManagedProvider.leanciBoatMatchable spec.size spec.memoryMiB
+    then some (min fallback.toUInt64 maxWaitSecs) else none
+  return { maxWaitSecs := maxWaitSecs, fallbackAfterSecs? := fallbackAfterSecs? }
+
 structure Runtime where
   nowEpoch : IO UInt64 := coreEpochSec
   monotonicMs : IO UInt64 := do return ((← IO.monoNanosNow) / 1000000).toUInt64
@@ -116,11 +142,16 @@ def guestDiagnosticCommand (coreUrl : String) : String :=
   "(timeout 1 journalctl -u orb-node.service -n 25 --no-pager 2>/dev/null || true) | tail -n 25; " ++
   "timeout 1 tail -n 25 /var/log/orb-node.log 2>/dev/null || true"
 
-def bootstrapAndWait (mc : ManagedComputeStore) (provider : ManagedProvider.Provider)
+private def bootstrapAndWaitOnce (mc : ManagedComputeStore) (provider : ManagedProvider.Provider)
     (machine : ManagedMachine) (cfg : BootstrapConfig) (runtime : Runtime)
-    (startedMs : UInt64) (prepared? : Option (String × UInt64 × UInt64) := none) : IO (Except String ManagedMachine) := do
+    (startedMs : UInt64) (prepared? : Option (String × UInt64 × UInt64)) (wait : CapacityWait) :
+    IO (Except String ManagedMachine) := do
   let elapsed : IO UInt64 := do return (← runtime.monotonicMs) - startedMs
-  let deadlineMs := provider.readinessDeadlineSecs * 1000
+  let readinessMs := provider.readinessDeadlineSecs * 1000
+  -- Time spent in the provider's queue does not count against readiness.
+  let mut queuedMs : UInt64 := 0
+  let mut deadlineMs := readinessMs
+  let queuedSinceSec ← runtime.nowEpoch
   -- One line per stage in Core's log, so a failed bootstrap says where it stopped.
   let stage (message : String) : IO Unit := do
     IO.eprintln s!"[managed-bootstrap] machine={machine.id} provider={provider.name} {message} elapsed_ms={← elapsed}"
@@ -128,6 +159,7 @@ def bootstrapAndWait (mc : ManagedComputeStore) (provider : ManagedProvider.Prov
   let mut acceptingCommands := false
   let mut lastSeen := "never observed"
   while (← elapsed) < deadlineMs do
+    let mut queuedNow := false
     match ← provider.get machine.effectiveProviderId with
     | .ok observed =>
       lastSeen := s!"state {observed.state}"
@@ -137,12 +169,29 @@ def bootstrapAndWait (mc : ManagedComputeStore) (provider : ManagedProvider.Prov
       if provider.isStopped observed.state then
         stage s!"provider stopped the machine ({lastSeen})"
         return .error "provider_stopped_during_bootstrap"
+      if provider.isQueued observed.state then
+        let waited ← elapsed
+        if let some after := wait.fallbackAfterSecs? then
+          if waited ≥ after * 1000 then
+            stage s!"still queued after {after} s; cancelling it to rent from Boat"
+            return .error "provider_wait_exceeded"
+        if waited ≥ wait.maxWaitSecs * 1000 then
+          stage s!"still queued after the {wait.maxWaitSecs} s maximum wait; cancelling it"
+          return .error "provider_capacity_timeout"
+        if queuedMs == 0 then stage "queued at the provider; waiting for capacity"
+        queuedNow := true
+        queuedMs := waited
+        deadlineMs := waited + readinessMs
+        noteManagedQueueWait { machineId := machine.id, queuedSinceSec := queuedSinceSec, waitedSecs := waited / 1000,
+          maxWaitSecs := wait.maxWaitSecs, fallbackAfterSecs? := wait.fallbackAfterSecs?,
+          position? := observed.queuePosition, etaSecs? := observed.etaSecs }
+      else if queuedMs > 0 then clearManagedQueueWait machine.id
     | .error e =>
       lastSeen := s!"error {e.code} status {e.status}"
       if e.status == 401 || e.status == 403 || e.status == 404 then
         stage s!"provider refused the machine lookup ({lastSeen})"
         return .error "provider_bootstrap_unavailable"
-    runtime.sleepMs 1000
+    runtime.sleepMs (if queuedNow then 5000 else 1000)
   if !acceptingCommands || (← elapsed) ≥ deadlineMs then
     stage s!"provider never reported the machine ready (last: {lastSeen})"
     return .error "managed_bootstrap_timeout_provider_not_ready"
@@ -151,7 +200,8 @@ def bootstrapAndWait (mc : ManagedComputeStore) (provider : ManagedProvider.Prov
     | some (token, _, _) => pure token
     | none => do
       let token ← newUuidV4
-      let .ok () ← putEnrollmentToken mc machine.id token (machine.createdAtSec + provider.readinessDeadlineSecs)
+      let .ok () ← putEnrollmentToken mc machine.id token
+          (machine.createdAtSec + provider.readinessDeadlineSecs + queuedMs / 1000)
         | return .error "managed_enrollment_token_store_failed"
       pure token
   let readyBoot := prepared?.map (fun p => p.2.1) |>.getD machine.nodeBootEpoch
@@ -203,6 +253,16 @@ def bootstrapAndWait (mc : ManagedComputeStore) (provider : ManagedProvider.Prov
   | .error e => stage s!"guest diagnostics unavailable ({e.code})"
   return .error "managed_bootstrap_timeout_no_relay_poll"
 
+/-- Wait for the provider to boot the machine (in its queue first, within `wait`),
+    deliver the enrolment and admit it on its first authenticated relay poll. The
+    machine's queue entry (`managedQueueWaits`) never outlives the wait. -/
+def bootstrapAndWait (mc : ManagedComputeStore) (provider : ManagedProvider.Provider)
+    (machine : ManagedMachine) (cfg : BootstrapConfig) (runtime : Runtime)
+    (startedMs : UInt64) (prepared? : Option (String × UInt64 × UInt64) := none)
+    (wait : CapacityWait := {}) : IO (Except String ManagedMachine) := do
+  try bootstrapAndWaitOnce mc provider machine cfg runtime startedMs prepared? wait
+  finally clearManagedQueueWait machine.id
+
 /-- Availability is advisory and read-only; final toggle/budget/cap checks occur
     again under the reservation transaction. A saturated request rents nothing. -/
 def preflightAvailability (mc : ManagedComputeStore) (fleet : ManagedFleetState)
@@ -226,7 +286,8 @@ def preflightAvailability (mc : ManagedComputeStore) (fleet : ManagedFleetState)
 def spawnManagedWorker (mc : ManagedComputeStore) (fleet : ManagedFleetState)
     (machine : ManagedMachine) (provider : ManagedProvider.Provider)
     (spec : ManagedProvider.SpawnSpec) (cfg : BootstrapConfig)
-    (runtime : Runtime := {}) (userAdmission? : Option ManagedUserAdmission := none) : IO (Except String SpawnResult) := do
+    (runtime : Runtime := {}) (userAdmission? : Option ManagedUserAdmission := none)
+    (wait : CapacityWait := {}) : IO (Except String SpawnResult) := do
   let .ok () := validateBootstrap cfg | return .error "managed_bootstrap_configuration_invalid"
   if provider.name != machine.provider || spec.name != machine.sandboxName || spec.idempotencyKey.isEmpty ||
       spec.size != machine.size || spec.ttlSeconds != machine.ttlMinutes * 60 then
@@ -277,9 +338,16 @@ def spawnManagedWorker (mc : ManagedComputeStore) (fleet : ManagedFleetState)
     -- A provider ID may already belong to another request (e.g. a provider
     -- idempotency replay). Never destroy a guest whose ownership was not bound.
     return .error ("managed_provider_binding_uncertain:" ++ reserved.id)
-  match ← bootstrapAndWait mc provider live cfg runtime started with
+  match ← bootstrapAndWait mc provider live cfg runtime started none wait with
   | .ok ready => return .ok { machine := ready, created := true }
-  | .error reason => return ← destroyFailedProvision mc provider live runtime reason
+  | .error reason =>
+    let result ← destroyFailedProvision (α := SpawnResult) mc provider live runtime reason
+    -- A machine cancelled while still queued never booted: refund its reservation,
+    -- like a refused create. Only a verified cancellation returns the bare code.
+    if let .error code := result then
+      if code == "provider_wait_exceeded" || code == "provider_capacity_timeout" then
+        discard <| refundManagedCostReservation mc s!"create:{reserved.id}"
+    return result
 
 def replayManagedResume (mc : ManagedComputeStore) (machineId requestKey : String) (ttl : UInt64) :
     IO (Except String (Option ManagedMachine)) := do

@@ -13,7 +13,7 @@ import { useNow } from "./time";
 import * as Ic from "./icons";
 import {
   MANAGED_GROUP_PREVIEW_LIMIT, allowedSizes, budgetFull, budgetLeft, exceedsBudget, initialManagedProvider, budgetLine, canExtendMachine, canStopMachine, costLine, credentialSourceLabel, groupMachinesByProvider, isProviderPersonallyEnabled, isProviderGloballyEnabled, isProviderUsable, listManagedProviders, managedSectionTitle, providerGroupSummary, providerLabel, providerStatusLine, sizeLabel, specLine, stopManagedMachine, ttlFraction, ttlShort, createManagedMachine, destroyManagedMachine, estimateCost, extendManagedMachine, isLive,
-  isStarting, listManagedMachines, waitsForCapacity, WAITS_FOR_CAPACITY_LABEL, WAITS_FOR_CAPACITY_TITLE, liveCost, machineName, managedNodeIds, managedError, minutesLabel, recentMachines, setManagedProviderPreference, sizeSpec, stateLabel, ttlLeft, ttlUrgent, updateManagedProvider,
+  isStarting, listManagedMachines, queueLine, waitsForCapacity, WAITS_FOR_CAPACITY_LABEL, WAITS_FOR_CAPACITY_TITLE, liveCost, machineName, managedNodeIds, managedError, minutesLabel, recentMachines, setManagedProviderPreference, sizeSpec, stateLabel, ttlLeft, ttlUrgent, updateManagedProvider,
   spendDayDetail, spendFraction, spendSummary, spendWeekday,
   machineCounts, machineCountsLine, provenanceLine, machineOwner, reapLine, usd, usdPerHour, isStopped, resumeManagedMachine, listManagedSnapshots, deleteManagedSnapshot, snapshotLine, type ManagedSnapshot, type CreateManagedMachine, type DailySpend, type ManagedBudget, type ManagedMachine, type ManagedMachinesResponse, type ManagedProviderInfo, type ManagedProviderPatch, type ManagedSize,
 } from "./managedMachineModel";
@@ -141,6 +141,7 @@ function ManagedRow(p: { m: ManagedMachine; fetchedAt: number; disk?: number | n
       </div>
       <Show when={live() && ownerKind() === "none" && p.m.reason}><div class="managed-line2 managed-no-owner-reason">{p.m.reason}</div></Show>
       <Show when={reapLine(p.m, now())}>{line => <div class="managed-line2 managed-reap">{line()}</div>}</Show>
+      <Show when={queueLine(p.m, now())}>{line => <div class="managed-line2 managed-queue" data-testid="managed-queue">{line()}</div>}</Show>
       <Show when={provenanceLine(p.m)}>{line => <div class="managed-line2 managed-provenance" data-testid="managed-provenance">{line()}</div>}</Show>
       <div class="managed-line2">
         <span class="managed-spec">{specLine({ cpu: p.m.cpu, ram_gb: p.m.ram_gb, disk_gb: p.disk })}</span>

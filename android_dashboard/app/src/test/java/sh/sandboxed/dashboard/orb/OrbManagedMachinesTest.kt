@@ -298,6 +298,23 @@ class OrbManagedMachinesTest {
     }
 
     @Test
+    fun describesAQueuedSpawnFromTheSharedFixture() {
+        val fixture = OrbSpec.dict("fixtures/managed-queue-wait.json")
+        val machine = OrbManagedMachines.parseMachine(OrbJSON.dict(fixture["machine"])!!)!!
+        val queue = machine.queue!!
+        assertEquals("waiting_for_capacity", queue.state)
+        assertEquals(1800L, queue.maxWaitSecs)
+        val at = OrbManagedMachines.parseTime(queue.queuedAt)!! + (fixture["now_offset_secs"] as Number).toLong() * 1000
+        for (case in OrbJSON.dictList(fixture["cases"])) {
+            val merged = OrbJSON.dict(OrbJSON.dict(fixture["machine"])!!["queue"])!! + OrbJSON.dict(case["override"])!!
+            assertEquals(case["line"], OrbManagedMachines.queueLine(OrbManagedMachines.parseQueueWait(merged), at))
+        }
+        assertNull(OrbManagedMachines.queueLine(null, at))
+        val listed = OrbManagedMachines.parse(OrbSpec.dict("fixtures/managed-machines-response.json")).machines
+        assertTrue(listed.all { it.queue == null })
+    }
+
+    @Test
     fun parsesSharedMultiProviderResponseFixture() {
         val r = OrbManagedMachines.parse(OrbSpec.dict("fixtures/managed-machines-response.json"))
         assertTrue(r.enabled)

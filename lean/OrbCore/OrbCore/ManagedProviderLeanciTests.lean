@@ -250,9 +250,44 @@ def run : IO Unit := do
       (some "small", some "available_now"), (some "default", some "available_now"),
       (some "large", some "available_now"), (some "xlarge", some "waits_for_capacity"),
       (some "lean-24vcpu", some "waits_for_capacity"), (some "2xlarge", some "waits_for_capacity")] &&
-    (leanciAvailabilityOf { spec with size := "xlarge" } busy).status == .saturated &&
-    (leanciAvailabilityOf { spec with size := "xlarge" } busy).reason == "pool_vcpus")
-    "every bootable size stays listed with its live state; a waiting size is refused as saturated"
+    (leanciAvailabilityNow { spec with size := "xlarge" } busy).status == .saturated &&
+    (leanciAvailabilityNow { spec with size := "xlarge" } busy).reason == "pool_vcpus" &&
+    (leanciAvailabilityOf { spec with size := "xlarge" } busy).status == .degraded &&
+    (leanciAvailabilityOf { spec with size := "xlarge" } busy).reason == "waits_for_capacity" &&
+    (leanciAvailabilityOf { spec with size := "small" } busy).status == .available)
+    "every bootable size stays listed with its live state; a waiting size is admitted to wait in lean.ci's queue"
+  -- The workspace quota is not waitable (lean.ci refuses that create with 429), nor is
+  -- a size the pool can never boot.
+  let quotaFull := busy.setField "quota" (.obj #[("available_vcpus", .nat 8)])
+  check ((leanciAvailabilityOf { spec with size := "xlarge" } quotaFull).status == .saturated &&
+    (leanciAvailabilityOf { spec with size := "xlarge", memoryMiB := some 108544 } busy).status == .saturated &&
+    (leanciAvailabilityOf { spec with size := "xlarge" }
+      (busy.setField "pool" (.obj #[("online_engines", .nat 0), ("total_vcpus", .nat 0)]))).status == .saturated)
+    "quota, an impossible size and an empty pool are still refused before any create"
+  -- Wait policy: Boat matches up to 16 vCPU / 32 GB; the bounds of a wait.
+  check (leanciBoatMatchable "small" && leanciBoatMatchable "default" && leanciBoatMatchable "large" &&
+    !leanciBoatMatchable "xlarge" && !leanciBoatMatchable "lean-24vcpu" && !leanciBoatMatchable "2xlarge" &&
+    !leanciBoatMatchable "large" (some 33792) && !leanciBoatMatchable "nope" &&
+    leanciMaxWaitMinutesOf none == 30 && leanciMaxWaitMinutesOf (some "45") == 45 &&
+    leanciMaxWaitMinutesOf (some "0") == 30 && leanciMaxWaitMinutesOf (some "721") == 30 &&
+    leanciFallbackAfterSecsOf none == 180 && leanciFallbackAfterSecsOf (some "60") == 60 &&
+    leanciFallbackAfterSecsOf (some "x") == 180)
+    "sizes Boat can match, and the configured wait bounds"
+  check (OrbCore.Managed.leanciClosestBoatSize "small" == some "default" &&
+    OrbCore.Managed.leanciClosestBoatSize "default" == some "large" &&
+    OrbCore.Managed.leanciClosestBoatSize "large" == some "xlarge" &&
+    OrbCore.Managed.leanciClosestBoatSize "xlarge" == none &&
+    OrbCore.Managed.leanciQueuesOnly (some "xlarge") && OrbCore.Managed.leanciQueuesOnly (some "2xlarge") &&
+    !OrbCore.Managed.leanciQueuesOnly (some "large") && !OrbCore.Managed.leanciQueuesOnly none)
+    "a fallback rents the smallest Boat size with the same vCPUs and RAM; big sizes only queue"
+  -- Queue position and ETA, when lean.ci reports them.
+  check (leanciQueueInfo (.obj #[("status", .str "queued"), ("queue_position", .nat 2), ("eta_secs", .nat 240)]) ==
+      (some 2, some 240) &&
+    leanciQueueInfo (.obj #[("queue", .obj #[("position", .nat 1), ("estimated_wait_secs", .nat 60)])]) == (some 1, some 60) &&
+    leanciQueueInfo (.obj #[("status", .str "queued")]) == (none, none) &&
+    provider.isQueued "queued" && !provider.isQueued "provisioning" && !provider.isReady "queued" &&
+    !provider.isStopped "queued")
+    "queued is neither ready nor stopped; position and ETA are read when present"
   -- Sizes beyond one engine or the per-VM RAM ceiling, or an empty pool, are not listed.
   let halfPool := busy.setField "pool" (.obj #[("online_engines", .nat 2), ("total_vcpus", .nat 32)])
   let lowCeiling := busy.setField "limits" (.obj #[("memory_mib", .obj #[("max", .nat 65536)])])
@@ -426,6 +461,24 @@ def run : IO Unit := do
     (after none false { provider := "boat", fallbackFrom := "leanci", fallbackReason := "default_provider_at_capacity" }
       "provider_at_capacity" boatTakes).isNone)
     "named, pinned, other errors, a full fallback, or an already moved request keep the error"
+  -- A queued spawn Boat can match that waited past the short threshold moves to Boat at
+  -- the closest Boat size; a size Boat cannot match never moves, whatever the error.
+  let afterSized (size? : Option String) (error : String) :=
+    Id.run (OrbCore.Managed.chooseManagedProviderAfterRefusal none false defaultChoice error boatTakes size?)
+  check (afterSized (some "large") "provider_wait_exceeded" ==
+      some { provider := "boat", fallbackFrom := "leanci", fallbackReason := "provider_wait_exceeded", size? := some "xlarge" } &&
+    afterSized none "provider_wait_exceeded" ==
+      some { provider := "boat", fallbackFrom := "leanci", fallbackReason := "provider_wait_exceeded" } &&
+    (afterSized (some "xlarge") "provider_wait_exceeded").isNone &&
+    (afterSized (some "2xlarge") "provider_at_capacity").isNone &&
+    (afterSized (some "large") "provider_capacity_timeout").isNone)
+    "a wait past the threshold falls back at the closest size; big sizes and a timed-out wait never move"
+  let chooseFrom (size? : Option String) : OrbCore.Managed.ManagedProviderChoice :=
+    Id.run (OrbCore.Managed.chooseManagedProvider none "leanci" false
+      (fun p => pure (if p == "leanci" then some "provider_at_capacity" else none))
+      (!OrbCore.Managed.leanciQueuesOnly size?))
+  check ((chooseFrom (some "xlarge")).provider == "leanci" && (chooseFrom (some "large")).provider == "boat")
+    "a refused big lean.ci size stays at lean.ci instead of moving to Boat before the create"
 
   -- The row keeps the decision and its spawn-to-ready time.
   let stamped := ({ provider := "boat", fallbackFrom := "leanci", fallbackReason := "provider_at_capacity" } :

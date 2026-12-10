@@ -211,15 +211,47 @@ contract was read from the server source (`lfglabs-dev/lean.ci`,
   `available_now` (the same profile check as admission) or `waits_for_capacity`
   (CI holds the cores now). A reply without `pool.total_vcpus` lists only the
   sizes available now; failed lookups retain the six-size declaration without
-  `capacity`. A `waits_for_capacity` size is not queued at lean.ci: Orb's 480 s
-  readiness deadline covers both queueing and boot, so an explicit
-  `provider=leanci` spawn fails fast with `provider_at_capacity`, and an
-  unnamed spawn falls back to Boat with `provider_fallback`. Sizes carry
+  `capacity`. Sizes carry
   lean.ci's runner-profile RAM (2/4/8/16/24/32 vCPU: 8/16/32/64/96/96 GiB),
   sent as `memory_mib`; when `managed_sizes` lists a size at less RAM than
   that, the label's own profile entry decides launchability. Explicit memory is
   aligned to 1024 MiB and bounded by 4096..=107520 MiB and live capacity.
   `2xlarge` remains 32 vCPU/96 GiB.
+
+### Waiting in lean.ci's queue
+
+A size the pool can boot but that no engine has room for now (busy engines, not
+the workspace quota) is `degraded` with reason `waits_for_capacity`: the spawn
+is admitted, lean.ci stores it as `queued` (its `pending_spawns`) and boots it
+when an engine has room. `ManagedProvisioning.CapacityWait` bounds the wait;
+Orb's 480 s readiness deadline counts only from when the VM leaves the queue,
+and the enrolment token's deadline moves by the time spent queued.
+
+- **Sizes Boat cannot match** (more than 16 vCPU or 32 GB: `xlarge` at 64 GB,
+  `lean-24vcpu`, `2xlarge`, or more memory asked) never move to Boat, neither
+  before the create (`chooseManagedProvider` with `leanciQueuesOnly`) nor after
+  it. They wait up to `max_wait_minutes` (spawn argument), else
+  `SANDBOXED_MANAGED_LEANCI_MAX_WAIT_MINUTES` (default 30), at most half the
+  lease, since the wait spends lease time. Then Orb deletes the queued VM
+  (lean.ci drops it from `pending_spawns`, so it never boots later), refunds
+  the reservation and fails with `provider_capacity_timeout`.
+- **Sizes Boat can match**, when the request may move to Boat (no provider
+  named, not pinned to a snapshot or fork, and Boat can take it), wait
+  `SANDBOXED_MANAGED_LEANCI_FALLBACK_AFTER_SECS` (default 180). Then Orb deletes
+  the queued VM and fails the attempt with `provider_wait_exceeded`;
+  `chooseManagedProviderAfterRefusal` rents from Boat at the smallest Boat size
+  with at least the same vCPUs and RAM (`leanciClosestBoatSize`: small → default,
+  default → large, large → xlarge) and records `provider_fallback`
+  `{from: leanci, to: boat, reason: provider_wait_exceeded}`. With the provider
+  named they wait like big sizes.
+- **Visibility**: while queued, `list_managed_machines` and
+  `GET /api/managed-machines` add `queue: {state: "waiting_for_capacity",
+  queued_at, waited_secs, max_wait_secs, fallback_after_secs, position,
+  eta_secs}` to the machine. `position` and `eta_secs` come from lean.ci's VM
+  (`queue_position` / `eta_secs`, or a `queue` object) and are `null` when it does
+  not report them. The entry lives in memory (`managedQueueWaits`) in the
+  process running the wait and is removed when the wait ends. If Core restarts
+  during a wait, the queued VM is never enrolled and the TTL reaper deletes it.
 
 Its mock transport uses UUID identifiers and the server's status codes, and
 rejects what the server rejects (POST uploads, string commands, unknown labels).

@@ -46,10 +46,25 @@ data class ManagedMachine(
     /** Set when the instance default could not take the rental and this provider did. */
     val providerFallback: ProviderFallback? = null,
     /** Seconds from the reservation to the node's first relay poll; null until ready. */
-    val spawnToReadySec: Long? = null
+    val spawnToReadySec: Long? = null,
+    /** Present while the provider (lean.ci) holds the machine in its queue for capacity. */
+    val queue: ManagedQueueWait? = null
 )
 
 data class ProviderFallback(val from: String, val to: String, val reason: String)
+
+/** A spawn waiting in its provider's queue: lean.ci boots it when an engine has room.
+ *  [position] and [etaSecs] are null when the provider does not report them. */
+data class ManagedQueueWait(
+    val state: String,
+    val queuedAt: String,
+    val waitedSecs: Long,
+    val maxWaitSecs: Long,
+    /** Set when the request moves to Boat after this long in the queue. */
+    val fallbackAfterSecs: Long? = null,
+    val position: Int? = null,
+    val etaSecs: Long? = null
+)
 
 /** Active machines, stopped (resumable) machines, and the missions using either. */
 data class MachineCounts(val active: Int, val stopped: Int, val missions: Int)
@@ -237,7 +252,21 @@ object OrbManagedMachines {
                 if (from.isNullOrEmpty()) null
                 else ProviderFallback(from, f["to"] as? String ?: "", f["reason"] as? String ?: "")
             },
-            spawnToReadySec = (d["spawn_to_ready_sec"] as? Number)?.toLong()
+            spawnToReadySec = (d["spawn_to_ready_sec"] as? Number)?.toLong(),
+            queue = parseQueueWait(d["queue"])
+        )
+    }
+
+    fun parseQueueWait(raw: Any?): ManagedQueueWait? {
+        val q = raw as? Map<*, *> ?: return null
+        return ManagedQueueWait(
+            state = q["state"] as? String ?: "waiting_for_capacity",
+            queuedAt = q["queued_at"] as? String ?: "",
+            waitedSecs = (q["waited_secs"] as? Number)?.toLong() ?: 0,
+            maxWaitSecs = (q["max_wait_secs"] as? Number)?.toLong() ?: 0,
+            fallbackAfterSecs = (q["fallback_after_secs"] as? Number)?.toLong(),
+            position = (q["position"] as? Number)?.toInt(),
+            etaSecs = (q["eta_secs"] as? Number)?.toLong()
         )
     }
 
@@ -441,7 +470,7 @@ object OrbManagedMachines {
 
     const val WAITS_FOR_CAPACITY_LABEL = "Waits for capacity"
     const val WAITS_FOR_CAPACITY_HINT =
-        "No engine has room for this size now. Starting it fails at once instead of queueing; try again later or pick a size available now."
+        "No engine has room for this size now. It waits in lean.ci's queue and boots when one does, up to 30 minutes by default; sizes Boat can match move to Boat after about 3 minutes when no provider was named."
 
     fun compactSizeSpec(s: ManagedSize): String {
         val parts = mutableListOf("${s.cpu} vCPU · ${num(s.ramGb)} GB")
@@ -788,6 +817,23 @@ object OrbManagedMachines {
         m.providerFallback?.let { parts += "Fell back from ${providerLabel(it.from)} (${fallbackReasonLabel(it.reason)})" }
         m.spawnToReadySec?.let { parts += "Ready in ${secondsLabel(it)}" }
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    }
+
+    private fun waitSpan(secs: Long): String = if (secs < 60) "${maxOf(0L, secs)} s" else "${Math.round(secs / 60.0)} min"
+
+    /** "Waiting for capacity · 4 min of 30 min · ETA 6 min · #2 in queue" for a machine in
+     *  its provider's queue; null otherwise. Same text as desktop's `queueLine`. */
+    fun queueLine(q: ManagedQueueWait?, now: Long): String? {
+        if (q == null) return null
+        val since = parseTime(q.queuedAt)
+        val waited = if (since != null) maxOf(q.waitedSecs, Math.round((now - since) / 1000.0)) else q.waitedSecs
+        return listOfNotNull(
+            "Waiting for capacity",
+            "${waitSpan(waited)} of ${waitSpan(q.maxWaitSecs)}",
+            q.etaSecs?.let { "ETA ${waitSpan(it)}" },
+            q.position?.let { "#$it in queue" },
+            q.fallbackAfterSecs?.let { "Boat after ${waitSpan(it)}" }
+        ).joinToString(" · ")
     }
 
     /** "Reaps in 5 min (owner completed)", "Reap due (…)"; null when nothing is scheduled. */
