@@ -2790,8 +2790,9 @@ def runTests : IO UInt32 := do
   --     a snapshot of named paths only, blocks copied to another mission's transfer area,
   --     `install` into `<workDir>/<child>/.paloma/attachments/`, and `discard`.
   IO.FS.createDirAll (mDir / "pack" / "sub")
+  let bigPath := (mDir / "pack" / "big.bin").toString
   let ddOut ← IO.Process.output {
-    cmd := "dd", args := #["if=/dev/urandom", s!"of={(mDir / "pack" / "big.bin").toString}", "bs=1000", "count=1600", "status=none"] }
+    cmd := "dd", args := #["if=/dev/urandom", s!"of={bigPath}", "bs=1000", "count=1600", "status=none"] }
   check "attachment fixture: 1.6 MB file larger than one transfer block" (ddOut.exitCode == 0)
   IO.FS.writeFile (mDir / "pack" / "sub" / "a.txt") "nested\n"
   IO.FS.writeFile (mDir / "pack" / ".env") "SECRET=1\n"
