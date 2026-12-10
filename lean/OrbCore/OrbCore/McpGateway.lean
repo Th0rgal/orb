@@ -908,10 +908,10 @@ def dispatchMcpToolCall
   match toolName with
   | "get_capabilities" =>
     let caps := (OrbBin.Json.parse (buildMcpCapabilitiesJson claims)).toOption.getD (.obj #[])
-    let models ← match capabilityModels? with
+    let models : JVal ← match capabilityModels? with
       | some catalog => catalog callerUserId (userIsAdmin || operatorIsAdmin)
       | none => pure .null
-    let compute ← match mc? with
+    let compute : JVal ← match mc? with
       | none => pure .null
       | some mc => do
         match (← callerManagedCatalog mc).2.2 with
