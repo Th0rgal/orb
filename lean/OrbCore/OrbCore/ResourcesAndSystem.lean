@@ -22,6 +22,8 @@ import OrbCore.LegacyHydrate
 import OrbCore.RemoteFleetAndRelay
 import OrbCore.Skills
 import OrbCore.SettingsDocument
+import OrbCore.MissionAttachments
+import LeanSys.Posix
 
 namespace OrbCore.ResourcesAndSystem
 
@@ -209,6 +211,25 @@ private def sanitizeRelPath? (raw : String) : Option String := Id.run do
     else if p == ".." then return none
     else clean := clean.push p
   return some (String.intercalate "/" clean.toList)
+
+/-- A `POST /api/file-resources` path made relative to its workspace (`""` names the workspace
+    itself). Agents link files by absolute path (`file:///…/out.jar`) as often as by relative
+    path, so this reuses the attachments rule (`MissionAttachments.normalizePath`): an absolute
+    path is accepted only inside the workspace, under `root` (its folder on this host) or under
+    `/<owner>/` (the folder `<work root>/<owner>` a node keeps for it), and `..`, control
+    characters and protected or secret names (`OrbNode.Transfer.isProtectedSegment`) are refused,
+    so they never reach the disk or the node. -/
+def workspaceRelPath? (root owner raw : String) : Option String :=
+  let norm := (String.ofList (raw.toList.map (fun c => if c == '\\' then '/' else c))).trimAscii.toString
+  let abs := norm.startsWith "/"
+  let segs := (norm.splitOn "/").filter (fun s => !s.isEmpty && s != ".")
+  if norm.any (fun c => c.toNat < 0x20 || c.toNat == 0x7F) then none
+  else if segs.isEmpty then (if abs then none else some "")
+  else
+    let clean := (if abs then "/" else "") ++ String.intercalate "/" segs
+    match OrbCore.MissionAttachments.normalizePath (if root.isEmpty then #[] else #[root]) owner clean with
+    | .ok rel => some rel
+    | .error _ => none
 
 private def inferMimeType (path : String) : String :=
   let low := path.toLower
@@ -930,6 +951,9 @@ structure FileSourceCandidate where
   live   : Bool
   /-- `(node id, job id)` when the workspace lives on a remote node; `root` is then unused. -/
   node?  : Option (String × String) := none
+  /-- The mission whose folder holds the files on that node: the mission itself, or the one a
+      fork borrows its workspace from (`fork-workspace:<id>`, `Store.forkWorkspaceOwner`). -/
+  owner  : String := ""
 
 /-- The remote node and node job that hold a mission's workspace, from the `remote_node_jobs` ledger
     (a live job first, then the most recent one). The node confines `POST /jobs/:id/files` to that
@@ -963,20 +987,26 @@ private def nodeFileBrowser
   | _ => return .error (502, s!"{node} is offline or unreachable")
 
 /-- Serve `resolve`, `list`, `search`, `read` and `download` for a mission workspace on a remote
-    node. Every path is sanitized here first, so `..` never reaches the node. -/
+    node. Every path is made workspace-relative here first (`workspaceRelPath?`), so `..`, a path
+    outside the workspace or a secret never reaches the node. `owner` names the node folder the
+    workspace lives in (`<work root>/<owner>`): the mission itself, or the mission a fork borrows
+    its workspace from (`fork-workspace:<owner>`), which the node opens instead of the job's own
+    (empty) folder when the op carries `workspace_owner`. -/
 private def handleNodeFileOp
     (managedStore? : Option ManagedComputeStore)
     (relayHub? : Option RelayHub)
-    (node job action : String) (reqJv : JVal) : IO (Nat × String × ByteArray) := do
+    (node job owner : String) (borrowed : Bool) (action : String) (reqJv : JVal) : IO (Nat × String × ByteArray) := do
+  let withOwner (fields : Array (String × JVal)) : JVal :=
+    .obj (if borrowed then fields.push ("workspace_owner", .str owner) else fields)
   if action == "resolve" then
     let allPaths := ((reqJv.fieldArr? "paths").getD #[]).filterMap JVal.asStr?
     let paths := allPaths.extract 0 (Nat.min 64 allPaths.size)
-    let rels := paths.map fun p => (sanitizeRelPath? p).filter (!·.isEmpty)
+    let rels := paths.map fun p => (workspaceRelPath? "" owner p).filter (!·.isEmpty)
     let sent := rels.filterMap id
     let mut nodeRows : Array JVal := #[]
     if !sent.isEmpty then
       match ← nodeFileBrowser managedStore? relayHub? node job
-          (.obj #[("action", .str "resolve"), ("paths", .arr (sent.map JVal.str))]) 15000 with
+          (withOwner #[("action", .str "resolve"), ("paths", .arr (sent.map JVal.str))]) 15000 with
       | .ok jv => nodeRows := (jv.fieldArr? "results").getD #[]
       | .error (code, msg) => return jsonErr code msg
     -- One row per requested reference, in order: a refused path answers with no match.
@@ -990,9 +1020,9 @@ private def handleNodeFileOp
       results := results.push (.obj #[("reference", .str raw), ("matches", .arr found)])
     return jsonResp 200 (.obj #[("results", .arr results)])
   if action == "list" || action == "search" || action == "read" || action == "download" then
-    let some rel := sanitizeRelPath? ((reqJv.fieldStr? "path").getD "")
-      | return jsonErr 400 "Invalid path"
-    let op := JVal.obj #[
+    let some rel := workspaceRelPath? "" owner ((reqJv.fieldStr? "path").getD "")
+      | return jsonErr 400 "That file is outside this mission's workspace or protected"
+    let op := withOwner #[
       ("action", .str action),
       ("path", .str rel),
       ("query", .str ((reqJv.fieldStr? "query").getD "")),
@@ -1007,7 +1037,7 @@ private def collectFileSources (store : CoreStore) (workingDir : String) (missio
   let mut effProj := (project?.getD "").trimAscii.toString
   if let some mid := missionId? then
     if let .ok mrs ← execParamQuery store.missionsDb
-        "SELECT COALESCE(working_directory,''), COALESCE(project,'') FROM missions WHERE id=?1 LIMIT 1;"
+        "SELECT COALESCE(working_directory,''), COALESCE(project,''), COALESCE(tags,'[]') FROM missions WHERE id=?1 LIMIT 1;"
         #[mid] then
       if mrs.size > 1 then
         let wd := ((mrs[1]![0]?).getD "").trimAscii.toString
@@ -1016,9 +1046,16 @@ private def collectFileSources (store : CoreStore) (workingDir : String) (missio
         if !wd.isEmpty && (← (System.FilePath.mk wd).pathExists) then
           cands := cands.push { id := "workspace", label := "Mission workspace", kind := "workspace", root := wd, live := true }
         else
-          -- No workspace on this host: the mission ran on a remote node, which keeps its files.
-          if let some nodeJob ← missionNodeJob? store mid then
-            cands := cands.push { id := "workspace", label := "Mission workspace", kind := "workspace", root := "", live := true, node? := some nodeJob }
+          -- No workspace on this host: the mission ran on a remote node, which keeps its files. A
+          -- fork's turns run in the workspace it borrows (`<work root>/<owner>`), not in its own
+          -- folder, so the files are looked up there; a fork that has not run yet reaches that
+          -- folder through its source's job.
+          let owner := (parseUuidCanonical? (forkWorkspaceOwner mid ((mrs[1]![2]?).getD "[]"))).getD mid
+          let nodeJob? ← match ← missionNodeJob? store mid with
+            | some nj => pure (some nj)
+            | none => if owner != mid then missionNodeJob? store owner else pure none
+          if let some nodeJob := nodeJob? then
+            cands := cands.push { id := "workspace", label := "Mission workspace", kind := "workspace", root := "", live := true, node? := some nodeJob, owner := owner }
     let mediaDir := s!"{workingDir}/.sandboxed-sh/cloud_media/{mid}"
     if (← (System.FilePath.mk mediaDir).pathExists) then
       cands := cands.push { id := "media", label := "Mission media", kind := "media", root := mediaDir, live := false }
@@ -1045,7 +1082,12 @@ def handleFileResourcesPost
     let allowed ← canAccessMission store mid callerUserId bootstrapAdminId isLegacyUnscoped false
     if !allowed then return jsonErr 404 "Mission not found"
   let proj? := reqJv.fieldStr? "project"
-  let sources ← collectFileSources store workingDir mid? proj?
+  -- A fork reads the workspace it borrows only if its caller may open that mission as well.
+  let borrows (s : FileSourceCandidate) : Bool := s.node?.isSome && !s.owner.isEmpty && some s.owner != mid?
+  let mut sources : Array FileSourceCandidate := #[]
+  for s in (← collectFileSources store workingDir mid? proj?) do
+    if !borrows s || (← canAccessMission store s.owner callerUserId bootstrapAdminId isLegacyUnscoped false) then
+      sources := sources.push s
 
   if action == "roots" then
     let mut arr : Array JVal := #[]
@@ -1062,7 +1104,8 @@ def handleFileResourcesPost
         ])
       | some (node, job) =>
         -- A short probe: an offline node marks its own source unavailable, the others still list.
-        let probe ← nodeFileBrowser managedStore? relayHub? node job (.obj #[("action", .str "roots")]) 5000
+        let probe ← nodeFileBrowser managedStore? relayHub? node job
+          (.obj (if borrows s then #[("action", .str "roots"), ("workspace_owner", .str s.owner)] else #[("action", .str "roots")])) 5000
         let (reachable, nodeRoot) := match probe with
           | .ok jv => (true, (jv.fieldStr? "path").getD "")
           | .error _ => (false, "")
@@ -1088,7 +1131,7 @@ def handleFileResourcesPost
     | return jsonResp 200 (.obj #[("entries", .arr #[]), ("truncated", .bool false)])
 
   if let some (node, job) := src.node? then
-    return ← handleNodeFileOp managedStore? relayHub? node job action reqJv
+    return ← handleNodeFileOp managedStore? relayHub? node job (if src.owner.isEmpty then mid?.getD "" else src.owner) (borrows src) action reqJv
 
   if action == "resolve" then
     let paths := ((reqJv.fieldArr? "paths").getD #[]).filterMap JVal.asStr?
@@ -1096,7 +1139,7 @@ def handleFileResourcesPost
     let mut results : Array JVal := #[]
     for rawP in paths.extract 0 (Nat.min 200 paths.size) do
       let mut found : Array JVal := #[]
-      if let some rel := sanitizeRelPath? rawP then
+      if let some rel := workspaceRelPath? src.root "" rawP then
         if !rel.isEmpty then
           let full := System.FilePath.mk src.root / rel
           if (← full.pathExists) && !(← full.isDir) then
@@ -1112,14 +1155,14 @@ def handleFileResourcesPost
     return jsonResp 200 (.obj #[("results", .arr results)])
 
   if action == "list" then
-    let some rel := sanitizeRelPath? ((reqJv.fieldStr? "path").getD "")
-      | return jsonErr 400 "Invalid path"
+    let some rel := workspaceRelPath? src.root "" ((reqJv.fieldStr? "path").getD "")
+      | return jsonErr 400 "That folder is outside this workspace or protected"
     let target := if rel.isEmpty then System.FilePath.mk src.root else System.FilePath.mk src.root / rel
     if !(← target.pathExists) || !(← target.isDir) then
       return jsonResp 200 (.obj #[("source", .str src.id), ("path", .str rel), ("entries", .arr #[]), ("truncated", .bool false)])
     let mut entries : Array (Bool × String × JVal) := #[]
     if let .ok dirEntries ← target.readDir.toBaseIO then
-      for de in dirEntries.extract 0 (Nat.min 500 dirEntries.size) do
+      for de in (dirEntries.filter (!OrbNode.Transfer.isProtectedSegment ·.fileName)).extract 0 500 do
         let isDir ← de.path.isDir
         let st ← statIdentity de.path.toString false
         let childRel := if rel.isEmpty then de.fileName else s!"{rel}/{de.fileName}"
@@ -1138,7 +1181,8 @@ def handleFileResourcesPost
     let mut hits : Array JVal := #[]
     if let .ok dirEntries ← (System.FilePath.mk src.root).readDir.toBaseIO then
       for de in dirEntries do
-        if hits.size < 60 && (q.isEmpty || (de.fileName.toLower.splitOn q).length > 1) then
+        if hits.size < 60 && !OrbNode.Transfer.isProtectedSegment de.fileName &&
+            (q.isEmpty || (de.fileName.toLower.splitOn q).length > 1) then
           let isDir ← de.path.isDir
           let st ← statIdentity de.path.toString false
           hits := hits.push (.obj #[
@@ -1151,8 +1195,8 @@ def handleFileResourcesPost
     return jsonResp 200 (.obj #[("entries", .arr hits), ("truncated", .bool false)])
 
   if action == "read" then
-    let some rel := sanitizeRelPath? ((reqJv.fieldStr? "path").getD "")
-      | return jsonErr 400 "Invalid path"
+    let some rel := workspaceRelPath? src.root "" ((reqJv.fieldStr? "path").getD "")
+      | return jsonErr 400 "That file is outside this workspace or protected"
     if rel.isEmpty then return jsonErr 400 "File path required"
     let full := System.FilePath.mk src.root / rel
     if !(← full.pathExists) || (← full.isDir) then
@@ -1181,20 +1225,28 @@ def handleFileResourcesPost
     ])
 
   if action == "download" then
-    let some rel := sanitizeRelPath? ((reqJv.fieldStr? "path").getD "")
-      | return jsonErr 400 "Invalid path"
+    let some rel := workspaceRelPath? src.root "" ((reqJv.fieldStr? "path").getD "")
+      | return jsonErr 400 "That file is outside this workspace or protected"
+    if rel.isEmpty then return jsonErr 400 "File path required"
     let full := System.FilePath.mk src.root / rel
     if !(← full.pathExists) || (← full.isDir) then
       return jsonErr 404 "File not found"
-    match ← (IO.FS.readBinFile full).toBaseIO with
-    | .ok bytes =>
-      -- A JSON chunk of at most 1 MiB from `offset`: clients loop until `next` reaches `size`.
-      let off := Nat.min bytes.size ((reqJv.fieldNat? "offset").getD 0)
-      let slice := bytes.extract off (Nat.min bytes.size (off + 1048576))
+    -- A JSON chunk of at most 1 MiB from `offset`, read with `pread` so a large file is never
+    -- loaded whole per chunk: clients loop until `next` reaches `size` (as on a node).
+    let want : UInt64 := (reqJv.fieldNat? "offset").getD 0 |>.toUInt64
+    match ← LeanSys.Posix.withFd full.toString 0 (fun fd => do
+      let size ← match ← LeanSys.Posix.fstatSize fd with
+        | .ok sz => pure sz
+        | .error e => return .error e
+      let off : UInt64 := min size want
+      let len : Nat := (min 1048576 (size - off)).toNat
+      let bytes ← if len == 0 then pure ByteArray.empty else LeanSys.Posix.preadByteArray fd off len
+      return .ok (size, off, bytes)) with
+    | .ok (size, off, slice) =>
       return jsonResp 200 (.obj #[
         ("bytes", .arr (slice.data.map fun b => JVal.nat b.toNat)),
-        ("next", JVal.nat (off + slice.size)),
-        ("size", JVal.nat bytes.size)
+        ("next", JVal.uint64 (off + slice.size.toUInt64)),
+        ("size", JVal.uint64 size)
       ])
     | .error _ => return jsonErr 404 "File not readable"
 

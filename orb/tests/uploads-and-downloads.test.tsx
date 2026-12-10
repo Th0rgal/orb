@@ -31,6 +31,10 @@ const apiMock = vi.fn(async (_path: string, init?: RequestInit) => {
           truncated: true,
           mime: "application/zip",
         };
+      if (q.action === "download") {
+        const offset = q.offset ?? 0, size = 4;
+        return { bytes: offset < size ? [80, 75, 3, 4].slice(offset, offset + 2) : [], next: Math.min(size, offset + 2), size };
+      }
     } catch {}
   }
   return { entries: [] };

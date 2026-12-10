@@ -95,6 +95,16 @@ private def scanBrowser (root : System.FilePath) (query : String) (limit : Nat) 
     (a.fieldStr? "path" |>.getD "") < (b.fieldStr? "path" |>.getD "")
   return (sorted, false)
 
+/-- The folder a job's `POST /jobs/:id/files` browses: the mission's own `<work root>/<mission>`,
+    or, when Core names it in `workspace_owner`, the workspace a fork borrows: a fork's turns `cd`
+    into `<work root>/<fork-workspace owner>` (`OrbCore.RemoteDispatch.buildWorkspacePrefix`), so
+    the files it writes and links are there, not in its own empty folder. Only a canonical
+    mission id is accepted, so the field names a folder directly under the work root and never
+    another path; Core checks the caller may open that mission before it sends the field. -/
+def jobBrowserRoot (workDir missionId : String) (reqJson : JVal) : String :=
+  let folder := ((reqJson.fieldStr? "workspace_owner").bind parseUuidCanonical?).getD missionId
+  (System.FilePath.mk workDir / folder).toString
+
 def executeFileBrowser (rootDir : String) (reqJson : JVal) : IO (Except String JVal) := do
   let root := System.FilePath.mk rootDir
   let rst ← statPath root.toString

@@ -1012,7 +1012,7 @@ def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
       match ← userFileBrowser rt.cfg.privdSocket rec.execUnixUser rec.missionId reqJson with
       | .ok v => return (rt, jsonResp 200 v, preLaunches, #[])
       | .error msg => return (rt, textResp 400 msg, preLaunches, #[])
-    let missionDir := (System.FilePath.mk rt.cfg.workDir / rec.missionId).toString
+    let missionDir := jobBrowserRoot rt.cfg.workDir rec.missionId reqJson
     match ← executeFileBrowser missionDir reqJson with
     | .ok v => return (rt, jsonResp 200 v, preLaunches, #[])
     | .error msg => return (rt, textResp 400 msg, preLaunches, #[])
@@ -1463,7 +1463,7 @@ def handleRequestConcurrent
           match ← userFileBrowser privdSocket execUnixUser missionId reqJson with
           | .ok v => return jsonResp 200 v
           | .error msg => return textResp 400 msg
-        let missionDir := (System.FilePath.mk workDir / missionId).toString
+        let missionDir := jobBrowserRoot workDir missionId reqJson
         match ← executeFileBrowser missionDir reqJson with
         | .ok v => return jsonResp 200 v
         | .error msg => return textResp 400 msg

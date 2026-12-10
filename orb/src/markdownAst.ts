@@ -8,7 +8,9 @@ export const isMermaidLang = (lang: string) => /^\s*mermaid\s*$/i.test(lang);
 
 /** Only http(s)/mailto links are rendered as real links; anything else
  * (javascript:, data:, file:) is neutralised so markdown from a mission
- * transcript cannot run script in the webview. */
+ * transcript cannot run script in the webview. A `file://`, absolute or relative
+ * target becomes a `file_link` node instead: Orb looks it up in the mission's
+ * workspace through its file API and never hands the webview a `file:` href. */
 export function safeHref(raw: string): string | null {
   return /^(https?:|mailto:)/i.test(raw.trim()) ? raw.trim() : null;
 }
