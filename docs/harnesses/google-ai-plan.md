@@ -5,32 +5,95 @@ Gmail account power a few third-party coding apps, OpenCode and Pi among them, f
 allowance separate from the Gemini app, AI Studio and Antigravity limits. Source:
 <https://aistudio.google.com/docs/google-ai-plan-in-other-apps>.
 
-## How Orb uses it
-
-Google forbids using the plan through unlisted apps, plugins or proxies. Orb therefore uses it
-only through the official harnesses, on the computer where the user signed in:
-
-| Harness | Version | Provider | Sign-in |
+| Harness | Version | Provider | Sign-in command |
 | --- | --- | --- | --- |
-| OpenCode | >= 2.5.1 | `google-ai-plan/…` | `opencode auth login google-ai-plan --method google` |
-| Pi | >= 1.9.0 | `google-ai-ultra/…` | `pi auth login google-ai-ultra` |
+| OpenCode | >= 2.5.1 | `google-ai-plan/…` | `opencode auth login google-ai-plan --method google --standalone` |
+| Pi | >= 1.9.0 | `google-ai-ultra/…` | `pi auth login google-ai-ultra --no-browser` |
 
 Models: `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`.
 
-- The harness talks to Google itself with its own Google-approved client and its own
-  DPoP-bound sign-in. Orb passes the model through and never reads, copies or forwards the
-  token (`OrbBin.GoogleAiPlan`).
-- Plan models run only in a mission on this computer that uses this computer's own account for
-  the harness. `orb-locald` refuses them on Core accounts, and Core refuses them in every turn it
-  runs (`GoogleAiPlan.refusal?`), so they never reach Core's router or a fleet machine.
-- Orb knows the plan only from the harness: `opencode auth list`, `pi auth check`, and the error a
-  plan turn ends with (`GoogleAiPlan.classify?`: monthly allowance used, sign in again, account
-  not eligible, pilot ended). `orb-locald` keeps the last status per harness in
-  `google-ai-plan.json` in its state directory and answers `local_google_ai_plan`.
-- The desktop's Inference page shows the plan per harness, with the sign-in command to run in a
-  terminal (Google ends a sign-in after 7 days). The models appear in the OpenCode and Pi
-  pickers on this computer once signed in, with Google's Unpaid Services notice: Google may log,
-  review and use those prompts and code.
-- After 9 January 2027 the models disappear and any turn that names one is refused.
+## Per account
 
-Android cannot run local harnesses, so it has no counterpart.
+The plan belongs to a Gmail account, and Orb already knows those accounts: the Google
+Antigravity accounts in Inference, each with its own plan, quota and VPN route. Each of them can
+hold up to two plan sign-ins, one for OpenCode and one for Pi: each harness has its own Google
+client, so a sign-in made with one cannot be used by the other.
+
+- **Inference** shows a third quota chip on an Antigravity account, "AI Ultra plan", next to
+  "Gemini" and "Claude & GPT": which harnesses are connected and their state (available, monthly
+  allowance used and when it resets, sign in again, not eligible, ended). The expanded account
+  has Connect / Reconnect, Clear and Disconnect per harness. Android shows the same chip and
+  actions.
+- **Signing in** runs the harness's own login on Core (`GoogleAiPlanAccounts.startSignIn`), never
+  Orb's own OAuth code: Core starts `opencode auth login …` or `pi auth login …` under a pty
+  (`script` from util-linux) in a private directory, through the account's VPN exit, and answers
+  Google's link. The user signs in with that account's Google account in their browser and pastes
+  the address the browser ends on (`http://127.0.0.1:…?code=…&state=…`, which cannot load there).
+  Core checks it belongs to this sign-in (same `state`), types it into the harness, and keeps what
+  the harness wrote: Pi's `auth.json` entry or OpenCode's `auth export`, sealed in Core's
+  encrypted store (`Managed.sealPlanLogin`, AES-256-GCM under Core's master key). The sign-in
+  includes the harness's DPoP key. Google ends a sign-in after 7 days; the chip then says
+  "sign in again".
+- **State** (statuses and leases, no secret) lives in `google-ai-plan-accounts.json` in Core's
+  data directory, owned by `OrbCore.GoogleAiPlanAccounts`. No API answer, state file or log line
+  holds a sign-in or a lease token.
+
+## Turns
+
+When a turn uses a plan model in OpenCode or Pi, Core chooses the account
+(`GoogleAiPlanAccounts.choose`, the `Orb.LaunchAdmission.chooseAccountDetailed` rule every
+Antigravity turn follows): among the mission owner's Antigravity accounts in priority order, the
+first whose sign-in for that harness is not waiting for a reconnect, not refused, not parked for
+its monthly allowance and not lent to another turn, and whose VPN route can be had now. It lends
+that sign-in to this one turn (a lease, one turn per sign-in at a time), on whatever machine runs
+it, with the account's VPN exit (Core's account relay, which speaks HTTP `CONNECT` for OpenCode
+and Pi besides SOCKS5 for `agy`). The harness talks to Google
+(`generativelanguage.googleapis.com`) itself: plan models never go through Core's router.
+
+| Where | Pi | OpenCode |
+| --- | --- | --- |
+| Core host | `PI_CODING_AGENT_DIR` per mission with an `auth.json` holding only the sign-in (`0600`) | private `XDG_*` directories per turn, sign-in imported (`auth import --standalone`) |
+| Fleet node, managed VM | same, in the mission's Pi directory; `--provider google-ai-ultra` | `opencode-v2` (OpenCode 2.5.1, beside the default 1.x) put first on `PATH` as `opencode`, private directories, sign-in imported |
+| This computer on Core accounts | `orb-locald` asks `/google-ai-plan-grant`, same files under its state directory | same, with this computer's OpenCode (>= 2.5.1) |
+
+After the turn the harness's refreshed sign-in goes back to Core (`PUT
+/api/google-ai-plan/turn-login`, authorised by the turn's lease token, sent in the body, never
+in `argv`) and is removed from the machine. An OpenCode plan turn starts a fresh session each time
+(the conversation so far arrives in the prompt), because OpenCode keeps sessions and sign-ins in
+one database.
+
+The turn's end decides the sign-in's state (`OrbBin.GoogleAiPlan.classify?`): monthly allowance
+used parks that sign-in until the reset Google names; sign in again and not eligible stop it until
+a reconnect or Clear; success clears it. The next turn then picks another account. The plan is a
+separate pool: nothing here touches Antigravity's Gemini or Claude & GPT quotas.
+
+Plan models appear in the OpenCode and Pi pickers on Core, nodes, and this computer on Core
+accounts, once an account the user may use has a sign-in for that harness (`GET
+/api/google-ai-plan`, `models`), with Google's Unpaid Services notice: Google may log, review and
+use those prompts and code to improve its products. After 9 January 2027 the models disappear and
+any turn that names one is refused (`GoogleAiPlan.refusal?`).
+
+## Risk
+
+Google warns that using the plan through unlisted apps, unofficial plugins or proxies can cost an
+account the feature. Orb uses only the official harnesses with their own sign-in and their own
+requests to Google; it is not a proxy. Lending one sign-in to the harness on other machines (Core,
+nodes, this computer) is still further from the intended single-machine use than signing in on
+each machine. Thomas accepted that risk on 10 December 2026.
+
+## What ops installs on Core
+
+- `pi` >= 1.9.0 and OpenCode >= 2.5.1 on Core's `PATH`, as `opencode-v2` (preferred, so Core's
+  default `opencode` can stay 1.x) or `opencode`. Core uses them for sign-ins and Core-host plan
+  turns (`GoogleAiPlanAccounts.harnessBinary?`); without them the sign-in says what is missing.
+- `script` (util-linux) for the sign-in's pty, and `curl` and `base64` on nodes for the write-back.
+- Nodes get Pi 1.9.0 and `opencode-v2` from the declarative harness bundle
+  (`NodeRelease.defaultCliBundleManifestJVal`) and the provisioning scripts.
+
+## Known limits
+
+- An OpenCode plan turn on a node or this computer has no Orb MCP tools (`sandboxed`): it runs
+  with no Orb configuration, which is OpenCode 1.x's format.
+- A sign-in made with another Google account than the Antigravity account's is not detected.
+- The Gmail account's own VPN route also carries the sign-in on Core; an account on Direct signs
+  in and runs from the machine's own address.

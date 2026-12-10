@@ -60,6 +60,7 @@ lean_lib «OrbCoreTests» where
     .one `OrbCore.LocalOriginTests,
     .one `OrbCore.MacTetherTests,
     .one `OrbCore.NodeLoginSyncTests,
+    .one `OrbCore.GoogleAiPlanAccountsTests,
     .one `OrbCore.MachineTransferTests,
     .one `OrbCore.ManagedAccessTests,
     .one `OrbCore.ManagedBudgetTests,

@@ -617,6 +617,7 @@ fun OrbProvidersSettingsPage(
     val isAdmin = OrbCore.computeIsAdmin(authMode, currentUser)
     var providers by remember(cachedProviders) { mutableStateOf(cachedProviders) }
     var usageEntries by remember { mutableStateOf<Map<String, OrbDict>>(emptyMap()) }
+    var planOverview by remember { mutableStateOf(OrbGooglePlan.Overview()) }
     var healthByProvider by remember { mutableStateOf<Map<String, OrbRow>>(emptyMap()) }
     var cloudAccounts by remember { mutableStateOf<List<OrbRow>>(emptyList()) }
     var cloudUsage by remember { mutableStateOf<Map<String, OrbDict>>(emptyMap()) }
@@ -667,7 +668,14 @@ fun OrbProvidersSettingsPage(
 
     var usageRefreshJob by remember { mutableStateOf<Job?>(null) }
 
+    suspend fun loadGooglePlan() {
+        runCatching { OrbGooglePlan.parseOverview(core.request("/api/google-ai-plan")) }
+            .onSuccess { planOverview = it }
+            .onFailure { if (it is CancellationException) throw it }
+    }
+
     suspend fun loadProvidersAndUsage(forceUsage: Boolean = false) = coroutineScope {
+        val planTask = async { loadGooglePlan() }
         var loadedProviders = providers
         val providersTask = async { runCatching { core.fetchRows("/api/ai/providers", "providers") } }
         val usageTask = async { runCatching { core.fetchDict("/api/ai/providers/usage") } }
@@ -767,6 +775,7 @@ fun OrbProvidersSettingsPage(
         cloudAccountsTask?.await()
             ?.onFailure { if (it is CancellationException) throw it }
             ?.onSuccess { cloudAccounts = it }
+        planTask.await()
 
         cloudUsageTask?.await()
             ?.onFailure { if (it is CancellationException) throw it }
@@ -1405,6 +1414,7 @@ fun OrbProvidersSettingsPage(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            if (providerType == "antigravity") OrbGooglePlanChip(planOverview.account(pid))
                                         }
                                         Icon(
                                             imageVector = Icons.Default.ChevronRight,
@@ -1423,6 +1433,9 @@ fun OrbProvidersSettingsPage(
                                         ) {
                                             if (manages && providerType == "antigravity") AlternativeRouterSettings(core, pid)
                                             AccountVpnSettings(core, pid, providerType == "antigravity")
+                                            if (providerType == "antigravity") {
+                                                OrbGooglePlanSection(core, pid, planOverview, splitName.account.ifEmpty { null }) { loadGooglePlan() }
+                                            }
                                             usageLimitStatus(detail)?.let { limit ->
                                                 Text(
                                                     text = limit.label,

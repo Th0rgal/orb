@@ -18,10 +18,73 @@ def proxyUrl (operatorKey : String) (port : UInt16) (provider account : String)
     !account.isEmpty && !effHost.isEmpty && user.utf8ByteSize ≤ 255)
   return s!"{scheme}://{OrbBin.HttpClient.urlEncodeComponent user}:{password operatorKey user}@{effHost}:{port}"
 
+/-- The same relay URL for clients that speak only HTTP `CONNECT` (Node's and Bun's `fetch`:
+    Pi and OpenCode), with the same credential. -/
+def httpProxyUrl (url : String) : String :=
+  if url.startsWith "socks5h://" then "http://" ++ (url.drop 10).toString
+  else if url.startsWith "socks5://" then "http://" ++ (url.drop 9).toString
+  else url
+
+private def hexNibble? (c : Char) : Option Nat :=
+  if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+  else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+  else none
+
+/-- `%XX`-decoding of a proxy URL's user, as clients may send it undecoded. -/
+private def percentDecoded (s : String) : String := Id.run do
+  let cs := s.toList.toArray
+  let mut out := ByteArray.empty
+  let mut i := 0
+  while i < cs.size do
+    if cs[i]! == '%' && i + 2 < cs.size then
+      match hexNibble? cs[i + 1]!, hexNibble? cs[i + 2]! with
+      | some hi, some lo =>
+        out := out.push (hi * 16 + lo).toUInt8
+        i := i + 3
+      | _, _ =>
+        out := out ++ cs[i]!.toString.toUTF8
+        i := i + 1
+    else
+      out := out ++ cs[i]!.toString.toUTF8
+      i := i + 1
+  return (String.fromUTF8? out).getD s
+
+/-- An HTTP `CONNECT host:port` head with `Proxy-Authorization: Basic …`: the destination and the
+    user and MAC it carries (the SOCKS greeting's credential). -/
+def parseConnect? (head : String) : Option (String × UInt16 × String × String) := do
+  let lines := (head.splitOn "\r\n").filter (!·.isEmpty)
+  let first ← lines.head?
+  let parts := first.splitOn " "
+  guard (parts.length == 3 && parts.head? == some "CONNECT")
+  let target ← parts[1]?
+  let hostPort := target.splitOn ":"
+  guard (hostPort.length == 2)
+  let host ← hostPort.head?
+  let port ← (hostPort.getLast?).bind String.toNat?
+  guard (!host.isEmpty && host.all (fun c => c.isAlphanum || c == '.' || c == '-') && 0 < port && port < 65536)
+  let auth ← lines.findSome? fun l =>
+    if l.toLower.startsWith "proxy-authorization:" then some (l.drop 20).toString.trimAscii.toString else none
+  guard ((auth.take 6).toString.toLower == "basic ")
+  let raw ← OrbBin.PosixExt.base64Decode? (auth.drop 6).toString.trimAscii.toString
+  let cred ← String.fromUTF8? raw
+  let segs := cred.splitOn ":"
+  guard (segs.length ≥ 2)
+  let mac ← segs.getLast?
+  return (host, port.toUInt16, percentDecoded (String.intercalate ":" segs.dropLast), mac)
+
+/-- The account a relay credential names, when its MAC is valid. -/
+private def verify? (key user mac : String) : Option (String × String) := do
+  guard (!key.isEmpty && ctEqString (password key user) mac)
+  let provider := (user.takeWhile (· != '/')).toString
+  let account := (user.drop (provider.length + 1)).toString
+  guard (!provider.isEmpty && !account.isEmpty)
+  return (provider, account)
+
+/-- SOCKS5 greeting and user/password sub-negotiation, the version byte already read. -/
 private def auth? (fd : Fd) (key : String) (deadline : Nat) : IO (Option (String × String)) := do
-  let some hello ← readSocksBytes fd 2 deadline | return none
-  if hello[0]! != 5 then return none
-  let some methods ← readSocksBytes fd hello[1]!.toNat deadline | return none
+  let some count ← readSocksBytes fd 1 deadline | return none
+  let some methods ← readSocksBytes fd count[0]!.toNat deadline | return none
   if !methods.data.contains 2 then
     discard <| writeAll fd ⟨#[5, 255]⟩
     return none
@@ -33,14 +96,10 @@ private def auth? (fd : Fd) (key : String) (deadline : Nat) : IO (Option (String
   let some signature ← readSocksBytes fd size[0]!.toNat deadline | return none
   let some user := String.fromUTF8? name | return none
   let some mac := String.fromUTF8? signature | return none
-  if key.isEmpty || !ctEqString (password key user) mac then
-    discard <| writeAll fd ⟨#[1, 1]⟩
-    return none
-  let provider := (user.takeWhile (· != '/')).toString
-  let account := (user.drop (provider.length + 1)).toString
-  if provider.isEmpty || account.isEmpty then return none
+  let some named := verify? key user mac
+    | discard <| writeAll fd ⟨#[1, 1]⟩; return none
   unless (← writeAll fd ⟨#[1, 0]⟩).isOk do return none
-  return some (provider, account)
+  return some named
 
 private def destination? (fd : Fd) (deadline : Nat) : IO (Option (String × UInt16)) := do
   let some head ← readSocksBytes fd 4 deadline | return none
@@ -71,19 +130,49 @@ private def pump (client upstream : Fd) (stopping : IO Bool) : IO Unit := do
 
 /-- The relay has only one outbound entry point: a verified loopback SOCKS
 listener. Network destinations are resolved by the WireGuard transport. -/
+/-- An HTTP request head, its first byte already read: up to the blank line, at most 8 KiB. -/
+private def readHead (fd : Fd) (first : UInt8) (deadline : Nat) : IO (Option String) := do
+  let mut buf : ByteArray := ByteArray.empty.push first
+  while buf.size < 8192 do
+    let some b ← readSocksBytes fd 1 deadline | return none
+    buf := buf.push b[0]!
+    let n := buf.size
+    if n ≥ 4 && buf[n - 4]! == 13 && buf[n - 3]! == 10 && buf[n - 2]! == 13 && buf[n - 1]! == 10 then
+      return String.fromUTF8? buf
+  return none
+
+/-- One client: SOCKS5 (`agy`, `curl`, Go) or HTTP `CONNECT` (Node and Bun `fetch`: Pi and
+    OpenCode), with the same credential and the same tunnel. -/
 def serve (fd : Fd) (key : String)
     (resolve : String → String → IO (Except String AccountVpnPool.Gateway)) (stopping : IO Bool := pure false) : IO Unit := do
   let deadline := (← IO.monoMsNow) + 10000
-  let some (provider, account) ← auth? fd key deadline | return
-  let some (host, port) ← destination? fd deadline | discard <| reply fd 8; return
-  let .ok gateway ← resolve provider account | discard <| reply fd 2; return
-  if gateway.port == 0 || (← gateway.revoked.get) then discard <| reply fd 2; return
-  let .ok upstream ← tcpConnectTimed "127.0.0.1" gateway.port 5000 | discard <| reply fd 5; return
+  let some first ← readSocksBytes fd 1 deadline | return
+  let http := first[0]! == 67
+  let answer := fun (code : UInt8) => do
+    if http then
+      let line := if code == 0 then "HTTP/1.1 200 Connection Established" else if code == 2 then "HTTP/1.1 403 Forbidden" else "HTTP/1.1 502 Bad Gateway"
+      return (← writeAll fd (line ++ "\r\n\r\n").toUTF8).isOk
+    else reply fd code
+  let some (provider, account, host, port) ← (if http then do
+      let some head ← readHead fd first[0]! deadline | return none
+      let some (host, port, user, mac) := parseConnect? head
+        | discard <| writeAll fd "HTTP/1.1 400 Bad Request\r\n\r\n".toUTF8; return none
+      let some (provider, account) := verify? key user mac
+        | discard <| writeAll fd "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n".toUTF8; return none
+      return some (provider, account, host, port)
+    else do
+      if first[0]! != 5 then return none
+      let some (provider, account) ← auth? fd key deadline | return none
+      let some (host, port) ← destination? fd deadline | discard <| reply fd 8; return none
+      return some (provider, account, host, port)) | return
+  let .ok gateway ← resolve provider account | discard <| answer 2; return
+  if gateway.port == 0 || (← gateway.revoked.get) then discard <| answer 2; return
+  let .ok upstream ← tcpConnectTimed "127.0.0.1" gateway.port 5000 | discard <| answer 5; return
   try
     unless ← negotiateSocks upstream host port ((← IO.monoMsNow) + 10000) do
-      discard <| reply fd 5
+      discard <| answer 5
       return
-    if ← reply fd 0 then pump fd upstream (do return (← gateway.revoked.get) || (← stopping))
+    if ← answer 0 then pump fd upstream (do return (← gateway.revoked.get) || (← stopping))
   finally discard <| closeFd upstream
 
 structure Listener where

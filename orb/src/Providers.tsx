@@ -9,7 +9,7 @@ import { swallow } from "./log";
 import { AntigravityProvider } from "./AntigravityProvider";
 import { ErrorToast } from "./toast";
 import {CloudProviders} from './CloudProviders';
-import { GooglePlanCard } from './GooglePlanCard';
+import { GooglePlanChip, GooglePlanSection } from './GooglePlanAccount';
 import { cloudAccounts } from "./cloudAgentApi";
 import { ProvidersLoadingCard } from "./ProvidersSkeleton";
 import {ProviderUsageChip, ProviderUsageMeter} from './ProviderUsageMeter';
@@ -595,8 +595,6 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
           </div>
         </section>
       </Show>
-
-      <GooglePlanCard />
 
       <Show when={isAdminUser()}>
         <CloudProviders />
@@ -1263,6 +1261,9 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
         <Show when={!open() && p.usage && !p.usage!.error}>
           <UsageSummary usage={p.usage!} />
         </Show>
+        <Show when={!open() && a.provider_type === "antigravity"}>
+          <GooglePlanChip account={a.id} />
+        </Show>
       </>}>
           <Show when={bodyMeta()}>{m => <p class="s-row-desc p-acc-meta" data-testid="provider-added-by">{m()}</p>}</Show>
           <Show when={hasUsageDetails()}>
@@ -1297,6 +1298,9 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
           </Show>
           <Show when={mistralSubscription()}>
             <MistralUsageConnect a={a} usage={p.usage} onUsage={p.onUsage} />
+          </Show>
+          <Show when={a.provider_type === "antigravity"}>
+            <GooglePlanSection account={a.id} email={email()} />
           </Show>
           <Suspense>
             <div class="p-acc-settings">
