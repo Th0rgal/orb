@@ -150,11 +150,21 @@ def defaultCliBundleManifestJVal : JVal :=
       ("format", .str "tar.gz"),
       ("entry", .str "opencode")
     ]),
+    -- OpenCode 2.x beside the default 1.x, for Google AI Ultra plan turns only
+    -- (`docs/harnesses/google-ai-plan.md`): the default `opencode` paths stay on 1.x.
+    ("opencode-v2", .obj #[
+      ("bin", .str "opencode-v2"),
+      ("version", .str "2.5.1"),
+      ("url", .str "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-x64-baseline.tar.gz"),
+      ("sha256", .str "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def"),
+      ("format", .str "tar.gz"),
+      ("entry", .str "opencode")
+    ]),
     ("pi", .obj #[
       ("bin", .str "pi"),
-      ("version", .str "1.7.0"),
-      ("url", .str "https://github.com/earendil-works/pi/releases/download/v1.7.0/pi-linux-x64.tar.gz"),
-      ("sha256", .str "42f7ed67e83f727fe51dd2746d50dc45c7d1784159a9518296a282402ac68f4a"),
+      ("version", .str "1.9.0"),
+      ("url", .str "https://github.com/earendil-works/pi/releases/download/v1.9.0/pi-linux-x64.tar.gz"),
+      ("sha256", .str "fd0226bf0c1d11de33d7915d61fabc06f06c0549e9a5f2d4d936636a0293e842"),
       ("format", .str "pi-tar.gz")
     ])
   ]
@@ -231,26 +241,37 @@ private def hydrateAgyCliBundleSpec (normArch : String) (cliBundle : JVal) : IO 
       |>.push ("harnesses", newHarnesses)
   return .obj updatedBFields
 
-/-- Select architecture-matched Pi standalone binary (`x86_64` vs `aarch64`) when using the default Pi entry. -/
+/-- The `aarch64` builds of the default x86_64 entries (Pi and `opencode-v2`): `(name, x86_64 url, entry)`.
+    An entry a manifest override changed is left as it is. -/
+private def aarch64CliEntries : Array (String × String × JVal) := #[
+  ("pi", "https://github.com/earendil-works/pi/releases/download/v1.9.0/pi-linux-x64.tar.gz", JVal.obj #[
+    ("bin", .str "pi"),
+    ("version", .str "1.9.0"),
+    ("url", .str "https://github.com/earendil-works/pi/releases/download/v1.9.0/pi-linux-arm64.tar.gz"),
+    ("sha256", .str "e3608e828dacdfaf0e02f5fece102ce71a11659027f2c8c902818684de1e27ad"),
+    ("format", .str "pi-tar.gz")]),
+  ("opencode-v2", "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-x64-baseline.tar.gz", JVal.obj #[
+    ("bin", .str "opencode-v2"),
+    ("version", .str "2.5.1"),
+    ("url", .str "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz"),
+    ("sha256", .str "6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372"),
+    ("format", .str "tar.gz"),
+    ("entry", .str "opencode")])]
+
+/-- Select architecture-matched standalone builds (`x86_64` vs `aarch64`) for the default Pi and
+    `opencode-v2` entries. -/
 private def hydrateArchPiCliBundleSpec (normArch : String) (cliBundle : JVal) : JVal :=
   if normArch != "aarch64" then cliBundle
   else
     match cliBundle, cliBundle.field? "harnesses" with
     | .obj bFields, some (.obj hFields) =>
-      let piEntry? := (hFields.find? (fun p => p.1 == "pi")).map Prod.snd
-      let curUrl := (piEntry?.bind (·.fieldStr? "url")).getD ""
-      if curUrl != "https://github.com/earendil-works/pi/releases/download/v1.7.0/pi-linux-x64.tar.gz" then
-        cliBundle
+      let swapped := hFields.map fun (name, entry) =>
+        match aarch64CliEntries.find? (·.1 == name) with
+        | some (_, x64Url, arm) => if entry.fieldStr? "url" == some x64Url then (name, arm) else (name, entry)
+        | none => (name, entry)
+      if renderCompact (.obj swapped) == renderCompact (.obj hFields) then cliBundle
       else
-        let armPi := JVal.obj #[
-          ("bin", .str "pi"),
-          ("version", .str "1.7.0"),
-          ("url", .str "https://github.com/earendil-works/pi/releases/download/v1.7.0/pi-linux-arm64.tar.gz"),
-          ("sha256", .str "cd209cfc90fb94fb4b00ccd785a8d64a4a154f924e52f88febeb6cf36d5c9a24"),
-          ("format", .str "pi-tar.gz")
-        ]
-        let updatedHFields := (hFields.filter (fun p => p.1 != "pi")).push ("pi", armPi)
-        let newHarnesses := JVal.obj updatedHFields
+        let newHarnesses := JVal.obj swapped
         let verHash := (bytesToHexLower (sha256Bytes (renderCompact newHarnesses).toUTF8)).take 16 |>.toString
         let updatedBFields :=
           (bFields.filter (fun p => p.1 != "harnesses" && p.1 != "version"))

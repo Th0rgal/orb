@@ -92,9 +92,13 @@ CLAUDE_SHA256=3cc175d82980c20ab66057d345bd2d913244f8cf1791d10722a1225214b57219
 CODEX_VERSION=0.166.0
 CODEX_URL=https://registry.npmjs.org/@openai/codex/-/codex-$CODEX_VERSION-linux-x64.tgz
 CODEX_SHA256=cbc00a26d3d0e2ceefc4be8891f8a81ef1e349b3b175bc0ae308762bc001fd93
-PI_VERSION=1.7.0
+PI_VERSION=1.9.0
 PI_URL=https://github.com/earendil-works/pi/releases/download/v$PI_VERSION/pi-linux-x64.tar.gz
-PI_SHA256=42f7ed67e83f727fe51dd2746d50dc45c7d1784159a9518296a282402ac68f4a
+PI_SHA256=fd0226bf0c1d11de33d7915d61fabc06f06c0549e9a5f2d4d936636a0293e842
+# OpenCode 2.x beside the default 1.x, only for Google AI Ultra plan turns (docs/harnesses/google-ai-plan.md).
+OPENCODE_V2_VERSION=2.5.1
+OPENCODE_V2_URL=https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_V2_VERSION/opencode-linux-x64-baseline.tar.gz
+OPENCODE_V2_SHA256=44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
 
 verify_sha256() {
   local got
@@ -107,7 +111,7 @@ fetch_pinned() {
   verify_sha256 "$3" "$2"
 }
 
-if [[ ! -x /opt/orb/bin/opencode || ! -x /opt/orb/bin/claude || ! -x /opt/orb/bin/codex || ! -x /opt/orb/bin/pi ]]; then
+if [[ ! -x /opt/orb/bin/opencode || ! -x /opt/orb/bin/opencode-v2 || ! -x /opt/orb/bin/claude || ! -x /opt/orb/bin/codex || ! -x /opt/orb/bin/pi ]]; then
   dl_dir=$(mktemp -d /tmp/.orb-tools.XXXXXX)
   trap 'rm -rf "$dl_dir"' EXIT
   install -d -m 0755 "$TOOLS_DIR"
@@ -120,6 +124,16 @@ if [[ ! -x /opt/orb/bin/opencode || ! -x /opt/orb/bin/claude || ! -x /opt/orb/bi
       chmod 0755 "$oc_dir/opencode"
     fi
     ln -sfn "$oc_dir/opencode" /opt/orb/bin/opencode
+  fi
+  if [[ ! -x /opt/orb/bin/opencode-v2 ]]; then
+    oc2_dir=$TOOLS_DIR/opencode-v2/$OPENCODE_V2_VERSION
+    if [[ ! -x $oc2_dir/opencode ]]; then
+      fetch_pinned "$OPENCODE_V2_URL" "$OPENCODE_V2_SHA256" "$dl_dir/opencode-v2.tgz"
+      install -d -m 0755 "$oc2_dir"
+      tar -xzf "$dl_dir/opencode-v2.tgz" -C "$oc2_dir" --no-same-owner opencode
+      chmod 0755 "$oc2_dir/opencode"
+    fi
+    ln -sfn "$oc2_dir/opencode" /opt/orb/bin/opencode-v2
   fi
   if [[ ! -x /opt/orb/bin/claude ]]; then
     cl_dir=$TOOLS_DIR/claude/$CLAUDE_VERSION

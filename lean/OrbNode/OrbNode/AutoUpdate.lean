@@ -334,7 +334,8 @@ def collectLocalCliVersions (stateDir : String) (force : Bool := false) : IO (Ar
     let (cachedAt, cached) ← cliVersionCache.atomically get
     if cachedAt > 0 && nowSec < cachedAt + 60 && !cached.isEmpty then
       return cached
-  let tools := #[("agy", "agy"), ("claude", "claude"), ("codex", "codex"), ("opencode", "opencode"), ("pi", "pi")]
+  let tools := #[("agy", "agy"), ("claude", "claude"), ("codex", "codex"), ("opencode", "opencode"),
+    ("opencode-v2", "opencode-v2"), ("pi", "pi")]
   let mut out : Array (String × String) := #[]
   for (name, bin) in tools do
     let mut ver := ""
@@ -900,9 +901,10 @@ private def installDownloadedHarnessFromFile
       | .error e => return .error e
       | .ok () => return .ok ()
     else
+      -- The archive's own file name (`entry`), which may differ from the command (`opencode-v2`).
       let binFile :=
-        let cand1 := destDir / spec.bin
-        cand1.toString
+        let fileName := if spec.entry.isEmpty then spec.bin else ((spec.entry.splitOn "/").getLast?.getD spec.bin)
+        (destDir / fileName).toString
       let _ ← chmod binFile 0o755
       let _ ← IO.Process.output { cmd := "ln", args := #["-sfn", binFile, targetLink] }
       return .ok ()

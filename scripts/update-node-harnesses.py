@@ -26,7 +26,7 @@ import urllib.request
 ROOT = Path('/opt/sandboxed-tools')
 HARNESS_TOOLS_ROOT = Path('/opt/sandboxed-harnesses')
 DEFAULT_VIBE_VERSION = '2.19.1'
-DEFAULT_PI_VERSION = '1.7.0'
+DEFAULT_PI_VERSION = '1.9.0'
 ORIGINS = (
     'https://registry.npmjs.org/',
     'https://api.github.com/repos/anomalyco/opencode/',
