@@ -348,6 +348,27 @@ def check_leanci_queue(problems):
             + (f"; refusals: {refusals}" if refusals else ""))
 
 
+LEANCI_CAS_DISK_ALERT_PCT = 80.0
+
+
+def check_leanci_cas_disk(problems):
+    """cas.lean.ci tier-1 volume above 80% (10 Dec 2026: it filled and every upload failed)."""
+    url = ENV("ORB_MONITOR_LEANCI_CAS_URL", "https://cas.lean.ci").rstrip("/") + "/healthz"
+    req = urllib.request.Request(url, headers={"User-Agent": "orb-monitor"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        health = json.load(r)
+    tier1 = health.get("tier1") or {}
+    if not tier1.get("fs_total_bytes"):
+        return  # a cas without the tier1 report
+    used = float(tier1.get("fs_used_pct") or 0)
+    if used > LEANCI_CAS_DISK_ALERT_PCT:
+        gib = 1 << 30
+        problems["leanci:cas-disk"] = (
+            f"lean.ci CAS volume {used:.0f}% full "
+            f"({int(tier1.get('fs_avail_bytes') or 0) // gib} GiB free of {int(tier1['fs_total_bytes']) // gib} GiB; "
+            f"tier-1 blobs {int(tier1.get('blobs_bytes') or 0) // gib} GiB, cap {int(tier1.get('blobs_cap_bytes') or 0) // gib} GiB)")
+
+
 def warn_paloma(text, opened, cleared):
     """POST the report to Paloma's webhook, signed like Core's own forwarder
     (GitHub-style X-Hub-Signature-256 over the raw body)."""
@@ -458,7 +479,7 @@ def main():
     except (OSError, sqlite3.Error, ValueError, TypeError):
         THRESHOLDS.update(DEFAULT_THRESHOLDS)
         problems["config:monitor"] = "cannot read valid monitor thresholds; using defaults"
-    for check in (check_health, check_proxy, check_missions, check_machines, check_units, check_builds, check_sidecar, check_leanci_queue):
+    for check in (check_health, check_proxy, check_missions, check_machines, check_units, check_builds, check_sidecar, check_leanci_queue, check_leanci_cas_disk):
         try:
             check(problems, info) if check is check_health else check(problems)
         except Exception as exc:  # a broken check is itself a problem, never a crash
