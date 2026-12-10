@@ -533,7 +533,9 @@ def submitSignIn (root id userId pasted : String) (admin : Bool) (now : Nat) (ex
   let some url := OrbBin.GoogleAiPlan.acceptRedirect? s.url pasted
     | signIns.atomically (modify (·.push s)); return .error "Paste the whole address your browser ended on after signing in (http://127.0.0.1:…/…?code=…&state=…), from this sign-in."
   try
-    s.input.putStr (url ++ "\n")
+    -- Enter is `\r` on a terminal: OpenCode's paste prompt is a raw-mode text field that ignores
+    -- `\n` (the address was typed but never submitted, and the request timed out); Pi accepts both.
+    s.input.putStr (url ++ "\r")
     s.input.flush
   catch _ => pure ()
   let code? ← waitFor exitWaitSecs s.child.tryWait

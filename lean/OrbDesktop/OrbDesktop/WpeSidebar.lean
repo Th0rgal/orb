@@ -331,12 +331,18 @@ def jsListen : String :=
   "()=>window.webkit.messageHandlers.orbNative.postMessage({command:'__leanui_rows_changed'}));'ok'"
 
 /-- Tells the shell, at most once per frame, that the page scrolled (any scroller: wheel, momentum,
-    keys, script) or resized, so it replays the pointer and `:hover` follows the content. -/
+    keys, script), resized, or changed layout (elements added or removed, a click), so it replays
+    the pointer and `:hover` follows the content. -/
 def jsHoverReplay : String :=
   "(()=>{if(window.__orbHoverReplay)return;window.__orbHoverReplay=1;let q=0;" ++
   "const f=()=>{if(q)return;q=1;requestAnimationFrame(()=>{q=0;" ++
   "window.webkit.messageHandlers.orbNative.postMessage({command:'__leanui_scrolled'})})};" ++
-  "addEventListener('scroll',f,{capture:true,passive:true});addEventListener('resize',f,{passive:true})})();'ok'"
+  "addEventListener('scroll',f,{capture:true,passive:true});addEventListener('resize',f,{passive:true});" ++
+  -- Content that moves without a scroll: rows expanding or arriving (at most every 100 ms), and
+  -- the layout a click starts (an expanding row, a panel opening).
+  "let t=0;const g=()=>{if(t)return;t=setTimeout(()=>{t=0;f()},100)};" ++
+  "new MutationObserver(g).observe(document.documentElement,{childList:true,subtree:true});" ++
+  "addEventListener('pointerup',()=>{g();setTimeout(f,350)},{capture:true,passive:true})})();'ok'"
 
 /-- The page call for an action (`eval_wv_target` / `toggle_row_expand` of `gtk_chrome.c`). -/
 def jsAction : Action → String
