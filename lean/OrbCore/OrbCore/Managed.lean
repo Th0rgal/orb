@@ -2,6 +2,7 @@
   OrbCore.Managed: Pure-Lean Managed Compute Fleet (`boat.dev`), Service-Scoped Sandbox Prefix,
   Reverse Long-Poll Relay, Budget Ledger & `sandboxed-sh deploy --service` Confinement (`0 import Lean`, `0 sorryAx`).
 -/
+import OrbCore.ProcessState
 import Orb.Kernel
 import Orb.ManagedNode
 import OrbBin.Json
@@ -532,22 +533,6 @@ def chooseManagedProviderAfterRefusal {m : Type → Type} [Monad m] (named? : Op
   let mapped := if choice.provider == "leanci" then size?.bind leanciClosestBoatSize else none
   return some { provider := managedFallbackProvider, fallbackFrom := choice.provider, fallbackReason := error,
     size? := mapped }
-
-/-- A spawn waiting in its provider's queue for capacity: since when, how long it has
-    waited at its last observation, its bounds, and the provider's position and ETA
-    when it reports them. Held only in memory by the process running the wait
-    (`ManagedProvisioning.bootstrapAndWait`), which removes it when the wait ends. -/
-structure ManagedQueueWait where
-  machineId : String
-  queuedSinceSec : UInt64
-  waitedSecs : UInt64
-  maxWaitSecs : UInt64
-  fallbackAfterSecs? : Option UInt64 := none
-  position? : Option Nat := none
-  etaSecs? : Option Nat := none
-  deriving Repr, BEq
-
-initialize managedQueueWaits : IO.Ref (Array ManagedQueueWait) ← IO.mkRef #[]
 
 def noteManagedQueueWait (wait : ManagedQueueWait) : IO Unit :=
   managedQueueWaits.modify fun all => (all.filter (·.machineId != wait.machineId)).push wait
@@ -1098,8 +1083,9 @@ def applyVmLifecycle (st : ManagedComputeStore) (machineId : String) (ev : VmSli
         return .ok (next, effs)
 
 /-- The provider's declared shape for a machine's size, when Core knows it. -/
-def managedSizeSpec? (provider size : String) : Option ManagedProvider.Size :=
-  (ManagedProvider.declaration? (canonicalizeProvider provider)).bind fun entry =>
+def managedSizeSpec? (provider size : String) (rate : UInt64 := OrbCore.ManagedProvider.leanciDefaultMilliCentsPerVcpuHour) :
+    Option ManagedProvider.Size :=
+  (ManagedProvider.declaration? (canonicalizeProvider provider) rate).bind fun entry =>
     entry.sizes.find? (·.name == size)
 
 private def bandwidthRateCap (limits : JVal) : Option Nat := do
@@ -1196,7 +1182,7 @@ private def admitMissionComputeBandwidthTx (st : ManagedComputeStore)
       | return .error "managed_bandwidth_read_failed"
     if budgetRows.size > 1 then
       let limits := (OrbBin.Json.parse (cell budgetRows[1]! 0)).toOption.getD (.obj #[])
-      let some shape := managedSizeSpec? provider size
+      let some shape := managedSizeSpec? provider size (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)
         | return .error "managed_bandwidth_shape_unknown"
       if let some cap := limits.fieldNat? "compute_vcpu_per_min" then
         if shape.cpu > cap then return .error "managed_compute_vcpu_bandwidth_exceeded"
@@ -1454,7 +1440,7 @@ private def admitManagedCostTx (st : ManagedComputeStore) (fleet : ManagedFleetS
       | return .error "managed_bandwidth_read_failed"
     if budgetRows.size > 1 then
       let limits := (OrbBin.Json.parse (cell budgetRows[1]! 0)).toOption.getD (.obj #[])
-      let some shape := managedSizeSpec? provider size
+      let some shape := managedSizeSpec? provider size (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)
         | return .error "managed_bandwidth_shape_unknown"
       let requestedCpu := shape.cpu
       if let some cap := limits.fieldNat? "compute_vcpu_per_min" then
@@ -2441,7 +2427,8 @@ def renderManagedProvidersJson
     (userPrefs : Array (String × Bool) := #[])
     (configuredProviders : Array String := #[])
     (disabledProviders : Array String := #[])
-    (observations : Array (String × JVal) := #[]) : String :=
+    (observations : Array (String × JVal) := #[])
+    (leanciRate : UInt64 := OrbCore.ManagedProvider.leanciDefaultMilliCentsPerVcpuHour) : String :=
   let items := knownProviders.map fun p =>
     let globallyConfigured := configuredProviders.any (fun cp => canonicalizeProvider cp == p) || (p == "boat" && st.boatEnabled)
     let globallyEnabled := st.enabled && !disabledProviders.contains p &&
@@ -2457,12 +2444,12 @@ def renderManagedProvidersJson
       ("effective_enabled", .bool effectiveEnabled), ("availability", observation),
       ("credential_source", if isAdmin && globallyConfigured then .str "settings" else .null),
       ("key_hint", if isAdmin && globallyConfigured then .str "••••" else .null)
-    ] ++ ManagedProvider.catalogFields p))
+    ] ++ ManagedProvider.catalogFields p (rate := leanciRate)))
   "[" ++ String.intercalate "," items.toList ++ "]"
 
 /-- Hourly price as a JSON number of dollars, from the declared milli-cent rate. -/
-def managedUsdPerHourJson (provider size : String) : String :=
-  match managedSizeSpec? provider size with
+def managedUsdPerHourJson (provider size : String) (rate : UInt64 := OrbCore.ManagedProvider.leanciDefaultMilliCentsPerVcpuHour) : String :=
+  match managedSizeSpec? provider size rate with
   | none => "null"
   | some spec =>
     let fraction := toString (spec.milliCentsPerHour % 100000)
@@ -2482,8 +2469,8 @@ def managedSpawnToReadySec? (m : ManagedMachine) : Option Nat :=
 def managedMachineInstance (name : String) : String :=
   if name.startsWith "orb-managed-dev-" then "dev" else "prod"
 
-def renderManagedMachineItemJson (m : ManagedMachine) : String :=
-  s!"\{\"instance\":{jsonEscape (managedMachineInstance m.sandboxName)},\"id\":{jsonEscape m.id},\"name\":{jsonEscape m.sandboxName},\"sandbox_name\":{jsonEscape m.sandboxName},\"provider\":{jsonEscape m.provider},\"provider_id\":{jsonEscape (ManagedProvider.publicProviderId m.provider m.effectiveProviderId)},\"node_id\":{jsonEscape s!"managed-{m.id}"},\"image\":{jsonEscape m.image},\"size\":{jsonEscape m.size},\"cpu\":{optNatJson ((managedSizeSpec? m.provider m.size).map (·.cpu))},\"ram_gb\":{optNatJson ((managedSizeSpec? m.provider m.size).map (·.ramGb))},\"state\":{jsonEscape m.status},\"owner_mission\":{jsonEscape m.ownerMission},\"owner_mission_id\":{if m.ownerMission.isEmpty then "null" else jsonEscape m.ownerMission},\"owner_kind\":{if m.ownerKind.isEmpty then "\"user\"" else jsonEscape m.ownerKind},\"node_boot_epoch\":{m.nodeBootEpoch},\"last_poll_sec\":{m.lastPollSec},\"created_at_sec\":{m.createdAtSec},\"expires_at_sec\":{m.expiresAtSec},\"created_at\":{jsonEscape (formatEpochIso8601Utc m.createdAtSec)},\"expires_at\":{jsonEscape (formatEpochIso8601Utc m.expiresAtSec)},\"deletable_at\":{if m.deletableAtSec == 0 then "null" else jsonEscape (formatEpochIso8601Utc m.deletableAtSec)},\"deletable_at_sec\":{m.deletableAtSec},\"spent_cents\":{m.spentCents},\"cost_usd\":{formatCentsUsd2 m.spentCents},\"usd_per_hour\":{managedUsdPerHourJson m.provider m.size},\"expiry_provider_state\":{jsonEscape m.expiryProviderState},\"expiry_cleanup_state\":{jsonEscape m.expiryCleanupState},\"ledger_closed\":{if m.status == "destroyed" || m.expiryCleanupState == "completed" then "true" else "false"},\"cordoned\":{if m.cordoned then "true" else "false"},\"provider_fallback\":{renderCompact (providerFallbackJVal m.provider m.fallbackFrom m.fallbackReason)},\"ready_at_sec\":{if m.readyAtSec == 0 then "null" else toString m.readyAtSec},\"spawn_to_ready_sec\":{optNatJson (managedSpawnToReadySec? m)}}"
+def renderManagedMachineItemJson (m : ManagedMachine) (leanciRate : UInt64 := OrbCore.ManagedProvider.leanciDefaultMilliCentsPerVcpuHour) : String :=
+  s!"\{\"instance\":{jsonEscape (managedMachineInstance m.sandboxName)},\"id\":{jsonEscape m.id},\"name\":{jsonEscape m.sandboxName},\"sandbox_name\":{jsonEscape m.sandboxName},\"provider\":{jsonEscape m.provider},\"provider_id\":{jsonEscape (ManagedProvider.publicProviderId m.provider m.effectiveProviderId)},\"node_id\":{jsonEscape s!"managed-{m.id}"},\"image\":{jsonEscape m.image},\"size\":{jsonEscape m.size},\"cpu\":{optNatJson ((managedSizeSpec? m.provider m.size).map (·.cpu))},\"ram_gb\":{optNatJson ((managedSizeSpec? m.provider m.size).map (·.ramGb))},\"state\":{jsonEscape m.status},\"owner_mission\":{jsonEscape m.ownerMission},\"owner_mission_id\":{if m.ownerMission.isEmpty then "null" else jsonEscape m.ownerMission},\"owner_kind\":{if m.ownerKind.isEmpty then "\"user\"" else jsonEscape m.ownerKind},\"node_boot_epoch\":{m.nodeBootEpoch},\"last_poll_sec\":{m.lastPollSec},\"created_at_sec\":{m.createdAtSec},\"expires_at_sec\":{m.expiresAtSec},\"created_at\":{jsonEscape (formatEpochIso8601Utc m.createdAtSec)},\"expires_at\":{jsonEscape (formatEpochIso8601Utc m.expiresAtSec)},\"deletable_at\":{if m.deletableAtSec == 0 then "null" else jsonEscape (formatEpochIso8601Utc m.deletableAtSec)},\"deletable_at_sec\":{m.deletableAtSec},\"spent_cents\":{m.spentCents},\"cost_usd\":{formatCentsUsd2 m.spentCents},\"usd_per_hour\":{managedUsdPerHourJson m.provider m.size leanciRate},\"expiry_provider_state\":{jsonEscape m.expiryProviderState},\"expiry_cleanup_state\":{jsonEscape m.expiryCleanupState},\"ledger_closed\":{if m.status == "destroyed" || m.expiryCleanupState == "completed" then "true" else "false"},\"cordoned\":{if m.cordoned then "true" else "false"},\"provider_fallback\":{renderCompact (providerFallbackJVal m.provider m.fallbackFrom m.fallbackReason)},\"ready_at_sec\":{if m.readyAtSec == 0 then "null" else toString m.readyAtSec},\"spawn_to_ready_sec\":{optNatJson (managedSpawnToReadySec? m)}}"
 
 def renderManagedMachinesJson
     (st : ManagedFleetState)
@@ -2493,22 +2480,24 @@ def renderManagedMachinesJson
     (userSpentTodayCents : UInt64 := 0)
     (userDailyCapCents? : Option UInt64 := none)
     (configuredProviders : Array String := #[])
-    (disabledProviders : Array String := #[]) : String :=
+    (disabledProviders : Array String := #[])
+    (leanciRate : UInt64 := OrbCore.ManagedProvider.leanciDefaultMilliCentsPerVcpuHour) : String :=
   match callerUserId? with
   | none =>
     let active := (st.machines.filter (fun m => m.status == "ready" || m.status == "provisioning")).size
     let enStr := if st.enabled then "true" else "false"
     let boatStr := if st.boatEnabled then "true" else "false"
-    let items := st.machines.map renderManagedMachineItemJson
+    let items := st.machines.map (renderManagedMachineItemJson · leanciRate)
     s!"\{\"enabled\":{enStr},\"boat_enabled\":{boatStr},\"active_machines\":{active},\"max_concurrent\":{st.maxConcurrent},\"spent_today_cents\":{st.spentTodayCents},\"daily_cap_cents\":{st.dailyCapCents},\"machines\":[{String.intercalate "," items.toList}],\"budget\":{renderManagedBudgetJson st}}"
   | some uid =>
     let visible := st.machines.filter (fun m => m.ownerUserId == uid)
     let active := (visible.filter (fun m => m.status == "ready" || m.status == "provisioning")).size
     let enStr := if st.enabled then "true" else "false"
     let boatStr := if st.boatEnabled then "true" else "false"
-    let items := visible.map renderManagedMachineItemJson
+    let items := visible.map (renderManagedMachineItemJson · leanciRate)
     let budgetJson := renderManagedBudgetJson st (some uid) userSpentTodayCents userDailyCapCents?
     let provsJson := renderManagedProvidersJson st isAdmin userPrefs configuredProviders disabledProviders
+      (leanciRate := leanciRate)
     s!"\{\"enabled\":{enStr},\"boat_enabled\":{boatStr},\"active_machines\":{active},\"max_concurrent\":{st.maxConcurrent},\"spent_today_cents\":{userSpentTodayCents},\"daily_cap_cents\":{st.dailyCapCents},\"machines\":[{String.intercalate "," items.toList}],\"sizes\":[],\"providers\":{provsJson},\"budget\":{budgetJson},\"daily_spend\":[]}"
 
 def renderRelayPollJson (cmd : ManagedRelayCommand) : String :=

@@ -19,6 +19,7 @@
   - `GET /api/providers/discovery`, `GET /api/providers/catalog`, `GET /api/providers/snapshots`, `POST /api/providers/catalog/refresh`
   - 300s `AntigravityModelsCache` so `/api/providers/antigravity-models` and `/api/providers/backend-models` never block
 -/
+import OrbCore.ProcessState
 import Std.Sync.Mutex
 import Orb.ProviderLogin
 import Orb.HarnessCloudSpec
@@ -388,7 +389,6 @@ private def writeDataJsonFile (workingDir storeRoot relName : String) (jv : JVal
     storeRoot
   let _ ← writeAtomicPrivate0600 (System.FilePath.mk s!"{dir}/{relName}") ((renderPretty jv) ++ "\n").toUTF8
 
-private initialize legacyAiProvidersJsonMu : Std.Mutex Unit ← Std.Mutex.new ()
 
 /-- Remove a deleted provider ID from any legacy `ai_providers.json` file so
     `loadHydratedProviders` does not resurrect a deleted provider on the next read.

@@ -14,6 +14,7 @@
     sign in again and not eligible stop it until a reconnect or a manual clear, success clears.
   - Nothing here touches Antigravity's own quota pools: the plan is a separate allowance.
 -/
+import OrbCore.ProcessState
 import Std.Sync.Mutex
 import LeanSys.Auth
 import Orb.LaunchAdmission
@@ -103,8 +104,6 @@ def load (root : String) : IO State := do
 
 private def save (root : String) (st : State) : IO Unit := do
   discard <| OrbBin.PosixExt.writeAtomicPrivate0600 (statePath root) ((renderCompact st.toJson ++ "\n").toUTF8)
-
-initialize stateLock : Std.Mutex Unit ← Std.Mutex.new ()
 
 /-- Read, change and write the state under the one lock (this module is its only writer). -/
 def update {α : Type} (root : String) (f : State → State × α) : IO α :=
@@ -329,8 +328,6 @@ private def findHarnessBinary? (harness : String) : IO (Except String String) :=
   let want := String.intercalate "." (min.map toString)
   return .error s!"{OrbBin.GoogleAiPlan.harnessName harness} {want} or newer is not installed on Orb Core ({String.intercalate " or " names.toList}). See docs/harnesses/google-ai-plan.md."
 
-initialize binaryCache : IO.Ref (Array (String × String × Nat)) ← IO.mkRef #[]
-
 /-- How long a found harness binary is trusted without asking it for its version again. -/
 def binaryCacheMs : Nat := 600000
 
@@ -407,28 +404,6 @@ def finishHostTurn (root mission : String) (err? : Option String) (now : Nat) : 
   discard <| finish root mission err? now
 
 /-! ## Signing in on Core -/
-
-abbrev SignInChild := IO.Process.Child { stdin := .null, stdout := .piped, stderr := .null }
-
-/-- One harness sign-in in progress: the harness's own login under `script` (a pty), in a private
-    directory, waiting for the address the user pastes. -/
-structure SignIn where
-  id : String
-  account : String
-  harness : String
-  userId : String
-  dir : String
-  bin : String
-  url : String
-  startedAt : Nat
-  input : IO.FS.Handle
-  child : SignInChild
-  output : IO.Ref String
-  /-- `waiting` (for the paste), `completing` (the harness exchanges the code), `completed` or
-      `failed`, with a message. A finished sign-in stays answerable until it expires. -/
-  phase : IO.Ref (String × String)
-
-initialize signIns : Std.Mutex (Array SignIn) ← Std.Mutex.new #[]
 
 /-- How long a sign-in waits for its pasted address. -/
 def signInTtlSecs : Nat := 900

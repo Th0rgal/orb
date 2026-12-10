@@ -8,6 +8,7 @@
     `<dataRoot>/node_update_status.json` so fleet endpoints surface convergence & rollbacks.
   (`0 import Lean`, `0 sorryAx`).
 -/
+import OrbCore.ProcessState
 import Std.Sync.Mutex
 import Std.Data.HashMap
 import LeanSys.Auth
@@ -20,12 +21,6 @@ namespace OrbCore.NodeRelease
 open LeanSys.Auth
 open OrbBin.Json
 open OrbBin.PosixExt
-
-private initialize releaseBinaryShaCache : Std.Mutex (Std.HashMap String (UInt64 × IO.FS.SystemTime × String)) ←
-  Std.Mutex.new {}
-
-private initialize agyVersionCache : Std.Mutex (Std.HashMap String (UInt64 × IO.FS.SystemTime × String)) ←
-  Std.Mutex.new {}
 
 private def allowedReleaseBinaryName (name : String) : Bool :=
   name == "sandboxed-node" || name == "orb-privd" || name == "agy"

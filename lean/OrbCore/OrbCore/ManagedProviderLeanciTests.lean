@@ -80,11 +80,20 @@ def run : IO Unit := do
   check ((leanciProfilesAt 835).map (·.size.milliCentsPerHour) == #[1670, 3340, 6680, 13360, 20040, 26720] &&
     (leanciProfilesAt 0).all (·.size.milliCentsPerHour == 0) &&
     (leanciProfilesAt 835).all (fun p => p.size.milliCentsPerHour == p.size.cpu.toUInt64 * 835) &&
-    leanciProfiles.map (·.size) == (leanciProfilesAt leanciMilliCentsPerVcpuHour).map (·.size))
+    leanciProfiles.map (·.size) == (leanciProfilesAt leanciDefaultMilliCentsPerVcpuHour).map (·.size))
     "every size costs its vCPUs times the rate; rate 0 is free"
   -- Boat's list price is 0.9 cents per vCPU-hour; the default lean.ci rate sits just under it.
   check ((leanciProfilesAt 835).all (fun p => p.size.milliCentsPerHour ≤ p.size.cpu.toUInt64 * 900)) "comparable with Boat"
-  let rate := leanciMilliCentsPerVcpuHour
+  -- The configured rate is read once and kept; it is what the environment says.
+  let configured ← leanciMilliCentsPerVcpuHour
+  check (configured == leanciMilliCentsPerVcpuHourOf (← IO.getEnv "SANDBOXED_MANAGED_LEANCI_CENTS_PER_VCPU_HOUR") &&
+    (← leanciMilliCentsPerVcpuHour) == configured) "the lean.ci rate comes from the environment, read once"
+  check ((leanciDeclarationAt 1000).sizes.all (fun size => size.milliCentsPerHour == size.cpu.toUInt64 * 1000) &&
+    ((leanciDeclarationAt 1000).quoteCents "small" 60).toOption == some ((2 * 1000 * 60 + 59999) / 60000) &&
+    (leanciQuoteCents "small" 60 1000).toOption == some ((2 * 1000 * 60 + 59999) / 60000) &&
+    ((leanciCatalogProfiles .null 1000).all (fun (p, _) => p.size.milliCentsPerHour == p.size.cpu.toUInt64 * 1000)))
+    "a configured rate prices the declaration, quotes and catalog"
+  let rate := leanciDefaultMilliCentsPerVcpuHour
   let expectQuote (cpu ttl : UInt64) : UInt64 := (cpu * rate * ttl + 59999) / 60000
   check (entry.sizes.all (fun size => size.milliCentsPerHour == size.cpu.toUInt64 * rate) &&
     leanciProfiles.all (fun p => (quote "leanci" p.size.name 720).toOption == some (expectQuote p.size.cpu.toUInt64 720)) &&

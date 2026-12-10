@@ -548,6 +548,8 @@ private def bindLoopbackPortPool (baseHint : UInt16) : IO (Except String (Fd × 
     return .ok (pFd, pPort, sFds, sPorts)
 
 def main (args : List String) : IO UInt32 := do
+  -- Before anything is served: a reattached run settles through this hook.
+  installReattachedSettleHook
   if args.contains "--version" then
     IO.println "orb-locald 0.13.0 (Lean 4)"
     return 0
