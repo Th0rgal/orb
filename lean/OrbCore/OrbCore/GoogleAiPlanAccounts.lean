@@ -563,11 +563,13 @@ private def completeSignIn (root : String) (s : SignIn) (now exitWaitSecs : Nat)
     match code? with
     | none => pure (.error "The sign-in did not finish in time. Start again.")
     | some code =>
-      if code != 0 then return .error (OrbBin.GoogleAiPlan.failureLine out)
-      let raw? ← signInLogin s
-      match raw?.bind (OrbBin.GoogleAiPlan.loginOf? s.harness) with
-      | none => pure (.error s!"{OrbBin.GoogleAiPlan.harnessName s.harness} finished without a Google AI Ultra plan sign-in.")
-      | some login => connect root s.account s.harness login now
+      -- `return` here would leave `completeSignIn` itself (an `IO Unit`): answer with `pure`.
+      if code != 0 then pure (.error (OrbBin.GoogleAiPlan.failureLine out))
+      else
+        let raw? ← signInLogin s
+        match raw?.bind (OrbBin.GoogleAiPlan.loginOf? s.harness) with
+        | none => pure (.error s!"{OrbBin.GoogleAiPlan.harnessName s.harness} finished without a Google AI Ultra plan sign-in.")
+        | some login => connect root s.account s.harness login now
   stopSignIn s
   match result with
   | .ok () =>
