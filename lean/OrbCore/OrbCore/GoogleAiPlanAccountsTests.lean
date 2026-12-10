@@ -234,6 +234,13 @@ private def nodeCommandTests (tmp : String) : IO Unit := do
   let left ← (System.FilePath.mk tmp).readDir
   check (!left.any (·.fileName.startsWith "orb-plan-oc.")) "the turn directory is removed"
 
+/-- Poll a sign-in until it has finished (`completed` / `failed`), as the clients do. -/
+private def awaitSignIn (id userId : String) : IO (Option (String × String)) :=
+  waitFor 15 do
+    match ← signInStatus id userId false with
+    | some (phase, msg) => return if phase == "completed" || phase == "failed" then some (phase, msg) else none
+    | none => return some ("gone", "")
+
 /-- The harness's sign-in, driven through a fake `script` and a fake Pi. -/
 private def signInTests (root tmp : String) : IO Unit := do
   let now := 1797000000
@@ -258,16 +265,30 @@ private def signInTests (root tmp : String) : IO Unit := do
   check (url == "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=S1&nonce=n") s!"link: {url}"
   check ((← submitSignIn root id "user-2" "http://127.0.0.1:1/cb?code=c&state=S1" false now).isOk == false) "another user cannot finish it"
   check ((← submitSignIn root id "user-1" "http://127.0.0.1:1/cb?code=c&state=WRONG" false now).isOk == false) "a wrong paste is refused"
-  check (← submitSignIn root id "user-1" "http://127.0.0.1:1/cb?code=c&state=S1" false now 10).isOk "the sign-in finishes"
+  check ((← signInStatus id "user-1" false) == some ("waiting", "")) "after a wrong paste the sign-in still waits"
+  let connected ← IO.mkRef false
+  check (match ← submitSignIn root id "user-1" "http://127.0.0.1:1/cb?code=c&state=S1" false now 10 (connected.set true) with
+    | .ok phase => phase == "completing" | .error _ => false) "the paste is answered at once: completing"
+  check ((← awaitSignIn id "user-1") == some ("completed", "Connected")) "the sign-in completes in the background"
+  check (← connected.get) "the completion is reported"
+  check (match ← submitSignIn root id "user-1" "http://127.0.0.1:1/cb?code=c&state=S1" false now 10 with
+    | .ok phase => phase == "completed" | .error _ => false) "a second paste answers the phase"
   let .ok sealed ← OrbCore.Managed.openPlanLogin root (slotOf "acct-3" "pi") | check false "signed-in login sealed"
   check (hasSub sealed "\"s1\"") "the harness's sign-in is kept"
   check (hasLogin (← load root) "acct-3" "pi") "the account shows the sign-in"
   check (!(← System.FilePath.pathExists s!"{root}/google-ai-plan/sign-in/{id}")) "the sign-in directory is removed"
   -- A harness that fails says why, without any address.
   let .ok (id2, _) ← startSignIn root "acct-3" "pi" "user-1" pi #[] now launcher 10 | check false "second sign-in"; return
-  match ← submitSignIn root id2 "user-1" "http://127.0.0.1:1/cb?code=c&state=S1" false now 10 with
-  | .error e => check (e == "Failed: no VPN proxy") s!"failure line: {e}"
-  | .ok () => check false "a sign-in without its VPN exit fails"
+  discard <| submitSignIn root id2 "user-1" "http://127.0.0.1:1/cb?code=c&state=S1" false now 10
+  match ← awaitSignIn id2 "user-1" with
+  | some ("failed", e) => check (e == "Failed: no VPN proxy") s!"failure line: {e}"
+  | other => check false s!"a sign-in without its VPN exit fails: {other}"
+  -- An expired sign-in is gone: its status, its paste and its process.
+  let .ok (id3, _) ← startSignIn root "acct-3" "pi" "user-1" pi #[] now launcher 10 | check false "third sign-in"; return
+  sweepSignIns (now + signInTtlSecs)
+  check ((← signInStatus id3 "user-1" false).isNone) "an expired sign-in has no status"
+  check ((← submitSignIn root id3 "user-1" "http://127.0.0.1:1/cb?code=c&state=S1" false now).isOk == false) "an expired sign-in takes no paste"
+  check ((← signInStatus "no-such-id" "user-1" false).isNone) "an unknown id has no status"
 
 private def relayTests : IO Unit := do
   check (OrbCore.AccountVpnRelay.httpProxyUrl "socks5h://u:p@10.0.0.1:1080" == "http://u:p@10.0.0.1:1080") "http proxy url"

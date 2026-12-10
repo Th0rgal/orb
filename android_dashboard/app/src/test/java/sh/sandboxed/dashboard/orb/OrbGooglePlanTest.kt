@@ -30,6 +30,14 @@ class OrbGooglePlanTest {
         assertEquals("Available · in use", OrbGooglePlan.statusLabel(l.copy(inUse = true)))
     }
 
+    @Test fun readsTheSignInPhase() {
+        assertEquals(OrbGooglePlan.SignInPhase.Waiting, OrbGooglePlan.signInPhase(mapOf("status" to "pending")))
+        assertEquals(OrbGooglePlan.SignInPhase.Completing, OrbGooglePlan.signInPhase(mapOf("status" to "completing")))
+        assertEquals(OrbGooglePlan.SignInPhase.Completed, OrbGooglePlan.signInPhase(mapOf("status" to "completed", "message" to "Connected")))
+        assertEquals(OrbGooglePlan.SignInPhase.Failed, OrbGooglePlan.signInPhase(mapOf("status" to "failed")))
+        assertEquals(OrbGooglePlan.SignInPhase.Failed, OrbGooglePlan.signInPhase(null))
+    }
+
     @Test fun chipNamesHarnessesAndWhatNeedsAttention() {
         assertNull(OrbGooglePlan.chip(null))
         assertNull(OrbGooglePlan.chip(OrbGooglePlan.Account("a", true, emptyList())))

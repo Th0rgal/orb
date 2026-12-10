@@ -3586,57 +3586,83 @@ private def handleGoogleAiPlan (st : CoreAppState) (caller : CallerPrincipal) (r
   if caller.disabled then return fail 403 "user_disabled"
   let admin := caller.role == "admin" || caller.isLegacyUnscoped
   let root := st.store.rootDir
-  let accounts := (← loadHydratedProviders st.store st.cfg.workingDir).filter (·.providerType == "antigravity")
   let manages := fun (hp : HydratedProvider) => admin || providerAddedBy hp caller.userId
   let body := (OrbBin.Json.parseBytes req.bodySlice.toByteArray).toOption.getD (.obj #[])
   let pid := (body.fieldStr? "provider_id").getD ""
   let harness := (body.fieldStr? "harness").getD ""
-  let target? := accounts.find? fun hp => hp.id == pid && manages hp
+  -- The one account a change names: its row when it has one (cheap), else the hydrated list
+  -- (an account known only from its sign-in file). Hydrating every account took up to 3 s.
+  let target? : Option String ← if pid.isEmpty then pure none else do
+    match ← getAIProvider? st.store pid with
+    | some row =>
+      pure (if row.providerType == "antigravity" && (admin || (!row.createdByUserId.isEmpty && row.createdByUserId == caller.userId))
+        then some pid else none)
+    | none =>
+      let accounts ← loadHydratedProviders st.store st.cfg.workingDir
+      pure ((accounts.find? fun hp => hp.id == pid && hp.providerType == "antigravity" && manages hp).map (·.id))
   match req.method, segs.drop 2 with
   | "GET", [] =>
     let plans ← OrbCore.GoogleAiPlanAccounts.load root
+    let accounts := (← loadHydratedProviders st.store st.cfg.workingDir).filter (·.providerType == "antigravity")
     let listed := accounts.filter fun hp => providerListedFor hp admin caller.userId
     return some (200, renderCompact (OrbCore.GoogleAiPlanAccounts.overview plans
       (listed.map fun hp => (hp.id, manages hp)) now.toNat))
+  | "POST", ["prepare"] =>
+    -- The account's row is open: bring its VPN exit up and find the harnesses now, so a Connect
+    -- finds them warm (a cold VPN route took most of a 17 s sign-in start). Idempotent.
+    let some account := target? | return fail 404 "Account not found."
+    discard <| IO.asTask (prio := .dedicated) do
+      discard <| planVpnEnv st account (defaultVpnAllocate st)
+      for h in OrbBin.GoogleAiPlan.harnesses do discard <| OrbCore.GoogleAiPlanAccounts.harnessBinary? h
+    return some (202, "{\"status\":\"preparing\"}")
   | "POST", ["sign-in"] =>
     unless OrbBin.GoogleAiPlan.harnesses.contains harness do return fail 400 "Choose OpenCode or Pi."
     if now.toNat ≥ OrbBin.GoogleAiPlan.pilotEndEpoch then
       return fail 409 "Google's AI Ultra plan pilot for third-party apps ended on 9 January 2027."
-    let some hp := target? | return fail 404 "Account not found."
+    let some account := target? | return fail 404 "Account not found."
     let bin ← match ← OrbCore.GoogleAiPlanAccounts.harnessBinary? harness with
       | .ok b => pure b
       | .error e => return fail 503 e
-    let proxyEnv ← match ← planVpnEnv st hp.id (defaultVpnAllocate st) with
+    let proxyEnv ← match ← planVpnEnv st account (defaultVpnAllocate st) with
       | .ok e => pure e
       | .error e => return fail 503 e
-    match ← OrbCore.GoogleAiPlanAccounts.startSignIn root hp.id harness caller.userId bin proxyEnv now.toNat with
+    match ← OrbCore.GoogleAiPlanAccounts.startSignIn root account harness caller.userId bin proxyEnv now.toNat with
     | .error e => return fail 502 e
     | .ok (id, url) =>
       appendProviderAuditLog st.store caller.userId (if admin then "admin" else "member") "google_ai_plan_sign_in_start"
-        hp.id #[s!"harness:{harness}"] (formatEpochIso8601Utc now)
+        account #[s!"harness:{harness}"] (formatEpochIso8601Utc now)
       return some (200, renderCompact (.obj #[("session_id", .str id), ("auth_url", .str url), ("flow", .str "code"),
         ("instructions", .str s!"Sign in with this account's Google account in your browser, then paste the address it ends on. {googlePlanNotice}")]))
   | "POST", ["sign-in", id] =>
+    -- Answers at once (`completing`); `GET sign-in/:id` says how it ends.
     let url := (body.fieldStr? "url").getD ""
-    match ← OrbCore.GoogleAiPlanAccounts.submitSignIn root id caller.userId url admin now.toNat with
-    | .ok () =>
-      appendProviderAuditLog st.store caller.userId (if admin then "admin" else "member") "google_ai_plan_connected"
-        "" #[] (formatEpochIso8601Utc now)
-      return some (200, "{\"status\":\"completed\",\"message\":\"Connected\"}")
+    let audit := appendProviderAuditLog st.store caller.userId (if admin then "admin" else "member")
+      "google_ai_plan_connected" "" #[] (formatEpochIso8601Utc now)
+    match ← OrbCore.GoogleAiPlanAccounts.submitSignIn root id caller.userId url admin now.toNat (onConnected := audit) with
+    | .ok phase =>
+      let msg := ((← OrbCore.GoogleAiPlanAccounts.signInStatus id caller.userId admin).map (·.2)).getD ""
+      return some (200, renderCompact (.obj #[("status", .str phase), ("message", .str msg)]))
     | .error e => return some (200, renderCompact (.obj #[("status", .str "failed"), ("message", .str e)]))
+  | "GET", ["sign-in", id] =>
+    match ← OrbCore.GoogleAiPlanAccounts.signInStatus id caller.userId admin with
+    | none => return fail 404 "This sign-in expired. Start again."
+    | some (phase, msg) =>
+      -- `waiting` reads as `pending` to the clients' sign-in dialog.
+      return some (200, renderCompact (.obj #[("status", .str (if phase == "waiting" then "pending" else phase)),
+        ("message", .str msg)]))
   | "DELETE", ["sign-in", id] =>
     OrbCore.GoogleAiPlanAccounts.cancelSignIn id caller.userId admin
     return some (200, "{\"status\":\"ok\"}")
   | "POST", ["logins", action] =>
-    let some hp := target? | return fail 404 "Account not found."
+    let some account := target? | return fail 404 "Account not found."
     unless OrbBin.GoogleAiPlan.harnesses.contains harness do return fail 400 "Choose OpenCode or Pi."
     if action == "disconnect" then
-      OrbCore.GoogleAiPlanAccounts.disconnect root hp.id harness
+      OrbCore.GoogleAiPlanAccounts.disconnect root account harness
     else if action == "clear" then
-      OrbCore.GoogleAiPlanAccounts.clearStatus root hp.id harness now.toNat
+      OrbCore.GoogleAiPlanAccounts.clearStatus root account harness now.toNat
     else return fail 404 "not_found"
     let plans ← OrbCore.GoogleAiPlanAccounts.load root
-    return some (200, renderCompact (.obj #[("logins", .arr (OrbCore.GoogleAiPlanAccounts.rows plans hp.id now.toNat))]))
+    return some (200, renderCompact (.obj #[("logins", .arr (OrbCore.GoogleAiPlanAccounts.rows plans account now.toNat))]))
   | _, _ => return fail 404 "not_found"
 
 /-- Resolve proxy environment variables, CLI args, and model name for a local Core

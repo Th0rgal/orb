@@ -315,9 +315,9 @@ private def hostCacheDir (root : String) : String := s!"{root}/core-turns/google
 private def safeSegment (s : String) : String :=
   String.ofList (s.toList.filter fun c => c.isAlphanum || c == '-' || c == '_')
 
-/-- The OpenCode or Pi binary Core runs plan sign-ins and Core-host plan turns with, at the plan's
-    minimum version: `opencode-v2` before `opencode` (nodes keep OpenCode 1.x as `opencode`), `pi`. -/
-def harnessBinary? (harness : String) : IO (Except String String) := do
+/-- The OpenCode or Pi binary on Core at the plan's minimum version: `opencode-v2` before
+    `opencode` (nodes keep OpenCode 1.x as `opencode`), `pi`. -/
+private def findHarnessBinary? (harness : String) : IO (Except String String) := do
   let names := if harness == "opencode" then #["opencode-v2", "opencode"] else #[harness]
   let min := OrbBin.GoogleAiPlan.minVersion harness
   for n in names do
@@ -328,6 +328,23 @@ def harnessBinary? (harness : String) : IO (Except String String) := do
           return .ok p
   let want := String.intercalate "." (min.map toString)
   return .error s!"{OrbBin.GoogleAiPlan.harnessName harness} {want} or newer is not installed on Orb Core ({String.intercalate " or " names.toList}). See docs/harnesses/google-ai-plan.md."
+
+initialize binaryCache : IO.Ref (Array (String × String × Nat)) ← IO.mkRef #[]
+
+/-- How long a found harness binary is trusted without asking it for its version again. -/
+def binaryCacheMs : Nat := 600000
+
+/-- The OpenCode or Pi binary Core runs plan sign-ins and Core-host plan turns with
+    (`findHarnessBinary?`), remembered for `binaryCacheMs`. -/
+def harnessBinary? (harness : String) : IO (Except String String) := do
+  let nowMs ← IO.monoMsNow
+  if let some (_, path, foundAt) := (← binaryCache.get).find? (·.1 == harness) then
+    if nowMs < foundAt + binaryCacheMs then return .ok path
+  match ← findHarnessBinary? harness with
+  | .ok path =>
+    binaryCache.modify fun xs => (xs.filter (·.1 != harness)).push (harness, path, nowMs)
+    return .ok path
+  | .error e => return .error e
 
 /-- Give a turn of `mission` on Core's host the sign-in of `harness` on `account`: Pi's agent
     directory (kept per mission for its sessions) with an `auth.json` holding only that sign-in, or
@@ -407,6 +424,9 @@ structure SignIn where
   input : IO.FS.Handle
   child : SignInChild
   output : IO.Ref String
+  /-- `waiting` (for the paste), `completing` (the harness exchanges the code), `completed` or
+      `failed`, with a message. A finished sign-in stays answerable until it expires. -/
+  phase : IO.Ref (String × String)
 
 initialize signIns : Std.Mutex (Array SignIn) ← Std.Mutex.new #[]
 
@@ -495,8 +515,9 @@ def startSignIn (root account harness userId bin : String) (proxyEnv : Array (St
     | removeDir dir; return .error "Orb Core could not start the sign-in (`script` from util-linux is required)."
   let (input, child) ← raw.takeStdin
   let output ← IO.mkRef ""
+  let phase ← IO.mkRef ("waiting", "")
   discard <| IO.asTask (prio := .dedicated) (pumpOutput child output)
-  let s : SignIn := { id, account, harness, userId, dir, bin, url := "", startedAt := now, input, child, output }
+  let s : SignIn := { id, account, harness, userId, dir, bin, url := "", startedAt := now, input, child, output, phase }
   let found ← waitFor urlWaitSecs do
     if let some u := OrbBin.GoogleAiPlan.signInUrl? (← output.get) then return some u
     if (← s.child.tryWait).isSome then return some ""
@@ -524,20 +545,18 @@ private def signInLogin (s : SignIn) : IO (Option String) := do
         env := (signInEnv s.dir #[]).map fun (k, v) => (k, some v) } catch _ => pure none
     return (out?.filter (·.exitCode == 0)).map (·.stdout)
 
-/-- Finish sign-in `id` with the address the user pasted: type it into the harness, wait for it to
-    exchange the code, and keep the sign-in it wrote for the account. A paste that is not this
-    sign-in's redirect is refused before the harness sees it, and the sign-in keeps waiting. -/
-def submitSignIn (root id userId pasted : String) (admin : Bool) (now : Nat) (exitWaitSecs : Nat := 90) :
-    IO (Except String Unit) := do
-  let some s ← takeSignIn id userId admin | return .error "This sign-in expired. Start again."
-  let some url := OrbBin.GoogleAiPlan.acceptRedirect? s.url pasted
-    | signIns.atomically (modify (·.push s)); return .error "Paste the whole address your browser ended on after signing in (http://127.0.0.1:…/…?code=…&state=…), from this sign-in."
-  try
-    -- Enter is `\r` on a terminal: OpenCode's paste prompt is a raw-mode text field that ignores
-    -- `\n` (the address was typed but never submitted, and the request timed out); Pi accepts both.
-    s.input.putStr (url ++ "\r")
-    s.input.flush
-  catch _ => pure ()
+private def findSignIn (id userId : String) (admin : Bool) : IO (Option SignIn) :=
+  signIns.atomically do
+    return (← get).find? fun s => s.id == id && (admin || s.userId == userId)
+
+/-- Where sign-in `id` stands (`SignIn.phase`), or `none` once it expired or was cancelled. -/
+def signInStatus (id userId : String) (admin : Bool) : IO (Option (String × String)) := do
+  let some s ← findSignIn id userId admin | return none
+  return some (← s.phase.get)
+
+/-- The rest of a sign-in after the paste, in the background: wait for the harness to exchange the
+    code, keep the sign-in it wrote for the account, stop it and remove its directory. -/
+private def completeSignIn (root : String) (s : SignIn) (now exitWaitSecs : Nat) (onConnected : IO Unit) : IO Unit := do
   let code? ← waitFor exitWaitSecs s.child.tryWait
   let out ← s.output.get
   let result : Except String Unit ← do
@@ -550,7 +569,35 @@ def submitSignIn (root id userId pasted : String) (admin : Bool) (now : Nat) (ex
       | none => pure (.error s!"{OrbBin.GoogleAiPlan.harnessName s.harness} finished without a Google AI Ultra plan sign-in.")
       | some login => connect root s.account s.harness login now
   stopSignIn s
-  return result
+  match result with
+  | .ok () =>
+    s.phase.set ("completed", "Connected")
+    onConnected
+  | .error e => s.phase.set ("failed", e)
+
+/-- Finish sign-in `id` with the address the user pasted: type it into the harness and answer at
+    once (`completing`); the harness exchanges the code in the background (`completeSignIn`), and
+    `signInStatus` says how it ended. A paste that is not this sign-in's redirect is refused before
+    the harness sees it, and the sign-in keeps waiting. A second paste answers the phase it is in. -/
+def submitSignIn (root id userId pasted : String) (admin : Bool) (now : Nat) (exitWaitSecs : Nat := 90)
+    (onConnected : IO Unit := pure ()) : IO (Except String String) := do
+  let some s ← findSignIn id userId admin | return .error "This sign-in expired. Start again."
+  let some url := OrbBin.GoogleAiPlan.acceptRedirect? s.url pasted
+    | return .error "Paste the whole address your browser ended on after signing in (http://127.0.0.1:…/…?code=…&state=…), from this sign-in."
+  -- One paste per sign-in: the phase moves under the registry's lock.
+  let prior ← signIns.atomically do
+    let (phase, _) ← s.phase.get
+    if phase == "waiting" then s.phase.set ("completing", "")
+    return phase
+  if prior != "waiting" then return .ok prior
+  try
+    -- Enter is `\r` on a terminal: OpenCode's paste prompt is a raw-mode text field that ignores
+    -- `\n` (the address was typed but never submitted, and the request timed out); Pi accepts both.
+    s.input.putStr (url ++ "\r")
+    s.input.flush
+  catch _ => pure ()
+  discard <| IO.asTask (prio := .dedicated) (completeSignIn root s now exitWaitSecs onConnected)
+  return .ok "completing"
 
 def cancelSignIn (id userId : String) (admin : Bool) : IO Unit := do
   if let some s ← takeSignIn id userId admin then stopSignIn s
