@@ -357,7 +357,9 @@ def prepareHostTurn (root mission account harness bin : String) (now : Nat) :
   let path := System.FilePath.mk dir / "login.json"
   if let .error _ ← OrbBin.PosixExt.writeAtomicPrivate0600 path file.toUTF8 then
     return ← fail "google_ai_plan_dir_unavailable"
-  let out? ← try some <$> IO.Process.output { cmd := bin, args := #["auth", "import", path.toString, "--standalone"]
+  let out? ← try some <$> IO.Process.output {
+      cmd := bin
+      args := #["auth", "import", path.toString, "--standalone"]
       env := env.map fun (k, v) => (k, some v) } catch _ => pure none
   try IO.FS.removeFile path catch _ => pure ()
   unless out?.any (·.exitCode == 0) do return ← fail "OpenCode could not import the Google AI Ultra plan sign-in."
@@ -368,7 +370,9 @@ private def readBack (root : String) (lease : Lease) : IO (Option String) := do
   if lease.harness == "pi" then
     try some <$> IO.FS.readFile (System.FilePath.mk lease.dir / "auth.json") catch _ => pure none
   else
-    let out? ← try some <$> IO.Process.output { cmd := lease.bin, args := #["auth", "export", "google-ai-plan", "--standalone"]
+    let out? ← try some <$> IO.Process.output {
+        cmd := lease.bin
+        args := #["auth", "export", "google-ai-plan", "--standalone"]
         env := (OrbBin.GoogleAiPlan.openCodeEnv lease.dir (hostCacheDir root)).map fun (k, v) => (k, some v) } catch _ => pure none
     return (out?.filter (·.exitCode == 0)).map (·.stdout)
 
@@ -477,10 +481,13 @@ def startSignIn (root account harness userId bin : String) (proxyEnv : Array (St
     if let .error _ ← OrbBin.PosixExt.ensurePrivateDir0700 d then return .error "google_ai_plan_dir_unavailable"
   let spawned ← try
       some <$> IO.Process.spawn {
-        cmd := launcher, args := #["-q", "-e", "-f", "-c", signInCommand bin args, "/dev/null"]
+        cmd := launcher
+        args := #["-q", "-e", "-f", "-c", signInCommand bin args, "/dev/null"]
         cwd := some (System.FilePath.mk dir)
         env := (signInEnv dir proxyEnv).map fun (k, v) => (k, some v)
-        stdin := .piped, stdout := .piped, stderr := .null }
+        stdin := .piped
+        stdout := .piped
+        stderr := .null }
     catch _ => pure none
   let some raw := spawned
     | removeDir dir; return .error "Orb Core could not start the sign-in (`script` from util-linux is required)."
@@ -509,7 +516,9 @@ private def signInLogin (s : SignIn) : IO (Option String) := do
   if s.harness == "pi" then
     try some <$> IO.FS.readFile (System.FilePath.mk s.dir / "pi" / "auth.json") catch _ => pure none
   else
-    let out? ← try some <$> IO.Process.output { cmd := s.bin, args := #["auth", "export", "google-ai-plan", "--standalone"]
+    let out? ← try some <$> IO.Process.output {
+        cmd := s.bin
+        args := #["auth", "export", "google-ai-plan", "--standalone"]
         env := (signInEnv s.dir #[]).map fun (k, v) => (k, some v) } catch _ => pure none
     return (out?.filter (·.exitCode == 0)).map (·.stdout)
 

@@ -128,8 +128,6 @@ private def pump (client upstream : Fd) (stopping : IO Bool) : IO Unit := do
       if chunk.isEmpty || (← stopping) then return
       unless (← writeAll fds[1 - idx]! chunk).isOk do return
 
-/-- The relay has only one outbound entry point: a verified loopback SOCKS
-listener. Network destinations are resolved by the WireGuard transport. -/
 /-- An HTTP request head, its first byte already read: up to the blank line, at most 8 KiB. -/
 private def readHead (fd : Fd) (first : UInt8) (deadline : Nat) : IO (Option String) := do
   let mut buf : ByteArray := ByteArray.empty.push first
@@ -142,7 +140,9 @@ private def readHead (fd : Fd) (first : UInt8) (deadline : Nat) : IO (Option Str
   return none
 
 /-- One client: SOCKS5 (`agy`, `curl`, Go) or HTTP `CONNECT` (Node and Bun `fetch`: Pi and
-    OpenCode), with the same credential and the same tunnel. -/
+    OpenCode), with the same credential and the same tunnel. The relay has only one outbound entry
+    point, this verified loopback listener; network destinations are resolved by the WireGuard
+    transport. -/
 def serve (fd : Fd) (key : String)
     (resolve : String → String → IO (Except String AccountVpnPool.Gateway)) (stopping : IO Bool := pure false) : IO Unit := do
   let deadline := (← IO.monoMsNow) + 10000
