@@ -182,7 +182,8 @@ private def bootstrapAndWaitOnce (mc : ManagedComputeStore) (provider : ManagedP
         queuedNow := true
         queuedMs := waited
         deadlineMs := waited + readinessMs
-        noteManagedQueueWait { machineId := machine.id, queuedSinceSec := queuedSinceSec, waitedSecs := waited / 1000,
+        noteManagedQueueWait {
+          machineId := machine.id, queuedSinceSec := queuedSinceSec, waitedSecs := waited / 1000,
           maxWaitSecs := wait.maxWaitSecs, fallbackAfterSecs? := wait.fallbackAfterSecs?,
           position? := observed.queuePosition, etaSecs? := observed.etaSecs }
       else if queuedMs > 0 then clearManagedQueueWait machine.id

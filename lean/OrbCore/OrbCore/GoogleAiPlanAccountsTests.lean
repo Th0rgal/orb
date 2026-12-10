@@ -242,8 +242,9 @@ private def versionGuardTests (tmp : String) : IO Unit := do
   let path := ((← IO.getEnv "PATH").getD "/usr/bin:/bin")
   let runGuard (out : String) : IO IO.Process.Output := do
     writeExec s!"{bin}/pi" s!"#!/bin/sh\necho '{out}'\n"
-    IO.Process.output { cmd := "sh", args := #["-c",
-      OrbCore.RemoteDispatch.planVersionGuardShell "pi" "pi" "ashur" "echo cleaned >&2; " ++ "echo ran"],
+    IO.Process.output {
+      cmd := "sh",
+      args := #["-c", OrbCore.RemoteDispatch.planVersionGuardShell "pi" "pi" "ashur" "echo cleaned >&2; " ++ "echo ran"],
       env := #[("PATH", some s!"{bin}:{path}")] }
   let old ← runGuard "0.73.1"
   check (old.exitCode == 1 && !hasSub old.stdout "ran" && hasSub old.stderr "cleaned" &&
