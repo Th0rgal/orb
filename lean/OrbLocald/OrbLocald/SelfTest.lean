@@ -3050,6 +3050,19 @@ def main : IO UInt32 := do
   let mut passed := 0
   let mut total := 0
 
+  -- An interrupted turn with no harness session resumes with the conversation so far (7223fda8).
+  let resumeHist : Array JVal := #[
+    .obj #[("role", .str "user"), ("content", .str "Why does the Revolut app refuse to run?")],
+    .obj #[("role", .str "assistant"), ("content", .str "Checking Play Integrity.")],
+    .obj #[("role", .str "user"), ("content", .str interruptedTurnPrompt)]]
+  let resumed := resumeWithHistoryPrompt resumeHist
+  total := total + 1
+  if (← assertTrue "resume_without_session_carries_the_conversation"
+      ((resumed.splitOn "Why does the Revolut app refuse to run?").length == 2 &&
+       (resumed.splitOn "Checking Play Integrity.").length == 2 &&
+       (resumed.splitOn interruptedTurnPrompt).length == 1 &&
+       resumeWithHistoryPrompt #[] == interruptedTurnPrompt)) then passed := passed + 1
+
   -- Pending requests must reach a real fail-closed handler, not unknown-command.
   let pendingState ← IO.mkRef ({ launchToken := "test", hostOs := "unsupported-test" } : LocaldState)
   for cmd in #["pending_requests_list", "pending_requests_approve", "pending_decide",

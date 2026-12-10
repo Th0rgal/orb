@@ -5727,6 +5727,28 @@ private def pendingDecisionMode (stRef : IO.Ref LocaldState) (setMode : Bool) (a
     unless ← unchanged do throw "Connection changed during decision mode operation"
     return result
 
+/-- The prompt an interrupted local turn resumes with (also sent by the desktop, `resumePrompt`). -/
+def interruptedTurnPrompt : String :=
+  "Your previous turn was interrupted before it finished. Check what is already done, then continue from there. Do not redo finished work."
+
+/-- The resume prompt for a turn whose harness session cannot be resumed (it died before the
+    harness reported one): the harness starts a new conversation, so it gets the conversation so
+    far (the last 30 messages, each at most 4000 characters) instead of a bare "continue". -/
+def resumeWithHistoryPrompt (hist : Array JVal) : String := Id.run do
+  let msgs := hist.filterMap fun m => do
+    let role ← m.fieldStr? "role"
+    let content := ((m.fieldStr? "content").getD "").trimAscii.toString
+    if content.isEmpty || content == interruptedTurnPrompt then none
+    else some (role, if content.length > 4000 then (content.take 4000).toString ++ " […]" else content)
+  let recent := if msgs.size > 30 then msgs.extract (msgs.size - 30) msgs.size else msgs
+  if recent.isEmpty then return interruptedTurnPrompt
+  let mut out := "Your previous turn was interrupted before it finished, and its session could not be resumed, " ++
+    "so this is a new session. The conversation so far:\n"
+  for (role, content) in recent do
+    out := out ++ s!"\n[{if role == "user" then "User" else "Assistant"}]\n{content}\n"
+  return out ++ "\nCheck what is already done in the working directory, then continue from where it stopped. " ++
+    "Do not redo finished work."
+
 private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal) :
     IO (Except String JVal) := do
   ensurePersistedBindingsLoaded stRef
@@ -5891,7 +5913,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
     let displayPrompt := ((reqObj.fieldStr? "display_prompt").orElse (fun _ => reqObj.fieldStr? "displayPrompt")).getD prompt
     let messageId? := ((reqObj.fieldStr? "message_id").orElse (fun _ => reqObj.fieldStr? "messageId")).map (·.trimAscii.toString) |>.filter (!·.isEmpty)
     let cleanDisplay := displayPrompt.trimAscii.toString
-    let autoResumePrompt := "Your previous turn was interrupted before it finished. Check what is already done, then continue from there. Do not redo finished work."
+    let autoResumePrompt := interruptedTurnPrompt
     let (stResumed, originChanged) ← stRef.modifyGet fun s =>
       let found := s.localOrigins.any (fun r => r.id == targetMissionId)
       let nextOrigins := s.localOrigins.map fun r =>
@@ -5932,6 +5954,12 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
 
   let mut effectiveWorkingDir := cwd
   let mut activeSessionId? := sessionId?
+  -- An interrupted turn resumes its harness session. With none to resume, the harness would start
+  -- a new conversation that only says "continue" (7223fda8, 10 Dec 2026: the agent answered that
+  -- there was no prior turn), so it gets the conversation so far.
+  if prompt.trimAscii.toString == interruptedTurnPrompt && sessionId?.isNone then
+    let hist := (((← stRef.get).localOrigins.find? (·.id == targetMissionId)).map (·.history)).getD #[]
+    deliveredPrompt := deliveredPrompt.replace interruptedTurnPrompt (resumeWithHistoryPrompt hist)
   -- The Core account this turn runs on (Antigravity on Core accounts), shown by the desktop.
   let mut coreAccount? : Option String := none
   if !binPath.trimAscii.toString.isEmpty && !harness.isEmpty then
