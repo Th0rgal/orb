@@ -128,7 +128,7 @@ def run (root : String) : IO Unit := do
     let seen := [Orb.AccountVpn.ExitAddress.v4 0x01020304, .v6 0x20010db800000000 1]
     let gateway : AccountVpnPool.Gateway := ⟨30002, ← IO.mkRef false⟩
     let tunnel : AirVpnTunnel.Tunnel :=
-      ⟨child, 30002, seen, ← IO.mkRef none, ← IO.Promise.new, ← IO.asTask (pure ()), ← IO.mkRef false⟩
+      ⟨child, 30002, seen, ← IO.mkRef none, ← IO.Promise.new, ← IO.asTask (pure ()), ← IO.mkRef false, ← IO.mkRef none⟩
     let occupant : AccountVpnPool.Occupant := ⟨⟨"v", cat "openai", "NL", seen⟩, pref.generation, [], gateway⟩
     -- An account of another category shares the tunnel and both of its exits.
     let sharer : AccountVpnPool.Occupant :=
@@ -168,7 +168,7 @@ def run (root : String) : IO Unit := do
     let shortLived ← IO.Process.spawn { cmd := "true", args := #[], stdin := .null, stdout := .null, stderr := .null }
     IO.sleep 100
     let shortTunnel : AirVpnTunnel.Tunnel :=
-      ⟨shortLived, 30003, seen, ← IO.mkRef none, ← IO.Promise.new, ← IO.asTask (pure ()), ← IO.mkRef false⟩
+      ⟨shortLived, 30003, seen, ← IO.mkRef none, ← IO.Promise.new, ← IO.asTask (pure ()), ← IO.mkRef false, ← IO.mkRef none⟩
     pool.atomically <| set ({ active := [{ running with tunnel := shortTunnel }] } : AccountVpnPool.PoolState)
     check ((← AccountVpnPool.activeTunnels pool).isEmpty && (← shortTunnel.reaped.get))
       "activeTunnels records tunnel exit via Tunnel.exited when observing exit first"
@@ -187,7 +187,7 @@ def run (root : String) : IO Unit := do
     let bystander ← IO.Process.spawn { cmd := "sleep", args := #["30"], stdin := .null, stdout := .null, stderr := .null }
     try
       let collected : AirVpnTunnel.Tunnel :=
-        ⟨bystander, 30002, seen, ← IO.mkRef none, ← IO.Promise.new, ← IO.asTask (pure ()), ← IO.mkRef true⟩
+        ⟨bystander, 30002, seen, ← IO.mkRef none, ← IO.Promise.new, ← IO.asTask (pure ()), ← IO.mkRef true, ← IO.mkRef none⟩
       pool.atomically <| set ({ active := [{ running with tunnel := collected }] } : AccountVpnPool.PoolState)
       check ((← AccountVpnPool.activeTunnels pool).isEmpty)
         "activeTunnels ignores a collected tunnel even when another process reuses its PID"
