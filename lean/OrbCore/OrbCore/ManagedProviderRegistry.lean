@@ -11,13 +11,20 @@ namespace OrbCore.ManagedProvider
 
 open OrbBin.Json
 
-def registry : Array Declaration := #[boatDeclaration, leanciDeclaration, colabDeclaration]
+/-- The registry with lean.ci priced at `rate` (`leanciMilliCentsPerVcpuHour`). -/
+def registryAt (rate : UInt64) : Array Declaration :=
+  #[boatDeclaration, leanciDeclarationAt rate, colabDeclaration]
 
-def declaration? (name : String) : Option Declaration :=
-  registry.find? (·.name == name)
+/-- The registry with lean.ci priced at the default rate. -/
+def registry : Array Declaration := registryAt leanciDefaultMilliCentsPerVcpuHour
 
-def quote (provider size : String) (ttlMinutes : UInt64) : Result UInt64 := do
-  let some entry := declaration? provider
+def declaration? (name : String) (rate : UInt64 := leanciDefaultMilliCentsPerVcpuHour) :
+    Option Declaration :=
+  (registryAt rate).find? (·.name == name)
+
+def quote (provider size : String) (ttlMinutes : UInt64)
+    (rate : UInt64 := leanciDefaultMilliCentsPerVcpuHour) : Result UInt64 := do
+  let some entry := declaration? provider rate
     | throw { code := "managed_provider_not_implemented" }
   entry.quoteCents size ttlMinutes
 
@@ -40,8 +47,9 @@ def sizeJson (size : Size) : JVal := .obj #[
     lists every size its pool can ever boot, each with `capacity`: `available_now`
     or `waits_for_capacity` (`LeanciCapacity`). Without an observation, sizes carry
     no `capacity`: their live state is unknown. -/
-def catalogFields (provider : String) (capabilities : Option JVal := none) : Array (String × JVal) :=
-  match declaration? provider with
+def catalogFields (provider : String) (capabilities : Option JVal := none)
+    (rate : UInt64 := leanciDefaultMilliCentsPerVcpuHour) : Array (String × JVal) :=
+  match declaration? provider rate with
   | none => #[
       ("implemented", .bool false), ("supports_snapshots", .bool false),
       ("supports_free_stop", .bool false), ("supports_extend", .bool false),
@@ -56,17 +64,18 @@ def catalogFields (provider : String) (capabilities : Option JVal := none) : Arr
       ("bootstrap_mode", .str (match entry.bootstrapMode with
         | .execSystemd => "exec_systemd" | .execSupervised => "exec_supervised")),
       ("sizes", .arr (match provider, capabilities with
-        | "leanci", some body => (leanciCatalogProfiles body).map (fun (profile, capacity) =>
+        | "leanci", some body => (leanciCatalogProfiles body rate).map (fun (profile, capacity) =>
             (sizeJson profile.size).setField "capacity" (.str capacity.wire))
         | _, _ => entry.sizes.map sizeJson))]
 
 def catalogFieldsObserved (provider : String) (transport : Transport)
     (cache : LeanciCapabilityCache := leanciCapabilityCache) (nowMs : IO Nat := IO.monoMsNow)
     : IO (Array (String × JVal)) := do
-  if provider != "leanci" then return catalogFields provider
+  let rate ← leanciMilliCentsPerVcpuHour
+  if provider != "leanci" then return catalogFields provider (rate := rate)
   match ← leanciCapabilities transport cache nowMs
       { name := "", size := "small", ttlSeconds := 300, idempotencyKey := "" } with
-  | .ok body => return catalogFields provider (some body)
-  | .error _ => return catalogFields provider
+  | .ok body => return catalogFields provider (some body) rate
+  | .error _ => return catalogFields provider (rate := rate)
 
 end OrbCore.ManagedProvider

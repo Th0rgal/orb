@@ -3,6 +3,7 @@
   JWT Subprotocol Auth (`:80/api/console/ws`), Privilege Lease Verification, Mission Control,
   Automations & Model-Routing Dispatcher (`0 import Lean`, `0 sorryAx`).
 -/
+import OrbCore.ProcessState
 import Std.Sync.Mutex
 import Std.Data.HashMap
 import LeanSys
@@ -4009,7 +4010,7 @@ private def resolveManagedTarget
       | none => match ← resolveObservedSpawnSize st.store.rootDir prov (.obj sizeFields) st.managedProvisioningOverride?.isNone with
         | .ok s => pure s
         | .error e => return .error <| .preflight (400, renderCompact (.obj #[("error", .str e)]))
-    let estCents ← match quoteManagedSpawnCents prov sz ttlMins (st.managedProvisioningOverride?.map Prod.fst) with
+    let estCents ← match quoteManagedSpawnCents prov sz ttlMins (st.managedProvisioningOverride?.map Prod.fst) (rate := (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)) with
       | .ok cents => pure cents
       | .error e => return .error <| .preflight (400, renderCompact (.obj #[("error", .str e)]))
     let denyCode := admitManagedSpawnMultiUser live estCents (infS + cmpS) effCap? ttlMins.toUInt32
@@ -5031,8 +5032,6 @@ private def handleLocalWakeupDiscard (st : CoreAppState) (caller : CallerPrincip
     | .error "continuation_not_found" => return mkJson 404 "{\"error\":\"continuation_not_found\"}"
     | .error e => return mkJson 409 s!"\{\"error\":{jsonEscape e}}"
 
-/-- Calls served so far per fault model, so `fault-503x<n>` fails only its first `n` calls. -/
-initialize faultUpstreamCalls : IO.Ref (Array (String × Nat)) ← IO.mkRef #[]
 
 /-- `/__fault/v1/*` (`OrbCore.FaultUpstream`, `docs/specs/fault-upstream.md`): served only when
     `ORB_FAULT_UPSTREAM_KEY` is set (dev and tests, never prod) and the caller presents that key.
@@ -9171,7 +9170,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
               (st.managedProvisioningOverride?.map Prod.fst)
             | return .ok (mkJson 503 "{\"error\":\"managed_provider_catalog_unavailable\"}")
           let machines ← annotateManagedQueueWaits ((OrbBin.Json.parse (renderManagedMachinesJson live callerUidOpt
-            (caller.role == "admin") uPrefs (infS + cmpS) caller.dailySpendCapCents?)).toOption.getD (.obj #[]))
+            (caller.role == "admin") uPrefs (infS + cmpS) caller.dailySpendCapCents?
+            (leanciRate := (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)))).toOption.getD (.obj #[]))
           return .ok (mkJson 200 (renderCompact (machines.setField "providers" catalog)))
     else if req.method == "POST" then
       if let some (cCode, cBody) := checkPlacementForCaller caller 3 0 then
@@ -9225,7 +9225,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         | .error _ => pure mf0
       let ttlMins := (jv.fieldUInt64? "ttl_minutes").getD 60
       let sz := (jv.fieldStr? "size").getD "small"
-      let estCents ← match quoteManagedSpawnCents prov sz ttlMins (st.managedProvisioningOverride?.map Prod.fst) with
+      let estCents ← match quoteManagedSpawnCents prov sz ttlMins (st.managedProvisioningOverride?.map Prod.fst) (rate := (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)) with
         | .ok cents => pure cents
         | .error e => return .ok (mkJson 400 (renderCompact (.obj #[("error", .str e)])))
       let (infS, cmpS) ← if caller.userId.isEmpty then pure (0, 0) else getUserSpentTodayCents st.store caller.userId utcDay
@@ -9297,7 +9297,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
             discard <| addUserSpendCents st.store caller.userId utcDay 0 estCents s!"{nowEpochSec}"
           if let .ok refreshed ← loadManagedFleet mst live.enabled live.boatEnabled live.dailyCapCents (live.spentTodayCents + estCents) live.maxConcurrent then
             st.managedRef.set refreshed
-          return .ok ((OrbBin.Json.parse (renderManagedMachineItemJson spawned.machine)).toOption.getD (.obj #[]))
+          return .ok ((OrbBin.Json.parse (renderManagedMachineItemJson spawned.machine (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))).toOption.getD (.obj #[]))
       -- `wait: true` keeps the blocking contract (Change machine needs a ready
       -- node). Otherwise answer at once with the provisioning machine and an
       -- action to poll; readiness takes minutes.
@@ -9308,7 +9308,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
           return .ok (mkJson status s!"\{\"error\":{jsonEscape e}}")
         | .ok item => return .ok (mkJson 201 (renderCompact item))
       let actionKey ← if providerRetryKey.trimAscii.toString.isEmpty then newUuidV4 else pure providerRetryKey
-      let preview := (OrbBin.Json.parse (renderManagedMachineItemJson vmRec)).toOption.getD (.obj #[])
+      let preview := (OrbBin.Json.parse (renderManagedMachineItemJson vmRec (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))).toOption.getD (.obj #[])
       -- What the spawn would refuse without renting is refused now, with the
       -- same status as before, so a client never sees a machine that vanishes.
       let admit := preflightConfiguredManagedSpawn mst st.store.rootDir live vmRec jv
@@ -9367,7 +9367,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       if !caller.isLegacyUnscoped && mRec.ownerUserId != caller.userId then
         return .ok (mkJson 404 "{\"error\":\"managed_machine_not_found\"}")
       if req.method == "GET" then
-        return .ok (mkJson 200 (renderManagedMachineItemJson mRec))
+        return .ok (mkJson 200 (renderManagedMachineItemJson mRec (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)))
       let ctx : ManagedLifecycleContext := {
         store := st.store, fleet := (← st.managedRef.get), override? := st.managedProvisioningOverride?
       }
@@ -11689,11 +11689,6 @@ def runSyncWebSocketSessionLoop
     if let some t ← activeWriterRef.get then
       let _ := t.get
 
-/-- Writes Core is answering right now. On `SIGTERM` the server stops accepting and waits for
-    these before it closes its stores: a follow-up recorded but not yet dispatched when a deploy
-    restarted Core was half-accepted (2 Dec 2026). Reads, streams and the model proxy (`/v1/`)
-    are not counted. -/
-initialize inFlightWrites : IO.Ref Nat ← IO.mkRef 0
 
 /-- Answer one request; an API write is counted in `inFlightWrites` until it is answered. -/
 def dispatchCountingWrites (st : CoreAppState) (req : HttpRequest) (nowSec : UInt64) :

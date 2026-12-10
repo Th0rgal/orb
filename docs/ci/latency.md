@@ -276,6 +276,17 @@ the same package that imports one. There are two kinds of taint source:
    pure `registry` depends on that value, so it alone keeps 101 OrbCore modules
    tainted until the rate becomes a runtime value.
 
+   Fixed (#2593 for OrbNode, then OrbCore and OrbLocald): each package's
+   `initialize` declarations moved, unchanged and in their namespaces, into a
+   `ProcessState` module (`OrbLocald.RpcState`, with the types it needs in
+   `OrbLocald.RpcBase`). The lean.ci rate is now read from the environment on
+   first use and cached (`leanciMilliCentsPerVcpuHour : IO UInt64`); every path
+   that quotes, charges, caps or shows a lean.ci price passes it, and pure
+   helpers default to 0.835 cents, the value when the variable is unset. orb-locald's
+   import-time settle hook is installed at startup by `installReattachedSettleHook`,
+   which the self-test checks. The static model now finds no tainted module in
+   any package.
+
 The LeanSys library was also missing from the exported cones (OrbNetLeaf's
 build compiles all of it), so 16 LeanSys modules rebuilt; #2591 exports it.
 

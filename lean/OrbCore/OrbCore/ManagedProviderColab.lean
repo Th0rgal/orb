@@ -9,6 +9,7 @@
   so files elsewhere are written through `exec`.
   No snapshots, no stop/resume, and no provider-side lease: Core enforces the TTL.
 -/
+import OrbCore.ProcessState
 import Std.Sync.Mutex
 import OrbCore.ManagedProvider
 import OrbBin.PosixExt
@@ -189,10 +190,6 @@ def colabAvailabilityOf (spec : SpawnSpec) (accounts : JVal) (notebooks accelera
         if usable < all.size then { status := .degraded, reason := "some_accounts_unusable" }
         else { status := .available, reason := "accelerators_not_observed" }
 
-abbrev ColabAvailabilityCache := IO.Ref (Option (Nat × JVal × Option JVal × Option JVal))
-
-initialize colabAvailabilityCache : ColabAvailabilityCache ← IO.mkRef none
-
 /-- Fetch `/accounts` and, in parallel, `/notebooks` + `/accelerators` from `colab-api`,
     updating `cache`. Retains prior `accelerators` when `/accelerators` fails transiently
     so last-known tiers and CCU quota are never erased by a blip. -/
@@ -218,21 +215,6 @@ def fetchColabSnapshot (api : Transport) (cache : ColabAvailabilityCache)
     let stamp ← nowMs
     cache.set (some (stamp, accounts, notebooks, accelerators))
     return .ok (accounts, notebooks, accelerators)
-
-structure ColabPoolSwrState where
-  generation : Nat := 0
-  inFlight?  : Option (Nat × Task (Except IO.Error (Result (JVal × Option JVal × Option JVal)))) := none
-  deriving Inhabited
-
-/-- Singleflight SWR coordinator for `ColabAvailabilityCache` (`PROV06` pattern). -/
-structure ColabPoolSwrHub where
-  mu : Std.Mutex ColabPoolSwrState
-  deriving Nonempty
-
-def newColabPoolSwrHub : IO ColabPoolSwrHub := do
-  return { mu := ← Std.Mutex.new {} }
-
-initialize globalColabPoolSwrHub : ColabPoolSwrHub ← newColabPoolSwrHub
 
 /-- Bump generation so any pre-mutation background probe cannot overwrite newer pool state. -/
 def invalidateColabSwrGeneration (hub : ColabPoolSwrHub) : IO Unit :=

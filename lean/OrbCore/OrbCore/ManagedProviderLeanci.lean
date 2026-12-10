@@ -9,6 +9,7 @@
   discovered from `GET /vms/capabilities` `lifecycle` (`leanciSupportsExtend`,
   `leanciSupportsStopResume`). A deployment without those flags behaves as before.
 -/
+import OrbCore.ProcessState
 import OrbCore.ManagedProvider
 import OrbBin.PosixExt
 
@@ -44,8 +45,19 @@ def leanciMilliCentsPerVcpuHourOf (raw? : Option String) : UInt64 := Id.run do
   let some f := (if frac.isEmpty then some 0 else frac.toNat?) | return default
   return (w * 1000 + f * 10 ^ (3 - frac.length)).toUInt64
 
-initialize leanciMilliCentsPerVcpuHour : UInt64 ←
-  return leanciMilliCentsPerVcpuHourOf (← IO.getEnv "SANDBOXED_MANAGED_LEANCI_CENTS_PER_VCPU_HOUR")
+/-- The rate when `SANDBOXED_MANAGED_LEANCI_CENTS_PER_VCPU_HOUR` is unset: 0.835 cents. -/
+def leanciDefaultMilliCentsPerVcpuHour : UInt64 := leanciMilliCentsPerVcpuHourOf none
+
+/-- The configured rate, read from `SANDBOXED_MANAGED_LEANCI_CENTS_PER_VCPU_HOUR` on first use
+    and kept for the life of the process (`leanciRateCache`). Every path that quotes, charges,
+    caps or shows a lean.ci price passes it on; pure helpers default to
+    `leanciDefaultMilliCentsPerVcpuHour`. Until 10 Dec 2026 an `initialize` read it at start-up,
+    which made turbo-lean refuse to cache this module and every OrbCore module importing it. -/
+def leanciMilliCentsPerVcpuHour : IO UInt64 := do
+  if let some rate ← leanciRateCache.get then return rate
+  let rate := leanciMilliCentsPerVcpuHourOf (← IO.getEnv "SANDBOXED_MANAGED_LEANCI_CENTS_PER_VCPU_HOUR")
+  leanciRateCache.set (some rate)
+  return rate
 
 /-- Sizes decided by Thomas (plan, lean.ci item 3), priced at `rate` milli-cents
     per vCPU-hour (`leanciMilliCentsPerVcpuHour`). Disk is the root filesystem a
@@ -70,16 +82,19 @@ def leanciProfilesAt (rate : UInt64) : Array LeanciProfile := #[
     runnerLabel := "lean-32vcpu-ubuntu-2604", memoryMiB := some 98304 }
 ]
 
-def leanciProfiles : Array LeanciProfile := leanciProfilesAt leanciMilliCentsPerVcpuHour
+/-- The profiles at the default rate: shapes, labels and default prices. -/
+def leanciProfiles : Array LeanciProfile := leanciProfilesAt leanciDefaultMilliCentsPerVcpuHour
 
-def leanciProfile? (size : String) : Option LeanciProfile :=
-  leanciProfiles.find? (fun p => p.size.name == size || p.aliases.contains size || p.runnerLabel == size)
+def leanciProfile? (size : String) (rate : UInt64 := leanciDefaultMilliCentsPerVcpuHour) :
+    Option LeanciProfile :=
+  (leanciProfilesAt rate).find? (fun p => p.size.name == size || p.aliases.contains size || p.runnerLabel == size)
 
 /-- Orb caps leases at 720 minutes although lean.ci accepts up to 86,400 s.
     Rounded up to whole cents, like every provider's quote. -/
-def leanciQuoteCents (size : String) (ttlMinutes : UInt64) : Result UInt64 := do
+def leanciQuoteCents (size : String) (ttlMinutes : UInt64)
+    (rate : UInt64 := leanciDefaultMilliCentsPerVcpuHour) : Result UInt64 := do
   if ttlMinutes < 5 || ttlMinutes > 720 then throw { code := "provider_invalid_ttl" }
-  let some profile := leanciProfile? size | throw { code := "provider_invalid_size" }
+  let some profile := leanciProfile? size rate | throw { code := "provider_invalid_size" }
   return (profile.size.milliCentsPerHour * ttlMinutes + 59999) / 60000
 
 def leanciMaxBootableMemoryMiB : UInt64 := 107520
@@ -265,8 +280,9 @@ def LeanciCapacity.wire : LeanciCapacity → String
 
 /-- Every size the pool can ever boot, each with its live state. A reply without
     `pool.total_vcpus` (an older lean.ci) lists only the sizes available now. -/
-def leanciCatalogProfiles (body : JVal) : Array (LeanciProfile × LeanciCapacity) :=
-  leanciProfiles.filterMap fun profile =>
+def leanciCatalogProfiles (body : JVal) (rate : UInt64 := leanciDefaultMilliCentsPerVcpuHour) :
+    Array (LeanciProfile × LeanciCapacity) :=
+  (leanciProfilesAt rate).filterMap fun profile =>
     let now := (leanciAvailabilityOf
       { name := "", size := profile.size.name, ttlSeconds := 300, idempotencyKey := "" } body).status == .available
     if now then some (profile, .availableNow)
@@ -297,10 +313,6 @@ def leanciMaxWaitMinutesOf (raw? : Option String) : Nat := boundedNatOf raw? 30 
     and rents from Boat: `SANDBOXED_MANAGED_LEANCI_FALLBACK_AFTER_SECS` (10..3600,
     default 180). -/
 def leanciFallbackAfterSecsOf (raw? : Option String) : Nat := boundedNatOf raw? 180 10 3600
-
-abbrev LeanciCapabilityCache := IO.Ref (Array (String × Nat × JVal))
-
-initialize leanciCapabilityCache : LeanciCapabilityCache ← IO.mkRef #[]
 
 private def capabilitiesQuery (spec : SpawnSpec) : String :=
   if isUuid spec.fromSnapshot then "?snapshot_id=" ++ urlEncodeComponent spec.fromSnapshot
@@ -379,13 +391,13 @@ private def unsupported {α : Type} : IO (Result α) :=
   pure (.error { code := "provider_operation_unsupported" })
 
 def leanci (transport : Transport) (cache : LeanciCapabilityCache := leanciCapabilityCache)
-    (nowMs : IO Nat := IO.monoMsNow) : Provider := {
+    (nowMs : IO Nat := IO.monoMsNow) (rate : UInt64 := leanciDefaultMilliCentsPerVcpuHour) : Provider := {
   name := "leanci"
   readinessDeadlineSecs := 480
   isReady := fun s => s == "running"
   isStopped := fun s => #["stopped", "parked", "failed", "reaped", "deleted", "error"].contains s
   isQueued := fun s => s == "queued"
-  quoteCents := leanciQuoteCents
+  quoteCents := fun size ttlMinutes => leanciQuoteCents size ttlMinutes rate
   supportsExtend := do
     match ← leanciCapabilities transport cache nowMs
         { name := "", size := "small", ttlSeconds := 300, idempotencyKey := "" } with
@@ -522,13 +534,14 @@ def leanci (transport : Transport) (cache : LeanciCapabilityCache := leanciCapab
       return .ok reply
 }
 
-def leanciDeclaration : Declaration := {
+/-- lean.ci's declaration with its sizes priced at `rate` milli-cents per vCPU-hour. -/
+def leanciDeclarationAt (rate : UInt64) : Declaration := {
   name := "leanci"
   displayName := "lean.ci"
   secretName := "LEANCI_API_KEY"
   apiBaseEnv := "LEANCI_API_URL"
   defaultApiBase := "https://api.lean.ci/v1"
-  sizes := leanciProfiles.map (·.size)
+  sizes := (leanciProfilesAt rate).map (·.size)
   readinessDeadlineSecs := 480
   bootstrapMode := .execSystemd
   supportsStopResume := false
@@ -536,8 +549,10 @@ def leanciDeclaration : Declaration := {
   -- What is known without asking the provider. The live answer is discovered
   -- (`leanciSupportsExtend`): the lifecycle gate and the observed catalog use it.
   supportsExtend := false
-  quoteCents := leanciQuoteCents
-  create := fun transport => leanci transport
+  quoteCents := fun size ttlMinutes => leanciQuoteCents size ttlMinutes rate
+  create := fun transport => leanci transport (rate := rate)
 }
+
+def leanciDeclaration : Declaration := leanciDeclarationAt leanciDefaultMilliCentsPerVcpuHour
 
 end OrbCore.ManagedProvider

@@ -1069,7 +1069,7 @@ def boatApiBaseUrl : IO String := do
 def resolveManagedProviderTransport (dataRoot provider : String) :
     IO (Except String (ManagedProvider.Declaration × ManagedProvider.Transport)) := do
   let prov := canonicalizeProvider provider
-  let some entry := ManagedProvider.declaration? prov
+  let some entry := ManagedProvider.declaration? prov (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)
     | return .error "managed_provider_not_implemented"
   let key? ← if prov == "boat" then getBoatApiKey? dataRoot dataRoot
     else do
@@ -1143,7 +1143,7 @@ private def ensureManagedProviderProbeTask (cache : ManagedProviderCatalogCache)
       e.dataRoot == dataRoot && e.provider == name && e.secretStamp == secretStamp
     let task ← IO.asTask (prio := .dedicated) do
       let resolved : Except String (ManagedProvider.Declaration × ManagedProvider.Transport) ←
-        match cache.transportOv?.bind (· name), ManagedProvider.declaration? name with
+        match cache.transportOv?.bind (· name), ManagedProvider.declaration? name (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour) with
         | some tr, some decl => pure (.ok (decl, tr))
         | _, _ => resolveManagedProviderTransport dataRoot name
       let (availJson, obsFields) ← match resolved with
@@ -1238,7 +1238,7 @@ def loadManagedProviderCatalog (mc : ManagedComputeStore) (dataRoot : String)
     let observations := probeTasks.map fun t => match t.get with
       | .ok pair => pair
       | .error _ => ("", ManagedProvider.availabilityJson { status := .unknown, reason := "provider_availability_unavailable" })
-    match OrbBin.Json.parse (renderManagedProvidersJson fleet isAdmin prefs configured disabled observations) with
+    match OrbBin.Json.parse (renderManagedProvidersJson fleet isAdmin prefs configured disabled observations (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)) with
     | .ok value =>
       let instanceDefault ← defaultManagedProvider
       let value : JVal := match value with
@@ -1288,7 +1288,7 @@ def loadManagedProviderCatalog (mc : ManagedComputeStore) (dataRoot : String)
     match readyObs.find? (fun (n, _, _) => n == name) with
     | some (_, avail, _) => (name, avail)
     | none => (name, unavailableJson)
-  match OrbBin.Json.parse (renderManagedProvidersJson fleet isAdmin prefs configured disabled observations) with
+  match OrbBin.Json.parse (renderManagedProvidersJson fleet isAdmin prefs configured disabled observations (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)) with
   | .ok value =>
     let instanceDefault ← defaultManagedProvider
     let value : JVal := match value with
@@ -1364,8 +1364,9 @@ def loadManagedBootstrapConfig : IO (Except String ManagedProvisioning.Bootstrap
   return .error "managed_bootstrap_script_missing"
 
 def quoteManagedSpawnCents (provider size : String) (ttlMinutes : UInt64)
-    (override? : Option ManagedProvider.Provider := none) : Except String UInt64 := do
-  let quote := match ManagedProvider.declaration? provider with
+    (override? : Option ManagedProvider.Provider := none)
+    (rate : UInt64 := OrbCore.ManagedProvider.leanciDefaultMilliCentsPerVcpuHour) : Except String UInt64 := do
+  let quote := match ManagedProvider.declaration? provider rate with
     | some entry => entry.quoteCents size ttlMinutes
     | none => match override? with
       | some p => if p.name == provider then p.quoteCents size ttlMinutes
@@ -1506,7 +1507,7 @@ def preflightConfiguredManagedSpawn (mc : ManagedComputeStore) (dataRoot : Strin
 def resolveObservedSpawnSize (dataRoot provider : String) (args : JVal) (observe : Bool := true) :
     IO (Except String String) := do
   let prov := canonicalizeProvider provider
-  let declared := JVal.arr #[.obj (#[("provider", .str prov)] ++ ManagedProvider.catalogFields prov)]
+  let declared := JVal.arr #[.obj (#[("provider", .str prov)] ++ ManagedProvider.catalogFields prov (rate := (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)))]
   let catalog ← if observe then observeManagedProviderCatalog dataRoot declared else pure declared
   return resolveManagedSpawnSize prov args catalog
 
@@ -1531,7 +1532,7 @@ def managedSpawnRefusal (mc : ManagedComputeStore) (dataRoot : String) (fleet : 
     | .ok size => pure size
     | .error e => return some e
   let ttl := (args.fieldUInt64? "ttl_minutes").getD 60
-  let quote ← match quoteManagedSpawnCents provider size ttl (override?.map Prod.fst) with
+  let quote ← match quoteManagedSpawnCents provider size ttl (override?.map Prod.fst) (rate := (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)) with
     | .ok cents => pure cents
     | .error e => return some e
   let denied := admitManagedSpawnMultiUser fleet quote userSpentTodayCents userDailyCapCents? ttl.toUInt32
@@ -1676,9 +1677,9 @@ def repairManagedMachineOwners (store : CoreStore) (mc : ManagedComputeStore) : 
         repaired := repaired + 1
   return repaired
 
-private def managedLifecycleResult (m : ManagedMachine) : JVal :=
+private def managedLifecycleResult (m : ManagedMachine) (leanciRate : UInt64 := OrbCore.ManagedProvider.leanciDefaultMilliCentsPerVcpuHour) : JVal :=
   .obj #[("ok", .bool true), ("id", .str m.id), ("state", .str m.status),
-    ("machine", (OrbBin.Json.parse (renderManagedMachineItemJson m)).toOption.getD .null)]
+    ("machine", (OrbBin.Json.parse (renderManagedMachineItemJson m leanciRate)).toOption.getD .null)]
 
 /-- One lifecycle implementation for REST and MCP. A resume is not committed
     until the successor's authenticated first poll; provider failures propagate. -/
@@ -1697,7 +1698,7 @@ def runConfiguredManagedLifecycle (mc : ManagedComputeStore) (ctx : ManagedLifec
   if action == "resume" then
     match ← ManagedProvisioning.replayManagedResume mc machineId resumeKey ttl with
     | .error e => return .error e
-    | .ok (some current) => return .ok (managedLifecycleResult current)
+    | .ok (some current) => return .ok (managedLifecycleResult current (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))
     | .ok none => pure ()
   -- An injected provider (tests) declares its own abilities; the registry gates real ones
   -- that cannot discover stop/resume dynamically.
@@ -1734,7 +1735,7 @@ def runConfiguredManagedLifecycle (mc : ManagedComputeStore) (ctx : ManagedLifec
     let key := bytesToHexLower (sha256Bytes (renderCompact (.arr #[.str "managed-extend",.str m.id,.str m.ownerUserId,.str rawKey])).toUTF8)
     let .ok minutes := ManagedTtl.extensionMinutes args | return .error "managed_extension_invalid"
     match ← ManagedTtl.extendWorker mc fleet provider m.id key minutes nowEpoch budget with
-    | .ok updated => return .ok (managedLifecycleResult updated)
+    | .ok updated => return .ok (managedLifecycleResult updated (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))
     | .error e => return .error e
   if action == "resume" then
     if provider.name == "boat" then
@@ -1771,7 +1772,7 @@ def runConfiguredManagedLifecycle (mc : ManagedComputeStore) (ctx : ManagedLifec
       | .error e => return .error e
     match ← ManagedProvisioning.resumeManagedWorker mc fleet m.id resumeKey ttl provider bootstrap {} budget with
     | .error e => return .error e
-    | .ok ready => return .ok (managedLifecycleResult ready)
+    | .ok ready => return .ok (managedLifecycleResult ready (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))
   let op ← if action == "stop" then pure (Orb.ManagedNode.VmOp.encode .stop)
     else if action == "destroy" then pure (Orb.ManagedNode.VmOp.encode .destroy)
     else return .error "managed_lifecycle_bootstrap_not_implemented"
@@ -1797,7 +1798,7 @@ def runConfiguredManagedLifecycle (mc : ManagedComputeStore) (ctx : ManagedLifec
       | return .error "managed_lifecycle_commit_failed"
     let some (saved, _) ← getManagedMachine? mc m.id
       | return .error "managed_machine_missing"
-    return .ok (managedLifecycleResult saved)
+    return .ok (managedLifecycleResult saved (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))
   let outcome ← if action == "stop" then provider.stop m.effectiveProviderId else provider.destroy m.effectiveProviderId
   if let .error e := outcome then return .error e.code
   let .ok _ ← applyVmLifecycle mc m.id {
@@ -1807,7 +1808,7 @@ def runConfiguredManagedLifecycle (mc : ManagedComputeStore) (ctx : ManagedLifec
     | return .error "managed_lifecycle_commit_failed"
   let some (saved, _) ← getManagedMachine? mc m.id
     | return .error "managed_machine_missing"
-  return .ok (managedLifecycleResult saved)
+  return .ok (managedLifecycleResult saved (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))
 
 def callBoatApi
     (dataRoot method relPath : String)
@@ -2148,7 +2149,7 @@ def dispatchRemoteFleetAndRelayRoutes?
         | some (m, _) =>
           if !canManageMachine m then
             return some (jsonErr 404 "managed_machine_not_found")
-          return some (jsonRawResp 200 (renderManagedMachineItemJson m))
+          return some (jsonRawResp 200 (renderManagedMachineItemJson m (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)))
       else if method == "GET" && segs.length == 4 && segs[3]? == some "operations" then
         let some (m, _) ← getManagedMachine? mc sub2
           | return some (jsonErr 404 "managed_machine_not_found")
@@ -2199,7 +2200,7 @@ def dispatchRemoteFleetAndRelayRoutes?
           | .ok saved =>
             let enrollTok ← newUuidV4
             discard <| putEnrollmentToken mc saved.id enrollTok
-            return some (jsonRawResp 201 (renderManagedMachineItemJson saved))
+            return some (jsonRawResp 201 (renderManagedMachineItemJson saved (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)))
         else if action == "stop" || action == "resume" || action == "destroy" then
           match ← runConfiguredManagedLifecycle mc { store, fleet := defaultFleet, override? := providerOverride? } m.id action nowEpochSec jv with
           | .error e => return some (jsonErr 409 e)

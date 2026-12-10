@@ -702,7 +702,7 @@ def dispatchMcpToolCall
     let ttl := (spawnArgs.fieldUInt64? "ttl_minutes").getD 60
     let sName ← newManagedSandboxName ((spawnArgs.fieldStr? "name").getD "")
     let mid ← newUuidV4
-    let quote ← match quoteManagedSpawnCents prov sz ttl (managedProvisioningOverride?.map Prod.fst) with
+    let quote ← match quoteManagedSpawnCents prov sz ttl (managedProvisioningOverride?.map Prod.fst) (rate := (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)) with
       | .ok cents => pure cents
       | .error e => return .error ("invalid_arguments", e)
     let callerUser? ← getUserById? store callerUserId
@@ -2461,6 +2461,7 @@ def dispatchMcpToolCall
         continue
       if ← canManageMachine m then shown := shown.push m
     let raw := renderManagedMachinesJson { fleet with machines := shown } scopedUid? userIsAdmin prefs userComputeSpent userCap?
+      (leanciRate := (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))
     let listed ← annotateManagedQueueWaits ((OrbBin.Json.parse raw).toOption.getD (.obj #[]))
     return mcpOk (((listed).setField "providers" catalog).setField
       "default_provider" (.str (← defaultManagedProvider)))
@@ -2495,12 +2496,12 @@ def dispatchMcpToolCall
       match ← spawnForCaller args "" with
       | .error (code, message) => return mcpErr code message
       | .ok (saved, choice) =>
-        return mcpOk (choice.annotate ((OrbBin.Json.parse (renderManagedMachineItemJson saved)).toOption.getD (.obj #[])))
+        return mcpOk (choice.annotate ((OrbBin.Json.parse (renderManagedMachineItemJson saved (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))).toOption.getD (.obj #[])))
     let work : IO (Except String JVal) := do
       match ← spawnForCaller args "" with
       | .error (_, message) => return .error message
       | .ok (saved, choice) =>
-        return .ok (choice.annotate ((OrbBin.Json.parse (renderManagedMachineItemJson saved)).toOption.getD (.obj #[])))
+        return .ok (choice.annotate ((OrbBin.Json.parse (renderManagedMachineItemJson saved (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))).toOption.getD (.obj #[])))
     -- Arguments that can never be admitted are refused now, not in a receipt.
     let admit : IO (Except String Unit) := do
       let provider := (← chooseSpawnProvider args false).provider
@@ -2512,7 +2513,7 @@ def dispatchMcpToolCall
         | .ok size => pure size
         | .error e => return .error e
       match quoteManagedSpawnCents provider size ((args.fieldUInt64? "ttl_minutes").getD 60)
-          (managedProvisioningOverride?.map Prod.fst) with
+          (managedProvisioningOverride?.map Prod.fst) (rate := (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour)) with
       | .ok _ => return .ok ()
       | .error e => return .error e
     match ← ManagedSpawnActions.submit store { userId := callerUserId, missionId := callerMid } idemKeyTop args work admit with
@@ -2711,7 +2712,7 @@ def dispatchMcpToolCall
         return mcpErr "fork_uncertain" message false "unknown"
       return ← failReservedOrErr store claims callerUserId toolName idemKeyTop (if code == "spawn_rejected" then "fork_rejected" else code) message nowIso false targetOwner
     | .ok (forked, _) =>
-      let item := (OrbBin.Json.parse (renderManagedMachineItemJson forked)).toOption.getD (.obj #[])
+      let item := (OrbBin.Json.parse (renderManagedMachineItemJson forked (← OrbCore.ManagedProvider.leanciMilliCentsPerVcpuHour))).toOption.getD (.obj #[])
       let resObj := match item with
         | .obj fields => .obj (fields.push ("forked_from", .str source.id))
         | other => other

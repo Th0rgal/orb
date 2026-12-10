@@ -3050,6 +3050,16 @@ def main : IO UInt32 := do
   let mut passed := 0
   let mut total := 0
 
+  -- Startup installs the reattached-run settle hook (an `initialize` did until 10 Dec 2026).
+  -- `CliMain.main` makes the same call first; without it a reattached run never settles.
+  total := total + 1
+  if (← assertTrue "reattached_settle_hook_not_installed_before_startup" (!(← reattachedSettleHookInstalled.get))) then
+    passed := passed + 1
+  installReattachedSettleHook
+  total := total + 1
+  if (← assertTrue "startup_installs_reattached_settle_hook" (← reattachedSettleHookInstalled.get)) then
+    passed := passed + 1
+
   -- An interrupted turn with no harness session resumes with the conversation so far (7223fda8).
   let resumeHist : Array JVal := #[
     .obj #[("role", .str "user"), ("content", .str "Why does the Revolut app refuse to run?")],
