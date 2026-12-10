@@ -8,6 +8,8 @@
  */
 import { createSignal } from "solid-js";
 import { api } from "./api";
+import type { OAuthLoginDriver } from "./AccountRows";
+import { providerWriteError } from "./providerPermissions";
 
 export type GooglePlanHarness = "opencode" | "pi";
 export type GooglePlanStatus = "ok" | "monthly_used" | "reconnect" | "not_eligible" | "ended";
@@ -146,6 +148,35 @@ export function submitGooglePlanSignIn(sessionId: string, url: string) {
   return api<{ status: string; message?: string }>(`/api/google-ai-plan/sign-in/${encodeURIComponent(sessionId)}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }),
   });
+}
+
+/** Where a sign-in stands after the paste: `pending` (waiting for it), `completing`, `completed`, `failed`. */
+export function getGooglePlanSignIn(sessionId: string) {
+  // An explicit init: every poll reads Core, never a shared cached read.
+  return api<{ status: string; message?: string }>(`/api/google-ai-plan/sign-in/${encodeURIComponent(sessionId)}`, { method: "GET" });
+}
+
+/** Ask Core to bring the account's VPN exit up before a Connect (idempotent, answers at once). */
+export async function prepareGooglePlanSignIn(providerId: string): Promise<void> {
+  await api("/api/google-ai-plan/prepare", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider_id: providerId }),
+  });
+}
+
+/**
+ * The sign-in dialog's steps for one harness on one account. Core answers the paste at once
+ * (`completing`) and finishes in the background; the dialog polls `GET sign-in/:id` until
+ * `completed` or `failed`, as it does for the other providers' server-side sign-ins.
+ */
+export function googlePlanSignInDriver(providerId: string, harness: GooglePlanHarness): OAuthLoginDriver {
+  return {
+    start: () => startGooglePlanSignIn(providerId, harness)
+      .then(s => ({ id: s.session_id, url: s.auth_url, flow: s.flow ?? "code", instructions: s.instructions })),
+    submit: (s, url) => submitGooglePlanSignIn(s.id, url).then(r => ({ status: r.status, message: r.message || undefined })),
+    poll: s => getGooglePlanSignIn(s.id).then(r => ({ status: r.status, message: r.message || undefined })),
+    cancel: s => cancelGooglePlanSignIn(s.id),
+    describeError: (e) => ({ message: providerWriteError(e, e instanceof Error ? e.message : String(e)) }),
+  };
 }
 
 export async function cancelGooglePlanSignIn(sessionId: string): Promise<void> {

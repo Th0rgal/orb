@@ -1,10 +1,10 @@
 import { For, Show, createSignal, onMount } from "solid-js";
-import { OAuthLoginDialog, type OAuthLoginDriver } from "./AccountRows";
+import { OAuthLoginDialog } from "./AccountRows";
 import { providerWriteError } from "./providerPermissions";
 import {
-  GOOGLE_PLAN_HARNESSES, GOOGLE_PLAN_NAMES, GOOGLE_PLAN_NOTICE, cancelGooglePlanSignIn, changeGooglePlanLogin,
+  GOOGLE_PLAN_HARNESSES, GOOGLE_PLAN_NAMES, GOOGLE_PLAN_NOTICE, changeGooglePlanLogin,
   googlePlanAccount, googlePlanChip, googlePlanOverview, googlePlanStatusLabel, refreshGooglePlan,
-  startGooglePlanSignIn, submitGooglePlanSignIn, type GooglePlanHarness,
+  googlePlanSignInDriver, prepareGooglePlanSignIn, type GooglePlanHarness,
 } from "./googleAiPlan";
 
 /** The account row's third quota chip: the Google AI Ultra plan's sign-ins and their state. */
@@ -40,13 +40,8 @@ export function GooglePlanSection(p: { account: string; email?: string }) {
     catch (e) { setError(providerWriteError(e, e instanceof Error ? e.message : String(e))); }
     finally { setBusy(false); }
   };
-  const driver = (h: GooglePlanHarness): OAuthLoginDriver => ({
-    start: () => startGooglePlanSignIn(p.account, h)
-      .then(s => ({ id: s.session_id, url: s.auth_url, flow: s.flow ?? "code", instructions: s.instructions })),
-    submit: (s, url) => submitGooglePlanSignIn(s.id, url).then(r => ({ status: r.status, message: r.message })),
-    cancel: s => cancelGooglePlanSignIn(s.id),
-    describeError: (e) => ({ message: providerWriteError(e, e instanceof Error ? e.message : String(e)) }),
-  });
+  // Bring the account's VPN exit up while the row is open, so a Connect finds it warm.
+  onMount(() => { if (account()?.manage) void prepareGooglePlanSignIn(p.account).catch(() => undefined); });
   return (
     <Show when={account()?.manage && !googlePlanOverview().ended}>
       <section class="p-plan" aria-label="Google AI Ultra plan" data-testid="google-plan-section">
@@ -69,7 +64,7 @@ export function GooglePlanSection(p: { account: string; email?: string }) {
       <Show when={connecting()}>{h => (
         <OAuthLoginDialog
           title={`Connect the AI Ultra plan for ${GOOGLE_PLAN_NAMES[h()]}`}
-          driver={driver(h())}
+          driver={googlePlanSignInDriver(p.account, h())}
           accountEmail={p.email}
           pasteLabel={() => "Address your browser ended on"}
           pastePlaceholder={() => "http://127.0.0.1:…/oauth2callback?code=…&state=…"}

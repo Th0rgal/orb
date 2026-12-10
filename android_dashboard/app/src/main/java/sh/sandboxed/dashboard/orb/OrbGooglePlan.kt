@@ -55,6 +55,17 @@ internal object OrbGooglePlan {
     }
     data class Chip(val text: String, val level: OrbQuotaLevel)
 
+    enum class SignInPhase { Waiting, Completing, Completed, Failed }
+
+    /** A sign-in's answer (`POST` / `GET /api/google-ai-plan/sign-in/:id`): `pending` while it waits for
+     *  the paste, `completing` while the harness exchanges the code, then `completed` or `failed`. */
+    fun signInPhase(raw: Any?): SignInPhase = when (OrbJSON.str(OrbJSON.dict(raw), "status")) {
+        "pending", "waiting" -> SignInPhase.Waiting
+        "completing" -> SignInPhase.Completing
+        "completed" -> SignInPhase.Completed
+        else -> SignInPhase.Failed
+    }
+
     /** Core's answer, keeping only well-formed rows. */
     fun parseOverview(raw: Any?): Overview {
         val d = OrbJSON.dict(raw) ?: return Overview()
@@ -127,6 +138,11 @@ internal fun OrbGooglePlanSection(
     val account = overview.account(accountId) ?: return
     if (!account.manage || overview.ended) return
     val scope = rememberCoroutineScope()
+    // Bring the account's VPN exit up while the row is open, so a Connect finds it warm.
+    LaunchedEffect(accountId) {
+        runCatching { core.request("/api/google-ai-plan/prepare", method = "POST", body = mapOf("provider_id" to accountId)) }
+            .onFailure { if (it is CancellationException) throw it }
+    }
     var connecting by remember(accountId) { mutableStateOf<String?>(null) }
     var busy by remember(accountId) { mutableStateOf(false) }
     var error by remember(accountId) { mutableStateOf("") }
@@ -240,9 +256,17 @@ private fun OrbGooglePlanSignInSheet(
         busy = true
         scope.launch {
             try {
-                val r = OrbJSON.dict(core.request("/api/google-ai-plan/sign-in/${core.encodeComponent(sid)}", method = "POST",
+                var r = OrbJSON.dict(core.request("/api/google-ai-plan/sign-in/${core.encodeComponent(sid)}", method = "POST",
                     body = mapOf("url" to paste.trim())))
-                if (OrbJSON.str(r, "status") == "completed") {
+                // Core answers the paste at once and finishes in the background: poll until it ends.
+                var polls = 0
+                while (OrbGooglePlan.signInPhase(r) == OrbGooglePlan.SignInPhase.Completing && polls < 75) {
+                    message = "Checking the sign-in…"
+                    kotlinx.coroutines.delay(2_000)
+                    polls += 1
+                    r = OrbJSON.dict(core.request("/api/google-ai-plan/sign-in/${core.encodeComponent(sid)}"))
+                }
+                if (OrbGooglePlan.signInPhase(r) == OrbGooglePlan.SignInPhase.Completed) {
                     sessionId = null
                     onConnected()
                 } else {
