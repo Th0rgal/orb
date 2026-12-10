@@ -317,8 +317,9 @@ fun OrbAppRoot(
 
     LaunchedEffect(pendingMission, projects, missions) {
         val targetId = pendingMission ?: return@LaunchedEffect
-        val matchedMission = missions.firstOrNull { it.id == targetId || it.id.startsWith(targetId) }
+        val rawMatched = missions.firstOrNull { it.id == targetId || it.id.startsWith(targetId) }
             ?: OrbRow(targetId, mapOf("id" to targetId))
+        val matchedMission = OrbMissionTree.latestVersion(rawMatched, missions)
         val proj = OrbInboxModel.resolveProject(matchedMission, projects)
         core.consumeMissionFocus()
         showSettingsSheet = false
@@ -421,7 +422,13 @@ fun OrbAppRoot(
                             },
                             onSelectProject = { proj -> push(OrbNavScreen.Project(proj)) },
                             onSelectMission = { mission, proj ->
-                                push(OrbNavScreen.Conversation(proj, if (mission.id.isBlank()) null else mission))
+                                val latest = if (mission.id.isBlank()) null else OrbMissionTree.latestVersion(mission, missions)
+                                val resolvedProj = if (latest != null && latest.id != mission.id) {
+                                    OrbInboxModel.resolveProject(latest, projects)
+                                } else {
+                                    proj
+                                }
+                                push(OrbNavScreen.Conversation(resolvedProj, latest))
                             },
                             bannerContent = {
                                 if (showBunkerBanner || totalWaitingApprovals > 0 || showEnrollBanner || buildSkew != null) {
