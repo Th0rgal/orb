@@ -1334,6 +1334,15 @@ private def providerUsageFetchersContract : IO (Array String) := do
     s!"kimi_windows expected [5h, Weekly], got {renderCompact (.arr kwArr)}"
   must (kimiWins.size == 2 && kimiPrimary == .str "kimi_5h")
     s!"kimi optimize expected primary kimi_5h, got {renderCompact kimiPrimary}"
+  must (kimiUsageStatus kimiFields == "connected")
+    "a Kimi payload with a plan and windows must stay connected"
+  -- `{}` (no plan, no window): a login without an active Kimi Code subscription is never healthy.
+  let (kimiEmptyFields, kimiEmptyWins, _) := projectKimiUsage (.obj #[]) 1780000000
+  let kimiEmptyObj := JVal.obj kimiEmptyFields
+  must (kimiUsageStatus kimiEmptyFields == "no_plan")
+    s!"empty kimi usage must read as no_plan, got {kimiUsageStatus kimiEmptyFields}"
+  must (kimiEmptyObj.fieldStr? "error" == some kimiNoPlanMessage && kimiEmptyWins.isEmpty)
+    s!"empty kimi usage must explain the inactive subscription, got {renderCompact kimiEmptyObj}"
 
   -- 3. xAI / Grok billing + settings projection (`projectXaiBillingUsage`):
   --    - `config.creditUsagePercent`, `config.currentPeriod.{start, end}` -> Weekly/Monthly label, reset epoch, window seconds

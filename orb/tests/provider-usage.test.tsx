@@ -66,6 +66,18 @@ it("does not equate saved credentials with usable quota or a working login", () 
   expect(effectiveProviderStatus(account("thomas"), usage(100))).toBe("quota_exhausted");
   expect(effectiveProviderStatus(account("ben"), { ...usage(45), status: "needs_reauth" })).toBe("needs_reauth");
 });
+it("shows a Kimi login without an active plan as a problem, not Connected", async () => {
+  setConnection("http://core.test", "test-token");
+  const kimi = { ...account("kimi"), provider_type: "kimi" };
+  // Core's projection of Kimi's `GET /coding/v1/usages` answering `{}`.
+  const noPlan: ProviderUsage = { provider_type: "kimi", status: "no_plan", kimi_subscription_active: false, error: "Kimi Code subscription inactive" };
+  expect(effectiveProviderStatus(kimi, noPlan)).toBe("no_plan");
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith("/providers") ? [kimi] : url.includes("/kimi/usage") ? noPlan : {}))));
+  const { container } = render(() => <Providers />);
+  await waitFor(() => expect(container.textContent).toContain("No active plan"));
+  expect(container.textContent).not.toContain("Connected");
+  expect(container.querySelector(".needs_reauth")).not.toBeNull();
+});
 it("shows the xAI subscription quota and plan and detects exhaustion", async () => {
   setConnection("http://core.test", "test-token");
   const xai = {...account("grok"), provider_type:"xai"};

@@ -1812,6 +1812,8 @@ export interface ProviderUsage {
   /** Console session that reads the Vibe plan's monthly usage. */
   mistral_usage_session?: "connected" | "missing" | "expired";
   kimi_plan?: string;
+  /** false when Kimi reports neither a plan nor a window: no active Kimi Code subscription. */
+  kimi_subscription_active?: boolean;
   kimi_windows?: {label: string; used_percent?: number; reset_at?: number}[];
   kimi_5h_used_percent?: number;
   kimi_5h_reset?: number;
