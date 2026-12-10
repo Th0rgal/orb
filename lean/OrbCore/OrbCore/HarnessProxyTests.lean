@@ -9,6 +9,8 @@ open OrbBin.HarnessProxy
 private def check (ok : Bool) (label : String) : IO Unit := do
   unless ok do throw (IO.userError s!"harness proxy: {label}")
 
+private def hasSub (s pat : String) : Bool := (s.splitOn pat).length > 1
+
 private def envOf (s : HarnessProxySetup) (k : String) : Option String :=
   (s.env.find? (fun (ek, _) => ek == k)).map Prod.snd
 
@@ -126,6 +128,21 @@ def run : IO Unit := do
     check ((← OrbBin.ClaudeControl.oneShotExitError "pi" 1 none) == some "pi exited with code 1")
       "without stderr the code alone is reported"
     check ((← OrbBin.ClaudeControl.oneShotExitError "pi" 0 none).isNone) "exit 0 is no error"
+  -- A node job that exits 1 shows what the harness last printed (job 7bad7f4b on ashur, Pi 0.73.1):
+  -- protocol records skipped, secrets scrubbed, a few lines only; older nodes' `Some(1)` too.
+  let jobLog := "{\"type\":\"session\",\"id\":\"s1\"}\nstarting with key=sk-ant-REDACTMEREDACTMEREDACTME01\n" ++
+    "Error: Unknown provider \"google-ai-ultra\". Use --list-models to see available providers/models.\n"
+  for nodeErr in ["command exited with code 1", "command exited with Some(1)"] do
+    let msg := remoteExitError "pi" nodeErr jobLog
+    check (msg.startsWith "pi exited with code 1: " && hasSub msg "Unknown provider \"google-ai-ultra\"" &&
+        !hasSub msg "REDACTME" && !hasSub msg "\"type\"" && !hasSub msg "Some(")
+      s!"a failed node job's error carries the harness's last scrubbed lines: {msg}"
+  check (remoteExitError "pi" "command exited with code 1" "" == "pi exited with code 1") "without a log the code alone"
+  check (remoteExitError "pi" "command exited with code 137: killed by cgroup OOM limit" jobLog ==
+      "pi exited with code 137: killed by cgroup OOM limit") "the node's own detail is kept"
+  check (remoteExitError "pi" "job timed out" jobLog == "job timed out") "other node errors are kept"
+  let longLog := String.intercalate "\n" ((List.range 50).map fun i => (s!"line {i} ").pushn 'x' 200)
+  check ((remoteExitError "codex" "command exited with code 2" longLog).length < 500) "the tail is bounded"
   let relayUrl := OrbCore.AccountVpnRelay.proxyUrl "secret-key" 10855 "antigravity" "acct-1" "10.88.0.1" "socks5h"
   check (relayUrl.isSome && ((relayUrl.getD "").startsWith "socks5h://") &&
     ((relayUrl.getD "").splitOn "@10.88.0.1:10855").length == 2)

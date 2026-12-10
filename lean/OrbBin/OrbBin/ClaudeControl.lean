@@ -1907,6 +1907,18 @@ def writeOneShotPromptFile (prompt : String) : IO System.FilePath := do
 def oneShotStderrPath (spoolPath : String) : String :=
   (if spoolPath.endsWith ".jsonl" then (spoolPath.dropEnd 6).toString else spoolPath) ++ ".stderr"
 
+/-- The error of a harness that exited with `code`: "pi exited with code 1", followed by what it
+    said (`tail`, already scrubbed) when there is any. -/
+def exitErrorText (harness : String) (code : Int) (tail : String) : String :=
+  if tail.isEmpty then s!"{harness} exited with code {code}" else s!"{harness} exited with code {code}: {tail}"
+
+/-- The last `maxLines` lines of a harness's output log that a person can read (protocol JSON
+    records skipped), secrets scrubbed and bounded (`OrbBin.Redact.stderrTail`); `""` when none. -/
+def logErrorTail (raw : String) (maxLines : Nat := 3) : String :=
+  let lines := ((OrbBin.Redact.scrubSecrets raw).splitOn "\n").map (·.trimAscii.toString)
+    |>.filter fun l => !l.isEmpty && !l.startsWith "{"
+  OrbBin.Redact.stderrTail ("\n".intercalate (lines.drop (lines.length - maxLines))) 400
+
 /-- The error of a one-shot harness turn that exited non-zero: its code and the scrubbed, bounded
     tail of its stderr (`OrbBin.Redact.stderrTail`), so a failed turn never reads only "exited with
     code 1". The stderr file is removed once read. -/
@@ -1918,7 +1930,7 @@ def oneShotExitError (harness : String) (code : UInt32) (errPath? : Option Strin
       pure t
     | none => pure ""
   if code == 0 then return none
-  return some (if tail.isEmpty then s!"{harness} exited with code {code}" else s!"{harness} exited with code {code}: {tail}")
+  return some (exitErrorText harness (Int.ofNat code.toNat) tail)
 
 /-- Bounded error text of a failed tool call: an explicit error string, else the first text block of `content`. -/
 def toolErrorText? (errField? : Option String) (content : JVal) : Option String :=
