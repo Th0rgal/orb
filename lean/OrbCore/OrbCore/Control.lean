@@ -1938,18 +1938,12 @@ private def nextUniqueId (st : CoreAppState) (prefixStr : String) (nowEpochSec :
   let seq ← st.seqRef.modifyGet fun n => (n + 1, n + 1)
   return s!"{prefixStr}-{nowEpochSec}-{seq}"
 
-private def hex12OfU64 (v : UInt64) : String := Id.run do
-  let hex := "0123456789abcdef".toList.toArray
-  let mut chars : Array Char := Array.mkEmpty 12
-  for i in [0:12] do
-    let shift := ((11 - i) * 4).toUInt64
-    let nib := ((v >>> shift) &&& 0xF).toNat
-    chars := chars.push hex[nib]!
-  return String.ofList chars.toList
-
-private def nextMcpSessionUuid (st : CoreAppState) : IO String := do
-  let seq ← st.seqRef.modifyGet fun n => (n + 1, n + 1)
-  return s!"00000000-0000-4000-8000-{hex12OfU64 seq}"
+/-- A fresh MCP session id. It must be random: an id from Core's in-memory counter restarts at 1
+    with every Core restart and collides with the sessions already stored, so the insert failed
+    (external sessions answered `session_store_unavailable`; mission sessions were dropped silently,
+    and their tokens were then refused with 401). -/
+private def nextMcpSessionUuid (_st : CoreAppState) : IO String :=
+  OrbBin.PosixExt.newUuidV4
 
 private def bodyHasImages (jv : JVal) : Bool :=
   match jv.fieldArr? "attachments" with
