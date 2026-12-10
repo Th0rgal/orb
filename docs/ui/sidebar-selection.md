@@ -42,6 +42,17 @@ badge counts descendants at every depth, including those inside collapsed rows.
 Expanding a row changes visibility while preserving its count. Archives stay
 in their disclosure. Opening a child selects the same mission across refreshes.
 
+Revealing a selection only expands. Selecting a mission, starting a new one, or any
+roster refresh (status change, archive, rename, move) opens the ancestors of the
+newly selected row and leaves every project, folder and mission subtree that was
+open still open, including one that opened only because it held the previous
+selection. Only the user collapses a row. Example: with A open around the selected
+mission and B opened by hand, starting a mission in `C/fc/deep` leaves A and B open
+and opens C, `fc` and `fc/deep`. On Linux and macOS `orb-locald` owns this state
+(`pinVisibleExpansion`, self-test `native_chrome_expansion_survives_new_mission_and_refresh`);
+the web tree sets the same ancestors with `setExpanded(..., true)` and never clears them
+on selection.
+
 ## Press-and-hold & drag-move gestures (`lean/Orb/Kernel.lean`, `orb/src/tree/rowDrag.ts`)
 
 Pure gesture phase transitions, timers, auto-scroll velocity math, and move-target

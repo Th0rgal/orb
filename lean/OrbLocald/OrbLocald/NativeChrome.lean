@@ -1438,6 +1438,15 @@ def parseChromeSyncPayload (args : JVal) : Except String ParsedChromeSync := do
     missions := mergeMissionInputs missions
   }
 
+/-- `expandedIds` plus every expandable row the projection of `st` currently shows open, including
+    rows open only by default (the path to the selection, a sole project, a folder holding missions).
+    A sync owns the roster and the selection, not the disclosure: pinning what was visibly open before
+    it applies means a new selection or roster may expand rows but never collapses one the user saw
+    open. Only an explicit `toggleExpand` collapses (`docs/ui/sidebar-selection.md`). -/
+def pinVisibleExpansion (st : ChromeScopeState) : Array String :=
+  (projectSidebarRows st).foldl (init := st.expandedIds) fun acc r =>
+    if r.expandable && r.expanded && !acc.contains r.rowId then acc.push r.rowId else acc
+
 /-- Apply a pre-parsed `ParsedChromeSync` in O(scopes) with monotonic `syncRevision` fencing. -/
 def NativeChromeHub.applyParsedSync
     (hub : NativeChromeHub)
@@ -1447,7 +1456,7 @@ def NativeChromeHub.applyParsedSync
     if !ex.hydratedOnly && p.syncRevision < ex.syncRevision then
       let nextHub := { hub with activeScope := p.scope }
       return (false, ex, nextHub)
-  let prevExpanded := (existing?.map (·.expandedIds)).getD #[]
+  let prevExpanded := (existing?.map pinVisibleExpansion).getD #[]
   let prevCollapsed := (existing?.map (·.collapsedIds)).getD #[]
   let prevViewRev := (existing?.map (·.viewRevision)).getD 0
   let bumpedView := if prevViewRev < 0xFFFFFFFFFFFFFFFF then prevViewRev + 1 else prevViewRev
