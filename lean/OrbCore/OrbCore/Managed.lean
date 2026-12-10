@@ -351,9 +351,10 @@ def coreMonitorSettingsDdl (schemaPrefix : String := "") : String :=
   "CREATE TABLE IF NOT EXISTS " ++ schemaPrefix ++
   "core_monitor_settings(singleton_id INTEGER PRIMARY KEY CHECK(singleton_id=1),data TEXT NOT NULL DEFAULT '{}');"
 
-def managedComputeDdl : String :=
-  "PRAGMA journal_mode=WAL;" ++
-  "CREATE TABLE IF NOT EXISTS managed_machines(" ++
+/-- Column definitions of `managed_machines`, shared by a fresh database and the rebuild in
+    `migrateManagedMachineNulls`. `fallback_from`/`fallback_reason` are NULL when the first
+    provider choice was used, `ready_at_sec` is NULL until the machine first became ready. -/
+def managedMachinesColumns : String :=
   "id TEXT PRIMARY KEY,sandbox_name TEXT NOT NULL,provider TEXT NOT NULL,size TEXT NOT NULL," ++
   "status TEXT NOT NULL,owner_mission TEXT NOT NULL,ttl_minutes INTEGER NOT NULL," ++
   "spent_cents INTEGER NOT NULL,cordoned INTEGER NOT NULL,node_boot_epoch INTEGER NOT NULL," ++
@@ -362,7 +363,17 @@ def managedComputeDdl : String :=
   "owner_user_id TEXT NOT NULL DEFAULT '',provider_id TEXT NOT NULL DEFAULT ''," ++
   "created_at_sec INTEGER NOT NULL DEFAULT 0,expires_at_sec INTEGER NOT NULL DEFAULT 0," ++
   "last_poll_sec INTEGER NOT NULL DEFAULT 0,request_key TEXT NOT NULL DEFAULT '',image TEXT NOT NULL DEFAULT ''," ++
-  "fallback_from TEXT NOT NULL DEFAULT '',fallback_reason TEXT NOT NULL DEFAULT '',ready_at_sec INTEGER NOT NULL DEFAULT 0);" ++
+  "fallback_from TEXT,fallback_reason TEXT,ready_at_sec INTEGER"
+
+/-- Indexes on `managed_machines`; the rebuild drops them with the old table. -/
+def managedMachinesIndexes : String :=
+  "CREATE INDEX IF NOT EXISTS idx_managed_machines_owner ON managed_machines(owner_user_id);" ++
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_provider_identity ON managed_machines(provider,provider_id) WHERE provider_id<>'';" ++
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_request ON managed_machines(provider,request_key) WHERE request_key<>'';"
+
+def managedComputeDdl : String :=
+  "PRAGMA journal_mode=WAL;" ++
+  "CREATE TABLE IF NOT EXISTS managed_machines(" ++ managedMachinesColumns ++ ");" ++
   "CREATE INDEX IF NOT EXISTS idx_managed_machines_owner ON managed_machines(owner_user_id);" ++
   "CREATE TABLE IF NOT EXISTS managed_provider_settings(provider TEXT PRIMARY KEY,enabled INTEGER NOT NULL DEFAULT 1,updated_at TEXT NOT NULL DEFAULT '');" ++
   coreMonitorSettingsDdl ++
@@ -413,9 +424,9 @@ def managedAdditiveAlters : Array String := #[
   "ALTER TABLE managed_machines ADD COLUMN last_poll_sec INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE managed_machines ADD COLUMN request_key TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE managed_machines ADD COLUMN image TEXT NOT NULL DEFAULT '';",
-  "ALTER TABLE managed_machines ADD COLUMN fallback_from TEXT NOT NULL DEFAULT '';",
-  "ALTER TABLE managed_machines ADD COLUMN fallback_reason TEXT NOT NULL DEFAULT '';",
-  "ALTER TABLE managed_machines ADD COLUMN ready_at_sec INTEGER NOT NULL DEFAULT 0;",
+  "ALTER TABLE managed_machines ADD COLUMN fallback_from TEXT;",
+  "ALTER TABLE managed_machines ADD COLUMN fallback_reason TEXT;",
+  "ALTER TABLE managed_machines ADD COLUMN ready_at_sec INTEGER;",
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_provider_identity ON managed_machines(provider,provider_id) WHERE provider_id<>'';",
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_request ON managed_machines(provider,request_key) WHERE request_key<>'';",
   "CREATE INDEX IF NOT EXISTS managed_cost_reservation_day ON managed_cost_reservations(owner_user_id,day_start);",
@@ -572,10 +583,45 @@ private def vmSliceOf (row : Array String) : VmSliceState :=
     deletableAt := cellU64 row 10
   }
 
+/-- #2541 added `fallback_from`, `fallback_reason` and `ready_at_sec` as `NOT NULL` with
+    `''`/`0` defaults, so a machine that never became ready or never fell back stored `0`/`''`.
+    SQLite cannot drop `NOT NULL` in place: a table still carrying it is rebuilt with
+    `managedMachinesColumns`, the schema a fresh database gets. Then any `0`/`''` left in
+    these columns becomes NULL. Both steps are idempotent and run in one transaction. -/
+def migrateManagedMachineNulls (db : SqliteDb) : IO (Except String Unit) :=
+  withImmediateTx db do
+    let .ok rows ← execParamQueryUnlocked db
+        ("SELECT COUNT(*) FROM pragma_table_info('managed_machines') " ++
+         "WHERE name IN ('fallback_from','fallback_reason','ready_at_sec') AND \"notnull\"<>0;") #[]
+      | return .error "managed_machines_null_migration_failed"
+    if rows.size > 1 && cell rows[1]! 0 != "0" then
+      let cols :=
+        "id,sandbox_name,provider,size,status,owner_mission,ttl_minutes,spent_cents,cordoned,node_boot_epoch," ++
+        "deletable_at_sec,owner_kind,requested_by_mission_id,phase_code,active_compute_eligible,owner_user_id," ++
+        "provider_id,created_at_sec,expires_at_sec,last_poll_sec,request_key,image,fallback_from,fallback_reason,ready_at_sec"
+      if let .error e ← sqliteExecRaw db.handle
+          ("DROP TABLE IF EXISTS managed_machines_rebuild;" ++
+           "CREATE TABLE managed_machines_rebuild(" ++ managedMachinesColumns ++ ");" ++
+           s!"INSERT INTO managed_machines_rebuild({cols}) SELECT {cols} FROM managed_machines;" ++
+           "DROP TABLE managed_machines;" ++
+           "ALTER TABLE managed_machines_rebuild RENAME TO managed_machines;" ++
+           managedMachinesIndexes) then
+        return .error s!"managed_machines_null_migration_failed:{e}"
+    if let .error e ← sqliteExecRaw db.handle
+        ("UPDATE managed_machines SET fallback_from=NULL WHERE fallback_from='';" ++
+         "UPDATE managed_machines SET fallback_reason=NULL WHERE fallback_reason='';" ++
+         "UPDATE managed_machines SET ready_at_sec=NULL WHERE ready_at_sec=0;") then
+      return .error s!"managed_machines_null_migration_failed:{e}"
+    return .ok ()
+
 def openManagedComputeStore (path : String) (coreDb? : Option SqliteDb := none) : IO (Except String ManagedComputeStore) := do
   match ← openSqliteDb path managedComputeDdl managedAdditiveAlters false with
   | .error e => return .error e
-  | .ok db => return .ok {
+  | .ok db =>
+    if let .error e ← migrateManagedMachineNulls db then
+      closeSqliteDb db
+      return .error e
+    return .ok {
       db := db, coreDb? := coreDb?, missionsDb? := coreDb?, instanceName := ← currentManagedInstance,
       dailyCapCeilingCents := devDailyCapCeiling (← IO.getEnv "ORB_DEV_DAILY_CAP_CENTS") }
 
@@ -889,7 +935,8 @@ private def upsertMachineTx (db : SqliteDb) (m : ManagedMachine) (slice : VmSlic
     IO (Except String Unit) := do
   let sql :=
     "INSERT INTO managed_machines(id,sandbox_name,provider,size,status,owner_mission,ttl_minutes,spent_cents,cordoned,node_boot_epoch,deletable_at_sec,owner_kind,requested_by_mission_id,phase_code,active_compute_eligible,owner_user_id,provider_id,created_at_sec,expires_at_sec,last_poll_sec,request_key,image,fallback_from,fallback_reason,ready_at_sec) " ++
-    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25) " ++
+    -- Absent fallback and readiness are NULL in SQL; reads turn NULL back into `""`/`0`.
+    "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,NULLIF(?23,''),NULLIF(?24,''),NULLIF(?25,'0')) " ++
     "ON CONFLICT(id) DO UPDATE SET sandbox_name=excluded.sandbox_name,provider=excluded.provider,size=excluded.size,status=excluded.status,owner_mission=excluded.owner_mission,ttl_minutes=excluded.ttl_minutes,spent_cents=excluded.spent_cents,cordoned=excluded.cordoned,node_boot_epoch=excluded.node_boot_epoch,deletable_at_sec=excluded.deletable_at_sec,owner_kind=excluded.owner_kind,requested_by_mission_id=excluded.requested_by_mission_id,phase_code=excluded.phase_code,active_compute_eligible=excluded.active_compute_eligible,owner_user_id=excluded.owner_user_id,provider_id=excluded.provider_id,created_at_sec=excluded.created_at_sec,expires_at_sec=excluded.expires_at_sec,last_poll_sec=excluded.last_poll_sec,request_key=excluded.request_key,image=excluded.image,fallback_from=excluded.fallback_from,fallback_reason=excluded.fallback_reason,ready_at_sec=excluded.ready_at_sec;"
   match ← execParamQueryUnlocked db sql (machineParams m slice) with
   | .error e => return .error e
@@ -1586,15 +1633,16 @@ def finishManagedExtension (st : ManagedComputeStore) (key : String) (succeeded 
     | .error e => return .error e
     | .ok _ => return .ok ()
 
-/-- No live machine runs without a deadline. A row written before deadlines existed
-    gets one: its creation time plus its TTL, or one TTL from now when even the creation
-    time is unknown. Stopped and destroyed rows are untouched. -/
+/-- No live or stopped machine is without a deadline. A row written before deadlines
+    existed gets one: its creation time plus its TTL, or one TTL from now when even the
+    creation time is unknown. A stopped row needs one too, or its retained disk is never
+    reaped (`ManagedTtl.stoppedRetentionSec`). Destroyed rows are untouched. -/
 def assignMissingDeadlines (st : ManagedComputeStore) (nowEpoch : UInt64) : IO (Except String Unit) := do
   match ← execParamQuery st.db
       ("UPDATE managed_machines SET " ++
        "expires_at_sec=(CASE WHEN created_at_sec>0 THEN created_at_sec ELSE ?1 END)+MAX(5,MIN(ttl_minutes,720))*60," ++
        "created_at_sec=CASE WHEN created_at_sec>0 THEN created_at_sec ELSE ?1 END " ++
-       "WHERE expires_at_sec=0 AND phase_code IN (0,1);") #[s!"{nowEpoch}"] with
+       "WHERE expires_at_sec=0 AND phase_code IN (0,1,2);") #[s!"{nowEpoch}"] with
   | .error e => return .error e
   | .ok _ => return .ok ()
 

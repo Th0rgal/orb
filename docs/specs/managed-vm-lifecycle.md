@@ -326,7 +326,11 @@ tool text says so. A busy machine still stops at its TTL.
   (which fences extensions, heartbeats and resume), emits `managed_machine_expired`, reads
   the provider's state and usage, destroys a still-billable guest, and only then closes the
   row and emits `managed_machine_expiry_cleaned`. An already archived, nonbilling disk is
-  kept for recovery and the row becomes `stopped`. Provider errors leave the cleanup
+  kept for recovery and the row becomes `stopped`. Boat keeps an archived sandbox until it
+  is deleted, so the disk is kept for seven days after the deadline
+  (`ManagedTtl.stoppedRetentionSec`); a machine not resumed by then is destroyed at the
+  provider through the kernel's `destroy` admission, the row becomes `destroyed` and the
+  owner gets `managed_machine_stopped_disk_deleted`. A failed delete is retried. Provider errors leave the cleanup
   `pending` (row shown as `destroying`) and it is retried; nothing is marked done on
   silence. Spend is the provider's metered figure when it reports one, otherwise the lease
   reservation, labelled `lease_reservation_estimate`. Events are deduplicated per boot.
@@ -335,10 +339,10 @@ tool text says so. A busy machine still stops at its TTL.
   the exact in-place provider ID (reaped, deleted, destroyed, HTTP 404 or 410) releases
   the reservation so the regular expiry pass closes the ledger. A transient provider
   failure, a different provider ID, or a live machine keeps the reservation.
-- **No live machine without a deadline:** a `ready` or `provisioning` row with
-  `expires_at_sec = 0` (written before deadlines existed) gets creation time plus TTL,
-  or one TTL from discovery when the creation time is unknown, and then follows the
-  normal expiry path. An expired row never bound to a provider id is matched by exact
+- **No live or stopped machine without a deadline:** a `ready`, `provisioning` or
+  `stopped` row with `expires_at_sec = 0` (written before deadlines existed) gets creation
+  time plus TTL, or one TTL from discovery when the creation time is unknown, and then
+  follows the normal expiry path. An expired row never bound to a provider id is matched by exact
   sandbox name in the complete inventory: found once, it is bound and cleaned up on the
   next pass; absent, the row is closed without a provider call.
 - **Operator authority:** a non-external session with role `operator` acts with the
@@ -430,8 +434,8 @@ uncertain creation, retry conflicts, and admission before provider I/O.
 | `deletable_at` | Optional provider minimum-lease timestamp (e.g. Scaleway Apple Silicon 24h `deletable_at`) before which provider deletion is forbidden. |
 | `owner_kind` | `mission` or `user` (created from Orb/API without a mission). Absent = legacy row, shown as "No owner". |
 | `owner_user_id` | Tenant whose mission store holds the owner. Set from the authenticated caller, never from a body. |
-| `provider_fallback` | `{from, to, reason}` when the instance default could not take the rental and `to` did; `null` otherwise. Stored on the row (`fallback_from`, `fallback_reason`), so history keeps why a machine is not at the default. |
-| `ready_at_sec`, `spawn_to_ready_sec` | When the first boot's node first polled the relay, and the seconds from the reservation (`created_at_sec`) to then. `null` until ready and for rows older than the columns. A resume does not change them. |
+| `provider_fallback` | `{from, to, reason}` when the instance default could not take the rental and `to` did; `null` otherwise. Stored on the row (`fallback_from`, `fallback_reason`; NULL without a fallback), so history keeps why a machine is not at the default. |
+| `ready_at_sec`, `spawn_to_ready_sec` | When the first boot's node first polled the relay, and the seconds from the reservation (`created_at_sec`) to then. `null` until ready and for rows older than the columns; the column is SQL NULL then, never `0`. A resume does not change them. |
 
 Provider choice (`chooseManagedProvider`, one function for every MCP spawn path):
 
