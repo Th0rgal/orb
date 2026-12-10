@@ -39,6 +39,10 @@
     {
       "override": { "waited_secs": 30, "max_wait_secs": 600, "position": null, "eta_secs": 45 },
       "line": "Waiting for capacity · 4 min of 10 min · ETA 45 s"
+    },
+    {
+      "override": { "eta_secs": null },
+      "line": "Waiting for capacity · 4 min of 30 min · can't fit on any engine · #2 in queue"
     }
   ]
 }

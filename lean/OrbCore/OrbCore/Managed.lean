@@ -555,7 +555,8 @@ def noteManagedQueueWait (wait : ManagedQueueWait) : IO Unit :=
 def clearManagedQueueWait (machineId : String) : IO Unit :=
   managedQueueWaits.modify fun all => all.filter (·.machineId != machineId)
 
-/-- `queue` of a machine waiting for capacity, as the machine list shows it. -/
+/-- `queue` of a machine waiting for capacity, as the machine list shows it.
+    `eta_secs` null with a `position` means no engine can ever fit the machine. -/
 def managedQueueWaitJson (wait : ManagedQueueWait) : JVal := .obj #[
   ("state", .str "waiting_for_capacity"),
   ("queued_at", .str (formatEpochIso8601Utc wait.queuedSinceSec)),
