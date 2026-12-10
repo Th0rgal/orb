@@ -200,7 +200,42 @@ def run : IO Unit := do
        armPiUrl == some "https://github.com/earendil-works/pi/releases/download/v1.9.0/pi-linux-arm64.tar.gz" &&
        armOc2Url == some "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz")
 
-    -- 6. Default host fallback paths remain intact when ORB_NODE_RELEASE_DIR is unset
+    -- 6. Admin `POST /api/node-releases/force-cli-sync` sets `force_cli_sync` on targeted heartbeats
+    --    and automatically clears once the node reports converged `cli_versions`.
+    let adminHdrs := #[("Authorization", s!"Bearer {adminJwt}")]
+    let rForceUnauth ← dispatch "POST" "/api/node-releases/force-cli-sync" nodeHdrs "{\"node_id\":\"uruk-test\"}"
+    assertTrue "static node token cannot trigger admin force-cli-sync" (rForceUnauth.status == 403)
+    let rForceSet ← dispatch "POST" "/api/node-releases/force-cli-sync" adminHdrs "{\"node_id\":\"uruk-test\"}"
+    assertTrue "admin can mark uruk-test for forced CLI bundle sync" (rForceSet.status == 200)
+    let rHbForced ← dispatch "POST" "/api/node-releases/heartbeat" nodeHdrs hbBody
+    let .ok hbForcedJv := OrbBin.Json.parseBytes rHbForced.body
+      | throw (IO.userError "forced heartbeat JSON parse failed")
+    assertTrue "forced CLI sync sets force_cli_sync=true while CLI versions drift"
+      (hbForcedJv.fieldBool? "force_cli_sync" == some true &&
+       (hbForcedJv.field? "release_manifest").bind (·.fieldBool? "force_cli_sync") == some true)
+    let targetAgyVer := (agyEntry.bind (·.fieldStr? "version")).getD "1.5.18"
+    let convergedHbBody := renderCompact (.obj #[
+      ("node_id", .str "uruk-test"),
+      ("arch", .str "x86_64"),
+      ("running_jobs", .nat 4),
+      ("queued_jobs", .nat 1),
+      ("cli_versions", .obj #[
+        ("agy", .str targetAgyVer),
+        ("claude", .str "2.1.322"),
+        ("codex", .str "0.166.0"),
+        ("opencode", .str "1.19.3"),
+        ("opencode-v2", .str "2.5.1"),
+        ("pi", .str "1.9.0")
+      ]),
+      ("auto_update", .obj #[("status", .str "idle")])
+    ])
+    let rHbConverged ← dispatch "POST" "/api/node-releases/heartbeat" nodeHdrs convergedHbBody
+    let .ok hbConvJv := OrbBin.Json.parseBytes rHbConverged.body
+      | throw (IO.userError "converged heartbeat JSON parse failed")
+    assertTrue "converged CLI versions automatically clear targeted force_cli_sync"
+      (hbConvJv.fieldBool? "force_cli_sync" == some false)
+
+    -- 7. Default host fallback paths remain intact when ORB_NODE_RELEASE_DIR is unset
     unsetenvVar "ORB_NODE_RELEASE_DIR"
     let defaultCands ← OrbCore.NodeRelease.candidateBinaryPaths "sandboxed-node" "x86_64"
     assertTrue "unset ORB_NODE_RELEASE_DIR preserves build-sha and host guest fallback paths"

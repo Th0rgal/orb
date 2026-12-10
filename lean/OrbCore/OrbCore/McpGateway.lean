@@ -1633,8 +1633,9 @@ def dispatchMcpToolCall
     let wantsAuto := match inheritedRn? with
       | none => true
       | some rn => rn.toLower == "auto" || rn.toLower.startsWith "auto:"
+    let planHarness? := OrbBin.GoogleAiPlan.planHarnessFor? backend modelOv
     let inheritedRn? ← if !wantsAuto then pure inheritedRn? else
-      match ← AutoPlacement.decide store excluded with
+      match ← AutoPlacement.decide store excluded planHarness? with
       | .node id => pure (some id)
       | .noFleet => pure (some "auto")
       | .noneEligible =>

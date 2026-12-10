@@ -69,6 +69,7 @@ structure ReleaseManifest where
   privdBinary?      : Option BinaryReleaseSpec := none
   cliBundle?        : Option CliBundleManifest := none
   cordoned          : Bool := false
+  forceCliSync      : Bool := false
   startupWindowSecs : UInt64 := 90
   deriving Repr, BEq, Inhabited
 
@@ -122,6 +123,7 @@ def ReleaseManifest.fromJson? (root : JVal) : Option ReleaseManifest := do
       else some { profile := prof, version := cbVer, bundleUrl := bUrl, bundleSha256 := bSha, harnesses }
     | none => none
   let cordoned := (root.fieldBool? "cordoned").orElse (fun _ => m.fieldBool? "cordoned") |>.getD false
+  let forceCliSync := (root.fieldBool? "force_cli_sync").orElse (fun _ => m.fieldBool? "force_cli_sync") |>.getD false
   let winSecs := max 10 ((m.fieldUInt64? "startup_window_secs").getD 90)
   return {
     version := ver
@@ -130,6 +132,7 @@ def ReleaseManifest.fromJson? (root : JVal) : Option ReleaseManifest := do
     privdBinary? := privdBin?
     cliBundle? := cliBundle?
     cordoned := cordoned
+    forceCliSync := forceCliSync
     startupWindowSecs := winSecs
   }
 
@@ -270,6 +273,13 @@ def shouldApplyBinaryUpdate
   isValidSha256Hex targetSha &&
   currentSha.toLower != targetSha.toLower &&
   state.quarantinedSha256?.map String.toLower != some targetSha.toLower
+
+/-- True when drifted harness CLIs should sync on this heartbeat.
+    Unlike a `sandboxed-node` daemon binary swap (which restarts the process and waits for idle),
+    harness CLIs extract into versioned directories and atomically swap symlinks, so active or
+    queued jobs never block CLI bundle updates. `forceCliSync` overrides cordon and `enabled=false`. -/
+def shouldSyncCliBundle (enabled effCordoned forceCliSync : Bool) : Bool :=
+  (enabled && !effCordoned) || forceCliSync
 
 /-- Determine whether a pending update must roll back immediately.
     - If `bootAttempts >= 1` during startup trampoline, the new binary crashed before its first heartbeat.
@@ -1030,7 +1040,7 @@ def runAutoUpdateTick
           saveAutoUpdateState stateDir { freshSt with lastError? := some err }
           IO.eprintln s!"[sandboxed-node] auto-update error: {err}"
           return false
-    if enabled && runningJobs == 0 && queuedJobs == 0 && !effCordoned then
+    if shouldSyncCliBundle enabled effCordoned manifest.forceCliSync then
       if let some cliBundle := manifest.cliBundle? then
         match ← syncCliBundleIfDrifted stateDir coreUrl nodeToken machineId? cliBundle cliVers with
         | .ok _ => pure ()

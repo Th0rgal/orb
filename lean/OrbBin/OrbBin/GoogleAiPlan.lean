@@ -264,6 +264,31 @@ def versionAtLeast : List Nat → List Nat → Bool
   | [], b :: bs => b == 0 && versionAtLeast [] bs
   | a :: as, b :: bs => if a != b then a > b else versionAtLeast as bs
 
+/-- When `model` is a Google AI Ultra plan model, returns the canonical plan harness
+    (`"opencode"` or `"pi"`) whose minimum CLI version a target machine must advertise. -/
+def planHarnessFor? (backend model : String) : Option String :=
+  if !isPlanModel model then none
+  else
+    let b := backend.trimAscii.toString.toLower
+    if harnesses.contains b then some b
+    else if model.trimAscii.toString.startsWith "google-ai-plan/" then some "opencode"
+    else if model.trimAscii.toString.startsWith "google-ai-ultra/" then some "pi"
+    else none
+
+/-- Whether a node's heartbeat `cli_versions` JSON object advertises a harness release able to
+    run a Google AI Ultra plan turn (`pi >= 1.9.0`, or `opencode-v2 >= 2.5.1` / `opencode >= 2.5.1`). -/
+def cliVersionsSupportPlan (harness : String) (cliVersions : JVal) : Bool :=
+  let h := harness.trimAscii.toString.toLower
+  let want := minVersion h
+  if want.isEmpty then false
+  else
+    let satisfies (key : String) : Bool :=
+      match cliVersions.fieldStr? key >>= parseVersion? with
+      | some v => versionAtLeast v want
+      | none => false
+    if h == "opencode" then satisfies "opencode-v2" || satisfies "opencode"
+    else satisfies h
+
 /-- Plain text of terminal output: escape sequences and carriage returns removed. -/
 def plainText (s : String) : String := Id.run do
   let mut out : Array Char := #[]
@@ -352,6 +377,14 @@ def selfTest : IO Unit := do
       (parseVersion? "1.7.0").map (versionAtLeast · (minVersion "pi")) == some false &&
       parseVersion? "unknown" == none do
     throw (IO.userError "GoogleAiPlan: versions")
+  let modernCli := JVal.obj #[("opencode", .str "1.19.3"), ("opencode-v2", .str "2.5.1"), ("pi", .str "1.9.0")]
+  let oldCli := JVal.obj #[("opencode", .str "1.19.3"), ("pi", .str "1.7.0")]
+  unless cliVersionsSupportPlan "pi" modernCli && cliVersionsSupportPlan "opencode" modernCli &&
+      !cliVersionsSupportPlan "pi" oldCli && !cliVersionsSupportPlan "opencode" oldCli &&
+      planHarnessFor? "pi" "google-ai-ultra/gemini-4-neon" == some "pi" &&
+      planHarnessFor? "opencode" "google-ai-plan/gemini-4-carbon" == some "opencode" &&
+      planHarnessFor? "pi" "builtin/smart" == none do
+    throw (IO.userError "GoogleAiPlan: cliVersionsSupportPlan")
   unless failureLine "Open this URL\r\nFailed to log in to Google AI Ultra plan: Sign-in state mismatch\r\n" ==
         "Failed to log in to Google AI Ultra plan: Sign-in state mismatch" &&
       failureLine "error at http://127.0.0.1:1/?code=secret" == "The sign-in did not finish." do

@@ -277,7 +277,8 @@ private def hydrateArchPiCliBundleSpec (normArch : String) (cliBundle : JVal) : 
 
 /-- Build the Core release manifest returned in `GET /api/node-releases/manifest` and
     `POST /api/node-releases/heartbeat`. -/
-def buildNodeReleaseManifestJVal (dataRoot arch : String) (cordoned : Bool := false) : IO JVal := do
+def buildNodeReleaseManifestJVal (dataRoot arch : String) (cordoned : Bool := false)
+    (forceCliSync : Bool := false) : IO JVal := do
   let normArch := OrbNode.AutoUpdate.normalizeArch arch
   let buildSha := ((← IO.getEnv "ORB_BUILD_SHA").getD "").trimAscii.toString
   let nodeMeta? ← resolveReleaseBinaryMeta? "sandboxed-node" normArch
@@ -301,6 +302,7 @@ def buildNodeReleaseManifestJVal (dataRoot arch : String) (cordoned : Bool := fa
     ("build_sha", if buildSha.isEmpty then .null else .str buildSha),
     ("arch", .str normArch),
     ("cordoned", .bool cordoned),
+    ("force_cli_sync", .bool forceCliSync),
     ("startup_window_secs", .uint64 (max 10 winSecs)),
     ("binaries", .obj #[
       ("sandboxed-node", mkBinEntry "sandboxed-node" nodeMeta?),
@@ -348,5 +350,76 @@ def recordNodeUpdateReport (dataRoot nodeId : String) (report : JVal) (nowIso : 
   | .ok () =>
     if let .error _ ← (IO.FS.rename tmp path).toBaseIO then
       discard <| (IO.FS.removeFile tmp).toBaseIO
+
+/-! ### Forced CLI Bundle Sync Requests (`<dataRoot>/node_cli_force_sync.json`) -/
+
+def loadForcedCliSyncNodes (dataRoot : String) : IO (Bool × Array String) := do
+  let trimmed := dataRoot.trimAscii.toString
+  if trimmed.isEmpty then return (false, #[])
+  match ← (IO.FS.readFile s!"{trimmed}/node_cli_force_sync.json").toBaseIO with
+  | .error _ => return (false, #[])
+  | .ok raw =>
+    match OrbBin.Json.parse raw with
+    | .ok jv =>
+      let all := (jv.fieldBool? "all").getD false
+      let nodes := ((jv.fieldArr? "nodes").getD #[]).filterMap JVal.asStr?
+        |>.map (·.trimAscii.toString.toLower) |>.filter (!·.isEmpty)
+      return (all, nodes)
+    | .error _ => return (false, #[])
+
+def saveForcedCliSyncNodes (dataRoot : String) (all : Bool) (nodes : Array String) : IO Unit := do
+  let trimmed := dataRoot.trimAscii.toString
+  if trimmed.isEmpty then return
+  let dedup := nodes.foldl (init := #[]) fun acc n =>
+    let clean := n.trimAscii.toString.toLower
+    if clean.isEmpty || acc.contains clean then acc else acc.push clean
+  let payload := JVal.obj #[("all", .bool all), ("nodes", .arr (dedup.map .str))]
+  let path := s!"{trimmed}/node_cli_force_sync.json"
+  let tmp := s!"{path}.{← newUuidV4}.tmp"
+  discard <| (IO.FS.createDirAll (System.FilePath.mk trimmed)).toBaseIO
+  match ← (IO.FS.writeFile tmp ((renderCompact payload) ++ "\n")).toBaseIO with
+  | .error _ => pure ()
+  | .ok () =>
+    if let .error _ ← (IO.FS.rename tmp path).toBaseIO then
+      discard <| (IO.FS.removeFile tmp).toBaseIO
+
+def isNodeCliSyncForced (dataRoot nodeId : String) : IO Bool := do
+  let (all, nodes) ← loadForcedCliSyncNodes dataRoot
+  if all then return true
+  let clean := nodeId.trimAscii.toString.toLower
+  return !clean.isEmpty && nodes.contains clean
+
+private def cliVersionConverged (reported targetVersion : String) : Bool :=
+  let r := reported.trimAscii.toString
+  let t := targetVersion.trimAscii.toString
+  if r.isEmpty || t.isEmpty then false
+  else
+    let normR := OrbNode.AutoUpdate.normalizeCliVersionToken r
+    let normT := OrbNode.AutoUpdate.normalizeCliVersionToken t
+    normR == normT || r == t || (r.splitOn t).length > 1
+
+/-- Clear a targeted per-node `force_cli_sync` entry once its reported `cli_versions`
+    matches every harness in Core's declarative CLI bundle manifest for `arch`. -/
+def clearForcedCliSyncIfConverged (dataRoot nodeId arch : String) (reportedCliVers : JVal) : IO Unit := do
+  let clean := nodeId.trimAscii.toString.toLower
+  if clean.isEmpty then return
+  let (all, nodes) ← loadForcedCliSyncNodes dataRoot
+  if !nodes.contains clean then return
+  let manifestJv ← buildNodeReleaseManifestJVal dataRoot arch false false
+  let some (.obj hFields) := (manifestJv.field? "cli_bundle").bind (·.field? "harnesses") | return
+  let pairs : Array (String × String) :=
+    match reportedCliVers with
+    | .obj kvs => kvs.filterMap fun (kv : String × JVal) => (JVal.asStr? kv.2).map (kv.1, ·)
+    | _ => #[]
+  let allConverged := hFields.all fun (name, spec) =>
+    let targetVer := (spec.fieldStr? "version").getD ""
+    let binName := (spec.fieldStr? "bin").getD name
+    if targetVer.trimAscii.toString.isEmpty then true
+    else
+      match pairs.find? (fun (k, _) => k == name || k == binName) with
+      | none => false
+      | some (_, repVer) => cliVersionConverged repVer targetVer
+  if allConverged then
+    saveForcedCliSyncNodes dataRoot all (nodes.filter (· != clean))
 
 end OrbCore.NodeRelease

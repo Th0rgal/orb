@@ -1,4 +1,6 @@
+import OrbBin.GoogleAiPlan
 import OrbCore.Store
+import OrbCore.NodeRelease
 import OrbCore.RemoteFleetAndRelay
 
 /-!
@@ -6,9 +8,11 @@ import OrbCore.RemoteFleetAndRelay
 
   `auto` used to mean "the first configured node". It is now a choice among the
   nodes the mission may use: not excluded by the mission or an ancestor, not
-  cordoned, not a control-plane or admin-only node, least busy first. The choice
-  is made once, when the mission is created, and recorded as a concrete node so
-  later turns stay with the workspace.
+  cordoned, not a control-plane or admin-only node, least busy first. When the
+  turn runs a Google AI Ultra plan model, only nodes whose heartbeat `cli_versions`
+  advertises the required harness version (`pi >= 1.9.0` or `opencode-v2 >= 2.5.1`)
+  are eligible. The choice is made once, when the mission is created, and recorded
+  as a concrete node so later turns stay with the workspace.
 
   An exclusion is a mission tag `exclude-node:<id>`. It binds the mission and
   every descendant.
@@ -46,14 +50,19 @@ structure Candidate where
   reserved : Bool := false
   cordoned : Bool := false
   activeJobs : Nat := 0
+  cliVersions : JVal := .obj #[]
   deriving Repr, BEq
 
-def eligible (excluded : Array String) (c : Candidate) : Bool :=
-  !c.reserved && !c.cordoned && !excluded.contains (normalize c.id)
+def eligible (excluded : Array String) (c : Candidate) (planHarness? : Option String := none) : Bool :=
+  !c.reserved && !c.cordoned && !excluded.contains (normalize c.id) &&
+  match planHarness? with
+  | none => true
+  | some h => OrbBin.GoogleAiPlan.cliVersionsSupportPlan h c.cliVersions
 
 /-- Fewest active jobs wins; configuration order breaks ties. -/
-def choose (candidates : Array Candidate) (excluded : Array String) : Option String :=
-  let best := (candidates.filter (eligible excluded)).foldl (init := (none : Option Candidate)) fun best c =>
+def choose (candidates : Array Candidate) (excluded : Array String)
+    (planHarness? : Option String := none) : Option String :=
+  let best := (candidates.filter (eligible excluded · planHarness?)).foldl (init := (none : Option Candidate)) fun best c =>
     match best with
     | some b => if c.activeJobs < b.activeJobs then some c else best
     | none => some c
@@ -77,6 +86,24 @@ def lineageExclusions (store : CoreStore) (missionId : String) : IO (Array Strin
     current := (cell rows[1]! 1).trimAscii.toString
   return normalizeAll found
 
+private def lookupNodeCliVersions (reports hbCache : JVal) (nodeId : String) : JVal :=
+  let norm := normalize nodeId
+  let findObj (root : JVal) : Array (String × JVal) :=
+    match root with
+    | .obj entries =>
+      match entries.find? (fun (k, _) => normalize k == norm) with
+      | some (_, entry) =>
+        match entry.field? "cli_versions" with
+        | some (.obj kvs) => kvs
+        | _ => #[]
+      | none => #[]
+    | _ => #[]
+  let fromHb := findObj hbCache
+  let fromRep := findObj reports
+  let merged := fromHb.foldl (init := fromRep) fun acc (k, v) =>
+    if acc.any (·.1 == k) then acc else acc.push (k, v)
+  .obj merged
+
 def candidates (store : CoreStore) (nodes : Array StaticRemoteNode) : IO (Array Candidate) := do
   let .ok hung ← execParamQuery store.missionsDb "SELECT node_id FROM node_api_hangs WHERE strikes>=2" #[] | return #[]
   let cordons := ((← loadPersistedNodeCordons store.rootDir) ++ (hung.extract 1 hung.size).map (fun r => cell r 0)).map normalize
@@ -89,11 +116,14 @@ def candidates (store : CoreStore) (nodes : Array StaticRemoteNode) : IO (Array 
       ("SELECT node_id, COUNT(*) FROM remote_node_jobs WHERE state NOT IN " ++
        "('terminal','completed','succeeded','failed','aborted','cancelled','lost') GROUP BY node_id;") #[] then
     load := (rows.extract 1 rows.size).map fun row => (normalize (cell row 0), ((cell row 1).toNat?).getD 0)
+  let updateReports ← OrbCore.NodeRelease.loadNodeUpdateReports store.rootDir
+  let hbCache ← loadNodeHeartbeatCache store.rootDir
   return nodes.map fun node => {
     id := node.id
     reserved := node.dedicatedOwner?.isSome || canary.reserves node.id || enrolled.contains (normalize node.id) || reserved node
     cordoned := cordons.contains (normalize node.id)
     activeJobs := ((load.find? (·.1 == normalize node.id)).map (·.2)).getD 0
+    cliVersions := lookupNodeCliVersions updateReports hbCache node.id
   }
 
 inductive Decision where
@@ -104,10 +134,11 @@ inductive Decision where
   | node (id : String)
   deriving Repr, BEq
 
-def decide (store : CoreStore) (excluded : Array String) : IO Decision := do
+def decide (store : CoreStore) (excluded : Array String)
+    (planHarness? : Option String := none) : IO Decision := do
   let (enabled, nodes) ← loadStaticRemoteNodes
   if !enabled || nodes.isEmpty then return .noFleet
-  match choose (← candidates store nodes) (normalizeAll excluded) with
+  match choose (← candidates store nodes) (normalizeAll excluded) planHarness? with
   | some id => return .node id
   | none => return .noneEligible
 

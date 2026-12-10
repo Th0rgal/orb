@@ -256,6 +256,31 @@ private def gatewayTests (root : String) : IO Unit := do
     check (choose (csRecovered.filter (·.id == "babylon")) #[] == some "babylon") "R19: recovered node eligible again"
     check (choose (csRecovered.filter (·.id == "nippur")) #[] == none) "R19: independent operator cordon preserved on recovery"
     discard <| sql "DELETE FROM remote_node_jobs WHERE job_id IN ('j1-extra','j-leg');"
+    -- Google AI Ultra plan placement (`auto`): routes toward nodes whose heartbeats advertise
+    -- `pi >= 1.9.0` or `opencode-v2 >= 2.5.1`, skipping idle older nodes (`ashur` on `pi 1.7.0`).
+    OrbCore.NodeRelease.recordNodeUpdateReport store.rootDir "ashur"
+      (.obj #[("cli_versions", .obj #[("pi", .str "1.7.0"), ("opencode", .str "1.19.3")])]) "2026-12-10T23:00:00Z"
+    OrbCore.NodeRelease.recordNodeUpdateReport store.rootDir "babylon"
+      (.obj #[("cli_versions", .obj #[("pi", .str "1.9.0"), ("opencode", .str "1.19.3")])]) "2026-12-10T23:00:00Z"
+    OrbCore.NodeRelease.recordNodeUpdateReport store.rootDir "ur"
+      (.obj #[("cli_versions", .obj #[("pi", .str "1.9.0"), ("opencode", .str "1.19.3"), ("opencode-v2", .str "2.5.1")])]) "2026-12-10T23:00:00Z"
+    let planPiTags ← tagsOf (← start "free" #[
+      ("remote_node_id", .str "auto"),
+      ("backend", .str "pi"),
+      ("model_override", .str "google-ai-ultra/gemini-4-neon")])
+    check (planPiTags.contains "remote-node:babylon")
+      s!"Google AI Ultra Pi plan turn skips idle ashur (pi 1.7.0) and chooses babylon (pi 1.9.0): {planPiTags}"
+    let planOcTags ← tagsOf (← start "free" #[
+      ("remote_node_id", .str "auto"),
+      ("backend", .str "opencode"),
+      ("model_override", .str "google-ai-plan/gemini-4-carbon")])
+    check (planOcTags.contains "remote-node:ur")
+      s!"Google AI Ultra OpenCode plan turn skips nodes without opencode-v2 >= 2.5.1 and chooses ur: {planOcTags}"
+    discard <| sql
+      "INSERT INTO missions(id,owner_user_id,project,status,backend,model_override,tags) VALUES('plan-auto-oc','alice','p','awaiting_user','opencode','google-ai-plan/gemini-4-carbon','[\"remote-node:auto\"]');"
+    let planAutoResolved ← OrbCore.RemoteDispatch.resolveConcreteRemoteTargetNode none "auto" (some (store, "plan-auto-oc"))
+    check (planAutoResolved.toOption == some "ur")
+      s!"resolveConcreteRemoteTargetNode routes auto OpenCode plan mission to ur: {reprStr planAutoResolved}"
   finally
     OrbBin.PosixExt.unsetenvVar "SANDBOXED_REMOTE_NODES_ENABLED"
     OrbBin.PosixExt.unsetenvVar "SANDBOXED_REMOTE_NODES"

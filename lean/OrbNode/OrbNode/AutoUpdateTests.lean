@@ -146,6 +146,8 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
   let stopRef ← IO.mkRef false
   let serveBadBinRef ← IO.mkRef true
   let targetShaRef ← IO.mkRef newSha
+  let forceCliRef ← IO.mkRef false
+  let cordonedHbRef ← IO.mkRef false
   let lastHbReportRef ← IO.mkRef (none : Option JVal)
   let srvTask ← IO.asTask (prio := Task.Priority.dedicated) do
     while !(← stopRef.get) do
@@ -163,12 +165,16 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
             if let .ok jv := OrbBin.Json.parse bodyPart then
               lastHbReportRef.set (some jv)
             let curTarget ← targetShaRef.get
+            let forceCli ← forceCliRef.get
+            let hbCord ← cordonedHbRef.get
             let respJson := JVal.obj #[
               ("ok", .bool true),
-              ("cordoned", .bool false),
+              ("cordoned", .bool hbCord),
+              ("force_cli_sync", .bool forceCli),
               ("release_manifest", .obj #[
                 ("version", .nat 1),
                 ("build_sha", .str "deadbeef"),
+                ("force_cli_sync", .bool forceCli),
                 ("startup_window_secs", .uint64 30),
                 ("binaries", .obj #[
                   ("sandboxed-node", .obj #[
@@ -264,6 +270,28 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
     let stConfirmed ← loadAutoUpdateState stateDir
     check "confirmFirstHeartbeat clears pending update and records lastUpdateAt"
       (stConfirmed.pending?.isNone && stConfirmed.lastUpdateAt?.isSome)
+
+    -- 5f. Busy node (`runningJobs > 0 || queuedJobs > 0`) still syncs drifted CLI harnesses without restarting
+    discard <| (IO.FS.removeFile agyLink).toBaseIO
+    invalidateCliVersionCache
+    let busySync ← runAutoUpdateTick stateDir coreUrl "test-node" "tok-1" oldSha none true 3 2 false
+    let busyVers ← collectLocalCliVersions stateDir true
+    let busyAgyVer := (busyVers.find? (fun (k, _) => k == "agy")).map Prod.snd |>.getD ""
+    check "busy node resyncs drifted CLI bundle without staging daemon binary update"
+      (!busySync && (← agyLink.pathExists) && busyAgyVer == "9.9.9")
+
+    -- 5g. `force_cli_sync` updates drifted CLI harnesses even when cordoned or `autoUpdateEnabled == false`
+    discard <| (IO.FS.removeFile agyLink).toBaseIO
+    invalidateCliVersionCache
+    cordonedHbRef.set true
+    let blockedCordoned ← runAutoUpdateTick stateDir coreUrl "test-node" "tok-1" oldSha none false 5 1 true
+    let missingWhileUnforced := !(← agyLink.pathExists)
+    forceCliRef.set true
+    let forcedSync ← runAutoUpdateTick stateDir coreUrl "test-node" "tok-1" oldSha none false 5 1 true
+    let forcedVers ← collectLocalCliVersions stateDir true
+    let forcedAgyVer := (forcedVers.find? (fun (k, _) => k == "agy")).map Prod.snd |>.getD ""
+    check "force_cli_sync updates drifted CLI bundle even on busy cordoned or auto-update-disabled nodes"
+      (!blockedCordoned && missingWhileUnforced && !forcedSync && (← agyLink.pathExists) && forcedAgyVer == "9.9.9")
   finally
     unsetenvVar "SANDBOXED_NODE_UPDATE_BIN_PATH"
     stopRef.set true

@@ -5270,7 +5270,48 @@ def mcpModelsCatalog (st : CoreAppState) (userId : String) (isAdmin : Bool) (now
     ("accounts_truncated", JVal.nat (rows.size - min rows.size maxAccounts)),
     ("note", .str "Model ids are exactly what the pickers offer for each harness. An account that is not usable_now is cooling down, out of quota, disabled or needs a new sign-in; turns move to another usable account.")]
 
-set_option maxHeartbeats 1600000 in
+private def handleForcedCliSyncRequest (dataRoot : String) (rawBody : ByteArray) : IO String := do
+  let bodyJv := (OrbBin.Json.parseBytes rawBody).toOption.getD (.obj #[])
+  let clearReq := (bodyJv.fieldBool? "clear").getD false
+  let targetNode? := (bodyJv.fieldStr? "node_id").map (·.trimAscii.toString.toLower) |>.filter (!·.isEmpty)
+  let reqNodes := ((bodyJv.fieldArr? "nodes").getD #[]).filterMap JVal.asStr?
+    |>.map (·.trimAscii.toString.toLower) |>.filter (!·.isEmpty)
+  let explicitTargets := match targetNode? with | some n => #[n] ++ reqNodes | none => reqNodes
+  let (curAll, curNodes) ← OrbCore.NodeRelease.loadForcedCliSyncNodes dataRoot
+  let (nextAll, nextNodes) :=
+    if clearReq then
+      if explicitTargets.isEmpty then (false, #[])
+      else (curAll, curNodes.filter (!explicitTargets.contains ·))
+    else if explicitTargets.isEmpty || ((bodyJv.fieldBool? "all").getD false) then
+      (true, curNodes)
+    else
+      (curAll, curNodes ++ explicitTargets)
+  OrbCore.NodeRelease.saveForcedCliSyncNodes dataRoot nextAll nextNodes
+  let mut triggered : Array String := #[]
+  if !clearReq then
+    let (rnEnabled, staticNodes) ← loadStaticRemoteNodes
+    if rnEnabled then
+      let pubUrl := ((← IO.getEnv "SANDBOXED_PUBLIC_URL").getD "").trimAscii.toString
+      for sn in staticNodes do
+        let snLow := sn.id.trimAscii.toString.toLower
+        if nextAll || nextNodes.contains snLow then
+          let tok := ((← IO.getEnv sn.tokenEnv).getD "").trimAscii.toString
+          if !tok.isEmpty && !sn.baseUrl.isEmpty then
+            let pushBody := if pubUrl.isEmpty then JVal.obj #[] else JVal.obj #[("core_url", .str pubUrl)]
+            let snBase := (sn.baseUrl.trimAscii.dropEndWhile (· == '/')).toString
+            if let .ok (code, _, _) ← OrbBin.HttpClient.sendJsonRequest "POST"
+                s!"{snBase}/admin/sync-cli-bundle"
+                (some tok) (some pushBody) #[] 5000 then
+              if 200 ≤ code && code < 300 then
+                triggered := triggered.push sn.id
+  return renderCompact (.obj #[
+    ("ok", .bool true),
+    ("all", .bool nextAll),
+    ("nodes", .arr (nextNodes.map .str)),
+    ("triggered", .arr (triggered.map .str))
+  ])
+
+set_option maxHeartbeats 2400000 in
 private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowEpochSec : UInt64) : IO (Except ByteArray CoreHttpResponse) := do
   let legacyManagedPrefix := "/api/managed/machines"
   let rawTarget := if req.path == legacyManagedPrefix || req.path.startsWith (legacyManagedPrefix ++ "/") || req.path.startsWith (legacyManagedPrefix ++ "?") then
@@ -6265,6 +6306,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
   --     or an admin user session (for manifest/binary inspection).
   if cleanPath == "/api/node-releases/heartbeat" ||
       cleanPath == "/api/node-releases/manifest" ||
+      cleanPath == "/api/node-releases/force-cli-sync" ||
       cleanPath.startsWith "/api/node-releases/binaries/" then
     let bearerTok := (extractBearerToken? req.headers nowEpochSec).getD ""
     let mut authedNode? : Option (String × Bool) := none -- (nodeId, isAdminCaller)
@@ -6295,8 +6337,13 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       | [] => "x86_64"
     let cordons ← loadPersistedNodeCordons st.store.rootDir
     let nodeCordoned := !isAdminCaller && cordons.contains authedNodeId
+    if req.method == "POST" && cleanPath == "/api/node-releases/force-cli-sync" then
+      if !isAdminCaller then
+        return .ok (mkJson 403 "{\"error\":\"admin_required\"}")
+      return .ok (mkJson 200 (← handleForcedCliSyncRequest st.store.rootDir req.bodySlice.toByteArray))
     if req.method == "GET" && cleanPath == "/api/node-releases/manifest" then
-      let manifest ← OrbCore.NodeRelease.buildNodeReleaseManifestJVal st.store.rootDir qArch nodeCordoned
+      let forceCli ← OrbCore.NodeRelease.isNodeCliSyncForced st.store.rootDir authedNodeId
+      let manifest ← OrbCore.NodeRelease.buildNodeReleaseManifestJVal st.store.rootDir qArch nodeCordoned forceCli
       return .ok (mkJson 200 (renderCompact manifest))
     if req.method == "POST" && cleanPath == "/api/node-releases/heartbeat" then
       let bodyJv := (OrbBin.Json.parseBytes req.bodySlice.toByteArray).toOption.getD (.obj #[])
@@ -6306,11 +6353,15 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         else authedNodeId
       let effCordoned := cordons.contains effNodeId
       OrbCore.NodeRelease.recordNodeUpdateReport st.store.rootDir effNodeId bodyJv (formatEpochIso8601Utc nowEpochSec)
-      let manifest ← OrbCore.NodeRelease.buildNodeReleaseManifestJVal st.store.rootDir reqArch effCordoned
+      if let some repCliVers := bodyJv.field? "cli_versions" then
+        OrbCore.NodeRelease.clearForcedCliSyncIfConverged st.store.rootDir effNodeId reqArch repCliVers
+      let forceCli ← OrbCore.NodeRelease.isNodeCliSyncForced st.store.rootDir effNodeId
+      let manifest ← OrbCore.NodeRelease.buildNodeReleaseManifestJVal st.store.rootDir reqArch effCordoned forceCli
       let resp := JVal.obj #[
         ("ok", .bool true),
         ("node_id", .str effNodeId),
         ("cordoned", .bool effCordoned),
+        ("force_cli_sync", .bool forceCli),
         ("release_manifest", manifest)
       ]
       return .ok (mkJson 200 (renderCompact resp))
@@ -7927,13 +7978,15 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       if let some (cCode, cBody) := checkPlacementForCaller caller tKind nAdmin then
         abortIdem
         return .ok (mkJson cCode cBody)
+      let modelOverride := (JsonTape.lookupString? tape "model_override").getD ""
       let autoResolveRes : Except CoreHttpResponse (Option String × Array String) ← do
         if !clientPlaced && !isCloudBackendName backend then
           match remoteNodeId? with
           | some rn =>
             let rnLow := rn.toLower
             if rnLow == "auto" || rnLow.startsWith "auto:" then
-              match ← AutoPlacement.decide st.store (AutoPlacement.exclusionsOfTags baseReqTags) with
+              let planHarness? := OrbBin.GoogleAiPlan.planHarnessFor? backend modelOverride
+              match ← AutoPlacement.decide st.store (AutoPlacement.exclusionsOfTags baseReqTags) planHarness? with
               | .node chosen =>
                 let stripped := baseReqTags.filter (fun t => !(t.startsWith "remote-node:") && !(t.startsWith "remote_node:"))
                 pure (.ok (some chosen, stripped.push s!"remote-node:{chosen}"))
@@ -7974,7 +8027,6 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
       let .ok authMode := classifyAuthorityMode writerFlag? reqTags (intentStr == "review_only" || intentStr == "readonly")
         | do abortIdem; return .ok (mkJson 400 "{\"error\":\"contradictory_authority_tags\"}")
       let bodyJv := bodyVal?.getD (.obj #[])
-      let modelOverride := (JsonTape.lookupString? tape "model_override").getD ""
       let prompt? := bodyJv.fieldStr? "prompt"
       let goalObjective? := prompt?.bind Cyber.parseGoalPrefix?
       let remoteGoal := !clientPlaced && remoteNodeId?.isSome && goalObjective?.isSome
