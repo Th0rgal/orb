@@ -238,7 +238,10 @@ private def nodeCommandTests (tmp : String) : IO Unit := do
 private def signInTests (root tmp : String) : IO Unit := do
   let now := 1797000000
   let launcher := s!"{tmp}/fake-script"
-  writeExec launcher "#!/bin/sh\n# script -q -e -f -c CMD /dev/null\nexec sh -c \"$5\"\n"
+  -- A terminal turns the Enter (`\r`) Orb types into `\n` for line-reading programs (ICRNL).
+  writeExec launcher ("#!/bin/sh\n# script -q -e -f -c CMD /dev/null\nd=$(mktemp -d); mkfifo \"$d/in\"\n" ++
+    "stdbuf -o0 tr '\\r' '\\n' <&0 > \"$d/in\" & t=$!\nsh -c \"$5\" < \"$d/in\"; rc=$?\n" ++
+    "kill $t 2>/dev/null; rm -rf \"$d\"; exit $rc\n")
   let pi := s!"{tmp}/fake-pi"
   writeExec pi ("#!/bin/sh\n[ \"$1 $2 $3 $4\" = 'auth login google-ai-ultra --no-browser' ] || exit 3\n" ++
     "echo 'Open this URL to sign in:'\n" ++
