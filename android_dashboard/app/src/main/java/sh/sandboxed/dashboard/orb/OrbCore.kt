@@ -1106,15 +1106,35 @@ object OrbMissionTree {
         return mission.hasTypedSuperseded()
     }
 
-    /** True when any active (non-archived, non-superseded) mission is filed in `folder` or a subfolder. */
-    fun hasBlockingFolderMissions(missions: List<OrbRow>, folder: String): Boolean {
+    /**
+     * Missions filed in `folder` or a subfolder that block deleting it. Same rule as desktop
+     * `isBlockingFolderMission` and Core's virtual-folder listing: archived, superseded and
+     * launched missions (children, `/btw`; `folderPath` is null for them) never block.
+     */
+    fun blockingFolderMissions(missions: List<OrbRow>, folder: String, project: String? = null): List<OrbRow> {
         val norm = folder.trim('/')
-        if (norm.isEmpty()) return false
-        return missions.any { m ->
-            if (isArchived(m) || isSuperseded(m)) return@any false
+        if (norm.isEmpty()) return emptyList()
+        return missions.filter { m ->
+            if (project != null && (m.str("project") ?: "") != project) return@filter false
+            if (isArchived(m) || isSuperseded(m)) return@filter false
             val f = (folderPath(m) ?: "").trim('/')
             f == norm || f.startsWith("$norm/")
-        }
+        }.distinctBy { it.id }
+    }
+
+    fun hasBlockingFolderMissions(missions: List<OrbRow>, folder: String): Boolean =
+        blockingFolderMissions(missions, folder).isNotEmpty()
+
+    /** Names what still blocks a folder delete; null when nothing does. Mirrors desktop `folderWorkMessage`. */
+    fun folderWorkMessage(missions: List<OrbRow>, folder: String, project: String? = null): String? {
+        val blocking = blockingFolderMissions(missions, folder, project)
+        if (blocking.isEmpty()) return null
+        fun label(m: OrbRow) = "\"" + ((m.str("title") ?: "").trim().ifEmpty { m.id.take(8) }) + "\""
+        if (blocking.size == 1) return "${label(blocking[0])} is still in this folder. Move or archive it before deleting the folder."
+        val shown = blocking.take(2).map(::label)
+        val more = blocking.size - shown.size
+        val suffix = if (more > 0) " and $more more" else ""
+        return "${blocking.size} agents are still in this folder (${shown.joinToString(", ")}$suffix). Move or archive them before deleting the folder."
     }
 
     /** Legacy tag-archived rows (`tags: ["archived"]`, non-acknowledged status) filed under `folder`. */

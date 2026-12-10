@@ -1487,6 +1487,9 @@ def runR7CoreTests (prodValid : CoreConfig) : IO UInt32 := do
      "INSERT INTO missions(id,title,status,backend,project,folder,tags,owner_user_id) VALUES('3e18a8a7-orbarch','Legacy orb-archived sub','completed','codex',?1,'phantom-sub/leaf','[\"orb-archived\"]',?2);" #[r7OrbSlug, fixtureAdminId]
    let _ ← execParamQuery store.missionsDb
      "INSERT INTO missions(id,title,status,backend,project,folder,tags,owner_user_id) VALUES('3e18a8a8-live','Active unarchived folder','awaiting_user','codex',?1,'live-folder','[\"placement:client\"]',?2);" #[r7OrbSlug, fixtureAdminId]
+   -- A live launched child is listed under its parent, so its own `folder` never holds a folder open.
+   let _ ← execParamQuery store.missionsDb
+     "INSERT INTO missions(id,title,status,backend,project,folder,parent_mission_id,tags,owner_user_id) VALUES('3e18a8a9-child','Launched worker','awaiting_user','codex',?1,'infrastructure','3e18a8a8-live','[]',?2);" #[r7OrbSlug, fixtureAdminId]
    let _ ← execParamQuery store.missionsDb
      "INSERT INTO mission_automations(id,mission_id,cron_expr,prompt,enabled,created_at) VALUES('auto-keep','m-arch-cron','0 * * * *','keep',1,'2026-11-26T00:00:00Z');" #[]
    let _ ← execParamQuery store.projectsDb
@@ -1505,6 +1508,7 @@ def runR7CoreTests (prodValid : CoreConfig) : IO UInt32 := do
        (filesAfterDelText.splitOn "\"phantom-orb\"").length >= 2 ||
        (filesAfterDelText.splitOn "\"phantom-sub\"").length >= 2 ||
        (filesAfterDelText.splitOn "\"live-folder\"").length < 2 ||
+       (filesAfterDelText.splitOn "\"infrastructure\"").length >= 2 ||
        phantomTransferResp.map (·.status) != some 404 ||
        cell pcKeep[1]! 0 != "1" || cell maKeep[1]! 0 != "1" then
      closeCoreStore store

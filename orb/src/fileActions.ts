@@ -14,7 +14,8 @@ import { tokenClaims } from "./tokenClaims";
 import { localContextFile } from "./projectContext";
 import { applyServerPlacementEvent, moveMission, moveMissions, planMissionMoves } from "./missionMove";
 import { isArchivable, isArchived, isArchivedMission } from "./missionStatus";
-import { isSupersededMission } from "./missionTree";
+import { isSupersededMission, missionParent } from "./missionTree";
+import { isBtwMission } from "./missionHierarchy";
 
 export interface FileClipboard { slug: string; path: string; copy: boolean; directory?: boolean; backend: string; account: string; nonce: string }
 export type ClipboardItem =
@@ -114,21 +115,52 @@ const missionFolderIn = (slug: string, path: string, mission: Mission) => {
   return norm && containsFolder(path, norm) ? norm : undefined;
 };
 
-const isBlockingFolderMission = (m: Mission) => !isArchivedMission(m) && !isSupersededMission(m);
-const folderWorkMsg = (action: string) => `Move or archive the agents in this folder before ${action} it.`;
+/**
+ * The one rule for "this folder still holds work", shared with Android
+ * (`OrbMissionTree.blockingFolderMissions`) and Core's virtual-folder listing: a mission
+ * blocks deleting a folder only when the sidebar lists it as a row of that folder, i.e. it
+ * is not archived, not superseded and not launched work. Launched missions (children and
+ * `/btw` side sessions) are shown under the conversation that launched them, wherever their
+ * own `folder` field points, so they never make a folder look full and never block it.
+ */
+export const isBlockingFolderMission = (m: Mission): boolean =>
+  !isArchivedMission(m) && !isSupersededMission(m) && !missionParent(m) && !isBtwMission(m);
 
-/** Synchronous check against active (non-archived, non-superseded) missions already loaded in memory. */
+const missionLabel = (m: Mission) => `"${(m.title ?? "").trim() || m.id.slice(0, 8)}"`;
+/** Names what still blocks, so a folder never refuses with a vague message. */
+export function folderWorkMessage(blocking: readonly Mission[], action = "deleting"): string {
+  if (blocking.length === 1) return `${missionLabel(blocking[0])} is still in this folder. Move or archive it before ${action} the folder.`;
+  const shown = blocking.slice(0, 2).map(missionLabel);
+  const more = blocking.length - shown.length;
+  return `${blocking.length} agents are still in this folder (${shown.join(", ")}${more ? ` and ${more} more` : ""}). Move or archive them before ${action} the folder.`;
+}
+
+/** Missions of `slug` filed in `path` or below that the user has to move first. */
+export function blockingFolderMissions(slug: string, path: string, missions: readonly Mission[]): Mission[] {
+  const byId = new Map<string, Mission>();
+  for (const m of missions) if (isBlockingFolderMission(m) && missionFolderIn(slug, path, m) !== undefined) byId.set(m.id, m);
+  return [...byId.values()];
+}
+
+/** Synchronous check against the missions already loaded in memory. */
 export function folderWorkError(
   slug: string,
   path: string,
   knownMissions: readonly Mission[],
   action = "deleting",
 ): string | null {
-  return knownMissions.some(m => isBlockingFolderMission(m) && missionFolderIn(slug, path, m) !== undefined)
-    ? folderWorkMsg(action) : null;
+  const blocking = blockingFolderMissions(slug, path, knownMissions);
+  return blocking.length ? folderWorkMessage(blocking, action) : null;
 }
 
-/** Agents filed in a folder or below it. */
+/** A local-origin journal row speaks for a mission only until Core accepts it. After that
+ *  Core owns its placement, so a stale journal folder never blocks or moves anything. */
+async function pendingLocalOrigins(): Promise<Mission[]> {
+  const local = await import("./localOrigins");
+  return (await local.localOrigins()).filter(local.localPending);
+}
+
+/** Agents filed in a folder or below it (`first`: only what blocks, stopping at the first hit). */
 async function folderWork(slug: string, path: string, first = false) {
   const normPrefix = normalizeMissionFolder(path);
   const version = connectionVersion();
@@ -153,13 +185,13 @@ async function folderWork(slug: string, path: string, first = false) {
   };
   if (!first) {
     await Promise.all([
-      import("./localOrigins").then(m => m.localOrigins()).then(local => { check(); collect(local); }),
+      pendingLocalOrigins().then(local => { check(); collect(local); }),
       scanPages("&all=true"),
     ]);
     check();
     return { missions, allMissions: [...allById.values()] };
   }
-  collect(await import("./localOrigins").then(m => m.localOrigins()));
+  collect(await pendingLocalOrigins());
   check();
   if (!missions.size) await scanPages(`&folder_prefix=${encodeURIComponent(normPrefix)}`);
   return { missions, allMissions: [...allById.values()] };
@@ -171,7 +203,8 @@ async function folderWork(slug: string, path: string, first = false) {
  *  the deleted folder virtually from `missions.folder`. */
 export async function assertFolderHasNoWork(slug: string, path: string, action = "deleting"): Promise<void> {
   const work = await folderWork(slug, path, true);
-  if (work.missions.size) throw new Error(folderWorkMsg(action));
+  const blocking = work.allMissions.filter(m => work.missions.has(m.id));
+  if (blocking.length) throw new Error(folderWorkMessage(blocking, action));
   if (action === "deleting") {
     await Promise.all(work.allMissions
       .filter(m => missionFolderIn(slug, path, m) !== undefined && isArchivedMission(m) && !isArchived(m.status) && isArchivable(m.status))

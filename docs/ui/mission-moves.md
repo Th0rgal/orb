@@ -33,6 +33,15 @@ separate and governed by [ORB_MISSION_TRANSFER.md](../ORB_MISSION_TRANSFER.md).
      all `/btw` side sessions (`btw-parent:*`) plus their worker subtrees. No
      child, fork, or `/btw` side session is ever stranded in the previous project
      or folder.
+   - A launched mission's own `folder` may still be set (an agent can pass
+     `folder` to `start_mission`), but it never places the mission: the sidebar
+     lists it under its root conversation. So only root missions that are not
+     archived or superseded hold a folder open. The same rule decides whether
+     deleting a folder is refused (desktop `isBlockingFolderMission` in
+     `orb/src/fileActions.ts`, Android `OrbMissionTree.blockingFolderMissions`)
+     and which folders Core lists from `missions.folder`; the refusal names the
+     missions that block. A desktop local-origin journal row counts only while
+     Core has not accepted it. Fixture: `shared/orb-spec/fixtures/folder-delete-blocking.json`.
 
 3. **Two execution tiers on Core.**
    - **Intra-project folder move (`from_project == to_project`):** Pure metadata

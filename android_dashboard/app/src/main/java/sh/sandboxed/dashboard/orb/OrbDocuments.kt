@@ -647,8 +647,9 @@ fun OrbProjectDocumentsPage(
                                             "/api/control/missions?project=${core.encodeComponent(slug)}&folder_prefix=${core.encodeComponent(targetPath)}&limit=200",
                                             null
                                         )
-                                        if (OrbMissionTree.hasBlockingFolderMissions(check, targetPath)) {
-                                            error = "Move or archive the agents in \"$targetPath\" before deleting it."
+                                        val blocked = OrbMissionTree.folderWorkMessage(check, targetPath)
+                                        if (blocked != null) {
+                                            error = blocked
                                             return@launch
                                         }
                                         for (legacy in OrbMissionTree.legacyTagArchivedInFolder(check, targetPath)) {

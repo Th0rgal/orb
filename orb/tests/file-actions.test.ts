@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { didServerCascadeFolderTransfer, fileDestination, folderWorkError, readFileReference, transferProjectFile } from "../src/fileActions";
-import { setApiUrl } from "../src/api";
+import { blockingFolderMissions, didServerCascadeFolderTransfer, fileDestination, folderWorkError, readFileReference, transferProjectFile } from "../src/fileActions";
+import { setApiUrl, type Mission } from "../src/api";
 import { resetMissionHierarchy } from "../src/missionHierarchy";
+import folderFixture from "../../shared/orb-spec/fixtures/folder-delete-blocking.json";
 afterEach(() => { vi.restoreAllMocks(); resetMissionHierarchy(); });
 it("renames exactly and moves to the root without allowing traversal", () => {
   expect(fileDestination("notes/context.md", "README", true)).toBe("notes/README");
@@ -32,7 +33,7 @@ it("blocks folder deletion when a nested active agent exists in folder_prefix", 
   const { assertFolderHasNoWork } = await import('../src/fileActions');
   const fetch = vi.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(new Response(JSON.stringify([{id:'nested',project:'test',status:'completed',folder:'notes/deep',tags:[]}])));
-  await expect(assertFolderHasNoWork('test','notes')).rejects.toThrow('Move or archive the agents');
+  await expect(assertFolderHasNoWork('test','notes')).rejects.toThrow('"nested" is still in this folder. Move or archive it');
   expect(String(fetch.mock.calls[0][0])).toContain('folder_prefix=notes');
   expect(String(fetch.mock.calls[0][0])).not.toContain('all=true');
 });
@@ -68,12 +69,42 @@ it("allows deleting a folder containing a legacy tag-archived mission and acknow
 
 it("synchronously flags only active non-superseded missions inside a folder", () => {
   expect(folderWorkError("test", "Audits", [])).toBeNull();
-  expect(folderWorkError("test", "Audits", [{ id: "m1", title: null, status: "completed", project: "test", folder: "Audits/sub", history: [] }])).toContain("Move or archive the agents");
+  expect(folderWorkError("test", "Audits", [{ id: "m1", title: null, status: "completed", project: "test", folder: "Audits/sub", history: [] }])).toBe('"m1" is still in this folder. Move or archive it before deleting the folder.');
   expect(folderWorkError("test", "crons", [{ id: "m-arch", title: null, status: "acknowledged", project: "test", folder: "crons", history: [] }])).toBeNull();
   expect(folderWorkError("refinery", "orb", [{ id: "3e18a8a5", title: "Orb monitor", status: "awaiting_user", project: "refinery", folder: "orb", tags: ["pr-writer", "placement:client", "archived"], history: [] }])).toBeNull();
   expect(folderWorkError("test", "crons", [{ id: "m-sup", title: null, status: "completed", project: "test", folder: "crons/sub", superseded_by_mission_id: "m-next", history: [] }])).toBeNull();
   expect(folderWorkError("test", "Audits", [{ id: "m2", title: null, status: "completed", project: "other", folder: "Audits", history: [] }])).toBeNull();
   expect(folderWorkError("test", "Audits", [{ id: "m3", title: null, status: "completed", project: "test", folder: "", tags: ["orb-folder:Audits"], history: [] }])).toBeNull();
+});
+
+// Regression: "Couldn't delete infrastructure: Move or archive the agents in this folder" on a
+// folder the sidebar shows empty. Launched workers filed there (shown under their parent), /btw
+// side sessions, archived and superseded rows, siblings and other projects must not block.
+it("applies the shared folder-delete rule and names what blocks", () => {
+  for (const c of folderFixture.cases) {
+    const missions = c.missions.map(m => ({ history: [], ...m })) as unknown as Mission[];
+    expect(blockingFolderMissions(c.project, c.folder, missions).map(m => m.id), c.name).toEqual(c.blocking);
+    expect(folderWorkError(c.project, c.folder, missions), c.name).toBe(c.message);
+  }
+});
+it("deletes an empty-looking folder holding only hidden work, ignoring a stale local journal row", async () => {
+  vi.doMock("../src/localOrigins", async (orig) => ({
+    ...(await orig<typeof import("../src/localOrigins")>()),
+    // Core accepted this mission and moved it out; the journal still says `infrastructure`.
+    localOrigins: async () => [{ id: "moved-1", title: "Moved away", status: "completed", project: "orb", folder: "infrastructure", local_sync_pending: false, local_run_active: false, history: [] }],
+  }));
+  try {
+    const { assertFolderHasNoWork } = await import("../src/fileActions");
+    const hidden = folderFixture.cases[0].missions.filter(m => m.project === "orb" && (m.folder === "infrastructure" || m.folder.startsWith("infrastructure/")));
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => new Response(JSON.stringify(init?.method === "POST" ? { ok: true } : hidden)));
+    await expect(assertFolderHasNoWork("orb", "infrastructure")).resolves.toBeUndefined();
+    expect(fetch.mock.calls.some(([url]) => String(url).includes("folder_prefix=infrastructure"))).toBe(true);
+    const live = { id: "live-1", title: "Deploy canary", status: "awaiting_user", project: "orb", folder: "infrastructure/deploy", tags: [] };
+    fetch.mockImplementation(async (_input, init) => new Response(JSON.stringify(init?.method === "POST" ? { ok: true } : [...hidden, live])));
+    await expect(assertFolderHasNoWork("orb", "infrastructure")).rejects.toThrow('"Deploy canary" is still in this folder. Move or archive it before deleting the folder.');
+  } finally {
+    vi.doUnmock("../src/localOrigins");
+  }
 });
 
 it("moves a file to another project through its own route", async () => {
