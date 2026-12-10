@@ -76,7 +76,6 @@ COPY shared/ shared/
 COPY catalog/ catalog/
 COPY scripts/ scripts/
 # Lean embeds these files at compile time.
-COPY harness/compaction/ harness/compaction/
 COPY pi/orb-extension/index.ts pi/orb-extension/
 COPY orb/src/modelSuccessors.json orb/src/projectHistoryRules.json orb/src/voiceLanguages.json orb/src/
 

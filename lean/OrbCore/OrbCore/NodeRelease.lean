@@ -13,7 +13,7 @@ import Std.Data.HashMap
 import LeanSys.Auth
 import OrbBin.Json
 import OrbBin.PosixExt
-import OrbNode.AutoUpdate
+import OrbNode.ReleaseArtifact
 
 namespace OrbCore.NodeRelease
 

@@ -38,16 +38,16 @@ def isRouterHarness (harness : String) : Bool := routerHarnesses.contains harnes
 
 /-- Native hooks and their shared policy, staged from the exact binary that launches the turn. -/
 def compactionPluginFiles (harness : String) : Array (String × String) :=
-  let pause := ("pause.txt", include_str "../../../harness/compaction/pause.txt")
-  let shared := ("guard.mjs", include_str "../../../harness/compaction/guard.mjs")
+  let pause := ("pause.txt", include_str "../harness/compaction/pause.txt")
+  let shared := ("guard.mjs", include_str "../harness/compaction/guard.mjs")
   if harness == "pi" then
-    #[shared, pause, ("index.js", include_str "../../../harness/compaction/pi.mjs"),
+    #[shared, pause, ("index.js", include_str "../harness/compaction/pi.mjs"),
       ("package.json", "{\"type\":\"module\"}")]
   else
-    #[shared, pause, ("index.mjs", include_str "../../../harness/compaction/index.mjs"),
-      ("package.json", include_str "../../../harness/compaction/package.json"),
-      ("opencode-v1.mjs", include_str "../../../harness/compaction/opencode-v1.mjs"),
-      ("opencode-v2.mjs", include_str "../../../harness/compaction/opencode-v2.mjs")]
+    #[shared, pause, ("index.mjs", include_str "../harness/compaction/index.mjs"),
+      ("package.json", include_str "../harness/compaction/package.json"),
+      ("opencode-v1.mjs", include_str "../harness/compaction/opencode-v1.mjs"),
+      ("opencode-v2.mjs", include_str "../harness/compaction/opencode-v2.mjs")]
 
 private def stageCompactionPlugin (harness dir : String) : IO (Except String Unit) := do
   for (name, source) in compactionPluginFiles harness do

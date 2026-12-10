@@ -46,9 +46,21 @@ extern_lib liborb_bin_udp pkg := do
   buildStaticLib (pkg.staticLibDir / name) #[shimO]
 
 @[default_target]
+-- Files the library embeds with `include_str`. Declared as inputs inside the
+-- package so turbo-lean can verify, cache and reuse the embedding modules
+-- (and everything importing them) from OrbNode, OrbCore and OrbLocald.
+input_dir compactionHarness where
+  path := "harness/compaction"
+  text := true
+
+input_file nativeJobFile where
+  path := "OrbBin/native_job_file.py"
+  text := true
+
 lean_lib «OrbBin» where
   roots := #[`OrbBin]
   precompileModules := false
+  needs := #[compactionHarness, nativeJobFile]
 
 @[default_target]
 lean_exe «fido-agent-proxy» where

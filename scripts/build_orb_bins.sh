@@ -309,11 +309,6 @@ run_lean_pkg_build() {
       local tl_jobs="${ORB_TURBO_LEAN_JOBS:-${RAYON_NUM_THREADS:-2}}"
       RAYON_NUM_THREADS="$tl_jobs" TURBO_LEAN_EMIT_C=1 \
         "$ROOT_DIR/scripts/turbo_lean.sh" "${tl_flags[@]}" build "$@" || status=$?
-      if [[ "$status" -eq 0 && -n "${ORB_BUILD_CONES_OUT:-}" ]]; then
-        # CI exports exactly the cones turbo-lean built to cas.lean.ci.
-        python3 -c 'import json, sys; print(json.dumps({"dir": sys.argv[1], "targets": sys.argv[2:]}))' \
-          "$(realpath --relative-to="$ROOT_DIR/lean" "$pkg_dir")" "$@" >> "$ORB_BUILD_CONES_OUT"
-      fi
       if [[ "$status" -ne 0 ]]; then
         echo "WARNING: turbo-lean build failed in ${pkg_dir##*/} (exit $status); falling back to raw lake build" >&2
         LEAN_NUM_THREADS=1 SANDBOXED_ALLOW_RAW_LAKE=1 lake build "$@" -- -DwarningAsError=true

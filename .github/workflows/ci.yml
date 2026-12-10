@@ -163,10 +163,6 @@ jobs:
           # One turbo-lean run per package builds its binaries and tests together, then
           # the tests run; building the test targets separately rebuilt each package.
           # The log feeds the consumer-build report at the end of this job.
-          # Each package turbo-lean builds records its targets; the export below
-          # publishes exactly those cones, so cas.lean.ci holds the compile work
-          # behind every binary, not only the Orb, LeanMesh and OrbClient cones.
-          export ORB_BUILD_CONES_OUT="$RUNNER_TEMP/orb-ci-timing/cones.jsonl"
           ./scripts/build_orb_bins.sh --ensure-lean --with-tests --out-dir target/debug 2>&1 | tee "$RUNNER_TEMP/orb-ci-timing/build.log"
           python3 scripts/ci_phase_timing.py end build
           ccache --show-stats --verbose
@@ -177,17 +173,10 @@ jobs:
           done
           cp lean/OrbCore/.lake/build/bin/orb-airvpn-sidecar-test target/debug/orb-airvpn-sidecar-test
 
-      - name: Locate the verifier that built the Orb kernel and its cones
+      - name: Locate the verifier that built the Orb kernel
         id: module-producer
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
-        run: |
-          echo "binary=$(command -v turbo-lean)" >> "$GITHUB_OUTPUT"
-          # Sibling projects (relative to lean/) and the targets turbo-lean built in each.
-          cones="$RUNNER_TEMP/orb-ci-timing/cones.jsonl"
-          [[ -f "$cones" ]] || : > "$cones"
-          projects=$(jq -sc 'map(select(.dir != "." and .dir != "OrbDesktop")) | group_by(.dir)
-            | map({key: .[0].dir, value: (map(.targets) | add | unique)}) | from_entries' "$cones")
-          echo "projects=$projects" | tee -a "$GITHUB_OUTPUT"
+        run: echo "binary=$(command -v turbo-lean)" >> "$GITHUB_OUTPUT"
       - name: Export the verified Orb library targets using the producing verifier
         if: steps.module-producer.outcome == 'success'
         uses: Th0rgal/turbo-lean/.github/actions/stage-cache-cones@50ef81e87f6ea5fdbc4a2ec3c6d682a04d9e4dad
@@ -197,7 +186,11 @@ jobs:
           producer: ${{ steps.module-producer.outputs.binary }}
           project-dir: lean
           targets: Orb
-          additional-projects: ${{ steps.module-producer.outputs.projects }}
+          # turbo-lean 539bdff cannot export the OrbNetLeaf, OrbBin, OrbNode or
+          # OrbCore cones yet: `export --cone` expands the DAG untrusted and
+          # rejects packages with custom C targets ("Untrusted verification
+          # rejects dynamic Lake recipes"), docs/ci/latency.md.
+          additional-projects: '{"LeanMesh":["LeanMesh"],"OrbClient":["OrbClient","orb-client-test"]}'
           stage-dir: ${{ runner.temp }}/module-cache
       - name: Verify the module scope and checksum the public pack
         id: module-scope

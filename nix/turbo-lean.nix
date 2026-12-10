@@ -200,7 +200,7 @@ let
 
       (
         cd lean
-        lake build LeanSys LeanNative.Spec
+        lake build LeanSys TurboLean.Spec
       )
     '';
 
@@ -252,8 +252,6 @@ stdenv.mkDerivation (finalAttrs: {
       --max-memory-mb 6144 \
       build \
       --project-dir lean \
-      lean-native \
-      lean-native-core \
       turbo-lean-native \
       turbo-zygote
 
@@ -268,7 +266,7 @@ stdenv.mkDerivation (finalAttrs: {
     cp -r lean/.lake/build/lib/lean "$out/share/turbo-lean/lib-lean"
     cp -r lean/.lake/packages/lean-sys/.lake/build/lib/lean "$out/share/turbo-lean/lean-sys-lib-lean"
 
-    for exe in lean-native lean-native-core turbo-lean-native turbo-zygote; do
+    for exe in turbo-lean-native turbo-zygote; do
       install -Dm755 "lean/.lake/build/bin/$exe" "$out/libexec/turbo-lean/$exe-unwrapped"
       makeWrapper "$out/libexec/turbo-lean/$exe-unwrapped" "$out/bin/$exe" \
         --set-default LEAN_SYSROOT "${resolvedLeanToolchain}" \
@@ -290,12 +288,6 @@ stdenv.mkDerivation (finalAttrs: {
     # Keep each self-check quiet on success but show its output on failure.
     selfCheck() { "$@" >"$TMPDIR/self-check.log" 2>&1 || { cat "$TMPDIR/self-check.log"; return 1; }; }
     selfCheck "$out/bin/turbo-lean" --version
-    selfCheck "$out/bin/lean-native" --help
-    (cd lean && selfCheck "$out/bin/lean-native" audit-axioms)
-    # The freestanding 32-bit smoke test cross-compiles with plain `clang` and
-    # inspects objects with `llvm-nm`; the cc-wrapper adds host hardening flags
-    # those targets reject, so put raw clang and LLVM's tools first.
-    (cd lean && PATH="${clang.cc}/bin:${lib.getBin llvm}/bin:$PATH" selfCheck "$out/bin/lean-native" self-test)
 
     runHook postInstall
   '';
@@ -308,7 +300,7 @@ stdenv.mkDerivation (finalAttrs: {
   };
 
   meta = {
-    description = "Incremental Lean 4 module DAG builder, proof cache, and LeanNative LLVM compiler";
+    description = "Incremental Lean 4 module DAG builder and proof cache";
     homepage = "https://github.com/Th0rgal/turbo-lean";
     mainProgram = "turbo-lean";
     platforms = lib.platforms.linux ++ lib.platforms.darwin;

@@ -647,6 +647,21 @@ private def nativeJobFile (rt : NodeRuntime) (jid : String) (req : HttpRequest) 
   | .error _ => return textResp 400 "native_file_unavailable"
   | .ok result => return jsonResp 200 result
 
+/-- Serializes Core-driven Antigravity login writes on this node, so overlapping dispatches for the
+    same slot (a wake-up and the user's messages) never interleave their writes. -/
+initialize antigravityAuthWriteLock : Std.Mutex Unit ← Std.Mutex.new ()
+
+/-- Install a Core-provided Antigravity login into the default profile and/or a named slot.
+    Same-node writers wait on `antigravityAuthWriteLock`; an identical payload is a no-op
+    (`changed: false`); an unexpected I/O exception becomes an error instead of escaping. -/
+def installAntigravityAuth
+    (ma : ManagedAuthConfig) (slot? : Option String) (updateDefault : Bool) (credJson : JVal) :
+    IO (Except String JVal) :=
+  antigravityAuthWriteLock.atomically do
+    match ← (installAntigravityAuthUnlocked ma slot? updateDefault credJson).toBaseIO with
+    | .ok r => return r
+    | .error e => return .error s!"Antigravity login write raised: {e}"
+
 /-- `PUT /managed-auth/antigravity[?slot=<slot>&default=false]`. Runs outside `Std.Mutex NodeRuntime`
     in the concurrent server; writers serialize on `antigravityAuthWriteLock` and an identical payload
     is a 200 no-op. Every failure is a JSON body with a stable `error` code Core can log

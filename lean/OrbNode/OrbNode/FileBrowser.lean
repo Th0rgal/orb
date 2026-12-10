@@ -1000,10 +1000,6 @@ def prepareManagedAuthWorkspace
         return .error "The selected Antigravity login is no longer available"
   return .ok extraEnv
 
-/-- Serializes Core-driven Antigravity login writes on this node, so overlapping dispatches for the
-    same slot (a wake-up and the user's messages) never interleave their writes. -/
-initialize antigravityAuthWriteLock : Std.Mutex Unit ← Std.Mutex.new ()
-
 /-- Write `content` unless `path` already holds exactly it; `true` when the file changed. -/
 private def writePrivateIfChanged (path : System.FilePath) (content : ByteArray) : IO (Except String Bool) := do
   if ← privateFileReadable path then
@@ -1011,7 +1007,9 @@ private def writePrivateIfChanged (path : System.FilePath) (content : ByteArray)
       if cur.data == content.data then return .ok false
   return (← writeAtomicPrivate0600 path content).map (fun _ => true)
 
-private def installAntigravityAuthUnlocked
+/-- Callers serialize on `OrbNode.Server.antigravityAuthWriteLock`; the lock lives in the node
+    server so Core, which imports this module, carries no process-wide state from it. -/
+def installAntigravityAuthUnlocked
     (ma : ManagedAuthConfig) (slot? : Option String) (updateDefault : Bool) (credJson : JVal) :
     IO (Except String JVal) := do
   if !ma.coreSync || ma.antigravityHome?.isNone then
@@ -1051,16 +1049,5 @@ private def installAntigravityAuthUnlocked
     | .ok c => changed := changed || c
   let adv ← advertisedManagedAuth ma
   return .ok (.obj #[("changed", .bool changed), ("managed_auth", .arr (adv.map .str))])
-
-/-- Install a Core-provided Antigravity login into the default profile and/or a named slot.
-    Same-node writers wait on `antigravityAuthWriteLock`; an identical payload is a no-op
-    (`changed: false`); an unexpected I/O exception becomes an error instead of escaping. -/
-def installAntigravityAuth
-    (ma : ManagedAuthConfig) (slot? : Option String) (updateDefault : Bool) (credJson : JVal) :
-    IO (Except String JVal) :=
-  antigravityAuthWriteLock.atomically do
-    match ← (installAntigravityAuthUnlocked ma slot? updateDefault credJson).toBaseIO with
-    | .ok r => return r
-    | .error e => return .error s!"Antigravity login write raised: {e}"
 
 end OrbNode.FileBrowser
