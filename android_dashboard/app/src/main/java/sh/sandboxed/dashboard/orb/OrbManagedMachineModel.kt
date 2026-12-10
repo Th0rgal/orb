@@ -54,7 +54,8 @@ data class ManagedMachine(
 data class ProviderFallback(val from: String, val to: String, val reason: String)
 
 /** A spawn waiting in its provider's queue: lean.ci boots it when an engine has room.
- *  [position] and [etaSecs] are null when the provider does not report them. */
+ *  [position] and [etaSecs] are null when the provider does not report them; a
+ *  [position] with a null [etaSecs] means no engine can ever fit it. */
 data class ManagedQueueWait(
     val state: String,
     val queuedAt: String,
@@ -830,7 +831,7 @@ object OrbManagedMachines {
         return listOfNotNull(
             "Waiting for capacity",
             "${waitSpan(waited)} of ${waitSpan(q.maxWaitSecs)}",
-            q.etaSecs?.let { "ETA ${waitSpan(it)}" },
+            q.etaSecs?.let { "ETA ${waitSpan(it)}" } ?: q.position?.let { "can't fit on any engine" },
             q.position?.let { "#$it in queue" },
             q.fallbackAfterSecs?.let { "Boat after ${waitSpan(it)}" }
         ).joinToString(" · ")

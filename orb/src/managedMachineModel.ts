@@ -55,7 +55,8 @@ export interface ManagedMachine {
 export interface ProviderFallback { from: string; to: string; reason: string }
 
 /** A spawn waiting in its provider's queue: lean.ci boots it when an engine has room.
- *  `position` and `eta_secs` are null when the provider does not report them. */
+ *  `position` and `eta_secs` are null when the provider does not report them; a
+ *  `position` with a null `eta_secs` means no engine can ever fit it. */
 export interface ManagedQueueWait {
   state: "waiting_for_capacity" | string;
   queued_at: string;
@@ -773,7 +774,7 @@ export function queueLine(m: Pick<ManagedMachine, "queue">, now = Date.now()): s
   return [
     "Waiting for capacity",
     `${waitSpan(waited)} of ${waitSpan(q.max_wait_secs)}`,
-    q.eta_secs != null ? `ETA ${waitSpan(q.eta_secs)}` : "",
+    q.eta_secs != null ? `ETA ${waitSpan(q.eta_secs)}` : q.position != null ? "can't fit on any engine" : "",
     q.position != null ? `#${q.position} in queue` : "",
     q.fallback_after_secs != null ? `Boat after ${waitSpan(q.fallback_after_secs)}` : "",
   ].filter(Boolean).join(" · ");

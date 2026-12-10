@@ -42,14 +42,14 @@ def runQueueWaits (root : String) : IO Unit := do
         created.modify (· + 1)
         let id := vmId (← created.get)
         return .ok (202, .obj #[("vm", .obj #[("id", .str id), ("name", .str ((req.body.getD .null).fieldStr? "name" |>.getD "")),
-          ("status", .str "queued"), ("queue_position", .nat 1), ("eta_secs", .nat 300)])])
+          ("status", .str "queued"), ("queue", .obj #[("position", .nat 1), ("ahead", .nat 0), ("eta_secs", .nat 300)])])])
       let id := ((req.path.splitOn "/").toArray[2]?).getD ""
       if req.method == "GET" && req.path == "/vms/" ++ id then
         let status ← statusOf id
         if status == "queued" then seenWaits.set (← managedQueueWaits.get)
         return .ok (200, .obj #[("vm", .obj #[("id", .str id), ("status", .str status),
-          ("queue_position", if status == "queued" then .nat 1 else .null),
-          ("eta_secs", if status == "queued" then .nat 300 else .null)])])
+          ("queue", if status == "queued" then .obj #[("position", .nat 1), ("ahead", .nat 0), ("eta_secs", .nat 300),
+            ("eta_basis", .str "mock")] else .null)])])
       if req.method == "DELETE" && req.path == "/vms/" ++ id then
         deleted.modify (·.push id)
         return .ok (200, .obj #[])

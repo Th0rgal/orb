@@ -123,15 +123,14 @@ def leanciSpawnBody (spec : SpawnSpec) : Result JVal := do
     throw { code := "provider_snapshot_id_required" }
   return .obj fields
 
-/-- A queued VM's place and estimated seconds until boot, when this lean.ci reports
-    them: `queue_position` / `eta_secs` (or `estimated_wait_secs`) on the VM, or the
-    same inside a `queue` object. Absent on a deployment that does not expose them. -/
+/-- A queued VM's place and estimated seconds until boot: `vm.queue.position`
+    (1 = next) and `vm.queue.eta_secs`, which lean.ci (#91) sets only while the VM is
+    `queued`. `eta_secs` is null when no engine can ever fit the VM, so a position
+    without an ETA means "can't fit on any engine". Both are absent on a deployment
+    before #91. -/
 def leanciQueueInfo (vm : JVal) : Option Nat × Option Nat :=
   let queue := (vm.field? "queue").getD .null
-  let first (keys : List String) (obj : JVal) : Option Nat := keys.findSome? (obj.fieldNat? ·)
-  ((first ["queue_position", "position"] vm).orElse (fun _ => first ["position", "queue_position"] queue),
-   (first ["eta_secs", "estimated_wait_secs", "eta_seconds"] vm).orElse
-     (fun _ => first ["eta_secs", "estimated_wait_secs", "eta_seconds"] queue))
+  (queue.fieldNat? "position", queue.fieldNat? "eta_secs")
 
 private def leanciMachine (body : JVal) : Result Machine := do
   let vm := (body.field? "vm").getD body

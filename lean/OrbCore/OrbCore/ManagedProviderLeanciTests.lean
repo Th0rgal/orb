@@ -290,9 +290,13 @@ def run : IO Unit := do
     !OrbCore.Managed.leanciQueuesOnly (some "large") && !OrbCore.Managed.leanciQueuesOnly none)
     "a fallback rents the smallest Boat size with the same vCPUs and RAM; big sizes only queue"
   -- Queue position and ETA, when lean.ci reports them.
-  check (leanciQueueInfo (.obj #[("status", .str "queued"), ("queue_position", .nat 2), ("eta_secs", .nat 240)]) ==
+  -- lean.ci #91: `vm.queue` {position, ahead, eta_secs, eta_at, eta_basis} while queued.
+  check (leanciQueueInfo (.obj #[("status", .str "queued"), ("queue", .obj #[("position", .nat 2), ("ahead", .nat 1),
+      ("eta_secs", .nat 240), ("eta_at", .str "2026-12-10T21:00:00Z"), ("eta_basis", .str "running VM expiries")])]) ==
       (some 2, some 240) &&
-    leanciQueueInfo (.obj #[("queue", .obj #[("position", .nat 1), ("estimated_wait_secs", .nat 60)])]) == (some 1, some 60) &&
+    leanciQueueInfo (.obj #[("queue", .obj #[("position", .nat 1), ("ahead", .nat 0), ("eta_secs", .null),
+      ("eta_at", .null)])]) == (some 1, none) &&
+    leanciQueueInfo (.obj #[("status", .str "queued"), ("queue_position", .nat 2), ("eta_secs", .nat 240)]) == (none, none) &&
     leanciQueueInfo (.obj #[("status", .str "queued")]) == (none, none) &&
     provider.isQueued "queued" && !provider.isQueued "provisioning" && !provider.isReady "queued" &&
     !provider.isStopped "queued")

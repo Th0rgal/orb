@@ -247,9 +247,11 @@ and the enrolment token's deadline moves by the time spent queued.
 - **Visibility**: while queued, `list_managed_machines` and
   `GET /api/managed-machines` add `queue: {state: "waiting_for_capacity",
   queued_at, waited_secs, max_wait_secs, fallback_after_secs, position,
-  eta_secs}` to the machine. `position` and `eta_secs` come from lean.ci's VM
-  (`queue_position` / `eta_secs`, or a `queue` object) and are `null` when it does
-  not report them. The entry lives in memory (`managedQueueWaits`) in the
+  eta_secs}` to the machine. `position` (1 = next) and `eta_secs` come from
+  lean.ci's `vm.queue` (lean.ci #91; it also sends `ahead`, `eta_at` and
+  `eta_basis`) and are `null` before it reports them. A `position` with a null
+  `eta_secs` means no engine can ever fit the VM: clients show "can't fit on any
+  engine". The entry lives in memory (`managedQueueWaits`) in the
   process running the wait and is removed when the wait ends. If Core restarts
   during a wait, the queued VM is never enrolled and the TTL reaper deletes it.
 
