@@ -38,6 +38,12 @@ machine's current launch capability before creating the mission.
    updates bump only the output `viewRevision` (`revision`) so local expand/collapse toggles never
    fence out subsequent WebView snapshots. Switching `scope` resets the active scope view cleanly
    while preserving per-scope expand/collapse sets (`maxScopes = 8`).
+   `orb-locald` is the single owner of disclosure: a sync carries the roster and the selection,
+   never expansion. Before applying it, every row the previous projection showed open, including
+   rows open only by default (path to the selection, a sole project, a folder with missions), is
+   pinned into `expandedIds` (`pinVisibleExpansion`), so a new selection may open its ancestors but
+   no refresh, selection change, new mission, archive or move collapses a row. Only an explicit
+   `native_chrome_toggle_expand` collapses.
 2. **`0 ms` cold-start hydration from `~/.orb/ui-cache.sqlite3`**: When `native_chrome_get_rows`
    or `native_chrome_palette_query` is called before the WebView has pushed its first live
    `native_chrome_sync_state` (or with `scope` omitted, defaulting to the most recently saved

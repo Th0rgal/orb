@@ -2659,6 +2659,53 @@ private def runPostParityTailChecks (validTok tmpStateDir : String) : IO (Nat ×
       if (← assertTrue "native_chrome_iso_epoch_ms_and_empty_placement_clear" mvAndTsOk) then
         ncPassed := ncPassed + 1
 
+      -- Expansion survives a new mission and roster refreshes: A is open because it held the
+      -- selection, the user opened B, then a new mission in C/fc/deep is selected and the roster
+      -- refreshes. A and B stay open, C's ancestors open; only an explicit collapse closes A.
+      let keepScope := "scope:keep-open:1"
+      let keepProjects := JVal.arr #[
+        .obj #[("slug", .str "a"), ("name", .str "A"), ("folders", .arr #[.str "fa"])],
+        .obj #[("slug", .str "b"), ("name", .str "B"), ("folders", .arr #[.str "fb"])],
+        .obj #[("slug", .str "c"), ("name", .str "C"), ("folders", .arr #[.str "fc", .str "fc/deep"])]
+      ]
+      let keepMission := fun (id proj folder status : String) => JVal.obj #[
+        ("id", .str id), ("title", .str id), ("status", .str status), ("project", .str proj), ("folder", .str folder)]
+      let keepSync := fun (rev : Nat) (selected : String) (missions : Array JVal) => JVal.obj #[
+        ("scope", .str keepScope), ("revision", .nat rev), ("selected", .str selected),
+        ("projects", keepProjects), ("missions", .arr missions)]
+      let keepBase := #[keepMission "m-a" "a" "fa" "active", keepMission "m-b" "b" "fb" "active"]
+      let keepWithNew := #[keepMission "m-a" "a" "fa" "completed", keepMission "m-b" "b" "fb" "active",
+        keepMission "m-new" "c" "fc/deep" "active"]
+      let _ ← dispatchRpcCommand ncRef "native_chrome_sync_state" (keepSync 1 "m:m-a" keepBase)
+      let _ ← dispatchRpcCommand ncRef "native_chrome_toggle_expand"
+        (.obj #[("scope", .str keepScope), ("row_id", .str "proj:b")])
+      let _ ← dispatchRpcCommand ncRef "native_chrome_sync_state" (keepSync 2 "" keepBase)
+      let _ ← dispatchRpcCommand ncRef "native_chrome_sync_state"
+        (keepSync 3 "m:m-new" (keepBase.push (keepMission "m-new" "c" "fc/deep" "active")))
+      let _ ← dispatchRpcCommand ncRef "native_chrome_sync_state" (keepSync 4 "m:m-new" keepWithNew)
+      let keepRows ← dispatchRpcCommand ncRef "native_chrome_get_rows" (.obj #[("scope", .str keepScope)])
+      let _ ← dispatchRpcCommand ncRef "native_chrome_toggle_expand"
+        (.obj #[("scope", .str keepScope), ("row_id", .str "proj:a")])
+      let _ ← dispatchRpcCommand ncRef "native_chrome_sync_state" (keepSync 5 "m:m-b" keepWithNew)
+      let keepRowsAfterCollapse ← dispatchRpcCommand ncRef "native_chrome_get_rows" (.obj #[("scope", .str keepScope)])
+      ncTotal := ncTotal + 1
+      let keepOpenOk : Bool :=
+        match keepRows, keepRowsAfterCollapse with
+        | .ok kr, .ok kc =>
+          let rows := (kr.fieldArr? "rows").getD #[]
+          let isOpen := fun (rows : Array JVal) (rid : String) =>
+            ((rows.find? (fun r => r.fieldStr? "row_id" == some rid)).bind (·.fieldBool? "expanded")) == some true
+          let ids := rows.filterMap (·.fieldStr? "row_id")
+          let idsC := ((kc.fieldArr? "rows").getD #[]).filterMap (·.fieldStr? "row_id")
+          let rowsC := (kc.fieldArr? "rows").getD #[]
+          #["proj:a", "folder:a:fa", "proj:b", "folder:b:fb", "proj:c", "folder:c:fc", "folder:c:fc/deep"].all (isOpen rows) &&
+          #["m:m-a", "m:m-b", "m:m-new"].all ids.contains &&
+          idsC.contains "proj:a" && !isOpen rowsC "proj:a" && !idsC.contains "m:m-a" &&
+          isOpen rowsC "proj:b" && isOpen rowsC "proj:c" && idsC.contains "m:m-new"
+        | _, _ => false
+      if (← assertTrue "native_chrome_expansion_survives_new_mission_and_refresh" keepOpenOk) then
+        ncPassed := ncPassed + 1
+
       -- Folder/file expansion + empty project/folder notes + 1,500-mission O(N log N) latency bound
       let mut bigMissions : Array JVal := #[]
       for i in [0:1500] do
