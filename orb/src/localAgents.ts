@@ -16,6 +16,7 @@ import { scanMentions, type AttachChip } from "./attach";
 import { api, getApiUrl, getJwt, isConnected, listProjectFiles, readProjectFile } from "./api";
 import { classifyConflictError } from "./conflictClassification";
 import { CLIENT_DEVICE_LABEL_TAG } from "./missionTree";
+import { isGooglePlanModel, refreshGooglePlan } from "./googleAiPlan";
 
 function savedLocalFailures(): Record<string,string> {
   return readJson<Record<string,string>>("orb.localFailures", {}, isRecord);
@@ -249,6 +250,7 @@ function probeLocalHarnessModels(id: string, path: string): Promise<[string, str
   return req;
 }
 function refreshLocalModels() {
+  void refreshGooglePlan(pathOverrides());
   for (const id of Object.keys(LOCAL_MODEL_COMMANDS)) {
     const path = installed().find(row => row.id === id)?.path;
     if (path) void probeLocalHarnessModels(id, path);
@@ -272,8 +274,9 @@ export function matchLocalOpenCodeModel(raw: string | undefined, models: Readonl
 }
 
 export async function resolveLocalHarnessModel(harness: string, bin: string, model?: string, accountSource?: LocalAccountSource): Promise<string | undefined> {
-  // On Core accounts the model is a Core catalog id; Core's router resolves it.
-  if (harness !== "opencode" || accountSource === "core") return model;
+  // On Core accounts the model is a Core catalog id; Core's router resolves it. A Google AI Ultra
+  // plan model is the harness's own provider and runs as chosen.
+  if (harness !== "opencode" || accountSource === "core" || isGooglePlanModel(model)) return model;
   let known = installed().find(row => row.id === "opencode")?.models ?? [];
   if (!known.length && bin) {
     known = await Promise.race([

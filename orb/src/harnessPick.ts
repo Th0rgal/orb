@@ -5,6 +5,7 @@ import { isAutoManagedTarget } from "./machines/nodes";
 import { createSignal } from "solid-js";
 import { normalizeEffort } from "./effort";
 import { localAccountSource } from "./localAccounts";
+import { googlePlanModels } from "./googleAiPlan";
 import {
   localInstalled,
   refreshLocalAgents,
@@ -89,7 +90,9 @@ export const harnessChoices = (machine = "core"): HarnessChoice[] => {
     ? (localInstalled().find(row => row.id === id)?.models ?? []) : [];
   const claude = localModels("claudecode");
   const opencode = localModels("opencode");
-  return destinationHarnessChoices(remoteHarnessChoices(), machine, models, localInstalled().some(row => row.id === "vibe" && row.installed), claude, opencode, antigravityUsesCore);
+  const planModels = (id: "opencode" | "pi") => machine === "local" && localAccountSource(id) === "local" ? googlePlanModels(id) : [];
+  return destinationHarnessChoices(remoteHarnessChoices(), machine, models, localInstalled().some(row => row.id === "vibe" && row.installed), claude, opencode, antigravityUsesCore,
+    { opencode: planModels("opencode"), pi: planModels("pi") });
 };
 export const [harnessPick, setHarnessPick] = jsonSignal<HarnessPick | null>(PICK_KEY, null);
 /** Preserve an explicit selection; launch validation reports unavailable models.

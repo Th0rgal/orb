@@ -1131,6 +1131,9 @@ def prepareRemoteHarnessCommand
     (coreWorkDir effNodeId jobId : String)
     (spec : RemoteTurnSpec)
     (nowSec : UInt64) : IO (Except String PreparedRemoteCommand) := do
+  -- Google AI Ultra plan models never run on Core's accounts or through its router.
+  if let some why := OrbBin.GoogleAiPlan.refusal? spec.backend spec.modelOverride true nowSec.toNat then
+    return .error why
   let tags := parseTagsArray spec.tagsJson
   let wsPrefix := buildWorkspacePrefix coreWorkDir spec.workingDirectory tags
   let (apiBase, proxyBase) ← resolveRemoteCallbackUrls sup effNodeId

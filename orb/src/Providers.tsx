@@ -9,6 +9,7 @@ import { swallow } from "./log";
 import { AntigravityProvider } from "./AntigravityProvider";
 import { ErrorToast } from "./toast";
 import {CloudProviders} from './CloudProviders';
+import { GooglePlanCard } from './GooglePlanCard';
 import { cloudAccounts } from "./cloudAgentApi";
 import { ProvidersLoadingCard } from "./ProvidersSkeleton";
 import {ProviderUsageChip, ProviderUsageMeter} from './ProviderUsageMeter';
@@ -594,6 +595,8 @@ function LiveProviders(p: { list: AIProvider[]; health?: Record<string, AccountH
           </div>
         </section>
       </Show>
+
+      <GooglePlanCard />
 
       <Show when={isAdminUser()}>
         <CloudProviders />
