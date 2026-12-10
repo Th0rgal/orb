@@ -3528,20 +3528,7 @@ def resolveLocalCoreHarnessSetup
         let some proxyUrl := st.vpnRelayPort?.bind (fun port =>
           AccountVpnRelay.proxyUrl (effectiveJwtSecret st.cfg) port "antigravity" acctId "127.0.0.1" "socks5h")
           | return .error "antigravity_vpn_relay_unconfigured"
-        let noProxy := "127.0.0.1,localhost,::1"
-        return .ok {
-          env := #[
-            ("HTTPS_PROXY", proxyUrl),
-            ("https_proxy", proxyUrl),
-            ("HTTP_PROXY", proxyUrl),
-            ("http_proxy", proxyUrl),
-            ("ALL_PROXY", proxyUrl),
-            ("all_proxy", proxyUrl),
-            ("NO_PROXY", noProxy),
-            ("no_proxy", noProxy)
-          ]
-          model := model?
-        }
+        return .ok { env := OrbCore.RemoteDispatch.antigravityVpnProxyEnvPairs proxyUrl "", model := model? }
     match bound? with
     | some acctId =>
       match ← AccountVpnRoutes.read st.store.missionsDb acctId with

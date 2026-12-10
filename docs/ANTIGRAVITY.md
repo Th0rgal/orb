@@ -128,7 +128,8 @@ turn ends with an authentication error, and the next turn gets a fresh token.
      lent (`503 antigravity_login_expiring`): Core's sidecar renews it shortly;
    - `proxy_env`: `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` set to Core's
      account relay for that account over the mesh (`socks5h`, a per-account
-     HMAC user), with `NO_PROXY` only for loopback and Core's API host. This is
+     HMAC user), with `NO_PROXY` only for loopback, GitHub (`gh` cannot use a
+     `socks5h` proxy) and Core's API host. This is
      the same function as on nodes,
      `RemoteDispatch.antigravityVpnProxyEnvPairs`.
 4. `orb-locald` writes the login only into the mission's private home,

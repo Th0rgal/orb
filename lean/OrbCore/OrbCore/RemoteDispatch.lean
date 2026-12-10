@@ -519,15 +519,23 @@ def piCatalogFor (store : CoreStore) (ownerUserId bootstrapAdminId modelKey : St
 private def embeddedPiOrbExtensionTs : String :=
   include_str "../../../pi/orb-extension/index.ts"
 
+/-- Hosts an Antigravity turn's commands reach directly instead of through the account relay:
+    loopback and GitHub. Only Google must see the account's exit; GitHub's Go client (`gh`)
+    cannot use a `socks5h` proxy ("error connecting to socks5h", 10 Dec 2026), and a bare
+    domain here also covers its subdomains (`api.github.com`) for curl, git and Go. -/
+def antigravityNoProxyHosts : String :=
+  "127.0.0.1,localhost,::1,github.com,githubusercontent.com"
+
 /-- Proxy environment that sends every request of an `agy` turn (and of the commands it runs)
     through one account's relay URL (Core's account relay over the mesh, `socks5h`), except to
-    loopback and Core's own API host. One rule for fleet nodes and missions on the user's computer. -/
+    `antigravityNoProxyHosts` and Core's own API host. One rule for fleet nodes, Core-host turns
+    and missions on the user's computer. -/
 def antigravityVpnProxyEnvPairs (proxyUrl apiBase : String) : Array (String × String) :=
   let apiHost := match parseUrl apiBase with
     | .ok u => u.host.trimAscii.toString
     | .error _ => ""
-  let noProxy := if apiHost.isEmpty then "127.0.0.1,localhost,::1"
-    else s!"127.0.0.1,localhost,::1,{apiHost}"
+  let noProxy := if apiHost.isEmpty then antigravityNoProxyHosts
+    else s!"{antigravityNoProxyHosts},{apiHost}"
   #[
     ("HTTPS_PROXY", proxyUrl),
     ("https_proxy", proxyUrl),

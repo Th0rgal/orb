@@ -2072,7 +2072,9 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
     -- No refresh token leaves Core.
     (g.fieldOrNull "login").fieldStr? "refresh_token" == none &&
     (g.fieldOrNull "proxy_env").fieldStr? "HTTPS_PROXY" == some s!"socks5h://antigravity%2F{hp.id}:mac@10.88.0.1:8318" &&
-    (g.fieldOrNull "proxy_env").fieldStr? "ALL_PROXY" == some s!"socks5h://antigravity%2F{hp.id}:mac@10.88.0.1:8318"
+    (g.fieldOrNull "proxy_env").fieldStr? "ALL_PROXY" == some s!"socks5h://antigravity%2F{hp.id}:mac@10.88.0.1:8318" &&
+    -- GitHub stays off the account relay: `gh` cannot use a `socks5h` proxy.
+    ((((g.fieldOrNull "proxy_env").fieldStr? "NO_PROXY").getD "").splitOn ",").contains "github.com"
   -- Any other Antigravity account an earlier fixture left is parked in this hub only.
   for hp in accounts do
     if hp.providerType == "antigravity" && ![a.id, b.id, direct.id].contains hp.id then
@@ -3153,6 +3155,12 @@ private def v1LocalHarnessAndChainRefreshContract
           setup.env.any (fun kv => kv.1 == k && kv.2 == expectedUrl)
       if !okRelay || setup.env.any (fun kv => (kv.2.splitOn ":39999").length > 1) then
         failures := failures.push s!"v1 bound local antigravity must use authenticated socks5h AccountVpnRelay URL, got {setup.env}"
+      -- `gh` cannot use a `socks5h` proxy (10 Dec 2026): GitHub stays off the account relay.
+      let noProxyHosts := ((setup.env.find? (·.1 == "NO_PROXY")).map (·.2)).getD ""
+      unless setup.env.contains ("no_proxy", noProxyHosts) &&
+          ["127.0.0.1", "localhost", "::1", "github.com", "githubusercontent.com"].all
+            (fun h => (noProxyHosts.splitOn ",").contains h) do
+        failures := failures.push s!"v1 bound local antigravity must reach loopback and GitHub directly, got NO_PROXY={noProxyHosts}"
     revokeSingleMissionProxyToken store boundTok
     -- (e) Refusal order of 30 Nov 2026, unbound Core-host turn with two enabled Antigravity accounts:
     --     the first is VPN-routed and its exit is in use. It used to fail with
