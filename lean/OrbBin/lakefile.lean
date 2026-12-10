@@ -7,7 +7,6 @@ package «orb-bin» where
     ⟨`autoImplicit, false⟩,
     ⟨`warningAsError, true⟩
   ]
-  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
 
 require «orb-spec» from ".."
 require «lean-mesh» from "../LeanMesh"
@@ -53,51 +52,61 @@ lean_lib «OrbBin» where
 
 @[default_target]
 lean_exe «fido-agent-proxy» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   root := `OrbBin.Exe.FidoAgentProxy
   supportInterpreter := false
 
 @[default_target]
 lean_exe «orb-privd» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   root := `OrbBin.Exe.Privd
   supportInterpreter := false
 
 @[default_target]
 lean_exe «orb-sudo» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   root := `OrbBin.Exe.Sudo
   supportInterpreter := false
 
 @[default_target]
 lean_exe «lean-mesh-cli» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   exeName := "lean-mesh"
   root := `OrbBin.Exe.Mesh
   supportInterpreter := false
 
 @[default_target]
 lean_exe «palomactl» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   root := `OrbBin.Exe.PalomaCtl
   supportInterpreter := false
 
 @[default_target]
 lean_exe «sandboxed-mcp» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   root := `OrbBin.Exe.SandboxedMcp
   supportInterpreter := false
 
 @[default_target]
 lean_exe «workspace-mcp» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   root := `OrbBin.Exe.WorkspaceMcp
   supportInterpreter := false
 
 @[default_target]
 lean_exe «desktop-mcp» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   root := `OrbBin.Exe.DesktopMcp
   supportInterpreter := false
 
 @[default_target]
 lean_exe «automation-manager-mcp» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   root := `OrbBin.Exe.AutomationMcp
   supportInterpreter := false
 
 @[default_target]
 lean_exe «orb-bin-test» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   root := `OrbBin.Exe.SelfTest
   supportInterpreter := false

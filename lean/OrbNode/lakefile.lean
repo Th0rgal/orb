@@ -7,7 +7,6 @@ package «orb-node» where
     ⟨`autoImplicit, false⟩,
     ⟨`warningAsError, true⟩
   ]
-  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
 
 require «orb-spec» from ".."
 require «orb-net-leaf» from "../OrbNetLeaf"
@@ -33,15 +32,18 @@ lean_lib «OrbNode» where
 
 @[default_target]
 lean_exe «orb-node» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   exeName := "sandboxed-node"
   root := `OrbNode.CliMain
   supportInterpreter := false
 
 @[default_target]
 lean_exe «orb-node-test» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   root := `OrbNode.SelfTest
   supportInterpreter := false
 
 lean_exe «orb-node-spawn-cleanup-test» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   root := `OrbNode.SpawnCleanupTest
   supportInterpreter := false

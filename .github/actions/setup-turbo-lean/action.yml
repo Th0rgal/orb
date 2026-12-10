@@ -44,7 +44,14 @@ runs:
           echo "RAYON_NUM_THREADS=2" >> "$GITHUB_ENV"
           echo "TURBO_LEAN_MAX_MEMORY_MB=6144" >> "$GITHUB_ENV"
         fi
-        cas="$HOME/.cache/turbo-lean/cas"
+        # lean.ci runs images with different HOME and workspace depths, and
+        # actions/cache stores paths relative to the workspace: an entry saved
+        # under the home directory on one image fails to unpack on the other
+        # ("Cannot mkdir"). RUNNER_TEMP is ../../_temp from the workspace on
+        # every image, so keep every cached directory there (docs/ci/latency.md).
+        cache_root="$RUNNER_TEMP/orb-ci-cache"
+        echo "ORB_CI_CACHE=$cache_root" >> "$GITHUB_ENV"
+        cas="$cache_root/turbo-lean-cas"
         if [[ "${ORB_COLD_PROJECT:-0}" == 1 ]]; then
           cas=$(mktemp -d "$RUNNER_TEMP/orb-cas-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-XXXXXX")
           shopt -s globstar nullglob
@@ -110,7 +117,7 @@ runs:
       uses: actions/cache/restore@v5
       with:
         path: |
-          ~/.cache/turbo-lean/bin
+          ${{ runner.temp }}/orb-ci-cache/turbo-lean-bin
           audit-results/turbo-lean-provenance.json
         key: turbo-lean-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/turbo-lean-revision') }}
 
@@ -120,13 +127,12 @@ runs:
       run: |
         set -euo pipefail
         python3 scripts/ci_phase_timing.py end turbo-lean-restore \
-          --cache "${{ steps.cache-bin.outputs.cache-hit == 'true' && 'hit' || 'miss' }}" --bytes-path ~/.cache/turbo-lean/bin
+          --cache "${{ steps.cache-bin.outputs.cache-hit == 'true' && 'hit' || 'miss' }}" --bytes-path "$ORB_CI_CACHE/turbo-lean-bin"
         python3 scripts/ci_phase_timing.py begin turbo-lean-build
         export PATH="$HOME/.elan/toolchains/leanprover--lean4---v4.36.0/bin:$HOME/.cargo/bin:$PATH"
         revision="$(tr -d '[:space:]' < lean/turbo-lean-revision)"
         [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
-        cache_root="$HOME/.cache/turbo-lean"
-        bin_dir="$cache_root/bin"
+        bin_dir="$ORB_CI_CACHE/turbo-lean-bin"
         bin_path="$bin_dir/turbo-lean"
         prov_path="$PWD/audit-results/turbo-lean-provenance.json"
         mkdir -p "$bin_dir" "$(dirname "$prov_path")"
@@ -204,7 +210,7 @@ runs:
       uses: actions/cache/save@v5
       with:
         path: |
-          ~/.cache/turbo-lean/bin
+          ${{ runner.temp }}/orb-ci-cache/turbo-lean-bin
           audit-results/turbo-lean-provenance.json
         key: turbo-lean-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/turbo-lean-revision') }}
 
@@ -218,12 +224,15 @@ runs:
       run: |
         set -euo pipefail
         python3 scripts/ci_phase_timing.py begin ccache-install
-        cc_cache=hit
-        if [[ ! -x /usr/bin/ccache || ! -x /usr/bin/clang ]]; then
+        # Install only what the image lacks (lean.ci images ship neither yet).
+        cc_cache=hit missing=()
+        [[ -x /usr/bin/ccache ]] || missing+=(ccache)
+        [[ -x /usr/bin/clang ]] || missing+=(clang)
+        if (( ${#missing[@]} )); then
           cc_cache=miss
           ./scripts/ci_harden_ubuntu_apt.sh
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ccache clang
+          sudo apt-get install -y --no-install-recommends "${missing[@]}"
         fi
         mkdir -p "$RUNNER_TEMP/orb-cc"
         # Lean emits deeply nested C for long `do` blocks (SelfTest/Proxy.c); the
@@ -264,7 +273,7 @@ runs:
           if [[ "${ORB_COLD_PROJECT:-0}" == 1 ]]; then
             echo "CCACHE_DIR=$TURBO_LEAN_HOME/orb-native-objects"
           else
-            echo "CCACHE_DIR=$HOME/.cache/orb-native-objects"
+            echo "CCACHE_DIR=$ORB_CI_CACHE/native-objects"
           fi
           echo 'CCACHE_COMPILERCHECK=content'
           echo 'CCACHE_NODIRECT=1'
@@ -277,7 +286,7 @@ runs:
       if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && (github.event_name != 'push' || github.ref != 'refs/heads/master')
       uses: actions/cache/restore@v5
       with:
-        path: ~/.cache/orb-native-objects
+        path: ${{ runner.temp }}/orb-ci-cache/native-objects
         key: orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-${{ github.sha }}
         restore-keys: |
           orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
@@ -287,7 +296,7 @@ runs:
       if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && github.event_name == 'push' && github.ref == 'refs/heads/master'
       uses: actions/cache@v5
       with:
-        path: ~/.cache/orb-native-objects
+        path: ${{ runner.temp }}/orb-ci-cache/native-objects
         key: orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-${{ github.sha }}
         restore-keys: |
           orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
@@ -307,7 +316,7 @@ runs:
       uses: actions/cache/restore@v5
       with:
         path: |
-          ~/.cache/turbo-lean/cas
+          ${{ runner.temp }}/orb-ci-cache/turbo-lean-cas
           lean/**/.lake/build
           lean/**/.lake/packages
         key: lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean', 'lean/**/*.c', 'c/**/*.c', 'c/**/*.h') }}-${{ github.job }}
@@ -323,7 +332,7 @@ runs:
       uses: actions/cache@v5
       with:
         path: |
-          ~/.cache/turbo-lean/cas
+          ${{ runner.temp }}/orb-ci-cache/turbo-lean-cas
           lean/**/.lake/build
           lean/**/.lake/packages
         key: lean-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/turbo-lean-revision') }}-${{ hashFiles('lean/**/lakefile.lean', 'lean/**/lake-manifest.json') }}-${{ github.job }}-${{ hashFiles('lean/**/*.lean', 'lean/**/*.c', 'c/**/*.c', 'c/**/*.h') }}
@@ -340,7 +349,7 @@ runs:
       run: |
         if [[ "${{ steps.lean-restore.outcome }}${{ steps.lean-cache.outcome }}" == *success* ]]; then
           python3 scripts/ci_phase_timing.py end lean-cas-restore \
-            --bytes-path ~/.cache/turbo-lean/cas --bytes-path 'lean/*/.lake/build' --bytes-path 'lean/*/.lake/packages' \
+            --bytes-path "$ORB_CI_CACHE/turbo-lean-cas" --bytes-path 'lean/*/.lake/build' --bytes-path 'lean/*/.lake/packages' \
             --cache "${{ (steps.lean-restore.outputs.cache-hit == 'true' || steps.lean-cache.outputs.cache-hit == 'true') && 'hit' || (steps.lean-restore.outputs.cache-matched-key != '' || steps.lean-cache.outputs.cache-matched-key != '') && 'partial' || 'miss' }}"
         fi
         python3 scripts/ci_phase_timing.py summary --title "setup-turbo-lean phases ($GITHUB_JOB)"

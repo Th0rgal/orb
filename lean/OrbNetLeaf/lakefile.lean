@@ -7,7 +7,6 @@ package «orb-net-leaf» where
     ⟨`autoImplicit, false⟩,
     ⟨`warningAsError, true⟩
   ]
-  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
 
 require «lean-sys» from git
   "https://github.com/Th0rgal/lean-sys.git" @ "7546f17aa37e689fd66e352daa2a6f460f48b0c4"
@@ -51,5 +50,6 @@ lean_lib «OrbNetLeaf» where
 
 @[default_target]
 lean_exe «orb-net-leaf-test» where
+  moreLinkArgs := if System.Platform.isOSX then #["-lssl", "-lcrypto"] else #["-lssl", "-lcrypto", "-lutil", "-ldl"]
   root := `OrbNetLeaf.SelfTest
   supportInterpreter := false
