@@ -554,22 +554,22 @@ def signInStatus (id userId : String) (admin : Bool) : IO (Option (String × Str
   let some s ← findSignIn id userId admin | return none
   return some (← s.phase.get)
 
+/-- How a sign-in ended, from the harness's exit (`none`: it did not exit in time) and output: the
+    sign-in it wrote is kept for the account, or why not. -/
+private def signInResult (root : String) (s : SignIn) (now : Nat) (code? : Option UInt32) (out : String) :
+    IO (Except String Unit) := do
+  let some code := code? | return .error "The sign-in did not finish in time. Start again."
+  if code != 0 then return .error (OrbBin.GoogleAiPlan.failureLine out)
+  let raw? ← signInLogin s
+  let some login := raw?.bind (OrbBin.GoogleAiPlan.loginOf? s.harness)
+    | return .error s!"{OrbBin.GoogleAiPlan.harnessName s.harness} finished without a Google AI Ultra plan sign-in."
+  connect root s.account s.harness login now
+
 /-- The rest of a sign-in after the paste, in the background: wait for the harness to exchange the
     code, keep the sign-in it wrote for the account, stop it and remove its directory. -/
 private def completeSignIn (root : String) (s : SignIn) (now exitWaitSecs : Nat) (onConnected : IO Unit) : IO Unit := do
   let code? ← waitFor exitWaitSecs s.child.tryWait
-  let out ← s.output.get
-  let result : Except String Unit ← do
-    match code? with
-    | none => pure (.error "The sign-in did not finish in time. Start again.")
-    | some code =>
-      -- `return` here would leave `completeSignIn` itself (an `IO Unit`): answer with `pure`.
-      if code != 0 then pure (.error (OrbBin.GoogleAiPlan.failureLine out))
-      else
-        let raw? ← signInLogin s
-        match raw?.bind (OrbBin.GoogleAiPlan.loginOf? s.harness) with
-        | none => pure (.error s!"{OrbBin.GoogleAiPlan.harnessName s.harness} finished without a Google AI Ultra plan sign-in.")
-        | some login => connect root s.account s.harness login now
+  let result ← signInResult root s now code? (← s.output.get)
   stopSignIn s
   match result with
   | .ok () =>
