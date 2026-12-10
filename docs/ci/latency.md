@@ -137,17 +137,52 @@ appeared on 9 Dec. Pin one layout per label in lean.ci, or keep these
 caches under the workspace (`$GITHUB_WORKSPACE/.cache`) so their paths stay
 relative to it.
 
-Levers, in order:
+`setup-turbo-lean` now keeps the turbo-lean binary, ccache and the turbo-lean
+CAS under `$RUNNER_TEMP/orb-ci-cache`, which is `../../_temp` from the
+workspace on every image (PR #2557).
 
-1. Build every OrbNetLeaf module OrbBin imports in the OrbNetLeaf turbo-lean
-   run (and likewise OrbBin for OrbNode/OrbCore/OrbLocald) so those packages
-   stop falling back to Lake. Until then cas.lean.ci cannot serve 11 of 12
-   binaries whatever is published.
-2. Bake `ccache` and `clang` into the lean.ci image, or cache the `.deb`s:
-   162 s p50 of every Test, kernel-abi and parity job.
-3. Save the turbo-lean binary and the cache client from PR runs too, or
-   prebuild them as release assets: up to 169 s and 275 s on a miss.
-4. Split `OrbCore/Control.lean` if compile time still dominates once
+### Why downstream packages refused their dependencies (10 Dec 2026)
+
+Reproduced on spark with the pinned turbo-lean. OrbBin, OrbNode, OrbCore and
+OrbLocald read their path dependencies read-only, and turbo-lean reuses a
+dependency module only when it can verify it from disk. Five things stopped
+it, in the order a build met them:
+
+1. A package-level `moreLinkArgs` marks every module of the package
+   link-unsupported, and the warm-adoption probe rejects those. OrbNetLeaf,
+   OrbBin and OrbNode now set it per executable, as OrbCore already did.
+2. turbo-lean a49cea4 treated every `@[extern]` module of a path dependency
+   as an elaboration host effect. 539bdff honors the `[ffi]` allowlist there
+   (turbo-lean #663) and keeps extern_lib archive bytes, which depend on the
+   host C compiler, out of non-precompiled module keys (#708).
+3. `include_str` of a file outside the package (OrbBin embedded
+   `harness/compaction`) can never be verified from another package. The
+   files now live in `lean/OrbBin/harness/compaction` and are Lake inputs the
+   library `needs`, with `native_job_file.py`.
+4. `initialize` in a module that also does I/O is an elaboration host effect,
+   and taints every importer. Core imported `OrbNode.AutoUpdate` and
+   `OrbNode.FileBrowser` only for pure helpers; those moved to
+   `OrbNode.ReleaseArtifact` and the login lock to `OrbNode.Server`.
+   `OrbNode.SelfTest` still imports `OrbBin.PrivdMain`, which has
+   `initialize`, so the OrbNode package keeps falling back to Lake.
+   `[host_effects] trust_pure_elab` cannot help yet: turbo-lean's cached-source
+   path (`source_has_disallowed_elab_host_effects_from_analysis`) ignores it
+   for path dependencies, unlike its source-text path.
+5. `turbo-lean export --cone` expands the DAG untrusted and rejects packages
+   with custom C targets ("Untrusted verification rejects dynamic Lake
+   recipes"), so the OrbNetLeaf, OrbBin, OrbNode and OrbCore cones cannot be
+   published to cas.lean.ci yet; master still exports the Orb, LeanMesh and
+   OrbClient cones only.
+
+Remaining levers:
+
+1. turbo-lean: honor `trust_pure_elab` on the cached-analysis path, and let
+   `export --cone` export trusted packages with C targets. Then move OrbBin's
+   and OrbNode's `initialize` declarations into a trusted module and export
+   every package's cone.
+2. Bake `ccache` and `clang` into the lean.ci image. `ccache-install` takes
+   3–6 s on lean.ci today (apt is fast); it installs only what is missing.
+3. Split `OrbCore/Control.lean` if compile time still dominates once
    OrbCore builds through turbo-lean.
 
 ## Jobs lean.ci never picks up
