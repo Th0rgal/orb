@@ -3141,7 +3141,10 @@ select.orb-select-native:disabled { cursor: default; }
 .p-acc .s-row-desc { display:flex;align-items:baseline;min-width:0;white-space:nowrap;font-size:12px;line-height:16px; }
 .p-acc .s-row-desc .p-st { flex:0 0 auto;max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis; }
 .p-acc .s-row-desc .p-plan { flex:1 1 0;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--fg-3); }
-.p-acc > .p-usage.compact { grid-column:3;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,max-content);column-gap:8px;margin:0;overflow:visible; }
+/* Chips keep their size and wrap onto another line (right-aligned) when there is not enough room;
+   they never shrink into each other. The area stays under ~60% of the row so the name keeps room. */
+.p-acc > .p-usage.compact { grid-column:3;display:flex;flex-wrap:wrap;justify-content:flex-end;align-content:center;gap:4px 8px;margin:0;min-width:0;max-width:min(560px,60cqw);overflow:visible; }
+.p-acc > .p-usage.compact .p-usage-chip { flex:none; }
 .p-usage.compact .p-usage-chip { display:flex;justify-content:flex-start;align-items:baseline;gap:5px;min-width:0;padding:2px 7px;line-height:16px;border-radius:5px;border:1px solid var(--stroke-soft);background:color-mix(in srgb, var(--fg) 3.5%, transparent); }
 .p-usage.compact .p-usage-label { width:auto;white-space:nowrap;font-size:11px;color:var(--fg-3); }
 .p-usage.compact .p-usage-pct, .p-usage-more { font-variant-numeric:tabular-nums;font-size:11px;font-weight:500;color:var(--fg-2);min-width:0;text-align:right; }
@@ -3153,7 +3156,7 @@ select.orb-select-native:disabled { cursor: default; }
 .p-usage-more { display:none; }
 @container (max-width:520px) {
   .p-acc { column-gap:12px; }
-  .p-acc > .p-usage.compact { grid-column:2;grid-row:2;justify-content:start;margin-top:4px; }
+  .p-acc > .p-usage.compact { grid-column:2;grid-row:2;justify-content:start;margin-top:4px;max-width:none; }
   .p-acc > .provider-logo { grid-row:1; }
   .p-acc > .p-acc-chev { grid-row:1 / span 2; }
   .p-usage.compact .p-usage-chip { width:auto;min-width:0;justify-content:flex-start; }
