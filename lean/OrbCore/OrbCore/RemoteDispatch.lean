@@ -2373,6 +2373,10 @@ private def missionLogTail (backend raw : String) : String :=
   if backend == "antigravity" then (OrbBin.ClaudeControl.antigravityAccountError? raw).getD ""
   else raw.trimAscii.toString
 
+/-- Remote job log poll interval: short while the previous tick read output (a reply is
+    streaming), the historical 350 ms otherwise. Each tick is two small node requests. -/
+def remoteLogPollMs (streaming : Bool) : UInt32 := if streaming then 100 else 350
+
 private def splitCompleteLines (buf : String) : Array String × String := Id.run do
   let parts := buf.splitOn "\n"
   if parts.length ≤ 1 then
@@ -2847,8 +2851,12 @@ partial def spawnRemoteJobPoller
     -- Only fresh turns are watched: a poller resumed mid-turn may be inside a long tool call.
     let firstEventSecs := ((← IO.getEnv "SANDBOXED_TURN_FIRST_EVENT_SECS").bind String.toNat?).getD 900
     let mut firstOutputDeadline? : Option UInt64 := none
+    -- While the harness is producing output, poll the log at `remoteLogStreamingPollMs` so a
+    -- streamed reply reaches the client in small steps instead of ~0.5 s bursts; idle turns
+    -- (tool runs, thinking with no log output) keep the 350 ms cadence.
+    let mut streamingTick := false
     while keepRunning do
-      IO.sleep 350
+      IO.sleep (remoteLogPollMs streamingTick)
       -- The poller must not retry an unreachable node after its store shuts down.
       if (← store.closedRef.get) then break
       -- Check if mission was cancelled/interrupted on Core or durable cancel_requested was recorded (`FLT-06`)
@@ -2908,6 +2916,7 @@ partial def spawnRemoteJobPoller
         -- 1. Drain available log chunk (only ingest into mission transcript while owning current generation, `FLT-07`)
         let mut drainedMore := true
         let mut drainLoops : Nat := 0
+        streamingTick := false
         if ownsGen then
           while drainedMore && drainLoops < 8 do
             drainLoops := drainLoops + 1
@@ -2933,6 +2942,7 @@ partial def spawnRemoteJobPoller
                     acc := next
                     lineRem := rem
                     offset := nextOff
+                    if !chunk.isEmpty then streamingTick := true
                     drainedMore := nextOff < logLen && !chunk.isEmpty
                 else
                   drainedMore := false
