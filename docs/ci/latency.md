@@ -224,6 +224,35 @@ the client's maximum; the default 5 is too few for a busy master). Publish
 jobs share one concurrency group, so a burst of merges publishes the newest
 pending commit and skips the ones in between.
 
+### Consumer build against the full index (10 Dec 2026, 19:03 UTC)
+
+Master `16707aa5c` published 274 modules (472 blobs, 307 new, 38.9 MB).
+Throwaway PR #2586 (a comment in a test script, no Lean input changed)
+pulled the entry of its base's parent `16707aa5c` (`ancestor_distance` 1):
+274 modules, 354 MiB, in 5.0 s, into an empty `TURBO_LEAN_HOME`:
+
+| Package | Engine | Actions | From cas.lean.ci | Rebuilt |
+| --- | --- | ---: | ---: | ---: |
+| lean | turbo-lean | 29 | 29 | 0 |
+| LeanMesh | turbo-lean | 2 | 2 | 0 |
+| OrbNetLeaf | turbo-lean | 26 | 4 | 22 |
+| OrbBin | turbo-lean | 59 | 26 | 33 |
+| OrbNode | turbo-lean | 59 | 45 | 14 |
+| OrbCore | turbo-lean | 226 | 107 | 119 |
+| OrbLocald | turbo-lean | 57 | 53 | 4 |
+| OrbClient | turbo-lean | 4 | 4 | 0 |
+| **all** | | **462** | **270** | **192** |
+
+That is 270 served, up from 5 on PR #2557 and 35 on PR #2548, and no package
+fell back to Lake. The first attempt of the same job had OrbBin fall back
+anyway: the runner ran out of memory spawning `clang` (ENOMEM) in the native
+compile step, a runner limit rather than a cache refusal. The build phase still
+took 1,238 s (Test job 23 min 22 s, against 24 min 33 s on #2557) because
+192 actions rebuild and ccache was cold. Open question: why 192 modules of an
+unchanged tree miss the index the producer just published (OrbNetLeaf 22 of
+26, OrbCore 119 of 226). Compare the consumer's module keys with `scope.json`
+from master's export to find which input differs.
+
 Remaining levers:
 
 1. Bake `ccache` and `clang` into the lean.ci image. `ccache-install` takes
