@@ -28,6 +28,7 @@ import OrbCore.CloudHttpAndWorker
 import OrbCore.ProjectFilesAndController
 import OrbCore.MissionBoard
 import OrbCore.MissionAttachments
+import OrbNode.Spec
 
 namespace OrbCore.McpGateway
 
@@ -454,6 +455,38 @@ def servedModelsJson (store : CoreStore) (missionId : String) : IO JVal := do
     .obj #[("requested_model", .str (r[0]?.getD "")), ("effective_model", .str (r[1]?.getD "")),
       ("provider", .str (r[2]?.getD "")), ("requests", JVal.nat ((r[3]?.bind String.toNat?).getD 0))])
 
+/-- One size of a managed provider's catalog with the memory cap a turn gets on it
+    (`OrbNode.Spec.jobMemoryLimitBytes` at a managed VM's default slots). -/
+def capabilitySizeJson (size : JVal) : JVal :=
+  let ramGb := (size.fieldNat? "ram_gb").getD 0
+  let capBytes := OrbNode.Spec.jobMemoryLimitBytes (ramGb.toUInt64 * 1000 * 1000 * 1000)
+    OrbNode.Spec.defaultNodeCapacity.toUInt64 OrbNode.Spec.defaultSideCapacity.toUInt64
+  .obj #[("size", size.fieldOrNull "size"), ("cpu", size.fieldOrNull "cpu"), ("ram_gb", size.fieldOrNull "ram_gb"),
+    ("disk_gb", size.fieldOrNull "disk_gb"), ("usd_per_hour", size.fieldOrNull "usd_per_hour"),
+    ("turn_memory_max_mb", if ramGb == 0 then .null else JVal.nat (capBytes.toNat / 1000000))]
+
+/-- The `compute` section of `get_capabilities`: the managed provider catalog that
+    `list_managed_machines` returns (without its settings fields), and the memory cap of one turn
+    on a managed VM. -/
+def capabilityComputeJson (catalog : JVal) : JVal :=
+  let providers := (catalog.asArr?.getD #[]).map fun (p : JVal) => JVal.obj #[
+    ("provider", p.fieldOrNull "provider"), ("display_name", p.fieldOrNull "display_name"),
+    ("enabled", p.fieldOrNull "effective_enabled"), ("is_default", p.fieldOrNull "is_default"),
+    ("availability", p.fieldOrNull "availability"),
+    ("supports_snapshots", p.fieldOrNull "supports_snapshots"),
+    ("supports_stop_resume", p.fieldOrNull "supports_free_stop"),
+    ("supports_extend", p.fieldOrNull "supports_extend"),
+    ("sizes", .arr (((p.fieldArr? "sizes").getD #[]).map capabilitySizeJson))]
+  .obj #[
+    ("providers", .arr providers),
+    ("turn_memory", .obj #[
+      ("memory_max", .str "max(256 MiB, 80% of the VM's RAM / (SANDBOXED_NODE_CAPACITY + SANDBOXED_NODE_SIDE_CAPACITY))"),
+      ("memory_high", .str "90% of memory_max"),
+      ("managed_vm_slots", JVal.nat (OrbNode.Spec.defaultNodeCapacity + OrbNode.Spec.defaultSideCapacity)),
+      ("managed_vm_ram_pct", .num "26.7"),
+      ("override_env", .str "SANDBOXED_NODE_JOB_MEMORY_BYTES"),
+      ("note", .str "Each turn (and the builds it starts) runs in one systemd scope with this cap; a managed VM keeps the node defaults, so a 16 GB VM gives a turn about 4.3 GB.")])]
+
 /-- Execute a non-memory MCP tool call from `POST /api/mcp/call` and return the serialized JSON response body.
     `authenticatedUserId` must come from Control's verified Core principal, never tool
     arguments, and is accepted only for its synthetic unscoped operator fallback. -/
@@ -474,7 +507,10 @@ def dispatchMcpToolCall
     (authenticatedAdmin : Bool := false)
     (askSide? : Option (String → String → String → IO (Except String String)) := none)
     (answerQuestion? : Option (String → String → String → JVal → IO (Except String (Option String))) := none)
-    (cloudHub? : Option OrbCore.CloudHttpAndWorker.CloudRuntimeHub := none) : IO String := do
+    (cloudHub? : Option OrbCore.CloudHttpAndWorker.CloudRuntimeHub := none)
+    -- `get_capabilities`' model catalog for (caller user id, is admin): Control's
+    -- `mcpModelsCatalog`, the pickers' `/api/providers/backend-models` catalog.
+    (capabilityModels? : Option (String → Bool → IO JVal) := none) : IO String := do
   let nowIso := formatEpochIso8601Utc nowEpochSec
   let callerMid := claims.missionId
   -- `authenticatedAdmin` is Core's own verdict on the caller of a direct (not
@@ -856,10 +892,36 @@ def dispatchMcpToolCall
     | .ok reservation =>
       if reservation.replay then return mcpReceiptReply reservation.receipt
 
+  -- The caller's managed fleet, provider preferences and provider catalog (`list_managed_machines`
+  -- and `get_capabilities`).
+  let callerManagedCatalog (mc : ManagedComputeStore) :
+      IO (ManagedFleetState × Array (String × Bool) × Except String JVal) := do
+    let fleet ← match ← loadManagedFleet mc defaultFleet.enabled defaultFleet.boatEnabled
+        defaultFleet.dailyCapCents defaultFleet.spentTodayCents defaultFleet.maxConcurrent with
+      | .ok f => pure f
+      | .error _ => pure defaultFleet
+    let prefs ← if managedPreferenceUserId.isEmpty then pure #[] else getUserManagedPrefs mc managedPreferenceUserId
+    let catalog ← loadManagedProviderCatalog mc store.rootDir fleet
+      userIsAdmin prefs (managedProvisioningOverride?.map Prod.fst)
+    return (fleet, prefs, catalog)
+
   match toolName with
   | "get_capabilities" =>
     let caps := (OrbBin.Json.parse (buildMcpCapabilitiesJson claims)).toOption.getD (.obj #[])
-    return mcpOk caps
+    let models ← match capabilityModels? with
+      | some catalog => catalog callerUserId (userIsAdmin || operatorIsAdmin)
+      | none => pure .null
+    let compute ← match mc? with
+      | none => pure .null
+      | some mc => do
+        match (← callerManagedCatalog mc).2.2 with
+        | .ok catalog => pure (capabilityComputeJson catalog)
+        | .error _ => pure .null
+    -- Configuration first, the long tool list last: a harness that bounds tool results keeps the head.
+    return mcpOk (.obj #[
+      ("contract_version", caps.fieldOrNull "contract_version"), ("identity", caps.fieldOrNull "identity"),
+      ("limits", caps.fieldOrNull "limits"), ("models", models), ("compute", compute),
+      ("tools", caps.fieldOrNull "tools")])
 
   | "get_action" =>
     let aid := (args.fieldStr? "action_id").orElse (fun _ => args.fieldStr? "id") |>.getD ""
@@ -2372,13 +2434,8 @@ def dispatchMcpToolCall
   | "list_managed_machines" =>
     let some mc := mc?
       | return mcpOk (.obj #[("machines", .arr #[])])
-    let fleet ← match ← loadManagedFleet mc defaultFleet.enabled defaultFleet.boatEnabled
-        defaultFleet.dailyCapCents defaultFleet.spentTodayCents defaultFleet.maxConcurrent with
-      | .ok f => pure f
-      | .error _ => pure defaultFleet
-    let prefs ← if managedPreferenceUserId.isEmpty then pure #[] else getUserManagedPrefs mc managedPreferenceUserId
-    let .ok catalog ← loadManagedProviderCatalog mc store.rootDir fleet
-        userIsAdmin prefs (managedProvisioningOverride?.map Prod.fst)
+    let (fleet, prefs, catalog?) ← callerManagedCatalog mc
+    let .ok catalog := catalog?
       | return mcpErr "unavailable" "managed_provider_catalog_unavailable"
     -- Destroyed machines are history, and there are thousands of them: the
     -- default list is the live ones; `verbose` adds the last 24 hours.

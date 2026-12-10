@@ -5,8 +5,38 @@ import { doesTurnAnswerPending, type SideAttachment, type SideExchange } from '.
 import { isRecord, readJson } from "./storage";
 
 export type BtwConfig = { harness: string; model: string };
-export function btwConfig(): BtwConfig {
-  return { ...{ harness: 'opencode', model: 'builtin/smart' }, ...readJson<Partial<BtwConfig>>(sideQuestionKey('settings:btw'), {}, isRecord) };
+export const BTW_DEFAULT_HARNESS = 'pi';
+export const BTW_ROUTED_MODEL = 'builtin/smart';
+/** Pi's /btw model while Core offers the Google AI Ultra plan for Pi: the plan's own quota,
+ * on top of the routed accounts. */
+export const BTW_PLAN_MODEL = 'google-ai-ultra/gemini-4-carbon';
+type ModelCatalog = Record<string, readonly { value: string }[]>;
+
+/** The /btw model when the user has not chosen one: the plan model when the pickers' catalog
+ * (`/api/providers/backend-models`) lists it for the harness, else Orb's routing. Android:
+ * `OrbSideAgent.defaultModel`. */
+export function btwDefaultModel(harness: string, models?: ModelCatalog): string {
+  return harness === 'pi' && models?.pi?.some(m => m.value === BTW_PLAN_MODEL) ? BTW_PLAN_MODEL : BTW_ROUTED_MODEL;
+}
+
+function lastModels(): ModelCatalog | undefined {
+  try {
+    return 'lastBackendModels' in apiModule && typeof apiModule.lastBackendModels === 'function' ? apiModule.lastBackendModels() : undefined;
+  } catch { return undefined; }
+}
+
+export function btwConfig(models: ModelCatalog | undefined = lastModels()): BtwConfig {
+  const saved = readJson<Partial<BtwConfig>>(sideQuestionKey('settings:btw'), {}, isRecord);
+  const harness = typeof saved.harness === 'string' && saved.harness ? saved.harness : BTW_DEFAULT_HARNESS;
+  const model = typeof saved.model === 'string' && saved.model.trim() ? saved.model : btwDefaultModel(harness, models);
+  return { harness, model };
+}
+
+/** `btwConfig` once the pickers' catalog is loaded (for a launch right after startup). */
+export async function resolveBtwConfig(): Promise<BtwConfig> {
+  const known = lastModels();
+  if (known) return btwConfig(known);
+  try { return btwConfig(await apiModule.listBackendModels()); } catch { return btwConfig(undefined); }
 }
 
 export type SavedSideQuestion = {

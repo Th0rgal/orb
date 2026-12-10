@@ -23,6 +23,23 @@ describe("Pi harness desktop wiring (#2258)", () => {
   });
 });
 
+describe("Pi read-only MCP allowlist", () => {
+  it("keeps the reads a /btw needs and drops every mutating tool", async () => {
+    const { isReadOnlyMcpTool } = await import("../../pi/orb-extension/index");
+    for (const tool of ["get_capabilities", "memory_recall", "memory_search_knowledge", "memory_get_knowledge_page",
+      "memory_get_knowledge_tree", "read_mission_board", "read_project_board", "get_mission", "get_mission_events",
+      "list_missions", "list_managed_machines", "get_budget", "get_consult_result"]) {
+      expect(isReadOnlyMcpTool(`sandboxed__${tool}`)).toBe(true);
+    }
+    expect(isReadOnlyMcpTool("turbo_lean__turbo_check_decl")).toBe(true);
+    for (const tool of ["write_mission_board", "write_project_board", "send_message_to_mission", "start_mission",
+      "spawn_managed_machine", "consult_model", "ask_mission", "secret_get", "secret_list", "cancel_mission",
+      "harvest_managed_file", "thread_reader_mutation"]) {
+      expect(isReadOnlyMcpTool(`sandboxed__${tool}`)).toBe(false);
+    }
+  });
+});
+
 describe("Pi MCP result budget", () => {
   it("bounds both the next model input and the persisted tool details", async () => {
     const { formatMcpContent } = await import("../../pi/orb-extension/index");

@@ -3172,7 +3172,12 @@ def startHarnessTurn
 
   let prevState? ← getRunState? mgr id
   let prevTurns := (prevState?.map (·.turnCount)).getD 0
-  let effSid? := sessionId?.filter (!·.trimAscii.toString.isEmpty) |>.orElse (fun _ => prevState?.bind (·.sessionId?))
+  let resumeSid? := sessionId?.filter (!·.trimAscii.toString.isEmpty) |>.orElse (fun _ => prevState?.bind (·.sessionId?))
+  -- `pi -p` never names a session Orb can resume, so a fresh Pi conversation gets a file in its
+  -- per-mission agent directory, as node turns do (`sessions/mission.jsonl`; `--session <path>`
+  -- creates it). The path is the run's session id, so the next turn resumes the same file.
+  let effSid? := if harness != "pi" || resumeSid?.isSome then resumeSid? else
+    (extraEnv.find? (·.1 == "PI_CODING_AGENT_DIR")).map fun (_, dir) => s!"{dir}/sessions/mission.jsonl"
 
   -- Best-effort initial baseline git checkpoint (`Turn 0`) before the first turn (zero `.git/index.lock` contention)
   let shortLabel := ((prompt.trimAscii.toString.splitOn "\n").headD "").take 72 |>.toString
@@ -3189,7 +3194,7 @@ def startHarnessTurn
     permissionMode := permissionMode
     text := ""
     done := false
-    resumed := effSid?.isSome
+    resumed := resumeSid?.isSome
     sessionId? := effSid?
     activities := #[]
     turnCount := prevTurns
