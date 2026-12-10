@@ -3563,8 +3563,7 @@ def googlePlanNotice : String :=
   "Google's Unpaid Services terms apply: Google may log, review and use these prompts and code to improve its products."
 
 /-- `/api/google-ai-plan…`: the Google AI Ultra plan sign-ins of Antigravity accounts
-    (`GoogleAiPlanAccounts`). `GET` lists them for the accounts the caller sees, with the plan models
-    each harness offers; `POST sign-in` (`provider_id`, `harness`) starts the harness's own sign-in on
+    (`GoogleAiPlanAccounts`). `GET` lists them for the accounts the caller sees; `POST sign-in` (`provider_id`, `harness`) starts the harness's own sign-in on
     Core through the account's VPN exit and answers Google's link; `POST sign-in/:id` (`url`) finishes
     it with the address the browser ended on; `DELETE sign-in/:id` cancels it; `POST logins/disconnect`
     and `POST logins/clear` (`provider_id`, `harness`) forget a sign-in or its status. Only an admin
