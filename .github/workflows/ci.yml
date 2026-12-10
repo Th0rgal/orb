@@ -346,7 +346,10 @@ jobs:
     name: Publish and verify Orb module cache
     needs: test
     if: needs.test.outputs.module_cache_artifact != '' && github.repository == 'Th0rgal/orb' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
-    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-4vcpu-ubuntu-2604' || 'ubuntu-latest' }}
+    # A label no other job uses: lean.ci authorizes cache writes by the job it booted a
+    # runner for, and a runner booted for a pull request job that GitHub hands to this job
+    # was refused (HTTP 403 "Cache write denied for job branch <PR branch>", 10 Dec 2026).
+    runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-2vcpu-ubuntu-2604' || 'ubuntu-latest' }}
     concurrency:
       group: publish-orb-module-cache-master
       cancel-in-progress: false
