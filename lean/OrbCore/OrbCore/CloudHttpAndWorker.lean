@@ -1797,8 +1797,10 @@ def handleCloudMissionCreate
     if rawProj.isEmpty || isLegacyUnscoped || (!bootstrapAdminId.isEmpty && callerUserId == bootstrapAdminId) then rawProj
     else if rawProj.startsWith (callerUserId ++ ":") then rawProj
     else s!"{callerUserId}:{rawProj}"
-  let folderVal := normalizeMissionFolder ((reqJv.fieldStr? "folder").getD "")
   let parentMid := ((reqJv.fieldStr? "parent_mission_id").bind parseUuidCanonical?).getD ""
+  let folderVal :=
+    if scopedProj.isEmpty || !parentMid.isEmpty then ""
+    else normalizeMissionFolder ((reqJv.fieldStr? "folder").getD "")
   let nowSec ← nowEpoch
   let nowIso := formatEpochIso8601Utc nowSec
   let backendName := cloudBackendForProvider provName

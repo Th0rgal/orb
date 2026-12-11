@@ -92,7 +92,14 @@ private def gatewayTests (root : String) : IO Unit := do
     check ((refused.field? "error" |>.bind (·.fieldStr? "code")) == some "read_only_mission")
       "R15 readonly mission refuses mutating child launch"
     -- Unconstrained: ashur is idle (its only job finished), so it is the least busy node.
-    let free ← tagsOf (← start "free")
+    let freeReply ← start "free" #[("project", .str "orb"), ("folder", .str "infrastructure")]
+    let free ← tagsOf freeReply
+    let some freeChildId := ((freeReply.field? "result").getD .null).fieldStr? "mission_id"
+      | throw (IO.userError "auto placement: free child mission_id missing")
+    let freeFolderRows ← sql "SELECT COALESCE(folder,'') FROM missions WHERE id=?1;" #[freeChildId]
+    check (((freeFolderRows[1]?.bind (·[0]?)).getD "x") == "" &&
+           (((freeReply.field? "result").getD .null).fieldStr? "folder") == some "")
+      "agent-launched child missions never record a folder"
     check (free.contains "remote-node:ashur") s!"least busy node is chosen: {free}"
     check (!free.any (·.startsWith "exclude-node:")) "no exclusion is invented"
     -- The Pareto case: a worker of a lineage that excludes ashur goes elsewhere,

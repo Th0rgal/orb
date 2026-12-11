@@ -1487,7 +1487,11 @@ def dispatchMcpToolCall
       unless userIsAdmin || isOwner || claims.role == "coordinator" ||
           (!callerMid.isEmpty && board.fieldStr? "controller_mission_id" == some callerMid) do
         return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "forbidden" "not_project_controller" nowIso
-    let folder := normalizeMissionFolder ((args.fieldStr? "folder").getD "")
+    let parentMid := ((args.fieldStr? "parent_mission_id").filter (!·.isEmpty)).getD callerMid
+    -- Agent-launched children and consultations live under their parent conversation, never in a folder.
+    let folder :=
+      if effProj.isEmpty || !parentMid.isEmpty || isConsult then ""
+      else normalizeMissionFolder ((args.fieldStr? "folder").getD "")
     let rawBackend :=
       if toolName == "consult_model" then ((args.fieldStr? "backend").getD "opencode")
       else ((args.fieldStr? "backend").getD "claudecode")
@@ -1502,7 +1506,6 @@ def dispatchMcpToolCall
           return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "unknown_model" msg nowIso
       else pure rawModelOv
     let effort := (args.fieldStr? "model_effort").orElse (fun _ => args.fieldStr? "reasoning_effort") |>.getD ""
-    let parentMid := ((args.fieldStr? "parent_mission_id").filter (!·.isEmpty)).getD callerMid
     let requestedRn? := (args.fieldStr? "remote_node_id").map (·.trimAscii.toString) |>.filter (!·.isEmpty)
     let wantsSnapshot := !((args.fieldStr? "managed_from_snapshot").getD "").trimAscii.toString.isEmpty
     let autoManaged := match requestedRn? with
@@ -2284,8 +2287,9 @@ def dispatchMcpToolCall
     }
     match ← MissionSettings.commitPlacementWithRecovery store #[upd] callerUserId nowIso with
     | .error (_, e) => return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "move_failed" e nowIso false mid
-    | .ok (_, _changed) =>
-      let resObj := JVal.obj #[("ok", .bool true), ("mission_id", .str mid), ("project", .str effProj), ("folder", .str folder)]
+    | .ok (items, _changed) =>
+      let effFolder := (items[0]?.map (·.folder)).getD ""
+      let resObj := JVal.obj #[("ok", .bool true), ("mission_id", .str mid), ("project", .str effProj), ("folder", .str effFolder)]
       let .ok settled ← recordSettledMcpAction store claims callerUserId toolName args resObj nowIso mid
         | return mcpErr "receipt_record_failed" "The mission link succeeded but the receipt could not be recorded." false
       return mcpOk (if idemKeyTop.isEmpty then resObj.setField "action_id" (settled.fieldOrNull "action_id") else settled)
@@ -2343,7 +2347,14 @@ def dispatchMcpToolCall
     let nextFolder := if hasFolder then
       normalizeMissionFolder ((args.fieldStr? "folder").getD "")
     else existing.folder
-    let effFolder := if nextProj.isEmpty then "" else nextFolder
+    let existingTags := parseStringJsonArray existing.tagsJson
+    let existingIsFork :=
+      !existing.parentMissionId.isEmpty &&
+      (existingTags.any (· == s!"fork-of:{existing.parentMissionId}") || newTitle.toLower.endsWith " · fork")
+    let existingIsBtw := existingTags.any (fun t => t.startsWith "btw-parent:" || t == "btw-subagent")
+    let effFolder :=
+      if nextProj.isEmpty || (!existing.parentMissionId.isEmpty && !existingIsFork) || existingIsBtw then ""
+      else nextFolder
     if newTitle != existing.title then
       if let .error e ← execParamQuery store.missionsDb
           "UPDATE missions SET title=?2, updated_at=?3, metadata_updated_at=?3, state_revision=state_revision+1 WHERE id=?1;"

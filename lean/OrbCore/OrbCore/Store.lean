@@ -6066,7 +6066,7 @@ def batchSetMissionPlacementChecked
     let mut changedItems : Array MissionPlacementItem := #[]
     for u in updates do
       let q ← execParamQueryUnlocked st.missionsDb
-        "SELECT COALESCE(project,''), COALESCE(folder,''), COALESCE(placement_revision,0), COALESCE(tags,'[]') FROM missions WHERE id=?1;"
+        "SELECT COALESCE(project,''), COALESCE(folder,''), COALESCE(placement_revision,0), COALESCE(tags,'[]'), COALESCE(parent_mission_id,''), COALESCE(title,'') FROM missions WHERE id=?1;"
         #[u.missionId]
       let .ok rs := q | return .error "internal:placement_select_failed"
       if rs.size ≤ 1 then
@@ -6076,11 +6076,17 @@ def batchSetMissionPlacementChecked
       let curFolder := normalizeMissionFolder ((r[1]?).getD "")
       let curRev := (((r[2]?).bind String.toNat?).getD 0).toUInt64
       let rawTags := (r[3]?).getD "[]"
+      let parentId := ((r[4]?).getD "").trimAscii.toString
+      let curTitle := (r[5]?).getD ""
       if curProj != u.expectedProject then
         return .error "conflict:Mission placement changed concurrently; retry move"
-      let nextFolder := normalizeMissionFolder u.nextFolder
       let nextProj := u.nextProject.trimAscii.toString
       let (cleanTagsArr, hadLegacyTag?) := stripLegacyOrbFolderTags (parseStringJsonArray rawTags)
+      let expectedForkTag := s!"fork-of:{parentId}"
+      let isFork := !parentId.isEmpty && (cleanTagsArr.any (· == expectedForkTag) || curTitle.toLower.endsWith " · fork")
+      let isBtw := cleanTagsArr.any (fun t => t.startsWith "btw-parent:" || t == "btw-subagent")
+      let isNestedChild := (!parentId.isEmpty && !isFork) || isBtw
+      let nextFolder := if nextProj.isEmpty || isNestedChild then "" else normalizeMissionFolder u.nextFolder
       if curProj == nextProj && curFolder == nextFolder && hadLegacyTag?.isNone then
         let effRev := if curRev == 0 then 1 else curRev
         allItems := allItems.push {

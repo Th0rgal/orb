@@ -1766,6 +1766,8 @@ def runAllTests : IO UInt32 := do
         ((((start.fieldOrNull "inputSchema").fieldOrNull "properties").fieldOrNull "controller").fieldStr? "type") (some "boolean")
       assertTrue s!"Catalog {role} start_mission omits unimplemented cloud property"
         ((((start.fieldOrNull "inputSchema").fieldOrNull "properties").field? "cloud").isNone)
+      assertEq s!"Catalog {role} start_mission folder visibility matches root vs child launches"
+        ((((start.fieldOrNull "inputSchema").fieldOrNull "properties").field? "folder").isSome) (role == "operator")
       for name in ["read_project_board", "write_project_board"] do
         assertTrue s!"Catalog {role} includes {name}" (tools.any (·.fieldStr? "name" == some name))
       assertTrue "Project board writes are mutating" (OrbBin.McpCatalog.isMutatingControlTool "write_project_board")
