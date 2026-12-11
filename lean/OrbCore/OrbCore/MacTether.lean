@@ -345,7 +345,9 @@ def stepBlindRelayDatagram
       let mut pend := st.pendingInit.filter (fun p => nowSec ≤ p.rxSec + 20)
       let mut dsts : Array UdpEndpoint := #[]
       for (sl, initPub, respPub) in matched do
-        cand := upsertEndpointMap cand initPub srcEp nowSec
+        if matched.size == 1 ||
+            ((lookupEndpoint? st.establishedEp initPub).isNone && (lookupEndpoint? cand initPub).isNone) then
+          cand := upsertEndpointMap cand initPub srcEp nowSec
         pend := pend.filter (fun p => !(p.senderIdx == senderIdx && p.slotId == sl.slotId))
         if pend.size ≥ 128 then
           pend := pend.extract 1 pend.size
@@ -378,14 +380,17 @@ def stepBlindRelayDatagram
     let receiverIdx := readU32LEAt pay 8
     let prefix60 := pay.extract 0 60
     let pktMac1 := pay.extract 60 76
-    let candInit? ← fwdMu.atomically do
+    let candInits ← fwdMu.atomically do
       let st ← get
-      return st.pendingInit.find? (fun p => p.senderIdx == receiverIdx && nowSec ≤ p.rxSec + 20)
-    let some initRec := candInit? | return #[]
-    let some sl := activeSlots.find? (fun s => s.slotId == initRec.slotId) | return #[]
-    let expMac1 ← wgMac1 initRec.initiatorPub32 prefix60
-    if expMac1 != pktMac1 then
-      return #[]
+      return st.pendingInit.filter (fun p => p.senderIdx == receiverIdx && nowSec ≤ p.rxSec + 20)
+    let mut matchedResp? : Option (PendingHandshake × RelayPairSlot) := none
+    for initRec in candInits do
+      if let some sl := activeSlots.find? (fun s => s.slotId == initRec.slotId) then
+        let expMac1 ← wgMac1 initRec.initiatorPub32 prefix60
+        if expMac1 == pktMac1 then
+          matchedResp? := some (initRec, sl)
+          break
+    let some (initRec, sl) := matchedResp? | return #[]
     if LeanMesh.Kernel.frameBoundsStep 0x4C4D5348 1 2 1 32 60 1500 2048 != 1 then
       return #[]
     let respPub := if sl.peerAPub32 == initRec.initiatorPub32 then sl.peerBPub32 else sl.peerAPub32
@@ -393,7 +398,7 @@ def stepBlindRelayDatagram
       let st ← get
       let est1 := upsertEndpointMap st.establishedEp initRec.initiatorPub32 initRec.srcEp nowSec
       let est2 := upsertEndpointMap est1 respPub srcEp nowSec
-      let pend := st.pendingInit.filter (fun p => !(p.senderIdx == receiverIdx && p.slotId == sl.slotId))
+      let pend := st.pendingInit.filter (fun p => !(p.senderIdx == receiverIdx && p.srcEp == initRec.srcEp))
       let mut sess := st.sessions.filter (fun r =>
         (r.expiresAt == 0 || nowSec < r.expiresAt) && nowSec ≤ r.lastSeenSec + 240 &&
         r.receiverIdx != senderIdx && r.receiverIdx != receiverIdx)
