@@ -21,6 +21,7 @@ import OrbCore.LegacyHydrate
 import OrbCore.SecretAndApproval
 import OrbCore.RemoteFleetAndRelay
 import OrbCore.RemoteDispatch
+import OrbCore.Previews
 import OrbCore.Cyber
 import OrbCore.RemoteGoal
 import OrbCore.ProxyModelRouting
@@ -1410,6 +1411,71 @@ def dispatchMcpToolCall
       let code := if e == "not_mission_writer" then "forbidden" else if e == "mcp_idempotency_conflict" then "conflict" else e
       return mcpErr code e
     | .ok result => return mcpOk result
+
+  | "start_preview" =>
+    let some mc := mc? | return mcpErr "unavailable" "managed compute store unavailable"
+    let mid := ((args.fieldStr? "mission_id").filter (!·.isEmpty)).getD callerMid
+    if mid.isEmpty then return mcpErr "invalid_arguments" "mission_id required"
+    if mid != callerMid then
+      if let .error e ← checkMissionReadAccess store claims mid nowEpochSec then
+        return mcpErr "forbidden" e
+    let some cmd := (args.fieldStr? "command").filter (fun s => !s.trimAscii.toString.isEmpty)
+      | return mcpErr "invalid_arguments" "command required"
+    let cwd := (args.fieldStr? "cwd").getD ""
+    let label := (args.fieldStr? "label").getD ""
+    let port? := args.fieldNat? "port"
+    let ttlMins := (args.fieldNat? "ttl_minutes").getD OrbCore.Previews.defaultTtlMinutes
+    let targetNode? ← do
+      let jobNode? ← match ← execParamQuery store.missionsDb
+          ("SELECT node_id FROM remote_node_jobs WHERE mission_id=?1 AND COALESCE(node_id,'') NOT IN ('','local') " ++
+           "ORDER BY updated_at DESC LIMIT 1;") #[mid] with
+        | .ok rows => pure ((rows[1]?.map (cell · 0)).filter (!·.isEmpty))
+        | .error _ => pure none
+      match jobNode? with
+      | some node => pure (some node)
+      | none =>
+        match ← resolveMissionRemoteNode? store mc? mid with
+        | none => pure none
+        | some target =>
+          match ← resolveConcreteRemoteTargetNode mc? target (some (store, mid)) with
+          | .ok node => pure (some node)
+          | .error _ => pure (some target)
+    let some targetNode := targetNode?
+      | return mcpErr "no_worker" s!"no remote worker node found for mission `{mid}`"
+    match ← OrbCore.Previews.startMissionPreview store relayHub? mc mid targetNode label cwd cmd port? ttlMins nowEpochSec with
+    | .error (code, msg) => return mcpErr s!"preview_http_{code}" msg
+    | .ok (rec, rawTok) =>
+      let pubBase ← OrbCore.Previews.resolvePublicBaseUrl
+      return mcpOk (rec.toJson pubBase (some rawTok))
+
+  | "list_previews" =>
+    let filterMid? : Option String :=
+      match (args.fieldStr? "mission_id").filter (!·.isEmpty) with
+      | some m => some m
+      | none =>
+        if claims.role == "operator" || claims.role == "coordinator" then none
+        else some callerMid
+    if let some m := filterMid? then
+      if !m.isEmpty && m != callerMid then
+        if let .error e ← checkMissionReadAccess store claims m nowEpochSec then
+          return mcpErr "forbidden" e
+    let recs ← OrbCore.Previews.listPreviewRecords store filterMid? nowEpochSec
+    let pubBase ← OrbCore.Previews.resolvePublicBaseUrl
+    return mcpOk (.obj #[("previews", .arr (recs.map (·.toJson pubBase none)))])
+
+  | "stop_preview" =>
+    let some mc := mc? | return mcpErr "unavailable" "managed compute store unavailable"
+    let some pid := (args.fieldStr? "id").filter (!·.isEmpty)
+      | return mcpErr "invalid_arguments" "id required"
+    match ← OrbCore.Previews.lookupPreviewRecord? store pid nowEpochSec with
+    | none => return mcpOk (.obj #[("ok", .bool true), ("id", .str pid), ("stopped", .bool false)])
+    | some rec =>
+      if rec.missionId != callerMid then
+        if let .error e ← checkMissionReadAccess store claims rec.missionId nowEpochSec then
+          return mcpErr "forbidden" e
+      match ← OrbCore.Previews.stopMissionPreview store relayHub? mc pid nowEpochSec with
+      | .error (code, msg) => return mcpErr s!"preview_http_{code}" msg
+      | .ok stopped => return mcpOk (.obj #[("ok", .bool true), ("id", .str pid), ("stopped", .bool stopped)])
 
   | "start_mission" | "consult_model" => withReservedMcpOutcome store claims callerUserId toolName idemKeyTop nowIso do
     match args.field? "cloud" with

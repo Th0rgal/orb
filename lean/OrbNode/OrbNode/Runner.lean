@@ -19,6 +19,7 @@ import OrbNode.Store
 import OrbNode.LeanBuild
 import OrbNode.FileBrowser
 import OrbNode.PrivdClient
+import OrbNode.Preview
 
 namespace OrbNode.Runner
 
@@ -1400,6 +1401,7 @@ structure NodeRuntime where
   queuedCallerRoles : Std.HashMap String String := {}
   launching         : Std.HashMap String LaunchingSlot := {}
   liveProcs      : Std.HashMap String LiveProc := {}
+  previews       : Std.HashMap String OrbNode.Preview.PreviewSlot := {}
   queueOrder     : Array String := #[]
 
 def activeRegularCount (rt : NodeRuntime) : UInt32 :=
@@ -2061,6 +2063,9 @@ def commitPreparedJob
           retiredAt? := none
         } ++ " "
     let nowEp ← OrbNode.Posix.nowEpoch
+  if !rt.previews.isEmpty then
+    let reaped ← OrbNode.Preview.reapDeadOrExpiredPreviews rt.previews nowEp
+    rt := { rt with previews := reaped }
     if !spec.execUnixUser.isEmpty then
       let argv := #[spec.prog] ++ spec.args
       match ← spawnUserJob rt.cfg.privdSocket spec.execUnixUser spec.callerRole rt.cfg.adminOnly
@@ -2303,6 +2308,9 @@ def tickRuntimeReserve
     let lFlushed ← rt.ledger.flushPendingSqlite
     rt := { rt with ledger := lFlushed }
   let nowEp ← OrbNode.Posix.nowEpoch
+  if !rt.previews.isEmpty then
+    let reaped ← OrbNode.Preview.reapDeadOrExpiredPreviews rt.previews nowEp
+    rt := { rt with previews := reaped }
   for (jid, lp) in rt.liveProcs.toList do
     let recJob? := rt.ledger.jobs.get? jid
     let recBootEp := (recJob?.map (·.nodeBootEpoch)).getD rt.ledger.nodeBootEpoch
@@ -2840,6 +2848,9 @@ def execClearedLeaseCommand
               discard <| controlUserJob cfg.privdSocket "kill" execId execUnixUser
               return .error err
             let nowEp ← OrbNode.Posix.nowEpoch
+  if !rt.previews.isEmpty then
+    let reaped ← OrbNode.Preview.reapDeadOrExpiredPreviews rt.previews nowEp
+    rt := { rt with previews := reaped }
             if nowEp > startEp + max 1 cfg.maxJobSecs then
               discard <| controlUserJob cfg.privdSocket "kill" execId execUnixUser
               exitInt := 124

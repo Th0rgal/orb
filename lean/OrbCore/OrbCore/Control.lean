@@ -42,6 +42,7 @@ import OrbCore.AccountVpnRelay
 import OrbCore.NativeGoalApproval
 import OrbCore.AutoPlacement
 import OrbCore.RemoteDispatch
+import OrbCore.Previews
 import OrbCore.ErrorClass
 import OrbCore.FaultUpstream
 import OrbCore.LaunchAdmission
@@ -5403,6 +5404,70 @@ private def enqueueClientMissionResume
   | .ok _ => return none
 
 set_option maxHeartbeats 2400000 in
+private def handlePreviewProxyRoute?
+    (st : CoreAppState)
+    (req : HttpRequest)
+    (cleanPath rawTarget : String)
+    (nowEpochSec : UInt64) : IO (Option CoreHttpResponse) := do
+  let some (pid, subpath) := OrbCore.Previews.parsePreviewPath? cleanPath
+    | return none
+  let some rec ← OrbCore.Previews.lookupPreviewRecord? st.store pid nowEpochSec
+    | return some { status := 404, contentType := "text/plain; charset=utf-8", body := "Preview not found or expired.\n".toUTF8 }
+  let rawQ := OrbCore.Previews.rawQueryOfTarget rawTarget
+  let qTok? := (OrbCore.Previews.extractQueryParam? rawQ "token").orElse (fun _ => OrbCore.Previews.extractQueryParam? rawQ "p")
+  let cookieName := s!"orb_preview_{pid}"
+  let cookieTok? := (lookupHeaderCI req.headers "cookie").bind (OrbCore.Previews.parseCookieValue? · cookieName)
+  let bearerTok? := extractBearerToken? req.headers nowEpochSec
+  if let some qt := qTok? then
+    if OrbCore.Previews.verifyPreviewToken qt rec.tokenHash then
+      let remaining : Nat := if rec.expiresAt > nowEpochSec then (rec.expiresAt - nowEpochSec).toNat else 60
+      let isHttps := ((lookupHeaderCI req.headers "x-forwarded-proto").getD "").toLower == "https"
+      let secFlag := if isHttps then "; Secure" else ""
+      let setCookie := s!"{cookieName}={qt}; HttpOnly; SameSite=Lax; Path=/previews/{pid}; Max-Age={remaining}{secFlag}"
+      let cleanQ := OrbCore.Previews.stripQueryParam (OrbCore.Previews.stripQueryParam rawQ "token") "p"
+      let destPath := s!"/previews/{pid}{subpath}" ++ (if cleanQ.isEmpty then "" else "?" ++ cleanQ)
+      if req.method == "GET" || req.method == "HEAD" then
+        return some {
+          status := 302
+          contentType := "text/plain; charset=utf-8"
+          extraHdrs := #[("Set-Cookie", setCookie), ("Location", destPath), ("Cache-Control", "no-store")]
+          body := ByteArray.empty
+        }
+  let tokenAuthed : Bool :=
+    (qTok?.map (OrbCore.Previews.verifyPreviewToken · rec.tokenHash) |>.getD false) ||
+    (cookieTok?.map (OrbCore.Previews.verifyPreviewToken · rec.tokenHash) |>.getD false) ||
+    (bearerTok?.map (OrbCore.Previews.verifyPreviewToken · rec.tokenHash) |>.getD false)
+  let authed ← if tokenAuthed then pure true else do
+    match ← resolveCallerPrincipal? st req.headers nowEpochSec with
+    | some p => pure (p.role == "admin" || p.isLegacyUnscoped)
+    | none => pure false
+  if !authed then
+    return some {
+      status := 401
+      contentType := "text/plain; charset=utf-8"
+      extraHdrs := #[("X-Robots-Tag", "noindex, nofollow")]
+      body := "Unauthorized preview access.\n".toUTF8
+    }
+  let some mc := st.managedStore?
+    | return some { status := 503, contentType := "text/plain; charset=utf-8", body := "Preview backend unavailable.\n".toUTF8 }
+  let cleanQ := OrbCore.Previews.stripQueryParam (OrbCore.Previews.stripQueryParam rawQ "token") "p"
+  let workerPath := s!"/previews/{pid}/proxy{subpath}" ++ (if cleanQ.isEmpty then "" else "?" ++ cleanQ)
+  let mut fwdHdrs : Array (String × String) := #[("X-Forwarded-Prefix", s!"/previews/{pid}")]
+  for k in #["content-type", "accept", "accept-language", "x-forwarded-proto", "x-forwarded-host"] do
+    if let some v := lookupHeaderCI req.headers k then
+      fwdHdrs := fwdHdrs.push (k, v)
+  match ← OrbCore.Previews.proxyToRemoteNodeRaw st.relayHub? mc rec.nodeId req.method workerPath fwdHdrs req.bodySlice.toByteArray 15000 with
+  | .error e =>
+    return some { status := 502, contentType := "text/plain; charset=utf-8", body := s!"Preview upstream error: {e}\n".toUTF8 }
+  | .ok (stCode, ctype, respHdrs, bodyBytes) =>
+    let mut outHdrs : Array (String × String) := #[("X-Robots-Tag", "noindex, nofollow")]
+    for (k, v) in respHdrs do
+      if k.toLower == "location" then
+        outHdrs := outHdrs.push (k, OrbCore.Previews.rewriteLocationHeader pid v)
+      else
+        outHdrs := outHdrs.push (k, v)
+    return some { status := stCode, contentType := ctype, extraHdrs := outHdrs, body := bodyBytes }
+
 private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowEpochSec : UInt64) : IO (Except ByteArray CoreHttpResponse) := do
   let legacyManagedPrefix := "/api/managed/machines"
   let rawTarget := if req.path == legacyManagedPrefix || req.path.startsWith (legacyManagedPrefix ++ "/") || req.path.startsWith (legacyManagedPrefix ++ "?") then
@@ -5724,6 +5789,11 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
   -- Fault-injection upstream for dev canaries and tests (off unless `ORB_FAULT_UPSTREAM_KEY` is set).
   if let some faultResp ← faultUpstreamRoute? req cleanPath then
     return .ok faultResp
+
+  -- 3b. Managed Mission Preview Reverse Proxy (`/previews/<id>` and `/previews/<id>/*`)
+  if cleanPath.startsWith "/previews/" then
+    if let some previewResp ← handlePreviewProxyRoute? st req cleanPath rawTarget nowEpochSec then
+      return .ok previewResp
 
   -- 4. Authenticated `/v1/*` LLM Proxy (`mission_proxy_token`, `SANDBOXED_PROXY_SECRET`, or Core Bearer Auth, `SM-21`)
   if cleanPath.startsWith "/v1/" then
@@ -7786,7 +7856,38 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         "UPDATE missions SET tags=?2, state_revision=state_revision+1, updated_at=?3 WHERE id=?1;"
         #[mid, nextTagsJson, formatEpochIso8601Utc nowEpochSec] with
       | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
-      | .ok _ => return .ok (mkJson 200 s!"\{\"ok\":true,\"id\":{jsonEscape mid},\"archived\":{if arch then "true" else "false"}}")
+      | .ok _ =>
+        if arch then
+          if let some mc := st.managedStore? then
+            OrbCore.Previews.stopAllPreviewsForMission st.store st.relayHub? mc mid nowEpochSec
+        return .ok (mkJson 200 s!"\{\"ok\":true,\"id\":{jsonEscape mid},\"archived\":{if arch then "true" else "false"}}")
+
+  -- Managed Mission Previews (`GET /api/previews`, `DELETE /api/previews/:id`)
+  if req.method == "GET" && cleanPath == "/api/previews" then
+    let rawQ := OrbCore.Previews.rawQueryOfTarget rawTarget
+    let mid? := OrbCore.Previews.extractQueryParam? rawQ "mission_id"
+    if let some mid := mid? then
+      if let some (cCode, cBody) := (← authorizeMissionOp st caller mid false) then
+        return .ok (mkJson cCode cBody)
+    else if !caller.isLegacyUnscoped && caller.role != "admin" then
+      return .ok (mkJson 403 "{\"error\":\"admin_required\"}")
+    let recs ← OrbCore.Previews.listPreviewRecords st.store mid? nowEpochSec
+    let pubBase ← OrbCore.Previews.resolvePublicBaseUrl
+    return .ok (mkJson 200 (renderCompact (.obj #[("previews", .arr (recs.map (·.toJson pubBase none)))])))
+
+  if let some params := matchRoutePattern? "/api/previews/:id" rawTarget then
+    if req.method == "DELETE" then
+      let pid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
+      let some mc := st.managedStore?
+        | return .ok (mkJson 503 "{\"error\":\"preview_backend_unavailable\"}")
+      match ← OrbCore.Previews.lookupPreviewRecord? st.store pid nowEpochSec with
+      | none => return .ok (mkJson 200 (renderCompact (.obj #[("ok", .bool true), ("id", .str pid), ("stopped", .bool false)])))
+      | some rec =>
+        if let some (cCode, cBody) := (← authorizeMissionOp st caller rec.missionId true) then
+          return .ok (mkJson cCode cBody)
+        match ← OrbCore.Previews.stopMissionPreview st.store st.relayHub? mc pid nowEpochSec with
+        | .error (code, msg) => return .ok (mkJson code s!"\{\"error\":{jsonEscape msg}}")
+        | .ok stopped => return .ok (mkJson 200 (renderCompact (.obj #[("ok", .bool true), ("id", .str pid), ("stopped", .bool stopped)])))
 
   if let some params := matchRoutePattern? "/api/control/missions/:id/proxy-token" rawTarget then
     if req.method == "POST" then
