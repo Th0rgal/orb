@@ -3173,6 +3173,8 @@ select.orb-select-native:disabled { cursor: default; }
 .p-usage.compact .p-usage-chip { display:flex;justify-content:flex-start;align-items:baseline;gap:5px;min-width:0;padding:2px 7px;line-height:16px;border-radius:5px;border:1px solid var(--stroke-soft);background:color-mix(in srgb, var(--fg) 3.5%, transparent); }
 .p-usage.compact .p-usage-label { width:auto;white-space:nowrap;font-size:11px;color:var(--fg-3); }
 .p-usage.compact .p-usage-pct, .p-usage-more { font-variant-numeric:tabular-nums;font-size:11px;font-weight:500;color:var(--fg-2);min-width:0;text-align:right; }
+.p-usage.compact .p-usage-chip.ok { border-color:color-mix(in srgb, var(--ok) 26%, transparent);background:color-mix(in srgb, var(--ok) 7%, transparent); }
+.p-usage.compact .p-usage-chip.ok .p-usage-pct { color:var(--ok);font-weight:500; }
 .p-usage.compact .p-usage-chip.warning { border-color:color-mix(in srgb, var(--warning) 28%, transparent);background:color-mix(in srgb, var(--warning) 8%, transparent); }
 .p-usage.compact .p-usage-chip.exhausted { border-color:color-mix(in srgb, var(--danger) 28%, transparent);background:color-mix(in srgb, var(--danger) 8%, transparent); }
 .p-usage.compact .p-usage-chip.warning :is(.p-usage-pct,.p-usage-label) { color:var(--warning);font-weight:500; }
