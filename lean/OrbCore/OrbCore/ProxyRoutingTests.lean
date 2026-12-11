@@ -2036,6 +2036,69 @@ def r26ProviderDisabledIsTerminal
   check (second.status == 503 && (← hits.get) == 1)
     s!"a provider-disabled account must make zero further upstream attempts, got status={second.status} hits={← hits.get}"
 
+/-- A Kimi account parked for an inactive Kimi Code subscription (`subscriptionAccessHint`) is
+    automatically reactivated when a usage read reports an active plan or a proxy request succeeds,
+    whereas a terminal provider/TOS ban stays parked. -/
+def kimiSubscriptionParkAutoReactivates : IO Unit := do
+  let subRaw ← IO.FS.readFile "shared/orb-spec/fixtures/provider-subscription-inactive.json"
+  let .ok subFx := OrbBin.Json.parse subRaw
+    | throw (IO.userError "provider-subscription-inactive fixture parse failed")
+  let subBody := subFx.fieldStr? "body" |>.getD ""
+  let banRaw ← IO.FS.readFile "shared/orb-spec/fixtures/provider-disabled-by-provider.json"
+  let .ok banFx := OrbBin.Json.parse banRaw
+    | throw (IO.userError "provider-disabled-by-provider fixture parse failed")
+  let banBody := banFx.fieldStr? "body" |>.getD ""
+  let tracker ← newProviderHealthTracker 1 2
+  let kimiTarget : ProviderTarget := {
+    accountId := "cliproxyapi:kimi"
+    provider := "kimi"
+    baseUrl := "http://127.0.0.1:1"
+    apiKey := "fixture-only"
+    modelId := "kimi-for-coding"
+  }
+  let kimiChain : RoutingChain := { id := "kimi-auto", name := "kimi-auto", targets := #[kimiTarget] }
+  let mockRefuse : ProviderTarget → IO (Except String HttpsResponse) := fun _ =>
+    pure (.ok { status := 403, headers := #[("Content-Type", "application/json")], body := subBody.toUTF8 })
+  discard <| forwardProxyChain kimiChain "POST" "/v1/chat/completions" #[]
+    "{}".toUTF8 (mockTransport? := some mockRefuse) (healthTracker? := some tracker) (nowEpoch? := some 1000)
+  let parked1 ← lookupAccountHealthRecord tracker "cliproxyapi:kimi"
+  check parked1.disabledByProvider "Kimi 403 subscription refusal must park the account"
+  -- 1. Usage refresh reading an active plan reactivates the subscription-parked Kimi account.
+  let clearedByUsage ← reactivateSubscriptionParkedAccounts tracker (· == "cliproxyapi:kimi")
+  let afterUsage ← lookupAccountHealthRecord tracker "cliproxyapi:kimi"
+  let planAfterUsage ← planChainFromHealth tracker kimiChain 1002
+  check (clearedByUsage && !afterUsage.disabledByProvider && afterUsage.disabledMessage.isEmpty && planAfterUsage.eligible.size == 1)
+    s!"active Kimi usage refresh must reactivate subscription-parked account, got cleared={clearedByUsage} disabled={afterUsage.disabledByProvider} eligible={planAfterUsage.eligible.size}"
+  -- 2. A succeeded proxy request (HTTP 200) also reactivates a subscription-parked Kimi account.
+  discard <| forwardProxyChain kimiChain "POST" "/v1/chat/completions" #[]
+    "{}".toUTF8 (mockTransport? := some mockRefuse) (healthTracker? := some tracker) (nowEpoch? := some 1003)
+  check (← lookupAccountHealthRecord tracker "cliproxyapi:kimi").disabledByProvider
+    "second Kimi 403 subscription refusal must park again"
+  let initSlice : Orb.HarnessCloud.ProviderAttemptSliceState := {
+    firstByteCommitted := 0
+    pinnedAccountId := 0
+    attemptsUsed := 0
+    transientStreak := 0
+    routeGeneration := 1
+    cooldownUntilEpoch := 0
+  }
+  discard <| recordHealthAttempt tracker initSlice "cliproxyapi:kimi" 200 #[] "{}" true 2 1 1004
+  let after200 ← lookupAccountHealthRecord tracker "cliproxyapi:kimi"
+  check (!after200.disabledByProvider && after200.disabledMessage.isEmpty)
+    s!"a succeeded proxy request must reactivate subscription-parked Kimi account, got disabled={after200.disabledByProvider} msg={after200.disabledMessage}"
+  -- 3. Terminal provider/TOS bans are never reactivated by usage refresh or a stray 200.
+  let mockBan : ProviderTarget → IO (Except String HttpsResponse) := fun _ =>
+    pure (.ok { status := 403, headers := #[("Content-Type", "application/json")], body := banBody.toUTF8 })
+  let banTarget : ProviderTarget := { kimiTarget with accountId := "banned-acct", provider := "antigravity" }
+  let banChain : RoutingChain := { id := "ban-auto", name := "ban-auto", targets := #[banTarget] }
+  discard <| forwardProxyChain banChain "POST" "/v1/chat/completions" #[]
+    "{}".toUTF8 (mockTransport? := some mockBan) (healthTracker? := some tracker) (nowEpoch? := some 1005)
+  let banCleared ← reactivateSubscriptionParkedAccounts tracker (· == "banned-acct")
+  discard <| recordHealthAttempt tracker initSlice "banned-acct" 200 #[] "{}" true 2 1 1006
+  let afterBan ← lookupAccountHealthRecord tracker "banned-acct"
+  check (!banCleared && afterBan.disabledByProvider)
+    "terminal provider/TOS ban must never auto-reactivate without operator clear"
+
 /-- What a new-api/one-api gateway such as Infistar answers when no upstream channel can serve. -/
 private def infistarNoChannelBody (model : String) : ByteArray :=
   (renderCompact (.obj #[("error", .obj #[
@@ -2345,8 +2408,10 @@ def run : IO Unit := do
   infistarRecoveryFixture
   runStreamingPumpContracts
   r26ProviderDisabledIsTerminal
-  -- Kimi's `403 permission_denied_error` for a login without a Kimi Code plan parks the same way.
+  -- Kimi's `403 permission_denied_error` for a login without a Kimi Code plan parks the same way,
+  -- and automatically returns to routing once a usage read or proxy request succeeds again.
   r26ProviderDisabledIsTerminal "shared/orb-spec/fixtures/provider-subscription-inactive.json"
+  kimiSubscriptionParkAutoReactivates
   -- A spent Antigravity quota cools only that model: Opus 4.6 and Gemini stay eligible.
   let agClaude := OrbCore.ProxyModelRouting.antigravityPoolAccount "claude-opus-5-5-high"
   let agGemini := OrbCore.ProxyModelRouting.antigravityPoolAccount "gemini-4-carbon-eap"
