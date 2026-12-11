@@ -1768,9 +1768,12 @@ def runAllTests : IO UInt32 := do
         ((((start.fieldOrNull "inputSchema").fieldOrNull "properties").field? "cloud").isNone)
       assertEq s!"Catalog {role} start_mission folder visibility matches root vs child launches"
         ((((start.fieldOrNull "inputSchema").fieldOrNull "properties").field? "folder").isSome) (role == "operator")
-      for name in ["read_project_board", "write_project_board"] do
+      for name in ["read_project_board", "write_project_board", "start_preview", "list_previews", "stop_preview"] do
         assertTrue s!"Catalog {role} includes {name}" (tools.any (·.fieldStr? "name" == some name))
       assertTrue "Project board writes are mutating" (OrbBin.McpCatalog.isMutatingControlTool "write_project_board")
+      assertTrue "start_preview is mutating" (OrbBin.McpCatalog.isMutatingControlTool "start_preview")
+      assertTrue "stop_preview is mutating" (OrbBin.McpCatalog.isMutatingControlTool "stop_preview")
+      assertTrue "list_previews is read-only" (!OrbBin.McpCatalog.isMutatingControlTool "list_previews")
       let some requestDecision := tools.find? (·.fieldStr? "name" == some "request_user_decision")
         | throw <| IO.userError s!"Missing request_user_decision for {role}"
       let decisionProps := (requestDecision.fieldOrNull "inputSchema").fieldOrNull "properties"
