@@ -67,3 +67,8 @@ it('skips unsynced local-origin missions and stops polling anchors that 404 on C
  expect(mocks.api).toHaveBeenCalledTimes(1);
  expect(mocks.api.mock.calls[0][0]).toBe('/api/control/missions/missing-on-core/client-run');
 });
+it('matches client-device:<id> root missions as valid inbox anchors',async()=>{
+ stop=startClientDelegations(()=>[{...mission,parent_mission_id:undefined,tags:['placement:client','client-device:computer']}] as never);
+ await vi.advanceTimersByTimeAsync(1);
+ expect(mocks.enqueue).toHaveBeenCalledWith(expect.objectContaining({id:'child',cwd:'/plain',prompt:'Do the task'}),'Do the task',expect.objectContaining({id:'message',delegated:true}));
+});

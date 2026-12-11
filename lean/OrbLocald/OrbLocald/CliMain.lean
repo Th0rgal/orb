@@ -550,6 +550,7 @@ private def bindLoopbackPortPool (baseHint : UInt16) : IO (Except String (Fd × 
 def main (args : List String) : IO UInt32 := do
   -- Before anything is served: a reattached run settles through this hook.
   installReattachedSettleHook
+  installPostSettleInboxSyncHook
   if args.contains "--version" then
     IO.println "orb-locald 0.13.0 (Lean 4)"
     return 0
@@ -649,4 +650,6 @@ def main (args : List String) : IO UInt32 := do
       -- that did not end cleanly.
       sweepAntigravityLogins s!"{orbStateDir}/core-accounts"
       ensurePersistedOriginsLoaded stRef
+      ensurePersistedConnectionLoaded stRef
+      startClientInboxWorker stRef
       acceptMuxLoop stRef rpcFd (#[proxyFd] ++ shardFds) parentPid? 0

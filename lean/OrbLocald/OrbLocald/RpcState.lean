@@ -40,4 +40,15 @@ initialize agentVersionCache : Std.Mutex (Array AgentVersionCacheEntry) ← Std.
 /-- Set by `installReattachedSettleHook`; the self-test checks that startup installed it. -/
 initialize reattachedSettleHookInstalled : IO.Ref Bool ← IO.mkRef false
 
+initialize clientInboxSyncMutex : Std.Mutex Unit ← Std.Mutex.new ()
+
+initialize clientInboxBackoffRef : IO.Ref (Array (String × UInt64)) ← IO.mkRef #[]
+
+initialize coreHttpTestOverrideRef :
+    IO.Ref (Option (String → String → String → JVal → IO (Except String (Nat × ByteArray)))) ←
+  IO.mkRef none
+
+initialize postSettleInboxSyncHookRef : IO.Ref (IO.Ref LocaldState → JVal → IO Unit) ←
+  IO.mkRef (fun _ _ => pure ())
+
 end OrbLocald.Rpc

@@ -1473,4 +1473,107 @@ def buildFreshSessionTranscriptHandoff
   sections := sections.push "[End Mission Context Handoff — Current Turn Instruction]"
   return String.intercalate "\n\n" sections.toList ++ "\n\n" ++ currentPrompt
 
+/-- Whether a `placement_kind = 'client'` mission belongs to `clientId`.
+    Missions tagged with `client-device:<uuid>` or `worker-client:<uuid>` match only that computer;
+    untagged client missions match when explicitly addressed (`explicitSingleMission`) or already
+    bound on `clientId` (`knownMissionIds`). -/
+def missionBelongsToClientDevice
+    (tagsJson clientId : String)
+    (knownMissionIds : Array String)
+    (missionId : String)
+    (explicitSingleMission : Bool) : Bool :=
+  let tags : Array String :=
+    match OrbBin.Json.parse tagsJson with
+    | .ok (.arr xs) => xs.filterMap JVal.asStr?
+    | _ => #[]
+  let deviceTags := tags.filter (fun (t : String) => t.startsWith "client-device:" || t.startsWith "worker-client:")
+  if !deviceTags.isEmpty then
+    deviceTags.any (fun (t : String) => t == s!"client-device:{clientId}" || t == s!"worker-client:{clientId}")
+  else
+    explicitSingleMission || knownMissionIds.contains missionId
+
+/-- List at most one earliest waiting message per idle client-placed mission owned by `clientId`
+    from `remote_message_queue` (`user_id = 'core'`, `state = 'waiting'`, `phase = 0`). -/
+def listClientInboxMessages
+    (st : CoreStore)
+    (clientId : String)
+    (targetMissionId? : Option String)
+    (knownMissionIds : Array String)
+    (allowMission : String → IO Bool) : IO (Array JVal) := do
+  let baseSql :=
+    "SELECT q.message_id, q.mission_id, q.payload, COALESCE(m.tags,'[]'), COALESCE(m.backend,''), " ++
+    "COALESCE(m.working_directory,''), COALESCE(m.model_override,''), COALESCE(m.model_effort,''), COALESCE(m.session_id,'') " ++
+    "FROM remote_message_queue q JOIN missions m ON m.id = q.mission_id " ++
+    "WHERE q.user_id='core' AND q.state='waiting' AND COALESCE(q.phase,0)=0 " ++
+    "AND COALESCE(m.placement_kind,'')='client' " ++
+    "AND COALESCE(m.status,'') NOT IN ('active','pending','acknowledged','cancelled') " ++
+    "AND NOT EXISTS (SELECT 1 FROM mission_runs r WHERE r.mission_id = m.id AND r.execution_state NOT IN ('terminal','completed','failed','aborted')) "
+  let (sql, args) :=
+    match targetMissionId? with
+    | some mid => (baseSql ++ "AND q.mission_id=?1 ORDER BY q.sequence ASC LIMIT 128;", #[mid])
+    | none => (baseSql ++ "ORDER BY q.sequence ASC LIMIT 256;", #[])
+  let .ok rows ← execParamQuery st.missionsDb sql args
+    | return #[]
+  let mut out : Array JVal := #[]
+  let mut seenMissions : Array String := #[]
+  for i in [1:rows.size] do
+    let r := rows[i]!
+    let msgId := (cell r 0).trimAscii.toString
+    let mid := (cell r 1).trimAscii.toString
+    let payload := cell r 2
+    let tagsJson := cell r 3
+    let backend := (cell r 4).trimAscii.toString
+    let workDir := cell r 5
+    let modelOv := (cell r 6).trimAscii.toString
+    let modelEff := (cell r 7).trimAscii.toString
+    let sessionId := (cell r 8).trimAscii.toString
+    let content := (queuePayloadContent? payload).getD ""
+    if !msgId.isEmpty && !mid.isEmpty && !content.isEmpty && !seenMissions.contains mid then
+      if missionBelongsToClientDevice tagsJson clientId knownMissionIds mid targetMissionId?.isSome then
+        if ← allowMission mid then
+          seenMissions := seenMissions.push mid
+          out := out.push (.obj #[
+            ("id", .str msgId),
+            ("target_mission_id", .str mid),
+            ("content", .str content),
+            ("backend", .str backend),
+            ("working_directory", .str workDir),
+            ("model_override", .str modelOv),
+            ("model_effort", .str modelEff),
+            ("session_id", .str sessionId)
+          ])
+  return out
+
+/-- Mark a client-inbox message (`user_id = 'core'`) delivered (`phase = 2`, `state = 'delivered'`). -/
+def ackClientInboxMessage
+    (st : CoreStore)
+    (messageId nowIso : String)
+    (allowMission : String → IO Bool) : IO (Except String Bool) := do
+  let cleanId := messageId.trimAscii.toString
+  if cleanId.isEmpty then return .ok false
+  let mid ← match ← execParamQuery st.missionsDb
+      "SELECT mission_id FROM remote_message_queue WHERE user_id='core' AND message_id=?1 LIMIT 1;" #[cleanId] with
+    | .ok rows =>
+      if rows.size > 1 then pure ((cell rows[1]! 0).trimAscii.toString)
+      else
+        match ← execParamQuery st.missionsDb
+            "SELECT mission_id FROM queue_item_receipts WHERE message_id=?1 LIMIT 1;" #[cleanId] with
+        | .ok rrows => pure (if rrows.size > 1 then (cell rrows[1]! 0).trimAscii.toString else "")
+        | .error e => return .error e
+    | .error e => return .error e
+  if mid.isEmpty then return .ok false
+  if !(← allowMission mid) then return .error "forbidden"
+  withImmediateTx st.missionsDb do
+    let u1 ← execParamQueryUnlocked st.missionsDb
+      ("UPDATE remote_message_queue SET state='delivered', phase=2 " ++
+       "WHERE user_id='core' AND message_id=?1 AND COALESCE(phase,0) IN (0,1,2);")
+      #[cleanId]
+    if let .error e := u1 then return .error e
+    let u2 ← execParamQueryUnlocked st.missionsDb
+      ("UPDATE queue_item_receipts SET phase=2, updated_at=?2 " ++
+       "WHERE message_id=?1 AND COALESCE(phase,0) IN (0,1,2);")
+      #[cleanId, nowIso]
+    if let .error e := u2 then return .error e
+    return .ok true
+
 end OrbCore.QueueCont

@@ -333,6 +333,62 @@ def run : IO Unit := do
     let .ok resumeJv := OrbBin.Json.parseBytes rResume.body | throw (IO.userError "parse resume")
     assertTrue "a resumed session gets the prompt unchanged"
       (rResume.status == 200 && resumeJv.fieldStr? "prompt" == some "And then?")
+
+    -- 6. Client-placed messages & `resume` sent via Core queue in `remote_message_queue` and are
+    --    served to the owning computer's `orb-locald` via `/api/control/client-inbox` and `client-run`.
+    let otherUuid := "eeeeeeee-1111-4222-8333-444444444444"
+    let rSettleIdle ← dispatch "POST" s!"/api/control/missions/{forkId}/client-status" adminHdrs
+      "{\"status\":\"interrupted\"}"
+    assertTrue "settle fork to interrupted before remote message" (rSettleIdle.status == 200)
+    discard <| execParamQuery store.missionsDb
+      "UPDATE missions SET tags=?2 WHERE id=?1;"
+      #[forkId, s!"[\"pr-writer\",\"placement:client\",\"client-device:{clientUuid}\"]"]
+    let rSendCore ← dispatch "POST" "/api/control/message" adminHdrs
+      (renderCompact (.obj #[
+        ("mission_id", .str forkId),
+        ("content", .str "Hello from Core to orb-locald"),
+        ("client_message_id", .str "cmsg-11111111-2222-4333-8444-555555555555")
+      ]))
+    let .ok sendCoreJv := OrbBin.Json.parseBytes rSendCore.body | throw (IO.userError "parse sendCore")
+    assertTrue "POST /api/control/message queues follow-up for client-placed mission"
+      (rSendCore.status == 200 && sendCoreJv.fieldBool? "queued" == some true &&
+       sendCoreJv.fieldBool? "message_accepted" == some true)
+    let rOtherInbox ← dispatch "POST" "/api/control/client-inbox" adminHdrs
+      (renderCompact (.obj #[("op", .str "inbox_all"), ("client_id", .str otherUuid)]))
+    let .ok otherInboxJv := OrbBin.Json.parseBytes rOtherInbox.body | throw (IO.userError "parse otherInbox")
+    assertTrue "another computer does not receive this computer's client inbox message"
+      (rOtherInbox.status == 200 && ((otherInboxJv.fieldArr? "messages").getD #[]).isEmpty)
+    let rMyInbox ← dispatch "POST" "/api/control/client-inbox" adminHdrs
+      (renderCompact (.obj #[("op", .str "inbox_all"), ("client_id", .str clientUuid)]))
+    let .ok myInboxJv := OrbBin.Json.parseBytes rMyInbox.body | throw (IO.userError "parse myInbox")
+    let myMsgs := (myInboxJv.fieldArr? "messages").getD #[]
+    assertTrue "owning computer receives queued message from /api/control/client-inbox"
+      (rMyInbox.status == 200 && myMsgs.size == 1 &&
+       myMsgs[0]!.fieldStr? "id" == some "cmsg-11111111-2222-4333-8444-555555555555" &&
+       myMsgs[0]!.fieldStr? "target_mission_id" == some forkId &&
+       myMsgs[0]!.fieldStr? "content" == some "Hello from Core to orb-locald")
+    let rAck ← dispatch "POST" "/api/control/client-inbox" adminHdrs
+      (renderCompact (.obj #[
+        ("op", .str "received"),
+        ("client_id", .str clientUuid),
+        ("message_id", .str "cmsg-11111111-2222-4333-8444-555555555555")
+      ]))
+    assertTrue "received acknowledgement succeeds" (rAck.status == 200)
+    let rAfterAck ← dispatch "POST" "/api/control/client-inbox" adminHdrs
+      (renderCompact (.obj #[("op", .str "inbox_all"), ("client_id", .str clientUuid)]))
+    let .ok afterAckJv := OrbBin.Json.parseBytes rAfterAck.body | throw (IO.userError "parse afterAck")
+    assertTrue "acknowledged message is not redelivered"
+      (rAfterAck.status == 200 && ((afterAckJv.fieldArr? "messages").getD #[]).isEmpty)
+    let rCoreResume ← dispatch "POST" s!"/api/control/missions/{forkId}/resume" adminHdrs "{}"
+    assertTrue "POST /api/control/missions/:id/resume queues resume turn for interrupted client mission"
+      (rCoreResume.status == 200)
+    let rResumeInbox ← dispatch "POST" s!"/api/control/missions/{forkId}/client-run" adminHdrs
+      (renderCompact (.obj #[("op", .str "inbox_all"), ("client_id", .str clientUuid)]))
+    let .ok resumeInboxJv := OrbBin.Json.parseBytes rResumeInbox.body | throw (IO.userError "parse resumeInbox")
+    let resumeMsgs := (resumeInboxJv.fieldArr? "messages").getD #[]
+    assertTrue "client-run inbox_all delivers the interrupted resume prompt"
+      (rResumeInbox.status == 200 && resumeMsgs.size == 1 &&
+       (((resumeMsgs[0]!.fieldStr? "content").getD "").splitOn "Your previous turn was interrupted").length > 1)
   finally
     unsetenvVar "SANDBOXED_REMOTE_NODES_ENABLED"
     unsetenvVar "SANDBOXED_REMOTE_NODES"

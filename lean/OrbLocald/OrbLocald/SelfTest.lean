@@ -3072,6 +3072,7 @@ def main : IO UInt32 := do
   if (← assertTrue "reattached_settle_hook_not_installed_before_startup" (!(← reattachedSettleHookInstalled.get))) then
     passed := passed + 1
   installReattachedSettleHook
+  installPostSettleInboxSyncHook
   total := total + 1
   if (← assertTrue "startup_installs_reattached_settle_hook" (← reattachedSettleHookInstalled.get)) then
     passed := passed + 1
@@ -3102,7 +3103,7 @@ def main : IO UInt32 := do
   if (← assertTrue "google_ai_plan_model_contract" ((← OrbBin.GoogleAiPlan.selfTest.toBaseIO) matches .ok ())) then
     passed := passed + 1
   total := total + 1
-  if (← assertEq "desktop_command_count" supportedDesktopCommands.size 116) then passed := passed + 1
+  if (← assertEq "desktop_command_count" supportedDesktopCommands.size 117) then passed := passed + 1
 
   -- Replay the entire dispatcher flow with effects recorded at the I/O boundary.
   let requestId := "550e8400-e29b-41d4-a716-446655440000"
@@ -3667,6 +3668,108 @@ def main : IO UInt32 := do
   let (caPassed, caTotal) ← runCoreAccountsChecks tmpStateDir
   passed := passed + caPassed
   total := total + caTotal
+
+  -- Client-placed inbox sync: `orb-locald` drains Core's `/api/control/client-inbox`, launches the
+  -- local turn, settles `client-transcript` + `client-status`, and acknowledges `received` only
+  -- after launch succeeds (leaving invalid working directories unacknowledged on Core).
+  let inboxDir := (System.FilePath.mk tmpStateDir / "client-inbox-test").toString
+  let inboxWorkDir := (System.FilePath.mk inboxDir / "work").toString
+  IO.FS.createDirAll inboxWorkDir
+  let mockClaudeBin := System.FilePath.mk inboxDir / "mock-claude"
+  let mockClaudeScript :=
+    "#!/bin/sh\n" ++
+    "printf '{\"type\":\"assistant\",\"session_id\":\"sess-inbox-1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Handled from orb-locald\"}]}}\\n'\n" ++
+    "printf '{\"type\":\"result\",\"session_id\":\"sess-inbox-1\",\"result\":\"Handled from orb-locald\"}\\n'\n"
+  IO.FS.writeFile mockClaudeBin mockClaudeScript
+  discard <| OrbBin.PosixExt.chmod mockClaudeBin.toString 0o700
+  let inboxStRef ← IO.mkRef ({
+    launchToken := validTok
+    orbStateDir := inboxDir
+    homeDir := inboxDir
+    connectionJson := .obj #[
+      ("api_url", .str "https://core.example"),
+      ("token", .str "orb-jwt-v2:u1:admin:1:4102444800.sig")
+    ]
+  } : LocaldState)
+  let ackedIdsRef ← IO.mkRef (#[] : Array String)
+  let begunRef ← IO.mkRef (#[] : Array String)
+  let settledStatusesRef ← IO.mkRef (#[] : Array String)
+  coreHttpTestOverrideRef.set <| some fun method _apiUrl subPath wrapped => do
+    let payload := (wrapped.field? "payload").getD (.obj #[])
+    if method == "POST" && subPath == "/api/control/client-inbox" then
+      let op := (payload.fieldStr? "op").getD "inbox_all"
+      if op == "inbox_all" then
+        let acked ← ackedIdsRef.get
+        let mut msgs : Array JVal := #[]
+        if !acked.contains "msg-good-1" then
+          msgs := msgs.push (.obj #[
+            ("id", .str "msg-good-1"),
+            ("target_mission_id", .str "7223fda8-182c-44ca-b0bf-9ec691ea5901"),
+            ("content", .str "Start local turn via Core"),
+            ("backend", .str "claudecode"),
+            ("working_directory", .str inboxWorkDir),
+            ("model_override", .str "")
+          ])
+        if !acked.contains "msg-bad-cwd" then
+          msgs := msgs.push (.obj #[
+            ("id", .str "msg-bad-cwd"),
+            ("target_mission_id", .str "a1af9ebc-5de9-4eac-ac69-4f4867cad2ed"),
+            ("content", .str "Missing folder must stay pending"),
+            ("backend", .str "claudecode"),
+            ("working_directory", .str (inboxDir ++ "/does-not-exist"))
+          ])
+        return .ok (200, (renderCompact (.obj #[("messages", .arr msgs)])).toUTF8)
+      if op == "received" then
+        let mid := (payload.fieldStr? "message_id").getD ""
+        ackedIdsRef.modify (·.push mid)
+        return .ok (200, (renderCompact (.obj #[("received", .str mid)])).toUTF8)
+    if method == "POST" && subPath.endsWith "/client-run" then
+      let op := (payload.fieldStr? "op").getD "inspect"
+      if op == "inspect" then
+        return .ok (409, "{\"error\":\"No active run on this computer\"}".toUTF8)
+      if op == "begin" then
+        let p := (payload.fieldStr? "prompt").getD ""
+        begunRef.modify (·.push p)
+        return .ok (200, (renderCompact (.obj #[
+          ("run_id", .str "11111111-2222-4333-8444-555555555555"),
+          ("generation", JVal.nat 1),
+          ("prompt", .str p)
+        ])).toUTF8)
+    if method == "POST" && subPath.endsWith "/client-transcript" then
+      return .ok (200, "{\"ok\":true}".toUTF8)
+    if method == "POST" && subPath.endsWith "/client-status" then
+      let stVal := (payload.fieldStr? "status").getD ""
+      settledStatusesRef.modify (·.push stVal)
+      return .ok (200, "{\"ok\":true}".toUTF8)
+    return .ok (404, "{\"error\":\"not_found\"}".toUTF8)
+  discard <| dispatchRpcCommand inboxStRef "local_binding_set" (.obj #[
+    ("id", .str "7223fda8-182c-44ca-b0bf-9ec691ea5901"),
+    ("binding", .obj #[
+      ("harness", .str "claudecode"),
+      ("bin", .str mockClaudeBin.toString),
+      ("cwd", .str inboxWorkDir)
+    ])
+  ])
+  let syncInboxRes ← dispatchRpcCommand inboxStRef "local_inbox_sync" (.obj #[])
+  let mut waitedMs : Nat := 0
+  while (← settledStatusesRef.get).isEmpty && waitedMs < 4000 do
+    IO.sleep 50
+    waitedMs := waitedMs + 50
+  coreHttpTestOverrideRef.set none
+  clientInboxBackoffRef.set #[]
+  let ackedAfter ← ackedIdsRef.get
+  let begunAfter ← begunRef.get
+  let settledAfter ← settledStatusesRef.get
+  total := total + 1
+  let inboxSyncOk :=
+    (match syncInboxRes with
+     | .ok jv => jv.fieldNat? "delivered" == some 1 && jv.fieldBool? "changed" == some true
+     | .error _ => false) &&
+    ackedAfter == #["msg-good-1"] &&
+    begunAfter == #["Start local turn via Core"] &&
+    settledAfter.contains "awaiting_user"
+  if (← assertTrue "client_inbox_sync_launches_turn_settles_and_leaves_invalid_cwd_pending" inboxSyncOk) then
+    passed := passed + 1
 
   try IO.FS.removeDirAll tmpStateDir catch _ => pure ()
 
