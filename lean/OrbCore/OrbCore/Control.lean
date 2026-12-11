@@ -4001,6 +4001,58 @@ def launchLocalWakeup (st : CoreAppState) (mr : MissionRecord) (prompt : String)
   return (← launchLocalCoreMissionTurn st mr.id mr.backend mr.workingDirectory prompt mr.modelOverride
     mr.modelEffort "bypassPermissions" sid? "local" false (some claim) (some claim.generation)).isOk
 
+/-- Deliver the next queued follow-up of each idle managed mission whose turns Core runs itself
+    (one sent while its turn ran, queued instead of refused with `local_run_busy`). The
+    counterpart of `RemoteDispatch.tickRemoteFollowupPump`, which leaves missions without a
+    remote node alone. Holds the row `claimed` across the launch and releases it when the
+    launch fails, so a queued message is never dropped. -/
+def tickLocalFollowupPump (st : CoreAppState) (nowSec : UInt64) : IO Nat := do
+  let some mgr := st.warmMgr? | return 0
+  let nowIso := formatEpochIso8601Utc nowSec
+  let .ok rows ← execParamQuery st.store.missionsDb
+      ("SELECT m.id, COALESCE(m.run_generation,1) FROM missions m " ++
+       "WHERE m.status IN ('awaiting_user','interrupted','completed','failed') " ++
+       "AND COALESCE(m.placement_kind,'')='managed' " ++
+       "AND EXISTS(SELECT 1 FROM remote_message_queue q WHERE q.mission_id=m.id AND q.state='waiting' AND COALESCE(q.phase,0)=0 " ++
+       "  AND (NOT json_valid(q.payload) OR json_extract(q.payload,'$.job_id') IS NULL)) " ++
+       "ORDER BY m.updated_at ASC LIMIT 16;") #[] | return 0
+  let mut pumped : Nat := 0
+  for i in [1:rows.size] do
+    let mid := (cell rows[i]! 0).trimAscii.toString
+    let gen := (((cell rows[i]! 1).trimAscii.toString.toNat?).getD 1).toUInt64
+    if mid.isEmpty then continue
+    if (← mgr.activeGroupsRef.get).any (·.1 == mid) then continue
+    let some mr ← getMission? st.store mid | continue
+    if mr.placementKind != "managed" || isCloudBackendName mr.backend || mr.runGeneration != gen then continue
+    if (← OrbCore.RemoteDispatch.resolveMissionRemoteNode? st.store st.managedStore? mid).isSome then continue
+    let some (qUid, msgId, prompt) ← OrbCore.RemoteDispatch.claimNextQueuedFollowup? st.store mid gen nowIso | continue
+    let mut sid? : Option String := none
+    if let .ok sRows ← execParamQuery st.store.missionsDb "SELECT COALESCE(session_id,'') FROM missions WHERE id=?1;" #[mid] then
+      if sRows.size > 1 then
+        let s := (cell sRows[1]! 0).trimAscii.toString
+        if !s.isEmpty then sid? := some s
+    -- In the transcript before the turn starts streaming; a retried message already there
+    -- (after a failed launch or a restart) is never shown twice.
+    let evSeq ← match ← OrbCore.RemoteDispatch.userMessageEventSeq? st.store mid msgId with
+      | some seq => pure seq
+      | none =>
+        OrbCore.RemoteDispatch.emitMissionEventAndBroadcastSeq st.store st.broadcastHub? mid "user_message"
+          (renderCompact (.obj #[("type", .str "user_message"), ("id", .str msgId), ("content", .str prompt), ("source", .str "queue")])) nowIso
+    match ← launchLocalCoreMissionTurn st mid mr.backend mr.workingDirectory prompt mr.modelOverride mr.modelEffort
+        "supervised" sid? "local" false (admittedGeneration? := some gen) with
+    | .ok _ =>
+      let seqStr := if evSeq > 0 then s!"{evSeq}" else "1"
+      let committedGen ← OrbCore.RemoteDispatch.currentMissionRunGen st.store mid gen
+      if committedGen != gen then
+        OrbCore.RemoteDispatch.syncClaimedQueueGeneration st.store qUid msgId committedGen
+      discard <| stepQueueItem st.store qUid msgId 1 s!"{committedGen}" s!"{st.store.bootEpoch}" seqStr nowIso
+      pumped := pumped + 1
+    | .error e =>
+      discard <| releaseClaimedQueueItem st.store qUid msgId nowIso
+      OrbCore.RemoteDispatch.emitMissionEventAndBroadcast st.store st.broadcastHub? mid "error"
+        (renderCompact (.obj #[("message", .str s!"Queued follow-up will be retried: {e}")])) nowIso
+  return pumped
+
 private inductive ManagedTargetFailure where
   | preflight (response : Nat × String)
   | provisioning (response : Nat × String)
@@ -10002,6 +10054,9 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     let nowIso := formatEpochIso8601Utc nowEpochSec
     let delivContent := if selectedSkills.isEmpty then content else withDirective content selectedSkills
     let mut queued := false
+    -- A managed mission's Core-run turn is still running: the message waits in the queue
+    -- for `tickLocalFollowupPump` instead of being refused (`local_run_busy`).
+    let mut localQueued := false
     let mut dispatchedRemote := false
     let mut localRefused := false
     -- Reserve before enqueue, append or spawn. Never release an uncertain claim
@@ -10144,21 +10199,32 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
             let refusal? ← match st.warmMgr? with
               | none => pure (some (503, "local_launcher_unavailable"))
               | some mgr => pure (if (← mgr.activeGroupsRef.get).any (·.1 == mid) then some (409, "local_run_busy") else none)
+            let isSideQ := (OrbBin.Json.parse m.tagsJson).toOption.bind JVal.asArr? |>.getD #[] |>.any (fun v => v.asStr? == some "side-question")
             if let some (status, reason) := refusal? then
-              let refusal := s!"\{\"id\":{jsonEscape msgId},\"error\":{jsonEscape reason},\"message_accepted\":false,\"queued\":false}"
-              if keyed then
-                if let .error _ ← recordOrReplayIdempotency st.store receiptScope msgId status refusal nowIso then
-                  return .ok (mkJson 500 "{\"error\":\"message_receipt_unconfirmed\"}")
-              return .ok (mkJson status refusal)
-        match ← appendMissionEvent st.store mid "user_message" evPayload nowIso with
-        | .error _ =>
-          if keyed then discard <| abortIdempotencySlot st.store receiptScope msgId
-          return .ok (mkJson 500 "{\"error\":\"message_append_failed\"}")
-        | .ok evSeq =>
-          if !msgId.isEmpty then
-            discard <| execParamQuery st.store.missionsDb
-              "UPDATE mission_events SET event_id=?3, content=?4 WHERE mission_id=?1 AND seq=?2;"
-              #[mid, toString evSeq, msgId, content]
+              if reason == "local_run_busy" && !isSideQ && !delivContent.trimAscii.toString.isEmpty then
+                if let .error qErr ← enqueueStructuredFollowup st.store "core" msgId mid delivContent "control" nowIso then
+                  if keyed then
+                    if let .error _ ← abortIdempotencySlot st.store receiptScope msgId then
+                      return .ok (mkJson 500 "{\"error\":\"message_receipt_unconfirmed\"}")
+                  return .ok (queueRefusal msgId qErr)
+                queued := true
+                localQueued := true
+              else
+                let refusal := s!"\{\"id\":{jsonEscape msgId},\"error\":{jsonEscape reason},\"message_accepted\":false,\"queued\":false}"
+                if keyed then
+                  if let .error _ ← recordOrReplayIdempotency st.store receiptScope msgId status refusal nowIso then
+                    return .ok (mkJson 500 "{\"error\":\"message_receipt_unconfirmed\"}")
+                return .ok (mkJson status refusal)
+        unless localQueued do
+          match ← appendMissionEvent st.store mid "user_message" evPayload nowIso with
+          | .error _ =>
+            if keyed then discard <| abortIdempotencySlot st.store receiptScope msgId
+            return .ok (mkJson 500 "{\"error\":\"message_append_failed\"}")
+          | .ok evSeq =>
+            if !msgId.isEmpty then
+              discard <| execParamQuery st.store.missionsDb
+                "UPDATE mission_events SET event_id=?3, content=?4 WHERE mission_id=?1 AND seq=?2;"
+                #[mid, toString evSeq, msgId, content]
         if let some m := mission? then
           if m.placementKind == "client" && !isCloudBackendName m.backend && !delivContent.trimAscii.toString.isEmpty then
             if let .error qErr ← enqueueStructuredFollowup st.store "core" msgId mid delivContent "control" nowIso then
@@ -10175,7 +10241,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     let deliveredField :=
       if selectedSkills.isEmpty then ""
       else s!",\"delivered_prompt\":{jsonEscape delivContent}"
-    if !dispatchedRemote then
+    if !dispatchedRemote && !localQueued then
       if let (some mid, some m) := (mid?, mission?) then
         let isSide := (OrbBin.Json.parse m.tagsJson).toOption.bind JVal.asArr? |>.getD #[] |>.any (fun v => v.asStr? == some "side-question")
         let spawnWanted :=
@@ -12250,6 +12316,7 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
              discard <| tickBackgroundShellWatcher appState nowSec
              discard <| reapOrphanedCoreScopes appState nowSec
              discard <| tickRemoteFollowupPump store (some managedStore) (some relayHub) (some broadcastHub) remoteSup cfg.workingDir nowSec
+             discard <| tickLocalFollowupPump appState nowSec
            catch e =>
              IO.eprintln s!"[sandboxed-sh] wake-up scheduler pass failed: {e}"
            -- Same column as the `try`: one column less puts the pause after the loop, and the pass

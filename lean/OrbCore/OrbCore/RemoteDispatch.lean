@@ -1771,7 +1771,7 @@ private structure RemoteStreamAcc where
     `activateRemoteGoalOnMission` or `submitRemoteMissionTurn` advances `missions.run_generation`,
     so `stepQueueItem` (`op = 1`, `confirmDelivered`) satisfies `claimedGeneration == runGeneration`
     in `Orb.Lifecycle.verifyQueueItemAdmit` (`RUN-10` / `FUP-02`). -/
-private def syncClaimedQueueGeneration (store : CoreStore) (userId messageId : String) (newGen : UInt64) : IO Unit := do
+def syncClaimedQueueGeneration (store : CoreStore) (userId messageId : String) (newGen : UInt64) : IO Unit := do
   discard <| withImmediateTx store.missionsDb do
     discard <| execParamQueryUnlocked store.missionsDb
       "UPDATE remote_message_queue SET claimed_generation=CAST(?3 AS INTEGER) WHERE user_id=?1 AND message_id=?2 AND phase=1;"
@@ -1781,7 +1781,7 @@ private def syncClaimedQueueGeneration (store : CoreStore) (userId messageId : S
       #[messageId, s!"{newGen}"]
     return .ok ()
 
-private def currentMissionRunGen (store : CoreStore) (missionId : String) (fallback : UInt64) : IO UInt64 := do
+def currentMissionRunGen (store : CoreStore) (missionId : String) (fallback : UInt64) : IO UInt64 := do
   match ← execParamQuery store.missionsDb
       "SELECT COALESCE(run_generation,1) FROM missions WHERE id=?1 LIMIT 1;" #[missionId] with
   | .ok rows =>
@@ -1789,7 +1789,7 @@ private def currentMissionRunGen (store : CoreStore) (missionId : String) (fallb
     return fallback
   | .error _ => return fallback
 
-private def emitMissionEventAndBroadcastSeq
+def emitMissionEventAndBroadcastSeq
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
     (missionId evType payloadJson nowIso : String) : IO UInt64 := do
@@ -2882,7 +2882,7 @@ def forceQueuedRemoteJobForMission
     else
       release 502 "node_rejected" s!"{nodeId} refused to start the job (HTTP {status})"
 
-private def claimNextQueuedFollowup?
+def claimNextQueuedFollowup?
     (store : CoreStore)
     (missionId : String)
     (runGen : UInt64)
