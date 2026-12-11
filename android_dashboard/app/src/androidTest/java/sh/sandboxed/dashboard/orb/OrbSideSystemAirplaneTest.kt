@@ -27,10 +27,16 @@ class OrbSideSystemAirplaneTest {
 
         val airplaneOn = Settings.Global.getInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0)
         assertEquals("Airplane mode must be enabled for this test", 1, airplaneOn)
+        assertEquals("qwen4-35b-a3b-linfer", OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL)
+        assertTrue(OrbSideSystem.isLocalNpuModel("qwen4-35b-a3b-linfer"))
+        assertTrue(OrbSideSystem.isLocalNpuModel("qwen4-35b-a3b-tri"))
+        assertTrue(OrbSideSystem.isLocalNpuModel("qwen4-35b-a3b"))
+        assertTrue(OrbSideSystem.isLocalNpuModel("qwen4-35b-a3b-engram"))
+        assertTrue(OrbSideSystem.isLocalNpuModel(OrbSideSystem.LEGACY_BONSAI_MODEL))
 
         val core = OrbCore.getInstance(context)
 
-        // 1) OpenCode + default local NPU model (qwen4-35b-a3b-tri) in airplane mode
+        // 1) OpenCode + default local NPU model (qwen4-35b-a3b-linfer; tri/engram/bonsai remain aliases) in airplane mode
         val ocRow = OrbSideSystem.launchLocalMission(
             core = core,
             projectSlug = "default",
@@ -64,7 +70,7 @@ class OrbSideSystemAirplaneTest {
             !ocFinalPoll?.text.isNullOrBlank()
         )
         assertTrue(
-            "Should observe Bonsai NPU status (Loading/Prefilling/Decoding), saw: $ocObservedLabels",
+            "Should observe local NPU status (Loading/Prefilling/Decoding) for linfer or a legacy alias, saw: $ocObservedLabels",
             ocObservedLabels.any { it == "Loading model…" || it == "Prefilling…" || it == "Decoding…" }
         )
 
@@ -128,7 +134,7 @@ class OrbSideSystemAirplaneTest {
             !piFinalPoll?.text.isNullOrBlank()
         )
         assertTrue(
-            "Should observe Bonsai NPU status during Pi run, saw: $piObservedLabels",
+            "Should observe local NPU status during Pi run (linfer or a legacy alias), saw: $piObservedLabels",
             piObservedLabels.any { it == "Loading model…" || it == "Prefilling…" || it == "Decoding…" }
         )
     }
