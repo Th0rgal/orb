@@ -1582,7 +1582,8 @@ def prepareRemoteHarnessCommand
       -- `agy` reads a piped prompt from stdin in print mode: the prompt never becomes an
       -- exec argument, which Linux caps at 128 KiB (docs/specs/harness-prompt-transport.md).
       let inner := "agy " ++ argv ++ goalFlags
-      return antigravityMcpCommand mcpRpcUrl? spec.goalDispatch?.isSome inner ++ " <&3"
+      return OrbBin.ClaudeControl.antigravityNoScheduleHooksPrelude ++
+        antigravityMcpCommand mcpRpcUrl? spec.goalDispatch?.isSome inner ++ " <&3"
     let .ok bound? ← nativeMissionAccount? store spec.missionId | return .error "antigravity_binding_unavailable"
     let rollout ← NativeCanary.load
     let holder? ← NativeSharedWorkspace.holderFor? effNodeId

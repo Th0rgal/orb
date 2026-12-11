@@ -299,6 +299,33 @@ def run : IO Unit := do
       assertTrue "antigravity node turns read only the attached login file, never a desktop keyring"
         (agPrep.envPairs.contains ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1") &&
          agGoalPrep.envPairs.contains ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"))
+      -- 11 Dec 2026, ashur: an agy turn called its built-in `schedule` tool; the cron kept
+      -- `agy -p` alive and the hung-run watchdog stopped the turn every hour. Every node turn
+      -- installs the PreToolUse hook that denies `schedule` before agy starts.
+      let hooksPrelude := OrbBin.ClaudeControl.antigravityNoScheduleHooksPrelude
+      assertTrue "antigravity node turns (normal and /goal) install the hook that denies agy's schedule tool before agy starts"
+        ((agPrep.command.splitOn hooksPrelude).length > 1 &&
+         (agGoalPrep.command.splitOn hooksPrelude).length > 1)
+      let hooksHome := s!"{root}/ag-hooks-home"
+      IO.FS.createDirAll hooksHome
+      let hooksOut ← IO.Process.output {
+        cmd := "sh", args := #["-c", hooksPrelude ++ "true"], env := #[("HOME", some hooksHome)] }
+      let hooksRaw ← IO.FS.readFile s!"{hooksHome}/.gemini/config/hooks.json"
+      let .ok hooksJv := OrbBin.Json.parse hooksRaw | throw (IO.userError "parse agy hooks.json")
+      let handler? := ((hooksJv.field? "orb-no-schedule").bind (·.field? "PreToolUse")).bind fun
+        | .arr hs => hs[0]?
+        | _ => none
+      let command? := (handler?.bind (·.field? "hooks")).bind fun
+        | .arr hs => hs[0]?.bind (·.fieldStr? "command")
+        | _ => none
+      let decisionOut ← IO.Process.output { cmd := "sh", args := #["-c", command?.getD "false"] }
+      let decision? := match OrbBin.Json.parse decisionOut.stdout.trimAscii.toString with
+        | .ok d => some d
+        | .error _ => none
+      assertTrue "agy hooks.json denies exactly `schedule` and names schedule_wakeup"
+        (hooksOut.exitCode == 0 && handler?.bind (·.fieldStr? "matcher") == some "^schedule$" &&
+         decision?.bind (·.fieldStr? "decision") == some "deny" &&
+         ((decision?.bind (·.fieldStr? "reason")).getD "").contains "schedule_wakeup")
 
       let fakeHome := s!"{root}/ag-home"
       IO.FS.createDirAll fakeHome
