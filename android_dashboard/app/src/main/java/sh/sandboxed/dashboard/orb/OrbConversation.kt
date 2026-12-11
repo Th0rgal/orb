@@ -562,11 +562,20 @@ fun orbSlotWaitInfo(row: OrbRow?): OrbSlotWaitInfo? {
     return null
 }
 
-private class OrbConvUiFlags {
-    var isStopping by mutableStateOf<Boolean>(false)
+/**
+ * One session's file views (Files sheet, Changes sheet, open file, workspace preview).
+ * Owned per mission id: a fork, clone or new mission in the same page starts closed and
+ * never asks the new workspace for the previous session's path.
+ */
+private class OrbConvFileState {
+    var fileRef by mutableStateOf<OrbFileRef?>(null)
     var previewFilePath by mutableStateOf<String?>(null)
     var showFiles by mutableStateOf<Boolean>(false)
     var showChanges by mutableStateOf<Boolean>(false)
+}
+
+private class OrbConvUiFlags {
+    var isStopping by mutableStateOf<Boolean>(false)
     var showAgentPicker by mutableStateOf<Boolean>(false)
     var showRenameDialog by mutableStateOf<Boolean>(false)
     var showShareDialog by mutableStateOf<Boolean>(false)
@@ -724,7 +733,7 @@ fun OrbConversationPage(
     val uiFlags = remember { OrbConvUiFlags() }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     // Shared files: chip previews, the Files tab, and shared_files metadata (size, url).
-    var fileRef by remember { mutableStateOf<OrbFileRef?>(null) }
+    val fileState = remember(missionId) { OrbConvFileState() }
     var sideAgentSession by remember(initialMission?.id) { mutableStateOf<OrbSideAgentSession?>(null) }
 
     var userExplicitlyPickedAgent by remember(currentMission?.id) { mutableStateOf(false) }
@@ -2797,8 +2806,8 @@ fun OrbConversationPage(
             isParticipant = isParticipant,
             isCloudMission = isCloudMission,
             onBack = onBack,
-            onOpenFiles = { uiFlags.showFiles = true },
-            onOpenChanges = { uiFlags.showChanges = true },
+            onOpenFiles = { fileState.showFiles = true },
+            onOpenChanges = { fileState.showChanges = true },
             onOpenMissionSettings = { uiFlags.showMissionSettingsDialog = true },
             onOpenShare = { uiFlags.showShareDialog = true },
             onOpenRename = { draft ->
@@ -2933,12 +2942,12 @@ fun OrbConversationPage(
                             turn = turn,
                             workspaceId = selectedWorkspaceId.takeIf { it.isNotEmpty() },
                             core = core,
-                            onPreviewFile = { uiFlags.previewFilePath = it }
+                            onPreviewFile = { fileState.previewFilePath = it }
                         )
                     }
                     is OrbTurn.Assistant -> {
                         androidx.compose.runtime.CompositionLocalProvider(
-                            LocalOrbFiles provides OrbFileContext(fileScope, mState.sharedFiles, core) { fileRef = it }
+                            LocalOrbFiles provides OrbFileContext(fileScope, mState.sharedFiles, core) { fileState.fileRef = it }
                         ) {
                             val showTurn: @Composable (OrbTurn.Assistant) -> Unit = { shown ->
                                 OrbAssistantTurnView(
@@ -2965,7 +2974,7 @@ fun OrbConversationPage(
                         ) {
                             OrbWorkFoldView(
                                 fold = turn,
-                                onPreviewFile = { uiFlags.previewFilePath = it },
+                                onPreviewFile = { fileState.previewFilePath = it },
                                 onForceSlot = if (turn.isLive && canForceSlot) ({ forceSlotNow() }) else null,
                                 forceSlotPending = mState.isForcingSlot
                             )
@@ -3019,7 +3028,7 @@ fun OrbConversationPage(
                     OrbTurnChangesCard(
                         files = changedFiles,
                         prUrl = prUrl,
-                        onPreviewFile = { uiFlags.previewFilePath = it },
+                        onPreviewFile = { fileState.previewFilePath = it },
                         onOpenPr = { url ->
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                         }
@@ -3402,13 +3411,13 @@ fun OrbConversationPage(
         onDismissSideAgent = { sideAgentSession = null },
         commandBanner = uiFlags.commandBanner,
         onClearCommandBanner = { uiFlags.commandBanner = null },
-        fileRef = fileRef,
-        onDismissFileRef = { fileRef = null },
-        showFiles = uiFlags.showFiles,
-        onDismissFiles = { uiFlags.showFiles = false },
-        showChanges = uiFlags.showChanges,
+        fileRef = fileState.fileRef,
+        onDismissFileRef = { fileState.fileRef = null },
+        showFiles = fileState.showFiles,
+        onDismissFiles = { fileState.showFiles = false },
+        showChanges = fileState.showChanges,
         onRestoredChanges = { if (missionId != null) scope.launch { loadHistory(missionId) } },
-        onDismissChanges = { uiFlags.showChanges = false },
+        onDismissChanges = { fileState.showChanges = false },
         showShareDialog = uiFlags.showShareDialog,
         onDismissShareDialog = { uiFlags.showShareDialog = false },
         showMissionSettingsDialog = uiFlags.showMissionSettingsDialog,
@@ -3423,8 +3432,8 @@ fun OrbConversationPage(
             }
         },
         onErrorMessageChanged = { errorMessage = it },
-        previewFilePath = uiFlags.previewFilePath,
-        onDismissPreviewFile = { uiFlags.previewFilePath = null }
+        previewFilePath = fileState.previewFilePath,
+        onDismissPreviewFile = { fileState.previewFilePath = null }
     )
 }
 
