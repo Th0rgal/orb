@@ -45,13 +45,13 @@ def hashPreviewToken (tok : String) : String :=
 def verifyPreviewToken (presented expectedHash : String) : Bool :=
   let t := presented.trimAscii.toString
   if t.isEmpty || expectedHash.isEmpty then false
-  else ctEqSlice (ByteSlice.ofString (hashPreviewToken t)) (ByteSlice.ofString expectedHash)
+  else ctEqSlice (LeanSys.Posix.ByteSlice.ofString (hashPreviewToken t)) (LeanSys.Posix.ByteSlice.ofString expectedHash)
 
 def generateHexToken (numBytes : Nat) : IO String := do
   match ← OrbNetLeaf.Crypto.randBytes numBytes with
   | .ok bs => return bytesToHexLower bs
   | .error _ =>
-    let now ← OrbBin.PosixExt.nowEpochSecs
+    let now ← coreEpochSec
     return (bytesToHexLower (sha256Bytes s!"fallback-{now}-{numBytes}".toUTF8)).take (numBytes * 2) |>.toString
 
 /-- Parse `/previews/<id>` or `/previews/<id>/<subpath>` into `(id, subpath)`. -/
@@ -326,7 +326,7 @@ def startMissionPreview
     let assignedPort := (jv?.bind (·.fieldNat? "port")).getD (port?.getD 0)
     let effCwd := (jv?.bind (·.fieldStr? "cwd")).getD cwd
     let expAt := (jv?.bind (·.fieldNat? "expires_at")).map (·.toUInt64) |>.getD (nowEpochSec + ttlSecs)
-    let rec : PreviewRecord := {
+    let pRec : PreviewRecord := {
       id := id
       missionId := missionId
       nodeId := effNodeId
@@ -338,12 +338,12 @@ def startMissionPreview
       createdAt := nowEpochSec
       expiresAt := expAt
     }
-    match ← insertPreviewRecord store rec with
+    match ← insertPreviewRecord store pRec with
     | .error e =>
       discard <| callRemoteNodeHttp hub? mc effNodeId "DELETE" s!"/previews/{id}" none #[] 5000
       return .error (500, s!"failed to persist preview: {e}")
     | .ok () =>
-      return .ok (rec, rawToken)
+      return .ok (pRec, rawToken)
 
 /-- Stop a preview server on its worker and delete its Core registry row. -/
 def stopMissionPreview
@@ -355,8 +355,8 @@ def stopMissionPreview
     IO (Except (Nat × String) Bool) := do
   match ← lookupPreviewRecord? store id nowEpochSec with
   | none => return .ok false
-  | some rec =>
-    discard <| callRemoteNodeHttp hub? mc rec.nodeId "DELETE" s!"/previews/{id}" none #[] 10000
+  | some pRec =>
+    discard <| callRemoteNodeHttp hub? mc pRec.nodeId "DELETE" s!"/previews/{id}" none #[] 10000
     deletePreviewRecord store id
     return .ok true
 
