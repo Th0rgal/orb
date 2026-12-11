@@ -89,6 +89,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -4386,6 +4387,7 @@ fun OrbWorkFoldView(
                     color = OrbStyle.textMuted,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     softWrap = false
                 )
@@ -6260,7 +6262,7 @@ fun OrbAgentPickerSheet(
                             }
                         }
                         filteredModelChoices.forEachIndexed { idx, choice ->
-                            if (choice.value == OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL || choice.value == OrbSideSystem.LEGACY_BONSAI_MODEL) return@forEachIndexed
+                            if (OrbSideSystem.isLocalNpuModel(choice.value)) return@forEachIndexed
                             if (trimmedModelQuery.isEmpty() || idx > 0) HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
                             val active = selectedModel == choice.value
                             Row(

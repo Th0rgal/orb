@@ -72,11 +72,86 @@ class OrbSideSystemTest {
         assertEquals("", OrbSideSystem.resolveLocalModel("pi", "local-npu/qwen4-35b-a3b-tri"))
         assertEquals("", OrbSideSystem.resolveLocalModel("pi", "ternary-bonsai-2.5-27b"))
         assertEquals("", OrbSideSystem.resolveLocalModel("pi", "bonsai-local/ternary-bonsai-2.5-27b"))
+        assertEquals("", OrbSideSystem.resolveLocalModel("pi", "qwen4-35b-a3b"))
+        assertEquals("", OrbSideSystem.resolveLocalModel("pi", "qwen4-35b-a3b-engram"))
         assertEquals("claude-sonnet-4-5", OrbSideSystem.resolveLocalModel("pi", "claude-sonnet-4-5"))
         assertEquals(OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL, OrbSideSystem.resolveLocalModel("opencode", OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL))
         assertTrue(OrbSideSystem.isLocalNpuModel(OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL))
         assertTrue(OrbSideSystem.isLocalNpuModel(OrbSideSystem.LEGACY_BONSAI_MODEL))
         assertFalse(OrbSideSystem.isLocalNpuModel("claude-sonnet-4-5"))
+    }
+
+    @Test fun defaultLocalNpuModelIsLinferAndAliasesResolve() {
+        assertEquals("qwen4-35b-a3b-linfer", OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL)
+        assertEquals("ternary-bonsai-2.5-27b", OrbSideSystem.LEGACY_BONSAI_MODEL)
+        val aliases = listOf(
+            "qwen4-35b-a3b-linfer",
+            "qwen4-35b-a3b-tri",
+            "qwen4-35b-a3b",
+            "qwen4-35b-a3b-engram",
+            "ternary-bonsai-2.5-27b"
+        )
+        aliases.forEach { id ->
+            assertTrue(OrbSideSystem.LOCAL_NPU_MODEL_ALIASES.contains(id))
+            assertTrue(OrbSideSystem.isLocalNpuModel(id))
+            assertTrue(OrbSideSystem.isLocalNpuModel(id.uppercase(java.util.Locale.ROOT)))
+            assertEquals("", OrbSideSystem.resolveLocalModel("pi", id))
+            assertEquals(id, OrbSideSystem.resolveLocalModel("opencode", id))
+        }
+        assertTrue(OrbSideSystem.isLocalNpuModel("local-npu/qwen4-35b-a3b-linfer"))
+        assertTrue(OrbSideSystem.isLocalNpuModel("bonsai-local/qwen4-35b-a3b-engram"))
+        assertTrue(OrbSideSystem.isLocalNpuModel("lean-infer/qwen4-35b-a3b-linfer"))
+        assertTrue(OrbSideSystem.isLocalNpuModel("linfer/qwen4-35b-a3b"))
+        assertFalse(OrbSideSystem.isLocalNpuModel("openrouter/qwen4-35b-a3b"))
+        assertFalse(OrbSideSystem.isLocalNpuModel("qwen/qwen4-35b-a3b"))
+        assertFalse(OrbSideSystem.isLocalNpuModel("gpt-5.4"))
+    }
+
+    @Test fun linferHealthParsesLeanInferFieldsAndOptionalTelemetry() {
+        val bare = OrbSideSystem.parseBonsaiHealthJson(
+            """{"status":"ok","model":"qwen4-35b-a3b-linfer","aliases":["qwen4-35b-a3b","qwen4-35b-a3b-engram"],"backend":"lean-infer","mtp_max_width":8,"prefix_cache_entries":0}"""
+        )!!
+        assertEquals("ok", bare.status)
+        assertEquals("qwen4-35b-a3b-linfer", bare.model)
+        assertEquals("lean-infer", bare.backend)
+        assertEquals(8, bare.mtpMaxWidth)
+        assertEquals(0, bare.prefixCacheEntries)
+        assertEquals("idle", bare.phase)
+        assertFalse(bare.isActive)
+        assertEquals("LINFER", bare.formatTelemetryBadge())
+
+        val live = OrbSideSystem.parseLocalLlmHealthJson(
+            """{"status":"ok","model":"qwen4-35b-a3b-linfer","backend":"lean-infer","mtp_max_width":8,"prefix_cache_entries":3,"phase":"decoding","state":"ready","tok_s":18.26,"batt_c":41.2,"thermal_tier":"fair","tokens_generated":120}"""
+        )!!
+        assertTrue(live.isActive)
+        assertEquals("decoding", live.phase)
+        assertEquals(18.26, live.tokPerSec, 0.001)
+        assertEquals(41, live.battC)
+        assertEquals("fair", live.thermalTier)
+        assertEquals(120, live.tokensGenerated)
+        assertEquals(3, live.prefixCacheEntries)
+        assertEquals("Decoding…", live.formatWorkingLabel())
+        assertEquals("LINFER · 18.3 t/s · 41°C", live.formatTelemetryBadge())
+    }
+
+    @Test fun legacyBonsaiHealthRemainsCompatible() {
+        val status = OrbSideSystem.parseBonsaiHealthJson(
+            """{"status":"ok","state":"ready","phase":"decoding","backend":"tri-v2-npu","model":"ternary-bonsai-2.5-27b","batt_c":36,"tok_s":9.04,"tokens_generated":7}"""
+        )!!
+        assertEquals("ok", status.status)
+        assertEquals("ternary-bonsai-2.5-27b", status.model)
+        assertEquals("tri-v2-npu", status.backend)
+        assertNull(status.mtpMaxWidth)
+        assertEquals("Decoding…", status.formatWorkingLabel())
+        assertEquals("NPU · 9.0 t/s · 36°C", status.formatTelemetryBadge())
+
+        val blankBackend = OrbSideSystem.parseBonsaiHealthJson(
+            """{"status":"ok","phase":"idle","state":"idle","tok_s":0}"""
+        )!!
+        assertEquals("tri-v2-npu", blankBackend.backend)
+        assertEquals("NPU", blankBackend.formatTelemetryBadge())
+        assertNull(OrbSideSystem.parseBonsaiHealthJson(""))
+        assertNull(OrbSideSystem.parseBonsaiHealthJson("not-json"))
     }
 
     @Test fun resolveLocalNpuBackendPreservesPiAndOpencode() {

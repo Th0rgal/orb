@@ -11,6 +11,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -22,11 +23,18 @@ import java.util.concurrent.TimeUnit
 object OrbSideSystem {
     const val LOCAL_NODE_ID = "local"
     const val LOCAL_LABEL = "SideSystem (Local)"
-    const val DEFAULT_LOCAL_NPU_MODEL = "qwen4-35b-a3b-tri"
+    const val DEFAULT_LOCAL_NPU_MODEL = "qwen4-35b-a3b-linfer"
     const val DEFAULT_LOCAL_NPU_LABEL = "Qwen4 35B · Local NPU"
     const val DEFAULT_LOCAL_NPU_SUBTITLE = "On-device · Hexagon V79 + Adreno + Oryon · Free"
     const val LEGACY_BONSAI_MODEL = "ternary-bonsai-2.5-27b"
     const val LEGACY_BONSAI_LABEL = "Bonsai 27B · Local NPU"
+    val LOCAL_NPU_MODEL_ALIASES: Set<String> = setOf(
+        DEFAULT_LOCAL_NPU_MODEL,
+        "qwen4-35b-a3b-tri",
+        "qwen4-35b-a3b",
+        "qwen4-35b-a3b-engram",
+        LEGACY_BONSAI_MODEL
+    )
     private val SIDESYSTEM_PKGS = listOf("md.thomas.sidesystem", "com.th0rgal.sidesystem")
     private const val CTL_BIN = "/data/local/nixos/bin/sidesystem-ctl"
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
@@ -61,12 +69,16 @@ object OrbSideSystem {
         val battC: Int?,
         val thermalTier: String?,
         val state: String = "idle",
-        val tokensGenerated: Int = 0
+        val tokensGenerated: Int = 0,
+        val model: String? = null,
+        val status: String? = null,
+        val mtpMaxWidth: Int? = null,
+        val prefixCacheEntries: Int? = null
     ) {
         val isActive: Boolean
             get() = !phase.equals("idle", ignoreCase = true)
 
-        fun formatWorkingLabel(): String = when (phase.lowercase()) {
+        fun formatWorkingLabel(): String = when (phase.lowercase(Locale.ROOT)) {
             "prefill", "prefilling" -> "Prefilling…"
             "decode", "decoding", "generating", "stream" -> "Decoding…"
             "loading", "starting", "waking" -> "Loading model…"
@@ -75,8 +87,13 @@ object OrbSideSystem {
 
         fun formatTelemetryBadge(): String {
             val parts = mutableListOf<String>()
-            parts.add(if (backend.contains("npu", ignoreCase = true)) "NPU" else backend.uppercase().ifBlank { "LOCAL" })
-            if (tokPerSec > 0.1) parts.add("%.1f t/s".format(tokPerSec))
+            val label = when {
+                backend.equals("lean-infer", ignoreCase = true) -> "LINFER"
+                backend.contains("npu", ignoreCase = true) -> "NPU"
+                else -> backend.uppercase(Locale.ROOT).ifBlank { "LOCAL" }
+            }
+            parts.add(label)
+            if (tokPerSec > 0.1) parts.add("%.1f t/s".format(Locale.US, tokPerSec))
             if (battC != null && battC > 0) parts.add("${battC}°C")
             return parts.joinToString(" · ")
         }
@@ -91,14 +108,17 @@ object OrbSideSystem {
         val error: String?
     )
 
-    internal fun parseBonsaiHealthJson(raw: String): LocalLlmStatus? = runCatching {
+    internal fun parseBonsaiHealthJson(raw: String): LocalLlmStatus? = parseLocalLlmHealthJson(raw)
+
+    internal fun parseLocalLlmHealthJson(raw: String): LocalLlmStatus? = runCatching {
         if (raw.isBlank()) return@runCatching null
         val obj = OrbJSON.dict(OrbJSON.parse(raw)) ?: return@runCatching null
         val rawPhase = OrbJSON.str(obj, "phase")?.ifBlank { "idle" } ?: "idle"
         val rawState = OrbJSON.str(obj, "state")?.ifBlank { "idle" } ?: "idle"
+        val healthStatus = OrbJSON.str(obj, "status")?.lowercase(Locale.ROOT)
         val effectivePhase = when {
             !rawPhase.equals("idle", ignoreCase = true) -> rawPhase
-            rawState.lowercase() in setOf("starting", "loading", "waking") -> "loading"
+            rawState.lowercase(Locale.ROOT) in setOf("starting", "loading", "waking") -> "loading"
             else -> "idle"
         }
         val tokS = (obj["tok_s"] as? Number)?.toDouble()?.takeUnless { it.isNaN() } ?: 0.0
@@ -106,6 +126,9 @@ object OrbSideSystem {
         val batt = (obj["batt_c"] as? Number)?.toInt()
         val tier = OrbJSON.str(obj, "thermal_tier")?.takeIf { it.isNotBlank() }
         val tokens = (obj["tokens_generated"] as? Number)?.toInt() ?: 0
+        val model = OrbJSON.str(obj, "model")?.takeIf { it.isNotBlank() }
+        val mtp = (obj["mtp_max_width"] as? Number)?.toInt()
+        val prefix = (obj["prefix_cache_entries"] as? Number)?.toInt()
         LocalLlmStatus(
             phase = effectivePhase,
             tokPerSec = tokS,
@@ -113,7 +136,11 @@ object OrbSideSystem {
             battC = batt,
             thermalTier = tier,
             state = rawState,
-            tokensGenerated = tokens
+            tokensGenerated = tokens,
+            model = model,
+            status = healthStatus,
+            mtpMaxWidth = mtp,
+            prefixCacheEntries = prefix
         )
     }.getOrNull()
 
@@ -361,13 +388,13 @@ object OrbSideSystem {
         model?.filter { it >= ' ' && it != '\u007F' }?.trim()?.take(64)?.takeIf { it.isNotEmpty() } ?: "Phone"
 
     fun isLocalNpuModel(model: String): Boolean {
-        val m = model.trim().lowercase()
+        val m = model.trim().lowercase(Locale.ROOT)
         if (m.isEmpty()) return false
-        return m == DEFAULT_LOCAL_NPU_MODEL ||
-            m == LEGACY_BONSAI_MODEL ||
+        return m in LOCAL_NPU_MODEL_ALIASES ||
             m.startsWith("local-npu/") ||
             m.startsWith("bonsai-local/") ||
-            m.contains("qwen4-35b-a3b-tri") ||
+            m.startsWith("lean-infer/") ||
+            m.startsWith("linfer/") ||
             m.contains("bonsai")
     }
 
@@ -388,7 +415,7 @@ object OrbSideSystem {
 
     /** Both `pi` and `opencode` support the local Tri-Engine NPU; preserve them instead of switching harnesses. */
     internal fun resolveLocalNpuBackend(currentBackend: String): String =
-        if (currentBackend.lowercase() in setOf("pi", "opencode")) currentBackend.lowercase() else "opencode"
+        if (currentBackend.lowercase(Locale.ROOT) in setOf("pi", "opencode")) currentBackend.lowercase(Locale.ROOT) else "opencode"
 
     suspend fun launchLocalMission(
         core: OrbCore,
