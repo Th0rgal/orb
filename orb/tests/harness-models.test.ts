@@ -128,4 +128,20 @@ describe("this computer's OpenCode models", () => {
     expect(res[0].backend).toEqual({ id: "opencode", name: "OpenCode", native_plan: true });
     expect(res[0].models[0].value).toBe("orbrouter/builtin/smart");
   });
+  it("preserves Core's Google AI Ultra plan models alongside local OpenCode models on this computer", () => {
+    const coreWithPlan = {
+      ...coreOpenCode,
+      models: [
+        ...coreOpenCode.models,
+        { value: "google-ai-plan/gemini-4-neon", label: "Gemini 4 Neon · Google AI Ultra plan" },
+      ],
+    };
+    const res = destinationHarnessChoices([coreWithPlan], "local", [], false, [], localOpenCode);
+    expect(res[0].models.map(m => m.value)).toEqual([
+      "orbrouter/builtin/smart",
+      "orbrouter/builtin/fast",
+      "orbrouter/anthropic/claude-opus-5-5",
+      "google-ai-plan/gemini-4-neon",
+    ]);
+  });
 });

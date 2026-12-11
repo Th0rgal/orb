@@ -5091,8 +5091,12 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
     let others := s.runGenerations.filter (fun (k, _) => k != targetMissionId)
     (g, { s with runGenerations := others.push (targetMissionId, g) })
 
+  -- Google AI Ultra plan models borrow Core's lent sign-in whenever connected to Core, even on a
+  -- local mission whose default account source is "local".
+  let needsCoreSetup := onCoreAccounts ||
+    (OrbBin.GoogleAiPlan.isPlanModel model && !epRaw.trimAscii.toString.isEmpty && !tokRaw.trimAscii.toString.isEmpty)
   let mut preflightCoreSetup? : Option OrbBin.HarnessProxy.HarnessProxySetup := none
-  if shouldSpawnProcess && !harness.isEmpty && onCoreAccounts && cmd == "local_run_launch" then
+  if shouldSpawnProcess && !harness.isEmpty && needsCoreSetup && cmd == "local_run_launch" then
     match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath
         (((connObj.fieldStr? "client_build").getD "").trimAscii.toString) with
     | .ok setup => preflightCoreSetup? := some setup
@@ -5397,7 +5401,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
     }
     cbsRef.set cbs
     let mut proxySetup : OrbBin.HarnessProxy.HarnessProxySetup := {}
-    if onCoreAccounts then
+    if needsCoreSetup then
       let setupRes ← match preflightCoreSetup? with
         | some ready => pure (.ok ready)
         | none =>
@@ -5426,7 +5430,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
             ((s', hit), s')
           if changedRoll then persistOriginsSnapshot stRoll
         return .error e
-    let turnModel? := if onCoreAccounts then proxySetup.model else (if model.isEmpty then none else some model)
+    let turnModel? := if needsCoreSetup then proxySetup.model else (if model.isEmpty then none else some model)
     match ← OrbBin.ClaudeControl.startHarnessTurn
         mgr targetMissionId harness (proxySetup.bin?.getD binPath) cwd deliveredPrompt nextGen
         turnModel? effort? sessionId?
