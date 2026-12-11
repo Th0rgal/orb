@@ -1437,6 +1437,52 @@ def handleRequestConcurrent
         ("binary_sha256", binShas)
       ])
   if req.method == "POST" then
+    if segs == ["admin", "sync-cli-bundle"] then
+      let (authRes, preLaunches) ← mtx.atomically do
+        let (rt, preL) ← tickRuntimeReserve (← get)
+        set rt
+        if !verifyBearerHeader (req.header? "authorization") rt.cfg.token rt.cfg.tokenPrevious? then
+          return (Except.error (textResp 401 "invalid node token"), preL)
+        return (Except.ok (rt.cfg.workDir, rt.cfg.autoUpdateStateDir, rt.cfg.coreUrl?, rt.cfg.token), preL)
+      if !preLaunches.isEmpty then
+        spawnAsyncLaunches mtx preLaunches
+      match authRes with
+      | .error errResp => return errResp
+      | .ok (workDir, cfgStateDir, cfgCoreUrl?, nodeTok) =>
+        let bodyJv := match String.fromUTF8? req.body with
+          | some s => (OrbBin.Json.parse s).toOption.getD (.obj #[])
+          | none => .obj #[]
+        let reqCoreUrl? := (bodyJv.fieldStr? "core_url").filter OrbNode.AutoUpdate.isAllowedCoreUrl
+        let learnedUrl? ← match coreUrlRef? with | some r => r.get | none => pure none
+        let some coreUrl := reqCoreUrl?.orElse (fun _ => cfgCoreUrl?.orElse (fun _ => learnedUrl?))
+          | return jsonResp 409 (.obj #[("ok", .bool false), ("error", .str "core_url_unconfigured")])
+        let stateDir ← if !cfgStateDir.isEmpty then pure cfgStateDir else OrbNode.AutoUpdate.defaultStateDir workDir
+        let arch ← OrbNode.AutoUpdate.detectHostArch
+        let baseCoreUrl := (coreUrl.trimAscii.dropEndWhile (· == '/')).toString
+        let mUrl := s!"{baseCoreUrl}/api/node-releases/manifest?arch={arch}"
+        match ← OrbBin.HttpClient.sendJsonRequest "GET" mUrl (some nodeTok) none #[] 15000 with
+        | .error e =>
+          return jsonResp 502 (.obj #[("ok", .bool false), ("error", .str s!"manifest_fetch_failed: {e}")])
+        | .ok (stCode, _, some mJv) =>
+          if stCode < 200 || stCode ≥ 300 then
+            return jsonResp 502 (.obj #[("ok", .bool false), ("error", .str s!"manifest_http_{stCode}")])
+          let some manifest := OrbNode.AutoUpdate.ReleaseManifest.fromJson? mJv
+            | return jsonResp 502 (.obj #[("ok", .bool false), ("error", .str "invalid_release_manifest")])
+          let some cliBundle := manifest.cliBundle?
+            | return jsonResp 200 (.obj #[("ok", .bool true), ("updated", .nat 0)])
+          let curVers ← OrbNode.AutoUpdate.collectLocalCliVersions stateDir true
+          match ← OrbNode.AutoUpdate.syncCliBundleIfDrifted stateDir coreUrl nodeTok none cliBundle curVers with
+          | .error err =>
+            return jsonResp 500 (.obj #[("ok", .bool false), ("error", .str err)])
+          | .ok updated =>
+            let nextVers ← OrbNode.AutoUpdate.collectLocalCliVersions stateDir true
+            return jsonResp 200 (.obj #[
+              ("ok", .bool true),
+              ("updated", .nat updated),
+              ("cli_versions", OrbNode.AutoUpdate.cliVersionsToJson nextVers)
+            ])
+        | .ok (stCode, _, none) =>
+          return jsonResp 502 (.obj #[("ok", .bool false), ("error", .str s!"manifest_empty_http_{stCode}")])
     if let ["jobs", jid, "files"] := segs then
       let (lookupRes, preLaunches) ← mtx.atomically do
         let (rt, preL) ← tickRuntimeReserve (← get)

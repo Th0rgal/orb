@@ -308,7 +308,8 @@ def scopedReadyManagedMachine?
 def resolveConcreteRemoteTargetNode
     (mc? : Option ManagedComputeStore)
     (rawTarget : String)
-    (scope? : Option (CoreStore × String) := none) : IO (Except String String) := do
+    (scope? : Option (CoreStore × String) := none)
+    (planHarness? : Option String := none) : IO (Except String String) := do
   let clean := rawTarget.trimAscii.toString
   let cleanLow := clean.toLower
   if cleanLow.isEmpty || cleanLow == "local" || cleanLow == "client" then
@@ -319,9 +320,15 @@ def resolveConcreteRemoteTargetNode
   if cleanLow == "auto" || cleanLow.startsWith "auto:" then
     if let some (store, missionId) := scope? then
       if !staticNodes.isEmpty then
+        let effPlanHarness? ← match planHarness? with
+          | some h => pure (some h)
+          | none =>
+            match ← getMission? store missionId with
+            | some m => pure (OrbBin.GoogleAiPlan.planHarnessFor? m.backend m.modelOverride)
+            | none => pure none
         let excluded ← OrbCore.AutoPlacement.lineageExclusions store missionId
         let cands ← OrbCore.AutoPlacement.candidates store staticNodes
-        if let some chosen := OrbCore.AutoPlacement.choose cands excluded then
+        if let some chosen := OrbCore.AutoPlacement.choose cands excluded effPlanHarness? then
           return .ok chosen
         if cands.any (!·.reserved) then
           return .error "no_eligible_node"
