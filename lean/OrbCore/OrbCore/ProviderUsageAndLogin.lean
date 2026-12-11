@@ -2216,6 +2216,52 @@ private def matchingHostAgyToken? (hp : HydratedProvider) : IO (Option String) :
   if tok.isEmpty || tok == hp.oauthToken then return none
   return some tok
 
+private def usageWindowExhaustedAt (w : JVal) (nowSec : UInt64) : Bool := Id.run do
+  let rawPct := match w.field? "used_percent" with
+    | some (.num raw) => raw.trimAscii.toString
+    | some (.str raw) => raw.trimAscii.toString
+    | _ => ""
+  unless rawPct == "100" || rawPct.startsWith "100." do return false
+  match (w.fieldUInt64? "reset_at").orElse (fun _ => (w.fieldStr? "resets_at").bind parseIso8601EpochU64?) with
+  | some r => nowSec == 0 || r > nowSec
+  | none => true
+
+/-- Persist exhausted Antigravity quota windows (e.g. `"Gemini · Weekly"` at 100%) and plan tier
+    (`antigravity_plan`) into the sidecar auth file's `sandboxed_gemini_windows` whenever usage is
+    read. After a Core restart, `RemoteDispatch.antigravityAccountExhaustedOrRejected?` reads
+    `sandboxed_gemini_windows` from disk before the in-memory usage cache warms up, so exhausted
+    accounts are skipped immediately instead of burning failover turns. -/
+def persistAntigravityUsageWindows (oauthFile : String) (payload : JVal) (nowSec : UInt64) : IO Unit := do
+  let cleanFile := oauthFile.trimAscii.toString
+  if cleanFile.isEmpty then return
+  let some (.arr windows) := payload.field? "antigravity_windows" | return
+  let isLocalPark (lbl : String) : Bool := lbl == "cli_quota_429" || lbl.startsWith "cli_quota_429:"
+  let exhausted := windows.filter fun w =>
+    !isLocalPark ((w.fieldStr? "label").getD "") && usageWindowExhaustedAt w nowSec
+  for dir in ← candidateCliProxyAuthDirs do
+    let fp := System.FilePath.mk s!"{dir}/{cleanFile}"
+    if ← fp.pathExists then
+      if let some raw ← (try some <$> IO.FS.readFile fp catch _ => pure none) then
+        if let .ok jv := OrbBin.Json.parse raw then
+          let prevArr : Array JVal := match jv.field? "sandboxed_gemini_windows" with
+            | some (.arr ws) => ws
+            | some (.obj kvs) => kvs.map Prod.snd
+            | _ => #[]
+          let keptLocalParks := prevArr.filter fun w =>
+            isLocalPark ((w.fieldStr? "label").getD "") && usageWindowExhaustedAt w nowSec
+          let nextArr := keptLocalParks ++ exhausted
+          let withWins :=
+            if nextArr.isEmpty then jv.removeField "sandboxed_gemini_windows"
+            else jv.setField "sandboxed_gemini_windows" (.arr nextArr)
+          let updated := match payload.fieldStr? "antigravity_plan" with
+            | some plan =>
+              let p := plan.trimAscii.toString
+              if p.isEmpty then withWins else withWins.setField "antigravity_plan" (.str p)
+            | none => withWins
+          if renderCompact updated != renderCompact jv then
+            try IO.FS.writeFile fp (renderCompact updated) catch _ => pure ()
+      break
+
 /-- Read one provider account's usage from its vendor. `http` is the only way out to the vendor
     for the Kimi, Muse Code and Antigravity adapters (and the sidecar row Antigravity joins). -/
 def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp := liveUsageHttp)
@@ -2819,6 +2865,9 @@ def fetchLiveProviderUsage (hp : HydratedProvider) (managementHttp : UsageHttp :
           match windows? with
           | some windows =>
             extraFields := extraFields.push ("antigravity_windows", .arr windows)
+            let authFile := if !hp.boundOauthFile.isEmpty then hp.boundOauthFile else hp.oauthFile
+            if !authFile.isEmpty then
+              persistAntigravityUsageWindows authFile (.obj (extraFields)) nowSec
             let (agOptWins, agPrimary) := antigravityOptimizeWindows windows
             optWindows := agOptWins
             primaryWin := agPrimary
@@ -3350,6 +3399,10 @@ private def finishUsageRefreshWithResult (hub : ProviderRuntimeHub) (store : Cor
     if let some tracker := hub.healthTracker? then
       let hps ← loadHydratedProviders store workingDir
       discard <| reactivateSubscriptionParkedAccounts tracker (matchesProviderHealthKey hps hp)
+  if hp.providerType.toLower == "antigravity" then
+    let authFile := if !hp.boundOauthFile.isEmpty then hp.boundOauthFile else hp.oauthFile
+    if !authFile.isEmpty then
+      persistAntigravityUsageWindows authFile fresh ts
   return (fresh, merged, ts)
 
 /-- Singleflight task joiner for provider usage refreshes (`PROV06`). If a refresh for `hp.id` at

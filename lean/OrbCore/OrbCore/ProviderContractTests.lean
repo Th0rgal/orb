@@ -2258,6 +2258,44 @@ private def localAntigravityGrantContract (app : CoreAppState) (admin member : U
         act.bind (·.fieldStr? "provider_id") == some b.id &&
         !lastErrJson.contains '@' do
       throw (IO.userError s!"Verification outcome did not record account_action error event: {lastErrJson}")
+    -- Core restart persistence: when a usage read sees `Gemini · Weekly` exhausted (`100.0%`), it
+    -- persists into `sandboxed_gemini_windows` on disk so a freshly restarted Core (empty `coldHub`)
+    -- skips the exhausted account on the very first turn instead of choosing blindly.
+    clearAntigravityQuotaParks hub a.id a.boundOauthFile
+    clearAntigravityQuotaParks hub b.id b.boundOauthFile
+    discard <| execParamQuery app.store.missionsDb "DELETE FROM provider_auth_health;" #[]
+    persistAntigravityUsageWindows a.boundOauthFile (.obj #[
+      ("antigravity_windows", .arr #[
+        .obj #[("label", .str "Gemini · 5h"), ("used_percent", .num "18.0"), ("reset_at", .num s!"{now + 3600}")],
+        .obj #[("label", .str "Gemini · Weekly"), ("used_percent", .num "100.0"), ("reset_at", .num s!"{now + 86400}")],
+        .obj #[("label", .str "Claude & GPT · Weekly"), ("used_percent", .num "20.0"), ("reset_at", .num s!"{now + 86400}")]
+      ])
+    ]) now
+    persistAntigravityUsageWindows b.boundOauthFile (.obj #[
+      ("antigravity_windows", .arr #[
+        .obj #[("label", .str "Gemini · Weekly"), ("used_percent", .num "15.0"), ("reset_at", .num s!"{now + 86400}")]
+      ])
+    ]) now
+    let coldHub ← newProviderRuntimeHub
+    let coldHub := { coldHub with resolveTransport? := hub.resolveTransport? }
+    let coldApp := { on with providerHub? := some coldHub }
+    let aGeminiColdUsable ← OrbCore.RemoteDispatch.antigravityAccountUsable app.store (some coldHub) a now (model := "gemini-4-carbon")
+    let aClaudeColdUsable ← OrbCore.RemoteDispatch.antigravityAccountUsable app.store (some coldHub) a now (model := "claude-sonnet-4-6")
+    let bGeminiColdUsable ← OrbCore.RemoteDispatch.antigravityAccountUsable app.store (some coldHub) b now (model := "gemini-4-carbon")
+    unless !aGeminiColdUsable && aClaudeColdUsable && bGeminiColdUsable do
+      throw (IO.userError s!"Persisted Gemini · Weekly window must block Gemini (not Claude) on cold restart: aGem={aGeminiColdUsable} aClaude={aClaudeColdUsable} bGem={bGeminiColdUsable}")
+    let gCold ← grantOk "cold restart chooses non-exhausted account B immediately" (← grantFor coldApp jwt mid)
+    unless lentTo gCold b "fixture-local-b" do
+      throw (IO.userError s!"Cold restart picked exhausted account A instead of B: {renderCompact gCold}")
+    -- When a subsequent usage read reports quota available again (`< 100%`), the persisted exhausted window clears.
+    persistAntigravityUsageWindows a.boundOauthFile (.obj #[
+      ("antigravity_windows", .arr #[
+        .obj #[("label", .str "Gemini · Weekly"), ("used_percent", .num "12.5"), ("reset_at", .num s!"{now + 86400}")]
+      ])
+    ]) now
+    let aRecoveredCold ← OrbCore.RemoteDispatch.antigravityAccountUsable app.store (some coldHub) a now (model := "gemini-4-carbon")
+    unless aRecoveredCold do
+      throw (IO.userError "Persisted Gemini · Weekly window did not clear once usage reported < 100%")
   finally
     for f in files do discard <| (IO.FS.removeFile s!"{root}/auth-empty/{f}").toBaseIO
     for hp in [a, b, direct] do discard <| AccountVpnRoutes.set app.store.missionsDb hp.id none

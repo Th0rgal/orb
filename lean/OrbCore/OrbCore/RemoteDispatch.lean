@@ -980,6 +980,8 @@ private def antigravityAccountExhaustedOrRejected?
       if ← fp.pathExists then
         if let some raw ← (try some <$> IO.FS.readFile fp catch _ => pure none) then
           if let .ok jv := OrbBin.Json.parse raw then
+            if antigravityStarterPlanBlocksModel jv model then
+              return true
             let fileExhausted := match jv.field? "sandboxed_gemini_windows" with
               | some (.arr ws) => ws.any winBlocks
               | some (.obj kvs) => kvs.any (fun (_, w) => winBlocks w)
