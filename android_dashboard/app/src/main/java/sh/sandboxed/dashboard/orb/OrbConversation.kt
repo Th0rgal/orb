@@ -4386,6 +4386,7 @@ fun OrbWorkFoldView(
                     color = OrbStyle.textMuted,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     softWrap = false
                 )
@@ -6260,7 +6261,7 @@ fun OrbAgentPickerSheet(
                             }
                         }
                         filteredModelChoices.forEachIndexed { idx, choice ->
-                            if (choice.value == OrbSideSystem.DEFAULT_LOCAL_NPU_MODEL || choice.value == OrbSideSystem.LEGACY_BONSAI_MODEL) return@forEachIndexed
+                            if (OrbSideSystem.isLocalNpuModel(choice.value)) return@forEachIndexed
                             if (trimmedModelQuery.isEmpty() || idx > 0) HorizontalDivider(color = OrbStyle.border, thickness = 1.dp)
                             val active = selectedModel == choice.value
                             Row(
