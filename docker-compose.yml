@@ -7,6 +7,7 @@ services:
     volumes:
       - sandboxed-data:/root/.sandboxed-sh
       - claude-auth:/root/.claude
+      - antigravity-auth:/root/.gemini/antigravity-cli
       # Uncomment to mount SSH keys for private git repos (Library):
       # - ~/.ssh:/root/.ssh:ro
     env_file:
@@ -19,3 +20,4 @@ services:
 volumes:
   sandboxed-data:
   claude-auth:
+  antigravity-auth:
