@@ -222,7 +222,7 @@ def run : IO Unit := do
       ("cli_versions", .obj #[
         ("agy", .str targetAgyVer),
         ("claude", .str "2.1.322"),
-        ("codex", .str "0.166.0"),
+        ("codex", .str "0.176.0"),
         ("opencode", .str "1.19.3"),
         ("opencode-v2", .str "2.5.1"),
         ("pi", .str "1.9.0")

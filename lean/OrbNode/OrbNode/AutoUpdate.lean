@@ -320,8 +320,29 @@ def findDriftedCliHarnesses
 def invalidateCliVersionCache : IO Unit :=
   cliVersionCache.atomically (set ((0 : UInt64), (#[] : Array (String × String))))
 
+/-- If `cand` in `managedToolsBinDir` is a shell wrapper (`#!/bin/sh\nV=<dir>\n...`) whose
+    target binary `<dir>/bin/<bin>` was pruned or deleted (e.g. by `update-node-codex.py`),
+    remove the stale wrapper so resolution falls through to `/usr/local/bin/<bin>` and never
+    fails with exit code 127. -/
+def pruneBrokenManagedWrapper (cand : System.FilePath) (bin : String) : IO Bool := do
+  let .ok md ← cand.metadata.toBaseIO | return false
+  if md.type == .dir || md.byteSize == 0 || md.byteSize > 1024 then return false
+  let .ok txt ← (IO.FS.readFile cand).toBaseIO | return false
+  if !txt.startsWith "#!/bin/sh\nV=" then return false
+  let lines := txt.splitOn "\n"
+  let vLine := (lines[1]?).getD ""
+  if !vLine.startsWith "V=" then return false
+  let vDir := (vLine.drop 2).trimAscii.toString
+  if vDir.isEmpty then return false
+  let targetBin := System.FilePath.mk vDir / "bin" / bin
+  if ← targetBin.pathExists then return false
+  discard <| (IO.FS.removeFile cand).toBaseIO
+  IO.eprintln s!"[sandboxed-node] auto-update: pruned stale wrapper {cand} (missing {targetBin})"
+  return true
+
 private def resolveCliBinPath? (stateDir bin : String) : IO (Option String) := do
-  let mut dirs : Array String := #[managedToolsBinDir stateDir]
+  let managedBin := managedToolsBinDir stateDir
+  let mut dirs : Array String := #[managedBin]
   if let some envPath ← IO.getEnv "PATH" then
     for d in envPath.splitOn ":" do
       let clean := d.trimAscii.toString
@@ -331,6 +352,8 @@ private def resolveCliBinPath? (stateDir bin : String) : IO (Option String) := d
     if !dirs.contains d then dirs := dirs.push d
   for d in dirs do
     let cand := System.FilePath.mk d / bin
+    if d == managedBin then
+      if ← pruneBrokenManagedWrapper cand bin then continue
     if (← cand.pathExists) && !(← cand.isDir) then
       return some cand.toString
   return none
@@ -902,8 +925,17 @@ private def installDownloadedHarnessFromFile
       if out.exitCode != 0 then
         return .error s!"tar extract exit {out.exitCode}: {(out.stderr.take 160).toString}"
     if spec.format == "codex-npm-tgz" then
+      let arch ← detectHostArch
+      let triple := if arch == "aarch64" then "aarch64-unknown-linux-musl" else "x86_64-unknown-linux-musl"
+      let vendorDir := destDir / "vendor" / triple
+      let vendorBin := vendorDir / "bin" / "codex"
+      let flatBin := destDir / "bin" / "codex"
+      let vRoot ←
+        if ← vendorBin.pathExists then pure vendorDir.toString
+        else if ← flatBin.pathExists then pure destDir.toString
+        else return .error s!"codex binary not found after extract under {destDir}"
       let wrapper :=
-        s!"#!/bin/sh\nV={destDir.toString}/vendor/x86_64-unknown-linux-musl\n" ++
+        s!"#!/bin/sh\nV={vRoot}\n" ++
         "PATH=\"$V/codex-path:$PATH\" CODEX_MANAGED_BY_NPM=1 exec \"$V/bin/codex\" \"$@\"\n"
       match ← atomicSwapExecutable targetLink (targetLink ++ ".prev") wrapper.toUTF8 with
       | .error e => return .error e
@@ -955,13 +987,17 @@ def syncCliBundleIfDrifted
   if drifted.isEmpty then return .ok 0
   let optRoot := System.FilePath.mk "/opt/sandboxed-tools"
   let optWritable ← if ← optRoot.pathExists then canWriteDir optRoot else pure false
-  let toolsRoot :=
-    if optWritable then optRoot.toString
-    else (System.FilePath.mk stateDir / "tools").toString
+  let fallbackToolsRoot := (System.FilePath.mk stateDir / "tools").toString
   let toolsBin := managedToolsBinDir stateDir
   let mut updated : Nat := 0
   for spec in drifted do
     if !spec.url.isEmpty && isValidSha256Hex spec.sha256 then
+      let specOptDir := optRoot / spec.name
+      let specOptWritable ←
+        if !optWritable then pure false
+        else if ← specOptDir.pathExists then canWriteDir specOptDir
+        else pure true
+      let toolsRoot := if specOptWritable then optRoot.toString else fallbackToolsRoot
       match ← syncOneCliHarness stateDir coreUrl nodeToken machineId? toolsRoot toolsBin spec with
       | .error e => return .error e
       | .ok () => updated := updated + 1
