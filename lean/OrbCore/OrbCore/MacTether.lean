@@ -383,7 +383,7 @@ def stepBlindRelayDatagram
     let candInits ← fwdMu.atomically do
       let st ← get
       return st.pendingInit.filter (fun p => p.senderIdx == receiverIdx && nowSec ≤ p.rxSec + 20)
-    let mut matchedResp? : Option (PendingHandshake × RelayPairSlot) := none
+    let mut matchedResp? : Option (PendingWgHandshake × RelayPairSlot) := none
     for initRec in candInits do
       if let some sl := activeSlots.find? (fun s => s.slotId == initRec.slotId) then
         let expMac1 ← wgMac1 initRec.initiatorPub32 prefix60
