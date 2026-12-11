@@ -2226,6 +2226,31 @@ def run : IO Unit := do
              OrbCore.RemoteDispatch.normalizeAntigravityExpiresAtMs 1795450000 3600 == 1795453600000 &&
              OrbCore.RemoteDispatch.normalizeAntigravityExpiresAtMs 0 3600 == 1893456000000)
         "Antigravity OAuth sync normalizes both millisecond and second timestamps to epoch ms"
+      -- High-rate Antigravity streaming: 80 ms structured delta throttle + BroadcastHub full-text
+      -- `text_delta` coalescing prevent 256-frame `stream_lagged` overflow and keep terminal events.
+      check (OrbBin.ClaudeControl.shouldFlushStructuredDelta 0 100 &&
+             !OrbBin.ClaudeControl.shouldFlushStructuredDelta 100 150 &&
+             OrbBin.ClaudeControl.shouldFlushStructuredDelta 100 180)
+        "ClaudeControl.shouldFlushStructuredDelta emits immediately on first chunk and after 80 ms"
+      let agyHub ← OrbCore.LegacyHydrate.newBroadcastHub
+      let agySub ← OrbCore.LegacyHydrate.registerSseSubscriberFull agyHub (some "agy-stream-m")
+      for i in [0:400] do
+        OrbCore.LegacyHydrate.publishControlEvent (some agyHub) "text_delta"
+          (renderCompact (.obj #[("content", .str s!"chunk-{i}")]))
+          (some "agy-stream-m") (some (i + 1).toUInt64)
+      OrbCore.LegacyHydrate.publishControlEvent (some agyHub) "assistant_message"
+        (renderCompact (.obj #[("content", .str "chunk-399")]))
+        (some "agy-stream-m") (some 401)
+      OrbCore.LegacyHydrate.publishControlEvent (some agyHub) "mission_status_changed"
+        (renderCompact (.obj #[("status", .str "awaiting_user"), ("content", .str "chunk-399")]))
+        (some "agy-stream-m") (some 402)
+      let dropped ← agySub.droppedRef.get
+      let evs ← agySub.eventsRef.get
+      check (dropped == 0 && evs.size == 3 &&
+             evs[0]!.eventType == "text_delta" && evs[0]!.frame.contains "chunk-399" &&
+             evs[1]!.eventType == "assistant_message" &&
+             evs[2]!.eventType == "mission_status_changed")
+        s!"400 full-text text_delta bursts coalesce without stream_lagged or dropping terminal events: dropped={dropped} size={evs.size}"
     finally
       closeCoreStore store
     -- The resume fixture shuts down its mock node without a terminal job reply.
