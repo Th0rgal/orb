@@ -35,7 +35,9 @@ they share layer, focus and placement behavior, with no independent backdrops.
 Non-overlay exceptions are explicit: the Find bar stays attached to its search
 region, file panels are layout panes, and `Toaster` renders workspace-centered
 bottom cards (excluding the left sidebar; shared by `ErrorToast`, `StatusToast`, biometric `ApprovalQueueCard` /
-`BunkerModeCard`, and undo announcements). Compact, non-interactive queue
+`BunkerModeCard`, undo announcements, and `notifyCopied` confirmations; every
+card fills the Toaster's measured width, so a short confirmation never floats on
+the seam between two panels). Compact, non-interactive queue
 shortcut hints keep their local presentation; they cannot contain commands or
 open child surfaces. Native `title` hints remain native. New interactive content
 must use the primitives above.
