@@ -1527,7 +1527,9 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       }
       for (const draft of drafts) {
         const norm = normalizeFollowupPrompt(draft.text);
-        if ((!draft.waiting||draft.failed||sendError())&&!known.has(draft.id) && (!norm || (norm !== lastCanonicalUserNorm && !projectedTexts.has(norm)))) {
+        // Never promote a queued (`waiting: true`) draft into the main transcript as a sent
+        // user bubble on failure or sendError — a rejected/failed queued message was not accepted.
+        if (!draft.waiting && !known.has(draft.id) && (!norm || (norm !== lastCanonicalUserNorm && !projectedTexts.has(norm)))) {
           known.add(draft.id);
           if (norm) projectedTexts.add(norm);
           projected.push({kind:'user',key:`user:${draft.id}`,messageId:draft.id,text:draft.text,images:draft.images});
@@ -1724,7 +1726,16 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       if (explicitId) endHandoff(targetMissionId, explicitId);
       if (retryMessage?.id) endHandoff(targetMissionId, retryMessage.id);
       log.warn("mission.send", errorText(e), { mission: targetMissionId, message: explicitId ?? retryMessage?.id });
-      if (e instanceof MessageRejectedError || (e instanceof ApiError && e.status < 500 && e.status !== 408)) retryMessage = null;
+      const definitiveRejection = e instanceof MessageRejectedError || (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408);
+      if (definitiveRejection) {
+        retryMessage = null;
+        // Core definitively refused this message (e.g. 409 local_run_busy with
+        // message_accepted: false, queued: false). Drop the optimistic entry so it
+        // never lingers as a ghost accepted turn, and let Composer restore the draft
+        // so a subsequent send gets a fresh client_message_id.
+        drafts.remove(attemptId);
+        setRejectedSend(true);
+      }
       if (!staleMission()) setSendError(launchError(e));
       return false;
     }
@@ -1750,6 +1761,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     const snap = sentOverStop();
     if (snap && m && `${m.status}|${m.updated_at}` !== snap) setSentOverStop(null);
   });
+  const [rejectedSend, setRejectedSend] = createSignal(false);
   const sendMsg = (text: string, images: DraftImage[] = [], chips: AttachChip[] = followAttach(), explicitId?: ReturnType<typeof crypto.randomUUID>, replace = false) => {
     setSentOverStop(mission() ? `${mission()!.status}|${mission()!.updated_at}` : null);
     if (!replace && working()) usageTelemetry.action("queue", "composer");
@@ -1759,11 +1771,12 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       beginHandoff(p.id, attemptId);
     }
     const run = sendChain.then(async () => {
+      setRejectedSend(false);
       drafts.setFailed(attemptId, false);
       const accepted = await sendMsgOnce(text, images, chips, attemptId, explicitId, replace);
       if (!accepted) {
         if (p.id) endHandoff(p.id, attemptId);
-        drafts.setFailed(attemptId, true);
+        if (drafts.has(attemptId)) drafts.setFailed(attemptId, true);
       }
       return accepted;
     });
@@ -2087,7 +2100,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             picker={false}
             busy={busy()}
             onPending={beginSend}
-             retainFailedMessage={!editingQueued()}
+             retainFailedMessage={!editingQueued() && !rejectedSend()}
             onSendError={setSendError}
             onSend={async (text,images)=>{
               const id=editingQueued();

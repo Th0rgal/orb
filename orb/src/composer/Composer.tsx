@@ -828,8 +828,9 @@ export function Composer(p: {
     } catch (error) { const message=error instanceof Error ? error.message : String(error); if (p.onSendError) p.onSendError(message); else setUploadError(message); }
     finally {
       setSendingCount(c => Math.max(0, c - 1));
+      const retainFailedNow = retainFailed && Boolean(p.retainFailedMessage);
       const keep = staleFiles().length > 0 && restoreText !== original;
-      if (!accepted && (!retainFailed || keep) && draftScope === p.scope && !text() && !images().length) {
+      if (!accepted && (!retainFailedNow || keep) && draftScope === p.scope && !text() && !images().length) {
         uploaded = restoreUploads; bumpUploads(n => n + 1);
         setMode(originalMode);setText(restoreText);setImages(sentImages);
         ta.value=restoreText;resize();
