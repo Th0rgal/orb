@@ -2963,9 +2963,35 @@ private def removeSpoolArtifacts (dir : System.FilePath) (safe : String) : IO Un
   for ext in #[".json", ".json.tmp", ".jsonl", ".exit", ".exit.tmp"] do
     discard <| (IO.FS.removeFile (dir / s!"{safe}{ext}")).toBaseIO
 
+/-- Whether a full-text `text_delta` snapshot should be persisted/broadcast now (`80 ms` coalesce window).
+    First chunk after idle/tool flushes immediately; rapid token bursts coalesce to ~12.5 Hz so
+    high-rate CLIs like `agy` do not flood `mission_events` or `BroadcastHub`. -/
+def shouldFlushStructuredDelta (lastEmitMs nowMs : Nat) (minIntervalMs : Nat := 80) : Bool :=
+  lastEmitMs == 0 || nowMs ≥ lastEmitMs + minIntervalMs
+
 private structure OneShotStreamTrack where
-  lastMsgId? : Option String := none
-  echo       : GoalEchoTracker := {}
+  lastMsgId?        : Option String := none
+  echo              : GoalEchoTracker := {}
+  lastDeltaEmitMs   : Nat := 0
+  pendingDeltaText? : Option String := none
+
+private def flushPendingStructuredDelta
+    (mgr : WarmHarnessManager) (id : String)
+    (trackRef : IO.Ref OneShotStreamTrack) (emitEvents : Bool)
+    (force : Bool := false) : IO Unit := do
+  if !emitEvents then return
+  let nowMs ← IO.monoMsNow
+  let pending? ← trackRef.modifyGet fun tr =>
+    match tr.pendingDeltaText? with
+    | some txt =>
+      if force || shouldFlushStructuredDelta tr.lastDeltaEmitMs nowMs then
+        (some txt, { tr with lastDeltaEmitMs := nowMs, pendingDeltaText? := none })
+      else
+        (none, tr)
+    | none => (none, tr)
+  if let some txt := pending? then
+    let cb ← getCallbacksFor mgr id
+    cb.onStructuredEvent "text_delta" (.obj #[("content", .str txt)])
 
 /-- Shared one-shot NDJSON line processor used by both live spawns and restart-reattached tailers. -/
 private def makeOneShotLineHandler
@@ -3006,8 +3032,9 @@ private def makeOneShotLineHandler
       let cb ← getCallbacksFor mgr id
       cb.onStructuredEvent "thinking" (.obj #[("content", .str th)])
   if let some act := parsed.activity? then
+    flushPendingStructuredDelta mgr id trackRef emitEvents true
     trackRef.modify fun tr =>
-      { tr with echo := if tr.echo.currStep.isEmpty then tr.echo else { tr.echo with toolAfterCurr := true } }
+      { tr with echo := if tr.echo.currStep.isEmpty then tr.echo else { tr.echo with toolAfterCurr := true }, lastDeltaEmitMs := 0 }
     let nextActs ← stRef.modifyGet fun s =>
       let updated :=
         if s.activities.any (fun a => a.id == act.id) then
@@ -3029,10 +3056,18 @@ private def makeOneShotLineHandler
       let (piece, nextId) := joinHarnessText harness s.text tr.lastMsgId? parsed
       let nextText := s.text ++ piece
       ((s.text, piece, nextText, nextId), { s with text := nextText })
-    trackRef.set { lastMsgId? := nextLastMsg, echo := stepGoalEchoTracker tr.echo priorFull parsed emittedDelta }
+    let nowMs ← IO.monoMsNow
+    let emitNow := emitEvents && shouldFlushStructuredDelta tr.lastDeltaEmitMs nowMs
+    trackRef.set {
+      lastMsgId? := nextLastMsg
+      echo := stepGoalEchoTracker tr.echo priorFull parsed emittedDelta
+      lastDeltaEmitMs := if emitNow then nowMs else tr.lastDeltaEmitMs
+      pendingDeltaText? := if !emitEvents || emitNow then none else some fullText
+    }
     if emitEvents then
       let cb ← getCallbacksFor mgr id
-      cb.onStructuredEvent "text_delta" (.obj #[("content", .str fullText)])
+      if emitNow then
+        cb.onStructuredEvent "text_delta" (.obj #[("content", .str fullText)])
       cb.onOutputEvent (.obj #[("text", .str emittedDelta), ("reset", .bool false)])
 
 /-- Drain all currently available bytes from `spoolHandle`, feeding complete lines to `handleLine`. -/
@@ -3077,7 +3112,8 @@ private def tailSpoolUntilExit
     (initBuf : ByteArray)
     (handleLine : String → IO Unit)
     (harness : String := "")
-    (onWatchdogError : String → IO Unit := fun _ => pure ()) : IO UInt32 := do
+    (onWatchdogError : String → IO Unit := fun _ => pure ())
+    (onIdleTick : IO Unit := pure ()) : IO UInt32 := do
   let mut buf := initBuf
   let mut exitCode? : Option UInt32 := none
   let mut lastActivityMs ← IO.monoMsNow
@@ -3125,6 +3161,7 @@ private def tailSpoolUntilExit
             g.finishStop
             exitCode? := some wCode
         if exitCode?.isNone then
+          onIdleTick
           IO.sleep 30
     | .error _ =>
       exitCode? := some 1
@@ -3133,6 +3170,7 @@ private def tailSpoolUntilExit
     if let some tail := String.fromUTF8? buf then
       if !tail.trimAscii.toString.isEmpty then
         handleLine tail
+  onIdleTick
   return exitCode?.getD 1
 
 /-- Launch a turn for any supported local harness (`claudecode` via warm bidirectional stdio, or one-shot CLI for others).
@@ -3439,6 +3477,8 @@ def startHarnessTurn
           let onWatchdog := fun (msg : String) =>
             stRef.modify fun s => { s with error? := some msg }
           let code ← tailSpoolUntilExit spoolHandle exitPath spawned ByteArray.empty handleLine harness onWatchdog
+            (flushPendingStructuredDelta mgr id trackRef true false)
+          flushPendingStructuredDelta mgr id trackRef true true
           finishTurn spawned code (some errPath)
         return .ok (← stRef.get)
 
@@ -3561,6 +3601,8 @@ def ensurePersistedRunsReattached
           let onWatchdog := fun (msg : String) =>
             stRef.modify fun s => { s with error? := some msg }
           let code ← tailSpoolUntilExit spoolHandle exitPath g remBuf liveLine m.harness onWatchdog
+            (flushPendingStructuredDelta mgr m.id trackRef true false)
+          flushPendingStructuredDelta mgr m.id trackRef true true
           let owned ← mgr.mu.atomically do
             let pids ← mgr.activeGroupsRef.get
             let live ← pids.filterM fun (_, h) => return !(← g.state.ptrEq h.state)
