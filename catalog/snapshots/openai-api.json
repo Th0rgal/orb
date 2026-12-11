@@ -17,6 +17,11 @@
       "description": "GPT-6.1 model with lower cost than Sol (efforts low..max)."
     },
     {
+      "id": "gpt-6.3-astra",
+      "name": "GPT-6.3 Astra",
+      "description": "OpenAI's newest flagship model for the hardest projects (efforts low..max), 1.05M context."
+    },
+    {
       "id": "gpt-6-astra",
       "name": "GPT-6 Astra",
       "description": "OpenAI's GPT-6 flagship in Codex (efforts low..max)."

@@ -57,6 +57,11 @@
       "description": "OpenAI GPT-6.1 Terra via OpenRouter"
     },
     {
+      "id": "openai/gpt-6.3-astra",
+      "name": "GPT-6.3 Astra",
+      "description": "OpenAI GPT-6.3 Astra via OpenRouter"
+    },
+    {
       "id": "openai/gpt-6-astra",
       "name": "GPT-6 Astra",
       "description": "OpenAI GPT-6 Astra via OpenRouter"
