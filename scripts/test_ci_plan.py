@@ -183,12 +183,16 @@ class RunnerSelectionTest(unittest.TestCase):
                 enabled = (variable == "true" and repo == "Th0rgal/orb"
                            and (trusted or same_repo_pr))
                 for job, fallback in fallbacks.items():
-                    # lean.ci labels are minimums; idle engines burst them larger. The
-                    # module-cache publish has a label of its own: lean.ci authorizes cache
-                    # writes by the job it booted a runner for.
-                    size = {"test": 8, "publish-module-cache": 2}.get(job, 4)
+                    # lean-auto labels let ctrl size each VM from job history within explicit
+                    # ceilings. The module-cache publish keeps a label of its own: lean.ci
+                    # authorizes cache writes by the job it booted a runner for.
+                    lean_label = {
+                        "test": "lean-auto-max8c-max20g-ubuntu-2604",
+                        "publish-module-cache": "lean-auto-max2c-max6g-ubuntu-2604",
+                        "harness-contract": "lean-auto-max4c-max10g-ubuntu-2604",
+                    }.get(job, "lean-auto-max4c-max8g-ubuntu-2604")
                     routed = enabled and job not in self.HOSTED_ONLY[workflow]
-                    expected = f"lean-{size}vcpu-ubuntu-2604" if routed else fallback
+                    expected = lean_label if routed else fallback
                     with self.subTest(workflow=workflow, job=job, **context):
                         self.assertEqual(runner_for(runners[job], context), expected)
 
