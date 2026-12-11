@@ -270,7 +270,17 @@ export function launchRefusal(error: unknown, project?: string | null): LaunchRe
 
 export function launchError(error: unknown): string {
   if (error instanceof ApiError && /remote_command.*required/i.test(error.detail)) return TYPED_LAUNCH_UNSUPPORTED;
-  if (error instanceof ApiError) return error.detail || "The launch request was rejected. Your draft is kept.";
+  if (error instanceof ApiError) {
+    const body = errorBody(error);
+    const code = typeof body?.error === "string" ? body.error : null;
+    if (code === "local_run_busy") {
+      return "This mission is still running a turn and couldn’t queue your message yet. Wait for it to finish and send again — your draft is back in the composer.";
+    }
+    if (code === "local_launcher_unavailable") {
+      return "The local mission launcher is unavailable right now. Your draft is back in the composer.";
+    }
+    return error.detail || "The launch request was rejected. Your draft is kept.";
+  }
   return error instanceof Error ? error.message : String(error);
 }
 /**

@@ -747,3 +747,32 @@ it('734c3bb7 view-level sequence: feeding Core-emitted snapshots clears the Star
   warmRecentMissionIds().length=0;
  }
 });
+
+it('does not show a rejected 409 local_run_busy queued message as sent, restores draft, and uses a fresh id on resend',async()=>{
+ const {ApiError,sendMissionMessage,getMission}=await import('../src/api');
+ vi.mocked(sendMissionMessage).mockClear();
+ const activeMission:Mission={id:'busy-local',backend:'opencode',status:'active',placement_kind:'managed',history:[],created_at:'',updated_at:''};
+ vi.mocked(getMission).mockResolvedValue(activeMission);
+ vi.stubGlobal('fetch',vi.fn(async()=>Response.json([],{headers:{'X-Orb-Events-Protocol':'1','X-Has-More':'false','X-Max-Sequence':'0'}})));
+ vi.mocked(sendMissionMessage).mockRejectedValueOnce(
+  new ApiError(409,JSON.stringify({id:'ed45abe4-b866-4500-ae8c-b29ad782e2d8',error:'local_run_busy',message_accepted:false,queued:false})),
+ );
+ vi.mocked(sendMissionMessage).mockImplementationOnce(async(_id,_text,_attachments,msgId)=>({id:msgId!,queued:false,message_accepted:true}));
+ const view=render(()=><NativeMissionView id="busy-local" initial={activeMission}/>);
+ const input=screen.getByPlaceholderText('Send follow-up') as HTMLTextAreaElement;
+ const {fireEvent}=await import('@solidjs/testing-library');
+ fireEvent.input(input,{target:{value:'Queued while local turn runs'}});
+ fireEvent.keyDown(input,{key:'Enter'});
+ await waitFor(()=>expect(screen.getByText(/still running a turn and couldn’t queue your message yet/i)).toBeDefined());
+ // Raw JSON must not be dumped to the user.
+ expect(view.container.textContent).not.toContain('"local_run_busy"');
+ // Rejected queued draft must NEVER appear as a sent user bubble in the transcript.
+ expect(view.container.querySelector('.user')).toBeNull();
+ // Draft must be restored back into the composer so the user can resend once idle.
+ await waitFor(()=>expect(input.value).toBe('Queued while local turn runs'));
+ // Resending after rejection must allocate a fresh client_message_id (not replay Core's cached 409 key).
+ fireEvent.keyDown(input,{key:'Enter'});
+ await waitFor(()=>expect(sendMissionMessage).toHaveBeenCalledTimes(2));
+ expect(vi.mocked(sendMissionMessage).mock.calls[1][3]).not.toBe(vi.mocked(sendMissionMessage).mock.calls[0][3]);
+ view.unmount();
+});
