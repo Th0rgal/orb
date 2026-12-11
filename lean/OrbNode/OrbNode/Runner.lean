@@ -2063,9 +2063,6 @@ def commitPreparedJob
           retiredAt? := none
         } ++ " "
     let nowEp ← OrbNode.Posix.nowEpoch
-  if !rt.previews.isEmpty then
-    let reaped ← OrbNode.Preview.reapDeadOrExpiredPreviews rt.previews nowEp
-    rt := { rt with previews := reaped }
     if !spec.execUnixUser.isEmpty then
       let argv := #[spec.prog] ++ spec.args
       match ← spawnUserJob rt.cfg.privdSocket spec.execUnixUser spec.callerRole rt.cfg.adminOnly
@@ -2848,9 +2845,6 @@ def execClearedLeaseCommand
               discard <| controlUserJob cfg.privdSocket "kill" execId execUnixUser
               return .error err
             let nowEp ← OrbNode.Posix.nowEpoch
-  if !rt.previews.isEmpty then
-    let reaped ← OrbNode.Preview.reapDeadOrExpiredPreviews rt.previews nowEp
-    rt := { rt with previews := reaped }
             if nowEp > startEp + max 1 cfg.maxJobSecs then
               discard <| controlUserJob cfg.privdSocket "kill" execId execUnixUser
               exitInt := 124
