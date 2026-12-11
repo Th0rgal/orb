@@ -3172,6 +3172,29 @@ def dispatchResourcesAndSystemRoute
                 ])
       return some (jsonResp 200 (.arr results))
 
+    -- 7e2. Anchor-free Client Inbox (`POST /api/control/client-inbox`) for `orb-locald`
+    if method == "POST" && segs == ["api", "control", "client-inbox"] then
+      let .ok reqJv := OrbBin.Json.parseBytes bodyBytes | return some (jsonErr 400 "Invalid JSON")
+      let op := ((reqJv.fieldStr? "op").getD "inbox_all").trimAscii.toString
+      let some clientId := (reqJv.fieldStr? "client_id").bind parseUuidCanonical?
+        | return some (jsonErr 409 "Invalid client_id UUID")
+      let allowMission := fun (m : String) => canAccessMission store m callerUserId bootstrapAdminId isLegacyUnscoped true
+      if op == "inbox" || op == "inbox_all" then
+        let targetMid? :=
+          if op == "inbox" then (reqJv.fieldStr? "mission_id").map (·.trimAscii.toString) |>.filter (!·.isEmpty)
+          else none
+        let knownIds := ((reqJv.fieldArr? "known_mission_ids").getD #[]).filterMap JVal.asStr?
+        let msgs ← listClientInboxMessages store clientId targetMid? knownIds allowMission
+        return some (jsonResp 200 (.obj #[("messages", .arr msgs)]))
+      if op == "received" then
+        let msgId := ((reqJv.fieldStr? "message_id").getD "").trimAscii.toString
+        let nowIso := formatEpochIso8601Utc (← nowEpoch)
+        match ← ackClientInboxMessage store msgId nowIso allowMission with
+        | .error "forbidden" => return some (jsonErr 404 "Mission not found")
+        | .error e => return some (jsonErr 500 e)
+        | .ok _ => return some (jsonResp 200 (.obj #[("received", .str msgId)]))
+      return some (jsonErr 400 "Unsupported client-inbox op")
+
     -- 7f. Mission Sub-Routes: `/api/control/missions/:id/{inbox-digest,stats,messages/context,client-run,client-status,client-transcript}`
     if segs.length >= 5 && segs[2]? == some "missions" then
       let mid := segs[3]!
@@ -3254,13 +3277,21 @@ def dispatchResourcesAndSystemRoute
         if !allowed then return some (jsonErr 404 "Mission not found")
         let .ok reqJv := OrbBin.Json.parseBytes bodyBytes | return some (jsonErr 400 "Invalid JSON")
         let op := ((reqJv.fieldStr? "op").getD "inspect").trimAscii.toString
-        let some _ := (reqJv.fieldStr? "client_id").bind parseUuidCanonical?
+        let some clientId := (reqJv.fieldStr? "client_id").bind parseUuidCanonical?
           | return some (jsonErr 409 "Invalid client_id UUID")
+        let allowMission := fun (m : String) => canAccessMission store m callerUserId bootstrapAdminId isLegacyUnscoped true
         if op == "inbox" || op == "inbox_all" then
-          return some (jsonResp 200 (.obj #[("messages", .arr #[])]))
+          let targetMid? := if op == "inbox" then some mid else none
+          let knownIds := ((reqJv.fieldArr? "known_mission_ids").getD #[]).filterMap JVal.asStr?
+          let msgs ← listClientInboxMessages store clientId targetMid? knownIds allowMission
+          return some (jsonResp 200 (.obj #[("messages", .arr msgs)]))
         if op == "received" then
-          let msgId := (reqJv.fieldStr? "message_id").getD ""
-          return some (jsonResp 200 (.obj #[("received", .str msgId)]))
+          let msgId := ((reqJv.fieldStr? "message_id").getD "").trimAscii.toString
+          let nowIso := formatEpochIso8601Utc (← nowEpoch)
+          match ← ackClientInboxMessage store msgId nowIso allowMission with
+          | .error "forbidden" => return some (jsonErr 404 "Mission not found")
+          | .error e => return some (jsonErr 500 e)
+          | .ok _ => return some (jsonResp 200 (.obj #[("received", .str msgId)]))
         if op == "inspect" then
           let missionStatus ← match ← execParamQuery store.missionsDb
             "SELECT COALESCE(status,'') FROM missions WHERE id=?1 LIMIT 1;" #[mid] with

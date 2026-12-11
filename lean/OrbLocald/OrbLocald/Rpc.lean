@@ -211,7 +211,7 @@ def supportedDesktopCommands : Array String := #[
   "local_agents_cyber_capabilities", "local_codex_speed_options", "local_agents_scan",
   "local_antigravity_models", "local_claude_models", "local_opencode_models", "local_agents_workspace", "local_agents_directory",
   "local_agents_write", "local_agents_poll", "local_agents_subscribe", "local_agents_unsubscribe", "local_agents_stop",
-  "local_wakeups_sync", "local_wakeups_cancel", "local_wakeups_discard",
+  "local_wakeups_sync", "local_wakeups_cancel", "local_wakeups_discard", "local_inbox_sync",
   "local_session_git", "local_machine_transfer", "local_machine_identity",
   "pick_upload_files", "pick_upload_folder", "grant_upload_folder", "revoke_upload_folder",
   "pick_working_directory", "read_upload_file", "read_upload_file_chunk", "stat_upload_file",
@@ -3879,6 +3879,11 @@ private def postCoreJson
     : IO (Except String (Nat × ByteArray)) := do
   let reqBody := (renderCompact payload).toUTF8
   let tok ← freshSessionToken apiUrl tok
+  if let some ov ← coreHttpTestOverrideRef.get then
+    return ← ov "POST" apiUrl subPath (.obj #[
+      ("token", .str tok),
+      ("payload", payload)
+    ])
   let reqHdrs : Array (String × String) := #[
     ("Authorization", s!"Bearer {tok}"),
     ("Content-Type", "application/json")
@@ -3908,6 +3913,8 @@ private def getCoreJson
     (subPath : String)
     : IO (Except String (Nat × ByteArray)) := do
   let tok ← freshSessionToken apiUrl tok
+  if let some ov ← coreHttpTestOverrideRef.get then
+    return ← ov "GET" apiUrl subPath (.obj #[("token", .str tok)])
   let reqHdrs : Array (String × String) := #[
     ("Authorization", s!"Bearer {tok}"),
     ("Accept", "application/json")
@@ -5385,6 +5392,8 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
             discard <| settleCoreClientRunReceipt
               stFin targetMissionId epRaw.trimAscii.toString tokRaw.trimAscii.toString
               settledRunId settledGen termStatus finalRs.text finalRs.activities
+            let hook ← postSettleInboxSyncHookRef.get
+            hook stRef (.obj #[("connection", .obj #[("api_url", .str epRaw), ("token", .str tokRaw)])])
     }
     cbsRef.set cbs
     let mut proxySetup : OrbBin.HarnessProxy.HarnessProxySetup := {}
@@ -7553,6 +7562,8 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
     return res
   | "local_wakeups_sync" =>
     return .ok (.obj #[("pending", .arr #[]), ("changed", .bool false), ("cancelled", .arr #[])])
+  | "local_inbox_sync" =>
+    return .ok (.obj #[("delivered", JVal.nat 0), ("changed", .bool false)])
   | "local_wakeups_cancel" =>
     let cur ← stRef.get
     let connObj := (args.field? "connection").getD args
@@ -7872,12 +7883,55 @@ private def dispatchRpcCommandCore (stRef : IO.Ref LocaldState) (cmd : String) (
     else
       return .error s!"unknown desktop command: {cmd}"
 
-private def handleLocalWakeupsSync (stRef : IO.Ref LocaldState) (args : JVal) : IO (Except String JVal) := do
-  ensurePersistedOriginsLoaded stRef
+def ensurePersistedConnectionLoaded (stRef : IO.Ref LocaldState) : IO Unit := do
+  let st ← stRef.get
+  if st.connectionJson != .null then return ()
+  match connectionFilePath? st with
+  | none => pure ()
+  | some path =>
+    if !(← path.pathExists) then return ()
+    try
+      let raw ← IO.FS.readFile path
+      match OrbBin.Json.parse raw.trimAscii.toString with
+      | .ok jv =>
+        noteConnection stRef jv
+        let saved := canonicalDesktopConnection jv
+        let cleanUrl := OrbBin.PosixExt.stripTrailingSlash ((saved.fieldStr? "api_url").getD "").trimAscii.toString
+        if cleanUrl.startsWith "https://" && !(cleanUrl.toList.any (fun (c : Char) => c.toNat ≤ 0x20 || c.toNat == 0x7F)) then
+          stRef.modify fun s =>
+            let b := { s.bridge with configuredTarget := cleanUrl, failoverOrigins := candidateOriginsFor cleanUrl }
+            { s with bridge := b }
+      | .error _ => pure ()
+    catch _ => pure ()
+
+private def resolveActiveCoreConnection (stRef : IO.Ref LocaldState) (args : JVal) : IO (String × String) := do
+  ensurePersistedConnectionLoaded stRef
   let cur ← stRef.get
   let connObj := (args.field? "connection").getD args
-  let apiUrl := ((connObj.fieldStr? "api_url").orElse (fun _ => connObj.fieldStr? "apiUrl")).getD cur.bridge.configuredTarget
-  let tok := ((connObj.fieldStr? "token").orElse (fun _ => connObj.fieldStr? "jwt")).getD ""
+  let argUrl := (((connObj.fieldStr? "api_url").orElse (fun _ => connObj.fieldStr? "apiUrl")).getD "").trimAscii.toString
+  let argTok := (((connObj.fieldStr? "token").orElse (fun _ => connObj.fieldStr? "jwt")).getD "").trimAscii.toString
+  let (sessEp, sessTok) ← latestSessionRef.get
+  let saved := canonicalDesktopConnection cur.connectionJson
+  let savedUrl := ((saved.fieldStr? "api_url").getD "").trimAscii.toString
+  let savedTok := ((saved.fieldStr? "token").getD "").trimAscii.toString
+  let rawUrl :=
+    if !argUrl.isEmpty then argUrl
+    else if !savedUrl.isEmpty then savedUrl
+    else if !sessEp.isEmpty then sessEp
+    else cur.bridge.configuredTarget.trimAscii.toString
+  let apiUrl := OrbBin.PosixExt.stripTrailingSlash rawUrl
+  let baseTok :=
+    if !argTok.isEmpty then argTok
+    else if !sessTok.isEmpty then sessTok
+    else savedTok
+  let tok ← freshSessionToken apiUrl baseTok
+  return (apiUrl, tok.trimAscii.toString)
+
+private def handleLocalWakeupsSync (stRef : IO.Ref LocaldState) (args : JVal) : IO (Except String JVal) := do
+  ensurePersistedOriginsLoaded stRef
+  let (apiUrl, tok) ← resolveActiveCoreConnection stRef args
+  let cur ← stRef.get
+  let connObj := .obj #[("api_url", .str apiUrl), ("token", .str tok)]
   if apiUrl.trimAscii.toString.isEmpty || tok.trimAscii.toString.isEmpty then
     return .ok (.obj #[("pending", .arr #[]), ("changed", .bool false), ("cancelled", .arr #[])])
   let .ok (status, body) ← getCoreJson cur apiUrl tok "/api/control/local-wakeups"
@@ -7954,12 +8008,217 @@ private def handleLocalWakeupsSync (stRef : IO.Ref LocaldState) (args : JVal) : 
     ("cancelled", .arr #[])
   ])
 
+/-- Poll Core's client inbox (`POST /api/control/client-inbox`) for messages and `resume` prompts
+    sent via Core to `placement_kind = 'client'` missions owned by this computer, start each idle
+    mission's next local turn through `local_run_launch`, and acknowledge receipt only after launch. -/
+def handleLocalInboxSync (stRef : IO.Ref LocaldState) (args : JVal) : IO (Except String JVal) :=
+  clientInboxSyncMutex.atomically do
+    ensurePersistedBindingsLoaded stRef
+    ensurePersistedOriginsLoaded stRef
+    let (apiUrl, tok0) ← resolveActiveCoreConnection stRef args
+    if apiUrl.isEmpty || tok0.isEmpty || !apiUrl.startsWith "https://" then
+      return .ok (.obj #[("delivered", JVal.nat 0), ("changed", .bool false)])
+    let tokRef ← IO.mkRef tok0
+    let postCoreWithRefresh (path : String) (body : JVal) : IO (Except String (Nat × ByteArray)) := do
+      let t1 ← tokRef.get
+      let st1 ← stRef.get
+      match ← postCoreJson st1 apiUrl t1 path body with
+      | .error e => return .error e
+      | .ok (401, b401) =>
+        match ← refreshDesktopSession stRef apiUrl t1 (fun p b => postCoreJson st1 apiUrl "" p b) with
+        | .ok rjv =>
+          if let some nextTok := (rjv.fieldStr? "token").filter (!·.trimAscii.toString.isEmpty) then
+            tokRef.set nextTok
+            let st2 ← stRef.get
+            return ← postCoreJson st2 apiUrl nextTok path body
+          return .ok (401, b401)
+        | .error _ => return .ok (401, b401)
+      | .ok okPair => return .ok okPair
+    let clientUuid ← ensureMachineId stRef
+    let stSnap ← stRef.get
+    let mut knownIds : Array String := #[]
+    for (bid, _) in stSnap.bindingsEntries do
+      let cleanBid := bid.trimAscii.toString
+      if !cleanBid.isEmpty && !knownIds.contains cleanBid && knownIds.size < 256 then
+        knownIds := knownIds.push cleanBid
+    for orig in stSnap.localOrigins do
+      if !orig.localSyncPending && !orig.syncLocalOnly && !orig.id.isEmpty && !knownIds.contains orig.id && knownIds.size < 256 then
+        knownIds := knownIds.push orig.id
+    let inboxReq : JVal := .obj #[
+      ("op", .str "inbox_all"),
+      ("client_id", .str clientUuid),
+      ("known_mission_ids", .arr (knownIds.map .str))
+    ]
+    let anchorId? :=
+      (stSnap.localOrigins.find? (fun r => !r.localSyncPending && !r.syncLocalOnly && !r.id.isEmpty)).map (·.id)
+    let mut useLegacyAnchor := false
+    let inboxResp ← match ← postCoreWithRefresh "/api/control/client-inbox" inboxReq with
+      | .ok (stCode, body) =>
+        if (stCode == 404 || stCode == 405) && anchorId?.isSome then
+          useLegacyAnchor := true
+          postCoreWithRefresh s!"/api/control/missions/{anchorId?.getD ""}/client-run" inboxReq
+        else
+          pure (.ok (stCode, body))
+      | .error e => pure (.error e)
+    let .ok (status, body) := inboxResp
+      | return .ok (.obj #[("delivered", JVal.nat 0), ("changed", .bool false)])
+    if status < 200 || status >= 300 then
+      return .ok (.obj #[("delivered", JVal.nat 0), ("changed", .bool false)])
+    let .ok parsed := OrbBin.Json.parseBytes body
+      | return .ok (.obj #[("delivered", JVal.nat 0), ("changed", .bool false)])
+    let messages := (parsed.fieldArr? "messages").getD #[]
+    if messages.isEmpty then
+      return .ok (.obj #[("delivered", JVal.nat 0), ("changed", .bool false)])
+    let nowSec ← OrbBin.PosixExt.nowEpoch
+    clientInboxBackoffRef.modify fun xs => xs.filter (fun (_, untilSec) => untilSec > nowSec)
+    let backoffs ← clientInboxBackoffRef.get
+    let mgr ← ensureWarmManager stRef
+    let mut deliveredCount : Nat := 0
+    let mut changed := false
+    for item in messages do
+      let msgId := ((item.fieldStr? "id").getD "").trimAscii.toString
+      let mid := (((item.fieldStr? "target_mission_id").orElse (fun _ => item.fieldStr? "mission_id")).getD "").trimAscii.toString
+      let content := (item.fieldStr? "content").getD ""
+      if !msgId.isEmpty && !mid.isEmpty && !content.trimAscii.toString.isEmpty &&
+          !(backoffs.any (fun (k, untilSec) => k == msgId && untilSec > nowSec)) then
+        let curNow ← stRef.get
+        let activeRun ← OrbBin.ClaudeControl.getRunState? mgr mid
+        let alreadyRunning := activeRun.any (!·.done) || curNow.localOrigins.any (fun r => r.id == mid && r.localRunActive)
+        if !alreadyRunning then
+          let bind? := (curNow.bindingsEntries.find? (fun (k, _) => k == mid)).map Prod.snd
+          let origin? := curNow.localOrigins.find? (fun r => r.id == mid)
+          let mut itemBackend := ((item.fieldStr? "backend").getD "").trimAscii.toString
+          let mut itemWorkDir := ((item.fieldStr? "working_directory").getD "").trimAscii.toString
+          let mut itemModel := ((item.fieldStr? "model_override").getD "").trimAscii.toString
+          let mut itemEffort := ((item.fieldStr? "model_effort").getD "").trimAscii.toString
+          let mut itemSession := ((item.fieldStr? "session_id").getD "").trimAscii.toString
+          if itemBackend.isEmpty && bind?.isNone && origin?.isNone then
+            let curTok ← tokRef.get
+            if let .ok (200, mBody) ← getCoreJson curNow apiUrl curTok s!"/api/control/missions/{mid}?include_history=false" then
+              if let .ok mJv := OrbBin.Json.parseBytes mBody then
+                itemBackend := ((mJv.fieldStr? "backend").getD "").trimAscii.toString
+                itemWorkDir := ((mJv.fieldStr? "working_directory").getD "").trimAscii.toString
+                itemModel := ((mJv.fieldStr? "model_override").getD "").trimAscii.toString
+                itemEffort := ((mJv.fieldStr? "model_effort").getD "").trimAscii.toString
+                itemSession := ((mJv.fieldStr? "session_id").getD "").trimAscii.toString
+          let harness :=
+            if !itemBackend.isEmpty then itemBackend
+            else ((bind?.bind (·.fieldStr? "harness")).orElse (fun _ => origin?.map (·.backend))).getD ""
+          let savedBin := ((bind?.bind (·.fieldStr? "bin")).getD "").trimAscii.toString
+          let binPath? ←
+            if !savedBin.isEmpty && (← (System.FilePath.mk savedBin).pathExists) then
+              pure (some savedBin)
+            else if harness.isEmpty then
+              pure none
+            else
+              OrbBin.ClaudeControl.resolveHarnessBinary? (defaultBinaryForLocalHarness harness) none
+          let rawCwd :=
+            if !itemWorkDir.isEmpty then itemWorkDir
+            else ((bind?.bind (·.fieldStr? "cwd")).orElse (fun _ => origin?.map (·.workingDirectory))).getD ""
+          let expandedCwd :=
+            if rawCwd == "~" && !curNow.homeDir.isEmpty then curNow.homeDir
+            else if rawCwd.startsWith "~/" && !curNow.homeDir.isEmpty then
+              curNow.homeDir ++ (rawCwd.drop 1).toString
+            else rawCwd
+          let validCwd? ← do
+            if expandedCwd.isEmpty then pure none
+            else
+              match ← canonicalizeExistingPath? expandedCwd with
+              | none => pure none
+              | some rp =>
+                if rp == "/" then pure none
+                else
+                  let lst ← OrbBin.PosixExt.statPath rp
+                  pure (if lst.exists_ && lst.isDir then some rp else none)
+          match binPath?, validCwd? with
+          | some binPath, some effCwd =>
+            let modelOv :=
+              if !itemModel.isEmpty then itemModel
+              else ((bind?.bind (·.fieldStr? "model")).orElse (fun _ => origin?.bind (·.modelOverride))).getD ""
+            let modelEff :=
+              if !itemEffort.isEmpty then itemEffort
+              else ((bind?.bind (·.fieldStr? "effort")).orElse (fun _ => origin?.bind (·.modelEffort))).getD ""
+            let boundSid := ((bind?.bind (·.fieldStr? "sessionId")).getD "").trimAscii.toString
+            let effSid := if !boundSid.isEmpty then boundSid else itemSession
+            let permMode := (bind?.bind (·.fieldStr? "permissionMode")).getD "bypassPermissions"
+            let planMode := (bind?.bind (·.fieldBool? "planMode")).getD false
+            let curTok ← tokRef.get
+            let connJv : JVal := .obj #[("api_url", .str apiUrl), ("token", .str curTok)]
+            let mut reqFields : Array (String × JVal) := #[
+              ("id", .str mid),
+              ("harness", .str harness),
+              ("bin", .str binPath),
+              ("cwd", .str effCwd),
+              ("prompt", .str content),
+              ("display_prompt", .str content),
+              ("message_id", .str msgId),
+              ("model", .str modelOv),
+              ("effort", .str modelEff),
+              ("session_id", .str effSid),
+              ("permission_mode", .str permMode),
+              ("planMode", .bool planMode),
+              ("spawn", .bool true),
+              ("connection", connJv)
+            ]
+            if let some acctSrc := (bind?.bind (·.fieldStr? "accountSource")).filter (!·.trimAscii.toString.isEmpty) then
+              reqFields := reqFields.push ("account_source", .str acctSrc)
+            match ← dispatchRpcCommandCore stRef "local_run_launch" (.obj #[("request", .obj reqFields), ("connection", connJv)]) none with
+            | .ok _ =>
+              clientInboxBackoffRef.modify fun xs => xs.filter (fun (k, _) => k != msgId)
+              let ackReq : JVal := .obj #[
+                ("op", .str "received"),
+                ("client_id", .str clientUuid),
+                ("mission_id", .str mid),
+                ("message_id", .str msgId)
+              ]
+              let ackPath := if useLegacyAnchor then s!"/api/control/missions/{mid}/client-run" else "/api/control/client-inbox"
+              discard <| postCoreWithRefresh ackPath ackReq
+              deliveredCount := deliveredCount + 1
+              changed := true
+            | .error _ =>
+              clientInboxBackoffRef.modify fun xs => (xs.filter (fun (k, _) => k != msgId)).push (msgId, nowSec + 15)
+          | _, _ =>
+            clientInboxBackoffRef.modify fun xs => (xs.filter (fun (k, _) => k != msgId)).push (msgId, nowSec + 30)
+    return .ok (.obj #[
+      ("delivered", JVal.nat deliveredCount),
+      ("changed", .bool changed)
+    ])
+
+/-- Install post-settle inbox drain hook so queued follow-up turns start immediately after a local run settles,
+    without using `initialize` inside `OrbLocald.Rpc` (preserving turbo-lean module caching). -/
+def installPostSettleInboxSyncHook : IO Unit :=
+  postSettleInboxSyncHookRef.set fun stRef args => do
+    let seqBefore := (← stRef.get).sseSeq
+    discard <| handleLocalInboxSync stRef args
+    if (← stRef.get).sseSeq != seqBefore then
+      notifySseWakeups
+
+partial def clientInboxPollLoop (stRef : IO.Ref LocaldState) (beat : Nat := 0) : IO Unit := do
+  IO.sleep 4000
+  if (← OrbBin.PosixExt.pollTermTrap) != 0 then return ()
+  try
+    let seq0 := (← stRef.get).sseSeq
+    discard <| handleLocalInboxSync stRef (.obj #[])
+    if beat % 3 == 0 then
+      discard <| handleLocalWakeupsSync stRef (.obj #[])
+    if (← stRef.get).sseSeq != seq0 then
+      notifySseWakeups
+  catch _ =>
+    pure ()
+  clientInboxPollLoop stRef (beat + 1)
+
+def startClientInboxWorker (stRef : IO.Ref LocaldState) : IO Unit := do
+  installPostSettleInboxSyncHook
+  discard <| IO.asTask (prio := .dedicated) (clientInboxPollLoop stRef 0)
+
 def dispatchRpcCommand (stRef : IO.Ref LocaldState) (cmd : String) (args : JVal)
     (pendingIO? : Option PendingRequestIO := none) : IO (Except String JVal) := do
   let seqBefore := (← stRef.get).sseSeq
   let res ←
     if cmd == "local_wakeups_sync" then
       handleLocalWakeupsSync stRef args
+    else if cmd == "local_inbox_sync" then
+      handleLocalInboxSync stRef args
     else
       dispatchRpcCommandCore stRef cmd args pendingIO?
   if (← stRef.get).sseSeq != seqBefore then

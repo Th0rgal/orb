@@ -5361,6 +5361,39 @@ private def handleForcedCliSyncRequest (dataRoot : String) (rawBody : ByteArray)
     ("triggered", .arr (triggered.map .str))
   ])
 
+private def enqueueClientMissionResume
+    (st : CoreAppState) (caller : CallerPrincipal) (m : MissionRecord)
+    (bodyJv : JVal) (content? : Option String) (selectedSkills : Array SelectedSkill)
+    (nowIso : String) (nowEpochSec : UInt64) : IO (Option (String × String)) := do
+  if m.status == "active" || m.status == "pending" then return none
+  let clientRawPrompt :=
+    match content? with
+    | some c => c
+    | none =>
+      if m.status == "interrupted" then
+        "Your previous turn was interrupted before it finished. Check what is already done, then continue from there. Do not redo finished work."
+      else "Continue."
+  let clientDeliv := if selectedSkills.isEmpty then clientRawPrompt else withDirective clientRawPrompt selectedSkills
+  if m.status == "paused" then
+    discard <| execParamQuery st.store.missionsDb
+      "UPDATE missions SET status='awaiting_user', updated_at=?2, state_revision=state_revision+1 WHERE id=?1 AND status='paused';"
+      #[m.id, nowIso]
+  let defResId ← nextUniqueId st "resume" nowEpochSec
+  let resMsgId := ((bodyJv.fieldStr? "client_message_id").filter (!·.trimAscii.toString.isEmpty)).getD defResId
+  let resEvPayload :=
+    renderCompact (.obj #[("type", .str "user_message"), ("id", .str resMsgId), ("content", .str clientRawPrompt), ("mission_id", .str m.id)])
+  if let .ok evSeq ← appendMissionEvent st.store m.id "user_message" resEvPayload nowIso then
+    discard <| execParamQuery st.store.missionsDb
+      "UPDATE mission_events SET event_id=?3, content=?4 WHERE mission_id=?1 AND seq=?2;"
+      #[m.id, toString evSeq, resMsgId, clientRawPrompt]
+  if let some tSink := st.telemetrySink? then
+    let actorUid? := if caller.isLegacyUnscoped || caller.userId.isEmpty then none else some caller.userId
+    let actorUname? := if caller.isLegacyUnscoped || caller.username.isEmpty then none else some caller.username
+    observeControlUserPrompt tSink (caller.isLegacyUnscoped || caller.role == "admin") actorUid? actorUname? m.id clientRawPrompt nowEpochSec
+  match ← enqueueStructuredFollowup st.store "core" resMsgId m.id clientDeliv "control_resume" nowIso with
+  | .error qErr => return some (resMsgId, qErr)
+  | .ok _ => return none
+
 set_option maxHeartbeats 2400000 in
 private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowEpochSec : UInt64) : IO (Except ByteArray CoreHttpResponse) := do
   let legacyManagedPrefix := "/api/managed/machines"
@@ -10109,9 +10142,23 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                 if let .error _ ← recordOrReplayIdempotency st.store receiptScope msgId status refusal nowIso then
                   return .ok (mkJson 500 "{\"error\":\"message_receipt_unconfirmed\"}")
               return .ok (mkJson status refusal)
-        if let .error _ ← appendMissionEvent st.store mid "user_message" evPayload nowIso then
+        match ← appendMissionEvent st.store mid "user_message" evPayload nowIso with
+        | .error _ =>
           if keyed then discard <| abortIdempotencySlot st.store receiptScope msgId
           return .ok (mkJson 500 "{\"error\":\"message_append_failed\"}")
+        | .ok evSeq =>
+          if !msgId.isEmpty then
+            discard <| execParamQuery st.store.missionsDb
+              "UPDATE mission_events SET event_id=?3, content=?4 WHERE mission_id=?1 AND seq=?2;"
+              #[mid, toString evSeq, msgId, content]
+        if let some m := mission? then
+          if m.placementKind == "client" && !isCloudBackendName m.backend && !delivContent.trimAscii.toString.isEmpty then
+            if let .error qErr ← enqueueStructuredFollowup st.store "core" msgId mid delivContent "control" nowIso then
+              if keyed then
+                if let .error _ ← abortIdempotencySlot st.store receiptScope msgId then
+                  return .ok (mkJson 500 "{\"error\":\"message_receipt_unconfirmed\"}")
+              return .ok (queueRefusal msgId qErr)
+            queued := true
       if !queued && !dispatchedRemote then
         if let some tSink := st.telemetrySink? then
           let actorUid? := if caller.isLegacyUnscoped || caller.userId.isEmpty then none else some caller.userId
@@ -10293,6 +10340,10 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
                 discard <| runConfiguredManagedLifecycle mst
                   { store := st.store, fleet := mf0, override? := st.managedProvisioningOverride? } rentedVmId "destroy" nowEpochSec
             return .ok (mkJson (remoteDispatchHttpStatus dispErr) (remoteDispatchErrorBody dispErr (← vpnExitShortageNote st dispErr)))
+      else if m.placementKind == "client" && !isCloudBackendName m.backend then
+        if let some (resMsgId, qErr) ← enqueueClientMissionResume st caller m bodyJv content? selectedSkills nowIso nowEpochSec then
+          return .ok (queueRefusal resMsgId qErr)
+        return .ok (mkJson 200 s!"\{\"id\":{jsonEscape mid},\"status\":{jsonEscape m.status},\"queued\":true{deliveredField}}")
       else
         let spawnWanted := (bodyJv.fieldBool? "spawn_harness").getD false
         if spawnWanted then

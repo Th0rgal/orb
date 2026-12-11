@@ -1985,6 +1985,7 @@ def dispatchMcpToolCall
     -- `operator_notes`, or `mission_events`.
     let mr? ← getMission? store mid
     let resolvedNodeOpt? ← resolveMissionRemoteNode? store mc? mid
+    let isClientTarget := (mr?.map (fun (mr : MissionRecord) => mr.placementKind == "client" && !isCloudBackendName mr.backend)).getD false
     let mut deliveryTarget? : Option (MissionRecord × String) := none
     if let some _ := remoteSup? then
       let some mr := mr?
@@ -1996,8 +1997,9 @@ def dispatchMcpToolCall
             s!"Mission `{mid}` has no live remote delivery target; use the REST control endpoint for local/cloud turns." nowIso
         deliveryTarget? := some (mr, targetNode)
       | none =>
-        return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "unsupported"
-          s!"Mission `{mid}` has no remote delivery target (placement={mr.placementKind}); send_message_to_mission cannot silently fall back to a note." nowIso
+        if !isClientTarget then
+          return ← failReservedOrErr store claims callerUserId toolName idemKeyTop "unsupported"
+            s!"Mission `{mid}` has no remote delivery target (placement={mr.placementKind}); send_message_to_mission cannot silently fall back to a note." nowIso
     let mut willQueue := false
     let mut concreteDeliveryTarget? : Option (MissionRecord × String) := deliveryTarget?
     let hasLiveInflight : Bool ← match ← execParamQuery store.missionsDb
@@ -2070,6 +2072,18 @@ def dispatchMcpToolCall
         if let .error e ← submitRemoteMissionTurn store mc? relayHub? broadcastHub? sup workingDir spec nowEpochSec then
           let outcome := if e.startsWith "remote_dispatch_uncertain:" || e.startsWith "remote_accept_persist_failed:" then "uncertain" else "failed"
           return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop outcome e nowIso
+    else if isClientTarget then
+      match ← appendMissionEvent store mid "user_message"
+        (renderCompact (.obj #[("id", .str noteId), ("content", .str content), ("source", .str "mcp")])) nowIso with
+      | .error _ =>
+        return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" "user message event failed" nowIso
+      | .ok evSeq =>
+        discard <| execParamQuery store.missionsDb
+          "UPDATE mission_events SET event_id=?3, content=?4 WHERE mission_id=?1 AND seq=?2;"
+          #[mid, toString evSeq, noteId, content]
+      match ← enqueueStructuredFollowup store "core" noteId mid content "mcp" nowIso with
+      | .ok _ => queued := true
+      | .error e => return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" e nowIso
     let resObj := JVal.obj #[
       ("ok", .bool true),
       ("mission_id", .str mid),
@@ -2205,6 +2219,37 @@ def dispatchMcpToolCall
             (renderCompact (.obj #[("content", .str effPrompt), ("source", .str "mcp_resume")])) nowIso
           let .ok settled ← recordSettledMcpAction store claims callerUserId toolName args
             (.obj #[("ok", .bool true), ("mission_id", .str mid), ("status", .str "active")]) nowIso mid
+            | return mcpErr "receipt_record_failed" "The mutation completed but its receipt could not be recorded. Reconcile the action." false
+          return mcpOk settled
+      if let some mr ← getMission? store mid then
+        if mr.placementKind == "client" && !isCloudBackendName mr.backend then
+          if mr.status == "active" || mr.status == "pending" then
+            return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "failed"
+              "Mission is already active on its client computer; use send_message_to_mission to queue steering or cancel_mission first." nowIso "mission_already_active"
+          let rawOpt := (args.fieldStr? "content").orElse (fun _ => (args.fieldStr? "prompt").orElse (fun _ => args.fieldStr? "message"))
+          let defaultResume :=
+            if mr.status == "interrupted" then
+              "Your previous turn was interrupted before it finished. Check what is already done, then continue from there. Do not redo finished work."
+            else "Continue."
+          let effPrompt :=
+            match rawOpt.map (·.trimAscii.toString) with
+            | some s => if s.isEmpty then defaultResume else s
+            | none => defaultResume
+          if mr.status == "paused" then
+            discard <| execParamQuery store.missionsDb
+              "UPDATE missions SET status='awaiting_user', updated_at=?2, state_revision=state_revision+1 WHERE id=?1 AND status='paused';"
+              #[mid, nowIso]
+          let resId ← if idemKeyTop.isEmpty then newUuidV4
+            else pure s!"mcp-res-{(LeanSys.Auth.bytesToHexLower (LeanSys.Auth.sha256Bytes (s!"{actionScope claims callerUserId toolName}:{idemKeyTop}".toUTF8))).take 24}"
+          if let .ok evSeq ← appendMissionEvent store mid "user_message"
+              (renderCompact (.obj #[("id", .str resId), ("content", .str effPrompt), ("source", .str "mcp_resume")])) nowIso then
+            discard <| execParamQuery store.missionsDb
+              "UPDATE mission_events SET event_id=?3, content=?4 WHERE mission_id=?1 AND seq=?2;"
+              #[mid, toString evSeq, resId, effPrompt]
+          if let .error qErr ← enqueueStructuredFollowup store "core" resId mid effPrompt "mcp_resume" nowIso then
+            return ← settleReservedMcpAction store claims callerUserId toolName idemKeyTop "uncertain" qErr nowIso
+          let .ok settled ← recordSettledMcpAction store claims callerUserId toolName args
+            (.obj #[("ok", .bool true), ("mission_id", .str mid), ("status", .str mr.status), ("queued", .bool true)]) nowIso mid
             | return mcpErr "receipt_record_failed" "The mutation completed but its receipt could not be recorded. Reconcile the action." false
           return mcpOk settled
       -- No node to run the turn on: say so; never mark the mission active.
