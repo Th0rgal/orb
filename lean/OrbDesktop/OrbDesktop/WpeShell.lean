@@ -1105,9 +1105,15 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
           prevVel := 0.0
           prevMs := 0
         let nextVel : Float :=
-          if isFingerScroll && dtMs >= 4.0 && dtMs <= 120.0 then
+          if isFingerScroll && dtMs >= 2.0 && dtMs <= 120.0 then
             let v := max (-24.0) (min 24.0 (dyPx / dtMs))
-            if !app.sbCoasting && app.sbLastMs > 0 && nowMs - app.sbLastMs <= 120 then app.sbVel * 0.45 + v * 0.55 else v
+            let isLiftDip : Bool :=
+              !app.sbCoasting && Float.abs app.sbVel >= 0.06 &&
+              Float.abs v < Float.abs app.sbVel * 0.35 &&
+              app.sbVel * v >= 0.0 && dtMs <= 45.0
+            if isLiftDip then app.sbVel * 0.85
+            else if !app.sbCoasting && app.sbLastMs > 0 && nowMs - app.sbLastMs <= 120 then app.sbVel * 0.45 + v * 0.55
+            else v
           else if dtMs > 120.0 || !isFingerScroll then 0.0
           else app.sbVel
         let acc := app.sbScrollRem + dy
@@ -1124,12 +1130,16 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     | .scrollStop finger =>
       if app.pointer.1 < sbWi then
         let nowMs ← IO.monoMsNow
-        let fresh := app.sbLastMs > 0 && nowMs - app.sbLastMs <= 60
-        let mut vel := accelerateFlickVel app.sbVel
+        let gapMs : Nat := if app.sbLastMs > 0 && nowMs > app.sbLastMs then nowMs - app.sbLastMs else 0
+        let rawVel :=
+          if app.sbLastMs == 0 || gapMs > 115 then 0.0
+          else if gapMs > 35 then app.sbVel * Float.exp (-(Float.ofNat (gapMs - 35)) / 80.0)
+          else app.sbVel
+        let mut vel := accelerateFlickVel rawVel
         if app.sbPrevMs > 0 && nowMs - app.sbPrevMs <= 220 && app.sbPrevVel * vel > 0.0 &&
            Float.abs app.sbPrevVel > 0.35 && Float.abs vel >= 0.55 then
           vel := max (-24.0) (min 24.0 (vel + 0.75 * app.sbPrevVel))
-        if finger && fresh && Float.abs vel >= 0.06 then
+        if finger && Float.abs vel >= 0.025 then
           app := { app with sbCoasting := true, sbVel := vel, sbPrevVel := 0.0, sbPrevMs := 0, sbLastMs := nowMs }
         else
           app := { app with sbCoasting := false, sbVel := 0.0, sbPrevVel := 0.0, sbPrevMs := 0 }
@@ -1189,17 +1199,17 @@ def pollFrame (rt : RuntimeState App) : IO (App × Damage) := do
     | _ => pure ()
   app ← flushWebScroll app pendingWebScroll
   app := { app with pending := #[] }
-  -- Advance native sidebar kinetic inertia at display refresh rate (tau = 420 ms).
+  -- Advance native sidebar kinetic inertia at display refresh rate (tau = 380 ms).
   if app.sbCoasting then
     let nowMs ← IO.monoMsNow
-    let dtMs : Float := if app.sbLastMs > 0 && nowMs > app.sbLastMs then min 64.0 (Float.ofNat (nowMs - app.sbLastMs)) else 16.0
+    let dtMs : Float := if app.sbLastMs > 0 && nowMs > app.sbLastMs then min 64.0 (Float.ofNat (nowMs - app.sbLastMs)) else 8.0
     if dtMs > 0.0 then
-      let decay := Float.exp (-dtMs / 420.0)
+      let decay := Float.exp (-dtMs / 380.0)
       let stepSub : Int := (app.sbVel * dtMs * 64.0).toInt64.toInt
       let nextVel := app.sbVel * decay
       let acc := app.sbScrollRem + stepSub
       let step := acc / 64
-      if Float.abs nextVel < 0.015 then
+      if Float.abs nextVel < 0.012 then
         app := { app with sbCoasting := false, sbVel := 0.0, sbScrollRem := 0, sbLastMs := nowMs }
       else
         app := { app with sbVel := nextVel, sbScrollRem := acc - step * 64, sbLastMs := nowMs }
@@ -1584,7 +1594,7 @@ def run (cfg : RuntimeConfig) (shapeWith : ShapeWithFonts) : IO UInt32 := do
           (animationVisible := fun rt => rt.app.sbCoasting || rt.app.pendingSelect.isSome || (rt.windowFocused && rt.app.running && rt.app.sidebarVisible) ||
             PageWatchdog.needsTimer rt.app.watchdog)
           (animationPeriodMs := fun rt =>
-            if rt.app.sbCoasting then 16
+            if rt.app.sbCoasting then 8
             else if rt.app.pendingSelect.isSome || (rt.windowFocused && rt.app.running && rt.app.sidebarVisible) then 83
             else PageWatchdog.checkEveryMs)
           (cursorShape := cursorAt)
