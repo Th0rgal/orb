@@ -1,0 +1,113 @@
+import { createSignal, useContext } from "solid-js";
+import { render, waitFor, cleanup } from "@solidjs/testing-library";
+import { afterEach, expect, it, vi } from "vitest";
+import { FilePanelProvider } from "../src/FilePanel";
+import { FileReferenceContext, type ReferenceResolver } from "../src/fileReferenceContext";
+import type { Mission } from "../src/api";
+
+type Op = { mission_id?: string; action: string; path?: string };
+const requests: Op[] = [];
+// Each mission's workspace holds only its own files.
+const files: Record<string, Record<string, string>> = {
+  A: { "a-only.md": "# Alpha file" },
+  B: { "b-only.md": "# Beta file" },
+  C: {},
+};
+
+vi.mock("../src/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/api")>();
+  return {
+    ...actual,
+    getProjectController: vi.fn(async () => ({ settings: {} })),
+    getProjectCron: vi.fn(async () => ({ settings: {} })),
+    api: vi.fn(async (path: string, init?: RequestInit) => {
+      if (path !== "/api/file-resources") return {};
+      const q = JSON.parse(String(init?.body)) as Op;
+      requests.push(q);
+      if (q.action === "roots")
+        return { sources: [{ id: "workspace", label: "Workspace", available: true }] };
+      if (q.action === "list")
+        return {
+          entries: q.path ? [] : Object.keys(files[q.mission_id!] ?? {}).map((name) => ({ name, path: name, kind: "file" })),
+        };
+      if (q.action === "read") {
+        const content = files[q.mission_id!]?.[q.path!];
+        if (content === undefined)
+          throw new actual.ApiError(404, '{"error":"File not found","message":"File not found"}');
+        return { content, size: content.length, binary: false, truncated: false };
+      }
+      return { entries: [] };
+    }),
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+  requests.length = 0;
+});
+
+const mission = (id: string) => ({ id, status: "active", title: id }) as unknown as Mission;
+const ref = (path: string) => ({ source: "workspace", path, name: path, kind: "file" });
+
+function mount(initial: string) {
+  const [current, setCurrent] = createSignal(initial);
+  let resolver!: ReferenceResolver;
+  const Capture = () => {
+    resolver = useContext(FileReferenceContext)!;
+    return null;
+  };
+  const view = render(() => (
+    <div class="app">
+      <FilePanelProvider missionOpen={current()} scope={{ mission: mission(current()) }}>
+        <div class="chat" />
+        <Capture />
+      </FilePanelProvider>
+    </div>
+  ));
+  const panel = () => view.container.querySelector(".file-panel:not(.btw-sidebar)");
+  return { ...view, setCurrent, resolver: () => resolver, panel };
+}
+
+const reads = (missionId: string, path: string) =>
+  requests.filter((r) => r.action === "read" && r.mission_id === missionId && r.path === path);
+
+it("keeps the file panel per session and never reads one session's file in another workspace", async () => {
+  const ui = mount("A");
+  ui.resolver().open([ref("a-only.md")]);
+  await waitFor(() => expect(ui.getByText("Alpha file")).toBeTruthy());
+
+  // Switch to B, which never opened the panel.
+  ui.setCurrent("B");
+  await new Promise((r) => setTimeout(r, 50));
+  expect(reads("B", "a-only.md")).toEqual([]);
+  expect(ui.panel()).toBeNull();
+  expect(ui.queryByText(/File not found/)).toBeNull();
+
+  // B gets its own file.
+  ui.resolver().open([ref("b-only.md")]);
+  await waitFor(() => expect(ui.getByText("Beta file")).toBeTruthy());
+
+  // Back to A: A's file is restored from A's workspace.
+  const before = reads("A", "a-only.md").length;
+  ui.setCurrent("A");
+  await waitFor(() => expect(ui.getByText("Alpha file")).toBeTruthy());
+  expect(reads("A", "a-only.md").length).toBe(before + 1);
+  expect(ui.panel()).not.toBeNull();
+
+  // And B again restores B's own state.
+  ui.setCurrent("B");
+  await waitFor(() => expect(ui.getByText("Beta file")).toBeTruthy());
+  expect(reads("B", "a-only.md")).toEqual([]);
+  expect(reads("A", "b-only.md")).toEqual([]);
+});
+
+it("a remembered file that no longer exists degrades to the empty panel, not a raw 404", async () => {
+  const ui = mount("C");
+  ui.resolver().open([ref("gone.md")]);
+  await waitFor(() => expect(reads("C", "gone.md").length).toBe(1));
+  await waitFor(() => expect(ui.getByText(/no longer exists/)).toBeTruthy());
+  expect(ui.queryByText(/"error"/)).toBeNull();
+  expect(ui.queryByText(/Couldn’t open files/)).toBeNull();
+  expect(ui.getByRole("button", { name: "Open File" })).toBeTruthy();
+});
