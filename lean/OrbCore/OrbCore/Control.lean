@@ -723,7 +723,8 @@ private def fallbackCatalogProviders : Array (String × String × String × Stri
     ("gpt-6.2-sol", "GPT-6.2 Sol", "Newest Codex flagship for complex reasoning and coding. Default."),
     ("gpt-6.1-sol", "GPT-6.1 Sol", "Previous Codex flagship (efforts low..ultra)."),
     ("gpt-6.1-terra", "GPT-6.1 Terra", "GPT-6.1 model with lower cost than Sol (efforts low..ultra)."),
-    ("gpt-6.2-astra", "GPT-6.2 Astra", "OpenAI's most capable Codex model for the hardest projects (efforts low..max), 272K context."),
+    ("gpt-6.3-astra", "GPT-6.3 Astra", "OpenAI's newest flagship Codex model for the hardest projects (efforts low..max), 1.05M context."),
+    ("gpt-6.2-astra", "GPT-6.2 Astra", "OpenAI's previous flagship Codex model for the hardest projects (efforts low..max), 272K context."),
     ("gpt-6-astra", "GPT-6 Astra", "OpenAI's GPT-6 flagship in Codex (efforts low..ultra)."),
     ("gpt-6-sol", "GPT-6 Sol", "GPT-6 model for complex reasoning and coding (efforts low..ultra)."),
     ("gpt-6-luna", "GPT-6 Luna", "GPT-6 model optimized for speed and cost (efforts low..max)."),
@@ -748,6 +749,7 @@ private def fallbackCatalogProviders : Array (String × String × String × Stri
     ("meta/muse-wonder", "Meta Muse Wonder 1.0", "Meta Muse Wonder 1.0 via OpenRouter"),
     ("meta/muse-ember", "Meta Muse Ember 1.0", "Meta Muse Ember 1.0 via OpenRouter"),
     ("openai/gpt-6.1-sol", "GPT-6.1 Sol", "OpenAI GPT-6.1 Sol via OpenRouter"),
+    ("openai/gpt-6.3-astra", "OpenAI GPT-6.3 Astra", "OpenAI GPT-6.3 Astra via OpenRouter"),
     ("openai/gpt-6-astra", "OpenAI GPT-6 Astra", "OpenAI GPT-6 Astra via OpenRouter")
   ])
 ]
@@ -5262,7 +5264,8 @@ def renderBackendModelsJson (st : CoreAppState) (caller : CallerPrincipal) (rawT
     mkOpt "gpt-6.2-sol" "OpenAI (Subscription) — GPT-6.2 Sol" "Newest Codex flagship for complex reasoning and coding. Default.",
     mkOpt "gpt-6.1-sol" "OpenAI (Subscription) — GPT-6.1 Sol" "Previous Codex flagship (efforts low..ultra).",
     mkOpt "gpt-6.1-terra" "OpenAI (Subscription) — GPT-6.1 Terra" "GPT-6.1 model with lower cost than Sol (efforts low..ultra).",
-    mkOpt "gpt-6.2-astra" "OpenAI (Subscription) — GPT-6.2 Astra" "OpenAI's most capable Codex model for the hardest projects (efforts low..max), 272K context.",
+    mkOpt "gpt-6.3-astra" "OpenAI (Subscription) — GPT-6.3 Astra" "OpenAI's newest flagship Codex model for the hardest projects (efforts low..max), 1.05M context.",
+    mkOpt "gpt-6.2-astra" "OpenAI (Subscription) — GPT-6.2 Astra" "OpenAI's previous flagship Codex model for the hardest projects (efforts low..max), 272K context.",
     mkOpt "gpt-6-astra" "OpenAI (Subscription) — GPT-6 Astra" "OpenAI's GPT-6 flagship in Codex (efforts low..ultra).",
     mkOpt "gpt-6-sol" "OpenAI (Subscription) — GPT-6 Sol" "GPT-6 model for complex reasoning and coding (efforts low..ultra).",
     mkOpt "gpt-6-luna" "OpenAI (Subscription) — GPT-6 Luna" "GPT-6 model optimized for speed and cost (efforts low..max).",
@@ -5283,6 +5286,7 @@ def renderBackendModelsJson (st : CoreAppState) (caller : CallerPrincipal) (rawT
     mkOpt "anthropic/claude-sonnet-5-5" "Anthropic — Claude Sonnet 5.5" "",
     mkOpt "anthropic/claude-sonnet-4-6" "Anthropic — Claude Sonnet 4.6" "",
     mkOpt "openai/gpt-6.1-sol" "OpenAI — GPT-6.1 Sol" "",
+    mkOpt "openai/gpt-6.3-astra" "OpenAI — GPT-6.3 Astra" "",
     mkOpt "openai/gpt-6-astra" "OpenAI — GPT-6 Astra" "",
     mkOpt "xai/grok-4.7" "xAI — Grok 4.7" "",
     mkOpt "muse/muse-wonder-1.0" "Meta Muse — Muse Wonder 1.0" "",
@@ -5293,7 +5297,7 @@ def renderBackendModelsJson (st : CoreAppState) (caller : CallerPrincipal) (rawT
   let mut seenOpenCode : Array String := #[
     "anthropic/claude-opus-5-5", "anthropic/claude-opus-5", "anthropic/claude-fable-5-2",
     "anthropic/claude-mythos-5-2", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-4-6",
-    "openai/gpt-6.1-sol", "openai/gpt-6-astra", "xai/grok-4.7",
+    "openai/gpt-6.3-astra", "openai/gpt-6.1-sol", "openai/gpt-6-astra", "xai/grok-4.7",
     "muse/muse-wonder-1.0", "muse/muse-ember-1.0", "muse/muse-spark-1.3-contributor", "muse/muse-spark-1.3"
   ]
   let configured ← configuredOpenCodeOptions st.store caller.userId isAdm
