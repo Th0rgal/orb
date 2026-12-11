@@ -342,8 +342,9 @@ function MissionDock(p: {
       ? (syncDelayed() ? ["local-sync is-syncing", "Syncing…", "Syncing to Core…"] : null)
       : ["local-sync", "Local", "Saved locally"];
   };
-  const catalogMachine = () => p.mission && localBinding(p.mission.id) ? "local" : missionAssignedNode(p.mission) ?? "core";
-  const choice = () => harnessChoices(catalogMachine()).find((c) => c.backend.id === p.mission?.backend);
+  const binding = () => p.mission ? localBinding(p.mission.id) : undefined;
+  const catalogMachine = () => binding() ? "local" : missionAssignedNode(p.mission) ?? "core";
+  const choice = () => harnessChoices(catalogMachine(), binding()?.accountSource).find((c) => c.backend.id === p.mission?.backend);
   const harnessName = () => choice()?.backend.name ?? p.mission?.backend ?? "";
   const modelId = () => (p.mission?.backend === "antigravity" ? antigravityBaseModel(p.mission?.model_override) : p.mission?.model_override) || "";
   const modelLabel = createMemo(() => {

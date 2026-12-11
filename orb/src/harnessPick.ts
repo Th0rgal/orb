@@ -4,7 +4,7 @@ import { destinationHarnessChoices } from "./harness-models";
 import { isAutoManagedTarget } from "./machines/nodes";
 import { createSignal } from "solid-js";
 import { normalizeEffort } from "./effort";
-import { localAccountSource } from "./localAccounts";
+import { localAccountSource, type LocalAccountSource } from "./localAccounts";
 import {
   localInstalled,
   refreshLocalAgents,
@@ -77,15 +77,16 @@ export function refreshDestinationCatalog(machine?: string) {
   }
 }
 
-export const harnessChoices = (machine = "core"): HarnessChoice[] => {
+export const harnessChoices = (machine = "core", accountSourceOverride?: LocalAccountSource): HarnessChoice[] => {
   const version = connectionVersion(), nodeModels = nodeAntigravityModels();
-  const antigravityUsesCore = machine !== "local" || localAccountSource("antigravity") === "core";
+  const sourceFor = (id: string) => accountSourceOverride ?? localAccountSource(id);
+  const antigravityUsesCore = machine !== "local" || sourceFor("antigravity") === "core";
   // Antigravity on Core accounts lists the models Core's accounts offer, like a node.
   const models = !antigravityUsesCore
     ? (localInstalled().find(row => row.id === "antigravity")?.models ?? [])
     : (nodeModels[`${version}:${machine}`] ?? nodeModels[`${version}:core`]);
   // With Core accounts a local harness runs Core's catalog, not what its local login can reach.
-  const localModels = (id: string) => machine === "local" && localAccountSource(id) === "local"
+  const localModels = (id: string) => machine === "local" && sourceFor(id) === "local"
     ? (localInstalled().find(row => row.id === id)?.models ?? []) : [];
   const claude = localModels("claudecode");
   const opencode = localModels("opencode");
