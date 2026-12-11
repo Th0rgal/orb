@@ -871,6 +871,11 @@ def installCoreHostAntigravityLogin (root missionId oauthFile : String) (account
   if let .error _ ← ensurePrivateDir0700 home then return .error "antigravity_login_unavailable"
   let file := home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
   if let .error _ ← writeAtomicPrivate0600 file doc.toUTF8 then return .error "antigravity_login_unavailable"
+  -- Deny `agy`'s built-in `schedule` tool, whose cron would keep the turn running for an hour
+  -- (`ClaudeControl.antigravityNoScheduleHooksJson`, as node turns install it).
+  if let .error _ ← writeAtomicPrivate0600 (home / ".gemini" / "config" / "hooks.json")
+      (OrbBin.ClaudeControl.antigravityNoScheduleHooksJson ++ "\n").toUTF8 then
+    return .error "antigravity_login_unavailable"
   -- Which account this turn runs as, so its end can park that account and fail over
   -- (`coreHostAntigravityAccount?`, `Control.onTurnFinished`).
   if !accountId.isEmpty then
