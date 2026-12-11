@@ -1837,6 +1837,7 @@ private def prepareJobOutsideLockInner
       if !cfg.autoUpdateStateDir.isEmpty then
         let toolsBin := OrbNode.AutoUpdate.managedToolsBinDir cfg.autoUpdateStateDir
         if ← (System.FilePath.mk toolsBin).pathExists then
+          discard <| OrbNode.AutoUpdate.pruneBrokenManagedWrapper (System.FilePath.mk toolsBin / "codex") "codex"
           let curPath := (envPairs.find? (fun (k, _) => k == "PATH")).map Prod.snd |>.getD "/usr/local/bin:/usr/bin:/bin"
           if !(curPath.startsWith (toolsBin ++ ":")) then
             envPairs := mergeEnvPair envPairs "PATH" s!"{toolsBin}:{curPath}"

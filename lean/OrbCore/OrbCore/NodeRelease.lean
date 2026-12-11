@@ -132,9 +132,9 @@ def defaultCliBundleManifestJVal : JVal :=
     ]),
     ("codex", .obj #[
       ("bin", .str "codex"),
-      ("version", .str "0.166.0"),
-      ("url", .str "https://registry.npmjs.org/@openai/codex/-/codex-0.166.0-linux-x64.tgz"),
-      ("sha256", .str "cbc00a26d3d0e2ceefc4be8891f8a81ef1e349b3b175bc0ae308762bc001fd93"),
+      ("version", .str "0.176.0"),
+      ("url", .str "https://registry.npmjs.org/@openai/codex/-/codex-0.176.0-linux-x64.tgz"),
+      ("sha256", .str "7ba73f8027b7e4b0b42b56dc9a9c5cad38aa74e5df1755903724e67dab34886f"),
       ("format", .str "codex-npm-tgz")
     ]),
     ("opencode", .obj #[
