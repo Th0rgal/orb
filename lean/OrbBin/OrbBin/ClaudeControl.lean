@@ -1799,6 +1799,29 @@ def antigravityCliOptions (model : String) (effort? sessionId? : Option String)
   if disableSlashCommands then args := args.push "--disable-slash-commands"
   return args ++ #["--output-format", "stream-json"]
 
+/-- `agy`'s built-in `schedule` tool (a cron or timer) keeps a print-mode run alive until the cron
+    ends, so the turn never finishes and Core's hung-run watchdog stops it an hour later. `agy` has
+    no setting that removes a built-in tool (`--settings` permission rules cover only commands,
+    files, URLs and MCP tools), so every Orb turn installs this user-level `PreToolUse` hook: the
+    call fails at once with a reason that names Orb's `schedule_wakeup`, and the turn ends normally.
+    Claude Code's equivalent is `--disallowedTools CronCreate,CronDelete,CronList`. -/
+def antigravityNoScheduleHooksJson : String :=
+  let decision := renderCompact (.obj #[
+    ("decision", .str "deny"),
+    ("reason", .str ("Orb does not allow the schedule tool: its cron keeps this turn running " ++
+      "until Orb stops it. To continue later, call the sandboxed MCP tool schedule_wakeup instead."))])
+  renderCompact (.obj #[("orb-no-schedule", .obj #[("PreToolUse", .arr #[.obj #[
+    ("matcher", .str "^schedule$"),
+    ("hooks", .arr #[.obj #[("command", .str ("echo " ++ shellSingleQuote decision))]])]])])])
+
+/-- Shell step that atomically writes `antigravityNoScheduleHooksJson` to
+    `$HOME/.gemini/config/hooks.json` (`0600`) before a remote `agy` turn. -/
+def antigravityNoScheduleHooksPrelude : String :=
+  "(umask 077; mkdir -p \"$HOME/.gemini/config\" && " ++
+  "printf '%s\\n' " ++ shellSingleQuote antigravityNoScheduleHooksJson ++
+  " > \"$HOME/.gemini/config/.hooks.json.$$\" && " ++
+  "mv -f \"$HOME/.gemini/config/.hooks.json.$$\" \"$HOME/.gemini/config/hooks.json\") || exit 1; "
+
 /-- A one-shot CLI launch: its arguments, and the prompt it reads from standard input.
     The prompt is never an argument for the harnesses that can read it from stdin: Linux caps
     one exec argument at 128 KiB (`MAX_ARG_STRLEN`) and a turn prompt can be larger

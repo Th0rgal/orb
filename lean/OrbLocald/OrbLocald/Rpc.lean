@@ -4112,6 +4112,10 @@ def coreAntigravitySetup (post : CorePost) (model stateRoot missionId agyBin : S
       return .error s!"Core accounts: could not prepare the private Antigravity home ({e})."
   let realHome := ((← IO.getEnv "HOME").getD "").trimAscii.toString
   hydrateAntigravityPrivateHome realHome home
+  let hooksFile := System.FilePath.mk home / ".gemini" / "config" / "hooks.json"
+  if let .error _ ← OrbBin.PosixExt.writeAtomicPrivate0600 hooksFile
+      OrbBin.ClaudeControl.antigravityNoScheduleHooksJson.toUTF8 then
+    return .error "Core accounts: could not write Orb's Antigravity hooks into the mission's private home."
   match ← fetchCoreAntigravityAccount post missionId model clientBuild with
   | .error e => return .error e
   | .ok acct =>
