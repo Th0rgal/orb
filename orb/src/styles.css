@@ -3111,10 +3111,13 @@ select.orb-select-native:disabled { cursor: default; }
 .machine-node-option .menu-title { display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
 .machine-node-option .machine-node-state { flex-shrink:0; }
 
-/* Subscription meters use the entire account body, with metadata above. */
+/* Subscription meters use the entire account body, with metadata above.
+   The header highlights on its own :hover, not :has(> .p-acc-btn:hover): WebKit does not
+   re-evaluate :has(:hover) when a scroll moves rows under a still pointer, so the old row
+   stayed lit after scrolling the Inference page. */
 .p-account-header { display:flex;align-items:center;gap:2px;padding-right:8px;transition:background .12s ease; }
 .p-account-header > .p-acc { flex:1;min-width:0;padding-right:6px; }
-.p-account-header:has(> .p-acc-btn:hover), .p-acc-wrap > .p-acc-btn:hover { background:color-mix(in srgb, var(--fg) 2.5%, transparent); }
+.p-account-header:hover, .p-acc-wrap > .p-acc-btn:hover { background:color-mix(in srgb, var(--fg) 2.5%, transparent); }
 .p-account-menu { width:26px;height:26px;flex:none;color:var(--fg-3); }
 .p-account-menu[aria-expanded="true"] { background:var(--bg-active);color:var(--fg); }
 .p-acc-wrap.is-disabled > .p-account-header > .p-acc { opacity:.6; }
