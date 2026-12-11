@@ -27,7 +27,7 @@ import { adoptTransferredWorkspace } from "../machineTransfer";
 import { NativeInteraction } from "../NativeInteraction";
 import { imagePrompt, stageRemoteImages, type DraftImage } from "../imageAttachments";
 import { ErrorToast } from "../toast";
-import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
+import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, isLocalBusyRefusal, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
 import { chipToAttachment, loadAttachItems, mentionedChips, type AttachChip } from "../attach";
 import { shallowEqual } from "../poll";
 import { Show, Suspense, batch, createMemo, createSignal, createEffect, lazy, on, onCleanup, onMount, untrack } from "solid-js";
@@ -1527,9 +1527,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       }
       for (const draft of drafts) {
         const norm = normalizeFollowupPrompt(draft.text);
-        // Never promote a queued (`waiting: true`) draft into the main transcript as a sent
-        // user bubble on failure or sendError — a rejected/failed queued message was not accepted.
-        if (!draft.waiting && !known.has(draft.id) && (!norm || (norm !== lastCanonicalUserNorm && !projectedTexts.has(norm)))) {
+        if ((!draft.waiting||draft.failed||sendError())&&!known.has(draft.id) && (!norm || (norm !== lastCanonicalUserNorm && !projectedTexts.has(norm)))) {
           known.add(draft.id);
           if (norm) projectedTexts.add(norm);
           projected.push({kind:'user',key:`user:${draft.id}`,messageId:draft.id,text:draft.text,images:draft.images});
@@ -1726,11 +1724,10 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       if (explicitId) endHandoff(targetMissionId, explicitId);
       if (retryMessage?.id) endHandoff(targetMissionId, retryMessage.id);
       log.warn("mission.send", errorText(e), { mission: targetMissionId, message: explicitId ?? retryMessage?.id });
-      const definitiveRejection = e instanceof MessageRejectedError || (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408);
-      if (definitiveRejection) {
-        retryMessage = null;
-        // Core definitively refused this message (e.g. 409 local_run_busy with
-        // message_accepted: false, queued: false). Drop the optimistic entry so it
+      if (e instanceof MessageRejectedError || (e instanceof ApiError && e.status < 500 && e.status !== 408)) retryMessage = null;
+      if (isLocalBusyRefusal(e)) {
+        // Core refused this local turn with a replayable 409/503 busy refusal
+        // (`message_accepted: false, queued: false`). Drop the optimistic entry so it
         // never lingers as a ghost accepted turn, and let Composer restore the draft
         // so a subsequent send gets a fresh client_message_id.
         drafts.remove(attemptId);
