@@ -1508,8 +1508,10 @@ private def launchOrReuseWarmClaude
   let envPairs ← currentEnvPairs
   let mut envStrs : Array String := #[]
   for (k, v) in envPairs do
-    if k != "CLAUDECODE" && !extraEnv.any (fun (ek, _) => ek == k) then
+    if k != "CLAUDECODE" && k != "SANDBOXED_SH_MISSION_ID" && !extraEnv.any (fun (ek, _) => ek == k) then
       envStrs := envStrs.push s!"{k}={v}"
+  if !missionId.trimAscii.isEmpty && !extraEnv.any (fun (ek, _) => ek == "SANDBOXED_SH_MISSION_ID") then
+    envStrs := envStrs.push s!"SANDBOXED_SH_MISSION_ID={missionId.trimAscii.toString}"
   for (k, v) in extraEnv do
     envStrs := envStrs.push s!"{k}={v}"
   -- Use `/bin/sh -c 'cd "$1" && shift && exec "$@"' sh <cwd> <binPath> <claudeArgs...>` so child starts cleanly in `cwd`
@@ -3290,8 +3292,11 @@ def startHarnessTurn
       if extraArgs.isEmpty || baseArgs.isEmpty then baseArgs
       else if harness == "antigravity" then extraArgs ++ baseArgs
       else (baseArgs.extract 0 1) ++ extraArgs ++ (baseArgs.extract 1 baseArgs.size)
-    let envPairs := (← currentEnvPairs).filter (fun (k, _) => !extraEnv.any (fun (ek, _) => ek == k)) ++ extraEnv
+    let envPairs := (← currentEnvPairs).filter (fun (k, _) =>
+      k != "SANDBOXED_SH_MISSION_ID" && !extraEnv.any (fun (ek, _) => ek == k)) ++ extraEnv
     let mut envStrs := envPairs.map fun (k, v) => s!"{k}={v}"
+    if !id.trimAscii.isEmpty && !envPairs.any (fun (k, _) => k == "SANDBOXED_SH_MISSION_ID") then
+      envStrs := envStrs.push s!"SANDBOXED_SH_MISSION_ID={id.trimAscii.toString}"
     if !envPairs.any (fun (k, _) => k == "NO_COLOR") then
       envStrs := envStrs.push "NO_COLOR=1"
     if harness == "opencode" && !envPairs.any (fun (k, _) => k == "OPENCODE_PERMISSION") && permissionMode != .plan then
