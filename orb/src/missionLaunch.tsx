@@ -268,6 +268,13 @@ export function launchRefusal(error: unknown, project?: string | null): LaunchRe
   return { kind: "other", message: launchError(error) };
 }
 
+export function isLocalBusyRefusal(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  const body = errorBody(error);
+  const code = typeof body?.error === "string" ? body.error : null;
+  return code === "local_run_busy" || code === "local_launcher_unavailable";
+}
+
 export function launchError(error: unknown): string {
   if (error instanceof ApiError && /remote_command.*required/i.test(error.detail)) return TYPED_LAUNCH_UNSUPPORTED;
   if (error instanceof ApiError) {
