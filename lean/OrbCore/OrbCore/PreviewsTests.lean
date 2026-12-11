@@ -41,7 +41,7 @@ def run (store : OrbCore.Store.CoreStore) : IO Unit := do
 
   -- 5. SQLite persistence & TTL expiration
   let now : UInt64 := 1_760_000_000
-  let rec : PreviewRecord := {
+  let pRec : PreviewRecord := {
     id := "testprev01"
     missionId := "11111111-1111-4111-8111-111111111111"
     nodeId := "ashur"
@@ -53,16 +53,16 @@ def run (store : OrbCore.Store.CoreStore) : IO Unit := do
     createdAt := now
     expiresAt := now + 3600
   }
-  match ← insertPreviewRecord store rec with
+  match ← insertPreviewRecord store pRec with
   | .ok () => pure ()
   | .error e => throw <| IO.userError s!"[PreviewsTests] insert failed: {e}"
   let found? ← lookupPreviewRecord? store "testprev01" (now + 10)
   assertTrue "lookup active preview" (found?.map (·.port) == some 3100)
-  let listed ← listPreviewRecords store (some rec.missionId) (now + 10)
+  let listed ← listPreviewRecords store (some pRec.missionId) (now + 10)
   assertTrue "list active preview" (listed.any (fun r => r.id == "testprev01"))
   let expired? ← lookupPreviewRecord? store "testprev01" (now + 3601)
   assertTrue "expired preview pruned on lookup" expired?.isNone
-  let listedAfter ← listPreviewRecords store (some rec.missionId) (now + 3601)
+  let listedAfter ← listPreviewRecords store (some pRec.missionId) (now + 3601)
   assertTrue "expired preview absent from list" (!listedAfter.any (fun r => r.id == "testprev01"))
   IO.println "[PreviewsTests] all assertions passed"
 

@@ -5403,7 +5403,6 @@ private def enqueueClientMissionResume
   | .error qErr => return some (resMsgId, qErr)
   | .ok _ => return none
 
-set_option maxHeartbeats 2400000 in
 private def handlePreviewProxyRoute?
     (st : CoreAppState)
     (req : HttpRequest)
@@ -5411,7 +5410,7 @@ private def handlePreviewProxyRoute?
     (nowEpochSec : UInt64) : IO (Option CoreHttpResponse) := do
   let some (pid, subpath) := OrbCore.Previews.parsePreviewPath? cleanPath
     | return none
-  let some rec ← OrbCore.Previews.lookupPreviewRecord? st.store pid nowEpochSec
+  let some pRec ← OrbCore.Previews.lookupPreviewRecord? st.store pid nowEpochSec
     | return some { status := 404, contentType := "text/plain; charset=utf-8", body := "Preview not found or expired.\n".toUTF8 }
   let rawQ := OrbCore.Previews.rawQueryOfTarget rawTarget
   let qTok? := (OrbCore.Previews.extractQueryParam? rawQ "token").orElse (fun _ => OrbCore.Previews.extractQueryParam? rawQ "p")
@@ -5419,8 +5418,8 @@ private def handlePreviewProxyRoute?
   let cookieTok? := (lookupHeaderCI req.headers "cookie").bind (OrbCore.Previews.parseCookieValue? · cookieName)
   let bearerTok? := extractBearerToken? req.headers nowEpochSec
   if let some qt := qTok? then
-    if OrbCore.Previews.verifyPreviewToken qt rec.tokenHash then
-      let remaining : Nat := if rec.expiresAt > nowEpochSec then (rec.expiresAt - nowEpochSec).toNat else 60
+    if OrbCore.Previews.verifyPreviewToken qt pRec.tokenHash then
+      let remaining : Nat := if pRec.expiresAt > nowEpochSec then (pRec.expiresAt - nowEpochSec).toNat else 60
       let isHttps := ((lookupHeaderCI req.headers "x-forwarded-proto").getD "").toLower == "https"
       let secFlag := if isHttps then "; Secure" else ""
       let setCookie := s!"{cookieName}={qt}; HttpOnly; SameSite=Lax; Path=/previews/{pid}; Max-Age={remaining}{secFlag}"
@@ -5434,9 +5433,9 @@ private def handlePreviewProxyRoute?
           body := ByteArray.empty
         }
   let tokenAuthed : Bool :=
-    (qTok?.map (OrbCore.Previews.verifyPreviewToken · rec.tokenHash) |>.getD false) ||
-    (cookieTok?.map (OrbCore.Previews.verifyPreviewToken · rec.tokenHash) |>.getD false) ||
-    (bearerTok?.map (OrbCore.Previews.verifyPreviewToken · rec.tokenHash) |>.getD false)
+    (qTok?.map (OrbCore.Previews.verifyPreviewToken · pRec.tokenHash) |>.getD false) ||
+    (cookieTok?.map (OrbCore.Previews.verifyPreviewToken · pRec.tokenHash) |>.getD false) ||
+    (bearerTok?.map (OrbCore.Previews.verifyPreviewToken · pRec.tokenHash) |>.getD false)
   let authed ← if tokenAuthed then pure true else do
     match ← resolveCallerPrincipal? st req.headers nowEpochSec with
     | some p => pure (p.role == "admin" || p.isLegacyUnscoped)
@@ -5456,7 +5455,7 @@ private def handlePreviewProxyRoute?
   for k in #["content-type", "accept", "accept-language", "x-forwarded-proto", "x-forwarded-host"] do
     if let some v := lookupHeaderCI req.headers k then
       fwdHdrs := fwdHdrs.push (k, v)
-  match ← OrbCore.Previews.proxyToRemoteNodeRaw st.relayHub? mc rec.nodeId req.method workerPath fwdHdrs req.bodySlice.toByteArray 15000 with
+  match ← OrbCore.Previews.proxyToRemoteNodeRaw st.relayHub? mc pRec.nodeId req.method workerPath fwdHdrs req.bodySlice.toByteArray 15000 with
   | .error e =>
     return some { status := 502, contentType := "text/plain; charset=utf-8", body := s!"Preview upstream error: {e}\n".toUTF8 }
   | .ok (stCode, ctype, respHdrs, bodyBytes) =>
@@ -5468,6 +5467,7 @@ private def handlePreviewProxyRoute?
         outHdrs := outHdrs.push (k, v)
     return some { status := stCode, contentType := ctype, extraHdrs := outHdrs, body := bodyBytes }
 
+set_option maxHeartbeats 2400000 in
 private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowEpochSec : UInt64) : IO (Except ByteArray CoreHttpResponse) := do
   let legacyManagedPrefix := "/api/managed/machines"
   let rawTarget := if req.path == legacyManagedPrefix || req.path.startsWith (legacyManagedPrefix ++ "/") || req.path.startsWith (legacyManagedPrefix ++ "?") then
@@ -7882,8 +7882,8 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         | return .ok (mkJson 503 "{\"error\":\"preview_backend_unavailable\"}")
       match ← OrbCore.Previews.lookupPreviewRecord? st.store pid nowEpochSec with
       | none => return .ok (mkJson 200 (renderCompact (.obj #[("ok", .bool true), ("id", .str pid), ("stopped", .bool false)])))
-      | some rec =>
-        if let some (cCode, cBody) := (← authorizeMissionOp st caller rec.missionId true) then
+      | some pRec =>
+        if let some (cCode, cBody) := (← authorizeMissionOp st caller pRec.missionId true) then
           return .ok (mkJson cCode cBody)
         match ← OrbCore.Previews.stopMissionPreview st.store st.relayHub? mc pid nowEpochSec with
         | .error (code, msg) => return .ok (mkJson code s!"\{\"error\":{jsonEscape msg}}")
