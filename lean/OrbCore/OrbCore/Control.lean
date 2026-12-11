@@ -859,6 +859,9 @@ def parseChainTargetsJson
     let mut out : Array ProviderTarget := #[]
     for it in items do
       let provRaw := (it.fieldStr? "provider_id").orElse (fun _ => it.fieldStr? "provider") |>.getD "openai"
+      -- Google AI Ultra plan entries are promoted at harness launch for Pi/OpenCode; Core's HTTP
+      -- router skips them so direct-API callers fall through to the next routed model in the chain.
+      if OrbBin.GoogleAiPlan.isPlanProviderId provRaw then continue
       let strippedProv := if provRaw.startsWith "custom:" then (provRaw.drop 7).toString else provRaw
       let provSlug := providerSlugOf strippedProv
       let defaultAcct :=
@@ -3732,6 +3735,11 @@ def resolveLocalCoreHarnessSetup
   let allocate := allocateVpn?.getD (defaultVpnAllocate st)
   if OrbBin.GoogleAiPlan.isPlanModel cleanModel then
     return ← planHostSetup st missionId ownerUserId normHarness cleanModel nowSec allocate
+  if normHarness == "pi" || normHarness == "opencode" then
+    if let some promoted ← OrbCore.RemoteDispatch.resolveChainPlanModel? st.store st.cfg.workingDir ownerUserId normHarness cleanModel nowSec then
+      match ← planHostSetup st missionId ownerUserId normHarness promoted nowSec allocate with
+      | .ok setup => return .ok setup
+      | .error _ => pure () -- Plan lease/VPN unavailable: fall through cleanly to Core's router (`builtin/smart`).
   if Orb.LaunchAdmission.coreRouterHarnesses.contains normHarness then
     if boundPort > 0 then
       match ← mintMissionProxyToken st.store missionId ownerUserId (nowSec + 86400) with

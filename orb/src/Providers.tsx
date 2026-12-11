@@ -902,15 +902,15 @@ function cliProxyReconnectable(a: AIProvider): boolean {
   return CLIPROXY_LOGIN_TYPES.has(a.provider_type);
 }
 
-function UsageSummary(p: { usage: ProviderUsage }) {
+function UsageSummary(p: { usage?: ProviderUsage; extra?: JSX.Element }) {
   // Keep the account summary compact; detailed meters live in the expansion.
   // Grouped windows ("Gemini · 5h", "Gemini · Weekly") collapse to one chip
   // per group showing the tighter limit.
-  const windows = createMemo(() => usageChips(p.usage));
+  const windows = createMemo(() => (p.usage && !p.usage.error ? usageChips(p.usage) : []));
   // At narrow widths only the most-used chip stays, followed by "+N".
   const top = createMemo(() => windows().reduce((best, w, i, all) => w.used > all[best].used ? i : best, 0));
   return (
-    <Show when={windows().length > 0}>
+    <Show when={windows().length > 0 || p.extra}>
       <div class="p-usage compact">
         <For each={windows()}>
           {(w, i) => (
@@ -920,6 +920,7 @@ function UsageSummary(p: { usage: ProviderUsage }) {
             </span>
           )}
         </For>
+        {p.extra}
         <Show when={windows().length > 1}><span class="p-usage-more" title={windows().map(w => `${w.label} ${Math.round(w.used * 100)}%`).join(" · ")}>+{windows().length - 1}</span></Show>
       </div>
     </Show>
@@ -1258,11 +1259,11 @@ function LiveRow(p: { a: AIProvider; group?: { plan?: string }; open?: boolean; 
           </div>
           </Show>
         </div>
-        <Show when={!open() && p.usage && !p.usage!.error}>
-          <UsageSummary usage={p.usage!} />
-        </Show>
-        <Show when={!open() && a.provider_type === "antigravity"}>
-          <GooglePlanChip account={a.id} />
+        <Show when={!open() && ((p.usage && !p.usage!.error) || a.provider_type === "antigravity")}>
+          <UsageSummary
+            usage={p.usage}
+            extra={a.provider_type === "antigravity" ? <GooglePlanChip account={a.id} /> : undefined}
+          />
         </Show>
       </>}>
           <Show when={bodyMeta()}>{m => <p class="s-row-desc p-acc-meta" data-testid="provider-added-by">{m()}</p>}</Show>

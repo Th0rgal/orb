@@ -1296,6 +1296,57 @@ def openCodePlanCommand (model : String) (plan : Bool) (nodeId : String) : Strin
   "opencode auth export google-ai-plan --standalone > \"$orb_plan_oc/login.out\" 2>/dev/null; " ++
   "orb_plan_back \"$orb_plan_oc/login.out\"; rm -rf \"$orb_plan_oc\"; exit $orb_rc"
 
+/-- Promote a routing chain (e.g. `builtin/smart`) to its Google AI Ultra plan model
+    (`google-ai-ultra/gemini-4-neon` on `pi`, `google-ai-plan/gemini-4-neon` on `opencode`)
+    when the pilot is active and the mission owner has a usable, unleased plan sign-in for that
+    harness. Direct-API callers and other harnesses never call this and fall through to the next
+    routed model in the chain. -/
+def resolveChainPlanModel?
+    (store : CoreStore) (coreWorkDir ownerUserId rawHarness rawModel : String)
+    (nowSec : UInt64) : IO (Option String) := do
+  let harness := rawHarness.trimAscii.toString.toLower
+  if harness != "pi" && harness != "opencode" then return none
+  if nowSec.toNat ≥ OrbBin.GoogleAiPlan.pilotEndEpoch then return none
+  let cleanModel := rawModel.trimAscii.toString
+  if OrbBin.GoogleAiPlan.isPlanModel cleanModel then return none
+  let chainId :=
+    let c := if cleanModel.startsWith "orb/" then (cleanModel.drop 4).toString else cleanModel
+    if c.isEmpty || c == "default" then "builtin/smart" else c
+  let entriesJson ← do
+    match ← execParamQuery store.missionsDb
+        "SELECT models_json FROM model_routing_chains WHERE id=?1 LIMIT 1;" #[chainId] with
+    | .ok rows =>
+      if rows.size > 1 then pure (cell rows[1]! 0)
+      else
+        match OrbCore.ProxyModelRouting.stockChains.find? (·.1 == chainId) with
+        | some (_, _, entries) => pure (OrbCore.ProxyModelRouting.entriesJson entries)
+        | none => pure "[]"
+    | .error _ =>
+      match OrbCore.ProxyModelRouting.stockChains.find? (·.1 == chainId) with
+      | some (_, _, entries) => pure (OrbCore.ProxyModelRouting.entriesJson entries)
+      | none => pure "[]"
+  let some bareModel := OrbBin.GoogleAiPlan.chainPlanModelId? chainId entriesJson | return none
+  let plans ← OrbCore.GoogleAiPlanAccounts.load store.rootDir
+  let candidates ← planCandidates store coreWorkDir ownerUserId
+  if !candidates.any (OrbCore.GoogleAiPlanAccounts.usable plans · harness nowSec.toNat) then
+    return none
+  return OrbBin.GoogleAiPlan.qualifiedPlanModel? harness bareModel
+
+private def nodeCliVersionsSupportPlan (store : CoreStore) (nodeId harness : String) : IO Bool := do
+  let norm := nodeId.trimAscii.toString.toLower
+  let reports ← OrbCore.NodeRelease.loadNodeUpdateReports store.rootDir
+  let hbCache ← loadNodeHeartbeatCache store.rootDir
+  let findVers (root : JVal) : Option JVal :=
+    match root with
+    | .obj entries =>
+      (entries.find? (fun (k, _) => k.trimAscii.toString.toLower == norm)).bind fun (_, e) => e.field? "cli_versions"
+    | _ => none
+  if let some v := findVers reports then
+    if OrbBin.GoogleAiPlan.cliVersionsSupportPlan harness v then return true
+  if let some v := findVers hbCache then
+    if OrbBin.GoogleAiPlan.cliVersionsSupportPlan harness v then return true
+  return false
+
 def prepareRemoteHarnessCommand
     (store : CoreStore)
     (mc? : Option ManagedComputeStore)
@@ -1307,6 +1358,16 @@ def prepareRemoteHarnessCommand
   -- A Google AI Ultra plan model runs only in the harness that names it, until the pilot ends.
   if let some why := OrbBin.GoogleAiPlan.refusal? spec.backend.trimAscii.toString.toLower spec.modelOverride nowSec.toNat then
     return .error why
+  let spec ← do
+    if !OrbBin.GoogleAiPlan.isPlanModel spec.modelOverride && spec.rawCommandOverride?.isNone then
+      match ← resolveChainPlanModel? store coreWorkDir spec.ownerUserId spec.backend spec.modelOverride nowSec with
+      | some promoted =>
+        let hLow := spec.backend.trimAscii.toString.toLower
+        if ← nodeCliVersionsSupportPlan store effNodeId hLow then
+          pure { spec with modelOverride := promoted }
+        else pure spec
+      | none => pure spec
+    else pure spec
   let planTurn := OrbBin.GoogleAiPlan.isPlanModel spec.modelOverride
   let tags := parseTagsArray spec.tagsJson
   let wsPrefix := buildWorkspacePrefix coreWorkDir spec.workingDirectory tags

@@ -7,16 +7,15 @@ import { isRecord, readJson } from "./storage";
 export type BtwConfig = { harness: string; model: string };
 export const BTW_DEFAULT_HARNESS = 'pi';
 export const BTW_ROUTED_MODEL = 'builtin/smart';
-/** Pi's /btw model while Core offers the Google AI Ultra plan for Pi: the plan's own quota,
- * on top of the routed accounts. */
-export const BTW_PLAN_MODEL = 'google-ai-ultra/gemini-4-carbon';
+/** Preferred Google AI Ultra plan model for Pi when promoted via `builtin/smart`. */
+export const BTW_PLAN_MODEL = 'google-ai-ultra/gemini-4-neon';
 type ModelCatalog = Record<string, readonly { value: string }[]>;
 
-/** The /btw model when the user has not chosen one: the plan model when the pickers' catalog
- * (`/api/providers/backend-models`) lists it for the harness, else Orb's routing. Android:
- * `OrbSideAgent.defaultModel`. */
-export function btwDefaultModel(harness: string, models?: ModelCatalog): string {
-  return harness === 'pi' && models?.pi?.some(m => m.value === BTW_PLAN_MODEL) ? BTW_PLAN_MODEL : BTW_ROUTED_MODEL;
+/** The /btw model when the user has not chosen one: always `builtin/smart`, which Core promotes
+ * to Google AI Ultra `gemini-4-neon` on Pi/OpenCode whenever a plan sign-in has quota and falls
+ * back seamlessly to the next routed model otherwise. */
+export function btwDefaultModel(_harness: string, _models?: ModelCatalog): string {
+  return BTW_ROUTED_MODEL;
 }
 
 function lastModels(): ModelCatalog | undefined {

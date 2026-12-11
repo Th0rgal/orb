@@ -1532,16 +1532,16 @@ it('defaults /btw to Pi on Orb routing and asks for get_capabilities on configur
  fetchSpy.mockRestore();
 });
 
-it('uses the Google AI Ultra plan model for a Pi /btw while the pickers offer it, unless the user chose a model',async()=>{
+it('defaults /btw to builtin/smart (which Core promotes to Neon on the Google AI Ultra plan when available) unless the user chose a model',async()=>{
  const {btwConfig,btwDefaultModel,BTW_PLAN_MODEL}=await import('../src/sideQuestionStorage');
- const withPlan={pi:[{value:'builtin/smart'},{value:BTW_PLAN_MODEL}],opencode:[{value:'google-ai-plan/gemini-4-carbon'}]};
+ const withPlan={pi:[{value:'builtin/smart'},{value:BTW_PLAN_MODEL}],opencode:[{value:'google-ai-plan/gemini-4-neon'}]};
  const withoutPlan={pi:[{value:'builtin/smart'}]};
- expect(btwDefaultModel('pi',withPlan)).toBe('google-ai-ultra/gemini-4-carbon');
+ expect(btwDefaultModel('pi',withPlan)).toBe('builtin/smart');
  expect(btwDefaultModel('pi',withoutPlan)).toBe('builtin/smart');
  expect(btwDefaultModel('pi',undefined)).toBe('builtin/smart');
  expect(btwDefaultModel('opencode',withPlan)).toBe('builtin/smart');
  localStorage.removeItem(sideQuestionKey('settings:btw'));
- expect(btwConfig(withPlan)).toEqual({harness:'pi',model:BTW_PLAN_MODEL});
+ expect(btwConfig(withPlan)).toEqual({harness:'pi',model:'builtin/smart'});
  expect(btwConfig(withoutPlan)).toEqual({harness:'pi',model:'builtin/smart'});
  localStorage.setItem(sideQuestionKey('settings:btw'),JSON.stringify({harness:'pi',model:'anthropic/claude-opus-5-5'}));
  expect(btwConfig(withPlan)).toEqual({harness:'pi',model:'anthropic/claude-opus-5-5'});
