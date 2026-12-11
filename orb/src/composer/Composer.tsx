@@ -873,11 +873,29 @@ export function Composer(p: {
       p.editingQueued.onCancel();
     }
   };
+  const onTaWheel = (e: WheelEvent) => {
+    if (e.ctrlKey || !ta) return;
+    // Keep wheel/touchpad scrolling inside the composer input so scroll
+    // inertia never chains out into the conversation page behind it.
+    if (ta.scrollHeight <= ta.clientHeight + 1) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    const atTop = ta.scrollTop <= 0 && e.deltaY < 0;
+    const atBottom = ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 1 && e.deltaY > 0;
+    if (atTop || atBottom) {
+      e.preventDefault();
+    }
+    e.stopPropagation();
+  };
   onMount(() => {
     window.addEventListener("keydown", onEsc, true);
+    ta?.addEventListener("wheel", onTaWheel, { passive: false });
   });
   onCleanup(() => {
     window.removeEventListener("keydown", onEsc, true);
+    ta?.removeEventListener("wheel", onTaWheel);
   });
   const plusItems = createMemo(() => {
     const raw: AttachItem[] = isConnected() ? atItems() : [];
