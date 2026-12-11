@@ -264,6 +264,22 @@ def run (root : String) : IO Unit := do
     check (slots.size == 1 && d1.isEmpty && d2 == #[epMac] && d3 == #[epVm] && toVm == #[epVm] && toMac == #[epMac] && stranger.isEmpty)
       s!"relay routing: d1={repr d1} d2={repr d2} d3={repr d3} toVm={repr toVm} toMac={repr toMac} stranger={repr stranger}"
 
+    -- Multi-pair blind relay: a peer participating in multiple `wg_relay_pairs` slots
+    -- (e.g. razr<->spark and razr<->umbrel) must complete type-2 responses on non-first slots.
+    let .ok (_, peer3Pub, peer3Pub32) ← generateWireguardKeypair | throw (IO.userError "mac tether: peer3 keygen")
+    let _ := peer3Pub
+    let multiSlots : Array RelayPairSlot := #[
+      { slotId := "pair:razr-spark", peerAPub32 := macWgPub32, peerBPub32 := agentWgPub32, expiresAt := 0 },
+      { slotId := "pair:razr-umbrel", peerAPub32 := macWgPub32, peerBPub32 := peer3Pub32, expiresAt := 0 }
+    ]
+    let epPeer3 : UdpEndpoint := { ipHostOrder := 0xCB007128, port := 51891 }
+    let m1 ← step multiSlots epPeer3 (← wgInitPacket macWgPub32 0x3001) (now + 2)
+    let m2 ← step multiSlots epMac (← wgRespPacket peer3Pub32 0x3002 0x3001) (now + 2)
+    let mToPeer3 ← step multiSlots epMac (wgDataPacket 0x3001) (now + 2)
+    let mToMac ← step multiSlots epPeer3 (wgDataPacket 0x3002) (now + 2)
+    check (m1 == #[epMac] && m2 == #[epPeer3] && mToPeer3 == #[epPeer3] && mToMac == #[epMac])
+      s!"multi-pair relay routing: m1={repr m1} m2={repr m2} mToPeer3={repr mToPeer3} mToMac={repr mToMac}"
+
     -- Stopping the mission revokes its session-scoped lease and closes the relay at once.
     discard <| send "POST" "/api/control/missions/admin-mission/cancel" admin
     let afterStop ← rt.slotsMu.atomically get
