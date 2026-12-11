@@ -94,12 +94,16 @@ class OrbSideSystemTest {
         aliases.forEach { id ->
             assertTrue(OrbSideSystem.LOCAL_NPU_MODEL_ALIASES.contains(id))
             assertTrue(OrbSideSystem.isLocalNpuModel(id))
-            assertTrue(OrbSideSystem.isLocalNpuModel(id.uppercase()))
+            assertTrue(OrbSideSystem.isLocalNpuModel(id.uppercase(java.util.Locale.ROOT)))
             assertEquals("", OrbSideSystem.resolveLocalModel("pi", id))
             assertEquals(id, OrbSideSystem.resolveLocalModel("opencode", id))
         }
         assertTrue(OrbSideSystem.isLocalNpuModel("local-npu/qwen4-35b-a3b-linfer"))
         assertTrue(OrbSideSystem.isLocalNpuModel("bonsai-local/qwen4-35b-a3b-engram"))
+        assertTrue(OrbSideSystem.isLocalNpuModel("lean-infer/qwen4-35b-a3b-linfer"))
+        assertTrue(OrbSideSystem.isLocalNpuModel("linfer/qwen4-35b-a3b"))
+        assertFalse(OrbSideSystem.isLocalNpuModel("openrouter/qwen4-35b-a3b"))
+        assertFalse(OrbSideSystem.isLocalNpuModel("qwen/qwen4-35b-a3b"))
         assertFalse(OrbSideSystem.isLocalNpuModel("gpt-5.4"))
     }
 
