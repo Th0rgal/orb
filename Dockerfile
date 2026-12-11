@@ -149,9 +149,13 @@ RUN curl -fsSL https://opencode.ai/install | bash -s -- --no-modify-path \
 RUN curl -fsSL https://x.ai/cli/install.sh | GROK_BIN_DIR=/usr/local/bin bash \
     && echo "[docker] Grok Build CLI installed: $(grok --version 2>/dev/null || echo 'unknown')" \
     || echo "[docker] WARNING: Grok Build CLI install failed (will be installed on first mission)"
-RUN curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin \
-    && echo "[docker] Antigravity CLI installed: $(agy --version 2>/dev/null || echo 'unknown')" \
-    || echo "[docker] WARNING: Antigravity CLI install failed"
+RUN installer="$(mktemp)" \
+    && { curl -fsSL -o "$installer" https://antigravity.google/cli/install.sh \
+         && bash "$installer" --dir /usr/local/bin \
+         && agy_version="$(agy --version)" \
+         && echo "[docker] Antigravity CLI installed: $agy_version" \
+         || echo "[docker] WARNING: Antigravity CLI install failed"; } \
+    && rm -f "$installer"
 # Isolate Python dependencies from the system interpreter. This version is
 # exercised by the native ACP session/tool/resume contract tests.
 RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
