@@ -804,6 +804,7 @@ textarea::-webkit-scrollbar-thumb:hover { background: var(--composer-thumb-hover
 textarea {
   min-width: 0; resize: none; border: 0; outline: 0; background: none;
   color: var(--fg); font: 13px/20px var(--sans); padding: 2px 0; max-height: 220px;
+  overflow-y: auto; overscroll-behavior: contain;
 }
 textarea::placeholder { color: var(--placeholder); }
 /* WebKitGTK can leave the UA placeholder layer painted after programmatic or IM value updates. */
