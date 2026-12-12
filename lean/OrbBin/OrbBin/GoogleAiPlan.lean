@@ -159,7 +159,10 @@ def classify? (err? : Option String) : Option (Status × String) :=
     if hasSub l "monthly" && hasSub l "allowance" then some (.monthly, resetHint e)
     else if hasSub l "sign-in is no longer valid" || hasSub l "sign-in expired" ||
         hasSub l "run /connect" || hasSub l "run /login" ||
-        hasSub l "provider authentication required" || hasSub l "authentication required" then
+        hasSub l "provider authentication required" || hasSub l "authentication required" ||
+        hasSub l "provider not connected" || hasSub l "not connected" ||
+        hasSub l "not signed in" || hasSub l "not authenticated" ||
+        hasSub l "invalid_grant" || hasSub l "unauthorized" then
       some (.reconnect, "")
     else if hasSub l "have an eligible" then some (.ineligible, "")
     else if hasSub l "plan is currently unavailable" || hasSub l "service_disabled" then some (.ended, "")
@@ -440,7 +443,9 @@ def selfTest : IO Unit := do
       failureLine "error at http://127.0.0.1:1/?code=secret" == "The sign-in did not finish." do
     throw (IO.userError "GoogleAiPlan: failureLine")
   unless classify? (some "Authentication required: provider authentication required") == some (.reconnect, "") &&
-      switchesAccount (some "Authentication required: provider authentication required") do
+      switchesAccount (some "Authentication required: provider authentication required") &&
+      classify? (some "Provider not connected") == some (.reconnect, "") &&
+      switchesAccount (some "Provider not connected") do
     throw (IO.userError "GoogleAiPlan: classify? ACP auth required")
   unless isPlanProviderId "google-ai-plan" && isPlanProviderId "google-ai-ultra" && !isPlanProviderId "minimax" &&
       qualifiedPlanModel? "pi" "gemini-4-neon" == some "google-ai-ultra/gemini-4-neon" &&
