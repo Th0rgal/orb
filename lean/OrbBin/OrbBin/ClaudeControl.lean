@@ -3183,6 +3183,11 @@ private def tailSpoolUntilExit
   onIdleTick
   return exitCode?.getD 1
 
+/-- A new account home cannot resume a thread owned by the previous home. -/
+def turnSessionId (fresh : Bool) (requested previous : Option String) : Option String :=
+  if fresh then none
+  else requested.filter (!·.trimAscii.toString.isEmpty) |>.orElse (fun _ => previous)
+
 /-- Launch a turn for any supported local harness (`claudecode` via warm bidirectional stdio, or one-shot CLI for others).
     Automatically evaluates worktree isolation when requested and captures pre/post-turn git checkpoints! -/
 def startHarnessTurn
@@ -3206,7 +3211,7 @@ def startHarnessTurn
     -- `OrbBin.HarnessProxy.harnessProxySetup`. The model is then used as given.
     (extraEnv : Array (String × String) := #[])
     (extraArgs : Array String := #[]) (launchAllowed : IO Bool := pure true)
-    (receiptRunId? : Option String := none) : IO (Except String LocalRunState) := do
+    (receiptRunId? : Option String := none) (freshSession : Bool := false) : IO (Except String LocalRunState) := do
   let effort? := resolveModelEffort harness effort?
   let resolvedBin? ←
     if !binPath.trimAscii.toString.isEmpty && (← System.FilePath.pathExists binPath.trimAscii.toString) then
@@ -3257,7 +3262,7 @@ def startHarnessTurn
 
   let prevState? ← getRunState? mgr id
   let prevTurns := (prevState?.map (·.turnCount)).getD 0
-  let resumeSid? := sessionId?.filter (!·.trimAscii.toString.isEmpty) |>.orElse (fun _ => prevState?.bind (·.sessionId?))
+  let resumeSid? := turnSessionId freshSession sessionId? (prevState?.bind (·.sessionId?))
   -- `pi -p` never names a session Orb can resume, so a fresh Pi conversation gets a file in its
   -- per-mission agent directory, as node turns do (`sessions/mission.jsonl`; `--session <path>`
   -- creates it). The path is the run's session id, so the next turn resumes the same file.
