@@ -1321,6 +1321,13 @@ def runOpenCodeAcpTests : IO Unit := do
 
 open OrbBin.ClaudeControl in
 private def runCodexMessageBoundaryTests : IO Unit := do
+  let localSid := some "local-thread"
+  assertEq "Codex Core fallback never inherits a rejected local thread"
+    (turnSessionId true none localSid) none
+  assertEq "Codex follow-up resumes the successful Core thread"
+    (turnSessionId false none (some "core-thread")) (some "core-thread")
+  assertEq "An explicit session takes precedence on ordinary turns"
+    (turnSessionId false localSid (some "previous")) localSid
   -- Codex emits complete assistant items on either side of a tool call.
   let mut codexText := ""
   for line in #[
