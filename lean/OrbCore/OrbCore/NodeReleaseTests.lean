@@ -193,6 +193,9 @@ def run : IO Unit := do
       | throw (IO.userError "aarch64 manifest JSON parse failed")
     let armNodeBin := (armJv.field? "binaries").bind (·.field? "sandboxed-node")
     let armAgyUrl := (((armJv.field? "cli_bundle").bind (·.field? "harnesses")).bind (·.field? "agy")).bind (·.fieldStr? "url")
+    let armCodexUrl := (((armJv.field? "cli_bundle").bind (·.field? "harnesses")).bind (·.field? "codex")).bind (·.fieldStr? "url")
+    assertTrue "aarch64 Codex is not the x64 archive"
+      (armCodexUrl == some "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-arm64.tgz")
     let armPiUrl := (((armJv.field? "cli_bundle").bind (·.field? "harnesses")).bind (·.field? "pi")).bind (·.fieldStr? "url")
     let armOc2Url := (((armJv.field? "cli_bundle").bind (·.field? "harnesses")).bind (·.field? "opencode-v2")).bind (·.fieldStr? "url")
     assertTrue "aarch64 manifest does not leak host binaries when ORB_NODE_RELEASE_DIR lacks aarch64 and hydrates arm64 pi URL"
@@ -222,7 +225,7 @@ def run : IO Unit := do
       ("cli_versions", .obj #[
         ("agy", .str targetAgyVer),
         ("claude", .str "2.1.322"),
-        ("codex", .str "0.176.0"),
+        ("codex", .str "0.177.3"),
         ("opencode", .str "1.19.3"),
         ("opencode-v2", .str "2.5.1"),
         ("pi", .str "1.9.0")

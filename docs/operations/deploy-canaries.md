@@ -56,5 +56,5 @@ to the Orb monitor (`orb-monitor --report`: Paloma and the "Orb monitor" Inbox m
 passed or not. Canary missions are deleted after a pass and kept on dev after a failure, titled
 `[canary <run>]`.
 
-`ORB_DEPLOY_CANARY=warn orb-deploy …` promotes despite a failure; `=skip` does not run them. Use
+`ORB_DEPLOY_CANARY=warn orb-deploy …` promotes despite non-crash failures only (native crash exit 42 always blocks); `=skip` does not run them. Use
 either only with a reason in the deploy note.

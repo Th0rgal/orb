@@ -132,9 +132,9 @@ def defaultCliBundleManifestJVal : JVal :=
     ]),
     ("codex", .obj #[
       ("bin", .str "codex"),
-      ("version", .str "0.176.0"),
-      ("url", .str "https://registry.npmjs.org/@openai/codex/-/codex-0.176.0-linux-x64.tgz"),
-      ("sha256", .str "7ba73f8027b7e4b0b42b56dc9a9c5cad38aa74e5df1755903724e67dab34886f"),
+      ("version", .str "0.177.3"),
+      ("url", .str "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-x64.tgz"),
+      ("sha256", .str "1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008"),
       ("format", .str "codex-npm-tgz")
     ]),
     ("opencode", .obj #[
@@ -236,9 +236,15 @@ private def hydrateAgyCliBundleSpec (normArch : String) (cliBundle : JVal) : IO 
       |>.push ("harnesses", newHarnesses)
   return .obj updatedBFields
 
-/-- The `aarch64` builds of the default x86_64 entries (Pi and `opencode-v2`): `(name, x86_64 url, entry)`.
+/-- The `aarch64` builds of the default x86_64 entries (Codex, Pi and `opencode-v2`): `(name, x86_64 url, entry)`.
     An entry a manifest override changed is left as it is. -/
 private def aarch64CliEntries : Array (String × String × JVal) := #[
+  ("codex", "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-x64.tgz", JVal.obj #[
+    ("bin", .str "codex"),
+    ("version", .str "0.177.3"),
+    ("url", .str "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-arm64.tgz"),
+    ("sha256", .str "b0e25a0111b6302ede307ce9736daa7623c88cfe174dab345d0a94f6840a91dd"),
+    ("format", .str "codex-npm-tgz")]),
   ("pi", "https://github.com/earendil-works/pi/releases/download/v1.9.0/pi-linux-x64.tar.gz", JVal.obj #[
     ("bin", .str "pi"),
     ("version", .str "1.9.0"),

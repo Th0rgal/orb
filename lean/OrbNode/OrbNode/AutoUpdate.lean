@@ -896,6 +896,33 @@ def downloadAndStageBinaryUpdate
 
 /-! ### Declarative Harness CLI Bundle Resync -/
 
+/-- Exercise the runtime on this CPU before promotion. --version succeeds even
+    when the first Responses request traps with SIGILL. No credentials or live API. -/
+private def codexRunProbe : String := r#"
+import http.server, os, subprocess, sys, tempfile, threading, secrets
+nonce = secrets.token_hex(16)
+class Probe(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_POST(self):
+        if self.path != '/v1/responses':
+            self.send_error(404)
+            return
+        self.send_response(400)
+        self.end_headers()
+        self.wfile.write(('{"error":{"message":"' + nonce + '","type":"invalid_request_error"}}').encode())
+with tempfile.TemporaryDirectory() as home, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Probe) as srv:
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    run = subprocess.run([sys.argv[1], 'exec', '--skip-git-repo-check', '--ephemeral', '--json',
+        '-m', 'gpt-6.3-astra', '-c', 'model_provider="orb_probe"',
+        '-c', 'model_providers.orb_probe.name="Probe"',
+        '-c', f'model_providers.orb_probe.base_url="http://127.0.0.1:{srv.server_port}/v1"',
+        '-c', 'model_providers.orb_probe.wire_api="responses"', 'startup check'],
+        cwd=home, env={'HOME':home, 'CODEX_HOME':home, 'PATH':os.defpath},
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    if run.returncode != 1 or nonce.encode() not in run.stdout:
+        sys.exit(f'Codex did not reach isolated Responses endpoint (exit {run.returncode})')
+"#
+
 private def installDownloadedHarnessFromFile
     (toolsRoot toolsBin : String) (spec : CliHarnessSpec) (archivePath : String) : IO (Except String Unit) := do
   let destDir := System.FilePath.mk toolsRoot / spec.name / spec.version
@@ -934,6 +961,9 @@ private def installDownloadedHarnessFromFile
         if ← vendorBin.pathExists then pure vendorDir.toString
         else if ← flatBin.pathExists then pure destDir.toString
         else return .error s!"codex binary not found after extract under {destDir}"
+      let probe ← IO.Process.output { cmd := "python3", args := #["-I", "-c", codexRunProbe, vRoot ++ "/bin/codex"] }
+      if probe.exitCode != 0 then
+        return .error s!"Codex {spec.version} startup probe failed on {arch}; retaining previous launcher: {(probe.stderr.take 220).toString}"
       let wrapper :=
         s!"#!/bin/sh\nV={vRoot}\n" ++
         "PATH=\"$V/codex-path:$PATH\" CODEX_MANAGED_BY_NPM=1 exec \"$V/bin/codex\" \"$@\"\n"
@@ -997,7 +1027,8 @@ def syncCliBundleIfDrifted
         if !optWritable then pure false
         else if ← specOptDir.pathExists then canWriteDir specOptDir
         else pure true
-      let toolsRoot := if specOptWritable then optRoot.toString else fallbackToolsRoot
+      -- Keep managed Codex separate from the independent system updater and its pruning.
+      let toolsRoot := if specOptWritable && spec.format != "codex-npm-tgz" then optRoot.toString else fallbackToolsRoot
       match ← syncOneCliHarness stateDir coreUrl nodeToken machineId? toolsRoot toolsBin spec with
       | .error e => return .error e
       | .ok () => updated := updated + 1
