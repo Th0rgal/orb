@@ -5239,6 +5239,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
     let planSwitchCountRef ← IO.mkRef (0 : Nat)
     let tokenRenewalCountRef ← IO.mkRef (0 : Nat)
     let agFailoverCountRef ← IO.mkRef (0 : Nat)
+    let codexCoreFallbackRef ← IO.mkRef false
     let heldExpiredErrRef ← IO.mkRef (none : Option JVal)
     let latestSidTrackRef ← IO.mkRef sessionId?
     let clientBuildStr := ((connObj.fieldStr? "client_build").getD "").trimAscii.toString
@@ -5376,6 +5377,32 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
                     removeAntigravityLogin h
                     lentLoginRef.set none
               | .error _ => pure ()
+        -- When a local Codex turn (e.g. local ChatGPT account) rejects a model such as
+        -- `gpt-6.3-astra` ("not supported when using Codex with a ChatGPT account") and Core
+        -- is connected, retry once through Core's Codex proxy (which uses Core's Pro/ProMax
+        -- pool or configured OpenAI API key) so the user's message succeeds seamlessly.
+        if let some err := cleanTurnErr then
+          let errLo := err.toLower
+          let isCodexChatGptModelUnsupported :=
+            (errLo.splitOn "not supported when using codex with a chatgpt account").length > 1 ||
+            ((errLo.splitOn "model is not supported").length > 1 && (errLo.splitOn "chatgpt account").length > 1)
+          let alreadyFallback ← codexCoreFallbackRef.get
+          if !finalRs.stopping && !onCoreAccounts && harness == "codex" &&
+              !alreadyFallback && isCodexChatGptModelUnsupported &&
+              finalRs.text.trimAscii.isEmpty &&
+              !epRaw.trimAscii.isEmpty && !tokRaw.trimAscii.isEmpty then
+            codexCoreFallbackRef.set true
+            match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath clientBuildStr with
+            | .ok nextSetup =>
+              let nextCbs ← cbsRef.get
+              match ← OrbBin.ClaudeControl.startHarnessTurn
+                  mgr targetMissionId harness (nextSetup.bin?.getD binPath) finalRs.cwd deliveredPrompt nextGen
+                  nextSetup.model effort? none
+                  permMode worktreeMode imgPaths nextCbs none nextSetup.env nextSetup.args
+                  (receiptRunId? := if settledAcquired then some settledRunId else none) with
+              | .ok _ => return ()
+              | .error _ => pure ()
+            | .error _ => pure ()
         let (stFin, bindChangedFin) ← stRef.modifyGet fun (s : LocaldState) =>
           let nextOrigins := s.localOrigins.map fun row =>
             if row.id == targetMissionId then

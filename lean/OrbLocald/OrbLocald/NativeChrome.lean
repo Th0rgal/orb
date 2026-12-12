@@ -581,8 +581,44 @@ private structure ForkLineageInfo where
   ancestors : Array String
   deriving Repr, Inhabited
 
-/-- Elect fork-group leaders (`forkLeaders` in `orb/src/missionTree.ts`) using the normative
-    `(unretired, working, effectiveActivity, forkDepth)` rank with the 15s `FORK_SETTLE_MS` grace window.
+/-- Pure fork-leader comparison predicate shared with `orb/src/missionTree.ts`.
+    Rank order:
+    1. `unretired` (`!acknowledged && !superseded`, even if superseded is stuck `active`),
+    2. `working` (`isWorkingMissionStatus`),
+    3. `notStoppedAncestor` (a stopped ancestor with an unretired descendant never steals
+       leadership back from its descendant on late metadata/cleanup/watchdog `updatedAtMs`),
+    4. `effectiveActivity` (`updatedAtMs`, clamped within `forkSettleGraceMs`),
+    5. `depth` (deeper fork lineage),
+    6. `id` (strict deterministic tie-breaker for permutation invariance). -/
+def forkRankBeats
+    (unretA workA notStoppedAncA : Bool) (actA : UInt64) (depthA : Nat) (idA : String)
+    (unretB workB notStoppedAncB : Bool) (actB : UInt64) (depthB : Nat) (idB : String) : Bool :=
+  if unretA != unretB then unretA
+  else if workA != workB then workA
+  else if notStoppedAncA != notStoppedAncB then notStoppedAncA
+  else if actA != actB then actA > actB
+  else if depthA != depthB then depthA > depthB
+  else idA > idB
+
+/-- Proof: a retired/superseded mission (even if stuck `working = true` with arbitrarily newer
+    `updatedAtMs`) never beats an unretired mission. -/
+theorem forkRankBeats_superseded_never_beats_unretired
+    (workA notStoppedAncA workB notStoppedAncB : Bool)
+    (actA actB : UInt64) (depthA depthB : Nat) (idA idB : String) :
+    forkRankBeats false workA notStoppedAncA actA depthA idA
+                  true  workB notStoppedAncB actB depthB idB = false := by
+  rfl
+
+/-- Proof: a stopped ancestor (`workA = false`, `notStoppedAncA = false`) never beats its
+    stopped unretired descendant (`workB = false`, `notStoppedAncB = true`), regardless of
+    how much newer `actA` (`updatedAtMs`) is. -/
+theorem forkRankBeats_stopped_ancestor_never_beats_unretired_descendant
+    (actA actB : UInt64) (depthA depthB : Nat) (idA idB : String) :
+    forkRankBeats true false false actA depthA idA
+                  true false true  actB depthB idB = false := by
+  rfl
+
+/-- Elect fork-group leaders (`forkLeaders` in `orb/src/missionTree.ts`) using `forkRankBeats`.
     Returns `missionId -> leaderId` for every member of a multi-version fork group in O(N). -/
 private def electForkGroupLeaders (missions : Array ChromeMissionInput) : Std.HashMap String String := Id.run do
   if !missions.any (fun m => !m.forkSourceId.isEmpty) then return {}
@@ -617,11 +653,15 @@ private def electForkGroupLeaders (missions : Array ChromeMissionInput) : Std.Ha
     let group := (groupsByRoot[rid]?).getD #[]
     if group.size ≥ 2 then
       let mut effective : Std.HashMap String UInt64 := {}
+      let mut hasUnretiredDesc : Std.HashSet String := {}
       for m in group do
         effective := effective.insert m.id m.updatedAtMs
       for m in group do
+        let ancs := ((infoById[m.id]?).map (·.ancestors)).getD #[]
+        if !(m.acknowledged || m.superseded) then
+          for ancId in ancs do
+            hasUnretiredDesc := hasUnretiredDesc.insert ancId
         if m.createdAtMs > 0 then
-          let ancs := ((infoById[m.id]?).map (·.ancestors)).getD #[]
           for ancId in ancs do
             if let some ancAct := effective[ancId]? then
               if ancAct ≤ m.createdAtMs + forkSettleGraceMs then
@@ -630,18 +670,14 @@ private def electForkGroupLeaders (missions : Array ChromeMissionInput) : Std.Ha
       let getEff := fun (mid : String) => (effective[mid]?).getD 0
       let getDepth := fun (mid : String) => ((infoById[mid]?).map (·.depth)).getD 0
       let beats := fun (a b : ChromeMissionInput) =>
-        let unretA : Nat := if a.acknowledged || isSupersededStoppedMission a then 0 else 1
-        let unretB : Nat := if b.acknowledged || isSupersededStoppedMission b then 0 else 1
-        if unretA != unretB then unretA > unretB
-        else
-          let workA : Nat := if isWorkingMissionStatus a.status then 1 else 0
-          let workB : Nat := if isWorkingMissionStatus b.status then 1 else 0
-          if workA != workB then workA > workB
-          else
-            let actA := getEff a.id
-            let actB := getEff b.id
-            if actA != actB then actA > actB
-            else getDepth a.id > getDepth b.id
+        let unretA := !(a.acknowledged || a.superseded)
+        let unretB := !(b.acknowledged || b.superseded)
+        let workA := isWorkingMissionStatus a.status
+        let workB := isWorkingMissionStatus b.status
+        let notStoppedAncA := !(!workA && hasUnretiredDesc.contains a.id)
+        let notStoppedAncB := !(!workB && hasUnretiredDesc.contains b.id)
+        forkRankBeats unretA workA notStoppedAncA (getEff a.id) (getDepth a.id) a.id
+                      unretB workB notStoppedAncB (getEff b.id) (getDepth b.id) b.id
       let mut best := group[0]!
       for idx in [1:group.size] do
         let cand := group[idx]!
