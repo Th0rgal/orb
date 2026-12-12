@@ -1861,7 +1861,10 @@ def buildOneShotHarnessInvocation
     -- `-` reads the prompt from stdin.
     return { args := args.push "-", stdinPrompt? := some prompt }
   else if harness == "opencode" then
-    let mut args := #["run", "--format", "json", "--auto"]
+    let isPlan := OrbBin.GoogleAiPlan.isPlanModel (mdl?.getD "")
+    let mut args :=
+      if isPlan then #["run", "--standalone", "--format", "json", "--thinking", "--auto"]
+      else #["run", "--format", "json", "--auto"]
     let trimmedPrompt := prompt.trimAscii.toString
     let isPlanPrompt := trimmedPrompt == "/plan" || trimmedPrompt.startsWith "/plan "
     if permissionMode == .plan || isPlanPrompt then
@@ -3395,7 +3398,7 @@ def startHarnessTurn
       ])
       cb.onTurnFinished finalSnap
 
-    if harness == "opencode" && imagePaths.isEmpty then
+    if harness == "opencode" && imagePaths.isEmpty && !OrbBin.GoogleAiPlan.isPlanModel (resolvedModel?.getD "") then
       let trimmedPrompt := prompt.trimAscii.toString
       let goalObj? := parseGoalPrompt? trimmedPrompt
       if goalObj? == some "" then

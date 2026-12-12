@@ -1294,9 +1294,10 @@ def openCodePlanCommand (model : String) (plan : Bool) (nodeId : String) : Strin
   "opencode auth import \"$orb_plan_oc/login.json\" --standalone >/dev/null 2>&1; orb_imp=$?; rm -f \"$orb_plan_oc/login.json\"; " ++
   planUnsetShell ++
   "[ \"$orb_imp\" = 0 ] || { rm -rf \"$orb_plan_oc\"; echo 'OpenCode could not import the Google AI Ultra plan sign-in.' >&2; exit 1; }; " ++
-  "if sandboxed-node opencode-acp --probe </dev/null >/dev/null 2>&1; then " ++
-  s!"sandboxed-node opencode-acp{acp} --model {m}; " ++
-  s!"else opencode run --standalone --format json --thinking --auto{agent} --model {m}; fi <&3; orb_rc=$?; " ++
+  -- OpenCode 2.5.1 `opencode acp` does not accept `--standalone` and always connects to the
+  -- shared background service, which cannot see the private `$XDG_DATA_HOME` where the lent
+  -- Google AI Ultra sign-in was imported. Always run `opencode run --standalone` for plan turns.
+  s!"opencode run --standalone --format json --thinking --auto{agent} --model {m} <&3; orb_rc=$?; " ++
   "opencode auth export google-ai-plan --standalone > \"$orb_plan_oc/login.out\" 2>/dev/null; " ++
   "orb_plan_back \"$orb_plan_oc/login.out\"; rm -rf \"$orb_plan_oc\"; exit $orb_rc"
 
