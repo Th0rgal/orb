@@ -1245,14 +1245,18 @@ def turnProducedOutput (store : CoreStore) (missionId : String) : IO Bool := do
     `finish`. Returns the mission status to write and the error to show instead of the turn's own,
     or `none` when this is not such a turn. One rule for Core-host and node turns. -/
 def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : String) (nowSec : UInt64)
-    (err? : Option String) (produced : Bool) : IO (Option (String × Option String)) := do
+    (err? : Option String) (produced : Bool) (wasPlanTurn : Bool := false) : IO (Option (String × Option String)) := do
   if produced || !OrbBin.GoogleAiPlan.switchesAccount err? then return none
   let some mission ← getMission? store missionId | return none
-  unless OrbBin.GoogleAiPlan.isPlanModel mission.modelOverride do return none
+  let isExplicitPlan := OrbBin.GoogleAiPlan.isPlanModel mission.modelOverride
+  unless isExplicitPlan || wasPlanTurn do return none
   let harness := mission.backend.trimAscii.toString.toLower
   let plans ← OrbCore.GoogleAiPlanAccounts.load store.rootDir
   let candidates ← planCandidates store coreWorkDir mission.ownerUserId
-  unless candidates.any (OrbCore.GoogleAiPlanAccounts.usable plans · harness nowSec.toNat) do
+  -- For explicit `google-ai-plan/*` picks, fail clearly when no usable plan account remains.
+  -- For a promoted routing chain (e.g. `builtin/smart`), still arm the immediate continuation
+  -- so the retry falls through to the next routed model in the chain once plan logins are parked.
+  if isExplicitPlan && !candidates.any (OrbCore.GoogleAiPlanAccounts.usable plans · harness nowSec.toNat) then
     return some ("failed", some (OrbCore.GoogleAiPlanAccounts.unavailableReason plans candidates harness nowSec.toNat))
   let prompt := match ← execParamQuery store.missionsDb
       "SELECT COALESCE(payload,'') FROM mission_events WHERE mission_id=?1 AND event_type='user_message' ORDER BY id DESC LIMIT 1;"
@@ -2188,7 +2192,7 @@ def antigravityFailureParkSecs? (errText : String) : Option UInt64 :=
   else none
 
 /-- Maximum automatic Antigravity account quota failovers per user turn. -/
-def maxAntigravityQuotaFailovers : Nat := 3
+def maxAntigravityQuotaFailovers : Nat := 8
 
 /-- When an Antigravity CLI turn fails with `429 RESOURCE_EXHAUSTED` (`Individual quota reached`),
     record the account's quota exhaustion (with its parsed reset timestamp) so future dispatches
@@ -3358,12 +3362,13 @@ partial def spawnRemoteJobPoller
               -- A Google AI Ultra plan turn: what its end says about the lent sign-in; the lease ends.
               let planErr? := if turnState == "succeeded" then none
                 else some ((acc.lastError?.orElse (fun _ => nodeErr?)).getD logTail)
-              discard <| OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId planErr? nowSec.toNat
-              -- Refused on its sign-in before any output: rerun at once on the next account.
+              let endedPlanLease? ← OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId planErr? nowSec.toNat
+              -- Refused on its sign-in before any output: rerun at once on the next account (or
+              -- fall through to the next routed model for a promoted chain like `builtin/smart`).
               let planProduced := !acc.text.trimAscii.isEmpty || (← turnProducedOutput store missionId)
               let planVerdict? ←
                 if turnState == "succeeded" || turnState == "cancelled" then pure none
-                else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced
+                else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced endedPlanLease?.isSome
               let exitCode := (jv.fieldInt? "exit_code").getD (if turnState == "succeeded" then 0 else 1)
               let finalText :=
                 if !acc.text.trimAscii.toString.isEmpty then acc.text

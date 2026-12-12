@@ -823,6 +823,21 @@ private def renderProviderCatalogJson (st : CoreStore) (workingDir : String) (ca
       | none =>
         catalogEntries := catalogEntries.push (pid, (lookupProviderMeta hp.providerType).name,
           (if hp.hasOAuth then "subscription" else "api_key"), "", models)
+  -- Expose Google AI Ultra plan in the routing catalog during the pilot so users can see,
+  -- reorder (1st, 2nd, …), or remove `google-ai-plan/gemini-4-neon` in Routing Settings.
+  let nowEpochPlan ← coreEpochSec
+  if nowEpochPlan.toNat < OrbBin.GoogleAiPlan.pilotEndEpoch then
+    let planModels : Array (String × String × String) :=
+      OrbBin.GoogleAiPlan.models.map fun (mid, mname) =>
+        (mid, mname, "OpenCode & Pi only — skipped on direct API calls")
+    if !catalogEntries.any (fun (id, _, _, _, _) => id == "google-ai-plan") then
+      catalogEntries := catalogEntries.push
+        ("google-ai-plan", "Google AI Ultra plan", "subscription",
+         "OpenCode & Pi only — skipped on direct API calls", planModels)
+    let plans ← OrbCore.GoogleAiPlanAccounts.load st.rootDir
+    if plans.logins.any (fun l => l.status == .ok) then
+      if !configuredIds.contains "google-ai-plan" then
+        configuredIds := configuredIds.push "google-ai-plan"
   let provJsons : Array JVal := catalogEntries.map fun (pid, pname, pbilling, pdesc, models) =>
     let mJsons : Array JVal := models.map fun (mid, mname, mdesc) =>
       if mdesc.isEmpty then
@@ -3438,7 +3453,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       discard <| appendMissionEvent st.store missionId evType (renderCompact payload) ts generation?
   onTurnFinished := fun finalSnap => do
     -- A Google AI Ultra plan turn: keep the sign-in its harness refreshed, record its outcome.
-    OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId
+    let wasPlanHostTurn ← OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId
       (if finalSnap.error?.isSome || (finalSnap.exitCode?.getD 0) != 0 then some (finalSnap.error?.getD "") else none)
       (← coreEpochSec).toNat
     let some owner ← getMission? st.store missionId | return
@@ -3471,7 +3486,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     -- A Google AI Ultra plan turn refused on its sign-in before any output reruns on the next account.
     let planProduced := !finalSnap.text.trimAscii.isEmpty || (← OrbCore.RemoteDispatch.turnProducedOutput st.store missionId)
     let planVerdict? ←
-      if isErr then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced
+      if isErr then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn
       else pure none
     if let some (_, some why) := planVerdict? then
       discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str why)])) ts generation?
@@ -3977,7 +3992,7 @@ private def launchLocalCoreMissionTurn
   -- A Google AI Ultra plan turn runs the harness binary that has the plan (`opencode-v2`), and an
   -- OpenCode one starts a fresh session in its private data directory.
   let binOverride := setup.bin?.getD binOverride
-  let sessionId? := if normHarness == "opencode" && OrbBin.GoogleAiPlan.isPlanModel model then none else sessionId?
+  let sessionId? := if normHarness == "opencode" && OrbBin.GoogleAiPlan.isPlanModel (setup.model.getD model) then none else sessionId?
   -- A fresh harness session (a transfer fork, a backend change) gets the conversation so far,
   -- as node turns do; a side question starts from its own prompt only.
   let deliveredPrompt ←

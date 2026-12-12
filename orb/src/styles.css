@@ -2445,6 +2445,7 @@ button.fork-trigger:hover { color: var(--fg); }
 .routing-down { transform: rotate(180deg); }
 .routing-field-label { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .routing-warning { grid-column: 2 / -1; font-size: 10px; }
+.routing-plan-hint { grid-column: 2 / -1; font-size: 10px; color: var(--fg-3); }
 .routing-entry .s-input { padding: 0 8px; background: transparent; }
 .routing-editor fieldset > .s-btn { margin: 8px 0 0 23px; border: 0; color: var(--fg-2); padding-left: 0; }
 .routing-advanced { margin: 14px 0; color: var(--fg-3); font-size: 11px; }
