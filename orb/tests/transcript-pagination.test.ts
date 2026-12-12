@@ -284,3 +284,14 @@ it('self-heals an unsettled mid-turn transcript whose cached cursor jumped ahead
  ]);
  expect(healed.cursor).toBe(49380);
 });
+
+it('recovers the final reply after a completion overtakes a live update', async () => {
+ const opening={...row(84,'Checking.'),event_type:'text_delta'};
+ const done={...row(94,''),event_type:'mission_status_changed',metadata:{status:'completed'}};
+ mocks.page.mockResolvedValueOnce({events:[opening,done],pageMax:94,hasMore:false})
+   .mockResolvedValueOnce({events:[row(93,'Checking. Results.'),done],pageMax:94,hasMore:false});
+ await loadTranscript('m');
+ const recovered=await refreshTranscript('m');
+ expect(mocks.page).toHaveBeenLastCalledWith('m',{since:84});
+ expect(recovered.items.filter(i=>i.kind==='text').map(i=>i.text)).toEqual(['Checking. Results.']);
+});

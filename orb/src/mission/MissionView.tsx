@@ -51,6 +51,7 @@ import {
   clearWarmMissionSettingsPatch,
   extractMissionSettingsPatch,
   hasFreshNetworkTranscript,
+  missingReplyCursor,
   isMissionDirtyWhileUnfocused,
   isMissionWarmLive,
   loadOlderTranscript,
@@ -1178,7 +1179,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     let initialReady = true;
     let streamHealthy = warmLiveOnMount;
     const justFetchedFromNetwork = hasFreshNetworkTranscript(id);
-    if (warmLiveOnMount || cleanStaleOnMount || justFetchedFromNetwork) {
+    if ((warmLiveOnMount || cleanStaleOnMount || justFetchedFromNetwork) && missingReplyCursor(readyOnMount?.stream ?? []) === undefined) {
       queueMicrotask(() => {
         if (!disposed && !hasPendingSearchTarget(p.id)) scrollIfPinned();
       });
