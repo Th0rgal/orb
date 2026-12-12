@@ -1279,7 +1279,6 @@ def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : Strin
     OpenCode's own provider. The sign-in OpenCode refreshed goes back to Core afterwards. -/
 def openCodePlanCommand (model : String) (plan : Bool) (nodeId : String) : String :=
   let m := shellSingleQuote model
-  let acp := if plan then " --plan" else ""
   let agent := if plan then " --agent plan" else ""
   "orb_plan_oc=$(umask 077 && mktemp -d \"${TMPDIR:-/tmp}/orb-plan-oc.XXXXXX\") || exit 1; " ++
   planWriteBackShell ++
