@@ -835,7 +835,7 @@ private def renderProviderCatalogJson (st : CoreStore) (workingDir : String) (ca
         ("google-ai-plan", "Google AI Ultra plan", "subscription",
          "OpenCode & Pi only — skipped on direct API calls", planModels)
     let plans ← OrbCore.GoogleAiPlanAccounts.load st.rootDir
-    if plans.logins.any (fun l => l.status == .ok) then
+    if plans.logins.any (fun l => l.status == "ok") then
       if !configuredIds.contains "google-ai-plan" then
         configuredIds := configuredIds.push "google-ai-plan"
   let provJsons : Array JVal := catalogEntries.map fun (pid, pname, pbilling, pdesc, models) =>
@@ -4011,7 +4011,7 @@ private def launchLocalCoreMissionTurn
         return .ok safeWt
     return .ok safeCwd
   | .error err =>
-    OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId (some err) nowSec.toNat
+    discard <| OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId (some err) nowSec.toNat
     failLaunch err
 
 def launchLocalWakeup (st : CoreAppState) (mr : MissionRecord) (prompt : String)
