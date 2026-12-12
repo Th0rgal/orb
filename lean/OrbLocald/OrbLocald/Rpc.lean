@@ -5238,6 +5238,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
     let planTurnRef ← IO.mkRef (none : Option OrbBin.HarnessProxy.HarnessProxySetup)
     let planSwitchCountRef ← IO.mkRef (0 : Nat)
     let tokenRenewalCountRef ← IO.mkRef (0 : Nat)
+    let agFailoverCountRef ← IO.mkRef (0 : Nat)
     let heldExpiredErrRef ← IO.mkRef (none : Option JVal)
     let latestSidTrackRef ← IO.mkRef sessionId?
     let clientBuildStr := ((connObj.fieldStr? "client_build").getD "").trimAscii.toString
@@ -5338,16 +5339,43 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
           heldExpiredErrRef.set none
           stRef.modify fun s => s.publishChannelEvent "local_agents" heldEv (some targetMissionId)
           notifySseWakeups
-        -- The lent login lives only for the turn. A failure is reported so Core parks the
-        -- account if Google refused it (quota, verification, terms) and the next turn rotates.
+        -- The lent login lives only for the turn. Report any failure synchronously so Core parks
+        -- the refused account (quota, verification, terms, model unavailable) BEFORE any retry.
+        -- When the turn produced no output and failed on a per-account Antigravity error, rotate
+        -- immediately to the next available account (up to 8 accounts) just like Google AI Plan.
         if let some (acctId, home) ← lentLoginRef.get then
           removeAntigravityLogin home
+          lentLoginRef.set none
           if let some err := cleanTurnErr then
             let stPost ← stRef.get
-            discard <| IO.asTask do
-              discard <| postCoreJson stPost epRaw.trimAscii.toString tokRaw.trimAscii.toString
-                s!"/api/control/missions/{targetMissionId}/antigravity-outcome"
-                (.obj #[("account_id", .str acctId), ("model", .str model), ("error", .str err)])
+            discard <| postCoreJson stPost epRaw.trimAscii.toString tokRaw.trimAscii.toString
+              s!"/api/control/missions/{targetMissionId}/antigravity-outcome"
+              (.obj #[("account_id", .str acctId), ("model", .str model), ("error", .str err)])
+            let agFailovers ← agFailoverCountRef.get
+            let isRotatableAgErr :=
+              OrbBin.ClaudeControl.isAntigravityQuotaError err ||
+              OrbBin.ClaudeControl.isAntigravityVerificationError err ||
+              OrbBin.ClaudeControl.isAntigravityTosBan err ||
+              OrbBin.ClaudeControl.isAntigravityModelUnavailable err
+            if !finalRs.stopping && onCoreAccounts && harness == "antigravity" &&
+                agFailovers < 8 && isRotatableAgErr && finalRs.text.trimAscii.isEmpty then
+              agFailoverCountRef.set (agFailovers + 1)
+              match ← prepareCoreAccountsTurn stRef cmd targetMissionId harness model epRaw tokRaw binPath clientBuildStr with
+              | .ok nextSetup =>
+                if let some nextHome := nextSetup.loginHome? then
+                  lentLoginRef.set (some ((nextSetup.accountId?.getD ""), nextHome))
+                let nextCbs ← cbsRef.get
+                match ← OrbBin.ClaudeControl.startHarnessTurn
+                    mgr targetMissionId harness (nextSetup.bin?.getD binPath) finalRs.cwd deliveredPrompt nextGen
+                    nextSetup.model effort? sessionId?
+                    permMode worktreeMode imgPaths nextCbs none nextSetup.env nextSetup.args
+                    (receiptRunId? := if settledAcquired then some settledRunId else none) with
+                | .ok _ => return ()
+                | .error _ =>
+                  if let some (_, h) ← lentLoginRef.get then
+                    removeAntigravityLogin h
+                    lentLoginRef.set none
+              | .error _ => pure ()
         let (stFin, bindChangedFin) ← stRef.modifyGet fun (s : LocaldState) =>
           let nextOrigins := s.localOrigins.map fun row =>
             if row.id == targetMissionId then

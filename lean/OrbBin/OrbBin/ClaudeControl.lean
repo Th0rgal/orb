@@ -2076,7 +2076,14 @@ def isAntigravityQuotaError (diagnostic : String) : Bool :=
   lower.contains "individual quota reached" ||
   lower.contains "quota reached" ||
   lower.contains "quota_exhausted" ||
-  (lower.contains "429" && (lower.contains "quota" || lower.contains "rate limit"))
+  lower.contains "quota_exceeded" ||
+  lower.contains "model_capacity_exhausted" ||
+  lower.contains "exhausted your capacity" ||
+  lower.contains "credits exhausted" ||
+  lower.contains "exhausted its credits" ||
+  lower.contains "out of credits" ||
+  lower.contains "no remaining credits" ||
+  (lower.contains "429" && (lower.contains "quota" || lower.contains "rate limit" || lower.contains "credit"))
 
 /-- Orb, not Google, refused one of `agy`'s calls: the loopback relay of
     `antigravity_native_launch.py` (its `orb_local_relay_refused` marker, or Python's default

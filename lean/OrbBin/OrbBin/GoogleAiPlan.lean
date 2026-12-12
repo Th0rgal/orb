@@ -158,7 +158,9 @@ def classify? (err? : Option String) : Option (Status × String) :=
     let l := e.toLower
     if hasSub l "monthly" && hasSub l "allowance" then some (.monthly, resetHint e)
     else if hasSub l "sign-in is no longer valid" || hasSub l "sign-in expired" ||
-        hasSub l "run /connect" || hasSub l "run /login" then some (.reconnect, "")
+        hasSub l "run /connect" || hasSub l "run /login" ||
+        hasSub l "provider authentication required" || hasSub l "authentication required" then
+      some (.reconnect, "")
     else if hasSub l "have an eligible" then some (.ineligible, "")
     else if hasSub l "plan is currently unavailable" || hasSub l "service_disabled" then some (.ended, "")
     else none
@@ -331,17 +333,19 @@ def qualifiedPlanModel? (harness rawModelId : String) : Option String :=
     | "opencode" => some s!"google-ai-plan/{bare}"
     | _ => none
 
-/-- Extract the Google AI Ultra plan bare model id configured in a routing chain (`entriesJson`).
-    For `builtin/smart`, if a persisted chain predates Google AI Ultra plan entries, defaults to
-    `"gemini-4-neon"` so Pi and OpenCode automatically prefer the dedicated plan quota while
-    direct-API callers fall through to the next routed model. -/
+/-- Extract the Google AI Ultra plan bare model id configured as the FIRST entry of a routing
+    chain (`entriesJson`). Only promotes ahead of routed models when the plan entry is first
+    (index 0) so moving it to 2nd+ or removing it in Routing Settings is respected. If no chain
+    array exists yet (`entriesJson` is empty/unparseable) for `builtin/smart`, defaults to
+    `"gemini-4-neon"`. -/
 def chainPlanModelId? (chainId entriesJson : String) : Option String := Id.run do
   let cid :=
     let c := chainId.trimAscii.toString
     if c.startsWith "orb/" then (c.drop 4).toString else c
   match parse entriesJson with
   | .ok (.arr items) =>
-    for it in items do
+    match items[0]? with
+    | some it =>
       let prov := ((it.fieldStr? "provider_id").orElse (fun _ => it.fieldStr? "provider")).getD ""
       if isPlanProviderId prov then
         let mdl := ((it.fieldStr? "model_id").orElse (fun _ => it.fieldStr? "modelId")).getD ""
@@ -351,10 +355,12 @@ def chainPlanModelId? (chainId entriesJson : String) : Option String := Id.run d
           else mdl.trimAscii.toString
         if models.any (·.1 == bare) then
           return some bare
-  | _ => pure ()
-  if cid == "builtin/smart" || cid == "default" || cid.isEmpty then
-    return some "gemini-4-neon"
-  return none
+      return none
+    | none => return none
+  | _ =>
+    if cid == "builtin/smart" || cid == "default" || cid.isEmpty then
+      return some "gemini-4-neon"
+    return none
 
 def selfTest : IO Unit := do
   let now := 1797000000
@@ -433,12 +439,17 @@ def selfTest : IO Unit := do
         "Failed to log in to Google AI Ultra plan: Sign-in state mismatch" &&
       failureLine "error at http://127.0.0.1:1/?code=secret" == "The sign-in did not finish." do
     throw (IO.userError "GoogleAiPlan: failureLine")
+  unless classify? (some "Authentication required: provider authentication required") == some (.reconnect, "") &&
+      switchesAccount (some "Authentication required: provider authentication required") do
+    throw (IO.userError "GoogleAiPlan: classify? ACP auth required")
   unless isPlanProviderId "google-ai-plan" && isPlanProviderId "google-ai-ultra" && !isPlanProviderId "minimax" &&
       qualifiedPlanModel? "pi" "gemini-4-neon" == some "google-ai-ultra/gemini-4-neon" &&
       qualifiedPlanModel? "opencode" "gemini-4-neon" == some "google-ai-plan/gemini-4-neon" &&
       qualifiedPlanModel? "codex" "gemini-4-neon" == none &&
       chainPlanModelId? "builtin/smart" "[{\"provider_id\":\"google-ai-plan\",\"model_id\":\"gemini-4-neon\"}]" == some "gemini-4-neon" &&
-      chainPlanModelId? "builtin/smart" "[{\"provider_id\":\"minimax\",\"model_id\":\"MiniMax-M4\"}]" == some "gemini-4-neon" &&
+      chainPlanModelId? "builtin/smart" "[{\"provider_id\":\"minimax\",\"model_id\":\"MiniMax-M4\"},{\"provider_id\":\"google-ai-plan\",\"model_id\":\"gemini-4-neon\"}]" == none &&
+      chainPlanModelId? "builtin/smart" "[{\"provider_id\":\"minimax\",\"model_id\":\"MiniMax-M4\"}]" == none &&
+      chainPlanModelId? "builtin/smart" "" == some "gemini-4-neon" &&
       chainPlanModelId? "builtin/fast" "[{\"provider_id\":\"zai\",\"model_id\":\"glm-5-turbo\"}]" == none do
     throw (IO.userError "GoogleAiPlan: chainPlanModelId?")
 
