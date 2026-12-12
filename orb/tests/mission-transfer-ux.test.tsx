@@ -19,6 +19,16 @@ const OPENCODE_E2BIG =
   "/srv/sandboxed-storage/workspaces/mission-86d91cc3/.sandboxed-sh-opencode-cmd.sh: 2: opencode: Argument list too long";
 
 describe("process-launch failure classification & recovery", () => {
+  it("keeps provider authentication failures actionable without guessing the account", () => {
+    const raw = "Authentication required: provider authentication required";
+    const resume = vi.fn();
+    render(() => <Transcript items={[{ kind: "error", key: "auth", text: raw }]} backend="opencode" onResume={resume} />);
+    expect(screen.getByText("Provider sign-in required")).toBeTruthy();
+    expect(screen.getByText(raw)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(resume).toHaveBeenCalledOnce();
+  });
+
   it("labels OpenCode E2BIG distinctly from model errors and explains backend update vs direct continuation", () => {
     const info = classifyProcessLaunchFailure(OPENCODE_E2BIG, "opencode");
     expect(info).toMatchObject({

@@ -33,9 +33,10 @@ import { shallowEqual } from "../poll";
 import { Show, Suspense, batch, createMemo, createSignal, createEffect, lazy, on, onCleanup, onMount, untrack } from "solid-js";
 import { Portal } from "solid-js/web";
 import * as Ic from "../icons";
-import { observeTransferDestination, stopSource, transferForDestination } from "../forkTransfer";
+import { observeTransferDestination, stopSource, transferForDestination, transferForSource } from "../forkTransfer";
 const ForkMission = lazy(() => import("../ForkMission").then(module => ({ default: module.ForkMission })));
-import { forkSource } from "../missionTree";
+import { forkSource, latestVersionId, versionLabel } from "../missionTree";
+import { lookupMissionById } from "../missionLookup";
 import { fullToolCall, heldAfterHistory, isMultiplexSyncActive, type StreamEvent } from "../stream";
 import { localActivitiesToStreamItems } from "../workModel";
 import { Chapters } from "../Chapters";
@@ -309,6 +310,17 @@ function MissionDock(p: {
   onFork?: (mission: Mission) => void;
 }) {
   const [machineOpen, setMachineOpen] = createSignal(false);
+  // A restored tab can still point at an earlier version. Keep its transcript
+  // and controls together and offer the confirmed destination explicitly.
+  const newerVersion = createMemo(() => {
+    const source = p.mission;
+    if (!source || isWorking(source.status)) return;
+    const transfer = transferForSource(source.id);
+    const lookup = (id: string) => id === source.id ? source : lookupMissionById(id);
+    const latest = latestVersionId(source.id, lookup);
+    if (latest !== source.id) return lookup(latest);
+    if (!source.superseded_by_mission_id && transfer?.destination) return transfer.destination;
+  });
   const [forkOpen, setForkOpen] = createSignal(false);
   const used = createMemo(() => p.usedTokens ?? estimateTokens(p.items));
   const windowSize = () => contextWindow(p.mission?.backend);
@@ -465,6 +477,13 @@ function MissionDock(p: {
           <Show when={machineOpen() && p.mission}>{m => <ChangeMachine mission={m()} choices={harnessChoices()} choicesFor={machine => harnessChoices(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onDestination={machine => refreshDestinationCatalog(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onClose={() => setMachineOpen(false)} onMoved={mission => p.onMission?.(mission)} />}</Show>
         </Show>
       </div>
+      <Show when={newerVersion()}>{next =>
+        <button type="button" class="under-loc fork-trigger"
+          title="Viewing an earlier version. Open the transferred conversation."
+          onClick={() => window.dispatchEvent(new CustomEvent("orb:open-page", { detail: `m:${next().id}` }))}>
+          Open {versionLabel(next())}
+        </button>
+      }</Show>
       <Show when={harnessName()}>
         <span class="under-sep" aria-hidden="true">·</span>
         <div class="fork-anchor">
