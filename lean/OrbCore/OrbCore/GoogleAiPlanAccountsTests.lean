@@ -216,7 +216,9 @@ private def nodeCommandTests (tmp : String) : IO Unit := do
     "  \"run --standalone\") [ -z \"$ORB_PLAN_LOGIN_B64$ORB_PLAN_LEASE\" ] || { echo leaked >&2; exit 9; }; " ++
     "printf '[{\"id\":\"c1\",\"refresh\":\"n2\"}]' > \"$XDG_DATA_HOME/opencode/cred.json\"; echo '{\"type\":\"text\"}';;\n" ++
     "  *) echo 'opencode v2.5.1';;\nesac\n")
-  writeExec s!"{bin}/sandboxed-node" "#!/bin/sh\nexit 1\n"
+  -- Real nodes have `sandboxed-node opencode-acp --probe` succeed; plan turns must STILL use
+  -- `opencode run --standalone` because `opencode acp` does not support `--standalone`.
+  writeExec s!"{bin}/sandboxed-node" "#!/bin/sh\nif [ \"$2\" = \"--probe\" ]; then exit 0; fi\necho 'acp_should_not_run' >&2; exit 9\n"
   writeExec s!"{bin}/curl" "#!/bin/sh\ncat > \"$CURL_OUT\"\n"
   let curlOut := s!"{tmp}/curl.out"
   let cmd := "exec 3</dev/null; " ++ OrbCore.RemoteDispatch.openCodePlanCommand "google-ai-plan/gemini-4-neon" false "test-node"
