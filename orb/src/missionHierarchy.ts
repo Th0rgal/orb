@@ -825,8 +825,34 @@ export function openBeyondPage<M extends OpenRow>(history: readonly M[], extra: 
   for (const m of extra) if (!byId.has(m.id)) byId.set(m.id, m);
   const listed = new Set(history.map(m => m.id));
   const at = (m: M) => Date.parse(m.updated_at || m.created_at || "") || 0;
-  const wanted = extra.filter(m => !listed.has(m.id) && !isBtwMission(m, byId) && (LIVE_OPEN.has(m.status) || (RECENT_OPEN.has(m.status) && now - at(m) <= RECENT_OPEN_MS)));
-  const ids = new Set([...listed, ...wanted.map(m => m.id)]);
   const parentOf = (m: M) => nonEmpty(m.parent_mission_id) ?? nonEmpty(m.callback_parent_mission_id);
+  const isArchivedStatus = (status: string) => status === "archived" || status === "acknowledged" || status === "deleted";
+  // When a single parent's sub-agents fill the `pageSize` history window (e.g. 192 children
+  // under one mission), sibling root missions in other folders fall off the page. Backfill
+  // non-archived root missions up to the `pageSize` root budget so folders never go empty.
+  const historyTruncated = history.length >= projectHistoryRules.pageSize;
+  const rootsInHistory = historyTruncated
+    ? history.filter(m => !parentOf(m) && !isBtwMission(m, byId)).length
+    : projectHistoryRules.pageSize;
+  const extraRootBudget = Math.max(0, projectHistoryRules.pageSize - rootsInHistory);
+  const rescuedRoots = new Set<string>();
+  if (extraRootBudget > 0) {
+    const rootCandidates = extra
+      .filter(m => !listed.has(m.id) && !parentOf(m) && !isBtwMission(m, byId) && !isArchivedStatus(m.status))
+      .sort((a, b) => at(b) - at(a));
+    for (const m of rootCandidates) {
+      if (rescuedRoots.size >= extraRootBudget) break;
+      rescuedRoots.add(m.id);
+    }
+  }
+  const wanted = extra.filter(
+    m =>
+      !listed.has(m.id) &&
+      !isBtwMission(m, byId) &&
+      (rescuedRoots.has(m.id) ||
+        LIVE_OPEN.has(m.status) ||
+        (RECENT_OPEN.has(m.status) && now - at(m) <= RECENT_OPEN_MS)),
+  );
+  const ids = new Set([...listed, ...wanted.map(m => m.id)]);
   return wanted.filter(m => { const p = parentOf(m); return !p || LIVE_OPEN.has(m.status) || ids.has(p); });
 }
