@@ -92,6 +92,12 @@ private def checkMissionReadAccess
       parentMid := cell rows[1]! 1
     else
       return .error s!"mission `{targetMissionId}` not found"
+  let callerSubject := if claims.isExternal then "session:" ++ claims.sessionId
+    else if !claims.missionId.isEmpty then "mission:" ++ claims.missionId else ""
+  -- An explicit, operator-approved `request_mission_access` grant authorizes reading the target
+  -- mission even across project confinement boundaries (still bounded by tenant ownership and TTL).
+  if ← hasApprovedMissionReadAccess store.rootDir claims.missionId targetMissionId nowEpochSec callerSubject then
+    return .ok ()
   if !claims.project.isEmpty && targetProj != claims.project then
     return .error s!"mission `{targetMissionId}` is outside confined project `{claims.project}`"
   if claims.role == "operator" || claims.role == "coordinator" then
@@ -112,10 +118,6 @@ private def checkMissionReadAccess
         #[claims.missionId, targetMissionId] then
       if descRows.size > 1 then
         return .ok ()
-  let callerSubject := if claims.isExternal then "session:" ++ claims.sessionId
-    else if !claims.missionId.isEmpty then "mission:" ++ claims.missionId else ""
-  if ← hasApprovedMissionReadAccess store.rootDir claims.missionId targetMissionId nowEpochSec callerSubject then
-    return .ok ()
   return .error s!"read access to mission `{targetMissionId}` requires operator role or `request_mission_access` approval"
 
 /-- Enrich a settled MCP action result with receipt metadata (`action_id`, `tool_name`, `state`, `status`, `accepted`, `result`). -/
