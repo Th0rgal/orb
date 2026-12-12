@@ -516,6 +516,9 @@ def main(argv):
     if opts.report:
         priority = [line for line in res.lines if line.startswith("FAIL ")] + gaps
         report(("\n".join([head] + priority + [line for line in res.lines if line not in priority]))[:1800])
+    # Native process crashes are release blockers even in warning mode.
+    if any(line.startswith("FAIL ") and re.search(r"exited with code (132|134|139)\b|SIGILL|SIGSEGV|SIGABRT", line) for line in res.lines):
+        return 42
     return 0 if passed else 1
 
 

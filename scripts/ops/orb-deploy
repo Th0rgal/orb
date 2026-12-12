@@ -511,7 +511,7 @@ say "dev healthy on $SHA"
 # Canaries on dev before prod (`docs/operations/deploy-canaries.md`): restart dev and launch at
 # once, one mission per harness and placement on the fault upstream, a 503 that must recover,
 # Mythos refusal, no ghost missions. The result goes to the Orb monitor either way.
-# ORB_DEPLOY_CANARY=warn promotes despite a failure; =skip does not run them.
+# ORB_DEPLOY_CANARY=warn promotes despite non-crash failures only (native crash exit 42 always blocks); =skip does not run them.
 CANARY_MODE="${ORB_DEPLOY_CANARY:-block}"
 if [[ "$CANARY_MODE" != skip ]]; then
   say "canaries on dev"
@@ -519,6 +519,9 @@ if [[ "$CANARY_MODE" != skip ]]; then
   deployed="$(curl -fsS -m 3 http://127.0.0.1:3000/api/health | python3 -c 'import json,sys; print(json.load(sys.stdin)["build"])' || true)"
   if "$TREE/scripts/ops/orb-deploy-canary" --sha "$SHA" --deployed "$deployed" --no-restart --report; then
     say "canary gate cleared (individual outcomes recorded above)"
+  elif [[ $? == 42 ]]; then
+    say "native harness crash in canary; prod untouched even in warning mode"
+    exit 1
   elif [[ "$CANARY_MODE" == warn ]]; then
     say "canaries FAILED; ORB_DEPLOY_CANARY=warn, promoting anyway"
   else
