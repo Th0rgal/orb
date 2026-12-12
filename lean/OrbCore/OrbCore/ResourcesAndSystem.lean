@@ -234,6 +234,19 @@ def workspaceRelPath? (root owner raw : String) : Option String :=
     | .ok rel => some rel
     | .error _ => none
 
+/-- Explicit node file links only. The client strips the node root before lookup.
+    Keep listing, search, attachments and transfers under the ordinary policy.
+    The node rejects symlinks at every component. -/
+def nodeFileLink? (owner raw : String) : Option String :=
+  match raw.splitOn "/" with
+  | [".gemini", provider, "brain", session, name] =>
+    if (provider == "antigravity-cli" || provider == "antigravity") &&
+        (parseUuidCanonical? session) == some session &&
+        !name.startsWith "." && !name.contains '\\' &&
+        ([".md", ".png", ".jpg", ".jpeg", ".webp", ".gif"] : List String).any (fun ext => name.toLower.endsWith ext) &&
+        workspaceRelPath? "" owner name == some name then some raw else none
+  | _ => workspaceRelPath? "" owner raw
+
 private def inferMimeType (path : String) : String :=
   let low := path.toLower
   if low.endsWith ".png" then "image/png"
@@ -1004,7 +1017,7 @@ private def handleNodeFileOp
   if action == "resolve" then
     let allPaths := ((reqJv.fieldArr? "paths").getD #[]).filterMap JVal.asStr?
     let paths := allPaths.extract 0 (Nat.min 64 allPaths.size)
-    let rels := paths.map fun p => (workspaceRelPath? "" owner p).filter (!·.isEmpty)
+    let rels := paths.map fun p => (nodeFileLink? owner p).filter (!·.isEmpty)
     let sent := rels.filterMap id
     let mut nodeRows : Array JVal := #[]
     if !sent.isEmpty then
@@ -1023,7 +1036,8 @@ private def handleNodeFileOp
       results := results.push (.obj #[("reference", .str raw), ("matches", .arr found)])
     return jsonResp 200 (.obj #[("results", .arr results)])
   if action == "list" || action == "search" || action == "read" || action == "download" then
-    let some rel := workspaceRelPath? "" owner ((reqJv.fieldStr? "path").getD "")
+    let path := (reqJv.fieldStr? "path").getD ""
+    let some rel := (if action == "read" || action == "download" then nodeFileLink? owner path else workspaceRelPath? "" owner path)
       | return jsonErr 400 "That file is outside this mission's workspace or protected"
     let op := withOwner #[
       ("action", .str action),
