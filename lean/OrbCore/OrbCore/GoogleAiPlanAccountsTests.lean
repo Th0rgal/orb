@@ -181,7 +181,7 @@ private def hostTurnTests (root tmp : String) : IO Unit := do
   check ((← mode auth) == 0o600 && (← mode dir) == 0o700) "Pi's lent auth.json is 0600 in a 0700 directory"
   check ((OrbBin.GoogleAiPlan.piLogin? (← IO.FS.readFile auth)).bind (·.fieldStr? "refresh") == some "h1") "Pi reads the lent sign-in"
   IO.FS.writeFile auth (piLogin "h2")
-  finishHostTurn root "mission-pi" none (now + 5)
+  check (← finishHostTurn root "mission-pi" none (now + 5)) "finishHostTurn reports Pi lease ended"
   check (!(← System.FilePath.pathExists auth)) "the lent sign-in leaves the host"
   let .ok sealed ← OrbCore.Managed.openPlanLogin root (slotOf "acct-2" "pi") | check false "sealed pi"
   check (hasSub sealed "\"h2\"") "Pi's refreshed sign-in is kept"
@@ -199,7 +199,7 @@ private def hostTurnTests (root tmp : String) : IO Unit := do
   check (hasSub (← IO.FS.readFile s!"{data}/opencode/cred.json") "o1") "OpenCode imported the lent sign-in"
   check (ocEnv.any (· == ("OPENCODE_CONFIG_CONTENT", "{}"))) "no router configuration"
   IO.FS.writeFile s!"{data}/opencode/cred.json" "[{\"id\":\"c1\",\"refresh\":\"o2\"}]"
-  finishHostTurn root "mission-oc" (some "You've reached your monthly Google AI Ultra allowance in third-party apps. It resets in 12 days.") (now + 5)
+  check (← finishHostTurn root "mission-oc" (some "You've reached your monthly Google AI Ultra allowance in third-party apps. It resets in 12 days.") (now + 5)) "finishHostTurn reports OpenCode lease ended"
   check (!(← System.FilePath.pathExists data)) "OpenCode's turn directory is removed"
   let .ok ocSealed ← OrbCore.Managed.openPlanLogin root (slotOf "acct-2" "opencode") | check false "sealed opencode"
   check (hasSub ocSealed "o2") "OpenCode's refreshed sign-in is kept"
