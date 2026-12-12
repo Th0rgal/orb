@@ -149,6 +149,13 @@ RUN curl -fsSL https://opencode.ai/install | bash -s -- --no-modify-path \
 RUN curl -fsSL https://x.ai/cli/install.sh | GROK_BIN_DIR=/usr/local/bin bash \
     && echo "[docker] Grok Build CLI installed: $(grok --version 2>/dev/null || echo 'unknown')" \
     || echo "[docker] WARNING: Grok Build CLI install failed (will be installed on first mission)"
+RUN installer="$(mktemp)" \
+    && { curl -fsSL -o "$installer" https://antigravity.google/cli/install.sh \
+         && bash "$installer" --dir /usr/local/bin \
+         && agy_version="$(agy --version)" \
+         && echo "[docker] Antigravity CLI installed: $agy_version" \
+         || echo "[docker] WARNING: Antigravity CLI install failed"; } \
+    && rm -f "$installer"
 # Isolate Python dependencies from the system interpreter. This version is
 # exercised by the native ACP session/tool/resume contract tests.
 RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
@@ -169,7 +176,7 @@ COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 # -- Working directories ------------------------------------------------------
-RUN mkdir -p /root/.sandboxed-sh /root/.claude /root/work/screenshots
+RUN mkdir -p /root/.sandboxed-sh /root/.claude /root/.gemini/antigravity-cli /root/work/screenshots
 
 # -- Environment defaults -----------------------------------------------------
 ENV HOST=127.0.0.1 \
@@ -181,6 +188,6 @@ ENV HOST=127.0.0.1 \
     GIT_TERMINAL_PROMPT=0
 
 EXPOSE 80
-VOLUME ["/root/.sandboxed-sh", "/root/.claude"]
+VOLUME ["/root/.sandboxed-sh", "/root/.claude", "/root/.gemini/antigravity-cli"]
 
 ENTRYPOINT ["/entrypoint.sh"]
