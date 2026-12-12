@@ -1273,13 +1273,12 @@ def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : Strin
 
 /-- The command of an OpenCode plan turn on a node. Nodes keep OpenCode 1.x as `opencode` for
     every other turn; the plan needs OpenCode >= 2.5.1, shipped beside it as `opencode-v2`, which
-    the turn puts first on `PATH` as `opencode` (so `sandboxed-node opencode-acp` runs it too). The
+    the turn puts first on `PATH` as `opencode`. The
     turn gets private data, config and state directories with the lent sign-in imported, a fresh
     session (the conversation so far arrives in the prompt), and no Orb configuration: the model is
     OpenCode's own provider. The sign-in OpenCode refreshed goes back to Core afterwards. -/
 def openCodePlanCommand (model : String) (plan : Bool) (nodeId : String) : String :=
   let m := shellSingleQuote model
-  let acp := if plan then " --plan" else ""
   let agent := if plan then " --agent plan" else ""
   "orb_plan_oc=$(umask 077 && mktemp -d \"${TMPDIR:-/tmp}/orb-plan-oc.XXXXXX\") || exit 1; " ++
   planWriteBackShell ++
