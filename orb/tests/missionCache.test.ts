@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { peekReadyTranscript, peekTranscript, putTranscript, putTranscriptItems, refreshPresentationPreview, retainTranscript } from "../src/missionCache";
+import { missingReplyCursor, peekReadyTranscript, peekTranscript, putTranscript, putTranscriptItems, refreshPresentationPreview, retainTranscript } from "../src/missionCache";
 import { cacheReset, prefetchProjectLimit } from "../src/pageCache";
 import { buildTranscript, type StreamItem } from "../src/transcriptModel";
 
@@ -179,4 +179,16 @@ it("prunes optimistic liveTail user_message receipts once sequenced events confi
   const lastItem = snap?.items[snap.items.length - 1];
   expect(lastItem?.kind).toBe("text");
   expect("text" in lastItem! && lastItem.text).toContain("Voici le PDF v1.1");
+});
+
+it("replays a gap before completion even when the status closed live text", () => {
+  const opening = { type: "text_delta", sequence: 84, data: { content: "Checking." } };
+  const done = { type: "mission_status_changed", sequence: 94, data: { status: "completed" } };
+  const gap = [opening, done];
+  expect(buildTranscript(gap).at(-1)).toMatchObject({ live: false, text: "Checking." });
+  expect(missingReplyCursor(gap)).toBe(84);
+  const receipt = { type: "assistant_message", sequence: 93, data: { content: "Checking. Results." } };
+  expect(missingReplyCursor([opening, receipt, done])).toBeUndefined();
+  expect(missingReplyCursor([opening, { ...done, sequence: 85 }])).toBeUndefined();
+  expect(missingReplyCursor([opening, { type: "user_message", sequence: 87, data: {} }, done])).toBeUndefined();
 });

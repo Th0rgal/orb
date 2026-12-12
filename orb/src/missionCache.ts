@@ -1179,6 +1179,26 @@ function mergeStreamBySequence(older: StreamEvent[], newer: StreamEvent[]): Stre
   return merged.sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
 }
 
+// A completion notification can arrive ahead of the assistant receipt.
+// Closing the live bubble is a display change, not proof of delivery.
+export function missingReplyCursor(stream: readonly StreamEvent[]): number | undefined {
+  let completedAt: number | undefined;
+  for (let i = stream.length - 1; i >= 0; i--) {
+    const event = stream[i];
+    if (event.type === "mission_status_changed") {
+      if (!["completed", "done", "awaiting_user", "waiting_user"].includes(String(event.data.status))) return;
+      completedAt = event.sequence;
+      continue;
+    }
+    if ((event.type === "assistant_message" && !event.data.partial) || event.type === "error") return;
+    if (event.type === "user_message" && !event.data.queued) return;
+    if (event.type === "text_delta" || event.type === "text_op") {
+      return completedAt !== undefined && event.sequence !== undefined && completedAt > event.sequence + 1
+        ? event.sequence : undefined;
+    }
+  }
+}
+
 async function fetchTranscript(
   id: string,
   opts?: {
@@ -1209,7 +1229,10 @@ async function fetchTranscript(
       if ((t === "user_message" && !d?.queued) || /^(?:tool_call|tool_result|text_delta|thinking)$/.test(t)) { tailTurnUnsettled = true; break; }
     }
   }
+  const missingAfter = prevStream && missingReplyCursor(prevStream);
   const cachedPrevious =
+    rawPrevious?.cursor !== undefined && missingAfter !== undefined && rawPrevious.cursor > missingAfter
+      ? { ...rawPrevious, cursor: missingAfter } :
     rawPrevious?.cursor !== undefined && maxPrevSeq > 0 && rawPrevious.cursor > maxPrevSeq && tailTurnUnsettled
       ? { ...rawPrevious, cursor: maxPrevSeq }
       : rawPrevious;
