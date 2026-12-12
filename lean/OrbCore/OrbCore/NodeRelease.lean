@@ -395,15 +395,6 @@ def isNodeCliSyncForced (dataRoot nodeId : String) : IO Bool := do
   let clean := nodeId.trimAscii.toString.toLower
   return !clean.isEmpty && nodes.contains clean
 
-private def cliVersionConverged (reported targetVersion : String) : Bool :=
-  let r := reported.trimAscii.toString
-  let t := targetVersion.trimAscii.toString
-  if r.isEmpty || t.isEmpty then false
-  else
-    let normR := OrbNode.AutoUpdate.normalizeCliVersionToken r
-    let normT := OrbNode.AutoUpdate.normalizeCliVersionToken t
-    normR == normT || r == t || (r.splitOn t).length > 1
-
 /-- Clear a targeted per-node `force_cli_sync` entry once its reported `cli_versions`
     matches every harness in Core's declarative CLI bundle manifest for `arch`. -/
 def clearForcedCliSyncIfConverged (dataRoot nodeId arch : String) (reportedCliVers : JVal) : IO Unit := do
@@ -424,7 +415,7 @@ def clearForcedCliSyncIfConverged (dataRoot nodeId arch : String) (reportedCliVe
     else
       match pairs.find? (fun (k, _) => k == name || k == binName) with
       | none => false
-      | some (_, repVer) => cliVersionConverged repVer targetVer
+      | some (_, repVer) => OrbNode.AutoUpdate.cliVersionMatches repVer targetVer
   if allConverged then
     saveForcedCliSyncNodes dataRoot all (nodes.filter (· != clean))
 

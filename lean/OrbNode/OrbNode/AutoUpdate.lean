@@ -193,8 +193,9 @@ def PendingUpdate.fromJson? (v : JVal) : Option PendingUpdate := do
 def AutoUpdateState.toJson (st : AutoUpdateState) : JVal :=
   let statusStr :=
     if st.pending?.isSome then "pending_confirm"
-    else if st.lastRollbackReason?.isSome then "rolled_back"
     else if st.lastError?.isSome then "error"
+    else if st.lastRollbackReason?.isSome &&
+            st.lastRollbackAt?.getD 0 >= st.lastUpdateAt?.getD 0 then "rolled_back"
     else "idle"
   .obj #[
     ("status", .str statusStr),
@@ -295,16 +296,6 @@ def shouldRollbackStartup
   else if pending.startedAt > 0 && nowSec ≥ pending.startedAt + pending.startupWindowSecs then
     some "startup_heartbeat_timeout"
   else none
-
-/-- Check whether `reported` satisfies `targetVersion`. -/
-def cliVersionMatches (reported targetVersion : String) : Bool :=
-  let r := reported.trimAscii.toString
-  let t := targetVersion.trimAscii.toString
-  if r.isEmpty || t.isEmpty then false
-  else
-    let normR := normalizeCliVersionToken r
-    let normT := normalizeCliVersionToken t
-    normR == normT || r == t || (r.splitOn t).length > 1
 
 /-- Return all CLI harnesses whose reported version is missing or drifts from `manifest`. -/
 def findDriftedCliHarnesses

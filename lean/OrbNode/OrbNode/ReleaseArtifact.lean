@@ -58,6 +58,16 @@ def normalizeCliVersionToken (raw : String) : String := Id.run do
       return t
   return clean
 
+/-- Check whether `reported` satisfies `targetVersion`. -/
+def cliVersionMatches (reported targetVersion : String) : Bool :=
+  let r := reported.trimAscii.toString
+  let t := targetVersion.trimAscii.toString
+  if r.isEmpty || t.isEmpty then false
+  else
+    let normR := normalizeCliVersionToken r
+    let normT := normalizeCliVersionToken t
+    normR == normT
+
 /-- Fast SHA-256 hex digest of a file on disk using native `sha256sum` / `shasum -a 256`,
     falling back to pure-Lean `sha256Bytes` when external hash utilities are absent. -/
 def sha256FileFast (path : String) : IO (Option String) := do
