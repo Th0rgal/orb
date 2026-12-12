@@ -499,7 +499,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), textarea:focu
 .col { width: 100%; max-width: var(--col); margin: 0 auto; }
 /* VirtualTurns owns transcript windowing; avoid CSS content-visibility: auto
    which unloads visible rows in WPE WebKit under fractional pageZoomFactor. */
-.scroll { contain: layout paint; }
+.scroll, .btw-thread { contain: layout paint; }
 /* Held by pinnedScroll while the reader is scrolled up and content below them folds away. */
 .scroll > .col { min-height: var(--scroll-reserve, auto); }
 .scroll .col { padding: 16px 0 24px; user-select: text; -webkit-user-select: text; cursor: auto; font-size: 13px; line-height: 21px; }
