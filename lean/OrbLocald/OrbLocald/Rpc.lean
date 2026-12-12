@@ -5389,6 +5389,7 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
           let alreadyFallback ← codexCoreFallbackRef.get
           if !finalRs.stopping && !onCoreAccounts && harness == "codex" &&
               !alreadyFallback && isCodexChatGptModelUnsupported &&
+              !finalRs.resumed && sessionId?.isNone &&
               finalRs.text.trimAscii.isEmpty &&
               !epRaw.trimAscii.isEmpty && !tokRaw.trimAscii.isEmpty then
             codexCoreFallbackRef.set true
@@ -5399,10 +5400,12 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
                   mgr targetMissionId harness (nextSetup.bin?.getD binPath) finalRs.cwd deliveredPrompt nextGen
                   nextSetup.model effort? none
                   permMode worktreeMode imgPaths nextCbs none nextSetup.env nextSetup.args
-                  (receiptRunId? := if settledAcquired then some settledRunId else none) with
+                  (receiptRunId? := if settledAcquired then some settledRunId else none)
+                  (freshSession := true) with
               | .ok _ => return ()
-              | .error _ => pure ()
-            | .error _ => pure ()
+              | .error _ => codexCoreFallbackRef.set false
+            | .error _ => codexCoreFallbackRef.set false
+        let usedCoreFallback ← codexCoreFallbackRef.get
         let (stFin, bindChangedFin) ← stRef.modifyGet fun (s : LocaldState) =>
           let nextOrigins := s.localOrigins.map fun row =>
             if row.id == targetMissionId then
@@ -5425,7 +5428,9 @@ private def handleLocalLaunch (stRef : IO.Ref LocaldState) (cmd : String) (args 
             | none => (s.bindingsEntries, false)
             | some sid =>
               let updated := s.bindingsEntries.map fun (bk, (bv : JVal)) =>
-                if bk == targetMissionId then (bk, JVal.setField bv "sessionId" (.str sid)) else (bk, bv)
+                if bk != targetMissionId then (bk, bv) else
+                  let binding := if usedCoreFallback then JVal.setField bv "accountSource" (.str "core") else bv
+                  (bk, JVal.setField binding "sessionId" (.str sid))
               (updated, s.bindingsEntries.any (fun (bk, _) => bk == targetMissionId))
           let sBase := ({ s with localOrigins := nextOrigins, bindingsEntries := nextBinds }).enqueueNamedEvent
             "orb-local-origins-changed" (.obj #[("id", .str targetMissionId)])
