@@ -13,6 +13,43 @@ private def check (condition : Bool) (label : String) : IO Unit := do
 set_option maxHeartbeats 800000
 set_option maxRecDepth 200000
 
+open OrbCore.RemoteFleetAndRelay in
+private def relayBoundaryTest (req : RelayHttpReq) (resp : RelayHttpResp) : IO Unit := do
+  let hub ← newRelayHub
+  let m := req.machineId
+  check (← enqueueRelayHttpReq hub req) "admit timeout"
+  check (!(← enqueueRelayHttpReq hub { req with machineId := "other" })) "duplicate waiter"
+  let _ ← takeRelayHttpResp? hub "other" req.id true
+  check (← hub.mu.atomically do return (← get).outstandingById.contains (req.id, m)) "owner remains"
+  check (← takeRelayHttpResp? hub m req.id true).isNone "deadline before node poll"
+  check (← drainRelayHttpReqs hub m).isEmpty "expired request removed"
+  deliverRelayHttpResp hub m resp
+  check (← takeRelayHttpResp? hub m req.id).isNone "ignore late delivery"
+  check (← enqueueRelayHttpReq hub req) "admit deadline race"
+  let last ← awaitRelayHttpResp? hub m req.id 25 fun _ => deliverRelayHttpResp hub m resp
+  check (last.map (·.status) == some 200) "delivery during final sleep"
+  for delivered in #[false, true] do
+    check (← enqueueRelayHttpReq hub req) "admit interrupted wait"
+    let outcome ← (awaitRelayHttpResp? hub m req.id 25 fun _ => do
+      if delivered then deliverRelayHttpResp hub m resp
+      throw (IO.userError "interrupted")).toBaseIO
+    check (outcome matches .error _) "interruption propagated"
+    check (← drainRelayHttpReqs hub m).isEmpty "interrupted request removed"
+  for i in [0:relayWaiterLimit] do
+    check (← enqueueRelayHttpReq hub { req with id := toString i }) "admit burst"
+  let batch ← drainRelayHttpReqs hub m
+  check (batch.size == relayWaiterLimit) "dispatch burst"
+  for r in batch do
+    deliverRelayHttpResp hub m { resp with id := r.id }
+  deliverRelayHttpResp hub m { resp with id := "0", status := 500 }
+  check (!(← enqueueRelayHttpReq hub req)) "reject overflow before dispatch"
+  check (← drainRelayHttpReqs hub m).isEmpty "no overflow dispatch"
+  for r in batch do
+    let delivered ← takeRelayHttpResp? hub m r.id true
+    check (delivered.map (·.status) == some 200) "final poll preserves first response"
+    check (← takeRelayHttpResp? hub m r.id).isNone "consume once"
+  check (← enqueueRelayHttpReq hub req) "capacity reclaimed"
+
 /-- Owner decision 2026-11-14 (docs/MULTI_USER.md "Shared inference providers"): members add
     and edit shared accounts, never read credentials, delete only what they added, and every
     member write is audited by field name only. -/
@@ -2692,7 +2729,7 @@ def run (root : String) : IO Unit := do
       headers := #[], bodyB64 := "" }
     let relayResp : OrbCore.RemoteFleetAndRelay.RelayHttpResp := {
       id := "relay-waiter", status := 200, headers := #[], bodyB64 := "" }
-    OrbCore.RemoteFleetAndRelay.enqueueRelayHttpReq hub relayReq
+    check (← OrbCore.RemoteFleetAndRelay.enqueueRelayHttpReq hub relayReq) "relay admitted"
     OrbCore.RemoteFleetAndRelay.deliverRelayHttpResp hub "relay-machine-b" relayResp
     let wrongOwner ← OrbCore.RemoteFleetAndRelay.takeRelayHttpResp? hub "relay-machine-a" "relay-waiter"
     OrbCore.RemoteFleetAndRelay.deliverRelayHttpResp hub "relay-machine-a" relayResp
@@ -2700,6 +2737,7 @@ def run (root : String) : IO Unit := do
     let owner ← OrbCore.RemoteFleetAndRelay.takeRelayHttpResp? hub "relay-machine-a" "relay-waiter"
     check (wrongOwner.isNone && otherReader.isNone && owner.isSome)
       s!"r16_flt16_relay_waiter_machine_bound (wrongOwner={wrongOwner.isSome}, other={otherReader.isSome}, owner={owner.isSome})"
+    relayBoundaryTest relayReq relayResp
     -- Disabling/deleting an issuer must stop every previously minted session,
     -- including an external session with no mission id and a shared mission.
     for update in #["UPDATE users SET disabled=1 WHERE id='member';", "DELETE FROM users WHERE id='member';"] do
