@@ -68,6 +68,79 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     vi.useRealTimers();
   });
 
+  it("keeps a final live correction arriving while an empty page is outstanding", async () => {
+    setConnection("http://concurrent-coverage.test", "jwt-coverage");
+    const id = "uncovered-late";
+    putTranscript(id, { fromLog: true, stream: [], items: [] });
+    applyLiveEventsToTranscriptCache(id, [
+      { type: "assistant_message", sequence: 94, data: { content: "Preview", partial: true } },
+    ]);
+    let finish!: (value: Response) => void;
+    const fetch = vi.fn(() => new Promise<Response>(resolve => { finish = resolve; }));
+    vi.stubGlobal("fetch", fetch);
+    const pending = refreshTranscript(id);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    applyLiveEventsToTranscriptCache(id, [
+      { type: "assistant_message", sequence: 94, data: { content: "Saved" } },
+    ]);
+    finish(Response.json({
+      protocol: 1, mission: { id, title: id, status: "completed" }, events: [], queue: [],
+      max_seq: 94, has_more: false, reset: false, page_max_seq: null, next_cursor: null,
+    }));
+    const result = await pending;
+    expect(result.stream.map(e => e.data.content)).toEqual(["Saved"]);
+    expect(result.cursor).toBe(0);
+  });
+
+  it("preserves a cursorless live answer across an empty open and replaces its partial with history", async () => {
+    setConnection("http://inbox-coverage.test", "jwt-coverage");
+    const id = "uncovered-inbox";
+    const seed: StreamEvent[] = [
+      {type:"user_message", eventId:"send-1", data:{id:"send-1", content:"question", receipt:true}},
+    ];
+    putTranscript(id, { fromLog: true, stream: seed, items: buildTranscript(seed) });
+    applyLiveEventsToTranscriptCache(id, [
+      { type: "assistant_message", sequence: 94, data: { content: "Preview", partial: true } },
+    ]);
+    const open = (events: unknown[]) => Response.json({
+      protocol: 1, mission: { id, title: id, status: "completed" }, events, queue: [],
+      max_seq: 94, has_more: false, reset: false,
+      page_max_seq: events.length ? 94 : null, next_cursor: events.length ? 94 : null,
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(open([])).mockResolvedValueOnce(open([
+      { id: 92, sequence: 92, event_type: "user_message", event_id: "send-1", content: "question", timestamp: "" },
+      { id: 94, sequence: 94, event_type: "assistant_message", content: "Saved", timestamp: "" },
+    ])));
+    const stale = await refreshTranscript(id);
+    expect(stale.cursor).toBe(0);
+    expect(stale.stream.map(e => e.data.content)).toEqual(["question", "Preview"]);
+    const recovered = await refreshTranscript(id);
+    expect(recovered.cursor).toBe(94);
+    expect(recovered.stream.map(e => e.data.content)).toEqual(["question", "Saved"]);
+    expect(recovered.stream[0].sequence).toBe(92);
+  });
+
+  it("does not commit the server watermark when the open bundle has no page coverage", async () => {
+    setConnection("http://coverage.test", "jwt-coverage");
+    const id = "uncovered";
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      requests.push(String(input));
+      return Response.json({
+        protocol: 1, mission: { id, title: id, status: "completed" },
+        events: [], queue: [], max_seq: 94, has_more: false, reset: false,
+        page_max_seq: null, next_cursor: null,
+      });
+    }));
+    expect((await loadTranscript(id)).cursor).toBe(0);
+    const stream: StreamEvent[] = [
+      { type: "assistant_message", sequence: 84, data: { content: "Earlier answer" } },
+    ];
+    putTranscript(id, { cursor: 84, stream, items: buildTranscript(stream), fromLog: true });
+    expect((await refreshTranscript(id)).cursor).toBe(84);
+    expect(requests.at(-1)).toContain("since_seq=84");
+  });
+
   it("retains 250 transcripts with hot-32 full detail and warm-250 spine compaction", async () => {
     expect(HOT_PERSISTED_TRANSCRIPTS).toBe(32);
     expect(MAX_PERSISTED_TRANSCRIPTS).toBe(250);

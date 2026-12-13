@@ -295,3 +295,34 @@ it('recovers the final reply after a completion overtakes a live update', async 
  expect(mocks.page).toHaveBeenLastCalledWith('m',{since:84});
  expect(recovered.items.filter(i=>i.kind==='text').map(i=>i.text)).toEqual(['Checking. Results.']);
 });
+
+it.each([false, true])('keeps recovery coverage when a live event jumps over history (concurrent=%s)', async concurrent => {
+ const { applyLiveEventsToTranscriptCache, peekTranscript } = await import('../src/missionCache');
+ const id = 'gap-' + concurrent;
+ mocks.page.mockResolvedValueOnce({events:[row(84,'Earlier answer')],pageMax:84,hasMore:false});
+ await loadTranscript(id);
+ let finish!: (value:unknown)=>void;
+ let pending: ReturnType<typeof refreshTranscript> | undefined;
+ if (concurrent) {
+  mocks.page.mockImplementationOnce(()=>new Promise(resolve=>finish=resolve));
+  pending = refreshTranscript(id);
+  await vi.waitFor(()=>expect(mocks.page).toHaveBeenCalledTimes(2));
+ }
+ applyLiveEventsToTranscriptCache(id, [
+  { type:'mission_status_changed', sequence:94, data:{status:'completed'} },
+ ]);
+ if (pending) {
+  finish({events:[],hasMore:false});
+  await pending;
+ }
+ expect(peekTranscript(id)?.stream.map(e=>e.sequence)).toEqual([84,94]);
+ expect(peekTranscript(id)?.cursor).toBe(84);
+ mocks.page.mockResolvedValueOnce({
+  events:[row(93,'Saved answer'),{...row(94,''),event_type:'mission_status_changed',metadata:{status:'completed'}}],
+  nextCursor:94, pageMax:94, hasMore:false,
+ });
+ const snap=await refreshTranscript(id);
+ expect(mocks.page).toHaveBeenLastCalledWith(id,{since:84});
+ expect(snap.cursor).toBe(94);
+ expect(snap.stream.map(e=>e.sequence)).toEqual([84,93,94]);
+});

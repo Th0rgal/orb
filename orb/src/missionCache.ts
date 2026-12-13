@@ -657,6 +657,12 @@ export function putTranscriptItems(id: string, items: StreamItem[]) {
   saveSnapshot(key(id), { items, stream: [], fromLog: false });
 }
 
+// A live notification can overtake history. Only a page can certify a
+// filtered range. Keep later observations visible while replay fills the gap.
+function extendLiveCoverage(covered: number | undefined, sequence: number): number | undefined {
+  return covered !== undefined && sequence === covered + 1 ? sequence : covered;
+}
+
 export function applyLiveEventsToTranscriptCache(
   id: string,
   evs: StreamEvent[],
@@ -673,7 +679,7 @@ export function applyLiveEventsToTranscriptCache(
   const keepCursorUnset = prev?.activityCompacted === true && prev.cursor === undefined;
   for (const ev of evs) {
     if (!keepCursorUnset && typeof ev.sequence === "number" && Number.isSafeInteger(ev.sequence)) {
-      cursor = cursor === undefined ? ev.sequence : Math.max(cursor, ev.sequence);
+      cursor = extendLiveCoverage(cursor, ev.sequence);
       sequenced.push(ev);
     } else {
       unsequenced.push(ev);
@@ -1172,18 +1178,27 @@ export function putTranscriptHeight(id: string, height: number) {
 }
 
 function mergeStreamBySequence(older: StreamEvent[], newer: StreamEvent[]): StreamEvent[] {
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   const idOf = (ev: StreamEvent) => ev.sequence !== undefined ? `seq:${ev.sequence}:${ev.type}` : ev.storedId !== undefined ? `id:${ev.storedId}:${ev.type}` : ev.eventId ? `ev:${ev.eventId}:${ev.type}` : undefined;
   const merged: StreamEvent[] = [];
   for (const ev of [...older, ...newer]) {
     const id = idOf(ev);
     if (id) {
-      if (seen.has(id)) continue;
-      seen.add(id);
+      const at = seen.get(id);
+      if (at !== undefined) {
+        if (ev.type === "assistant_message" && merged[at].data.partial && !ev.data.partial &&
+            ev.data.success !== false && ev.data.content) merged[at] = ev;
+        continue;
+      }
+      seen.set(id, merged.length);
     }
     merged.push(ev);
   }
-  return merged.sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
+  const delivered = new Set(merged.filter(e => e.type === "user_message" && e.sequence !== undefined)
+    .map(e => e.eventId ?? e.data.id).filter(Boolean));
+  return merged.filter(e => !(e.type === "user_message" && e.sequence === undefined &&
+    e.data.receipt && delivered.has(e.eventId ?? e.data.id)))
+    .sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
 }
 
 // A completion notification can arrive ahead of the assistant receipt.
@@ -1261,22 +1276,30 @@ async function fetchTranscript(
     baseCursor: number | undefined,
     hadReset: boolean,
   ): { stream: StreamEvent[]; cursor: number | undefined; retainedLive: StreamEvent[] } => {
-    let nextStream = baseStream;
-    let nextCursor = baseCursor;
     const current = peekTranscript(id);
     const hasConcurrent = Boolean(current && current !== baselineSnap && current !== previewSnap);
-    if (hasConcurrent && current?.stream?.length) {
-      const concurrentNewer = current.stream.filter(
-        (e) =>
-          e.sequence !== undefined &&
-          !baselineSeqs.has(e.sequence) &&
-          (nextCursor === undefined || e.sequence > nextCursor),
-      );
-      if (concurrentNewer.length > 0) {
-        nextStream = mergeStreamBySequence(nextStream, concurrentNewer);
-        for (const ev of concurrentNewer) {
-          if (ev.sequence !== undefined && (nextCursor === undefined || ev.sequence > nextCursor)) {
-            nextCursor = ev.sequence;
+    // Inbox can seed a view before any history is available. Preserve the
+    // latest observations beyond the returned page, including corrections.
+    const source = hasConcurrent ? current : previous;
+    const retainBaseline = !hadReset && !opts?.forceFull &&
+      (previous?.cursor === undefined || maxPrevSeq > (baseCursor ?? 0));
+    let nextStream = baseStream;
+    let nextCursor = baseCursor;
+    if (source && (hasConcurrent || retainBaseline)) {
+      const partial = new Set(baseStream.filter(e => e.type === "assistant_message" && e.data.partial)
+        .map(e => e.sequence));
+      const live = source.stream.filter(e => {
+        if (e.sequence === undefined) return !hadReset && !opts?.forceFull &&
+          e.type === "user_message" && e.data.receipt === true;
+        if (!hadReset && !opts?.forceFull && e.type === "assistant_message" &&
+            !e.data.partial && partial.has(e.sequence)) return true;
+        return (retainBaseline || !baselineSeqs.has(e.sequence)) && e.sequence > (baseCursor ?? 0);
+      });
+      if (live.length) {
+        nextStream = mergeStreamBySequence(baseStream, live);
+        for (const ev of live) {
+          if (ev.sequence !== undefined && !baselineSeqs.has(ev.sequence)) {
+            nextCursor = extendLiveCoverage(nextCursor, ev.sequence);
           }
         }
       }
@@ -1357,7 +1380,8 @@ async function fetchTranscript(
       if (previous?.cursor === undefined) {
         before = bundle.next_cursor;
         hasOlder = Boolean(bundle.has_more);
-        cursor = bundle.page_max_seq ?? bundle.max_seq ?? 0;
+        // max_seq is a server watermark, not proof this page covered it.
+        cursor = bundle.page_max_seq ?? 0;
         const firstTailConv = tailEvents.find(
           (e) => e.type === "user_message" || (e.type === "assistant_message" && e.data.success !== false),
         );
@@ -1395,8 +1419,6 @@ async function fetchTranscript(
         }
       } else if (bundle.next_cursor !== undefined && bundle.next_cursor > cursor!) {
         cursor = bundle.next_cursor;
-      } else if (bundle.max_seq !== undefined && (cursor === undefined || bundle.max_seq > cursor)) {
-        cursor = bundle.max_seq;
       }
       if (
         previous?.cursor !== undefined &&
@@ -1499,7 +1521,8 @@ async function fetchTranscript(
    check();
    if(page.reset){if(resets++)throw Error('Event history changed repeatedly during recovery.');stream.length=0;retainedSpine=[];cursor=undefined;before=undefined;hasOlder=undefined;diskStartIdx=undefined;serverHasOlder=undefined;spineComplete=undefined;spineBefore=undefined;forwardPages=0;jumpedForwardGap=false;continue;}
    const tailEvents:StreamEvent[]=[];
-   for(const row of page.events){const event=storedToStream(row);if(event){stream.push(event);tailEvents.push(event);}}
+   for(const row of page.events){const event=storedToStream(row);if(event)tailEvents.push(event);}
+   stream = mergeStreamBySequence(stream, tailEvents);
    if(cursor===undefined){
     before=page.nextCursor;hasOlder=page.hasMore;cursor=page.pageMax??0;diskStartIdx=undefined;serverHasOlder=undefined;
     if(!hasOlder){spineComplete=true;spineBefore=undefined;}
