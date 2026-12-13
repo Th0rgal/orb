@@ -1048,7 +1048,8 @@ fun OrbConversationPage(
         }
     }
 
-    // Shadow observations have no effect on persistence, rendering or network requests.
+    // Shadow by default. Only a debug app with a private opt-in file may issue recovery reads.
+    var answerIncomplete by remember(missionId, core) { mutableStateOf(false) }
     val recoveryObservation = remember(missionId, core) {
         java.util.concurrent.atomic.AtomicReference<OrbAnswerRecovery.Observation?>()
     }
@@ -1153,9 +1154,15 @@ fun OrbConversationPage(
         mState.followUps = mState.followUps.reconciled(deliveredMessagesFrom(messages, events, id))
     }
 
-    suspend fun loadHistory(targetId: String) = historyLoadMutex.withLock {
+    suspend fun loadHistory(targetId: String, retryAnswer: Boolean = false) = historyLoadMutex.withLock {
         val account = OrbDisk.currentScope()
+        val clearEpoch = OrbReadCache.clearEpoch()
+        val mutation = OrbReadCache.missionMutationGeneration(targetId)
         val streamEpochBefore = live.streamEpoch
+        fun current() = account == OrbDisk.currentScope() && clearEpoch == OrbReadCache.clearEpoch() &&
+            mutation == OrbReadCache.missionMutationGeneration(targetId) && live.streamEpoch == streamEpochBefore &&
+            currentMission?.id == targetId
+        var delivery: OrbAnswerRecovery.Delivery? = null
         val settingsGenBefore = mState.settingsSaveGeneration
         val settingsRemoteRevBefore = mState.settingsRemoteRevision
         var anyFetchOk = false
@@ -1181,9 +1188,22 @@ fun OrbConversationPage(
                         val knownCloudHint = allMissions.firstOrNull { it.id == cid }?.str("backend")?.startsWith("cloud_") == true ||
                             (cid == targetId && isCloudMission)
                         val queueFetchStartMs = System.currentTimeMillis()
-                        val openBundle = if (!knownCloudHint) {
-                            core.fetchMissionOpenBundle(cid, lastSeq?.toLong(), limit = 150, maxPayload = maxPayload)
+                        val canary = cid == targetId && !knownCloudHint && OrbAnswerRecovery.enabled(context.filesDir, cid)
+                        val requested = lastSeq?.toLong()?.takeIf { it > 0 && !(canary && retryAnswer) }
+                        val initial = if (!knownCloudHint) {
+                            core.fetchMissionOpenBundle(cid, requested, limit = 150, maxPayload = maxPayload)
                         } else null
+                        fun stillEnabled() = current() && OrbAnswerRecovery.enabled(context.filesDir, cid)
+                        val anchor = if (canary && initial != null) {
+                            OrbAnswerRecovery.anchor(
+                                account, cid, initial, requested, recoveryObservation.get(), existingForCid, savedHistory, ::stillEnabled
+                            ) { core.fetchMissionOpenBundle(cid, limit = 150, maxPayload = maxPayload) } ?: run {
+                                if (stillEnabled()) delivery = OrbAnswerRecovery.rejected()
+                                return@async Triple(cid, savedHistory, existingForCid)
+                            }
+                        } else null
+                        val openBundle = anchor?.page ?: initial
+                        val since = if (anchor != null) anchor.since else requested
 
                         val detail: Map<String, Any?>?
                         val conversation: List<OrbRow>?
@@ -1195,8 +1215,8 @@ fun OrbConversationPage(
                             detail = OrbJSON.dict(openBundle["mission"])
                             val spineRows = OrbJSON.dictList(openBundle["spine"]).map { OrbRow(it) }
                             val tailRows = OrbJSON.dictList(openBundle["events"]).map { OrbRow(it) }
-                            if (cid == targetId && account == OrbDisk.currentScope()) {
-                                val since = lastSeq?.toLong()?.takeIf { it > 0 }
+                            // A pre-terminal page must clear the previous run's witness.
+                            if (cid == targetId && (!canary || openBundle["recovery"] == null) && account == OrbDisk.currentScope()) {
                                 val base = if (since == null) spineRows else existingForCid
                                 recoveryObservation.set(
                                     OrbAnswerRecovery.observe(
@@ -1218,8 +1238,8 @@ fun OrbConversationPage(
                                 (it.str("event_type", "type") ?: "") in OrbConversationHistory.eventTypes
                             }
                             val needConversationBackfill =
-                                ((lastSeq != null && lastSeq > 0) && (hasMore || conversationCursor == null)) ||
-                                    ((lastSeq == null || lastSeq <= 0) && coldSpineTruncated)
+                                (since != null && (hasMore || conversationCursor == null)) ||
+                                    (since == null && coldSpineTruncated)
                             conversation = if (needConversationBackfill) {
                                 orbTry(OrbLog.Category.Network, "conversation messages") {
                                     core.fetchRows("/api/control/missions/${core.encodeComponent(cid)}/events?types=user_message,assistant_message,assistant_message_canonical&limit=400&max_payload=$maxPayload$conversationSuffix", "events")
@@ -1292,7 +1312,7 @@ fun OrbConversationPage(
                         } else {
                             allMissions.firstOrNull { it.id == cid }?.rows("history") ?: emptyList()
                         }
-                        if (lastSeq != null && lastSeq > 0 && tailCount >= 150) {
+                        if (since != null && lastSeq != null && tailCount >= 150) {
                             var cursor = collectedEvs.lastOrNull()?.int("sequence", "seq") ?: lastSeq
                             var fullPage = true
                             for (page in 0 until 2) {
@@ -1359,6 +1379,18 @@ fun OrbConversationPage(
                                 mergedEvs = mergeMissionEvents(keep, mergedEvs)
                             }
                         }
+                        if (canary && openBundle != null && openBundle["recovery"] != null) {
+                            delivery = OrbAnswerRecovery.recover(
+                                account, cid, openBundle, since, recoveryObservation.get(), mergedEvs, histRows,
+                                current = ::stillEnabled, reanchored = requested != null && since == null
+                            ) { after, limit ->
+                                core.fetchMissionOpenBundle(cid, after, limit = limit, spineLimit = 0)
+                            }
+                            if (delivery == null || !stillEnabled()) {
+                                delivery = null
+                                return@async Triple(cid, savedHistory, existingForCid)
+                            }
+                        }
                         if (cid == targetId && detail != null) {
                             withContext(Dispatchers.Main) {
                                 val fetchedEpoch = OrbJSON.dateEpochMs(OrbJSON.str(detail, "updated_at"))
@@ -1400,8 +1432,24 @@ fun OrbConversationPage(
                     }
                 }
                 for (job in jobs) {
-                    val (cid, hRows, eRows) = job.await()
-                    if (account != OrbDisk.currentScope()) throw kotlinx.coroutines.CancellationException()
+                    val (cid, history, received) = job.await()
+                    if (account != OrbDisk.currentScope() || clearEpoch != OrbReadCache.clearEpoch())
+                        throw kotlinx.coroutines.CancellationException()
+                    var hRows = history
+                    var eRows = received
+                    if (cid == targetId) {
+                        val result = delivery
+                        if (result != null && current()) {
+                            recoveryObservation.set(result.observation)
+                            answerIncomplete = result.incomplete
+                            if (result.rows.isNotEmpty()) {
+                                hRows = OrbConversationHistory.merge(history, result.rows)
+                                eRows = mergeMissionEvents(received, result.rows)
+                            }
+                        } else if (result == null && anyFetchOk) {
+                            answerIncomplete = false
+                        }
+                    }
                     if (hRows.isNotEmpty()) {
                         OrbReadCache.saveRows("mission_msgs_$cid", hRows)
                         allMsgs.addAll(hRows)
@@ -3001,6 +3049,15 @@ fun OrbConversationPage(
                 }
             }
 
+            if (answerIncomplete && missionId != null) {
+                item(key = "answer_incomplete") {
+                    OrbRemoteLog(
+                        title = "The final answer is still missing. Retry to reload the saved conversation.",
+                        log = null,
+                        onRetry = { scope.launch { loadHistory(missionId, retryAnswer = true) } }
+                    )
+                }
+            }
             val failedStatusMessage = if (!isLive && currentMission?.str("status", "state") == "failed") {
                 currentMission?.str("status_message")?.trim()?.takeIf { it.isNotEmpty() }
             } else null
