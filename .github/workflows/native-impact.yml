@@ -1,0 +1,45 @@
+name: Native impact report
+
+on:
+  pull_request:
+    branches: [master, main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+  schedule:
+    - cron: '15 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-impact-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compare:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 scripts/test_ci_native_shadow.py
+      - name: Record predicted consumers without affecting CI
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE" ]; then
+            python3 scripts/ci_native_shadow.py --base "$BASE" --head "$GITHUB_SHA" > prediction.json
+            jq -c --arg base "$BASE" --arg head "$GITHUB_SHA" '. + {base:$base,head:$head}' prediction.json > native-impact.jsonl
+          else
+            python3 scripts/ci_native_shadow.py --replay 50 --head "$GITHUB_SHA" > native-impact.jsonl
+          fi
+          jq -s -r '"Compared \(length) changes. Full fallback for \(map(select(.fallback))|length). No checks skipped by this report."' native-impact.jsonl >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-impact
+          path: native-impact.jsonl
+          if-no-files-found: error
+          retention-days: 30
