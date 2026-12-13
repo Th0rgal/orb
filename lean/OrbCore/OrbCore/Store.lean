@@ -2459,6 +2459,27 @@ def isDeadContinuationOwnerStatus (status : String) : Bool :=
   let s := status.trimAscii.toString
   !s.isEmpty && (deadContinuationOwnerStatusesSql.splitOn ",").any (· == s!"'{s}'")
 
+/-- These one-shot retries use the scheduler clock but belong to a single run.
+    Existing rows have an empty job_id just like ordinary timers. -/
+def runRetrySources : List String :=
+  ["empty-turn-retry", "transient-turn-retry", "antigravity-quota-failover", "google-ai-plan-failover"]
+
+def runRetrySourcesSql : String :=
+  String.intercalate "," (runRetrySources.map fun source => s!"'{source}'")
+
+/-- Only this slot can be replaced, carried between turns or transferred.
+    The prefix is a static SQL table alias (including the dot), never user input. -/
+def missionTimerSql (aliasPrefix : String) : String :=
+  aliasPrefix ++ "trigger_kind='time' AND COALESCE(" ++ aliasPrefix ++ "source,'') NOT IN (" ++ runRetrySourcesSql ++ ")"
+
+/-- Shared by restart and launch settlement. A run retry has its own occurrence
+    identity, so another armed row cannot replace it. -/
+def wakeupReplacedSql : String :=
+  "EXISTS(SELECT 1 FROM mission_continuations n WHERE n.mission_id=c.mission_id AND n.phase=1 AND " ++
+  "((" ++ missionTimerSql "c." ++ " AND " ++ missionTimerSql "n." ++ ") OR " ++
+  "(c.trigger_kind<>'time' AND n.trigger_kind=c.trigger_kind AND n.job_id=c.job_id) OR " ++
+  "(c.trigger_kind IN ('job','durable_job_terminal') AND n.trigger_kind IN ('job','durable_job_terminal') AND n.job_id=c.job_id))) "
+
 /-- Retire the armed (`phase=1`) continuations of a mission whose owner can never resume
     (decision prompts keep their own lifecycle). Runs inside the caller's transaction. -/
 def retireOwnerTerminalContinuationsUnlocked
@@ -3838,9 +3859,9 @@ private def adoptTransferSuccessorUnlocked
     let moveTimeWake ← execParamQueryUnlocked st.missionsDb
       ("UPDATE OR IGNORE mission_continuations SET mission_id=?2,run_generation=CAST(?3 AS INTEGER),updated_at=?4 " ++
        "WHERE id=(SELECT c.id FROM mission_continuations c WHERE c.mission_id=?1 AND c.phase=1 " ++
-       "AND c.trigger_kind='time' ORDER BY c.due_epoch ASC, c.id ASC LIMIT 1) " ++
+       "AND " ++ missionTimerSql "c." ++ " ORDER BY c.due_epoch ASC, c.id ASC LIMIT 1) " ++
        "AND NOT EXISTS(SELECT 1 FROM mission_continuations d WHERE d.mission_id=?2 AND d.phase=1 " ++
-       "AND d.trigger_kind='time');")
+       "AND " ++ missionTimerSql "d." ++ ");")
       #[sourceId, successorId, s!"{succGen}", updatedAt]
     if let .error e := moveTimeWake then return .error e
     let link ← execParamQueryUnlocked st.missionsDb
