@@ -69,3 +69,27 @@ test("typing a long reply keeps the transcript and the caret line where they are
   // Flush near the outer right border of the composer card (~5px inset + 1px border = 6px).
   expect(Math.round(composerBox.x + composerBox.width - (thumbBox.x + thumbBox.width))).toBeLessThanOrEqual(7);
 });
+
+test("wheel bursts at both composer boundaries leave a scrolled transcript in place", async ({ page }) => {
+  await setup(page);
+  const transcript = page.locator(".scroll");
+  const input = page.locator(".composer textarea");
+  await input.fill("a line of draft text\n".repeat(90));
+  const top = () => transcript.evaluate(el => el.scrollTop);
+  const initial = await top();
+  await transcript.hover();
+  await page.mouse.wheel(0, -900);
+  await expect.poll(top).toBeLessThan(initial);
+  await input.hover();
+  const before = await top();
+  const position = () => input.evaluate(el => el.scrollTop);
+  for (const delta of [-3000, 3000, -3000]) {
+    const edge = delta < 0 ? 0 : await input.evaluate(el => el.scrollHeight - el.clientHeight);
+    await page.mouse.wheel(0, delta);
+    await expect.poll(position).toBe(edge);
+    await page.mouse.wheel(0, delta);
+    await page.evaluate(() => new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    expect(await top()).toBe(before);
+  }
+});

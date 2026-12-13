@@ -27,7 +27,17 @@ test("side pane table links, commit links and pasted URLs use a single native ha
   await expect(link).toHaveJSProperty("draggable", false);
   await link.hover();
   await expect(link).toHaveCSS("cursor", "pointer");
-  await link.click();
+  // Use raw coordinates so Playwright cannot scroll or reposition the target.
+  for (const width of [1410, 1540, 1370, 1500]) {
+    await page.setViewportSize({ width, height: 880 });
+    await expect(link).toBeInViewport();
+    const box = (await link.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect.poll(() => link.evaluate(el => el.matches(":hover") &&
+      getComputedStyle(el).cursor === "pointer")).toBe(true);
+  }
+  await page.mouse.down();
+  await page.mouse.up();
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(page.getByText("Sent link to browser")).toBeVisible();
   await thread.locator("a code").click();
