@@ -574,7 +574,7 @@ export function FilePanelProvider(p: {
   // Resolve links and images against the same document, even across async panel switches.
   function documentTarget(raw: string) {
     const target = parseFileTarget(raw), ref = selected();
-    if (!target || !ref) return;
+    if (!target || !ref?.source) return;
     const path = relativeFilePath(ref.path, target.path);
     if (path === null) return;
     const c = client, g = generation;
@@ -584,7 +584,7 @@ export function FilePanelProvider(p: {
         const r = await c.call(ref.source, { action: "resolve", paths: [path] });
         if (g !== generation) return [];
         const latest = c.currentSources();
-        if (latest.length !== sources().length) setSources(latest);
+        setSources(previous => previous.length === latest.length && previous.every((s, i) => s === latest[i]) ? previous : latest);
         return (r.results?.[0]?.matches ?? []).map(m => ({
           ...m, source: m.source ?? ref.source, line: target.line,
         }));

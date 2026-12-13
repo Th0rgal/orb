@@ -7,6 +7,7 @@ import type { Mission } from "../src/api";
 
 type Op = { source?: string; paths?: string[]; mission_id?: string; action: string; path?: string };
 const requests: Op[] = [];
+let pendingResolve: Promise<void> | undefined;
 // Each mission's workspace holds only its own files.
 const files: Record<string, Record<string, string>> = {
   A: { "a-only.md": "# Alpha file" },
@@ -31,7 +32,8 @@ vi.mock("../src/api", async (importOriginal) => {
         return {
           entries: q.path ? [] : Object.keys(files[q.mission_id!] ?? {}).map((name) => ({ name, path: name, kind: "file" })),
         };
-      if (q.action === "resolve" && q.mission_id === "E")
+      if (q.action === "resolve") await pendingResolve;
+      if (q.action === "resolve" && ["E", "F"].includes(q.mission_id!))
         return { results: q.paths!.map(reference => ({ reference, matches:
           reference === "docs/assets/hero.svg" ? [ref(reference)] : [] })) };
       if (q.action === "download" && q.path === "docs/assets/hero.svg")
@@ -50,7 +52,9 @@ vi.mock("../src/api", async (importOriginal) => {
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
+  pendingResolve = undefined;
   requests.length = 0;
+  vi.unstubAllGlobals();
 });
 
 const mission = (id: string) => ({ id, status: "active", title: id }) as unknown as Mission;
@@ -153,9 +157,26 @@ it("does not reuse a document image for another source or mission", async () => 
   const first = createFileClient({ mission: mission("E") });
   await first.roots();
   expect(await first.loadImage(path, async () => [ref(path)], "workspace")).toMatch(/^data:image[/]svg/);
+  const fetchImage = vi.fn();
+  vi.stubGlobal("fetch", fetchImage);
   const missing = vi.fn(async () => []);
   expect(await first.loadImage(path, missing, "context")).toBeNull();
   const second = createFileClient({ mission: mission("B") });
   expect(await second.loadImage(path, missing, "workspace")).toBeNull();
   expect(missing).toHaveBeenCalledTimes(2);
+  expect(fetchImage).not.toHaveBeenCalled();
+});
+
+it("drops a pending document lookup after switching missions", async () => {
+  files.F = files.E;
+  let release!: () => void;
+  pendingResolve = new Promise<void>(resolve => { release = resolve; });
+  const ui = mount("F");
+  ui.resolver().open([ref("docs/preview.md")]);
+  await waitFor(() => expect(requests.some(q => q.action === "resolve")).toBe(true));
+  ui.setCurrent("B");
+  ui.resolver().open([ref("b-only.md")]);
+  release();
+  await waitFor(() => expect(ui.getByText("Beta file")).toBeTruthy());
+  expect(requests.filter(q => q.action === "download")).toEqual([]);
 });
