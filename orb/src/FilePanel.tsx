@@ -92,6 +92,8 @@ type Saved = {
   open: boolean;
 };
 const identity = (r: FileRef) => `${r.source}:${r.path}`;
+// Core permits direct report reads but never directory listings under .gemini.
+const canExpand = (key: string) => !/^\.gemini(?:\/|$)/.test(key.slice(key.indexOf(":") + 1));
 const isNotFound = (e: unknown) =>
   (e instanceof ApiError && e.status === 404) || /^404\b|file not found|no such file/i.test(String((e as Error)?.message ?? e));
 const loadSaved = (key: string): Saved => {
@@ -330,7 +332,7 @@ export function FilePanelProvider(p: {
       setMissing(undefined);
       setTabs(saved.tabs);
       setActive(saved.active);
-      setExpanded(saved.expanded);
+      setExpanded(saved.expanded.filter(canExpand));
       const owner = untrack(() => p.missionOpen ?? p.scope.mission?.id ?? `project:${p.scope.project ?? ""}`);
       setFilesOpened(saved.open);
       if (owner !== shownFor) {
@@ -389,6 +391,7 @@ export function FilePanelProvider(p: {
     });
     setActive(key);
     setExpanded((xs) => {
+      if (!canExpand(key)) return xs;
       const path = ref.path.split("/");
       const next = new Set(xs);
       next.add(ref.source + ":");

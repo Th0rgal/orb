@@ -105,3 +105,7 @@ point instead of writing directly.
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbProvidersSettings.kt` | providers panel state (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbSideAgent.kt` | side-agent harness and model (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbTheme.kt` | theme settings (SharedPreferences) | no | - | - |
+
+A direct Antigravity report link can be opened and restored as a file tab.
+Its protected .gemini ancestors must never be auto-expanded or listed,
+including when restoring expansion keys saved by older clients.

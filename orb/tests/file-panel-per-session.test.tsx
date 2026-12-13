@@ -111,3 +111,22 @@ it("a remembered file that no longer exists degrades to the empty panel, not a r
   expect(ui.queryByText(/Couldn’t open files/)).toBeNull();
   expect(ui.getByRole("button", { name: "Open File" })).toBeTruthy();
 });
+
+it("reads linked reports without listing protected ancestors on open or session restore", async () => {
+  const path = ".gemini/antigravity-cli/brain/594562be-1694-4cc4-84f3-48361d75c4a1/report.md";
+  files.D = { [path]: "# Linked report" };
+  const ui = mount("D");
+  ui.resolver().open([ref(path)]);
+  await waitFor(() => expect(ui.getByText("Linked report")).toBeTruthy());
+  const protectedLists = () => requests.filter(q => q.action === "list" && q.path?.startsWith(".gemini"));
+  expect(protectedLists()).toEqual([]);
+  ui.setCurrent("B");
+  const key = Object.keys(sessionStorage).find(k => k.startsWith("orb.files:") && sessionStorage.getItem(k)?.includes(path))!;
+  const saved = JSON.parse(sessionStorage.getItem(key)!);
+  saved.expanded.push("workspace:.gemini", "workspace:.gemini/antigravity-cli/brain");
+  sessionStorage.setItem(key, JSON.stringify(saved));
+  ui.setCurrent("D");
+  await waitFor(() => expect(ui.getByText("Linked report")).toBeTruthy());
+  expect(reads("D", path)).toHaveLength(2);
+  expect(protectedLists()).toEqual([]);
+});
