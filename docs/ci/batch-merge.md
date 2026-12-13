@@ -32,12 +32,16 @@ When every check on the batch PR is green:
 python3 scripts/batch_merge.py land <batch-pr>
 ```
 
-This rebase-merges the batch PR (only if its head is still the tested commit),
-so master gets the per-PR commits. If master did not move since `prepare`, the
-resulting master tree is exactly the tested tree: the master push reuses the
-batch PR's verification receipt and `orb-deploy master` installs the batch PR's
-binaries without building. It then closes each member PR with a comment naming
-its commit on master. If master moved, the rebase produces a new tree, which the
-master push tests as usual before deploy.
+Each prepared commit records the member number and full head revision in an
+`Orb-Member` trailer. Landing requires a successful CI OK and recomputes each
+tree against current master in order. A moved base, changed member, missing
+receipt or unexpected tree requires a fresh batch. Recheck reviews before
+landing. GitHub protects the batch head at merge time but cannot atomically
+lock the member branches.
+
+After rebase merge the script compares each landed tree with its tested tree
+before closing any members. It leaves changed branches open for review.
+If verification fails after merge, inspect master before retrying or closing
+any PRs. Exact trees allow the release pipeline to reuse tested binaries.
 
 Never squash-merge the batch PR: that folds the member PRs into one commit.
