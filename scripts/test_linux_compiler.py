@@ -20,7 +20,7 @@ class NativeCompiler(unittest.TestCase):
                         NOTE="x86 ISA needed: x86-64-baseline")
         for cmd, body in {
             "uname": 'echo "$ARCH"',
-            "readelf": 'echo "$NOTE"',
+            "readelf": 'test "$1" = -n || exit 1; echo "$NOTE"',
             "ccache": 'echo "$@" >> "$RUNNER_TEMP/calls"; cat >/dev/null',
         }.items():
             tool = self.root / cmd
@@ -41,6 +41,11 @@ class NativeCompiler(unittest.TestCase):
             self.assertIn("-march=x86-64 -mtune=generic -x c - -o ", call)
         self.assertEqual((self.root / "env").read_text().strip(), f"LEAN_CC={self.root}/orb-cc/clang")
         self.assertEqual((self.root / "path").read_text().strip(), f"{self.root}/orb-cc/path")
+
+    def test_optional_isa_used_is_not_a_loader_requirement(self):
+        self.env["NOTE"] = "x86 ISA needed: x86-64-baseline\nx86 ISA used: x86-64-v3"
+        result = self.setup_compilers()
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_incompatible_or_unconfirmed_crt_fails_before_restore(self):
         for note in ("", "x86 ISA needed: x86-64-baseline, x86-64-v2, x86-64-v3",

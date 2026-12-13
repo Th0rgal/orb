@@ -31,7 +31,7 @@ if [[ -n "$flags" ]]; then
 #endif
 int main(void) { return 0; }
 C
-    notes=$(LC_ALL=C readelf -nW "$dir/probe")
+    notes=$(LC_ALL=C readelf -n "$dir/probe")
     if ! grep -Eq 'x86 ISA needed: x86-64-baseline[[:space:]]*$' <<< "$notes" ||
         grep -Eq 'x86 ISA needed: .*x86-64-v[[:digit:]]' <<< "$notes"; then
       echo "error: $compiler did not link a baseline x86-64 executable. Check the runner CRT." >&2
