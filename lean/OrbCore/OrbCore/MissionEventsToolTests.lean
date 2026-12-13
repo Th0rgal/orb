@@ -7,9 +7,33 @@ open OrbBin.Json OrbCore.Store OrbCore.Managed OrbCore.MemoryAndCloud OrbCore.Le
 private def check (condition : Bool) (label : String) : IO Unit := do
   unless condition do throw (IO.userError s!"mission events tool: {label}")
 
+/-- Compare the complete parsed objects, including their key multiplicity.
+    Looking up individual fields would miss first-vs-last duplicate key bugs. -/
+private def checkWireEvents : IO Unit := do
+  let raw ← IO.FS.readFile "shared/orb-spec/fixtures/sync-wire-events.json"
+  let .ok fixture := OrbBin.Json.parse raw | throw (IO.userError "invalid sync wire fixtures")
+  let cases := (fixture.fieldArr? "cases").getD #[]
+  check (cases.size ≥ 8) "missing sync wire cases"
+  for c in cases do
+    let name := (c.fieldStr? "name").getD "?"
+    let row := c.fieldOrNull "stored"
+    let frame := c.fieldOrNull "frame"
+    let mission := (row.fieldStr? "mission_id").getD ""
+    let seq := ((row.fieldNat? "sequence").getD 0).toUInt64
+    let rowId := ((row.fieldNat? "id").getD 0).toUInt64
+    let kind := (row.fieldStr? "event_type").getD ""
+    let ts := (row.fieldStr? "timestamp").getD ""
+    let payload := (c.fieldStr? "payload").getD ""
+    let inbox := (frame.fieldBool? "inbox_push").getD false
+    let ws := renderSyncWsEventJson mission seq kind payload ts (some 4096) inbox
+    let history := renderStoredMissionEventJson rowId mission seq kind payload ts
+    check ((OrbBin.Json.parse ws).toOption == some frame) s!"{name}: sync envelope"
+    check ((OrbBin.Json.parse history).toOption == some row) s!"{name}: stored event"
+
 /-- `get_mission_events` through the real dispatcher: the cursors page, they do
     not restart from the first event. -/
 def run (root : String) : IO Unit := do
+  checkWireEvents
   let .ok store ← openCoreStore s!"{root}/events-tool-core" | throw (IO.userError "events tool core open failed")
   try
     let .ok _ ← execParamQuery store.missionsDb "INSERT INTO missions(id,owner_user_id,project) VALUES('reader','','p');" #[]
@@ -74,6 +98,30 @@ def run (root : String) : IO Unit := do
       s!"ask_mission launches a side agent: {raw}"
     let (_, kinds, _, maxAfter) ← call #[("limit", .nat 1)]
     check (maxAfter == 45 && !kinds.contains "operator_note") "ask_mission adds no event to the mission"
+    -- Replay and /open must agree on identity and preserve conflicting
+    -- preview markers when the sequence-shaped ID is supplied by the writer.
+    let payload := renderCompact (.obj #[
+      ("id", .str "seq-46"), ("content", .str "preview"), ("partial", .bool true),
+      ("metadata", .obj #[("partial", .bool false)]), ("id_synthetic", .bool true),
+      ("event_type", .str "error"), ("inbox_push", .bool true)])
+    let .ok seq ← appendMissionEvent store "reader" "assistant_message" payload "2026-11-13T00:00:01Z"
+      | throw (IO.userError "wire fixture append failed")
+    check (seq == 46) "wire fixture sequence"
+    let .ok (#[ws], _, false) ← queryMissionSyncReplayFrames store "reader" (some 45)
+      | throw (IO.userError "wire fixture replay failed")
+    let .ok page ← queryMissionEventsPage store "reader" (some 45) none
+      | throw (IO.userError "wire fixture page failed")
+    let .ok (.arr #[row]) := OrbBin.Json.parse page.eventsJson
+      | throw (IO.userError "wire fixture missing stored row")
+    let .ok frame := OrbBin.Json.parse ws | throw (IO.userError "wire fixture invalid frame")
+    check (frame.fieldStr? "id" == some "seq-46" && row.fieldStr? "event_id" == some "seq-46" &&
+      frame.fieldBool? "id_synthetic" == some false && (frame.field? "inbox_push").isNone)
+      "replay preserves explicit identity without an inbox push"
+    for event in #[frame, row] do
+      check (event.fieldStr? "event_type" == some "assistant_message" &&
+        event.fieldBool? "partial" == some true &&
+        (event.fieldOrNull "metadata").fieldBool? "partial" == some false)
+        "replay and history preserve actual kind and both preview flags"
   finally
     closeCoreStore store
 

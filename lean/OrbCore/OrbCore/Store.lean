@@ -2459,6 +2459,27 @@ def isDeadContinuationOwnerStatus (status : String) : Bool :=
   let s := status.trimAscii.toString
   !s.isEmpty && (deadContinuationOwnerStatusesSql.splitOn ",").any (· == s!"'{s}'")
 
+/-- These one-shot retries use the scheduler clock but belong to a single run.
+    Existing rows have an empty job_id just like ordinary timers. -/
+def runRetrySources : List String :=
+  ["empty-turn-retry", "transient-turn-retry", "antigravity-quota-failover", "google-ai-plan-failover"]
+
+def runRetrySourcesSql : String :=
+  String.intercalate "," (runRetrySources.map fun source => s!"'{source}'")
+
+/-- Only this slot can be replaced, carried between turns or transferred.
+    The prefix is a static SQL table alias (including the dot), never user input. -/
+def missionTimerSql (aliasPrefix : String) : String :=
+  aliasPrefix ++ "trigger_kind='time' AND COALESCE(" ++ aliasPrefix ++ "source,'') NOT IN (" ++ runRetrySourcesSql ++ ")"
+
+/-- Shared by restart and launch settlement. A run retry has its own occurrence
+    identity, so another armed row cannot replace it. -/
+def wakeupReplacedSql : String :=
+  "EXISTS(SELECT 1 FROM mission_continuations n WHERE n.mission_id=c.mission_id AND n.phase=1 AND " ++
+  "((" ++ missionTimerSql "c." ++ " AND " ++ missionTimerSql "n." ++ ") OR " ++
+  "(c.trigger_kind<>'time' AND n.trigger_kind=c.trigger_kind AND n.job_id=c.job_id) OR " ++
+  "(c.trigger_kind IN ('job','durable_job_terminal') AND n.trigger_kind IN ('job','durable_job_terminal') AND n.job_id=c.job_id))) "
+
 /-- Retire the armed (`phase=1`) continuations of a mission whose owner can never resume
     (decision prompts keep their own lifecycle). Runs inside the caller's transaction. -/
 def retireOwnerTerminalContinuationsUnlocked
@@ -3838,9 +3859,9 @@ private def adoptTransferSuccessorUnlocked
     let moveTimeWake ← execParamQueryUnlocked st.missionsDb
       ("UPDATE OR IGNORE mission_continuations SET mission_id=?2,run_generation=CAST(?3 AS INTEGER),updated_at=?4 " ++
        "WHERE id=(SELECT c.id FROM mission_continuations c WHERE c.mission_id=?1 AND c.phase=1 " ++
-       "AND c.trigger_kind='time' ORDER BY c.due_epoch ASC, c.id ASC LIMIT 1) " ++
+       "AND " ++ missionTimerSql "c." ++ " ORDER BY c.due_epoch ASC, c.id ASC LIMIT 1) " ++
        "AND NOT EXISTS(SELECT 1 FROM mission_continuations d WHERE d.mission_id=?2 AND d.phase=1 " ++
-       "AND d.trigger_kind='time');")
+       "AND " ++ missionTimerSql "d." ++ ");")
       #[sourceId, successorId, s!"{succGen}", updatedAt]
     if let .error e := moveTimeWake then return .error e
     let link ← execParamQueryUnlocked st.missionsDb
@@ -5378,6 +5399,8 @@ def renderStoredMissionEventJson
   let mut eventIdJson := "null"
   let mut callIdJson := "null"
   let mut toolNameJson := "null"
+  let message := evType == "assistant_message" || evType == "assistant_message_canonical" || evType == "user_message"
+  let mut evidence := ""
   let mut extraMetaPairs : Array (String × JVal) := #[]
   if let .ok jv := OrbBin.Json.parse rawPayload then
     if let some eid := jv.fieldStr? "id" then
@@ -5413,8 +5436,9 @@ def renderStoredMissionEventJson
       extraMetaPairs := extraMetaPairs.push ("sender_user_id", .str uidVal)
     if let some unmVal := jv.fieldStr? "sender_username" then
       extraMetaPairs := extraMetaPairs.push ("sender_username", .str unmVal)
-    if let some succ := jv.fieldBool? "success" then
-      extraMetaPairs := extraMetaPairs.push ("success", .bool succ)
+    unless message do
+      if let some succ := jv.fieldBool? "success" then
+        extraMetaPairs := extraMetaPairs.push ("success", .bool succ)
     -- A failed turn's account reference (`RemoteDispatch.turnErrorPayload`) survives history reads.
     if evType == "error" then
       if let some codeVal := jv.fieldStr? "code" then
@@ -5423,13 +5447,22 @@ def renderStoredMissionEventJson
         extraMetaPairs := extraMetaPairs.push ("account_action", action)
     if let some (.obj mPairs) := jv.field? "metadata" then
       extraMetaPairs := extraMetaPairs ++ mPairs
+    if message then
+      -- A history read must not turn a preview into a complete answer.
+      -- Keep malformed and conflicting copies visible to strict readers.
+      -- Older clients only consult metadata, so fill absent keys there.
+      for key in #["bubble_id", "revision", "success", "partial", "truncated", "inbox_preview", "completion_evidence"] do
+        if let some value := jv.field? key then
+          evidence := evidence ++ "," ++ jsonEscape key ++ ":" ++ renderCompact value
+          unless extraMetaPairs.any (fun (k, _) => k == key) do
+            extraMetaPairs := extraMetaPairs.push (key, value)
   if let some maxP := maxPayload? then
     if maxP > 0 && (evType == "tool_call" || evType == "tool_result") && content.utf8ByteSize > maxP then
       content := (content.take maxP).toString
       if !extraMetaPairs.any (fun (k, _) => k == "truncated") then
         extraMetaPairs := extraMetaPairs.push ("truncated", .bool true)
   let metaJson := renderCompact (.obj extraMetaPairs)
-  return s!"\{\"id\":{rowId},\"event_id\":{eventIdJson},\"mission_id\":{jsonEscape missionId},\"sequence\":{seq},\"event_type\":{jsonEscape evType},\"timestamp\":{jsonEscape createdAt},\"tool_call_id\":{callIdJson},\"tool_name\":{toolNameJson},\"content\":{jsonEscape content},\"metadata\":{metaJson}}"
+  return s!"\{\"id\":{rowId},\"event_id\":{eventIdJson},\"mission_id\":{jsonEscape missionId},\"sequence\":{seq},\"event_type\":{jsonEscape evType},\"timestamp\":{jsonEscape createdAt},\"tool_call_id\":{callIdJson},\"tool_name\":{toolNameJson},\"content\":{jsonEscape content},\"metadata\":{metaJson}{evidence}}"
 
 /-- Render one `mission_events` item as a `/api/control/sync` WebSocket frame compatible across
     Desktop (`stream.ts`), iOS (`StoredEvent.fromStreamFrame`), and Android (`OrbLiveEventReducer`). -/
@@ -5457,7 +5490,10 @@ def renderSyncWsEventJson
     let mut hasMode := false
     let mut deltaStr? : Option String := none
     for (k, v) in pairs do
-      if k != "type" && k != "mission_id" && k != "sequence" && k != "timestamp" && k != "at" then
+      -- The envelope is authoritative. Duplicate keys resolve differently
+      -- across parsers even if Core itself reads the first occurrence.
+      if k != "type" && k != "event_type" && k != "inbox_push" && k != "id_synthetic" &&
+          k != "mission_id" && k != "sequence" && k != "timestamp" && k != "at" then
         if k == "id" || k == "event_id" then hasId := true
         if k == "name" then hasName := true
         if k == "tool_name" then hasToolName := true
@@ -5478,6 +5514,8 @@ def renderSyncWsEventJson
           kvs := kvs.push (k, v)
     if !hasId then
       kvs := kvs.push ("id", .str s!"seq-{seq}")
+    -- Keep legacy id strings while distinguishing a genuine "seq-N" ID.
+    kvs := kvs.push ("id_synthetic", .bool (!hasId))
     if evType == "text_delta" then
       if let some dChunk := deltaStr? then
         if !hasContent then
@@ -5497,6 +5535,7 @@ def renderSyncWsEventJson
         text := (text.take maxP).toString
         kvs := kvs.push ("truncated", .bool true)
     kvs := kvs.push ("id", .str s!"seq-{seq}")
+    kvs := kvs.push ("id_synthetic", .bool true)
     kvs := kvs.push ("content", .str text)
   return renderCompact (.obj kvs)
 
