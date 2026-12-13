@@ -224,6 +224,9 @@ export async function recoverAnswer(
     if (observation.action !== "fetchPage" && observation.action !== "fetchBody") break;
     const prior = { cursor: observation.through, answerObservation: observation };
     if (observation.action === "fetchPage") {
+      // A resumed open already requested this range. If Lean found no
+      // advance, exhaust this attempt without immediately repeating it.
+      if (previous?.cursor !== undefined && !observation.commit) break;
       const next = await read.page(observation.through);
       if (!read.current()) return;
       if (!next) break;

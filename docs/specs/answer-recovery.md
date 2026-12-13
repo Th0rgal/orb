@@ -96,8 +96,11 @@ each delivery against the latest cache after the final read. Keep later
 live observations beyond the returned range without crossing a cursor gap.
 
 An unavailable next page ends this bounded attempt. Publish the already
-validated pages with their covered cursor and Retry state. Retry resumes
-from that cursor. A refusal or stale delivery keeps the prior snapshot,
+validated pages with their covered cursor and Retry state. A resumed open
+is itself a range request. If it made no progress, do not request the same
+range again in that attempt. Retry or reconnect can start a new attempt
+from that cursor. An exact body lookup is a separate request.
+A refusal or stale delivery keeps the prior snapshot,
 even when the initial page was cold or followed a reset. Core can report
 a reset without a terminal reference when the old cursor exceeds its log.
 

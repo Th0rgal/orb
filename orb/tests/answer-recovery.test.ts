@@ -685,9 +685,21 @@ it("commits coverage with rows, resumes after a cold restart and drops coverage 
     expect(restored?.answerObservation?.action).toBe("retry");
     expect(restored?.cursor).toBe(90);
     expect(restored?.stream.map(row => row.sequence)).toEqual([90, 99]);
-    open.mockResolvedValueOnce({ ...suffix, has_more: true, recovery: { ...suffix.recovery, after: "90" } });
-    const done = await refreshTranscript("m");
+    // A resumed open already asked for the suffix. An empty answer to
+    // that request is a stall, not a reason to issue it twice.
+    open.mockResolvedValueOnce({ ...page, page_max_seq: undefined,
+      recovery: { ...ref, after: "90", through: "90" } }).mockResolvedValue(null);
+    const stalled = await refreshTranscript("m");
     expect(open.mock.calls.map(([, opts]) => opts?.since)).toEqual([undefined, 84, 90, 90]);
+    expect(stalled.answerObservation?.action).toBe("retry");
+    expect(stalled.cursor).toBe(90);
+    expect(stalled.stream).toEqual(restored?.stream);
+    // A later reconnect can advance and fetch a second, different range.
+    open.mockResolvedValueOnce({ ...page, has_more: true, page_max_seq: 92,
+      recovery: { ...ref, after: "90", through: "92" } })
+      .mockResolvedValueOnce({ ...suffix, recovery: { ...suffix.recovery, after: "92" } });
+    const done = await refreshTranscript("m");
+    expect(open.mock.calls.map(([, opts]) => opts?.since)).toEqual([undefined, 84, 90, 90, 90, 92]);
     expect(done.answerObservation?.action).toBe("complete");
     expect(done.stream.map(row => row.sequence)).toEqual([90, 93, 99]);
     expect(done.cursor).toBe(94);
