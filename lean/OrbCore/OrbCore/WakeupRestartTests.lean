@@ -577,7 +577,69 @@ private def verifyBusyMissionDrain : IO Unit := do
   finally
     IO.FS.removeDirAll root
 
+private def verifyUnboundClaims : IO Unit := do
+  let root := s!"/tmp/orb-wakeup-claims-{← newUuidV4}"
+  let due : UInt64 := 1700003600
+  try
+    let .ok first ← openCoreStore root | throw (IO.userError "claim store")
+    try
+      for key in #["before","after","local","remote","stale","manual","replaced","decision","retry"] do
+        sql first.missionsDb "INSERT INTO missions(id,status,run_generation) VALUES(?1,'awaiting_user',1);" #[key]
+        sql first.missionsDb
+          ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id,trigger_kind,prompt) " ++
+           "VALUES(?1,?1,1,1,1,?1,?2,'wake up');")
+          #[key, if key == "decision" then "decision_answer" else "time"]
+        if key == "before" then
+          let .ok _ ← appendMissionEvent first key "user_message"
+              "{\"content\":\"old\",\"source\":\"wakeup\",\"continuation_id\":\"before\",\"wakeup_request_id\":\"before\"}" "t0"
+            | throw (IO.userError "past occurrence")
+        let .ok (.ok _) ← actOnContinuation first key "resume" "t1" due (some (key,1)) (scheduler := key != "manual")
+          | throw (IO.userError s!"claim {key}")
+      -- Crash either side of prompt append, local generation advance, or remote bind.
+      let .ok _ ← appendMissionEvent first "after" "user_message"
+          "{\"content\":\"wake up\",\"source\":\"wakeup\",\"continuation_id\":\"after\",\"wakeup_request_id\":\"after\"}" "t1"
+        | throw (IO.userError "wakeup event")
+      let .ok _ ← appendMissionEvent first "retry" "user_message"
+          "{\"content\":\"wake up\",\"source\":\"wakeup\",\"continuation_id\":\"retry\",\"wakeup_request_id\":\"retry\"}" "t1"
+        | throw (IO.userError "initial wakeup")
+      sql first.missionsDb "UPDATE mission_continuations SET phase=1,error='launch_retry:1' WHERE id='retry';"
+      let .ok (.ok _) ← actOnContinuation first "retry" "resume" "t2" due (some ("retry",1)) (scheduler := true)
+        | throw (IO.userError "retry claim")
+      sql first.missionsDb "UPDATE missions SET run_generation=2 WHERE id IN ('local','stale');"
+      sql first.missionsDb "UPDATE mission_continuations SET run_generation=2 WHERE id='local';"
+      sql first.missionsDb "UPDATE mission_continuations SET dispatch_job_id='bound' WHERE id='remote';"
+      sql first.missionsDb ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,request_id) " ++
+        "VALUES('later','replaced',1,1,2000000000,'later');")
+    finally closeCoreStore first
+    let .ok st ← openCoreStore root | throw (IO.userError "reopen claim store")
+    try
+      let phase := fun id => cellOf st.missionsDb "SELECT phase FROM mission_continuations WHERE id=?1;" #[id]
+      check ((← phase "decision") == "2") "opening a store cannot steal a live decision"
+      for _ in [:2] do
+        let .ok () ← fenceInterruptedRemoteSubmissions st | throw (IO.userError "startup claim fence")
+        for id in #["before","after","decision","retry"] do
+          check ((← phase id) == "1") s!"recovered {id}"
+        for id in #["manual","local","remote"] do
+          check ((← phase id) == "2") s!"left bound or manual claim {id}"
+        for id in #["stale","replaced"] do
+          check ((← phase id) == "3") s!"superseded {id}"
+      let sup ← newRemoteJobSupervisor "claim-test" false
+      let launched ← IO.mkRef (#[] : Array String)
+      let launch : MissionRecord → String → Option String → WakeupClaim → IO Bool := fun mr _ _ _ => do
+        launched.modify (·.push mr.id)
+        return true
+      for _ in [:2] do
+        discard <| tickContinuationScheduler st none none none sup none root (some launch) (some due)
+      check ((← launched.get).size == 4) "only unbound claims fire once"
+      for id in #["before","after","decision","retry"] do
+        check ((← launched.get).contains id && (← cellOf st.missionsDb
+          "SELECT COUNT(*) FROM mission_events WHERE mission_id=?1 AND event_type='user_message';" #[id]) == (if id == "before" then "2" else "1"))
+          s!"one launch and one prompt for {id}"
+    finally closeCoreStore st
+  finally IO.FS.removeDirAll root
+
 def run : IO Unit := do
+  verifyUnboundClaims
   verifyBusyMissionDrain
   let root := s!"/tmp/orb-wakeup-restart-{← newUuidV4}"
   let due : UInt64 := 1700003600

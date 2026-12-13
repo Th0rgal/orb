@@ -3957,7 +3957,8 @@ def fenceInterruptedRemoteSubmissions (store : CoreStore) : IO (Except String Un
   let nowIso := formatEpochIso8601Utc (← nowEpoch)
   let result ← execParamQuery store.missionsDb
     "UPDATE remote_node_jobs SET state='uncertain', updated_at=?1 WHERE state='submitting';" #[nowIso]
-  return result.map (fun _ => ())
+  if let .error e := result then return .error e
+  recoverSchedulerClaims store
 
 /-- How long an `uncertain` receipt may go without its node answering a probe before it is
     settled `lost` (counted from its submission, `created_at`). Far beyond every submission
@@ -4980,7 +4981,12 @@ def tickContinuationScheduler
   -- hundreds of blocked owners or non-terminal durable jobs cannot starve idle work (`RUN-11`).
   let dueRes ← execParamQuery store.missionsDb
     ("SELECT c.id, c.mission_id, COALESCE(c.run_generation,1), COALESCE(c.due_epoch,0), COALESCE(c.trigger_kind,'time'), " ++
-     "COALESCE(c.prompt,''), COALESCE(c.reason,''), COALESCE(c.job_id,''), COALESCE(c.error,''), c.request_id,c.phase " ++
+     "COALESCE(c.prompt,''), COALESCE(c.reason,''), COALESCE(c.job_id,''), COALESCE(c.error,''), c.request_id,c.phase, " ++
+     -- Only previously claimed rows can have a persisted wake-up prompt.
+     "CASE WHEN c.scheduler_prompt_after IS NOT NULL THEN EXISTS(" ++
+     "SELECT 1 FROM mission_events e WHERE e.mission_id=c.mission_id AND e.event_type='user_message' AND e.seq>0 AND e.seq>c.scheduler_prompt_after " ++
+     "AND CASE WHEN json_valid(e.payload) THEN json_extract(e.payload,'$.continuation_id')=c.id " ++
+     "AND json_extract(e.payload,'$.wakeup_request_id')=c.request_id END) ELSE 0 END " ++
      "FROM mission_continuations c LEFT JOIN missions m ON m.id=c.mission_id " ++
      "WHERE (c.phase = 1 AND (COALESCE(m.placement_kind,'') <> 'client' " ++
      "OR COALESCE(m.status,'') IN ('cancelled','failed','not_feasible','acknowledged') " ++
@@ -5098,7 +5104,7 @@ def tickContinuationScheduler
               "UPDATE mission_continuations SET due_epoch=CAST(?2 AS INTEGER) WHERE id=?1 AND phase=1 AND request_id=?3 AND run_generation=CAST(?4 AS INTEGER);"
               #[cid, s!"{nowSec}", requestId, s!"{cGen}"]
           match ← (if recoverClaim then pure (.ok (.ok mid))
-            else actOnContinuation store cid "resume" nowIso nowSec (some (requestId, cGen))) with
+            else actOnContinuation store cid "resume" nowIso nowSec (some (requestId, cGen)) (scheduler := true)) with
           | .ok (.ok _) =>
             let mut resumeSid? : Option String := none
             if let .ok sRows ← execParamQuery store.missionsDb "SELECT COALESCE(session_id,'') FROM missions WHERE id=?1;" #[mid] then
@@ -5119,13 +5125,13 @@ def tickContinuationScheduler
             let effPrompt := String.intercalate "\n\n" (basePrompt :: (companions.map (·.2.2)).toList)
 
             -- One transcript entry per wake-up, not one per launch attempt.
-            if tries == 0 && reason != "remote_goal" then
+            if tries == 0 && reason != "remote_goal" && cell r 11 != "1" then
               emitMissionEventAndBroadcast store broadcastHub? mid "user_message"
                 (renderCompact (.obj #[
                   ("type", .str "user_message"),
                   ("content", .str effPrompt),
                   ("source", .str "wakeup"),
-                  ("continuation_id", .str cid),
+                  ("continuation_id", .str cid), ("wakeup_request_id", .str requestId),
                   ("coalesced_continuation_ids", .arr (companions.map fun c => JVal.str c.1))
                 ])) nowIso
 

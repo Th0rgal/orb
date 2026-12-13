@@ -38,6 +38,17 @@ owner, a previously consumed generation or a missing insert prevents launch.
 A failed launch after reservation leaves a terminal run with `launch_failed`.
 The scheduler can then retry at a new generation.
 
+The scheduler records its generation when claiming an occurrence. Once Core
+owns its listen socket, it can return an unbound claim to the schedule when
+the mission is idle and the original generation still owns the claim.
+A newer timer supersedes the old one. Local launches advance the occurrence
+generation and remote submissions bind a dispatch job, so neither is replayed.
+Restart checks for a prompt by continuation and request ID after the event
+sequence captured at the first claim. Replacement clears that boundary so
+an earlier occurrence cannot suppress a new prompt. Merely opening the store never takes
+over a claim. Older or manually claimed rows without scheduler evidence have
+unknown delivery and are left alone. Remote Goals retain their own recovery.
+
 An ordinary follow-up does not cancel the next wake-up. Reading/acknowledging
 the preceding response also preserves automatic delivery of its wake-up.
 Continuations that pile up behind a busy mission follow

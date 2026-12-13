@@ -39,7 +39,7 @@ def continuationsSchemaSql : String :=
   "phase INTEGER NOT NULL DEFAULT 1, due_epoch INTEGER NOT NULL DEFAULT 0, " ++
   "trigger_kind TEXT NOT NULL DEFAULT 'time', reason TEXT NOT NULL DEFAULT '', " ++
   "prompt TEXT NOT NULL DEFAULT '', request_id TEXT NOT NULL DEFAULT '', " ++
-  "job_id TEXT NOT NULL DEFAULT '', dispatch_job_id TEXT NOT NULL DEFAULT '', " ++
+  "job_id TEXT NOT NULL DEFAULT '', dispatch_job_id TEXT NOT NULL DEFAULT '', scheduler_generation INTEGER, scheduler_prompt_after INTEGER, " ++
   "decision_payload TEXT NOT NULL DEFAULT '{}', decision_resolution TEXT NOT NULL DEFAULT '{}', " ++
   "source TEXT NOT NULL DEFAULT '', " ++
   "error TEXT NOT NULL DEFAULT '', recurrence TEXT NOT NULL DEFAULT '', " ++
@@ -57,6 +57,8 @@ def queueContSchemaSql : String :=
 def queueContAdditiveAlters : Array String := #[
   "ALTER TABLE missions ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0;",
   "ALTER TABLE missions ADD COLUMN resume_intent INTEGER NOT NULL DEFAULT 0;",
+  "ALTER TABLE mission_continuations ADD COLUMN scheduler_generation INTEGER;",
+  "ALTER TABLE mission_continuations ADD COLUMN scheduler_prompt_after INTEGER;",
   "ALTER TABLE mission_continuations ADD COLUMN dispatch_job_id TEXT NOT NULL DEFAULT '';",
   "ALTER TABLE mission_continuations ADD COLUMN decision_payload TEXT NOT NULL DEFAULT '{}';",
   "ALTER TABLE mission_continuations ADD COLUMN decision_resolution TEXT NOT NULL DEFAULT '{}';",
@@ -72,7 +74,7 @@ def isQueueContIntegerCol (col : String) : Bool :=
   col == "not_before" || col == "resume_intent" || col == "phase" ||
   col == "claimed_generation" || col == "claim_boot_epoch" || col == "delivered_seq" ||
   col == "edit_revision" || col == "batch_seq" || col == "unpacked" ||
-  col == "run_generation" || col == "due_epoch" || col == "stop_after_first" ||
+  col == "run_generation" || col == "scheduler_generation" || col == "scheduler_prompt_after" || col == "due_epoch" || col == "stop_after_first" ||
   col == "bg_wait_arms" || col == "stall_consecutive_arms"
 
 def missionPhaseOfStatus (status : String) : UInt8 :=
@@ -643,7 +645,7 @@ def registerContinuation
           let .ok rcrs := rch | return .error "continuation_changes_failed"
           if changesOf rcrs == 0 then return .error "continuation_replace_rejected"
         let upd ← execParamQueryUnlocked st.missionsDb
-          "UPDATE mission_continuations SET phase=1,run_generation=?2,due_epoch=?3,prompt=?4,reason=?5,source=?6,request_id=?7,error='',dispatch_job_id='',recurrence=?9,stop_after_first=CAST(?10 AS INTEGER),updated_at=?8 WHERE id=?1 AND phase=1;"
+          "UPDATE mission_continuations SET phase=1,run_generation=?2,due_epoch=?3,prompt=?4,reason=?5,source=?6,request_id=?7,error='',dispatch_job_id='',scheduler_generation=NULL,scheduler_prompt_after=NULL,recurrence=?9,stop_after_first=CAST(?10 AS INTEGER),updated_at=?8 WHERE id=?1 AND phase=1;"
           #[prevId, s!"{runGen}", s!"{d.dueEpoch}", d.prompt, d.reason, d.source, d.requestId, isoNow, d.recurrence, if d.stopAfterFirst then "1" else "0"]
         if let .error e := upd then return .error e
         let ch ← execParamQueryUnlocked st.missionsDb "SELECT changes();" #[]
@@ -676,7 +678,7 @@ def registerContinuation
           let .ok rcrs := rch | return .error "continuation_changes_failed"
           if changesOf rcrs == 0 then return .error "continuation_replace_rejected"
         let upd ← execParamQueryUnlocked st.missionsDb
-          "UPDATE mission_continuations SET run_generation=?2,due_epoch=?3,prompt=?4,reason=?5,source=?6,request_id=?7,error='',dispatch_job_id='',recurrence=?9,stop_after_first=CAST(?10 AS INTEGER),trigger_kind=?11,updated_at=?8 WHERE id=?1 AND phase=1;"
+          "UPDATE mission_continuations SET run_generation=?2,due_epoch=?3,prompt=?4,reason=?5,source=?6,request_id=?7,error='',dispatch_job_id='',scheduler_generation=NULL,scheduler_prompt_after=NULL,recurrence=?9,stop_after_first=CAST(?10 AS INTEGER),trigger_kind=?11,updated_at=?8 WHERE id=?1 AND phase=1;"
           #[prevId, s!"{runGen}", s!"{d.dueEpoch}", d.prompt, d.reason, d.source, d.requestId, isoNow, d.recurrence, if d.stopAfterFirst then "1" else "0", effTrigger]
         if let .error e := upd then return .error e
         let ch ← execParamQueryUnlocked st.missionsDb "SELECT changes();" #[]
@@ -971,7 +973,7 @@ def carryArmedWakeupsForward
 
 def actOnContinuation
     (st : CoreStore) (contId action nowAt : String) (nowEpoch : UInt64)
-    (expectedSnapshot? : Option (String × UInt64) := none) : IO (Except String ContinuationActOutcome) :=
+    (expectedSnapshot? : Option (String × UInt64) := none) (scheduler : Bool := false) : IO (Except String ContinuationActOutcome) :=
   withImmediateTx st.missionsDb do
     let isoNow := normalizeContinuationIso8601 nowAt nowEpoch
     let rows ← execParamQueryUnlocked st.missionsDb
@@ -1021,8 +1023,12 @@ def actOnContinuation
       let admit := verifyWakeupContinuationAdmit phase 2 (ownerTerminalOfStatus status) (ownerBusyOfStatus status) armed runGen due nowEpoch
       if admit != 1 then return .error "continuation_resume_rejected"
       let upd ← execParamQueryUnlocked st.missionsDb
-        "UPDATE mission_continuations SET phase=2,updated_at=?2 WHERE id=?1 AND phase=1 AND run_generation=CAST(?3 AS INTEGER);"
-        #[contId, isoNow, s!"{armed}"]
+        ("UPDATE mission_continuations SET phase=2,updated_at=?2, " ++
+         "scheduler_generation=CASE WHEN ?4='1' THEN run_generation END, " ++
+         "scheduler_prompt_after=CASE WHEN ?4='1' THEN COALESCE(scheduler_prompt_after, " ++
+         "(SELECT MAX(e.seq) FROM mission_events e WHERE e.mission_id=mission_continuations.mission_id AND e.seq>0),0) END " ++
+         "WHERE id=?1 AND phase=1 AND run_generation=CAST(?3 AS INTEGER);")
+        #[contId, isoNow, s!"{armed}", if scheduler then "1" else "0"]
       if let .error e := upd then return .error e
       let ch ← execParamQueryUnlocked st.missionsDb "SELECT changes();" #[]
       let .ok crs := ch | return .error "continuation_changes_failed"
@@ -1030,6 +1036,62 @@ def actOnContinuation
       return .ok (.ok mid)
     else
       return .error "continuation_bad_action"
+
+/-- A local launch advances the occurrence generation together with the mission.
+    A remote launch binds a job before sending anything. Neither is replayable. -/
+def restartWakeupPhase (phase claimed occurrence owner : Nat) (bound replaced : Bool) : Nat :=
+  if phase != 2 || bound || claimed != occurrence then phase
+  else if replaced || owner != claimed then 3
+  else 1
+
+theorem restartWakeupPhase_idempotent (p c o m : Nat) (b r : Bool) :
+    restartWakeupPhase (restartWakeupPhase p c o m b r) c o m b r =
+      restartWakeupPhase p c o m b r := by
+  unfold restartWakeupPhase
+  split <;> simp_all <;> split <;> simp_all
+
+theorem restartWakeupPhase_unbound (g : Nat) :
+    restartWakeupPhase 2 g g g false false = 1 := by simp [restartWakeupPhase]
+
+theorem restartWakeupPhase_localLaunch (g : Nat) (r : Bool) :
+    restartWakeupPhase 2 g (g+1) (g+1) false r = 2 := by
+  simp [restartWakeupPhase]
+
+theorem restartWakeupPhase_rearm_iff (c o m : Nat) (b r : Bool) :
+    restartWakeupPhase 2 c o m b r = 1 ↔ b = false ∧ c = o ∧ r = false ∧ m = c := by
+  cases b <;> cases r <;> by_cases claimed : c = o <;> by_cases current : m = c <;>
+    simp_all [restartWakeupPhase]
+
+theorem restartWakeupPhase_remoteBound (g o m : Nat) (r : Bool) :
+    restartWakeupPhase 2 g o m true r = 2 := by simp [restartWakeupPhase]
+
+/-- Server startup only, after listen ownership. Opening a store for a CLI
+    must never steal a live scheduler claim. The writer lock covers selection
+    through mutation. An unmarked legacy/manual claim has unknown delivery. -/
+def recoverSchedulerClaims (st : CoreStore) : IO (Except String Unit) :=
+  withImmediateTx st.missionsDb do
+    let query := execParamQueryUnlocked st.missionsDb
+    let .ok rows ← query
+        ("SELECT c.id,c.scheduler_generation,c.run_generation,m.run_generation,c.dispatch_job_id, " ++
+         "EXISTS(SELECT 1 FROM mission_continuations n WHERE n.mission_id=c.mission_id AND n.phase=1 AND " ++
+         "((n.trigger_kind=c.trigger_kind AND n.job_id=c.job_id) OR " ++
+         "(c.trigger_kind IN ('job','durable_job_terminal') AND n.trigger_kind IN ('job','durable_job_terminal') AND n.job_id=c.job_id))) " ++
+         "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id " ++
+         "WHERE c.phase=2 AND c.scheduler_generation IS NOT NULL AND c.reason<>'remote_goal' " ++
+         "AND m.placement_kind<>'client' AND m.status IN ('awaiting_user','interrupted');") #[]
+      | return .error "scheduler_claim_read_failed"
+    for r in rows.extract 1 rows.size do
+      let some claimed := (cell r 1).toNat? | return .error "scheduler_claim_generation_invalid"
+      let some occurrence := (cell r 2).toNat? | return .error "scheduler_occurrence_generation_invalid"
+      let some owner := (cell r 3).toNat? | return .error "scheduler_owner_generation_invalid"
+      let phase := restartWakeupPhase 2 claimed occurrence owner (!(cell r 4).isEmpty) (cell r 5 == "1")
+      if phase != 2 then
+        let .ok changed ← query
+            ("UPDATE mission_continuations SET phase=CAST(?2 AS INTEGER) " ++
+             "WHERE id=?1 AND phase=2 AND dispatch_job_id='' RETURNING id;") #[cell r 0, toString phase]
+          | return .error "scheduler_claim_update_failed"
+        if changed.size != 2 then return .error "scheduler_claim_update_lost"
+    return .ok ()
 
 def continuationJsonForMission (st : CoreStore) (missionId : String) : IO (Except String String) := do
   let rows ← execParamQuery st.missionsDb
