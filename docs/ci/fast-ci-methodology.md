@@ -28,6 +28,18 @@ Separate **merge-gating verification** from **heavy packaging / visual parity / 
 - Unclaimed paths, CI workflow edits, or uncomputable diffs fail safe to a full run.
 - Keep disjoint domains granular (e.g. docs-only, desktop UI, Android APK, LeanUI parity, individual Lean packages) so a UI edit never triggers a Lean build and a LeanUI edit never triggers a 55-minute `orb-core` Nix build.
 
+A late synchronize event can still say draft when the ready event named a
+previous commit. Plan queries the live PR before checkout. A draft, a changed
+base or head, or an API error fails Plan and CI OK without launching the
+selected suites. Both receipt writers check the live PR again and verify the
+original merge parents. A ready event cannot supply a different head.
+
+If delivery order or an API outage leaves the current candidate blocked,
+confirm GitHub shows the expected head and base, then rerun **all jobs** on
+the matching PR run. A draft event can recover once that same pair is ready.
+If there is no matching run, toggle draft then ready on the settled candidate.
+Never use a previous head's green result.
+
 ## 4. Zero-Copy Warm Caches & Lean 4 Acceleration
 
 - **Sticky disks with `main`/`master` fallback (Verity Labs pattern):** On `lean.ci` (`boost-jit-*` / `lean-*`) runners, mount persistent NVMe sticky disks for `.lake/packages`, `.lake/build`, `turbo-lean` CAS, and `ccache`, with PRs falling back to `ref-main` / `ref-master` so cold PRs start warm without tar/zstd download overhead.

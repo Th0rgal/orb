@@ -963,6 +963,44 @@ class MergeCandidateTest(unittest.TestCase):
                 self.verify()
             self.pr[ref] = old
 
+    def test_late_draft_event_checks_live_pr_before_checkout_and_at_receipt(self):
+        # Exercise the actual preflight shell with a fake gh, including jq and pipefail.
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        plan, rest = ci.split("\n  kernel-abi:\n", 1)
+        self.assertNotIn("pull_request.draft", rest)
+        self.assertIn("needs: plan", rest.split("\n  fmt:\n")[1].split("    steps:")[0])
+        self.assertIn("converted_to_draft", plan)
+        probe = plan.split("      - uses: actions/checkout")[0].split("if: github.event_name == 'pull_request'")[1]
+        script = probe.split("run: |\n")[1].replace("${{ github.event.number }}", "71")
+        event = {**self.pr, "number": 71, "draft": True}
+        ready = {**event, "state": "open", "draft": False}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {
+                "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_TOKEN": "fixture"}):
+            path = Path(tmp, "event.json")
+            path.write_text(json.dumps({"pull_request": event}))
+            for changes in ({}, {"draft": True}, {"state": "closed"}, {"number": 72},
+                            {"head": {"sha": "4" * 40}}, {"base": {"sha": "5" * 40}}):
+                live = {**ready, **changes}
+                probe = subprocess.run(
+                    ["bash", "-c", 'gh() { cat; }\n' + script], input=json.dumps(live),
+                    text=True, capture_output=True, env={**os.environ, "GITHUB_EVENT_PATH": str(path)})
+                self.assertEqual(probe.returncode == 0, not changes, (changes, probe.stderr))
+                with mock.patch.object(ci_plan, "github_get", return_value=live) as api:
+                    if changes:
+                        with self.assertRaises(ValueError):
+                            ci_plan.ready_candidate(event)
+                    else:
+                        self.pr = ci_plan.ready_candidate(event)
+                        self.verify()
+                        self.needs["test"]["result"] = "skipped"
+                        with self.assertRaises(ValueError):
+                            self.verify()
+                    api.assert_called_once_with(REPOSITORY, "fixture", "pulls/71")
+            with mock.patch.object(ci_plan, "github_get", side_effect=TimeoutError):
+                with self.assertRaises(TimeoutError):
+                    ci_plan.ready_candidate(event)
+        self.assertTrue(event["draft"])
+
     def test_mismatched_tree_narrowed_plan_and_injected_reuse(self):
         for overrides in ({"tree_hash": "9" * 40}, {"jobs": ["fmt"]}, {"reused": ["test"]},
                           {"unaffected": ["orb-unit"]}):

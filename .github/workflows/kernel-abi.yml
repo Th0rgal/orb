@@ -37,6 +37,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
   group: kernel-abi-${{ github.event_name == 'schedule' && format('schedule-{0}', github.ref) || (github.event.pull_request.number || github.ref) }}
@@ -360,6 +361,7 @@ jobs:
           fetch-depth: 2
       - name: Record Kernel ABI verification separately from CI OK
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           CI_PLAN: ${{ needs.plan.outputs.verification }}
           CI_NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/ci_plan.py --workflow kernel-abi --write-receipt .ci/verified.json
