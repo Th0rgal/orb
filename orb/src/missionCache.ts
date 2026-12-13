@@ -1,4 +1,4 @@
-import type { AnswerObservation } from "./answerRecovery";
+import type { AnswerCheckpoint, AnswerObservation } from "./answerRecovery";
 import { createEffect, createRoot, createSignal, untrack } from "solid-js";
 import { listQueuedMessages, type Mission } from "./api";
 import * as apiModule from "./api";
@@ -48,6 +48,7 @@ function transcriptPersistScope(): string {
 
 export type TranscriptSnap = {
   answerObservation?: AnswerObservation;
+  answerCheckpoint?: AnswerCheckpoint;
   answerIncomplete?: boolean;
   activity?: string;
   items: StreamItem[];
@@ -517,8 +518,9 @@ export function hydrateTranscriptFromDisk(
     id,
     DEFAULT_TRANSCRIPT_TAIL_EVENTS,
   )
-    .then((sliced) => {
+    .then(async (sliced) => {
       const persisted = sliced?.snapshot;
+      const adapter = persisted?.answerCheckpoint ? await import("./answerRecovery") : undefined;
       if (ver !== connectionVersionSafe() || !persisted?.fromLog || persisted.detailsPending) {
         return undefined;
       }
@@ -600,6 +602,18 @@ export function hydrateTranscriptFromDisk(
                 serverHasOlder: undefined,
               }),
         };
+        if (persisted.answerCheckpoint && adapter) {
+          const selected = adapter.canaryEnabled(id);
+          const observation = selected ? adapter.restoreAnswer(
+            persistScope, id, persisted.answerCheckpoint, hydrated.cursor, hydratedStream,
+          ) : undefined;
+          hydrated.answerObservation = observation;
+          hydrated.answerIncomplete = selected && (!observation || observation.action === "retry");
+          if (!observation) {
+            hydrated.answerCheckpoint = undefined;
+            if (selected) hydrated.cursor = undefined;
+          }
+        }
         saveSnapshot(scope, hydrated, false, options?.syncBump === true);
         dirtyMissions.add(scope);
       }
@@ -1258,7 +1272,10 @@ async function fetchTranscript(
     }
   }
   const missingAfter = prevStream && missingReplyCursor(prevStream);
-  const cachedPrevious =
+  // Legacy reply heuristics cannot infer coverage from a sparse projection.
+  const resume = rawPrevious?.answerCheckpoint && rawPrevious.cursor === rawPrevious.answerCheckpoint.through &&
+    (await import("./answerRecovery")).canaryEnabled(id);
+  const cachedPrevious = resume ? rawPrevious :
     rawPrevious?.cursor !== undefined && missingAfter !== undefined && rawPrevious.cursor > missingAfter
       ? { ...rawPrevious, cursor: missingAfter } :
     rawPrevious?.cursor !== undefined && maxPrevSeq > 0 && rawPrevious.cursor > maxPrevSeq && tailTurnUnsettled
@@ -1270,7 +1287,7 @@ async function fetchTranscript(
     cachedPrevious.cursor > 1 &&
     !cachedPrevious.stream.some((e) => e.type === "assistant_message" || e.type === "text_delta" || e.type === "tool_call"),
   );
-  const previous = hasCursorGap ? undefined : cachedPrevious;
+  const previous = !resume && hasCursorGap ? undefined : cachedPrevious;
   const baselineSnap = peekTranscript(id);
   const baselineSeqs = new Set<number>();
   for (const ev of baselineSnap?.stream ?? []) {
@@ -1373,11 +1390,11 @@ async function fetchTranscript(
     const adapter = bundle?.recovery == null && !bundle?.reset ? undefined : await import("./answerRecovery").catch(() => undefined);
     checkOpen();
     const canary = adapter?.canaryEnabled(id);
-    if (canary && bundle?.protocol === 1 && bundle.mission?.id === id && (bundle.reset === true || bundle.has_more === true) &&
+    if (canary && bundle?.protocol === 1 && bundle.mission?.id === id && (bundle.reset === true || (!resume && bundle.has_more === true)) &&
         previous?.cursor !== undefined && !opts?.forceFull) {
       return fetchTranscript(id, { ...opts, forceFull: true, historyReset: bundle.reset === true });
     }
-    if (bundle && bundle.protocol === 1 && !bundle.reset && !(previous?.cursor !== undefined && bundle.has_more)) {
+    if (bundle && bundle.protocol === 1 && !bundle.reset && !(previous?.cursor !== undefined && bundle.has_more && !(resume && canary && bundle.recovery))) {
       if (bundle.mission?.id !== id) throw new Error("Unexpected mission in conversation history.");
       let historyReset = !!opts?.historyReset;
       const baseline = peekReadyTranscript(id) ?? baselineSnap;
@@ -1525,6 +1542,7 @@ async function fetchTranscript(
       lastNetworkFetchAt.set(key(id), Date.now());
       return {
         ...(answerObservation ? { answerObservation } : {}),
+        ...(answerObservation && recovery?.checkpoint ? { answerCheckpoint: recovery.checkpoint } : {}),
         ...(answerIncomplete ? { answerIncomplete } : {}),
         items: buildTranscript([...stream, ...retainedLive, ...queueEvents], sessionFor(id)),
         stream,

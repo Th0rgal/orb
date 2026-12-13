@@ -3,6 +3,19 @@ import { getMissionOpenBundle, storedToStream, type StoredEvent, type MissionOpe
 
 const actions = ["refused", "pending", "fetchPage", "fetchBody", "complete", "noOutput", "failed", "cancelled", "retry"] as const;
 
+// Save only the anchor and immutable identities, never a second copy of text
+// or a reusable completion decision. The transcript record owns the rows.
+export interface AnswerCheckpoint {
+  scope: string;
+  through: number;
+  terminal: string;
+  outcome: string;
+  message?: string;
+  storedId?: number;
+  eventId?: string;
+  retry: boolean;
+}
+
 export interface AnswerObservation {
   scope: string;
   epoch?: string;
@@ -279,11 +292,36 @@ export function canaryEnabled(id: string) {
   catch { return false; }
 }
 
+export function restoreAnswer(
+  account: string, id: string, anchor: AnswerCheckpoint, cursor: number | undefined, stream: StreamEvent[],
+): AnswerObservation | undefined {
+  if (!safe(cursor) || cursor !== anchor.through || typeof anchor.retry !== "boolean") return;
+  let scope;
+  try { scope = JSON.parse(anchor.scope); } catch { return; }
+  if (!Array.isArray(scope) || scope.length !== 6) return;
+  const [owner, mission, epoch, generation, job, projection] = scope;
+  if (owner !== account || mission !== id || !u64(epoch) || !u64(generation) ||
+      typeof job !== "string" || !job.trim() || projection !== "events" || !u64(anchor.terminal)) return;
+  if (anchor.outcome === "text") {
+    if (!u64(anchor.message)) return;
+    if (anchor.storedId !== undefined) {
+      const rows = stream.filter(row => String(row.sequence) === anchor.message);
+      const row = rows[0];
+      if (rows.length !== 1 || row.type !== "assistant_message" || row.data.canonical !== false ||
+          !safe(anchor.storedId) || row.storedId !== anchor.storedId || row.eventId !== anchor.eventId ||
+          !unabridged(row.data) || row.data.success !== true ||
+          typeof row.data.content !== "string" || !row.data.content.trim()) return;
+    } else if (!anchor.retry) return;
+  } else if (!["failed", "cancelled", "no_output"].includes(anchor.outcome) ||
+             anchor.message != null || anchor.storedId != null) return;
+  return { scope: anchor.scope, epoch, through: cursor, action: anchor.retry ? "retry" : "pending", commit: false };
+}
+
 export async function reconcileOpen(
   account: () => string, check: () => void, id: string, page: MissionOpenBundle,
   rows: StreamEvent[], previous: Parameters<typeof recoverAnswer>[4],
   options: () => Parameters<typeof getMissionOpenBundle>[1],
-): Promise<{ active: boolean; rows?: StreamEvent[]; observation?: AnswerObservation; incomplete?: boolean; compatible?: (known: StreamEvent[]) => boolean }> {
+): Promise<{ active: boolean; rows?: StreamEvent[]; checkpoint?: AnswerCheckpoint; observation?: AnswerObservation; incomplete?: boolean; compatible?: (known: StreamEvent[]) => boolean }> {
   check();
   const scope = account();
   if (!canaryEnabled(id)) {
@@ -304,5 +342,13 @@ export async function reconcileOpen(
   if (!result || result.observation.action === "refused") {
     return { active: true, incomplete: true };
   }
-  return { active: true, incomplete: result.observation.action === "retry", ...result };
+  const { scope: key, through, body, action } = result.observation;
+  const ref = page.recovery!;
+  const checkpoint: AnswerCheckpoint = {
+    scope: key, through, terminal: String(ref.terminal), outcome: String(ref.outcome),
+    ...(ref.message != null ? { message: String(ref.message) } : {}),
+    ...(body ? { storedId: body.storedId, eventId: body.eventId } : {}),
+    retry: action === "retry",
+  };
+  return { active: true, incomplete: checkpoint.retry, checkpoint, ...result };
 }

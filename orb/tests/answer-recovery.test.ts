@@ -646,3 +646,68 @@ it("resumes a validated suffix after a failed range read, including terminal non
     sessionStorage.removeItem("orb.answerRecovery.canary");
   }
 });
+
+it("commits coverage with rows, resumes after a cold restart and drops coverage on body eviction", async () => {
+  const { refreshTranscript, hydrateTranscriptFromDisk, applyLiveEventsToTranscriptCache } = await import("../src/missionCache");
+  const { cacheReset } = await import("../src/pageCache");
+  const { historyScope } = await import("../src/resourceCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  const win = window as unknown as { __ORB_DESKTOP__?: unknown };
+  const host = win.__ORB_DESKTOP__;
+  let disk: { head_raw: string; events_raw: string[] } | undefined;
+  const restart = () => {
+    cacheReset();
+    persistence.resetPersistentCacheMemoryForTest();
+    return hydrateTranscriptFromDisk("m");
+  };
+  flushPendingPersistedTranscripts();
+  win.__ORB_DESKTOP__ = { core: { invoke: async (cmd: string, args: Record<string, unknown>) => {
+    if (args.scope !== historyScope() || args.mission_id !== "m") return null;
+    if (cmd === "ui_cache_put_transcript") {
+      disk = { head_raw: String(args.head_raw), events_raw: [...args.events_raw as string[]] };
+      return null;
+    }
+    if (cmd === "ui_cache_get_tail") return disk;
+    throw new Error(cmd);
+  } } };
+  sessionStorage.setItem("orb.answerRecovery.canary", "m");
+  try {
+    putTranscript("m", { items: [], stream: [] });
+    const mid = { ...raw, event_type: "user_message", sequence: 90, id: 8, content: "Question" };
+    open.mockResolvedValueOnce(page).mockResolvedValueOnce({ ...suffix, events: [mid], page_max_seq: 90,
+      recovery: { ...suffix.recovery, through: "90" } }).mockResolvedValueOnce(null);
+    const first = await refreshTranscript("m", true);
+    expect(first.cursor).toBe(90);
+    applyLiveEventsToTranscriptCache("m", [storedToStream({ ...raw, sequence: 99, id: 10, content: "Later" })!]);
+    flushPendingPersistedTranscripts();
+    const restored = await restart();
+    expect(restored?.answerIncomplete).toBe(true);
+    expect(restored?.answerObservation?.action).toBe("retry");
+    expect(restored?.cursor).toBe(90);
+    expect(restored?.stream.map(row => row.sequence)).toEqual([90, 99]);
+    open.mockResolvedValueOnce({ ...suffix, has_more: true, recovery: { ...suffix.recovery, after: "90" } });
+    const done = await refreshTranscript("m");
+    expect(open.mock.calls.map(([, opts]) => opts?.since)).toEqual([undefined, 84, 90, 90]);
+    expect(done.answerObservation?.action).toBe("complete");
+    expect(done.stream.map(row => row.sequence)).toEqual([90, 93, 99]);
+    expect(done.cursor).toBe(94);
+    // Simulated crash before the pending write leaves the previous complete record.
+    expect((await restart())?.cursor).toBe(90);
+    flushPendingPersistedTranscripts();
+    const published = await restart();
+    expect(published?.cursor).toBe(94);
+    expect(published?.stream.map(row => row.sequence)).toEqual([90, 93, 99]);
+    expect(published?.answerObservation?.action).not.toBe("complete");
+    disk!.events_raw = disk!.events_raw.filter(row => JSON.parse(row).sequence !== 93);
+    const evicted = await restart();
+    expect(evicted?.cursor).toBeUndefined();
+    expect(evicted?.answerIncomplete).toBe(true);
+    expect(evicted?.answerObservation).toBeUndefined();
+  } finally {
+    win.__ORB_DESKTOP__ = host;
+    persistence.resetPersistentCacheMemoryForTest();
+    cacheReset();
+    open.mockRestore();
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+  }
+});

@@ -107,6 +107,14 @@ An authenticated reset or a new validated history epoch permits replacement
 after reloading the server tail. A new job or run generation alone does not.
 An old server without recovery evidence keeps the existing read path.
 
+The selected desktop canary saves a coverage checkpoint in the same
+transcript record as its rows. It includes the scoped cursor, terminal
+reference, retry state and any materialized answer identity. Restore checks
+scope, cursor and that identity against the hydrated rows. A missing body
+requires reanchoring. A restored row never authorizes completion by itself.
+The next authenticated open must attest it again. Shadow observations remain
+volatile. A sparse covered suffix can resume even if it contains no chat rows.
+
 ## Reproduction
 
 Run the kernel ABI workflow to check Lean, regenerate the recovery fixture
