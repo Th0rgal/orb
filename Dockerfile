@@ -170,6 +170,10 @@ RUN set -eu; \
     install -m 0755 "$agy_tmp/antigravity" /usr/local/bin/agy; \
     mkdir "$agy_tmp/home"; \
     agy_version="$(HOME="$agy_tmp/home" /usr/local/bin/agy --version)"; \
+    if [ "$agy_version" != "$AGY_VERSION" ]; then \
+      printf '[docker] Expected Antigravity CLI %s, got %s\n' "$AGY_VERSION" "$agy_version" >&2; \
+      exit 1; \
+    fi; \
     printf '[docker] Antigravity CLI installed: %s\n' "$agy_version"
 # Isolate Python dependencies from the system interpreter. This version is
 # exercised by the native ACP session/tool/resume contract tests.
