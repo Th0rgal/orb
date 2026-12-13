@@ -219,7 +219,7 @@ export function FilePanelProvider(p: {
     });
   };
   let cache = new Map<string, Promise<FileRef[]>>(),
-    queue = new Map<string, ((r: FileRef[]) => void)[]>(),
+    queue = new Map<string, ((r: FileRef[] | Error) => void)[]>(),
     batchTimer: ReturnType<typeof setTimeout> | undefined,
     rootPromise: Promise<FileSource[]> | undefined,
     readGeneration = 0;
@@ -532,43 +532,20 @@ export function FilePanelProvider(p: {
     const pending = queue;
     queue = new Map();
     const g = generation;
-    const c = client;
+    let result: (path: string) => FileRef[] | Error = () => [];
     try {
-      const roots = await ensureRoots();
-      const paths = [...pending.keys()];
-      const all = new Map<string, FileRef[]>();
-      for (let i = 0; i < paths.length; i += 64) {
-        await Promise.all(
-          roots
-            .filter((s) => s.available)
-            .map(async (root) => {
-              try {
-                const reply = await c.call(root.id, {
-                  action: "resolve",
-                  paths: paths.slice(i, i + 64),
-                });
-                for (const r of reply.results ?? [])
-                  all.set(r.reference, [
-                    ...(all.get(r.reference) ?? []),
-                    ...r.matches.map((m) => ({ ...m, source: m.source ?? root.id })),
-                  ]);
-              } catch {
-                /* unavailable sources never manufacture a link */
-              }
-            }),
-        );
-      }
+      const { resolveBatch } = await import("./fileReferenceBatch");
+      if (g !== generation) return;
+      result = await resolveBatch(client, ensureRoots, !!p.scope.mission, [...pending.keys()]);
       if (g === generation) {
-        const latest = c.currentSources();
+        const latest = client.currentSources();
         if (latest.length !== sources().length) setSources(latest);
       }
-      for (const [path, callbacks] of pending)
-        callbacks.forEach((cb) =>
-          cb(g === generation ? (all.get(path) ?? []) : []),
-        );
     } catch {
-      for (const callbacks of pending.values())
-        callbacks.forEach((cb) => cb([]));
+      result = () => new Error("Could not load file links. Retry or reopen Orb.");
+    } finally {
+      for (const [path, callbacks] of pending)
+        callbacks.forEach(cb => cb(g === generation ? result(path) : []));
     }
   }
   // Resolve links and images against the same document, even across async panel switches.
@@ -597,7 +574,8 @@ export function FilePanelProvider(p: {
       const g = generation, c = client;
       const result = await c.loadImage(path, async () => {
         cache.delete(path);
-        const refs = await resolver.resolve(path);
+        // An uploaded image can still be available when workspace lookup fails.
+        const refs = await resolver.resolve(path).catch(() => []);
         if (!refs.length) rootPromise = undefined;
         return refs;
       });
@@ -610,20 +588,23 @@ export function FilePanelProvider(p: {
       if (fresh) {
         cache.delete(path);
         // A retry also re-asks for the roots: the node may have come back.
-        if (!sources().length || sources().some((s) => !s.available)) rootPromise = undefined;
+        if (!sources().length || sources().some(s => !s.available) ||
+            (p.scope.mission && !sources().some(s => s.id === "workspace" || s.id === "local")))
+          rootPromise = undefined;
       }
-      if (!cache.has(path))
-        cache.set(
-          path,
-          new Promise((resolve) => {
-            queue.set(path, [...(queue.get(path) ?? []), resolve]);
-            if (!batchTimer)
-              batchTimer = setTimeout(() => void flushReferences(), 80);
-          }),
-        );
-      return cache
-        .get(path)!
-        .then((refs) => refs.map((r) => ({ ...r, line: parsed.line })));
+      let lookup = cache.get(path);
+      if (!lookup) {
+        lookup = new Promise<FileRef[]>((resolve, reject) => {
+          queue.set(path, [...(queue.get(path) ?? []),
+            result => result instanceof Error ? reject(result) : resolve(result)]);
+          batchTimer ??= setTimeout(() => void flushReferences(), 80);
+        });
+        cache.set(path, lookup);
+        lookup.catch(() => {
+          if (cache.get(path) === lookup) cache.delete(path);
+        });
+      }
+      return lookup.then(refs => refs.map(r => ({ ...r, line: parsed.line })));
     },
     open(refs) {
       // A link asks for one file, not for the browser: a panel it opens starts without the
