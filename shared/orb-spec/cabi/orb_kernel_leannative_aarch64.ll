@@ -8446,6 +8446,60 @@ probe_orb_recover_answer_step.exit:               ; preds = %jp5.i, %b54.i, %jp0
   ret i8 %common.ret.op.shrunk.i
 }
 
+; Function Attrs: mustprogress nofree norecurse nosync nounwind willreturn memory(none)
+define dso_local zeroext i8 @orb_send_reconcile_step(i8 zeroext %a0, i8 zeroext %a1, i8 zeroext %a2, i8 zeroext %a3, i8 zeroext %a4, i8 zeroext %a5, i64 %a6, i64 %a7) local_unnamed_addr #0 {
+entry:
+  %ext1 = zext i8 %a1 to i64
+  %t9.i = icmp eq i8 %a0, 1
+  %t14.i = icmp ult i8 %a1, 4
+  %or.cond.i = select i1 %t9.i, i1 %t14.i, i1 false
+  %t18.i = icmp ult i8 %a2, 4
+  %or.cond3.i = select i1 %or.cond.i, i1 %t18.i, i1 false
+  %t22.i = icmp ult i8 %a3, 2
+  %or.cond5.i = select i1 %or.cond3.i, i1 %t22.i, i1 false
+  %t26.i = icmp ult i8 %a4, 2
+  %or.cond7.i = select i1 %or.cond5.i, i1 %t26.i, i1 false
+  %t30.i = icmp ult i8 %a5, 2
+  %or.cond9.i = select i1 %or.cond7.i, i1 %t30.i, i1 false
+  br i1 %or.cond9.i, label %b12.i, label %probe_orb_send_reconcile_step.exit
+
+common.ret.fold.split.i:                          ; preds = %b18.i
+  br label %probe_orb_send_reconcile_step.exit
+
+b12.i:                                            ; preds = %entry
+  %t33.i = icmp ne i8 %a1, 3
+  %t36.i = icmp ne i8 %a3, 0
+  %or.cond18.i = select i1 %t33.i, i1 %t36.i, i1 false
+  %t39.i = icmp ne i8 %a4, 0
+  %or.cond19.i = select i1 %or.cond18.i, i1 %t39.i, i1 false
+  br i1 %or.cond19.i, label %b18.i, label %probe_orb_send_reconcile_step.exit
+
+b18.i:                                            ; preds = %b12.i
+  switch i8 %a2, label %common.ret.fold.split.i [
+    i8 1, label %b34.i
+    i8 2, label %probe_orb_send_reconcile_step.exit
+    i8 3, label %b26.i
+  ]
+
+b26.i:                                            ; preds = %b18.i
+  %spec.select.i = tail call i64 @llvm.umax.i64(i64 %ext1, i64 1)
+  br label %probe_orb_send_reconcile_step.exit
+
+b34.i:                                            ; preds = %b18.i
+  %t60.not.i = icmp eq i8 %a5, 1
+  br i1 %t60.not.i, label %b38.i, label %probe_orb_send_reconcile_step.exit
+
+b38.i:                                            ; preds = %b34.i
+  %t64.not.i = icmp eq i64 %a6, %a7
+  %switch.select.i = select i1 %t64.not.i, i64 7, i64 3
+  br label %probe_orb_send_reconcile_step.exit
+
+probe_orb_send_reconcile_step.exit:               ; preds = %entry, %common.ret.fold.split.i, %b12.i, %b18.i, %b26.i, %b34.i, %b38.i
+  %common.ret.op.i = phi i64 [ 255, %entry ], [ 3, %b34.i ], [ %switch.select.i, %b38.i ], [ %spec.select.i, %b26.i ], [ %ext1, %b12.i ], [ 2, %b18.i ], [ %ext1, %common.ret.fold.split.i ]
+  %res = trunc i64 %common.ret.op.i to i8
+  ret i8 %res
+}
+
 ; Function Attrs: nocallback nofree nosync nounwind speculatable willreturn memory(none)
 declare i64 @llvm.fshl.i64(i64, i64, i64) #1
 

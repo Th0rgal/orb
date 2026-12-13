@@ -525,3 +525,8 @@ JNIEXPORT jint JNICALL
 Java_sh_sandboxed_dashboard_orb_OrbKernel_orbRecoverAnswerStep(JNIEnv *env, jclass clazz, jint version, jint sameScope, jint terminalKind, jint exhausted, jlong covered, jlong after, jlong through, jlong terminalSeq, jlong messageSeq, jlong revision, jlong rowSeq, jlong rowRevision) {
     return (jint)orb_recover_answer_step(((uint32_t)version > 255 ? 255 : (uint8_t)version), ((uint32_t)sameScope > 255 ? 255 : (uint8_t)sameScope), ((uint32_t)terminalKind > 255 ? 255 : (uint8_t)terminalKind), ((uint32_t)exhausted > 255 ? 255 : (uint8_t)exhausted), (uint64_t)covered, (uint64_t)after, (uint64_t)through, (uint64_t)terminalSeq, (uint64_t)messageSeq, (uint64_t)revision, (uint64_t)rowSeq, (uint64_t)rowRevision);
 }
+
+JNIEXPORT jint JNICALL
+Java_sh_sandboxed_dashboard_orb_OrbKernel_orbSendReconcileStep(JNIEnv *env, jclass clazz, jint version, jint phase, jint evidence, jint validKey, jint sameKey, jint draftInScope, jlong revision, jlong draftRevision) {
+    return (jint)orb_send_reconcile_step(((uint32_t)version > 255 ? 255 : (uint8_t)version), ((uint32_t)phase > 255 ? 255 : (uint8_t)phase), ((uint32_t)evidence > 255 ? 255 : (uint8_t)evidence), ((uint32_t)validKey > 255 ? 255 : (uint8_t)validKey), ((uint32_t)sameKey > 255 ? 255 : (uint8_t)sameKey), ((uint32_t)draftInScope > 255 ? 255 : (uint8_t)draftInScope), (uint64_t)revision, (uint64_t)draftRevision);
+}

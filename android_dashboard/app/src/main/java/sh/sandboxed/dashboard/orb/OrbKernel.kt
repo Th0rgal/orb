@@ -1021,6 +1021,18 @@ object OrbKernel {
         rowRevision: Long
     ): Int
 
+    @JvmStatic
+    external fun orbSendReconcileStep(
+        version: Int,
+        phase: Int,
+        evidence: Int,
+        validKey: Int,
+        sameKey: Int,
+        draftInScope: Int,
+        revision: Long,
+        draftRevision: Long
+    ): Int
+
     data class WorkfoldVerdict(val foldItem: Boolean, val foldHasToolNext: Boolean)
 
     private fun bInt(v: Boolean): Int = if (v) 1 else 0

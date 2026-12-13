@@ -347,8 +347,9 @@ class Harness(unittest.TestCase):
     def test_public_export_inventory_matches_current_manifest_and_rejects_drift(self):
         manifest = conformance.load_manifest(conformance.ORB / "shared/orb-spec/kernel_abi.json")
         functions = conformance.public_export_functions(manifest)
-        self.assertEqual(len(manifest["functions"]), 191)
-        self.assertEqual(len(functions), 190)
+        self.assertEqual(len(manifest["functions"]), 192)
+        self.assertEqual(len(functions), 191)
+        self.assertIn("orb_send_reconcile_step", {f["name"] for f in functions})
         self.assertIn("orb_recover_answer_step", {f["name"] for f in functions})
         self.assertIn("orb_slot_bypass_step", {f["name"] for f in functions})
         self.assertIn("orb_node_resize_step", {f["name"] for f in functions})
@@ -402,8 +403,8 @@ class Harness(unittest.TestCase):
         with self.assertRaises(ValueError):
             conformance.public_export_functions(shrunk)
         cases, witness_cases = conformance.build_corpus(functions)
-        self.assertEqual(len(functions) * 8, 1520)
-        self.assertEqual(len(cases), 1585)
+        self.assertEqual(len(functions) * 8, 1528)
+        self.assertEqual(len(cases), 1609)
         fixtures = conformance.ORB / "shared/orb-spec/fixtures/answer-recovery.json"
         recovery = json.loads(fixtures.read_text())["cases"]
         self.assertEqual(len(recovery), 30)

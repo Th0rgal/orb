@@ -1,12 +1,12 @@
 {
   "generator_sha256": "40ac73a8ffc8c77a47299078b4de356e35f554357668fca6e8d76484d0bd9cfc",
-  "kernel_abi_json_sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831",
-  "kernel_lean_sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6",
+  "kernel_abi_json_sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5",
+  "kernel_lean_sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76",
   "lean_native_revision": "653b3fffd9c4e6d5a96144920b5e0a738c0b5d25",
   "lean_sys_spec_sha256": "23516fea5c5338e3d8ef260a126ce2e71a5a5c5b051adafcae19e9d1ae0f88d9",
-  "leannative_aarch64_ll_sha256": "117e9e577bea1523163c8abadf3c59ca60803a371169340eb9644fd0e88b4ef2",
-  "leannative_x86_64_ll_sha256": "f044586c9f2d51d0cacc211f38358661734ebe2c0b0ac6680aaf656e0786ec6c",
+  "leannative_aarch64_ll_sha256": "c176a00ae4beaf117629ab3247828d3dc7ab7592ec16ab188b173f219d021d92",
+  "leannative_x86_64_ll_sha256": "923f55900620e78c291578246b66740fd36fd0ce44ae8fb6c416551b18a5b635",
   "schema": "orb.kernel.leannative.ll.v2",
   "toolchain": "leanprover/lean4:v4.36.0",
-  "unboxed_c_sha256": "e2f03cb597da41b217d5be3fa628c6548eb1a59df027651e8f1094df9356f4da"
+  "unboxed_c_sha256": "7f4e8588945cbcf9309679779a1c075f580760edf1abb0d2ac90c0f28f4ae832"
 }
