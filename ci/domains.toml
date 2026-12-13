@@ -33,6 +33,8 @@ paths = [
   ".github/*",
   "ci/*",
   "scripts/ci_plan.py",
+  "scripts/ci_desktop_cache.py",
+  "scripts/test_ci_desktop_cache.py",
   "scripts/ci_native_shadow.py",
   "scripts/CompiledImports.lean",
   "scripts/ci_compiled_imports.py",
