@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -40,7 +41,14 @@ for target in sys.argv[2:]:
     out = pathlib.Path('.lake/build/bin') / name
     out.parent.mkdir(parents=True, exist_ok=True)
     if os.environ.get('MOCK_REAL_EXE'):
-        shutil.copy2('/bin/true', out)
+        if name == 'orb-spec-runner' and os.environ.get('FAIL_SUITE'):
+            out.write_text('#!/bin/sh\\n[ "$1" = --fixtures ] && [ "$2" = "$FIXTURE_ROOT/shared/orb-spec/fixtures" ] || exit 99\\nexit 43\\n')
+        elif pathlib.Path('/bin/true').is_file():
+            shutil.copy2('/bin/true', out)
+        elif name == 'orb-privd':
+            shutil.copy2(os.environ['MOCK_REAL_EXE'], out)
+        else:
+            out.write_text('#!/bin/sh\\nexit 0\\n')
     else:
         data = bytearray(64)
         data[:6] = b'\\x7fELF\\x02\\x01'
@@ -121,6 +129,17 @@ chmod +x .lake/build/bin/orb-privd
 ''')
         self.assertIn('refusing to stage', self.run_build('--only', 'orb-privd', success=False).stderr)
 
+    def test_phase_completion_requires_success(self):
+        shutil.copy2(SCRIPT.with_name("ci_phase_timing.py"), self.root / "scripts")
+        self.env.update(ORB_NATIVE_TIMINGS="1", RUNNER_TEMP=str(self.root))
+        self.run_build("--only", "orb-privd")
+        log = self.root / "orb-ci-timing/phases.jsonl"
+        self.assertEqual([json.loads(line)["phase"] for line in log.read_text().splitlines()], ["package-OrbBin"])
+        self.write("lake", "#!/bin/sh\nexit 42\n")
+        result = self.run_build("--only", "orb-privd", success=False)
+        self.assertEqual(result.returncode, 42)
+        self.assertEqual(len(log.read_text().splitlines()), 1)
+
     def test_package_routing_and_alias(self):
         self.run_build('--only', 'sandboxed-sh', '--only', 'sandboxed-node',
                        '--only', 'orb-locald', '--only', 'lean-mesh')
@@ -144,12 +163,26 @@ exec lake "$@"
         self.run_build('--no-telemetry', '--only', 'orb-privd')
         self.assertIn('--no-telemetry', (self.root / 'turbo.log').read_text())
 
-    @unittest.skipUnless(os.uname().machine == 'x86_64', 'fixture executes x86_64 /bin/true')
+    @unittest.skipUnless(os.uname().sysname == 'Linux' and os.uname().machine in ('x86_64', 'aarch64'),
+                         'fixture executes a host Linux ELF')
     def test_with_tests(self):
-        self.env['MOCK_REAL_EXE'] = '1'
+        shutil.copy2(SCRIPT.with_name("ci_phase_timing.py"), self.root / "scripts")
+        self.env.update(MOCK_REAL_EXE=sys.executable, MOCK_ARCH=os.uname().machine,
+                        ORB_NATIVE_TIMINGS="1", RUNNER_TEMP=str(self.root))
         self.run_build('--with-tests', '--only', 'orb-privd')
         for pkg in ('OrbNetLeaf', 'OrbBin', 'OrbNode', 'OrbClient', 'OrbCore', 'OrbLocald'):
             self.assertIn(pkg + ' build', self.log())
+        rows = (self.root / "orb-ci-timing/phases.jsonl").read_text().splitlines()
+        phases = [json.loads(line)["phase"] for line in rows]
+        self.assertCountEqual([p for p in phases if p.startswith("suite-")],
+                              ["suite-" + name for name in ("orb-net-leaf-test", "orb-bin-test", "orb-node-test",
+                               "orb-client-test", "orb-core-test", "orb-spec-runner", "orb-locald-test")])
+
+        self.env["FAIL_SUITE"] = "1"
+        result = self.run_build("--with-tests", "--only", "orb-privd", success=False)
+        self.assertEqual(result.returncode, 43)
+        all_rows = (self.root / "orb-ci-timing/phases.jsonl").read_text().splitlines()
+        self.assertEqual(json.loads(all_rows[-1])["phase"], "suite-orb-core-test")
 
     def test_ensure_lean_aarch64_bootstrap(self):
         shutil.copy2(self.bin / 'lake', self.bin / 'lake.seed')

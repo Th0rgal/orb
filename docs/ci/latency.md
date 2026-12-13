@@ -370,3 +370,12 @@ Compare the interval from workflow creation through CI OK and the sum of
 runner minutes across all three jobs. Separate runners duplicate checkout,
 Gradle setup and some compilation. Compare like-for-like changes and report
 queue time, sample counts and cache state before claiming a speedup.
+
+### Native package and test timing
+
+The Test job sets `ORB_NATIVE_TIMINGS=1` for the combined build. Its existing
+phase artifact now includes `package-*` rows for each completed package
+invocation and `suite-*` rows for individual test programs. The aggregate
+`build` interval includes these measurements, staging and other overhead.
+Do not sum parent and child rows. A failed operation has no completed duration.
+Package times include dependency preparation, compilation and linking.
