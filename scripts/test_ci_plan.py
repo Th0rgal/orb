@@ -471,7 +471,7 @@ class PlanTest(unittest.TestCase):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         ids = re.findall(r"(?m)^  ([a-z0-9-]+):$", ci.split("\njobs:\n", 1)[1])
         known = {j.removeprefix("wf:") for j in ci_plan.all_jobs(DOMAINS)}
-        known.update({"plan", "ci-ok", "orb-build", "publish-module-cache", "orb-performance-advisory"})
+        known.update({"plan", "ci-ok", "orb-build", "publish-module-cache", "orb-performance-advisory", "android-lint"})
         self.assertEqual(sorted(set(ids) - known), [], "ci.yml job missing from domains")
 
     def test_public_module_cache_publication_is_separate_from_pr_builds(self):
@@ -914,6 +914,7 @@ class MergeCandidateTest(unittest.TestCase):
         self.plan = {**ci_plan.plan(self.paths, DOMAINS), **INPUTS}
         self.needs = {j.removeprefix("wf:"): {"result": "success", "outputs": {"verified_sha": self.sha}}
                       for j in self.plan["jobs"] + ["plan", "orb-build"]}
+        self.needs["android-apk"]["outputs"]["release_sha"] = self.sha
         self.needs["orb-browser"]["outputs"] = {f"shard_{i}": self.sha for i in ci_plan.BROWSER_SHARDS}
         self.needs["orb-performance"] = {"result": "skipped"}
 
@@ -1017,6 +1018,7 @@ class MergeCandidateTest(unittest.TestCase):
 
     def test_advisory_failure_cannot_certify_master_performance(self):
         self.needs["orb-performance-advisory"] = {"result": "failure"}
+        self.needs["android-lint"] = {"result": "failure"}
         evidence = self.verify()
         self.assertNotIn("orb-performance", evidence["jobs"] + evidence["unaffected"])
         with self.assertRaises(ValueError):
@@ -1032,6 +1034,25 @@ class MergeCandidateTest(unittest.TestCase):
         self.plan = {**ci_plan.plan(self.paths, DOMAINS), **INPUTS}
         self.needs = {"plan": {"result": "success"}, "fmt": {"result": "success"}}
         self.assertEqual(self.verify()["jobs"], ["fmt"])
+
+    def test_android_release_is_required_in_parallel_and_lint_is_advisory(self):
+        w = ROOT / ".github/workflows"
+        checks = (w / "android-debug.yml").read_text()
+        debug, release = checks.split("\n  verify-release:\n")
+        self.assertIn("jobs.verify-release.outputs.verified_sha", debug)
+        self.assertIn(":app:testDebugUnitTest", debug)
+        self.assertIn(":app:assembleDebug", debug)
+        self.assertIn(":app:assembleRelease", release)
+        self.assertNotIn("needs:", release)
+        self.assertNotIn("continue-on-error", checks)
+        self.assertNotIn(":app:lintDebug", checks)
+        self.assertIn(":app:lintDebug", (w / "android-lint.yml").read_text())
+        for caller in ["ci.yml", "android-apk.yml"]:
+            body = (w / caller).read_text()
+            lint = body.split("\n  android-lint:\n")[1].split("\n\n")[0]
+            self.assertIn("android-lint.yml", lint)
+            key = "run_wf_android_apk" if caller == "ci.yml" else "run"
+            self.assertIn(f"needs.plan.outputs.{key} == 'true'", lint)
 
     def test_triage_does_not_merge_before_review(self):
         triage = (ROOT / ".github/workflows/triage.yml").read_text()
