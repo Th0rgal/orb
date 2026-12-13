@@ -601,7 +601,9 @@ def registerContinuation
     let status := cell (mrs[1]!) 0
     let runGen := cellNat (mrs[1]!) 1 |>.toUInt64
     let effTrigger := if d.triggerKind == "job" then "durable_job_terminal" else d.triggerKind
-    if status == "acknowledged" then
+    -- Only internal run-owned writers may arm retries. Automation payloads
+    -- supply their own source and must never overwrite a timer as a retry.
+    if status == "acknowledged" || runRetrySources.contains d.source then
       return .error "continuation_arm_rejected"
     if let some callerGen := callerGeneration? then
       if callerGen != runGen then
@@ -619,7 +621,8 @@ def registerContinuation
       return .ok prevId
     if effTrigger == "time" then
       let prior ← execParamQueryUnlocked st.missionsDb
-        "SELECT id,phase,run_generation,due_epoch FROM mission_continuations WHERE mission_id=?1 AND trigger_kind='time' AND phase=1 ORDER BY id ASC;"
+        ("SELECT id,phase,run_generation,due_epoch FROM mission_continuations WHERE mission_id=?1 AND " ++
+         missionTimerSql "" ++ " AND phase=1 ORDER BY id ASC;")
         #[d.missionId]
       let .ok prs := prior | return .error "continuation_prior_failed"
       if prs.size > 1 then
@@ -962,7 +965,7 @@ def carryArmedWakeupsForward
     (missionId : String) (nextGen : Nat) (nowIso : String) : IO Unit := do
   discard <| query
     ("UPDATE mission_continuations SET run_generation=CAST(?2 AS INTEGER), updated_at=?3 WHERE mission_id=?1 AND phase=1 " ++
-     "AND COALESCE(source,'') NOT IN ('empty-turn-retry','transient-turn-retry','antigravity-quota-failover','user-decision') AND run_generation<CAST(?2 AS INTEGER) " ++
+     "AND COALESCE(source,'') NOT IN (" ++ runRetrySourcesSql ++ ",'user-decision') AND run_generation<CAST(?2 AS INTEGER) " ++
      "AND run_generation=(SELECT COALESCE(run_generation,1) FROM missions WHERE id=?1);")
     #[missionId, s!"{nextGen}", nowIso]
   discard <| query

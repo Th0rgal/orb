@@ -1791,6 +1791,8 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     addRun db "t-dst-run" "t-dst" "7" "running"
     exec ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,due_epoch,trigger_kind,request_id,job_id,source) VALUES" ++
       "('tc-child','t-src',1,1,9999999999,'child_mission_terminal','notify-parent:t-live','t-live','notify-parent')," ++
+      "('tc-retry','t-src',1,1,100,'time','req-retry','','google-ai-plan-failover')," ++
+      "('tc-next-retry','t-dst',7,1,101,'time','req-next-retry','','google-ai-plan-failover')," ++
       "('tc-time','t-src',1,1,9999999999,'time','req-time','','automation-manager')," ++
       "('tc-armed','t-armed',1,1,9999999999,'time','req-armed','','automation-manager');") #[]
     let statusPath := "/api/control/missions/t-src/status"
@@ -1855,6 +1857,9 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     check ((← cellOf "SELECT mission_id||'|'||run_generation||'|'||phase FROM mission_continuations WHERE id='tc-child';") == "t-dst|7|1" &&
         (← cellOf "SELECT mission_id||'|'||run_generation||'|'||phase FROM mission_continuations WHERE id='tc-time';") == "t-dst|7|1")
       "the source's armed child-completion and time wake-ups move to the destination at its run generation"
+    check ((← cellOf "SELECT mission_id||'|'||phase||'|'||error FROM mission_continuations WHERE id='tc-retry';") == "t-src|4|owner_terminal" &&
+        (← cellOf "SELECT mission_id||'|'||run_generation||'|'||phase FROM mission_continuations WHERE id='tc-next-retry';") == "t-dst|7|1")
+      "transfer retires the source retry without displacing the successor's own retry or blocking the timer"
     let cursor ← cellOf "SELECT updated_at FROM missions WHERE id='t-src';"
     let delta ← require (← listMissionsJson store none (some adminId)
       { updatedSince? := some cursor, includeArchived := true })

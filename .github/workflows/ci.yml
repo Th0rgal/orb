@@ -374,7 +374,7 @@ jobs:
           sizes() { du -sh "$TURBO_LEAN_HOME" lean/*/.lake/build lean/*/.lake/packages 2>/dev/null || true; }
           sizes
           if turbo-lean gc --help | grep -q -- --max-reclaimable-bytes; then
-            turbo-lean gc --no-daemon --max-reclaimable-bytes 1073741824 --prune-worktrees-older-than-secs -1
+            turbo-lean gc --no-daemon --max-reclaimable-bytes 1073741824 --prune-worktrees-older-than-secs=-1
             sizes
           fi
       # Which compile actions cas.lean.ci served and which were rebuilt, per
