@@ -176,10 +176,10 @@ request runs; the `plan` job of `ci.yml`, `kernel-abi.yml`,
 `leanui-parity.yml` and `android-apk.yml` reads it. The rule, enforced by
 `scripts/test_ci_plan.py`:
 
-- Docs-only, Android-only and desktop-UI-only (`orb/src/**`) changes never run
+- Docs-only, Android-only and desktop-UI-only (excluding inputs embedded in Lean) changes never run
   the Lean `Test` job or LeanUI `parity`.
 - LeanUI `parity` runs only for `lean/OrbDesktop/**` (LeanUI), the shared Lean
-  kernel (`lean/Orb/**`) and the scripts and reference files the job reads.
+  kernel (`lean/Orb/**`), embedded JSON catalogs and the scripts and reference files the job reads.
 - The Android APK builds only for `android_dashboard/**` and the
   `shared/orb-spec` fixtures its unit tests read.
 - A path no domain claims, or a change to CI itself, runs everything (fail

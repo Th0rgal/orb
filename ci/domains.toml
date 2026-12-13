@@ -33,6 +33,8 @@ paths = [
   ".github/*",
   "ci/*",
   "scripts/ci_plan.py",
+  "scripts/ci_native_shadow.py",
+  "scripts/test_ci_native_shadow.py",
   "scripts/test_ci_plan.py",
   "scripts/ci_lean_watchdog.py",
   "scripts/test_ci_lean_watchdog.py",
@@ -242,9 +244,22 @@ jobs = []
 # LeanUI parity (leanui-parity.yml): the native desktop, the shared Lean kernel
 # it imports, and the scripts and reference files the job runs or compares to.
 [[domain]]
+name = "embedded_desktop_inputs"
+overlay = true
+paths = [
+  "orb/src/modelSuccessors.json",
+  "orb/src/projectHistoryRules.json",
+  "orb/src/voiceLanguages.json",
+]
+jobs = ["orb-desktop-shell"]
+
+[[domain]]
 name = "leanui_parity"
 overlay = true
 paths = [
+  "orb/src/modelSuccessors.json",
+  "orb/src/projectHistoryRules.json",
+  "orb/src/voiceLanguages.json",
   "lean/Orb/*",
   "lean/OrbDesktop/LeanUI/*",
   "lean/OrbDesktop/OrbDesktop/*",
