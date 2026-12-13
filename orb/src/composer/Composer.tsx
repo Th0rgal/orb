@@ -1324,10 +1324,9 @@ export function floatingDock(el: HTMLDivElement) {
   let isSide = false;
   let prop = "--dock-height";
   let lastHeight = -1;
-  const update = (entries?: ResizeObserverEntry[]) => {
+  const update = () => {
     if (el.closest("[hidden]")) return;
-    const entry = entries?.[0];
-    const height = entry?.borderBoxSize?.[0]?.blockSize ?? el.getBoundingClientRect().height;
+    const height = el.getBoundingClientRect().height;
     if (height <= 0 || height === lastHeight) return;
     lastHeight = height;
     parent?.style.setProperty(prop, `${height}px`);
@@ -1352,16 +1351,29 @@ export function floatingDock(el: HTMLDivElement) {
     parent?.addEventListener("orb:slot-shown", onSlotShown, true);
     update();
   };
-  if (typeof ResizeObserver === "undefined") {
-    queueMicrotask(init);
-    return;
-  }
-  const observer = new ResizeObserver(update);
-  queueMicrotask(() => { init(); observer.observe(el); });
+  // Both docks change their sibling’s padding and their own negative
+  // margin. Writing those during resize delivery can invalidate an already
+  // measured thread at fractional zoom. Measure once on the next frame.
+  let frame: number | undefined;
+  let disposed = false;
+  const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+    if (disposed) return;
+    if (frame === undefined) frame = requestAnimationFrame(() => {
+      frame = undefined;
+      if (!disposed) update();
+    });
+  });
+  queueMicrotask(() => {
+    if (disposed) return;
+    init();
+    observer?.observe(el);
+  });
   onCleanup(() => {
-    observer.disconnect();
+    disposed = true;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    observer?.disconnect();
     parent?.removeEventListener("orb:slot-shown", onSlotShown, true);
     parent?.style.removeProperty(prop);
-    if (!isSide) el.closest<HTMLElement>(".app")?.style.removeProperty("--composer-bottom-space");
+    if (parent && !isSide) el.closest<HTMLElement>(".app")?.style.removeProperty("--composer-bottom-space");
   });
 }
