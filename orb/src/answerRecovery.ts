@@ -217,7 +217,9 @@ export async function recoverAnswer(
     const prior = { cursor: observation.through, answerObservation: observation };
     if (observation.action === "fetchPage") {
       const next = await read.page(observation.through);
-      if (!read.current() || !next || !Array.isArray(next.events)) return;
+      if (!read.current()) return;
+      if (!next) break;
+      if (!Array.isArray(next.events)) return;
       if (next.recovery?.terminal !== page.recovery?.terminal ||
           next.recovery?.message !== page.recovery?.message ||
           next.recovery?.outcome !== page.recovery?.outcome) return;

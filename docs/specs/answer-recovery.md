@@ -95,8 +95,13 @@ spine against the requested mission before publishing either. Recheck
 each delivery against the latest cache after the final read. Keep later
 live observations beyond the returned range without crossing a cursor gap.
 
-A fresh request drops the client's coverage
-claim. It does not erase the evidence of a conflicting identity.
+An unavailable next page ends this bounded attempt. Publish the already
+validated pages with their covered cursor and Retry state. Retry resumes
+from that cursor. A refusal or stale delivery keeps the prior snapshot,
+even when the initial page was cold or followed a reset. Core can report
+a reset without a terminal reference when the old cursor exceeds its log.
+
+A fresh request drops the client's coverage claim. It does not erase the evidence of a conflicting identity.
 
 An authenticated reset or a new validated history epoch permits replacement
 after reloading the server tail. A new job or run generation alone does not.

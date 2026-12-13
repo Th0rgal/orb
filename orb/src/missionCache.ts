@@ -1370,7 +1370,7 @@ async function fetchTranscript(
       ...(openReqOpts ?? {}),
     });
     checkOpen();
-    const adapter = bundle?.recovery == null ? undefined : await import("./answerRecovery").catch(() => undefined);
+    const adapter = bundle?.recovery == null && !bundle?.reset ? undefined : await import("./answerRecovery").catch(() => undefined);
     checkOpen();
     const canary = adapter?.canaryEnabled(id);
     if (canary && bundle?.protocol === 1 && bundle.mission?.id === id && (bundle.reset === true || bundle.has_more === true) &&
@@ -1496,6 +1496,9 @@ async function fetchTranscript(
       }));
       const recovery = await adapter?.reconcileOpen(transcriptPersistScope, checkOpen, id, bundle, stream, previous, requestOpts);
       checkOpen();
+      if (recovery?.active && !recovery.compatible) {
+        return { ...(peekReadyTranscript(id) ?? baseline ?? { stream: [], items: [] }), answerIncomplete: true };
+      }
       if (recovery?.active && !historyReset) {
         const latest = peekReadyTranscript(id);
         const retained = latest ?? baseline;

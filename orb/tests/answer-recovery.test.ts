@@ -587,3 +587,62 @@ it("checks intermediate pages again if a live conflict arrives during a later ra
     sessionStorage.removeItem("orb.answerRecovery.canary");
   }
 });
+
+it("never commits a refused cold page or a stale suffix after reset", async () => {
+  const { refreshTranscript } = await import("../src/missionCache");
+  const { cacheReset } = await import("../src/pageCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  sessionStorage.setItem("orb.answerRecovery.canary", "m");
+  try {
+    cacheReset();
+    open.mockResolvedValueOnce({ ...suffix, recovery: { ...suffix.recovery, after: "0", generation: "7" } });
+    const refused = await refreshTranscript("m", true);
+    expect(refused.answerIncomplete).toBe(true);
+    expect(refused.cursor).toBeUndefined();
+    expect(refused.stream).toEqual([]);
+
+    const old = storedToStream({ ...raw, sequence: 84, content: "Earlier" })!;
+    putTranscript("m", { items: [], stream: [old], cursor: 84 });
+    open.mockResolvedValueOnce({ ...page, reset: true, recovery: null })
+      .mockResolvedValueOnce(page).mockResolvedValueOnce({ ...suffix, recovery: { ...suffix.recovery, job: "other" } });
+    const stale = await refreshTranscript("m");
+    expect(stale.answerIncomplete).toBe(true);
+    expect(stale.stream).toEqual([old]);
+    expect(stale.cursor).toBe(84);
+  } finally {
+    open.mockRestore();
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+  }
+});
+
+it("resumes a validated suffix after a failed range read, including terminal non-text outcomes", async () => {
+  const { refreshTranscript } = await import("../src/missionCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  sessionStorage.setItem("orb.answerRecovery.canary", "m");
+  const mid = { ...raw, sequence: 90, id: 8, content: "Progress" };
+  try {
+    for (const [outcome, action] of [["no_output", "noOutput"], ["failed", "failed"], ["cancelled", "cancelled"]]) {
+      putTranscript("m", { items: [], stream: [] });
+      open.mockReset().mockResolvedValueOnce(page)
+        .mockResolvedValueOnce({ ...suffix, events: [mid], page_max_seq: 90,
+          recovery: { ...suffix.recovery, through: "90" } }).mockResolvedValueOnce(null);
+      const retry = await refreshTranscript("m", true);
+      expect(retry.answerIncomplete).toBe(true);
+      expect(retry.answerObservation?.action).toBe("retry");
+      expect(retry.cursor).toBe(90);
+      expect(retry.stream).toEqual([storedToStream(mid)]);
+      open.mockResolvedValueOnce({ ...suffix, events: [], recovery: {
+        ...suffix.recovery, after: "90", terminal: "95", outcome, message: null,
+      } });
+      const done = await refreshTranscript("m");
+      expect(open.mock.calls.map(([, opts]) => opts?.since)).toEqual([undefined, 84, 90, 90]);
+      expect(done.answerObservation?.action).toBe(action);
+      expect(done.stream).toEqual([storedToStream(mid)]);
+      expect(done.cursor).toBe(94);
+      expect(done.answerIncomplete).toBeUndefined();
+    }
+  } finally {
+    open.mockRestore();
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+  }
+});
