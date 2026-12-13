@@ -520,3 +520,8 @@ JNIEXPORT jint JNICALL
 Java_sh_sandboxed_dashboard_orb_OrbKernel_orbPrivdUserExecStep(JNIEnv *env, jclass clazz, jint peerIsNodeUid, jint leaseVerified, jint nodeAdminOnly, jint callerRole, jint usernameValid, jint targetUid, jint targetGid, jint gidDisjointPriv, jint homeConfinedNoSymlink, jint elanRootOwned) {
     return (jint)orb_privd_user_exec_step((uint8_t)peerIsNodeUid, (uint8_t)leaseVerified, (uint8_t)nodeAdminOnly, (uint8_t)callerRole, (uint8_t)usernameValid, (uint32_t)targetUid, (uint32_t)targetGid, (uint8_t)gidDisjointPriv, (uint8_t)homeConfinedNoSymlink, (uint8_t)elanRootOwned);
 }
+
+JNIEXPORT jint JNICALL
+Java_sh_sandboxed_dashboard_orb_OrbKernel_orbRecoverAnswerStep(JNIEnv *env, jclass clazz, jint version, jint sameScope, jint terminalKind, jint exhausted, jlong covered, jlong after, jlong through, jlong terminalSeq, jlong messageSeq, jlong revision, jlong rowSeq, jlong rowRevision) {
+    return (jint)orb_recover_answer_step(((uint32_t)version > 255 ? 255 : (uint8_t)version), ((uint32_t)sameScope > 255 ? 255 : (uint8_t)sameScope), ((uint32_t)terminalKind > 255 ? 255 : (uint8_t)terminalKind), ((uint32_t)exhausted > 255 ? 255 : (uint8_t)exhausted), (uint64_t)covered, (uint64_t)after, (uint64_t)through, (uint64_t)terminalSeq, (uint64_t)messageSeq, (uint64_t)revision, (uint64_t)rowSeq, (uint64_t)rowRevision);
+}

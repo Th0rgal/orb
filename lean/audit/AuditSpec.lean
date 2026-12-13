@@ -21,6 +21,7 @@
 -/
 import Lean
 import Orb.Spec
+import Orb.RecoverySpec
 import Orb.MutantSuite
 import Orb.StatefulMutantSuite
 import Orb.Lifecycle
@@ -106,7 +107,7 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
   runAdversarialSelfTest
   let env ← getEnv
   let kernel ← moduleConsts env `Orb.Kernel
-  let spec ← moduleConsts env `Orb.Spec
+  let spec := (← moduleConsts env `Orb.Spec) ++ (← moduleConsts env `Orb.RecoverySpec)
   let mutants ← moduleConsts env `Orb.MutantSuite
   let statefulMutants ← moduleConsts env `Orb.StatefulMutantSuite
   let lifecycle ← moduleConsts env `Orb.Lifecycle

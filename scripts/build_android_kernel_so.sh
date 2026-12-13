@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build android_dashboard's liborb_kernel.so (arm64-v8a, x86_64) with the NDK
-# from the vendored kernel C and the JNI glue, and record the source hash the
+# from the vendored LeanNative IR and JNI glue, and record the source hash the
 # libraries were built from in jni/liborb_kernel.so.sha256.
 #
 #   scripts/build_android_kernel_so.sh            # rebuild the committed libraries
@@ -10,7 +10,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 JNILIBS=android_dashboard/app/src/main/jniLibs
-SOURCES=(shared/orb-spec/cabi/orb_kernel.h shared/orb-spec/cabi/orb_kernel_unboxed.c
+SOURCES=(scripts/build_android_kernel_so.sh shared/orb-spec/kernel_abi.json
+         shared/orb-spec/cabi/orb_kernel.h shared/orb-spec/cabi/orb_kernel_unboxed.c
          shared/orb-spec/cabi/orb_kernel_leannative_aarch64.ll
          shared/orb-spec/cabi/orb_kernel_leannative_x86_64.ll
          android_dashboard/app/src/main/jni/orb_kernel_jni.c)
@@ -70,7 +71,9 @@ else
   READELF_BIN="$(command -v llvm-readelf || command -v readelf)"
 fi
 
-stamp() { cat "${SOURCES[@]}" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1; }
+# Bind checked-in bytes as well as compiler inputs and target flags. The CI
+# rebuild below compares exports even across different NDK patch levels.
+stamp() { cat "${SOURCES[@]}" "$JNILIBS"/{arm64-v8a,x86_64}/liborb_kernel.so | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1; }
 abi_syms() { "$NM_BIN" -D --defined-only -j "$1" | grep -E '^(orb_|leansys_|Java_)' | sort; }
 check_page_align_16k() {
   local so="$1"
@@ -94,7 +97,8 @@ for pair in "${ABIS[@]}"; do
   mkdir -p "$out/$abi"
   arch_flags=()
   if [ "$abi" = "arm64-v8a" ]; then
-    arch_flags=(-march=armv8.2-a+lse+dotprod+fp16)
+    # One library ships to all arm64-v8a devices. Do not assume optional CPU features.
+    arch_flags=(-march=armv8-a)
     kernel_src=shared/orb-spec/cabi/orb_kernel_leannative_aarch64.ll
   else
     kernel_src=shared/orb-spec/cabi/orb_kernel_leannative_x86_64.ll
@@ -119,6 +123,7 @@ if ! $check && [ -d "$(dirname "$HOST_TEST_SO")" ]; then
 fi
 if [ -f "$HOST_TEST_SO" ]; then
   check_page_align_16k "$HOST_TEST_SO"
+  cmp "$HOST_TEST_SO" "$JNILIBS/x86_64/liborb_kernel.so"
   diff <(abi_syms "$JNILIBS/x86_64/liborb_kernel.so") <(abi_syms "$HOST_TEST_SO") \
     || { echo "$HOST_TEST_SO exports differ from x86_64 jniLibs" >&2; exit 1; }
 fi
