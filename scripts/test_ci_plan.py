@@ -121,14 +121,14 @@ class RunnerSelectionTest(unittest.TestCase):
     # Linux job or an accidental ubuntu-24.04 -> ubuntu-latest change fails.
     FALLBACKS = {
         "ci.yml": {
-            "plan": "ubuntu-latest", "test": "ubuntu-latest", "publish-module-cache": "ubuntu-latest",
-            "fmt": "ubuntu-latest", "harness-contract": "ubuntu-latest",
-            "capability-matrix": "ubuntu-latest", "policy-lint": "ubuntu-latest",
+            "plan": "ubuntu-latest", "test": "ubuntu-24.04", "publish-module-cache": "ubuntu-latest",
+            "fmt": "ubuntu-latest", "harness-contract": "ubuntu-24.04",
+            "capability-matrix": "ubuntu-latest", "policy-lint": "ubuntu-24.04",
             "orb-build": "ubuntu-24.04", "orb-unit": "ubuntu-24.04", "orb-browser": "ubuntu-24.04",
             "orb-performance": "ubuntu-24.04", "orb-performance-advisory": "ubuntu-24.04", "orb-desktop-shell": "ubuntu-24.04",
-            "docker": "ubuntu-latest", "ci-ok": "ubuntu-latest",
+            "docker": "ubuntu-24.04", "ci-ok": "ubuntu-latest",
         },
-        "kernel-abi.yml": {"plan": "ubuntu-latest", "kernel-abi": "ubuntu-latest"},
+        "kernel-abi.yml": {"plan": "ubuntu-latest", "kernel-abi": "ubuntu-24.04"},
     }
     # Jobs that need Docker (a `container:` image or `docker build`/`run`) stay
     # on hosted runners: lean.ci guests have no Docker daemon. The desktop shell
