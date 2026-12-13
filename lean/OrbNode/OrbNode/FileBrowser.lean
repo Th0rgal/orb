@@ -215,6 +215,13 @@ def executeFileBrowser (rootDir : String) (reqJson : JVal) : IO (Except String J
       ])
   | _ => return .error "Unknown file operation"
 
+/-- Report the very same root used for the operation so Core can check
+    the client's revision without an additional probe on every chunk. -/
+def executeFileBrowserRequest (rootDir : String) (reqJson : JVal) : IO (Except String JVal) := do
+  let result ← executeFileBrowser rootDir reqJson
+  if reqJson.fieldBool? "report_workspace_path" != some true then return result
+  return result.map fun reply => reply.setField "workspace_path" (.str rootDir)
+
 /-! ### 2. Node FS List & Mkdir (`GET /fs/list`, `POST /fs/mkdir`) -/
 
 def resolveNodeFsPath (workDir raw : String) : System.FilePath :=

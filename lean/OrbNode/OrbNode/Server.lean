@@ -1017,7 +1017,7 @@ def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
       | .ok v => return (rt, jsonResp 200 v, preLaunches, #[])
       | .error msg => return (rt, textResp 400 msg, preLaunches, #[])
     let missionDir := jobBrowserRoot rt.cfg.workDir rec.missionId reqJson
-    match ← executeFileBrowser missionDir reqJson with
+    match ← executeFileBrowserRequest missionDir reqJson with
     | .ok v => return (rt, jsonResp 200 v, preLaunches, #[])
     | .error msg => return (rt, textResp 400 msg, preLaunches, #[])
   | "GET", ["fs", "list"] =>
@@ -1146,7 +1146,7 @@ def handleNonExecRequestCore (rt0 : NodeRuntime) (req : HttpRequest) :
     let area := System.FilePath.mk rt.cfg.workDir / ".transfers" / tid / "destination"
     if !(← (area / "verified").pathExists) then
       return (rt, textResp 409 "Workspace is not verified", preLaunches, #[])
-    match ← executeFileBrowser (area / "workspace").toString opVal with
+    match ← executeFileBrowserRequest (area / "workspace").toString opVal with
     | .ok res => return (rt, jsonResp 200 res, preLaunches, #[])
     | .error msg => return (rt, textResp 409 msg, preLaunches, #[])
   | "PUT", ["managed-auth", "antigravity"] =>
@@ -1627,7 +1627,7 @@ def handleRequestConcurrent
           | .ok v => return jsonResp 200 v
           | .error msg => return textResp 400 msg
         let missionDir := jobBrowserRoot workDir missionId reqJson
-        match ← executeFileBrowser missionDir reqJson with
+        match ← executeFileBrowserRequest missionDir reqJson with
         | .ok v => return jsonResp 200 v
         | .error msg => return textResp 400 msg
   if req.method == "POST" then
@@ -2049,7 +2049,7 @@ def handleRequestConcurrent
       let area := System.FilePath.mk workDir / ".transfers" / tid / "destination"
       if !(← (area / "verified").pathExists) then
         return textResp 409 "Workspace is not verified"
-      match ← executeFileBrowser (area / "workspace").toString opVal with
+      match ← executeFileBrowserRequest (area / "workspace").toString opVal with
       | .ok res => return jsonResp 200 res
       | .error msg => return textResp 409 msg
   else if req.method == "POST" && segs.length == 3 && segs[0]? == some "jobs" && segs[2]? == some "cancel" then
