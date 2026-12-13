@@ -468,19 +468,20 @@ export function createFileClient(scope: FileScope) {
     }
     return null;
   }
-  async function loadImage(path: string, resolve: () => Promise<FileRef[]>): Promise<string | null> {
+  async function loadImage(path: string, resolve: () => Promise<FileRef[]>, documentSource?: string): Promise<string | null> {
     if (version !== connectionVersion()) return null;
-    const uploaded = imagePreview(previewScope, path);
+    const uploaded = documentSource === undefined && imagePreview(previewScope, path);
     if (uploaded) return uploaded;
     const mime = imageMime(path);
     if (!mime) return null;
     // Recent active files expire even if status metadata has not changed.
     const revision = [mission?.updated_at, Math.floor(Date.now() / 300000)];
-    const scopeKey = JSON.stringify([previewScope, fileScopeKey(scope), revision]);
+    const scopeKey = JSON.stringify([previewScope, fileScopeKey(scope), revision, documentSource]);
     const result = await loadImagePreview(scopeKey, path, async () => {
       const refs = await resolve();
       if (version !== connectionVersion()) return null;
       if (!refs.length) {
+        if (documentSource !== undefined) return null;
         const url = await loadUploadedImage(path);
         if (!url) return null;
         try { return await (await fetch(url)).blob(); }
