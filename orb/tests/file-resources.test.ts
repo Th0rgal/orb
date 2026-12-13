@@ -286,3 +286,29 @@ describe("workspace identity across file operations", () => {
     } finally { globalThis.fetch = original; }
   });
 });
+
+it("does not reuse cached Markdown images after the workspace behind one ID changes", async () => {
+  const { createFileClient } = await import("../src/fileResources");
+  const original = globalThis.fetch;
+  let revision = "A";
+  globalThis.fetch = async (_, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (body.action === "roots") return Response.json({
+      sources: [{ id: "workspace", available: true, source_revision: revision }],
+    });
+    expect(body.source_revision).toBe(revision);
+    return Response.json({ source_revision: revision, size: 1, bytes: [revision.charCodeAt(0)], next: 1 });
+  };
+  const load = async () => {
+    const client = createFileClient({ project: "cached-image" });
+    return client.loadImage("hero.png", async () => {
+      await client.roots();
+      return [{ source: "workspace", path: "hero.png", name: "hero.png", kind: "file" }];
+    }, "workspace");
+  };
+  try {
+    expect(await load()).toContain("base64,QQ==");
+    revision = "B";
+    expect(await load()).toContain("base64,Qg==");
+  } finally { globalThis.fetch = original; }
+});
