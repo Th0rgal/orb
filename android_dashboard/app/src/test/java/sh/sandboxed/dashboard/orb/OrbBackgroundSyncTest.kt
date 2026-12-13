@@ -164,6 +164,7 @@ class OrbBackgroundSyncTest {
     fun disambiguatesDuplicateBtwQuestionsAcrossReconciles() {
         val firstTurn = OrbSideAgent.Turn(
             id = "btw:3d7b16e7:83",
+            missionId = "3d7b16e7",
             question = "and now?",
             answer = "First status.",
             at = "2026-11-04T19:21:00Z"
@@ -188,6 +189,7 @@ class OrbBackgroundSyncTest {
         )
         val secondTurn = OrbSideAgent.Turn(
             id = "btw:3d7b16e7:98",
+            missionId = "3d7b16e7",
             question = "and now?",
             answer = "Second status.",
             at = "2026-11-04T20:07:30Z"

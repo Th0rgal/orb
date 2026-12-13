@@ -31,6 +31,7 @@ class OrbSideAgentTest {
                 val stamp = "2026-11-05T%02d:%02d:%02dZ".format((globalIdx / 60) % 24, globalIdx % 60, turnIdx % 60)
                 OrbSideAgent.Turn(
                     id = "btw:t$threadIdx:$seq",
+                    missionId = "t$threadIdx",
                     question = "Q$globalIdx?",
                     answer = "Checked `<file>` cleanly!```mermaid\nflowchart LR\n  A --> B\n```",
                     narration = listOf("Step $turnIdx"),

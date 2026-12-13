@@ -5205,7 +5205,7 @@ private fun OrbConversationComposerArea(
                             lineHeight = 20.sp
                         ),
                         cursorBrush = SolidColor(Color.White),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().containComposerScroll()
                     )
                 }
 
