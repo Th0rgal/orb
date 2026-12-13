@@ -198,9 +198,59 @@ class RunPlan(unittest.TestCase):
         for retry in [(502, {}, {}), (200, {}, {}), (201, {"id": "other"}, {})]:
             self.assertEqual(run(("turn", "OK"), retry).failed, 1)
 
+    def test_native_crash_blocks_deployment_even_after_reply_or_cleanup(self):
+        reply = {"event_type": "assistant_message", "content": canary.REPLY_TEXT}
+        crash = {"event_type": "error", "content": "codex exited with code 132"}
+        cleanup = {"event_type": "error", "content": "cleanup error"}
+        for page in ([crash, cleanup], [reply, crash], [reply, cleanup, crash],
+                     [reply, {"event_type": "error", "content": "Remote job failed (exit_code=139)"}],
+                     [reply, {"event_type": "error", "content": "x" * 250 + " SIGABRT " + SECRET}]):
+            def api(method, path, **kwargs):
+                if "/events?" in path:
+                    return 200, page, {"X-Has-More": "false"}
+                return 200, {"status": "failed"}, {}
+            with self.subTest(page=page), contextlib.ExitStack() as stack:
+                for name, result in dict(admin_token="", wait_health={"build": "a" * 40},
+                                         remote_node=("nippur", "fixture"), ghost_check=None, cleanup=None,
+                                         create=(201, {"id": "m"}, {}), ensure_fault_provider=True,
+                                         promotion_plan=(["codex"], False)).items():
+                    stack.enter_context(patch.object(canary, name, return_value=result))
+                stack.enter_context(patch.object(canary, "call", api))
+                out = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                self.assertEqual(canary.main(["--no-restart", "--sha", "a" * 40, "--deployed", "b" * 40]), 42)
+                self.assertNotIn(SECRET, out.getvalue())
+
+    def test_drain_past_reply_before_passing_and_retry_missing_page(self):
+        reply = {"sequence": 8, "event_type": "assistant_message", "content": canary.REPLY_TEXT}
+        crash = {"sequence": 10, "event_type": "error", "content": "native SIGSEGV"}
+        for more in ("true", "false"):
+            with self.subTest(more=more), patch.object(canary.time, "sleep"), patch.object(
+                    canary, "call", side_effect=[
+                        (200, {"status": "completed" if more == "true" else "active"}, {}),
+                        (200, [reply], {"X-Has-More": more}),
+                        (200, {"status": "completed"}, {}), (503, {}, {}),
+                        (200, {"status": "completed"}, {}), (200, [crash], {"x-has-more": "false"}),
+                    ]) as api:
+                self.assertEqual(canary.wait_first_turn("m", 2), ("error", "SIGSEGV"))
+                for i, cursor in ((1, 0), (3, 8), (5, 8)):
+                    self.assertIn(f"since_seq={cursor}&", api.call_args_list[i].args[1])
+
+    def test_reply_mentioning_signal_is_not_a_crash_and_survives_status_lag(self):
+        reply = {"sequence": 8, "event_type": "assistant_message", "content": canary.REPLY_TEXT + " SIGILL"}
+        with patch.object(canary.time, "sleep"), patch.object(canary, "call", side_effect=[
+                (200, {"status": "active"}, {}), (200, [reply], {}),
+                (200, {"status": "completed"}, {}), (200, [], {})]):
+            self.assertEqual(canary.wait_first_turn("m", 2), ("turn", reply["content"]))
+
+    def test_nonadvancing_page_never_certifies_reply(self):
+        reply = {"event_type": "assistant_message", "content": canary.REPLY_TEXT}
+        with patch.object(canary, "call", side_effect=[
+                (200, {"status": "completed"}, {}), (200, [reply], {"X-Has-More": "true"})]):
+            self.assertEqual(canary.wait_first_turn("m", 2)[0], "error")
+
     def test_antigravity_turn_counts_any_reply(self):
         reply = [{"event_type": "assistant_message", "content": "Ready whenever you are!"}]
-        with patch.object(canary, "events", lambda mid: reply), \
+        with patch.object(canary, "turn_page", lambda mid, since: (reply, False)), \
                 patch.object(canary, "call", lambda *a, **k: (200, {"status": "awaiting_user"}, {})), \
                 patch.object(canary.time, "sleep", lambda s: None):
             self.assertEqual(canary.wait_first_turn("m", 0.01, any_reply=True)[0], "turn")
