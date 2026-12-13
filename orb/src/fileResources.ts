@@ -18,6 +18,7 @@ export interface FileScope {
   project?: string;
 }
 export interface FileSource {
+  source_revision?: string;
   id: string;
   label: string;
   path?: string;
@@ -48,6 +49,7 @@ export interface FileRead {
   modified?: number;
 }
 export interface FileReply {
+  source_revision?: string;
   sources?: FileSource[];
   entries?: FileEntry[];
   results?: { reference: string; matches: (FileEntry & { source?: string })[] }[];
@@ -77,8 +79,18 @@ export function createFileClient(scope: FileScope) {
     : missionNode(mission) ?? "core";
   const previewScope = imagePreviewScope(endpoint, version, destination);
   const binding = scope.mission && (!scope.mission.machine_transfer || scope.mission.machine_transfer.destination.kind === "client") ? localBinding(scope.mission.id) : undefined;
-  const server = (source: string, op: FileOp) =>
-    api<FileReply>("/api/file-resources", {
+  // A transfer can reuse the same source ID and path. Keep the first binding
+  // for the lifetime of this client, including concurrent reads and root retries.
+  const revisions = new Map<string, string | undefined>();
+  function pin(source: string, revision?: string) {
+    if ((revision !== undefined && (typeof revision !== "string" || !revision.trim())) ||
+        (revisions.has(source) && revisions.get(source) !== revision))
+      throw new Error("Workspace changed. Reopen this mission before reading files.");
+    revisions.set(source, revision);
+  }
+  const server = async (source: string, op: FileOp) => {
+    if (version !== connectionVersion()) throw new Error("Connection changed");
+    const reply = await api<FileReply>("/api/file-resources", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -86,8 +98,14 @@ export function createFileClient(scope: FileScope) {
         project,
         source,
         ...op,
+        source_revision: revisions.get(source),
       }),
     });
+    if (version !== connectionVersion()) throw new Error("Connection changed");
+    if (source) pin(source, reply.source_revision);
+    else for (const root of reply.sources ?? []) if (root.available) pin(root.id, root.source_revision);
+    return reply;
+  };
   let sources: FileSource[] = [];
   const customLocalRoots: FileSource[] = [];
   const artifacts = new Map<string, string>();
@@ -476,10 +494,12 @@ export function createFileClient(scope: FileScope) {
     if (!mime) return null;
     // Recent active files expire even if status metadata has not changed.
     const revision = [mission?.updated_at, Math.floor(Date.now() / 300000)];
-    const scopeKey = JSON.stringify([previewScope, fileScopeKey(scope), revision, documentSource]);
+    const refs = await resolve();
+    if (version !== connectionVersion()) return null;
+    const first = refs[0];
+    const scopeKey = JSON.stringify([previewScope, fileScopeKey(scope), revision, documentSource,
+      first && [first.source, first.path, revisions.get(first.source)]]);
     const result = await loadImagePreview(scopeKey, path, async () => {
-      const refs = await resolve();
-      if (version !== connectionVersion()) return null;
       if (!refs.length) {
         if (documentSource !== undefined) return null;
         const url = await loadUploadedImage(path);

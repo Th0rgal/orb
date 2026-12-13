@@ -62,6 +62,30 @@ private def pathRules : IO Unit := do
     let got := workspaceRelPath? ws owner raw
     check (got == want) s!"workspaceRelPath? {raw}: {got} (want {want})"
 
+private def checkLocalOwnerChange (sql : String → Array String → IO Unit)
+    (postAs : String → Bool → JVal → IO (Nat × JVal)) (locWs : JVal) : IO Unit := do
+  -- Change only the borrowed mission, leaving this local root and its bytes fixed.
+  let localRead := fileReq localMid "download" #[("path", .str "artifacts/y.png")]
+  let localPin := localRead.setField "source_revision" ((locWs.field? "source_revision").getD .null)
+  let (ownSt, own) ← postAs "owner" false localPin
+  check (ownSt == 200 && byteValues own == #[1, 2, 3]) "local pin works before borrowing"
+  sql "UPDATE missions SET tags=?2 WHERE id=?1;" #[localMid, s!"[\"fork-workspace:{remoteMid}\"]"]
+  let (movedSt, moved) ← postAs "owner" false localPin
+  check (movedSt == 409 && (moved.field? "bytes").isNone) "local owner change invalidates pin"
+  let (freshSt, fresh) ← postAs "owner" false localRead
+  check (freshSt == 200 && byteValues fresh == #[1, 2, 3] &&
+      fresh.fieldStr? "source_revision" != locWs.fieldStr? "source_revision")
+    "an authorized local fork gets a new revision at the same path"
+  sql "UPDATE missions SET tags=?2 WHERE id=?1;" #[localMid, s!"[\"fork-workspace:{foreignForkMid}\"]"]
+  let (hiddenSt, hidden) ← postAs "owner" false (fileReq localMid "roots")
+  let (deniedSt, denied) ← postAs "owner" false localRead
+  let borrowedPin := localRead.setField "source_revision" ((fresh.field? "source_revision").getD .null)
+  let (revokedSt, revoked) ← postAs "owner" false borrowedPin
+  check (revokedSt == 409 && (revoked.field? "bytes").isNone) "revoked local fork loses its pin"
+  check (hiddenSt == 200 && (source? hidden "workspace").isNone &&
+      deniedSt == 404 && (denied.field? "bytes").isNone) "local fork also requires access to its owner"
+  sql "UPDATE missions SET tags='[]' WHERE id=?1;" #[localMid]
+
 def run (root : String) : IO Unit := do
   pathRules
   let workDir := s!"{root}/file-resources"
@@ -95,7 +119,10 @@ def run (root : String) : IO Unit := do
   -- A mission with a workspace on this host keeps it even if it once ran on a node.
   sql "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES('job-fr-3',?1,'frnode','succeeded','2026-11-30T10:00:00Z');" #[localMid]
 
-  -- Fake node: only `POST /jobs/job-fr-1/files`, answering like `OrbNode.FileBrowser`.
+  -- Second job uses a legacy node with the same workspace.
+  let rootRef ← IO.mkRef nodeRoot
+  let transferId := "fa931f63-d951-4f15-9d62-d7f8e012737a"
+  let transferRoot := s!"/node/.transfers/{transferId}/destination/workspace"
   let .ok (listenFd, nodePort) ← tcpListen "127.0.0.1" 0 32
     | throw (IO.userError "file resources: tcpListen failed")
   let stopRef ← IO.mkRef false
@@ -103,6 +130,7 @@ def run (root : String) : IO Unit := do
   let pngEntry := JVal.obj #[
     ("name", .str "x.png"), ("path", .str "artifacts/x.png"), ("kind", .str "file"),
     ("size", JVal.nat 4), ("modified", JVal.nat 1764500000)]
+  let duringRead ← IO.mkRef (pure () : IO Unit)
   let mockTask ← IO.asTask (prio := .dedicated) do
     while !(← stopRef.get) do
       match ← tcpAcceptPoll listenFd 40 with
@@ -113,18 +141,30 @@ def run (root : String) : IO Unit := do
         | .ok req =>
           let jv := (OrbBin.Json.parseBytes req.bodySlice.toByteArray).toOption.getD (.obj #[])
           seenRef.modify (·.push s!"{req.method} {req.path} {renderCompact jv}")
-          let action := (jv.fieldStr? "action").getD ""
+          let transfer := req.path == "/machine-transfer/browse" && jv.fieldStr? "transfer_id" == some transferId
+          let op := if transfer then (jv.field? "operation").getD .null else jv
+          let action := (op.fieldStr? "action").getD ""
+          let actualRoot ← if transfer then pure transferRoot else rootRef.get
+          let legacy := req.path == "/jobs/job-fr-4/files"
+          if action == "download" then
+            let hook ← duringRead.get
+            duringRead.set (pure ())
+            hook
+          let respond (reply : JVal) := renderCompact
+            (if legacy || op.fieldBool? "report_workspace_path" != some true then reply
+             else reply.setField "workspace_path" (.str actualRoot))
           let (stLine, body) : String × String :=
-            if !(req.method == "POST" && req.path == "/jobs/job-fr-1/files") then
+            if !(req.method == "POST" && (legacy || transfer || req.path == "/jobs/job-fr-1/files")) then
               ("404 Not Found", "Job not found")
             else if action == "roots" then
-              ("200 OK", renderCompact (.obj #[("path", .str nodeRoot)]))
+              ("200 OK", renderCompact (.obj #[("path", .str actualRoot)]))
             else if action == "resolve" then
-              let rows := (((jv.fieldArr? "paths").getD #[]).filterMap JVal.asStr?).map fun p =>
+              let rows := (((op.fieldArr? "paths").getD #[]).filterMap JVal.asStr?).map fun p =>
                 JVal.obj #[("reference", .str p), ("matches", .arr (if p == "artifacts/x.png" then #[pngEntry] else #[]))]
-              ("200 OK", renderCompact (.obj #[("results", .arr rows)]))
-            else if action == "download" && jv.fieldStr? "path" == some "artifacts/x.png" then
-              ("200 OK", "{\"bytes\":[137,80,78,71],\"next\":4,\"size\":4}")
+              ("200 OK", respond (.obj #[("results", .arr rows)]))
+            else if action == "download" && op.fieldStr? "path" == some "artifacts/x.png" then
+              ("200 OK", respond (.obj #[("bytes", .arr (#[137,80,78,71].map JVal.nat)),
+                ("next", JVal.nat 4), ("size", JVal.nat 4)]))
             else
               ("400 Bad Request", "File is unavailable")
           let b := body.toUTF8
@@ -164,6 +204,23 @@ def run (root : String) : IO Unit := do
     check (dlSt == 200 && byteValues dl == #[137, 80, 78, 71] && dl.fieldNat? "size" == some 4 && dl.fieldNat? "next" == some 4)
       s!"download returns the node's bytes: {dlSt} {renderCompact dl}"
 
+    let rev := (ws.fieldStr? "source_revision").getD ""
+    check (!rev.isEmpty && res.fieldStr? "source_revision" == some rev &&
+        dl.fieldStr? "source_revision" == some rev && (dl.field? "workspace_path").isNone)
+      "remote roots, resolve and download share a revision"
+    let pinned := fileReq remoteMid "download" #[("path", .str "artifacts/x.png"), ("source_revision", .str rev)]
+    let (okSt, okChunk) ← post pinned
+    check (okSt == 200 && byteValues okChunk == #[137, 80, 78, 71]) "pinned remote download"
+    rootRef.set "/different/workspace"
+    let (movedSt, moved) ← post pinned
+    check (movedSt == 409 && (byteValues moved).isEmpty) "new root on same node invalidates a download"
+    rootRef.set nodeRoot
+    for invalid in #[JVal.null, .str "", .bool true] do
+      let (status, _) ← post (pinned.setField "source_revision" invalid)
+      check (status == 400) "malformed revision never downgrades to unpinned"
+    let (unnamed, _) ← post (pinned.removeField "source")
+    check (unnamed == 400) "pin requires a named source"
+
     -- A stale explicit source cannot silently download the same path
     -- from the default workspace after transfer or loss of access.
     for fields in #[#[], #[("source", JVal.null)], #[("source", JVal.str "")]] do
@@ -171,7 +228,7 @@ def run (root : String) : IO Unit := do
         ("path", .str "artifacts/x.png"), ("offset", JVal.nat 0)] ++ fields))
       check (status == 200 && byteValues reply == #[137, 80, 78, 71]) "default workspace download"
     let beforeStale := (← seenRef.get).size
-    let first : FileSourceCandidate := ⟨"workspace", "Default", "workspace", "/", true, none, ""⟩
+    let first : FileSourceCandidate := { id := "workspace", label := "Default", kind := "workspace", root := "/", live := true }
     let second := { first with id := "earlier:present" }
     check ((selectFileSource? #[first, second] second.id).map (·.id) == some second.id) "select non-default source"
     let (invalidStatus, _) ← post ((fileReq remoteMid "list").setField "source" (.bool false))
@@ -204,6 +261,18 @@ def run (root : String) : IO Unit := do
     let (deadDlSt, _) ← post (fileReq deadMid "download" #[("path", .str "artifacts/x.png")])
     check (deadDlSt == 502) s!"a download from an unreachable node is a gateway error: {deadDlSt}"
 
+    -- Real source disappears while another workspace still exists.
+    let context := (source? dead "context").getD .null
+    let contextRevision := (context.fieldStr? "source_revision").getD ""
+    let project := (fileReq deadMid "search").setField "source" (.str "context")
+    let bound := project.setField "source_revision" (.str contextRevision)
+    let (projectSt, _) ← post bound
+    check (projectSt == 200) "pinned project search"
+    IO.FS.removeDirAll s!"{store.rootDir}/project-files/frproj"
+    let (goneSt, _) ← post bound
+    let (goneLegacySt, _) ← post project
+    check (goneSt == 409 && goneLegacySt == 404) "removed context cannot redirect to node workspace"
+
     -- A workspace on this host is still served from this host, in the same reply shapes.
     let (locRootsSt, locRoots) ← post (fileReq localMid "roots")
     let locWs := (source? locRoots "workspace").getD .null
@@ -232,6 +301,8 @@ def run (root : String) : IO Unit := do
     check (rangeSt == 200 && byteValues range == #[2, 3] && range.fieldNat? "next" == some 3 && range.fieldNat? "size" == some 3)
       s!"download reads from the offset: {rangeSt} {renderCompact range}"
 
+    checkLocalOwnerChange sql postAs locWs
+
     -- A fork reads the node workspace it borrows: Core names it to the node and maps the
     -- absolute path the agent linked to a workspace-relative one.
     let forkBefore := (← seenRef.get).size
@@ -255,6 +326,78 @@ def run (root : String) : IO Unit := do
     let (foreignSt, foreign) ← postAs "stranger" false (fileReq foreignForkMid "roots")
     check (foreignSt == 200 && (source? foreign "workspace").isNone && (← seenRef.get).size == foreignBefore)
       s!"a fork of a mission its caller cannot open lists no workspace: {foreignSt} {renderCompact foreign}"
+    -- A fresh job id is not a new workspace. A legacy node needs a
+    -- new read bracketed by probes instead of echoing its path alongside the bytes.
+    sql "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES('job-fr-4',?1,'frnode','running','2026-12-01T10:00:00Z');" #[remoteMid]
+    let beforeLegacy := (← seenRef.get).size
+    let (oldSt, oldChunk) ← post pinned
+    check (oldSt == 200 && byteValues oldChunk == #[137,80,78,71] && (← seenRef.get).size == beforeLegacy + 4)
+      "a new job in the same workspace on an older node keeps the pin"
+
+    -- Change the root during the legacy retry, between its two probes.
+    duringRead.set (duringRead.set (rootRef.set "/changed-during-retry"))
+    let (raceSt, dropped) ← post (pinned.removeField "source_revision")
+    check (raceSt == 409 && (byteValues dropped).isEmpty) "never stamp a legacy chunk with a later root"
+    rootRef.set nodeRoot
+
+    -- Switch from the remote workspace to a local workspace with the
+    -- very same relative path. Old chunks cannot be spliced into the new file.
+    IO.FS.writeBinFile s!"{localWs}/artifacts/x.png" (ByteArray.mk #[4, 5, 6])
+    sql "UPDATE missions SET working_directory=?2 WHERE id=?1;" #[remoteMid, localWs]
+    for action in #["resolve", "search", "list", "read", "download"] do
+      let (status, reply) ← post (pinned.setField "action" (.str action))
+      check (status == 409 && (byteValues reply).isEmpty) s!"stale pin rejected for {action}"
+    let (newSt, newChunk) ← post (pinned.removeField "source_revision")
+    let nextRevision := (newChunk.fieldStr? "source_revision").getD ""
+    check (newSt == 200 && byteValues newChunk == #[4,5,6] && !nextRevision.isEmpty && nextRevision != rev)
+      "unbound read sees the actual new workspace"
+    let (otherSt, _) ← post (pinned.setField "source_revision" (.str ((locWs.fieldStr? "source_revision").getD "")))
+    check (otherSt == 409) "same local directory cannot replay another mission's pin"
+    let (newPinnedSt, _) ← post (pinned.setField "source_revision" (.str nextRevision))
+    check (newPinnedSt == 200) "new local pin accepted"
+
+    -- Activation wins over a surviving local directory and old job.
+    let activateFor (mid id kind dest : String) : IO Unit := do
+      let data := renderCompact (.obj #[("destination", .obj #[("kind", .str kind), ("id", .str dest)])])
+      sql "INSERT INTO machine_transfers(id,mission_id,request_key,revision,phase,data,created_at) VALUES(?1,?2,?1,1,'activated',?3,'2026-12-01');"
+        #[id, mid, data]
+    let activate := activateFor remoteMid
+    activate "462d5d9f-3253-4ad0-898f-1329f200951f" "client" "laptop"
+    let (missingSt, missing) ← post (fileReq remoteMid "roots")
+    check (missingSt == 200 && (source? missing "workspace").isNone) "no fallback to the controller after moving to a client"
+    let (missingPin, _) ← post pinned
+    check (missingPin == 409) "disappeared workspace rejects pinned read"
+    for action in #["resolve", "read", "download", "list", "search"] do
+      let (status, reply) ← post ((fileReq remoteMid action).removeField "source")
+      check (status == 404 && (reply.field? "entries").isNone) s!"absent default for {action}"
+    activate transferId "node" "frnode"
+    let (backSt, _) ← post pinned
+    check (backSt == 409) "A to B to A does not revive an old pin"
+    let (_, back) ← post (fileReq remoteMid "roots")
+    let activated := (source? back "workspace").getD .null
+    check (activated.fieldStr? "path" == some transferRoot) "browse the verified transfer directory before the first turn"
+    let (againSt, again) ← post (pinned.setField "source_revision" ((activated.field? "source_revision").getD .null))
+    check (againSt == 200 && byteValues again == #[137,80,78,71]) "active destination wins over local path"
+    sql "UPDATE missions SET working_directory=?2 WHERE id=?1;" #[remoteMid, transferRoot]
+    sql "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES('job-fr-5',?1,'frnode','running','2026-12-02T10:00:00Z');" #[remoteMid]
+    let activePin := pinned.setField "source_revision" ((activated.field? "source_revision").getD .null)
+    let (jobSt, jobChunk) ← post activePin
+    check (jobSt == 200 && byteValues jobChunk == #[137,80,78,71]) "post-transfer turn keeps activated working directory"
+
+    activateFor foreignForkMid "3dd49393-5e50-440d-a653-9c18476ea27a" "node" "frnode"
+    let beforeForeign := (← seenRef.get).size
+    let (deniedSt, denied) ← postAs "stranger" false (fileReq foreignForkMid "roots")
+    check (deniedSt == 200 && (source? denied "workspace").isNone && (← seenRef.get).size == beforeForeign)
+      "activation cannot bypass borrowed workspace authorization"
+
+    -- Commit while the node already has the request, before sending the bytes back.
+    duringRead.set (activate "4a793b69-e527-415a-856e-08962832c8b3" "client" "laptop")
+    let (movedSt, moved) ← post activePin
+    check (movedSt == 409 && (byteValues moved).isEmpty) "activation during RPC invalidates its reply"
+    let (genericSt, generic) ← post (.obj #[("action", .str "roots")])
+    check (genericSt == 200 && (source? generic "workspace").isSome) "unscoped local browser still works"
+    let (badSt, _) ← post (fileReq "not-a-mission" "roots")
+    check (badSt == 400) "invalid mission is not an unscoped request"
     IO.println "PASS file_resources_remote_node_workspace"
   finally
     stopRef.set true
