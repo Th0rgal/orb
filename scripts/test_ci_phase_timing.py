@@ -53,6 +53,21 @@ class InJob(unittest.TestCase):
     def run_cli(self, *args, env):
         subprocess.run([sys.executable, str(SCRIPT), *args], env=env, check=True, capture_output=True)
 
+    def test_nested_build_timings(self):
+        def row(name, seconds):
+            return dict(phase=name, seconds=seconds, bytes=None, cache=None)
+
+        rows = [row("cas-pull", 3), row("package-Core", 10), row("suite-Node", 4)]
+        partial = t.phase_table(rows)
+        self.assertIn("| `package-Core` | 10.0 |", partial)
+        self.assertIn("| `suite-Node` | 4.0 |", partial)
+        self.assertNotIn("**total**", partial)
+        for build in (14, 11):  # Serial and overlapping suite.
+            with self.subTest(build=build):
+                table = t.phase_table(rows + [row("build", build)])
+                self.assertIn(f"| **total** | **{build + 3:.1f}** |", table)
+        self.assertIn("| **total** | **3.0** |", t.phase_table(rows[:1]))
+
     def test_phases_summary_and_consumer_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / "summary.md"
