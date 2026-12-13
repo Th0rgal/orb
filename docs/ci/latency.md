@@ -224,6 +224,14 @@ the client's maximum; the default 5 is too few for a busy master). Publish
 jobs share one concurrency group, so a burst of merges publishes the newest
 pending commit and skips the ones in between.
 
+On 13 Dec, run 49136311968 published tree `be99622064c4` and reported no
+matching ancestor 65 ms later. The same public index subsequently listed
+the exact tree. It allows 15 seconds of freshness plus 60 seconds of stale
+responses during revalidation. The publisher now polls that URL up to five
+times with 95 seconds of total backoff and an eight-second limit per request.
+The index only controls timing. The clean, untrusted readback still runs once
+and must download verified CAS blobs for the checked-out tree.
+
 ### Consumer build against the full index (10 Dec 2026, 19:03 UTC)
 
 Master `16707aa5c` published 274 modules (472 blobs, 307 new, 38.9 MB).
