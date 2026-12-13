@@ -14,8 +14,9 @@ These come first. When a change trades one of them away, say so in the PR.
 2. **One good abstraction over copies.** Before adding a component, store,
    parser or service, look for the existing one and extend it. A behaviour
    implemented twice (two parsers for the same markup, two ways to merge a
-   mission, two approval flows) is a bug waiting to happen. Shared logic
-   lives in one place per platform, with the same name and the same tests.
+   mission, two approval flows) is a bug waiting to happen. Put shared
+   decisions in one pure Lean 4 implementation. Keep effects and presentation
+   in platform adapters. See [shared behavior](docs/shared-behavior.md).
 3. **State has one owner.** Each piece of client state has a single source of
    truth and a single merge function. A partial, empty or failed response
    never erases data it does not own; removal comes from an explicit event.
@@ -41,10 +42,16 @@ iOS mirrors.
   side panels, long-press instead of hover, share sheet instead of file
   dialogs), not copied pixel for pixel. When a desktop feature lands without
   Android, note the gap in the PR.
-- Platform code mirrors the shared model: when desktop adds a model in
-  `orb/src` (for example a parser or a state derivation), the Android
-  (`android_dashboard`) version uses the same names, cases and test fixtures.
-  Shared fixtures live in `shared/orb-spec/`.
+- For a shared decision, extend the existing Lean kernel or OrbClient.
+  Use the generated WASM interface where applicable on desktop and
+  [lean-native](https://github.com/Th0rgal/lean-native) via NDK/JNI on Android.
+  Keep Compose and desktop UI native to their platforms. Replay identical
+  traces from `shared/orb-spec/` through the shipping adapters. Document
+  legacy divergence and remove duplicate logic as each migration lands.
+- For recurring failures, link a short independent behavioral spec to the
+  production function, reachable success and failure traces, a useful safety
+  and progress argument, and a regression that fails when the guard is broken.
+  Keep proof-only modules out of runtime imports. Test actual I/O on target.
 
 ### UX and performance
 
@@ -182,6 +189,12 @@ request runs; the `plan` job of `ci.yml`, `kernel-abi.yml`,
 
 When you add a directory or a file a job reads, add it to `ci/domains.toml`
 (the planner test fails on any tracked file no domain claims).
+
+When changing dependencies, update the planner, workflow filters and selection
+tests together. Include generated bindings and cross-language consumers.
+Follow [CI methodology](docs/ci/fast-ci-methodology.md) for merge, advisory
+and release checks. Verify selected checks on the current candidate before
+merge. A missing result or cache hit cannot establish success.
 
 ## Execution architecture
 
@@ -478,9 +491,11 @@ Recommended smoke tests after changes:
 If files appear in the wrong place, the harness is not running inside the
 workspace execution context.
 
-## Formal Orchestration & Node Lifecycle Kernel (`lean/Orb/Kernel.lean`, `lean/Orb/Spec.lean` & `src/orb_spec.rs`)
+## Formal orchestration and lifecycle kernel
 
-Orb follows the **"Lean Decides, Rust Does"** boundary across the control plane, LLM proxy, mission lifecycle, managed VM governance, and cross-client UI projections (`lean/Orb/Kernel.lean` and `lean/Orb/Spec.lean`, `0 import Lean`, `0 sorryAx`, pinned by `lean/lean-toolchain` at `leanprover/lean4:v4.36.0` and `lean/lakefile.lean`). Every pure state machine and admission gate in `Orb.Kernel` and `lean-sys` (`LeanSys.Kernel` / `LeanSys.Scanner`) is extracted once into the self-contained unboxed C-ABI translation unit `shared/orb-spec/cabi/orb_kernel_unboxed.c` via `scripts/gen_orb_kernel_unboxed.py` (driven by `turbo-lean build --project-dir lean` or direct `lean` invocation — no `lake` or `elan` pipeline required) and compiled directly to `liborb_spec_cabi.a` (`~2.3 ns/call`, zero C++/Lean runtime dependency, zero build-time `lean`/`lake`/`elan` invocation during `cargo build`, zero hand-written C fallback) via `crates/orb-spec/build.rs` and `src/orb_spec.rs`, while Rust owns async Tokio/Axum I/O, SQLite persistence, OS process/cgroup management, strings, and cryptography:
+Use [shared behavior](docs/shared-behavior.md) for new changes. Check the
+current production callers and generated ABI before relying on the historical
+kernel examples below. Older Rust integration paths may no longer be active.
 
 1. **Two-Layer Non-Tautological Specification Architecture (`lean/Orb/Spec.lean`)**:
    - **Layer 0 (`MetaGateSpec`)**: Enforces 4-part non-vacuous tightness (`sound`, `complete`, `posWitness`, `negWitness`) for every boolean admission gate.

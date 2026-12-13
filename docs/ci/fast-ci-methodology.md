@@ -53,3 +53,28 @@ concurrency:
 
 - Record p50/p95 wall-clock durations per workflow and job before and after every CI change.
 - Any blocking job that drifts above 10 minutes is a candidate for domain splitting, sharding, sticky-disk caching, or demotion to Tier 2.
+
+## Orb review checklist for shared behavior
+
+Apply these criteria when changing CI for [shared decisions](../shared-behavior.md).
+They describe the intended checks. Verify enforcement in the live repository.
+
+- **Selection.** Follow reverse dependencies on both sides of a change, including
+  renames, generated ABI, compiler pins, fixtures and JNI consumers. Skip runtime
+  work for proof edits only when no runtime target imports those modules.
+  Exercise unknown inputs and missing graphs. Widen selection on uncertainty.
+- **Scheduling.** Run independent jobs concurrently. Share common compilation
+  per compatible target. Start consumers when their own artifacts are ready.
+  Balance shards by duration and measure queue plus execution p50 and p95.
+- **Reuse.** Include transitive inputs, tools, flags, ABI and target in object
+  keys. Isolate untrusted writers. Rebuild on corruption. A reusable result
+  also needs trusted evidence for the tests, environment and artifact digests.
+- **Merge.** Compare required jobs and shards with successful results for the
+  current candidate. Fail closed on missing, stale, skipped or cancelled
+  required work. Include affected proofs, focused replay and binding checks.
+- **Advisory.** Keep broad device, performance and mutation sweeps outside
+  the required dependency graph. Assign failures for triage. Run full and
+  clean audits separately. Disable any shortcut shown to miss a dependency.
+- **Release.** Verify the tested artifacts on affected targets, including real
+  JNI execution for Android changes. Check upgrade, canary health and rollback
+  before wider rollout. Hold promotion for relevant unresolved failures.
