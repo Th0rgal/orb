@@ -191,6 +191,19 @@ jobs:
           done
           cp lean/OrbCore/.lake/build/bin/orb-airvpn-sidecar-test target/debug/orb-airvpn-sidecar-test
 
+      - name: Audit compiled test imports (advisory)
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          python3 -B scripts/ci_compiled_imports.py test "$RUNNER_TEMP/compiled-test.json"
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: compiled-test
+          path: ${{ runner.temp }}/compiled-test.json
+          retention-days: 14
+          overwrite: true
+
       - name: Locate the verifier that built the Orb kernel
         id: module-producer
         if: env.ORB_COLD_PROJECT != '1' && github.repository == 'Th0rgal/orb'
@@ -451,6 +464,7 @@ jobs:
           python3 scripts/test_state_inventory.py
           python3 scripts/test_ci_phase_timing.py
           python3 scripts/test_ci_plan.py
+          python3 -B scripts/test_ci_compiled_imports.py
 
   harness-contract:
     name: Harness Contract Tests
@@ -831,6 +845,21 @@ jobs:
           python3 scripts/gen_leanui_shaders.py --check
           python3 scripts/test_native_desktop_cache.py
           ORB_LEANUI_TEST_BINARY="$PWD/target/native/orb-desktop-native" python3 -IB lean/OrbDesktop/tests/test_vulkan_fallback_and_parity.py -v
+
+      - name: Audit compiled desktop imports (advisory)
+        if: needs.plan.outputs.run_orb_desktop_shell == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          python3 -B scripts/ci_compiled_imports.py desktop "$RUNNER_TEMP/compiled-desktop.json"
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.run_orb_desktop_shell == 'true'
+        continue-on-error: true
+        with:
+          name: compiled-desktop
+          path: ${{ runner.temp }}/compiled-desktop.json
+          retention-days: 14
+          overwrite: true
 
       # Tar preserves executable modes when promoted across run artifacts.
       - run: |
