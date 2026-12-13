@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { kernelAbi } from "../src/orbKernelAbi";
+import { kernelAbi, kernelArities } from "../src/orbKernelAbi";
 import { ensureKernelLinearScratch, kernelScratchBaseOffset } from "../src/orbKernelRuntime";
+import manifest from "../../shared/orb-spec/kernel_abi.json";
 import recovery from "../../shared/orb-spec/fixtures/answer-recovery.json";
 import fixtureClientLinkGovernor from "../../shared/orb-spec/fixtures/client-link-governor.json";
 import {
@@ -28,6 +29,22 @@ import { normalizeLoosePipeTables } from "../src/pipeTables";
 import { RICH_TAG, parseRichTag, richTagSpan } from "../src/richTags";
 import { advanceStreamBoundedCommit } from "../src/stream";
 import { buildTranscript } from "../src/transcriptModel";
+
+it("preserves every ABI signature when sharing parameter vectors", () => {
+  expect(Object.keys(kernelAbi)).toEqual(manifest.functions.map(fn => fn.name));
+  for (const fn of manifest.functions) {
+    expect(kernelArities[fn.name]).toBe(fn.params.length);
+    const call = kernelAbi[fn.name as keyof typeof kernelAbi] as (...args: (number | bigint)[]) => number | bigint;
+    const args = fn.params.map(p => p.type === "uint64_t" ? 0n : 0);
+    expect(typeof call(...args), fn.name).toBe(fn.ret === "uint64_t" ? "bigint" : "number");
+    for (const [i, param] of fn.params.entries()) {
+      // Check each slot independently, including 8 vs 32 bits on the WASM i32 boundary.
+      const bad: (number | bigint)[] = [...args];
+      bad[i] = -1;
+      expect(() => call(...bad), fn.name).toThrow("Expected UInt" + param.type.slice(4, -2));
+    }
+  }
+});
 
 describe("answer recovery through shipped WASM", () => {
   it.each(recovery.cases)("$name", ({ tags, words, code }) => {

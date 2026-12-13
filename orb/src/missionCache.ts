@@ -1,4 +1,4 @@
-import { observeAnswer, type AnswerObservation } from "./answerRecovery";
+import type { AnswerObservation } from "./answerRecovery";
 import { createEffect, createRoot, createSignal, untrack } from "solid-js";
 import { listQueuedMessages, type Mission } from "./api";
 import * as apiModule from "./api";
@@ -1469,8 +1469,12 @@ async function fetchTranscript(
         eventId: row.id,
         data: { id: row.id, content: row.content, queued: row.inflight !== true },
       }));
+      // Legacy servers and ordinary opens never need the shadow adapter.
       const answerObservation = bundle.recovery == null ? undefined
-        : observeAnswer(transcriptPersistScope(), id, bundle, stream, previous);
+        : await import("./answerRecovery")
+            .then(({ observeAnswer }) => observeAnswer(transcriptPersistScope(), id, bundle, stream, previous))
+            .catch(() => undefined);
+      check();
       const mergedLive = mergeConcurrentLive(stream, cursor, false);
       stream = mergedLive.stream;
       cursor = mergedLive.cursor;
