@@ -43,6 +43,10 @@ const UTF8_ENCODER = new TextEncoder();
 export interface StoredEvent {
   id: number;
   mission_id?: string;
+  bubble_id?: string;
+  revision?: number;
+  success?: boolean;
+  completion_evidence?: Record<string, unknown>;
   partial?: boolean;
   inbox_preview?: boolean;
   truncated?: boolean;
@@ -85,7 +89,7 @@ export const isTransientNodeNotice = (text: string): boolean => !!transientNotic
 
 /** Core marks the persisted text of a turn that was cut (Send now, Stop). */
 export const PARTIAL_TURN = "partial_turn_interrupted";
-export function isPartialTurn(data: Record<string, unknown> | undefined): boolean {
+export function isPartialTurn(data: { partial?: unknown; completion_evidence?: unknown } | undefined): boolean {
   const evidence = data?.completion_evidence as { classification_source?: unknown } | undefined;
   return data?.partial === true || evidence?.classification_source === PARTIAL_TURN;
 }
@@ -96,6 +100,34 @@ export interface StreamEvent {
   storedId?: number;
   type: string;
   data: Record<string, unknown>;
+}
+
+// Use the same assistant shape as storedToStream. Only multiplex frames
+// generate display IDs. A raw SSE ID remains opaque even if it looks similar.
+function liveStreamEvent(type: string, data: Record<string, unknown>, multiplex: boolean): StreamEvent {
+  const sequence = typeof data.sequence === "number" ? data.sequence : undefined;
+  const inbox = type === "inbox_answer_push";
+  if (!inbox && type !== "assistant_message" && type !== "assistant_message_canonical") {
+    return { type, data, sequence, eventId: (data.event_id ?? data.id) as string | undefined };
+  }
+  const canonical = (inbox ? data.event_type : type) === "assistant_message_canonical";
+  const meta = data.metadata as Record<string, unknown> | undefined;
+  for (const key of ["bubble_id", "revision", "success", "completion_evidence"]) {
+    if (data[key] == null && meta?.[key] != null) data[key] = meta[key];
+  }
+  for (const key of ["partial", "truncated", "inbox_preview"]) {
+    const top = data[key], nested = meta?.[key];
+    // Preserve malformed evidence for the recovery guard, even alongside true.
+    if (top != null && typeof top !== "boolean") continue;
+    if (nested != null && typeof nested !== "boolean") data[key] = nested;
+    else if (nested === true || (key === "partial" && (isPartialTurn(data) || isPartialTurn(meta)))) data[key] = true;
+  }
+  data.canonical = canonical;
+  if (typeof data.at !== "string") data.at = new Date().toISOString();
+  const fallback = multiplex && sequence !== undefined && data.id === `seq-${sequence}` &&
+    (data.id_synthetic === true || data.id_synthetic === undefined);
+  const eventId = typeof data.id === "string" && !fallback ? data.id : data.event_id;
+  return { type: "assistant_message", data, sequence, eventId: typeof eventId === "string" ? eventId : undefined };
 }
 
 async function apiRawOnce(
@@ -384,11 +416,11 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       // Canonical rows are the finalized text_op bubble; treat both as the
       // turn's final message (the reducer dedupes identical text).
       return { ...d({
-        content: ev.content, success: ev.metadata?.success !== false,
-        completion_evidence: ev.metadata?.completion_evidence,
+        content: ev.content, success: (ev.success ?? ev.metadata?.success) !== false,
+        completion_evidence: ev.completion_evidence ?? ev.metadata?.completion_evidence,
         canonical: ev.event_type === "assistant_message_canonical",
-        bubble_id: ev.metadata?.bubble_id, revision: ev.metadata?.revision,
-        ...(ev.partial === true || isPartialTurn(ev.metadata) ? { partial: true } : {}),
+        bubble_id: ev.bubble_id ?? ev.metadata?.bubble_id, revision: ev.revision ?? ev.metadata?.revision,
+        ...(isPartialTurn(ev) || isPartialTurn(ev.metadata) ? { partial: true } : {}),
         ...(ev.truncated === true || ev.metadata?.truncated === true ? { truncated: true } : {}),
         ...(ev.inbox_preview === true || ev.metadata?.inbox_preview === true ? { inbox_preview: true } : {}),
         at: ev.timestamp,
@@ -878,27 +910,13 @@ function getOrCreateSyncHub(): MultiplexSyncHub | null {
       if (eventType === "inbox_answer_push") {
         const targetMid = typeof parsed.mission_id === "string" ? parsed.mission_id : null;
         if (targetMid && inboxAnswerPushListeners.size > 0) {
-          if (isPartialTurn(parsed)) parsed.partial = true;
-          if (typeof parsed.at !== "string") parsed.at = new Date().toISOString();
-          const ev: StreamEvent = {
-            type: "assistant_message",
-            data: parsed,
-            eventId: (parsed.event_id ?? parsed.id) as string | undefined,
-            sequence: typeof parsed.sequence === "number" ? parsed.sequence : undefined,
-          };
+          const ev = liveStreamEvent(eventType, parsed, true);
           for (const cb of inboxAnswerPushListeners) cb(targetMid, ev);
         }
         return;
       }
-      if (eventType === "assistant_message" && isPartialTurn(parsed)) parsed.partial = true;
-      if (eventType === "assistant_message" && typeof parsed.at !== "string") parsed.at = new Date().toISOString();
       const targetMid = typeof parsed.mission_id === "string" ? parsed.mission_id : null;
-      const ev: StreamEvent = {
-        type: eventType,
-        data: parsed,
-        eventId: (parsed.event_id ?? parsed.id) as string | undefined,
-        sequence: typeof parsed.sequence === "number" ? parsed.sequence : undefined,
-      };
+      const ev = liveStreamEvent(eventType, parsed, true);
       for (const l of listeners) {
         if (!l.missionId) continue;
         if (!targetMid || l.missionId === targetMid) l.deliver(ev);
@@ -1229,10 +1247,7 @@ export function streamMission(
           }
           try {
             const parsed = JSON.parse(data);
-            if (eventType === "assistant_message" && isPartialTurn(parsed)) parsed.partial = true;
-            // Live rows carry no stored timestamp: arrival is when the turn completed.
-            if (eventType === "assistant_message" && typeof parsed.at !== "string") parsed.at = new Date().toISOString();
-            deliver({ type: eventType, data: parsed, eventId: parsed.event_id ?? parsed.id, sequence: parsed.sequence });
+            deliver(liveStreamEvent(eventType, parsed, false));
           } catch {
             /* malformed frame — skip */
           }

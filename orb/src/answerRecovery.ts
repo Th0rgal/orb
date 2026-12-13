@@ -1,6 +1,6 @@
 import { canaryEnabled, type AnswerCheckpoint } from "./answerCanary";
 import { kernelAbi } from "./orbKernelAbi";
-import { getMissionOpenBundle, storedToStream, type StoredEvent, type MissionOpenBundle, type StreamEvent } from "./stream";
+import { getMissionOpenBundle, isPartialTurn, storedToStream, type StoredEvent, type MissionOpenBundle, type StreamEvent } from "./stream";
 
 const actions = ["refused", "pending", "fetchPage", "fetchBody", "complete", "noOutput", "failed", "cancelled", "retry"] as const;
 
@@ -26,19 +26,39 @@ const safe = (n: unknown): n is number => typeof n === "number" && Number.isSafe
 // Wire flags can be malformed even when the static event type is boolean.
 type PreviewFlags = { partial?: unknown; truncated?: unknown; inbox_preview?: unknown };
 
-function validFlags(row: PreviewFlags) {
+type AnswerFields = PreviewFlags & {
+  bubble_id?: unknown; revision?: unknown; success?: unknown; completion_evidence?: unknown;
+};
+
+function validFields(row: AnswerFields) {
+  const evidence = row.completion_evidence;
+  if (evidence != null && (typeof evidence !== "object" || Array.isArray(evidence) ||
+      ("classification_source" in evidence && evidence.classification_source != null &&
+       typeof evidence.classification_source !== "string"))) return false;
+  if (row.success != null && typeof row.success !== "boolean") return false;
+  if (row.bubble_id != null && typeof row.bubble_id !== "string") return false;
+  if (row.revision != null && !safe(row.revision)) return false;
   return [row.partial, row.truncated, row.inbox_preview].every(flag => flag == null || typeof flag === "boolean");
+}
+
+function consistentFields(row: AnswerFields, metadata: unknown) {
+  if (!validFields(row)) return false;
+  if (metadata == null) return true;
+  if (typeof metadata !== "object" || Array.isArray(metadata) || !validFields(metadata)) return false;
+  const meta = metadata as AnswerFields;
+  return (["bubble_id", "revision", "success"] as const).every(key =>
+    row[key] == null || meta[key] == null || row[key] === meta[key]);
 }
 
 // Conversion keeps only true markers. Reject malformed answers before they
 // can become ordinary immutable rows that block a later verified retry.
-function validAnswerFlags(event: StoredEvent) {
+function validAnswerFields(event: StoredEvent) {
   if (event.event_type !== "assistant_message" && event.event_type !== "assistant_message_canonical") return true;
-  return validFlags(event) && validFlags(event.metadata ?? {});
+  return consistentFields(event, event.metadata);
 }
 
-function unabridged(row: PreviewFlags) {
-  return (row.partial ?? false) === false && (row.truncated ?? false) === false &&
+function unabridged(row: AnswerFields) {
+  return !isPartialTurn(row) && (row.partial ?? false) === false && (row.truncated ?? false) === false &&
     (row.inbox_preview ?? false) === false;
 }
 
@@ -94,13 +114,13 @@ export function observeAnswer(
         unabridged(row.data) &&
         typeof row.data.content === "string" && row.data.content.trim().length > 0) {
       if (!raw ? prior?.body === row :
-          raw.sequence === target && raw.event_type === "assistant_message" && raw.mission_id === id && unabridged(raw) &&
+          validAnswerFields(raw) && raw.sequence === target && raw.event_type === "assistant_message" && raw.mission_id === id && unabridged(raw) &&
           raw.content === row.data.content && safe(raw.id) && raw.id === row.storedId &&
           (raw.event_id == null || typeof raw.event_id === "string") &&
           (row.eventId === undefined || row.eventId === raw.event_id) &&
-          row.data.bubble_id === meta?.bubble_id && row.data.revision === meta?.revision &&
+          row.data.bubble_id === (raw.bubble_id ?? meta?.bubble_id) && row.data.revision === (raw.revision ?? meta?.revision) &&
           meta?.answer_generation === r.generation && meta?.answer_job === r.job &&
-          unabridged(meta) && (meta?.success ?? true) === true) {
+          unabridged(meta) && (raw.success ?? meta?.success ?? true) === true) {
         body = row;
       }
     }
@@ -143,7 +163,7 @@ function checkedInitialRows(id: string, page: MissionOpenBundle) {
   const rows = [...(page.spine ?? []), ...page.events];
   const seen = new Set<number>();
   for (const row of rows) {
-    if (row?.mission_id !== id || !safe(row.sequence) || seen.has(row.sequence) || !validAnswerFlags(row)) return;
+    if (row?.mission_id !== id || !safe(row.sequence) || seen.has(row.sequence) || !validAnswerFields(row)) return;
     seen.add(row.sequence);
   }
   return rows;
@@ -179,7 +199,7 @@ function canReplace(row: StreamEvent, event: StoredEvent) {
   if (row.storedId !== undefined && row.storedId !== delivered.storedId) return false;
   if (row.eventId !== undefined && row.eventId !== delivered.eventId) return false;
   if (row.type !== "assistant_message") return true;
-  if (!validFlags(row.data) || !!row.data.canonical !== !!delivered.data.canonical || !safe(event.id) ||
+  if (!consistentFields(row.data, row.data.metadata) || !!row.data.canonical !== !!delivered.data.canonical || !safe(event.id) ||
       (event.event_id != null && typeof event.event_id !== "string")) return false;
   // Live events carry no storage ID. Only an authenticated delivery
   // with matching known evidence can supply it. observeAnswer still
@@ -194,7 +214,7 @@ function canReplace(row: StreamEvent, event: StoredEvent) {
 // A saved event may replace its preview. Two different saved answers at one
 // immutable position require resynchronization, regardless of delivery path.
 function mergeDelivery(rows: StreamEvent[], events: StoredEvent[]) {
-  if (!events.every(validAnswerFlags)) return;
+  if (!events.every(validAnswerFields)) return;
   const incoming = new Map(events.map(event => [event.sequence, event]));
   const retained: StreamEvent[] = [];
   const replaced = new Set<number>();

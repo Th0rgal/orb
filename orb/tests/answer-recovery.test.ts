@@ -921,3 +921,17 @@ it("does not use one true marker to bypass a malformed live flag or canonical sp
   const canonical = { ...raw, sequence: 80, event_type: "assistant_message_canonical", metadata: { inbox_preview: 1 } };
   expect(await recoverAnswer("account", "m", { ...page, spine: [canonical] }, [], undefined, read)).toBeUndefined();
 });
+
+it("checks both message field copies before attesting a saved body", async () => {
+  const full = { ...raw, bubble_id: "bubble", revision: 3, success: true };
+  const read = { page: vi.fn(), body: vi.fn(), current: () => true };
+  const recover = (event: typeof raw) => recoverAnswer("account", "m", { ...suffix, events: [event] },
+    [storedToStream(event)!], previous, read);
+  expect((await recover(full))?.observation.action).toBe("complete");
+  for (const patch of [{ bubble_id: "other" }, { revision: 1 }, { success: false }, { completion_evidence: "bad" }]) {
+    expect(await recover({ ...full, metadata: { ...raw.metadata, ...patch } })).toBeUndefined();
+  }
+  const interrupted = { ...full, completion_evidence: { classification_source: "partial_turn_interrupted" } };
+  expect(storedToStream(interrupted)?.data.partial).toBe(true);
+  expect((await recover(interrupted))?.observation.action).toBe("retry");
+});
