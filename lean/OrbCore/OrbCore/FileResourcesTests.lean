@@ -32,6 +32,10 @@ private def matchPaths (reply : JVal) (index : Nat) : Array String :=
   ((((reply.fieldArr? "results").getD #[])[index]?).bind (·.fieldArr? "matches")).getD #[]
     |>.filterMap (·.fieldStr? "path")
 
+private def exactReferences (reply : JVal) (index : Nat) : Array String :=
+  ((((reply.fieldArr? "results").getD #[])[index]?).bind (·.fieldArr? "matches")).getD #[]
+    |>.filterMap (·.fieldStr? "exact_reference")
+
 private def byteValues (reply : JVal) : Array Nat :=
   ((reply.fieldArr? "bytes").getD #[]).filterMap JVal.asNat?
 
@@ -160,7 +164,10 @@ def run (root : String) : IO Unit := do
               ("200 OK", renderCompact (.obj #[("path", .str actualRoot)]))
             else if action == "resolve" then
               let rows := (((op.fieldArr? "paths").getD #[]).filterMap JVal.asStr?).map fun p =>
-                JVal.obj #[("reference", .str p), ("matches", .arr (if p == "artifacts/x.png" then #[pngEntry] else #[]))]
+                let hits := if p == "artifacts/x.png" then #[pngEntry]
+                  else if p == "x.png" then #[pngEntry.setField "exact_reference" (.str p)]
+                  else #[]
+                JVal.obj #[("reference", .str p), ("matches", .arr hits)]
               ("200 OK", respond (.obj #[("results", .arr rows)]))
             else if action == "download" && op.fieldStr? "path" == some "artifacts/x.png" then
               ("200 OK", respond (.obj #[("bytes", .arr (#[137,80,78,71].map JVal.nat)),
@@ -198,6 +205,10 @@ def run (root : String) : IO Unit := do
         matchPaths res 0 == #[] && matchPaths res 1 == #["artifacts/x.png"] && matchPaths res 2 == #[] &&
         ((((res.fieldArr? "results").getD #[])[0]?).bind (·.fieldStr? "reference")) == some "../../etc/passwd")
       s!"resolve maps node matches back onto the requested references: {resSt} {renderCompact res}"
+
+    let (suffixSt, suffix) ← post (fileReq remoteMid "resolve" #[("paths", .arr #[.str "x.png"])])
+    check (suffixSt == 200 && matchPaths suffix 0 == #["artifacts/x.png"] && (exactReferences suffix 0).isEmpty)
+      "a node suffix match cannot attest an exact Core lookup"
 
     -- download returns the node's bytes in the `{bytes,next,size}` chunk the clients read.
     let (dlSt, dl) ← post (fileReq remoteMid "download" #[("path", .str "artifacts/x.png"), ("offset", JVal.nat 0)])
@@ -279,7 +290,8 @@ def run (root : String) : IO Unit := do
     check (locRootsSt == 200 && locWs.fieldStr? "location" == some "orb-core" && (locWs.field? "machine").isNone)
       s!"a local workspace is not replaced by the node: {locRootsSt} {renderCompact locRoots}"
     let (locResSt, locRes) ← post (fileReq localMid "resolve" #[("paths", .arr #[.str "artifacts/y.png", .str "../y.png"])])
-    check (locResSt == 200 && matchPaths locRes 0 == #["artifacts/y.png"] && matchPaths locRes 1 == #[])
+    check (locResSt == 200 && matchPaths locRes 0 == #["artifacts/y.png"] && matchPaths locRes 1 == #[] &&
+        exactReferences locRes 0 == #["artifacts/y.png"] && !(renderCompact locRes).contains localWs)
       s!"local resolve answers `results`: {locResSt} {renderCompact locRes}"
     let (locDlSt, locDl) ← post (fileReq localMid "download" #[("path", .str "artifacts/y.png")])
     check (locDlSt == 200 && byteValues locDl == #[1, 2, 3] && locDl.fieldNat? "size" == some 3 && locDl.fieldNat? "next" == some 3)
@@ -288,9 +300,13 @@ def run (root : String) : IO Unit := do
 
     -- An absolute path inside a workspace on this host resolves; outside it, or a secret, never does.
     let (absSt, abs) ← post (fileReq localMid "resolve" #[("paths", .arr #[
-      .str s!"{localWs}/artifacts/y.png", .str s!"{workDir}/store/missions.db", .str ".env", .str s!"{localWs}/.env"])])
+      .str s!"{localWs}/artifacts/y.png", .str s!"{workDir}/store/missions.db", .str ".env", .str s!"{localWs}/.env",
+      .str s!"{localWs}/missing/y.png", .str "y.png", .str "artifacts"])])
     check (absSt == 200 && matchPaths abs 0 == #["artifacts/y.png"] && matchPaths abs 1 == #[] &&
-        matchPaths abs 2 == #[] && matchPaths abs 3 == #[])
+        matchPaths abs 2 == #[] && matchPaths abs 3 == #[] &&
+        exactReferences abs 0 == #[s!"{localWs}/artifacts/y.png"] &&
+        ((abs.fieldArr? "results").getD #[]).size == 7 &&
+        #[4, 5, 6].all (fun i => (matchPaths abs i).isEmpty && (exactReferences abs i).isEmpty))
       s!"local absolute paths stay inside the workspace: {absSt} {renderCompact abs}"
     let (absDlSt, absDl) ← post (fileReq localMid "download" #[("path", .str s!"{localWs}/artifacts/y.png")])
     check (absDlSt == 200 && byteValues absDl == #[1, 2, 3]) s!"an absolute workspace path downloads: {absDlSt}"
