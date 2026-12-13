@@ -3432,7 +3432,8 @@ def drainLocalHarnessRunsOnShutdown (st : CoreAppState) : IO Nat := do
 
 /-- Map structured `HarnessCallbacks` from `OrbBin.ClaudeControl` onto persisted `mission_events` rows
     and record pending `control_request` call IDs so `POST /api/control/tool_result` can route answers cleanly. -/
-def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generation? : Option UInt64 := none) : OrbBin.ClaudeControl.HarnessCallbacks := {
+def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generation? : Option UInt64 := none)
+    (directCodex : Bool := false) : OrbBin.ClaudeControl.HarnessCallbacks := {
   onStructuredEvent := fun evType payload => do
     let nowSec ← coreEpochSec
     if let some mgr := st.warmMgr? then
@@ -3560,7 +3561,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       observeControlTurnFinished tSink missionId turnUsage ownerUid? ownerUname? nowSec
     let bLow := finalSnap.harness.trimAscii.toString.toLower
     let normHarness := if bLow == "claude" then "claudecode" else bLow
-    if normHarness == "antigravity" || normHarness == "grok" then
+    if normHarness == "antigravity" || normHarness == "grok" || (normHarness == "codex" && directCodex) then
       let mRec? ← getMission? st.store missionId
       let effModel :=
         (finalSnap.model?.orElse fun _ =>
@@ -3794,7 +3795,7 @@ def resolveLocalCoreHarnessSetup
         | return .error "local_harness_vpn_route_store_unavailable"
       match Orb.LaunchAdmission.harnessRoute .core normHarness false accounts with
       | .error e => return .error e
-      | .ok _ => return .ok { model := model? }
+      | .ok route => return .ok { model := model?, directCodex := normHarness == "codex" && route == .ownLogin }
   else if normHarness == "antigravity" then
     let .ok bound? ← nativeMissionAccount? st.store missionId
       | return .error "antigravity_binding_unavailable"
@@ -3940,7 +3941,6 @@ private def launchLocalCoreMissionTurn
   let effort? := if effort.trimAscii.toString.isEmpty then none else some effort.trimAscii.toString
   let parsedPerm := OrbBin.ClaudeControl.parsePermissionMode permMode
   let wtArg := if worktreeMode.trimAscii.toString.isEmpty then "local" else worktreeMode.trimAscii.toString
-  let cbs := buildCoreHarnessCallbacks st missionId (some nextGen)
   let hLow := harness.trimAscii.toString.toLower
   let normHarness := if hLow == "claude" then "claudecode" else hLow
   if let some tSink := st.telemetrySink? then
@@ -3988,6 +3988,7 @@ private def launchLocalCoreMissionTurn
   let setup ← match setupRes with
     | .ok s => pure s
     | .error err => return ← failLaunch err
+  let cbs := buildCoreHarnessCallbacks st missionId (some nextGen) (directCodex := setup.directCodex)
   -- A Google AI Ultra plan turn runs the harness binary that has the plan (`opencode-v2`), and an
   -- OpenCode one starts a fresh session in its private data directory.
   let binOverride := setup.bin?.getD binOverride

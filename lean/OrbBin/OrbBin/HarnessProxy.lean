@@ -33,6 +33,9 @@ structure HarnessProxySetup where
       turn's lease token and the private directory holding the sign-in. -/
   planLease? : Option String := none
   planHome? : Option String := none
+  /-- Only local Core admission can attest a direct Codex turn. Missing
+      proxy evidence by itself is insufficient to opt in to native accounting. -/
+  directCodex : Bool := false
 
 /-- Harnesses that can take Core's router as their model endpoint. Antigravity (`agy`) has no
     base-URL setting, so it is not one of them. -/
