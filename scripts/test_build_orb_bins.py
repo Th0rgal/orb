@@ -196,7 +196,10 @@ if name == 'turbo-lean':
             print("error: unexpected argument '" + arg + "' found", file=sys.stderr)
             sys.exit(2)
     if os.environ.get('FAKE_FAIL') == pathlib.Path.cwd().name:
+        print(os.environ.get("FAKE_DIAGNOSTIC", ""), file=sys.stderr)
         sys.exit(42)
+if name == 'lake' and os.environ.get('FAKE_REJECT_STALE') and pathlib.Path('.lake/build/stale').exists():
+    sys.exit(43)
 if 'build' not in args:
     sys.exit(0)
 args = args[args.index('build') + 1:]
@@ -286,6 +289,26 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
                 self.assertEqual(raw[0]['package'], package)
                 self.assertEqual(raw[0]['args'], ['build', target, '--', '-DwarningAsError=true'])
                 self.assertEqual((raw[0]['telemetry'], raw[0]['native']), ('off', 'off'))
+
+    def test_stale_specialization_rebuilds_only_affected_ci_package(self):
+        diagnostic = "McpGateway.c: undefined reference to `lp_orb_x2dnode_Array_filterMapM___at___00OrbNode_FileBrowser_executeFileBrowser_spec__5'"
+        stale = self.root / 'lean/OrbBin/.lake/build/stale'
+        peer = self.root / 'lean/OrbNode/.lake/build/stale'
+        for path in (stale, peer):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        for ci, message in [('false', diagnostic), ('true', 'undefined reference to missing_user_function')]:
+            result = self.build('--only', 'sandboxed-mcp', GITHUB_ACTIONS=ci, FAKE_FAIL='OrbBin',
+                                FAKE_DIAGNOSTIC=message, FAKE_REJECT_STALE='1')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(stale.exists())
+        self.log.unlink(missing_ok=True)
+        result = self.build('--only', 'sandboxed-mcp', GITHUB_ACTIONS='true', FAKE_FAIL='OrbBin',
+                            FAKE_DIAGNOSTIC=diagnostic, FAKE_REJECT_STALE='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(peer.exists())
+        self.assertFalse(stale.exists())
+        self.assertEqual(len([c for c in self.calls() if c['tool'] == 'lake']), 1)
 
     def test_skip_does_not_silently_bypass_installed_turbo(self):
         result = self.build('--only', 'sandboxed-mcp', ORB_SKIP_TURBO_LEAN='1')
