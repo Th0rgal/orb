@@ -3,7 +3,7 @@ name: Nix
 on:
   pull_request:
     branches: [master, main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - '.github/workflows/nix.yml'
       - 'flake.*'
@@ -36,6 +36,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.ref) || (github.event.pull_request.number || github.ref) }}
@@ -44,10 +45,20 @@ concurrency:
 jobs:
   build:
     name: Build Orb with Nix
-    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
+      - name: Confirm this event names the ready candidate
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/${{ github.event.number }}" |
+            jq -e --slurpfile event "$GITHUB_EVENT_PATH" '
+              $event[0].pull_request as $pr |
+              .state == "open" and .draft == false and .number == $pr.number and
+              .head.sha == $pr.head.sha and .base.sha == $pr.base.sha'
       - uses: actions/checkout@v6
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
       - name: Build and verify all 12 binaries

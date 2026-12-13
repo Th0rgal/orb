@@ -34,7 +34,7 @@ on:
       - 'docs/ui/crops/**'
   pull_request:
     branches: [master, main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   # Run CI on a schedule to catch issues even without new commits
   schedule:
     - cron: '0 3 * * *' # Daily
@@ -42,6 +42,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 # Isolate scheduled nightly runs into their own concurrency group so cron
 # never cancels a post-merge push (nor vice versa), while superseded PR and
@@ -61,7 +62,6 @@ jobs:
     name: Plan
     # Hosted: a short gate must not queue behind lean.ci (docs/ci/latency.md).
     runs-on: ubuntu-latest
-    if: github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     outputs:
       tree_hash: ${{ steps.plan.outputs.tree_hash }}
       orb_build_hash: ${{ steps.plan.outputs.orb_build_hash }}
@@ -83,6 +83,19 @@ jobs:
       run_orb_macos_shell: ${{ steps.plan.outputs.run_orb_macos_shell }}
       run_docker: ${{ steps.plan.outputs.run_docker }}
     steps:
+      # A late synchronize can still say draft after ready_for_review ran on
+      # the previous head. Admit only this exact pair, before fetching history.
+      - name: Confirm this event names the ready candidate
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/${{ github.event.number }}" |
+            jq -e --slurpfile event "$GITHUB_EVENT_PATH" '
+              $event[0].pull_request as $pr |
+              .state == "open" and .draft == false and .number == $pr.number and
+              .head.sha == $pr.head.sha and .base.sha == $pr.base.sha'
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
@@ -121,9 +134,8 @@ jobs:
   test:
     name: Test
     runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-auto-max8c-max20g-ubuntu-2604' || 'ubuntu-latest' }}
-    # Skip CI on draft PRs unless explicitly requested
     needs: plan
-    if: (needs.plan.outputs.run_test == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_test == 'true')
     outputs:
       module_cache_artifact: ${{ steps.upload-module-scope.outputs.artifact-id }}
     steps:
@@ -429,8 +441,7 @@ jobs:
     name: Format & Hygiene
     # Hosted: a short gate must not queue behind lean.ci (docs/ci/latency.md).
     runs-on: ubuntu-latest
-    # Skip CI on draft PRs unless explicitly requested
-    if: github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: plan
     steps:
       - uses: actions/checkout@v6
 
@@ -455,9 +466,8 @@ jobs:
   harness-contract:
     name: Harness Contract Tests
     runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-auto-max4c-max10g-ubuntu-2604' || 'ubuntu-latest' }}
-    # Skip CI on draft PRs unless explicitly requested
     needs: [plan, test]
-    if: always() && (needs.plan.outputs.run_harness_contract == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: always() && (needs.plan.outputs.run_harness_contract == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success')
     steps:
       - uses: actions/checkout@v6
       - name: Download prebuilt Lean binaries from Test
@@ -486,9 +496,8 @@ jobs:
     name: Capability Matrix Contract Check
     # Hosted: a short gate must not queue behind lean.ci (docs/ci/latency.md).
     runs-on: ubuntu-latest
-    # Skip CI on draft PRs unless explicitly requested
     needs: plan
-    if: (needs.plan.outputs.run_capability_matrix == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_capability_matrix == 'true')
     steps:
       - uses: actions/checkout@v6
 
@@ -498,9 +507,8 @@ jobs:
   policy-lint:
     name: Policy Lint
     runs-on: ${{ vars.ORB_LEAN_RUNNERS == 'true' && github.repository == 'Th0rgal/orb' && ((github.event_name != 'workflow_dispatch' || inputs.use_lean_runners) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'lean-auto-max4c-max8g-ubuntu-2604' || 'ubuntu-latest' }}
-    # Skip CI on draft PRs unless explicitly requested
     needs: plan
-    if: (needs.plan.outputs.run_policy_lint == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_policy_lint == 'true')
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-turbo-lean
@@ -536,7 +544,7 @@ jobs:
     # Hosted: Node-only, ~1 min; lean.ci queueing cost more than it ran (docs/ci/latency.md).
     runs-on: ubuntu-24.04
     needs: plan
-    if: (needs.plan.outputs.run_orb_unit == 'true' || needs.plan.outputs.run_orb_browser == 'true' || needs.plan.outputs.run_orb_performance == 'true' || needs.plan.outputs.dist_run_id != '') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_orb_unit == 'true' || needs.plan.outputs.run_orb_browser == 'true' || needs.plan.outputs.run_orb_performance == 'true' || needs.plan.outputs.dist_run_id != '')
     defaults:
       run:
         working-directory: orb
@@ -601,7 +609,7 @@ jobs:
     # Hosted: Node-only, ~1 min; lean.ci queueing cost more than it ran (docs/ci/latency.md).
     runs-on: ubuntu-24.04
     needs: plan
-    if: (needs.plan.outputs.run_orb_unit == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_orb_unit == 'true')
     defaults:
       run:
         working-directory: orb
@@ -636,7 +644,7 @@ jobs:
     # binaries, OS libraries and fonts; no per-shard apt update/install.
     container: mcr.microsoft.com/playwright:v1.55.0-noble
     needs: [plan, orb-build]
-    if: (needs.plan.outputs.run_orb_browser == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_orb_browser == 'true')
     outputs:
       shard_1: ${{ steps.passed.outputs.shard_1 }}
       shard_2: ${{ steps.passed.outputs.shard_2 }}
@@ -765,7 +773,7 @@ jobs:
     # system libraries (lean.ci guests are Ubuntu 26.04; docs/ci-lean-runners.md).
     runs-on: ubuntu-24.04
     needs: plan
-    if: (needs.plan.outputs.run_orb_desktop_shell == 'true' || needs.plan.outputs.desktop_run_id != '') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_orb_desktop_shell == 'true' || needs.plan.outputs.desktop_run_id != '')
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-turbo-lean
@@ -849,7 +857,7 @@ jobs:
     name: Orb macOS Shell & Signer (Swift)
     runs-on: macos-26
     needs: plan
-    if: (needs.plan.outputs.run_orb_macos_shell == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: (needs.plan.outputs.run_orb_macos_shell == 'true')
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v4
@@ -873,7 +881,7 @@ jobs:
     # Hosted only: builds and runs Docker images; lean.ci guests have no Docker (docs/ci-lean-runners.md).
     runs-on: ubuntu-latest
     needs: [plan, test]
-    if: always() && (needs.plan.outputs.run_docker == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: always() && (needs.plan.outputs.run_docker == 'true') && (needs.plan.outputs.run_test != 'true' || needs.test.result == 'success')
     steps:
       - uses: actions/checkout@v6
       - name: Download prebuilt Lean binaries from Test
@@ -1001,6 +1009,7 @@ jobs:
           fetch-depth: 2
       - name: Record checks verified on the actual checkout tree
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           CI_PLAN: ${{ needs.plan.outputs.verification }}
           CI_NEEDS: ${{ toJSON(needs) }}
           PERFORMANCE_VERIFIED: ${{ needs.orb-performance.outputs.verified }}
