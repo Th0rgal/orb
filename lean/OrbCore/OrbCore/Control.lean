@@ -3925,11 +3925,8 @@ private def launchLocalCoreMissionTurn
     -- Publish the generation before the transaction releases the mission DB lock.
     -- A registered one-shot must finish or be stopped, never be displaced.
     if let .ok _ := changed then
-      let localRunId := s!"local-{missionId}-{nextGen}"
-      discard <| query
-        ("INSERT OR REPLACE INTO mission_runs(id,mission_id,generation,execution_state,owner_actor_id,scope_unit,remote_job_id,terminal_reason,created_at,updated_at) " ++
-         "VALUES(?1,?2,CAST(?3 AS INTEGER),'running','local-core',?4,'','',?5,?5);")
-        #[localRunId, missionId, s!"{nextGen}", s!"local-run:{missionId}:{nextGen}", ts]
+      if let .error e ← reserveLocalRunUnlocked st.store.missionsDb missionId nextGen ts then
+        return .error e
       let claimed ← mgr.registration.atomically do
         if (← mgr.stopEpochs.get).getD missionId 0 != launchEpoch then return false
         if (← mgr.activeGroupsRef.get).any (·.1 == missionId) then return false
@@ -3937,7 +3934,14 @@ private def launchLocalCoreMissionTurn
         return true
       if !claimed then return .error "local_run_busy_or_fenced"
     return changed
-  if let .error e := started then return .error e
+  if let .error e := started then
+    -- Registration precedes COMMIT. A failed commit rolls back SQLite only.
+    if e.startsWith "tx_commit_failed:" then
+      mgr.registration.atomically do
+        let gs ← mgr.launchGenerations.get
+        if gs.get? missionId == some nextGen then
+          mgr.launchGenerations.set (gs.erase missionId)
+    return .error e
   let effort? := if effort.trimAscii.toString.isEmpty then none else some effort.trimAscii.toString
   let parsedPerm := OrbBin.ClaudeControl.parsePermissionMode permMode
   let wtArg := if worktreeMode.trimAscii.toString.isEmpty then "local" else worktreeMode.trimAscii.toString

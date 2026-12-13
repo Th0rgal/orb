@@ -172,6 +172,10 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
     "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE c.id='c-real-local';") #[]
   discard <| tick due
   check ((← state) == "1:2:launch_retry:1:interrupted:2") "real failed launch advances the generation and re-arms once"
+  check ((← cellOf db ("SELECT execution_state||':'||terminal_reason||':'||owner_actor_id||':'||scope_unit " ++
+    "FROM mission_runs WHERE mission_id='m-real-local' AND generation=2;") #[]) ==
+    "terminal:launch_failed:local-core:local-run:m-real-local:2")
+    "the failed local launch leaves a durable terminal run for its generation"
   check ((← warmMgr.launchGenerations.get).get? "m-real-local" == none)
     "real failed launch clears its launch-generation slot"
   discard <| tick (due + 59)
@@ -204,6 +208,27 @@ private def verifyProductionLocalFailure (store : CoreStore) (sup : RemoteJobSup
     "real production launcher bounds retries and retires as launch_failed"
   check ((← cellOf db "SELECT status FROM missions WHERE id='m-real-local';" #[]) == "interrupted")
     "exhausted production local failures never strand a ghost-active mission"
+  -- Successful SQL execution without a durable run must not publish the
+  -- generation or release the corresponding claim to a harness.
+  sql db ("INSERT INTO missions(id,title,status,backend,run_generation,created_at,updated_at) " ++
+    "VALUES('m-run-write','wakeup','interrupted',?1,1,'t0','t0');") #[s!"missing-cli-{← newUuidV4}"]
+  sql db ("INSERT INTO mission_continuations(id,mission_id,run_generation,phase,request_id) " ++
+    "VALUES('c-run-write','m-run-write',1,2,'run-write');")
+  let some mr ← getMission? store "m-run-write" | throw (IO.userError "missing run-write mission")
+  let attempt := launchLocalWakeup app mr "run write" (some "old-fixture-session") ⟨"c-run-write","run-write",1⟩
+  sql db ("CREATE TRIGGER ignore_local_run BEFORE INSERT ON mission_runs " ++
+    "WHEN NEW.mission_id='m-run-write' BEGIN SELECT RAISE(IGNORE); END;")
+  check (!(← attempt)) "an ignored run insert rejects the launch"
+  sql db "DROP TRIGGER ignore_local_run;"
+  check ((← cellOf db ("SELECT m.status||':'||m.run_generation||':'||c.phase||':'||c.run_generation " ++
+    "FROM missions m JOIN mission_continuations c ON m.id=c.mission_id WHERE m.id='m-run-write';") #[]) ==
+    "interrupted:1:2:1" && (← warmMgr.launchGenerations.get).get? "m-run-write" == none)
+    "missing run rolls back claim and owner before registration"
+  check (!(← attempt)) "retry reaches the deliberately missing CLI"
+  check ((← cellOf db "SELECT execution_state||':'||terminal_reason FROM mission_runs WHERE mission_id='m-run-write';" #[]) ==
+    "terminal:launch_failed") "the same claim can try again after rollback"
+  check (!(← attempt) && (← cellOf db "SELECT COUNT(*) FROM mission_runs WHERE mission_id='m-run-write';" #[]) == "1")
+    "an old claim cannot start another generation"
   -- Proxied local failure: blocking `codex-home/<id>` with a regular file forces a pre-spawn
   -- exception AFTER `mintMissionProxyToken`, verifying exception handling and token revocation.
   let prevPort ← sup.boundPortRef.get

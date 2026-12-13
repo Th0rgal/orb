@@ -1087,6 +1087,27 @@ def insertMissionRunUnlocked
         s!"{verb} INTO mission_runs(id,mission_id,generation,execution_state,terminal_reason,remote_job_id,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7);"
         #[runId, missionId, generation, executionState, terminalReason, remoteJobId, updatedAt]
 
+/-- Reserve a new local generation under the launcher's immediate transaction.
+    The compatibility writer can retire or upsert rows. Never invoke it over a
+    live owner or a generation already consumed, even on an upgraded database. -/
+def reserveLocalRunUnlocked (db : SqliteDb) (mid : String) (gen : UInt64) (ts : String) :
+    IO (Except String Unit) := do
+  let .ok prior ← sqliteQueryRowsRaw db.handle
+      ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND (generation>=CAST(?2 AS INTEGER) " ++
+       "OR execution_state NOT IN ('terminal','completed','failed','aborted')) LIMIT 1;")
+      #[mid, toString gen] | return .error "local_run_read_failed"
+  if prior.size > 1 then return .error "local_run_busy_or_fenced"
+  let runId := s!"local-{mid}-{gen}"
+  if let .error e ← insertMissionRunUnlocked db runId mid (toString gen) "running" "" "" ts
+      false "local-core" s!"local-run:{mid}:{gen}" then return .error e
+  -- INSERT may succeed without writing a row (e.g. RAISE(IGNORE)).
+  let .ok rows ← sqliteQueryRowsRaw db.handle
+      ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND generation=CAST(?2 AS INTEGER) " ++
+       "AND id=?3 AND execution_state='running' AND remote_job_id='';")
+      #[mid, toString gen, runId] | return .error "local_run_read_failed"
+  if rows.size != 2 then return .error "local_run_write_failed"
+  return .ok ()
+
 /-- Thread-safe wrapper around `insertMissionRunUnlocked` acquiring `db.mu`. -/
 def insertMissionRun
     (db : SqliteDb)
