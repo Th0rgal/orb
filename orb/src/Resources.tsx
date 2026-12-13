@@ -37,6 +37,8 @@ import {
 } from "./resourcesModel";
 import "./resources.css";
 
+const ADJUSTED_TOKENS = "Billions of input-equivalent tokens per hour. Output and cache tokens are weighted by estimated model price ratios. Usage history shows unweighted counts.";
+
 const FLEET_RANGES: Array<{ id: ResourcesWindowRange; label: string }> = [
   { id: "30m", label: "30m" },
   { id: "1h", label: "1h" },
@@ -360,9 +362,10 @@ export default function Resources(props: {
         type="button"
         class={`res-seg-btn ${metric() === "raw" ? "is-active" : ""}`}
         data-testid="res-metric-raw"
+        title={dualCurves() || lens() === "inference" ? ADJUSTED_TOKENS : undefined}
         onClick={() => setMetric("raw")}
       >
-        {wideFlows() && (!isMissionMode() || submode() === "flow") ? "B tok/h · vCPU" : rawUnitLabel()}
+        {dualCurves() ? "Adjusted B tok/h · vCPU" : rawUnitLabel()}
       </button>
       <button
         type="button"
@@ -959,7 +962,7 @@ export default function Resources(props: {
       </div>
   );
 
-  const rawUnitLabel = createMemo(() => (lens() === "compute" ? "vCPU" : "B tok/h"));
+  const rawUnitLabel = createMemo(() => (lens() === "compute" ? "vCPU" : "Adjusted B tok/h"));
 
   return (
     <div class="res-page" data-testid="resources-page">
@@ -1031,7 +1034,7 @@ export default function Resources(props: {
             data-testid="res-summary-stamp"
             title={
               lens() === "inference" && metric() === "raw"
-                ? "Price-adjusted input-equivalent tokens (output & cache tokens scaled by model price ratio)"
+                ? ADJUSTED_TOKENS
                 : undefined
             }
           >
