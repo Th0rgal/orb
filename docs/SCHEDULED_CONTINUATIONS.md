@@ -31,6 +31,13 @@ even after a Core restart; a new mission run can register wake-ups again. The ac
 also rejects already-queued delivery commands whose occurrence was revoked by Stop.
 The main queue rechecks revocation at dequeue; scheduled messages cannot bypass
 that check through a parked native session.
+
+Core-hosted local launches reserve a running `mission_runs` row in the same
+transaction that advances the mission and claimed wake-up generation. A live
+owner, a previously consumed generation or a missing insert prevents launch.
+A failed launch after reservation leaves a terminal run with `launch_failed`.
+The scheduler can then retry at a new generation.
+
 An ordinary follow-up does not cancel the next wake-up. Reading/acknowledging
 the preceding response also preserves automatic delivery of its wake-up.
 Continuations that pile up behind a busy mission follow
