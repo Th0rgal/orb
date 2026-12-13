@@ -42,6 +42,9 @@ const UTF8_ENCODER = new TextEncoder();
 
 export interface StoredEvent {
   id: number;
+  mission_id?: string;
+  inbox_preview?: boolean;
+  truncated?: boolean;
   event_id?: string | null;
   sequence: number;
   event_type: string;
@@ -224,6 +227,7 @@ export async function getMissionEventPage(
  return {events,reset:cursor.since!==undefined&&max!==undefined&&cursor.since>max,nextCursor,pageMax,hasMore:more==='true'};
 }
 export type MissionOpenBundle = {
+  recovery?: Record<string, unknown> | null;
   protocol: 1;
   mission?: import("./api").Mission;
   events: StoredEvent[];
@@ -271,6 +275,7 @@ export async function getMissionOpenBundle(
   const originKey = `${base}::${String(getServerBuildHash(base))}`;
   if (unsupportedMissionOpenOrigins.has(originKey)) return null;
   const params = new URLSearchParams();
+  params.set("recovery", "1");
   if (opts?.since !== undefined) params.set("since_seq", String(opts.since));
   if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
   params.set("max_payload", String(opts?.maxPayload ?? MAX_EVENT_PAYLOAD));
