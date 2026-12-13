@@ -262,3 +262,53 @@ it("resolves document links without escaping the source", () => {
     "/workspace/README.md",
   );
 });
+
+describe("workspace identity across file operations", () => {
+  it.each([["A", "B"], ["A", undefined], [undefined, "B"]])("rejects a change from %s to %s under the same source ID", async (initial, changed) => {
+    const { createFileClient, downloadFileChunks } = await import("../src/fileResources");
+    const original = globalThis.fetch;
+    const revisions: unknown[] = [];
+    globalThis.fetch = async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (body.action === "roots") return Response.json({
+        sources: [{ id: "workspace", available: true, source_revision: initial }],
+      });
+      revisions.push(body.source_revision);
+      return Response.json({ source_revision: body.offset ? changed : initial,
+        size: 2, bytes: [42], next: body.offset + 1 });
+    };
+    try {
+      const client = createFileClient({ project: "same" });
+      await client.roots();
+      await expect(downloadFileChunks(client.call, { source: "workspace", path: "same.svg" }))
+        .rejects.toThrow(/workspace changed/i);
+      expect(revisions).toEqual([initial, initial]);
+    } finally { globalThis.fetch = original; }
+  });
+});
+
+it("does not reuse cached Markdown images after the workspace behind one ID changes", async () => {
+  const { createFileClient } = await import("../src/fileResources");
+  const original = globalThis.fetch;
+  let revision = "A";
+  globalThis.fetch = async (_, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (body.action === "roots") return Response.json({
+      sources: [{ id: "workspace", available: true, source_revision: revision }],
+    });
+    expect(body.source_revision).toBe(revision);
+    return Response.json({ source_revision: revision, size: 1, bytes: [revision.charCodeAt(0)], next: 1 });
+  };
+  const load = async () => {
+    const client = createFileClient({ project: "cached-image" });
+    return client.loadImage("hero.png", async () => {
+      await client.roots();
+      return [{ source: "workspace", path: "hero.png", name: "hero.png", kind: "file" }];
+    }, "workspace");
+  };
+  try {
+    expect(await load()).toContain("base64,QQ==");
+    revision = "B";
+    expect(await load()).toContain("base64,Qg==");
+  } finally { globalThis.fetch = original; }
+});
