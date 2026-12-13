@@ -66,11 +66,9 @@ export function FileReference(p: { raw: string; link?: boolean; children?: JSX.E
       .resolve(raw)
       .then((r) => {
         if (!cancelled) setMatches(r);
-      })
-      .catch(swallow("fileReference.resolve"))
-      .finally(() => {
         if (!cancelled) setChecked(true);
-      });
+      })
+      .catch(swallow("fileReference.resolve"));
     onCleanup(() => {
       cancelled = true;
     });
