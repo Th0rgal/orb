@@ -42,6 +42,49 @@ theorem display_safe (v scope kind spent : UInt8)
         <;> split at h
         <;> simp at h
 
+/-- For an admitted decision the terminal outcome is neither lost nor invented.
+    Compare the action bits consumed by clients, independently of page progress. -/
+theorem outcome_iff (v scope kind spent : UInt8)
+    (c lo hi t m rev row rr : UInt64)
+    (ok : recoverAnswerStep v scope kind spent c lo hi t m rev row rr ≠ 0) :
+    let action := recoverAnswerStep v scope kind spent c lo hi t m rev row rr &&& 15
+    (action = 5 ↔ kind = 2) ∧ (action = 6 ↔ kind = 3) ∧ (action = 7 ↔ kind = 4) := by
+  by_cases hk : kind = 1
+  · subst kind
+    simp [recoverAnswerStep]
+    (repeat' split) <;> decide
+  · simp [recoverAnswerStep, hk] at ok
+    have choices : kind = 0 ∨ kind = 2 ∨ kind = 3 ∨ kind = 4 := by
+      have bounded := ok.2.2.1
+      simp [← UInt8.toNat_inj, UInt8.le_iff_toNat_le] at bounded hk ⊢
+      omega
+    rcases choices with h | h | h | h <;> subst kind <;> simp [recoverAnswerStep] at ok ⊢
+    all_goals split
+    all_goals try (split <;> decide)
+    all_goals simp_all <;> grind
+
+/-- Exhaustion requires manual retry exactly when a text reply is still
+    missing range coverage or the matching immutable row. -/
+theorem retry_iff (v scope kind spent : UInt8)
+    (c lo hi t m rev row rr : UInt64)
+    (ok : recoverAnswerStep v scope kind spent c lo hi t m rev row rr ≠ 0) :
+    (recoverAnswerStep v scope kind spent c lo hi t m rev row rr &&& 15) = 8 ↔
+      kind = 1 ∧ spent = 1 ∧ ((c < t ∧ hi < t) ∨ row ≠ m ∨ rr ≠ rev) := by
+  by_cases hk : kind = 1
+  · subst kind
+    simp [recoverAnswerStep] at ok ⊢
+    split
+    · grind
+    · by_cases less : c < hi <;> simp [less]
+      all_goals (repeat' split) <;> simp_all <;> grind
+  · simp [recoverAnswerStep, hk] at ok
+    have choices : kind = 0 ∨ kind = 2 ∨ kind = 3 ∨ kind = 4 := by
+      have bounded := ok.2.2.1
+      simp [← UInt8.toNat_inj, UInt8.le_iff_toNat_le] at bounded hk ⊢
+      omega
+    rcases choices with h | h | h | h <;> subst kind <;> simp [recoverAnswerStep]
+    all_goals (repeat' split) <;> decide
+
 /-- The cursor read back after a successful transaction. Failed transactions
     retain the old cursor. This function consumes the ABI commit bit. -/
 def commit (cursor hi : UInt64) (code : UInt8) : UInt64 :=

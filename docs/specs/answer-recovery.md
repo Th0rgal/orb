@@ -31,7 +31,11 @@ without evidence remain on the existing path.
 ## What Lean checks
 
 In `lean/Orb/RecoverySpec.lean`, `display_safe` and `commit_safe` constrain
-the actual exported decision for arbitrary unsigned inputs. `advance`,
+the actual exported decision for arbitrary unsigned inputs. For admitted
+decisions, `outcome_iff` distinguishes explicit no output, failure and
+cancellation. `retry_iff` requires exhaustion and a missing range or body
+for a text answer. Shared fixtures witness every action with and without
+cursor advancement, plus refusal. `advance`,
 `replay`, `split_page` and `catches_up` reason about consuming the commit
 bit across sparse deliveries. `isolated`, `lookup_sound` and `matches_history`
 compare visible text to a scoped lookup over an immutable history.

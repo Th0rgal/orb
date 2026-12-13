@@ -42,7 +42,7 @@ For each export the corpus includes six boundary vectors (0, 1, 2, 3, maximum,
 maximum minus one) and two reproducibly seeded random vectors: 1520 base cases
 across the current 190 public exports (1024 base / 1044 total at the 128-export
 execution head `3c70e5ada` recorded below). Lean-witnessed domain mutation
-vectors and 25 answer recovery fixtures extend a current 190-export run to 1580 cases.
+vectors and 30 answer recovery fixtures extend a current 190-export run to 1585 cases.
 This small scalar corpus is not exhaustive fuzzing. Stock Lean executes wrappers
 calling the actual exported Lean definitions. Those wrappers also compile via
 stock `lean -c` and `leanc`. Native C is compiled from the vendored artifact;
