@@ -1,0 +1,71 @@
+name: Disposable aggregate regression
+on:
+  pull_request:
+    branches: [probe/orb-ci-20261213-base]
+    types: [opened, synchronize]
+permissions:
+  contents: read
+jobs:
+  failure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: exit 1
+  advisory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: exit 1
+  required:
+    needs: failure
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          if echo "$RESULTS" | grep -qE '"(failure|cancelled)"'; then exit 1; fi
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: |
+          python3 - <<'PY'
+          from scripts import ci_plan as c
+          import os, json
+          pr=json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]
+          sha=os.environ["GITHUB_SHA"]
+          d=c.load_domains()
+          plan={**c.tree_inputs(),"jobs":sorted(c.all_jobs(d))}
+          needs={job.removeprefix("wf:"):{"result":"success","outputs":{"verified_sha":sha}} for job in plan["jobs"]}
+          needs["orb-build"]={"result":"success"}
+          shards=needs["orb-browser"]["outputs"]
+          for i in c.BROWSER_SHARDS:
+              if i!=6: shards[f"shard_{i}"]=sha
+          def check(pr):
+              c.check_candidate(plan,needs,"ci","pull_request",sha,d,pr)
+          def reject(pr,why):
+              try: check(pr)
+              except ValueError as e:
+                  if why not in str(e): raise
+                  print("REJECT",e)
+              else: raise AssertionError(why)
+          reject(pr,"browser shard 6")
+          shards["shard_6"]=sha
+          reject(dict(pr,base={"sha":pr["head"]["sha"]}),"expected a ready PR merge")
+          check(pr)
+          print("PASS complete synthetic fixture",sha)
+          PY
+  independent:
+    needs: fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "Required fixture passed independently of advisory"
+
