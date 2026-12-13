@@ -116,7 +116,9 @@ transcript record as its rows. It includes the scoped cursor, terminal
 reference, retry state and any materialized answer identity. Restore checks
 scope, cursor and that identity against the hydrated rows. A missing body
 requires reanchoring. A restored row never authorizes completion by itself.
-The next authenticated open must attest it again. Shadow observations remain
+The next authenticated open must attest it again. A transport stall resumes
+the accepted prefix. A conflicting delivery or rollback requires a fresh
+anchor before reusing a cursor. Shadow observations remain
 volatile. A sparse covered suffix can resume even if it contains no chat rows.
 
 ## Reproduction

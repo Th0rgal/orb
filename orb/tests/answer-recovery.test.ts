@@ -742,3 +742,38 @@ it("rejects a conflicting terminal replay and a canary switch during the initial
     sessionStorage.removeItem("orb.answerRecovery.canary");
   }
 });
+
+it("reanchors after a retry conflict or rollback instead of replaying the rejected cursor", async () => {
+  const { refreshTranscript } = await import("../src/missionCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  const mid = { ...raw, sequence: 90, id: 8, content: "Progress" };
+  const full = { ...suffix, recovery: { ...suffix.recovery, after: "0" }, events: [mid, raw] };
+  try {
+    for (const rollback of [true, false]) {
+      sessionStorage.setItem("orb.answerRecovery.canary", "m");
+      putTranscript("m", { items: [], stream: [] });
+      open.mockReset().mockResolvedValueOnce({ ...page, events: [mid], page_max_seq: 90,
+        recovery: { ...ref, through: "90" } }).mockResolvedValueOnce(null);
+      const retry = await refreshTranscript("m", true);
+      expect(retry.answerObservation?.action).toBe("retry");
+      if (rollback) sessionStorage.removeItem("orb.answerRecovery.canary");
+      else {
+        open.mockResolvedValueOnce({ ...suffix, recovery: {
+          ...suffix.recovery, after: "90", message: null, outcome: "failed",
+        } });
+        const rejected = await refreshTranscript("m");
+        expect(rejected.answerIncomplete).toBe(true);
+        expect(rejected.cursor).toBe(90);
+        expect(rejected.stream).toEqual(retry.stream);
+      }
+      open.mockResolvedValueOnce(full);
+      const done = await refreshTranscript("m");
+      expect(open.mock.calls.map(([, opts]) => opts?.since)).toEqual(rollback ? [undefined, 90, undefined] : [undefined, 90, 90, undefined]);
+      expect(done.stream.map(row => row.sequence)).toEqual([90, 93]);
+      expect(done.cursor).toBe(94);
+    }
+  } finally {
+    open.mockRestore();
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+  }
+});

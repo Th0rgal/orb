@@ -609,10 +609,11 @@ export function hydrateTranscriptFromDisk(
             persistScope, id, persisted.answerCheckpoint, hydrated.cursor, hydratedStream,
           ) : undefined;
           hydrated.answerObservation = observation;
-          hydrated.answerIncomplete = selected && (!observation || observation.action === "retry");
+          hydrated.answerIncomplete = selected && (!observation || observation.action === "retry" ||
+            persisted.answerCheckpoint.reanchor === true);
           if (!observation) {
             hydrated.answerCheckpoint = undefined;
-            if (selected) hydrated.cursor = undefined;
+            hydrated.cursor = undefined;
           }
         }
         saveSnapshot(scope, hydrated, false, options?.syncBump === true);
@@ -1241,6 +1242,16 @@ export function missingReplyCursor(stream: readonly StreamEvent[]): number | und
   }
 }
 
+// Retain the immutable evidence to check a fresh request, but do not
+// repeatedly replay a cursor that just produced conflicting rows.
+function rejectedRecovery(previous?: TranscriptSnap): TranscriptSnap {
+  return {
+    ...(previous ?? { stream: [], items: [] }),
+    ...(previous?.answerCheckpoint ? { answerCheckpoint: { ...previous.answerCheckpoint, reanchor: true } } : {}),
+    answerIncomplete: true,
+  };
+}
+
 async function fetchTranscript(
   id: string,
   opts?: {
@@ -1288,7 +1299,8 @@ async function fetchTranscript(
     cachedPrevious.cursor > 1 &&
     !cachedPrevious.stream.some((e) => e.type === "assistant_message" || e.type === "text_delta" || e.type === "tool_call"),
   );
-  const previous = !resume && hasCursorGap ? undefined : cachedPrevious;
+  const reanchor = rawPrevious?.answerCheckpoint && (!selected || rawPrevious.answerCheckpoint.reanchor);
+  const previous = reanchor || (!resume && hasCursorGap) ? undefined : cachedPrevious;
   const baselineSnap = peekTranscript(id);
   const baselineSeqs = new Set<number>();
   for (const ev of baselineSnap?.stream ?? []) {
@@ -1404,7 +1416,7 @@ async function fetchTranscript(
       if (adapter && canary) {
         const verdict = adapter.checkInitialPage(openScope, id, bundle, previous, historyReset ? undefined : baseline);
         if (verdict === "reanchor") return fetchTranscript(id, { ...opts, forceFull: true });
-        if (verdict === "conflict") return { ...(baseline ?? { stream: [], items: [] }), answerIncomplete: true };
+        if (verdict === "conflict") return rejectedRecovery(baseline);
         historyReset ||= verdict === "reset";
       }
       tailSettled = true;
@@ -1517,14 +1529,14 @@ async function fetchTranscript(
       const recovery = await adapter?.reconcileOpen(transcriptPersistScope, checkOpen, id, bundle, stream, previous, requestOpts);
       checkOpen();
       if (recovery?.active && !recovery.compatible) {
-        return { ...(peekReadyTranscript(id) ?? baseline ?? { stream: [], items: [] }), answerIncomplete: true };
+        return rejectedRecovery(peekReadyTranscript(id) ?? baseline);
       }
       if (recovery?.active && !historyReset) {
         const latest = peekReadyTranscript(id);
         const retained = latest ?? baseline;
         if (retained && (!recovery.compatible?.(retained.stream) ||
             (baseline && baseline !== retained && !recovery.compatible(baseline.stream)))) {
-          return { ...retained, answerIncomplete: true };
+          return rejectedRecovery(retained);
         }
       }
       let answerObservation = recovery?.observation;

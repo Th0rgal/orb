@@ -9,6 +9,7 @@ export interface AnswerCheckpoint {
   storedId?: number;
   eventId?: string;
   retry: boolean;
+  reanchor?: boolean;
 }
 
 // A single, explicitly selected mission in this window. Closing the window
