@@ -968,6 +968,13 @@ class PlannerCoverageTest(unittest.TestCase):
         build = workflow.split("  orb-build:\n", 1)[1].split("  orb-unit:\n", 1)[0]
         self.assertEqual(workflow.count("run: pnpm build"), 1)
         self.assertIn("run: pnpm build", build)
+        unit = workflow.split("  orb-unit:\n", 1)[1].split("  orb-browser:\n", 1)[0]
+        self.assertIn("    needs: plan\n", unit)
+        self.assertNotIn("download-artifact", unit)
+        self.assertIn("run: node --test scripts/check-bundle.test.mjs", unit)
+        self.assertIn("run: pnpm test", unit)
+        self.assertLess(build.index("run: pnpm build"), build.index("run: pnpm check:bundle"))
+        self.assertLess(build.index("run: pnpm check:bundle"), build.index("actions/upload-artifact"))
         self.assertIn("needs: [plan, orb-build]", browser)
         self.assertIn("if: matrix.shard == 1", browser)
         self.assertIn("if: matrix.shard == 2", browser)
