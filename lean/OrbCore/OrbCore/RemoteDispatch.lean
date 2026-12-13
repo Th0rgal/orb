@@ -1892,10 +1892,7 @@ private def settleWakeupClaimUnlocked (store : CoreStore) (claim : WakeupClaim)
   let fence := "id=?1 AND request_id=?2 AND phase=2 AND dispatch_job_id=?3"
   let args := #[claim.id, claim.requestId, jobId]
   let .ok rows ← query ("SELECT c.mission_id,c.run_generation,c.recurrence,c.stop_after_first,c.error, " ++
-    "m.run_generation,m.status, EXISTS(SELECT 1 FROM mission_continuations n WHERE n.mission_id=c.mission_id " ++
-    "AND n.phase=1 AND ((c.trigger_kind='time' AND n.trigger_kind='time') OR " ++
-    "(c.trigger_kind IN ('job','durable_job_terminal') AND n.trigger_kind IN ('job','durable_job_terminal') AND n.job_id=c.job_id) OR " ++
-    "(n.trigger_kind=c.trigger_kind AND n.job_id=c.job_id))) " ++
+    "m.run_generation,m.status, " ++ wakeupReplacedSql ++
     "FROM mission_continuations c JOIN missions m ON m.id=c.mission_id WHERE " ++
     "c.id=?1 AND c.request_id=?2 AND c.phase=2 AND c.dispatch_job_id=?3;") args
     | return .error "wakeup_claim_read_failed"
@@ -4779,7 +4776,7 @@ def migrateLegacyAutomations (store : CoreStore) (nowSec : UInt64) : IO Nat := d
             -- were already cancelled, revoked, superseded, or completed in `mission_continuations`.
             let .ok priorSlotRows ← query
               ("SELECT 1 FROM mission_continuations WHERE mission_id=?1 AND phase IN (3,4) " ++
-               "AND ((?2='time' AND trigger_kind='time') OR (?2='durable_job_terminal' AND trigger_kind IN ('job','durable_job_terminal') AND job_id=?3)) LIMIT 1;")
+               "AND ((?2='time' AND " ++ missionTimerSql "" ++ ") OR (?2='durable_job_terminal' AND trigger_kind IN ('job','durable_job_terminal') AND job_id=?3)) LIMIT 1;")
               #[mid, effTrigKind, jobId] | return .error "legacy_automation_slot_check_failed"
             if priorSlotRows.size > 1 then return .ok false
             let .ok inserted ← query
@@ -4787,7 +4784,7 @@ def migrateLegacyAutomations (store : CoreStore) (nowSec : UInt64) : IO Nat := d
                 "SELECT ?1,?2,CAST(?3 AS INTEGER),1,CAST(?4 AS INTEGER),?5,?13,?6,?7,?8,'legacy-automations-migration','',?9,CAST(?10 AS INTEGER),?11,?11 " ++
                 "WHERE EXISTS(SELECT 1 FROM automations WHERE id=?12 AND active=1) AND NOT EXISTS(" ++
                 "SELECT 1 FROM mission_continuations WHERE mission_id=?2 AND phase IN (1,2) " ++
-                "AND ((?5='time' AND trigger_kind='time') OR (?5='durable_job_terminal' AND trigger_kind IN ('job','durable_job_terminal') AND job_id=?8))) RETURNING id;")
+                "AND ((?5='time' AND " ++ missionTimerSql "" ++ ") OR (?5='durable_job_terminal' AND trigger_kind IN ('job','durable_job_terminal') AND job_id=?8))) RETURNING id;")
                #[cid, mid, s!"{effRunGen}", s!"{dueEpoch}", effTrigKind, prompt, reqId, jobId, recurrenceStr, stopFirstInt, nowIso, aid, effReason]
               | return .error "legacy_automation_insert_failed"
             if inserted.size ≤ 1 then return .ok false
