@@ -4414,4 +4414,40 @@ def privdUserExecStep
   else
     1
 
+/-- Resolve a terminal notification against an authoritative mission history page.
+
+The store must check mission, attempt, epoch and projection identity before setting
+`sameScope`. Pass the current cursor twice for a notice without a page. Otherwise
+`(after, through]` certifies coverage, even for sparse projections. Never substitute
+a maximum seen sequence. A body is an immutable materialized row, identified by
+event sequence and revision within that scope. Zero row sequence means absent.
+
+Terminal kind 0 pending, 1 answer, 2 explicit no-output, 3 failure, 4 cancellation.
+Low nibble 0 refuse, 1 pending, 2 fetch range, 3 fetch named body, 4 show answer,
+5 no-output, 6 failure, 7 cancelled, 8 offer Retry. Bit 4 instructs the adapter to
+commit the page rows and `through` atomically before showing the outcome. -/
+@[inline, export orb_recover_answer_step]
+def recoverAnswerStep
+    (version sameScope terminalKind exhausted : UInt8)
+    (covered after through terminalSeq messageSeq revision rowSeq rowRevision : UInt64) : UInt8 :=
+  let badRange := after > through || (through > covered && after != covered)
+  let badTerminal := if terminalKind == 1 then
+      messageSeq == 0 || messageSeq > terminalSeq
+    else
+      messageSeq != 0 || revision != 0 || ((terminalKind == 0) != (terminalSeq == 0))
+  if version != 1 || sameScope != 1 || terminalKind > 4 || exhausted > 1 ||
+      badRange || badTerminal || (rowSeq == 0 && rowRevision != 0) then 0
+  else
+    let advance := covered < through
+    let next := if advance then through else covered
+    let action : UInt8 :=
+      if terminalKind == 0 then 1
+      else if terminalKind == 2 then 5
+      else if terminalKind == 3 then 6
+      else if terminalKind == 4 then 7
+      else if next < terminalSeq then (if exhausted == 1 then 8 else 2)
+      else if rowSeq != messageSeq || rowRevision != revision then (if exhausted == 1 then 8 else 3)
+      else 4
+    if advance then action + 16 else action
+
 end Orb.Kernel

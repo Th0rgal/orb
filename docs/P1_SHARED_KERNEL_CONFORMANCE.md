@@ -1,8 +1,8 @@
 # Shared-kernel conformance: implementation and limits
 
 `scripts/run_shared_kernel_conformance.py` executes every public symbol in
-`shared/orb-spec/kernel_abi.json`: 150 Orb exports and 41 LeanSys exports (191
-public exports across the 192-entry manifest after `#1488` added
+`shared/orb-spec/kernel_abi.json`: 149 Orb exports and 41 LeanSys exports (190
+public exports across the 191-entry manifest after `#1488` added
 `orb_slot_bypass_step`, live node resize / coordinator lane added
 `orb_node_resize_step` and `orb_node_lane_step`, Phase R2b added
 `orb_wire_verify_slice_io`, `orb_wire_encode_slice_step`, and
@@ -39,10 +39,10 @@ of command logs bind the supplied local receipts; dynamic libraries, operating
 system, compiler correctness and hardware execution remain assumptions.
 
 For each export the corpus includes six boundary vectors (0, 1, 2, 3, maximum,
-maximum minus one) and two reproducibly seeded random vectors: 1528 base cases
-across the current 191 public exports (1024 base / 1044 total at the 128-export
+maximum minus one) and two reproducibly seeded random vectors: 1520 base cases
+across the current 190 public exports (1024 base / 1044 total at the 128-export
 execution head `3c70e5ada` recorded below). Lean-witnessed domain mutation
-vectors extend a current 191-export run to 1564 cases.
+vectors and 25 answer recovery fixtures extend a current 190-export run to 1580 cases.
 This small scalar corpus is not exhaustive fuzzing. Stock Lean executes wrappers
 calling the actual exported Lean definitions. Those wrappers also compile via
 stock `lean -c` and `leanc`. Native C is compiled from the vendored artifact;
@@ -182,8 +182,8 @@ Evidence directory: `/srv/sandboxed-storage/host-tmp/opencode/p1-final-e585ba9-2
 | `case-receipts.jsonl` | `c34b6a17857a35845ad8d6ec3c925fac7e8afb252dd216f0cc88cef19dd16939` |
 
 These are local unsigned receipts, not durable public artifact hosting or proof
-of complete host wiring. On current `master` (192 manifest entries including
-`orb_slot_bypass_step`, `orb_node_resize_step`, `orb_node_lane_step`, the Phase R2b `orb_wire_*_slice_*` exports, Phase R3 Cluster 1–4 partial evidence, the `dgx-spark` / `lean-sys` `c8449e0` gates, Phase R4 Scroll / Stream / Transcript zero-copy slice ABI exports, `orb_placement_merge_step`, Wave 3.2 / Wave 4 scanner, pacer, confinement, DAG, FTS5, UTF-16, and `LeanSys` host-gate evidence, `orb_model_account_{admit,score}`, the Phase R2-A `orb_epoch_fence_step`, `orb_effect_outbox_step`, and `orb_crash_boundary_step` exports, `orb_activation_rollback_admit` / `orb_remote_replay_step`, the fast memory / Paloma handoff exports, the `#1497` / `#1553` / `#1552` / `#352` gates, `orb_sidebar_{move_target_admit,drag_step}`, the Phase R6-A `orb_followup_queue_step`, `orb_transport_epoch_step`, and `orb_stream_open_tail_cap_step` exports, client link-budget / EWMA RTT pacing `orb_{rtt_ewma,client_link_budget}_step`, and multi-user RBAC / placement / spend / `orb-privd` user confinement `orb_{multiuser_rbac_step,placement_role_admit,user_spend_cap_step,privd_user_exec_step}`), the coverage registry remains **129 partial / 63
+of complete host wiring. On current `master` (191 manifest entries including
+`orb_slot_bypass_step`, `orb_node_resize_step`, `orb_node_lane_step`, the Phase R2b `orb_wire_*_slice_*` exports, Phase R3 Cluster 1–4 partial evidence, the `dgx-spark` / `lean-sys` `c8449e0` gates, Phase R4 Scroll / Stream / Transcript zero-copy slice ABI exports, `orb_placement_merge_step`, Wave 3.2 / Wave 4 scanner, pacer, confinement, DAG, FTS5, UTF-16, and `LeanSys` host-gate evidence, `orb_model_account_{admit,score}`, the Phase R2-A `orb_epoch_fence_step`, `orb_effect_outbox_step`, and `orb_crash_boundary_step` exports, `orb_activation_rollback_admit` / `orb_remote_replay_step`, the fast memory / Paloma handoff exports, the `#1497` / `#1553` / `#1552` / `#352` gates, `orb_sidebar_{move_target_admit,drag_step}`, the Phase R6-A `orb_followup_queue_step`, `orb_transport_epoch_step`, and `orb_stream_open_tail_cap_step` exports, client link-budget / EWMA RTT pacing `orb_{rtt_ewma,client_link_budget}_step`, and multi-user RBAC / placement / spend / `orb-privd` user confinement `orb_{multiuser_rbac_step,placement_role_admit,user_spend_cap_step,privd_user_exec_step}`), the coverage registry remains **127 partial / 64
 unconnected** (`acceptance: INCOMPLETE`; 23 partial / 106 unconnected across the
 129 entries at execution head `3c70e5ada`). Physical iPhone/Pixel execution
 remains blocked. See [P3 target qualification](P3_TARGET_QUALIFICATION_REPORT.md)

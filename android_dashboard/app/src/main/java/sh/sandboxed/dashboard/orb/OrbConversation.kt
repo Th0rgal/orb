@@ -1048,6 +1048,10 @@ fun OrbConversationPage(
         }
     }
 
+    // Shadow observations have no effect on persistence, rendering or network requests.
+    val recoveryObservation = remember(missionId, core) {
+        java.util.concurrent.atomic.AtomicReference<OrbAnswerRecovery.Observation?>()
+    }
     val historyLoadMutex = remember(missionId) { kotlinx.coroutines.sync.Mutex() }
 
     fun mergeMissionEvents(existing: List<OrbRow>, incoming: List<OrbRow>): List<OrbRow> {
@@ -1191,6 +1195,16 @@ fun OrbConversationPage(
                             detail = OrbJSON.dict(openBundle["mission"])
                             val spineRows = OrbJSON.dictList(openBundle["spine"]).map { OrbRow(it) }
                             val tailRows = OrbJSON.dictList(openBundle["events"]).map { OrbRow(it) }
+                            if (cid == targetId && account == OrbDisk.currentScope()) {
+                                val since = lastSeq?.toLong()?.takeIf { it > 0 }
+                                val base = if (since == null) spineRows else existingForCid
+                                recoveryObservation.set(
+                                    OrbAnswerRecovery.observe(
+                                        account, cid, openBundle, base.asSequence() + tailRows.asSequence(),
+                                        since, recoveryObservation.get()
+                                    )
+                                )
+                            }
                             val hasMore = OrbJSON.bool(openBundle, "has_more") == true
                             val spineHasMore = openBundle["spine_has_more"] as? Boolean
                             val coldSpineTruncated =

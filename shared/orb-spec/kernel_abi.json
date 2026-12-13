@@ -6273,6 +6273,68 @@
         "method": "orbPrivdUserExecStep",
         "ret": "jint"
       }
+    },
+    {
+      "name": "orb_recover_answer_step",
+      "ret": "uint8_t",
+      "params": [
+        {
+          "name": "version",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "sameScope",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "terminalKind",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "exhausted",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "covered",
+          "type": "uint64_t"
+        },
+        {
+          "name": "after",
+          "type": "uint64_t"
+        },
+        {
+          "name": "through",
+          "type": "uint64_t"
+        },
+        {
+          "name": "terminalSeq",
+          "type": "uint64_t"
+        },
+        {
+          "name": "messageSeq",
+          "type": "uint64_t"
+        },
+        {
+          "name": "revision",
+          "type": "uint64_t"
+        },
+        {
+          "name": "rowSeq",
+          "type": "uint64_t"
+        },
+        {
+          "name": "rowRevision",
+          "type": "uint64_t"
+        }
+      ],
+      "jni": {
+        "method": "orbRecoverAnswerStep",
+        "ret": "jint"
+      }
     }
   ]
 }
