@@ -48,18 +48,31 @@ lean.ci guests also ship
 without Rust: on a turbo-lean cache miss, `setup-turbo-lean` installs a pinned
 minimal Rust 1.99.1 through `rustup-init`. Fork pull requests, fork repositories,
 other non-default-branch events, tags, other events, and unset/false variables preserve
-each job's original hosted runner:
+each job's hosted fallback.
 
 | Workflow | Jobs | Hosted fallback |
 | --- | --- | --- |
 | CI | orb-build, orb-unit, orb-browser, orb-performance, orb-desktop-shell | `ubuntu-24.04` |
-| CI | plan, test, fmt, harness-contract, capability-matrix, policy-lint, docker, ci-ok | `ubuntu-latest` |
-| Kernel ABI | plan, kernel-abi | `ubuntu-latest` |
+| CI | test, harness-contract, policy-lint, docker | `ubuntu-24.04` |
+| CI | plan, fmt, capability-matrix, ci-ok | `ubuntu-latest` |
+| Kernel ABI | kernel-abi | `ubuntu-24.04` |
+| Kernel ABI | plan | `ubuntu-latest` |
 | Kernel ABI | kernel-ok (aggregator stays hosted) | `ubuntu-latest` |
+
+Hosted producers sharing native objects use Ubuntu 24.04. A hosted 26.04
+image selected amd64v3 packages, including a glibc startup object that
+can require x86-64-v3 even when compiling for baseline. The lean.ci 26.04
+image has produced baseline links. On either route the setup action probes
+both `LEAN_CC` and the `cc` used by LeanSys, and refuses an unconfirmed
+or higher ISA floor before restoring native objects. If the probe fails,
+inspect `readelf -n "$(cc -print-file-name=Scrt1.o)"` and use a baseline
+image. Changing the compiler policy rotates both the Lake and ccache keys,
+including partial restores. The ELF note checks the declared minimum.
+Exercise the linked release on the oldest supported CPU as well.
 
 The macOS job remains on `macos-26`. This change does not alter push path filters.
 `python3 -m unittest -v scripts/test_ci_plan.py` tests the actual runner expressions
-against the explicit original-label inventory, including PR and disabled cases.
+against the explicit fallback inventory, including PR and disabled cases.
 
 ## Thomas's approval and rollout checklist
 
