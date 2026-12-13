@@ -117,8 +117,8 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.dependsOn(stageRobolectricSdk)
-            it.inputs.files(robolectricSdk)
-            it.systemProperty("robolectric.dependency.dir", robolectricSdkDirectory.get().asFile.absolutePath)
+            it.inputs.files(robolectricSdk).withPathSensitivity(PathSensitivity.NAME_ONLY)
+            it.systemProperty("robolectric.dependency.dir", robolectricSdkDirectory.get().asFile.relativeTo(it.workingDir).path)
             it.systemProperty("robolectric.offline", "true")
             // Tests read the cross-platform tables in shared/orb-spec straight from the repo.
             it.systemProperty("orb.spec.dir", rootProject.file("../shared/orb-spec").absolutePath)
@@ -174,7 +174,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(composeBom)
     testImplementation(libs.robolectric)
-    add(robolectricSdk.name, "org.robolectric:android-all-instrumented:15-robolectric-13954326-i7")
+    add(robolectricSdk.name, libs.androidInstrumentedSdk)
     testImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)
