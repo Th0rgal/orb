@@ -262,3 +262,27 @@ it("resolves document links without escaping the source", () => {
     "/workspace/README.md",
   );
 });
+
+describe("workspace identity across file operations", () => {
+  it.each([["A", "B"], ["A", undefined], [undefined, "B"]])("rejects a change from %s to %s under the same source ID", async (initial, changed) => {
+    const { createFileClient, downloadFileChunks } = await import("../src/fileResources");
+    const original = globalThis.fetch;
+    const revisions: unknown[] = [];
+    globalThis.fetch = async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (body.action === "roots") return Response.json({
+        sources: [{ id: "workspace", available: true, source_revision: initial }],
+      });
+      revisions.push(body.source_revision);
+      return Response.json({ source_revision: body.offset ? changed : initial,
+        size: 2, bytes: [42], next: body.offset + 1 });
+    };
+    try {
+      const client = createFileClient({ project: "same" });
+      await client.roots();
+      await expect(downloadFileChunks(client.call, { source: "workspace", path: "same.svg" }))
+        .rejects.toThrow(/workspace changed/i);
+      expect(revisions).toEqual([initial, initial]);
+    } finally { globalThis.fetch = original; }
+  });
+});
