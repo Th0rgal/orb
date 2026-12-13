@@ -41,6 +41,7 @@ for target in sys.argv[2:]:
     out = pathlib.Path('.lake/build/bin') / name
     out.parent.mkdir(parents=True, exist_ok=True)
     if os.environ.get('MOCK_REAL_EXE'):
+        out.unlink(missing_ok=True)  # copy2 can preserve a read-only executable mode.
         if name == 'orb-spec-runner' and os.environ.get('FAIL_SUITE'):
             out.write_text('#!/bin/sh\\n[ "$1" = --fixtures ] && [ "$2" = "$FIXTURE_ROOT/shared/orb-spec/fixtures" ] || exit 99\\nexit 43\\n')
         elif pathlib.Path('/bin/true').is_file():
