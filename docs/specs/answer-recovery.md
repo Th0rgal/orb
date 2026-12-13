@@ -28,6 +28,22 @@ transaction keeps the previous cursor. No output requires an explicit terminal
 outcome. Incomplete evidence must never synthesize one. Legacy responses
 without evidence remain on the existing path.
 
+## History and live event identity
+
+Core controls the sync envelope including `event_type` and `inbox_push`. On
+WebSocket frames `id_synthetic: true` means Core supplied a compatibility
+`seq-N` ID. It cannot confirm a send. A false marker means the payload
+supplied an ID field, which still needs validation. Without a marker an
+`id` matching that fallback is ambiguous. A stored row's numeric `id` is a
+database key. Compare the explicit `event_id` instead.
+
+Stored messages retain top-level `bubble_id`, `revision`, `success`,
+`partial`, `truncated`, `inbox_preview` and `completion_evidence`. Missing
+metadata keys inherit their top-level values for older readers. Keep
+conflicting values separate. A conflicting or malformed completion signal
+cannot establish a complete answer. The common examples live in
+[`sync-wire-events.json`](../../shared/orb-spec/fixtures/sync-wire-events.json).
+
 ## What Lean checks
 
 In `lean/Orb/RecoverySpec.lean`, `display_safe` and `commit_safe` constrain
