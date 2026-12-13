@@ -967,7 +967,15 @@ class MergeCandidateTest(unittest.TestCase):
         # Exercise the actual preflight shell with a fake gh, including jq and pipefail.
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         plan, rest = ci.split("\n  kernel-abi:\n", 1)
-        self.assertNotIn("pull_request.draft", rest)
+        self.assertNotIn("pull_request.draft", ci)
+        workflows = ROOT / ".github/workflows"
+        for called in ("kernel-abi", "leanui-parity", "android-debug"):
+            self.assertNotIn("pull_request.draft", (workflows / f"{called}.yml").read_text())
+        nix = (workflows / "nix.yml").read_text()
+        self.assertNotIn("pull_request.draft", nix)
+        self.assertIn("converted_to_draft", nix)
+        self.assertEqual(nix.split("      - name: Confirm this event")[1].split("      - uses: actions/checkout")[0],
+                         plan.split("      - name: Confirm this event")[1].split("      - uses: actions/checkout")[0])
         self.assertIn("needs: plan", rest.split("\n  fmt:\n")[1].split("    steps:")[0])
         self.assertIn("converted_to_draft", plan)
         probe = plan.split("      - uses: actions/checkout")[0].split("if: github.event_name == 'pull_request'")[1]
