@@ -487,6 +487,7 @@ jobs:
           python3 scripts/test_ci_phase_timing.py
           python3 scripts/test_ci_plan.py
           python3 -B scripts/test_ci_compiled_imports.py
+          python3 scripts/test_ci_desktop_cache.py
 
   harness-contract:
     name: Harness Contract Tests
@@ -799,30 +800,38 @@ jobs:
     runs-on: ubuntu-24.04
     needs: plan
     if: (needs.plan.outputs.run_orb_desktop_shell == 'true' || needs.plan.outputs.desktop_run_id != '')
+    env:
+      DESKTOP_BUILD_HASH: ${{ needs.plan.outputs.desktop_build_hash }}
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-turbo-lean
-      # Shell-only edits do not change these two Lean binaries. Reuse their
-      # exact inputs, but always compile/test the shell and replay wakeup tests.
-      - uses: actions/cache@v5
+      # Validate in isolation before installing either executable. A transport
+      # hit alone says nothing about the actual inputs or restored bytes.
+      - uses: actions/cache/restore@v5
         id: desktop-bins
         if: env.ORB_COLD_PROJECT != '1'
+        continue-on-error: true
         with:
-          path: |
-            target/debug/orb-locald
-            target/debug/sandboxed-mcp
-          key: desktop-bins-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu24-${{ needs.plan.outputs.desktop_build_hash }}
+          path: ${{ runner.temp }}/desktop-bins
+          key: desktop-bins-v2-${{ runner.os }}-${{ runner.arch }}-ubuntu24-${{ env.DESKTOP_BUILD_HASH }}
+      - id: checked-cache
+        if: steps.desktop-bins.outcome == 'success' && steps.desktop-bins.outputs.cache-hit == 'true'
+        run: python3 scripts/ci_desktop_cache.py restore "$RUNNER_TEMP/desktop-bins"
       - uses: actions/download-artifact@v4
         id: promoted-desktop
         continue-on-error: true
-        if: env.ORB_COLD_PROJECT != '1' && steps.desktop-bins.outputs.cache-hit != 'true' && needs.plan.outputs.desktop_run_id != ''
+        if: env.ORB_COLD_PROJECT != '1' && steps.checked-cache.outputs.usable != 'true' && needs.plan.outputs.desktop_run_id != ''
         with:
           name: desktop-bins
-          path: .ci/desktop
+          path: ${{ runner.temp }}/desktop-promoted
           github-token: ${{ github.token }}
           run-id: ${{ needs.plan.outputs.desktop_run_id }}
-      - if: steps.promoted-desktop.outcome == 'success'
-        run: tar -xf .ci/desktop/bins.tar
+      - id: checked-promotion
+        if: steps.promoted-desktop.outcome == 'success'
+        run: python3 scripts/ci_desktop_cache.py restore "$RUNNER_TEMP/desktop-promoted"
+      - id: desktop-plan
+        run: |
+          echo "rebuild=${{ steps.checked-cache.outputs.usable != 'true' && steps.checked-promotion.outputs.usable != 'true' }}" >> "$GITHUB_OUTPUT"
       # APT still resolves versions and authenticates packages against the
       # current signed indexes. Cache downloads only, never installed files.
       - uses: actions/cache@v5
@@ -832,7 +841,7 @@ jobs:
           key: desktop-debs-ubuntu24-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
           restore-keys: desktop-debs-ubuntu24-${{ runner.arch }}-
       - name: Install LeanUI and Lean build deps
-        if: needs.plan.outputs.run_orb_desktop_shell == 'true' || (steps.desktop-bins.outputs.cache-hit != 'true' && steps.promoted-desktop.outcome != 'success')
+        if: needs.plan.outputs.run_orb_desktop_shell == 'true' || steps.desktop-plan.outputs.rebuild == 'true'
         run: |
           ./scripts/ci_harden_ubuntu_apt.sh
           sudo apt-get update
@@ -843,10 +852,10 @@ jobs:
             mesa-vulkan-drivers vulkan-validationlayers libvulkan-dev glslang-tools spirv-tools python3-numpy python3-pil
           sudo rm -rf "$HOME/orb-desktop-debs/partial" "$HOME/orb-desktop-debs/lock"
       - name: Build orb-locald + sandboxed-mcp
-        if: steps.desktop-bins.outputs.cache-hit != 'true' && steps.promoted-desktop.outcome != 'success'
+        if: steps.desktop-plan.outputs.rebuild == 'true'
         run: ./scripts/build_orb_bins.sh --ensure-lean --out-dir target/debug --only orb-locald --only sandboxed-mcp
       - name: Run wakeup MCP tests
-        if: needs.plan.outputs.run_orb_desktop_shell == 'true'
+        if: needs.plan.outputs.run_orb_desktop_shell == 'true' || steps.desktop-plan.outputs.rebuild == 'true'
         run: |
           set -euo pipefail
           test -x target/debug/orb-locald
@@ -858,7 +867,7 @@ jobs:
           python3 -m unittest -v orb/tests/wakeup_mcp_test.py
 
       - name: Native LeanUI build and warm-cache invalidation
-        if: needs.plan.outputs.run_orb_desktop_shell == 'true'
+        if: needs.plan.outputs.run_orb_desktop_shell == 'true' || steps.desktop-plan.outputs.rebuild == 'true'
         run: |
           set -euo pipefail
           python3 scripts/gen_leanui_shaders.py --check
@@ -880,18 +889,21 @@ jobs:
           retention-days: 14
           overwrite: true
 
-      # Tar preserves executable modes when promoted across run artifacts.
-      - run: |
-          mkdir -p .ci/desktop
-          tar -cf .ci/desktop/bins.tar target/debug/orb-locald target/debug/sandboxed-mcp
+      - name: Package verified desktop binaries
+        run: python3 scripts/ci_desktop_cache.py pack "$RUNNER_TEMP/desktop-bins"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-bins
           overwrite: true
-          path: .ci/desktop/bins.tar
-          include-hidden-files: true
+          path: ${{ runner.temp }}/desktop-bins
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/cache/save@v5
+        if: env.ORB_COLD_PROJECT != '1' && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.desktop-bins.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/desktop-bins
+          key: ${{ steps.desktop-bins.outputs.cache-primary-key }}
 
   orb-macos-shell:
     name: Orb macOS Shell & Signer (Swift)
