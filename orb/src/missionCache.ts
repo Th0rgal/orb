@@ -1233,6 +1233,7 @@ async function fetchTranscript(
     signal?: AbortSignal;
     registerPromote?: (fn: () => void) => void;
     forceFull?: boolean;
+    historyReset?: boolean;
   },
 ): Promise<TranscriptSnap> {
   const version=connectionVersionSafe();const check=()=>{if(opts?.signal?.aborted)throw new DOMException("Aborted","AbortError");if(version!==connectionVersionSafe())throw Error("Connection changed during transcript load.");};
@@ -1368,17 +1369,22 @@ async function fetchTranscript(
       ...(openReqOpts ?? {}),
     });
     checkOpen();
+    const adapter = bundle?.recovery == null ? undefined : await import("./answerRecovery").catch(() => undefined);
+    checkOpen();
+    const canary = adapter?.canaryEnabled(id);
+    if (canary && bundle?.protocol === 1 && bundle.mission?.id === id && (bundle.reset === true || bundle.has_more === true) &&
+        previous?.cursor !== undefined && !opts?.forceFull) {
+      return fetchTranscript(id, { ...opts, forceFull: true, historyReset: bundle.reset === true });
+    }
     if (bundle && bundle.protocol === 1 && !bundle.reset && !(previous?.cursor !== undefined && bundle.has_more)) {
       if (bundle.mission?.id !== id) throw new Error("Unexpected mission in conversation history.");
-      // Disk restores and pre-terminal pages have no attested coverage.
-      // Re-anchor once from the server tail before merging any cached rows.
-      if (bundle.recovery && previous?.cursor !== undefined && !opts?.forceFull) {
-        const adapter = await import("./answerRecovery").catch(() => undefined);
-        checkOpen();
-        if (adapter?.canaryEnabled(id) &&
-            adapter.observeAnswer(openScope, id, bundle, [], previous)?.action === "refused") {
-          return fetchTranscript(id, { ...opts, forceFull: true });
-        }
+      let historyReset = !!opts?.historyReset;
+      const baseline = peekReadyTranscript(id) ?? baselineSnap;
+      if (adapter && canary && !historyReset) {
+        const verdict = adapter.checkInitialPage(openScope, id, bundle, previous, baseline);
+        if (verdict === "reanchor") return fetchTranscript(id, { ...opts, forceFull: true });
+        if (verdict === "conflict" && baseline) return { ...baseline, answerIncomplete: true };
+        historyReset = verdict === "reset";
       }
       tailSettled = true;
       if ("seedCachedMission" in apiModule && typeof apiModule.seedCachedMission === "function") {
@@ -1487,9 +1493,18 @@ async function fetchTranscript(
         eventId: row.id,
         data: { id: row.id, content: row.content, queued: row.inflight !== true },
       }));
-      // Legacy servers and ordinary opens never need the shadow adapter.
-      const recovery = bundle.recovery == null ? undefined : await import("./answerRecovery")
-        .catch(() => undefined).then(adapter => adapter?.reconcileOpen(transcriptPersistScope, checkOpen, id, bundle, stream, previous, requestOpts));
+      const recovery = await adapter?.reconcileOpen(transcriptPersistScope, checkOpen, id, bundle, stream, previous,
+        requestOpts, historyReset ? undefined : () => {
+          const latest = peekReadyTranscript(id);
+          return baseline && latest && latest !== baseline
+            ? [...baseline.stream, ...latest.stream]
+            : (latest ?? baseline)?.stream ?? [];
+        });
+      checkOpen();
+      if (recovery?.active && recovery.incomplete && !recovery.observation && !historyReset) {
+        const retained = peekReadyTranscript(id) ?? baseline;
+        if (retained) return { ...retained, answerIncomplete: true };
+      }
       let answerObservation = recovery?.observation;
       let answerIncomplete = !!recovery?.incomplete;
       if (recovery?.rows && answerObservation) {
@@ -1497,7 +1512,7 @@ async function fetchTranscript(
         cursor = answerObservation.through;
       }
       checkOpen();
-      const mergedLive = mergeConcurrentLive(stream, cursor, false);
+      const mergedLive = mergeConcurrentLive(stream, cursor, historyReset);
       stream = mergedLive.stream;
       cursor = mergedLive.cursor;
       if (answerObservation?.body && !stream.includes(answerObservation.body)) {

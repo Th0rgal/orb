@@ -82,6 +82,21 @@ network delivery, compiler, host identity checks or eventual success of retries.
 The coverage registry therefore leaves the new export unconnected until
 authoritative callers and corresponding evidence are reviewed.
 
+## Desktop overlap on the selected canary
+
+The sequence of a live event can exceed the locally covered cursor. Before
+merging the first page, its spine or an exact read, compare overlapping
+saved and live answers. A server row may add a missing storage ID, but
+cannot change a known storage or event ID. A complete answer cannot
+become a preview or change content, success, bubble ID or revision at the
+same position. Reject conflicts before advancing the cursor and retain the
+previous snapshot for Retry. A fresh request drops the client's coverage
+claim. It does not erase the evidence of a conflicting identity.
+
+An authenticated reset or a new validated history epoch permits replacement
+after reloading the server tail. A new job or run generation alone does not.
+An old server without recovery evidence keeps the existing read path.
+
 ## Reproduction
 
 Run the kernel ABI workflow to check Lean, regenerate the recovery fixture

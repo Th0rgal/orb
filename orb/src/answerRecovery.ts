@@ -5,6 +5,7 @@ const actions = ["refused", "pending", "fetchPage", "fetchBody", "complete", "no
 
 export interface AnswerObservation {
   scope: string;
+  epoch?: string;
   through: number;
   action: typeof actions[number];
   commit: boolean;
@@ -77,10 +78,13 @@ export function observeAnswer(
     const raw = matches[0], row = visible[0], meta = raw?.metadata;
     if (row?.type === "assistant_message" && row.data?.canonical === false && row.data.success === true &&
         unabridged(row.data) &&
-        typeof row.data.content === "string" && row.data.content.length > 0) {
+        typeof row.data.content === "string" && row.data.content.trim().length > 0) {
       if (!raw ? prior?.body === row :
           raw.sequence === target && raw.event_type === "assistant_message" && raw.mission_id === id && unabridged(raw) &&
           raw.content === row.data.content && safe(raw.id) && raw.id === row.storedId &&
+          (raw.event_id == null || typeof raw.event_id === "string") &&
+          (row.eventId === undefined || row.eventId === raw.event_id) &&
+          row.data.bubble_id === meta?.bubble_id && row.data.revision === meta?.revision &&
           meta?.answer_generation === r.generation && meta?.answer_job === r.job &&
           unabridged(meta) && (meta?.success ?? true) === true) {
         body = row;
@@ -94,11 +98,64 @@ export function observeAnswer(
       terminal, message, message, seq, seq);
     const action = actions[code & 15];
     if (!safe(code) || !action || action === "refused" || code > 31) return refused;
-    return { scope, through: end, action, commit: (code & 16) !== 0, body };
+    return { scope, epoch: epoch.toString(), through: end, action, commit: (code & 16) !== 0, body };
   } catch {
     // A missing or mismatched shadow kernel must not break legacy opens.
     return refused;
   }
+}
+
+// A cursor can lag live rows. Validate overlap before a normal cache merge
+// drops one side, including when a retry deliberately ignores the cursor.
+function compatibleAnswers(known: StreamEvent[], events: StoredEvent[]) {
+  if (!known.length) return true;
+  const incoming = new Map<number, StoredEvent>();
+  for (const event of events) {
+    if (!safe(event?.sequence) || incoming.has(event.sequence)) return false;
+    incoming.set(event.sequence, event);
+  }
+  for (const row of known) {
+    if (row.sequence === undefined) continue;
+    const event = incoming.get(row.sequence);
+    if (!event) continue;
+    if ((row.type === "assistant_message" || event.event_type === "assistant_message" ||
+        event.event_type === "assistant_message_canonical") && !canReplace(row, event)) return false;
+  }
+  return true;
+}
+
+// A new run changes the attempt, not the identity of already saved rows.
+// Only an authoritative reset or a validated new history epoch replaces it.
+export function checkInitialPage(
+  account: string, id: string, page: MissionOpenBundle,
+  prior: Parameters<typeof observeAnswer>[4],
+  baseline?: { stream: StreamEvent[]; answerObservation?: AnswerObservation },
+) {
+  const observed = observeAnswer(account, id, page, [], prior);
+  if (prior?.cursor !== undefined && observed?.action === "refused") return "reanchor";
+  const epoch = baseline?.answerObservation?.epoch;
+  if (epoch && observed?.epoch && epoch !== observed.epoch) return "reset";
+  if (baseline && (!Array.isArray(page.events) || (page.spine != null && !Array.isArray(page.spine)) ||
+      !compatibleAnswers(baseline.stream, [...(page.spine ?? []), ...page.events]))) return "conflict";
+  return "accept";
+}
+
+function canReplace(row: StreamEvent, event: StoredEvent) {
+  const delivered = storedToStream(event);
+  if (!delivered || delivered.type !== row.type) return false;
+  if (row.storedId !== undefined && row.storedId !== delivered.storedId) return false;
+  if (row.eventId !== undefined && row.eventId !== delivered.eventId) return false;
+  if (row.type !== "assistant_message") return true;
+  if (!!row.data.canonical !== !!delivered.data.canonical || !safe(event.id) ||
+      (event.event_id != null && typeof event.event_id !== "string")) return false;
+  // Live events carry no storage ID. Only an authenticated delivery
+  // with matching known evidence can supply it. observeAnswer still
+  // requires the materialized row and numeric ID to authorize completion.
+  const preview = row.data.partial === true || row.data.truncated === true || row.data.inbox_preview === true;
+  return preview || (unabridged(row.data) && unabridged(delivered.data) && unabridged(event) &&
+    unabridged(event.metadata ?? {}) && row.data.content === event.content &&
+    (row.data.success ?? true) === delivered.data.success && row.data.bubble_id === delivered.data.bubble_id &&
+    row.data.revision === delivered.data.revision);
 }
 
 // A saved event may replace its preview. Two different saved answers at one
@@ -112,18 +169,7 @@ function mergeDelivery(rows: StreamEvent[], events: StoredEvent[]) {
     if (!event) { retained.push(row); continue; }
     if (replaced.has(event.sequence)) return;
     replaced.add(event.sequence);
-    const delivered = storedToStream(event);
-    if (!delivered || delivered.type !== row.type) return;
-    if (row.storedId !== undefined && row.storedId !== delivered.storedId) return;
-    if (row.eventId !== undefined && row.eventId !== delivered.eventId) return;
-    if (row.type === "assistant_message") {
-      if (!!row.data.canonical !== !!delivered.data.canonical) return;
-      const preview = row.data.partial === true || row.data.truncated === true || row.data.inbox_preview === true;
-      if (!preview && (!unabridged(delivered.data) || !unabridged(event) || !unabridged(event.metadata ?? {}) ||
-          row.storedId !== event.id || row.data.content !== event.content ||
-          row.data.success !== delivered.data.success || row.data.bubble_id !== delivered.data.bubble_id ||
-          row.data.revision !== delivered.data.revision)) return;
-    }
+    if (!canReplace(row, event)) return;
   }
   for (const event of events) {
     const row = storedToStream(event);
@@ -142,6 +188,7 @@ export async function recoverAnswer(
     page: (since: number) => Promise<MissionOpenBundle | null>;
     body: (sequence: number) => Promise<MissionOpenBundle | null>;
     current: () => boolean;
+    known?: () => StreamEvent[];
   },
 ) {
   let page = initial;
@@ -166,6 +213,7 @@ export async function recoverAnswer(
             event.mission_id !== id || seen.has(event.sequence)) return;
         seen.add(event.sequence);
       }
+      if (!compatibleAnswers(read.known?.() ?? [], next.events)) return;
       const merged = mergeDelivery(rows, next.events);
       if (!merged) return;
       const decision = observeAnswer(account, id, next, merged, prior);
@@ -187,6 +235,7 @@ export async function recoverAnswer(
           .some(k => exact.recovery?.[k] !== page.recovery?.[k])) return;
       const raw = exact.events[0];
       if (!raw || raw.sequence !== sequence || raw.mission_id !== id) break;
+      if (!compatibleAnswers(read.known?.() ?? [], [raw])) return;
       const merged = mergeDelivery(rows, [raw]);
       if (!merged) return;
       const decision = observeAnswer(account, id, page, merged, previous, raw);
@@ -216,6 +265,7 @@ export async function reconcileOpen(
   account: () => string, check: () => void, id: string, page: MissionOpenBundle,
   rows: StreamEvent[], previous: Parameters<typeof recoverAnswer>[4],
   options: () => Parameters<typeof getMissionOpenBundle>[1],
+  known?: () => StreamEvent[],
 ): Promise<{ active: boolean; rows?: StreamEvent[]; observation?: AnswerObservation; incomplete?: boolean }> {
   check();
   const scope = account();
@@ -227,7 +277,7 @@ export async function reconcileOpen(
     return scope === account() && canaryEnabled(id);
   };
   const result = await recoverAnswer(scope, id, page, rows, previous, {
-    current,
+    current, known,
     page: since => getMissionOpenBundle(id, { ...options(), since, spineLimit: 0 }),
     body: sequence => getMissionOpenBundle(id, {
       ...options(), since: sequence - 1, limit: 1, spineLimit: 0,
