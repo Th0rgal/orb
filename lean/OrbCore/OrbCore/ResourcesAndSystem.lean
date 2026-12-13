@@ -1080,14 +1080,29 @@ private def handleNodeFileOp
   let withOwner (fields : Array (String × JVal)) : JVal :=
     let op := fields.push ("report_workspace_path", .bool true)
     .obj (if borrowed then op.push ("workspace_owner", .str owner) else op)
-  -- New nodes return the root they actually used. Older nodes require one
-  -- additional probe of the same job. Never expose a node reply before checking it.
+  let probe := nodeFileBrowser managedStore? relayHub? node job activation
+    ((withOwner #[("action", .str "roots")]).removeField "report_workspace_path") 5000
+  -- A legacy reply cannot identify its own root. Discard its bytes and
+  -- bracket a fresh read of the same job with two matching roots probes.
+  let fetch (op : JVal) : IO (Except (Nat × String) JVal) := do
+    let call := fun body => nodeFileBrowser managedStore? relayHub? node job activation body 15000
+    match ← call op with
+    | .error e => return .error e
+    | .ok reply =>
+      if (reply.field? "workspace_path").isSome then return .ok reply
+    let .ok before ← probe | return .error (502, "Workspace path unavailable")
+    let root := (before.fieldStr? "path").getD ""
+    if root.isEmpty then return .error (502, "Workspace path unavailable")
+    if let some pin := expected then
+      if pin != fileRevision binding root then return .error (409, "File source changed")
+    match ← call (op.removeField "report_workspace_path") with
+    | .error e => return .error e
+    | .ok reply =>
+      let .ok after ← probe | return .error (502, "Workspace path unavailable")
+      if after.fieldStr? "path" != some root then return .error (409, "File source changed")
+      return .ok (reply.setField "workspace_path" (.str root))
   let finish (reply : JVal) : IO (Nat × String × ByteArray) := do
-    let mut root := (reply.fieldStr? "workspace_path").getD ""
-    if root.isEmpty then
-      match ← nodeFileBrowser managedStore? relayHub? node job activation (withOwner #[("action", .str "roots")]) 5000 with
-      | .error (code, msg) => return jsonErr code msg
-      | .ok info => root := (info.fieldStr? "path").getD ""
+    let root := (reply.fieldStr? "workspace_path").getD ""
     if root.isEmpty then return jsonErr 502 "Workspace path unavailable"
     return fileSuccess expected (fileRevision binding root) (reply.removeField "workspace_path")
   if action == "resolve" then
@@ -1097,10 +1112,13 @@ private def handleNodeFileOp
     let sent := rels.filterMap id
     let mut resolved := JVal.obj #[]
     if !sent.isEmpty then
-      match ← nodeFileBrowser managedStore? relayHub? node job activation
-          (withOwner #[("action", .str "resolve"), ("paths", .arr (sent.map JVal.str))]) 15000 with
+      match ← fetch (withOwner #[("action", .str "resolve"), ("paths", .arr (sent.map JVal.str))]) with
       | .ok jv => resolved := jv
       | .error (code, msg) => return jsonErr code msg
+    else
+      match ← probe with
+      | .error (code, msg) => return jsonErr code msg
+      | .ok info => resolved := resolved.setField "workspace_path" ((info.field? "path").getD .null)
     let nodeRows := (resolved.fieldArr? "results").getD #[]
     -- One row per requested reference, in order: a refused path answers with no match.
     let mut results : Array JVal := #[]
@@ -1122,7 +1140,7 @@ private def handleNodeFileOp
       ("path", .str rel),
       ("query", .str ((reqJv.fieldStr? "query").getD "")),
       ("offset", JVal.nat ((reqJv.fieldNat? "offset").getD 0))]
-    match ← nodeFileBrowser managedStore? relayHub? node job activation op 15000 with
+    match ← fetch op with
     | .ok jv => return ← finish jv
     | .error (code, msg) => return jsonErr code msg
   return jsonErr 400 s!"Unsupported file-resources action `{action}`"
@@ -1148,6 +1166,7 @@ private def collectFileSources (store : CoreStore) (workingDir : String) (missio
         let activation := (mrs[1]![3]?).getD ""
         let kind := (mrs[1]![4]?).getD ""
         let destination := (mrs[1]![5]?).getD ""
+        let owner := (parseUuidCanonical? (forkWorkspaceOwner mid ((mrs[1]![2]?).getD "[]"))).getD mid
         let workspaceId := (mrs[1]![6]?).getD ""
         let workspace : FileSourceCandidate := {
           id := "workspace", label := "Mission workspace", kind := "workspace", root := "",
@@ -1156,13 +1175,14 @@ private def collectFileSources (store : CoreStore) (workingDir : String) (missio
           cands := cands.push { workspace with root := wd }
         else if !activation.isEmpty then
           if kind == "node" && !destination.isEmpty && parseUuidCanonical? activation == some activation then
-            cands := cands.push { workspace with node? := some (destination, ""), owner := mid }
+            -- Dispatch cd's to destination_root even after the first job.
+            -- Preserve fork access checks without switching to a job directory.
+            cands := cands.push { workspace with node? := some (destination, ""), owner := owner }
         else
           -- No workspace on this host: the mission ran on a remote node, which keeps its files. A
           -- fork's turns run in the workspace it borrows (`<work root>/<owner>`), not in its own
           -- folder, so the files are looked up there; a fork that has not run yet reaches that
           -- folder through its source's job.
-          let owner := (parseUuidCanonical? (forkWorkspaceOwner mid ((mrs[1]![2]?).getD "[]"))).getD mid
           let nodeJob? ← match ← missionNodeJob? store mid with
             | some nj => pure (some nj)
             | none => if owner != mid then missionNodeJob? store owner else pure none
@@ -1180,92 +1200,8 @@ private def collectFileSources (store : CoreStore) (workingDir : String) (missio
     cands := cands.push { id := "workspace", label := "Workspace", kind := "workspace", root := workingDir, live := true }
   return cands
 
-def handleFileResourcesPost
-    (store : CoreStore)
-    (workingDir : String)
-    (callerUserId bootstrapAdminId : String)
-    (isLegacyUnscoped : Bool)
-    (managedStore? : Option ManagedComputeStore)
-    (relayHub? : Option RelayHub)
-    (reqJv : JVal) : IO (Nat × String × ByteArray) := do
-  let action := ((reqJv.fieldStr? "action").getD "roots").trimAscii.toString
-  let mid? := (reqJv.fieldStr? "mission_id").bind parseUuidCanonical?
-  if mid?.isNone then
-    match reqJv.field? "mission_id" with
-    | none | some .null => pure ()
-    | _ => return jsonErr 400 "Invalid mission id"
-  if let some mid := mid? then
-    let allowed ← canAccessMission store mid callerUserId bootstrapAdminId isLegacyUnscoped false
-    if !allowed then return jsonErr 404 "Mission not found"
-  let proj? := reqJv.fieldStr? "project"
-  -- A fork reads the workspace it borrows only if its caller may open that mission as well.
-  let borrows (s : FileSourceCandidate) : Bool := s.node?.isSome && !s.owner.isEmpty && some s.owner != mid?
-  let mut sources : Array FileSourceCandidate := #[]
-  for s in (← collectFileSources store workingDir mid? proj?) do
-    if !borrows s || (← canAccessMission store s.owner callerUserId bootstrapAdminId isLegacyUnscoped false) then
-      sources := sources.push s
-
-  if action == "roots" then
-    let mut arr : Array JVal := #[]
-    for s in sources do
-      let binding := fileBinding (mid?.getD "") s
-      match s.node? with
-      | none =>
-        arr := arr.push (.obj #[
-          ("id", .str s.id),
-          ("label", .str s.label),
-          ("kind", .str s.kind),
-          ("available", .bool true),
-          ("live", .bool s.live),
-          ("source_revision", .str (fileRevision binding s.root)),
-          ("location", .str "orb-core")
-        ])
-      | some (node, job) =>
-        -- A short probe: an offline node marks its own source unavailable, the others still list.
-        let probe ← nodeFileBrowser managedStore? relayHub? node job s.activation
-          (.obj (if borrows s then #[("action", .str "roots"), ("workspace_owner", .str s.owner)] else #[("action", .str "roots")])) 5000
-        let (reachable, nodeRoot) := match probe with
-          | .ok jv =>
-            let root := (jv.fieldStr? "path").getD ""
-            (!root.isEmpty, root)
-          | .error _ => (false, "")
-        let fields : Array (String × JVal) := #[
-          ("id", .str s.id),
-          ("label", .str s.label),
-          ("kind", .str s.kind),
-          ("machine", .str node),
-          ("available", .bool reachable),
-          ("live", .bool s.live),
-          ("location", .str node)
-        ]
-        -- The node's root lets clients turn an absolute reference into a workspace-relative one.
-        arr := arr.push (.obj (if nodeRoot.isEmpty then fields else
-          fields ++ #[("path", .str nodeRoot), ("source_revision", .str (fileRevision binding nodeRoot))]))
-    let defSrc : JVal := match sources[0]? with | some s => .str s.id | none => .null
-    return jsonResp 200 (.obj #[("sources", .arr arr), ("default_source", defSrc)])
-
-  let reqSource : String ← match reqJv.field? "source" with
-    | none | some .null => pure ""
-    | some (.str value) => pure value
-    | _ => return jsonErr 400 "Invalid file source"
-  let expected : Option String ← match reqJv.field? "source_revision" with
-    | none => pure none
-    | some (.str value) =>
-      if reqSource.isEmpty || value.isEmpty then return jsonErr 400 "Invalid file source revision"
-      pure (some value)
-    | _ => return jsonErr 400 "Invalid file source revision"
-  let some src := selectFileSource? sources reqSource
-    | if expected.isSome then return jsonErr 409 "File source changed"
-      else if !reqSource.isEmpty then return jsonErr 404 "File source unavailable"
-      else return jsonResp 200 (.obj #[("entries", .arr #[]), ("truncated", .bool false)])
-
-  let binding := fileBinding (mid?.getD "") src
-  if let some revision := expected then
-    if !revision.startsWith binding then return jsonErr 409 "File source changed"
-  if let some (node, job) := src.node? then
-    return ← handleNodeFileOp managedStore? relayHub? node job src.activation (if src.owner.isEmpty then mid?.getD "" else src.owner)
-      binding expected (borrows src) action reqJv
-
+private def handleLocalFileOp (src : FileSourceCandidate) (binding action : String)
+    (expected : Option String) (reqJv : JVal) : IO (Nat × String × ByteArray) := do
   let revision := fileRevision binding src.root
   if let some pinned := expected then
     if pinned != revision then return jsonErr 409 "File source changed"
@@ -1389,6 +1325,104 @@ def handleFileResourcesPost
     | .error _ => return jsonErr 404 "File not readable"
 
   return jsonErr 400 s!"Unsupported file-resources action `{action}`"
+
+def handleFileResourcesPost
+    (store : CoreStore)
+    (workingDir : String)
+    (callerUserId bootstrapAdminId : String)
+    (isLegacyUnscoped : Bool)
+    (managedStore? : Option ManagedComputeStore)
+    (relayHub? : Option RelayHub)
+    (reqJv : JVal) : IO (Nat × String × ByteArray) := do
+  let action := ((reqJv.fieldStr? "action").getD "roots").trimAscii.toString
+  let mid? := (reqJv.fieldStr? "mission_id").bind parseUuidCanonical?
+  if mid?.isNone then
+    match reqJv.field? "mission_id" with
+    | none | some .null => pure ()
+    | _ => return jsonErr 400 "Invalid mission id"
+  if let some mid := mid? then
+    let allowed ← canAccessMission store mid callerUserId bootstrapAdminId isLegacyUnscoped false
+    if !allowed then return jsonErr 404 "Mission not found"
+  let proj? := reqJv.fieldStr? "project"
+  -- A fork reads the workspace it borrows only if its caller may open that mission as well.
+  let borrows (s : FileSourceCandidate) : Bool := s.node?.isSome && !s.owner.isEmpty && some s.owner != mid?
+  let accessibleSources : IO (Array FileSourceCandidate) := do
+    let mut sources : Array FileSourceCandidate := #[]
+    for s in (← collectFileSources store workingDir mid? proj?) do
+      if !borrows s || (← canAccessMission store s.owner callerUserId bootstrapAdminId isLegacyUnscoped false) then
+        sources := sources.push s
+    return sources
+  let sources ← accessibleSources
+
+  if action == "roots" then
+    let mut arr : Array JVal := #[]
+    for s in sources do
+      let binding := fileBinding (mid?.getD "") s
+      match s.node? with
+      | none =>
+        arr := arr.push (.obj #[
+          ("id", .str s.id),
+          ("label", .str s.label),
+          ("kind", .str s.kind),
+          ("available", .bool true),
+          ("live", .bool s.live),
+          ("source_revision", .str (fileRevision binding s.root)),
+          ("location", .str "orb-core")
+        ])
+      | some (node, job) =>
+        -- A short probe: an offline node marks its own source unavailable, the others still list.
+        let probe ← nodeFileBrowser managedStore? relayHub? node job s.activation
+          (.obj (if borrows s then #[("action", .str "roots"), ("workspace_owner", .str s.owner)] else #[("action", .str "roots")])) 5000
+        let (reachable, nodeRoot) := match probe with
+          | .ok jv =>
+            let root := (jv.fieldStr? "path").getD ""
+            (!root.isEmpty, root)
+          | .error _ => (false, "")
+        let fields : Array (String × JVal) := #[
+          ("id", .str s.id),
+          ("label", .str s.label),
+          ("kind", .str s.kind),
+          ("machine", .str node),
+          ("available", .bool reachable),
+          ("live", .bool s.live),
+          ("location", .str node)
+        ]
+        -- The node's root lets clients turn an absolute reference into a workspace-relative one.
+        arr := arr.push (.obj (if nodeRoot.isEmpty then fields else
+          fields ++ #[("path", .str nodeRoot), ("source_revision", .str (fileRevision binding nodeRoot))]))
+    let defSrc : JVal := match sources[0]? with | some s => .str s.id | none => .null
+    return jsonResp 200 (.obj #[("sources", .arr arr), ("default_source", defSrc)])
+
+  let reqSource : String ← match reqJv.field? "source" with
+    | none | some .null => pure ""
+    | some (.str value) => pure value
+    | _ => return jsonErr 400 "Invalid file source"
+  let expected : Option String ← match reqJv.field? "source_revision" with
+    | none => pure none
+    | some (.str value) =>
+      if reqSource.isEmpty || value.isEmpty then return jsonErr 400 "Invalid file source revision"
+      pure (some value)
+    | _ => return jsonErr 400 "Invalid file source revision"
+  let some src := selectFileSource? sources reqSource
+    | if expected.isSome then return jsonErr 409 "File source changed"
+      else return jsonErr 404 "File source unavailable"
+
+  let binding := fileBinding (mid?.getD "") src
+  if let some revision := expected then
+    if !revision.startsWith binding then return jsonErr 409 "File source changed"
+  let result ← match src.node? with
+    | some (node, job) =>
+      handleNodeFileOp managedStore? relayHub? node job src.activation (if src.owner.isEmpty then mid?.getD "" else src.owner)
+        binding expected (borrows src) action reqJv
+    | none => handleLocalFileOp src binding action expected reqJv
+  -- Never hold a SQLite transaction across I/O. Revalidate at publication,
+  -- including first reads without a pin. Rotating a job alone is harmless.
+  if result.1 == 200 then
+    let some current := selectFileSource? (← accessibleSources) reqSource
+      | return jsonErr 409 "File source changed"
+    if fileBinding (mid?.getD "") current != binding || current.root != src.root then
+      return jsonErr 409 "File source changed"
+  return result
 
 private def resolveHostFsTarget
     (store : CoreStore)

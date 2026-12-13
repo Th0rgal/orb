@@ -106,6 +106,7 @@ def run (root : String) : IO Unit := do
   let pngEntry := JVal.obj #[
     ("name", .str "x.png"), ("path", .str "artifacts/x.png"), ("kind", .str "file"),
     ("size", JVal.nat 4), ("modified", JVal.nat 1764500000)]
+  let duringRead ← IO.mkRef (pure () : IO Unit)
   let mockTask ← IO.asTask (prio := .dedicated) do
     while !(← stopRef.get) do
       match ← tcpAcceptPoll listenFd 40 with
@@ -121,6 +122,10 @@ def run (root : String) : IO Unit := do
           let action := (op.fieldStr? "action").getD ""
           let actualRoot ← if transfer then pure transferRoot else rootRef.get
           let legacy := req.path == "/jobs/job-fr-4/files"
+          if action == "download" then
+            let hook ← duringRead.get
+            duringRead.set (pure ())
+            hook
           let respond (reply : JVal) := renderCompact
             (if legacy || op.fieldBool? "report_workspace_path" != some true then reply
              else reply.setField "workspace_path" (.str actualRoot))
@@ -295,13 +300,19 @@ def run (root : String) : IO Unit := do
     let (foreignSt, foreign) ← postAs "stranger" false (fileReq foreignForkMid "roots")
     check (foreignSt == 200 && (source? foreign "workspace").isNone && (← seenRef.get).size == foreignBefore)
       s!"a fork of a mission its caller cannot open lists no workspace: {foreignSt} {renderCompact foreign}"
-    -- A fresh job id is not a new workspace. This older node needs one
-    -- extra root probe instead of echoing its path alongside the bytes.
+    -- A fresh job id is not a new workspace. A legacy node needs a
+    -- new read bracketed by probes instead of echoing its path alongside the bytes.
     sql "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES('job-fr-4',?1,'frnode','running','2026-12-01T10:00:00Z');" #[remoteMid]
     let beforeLegacy := (← seenRef.get).size
     let (oldSt, oldChunk) ← post pinned
-    check (oldSt == 200 && byteValues oldChunk == #[137,80,78,71] && (← seenRef.get).size == beforeLegacy + 2)
+    check (oldSt == 200 && byteValues oldChunk == #[137,80,78,71] && (← seenRef.get).size == beforeLegacy + 4)
       "a new job in the same workspace on an older node keeps the pin"
+
+    -- Change the root during the legacy retry, between its two probes.
+    duringRead.set (duringRead.set (rootRef.set "/changed-during-retry"))
+    let (raceSt, dropped) ← post (pinned.removeField "source_revision")
+    check (raceSt == 409 && (byteValues dropped).isEmpty) "never stamp a legacy chunk with a later root"
+    rootRef.set nodeRoot
 
     -- Switch from the remote workspace to a local workspace with the
     -- very same relative path. Old chunks cannot be spliced into the new file.
@@ -320,15 +331,19 @@ def run (root : String) : IO Unit := do
     check (newPinnedSt == 200) "new local pin accepted"
 
     -- Activation wins over a surviving local directory and old job.
-    let activate (id kind dest : String) : IO Unit := do
+    let activateFor (mid id kind dest : String) : IO Unit := do
       let data := renderCompact (.obj #[("destination", .obj #[("kind", .str kind), ("id", .str dest)])])
       sql "INSERT INTO machine_transfers(id,mission_id,request_key,revision,phase,data,created_at) VALUES(?1,?2,?1,1,'activated',?3,'2026-12-01');"
-        #[id, remoteMid, data]
+        #[id, mid, data]
+    let activate := activateFor remoteMid
     activate "462d5d9f-3253-4ad0-898f-1329f200951f" "client" "laptop"
     let (missingSt, missing) ← post (fileReq remoteMid "roots")
     check (missingSt == 200 && (source? missing "workspace").isNone) "no fallback to the controller after moving to a client"
     let (missingPin, _) ← post pinned
     check (missingPin == 409) "disappeared workspace rejects pinned read"
+    for action in #["resolve", "read", "download", "list", "search"] do
+      let (status, reply) ← post ((fileReq remoteMid action).removeField "source")
+      check (status == 404 && (reply.field? "entries").isNone) s!"absent default for {action}"
     activate transferId "node" "frnode"
     let (backSt, _) ← post pinned
     check (backSt == 409) "A to B to A does not revive an old pin"
@@ -337,6 +352,22 @@ def run (root : String) : IO Unit := do
     check (activated.fieldStr? "path" == some transferRoot) "browse the verified transfer directory before the first turn"
     let (againSt, again) ← post (pinned.setField "source_revision" ((activated.field? "source_revision").getD .null))
     check (againSt == 200 && byteValues again == #[137,80,78,71]) "active destination wins over local path"
+    sql "UPDATE missions SET working_directory=?2 WHERE id=?1;" #[remoteMid, transferRoot]
+    sql "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES('job-fr-5',?1,'frnode','running','2026-12-02T10:00:00Z');" #[remoteMid]
+    let activePin := pinned.setField "source_revision" ((activated.field? "source_revision").getD .null)
+    let (jobSt, jobChunk) ← post activePin
+    check (jobSt == 200 && byteValues jobChunk == #[137,80,78,71]) "post-transfer turn keeps activated working directory"
+
+    activateFor foreignForkMid "3dd49393-5e50-440d-a653-9c18476ea27a" "node" "frnode"
+    let beforeForeign := (← seenRef.get).size
+    let (deniedSt, denied) ← postAs "stranger" false (fileReq foreignForkMid "roots")
+    check (deniedSt == 200 && (source? denied "workspace").isNone && (← seenRef.get).size == beforeForeign)
+      "activation cannot bypass borrowed workspace authorization"
+
+    -- Commit while the node already has the request, before sending the bytes back.
+    duringRead.set (activate "4a793b69-e527-415a-856e-08962832c8b3" "client" "laptop")
+    let (movedSt, moved) ← post activePin
+    check (movedSt == 409 && (byteValues moved).isEmpty) "activation during RPC invalidates its reply"
     let (genericSt, generic) ← post (.obj #[("action", .str "roots")])
     check (genericSt == 200 && (source? generic "workspace").isSome) "unscoped local browser still works"
     let (badSt, _) ← post (fileReq "not-a-mission" "roots")

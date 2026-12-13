@@ -19,7 +19,8 @@ old choices. Starting a new job on the same binding keeps the choice valid.
 - A missing source revision allows legacy clients and initial discovery.
   Explicit null, an empty string, a non-string or a revision without a
   nonempty source ID is HTTP 400. A vanished named source is HTTP 404 when
-  unpinned and 409 when pinned. Mission access checks precede selection.
+  unpinned and 409 when pinned. An absent default is HTTP 404.
+  Mission access checks precede selection.
   Only omitted or null mission IDs allow generic controller browsing.
   An older Core cannot guarantee this contract.
 
@@ -34,11 +35,15 @@ digest collision resistance, filesystem immutability or authorization.
 
 Core uses the latest committed or activated transfer. A client destination
 has no Core workspace. A node destination uses its verified
-`/machine-transfer/browse` directory, even before its first job. Other node
+`/machine-transfer/browse` directory, before and after its first job.
+Activation writes that directory to `working_directory`, which remote dispatch
+selects ahead of fork tags. Fork access checks still apply. Other node
 workspaces use the mission or fork owner's job browser. Core requests
 `report_workspace_path: true` so the node reports `workspace_path` on the
-same operation. Older nodes require an extra roots probe, which assumes
-the same job's root stays stable between the operation and the probe.
+same operation. For older nodes Core discards the first unstamped reply and
+brackets a fresh read with matching roots probes. This assumes a legacy job
+cannot switch roots and switch back between probes. Core rechecks the selected
+binding after I/O before publishing a successful response.
 This revision identifies a workspace, not a file snapshot. In-place writes
 or replacement of a directory under the same name are outside this guarantee.
 
