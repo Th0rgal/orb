@@ -60,7 +60,98 @@ private def writeHttpChunkedResp (cfd : UInt32) (ctype : String) (chunks : Array
       let _ ← OrbNode.Posix.fdWriteAll cfd (s!"{hexLen}\r\n".toUTF8 ++ c ++ "\r\n".toUTF8)
   let _ ← OrbNode.Posix.fdWriteAll cfd "0\r\n\r\n".toUTF8
 
+private def testCodexCandidate (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
+  let root := tmpRoot ++ "/.candidate-test/codex install's fixture"
+  let tools := root ++ "/tools"
+  let bin := root ++ "/bin"
+  let archive := root ++ "/candidate.tgz"
+  let exe := root ++ "/package/bin/codex"
+  let python := (← IO.Process.run { cmd := "python3", args := #["-I", "-c", "import sys; print(sys.executable)"] }).trimAscii.toString
+  IO.FS.createDirAll (root ++ "/package/bin")
+  -- Emulate the nonce contract of the real loopback probe. All candidates
+  -- advertise the same version. The mutating candidate even passes the probe.
+  let install (tag : String) : IO (Except String Unit) := do
+    IO.FS.writeFile exe (s!"#!{python} -I\ntag = '{tag}'\n" ++ r#"
+import json, sys, urllib.request, urllib.error
+if sys.argv[1] == '--version':
+    print('1.2.3')
+    sys.exit(0)
+if sys.argv[1] == 'identity':
+    print(tag)
+    sys.exit(0)
+if tag == 'broken':
+    sys.exit(132)
+if tag == 'mutating':
+    with open(__file__, 'a') as f:
+        f.write('# changed during probe')
+url = next(x.split('=', 1)[1].strip('"') for x in sys.argv if '.base_url=' in x)
+try:
+    urllib.request.urlopen(url + '/responses', data=b'{}', timeout=5)
+except urllib.error.HTTPError as e:
+    print(json.load(e)['error']['message'])
+    sys.exit(1)
+"#)
+    let _ ← chmod exe 0o755
+    let _ ← IO.Process.run { cmd := "tar", args := #["-czf", archive, "-C", root, "package"] }
+    let some digest ← sha256FileFast archive | throw (IO.userError "fixture hash failed")
+    installDownloadedHarnessFromFile tools bin {
+      name := "codex", bin := "codex", version := "1.2.3", format := "codex-npm-tgz", sha256 := digest
+    } archive
+  let identity (suffix : String) : IO String := do
+    return (← IO.Process.run { cmd := bin ++ "/codex" ++ suffix, args := #["identity"] }).trimAscii.toString
+  check "first Codex candidate promoted" (← install "first").isOk
+  let original ← IO.FS.readFile (bin ++ "/codex")
+  -- Keep the first launcher's resolved path as an already admitted job would.
+  let saved := root ++ "/admitted"
+  IO.FS.writeFile saved original
+  let _ ← chmod saved 0o755
+  let lock ← IO.FS.Handle.mk (bin ++ "/codex.install.lock") .append
+  lock.lock
+  try
+    check "concurrent promotion refused" (!(← install "busy").isOk && (← identity "") == "first")
+  finally
+    lock.unlock
+  for tag in #["broken", "mutating"] do
+    let result ← install tag
+    check s!"same-version {tag} rejected with previous executable intact"
+      (!result.isOk && (← IO.FS.readFile (bin ++ "/codex")) == original && (← identity "") == "first")
+  IO.FS.createDir (bin ++ "/codex.prev")
+  check "backup failure keeps original launcher" (!(← install "blocked").isOk && (← identity "") == "first")
+  IO.FS.removeDir (bin ++ "/codex.prev")
+  check "same-version valid candidate promoted" (← install "next").isOk
+  check "previous launcher still executes original bytes" ((← identity "") == "next" && (← identity ".prev") == "first")
+
+  check "third valid candidate promoted" (← install "third").isOk
+  let parent := System.FilePath.mk tools / "codex"
+  let entries ← parent.readDir
+  check "an admitted job can still use its helper path after two promotions"
+    ((← IO.Process.run { cmd := saved, args := #["identity"] }).trimAscii.toString == "first" &&
+      (← identity "") == "third" && (← identity ".prev") == "next")
+  let some retired := entries.find? (fun e => e.fileName.startsWith ".retired.")
+    | check "first generation marked for retirement" false; return
+  let [_, _, id, boot] := retired.fileName.splitOn "."
+    | check "retirement marker format" false; return
+  let oldBoot ← newUuidV4
+  let first := parent / (".candidate-" ++ id)
+  check "retired generation still present" ((← first.pathExists) && oldBoot != boot)
+  -- A marker from another boot permits collection. No marker means an
+  -- installer may still be probing that generation outside the lock.
+  IO.FS.rename retired.path (parent / s!".retired.{id}.{oldBoot}")
+  -- Even an old marker cannot authorize deleting the new rollback.
+  let third ← IO.FS.readFile (bin ++ "/codex")
+  let some active := entries.find? (fun e => third.contains e.fileName)
+    | check "find third generation" false; return
+  let ["", thirdId] := active.fileName.splitOn ".candidate-"
+    | check "third generation format" false; return
+  IO.FS.createDir (parent / s!".retired.{thirdId}.{oldBoot}")
+  let pending := parent / (".candidate-" ++ (← newUuidV4))
+  IO.FS.createDir pending
+  check "later boot collects only the explicitly retired generation"
+    ((← install "fourth").isOk && !(← first.pathExists) && (← pending.pathExists) &&
+      (← identity "") == "fourth" && (← identity ".prev") == "third")
+
 def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
+  testCodexCandidate check tmpRoot
   let shaA := bytesToHexLower (sha256Bytes "binary-A".toUTF8)
   let shaB := bytesToHexLower (sha256Bytes "binary-B".toUTF8)
   let emptySt : AutoUpdateState := {}
