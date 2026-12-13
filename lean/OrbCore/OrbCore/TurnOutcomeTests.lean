@@ -1604,6 +1604,29 @@ def run : IO Unit := do
              "VALUES(?1,'turn','active','claudecode','','','managed',?2,1,1,'t0','t0');") #[mid, tags]
           | throw (IO.userError "turn outcome mission insert failed")
         discard <| appendMissionEvent store mid "user_message" "{\"content\":\"do the task\"}" "t0"
+      -- Use the production setup and finish callback, without spawning Codex.
+      for (mid, port) in #[("m-local-codex-direct", (0 : UInt16)), ("m-local-codex-router", 3123)] do
+        newMission mid "[]"
+        let .ok _ ← execParamQuery db "UPDATE missions SET backend='codex' WHERE id=?1;" #[mid]
+          | throw (IO.userError "local Codex backend fixture")
+        let minted ← IO.mkRef (none : Option String)
+        let .ok setup ← resolveLocalCoreHarnessSetup app mid "" "Codex" "gpt-6-astra" port (← coreEpochSec) minted
+          | throw (IO.userError "local Codex launch setup")
+        check (setup.directCodex == (port == 0) && (← minted.get).isSome == (port != 0))
+          "only an admitted own-login Codex launch has direct usage"
+        let parsed := OrbBin.ClaudeControl.parseOneShotHarnessEvent "codex"
+          "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":100,\"cached_input_tokens\":80,\"output_tokens\":7}}"
+        let callbacks := buildCoreHarnessCallbacks app mid (some 1) (directCodex := setup.directCodex)
+        callbacks.onTurnFinished {
+          runId := mid, generation := 1, harness := "codex", cwd := root, text := "ok", done := true,
+          exitCode? := some 0, model? := setup.model, inputTokens? := parsed.inputTokens?,
+          outputTokens? := parsed.outputTokens?, cacheReadTokens? := parsed.cacheReadTokens? }
+        let count ← cellOf db "SELECT COUNT(*) FROM proxy_usage WHERE mission_id=?1;" #[mid]
+        check (count == if port == 0 then "1" else "0") "proxied Codex cannot append a native row"
+        if port == 0 then
+          check ((← cellOf db
+            "SELECT COUNT(*) FROM proxy_usage WHERE mission_id=?1 AND provider='openai' AND account_id='native:openai' AND input_tokens=20 AND cache_read_tokens=80 AND output_tokens=7;"
+            #[mid]) == "1") "direct Codex stores disjoint usage buckets"
       -- What every local harness reports when it exits 0 having said and done nothing.
       let finishEmpty := fun (mid : String) =>
         (buildCoreHarnessCallbacks app mid).onTurnFinished
