@@ -201,6 +201,12 @@ jobs:
           set -euo pipefail
           unset ORB_SKIP_TURBO_LEAN ORB_ALLOW_RAW_LAKE_FALLBACK
           python3 scripts/ci_phase_timing.py begin build
+          # Measure delegated compiler calls after the existing object slot lock.
+          # ccache splits prefix commands on whitespace. Leave unusual paths alone.
+          timer="$PWD/scripts/ci_native_time.sh"
+          if [[ -x "$timer" && "$timer" != *[[:space:]]* ]]; then
+            export CCACHE_PREFIX="${CCACHE_PREFIX:+$CCACHE_PREFIX }$timer"
+          fi
           # One turbo-lean run per package builds its binaries and tests together, then
           # the tests run; building the test targets separately rebuilt each package.
           # The log feeds the consumer-build report at the end of this job.
@@ -390,6 +396,7 @@ jobs:
           name: ci-phase-timing-${{ github.job }}
           path: |
             ${{ runner.temp }}/orb-ci-timing/phases.jsonl
+            ${{ runner.temp }}/orb-ci-timing/native.jsonl
             ${{ runner.temp }}/orb-ci-timing/consumer.jsonl
             ${{ runner.temp }}/orb-ci-timing/cas-pull.json
           if-no-files-found: ignore
