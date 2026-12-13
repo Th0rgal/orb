@@ -21,6 +21,12 @@ function u64(raw: unknown) {
 
 const safe = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
+// Wire flags can be malformed even when the static event type is boolean.
+function unabridged(row: { partial?: unknown; truncated?: unknown; inbox_preview?: unknown }) {
+  return (row.partial ?? false) === false && (row.truncated ?? false) === false &&
+    (row.inbox_preview ?? false) === false;
+}
+
 // Shadow-only. Check wire identity and materialization, then ask the shipping
 // WASM for a decision. Never write a cursor or start a fetch.
 export function observeAnswer(
@@ -69,13 +75,13 @@ export function observeAnswer(
     if (matches.length > 1 || visible.length > 1) return refused;
     const raw = matches[0], row = visible[0], meta = raw?.metadata;
     if (row?.type === "assistant_message" && row.data?.canonical === false && row.data.success === true &&
-        !row.data.partial && !row.data.truncated && !row.data.inbox_preview &&
+        unabridged(row.data) &&
         typeof row.data.content === "string" && row.data.content.length > 0) {
       if (!raw ? prior?.body === row :
-          raw.event_type === "assistant_message" && raw.mission_id === id && !raw.inbox_preview && !raw.truncated &&
+          raw.event_type === "assistant_message" && raw.mission_id === id && unabridged(raw) &&
           raw.content === row.data.content && safe(raw.id) && raw.id === row.storedId &&
           meta?.answer_generation === r.generation && meta?.answer_job === r.job &&
-          !meta?.partial && !meta?.truncated && !meta?.inbox_preview && (meta?.success ?? true) === true) {
+          unabridged(meta) && (meta?.success ?? true) === true) {
         body = row;
       }
     }

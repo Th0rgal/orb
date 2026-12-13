@@ -43,6 +43,7 @@ const UTF8_ENCODER = new TextEncoder();
 export interface StoredEvent {
   id: number;
   mission_id?: string;
+  partial?: boolean;
   inbox_preview?: boolean;
   truncated?: boolean;
   event_id?: string | null;

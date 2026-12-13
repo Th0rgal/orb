@@ -46,6 +46,20 @@ it("checks scope and committed range independently of the live cursor", () => {
   expect(observeAnswer("account", "m", { ...suffix, recovery: { ...suffix.recovery, epoch: "3" } }, [body], previous)).toEqual(refused);
 });
 
+it("requires absent or false preview markers on both wire layers", () => {
+  for (const key of ["partial", "truncated", "inbox_preview"]) {
+    for (const value of [true, "true", 0, "", false, null]) {
+      for (const event of [
+        { ...raw, [key]: value },
+        { ...raw, metadata: { ...raw.metadata, [key]: value } },
+      ]) {
+        const observed = observeAnswer("account", "m", { ...suffix, events: [event] }, [storedToStream(event)!], previous);
+        expect(observed?.action, JSON.stringify(event)).toBe(value == null || value === false ? "complete" : "fetchBody");
+      }
+    }
+  }
+});
+
 it("never substitutes a preview, truncated row, partial turn or canonical text_op bubble", () => {
   for (const patch of [
     { partial: true }, { truncated: true }, { inbox_preview: true }, { success: false },
