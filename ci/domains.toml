@@ -267,6 +267,7 @@ paths = [
   "lean/OrbDesktop/LeanUI/*",
   "lean/OrbDesktop/OrbDesktop/*",
   "lean/OrbDesktop/c/*",
+  "lean/OrbDesktop/tests/*",
   "lean/OrbDesktop/lakefile.lean",
   "lean/OrbDesktop/lake-manifest.json",
   "lean/OrbCore/OrbCore/current_bubble.sql",
