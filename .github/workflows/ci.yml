@@ -210,7 +210,7 @@ jobs:
           # One turbo-lean run per package builds its binaries and tests together, then
           # the tests run; building the test targets separately rebuilt each package.
           # The log feeds the consumer-build report at the end of this job.
-          ORB_NATIVE_TIMINGS=1 ./scripts/build_orb_bins.sh --ensure-lean --with-tests --out-dir target/debug 2>&1 | tee "$RUNNER_TEMP/orb-ci-timing/build.log"
+          ORB_CI_OVERLAP_NODE=1 ORB_NATIVE_TIMINGS=1 ./scripts/build_orb_bins.sh --ensure-lean --with-tests --out-dir target/debug 2>&1 | tee "$RUNNER_TEMP/orb-ci-timing/build.log"
           python3 scripts/ci_phase_timing.py end build
           ccache --show-stats --verbose
           for bin in fido-agent-proxy orb-privd orb-sudo lean-mesh palomactl sandboxed-mcp workspace-mcp desktop-mcp automation-manager-mcp sandboxed-node orb-core orb-locald; do

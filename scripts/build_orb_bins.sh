@@ -478,7 +478,58 @@ if [[ ${#ORB_NODE_TARGETS[@]} -gt 0 ]]; then
   fi
 fi
 
-if [[ ${#ORB_CORE_TARGETS[@]} -gt 0 ]]; then
+# The Node suite re-execs itself. Snapshot its binary before Core can
+# refresh upstream Lake files. Keep the compiler and its CAS single-writer.
+node_suite_done=0
+node_test="$ROOT_DIR/lean/OrbNode/.lake/build/bin/orb-node-test"
+can_overlap_node() {
+  [[ "$WITH_TESTS" == 1 && "${ORB_CI_OVERLAP_NODE:-0}" == 1 && "${RUNNER_NAME:-}" == boost-jit-* ]] || return 1
+  [[ "${ORB_TURBO_LEAN_JOBS:-}" =~ ^[1-6]$ && "${ORB_TURBO_LEAN_MAX_MB:-}" =~ ^[0-9]+$ ]] || return 1
+  # The boost setup caps compilation at six workers. Leave two cores for
+  # Node and 2 GiB beyond the compiler budget for the suite and other tools.
+  (( $(nproc) >= ORB_TURBO_LEAN_JOBS + 2 )) &&
+    awk -v budget="$ORB_TURBO_LEAN_MAX_MB" '/^MemAvailable:/ {ok = $2 >= (budget + 2048) * 1024} END {exit !ok}' /proc/meminfo
+}
+
+if can_overlap_node; then
+  echo "Overlapping orb-node-test with the OrbCore build"
+  node_stage=$(mktemp -d "$RUNNER_TEMP/node-suite.XXXXXXXX")
+  workers=()
+  cleanup_pair() {
+    trap '' INT TERM HUP
+    if (( ${#workers[@]} )); then
+      # Workers have private process groups including their subprocesses.
+      for pid in "${workers[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+      sleep 0.3
+      for pid in "${workers[@]}"; do kill -KILL -- "-$pid" 2>/dev/null || true; done
+      wait || true
+    fi
+    rm -rf -- "$node_stage"
+  }
+  trap cleanup_pair EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  cp "$node_test" "$node_stage/orb-node-test"
+  set -m
+  ( set +m; export LEAN_NUM_THREADS=2 RAYON_NUM_THREADS=2; run_self_test "$node_stage/orb-node-test" ) &
+  workers+=("$!")
+  ( set +m; run_lean_pkg_build "$ROOT_DIR/lean/OrbCore" "${ORB_CORE_TARGETS[@]}" ) &
+  workers+=("$!")
+  set +m
+  # A nonzero wait exits under errexit and cancels the surviving peer.
+  wait -n -p finished "${workers[@]}"
+  if [[ "$finished" == "${workers[0]}" ]]; then
+    workers=("${workers[1]}")
+  else
+    workers=("${workers[0]}")
+  fi
+  wait "${workers[0]}"
+  workers=()
+  rm -rf -- "$node_stage"
+  trap - EXIT INT TERM HUP
+  node_suite_done=1
+elif [[ ${#ORB_CORE_TARGETS[@]} -gt 0 ]]; then
   run_lean_pkg_build "$ROOT_DIR/lean/OrbCore" "${ORB_CORE_TARGETS[@]}"
 fi
 
@@ -549,7 +600,7 @@ done
 if [[ "$WITH_TESTS" == "1" ]]; then
   run_self_test "$ROOT_DIR/lean/OrbNetLeaf/.lake/build/bin/orb-net-leaf-test"
   run_self_test "$ROOT_DIR/lean/OrbBin/.lake/build/bin/orb-bin-test"
-  run_self_test "$ROOT_DIR/lean/OrbNode/.lake/build/bin/orb-node-test"
+  if [[ "$node_suite_done" == 0 ]]; then run_self_test "$node_test"; fi
   run_lean_pkg_build "$ROOT_DIR/lean/OrbClient" orb-client-test
   run_self_test "$ROOT_DIR/lean/OrbClient/.lake/build/bin/orb-client-test"
   run_self_test "$ROOT_DIR/lean/OrbCore/.lake/build/bin/orb-core-test"

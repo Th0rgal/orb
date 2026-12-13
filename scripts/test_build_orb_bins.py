@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = Path(__file__).with_name("build_orb_bins.sh")
@@ -290,6 +291,112 @@ class TurboLeanCompatibilityTests(unittest.TestCase):
 
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def overlap_fixture(self, mode):
+        self.env.update(ORB_CI_OVERLAP_NODE="1", RUNNER_NAME="boost-jit-fixture",
+                        RUNNER_TEMP=str(self.root), ORB_TURBO_LEAN_JOBS="6",
+                        ORB_TURBO_LEAN_MAX_MB="12288", PAIR_MODE=mode)
+        # Keep the capacity probe and timing deterministic on small runners.
+        for command, body in (("nproc", "echo 8"), ("awk", "exit 0")):
+            path = self.bin / command
+            path.write_text("#!/bin/sh\n" + body + "\n")
+            path.chmod(0o755)
+        for command in ("turbo-lean", "lake"):
+            with (self.bin / command).open("a") as out:
+                out.write("""
+if pathlib.Path.cwd().name == "OrbNode":
+    test = pathlib.Path(".lake/build/bin/orb-node-test")
+    test.write_text("#!/usr/bin/env python3\\nimport os,runpy\\nrunpy.run_path(os.environ['RUNNER_TEMP']+'/peer.py',run_name='node')\\n")
+if pathlib.Path.cwd().name == "OrbCore":
+    import runpy
+    runpy.run_path(os.environ['RUNNER_TEMP']+'/peer.py',run_name='core')
+""")
+        (self.root / "peer.py").write_text("""
+import os, pathlib, time
+root = pathlib.Path(os.environ['RUNNER_TEMP'])
+mode = os.environ['PAIR_MODE']
+peer = 'node' if __name__ == 'core' else 'core'
+with (root / __name__).open('x') as out:
+    print(os.getpid(), file=out)
+if mode == 'serial':
+    assert (root / 'core').exists() and (__name__ == 'node' or not (root / 'node').exists())
+else:
+    for _ in range(300):
+        if (root / peer).exists(): break
+        time.sleep(0.01)
+    else: raise SystemExit(90)
+    if mode == 'late':
+        if __name__ == 'core':
+            time.sleep(0.25)
+            raise SystemExit(44)
+    elif mode == __name__: raise SystemExit(41 if mode == 'node' else 42)
+    elif mode != 'success':
+        import signal
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        time.sleep(8)
+        (root / 'leak').touch()
+""")
+
+    def test_overlap_once(self):
+        self.overlap_fixture("success")
+        result = self.build('--with-tests', '--only', 'orb-privd')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / 'node').exists())
+        self.assertEqual(len([c for c in self.calls() if c['package'] == 'OrbCore' and 'build' in c['args']]), 1)
+        self.assertFalse(list(self.root.glob("node-suite.*")))
+
+    def test_serial_without_spare_capacity(self):
+        self.overlap_fixture("serial")
+        (self.bin / "nproc").write_text("#!/bin/sh\necho 6\n")
+        result = self.build('--with-tests', '--only', 'orb-privd')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / 'node').exists())
+
+    def test_serial_without_memory_headroom(self):
+        self.overlap_fixture("serial")
+        (self.bin / "awk").write_text("#!/bin/sh\nexit 1\n")
+        result = self.build('--with-tests', '--only', 'orb-privd')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / 'node').exists())
+
+    def test_overlap_node_failure(self):
+        self.overlap_fixture("node")
+        result = self.build('--with-tests', '--only', 'orb-privd')
+        self.assertEqual(result.returncode, 41, result.stderr)
+        self.assertFalse((self.root / 'leak').exists())
+        self.assertFalse(list(self.root.glob("node-suite.*")))
+
+    def test_overlap_core_failure(self):
+        self.overlap_fixture("core")
+        result = self.build('--with-tests', '--only', 'orb-privd', ORB_SKIP_TURBO_LEAN='1',
+                            ORB_ALLOW_RAW_LAKE_FALLBACK='1')
+        self.assertEqual(result.returncode, 42, result.stderr)
+        self.assertFalse((self.root / 'leak').exists())
+        self.assertFalse(list(self.root.glob("node-suite.*")))
+
+    def test_overlap_failure_after_node_success(self):
+        self.overlap_fixture("late")
+        result = self.build('--with-tests', '--only', 'orb-privd', ORB_SKIP_TURBO_LEAN='1',
+                            ORB_ALLOW_RAW_LAKE_FALLBACK='1')
+        self.assertEqual(result.returncode, 44, result.stderr)
+        self.assertFalse(list(self.root.glob("node-suite.*")))
+
+    def test_overlap_cancel_both_groups(self):
+        self.overlap_fixture("cancel")
+        with subprocess.Popen(["bash", str(self.root / "scripts/build_orb_bins.sh"),
+                               "--with-tests", "--only", "orb-privd"], env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as build:
+            for _ in range(500):
+                if all((self.root / name).exists() for name in ("node", "core")) or build.poll() is not None:
+                    break
+                time.sleep(0.01)
+            build.terminate()
+            _, err = build.communicate(timeout=5)
+            self.assertEqual(build.returncode, 143, err)
+        for name in ("node", "core"):
+            self.assertTrue((self.root / name).exists())
+        self.assertFalse((self.root / "leak").exists())
+        self.assertFalse(list(self.root.glob("node-suite.*")))
 
     def test_old_new_and_partial_cli_build_all_packages_without_raw_lake(self):
         for supported in ([], OPTIONAL, ['--no-telemetry']):
