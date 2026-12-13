@@ -467,7 +467,7 @@ class PlanTest(unittest.TestCase):
             )
 
     def test_ci_inputs_force_full(self):
-        for p in (".github/workflows/ci.yml", "lean/lean-toolchain",
+        for p in (".github/workflows/ci.yml", "lean/lean-toolchain", "scripts/ci_native_time.sh",
                   "lean/turbo-lean-revision", "lean/turbo-lean-hash", "ci/domains.toml"):
             r = ci_plan.plan([p], DOMAINS)
             self.assertTrue(r["full"], p)
@@ -601,6 +601,16 @@ class TreeInputsTest(unittest.TestCase):
             self.assertNotEqual(deleted["orb_build_hash"], mode["orb_build_hash"])
             (root / "ci/domains.toml").write_text("different workflow inputs\n")
             self.assertNotEqual(commit()["orb_build_hash"], deleted["orb_build_hash"])
+
+            timer = root / "scripts/ci_native_time.sh"
+            timer.parent.mkdir()
+            timer.write_text("first timer\n")
+            old = commit()
+            timer.write_text("new timer\n")
+            new = commit()
+            for key in ("orb_build_hash", "desktop_build_hash"):
+                self.assertNotEqual(old[key], new[key], key)
+            self.assertNotEqual(old["domain_hashes"]["ci"], new["domain_hashes"]["ci"])
 
     def test_native_only_domains_are_exact(self):
         for path in ("lean/OrbDesktop/OrbDesktop/Main.lean", "lean/OrbDesktop/LeanUI/Style.lean"):
