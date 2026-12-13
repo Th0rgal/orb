@@ -1363,7 +1363,8 @@ async function fetchTranscript(
       if (previous?.cursor === undefined) {
         before = bundle.next_cursor;
         hasOlder = Boolean(bundle.has_more);
-        cursor = bundle.page_max_seq ?? bundle.max_seq ?? 0;
+        // max_seq is a server watermark, not proof this page covered it.
+        cursor = bundle.page_max_seq ?? 0;
         const firstTailConv = tailEvents.find(
           (e) => e.type === "user_message" || (e.type === "assistant_message" && e.data.success !== false),
         );
@@ -1401,8 +1402,6 @@ async function fetchTranscript(
         }
       } else if (bundle.next_cursor !== undefined && bundle.next_cursor > cursor!) {
         cursor = bundle.next_cursor;
-      } else if (bundle.max_seq !== undefined && (cursor === undefined || bundle.max_seq > cursor)) {
-        cursor = bundle.max_seq;
       }
       if (
         previous?.cursor !== undefined &&

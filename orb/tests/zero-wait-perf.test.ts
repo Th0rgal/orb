@@ -68,6 +68,27 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     vi.useRealTimers();
   });
 
+  it("does not commit the server watermark when the open bundle has no page coverage", async () => {
+    setConnection("http://coverage.test", "jwt-coverage");
+    const id = "uncovered";
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      requests.push(String(input));
+      return Response.json({
+        protocol: 1, mission: { id, title: id, status: "completed" },
+        events: [], queue: [], max_seq: 94, has_more: false, reset: false,
+        page_max_seq: null, next_cursor: null,
+      });
+    }));
+    expect((await loadTranscript(id)).cursor).toBe(0);
+    const stream: StreamEvent[] = [
+      { type: "assistant_message", sequence: 84, data: { content: "Earlier answer" } },
+    ];
+    putTranscript(id, { cursor: 84, stream, items: buildTranscript(stream), fromLog: true });
+    expect((await refreshTranscript(id)).cursor).toBe(84);
+    expect(requests.at(-1)).toContain("since_seq=84");
+  });
+
   it("retains 250 transcripts with hot-32 full detail and warm-250 spine compaction", async () => {
     expect(HOT_PERSISTED_TRANSCRIPTS).toBe(32);
     expect(MAX_PERSISTED_TRANSCRIPTS).toBe(250);
