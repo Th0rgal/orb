@@ -84,6 +84,13 @@ private def testForkWorkspaceFileBrowser : IO Unit := do
     | .ok jv => return ((jv.fieldArr? "results").getD #[]).map fun r => ((r.fieldArr? "matches").getD #[]).size
     | .error e => throw (IO.userError s!"FAIL: fork browser resolve: {e}")
   let root := jobBrowserRoot workDir fork borrowed
+  for report in #[true, false] do
+    let op := JVal.obj #[("action", .str "download"), ("path", .str "build/libs/out.jar"),
+      ("report_workspace_path", .bool report)]
+    let .ok reply ← executeFileBrowser root op
+      | throw (IO.userError "FAIL: fork browser download")
+    assertTrue "only opted-in calls report the actual borrowed root"
+      (reply.fieldStr? "workspace_path" == (if report then some root else none))
   let counts ← resolve root #[s!"{workDir}/{owner}/build/libs/out.jar", "build/libs/out.jar",
     s!"{workDir}/{fork}/out.jar", "/etc/hostname", ".env", s!"{workDir}/{owner}/.env"]
   assertTrue s!"fork browser resolves inside, refuses outside and secrets: {counts}" (counts == #[1, 1, 0, 0, 0, 0])

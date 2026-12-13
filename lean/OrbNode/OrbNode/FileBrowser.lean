@@ -105,7 +105,7 @@ def jobBrowserRoot (workDir missionId : String) (reqJson : JVal) : String :=
   let folder := ((reqJson.fieldStr? "workspace_owner").bind parseUuidCanonical?).getD missionId
   (System.FilePath.mk workDir / folder).toString
 
-def executeFileBrowser (rootDir : String) (reqJson : JVal) : IO (Except String JVal) := do
+private def runFileBrowser (rootDir : String) (reqJson : JVal) : IO (Except String JVal) := do
   let root := System.FilePath.mk rootDir
   let rst ← statPath root.toString
   if !rst.exists_ || rst.isSymlink || !rst.isDir then
@@ -214,6 +214,13 @@ def executeFileBrowser (rootDir : String) (reqJson : JVal) : IO (Except String J
         ("modified", JVal.int mtime)
       ])
   | _ => return .error "Unknown file operation"
+
+/-- Report the very same root used for the operation so Core can check
+    the client's revision without an additional probe on every chunk. -/
+def executeFileBrowser (rootDir : String) (reqJson : JVal) : IO (Except String JVal) := do
+  let result ← runFileBrowser rootDir reqJson
+  if reqJson.fieldBool? "report_workspace_path" != some true then return result
+  return result.map fun reply => reply.setField "workspace_path" (.str rootDir)
 
 /-! ### 2. Node FS List & Mkdir (`GET /fs/list`, `POST /fs/mkdir`) -/
 
