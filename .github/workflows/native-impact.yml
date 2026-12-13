@@ -25,7 +25,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: python3 scripts/test_ci_native_shadow.py
       - name: Record predicted consumers without affecting CI
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -43,3 +42,5 @@ jobs:
           path: native-impact.jsonl
           if-no-files-found: error
           retention-days: 30
+      # Publish full-fallback evidence even when a structural invariant fails.
+      - run: python3 scripts/test_ci_native_shadow.py
