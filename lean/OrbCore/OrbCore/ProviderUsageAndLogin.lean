@@ -3641,8 +3641,10 @@ private def mkUsageWhere (sinceIso? : Option String) (callerUserId : String) (ef
   (baseWhere ++ combined.clause, baseArgs ++ combined.args)
 
 private def mkTotalsJv (ev inp outTok cRead cCreate reas costCents : Nat) : JVal :=
-  let totalTok := inp + outTok + cRead + cCreate + reas
-  let billableTok := inp + outTok + cCreate + reas
+  -- Reasoning is a breakdown of output, already included by both Responses
+  -- and Google usageMetadata. Keep it visible without counting it twice.
+  let totalTok := ProxyUsage.total { input := inp, output := outTok, cacheRead := cRead, cacheCreate := cCreate }
+  let billableTok := totalTok - cRead
   .obj #[
     ("events", JVal.nat ev),
     ("requests", JVal.nat ev),
@@ -3773,7 +3775,10 @@ private def queryModelUsageBuckets (store : CoreStore) (sinceIso? : Option Strin
   let limParam := s!"?{baseArgs.size + 1}"
   let args := baseArgs.push (toString limit)
   let sql :=
-    "SELECT COALESCE(NULLIF(model,''),'unknown') AS m, COALESCE(MAX(NULLIF(provider,'')),'unknown') AS p, " ++
+    -- Clients key each model by source. Attribute that bucket only when
+    -- every request identifies the same provider, including after filtering.
+    "SELECT COALESCE(NULLIF(model,''),'unknown') AS m, " ++
+    "CASE WHEN MIN(COALESCE(provider,'')) = MAX(COALESCE(provider,'')) THEN MAX(provider) ELSE '' END AS p, " ++
     s!"{usageSourceSqlExpr} AS src, " ++
     "COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), " ++
     "COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cost_cents),0) " ++
@@ -3909,8 +3914,9 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
           hourCallers := hourCallers.set! idx (h, cur.push (ck, JVal.nat c))
         | none =>
           hourCallers := hourCallers.push (h, #[(ck, JVal.nat c)])
+    -- A rolling seven days can intersect 169 UTC hours including both partial ends.
     let .ok hrs ← execParamQuery store.missionsDb
-        s!"SELECT substr(proxy_usage.timestamp,1,13) AS h, COUNT(*), COALESCE(SUM(proxy_usage.input_tokens),0), COALESCE(SUM(proxy_usage.output_tokens),0), COALESCE(SUM(proxy_usage.cache_read_tokens),0), COALESCE(SUM(proxy_usage.cache_creation_tokens),0), COALESCE(SUM(proxy_usage.reasoning_tokens),0), COALESCE(SUM(proxy_usage.cost_cents),0), COALESCE(SUM(CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 0 ELSE 1 END),0) FROM proxy_usage {effWhere} GROUP BY h ORDER BY h DESC LIMIT 168;"
+        s!"SELECT substr(proxy_usage.timestamp,1,13) AS h, COUNT(*), COALESCE(SUM(proxy_usage.input_tokens),0), COALESCE(SUM(proxy_usage.output_tokens),0), COALESCE(SUM(proxy_usage.cache_read_tokens),0), COALESCE(SUM(proxy_usage.cache_creation_tokens),0), COALESCE(SUM(proxy_usage.reasoning_tokens),0), COALESCE(SUM(proxy_usage.cost_cents),0), COALESCE(SUM(CASE WHEN COALESCE(proxy_usage.account_id,'') LIKE 'native:%' THEN 0 ELSE 1 END),0) FROM proxy_usage {effWhere} GROUP BY h ORDER BY h DESC LIMIT 169;"
         dArgs | return dbFail "by_hour"
     for i in [1:hrs.size] do
       let r := hrs[i]!
@@ -3957,7 +3963,7 @@ def buildAiUsageSummaryJson (store : CoreStore) (qMap : Array (String × String)
         ("cache_read_tokens", JVal.nat cr),
         ("cache_creation_tokens", JVal.nat cc),
         ("reasoning_tokens", JVal.nat re),
-        ("total_tokens", JVal.nat (inp + outT + cr + cc + re)),
+        ("total_tokens", JVal.nat (ProxyUsage.total { input := inp, output := outT, cacheRead := cr, cacheCreate := cc })),
         ("recorded_cost_cents", JVal.nat cost),
         ("estimated_cost_cents", JVal.nat cost)
       ])
