@@ -3016,7 +3016,8 @@ partial def spawnRemoteJobPoller
     (initialOffset : Nat := 0)
     (expectedGeneration : UInt64 := 0)
     (agyAcctId? : Option String := none)
-    (agyOauthFile? : Option String := none) : IO Unit := do
+    (agyOauthFile? : Option String := none)
+    (usageRouteKnown : Bool := true) : IO Unit := do
   let claimed ← claimPolledJob sup jobId
   if !claimed then return ()
   -- Capture this job's own generation synchronously BEFORE spawning the async task (`FLT-07`)
@@ -3419,7 +3420,7 @@ partial def spawnRemoteJobPoller
                   interrupted      := turnState != "succeeded"
                 }
                 observeControlTurnFinished tSink missionId turnUsage ownerUid? ownerUname? nowSec
-              if proxyTok.isEmpty then
+              if usageRouteKnown && proxyTok.isEmpty then
                 let bLow := backend.trimAscii.toString.toLower
                 let normHarness := if bLow == "claude" then "claudecode" else bLow
                 let effModel :=
@@ -3949,6 +3950,28 @@ end
 
 /-! ## Startup Re-Attachment of Live Remote Jobs -/
 
+/-- The durable submission writes null for a native job and a digest for
+    a proxied one. No evidence (legacy or unreadable intent) is neither:
+    continue monitoring but do not add an unauditable second usage row. -/
+private def savedPollerProxyRef? (intent : JVal) : Option String :=
+  match intent.field? "proxy_token_sha256" with
+  | some .null => some ""
+  | some (.str digest) =>
+    if digest.length == 64 && digest.toList.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) then
+      some ("sha256:" ++ digest)
+    else none
+  | _ => none
+
+/-- Recover accounting provenance even if a restart preceded the first log page. -/
+def remotePollResume (store : CoreStore) (missionId jobId : String) : IO (Nat × Option String) := do
+  let .ok rows ← execParamQuery store.missionsDb
+    ("SELECT COALESCE((SELECT published_offset FROM remote_log_offsets WHERE job_id=?1),0)," ++
+     "COALESCE((SELECT payload_json FROM remote_node_jobs WHERE job_id=?1 AND mission_id=?2),'');")
+    #[jobId, missionId] | return (0, none)
+  if rows.size ≤ 1 then return (0, none)
+  let row := rows[1]!
+  return (cellNat row 0, (OrbBin.Json.parse (cell row 1)).toOption.bind savedPollerProxyRef?)
+
 /-- Run after acquiring listen ownership and before admitting any new work.
     Mark ALL orphaned `submitting` rows as `uncertain`, including ordinary turns
     and rows outside the probe limit (`FLT-05`). -/
@@ -4218,8 +4241,9 @@ def reconcileUncertainRemoteSubmissions
            "VALUES(?1,?2,?3,'mission','running',?4,?4,?4,?4) " ++
            "ON CONFLICT(job_id) DO UPDATE SET state='running', node_id=excluded.node_id, heartbeat_at=excluded.updated_at, updated_at=excluded.updated_at;")
           #[jid, mid, node, nowIso]
-        let pollerProxyRef := if proxyTokSha.isEmpty then "" else s!"sha256:{proxyTokSha}"
-        spawnRemoteJobPoller store mc? relayHub? broadcastHub? sup coreWorkDir mid backend node jid pollerProxyRef 0 attachedGen
+        let ref? := savedPollerProxyRef? metaJv
+        spawnRemoteJobPoller store mc? relayHub? broadcastHub? sup coreWorkDir mid backend node jid
+          (ref?.getD "") 0 attachedGen (usageRouteKnown := ref?.isSome)
         attached := attached + 1
   return attached
 
@@ -4337,13 +4361,9 @@ def reattachActiveRemoteJobsOnStartup
         let effNode ← match ← resolveConcreteRemoteTargetNode mc? rawNode (some (store, mid)) with
           | .ok n => pure n
           | .error _ => pure rawNode
-        -- Resume from `remote_log_offsets.published_offset` (0 if no chunk was ingested before restart)
-        let mut startOff : Nat := 0
-        if let .ok offRows ← execParamQuery store.missionsDb
-            "SELECT COALESCE(published_offset,0) FROM remote_log_offsets WHERE job_id=?1 LIMIT 1;" #[jobId] then
-          if offRows.size > 1 then
-            startOff := cellNat offRows[1]! 0
-        spawnRemoteJobPoller store mc? relayHub? broadcastHub? sup coreWorkDir mid backend effNode jobId "" startOff rowGen
+        let (startOff, ref?) ← remotePollResume store mid jobId
+        spawnRemoteJobPoller store mc? relayHub? broadcastHub? sup coreWorkDir mid backend effNode jobId
+          (ref?.getD "") startOff rowGen (usageRouteKnown := ref?.isSome)
         count := count + 1
   return count + reconciled
 

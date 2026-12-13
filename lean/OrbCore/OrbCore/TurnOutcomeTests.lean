@@ -184,6 +184,32 @@ def verifyManagedWorkerLoss (root : String) : IO Unit := do
     closeCoreStore store
     closeManagedComputeStore mc
 
+private def verifyPollResumeUsage (store : CoreStore) : IO Unit := do
+  let db := store.missionsDb
+  let mid := "m-resume-usage"
+  let digest := missionProxyTokenSha256 "synthetic-poller-test"
+  let insert := fun (jid payload : String) => do
+    let .ok _ ← execParamQuery db
+      "INSERT INTO remote_node_jobs(job_id,mission_id,state,payload_json) VALUES(?1,?2,'completed',?3);"
+      #[jid, mid, payload] | throw (IO.userError "poll resume fixture")
+    pure ()
+  insert "j-proxy" (renderCompact (.obj #[("proxy_token_sha256", .str digest)]))
+  insert "j-direct" (renderCompact (.obj #[("proxy_token_sha256", .null)]))
+  insert "j-legacy" "{}"
+  insert "j-invalid" (renderCompact (.obj #[("proxy_token_sha256", .str "bad")]))
+  check ((← remotePollResume store mid "j-proxy") == (0, some ("sha256:" ++ digest)))
+    "restart before first log retains proxy attribution"
+  let .ok _ ← execParamQuery db
+    "INSERT INTO remote_log_offsets(job_id,published_offset) VALUES('j-proxy',72),('j-direct',87);"
+    #[] | throw (IO.userError "poll resume offset fixture")
+  check ((← remotePollResume store mid "j-proxy") == (72, some ("sha256:" ++ digest)) &&
+         (← remotePollResume store mid "j-direct") == (87, some ""))
+    "restart restores each job's offset and explicit native vs proxy ownership"
+  for jid in #["j-legacy", "j-invalid", "j-missing"] do
+    check ((← remotePollResume store mid jid).2.isNone) "unknown route cannot become native"
+  check ((← remotePollResume store "other" "j-proxy").2.isNone)
+    "a different mission cannot recover this job's proxy reference"
+
 private def verifyCodexGoalEcho (store : CoreStore) (sup : RemoteJobSupervisor)
     (fd : LeanSys.Posix.Fd) (root mid : String) : IO Unit := do
   let jid := "job-" ++ mid
@@ -1571,6 +1597,7 @@ def run : IO Unit := do
         proxyCooldownsRef := (← IO.mkRef (#[] : Array AccountCooldown)), seqRef := (← IO.mkRef (1 : UInt64))
       }
       let db := store.missionsDb
+      verifyPollResumeUsage store
       let newMission := fun (mid tags : String) => do
         let .ok _ ← execParamQuery db
             ("INSERT INTO missions(id,title,status,backend,working_directory,project,placement_kind,tags,run_generation,node_boot_epoch,created_at,updated_at) " ++
