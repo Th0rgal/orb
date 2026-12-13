@@ -1352,14 +1352,28 @@ export function floatingDock(el: HTMLDivElement) {
     parent?.addEventListener("orb:slot-shown", onSlotShown, true);
     update();
   };
-  if (typeof ResizeObserver === "undefined") {
-    queueMicrotask(init);
-    return;
-  }
-  const observer = new ResizeObserver(update);
-  queueMicrotask(() => { init(); observer.observe(el); });
+  // The side dock changes its sibling's padding and its own negative
+  // margin. Writing those during resize delivery can invalidate an already
+  // measured thread at fractional zoom. Measure once on the next frame.
+  let frame: number | undefined;
+  let disposed = false;
+  const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(entries => {
+    if (disposed) return;
+    if (!isSide) return update(entries);
+    if (frame === undefined) frame = requestAnimationFrame(() => {
+      frame = undefined;
+      update();
+    });
+  });
+  queueMicrotask(() => {
+    if (disposed) return;
+    init();
+    observer?.observe(el);
+  });
   onCleanup(() => {
-    observer.disconnect();
+    disposed = true;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    observer?.disconnect();
     parent?.removeEventListener("orb:slot-shown", onSlotShown, true);
     parent?.style.removeProperty(prop);
     if (!isSide) el.closest<HTMLElement>(".app")?.style.removeProperty("--composer-bottom-space");
