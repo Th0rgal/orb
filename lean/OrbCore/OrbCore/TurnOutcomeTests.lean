@@ -1486,6 +1486,37 @@ private def verifyAdminDirectAntigravityStaticTarget (root : String) : IO Unit :
              (adjRows[2]![0]?).getD "" == "m-adj-gpt6" && (adjRows[2]![1]?).getD "" == "9500" &&
              (adjRows[3]![0]?).getD "" == "m-agy-res" && (adjRows[3]![1]?).getD "" == "33800")
         s!"unexpected adjustedTokenSumSql results: {reprStr adjRows}"
+      -- Three result events on a single resumed conversation, plus replay,
+      -- stale delivery, a different conversation and a different owner.
+      let snapshot := fun (owner sid : String) (i o c : Nat) =>
+        OrbCore.Proxy.recordNativeHarnessUsage store nowSec "antigravity" "gemini" "m-agy-series"
+          "" "gemini" i o c owner sid
+      snapshot "a" "first" 11023 29 0
+      snapshot "a" "first" 13458 58 8826
+      snapshot "a" "first" 15745 87 18038
+      snapshot "a" "first" 15745 87 18038
+      snapshot "a" "first" 13458 58 8826
+      snapshot "a" "second" 7 4 5
+      snapshot "b" "first" 9 2 3
+      let .ok rows ← execParamQuery store.missionsDb
+        "SELECT input_tokens,output_tokens,cache_read_tokens FROM proxy_usage WHERE mission_id='m-agy-series' ORDER BY id;" #[]
+        | throw (IO.userError "agy snapshot query failed")
+      check (rows.extract 1 rows.size == #[#["11023","29","0"], #["2435","29","8826"],
+        #["2287","29","9212"], #["7","4","5"], #["9","2","3"]]) "agy snapshots must charge only new usage"
+      check (OrbBin.ClaudeControl.accumulateUsageCounter "antigravity" (some 87) (some 87) == some 87 &&
+        OrbBin.ClaudeControl.accumulateUsageCounter "codex" (some 87) (some 87) == some 174)
+        "only cumulative harnesses may coalesce equal samples"
+      let .ok _ ← execParamQuery store.missionsDb
+        "INSERT INTO missions(id,owner_user_id) VALUES('m-agy-legacy','old-agy-alias');" #[]
+        | throw (IO.userError "legacy owner fixture failed")
+      snapshot "old-agy-alias" "merged" 11 90 600
+      snapshot "new-agy-admin" "merged" 10 100 150
+      adoptLegacyOwnerAlias store "old-agy-alias" "new-agy-admin"
+      snapshot "new-agy-admin" "merged" 11 100 600
+      let .ok afterAlias ← execParamQuery store.missionsDb
+        "SELECT COUNT(*) FROM proxy_usage WHERE mission_id='m-agy-series';" #[]
+        | throw (IO.userError "alias replay query failed")
+      check (afterAlias[1]![0]! == "7") "alias migration must preserve each counter maximum"
     finally
       closeCoreStore store
   finally
