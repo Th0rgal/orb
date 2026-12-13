@@ -18,6 +18,7 @@ import {
   createIncrementalMarkdown,
   markdownText as markdownTextAst,
   parseInlineAst,
+  splitWebLinks,
   parseMarkdownRaw,
   safeHref,
   type Block,
@@ -121,6 +122,21 @@ function UnavailableFile(p: { label: string; path: string }) {
   );
 }
 
+function WebLink(p: { href: string; children: JSX.Element }) {
+  // WPE can start a native URL drag on a small trackpad slip and leave the arrow over a link.
+  return <a href={p.href} draggable={false} onDblClick={e => e.stopPropagation()} onClick={e => {
+    e.preventDefault();
+    e.stopPropagation();
+    void openExternalUrl(p.href);
+  }}>{p.children}</a>;
+}
+
+export function LinkedProse(p: { text: string }) {
+  return <>{splitWebLinks(p.text).map(n => n.t === "autolink"
+    ? <WebLink href={n.href}>{n.href}</WebLink>
+    : n.t === "ref_text" ? n.text : "")}</>;
+}
+
 export function renderInlineAst(nodes: InlineNode[]): JSX.Element[] {
   return nodes.map((n): JSX.Element => {
     switch (n.t) {
@@ -128,20 +144,8 @@ export function renderInlineAst(nodes: InlineNode[]): JSX.Element[] {
         return n.text;
       case "ref_text":
         return <FileReferenceText text={n.text} />;
-      case "autolink": {
-        const target = n.href;
-        return (
-          <a
-            href={target}
-            onClick={(event) => {
-              event.preventDefault();
-              void openExternalUrl(target);
-            }}
-          >
-            {target}
-          </a>
-        );
-      }
+      case "autolink":
+        return <WebLink href={n.href}>{n.href}</WebLink>;
       case "strong":
         return <strong>{renderInlineAst(n.children)}</strong>;
       case "em":
@@ -154,20 +158,8 @@ export function renderInlineAst(nodes: InlineNode[]): JSX.Element[] {
         ) : (
           <code>{n.text}</code>
         );
-      case "link": {
-        const href = n.href;
-        return (
-          <a
-            href={href}
-            onClick={(e) => {
-              e.preventDefault();
-              void openExternalUrl(href);
-            }}
-          >
-            {renderInlineAst(n.children)}
-          </a>
-        );
-      }
+      case "link":
+        return <WebLink href={n.href}>{renderInlineAst(n.children)}</WebLink>;
       case "file_link":
         return <FileReference raw={n.raw} link>{renderInlineAst(n.children)}</FileReference>;
       case "file_ref":

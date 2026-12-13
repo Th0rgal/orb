@@ -9,6 +9,7 @@ import { ConfirmDialog, Dialog, DialogButton, Field } from "./Dialog";
 import { For, Show, createEffect, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import * as Ic from "./icons";
 import {
+  openExternalUrl,
   clearConnection,
   connectionVersion,
   currentUser,
@@ -75,14 +76,6 @@ const THEME_PREFS: Record<string, ThemePref> = { Auto: "auto", Light: "light", D
 const BG_SYNC_LABELS: Record<BackgroundSyncMode, string> = { auto: "Auto", on: "On", off: "Off" };
 const BG_SYNC_MODES: Record<string, BackgroundSyncMode> = { Auto: "auto", On: "on", Off: "off" };
 
-function openExternalUrl(url: string) {
-  const invoke = nativeInvoke();
-  if (invoke) {
-    void invoke("open_url", { url }).catch(() => window.open(url, "_blank", "noopener,noreferrer"));
-  } else {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
-}
 
 function CloudAccountsCard(p: { onOpenPage?: (id: string) => void }) {
   const [accounts, setAccounts] = createSignal<CloudAccount[]>(

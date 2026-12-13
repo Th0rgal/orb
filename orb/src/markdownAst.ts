@@ -52,6 +52,11 @@ export type InlineNode =
 function plainInlineAst(text: string, links: boolean): InlineNode[] {
   text = text.replace(/\\([\\`*_[\]{}()#+.!|>$-])/g, "$1");
   if (!links) return text ? [{ t: "text", text }] : [];
+  return splitWebLinks(text);
+}
+
+/** Split plain prose without interpreting Markdown or changing pasted characters. */
+export function splitWebLinks(text: string): InlineNode[] {
   const result: InlineNode[] = [];
   const pattern = /https?:\/\/[^\s<>"`]+/gi;
   let last = 0;
