@@ -36,6 +36,13 @@ claims and concrete traces are in `lean/Orb/LineageSpec.lean`.
   `late_record_invisible` and `replay_permutation` cover stale deliveries
   and arbitrary reorderings. At source revision 4 the same chain ends at 1.
   A revision 6 clear defeats a delayed revision 5 link.
+- **Completeness.** `resolve_complete` proves that every acyclic chain
+  of uncontested latest visible commitments ending in an explicit clear
+  resolves to that endpoint when the budget covers every row, including
+  the clear. `CompleteChain` uses snapshot facts directly. It assumes
+  neither successful selection nor resolution. `four_rows_reachable`
+  witnesses three transfers and a clear. `rejects_three_row_cap` checks
+  that four inspections succeed where a hidden cap of three would truncate.
 - **Refusal.** `closed_chain_never_current` covers arbitrary closed cycles.
   A repeated ID or disagreement at the newest revision reports conflict.
   Missing rows and an exhausted budget report incomplete evidence. Neither

@@ -159,6 +159,48 @@ theorem newest_selected (facts : List Fact) (source limit rev : Nat) (chosen : O
         · rfl
   exact wins _ (fun _ h => h)
 
+/-- The latest visible commitment agrees across all records at that revision.
+    Defined on the snapshot alone, without assuming the selector succeeds. -/
+def Latest (facts : List Fact) (cut : MissionId → Nat) (id : MissionId)
+    (next : Option MissionId) : Prop :=
+  ∃ rev, .confirmed id rev next ∈ facts ∧ rev ≤ cut id ∧
+    ∀ r other, .confirmed id r other ∈ facts → r ≤ cut id →
+      r < rev ∨ (r = rev ∧ other = next)
+
+/-- Count every row needed, including the terminal clear. -/
+inductive CompleteChain (facts : List Fact) (cut : MissionId → Nat) :
+    List MissionId → MissionId → MissionId → Nat → Prop where
+  | stop {seen id} (fresh : id ∉ seen) (clear : Latest facts cut id none) :
+      CompleteChain facts cut seen id id 1
+  | step {seen id next last rows} (fresh : id ∉ seen) (edge : Latest facts cut id (some next))
+      (rest : CompleteChain facts cut (id :: seen) next last rows) :
+      CompleteChain facts cut seen id last (rows + 1)
+
+private theorem walk_complete {facts : List Fact} {cut : MissionId → Nat}
+    {seen : List MissionId} {start last rows budget : Nat}
+    (chain : CompleteChain facts cut seen start last rows) (enough : rows ≤ budget) :
+    walk (fun id => select id (cut id) facts) seen start budget = .current last := by
+  induction chain generalizing budget with
+  | stop fresh clear =>
+    obtain ⟨rev, mem, bound, wins⟩ := clear
+    cases budget with
+    | zero => omega
+    | succ => simp [walk, fresh, newest_selected _ _ _ _ _ mem bound wins]
+  | step fresh edge _ ih =>
+    obtain ⟨rev, mem, bound, wins⟩ := edge
+    cases budget with
+    | zero => omega
+    | succ n =>
+      simp only [walk, ite_eq_right fresh, newest_selected _ _ _ _ _ mem bound wins]
+      exact ih (budget := n) (by omega)
+
+/-- No hidden hop limit may truncate a fully evidenced chain. -/
+theorem resolve_complete {facts : List Fact} {cut : MissionId → Nat}
+    {start last rows budget : Nat}
+    (chain : CompleteChain facts cut [] start last rows) (enough : rows ≤ budget) :
+    resolve facts cut start budget = .current last :=
+  walk_complete chain enough
+
 /- Concrete histories exercise the executable resolver. Agent labels are
    deliberately absent: the UI joins them only after selecting an identity. -/
 private def workers : List Fact :=
@@ -172,6 +214,23 @@ theorem workers_are_not_transfers :
 
 theorem two_hop_transfer :
     resolve transfer (fun _ => 5) 1 3 = .current 10 := by decide
+
+private def fourRows : List Fact :=
+  [.confirmed 1 1 (some 2), .confirmed 2 1 (some 3), .confirmed 3 1 (some 4), .confirmed 4 1 none]
+
+theorem four_rows_reachable : CompleteChain fourRows (fun _ => 1) [] 1 4 4 := by
+  refine .step (next := 2) (by decide) ?_ (.step (next := 3) (by decide) ?_
+    (.step (next := 4) (by decide) ?_ (.stop (by decide) ?_)))
+  all_goals
+    refine ⟨1, by decide, by decide, ?_⟩
+    intro r other mem _
+    simp [fourRows] at mem
+    grind
+
+/-- A three-row cap would still pass every shorter successful example. -/
+theorem rejects_three_row_cap :
+    resolve fourRows (fun _ => 1) 1 4 = .current 4 ∧
+    resolve fourRows (fun _ => 1) 1 (min 4 3) = .incomplete 4 := by decide
 
 theorem as_of_source_revision :
     resolve transfer (fun id => if id = 1 then 4 else 5) 1 3 = .current 1 := by decide
