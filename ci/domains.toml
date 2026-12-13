@@ -44,6 +44,7 @@ paths = [
   "scripts/ci_lean_watchdog.py",
   "scripts/test_ci_lean_watchdog.py",
   "scripts/ci_phase_timing.py",
+  "scripts/ci_native_time.sh",
   "scripts/test_ci_phase_timing.py",
   "lean/lean-toolchain",
   "lean/turbo-lean-revision",
