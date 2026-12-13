@@ -6,6 +6,14 @@ open LeanUI
 
 /-- Differential fixtures for invalidations that the stream benchmark does not force. -/
 def verifyRepaintEdges : IO Unit := do
+  for line in ["", "café", "\t###   ", "####### title", "-  ", "#\ttitle", " -x", "\r# Heading", "\r- item"] do
+    if needsMarkdownLite line then throw <| IO.userError s!"unexpected markdown {repr line}"
+  for line in [" \t###### 日本語", " - item ", "text *", "x`y", "[link]", "# \r", "- \r"] do
+    unless needsMarkdownLite line do throw <| IO.userError s!"missing markdown {repr line}"
+  for text in ["```mermaid```", "```mermaid\ngraph TD"] do
+    if hasMermaidFence text then throw <| IO.userError "incomplete diagram recognized"
+  unless hasMermaidFence "```mermaid\n```" do throw <| IO.userError "missing empty fence"
+  unless hasMermaidFence "```mermaid\ngraph TD\n```" do throw <| IO.userError "missing diagram"
   -- A half-transparent colored pixel reaches wl_shm premultiplied exactly once.
   let clear : ByteArray := ⟨#[0,0,0,0]⟩
   let rgba := FFI.blendRect clear 0 1 1 1 0xF0783C80
