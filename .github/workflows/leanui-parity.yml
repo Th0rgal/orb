@@ -10,6 +10,9 @@ on:
     # Pushes: the `leanui_parity` overlay in ci/domains.toml (checked by
     # scripts/test_ci_plan.py). Pull requests go through the plan job instead.
     paths:
+      - 'orb/src/modelSuccessors.json'
+      - 'orb/src/projectHistoryRules.json'
+      - 'orb/src/voiceLanguages.json'
       - 'lean/Orb/**'
       - 'lean/OrbDesktop/LeanUI/**'
       - 'lean/OrbDesktop/OrbDesktop/**'

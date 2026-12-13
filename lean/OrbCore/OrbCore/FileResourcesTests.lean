@@ -40,12 +40,12 @@ private def pathRules : IO Unit := do
   let ws := "/srv/ws"
   let owner := "63f51d2e-3d3b-4b8c-9a93-7f711c74fd74"
   let brain := s!".gemini/antigravity-cli/brain/{owner}/"
-  for name in #["report.md", "diagram.png"] do
+  for name in #["report.md", "diagram.png", "hero.svg", "hero.SVG"] do
     let path := brain ++ name
     check (nodeFileLink? owner path == some path) "resolve generated node artifact"
     check ((workspaceRelPath? "" owner path).isNone) "artifact does not enable browsing"
   for path in #[brain, brain ++ "scratch/private.md", brain ++ "../report.md",
-      brain ++ "credentials.png", brain ++ ".env.md", brain ++ "auth.json",
+      brain ++ "credentials.png", brain ++ "credentials.svg", brain ++ "hero.svg.json", brain ++ ".env.md", brain ++ "auth.json",
       brain ++ "report.md.metadata.json", ".gemini/antigravity-cli/brain/other/report.md",
       ".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/settings.json"] do
     check ((nodeFileLink? owner path).isNone) s!"refuse private file {path}"

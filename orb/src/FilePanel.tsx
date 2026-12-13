@@ -571,6 +571,26 @@ export function FilePanelProvider(p: {
         callbacks.forEach((cb) => cb([]));
     }
   }
+  // Resolve links and images against the same document, even across async panel switches.
+  function documentTarget(raw: string) {
+    const target = parseFileTarget(raw), ref = selected();
+    if (!target || !ref?.source) return;
+    const path = relativeFilePath(ref.path, target.path);
+    if (path === null) return;
+    const c = client, g = generation;
+    return {
+      path, source: ref.source,
+      async resolve(): Promise<FileRef[]> {
+        const r = await c.call(ref.source, { action: "resolve", paths: [path] });
+        if (g !== generation) return [];
+        const latest = c.currentSources();
+        setSources(previous => previous.length === latest.length && previous.every((s, i) => s === latest[i]) ? previous : latest);
+        return (r.results?.[0]?.matches ?? []).map(m => ({
+          ...m, source: m.source ?? ref.source, line: target.line,
+        }));
+      },
+    };
+  }
   const resolver: ReferenceResolver = {
     async loadImage(path) {
       scopeKey();
@@ -1531,29 +1551,14 @@ export function FilePanelProvider(p: {
                         <FileReferenceContext.Provider
                           value={{
                             ...resolver,
-                            resolve: (raw) => {
-                              const target = parseFileTarget(raw),
-                                ref = selected();
-                              if (!target || !ref) return Promise.resolve([]);
-                              const path = relativeFilePath(
-                                ref.path,
-                                target.path,
-                              );
-                              if (path === null) return Promise.resolve([]);
-                              return client
-                                .call(ref.source, {
-                                  action: "resolve",
-                                  paths: [path],
-                                })
-                                .then((r) => {
-                                  const latest = client.currentSources();
-                                  if (latest.length !== sources().length) setSources(latest);
-                                  return (r.results?.[0]?.matches ?? []).map((m) => ({
-                                    ...m,
-                                    source: m.source ?? ref.source,
-                                    line: target.line,
-                                  }));
-                                });
+                            resolve: (raw) => documentTarget(raw)?.resolve() ?? Promise.resolve([]),
+                            async loadImage(raw) {
+                              scopeKey();
+                              const target = documentTarget(raw);
+                              if (!target) return null;
+                              const g = generation;
+                              const url = await client.loadImage(target.path, target.resolve, target.source);
+                              return g === generation ? url : null;
                             },
                           }}
                         >

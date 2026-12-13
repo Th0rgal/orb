@@ -227,6 +227,12 @@ class RunnerSelectionTest(unittest.TestCase):
 
 
 class PlanTest(unittest.TestCase):
+    def test_native_embedded_web_inputs_keep_both_consumers(self):
+        for name in ("modelSuccessors", "projectHistoryRules", "voiceLanguages"):
+            path = f"orb/src/{name}.json"
+            self.assertTrue({"orb-unit", "orb-browser", "orb-desktop-shell",
+                             "wf:leanui-parity"} <= jobs([path]), path)
+
     def test_docs_only_runs_only_fmt(self):
         self.assertEqual(jobs(["docs/ci/refactor-proposal.md", "README.md"]), {"fmt"})
 
@@ -1063,6 +1069,13 @@ class PlannerCoverageTest(unittest.TestCase):
         build = workflow.split("  orb-build:\n", 1)[1].split("  orb-unit:\n", 1)[0]
         self.assertEqual(workflow.count("run: pnpm build"), 1)
         self.assertIn("run: pnpm build", build)
+        unit = workflow.split("  orb-unit:\n", 1)[1].split("  orb-browser:\n", 1)[0]
+        self.assertIn("    needs: plan\n", unit)
+        self.assertNotIn("download-artifact", unit)
+        self.assertIn("run: node --test scripts/check-bundle.test.mjs", unit)
+        self.assertIn("run: pnpm test", unit)
+        self.assertLess(build.index("run: pnpm build"), build.index("run: pnpm check:bundle"))
+        self.assertLess(build.index("run: pnpm check:bundle"), build.index("actions/upload-artifact"))
         self.assertIn("needs: [plan, orb-build]", browser)
         self.assertIn("if: matrix.shard == 1", browser)
         self.assertIn("if: matrix.shard == 2", browser)

@@ -584,6 +584,9 @@ jobs:
         env:
           ORB_BUILD_ID: ${{ needs.plan.outputs.orb_build_hash }}
         run: pnpm build
+      # Validate the actual build, including cache hits, before publishing it.
+      - if: needs.plan.outputs.run_orb_unit == 'true'
+        run: pnpm check:bundle
       - uses: actions/upload-artifact@v4
         with:
           name: orb-dist
@@ -597,7 +600,7 @@ jobs:
     name: Orb unit
     # Hosted: Node-only, ~1 min; lean.ci queueing cost more than it ran (docs/ci/latency.md).
     runs-on: ubuntu-24.04
-    needs: [plan, orb-build]
+    needs: plan
     if: (needs.plan.outputs.run_orb_unit == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     defaults:
       run:
@@ -622,12 +625,7 @@ jobs:
           key: orb-modules-v1-${{ runner.os }}-${{ runner.arch }}-ubuntu24-node22-${{ hashFiles('orb/package.json', 'orb/pnpm-lock.yaml') }}
       - if: steps.modules.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@v4
-        with:
-          name: orb-dist
-          path: orb/dist
       - run: node --test scripts/check-bundle.test.mjs
-      - run: pnpm check:bundle
       - run: pnpm test
 
   orb-browser:
