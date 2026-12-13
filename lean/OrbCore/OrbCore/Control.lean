@@ -3906,7 +3906,11 @@ private def launchLocalCoreMissionTurn
   let dbGen := admittedGeneration?.getD mission.runGeneration
   if dbGen == 0xffffffffffffffff then return .error "run_generation_overflow"
   let nextGen := dbGen + 1
-  let started ← withImmediateTx st.store.missionsDb do
+  -- Keep the lock order DB → registration, but never expose an uncommitted
+  -- generation. Stop also checks launchEpoch when registering the process.
+  let publish : IO Unit := mgr.registration.atomically do
+    mgr.launchGenerations.modify fun gs => gs.insert missionId nextGen
+  let started ← withImmediateTxAndPublish st.store.missionsDb publish do
     let query := execParamQueryUnlocked st.store.missionsDb
     if let some claim := wakeup? then
       let .ok rows ← query
@@ -3922,7 +3926,6 @@ private def launchLocalCoreMissionTurn
       "WHERE id=?1 AND status!='acknowledged' AND run_generation=CAST(?4 AS INTEGER) RETURNING id;") #[missionId, s!"{nextGen}", ts, s!"{dbGen}"]
     if let .ok rows := changed then
       if rows.size ≤ 1 then return .error "launch_generation_fenced"
-    -- Publish the generation before the transaction releases the mission DB lock.
     -- A registered one-shot must finish or be stopped, never be displaced.
     if let .ok _ := changed then
       if let .error e ← reserveLocalRunUnlocked st.store.missionsDb missionId nextGen ts then
@@ -3930,18 +3933,10 @@ private def launchLocalCoreMissionTurn
       let claimed ← mgr.registration.atomically do
         if (← mgr.stopEpochs.get).getD missionId 0 != launchEpoch then return false
         if (← mgr.activeGroupsRef.get).any (·.1 == missionId) then return false
-        mgr.launchGenerations.modify fun gs => gs.insert missionId nextGen
         return true
       if !claimed then return .error "local_run_busy_or_fenced"
     return changed
-  if let .error e := started then
-    -- Registration precedes COMMIT. A failed commit rolls back SQLite only.
-    if e.startsWith "tx_commit_failed:" then
-      mgr.registration.atomically do
-        let gs ← mgr.launchGenerations.get
-        if gs.get? missionId == some nextGen then
-          mgr.launchGenerations.set (gs.erase missionId)
-    return .error e
+  if let .error e := started then return .error e
   let effort? := if effort.trimAscii.toString.isEmpty then none else some effort.trimAscii.toString
   let parsedPerm := OrbBin.ClaudeControl.parsePermissionMode permMode
   let wtArg := if worktreeMode.trimAscii.toString.isEmpty then "local" else worktreeMode.trimAscii.toString

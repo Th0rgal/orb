@@ -1070,7 +1070,11 @@ def insertMissionRunUnlocked
         #[runId, missionId, generation, executionState, terminalReason, remoteJobId, effTs, effActor]
   else
     let verb := if orReplace then "INSERT OR REPLACE" else "INSERT"
-    if hasRunId && hasStartedAt then
+    if hasRunId && hasStartedAt && hasOwnerActorId && hasScopeUnit then
+      sqliteQueryRowsRaw db.handle
+        s!"{verb} INTO mission_runs(run_id,id,mission_id,generation,execution_state,owner_actor_id,scope_unit,terminal_reason,remote_job_id,started_at,updated_at) VALUES(?1,?1,?2,CAST(?3 AS INTEGER),?4,?8,NULLIF(?9,''),?5,?6,?7,?7);"
+        #[runId, missionId, generation, executionState, terminalReason, remoteJobId, effTs, effActor, scopeUnit]
+    else if hasRunId && hasStartedAt then
       sqliteQueryRowsRaw db.handle
         s!"{verb} INTO mission_runs(run_id,id,mission_id,generation,execution_state,terminal_reason,remote_job_id,started_at,updated_at) VALUES(?1,?1,?2,?3,?4,?5,?6,?7,?7);"
         #[runId, missionId, generation, executionState, terminalReason, remoteJobId, effTs]
@@ -1093,8 +1097,10 @@ def insertMissionRunUnlocked
 def reserveLocalRunUnlocked (db : SqliteDb) (mid : String) (gen : UInt64) (ts : String) :
     IO (Except String Unit) := do
   let .ok prior ← sqliteQueryRowsRaw db.handle
-      ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND (generation>=CAST(?2 AS INTEGER) " ++
-       "OR execution_state NOT IN ('terminal','completed','failed','aborted')) LIMIT 1;")
+      ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND (CAST(generation AS INTEGER)>=CAST(?2 AS INTEGER) " ++
+       "OR (execution_state NOT IN ('terminal','completed','failed','aborted','cancelled','stopped','interrupted') " ++
+       "AND NOT (CAST(generation AS INTEGER)<CAST(?2 AS INTEGER)-1 AND owner_actor_id='local-core' " ++
+       "AND COALESCE(remote_job_id,'')=''))) LIMIT 1;")
       #[mid, toString gen] | return .error "local_run_read_failed"
   if prior.size > 1 then return .error "local_run_busy_or_fenced"
   let runId := s!"local-{mid}-{gen}"
@@ -1102,8 +1108,8 @@ def reserveLocalRunUnlocked (db : SqliteDb) (mid : String) (gen : UInt64) (ts : 
       false "local-core" s!"local-run:{mid}:{gen}" then return .error e
   -- INSERT may succeed without writing a row (e.g. RAISE(IGNORE)).
   let .ok rows ← sqliteQueryRowsRaw db.handle
-      ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND generation=CAST(?2 AS INTEGER) " ++
-       "AND id=?3 AND execution_state='running' AND remote_job_id='';")
+      ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND CAST(generation AS INTEGER)=CAST(?2 AS INTEGER) " ++
+       "AND id=?3 AND execution_state='running' AND remote_job_id='' AND owner_actor_id='local-core';")
       #[mid, toString gen, runId] | return .error "local_run_read_failed"
   if rows.size != 2 then return .error "local_run_write_failed"
   return .ok ()
@@ -1790,23 +1796,34 @@ def reapOrphanedMissionRuns (mDb : SqliteDb) (nowAt : String) : IO Nat := do
   | .ok rows => return rows.size - 1
   | .error _ => return 0
 
-/-- Execute `act` inside an atomic, mutex-serialized `BEGIN IMMEDIATE ... COMMIT` SQLite write transaction. -/
-def withImmediateTx {α : Type} (db : SqliteDb) (act : IO (Except String α)) : IO (Except String α) :=
+/-- Publish in-memory state only after SQLite commits, before releasing the DB mutex.
+    The callback must not re-enter SQLite. -/
+def withImmediateTxAndPublish {α : Type} (db : SqliteDb) (publish : IO Unit)
+    (act : IO (Except String α)) : IO (Except String α) :=
   db.mu.atomically do
     if ← db.closedRef.get then return .error "sqlite_closed"
     match ← sqliteExecRaw db.handle "BEGIN IMMEDIATE;" with
     | .error e => return .error s!"tx_begin_failed:{e}"
     | .ok () =>
-      match ← act with
+      let result ← try act catch e =>
+        discard <| sqliteExecRaw db.handle "ROLLBACK;"
+        throw e
+      match result with
       | .ok v =>
         match ← sqliteExecRaw db.handle "COMMIT;" with
-        | .ok () => return .ok v
+        | .ok () =>
+          publish
+          return .ok v
         | .error e =>
           discard <| sqliteExecRaw db.handle "ROLLBACK;"
           return .error s!"tx_commit_failed:{e}"
       | .error err =>
         discard <| sqliteExecRaw db.handle "ROLLBACK;"
         return .error err
+
+/-- Execute `act` inside an atomic, mutex-serialized `BEGIN IMMEDIATE ... COMMIT` SQLite write transaction. -/
+def withImmediateTx {α : Type} (db : SqliteDb) (act : IO (Except String α)) : IO (Except String α) :=
+  withImmediateTxAndPublish db (pure ()) act
 
 /-- Spawn the single ordered FIFO drainer task for `st.eventDispatchState?`. -/
 private def spawnMissionEventDrainer

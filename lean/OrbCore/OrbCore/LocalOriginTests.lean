@@ -63,6 +63,26 @@ def run (root : String) : IO Unit := do
     | throw (IO.userError "local run missing on upgraded database")
   check (localRows.size == 2 && localRows[1]? == some #["local-core", s!"local-run:{mid}:2", "running"])
     "legacy launch keeps the original live owner and scope"
+  let .ok _ ← execParamQuery db
+    "UPDATE mission_runs SET execution_state='cancelled' WHERE mission_id=?1 AND generation=2;" #[mid]
+    | throw (IO.userError "legacy cancellation fixture")
+  let .ok () ← reserve 3 | throw (IO.userError "cancelled history blocked the next launch")
+  -- A deferred constraint exercises the gap after a successful INSERT but
+  -- before COMMIT. The failed write must never publish an in-memory owner.
+  let .ok _ ← execParamQuery db "PRAGMA foreign_keys=ON;" #[]
+    | throw (IO.userError "enable deferred constraint")
+  let .ok _ ← execParamQuery db
+    "CREATE TABLE deferred_owner(mid TEXT REFERENCES missions(id) DEFERRABLE INITIALLY DEFERRED);" #[]
+    | throw (IO.userError "deferred owner fixture")
+  let published ← IO.mkRef false
+  let failed ← withImmediateTxAndPublish db (published.set true) do
+    sqliteQueryRowsRaw db.handle "INSERT INTO deferred_owner VALUES('missing');" #[]
+  check ((match failed with | .error e => e.startsWith "tx_commit_failed:" | _ => false) && !(← published.get))
+    "failed commit never publishes the owner"
+  let .ok _ ← withImmediateTxAndPublish db (published.set true)
+      (sqliteQueryRowsRaw db.handle "INSERT INTO deferred_owner VALUES(?1);" #[mid])
+    | throw (IO.userError "post-rollback retry failed")
+  check (← published.get) "successful commit publishes the owner"
   IO.println "PASS local_origin_upsert_on_legacy_schema"
   -- The mission records which device runs it (`docs/client-placement-device.md`).
   let cid := "6b0f3c2a-1d2e-4f50-9a8b-7c6d5e4f3a21"
