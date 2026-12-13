@@ -979,7 +979,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   let replaying = false;
   let syncStale = false;
   const [syncing, setSyncing] = createSignal(false);
-  let refreshAgain = false;
+  let refreshAgain: false | "fresh" | "full" = false;
   const [refreshing, setRefreshing] = createSignal(false);
   let held: StreamEvent[] = [];
   let liveEvents:StreamEvent[]=[];
@@ -1005,7 +1005,11 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
   const applyLive = (ev: StreamEvent) => applyLiveBatch([ev]);
   const resync = async (fresh = false, forceFull = false) => {
     if(disposed||!p.id)return;
-    if (replaying) { refreshAgain ||= fresh; return; }
+    if (replaying) {
+      if (forceFull) refreshAgain = "full";
+      else if (fresh && !refreshAgain) refreshAgain = "fresh";
+      return;
+    }
     replaying = true;
     setSyncing(true);
     held = [];
@@ -1051,7 +1055,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       setItems(next);
       putTranscript(p.id, { ...snap, items: next });
       setQueueError(snap.queueError ?? null);
-      setError(null);
+      setError(snap.answerIncomplete ? "The final answer is still missing. Retry to reload the saved conversation." : null);
       syncStale = false;
     } catch (e) {
       const local=(await import("../localOrigins").then(m=>m.localOrigins()).catch(()=>[])).find(m=>m.id===p.id);
@@ -1074,7 +1078,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       const queued = held;
       held = [];
       applyLiveBatch(heldAfterHistory(history, queued));
-      if (refreshAgain) { refreshAgain = false; void resync(true); }
+      if (refreshAgain) { const full = refreshAgain === "full"; refreshAgain = false; void resync(true, full); }
     }
   };
 
@@ -2217,7 +2221,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           <Show when={coreRestarting()}><div class="send-retry-status" role="status">Orb is restarting, retrying…</div></Show>
           <ErrorToast error={sendError()} title="Couldn’t send your message" onDismiss={() => setSendError(null)}
             action={optimistic() ? { label: "Retry", run: () => { const draft = optimistic(); if (draft?.retry) draft.retry(); else if (draft) void sendMsg(draft.text, draft.images, followAttach(), draft.id); } } : undefined} />
-          <ErrorToast error={error() || queueError()} title="Couldn’t load the conversation" action={{ label: "Retry", run: () => { setError(null); setQueueError(null); return Promise.all([refresh(true), resync(true)]); } }} onDismiss={() => { setError(null); setQueueError(null); }} />
+          <ErrorToast error={error() || queueError()} title="Couldn’t load the conversation" action={{ label: "Retry", run: () => { setError(null); setQueueError(null); return Promise.all([refresh(true), resync(true, !!p.id && !!peekTranscript(p.id)?.answerIncomplete)]); } }} onDismiss={() => { setError(null); setQueueError(null); }} />
           <MissionDock mission={mission()} active={isSlotActive()} items={viewItems()} usedTokens={estimatedTokens()} destination={missionDestination(mission(), receipt)} syncing={syncing()} onMission={applyDockMission} onError={setError} onFork={p.onFork} />
         </div>
       </div>

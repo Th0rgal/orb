@@ -48,6 +48,7 @@ function transcriptPersistScope(): string {
 
 export type TranscriptSnap = {
   answerObservation?: AnswerObservation;
+  answerIncomplete?: boolean;
   activity?: string;
   items: StreamItem[];
   stream: StreamEvent[];
@@ -331,6 +332,7 @@ function flushPersistScope(scope: string) {
     serverHasOlder,
     diskTailMinSeq,
     answerObservation: _shadowOnly,
+    answerIncomplete: _volatile,
     ...restSnap
   } = pending.snapshot;
   let startIdx = typeof diskStartIdx === "number" && diskStartIdx > 0 ? diskStartIdx : 0;
@@ -1355,13 +1357,29 @@ async function fetchTranscript(
     typeof streamModule.getMissionOpenBundle === "function"
   ) {
     const openStartedAt = Date.now();
+    const openScope = transcriptPersistScope();
+    const checkOpen = () => {
+      check();
+      if (openScope !== transcriptPersistScope()) throw new DOMException("Account changed", "AbortError");
+    };
     const openReqOpts = requestOpts();
     const bundle = await streamModule.getMissionOpenBundle(id, {
       ...(previous?.cursor !== undefined ? { since: previous.cursor } : {}),
       ...(openReqOpts ?? {}),
     });
-    check();
+    checkOpen();
     if (bundle && bundle.protocol === 1 && !bundle.reset && !(previous?.cursor !== undefined && bundle.has_more)) {
+      if (bundle.mission?.id !== id) throw new Error("Unexpected mission in conversation history.");
+      // Disk restores and pre-terminal pages have no attested coverage.
+      // Re-anchor once from the server tail before merging any cached rows.
+      if (bundle.recovery && previous?.cursor !== undefined && !opts?.forceFull) {
+        const adapter = await import("./answerRecovery").catch(() => undefined);
+        checkOpen();
+        if (adapter?.canaryEnabled(id) &&
+            adapter.observeAnswer(openScope, id, bundle, [], previous)?.action === "refused") {
+          return fetchTranscript(id, { ...opts, forceFull: true });
+        }
+      }
       tailSettled = true;
       if ("seedCachedMission" in apiModule && typeof apiModule.seedCachedMission === "function") {
         apiModule.seedCachedMission(bundle.mission, openStartedAt);
@@ -1470,18 +1488,27 @@ async function fetchTranscript(
         data: { id: row.id, content: row.content, queued: row.inflight !== true },
       }));
       // Legacy servers and ordinary opens never need the shadow adapter.
-      const answerObservation = bundle.recovery == null ? undefined
-        : await import("./answerRecovery")
-            .then(({ observeAnswer }) => observeAnswer(transcriptPersistScope(), id, bundle, stream, previous))
-            .catch(() => undefined);
-      check();
+      const recovery = bundle.recovery == null ? undefined : await import("./answerRecovery")
+        .catch(() => undefined).then(adapter => adapter?.reconcileOpen(transcriptPersistScope, checkOpen, id, bundle, stream, previous, requestOpts));
+      let answerObservation = recovery?.observation;
+      let answerIncomplete = !!recovery?.incomplete;
+      if (recovery?.rows && answerObservation) {
+        stream = recovery.rows;
+        cursor = answerObservation.through;
+      }
+      checkOpen();
       const mergedLive = mergeConcurrentLive(stream, cursor, false);
       stream = mergedLive.stream;
       cursor = mergedLive.cursor;
+      if (answerObservation?.body && !stream.includes(answerObservation.body)) {
+        answerObservation = undefined;
+        answerIncomplete = !!recovery?.active;
+      }
       const retainedLive = mergedLive.retainedLive;
       lastNetworkFetchAt.set(key(id), Date.now());
       return {
         ...(answerObservation ? { answerObservation } : {}),
+        ...(answerIncomplete ? { answerIncomplete } : {}),
         items: buildTranscript([...stream, ...retainedLive, ...queueEvents], sessionFor(id)),
         stream,
         ...(retainedLive.length ? { liveTail: retainedLive } : {}),

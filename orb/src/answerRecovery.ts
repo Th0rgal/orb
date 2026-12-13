@@ -1,5 +1,5 @@
 import { kernelAbi } from "./orbKernelAbi";
-import type { MissionOpenBundle, StreamEvent } from "./stream";
+import { getMissionOpenBundle, storedToStream, type StoredEvent, type MissionOpenBundle, type StreamEvent } from "./stream";
 
 const actions = ["refused", "pending", "fetchPage", "fetchBody", "complete", "noOutput", "failed", "cancelled", "retry"] as const;
 
@@ -32,6 +32,7 @@ function unabridged(row: { partial?: unknown; truncated?: unknown; inbox_preview
 export function observeAnswer(
   account: string, id: string, page: MissionOpenBundle, stream: readonly StreamEvent[],
   previous?: { cursor?: number; answerObservation?: AnswerObservation },
+  fetched?: StoredEvent, exhausted = false,
 ): AnswerObservation | undefined {
   if (page.recovery == null) return;
   const refused: AnswerObservation = { scope: "", through: 0, action: "refused", commit: false };
@@ -69,7 +70,7 @@ export function observeAnswer(
     const rows = page.spine?.length ? [...page.spine, ...page.events] : page.events;
     if (rows.some(e => !safe(e?.sequence))) return refused;
     const target = Number(message);
-    const matches = rows.filter(e => e.sequence === target);
+    const matches = fetched ? [fetched] : rows.filter(e => e.sequence === target);
     const visible = stream.filter(e => e.sequence === target);
     if (visible.length && !safe(target)) return refused;
     if (matches.length > 1 || visible.length > 1) return refused;
@@ -78,7 +79,7 @@ export function observeAnswer(
         unabridged(row.data) &&
         typeof row.data.content === "string" && row.data.content.length > 0) {
       if (!raw ? prior?.body === row :
-          raw.event_type === "assistant_message" && raw.mission_id === id && unabridged(raw) &&
+          raw.sequence === target && raw.event_type === "assistant_message" && raw.mission_id === id && unabridged(raw) &&
           raw.content === row.data.content && safe(raw.id) && raw.id === row.storedId &&
           meta?.answer_generation === r.generation && meta?.answer_job === r.job &&
           unabridged(meta) && (meta?.success ?? true) === true) {
@@ -89,7 +90,7 @@ export function observeAnswer(
   // Corrections have their own sequence, which doubles as revision in v1.
   const seq = body ? message : 0n;
   try {
-    const code = kernelAbi.orb_recover_answer_step(1, 1, kind, 0, after, after, through,
+    const code = kernelAbi.orb_recover_answer_step(1, 1, kind, exhausted ? 1 : 0, after, after, through,
       terminal, message, message, seq, seq);
     const action = actions[code & 15];
     if (!safe(code) || !action || action === "refused" || code > 31) return refused;
@@ -98,4 +99,138 @@ export function observeAnswer(
     // A missing or mismatched shadow kernel must not break legacy opens.
     return refused;
   }
+}
+
+// A saved event may replace its preview. Two different saved answers at one
+// immutable position require resynchronization, regardless of delivery path.
+function mergeDelivery(rows: StreamEvent[], events: StoredEvent[]) {
+  const incoming = new Map(events.map(event => [event.sequence, event]));
+  const retained: StreamEvent[] = [];
+  const replaced = new Set<number>();
+  for (const row of rows) {
+    const event = row.sequence === undefined ? undefined : incoming.get(row.sequence);
+    if (!event) { retained.push(row); continue; }
+    if (replaced.has(event.sequence)) return;
+    replaced.add(event.sequence);
+    const delivered = storedToStream(event);
+    if (!delivered || delivered.type !== row.type) return;
+    if (row.type === "assistant_message") {
+      if (!!row.data.canonical !== !!delivered.data.canonical) return;
+      if (!row.data.partial && !row.data.truncated && !row.data.inbox_preview &&
+          (row.storedId !== event.id || row.data.content !== event.content)) return;
+    }
+  }
+  for (const event of events) {
+    const row = storedToStream(event);
+    if (row) retained.push(row);
+  }
+  return retained.sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0));
+}
+
+/** One bounded recovery for an already admitted page. The caller publishes
+ * rows and coverage together, only after it rechecks the connection. The
+ * ordinary shadow path never calls this function. */
+export async function recoverAnswer(
+  account: string, id: string, initial: MissionOpenBundle, stream: StreamEvent[],
+  previous: { cursor?: number; answerObservation?: AnswerObservation } | undefined,
+  read: {
+    page: (since: number) => Promise<MissionOpenBundle | null>;
+    body: (sequence: number) => Promise<MissionOpenBundle | null>;
+    current: () => boolean;
+  },
+) {
+  let page = initial;
+  let rows = stream;
+  let observation = observeAnswer(account, id, page, rows, previous);
+  if (!observation || !read.current()) return;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!read.current()) return;
+    if (observation.action !== "fetchPage" && observation.action !== "fetchBody") break;
+    const prior = { cursor: observation.through, answerObservation: observation };
+    if (observation.action === "fetchPage") {
+      const next = await read.page(observation.through);
+      if (!read.current() || !next || !Array.isArray(next.events)) return;
+      if (next.recovery?.terminal !== page.recovery?.terminal ||
+          next.recovery?.message !== page.recovery?.message ||
+          next.recovery?.outcome !== page.recovery?.outcome) return;
+      const end = next.page_max_seq;
+      if (!safe(end) || end <= observation.through) break;
+      const seen = new Set<number>();
+      for (const event of next.events) {
+        if (!safe(event?.sequence) || event.sequence <= prior.cursor || event.sequence > end ||
+            event.mission_id !== id || seen.has(event.sequence)) return;
+        seen.add(event.sequence);
+      }
+      const merged = mergeDelivery(rows, next.events);
+      if (!merged) return;
+      const decision = observeAnswer(account, id, next, merged, prior);
+      if (!decision?.commit || decision.scope !== observation.scope) return;
+      rows = merged;
+      observation = decision;
+      page = next;
+    } else {
+      const sequence = Number(page.recovery?.message);
+      if (!safe(sequence) || !sequence) return;
+      const exact = await read.body(sequence);
+      if (!read.current()) return;
+      if (!exact || exact.protocol !== 1 || exact.reset || exact.mission?.id !== id ||
+          exact.mission.run_generation !== page.mission?.run_generation ||
+          exact.page_max_seq !== sequence || exact.recovery?.after !== String(sequence - 1) ||
+          exact.recovery?.through !== String(sequence) || !Array.isArray(exact.events) ||
+          exact.events.length !== 1) break;
+      if (["mission", "projection", "epoch", "generation", "job", "version", "terminal", "message", "outcome"]
+          .some(k => exact.recovery?.[k] !== page.recovery?.[k])) return;
+      const raw = exact.events[0];
+      if (!raw || raw.sequence !== sequence || raw.mission_id !== id) break;
+      const merged = mergeDelivery(rows, [raw]);
+      if (!merged) return;
+      const decision = observeAnswer(account, id, page, merged, previous, raw);
+      if (decision?.action !== "complete" || decision.scope !== observation.scope) break;
+      rows = merged;
+      observation = decision;
+      break;
+    }
+    previous = prior;
+  }
+  if (!read.current()) return;
+  if (observation.action === "fetchPage" || observation.action === "fetchBody") {
+    observation = observeAnswer(account, id, page, rows, previous, undefined, true);
+    if (!observation) return;
+  }
+  return { rows, observation };
+}
+
+// A single, explicitly selected mission in this window. Closing the window
+// or removing the entry returns the client to observation only.
+export function canaryEnabled(id: string) {
+  try { return sessionStorage.getItem("orb.answerRecovery.canary") === id; }
+  catch { return false; }
+}
+
+export async function reconcileOpen(
+  account: () => string, check: () => void, id: string, page: MissionOpenBundle,
+  rows: StreamEvent[], previous: Parameters<typeof recoverAnswer>[4],
+  options: () => Parameters<typeof getMissionOpenBundle>[1],
+): Promise<{ active: boolean; rows?: StreamEvent[]; observation?: AnswerObservation; incomplete?: boolean }> {
+  check();
+  const scope = account();
+  if (!canaryEnabled(id)) {
+    return { active: false, observation: observeAnswer(scope, id, page, rows, previous) };
+  }
+  const current = () => {
+    check();
+    return scope === account() && canaryEnabled(id);
+  };
+  const result = await recoverAnswer(scope, id, page, rows, previous, {
+    current,
+    page: since => getMissionOpenBundle(id, { ...options(), since, spineLimit: 0 }),
+    body: sequence => getMissionOpenBundle(id, {
+      ...options(), since: sequence - 1, limit: 1, spineLimit: 0,
+    }),
+  }).catch(() => undefined);
+  if (!current()) throw new DOMException("Recovery cancelled", "AbortError");
+  if (!result || result.observation.action === "refused") {
+    return { active: true, incomplete: true };
+  }
+  return { active: true, incomplete: result.observation.action === "retry", ...result };
 }
