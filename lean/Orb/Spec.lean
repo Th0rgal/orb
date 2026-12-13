@@ -15149,4 +15149,18 @@ example :
       .autonomous "pause" := by
   decide
 
+/-- The wire result authorizing acceptance and draft deletion is returned
+    exactly for a valid matching confirmation of an open send with the
+    current draft in scope at the submitted revision. Covers arbitrary tags,
+    including malformed requests and duplicate confirmations. -/
+theorem send_reconcile_clear_iff
+    (version phase evidence validKey sameKey draftInScope : UInt8)
+    (revision draftRevision : UInt64) :
+    Orb.Kernel.sendReconcileStep version phase evidence validKey sameKey draftInScope
+      revision draftRevision = 7 ↔
+    version = 1 ∧ phase < 3 ∧ evidence = 1 ∧ validKey = 1 ∧ sameKey = 1 ∧
+      draftInScope = 1 ∧ revision = draftRevision := by
+  simp [Orb.Kernel.sendReconcileStep]
+  (repeat' split) <;> simp [← UInt8.toNat_inj, UInt8.lt_iff_toNat_lt, ← UInt64.toNat_inj] at * <;> omega
+
 end Orb.Spec
