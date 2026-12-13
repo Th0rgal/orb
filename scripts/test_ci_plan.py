@@ -171,6 +171,19 @@ class RunnerSelectionTest(unittest.TestCase):
             self.assertEqual((writer, reader), (publish, allowed and not publish), context)
         self.assertLess(action.index("id: cc-cache"), action.index("id: cc-restore"))
 
+    def test_native_cache_timing_distinguishes_prefix_restores(self):
+        action = (ROOT / ".github/actions/setup-turbo-lean/action.yml").read_text()
+        timing = action.split("end ccache-restore", 1)[1].split('--cache "', 1)[1].split('"', 1)[0]
+        for active in ("cc-cache", "cc-restore"):
+            for hit, expected in (("true", "hit"), ("false", "partial"), ("", "miss")):
+                # The combined action saves the matched key as private state.
+                outputs = {f"steps.{active}.outputs.cache-hit": hit}
+                if active == "cc-restore" and hit:
+                    outputs["steps.cc-restore.outputs.cache-matched-key"] = "restored"
+                expr = re.sub(r"steps\.cc-[a-z]+\.outputs\.[a-z-]+",
+                              lambda m: repr(outputs.get(m.group(), "")), timing)
+                self.assertEqual(runner_for(expr, {}), expected, (active, hit))
+
     def test_one_cold_nightly_per_week_and_manual_override(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         schedules = re.findall(r"(?m)^    - cron: '([^']+)'", ci)
