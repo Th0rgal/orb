@@ -107,7 +107,7 @@ describe("providerDirectoryHint shared spec & UI", () => {
     expect(pageLink.getAttribute("href")).toBe("https://mozhenzhen.com/go/orb");
 
     fireEvent.click(pageLink);
-    expect(openSpy).toHaveBeenCalledWith("https://mozhenzhen.com/go/orb", "_blank");
+    expect(openSpy).toHaveBeenCalledWith("https://mozhenzhen.com/go/orb", "_blank", "noopener,noreferrer");
 
     // Also appears subtly in Add API key dialog (new key setup), but not Edit API key.
     fireEvent.click(screen.getByRole("button", { name: "Add API key", exact: true }));
