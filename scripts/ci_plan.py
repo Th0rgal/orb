@@ -374,6 +374,8 @@ def check_candidate(result, needs, workflow, event, sha, domains, pr=None):
                 called = needs.get(job[3:], {})
                 if called.get("result") != "success" or called.get("outputs", {}).get("verified_sha") != sha:
                     raise ValueError(f"{job} did not verify this candidate")
+                if job == "wf:android-apk" and called["outputs"].get("release_sha") != sha:
+                    raise ValueError("unsigned Android release did not verify this candidate")
     elif "orb-performance" in selected and (
             needs.get("orb-performance", {}).get("result") != "success"
             or os.environ.get("PERFORMANCE_VERIFIED") != "true"):
