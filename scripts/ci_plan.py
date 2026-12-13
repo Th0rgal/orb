@@ -125,7 +125,8 @@ def changed_paths(base, head):
 
 # Receipts are scoped to one workflow: CI OK does not certify Kernel ABI.
 WORKFLOWS = {"ci": "ci.yml", "kernel-abi": "kernel-abi.yml"}
-RECEIPT_VERSION = 1
+RECEIPT_VERSION = 2
+BROWSER_SHARDS = range(1, 7)
 
 
 def tree_inputs(head="HEAD", domains=None, root=ROOT):
@@ -225,6 +226,10 @@ def green_receipts(repository, token, workflow, get=None):
     deadline = time.monotonic() + 25
     # Bounded lookup: misses cost a normal run, never an unverified skip.
     runs = get(f"actions/workflows/{WORKFLOWS[workflow]}/runs?status=success&per_page=20")["workflow_runs"]
+    if workflow == "kernel-abi":
+        # Reusable workflow artifacts belong to the calling CI run. A PR
+        # certificate still comes from kernel-ok, never the CI receipt.
+        runs = get("actions/workflows/ci.yml/runs?event=pull_request&status=success&per_page=20")["workflow_runs"] + runs
     for run in runs:
         if time.monotonic() >= deadline:
             break
@@ -278,6 +283,48 @@ def reuse_verified(result, inputs, receipts, workflow, repository):
     result["jobs"] = sorted(set(result["jobs"]) - reused - unaffected)
     result["skipped"] = sorted(set(result["skipped"]) | reused | unaffected)
     return result
+
+
+def check_candidate(result, needs, workflow, event, sha, domains, pr=None):
+    """Validate the checked-out candidate before issuing any receipt.
+
+    The PR event carries the two parents of GitHub's synthetic merge. Strict
+    branch protection must separately invalidate the check if the base moves.
+    """
+    checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if checkout != sha or any(result.get(key) != value for key, value in tree_inputs().items()):
+        raise ValueError("plan does not match the checkout")
+    selected = set(result["jobs"])
+    if event == "pull_request":
+        parents = subprocess.check_output(
+            ["git", "show", "-s", "--format=%P", "HEAD"], cwd=ROOT, text=True).split()
+        if pr["draft"] is not False or parents != [pr["base"]["sha"], pr["head"]["sha"]]:
+            raise ValueError("expected a ready PR merge of the event base and head")
+        paths = changed_paths(parents[0], sha)
+        expected = set(plan(paths, domains)["jobs"]) if paths is not None else set(all_jobs(domains))
+        # Allow a conservative full fallback, never a narrower PR plan.
+        if not expected <= selected or result.get("reused") or result.get("unaffected"):
+            raise ValueError("PR plan omits required checks or reuses results")
+    if workflow != "ci":
+        return
+    if event == "pull_request":
+        for job in sorted(selected):
+            if job.startswith("wf:"):
+                called = needs.get(job[3:], {})
+                if called.get("result") != "success" or called.get("outputs", {}).get("verified_sha") != sha:
+                    raise ValueError(f"{job} did not verify this candidate")
+    elif "orb-performance" in selected and (
+            needs.get("orb-performance", {}).get("result") != "success"
+            or os.environ.get("PERFORMANCE_VERIFIED") != "true"):
+        raise ValueError("missing required performance verification")
+    if selected & {"orb-browser", "orb-unit", "orb-performance"} or result.get("dist_run_id"):
+        if needs.get("orb-build", {}).get("result") != "success":
+            raise ValueError("missing required Orb build")
+    if "orb-browser" in selected:
+        outputs = needs.get("orb-browser", {}).get("outputs", {})
+        for shard in BROWSER_SHARDS:
+            if outputs.get(f"shard_{shard}") != sha:
+                raise ValueError(f"browser shard {shard} did not verify this candidate")
 
 
 def verification_receipt(result, needs, workflow, repository, run_id, run_attempt,
@@ -365,8 +412,15 @@ def main(argv=None):
 
     domains = load_domains()
     if args.write_receipt:
+        result = json.loads(os.environ["CI_PLAN"])
+        needs = json.loads(os.environ["CI_NEEDS"])
+        event = os.environ["GITHUB_EVENT_NAME"]
+        pr = None
+        if event == "pull_request":
+            pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+        check_candidate(result, needs, args.workflow, event, os.environ["GITHUB_SHA"], domains, pr)
         receipt = verification_receipt(
-            json.loads(os.environ["CI_PLAN"]), json.loads(os.environ["CI_NEEDS"]),
+            result, needs,
             args.workflow, os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_RUN_ID"],
             os.environ["GITHUB_RUN_ATTEMPT"], os.environ.get("PERFORMANCE_VERIFIED") == "true")
         destination = Path(args.write_receipt)

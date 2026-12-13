@@ -69,6 +69,9 @@ jobs:
       desktop_build_hash: ${{ steps.plan.outputs.desktop_build_hash }}
       desktop_run_id: ${{ steps.plan.outputs.desktop_run_id }}
       verification: ${{ steps.plan.outputs.verification }}
+      run_wf_kernel_abi: ${{ steps.plan.outputs.run_wf_kernel_abi }}
+      run_wf_leanui_parity: ${{ steps.plan.outputs.run_wf_leanui_parity }}
+      run_wf_android_apk: ${{ steps.plan.outputs.run_wf_android_apk }}
       run_test: ${{ steps.plan.outputs.run_test }}
       run_harness_contract: ${{ steps.plan.outputs.run_harness_contract }}
       run_capability_matrix: ${{ steps.plan.outputs.run_capability_matrix }}
@@ -99,6 +102,21 @@ jobs:
             --base "${{ github.event.pull_request.base.sha || github.event.before }}" \
             --head "${{ github.sha }}" --receipt .ci/verified.json \
             --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
+  kernel-abi:
+    needs: plan
+    if: github.event_name == 'pull_request' && needs.plan.outputs.run_wf_kernel_abi == 'true'
+    uses: ./.github/workflows/kernel-abi.yml
+
+  leanui-parity:
+    needs: plan
+    if: github.event_name == 'pull_request' && needs.plan.outputs.run_wf_leanui_parity == 'true'
+    uses: ./.github/workflows/leanui-parity.yml
+
+  android-apk:
+    needs: plan
+    if: github.event_name == 'pull_request' && needs.plan.outputs.run_wf_android_apk == 'true'
+    uses: ./.github/workflows/android-debug.yml
 
   test:
     name: Test
@@ -432,6 +450,7 @@ jobs:
           python3 scripts/check_state_inventory.py --require-all-completed
           python3 scripts/test_state_inventory.py
           python3 scripts/test_ci_phase_timing.py
+          python3 scripts/test_ci_plan.py
 
   harness-contract:
     name: Harness Contract Tests
@@ -620,6 +639,13 @@ jobs:
     container: mcr.microsoft.com/playwright:v1.55.0-noble
     needs: [plan, orb-build]
     if: (needs.plan.outputs.run_orb_browser == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    outputs:
+      shard_1: ${{ steps.passed.outputs.shard_1 }}
+      shard_2: ${{ steps.passed.outputs.shard_2 }}
+      shard_3: ${{ steps.passed.outputs.shard_3 }}
+      shard_4: ${{ steps.passed.outputs.shard_4 }}
+      shard_5: ${{ steps.passed.outputs.shard_5 }}
+      shard_6: ${{ steps.passed.outputs.shard_6 }}
     strategy:
       fail-fast: false
       matrix:
@@ -669,6 +695,10 @@ jobs:
           path: orb/test-results
           if-no-files-found: ignore
 
+      # Each matrix leg publishes only its own key, after all required tests.
+      - id: passed
+        run: echo "shard_${{ matrix.shard }}=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
   # Timing-sensitive specs: report-only on PRs, blocking on master.
   orb-performance:
     name: Orb performance
@@ -678,14 +708,13 @@ jobs:
     # binaries, OS libraries and fonts; no per-shard apt update/install.
     container: mcr.microsoft.com/playwright:v1.55.0-noble
     needs: [plan, orb-build]
-    if: (needs.plan.outputs.run_orb_performance == 'true') && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    if: github.event_name != 'pull_request' && needs.plan.outputs.run_orb_performance == 'true'
     outputs:
       verified: ${{ steps.performance.outcome == 'success' }}
     defaults:
       run:
         working-directory: orb
-    steps:
+    steps: &performance-steps
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v4
         with:
@@ -719,6 +748,18 @@ jobs:
           name: orb-performance-evidence
           path: orb/test-results
           if-no-files-found: ignore
+
+  orb-performance-advisory:
+    name: Orb performance (advisory)
+    runs-on: ubuntu-24.04
+    container: mcr.microsoft.com/playwright:v1.55.0-noble
+    needs: [plan, orb-build]
+    if: github.event_name == 'pull_request' && needs.plan.outputs.run_orb_performance == 'true'
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: orb
+    steps: *performance-steps
 
   orb-desktop-shell:
     name: Orb Desktop Shell (Lean + C)
@@ -943,15 +984,13 @@ jobs:
             docker rm -f -v "$name" >/dev/null
           done
 
-  # Aggregate of the ci.yml jobs: skipped jobs pass, failed or cancelled ones
-  # fail. It does not cover kernel-abi.yml, leanui-parity.yml or android-apk.yml,
-  # so those keep their own required checks until they move into this file.
+  # Always reach a decision. A skipped required check can satisfy protection,
+  # so a draft run must not publish a passing check before ready_for_review.
   ci-ok:
     name: CI OK
-    # Like Kernel OK, this short receipt job should not queue for a Lean runner.
     runs-on: ubuntu-latest
-    if: always() && (github.event.pull_request.draft == false || github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    needs: [plan, test, fmt, harness-contract, capability-matrix, policy-lint, orb-build, orb-unit, orb-browser, orb-performance, orb-desktop-shell, orb-macos-shell, docker]
+    if: always()
+    needs: [plan, kernel-abi, leanui-parity, android-apk, test, fmt, harness-contract, capability-matrix, policy-lint, orb-build, orb-unit, orb-browser, orb-performance, orb-desktop-shell, orb-macos-shell, docker]
     steps:
       - env:
           RESULTS: ${{ toJSON(needs.*.result) }}
@@ -960,6 +999,8 @@ jobs:
           test "${{ needs.plan.result }}" = success
           if echo "$RESULTS" | grep -qE '"(failure|cancelled)"'; then exit 1; fi
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
       - name: Record checks verified on the actual checkout tree
         env:
           CI_PLAN: ${{ needs.plan.outputs.verification }}
