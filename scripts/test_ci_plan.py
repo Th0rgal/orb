@@ -86,7 +86,7 @@ def runner_for(expression: str, context: dict) -> str:
     if not expression.startswith("${{"):
         return expression
     source = expression[3:-2].strip()
-    source = re.sub(r"\b(?:vars|github|inputs)\.[\w.]+",
+    source = re.sub(r"\b(?:vars|github|inputs|env)\.[\w.]+",
                     lambda m: repr(context[m.group()]), source)
     source = source.replace("&&", " and ").replace("||", " or ")
     tree = ast.parse(source, mode="eval")
@@ -140,6 +140,35 @@ class RunnerSelectionTest(unittest.TestCase):
     GATES = {"plan", "fmt", "capability-matrix", "orb-build", "orb-unit"}
     HOSTED_ONLY = {"ci.yml": DOCKER_JOBS["ci.yml"] | GATES | {"orb-desktop-shell", "ci-ok"},
                    "kernel-abi.yml": {"plan"}}
+
+    def test_one_cold_nightly_per_week_and_manual_override(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        schedules = re.findall(r"(?m)^    - cron: '([^']+)'", ci)
+        mode = re.search(r"(?m)^  ORB_COLD_PROJECT: (.+)$", ci).group(1)
+        docker = ci.split("\n  docker:\n", 1)[1].split("\n  ci-ok:\n", 1)[0]
+        flags = {key: re.search(rf"(?m)^          {key}: (.+)$", docker).group(1)
+                 for key in ("no-cache", "cache-from", "cache-to")}
+
+        def verify(event, schedule, manual, cold):
+            ctx = {"github.event_name": event, "github.event.schedule": schedule,
+                   "inputs.cold_project": manual}
+            value = runner_for(mode, ctx)
+            self.assertEqual(value, "1" if cold else "0")
+
+        days = []
+        for schedule in schedules:
+            minute, hour, dom, month, dow = schedule.split()
+            self.assertEqual((minute, hour, dom, month), ("0", "3", "*", "*"))
+            for day in (range(7) if dow == "*" else map(int, dow.split(","))):
+                days.append(day)
+                verify("schedule", schedule, False, day == 4)
+        self.assertCountEqual(days, range(7))
+        for event in ("push", "pull_request", "workflow_dispatch"):
+            verify(event, "", False, False)
+        verify("workflow_dispatch", "", True, True)
+        for value, expected in (("1", [True, "", ""]), ("0", [False, "type=gha", "type=gha,mode=max"])):
+            ctx = {"env.ORB_COLD_PROJECT": value}
+            self.assertEqual([runner_for(expr, ctx) for expr in flags.values()], expected)
 
     def test_docker_jobs_are_hosted_only(self):
         for workflow, hosted in self.DOCKER_JOBS.items():
