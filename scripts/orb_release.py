@@ -122,17 +122,44 @@ def write_json(path: Path, doc: dict) -> None:
 
 # --------------------------------------------------------------------------- package
 
+def check_release_isa(name: str, path: Path) -> None:
+    """Reject loader requirements above the fleet's Ivy Bridge (x86-64-v2) floor."""
+    try:
+        result = subprocess.run(
+            ["readelf", "--file-header", "--notes", str(path)],
+            env={**os.environ, "LC_ALL": "C"}, capture_output=True, text=True, errors="replace",
+        )
+    except OSError as exc:
+        raise ReleaseError(f"cannot inspect {name} with GNU readelf: {exc}") from exc
+    if result.returncode or result.stderr:
+        raise ReleaseError(f"cannot inspect {name} with GNU readelf: {result.stderr.strip()}")
+    lines = result.stdout.splitlines()
+    if not any(line.strip().startswith("Machine:") and "X86-64" in line for line in lines):
+        raise ReleaseError(f"expected an x86-64 ELF for {name}")
+    # GNU readelf separates each property onto a line without --wide.
+    # ISA used may include optional code selected by runtime CPU dispatch.
+    for line in lines:
+        _, marker, levels = line.partition("x86 ISA needed:")
+        if marker and any(level.strip() not in {"x86-64-baseline", "x86-64-v2"} for level in levels.split(",")):
+            raise ReleaseError(f"{name} requires {levels.strip()}, incompatible with Ivy Bridge. "
+                               "Rebuild with an x86-64-v2 compatible toolchain and sysroot.")
+
+
 def package(out: Path, tree: str, commit: str, root: Path = ROOT,
             bins: dict[str, str] = RELEASE_BINS, arch: str | None = None) -> dict:
     arch = arch or machine_arch()
+    for name, rel in bins.items():
+        src = root / rel
+        if not src.is_file() or src.stat().st_size == 0:
+            raise ReleaseError(f"missing built binary {rel}")
+        if arch == "x86_64":
+            check_release_isa(name, src)
     out.mkdir(parents=True, exist_ok=True)
     digests = {}
     tar_path = out / TAR_NAME
     with tarfile.open(tar_path, "w") as tar:
         for name, rel in sorted(bins.items()):
             src = root / rel
-            if not src.is_file() or src.stat().st_size == 0:
-                raise ReleaseError(f"missing built binary {rel}")
             digests[name] = sha256_file(src)
             info = tar.gettarinfo(str(src), arcname=name)
             info.mode, info.uid, info.gid, info.uname, info.gname = 0o755, 0, 0, "", ""

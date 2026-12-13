@@ -30,6 +30,15 @@ The CI binaries need glibc 2.34 at most (the Lean toolchain links against its ow
 old sysroot), so binaries built on the 26.04 lean.ci runners run on agent-core's
 Ubuntu 24.04.
 
+Before creating the x86-64 archive, packaging runs GNU `readelf` on every
+release binary. A required ISA above x86-64-v2 makes the loader refuse startup
+on Ivy Bridge. Inspect the reported binary with `LC_ALL=C readelf -n BINARY`.
+Rebuild it with a compatible compiler, sysroot and libraries if the
+`x86 ISA needed` property includes v3 or v4. Do not strip the note.
+An optional `x86 ISA used` property can describe runtime-dispatched code.
+This check covers declared ISA levels only. Older CPU smoke tests still
+need to execute the binaries and their dependencies.
+
 ## orb-deploy installs them
 
 `orb-deploy <sha>` checks out the commit, computes its tree and runs
