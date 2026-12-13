@@ -657,6 +657,12 @@ export function putTranscriptItems(id: string, items: StreamItem[]) {
   saveSnapshot(key(id), { items, stream: [], fromLog: false });
 }
 
+// A live notification can overtake history. Only a page can certify a
+// filtered range. Keep later observations visible while replay fills the gap.
+function extendLiveCoverage(covered: number | undefined, sequence: number): number | undefined {
+  return covered !== undefined && sequence === covered + 1 ? sequence : covered;
+}
+
 export function applyLiveEventsToTranscriptCache(
   id: string,
   evs: StreamEvent[],
@@ -673,7 +679,7 @@ export function applyLiveEventsToTranscriptCache(
   const keepCursorUnset = prev?.activityCompacted === true && prev.cursor === undefined;
   for (const ev of evs) {
     if (!keepCursorUnset && typeof ev.sequence === "number" && Number.isSafeInteger(ev.sequence)) {
-      cursor = cursor === undefined ? ev.sequence : Math.max(cursor, ev.sequence);
+      cursor = extendLiveCoverage(cursor, ev.sequence);
       sequenced.push(ev);
     } else {
       unsequenced.push(ev);
@@ -1275,8 +1281,8 @@ async function fetchTranscript(
       if (concurrentNewer.length > 0) {
         nextStream = mergeStreamBySequence(nextStream, concurrentNewer);
         for (const ev of concurrentNewer) {
-          if (ev.sequence !== undefined && (nextCursor === undefined || ev.sequence > nextCursor)) {
-            nextCursor = ev.sequence;
+          if (ev.sequence !== undefined) {
+            nextCursor = extendLiveCoverage(nextCursor, ev.sequence);
           }
         }
       }
