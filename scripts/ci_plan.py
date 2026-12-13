@@ -199,7 +199,7 @@ def valid_receipt(receipt, workflow, repository):
 
 
 def github_get(repository, token, path, binary=False):
-    """Read only from this repository's Actions API; never log credentials."""
+    """Read only from this repository's API; never log credentials."""
     url = f"https://api.github.com/repos/{repository}/{path}"
     request = urllib.request.Request(url, headers={
         "Authorization": f"Bearer {token}",
@@ -346,6 +346,16 @@ def reuse_verified(result, inputs, receipts, workflow, repository):
     return result
 
 
+def ready_candidate(pr):
+    """Refresh readiness only. Never substitute newer commits for those tested."""
+    live = github_get(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"],
+                      f"pulls/{pr['number']}")
+    if (live["number"] != pr["number"] or live["state"] != "open" or live["draft"] is not False
+            or any(live[ref]["sha"] != pr[ref]["sha"] for ref in ("head", "base"))):
+        raise ValueError("PR is not ready on the tested base and head")
+    return {**pr, "draft": live["draft"]}
+
+
 def check_candidate(result, needs, workflow, event, sha, domains, pr=None):
     """Validate the checked-out candidate before issuing any receipt.
 
@@ -478,7 +488,7 @@ def main(argv=None):
         event = os.environ["GITHUB_EVENT_NAME"]
         pr = None
         if event == "pull_request":
-            pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+            pr = ready_candidate(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"])
         check_candidate(result, needs, args.workflow, event, os.environ["GITHUB_SHA"], domains, pr)
         receipt = verification_receipt(
             result, needs,
