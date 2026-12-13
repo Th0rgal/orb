@@ -1571,6 +1571,31 @@ def run (root : String) : IO Unit := do
     check (externalStatus == 200 && !externalToken.isEmpty) "external member session minted"
     check ((← call externalToken "get_mission" foreign).fieldBool? "ok" == some false)
       "external coordinator remains tenant scoped"
+    let requestArgs := JVal.obj #[("reason", .str "unusable grant test")]
+    let deniedDev ← call externalToken "request_privileged_access" (requestArgs.setField "scope" (.str "dev_operator"))
+    check ((deniedDev.fieldOrNull "error").fieldStr? "code" == some "forbidden")
+      "external member remains subject to the owner check"
+    let (adminStatus, adminDoc) ← send "POST" "/api/mcp/external-sessions" admin
+      (.obj #[("role", .str "coordinator")])
+    let externalAdmin := (adminDoc.fieldStr? "token").getD ""
+    check (adminStatus == 200 && !externalAdmin.isEmpty) "external admin session minted"
+    let beforeRequests ← call externalAdmin "list_privileged_access"
+    for caller in #[admin, externalAdmin] do
+      let devRequest := (requestArgs.setField "scope" (.str " dev_operator ")).setField "target_host" (.str "agent-core")
+      let deniedPass ← call caller "request_privileged_access" devRequest
+      check ((deniedPass.fieldOrNull "error").fieldStr? "code" == some "dev_operator_mission_required")
+        "an admin without a mission cannot prompt for a dev pass even with an explicit host"
+    for host in #["", "self", " Local ", "localhost", "local-node"] do
+      let denied ← call externalAdmin "request_privileged_access" (requestArgs.setField "target_host" (.str host))
+      check ((denied.fieldOrNull "error").fieldStr? "code" == some "invalid_arguments")
+        "external admin needs an explicit fleet host"
+    let afterRequests ← call externalAdmin "list_privileged_access"
+    check (beforeRequests.fieldBool? "ok" == some true && afterRequests.fieldBool? "ok" == some true &&
+      (beforeRequests.fieldOrNull "result").fieldArr? "requests" == (afterRequests.fieldOrNull "result").fieldArr? "requests")
+      "unusable requests leave no approval prompts"
+    let explicitHost ← call externalAdmin "request_privileged_access" (requestArgs.setField "target_host" (.str "agent-core"))
+    check (explicitHost.fieldBool? "ok" == some true && (explicitHost.fieldOrNull "result").fieldStr? "state" == some "pending")
+      "external admin can request approval for a fleet host"
     -- Dashboard callers share a transport session id, never a retry-key namespace.
     let wakeArgs := foreign.setField "idempotency_key" (.str "same-key-two-users")
     let adminWake ← call admin "schedule_wakeup" wakeArgs
