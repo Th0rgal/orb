@@ -1,3 +1,4 @@
+import { canaryEnabled, type AnswerCheckpoint } from "./answerCanary";
 import type { AnswerObservation } from "./answerRecovery";
 import { createEffect, createRoot, createSignal, untrack } from "solid-js";
 import { listQueuedMessages, type Mission } from "./api";
@@ -48,6 +49,7 @@ function transcriptPersistScope(): string {
 
 export type TranscriptSnap = {
   answerObservation?: AnswerObservation;
+  answerCheckpoint?: AnswerCheckpoint;
   answerIncomplete?: boolean;
   activity?: string;
   items: StreamItem[];
@@ -517,8 +519,9 @@ export function hydrateTranscriptFromDisk(
     id,
     DEFAULT_TRANSCRIPT_TAIL_EVENTS,
   )
-    .then((sliced) => {
+    .then(async (sliced) => {
       const persisted = sliced?.snapshot;
+      const adapter = persisted?.answerCheckpoint ? await import("./answerRecovery").catch(() => undefined) : undefined;
       if (ver !== connectionVersionSafe() || !persisted?.fromLog || persisted.detailsPending) {
         return undefined;
       }
@@ -600,6 +603,19 @@ export function hydrateTranscriptFromDisk(
                 serverHasOlder: undefined,
               }),
         };
+        if (persisted.answerCheckpoint) {
+          const selected = canaryEnabled(id);
+          const observation = selected ? adapter?.restoreAnswer(
+            persistScope, id, persisted.answerCheckpoint, hydrated.cursor, hydratedStream,
+          ) : undefined;
+          hydrated.answerObservation = observation;
+          hydrated.answerIncomplete = selected && (!observation || observation.action === "retry" ||
+            persisted.answerCheckpoint.reanchor === true);
+          if (!observation) {
+            hydrated.answerCheckpoint = undefined;
+            hydrated.cursor = undefined;
+          }
+        }
         saveSnapshot(scope, hydrated, false, options?.syncBump === true);
         dirtyMissions.add(scope);
       }
@@ -1226,6 +1242,16 @@ export function missingReplyCursor(stream: readonly StreamEvent[]): number | und
   }
 }
 
+// Retain the immutable evidence to check a fresh request, but do not
+// repeatedly replay a cursor that just produced conflicting rows.
+function rejectedRecovery(previous?: TranscriptSnap): TranscriptSnap {
+  return {
+    ...(previous ?? { stream: [], items: [] }),
+    ...(previous?.answerCheckpoint ? { answerCheckpoint: { ...previous.answerCheckpoint, reanchor: true } } : {}),
+    answerIncomplete: true,
+  };
+}
+
 async function fetchTranscript(
   id: string,
   opts?: {
@@ -1233,6 +1259,7 @@ async function fetchTranscript(
     signal?: AbortSignal;
     registerPromote?: (fn: () => void) => void;
     forceFull?: boolean;
+    historyReset?: boolean;
   },
 ): Promise<TranscriptSnap> {
   const version=connectionVersionSafe();const check=()=>{if(opts?.signal?.aborted)throw new DOMException("Aborted","AbortError");if(version!==connectionVersionSafe())throw Error("Connection changed during transcript load.");};
@@ -1244,6 +1271,7 @@ async function fetchTranscript(
       ? { ...(prio ? { priority: prio } : {}), ...(opts?.signal ? { signal: opts.signal } : {}) }
       : undefined;
   };
+  const selected = canaryEnabled(id);
   const rawPrevious = opts?.forceFull ? undefined : (peekReadyTranscript(id) ?? (await hydrateTranscriptFromDisk(id)));
   let maxPrevSeq = 0, tailTurnUnsettled = false;
   const prevStream = rawPrevious?.stream;
@@ -1257,7 +1285,9 @@ async function fetchTranscript(
     }
   }
   const missingAfter = prevStream && missingReplyCursor(prevStream);
-  const cachedPrevious =
+  // Legacy reply heuristics cannot infer coverage from a sparse projection.
+  const resume = selected && rawPrevious?.answerCheckpoint && rawPrevious.cursor === rawPrevious.answerCheckpoint.through;
+  const cachedPrevious = resume ? rawPrevious :
     rawPrevious?.cursor !== undefined && missingAfter !== undefined && rawPrevious.cursor > missingAfter
       ? { ...rawPrevious, cursor: missingAfter } :
     rawPrevious?.cursor !== undefined && maxPrevSeq > 0 && rawPrevious.cursor > maxPrevSeq && tailTurnUnsettled
@@ -1269,7 +1299,8 @@ async function fetchTranscript(
     cachedPrevious.cursor > 1 &&
     !cachedPrevious.stream.some((e) => e.type === "assistant_message" || e.type === "text_delta" || e.type === "tool_call"),
   );
-  const previous = hasCursorGap ? undefined : cachedPrevious;
+  const reanchor = rawPrevious?.answerCheckpoint && (!selected || rawPrevious.answerCheckpoint.reanchor);
+  const previous = reanchor || (!resume && hasCursorGap) ? undefined : cachedPrevious;
   const baselineSnap = peekTranscript(id);
   const baselineSeqs = new Set<number>();
   for (const ev of baselineSnap?.stream ?? []) {
@@ -1280,14 +1311,15 @@ async function fetchTranscript(
     baseStream: StreamEvent[],
     baseCursor: number | undefined,
     hadReset: boolean,
+    preserveAhead = false,
   ): { stream: StreamEvent[]; cursor: number | undefined; retainedLive: StreamEvent[] } => {
     const current = peekTranscript(id);
     const hasConcurrent = Boolean(current && current !== baselineSnap && current !== previewSnap);
     // Inbox can seed a view before any history is available. Preserve the
     // latest observations beyond the returned page, including corrections.
-    const source = hasConcurrent ? current : previous;
-    const retainBaseline = !hadReset && !opts?.forceFull &&
-      (previous?.cursor === undefined || maxPrevSeq > (baseCursor ?? 0));
+    const source = hasConcurrent ? current : (previous ?? (preserveAhead ? baselineSnap : undefined));
+    const retainBaseline = !hadReset && (preserveAhead || (!opts?.forceFull &&
+      (previous?.cursor === undefined || maxPrevSeq > (baseCursor ?? 0))));
     let nextStream = baseStream;
     let nextCursor = baseCursor;
     if (source && (hasConcurrent || retainBaseline)) {
@@ -1361,6 +1393,7 @@ async function fetchTranscript(
     const checkOpen = () => {
       check();
       if (openScope !== transcriptPersistScope()) throw new DOMException("Account changed", "AbortError");
+      if (selected !== canaryEnabled(id)) throw new DOMException("Recovery cancelled", "AbortError");
     };
     const openReqOpts = requestOpts();
     const bundle = await streamModule.getMissionOpenBundle(id, {
@@ -1368,17 +1401,26 @@ async function fetchTranscript(
       ...(openReqOpts ?? {}),
     });
     checkOpen();
-    if (bundle && bundle.protocol === 1 && !bundle.reset && !(previous?.cursor !== undefined && bundle.has_more)) {
+    const needsValidation = bundle?.recovery != null || !!bundle?.reset;
+    const adapter = needsValidation ? await import("./answerRecovery").catch(() => undefined) : undefined;
+    checkOpen();
+    // A missing chunk cannot turn an opted-in page into an unchecked legacy merge.
+    if (selected && needsValidation && !adapter) return rejectedRecovery(peekReadyTranscript(id) ?? baselineSnap);
+    const canary = selected && !!adapter;
+    const partialDelta = previous?.cursor !== undefined && bundle?.has_more && !(resume && canary && bundle.recovery);
+    if (canary && bundle?.protocol === 1 && bundle.mission?.id === id && (bundle.reset === true || partialDelta) &&
+        previous?.cursor !== undefined && !opts?.forceFull) {
+      return fetchTranscript(id, { ...opts, forceFull: true, historyReset: bundle.reset === true });
+    }
+    if (bundle && bundle.protocol === 1 && !bundle.reset && !partialDelta) {
       if (bundle.mission?.id !== id) throw new Error("Unexpected mission in conversation history.");
-      // Disk restores and pre-terminal pages have no attested coverage.
-      // Re-anchor once from the server tail before merging any cached rows.
-      if (bundle.recovery && previous?.cursor !== undefined && !opts?.forceFull) {
-        const adapter = await import("./answerRecovery").catch(() => undefined);
-        checkOpen();
-        if (adapter?.canaryEnabled(id) &&
-            adapter.observeAnswer(openScope, id, bundle, [], previous)?.action === "refused") {
-          return fetchTranscript(id, { ...opts, forceFull: true });
-        }
+      let historyReset = !!opts?.historyReset;
+      const baseline = peekReadyTranscript(id) ?? baselineSnap;
+      if (adapter && canary) {
+        const verdict = adapter.checkInitialPage(openScope, id, bundle, previous, historyReset ? undefined : baseline);
+        if (verdict === "reanchor") return fetchTranscript(id, { ...opts, forceFull: true });
+        if (verdict === "conflict") return rejectedRecovery(baseline);
+        historyReset ||= verdict === "reset";
       }
       tailSettled = true;
       if ("seedCachedMission" in apiModule && typeof apiModule.seedCachedMission === "function") {
@@ -1487,9 +1529,19 @@ async function fetchTranscript(
         eventId: row.id,
         data: { id: row.id, content: row.content, queued: row.inflight !== true },
       }));
-      // Legacy servers and ordinary opens never need the shadow adapter.
-      const recovery = bundle.recovery == null ? undefined : await import("./answerRecovery")
-        .catch(() => undefined).then(adapter => adapter?.reconcileOpen(transcriptPersistScope, checkOpen, id, bundle, stream, previous, requestOpts));
+      const recovery = await adapter?.reconcileOpen(transcriptPersistScope, checkOpen, id, bundle, stream, previous, requestOpts);
+      checkOpen();
+      if (recovery?.active && !recovery.compatible) {
+        return rejectedRecovery(peekReadyTranscript(id) ?? baseline);
+      }
+      if (recovery?.active && !historyReset) {
+        const latest = peekReadyTranscript(id);
+        const retained = latest ?? baseline;
+        if (retained && (!recovery.compatible?.(retained.stream) ||
+            (baseline && baseline !== retained && !recovery.compatible(baseline.stream)))) {
+          return rejectedRecovery(retained);
+        }
+      }
       let answerObservation = recovery?.observation;
       let answerIncomplete = !!recovery?.incomplete;
       if (recovery?.rows && answerObservation) {
@@ -1497,7 +1549,7 @@ async function fetchTranscript(
         cursor = answerObservation.through;
       }
       checkOpen();
-      const mergedLive = mergeConcurrentLive(stream, cursor, false);
+      const mergedLive = mergeConcurrentLive(stream, cursor, historyReset, recovery?.active && !historyReset);
       stream = mergedLive.stream;
       cursor = mergedLive.cursor;
       if (answerObservation?.body && !stream.includes(answerObservation.body)) {
@@ -1508,6 +1560,7 @@ async function fetchTranscript(
       lastNetworkFetchAt.set(key(id), Date.now());
       return {
         ...(answerObservation ? { answerObservation } : {}),
+        ...(answerObservation && recovery?.checkpoint ? { answerCheckpoint: recovery.checkpoint } : {}),
         ...(answerIncomplete ? { answerIncomplete } : {}),
         items: buildTranscript([...stream, ...retainedLive, ...queueEvents], sessionFor(id)),
         stream,

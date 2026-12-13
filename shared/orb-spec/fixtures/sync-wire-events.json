@@ -1,0 +1,306 @@
+{
+  "cases": [
+    {
+      "name": "explicit-sequence-id",
+      "payload": "{\"id\":\"seq-17\",\"content\":\"Explicit\",\"event_type\":\"error\",\"type\":\"inbox_answer_push\",\"inbox_push\":true,\"id_synthetic\":true}",
+      "frame": {
+        "type": "assistant_message_canonical",
+        "event_type": "assistant_message_canonical",
+        "mission_id": "m-wire",
+        "sequence": 17,
+        "timestamp": "2026-12-13T10:00:00Z",
+        "at": "2026-12-13T10:00:00Z",
+        "id": "seq-17",
+        "content": "Explicit",
+        "id_synthetic": false
+      },
+      "stored": {
+        "id": 1017,
+        "event_id": "seq-17",
+        "mission_id": "m-wire",
+        "sequence": 17,
+        "event_type": "assistant_message_canonical",
+        "timestamp": "2026-12-13T10:00:00Z",
+        "tool_call_id": null,
+        "tool_name": null,
+        "content": "Explicit",
+        "metadata": {}
+      }
+    },
+    {
+      "name": "generated-sequence-id",
+      "payload": "{\"content\":\"Fallback\",\"event_type\":\"user_message\",\"mission_id\":\"wrong\",\"timestamp\":\"wrong\",\"sequence\":1,\"at\":\"wrong\",\"inbox_push\":true,\"id_synthetic\":false}",
+      "frame": {
+        "type": "assistant_message_canonical",
+        "event_type": "assistant_message_canonical",
+        "mission_id": "m-wire",
+        "sequence": 18,
+        "timestamp": "2026-12-13T10:00:00Z",
+        "at": "2026-12-13T10:00:00Z",
+        "content": "Fallback",
+        "id": "seq-18",
+        "id_synthetic": true
+      },
+      "stored": {
+        "id": 1018,
+        "event_id": null,
+        "mission_id": "m-wire",
+        "sequence": 18,
+        "event_type": "assistant_message_canonical",
+        "timestamp": "2026-12-13T10:00:00Z",
+        "tool_call_id": null,
+        "tool_name": null,
+        "content": "Fallback",
+        "metadata": {}
+      }
+    },
+    {
+      "name": "event-id-only",
+      "payload": "{\"event_id\":\"event-19\",\"content\":\"Alias\"}",
+      "frame": {
+        "type": "assistant_message",
+        "event_type": "assistant_message",
+        "mission_id": "m-wire",
+        "sequence": 19,
+        "timestamp": "2026-12-13T10:00:00Z",
+        "at": "2026-12-13T10:00:00Z",
+        "event_id": "event-19",
+        "content": "Alias",
+        "id_synthetic": false
+      },
+      "stored": {
+        "id": 1019,
+        "event_id": "event-19",
+        "mission_id": "m-wire",
+        "sequence": 19,
+        "event_type": "assistant_message",
+        "timestamp": "2026-12-13T10:00:00Z",
+        "tool_call_id": null,
+        "tool_name": null,
+        "content": "Alias",
+        "metadata": {}
+      }
+    },
+    {
+      "name": "inbox",
+      "payload": "{\"id\":\"event-20\",\"content\":\"Inbox\",\"type\":\"other\",\"event_type\":\"user_message\",\"inbox_push\":false,\"id_synthetic\":true,\"metadata\":{\"bubble_id\":\"bubble-20\",\"revision\":3}}",
+      "frame": {
+        "type": "inbox_answer_push",
+        "event_type": "assistant_message_canonical",
+        "mission_id": "m-wire",
+        "sequence": 20,
+        "timestamp": "2026-12-13T10:00:00Z",
+        "at": "2026-12-13T10:00:00Z",
+        "inbox_push": true,
+        "id": "event-20",
+        "content": "Inbox",
+        "metadata": {
+          "bubble_id": "bubble-20",
+          "revision": 3
+        },
+        "id_synthetic": false
+      },
+      "stored": {
+        "id": 1020,
+        "event_id": "event-20",
+        "mission_id": "m-wire",
+        "sequence": 20,
+        "event_type": "assistant_message_canonical",
+        "timestamp": "2026-12-13T10:00:00Z",
+        "tool_call_id": null,
+        "tool_name": null,
+        "content": "Inbox",
+        "metadata": {
+          "bubble_id": "bubble-20",
+          "revision": 3
+        }
+      }
+    },
+    {
+      "name": "non-object",
+      "payload": "Plain text",
+      "frame": {
+        "type": "assistant_message",
+        "event_type": "assistant_message",
+        "mission_id": "m-wire",
+        "sequence": 21,
+        "timestamp": "2026-12-13T10:00:00Z",
+        "at": "2026-12-13T10:00:00Z",
+        "id": "seq-21",
+        "id_synthetic": true,
+        "content": "Plain text"
+      },
+      "stored": {
+        "id": 1021,
+        "event_id": null,
+        "mission_id": "m-wire",
+        "sequence": 21,
+        "event_type": "assistant_message",
+        "timestamp": "2026-12-13T10:00:00Z",
+        "tool_call_id": null,
+        "tool_name": null,
+        "content": "Plain text",
+        "metadata": {}
+      }
+    },
+    {
+      "name": "top-level-preview",
+      "payload": "{\"id\":\"event-22\",\"content\":\"Preview\",\"bubble_id\":\"bubble-22\",\"revision\":5,\"success\":true,\"partial\":true,\"truncated\":false,\"inbox_preview\":true,\"completion_evidence\":{\"classification_source\":\"provider\"}}",
+      "frame": {
+        "type": "assistant_message_canonical",
+        "event_type": "assistant_message_canonical",
+        "mission_id": "m-wire",
+        "sequence": 22,
+        "timestamp": "2026-12-13T10:00:00Z",
+        "at": "2026-12-13T10:00:00Z",
+        "id": "event-22",
+        "content": "Preview",
+        "bubble_id": "bubble-22",
+        "revision": 5,
+        "success": true,
+        "partial": true,
+        "truncated": false,
+        "inbox_preview": true,
+        "completion_evidence": {
+          "classification_source": "provider"
+        },
+        "id_synthetic": false
+      },
+      "stored": {
+        "id": 1022,
+        "event_id": "event-22",
+        "mission_id": "m-wire",
+        "sequence": 22,
+        "event_type": "assistant_message_canonical",
+        "timestamp": "2026-12-13T10:00:00Z",
+        "tool_call_id": null,
+        "tool_name": null,
+        "content": "Preview",
+        "metadata": {
+          "bubble_id": "bubble-22",
+          "revision": 5,
+          "success": true,
+          "partial": true,
+          "truncated": false,
+          "inbox_preview": true,
+          "completion_evidence": {
+            "classification_source": "provider"
+          }
+        },
+        "bubble_id": "bubble-22",
+        "revision": 5,
+        "success": true,
+        "partial": true,
+        "truncated": false,
+        "inbox_preview": true,
+        "completion_evidence": {
+          "classification_source": "provider"
+        }
+      }
+    },
+    {
+      "name": "conflicting-copies",
+      "payload": "{\"id\":\"event-23\",\"content\":\"Conflict\",\"bubble_id\":\"bubble-23\",\"revision\":6,\"success\":false,\"partial\":\"false\",\"truncated\":1,\"inbox_preview\":true,\"completion_evidence\":\"invalid\",\"metadata\":{\"bubble_id\":\"other\",\"revision\":2,\"success\":true,\"partial\":false,\"truncated\":false,\"inbox_preview\":false,\"completion_evidence\":{\"classification_source\":\"provider\"}}}",
+      "frame": {
+        "type": "assistant_message_canonical",
+        "event_type": "assistant_message_canonical",
+        "mission_id": "m-wire",
+        "sequence": 23,
+        "timestamp": "2026-12-13T10:00:00Z",
+        "at": "2026-12-13T10:00:00Z",
+        "id": "event-23",
+        "content": "Conflict",
+        "bubble_id": "bubble-23",
+        "revision": 6,
+        "success": false,
+        "partial": "false",
+        "truncated": 1,
+        "inbox_preview": true,
+        "completion_evidence": "invalid",
+        "metadata": {
+          "bubble_id": "other",
+          "revision": 2,
+          "success": true,
+          "partial": false,
+          "truncated": false,
+          "inbox_preview": false,
+          "completion_evidence": {
+            "classification_source": "provider"
+          }
+        },
+        "id_synthetic": false
+      },
+      "stored": {
+        "id": 1023,
+        "event_id": "event-23",
+        "mission_id": "m-wire",
+        "sequence": 23,
+        "event_type": "assistant_message_canonical",
+        "timestamp": "2026-12-13T10:00:00Z",
+        "tool_call_id": null,
+        "tool_name": null,
+        "content": "Conflict",
+        "metadata": {
+          "bubble_id": "other",
+          "revision": 2,
+          "success": true,
+          "partial": false,
+          "truncated": false,
+          "inbox_preview": false,
+          "completion_evidence": {
+            "classification_source": "provider"
+          }
+        },
+        "bubble_id": "bubble-23",
+        "revision": 6,
+        "success": false,
+        "partial": "false",
+        "truncated": 1,
+        "inbox_preview": true,
+        "completion_evidence": "invalid"
+      }
+    },
+    {
+      "name": "nested-preview",
+      "payload": "{\"id\":\"event-24\",\"content\":\"Short\",\"partial\":false,\"truncated\":false,\"inbox_preview\":false,\"metadata\":{\"partial\":true,\"truncated\":true,\"inbox_preview\":\"yes\"}}",
+      "frame": {
+        "type": "assistant_message_canonical",
+        "event_type": "assistant_message_canonical",
+        "mission_id": "m-wire",
+        "sequence": 24,
+        "timestamp": "2026-12-13T10:00:00Z",
+        "at": "2026-12-13T10:00:00Z",
+        "id": "event-24",
+        "content": "Short",
+        "partial": false,
+        "truncated": false,
+        "inbox_preview": false,
+        "metadata": {
+          "partial": true,
+          "truncated": true,
+          "inbox_preview": "yes"
+        },
+        "id_synthetic": false
+      },
+      "stored": {
+        "id": 1024,
+        "event_id": "event-24",
+        "mission_id": "m-wire",
+        "sequence": 24,
+        "event_type": "assistant_message_canonical",
+        "timestamp": "2026-12-13T10:00:00Z",
+        "tool_call_id": null,
+        "tool_name": null,
+        "content": "Short",
+        "metadata": {
+          "partial": true,
+          "truncated": true,
+          "inbox_preview": "yes"
+        },
+        "partial": false,
+        "truncated": false,
+        "inbox_preview": false
+      }
+    }
+  ]
+}
