@@ -3044,7 +3044,7 @@ class OrbCore private constructor(context: Context) {
         val scopeKey = "$base|${transportEpoch.serverBuild.orEmpty()}"
         if (openBundleUnsupportedScopes.contains(scopeKey)) return null
         val sinceParam = if (sinceSeq != null && sinceSeq > 0L) "&since_seq=$sinceSeq" else ""
-        val path = "/api/control/missions/${encodeComponent(id)}/open?limit=$limit&max_payload=$maxPayload&spine_limit=$spineLimit$sinceParam"
+        val path = "/api/control/missions/${encodeComponent(id)}/open?limit=$limit&max_payload=$maxPayload&spine_limit=$spineLimit&recovery=1$sinceParam"
         return try {
             val raw = request(path)
             val dict = OrbJSON.dict(raw) ?: return null

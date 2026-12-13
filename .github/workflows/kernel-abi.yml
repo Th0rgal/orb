@@ -108,6 +108,9 @@ jobs:
           LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/Spec.lean \
             -o .lake/build/lib/lean/Orb/Spec.olean \
             -i .lake/build/lib/lean/Orb/Spec.ilean
+          LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/RecoverySpec.lean \
+            -o .lake/build/lib/lean/Orb/RecoverySpec.olean \
+            -i .lake/build/lib/lean/Orb/RecoverySpec.ilean
           LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/MutantSuite.lean \
             -o .lake/build/lib/lean/Orb/MutantSuite.olean \
             -i .lake/build/lib/lean/Orb/MutantSuite.ilean
@@ -167,6 +170,8 @@ jobs:
           set -euo pipefail
           out=$(LEAN_PATH="lean/.lake/build/lib/lean:$(lean --print-prefix)/lib/lean" lean --run scripts/gen_transcript_fixtures.lean)
           diff <(printf '%s\n' "$out") shared/orb-spec/fixtures/transcript-gates.json
+          out=$(LEAN_PATH="lean/.lake/build/lib/lean:$(lean --print-prefix)/lib/lean" lean --run scripts/gen_recovery_fixtures.lean)
+          diff <(printf '%s\n' "$out") shared/orb-spec/fixtures/answer-recovery.json
       - name: Streaming commit fixtures match Lean (Orb.Stream)
         run: |
           set -euo pipefail
@@ -307,6 +312,7 @@ jobs:
             python3 "$GITHUB_WORKSPACE/scripts/check_spec_audit.py" "$out"
           ' _
           . lean/Orb/Spec.lean audit-results/spec-audit.json
+          . lean/Orb/RecoverySpec.lean audit-results/recovery-spec-audit.json
           . lean/Orb/AccountVpn.lean audit-results/account-vpn-audit.json
           . lean/Orb/MutantSuite.lean audit-results/mutant-audit.json
           . lean/Orb/StatefulMutantSuite.lean audit-results/stateful-mutant-audit.json

@@ -3064,9 +3064,12 @@ def dispatchMcpToolCall
     | .error err => return mcpErr err "Dev operation denied or unavailable"
 
   | "request_privileged_access" =>
-    let scope := (args.fieldStr? "scope").getD "root_exec"
+    let scope := ((args.fieldStr? "scope").getD "root_exec").trimAscii.toString
     let host := (args.fieldStr? "target_host").getD (if claims.isExternal then "" else "self")
-    if claims.isExternal && host.trimAscii.toString.isEmpty && scope != "dev_operator" then
+    -- Match dev redemption eligibility and reject relative hosts for external sessions.
+    if (claims.isExternal || callerMid.isEmpty) && scope == "dev_operator" then
+      return mcpErr "dev_operator_mission_required" "A mission with its own approved dev_operator grant is required"
+    if claims.isExternal && (host.trimAscii.toString.isEmpty || canonicalPrivilegeTargetHost host == "self") then
       return mcpErr "invalid_arguments" "External MCP sessions have no placement node; specify an explicit fleet target_host"
     let reason := ((args.fieldStr? "reason").getD "").trimAscii.toString
     if reason.isEmpty then

@@ -1,0 +1,63 @@
+# Recovering the final answer
+
+The regression is a finished mission whose last visible message still promises
+work. A terminal notification can arrive before a sparse history page. Even
+after the page arrives the client can have just a preview of the answer.
+A high event ID alone cannot distinguish these states.
+
+## Contract
+
+The decision lives in `Orb.Kernel.recoverAnswerStep`. Both desktop WASM and
+Android JNI observe it in shadow mode. An observation never schedules a
+request, updates a durable cursor or replaces a message.
+
+Use one authenticated history per account, mission, attempt (generation and
+job), epoch and projection. The adapter checks these identities and encodes
+their equality in the scope bit. Only a server guarantee of coverage for
+`(after, through]` permits progress from `after`. A bounded tail starts at
+its lower bound and makes no claim about older history. A projection may
+exclude events within the interval. An answer references an immutable row
+by sequence and revision. In version 1 every correction gets a new sequence,
+which doubles as its revision. Zero row sequence means that the named body
+has not been materialized.
+
+The low four bits encode refusal (0), pending (1), fetch range (2), fetch
+body (3), display text (4), no output (5), failure (6), cancellation (7) or
+retry (8). Bit 4 permits committing the page and its cursor together. A failed
+transaction keeps the previous cursor. No output requires an explicit terminal
+outcome. Incomplete evidence must never synthesize one. Legacy responses
+without evidence remain on the existing path.
+
+## What Lean checks
+
+In `lean/Orb/RecoverySpec.lean`, `display_safe` and `commit_safe` constrain
+the actual exported decision for arbitrary unsigned inputs. `advance`,
+`replay`, `split_page` and `catches_up` reason about consuming the commit
+bit across sparse deliveries. `isolated`, `lookup_sound` and `matches_history`
+compare visible text to a scoped lookup over an immutable history.
+`recovery` requires a chain reaching the terminal sequence and delivery
+of the referenced body. The delayed suffix example witnesses these premises.
+Counterexamples distinguish a maximum-seen cursor and a revision-blind match
+from the specified behavior.
+
+Proofs assume faithful decoding, authenticated coverage, stable row identities,
+a materialized body and atomic storage. They do not prove the SQL query, UI,
+network delivery, compiler, host identity checks or eventual success of retries.
+The coverage registry therefore leaves the new export unconnected until
+authoritative callers and corresponding evidence are reviewed.
+
+## Reproduction
+
+Run the kernel ABI workflow to check Lean, regenerate the recovery fixture
+from `scripts/gen_recovery_fixtures.lean`, and compare the checked-in
+`shared/orb-spec/fixtures/answer-recovery.json` against WASM and Android
+via `orb-kernel.test.ts` and `OrbKernelTest.kt`. Adapter regressions live
+in `answer-recovery.test.ts` and `OrbAnswerRecoveryTest.kt`.
+
+For native regeneration use the standalone Th0rgal/lean-native checkout at
+`LEAN_NATIVE_REV` in `scripts/gen_orb_kernel_leannative_ll.py` with its pinned
+Lean toolchain. Build its lean-native executable, set `LEAN_NATIVE_ROOT` to
+the checkout, run that generator, then run `scripts/build_android_kernel_so.sh`
+with the pinned NDK. Check both with `--check`. The two LLVM targets must
+remain closed over the scalar ABI and match stock C on the differential
+corpus. The NDK outputs must remain loadable without a Lean runtime.

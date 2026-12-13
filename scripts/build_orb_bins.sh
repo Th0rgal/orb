@@ -307,8 +307,23 @@ run_lean_pkg_build() {
       fi
       local status=0
       local tl_jobs="${ORB_TURBO_LEAN_JOBS:-${RAYON_NUM_THREADS:-2}}"
-      RAYON_NUM_THREADS="$tl_jobs" TURBO_LEAN_EMIT_C=1 \
-        "$ROOT_DIR/scripts/turbo_lean.sh" "${tl_flags[@]}" build "$@" || status=$?
+      if [[ "${GITHUB_ACTIONS:-}" == true && -d .lake/build && ! -L .lake && ! -L .lake/build ]]; then
+        local scratch
+        scratch="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/orb-link.XXXXXXXX")"
+        trap 'rm -rf -- "$scratch"' EXIT
+        RAYON_NUM_THREADS="$tl_jobs" TURBO_LEAN_EMIT_C=1 \
+          "$ROOT_DIR/scripts/turbo_lean.sh" "${tl_flags[@]}" build "$@" 2>&1 | tee "$scratch/build.log" || status=$?
+        # Lean may reuse a generated specialization from another package.
+        # If its owner changed, a warm Lake retry links the same stale caller.
+        # Quarantine this package only, before the existing single retry.
+        if [[ "$status" -ne 0 ]] && grep -Eq '(undefined reference to|undefined symbol:).*lp_.*_spec__[0-9]+' "$scratch/build.log"; then
+          echo "WARNING: unresolved Lean specialization in ${pkg_dir##*/}; retrying with a clean package" >&2
+          mv -- .lake/build "$scratch/stale-build"
+        fi
+      else
+        RAYON_NUM_THREADS="$tl_jobs" TURBO_LEAN_EMIT_C=1 \
+          "$ROOT_DIR/scripts/turbo_lean.sh" "${tl_flags[@]}" build "$@" || status=$?
+      fi
       if [[ "$status" -ne 0 ]]; then
         echo "WARNING: turbo-lean build failed in ${pkg_dir##*/} (exit $status); falling back to raw lake build" >&2
         LEAN_NUM_THREADS=1 SANDBOXED_ALLOW_RAW_LAKE=1 lake build "$@" -- -DwarningAsError=true

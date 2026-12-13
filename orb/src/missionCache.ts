@@ -1,3 +1,4 @@
+import type { AnswerObservation } from "./answerRecovery";
 import { createEffect, createRoot, createSignal, untrack } from "solid-js";
 import { listQueuedMessages, type Mission } from "./api";
 import * as apiModule from "./api";
@@ -46,6 +47,7 @@ function transcriptPersistScope(): string {
 }
 
 export type TranscriptSnap = {
+  answerObservation?: AnswerObservation;
   activity?: string;
   items: StreamItem[];
   stream: StreamEvent[];
@@ -328,6 +330,7 @@ function flushPersistScope(scope: string) {
     diskStartIdx,
     serverHasOlder,
     diskTailMinSeq,
+    answerObservation: _shadowOnly,
     ...restSnap
   } = pending.snapshot;
   let startIdx = typeof diskStartIdx === "number" && diskStartIdx > 0 ? diskStartIdx : 0;
@@ -1466,12 +1469,19 @@ async function fetchTranscript(
         eventId: row.id,
         data: { id: row.id, content: row.content, queued: row.inflight !== true },
       }));
+      // Legacy servers and ordinary opens never need the shadow adapter.
+      const answerObservation = bundle.recovery == null ? undefined
+        : await import("./answerRecovery")
+            .then(({ observeAnswer }) => observeAnswer(transcriptPersistScope(), id, bundle, stream, previous))
+            .catch(() => undefined);
+      check();
       const mergedLive = mergeConcurrentLive(stream, cursor, false);
       stream = mergedLive.stream;
       cursor = mergedLive.cursor;
       const retainedLive = mergedLive.retainedLive;
       lastNetworkFetchAt.set(key(id), Date.now());
       return {
+        ...(answerObservation ? { answerObservation } : {}),
         items: buildTranscript([...stream, ...retainedLive, ...queueEvents], sessionFor(id)),
         stream,
         ...(retainedLive.length ? { liveTail: retainedLive } : {}),
