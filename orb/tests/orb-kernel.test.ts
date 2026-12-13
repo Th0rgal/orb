@@ -47,6 +47,11 @@ it("preserves every ABI signature when sharing parameter vectors", () => {
 });
 
 describe("answer recovery through shipped WASM", () => {
+  it("witnesses refusal and every action with and without a cursor commit", () => {
+    const actions = [1, 2, 3, 4, 5, 6, 7, 8];
+    expect(new Set(recovery.cases.map(c => c.code))).toEqual(new Set([0, ...actions, ...actions.map(a => a | 16)]));
+  });
+
   it.each(recovery.cases)("$name", ({ tags, words, code }) => {
     const [v, scope, kind, spent] = tags;
     const [cursor, lo, hi, t, m, rev, row, rr] = words.map(BigInt);

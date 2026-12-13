@@ -403,7 +403,14 @@ class Harness(unittest.TestCase):
             conformance.public_export_functions(shrunk)
         cases, witness_cases = conformance.build_corpus(functions)
         self.assertEqual(len(functions) * 8, 1520)
-        self.assertEqual(len(cases), 1580)
+        self.assertEqual(len(cases), 1585)
+        fixtures = conformance.ORB / "shared/orb-spec/fixtures/answer-recovery.json"
+        recovery = json.loads(fixtures.read_text())["cases"]
+        self.assertEqual(len(recovery), 30)
+        self.assertEqual({row["code"] for row in recovery}, {*range(9), *range(17, 25)})
+        vectors = [case["args"] for case in cases if case["symbol"] == "orb_recover_answer_step"]
+        # The first eight inputs are the common boundary and seeded random cases.
+        self.assertCountEqual(vectors[8:], [row["tags"] + list(map(int, row["words"])) for row in recovery])
         self.assertEqual(len(witness_cases), 38)
 
 
