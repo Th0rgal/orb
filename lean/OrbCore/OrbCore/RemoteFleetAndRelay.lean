@@ -106,14 +106,23 @@ def getMachineLastSeen? (hub : RelayHub) (machineId : String) : IO (Option UInt6
     let st ← get
     return (st.lastSeenSec.find? (fun (m, _) => m == machineId)).map Prod.snd
 
-def enqueueRelayHttpReq (hub : RelayHub) (req : RelayHttpReq) : IO Unit :=
+-- Reserve space before dispatch. Eviction after dispatch loses live results
+-- and can induce retries of effects already executed by the node.
+-- The previous eviction threshold permitted 513 unconsumed results.
+def relayWaiterLimit : Nat := 513
+
+def enqueueRelayHttpReq (hub : RelayHub) (req : RelayHttpReq) : IO Bool :=
   hub.mu.atomically do
     let st ← get
+    if st.outstandingById.size + st.completedById.size >= relayWaiterLimit ||
+        st.outstandingById.any (·.1 == req.id) || st.completedById.any (·.1 == req.id) then
+      return false
     let cur := ((st.pendingByMachine.find? (fun (m, _) => m == req.machineId)).map Prod.snd).getD #[]
     let others := st.pendingByMachine.filter (fun (m, _) => m != req.machineId)
     set { st with
       pendingByMachine := others.push (req.machineId, cur.push req)
-      outstandingById := (st.outstandingById.filter (fun (p : String × String) => p.1 != req.id)).push ((req.id, req.machineId) : String × String) }
+      outstandingById := st.outstandingById.push (req.id, req.machineId) }
+    return true
 
 def drainRelayHttpReqs (hub : RelayHub) (machineId : String) : IO (Array RelayHttpReq) :=
   hub.mu.atomically do
@@ -132,28 +141,45 @@ def deliverRelayHttpResp (hub : RelayHub) (machineId : String) (resp : RelayHttp
     let ownsWaiter := st.outstandingById.any (fun (p : String × String) => p.1 == resp.id && p.2 == machineId)
     unless ownsWaiter do
       return
-    let kept :=
-      if st.completedById.size > 512 then
-        st.completedById.extract (st.completedById.size - 256) st.completedById.size
-      else
-        st.completedById
-    let withoutDup := kept.filter (fun (id, _) => id != resp.id)
     let pending := st.pendingByMachine.map fun (m, arr) =>
       if m == machineId then (m, arr.filter (fun q => q.id != resp.id)) else (m, arr)
     set { st with
       pendingByMachine := pending
       outstandingById := st.outstandingById.filter (fun (p : String × String) => p.1 != resp.id)
-      completedById := withoutDup.push (resp.id, { resp with machineId := machineId }) }
+      completedById := st.completedById.push (resp.id, { resp with machineId := machineId }) }
 
-def takeRelayHttpResp? (hub : RelayHub) (machineId reqId : String) : IO (Option RelayHttpResp) :=
+def takeRelayHttpResp? (hub : RelayHub) (machineId reqId : String)
+    (finalCheck : Bool := false) : IO (Option RelayHttpResp) :=
   hub.mu.atomically do
     let st ← get
     match st.completedById.find? (fun (id, _) => id == reqId) with
-    | none => return none
+    | none =>
+      -- A timeout and a delivery race for the same lock. Only the owner can
+      -- retire a waiter, and only if delivery has not already won.
+      if finalCheck && st.outstandingById.contains (reqId, machineId) then
+        let pending := st.pendingByMachine.map fun (m, arr) =>
+          if m == machineId then (m, arr.filter (fun q => q.id != reqId)) else (m, arr)
+        set { st with
+          pendingByMachine := pending
+          outstandingById := st.outstandingById.filter (·.1 != reqId) }
+      return none
     | some (_, resp) =>
       unless resp.machineId == machineId do return none
       set { st with completedById := st.completedById.filter (fun (id, _) => id != reqId) }
       return some resp
+
+def awaitRelayHttpResp? (hub : RelayHub) (machineId reqId : String) (timeoutMs : Nat)
+    (sleep : UInt32 → IO Unit := fun ms => do IO.sleep ms) : IO (Option RelayHttpResp) := do
+  let stepMs : Nat := 25
+  let maxIters := Nat.max 1 (timeoutMs / stepMs)
+  try
+    for _ in [0:maxIters] do
+      if let some r ← takeRelayHttpResp? hub machineId reqId then return some r
+      sleep stepMs.toUInt32
+    takeRelayHttpResp? hub machineId reqId true
+  finally
+    -- A failed wait may leave a queued request or an unconsumed response.
+    discard <| takeRelayHttpResp? hub machineId reqId true
 
 def renderRelayHttpReqsJson (reqs : Array RelayHttpReq) : String :=
   let items := reqs.map fun r =>
@@ -220,7 +246,7 @@ def tunnelHttpToManagedMachine
     else headers.push ("Authorization", s!"Bearer {nodeTok}")
   let cleanPath := if pathQuery.startsWith "/" then pathQuery else "/" ++ pathQuery
   let timeoutSecs := Nat.max 5 ((timeoutMs + 999) / 1000)
-  enqueueRelayHttpReq hub {
+  let admitted ← enqueueRelayHttpReq hub {
     id := reqId
     machineId := machineId
     method := method
@@ -230,25 +256,14 @@ def tunnelHttpToManagedMachine
     timeoutSecs := timeoutSecs
     createdSec := nowSec
   }
-  let stepMs : Nat := 25
-  let maxIters := Nat.max 1 (timeoutMs / stepMs)
-  for _ in [0:maxIters] do
-    if let some r ← takeRelayHttpResp? hub machineId reqId then
-      let decodedBody := (OrbBin.PosixExt.base64Decode? r.bodyB64).getD ByteArray.empty
-      return .ok {
-        status := r.status
-        headers := r.headers
-        body := decodedBody
-      }
-    IO.sleep stepMs.toUInt32
-  -- Clean up unconsumed queued request if node never polled
-  let _ ← hub.mu.atomically do
-    let st ← get
-    let updated := st.pendingByMachine.map fun (m, arr) =>
-      if m == machineId then (m, arr.filter (fun q => q.id != reqId)) else (m, arr)
-    set { st with
-      pendingByMachine := updated
-      outstandingById := st.outstandingById.filter (fun (p : String × String) => p.1 != reqId) }
+  unless admitted do return .error "relay tunnel busy, request not dispatched"
+  if let some r ← awaitRelayHttpResp? hub machineId reqId timeoutMs then
+    let decodedBody := (OrbBin.PosixExt.base64Decode? r.bodyB64).getD ByteArray.empty
+    return .ok {
+      status := r.status
+      headers := r.headers
+      body := decodedBody
+    }
   return .error s!"relay tunnel timeout waiting for managed machine `{machineId}`"
 
 /-! ## `OrbNode.Lease` Scoped HMAC-SHA256 Token Minting -/
