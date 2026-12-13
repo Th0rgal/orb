@@ -1082,6 +1082,24 @@ private def handleNodeFileOp
     .obj (if borrowed then op.push ("workspace_owner", .str owner) else op)
   let probe := nodeFileBrowser managedStore? relayHub? node job activation
     ((withOwner #[("action", .str "roots")]).removeField "report_workspace_path") 5000
+  -- A transferred directory is keyed by transfer UUID, not mission UUID.
+  -- Resolve absolute links only against the verified destination reported
+  -- by this node. A later reply must attest the same root.
+  let paths := if action == "resolve" then
+      (((reqJv.fieldArr? "paths").getD #[]).filterMap JVal.asStr?).extract 0 64
+    else #[(reqJv.fieldStr? "path").getD ""]
+  let transferRoot ← if !activation.isEmpty && paths.any (fun p => p.trimAscii.toString.startsWith "/") then do
+      match ← probe with
+      | .error (code, msg) => return jsonErr code msg
+      | .ok jv =>
+        let root := (jv.fieldStr? "path").getD ""
+        if !root.startsWith "/" || root == "/" then return jsonErr 502 "Workspace path unavailable"
+        pure root
+    else pure ""
+  let link := fun (raw : String) =>
+    if !transferRoot.isEmpty && raw.trimAscii.toString.startsWith "/" then
+      workspaceRelPath? transferRoot "" raw
+    else nodeFileLink? owner raw
   -- A legacy reply cannot identify its own root. Discard its bytes and
   -- bracket a fresh read of the same job with two matching roots probes.
   let fetch (op : JVal) : IO (Except (Nat × String) JVal) := do
@@ -1104,11 +1122,10 @@ private def handleNodeFileOp
   let finish (reply : JVal) : IO (Nat × String × ByteArray) := do
     let root := (reply.fieldStr? "workspace_path").getD ""
     if root.isEmpty then return jsonErr 502 "Workspace path unavailable"
+    if !transferRoot.isEmpty && root != transferRoot then return jsonErr 409 "File source changed"
     return fileSuccess expected (fileRevision binding root) (reply.removeField "workspace_path")
   if action == "resolve" then
-    let allPaths := ((reqJv.fieldArr? "paths").getD #[]).filterMap JVal.asStr?
-    let paths := allPaths.extract 0 (Nat.min 64 allPaths.size)
-    let rels := paths.map fun p => (nodeFileLink? owner p).filter (!·.isEmpty)
+    let rels := paths.map fun p => (link p).filter (!·.isEmpty)
     let sent := rels.filterMap id
     let mut resolved := JVal.obj #[]
     if !sent.isEmpty then
@@ -1135,7 +1152,9 @@ private def handleNodeFileOp
       ("workspace_path", (resolved.field? "workspace_path").getD .null)])
   if action == "list" || action == "search" || action == "read" || action == "download" then
     let path := (reqJv.fieldStr? "path").getD ""
-    let some rel := (if action == "read" || action == "download" then nodeFileLink? owner path else workspaceRelPath? "" owner path)
+    let rel? := if action == "read" || action == "download" then link path
+      else workspaceRelPath? transferRoot (if transferRoot.isEmpty then owner else "") path
+    let some rel := rel?
       | return jsonErr 400 "That file is outside this mission's workspace or protected"
     let op := withOwner #[
       ("action", .str action),

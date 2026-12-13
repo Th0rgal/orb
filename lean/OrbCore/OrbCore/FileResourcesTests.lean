@@ -397,6 +397,16 @@ def run (root : String) : IO Unit := do
     sql "UPDATE missions SET working_directory=?2 WHERE id=?1;" #[remoteMid, transferRoot]
     sql "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES('job-fr-5',?1,'frnode','running','2026-12-02T10:00:00Z');" #[remoteMid]
     let activePin := pinned.setField "source_revision" ((activated.field? "source_revision").getD .null)
+    let absolute := transferRoot ++ "/artifacts/x.png"
+    let (absSt, absResult) ← post (fileReq remoteMid "resolve" #[("paths", .arr #[
+      .str absolute, .str (transferRoot ++ "-other/artifacts/x.png"),
+      .str (transferRoot ++ "/../artifacts/x.png"), .str "artifacts/x.png"])])
+    check (absSt == 200 && matchPaths absResult 0 == #["artifacts/x.png"] &&
+        (matchPaths absResult 1).isEmpty && (matchPaths absResult 2).isEmpty &&
+        matchPaths absResult 3 == #["artifacts/x.png"])
+      "absolute references resolve only under the verified transfer root"
+    let (absDlSt, absChunk) ← post (activePin.setField "path" (.str absolute))
+    check (absDlSt == 200 && byteValues absChunk == #[137,80,78,71]) "absolute transfer download"
     let (jobSt, jobChunk) ← post activePin
     check (jobSt == 200 && byteValues jobChunk == #[137,80,78,71]) "post-transfer turn keeps activated working directory"
 
