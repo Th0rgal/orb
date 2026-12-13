@@ -2,6 +2,12 @@ name: Android recovery emulator
 
 # Independent evidence. A failed emulator run is visible without blocking CI OK.
 on:
+  pull_request:
+    paths:
+      - ".github/workflows/android-recovery-emulator.yml"
+      - "android_dashboard/TestsSupport/check-recovery-emulator.sh"
+      - "android_dashboard/TestsSupport/recovery_server.py"
+      - "android_dashboard/**/OrbRecoveryDeviceTest.kt"
   workflow_dispatch:
   schedule:
     - cron: '37 3 * * 2'
