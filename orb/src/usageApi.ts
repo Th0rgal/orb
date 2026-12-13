@@ -42,6 +42,7 @@ export const CALLER_KIND_LABEL: Record<string, string> = {
 export interface UsageSummary {
   window: string;
   since?: string | null;
+  generated_at?: string;
   cost_status?: CostStatus;
   totals: UsageTotals;
   by_model?: ModelUsage[];
@@ -129,32 +130,35 @@ const pad = (n: number) => String(n).padStart(2, "0");
 const hourKey = (d: Date) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}`;
 const dayKey = (d: Date) => hourKey(d).slice(0, 10);
 
-/**
- * Contiguous chart buckets for the window: hourly up to 7 days, daily beyond.
- * Missing buckets are zero so quiet hours are visible, not skipped.
- */
 /** Hourly buckets are available for windows up to 7 days. */
 export function hourlyAvailable(window: string) {
   const hours = windowHours(window);
   return hours !== null && hours <= 168;
 }
 
-export function chartBuckets(s: UsageSummary, now = new Date(), prefer: "hour" | "day" = "hour"): { granularity: "hour" | "day"; buckets: ChartBucket[] } {
+export function chartBuckets(s: UsageSummary, now = new Date(), prefer: "hour" | "day" = "hour", axis?: readonly ChartBucket[]): { granularity: "hour" | "day"; buckets: ChartBucket[] } {
   const hours = windowHours(s.window);
   const hourly = prefer === "hour" && hourlyAvailable(s.window);
   const byHour = Array.isArray(s.by_hour) ? s.by_hour : [];
   const byDay = Array.isArray(s.by_day) ? s.by_day : [];
   const rows = new Map<string, Partial<UsageTotals> & { router_requests?: number; totals?: UsageTotals }>();
   for (const r of hourly ? byHour : byDay) rows.set("hour" in r ? r.hour : r.day, r);
-  const keys: string[] = [];
-  if (hourly) {
-    const end = new Date(now); end.setUTCMinutes(0, 0, 0);
-    for (let i = hours! - 1; i >= 0; i--) keys.push(hourKey(new Date(end.getTime() - i * 3_600_000)));
-  } else {
-    const first = byDay[0]?.day;
-    const days = hours !== null ? Math.max(1, Math.ceil(hours / 24)) : first ? Math.max(1, Math.round((Date.parse(dayKey(now)) - Date.parse(first)) / 86_400_000) + 1) : 0;
-    const end = Date.parse(dayKey(now));
-    for (let i = days - 1; i >= 0; i--) keys.push(dayKey(new Date(end - i * 86_400_000)));
+  // Filtered queries can start on different dates, or finish across a UTC
+  // boundary. Always project them onto the aggregate response's exact keys.
+  const keys = axis?.map(b => b.key) ?? [];
+  if (!axis && hours === null) {
+    // All-time totals have only the most recent 14 active days, newest first.
+    keys.push(...Array.from(rows.keys()).sort());
+  } else if (!axis && hours !== null) {
+    const generated = Date.parse(s.generated_at ?? "");
+    const end = Number.isFinite(generated) ? generated : now.getTime();
+    const step = hourly ? 3_600_000 : 86_400_000;
+    const count = hourly ? hours : Math.max(1, Math.ceil(hours / 24));
+    const key = hourly ? hourKey : dayKey;
+    // A rolling interval can include a partial first hour or day.
+    const first = key(new Date(end - count * step));
+    if (rows.has(first)) keys.push(first);
+    for (let i = count - 1; i >= 0; i--) keys.push(key(new Date(end - i * step)));
   }
   const buckets = keys.map(key => {
     const r = rows.get(key);

@@ -389,6 +389,9 @@ test("Resources page renders global Compute/Inference Sankey, USD toggle, bottom
   await expect(lensTabs.nth(0)).toHaveText("Inference");
   await expect(lensTabs.nth(1)).toHaveText("Compute");
   await expect(page.getByTestId("res-summary-stamp")).toContainText("1.46 B tok/h");
+  await expect(page.getByTestId("res-metric-raw")).toContainText("Adjusted B tok/h");
+  await expect(page.getByTestId("res-metric-raw")).toHaveAttribute("title", /input-equivalent/);
+  await expect(page.getByTestId("res-summary-stamp")).toHaveAttribute("title", /unweighted counts/);
   // Rate-limit 429 pill is intentionally omitted from the header summary stamp
   await expect(page.getByTestId("res-summary-stamp")).not.toContainText("429");
   await expect(page.locator(".res-badge-warn")).toHaveCount(0);
