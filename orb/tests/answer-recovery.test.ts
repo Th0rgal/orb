@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { kernelAbi } from "../src/orbKernelAbi";
-import { observeAnswer } from "../src/answerRecovery";
+import { observeAnswer, recoverAnswer } from "../src/answerRecovery";
 import { storedToStream, type MissionOpenBundle } from "../src/stream";
 import { flushPendingPersistedTranscripts, putTranscript } from "../src/missionCache";
 import * as persistence from "../src/persistentCache";
@@ -16,6 +16,10 @@ const raw = {
   id: 2, mission_id: "m", sequence: 93, event_type: "assistant_message", timestamp: "", content: "Saved",
   metadata: { answer_generation: "5", answer_job: "j" },
 };
+const exactBody = (event: typeof raw) => ({
+  ...page, events: [event], page_max_seq: 93, next_cursor: 93,
+  recovery: { ...ref, after: "92", through: "93" },
+});
 const body = storedToStream(raw)!;
 const suffix = { ...page, events: [raw], recovery: { ...ref, after: "84", through: "94" }, page_max_seq: 94 };
 const prior = observeAnswer("account", "m", page, [])!;
@@ -121,5 +125,138 @@ it("isolates shadow ABI failures from the existing open path", () => {
     expect(recover).toHaveBeenCalledTimes(2);
   } finally {
     recover.mockRestore();
+  }
+});
+
+it("fills the 84–94 gap once and fetches only the named missing body", async () => {
+  const read = {
+    page: vi.fn(async () => ({ ...suffix, events: [] })),
+    body: vi.fn(async () => exactBody(raw)), current: () => true,
+  };
+  const recovered = await recoverAnswer("account", "m", page, [], undefined, read);
+  expect(read.page.mock.calls).toEqual([[84]]);
+  expect(read.body.mock.calls).toEqual([[93]]);
+  expect(recovered?.observation).toMatchObject({ action: "complete", through: 94 });
+  expect(recovered?.rows).toEqual([body]);
+});
+
+it("does not fetch an answer twice when the suffix already included it", async () => {
+  const read = { page: async () => suffix, body: vi.fn(), current: () => true };
+  const result = await recoverAnswer("account", "m", page, [body], undefined, read);
+  expect(result?.observation.action).toBe("complete");
+  expect(result?.rows).toEqual([body]);
+  expect(read.body).not.toHaveBeenCalled();
+});
+
+it("drops a late reply after an account switch, a wrong attempt or a conflicting terminal", async () => {
+  for (const patch of [{ job: "other" }, { terminal: "95" }, { epoch: "77" }]) {
+    const read = { page: async () => ({ ...suffix, recovery: { ...suffix.recovery, ...patch } }),
+      body: vi.fn(), current: () => true };
+    expect(await recoverAnswer("account", "m", page, [], undefined, read)).toBeUndefined();
+    expect(read.body).not.toHaveBeenCalled();
+  }
+  let current = true;
+  const read = { page: async () => { current = false; return suffix; }, body: vi.fn(), current: () => current };
+  expect(await recoverAnswer("account", "m", page, [], undefined, read)).toBeUndefined();
+});
+
+it("keeps the preview on wrong or missing body evidence", async () => {
+  const preview = { ...body, data: { ...body.data, partial: true, content: "Checking" } };
+  for (const row of [undefined, { ...raw, mission_id: "other" }, { ...raw, truncated: true },
+      { ...raw, metadata: { ...raw.metadata, answer_job: "old" } }]) {
+    const read = { page: async () => ({ ...suffix, events: [] }), body: async () => row ? exactBody(row) : null, current: () => true };
+    const result = await recoverAnswer("account", "m", page, [preview], undefined, read);
+    expect(result?.observation.action).toBe("retry");
+    expect(result?.rows).toEqual([preview]);
+  }
+});
+
+it("stops a stalled range request and does not replace a conflicting immutable row", async () => {
+  const stalled = { ...page, recovery: { ...ref, after: "84" } };
+  const read = { page: vi.fn(async () => stalled), body: vi.fn(), current: () => true };
+  const result = await recoverAnswer("account", "m", page, [], undefined, read);
+  expect(result?.observation.action).toBe("retry");
+  expect(read.page).toHaveBeenCalledTimes(1);
+  expect(read.body).not.toHaveBeenCalled();
+  const conflict = { ...body, data: { ...body.data, content: "Different" } };
+  const lookup = { page: async () => ({ ...suffix, events: [] }), body: async () => exactBody(raw), current: () => true };
+  expect(await recoverAnswer("account", "m", page, [conflict], undefined, lookup)).toBeUndefined();
+});
+
+it("the canary loads the exact body through the authenticated event reader and rollback stops extra requests", async () => {
+  const { setConnection } = await import("../src/api");
+  const { refreshTranscript } = await import("../src/missionCache");
+  setConnection("http://answer-recovery.test", "jwt");
+  const id = "m";
+  const urls: URL[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    urls.push(url);
+    if (url.searchParams.get("limit") === "1") return Response.json(exactBody(raw));
+    return Response.json({ ...suffix, recovery: { ...suffix.recovery, after: "0" }, events: [],
+      queue: [], next_cursor: 94, max_seq: 94, has_more: false, reset: false });
+  }));
+  try {
+    sessionStorage.setItem("orb.answerRecovery.canary", id);
+    const result = await refreshTranscript(id, true);
+    expect(result.answerObservation?.action).toBe("complete");
+    expect(result.stream).toContainEqual(body);
+    expect(urls).toHaveLength(2);
+    expect(urls[1].searchParams.get("since_seq")).toBe("92");
+    expect(urls[1].searchParams.get("limit")).toBe("1");
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+    const shadow = await refreshTranscript(id, true);
+    expect(shadow.answerObservation?.action).toBe("fetchBody");
+    expect(urls).toHaveLength(3);
+  } finally {
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+    vi.unstubAllGlobals();
+  }
+});
+
+it("refuses a conflicting immutable answer delivered inside a later page", async () => {
+  const priorBody = storedToStream({ ...raw, content: "Existing" })!;
+  const read = { page: async () => suffix, body: vi.fn(), current: () => true };
+  expect(await recoverAnswer("account", "m", page, [priorBody], undefined, read)).toBeUndefined();
+  expect(read.body).not.toHaveBeenCalled();
+});
+
+it("replaces a real stored preview or truncated answer with its verified body", async () => {
+  for (const flag of [{ inbox_preview: true }, { truncated: true }, { metadata: { ...raw.metadata, truncated: true } }]) {
+    const preview = { ...raw, ...flag, content: "Preview" };
+    const read = { page: vi.fn(), body: async () => exactBody(raw), current: () => true };
+    const result = await recoverAnswer("account", "m", { ...suffix, events: [preview] },
+      [storedToStream(preview)!], previous, read);
+    expect(result?.observation.action).toBe("complete");
+    expect(result?.rows).toEqual([body]);
+  }
+});
+
+it("rejects a matching answer row returned after an epoch change", async () => {
+  const exact = exactBody(raw);
+  const read = { page: vi.fn(), current: () => true,
+    body: async () => ({ ...exact, recovery: { ...exact.recovery, epoch: "4" } }) };
+  expect(await recoverAnswer("account", "m", { ...suffix, events: [] }, [], previous, read)).toBeUndefined();
+});
+
+it("reanchors a pre-terminal disk cursor once before accepting a saved answer", async () => {
+  const { refreshTranscript } = await import("../src/missionCache");
+  const transport = await import("../src/stream");
+  const open = vi.spyOn(transport, "getMissionOpenBundle");
+  const id = "m";
+  sessionStorage.setItem("orb.answerRecovery.canary", id);
+  try {
+    putTranscript(id, { cursor: 84, items: [], stream: [storedToStream({ ...raw, sequence: 84, id: 1, content: "Earlier" })!] });
+    open.mockResolvedValueOnce(suffix).mockResolvedValueOnce({
+      ...suffix, recovery: { ...suffix.recovery, after: "0" },
+    });
+    const snap = await refreshTranscript(id);
+    expect(open.mock.calls.map(([, opts]) => opts?.since)).toEqual([84, undefined]);
+    expect(snap.answerObservation?.action).toBe("complete");
+    expect(snap.cursor).toBe(94);
+    expect(snap.answerObservation?.body?.data.content).toBe("Saved");
+  } finally {
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+    open.mockRestore();
   }
 });
