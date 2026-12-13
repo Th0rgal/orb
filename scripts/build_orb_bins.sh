@@ -284,7 +284,29 @@ ensure_lean_sys_pkg() {
   (cd "$pkg_dir" && git checkout --quiet "$rev")
 }
 
+# CI only. Keep the command outside any conditional so errexit still applies
+# inside package builds. A failed operation must never record a finished phase.
+time_native_phase() {
+  local phase="$1"
+  shift
+  if [[ "${ORB_NATIVE_TIMINGS:-0}" == 1 ]]; then
+    python3 "$ROOT_DIR/scripts/ci_phase_timing.py" begin "$phase"
+  fi
+  "$@"
+  if [[ "${ORB_NATIVE_TIMINGS:-0}" == 1 ]]; then
+    python3 "$ROOT_DIR/scripts/ci_phase_timing.py" end "$phase"
+  fi
+}
+
+run_self_test() {
+  time_native_phase "suite-${1##*/}" "$@"
+}
+
 run_lean_pkg_build() {
+  time_native_phase "package-${1##*/}" build_lean_package "$@"
+}
+
+build_lean_package() {
   local pkg_dir="$1"
   shift
   ensure_lean_sys_pkg "$pkg_dir"
@@ -525,12 +547,12 @@ for out_dir in "${OUT_DIRS[@]}"; do
 done
 
 if [[ "$WITH_TESTS" == "1" ]]; then
-  "$ROOT_DIR/lean/OrbNetLeaf/.lake/build/bin/orb-net-leaf-test"
-  "$ROOT_DIR/lean/OrbBin/.lake/build/bin/orb-bin-test"
-  "$ROOT_DIR/lean/OrbNode/.lake/build/bin/orb-node-test"
+  run_self_test "$ROOT_DIR/lean/OrbNetLeaf/.lake/build/bin/orb-net-leaf-test"
+  run_self_test "$ROOT_DIR/lean/OrbBin/.lake/build/bin/orb-bin-test"
+  run_self_test "$ROOT_DIR/lean/OrbNode/.lake/build/bin/orb-node-test"
   run_lean_pkg_build "$ROOT_DIR/lean/OrbClient" orb-client-test
-  "$ROOT_DIR/lean/OrbClient/.lake/build/bin/orb-client-test"
-  "$ROOT_DIR/lean/OrbCore/.lake/build/bin/orb-core-test"
-  "$ROOT_DIR/lean/OrbCore/.lake/build/bin/orb-spec-runner" --fixtures "$ROOT_DIR/shared/orb-spec/fixtures"
-  "$ROOT_DIR/lean/OrbLocald/.lake/build/bin/orb-locald-test"
+  run_self_test "$ROOT_DIR/lean/OrbClient/.lake/build/bin/orb-client-test"
+  run_self_test "$ROOT_DIR/lean/OrbCore/.lake/build/bin/orb-core-test"
+  run_self_test "$ROOT_DIR/lean/OrbCore/.lake/build/bin/orb-spec-runner" --fixtures "$ROOT_DIR/shared/orb-spec/fixtures"
+  run_self_test "$ROOT_DIR/lean/OrbLocald/.lake/build/bin/orb-locald-test"
 fi

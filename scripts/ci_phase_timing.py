@@ -124,7 +124,10 @@ def phase_table(rows: list[dict]) -> str:
     lines = ["| Phase | Seconds | Bytes | Cache |", "| --- | ---: | ---: | --- |"]
     for r in rows:
         lines.append(f"| `{r['phase']}` | {r['seconds']:.1f} | {human(r['bytes'])} | {r['cache'] or ''} |")
-    lines.append(f"| **total** | **{sum(r['seconds'] for r in rows):.1f}** | | |")
+    # Packages and suites can overlap inside build. Without its duration the total is unknown.
+    outer = [r for r in rows if not r["phase"].startswith(("package-", "suite-"))]
+    if len(outer) == len(rows) or any(r["phase"] == "build" for r in outer):
+        lines.append(f"| **total** | **{sum(r['seconds'] for r in outer):.1f}** | | |")
     return "\n".join(lines)
 
 

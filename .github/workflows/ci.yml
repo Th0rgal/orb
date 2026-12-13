@@ -210,7 +210,7 @@ jobs:
           # One turbo-lean run per package builds its binaries and tests together, then
           # the tests run; building the test targets separately rebuilt each package.
           # The log feeds the consumer-build report at the end of this job.
-          ./scripts/build_orb_bins.sh --ensure-lean --with-tests --out-dir target/debug 2>&1 | tee "$RUNNER_TEMP/orb-ci-timing/build.log"
+          ORB_NATIVE_TIMINGS=1 ./scripts/build_orb_bins.sh --ensure-lean --with-tests --out-dir target/debug 2>&1 | tee "$RUNNER_TEMP/orb-ci-timing/build.log"
           python3 scripts/ci_phase_timing.py end build
           ccache --show-stats --verbose
           for bin in fido-agent-proxy orb-privd orb-sudo lean-mesh palomactl sandboxed-mcp workspace-mcp desktop-mcp automation-manager-mcp sandboxed-node orb-core orb-locald; do
@@ -462,11 +462,26 @@ jobs:
             sleep $((attempt * 30))
           done
           cat "$stage/push.json"
+          # The public index may be served stale for 60s after its 15s TTL.
+          # Poll the consumer URL only for timing. Even on timeout, let the
+          # clean client verify the manifest and blobs once, without retry.
+          tree=$(git rev-parse 'HEAD^{tree}')
+          index=https://cas.lean.ci/v1/cas/repos/Th0rgal/orb/refs/master/latest.json
+          for delay in 0 5 15 30 45; do
+            if (( delay )); then
+              echo "Waiting ${delay}s for the public CAS index to show $tree"
+              sleep "$delay"
+            fi
+            if curl -q -fsS --max-time 8 --max-filesize 1048576 "$index" |
+               jq -e --arg tree "$tree" 'any(.entries[]; .tree == $tree)' >/dev/null; then
+              break
+            fi
+          done
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-readback-XXXXXX")
           env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
             "$CACHE_CLIENT" --no-daemon --json cache pull "${args[@]}" --trust-domain untrusted | tee "$stage/pull.json"
-          jq -e --arg tree "$(git rev-parse 'HEAD^{tree}')" \
-            '.tree == $tree and .cas.downloaded_blobs > 0' "$stage/pull.json"
+          jq -e --arg tree "$tree" \
+            '.source == "cas" and .tree == $tree and (.cas.downloaded_blobs | type == "number" and . > 0)' "$stage/pull.json"
 
   fmt:
     name: Format & Hygiene
@@ -491,6 +506,7 @@ jobs:
           python3 scripts/lint_kernel_calls.py
           python3 scripts/check_state_inventory.py --require-all-completed
           python3 scripts/test_state_inventory.py
+          python3 scripts/test_ci_cas_readback.py
           python3 scripts/test_ci_phase_timing.py
           python3 scripts/test_ci_plan.py
           python3 -B scripts/test_ci_compiled_imports.py
