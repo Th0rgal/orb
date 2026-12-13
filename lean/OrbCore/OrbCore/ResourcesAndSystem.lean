@@ -1126,7 +1126,9 @@ private def handleNodeFileOp
     for (raw, rel?) in paths.zip rels do
       let mut found : Array JVal := #[]
       if rel?.isSome then
-        found := ((nodeRows[next]?).bind (·.fieldArr? "matches")).getD #[]
+        -- Nodes may search by suffix. Only a direct Core lookup can attest this field.
+        let matches_ := ((nodeRows[next]?).bind (·.fieldArr? "matches")).getD #[]
+        found := matches_.map (·.removeField "exact_reference")
         next := next + 1
       results := results.push (.obj #[("reference", .str raw), ("matches", .arr found)])
     return ← finish (.obj #[("results", .arr results),
@@ -1221,6 +1223,8 @@ private def handleLocalFileOp (src : FileSourceCandidate) (binding action : Stri
             found := #[.obj #[
               ("name", .str ((rel.splitOn "/").getLast?.getD rel)),
               ("path", .str rel),
+              -- Echo only the caller's reference, never the private workspace root.
+              ("exact_reference", .str rawP),
               ("kind", .str "file"),
               ("size", JVal.uint64 st.size),
               ("modified", JVal.uint64 st.mtime)
