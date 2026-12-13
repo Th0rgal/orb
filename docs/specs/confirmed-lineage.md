@@ -1,0 +1,52 @@
+# Confirmed mission versions
+
+A worker created by a controller may use a different harness. It cannot change
+which conversation the operator addresses. A transfer changes that answer only
+when Core commits the handoff. A historical tab keeps its original transcript
+and harness. A link to the current version must point to a resolved identity.
+
+## Input and ownership
+
+Use one authorized snapshot and an injective mapping between mission IDs and
+local ordinals. Ordinal order has no meaning. Core owns revisions per source.
+Feed `Orb.Lineage.resolve` facts, a revision ceiling for each source, the
+viewed ID and a fixed inspection budget. Do not compare revisions between
+missions. A caller seeking an older view must retain the facts for that view.
+
+- A child or even a newly created fork supplies no successor evidence.
+- `confirmed source revision (some target)` requires a durable transfer
+  commitment. Authorize the fork, validate the owner, source revision and
+  execution generation, and commit the transfer before publishing this fact.
+- `confirmed source revision none` means a source with no current successor,
+  including a committed reopen. An omitted field, an unavailable destination
+  and a partial status update supply no fact. A generic retry supersession
+  is not a harness transfer.
+
+## Review card
+
+The executable definitions are in `lean/Orb/Lineage.lean`. The following
+claims and concrete traces are in `lean/Orb/LineageSpec.lean`.
+
+- **Identity.** `current_has_confirmed_path` requires an actual commitment
+  at every hop, no repeated ID and an explicit end. `child_invisible` covers
+  insertion anywhere in the history. Eight workers leave mission 1 current.
+  Two confirmed hops from 1 through 2 to 10 select 10.
+- **Freshness.** `backed_by_record`, `newest_undisputed` and
+  `newest_selected` characterize exactly when a visible record wins.
+  `late_record_invisible` and `replay_permutation` cover stale deliveries
+  and arbitrary reorderings. At source revision 4 the same chain ends at 1.
+  A revision 6 clear defeats a delayed revision 5 link.
+- **Refusal.** `closed_chain_never_current` covers arbitrary closed cycles.
+  A repeated ID or disagreement at the newest revision reports conflict.
+  Missing rows and an exhausted budget report incomplete evidence. Neither
+  authorizes sending to an intermediate row. Concrete cases also check
+  repairing a tie with a newer clear and detecting a cycle at the budget bound.
+
+The kernel ABI workflow compiles these modules and runs the axiom, structural
+and tightness audits. This is a pure reference implementation before adapter
+cutover. The proofs do not establish completeness of a received snapshot,
+Core storage atomicity, identity interning, ABI decoding or live UI behavior.
+Core and client adapters must share this decision, join the resolved ID to its
+generation-bound execution and compare list, header and send destination
+before replacing existing walkers. Preserve the existing sticky supersession
+guard for unrelated replacement attempts.
