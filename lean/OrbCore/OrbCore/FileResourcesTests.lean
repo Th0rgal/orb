@@ -62,6 +62,30 @@ private def pathRules : IO Unit := do
     let got := workspaceRelPath? ws owner raw
     check (got == want) s!"workspaceRelPath? {raw}: {got} (want {want})"
 
+private def checkLocalOwnerChange (sql : String → Array String → IO Unit)
+    (postAs : String → Bool → JVal → IO (Nat × JVal)) (locWs : JVal) : IO Unit := do
+  -- Change only the borrowed mission, leaving this local root and its bytes fixed.
+  let localRead := fileReq localMid "download" #[("path", .str "artifacts/y.png")]
+  let localPin := localRead.setField "source_revision" ((locWs.field? "source_revision").getD .null)
+  let (ownSt, own) ← postAs "owner" false localPin
+  check (ownSt == 200 && byteValues own == #[1, 2, 3]) "local pin works before borrowing"
+  sql "UPDATE missions SET tags=?2 WHERE id=?1;" #[localMid, s!"[\"fork-workspace:{remoteMid}\"]"]
+  let (movedSt, moved) ← postAs "owner" false localPin
+  check (movedSt == 409 && (moved.field? "bytes").isNone) "local owner change invalidates pin"
+  let (freshSt, fresh) ← postAs "owner" false localRead
+  check (freshSt == 200 && byteValues fresh == #[1, 2, 3] &&
+      fresh.fieldStr? "source_revision" != locWs.fieldStr? "source_revision")
+    "an authorized local fork gets a new revision at the same path"
+  sql "UPDATE missions SET tags=?2 WHERE id=?1;" #[localMid, s!"[\"fork-workspace:{foreignForkMid}\"]"]
+  let (hiddenSt, hidden) ← postAs "owner" false (fileReq localMid "roots")
+  let (deniedSt, denied) ← postAs "owner" false localRead
+  let borrowedPin := localRead.setField "source_revision" ((fresh.field? "source_revision").getD .null)
+  let (revokedSt, revoked) ← postAs "owner" false borrowedPin
+  check (revokedSt == 409 && (revoked.field? "bytes").isNone) "revoked local fork loses its pin"
+  check (hiddenSt == 200 && (source? hidden "workspace").isNone &&
+      deniedSt == 404 && (denied.field? "bytes").isNone) "local fork also requires access to its owner"
+  sql "UPDATE missions SET tags='[]' WHERE id=?1;" #[localMid]
+
 def run (root : String) : IO Unit := do
   pathRules
   let workDir := s!"{root}/file-resources"
@@ -277,27 +301,7 @@ def run (root : String) : IO Unit := do
     check (rangeSt == 200 && byteValues range == #[2, 3] && range.fieldNat? "next" == some 3 && range.fieldNat? "size" == some 3)
       s!"download reads from the offset: {rangeSt} {renderCompact range}"
 
-    -- Change only the borrowed mission, leaving this local root and its bytes fixed.
-    let localRead := fileReq localMid "download" #[("path", .str "artifacts/y.png")]
-    let localPin := localRead.setField "source_revision" ((locWs.field? "source_revision").getD .null)
-    let (ownSt, own) ← postAs "owner" false localPin
-    check (ownSt == 200 && byteValues own == #[1, 2, 3]) "local pin works before borrowing"
-    sql "UPDATE missions SET tags=?2 WHERE id=?1;" #[localMid, s!"[\"fork-workspace:{remoteMid}\"]"]
-    let (movedSt, moved) ← postAs "owner" false localPin
-    check (movedSt == 409 && (moved.field? "bytes").isNone) "local owner change invalidates pin"
-    let (freshSt, fresh) ← postAs "owner" false localRead
-    check (freshSt == 200 && byteValues fresh == #[1, 2, 3] &&
-        fresh.fieldStr? "source_revision" != locWs.fieldStr? "source_revision")
-      "an authorized local fork gets a new revision at the same path"
-    sql "UPDATE missions SET tags=?2 WHERE id=?1;" #[localMid, s!"[\"fork-workspace:{foreignForkMid}\"]"]
-    let (hiddenSt, hidden) ← postAs "owner" false (fileReq localMid "roots")
-    let (deniedSt, denied) ← postAs "owner" false localRead
-    let borrowedPin := localRead.setField "source_revision" ((fresh.field? "source_revision").getD .null)
-    let (revokedSt, revoked) ← postAs "owner" false borrowedPin
-    check (revokedSt == 409 && (revoked.field? "bytes").isNone) "revoked local fork loses its pin"
-    check (hiddenSt == 200 && (source? hidden "workspace").isNone &&
-        deniedSt == 404 && (denied.field? "bytes").isNone) "local fork also requires access to its owner"
-    sql "UPDATE missions SET tags='[]' WHERE id=?1;" #[localMid]
+    checkLocalOwnerChange sql postAs locWs
 
     -- A fork reads the node workspace it borrows: Core names it to the node and maps the
     -- absolute path the agent linked to a workspace-relative one.
