@@ -6335,6 +6335,54 @@
         "method": "orbRecoverAnswerStep",
         "ret": "jint"
       }
+    },
+    {
+      "name": "orb_send_reconcile_step",
+      "ret": "uint8_t",
+      "params": [
+        {
+          "name": "version",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "phase",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "evidence",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "validKey",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "sameKey",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "draftInScope",
+          "type": "uint8_t",
+          "jni": "guard_u8"
+        },
+        {
+          "name": "revision",
+          "type": "uint64_t"
+        },
+        {
+          "name": "draftRevision",
+          "type": "uint64_t"
+        }
+      ],
+      "jni": {
+        "method": "orbSendReconcileStep",
+        "ret": "jint"
+      }
     }
   ]
 }

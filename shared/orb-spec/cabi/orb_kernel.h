@@ -195,6 +195,7 @@ uint8_t orb_placement_role_admit(uint8_t, uint8_t, uint8_t, uint8_t);
 uint64_t orb_user_spend_cap_step(uint8_t, uint32_t, uint32_t, uint8_t, uint32_t, uint32_t, uint32_t);
 uint32_t orb_privd_user_exec_step(uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint32_t, uint32_t, uint8_t, uint8_t, uint8_t);
 uint8_t orb_recover_answer_step(uint8_t, uint8_t, uint8_t, uint8_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+uint8_t orb_send_reconcile_step(uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint64_t, uint64_t);
 #ifdef __cplusplus
 }
 #endif

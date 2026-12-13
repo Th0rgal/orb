@@ -44,6 +44,26 @@ class TestLeanNativeLl(unittest.TestCase):
             with self.subTest(name=case["name"]):
                 self.assertEqual(kernel(*case["tags"], *map(int, case["words"])), case["code"])
 
+    @unittest.skipUnless(sys.platform == "linux", "the Android kernel uses freestanding ELF")
+    def test_packaged_jni_matches_lean_send_vectors(self) -> None:
+        abi = {"aarch64": "arm64-v8a", "arm64": "arm64-v8a", "x86_64": "x86_64"}.get(platform.machine())
+        if not abi:
+            self.skipTest("no packaged ABI for this host")
+        so = ROOT / "android_dashboard/app/src/main/jniLibs" / abi / "liborb_kernel.so"
+        kernel = ctypes.CDLL(str(so)).Java_sh_sandboxed_dashboard_orb_OrbKernel_orbSendReconcileStep
+        kernel.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_int32] * 6 + [ctypes.c_int64] * 2
+        kernel.restype = ctypes.c_int32
+        cases = json.loads((ROOT / "shared/orb-spec/fixtures/send-reconciliation.json").read_text())["cases"]
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(name=case["name"]):
+                self.assertEqual(kernel(None, None, *case["tags"], *map(int, case["words"])), case["code"])
+        # Invalid flags must be refused before narrowing, even when the low byte matches.
+        for index in range(6):
+            args = [1, 0, 1, 1, 1, 1, 0, 0]
+            args[index] += 256
+            self.assertEqual(kernel(None, None, *args), 255)
+
     def test_committed_ll_check_passes(self) -> None:
         self.assertEqual(gen_ll.check_ir_files(), 0)
 
