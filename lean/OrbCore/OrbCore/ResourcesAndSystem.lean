@@ -243,7 +243,7 @@ def nodeFileLink? (owner raw : String) : Option String :=
     if (provider == "antigravity-cli" || provider == "antigravity") &&
         (parseUuidCanonical? session) == some session &&
         !name.startsWith "." && !name.contains '\\' &&
-        ([".md", ".png", ".jpg", ".jpeg", ".webp", ".gif"] : List String).any (fun ext => name.toLower.endsWith ext) &&
+        ([".md", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"] : List String).any (fun ext => name.toLower.endsWith ext) &&
         workspaceRelPath? "" owner name == some name then some raw else none
   | _ => workspaceRelPath? "" owner raw
 
