@@ -5,13 +5,14 @@ import { FilePanelProvider } from "../src/FilePanel";
 import { FileReferenceContext, type ReferenceResolver } from "../src/fileReferenceContext";
 import type { Mission } from "../src/api";
 
-type Op = { mission_id?: string; action: string; path?: string };
+type Op = { source?: string; paths?: string[]; mission_id?: string; action: string; path?: string };
 const requests: Op[] = [];
 // Each mission's workspace holds only its own files.
 const files: Record<string, Record<string, string>> = {
   A: { "a-only.md": "# Alpha file" },
   B: { "b-only.md": "# Beta file" },
   C: {},
+  E: { "docs/preview.md": "![Diagram](assets/hero.svg)" },
 };
 
 vi.mock("../src/api", async (importOriginal) => {
@@ -30,6 +31,11 @@ vi.mock("../src/api", async (importOriginal) => {
         return {
           entries: q.path ? [] : Object.keys(files[q.mission_id!] ?? {}).map((name) => ({ name, path: name, kind: "file" })),
         };
+      if (q.action === "resolve" && q.mission_id === "E")
+        return { results: q.paths!.map(reference => ({ reference, matches:
+          reference === "docs/assets/hero.svg" ? [ref(reference)] : [] })) };
+      if (q.action === "download" && q.path === "docs/assets/hero.svg")
+        return { bytes: [...new TextEncoder().encode("<svg/>")], size: 6 };
       if (q.action === "read") {
         const content = files[q.mission_id!]?.[q.path!];
         if (content === undefined)
@@ -129,4 +135,27 @@ it("reads linked reports without listing protected ancestors on open or session 
   await waitFor(() => expect(ui.getByText("Linked report")).toBeTruthy());
   expect(reads("D", path)).toHaveLength(2);
   expect(protectedLists()).toEqual([]);
+});
+
+it("loads Markdown images relative to the selected document in its own workspace", async () => {
+  const ui = mount("E");
+  ui.resolver().open([ref("docs/preview.md")]);
+  await waitFor(() => expect(ui.panel()?.querySelector('img[alt="Diagram"]')?.getAttribute("src"))
+    .toMatch(/^data:image[/]svg/));
+  expect(requests.filter(q => q.action === "download")).toMatchObject([
+    { mission_id: "E", path: "docs/assets/hero.svg" },
+  ]);
+});
+
+it("does not reuse a document image for another source or mission", async () => {
+  const { createFileClient } = await import("../src/fileResources");
+  const path = "docs/assets/hero.svg";
+  const first = createFileClient({ mission: mission("E") });
+  await first.roots();
+  expect(await first.loadImage(path, async () => [ref(path)], "workspace")).toMatch(/^data:image[/]svg/);
+  const missing = vi.fn(async () => []);
+  expect(await first.loadImage(path, missing, "context")).toBeNull();
+  const second = createFileClient({ mission: mission("B") });
+  expect(await second.loadImage(path, missing, "workspace")).toBeNull();
+  expect(missing).toHaveBeenCalledTimes(2);
 });
