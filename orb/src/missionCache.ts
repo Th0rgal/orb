@@ -1281,14 +1281,15 @@ async function fetchTranscript(
     baseStream: StreamEvent[],
     baseCursor: number | undefined,
     hadReset: boolean,
+    preserveAhead = false,
   ): { stream: StreamEvent[]; cursor: number | undefined; retainedLive: StreamEvent[] } => {
     const current = peekTranscript(id);
     const hasConcurrent = Boolean(current && current !== baselineSnap && current !== previewSnap);
     // Inbox can seed a view before any history is available. Preserve the
     // latest observations beyond the returned page, including corrections.
-    const source = hasConcurrent ? current : previous;
-    const retainBaseline = !hadReset && !opts?.forceFull &&
-      (previous?.cursor === undefined || maxPrevSeq > (baseCursor ?? 0));
+    const source = hasConcurrent ? current : (previous ?? (preserveAhead ? baselineSnap : undefined));
+    const retainBaseline = !hadReset && (preserveAhead || (!opts?.forceFull &&
+      (previous?.cursor === undefined || maxPrevSeq > (baseCursor ?? 0))));
     let nextStream = baseStream;
     let nextCursor = baseCursor;
     if (source && (hasConcurrent || retainBaseline)) {
@@ -1380,11 +1381,11 @@ async function fetchTranscript(
       if (bundle.mission?.id !== id) throw new Error("Unexpected mission in conversation history.");
       let historyReset = !!opts?.historyReset;
       const baseline = peekReadyTranscript(id) ?? baselineSnap;
-      if (adapter && canary && !historyReset) {
-        const verdict = adapter.checkInitialPage(openScope, id, bundle, previous, baseline);
+      if (adapter && canary) {
+        const verdict = adapter.checkInitialPage(openScope, id, bundle, previous, historyReset ? undefined : baseline);
         if (verdict === "reanchor") return fetchTranscript(id, { ...opts, forceFull: true });
-        if (verdict === "conflict" && baseline) return { ...baseline, answerIncomplete: true };
-        historyReset = verdict === "reset";
+        if (verdict === "conflict") return { ...(baseline ?? { stream: [], items: [] }), answerIncomplete: true };
+        historyReset ||= verdict === "reset";
       }
       tailSettled = true;
       if ("seedCachedMission" in apiModule && typeof apiModule.seedCachedMission === "function") {
@@ -1493,17 +1494,15 @@ async function fetchTranscript(
         eventId: row.id,
         data: { id: row.id, content: row.content, queued: row.inflight !== true },
       }));
-      const recovery = await adapter?.reconcileOpen(transcriptPersistScope, checkOpen, id, bundle, stream, previous,
-        requestOpts, historyReset ? undefined : () => {
-          const latest = peekReadyTranscript(id);
-          return baseline && latest && latest !== baseline
-            ? [...baseline.stream, ...latest.stream]
-            : (latest ?? baseline)?.stream ?? [];
-        });
+      const recovery = await adapter?.reconcileOpen(transcriptPersistScope, checkOpen, id, bundle, stream, previous, requestOpts);
       checkOpen();
-      if (recovery?.active && recovery.incomplete && !recovery.observation && !historyReset) {
-        const retained = peekReadyTranscript(id) ?? baseline;
-        if (retained) return { ...retained, answerIncomplete: true };
+      if (recovery?.active && !historyReset) {
+        const latest = peekReadyTranscript(id);
+        const retained = latest ?? baseline;
+        if (retained && (!recovery.compatible?.(retained.stream) ||
+            (baseline && baseline !== retained && !recovery.compatible(baseline.stream)))) {
+          return { ...retained, answerIncomplete: true };
+        }
       }
       let answerObservation = recovery?.observation;
       let answerIncomplete = !!recovery?.incomplete;
@@ -1512,7 +1511,7 @@ async function fetchTranscript(
         cursor = answerObservation.through;
       }
       checkOpen();
-      const mergedLive = mergeConcurrentLive(stream, cursor, historyReset);
+      const mergedLive = mergeConcurrentLive(stream, cursor, historyReset, recovery?.active && !historyReset);
       stream = mergedLive.stream;
       cursor = mergedLive.cursor;
       if (answerObservation?.body && !stream.includes(answerObservation.body)) {

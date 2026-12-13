@@ -124,6 +124,17 @@ function compatibleAnswers(known: StreamEvent[], events: StoredEvent[]) {
   return true;
 }
 
+function checkedInitialRows(id: string, page: MissionOpenBundle) {
+  if (!Array.isArray(page.events) || (page.spine != null && !Array.isArray(page.spine))) return;
+  const rows = [...(page.spine ?? []), ...page.events];
+  const seen = new Set<number>();
+  for (const row of rows) {
+    if (row?.mission_id !== id || !safe(row.sequence) || seen.has(row.sequence)) return;
+    seen.add(row.sequence);
+  }
+  return rows;
+}
+
 // A new run changes the attempt, not the identity of already saved rows.
 // Only an authoritative reset or a validated new history epoch replaces it.
 export function checkInitialPage(
@@ -131,12 +142,13 @@ export function checkInitialPage(
   prior: Parameters<typeof observeAnswer>[4],
   baseline?: { stream: StreamEvent[]; answerObservation?: AnswerObservation },
 ) {
+  const rows = checkedInitialRows(id, page);
+  if (!rows) return "conflict";
   const observed = observeAnswer(account, id, page, [], prior);
   if (prior?.cursor !== undefined && observed?.action === "refused") return "reanchor";
   const epoch = baseline?.answerObservation?.epoch;
   if (epoch && observed?.epoch && epoch !== observed.epoch) return "reset";
-  if (baseline && (!Array.isArray(page.events) || (page.spine != null && !Array.isArray(page.spine)) ||
-      !compatibleAnswers(baseline.stream, [...(page.spine ?? []), ...page.events]))) return "conflict";
+  if (baseline && !compatibleAnswers(baseline.stream, rows)) return "conflict";
   return "accept";
 }
 
@@ -188,9 +200,13 @@ export async function recoverAnswer(
     page: (since: number) => Promise<MissionOpenBundle | null>;
     body: (sequence: number) => Promise<MissionOpenBundle | null>;
     current: () => boolean;
-    known?: () => StreamEvent[];
   },
 ) {
+  const initialRows = checkedInitialRows(id, initial);
+  if (!initialRows) return;
+  // A later read can race a live correction to any earlier page. Keep
+  // all accepted deliveries until the caller can recheck just before publish.
+  const deliveries = [initialRows];
   let page = initial;
   let rows = stream;
   let observation = observeAnswer(account, id, page, rows, previous);
@@ -213,13 +229,13 @@ export async function recoverAnswer(
             event.mission_id !== id || seen.has(event.sequence)) return;
         seen.add(event.sequence);
       }
-      if (!compatibleAnswers(read.known?.() ?? [], next.events)) return;
       const merged = mergeDelivery(rows, next.events);
       if (!merged) return;
       const decision = observeAnswer(account, id, next, merged, prior);
       if (!decision?.commit || decision.scope !== observation.scope) return;
       rows = merged;
       observation = decision;
+      deliveries.push(next.events);
       page = next;
     } else {
       const sequence = Number(page.recovery?.message);
@@ -235,11 +251,11 @@ export async function recoverAnswer(
           .some(k => exact.recovery?.[k] !== page.recovery?.[k])) return;
       const raw = exact.events[0];
       if (!raw || raw.sequence !== sequence || raw.mission_id !== id) break;
-      if (!compatibleAnswers(read.known?.() ?? [], [raw])) return;
       const merged = mergeDelivery(rows, [raw]);
       if (!merged) return;
       const decision = observeAnswer(account, id, page, merged, previous, raw);
       if (decision?.action !== "complete" || decision.scope !== observation.scope) break;
+      deliveries.push([raw]);
       rows = merged;
       observation = decision;
       break;
@@ -251,7 +267,7 @@ export async function recoverAnswer(
     observation = observeAnswer(account, id, page, rows, previous, undefined, true);
     if (!observation) return;
   }
-  return { rows, observation };
+  return { rows, observation, compatible: (known: StreamEvent[]) => deliveries.every(batch => compatibleAnswers(known, batch)) };
 }
 
 // A single, explicitly selected mission in this window. Closing the window
@@ -265,8 +281,7 @@ export async function reconcileOpen(
   account: () => string, check: () => void, id: string, page: MissionOpenBundle,
   rows: StreamEvent[], previous: Parameters<typeof recoverAnswer>[4],
   options: () => Parameters<typeof getMissionOpenBundle>[1],
-  known?: () => StreamEvent[],
-): Promise<{ active: boolean; rows?: StreamEvent[]; observation?: AnswerObservation; incomplete?: boolean }> {
+): Promise<{ active: boolean; rows?: StreamEvent[]; observation?: AnswerObservation; incomplete?: boolean; compatible?: (known: StreamEvent[]) => boolean }> {
   check();
   const scope = account();
   if (!canaryEnabled(id)) {
@@ -277,7 +292,7 @@ export async function reconcileOpen(
     return scope === account() && canaryEnabled(id);
   };
   const result = await recoverAnswer(scope, id, page, rows, previous, {
-    current, known,
+    current,
     page: since => getMissionOpenBundle(id, { ...options(), since, spineLimit: 0 }),
     body: sequence => getMissionOpenBundle(id, {
       ...options(), since: sequence - 1, limit: 1, spineLimit: 0,

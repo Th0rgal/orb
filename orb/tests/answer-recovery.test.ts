@@ -451,3 +451,139 @@ it("a changed job in the same epoch re-anchors coverage without discarding confl
     sessionStorage.removeItem("orb.answerRecovery.canary");
   }
 });
+
+it("a delayed fresh tail preserves later live answers", async () => {
+  const { refreshTranscript } = await import("../src/missionCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  sessionStorage.setItem("orb.answerRecovery.canary", "m");
+  try {
+    const later = storedToStream({ ...raw, sequence: 99, id: 8, content: "Later" })!;
+    putTranscript("m", { cursor: 84, items: [], stream: [later] });
+    open.mockResolvedValueOnce({ ...suffix, recovery: { ...suffix.recovery, after: "0" } });
+    const result = await refreshTranscript("m", true);
+    expect(result.stream.map(e => e.sequence)).toContain(99);
+    expect(result.cursor).toBe(94);
+  } finally {
+    open.mockRestore();
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+  }
+});
+
+it("a live conflict with an earlier suffix row while awaiting exact read survives", async () => {
+  const { refreshTranscript, applyLiveEventsToTranscriptCache } = await import("../src/missionCache");
+  const { historyScope } = await import("../src/resourceCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  sessionStorage.setItem("orb.answerRecovery.canary", "m");
+  try {
+    const earlier = storedToStream({ ...raw, id: 1, sequence: 84, content: "Earlier" })!;
+    putTranscript("m", { cursor: 84, items: [], stream: [earlier], answerObservation: observeAnswer(historyScope(), "m", page, []) });
+    open.mockResolvedValueOnce({ ...suffix, events: [{ ...raw, sequence: 90, id: 6, event_id: "incoming" }] }).mockImplementationOnce(async () => {
+      applyLiveEventsToTranscriptCache("m", [{ type: "assistant_message", sequence: 90, eventId: "live", data: { content: "Different" } }]);
+      return exactBody(raw);
+    });
+    const result = await refreshTranscript("m");
+    expect(result.stream.find(e => e.sequence === 90)?.eventId).toBe("live");
+    expect(result.answerIncomplete).toBe(true);
+  } finally {
+    open.mockRestore();
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+  }
+});
+
+it("a non-target answer from another mission is never published", async () => {
+  const { refreshTranscript } = await import("../src/missionCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  sessionStorage.setItem("orb.answerRecovery.canary", "m");
+  try {
+    putTranscript("m", { cursor: 84, items: [], stream: [body] });
+    open.mockResolvedValueOnce({
+      ...suffix, recovery: { ...suffix.recovery, after: "0" },
+      events: [{ ...raw, sequence: 90, mission_id: "other", id: 12, content: "wrong mission" }, raw],
+    });
+    const result = await refreshTranscript("m", true);
+    expect(result.stream.some(e => e.sequence === 90)).toBe(false);
+  } finally {
+    open.mockRestore();
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+  }
+});
+
+it("switching mission canaries during an exact read aborts without clobbering either cache", async () => {
+  const { refreshTranscript, peekTranscript } = await import("../src/missionCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  sessionStorage.setItem("orb.answerRecovery.canary", "m");
+  try {
+    putTranscript("m", { cursor: 84, items: [], stream: [body] });
+    putTranscript("other", { cursor: 13, items: [], stream: [] });
+    open.mockResolvedValueOnce({ ...suffix, recovery: { ...suffix.recovery, after: "0" }, events: [] }).mockImplementationOnce(async () => {
+      sessionStorage.setItem("orb.answerRecovery.canary", "other");
+      return exactBody(raw);
+    });
+    await expect(refreshTranscript("m", true)).rejects.toMatchObject({ name: "AbortError" });
+    expect(peekTranscript("m")?.cursor).toBe(84);
+    expect(peekTranscript("other")?.cursor).toBe(13);
+  } finally {
+    open.mockRestore();
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+  }
+});
+
+it("validates the whole initial tail and spine on cold opens and after reset", async () => {
+  const { refreshTranscript, peekTranscript } = await import("../src/missionCache");
+  const { cacheReset } = await import("../src/pageCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  const old = storedToStream({ ...raw, sequence: 84, content: "Old" })!;
+  const foreign = { ...raw, sequence: 90, mission_id: "other", id: 8, content: "Foreign" };
+  sessionStorage.setItem("orb.answerRecovery.canary", "m");
+  try {
+    for (const reset of [false, true]) {
+      for (const field of ["events", "spine"]) {
+        cacheReset();
+        open.mockReset();
+        if (reset) {
+          putTranscript("m", { cursor: 84, items: [], stream: [old] });
+          open.mockResolvedValueOnce({ ...suffix, reset: true });
+        }
+        open.mockResolvedValueOnce({
+          ...suffix, recovery: { ...suffix.recovery, after: "0" },
+          [field]: field === "events" ? [foreign, raw] : [foreign],
+        });
+        const result = await refreshTranscript("m", !reset);
+        expect(result.answerIncomplete).toBe(true);
+        expect(result.stream).toEqual(reset ? [old] : []);
+        expect(peekTranscript("m")?.cursor).toBe(reset ? 84 : undefined);
+        expect(open).toHaveBeenCalledTimes(reset ? 2 : 1);
+      }
+    }
+  } finally {
+    open.mockRestore();
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+  }
+});
+
+it("checks intermediate pages again if a live conflict arrives during a later range read", async () => {
+  const { refreshTranscript, applyLiveEventsToTranscriptCache } = await import("../src/missionCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  sessionStorage.setItem("orb.answerRecovery.canary", "m");
+  try {
+    const earlier = { ...raw, id: 1, sequence: 84, content: "Earlier" };
+    putTranscript("m", { cursor: 84, items: [], stream: [storedToStream(earlier)!] });
+    open.mockResolvedValueOnce({ ...page, events: [earlier] }).mockResolvedValueOnce({
+      ...suffix, page_max_seq: 90, recovery: { ...suffix.recovery, through: "90" },
+      events: [{ ...raw, sequence: 90, id: 6, event_id: "old" }],
+    }).mockImplementationOnce(async () => {
+      applyLiveEventsToTranscriptCache("m", [
+        { type: "assistant_message", sequence: 90, eventId: "live", data: { content: "Different" } },
+      ]);
+      return { ...suffix, recovery: { ...suffix.recovery, after: "90" } };
+    });
+    const result = await refreshTranscript("m", true);
+    expect(open.mock.calls.map(([, opts]) => opts?.since)).toEqual([undefined, 84, 90]);
+    expect(result.stream.find(e => e.sequence === 90)?.eventId).toBe("live");
+    expect(result.cursor).toBe(84);
+    expect(result.answerIncomplete).toBe(true);
+  } finally {
+    open.mockRestore();
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+  }
+});

@@ -90,7 +90,12 @@ saved and live answers. A server row may add a missing storage ID, but
 cannot change a known storage or event ID. A complete answer cannot
 become a preview or change content, success, bubble ID or revision at the
 same position. Reject conflicts before advancing the cursor and retain the
-previous snapshot for Retry. A fresh request drops the client's coverage
+previous snapshot for Retry. Check every row in the initial tail and
+spine against the requested mission before publishing either. Recheck
+each delivery against the latest cache after the final read. Keep later
+live observations beyond the returned range without crossing a cursor gap.
+
+A fresh request drops the client's coverage
 claim. It does not erase the evidence of a conflicting identity.
 
 An authenticated reset or a new validated history epoch permits replacement
