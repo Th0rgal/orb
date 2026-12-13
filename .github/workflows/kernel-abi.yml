@@ -112,6 +112,12 @@ jobs:
           LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/RecoverySpec.lean \
             -o .lake/build/lib/lean/Orb/RecoverySpec.olean \
             -i .lake/build/lib/lean/Orb/RecoverySpec.ilean
+          LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/Lineage.lean \
+            -o .lake/build/lib/lean/Orb/Lineage.olean \
+            -i .lake/build/lib/lean/Orb/Lineage.ilean
+          LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/LineageSpec.lean \
+            -o .lake/build/lib/lean/Orb/LineageSpec.olean \
+            -i .lake/build/lib/lean/Orb/LineageSpec.ilean
           LEAN_PATH=.lake/build/lib/lean lean -DwarningAsError=true -DautoImplicit=false Orb/MutantSuite.lean \
             -o .lake/build/lib/lean/Orb/MutantSuite.olean \
             -i .lake/build/lib/lean/Orb/MutantSuite.ilean
@@ -314,6 +320,7 @@ jobs:
           ' _
           . lean/Orb/Spec.lean audit-results/spec-audit.json
           . lean/Orb/RecoverySpec.lean audit-results/recovery-spec-audit.json
+          . lean/Orb/LineageSpec.lean audit-results/lineage-spec-audit.json
           . lean/Orb/AccountVpn.lean audit-results/account-vpn-audit.json
           . lean/Orb/MutantSuite.lean audit-results/mutant-audit.json
           . lean/Orb/StatefulMutantSuite.lean audit-results/stateful-mutant-audit.json
