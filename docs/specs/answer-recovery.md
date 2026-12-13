@@ -8,8 +8,8 @@ A high event ID alone cannot distinguish these states.
 ## Contract
 
 The decision lives in `Orb.Kernel.recoverAnswerStep`. Both desktop WASM and
-Android JNI observe it in shadow mode. An observation never schedules a
-request, updates a durable cursor or replaces a message.
+Android JNI observe it in shadow mode by default. Observation alone never
+schedules a request, updates a durable cursor or replaces a message.
 
 Use one authenticated history per account, mission, attempt (generation and
 job), epoch and projection. The adapter checks these identities and encodes
@@ -65,3 +65,32 @@ the checkout, run that generator, then run `scripts/build_android_kernel_so.sh`
 with the pinned NDK. Check both with `--check`. The two LLVM targets must
 remain closed over the scalar ABI and match stock C on the differential
 corpus. The NDK outputs must remain loadable without a Lean runtime.
+
+## Android debug canary
+
+With a preview build on a test device, place one exact mission ID in the
+app's private files directory. Replace MISSION_ID with the selected ID.
+
+```sh
+adb shell "run-as md.thomas.orb.preview sh -c 'echo MISSION_ID > files/answer-recovery-canary'"
+```
+
+Open that conversation. A disk-only cursor or a page from before the
+terminal notice lacks a scoped witness. The canary requests one fresh tail
+before merging the reply, checking that the attempt and terminal still match.
+This counts toward the limit of three additional authenticated `/open` reads.
+A conflicting immutable row cannot be replaced by reloading. Retry requests a
+fresh tail without sending a message. The recovery loop contributes rows only
+on a verified complete answer.
+An exact body request uses `since_seq=sequence-1`, `limit=1`, `spine_limit=0`
+and `recovery=1`. Its coverage cannot move the range cursor. The application
+keeps observations in memory and still uses the normal message and event
+cache writers. Android's current list keys constrain this pilot to sequences
+that fit positive signed 32-bit integers. Release builds ignore the file.
+
+Remove the selector and reopen the conversation to restore observation only.
+The operation retains cached messages and unsent drafts.
+
+```sh
+adb shell run-as md.thomas.orb.preview unlink files/answer-recovery-canary
+```
