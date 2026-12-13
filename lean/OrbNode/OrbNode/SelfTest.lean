@@ -2913,24 +2913,21 @@ def runTests : IO UInt32 := do
 
   let bgJobId := "55555555-5555-4555-8555-555555555551"
   let compJobId := "55555555-5555-4555-8555-555555555552"
+  -- The child announces itself and waits for one line. The parent then
+  -- waits in a shell builtin, alive with no child until the node cancels it.
+  let ready := System.FilePath.mk tmpRoot / "steer-child-ready"
+  let command := s!"/bin/sh -c ': > \"$1\" && IFS= read -r release' sh '{ready}' && IFS= read -r park"
   let bgBody := renderCompact (.obj #[
     ("job_id", .str bgJobId),
     ("mission_id", .str missionId),
     ("lease_token", .str submitLease),
     ("payload", .obj #[
       ("kind", .str "raw_command"),
-      ("command", .str "sleep 0.6; i=0; while [ $i -lt 500000 ]; do i=$((i+1)); done"),
+      ("command", .str command),
+      ("pipe_stdin", .bool true),
       ("long_running", .bool true)
     ])
   ])
-  let (rtBg, rBg) ← handleRequest rt {
-    method := "POST", rawPath := "/jobs", path := "/jobs",
-    query := #[], headers := authHdrs, body := bgBody.toUTF8
-  }
-  rt := rtBg
-  check "background job running in saturated main slot (capacity=1)"
-    (rBg.status == 202 && (rt.ledger.jobs.get? bgJobId).map (·.state) == some .running)
-
   let compMissionId := "66666666-6666-4666-8666-666666666666"
   let compLease := signLeaseToken "sec-primary-123" {
     missionId := compMissionId
@@ -2949,40 +2946,77 @@ def runTests : IO UInt32 := do
       ("coordinator_priority", .bool false)
     ])
   ])
-  let (rtComp, rComp) ← handleRequest rt {
-    method := "POST", rawPath := "/jobs", path := "/jobs",
-    query := #[], headers := authHdrs, body := compBody.toUTF8
-  }
-  rt := rtComp
-  check "companion_of turn immediately admitted on coordinator/companion lane despite full main slot"
-    (rComp.status == 202 &&
-     (rt.ledger.jobs.get? compJobId).map (·.state) == some .running &&
-     (rt.liveProcs.get? compJobId).map (·.coordLane) == some true)
+  -- Keep the most recent handles for failure cleanup, even after a tick
+  -- reaped one job and closed its descriptors.
+  let latest ← IO.mkRef rt
+  let exercise : IO NodeRuntime := do
+    let mut rt ← latest.get
+    let (rtBg, rBg) ← handleRequest rt {
+      method := "POST", rawPath := "/jobs", path := "/jobs",
+      query := #[], headers := authHdrs, body := bgBody.toUTF8
+    }
+    rt := rtBg
+    latest.set rt
+    check "background job running in saturated main slot (capacity=1)"
+      (rBg.status == 202 && (rt.ledger.jobs.get? bgJobId).map (·.state) == some .running)
 
-  -- Exercise `steer_between_tools` while `sleep 1.2` child tool is active under `bgJobId`
-  IO.sleep 150
-  let (rtSteer, rSteer) ← handleRequest rt {
-    method := "POST", rawPath := s!"/jobs/{bgJobId}/interrupt", path := s!"/jobs/{bgJobId}/interrupt",
-    query := #[], headers := authHdrs,
-    body := (renderCompact (.obj #[("mode", .str "steer_between_tools")])).toUTF8
-  }
-  rt := rtSteer
-  let .ok steerJson := OrbBin.Json.parse (String.fromUTF8! rSteer.body)
-    | throw (IO.userError "interrupt invalid JSON")
-  check "steer_between_tools defers while child sleep tool is active"
-    (rSteer.status == 200 &&
-     steerJson.fieldBool? "accepted" == some true &&
-     steerJson.fieldBool? "deferred_until_tool_finishes" == some true)
+    let (rtComp, rComp) ← handleRequest rt {
+      method := "POST", rawPath := "/jobs", path := "/jobs",
+      query := #[], headers := authHdrs, body := compBody.toUTF8
+    }
+    rt := rtComp
+    latest.set rt
+    check "companion_of turn immediately admitted on coordinator/companion lane despite full main slot"
+      (rComp.status == 202 &&
+       (rt.ledger.jobs.get? compJobId).map (·.state) == some .running &&
+       (rt.liveProcs.get? compJobId).map (·.coordLane) == some true)
 
-  for _ in [0:60] do
-    IO.sleep 30
+    let deadline := (← IO.monoMsNow) + 10000
+    while !(← ready.pathExists) do
+      if (← IO.monoMsNow) >= deadline then
+        throw (IO.userError "steer: child did not reach stdin barrier within 10s")
+      IO.sleep 10
+    let (rtSteer, rSteer) ← handleRequest rt {
+      method := "POST", rawPath := s!"/jobs/{bgJobId}/interrupt", path := s!"/jobs/{bgJobId}/interrupt",
+      query := #[], headers := authHdrs,
+      body := (renderCompact (.obj #[("mode", .str "steer_between_tools")])).toUTF8
+    }
+    rt := rtSteer
+    latest.set rt
+    let .ok steerJson := OrbBin.Json.parse (String.fromUTF8! rSteer.body)
+      | throw (IO.userError "interrupt invalid JSON")
+    check s!"steer_between_tools defers while child waits (HTTP {rSteer.status}: {String.fromUTF8! rSteer.body})"
+      (rSteer.status == 200 &&
+       steerJson.fieldBool? "accepted" == some true &&
+       steerJson.fieldBool? "deferred_until_tool_finishes" == some true)
+
     rt ← tickRuntime rt
-    if (rt.ledger.jobs.get? bgJobId).map (·.state) == some .cancelled &&
-       (rt.ledger.jobs.get? compJobId).map (·.state) == some .succeeded then
-      break
-  check "steer_between_tools cancels background turn after child tool completes & companion succeeds"
-    ((rt.ledger.jobs.get? bgJobId).map (·.state) == some .cancelled &&
-     (rt.ledger.jobs.get? compJobId).map (·.state) == some .succeeded)
+    latest.set rt
+    check "steer keeps the job running until the child is released"
+      ((rt.ledger.jobs.get? bgJobId).map (·.state) == some .running &&
+       (rt.liveProcs.get? bgJobId).map (·.steerAfterTool) == some true)
+    if let .error e ← writeJobStdinLine rt bgJobId "release" then
+      throw (IO.userError s!"steer: failed to release child: {e}")
+
+    let finishBy := (← IO.monoMsNow) + 10000
+    while (← IO.monoMsNow) < finishBy do
+      IO.sleep 30
+      rt ← tickRuntime rt
+      latest.set rt
+      if (rt.ledger.jobs.get? bgJobId).map (·.state) == some .cancelled &&
+         (rt.ledger.jobs.get? compJobId).map (·.state) == some .succeeded then
+        break
+    check "steer_between_tools cancels background turn after child tool completes & companion succeeds"
+      ((rt.ledger.jobs.get? bgJobId).map (·.state) == some .cancelled &&
+       (rt.ledger.jobs.get? compJobId).map (·.state) == some .succeeded)
+
+    return rt
+  rt ← try exercise catch err =>
+    let mut cleanup ← latest.get
+    for jid in #[bgJobId, compJobId] do
+      if let .ok (.ok (next, _, _)) ← (cancelJob cleanup jid "core" "steer self-test failed").toBaseIO then
+        cleanup := next
+    throw err
 
   -- 10. Source-bundle ancestor symlink confinement check (`materializeLeanCheckout`)
   let symSeedDir := System.FilePath.mk tmpRoot / "sym-seed-repo"
