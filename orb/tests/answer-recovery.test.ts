@@ -789,3 +789,77 @@ it("reanchors after a retry conflict or rollback instead of replaying the reject
     sessionStorage.removeItem("orb.answerRecovery.canary");
   }
 });
+
+it("retains the selected mission and requires retry if the recovery module cannot load", async () => {
+  const { refreshTranscript, peekTranscript } = await import("../src/missionCache");
+  const { cacheReset } = await import("../src/pageCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  const unavailable = vi.fn(() => { throw new Error("failed to load recovery chunk"); });
+  vi.doMock("../src/answerRecovery", unavailable);
+  sessionStorage.setItem("orb.answerRecovery.canary", "m");
+  try {
+    const existing = storedToStream({ ...raw, sequence: 84, content: "Original" })!;
+    const changed = { ...raw, sequence: 84, content: "Conflict" };
+    for (const bundle of [{ ...suffix, events: [changed] }, { ...page, reset: true, recovery: null }]) {
+      cacheReset();
+      putTranscript("m", { items: [], stream: [existing], cursor: 84 });
+      open.mockResolvedValueOnce(bundle);
+      const refused = await refreshTranscript("m");
+      expect(refused.answerIncomplete).toBe(true);
+      expect(refused.cursor).toBe(84);
+      expect(refused.stream).toEqual([existing]);
+      expect(peekTranscript("m")?.stream).toEqual([existing]);
+    }
+    expect(unavailable).toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(2);
+    vi.doUnmock("../src/answerRecovery");
+    open.mockResolvedValueOnce({ ...suffix, recovery: { ...suffix.recovery, after: "0" } });
+    const retry = await refreshTranscript("m", true);
+    expect(retry.answerIncomplete).toBeUndefined();
+    expect(retry.cursor).toBe(94);
+    expect(retry.stream).toContainEqual(body);
+  } finally {
+    vi.doUnmock("../src/answerRecovery");
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+    open.mockRestore();
+    cacheReset();
+  }
+});
+
+it("keeps disk rows visible without trusting a checkpoint if the adapter fails to load", async () => {
+  const { hydrateTranscriptFromDisk, refreshTranscript } = await import("../src/missionCache");
+  const { cacheReset } = await import("../src/pageCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  const existing = storedToStream({ ...raw, sequence: 84, content: "Original" })!;
+  const disk = vi.spyOn(persistence, "loadPersistedTranscriptTail").mockResolvedValue({
+    snapshot: { fromLog: true, stream: [existing], cursor: 84, answerCheckpoint: { through: 84 } },
+    startIdx: 0, totalEvents: 1,
+  });
+  vi.doMock("../src/answerRecovery", () => { throw new Error("failed to load recovery chunk"); });
+  sessionStorage.setItem("orb.answerRecovery.canary", "m");
+  try {
+    cacheReset();
+    const restored = await hydrateTranscriptFromDisk("m");
+    expect(restored?.stream).toEqual([existing]);
+    expect(restored?.answerIncomplete).toBe(true);
+    expect(restored?.cursor).toBeUndefined();
+    open.mockResolvedValueOnce(suffix);
+    const refused = await refreshTranscript("m");
+    expect(open.mock.calls[0][1]?.since).toBeUndefined();
+    expect(refused.stream).toEqual([existing]);
+    expect(refused.cursor).toBeUndefined();
+    expect(refused.answerIncomplete).toBe(true);
+
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+    open.mockResolvedValueOnce(suffix);
+    const legacy = await refreshTranscript("m");
+    expect(legacy.answerIncomplete).toBeFalsy();
+    expect(legacy.cursor).toBe(94);
+  } finally {
+    vi.doUnmock("../src/answerRecovery");
+    disk.mockRestore();
+    open.mockRestore();
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+    cacheReset();
+  }
+});

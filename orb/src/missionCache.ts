@@ -521,7 +521,7 @@ export function hydrateTranscriptFromDisk(
   )
     .then(async (sliced) => {
       const persisted = sliced?.snapshot;
-      const adapter = persisted?.answerCheckpoint ? await import("./answerRecovery") : undefined;
+      const adapter = persisted?.answerCheckpoint ? await import("./answerRecovery").catch(() => undefined) : undefined;
       if (ver !== connectionVersionSafe() || !persisted?.fromLog || persisted.detailsPending) {
         return undefined;
       }
@@ -603,9 +603,9 @@ export function hydrateTranscriptFromDisk(
                 serverHasOlder: undefined,
               }),
         };
-        if (persisted.answerCheckpoint && adapter) {
+        if (persisted.answerCheckpoint) {
           const selected = canaryEnabled(id);
-          const observation = selected ? adapter.restoreAnswer(
+          const observation = selected ? adapter?.restoreAnswer(
             persistScope, id, persisted.answerCheckpoint, hydrated.cursor, hydratedStream,
           ) : undefined;
           hydrated.answerObservation = observation;
@@ -1401,8 +1401,11 @@ async function fetchTranscript(
       ...(openReqOpts ?? {}),
     });
     checkOpen();
-    const adapter = bundle?.recovery == null && !bundle?.reset ? undefined : await import("./answerRecovery").catch(() => undefined);
+    const needsValidation = bundle?.recovery != null || !!bundle?.reset;
+    const adapter = needsValidation ? await import("./answerRecovery").catch(() => undefined) : undefined;
     checkOpen();
+    // A missing chunk cannot turn an opted-in page into an unchecked legacy merge.
+    if (selected && needsValidation && !adapter) return rejectedRecovery(peekReadyTranscript(id) ?? baselineSnap);
     const canary = selected && !!adapter;
     const partialDelta = previous?.cursor !== undefined && bundle?.has_more && !(resume && canary && bundle.recovery);
     if (canary && bundle?.protocol === 1 && bundle.mission?.id === id && (bundle.reset === true || partialDelta) &&
