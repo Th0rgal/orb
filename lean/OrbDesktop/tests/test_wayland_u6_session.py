@@ -1649,6 +1649,34 @@ class WaylandU6SessionTest(unittest.TestCase):
 
     def test_all_nine_screens_wayland_input_sweep(self) -> None:
         """Launch each of the 9 canonical screens under Wayland and exercise EVERY interactive control."""
+        # Wayland may deliver a burst in several dispatches. Account for
+        # each key before IME commit and Send so no edit can satisfy either.
+        def edit_steps(text):
+            return [(f"type {ch!r}", lambda c, ch=ch: c.type_ascii(ch), True) for ch in text]
+
+        # A late IME or Send frame must not count as a sidebar transition.
+        # Wait for the navigation rows (below toolbar hover, outside composer)
+        # before sending the inverse click. Otherwise hide and restore can
+        # both commit while the test thread is descheduled.
+        def sidebar_steps():
+            rows = (16, 60, 180, 360)
+            visible = None
+
+            def hide(c):
+                nonlocal visible
+                visible = c.region_hash(*rows)
+                c.pointer_click(19, 17)
+                c.wait_region_change(*rows, visible)
+
+            def restore(c):
+                hidden = c.region_hash(*rows)
+                self.assertNotEqual(hidden, visible, "sidebar must be hidden before restore")
+                c.pointer_click(27, 17)
+                restored = c.wait_region_change(*rows, hidden)
+                self.assertEqual(restored, visible, "restored navigation must match the original rows")
+
+            return [("toggle sidebar (117)", hide, True), ("restore sidebar (117)", restore, True)]
+
         # For each screen: (screen_id, height, steps). Every step asserts real framebuffer pixel change (`wait_frame_change`).
         screens = [
             ("01_control_empty", 923, [
@@ -1658,13 +1686,12 @@ class WaylandU6SessionTest(unittest.TestCase):
                 ("click attach plus (3)", lambda c: c.pointer_click(566, 489), True),
                 ("click model picker (722)", lambda c: c.pointer_click(845, 489), True),
                 ("click composer (1)", lambda c: c.pointer_click(845, 447), True),
-                ("type text", lambda c: c.type_ascii("hellox"), True),
+                *edit_steps("hellox"),
                 ("backspace edit", lambda c: c.key_tap("backspace"), True),
                 ("ime preedit visible", lambda c: c.ime_edit(preedit="未確定"), True),
                 ("ime commit", lambda c: c.ime_edit(commit="世界", preedit=""), True),
                 ("click send (2)", lambda c: c.pointer_click(1124, 489), True),
-                ("click sidebar toggle (117)", lambda c: c.pointer_click(19, 17), True),
-                ("restore sidebar via header toggle (117)", lambda c: c.pointer_click(27, 17), True),
+                *sidebar_steps(),
                 ("click sidebar Search (351)", lambda c: c.pointer_click(45, 17), True),
                 ("close Search via Escape", lambda c: c.key_tap("esc"), True),
                 ("click sidebar Inbox (102)", lambda c: c.pointer_click(109, 81), True),
@@ -1808,10 +1835,10 @@ class WaylandU6SessionTest(unittest.TestCase):
                 ("click attach plus (3)", lambda c: c.pointer_click(566, 489), True),
                 ("click model picker (722)", lambda c: c.pointer_click(845, 489), True),
                 ("click composer (1)", lambda c: c.pointer_click(845, 447), True),
-                ("type extra text + ime", lambda c: (c.type_ascii(" ok "), c.ime_edit(commit="新規")), True),
+                *edit_steps(" ok "),
+                ("commit IME text", lambda c: c.ime_edit(commit="新規"), True),
                 ("click Send (2)", lambda c: c.pointer_click(1124, 489), True),
-                ("toggle sidebar (117)", lambda c: c.pointer_click(19, 17), True),
-                ("restore sidebar (117)", lambda c: c.pointer_click(27, 17), True),
+                *sidebar_steps(),
             ]),
             ("09_toast_notifications", 923, [
                 ("dismiss third toast (913)", lambda c: c.pointer_click(1128, 874), True),
