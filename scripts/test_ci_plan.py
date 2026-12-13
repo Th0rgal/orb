@@ -287,12 +287,19 @@ class PlanTest(unittest.TestCase):
     def test_parity_runs_only_for_leanui_desktop_and_kernel(self):
         for p in ("lean/OrbDesktop/LeanUI/Style.lean", "lean/OrbDesktop/OrbDesktop/Main.lean",
                   "lean/Orb/Kernel.lean", "scripts/leanui_parity.py",
+                  "lean/OrbDesktop/tests/test_wayland_u6_session.py",
+                  "lean/OrbDesktop/tests/test_vulkan_fallback_and_parity.py",
                   "docs/ui/crops/sidebar.png", "docs/ui/leanui-parity.md"):
             self.assertIn("wf:leanui-parity", jobs([p]), p)
         for p in ("lean/OrbCore/OrbCore/Managed.lean", "lean/OrbNode/OrbNode/Main.lean",
                   "orb/src/App.tsx", "docs/ui/mobile.md",
                   "shared/orb-spec/fixtures/stream-commit.json", "scripts/check_state_inventory.py"):
             self.assertNotIn("wf:leanui-parity", jobs([p]), p)
+
+    def test_nested_desktop_fixture_selects_parity_without_service_or_android(self):
+        selected = jobs(["lean/OrbDesktop/tests/fixtures/sidebar.json"])
+        self.assertIn("wf:leanui-parity", selected)
+        self.assertFalse({"test", "wf:android-apk"} & selected)
 
     def test_apk_builds_only_for_android_and_the_fixtures_it_reads(self):
         for p in ("android_dashboard/app/build.gradle.kts",
