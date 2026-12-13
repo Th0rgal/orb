@@ -2221,7 +2221,13 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
           <Show when={coreRestarting()}><div class="send-retry-status" role="status">Orb is restarting, retrying…</div></Show>
           <ErrorToast error={sendError()} title="Couldn’t send your message" onDismiss={() => setSendError(null)}
             action={optimistic() ? { label: "Retry", run: () => { const draft = optimistic(); if (draft?.retry) draft.retry(); else if (draft) void sendMsg(draft.text, draft.images, followAttach(), draft.id); } } : undefined} />
-          <ErrorToast error={error() || queueError()} title="Couldn’t load the conversation" action={{ label: "Retry", run: () => { setError(null); setQueueError(null); return Promise.all([refresh(true), resync(true, !!p.id && !!peekTranscript(p.id)?.answerIncomplete)]); } }} onDismiss={() => { setError(null); setQueueError(null); }} />
+          <ErrorToast error={error() || queueError()} title="Couldn’t load the conversation" action={{ label: "Retry", run: () => {
+            setError(null);
+            setQueueError(null);
+            const snap = p.id ? peekTranscript(p.id) : undefined;
+            const resume = snap?.answerObservation?.action === "retry" && snap.cursor === snap.answerObservation.through;
+            return Promise.all([refresh(true), resync(true, !!snap?.answerIncomplete && !resume)]);
+          } }} onDismiss={() => { setError(null); setQueueError(null); }} />
           <MissionDock mission={mission()} active={isSlotActive()} items={viewItems()} usedTokens={estimatedTokens()} destination={missionDestination(mission(), receipt)} syncing={syncing()} onMission={applyDockMission} onError={setError} onFork={p.onFork} />
         </div>
       </div>

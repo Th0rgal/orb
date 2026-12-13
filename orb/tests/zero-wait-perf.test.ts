@@ -345,6 +345,73 @@ describe("Zero-Wait Conversation Loading & Two-Tier Answer Cache", () => {
     clearConnection({ persist: false });
   });
 
+  it("keeps an explicit SSE sequence-like ID and nested partial evidence", async () => {
+    setConnection("http://sse-wire.test", "jwt-sync");
+    const frame = { mission_id: "m", sequence: 93, id: "seq-93", content: "Checking",
+      metadata: { completion_evidence: { classification_source: "partial_turn_interrupted" } } };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`event: assistant_message\ndata: ${JSON.stringify(frame)}\n\n`));
+      },
+    }), { headers: { "Content-Type": "text/event-stream" } })));
+    const received: StreamEvent[] = [];
+    const stop = streamMission("m", ev => received.push(ev), () => {});
+    try {
+      await vi.waitFor(() => expect(received).toHaveLength(1));
+      expect(received[0]).toMatchObject({ eventId: "seq-93", data: { partial: true } });
+      expect(received[0].storedId).toBeUndefined();
+    } finally { stop(); }
+  });
+
+  it("reconciles multiplex fallback IDs and canonical inbox pushes against stored answers", async () => {
+    const { checkInitialPage } = await import("../src/answerRecovery");
+    let socket: { onmessage?: (ev: { data: string }) => void } | undefined;
+    vi.stubGlobal("WebSocket", class {
+      readyState = 1;
+      onopen?: () => void;
+      onmessage?: (ev: { data: string }) => void;
+      constructor() { socket = this; queueMicrotask(() => this.onopen?.()); }
+      send() {}
+      close() { this.readyState = 3; }
+    });
+    setConnection("http://sync-wire.test", "jwt-sync");
+    setMultiplexSyncEnabledForTest(true);
+    const received: StreamEvent[] = [];
+    const stop = streamMission("m", ev => received.push(ev), () => {});
+    try {
+      await vi.waitFor(() => expect(socket?.onmessage).toBeTypeOf("function"));
+      const send = (frame: object) => socket!.onmessage!({ data: JSON.stringify(frame) });
+      const stored = { mission_id: "m", sequence: 93, event_type: "assistant_message", timestamp: "", id: 2, content: "Saved" };
+      const verdict = (event: typeof stored, row: StreamEvent) => checkInitialPage("account", event.mission_id,
+        { protocol: 1, events: [event] }, undefined, { stream: [row] });
+      send({ type: "assistant_message", ...stored, id: "seq-93" });
+      expect(verdict(stored, received[0])).toBe("accept");
+      expect(received[0].storedId).toBeUndefined();
+      send({ type: "assistant_message", ...stored, id: undefined, event_id: "seq-93" });
+      expect(verdict(stored, received[1])).toBe("conflict");
+      const canonical = { ...stored, mission_id: "background", event_type: "assistant_message_canonical",
+        event_id: " answer ", metadata: { bubble_id: " b ", revision: 3 } };
+      send({ type: "inbox_answer_push", ...canonical, id: " answer " });
+      const cached = peekTranscript("background")!.stream[0];
+      expect(cached.data).toMatchObject({ canonical: true, bubble_id: " b ", revision: 3 });
+      expect(verdict(canonical, cached)).toBe("accept");
+      send({ type: "assistant_message_canonical", ...canonical, mission_id: "m", id: " answer " });
+      expect(verdict({ ...canonical, mission_id: "m" }, received[2])).toBe("accept");
+      for (const id_synthetic of [true, false]) {
+        send({ type: "assistant_message", ...stored, id: "seq-93", id_synthetic });
+        expect(verdict(stored, received.at(-1)!)).toBe(id_synthetic ? "accept" : "conflict");
+      }
+      send({ type: "assistant_message", ...stored, id: "seq-93", revision: 1, metadata: { revision: 2 } });
+      expect(verdict(stored, received.at(-1)!)).toBe("conflict");
+      for (const flag of ["partial", "truncated", "inbox_preview"]) {
+        for (const value of [true, "true"]) {
+          send({ type: "assistant_message", ...stored, id: "seq-93", content: "Preview", metadata: { [flag]: value } });
+          expect(verdict(stored, received.at(-1)!)).toBe(value === true ? "accept" : "conflict");
+        }
+      }
+    } finally { stop(); }
+  });
+
   it("ingests inbox_answer_push frames into cache and batches rapid tool_call/tool_result bursts into 1 frame", async () => {
     class MockWs {
       static instances: MockWs[] = [];

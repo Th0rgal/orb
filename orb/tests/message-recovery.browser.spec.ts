@@ -125,3 +125,39 @@ test("734c3bb7 sequence clears Starting row and launch/status banner and labels 
   await expect(page.locator(".launch-status")).toHaveCount(0);
   await expect(page.locator(".followup-queue .queue-count")).toHaveText("1 Not delivered");
 });
+
+test("a missing answer retries from the last covered page and keeps the earlier turn", async ({ page }) => {
+  const id = "read-recovery";
+  const mission = { id, status: "completed", run_generation: 5, backend: "antigravity", history: [], project: "default" };
+  const path = "/api/control/missions/" + id;
+  const since: (string | null)[] = [];
+  let ready = false;
+  await page.addInitScript(id => sessionStorage.setItem("orb.answerRecovery.canary", id), id);
+  await page.route("**/api/**", async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === path) return route.fulfill({ json: mission });
+    if (url.pathname !== path + "/open") return route.fulfill({ json: [] });
+    const after = url.searchParams.get("since_seq");
+    since.push(after);
+    const event = { mission_id: id, timestamp: "", metadata: { answer_generation: "5", answer_job: "j" } };
+    const through = ready ? 94 : 84;
+    const events = ready
+      ? [{ ...event, event_type: "assistant_message", sequence: 93, id: 2, content: "Recovered answer" }]
+      : after ? [] : [{ ...event, event_type: "user_message", sequence: 84, id: 1, content: "Original question" }];
+    return route.fulfill({ json: {
+      protocol: 1, mission, events, queue: [], page_max_seq: through, next_cursor: through, max_seq: 94,
+      has_more: false, reset: false, recovery: { version: 1, mission: id, projection: "events", epoch: "1",
+        generation: "5", job: "j", terminal: "94", message: "93", outcome: "text", after: after ?? "0", through: String(through) },
+    } });
+  });
+  await page.goto("/tests/message-recovery.html");
+  await expect(page.getByText(/The final answer is still missing/)).toBeVisible();
+  await expect(page.locator(".user")).toContainText("Original question");
+  const count = since.length;
+  ready = true;
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page.getByText("Recovered answer", { exact: true })).toBeVisible();
+  await expect(page.locator(".user")).toContainText("Original question");
+  expect(since[count]).toBe("84");
+  await expect(page.getByText(/The final answer is still missing/)).toHaveCount(0);
+});
