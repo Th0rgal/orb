@@ -89,6 +89,16 @@ covered by the Rust test `proxied_missions_are_not_double_counted_from_harness_e
 - Orb desktop Settings → Usage: group by caller, root mission or Core purpose, filter by
   caller, and an Hour / Day toggle. iOS and Android have no usage view yet (gap).
 
+Summary totals and recent calls count uncached input, cache reads, cache writes
+and output once each. Reasoning is reported separately within output.
+The billable token count excludes cache reads. This count does not change
+recorded costs or the weighted rates shown in Resources.
+
+Each model row groups a single model and source. Its provider is null unless
+all included requests identify the same provider. Filtering by provider happens
+before grouping. A rolling week can span 169 UTC hour buckets, including both
+partial ends.
+
 ## Account binding (2026-10-29)
 
 Core owns account priority and pre-stream failover. A Codex OAuth attempt sent
