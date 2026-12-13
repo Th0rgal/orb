@@ -122,7 +122,13 @@ android {
             it.systemProperty("robolectric.offline", "true")
             // Tests read the cross-platform tables in shared/orb-spec straight from the repo.
             it.systemProperty("orb.spec.dir", rootProject.file("../shared/orb-spec").absolutePath)
-            it.systemProperty("java.library.path", rootProject.file("app/src/test/resources/jni").absolutePath)
+            // The test resource is x86-64. The packaged freestanding ARM64
+            // kernel also runs under Linux ARM64 without an Android runtime.
+            val armLinux = System.getProperty("os.name") == "Linux" &&
+                System.getProperty("os.arch") in setOf("aarch64", "arm64")
+            val jni = if (armLinux) "src/main/jniLibs/arm64-v8a" else "src/test/resources/jni"
+            it.inputs.file(file("$jni/liborb_kernel.so")).withPathSensitivity(PathSensitivity.RELATIVE)
+            it.systemProperty("java.library.path", file(jni).relativeTo(it.workingDir).path)
             // A JVM loads liborb_kernel into one classloader only: a plain JUnit test
             // (OrbKernelTest) loading it first left Robolectric tests (OrbStreamCostTest,
             // own sandbox classloader) with "liborb_kernel JNI not loaded", depending on
