@@ -4450,4 +4450,23 @@ def recoverAnswerStep
       else 4
     if advance then action + 16 else action
 
+/-- Reconcile one journal entry and its current draft in the same transaction.
+Phase 0 pending, 1 uncertain, 2 rejected, 3 accepted. Evidence 0 unkeyed,
+1 confirmed, 2 refused, 3 uncertain. Compare complete opaque keys. A valid key
+has nonempty scope and message ID. Missing drafts set draftInScope to zero.
+Return the next phase plus bit 2 for a matching conditional delete, or 255 on
+invalid input. The caller must never commit a decision from a stale snapshot. -/
+@[inline, export orb_send_reconcile_step]
+def sendReconcileStep
+    (version phase evidence validKey sameKey draftInScope : UInt8)
+    (revision draftRevision : UInt64) : UInt8 :=
+  if version != 1 || phase > 3 || evidence > 3 || validKey > 1 ||
+      sameKey > 1 || draftInScope > 1 then 255
+  else if phase == 3 || validKey == 0 || sameKey == 0 then phase
+  else if evidence == 1 then
+    if draftInScope == 1 && revision == draftRevision then 7 else 3
+  else if evidence == 2 then 2
+  else if evidence == 3 && phase == 0 then 1
+  else phase
+
 end Orb.Kernel

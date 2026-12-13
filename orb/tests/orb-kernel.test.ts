@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { kernelAbi, kernelArities } from "../src/orbKernelAbi";
 import { ensureKernelLinearScratch, kernelScratchBaseOffset } from "../src/orbKernelRuntime";
 import manifest from "../../shared/orb-spec/kernel_abi.json";
+import sends from "../../shared/orb-spec/fixtures/send-reconciliation.json";
 import recovery from "../../shared/orb-spec/fixtures/answer-recovery.json";
 import fixtureClientLinkGovernor from "../../shared/orb-spec/fixtures/client-link-governor.json";
 import {
@@ -44,6 +45,20 @@ it("preserves every ABI signature when sharing parameter vectors", () => {
       expect(() => call(...bad), fn.name).toThrow("Expected UInt" + param.type.slice(4, -2));
     }
   }
+});
+
+describe("send reconciliation through shipped WASM", () => {
+  it.each(sends.cases)("$name", ({ tags, words, code }) => {
+    const [v, phase, evidence, valid, same, scoped] = tags;
+    const [revision, draft] = words.map(BigInt);
+    expect(kernelAbi.orb_send_reconcile_step(v, phase, evidence, valid, same, scoped, revision, draft)).toBe(code);
+  });
+
+  it("refuses malformed flags and narrowing", () => {
+    const step = (same: number) => kernelAbi.orb_send_reconcile_step(1, 0, 1, 1, same, 1, 0n, 0n);
+    expect(step(2)).toBe(255);
+    expect(() => step(257)).toThrow(RangeError);
+  });
 });
 
 describe("answer recovery through shipped WASM", () => {
