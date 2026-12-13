@@ -1978,16 +1978,31 @@ export async function submitCliProxyLoginCallback(sessionId: string, url: string
 
 /** Open a URL in the system browser (tauri shell when native, tab in dev). */
 export async function openExternalUrl(url: string): Promise<void> {
-  try {
-    const invoke = nativeInvoke();
-    if (invoke) {
-      await invoke("open_url", { url });
-      return;
-    }
-  } catch {
-    /* fall through */
+  const invoke = nativeInvoke();
+  if (!/^(https?:\/\/|mailto:)/i.test(url)) return;
+  if (!invoke || /^mailto:/i.test(url)) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
   }
-  window.open(url, "_blank");
+  const key = "external-link";
+  try {
+    await invoke("open_url", { url });
+  } catch {
+    const { notify, notifyCopied } = await import("./toast");
+    const { copyText } = await import("./clipboard");
+    notify({ key, kind: "error", title: "Couldn’t open the link in your browser",
+      actions: [
+        { label: "Copy link", run: async () => {
+          try { await copyText(url); notifyCopied("Link"); }
+          catch { notify({ kind: "error", title: "Couldn’t copy the link" }); }
+        } },
+        { label: "Retry", primary: true, run: () => openExternalUrl(url) },
+      ] });
+    return;
+  }
+  // An existing browser on another workspace may accept a tab without taking focus.
+  const { notify } = await import("./toast");
+  notify({ key, kind: "info", title: "Sent link to browser", timeout: 1800 });
 }
 
 export interface ProjectSummary {

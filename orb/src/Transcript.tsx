@@ -23,7 +23,7 @@ import { forkContext } from "./forkContext";
 import { backgroundWake, type BackgroundWake } from "./backgroundWake";
 import { For, Show, Suspense, batch, createSignal, createEffect, createMemo, createContext, useContext, lazy, onCleanup } from "solid-js";
 import * as Ic from "./icons";
-import { markdownText, MdView } from "./Markdown";
+import { LinkedProse, markdownText, MdView } from "./Markdown";
 import { createStore, reconcile } from "solid-js/store";
 import { goalDraft, planObjective } from "./goal";
 import { skillPreview, skillTokens } from "./skillSlash";
@@ -344,7 +344,7 @@ export function UserTurn(p: { messageKey?: string; text: string; images?: DraftI
           <For each={context().messages}>{m => <div class="fork-context-message"><small>{m.role === "user" ? "You" : m.role === "assistant" ? "Assistant" : "Context"}</small><p>{m.content}</p></div>}</For>
         </details>}
       </Show>
-      <Show when={editable()}><span data-find-message={!p.source || !AUTOMATIC_SOURCES.has(p.source) ? "" : undefined}>{visibleText()}</span></Show>
+      <Show when={editable()}><span data-find-message={!p.source || !AUTOMATIC_SOURCES.has(p.source) ? "" : undefined}><LinkedProse text={visibleText()}/></span></Show>
       <Show when={p.attached || presentation().attached}><small class="user-context">Attached context</small></Show>
       <Show when={editable() && p.onRestoreCheckpoint && p.checkpoint}>
         {(cp) => (

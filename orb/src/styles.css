@@ -216,7 +216,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 summary { cursor: pointer; user-select: none; -webkit-user-select: none; }
 .next-reminder, .user-origin, .user-plan, .user-context, .user-skills, .turn-recap-head, .codeblock-head, .mermaid-head, .code-copy-feedback, .copied, .reminder-details [role="status"], .st-work-live-note, .task-state { user-select: none; -webkit-user-select: none; }
 button:disabled, select:disabled, input:disabled, textarea:disabled { cursor: default; }
+:where([role="button"], [role="link"], [role="option"], [role="tab"], [role="menuitem"]):not([aria-disabled="true"], :disabled),
 a[href], select { cursor: pointer; }
+:where([aria-disabled="true"]) { cursor: default; }
 input, textarea, [contenteditable="true"] { cursor: text; user-select: text; -webkit-user-select: text; -webkit-font-smoothing: antialiased; }
 .error-notice-body, .toast-body, .legacy-log, .page p, .page pre, .page code, .p-acc-body, .p-account-email, .p-detail, .p-gplan, .s-inner p, .s-inner pre, .s-inner code, .dlg-body p, .dlg-body pre, .dlg-body code { user-select: text; -webkit-user-select: text; }
 ::selection { background: var(--selection-bg); }
@@ -523,7 +525,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), textarea:focu
   border-radius: var(--radius-lg); padding: 8px 40px 8px 10px; margin: 22px 0 14px;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.user:not(.editing) { cursor: default; }
+.user:not(.editing), .md { cursor: text; }
 .user:first-child { margin-top: 0; }
 .restore { position: absolute; right: 8px; bottom: 7px; }
 .agent-turn { padding: 0 10px; }
@@ -1435,7 +1437,8 @@ button.under-model { color: inherit; }
 .md pre { font-family: var(--mono); font-size: 13px; line-height: 1.55; background: var(--bg-inset); padding: 12px 14px; border-radius: var(--radius-md); overflow-x: auto; margin: 0 0 14px; }
 .md pre code { background: none; padding: 0; font-size: inherit; line-height: inherit; }
 .md blockquote { margin: 0 0 12px; padding-left: 12px; border-left: 3px solid var(--stroke-strong); color: var(--fg-2); }
-.md a { color: var(--blue); text-decoration: none; }
+.md a, .user a { color: var(--blue); text-decoration: none; }
+:is(.md, .user) a[href]:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
 /* Editorial serif typography strictly for Markdown Files Editor preview mode. */
 .md.md-editorial {
   font-family: var(--serif-editorial);
