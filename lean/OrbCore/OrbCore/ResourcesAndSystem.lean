@@ -968,7 +968,7 @@ structure FileSourceCandidate where
   /-- Node and job handle. An activated transfer has no job handle and
       uses the verified transfer browser, including before its first turn. -/
   node?  : Option (String × String) := none
-  /-- The mission whose folder holds the files on that node: the mission itself, or the one a
+  /-- The mission whose folder holds the local or node workspace files: the mission itself, or the one a
       fork borrows its workspace from (`fork-workspace:<id>`, `Store.forkWorkspaceOwner`). -/
   owner  : String := ""
   activation : String := ""
@@ -1170,14 +1170,14 @@ private def collectFileSources (store : CoreStore) (workingDir : String) (missio
         let workspaceId := (mrs[1]![6]?).getD ""
         let workspace : FileSourceCandidate := {
           id := "workspace", label := "Mission workspace", kind := "workspace", root := "",
-          live := true, activation := activation, workspaceId := workspaceId }
+          live := true, owner := owner, activation := activation, workspaceId := workspaceId }
         if (activation.isEmpty || kind == "core") && !wd.isEmpty && (← (System.FilePath.mk wd).pathExists) then
           cands := cands.push { workspace with root := wd }
         else if !activation.isEmpty then
           if kind == "node" && !destination.isEmpty && parseUuidCanonical? activation == some activation then
             -- Dispatch cd's to destination_root even after the first job.
             -- Preserve fork access checks without switching to a job directory.
-            cands := cands.push { workspace with node? := some (destination, ""), owner := owner }
+            cands := cands.push { workspace with node? := some (destination, "") }
         else
           -- No workspace on this host: the mission ran on a remote node, which keeps its files. A
           -- fork's turns run in the workspace it borrows (`<work root>/<owner>`), not in its own
@@ -1187,7 +1187,7 @@ private def collectFileSources (store : CoreStore) (workingDir : String) (missio
             | some nj => pure (some nj)
             | none => if owner != mid then missionNodeJob? store owner else pure none
           if let some nodeJob := nodeJob? then
-            cands := cands.push { workspace with node? := some nodeJob, owner := owner }
+            cands := cands.push { workspace with node? := some nodeJob }
     let mediaDir := s!"{workingDir}/.sandboxed-sh/cloud_media/{mid}"
     if (← (System.FilePath.mk mediaDir).pathExists) then
       cands := cands.push { id := "media", label := "Mission media", kind := "media", root := mediaDir, live := false }
@@ -1345,7 +1345,7 @@ def handleFileResourcesPost
     if !allowed then return jsonErr 404 "Mission not found"
   let proj? := reqJv.fieldStr? "project"
   -- A fork reads the workspace it borrows only if its caller may open that mission as well.
-  let borrows (s : FileSourceCandidate) : Bool := s.node?.isSome && !s.owner.isEmpty && some s.owner != mid?
+  let borrows (s : FileSourceCandidate) : Bool := !s.owner.isEmpty && some s.owner != mid?
   let accessibleSources : IO (Array FileSourceCandidate) := do
     let mut sources : Array FileSourceCandidate := #[]
     for s in (← collectFileSources store workingDir mid? proj?) do
