@@ -138,7 +138,7 @@ private fun OrbNativeMarkdown(
                         else -> 15.sp
                     }
                     Text(
-                        text = remember(block.text, streaming) { parseInlineAnnotated(block.text, streaming, onOpenHref) },
+                        text = remember(block.text, streaming, onOpenHref) { parseInlineAnnotated(block.text, streaming, onOpenHref) },
                         color = Color.White,
                         fontSize = fontSize,
                         fontWeight = FontWeight.SemiBold,
@@ -148,7 +148,7 @@ private fun OrbNativeMarkdown(
                 }
                 is OrbMdBlock.Paragraph -> {
                     Text(
-                        text = remember(block.text, streaming) { parseInlineAnnotated(block.text, streaming, onOpenHref) },
+                        text = remember(block.text, streaming, onOpenHref) { parseInlineAnnotated(block.text, streaming, onOpenHref) },
                         color = baseColor,
                         fontSize = 15.sp,
                         lineHeight = 22.sp
@@ -164,7 +164,7 @@ private fun OrbNativeMarkdown(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = remember(block.text, streaming) { parseInlineAnnotated(block.text, streaming, onOpenHref) },
+                            text = remember(block.text, streaming, onOpenHref) { parseInlineAnnotated(block.text, streaming, onOpenHref) },
                             color = OrbStyle.textSecondary,
                             fontSize = 14.sp,
                             lineHeight = 20.sp
@@ -185,7 +185,7 @@ private fun OrbNativeMarkdown(
                                     lineHeight = 21.sp
                                 )
                                 Text(
-                                    text = remember(item, streaming) { parseInlineAnnotated(item, streaming, onOpenHref) },
+                                    text = remember(item, streaming, onOpenHref) { parseInlineAnnotated(item, streaming, onOpenHref) },
                                     color = baseColor,
                                     fontSize = 15.sp,
                                     lineHeight = 22.sp,
@@ -212,7 +212,7 @@ private fun OrbNativeMarkdown(
                         ) {
                             block.headers.forEachIndexed { hIdx, h ->
                                 Text(
-                                    text = remember(h, streaming) { parseInlineAnnotated(h, streaming, onOpenHref) },
+                                    text = remember(h, streaming, onOpenHref) { parseInlineAnnotated(h, streaming, onOpenHref) },
                                     color = Color.White,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -233,7 +233,7 @@ private fun OrbNativeMarkdown(
                                 for (cIdx in 0 until count) {
                                     val cell = row.getOrNull(cIdx) ?: ""
                                     Text(
-                                        text = remember(cell, streaming) { parseInlineAnnotated(cell, streaming, onOpenHref) },
+                                        text = remember(cell, streaming, onOpenHref) { parseInlineAnnotated(cell, streaming, onOpenHref) },
                                         color = Color(0xFFE0E0E0),
                                         fontSize = 13.sp,
                                         lineHeight = 18.sp,
@@ -425,8 +425,14 @@ private fun OrbMarkdownImageView(
         trimmed.startsWith("file://") -> trimmed.removePrefix("file://")
         else -> trimmed
     }
-    val label = alt.ifEmpty { OrbFileRefs.fileName(cleanPath) }
-    val rawRef = OrbFileRef(type = "image", path = cleanPath, label = label)
+    val document = files?.document
+    val path = if (document == null) cleanPath else document.target(cleanPath)
+    if (path == null) {
+        Text(alt.ifEmpty { "[unavailable image]" }, color = OrbStyle.textMuted)
+        return
+    }
+    val label = alt.ifEmpty { OrbFileRefs.fileName(path) }
+    val rawRef = OrbFileRef(type = "image", path = path, label = label)
     val enriched = OrbFileRefs.enrich(rawRef, files?.shared ?: emptyList())
     val core = files?.core
     if (!enriched.unavailable && (enriched.kind == OrbFileKind.Image || enriched.kind == OrbFileKind.Svg) && core != null) {
@@ -480,8 +486,10 @@ private fun openSafeHref(context: Context, files: OrbFileContext?, rawHref: Stri
             href.startsWith("file://") -> href.removePrefix("file://")
             else -> href
         }
+        val document = files?.document
+        val path = if (document == null) cleanPath else document.target(cleanPath) ?: return
         val ref = OrbFileRefs.enrich(
-            OrbFileRef(type = "file", path = cleanPath, label = OrbFileRefs.fileName(cleanPath)),
+            OrbFileRef(type = "file", path = path, label = OrbFileRefs.fileName(path)),
             files?.shared ?: emptyList()
         )
         files?.open?.invoke(ref)
