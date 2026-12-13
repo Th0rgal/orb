@@ -39,12 +39,25 @@ it.each([
     expect(height()).toBe("103px");
     size = 65;
     notify();
+    const cancelled = frames.get(seq)!;
     dispose();
     expect(frames.size).toBe(0);
+    cancelled(0);
     expect(height()).toBe("");
   } finally {
     dispose();
     vi.unstubAllGlobals();
     panel.remove();
   }
+});
+
+it("preserves main composer spacing when the side dock closes before initialization", async () => {
+  const app = document.createElement("div");
+  app.className = "app";
+  app.style.setProperty("--composer-bottom-space", "12px");
+  const dock = app.appendChild(document.createElement("div"));
+  dock.className = "btw-composer-dock";
+  createRoot(dispose => { floatingDock(dock); dispose(); });
+  await Promise.resolve();
+  expect(app.style.getPropertyValue("--composer-bottom-space")).toBe("12px");
 });

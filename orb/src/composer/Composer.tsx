@@ -1360,7 +1360,7 @@ export function floatingDock(el: HTMLDivElement) {
     if (disposed) return;
     if (frame === undefined) frame = requestAnimationFrame(() => {
       frame = undefined;
-      update();
+      if (!disposed) update();
     });
   });
   queueMicrotask(() => {
@@ -1374,6 +1374,6 @@ export function floatingDock(el: HTMLDivElement) {
     observer?.disconnect();
     parent?.removeEventListener("orb:slot-shown", onSlotShown, true);
     parent?.style.removeProperty(prop);
-    if (!isSide) el.closest<HTMLElement>(".app")?.style.removeProperty("--composer-bottom-space");
+    if (parent && !isSide) el.closest<HTMLElement>(".app")?.style.removeProperty("--composer-bottom-space");
   });
 }
