@@ -31,6 +31,15 @@ internal object OrbAnswerRecovery {
         else -> null
     }
 
+    private fun preview(row: OrbRow): Boolean {
+        val meta = row.dict("metadata")
+        val evidence = OrbJSON.dict(meta?.get("completion_evidence"))
+        return evidence?.get("classification_source") == "partial_turn_interrupted" ||
+            listOf("partial", "truncated", "inbox_preview").any {
+                (row.raw[it] ?: false) != false || (meta?.get(it) ?: false) != false
+            }
+    }
+
     fun observe(
         account: String,
         missionId: String,
@@ -78,9 +87,8 @@ internal object OrbAnswerRecovery {
         val meta = row?.dict("metadata")
         val found = row != null && row.raw["event_type"] == "assistant_message" &&
             row.raw["mission_id"] == missionId && meta?.get("answer_generation") == ref["generation"] &&
-            meta?.get("answer_job") == job && meta["partial"] != true && meta["success"] != false &&
-            meta["truncated"] != true && row.raw["inbox_preview"] != true &&
-            !(row.raw["content"] as? String).isNullOrEmpty()
+            meta?.get("answer_job") == job && (meta["success"] ?: true) == true &&
+            !preview(row) && !(row.raw["content"] as? String).isNullOrEmpty()
         if (!OrbKernel.nativeLoaded) return refused
         // Every correction has a fresh sequence. Pass the bit pattern to JNI
         // even for values above Long.MAX_VALUE, as required by the UInt64 ABI.

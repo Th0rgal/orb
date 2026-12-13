@@ -38,10 +38,28 @@ class OrbAnswerRecoveryTest {
         assertEquals(Action.REFUSED, resume(sequenceOf(body, body)).action)
         for (patch in listOf(
             mapOf("answer_generation" to "4"), mapOf("answer_job" to "old"),
-            mapOf("partial" to true), mapOf("success" to false), mapOf("truncated" to true)
+            mapOf("success" to false), mapOf("success" to "true"),
+            mapOf("completion_evidence" to mapOf("classification_source" to "partial_turn_interrupted"))
         )) {
             val row = OrbRow(body.raw + ("metadata" to metadata + patch))
             assertEquals(Action.FETCH_BODY, resume(sequenceOf(row)).action)
+        }
+    }
+
+    @Test
+    fun incompleteBodiesRequireAnotherFetch() {
+        for (marker in listOf("partial", "truncated", "inbox_preview")) {
+            for (atTop in listOf(true, false)) {
+                fun marked(value: Any) = OrbRow(body.raw + if (atTop) {
+                    marker to value
+                } else {
+                    "metadata" to (metadata + (marker to value))
+                })
+                val location = if (atTop) marker else "metadata.$marker"
+                assertEquals(location, Action.FETCH_BODY, resume(sequenceOf(marked(true))).action)
+                assertEquals(location, Action.FETCH_BODY, resume(sequenceOf(marked("true"))).action)
+                assertEquals(location, Action.COMPLETE, resume(sequenceOf(marked(false))).action)
+            }
         }
     }
 
