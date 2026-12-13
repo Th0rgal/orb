@@ -980,6 +980,24 @@ class MergeCandidateTest(unittest.TestCase):
                     self.verify()
                 outputs[key] = self.sha
 
+    def test_full_audits_require_all_overlays_and_performance(self):
+        for event in ("schedule", "workflow_dispatch"):
+            with self.subTest(event=event), mock.patch.dict(os.environ, PERFORMANCE_VERIFIED="true"):
+                with self.assertRaisesRegex(ValueError, "performance"):
+                    self.verify(event)
+                with mock.patch.dict(self.needs, {"orb-performance": {"result": "success"}}):
+                    self.verify(event)
+                    for job in ("kernel-abi", "leanui-parity", "android-apk"):
+                        with mock.patch.dict(self.needs[job], result="skipped"), self.assertRaises(ValueError):
+                            self.verify(event)
+                        with mock.patch.dict(self.needs[job]["outputs"], verified_sha="stale"), self.assertRaises(ValueError):
+                            self.verify(event)
+                    with mock.patch.dict(self.needs["android-apk"]["outputs"], release_sha=""), self.assertRaises(ValueError):
+                        self.verify(event)
+                    for invalid in ({"jobs": ["fmt"]}, {"reused": ["fmt"]}, {"unaffected": ["fmt"]}):
+                        with mock.patch.dict(self.plan, invalid), self.assertRaises(ValueError):
+                            self.verify(event)
+
     def test_draft_then_ready_and_stale_base_or_head(self):
         self.pr["draft"] = True
         with self.assertRaises(ValueError):
@@ -1099,6 +1117,8 @@ class MergeCandidateTest(unittest.TestCase):
             callee = name if name != "android-apk" else "android-debug"
             body = ci.split(f"\n  {name}:\n", 1)[1].split("\n\n", 1)[0]
             key = "run_wf_" + name.replace("-", "_")
+            for event in ("pull_request", "schedule", "workflow_dispatch"):
+                self.assertIn(f"github.event_name == '{event}'", body)
             self.assertIn(f"needs.plan.outputs.{key} == 'true'", body)
             self.assertIn(f"uses: ./.github/workflows/{callee}.yml", body)
             called = (directory / f"{callee}.yml").read_text()

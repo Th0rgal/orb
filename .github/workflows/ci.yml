@@ -124,22 +124,22 @@ jobs:
 
   kernel-abi:
     needs: plan
-    if: github.event_name == 'pull_request' && needs.plan.outputs.run_wf_kernel_abi == 'true'
+    if: (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.run_wf_kernel_abi == 'true'
     uses: ./.github/workflows/kernel-abi.yml
 
   leanui-parity:
     needs: plan
-    if: github.event_name == 'pull_request' && needs.plan.outputs.run_wf_leanui_parity == 'true'
+    if: (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.run_wf_leanui_parity == 'true'
     uses: ./.github/workflows/leanui-parity.yml
 
   android-apk:
     needs: plan
-    if: github.event_name == 'pull_request' && needs.plan.outputs.run_wf_android_apk == 'true'
+    if: (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.run_wf_android_apk == 'true'
     uses: ./.github/workflows/android-debug.yml
 
   android-lint:
     needs: plan
-    if: github.event_name == 'pull_request' && needs.plan.outputs.run_wf_android_apk == 'true'
+    if: (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.run_wf_android_apk == 'true'
     uses: ./.github/workflows/android-lint.yml
 
   test:

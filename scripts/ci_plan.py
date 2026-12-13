@@ -376,9 +376,12 @@ def check_candidate(result, needs, workflow, event, sha, domains, pr=None):
         # Allow a conservative full fallback, never a narrower PR plan.
         if not expected <= selected or result.get("reused") or result.get("unaffected"):
             raise ValueError("PR plan omits required checks or reuses results")
+    audit = event in {"schedule", "workflow_dispatch"}
+    if audit and (selected != set(all_jobs(domains)) or result.get("reused") or result.get("unaffected")):
+        raise ValueError("a full audit requires all jobs without reuse")
     if workflow != "ci":
         return
-    if event == "pull_request":
+    if event == "pull_request" or audit:
         for job in sorted(selected):
             if job.startswith("wf:"):
                 called = needs.get(job[3:], {})
@@ -386,7 +389,7 @@ def check_candidate(result, needs, workflow, event, sha, domains, pr=None):
                     raise ValueError(f"{job} did not verify this candidate")
                 if job == "wf:android-apk" and called["outputs"].get("release_sha") != sha:
                     raise ValueError("unsigned Android release did not verify this candidate")
-    elif "orb-performance" in selected and (
+    if event != "pull_request" and "orb-performance" in selected and (
             needs.get("orb-performance", {}).get("result") != "success"
             or os.environ.get("PERFORMANCE_VERIFIED") != "true"):
         raise ValueError("missing required performance verification")
