@@ -426,17 +426,19 @@ def atomicSwapExecutable (dstPath prevPath : String) (bytes : ByteArray) : IO (E
   let tmpNew := System.FilePath.mk s!"{dstPath}.new.{nonce}"
   if let .error e ← (IO.FS.writeBinFile tmpNew bytes).toBaseIO then
     return .error s!"write staged binary failed: {e}"
-  let _ ← chmod tmpNew.toString 0o755
-  -- Preserve previous binary as `.prev` backup before replacing `dst`.
-  if ← dst.pathExists then
-    if let .ok oldBytes ← (IO.FS.readBinFile dst).toBaseIO then
-      let tmpPrev := System.FilePath.mk s!"{prevPath}.tmp.{nonce}"
-      if let .ok () ← (IO.FS.writeBinFile tmpPrev oldBytes).toBaseIO then
-        let _ ← chmod tmpPrev.toString 0o755
-        if let .error e ← (IO.FS.rename tmpPrev prev).toBaseIO then
-          discard <| (IO.FS.removeFile tmpPrev).toBaseIO
-          discard <| (IO.FS.removeFile tmpNew).toBaseIO
-          return .error s!"backup .prev rename failed: {e}"
+  let tmpPrev := System.FilePath.mk s!"{prevPath}.tmp.{nonce}"
+  try
+    if (← chmod tmpNew.toString 0o755) != 0 then
+      throw (IO.userError "staged launcher chmod failed")
+    if ← dst.pathExists then
+      IO.FS.writeBinFile tmpPrev (← IO.FS.readBinFile dst)
+      if (← chmod tmpPrev.toString 0o755) != 0 then
+        throw (IO.userError "backup launcher chmod failed")
+      IO.FS.rename tmpPrev prev
+  catch e =>
+    discard <| (IO.FS.removeFile tmpPrev).toBaseIO
+    discard <| (IO.FS.removeFile tmpNew).toBaseIO
+    return .error s!"launcher staging failed: {e}"
   match ← (IO.FS.rename tmpNew dst).toBaseIO with
   | .ok () => return .ok ()
   | .error e =>
@@ -914,9 +916,56 @@ with tempfile.TemporaryDirectory() as home, http.server.ThreadingHTTPServer(('12
         sys.exit(f'Codex did not reach isolated Responses endpoint (exit {run.returncode})')
 "#
 
-private def installDownloadedHarnessFromFile
-    (toolsRoot toolsBin : String) (spec : CliHarnessSpec) (archivePath : String) : IO (Except String Unit) := do
-  let destDir := System.FilePath.mk toolsRoot / spec.name / spec.version
+/-- The wrapper must use the tested root, and the executable digest must
+    still match when the probe returns. Version is deliberately not evidence. -/
+def testedCodexCandidate (tested observed : String × String) (passed : Bool) :
+    Option (String × String) :=
+  if passed ∧ tested = observed then some tested else none
+
+theorem testedCodexCandidate_iff (tested observed chosen : String × String) (passed : Bool) :
+    testedCodexCandidate tested observed passed = some chosen ↔
+      passed = true ∧ tested = observed ∧ chosen = tested := by
+  unfold testedCodexCandidate
+  split <;> simp_all [eq_comm]
+
+theorem failedCodexProbe_noSwap (tested observed : String × String) :
+    testedCodexCandidate tested observed false = none := by
+  simp [testedCodexCandidate]
+
+/-- Only consider a managed wrapper's single UUID generation. Never infer
+    a deletion path from an arbitrary shell assignment or follow a symlink. -/
+private def displacedCodexGeneration? (prev : String) : IO (Option String) := do
+  let .ok text ← (IO.FS.readFile prev).toBaseIO | return none
+  unless text.startsWith "#!/bin/sh\n# tested-sha256 " do return none
+  let some line := (text.splitOn "\n")[2]? | return none
+  let ["# generation ", id] := line.splitOn ".candidate-" | return none
+  let some uuid := parseUuidCanonical? id | return none
+  return some (".candidate-" ++ uuid)
+
+private def promoteCodex (candidate : System.FilePath) (target wrapper : String) :
+    IO (Except String Unit) := do
+  let some parent := candidate.parent | return .error "missing candidate parent"
+  let prev := target ++ ".prev"
+  -- Serialize the backup, switch and retirement across updater processes.
+  let lock ← IO.FS.Handle.mk (target ++ ".install.lock") .append
+  unless ← lock.tryLock do return .error "Codex promotion already in progress"
+  try
+    let displaced ← displacedCodexGeneration? prev
+    if let .error e ← atomicSwapExecutable target prev wrapper.toUTF8 then return .error e
+    -- Cleanup is best effort. Never signal failure after committing the swap.
+    if let some generation := displaced then
+      let old := parent / generation
+      if let .ok backup ← (IO.FS.readFile prev).toBaseIO then
+        if !wrapper.contains generation && !backup.contains generation then
+          if let .ok info ← old.symlinkMetadata.toBaseIO then
+            if info.type == .dir then discard <| (IO.FS.removeDirAll old).toBaseIO
+    return .ok ()
+  finally
+    discard <| lock.unlock.toBaseIO
+
+private def installHarnessAt
+    (destDir : System.FilePath) (toolsBin : String) (spec : CliHarnessSpec)
+    (archivePath : String) : IO (Except String Unit) := do
   let binDir := System.FilePath.mk toolsBin
   if let .error e ← (IO.FS.createDirAll destDir).toBaseIO then
     return .error s!"mkdir {destDir} failed: {e}"
@@ -952,15 +1001,21 @@ private def installDownloadedHarnessFromFile
         if ← vendorBin.pathExists then pure vendorDir.toString
         else if ← flatBin.pathExists then pure destDir.toString
         else return .error s!"codex binary not found after extract under {destDir}"
-      let probe ← IO.Process.output { cmd := "python3", args := #["-I", "-c", codexRunProbe, vRoot ++ "/bin/codex"] }
-      if probe.exitCode != 0 then
-        return .error s!"Codex {spec.version} startup probe failed on {arch}; retaining previous launcher: {(probe.stderr.take 220).toString}"
+      let vRoot := (← IO.FS.realPath vRoot).toString
+      let exe := vRoot ++ "/bin/codex"
+      let some before ← sha256FileFast exe
+        | return .error "could not hash candidate Codex"
+      let probe ← IO.Process.output { cmd := "python3", args := #["-I", "-c", codexRunProbe, exe] }
+      let some after ← sha256FileFast exe
+        | return .error "could not recheck candidate Codex"
+      let some (root, digest) := testedCodexCandidate (vRoot, before) (vRoot, after) (probe.exitCode == 0)
+        | return .error s!"Codex {spec.version} startup probe failed or executable changed on {arch}; retaining previous launcher: {(probe.stderr.take 220).toString}"
+      let quotedRoot := "'" ++ String.intercalate "'\\''" (root.splitOn "'") ++ "'"
+      let some generation := destDir.fileName | return .error "missing generation name"
       let wrapper :=
-        s!"#!/bin/sh\nV={vRoot}\n" ++
+        s!"#!/bin/sh\n# tested-sha256 {digest}\n# generation {generation}\nV={quotedRoot}\n" ++
         "PATH=\"$V/codex-path:$PATH\" CODEX_MANAGED_BY_NPM=1 exec \"$V/bin/codex\" \"$@\"\n"
-      match ← atomicSwapExecutable targetLink (targetLink ++ ".prev") wrapper.toUTF8 with
-      | .error e => return .error e
-      | .ok () => return .ok ()
+      promoteCodex destDir targetLink wrapper
     else
       -- The archive's own file name (`entry`), which may differ from the command (`opencode-v2`).
       let binFile :=
@@ -969,6 +1024,28 @@ private def installDownloadedHarnessFromFile
       let _ ← chmod binFile 0o755
       let _ ← IO.Process.output { cmd := "ln", args := #["-sfn", binFile, targetLink] }
       return .ok ()
+
+/-- Install only verified bytes. A same-version retry must never extract over
+    the current or previous launcher's binary, even with an identical pin. -/
+def installDownloadedHarnessFromFile
+    (toolsRoot toolsBin : String) (spec : CliHarnessSpec) (archivePath : String) : IO (Except String Unit) := do
+  let some gotSha ← sha256FileFast archivePath
+    | return .error "could not hash downloaded harness"
+  if gotSha != spec.sha256.toLower then
+    return .error s!"sha256 mismatch: expected {spec.sha256}, got {gotSha}"
+  let parent := System.FilePath.mk toolsRoot / spec.name
+  if spec.format != "codex-npm-tgz" then
+    return ← installHarnessAt (parent / spec.version) toolsBin spec archivePath
+  let candidate := parent / s!".candidate-{← newUuidV4}"
+  try
+    IO.FS.createDirAll parent
+    IO.FS.createDir candidate
+  catch e => return .error s!"could not reserve Codex candidate: {e}"
+  let result ← try installHarnessAt candidate toolsBin spec archivePath
+               catch e => pure (.error s!"Codex candidate failed: {e}")
+  if let .error _ := result then
+    discard <| (IO.FS.removeDirAll candidate).toBaseIO
+  return result
 
 private def syncOneCliHarness
     (stateDir coreUrl nodeToken : String)
@@ -989,9 +1066,6 @@ private def syncOneCliHarness
     | .ok (status, _, _) =>
       if status < 200 || status ≥ 300 then
         return .error s!"cli {spec.name} download HTTP {status}"
-      let gotSha := (← sha256FileFast tmpDownload).getD ""
-      if gotSha != spec.sha256.toLower then
-        return .error s!"cli {spec.name} sha256 mismatch: expected {spec.sha256}, got {gotSha}"
       match ← installDownloadedHarnessFromFile toolsRoot toolsBin spec tmpDownload with
       | .error e => return .error s!"cli {spec.name} install failed: {e}"
       | .ok () => return .ok ()
