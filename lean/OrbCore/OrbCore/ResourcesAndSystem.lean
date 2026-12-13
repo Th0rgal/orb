@@ -2592,6 +2592,65 @@ def buildMissionStatsJson
     ("children", .arr children)
   ])
 
+/-- Allocate and publish a client receipt in a single writer transaction. The
+    mission's generation may already have advanced past all stored runs. -/
+private def beginClientReceipt (db : SqliteDb) (mid rid nowIso : String)
+    (requested : Nat) : IO (Except String Nat) :=
+  withImmediateTx db do
+    let .ok rows ← execParamQueryUnlocked db
+        ("SELECT run_generation,(SELECT COALESCE(MAX(generation),0) FROM mission_runs WHERE mission_id=?1) " ++
+         "FROM missions WHERE id=?1 AND COALESCE(superseded_by_mission_id,'')='' " ++
+         "AND status!='acknowledged' AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE id=?2) " ++
+         "AND NOT EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?1 AND COALESCE(owner_actor_id,'')!='orb-client' " ++
+         "AND execution_state NOT IN ('terminal','completed','failed','aborted'));") #[mid, rid]
+      | return .error "client_run_lookup_failed"
+    let some row := rows[1]? | return .error "stale_receipt"
+    let some floor := row[0]?.bind String.toNat? | return .error "client_generation_invalid"
+    let some previous := row[1]?.bind String.toNat? | return .error "client_generation_invalid"
+    let gen := max requested (max floor (previous + 1))
+    if gen > 0x7fffffffffffffff then return .error "client_generation_overflow"
+    if let .error e ← execParamQueryUnlocked db
+        ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='superseded_client_run', updated_at=?2 " ++
+         "WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');")
+        #[mid, nowIso] then return .error e
+    if let .error e ← insertMissionRunUnlocked db rid mid (toString gen) "running" "" "" nowIso false "orb-client" then
+      return .error e
+    let .ok updated ← execParamQueryUnlocked db
+        ("UPDATE missions SET status='active', terminal_reason='', run_generation=CAST(?2 AS INTEGER), " ++
+         "updated_at=?3, state_revision=state_revision+1 WHERE id=?1 RETURNING id;")
+        #[mid, toString gen, nowIso]
+      | return .error "client_run_write_failed"
+    if updated.size != 2 then return .error "client_run_write_failed"
+    return .ok gen
+
+/-- Only the current client run can settle an active mission. A duplicate
+    settlement of that same receipt and status is a read-only success. -/
+private def settleClientReceipt (db : SqliteDb) (mid rid : String) (gen : Nat)
+    (status nowIso : String) : IO (Except String Bool) :=
+  withImmediateTx db do
+    let .ok rows ← execParamQueryUnlocked db
+        ("SELECT m.status,m.terminal_reason,r.execution_state,r.terminal_reason FROM missions m " ++
+         "JOIN mission_runs r ON r.mission_id=m.id AND r.generation=m.run_generation " ++
+         "WHERE m.id=?1 AND r.id=?2 AND r.generation=CAST(?3 AS INTEGER) AND r.owner_actor_id='orb-client' " ++
+         "AND COALESCE(m.superseded_by_mission_id,'')='';") #[mid, rid, toString gen]
+      | return .error "client_run_lookup_failed"
+    let some row := rows[1]? | return .error "stale_receipt"
+    if row == #[status, "client_runner", "terminal", "client_runner"] then return .ok false
+    if row[0]? != some "active" || row[2]? != some "running" then return .error "stale_receipt"
+    let .ok run ← execParamQueryUnlocked db
+        ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='client_runner', updated_at=?4 " ++
+         "WHERE mission_id=?1 AND id=?2 AND generation=CAST(?3 AS INTEGER) RETURNING id;")
+        #[mid, rid, toString gen, nowIso]
+      | return .error "client_run_write_failed"
+    if run.size != 2 then return .error "client_run_write_failed"
+    let .ok mission ← execParamQueryUnlocked db
+        ("UPDATE missions SET status=?2, terminal_reason='client_runner', updated_at=?3, state_revision=state_revision+1 " ++
+         "WHERE id=?1 AND status='active' AND run_generation=CAST(?4 AS INTEGER) RETURNING id;")
+        #[mid, status, nowIso, toString gen]
+      | return .error "client_status_write_failed"
+    if mission.size != 2 then return .error "client_status_write_failed"
+    return .ok true
+
 /-! ## Unified Dispatcher (`dispatchResourcesAndSystemRoute`) -/
 
 set_option maxHeartbeats 800000 in
@@ -3466,58 +3525,39 @@ def dispatchResourcesAndSystemRoute
           | .error e => return some (jsonErr 500 e)
           | .ok _ => return some (jsonResp 200 (.obj #[("received", .str msgId)]))
         if op == "inspect" then
-          let missionStatus ← match ← execParamQuery store.missionsDb
-            "SELECT COALESCE(status,'') FROM missions WHERE id=?1 LIMIT 1;" #[mid] with
-            | .ok rows => pure ((rows[1]?.bind (·[0]?)).getD "").trimAscii.toString
-            | .error _ => pure ""
-          let missionSettled := missionStatus == "interrupted" || missionStatus == "completed" ||
-            missionStatus == "failed" || missionStatus == "acknowledged" ||
-            missionStatus == "awaiting_user" || missionStatus == "paused"
-          if missionSettled then
-            let nowIso := formatEpochIso8601Utc (← nowEpoch)
-            let _ ← execParamStmt store.missionsDb
+          -- Reconcile only the settled generation in the write itself. A
+          -- separately fetched status could close a concurrently begun run.
+          let nowIso := formatEpochIso8601Utc (← nowEpoch)
+          if let .error _ ← execParamStmt store.missionsDb
               ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='client_runner_reconciled', updated_at=?2 " ++
-               "WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');")
-              #[mid, nowIso]
-            return some (jsonErr 409 "No active run on this computer")
-          let activeRun? ← match ← execParamQuery store.missionsDb
-            ("SELECT id, generation FROM mission_runs " ++
-             "WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted') " ++
-             "ORDER BY generation DESC, rowid DESC LIMIT 1;") #[mid] with
-            | .ok rows =>
-              match rows[1]? with
-              | some row =>
-                let rid := (row[0]?.getD "").trimAscii.toString
-                let rgen := ((row[1]?.getD "1").trimAscii.toString.toNat?).getD 1
-                pure (if rid.isEmpty then none else some (rid, rgen))
-              | none => pure none
-            | .error _ => pure none
-          match activeRun? with
-          | some (activeRunId, activeGen) =>
-            return some (jsonResp 200 (.obj #[("run_id", .str activeRunId), ("generation", JVal.nat activeGen)]))
-          | none =>
-            return some (jsonErr 409 "No active run on this computer")
-        let runId ← match (reqJv.fieldStr? "run_id").bind parseUuidCanonical? with | some u => pure u | none => newUuidV4
+               "WHERE mission_id=?1 AND owner_actor_id='orb-client' AND execution_state NOT IN ('terminal','completed','failed','aborted') " ++
+               "AND generation=(SELECT run_generation FROM missions WHERE id=?1 " ++
+               "AND status IN ('interrupted','completed','failed','acknowledged','awaiting_user','paused'));")
+              #[mid, nowIso] then return some (jsonErr 500 "client_run_reconcile_failed")
+          let .ok rows ← execParamQuery store.missionsDb
+              ("SELECT r.id,r.generation FROM mission_runs r JOIN missions m " ++
+               "ON r.mission_id=m.id AND r.generation=m.run_generation " ++
+               "WHERE m.id=?1 AND m.status='active' AND COALESCE(m.superseded_by_mission_id,'')='' " ++
+               "AND r.owner_actor_id='orb-client' AND r.execution_state='running';") #[mid]
+            | return some (jsonErr 500 "client_run_lookup_failed")
+          if rows.size != 2 then return some (jsonErr 409 "No active run on this computer")
+          let some rid := rows[1]![0]? | return some (jsonErr 500 "client_run_invalid")
+          let some gen := rows[1]![1]?.bind String.toNat? | return some (jsonErr 500 "client_generation_invalid")
+          return some (jsonResp 200 (.obj #[("run_id", .str rid), ("generation", JVal.nat gen)]))
+        let runId ← match reqJv.field? "run_id" with
+          | none => newUuidV4
+          | some v =>
+            let some rid := v.asStr?.bind parseUuidCanonical? | return some (jsonErr 400 "Invalid client run ID")
+            pure rid
         let reqGen := (reqJv.fieldNat? "generation").getD 0
-        let maxGen ← match ← execParamQuery store.missionsDb
-          "SELECT COALESCE(MAX(generation),0) FROM mission_runs WHERE mission_id=?1;" #[mid] with
-          | .ok rows =>
-            match rows[1]? with
-            | some row => pure (((row[0]?.getD "0").trimAscii.toString.toNat?).getD 0)
-            | none => pure 0
-          | .error _ => pure 0
-        let gen := if reqGen > maxGen then reqGen else maxGen + 1
+        if (reqJv.field? "generation").isSome && (reqGen == 0 || reqGen > 0x7fffffffffffffff) then
+          return some (jsonErr 400 "Invalid client generation")
         let nowIso := formatEpochIso8601Utc (← nowEpoch)
         if op == "begin" then
-          let _ ← execParamStmt store.missionsDb
-            ("UPDATE mission_runs SET execution_state='terminal', terminal_reason='superseded_client_run', updated_at=?2 " ++
-             "WHERE mission_id=?1 AND execution_state NOT IN ('terminal','completed','failed','aborted');")
-            #[mid, nowIso]
-          let _ ← insertMissionRun store.missionsDb
-            runId mid (toString gen) "running" "" "" nowIso true "orb-client"
-          let _ ← execParamStmt store.missionsDb
-            "UPDATE missions SET status='active', terminal_reason='', run_generation=CAST(?2 AS INTEGER), updated_at=?3, state_revision=state_revision+1 WHERE id=?1;"
-            #[mid, toString gen, nowIso]
+          let gen ← match ← beginClientReceipt store.missionsDb mid runId nowIso reqGen with
+            | .ok value => pure value
+            | .error "stale_receipt" => return some (jsonErr 409 "stale_receipt")
+            | .error _ => return some (jsonErr 500 "client_run_write_failed")
           publishControlEvent broadcastHub? "mission_status_changed" (renderCompact (.obj #[
             ("type", .str "mission_status_changed"), ("mission_id", .str mid), ("status", .str "active"), ("updated_at", .str nowIso)
           ])) (some mid)
@@ -3533,7 +3573,7 @@ def dispatchResourcesAndSystemRoute
               buildFreshSessionTranscriptHandoff store mid rawPrompt
             else pure rawPrompt
           return some (jsonResp 200 (.obj #[("run_id", .str runId), ("generation", JVal.nat gen), ("prompt", .str prompt)]))
-        return some (jsonResp 200 (.obj #[("run_id", .str runId), ("generation", JVal.nat gen)]))
+        return some (jsonErr 400 "Unsupported client run operation")
 
       if method == "POST" && segs.length == 5 && sub == "client-status" then
         let allowed ← canAccessMission store mid callerUserId bootstrapAdminId isLegacyUnscoped true
@@ -3542,16 +3582,19 @@ def dispatchResourcesAndSystemRoute
         let stVal := ((reqJv.fieldStr? "status").getD "").trimAscii.toString
         if stVal != "completed" && stVal != "failed" && stVal != "interrupted" && stVal != "awaiting_user" then
           return some (jsonErr 400 "Unsupported client status")
+        let some rid := (reqJv.fieldStr? "run_id").bind parseUuidCanonical?
+          | return some (jsonErr 400 "Invalid client run ID")
+        let some gen := reqJv.fieldNat? "generation" | return some (jsonErr 400 "Invalid client generation")
+        if gen == 0 || gen > 0x7fffffffffffffff then return some (jsonErr 400 "Invalid client generation")
         let nowIso := formatEpochIso8601Utc (← nowEpoch)
-        let _ ← execParamStmt store.missionsDb
-          "UPDATE missions SET status=?2, terminal_reason='client_runner', updated_at=?3, state_revision=state_revision+1 WHERE id=?1;"
-          #[mid, stVal, nowIso]
-        let _ ← execParamStmt store.missionsDb
-          "UPDATE mission_runs SET execution_state='terminal', terminal_reason='client_runner', updated_at=?2 WHERE mission_id=?1;"
-          #[mid, nowIso]
-        publishControlEvent broadcastHub? "mission_status_changed" (renderCompact (.obj #[
-          ("type", .str "mission_status_changed"), ("mission_id", .str mid), ("status", .str stVal), ("updated_at", .str nowIso)
-        ])) (some mid)
+        match ← settleClientReceipt store.missionsDb mid rid gen stVal nowIso with
+        | .error "stale_receipt" => return some (jsonErr 409 "stale_receipt")
+        | .error _ => return some (jsonErr 500 "client_status_write_failed")
+        | .ok false => pure ()
+        | .ok true =>
+          publishControlEvent broadcastHub? "mission_status_changed" (renderCompact (.obj #[
+            ("type", .str "mission_status_changed"), ("mission_id", .str mid), ("status", .str stVal), ("updated_at", .str nowIso)
+          ])) (some mid)
         return some (jsonResp 200 (.obj #[("ok", .bool true)]))
 
       if method == "POST" && segs.length == 5 && sub == "client-transcript" then

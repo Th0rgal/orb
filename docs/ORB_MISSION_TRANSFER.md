@@ -129,7 +129,14 @@ SQLite's `machine_transfers` action journal and mission placement commit in one
 transaction. An activation reserves a terminal generation in `mission_runs`.
 Run acquisition rejects pending transfers and obsolete machine owners. Local
 runs use `/client-run` permits, verified by Tauri before starting a CLI; normal
-completion carries the same run ID/generation. Only a confirmed missing legacy
+completion carries the same run ID/generation. Core checks both against the
+current active client run and commits its terminal state and mission status
+together. A missing pair is invalid. A stale pair or conflicting final status
+returns `409 stale_receipt`. Replaying an identical settlement while it is
+still current succeeds without incrementing the revision or broadcasting
+another update. A transcript-only notification cannot finish a run.
+
+Only a confirmed missing legacy
 backend capability permits the old local launch path.
 
 Orb first prepares an inventory (**Stop and prepare** for active turns), then
