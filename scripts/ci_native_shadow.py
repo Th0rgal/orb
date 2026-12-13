@@ -41,6 +41,8 @@ def module(path):
     parts = path[5:-5].split("/")
     if len(parts) >= 2 and parts[0] == "Orb":
         return ".".join(parts)
+    if len(parts) >= 2 and parts[:2] == ["OrbDesktop", "LeanUI"]:
+        return ".".join(parts[1:])
     if len(parts) >= 2 and parts[0] == parts[1]:
         return ".".join(parts[1:])
     return None
@@ -90,6 +92,10 @@ def dependencies(path, text):
     # Refuse the graph for both snapshots until such inputs are modelled.
     if re.search(r"\b(?:run_io|run_cmd|elab|elab_rules)\b|(?m:^\s*#eval\b)", text):
         raise ValueError(f"unmodelled compile-time effects in {path}")
+    return structural_edges(path, text)
+
+
+def structural_edges(path, text):
     includes = re.findall(r'\binclude_(?:str|bytes)\s+"([^"\\]+)"', text)
     if len(includes) != len(re.findall(r"\binclude_(?:str|bytes)\b", re.sub(r"(?m)^\s*--.*$", "", text))):
         raise ValueError(f"unresolved embedded input in {path}")
@@ -100,6 +106,10 @@ def dependencies(path, text):
 
 
 def read_tree(rev, cache):
+    return scan_tree(rev, cache, dependencies)
+
+
+def scan_tree(rev, cache, parse):
     # Batch and memoize parsed headers by immutable blob across historical runs.
     entries, regular = {}, set()
     for entry in git("ls-tree", "-rz", rev).split(b"\0"):
@@ -114,7 +124,7 @@ def read_tree(rev, cache):
             if mode not in (b"100644", b"100755"):
                 raise ValueError(f"unsupported input mode for {path}")
             entries[path] = oid
-    pending = [(path, oid) for path, oid in entries.items() if (path, oid) not in cache]
+    pending = [(path, oid) for path, oid in entries.items() if (parse, path, oid) not in cache]
     if pending:
         stream = io.BytesIO(git("cat-file", "--batch", stdin=b"".join(oid + b"\n" for _, oid in pending)))
         for path, oid in pending:
@@ -124,8 +134,8 @@ def read_tree(rev, cache):
             text = stream.read(int(size)).decode()
             if stream.read(1) != b"\n":
                 raise ValueError(f"bad blob for {path}")
-            cache[path, oid] = dependencies(path, text) if module(path) else text
-    files = {path: cache[path, oid] for path, oid in entries.items()}
+            cache[parse, path, oid] = parse(path, text) if module(path) else text
+    files = {path: cache[parse, path, oid] for path, oid in entries.items()}
     for path, data in files.items():
         if module(path) and not set(data[1]) <= regular:
             raise ValueError(f"embedded file missing from {path}")

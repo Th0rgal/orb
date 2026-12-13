@@ -12,7 +12,9 @@ from test_ci_plan import matches_push_paths, push_paths  # noqa: E402
 class ShadowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tree = shadow.read_tree("HEAD", {})
+        # Test static edges even when an effect forces full execution.
+        # The production checked reader is exercised independently below.
+        cls.tree = shadow.scan_tree("HEAD", {}, shadow.structural_edges)
         cls.graph = shadow.build_graph(cls.tree)
 
     def plan(self, *paths):
@@ -47,6 +49,28 @@ class ShadowTest(unittest.TestCase):
                      'run_cmd IO.FS.readFile "fixture"', '#eval IO.FS.readFile "fixture"'):
             with self.subTest(body=body), self.assertRaises(ValueError):
                 shadow.dependencies(path, body)
+
+    def test_effects_fall_back_without_losing_structural_checks(self):
+        path = "lean/OrbDesktop/LeanUI/Runtime.lean"
+        self.assertEqual(shadow.module(path), "LeanUI.Runtime")
+        asset = "lean/OrbDesktop/LeanUI/icon.bin"
+        for effect in ('-- run_io', '/- elab_rules -/', 'def x := "elab"', 'run_cmd IO.println 1'):
+            text = ('def icon := include_bytes "icon.bin"\n' + effect).encode()
+            def snapshot(*args, **kwargs):
+                if args[0] == "ls-tree":
+                    return f"100644 blob x\t{path}\x00100644 blob y\t{asset}\x00".encode()
+                if args[0] == "cat-file":
+                    return f"x blob {len(text)}\n".encode() + text + b"\n"
+                return b"base" if args[0] == "merge-base" else b""
+            with self.subTest(effect=effect), mock.patch.object(shadow, "git", snapshot), mock.patch.object(
+                    shadow, "commit", side_effect=lambda ref: ref):
+                cache = {}
+                files = shadow.scan_tree("HEAD", cache, shadow.structural_edges)
+                graph = shadow.build_graph({**self.tree, **files})
+                self.assertIn(shadow.DESKTOP, shadow.consumers(*graph[:2], [asset]))
+                result = shadow.compare("base", "HEAD", lambda rev: shadow.read_tree(rev, cache))
+                self.assertTrue(result["fallback"])
+                self.assertIn("unmodelled compile-time effects", result["reasons"][0])
 
     def test_every_embedded_input_has_consumer_checks_on_push_and_pr(self):
         workflows = shadow.ROOT / ".github/workflows"

@@ -40,3 +40,11 @@ Keep full checks running. Compare candidate results with actual compiled
 dependencies, test failures and artifact consumers before considering any
 selection change. Preserve a minimal fixture for every unexplained omission.
 Historical replay alone cannot establish that the graph is complete.
+
+The effect scan deliberately treats even mentions in comments or literals
+as uncertainty. A false positive spends extra CI time. A false negative
+could hide a dependency. Structural tests exercise imports and embedded
+inputs independently, even on an all-jobs fallback. The workflow uploads
+the prediction before running those tests so failures retain their evidence.
+LeanUI currently comes from the pinned Lake dependency. A checkout carrying
+local OrbDesktop/LeanUI modules takes precedence over that external namespace.
