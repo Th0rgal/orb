@@ -186,7 +186,7 @@ class OrbTurnRecapTest {
         val wrapped = OrbSideAgent.prompt(
             context = "User: objective",
             question = "Next question?",
-            priorTurns = listOf(OrbSideAgent.Turn(id = "btw:m:1", question = "First?", answer = "Answer 1"))
+            priorTurns = listOf(OrbSideAgent.Turn(id = "btw:m:1", missionId = "m", question = "First?", answer = "Answer 1"))
         )
         assertTrue(wrapped.contains("Earlier side questions in this conversation"))
         assertTrue(wrapped.contains("Q: First?\nA: Answer 1"))

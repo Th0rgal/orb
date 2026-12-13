@@ -248,10 +248,10 @@ class OrbSendFlowTest {
     }
 
     @Test fun historicalYesAnswerDoesNotSettlePendingSideQuestion() {
-        val old = OrbSideAgent.Turn("old", "yes", "old answer", at = "2026-11-06T10:00:00Z")
+        val old = OrbSideAgent.Turn("old", "yes", "old answer", missionId = "m", at = "2026-11-06T10:00:00Z")
         val askedAt = java.time.Instant.parse("2026-11-06T12:00:00Z").toEpochMilli()
         assertFalse(OrbSideAgent.doesTurnAnswerPending("yes", askedAt, listOf(old), listOf(old)))
-        val new = OrbSideAgent.Turn("new", "yes", "new answer", at = "2026-11-06T12:00:01Z")
+        val new = OrbSideAgent.Turn("new", "yes", "new answer", missionId = "m", at = "2026-11-06T12:00:01Z")
         assertTrue(OrbSideAgent.doesTurnAnswerPending("yes", askedAt, listOf(old, new), listOf(old)))
     }
 

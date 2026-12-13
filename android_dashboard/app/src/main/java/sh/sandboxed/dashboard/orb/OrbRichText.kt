@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,11 +120,10 @@ private fun OrbNativeMarkdown(
     val baseColor = if (tone == OrbRichTextTone.Primary) Color(0xFFE5E5E5) else OrbStyle.textSecondary
     var copiedBlockIdx by remember { mutableIntStateOf(-1) }
 
-    val onOpenHref: (String) -> Unit = remember(context, files) {
-        { href ->
-            openSafeHref(context, files, href)
-        }
-    }
+    // An annotated cell can outlive a workspace switch while its label and
+    // target remain unchanged. Resolve its owner at click time.
+    val latestOpen by rememberUpdatedState<(String) -> Unit> { href -> openSafeHref(context, files, href) }
+    val onOpenHref: (String) -> Unit = remember { { href -> latestOpen(href) } }
 
     Column(
         modifier = modifier,
