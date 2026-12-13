@@ -31,15 +31,17 @@ on:
       - 'orb/tests/leanui-reference.capture.ts'
       - 'orb/playwright.leanui-reference.config.ts'
       - '.github/workflows/leanui-parity.yml'
-  pull_request:
-    branches: [master, main]
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
+    outputs:
+      verified_sha:
+        description: Candidate checked by the selected job
+        value: ${{ jobs.parity.outputs.verified_sha }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.ref) || (github.event.pull_request.number || github.ref) }}
+  group: leanui-parity-${{ github.event_name == 'schedule' && format('schedule-{0}', github.ref) || (github.event.pull_request.number || github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -63,6 +65,8 @@ jobs:
             --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
   parity:
+    outputs:
+      verified_sha: ${{ steps.verified.outputs.sha }}
     needs: plan
     if: needs.plan.outputs.run == 'true'
     # Stay on ubuntu-24.04: docs/ui/leanui-parity-reference.sha256 pins
@@ -272,3 +276,5 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
+      - id: verified
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

@@ -72,6 +72,7 @@ def workflow_runners(name: str) -> dict[str, str]:
     return {
         job: re.search(r"(?m)^    runs-on: (.+)$", body).group(1)
         for job, body in zip(blocks[1::2], blocks[2::2])
+        if "    uses: ./.github/workflows/" not in body
     }
 
 
@@ -124,7 +125,7 @@ class RunnerSelectionTest(unittest.TestCase):
             "fmt": "ubuntu-latest", "harness-contract": "ubuntu-latest",
             "capability-matrix": "ubuntu-latest", "policy-lint": "ubuntu-latest",
             "orb-build": "ubuntu-24.04", "orb-unit": "ubuntu-24.04", "orb-browser": "ubuntu-24.04",
-            "orb-performance": "ubuntu-24.04", "orb-desktop-shell": "ubuntu-24.04",
+            "orb-performance": "ubuntu-24.04", "orb-performance-advisory": "ubuntu-24.04", "orb-desktop-shell": "ubuntu-24.04",
             "docker": "ubuntu-latest", "ci-ok": "ubuntu-latest",
         },
         "kernel-abi.yml": {"plan": "ubuntu-latest", "kernel-abi": "ubuntu-latest"},
@@ -132,7 +133,7 @@ class RunnerSelectionTest(unittest.TestCase):
     # Jobs that need Docker (a `container:` image or `docker build`/`run`) stay
     # on hosted runners: lean.ci guests have no Docker daemon. The desktop shell
     # builds release binaries against Ubuntu 24.04 system libraries.
-    DOCKER_JOBS = {"ci.yml": {"orb-browser", "orb-performance", "docker"}, "kernel-abi.yml": set()}
+    DOCKER_JOBS = {"ci.yml": {"orb-browser", "orb-performance", "orb-performance-advisory", "docker"}, "kernel-abi.yml": set()}
     # Short gates (plan, fmt, capability matrix) and the Node-only web jobs run
     # hosted too: on lean.ci they queued up to 104 min for a <1 min job and held
     # back every downstream job (docs/ci/latency.md).
@@ -286,8 +287,11 @@ class PlanTest(unittest.TestCase):
             text = workflow.read_text()
             self.assertIn("scripts/ci_plan.py", text)
             self.assertIn("run_" + job.replace(":", "_").replace("-", "_"), text)
-            pr = re.search(r"(?ms)^  pull_request:\s*\n(.*?)(?=^  [a-zA-Z0-9_-]+:|^\S)", text).group(1)
-            self.assertNotIn("paths", pr, f"{name}.yml pull_request must use the planner, not paths")
+            self.assertNotIn("\n  pull_request:", text, f"{name} must not duplicate the CI plan")
+            ci = (ROOT / ".github/workflows/ci.yml").read_text()
+            pr = re.search(r"(?ms)^  pull_request:\s*\n(.*?)(?=^  [a-zA-Z0-9_-]+:|^\S)", ci).group(1)
+            self.assertNotIn("paths", pr)
+            self.assertIn("ready_for_review", pr)
             patterns = push_paths(workflow)
             self.assertIn(f".github/workflows/{name}.yml", patterns)
             for p in tracked:
@@ -460,7 +464,8 @@ class PlanTest(unittest.TestCase):
     def test_ci_jobs_are_gated_or_always(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         ids = re.findall(r"(?m)^  ([a-z0-9-]+):$", ci.split("\njobs:\n", 1)[1])
-        known = set(ci_plan.all_jobs(DOMAINS)) | {"plan", "ci-ok", "orb-build", "publish-module-cache"}
+        known = {j.removeprefix("wf:") for j in ci_plan.all_jobs(DOMAINS)}
+        known.update({"plan", "ci-ok", "orb-build", "publish-module-cache", "orb-performance-advisory"})
         self.assertEqual(sorted(set(ids) - known), [], "ci.yml job missing from domains")
 
     def test_public_module_cache_publication_is_separate_from_pr_builds(self):
@@ -719,7 +724,8 @@ class ActionsApiTest(unittest.TestCase):
     def test_default_client_uses_scoped_actions_api(self):
         with mock.patch.object(ci_plan, "github_get", return_value={"workflow_runs": []}) as get:
             self.assertEqual(ci_plan.green_receipts(REPOSITORY, "token", "kernel-abi"), [])
-        self.assertIn("kernel-abi.yml", get.call_args.args[2])
+        self.assertIn("kernel-abi.yml", get.call_args_list[0].args[2])
+        self.assertIn("ci.yml/runs?event=pull_request", get.call_args_list[1].args[2])
 
     def test_http_request_limits_bytes_and_does_not_forward_token_on_redirect(self):
         response = mock.MagicMock()
@@ -794,8 +800,120 @@ class PlannerCliVerificationTest(unittest.TestCase):
             result = {**ci_plan.plan(["README.md"], DOMAINS), **INPUTS}
             needs = {"plan": {"result": "success"}, "fmt": {"result": "success"}}
             self.invoke("--write-receipt", str(evidence), env={"CI_PLAN": json.dumps(result),
-                        "CI_NEEDS": json.dumps(needs), "GITHUB_RUN_ID": "10", "GITHUB_RUN_ATTEMPT": "1"})
+                        "CI_NEEDS": json.dumps(needs), "GITHUB_RUN_ID": "10", "GITHUB_RUN_ATTEMPT": "1",
+                        "GITHUB_EVENT_NAME": "push", "GITHUB_SHA": subprocess.check_output(
+                            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()})
             self.assertTrue(ci_plan.valid_receipt(json.loads(evidence.read_text()), "ci", REPOSITORY))
+
+class MergeCandidateTest(unittest.TestCase):
+    def setUp(self):
+        self.sha = "1" * 40
+        self.pr = {"draft": False, "base": {"sha": "2" * 40}, "head": {"sha": "3" * 40}}
+        self.paths = [".github/workflows/ci.yml"]
+        self.plan = {**ci_plan.plan(self.paths, DOMAINS), **INPUTS}
+        self.needs = {j.removeprefix("wf:"): {"result": "success", "outputs": {"verified_sha": self.sha}}
+                      for j in self.plan["jobs"] + ["plan", "orb-build"]}
+        self.needs["orb-browser"]["outputs"] = {f"shard_{i}": self.sha for i in ci_plan.BROWSER_SHARDS}
+        self.needs["orb-performance"] = {"result": "skipped"}
+
+    def verify(self, event="pull_request"):
+        parents = "2" * 40 + " " + "3" * 40
+        with mock.patch.object(ci_plan.subprocess, "check_output", side_effect=[self.sha, parents]), \
+             mock.patch.object(ci_plan, "tree_inputs", return_value=INPUTS), \
+             mock.patch.object(ci_plan, "changed_paths", return_value=self.paths):
+            ci_plan.check_candidate(self.plan, self.needs, "ci", event, self.sha, DOMAINS, self.pr)
+            return ci_plan.verification_receipt(self.plan, self.needs, "ci", REPOSITORY, 1, 1,
+                                                event != "pull_request")
+
+    def test_selected_job_missing_skipped_cancelled_or_failed(self):
+        self.verify()
+        for job in set(self.needs) - {"orb-performance"}:
+            original = self.needs.pop(job)
+            with self.subTest(job=job, state="missing"), self.assertRaises(ValueError):
+                self.verify()
+            for state in ("skipped", "cancelled", "failure"):
+                self.needs[job] = {**original, "result": state}
+                with self.subTest(job=job, state=state), self.assertRaises(ValueError):
+                    self.verify()
+            self.needs[job] = original
+
+    def test_missing_or_stale_matrix_leg_and_callee_even_when_aggregate_passed(self):
+        for job in ("orb-browser", "kernel-abi", "leanui-parity", "android-apk"):
+            outputs = self.needs[job]["outputs"]
+            for key in list(outputs):
+                del outputs[key]
+                with self.subTest(job=job, key=key), self.assertRaises(ValueError):
+                    self.verify()
+                outputs[key] = "4" * 40
+                with self.subTest(job=job, key=key), self.assertRaises(ValueError):
+                    self.verify()
+                outputs[key] = self.sha
+
+    def test_draft_then_ready_and_stale_base_or_head(self):
+        self.pr["draft"] = True
+        with self.assertRaises(ValueError):
+            self.verify()
+        self.pr["draft"] = False
+        self.verify()
+        for ref in ("head", "base"):
+            old = self.pr[ref]
+            self.pr[ref] = {"sha": "6" * 40}
+            with self.assertRaises(ValueError):
+                self.verify()
+            self.pr[ref] = old
+
+    def test_mismatched_tree_narrowed_plan_and_injected_reuse(self):
+        for overrides in ({"tree_hash": "9" * 40}, {"jobs": ["fmt"]}, {"reused": ["test"]},
+                          {"unaffected": ["orb-unit"]}):
+            with mock.patch.dict(self.plan, overrides), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_advisory_failure_cannot_certify_master_performance(self):
+        self.needs["orb-performance-advisory"] = {"result": "failure"}
+        evidence = self.verify()
+        self.assertNotIn("orb-performance", evidence["jobs"] + evidence["unaffected"])
+        with self.assertRaises(ValueError):
+            self.verify("push")
+        self.needs["orb-performance"] = {"result": "success"}
+        with mock.patch.dict(os.environ, PERFORMANCE_VERIFIED="false"), self.assertRaises(ValueError):
+            self.verify("push")
+        with mock.patch.dict(os.environ, PERFORMANCE_VERIFIED="true"):
+            self.assertIn("orb-performance", self.verify("push")["jobs"])
+
+    def test_unselected_work_is_not_required(self):
+        self.paths = ["README.md"]
+        self.plan = {**ci_plan.plan(self.paths, DOMAINS), **INPUTS}
+        self.needs = {"plan": {"result": "success"}, "fmt": {"result": "success"}}
+        self.assertEqual(self.verify()["jobs"], ["fmt"])
+
+    def test_triage_does_not_merge_before_review(self):
+        triage = (ROOT / ".github/workflows/triage.yml").read_text()
+        self.assertIn("enable-auto-merge: false", triage)
+
+    def test_ci_ok_depends_on_selected_workflows_and_every_shard(self):
+        directory = ROOT / ".github/workflows"
+        ci = (directory / "ci.yml").read_text()
+        gate = ci.split("\n  ci-ok:\n", 1)[1]
+        self.assertIn("if: always()\n", gate)
+        needs = set(re.search(r"needs: \[(.*)\]", gate).group(1).split(", "))
+        self.assertEqual(needs, {j.removeprefix("wf:") for j in ci_plan.all_jobs(DOMAINS)}
+                         | {"plan", "orb-build"})
+        for name in ("kernel-abi", "leanui-parity", "android-apk"):
+            callee = name if name != "android-apk" else "android-debug"
+            body = ci.split(f"\n  {name}:\n", 1)[1].split("\n\n", 1)[0]
+            key = "run_wf_" + name.replace("-", "_")
+            self.assertIn(f"needs.plan.outputs.{key} == 'true'", body)
+            self.assertIn(f"uses: ./.github/workflows/{callee}.yml", body)
+            called = (directory / f"{callee}.yml").read_text()
+            self.assertIn("workflow_call:", called)
+            self.assertIn("verified_sha:", called)
+            self.assertNotIn("group: ${{ github.workflow }}-", called)
+            self.assertNotIn("contents: write", called)
+        self.assertIn("shard: " + str(list(ci_plan.BROWSER_SHARDS)), ci)
+        for i in ci_plan.BROWSER_SHARDS:
+            self.assertIn(f"shard_{i}: ${{{{ steps.passed.outputs.shard_{i} }}}}", ci)
+        self.assertIn('shard_${{ matrix.shard }}=$GITHUB_SHA', ci)
+
 
 class PlannerCoverageTest(unittest.TestCase):
     def test_invalid_domain_requires_jobs(self):
