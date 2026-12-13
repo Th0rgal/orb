@@ -1005,6 +1005,22 @@ object OrbKernel {
         elanRootOwned: Int
     ): Int
 
+    @JvmStatic
+    external fun orbRecoverAnswerStep(
+        version: Int,
+        sameScope: Int,
+        terminalKind: Int,
+        exhausted: Int,
+        covered: Long,
+        after: Long,
+        through: Long,
+        terminalSeq: Long,
+        messageSeq: Long,
+        revision: Long,
+        rowSeq: Long,
+        rowRevision: Long
+    ): Int
+
     data class WorkfoldVerdict(val foldItem: Boolean, val foldHasToolNext: Boolean)
 
     private fun bInt(v: Boolean): Int = if (v) 1 else 0

@@ -55,7 +55,7 @@ BIN = {
 }
 # Emitted unconditionally (unused macros are harmless), in this order.
 MACROS = [
-    ("uint8", ["dec_eq", "dec_lt", "dec_le", "to_uint32", "to_uint64"]),
+    ("uint8", ["dec_eq", "dec_lt", "dec_le", "add", "to_uint32", "to_uint64"]),
     ("uint32", ["dec_eq", "dec_lt", "dec_le", "add", "sub", "mul", "lor", "land", "xor", "shift_left", "shift_right", "to_uint64"]),
     ("uint64", ["dec_eq", "dec_lt", "dec_le", "add", "sub", "mul", "div", "mod", "lor", "land", "xor",
                 "shift_left", "shift_right", "to_uint32"]),

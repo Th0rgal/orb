@@ -8,6 +8,24 @@ import org.junit.Test
 
 class OrbKernelTest {
     @Test
+    fun recoveryMatchesSharedLeanFixtures() {
+        val cases = OrbJSON.dictList(OrbSpec.dict("fixtures/answer-recovery.json")["cases"])
+        assertTrue(cases.isNotEmpty())
+        for (c in cases) {
+            val tags = (c["tags"] as List<*>).map { (it as Number).toInt() }
+            val w = (c["words"] as List<*>).map { (it as String).toULong().toLong() }
+            val result = OrbKernel.orbRecoverAnswerStep(
+                tags[0], tags[1], tags[2], tags[3],
+                w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]
+            )
+            assertEquals(c["name"] as String, (c["code"] as Number).toInt(), result)
+        }
+        // Casts must not let malformed versions or flags alias valid values.
+        assertEquals(0, OrbKernel.orbRecoverAnswerStep(257, 1, 1, 0, 84, 84, 94, 94, 93, 2, 93, 2))
+        assertEquals(0, OrbKernel.orbRecoverAnswerStep(1, 1, 1, -1, 84, 84, 94, 94, 93, 2, 93, 2))
+    }
+
+    @Test
     fun nativeJniLoadedAndSteppersMatchFixtures() {
         assertTrue("OrbKernel JNI library should load on JVM", OrbKernel.nativeLoaded)
         assertEquals("now", OrbKernel.relativeTimeString(0))

@@ -59,10 +59,10 @@ def validate(data: dict) -> None:
                 raise ManifestError(f"{name}.{p['name']}: unsupported type {p['type']}")
             if not IDENT.match(p["name"]):
                 raise ManifestError(f"{name}: bad parameter name {p['name']!r}")
-            if p.get("jni") not in (None, "sat_u8"):
+            if p.get("jni") not in (None, "sat_u8", "guard_u8"):
                 raise ManifestError(f"{name}.{p['name']}: unknown jni conversion {p['jni']}")
-            if p.get("jni") == "sat_u8" and p["type"] != "uint8_t":
-                raise ManifestError(f"{name}.{p['name']}: sat_u8 requires uint8_t")
+            if p.get("jni") in ("sat_u8", "guard_u8") and p["type"] != "uint8_t":
+                raise ManifestError(f"{name}.{p['name']}: JNI byte conversion requires uint8_t")
         jni = fn.get("jni")
         if jni:
             if fn.get("internal"):
@@ -92,6 +92,9 @@ def render_header(data: dict) -> str:
 
 
 def jni_arg(p: dict) -> str:
+    if p.get("jni") == "guard_u8":
+        # Out-of-domain flag values must not alias valid tags after narrowing.
+        return f"((uint32_t){p['name']} > 255 ? 255 : (uint8_t){p['name']})"
     if p.get("jni") == "sat_u8":
         return f"sat_u8({p['name']})"
     return f"({p['type']}){p['name']}"
