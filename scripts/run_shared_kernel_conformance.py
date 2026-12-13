@@ -426,7 +426,7 @@ def public_export_functions(manifest):
     # `internal` also marks public-prefix steppers not exposed to mobile.
     # The roadmap includes those steppers; exclude only the compiler helper.
     functions = [f for f in manifest["functions"] if f["name"].startswith(("orb_", "leansys_"))]
-    if len(functions) != 190 or len(manifest["functions"]) != 191:
+    if len(functions) != 191 or len(manifest["functions"]) != 192:
         raise ValueError("public export inventory changed; qualify the new surface explicitly")
     return functions
 
@@ -442,8 +442,12 @@ def build_corpus(functions):
                 cap = (1 << bits[p["type"]]) - 1
                 args.append([0, 1, 2, 3, cap, cap - 1, rng.randrange(cap + 1), rng.randrange(cap + 1)][kind])
             cases.append({"id": len(cases), "symbol": f["name"], "args": args})
-        if f["name"] == "orb_recover_answer_step":
-            fixtures = ORB / "shared/orb-spec/fixtures/answer-recovery.json"
+        fixture = {
+            "orb_recover_answer_step": "answer-recovery.json",
+            "orb_send_reconcile_step": "send-reconciliation.json",
+        }.get(f["name"])
+        if fixture:
+            fixtures = ORB / "shared/orb-spec/fixtures" / fixture
             for row in json.loads(fixtures.read_text())["cases"]:
                 args = row["tags"] + list(map(int, row["words"]))
                 cases.append({"id": len(cases), "symbol": f["name"], "args": args})

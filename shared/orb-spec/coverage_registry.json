@@ -1,10 +1,10 @@
 {
   "schema_version": "orb-coverage-registry-v1",
   "acceptance": "INCOMPLETE",
-  "total_exports": 191,
+  "total_exports": 192,
   "counts_by_status": {
     "partial": 127,
-    "unconnected": 64
+    "unconnected": 65
   },
   "entries": [
     {
@@ -45,11 +45,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -122,11 +122,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -199,11 +199,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -276,11 +276,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -358,11 +358,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -435,11 +435,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -512,11 +512,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -589,11 +589,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -666,11 +666,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -743,11 +743,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -820,11 +820,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -903,11 +903,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -992,11 +992,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -1070,11 +1070,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -1147,11 +1147,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -1224,11 +1224,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -1301,11 +1301,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -1378,11 +1378,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -1493,11 +1493,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -1619,11 +1619,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -1696,11 +1696,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -1773,11 +1773,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -1850,11 +1850,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -1943,11 +1943,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -2021,11 +2021,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -2098,11 +2098,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -2239,11 +2239,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -2316,11 +2316,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -2393,11 +2393,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -2470,11 +2470,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -2547,11 +2547,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -2624,11 +2624,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -3085,11 +3085,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -3169,11 +3169,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -3248,11 +3248,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -3327,11 +3327,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -3405,11 +3405,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -3482,11 +3482,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -3587,11 +3587,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -3679,11 +3679,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -3764,11 +3764,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -3848,11 +3848,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -3926,11 +3926,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -4003,11 +4003,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -4080,11 +4080,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -4157,11 +4157,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -4250,11 +4250,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -4338,11 +4338,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -4427,11 +4427,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -4521,11 +4521,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -4619,11 +4619,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -4717,11 +4717,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -4815,11 +4815,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -4913,11 +4913,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -5016,11 +5016,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -5119,11 +5119,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -5206,7 +5206,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -5293,7 +5293,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -5438,7 +5438,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -5545,7 +5545,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -5611,7 +5611,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -5725,7 +5725,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -5934,7 +5934,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -6057,7 +6057,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -6133,7 +6133,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -6199,7 +6199,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -6269,11 +6269,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -6346,11 +6346,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -6423,11 +6423,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -6515,11 +6515,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -6597,11 +6597,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -6690,11 +6690,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -6773,11 +6773,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -6850,11 +6850,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -6932,11 +6932,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -7019,11 +7019,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -7101,11 +7101,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -7183,11 +7183,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -7255,7 +7255,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -7319,7 +7319,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -7399,7 +7399,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -7511,7 +7511,7 @@
         "sources": [
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/OrbCore/OrbCore/HostObservers.lean",
@@ -7585,11 +7585,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -7662,11 +7662,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -7744,11 +7744,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -7826,11 +7826,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -7913,11 +7913,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -7995,11 +7995,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -8082,11 +8082,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -8169,11 +8169,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -8251,11 +8251,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -8333,11 +8333,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -8410,11 +8410,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -8487,11 +8487,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -8564,11 +8564,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -8646,11 +8646,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -8728,11 +8728,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -8810,11 +8810,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -8892,11 +8892,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -8969,11 +8969,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -9046,11 +9046,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -9123,11 +9123,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -9200,11 +9200,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -9277,11 +9277,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -9354,11 +9354,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -9431,11 +9431,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -9513,11 +9513,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -9595,11 +9595,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -9672,11 +9672,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -9749,11 +9749,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -9826,11 +9826,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -9903,11 +9903,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -9980,11 +9980,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -10057,11 +10057,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -10134,11 +10134,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -10211,11 +10211,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -10288,11 +10288,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -10365,11 +10365,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -10442,11 +10442,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -10519,11 +10519,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -10596,11 +10596,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -10673,11 +10673,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -10750,11 +10750,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -10827,11 +10827,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -10904,11 +10904,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -10981,11 +10981,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -11058,11 +11058,11 @@
         "sources": [
           {
             "path": "lean/Orb/Kernel.lean",
-            "sha256": "799bbfd91ddc93ccbb0aa29676d28be534be60a2b208f87a902fc17a6a4228a6"
+            "sha256": "131d1bd23597debe10f9bcabd3b0bc4b6ccd2a6ce0e4ca831238b22ebe889c76"
           },
           {
             "path": "shared/orb-spec/kernel_abi.json",
-            "sha256": "b7d4029a0b6f551529ec721bde67c5ead9ff8e32889ecaf393358496819bf831"
+            "sha256": "5d56121c8fcf015df8285bd2f31aeecebc8f7ffb515e1cf4f46e20997a6b07b5"
           },
           {
             "path": "lean/Orb/Spec.lean",
@@ -11165,6 +11165,22 @@
       "export": "orb_recover_answer_step",
       "requirement": "Inventory ABI declaration orb_recover_answer_step; behavioral acceptance pending",
       "model": "Orb.Kernel.recoverAnswerStep",
+      "theorems": [],
+      "authoritative_callers": [],
+      "adapter_tests": [],
+      "status": "unconnected",
+      "assumptions": [
+        "Scalar inputs are supplied by the host; freshness and enforcement are not established here.",
+        "Symbolic cpuFuel annotations do not establish runtime complexity or branch-free execution."
+      ],
+      "blockers": [
+        "Proof-to-export, authoritative caller and executed adapter-test links require explicit review."
+      ]
+    },
+    {
+      "export": "orb_send_reconcile_step",
+      "requirement": "Inventory ABI declaration orb_send_reconcile_step; behavioral acceptance pending",
+      "model": "Orb.Kernel.sendReconcileStep",
       "theorems": [],
       "authoritative_callers": [],
       "adapter_tests": [],
