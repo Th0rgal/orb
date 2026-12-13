@@ -1085,6 +1085,42 @@ private def proxyHealthClientShapeContract (app : CoreAppState) (store : CoreSto
     discard <| execParamQuery store.missionsDb "DELETE FROM proxy_outcomes;" #[]
   return failures
 
+private def usageSummaryAccountingContract (app : CoreAppState) (store : CoreStore) (jwt : String)
+    (now wallNow : UInt64) : IO (Array String) := do
+  let mut failures : Array String := #[]
+  -- A cached prompt counts once and reasoning is already part of output.
+  let usage := extractProxyUsage
+    "{\"usage\":{\"input_tokens\":13,\"input_tokens_details\":{\"cached_tokens\":3},\"output_tokens\":6,\"output_tokens_details\":{\"reasoning_tokens\":2}}}".toUTF8
+  let path := "/api/ai/usage/summary?window=24h&model=gpt-6-astra"
+  for provider in #["openai", "openrouter"] do
+    recordProxyUsage store wallNow "gpt-6-astra" provider "acct" "" "" "api" usage
+  let summary ← getJson app jwt path now
+  let models := (summary.fieldArr? "by_model").getD #[]
+  let recent := (summary.fieldArr? "recent").getD #[]
+  if models.size != 1 || models[0]!.field? "provider" != some .null ||
+      models[0]!.fieldNat? "requests" != some 2 || models[0]!.fieldNat? "total_tokens" != some 38 ||
+      models[0]!.fieldNat? "billable_tokens" != some 32 || models[0]!.fieldNat? "reasoning_tokens" != some 4 ||
+      recent.size != 2 || !recent.all (fun r => r.fieldNat? "total_tokens" == some 19) then
+    failures := failures.push s!"usage/summary: mixed providers or repeated reasoning in {renderCompact summary}"
+  let filtered ← getJson app jwt (path ++ "&provider=openai") now
+  let single := (filtered.fieldArr? "by_model").getD #[]
+  if single.size != 1 || single[0]!.fieldStr? "provider" != some "openai" ||
+      single[0]!.fieldNat? "total_tokens" != some 19 then
+    failures := failures.push s!"usage/summary: filtered model attribution in {renderCompact filtered}"
+  -- Put one event in each intersected hour with a spare hour of window
+  -- slack so this assertion does not depend on the current minute.
+  let .ok _ ← execParamQuery store.missionsDb
+    ("WITH RECURSIVE hours(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM hours WHERE i<168) " ++
+     "INSERT INTO proxy_usage(timestamp,model,input_tokens,provider,account_id) " ++
+     "SELECT strftime('%Y-%m-%dT%H:%M:%SZ',CAST(?1 AS INTEGER)-3600*i,'unixepoch')," ++
+     "'gemini-hourly',1,'antigravity','native:antigravity' FROM hours;") #[toString wallNow]
+    | throw (IO.userError "hourly usage fixture failed")
+  let hourly ← getJson app jwt "/api/ai/usage/summary?window=169h&model=gemini-hourly" now
+  if ((hourly.fieldArr? "by_hour").getD #[]).size != 169 ||
+      (hourly.fieldOrNull "totals").fieldNat? "requests" != some 169 then
+    failures := failures.push "usage/summary: missing the first partial hour of a rolling week"
+  return failures
+
 /-- Contract test for `GET /api/ai/usage/summary`: verifies additive client-read fields
     (`since`, `by_route`, `by_root_mission`, `by_hour`, `by_mission`, flattened `UsageTotals`
     field `requests` on `totals`/`today`/`this_week` and every group/day/hour row,
@@ -1255,6 +1291,7 @@ private def usageSummaryClientShapeContract (app : CoreAppState) (store : CoreSt
     let days30 := (s30d.fieldArr? "by_day").getD #[]
     if !(days30.any (fun d => d.fieldStr? "day" == some day20dPrefix)) then
       failures := failures.push s!"usage/summary: window=30d by_day missing 20-day-old row ({day20dPrefix}), got {days30.size} days: {renderCompact (.arr days30)}"
+    failures := failures ++ (← usageSummaryAccountingContract app store jwt now wallNow)
   finally
     discard <| execParamQuery store.missionsDb "DELETE FROM proxy_usage;" #[]
     discard <| execParamQuery store.missionsDb
