@@ -13,6 +13,7 @@ import argparse
 import fnmatch
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import time
 import tomllib
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -172,23 +174,28 @@ def valid_receipt(receipt, workflow, repository):
     def hash_value(value, lengths):
         return isinstance(value, str) and len(value) in lengths and bool(re.fullmatch("[0-9a-f]+", value))
 
+    def run_id(value):
+        return isinstance(value, str) and bool(re.fullmatch(r"[1-9][0-9]{0,19}", value))
+
+    def jobs(value):
+        return (isinstance(value, list) and all(isinstance(j, str) for j in value)
+                and len(set(value)) == len(value))
+
     return (isinstance(receipt, dict)
-            and receipt.get("version") == RECEIPT_VERSION
+            and type(receipt.get("version")) is int and receipt["version"] == RECEIPT_VERSION
             and receipt.get("workflow") == workflow
             and receipt.get("repository") == repository
-            and isinstance(receipt.get("jobs"), list)
-            and all(isinstance(j, str) for j in receipt["jobs"])
-            and isinstance(receipt.get("unaffected", []), list)
-            and all(isinstance(j, str) for j in receipt.get("unaffected", []))
+            and jobs(receipt.get("jobs")) and jobs(receipt.get("unaffected"))
+            and set(receipt["jobs"]).isdisjoint(receipt["unaffected"])
             and hash_value(receipt.get("tree_hash"), (40, 64))
             and hash_value(receipt.get("orb_build_hash"), (64,))
-            and str(receipt.get("run_id", "")).isdigit()
-            and isinstance(receipt.get("run_attempt"), int)
-            and receipt["run_attempt"] > 0
-            and (receipt.get("dist_run_id", "") == ""
-                 or str(receipt["dist_run_id"]).isdigit())
-            and (receipt.get("desktop_run_id", "") == ""
-                 or str(receipt["desktop_run_id"]).isdigit()))
+            and hash_value(receipt.get("desktop_build_hash"), (64,))
+            and isinstance(receipt.get("domain_hashes"), dict)
+            and all(hash_value(h, (64,)) for h in receipt["domain_hashes"].values())
+            and run_id(receipt.get("run_id"))
+            and type(receipt.get("run_attempt")) is int and receipt["run_attempt"] > 0
+            and all(receipt.get(k, "") == "" or run_id(receipt[k])
+                    for k in ("dist_run_id", "desktop_run_id")))
 
 
 def github_get(repository, token, path, binary=False):
@@ -213,47 +220,99 @@ def github_get(repository, token, path, binary=False):
     return data if binary else json.loads(data)
 
 
-def green_receipts(repository, token, workflow, get=None):
-    """Find exact checkout-tree evidence, including PR synthetic merge trees.
+# Misses cost a normal run. One broken endpoint or artifact must not hide
+# valid evidence from a different run.
+LOOKUP_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError,
+                 RuntimeError, EOFError, zipfile.BadZipFile, zlib.error)
 
-    PR run.head_sha is usually the PR *head*, not the checkout's merge commit.
-    An artifact produced by the green run records the actual tested tree. Cache
-    entries on refs/pull/*/merge cannot be restored by master, so this read-only
-    API path bridges the branch cache boundary. Missing/expired evidence is a miss.
-    """
+
+def green_receipts(repository, token, workflow, get=None, *, inputs=None, hint=None):
+    """Read immutable Actions evidence. Restored cache bytes never prove a pass."""
     get = get or (lambda path, binary=False: github_get(repository, token, path, binary))
     receipts = []
+    tree = inputs["tree_hash"] if inputs else None
     deadline = time.monotonic() + 25
-    # Bounded lookup: misses cost a normal run, never an unverified skip.
-    runs = get(f"actions/workflows/{WORKFLOWS[workflow]}/runs?status=success&per_page=20")["workflow_runs"]
+
+    def runs(source, query=""):
+        filename = WORKFLOWS[source]
+        try:
+            rows = get(f"actions/workflows/{filename}/runs?{query}status=success&per_page=20")["workflow_runs"]
+        except LOOKUP_ERRORS:
+            return []
+        eligible = []
+        for run in rows if isinstance(rows, list) else []:
+            if not isinstance(run, dict):
+                continue
+            if (run.get("status") != "completed" or run.get("conclusion") != "success"
+                    or run.get("path") != f".github/workflows/{filename}"
+                    or run.get("event") not in ("pull_request", "push")
+                    or (run["event"] == "push" and run.get("head_branch") not in ("master", "main"))
+                    or not all(isinstance(run.get(key), dict) and run[key].get("full_name") == repository
+                               for key in ("repository", "head_repository"))
+                    or not isinstance(run.get("head_commit"), dict)
+                    or (workflow == "kernel-abi" and tree and run["head_commit"].get("tree_id") != tree)
+                    or type(run.get("id")) is not int or type(run.get("run_attempt")) is not int
+                    or str(run["id"]) == os.environ.get("GITHUB_RUN_ID")):
+                continue
+            eligible.append(run)
+        return sorted(eligible, key=lambda r: (r["head_commit"].get("tree_id") != tree, str(r["id"]) != hint))
+
+    # Kernel certificates can belong to standalone or reusable runs. Interleave
+    # the two lists so a page of unrelated PRs cannot consume the entire budget.
+    sources = [runs(workflow)]
     if workflow == "kernel-abi":
-        # Reusable workflow artifacts belong to the calling CI run. A PR
-        # certificate still comes from kernel-ok, never the CI receipt.
-        runs = get("actions/workflows/ci.yml/runs?event=pull_request&status=success&per_page=20")["workflow_runs"] + runs
-    for run in runs:
+        sources.append(runs("ci", "event=pull_request&"))
+    for run in itertools.chain.from_iterable(itertools.zip_longest(*sources)):
         if time.monotonic() >= deadline:
             break
-        if (run.get("status") != "completed" or run.get("conclusion") != "success"
-                or run.get("event") not in {"pull_request", "push"}
-                or str(run["id"]) == os.environ.get("GITHUB_RUN_ID")):
+        if run is None:
             continue
         try:
             artifacts = get(f"actions/runs/{run['id']}/artifacts?per_page=100")["artifacts"]
-            for artifact in artifacts:
-                if artifact["name"] != f"{workflow}-verification" or artifact.get("expired"):
+            matches = [a for a in artifacts if a.get("name") == f"{workflow}-verification"]
+            if len(matches) != 1:
+                continue
+            artifact = matches[0]
+            producer = artifact["workflow_run"]
+            if (artifact.get("expired") is not False or producer["id"] != run["id"]
+                    or not (producer["repository_id"] == producer["head_repository_id"] == run["repository"]["id"])
+                    or type(artifact["id"]) is not int or time.monotonic() >= deadline):
+                continue
+            raw = get(f"actions/artifacts/{artifact['id']}/zip", binary=True)
+            if artifact.get("digest") != "sha256:" + hashlib.sha256(raw).hexdigest():
+                continue
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                if archive.namelist() != ["verified.json"]:
                     continue
-                raw = get(f"actions/artifacts/{artifact['id']}/zip", binary=True)
-                with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                    info = archive.getinfo("verified.json")
-                    if info.file_size > 1024 * 1024:
+                info = archive.getinfo("verified.json")
+                if info.file_size > 1024 * 1024:
+                    continue
+                receipt = json.loads(archive.read(info))
+            # PRs test a synthetic merge. If its tree differs from the head
+            # recorded independently by GitHub, conservatively run again.
+            if (valid_receipt(receipt, workflow, repository)
+                    and receipt["tree_hash"] == run["head_commit"].get("tree_id")
+                    and receipt["run_id"] == str(run["id"])
+                    and receipt["run_attempt"] == run["run_attempt"]
+                    and (run["event"] != "pull_request" or all(
+                        receipt.get(k, "") in ("", receipt["run_id"])
+                        for k in ("dist_run_id", "desktop_run_id")))):
+                # A cross-tree artifact can supply build bytes, never test
+                # results. Recompute its claimed inputs from local Git objects.
+                # A missing PR tree or a modified build definition is a miss.
+                if tree and receipt["tree_hash"] != tree:
+                    if not any(receipt.get(run_key) and receipt[build_key] == inputs[build_key]
+                               for run_key, build_key in (("dist_run_id", "orb_build_hash"),
+                                                          ("desktop_run_id", "desktop_build_hash"))):
                         continue
-                    receipt = json.loads(archive.read(info))
-                if (valid_receipt(receipt, workflow, repository)
-                        and str(receipt.get("run_id")) == str(run["id"])
-                        and receipt.get("run_attempt") == run.get("run_attempt")):
-                    receipts.append(receipt)
-        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
-            # An expired artifact or API error is not evidence.
+                    try:
+                        actual = tree_inputs(receipt["tree_hash"])
+                    except subprocess.CalledProcessError:
+                        continue
+                    if any(receipt[k] != v for k, v in actual.items()):
+                        continue
+                receipts.append(receipt)
+        except LOOKUP_ERRORS:
             continue
     return receipts
 
@@ -269,6 +328,8 @@ def reuse_verified(result, inputs, receipts, workflow, repository):
         if not valid_receipt(receipt, workflow, repository):
             continue
         if receipt["tree_hash"] == inputs["tree_hash"]:
+            if any(receipt[k] != inputs[k] for k in ("domain_hashes", "orb_build_hash", "desktop_build_hash")):
+                continue
             reused.update(set(receipt["jobs"]) & set(result["jobs"]) & allowed - set(ALWAYS))
             unaffected.update(set(receipt.get("unaffected", [])) & set(result["jobs"]) & allowed - set(ALWAYS))
         if (not dist_run_id and receipt.get("orb_build_hash") == inputs["orb_build_hash"]
@@ -445,15 +506,21 @@ def main(argv=None):
     result = plan(paths, domains, args.event, args.ref, force)
     receipts = []
     repository, token = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GITHUB_TOKEN", "")
-    if args.event == "push" and args.ref in FULL_REFS and not args.report_only:
+    if (args.event == "push" and args.ref in FULL_REFS and not args.report_only
+            and os.environ.get("ORB_COLD_PROJECT") != "1"):
+        hint = None
         if args.receipt:
             try:
-                receipts.append(json.loads(Path(args.receipt).read_text()))
-            except (OSError, ValueError):
+                with Path(args.receipt).open("rb") as f:
+                    data = f.read(1024 * 1024 + 1)
+                cached = json.loads(data) if len(data) <= 1024 * 1024 else None
+                if valid_receipt(cached, args.workflow, repository) and cached["tree_hash"] == inputs["tree_hash"]:
+                    hint = cached["run_id"]
+            except (OSError, ValueError, RecursionError):
                 pass
         if repository and token:
             try:
-                receipts.extend(green_receipts(repository, token, args.workflow))
+                receipts.extend(green_receipts(repository, token, args.workflow, inputs=inputs, hint=hint))
             except (OSError, ValueError, KeyError):
                 print("Verification lookup unavailable; running checks without API reuse.", file=sys.stderr)
     result = reuse_verified(result, inputs, receipts, args.workflow, repository)

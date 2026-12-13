@@ -626,6 +626,15 @@ class VerificationTest(unittest.TestCase):
         self.assertEqual(self.apply([receipt("kernel-abi", jobs=["wf:kernel-abi"])],
                                     "kernel-abi")["reused"], ["wf:kernel-abi"])
 
+    def test_inconsistent_input_evidence_is_a_full_miss(self):
+        for changes in ({"run_attempt": True}, {"run_id": "0"}, {"run_id": "٠١"},
+                        {"dist_run_id": "001"}, {"desktop_run_id": -1},
+                        {"unaffected": ["orb-unit"]}, {"jobs": ["orb-unit", "orb-unit"]},
+                        {"domain_hashes": None}, {"domain_hashes": {"orb_web": "e" * 64}},
+                        {"desktop_build_hash": "e" * 64}, {"orb_build_hash": "e" * 64}):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.apply([receipt(**changes)]), self.apply([]))
+
     def test_receipt_records_real_successes_and_unaffected_jobs_separately(self):
         result = {**ci_plan.plan(["orb/src/Sidebar.tsx"], DOMAINS), **INPUTS}
         needs = {j: {"result": "success"} for j in result["jobs"]}
@@ -685,14 +694,28 @@ class VerificationTest(unittest.TestCase):
 
 
 class ActionsApiTest(unittest.TestCase):
+    @staticmethod
+    def run_info(**changes):
+        repo = {"full_name": REPOSITORY, "id": 9}
+        return {"id": 10, "status": "completed", "conclusion": "success",
+                "event": "pull_request", "run_attempt": 1, "head_sha": "not-the-merge-tree",
+                "path": ".github/workflows/ci.yml", "repository": repo, "head_repository": repo,
+                "head_commit": {"tree_id": INPUTS["tree_hash"]}, **changes}
+
+    @staticmethod
+    def artifact(payload, **changes):
+        digest = ci_plan.hashlib.sha256(payload if isinstance(payload, bytes) else b"").hexdigest()
+        return {"id": 20, "name": "ci-verification", "expired": False, "digest": "sha256:" + digest,
+                "workflow_run": {"id": 10, "repository_id": 9, "head_repository_id": 9}, **changes}
+
     def runs(self, payload=None, runs=None, artifacts=None, **kw):
-        run = {"id": 10, "status": "completed", "conclusion": "success",
-               "event": "pull_request", "run_attempt": 1, "head_sha": "not-the-merge-tree"}
-        artifact = {"id": 20, "name": "ci-verification", "expired": False}
+        raw = archive_receipt(receipt()) if payload is None else payload
         responses = {
-            "actions/workflows/ci.yml/runs?status=success&per_page=20": {"workflow_runs": [run] if runs is None else runs},
-            "actions/runs/10/artifacts?per_page=100": {"artifacts": [artifact] if artifacts is None else artifacts},
-            "actions/artifacts/20/zip": archive_receipt(receipt()) if payload is None else payload,
+            "actions/workflows/ci.yml/runs?status=success&per_page=20": {
+                "workflow_runs": [self.run_info()] if runs is None else runs},
+            "actions/runs/10/artifacts?per_page=100": {
+                "artifacts": [self.artifact(raw)] if artifacts is None else artifacts},
+            "actions/artifacts/20/zip": raw,
         }
         def get(path, binary=False):
             value = responses[path]
@@ -709,7 +732,7 @@ class ActionsApiTest(unittest.TestCase):
         self.assertEqual(self.runs(payload=archive_receipt(receipt(repository="fork/orb"))), [])
 
     def test_failed_pending_cancelled_manual_and_current_runs_are_ignored(self):
-        base = {"id": 10, "status": "completed", "conclusion": "success", "event": "push"}
+        base = self.run_info(event="push", head_branch="master")
         for changes in ({"status": "in_progress"}, {"conclusion": "failure"},
                         {"conclusion": "cancelled"}, {"event": "workflow_dispatch"}, {"id": 999}):
             self.assertEqual(self.runs(runs=[{**base, **changes}]), [])
@@ -722,6 +745,61 @@ class ActionsApiTest(unittest.TestCase):
                         archive_receipt(receipt(), "other.json"),
                         archive_receipt({"oversized": "x" * (1024 * 1024)}), OSError("API down")):
             self.assertEqual(self.runs(payload=payload), [])
+
+    def test_isolate_producer_tree_digest_and_attempt(self):
+        for changes in ({"head_repository": {"full_name": "fork/orb"}}, {"repository": None},
+                        {"head_commit": {"tree_id": "d" * 40}}, {"path": ".github/workflows/other.yml"},
+                        {"event": "push", "head_branch": "release/example"}, {"run_attempt": True}):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.runs(runs=[self.run_info(**changes)]), [])
+        raw = archive_receipt(receipt())
+        artifact = self.artifact(raw)
+        for changes in ({"digest": None}, {"digest": "sha256:" + "a" * 64},
+                        {"workflow_run": {**artifact["workflow_run"], "id": 11}},
+                        {"workflow_run": {**artifact["workflow_run"], "head_repository_id": 11}}):
+            self.assertEqual(self.runs(payload=raw, artifacts=[{**artifact, **changes}]), [])
+        self.assertEqual(self.runs(payload=raw, artifacts=[artifact, artifact]), [])
+        self.assertEqual(self.runs(payload=archive_receipt(receipt(dist_run_id="11"))), [])
+        self.assertEqual(self.runs(payload=archive_receipt(receipt(desktop_run_id="11"))), [])
+
+    def test_cross_tree_build_requires_independent_git_inputs(self):
+        other = "d" * 40
+        raw = archive_receipt(receipt(tree_hash=other))
+        kwargs = dict(runs=[self.run_info(head_commit={"tree_id": other})], inputs=INPUTS)
+        with mock.patch.object(ci_plan, "tree_inputs", return_value={**INPUTS, "tree_hash": other}) as lookup:
+            self.assertEqual(self.runs(payload=raw, **kwargs)[0]["dist_run_id"], "10")
+            lookup.assert_called_once_with(other)
+            lookup.return_value["orb_build_hash"] = "c" * 64
+            self.assertEqual(self.runs(payload=raw, **kwargs), [])
+            lookup.side_effect = subprocess.CalledProcessError(1, ["git"])
+            self.assertEqual(self.runs(payload=raw, **kwargs), [])
+
+    def test_kernel_sources_share_budget_and_isolate_errors(self):
+        raw = archive_receipt(receipt("kernel-abi", jobs=["wf:kernel-abi"], dist_run_id=""))
+        kernel = self.run_info(path=".github/workflows/kernel-abi.yml", event="push", head_branch="master")
+        for reusable in (False, True):
+            for broken in (False, True):
+                calls = []
+                def get(path, binary=False):
+                    if path.startswith("actions/workflows/"):
+                        is_ci = "ci.yml" in path
+                        if is_ci == reusable:
+                            return {"workflow_runs": [self.run_info() if is_ci else kernel]}
+                        if broken:
+                            raise OSError("one endpoint unavailable")
+                        return {"workflow_runs": [dict(kernel if not is_ci else self.run_info(), id=i)
+                                                  for i in range(11, 31)]}
+                    if path.startswith("actions/runs/"):
+                        calls.append(path)
+                        return {"artifacts": [self.artifact(raw, name="kernel-abi-verification")]
+                                if "/10/" in path else []}
+                    return raw
+
+                with self.subTest(reusable=reusable, broken=broken), mock.patch.object(
+                        ci_plan.time, "monotonic", side_effect=lambda: 26 if len(calls) > 2 else 0):
+                    result = ci_plan.green_receipts(REPOSITORY, "test", "kernel-abi", get=get)
+                    self.assertEqual([r["run_id"] for r in result], ["10"])
+                    self.assertIn("actions/runs/10/artifacts?per_page=100", calls[:2])
 
     def test_api_lookup_is_bounded(self):
         with mock.patch.object(ci_plan.time, "monotonic", side_effect=[0, 26]):
@@ -753,7 +831,7 @@ class ActionsApiTest(unittest.TestCase):
 
 class PlannerCliVerificationTest(unittest.TestCase):
     def invoke(self, *args, env=None):
-        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": REPOSITORY, "GITHUB_TOKEN": ""}), \
+        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": REPOSITORY, "GITHUB_TOKEN": "", "ORB_COLD_PROJECT": "0"}), \
              mock.patch.dict(os.environ, env or {}), \
              mock.patch.object(ci_plan, "tree_inputs", return_value=INPUTS), \
              mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
@@ -765,8 +843,16 @@ class PlannerCliVerificationTest(unittest.TestCase):
             cached, paths, output, summary = [Path(directory, n) for n in ("r.json", "p.txt", "o.txt", "s.md")]
             cached.write_text(json.dumps(receipt()))
             paths.write_text("orb/src/Sidebar.tsx\n")
-            result = self.invoke("--paths-file", str(paths), "--event", "push", "--ref", "master",
-                                 "--receipt", str(cached), "--github-output", str(output), "--summary", str(summary))
+            args = ["--paths-file", str(paths), "--event", "push", "--ref", "master", "--receipt", str(cached)]
+            self.assertEqual(self.invoke(*args)["jobs"], ci_plan.all_jobs(DOMAINS))
+            with mock.patch.object(ci_plan, "green_receipts", return_value=[]) as api:
+                miss = self.invoke(*args, env={"GITHUB_TOKEN": "test"})
+                self.assertEqual(api.call_args.kwargs["hint"], "10")
+                self.assertEqual(miss["jobs"], ci_plan.all_jobs(DOMAINS))
+                self.assertEqual(miss["dist_run_id"], "")
+            with mock.patch.object(ci_plan, "green_receipts", return_value=[receipt()]):
+                result = self.invoke(*args, "--github-output", str(output), "--summary", str(summary),
+                                     env={"GITHUB_TOKEN": "test"})
             self.assertEqual(result["reused"], ["orb-browser", "orb-unit"])
             self.assertIn(INPUTS["tree_hash"], output.read_text())
             self.assertIn("Previously passed", summary.read_text())
@@ -776,6 +862,15 @@ class PlannerCliVerificationTest(unittest.TestCase):
                                      "--receipt", str(cached), env={"GITHUB_TOKEN": "test"})
                 self.assertEqual(result["reused"], ["orb-browser", "orb-unit"])
                 api.assert_called_once()
+
+    def test_cold_push_reads_neither_cached_passes_nor_remote_evidence(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(ci_plan, "green_receipts") as api:
+            path = Path(directory, "cached.json")
+            path.write_text(json.dumps(receipt()))
+            result = self.invoke("--event", "push", "--ref", "master", "--receipt", str(path),
+                                 env={"GITHUB_TOKEN": "test", "ORB_COLD_PROJECT": "1"})
+            self.assertEqual(result["jobs"], ci_plan.all_jobs(DOMAINS))
+            api.assert_not_called()
 
     def test_cli_api_failure_missing_token_or_no_proof_runs_everything(self):
         with mock.patch.object(ci_plan, "green_receipts", side_effect=OSError("rate limited")), \
