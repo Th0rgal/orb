@@ -546,7 +546,12 @@ export class TranscriptReducer {
           return;
         }
         if(!isNativeReceipt){
-          const prevFinal = this.lastFinal != null && this.lastFinal > this.lastUser && this.lastFinal === this.items.length - 1 ? this.items[this.lastFinal] : undefined;
+          const prior = this.lastFinal != null && this.lastFinal > this.lastUser ? this.items[this.lastFinal] : undefined;
+          // Completion can settle cumulative prose before the tools following it.
+          // Only an unreceipted row can match across that boundary.
+          const prevFinal = this.lastFinal === this.items.length - 1 ||
+            (prior?.kind === "text" && prior.cumulative && !prior.eventId && prior.sequence == null)
+            ? prior : undefined;
           if(previous?.kind === "text" && index != null){this.put(index,{...previous,text:text||previous.text,live:false,...at});this.lastFinal=index;this.suppressedFinalPrefix="";}
           else if(prevFinal?.kind === "text" && !prevFinal.live && trimmed && prevFinal.text.trim() === trimmed){this.put(this.lastFinal!,{...prevFinal,...at});this.suppressedFinalPrefix="";}
           else if(text){this.lastFinal=this.items.length;this.suppressedFinalPrefix="";this.items.push({kind:"text",key:this.key("text"),text,live:false,...at});}
@@ -620,6 +625,18 @@ export class TranscriptReducer {
       }
       case "mission_status_changed": {
         const status = str(d.status).toLowerCase();
+        // Remote completion carries finalText even when the last stream batch was lost.
+        // Never promote a generic job summary or an earlier turn to assistant prose.
+        if (["completed", "done", "awaiting_user", "waiting_user"].includes(status)) {
+          const index = this.bubbles.get("text_delta_latest");
+          const row = index == null ? undefined : this.items[index];
+          const answer = str(d.content) || str(d.summary);
+          if (index != null && row?.kind === "text" && row.live && row.text.trim() &&
+              answer.length > row.text.length && answer.startsWith(row.text)) {
+            this.put(index, { ...row, text: answer, live: false });
+            this.lastFinal = index;
+          }
+        }
         if (isTerminalOrStoppedStatus(status)) {
           this.close();
           this.hoistTrailingThoughts();
@@ -996,4 +1013,17 @@ export function settleTranscriptForStoppedMission(items: StreamItem[]): StreamIt
     if (item.kind === "text" && item.live) return { ...item, live: false };
     return item;
   });
+}
+
+/** A waiting agent may have sent just the introduction to a questionnaire. */
+export function missingQuestionList(items: readonly StreamItem[], status?: string): boolean {
+  if (status !== "awaiting_user" && status !== "waiting_user") return false;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const row = items[i];
+    if ((row.kind === "user" && !row.queued) || row.kind === "error") return false;
+    if (row.kind === "text") {
+      return !row.live && /(?:^|\n)\s*(?:please\s+)?(?:answer|here are|i have)\b[^\n]{0,80}\bquestions\b[^\n]{0,200}:\s*$/i.test(row.text.slice(-320));
+    }
+  }
+  return false;
 }

@@ -1866,7 +1866,7 @@ def activateRemoteGoalOnMission (store : CoreStore) (missionId objective nowIso 
     return .ok (some nextGen)
 
 def remoteGoalPrompt (objective : String) : String :=
-  s!"[Goal mode]\nObjective: {objective}\n\nTake the next concrete step. Report progress during ongoing work. When the objective is fully achieved, give the final result once and end that same message with {RemoteGoal.completionMarker} on its own final line."
+  s!"[Goal mode]\nObjective: {objective}\n\nTake the next concrete step. Report progress during ongoing work. If you need user input, include every question and its choices as numbered text in the same reply. When the objective is fully achieved, give the final result once and end that same message with {RemoteGoal.completionMarker} on its own final line."
 
 def maxRemoteGoalContinuations : Nat := 20
 

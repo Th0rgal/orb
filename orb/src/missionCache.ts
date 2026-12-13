@@ -850,6 +850,11 @@ function ensureWarmSub(id: string, initialSinceSeq?: number): WarmMissionSub {
       sub.unfocusedDirty = true;
       sub.caughtUp = false;
       dirtyMissions.add(scope);
+      // Subscribed missions do not get a separate inbox_answer_push. Keep
+      // their final answer even when we skip the background activity stream.
+      for (const ev of evs) {
+        if (ev.type === "assistant_message" && !ev.data.partial) cacheInboxAnswer(id, ev);
+      }
     }
   };
 
@@ -1110,54 +1115,56 @@ export function consumeMissionOpenQueue(id: string): import("./api").QueuedMessa
   return hit.rows;
 }
 
-if ("onInboxAnswerPush" in streamModule && typeof streamModule.onInboxAnswerPush === "function") {
-  streamModule.onInboxAnswerPush((missionId, ev) => {
-    const scope = key(missionId);
-    if (active.has(scope)) return;
-    const prior = peekTranscript(missionId);
-    if (prior?.fromLog && !prior.detailsPending) {
-      const prevCursor = prior.cursor ?? 0;
-      const evSeq = typeof ev.sequence === "number" && Number.isSafeInteger(ev.sequence) ? ev.sequence : undefined;
-      if (prevCursor > 0 && evSeq !== undefined && evSeq <= prevCursor) return;
-      if (prevCursor > 0 && evSeq === prevCursor + 1) {
-        applyLiveEventsToTranscriptCache(missionId, [ev]);
-        return;
-      }
-      // Gapped push (`evSeq > prevCursor + 1` or unknown cursor): render the pushed answer
-      // immediately via `liveTail` while keeping `prior.cursor` at the contiguous watermark
-      // so reopening calls `/open?since_seq=<prevCursor>` and backfills skipped user/tool turns.
-      const session = sessionFor(missionId);
-      const nextItems = applyStreamEvents(prior.items, [ev], session);
-      const combinedTail = [...(prior.liveTail ?? []), ev];
-      const liveTail = combinedTail.length > 256 ? combinedTail.slice(-256) : combinedTail;
-      saveSnapshot(
-        scope,
-        {
-          ...prior,
-          items: nextItems,
-          liveTail,
-          settledItems: undefined,
-          settledSeq: undefined,
-          openTailEvents: undefined,
-        },
-        false,
-      );
-      dirtyMissions.add(scope);
+function cacheInboxAnswer(missionId: string, ev: StreamEvent) {
+  const scope = key(missionId);
+  if (active.has(scope)) return;
+  const prior = peekTranscript(missionId);
+  if (prior?.fromLog && !prior.detailsPending) {
+    const prevCursor = prior.cursor ?? 0;
+    const evSeq = typeof ev.sequence === "number" && Number.isSafeInteger(ev.sequence) ? ev.sequence : undefined;
+    if (prevCursor > 0 && evSeq !== undefined && evSeq <= prevCursor) return;
+    if (prevCursor > 0 && evSeq === prevCursor + 1) {
+      applyLiveEventsToTranscriptCache(missionId, [ev]);
       return;
     }
-    const merged = mergeStreamBySequence(prior?.stream ?? [], [ev]);
-    saveSnapshot(scope, {
-      ...(prior ?? {}),
-      items: buildTranscript(merged, previewSessionFor(missionId)),
-      stream: merged,
-      settledItems: undefined,
-      settledSeq: undefined,
-      openTailEvents: undefined,
-      fromLog: true,
-      detailsPending: true,
-      ...(prior?.cursor !== undefined ? { cursor: prior.cursor } : {}),
-    }, false);
-  });
+    // Gapped push (`evSeq > prevCursor + 1` or unknown cursor): render the pushed answer
+    // immediately via `liveTail` while keeping `prior.cursor` at the contiguous watermark
+    // so reopening calls `/open?since_seq=<prevCursor>` and backfills skipped user/tool turns.
+    const session = sessionFor(missionId);
+    const nextItems = applyStreamEvents(prior.items, [ev], session);
+    const combinedTail = [...(prior.liveTail ?? []), ev];
+    const liveTail = combinedTail.length > 256 ? combinedTail.slice(-256) : combinedTail;
+    saveSnapshot(
+      scope,
+      {
+        ...prior,
+        items: nextItems,
+        liveTail,
+        settledItems: undefined,
+        settledSeq: undefined,
+        openTailEvents: undefined,
+      },
+      false,
+    );
+    dirtyMissions.add(scope);
+    return;
+  }
+  const merged = mergeStreamBySequence(prior?.stream ?? [], [ev]);
+  saveSnapshot(scope, {
+    ...(prior ?? {}),
+    items: buildTranscript(merged, previewSessionFor(missionId)),
+    stream: merged,
+    settledItems: undefined,
+    settledSeq: undefined,
+    openTailEvents: undefined,
+    fromLog: true,
+    detailsPending: true,
+    ...(prior?.cursor !== undefined ? { cursor: prior.cursor } : {}),
+  }, false);
+}
+
+if ("onInboxAnswerPush" in streamModule && typeof streamModule.onInboxAnswerPush === "function") {
+  streamModule.onInboxAnswerPush(cacheInboxAnswer);
 }
 
 export function putTranscriptHeight(id: string, height: number) {

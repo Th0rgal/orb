@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { applyStreamEvent, buildTranscript } from "../src/transcriptModel";
+import { applyStreamEvent, buildTranscript, missingQuestionList } from "../src/transcriptModel";
 import type { StreamEvent } from "../src/stream";
 
 const text = (bubble: string, content: string): StreamEvent => ({ type: "text_delta", data: { bubble_id: bubble, content } });
@@ -37,4 +37,30 @@ it("moves a delivered queued message after the reply that arrived while it waite
   items = applyStreamEvent(items, { type: "user_message", data: { id: "q", content: "later" } });
   items = applyStreamEvent(items, { type: "mission_status_changed", data: { status: "failed", summary: "Remote run failed" } });
   expect(shape(items)).toEqual(["user:first", "text:answer", "user:later", "error"]);
+});
+
+it("recovers a cumulative reply from completion across tools and accepts the delayed receipt once", () => {
+  const opening = "Checking.\n\nComparing.\n\nPackaging.";
+  const answer = opening + "\n\n" + "Results ".repeat(2050) + "Done.";
+  const complete = buildTranscript([
+    text("text_delta_latest", opening), tool("build"),
+    {type:"mission_status_changed",sequence:165,data:{status:"completed",content:answer}},
+  ]);
+  expect(complete.filter(i => i.kind === "text")).toMatchObject([{text:answer,live:false}]);
+  const late = applyStreamEvent(complete, {type:"assistant_message",sequence:164,data:{content:answer}});
+  expect(late.filter(i => i.kind === "text")).toMatchObject([{text:answer,sequence:164}]);
+});
+
+it("does not mistake unrelated status prose for an answer", () => {
+  expect(shape(buildTranscript([text("text_delta_latest", "Progress"),
+    {type:"mission_status_changed",data:{status:"completed",summary:"Job ended"}}]))).toEqual(["text:Progress"]);
+});
+
+it("offers recovery only for an unanswered introduction without the promised list", () => {
+  const intro = "Summary\n\nPlease answer these 5 questions so I can propose the exact plan to finish Waves 2–6:\n";
+  const reply = (content:string) => buildTranscript([{type:"assistant_message",data:{content}}]);
+  expect(missingQuestionList(reply(intro), "awaiting_user")).toBe(true);
+  expect(missingQuestionList(reply(intro), "active")).toBe(false);
+  expect(missingQuestionList(reply(intro + "1. Which device?"), "awaiting_user")).toBe(false);
+  expect(missingQuestionList(reply("Report:"), "awaiting_user")).toBe(false);
 });
