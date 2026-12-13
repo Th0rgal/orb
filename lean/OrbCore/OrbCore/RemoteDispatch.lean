@@ -2381,21 +2381,9 @@ private def ingestRemoteHarnessLine
       next := {
         next with
         model? := parsed.model?.orElse (fun _ => next.model?)
-        inputTokens? := match next.inputTokens?, parsed.inputTokens? with
-          | some a, some b => some (a + b)
-          | none, some b => some b
-          | some a, none => some a
-          | none, none => none
-        outputTokens? := match next.outputTokens?, parsed.outputTokens? with
-          | some a, some b => some (a + b)
-          | none, some b => some b
-          | some a, none => some a
-          | none, none => none
-        cacheReadTokens? := match next.cacheReadTokens?, parsed.cacheReadTokens? with
-          | some a, some b => some (a + b)
-          | none, some b => some b
-          | some a, none => some a
-          | none, none => none
+        inputTokens? := OrbBin.ClaudeControl.accumulateUsageCounter harness next.inputTokens? parsed.inputTokens?
+        outputTokens? := OrbBin.ClaudeControl.accumulateUsageCounter harness next.outputTokens? parsed.outputTokens?
+        cacheReadTokens? := OrbBin.ClaudeControl.accumulateUsageCounter harness next.cacheReadTokens? parsed.cacheReadTokens?
       }
     if let some em := parsed.errorMsg? then
       next := { next with lastError? := some em }
@@ -3427,6 +3415,7 @@ partial def spawnRemoteJobPoller
                   ((mRec?.map MissionRecord.parentMissionId).getD "") ((mRec?.map MissionRecord.modelOverride).getD "")
                   (acc.inputTokens?.getD 0).toNat (acc.outputTokens?.getD 0).toNat (acc.cacheReadTokens?.getD 0).toNat
                   (ownerUserId := (mRec?.map MissionRecord.ownerUserId).getD "")
+                  (conversationId := acc.sessionId?.getD "")
 
               let nextQueued? ←
                 if turnState == "cancelled" || !(← pollerOwnsGeneration) || (isGoal && turnState == "succeeded" && !finalDrained) then pure none

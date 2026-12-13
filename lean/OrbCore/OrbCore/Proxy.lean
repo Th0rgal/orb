@@ -4414,24 +4414,74 @@ def estimateUsageCostCents (u : ProxyUsage) : UInt64 :=
   Orb.Kernel.costCentsStep (u.input + u.cacheCreate).toUInt64 u.output.toUInt64 u.cacheCreate.toUInt64 u.cacheRead.toUInt64
     3000 15000 3750 300
 
-/-- Appends one `proxy_usage` row; calls that report no tokens are not recorded. -/
-def recordProxyUsage (store : CoreStore) (nowEpochSec : UInt64) (model provider accountId apiKeyName missionId callerKind : String)
-    (u : ProxyUsage) (requestedModel : String := "") (ownerUserId : String := "") (apiKeyId : String := "") : IO Unit := do
-  if u.total == 0 then return
-  discard <| execParamQuery store.missionsDb
+private def insertUsageUnlocked (store : CoreStore) (nowEpochSec : UInt64) (model provider accountId apiKeyName missionId callerKind : String)
+    (u : ProxyUsage) (requestedModel : String := "") (ownerUserId : String := "") (apiKeyId : String := "") : IO (Except String Unit) := do
+  if u.total == 0 then return .ok ()
+  let result ← execParamQueryUnlocked store.missionsDb
     ("INSERT INTO proxy_usage(timestamp,model,input_tokens,output_tokens,cache_creation_tokens,cache_read_tokens,cost_cents," ++
      "provider,account_id,api_key_id,api_key_name,mission_id,caller_kind,reasoning_tokens,requested_model,owner_user_id) " ++
      "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,NULLIF(?10,''),?11,NULLIF(?12,''),?13,?14,NULLIF(?15,''),?16);")
     #[formatEpochIso8601Utc nowEpochSec, model, toString u.input, toString u.output, toString u.cacheCreate, toString u.cacheRead,
       toString (estimateUsageCostCents u), provider, accountId, apiKeyId, apiKeyName, missionId, callerKind, toString u.reasoning,
       requestedModel, ownerUserId]
+  return result.map fun _ => ()
+
+/-- Appends one `proxy_usage` row; calls that report no tokens are not recorded. -/
+def recordProxyUsage (store : CoreStore) (nowEpochSec : UInt64) (model provider accountId apiKeyName missionId callerKind : String)
+    (u : ProxyUsage) (requestedModel : String := "") (ownerUserId : String := "") (apiKeyId : String := "") : IO Unit := do
+  if u.total == 0 then return
+  discard <| store.missionsDb.mu.atomically do
+    insertUsageUnlocked store nowEpochSec model provider accountId apiKeyName missionId callerKind
+      u requestedModel ownerUserId apiKeyId
+
+/-- A resumed agy conversation reports cumulative counters. Replayed or
+    out-of-order samples cannot move a component's high-water mark back. -/
+def agyIncrement (previous current : Nat) : Nat := current - previous
+
+theorem agy_increment_conserves (previous current : Nat) :
+    previous + agyIncrement previous current = max previous current := by
+  unfold agyIncrement
+  omega
+
+theorem agy_replay_is_free (previous current : Nat) :
+    agyIncrement (previous + agyIncrement previous current) current = 0 := by
+  unfold agyIncrement
+  omega
+
+private def recordAgySnapshot (store : CoreStore) (owner conversation : String) (sample : ProxyUsage)
+    (appendUsage : ProxyUsage → IO (Except String Unit)) : IO (Except String Unit) :=
+  withImmediateTx store.missionsDb do
+    let query := execParamQueryUnlocked store.missionsDb
+    let rows ← query "SELECT inp,outp,cached FROM agy_usage_cursor WHERE owner=?1 AND conversation=?2;" #[owner,conversation]
+    let .ok rows := rows | return rows.map fun _ => ()
+    let mut previous : ProxyUsage := {}
+    if let some row := rows[1]? then
+      if row[0]? == some "" then
+        previous := sample
+      else
+        let some i := row[0]?.bind String.toNat? | return .error "invalid agy input cursor"
+        let some o := row[1]?.bind String.toNat? | return .error "invalid agy output cursor"
+        let some c := row[2]?.bind String.toNat? | return .error "invalid agy cache cursor"
+        previous := { input := i, output := o, cacheRead := c }
+    let delta : ProxyUsage := {
+      input := agyIncrement previous.input sample.input
+      output := agyIncrement previous.output sample.output
+      cacheRead := agyIncrement previous.cacheRead sample.cacheRead }
+    let saved ← query
+      ("INSERT INTO agy_usage_cursor(owner,conversation,inp,outp,cached) VALUES(?1,?2,?3,?4,?5) " ++
+       "ON CONFLICT(owner,conversation) DO UPDATE SET inp=excluded.inp,outp=excluded.outp,cached=excluded.cached;")
+      #[owner, conversation, toString (previous.input + delta.input), toString (previous.output + delta.output),
+        toString (previous.cacheRead + delta.cacheRead)]
+    if let .error e := saved then return .error e
+    appendUsage delta
 
 /-- Records turn-level token usage from a native harness that did not pass through Core's HTTP proxy
     (such as direct Antigravity or Grok turns) so `GET /api/resources/overview` accounts for it without
     double-counting proxied runs. -/
 def recordNativeHarnessUsage (store : CoreStore) (nowEpochSec : UInt64)
     (harness model missionId parentMissionId requestedModel : String)
-    (inputTokens outputTokens cacheReadTokens : Nat) (ownerUserId : String := "") : IO Unit := do
+    (inputTokens outputTokens cacheReadTokens : Nat) (ownerUserId : String := "")
+    (conversationId : String := "") : IO Unit := do
   let h := harness.trimAscii.toString.toLower
   let provider := match h with
     | "antigravity" | "agy" => "antigravity"
@@ -4442,6 +4492,14 @@ def recordNativeHarnessUsage (store : CoreStore) (nowEpochSec : UInt64)
     | other => if other.isEmpty then "unknown" else other
   let callerKind := if parentMissionId.trimAscii.toString.isEmpty then "mission" else "subagent"
   let effModel := if model.trimAscii.toString.isEmpty then provider else model.trimAscii.toString
+  if provider == "antigravity" && !conversationId.isEmpty then
+    let sample : ProxyUsage := { input := inputTokens, output := outputTokens, cacheRead := cacheReadTokens }
+    if sample.total == 0 then return
+    let result ← recordAgySnapshot store ownerUserId conversationId sample fun delta =>
+      insertUsageUnlocked store nowEpochSec effModel provider "native:antigravity" "" missionId callerKind
+        delta requestedModel ownerUserId
+    if let .error _ := result then IO.eprintln "failed to persist Antigravity usage snapshot"
+    return
   recordProxyUsage store nowEpochSec effModel provider s!"native:{provider}" "" missionId callerKind
     { input := inputTokens, output := outputTokens, cacheRead := cacheReadTokens }
     (requestedModel := requestedModel) (ownerUserId := ownerUserId)

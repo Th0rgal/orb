@@ -244,6 +244,7 @@ def missionsSchemaSql : String :=
   "CREATE TABLE IF NOT EXISTS cloud_executions (id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, provider TEXT NOT NULL DEFAULT 'hermes', prompt TEXT NOT NULL DEFAULT '', response_text TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', request_key TEXT, revision INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS cloud_events (mission_id TEXT NOT NULL, run_id TEXT NOT NULL, event_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(mission_id, run_id, event_id, kind));" ++
   "CREATE TABLE IF NOT EXISTS local_origins (mission_id TEXT PRIMARY KEY, origin TEXT NOT NULL, sequence INTEGER NOT NULL DEFAULT 0, terminal INTEGER NOT NULL DEFAULT 0);" ++
+  "CREATE TABLE IF NOT EXISTS agy_usage_cursor (owner TEXT NOT NULL, conversation TEXT NOT NULL, inp TEXT, outp TEXT, cached TEXT, PRIMARY KEY(owner,conversation));" ++
   "CREATE TABLE IF NOT EXISTS proxy_usage (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, model TEXT NOT NULL, input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cost_cents INTEGER NOT NULL DEFAULT 0, provider TEXT, account_id TEXT, api_key_id TEXT, api_key_name TEXT, mission_id TEXT, caller_kind TEXT, purpose TEXT, reasoning_tokens INTEGER NOT NULL DEFAULT 0, account_bound INTEGER NOT NULL DEFAULT 0, owner_user_id TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS proxy_outcomes (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL, chain_id TEXT NOT NULL, provider TEXT, account_id TEXT, model TEXT, status TEXT NOT NULL, http_status INTEGER, retries INTEGER NOT NULL DEFAULT 0, ttft_ms INTEGER, total_ms INTEGER, fallback_depth INTEGER NOT NULL DEFAULT 0, stream INTEGER NOT NULL DEFAULT 0, superseded INTEGER NOT NULL DEFAULT 0, mission_id TEXT NOT NULL DEFAULT '', owner_user_id TEXT NOT NULL DEFAULT '');" ++
   "CREATE TABLE IF NOT EXISTS proxy_attempts (" ++
@@ -1321,6 +1322,19 @@ def openCoreStore (rootDir : String) (bootEpoch : UInt64 := 0) (singleTenantUser
   let (missionsPath, askPath) ← resolveCoreStoreDbPaths trimmedRoot envTenant
   let mRes ← openSqliteDb missionsPath missionsSchemaSql missionsAdditiveAlters
   let .ok mDb := mRes | return .error (match mRes with | .error e => e | .ok _ => "err")
+  -- Legacy rows do not identify their conversation. Never charge the whole
+  -- conversation again on upgrade. Seed only once, after additive columns exist.
+  let cursorInit ← sqliteExecRaw mDb.handle
+    ("BEGIN IMMEDIATE;" ++
+     "INSERT OR IGNORE INTO agy_usage_cursor(owner,conversation) " ++
+     "SELECT COALESCE(owner_user_id,''),session_id FROM missions WHERE NOT EXISTS " ++
+     "(SELECT 1 FROM legacy_state_migrations WHERE name='agy_usage_cursor_v1') " ++
+     "AND session_id IS NOT NULL AND session_id<>'' AND lower(backend) IN ('antigravity','agy');" ++
+     "INSERT OR IGNORE INTO legacy_state_migrations(name,applied_at) VALUES('agy_usage_cursor_v1',datetime('now'));COMMIT;")
+  if let .error e := cursorInit then
+    discard <| sqliteExecRaw mDb.handle "ROLLBACK;"
+    sqliteCloseRaw mDb.handle
+    return .error s!"core_store_usage_migration_failed:{e}"
   let boardSchemaRes ← OrbCore.MissionBoard.initSchema mDb
   if let .error boardErr := boardSchemaRes then
     sqliteCloseRaw mDb.handle
@@ -4503,6 +4517,27 @@ def userIsServerOwner (st : CoreStore) (userId : String) : IO Bool := do
   if userId.isEmpty then return (← getBootstrapAdmin? st).isNone
   return ((← getUserById? st userId).map (fun u => !u.disabled && u.role == "admin")).getD false
 
+/-- Legacy aliases are the same principal. Carry the accounting checkpoint
+    with the mission so the first post-bootstrap result cannot replay history. -/
+private def normalizeMissionOwner (db : SqliteDb) (prior admin : String) : IO (Except String Unit) :=
+  withImmediateTx db do
+    let query := execParamQueryUnlocked db
+    -- Counters are unsigned decimal strings. Compare length then digits,
+    -- preserving values beyond SQLite's signed 64-bit integer range.
+    let moved ← query
+      ("INSERT INTO agy_usage_cursor(owner,conversation,inp,outp,cached) " ++
+       "SELECT ?2,conversation,inp,outp,cached FROM agy_usage_cursor WHERE owner=?1 " ++
+       "ON CONFLICT(owner,conversation) DO UPDATE SET " ++
+       "inp=CASE WHEN inp IS NULL OR (length(excluded.inp),excluded.inp)>(length(inp),inp) THEN excluded.inp ELSE inp END," ++
+       "outp=CASE WHEN outp IS NULL OR (length(excluded.outp),excluded.outp)>(length(outp),outp) THEN excluded.outp ELSE outp END," ++
+       "cached=CASE WHEN cached IS NULL OR (length(excluded.cached),excluded.cached)>(length(cached),cached) THEN excluded.cached ELSE cached END;")
+      #[prior,admin]
+    if let .error e := moved then return .error e
+    let removed ← query "DELETE FROM agy_usage_cursor WHERE owner=?1;" #[prior]
+    if let .error e := removed then return .error e
+    let updated ← query "UPDATE missions SET owner_user_id=?2 WHERE COALESCE(owner_user_id,'')=?1;" #[prior,admin]
+    return updated.map fun _ => ()
+
 /-- The single-tenant owner used to authenticate with a signed legacy token whose subject
     (for example `prod`) was stored as the owner of the sessions, missions and workspaces it
     created. Once an administrator record exists that same token resolves to the administrator, but
@@ -4524,7 +4559,7 @@ def adoptLegacyOwnerAlias (st : CoreStore) (legacySubject adminId : String) : IO
   match ← execParamQuery st.missionsDb "SELECT 1 FROM missions WHERE owner_user_id=?1 LIMIT 1;" #[subj] with
   | .ok rows =>
     if rows.size > 1 then
-      discard <| execParamQuery st.missionsDb "UPDATE missions SET owner_user_id=?2 WHERE owner_user_id=?1;" #[subj, adminId]
+      discard <| normalizeMissionOwner st.missionsDb subj adminId
       discard <| execParamQuery st.missionsDb "UPDATE workspaces SET owner_user_id=?2 WHERE owner_user_id=?1;" #[subj, adminId]
   | .error _ => pure ()
 
@@ -4582,9 +4617,8 @@ def bootstrapUsersAndBackfill
          "VALUES(?1,'admin',?2,'admin',NULL,1,0,NULL,?3,?3,1);")
         #[uid, pwHash, nowAt]
       pure uid
-  discard <| execParamQuery st.missionsDb
-    "UPDATE missions SET owner_user_id=?1 WHERE COALESCE(owner_user_id,'')='';"
-    #[bootstrapAdminId]
+  if let .error e ← normalizeMissionOwner st.missionsDb "" bootstrapAdminId then
+    return .error e
   discard <| execParamQuery st.missionsDb
     "UPDATE workspaces SET owner_user_id=?1 WHERE COALESCE(owner_user_id,'')='';"
     #[bootstrapAdminId]

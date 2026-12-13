@@ -137,3 +137,22 @@ keepalives and clean EOF alone cannot establish success. Failure is sticky even
 if a completion marker is also received; the relay never rewrites these bytes.
 A missing `PORT` uses Core's configured default (3000), including the local
 Codex capability route.
+
+## Native Antigravity conversation counters
+
+A native agy result reports cumulative input, output and cache reads for the
+conversation. Reasoning is included in output. Local and remote parsers keep
+the highest sample in a turn. Core records each counter's increase over the
+previous high for that owner and conversation. Changing model or continuing
+the conversation in another mission does not charge the prefix again.
+For each component, previous plus charged equals the greater of previous and
+observed. Replays and older samples charge zero. A reset requires a new
+conversation ID. The checkpoint and usage row commit together.
+
+A new conversation starts at zero. Existing missions with a known agy session
+on upgrade use the first post-upgrade snapshot as a baseline because legacy
+rows lack conversation IDs. That interval remains unmeasured. Historical
+rows stay intact. If a conversation ID is unavailable, the compatibility
+path records the supplied turn without inferring identity from a mutable
+mission. A rollback to a writer without checkpoints requires reconciliation
+before enabling this path again.

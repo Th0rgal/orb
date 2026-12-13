@@ -3570,6 +3570,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
         ((mRec?.map (·.parentMissionId)).getD "") ((mRec?.map (·.modelOverride)).getD "")
         (finalSnap.inputTokens?.getD 0).toNat (finalSnap.outputTokens?.getD 0).toNat (finalSnap.cacheReadTokens?.getD 0).toNat
         (ownerUserId := (mRec?.map (·.ownerUserId)).getD "")
+        (conversationId := finalSnap.sessionId?.getD "")
     let stPl := renderCompact (.obj #[("status", .str nextStatus), ("content", .str finalSnap.text)])
     discard <| appendMissionEvent st.store missionId "mission_status_changed" stPl ts
     if !(← isBroadcastHubBridged st.broadcastHub?) then
