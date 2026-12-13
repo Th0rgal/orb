@@ -59,6 +59,19 @@ Kernel ABI has separate `kernel-abi-verified-tree-<tree>` receipts and a
 The existing kernel audit body and required job remain intact. Nightly/manual
 runs bypass reuse. Unverified master/main trees retain the full-run fallback.
 
+The daily CI slot at 03:00 UTC uses the cold project mode on Thursdays.
+The other six nights retain warm-cache coverage. Manual dispatch with
+`cold_project` reproduces the Thursday mode. The main workflow bypasses
+native project caches, prebuilt executables, web dist and Docker layer reuse.
+Toolchains and downloaded dependencies may stay warm. Reusable workflows
+have independent cache policies. A green cold build alone does not establish
+artifact equivalence.
+
+The CI owner (@Th0rgal) triages failed or missing audits. Record the SHA, run
+and failed stage. Compare a warm and cold run on the same revision. If cache
+reuse hides a failure, suspend the affected shortcut and hold promotion of that
+component until a regression test and both runs pass.
+
 A restored JSON file can suggest a run ID to check first. Only the read-only
 Actions API can confirm that the same repository and expected workflow produced
 a successful run. The planner checks the archive SHA-256 from Actions, run ID,

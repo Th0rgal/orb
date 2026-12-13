@@ -37,7 +37,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   # Run CI on a schedule to catch issues even without new commits
   schedule:
-    - cron: '0 3 * * *' # Daily
+    # Rotate the existing daily slot. Thursday exercises the cold project
+    # paths, the remaining nights retain warm-cache coverage.
+    - cron: '0 3 * * 0,1,2,3,5,6'
+    - cron: '0 3 * * 4'
 
 permissions:
   contents: read
@@ -51,7 +54,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  ORB_COLD_PROJECT: ${{ inputs.cold_project && '1' || '0' }}
+  ORB_COLD_PROJECT: ${{ (inputs.cold_project || (github.event_name == 'schedule' && github.event.schedule == '0 3 * * 4')) && '1' || '0' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
@@ -97,6 +100,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          if [[ "$ORB_COLD_PROJECT" == 1 ]]; then
+            echo "Cold project audit for \`$GITHUB_SHA\` (native, web dist, desktop binaries and Docker)." >> "$GITHUB_STEP_SUMMARY"
+          fi
           python3 scripts/ci_plan.py \
             --event "${{ github.event_name }}" --ref "${{ github.ref }}" \
             --base "${{ github.event.pull_request.base.sha || github.event.before }}" \
@@ -937,9 +943,9 @@ jobs:
           push: false
           load: true
           tags: orb-ci:local
-          no-cache: ${{ inputs.cold_project == true }}
-          cache-from: ${{ !inputs.cold_project && 'type=gha' || '' }}
-          cache-to: ${{ !inputs.cold_project && 'type=gha,mode=max' || '' }}
+          no-cache: ${{ env.ORB_COLD_PROJECT == '1' }}
+          cache-from: ${{ env.ORB_COLD_PROJECT != '1' && 'type=gha' || '' }}
+          cache-to: ${{ env.ORB_COLD_PROJECT != '1' && 'type=gha,mode=max' || '' }}
 
       - name: Check fail-closed auth defaults and API proxy on default/custom backend ports
         run: |
