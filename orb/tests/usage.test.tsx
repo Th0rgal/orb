@@ -1,3 +1,4 @@
+import { ProviderStackedChart } from "../src/UsageCharts";
 import { render, screen, fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UsageSettings } from "../src/UsageSettings";
@@ -71,6 +72,22 @@ describe("usage helpers", () => {
     expect(formatCost(totals({ requests: 3, unknown_cost_requests: 1, cost_cents: 250 }))).toBe("$2.50+");
     expect(formatCost(totals({ requests: 3, cost_cents: 12_345 }))).toBe("$123");
   });
+  it("keeps the leading partial UTC bucket using the server snapshot time", () => {
+    const s = {
+      ...summary("7d"), generated_at: "2026-10-20T11:40:00Z",
+      by_hour: [{ hour: "2026-10-13T11", input_tokens: 7 }, { hour: "2026-10-20T11", input_tokens: 2 }],
+      by_day: [{ day: "2026-10-20", input_tokens: 2 }, { day: "2026-10-13", input_tokens: 7 }],
+    };
+    const later = new Date("2026-10-21T00:00:00Z");
+    for (const [unit, count] of [["hour", 169], ["day", 8]] as const) {
+      const { buckets } = chartBuckets(s, later, unit);
+      expect(buckets).toHaveLength(count);
+      expect(buckets[0].tokens).toBe(7);
+      expect(buckets.at(-1)?.tokens).toBe(2);
+      expect(buckets.reduce((sum, b) => sum + b.tokens, 0)).toBe(9);
+    }
+  });
+
   it("parses windows and fills empty chart buckets", () => {
     expect(windowHours("5h")).toBe(5);
     expect(windowHours("2w")).toBe(336);
@@ -106,6 +123,41 @@ describe("Usage page", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  it("uses the same UTC days for providers with different all-time histories", async () => {
+    const day = (day: string, input_tokens: number) => ({ day, ...totals({ input_tokens }) });
+    const dates = [day("2026-10-20", 30), day("2026-10-18", 10)];
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      const provider = new URL(input).searchParams.get("provider");
+      const by_day = provider === "google" ? [dates[0]] : [dates[1]];
+      return new Response(JSON.stringify({ ...summary("all"), by_day }));
+    }));
+    render(() => <ProviderStackedChart summary={{ ...summary("all"), by_day: dates }}
+      filters={{}} metric="tokens" granularity="day" />);
+    const chart = screen.getByLabelText("tokens per day by provider");
+    await waitFor(() => expect(Array.from(chart.querySelectorAll("rect title"), t => t.textContent))
+      .toEqual(["2026-10-18 UTC · anthropic: 10", "2026-10-20 UTC · google: 30"]));
+  });
+
+  it("does not relabel unfiltered totals when a provider request fails", async () => {
+    cacheReset();
+    render(() => <UsageSettings />);
+    await showByModel();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("unavailable", { status: 503 })));
+    fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "google" } });
+    await screen.findByText("Could not load usage");
+    expect(screen.queryByRole("table", { name: "Usage by model" })).toBeNull();
+    expect(screen.queryByText("$6.10+")).toBeNull();
+  });
+
+  it("does not attribute a mixed-provider model to a specific provider", async () => {
+    render(() => <UsageSettings />);
+    await showByModel();
+    const model = screen.getByRole("button", { name: "mystery-model" });
+    expect(model.closest('[role="row"]')?.querySelector(".usage-name span")?.textContent).toBe("Router");
+    fireEvent.click(model);
+    await waitFor(() => expect(requests).toContain("/api/ai/usage/summary?window=24h&model=mystery-model&source=router"));
+  });
+
   it("shows totals, router attribution and unknown costs, and filters by key", async () => {
     render(() => <UsageSettings />);
     await showByModel();
@@ -139,10 +191,15 @@ describe("Usage page", () => {
     await waitFor(() => expect(requests).toContain("/api/ai/usage/summary?window=24h&caller_kind=subagent"));
     await waitFor(() => expect((screen.getByLabelText("Caller") as HTMLSelectElement).value).toBe("subagent"));
 
+    await screen.findByRole("figure", { name: "cost per hour by provider" });
     const chart = () => screen.getAllByRole("figure")[0];
     expect(chart().getAttribute("aria-label")).toBe("cost per hour by provider");
     fireEvent.click(screen.getByRole("radio", { name: "Day" }));
     await waitFor(() => expect(chart().getAttribute("aria-label")).toBe("cost per day by provider"));
+    await waitFor(() => expect(chart().querySelector("svg")).toBeTruthy());
+    fireEvent.click(screen.getByRole("radio", { name: "Hour" }));
+    await waitFor(() => expect(chart().getAttribute("aria-label")).toBe("cost per hour by provider"));
+    await waitFor(() => expect(chart().querySelector("svg")).toBeTruthy());
     const window = screen.getByLabelText("Time window") as HTMLSelectElement;
     window.value = "30d";
     fireEvent.change(window);

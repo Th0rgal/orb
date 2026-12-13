@@ -1,5 +1,5 @@
 import { For, Show, createMemo, createResource } from "solid-js";
-import { chartBuckets, formatTokens, getUsageSummary, type ChartBucket, type UsageFilters, type UsageSummary } from "./usageApi";
+import { chartBuckets, formatTokens, getUsageSummary, totalTokens, type ChartBucket, type UsageFilters, type UsageSummary } from "./usageApi";
 import * as R from "./routingApi";
 
 export type Metric = "tokens" | "cost" | "requests";
@@ -17,16 +17,17 @@ type Series = { key: string; slot: number; buckets: ChartBucket[] };
 
 /** The summary endpoint has no per-provider time series, so each top provider
  * is one filtered request (in parallel); the rest is "Other". */
-async function providerSeries(summary: UsageSummary, filters: UsageFilters, granularity: Granularity, metric: Metric): Promise<Series[]> {
-  const total = chartBuckets(summary, new Date(), granularity).buckets;
+async function providerSeries(summary: UsageSummary, filters: UsageFilters, granularity: Granularity, metric: Metric, total: ChartBucket[]): Promise<Series[]> {
   if (filters.provider) return [{ key: filters.provider, slot: providerSlot(filters.provider), buckets: total }];
-  const top = summary.by_provider.filter(g => g.key).sort((a, b) => metricValue({ tokens: a.input_tokens + a.output_tokens, cost_cents: a.cost_cents ?? 0, requests: a.requests }, metric) < metricValue({ tokens: b.input_tokens + b.output_tokens, cost_cents: b.cost_cents ?? 0, requests: b.requests }, metric) ? 1 : -1).slice(0, MAX_SERIES);
+  const value = (g: UsageSummary["by_provider"][number]) =>
+    metricValue({ tokens: totalTokens(g), cost_cents: g.cost_cents ?? 0, requests: g.requests }, metric);
+  const top = summary.by_provider.filter(g => g.key).sort((a, b) => value(b) - value(a)).slice(0, MAX_SERIES);
   const series = await Promise.all(top.map(async g => ({
     key: g.key!, slot: providerSlot(g.key!),
-    buckets: chartBuckets(await getUsageSummary(summary.window, { ...filters, provider: g.key! }), new Date(), granularity).buckets,
+    buckets: chartBuckets(await getUsageSummary(summary.window, { ...filters, provider: g.key! }), new Date(), granularity, total).buckets,
   })));
   const other = total.map((b, i) => {
-    const rest = (f: (x: ChartBucket) => number) => Math.max(0, f(b) - series.reduce((n, s) => n + f(s.buckets[i] ?? b), 0));
+    const rest = (f: (x: ChartBucket) => number) => Math.max(0, f(b) - series.reduce((n, s) => n + f(s.buckets[i]), 0));
     return { ...b, tokens: rest(x => x.tokens), cost_cents: rest(x => x.cost_cents), requests: rest(x => x.requests), router_requests: 0 };
   });
   return other.some(b => metricValue(b, metric) > 0) ? [...series, { key: "Other", slot: 0, buckets: other }] : series;
@@ -34,8 +35,9 @@ async function providerSeries(summary: UsageSummary, filters: UsageFilters, gran
 
 /** Spend, tokens or requests over time, stacked by provider. */
 export function ProviderStackedChart(p: { summary: UsageSummary; filters: UsageFilters; metric: Metric; granularity: Granularity }) {
-  const [series] = createResource(() => ({ s: p.summary, f: p.filters, g: p.granularity, m: p.metric }), ({ s, f, g, m }) => providerSeries(s, f, g, m));
   const buckets = createMemo(() => chartBuckets(p.summary, new Date(), p.granularity).buckets);
+  const [series] = createResource(() => ({ s: p.summary, f: p.filters, g: p.granularity, m: p.metric, axis: buckets() }),
+    ({ s, f, g, m, axis }) => providerSeries(s, f, g, m, axis));
   const max = createMemo(() => Math.max(1, ...buckets().map(b => metricValue(b, p.metric))));
   const width = 600, height = 120;
   const step = () => width / Math.max(1, buckets().length);
@@ -45,11 +47,20 @@ export function ProviderStackedChart(p: { summary: UsageSummary; filters: UsageF
       <>
         <svg viewBox={`0 0 ${width} ${height + 16}`} preserveAspectRatio="none" role="img">
           <For each={buckets()}>{(b, i) => {
-            const stack = () => { let y = height; return list().map(s => { const v = metricValue(s.buckets[i()] ?? b, p.metric); const h = (v / max()) * height; y -= h; return { s, v, h, y }; }).filter(x => x.h > 0); };
+            const stack = () => {
+              let y = height;
+              return list().map(s => {
+                const cell = s.buckets[i()];
+                const v = cell?.key === b.key ? metricValue(cell, p.metric) : 0;
+                const h = (v / max()) * height;
+                y -= h;
+                return { s, v, h, y };
+              }).filter(x => x.h > 0);
+            };
             return <g>
               <For each={stack()}>{seg =>
                 <rect class={`usage-seg-fill series-${seg.s.slot}`} x={i() * step() + 1} width={Math.max(1, step() - 2)} y={seg.y} height={Math.max(0, seg.h - (seg.h > 3 ? 1 : 0))} rx="1">
-                  <title>{`${b.label} · ${seg.s.key}: ${metricText(seg.v, p.metric)}`}</title>
+                  <title>{`${b.key.replace("T", " ")}${b.key.includes("T") ? ":00" : ""} UTC · ${seg.s.key}: ${metricText(seg.v, p.metric)}`}</title>
                 </rect>
               }</For>
               <Show when={i() % tick() === 0}><text class="usage-tick" x={i() * step() + step() / 2} y={height + 12} text-anchor="middle">{b.label}</text></Show>

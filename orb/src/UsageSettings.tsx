@@ -130,7 +130,8 @@ export function UsageSettings() {
     if (!isConnected()) { setSummary(null); return; }
     const cachedSummary = cachePeek<UsageSummary>(summaryKey);
     const cachedOptions = cachePeek<UsageSummary>(optionsKey);
-    if (cachedSummary !== undefined) setSummary(cachedSummary);
+    // Never draw the previous totals under a new provider or time window.
+    setSummary(cachedSummary ?? null);
     if (cachedOptions !== undefined) setOptions(cachedOptions);
     setLoading(true); setError("");
     try {
@@ -216,7 +217,7 @@ export function UsageSettings() {
 
         <section class="s-sec">
           <div class="routing-heading usage-section-head">
-            <h3>Over time by provider</h3>
+            <h3>{s().window === "all" ? "Up to 14 recent active days by provider" : "Over time by provider"}</h3>
             <div class="usage-seg" role="radiogroup" aria-label="Chart granularity">
               <For each={["hour", "day"] as Granularity[]}>{g =>
                 <button role="radio" aria-checked={(hourlyAvailable(window()) ? granularity() : "day") === g}
@@ -262,7 +263,7 @@ export function UsageSettings() {
                   <i class="usage-meter" style={{ width: `${(totalTokens(r) / maxRow()) * 100}%` }} />
                 </span>
                 <span role="cell">{r.requests != null ? r.requests.toLocaleString() : "—"}</span>
-                <span role="cell" title={`${(r.input_tokens ?? 0).toLocaleString()} in · ${(r.output_tokens ?? 0).toLocaleString()} out · ${(r.cache_read_tokens ?? 0).toLocaleString()} cached`}>{formatTokens(totalTokens(r))}</span>
+                <span role="cell" title={`${(r.input_tokens ?? 0).toLocaleString()} in · ${(r.output_tokens ?? 0).toLocaleString()} out · ${(r.cache_read_tokens ?? 0).toLocaleString()} cache read · ${(r.cache_creation_tokens ?? 0).toLocaleString()} cache write`}>{formatTokens(totalTokens(r))}</span>
                 <span role="cell" title={costTitle(r)} classList={{ "usage-unknown": (r.unknown_cost_requests ?? 0) > 0 }}>{formatCost(r)}</span>
               </div>}</For>
               <Show when={rows().length > 10}>

@@ -28,6 +28,22 @@ transaction keeps the previous cursor. No output requires an explicit terminal
 outcome. Incomplete evidence must never synthesize one. Legacy responses
 without evidence remain on the existing path.
 
+## History and live event identity
+
+Core controls the sync envelope including `event_type` and `inbox_push`. On
+WebSocket frames `id_synthetic: true` means Core supplied a compatibility
+`seq-N` ID. It cannot confirm a send. A false marker means the payload
+supplied an ID field, which still needs validation. Without a marker an
+`id` matching that fallback is ambiguous. A stored row's numeric `id` is a
+database key. Compare the explicit `event_id` instead.
+
+Stored messages retain top-level `bubble_id`, `revision`, `success`,
+`partial`, `truncated`, `inbox_preview` and `completion_evidence`. Missing
+metadata keys inherit their top-level values for older readers. Keep
+conflicting values separate. A conflicting or malformed completion signal
+cannot establish a complete answer. The common examples live in
+[`sync-wire-events.json`](../../shared/orb-spec/fixtures/sync-wire-events.json).
+
 ## What Lean checks
 
 In `lean/Orb/RecoverySpec.lean`, `display_safe` and `commit_safe` constrain
@@ -81,6 +97,48 @@ a materialized body and atomic storage. They do not prove the SQL query, UI,
 network delivery, compiler, host identity checks or eventual success of retries.
 The coverage registry therefore leaves the new export unconnected until
 authoritative callers and corresponding evidence are reviewed.
+
+## Desktop overlap on the selected canary
+
+The sequence of a live event can exceed the locally covered cursor. Before
+merging the first page, its spine or an exact read, compare overlapping
+saved and live answers. A server row may add a missing storage ID, but
+cannot change a known storage or event ID. A complete answer cannot
+become a preview or change content, success, bubble ID or revision at the
+same position. Reject conflicts before advancing the cursor and retain the
+previous snapshot for Retry. Check every row in the initial tail and
+spine against the requested mission before publishing either. Recheck
+each delivery against the latest cache after the final read. Keep later
+live observations beyond the returned range without crossing a cursor gap.
+
+An unavailable next page ends this bounded attempt. Publish the already
+validated pages with their covered cursor and Retry state. A resumed open
+is itself a range request. If it made no progress, do not request the same
+range again in that attempt. Retry or reconnect can start a new attempt
+from that cursor. An exact body lookup is a separate request.
+A refusal or stale delivery keeps the prior snapshot,
+even when the initial page was cold or followed a reset. Core can report
+a reset without a terminal reference when the old cursor exceeds its log.
+
+A fresh request drops the client's coverage claim. It does not erase the evidence of a conflicting identity.
+
+An authenticated reset or a new validated history epoch permits replacement
+after reloading the server tail. A new job or run generation alone does not.
+An old server without recovery evidence keeps the existing read path.
+
+Capture the canary selection before the first read and recheck it at
+publication. Within one attempt a terminal reference may advance. It must
+not regress or change the outcome or message of the same immutable terminal.
+
+The selected desktop canary saves a coverage checkpoint in the same
+transcript record as its rows. It includes the scoped cursor, terminal
+reference, retry state and any materialized answer identity. Restore checks
+scope, cursor and that identity against the hydrated rows. A missing body
+requires reanchoring. A restored row never authorizes completion by itself.
+The next authenticated open must attest it again. A transport stall resumes
+the accepted prefix. A conflicting delivery or rollback requires a fresh
+anchor before reusing a cursor. Shadow observations remain
+volatile. A sparse covered suffix can resume even if it contains no chat rows.
 
 ## Reproduction
 
