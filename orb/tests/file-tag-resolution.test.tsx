@@ -9,7 +9,7 @@ const paths = ["comparison.html", "report.md", "review.zip"].map(name => "runs_n
 const messages = paths.map((path, i) => `- <file path="${path}" name="${[label, "Report", "Archive"][i]}" />`).join("\n");
 type Request = { action: string; path?: string; paths?: string[]; source: string; source_revision?: string };
 const calls: Request[] = [];
-let state: "ready" | "changed" | "offline" | "expired" | "incomplete" | "root-error" | "pending" | "missing" = "ready";
+let state: "ready" | "core-changed" | "other-conflict" | "changed" | "offline" | "expired" | "incomplete" | "root-error" | "pending" | "missing" = "ready";
 
 vi.mock("../src/api", async (original) => ({
   ...await original<typeof import("../src/api")>(),
@@ -24,6 +24,10 @@ vi.mock("../src/api", async (original) => ({
     ] };
     const source_revision = q.source === "workspace" ? "v1" : "context";
     if (q.action === "resolve") {
+      if (q.source === "workspace" && (state === "core-changed" || state === "other-conflict")) {
+        const message = state === "core-changed" ? "File source changed" : "Workspace or file is unavailable";
+        throw new ApiError(409, JSON.stringify({ error: message, message }));
+      }
       if (state === "changed" && q.source === "workspace") throw new ApiError(409, "File source changed");
       if (state === "expired" && q.source === "workspace") throw new ApiError(410, "private location");
       if (state === "incomplete" && q.source === "workspace") return { source_revision, results: [] };
@@ -60,6 +64,8 @@ it("resolves all three bullet tags against the same revision and opens the HTML"
 it.each([
   ["offline", "worker is offline or unreachable"],
   ["changed", "Workspace changed"],
+  ["core-changed", "Workspace changed"],
+  ["other-conflict", "Could not check the workspace"],
   ["expired", "no longer keeps"],
   ["incomplete", "Could not check the workspace"],
   ["root-error", "Could not check the workspace"],

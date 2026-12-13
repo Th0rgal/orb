@@ -1,10 +1,17 @@
 import { ApiError } from "./api";
 import { unavailableReason, type FileSource, type FileRef, type createFileClient } from "./fileResources";
 
+// ApiError.detail retains the entire Core jsonErr response body.
+function sourceChanged(detail: string) {
+  if (detail === "File source changed") return true;
+  try { return JSON.parse(detail)?.error === "File source changed"; }
+  catch { return false; }
+}
+
 function lookupFailure(error: unknown) {
   if (error instanceof ApiError && error.status === 410)
     return new Error("The machine no longer keeps this session's workspace.");
-  return (error instanceof ApiError && error.status === 409 && error.detail === "File source changed") ||
+  return (error instanceof ApiError && error.status === 409 && sourceChanged(error.detail)) ||
     (error instanceof Error && error.message.startsWith("Workspace changed."))
     ? new Error("Workspace changed. Reopen this mission before reading files.")
     : new Error("Could not check the workspace. Check the connection and retry.");
