@@ -1,7 +1,8 @@
-"""Replay stale public CAS responses against the publisher's actual Bash."""
+"""Check CI cache trimming and replay public CAS responses against the workflow."""
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import textwrap
@@ -10,6 +11,17 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 TREE = "be99622064c4aca9c9cc5e296adccc7307e8a4ce"
 INDEX = "https://cas.lean.ci/v1/cas/repos/Th0rgal/orb/refs/master/latest.json"
+
+
+class Trim(unittest.TestCase):
+    def test_keep_live_worktrees_and_limit_unlinked_cache(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        commands = [shlex.split(line) for line in workflow.splitlines()
+                    if line.lstrip().startswith("turbo-lean gc ")]
+        # clap treats a bare -1 as an option. Omitting it enables age-based pruning.
+        self.assertEqual(commands, [["turbo-lean", "gc", "--no-daemon",
+                                     "--max-reclaimable-bytes", str(1 << 30),
+                                     "--prune-worktrees-older-than-secs=-1"]])
 
 
 class Readback(unittest.TestCase):
