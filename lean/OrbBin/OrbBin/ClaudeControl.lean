@@ -2554,13 +2554,24 @@ def parseOneShotHarnessEvent (harness : String) (rawLine : String) : OneShotLine
         (usageObj.fieldUInt64? "output_tokens")
           |>.orElse (fun _ => usageObj.fieldUInt64? "output")
           |>.orElse (fun _ => usageObj.fieldUInt64? "completion_tokens")
+      -- Codex's JSONL turn.completed and Responses usage include cached
+      -- tokens in the prompt count. Separate them once, before accumulation.
+      -- A standalone cache_read_tokens field instead names an additive bucket.
+      let included? :=
+        (usageObj.fieldUInt64? "cached_input_tokens")
+          |>.orElse (fun _ => (usageObj.fieldOrNull "input_tokens_details").fieldUInt64? "cached_tokens")
+          |>.orElse (fun _ => (usageObj.fieldOrNull "prompt_tokens_details").fieldUInt64? "cached_tokens")
       let crTok? :=
         (usageObj.fieldUInt64? "cache_read_input_tokens")
           |>.orElse (fun _ => usageObj.fieldUInt64? "cache_read_tokens")
           |>.orElse (fun _ => usageObj.fieldUInt64? "cached_input_tokens")
           |>.orElse (fun _ => (usageObj.fieldOrNull "cache").fieldUInt64? "read")
-          |>.orElse (fun _ => (usageObj.fieldOrNull "input_tokens_details").fieldUInt64? "cached_tokens")
-          |>.orElse (fun _ => (usageObj.fieldOrNull "prompt_tokens_details").fieldUInt64? "cached_tokens")
+          |>.orElse (fun _ => included?)
+      let (inTok?, crTok?) := match harness, inTok?, included? with
+        | "codex", some total, some cached =>
+          let read := min total cached
+          (some (total - read), some read)
+        | _, _, _ => (inTok?, crTok?)
       let mdl? :=
         (jv.fieldStr? "model")
           |>.orElse (fun _ => part.fieldStr? "model")

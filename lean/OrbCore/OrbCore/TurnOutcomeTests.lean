@@ -184,6 +184,32 @@ def verifyManagedWorkerLoss (root : String) : IO Unit := do
     closeCoreStore store
     closeManagedComputeStore mc
 
+private def verifyPollResumeUsage (store : CoreStore) : IO Unit := do
+  let db := store.missionsDb
+  let mid := "m-resume-usage"
+  let digest := missionProxyTokenSha256 "synthetic-poller-test"
+  let insert := fun (jid payload : String) => do
+    let .ok _ ← execParamQuery db
+      "INSERT INTO remote_node_jobs(job_id,mission_id,state,payload_json) VALUES(?1,?2,'completed',?3);"
+      #[jid, mid, payload] | throw (IO.userError "poll resume fixture")
+    pure ()
+  insert "j-proxy" (renderCompact (.obj #[("proxy_token_sha256", .str digest)]))
+  insert "j-direct" (renderCompact (.obj #[("proxy_token_sha256", .null)]))
+  insert "j-legacy" "{}"
+  insert "j-invalid" (renderCompact (.obj #[("proxy_token_sha256", .str "bad")]))
+  check ((← remotePollResume store mid "j-proxy") == (0, some ("sha256:" ++ digest)))
+    "restart before first log retains proxy attribution"
+  let .ok _ ← execParamQuery db
+    "INSERT INTO remote_log_offsets(job_id,published_offset) VALUES('j-proxy',72),('j-direct',87);"
+    #[] | throw (IO.userError "poll resume offset fixture")
+  check ((← remotePollResume store mid "j-proxy") == (72, some ("sha256:" ++ digest)) &&
+         (← remotePollResume store mid "j-direct") == (87, some ""))
+    "restart restores each job's offset and explicit native vs proxy ownership"
+  for jid in #["j-legacy", "j-invalid", "j-missing"] do
+    check ((← remotePollResume store mid jid).2.isNone) "unknown route cannot become native"
+  check ((← remotePollResume store "other" "j-proxy").2.isNone)
+    "a different mission cannot recover this job's proxy reference"
+
 private def verifyCodexGoalEcho (store : CoreStore) (sup : RemoteJobSupervisor)
     (fd : LeanSys.Posix.Fd) (root mid : String) : IO Unit := do
   let jid := "job-" ++ mid
@@ -1571,12 +1597,36 @@ def run : IO Unit := do
         proxyCooldownsRef := (← IO.mkRef (#[] : Array AccountCooldown)), seqRef := (← IO.mkRef (1 : UInt64))
       }
       let db := store.missionsDb
+      verifyPollResumeUsage store
       let newMission := fun (mid tags : String) => do
         let .ok _ ← execParamQuery db
             ("INSERT INTO missions(id,title,status,backend,working_directory,project,placement_kind,tags,run_generation,node_boot_epoch,created_at,updated_at) " ++
              "VALUES(?1,'turn','active','claudecode','','','managed',?2,1,1,'t0','t0');") #[mid, tags]
           | throw (IO.userError "turn outcome mission insert failed")
         discard <| appendMissionEvent store mid "user_message" "{\"content\":\"do the task\"}" "t0"
+      -- Use the production setup and finish callback, without spawning Codex.
+      for (mid, port) in #[("m-local-codex-direct", (0 : UInt16)), ("m-local-codex-router", 3123)] do
+        newMission mid "[]"
+        let .ok _ ← execParamQuery db "UPDATE missions SET backend='codex' WHERE id=?1;" #[mid]
+          | throw (IO.userError "local Codex backend fixture")
+        let minted ← IO.mkRef (none : Option String)
+        let .ok setup ← resolveLocalCoreHarnessSetup app mid "" "Codex" "gpt-6-astra" port (← coreEpochSec) minted
+          | throw (IO.userError "local Codex launch setup")
+        check (setup.directCodex == (port == 0) && (← minted.get).isSome == (port != 0))
+          "only an admitted own-login Codex launch has direct usage"
+        let parsed := OrbBin.ClaudeControl.parseOneShotHarnessEvent "codex"
+          "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":100,\"cached_input_tokens\":80,\"output_tokens\":7}}"
+        let callbacks := buildCoreHarnessCallbacks app mid (some 1) (directCodex := setup.directCodex)
+        callbacks.onTurnFinished {
+          runId := mid, generation := 1, harness := "codex", cwd := root, text := "ok", done := true,
+          exitCode? := some 0, model? := setup.model, inputTokens? := parsed.inputTokens?,
+          outputTokens? := parsed.outputTokens?, cacheReadTokens? := parsed.cacheReadTokens? }
+        let count ← cellOf db "SELECT COUNT(*) FROM proxy_usage WHERE mission_id=?1;" #[mid]
+        check (count == if port == 0 then "1" else "0") "proxied Codex cannot append a native row"
+        if port == 0 then
+          check ((← cellOf db
+            "SELECT COUNT(*) FROM proxy_usage WHERE mission_id=?1 AND provider='openai' AND account_id='native:openai' AND input_tokens=20 AND cache_read_tokens=80 AND output_tokens=7;"
+            #[mid]) == "1") "direct Codex stores disjoint usage buckets"
       -- What every local harness reports when it exits 0 having said and done nothing.
       let finishEmpty := fun (mid : String) =>
         (buildCoreHarnessCallbacks app mid).onTurnFinished
