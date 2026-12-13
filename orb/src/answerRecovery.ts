@@ -1,20 +1,8 @@
+import { canaryEnabled, type AnswerCheckpoint } from "./answerCanary";
 import { kernelAbi } from "./orbKernelAbi";
 import { getMissionOpenBundle, storedToStream, type StoredEvent, type MissionOpenBundle, type StreamEvent } from "./stream";
 
 const actions = ["refused", "pending", "fetchPage", "fetchBody", "complete", "noOutput", "failed", "cancelled", "retry"] as const;
-
-// Save only the anchor and immutable identities, never a second copy of text
-// or a reusable completion decision. The transcript record owns the rows.
-export interface AnswerCheckpoint {
-  scope: string;
-  through: number;
-  terminal: string;
-  outcome: string;
-  message?: string;
-  storedId?: number;
-  eventId?: string;
-  retry: boolean;
-}
 
 export interface AnswerObservation {
   scope: string;
@@ -153,7 +141,7 @@ function checkedInitialRows(id: string, page: MissionOpenBundle) {
 export function checkInitialPage(
   account: string, id: string, page: MissionOpenBundle,
   prior: Parameters<typeof observeAnswer>[4],
-  baseline?: { stream: StreamEvent[]; answerObservation?: AnswerObservation },
+  baseline?: { stream: StreamEvent[]; answerObservation?: AnswerObservation; answerCheckpoint?: AnswerCheckpoint },
 ) {
   const rows = checkedInitialRows(id, page);
   if (!rows) return "conflict";
@@ -161,6 +149,13 @@ export function checkInitialPage(
   if (prior?.cursor !== undefined && observed?.action === "refused") return "reanchor";
   const epoch = baseline?.answerObservation?.epoch;
   if (epoch && observed?.epoch && epoch !== observed.epoch) return "reset";
+  const checkpoint = baseline?.answerCheckpoint;
+  if (checkpoint && observed?.scope === checkpoint.scope) {
+    const next = u64(page.recovery?.terminal), last = u64(checkpoint.terminal);
+    if (!next || !last || next < last || (next === last &&
+        (page.recovery?.outcome !== checkpoint.outcome || (page.recovery?.message ?? undefined) !== checkpoint.message)))
+      return "conflict";
+  }
   if (baseline && !compatibleAnswers(baseline.stream, rows)) return "conflict";
   return "accept";
 }
@@ -283,13 +278,6 @@ export async function recoverAnswer(
     if (!observation) return;
   }
   return { rows, observation, compatible: (known: StreamEvent[]) => deliveries.every(batch => compatibleAnswers(known, batch)) };
-}
-
-// A single, explicitly selected mission in this window. Closing the window
-// or removing the entry returns the client to observation only.
-export function canaryEnabled(id: string) {
-  try { return sessionStorage.getItem("orb.answerRecovery.canary") === id; }
-  catch { return false; }
 }
 
 export function restoreAnswer(

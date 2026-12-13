@@ -107,6 +107,10 @@ An authenticated reset or a new validated history epoch permits replacement
 after reloading the server tail. A new job or run generation alone does not.
 An old server without recovery evidence keeps the existing read path.
 
+Capture the canary selection before the first read and recheck it at
+publication. Within one attempt a terminal reference may advance. It must
+not regress or change the outcome or message of the same immutable terminal.
+
 The selected desktop canary saves a coverage checkpoint in the same
 transcript record as its rows. It includes the scoped cursor, terminal
 reference, retry state and any materialized answer identity. Restore checks

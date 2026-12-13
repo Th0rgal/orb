@@ -711,3 +711,34 @@ it("commits coverage with rows, resumes after a cold restart and drops coverage 
     sessionStorage.removeItem("orb.answerRecovery.canary");
   }
 });
+
+it("rejects a conflicting terminal replay and a canary switch during the initial request", async () => {
+  const { refreshTranscript, peekTranscript } = await import("../src/missionCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  sessionStorage.setItem("orb.answerRecovery.canary", "m");
+  try {
+    putTranscript("m", { items: [], stream: [] });
+    const good = { ...suffix, recovery: { ...suffix.recovery, after: "0" } };
+    open.mockResolvedValueOnce(good);
+    const complete = await refreshTranscript("m", true);
+    expect(complete.answerObservation?.action).toBe("complete");
+    for (const terminal of ["94", "92"]) {
+      open.mockResolvedValueOnce({ ...good, events: [], recovery: {
+        ...good.recovery, terminal, outcome: "no_output", message: null,
+      } });
+      const stale = await refreshTranscript("m", true);
+      expect(stale.answerIncomplete).toBe(true);
+      expect(stale.stream).toEqual(complete.stream);
+      expect(stale.cursor).toBe(94);
+    }
+    open.mockImplementationOnce(async () => {
+      sessionStorage.removeItem("orb.answerRecovery.canary");
+      return { ...good, events: [] };
+    });
+    await expect(refreshTranscript("m", true)).rejects.toMatchObject({ name: "AbortError" });
+    expect(peekTranscript("m")?.stream).toEqual(complete.stream);
+  } finally {
+    open.mockRestore();
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+  }
+});
