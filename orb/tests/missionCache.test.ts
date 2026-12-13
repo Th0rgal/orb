@@ -192,3 +192,11 @@ it("replays a gap before completion even when the status closed live text", () =
   expect(missingReplyCursor([opening, { ...done, sequence: 85 }])).toBeUndefined();
   expect(missingReplyCursor([opening, { type: "user_message", sequence: 87, data: {} }, done])).toBeUndefined();
 });
+
+it("rewinds past tool activity when completion skips the receipt", () => {
+  expect(missingReplyCursor([
+    {type:"text_delta",sequence:127,data:{content:"Checking."}},
+    {type:"tool_result",sequence:162,data:{}},
+    {type:"mission_status_changed",sequence:165,data:{status:"completed"}},
+  ])).toBe(127);
+});

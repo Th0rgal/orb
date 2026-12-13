@@ -68,7 +68,7 @@ import {
   transcriptVersion,
 } from "../missionCache";
 import { ConversationSkeleton, DelayedTranscriptSkeleton, ActivitySkeleton } from "../Skeleton";
-import { hasOpenTranscriptItems, settleTranscriptForStoppedMission, stripGoalCompletionMarkers, visibleTranscript, removeUsers, mapUsers, reuseUnchanged } from "../transcriptModel";
+import { missingQuestionList, hasOpenTranscriptItems, settleTranscriptForStoppedMission, stripGoalCompletionMarkers, visibleTranscript, removeUsers, mapUsers, reuseUnchanged } from "../transcriptModel";
 import { isTerminalOrStoppedStatus, parseMetadataUpdatedAt } from "../clientProjectionMerge";
 import { isFleetNodeOnline } from "../machineLoad";
 import { pollWhileVisible } from "../poll";
@@ -1179,7 +1179,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     let initialReady = true;
     let streamHealthy = warmLiveOnMount;
     const justFetchedFromNetwork = hasFreshNetworkTranscript(id);
-    if ((warmLiveOnMount || cleanStaleOnMount || justFetchedFromNetwork) && missingReplyCursor(readyOnMount?.stream ?? []) === undefined) {
+    const needsCompletedReply = ["completed", "done"].includes(mission()?.status ?? "") && !hasSettledOutputOnMount;
+    if (!needsCompletedReply && (warmLiveOnMount || cleanStaleOnMount || justFetchedFromNetwork) && missingReplyCursor(readyOnMount?.stream ?? []) === undefined) {
       queueMicrotask(() => {
         if (!disposed && !hasPendingSearchTarget(p.id)) scrollIfPinned();
       });
@@ -1204,6 +1205,14 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             if (ev.type === "mission_status_changed" && typeof ev.data.status === "string") {
               const status = ev.data.status;
               statusSeen++;
+              // Fold the final snapshot without advancing the history cursor over
+              // a missing receipt. A refresh still fetches the authoritative events.
+              if (["completed", "done", "awaiting_user", "waiting_user"].includes(status) &&
+                  (ev.data.content || ev.data.summary)) {
+                // Keep this fallback display-only. Replaying a status into the
+                // live tail could close the next turn after a reconnect.
+                setItems(current => applyStreamEvent(current, ev));
+              }
               // A new turn started: the previous turn's ended job is history,
               // not a "Remote job stopped" failure, until the fresh read lands.
               setMission(old => ({ ...(old ?? {id:p.id,title:null,history:[],created_at:"",updated_at:""}), status,
@@ -2033,7 +2042,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
                 with the send, not when the turn starts ~1 s later (a second
                 shift of the transcript under the new message). */}
             <Show when={mission() && !(awaitingTurn() || optimisticList().some(item => !item.waiting && !item.failed)) && (!missionPhase(mission(), activity()).moving || ["Checking submission", "Checking remote job"].includes(missionPhase(mission(), activity()).label))}>
-              <LaunchStatus destination={missionDestination(mission(), receipt)} mission={mission()} activity={activity()} goal={missionGoal(mission(), receipt)} onResume={goalRecovery() ? undefined : () => void actOnRecovery("resume")} onCancelRecovery={() => void actOnRecovery("cancel")} onResetRedeemed={() => void refresh()} recoveryPending={recoveryPending()} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} />
+              <LaunchStatus destination={missionDestination(mission(), receipt)} mission={mission()} activity={activity()} transcriptPending={awaiting() || syncing()} goal={missionGoal(mission(), receipt)} onResume={goalRecovery() ? undefined : () => void actOnRecovery("resume")} onCancelRecovery={() => void actOnRecovery("cancel")} onResetRedeemed={() => void refresh()} recoveryPending={recoveryPending()} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} />
             </Show>
             <Transcript sizeKey={p.id ? `m:${p.id}` : undefined} initialBottom={Boolean(p.id && !hasPendingSearchTarget(p.id))} backend={mission()?.backend} loadToolCall={p.id ? (callId => fullToolCall(p.id!, callId)) : undefined} sending={handoff()?.promoted ? handoff()?.id : undefined} working={working()} workingLabel={(awaiting() && p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)) || `${phaseLabel()} on ${missionDestination(mission(), receipt)}…`} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} prepareSearch={prepareSearch} needsPrepareSearch={needsPrepareSearch} items={nonQueuedViewItems()} pending={working() && !activity()} onSend={p.id && !participant() ? sendEditedPrompt : undefined} onOpenSource={openOriginalSource()} onResume={!goalRecovery() && !busy() && !localQueueActive() && (clientPlaced() || (!remoteQueuedIds().length && !items().some(i => i.kind === "user" && i.queued))) && ((missionPhase(mission(), false).failed && missionPhase(mission(), false).label !== "Cancelled") || visibleViewItems().some(item => item.kind === "error" && item.terminal)) ? resume : undefined} checkpoints={checkpoints()} onRestoreCheckpoint={!participant() ? setPendingCheckpointRevert : undefined} />
             <Show when={awaiting() && items().length > 0}><ActivitySkeleton /></Show>
@@ -2105,6 +2114,15 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
                 <span>{syncError()}</span>
               </div>
             )}
+          </Show>
+          <Show when={missingQuestionList(nonQueuedViewItems(), mission()?.status)}>
+            <div class="dock-sync-note" role="status">
+              <span>The agent left out the questions.</span>
+              <button type="button" class="error-notice-link" onClick={() => setSideRevision({
+                text: "Please list all the questions you mentioned in your last reply as numbered text here, including any choices. Wait for my answers.",
+                append: true,
+              })}>Draft a request for the list</button>
+            </div>
           </Show>
           <Composer
             active={p.active !== false}

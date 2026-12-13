@@ -485,6 +485,7 @@ it('reconciles missing final output on mount and status poll when reopening a se
   }));
 
   const view=render(()=><NativeMissionView id={id} initial={completedMission}/>);
+  expect(view.container.textContent).not.toContain('The mission completed without transcript output.');
   await waitFor(()=>expect(screen.getByText('Voici le bilan croisé final.')).toBeDefined());
   expect(fetchedUrls.some(u=>u.includes(`/missions/${id}/events?`)&&u.includes('since_seq=82'))).toBe(true);
   expect(view.container.textContent).not.toContain('The mission completed without transcript output.');
