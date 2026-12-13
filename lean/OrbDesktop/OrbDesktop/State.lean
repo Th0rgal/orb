@@ -2585,16 +2585,25 @@ literal. -/
 private def mdSpans (line : String) : List (String × MdKind) :=
   mdScan [] [] line.toList
 
+/-- Opening and closing a Mermaid block require separate lines. Avoid
+splitting and trimming an entire single-line response as each token arrives. -/
+def hasMermaidFence (s : String) : Bool :=
+  s.contains '\n' && (splitMermaidFences s).any (·.1)
+
 /-- True when a single line needs the markdown-lite pipeline: a heading or bullet
 prefix, or any inline marker character (`*`, backtick, `[`). Plain lines keep the
 pre-shaped fast path so stream frames paint their already-shaped runs as-is. -/
 def needsMarkdownLite (line : String) : Bool :=
-  let l := mermaidTrim line
-  let hashes := (l.toList.takeWhile (· == '#')).length
-  let rest := l.toList.drop hashes
-  (hashes >= 1 && hashes <= 6 && rest.length > 1 && rest.head? == some ' ') ||
-  l.startsWith "- " || l.startsWith "* " ||
-  l.any (fun c => c == '*' || c == '`' || c == '[')
+  if line.any (fun c => c == '*' || c == '`' || c == '[') then true
+  else
+    let space := fun c : Char => c == ' ' || c == '\t'
+    let l := (line.dropWhile space).dropEndWhile space
+    if l.startsWith '-' then l.startsWith "- "
+    else if l.startsWith '#' then
+      let rest := l.dropWhile (· == '#')
+      -- Each '#' is one byte. A space after trimming has content after it.
+      l.utf8ByteSize - rest.utf8ByteSize <= 6 && rest.startsWith ' '
+    else false
 
 /-- One markdown-lite line of the live transcript, synthesized from plain text; the runtime
 `shapeWidgetTree` pass re-shapes synth runs with HarfBuzz on real displays. -/

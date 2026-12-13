@@ -529,7 +529,7 @@ private def buildCachedLiveTranscript (rt : Runtime.RuntimeState DesktopState)
   -- 3. Growing streaming reply using `Orb.Stream.committedLen` + bounded line cache
   let currentText := streamedText st
   let streamActive := st.stream.renders > 1 && !currentText.isEmpty
-  let hasMermaid := (splitMermaidFences currentText).any (·.1)
+  let hasMermaid := hasMermaidFence currentText
   if hasMermaid || streamActive then
     if hasMermaid || currentText.contains "\n" then
       let bytes := currentText.toUTF8
@@ -709,7 +709,7 @@ def renderDesktopView (rt : Runtime.RuntimeState DesktopState) :
       let plainStyle := { (Theme.bodyText theme) with color := pal.textPrimary }
       if streamText.isEmpty then
         pure (ac3, [], none)
-      else if (splitMermaidFences streamText).any (·.1) || streamText.contains "\n" || needsMarkdownLite streamText then
+      else if streamText.contains '\n' || needsMarkdownLite streamText then
         -- Non-plain stream text takes the markdown/mermaid path in `Screens.lean`, which only
         -- checks `!_runs.streamRuns.isEmpty`. Pass a lightweight non-empty marker instead of
         -- shaping the entire string and discarding the result.

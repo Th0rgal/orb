@@ -420,7 +420,7 @@ def buildMissionTranscriptBody (st : DesktopState) (mainW bodyH : SubPx)
   let (priorRows, nextBand) := buildLiveTurnsNodes theme colW width st.liveTurns
   let currentText := streamedText st
   let liveStreamRow : List WidgetNode :=
-    if (splitMermaidFences currentText).any (·.1) then
+    if hasMermaidFence currentText then
       (buildOneLiveTurn theme colW width nextBand currentText).1
     else if _runs.streamRuns.isEmpty then []
     else if currentText.contains "\n" then
