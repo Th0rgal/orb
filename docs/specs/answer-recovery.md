@@ -44,6 +44,38 @@ of the referenced body. The delayed suffix example witnesses these premises.
 Counterexamples distinguish a maximum-seen cursor and a revision-blind match
 from the specified behavior.
 
+## From committed history to a recovered view
+
+The proof-only `History.named` filters an arbitrary finite authority log by
+account, mission, generation, job, epoch, projection, sequence and revision.
+It never uses the client cache or action codes. A canonical answer has one
+immutable row at that key. The initial committed cursor is trusted. The
+cache may contain any subset of the authority log, including no answer.
+
+- `accept_iff` characterizes the actual commit bit with and without a
+  materialized body. `trace_safe` extracts a contiguous subtrace from any
+  interleaving and proves that all retained rows came from the authority.
+  This assumes truthful coverage and authentic records on in-scope pages.
+- `display_iff_committed` says the text displayed after reconciliation equals
+  the canonical answer if and only if coverage reaches the terminal and
+  the exact record is in the resulting cache. `lookup_refines` proves that
+  condition using membership, with no client lookup success premise.
+- `finite_history_recovery` delivers any adjacent partition of the remaining
+  coverage and the named response. It proves exact display and idempotent
+  materialization. `named_body_recovery` supplies the 84–92–94 witness
+  with an empty first range and a different revision in the second.
+- `scope_filter`, `replay_records` and `split_records` preserve both fields
+  of the cache. Splitting uses strictly advancing bounds and partitions
+  the same payload. The counterexamples reject advancing across a gap,
+  dropping the revision or scope, appending a replay and never completing.
+
+These are guarantees for a fixed authoritative terminal. Updating that
+terminal, rejecting conflicting records at ingress, authenticating the
+initial cursor, and writing the page transaction are adapter obligations.
+The proof models a successful response for the named body and makes no
+claim of eventual network delivery. Repeated entries already present in
+one response or in distinct ranges are not deduplicated by this model.
+
 Proofs assume faithful decoding, authenticated coverage, stable row identities,
 a materialized body and atomic storage. They do not prove the SQL query, UI,
 network delivery, compiler, host identity checks or eventual success of retries.
