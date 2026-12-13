@@ -2370,6 +2370,12 @@ def parsePiRpcEvent (rawLine : String) : OneShotLineParsed := Id.run do
   if ty == "agent_end" then return parsePiAgentEnd jv
   return {}
 
+/-- agy emits conversation snapshots. Other adapters deliver additive events. -/
+def accumulateUsageCounter (harness : String) (prior sample : Option UInt64) : Option UInt64 :=
+  match prior, sample with
+  | some a, some b => some (if harness == "antigravity" || harness == "agy" then max a b else a + b)
+  | _, _ => sample.orElse fun _ => prior
+
 /-- Extract session ID, assistant text, tool activities, thinking, and structured JSON errors from a single stdout line. -/
 def parseOneShotHarnessEvent (harness : String) (rawLine : String) : OneShotLineParsed := Id.run do
   let trimmed := rawLine.trimAscii.toString
@@ -3030,21 +3036,9 @@ private def makeOneShotLineHandler
     stRef.modify fun s => {
       s with
       model? := parsed.model?.orElse (fun _ => s.model?)
-      inputTokens? := match s.inputTokens?, parsed.inputTokens? with
-        | some a, some b => some (a + b)
-        | none, some b => some b
-        | some a, none => some a
-        | none, none => none
-      outputTokens? := match s.outputTokens?, parsed.outputTokens? with
-        | some a, some b => some (a + b)
-        | none, some b => some b
-        | some a, none => some a
-        | none, none => none
-      cacheReadTokens? := match s.cacheReadTokens?, parsed.cacheReadTokens? with
-        | some a, some b => some (a + b)
-        | none, some b => some b
-        | some a, none => some a
-        | none, none => none
+      inputTokens? := OrbBin.ClaudeControl.accumulateUsageCounter harness s.inputTokens? parsed.inputTokens?
+      outputTokens? := OrbBin.ClaudeControl.accumulateUsageCounter harness s.outputTokens? parsed.outputTokens?
+      cacheReadTokens? := OrbBin.ClaudeControl.accumulateUsageCounter harness s.cacheReadTokens? parsed.cacheReadTokens?
     }
   if let some errMsg := parsed.errorMsg? then
     stRef.modify fun s => { s with error? := some errMsg }
