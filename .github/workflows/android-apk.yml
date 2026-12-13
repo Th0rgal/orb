@@ -10,6 +10,8 @@ on:
     # scripts/test_ci_plan.py). Pull requests go through the plan job instead.
     paths:
       - ".github/workflows/android-apk.yml"
+      - ".github/workflows/android-lint.yml"
+      - ".github/workflows/android-debug.yml"
       - "android_dashboard/**"
       - "shared/orb-spec/fixtures/**"
       - "shared/orb-spec/file-references.json"
@@ -48,6 +50,11 @@ jobs:
     needs: plan
     if: ${{ !startsWith(github.ref, 'refs/tags/') && needs.plan.outputs.run == 'true' }}
     uses: ./.github/workflows/android-debug.yml
+
+  android-lint:
+    needs: plan
+    if: ${{ !startsWith(github.ref, 'refs/tags/') && needs.plan.outputs.run == 'true' }}
+    uses: ./.github/workflows/android-lint.yml
 
   build-release-apk:
     name: Build Release APK

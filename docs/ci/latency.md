@@ -355,3 +355,18 @@ red check. A re-run gives the job a new GitHub job id and a fresh webhook.
 In lean.ci itself: page through all active runs in the sync, keep
 re-dispatching while GitHub still reports the job queued and unclaimed (no
 attempt cap), and alert on a job queued > 15 min.
+
+### Android candidate verification
+
+For a selected Android PR, the debug job runs unit tests and uploads the APK.
+An independent runner builds the unsigned release with R8 and resource
+shrinking. CI OK requires the checked-out Git SHA from both jobs. Missing,
+skipped or stale release evidence is a failure even if the reusable workflow
+reports success. The separate lint job follows the same selection and uploads
+the `android-lint` artifact. It remains advisory until the lint baseline is
+clean. The signed release workflow is unchanged.
+
+Compare the interval from workflow creation through CI OK and the sum of
+runner minutes across all three jobs. Separate runners duplicate checkout,
+Gradle setup and some compilation. Compare like-for-like changes and report
+queue time, sample counts and cache state before claiming a speedup.
