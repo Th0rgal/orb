@@ -2,12 +2,15 @@ import { createRoot } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { floatingDock } from "../src/composer/Composer";
 
-it("keeps side dock layout writes outside resize delivery and cancels pending frames", async () => {
+it.each([
+  ["dock", "--dock-height"],
+  ["btw-composer-dock", "--btw-dock-height"],
+])("keeps %s layout writes outside resize delivery and cancels pending frames", async (name, property) => {
   const panel = document.createElement("section");
   const dock = panel.appendChild(document.createElement("div"));
-  dock.className = "btw-composer-dock";
+  dock.className = name;
   document.body.append(panel);
-  const height = () => panel.style.getPropertyValue("--btw-dock-height");
+  const height = () => panel.style.getPropertyValue(property);
   let size = 70;
   dock.getBoundingClientRect = () => new DOMRect(0, 0, 600, size);
   let notify!: () => void;
