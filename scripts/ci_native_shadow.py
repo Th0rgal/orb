@@ -47,38 +47,56 @@ def module(path):
 
 
 def imports(text):
-    # Only the Lean header contains imports. Embedded Python in AutoUpdate.lean
-    # has its own import statements. Handle nested block comments in headers.
-    while text:
-        text = text.lstrip()
-        if text.startswith("/-"):
-            depth = 1
-            for token in re.finditer(r"/-|-/", text[2:]):
-                depth += 1 if token[0] == "/-" else -1
-                if depth == 0:
-                    text = text[2 + token.end():]
-                    break
-            else:
-                raise ValueError("unterminated header comment")
-            continue
-        line, _, text = text.partition("\n")
-        line = line.partition("--")[0].strip()
+    # Only scan Lean's header. Strip nested comments even after "module"
+    # or inside an import, without interpreting "--" in a block comment.
+    depth = 0
+    for raw in text.splitlines():
+        pieces = []
+        start = 0
+        for match in re.finditer(r"/-|-/|-(?=-)", raw):
+            if depth:
+                if match[0] == "/-":
+                    depth += 1
+                elif match[0] == "-/":
+                    depth -= 1
+                    start = match.end()
+            elif match[0] == "-":
+                raw = raw[:match.start()]
+                break
+            elif match[0] == "/-":
+                pieces.append(raw[start:match.start()])
+                depth = 1
+        if not depth:
+            pieces.append(raw[start:])
+        line = " ".join(pieces).strip()
         if not line or line in ("prelude", "module"):
             continue
+        if re.match(r"(?:module|prelude)\b", line):
+            raise ValueError("unsupported module header")
         if not re.match(r"(?:(?:public|meta|private)\s+)*import\b", line):
-            break
+            if re.fullmatch(r"(?:public|meta|private)(?:\s+(?:public|meta|private))*", line):
+                raise ValueError("split import modifier")
+            return
         match = re.fullmatch(r"(?:(?:public|meta)\s+)*import\s+([A-Za-z0-9_.]+)", line)
         if not match:
             raise ValueError("unsupported import syntax")
         yield match[1]
+    if depth:
+        raise ValueError("unterminated header comment")
 
 
 def dependencies(path, text):
+    # Arbitrary compile-time IO may read files outside any native domain.
+    # Refuse the graph for both snapshots until such inputs are modelled.
+    if re.search(r"\b(?:run_io|run_cmd|elab|elab_rules)\b|(?m:^\s*#eval\b)", text):
+        raise ValueError(f"unmodelled compile-time effects in {path}")
     includes = re.findall(r'\binclude_(?:str|bytes)\s+"([^"\\]+)"', text)
     if len(includes) != len(re.findall(r"\binclude_(?:str|bytes)\b", re.sub(r"(?m)^\s*--.*$", "", text))):
         raise ValueError(f"unresolved embedded input in {path}")
-    return tuple(imports(text)), tuple(posixpath.normpath(posixpath.join(posixpath.dirname(path), x))
-                                       for x in includes)
+    resolved = tuple(posixpath.normpath(posixpath.join(posixpath.dirname(path), x)) for x in includes)
+    if any(x.startswith(("/", "../")) or x in (".", "..") for x in resolved):
+        raise ValueError(f"embedded input outside tree in {path}")
+    return tuple(imports(text)), resolved
 
 
 def read_tree(rev, cache):
@@ -132,7 +150,7 @@ def build_graph(files):
         if module(path):
             deps, includes = data
             for dep in deps:
-                if dep.split(".")[0] not in EXTERNAL:
+                if dep in paths or dep.split(".")[0] not in EXTERNAL:
                     reverse[paths[dep]].add(path)
             for embedded in includes:
                 reverse[embedded].add(path)
@@ -163,6 +181,16 @@ def consumers(reverse, roots, changes):
     return {name for name, path in roots.items() if path in seen}
 
 
+# Execution and wire contracts are separate from compiled import edges.
+# Changes to one participant may require its peers and their integration
+# tests even when the peer's executable is byte-for-byte unchanged.
+IPC_GROUPS = (
+    ({"orb-locald", "sandboxed-mcp", DESKTOP}, {"orb-locald-test", "orb-bin-test"}),
+    ({"orb-core", "sandboxed-node", "sandboxed-mcp"}, {"orb-core-test", "orb-node-test", "orb-bin-test"}),
+    ({"orb-privd", "orb-sudo"}, {"orb-bin-test"}),
+)
+
+
 def assess(paths, before, after):
     """Union both closures. Refuse to narrow on any unmodelled native input."""
     affected, jobs, reasons = set(), set(), []
@@ -180,14 +208,20 @@ def assess(paths, before, after):
                             "scripts/gen_kernel_bindings", "scripts/build_orb_kernel",
                             "android_dashboard/app/src/main/jni")):
             jobs.update({"wf:kernel-abi", "wf:android-apk", "orb-unit", "orb-browser"})
-        # Disconnected modules can still participate in library builds or audits.
-        if any(path in reverse or path in roots.values() for reverse, roots, _ in (before, after)):
+        # Only a module can rely on imports alone. An embedded fixture may
+        # also be read at runtime by a different test, binary or build tool.
+        if module(path):
             if not any(consumers(reverse, roots, [path]) for reverse, roots, _ in (before, after)):
                 reasons.append(f"no executable closure for {path}")
-            continue
-        if (path.startswith(("lean/", "shaders/")) or
+        elif (path.startswith(("lean/", "shaders/")) or
                 any("test" in ci_plan.plan([path], domains)["jobs"] for _, _, domains in (before, after))):
             reasons.append(f"unmodelled native input: {path}")
+    # Expand the participants reached by actual imports, without claiming
+    # every protocol of a peer also changed.
+    direct = affected.copy()
+    for participants, tests in IPC_GROUPS:
+        if participants & direct:
+            affected.update((participants | tests) & after[1].keys())
     if DESKTOP in affected:
         jobs.update({"orb-desktop-shell", "wf:leanui-parity"})
     if affected - {DESKTOP}:
