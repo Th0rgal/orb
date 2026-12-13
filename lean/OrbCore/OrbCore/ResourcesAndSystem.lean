@@ -247,6 +247,36 @@ def nodeFileLink? (owner raw : String) : Option String :=
         workspaceRelPath? "" owner name == some name then some raw else none
   | _ => workspaceRelPath? "" owner raw
 
+/-- The desktop normally removes line references before calling Core.
+    Preserve literal relative filenames and strip only numeric link suffixes
+    on absolute transfer links. Decode URI paths once, after stripping anchors. -/
+private def transferLinkPath? (raw : String) : Option String := do
+  let p := raw.trimAscii.toString
+  let uri := (p.take 5).toString.toLower == "file:"
+  if !uri && !p.startsWith "/" then return raw
+  let path ← if uri then do
+      let tail := (p.drop 7).toString
+      guard ((p.drop 5).toString.startsWith "//")
+      if tail.startsWith "/" then pure tail
+      else
+        guard ((tail.take 10).toString.toLower == "localhost/")
+        pure (tail.drop 9).toString
+    else pure p
+  let digits := fun (s : String) => !s.isEmpty && s.toList.all Char.isDigit
+  let plain := match path.splitOn "#L" with
+    | [base, line] => if digits line then base else path
+    | _ =>
+      match (path.splitOn ":").reverse with
+      | col :: line :: rest@(_ :: _) =>
+        if digits col && digits line then String.intercalate ":" rest.reverse
+        else if digits col then String.intercalate ":" (line :: rest).reverse else path
+      | [line, base] => if digits line then base else path
+      | _ => path
+  if !uri then return plain
+  let decoded ← percentDecodeStrict plain
+  guard (!decoded.toList.any (fun c => c.toNat < 32 || c.toNat == 127))
+  return decoded
+
 private def inferMimeType (path : String) : String :=
   let low := path.toLower
   if low.endsWith ".png" then "image/png"
@@ -1088,7 +1118,12 @@ private def handleNodeFileOp
   let paths := if action == "resolve" then
       (((reqJv.fieldArr? "paths").getD #[]).filterMap JVal.asStr?).extract 0 64
     else #[(reqJv.fieldStr? "path").getD ""]
-  let transferRoot ← if !activation.isEmpty && paths.any (fun p => p.trimAscii.toString.startsWith "/") then do
+  let isLink := action == "resolve" || action == "read" || action == "download"
+  let transfer := !activation.isEmpty
+  let pathOwner := if transfer then "" else owner
+  let transferRoot ← if transfer && (isLink || action == "list" || action == "search") &&
+      paths.any (fun p => p.trimAscii.toString.startsWith "/" ||
+        (isLink && (p.trimAscii.toString.take 5).toString.toLower == "file:")) then do
       match ← probe with
       | .error (code, msg) => return jsonErr code msg
       | .ok jv =>
@@ -1096,10 +1131,10 @@ private def handleNodeFileOp
         if !root.startsWith "/" || root == "/" then return jsonErr 502 "Workspace path unavailable"
         pure root
     else pure ""
-  let link := fun (raw : String) =>
-    if !transferRoot.isEmpty && raw.trimAscii.toString.startsWith "/" then
-      workspaceRelPath? transferRoot "" raw
-    else nodeFileLink? owner raw
+  let link := fun (raw : String) => do
+    let path ← if transfer then transferLinkPath? raw else some raw
+    if transfer && path.startsWith "/" then workspaceRelPath? transferRoot "" path
+    else nodeFileLink? pathOwner path
   -- A legacy reply cannot identify its own root. Discard its bytes and
   -- bracket a fresh read of the same job with two matching roots probes.
   let fetch (op : JVal) : IO (Except (Nat × String) JVal) := do
@@ -1153,7 +1188,7 @@ private def handleNodeFileOp
   if action == "list" || action == "search" || action == "read" || action == "download" then
     let path := (reqJv.fieldStr? "path").getD ""
     let rel? := if action == "read" || action == "download" then link path
-      else workspaceRelPath? transferRoot (if transferRoot.isEmpty then owner else "") path
+      else workspaceRelPath? transferRoot pathOwner path
     let some rel := rel?
       | return jsonErr 400 "That file is outside this mission's workspace or protected"
     let op := withOwner #[

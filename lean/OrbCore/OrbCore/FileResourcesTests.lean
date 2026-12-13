@@ -407,6 +407,23 @@ def run (root : String) : IO Unit := do
       "absolute references resolve only under the verified transfer root"
     let (absDlSt, absChunk) ← post (activePin.setField "path" (.str absolute))
     check (absDlSt == 200 && byteValues absChunk == #[137,80,78,71]) "absolute transfer download"
+    let uri := "file://" ++ transferRoot ++ "/artifacts/%78.png#L10"
+    let prior := "/node/" ++ remoteMid ++ "/artifacts/x.png"
+    let (urlSt, urlResult) ← post (fileReq remoteMid "resolve" #[("paths", .arr #[
+      .str uri, .str (absolute ++ ":10:2"), .str ("file://localhost" ++ absolute),
+      .str ("file://" ++ prior), .str (prior.replace "/" "\\"), .str ("file://other" ++ absolute),
+      .str ("file://" ++ transferRoot ++ "/%2e%2e/artifacts/x.png"),
+      .str ("file://" ++ transferRoot ++ "/%2eenv"), .str ("file://" ++ absolute ++ "%GG")])])
+    check (urlSt == 200 && (#[0,1,2] : Array Nat).all (fun i => matchPaths urlResult i == #["artifacts/x.png"]) &&
+      (#[3,4,5,6,7,8] : Array Nat).all (fun i => (matchPaths urlResult i).isEmpty))
+      "transfer links accept local URI anchors and reject malformed, private and prior-owner references"
+    let (urlDlSt, urlChunk) ← post (activePin.setField "path" (.str uri))
+    check (urlDlSt == 200 && byteValues urlChunk == #[137,80,78,71]) "transfer URI download"
+    let beforeInvalid := (← seenRef.get).size
+    for action in #["list", "search", "read", "download"] do
+      let (badSt, _) ← post (fileReq remoteMid action #[("path", .str (prior.replace "/" "\\"))])
+      check (badSt == 400 && (← seenRef.get).size == beforeInvalid)
+        "backslashes cannot alias the prior owner after transfer"
     let (jobSt, jobChunk) ← post activePin
     check (jobSt == 200 && byteValues jobChunk == #[137,80,78,71]) "post-transfer turn keeps activated working directory"
 
