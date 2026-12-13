@@ -863,3 +863,61 @@ it("keeps disk rows visible without trusting a checkpoint if the adapter fails t
     cacheReset();
   }
 });
+
+it("retains a preview and cursor after a malformed delivery so a valid forced retry can replace it", async () => {
+  const { refreshTranscript, peekTranscript } = await import("../src/missionCache");
+  const { historyScope } = await import("../src/resourceCache");
+  const open = vi.spyOn(await import("../src/stream"), "getMissionOpenBundle");
+  const preview = storedToStream({ ...raw, content: "Checking", partial: true })!;
+  const full = { ...suffix, recovery: { ...suffix.recovery, after: "0" } };
+  sessionStorage.setItem("orb.answerRecovery.canary", "m");
+  try {
+    putTranscript("m", { cursor: 84, items: [], stream: [preview],
+      answerObservation: observeAnswer(historyScope(), "m", page, []) });
+    const corrupt = { ...raw, content: "Corrupt", partial: "true" as unknown as boolean };
+    open.mockResolvedValue(null).mockResolvedValueOnce({ ...full, events: [corrupt] });
+    expect(await refreshTranscript("m", true)).toMatchObject({ answerIncomplete: true, cursor: 84 });
+    expect(peekTranscript("m")?.stream).toEqual([preview]);
+    open.mockResolvedValueOnce(full);
+    const retry = await refreshTranscript("m", true);
+    expect(retry.answerObservation?.action).toBe("complete");
+    expect(retry.stream).toContainEqual(body);
+  } finally {
+    open.mockRestore();
+    sessionStorage.removeItem("orb.answerRecovery.canary");
+  }
+});
+
+it("rejects malformed markers before normalization even without an overlapping row", async () => {
+  for (const key of ["partial", "truncated", "inbox_preview"]) {
+    for (const event of [{ ...raw, [key]: "false" }, { ...raw, metadata: { ...raw.metadata, [key]: 1 } }]) {
+      const bad = { ...suffix, events: [event] };
+      const read = { page: async () => bad, body: async () => exactBody(event), current: () => true };
+      expect(await recoverAnswer("account", "m", bad, [], previous, read)).toBeUndefined();
+      expect(await recoverAnswer("account", "m", page, [], undefined, read)).toBeUndefined();
+      expect(await recoverAnswer("account", "m", { ...suffix, events: [] }, [], previous, read)).toBeUndefined();
+    }
+  }
+});
+
+it("requires a matching saved row even when live text and assistant history agree", async () => {
+  const mission = { ...page.mission!, history: [{ role: "assistant", content: raw.content }] };
+  const missing = { ...suffix, mission, events: [] };
+  const live = { type: "assistant_message", sequence: 93, data: { content: raw.content } };
+  expect(observeAnswer("account", "m", missing, [], previous)?.action).toBe("fetchBody");
+  expect(observeAnswer("account", "m", suffix, [live], previous)?.action).toBe("fetchBody");
+  const read = { page: vi.fn(), body: async () => exactBody(raw), current: () => true };
+  const saved = await recoverAnswer("account", "m", missing, [live], previous, read);
+  expect(saved?.observation).toMatchObject({ action: "complete", body: { storedId: 2 } });
+  expect(saved?.rows).toEqual([body]);
+  const conflict = { ...live, data: { content: "Different" } };
+  expect(await recoverAnswer("account", "m", missing, [conflict], previous, read)).toBeUndefined();
+});
+
+it("does not use one true marker to bypass a malformed live flag or canonical spine row", async () => {
+  const live = { type: "assistant_message", sequence: 93, data: { content: "Checking", partial: true, truncated: "false" } };
+  const read = { page: async () => suffix, body: vi.fn(), current: () => true };
+  expect(await recoverAnswer("account", "m", page, [live], undefined, read)).toBeUndefined();
+  const canonical = { ...raw, sequence: 80, event_type: "assistant_message_canonical", metadata: { inbox_preview: 1 } };
+  expect(await recoverAnswer("account", "m", { ...page, spine: [canonical] }, [], undefined, read)).toBeUndefined();
+});

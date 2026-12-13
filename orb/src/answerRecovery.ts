@@ -24,7 +24,20 @@ function u64(raw: unknown) {
 const safe = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
 // Wire flags can be malformed even when the static event type is boolean.
-function unabridged(row: { partial?: unknown; truncated?: unknown; inbox_preview?: unknown }) {
+type PreviewFlags = { partial?: unknown; truncated?: unknown; inbox_preview?: unknown };
+
+function validFlags(row: PreviewFlags) {
+  return [row.partial, row.truncated, row.inbox_preview].every(flag => flag == null || typeof flag === "boolean");
+}
+
+// Conversion keeps only true markers. Reject malformed answers before they
+// can become ordinary immutable rows that block a later verified retry.
+function validAnswerFlags(event: StoredEvent) {
+  if (event.event_type !== "assistant_message" && event.event_type !== "assistant_message_canonical") return true;
+  return validFlags(event) && validFlags(event.metadata ?? {});
+}
+
+function unabridged(row: PreviewFlags) {
   return (row.partial ?? false) === false && (row.truncated ?? false) === false &&
     (row.inbox_preview ?? false) === false;
 }
@@ -130,7 +143,7 @@ function checkedInitialRows(id: string, page: MissionOpenBundle) {
   const rows = [...(page.spine ?? []), ...page.events];
   const seen = new Set<number>();
   for (const row of rows) {
-    if (row?.mission_id !== id || !safe(row.sequence) || seen.has(row.sequence)) return;
+    if (row?.mission_id !== id || !safe(row.sequence) || seen.has(row.sequence) || !validAnswerFlags(row)) return;
     seen.add(row.sequence);
   }
   return rows;
@@ -166,7 +179,7 @@ function canReplace(row: StreamEvent, event: StoredEvent) {
   if (row.storedId !== undefined && row.storedId !== delivered.storedId) return false;
   if (row.eventId !== undefined && row.eventId !== delivered.eventId) return false;
   if (row.type !== "assistant_message") return true;
-  if (!!row.data.canonical !== !!delivered.data.canonical || !safe(event.id) ||
+  if (!validFlags(row.data) || !!row.data.canonical !== !!delivered.data.canonical || !safe(event.id) ||
       (event.event_id != null && typeof event.event_id !== "string")) return false;
   // Live events carry no storage ID. Only an authenticated delivery
   // with matching known evidence can supply it. observeAnswer still
@@ -181,6 +194,7 @@ function canReplace(row: StreamEvent, event: StoredEvent) {
 // A saved event may replace its preview. Two different saved answers at one
 // immutable position require resynchronization, regardless of delivery path.
 function mergeDelivery(rows: StreamEvent[], events: StoredEvent[]) {
+  if (!events.every(validAnswerFlags)) return;
   const incoming = new Map(events.map(event => [event.sequence, event]));
   const retained: StreamEvent[] = [];
   const replaced = new Set<number>();
