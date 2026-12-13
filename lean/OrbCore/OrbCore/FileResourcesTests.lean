@@ -90,6 +90,36 @@ private def checkLocalOwnerChange (sql : String → Array String → IO Unit)
       deniedSt == 404 && (denied.field? "bytes").isNone) "local fork also requires access to its owner"
   sql "UPDATE missions SET tags='[]' WHERE id=?1;" #[localMid]
 
+private def checkTransferLinks (post : JVal → IO (Nat × JVal)) (transferRoot : String)
+    (activePin : JVal) (seenRef : IO.Ref (Array String)) : IO Unit := do
+  let absolute := transferRoot ++ "/artifacts/x.png"
+  let (absSt, absResult) ← post (fileReq remoteMid "resolve" #[("paths", .arr #[
+    .str absolute, .str (transferRoot ++ "-other/artifacts/x.png"),
+    .str (transferRoot ++ "/../artifacts/x.png"), .str "artifacts/x.png"])])
+  check (absSt == 200 && matchPaths absResult 0 == #["artifacts/x.png"] &&
+      (matchPaths absResult 1).isEmpty && (matchPaths absResult 2).isEmpty &&
+      matchPaths absResult 3 == #["artifacts/x.png"])
+    "absolute references resolve only under the verified transfer root"
+  let (absDlSt, absChunk) ← post (activePin.setField "path" (.str absolute))
+  check (absDlSt == 200 && byteValues absChunk == #[137,80,78,71]) "absolute transfer download"
+  let uri := "file://" ++ transferRoot ++ "/artifacts/%78.png#L10"
+  let prior := "/node/" ++ remoteMid ++ "/artifacts/x.png"
+  let (urlSt, urlResult) ← post (fileReq remoteMid "resolve" #[("paths", .arr #[
+    .str uri, .str (absolute ++ ":10:2"), .str ("file://localhost" ++ absolute),
+    .str ("file://" ++ prior), .str (prior.replace "/" "\\"), .str ("file://other" ++ absolute),
+    .str ("file://" ++ transferRoot ++ "/%2e%2e/artifacts/x.png"),
+    .str ("file://" ++ transferRoot ++ "/%2eenv"), .str ("file://" ++ absolute ++ "%GG")])])
+  check (urlSt == 200 && (#[0,1,2] : Array Nat).all (fun i => matchPaths urlResult i == #["artifacts/x.png"]) &&
+    (#[3,4,5,6,7,8] : Array Nat).all (fun i => (matchPaths urlResult i).isEmpty))
+    "transfer links accept local URI anchors and reject malformed, private and prior-owner references"
+  let (urlDlSt, urlChunk) ← post (activePin.setField "path" (.str uri))
+  check (urlDlSt == 200 && byteValues urlChunk == #[137,80,78,71]) "transfer URI download"
+  let beforeInvalid := (← seenRef.get).size
+  for action in #["list", "search", "read", "download"] do
+    let (badSt, _) ← post (fileReq remoteMid action #[("path", .str (prior.replace "/" "\\"))])
+    check (badSt == 400 && (← seenRef.get).size == beforeInvalid)
+      "backslashes cannot alias the prior owner after transfer"
+
 def run (root : String) : IO Unit := do
   pathRules
   let workDir := s!"{root}/file-resources"
@@ -397,6 +427,7 @@ def run (root : String) : IO Unit := do
     sql "UPDATE missions SET working_directory=?2 WHERE id=?1;" #[remoteMid, transferRoot]
     sql "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,updated_at) VALUES('job-fr-5',?1,'frnode','running','2026-12-02T10:00:00Z');" #[remoteMid]
     let activePin := pinned.setField "source_revision" ((activated.field? "source_revision").getD .null)
+    checkTransferLinks post transferRoot activePin seenRef
     let (jobSt, jobChunk) ← post activePin
     check (jobSt == 200 && byteValues jobChunk == #[137,80,78,71]) "post-transfer turn keeps activated working directory"
 
