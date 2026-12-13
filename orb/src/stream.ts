@@ -383,9 +383,16 @@ export function storedToStream(ev: StoredEvent): StreamEvent | null {
       if (isGeneratedRemoteJobStatus(ev)) return null;
       // Canonical rows are the finalized text_op bubble; treat both as the
       // turn's final message (the reducer dedupes identical text).
-      return { ...d({ content: ev.content, success: ev.metadata?.success !== false, completion_evidence: ev.metadata?.completion_evidence, canonical: ev.event_type === "assistant_message_canonical", bubble_id: ev.metadata?.bubble_id, revision: ev.metadata?.revision, ...(isPartialTurn(ev.metadata) ? { partial: true } : {}),
-        ...(ev.inbox_preview || ev.metadata?.inbox_preview ? { inbox_preview: true } : {}),
-        ...(ev.truncated || ev.metadata?.truncated ? { truncated: true } : {}), at: ev.timestamp }), type: "assistant_message" };
+      return { ...d({
+        content: ev.content, success: ev.metadata?.success !== false,
+        completion_evidence: ev.metadata?.completion_evidence,
+        canonical: ev.event_type === "assistant_message_canonical",
+        bubble_id: ev.metadata?.bubble_id, revision: ev.metadata?.revision,
+        ...(ev.partial === true || isPartialTurn(ev.metadata) ? { partial: true } : {}),
+        ...(ev.truncated === true || ev.metadata?.truncated === true ? { truncated: true } : {}),
+        ...(ev.inbox_preview === true || ev.metadata?.inbox_preview === true ? { inbox_preview: true } : {}),
+        at: ev.timestamp,
+      }), type: "assistant_message" };
     case "text_op": {
       let ops: unknown = [];
       try {

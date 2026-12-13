@@ -61,7 +61,7 @@ export function observeAnswer(
   const message = kind === 1 ? u64(r.message) : 0n;
   if (message === undefined) return refused;
 
-  // Merged stream events lose projection markers. Check the original /open
+  // Stream conversion normalizes wire flags. Check the original /open
   // rows too, before accepting a matching body. Never treat a preview from
   // /snapshot, a canonical text_op bubble or a tool as the named final answer.
   let body: StreamEvent | undefined;
@@ -114,10 +114,15 @@ function mergeDelivery(rows: StreamEvent[], events: StoredEvent[]) {
     replaced.add(event.sequence);
     const delivered = storedToStream(event);
     if (!delivered || delivered.type !== row.type) return;
+    if (row.storedId !== undefined && row.storedId !== delivered.storedId) return;
+    if (row.eventId !== undefined && row.eventId !== delivered.eventId) return;
     if (row.type === "assistant_message") {
       if (!!row.data.canonical !== !!delivered.data.canonical) return;
-      if (!row.data.partial && !row.data.truncated && !row.data.inbox_preview &&
-          (row.storedId !== event.id || row.data.content !== event.content)) return;
+      const preview = row.data.partial === true || row.data.truncated === true || row.data.inbox_preview === true;
+      if (!preview && (!unabridged(delivered.data) || !unabridged(event) || !unabridged(event.metadata ?? {}) ||
+          row.storedId !== event.id || row.data.content !== event.content ||
+          row.data.success !== delivered.data.success || row.data.bubble_id !== delivered.data.bubble_id ||
+          row.data.revision !== delivered.data.revision)) return;
     }
   }
   for (const event of events) {

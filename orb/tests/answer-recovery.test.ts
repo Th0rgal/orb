@@ -160,6 +160,46 @@ it("drops a late reply after an account switch, a wrong attempt or a conflicting
   expect(await recoverAnswer("account", "m", page, [], undefined, read)).toBeUndefined();
 });
 
+it("replaces a replayed preview with the exact body even after stream conversion", async () => {
+  for (const key of ["partial", "truncated", "inbox_preview"]) {
+    for (const event of [
+      { ...raw, [key]: true, content: "Checking" },
+      { ...raw, metadata: { ...raw.metadata, [key]: true }, content: "Checking" },
+    ]) {
+      const read = { page: async () => ({ ...suffix, events: [event] }),
+        body: vi.fn(async () => exactBody(raw)), current: () => true };
+      const recovered = await recoverAnswer("account", "m", page, [], undefined, read);
+      expect(read.body.mock.calls).toEqual([[93]]);
+      expect(recovered?.observation.action, JSON.stringify(event)).toBe("complete");
+      expect(recovered?.rows).toEqual([body]);
+    }
+  }
+});
+
+it("rejects a changed storage identity even when a preview was incomplete", async () => {
+  for (const other of [{ id: 8 }, { event_id: "other" }]) {
+    const preview = { ...raw, event_id: "original", inbox_preview: true };
+    const read = { page: vi.fn(), body: async () => exactBody({ ...preview, inbox_preview: false, ...other }), current: () => true };
+    expect(await recoverAnswer("account", "m", { ...suffix, events: [preview] },
+      [storedToStream(preview)!], previous, read)).toBeUndefined();
+  }
+});
+
+it("does not reuse a complete row with conflicting final evidence", async () => {
+  for (const patch of [{ success: false }, { revision: 3 }, { bubble_id: "other" }]) {
+    const event = { ...raw, metadata: { ...raw.metadata, ...patch } };
+    const read = { page: async () => ({ ...suffix, events: [event] }), body: vi.fn(), current: () => true };
+    expect(await recoverAnswer("account", "m", page, [body], undefined, read)).toBeUndefined();
+  }
+});
+
+it("does not downgrade a complete row to a preview with identical content", async () => {
+  const read = { page: async () => ({ ...suffix, events: [{ ...raw, truncated: true }] }),
+    body: vi.fn(async () => null), current: () => true };
+  expect(await recoverAnswer("account", "m", page, [body], undefined, read)).toBeUndefined();
+  expect(read.body).not.toHaveBeenCalled();
+});
+
 it("keeps the preview on wrong or missing body evidence", async () => {
   const preview = { ...body, data: { ...body.data, partial: true, content: "Checking" } };
   for (const row of [undefined, { ...raw, mission_id: "other" }, { ...raw, truncated: true },
