@@ -106,5 +106,38 @@ class FromLog(unittest.TestCase):
             self.assertEqual(rows[1]["bytes"], 339782551)
 
 
+class NativeTimer(unittest.TestCase):
+    def invoke(self, temp, output, status=0):
+        timer = Path(__file__).with_name("ci_native_time.sh")
+        args = ["-DPRIVATE=abc", "-o", output, "path with spaces"]
+        result = subprocess.run(
+            [timer, sys.executable, "-c",
+             "import json,sys; print(json.dumps(sys.argv[1:])); sys.exit(" + str(status) + ")", *args],
+            env=dict(os.environ, RUNNER_TEMP=temp), text=True, capture_output=True)
+        self.assertEqual(result.returncode, status)
+        self.assertEqual(json.loads(result.stdout), args)
+        self.assertEqual(result.stderr, "")
+
+    def test_only_lake_output_labels_are_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp, "orb-ci-timing")
+            directory.mkdir()
+            self.invoke(temp, "/private/checkout/.lake/build/ir/OrbCore/Control.c.o.export", 19)
+            self.invoke(temp, ".lake/build/bin/orb-core")
+            self.invoke(temp, ".lake/build/ir/unsafe\nname.c.o")
+            self.invoke(temp, "/private/other.o")
+            rows = list(map(json.loads, (directory / "native.jsonl").read_text().splitlines()))
+            self.assertEqual([(r["output"], r["status"]) for r in rows],
+                             [("ir/OrbCore/Control.c.o.export", 19), ("bin/orb-core", 0)])
+            for row in rows:
+                self.assertEqual(set(row), {"output", "status", "start_us", "duration_us"})
+                self.assertGreater(row["duration_us"], 0)
+
+    def test_missing_log_directory_does_not_change_exit_status(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for status in (0, 27):
+                self.invoke(temp, ".lake/build/ir/OrbCore/Control.c.o", status)
+
+
 if __name__ == "__main__":
     unittest.main()
