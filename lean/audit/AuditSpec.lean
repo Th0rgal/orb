@@ -14,8 +14,9 @@
   - any of the 10 Universal Meta-Specs (`StickyFence`, `ClockDiscipline`, `ScopedAuthority`,
     `ConservedResource`, `ProjectionStability`, `EffectSafety`, `EffectLiveness`, `CostBound`,
     `ReplayIdempotence`, `GrammarConfinement`) or `MetaStepSpec` is missing from `Orb.Spec`;
-  - an `@[export]`ed kernel function is not referenced by any `Orb.Spec` declaration
-    (a C-ABI export without a spec);
+  - a kernel export lacks a specification reference. The send reconciliation
+    export requires its dedicated theorem statement in Orb.SendSpec. Other
+    exports require a declaration in Orb.Spec or Orb.RecoverySpec;
   - the built-in adversarial self-test fails to reject any of the 4 synthetic vacuous/reflexive
     theorem shapes (`bad_true_concl`, `bad_false_hyp`, `bad_refl_eq`, `bad_refl_beq`).
 -/
@@ -154,12 +155,22 @@ private def runAdversarialSelfTest : CommandElabM Unit := do
   for n in kernel do
     let some sym := getExportNameFor? env n | continue
     exports := exports + 1
-    let used := spec.any fun s => match env.find? s with
-      | some ci => ci.type.getUsedConstants.contains n ||
-          (ci.value?.map (·.getUsedConstants.contains n)).getD false
-      | none => false
-    unless used do
-      errors := errors.push s!"{n} (export {sym}): not referenced by any Orb.Spec declaration"
+    if n == ``Orb.Kernel.sendReconcileStep then
+      -- A helper calling the export, or an incidental use in a proof body,
+      -- cannot certify the ABI condition that permits draft deletion.
+      let proof := `Orb.Send.send_reconcile_clear_iff
+      let covered := sendSpec.contains proof && match env.find? proof with
+        | some (.thmInfo t) => t.type.getUsedConstants.contains n
+        | _ => false
+      unless covered do
+        errors := errors.push s!"{n} (export {sym}): missing direct theorem statement in {proof}"
+    else
+      let used := spec.any fun s => match env.find? s with
+        | some ci => ci.type.getUsedConstants.contains n ||
+            (ci.value?.map (·.getUsedConstants.contains n)).getD false
+        | none => false
+      unless used do
+        errors := errors.push s!"{n} (export {sym}): not referenced by any Orb.Spec declaration"
   let mut metaStepSpecs : Nat := 0
   for n in spec do
     let some ci := env.find? n | continue
