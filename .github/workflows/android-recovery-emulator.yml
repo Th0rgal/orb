@@ -44,7 +44,7 @@ jobs:
       - name: Build candidate, tests and last pre-recovery APK
         run: |
           set -euo pipefail
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "$IMAGE" > "$RUNNER_TEMP/avd-install.log" 2>&1 &
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "$IMAGE" > "$RUNNER_TEMP/avd-install.log" 2>&1 &
           install_pid=$!
           (cd android_dashboard && ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest)
           (cd before-recovery/android_dashboard && ./gradlew :app:assembleDebug)
@@ -53,6 +53,8 @@ jobs:
       - name: Cold boot and replay on x86_64
         run: |
           set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb version
           sudo chown "$USER" /dev/kvm
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n orb -k "$IMAGE" --device pixel_6
           "$ANDROID_HOME/emulator/emulator" -avd orb -port 5554 -accel on -gpu swiftshader_indirect \
