@@ -141,6 +141,49 @@ class RunnerSelectionTest(unittest.TestCase):
     HOSTED_ONLY = {"ci.yml": DOCKER_JOBS["ci.yml"] | GATES | {"orb-desktop-shell", "ci-ok"},
                    "kernel-abi.yml": {"plan"}}
 
+    def test_native_cache_writers_and_readers_are_disjoint(self):
+        action = (ROOT / ".github/actions/setup-turbo-lean/action.yml").read_text()
+
+        def condition(step, expected_action):
+            block = action.split(f"id: {step}\n      if: ", 1)[1]
+            self.assertEqual(block.splitlines()[1].strip(), f"uses: {expected_action}")
+            return block.splitlines()[0]
+
+        write_if = condition("cc-cache", "actions/cache@v5")
+        read_if = condition("cc-restore", "actions/cache/restore@v5")
+        for repo, ref, event, job, cold, enabled in itertools.product(
+            ("Th0rgal/orb", "someone/orb"),
+            ("refs/heads/master", "refs/heads/topic", "refs/pull/42/merge", "refs/tags/master"),
+            ("push", "pull_request", "pull_request_target", "workflow_dispatch", "schedule"),
+            ("test", "kernel-abi", "orb-desktop-shell"),
+            ("", "0", "1"), ("", "/cache"),
+        ):
+            context = {"github.repository": repo, "github.ref": ref, "github.event_name": event,
+                       "github.job": job, "env.ORB_COLD_PROJECT": cold, "env.CCACHE_DIR": enabled}
+            writer = runner_for("${{ " + write_if + " }}", context)
+            outcome = "success" if writer else "skipped"
+            reader = runner_for("${{ " + read_if.replace(
+                "steps.cc-cache.outcome", repr(outcome)) + " }}", context)
+            allowed = bool(enabled) and cold != "1"
+            publish = allowed and ref == "refs/heads/master" and (
+                event == "push" or (repo == "Th0rgal/orb" and job == "test"
+                                    and event in {"schedule", "workflow_dispatch"}))
+            self.assertEqual((writer, reader), (publish, allowed and not publish), context)
+        self.assertLess(action.index("id: cc-cache"), action.index("id: cc-restore"))
+
+    def test_native_cache_timing_distinguishes_prefix_restores(self):
+        action = (ROOT / ".github/actions/setup-turbo-lean/action.yml").read_text()
+        timing = action.split("end ccache-restore", 1)[1].split('--cache "', 1)[1].split('"', 1)[0]
+        for active in ("cc-cache", "cc-restore"):
+            for hit, expected in (("true", "hit"), ("false", "partial"), ("", "miss")):
+                # The combined action saves the matched key as private state.
+                outputs = {f"steps.{active}.outputs.cache-hit": hit}
+                if active == "cc-restore" and hit:
+                    outputs["steps.cc-restore.outputs.cache-matched-key"] = "restored"
+                expr = re.sub(r"steps\.cc-[a-z]+\.outputs\.[a-z-]+",
+                              lambda m: repr(outputs.get(m.group(), "")), timing)
+                self.assertEqual(runner_for(expr, {}), expected, (active, hit))
+
     def test_one_cold_nightly_per_week_and_manual_override(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         schedules = re.findall(r"(?m)^    - cron: '([^']+)'", ci)

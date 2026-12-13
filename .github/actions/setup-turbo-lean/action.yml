@@ -276,19 +276,12 @@ runs:
         } >> "$GITHUB_ENV"
         python3 scripts/ci_phase_timing.py end ccache-install --cache "$cc_cache"
         python3 scripts/ci_phase_timing.py begin ccache-restore
-    - name: Restore native C compiler cache (read-only PRs and non-default branches)
-      id: cc-restore
-      if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && (github.event_name != 'push' || github.ref != 'refs/heads/master')
-      uses: actions/cache/restore@v5
-      with:
-        path: ${{ runner.temp }}/orb-ci-cache/native-objects
-        key: orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-${{ github.sha }}
-        restore-keys: |
-          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
-          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-
+    # Exact-tree receipt reuse often skips Test on master pushes. Let
+    # successful warm master audits seed its validated C objects as well.
+    # Run the writer first so other jobs can only take the read-only path.
     - name: Restore and save native C compiler cache
       id: cc-cache
-      if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && github.event_name == 'push' && github.ref == 'refs/heads/master'
+      if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.repository == 'Th0rgal/orb' && github.job == 'test' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')))
       uses: actions/cache@v5
       with:
         path: ${{ runner.temp }}/orb-ci-cache/native-objects
@@ -296,12 +289,24 @@ runs:
         restore-keys: |
           orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
           orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-
+    - name: Restore native C compiler cache (read-only PRs and non-default branches)
+      id: cc-restore
+      if: env.ORB_COLD_PROJECT != '1' && env.CCACHE_DIR != '' && steps.cc-cache.outcome == 'skipped'
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ runner.temp }}/orb-ci-cache/native-objects
+        key: orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-${{ github.sha }}
+        restore-keys: |
+          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-${{ github.job }}-
+          orb-cc-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-turbo-lean/linux-compiler.sh') }}-${{ hashFiles('lean/lean-toolchain') }}-
+    # actions/cache@v5 only exposes cache-hit. A prefix hit is the string
+    # 'false', while a miss leaves the output unset.
     - name: Time the native C compiler cache restore
       if: steps.cc-restore.outcome == 'success' || steps.cc-cache.outcome == 'success'
       shell: bash
       run: |
         python3 scripts/ci_phase_timing.py end ccache-restore --bytes-path "$CCACHE_DIR" \
-          --cache "${{ (steps.cc-restore.outputs.cache-hit == 'true' || steps.cc-cache.outputs.cache-hit == 'true') && 'hit' || (steps.cc-restore.outputs.cache-matched-key != '' || steps.cc-cache.outputs.cache-matched-key != '') && 'partial' || 'miss' }}"
+          --cache "${{ (steps.cc-restore.outputs.cache-hit == 'true' || steps.cc-cache.outputs.cache-hit == 'true') && 'hit' || (steps.cc-restore.outputs.cache-matched-key != '' || steps.cc-cache.outputs.cache-hit == 'false') && 'partial' || 'miss' }}"
     - name: Start timing the Lean CAS restore
       shell: bash
       run: python3 scripts/ci_phase_timing.py begin lean-cas-restore

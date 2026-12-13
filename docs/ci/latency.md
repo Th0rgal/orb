@@ -318,6 +318,15 @@ PR's ccache missed 325 of 331 compiles, because the Test job's ccache was gone:
 (no checkout; pull request code never gets `actions: write`), and the PR
 restore key uses master's layout.
 
+An exact-tree receipt can skip Test after a merge. The scheduled warm
+audit and warm manual audits of master therefore also save Test's ccache
+on success. PRs only restore it. Cold audits neither restore nor publish
+project caches. This exception is limited to ccache, which checks compiler
+content, flags and preprocessed input. It does not publish `.lake` trees or
+change what builds, links or runs. Check `ccache-restore` in the timing
+artifact and the delegated compilation list in `native.jsonl` on a later
+PR. A partial-key restore by itself does not demonstrate a compiler hit.
+
 The clang out-of-memory fallback (ENOMEM spawning `clang` in OrbBin's native
 step) happened once in seven Test runs, so clang concurrency stays as it is.
 
