@@ -1,0 +1,86 @@
+name: Android recovery emulator
+
+# Independent evidence. A failed emulator run is visible without blocking CI OK.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/android-recovery-emulator.yml"
+      - "android_dashboard/TestsSupport/check-recovery-emulator.sh"
+      - "android_dashboard/TestsSupport/recovery_server.py"
+      - "android_dashboard/**/OrbRecoveryDeviceTest.kt"
+  workflow_dispatch:
+  schedule:
+    - cron: '37 3 * * 2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-recovery-emulator-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      ANDROID_SERIAL: emulator-5554
+      IMAGE: system-images;android-35;default;x86_64
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: abfd887f7edea93d23eb59eb643ebc79a9dd83c0
+          path: before-recovery
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Build candidate, tests and last pre-recovery APK
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "emulator" "$IMAGE" > "$RUNNER_TEMP/avd-install.log" 2>&1 &
+          install_pid=$!
+          (cd android_dashboard && ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest)
+          (cd before-recovery/android_dashboard && ./gradlew :app:assembleDebug)
+          wait "$install_pid" || { tail -100 "$RUNNER_TEMP/avd-install.log"; exit 1; }
+
+      - name: Cold boot and replay on x86_64
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb version
+          sudo chown "$USER" /dev/kvm
+          export ANDROID_USER_HOME="$RUNNER_TEMP/orb-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n orb -k "$IMAGE" --device pixel_6
+          test -s "$ANDROID_AVD_HOME/orb.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx orb
+          "$ANDROID_HOME/emulator/emulator" -avd orb -port 5554 -accel on -gpu swiftshader_indirect \
+            -no-snapshot -wipe-data -no-window -no-audio -no-boot-anim -no-metrics > "$RUNNER_TEMP/avd.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          until [[ $(adb get-state 2>/dev/null || true) == device ]]; do
+            kill -0 "$emulator_pid"
+            if (( SECONDS >= 120 )); then echo "Android device missing"; exit 1; fi
+            sleep 2
+          done
+          until [[ $(adb shell getprop sys.boot_completed) == 1 ]]; do
+            kill -0 "$emulator_pid"
+            if (( SECONDS >= 240 )); then echo "Android boot timed out"; exit 1; fi
+            sleep 2
+          done
+          adb shell wm dismiss-keyguard
+          adb shell getprop ro.build.fingerprint
+          android_dashboard/TestsSupport/check-recovery-emulator.sh \
+            before-recovery/android_dashboard/app/build/outputs/apk/debug/app-debug.apk
+          echo "Cold boot and replay completed in ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
+      - name: Display emulator diagnostics on failure
+        if: failure()
+        run: tail -100 "$RUNNER_TEMP/avd.log" || true
