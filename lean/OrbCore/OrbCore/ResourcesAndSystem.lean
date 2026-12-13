@@ -971,6 +971,24 @@ structure FileSourceCandidate where
       fork borrows its workspace from (`fork-workspace:<id>`, `Store.forkWorkspaceOwner`). -/
   owner  : String := ""
 
+/-- Only an omitted source may use the default. A named source may have
+    disappeared between resolution and download, e.g. after a transfer. -/
+def selectFileSource? (sources : Array FileSourceCandidate) (requested : String) : Option FileSourceCandidate :=
+  if requested.isEmpty then sources[0]? else sources.find? (·.id == requested)
+
+theorem namedFileSource_exact {sources : Array FileSourceCandidate} {requested : String}
+    {src : FileSourceCandidate} (named : requested.isEmpty = false)
+    (selected : selectFileSource? sources requested = some src) :
+    src ∈ sources ∧ src.id = requested := by
+  simp only [selectFileSource?, named, Bool.false_eq_true, ite_false] at selected
+  have matchesId := Array.find?_some selected
+  exact ⟨Array.mem_of_find?_eq_some selected, eq_of_beq matchesId⟩
+
+theorem namedFileSource_missing_iff {sources : Array FileSourceCandidate} {requested : String}
+    (named : requested.isEmpty = false) :
+    selectFileSource? sources requested = none ↔ ∀ src ∈ sources, src.id ≠ requested := by
+  simp [selectFileSource?, named, Array.find?_eq_none]
+
 /-- The remote node and node job that hold a mission's workspace, from the `remote_node_jobs` ledger
     (a live job first, then the most recent one). The node confines `POST /jobs/:id/files` to that
     job's own mission directory, so the pair never names another mission's files. -/
@@ -1140,12 +1158,13 @@ def handleFileResourcesPost
     let defSrc : JVal := match sources[0]? with | some s => .str s.id | none => .null
     return jsonResp 200 (.obj #[("sources", .arr arr), ("default_source", defSrc)])
 
-  let reqSource := ((reqJv.fieldStr? "source").getD "").trimAscii.toString
-  let chosen? :=
-    if reqSource.isEmpty then sources[0]?
-    else (sources.find? (fun s => s.id == reqSource)).orElse (fun _ => sources[0]?)
-  let some src := chosen?
-    | return jsonResp 200 (.obj #[("entries", .arr #[]), ("truncated", .bool false)])
+  let reqSource : String ← match reqJv.field? "source" with
+    | none | some .null => pure ""
+    | some (.str value) => pure value
+    | _ => return jsonErr 400 "Invalid file source"
+  let some src := selectFileSource? sources reqSource
+    | if !reqSource.isEmpty then return jsonErr 404 "File source unavailable"
+      else return jsonResp 200 (.obj #[("entries", .arr #[]), ("truncated", .bool false)])
 
   if let some (node, job) := src.node? then
     return ← handleNodeFileOp managedStore? relayHub? node job (if src.owner.isEmpty then mid?.getD "" else src.owner) (borrows src) action reqJv
