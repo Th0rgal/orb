@@ -181,6 +181,7 @@ def defaultPiCatalogEntries : Array (String × String) := #[
   ("anthropic/claude-mythos-5-2", "Anthropic — Claude Mythos 5.2"),
   ("anthropic/claude-sonnet-5-5", "Anthropic — Claude Sonnet 5.5"),
   ("anthropic/claude-sonnet-4-6", "Anthropic — Claude Sonnet 4.6"),
+  ("openai/gpt-6.3-astra", "OpenAI — GPT-6.3 Astra"),
   ("openai/gpt-6.2-sol", "OpenAI — GPT-6.2 Sol"),
   ("openai/gpt-6.1-sol", "OpenAI — GPT-6.1 Sol"),
   ("openai/gpt-6-astra", "OpenAI — GPT-6 Astra"),

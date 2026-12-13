@@ -253,6 +253,25 @@ test("open missions beyond the page: live always, stopped only while recent, chi
   expect(openBeyondPage(history, extra, now).map(m => m.id)).toEqual(["old-live", "recent-root", "recent-nested-child", "live-child"]);
 });
 
+test("backfills non-archived root missions when sub-agents fill the history page (Ethereum / audits incident)", () => {
+  const now = Date.parse("2026-12-12T10:00:00Z");
+  const day = (n: number) => new Date(now - n * 86_400_000).toISOString();
+  const sphincs = row("lean-sphincs", { status: "paused", project: "ethereum", updated_at: day(0) });
+  // 199 recent child missions + 1 root fill the 200-row history page.
+  const history = [
+    sphincs,
+    ...Array.from({ length: 199 }, (_, i) =>
+      row(`sphincs-child-${i}`, { status: "completed", project: "ethereum", parent_mission_id: "lean-sphincs", updated_at: day(0) }),
+    ),
+  ];
+  const audit1 = row("audit-1", { status: "completed", project: "ethereum", folder: "audits", updated_at: day(10) });
+  const audit2 = row("audit-2", { status: "completed", project: "ethereum", folder: "audits", updated_at: day(15) });
+  const archivedAudit = row("audit-archived", { status: "archived", project: "ethereum", folder: "audits", updated_at: day(5) });
+  const orphanChild = row("old-child", { status: "completed", project: "ethereum", parent_mission_id: "gone-parent", updated_at: day(10) });
+  const rescued = openBeyondPage(history, [audit1, audit2, archivedAudit, orphanChild], now);
+  expect(rescued.map(m => m.id)).toEqual(["audit-1", "audit-2"]);
+});
+
 test("excludes /btw side sessions and descendant workers even when resolved asynchronously (incident 0c532a32 -> 23af9c91 -> 6b1abe32)", async () => {
   const main = row("0c532a32", { title: "evm.fast", project: "verity-core", folder: "Ethereum" });
   const btw = row("23af9c91", { title: "evm.fast · btw", project: "verity-core", tags: ["fork-workspace:52bbf658", "btw-parent:0c532a32"] });

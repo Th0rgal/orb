@@ -202,34 +202,51 @@ def releaseTargetSlot (tracker : ProxyPacingTracker) (tgt : ProviderTarget) : IO
     A base identifier names no effort and takes `OrbBin.ClaudeControl.defaultModelEffort`. -/
 def canonicalAntigravityProxyModelId (raw : String) : String :=
   let m0 := raw.trimAscii.toString
-  let m := if m0.startsWith "antigravity/" then (m0.drop 12).toString else m0
+  -- Preserve `orb-vpn-<hash>/` routing prefixes while canonicalizing the underlying model ID,
+  -- so VPN-routed Antigravity accounts (which require `orb-vpn-<hash>/<model>-<effort>`)
+  -- never send bare `gemini-4-carbon` / `gemini-4-neon` / `gemini-4-argon` to CLIProxyAPI.
+  let (vpnPrefix, stripped) :=
+    if m0.startsWith "orb-vpn-" then
+      match m0.splitOn "/" with
+      | p :: rest =>
+        if rest.isEmpty then ("", m0)
+        else (p ++ "/", String.intercalate "/" rest)
+      | _ => ("", m0)
+    else ("", m0)
+  let m := if stripped.startsWith "antigravity/" then (stripped.drop 12).toString else stripped
   let dflt := OrbBin.ClaudeControl.defaultModelEffort
-  if m == "agy-model" || m == "gemini-4-carbon" || m == "gemini-4-carbon-eap" then
-    s!"gemini-4-carbon-{dflt}"
-  else if m == "agy-model-high" || m == "gemini-4-carbon-high" then
-    "gemini-4-carbon-high"
-  else if m == "agy-model-medium" || m == "gemini-4-carbon-medium" then
-    "gemini-4-carbon-medium"
-  else if m == "agy-model-low" || m == "gemini-4-carbon-low" then
-    "gemini-4-carbon-low"
-  else if m == "agy-demo" || m == "gemini-4-argon" || m == "gemini-4-argon-eap" then
-    s!"gemini-4-argon-{dflt}"
-  else if m == "agy-demo-high" || m == "gemini-4-argon-high" then
-    "gemini-4-argon-high"
-  else if m == "agy-demo-medium" || m == "gemini-4-argon-medium" then
-    "gemini-4-argon-medium"
-  else if m == "agy-demo-low" || m == "gemini-4-argon-low" then
-    "gemini-4-argon-low"
-  else if m == "gemini-4-neon" || m == "gemini-4-neon-eap" then
-    s!"gemini-4-neon-{dflt}"
-  else if m == "gemini-4-neon-high" then
-    "gemini-4-neon-high"
-  else if m == "gemini-4-neon-medium" then
-    "gemini-4-neon-medium"
-  else if m == "gemini-4-neon-low" then
-    "gemini-4-neon-low"
-  else
-    m0
+  let canon? : Option String :=
+    if m == "agy-model" || m == "gemini-4-carbon" || m == "gemini-4-carbon-eap" then
+      some s!"gemini-4-carbon-{dflt}"
+    else if m == "agy-model-high" || m == "gemini-4-carbon-high" then
+      some "gemini-4-carbon-high"
+    else if m == "agy-model-medium" || m == "gemini-4-carbon-medium" then
+      some "gemini-4-carbon-medium"
+    else if m == "agy-model-low" || m == "gemini-4-carbon-low" then
+      some "gemini-4-carbon-low"
+    else if m == "agy-demo" || m == "gemini-4-argon" || m == "gemini-4-argon-eap" then
+      some s!"gemini-4-argon-{dflt}"
+    else if m == "agy-demo-high" || m == "gemini-4-argon-high" then
+      some "gemini-4-argon-high"
+    else if m == "agy-demo-medium" || m == "gemini-4-argon-medium" then
+      some "gemini-4-argon-medium"
+    else if m == "agy-demo-low" || m == "gemini-4-argon-low" then
+      some "gemini-4-argon-low"
+    else if m == "gemini-4-neon" || m == "gemini-4-neon-eap" then
+      some s!"gemini-4-neon-{dflt}"
+    else if m == "gemini-4-neon-xhigh" then
+      some "gemini-4-neon-xhigh"
+    else if m == "gemini-4-neon-high" then
+      some "gemini-4-neon-high"
+    else if m == "gemini-4-neon-medium" then
+      some "gemini-4-neon-medium"
+    else if m == "gemini-4-neon-low" then
+      some "gemini-4-neon-low"
+    else
+      none
+  match canon? with
+  | some c => if vpnPrefix.isEmpty then c else vpnPrefix ++ c
+  | none => m0
 
 /-- Rewrite `"model"` in JSON request `body` when `tgt.modelId` is non-empty so fallback targets
     receive their concrete upstream model identifier (canonicalizing Antigravity Carbon/Argon IDs). -/

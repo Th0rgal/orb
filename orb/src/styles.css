@@ -216,9 +216,11 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 summary { cursor: pointer; user-select: none; -webkit-user-select: none; }
 .next-reminder, .user-origin, .user-plan, .user-context, .user-skills, .turn-recap-head, .codeblock-head, .mermaid-head, .code-copy-feedback, .copied, .reminder-details [role="status"], .st-work-live-note, .task-state { user-select: none; -webkit-user-select: none; }
 button:disabled, select:disabled, input:disabled, textarea:disabled { cursor: default; }
+:where([role="button"], [role="link"], [role="option"], [role="tab"], [role="menuitem"]):not([aria-disabled="true"], :disabled),
 a[href], select { cursor: pointer; }
+:where([aria-disabled="true"]) { cursor: default; }
 input, textarea, [contenteditable="true"] { cursor: text; user-select: text; -webkit-user-select: text; -webkit-font-smoothing: antialiased; }
-.error-notice-body, .toast-body, .legacy-log, .page p, .page pre, .page code, .s-inner p, .s-inner pre, .s-inner code, .dlg-body p, .dlg-body pre, .dlg-body code { user-select: text; -webkit-user-select: text; }
+.error-notice-body, .toast-body, .legacy-log, .page p, .page pre, .page code, .p-acc-body, .p-account-email, .p-detail, .p-gplan, .s-inner p, .s-inner pre, .s-inner code, .dlg-body p, .dlg-body pre, .dlg-body code { user-select: text; -webkit-user-select: text; }
 ::selection { background: var(--selection-bg); }
 .row, .icon-btn, .plus, .send, .voice-btn, .voice-x, .voice-ok, .voice-lang, .model, .na-drop-btn, .under-loc, .ctx, button.under-model, .row-action, .section-add, .gear-btn, .pill, .menu-item, .env-btn {
   transition: background-color var(--t) var(--ease), color var(--t) var(--ease), opacity var(--t) var(--ease), border-color var(--t) var(--ease);
@@ -499,7 +501,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), textarea:focu
 .col { width: 100%; max-width: var(--col); margin: 0 auto; }
 /* VirtualTurns owns transcript windowing; avoid CSS content-visibility: auto
    which unloads visible rows in WPE WebKit under fractional pageZoomFactor. */
-.scroll { contain: layout paint; }
+.scroll, .btw-thread { contain: layout paint; }
 /* Held by pinnedScroll while the reader is scrolled up and content below them folds away. */
 .scroll > .col { min-height: var(--scroll-reserve, auto); }
 .scroll .col { padding: 16px 0 24px; user-select: text; -webkit-user-select: text; cursor: auto; font-size: 13px; line-height: 21px; }
@@ -523,7 +525,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), textarea:focu
   border-radius: var(--radius-lg); padding: 8px 40px 8px 10px; margin: 22px 0 14px;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.user:not(.editing) { cursor: default; }
+.user:not(.editing), .md { cursor: text; }
 .user:first-child { margin-top: 0; }
 .restore { position: absolute; right: 8px; bottom: 7px; }
 .agent-turn { padding: 0 10px; }
@@ -804,6 +806,7 @@ textarea::-webkit-scrollbar-thumb:hover { background: var(--composer-thumb-hover
 textarea {
   min-width: 0; resize: none; border: 0; outline: 0; background: none;
   color: var(--fg); font: 13px/20px var(--sans); padding: 2px 0; max-height: 220px;
+  overflow-y: auto; overscroll-behavior: contain;
 }
 textarea::placeholder { color: var(--placeholder); }
 /* WebKitGTK can leave the UA placeholder layer painted after programmatic or IM value updates. */
@@ -1434,7 +1437,8 @@ button.under-model { color: inherit; }
 .md pre { font-family: var(--mono); font-size: 13px; line-height: 1.55; background: var(--bg-inset); padding: 12px 14px; border-radius: var(--radius-md); overflow-x: auto; margin: 0 0 14px; }
 .md pre code { background: none; padding: 0; font-size: inherit; line-height: inherit; }
 .md blockquote { margin: 0 0 12px; padding-left: 12px; border-left: 3px solid var(--stroke-strong); color: var(--fg-2); }
-.md a { color: var(--blue); text-decoration: none; }
+.md a, .user a { color: var(--blue); text-decoration: none; }
+:is(.md, .user) a[href]:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
 /* Editorial serif typography strictly for Markdown Files Editor preview mode. */
 .md.md-editorial {
   font-family: var(--serif-editorial);
@@ -2444,6 +2448,7 @@ button.fork-trigger:hover { color: var(--fg); }
 .routing-down { transform: rotate(180deg); }
 .routing-field-label { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .routing-warning { grid-column: 2 / -1; font-size: 10px; }
+.routing-plan-hint { grid-column: 2 / -1; font-size: 10px; color: var(--fg-3); }
 .routing-entry .s-input { padding: 0 8px; background: transparent; }
 .routing-editor fieldset > .s-btn { margin: 8px 0 0 23px; border: 0; color: var(--fg-2); padding-left: 0; }
 .routing-advanced { margin: 14px 0; color: var(--fg-3); font-size: 11px; }
@@ -3111,10 +3116,13 @@ select.orb-select-native:disabled { cursor: default; }
 .machine-node-option .menu-title { display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
 .machine-node-option .machine-node-state { flex-shrink:0; }
 
-/* Subscription meters use the entire account body, with metadata above. */
+/* Subscription meters use the entire account body, with metadata above.
+   The header highlights on its own :hover, not :has(> .p-acc-btn:hover): WebKit does not
+   re-evaluate :has(:hover) when a scroll moves rows under a still pointer, so the old row
+   stayed lit after scrolling the Inference page. */
 .p-account-header { display:flex;align-items:center;gap:2px;padding-right:8px;transition:background .12s ease; }
 .p-account-header > .p-acc { flex:1;min-width:0;padding-right:6px; }
-.p-account-header:has(> .p-acc-btn:hover), .p-acc-wrap > .p-acc-btn:hover { background:color-mix(in srgb, var(--fg) 2.5%, transparent); }
+.p-account-header:hover, .p-acc-wrap > .p-acc-btn:hover { background:color-mix(in srgb, var(--fg) 2.5%, transparent); }
 .p-account-menu { width:26px;height:26px;flex:none;color:var(--fg-3); }
 .p-account-menu[aria-expanded="true"] { background:var(--bg-active);color:var(--fg); }
 .p-acc-wrap.is-disabled > .p-account-header > .p-acc { opacity:.6; }
@@ -3173,6 +3181,8 @@ select.orb-select-native:disabled { cursor: default; }
 .p-usage.compact .p-usage-chip { display:flex;justify-content:flex-start;align-items:baseline;gap:5px;min-width:0;padding:2px 7px;line-height:16px;border-radius:5px;border:1px solid var(--stroke-soft);background:color-mix(in srgb, var(--fg) 3.5%, transparent); }
 .p-usage.compact .p-usage-label { width:auto;white-space:nowrap;font-size:11px;color:var(--fg-3); }
 .p-usage.compact .p-usage-pct, .p-usage-more { font-variant-numeric:tabular-nums;font-size:11px;font-weight:500;color:var(--fg-2);min-width:0;text-align:right; }
+.p-usage.compact .p-usage-chip.ok { border-color:color-mix(in srgb, var(--ok) 26%, transparent);background:color-mix(in srgb, var(--ok) 7%, transparent); }
+.p-usage.compact .p-usage-chip.ok .p-usage-pct { color:var(--ok);font-weight:500; }
 .p-usage.compact .p-usage-chip.warning { border-color:color-mix(in srgb, var(--warning) 28%, transparent);background:color-mix(in srgb, var(--warning) 8%, transparent); }
 .p-usage.compact .p-usage-chip.exhausted { border-color:color-mix(in srgb, var(--danger) 28%, transparent);background:color-mix(in srgb, var(--danger) 8%, transparent); }
 .p-usage.compact .p-usage-chip.warning :is(.p-usage-pct,.p-usage-label) { color:var(--warning);font-weight:500; }

@@ -226,3 +226,20 @@ worker omitted its final newline.
 
 Run `python3 scripts/test_remote_acp_ingest.py /path/to/orb-core` to replay a
 split record across a Core restart and a terminal backlog spanning multiple polls.
+
+### Terminal delivery and incomplete questions
+
+A successful remote status can carry the full response before the assistant
+receipt arrives. Only a strict extension of this turn's open cumulative text
+may fill it in. Keep the history cursor behind missing events. A late receipt
+must settle the same row. Intervening tools do not prove delivery.
+
+When a waiting reply ends by introducing a list of questions without supplying
+it, offer a draft asking for the list inline. Never infer answers or send the
+draft automatically.
+
+Completion may reach a reopened view before history. A prompt-only cache,
+even a recently fetched one, cannot establish that a completed mission has
+no answer. Refresh it immediately and suppress the empty banner during replay.
+When a warm subscription skips activity while unfocused, retain the final
+answer as an Inbox preview without moving the cursor across skipped events.

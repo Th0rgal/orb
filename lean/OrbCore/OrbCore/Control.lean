@@ -42,6 +42,7 @@ import OrbCore.AccountVpnRelay
 import OrbCore.NativeGoalApproval
 import OrbCore.AutoPlacement
 import OrbCore.RemoteDispatch
+import OrbCore.Previews
 import OrbCore.ErrorClass
 import OrbCore.FaultUpstream
 import OrbCore.LaunchAdmission
@@ -722,7 +723,8 @@ private def fallbackCatalogProviders : Array (String × String × String × Stri
     ("gpt-6.2-sol", "GPT-6.2 Sol", "Newest Codex flagship for complex reasoning and coding. Default."),
     ("gpt-6.1-sol", "GPT-6.1 Sol", "Previous Codex flagship (efforts low..ultra)."),
     ("gpt-6.1-terra", "GPT-6.1 Terra", "GPT-6.1 model with lower cost than Sol (efforts low..ultra)."),
-    ("gpt-6.2-astra", "GPT-6.2 Astra", "OpenAI's most capable Codex model for the hardest projects (efforts low..max), 272K context."),
+    ("gpt-6.3-astra", "GPT-6.3 Astra", "OpenAI's newest flagship Codex model for the hardest projects (efforts low..max), 1.05M context."),
+    ("gpt-6.2-astra", "GPT-6.2 Astra", "OpenAI's previous flagship Codex model for the hardest projects (efforts low..max), 272K context."),
     ("gpt-6-astra", "GPT-6 Astra", "OpenAI's GPT-6 flagship in Codex (efforts low..ultra)."),
     ("gpt-6-sol", "GPT-6 Sol", "GPT-6 model for complex reasoning and coding (efforts low..ultra)."),
     ("gpt-6-luna", "GPT-6 Luna", "GPT-6 model optimized for speed and cost (efforts low..max)."),
@@ -747,6 +749,7 @@ private def fallbackCatalogProviders : Array (String × String × String × Stri
     ("meta/muse-wonder", "Meta Muse Wonder 1.0", "Meta Muse Wonder 1.0 via OpenRouter"),
     ("meta/muse-ember", "Meta Muse Ember 1.0", "Meta Muse Ember 1.0 via OpenRouter"),
     ("openai/gpt-6.1-sol", "GPT-6.1 Sol", "OpenAI GPT-6.1 Sol via OpenRouter"),
+    ("openai/gpt-6.3-astra", "OpenAI GPT-6.3 Astra", "OpenAI GPT-6.3 Astra via OpenRouter"),
     ("openai/gpt-6-astra", "OpenAI GPT-6 Astra", "OpenAI GPT-6 Astra via OpenRouter")
   ])
 ]
@@ -820,6 +823,21 @@ private def renderProviderCatalogJson (st : CoreStore) (workingDir : String) (ca
       | none =>
         catalogEntries := catalogEntries.push (pid, (lookupProviderMeta hp.providerType).name,
           (if hp.hasOAuth then "subscription" else "api_key"), "", models)
+  -- Expose Google AI Ultra plan in the routing catalog during the pilot so users can see,
+  -- reorder (1st, 2nd, …), or remove `google-ai-plan/gemini-4-neon` in Routing Settings.
+  let nowEpochPlan ← coreEpochSec
+  if nowEpochPlan.toNat < OrbBin.GoogleAiPlan.pilotEndEpoch then
+    let planModels : Array (String × String × String) :=
+      OrbBin.GoogleAiPlan.models.map fun (mid, mname) =>
+        (mid, mname, "OpenCode & Pi only — skipped on direct API calls")
+    if !catalogEntries.any (fun (id, _, _, _, _) => id == "google-ai-plan") then
+      catalogEntries := catalogEntries.push
+        ("google-ai-plan", "Google AI Ultra plan", "subscription",
+         "OpenCode & Pi only — skipped on direct API calls", planModels)
+    let plans ← OrbCore.GoogleAiPlanAccounts.load st.rootDir
+    if plans.logins.any (fun l => l.status == "ok") then
+      if !configuredIds.contains "google-ai-plan" then
+        configuredIds := configuredIds.push "google-ai-plan"
   let provJsons : Array JVal := catalogEntries.map fun (pid, pname, pbilling, pdesc, models) =>
     let mJsons : Array JVal := models.map fun (mid, mname, mdesc) =>
       if mdesc.isEmpty then
@@ -859,6 +877,9 @@ def parseChainTargetsJson
     let mut out : Array ProviderTarget := #[]
     for it in items do
       let provRaw := (it.fieldStr? "provider_id").orElse (fun _ => it.fieldStr? "provider") |>.getD "openai"
+      -- Google AI Ultra plan entries are promoted at harness launch for Pi/OpenCode; Core's HTTP
+      -- router skips them so direct-API callers fall through to the next routed model in the chain.
+      if OrbBin.GoogleAiPlan.isPlanProviderId provRaw then continue
       let strippedProv := if provRaw.startsWith "custom:" then (provRaw.drop 7).toString else provRaw
       let provSlug := providerSlugOf strippedProv
       let defaultAcct :=
@@ -3432,7 +3453,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
       discard <| appendMissionEvent st.store missionId evType (renderCompact payload) ts generation?
   onTurnFinished := fun finalSnap => do
     -- A Google AI Ultra plan turn: keep the sign-in its harness refreshed, record its outcome.
-    OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId
+    let wasPlanHostTurn ← OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId
       (if finalSnap.error?.isSome || (finalSnap.exitCode?.getD 0) != 0 then some (finalSnap.error?.getD "") else none)
       (← coreEpochSec).toNat
     let some owner ← getMission? st.store missionId | return
@@ -3465,7 +3486,7 @@ def buildCoreHarnessCallbacks (st : CoreAppState) (missionId : String) (generati
     -- A Google AI Ultra plan turn refused on its sign-in before any output reruns on the next account.
     let planProduced := !finalSnap.text.trimAscii.isEmpty || (← OrbCore.RemoteDispatch.turnProducedOutput st.store missionId)
     let planVerdict? ←
-      if isErr then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced
+      if isErr then OrbCore.RemoteDispatch.settlePlanFailover st.store st.cfg.workingDir missionId ts nowSec finalSnap.error? planProduced wasPlanHostTurn
       else pure none
     if let some (_, some why) := planVerdict? then
       discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str why)])) ts generation?
@@ -3732,6 +3753,11 @@ def resolveLocalCoreHarnessSetup
   let allocate := allocateVpn?.getD (defaultVpnAllocate st)
   if OrbBin.GoogleAiPlan.isPlanModel cleanModel then
     return ← planHostSetup st missionId ownerUserId normHarness cleanModel nowSec allocate
+  if normHarness == "pi" || normHarness == "opencode" then
+    if let some promoted ← OrbCore.RemoteDispatch.resolveChainPlanModel? st.store st.cfg.workingDir ownerUserId normHarness cleanModel nowSec then
+      match ← planHostSetup st missionId ownerUserId normHarness promoted nowSec allocate with
+      | .ok setup => return .ok setup
+      | .error _ => pure () -- Plan lease/VPN unavailable: fall through cleanly to Core's router (`builtin/smart`).
   if Orb.LaunchAdmission.coreRouterHarnesses.contains normHarness then
     if boundPort > 0 then
       match ← mintMissionProxyToken st.store missionId ownerUserId (nowSec + 86400) with
@@ -3966,7 +3992,7 @@ private def launchLocalCoreMissionTurn
   -- A Google AI Ultra plan turn runs the harness binary that has the plan (`opencode-v2`), and an
   -- OpenCode one starts a fresh session in its private data directory.
   let binOverride := setup.bin?.getD binOverride
-  let sessionId? := if normHarness == "opencode" && OrbBin.GoogleAiPlan.isPlanModel model then none else sessionId?
+  let sessionId? := if normHarness == "opencode" && OrbBin.GoogleAiPlan.isPlanModel (setup.model.getD model) then none else sessionId?
   -- A fresh harness session (a transfer fork, a backend change) gets the conversation so far,
   -- as node turns do; a side question starts from its own prompt only.
   let deliveredPrompt ←
@@ -3985,13 +4011,65 @@ private def launchLocalCoreMissionTurn
         return .ok safeWt
     return .ok safeCwd
   | .error err =>
-    OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId (some err) nowSec.toNat
+    discard <| OrbCore.GoogleAiPlanAccounts.finishHostTurn st.store.rootDir missionId (some err) nowSec.toNat
     failLaunch err
 
 def launchLocalWakeup (st : CoreAppState) (mr : MissionRecord) (prompt : String)
     (sid? : Option String) (claim : WakeupClaim) : IO Bool := do
   return (← launchLocalCoreMissionTurn st mr.id mr.backend mr.workingDirectory prompt mr.modelOverride
     mr.modelEffort "bypassPermissions" sid? "local" false (some claim) (some claim.generation)).isOk
+
+/-- Deliver the next queued follow-up of each idle managed mission whose turns Core runs itself
+    (one sent while its turn ran, queued instead of refused with `local_run_busy`). The
+    counterpart of `RemoteDispatch.tickRemoteFollowupPump`, which leaves missions without a
+    remote node alone. Holds the row `claimed` across the launch and releases it when the
+    launch fails, so a queued message is never dropped. -/
+def tickLocalFollowupPump (st : CoreAppState) (nowSec : UInt64) : IO Nat := do
+  let some mgr := st.warmMgr? | return 0
+  let nowIso := formatEpochIso8601Utc nowSec
+  let .ok rows ← execParamQuery st.store.missionsDb
+      ("SELECT m.id, COALESCE(m.run_generation,1) FROM missions m " ++
+       "WHERE m.status IN ('awaiting_user','interrupted','completed','failed') " ++
+       "AND COALESCE(m.placement_kind,'')='managed' " ++
+       "AND EXISTS(SELECT 1 FROM remote_message_queue q WHERE q.mission_id=m.id AND q.state='waiting' AND COALESCE(q.phase,0)=0 " ++
+       "  AND (NOT json_valid(q.payload) OR json_extract(q.payload,'$.job_id') IS NULL)) " ++
+       "ORDER BY m.updated_at ASC LIMIT 16;") #[] | return 0
+  let mut pumped : Nat := 0
+  for i in [1:rows.size] do
+    let mid := (cell rows[i]! 0).trimAscii.toString
+    let gen := (((cell rows[i]! 1).trimAscii.toString.toNat?).getD 1).toUInt64
+    if mid.isEmpty then continue
+    if (← mgr.activeGroupsRef.get).any (·.1 == mid) then continue
+    let some mr ← getMission? st.store mid | continue
+    if mr.placementKind != "managed" || isCloudBackendName mr.backend || mr.runGeneration != gen then continue
+    if (← OrbCore.RemoteDispatch.resolveMissionRemoteNode? st.store st.managedStore? mid).isSome then continue
+    let some (qUid, msgId, prompt) ← OrbCore.RemoteDispatch.claimNextQueuedFollowup? st.store mid gen nowIso | continue
+    let mut sid? : Option String := none
+    if let .ok sRows ← execParamQuery st.store.missionsDb "SELECT COALESCE(session_id,'') FROM missions WHERE id=?1;" #[mid] then
+      if sRows.size > 1 then
+        let s := (cell sRows[1]! 0).trimAscii.toString
+        if !s.isEmpty then sid? := some s
+    -- In the transcript before the turn starts streaming; a retried message already there
+    -- (after a failed launch or a restart) is never shown twice.
+    let evSeq ← match ← OrbCore.RemoteDispatch.userMessageEventSeq? st.store mid msgId with
+      | some seq => pure seq
+      | none =>
+        OrbCore.RemoteDispatch.emitMissionEventAndBroadcastSeq st.store st.broadcastHub? mid "user_message"
+          (renderCompact (.obj #[("type", .str "user_message"), ("id", .str msgId), ("content", .str prompt), ("source", .str "queue")])) nowIso
+    match ← launchLocalCoreMissionTurn st mid mr.backend mr.workingDirectory prompt mr.modelOverride mr.modelEffort
+        "supervised" sid? "local" false (admittedGeneration? := some gen) with
+    | .ok _ =>
+      let seqStr := if evSeq > 0 then s!"{evSeq}" else "1"
+      let committedGen ← OrbCore.RemoteDispatch.currentMissionRunGen st.store mid gen
+      if committedGen != gen then
+        OrbCore.RemoteDispatch.syncClaimedQueueGeneration st.store qUid msgId committedGen
+      discard <| stepQueueItem st.store qUid msgId 1 s!"{committedGen}" s!"{st.store.bootEpoch}" seqStr nowIso
+      pumped := pumped + 1
+    | .error e =>
+      discard <| releaseClaimedQueueItem st.store qUid msgId nowIso
+      OrbCore.RemoteDispatch.emitMissionEventAndBroadcast st.store st.broadcastHub? mid "error"
+        (renderCompact (.obj #[("message", .str s!"Queued follow-up will be retried: {e}")])) nowIso
+  return pumped
 
 private inductive ManagedTargetFailure where
   | preflight (response : Nat × String)
@@ -5201,7 +5279,8 @@ def renderBackendModelsJson (st : CoreAppState) (caller : CallerPrincipal) (rawT
     mkOpt "gpt-6.2-sol" "OpenAI (Subscription) — GPT-6.2 Sol" "Newest Codex flagship for complex reasoning and coding. Default.",
     mkOpt "gpt-6.1-sol" "OpenAI (Subscription) — GPT-6.1 Sol" "Previous Codex flagship (efforts low..ultra).",
     mkOpt "gpt-6.1-terra" "OpenAI (Subscription) — GPT-6.1 Terra" "GPT-6.1 model with lower cost than Sol (efforts low..ultra).",
-    mkOpt "gpt-6.2-astra" "OpenAI (Subscription) — GPT-6.2 Astra" "OpenAI's most capable Codex model for the hardest projects (efforts low..max), 272K context.",
+    mkOpt "gpt-6.3-astra" "OpenAI (Subscription) — GPT-6.3 Astra" "OpenAI's newest flagship Codex model for the hardest projects (efforts low..max), 1.05M context.",
+    mkOpt "gpt-6.2-astra" "OpenAI (Subscription) — GPT-6.2 Astra" "OpenAI's previous flagship Codex model for the hardest projects (efforts low..max), 272K context.",
     mkOpt "gpt-6-astra" "OpenAI (Subscription) — GPT-6 Astra" "OpenAI's GPT-6 flagship in Codex (efforts low..ultra).",
     mkOpt "gpt-6-sol" "OpenAI (Subscription) — GPT-6 Sol" "GPT-6 model for complex reasoning and coding (efforts low..ultra).",
     mkOpt "gpt-6-luna" "OpenAI (Subscription) — GPT-6 Luna" "GPT-6 model optimized for speed and cost (efforts low..max).",
@@ -5222,6 +5301,7 @@ def renderBackendModelsJson (st : CoreAppState) (caller : CallerPrincipal) (rawT
     mkOpt "anthropic/claude-sonnet-5-5" "Anthropic — Claude Sonnet 5.5" "",
     mkOpt "anthropic/claude-sonnet-4-6" "Anthropic — Claude Sonnet 4.6" "",
     mkOpt "openai/gpt-6.1-sol" "OpenAI — GPT-6.1 Sol" "",
+    mkOpt "openai/gpt-6.3-astra" "OpenAI — GPT-6.3 Astra" "",
     mkOpt "openai/gpt-6-astra" "OpenAI — GPT-6 Astra" "",
     mkOpt "xai/grok-4.7" "xAI — Grok 4.7" "",
     mkOpt "muse/muse-wonder-1.0" "Meta Muse — Muse Wonder 1.0" "",
@@ -5232,7 +5312,7 @@ def renderBackendModelsJson (st : CoreAppState) (caller : CallerPrincipal) (rawT
   let mut seenOpenCode : Array String := #[
     "anthropic/claude-opus-5-5", "anthropic/claude-opus-5", "anthropic/claude-fable-5-2",
     "anthropic/claude-mythos-5-2", "anthropic/claude-sonnet-5-5", "anthropic/claude-sonnet-4-6",
-    "openai/gpt-6.1-sol", "openai/gpt-6-astra", "xai/grok-4.7",
+    "openai/gpt-6.3-astra", "openai/gpt-6.1-sol", "openai/gpt-6-astra", "xai/grok-4.7",
     "muse/muse-wonder-1.0", "muse/muse-ember-1.0", "muse/muse-spark-1.3-contributor", "muse/muse-spark-1.3"
   ]
   let configured ← configuredOpenCodeOptions st.store caller.userId isAdm
@@ -5393,6 +5473,70 @@ private def enqueueClientMissionResume
   match ← enqueueStructuredFollowup st.store "core" resMsgId m.id clientDeliv "control_resume" nowIso with
   | .error qErr => return some (resMsgId, qErr)
   | .ok _ => return none
+
+private def handlePreviewProxyRoute?
+    (st : CoreAppState)
+    (req : HttpRequest)
+    (cleanPath rawTarget : String)
+    (nowEpochSec : UInt64) : IO (Option CoreHttpResponse) := do
+  let some (pid, subpath) := OrbCore.Previews.parsePreviewPath? cleanPath
+    | return none
+  let some pRec ← OrbCore.Previews.lookupPreviewRecord? st.store pid nowEpochSec
+    | return some { status := 404, contentType := "text/plain; charset=utf-8", body := "Preview not found or expired.\n".toUTF8 }
+  let rawQ := OrbCore.Previews.rawQueryOfTarget rawTarget
+  let qTok? := (OrbCore.Previews.extractQueryParam? rawQ "token").orElse (fun _ => OrbCore.Previews.extractQueryParam? rawQ "p")
+  let cookieName := s!"orb_preview_{pid}"
+  let cookieTok? := (lookupHeaderCI req.headers "cookie").bind (OrbCore.Previews.parseCookieValue? · cookieName)
+  let bearerTok? := extractBearerToken? req.headers nowEpochSec
+  if let some qt := qTok? then
+    if OrbCore.Previews.verifyPreviewToken qt pRec.tokenHash then
+      let remaining : Nat := if pRec.expiresAt > nowEpochSec then (pRec.expiresAt - nowEpochSec).toNat else 60
+      let isHttps := ((lookupHeaderCI req.headers "x-forwarded-proto").getD "").toLower == "https"
+      let secFlag := if isHttps then "; Secure" else ""
+      let setCookie := s!"{cookieName}={qt}; HttpOnly; SameSite=Lax; Path=/previews/{pid}; Max-Age={remaining}{secFlag}"
+      let cleanQ := OrbCore.Previews.stripQueryParam (OrbCore.Previews.stripQueryParam rawQ "token") "p"
+      let destPath := s!"/previews/{pid}{subpath}" ++ (if cleanQ.isEmpty then "" else "?" ++ cleanQ)
+      if req.method == "GET" || req.method == "HEAD" then
+        return some {
+          status := 302
+          contentType := "text/plain; charset=utf-8"
+          extraHdrs := #[("Set-Cookie", setCookie), ("Location", destPath), ("Cache-Control", "no-store")]
+          body := ByteArray.empty
+        }
+  let tokenAuthed : Bool :=
+    (qTok?.map (OrbCore.Previews.verifyPreviewToken · pRec.tokenHash) |>.getD false) ||
+    (cookieTok?.map (OrbCore.Previews.verifyPreviewToken · pRec.tokenHash) |>.getD false) ||
+    (bearerTok?.map (OrbCore.Previews.verifyPreviewToken · pRec.tokenHash) |>.getD false)
+  let authed ← if tokenAuthed then pure true else do
+    match ← resolveCallerPrincipal? st req.headers nowEpochSec with
+    | some p => pure (p.role == "admin" || p.isLegacyUnscoped)
+    | none => pure false
+  if !authed then
+    return some {
+      status := 401
+      contentType := "text/plain; charset=utf-8"
+      extraHdrs := #[("X-Robots-Tag", "noindex, nofollow")]
+      body := "Unauthorized preview access.\n".toUTF8
+    }
+  let some mc := st.managedStore?
+    | return some { status := 503, contentType := "text/plain; charset=utf-8", body := "Preview backend unavailable.\n".toUTF8 }
+  let cleanQ := OrbCore.Previews.stripQueryParam (OrbCore.Previews.stripQueryParam rawQ "token") "p"
+  let workerPath := s!"/previews/{pid}/proxy{subpath}" ++ (if cleanQ.isEmpty then "" else "?" ++ cleanQ)
+  let mut fwdHdrs : Array (String × String) := #[("X-Forwarded-Prefix", s!"/previews/{pid}")]
+  for k in #["content-type", "accept", "accept-language", "x-forwarded-proto", "x-forwarded-host"] do
+    if let some v := lookupHeaderCI req.headers k then
+      fwdHdrs := fwdHdrs.push (k, v)
+  match ← OrbCore.Previews.proxyToRemoteNodeRaw st.relayHub? mc pRec.nodeId req.method workerPath fwdHdrs req.bodySlice.toByteArray 15000 with
+  | .error e =>
+    return some { status := 502, contentType := "text/plain; charset=utf-8", body := s!"Preview upstream error: {e}\n".toUTF8 }
+  | .ok (stCode, ctype, respHdrs, bodyBytes) =>
+    let mut outHdrs : Array (String × String) := #[("X-Robots-Tag", "noindex, nofollow")]
+    for (k, v) in respHdrs do
+      if k.toLower == "location" then
+        outHdrs := outHdrs.push (k, OrbCore.Previews.rewriteLocationHeader pid v)
+      else
+        outHdrs := outHdrs.push (k, v)
+    return some { status := stCode, contentType := ctype, extraHdrs := outHdrs, body := bodyBytes }
 
 set_option maxHeartbeats 2400000 in
 private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowEpochSec : UInt64) : IO (Except ByteArray CoreHttpResponse) := do
@@ -5716,6 +5860,11 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
   -- Fault-injection upstream for dev canaries and tests (off unless `ORB_FAULT_UPSTREAM_KEY` is set).
   if let some faultResp ← faultUpstreamRoute? req cleanPath then
     return .ok faultResp
+
+  -- 3b. Managed Mission Preview Reverse Proxy (`/previews/<id>` and `/previews/<id>/*`)
+  if cleanPath.startsWith "/previews/" then
+    if let some previewResp ← handlePreviewProxyRoute? st req cleanPath rawTarget nowEpochSec then
+      return .ok previewResp
 
   -- 4. Authenticated `/v1/*` LLM Proxy (`mission_proxy_token`, `SANDBOXED_PROXY_SECRET`, or Core Bearer Auth, `SM-21`)
   if cleanPath.startsWith "/v1/" then
@@ -7778,7 +7927,38 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
         "UPDATE missions SET tags=?2, state_revision=state_revision+1, updated_at=?3 WHERE id=?1;"
         #[mid, nextTagsJson, formatEpochIso8601Utc nowEpochSec] with
       | .error e => return .ok (mkJson 500 s!"\{\"error\":{jsonEscape e}}")
-      | .ok _ => return .ok (mkJson 200 s!"\{\"ok\":true,\"id\":{jsonEscape mid},\"archived\":{if arch then "true" else "false"}}")
+      | .ok _ =>
+        if arch then
+          if let some mc := st.managedStore? then
+            OrbCore.Previews.stopAllPreviewsForMission st.store st.relayHub? mc mid nowEpochSec
+        return .ok (mkJson 200 s!"\{\"ok\":true,\"id\":{jsonEscape mid},\"archived\":{if arch then "true" else "false"}}")
+
+  -- Managed Mission Previews (`GET /api/previews`, `DELETE /api/previews/:id`)
+  if req.method == "GET" && cleanPath == "/api/previews" then
+    let rawQ := OrbCore.Previews.rawQueryOfTarget rawTarget
+    let mid? := OrbCore.Previews.extractQueryParam? rawQ "mission_id"
+    if let some mid := mid? then
+      if let some (cCode, cBody) := (← authorizeMissionOp st caller mid false) then
+        return .ok (mkJson cCode cBody)
+    else if !caller.isLegacyUnscoped && caller.role != "admin" then
+      return .ok (mkJson 403 "{\"error\":\"admin_required\"}")
+    let recs ← OrbCore.Previews.listPreviewRecords st.store mid? nowEpochSec
+    let pubBase ← OrbCore.Previews.resolvePublicBaseUrl
+    return .ok (mkJson 200 (renderCompact (.obj #[("previews", .arr (recs.map (·.toJson pubBase none)))])))
+
+  if let some params := matchRoutePattern? "/api/previews/:id" rawTarget then
+    if req.method == "DELETE" then
+      let pid := (params.find? (fun p => p.1 == "id")).map Prod.snd |>.getD ""
+      let some mc := st.managedStore?
+        | return .ok (mkJson 503 "{\"error\":\"preview_backend_unavailable\"}")
+      match ← OrbCore.Previews.lookupPreviewRecord? st.store pid nowEpochSec with
+      | none => return .ok (mkJson 200 (renderCompact (.obj #[("ok", .bool true), ("id", .str pid), ("stopped", .bool false)])))
+      | some pRec =>
+        if let some (cCode, cBody) := (← authorizeMissionOp st caller pRec.missionId true) then
+          return .ok (mkJson cCode cBody)
+        match ← OrbCore.Previews.stopMissionPreview st.store st.relayHub? mc pid nowEpochSec with
+        | .error (code, msg) => return .ok (mkJson code s!"\{\"error\":{jsonEscape msg}}")
+        | .ok stopped => return .ok (mkJson 200 (renderCompact (.obj #[("ok", .bool true), ("id", .str pid), ("stopped", .bool stopped)])))
 
   if let some params := matchRoutePattern? "/api/control/missions/:id/proxy-token" rawTarget then
     if req.method == "POST" then
@@ -9994,6 +10174,9 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     let nowIso := formatEpochIso8601Utc nowEpochSec
     let delivContent := if selectedSkills.isEmpty then content else withDirective content selectedSkills
     let mut queued := false
+    -- A managed mission's Core-run turn is still running: the message waits in the queue
+    -- for `tickLocalFollowupPump` instead of being refused (`local_run_busy`).
+    let mut localQueued := false
     let mut dispatchedRemote := false
     let mut localRefused := false
     -- Reserve before enqueue, append or spawn. Never release an uncertain claim
@@ -10136,21 +10319,32 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
             let refusal? ← match st.warmMgr? with
               | none => pure (some (503, "local_launcher_unavailable"))
               | some mgr => pure (if (← mgr.activeGroupsRef.get).any (·.1 == mid) then some (409, "local_run_busy") else none)
+            let isSideQ := (OrbBin.Json.parse m.tagsJson).toOption.bind JVal.asArr? |>.getD #[] |>.any (fun v => v.asStr? == some "side-question")
             if let some (status, reason) := refusal? then
-              let refusal := s!"\{\"id\":{jsonEscape msgId},\"error\":{jsonEscape reason},\"message_accepted\":false,\"queued\":false}"
-              if keyed then
-                if let .error _ ← recordOrReplayIdempotency st.store receiptScope msgId status refusal nowIso then
-                  return .ok (mkJson 500 "{\"error\":\"message_receipt_unconfirmed\"}")
-              return .ok (mkJson status refusal)
-        match ← appendMissionEvent st.store mid "user_message" evPayload nowIso with
-        | .error _ =>
-          if keyed then discard <| abortIdempotencySlot st.store receiptScope msgId
-          return .ok (mkJson 500 "{\"error\":\"message_append_failed\"}")
-        | .ok evSeq =>
-          if !msgId.isEmpty then
-            discard <| execParamQuery st.store.missionsDb
-              "UPDATE mission_events SET event_id=?3, content=?4 WHERE mission_id=?1 AND seq=?2;"
-              #[mid, toString evSeq, msgId, content]
+              if reason == "local_run_busy" && !isSideQ && !delivContent.trimAscii.toString.isEmpty then
+                if let .error qErr ← enqueueStructuredFollowup st.store "core" msgId mid delivContent "control" nowIso then
+                  if keyed then
+                    if let .error _ ← abortIdempotencySlot st.store receiptScope msgId then
+                      return .ok (mkJson 500 "{\"error\":\"message_receipt_unconfirmed\"}")
+                  return .ok (queueRefusal msgId qErr)
+                queued := true
+                localQueued := true
+              else
+                let refusal := s!"\{\"id\":{jsonEscape msgId},\"error\":{jsonEscape reason},\"message_accepted\":false,\"queued\":false}"
+                if keyed then
+                  if let .error _ ← recordOrReplayIdempotency st.store receiptScope msgId status refusal nowIso then
+                    return .ok (mkJson 500 "{\"error\":\"message_receipt_unconfirmed\"}")
+                return .ok (mkJson status refusal)
+        unless localQueued do
+          match ← appendMissionEvent st.store mid "user_message" evPayload nowIso with
+          | .error _ =>
+            if keyed then discard <| abortIdempotencySlot st.store receiptScope msgId
+            return .ok (mkJson 500 "{\"error\":\"message_append_failed\"}")
+          | .ok evSeq =>
+            if !msgId.isEmpty then
+              discard <| execParamQuery st.store.missionsDb
+                "UPDATE mission_events SET event_id=?3, content=?4 WHERE mission_id=?1 AND seq=?2;"
+                #[mid, toString evSeq, msgId, content]
         if let some m := mission? then
           if m.placementKind == "client" && !isCloudBackendName m.backend && !delivContent.trimAscii.toString.isEmpty then
             if let .error qErr ← enqueueStructuredFollowup st.store "core" msgId mid delivContent "control" nowIso then
@@ -10167,7 +10361,7 @@ private def dispatchCoreRequestRaw (st : CoreAppState) (req : HttpRequest) (nowE
     let deliveredField :=
       if selectedSkills.isEmpty then ""
       else s!",\"delivered_prompt\":{jsonEscape delivContent}"
-    if !dispatchedRemote then
+    if !dispatchedRemote && !localQueued then
       if let (some mid, some m) := (mid?, mission?) then
         let isSide := (OrbBin.Json.parse m.tagsJson).toOption.bind JVal.asArr? |>.getD #[] |>.any (fun v => v.asStr? == some "side-question")
         let spawnWanted :=
@@ -12242,6 +12436,7 @@ def runCoreServer (cfg : CoreConfig) (maxRequests? : Option Nat := none) : IO UI
              discard <| tickBackgroundShellWatcher appState nowSec
              discard <| reapOrphanedCoreScopes appState nowSec
              discard <| tickRemoteFollowupPump store (some managedStore) (some relayHub) (some broadcastHub) remoteSup cfg.workingDir nowSec
+             discard <| tickLocalFollowupPump appState nowSec
            catch e =>
              IO.eprintln s!"[sandboxed-sh] wake-up scheduler pass failed: {e}"
            -- Same column as the `try`: one column less puts the pause after the loop, and the pass

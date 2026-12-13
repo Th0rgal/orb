@@ -193,8 +193,9 @@ def PendingUpdate.fromJson? (v : JVal) : Option PendingUpdate := do
 def AutoUpdateState.toJson (st : AutoUpdateState) : JVal :=
   let statusStr :=
     if st.pending?.isSome then "pending_confirm"
-    else if st.lastRollbackReason?.isSome then "rolled_back"
     else if st.lastError?.isSome then "error"
+    else if st.lastRollbackReason?.isSome &&
+            st.lastRollbackAt?.getD 0 >= st.lastUpdateAt?.getD 0 then "rolled_back"
     else "idle"
   .obj #[
     ("status", .str statusStr),
@@ -296,16 +297,6 @@ def shouldRollbackStartup
     some "startup_heartbeat_timeout"
   else none
 
-/-- Check whether `reported` satisfies `targetVersion`. -/
-def cliVersionMatches (reported targetVersion : String) : Bool :=
-  let r := reported.trimAscii.toString
-  let t := targetVersion.trimAscii.toString
-  if r.isEmpty || t.isEmpty then false
-  else
-    let normR := normalizeCliVersionToken r
-    let normT := normalizeCliVersionToken t
-    normR == normT || r == t || (r.splitOn t).length > 1
-
 /-- Return all CLI harnesses whose reported version is missing or drifts from `manifest`. -/
 def findDriftedCliHarnesses
     (manifest : CliBundleManifest)
@@ -320,8 +311,29 @@ def findDriftedCliHarnesses
 def invalidateCliVersionCache : IO Unit :=
   cliVersionCache.atomically (set ((0 : UInt64), (#[] : Array (String × String))))
 
+/-- If `cand` in `managedToolsBinDir` is a shell wrapper (`#!/bin/sh\nV=<dir>\n...`) whose
+    target binary `<dir>/bin/<bin>` was pruned or deleted (e.g. by `update-node-codex.py`),
+    remove the stale wrapper so resolution falls through to `/usr/local/bin/<bin>` and never
+    fails with exit code 127. -/
+def pruneBrokenManagedWrapper (cand : System.FilePath) (bin : String) : IO Bool := do
+  let .ok md ← cand.metadata.toBaseIO | return false
+  if md.type == .dir || md.byteSize == 0 || md.byteSize > 1024 then return false
+  let .ok txt ← (IO.FS.readFile cand).toBaseIO | return false
+  if !txt.startsWith "#!/bin/sh\nV=" then return false
+  let lines := txt.splitOn "\n"
+  let vLine := (lines[1]?).getD ""
+  if !vLine.startsWith "V=" then return false
+  let vDir := (vLine.drop 2).trimAscii.toString
+  if vDir.isEmpty then return false
+  let targetBin := System.FilePath.mk vDir / "bin" / bin
+  if ← targetBin.pathExists then return false
+  discard <| (IO.FS.removeFile cand).toBaseIO
+  IO.eprintln s!"[sandboxed-node] auto-update: pruned stale wrapper {cand} (missing {targetBin})"
+  return true
+
 private def resolveCliBinPath? (stateDir bin : String) : IO (Option String) := do
-  let mut dirs : Array String := #[managedToolsBinDir stateDir]
+  let managedBin := managedToolsBinDir stateDir
+  let mut dirs : Array String := #[managedBin]
   if let some envPath ← IO.getEnv "PATH" then
     for d in envPath.splitOn ":" do
       let clean := d.trimAscii.toString
@@ -331,6 +343,8 @@ private def resolveCliBinPath? (stateDir bin : String) : IO (Option String) := d
     if !dirs.contains d then dirs := dirs.push d
   for d in dirs do
     let cand := System.FilePath.mk d / bin
+    if d == managedBin then
+      if ← pruneBrokenManagedWrapper cand bin then continue
     if (← cand.pathExists) && !(← cand.isDir) then
       return some cand.toString
   return none
@@ -873,6 +887,33 @@ def downloadAndStageBinaryUpdate
 
 /-! ### Declarative Harness CLI Bundle Resync -/
 
+/-- Exercise the runtime on this CPU before promotion. --version succeeds even
+    when the first Responses request traps with SIGILL. No credentials or live API. -/
+private def codexRunProbe : String := r#"
+import http.server, os, subprocess, sys, tempfile, threading, secrets
+nonce = secrets.token_hex(16)
+class Probe(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_POST(self):
+        if self.path != '/v1/responses':
+            self.send_error(404)
+            return
+        self.send_response(400)
+        self.end_headers()
+        self.wfile.write(('{"error":{"message":"' + nonce + '","type":"invalid_request_error"}}').encode())
+with tempfile.TemporaryDirectory() as home, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Probe) as srv:
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    run = subprocess.run([sys.argv[1], 'exec', '--skip-git-repo-check', '--ephemeral', '--json',
+        '-m', 'gpt-6.3-astra', '-c', 'model_provider="orb_probe"',
+        '-c', 'model_providers.orb_probe.name="Probe"',
+        '-c', f'model_providers.orb_probe.base_url="http://127.0.0.1:{srv.server_port}/v1"',
+        '-c', 'model_providers.orb_probe.wire_api="responses"', 'startup check'],
+        cwd=home, env={'HOME':home, 'CODEX_HOME':home, 'PATH':os.defpath},
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    if run.returncode != 1 or nonce.encode() not in run.stdout:
+        sys.exit(f'Codex did not reach isolated Responses endpoint (exit {run.returncode})')
+"#
+
 private def installDownloadedHarnessFromFile
     (toolsRoot toolsBin : String) (spec : CliHarnessSpec) (archivePath : String) : IO (Except String Unit) := do
   let destDir := System.FilePath.mk toolsRoot / spec.name / spec.version
@@ -902,8 +943,20 @@ private def installDownloadedHarnessFromFile
       if out.exitCode != 0 then
         return .error s!"tar extract exit {out.exitCode}: {(out.stderr.take 160).toString}"
     if spec.format == "codex-npm-tgz" then
+      let arch ← detectHostArch
+      let triple := if arch == "aarch64" then "aarch64-unknown-linux-musl" else "x86_64-unknown-linux-musl"
+      let vendorDir := destDir / "vendor" / triple
+      let vendorBin := vendorDir / "bin" / "codex"
+      let flatBin := destDir / "bin" / "codex"
+      let vRoot ←
+        if ← vendorBin.pathExists then pure vendorDir.toString
+        else if ← flatBin.pathExists then pure destDir.toString
+        else return .error s!"codex binary not found after extract under {destDir}"
+      let probe ← IO.Process.output { cmd := "python3", args := #["-I", "-c", codexRunProbe, vRoot ++ "/bin/codex"] }
+      if probe.exitCode != 0 then
+        return .error s!"Codex {spec.version} startup probe failed on {arch}; retaining previous launcher: {(probe.stderr.take 220).toString}"
       let wrapper :=
-        s!"#!/bin/sh\nV={destDir.toString}/vendor/x86_64-unknown-linux-musl\n" ++
+        s!"#!/bin/sh\nV={vRoot}\n" ++
         "PATH=\"$V/codex-path:$PATH\" CODEX_MANAGED_BY_NPM=1 exec \"$V/bin/codex\" \"$@\"\n"
       match ← atomicSwapExecutable targetLink (targetLink ++ ".prev") wrapper.toUTF8 with
       | .error e => return .error e
@@ -955,13 +1008,18 @@ def syncCliBundleIfDrifted
   if drifted.isEmpty then return .ok 0
   let optRoot := System.FilePath.mk "/opt/sandboxed-tools"
   let optWritable ← if ← optRoot.pathExists then canWriteDir optRoot else pure false
-  let toolsRoot :=
-    if optWritable then optRoot.toString
-    else (System.FilePath.mk stateDir / "tools").toString
+  let fallbackToolsRoot := (System.FilePath.mk stateDir / "tools").toString
   let toolsBin := managedToolsBinDir stateDir
   let mut updated : Nat := 0
   for spec in drifted do
     if !spec.url.isEmpty && isValidSha256Hex spec.sha256 then
+      let specOptDir := optRoot / spec.name
+      let specOptWritable ←
+        if !optWritable then pure false
+        else if ← specOptDir.pathExists then canWriteDir specOptDir
+        else pure true
+      -- Keep managed Codex separate from the independent system updater and its pruning.
+      let toolsRoot := if specOptWritable && spec.format != "codex-npm-tgz" then optRoot.toString else fallbackToolsRoot
       match ← syncOneCliHarness stateDir coreUrl nodeToken machineId? toolsRoot toolsBin spec with
       | .error e => return .error e
       | .ok () => updated := updated + 1

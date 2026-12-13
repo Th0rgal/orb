@@ -46,6 +46,7 @@ androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version
 androidx-test-uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version.ref = "uiautomator" }
 
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+androidInstrumentedSdk = { module = "org.robolectric:android-all-instrumented", version = "15-robolectric-13954326-i7" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

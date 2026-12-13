@@ -21,6 +21,19 @@ val orbBuildTime = stampEnv("ORB_BUILD_TIME") ?: gitOut("show", "-s", "--format=
 val orbBuildCommits = stampEnv("ORB_BUILD_COMMITS")
     ?: if (gitOut("rev-parse", "--is-shallow-repository") == "false") gitOut("rev-list", "--count", "HEAD") else ""
 
+// Resolve the SDK once through Gradle and its CI cache. Otherwise each isolated
+// Robolectric JVM may fetch from Maven Central during test execution (HTTP 429).
+// Keep this coordinate aligned with Robolectric 4.16 and @Config(sdk = [35]).
+val robolectricSdk = configurations.create("robolectricSdk") {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+val robolectricSdkDirectory = layout.buildDirectory.dir("robolectric-sdk")
+val stageRobolectricSdk by tasks.registering(Sync::class) {
+    from(robolectricSdk)
+    into(robolectricSdkDirectory)
+}
+
 android {
     namespace = "sh.sandboxed.dashboard"
     compileSdk = 36
@@ -103,9 +116,19 @@ android {
         // Robolectric-backed Compose tests (OrbSafeDrawingRootTest) need resources.
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
+            it.dependsOn(stageRobolectricSdk)
+            it.inputs.files(robolectricSdk).withPathSensitivity(PathSensitivity.NAME_ONLY)
+            it.systemProperty("robolectric.dependency.dir", robolectricSdkDirectory.get().asFile.relativeTo(it.workingDir).path)
+            it.systemProperty("robolectric.offline", "true")
             // Tests read the cross-platform tables in shared/orb-spec straight from the repo.
             it.systemProperty("orb.spec.dir", rootProject.file("../shared/orb-spec").absolutePath)
-            it.systemProperty("java.library.path", rootProject.file("app/src/test/resources/jni").absolutePath)
+            // The test resource is x86-64. The packaged freestanding ARM64
+            // kernel also runs under Linux ARM64 without an Android runtime.
+            val armLinux = System.getProperty("os.name") == "Linux" &&
+                System.getProperty("os.arch") in setOf("aarch64", "arm64")
+            val jni = if (armLinux) "src/main/jniLibs/arm64-v8a" else "src/test/resources/jni"
+            it.inputs.file(file("$jni/liborb_kernel.so")).withPathSensitivity(PathSensitivity.RELATIVE)
+            it.systemProperty("java.library.path", file(jni).relativeTo(it.workingDir).path)
             // A JVM loads liborb_kernel into one classloader only: a plain JUnit test
             // (OrbKernelTest) loading it first left Robolectric tests (OrbStreamCostTest,
             // own sandbox classloader) with "liborb_kernel JNI not loaded", depending on
@@ -157,6 +180,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(composeBom)
     testImplementation(libs.robolectric)
+    add(robolectricSdk.name, libs.androidInstrumentedSdk)
     testImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.ext.junit)

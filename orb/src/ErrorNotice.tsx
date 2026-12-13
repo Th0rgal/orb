@@ -61,6 +61,9 @@ export function describeError(raw: string, fallback = "Something went wrong", ba
   const launch = classifyProcessLaunchFailure(raw, backend);
   if (launch) return launch;
   const err = (title: string, message: string, tone?: "warning"): ErrorInfo => ({ title, message, ...(tone ? { tone } : {}) });
+  if (/^(?:Authentication required:\s*)?provider authentication required[.!]?$/i.test(raw.trim())) {
+    return err("Provider sign-in required", "The model provider could not authenticate this turn. Check the provider connection or choose another model, then resume.");
+  }
   if (/daybreak[^\n]*(?:isn|not)[^\n]*available/i.test(raw)) return err("Daybreak is unavailable for this account or model", "OpenAI refused Daybreak for the selected model on this connection. Check the account’s approved access or explicitly choose Standard. The model and program were not changed automatically.");
   if (/access_program_not_enabled/.test(raw)) return err("Cyber access is not enabled", "The account is not approved for this program and model. Check its Daybreak access or explicitly choose Standard. The selected model has not been changed.");
   if (/unsupported_access_program/.test(raw)) return err("Cyber selection is unsupported on this connection", `This connection cannot apply the requested program reliably. Use a supported connection, or explicitly choose Automatic. ${CONV_SAVED}.`);

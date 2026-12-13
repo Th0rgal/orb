@@ -61,6 +61,33 @@ cron, keyboard menus, tab/unmount draft retention, cursors, compact schedule lay
 and light/dark screenshots. The Hermes job records are captured from real storage
 functions; see `tests/fixtures/README.md` for provenance and regeneration.
 
+### Browser shard timings
+
+The six CI jobs use `pnpm test:browser --shard=N/6`. Each asks Playwright
+for the current unsharded file list and assigns the longest estimated files
+first to the least loaded job. The first two jobs reserve time for kernel tests.
+The browser suite still runs with one worker per job. Missing timings use the
+discovered case count. Each job checks its executed IDs against its assignment.
+
+Initial estimates in [browser-shards.json](benchmarks/browser-shards.json)
+divide each old shard's median browser-step time across its cases at
+`83f6f7dbf`. They use 114 successful six-shard PR matrices from December
+2026. Historical logs lacked individual file timings. Each new successful
+shard logs `ORB_BROWSER_FILE_MS` with actual file totals, including retries.
+
+To refresh, save one complete workflow log per recent trusted green run
+with `gh run view RUN_ID --log`. From this directory use at least three logs
+and review the generated medians before replacing the estimates.
+
+```sh
+node scripts/test-browser.mjs --refresh-timings run-{1,2,3}.log > next.json
+diff -u benchmarks/browser-shards.json next.json
+```
+
+Check the union of the six `--shard=N/6 --list --reporter=json` outputs
+against `pnpm test:browser --list --reporter=json`. Each test ID should occur
+exactly once. Compare measured slowest-job time and runner cost after a refresh.
+
 Local voice input (macOS on Apple Silicon): the composer's microphone records in
 the webview and transcribes on-device with a pinned MLX build of Cohere
 Transcribe, inserting editable text without sending. Install the isolated

@@ -12,7 +12,10 @@ compares that tree with the complete candidate tree, including deletions. The de
 dev once, checks the build SHA, and immediately runs the selected checks on dev.
 
 - Every promotion launches Codex on Core and on an online remote node against the deterministic
-  fault upstream. Each launch must return a real first turn. Repeating each create must confirm
+  fault upstream. Each launch must return a real first turn and settle in `completed` or
+  `awaiting_user`. The canary drains error and reply events in sequence. A native crash in
+  an error event blocks promotion even after a reply or a later cleanup error.
+  Repeating each create must confirm
   the original mission ID. The final mission inventory checks for duplicate launches.
 - Client and documentation changes require only that smoke check. Pi-specific changes add Pi on
   both placements and its 503 recovery test. Antigravity-specific changes add live Google turns.
@@ -56,5 +59,5 @@ to the Orb monitor (`orb-monitor --report`: Paloma and the "Orb monitor" Inbox m
 passed or not. Canary missions are deleted after a pass and kept on dev after a failure, titled
 `[canary <run>]`.
 
-`ORB_DEPLOY_CANARY=warn orb-deploy …` promotes despite a failure; `=skip` does not run them. Use
+`ORB_DEPLOY_CANARY=warn orb-deploy …` promotes despite non-crash failures only (native crash exit 42 always blocks); `=skip` does not run them. Use
 either only with a reason in the deploy note.

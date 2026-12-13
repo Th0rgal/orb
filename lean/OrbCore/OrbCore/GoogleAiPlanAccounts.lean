@@ -392,16 +392,17 @@ private def readBack (root : String) (lease : Lease) : IO (Option String) := do
 
 /-- After a turn on Core's host (any turn: a no-op without a plan lease): keep the sign-in the
     harness refreshed, remove it from the turn's directory, and record the turn's outcome. -/
-def finishHostTurn (root mission : String) (err? : Option String) (now : Nat) : IO Unit := do
+def finishHostTurn (root mission : String) (err? : Option String) (now : Nat) : IO Bool := do
   let st ← load root
-  let some lease := st.leases.find? (·.mission == mission) | return
-  if lease.dir.isEmpty then return
+  let some lease := st.leases.find? (·.mission == mission) | return false
+  if lease.dir.isEmpty then return false
   if let some raw ← readBack root lease then discard <| storeBack root lease raw
   if lease.harness == "pi" then
     try IO.FS.removeFile (System.FilePath.mk lease.dir / "auth.json") catch _ => pure ()
   else
     try IO.FS.removeDirAll lease.dir catch _ => pure ()
-  discard <| finish root mission err? now
+  let ended? ← finish root mission err? now
+  return ended?.isSome
 
 /-! ## Signing in on Core -/
 

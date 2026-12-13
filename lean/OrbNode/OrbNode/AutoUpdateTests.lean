@@ -106,6 +106,19 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
   check "verifyLinuxElfArch accepts x86_64 ELF for x86_64 and rejects aarch64"
     (verifyLinuxElfArch elfX64 "x86_64" && !verifyLinuxElfArch elfArm "x86_64" && verifyLinuxElfArch elfArm "aarch64")
 
+  check "release versions match normalized tokens, never substrings"
+    (cliVersionMatches "codex-cli v0.177.3" "0.177.3" &&
+     !cliVersionMatches "0.177.30" "0.177.3" && !cliVersionMatches "0.177.3-rc1" "0.177.3")
+  let recovered : AutoUpdateState := {
+    lastRollbackReason? := some "startup_crash_before_heartbeat"
+    lastRollbackAt? := some 10
+    lastUpdateAt? := some 20
+  }
+  check "confirmed update supersedes previous rollback without losing its history"
+    (recovered.toJson.fieldStr? "status" == some "idle" &&
+     recovered.toJson.fieldStr? "rollback_reason" == recovered.lastRollbackReason? &&
+     ({ recovered with lastRollbackAt? := some 30 } : AutoUpdateState).toJson.fieldStr? "status" == some "rolled_back")
+
   -- 4. CLI drift detection
   let cliManifest : CliBundleManifest := {
     profile := "default"
@@ -380,5 +393,24 @@ def run (check : String → Bool → IO Unit) (tmpRoot : String) : IO Unit := do
     let _ ← IO.wait srv2
     OrbNode.Posix.fdClose lfd1
     OrbNode.Posix.fdClose lfd2
+
+  -- Stale broken managed wrapper (pointing at a pruned Codex directory) is auto-pruned;
+  -- a valid wrapper pointing at an existing binary is preserved.
+  let staleWrap := System.FilePath.mk s!"{testDir}/stale-codex"
+  IO.FS.writeFile staleWrap
+    s!"#!/bin/sh\nV={testDir}/missing-0.166.0/vendor/x86_64-unknown-linux-musl\nPATH=\"$V/codex-path:$PATH\" CODEX_MANAGED_BY_NPM=1 exec \"$V/bin/codex\" \"$@\"\n"
+  let prunedStale ← pruneBrokenManagedWrapper staleWrap "codex"
+  let staleGone := !(← staleWrap.pathExists)
+  check "pruneBrokenManagedWrapper removes stale codex wrapper with missing target" (prunedStale && staleGone)
+
+  let okRoot := System.FilePath.mk s!"{testDir}/ok-codex-0.176.0"
+  IO.FS.createDirAll (okRoot / "bin")
+  IO.FS.writeFile (okRoot / "bin" / "codex") "#!/bin/sh\necho ok\n"
+  let validWrap := System.FilePath.mk s!"{testDir}/valid-codex"
+  IO.FS.writeFile validWrap
+    s!"#!/bin/sh\nV={okRoot.toString}\nPATH=\"$V/codex-path:$PATH\" CODEX_MANAGED_BY_NPM=1 exec \"$V/bin/codex\" \"$@\"\n"
+  let prunedValid ← pruneBrokenManagedWrapper validWrap "codex"
+  let validKept ← validWrap.pathExists
+  check "pruneBrokenManagedWrapper preserves valid codex wrapper" (!prunedValid && validKept)
 
 end OrbNode.AutoUpdateTests

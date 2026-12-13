@@ -39,6 +39,16 @@ private def byteValues (reply : JVal) : Array Nat :=
 private def pathRules : IO Unit := do
   let ws := "/srv/ws"
   let owner := "63f51d2e-3d3b-4b8c-9a93-7f711c74fd74"
+  let brain := s!".gemini/antigravity-cli/brain/{owner}/"
+  for name in #["report.md", "diagram.png", "hero.svg", "hero.SVG"] do
+    let path := brain ++ name
+    check (nodeFileLink? owner path == some path) "resolve generated node artifact"
+    check ((workspaceRelPath? "" owner path).isNone) "artifact does not enable browsing"
+  for path in #[brain, brain ++ "scratch/private.md", brain ++ "../report.md",
+      brain ++ "credentials.png", brain ++ "credentials.svg", brain ++ "hero.svg.json", brain ++ ".env.md", brain ++ "auth.json",
+      brain ++ "report.md.metadata.json", ".gemini/antigravity-cli/brain/other/report.md",
+      ".gemini/antigravity-cli/antigravity-oauth-token", ".gemini/settings.json"] do
+    check ((nodeFileLink? owner path).isNone) s!"refuse private file {path}"
   for (raw, want) in #[
       ("build/libs/out.jar", some "build/libs/out.jar"),
       ("./build//libs/./out.jar", some "build/libs/out.jar"),
@@ -153,6 +163,25 @@ def run (root : String) : IO Unit := do
     let (dlSt, dl) ← post (fileReq remoteMid "download" #[("path", .str "artifacts/x.png"), ("offset", JVal.nat 0)])
     check (dlSt == 200 && byteValues dl == #[137, 80, 78, 71] && dl.fieldNat? "size" == some 4 && dl.fieldNat? "next" == some 4)
       s!"download returns the node's bytes: {dlSt} {renderCompact dl}"
+
+    -- A stale explicit source cannot silently download the same path
+    -- from the default workspace after transfer or loss of access.
+    for fields in #[#[], #[("source", JVal.null)], #[("source", JVal.str "")]] do
+      let (status, reply) ← post (.obj (#[("mission_id", .str remoteMid), ("action", .str "download"),
+        ("path", .str "artifacts/x.png"), ("offset", JVal.nat 0)] ++ fields))
+      check (status == 200 && byteValues reply == #[137, 80, 78, 71]) "default workspace download"
+    let beforeStale := (← seenRef.get).size
+    let first : FileSourceCandidate := ⟨"workspace", "Default", "workspace", "/", true, none, ""⟩
+    let second := { first with id := "earlier:present" }
+    check ((selectFileSource? #[first, second] second.id).map (·.id) == some second.id) "select non-default source"
+    let (invalidStatus, _) ← post ((fileReq remoteMid "list").setField "source" (.bool false))
+    check (invalidStatus == 400) "reject malformed source"
+    for action in #["resolve", "read", "download", "list"] do
+      let stale := (fileReq remoteMid action #[("path", .str "artifacts/x.png"),
+        ("paths", .arr #[.str "artifacts/x.png"])]).setField "source" (.str "earlier:gone")
+      let (status, reply) ← post stale
+      check (status == 404 && (byteValues reply).isEmpty && (← seenRef.get).size == beforeStale)
+        s!"stale source failed closed for {action}"
 
     -- A path with `..` is refused by Core.
     let seenBefore := (← seenRef.get).size

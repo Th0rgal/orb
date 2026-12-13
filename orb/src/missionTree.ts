@@ -193,26 +193,37 @@ function forkGroups<M extends Linked & Dated>(missions: readonly M[], known: rea
   for (const group of groups.values()) {
     if (group.length < 2) continue;
     const effective = new Map(group.map(m => [m.id, activity(m)]));
+    const hasUnretiredDescendant = new Set<string>();
     for (const m of group) {
+      const ancs = info.get(m.id)!.ancestors;
+      if (!isRetiredVersion(m)) {
+        for (const ancId of ancs) hasUnretiredDescendant.add(ancId);
+      }
       const created = createdAt(m);
       if (created <= 0) continue;
-      for (const ancId of info.get(m.id)!.ancestors) {
+      for (const ancId of ancs) {
         const ancAct = effective.get(ancId);
         if (ancAct !== undefined && ancAct <= created + FORK_SETTLE_MS) {
           effective.set(ancId, Math.min(ancAct, created));
         }
       }
     }
-    const rank = (m: M): [number, number, number, number] => [
-      isRetiredVersion(m) ? 0 : 1,
-      isWorking(m.status?.toLowerCase()) ? 1 : 0,
-      effective.get(m.id) ?? 0,
-      info.get(m.id)!.depth,
-    ];
+    const rank = (m: M): [number, number, number, number, number] => {
+      const working = isWorking(m.status?.toLowerCase());
+      return [
+        isRetiredVersion(m) ? 0 : 1,
+        working ? 1 : 0,
+        // A stopped ancestor with an unretired descendant never steals leadership back
+        // from its successor on late metadata/cleanup/watchdog `updated_at` writes.
+        !working && hasUnretiredDescendant.has(m.id) ? 0 : 1,
+        effective.get(m.id) ?? 0,
+        info.get(m.id)!.depth,
+      ];
+    };
     const beats = (a: M, b: M): boolean => {
       const ra = rank(a), rb = rank(b);
-      for (let i = 0; i < 4; i++) if (ra[i] !== rb[i]) return ra[i] > rb[i];
-      return false;
+      for (let i = 0; i < 5; i++) if (ra[i] !== rb[i]) return ra[i] > rb[i];
+      return a.id > b.id;
     };
     const leader = group.reduce((best, m) => beats(m, best) ? m : best);
     for (const mission of group) leaders.set(mission.id, leader);

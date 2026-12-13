@@ -12,7 +12,7 @@
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
     "check:bundle": "node scripts/check-bundle.mjs",
-    "test:browser": "playwright test"
+    "test:browser": "node scripts/test-browser.mjs"
   },
   "dependencies": {
     "dompurify": "3.4.17",

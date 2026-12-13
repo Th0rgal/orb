@@ -19,6 +19,7 @@ import OrbNode.FileBrowser
 import OrbNode.Transfer
 import OrbNode.ProjectContext
 import OrbNode.PrivdClient
+import OrbNode.Preview
 import OrbNode.Runner
 
 namespace OrbNode.Server
@@ -80,6 +81,12 @@ private def statusReason : Nat → String
   | 422 => "Unprocessable Entity"
   | 429 => "Too Many Requests"
   | 503 => "Service Unavailable"
+  | 502 => "Bad Gateway"
+  | 301 => "Moved Permanently"
+  | 302 => "Found"
+  | 304 => "Not Modified"
+  | 307 => "Temporary Redirect"
+  | 308 => "Permanent Redirect"
   | _   => "Internal Server Error"
 
 private def formatExtraHeaders (hdrs : Array (String × String)) : String := Id.run do
@@ -1436,6 +1443,119 @@ def handleRequestConcurrent
         ("build_sha", buildVal),
         ("binary_sha256", binShas)
       ])
+  -- Managed mission preview servers (`/previews`, `/previews/:id`, `/previews/:id/logs`, `/previews/:id/proxy/*`)
+  if segs.head? == some "previews" then
+    let nowEp ← OrbNode.Posix.nowEpoch
+    match req.method, segs with
+    | "POST", ["previews"] =>
+      let some bodyStr := String.fromUTF8? req.body
+        | return textResp 400 "invalid UTF-8 body"
+      let .ok jv := OrbBin.Json.parse bodyStr
+        | return textResp 400 "invalid JSON body"
+      let id := (jv.fieldStr? "id").getD ""
+      let missionId := (jv.fieldStr? "mission_id").getD ""
+      let label := (jv.fieldStr? "label").getD ""
+      let cwd := (jv.fieldStr? "cwd").getD ""
+      let command := (jv.fieldStr? "command").getD ""
+      let prefPort? := (jv.fieldNat? "port").map (·.toUInt16)
+      let ttlSecs := (jv.fieldNat? "ttl_secs").map (·.toUInt64) |>.getD OrbNode.Preview.defaultTtlSecs
+      let (res, preLaunches) ← mtx.atomically do
+        let (rt, preL) ← tickRuntimeReserve (← get)
+        if !verifyBearerHeader (req.header? "authorization") rt.cfg.token rt.cfg.tokenPrevious? then
+          set rt
+          return (Except.error (textResp 401 "invalid node token"), preL)
+        match ← OrbNode.Preview.startPreviewOnNode rt.previews rt.cfg.workDir id missionId label cwd command prefPort? ttlSecs nowEp with
+        | .error (code, msg) =>
+          set rt
+          return (Except.error (jsonResp code (.obj #[("ok", .bool false), ("error", .str msg)])), preL)
+        | .ok (previews', slot) =>
+          set { rt with previews := previews' }
+          return (Except.ok slot, preL)
+      if !preLaunches.isEmpty then spawnAsyncLaunches mtx preLaunches
+      match res with
+      | .error errResp => return errResp
+      | .ok slot => return jsonResp 201 (slot.toJson true)
+    | "GET", ["previews"] =>
+      let filterMid? := req.query? "mission_id"
+      let (res, preLaunches) ← mtx.atomically do
+        let (rt, preL) ← tickRuntimeReserve (← get)
+        set rt
+        if !verifyBearerHeader (req.header? "authorization") rt.cfg.token rt.cfg.tokenPrevious? then
+          return (Except.error (textResp 401 "invalid node token"), preL)
+        let mut items : Array JVal := #[]
+        for (_, p) in rt.previews.toList do
+          let matchesMid := match filterMid? with
+            | none => true
+            | some m => m.isEmpty || p.missionId == m
+          if matchesMid then
+            let alive ← OrbNode.Preview.isPreviewAlive p
+            items := items.push (p.toJson alive)
+        return (Except.ok items, preL)
+      if !preLaunches.isEmpty then spawnAsyncLaunches mtx preLaunches
+      match res with
+      | .error errResp => return errResp
+      | .ok items => return jsonResp 200 (.obj #[("previews", .arr items)])
+    | "DELETE", ["previews", pid] =>
+      let (res, preLaunches) ← mtx.atomically do
+        let (rt, preL) ← tickRuntimeReserve (← get)
+        if !verifyBearerHeader (req.header? "authorization") rt.cfg.token rt.cfg.tokenPrevious? then
+          set rt
+          return (Except.error (textResp 401 "invalid node token"), preL)
+        let (previews', stopped) ← OrbNode.Preview.stopPreviewOnNode rt.previews pid
+        set { rt with previews := previews' }
+        return (Except.ok stopped, preL)
+      if !preLaunches.isEmpty then spawnAsyncLaunches mtx preLaunches
+      match res with
+      | .error errResp => return errResp
+      | .ok stopped =>
+        return jsonResp 200 (.obj #[("ok", .bool true), ("id", .str pid), ("stopped", .bool stopped)])
+    | "GET", ["previews", pid, "logs"] =>
+      let (res, preLaunches) ← mtx.atomically do
+        let (rt, preL) ← tickRuntimeReserve (← get)
+        set rt
+        if !verifyBearerHeader (req.header? "authorization") rt.cfg.token rt.cfg.tokenPrevious? then
+          return (Except.error (textResp 401 "invalid node token"), preL)
+        match rt.previews.get? pid with
+        | none => return (Except.error (textResp 404 "preview not found"), preL)
+        | some p => return (Except.ok p.logPath, preL)
+      if !preLaunches.isEmpty then spawnAsyncLaunches mtx preLaunches
+      match res with
+      | .error errResp => return errResp
+      | .ok lp =>
+        let tail ← OrbNode.Preview.readPreviewLogTail lp
+        return textResp 200 tail
+    | _, "previews" :: pid :: "proxy" :: _ =>
+      let (lookupRes, preLaunches) ← mtx.atomically do
+        let (rt, preL) ← tickRuntimeReserve (← get)
+        set rt
+        if !verifyBearerHeader (req.header? "authorization") rt.cfg.token rt.cfg.tokenPrevious? then
+          return (Except.error (textResp 401 "invalid node token"), preL)
+        match rt.previews.get? pid with
+        | none => return (Except.error (textResp 404 "preview not found"), preL)
+        | some p =>
+          if nowEp ≥ p.expiresAt then
+            return (Except.error (textResp 404 "preview expired"), preL)
+          return (Except.ok p.port, preL)
+      if !preLaunches.isEmpty then spawnAsyncLaunches mtx preLaunches
+      match lookupRes with
+      | .error errResp => return errResp
+      | .ok port =>
+        let proxyPrefix := s!"/previews/{pid}/proxy"
+        let subpath :=
+          if req.path.startsWith proxyPrefix then
+            let rest := (req.path.drop proxyPrefix.length).toString
+            if rest.isEmpty then "/" else rest
+          else "/"
+        let queryStr := match req.rawPath.splitOn "?" with
+          | _ :: q :: qs => String.intercalate "?" (q :: qs)
+          | _ => ""
+        match ← OrbNode.Preview.proxyToLocalPreview port req.method subpath queryStr req.headers req.body with
+        | .error e =>
+          return textResp 502 s!"preview upstream unreachable: {e}"
+        | .ok (stCode, ctype, hdrs, bodyBytes) =>
+          return { status := stCode, contentType := ctype, body := bodyBytes, extraHeaders := hdrs }
+    | _, _ =>
+      return textResp 404 "preview route not found"
   if req.method == "POST" then
     if segs == ["admin", "sync-cli-bundle"] then
       let (authRes, preLaunches) ← mtx.atomically do

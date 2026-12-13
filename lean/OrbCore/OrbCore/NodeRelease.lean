@@ -132,9 +132,9 @@ def defaultCliBundleManifestJVal : JVal :=
     ]),
     ("codex", .obj #[
       ("bin", .str "codex"),
-      ("version", .str "0.166.0"),
-      ("url", .str "https://registry.npmjs.org/@openai/codex/-/codex-0.166.0-linux-x64.tgz"),
-      ("sha256", .str "cbc00a26d3d0e2ceefc4be8891f8a81ef1e349b3b175bc0ae308762bc001fd93"),
+      ("version", .str "0.177.3"),
+      ("url", .str "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-x64.tgz"),
+      ("sha256", .str "1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008"),
       ("format", .str "codex-npm-tgz")
     ]),
     ("opencode", .obj #[
@@ -236,9 +236,15 @@ private def hydrateAgyCliBundleSpec (normArch : String) (cliBundle : JVal) : IO 
       |>.push ("harnesses", newHarnesses)
   return .obj updatedBFields
 
-/-- The `aarch64` builds of the default x86_64 entries (Pi and `opencode-v2`): `(name, x86_64 url, entry)`.
+/-- The `aarch64` builds of the default x86_64 entries (Codex, Pi and `opencode-v2`): `(name, x86_64 url, entry)`.
     An entry a manifest override changed is left as it is. -/
 private def aarch64CliEntries : Array (String × String × JVal) := #[
+  ("codex", "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-x64.tgz", JVal.obj #[
+    ("bin", .str "codex"),
+    ("version", .str "0.177.3"),
+    ("url", .str "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-arm64.tgz"),
+    ("sha256", .str "b0e25a0111b6302ede307ce9736daa7623c88cfe174dab345d0a94f6840a91dd"),
+    ("format", .str "codex-npm-tgz")]),
   ("pi", "https://github.com/earendil-works/pi/releases/download/v1.9.0/pi-linux-x64.tar.gz", JVal.obj #[
     ("bin", .str "pi"),
     ("version", .str "1.9.0"),
@@ -389,15 +395,6 @@ def isNodeCliSyncForced (dataRoot nodeId : String) : IO Bool := do
   let clean := nodeId.trimAscii.toString.toLower
   return !clean.isEmpty && nodes.contains clean
 
-private def cliVersionConverged (reported targetVersion : String) : Bool :=
-  let r := reported.trimAscii.toString
-  let t := targetVersion.trimAscii.toString
-  if r.isEmpty || t.isEmpty then false
-  else
-    let normR := OrbNode.AutoUpdate.normalizeCliVersionToken r
-    let normT := OrbNode.AutoUpdate.normalizeCliVersionToken t
-    normR == normT || r == t || (r.splitOn t).length > 1
-
 /-- Clear a targeted per-node `force_cli_sync` entry once its reported `cli_versions`
     matches every harness in Core's declarative CLI bundle manifest for `arch`. -/
 def clearForcedCliSyncIfConverged (dataRoot nodeId arch : String) (reportedCliVers : JVal) : IO Unit := do
@@ -418,7 +415,7 @@ def clearForcedCliSyncIfConverged (dataRoot nodeId arch : String) (reportedCliVe
     else
       match pairs.find? (fun (k, _) => k == name || k == binName) with
       | none => false
-      | some (_, repVer) => cliVersionConverged repVer targetVer
+      | some (_, repVer) => OrbNode.AutoUpdate.cliVersionMatches repVer targetVer
   if allConverged then
     saveForcedCliSyncNodes dataRoot all (nodes.filter (· != clean))
 

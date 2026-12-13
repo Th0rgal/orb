@@ -72,6 +72,7 @@ def workflow_runners(name: str) -> dict[str, str]:
     return {
         job: re.search(r"(?m)^    runs-on: (.+)$", body).group(1)
         for job, body in zip(blocks[1::2], blocks[2::2])
+        if "    uses: ./.github/workflows/" not in body
     }
 
 
@@ -124,7 +125,7 @@ class RunnerSelectionTest(unittest.TestCase):
             "fmt": "ubuntu-latest", "harness-contract": "ubuntu-latest",
             "capability-matrix": "ubuntu-latest", "policy-lint": "ubuntu-latest",
             "orb-build": "ubuntu-24.04", "orb-unit": "ubuntu-24.04", "orb-browser": "ubuntu-24.04",
-            "orb-performance": "ubuntu-24.04", "orb-desktop-shell": "ubuntu-24.04",
+            "orb-performance": "ubuntu-24.04", "orb-performance-advisory": "ubuntu-24.04", "orb-desktop-shell": "ubuntu-24.04",
             "docker": "ubuntu-latest", "ci-ok": "ubuntu-latest",
         },
         "kernel-abi.yml": {"plan": "ubuntu-latest", "kernel-abi": "ubuntu-latest"},
@@ -132,7 +133,7 @@ class RunnerSelectionTest(unittest.TestCase):
     # Jobs that need Docker (a `container:` image or `docker build`/`run`) stay
     # on hosted runners: lean.ci guests have no Docker daemon. The desktop shell
     # builds release binaries against Ubuntu 24.04 system libraries.
-    DOCKER_JOBS = {"ci.yml": {"orb-browser", "orb-performance", "docker"}, "kernel-abi.yml": set()}
+    DOCKER_JOBS = {"ci.yml": {"orb-browser", "orb-performance", "orb-performance-advisory", "docker"}, "kernel-abi.yml": set()}
     # Short gates (plan, fmt, capability matrix) and the Node-only web jobs run
     # hosted too: on lean.ci they queued up to 104 min for a <1 min job and held
     # back every downstream job (docs/ci/latency.md).
@@ -226,6 +227,12 @@ class RunnerSelectionTest(unittest.TestCase):
 
 
 class PlanTest(unittest.TestCase):
+    def test_native_embedded_web_inputs_keep_both_consumers(self):
+        for name in ("modelSuccessors", "projectHistoryRules", "voiceLanguages"):
+            path = f"orb/src/{name}.json"
+            self.assertTrue({"orb-unit", "orb-browser", "orb-desktop-shell",
+                             "wf:leanui-parity"} <= jobs([path]), path)
+
     def test_docs_only_runs_only_fmt(self):
         self.assertEqual(jobs(["docs/ci/refactor-proposal.md", "README.md"]), {"fmt"})
 
@@ -286,8 +293,11 @@ class PlanTest(unittest.TestCase):
             text = workflow.read_text()
             self.assertIn("scripts/ci_plan.py", text)
             self.assertIn("run_" + job.replace(":", "_").replace("-", "_"), text)
-            pr = re.search(r"(?ms)^  pull_request:\s*\n(.*?)(?=^  [a-zA-Z0-9_-]+:|^\S)", text).group(1)
-            self.assertNotIn("paths", pr, f"{name}.yml pull_request must use the planner, not paths")
+            self.assertNotIn("\n  pull_request:", text, f"{name} must not duplicate the CI plan")
+            ci = (ROOT / ".github/workflows/ci.yml").read_text()
+            pr = re.search(r"(?ms)^  pull_request:\s*\n(.*?)(?=^  [a-zA-Z0-9_-]+:|^\S)", ci).group(1)
+            self.assertNotIn("paths", pr)
+            self.assertIn("ready_for_review", pr)
             patterns = push_paths(workflow)
             self.assertIn(f".github/workflows/{name}.yml", patterns)
             for p in tracked:
@@ -460,7 +470,8 @@ class PlanTest(unittest.TestCase):
     def test_ci_jobs_are_gated_or_always(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
         ids = re.findall(r"(?m)^  ([a-z0-9-]+):$", ci.split("\njobs:\n", 1)[1])
-        known = set(ci_plan.all_jobs(DOMAINS)) | {"plan", "ci-ok", "orb-build", "publish-module-cache"}
+        known = {j.removeprefix("wf:") for j in ci_plan.all_jobs(DOMAINS)}
+        known.update({"plan", "ci-ok", "orb-build", "publish-module-cache", "orb-performance-advisory"})
         self.assertEqual(sorted(set(ids) - known), [], "ci.yml job missing from domains")
 
     def test_public_module_cache_publication_is_separate_from_pr_builds(self):
@@ -615,6 +626,15 @@ class VerificationTest(unittest.TestCase):
         self.assertEqual(self.apply([receipt("kernel-abi", jobs=["wf:kernel-abi"])],
                                     "kernel-abi")["reused"], ["wf:kernel-abi"])
 
+    def test_inconsistent_input_evidence_is_a_full_miss(self):
+        for changes in ({"run_attempt": True}, {"run_id": "0"}, {"run_id": "٠١"},
+                        {"dist_run_id": "001"}, {"desktop_run_id": -1},
+                        {"unaffected": ["orb-unit"]}, {"jobs": ["orb-unit", "orb-unit"]},
+                        {"domain_hashes": None}, {"domain_hashes": {"orb_web": "e" * 64}},
+                        {"desktop_build_hash": "e" * 64}, {"orb_build_hash": "e" * 64}):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.apply([receipt(**changes)]), self.apply([]))
+
     def test_receipt_records_real_successes_and_unaffected_jobs_separately(self):
         result = {**ci_plan.plan(["orb/src/Sidebar.tsx"], DOMAINS), **INPUTS}
         needs = {j: {"result": "success"} for j in result["jobs"]}
@@ -674,14 +694,28 @@ class VerificationTest(unittest.TestCase):
 
 
 class ActionsApiTest(unittest.TestCase):
+    @staticmethod
+    def run_info(**changes):
+        repo = {"full_name": REPOSITORY, "id": 9}
+        return {"id": 10, "status": "completed", "conclusion": "success",
+                "event": "pull_request", "run_attempt": 1, "head_sha": "not-the-merge-tree",
+                "path": ".github/workflows/ci.yml", "repository": repo, "head_repository": repo,
+                "head_commit": {"tree_id": INPUTS["tree_hash"]}, **changes}
+
+    @staticmethod
+    def artifact(payload, **changes):
+        digest = ci_plan.hashlib.sha256(payload if isinstance(payload, bytes) else b"").hexdigest()
+        return {"id": 20, "name": "ci-verification", "expired": False, "digest": "sha256:" + digest,
+                "workflow_run": {"id": 10, "repository_id": 9, "head_repository_id": 9}, **changes}
+
     def runs(self, payload=None, runs=None, artifacts=None, **kw):
-        run = {"id": 10, "status": "completed", "conclusion": "success",
-               "event": "pull_request", "run_attempt": 1, "head_sha": "not-the-merge-tree"}
-        artifact = {"id": 20, "name": "ci-verification", "expired": False}
+        raw = archive_receipt(receipt()) if payload is None else payload
         responses = {
-            "actions/workflows/ci.yml/runs?status=success&per_page=20": {"workflow_runs": [run] if runs is None else runs},
-            "actions/runs/10/artifacts?per_page=100": {"artifacts": [artifact] if artifacts is None else artifacts},
-            "actions/artifacts/20/zip": archive_receipt(receipt()) if payload is None else payload,
+            "actions/workflows/ci.yml/runs?status=success&per_page=20": {
+                "workflow_runs": [self.run_info()] if runs is None else runs},
+            "actions/runs/10/artifacts?per_page=100": {
+                "artifacts": [self.artifact(raw)] if artifacts is None else artifacts},
+            "actions/artifacts/20/zip": raw,
         }
         def get(path, binary=False):
             value = responses[path]
@@ -698,7 +732,7 @@ class ActionsApiTest(unittest.TestCase):
         self.assertEqual(self.runs(payload=archive_receipt(receipt(repository="fork/orb"))), [])
 
     def test_failed_pending_cancelled_manual_and_current_runs_are_ignored(self):
-        base = {"id": 10, "status": "completed", "conclusion": "success", "event": "push"}
+        base = self.run_info(event="push", head_branch="master")
         for changes in ({"status": "in_progress"}, {"conclusion": "failure"},
                         {"conclusion": "cancelled"}, {"event": "workflow_dispatch"}, {"id": 999}):
             self.assertEqual(self.runs(runs=[{**base, **changes}]), [])
@@ -712,6 +746,61 @@ class ActionsApiTest(unittest.TestCase):
                         archive_receipt({"oversized": "x" * (1024 * 1024)}), OSError("API down")):
             self.assertEqual(self.runs(payload=payload), [])
 
+    def test_isolate_producer_tree_digest_and_attempt(self):
+        for changes in ({"head_repository": {"full_name": "fork/orb"}}, {"repository": None},
+                        {"head_commit": {"tree_id": "d" * 40}}, {"path": ".github/workflows/other.yml"},
+                        {"event": "push", "head_branch": "release/example"}, {"run_attempt": True}):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.runs(runs=[self.run_info(**changes)]), [])
+        raw = archive_receipt(receipt())
+        artifact = self.artifact(raw)
+        for changes in ({"digest": None}, {"digest": "sha256:" + "a" * 64},
+                        {"workflow_run": {**artifact["workflow_run"], "id": 11}},
+                        {"workflow_run": {**artifact["workflow_run"], "head_repository_id": 11}}):
+            self.assertEqual(self.runs(payload=raw, artifacts=[{**artifact, **changes}]), [])
+        self.assertEqual(self.runs(payload=raw, artifacts=[artifact, artifact]), [])
+        self.assertEqual(self.runs(payload=archive_receipt(receipt(dist_run_id="11"))), [])
+        self.assertEqual(self.runs(payload=archive_receipt(receipt(desktop_run_id="11"))), [])
+
+    def test_cross_tree_build_requires_independent_git_inputs(self):
+        other = "d" * 40
+        raw = archive_receipt(receipt(tree_hash=other))
+        kwargs = dict(runs=[self.run_info(head_commit={"tree_id": other})], inputs=INPUTS)
+        with mock.patch.object(ci_plan, "tree_inputs", return_value={**INPUTS, "tree_hash": other}) as lookup:
+            self.assertEqual(self.runs(payload=raw, **kwargs)[0]["dist_run_id"], "10")
+            lookup.assert_called_once_with(other)
+            lookup.return_value["orb_build_hash"] = "c" * 64
+            self.assertEqual(self.runs(payload=raw, **kwargs), [])
+            lookup.side_effect = subprocess.CalledProcessError(1, ["git"])
+            self.assertEqual(self.runs(payload=raw, **kwargs), [])
+
+    def test_kernel_sources_share_budget_and_isolate_errors(self):
+        raw = archive_receipt(receipt("kernel-abi", jobs=["wf:kernel-abi"], dist_run_id=""))
+        kernel = self.run_info(path=".github/workflows/kernel-abi.yml", event="push", head_branch="master")
+        for reusable in (False, True):
+            for broken in (False, True):
+                calls = []
+                def get(path, binary=False):
+                    if path.startswith("actions/workflows/"):
+                        is_ci = "ci.yml" in path
+                        if is_ci == reusable:
+                            return {"workflow_runs": [self.run_info() if is_ci else kernel]}
+                        if broken:
+                            raise OSError("one endpoint unavailable")
+                        return {"workflow_runs": [dict(kernel if not is_ci else self.run_info(), id=i)
+                                                  for i in range(11, 31)]}
+                    if path.startswith("actions/runs/"):
+                        calls.append(path)
+                        return {"artifacts": [self.artifact(raw, name="kernel-abi-verification")]
+                                if "/10/" in path else []}
+                    return raw
+
+                with self.subTest(reusable=reusable, broken=broken), mock.patch.object(
+                        ci_plan.time, "monotonic", side_effect=lambda: 26 if len(calls) > 2 else 0):
+                    result = ci_plan.green_receipts(REPOSITORY, "test", "kernel-abi", get=get)
+                    self.assertEqual([r["run_id"] for r in result], ["10"])
+                    self.assertIn("actions/runs/10/artifacts?per_page=100", calls[:2])
+
     def test_api_lookup_is_bounded(self):
         with mock.patch.object(ci_plan.time, "monotonic", side_effect=[0, 26]):
             self.assertEqual(self.runs(), [])
@@ -719,7 +808,8 @@ class ActionsApiTest(unittest.TestCase):
     def test_default_client_uses_scoped_actions_api(self):
         with mock.patch.object(ci_plan, "github_get", return_value={"workflow_runs": []}) as get:
             self.assertEqual(ci_plan.green_receipts(REPOSITORY, "token", "kernel-abi"), [])
-        self.assertIn("kernel-abi.yml", get.call_args.args[2])
+        self.assertIn("kernel-abi.yml", get.call_args_list[0].args[2])
+        self.assertIn("ci.yml/runs?event=pull_request", get.call_args_list[1].args[2])
 
     def test_http_request_limits_bytes_and_does_not_forward_token_on_redirect(self):
         response = mock.MagicMock()
@@ -741,7 +831,7 @@ class ActionsApiTest(unittest.TestCase):
 
 class PlannerCliVerificationTest(unittest.TestCase):
     def invoke(self, *args, env=None):
-        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": REPOSITORY, "GITHUB_TOKEN": ""}), \
+        with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": REPOSITORY, "GITHUB_TOKEN": "", "ORB_COLD_PROJECT": "0"}), \
              mock.patch.dict(os.environ, env or {}), \
              mock.patch.object(ci_plan, "tree_inputs", return_value=INPUTS), \
              mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
@@ -753,8 +843,16 @@ class PlannerCliVerificationTest(unittest.TestCase):
             cached, paths, output, summary = [Path(directory, n) for n in ("r.json", "p.txt", "o.txt", "s.md")]
             cached.write_text(json.dumps(receipt()))
             paths.write_text("orb/src/Sidebar.tsx\n")
-            result = self.invoke("--paths-file", str(paths), "--event", "push", "--ref", "master",
-                                 "--receipt", str(cached), "--github-output", str(output), "--summary", str(summary))
+            args = ["--paths-file", str(paths), "--event", "push", "--ref", "master", "--receipt", str(cached)]
+            self.assertEqual(self.invoke(*args)["jobs"], ci_plan.all_jobs(DOMAINS))
+            with mock.patch.object(ci_plan, "green_receipts", return_value=[]) as api:
+                miss = self.invoke(*args, env={"GITHUB_TOKEN": "test"})
+                self.assertEqual(api.call_args.kwargs["hint"], "10")
+                self.assertEqual(miss["jobs"], ci_plan.all_jobs(DOMAINS))
+                self.assertEqual(miss["dist_run_id"], "")
+            with mock.patch.object(ci_plan, "green_receipts", return_value=[receipt()]):
+                result = self.invoke(*args, "--github-output", str(output), "--summary", str(summary),
+                                     env={"GITHUB_TOKEN": "test"})
             self.assertEqual(result["reused"], ["orb-browser", "orb-unit"])
             self.assertIn(INPUTS["tree_hash"], output.read_text())
             self.assertIn("Previously passed", summary.read_text())
@@ -764,6 +862,15 @@ class PlannerCliVerificationTest(unittest.TestCase):
                                      "--receipt", str(cached), env={"GITHUB_TOKEN": "test"})
                 self.assertEqual(result["reused"], ["orb-browser", "orb-unit"])
                 api.assert_called_once()
+
+    def test_cold_push_reads_neither_cached_passes_nor_remote_evidence(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(ci_plan, "green_receipts") as api:
+            path = Path(directory, "cached.json")
+            path.write_text(json.dumps(receipt()))
+            result = self.invoke("--event", "push", "--ref", "master", "--receipt", str(path),
+                                 env={"GITHUB_TOKEN": "test", "ORB_COLD_PROJECT": "1"})
+            self.assertEqual(result["jobs"], ci_plan.all_jobs(DOMAINS))
+            api.assert_not_called()
 
     def test_cli_api_failure_missing_token_or_no_proof_runs_everything(self):
         with mock.patch.object(ci_plan, "green_receipts", side_effect=OSError("rate limited")), \
@@ -794,8 +901,120 @@ class PlannerCliVerificationTest(unittest.TestCase):
             result = {**ci_plan.plan(["README.md"], DOMAINS), **INPUTS}
             needs = {"plan": {"result": "success"}, "fmt": {"result": "success"}}
             self.invoke("--write-receipt", str(evidence), env={"CI_PLAN": json.dumps(result),
-                        "CI_NEEDS": json.dumps(needs), "GITHUB_RUN_ID": "10", "GITHUB_RUN_ATTEMPT": "1"})
+                        "CI_NEEDS": json.dumps(needs), "GITHUB_RUN_ID": "10", "GITHUB_RUN_ATTEMPT": "1",
+                        "GITHUB_EVENT_NAME": "push", "GITHUB_SHA": subprocess.check_output(
+                            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()})
             self.assertTrue(ci_plan.valid_receipt(json.loads(evidence.read_text()), "ci", REPOSITORY))
+
+class MergeCandidateTest(unittest.TestCase):
+    def setUp(self):
+        self.sha = "1" * 40
+        self.pr = {"draft": False, "base": {"sha": "2" * 40}, "head": {"sha": "3" * 40}}
+        self.paths = [".github/workflows/ci.yml"]
+        self.plan = {**ci_plan.plan(self.paths, DOMAINS), **INPUTS}
+        self.needs = {j.removeprefix("wf:"): {"result": "success", "outputs": {"verified_sha": self.sha}}
+                      for j in self.plan["jobs"] + ["plan", "orb-build"]}
+        self.needs["orb-browser"]["outputs"] = {f"shard_{i}": self.sha for i in ci_plan.BROWSER_SHARDS}
+        self.needs["orb-performance"] = {"result": "skipped"}
+
+    def verify(self, event="pull_request"):
+        parents = "2" * 40 + " " + "3" * 40
+        with mock.patch.object(ci_plan.subprocess, "check_output", side_effect=[self.sha, parents]), \
+             mock.patch.object(ci_plan, "tree_inputs", return_value=INPUTS), \
+             mock.patch.object(ci_plan, "changed_paths", return_value=self.paths):
+            ci_plan.check_candidate(self.plan, self.needs, "ci", event, self.sha, DOMAINS, self.pr)
+            return ci_plan.verification_receipt(self.plan, self.needs, "ci", REPOSITORY, 1, 1,
+                                                event != "pull_request")
+
+    def test_selected_job_missing_skipped_cancelled_or_failed(self):
+        self.verify()
+        for job in set(self.needs) - {"orb-performance"}:
+            original = self.needs.pop(job)
+            with self.subTest(job=job, state="missing"), self.assertRaises(ValueError):
+                self.verify()
+            for state in ("skipped", "cancelled", "failure"):
+                self.needs[job] = {**original, "result": state}
+                with self.subTest(job=job, state=state), self.assertRaises(ValueError):
+                    self.verify()
+            self.needs[job] = original
+
+    def test_missing_or_stale_matrix_leg_and_callee_even_when_aggregate_passed(self):
+        for job in ("orb-browser", "kernel-abi", "leanui-parity", "android-apk"):
+            outputs = self.needs[job]["outputs"]
+            for key in list(outputs):
+                del outputs[key]
+                with self.subTest(job=job, key=key), self.assertRaises(ValueError):
+                    self.verify()
+                outputs[key] = "4" * 40
+                with self.subTest(job=job, key=key), self.assertRaises(ValueError):
+                    self.verify()
+                outputs[key] = self.sha
+
+    def test_draft_then_ready_and_stale_base_or_head(self):
+        self.pr["draft"] = True
+        with self.assertRaises(ValueError):
+            self.verify()
+        self.pr["draft"] = False
+        self.verify()
+        for ref in ("head", "base"):
+            old = self.pr[ref]
+            self.pr[ref] = {"sha": "6" * 40}
+            with self.assertRaises(ValueError):
+                self.verify()
+            self.pr[ref] = old
+
+    def test_mismatched_tree_narrowed_plan_and_injected_reuse(self):
+        for overrides in ({"tree_hash": "9" * 40}, {"jobs": ["fmt"]}, {"reused": ["test"]},
+                          {"unaffected": ["orb-unit"]}):
+            with mock.patch.dict(self.plan, overrides), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_advisory_failure_cannot_certify_master_performance(self):
+        self.needs["orb-performance-advisory"] = {"result": "failure"}
+        evidence = self.verify()
+        self.assertNotIn("orb-performance", evidence["jobs"] + evidence["unaffected"])
+        with self.assertRaises(ValueError):
+            self.verify("push")
+        self.needs["orb-performance"] = {"result": "success"}
+        with mock.patch.dict(os.environ, PERFORMANCE_VERIFIED="false"), self.assertRaises(ValueError):
+            self.verify("push")
+        with mock.patch.dict(os.environ, PERFORMANCE_VERIFIED="true"):
+            self.assertIn("orb-performance", self.verify("push")["jobs"])
+
+    def test_unselected_work_is_not_required(self):
+        self.paths = ["README.md"]
+        self.plan = {**ci_plan.plan(self.paths, DOMAINS), **INPUTS}
+        self.needs = {"plan": {"result": "success"}, "fmt": {"result": "success"}}
+        self.assertEqual(self.verify()["jobs"], ["fmt"])
+
+    def test_triage_does_not_merge_before_review(self):
+        triage = (ROOT / ".github/workflows/triage.yml").read_text()
+        self.assertIn("enable-auto-merge: false", triage)
+
+    def test_ci_ok_depends_on_selected_workflows_and_every_shard(self):
+        directory = ROOT / ".github/workflows"
+        ci = (directory / "ci.yml").read_text()
+        gate = ci.split("\n  ci-ok:\n", 1)[1]
+        self.assertIn("if: always()\n", gate)
+        needs = set(re.search(r"needs: \[(.*)\]", gate).group(1).split(", "))
+        self.assertEqual(needs, {j.removeprefix("wf:") for j in ci_plan.all_jobs(DOMAINS)}
+                         | {"plan", "orb-build"})
+        for name in ("kernel-abi", "leanui-parity", "android-apk"):
+            callee = name if name != "android-apk" else "android-debug"
+            body = ci.split(f"\n  {name}:\n", 1)[1].split("\n\n", 1)[0]
+            key = "run_wf_" + name.replace("-", "_")
+            self.assertIn(f"needs.plan.outputs.{key} == 'true'", body)
+            self.assertIn(f"uses: ./.github/workflows/{callee}.yml", body)
+            called = (directory / f"{callee}.yml").read_text()
+            self.assertIn("workflow_call:", called)
+            self.assertIn("verified_sha:", called)
+            self.assertNotIn("group: ${{ github.workflow }}-", called)
+            self.assertNotIn("contents: write", called)
+        self.assertIn("shard: " + str(list(ci_plan.BROWSER_SHARDS)), ci)
+        for i in ci_plan.BROWSER_SHARDS:
+            self.assertIn(f"shard_{i}: ${{{{ steps.passed.outputs.shard_{i} }}}}", ci)
+        self.assertIn('shard_${{ matrix.shard }}=$GITHUB_SHA', ci)
+
 
 class PlannerCoverageTest(unittest.TestCase):
     def test_invalid_domain_requires_jobs(self):
@@ -850,6 +1069,13 @@ class PlannerCoverageTest(unittest.TestCase):
         build = workflow.split("  orb-build:\n", 1)[1].split("  orb-unit:\n", 1)[0]
         self.assertEqual(workflow.count("run: pnpm build"), 1)
         self.assertIn("run: pnpm build", build)
+        unit = workflow.split("  orb-unit:\n", 1)[1].split("  orb-browser:\n", 1)[0]
+        self.assertIn("    needs: plan\n", unit)
+        self.assertNotIn("download-artifact", unit)
+        self.assertIn("run: node --test scripts/check-bundle.test.mjs", unit)
+        self.assertIn("run: pnpm test", unit)
+        self.assertLess(build.index("run: pnpm build"), build.index("run: pnpm check:bundle"))
+        self.assertLess(build.index("run: pnpm check:bundle"), build.index("actions/upload-artifact"))
         self.assertIn("needs: [plan, orb-build]", browser)
         self.assertIn("if: matrix.shard == 1", browser)
         self.assertIn("if: matrix.shard == 2", browser)

@@ -51,7 +51,7 @@ import {
 import { isMarkdownFile, MdView, ReadOnlySource } from "./Markdown";
 import { FileSkeleton } from "./Skeleton";
 import { ErrorToast } from "./toast";
-import { connectionVersion } from "./api";
+import { ApiError, connectionVersion } from "./api";
 import { localBinding } from "./localAgents";
 import * as Ic from "./icons";
 import { saveBlob, saveFileName } from "./saveFile";
@@ -92,6 +92,10 @@ type Saved = {
   open: boolean;
 };
 const identity = (r: FileRef) => `${r.source}:${r.path}`;
+// Core permits direct report reads but never directory listings under .gemini.
+const canExpand = (key: string) => !/^\.gemini(?:\/|$)/.test(key.slice(key.indexOf(":") + 1));
+const isNotFound = (e: unknown) =>
+  (e instanceof ApiError && e.status === 404) || /^404\b|file not found|no such file/i.test(String((e as Error)?.message ?? e));
 const loadSaved = (key: string): Saved => {
   try {
     return (
@@ -189,7 +193,9 @@ export function FilePanelProvider(p: {
     [content, setContent] = createSignal<FileRead>(),
     [error, setError] = createSignal<string>(),
     [loading, setLoading] = createSignal(false),
-    [placeholder, setPlaceholder] = createSignal(false);
+    [placeholder, setPlaceholder] = createSignal(false),
+    // A remembered file that is gone from this session's workspace.
+    [missing, setMissing] = createSignal<string>();
   const [tree, setTree] = createSignal(true),
     [sourceMode, setSourceMode] = createSignal(false),
     [maximized, setMaximized] = createSignal(false),
@@ -261,11 +267,19 @@ export function FilePanelProvider(p: {
   const selected = createMemo(() =>
     tabs().find((t) => identity(t) === active()),
   );
+  // The session (mission or project) that tabs/active/expanded/opened belong
+  // to. These signals are that session's state, so they are only ever saved
+  // under its key: when the scope changes, effects may run before the scope
+  // effect below loads the new session, and they must not write the previous
+  // session's file under the new session's key.
+  const [stateKey, setStateKey] = createSignal<string>();
+  let persistable = false;
   function persist() {
-    if (!available()) return;
+    const key = stateKey();
+    if (!key || !persistable) return;
     try {
       sessionStorage.setItem(
-        `orb.files:${scopeKey()}`,
+        `orb.files:${key}`,
         JSON.stringify({
           tabs: tabs(),
           active: active(),
@@ -314,9 +328,11 @@ export function FilePanelProvider(p: {
       for (const callbacks of queue.values()) callbacks.forEach((cb) => cb([]));
       queue = new Map();
       const saved = loadSaved(key);
+      persistable = untrack(available);
+      setMissing(undefined);
       setTabs(saved.tabs);
       setActive(saved.active);
-      setExpanded(saved.expanded);
+      setExpanded(saved.expanded.filter(canExpand));
       const owner = untrack(() => p.missionOpen ?? p.scope.mission?.id ?? `project:${p.scope.project ?? ""}`);
       setFilesOpened(saved.open);
       if (owner !== shownFor) {
@@ -335,6 +351,7 @@ export function FilePanelProvider(p: {
       setGoOpen(false);
       setHistory([]);
       setHistoryIndex(-1);
+      setStateKey(key);
     }),
   );
   createEffect(() => {
@@ -355,6 +372,7 @@ export function FilePanelProvider(p: {
   function openFile(ref: FileRef, pinned = false, record = true) {
     rememberScroll();
     const key = identity(ref);
+    setMissing(undefined);
     setPanelTab("files");
     setOpened(true);
     rightPaneFocused = true;
@@ -373,6 +391,7 @@ export function FilePanelProvider(p: {
     });
     setActive(key);
     setExpanded((xs) => {
+      if (!canExpand(key)) return xs;
       const path = ref.path.split("/");
       const next = new Set(xs);
       next.add(ref.source + ":");
@@ -410,6 +429,9 @@ export function FilePanelProvider(p: {
     if (directories()[key]) return;
     try {
       await ensureRoots();
+      // The scope changed while the roots loaded: this path belongs to the
+      // previous session's workspace.
+      if (g !== generation) return;
       const r = await client.call(source, { action: "list", path });
       if (g === generation) {
         setDirectories((d) => ({ ...d, [key]: r.entries ?? [] }));
@@ -451,7 +473,7 @@ export function FilePanelProvider(p: {
   async function readSelected() {
     const ref = selected();
     if (!ref) return;
-    const g = ++readGeneration;
+    const g = ++readGeneration, scope = generation;
     setLoading(true);
     setPlaceholder(false);
     setError(undefined);
@@ -461,6 +483,8 @@ export function FilePanelProvider(p: {
     }, 300);
     try {
       await ensureRoots();
+      // Never ask another session's workspace for this session's file.
+      if (g !== readGeneration || scope !== generation) return;
       const r = await client.call(ref.source, {
         action: "read",
         path: ref.path,
@@ -481,7 +505,15 @@ export function FilePanelProvider(p: {
         } else viewer.scrollTop = ref.scroll ?? 0;
       });
     } catch (e) {
-      if (g === readGeneration) setError((e as Error).message);
+      if (g !== readGeneration) return;
+      if (isNotFound(e)) {
+        // The remembered file was deleted: drop its tab and show the
+        // empty panel with a quiet note instead of the raw server error.
+        const gone = identity(ref);
+        setTabs((ts) => ts.filter((t) => identity(t) !== gone));
+        setActive(undefined);
+        setMissing(ref.path);
+      } else setError((e as Error).message);
     } finally {
       clearTimeout(timer);
       if (g === readGeneration) {
@@ -492,8 +524,8 @@ export function FilePanelProvider(p: {
   }
   createEffect(() => {
     active();
-    scopeKey();
-    if (opened()) void readSelected();
+    // Read only once this scope's own state is loaded.
+    if (opened() && stateKey() === scopeKey()) void readSelected();
   });
   async function flushReferences() {
     batchTimer = undefined;
@@ -538,6 +570,26 @@ export function FilePanelProvider(p: {
       for (const callbacks of pending.values())
         callbacks.forEach((cb) => cb([]));
     }
+  }
+  // Resolve links and images against the same document, even across async panel switches.
+  function documentTarget(raw: string) {
+    const target = parseFileTarget(raw), ref = selected();
+    if (!target || !ref?.source) return;
+    const path = relativeFilePath(ref.path, target.path);
+    if (path === null) return;
+    const c = client, g = generation;
+    return {
+      path, source: ref.source,
+      async resolve(): Promise<FileRef[]> {
+        const r = await c.call(ref.source, { action: "resolve", paths: [path] });
+        if (g !== generation) return [];
+        const latest = c.currentSources();
+        setSources(previous => previous.length === latest.length && previous.every((s, i) => s === latest[i]) ? previous : latest);
+        return (r.results?.[0]?.matches ?? []).map(m => ({
+          ...m, source: m.source ?? ref.source, line: target.line,
+        }));
+      },
+    };
   }
   const resolver: ReferenceResolver = {
     async loadImage(path) {
@@ -1382,6 +1434,9 @@ export function FilePanelProvider(p: {
                       Open File
                     </button>
                     <small>Read-only · ⌘P</small>
+                    <Show when={missing()}>
+                      {(path) => <small class="file-muted">{path()} no longer exists in this workspace.</small>}
+                    </Show>
                   </div>
                 </Show>
                 <Show when={!loading() && content()}>
@@ -1496,29 +1551,14 @@ export function FilePanelProvider(p: {
                         <FileReferenceContext.Provider
                           value={{
                             ...resolver,
-                            resolve: (raw) => {
-                              const target = parseFileTarget(raw),
-                                ref = selected();
-                              if (!target || !ref) return Promise.resolve([]);
-                              const path = relativeFilePath(
-                                ref.path,
-                                target.path,
-                              );
-                              if (path === null) return Promise.resolve([]);
-                              return client
-                                .call(ref.source, {
-                                  action: "resolve",
-                                  paths: [path],
-                                })
-                                .then((r) => {
-                                  const latest = client.currentSources();
-                                  if (latest.length !== sources().length) setSources(latest);
-                                  return (r.results?.[0]?.matches ?? []).map((m) => ({
-                                    ...m,
-                                    source: m.source ?? ref.source,
-                                    line: target.line,
-                                  }));
-                                });
+                            resolve: (raw) => documentTarget(raw)?.resolve() ?? Promise.resolve([]),
+                            async loadImage(raw) {
+                              scopeKey();
+                              const target = documentTarget(raw);
+                              if (!target) return null;
+                              const g = generation;
+                              const url = await client.loadImage(target.path, target.resolve, target.source);
+                              return g === generation ? url : null;
                             },
                           }}
                         >

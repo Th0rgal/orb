@@ -378,6 +378,36 @@ def formatSseFrame (eventType payloadJson : String) (seqId? : Option UInt64 := n
   let dataLines := String.intercalate "\n" ((payloadJson.splitOn "\n").map (fun l => s!"data: {l}"))
   s!"{idLine}event: {safeType}\n{dataLines}\n\n"
 
+/-- Enqueue `item` onto a subscriber's bounded SSE queue (`maxCap = 256`).
+    - When `item` is a full-text `text_delta` snapshot (no `"delta":` incremental field) for a mission
+      whose latest queued event in `q` is also a `text_delta` for that mission, replace that superseded
+      snapshot in place so high-frequency streams (e.g. Antigravity) never overflow the queue or trigger
+      `stream_lagged`.
+    - If `q` is still full when a structural event arrives (`assistant_message`, `mission_status_changed`,
+      `tool_call`, `tool_result`, `user_message`, `error`), prefer evicting the oldest `text_delta` first. -/
+def enqueueSseEventWithCoalesce (q : Array SseQueuedEvent) (item : SseQueuedEvent) (maxCap : Nat := 256) :
+    Bool × Array SseQueuedEvent := Id.run do
+  let isFullSnapshotDelta (e : SseQueuedEvent) : Bool :=
+    e.eventType == "text_delta" && e.missionId?.isSome && !(e.frame.contains "\"delta\":")
+  if isFullSnapshotDelta item then
+    -- Scan backward from the tail; if we hit an earlier full-text `text_delta` for the same mission
+    -- without crossing any other event for that mission, replace it in place (zero overflow).
+    let mut i := q.size
+    while i > 0 do
+      i := i - 1
+      let cur := q[i]!
+      if cur.missionId? == item.missionId? then
+        if isFullSnapshotDelta cur then
+          return (false, q.set! i item)
+        else
+          break
+  if q.size ≥ maxCap then
+    if let some tdIdx := q.findIdx? (fun e => e.eventType == "text_delta") then
+      let trimmed := (q.extract 0 tdIdx) ++ (q.extract (tdIdx + 1) q.size)
+      return (false, trimmed.push item)
+    return (true, (q.extract 1 q.size).push item)
+  return (false, q.push item)
+
 def publishControlEvent
     (hub? : Option BroadcastHub)
     (eventType payloadJson : String)
@@ -425,14 +455,10 @@ def publishControlEvent
       | some want, some got => want == got
       | some _, none => false
     if matchesMission then
-      sub.queueRef.modify fun q =>
-        let base := if q.size ≥ 256 then q.extract 1 q.size else q
-        base.push frame
-      let overflow ← sub.eventsRef.modifyGet fun q =>
-        if q.size ≥ 256 then
-          (true, (q.extract 1 q.size).push item)
-        else
-          (false, q.push item)
+      let (overflow, nextEvs) ← sub.eventsRef.modifyGet fun q =>
+        let (ov, q') := enqueueSseEventWithCoalesce q item 256
+        ((ov, q'), q')
+      sub.queueRef.set (nextEvs.map (·.frame))
       if overflow then
         sub.droppedRef.modify (· + 1)
 

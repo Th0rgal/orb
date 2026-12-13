@@ -150,9 +150,28 @@ private def privilegeBrokerToolsJson : String :=
   "\"request_id\":{\"type\":\"string\",\"description\":\"Optional UUID of the approved privilege request (if omitted, uses this mission's active grant for `target_host`).\"}," ++
   "\"lease_token\":{\"type\":\"string\",\"description\":\"Optional explicit `orb-pl-...` lease token.\"}}}}"
 
+private def previewToolsJson : String :=
+  "{\"name\":\"start_preview\"," ++
+  "\"description\":\"Start a supervised web preview server for this mission on its worker node, proxied through Orb Core at `/previews/<id>/`. The process runs as a peer of the harness inside `sandboxed-node` (survives harness restarts), binds `127.0.0.1:$PORT` only, and auto-reaps after `ttl_minutes` (default 120, max 480). `PORT`, `HOST=127.0.0.1`, `ORB_PREVIEW_ID`, and `ORB_PREVIEW_BASE_PATH=/previews/<id>` are exported to `command`.\"," ++
+  "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"command\"],\"properties\":{" ++
+  "\"command\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":2000,\"description\":\"Shell command to start the preview server (bind to 127.0.0.1:$PORT).\"}," ++
+  "\"cwd\":{\"type\":\"string\",\"description\":\"Optional working directory on the worker (defaults to the mission workspace).\"}," ++
+  "\"port\":{\"type\":\"integer\",\"minimum\":1024,\"maximum\":65535,\"description\":\"Optional preferred loopback port; omit to auto-allocate from 3100-3199.\"}," ++
+  "\"label\":{\"type\":\"string\",\"maxLength\":120,\"description\":\"Optional short human label for the preview.\"}," ++
+  "\"ttl_minutes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":480,\"default\":120,\"description\":\"Auto-reap lifetime in minutes (default 120, max 480).\"}," ++
+  "\"mission_id\":{\"type\":\"string\",\"description\":\"Optional mission UUID (defaults to the caller mission).\"}}}}," ++
+  "{\"name\":\"list_previews\"," ++
+  "\"description\":\"List active managed preview servers for this mission (or all active previews for operators).\"," ++
+  "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{" ++
+  "\"mission_id\":{\"type\":\"string\",\"description\":\"Optional mission UUID filter (defaults to the caller mission).\"}}}}," ++
+  "{\"name\":\"stop_preview\"," ++
+  "\"description\":\"Stop a managed preview server by `id` and remove its `/previews/<id>/` route.\"," ++
+  "\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"id\"],\"properties\":{" ++
+  "\"id\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"Preview ID returned by `start_preview` or `list_previews`.\"}}}}"
+
 private def appendSharedTools (baseJson : String) : String :=
   if baseJson.endsWith "\n]" then
-    (baseJson.dropEnd 2).toString ++ ",\n" ++ macTetherToolsPrettyJson ++ ",\n" ++ privilegeBrokerToolsJson ++ ",\n" ++ missionBoardToolsJson ++ ",\n" ++ folderAndImportToolsJson ++ ",\n" ++ userDecisionToolJson ++ "\n]"
+    (baseJson.dropEnd 2).toString ++ ",\n" ++ macTetherToolsPrettyJson ++ ",\n" ++ privilegeBrokerToolsJson ++ ",\n" ++ missionBoardToolsJson ++ ",\n" ++ folderAndImportToolsJson ++ ",\n" ++ userDecisionToolJson ++ ",\n" ++ previewToolsJson ++ "\n]"
   else
     baseJson
 
@@ -192,7 +211,7 @@ def mutatingControlToolNames : Array String := #[
   "execute_privileged_command", "extend_managed_machine", "fork_managed_machine", "import_mission", "link_mission_to_project", "merge_branch", "rebuild_workspace_from_template", "reconcile_action", "remove_worktree", "rename_project_folder", "request_privileged_access", "request_user_decision", "resume_managed_machine", "resume_mission",
   "revoke_privileged_access", "save_workspace_template", "schedule_job_wakeup", "schedule_wakeup", "secret_delete", "secret_move", "secret_put",
   "send_message_to_mission", "set_project_grant", "snapshot_managed_machine",
-  "spawn_managed_machine", "start_mission", "start_workspace_job", "stop_managed_machine",
+  "spawn_managed_machine", "start_mission", "start_preview", "start_workspace_job", "stop_managed_machine", "stop_preview",
   "update_mission_metadata", "update_mission_settings", "update_project_status", "update_workspace"
 ]
 

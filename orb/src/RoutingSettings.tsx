@@ -420,7 +420,13 @@ export function RoutingSettings(p: { onOpenClient: () => void; tab?: RoutingTab 
                               if (entry.provider_id === "kimi" && (bare === `kimi-${entry.model_id}` || (entry.model_id === "kimi-for-coding" && bare === "kimi-k3") || (entry.model_id === "kimi-for-coding-highspeed" && bare === "kimi-k2.7-code-highspeed"))) return true;
                               return false;
                             }))}>
-                              {entry => <p class="routing-muted">{entry.provider_id} / {entry.model_id} — No eligible account. The server did not provide an exclusion reason.</p>}
+                              {entry => (
+                                <p class="routing-muted">
+                                  {isGooglePlanProvider(entry.provider_id)
+                                    ? `${routingProviderLabel(catalog().providers, entry.provider_id)} / ${entry.model_id} — OpenCode & Pi only · skipped on direct API calls.`
+                                    : `${entry.provider_id} / ${entry.model_id} — No eligible account. The server did not provide an exclusion reason.`}
+                                </p>
+                              )}
                             </For>
                             </details>
                           </>
@@ -555,9 +561,18 @@ export function RoutingSettings(p: { onOpenClient: () => void; tab?: RoutingTab 
                   <Ic.CloseIcon size={13} />
                 </button>
               </div>
+              <Show when={isGooglePlanProvider(e().provider_id)}>
+                <span class="routing-plan-hint">
+                  OpenCode &amp; Pi only · skipped on direct API calls
+                  {catalog().configured_ids && !catalog().configured_ids!.includes("google-ai-plan")
+                    ? " · sign in under Providers → Google AI Ultra"
+                    : ""}
+                </span>
+              </Show>
               <Show
                 when={
                   e().provider_id &&
+                  !isGooglePlanProvider(e().provider_id) &&
                   catalog().configured_ids &&
                   !catalog().configured_ids!.includes(e().provider_id)
                 }
@@ -695,7 +710,7 @@ export function RoutingSettings(p: { onOpenClient: () => void; tab?: RoutingTab 
                     <span class="routing-edit-icon"><Ic.ChevronDown size={14} /></span>
                     <Show when={expanded() !== chain.id}><span class="routing-order">
                       {chain.entries
-                        .map((e) => e.model_id)
+                        .map((e) => isGooglePlanProvider(e.provider_id) ? `${e.model_id} (OpenCode/Pi)` : e.model_id)
                         .join(" → ")}
                     </span></Show>
                   </button>
@@ -938,4 +953,4 @@ export function RoutingSettings(p: { onOpenClient: () => void; tab?: RoutingTab 
     </div>
   );
 }
-import { routingProvider, routingProviderLabel } from "./routingProvider";
+import { isGooglePlanProvider, routingProvider, routingProviderLabel } from "./routingProvider";

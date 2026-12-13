@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { countNested, countVersions, forkTitle, missionParent, versionLabel, holds, nestMissions, missionSubtree, missionTreeRows, archiveOnlyRows, isClientPlacement, isSupersededMission, isSupersededInTree, ARCHIVE_DAY_MS, ARCHIVE_WEEK_MS, filterArchivedMissionsByAge, expandMissionDescendants } from "../src/missionTree";
+import { countNested, countVersions, forkLeaders, forkTitle, missionParent, versionLabel, holds, nestMissions, missionSubtree, missionTreeRows, archiveOnlyRows, isClientPlacement, isSupersededMission, isSupersededInTree, ARCHIVE_DAY_MS, ARCHIVE_WEEK_MS, filterArchivedMissionsByAge, expandMissionDescendants } from "../src/missionTree";
 
 const m = (id: string, parent?: string, status = "completed", tags?: string[], superseded_by_mission_id?: string) => ({ id, parent_mission_id: parent, status, tags, superseded_by_mission_id });
 
@@ -133,8 +133,9 @@ test("the most recently active fork leads and earlier versions fold inside it", 
   expect(countVersions(roots[0])).toBe(1);
   expect(versionLabel(original)).toBe("Claude Code · claude-opus-5-5");
   expect(forkTitle(legacyFork.title)).toBe("EV Bench");
-  // Returning to the original makes it lead again.
-  const back = nestMissions([{ ...original, updated_at: "2026-10-15T09:00:00Z" }, legacyFork]);
+  // Actively returning to the original makes it lead while running; a stopped ancestor's
+  // late `updated_at` write never steals leadership back from its unretired descendant.
+  const back = nestMissions([{ ...original, status: "active", updated_at: "2026-10-15T09:00:00Z" }, legacyFork]);
   expect(back.map(r => r.mission.id)).toEqual(["ev"]);
   expect(back[0].children.map(c => c.mission.id)).toEqual(["ev-fork"]);
 });
@@ -211,4 +212,50 @@ test("isClientPlacement honors authoritative placement_kind and falls back to le
   expect(isClientPlacement({ placement_kind: "managed", origin: "orb-client", tags: ["placement:client"] })).toBe(false);
   expect(isClientPlacement({ placement_kind: "remote", tags: ["placement:client"] })).toBe(false);
   expect(isClientPlacement({ origin: "web", tags: [] })).toBe(false);
+});
+
+test("stopped ancestor never inverts back to top on late updated_at writes", () => {
+  const older = {
+    id: "m-old",
+    title: "orb",
+    status: "completed",
+    created_at: "2026-12-11T10:00:00Z",
+    // Background/cleanup write 10 hours AFTER the fork was created:
+    updated_at: "2026-12-12T10:00:00Z",
+    tags: [],
+  };
+  const newer = {
+    id: "m-new",
+    title: "orb",
+    status: "awaiting_user",
+    parent_mission_id: "m-old",
+    created_at: "2026-12-11T14:00:00Z",
+    updated_at: "2026-12-12T08:00:00Z",
+    tags: ["fork-of:m-old"],
+  };
+  expect(forkLeaders([older, newer]).get("m-old")?.id).toBe("m-new");
+  expect(forkLeaders([newer, older]).get("m-old")?.id).toBe("m-new");
+});
+
+test("superseded mission stuck in active status never beats unretired waiting successor", () => {
+  const supersededActive = {
+    id: "m-old-stuck",
+    title: "orb",
+    status: "active",
+    superseded_by_mission_id: "m-new-wait",
+    created_at: "2026-12-11T10:00:00Z",
+    updated_at: "2026-12-12T11:00:00Z",
+    tags: [],
+  };
+  const waitingSuccessor = {
+    id: "m-new-wait",
+    title: "orb",
+    status: "awaiting_user",
+    parent_mission_id: "m-old-stuck",
+    created_at: "2026-12-11T14:00:00Z",
+    updated_at: "2026-12-12T10:00:00Z",
+    tags: ["fork-of:m-old-stuck"],
+  };
+  expect(forkLeaders([supersededActive, waitingSuccessor]).get("m-old-stuck")?.id).toBe("m-new-wait");
+  expect(forkLeaders([waitingSuccessor, supersededActive]).get("m-old-stuck")?.id).toBe("m-new-wait");
 });

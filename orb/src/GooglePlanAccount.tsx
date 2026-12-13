@@ -13,8 +13,8 @@ export function GooglePlanChip(p: { account: string }) {
   const chip = () => googlePlanChip(googlePlanAccount(p.account));
   return (
     <Show when={chip()}>{c => (
-      <span class={`p-usage-chip ${c().level}`} data-testid="google-plan-chip" title={`Google AI Ultra plan: ${c().text}`}>
-        <span class="p-usage-label">AI Ultra plan</span>
+      <span class={`p-usage-chip p-gplan-chip ${c().level}`} data-testid="google-plan-chip" title={`Google AI Ultra plan: ${c().text}`}>
+        <span class="p-usage-label">AI Ultra</span>
         <span class="p-usage-pct">{c().text}</span>
       </span>
     )}</Show>

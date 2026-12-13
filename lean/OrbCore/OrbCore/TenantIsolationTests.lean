@@ -1264,6 +1264,31 @@ def run (root : String) : IO Unit := do
       afterGrantCancel.fieldBool? "ok" == some false &&
       (afterGrantCancel.fieldOrNull "error").fieldStr? "code" == some "not_found")
       s!"cross_mission_approved_read_grant (get={renderCompact afterGrantMission}, events={renderCompact afterGrantEvents}, cancel={renderCompact afterGrantCancel})"
+    -- Regression 1b: approved read grant also authorizes reading an owned mission in another project.
+    let .ok () ← upsertMission store {
+      id := "member-cross-proj", ownerUserId := "member", parentMissionId := "",
+      title := "member-cross-proj", status := "active", backend := "opencode", modelOverride := "",
+      workingDirectory := path, project := "other-project", updatedAt := "2026-11-13T10:00:30Z" }
+      | throw (IO.userError "isolation cross-project mission")
+    let beforeCrossProj ← call memberSession "get_mission" (.obj #[("mission_id", .str "member-cross-proj")])
+    check (beforeCrossProj.fieldBool? "ok" == some false)
+      s!"cross_project_denied_without_grant ({renderCompact beforeCrossProj})"
+    let crossGrantDoc := JVal.obj #[
+      ("requests", .arr #[]),
+      ("grants", .arr #[.obj #[
+        ("id", .str "grant-member-cross-proj"),
+        ("requester_mission_id", .str "member-mission"),
+        ("requester_subject", .str "mission:member-mission"),
+        ("target_mission_id", .str "member-cross-proj"),
+        ("scope", .str "read"),
+        ("expires_at", .str "2099-01-01T00:00:00Z")
+      ]])
+    ]
+    IO.FS.writeFile (System.FilePath.mk s!"{store.rootDir}/mission_access.json") (renderCompact crossGrantDoc)
+    let afterCrossProj ← call memberSession "get_mission" (.obj #[("mission_id", .str "member-cross-proj")])
+    let afterCrossProjEvents ← call memberSession "get_mission_events" (.obj #[("mission_id", .str "member-cross-proj")])
+    check (afterCrossProj.fieldBool? "ok" == some true && afterCrossProjEvents.fieldBool? "ok" == some true)
+      s!"cross_project_allowed_with_approved_grant (get={renderCompact afterCrossProj}, events={renderCompact afterCrossProjEvents})"
     -- Regression 2: child `/btw` reads its direct parent, and parent reads transitive grandchild without Touch ID.
     let .ok () ← upsertMission store {
       id := "member-btw", ownerUserId := "member", parentMissionId := "member-mission",

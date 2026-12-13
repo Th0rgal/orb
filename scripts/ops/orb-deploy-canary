@@ -296,26 +296,56 @@ def events(mid):
     return body if isinstance(body, list) else body.get("events", []) if isinstance(body, dict) else []
 
 
+NATIVE_CRASH = re.compile(r"(?:exited with code |exit_code=)(?:132|134|139)\b|SIGILL|SIGSEGV|SIGABRT")
+
+
+def turn_page(mid, since):
+    # Core returns forward pages with since_seq, otherwise just the newest tail.
+    status, body, headers = call("GET", f"/api/control/missions/{mid}/events?since_seq={since}"
+                                "&types=assistant_message,error,recovered&limit=200")
+    headers = {k.lower(): v for k, v in headers.items()}
+    page = body.get("events") if isinstance(body, dict) else body
+    if status != 200 or not isinstance(page, list):
+        return None, False
+    return page, headers.get("x-has-more") == "true" or (isinstance(body, dict) and body.get("has_more", False))
+
+
 def event_text(ev):
     c = ev.get("content", ev.get("payload", ""))
     return c if isinstance(c, str) else json.dumps(c)
 
 
 def wait_first_turn(mid, timeout, any_reply=False):
-    """('turn', text) once an assistant message carries the fault reply (any assistant message when
-    `any_reply`: Antigravity answers from its own model); ('error', text) on a terminal failure;
-    ('timeout', last status) otherwise."""
-    deadline = time.time() + timeout
-    last = ""
-    while time.time() < deadline:
-        for ev in events(mid):
-            if ev.get("event_type") == "assistant_message" and (any_reply or REPLY_TEXT in event_text(ev)):
-                return "turn", event_text(ev)[:120]
+    """Require the expected reply and a settled turn. Native crashes always win."""
+    deadline = time.monotonic() + timeout
+    last, since, reply, error = "", 0, None, ""
+    while time.monotonic() < deadline:
+        # Read status first so the final event read covers the terminal transition.
         status, m, _ = call("GET", f"/api/control/missions/{mid}")
-        last = (m or {}).get("status", "") if isinstance(m, dict) else str(m)[:80]
+        last = m.get("status", "") if status == 200 and isinstance(m, dict) else f"HTTP {status}"
+        page, more = turn_page(mid, since)
+        if page is None:
+            time.sleep(3)
+            continue
+        for ev in page:
+            if ev.get("event_type") == "error":
+                text = event_text(ev)
+                if crash := NATIVE_CRASH.search(text):
+                    return "error", crash.group()
+                error = text[:200]
+            elif ev.get("event_type") == "assistant_message" and (any_reply or REPLY_TEXT in event_text(ev)):
+                reply = event_text(ev)[:120]
+        cursor = page[-1].get("sequence", 0) if page else 0
+        if more and (not isinstance(cursor, int) or cursor <= since):
+            return "error", "incomplete event page without advancing sequence"
+        if isinstance(cursor, int):
+            since = max(since, cursor)
+        if more:
+            continue
         if last in ("failed", "cancelled"):
-            errs = [event_text(e)[:200] for e in events(mid) if e.get("event_type") == "error"]
-            return "error", f"status={last} {errs[-1] if errs else ''}"
+            return "error", f"status={last} {error}"
+        if last in ("completed", "awaiting_user") and reply is not None:
+            return "turn", reply
         time.sleep(3)
     return "timeout", f"status={last}"
 
@@ -516,6 +546,9 @@ def main(argv):
     if opts.report:
         priority = [line for line in res.lines if line.startswith("FAIL ")] + gaps
         report(("\n".join([head] + priority + [line for line in res.lines if line not in priority]))[:1800])
+    # Native process crashes are release blockers even in warning mode.
+    if any(line.startswith("FAIL ") and NATIVE_CRASH.search(line) for line in res.lines):
+        return 42
     return 0 if passed else 1
 
 

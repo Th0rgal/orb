@@ -197,6 +197,8 @@ test("immediate OpenCode E2BIG launch failure keeps source unarchived, shows sin
   await expect(activeMission.locator(".under-harness")).toHaveText("Codex");
   await expect(page.locator(".row.agent", { hasText: /earlier/i })).toBeVisible();
 
+  await expect(activeMission.getByRole("button", { name: /Open OpenCode/ })).toBeVisible();
+
   // Re-selecting the identical broken OpenCode target reuses the idempotent receipt rather than spawning a duplicate writer.
   await page.getByRole("button", { name: "Transfer to another agent", exact: true }).click();
   await page.getByRole("menu", { name: "Transfer to another agent", exact: true }).getByRole("menuitem", { name: "OpenCode" }).click();
@@ -253,6 +255,7 @@ test("delayed out-of-order poll and SSE events transition Starting -> Working ->
       if (path === "/api/control/missions/src-healthy/fork") { forked = true; return route.fulfill({ json: destination }); }
       if (path === "/api/control/missions/src-healthy/status") {
         archiveCalls.push(req.postDataJSON());
+        source.superseded_by_mission_id = req.postDataJSON().successor_mission_id;
         source.status = req.postDataJSON().status;
         return route.fulfill({ json: source });
       }
@@ -311,4 +314,49 @@ test("delayed out-of-order poll and SSE events transition Starting -> Working ->
   await expect(activeMission.locator(".st-text")).toContainText("All checks green.");
   expect(archiveCalls).toHaveLength(1);
   await expect(page.locator(".row.agent", { hasText: "Healthy transfer" })).toHaveCount(1);
+
+  // A restored source tab has no in-memory transfer receipt.
+  await page.reload();
+  await page.waitForSelector(".mission-slot:not([hidden])");
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("orb:open-page", { detail: "m:src-healthy" })));
+  await expect(activeMission.locator(".under-harness")).toHaveText("Codex");
+  await activeMission.getByRole("button", { name: /Open OpenCode/ }).click();
+  await expect(activeMission.locator(".under-harness")).toHaveText("OpenCode");
+  expect(archiveCalls).toHaveLength(1);
+});
+
+test("failed Smart turn explains authentication and preserves the exact provider error", async ({ page }) => {
+  const mission = {
+    id: "smart-auth", title: "Provider recovery", status: "failed", backend: "opencode",
+    model_override: "builtin/smart", project: "test", history: [], terminal_reason: "remote_job_failed",
+    created_at: "2026-12-12T09:30:00Z", updated_at: "2026-12-12T09:33:33Z",
+  };
+  const raw = "Authentication required: provider authentication required";
+  await page.addInitScript(() => {
+    localStorage.setItem("orb.apiUrl", location.origin);
+    localStorage.setItem("orb.jwt", "test");
+  });
+  await page.route("**/api/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: "" });
+    if (path.endsWith("/events")) return route.fulfill(eventPage(route, [
+      { id: 1, sequence: 1, event_type: "user_message", content: "Continue", timestamp: mission.created_at },
+      { id: 2, sequence: 2, event_type: "error", content: raw, timestamp: mission.updated_at },
+    ]));
+    const json = path.endsWith("/missions/smart-auth") ? mission
+      : path.endsWith("/missions") ? [mission]
+      : path.endsWith("/projects") ? { projects: [{ slug: "test", title: "Test" }] }
+      : path.endsWith("/remote-nodes") ? { nodes: [] }
+      : path.endsWith("/backends") ? [{ id: "opencode", name: "OpenCode" }]
+      : [];
+    return route.fulfill({ json });
+  });
+  await page.goto("/");
+  await page.locator(".row.project .row-main", { hasText: "Test" }).click();
+  await page.getByRole("button", { name: /Provider recovery/ }).click();
+  const notice = page.locator(".mission-slot:not([hidden]) .scroll .error-notice");
+  await expect(notice).toHaveCount(1);
+  await expect(notice.locator("strong")).toHaveText("Provider sign-in required");
+  await notice.getByText("Technical details").click();
+  await expect(notice.locator("pre")).toHaveText(raw);
 });

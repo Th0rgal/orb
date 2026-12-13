@@ -104,6 +104,7 @@ def antigravityPoolAccount (model : String) : String :=
     guess targets for user-configured reviewer/scout/MiniMax-M3 aliases. -/
 def stockChains : Array (String × String × Array (String × String)) := #[
   ("builtin/smart", "Smart (Default)", #[
+    ("google-ai-plan", "gemini-4-neon"),
     ("minimax", "MiniMax-M4"), ("zai", "glm-5.3"), ("muse", "muse-spark-1.3-contributor")]),
   ("builtin/cheap", "Cheap", #[("zai", "glm-4.7")]),
   ("builtin/fast", "Fast", #[("zai", "glm-5-turbo")]),

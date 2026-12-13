@@ -42,9 +42,10 @@ describe("rich image tags", () => {
     expect(container.querySelector("script")).toBeNull();
   });
 
-  it("shows a labelled placeholder when no resolver can load the image", () => {
+  it("shows a labelled placeholder when no resolver can load the image", async () => {
     const { container } = render(() => <MdView text={'<image path="./a.png" alt="Chart" />'} />);
     expect(container.querySelector(".md-workspace-image-missing")?.textContent).toContain("Chart");
+    await waitFor(() => expect(container.querySelector("button.md-workspace-image-missing:disabled")?.textContent).toContain("Chart"));
     expect(container.textContent).not.toContain("<image");
   });
 

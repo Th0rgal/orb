@@ -1245,14 +1245,18 @@ def turnProducedOutput (store : CoreStore) (missionId : String) : IO Bool := do
     `finish`. Returns the mission status to write and the error to show instead of the turn's own,
     or `none` when this is not such a turn. One rule for Core-host and node turns. -/
 def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : String) (nowSec : UInt64)
-    (err? : Option String) (produced : Bool) : IO (Option (String × Option String)) := do
+    (err? : Option String) (produced : Bool) (wasPlanTurn : Bool := false) : IO (Option (String × Option String)) := do
   if produced || !OrbBin.GoogleAiPlan.switchesAccount err? then return none
   let some mission ← getMission? store missionId | return none
-  unless OrbBin.GoogleAiPlan.isPlanModel mission.modelOverride do return none
+  let isExplicitPlan := OrbBin.GoogleAiPlan.isPlanModel mission.modelOverride
+  unless isExplicitPlan || wasPlanTurn do return none
   let harness := mission.backend.trimAscii.toString.toLower
   let plans ← OrbCore.GoogleAiPlanAccounts.load store.rootDir
   let candidates ← planCandidates store coreWorkDir mission.ownerUserId
-  unless candidates.any (OrbCore.GoogleAiPlanAccounts.usable plans · harness nowSec.toNat) do
+  -- For explicit `google-ai-plan/*` picks, fail clearly when no usable plan account remains.
+  -- For a promoted routing chain (e.g. `builtin/smart`), still arm the immediate continuation
+  -- so the retry falls through to the next routed model in the chain once plan logins are parked.
+  if isExplicitPlan && !candidates.any (OrbCore.GoogleAiPlanAccounts.usable plans · harness nowSec.toNat) then
     return some ("failed", some (OrbCore.GoogleAiPlanAccounts.unavailableReason plans candidates harness nowSec.toNat))
   let prompt := match ← execParamQuery store.missionsDb
       "SELECT COALESCE(payload,'') FROM mission_events WHERE mission_id=?1 AND event_type='user_message' ORDER BY id DESC LIMIT 1;"
@@ -1275,7 +1279,6 @@ def settlePlanFailover (store : CoreStore) (coreWorkDir missionId nowIso : Strin
     OpenCode's own provider. The sign-in OpenCode refreshed goes back to Core afterwards. -/
 def openCodePlanCommand (model : String) (plan : Bool) (nodeId : String) : String :=
   let m := shellSingleQuote model
-  let acp := if plan then " --plan" else ""
   let agent := if plan then " --agent plan" else ""
   "orb_plan_oc=$(umask 077 && mktemp -d \"${TMPDIR:-/tmp}/orb-plan-oc.XXXXXX\") || exit 1; " ++
   planWriteBackShell ++
@@ -1290,11 +1293,63 @@ def openCodePlanCommand (model : String) (plan : Bool) (nodeId : String) : Strin
   "opencode auth import \"$orb_plan_oc/login.json\" --standalone >/dev/null 2>&1; orb_imp=$?; rm -f \"$orb_plan_oc/login.json\"; " ++
   planUnsetShell ++
   "[ \"$orb_imp\" = 0 ] || { rm -rf \"$orb_plan_oc\"; echo 'OpenCode could not import the Google AI Ultra plan sign-in.' >&2; exit 1; }; " ++
-  "if sandboxed-node opencode-acp --probe </dev/null >/dev/null 2>&1; then " ++
-  s!"sandboxed-node opencode-acp{acp} --model {m}; " ++
-  s!"else opencode run --standalone --format json --thinking --auto{agent} --model {m}; fi <&3; orb_rc=$?; " ++
+  -- OpenCode 2.5.1 `opencode acp` does not accept `--standalone` and always connects to the
+  -- shared background service, which cannot see the private `$XDG_DATA_HOME` where the lent
+  -- Google AI Ultra sign-in was imported. Always run `opencode run --standalone` for plan turns.
+  s!"opencode run --standalone --format json --thinking --auto{agent} --model {m} <&3; orb_rc=$?; " ++
   "opencode auth export google-ai-plan --standalone > \"$orb_plan_oc/login.out\" 2>/dev/null; " ++
   "orb_plan_back \"$orb_plan_oc/login.out\"; rm -rf \"$orb_plan_oc\"; exit $orb_rc"
+
+/-- Promote a routing chain (e.g. `builtin/smart`) to its Google AI Ultra plan model
+    (`google-ai-ultra/gemini-4-neon` on `pi`, `google-ai-plan/gemini-4-neon` on `opencode`)
+    when the pilot is active and the mission owner has a usable, unleased plan sign-in for that
+    harness. Direct-API callers and other harnesses never call this and fall through to the next
+    routed model in the chain. -/
+def resolveChainPlanModel?
+    (store : CoreStore) (coreWorkDir ownerUserId rawHarness rawModel : String)
+    (nowSec : UInt64) : IO (Option String) := do
+  let harness := rawHarness.trimAscii.toString.toLower
+  if harness != "pi" && harness != "opencode" then return none
+  if nowSec.toNat ≥ OrbBin.GoogleAiPlan.pilotEndEpoch then return none
+  let cleanModel := rawModel.trimAscii.toString
+  if OrbBin.GoogleAiPlan.isPlanModel cleanModel then return none
+  let chainId :=
+    let c := if cleanModel.startsWith "orb/" then (cleanModel.drop 4).toString else cleanModel
+    if c.isEmpty || c == "default" then "builtin/smart" else c
+  let entriesJson ← do
+    match ← execParamQuery store.missionsDb
+        "SELECT models_json FROM model_routing_chains WHERE id=?1 LIMIT 1;" #[chainId] with
+    | .ok rows =>
+      if rows.size > 1 then pure (cell rows[1]! 0)
+      else
+        match OrbCore.ProxyModelRouting.stockChains.find? (·.1 == chainId) with
+        | some (_, _, entries) => pure (OrbCore.ProxyModelRouting.entriesJson entries)
+        | none => pure "[]"
+    | .error _ =>
+      match OrbCore.ProxyModelRouting.stockChains.find? (·.1 == chainId) with
+      | some (_, _, entries) => pure (OrbCore.ProxyModelRouting.entriesJson entries)
+      | none => pure "[]"
+  let some bareModel := OrbBin.GoogleAiPlan.chainPlanModelId? chainId entriesJson | return none
+  let plans ← OrbCore.GoogleAiPlanAccounts.load store.rootDir
+  let candidates ← planCandidates store coreWorkDir ownerUserId
+  if !candidates.any (OrbCore.GoogleAiPlanAccounts.usable plans · harness nowSec.toNat) then
+    return none
+  return OrbBin.GoogleAiPlan.qualifiedPlanModel? harness bareModel
+
+private def nodeCliVersionsSupportPlan (store : CoreStore) (nodeId harness : String) : IO Bool := do
+  let norm := nodeId.trimAscii.toString.toLower
+  let reports ← OrbCore.NodeRelease.loadNodeUpdateReports store.rootDir
+  let hbCache ← loadNodeHeartbeatCache store.rootDir
+  let findVers (root : JVal) : Option JVal :=
+    match root with
+    | .obj entries =>
+      (entries.find? (fun (k, _) => k.trimAscii.toString.toLower == norm)).bind fun (_, e) => e.field? "cli_versions"
+    | _ => none
+  if let some v := findVers reports then
+    if OrbBin.GoogleAiPlan.cliVersionsSupportPlan harness v then return true
+  if let some v := findVers hbCache then
+    if OrbBin.GoogleAiPlan.cliVersionsSupportPlan harness v then return true
+  return false
 
 def prepareRemoteHarnessCommand
     (store : CoreStore)
@@ -1307,6 +1362,16 @@ def prepareRemoteHarnessCommand
   -- A Google AI Ultra plan model runs only in the harness that names it, until the pilot ends.
   if let some why := OrbBin.GoogleAiPlan.refusal? spec.backend.trimAscii.toString.toLower spec.modelOverride nowSec.toNat then
     return .error why
+  let spec ← do
+    if !OrbBin.GoogleAiPlan.isPlanModel spec.modelOverride && spec.rawCommandOverride?.isNone then
+      match ← resolveChainPlanModel? store coreWorkDir spec.ownerUserId spec.backend spec.modelOverride nowSec with
+      | some promoted =>
+        let hLow := spec.backend.trimAscii.toString.toLower
+        if ← nodeCliVersionsSupportPlan store effNodeId hLow then
+          pure { spec with modelOverride := promoted }
+        else pure spec
+      | none => pure spec
+    else pure spec
   let planTurn := OrbBin.GoogleAiPlan.isPlanModel spec.modelOverride
   let tags := parseTagsArray spec.tagsJson
   let wsPrefix := buildWorkspacePrefix coreWorkDir spec.workingDirectory tags
@@ -1710,7 +1775,7 @@ private structure RemoteStreamAcc where
     `activateRemoteGoalOnMission` or `submitRemoteMissionTurn` advances `missions.run_generation`,
     so `stepQueueItem` (`op = 1`, `confirmDelivered`) satisfies `claimedGeneration == runGeneration`
     in `Orb.Lifecycle.verifyQueueItemAdmit` (`RUN-10` / `FUP-02`). -/
-private def syncClaimedQueueGeneration (store : CoreStore) (userId messageId : String) (newGen : UInt64) : IO Unit := do
+def syncClaimedQueueGeneration (store : CoreStore) (userId messageId : String) (newGen : UInt64) : IO Unit := do
   discard <| withImmediateTx store.missionsDb do
     discard <| execParamQueryUnlocked store.missionsDb
       "UPDATE remote_message_queue SET claimed_generation=CAST(?3 AS INTEGER) WHERE user_id=?1 AND message_id=?2 AND phase=1;"
@@ -1720,7 +1785,7 @@ private def syncClaimedQueueGeneration (store : CoreStore) (userId messageId : S
       #[messageId, s!"{newGen}"]
     return .ok ()
 
-private def currentMissionRunGen (store : CoreStore) (missionId : String) (fallback : UInt64) : IO UInt64 := do
+def currentMissionRunGen (store : CoreStore) (missionId : String) (fallback : UInt64) : IO UInt64 := do
   match ← execParamQuery store.missionsDb
       "SELECT COALESCE(run_generation,1) FROM missions WHERE id=?1 LIMIT 1;" #[missionId] with
   | .ok rows =>
@@ -1728,7 +1793,7 @@ private def currentMissionRunGen (store : CoreStore) (missionId : String) (fallb
     return fallback
   | .error _ => return fallback
 
-private def emitMissionEventAndBroadcastSeq
+def emitMissionEventAndBroadcastSeq
     (store : CoreStore)
     (broadcastHub? : Option BroadcastHub)
     (missionId evType payloadJson nowIso : String) : IO UInt64 := do
@@ -1801,7 +1866,7 @@ def activateRemoteGoalOnMission (store : CoreStore) (missionId objective nowIso 
     return .ok (some nextGen)
 
 def remoteGoalPrompt (objective : String) : String :=
-  s!"[Goal mode]\nObjective: {objective}\n\nTake the next concrete step. Report progress during ongoing work. When the objective is fully achieved, give the final result once and end that same message with {RemoteGoal.completionMarker} on its own final line."
+  s!"[Goal mode]\nObjective: {objective}\n\nTake the next concrete step. Report progress during ongoing work. If you need user input, include every question and its choices as numbered text in the same reply. When the objective is fully achieved, give the final result once and end that same message with {RemoteGoal.completionMarker} on its own final line."
 
 def maxRemoteGoalContinuations : Nat := 20
 
@@ -2127,7 +2192,7 @@ def antigravityFailureParkSecs? (errText : String) : Option UInt64 :=
   else none
 
 /-- Maximum automatic Antigravity account quota failovers per user turn. -/
-def maxAntigravityQuotaFailovers : Nat := 3
+def maxAntigravityQuotaFailovers : Nat := 8
 
 /-- When an Antigravity CLI turn fails with `429 RESOURCE_EXHAUSTED` (`Individual quota reached`),
     record the account's quota exhaustion (with its parsed reset timestamp) so future dispatches
@@ -2821,7 +2886,7 @@ def forceQueuedRemoteJobForMission
     else
       release 502 "node_rejected" s!"{nodeId} refused to start the job (HTTP {status})"
 
-private def claimNextQueuedFollowup?
+def claimNextQueuedFollowup?
     (store : CoreStore)
     (missionId : String)
     (runGen : UInt64)
@@ -3297,12 +3362,13 @@ partial def spawnRemoteJobPoller
               -- A Google AI Ultra plan turn: what its end says about the lent sign-in; the lease ends.
               let planErr? := if turnState == "succeeded" then none
                 else some ((acc.lastError?.orElse (fun _ => nodeErr?)).getD logTail)
-              discard <| OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId planErr? nowSec.toNat
-              -- Refused on its sign-in before any output: rerun at once on the next account.
+              let endedPlanLease? ← OrbCore.GoogleAiPlanAccounts.finish store.rootDir missionId planErr? nowSec.toNat
+              -- Refused on its sign-in before any output: rerun at once on the next account (or
+              -- fall through to the next routed model for a promoted chain like `builtin/smart`).
               let planProduced := !acc.text.trimAscii.isEmpty || (← turnProducedOutput store missionId)
               let planVerdict? ←
                 if turnState == "succeeded" || turnState == "cancelled" then pure none
-                else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced
+                else settlePlanFailover store coreWorkDir missionId nowIso nowSec planErr? planProduced endedPlanLease?.isSome
               let exitCode := (jv.fieldInt? "exit_code").getD (if turnState == "succeeded" then 0 else 1)
               let finalText :=
                 if !acc.text.trimAscii.toString.isEmpty then acc.text

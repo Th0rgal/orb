@@ -17,6 +17,7 @@ import OrbCore.ManagedProviderSealingTests
 import OrbCore.AirVpnSettingsTests
 import OrbCore.ManagedProviderAvailabilityTests
 import OrbCore.ManagedSpawnActionsTests
+import OrbCore.PreviewsTests
 import OrbCore.ManagedProvisioningTests
 import OrbCore.ManagedResumeTests
 import OrbCore.WakeupRestartTests
@@ -245,6 +246,7 @@ def runSuite (emitLogPath? : Option String) : IO UInt32 := do
     OrbCore.AirVpnSettingsTests.run tmpRoot
     OrbCore.ManagedProviderAvailabilityTests.run tmpRoot
     OrbCore.ManagedSpawnActionsTests.run store
+    OrbCore.PreviewsTests.run store
   catch e =>
     closeCoreStore store
     IO.eprintln s!"[orb-core-test] FAIL: {e}"

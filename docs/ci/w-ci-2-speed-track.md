@@ -59,14 +59,19 @@ Kernel ABI has separate `kernel-abi-verified-tree-<tree>` receipts and a
 The existing kernel audit body and required job remain intact. Nightly/manual
 runs bypass reuse. Unverified master/main trees retain the full-run fallback.
 
-PR caches are scoped to the PR merge ref, so content keys alone cannot make
-them available to master. Read-only Actions API lookup bridges that boundary,
-using receipts from completed green workflow runs. Receipts identify the actual
-checkout tree, rather than PR `run.head_sha` (which can be the unmerged head).
-Lookup is bounded to 20 recent green runs and approximately 25 seconds. Missing
-tokens, API failures, corrupt/expired artifacts and mismatched run attempts are
-cache misses. The feature needs a successful run of the new workflow to seed
-its first receipt; older runs without receipts are not reused.
+A restored JSON file can suggest a run ID to check first. Only the read-only
+Actions API can confirm that the same repository and expected workflow produced
+a successful run. The planner checks the archive SHA-256 from Actions, run ID,
+attempt and checkout tree. The receipt tree must match GitHub's independently
+reported head tree. A synthetic merge with a different tree therefore triggers
+a conservative miss. Test results require the exact candidate tree and matching
+input fingerprints. Reusing build outputs across trees also requires recomputing
+the producer's fingerprints from locally available Git objects.
+
+Each workflow source contributes at most 20 recent green runs to a shared
+25-second lookup budget. Kernel lookups alternate standalone and reusable
+workflow runs. A missing token, expired artifact, mismatched digest or cold run
+leaves checks selected unless independent valid evidence covers them.
 
 Matching frontend and desktop binary artifacts can be promoted into master
 caches without running the already-covered tests or native/apt setup. Native

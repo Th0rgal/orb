@@ -27,15 +27,16 @@ import { adoptTransferredWorkspace } from "../machineTransfer";
 import { NativeInteraction } from "../NativeInteraction";
 import { imagePrompt, stageRemoteImages, type DraftImage } from "../imageAttachments";
 import { ErrorToast } from "../toast";
-import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
+import { MissionFailure, LaunchStatus, MissionPending, missionPhase, rememberLaunch, recalledLaunch, missionDestination, withInitialPrompt, launchError, isLocalBusyRefusal, missionGoal, dockModelLabel, type LaunchReceipt } from "../missionLaunch";
 import { chipToAttachment, loadAttachItems, mentionedChips, type AttachChip } from "../attach";
 import { shallowEqual } from "../poll";
 import { Show, Suspense, batch, createMemo, createSignal, createEffect, lazy, on, onCleanup, onMount, untrack } from "solid-js";
 import { Portal } from "solid-js/web";
 import * as Ic from "../icons";
-import { observeTransferDestination, stopSource, transferForDestination } from "../forkTransfer";
+import { observeTransferDestination, stopSource, transferForDestination, transferForSource } from "../forkTransfer";
 const ForkMission = lazy(() => import("../ForkMission").then(module => ({ default: module.ForkMission })));
-import { forkSource } from "../missionTree";
+import { forkSource, latestVersionId, versionLabel } from "../missionTree";
+import { lookupMissionById } from "../missionLookup";
 import { fullToolCall, heldAfterHistory, isMultiplexSyncActive, type StreamEvent } from "../stream";
 import { localActivitiesToStreamItems } from "../workModel";
 import { Chapters } from "../Chapters";
@@ -50,6 +51,7 @@ import {
   clearWarmMissionSettingsPatch,
   extractMissionSettingsPatch,
   hasFreshNetworkTranscript,
+  missingReplyCursor,
   isMissionDirtyWhileUnfocused,
   isMissionWarmLive,
   loadOlderTranscript,
@@ -66,7 +68,7 @@ import {
   transcriptVersion,
 } from "../missionCache";
 import { ConversationSkeleton, DelayedTranscriptSkeleton, ActivitySkeleton } from "../Skeleton";
-import { hasOpenTranscriptItems, settleTranscriptForStoppedMission, stripGoalCompletionMarkers, visibleTranscript, removeUsers, mapUsers, reuseUnchanged } from "../transcriptModel";
+import { missingQuestionList, hasOpenTranscriptItems, settleTranscriptForStoppedMission, stripGoalCompletionMarkers, visibleTranscript, removeUsers, mapUsers, reuseUnchanged } from "../transcriptModel";
 import { isTerminalOrStoppedStatus, parseMetadataUpdatedAt } from "../clientProjectionMerge";
 import { isFleetNodeOnline } from "../machineLoad";
 import { pollWhileVisible } from "../poll";
@@ -309,6 +311,17 @@ function MissionDock(p: {
   onFork?: (mission: Mission) => void;
 }) {
   const [machineOpen, setMachineOpen] = createSignal(false);
+  // A restored tab can still point at an earlier version. Keep its transcript
+  // and controls together and offer the confirmed destination explicitly.
+  const newerVersion = createMemo(() => {
+    const source = p.mission;
+    if (!source || isWorking(source.status)) return;
+    const transfer = transferForSource(source.id);
+    const lookup = (id: string) => id === source.id ? source : lookupMissionById(id);
+    const latest = latestVersionId(source.id, lookup);
+    if (latest !== source.id) return lookup(latest);
+    if (!source.superseded_by_mission_id && transfer?.destination) return transfer.destination;
+  });
   const [forkOpen, setForkOpen] = createSignal(false);
   const used = createMemo(() => p.usedTokens ?? estimateTokens(p.items));
   const windowSize = () => contextWindow(p.mission?.backend);
@@ -342,8 +355,9 @@ function MissionDock(p: {
       ? (syncDelayed() ? ["local-sync is-syncing", "Syncing…", "Syncing to Core…"] : null)
       : ["local-sync", "Local", "Saved locally"];
   };
-  const catalogMachine = () => p.mission && localBinding(p.mission.id) ? "local" : missionAssignedNode(p.mission) ?? "core";
-  const choice = () => harnessChoices(catalogMachine()).find((c) => c.backend.id === p.mission?.backend);
+  const binding = () => p.mission ? localBinding(p.mission.id) : undefined;
+  const catalogMachine = () => binding() ? "local" : missionAssignedNode(p.mission) ?? "core";
+  const choice = () => harnessChoices(catalogMachine(), binding()?.accountSource).find((c) => c.backend.id === p.mission?.backend);
   const harnessName = () => choice()?.backend.name ?? p.mission?.backend ?? "";
   const modelId = () => (p.mission?.backend === "antigravity" ? antigravityBaseModel(p.mission?.model_override) : p.mission?.model_override) || "";
   const modelLabel = createMemo(() => {
@@ -464,6 +478,13 @@ function MissionDock(p: {
           <Show when={machineOpen() && p.mission}>{m => <ChangeMachine mission={m()} choices={harnessChoices()} choicesFor={machine => harnessChoices(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onDestination={machine => refreshDestinationCatalog(machine.kind === "client" ? "local" : machine.kind === "node" ? machine.id : "core")} onClose={() => setMachineOpen(false)} onMoved={mission => p.onMission?.(mission)} />}</Show>
         </Show>
       </div>
+      <Show when={newerVersion()}>{next =>
+        <button type="button" class="under-loc fork-trigger"
+          title="Viewing an earlier version. Open the transferred conversation."
+          onClick={() => window.dispatchEvent(new CustomEvent("orb:open-page", { detail: `m:${next().id}` }))}>
+          Open {versionLabel(next())}
+        </button>
+      }</Show>
       <Show when={harnessName()}>
         <span class="under-sep" aria-hidden="true">·</span>
         <div class="fork-anchor">
@@ -1158,7 +1179,8 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     let initialReady = true;
     let streamHealthy = warmLiveOnMount;
     const justFetchedFromNetwork = hasFreshNetworkTranscript(id);
-    if (warmLiveOnMount || cleanStaleOnMount || justFetchedFromNetwork) {
+    const needsCompletedReply = ["completed", "done"].includes(mission()?.status ?? "") && !hasSettledOutputOnMount;
+    if (!needsCompletedReply && (warmLiveOnMount || cleanStaleOnMount || justFetchedFromNetwork) && missingReplyCursor(readyOnMount?.stream ?? []) === undefined) {
       queueMicrotask(() => {
         if (!disposed && !hasPendingSearchTarget(p.id)) scrollIfPinned();
       });
@@ -1183,6 +1205,14 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             if (ev.type === "mission_status_changed" && typeof ev.data.status === "string") {
               const status = ev.data.status;
               statusSeen++;
+              // Fold the final snapshot without advancing the history cursor over
+              // a missing receipt. A refresh still fetches the authoritative events.
+              if (["completed", "done", "awaiting_user", "waiting_user"].includes(status) &&
+                  (ev.data.content || ev.data.summary)) {
+                // Keep this fallback display-only. Replaying a status into the
+                // live tail could close the next turn after a reconnect.
+                setItems(current => applyStreamEvent(current, ev));
+              }
               // A new turn started: the previous turn's ended job is history,
               // not a "Remote job stopped" failure, until the fresh read lands.
               setMission(old => ({ ...(old ?? {id:p.id,title:null,history:[],created_at:"",updated_at:""}), status,
@@ -1724,6 +1754,14 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       if (retryMessage?.id) endHandoff(targetMissionId, retryMessage.id);
       log.warn("mission.send", errorText(e), { mission: targetMissionId, message: explicitId ?? retryMessage?.id });
       if (e instanceof MessageRejectedError || (e instanceof ApiError && e.status < 500 && e.status !== 408)) retryMessage = null;
+      if (isLocalBusyRefusal(e)) {
+        // Core refused this local turn with a replayable 409/503 busy refusal
+        // (`message_accepted: false, queued: false`). Drop the optimistic entry so it
+        // never lingers as a ghost accepted turn, and let Composer restore the draft
+        // so a subsequent send gets a fresh client_message_id.
+        drafts.remove(attemptId);
+        setRejectedSend(true);
+      }
       if (!staleMission()) setSendError(launchError(e));
       return false;
     }
@@ -1749,6 +1787,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
     const snap = sentOverStop();
     if (snap && m && `${m.status}|${m.updated_at}` !== snap) setSentOverStop(null);
   });
+  const [rejectedSend, setRejectedSend] = createSignal(false);
   const sendMsg = (text: string, images: DraftImage[] = [], chips: AttachChip[] = followAttach(), explicitId?: ReturnType<typeof crypto.randomUUID>, replace = false) => {
     setSentOverStop(mission() ? `${mission()!.status}|${mission()!.updated_at}` : null);
     if (!replace && working()) usageTelemetry.action("queue", "composer");
@@ -1758,11 +1797,12 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
       beginHandoff(p.id, attemptId);
     }
     const run = sendChain.then(async () => {
+      setRejectedSend(false);
       drafts.setFailed(attemptId, false);
       const accepted = await sendMsgOnce(text, images, chips, attemptId, explicitId, replace);
       if (!accepted) {
         if (p.id) endHandoff(p.id, attemptId);
-        drafts.setFailed(attemptId, true);
+        if (drafts.has(attemptId)) drafts.setFailed(attemptId, true);
       }
       return accepted;
     });
@@ -2002,7 +2042,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
                 with the send, not when the turn starts ~1 s later (a second
                 shift of the transcript under the new message). */}
             <Show when={mission() && !(awaitingTurn() || optimisticList().some(item => !item.waiting && !item.failed)) && (!missionPhase(mission(), activity()).moving || ["Checking submission", "Checking remote job"].includes(missionPhase(mission(), activity()).label))}>
-              <LaunchStatus destination={missionDestination(mission(), receipt)} mission={mission()} activity={activity()} goal={missionGoal(mission(), receipt)} onResume={goalRecovery() ? undefined : () => void actOnRecovery("resume")} onCancelRecovery={() => void actOnRecovery("cancel")} onResetRedeemed={() => void refresh()} recoveryPending={recoveryPending()} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} />
+              <LaunchStatus destination={missionDestination(mission(), receipt)} mission={mission()} activity={activity()} transcriptPending={awaiting() || syncing()} goal={missionGoal(mission(), receipt)} onResume={goalRecovery() ? undefined : () => void actOnRecovery("resume")} onCancelRecovery={() => void actOnRecovery("cancel")} onResetRedeemed={() => void refresh()} recoveryPending={recoveryPending()} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} />
             </Show>
             <Transcript sizeKey={p.id ? `m:${p.id}` : undefined} initialBottom={Boolean(p.id && !hasPendingSearchTarget(p.id))} backend={mission()?.backend} loadToolCall={p.id ? (callId => fullToolCall(p.id!, callId)) : undefined} sending={handoff()?.promoted ? handoff()?.id : undefined} working={working()} workingLabel={(awaiting() && p.id && (transcriptVersion(), peekTranscript(p.id)?.activity)) || `${phaseLabel()} on ${missionDestination(mission(), receipt)}…`} onForceSlot={forceSlotHandler()} forceSlotPending={forceSlotPending()} prepareSearch={prepareSearch} needsPrepareSearch={needsPrepareSearch} items={nonQueuedViewItems()} pending={working() && !activity()} onSend={p.id && !participant() ? sendEditedPrompt : undefined} onOpenSource={openOriginalSource()} onResume={!goalRecovery() && !busy() && !localQueueActive() && (clientPlaced() || (!remoteQueuedIds().length && !items().some(i => i.kind === "user" && i.queued))) && ((missionPhase(mission(), false).failed && missionPhase(mission(), false).label !== "Cancelled") || visibleViewItems().some(item => item.kind === "error" && item.terminal)) ? resume : undefined} checkpoints={checkpoints()} onRestoreCheckpoint={!participant() ? setPendingCheckpointRevert : undefined} />
             <Show when={awaiting() && items().length > 0}><ActivitySkeleton /></Show>
@@ -2075,6 +2115,15 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
               </div>
             )}
           </Show>
+          <Show when={missingQuestionList(nonQueuedViewItems(), mission()?.status)}>
+            <div class="dock-sync-note" role="status">
+              <span>The agent left out the questions.</span>
+              <button type="button" class="error-notice-link" onClick={() => setSideRevision({
+                text: "Please list all the questions you mentioned in your last reply as numbered text here, including any choices. Wait for my answers.",
+                append: true,
+              })}>Draft a request for the list</button>
+            </div>
+          </Show>
           <Composer
             active={p.active !== false}
             allowConcurrentSend
@@ -2086,7 +2135,7 @@ export function NativeMissionView(p: { id: string; active?: boolean; launch?:Lau
             picker={false}
             busy={busy()}
             onPending={beginSend}
-             retainFailedMessage={!editingQueued()}
+             retainFailedMessage={!editingQueued() && !rejectedSend()}
             onSendError={setSendError}
             onSend={async (text,images)=>{
               const id=editingQueued();

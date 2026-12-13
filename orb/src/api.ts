@@ -1638,20 +1638,29 @@ export function availableModelSuccessor(backend: string, value: string, models: 
   return models.some(m => m.value === candidate && m.provider_id === providerId) ? candidate : undefined;
 }
 
+const isGooglePlanModelId = (value?: string | null): boolean =>
+  !!value && /^google-ai-(?:plan|ultra)\//.test(value.trim());
+
 export function modelPickerItems(models: BackendModelOption[], backend: string): { id: string; label: string; description?: string; group?: string; searchOnly?: boolean }[] {
   const visible = models.filter(m => !availableModelSuccessor(backend, m.value, models, m.provider_id));
-  const groups = new Set(visible.map(m => modelLabelGroup(m.label)).filter((g): g is string => !!g));
+  const itemGroup = (m: BackendModelOption) =>
+    isGooglePlanModelId(m.value) ? "Google AI Ultra" : modelLabelGroup(m.label);
+  const groups = new Set(visible.map(itemGroup).filter((g): g is string => !!g));
   const showGroups = groups.size > 1;
   const routedHarness = backend === "opencode" || backend === "pi";
   const hasRoutingChains = routedHarness && groups.has("Routing");
   return visible.map(m => {
-    const group = modelLabelGroup(m.label);
+    const plan = isGooglePlanModelId(m.value);
+    const group = itemGroup(m);
+    const label = plan
+      ? shortModelLabel(m.label).replace(/\s*·\s*Google AI Ultra plan$/i, "").trim()
+      : shortModelLabel(m.label);
     return {
       id: m.value,
-      label: shortModelLabel(m.label),
+      label,
       ...(m.description ? { description: m.description } : {}),
       ...(showGroups && group ? { group } : {}),
-      ...(hasRoutingChains && group !== "Routing" ? { searchOnly: true } : {}),
+      ...(hasRoutingChains && group !== "Routing" && !plan ? { searchOnly: true } : {}),
     };
   });
 }
@@ -1969,16 +1978,31 @@ export async function submitCliProxyLoginCallback(sessionId: string, url: string
 
 /** Open a URL in the system browser (tauri shell when native, tab in dev). */
 export async function openExternalUrl(url: string): Promise<void> {
-  try {
-    const invoke = nativeInvoke();
-    if (invoke) {
-      await invoke("open_url", { url });
-      return;
-    }
-  } catch {
-    /* fall through */
+  const invoke = nativeInvoke();
+  if (!/^(https?:\/\/|mailto:)/i.test(url)) return;
+  if (!invoke || /^mailto:/i.test(url)) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
   }
-  window.open(url, "_blank");
+  const key = "external-link";
+  try {
+    await invoke("open_url", { url });
+  } catch {
+    const { notify, notifyCopied } = await import("./toast");
+    const { copyText } = await import("./clipboard");
+    notify({ key, kind: "error", title: "Couldn’t open the link in your browser",
+      actions: [
+        { label: "Copy link", run: async () => {
+          try { await copyText(url); notifyCopied("Link"); }
+          catch { notify({ kind: "error", title: "Couldn’t copy the link" }); }
+        } },
+        { label: "Retry", primary: true, run: () => openExternalUrl(url) },
+      ] });
+    return;
+  }
+  // An existing browser on another workspace may accept a tab without taking focus.
+  const { notify } = await import("./toast");
+  notify({ key, kind: "info", title: "Sent link to browser", timeout: 1800 });
 }
 
 export interface ProjectSummary {

@@ -73,7 +73,7 @@ point instead of writing directly.
 | desktop | `orb/src/composerDrafts.ts` | composer drafts (IndexedDB) | no | - | - |
 | desktop | `orb/src/desktopPrefs.ts` | desktop preferences | no | - | - |
 | desktop | `orb/src/deviceApproval.ts` | device id, grace period (localStorage) | no | - | - |
-| desktop | `orb/src/FilePanel.tsx` | file panel layout (local/sessionStorage) | no | - | - |
+| desktop | `orb/src/FilePanel.tsx` | file panel layout (localStorage); open state, tabs, active file and expanded folders per mission/project scope key (sessionStorage `orb.files:<scope>`, written only under the scope that owns them) | no | - | - |
 | desktop | `orb/src/folderLabels.ts` | folder labels (localStorage) | no | - | - |
 | desktop | `orb/src/githubSignIn.ts` | GitHub sign-in attempt (sessionStorage) | no | - | - |
 | desktop | `orb/src/inboxDigest.ts` | Inbox digests per mission (localStorage) | no | - | - |
@@ -105,3 +105,7 @@ point instead of writing directly.
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbProvidersSettings.kt` | providers panel state (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbSideAgent.kt` | side-agent harness and model (SharedPreferences) | no | - | - |
 | android | `android_dashboard/app/src/main/java/sh/sandboxed/dashboard/orb/OrbTheme.kt` | theme settings (SharedPreferences) | no | - | - |
+
+A direct Antigravity report link can be opened and restored as a file tab.
+Its protected .gemini ancestors must never be auto-expanded or listed,
+including when restoring expansion keys saved by older clients.

@@ -828,8 +828,9 @@ export function Composer(p: {
     } catch (error) { const message=error instanceof Error ? error.message : String(error); if (p.onSendError) p.onSendError(message); else setUploadError(message); }
     finally {
       setSendingCount(c => Math.max(0, c - 1));
+      const retainFailedNow = retainFailed && Boolean(p.retainFailedMessage);
       const keep = staleFiles().length > 0 && restoreText !== original;
-      if (!accepted && (!retainFailed || keep) && draftScope === p.scope && !text() && !images().length) {
+      if (!accepted && (!retainFailedNow || keep) && draftScope === p.scope && !text() && !images().length) {
         uploaded = restoreUploads; bumpUploads(n => n + 1);
         setMode(originalMode);setText(restoreText);setImages(sentImages);
         ta.value=restoreText;resize();
@@ -872,11 +873,29 @@ export function Composer(p: {
       p.editingQueued.onCancel();
     }
   };
+  const onTaWheel = (e: WheelEvent) => {
+    if (e.ctrlKey || !ta) return;
+    // Keep wheel/touchpad scrolling inside the composer input so scroll
+    // inertia never chains out into the conversation page behind it.
+    if (ta.scrollHeight <= ta.clientHeight + 1) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    const atTop = ta.scrollTop <= 0 && e.deltaY < 0;
+    const atBottom = ta.scrollTop + ta.clientHeight >= ta.scrollHeight - 1 && e.deltaY > 0;
+    if (atTop || atBottom) {
+      e.preventDefault();
+    }
+    e.stopPropagation();
+  };
   onMount(() => {
     window.addEventListener("keydown", onEsc, true);
+    ta?.addEventListener("wheel", onTaWheel, { passive: false });
   });
   onCleanup(() => {
     window.removeEventListener("keydown", onEsc, true);
+    ta?.removeEventListener("wheel", onTaWheel);
   });
   const plusItems = createMemo(() => {
     const raw: AttachItem[] = isConnected() ? atItems() : [];
@@ -1305,10 +1324,9 @@ export function floatingDock(el: HTMLDivElement) {
   let isSide = false;
   let prop = "--dock-height";
   let lastHeight = -1;
-  const update = (entries?: ResizeObserverEntry[]) => {
+  const update = () => {
     if (el.closest("[hidden]")) return;
-    const entry = entries?.[0];
-    const height = entry?.borderBoxSize?.[0]?.blockSize ?? el.getBoundingClientRect().height;
+    const height = el.getBoundingClientRect().height;
     if (height <= 0 || height === lastHeight) return;
     lastHeight = height;
     parent?.style.setProperty(prop, `${height}px`);
@@ -1333,16 +1351,29 @@ export function floatingDock(el: HTMLDivElement) {
     parent?.addEventListener("orb:slot-shown", onSlotShown, true);
     update();
   };
-  if (typeof ResizeObserver === "undefined") {
-    queueMicrotask(init);
-    return;
-  }
-  const observer = new ResizeObserver(update);
-  queueMicrotask(() => { init(); observer.observe(el); });
+  // Both docks change their sibling’s padding and their own negative
+  // margin. Writing those during resize delivery can invalidate an already
+  // measured thread at fractional zoom. Measure once on the next frame.
+  let frame: number | undefined;
+  let disposed = false;
+  const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+    if (disposed) return;
+    if (frame === undefined) frame = requestAnimationFrame(() => {
+      frame = undefined;
+      if (!disposed) update();
+    });
+  });
+  queueMicrotask(() => {
+    if (disposed) return;
+    init();
+    observer?.observe(el);
+  });
   onCleanup(() => {
-    observer.disconnect();
+    disposed = true;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    observer?.disconnect();
     parent?.removeEventListener("orb:slot-shown", onSlotShown, true);
     parent?.style.removeProperty(prop);
-    if (!isSide) el.closest<HTMLElement>(".app")?.style.removeProperty("--composer-bottom-space");
+    if (parent && !isSide) el.closest<HTMLElement>(".app")?.style.removeProperty("--composer-bottom-space");
   });
 }

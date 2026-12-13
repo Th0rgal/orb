@@ -8,16 +8,16 @@ import {
 import { CodeBlock } from "./CodeBlock";
 import { isMermaidLang, MermaidBlock } from "./MermaidBlock";
 import { FileReference, FileReferenceText } from "./fileReferenceContext";
-import { For, Index, Show, createEffect, onCleanup, createMemo, createSignal, type JSX } from "solid-js";
+import { For, Index, Show, lazy, Suspense, createEffect, onCleanup, createMemo, createSignal, type JSX } from "solid-js";
 import { openExternalUrl } from "./api";
 import { timed } from "./diagnostics";
 import { swallow } from "./log";
-import { WorkspaceImage } from "./WorkspaceImage";
 import * as Ic from "./icons";
 import {
   createIncrementalMarkdown,
   markdownText as markdownTextAst,
   parseInlineAst,
+  splitWebLinks,
   parseMarkdownRaw,
   safeHref,
   type Block,
@@ -25,6 +25,8 @@ import {
   type InlineNode,
   type ListItem,
 } from "./markdownAst";
+
+const WorkspaceImage = lazy(() => import("./WorkspaceImage").then(m => ({ default: m.WorkspaceImage })));
 
 export { safeHref, type Block, type IncrementalMarkdownParser, type InlineNode, type ListItem };
 
@@ -121,6 +123,21 @@ function UnavailableFile(p: { label: string; path: string }) {
   );
 }
 
+function WebLink(p: { href: string; children: JSX.Element }) {
+  // WPE can start a native URL drag on a small trackpad slip and leave the arrow over a link.
+  return <a href={p.href} draggable={false} onDblClick={e => e.stopPropagation()} onClick={e => {
+    e.preventDefault();
+    e.stopPropagation();
+    void openExternalUrl(p.href);
+  }}>{p.children}</a>;
+}
+
+export function LinkedProse(p: { text: string }) {
+  return <>{splitWebLinks(p.text).map(n => n.t === "autolink"
+    ? <WebLink href={n.href}>{n.href}</WebLink>
+    : n.t === "ref_text" ? n.text : "")}</>;
+}
+
 export function renderInlineAst(nodes: InlineNode[]): JSX.Element[] {
   return nodes.map((n): JSX.Element => {
     switch (n.t) {
@@ -128,20 +145,8 @@ export function renderInlineAst(nodes: InlineNode[]): JSX.Element[] {
         return n.text;
       case "ref_text":
         return <FileReferenceText text={n.text} />;
-      case "autolink": {
-        const target = n.href;
-        return (
-          <a
-            href={target}
-            onClick={(event) => {
-              event.preventDefault();
-              void openExternalUrl(target);
-            }}
-          >
-            {target}
-          </a>
-        );
-      }
+      case "autolink":
+        return <WebLink href={n.href}>{n.href}</WebLink>;
       case "strong":
         return <strong>{renderInlineAst(n.children)}</strong>;
       case "em":
@@ -154,20 +159,8 @@ export function renderInlineAst(nodes: InlineNode[]): JSX.Element[] {
         ) : (
           <code>{n.text}</code>
         );
-      case "link": {
-        const href = n.href;
-        return (
-          <a
-            href={href}
-            onClick={(e) => {
-              e.preventDefault();
-              void openExternalUrl(href);
-            }}
-          >
-            {renderInlineAst(n.children)}
-          </a>
-        );
-      }
+      case "link":
+        return <WebLink href={n.href}>{renderInlineAst(n.children)}</WebLink>;
       case "file_link":
         return <FileReference raw={n.raw} link>{renderInlineAst(n.children)}</FileReference>;
       case "file_ref":
@@ -175,7 +168,11 @@ export function renderInlineAst(nodes: InlineNode[]): JSX.Element[] {
       case "unavailable_file":
         return <UnavailableFile label={n.label} path={n.path} />;
       case "workspace_img":
-        return <WorkspaceImage path={n.path} alt={n.alt} />;
+        return (
+          <Suspense fallback={<span class="md-workspace-image-missing" aria-busy="true">{n.alt || n.path}</span>}>
+            <WorkspaceImage path={n.path} alt={n.alt} />
+          </Suspense>
+        );
       case "ext_img":
         return <img class="md-image" src={n.src} alt={n.alt} loading="lazy" referrerPolicy="no-referrer" />;
       case "math":

@@ -268,9 +268,26 @@ export function launchRefusal(error: unknown, project?: string | null): LaunchRe
   return { kind: "other", message: launchError(error) };
 }
 
+export function isLocalBusyRefusal(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  const body = errorBody(error);
+  const code = typeof body?.error === "string" ? body.error : null;
+  return code === "local_run_busy" || code === "local_launcher_unavailable";
+}
+
 export function launchError(error: unknown): string {
   if (error instanceof ApiError && /remote_command.*required/i.test(error.detail)) return TYPED_LAUNCH_UNSUPPORTED;
-  if (error instanceof ApiError) return error.detail || "The launch request was rejected. Your draft is kept.";
+  if (error instanceof ApiError) {
+    const body = errorBody(error);
+    const code = typeof body?.error === "string" ? body.error : null;
+    if (code === "local_run_busy") {
+      return "This mission is still running a turn and couldn’t queue your message yet. Wait for it to finish and send again — your draft is back in the composer.";
+    }
+    if (code === "local_launcher_unavailable") {
+      return "The local mission launcher is unavailable right now. Your draft is back in the composer.";
+    }
+    return error.detail || "The launch request was rejected. Your draft is kept.";
+  }
   return error instanceof Error ? error.message : String(error);
 }
 /**
@@ -384,9 +401,9 @@ export function phaseIsQuiet(phase: { label: string; failed?: boolean; moving?: 
  * assistive technology, and anything actionable or failed still draws a
  * compact banner here.
  */
-export function LaunchStatus(p: { destination: string; mission?: Mission | null; activity?: boolean; submitting?: boolean; goal?: string | null; failureInTranscript?: boolean; onResume?: () => void; onCancelRecovery?: () => void; onResetRedeemed?: () => void; recoveryPending?: boolean; onForceSlot?: () => void; forceSlotPending?: boolean }) {
+export function LaunchStatus(p: { destination: string; mission?: Mission | null; activity?: boolean; transcriptPending?: boolean; submitting?: boolean; goal?: string | null; failureInTranscript?: boolean; onResume?: () => void; onCancelRecovery?: () => void; onResetRedeemed?: () => void; recoveryPending?: boolean; onForceSlot?: () => void; forceSlotPending?: boolean }) {
   const phase = () => p.submitting ? {label:"Starting",moving:true,detail:"Submitting your request…",failed:false} : missionPhase(p.mission ?? null, !!p.activity);
-  return <Show when={!phase().failed && !(phase().label === "Queued" && !p.mission?.remote_job && !p.mission?.remote_node_id) && (!phaseIsQuiet(phase()) || (!p.activity && !p.submitting && phase().label === "Starting")) && !(p.activity && phase().label === "Remote job accepted")}>
+  return <Show when={!(p.transcriptPending && phase().label === "Completed") && !phase().failed && !(phase().label === "Queued" && !p.mission?.remote_job && !p.mission?.remote_node_id) && (!phaseIsQuiet(phase()) || (!p.activity && !p.submitting && phase().label === "Starting")) && !(p.activity && phase().label === "Remote job accepted")}>
     <div class={`launch-status ${phase().failed ? "failed" : ""}`} role="status" aria-live="polite">
       <div><Show when={phase().moving}><span class="launch-pulse" aria-hidden="true" /></Show><Show when={p.goal}><GoalTag class="small" /></Show><span>{phase().label} on {p.destination}</span><Show when={p.onForceSlot && canForceSlot(p.mission)}><button type="button" class="force-slot-btn" disabled={p.forceSlotPending} title="Bypass the worker slot queue using the 1-extra operator slot" onClick={() => p.onForceSlot?.()}>{p.forceSlotPending ? "Starting…" : "Run now"}</button></Show></div>
       <Show when={phase().detail}><p>{phase().detail}</p></Show>

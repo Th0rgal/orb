@@ -28,10 +28,17 @@ export function destinationHarnessChoices(
     if (index >= 0) choices[index] = { ...choices[index], models };
     else choices.unshift({ backend: { id: "claudecode", name: "Claude Code" }, models });
   }
-  // This computer's OpenCode lists models from its own ~/.config/opencode/opencode.json + CLI.
+  // This computer's OpenCode lists models from its own ~/.config/opencode/opencode.json + CLI,
+  // while keeping any Google AI Ultra plan models Core's catalog offers so they stay selectable
+  // in local OpenCode sessions too.
   if (machine === "local" && localOpenCodeModels.length) {
-    const models = localOpenCodeModels.map(([value, label]) => ({ value, label }));
+    const localList = localOpenCodeModels.map(([value, label]) => ({ value, label }));
+    const seen = new Set(localList.map(m => m.value));
     const index = choices.findIndex(choice => choice.backend.id === "opencode");
+    const corePlanModels = index >= 0
+      ? choices[index].models.filter(m => /^google-ai-(?:plan|ultra)\//.test(m.value.trim()) && !seen.has(m.value))
+      : [];
+    const models = [...localList, ...corePlanModels];
     if (index >= 0) choices[index] = { ...choices[index], models };
     else {
       choices.push({ backend: { id: "opencode", name: "OpenCode", native_plan: true }, models });

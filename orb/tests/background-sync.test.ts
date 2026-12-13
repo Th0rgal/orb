@@ -253,6 +253,22 @@ describe("warm background sync & off-mode quickness", () => {
     );
     expect(eventHttpFetches).toBe(fetchesAfterInitialOpen);
 
+    // A window blur can skip activity before the final answer arrives.
+    document.documentElement.dataset.windowFocused = "false";
+    try {
+      for (const [type, sequence, content] of [
+        ["text_delta", 12, "Checking"],
+        ["assistant_message", 13, "Final answer while blurred"],
+      ]) {
+        sock.onmessage?.({ data: JSON.stringify({ type, mission_id: "m-warm", sequence, content }) });
+      }
+      const preview = peekReadyTranscript("m-warm");
+      expect(preview?.cursor).toBe(11);
+      expect(preview?.items.some(i => i.kind === "text" && i.text === "Final answer while blurred")).toBe(true);
+    } finally {
+      delete document.documentElement.dataset.windowFocused;
+    }
+
     // Simulate 2 consecutive slow pongs (>750ms): Auto pauses and immediately unsubscribes unfocused mission!
     const now = Date.now();
     sock.onmessage?.({ data: JSON.stringify({ type: "pong", ts: now - 900 }) });

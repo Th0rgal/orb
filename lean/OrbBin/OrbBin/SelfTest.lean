@@ -1321,6 +1321,13 @@ def runOpenCodeAcpTests : IO Unit := do
 
 open OrbBin.ClaudeControl in
 private def runCodexMessageBoundaryTests : IO Unit := do
+  let localSid := some "local-thread"
+  assertEq "Codex Core fallback never inherits a rejected local thread"
+    (turnSessionId true none localSid) none
+  assertEq "Codex follow-up resumes the successful Core thread"
+    (turnSessionId false none (some "core-thread")) (some "core-thread")
+  assertEq "An explicit session takes precedence on ordinary turns"
+    (turnSessionId false localSid (some "previous")) localSid
   -- Codex emits complete assistant items on either side of a tool call.
   let mut codexText := ""
   for line in #[
@@ -1768,9 +1775,12 @@ def runAllTests : IO UInt32 := do
         ((((start.fieldOrNull "inputSchema").fieldOrNull "properties").field? "cloud").isNone)
       assertEq s!"Catalog {role} start_mission folder visibility matches root vs child launches"
         ((((start.fieldOrNull "inputSchema").fieldOrNull "properties").field? "folder").isSome) (role == "operator")
-      for name in ["read_project_board", "write_project_board"] do
+      for name in ["read_project_board", "write_project_board", "start_preview", "list_previews", "stop_preview"] do
         assertTrue s!"Catalog {role} includes {name}" (tools.any (·.fieldStr? "name" == some name))
       assertTrue "Project board writes are mutating" (OrbBin.McpCatalog.isMutatingControlTool "write_project_board")
+      assertTrue "start_preview is mutating" (OrbBin.McpCatalog.isMutatingControlTool "start_preview")
+      assertTrue "stop_preview is mutating" (OrbBin.McpCatalog.isMutatingControlTool "stop_preview")
+      assertTrue "list_previews is read-only" (!OrbBin.McpCatalog.isMutatingControlTool "list_previews")
       let some requestDecision := tools.find? (·.fieldStr? "name" == some "request_user_decision")
         | throw <| IO.userError s!"Missing request_user_decision for {role}"
       let decisionProps := (requestDecision.fieldOrNull "inputSchema").fieldOrNull "properties"
