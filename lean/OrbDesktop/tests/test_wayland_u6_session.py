@@ -1822,7 +1822,7 @@ class WaylandU6SessionTest(unittest.TestCase):
                 ("click Esc button (707) to close", lambda c: c.pointer_click(1144, 98), True),
                 ("post-Escape Tab moves focus", lambda c: c.key_tap("tab"), True),
                 ("post-Escape click composer restores focus", lambda c: c.pointer_click(845, 447), True),
-                ("post-Escape type proves trap popped", lambda c: c.type_ascii("ok"), True),
+                *edit_steps("ok"),  # Both edits must paint before reopening Search.
                 ("reopen Search via Ctrl+K", lambda c: c.key_tap("k", MOD_CTRL), True),
                 ("click backdrop (709) closes modal", lambda c: c.pointer_click(20, 20), True),
                 ("reopen Search via toolbar (351)", lambda c: c.pointer_click(45, 17), True),
