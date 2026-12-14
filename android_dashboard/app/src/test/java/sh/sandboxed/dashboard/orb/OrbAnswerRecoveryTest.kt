@@ -2,6 +2,7 @@ package sh.sandboxed.dashboard.orb
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 import sh.sandboxed.dashboard.orb.OrbAnswerRecovery.Action
 
@@ -61,6 +62,29 @@ class OrbAnswerRecoveryTest {
         assertEquals(false, matches(failed, failed + ("metadata" to metadata + ("success" to true))))
         val malformed = saved + ("success" to "false")
         assertEquals(false, matches(malformed, malformed))
+    }
+
+    @Test
+    fun shadowRetainsOnlyTheExactCheckedRowWithoutAuthorizingDelivery() {
+        val checked = OrbRow(body.raw.toMap())
+        val shadow = resume(sequenceOf(checked))
+        assertEquals(Action.COMPLETE, shadow.action)
+        assertSame(checked, shadow.checkedRow)
+        assertNull(shadow.body)
+        assertEquals(false, shadow.resumable)
+        assertNull(OrbAnswerRecovery.requestCursor("account", "m", shadow, 94, false))
+        assertNull(OrbAnswerRecovery.checkpoint(
+            "account", "m", emptyList(), listOf(checked), OrbAnswerRecovery.Delivery(shadow)
+        ))
+        assertNull(first!!.checkedRow) // The body alone cannot attest an unseen terminal.
+        assertNull(resume(emptySequence()).checkedRow)
+        assertNull(resume(sequenceOf(checked, body)).checkedRow)
+        assertNull(resume(sequenceOf(checked), mapOf("job" to "other")).checkedRow)
+        for (marker in listOf("partial", "truncated", "inbox_preview")) {
+            assertNull(resume(sequenceOf(OrbRow(body.raw + (marker to true)))).checkedRow)
+        }
+        val replay = delivery(94, 94, emptyList())
+        assertNull(OrbAnswerRecovery.observe("account", "m", replay, emptySequence(), 94, shadow)!!.checkedRow)
     }
 
     @Test
@@ -135,6 +159,7 @@ class OrbAnswerRecoveryTest {
             if (limit == 1) delivery(92, 93, listOf(saved)) else delivery(84, 94, emptyList())
         }!!
         assertEquals(listOf(84L to 150, 92L to 1), calls)
+        assertSame(result.rows.single(), result.observation.checkedRow)
         assertEquals(Action.COMPLETE, result.observation.action)
         assertEquals(94uL, result.observation.through)
         assertEquals(saved, result.rows.single().raw)
@@ -547,6 +572,7 @@ class OrbAnswerRecoveryTest {
             val prior = OrbAnswerRecovery.restore(account, "m", rows, wire)!!
             assertEquals(Action.RETRY, prior.action)
             assertNull(prior.body)
+            assertNull(prior.checkedRow)
             assertEquals(94L, OrbAnswerRecovery.requestCursor(account, "m", prior, 99, true))
             for (patch in listOf(mapOf("job" to "other"), mapOf("terminal" to "95"), mapOf("epoch" to "7"))) {
                 assertNull(OrbAnswerRecovery.anchor(
