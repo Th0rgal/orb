@@ -3646,6 +3646,7 @@ partial def spawnRemoteJobPoller
               -- Charge before any non-cancel settlement. A concurrent MCP stop
               -- may have closed this exact job while the terminal GET was in flight.
               -- Its receipt admits accounting only, never further mission effects.
+              let mut usageFenced := false
               if turnState != "cancelled" && usageRouteKnown && proxyTok.isEmpty then
                 let charge := withImmediateTx store.missionsDb do
                   match ← writeUsage false with
@@ -3655,20 +3656,16 @@ partial def spawnRemoteJobPoller
                 | .ok _ => pure ()
                 | .error "event_generation_fenced" =>
                   -- An owner change can fence billing even for a live run.
-                  -- Only retire this job if its generation is independently stale.
-                  if let .error "event_generation_fenced" ← withImmediateTx store.missionsDb
-                      (checkAnswerOwner store missionId jobId capturedGen) then
-                    discard <| closeRun
-                  break
+                  usageFenced := true
                 | .error _ =>
                   IO.eprintln "[orb-core] native usage write failed, run retained for recovery"
                   break
               if turnState != "cancelled" then
                 match ← retryAnswerWrite (withImmediateTx store.missionsDb
                     (checkAnswerOwner store missionId jobId capturedGen)) with
-                | .ok _ => pure ()
+                | .ok _ => if usageFenced then break
                 | .error "event_generation_fenced" =>
-                  discard <| closeRun
+                  discard <| retryAnswerWrite closeRun
                   break
                 | .error _ =>
                   IO.eprintln "[orb-core] remote ownership check failed, run retained for recovery"

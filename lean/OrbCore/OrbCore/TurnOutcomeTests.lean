@@ -362,7 +362,8 @@ private def seedPollerRun (store : CoreStore) (mid jid : String) : IO Unit := do
     | throw (IO.userError "remote poller run fixture")
 
 private def verifyUsagePollerRestart (store : CoreStore) (fd : LeanSys.Posix.Fd)
-    (root mid : String) : IO Unit := do
+    (root : String) : IO Unit := do
+  let mid := "m-usage-restart"
   let db := store.missionsDb
   let jid := "job-" ++ mid
   let .ok _ ← execParamQuery db
@@ -402,6 +403,8 @@ private def verifyUsagePollerRestart (store : CoreStore) (fd : LeanSys.Posix.Fd)
     "exhausted ledger retries preserve the live run and checkpoint without consuming the receipt"
   poll len
   check ((← cellOf db "SELECT status FROM missions WHERE id=?1;" #[mid]) == "completed" &&
+    (← cellOf db "SELECT execution_state FROM mission_runs WHERE remote_job_id=?1;" #[jid]) == "terminal" &&
+    (← cellOf db "SELECT count(*) FROM remote_usage_receipts WHERE job_id=?1;" #[jid]) == "1" &&
     (← cellOf db "SELECT count(*) FROM mission_events WHERE mission_id=?1 AND event_type='assistant_message';" #[mid]) == "1" &&
     (← cellOf db "SELECT count(*)||':'||sum(input_tokens)||':'||sum(output_tokens)||':'||sum(cache_read_tokens) FROM proxy_usage WHERE mission_id=?1;" #[mid]) == "1:20:7:80")
     "fresh poller restores the answer and charges the checkpoint once without replaying log bytes"
@@ -2186,7 +2189,7 @@ def run : IO Unit := do
          newMission "m-explicit-goal-resume" "[\"remote-node:mockgoalchecks\"]"
          verifyRemoteGoalResume store "m-explicit-goal-resume"
          newMission "m-usage-restart" "[\"remote-node:mockgoalchecks\"]"
-         verifyUsagePollerRestart store checksFd root "m-usage-restart"
+         verifyUsagePollerRestart store checksFd root
          newMission "m-codex-goal-echo" "[\"remote-node:mockgoalchecks\"]"
          verifyCodexGoalEcho store sup checksFd root "m-codex-goal-echo"
          verifyCodexGoalEchoBoundaries store "m-codex-goal-echo"
