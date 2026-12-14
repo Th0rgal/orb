@@ -3962,6 +3962,19 @@ def startWithPlanLease {α : Type} (abandon : IO Unit)
     if let .error _ ← abandon.toBaseIO then return .error "local_plan_cleanup_failed"
   return result
 
+/-- A failed launch has already left active status. Check its interrupted
+    receipt at append time so a replacement cannot inherit the diagnostic. -/
+def recordLaunchFailure (store : CoreStore) (mid owner : String) (generation : UInt64)
+    (err ts : String) : IO Unit := do
+  let prepare : IO (Except String (Option String × Unit)) := do
+    let .ok rows ← execParamQueryUnlocked store.missionsDb
+        ("SELECT 1 FROM missions WHERE id=?1 AND owner_user_id=?2 AND run_generation=CAST(?3 AS INTEGER) " ++
+         "AND status='interrupted' AND terminal_reason='launch_failed';")
+        #[mid,owner,toString generation] | return .error "launch_receipt_read_failed"
+    let payload := renderCompact (.obj #[("content", .str err)])
+    return .ok (if rows.size == 2 then some payload else none, ())
+  discard <| appendPreparedMissionEvent store mid "error" ts prepare
+
 /-- Launch a local harness turn under `st.warmMgr?` (for `/btw/agent`, wakeup continuations, and `spawn_harness` turns). -/
 private def launchLocalCoreMissionTurn
     (st : CoreAppState)
@@ -4074,7 +4087,7 @@ private def launchLocalCoreMissionTurn
     let transitioned := match updated with | .ok rs => rs.size > 1 | .error _ => false
     let isFencedErr := stopFenced || err == "launch_fenced" || err.endsWith ": launch_fenced"
     if !isFencedErr && transitioned then
-      discard <| appendMissionEvent st.store missionId "error" (renderCompact (.obj #[("content", .str err)])) ts (some nextGen)
+      recordLaunchFailure st.store missionId mission.ownerUserId nextGen err ts
     return .error err
   let setupRes : Except String OrbBin.HarnessProxy.HarnessProxySetup ← try
     resolveLocalCoreHarnessSetup st missionId mission.ownerUserId normHarness model boundPort nowSec mintedProxyTokRef

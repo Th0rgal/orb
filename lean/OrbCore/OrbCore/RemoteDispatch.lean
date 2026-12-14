@@ -3444,20 +3444,38 @@ def recoverLostPlanGrants (store : CoreStore) : IO Unit := do
     if lease.dir.isEmpty && !lease.jobId.isEmpty then
       releaseLostPlanGrant store lease.mission lease.jobId
 
+-- A durable loss may outlive its placement. Retire only the observed run,
+-- never a handle now owned by a later generation or another active placement.
+private def historicalLossSql : String :=
+  " FROM mission_runs r JOIN remote_node_jobs j ON j.job_id=r.remote_job_id AND j.mission_id=r.mission_id " ++
+  "JOIN missions m ON m.id=r.mission_id WHERE j.state='lost' AND j.job_id<>'' " ++
+  "AND r.execution_state NOT IN ('terminal','completed','failed','aborted') " ++
+  "AND r.generation<=m.run_generation AND (m.status NOT IN ('active','pending') OR " ++
+  "(COALESCE(m.placement_job_id,'')<>j.job_id AND (r.generation<m.run_generation OR COALESCE(m.placement_job_id,'')<>'')))"
+
 /-- Serialize generation and terminal-evidence checks with settlement. The projects
     ledger can be updated idempotently if the owning transaction has to retry. -/
 def settleLostRemoteJob (store : CoreStore) (missionId jobId reason nowIso : String)
     (generation : UInt64) (recovering : Bool := false) : IO (Except String Bool) := do
   let result ← withImmediateTx store.missionsDb do
     let args := #[missionId,jobId,s!"{generation}"]
+    let mut historical := false
     if recovering then
       -- Startup's scan can race a replacement. Recheck the observed lost
       -- job and placement while holding the same transaction as settlement.
       let .ok current ← execParamQueryUnlocked store.missionsDb
           ("SELECT 1 FROM missions m JOIN remote_node_jobs j ON j.mission_id=m.id AND j.job_id=m.placement_job_id " ++
            "WHERE m.id=?1 AND j.job_id=?2 AND m.run_generation=CAST(?3 AS INTEGER) AND m.status IN ('active','pending') " ++
-           "AND j.state='lost';") args | return .error "remote_loss_read_failed"
-      if current.size != 2 then return .ok false
+           "AND j.state='lost' AND (EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 AND generation=m.run_generation) " ++
+           "OR NOT EXISTS (SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2));") args
+          | return .error "remote_loss_read_failed"
+      if current.size != 2 then
+        let .ok old ← execParamQueryUnlocked store.missionsDb
+            ("SELECT 1" ++ historicalLossSql ++
+             " AND r.mission_id=?1 AND r.remote_job_id=?2 AND r.generation=CAST(?3 AS INTEGER) LIMIT 1;") args
+            | return .error "historical_loss_read_failed"
+        if old.size != 2 then return .ok false
+        historical := true
     let .ok newerOrSettled ← execParamQueryUnlocked store.missionsDb
         ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 AND (generation>CAST(?3 AS INTEGER) OR " ++
          "(generation=CAST(?3 AS INTEGER) AND execution_state IN ('terminal','completed','failed','aborted') " ++
@@ -3486,6 +3504,7 @@ def settleLostRemoteJob (store : CoreStore) (missionId jobId reason nowIso : Str
     let .ok _ ← execParamQueryUnlocked store.missionsDb
         "UPDATE remote_node_jobs SET state='lost',updated_at=?2 WHERE job_id=?1 AND mission_id=?3;"
         #[jobId,nowIso,missionId] | return .error "remote_job_write_failed"
+    if historical then return .ok false
     let .ok updates ← execParamQueryUnlocked store.missionsDb
         ("UPDATE missions SET status='interrupted',terminal_reason=?2,state_revision=state_revision+1,updated_at=?3 " ++
          "WHERE id=?1 AND run_generation=CAST(?4 AS INTEGER) AND status IN ('active','pending') AND " ++
@@ -3496,6 +3515,13 @@ def settleLostRemoteJob (store : CoreStore) (missionId jobId reason nowIso : Str
   -- A superseded job can commit its own loss without changing the mission.
   if result.isOk then releaseLostPlanGrant store missionId jobId
   return result
+
+/-- Startup also scans lost runs that no longer appear as the mission's active job. -/
+def startupOrphansSql : String :=
+  "SELECT m.id,j.job_id,j.state,COALESCE(m.run_generation,1) FROM missions m " ++
+  "JOIN remote_node_jobs j ON j.job_id=m.placement_job_id AND j.mission_id=m.id " ++
+  "WHERE m.status IN ('active','pending') AND j.state IN ('cancelled','lost') " ++
+  "UNION SELECT r.mission_id,j.job_id,j.state,r.generation" ++ historicalLossSql ++ ";"
 
 /-- A transport error is conclusive only for a managed node whose provider
     confirmed permanent loss of the current boot and provider ID. -/
@@ -4821,12 +4847,7 @@ def reattachActiveRemoteJobsOnStartup
            "finished_at=CASE WHEN ?2 IN ('cancelled','succeeded','failed','completed','aborted','terminal') THEN COALESCE(finished_at,?3) ELSE finished_at END, updated_at=?3 " ++
            "WHERE job_id=?1 AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost');")
           #[sjid, nextSt, nowIso]
-  -- Also reconcile missions still marked active/pending whose current placement_job_id
-  -- already reached 'cancelled' or 'lost' in remote_node_jobs (e.g. cancelled via the
-  -- durable-job cancel API before a restart).
-  if let .ok orphanRows ← execParamQuery store.missionsDb
-      ("SELECT m.id, j.job_id, j.state, COALESCE(m.run_generation,1) FROM missions m JOIN remote_node_jobs j ON j.job_id = m.placement_job_id " ++
-       "WHERE m.status IN ('active','pending') AND j.state IN ('cancelled','lost');") #[] then
+  if let .ok orphanRows ← execParamQuery store.missionsDb startupOrphansSql #[] then
     for i in [1:orphanRows.size] do
       let orow := orphanRows[i]!
       let omid := (cell orow 0).trimAscii.toString

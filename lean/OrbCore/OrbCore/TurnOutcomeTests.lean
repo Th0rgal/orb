@@ -395,6 +395,37 @@ private def seedPollerRun (store : CoreStore) (mid jid : String) : IO Unit := do
   let .ok _ ← insertMissionRun store.missionsDb ("run-" ++ mid) mid "1" "running" "" jid "t0"
     | throw (IO.userError "remote poller run fixture")
 
+private def verifyHistoricalLoss (root : String) : IO Unit := do
+  for mode in #["advanced","completed","changed","success","reused"] do
+    let .ok store ← openCoreStore s!"{root}/old-loss-{mode}" | throw (IO.userError "old loss store")
+    try
+      discard <| fenceInterruptedRemoteSubmissions store
+      let sql := usageFixtureSql store
+      sql "INSERT INTO missions(id,status,run_generation,placement_job_id) VALUES('m','active',2,'new');"
+      if mode == "completed" then sql "UPDATE missions SET status='completed',run_generation=1,placement_job_id='old';"
+      seedPollerRun store "m" "old"
+      sql "INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state) VALUES('old','m','node','lost');"
+      let .ok _ ← execParamQuery store.projectsDb
+          "INSERT INTO remote_jobs(job_id,mission_id,node_id,kind,state,started_at,updated_at) VALUES('old','m','node','mission',?1,'t0','t0');"
+          #[if mode == "success" then "succeeded" else "running"] | throw (IO.userError "old job fixture")
+      seedPlanLoan store "m" "old"
+      seedPlanLoan store "m" "new"
+      let .ok rows ← execParamQuery store.missionsDb startupOrphansSql #[] | throw (IO.userError "orphan scan")
+      check (rows.size == 2 && rows[1]![3]? == some "1") s!"{mode} scan includes historical generation"
+      if mode == "changed" then sql "UPDATE remote_node_jobs SET state='running';"
+      if mode == "reused" then sql "UPDATE missions SET placement_job_id='old';"
+      let .ok false ← settleLostRemoteJob store "m" "old" "managed_worker_lost" "t2" 1 true
+        | throw (IO.userError "historical settlement changed mission")
+      if mode == "reused" then
+        let .ok false ← settleLostRemoteJob store "m" "old" "managed_worker_lost" "t3" 2 true
+          | throw (IO.userError "old generation misattributed to current placement")
+      let retire := mode == "completed" || mode == "advanced"
+      check ((← cellOf store.missionsDb "SELECT execution_state FROM mission_runs;") == (if retire then "terminal" else "running") &&
+        (← cellOf store.projectsDb "SELECT state FROM remote_jobs;") == (if retire then "lost" else if mode == "success" then "succeeded" else "running") &&
+        (← cellOf store.missionsDb "SELECT status FROM missions;") == (if mode == "completed" then "completed" else "active") &&
+        (← hasPlanLoan store "m" "old") != retire && (← hasPlanLoan store "m" "new")) s!"{mode} isolated retirement"
+    finally closeCoreStore store
+
 private def verifyTurnDiagnostics (root : String) : IO Unit := do
   let .ok store ← openCoreStore s!"{root}/turn-diagnostics" | throw (IO.userError "diagnostic store")
   try
@@ -433,6 +464,13 @@ private def verifyTurnDiagnostics (root : String) : IO Unit := do
     sql "UPDATE mission_runs SET execution_state='terminal';"
     host (renderCompact (.obj #[("content", .str "late")])) "t4"
     count "4"
+    sql "UPDATE missions SET status='interrupted',terminal_reason='launch_failed';"
+    recordLaunchFailure store "m" "owner" 1 "failed" "t5"
+    count "5"
+    recordLaunchFailure store "m" "other" 1 "wrong owner" "t6"
+    sql "UPDATE missions SET run_generation=2;"
+    recordLaunchFailure store "m" "owner" 1 "late" "t7"
+    count "5"
   finally closeCoreStore store
 
 private def verifyUsagePollerRestart (store : CoreStore) (fd : LeanSys.Posix.Fd)
@@ -2142,6 +2180,7 @@ def run : IO Unit := do
     verifyAdminDirectAntigravityStaticTarget root
     verifyManagedWorkerLoss root
     verifyRemoteUsageReceipts root
+    verifyHistoricalLoss root
     verifyTurnDiagnostics root
     verifyPlanCancelOrder root
     verifyRemoteUsageProgress root
