@@ -498,4 +498,56 @@ class OrbTransferJournalTest {
         assertEquals("{", temp.root.listFiles()!!.single().readText())
         assertEquals(before, requests)
     }
+    @Test fun remoteJobFailureOverridesCopiedCompletedHistory() = runBlocking {
+        for (state in listOf("failed", "cancelled", "lost", "aborted")) {
+            for (status in listOf("completed", "awaiting_user")) {
+                assertTrue(runCatching { send { id, suffix, body ->
+                    val row = core(id, suffix, body)
+                    if (id == target) row + mapOf(
+                        "status" to status, "remote_job" to mapOf("node_state" to state, "phase" to "finished"),
+                        "history" to listOf(mapOf("role" to "assistant", "content" to "Previous output"))
+                    ) else row
+                } }.isFailure)
+                val r = open().load()!!
+                assertEquals(OrbTransferReceipt.Stage.Failed, r.stage)
+                open().dismiss(r, core)
+            }
+        }
+        assertEquals(8, forks.size)
+        assertTrue(archives.isEmpty())
+    }
+
+    @Test fun preparedForbiddenRetryCannotRecreateDestination() = runBlocking {
+        assertTrue(runCatching { send { id, suffix, body ->
+            val row = core(id, suffix, body)
+            if (suffix == "/fork") throw java.io.IOException()
+            row
+        } }.isFailure)
+        assertTrue(runCatching { send { id, suffix, body ->
+            if (id == target) throw OrbError("owner_required", 403)
+            core(id, suffix, body)
+        } }.isFailure)
+        assertEquals(OrbTransferReceipt.Stage.Prepared, open().load()?.stage)
+        assertEquals(1, forks.size)
+        assertTrue(archives.isEmpty())
+        assertEquals(target, send().id)
+        assertEquals(1, forks.size)
+    }
+
+    @Test fun terminalErrorLabelsAreReviewableWithoutPolling() = runBlocking {
+        for (status in listOf("timed_out", "error", "errored", "stopped", " Error ")) {
+            var polls = 0
+            assertTrue(runCatching { send { id, suffix, body ->
+                val row = core(id, suffix, body)
+                if (id == target) {
+                    if (++polls > 1) throw java.io.IOException("unexpected repoll")
+                    row + ("status" to status)
+                } else row
+            } }.isFailure)
+            val r = open().load()!!
+            assertEquals(status, OrbTransferReceipt.Stage.Failed, r.stage)
+            open().dismiss(r, core)
+        }
+        assertTrue(archives.isEmpty())
+    }
 }
