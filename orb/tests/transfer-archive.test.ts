@@ -280,3 +280,37 @@ it("passes explicit effort to the guarded successor check", async () => {
   await api.archiveMission(source.id,destination.id,api.transferFence(source), {...intent,model_effort:" High "});
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).expected_successor_effort).toBe("high");
 });
+
+// Same account, same connection version. A different window renews the session
+// and records a newer transfer while the old mutation is awaiting its 401.
+it.each(["archive", "stop", "cloud stop", "fork"])("never replays a superseded %s on renewal", async phase => {
+  localStorage.setItem("orb.jwt", "orb-jwt-v2:u1:admin:1:100.mac");
+  const key = transferScope(source.id);
+  if (phase === "archive") startedTransfer("interrupted");
+  const newer = JSON.stringify({ destinationId: "new", fence: api.transferFence(source) });
+  const wire = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    localStorage.setItem(key, newer);
+    localStorage.setItem("orb.jwt", "orb-jwt-v2:u1:admin:1:200.mac");
+    return new Response("mock", { status: 401 });
+  });
+  if (phase === "archive") expect(await retryTransferArchive(source.id)).toBe(false);
+  else {
+    const action = phase === "fork"
+      ? forkApi.forkMission(source.id, { ...intent, id: "child", idempotency_key: "child", model_effort: "" })
+      : forkApi.cancelTransferSource({ ...source, backend: phase === "cloud stop" ? "cloud_hermes" : "codex" });
+    await expect.soft(action).rejects.toThrow(/Retry the transfer/);
+  }
+  expect(wire).toHaveBeenCalledOnce();
+  expect(localStorage.getItem(key)).toBe(newer);
+});
+
+it("still retries an edit-and-resend fork after same-account renewal", async () => {
+  localStorage.setItem("orb.jwt", "orb-jwt-v2:u1:admin:1:100.mac");
+  const wire = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+    localStorage.setItem("orb.jwt", "orb-jwt-v2:u1:admin:1:200.mac");
+    return new Response("mock", { status: 401 });
+  }).mockResolvedValueOnce(Response.json(destination));
+  await expect(forkApi.forkMission(source.id, { ...intent, idempotency_key: "edit", model_effort: "",
+    replace_message_id: "message", replacement: "edited" })).resolves.toMatchObject({ id: destination.id });
+  expect(wire).toHaveBeenCalledTimes(2);
+});
