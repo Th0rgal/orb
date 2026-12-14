@@ -63,12 +63,7 @@ def buildNewAgentBody (st : DesktopState) (mainW bodyH : SubPx) : WidgetNode :=
   let theme := st.theme
   let pal := theme.palette
   let colW : SubPx := pxToSub 608
-  let composedText :=
-    if st.composer.imePreeditText.isEmpty then st.composer.text
-    else
-      let chars := st.composer.text.toList
-      let cur := ComposerBuffer.clampCursor st.composer.text st.composer.cursorOffset
-      String.ofList (chars.take cur) ++ st.composer.imePreeditText ++ String.ofList (chars.drop cur)
+  let composedText := st.composer.displayText
   let hasText := !composedText.isEmpty
   let bdrCol := pal.borderStrong
   let placeholderCol : Color := if theme.isDark then 0x676767FF else 0xA3A29CFF
@@ -135,9 +130,7 @@ def buildNewAgentBody (st : DesktopState) (mainW bodyH : SubPx) : WidgetNode :=
       , sendBtn
       ]
 
-  let newAgentCaretPos :=
-    if hasText then ComposerBuffer.clampCursor st.composer.text st.composer.cursorOffset + st.composer.imePreeditText.length
-    else 0
+  let newAgentCaretPos := editorCaretPos st.composer
   let newAgentCaretLen := if hasText then composedText.length else 0
   let newAgentRun :=
     let stRun : TextStyle := { Theme.bodyText theme with sizeSub := pxToSub 13, lineHeightSub := pxToSub 20, color := txtCol, weight := 400 }
@@ -1149,7 +1142,7 @@ def buildSettingsGeneralBody (st : DesktopState) (mainW bodyH : SubPx) : WidgetN
   let apiUrlText := st.settingsApiUrl.displayText
   let apiUrlCaret : Option TextCaretSpec :=
     some { owner := settingsApiUrlId
-           pos := ComposerBuffer.clampCursor st.settingsApiUrl.text st.settingsApiUrl.cursorOffset + st.settingsApiUrl.imePreeditText.length
+           pos := editorCaretPos st.settingsApiUrl
            length := apiUrlText.length
            color := pal.textPrimary }
   let connectedDesc :=
@@ -1234,7 +1227,7 @@ def buildSearchModalOverlay (theme : Theme) (availW availH : SubPx)
   let searchCaretPos :=
     if spec.query.isEmpty then 0
     else if searchBuf.displayText == spec.query then
-      ComposerBuffer.clampCursor searchBuf.text searchBuf.cursorOffset + searchBuf.imePreeditText.length
+      editorCaretPos searchBuf
     else spec.query.length
 
   let searchBar : WidgetNode :=
@@ -1533,8 +1526,7 @@ def buildDesktopScreen (st : DesktopState) (availW availH : SubPx)
         let inset := Edges.xy (pxToSub 2) 0
         let editorH := max (pxToSub (if create then 74 else 50)) (min (pxToSub 150) ((wrapInlineRuns (innerW - inset.horizontal) (pxToSub 20) runs).2.2 + pxToSub 20))
         let preLen := st.cloudDraft.imePreeditText.length
-        let caretPos := ComposerBuffer.clampCursor st.cloudDraft.text st.cloudDraft.cursorOffset +
-          min preLen (st.cloudDraft.imeCursorScalar.getD preLen)
+        let caretPos := editorCaretPos st.cloudDraft
         let caretLen := st.cloudDraft.text.length + st.cloudDraft.imePreeditText.length
         let caretSpec : Option TextCaretSpec :=
           some { owner := 1, pos := caretPos, length := caretLen, color := pal.textPrimary
