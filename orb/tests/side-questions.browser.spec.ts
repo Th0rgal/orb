@@ -415,3 +415,38 @@ test('side Send now recovers an ambiguous transfer after reload without leaking 
  expect(posts[1]).toEqual(posts[0]);
  await expect(composer).toHaveValue('new draft');
 });
+
+test('side Send now delivers the released prefix and retires a concurrently claimed source',async({page})=>{
+ await mockFlakyFollowUp(page,0);
+ const rows=['First queued','Already claimed'].map((content,index)=>({
+  mission_id:'side-child',content,id:'queue-'+index,source:'remote-queue',
+ }));
+ const removed:string[]=[],posts:string[]=[];
+ await page.route(url=>url.pathname.startsWith('/api/control/queue'),async route=>{
+  if(route.request().method()==='DELETE'){
+   const id=new URL(route.request().url()).pathname.split('/').at(-1)!;
+   removed.push(id);
+   if(id==='queue-1')return route.fulfill({status:409,json:{error:'already_claimed_or_delivered'}});
+   return route.fulfill({json:{ok:true,id,mission_id:'side-child'}});
+  }
+  if(route.request().method()==='POST')return route.fulfill({json:{ok:true,delivered:false}});
+  return route.fulfill({json:rows.filter(row=>!removed.includes(row.id))});
+ });
+ await page.route('**/api/control/message',async route=>{
+  const body=route.request().postDataJSON();
+  posts.push(body.content);
+  return route.fulfill({json:{id:body.client_message_id,queued:true}});
+ });
+ await page.goto('/tests/side-questions.html');
+ await page.getByPlaceholder('Send follow-up').fill('/btw First?');
+ await page.getByTitle('Ask side question',{exact:true}).click();
+ await expect(page.getByText('First answer.',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Send now: First queued'}).click({timeout:6000});
+ await expect.poll(()=>posts).toEqual(['First queued']);
+ expect(removed).toEqual(['queue-0','queue-1']);
+ await expect(page.getByText(/Queue removal unconfirmed|Side send unconfirmed/)).toHaveCount(0);
+ await page.reload();
+ await expect(page.getByText('First answer.',{exact:true})).toBeVisible();
+ await expect(page.getByText(/Queue removal unconfirmed|Side send unconfirmed/)).toHaveCount(0);
+ expect(posts).toEqual(['First queued']);
+});
