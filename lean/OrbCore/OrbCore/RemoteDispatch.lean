@@ -1982,7 +1982,7 @@ def retireSupersededRemoteTurn (store : CoreStore) (mid job : String)
     if let .error e ← closeRemoteRunUnlocked store mid job gen reason ts then return .error e
     match ← execParamQueryUnlocked store.missionsDb
         ("SELECT 1 FROM mission_runs WHERE mission_id=?1 AND remote_job_id=?2 " ++
-         "AND generation=CAST(?3 AS INTEGER) AND execution_state='terminal' LIMIT 1;")
+         "AND generation=CAST(?3 AS INTEGER) AND execution_state IN ('terminal','completed','failed','aborted') LIMIT 1;")
         #[mid, job, toString gen] with
     | .error e => return .error e
     | .ok rows => return .ok (rows.size == 2)
