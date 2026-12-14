@@ -132,19 +132,30 @@ def AccountChoice.account? {α : Type} : AccountChoice α → Option α
   | .ready a | .routeWaiting a | .noneUsable a => some a
   | .noAccount => none
 
-/-- `chooseAccount` with the reason for its answer; the one implementation of the rule below. -/
-def chooseAccountDetailed {m : Type → Type} [Monad m] {α : Type} (candidates : Array α)
-    (hasLogin : α → Bool) (usable blocked : α → m Bool) : m (AccountChoice α) := do
-  let withLogin := candidates.filter hasLogin
-  let mut waiting? : Option α := none
-  for a in withLogin do
+/-- Scan in priority order, retaining the best refusal observed. Only probe a
+    route after the account passes both login and availability checks, and
+    stop at the first ready account. A VPN probe may start a tunnel. -/
+def scanAccounts {m : Type → Type} [Monad m] {α : Type}
+    (hasLogin : α → Bool) (usable blocked : α → m Bool) :
+    List α → AccountChoice α → m (AccountChoice α)
+  | [], fallback => pure fallback
+  | a :: rest, fallback => do
+    if !hasLogin a then return ← scanAccounts hasLogin usable blocked rest fallback
     if ← usable a then
       if !(← blocked a) then return .ready a
-      if waiting?.isNone then waiting? := some a
-  if let some a := waiting? then return .routeWaiting a
-  match withLogin[0]? with
-  | some a => return .noneUsable a
-  | none => return .noAccount
+      let waiting := match fallback with
+        | .routeWaiting _ => fallback
+        | _ => .routeWaiting a
+      return ← scanAccounts hasLogin usable blocked rest waiting
+    let refused := match fallback with
+      | .noAccount => .noneUsable a
+      | _ => fallback
+    return ← scanAccounts hasLogin usable blocked rest refused
+
+/-- Single account selection rule for Core, node and local grants. -/
+def chooseAccountDetailed {m : Type → Type} [Monad m] {α : Type} (candidates : Array α)
+    (hasLogin : α → Bool) (usable blocked : α → m Bool) : m (AccountChoice α) :=
+  scanAccounts hasLogin usable blocked candidates.toList .noAccount
 
 /-- The account to run on among `candidates` (in priority order). The first one with a login that
     is `usable` (neither out of quota nor rejected) and not `blocked` (its VPN route is waiting)

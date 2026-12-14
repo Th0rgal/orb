@@ -4273,6 +4273,8 @@ def corePlanSetup (post : CorePost) (harness model stateRoot missionId harnessBi
     let msg := (jv?.bind (·.fieldStr? "message")).getD (((String.fromUTF8? body).getD "").trimAscii.toString.take 240).toString
     return .error s!"Core accounts: {msg}"
   let some grant := jv? | return .error "Core accounts: Core sent an unreadable plan sign-in."
+  unless OrbBin.GoogleAiPlan.matchesLocalGrant missionId harness model grant do
+    return .error "Core accounts: the plan grant does not match this mission, harness and model. Refresh the mission."
   let some lease := grant.fieldStr? "lease" | return .error "Core accounts: Core sent no plan lease."
   let decoded := (grant.fieldStr? "login_b64").bind fun b => OrbBin.PosixExt.base64Decode? b.trimAscii.toString
   let some file := decoded.bind String.fromUTF8?
