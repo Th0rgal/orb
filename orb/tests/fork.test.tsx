@@ -598,3 +598,87 @@ it.each(["duplicate", "refused", "ready", "ready-other-window", "refused-newer-f
     expect(opened).not.toHaveBeenCalled();
     expect(archive).not.toHaveBeenCalled();
   });
+
+async function pendingWatch() {
+  const { putTransfer, transferScope, watchTransferDestination } = await import("../src/forkTransfer");
+  const stream = await import("../src/stream");
+  const child = { ...mission, id: "child", backend: "codex", model_override: "gpt-6-astra", tags: ["fork-of:source"] };
+  const stopped = { ...mission, status: "interrupted" };
+  const archive = vi.spyOn(api, "archiveMission").mockResolvedValue(undefined);
+  const fork = vi.spyOn(forkApi, "forkMission");
+  const read = vi.spyOn(api, "getMission").mockResolvedValue(stopped);
+  vi.spyOn(stream, "getMissionEventPage").mockRejectedValue(new Error("offline"));
+  putTransfer({ sourceId: mission.id, destination: child, targetSignature: "sig", fence: api.transferFence(stopped),
+    payload: { id: child.id, idempotency_key: child.id, backend: child.backend, model_override: child.model_override, model_effort: "" },
+    stage: "destination_starting", archiveState: "idle" });
+  watchTransferDestination(mission.id, child.id);
+  const key = transferScope(mission.id);
+  const saved = localStorage.getItem(key)!;
+  const replace = () => {
+    const other = JSON.parse(saved);
+    other.fence.expected_state_revision++;
+    const newer = JSON.stringify(other);
+    localStorage.setItem(key, newer);
+    return newer;
+  };
+  return { child, stopped, read, archive, fork, key, saved, replace };
+}
+
+it("a deleted live destination permits review and dismissal without reload", async () => {
+  vi.useFakeTimers();
+  try {
+    const { read, archive, fork, saved, key } = await pendingWatch();
+    read.mockRejectedValueOnce(new api.ApiError(404, "missing"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledWith("child", { fresh: true, coreOnly: true, includeHistory: false });
+    expect(localStorage.getItem(key)).toBe(saved);
+    render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={() => {}} />);
+    fireEvent.click(screen.getByText("Dismiss this transfer"));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transferForSource(mission.id)).toBeUndefined();
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(archive).not.toHaveBeenCalled();
+    expect(fork).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(["manual", "stream"])("after the polling limit, %s can still confirm the original child", async via => {
+  vi.useFakeTimers();
+  try {
+    const { child, read, archive, fork, saved, key, stopped } = await pendingWatch();
+    read.mockRejectedValueOnce(new api.ApiError(403, "forbidden")).mockRejectedValue(new Error("offline"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(read).toHaveBeenCalledTimes(10);
+    expect(localStorage.getItem(key)).toBe(saved);
+    expect(archive).not.toHaveBeenCalled();
+    render(() => <ForkMission mission={mission} choices={choices} destination="Core" onClose={() => {}} onFork={() => {}} />);
+    expect(screen.queryByText("Dismiss this transfer")).toBeNull();
+    const ready = { ...child, status: "awaiting_user" };
+    read.mockImplementation(async id => id === child.id ? ready : stopped);
+    if (via === "manual") fireEvent.click(screen.getByText("Check destination"));
+    else observeTransferDestination(ready);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(archive).toHaveBeenCalledOnce();
+    expect(fork).not.toHaveBeenCalled();
+    expect(transferForSource(mission.id)?.archiveState).toBe("archived");
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(["deleted", "ready", "failed", "snapshot", "archive"])("keeps a newer stop receipt during %s", async phase => {
+  vi.useFakeTimers();
+  try {
+    const { child, read, archive, key, replace, stopped } = await pendingWatch();
+    let newer = "";
+    if (phase === "snapshot") read.mockImplementationOnce(async () => { newer = replace(); return stopped; });
+    else if (phase === "archive") archive.mockImplementationOnce(async () => { newer = replace(); });
+    else newer = replace();
+    if (phase === "deleted") read.mockRejectedValueOnce(new api.ApiError(404, "missing"));
+    else observeTransferDestination({ ...child, status: phase === "failed" ? "failed" : "awaiting_user" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(archive).toHaveBeenCalledTimes(phase === "archive" ? 1 : 0);
+    expect(newer).not.toBe("");
+    expect(localStorage.getItem(key)).toBe(newer);
+    expect(transferForSource(mission.id)?.conflict).not.toBe(true);
+  } finally { vi.useRealTimers(); }
+});
