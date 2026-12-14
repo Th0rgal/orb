@@ -241,9 +241,9 @@ export function recordForkConflict(expected: HarnessTransfer, message: string) {
   putTransfer(next);
 }
 
-export async function dismissChangedTransfer(expected: HarnessTransfer) {
+export async function dismissChangedTransfer(expected: HarnessTransfer, current: () => boolean = () => true) {
   const { sourceId } = expected;
-  const active = () => transferForSource(sourceId) === expected;
+  const active = () => current() && transferForSource(sourceId) === expected;
   if (!expected.conflict || (expected.archiveState !== "failed" && expected.stage !== "source_stopped") || !active()) return false;
   const source = await getMission(sourceId, { fresh: true, coreOnly: true, includeHistory: false });
   transferFence(source);

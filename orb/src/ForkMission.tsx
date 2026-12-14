@@ -84,13 +84,14 @@ export function ForkMission(p: {
     const t = existing();
     return !!t && (t.stage === "preparing" || t.stage === "source_stopped" || t.stage === "destination_starting" || (t.stage === "running" && t.archiveState !== "archived"));
   });
-  let pendingKey = crypto.randomUUID();
-  let pendingSignature = "";
 
+  let pickerScope = "";
   let disposed = false;
   onCleanup(() => { disposed = true; });
   onMount(() => p.onOpen?.());
-  createEffect(on(() => [transferScope(p.mission.id), connectionVersion()] as const, () => {
+  createEffect(on(() => [transferScope(p.mission.id), connectionVersion()] as const, ([scope]) => {
+    pickerScope = scope;
+    setError("");
     try { restoreTransfer(p.mission.id); }
     catch (e) { setError(String(e)); }
   }));
@@ -102,11 +103,19 @@ export function ForkMission(p: {
     setEffortAnchor(a => live(a, `.fork-models [data-model="${CSS.escape(model())}"]`));
   }), { defer: true }));
 
+  // Another window can change the stored endpoint without invalidating the
+  // memoized menu. Re-read the live scope before using any delayed result.
+  const pickerGuard = (sourceId: string) => {
+    const version = connectionVersion(), scope = transferScope(sourceId);
+    return () => !disposed && p.mission.id === sourceId && !!scope && scope === pickerScope &&
+      version === connectionVersion() && transferScope(sourceId) === scope;
+  };
+
   const openDestination = async (attempt: HarnessTransfer) => {
-    const version = connectionVersion();
+    const current = pickerGuard(attempt.sourceId);
     const id = attempt.destination?.id ?? attempt.destinationId;
-    if (!id) return;
-    const active = () => !disposed && version === connectionVersion() && existing()?.payload === attempt.payload;
+    const active = () => current() && transferForSource(attempt.sourceId)?.payload === attempt.payload;
+    if (!id || !active()) return;
     setBusy(true); setError("");
     try {
       const child = attempt.destination ?? await getMission(id, { fresh: true, coreOnly: true, includeHistory: false });
@@ -132,6 +141,7 @@ export function ForkMission(p: {
     const current = existing();
     if (!scope) { setError("Wait for the connected account before transferring."); return; }
     if (busy()) return;
+    if (scope !== pickerScope) { setError("Connection changed. Reopen this menu before transferring."); return; }
     if (current?.stage === "running" && current.archiveState === "failed") {
       setBusy(true); setError("");
       try {
@@ -165,9 +175,10 @@ export function ForkMission(p: {
       if (attempt?.stage === "source_stopped") checkPending(attempt);
       else if (localStorage.getItem(scope) !== null) throw new Error("Saved transfer changed. Reopen this menu before continuing.");
     };
+    const closed = new Error("Transfer menu closed.");
     const beforeDispatch = () => {
       requireCurrent();
-      if (!active()) throw new Error("Transfer menu closed.");
+      if (!active()) throw closed;
     };
     try {
       await withTransferLock(submit);
@@ -183,7 +194,8 @@ export function ForkMission(p: {
         let fence = retryingUncertain ? current.fence : undefined;
         let payload = retryingUncertain ? current.payload : undefined;
         if (!payload) {
-          if (pendingSignature !== sig) { pendingSignature = sig; pendingKey = crypto.randomUUID(); }
+          // Only a saved payload can reuse an existing request identity.
+          const pendingKey = crypto.randomUUID();
           const nextPayload = {
             backend: backend(),
             model_override: model(),
@@ -256,7 +268,7 @@ export function ForkMission(p: {
         p.onFork(next);
         usageTelemetry.action("fork", "mission");
       } catch (e) {
-        if (!stillCurrent()) return;
+        if (!stillCurrent() || (e === closed && attempt?.stage === "source_stopped")) return;
         const message = (e instanceof Error ? e.message : String(e))
           .replace("The original mission has not been changed.", "The original conversation is retained; it may have been stopped.");
         if (attempt?.stage === "source_stopped") {
@@ -287,17 +299,17 @@ export function ForkMission(p: {
   };
 
   const dismiss = async (attempt: HarnessTransfer) => {
-    if (busy() || existing() !== attempt) return;
+    const current = pickerGuard(attempt.sourceId);
+    if (busy() || !current() || transferForSource(attempt.sourceId) !== attempt) return;
     setBusy(true);
     try {
-      if (await dismissChangedTransfer(attempt)) {
-        pendingSignature = "";
+      if (await dismissChangedTransfer(attempt, current) && current()) {
         setModelAnchor(undefined);
         setEffortAnchor(undefined);
         setError("");
       }
     } catch (e) {
-      if (existing() === attempt) setError(e instanceof Error ? e.message : String(e));
+      if (current() && transferForSource(attempt.sourceId) === attempt) setError(e instanceof Error ? e.message : String(e));
     } finally { if (!disposed) setBusy(false); }
   };
 
