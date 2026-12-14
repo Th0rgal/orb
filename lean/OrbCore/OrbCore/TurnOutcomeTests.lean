@@ -1758,6 +1758,10 @@ def run : IO Unit := do
         | throw (IO.userError "missing settled mission detail")
       let .ok firstPage ← queryMissionEventsPage store answerMid (some 0) none 1
         | throw (IO.userError "missing first covered page")
+      for cursor in #[none, some (0 : UInt64)] do
+        let invalid := { firstPage with hasMore := true, nextCursor := cursor }
+        check ((← answerRecoveryJson store answerMid detail none invalid) == "null")
+          "missing tail boundary cannot certify a prefix"
       let .ok evidence := OrbBin.Json.parse (← answerRecoveryJson store answerMid detail (some 0) firstPage)
         | throw (IO.userError "invalid recovery response")
       check (evidence.fieldStr? "through" == some "1" &&

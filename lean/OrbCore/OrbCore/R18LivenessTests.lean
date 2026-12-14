@@ -1705,11 +1705,45 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-busy';") == "active")
         "C2: active mission untouched by stale gen or wrong job cancel"
 
+      -- A failed notice must leave the run and its checkpoint reattachable.
+      discard <| require (← execParamQuery store.missionsDb
+        ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES " ++
+         "('c2-live','m-c2-busy',2,'running','job-c2-live'),('c2-other','m-c2-busy',1,'running','job-c2-other');") #[])
+      discard <| require (← execParamQuery store.missionsDb
+        ("INSERT INTO remote_log_offsets(job_id,answer_checkpoint) VALUES('job-c2-live'," ++
+         "json_object('mission','m-c2-busy','generation','2'));") #[])
+      discard <| require (← execParamQuery store.missionsDb
+        ("CREATE TRIGGER c2_cancel_fail BEFORE INSERT ON mission_events WHEN NEW.mission_id='m-c2-busy' " ++
+         "AND NEW.event_type='mission_status_changed' BEGIN SELECT RAISE(ABORT,'injected cancel failure'); END;") #[])
+      let failedCancel ← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 2
+      discard <| require (← execParamQuery store.missionsDb "DROP TRIGGER c2_cancel_fail;" #[])
+      check (!failedCancel.isOk) "C2: failed notice insertion reported"
+      check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-busy';") == "active")
+        "C2: failed cancel notice rolls back mission"
+      check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-live';") == "running")
+        "C2: failed cancel notice leaves run reattachable"
+      check ((← queryCell store.missionsDb "SELECT answer_checkpoint<>'' FROM remote_log_offsets WHERE job_id='job-c2-live';") == "1")
+        "C2: failed cancel notice retains checkpoint"
+
       -- Matching active job + generation IS admitted
       let appliedExact ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 2)
       check appliedExact "C2: matching live cancel admitted"
       check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-busy';") == "cancelled")
         "C2: matching live cancel transitioned mission to cancelled"
+
+      check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-live';") == "terminal")
+        "C2: matching cancel closes the owning run"
+      check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-other';") == "running")
+        "C2: matching cancel never closes a different job"
+      check ((← queryCell store.missionsDb "SELECT answer_checkpoint FROM remote_log_offsets WHERE job_id='job-c2-live';").isEmpty)
+        "C2: committed cancellation clears its checkpoint"
+      let repeated ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 2)
+      check (!repeated) "C2: replay of settled cancellation is inert"
+      check ((← queryCell store.missionsDb
+        ("SELECT COUNT(*) FROM mission_events WHERE mission_id='m-c2-busy' AND event_type='mission_status_changed' " ++
+         "AND json_extract(payload,'$.metadata.answer_generation')='2' AND json_extract(payload,'$.metadata.answer_job')='job-c2-live' " ++
+         "AND json_extract(payload,'$.metadata.answer_outcome')='cancelled' AND json_extract(payload,'$.metadata.answer_sequence') IS NULL;")) == "1")
+        "C2: exactly one scoped cancellation notice without a text reference"
 
       -- (c) Live Control archive handler + Store cascade enforce `admitArchiveFence` (`checkRemoteArchiveFenceUnlocked`)
       let (app, adminId, jwt) ← mkTestApp store workDir none none none (some remSup)

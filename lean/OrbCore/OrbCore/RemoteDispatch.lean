@@ -2715,30 +2715,36 @@ def applyLateRemoteCancelFence
     (broadcastHub? : Option BroadcastHub)
     (missionId cancelJobId nextStatus reason finalText nowIso : String)
     (cancelGen : Nat) : IO (Except String Bool) := do
-  let txRes ← withImmediateTx store.missionsDb do
-    let rowRes ← readMissionCancelFenceRowUnlocked store.missionsDb missionId
-    let row? ← match rowRes with
+  let prepare : IO (Except String (Option String × Bool)) := do
+    let row? ← match ← readMissionCancelFenceRowUnlocked store.missionsDb missionId with
       | .ok r => pure r
       | .error e => return .error e
-    let some (curStatus, curGen, curJobId) := row? | return .ok false
-    if !Orb.LifecycleEffectFence.admitLateRemoteCancel curStatus curGen cancelGen curJobId cancelJobId then
-      return .ok false
+    let some (curStatus, curGen, curJobId) := row? | return .ok (none, false)
+    unless Orb.LifecycleEffectFence.admitLateRemoteCancel curStatus curGen cancelGen curJobId cancelJobId do
+      return .ok (none, false)
     let .ok updated ← execParamQueryUnlocked store.missionsDb
       ("UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4 " ++
        "WHERE id=?1 AND run_generation=CAST(?5 AS INTEGER) AND status IN ('active','pending','waiting_background') RETURNING id;")
       #[missionId, nextStatus, reason, nowIso, s!"{cancelGen}"]
       | return .error "late_cancel_mission_write_failed"
-    return .ok (updated.size > 1)
-  match txRes with
+    if updated.size ≤ 1 then return .ok (none, false)
+    if let .error e ← closeRemoteRunUnlocked store missionId cancelJobId cancelGen.toUInt64 reason nowIso then
+      return .error e
+    -- Watchdog failures and provider interruptions also pass through this fence.
+    -- Partial output on a cancelled turn is never an authoritative final answer.
+    let outcome := if nextStatus == "cancelled" then "cancelled"
+      else if nextStatus == "failed" then "failed" else "incomplete"
+    let metadata := JVal.obj #[("answer_generation", .str (toString cancelGen)),
+      ("answer_job", .str cancelJobId), ("answer_outcome", .str outcome)]
+    let fields : Array (String × JVal) := #[("status", .str nextStatus), ("reason", .str reason), ("metadata", metadata)]
+    let fields := if finalText.isEmpty then fields else fields.push ("content", .str finalText)
+    return .ok (some (renderCompact (.obj fields)), true)
+  match ← appendPreparedMissionEvent store missionId "mission_status_changed" nowIso prepare with
   | .error e => return .error e
-  | .ok false => return .ok false
-  | .ok true =>
-    let fields : Array (String × JVal) :=
-      if finalText.isEmpty then #[("status", .str nextStatus), ("reason", .str reason)]
-      else #[("status", .str nextStatus), ("content", .str finalText)]
-    emitMissionEventAndBroadcast store broadcastHub? missionId "mission_status_changed"
-      (renderCompact (.obj fields)) nowIso
-    return .ok true
+  | .ok (seq, payload, applied) =>
+    if applied && !(← isBroadcastHubBridged broadcastHub?) then
+      publishControlEvent broadcastHub? "mission_status_changed" payload (some missionId) (some seq)
+    return .ok applied
 
 /-- Proved-gate-backed archive fence for remote missions (caller already holds `store.missionsDb`
     write lock, e.g. as the `fenceArchiveFor` callback of `setMissionStatusFromClientCascade`).
@@ -3183,6 +3189,7 @@ partial def spawnRemoteJobPoller
     let mut offset : Nat := initialOffset
     let isGoal := (← getMission? store missionId).any (·.goalMode)
     let goalJobId? := if isGoal then some jobId else none
+    let mut terminalReadFailures := 0
     let mut evidenceIntact := initialOffset == 0
     let mut lineRem := ""
     let mut acc : RemoteStreamAcc := {}
@@ -3392,7 +3399,7 @@ partial def spawnRemoteJobPoller
             if terminal && ownsNow then
               -- Confirm EOF after the terminal status. Yield to another bounded poll
               -- if a well-formed, advancing window still has unpublished bytes.
-              let mut backlog := drainedMore
+              let mut backlog := false
               let budget := if isGoal && jState == "succeeded" then 8 else 1
               for _ in [:budget] do
                 let .ok (st, _, some page, _, _) ← callRemoteNodeHttpOpt relayHub? mc? effNodeId "GET" s!"/jobs/{jobId}/log?offset={offset}&max_bytes=262144" none #[] 10000
@@ -3416,7 +3423,16 @@ partial def spawnRemoteJobPoller
                   -- Legacy nodes can report a zero-length window on an I/O error.
                   finalDrained := evidenceIntact && logLen > 0
                 unless backlog do break
-              if backlog && !cancelSent then continue
+              if backlog && !cancelSent then
+                terminalReadFailures := 0
+                continue
+              -- A transient read failure after a successful exit must not close
+              -- a recoverable run. Retry the same offset on later poll ticks,
+              -- rechecking cancellation and ownership before every attempt.
+              if jState == "succeeded" && !cancelSent && evidenceIntact && !finalDrained &&
+                  terminalReadFailures < 3 then
+                terminalReadFailures := terminalReadFailures + 1
+                continue
             discard <| execParamQuery store.missionsDb
               "UPDATE mission_runs SET updated_at=?2 WHERE mission_id=?1 AND remote_job_id=?3 AND generation=CAST(?4 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
               #[missionId, nowIso, jobId, s!"{capturedGen}"]
@@ -3446,10 +3462,8 @@ partial def spawnRemoteJobPoller
               discard <| execParamQuery store.projectsDb
                 "UPDATE remote_jobs SET state='cancelled', heartbeat_at=?2, finished_at=COALESCE(finished_at,?2), updated_at=?2 WHERE job_id=?1;"
                 #[jobId, nowIso]
-              discard <| execParamQuery store.missionsDb
-                "UPDATE mission_runs SET execution_state='terminal', terminal_reason=?2, updated_at=?3 WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
-                #[missionId, reason, nowIso, jobId, s!"{capturedGen}"]
-              if let .ok true ← applyLateRemoteCancelFence store broadcastHub? missionId jobId "failed" reason "" nowIso capturedGen.toNat then
+              if let .ok true ← retryAnswerWrite (applyLateRemoteCancelFence store broadcastHub? missionId jobId
+                  "failed" reason "" nowIso capturedGen.toNat) then
                 emitMissionEventAndBroadcast store broadcastHub? missionId "error"
                   (renderCompact (.obj #[("message", .str (s!"{backend} produced no output for {firstEventSecs / 60} min and was stopped." ++
                     (if detail.isEmpty then "" else s!" Last log: {detail}")))])) nowIso
@@ -3472,7 +3486,6 @@ partial def spawnRemoteJobPoller
               -- A process receipt by itself says nothing about answer durability.
               let closeRun := withImmediateTx store.missionsDb
                 (closeRemoteRunUnlocked store missionId jobId capturedGen termReason nowIso)
-              if turnState == "cancelled" then discard <| closeRun
 
               -- Re-verify generation ownership BEFORE mutating mission transcript, retries, or queue (`FLT-07`)
               let mut curRunGen : UInt64 := 0
@@ -3747,8 +3760,11 @@ partial def spawnRemoteJobPoller
                 -- the mission. A stale poller still closes its own job ledger,
                 -- but cannot overwrite a newer turn's status or an already-settled turn.
                 if turnState == "cancelled" then
-                  discard <| applyLateRemoteCancelFence store broadcastHub? missionId jobId
-                    nextMissionStatus nextTermReason finalText nowIso capturedGen.toNat
+                  match ← retryAnswerWrite (applyLateRemoteCancelFence store broadcastHub? missionId jobId
+                      nextMissionStatus nextTermReason finalText nowIso capturedGen.toNat) with
+                  | .ok true => pure ()
+                  | .ok false => discard <| closeRun
+                  | .error _ => IO.eprintln "[orb-core] cancellation write failed, run retained for recovery"
                 else
                   match ← retryAnswerWrite (settleRemoteAnswer store broadcastHub? missionId jobId capturedGen nowSec
                       nextMissionStatus nextTermReason finalText answerSeq? finalDrained
@@ -4457,12 +4473,12 @@ def reattachActiveRemoteJobsOnStartup
       if !omid.isEmpty && !ojid.isEmpty then
         let nextStatus := if ojstate == "cancelled" then "cancelled" else "interrupted"
         let reason := if ojstate == "cancelled" then "cancelled" else "managed_worker_lost"
-        discard <| execParamQuery store.missionsDb
-          "UPDATE mission_runs SET execution_state='terminal', terminal_reason=?2, updated_at=?3 WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
-          #[omid, reason, nowIso, ojid, s!"{ogen}"]
         if ojstate == "cancelled" then
-          discard <| applyLateRemoteCancelFence store broadcastHub? omid ojid nextStatus reason "" nowIso ogen
+          discard <| retryAnswerWrite (applyLateRemoteCancelFence store broadcastHub? omid ojid nextStatus reason "" nowIso ogen)
         else
+          discard <| execParamQuery store.missionsDb
+            "UPDATE mission_runs SET execution_state='terminal', terminal_reason=?2, updated_at=?3 WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
+            #[omid, reason, nowIso, ojid, s!"{ogen}"]
           discard <| execParamQuery store.missionsDb
             "UPDATE missions SET status=?2, terminal_reason=?3, state_revision=state_revision+1, updated_at=?4 WHERE id=?1 AND placement_job_id=?5 AND run_generation=CAST(?6 AS INTEGER) AND status IN ('active','pending');"
             #[omid, nextStatus, reason, nowIso, ojid, s!"{ogen}"]

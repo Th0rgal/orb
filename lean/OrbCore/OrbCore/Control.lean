@@ -4529,6 +4529,7 @@ def answerRecoveryJson (store : CoreStore) (mid detail : String)
   let .ok doc := OrbBin.Json.parse detail | return "null"
   let some generation := doc.fieldNat? "run_generation" | return "null"
   let some revision := doc.fieldNat? "state_revision" | return "null"
+  if since?.isNone && pg.hasMore && pg.nextCursor.getD 0 == 0 then return "null"
   let after := since?.getD (if pg.hasMore then (pg.nextCursor.getD 1) - 1 else 0)
   let through := pg.pageMaxSeq.getD after
   if through < after || after > pg.maxSeq then return "null"
