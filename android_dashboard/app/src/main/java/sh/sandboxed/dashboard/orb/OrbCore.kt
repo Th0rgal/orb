@@ -1806,13 +1806,21 @@ object OrbReadCache {
             rowsByKey[key] = it
         }
         synchronized(rowsByKey) { resident() }?.let { return it }
-        val raw = OrbDisk.read(key)
-        val rows = bounded(key, OrbJSON.dictList(raw).map { OrbRow(it) })
-        return synchronized(rowsByKey) {
-            if (epoch != clearEpoch() || account != OrbDisk.currentScope()) return@synchronized emptyList()
-            resident()?.let { return@synchronized it }
-            if (rows.isNotEmpty()) rowsByKey[key] = rows
-            rows
+        // Keep the key lock through admission. Otherwise a newer file could
+        // replace this snapshot and leave the LRU before we publish it.
+        synchronized(writeLocks.getOrPut(key) { Any() }) {
+            synchronized(rowsByKey) {
+                if (epoch != clearEpoch() || account != OrbDisk.currentScope()) return emptyList()
+                resident()?.let { return it }
+            }
+            val raw = OrbDisk.read(key)
+            val rows = bounded(key, OrbJSON.dictList(raw).map { OrbRow(it) })
+            synchronized(rowsByKey) {
+                if (epoch != clearEpoch() || account != OrbDisk.currentScope()) return emptyList()
+                resident()?.let { return it }
+                if (rows.isNotEmpty()) rowsByKey[key] = rows
+                return rows
+            }
         }
     }
 

@@ -190,10 +190,12 @@ that fit positive signed 32-bit integers. Release builds ignore the file.
 
 Eviction from the memory cache does not cancel a pending disk write. A
 reload uses the current account's pending rows until the write settles.
-Flushing wakes the same writer. Clearing the cache, publishing a newer
-event snapshot or accepting a checkpoint revokes the prior writer before
-it can rename its file. A cold checkpoint based on an empty read cannot
-overwrite a populated file even if its memory entry has since been evicted.
+A cold read holds the same per-key lock as the writer until it publishes
+the rows in memory. A completed write followed by eviction cannot revive
+an older disk snapshot. Flushing wakes the same writer. Clearing the cache,
+publishing a newer event snapshot or accepting a checkpoint revokes the
+prior writer before it can rename its file. A cold checkpoint based on an
+empty read cannot overwrite a populated file even after eviction.
 
 Core sends a numeric storage row ID and an optional string event ID.
 A missing or null event ID supplies no evidence. A known ID must match

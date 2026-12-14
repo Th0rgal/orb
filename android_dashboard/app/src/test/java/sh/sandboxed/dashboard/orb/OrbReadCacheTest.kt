@@ -37,6 +37,34 @@ class OrbReadCacheTest {
     }
 
     @Test
+    fun coldLoadCannotPublishAnOldFileAcrossAWriterAndEviction() {
+        val events = "mission_events_$key"
+        OrbDisk.write(events, listOf(mapOf("id" to "older")))
+        // Pause a writer holding the per-key lock just before its rename.
+        // The cold reader must wait for that writer even after LRU eviction.
+        val field = OrbReadCache::class.java.getDeclaredField("writeLocks").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val locks = field.get(OrbReadCache) as java.util.concurrent.ConcurrentMap<String, Any>
+        val lock = locks.getOrPut(events) { Any() }
+        val read = java.util.concurrent.FutureTask { OrbReadCache.loadRows(events) }
+        val reader = Thread(read)
+        synchronized(lock) {
+            reader.start()
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (!read.isDone && reader.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+                Thread.yield()
+            }
+            assertEquals(Thread.State.BLOCKED, reader.state)
+            val newest = listOf(OrbRow(mapOf("id" to "newest")))
+            OrbReadCache.saveRowsMemoryOnly(events, newest)
+            OrbDisk.write(events, newest.map { it.raw })
+            evict(events)
+        }
+        assertEquals("newest", read.get(5, java.util.concurrent.TimeUnit.SECONDS).single().id)
+        assertEquals("newest", OrbReadCache.loadRows(events).single().id)
+    }
+
+    @Test
     fun eventWriterSurvivesEvictionWithoutNeedingReload() = runBlocking {
         val events = "mission_events_$key"
         val rows = listOf(OrbRow(mapOf("id" to "pending")))
