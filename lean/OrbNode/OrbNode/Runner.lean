@@ -1819,7 +1819,10 @@ private def prepareJobOutsideLockInner
       artifacts := arts.filterMap JVal.asStr?
   else
     let cmdStr := (payload.fieldStr? "command").getD "true"
-    args := #["-lc", cmdStr]
+    match ← OrbNode.AutoUpdate.bindCodexLauncher cfg.autoUpdateStateDir cmdStr
+        ((payload.fieldBool? "managed_codex").getD false) isUserConfined with
+    | .error e => return .error e
+    | .ok bound => args := #["-lc", bound]
     if isUserConfined then
       envPairs := mergeEnvPair envPairs "SANDBOXED_MISSION_ID" missionId
       envPairs := mergeEnvPair envPairs "SANDBOXED_JOB_ID" jid
