@@ -1,4 +1,5 @@
 """Check CI cache trimming and replay public CAS responses against the workflow."""
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -24,12 +25,22 @@ class Trim(unittest.TestCase):
                                      "--prune-worktrees-older-than-secs=-1"]])
 
 
+# Reduced reports from job 151302170026. A push can reuse most blobs remotely.
+PUSH = dict(status="pushed", transport="cas", tree=TREE, exported_actions=482, exported_blobs=1131,
+            cas=dict(modules=482, blobs=1131, uploaded_blobs=59, reused_blobs=1072, already_published=False))
+PULL = dict(status="pulled", source="cas", tree=TREE, imported_actions=482, imported_blobs=1131,
+            verified_manifest_entries=0,
+            cas=dict(manifest_modules=482, selected_modules=482, needed_blobs=1131,
+                     downloaded_blobs=1131, reused_local_blobs=0))
+
+
 class Readback(unittest.TestCase):
-    def replay(self, replies, *, source="cas", tree=TREE, blobs=1, status=0):
+    def replay(self, replies, *, push=PUSH, pull=PULL, status=0):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         script = workflow.split('cat "$stage/push.json"\n', 1)[1].split("\n\n  fmt:", 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            (root / "push.json").write_text(json.dumps(push) if isinstance(push, dict) else push)
             for i, reply in enumerate(replies):
                 (root / str(i)).write_text(reply)
             client = root / "client"
@@ -59,7 +70,7 @@ curl() {
             env = dict(PATH=os.environ["PATH"], HEAD_TREE=TREE, INDEX=INDEX,
                        RUNNER_TEMP=tmp, CACHE_CLIENT=str(client), STATUS=str(status),
                        ACTIONS_ID_TOKEN_REQUEST_TOKEN="fixture", ACTIONS_ID_TOKEN_REQUEST_URL="fixture",
-                       REPORT=json.dumps(dict(source=source, tree=tree, cas=dict(downloaded_blobs=blobs))))
+                       REPORT=json.dumps(pull) if isinstance(pull, dict) else pull)
             result = subprocess.run(["bash", "-c", shell + textwrap.dedent(script)],
                                     cwd=tmp, env=env, capture_output=True, text=True, timeout=5)
             self.assertEqual((root / "calls").read_text().splitlines(), ["pull"])
@@ -77,12 +88,58 @@ curl() {
 
     def test_timeout_still_requires_client(self):
         self.assertEqual(self.replay([self.stale] * 5), 0)
-        self.assertNotEqual(self.replay([self.stale] * 5, tree="other"), 0)
+        self.assertNotEqual(self.replay([self.stale] * 5, pull=dict(PULL, tree="other")), 0)
 
     def test_index_cannot_authorize_or_retry_a_bad_pull(self):
-        for changes in (dict(status=1), dict(source="release"), dict(tree="other"), dict(blobs=0), dict(blobs="1")):
+        for changes in (dict(status=1), dict(pull=dict(PULL, source="release")),
+                        dict(push=dict(PUSH, transport="release")), dict(pull=dict(PULL, status="miss")),
+                        dict(push=dict(PUSH, status="failed")), dict(push=dict(PUSH, tree=TREE[:12])),
+                        dict(pull=dict(PULL, tree="other")), dict(push=dict(PUSH, tree="other"), pull=dict(PULL, tree="other"))):
             with self.subTest(changes=changes):
                 self.assertNotEqual(self.replay([self.current], **changes), 0)
+
+    def test_different_immutable_manifest_with_matching_counts(self):
+        conflict = dict(PUSH, cas=dict(PUSH["cas"], already_published=True))
+        self.assertNotEqual(self.replay([self.current], push=conflict), 0)
+
+    def test_require_complete_clean_pull(self):
+        for report, template, fields in (
+            ("push", PUSH, ["exported_actions", "exported_blobs", "cas.modules", "cas.blobs"]),
+            ("pull", PULL, ["imported_actions", "imported_blobs", "cas.manifest_modules", "cas.selected_modules",
+                            "cas.needed_blobs", "cas.downloaded_blobs", "cas.reused_local_blobs"]),
+        ):
+            for field in fields:
+                for value in (1, 0, "0", "1", None):
+                    with self.subTest(report=report, field=field, value=value):
+                        changed = deepcopy(template)
+                        target = changed["cas"] if "." in field else changed
+                        name = field.split(".")[-1]
+                        if value == target[name]:
+                            continue
+                        if value is None:
+                            del target[name]
+                        else:
+                            target[name] = value
+                        self.assertNotEqual(self.replay([self.current], **{report: changed}), 0)
+
+    def test_smaller_consistent_manifest_cannot_pass_as_the_published_one(self):
+        partial = dict(PULL, imported_actions=481, imported_blobs=1129,
+                       cas=dict(PULL["cas"], manifest_modules=481, selected_modules=481,
+                                needed_blobs=1129, downloaded_blobs=1129))
+        self.assertNotEqual(self.replay([self.current], pull=partial), 0)
+
+    def test_even_matching_counts_must_be_positive_integers(self):
+        for n in (0, -1, 1.5, "1", True, None):
+            with self.subTest(n=n):
+                push = dict(PUSH, exported_blobs=n, cas=dict(PUSH["cas"], blobs=n))
+                pull = dict(PULL, imported_blobs=n, cas=dict(PULL["cas"], needed_blobs=n, downloaded_blobs=n))
+                self.assertNotEqual(self.replay([self.current], push=push, pull=pull), 0)
+
+    def test_require_one_complete_report_per_side(self):
+        for side, report in (("push", PUSH), ("pull", PULL)):
+            for contents in ("", "{", "null", "[]", "{}\n" + json.dumps(report)):
+                with self.subTest(side=side, contents=contents):
+                    self.assertNotEqual(self.replay([self.current], **{side: contents}), 0)
 
 
 if __name__ == "__main__":

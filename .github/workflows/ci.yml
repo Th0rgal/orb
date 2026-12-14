@@ -480,8 +480,26 @@ jobs:
           TURBO_LEAN_HOME=$(mktemp -d "$RUNNER_TEMP/orb-readback-XXXXXX")
           env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
             "$CACHE_CLIENT" --no-daemon --json cache pull "${args[@]}" --trust-domain untrusted | tee "$stage/pull.json"
-          jq -e --arg tree "$tree" \
-            '.source == "cas" and .tree == $tree and (.cas.downloaded_blobs | type == "number" and . > 0)' "$stage/pull.json"
+          # This untrusted pull has no cone or local blobs. Verify the entire
+          # published manifest, including blobs the push reused remotely.
+          # verified_manifest_entries counts trusted Lake hydration, not imports.
+          jq -en --arg tree "$tree" --slurpfile pushes "$stage/push.json" --slurpfile pulls "$stage/pull.json" '
+            def complete:
+              .[0] as $n |
+              ($n | type == "number" and . > 0 and . == floor and . <= 9007199254740991) and
+              all(.[]; . == $n);
+            $pushes[0] as $push | $pulls[0] as $pull |
+            ($pushes | length == 1) and ($pulls | length == 1) and
+            $push.status == "pushed" and $push.transport == "cas" and $push.tree == $tree and
+            # The pinned client reports a different immutable manifest (409) as pushed.
+            $push.cas.already_published == false and
+            $pull.status == "pulled" and $pull.source == "cas" and $pull.tree == $tree and
+            $pull.cas.reused_local_blobs == 0 and
+            ([$push.cas.modules, $push.exported_actions, $pull.cas.manifest_modules,
+              $pull.cas.selected_modules, $pull.imported_actions] | complete) and
+            ([$push.cas.blobs, $push.exported_blobs, $pull.cas.needed_blobs,
+              $pull.cas.downloaded_blobs, $pull.imported_blobs] | complete)
+          '
 
   fmt:
     name: Format & Hygiene
