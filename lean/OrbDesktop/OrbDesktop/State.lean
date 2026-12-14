@@ -797,15 +797,42 @@ def DesktopState.voiceDraft (st : DesktopState) : Bool :=
   st.hasLiveConnection && st.openMission.isNone && st.writeRequest.isNone &&
     (st.screen == .controlEmpty || st.screen == .controlPopulated)
 
+def preeditCursorScalar (text : String) (cursorBegin cursorEnd : Int) : Option Nat := Id.run do
+  if text.isEmpty then return none
+  let mut remaining := (if cursorBegin < 0 then cursorEnd else cursorBegin).toNat
+  let mut offset := 0
+  for ch in text.toList do
+    if remaining < ch.utf8Size then break
+    remaining := remaining - ch.utf8Size
+    offset := offset + 1
+  return some offset
+
+def editorCaretPos (buf : ComposerBuffer) : Nat :=
+  let len := buf.imePreeditText.length
+  ComposerBuffer.clampCursor buf.text buf.cursorOffset + min len (buf.imeCursorScalar.getD len)
+
+def editComposition (buf : ComposerBuffer) (ev : Event) : ComposerBuffer :=
+  match ev with
+  | .preedit text cb ce =>
+    { buf.setPreedit text with imeCursorScalar := preeditCursorScalar text cb ce }
+  | .imeBatch db da commit text cb ce =>
+    { buf.applyImeBatch db da commit text with imeCursorScalar := preeditCursorScalar text cb ce }
+  | .text text =>
+    if text.isEmpty then buf else { buf.insertTextReplacingSelection text with imeCursorScalar := none }
+  | _ => buf
+
+def cancelComposition (buf : ComposerBuffer) : ComposerBuffer :=
+  { buf.setPreedit "" with imeCursorScalar := none }
+
 /-- Cancel any active IME preedit across all editable buffers while preserving committed draft text. -/
 def DesktopState.clearAllPreedit (st : DesktopState) : DesktopState :=
   { st with
     composerDragOwner := none
-    composer := st.composer.setPreedit ""
-    cloudDraft := st.cloudDraft.setPreedit ""
-    settingsApiUrl := st.settingsApiUrl.setPreedit ""
-    searchBuffer := st.searchBuffer.setPreedit ""
-    missionMenu := st.missionMenu.map fun m => { m with draft := m.draft.setPreedit "" } }
+    composer := cancelComposition st.composer
+    cloudDraft := cancelComposition st.cloudDraft
+    settingsApiUrl := cancelComposition st.settingsApiUrl
+    searchBuffer := cancelComposition st.searchBuffer
+    missionMenu := st.missionMenu.map fun m => { m with draft := cancelComposition m.draft } }
 
 /-- Like `clearAllPreedit`, also reporting whether any buffer held non-empty preedit text. -/
 def DesktopState.clearAllPreeditChecked (st : DesktopState) : DesktopState × Bool :=
@@ -1440,12 +1467,8 @@ def stepSearchModal (viewport : Rect) (st : DesktopState) (spec : SearchDialogSp
   | .composerReturn false =>
     if !st.searchBuffer.imePreeditText.isEmpty then return (st, none)
     return (openItem spec.selectedIdx, some viewport)
-  | .text utf8 =>
-    return applySearchBuffer viewport st spec (st.searchBuffer.insertText utf8)
-  | .preedit utf8 _ _ =>
-    return applySearchBuffer viewport st spec (st.searchBuffer.setPreedit utf8)
-  | .imeBatch db da commit preedit _ _ =>
-    return applySearchBuffer viewport st spec (st.searchBuffer.applyImeBatch db da commit preedit)
+  | .text .. | .preedit .. | .imeBatch .. =>
+    return applySearchBuffer viewport st spec (editComposition st.searchBuffer ev)
   | .activate id =>
     let resetSpec : SearchDialogSpec := { spec with selectedIdx := 0 }
     if id == searchEscId || id == searchBackdropId then
@@ -1515,11 +1538,8 @@ private def stepDesktopInput (scale120 : Nat) (viewport : Rect) (st : DesktopSta
       return (next, some viewport)
   let composer :=
     match ev with
-    | .text utf8 => st.composer.insertTextReplacingSelection utf8
-    | .preedit utf8 _ _ => st.composer.setPreedit utf8
-    | .imeBatch db da commit preedit _ _ => st.composer.applyImeBatch db da commit preedit
-    | .composerReturn true => st.composer.insertTextReplacingSelection "\n"
-    | _ => st.composer
+    | .composerReturn true => editComposition st.composer (.text "\n")
+    | _ => editComposition st.composer ev
   let actionState :=
     match ev with
     | .activate 2 | .composerReturn false =>
@@ -1530,7 +1550,7 @@ private def stepDesktopInput (scale120 : Nat) (viewport : Rect) (st : DesktopSta
           scroll := st.scroll.pinBottom
           imeResetGen := st.imeResetGen + 1
           attachCount := 0
-          composer := { st.composer with text := "", cursorOffset := 0, imePreeditText := "" } }
+          composer := { cancelComposition st.composer with text := "", cursorOffset := 0 } }
       else if st.composer.isRunning then
         { st with missionStopped := true, composer := { st.composer with isRunning := false } }
       else st
@@ -2148,11 +2168,7 @@ private def stepMissionMenu (st : DesktopState) (menu : MissionMenu) (ev : Event
     return (st, none)
   | _ =>
     if menu.page != .rename && menu.page != .draftDirectory then return (st, none)
-    let draft := match ev with
-      | .text text => menu.draft.insertText text
-      | .imeBatch db da text preedit _ _ => menu.draft.applyImeBatch db da text preedit
-      | .preedit text _ _ => menu.draft.setPreedit text
-      | _ => menu.draft
+    let draft := editComposition menu.draft ev
     if draft == menu.draft then return (st, none)
     return update { menu with draft }
 
@@ -2228,11 +2244,8 @@ def stepDesktopEvent (scale120 : Nat) (viewport : Rect) (st : DesktopState) (ev 
           return ({ st with selectedMachineId := m.machineId }, some viewport)
     if st.cloudCanCreate || st.cloudAllows "send" then
       let draft := match ev with
-        | .text text => st.cloudDraft.insertTextReplacingSelection text
-        | .imeBatch db da text preedit _ _ => st.cloudDraft.applyImeBatch db da text preedit
-        | .preedit text _ _ => st.cloudDraft.setPreedit text
-        | .composerReturn true => st.cloudDraft.insertTextReplacingSelection "\n"
-        | _ => st.cloudDraft
+        | .composerReturn true => editComposition st.cloudDraft (.text "\n")
+        | _ => editComposition st.cloudDraft ev
       if draft != st.cloudDraft then
         return ({ st with
                   cloudDraft := draft, cloudAttempt := if draft.text == st.cloudDraft.text then st.cloudAttempt else "",
@@ -2264,7 +2277,7 @@ def stepDesktopEvent (scale120 : Nat) (viewport : Rect) (st : DesktopState) (ev 
         st.composer.imePreeditText.isEmpty
       let next := if st.openMission.isNone then
           { next with
-            composer := { st.composer with imePreeditText := "" }
+            composer := cancelComposition st.composer
             imeResetGen := if sameDraftSession then st.imeResetGen else next.imeResetGen }
         else { next with draftProject := "" }
       let next := if navId == 111 then next.openCloud "" else next

@@ -921,14 +921,8 @@ def desktopReducer (rt : Runtime.RuntimeState DesktopState) :
               return ({ st with composer }, dmg)
     if !st.liveData && st.screen == .settingsGeneral && rt.focus.owner == some settingsApiUrlId then
       match ev with
-      | .text text =>
-        let buf := st.settingsApiUrl.insertText text
-        return ({ st with settingsApiUrl := buf }, if buf == st.settingsApiUrl then none else some viewport)
-      | .imeBatch db da text preedit _ _ =>
-        let buf := st.settingsApiUrl.applyImeBatch db da text preedit
-        return ({ st with settingsApiUrl := buf }, if buf == st.settingsApiUrl then none else some viewport)
-      | .preedit text _ _ =>
-        let buf := st.settingsApiUrl.setPreedit text
+      | .text .. | .imeBatch .. | .preedit .. =>
+        let buf := editComposition st.settingsApiUrl ev
         return ({ st with settingsApiUrl := buf }, if buf == st.settingsApiUrl then none else some viewport)
       | .composerReturn _ =>
         return (st, none)
@@ -2145,7 +2139,7 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
   let transcript := DesktopState.forScreen .missionTranscript cfg.darkTheme cfg.scale120
   let editing := { transcript with composer := transcript.composer.insertText "alpha beta gamma" }
   let ((_, _, _, hits, focusOrder), scrollRegions) ← renderDesktopView { rt with app := editing }
-  let editorOk := Id.run do
+  let editorOk ← show IO Bool from do
     let some r := scrollRegions.find? (·.id == Widgets.composerViewportId) | return false
     let rows := editorRows r.textLines editing.composer.text.length
     let some first := rows[0]?.bind (fun row => row.stops.find? (·.1 == 6)) | return false
@@ -2173,6 +2167,18 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     let onCloud := { ready with screen := .cloud }
     unless onCloud.cloudCanCreate && !ready.cloudCanCreate do return false
     let (clicked, _) := reduce ready (.pointerButton left rowY 0x110 true)
+    let (active, _) := reduce clicked (.preedit "ni" 1 1)
+    unless active.composer.imeCursorScalar == some 1 && editorCaretPos active.composer == 7 do return false
+    let ((_, _, _, activeHits, _), activeRegions) ← renderDesktopView { rt with app := active }
+    let some region := activeRegions.find? (·.id == Widgets.composerViewportId) | return false
+    let activeRows := editorRows region.textLines active.composer.displayText.length
+    let some stop := activeRows[0]?.bind (fun row => row.stops.find? (·.1 == 7)) | return false
+    let composing := desktopReducer { rt with app := active, hitRegions := activeHits, scrollRegions := activeRegions }
+    let inside := region.bounds.x + pxToSub 2 + stop.2
+    let (placed, _) := composing active (.pointerButton inside rowY 0x110 true)
+    let (committed, _) := composing placed (.imeBatch 0 0 "你" "" 0 0)
+    unless placed.composer.cursorOffset == 6 && placed.composer.imeCursorScalar == some 1 &&
+        committed.composer.text == "alpha 你beta gamma" && committed.composer.imeCursorScalar.isNone do return false
     let (same, focused) := reduce { clicked with composerDragOwner := none } (.pointerButton left rowY 0x110 true)
     unless focused.isSome && same.composer == clicked.composer && clicked.cloudDraft == ready.cloudDraft do return false
     for ev in [Event.composerReturn false, .key 0xff1b 0 .pressed, .pointerButton left rowY 0x111 true,
@@ -2218,8 +2224,14 @@ def runSelfTest (cfg : Runtime.RuntimeConfig) (initSt : DesktopState) : IO UInt3
     let (clicked, _) := reduce moved (.pointerButton left y 0x110 true)
     let (selected, _) := reduce clicked (.pointerMove right y)
     let (released, _) := reduce selected (.pointerButton right y 0x110 false)
-    let (ime, _) := reduce released (.imeBatch 0 0 "你" "" 0 0)
-    unless ime.cloudDraft.text.startsWith "alpha beta gamma\nalpha 你 gamma\n" && ime.cloudDraft.selectionAnchor.isNone do return false
+    let (pre, _) := reduce released (.imeBatch 0 0 "" "你i" 3 3)
+    let (movedCaret, damage) := reduce pre (.preedit "你i" 99 99)
+    unless pre.cloudDraft.imeCursorScalar == some 1 && editorCaretPos pre.cloudDraft == 28 &&
+        movedCaret.cloudDraft.imeCursorScalar == some 2 && damage.isSome &&
+        (pre.clearAllPreedit).cloudDraft.imeCursorScalar.isNone do return false
+    let (ime, _) := reduce movedCaret (.imeBatch 0 0 "你" "" 0 0)
+    unless ime.cloudDraft.text.startsWith "alpha beta gamma\nalpha 你 gamma\n" &&
+        ime.cloudDraft.selectionAnchor.isNone && ime.cloudDraft.imeCursorScalar.isNone do return false
     let (typed, _) := reduce released (.text "B")
     let (bottom, _) := reduce moved (.scrollTo r.id (r.limitY + 1))
     return clicked.cloudDraft.cursorOffset == 23 && selected.cloudDraft.selectedText == "beta" &&

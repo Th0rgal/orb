@@ -60,6 +60,7 @@ structure InlineRenameState where
   cursor : Nat
   selectAll : Bool := true
   preedit : String := ""
+  imeCursorScalar : Option Nat := none
   boxRect : Rect     -- logical px rect inside the sidebar
   deriving Repr, BEq, Inhabited
 
@@ -422,6 +423,15 @@ def inlineRenameRect (m : WpeSidebar.Model) (sidebarW rowIdx : Nat) (mode : Stri
   | none =>
     ⟨6 + leadPad, 35 + (rowIdx : Int) * 31 + 3, max 64 ((sidebarW : Int) - 12 - leadPad), 24⟩
 
+private def InlineRenameState.withPreedit (ir : InlineRenameState) (text : String) (cb ce : Int) : InlineRenameState :=
+  { ir with preedit := text, imeCursorScalar := preeditCursorScalar text cb ce }
+
+private def InlineRenameState.preeditOffset (ir : InlineRenameState) : Nat :=
+  min ir.preedit.length (ir.imeCursorScalar.getD ir.preedit.length)
+
+private def InlineRenameState.caretPos (ir : InlineRenameState) : Nat :=
+  (if ir.selectAll then 0 else min ir.cursor ir.text.length) + ir.preeditOffset
+
 /-- Use the same independently shaped prefix, composition and suffix on both
     paint and hit-test paths. Preedit replaces a selection only on commit. -/
 private def InlineRenameState.editorRuns (ir : InlineRenameState) (theme : Theme) : List InlineRun :=
@@ -431,9 +441,11 @@ private def InlineRenameState.editorRuns (ir : InlineRenameState) (theme : Theme
   let cur := min ir.cursor cs.length
   let before := if ir.selectAll then (if ir.preedit.isEmpty then ir.text else "") else String.ofList (cs.take cur)
   let after := if ir.selectAll then "" else String.ofList (cs.drop cur)
+  let pre := ir.preedit.toList
+  let composition := [String.ofList (pre.take ir.preeditOffset), String.ofList (pre.drop ir.preeditOffset)]
   LeanUI.Widgets.buildComposerEditorRuns (
     (if before.isEmpty then [] else [synth style before]) ++
-    (if ir.preedit.isEmpty then [] else [synth { style with color := theme.palette.accent, underline := true } ir.preedit]) ++
+    ((composition.filter (!·.isEmpty)).map (synth { style with color := theme.palette.accent, underline := true })) ++
     (if after.isEmpty then [] else [synth style after]))
 
 private def InlineRenameState.clickAtPx (ir : InlineRenameState) (runs : List InlineRun)
@@ -443,9 +455,7 @@ private def InlineRenameState.clickAtPx (ir : InlineRenameState) (runs : List In
   let rows := editorRows lines (ir.text.length + ir.preedit.length)
   let buf : LeanUI.Widgets.ComposerBuffer := { text := ir.text, cursorOffset := ir.cursor, imePreeditText := ir.preedit }
   let x := relXSub - pxToSub (if ir.selectAll then 8 else 6)
-  -- The painted caret takes two pixels between the composition and suffix.
-  let stop := min ir.text.length ir.cursor + ir.preedit.length
-  let caret := rows.head?.bind fun row => row.stops.find? (·.1 == stop)
+  let caret := rows.head?.bind fun row => row.stops.find? (·.1 == ir.caretPos)
   let x := match caret with
     | some (_, cx) => if !ir.selectAll && x > cx then max (Int.ofNat cx) (x - pxToSub 2) else x
     | none => x
@@ -454,16 +464,17 @@ private def InlineRenameState.clickAtPx (ir : InlineRenameState) (runs : List In
 /-- Insert printable text into an `InlineRenameState` at `ir.cursor` (or replacing all if `selectAll`). -/
 def inlineInsert (ir : InlineRenameState) (raw : String) : InlineRenameState :=
   let cleanChars := raw.toList.filter fun c => c.toNat ≥ 0x20 && c.toNat != 0x7f && c != '\t' && c != '\n' && c != '\r'
-  if cleanChars.isEmpty then { ir with preedit := "" }
+  let ir := ir.withPreedit "" 0 0
+  if cleanChars.isEmpty then ir
   else if ir.selectAll then
     let capped := cleanChars.take 200
-    { ir with text := String.ofList capped, cursor := capped.length, selectAll := false, preedit := "" }
+    { ir with text := String.ofList capped, cursor := capped.length, selectAll := false }
   else
     let chars := ir.text.toList
     let pos := min ir.cursor chars.length
     let combined := (chars.take pos ++ cleanChars ++ chars.drop pos).take 200
     let nextCur := min combined.length (pos + cleanChars.length)
-    { ir with text := String.ofList combined, cursor := nextCur, selectAll := false, preedit := "" }
+    { ir with text := String.ofList combined, cursor := nextCur, selectAll := false }
 
 /-- Outcome of a key press inside the inline row rename editor. -/
 inductive InlineKeyAction where
@@ -483,7 +494,7 @@ def inlineOnKey (ir : InlineRenameState) (sym mods : UInt32) : InlineKeyAction :
   let len := chars.length
   let cur := min ir.cursor len
   if !ir.preedit.isEmpty && (sym == 0xff1b || sym == 0xff08) then
-    return .edit { ir with preedit := "" }
+    return .edit (ir.withPreedit "" 0 0)
   if sym == 0xff1b then return .cancel
   if sym == 0xff0d || sym == 0xff8d then return .commit
   if exclusivePrimary && lower == 0x61 then
@@ -937,7 +948,7 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
       | .text t =>
         app := { app with inlineRename := some (inlineInsert ir t) }
         damage := full rt
-      | .imeBatch before after commit pre _ _ =>
+      | .imeBatch before after commit pre cb ce =>
         let base :=
           if before + after > 0 && !ir.selectAll then
             let cs := ir.text.toList
@@ -946,14 +957,12 @@ def pollFrame (shape : ShapeFn) (rt : RuntimeState App) : IO (App × Damage) := 
             let a0 := min cs.length (cur + after)
             { ir with text := String.ofList (cs.take b0 ++ cs.drop a0), cursor := b0 }
           else ir
-        let next :=
-          if !commit.isEmpty then { (inlineInsert base commit) with preedit := pre }
-          else { base with preedit := pre }
+        let next := (if commit.isEmpty then base else inlineInsert base commit).withPreedit pre cb ce
         if next != ir then
           app := { app with inlineRename := some next }
           damage := full rt
-      | .preedit pre _ _ =>
-        let next := { ir with preedit := pre }
+      | .preedit pre cb ce =>
+        let next := ir.withPreedit pre cb ce
         if next != ir then
           app := { app with inlineRename := some next }
           damage := full rt
@@ -1515,8 +1524,7 @@ def view (shape : ShapeFn) (rt : RuntimeState App) : IO (FrameView × List Scrol
             palC.accentMuted (CornerRadii.uniform (pxToSub 2)) BorderStyle.none
             [chromeLabel (pxToSub 18) runs]]
         else
-          let split := if ir.selectAll then ir.preedit.length else min ir.cursor ir.text.length + ir.preedit.length
-          let (before, after) := runs.partition fun run => run.editorStart.getD 0 < split
+          let (before, after) := runs.partition fun run => run.editorStart.getD 0 < ir.caretPos
           let label := fun rs => if List.isEmpty rs then [] else [chromeLabel (pxToSub 18) rs]
           label before ++ [caretNode] ++ label after
       let inputBox := WidgetNode.rrect
@@ -1747,16 +1755,20 @@ def selfTest : IO Unit := do
   let clicked := ir0.clickAtPx [measured] (pxToSub 19)
   unless clicked.cursor == 1 && !clicked.selectAll && subToDevice 192 (221 * 64) == 354 do
     throw (IO.userError "WpeShell: inline rename measured caret or fractional rounding")
-  let composed := { ir0 with cursor := 1, selectAll := false, preedit := "你好" }
+  let composed := clicked.withPreedit "你好" 3 3
   let parts := composed.editorRuns orbDarkTheme
   let adv := max (pxToSub 6) (style.sizeSub / 2)
   let inside := composed.clickAtPx parts (pxToSub 6 + 2 * adv)
   let beyond := composed.clickAtPx parts (pxToSub 8 + 4 * adv)
-  unless inside.cursor == 1 && beyond.cursor == 2 && (inlineInsert beyond "é").text == "Oléd" do
+  let committed := inlineInsert inside "你"
+  unless composed.caretPos == 2 && parts.map (·.editorStart) == [some 0, some 1, some 2, some 3] &&
+      inside.cursor == 1 && committed.text == "O你ld" && committed.imeCursorScalar.isNone &&
+      beyond.cursor == 2 && (inlineInsert beyond "é").text == "Oléd" do
     throw (IO.userError "WpeShell: inline preedit hit mapping")
-  let pending := { ir0 with preedit := "ni" }
+  let pending := ir0.withPreedit "ni" 1 1
   let .edit restored := inlineOnKey pending 0xff1b 0 | throw (IO.userError "inline preedit cancel")
-  unless restored.text == "Old" && restored.selectAll && (inlineInsert pending "你").text == "你" do
+  unless pending.caretPos == 1 && restored.imeCursorScalar.isNone && restored.text == "Old" &&
+      restored.selectAll && (inlineInsert pending "你").text == "你" do
     throw (IO.userError "WpeShell: preedit cancellation or replacement")
   let ir1 := inlineInsert ir0 "New!"
   let .edit ir2 := inlineOnKey ir1 0xff08 0 | throw (IO.userError "WpeShell: inline BackSpace")
