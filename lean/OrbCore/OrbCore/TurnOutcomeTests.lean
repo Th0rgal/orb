@@ -214,6 +214,78 @@ def verifyManagedWorkerLoss (root : String) : IO Unit := do
       (← cellOf store.missionsDb "SELECT terminal_reason FROM missions WHERE id=?1;" #[cMid]) == "cancelled" &&
       (← cellOf store.missionsDb "SELECT execution_state FROM mission_runs WHERE mission_id=?1;" #[cMid]) == "terminal")
       "startup reconciliation settles active mission whose remote_node_jobs row is already cancelled"
+    -- A-02: A direct-billed cancelled orphan with checkpointed native token usage must commit
+    -- those counters on startup reconciliation before clearing answer_checkpoint, while
+    -- proxied jobs and anonymous partial agy pages remain uncharged.
+    let cuMid := "managed-cancelled-orphan-usage-mission"
+    let cuJob := "managed-cancelled-orphan-usage-job"
+    insert store.missionsDb
+      ("INSERT INTO missions(id,status,backend,model_override,owner_user_id,run_generation,placement_job_id,placement_kind) " ++
+       "VALUES(?1,'active','grok','grok-4','alice',1,?2,'managed');") #[cuMid, cuJob]
+    let .ok _ ← store.missionsDb.mu.atomically do
+      insertMissionRunUnlocked store.missionsDb "cancelled-orphan-usage-run" cuMid "1" "running" "" cuJob "t0" true cuJob dNode
+      | throw (IO.userError "cancelled orphan usage fixture run")
+    insert store.missionsDb
+      ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,updated_at) " ++
+       "VALUES(?1,?2,?3,'cancelled',json_object('proxy_token_sha256',NULL),'t0');") #[cuJob, cuMid, dNode]
+    let cuCheckpoint := renderCompact (.obj #[
+      ("mission", .str cuMid), ("job", .str cuJob), ("generation", .str "1"), ("offset", .str "128"),
+      ("text", .str "partial"), ("partial", .bool true), ("tool", .bool false), ("last_id", .str ""),
+      ("activity", .bool true), ("session", .null), ("error", .null), ("model", .str "grok-4"),
+      ("input", .nat 29), ("output", .nat 11), ("cached", .nat 5)
+    ])
+    insert store.missionsDb
+      "INSERT INTO remote_log_offsets(job_id,published_offset,updated_at,terminal_code,answer_checkpoint) VALUES(?1,128,'t0','',?2);"
+      #[cuJob, cuCheckpoint]
+    let cpProxiedMid := "managed-cancelled-proxied-mission"
+    let cpProxiedJob := "managed-cancelled-proxied-job"
+    let proxiedDigest := missionProxyTokenSha256 "proxied-orphan-token"
+    insert store.missionsDb
+      ("INSERT INTO missions(id,status,backend,owner_user_id,run_generation,placement_job_id,placement_kind) " ++
+       "VALUES(?1,'active','grok','alice',1,?2,'managed');") #[cpProxiedMid, cpProxiedJob]
+    let .ok _ ← store.missionsDb.mu.atomically do
+      insertMissionRunUnlocked store.missionsDb "cancelled-proxied-run" cpProxiedMid "1" "running" "" cpProxiedJob "t0" true cpProxiedJob dNode
+      | throw (IO.userError "cancelled proxied fixture run")
+    insert store.missionsDb
+      ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,updated_at) " ++
+       "VALUES(?1,?2,?3,'cancelled',json_object('proxy_token_sha256',?4),'t0');") #[cpProxiedJob, cpProxiedMid, dNode, proxiedDigest]
+    let cpProxiedCk := renderCompact (.obj #[
+      ("mission", .str cpProxiedMid), ("job", .str cpProxiedJob), ("generation", .str "1"), ("offset", .str "64"),
+      ("text", .str "p"), ("partial", .bool true), ("tool", .bool false), ("last_id", .str ""),
+      ("activity", .bool true), ("session", .null), ("error", .null), ("model", .str "grok-4"),
+      ("input", .nat 50), ("output", .nat 20), ("cached", .nat 0)
+    ])
+    insert store.missionsDb
+      "INSERT INTO remote_log_offsets(job_id,published_offset,updated_at,terminal_code,answer_checkpoint) VALUES(?1,64,'t0','',?2);"
+      #[cpProxiedJob, cpProxiedCk]
+    let agyAnonMid := "managed-cancelled-agy-anon-mission"
+    let agyAnonJob := "managed-cancelled-agy-anon-job"
+    insert store.missionsDb
+      ("INSERT INTO missions(id,status,backend,owner_user_id,run_generation,placement_job_id,placement_kind) " ++
+       "VALUES(?1,'active','antigravity','alice',1,?2,'managed');") #[agyAnonMid, agyAnonJob]
+    let .ok _ ← store.missionsDb.mu.atomically do
+      insertMissionRunUnlocked store.missionsDb "cancelled-agy-anon-run" agyAnonMid "1" "running" "" agyAnonJob "t0" true agyAnonJob dNode
+      | throw (IO.userError "cancelled agy anon fixture run")
+    insert store.missionsDb
+      ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json,updated_at) " ++
+       "VALUES(?1,?2,?3,'cancelled',json_object('proxy_token_sha256',NULL),'t0');") #[agyAnonJob, agyAnonMid, dNode]
+    let agyAnonCk := renderCompact (.obj #[
+      ("mission", .str agyAnonMid), ("job", .str agyAnonJob), ("generation", .str "1"), ("offset", .str "64"),
+      ("text", .str "p"), ("partial", .bool true), ("tool", .bool false), ("last_id", .str ""),
+      ("activity", .bool true), ("session", .null), ("error", .null), ("model", .str "gemini-3"),
+      ("input", .nat 80), ("output", .nat 10), ("cached", .nat 0)
+    ])
+    insert store.missionsDb
+      "INSERT INTO remote_log_offsets(job_id,published_offset,updated_at,terminal_code,answer_checkpoint) VALUES(?1,64,'t0','',?2);"
+      #[agyAnonJob, agyAnonCk]
+    discard <| reattachActiveRemoteJobsOnStartup store (some mc) none none sup root
+    discard <| reattachActiveRemoteJobsOnStartup store (some mc) none none sup root
+    check ((← cellOf store.missionsDb "SELECT status||':'||terminal_reason FROM missions WHERE id=?1;" #[cuMid]) == "cancelled:cancelled" &&
+      (← cellOf store.missionsDb "SELECT answer_checkpoint FROM remote_log_offsets WHERE job_id=?1;" #[cuJob]) == "" &&
+      (← cellOf store.missionsDb "SELECT inp||':'||outp||':'||cached FROM remote_usage_receipts WHERE mission_id=?1 AND job_id=?2 AND generation=1;" #[cuMid, cuJob]) == "29:11:5" &&
+      (← cellOf store.missionsDb "SELECT COUNT(*)||':'||COALESCE(SUM(input_tokens),0)||':'||COALESCE(SUM(output_tokens),0)||':'||COALESCE(SUM(cache_read_tokens),0) FROM proxy_usage WHERE mission_id=?1;" #[cuMid]) == "1:29:11:5" &&
+      (← cellOf store.missionsDb "SELECT COUNT(*) FROM proxy_usage WHERE mission_id IN (?1,?2);" #[cpProxiedMid, agyAnonMid]) == "0")
+      "startup cancellation recovers direct-billed checkpointed native usage once before clearing checkpoint and skips proxied or anonymous agy checkpoints"
   finally
     closeCoreStore store
     closeManagedComputeStore mc
@@ -1038,9 +1110,61 @@ private def verifyPlanCancelOrder (root : String) : IO Unit := do
       if mode == "provider" then
         -- Recreate the interval between receipt commit and plan settlement.
         seedPlanLoan store "m" "job"
+        OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
+          ({ st with logins := #[{ account := "fixture", harness := "pi" }] }, ())
+        sql ("UPDATE remote_node_jobs SET payload_json=json_set(" ++
+             "CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END," ++
+             "'$.pending_plan_settlement','provider_error'," ++
+             "'$.pending_plan_error','provider authentication required'," ++
+             "'$.pending_plan_at',100) WHERE mission_id='m' AND job_id='job';")
         let .ok false ← late | throw (IO.userError "provider winner replay")
         check (← hasPlanLoan store "m" "job") "late stop stole the provider winner's loan"
+        -- A-01: Restart recovery must finish the committed provider_error obligation,
+        -- park the sign-in as reconnect, clear pending_plan_settlement, and keep replacement loans.
+        recoverLostPlanGrants store
+        check (!(← hasPlanLoan store "m" "job") && (← hasPlanLoan store "m" "replacement"))
+          "restart finishes crashed provider_error grant without touching replacement"
+        let recoveredState ← OrbCore.GoogleAiPlanAccounts.load store.rootDir
+        check ((recoveredState.logins[0]?.map (·.status)) == some "reconnect")
+          "restart preserves provider_error sign-in reconnect outcome after crash"
+        check ((← cellOf store.missionsDb
+            "SELECT COALESCE(json_extract(payload_json,'$.pending_plan_settlement'),'') FROM remote_node_jobs WHERE job_id='job';") == "")
+          "restart clears completed pending_plan_settlement obligation"
+      else
+        -- A-01 (non-provider cancel/watchdog crash before abandonRemoteTurn):
+        seedPlanLoan store "m" "job"
+        sql ("UPDATE remote_node_jobs SET payload_json=json_set(" ++
+             "CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END," ++
+             "'$.pending_plan_settlement','abandon') WHERE mission_id='m' AND job_id='job';")
+        recoverLostPlanGrants store
+        check (!(← hasPlanLoan store "m" "job") && (← hasPlanLoan store "m" "replacement"))
+          s!"{mode} restart abandons crashed cancel grant without touching replacement"
+        let recoveredState ← OrbCore.GoogleAiPlanAccounts.load store.rootDir
+        check ((recoveredState.logins[0]?.map (·.status)) == some "ok")
+          s!"{mode} restart abandon leaves sign-in ok"
     finally closeCoreStore store
+  -- A-03: Definite submission rejection (`submitting -> failed` with zero `mission_runs` rows)
+  -- crashing before post-transaction grant abandonment and proxy-token revocation must recover
+  -- on restart without disturbing still-ambiguous `uncertain`/`submitting` submissions.
+  let .ok rejStore ← openCoreStore s!"{root}/plan-rejected-submission-crash" | throw (IO.userError "rejected submission store")
+  try
+    let rsql := usageFixtureSql rejStore
+    rsql "INSERT INTO missions(id,status,run_generation) VALUES('m-rej','awaiting_user',1);"
+    let .ok rejTok ← mintMissionProxyToken rejStore "m-rej" "" 2000000000
+      | throw (IO.userError "rejected submission proxy token mint")
+    let rejSha := missionProxyTokenSha256 rejTok
+    rsql ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json) " ++
+          s!"VALUES('j-rej-failed','m-rej','node','failed',json_object('proxy_token_sha256','{rejSha}'));")
+    rsql ("INSERT INTO remote_node_jobs(job_id,mission_id,node_id,state,payload_json) " ++
+          "VALUES('j-rej-uncertain','m-rej','node','uncertain','{}');")
+    seedPlanLoan rejStore "m-rej" "j-rej-failed"
+    seedPlanLoan rejStore "m-rej" "j-rej-uncertain"
+    recoverLostPlanGrants rejStore
+    check (!(← hasPlanLoan rejStore "m-rej" "j-rej-failed") &&
+      (← hasPlanLoan rejStore "m-rej" "j-rej-uncertain") &&
+      (← cellOf rejStore.missionsDb "SELECT COUNT(*) FROM mission_proxy_tokens WHERE mission_id='m-rej' AND revoked=0;") == "0")
+      "restart abandons definitively failed unattached submission grant and revokes its proxy token while retaining uncertain submissions"
+  finally closeCoreStore rejStore
 
 /-- A 404 that lost the race to attachment must not interrupt the winner
     or release its grant. A negative probe at the lease boundary is premature. -/
