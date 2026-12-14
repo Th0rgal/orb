@@ -11347,9 +11347,9 @@ def dispatchCoreRequest (st : CoreAppState) (req : HttpRequest) (nowEpochSec : U
           let isCollectionAction :=
             mid == "search" || (segs.length == 4 && (mid == "reconcile" || mid == "reconcile-pending"))
           let isBtwContextOnly := sub == ["btw", "context"]
-          -- POST status owns its notifications. A successful response may
-          -- also be a replay, which must not invalidate either view.
-          let handledStatus := req.method == "POST" && sub == ["status"]
+          -- Both routes use the same status handler. Only it knows whether
+          -- the store committed a change or replayed a previous success.
+          let handledStatus := req.method == "POST" && (sub == ["status"] || sub == ["transfer-archive"])
           if !mid.isEmpty && !isCollectionAction && !isBtwContextOnly && !handledStatus then
             let kind :=
               if sub == ["settings"] || sub == ["cyber"] || sub == ["permission-mode"] || sub == ["budget"] then

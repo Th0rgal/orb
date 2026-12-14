@@ -2125,6 +2125,14 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
       "VALUES('tc-late','t-src',2,1,9999999999,'child_mission_terminal','notify-parent:t-old','t-old','notify-parent');") #[]
     let (replay, replayBody) ← transfer revision generation
     check (replay == 200 && replayBody == bodyOk) "a lost response can be replayed with the original fences"
+    -- Drain the ordered queue before legacy repair can mask an extra
+    -- source hint from the dedicated route's success or replay.
+    emitMissionPresentationNotice store "t-replay-barrier" "mission_updated"
+    for _ in [:100] do
+      if (← notices.get).contains "t-replay-barrier" then break
+      IO.sleep 10
+    check ((← notices.get) == #["t-src", "t-dst", "t-replay-barrier"])
+      s!"the dedicated handoff and replay refresh each endpoint exactly once (got {← notices.get})"
     let currentGeneration ← cellOf "SELECT run_generation FROM missions WHERE id='t-src';"
     for (rev, gen) in #[(revision, currentGeneration), (committed, generation)] do
       let (rejected, _) ← transfer rev gen
@@ -2200,7 +2208,7 @@ def testTransferArchiveSuccessor (root : String) : IO Unit := do
     stopNotices
     -- Two transfer pairs, plain ancestor archive, source reopen and a
     -- fresh pair. No extra source hint on replay or repeated pause.
-    check ((← notices.get) == #["t-src", "t-dst", "t-src", "t-dst",
+    check ((← notices.get) == #["t-src", "t-dst", "t-replay-barrier", "t-src", "t-dst",
         "t-grand", "t-src", "t-src", "t-fresh", "t-barrier"])
       s!"both views refresh once per committed handoff, including legacy repair (got {← notices.get})"
   finally closeCoreStore store
