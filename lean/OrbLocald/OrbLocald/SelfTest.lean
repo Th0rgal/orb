@@ -129,6 +129,28 @@ private def runCoreAccountsChecks (stateDir : String) : IO (Nat × Nat) := do
   total := total + 1
   if (← assertTrue "core_accounts_refusals_are_clear_and_never_carry_the_token" refusalsOk) then passed := passed + 1
 
+  -- Pi uses the requested plan directly. An unrelated grant never reaches disk.
+  let plan := "google-ai-ultra/gemini-4-neon"
+  let planPath := System.FilePath.mk root / "plan-home" / "pi" / "m-plan" / "auth.json"
+  let fixture := OrbBin.PosixExt.base64Encode "{}".toUTF8
+  let response := fun (model : String) => fakeCore 201 (renderCompact (.obj #[
+    ("mission_id", .str "m-plan"), ("harness", .str "pi"), ("model", .str model),
+    ("account_id", .str "fixture"), ("lease", .str "fixture-lease"), ("login_b64", .str fixture)]))
+  let bin := (← IO.appPath).toString
+  callsRef.set #[]
+  let wrong ← coreAccountsSetup (response "google-ai-ultra/gemini-4-carbon") "pi" plan base root "m-plan" bin
+  let refused := isErr wrong "does not match" && !(← planPath.pathExists)
+  let correct ← coreAccountsSetup (response plan) "pi" plan base root "m-plan" bin
+  let mut exact := false
+  if let .ok setup := correct then
+    exact := setup.model == some plan && setup.accountId? == some "fixture" && (← planPath.pathExists)
+    finishCorePlanTurn (response plan) "pi" setup none
+  let grantPath := "/api/control/missions/m-plan/google-ai-plan-grant"
+  let planOk := refused && exact && !(← planPath.pathExists) &&
+    (← callsRef.get) == #[grantPath, grantPath, "/api/google-ai-plan/turn-login"]
+  total := total + 1
+  if (← assertTrue "core_plan_grant_must_match_local_turn_then_finish" planOk) then passed := passed + 1
+
   -- Antigravity, as on a fleet node: the account Core chose, its login only in the mission's
   -- private home, every request through its VPN exit, the login gone after the turn.
   let access := "fixture-access-not-a-real-token"

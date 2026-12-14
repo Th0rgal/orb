@@ -81,8 +81,8 @@ private def mkTestApp (store : CoreStore) (root : String)
     (rHub? : Option RelayHub := none)
     (remSup? : Option RemoteJobSupervisor := none)
     (warmMgr? : Option WarmHarnessManager := none)
-    (telem? : Option TelemetrySink := none) : IO (CoreAppState × String × String) := do
-  let nowSec ← coreEpochSec
+    (telem? : Option TelemetrySink := none) (clock? : Option UInt64 := none) : IO (CoreAppState × String × String) := do
+  let nowSec ← match clock? with | some t => pure t | none => coreEpochSec
   let jwtSec := "r18-liveness-jwt-secret-0123456789abcdef"
   let cfg : CoreConfig := {
     host := "127.0.0.1"
@@ -887,7 +887,17 @@ def testLocalSupervisionAndScopes (root : String) : IO Unit := do
       let gs ← mgr.activeGroupsRef.get
       pure ((gs.find? (fun p => p.1 == "m-drain")).map fun p => p.2.pid)
     let some drainPid := drainPid? | throw (IO.userError "r18 liveness: drain process not registered")
+    missionSql store.missionsDb "m-bg-drain" "waiting_background" "local" 4
+    -- Keep this unrelated fixture out of the subsequent same-boot watcher.
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET node_boot_epoch=0 WHERE id='m-bg-drain';" #[])
+    discard <| require (← mintMissionProxyToken store "m-bg-drain" "" (nowSec + 86400))
+    let .ok _ ← startHarnessTurn mgr "m-bg-drain" "codex" sleeperPath workDir "shutdown" 4 none none none .bypassPermissions "local"
+      | throw (IO.userError "r18 liveness: background drain fixture failed")
     let drained ← drainLocalHarnessRunsOnShutdown app
+    let bgLive ← count store.missionsDb "SELECT COUNT(*) FROM mission_proxy_tokens WHERE mission_id='m-bg-drain' AND revoked=0;"
+    let bgStatus ← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-bg-drain';"
+    check (bgLive == 0 && bgStatus == "waiting_background") "RUN-01 drain revokes background tokens without changing status"
     check (drained == 1) s!"RUN-01 shutdown drained active local run (got {drained})"
     let drainReason ← queryCell store.missionsDb "SELECT terminal_reason FROM missions WHERE id='m-drain';"
     let drainRec ← count store.missionsDb "SELECT COUNT(*) FROM mission_events WHERE mission_id='m-drain' AND event_type='recovery_receipt';"
@@ -942,8 +952,28 @@ def testLocalSupervisionAndScopes (root : String) : IO Unit := do
       { unitName := "orb-mission-m-sc-ghost.scope", missionId := "m-sc-ghost", startedSec := nowSec - 60, isNodeScope := false },
       { unitName := "orb-node-job-99.scope", missionId := "m-sc-done", startedSec := nowSec - 99999, isNodeScope := true }
     ]
-    let fakeStop (u : String) : IO Bool := do stoppedRef.modify (·.push u); return true
+    discard <| require (← mintMissionProxyToken store "m-sc-done" "" (nowSec + 86400))
+    let fakeStop (u : String) : IO Bool := do
+      stoppedRef.modify (·.push u)
+      if u == "orb-mission-m-sc-done.scope" then
+        discard <| require (← execParamQuery store.missionsDb
+          "UPDATE missions SET status='active',run_generation=2 WHERE id='m-sc-done';" #[])
+        discard <| require (← mintMissionProxyToken store "m-sc-done" "" (nowSec + 86401))
+      return true
     let scReaped ← reapOrphanedCoreScopes app nowSec (some fakeScopes) (some fakeStop)
+    let live ← count store.missionsDb
+      "SELECT count(*) FROM mission_proxy_tokens WHERE mission_id='m-sc-done' AND revoked=0 AND expires_at_epoch=CAST(?1 AS INTEGER);"
+      #[toString (nowSec + 86401)]
+    let old ← count store.missionsDb
+      "SELECT count(*) FROM mission_proxy_tokens WHERE mission_id='m-sc-done' AND revoked=1 AND expires_at_epoch=CAST(?1 AS INTEGER);"
+      #[toString (nowSec + 86400)]
+    check (old == 1 && live == 1) "RUN-03 a delayed scope stop revokes only the old token"
+    discard <| require (← mintMissionProxyToken store "m-sc-ghost" "" (nowSec + 86400))
+    let missed ← reapOrphanedCoreScopes app nowSec
+      (some (pure #[{ unitName := "orb-mission-m-sc-ghost.scope", missionId := "m-sc-ghost" }]))
+      (some (fun _ => pure false))
+    let ghostLive ← count store.missionsDb "SELECT COUNT(*) FROM mission_proxy_tokens WHERE mission_id='m-sc-ghost' AND revoked=0;"
+    check (missed == 0 && ghostLive == 0) "RUN-03 deleted scope disappearance cannot strand a token"
     let stopped ← stoppedRef.get
     check (scReaped == 3 && stopped.contains "orb-mission-m-sc-done.scope" && stopped.contains "orb-mission-m-sc-ghost.scope" &&
            stopped.contains "orb-mission-m-sc-zombie.scope" &&
@@ -1777,6 +1807,18 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-orphan';") == "terminal")
         "C2: fenced cancellation still closes its own orphan run"
 
+      -- The replaced job can still have a loan. Only its durable terminal
+      -- receipt permits abandoning that exact loan, even after a retry.
+      let loan := fun (mission jobId : String) =>
+        ({ mission, jobId, account := "test", harness := "pi", tokenSha := jobId,
+           startedAt := 1, expires := 9999999999 } : OrbCore.GoogleAiPlanAccounts.Lease)
+      OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
+        ({ st with leases := #[loan "m-c2-busy" "job-c2-live", loan "m-c2-busy" "job-c2-other",
+          loan "m-c2-replaced" "cancelled-old", loan "m-c2-replaced" "replacement"] }, ())
+      let held := fun (job : String) => do
+        return (← OrbCore.GoogleAiPlanAccounts.load store.rootDir).leases.any (·.jobId == job)
+      check (← held "cancelled-old") "C2: old loan present before cancellation"
+
       -- Stale generation & mismatched jobId refused on active mission
       let appliedStaleGen ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 1)
       check (!appliedStaleGen) "C2: late cancel refused on stale generation (1 < 2)"
@@ -1800,6 +1842,10 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-replaced';") == "terminal")
         "C2: same-generation replacement does not strand a cancelled run"
 
+      check (!(← held "cancelled-old") && (← held "replacement"))
+        "C2: superseded cancellation releases only its own loan"
+      check (← held "job-c2-live") "C2: wrong generation cannot release the current job"
+
       -- A failed notice must leave the run and its checkpoint reattachable.
       discard <| require (← execParamQuery store.missionsDb
         ("INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES " ++
@@ -1813,6 +1859,7 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
       let failedCancel ← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 2
       discard <| require (← execParamQuery store.missionsDb "DROP TRIGGER c2_cancel_fail;" #[])
       check (!failedCancel.isOk) "C2: failed notice insertion reported"
+      check (← held "job-c2-live") "C2: failed notice retains the loan for retry"
       check ((← queryCell store.missionsDb "SELECT status FROM missions WHERE id='m-c2-busy';") == "active")
         "C2: failed cancel notice rolls back mission"
       check ((← queryCell store.missionsDb "SELECT execution_state FROM mission_runs WHERE id='c2-live';") == "running")
@@ -1832,8 +1879,36 @@ def testCategoryC2LifecycleFencing (root : String) : IO Unit := do
         "C2: matching cancel never closes a different job"
       check ((← queryCell store.missionsDb "SELECT answer_checkpoint FROM remote_log_offsets WHERE job_id='job-c2-live';").isEmpty)
         "C2: committed cancellation clears its checkpoint"
+      check (!(← held "job-c2-live") && (← held "job-c2-other"))
+        "C2: committed cancellation releases only its own loan"
+      -- A later reservation belongs to a distinct job on this same mission.
+      OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
+        ({ st with leases := st.leases.push (loan "m-c2-busy" "job-c2-next") }, ())
+      check (← held "job-c2-next") "C2: replacement loan present before stale completion"
+      -- The stale completion can arrive after the current turn already settled.
+      discard <| require (← execParamQuery store.missionsDb
+        ("CREATE TRIGGER c2_close_fail BEFORE UPDATE ON mission_runs WHEN OLD.id='c2-other' " ++
+         "BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;") #[])
+      let retire := retireSupersededRemoteTurn store "m-c2-busy" "job-c2-other" 1 "completed" nowIso
+      check (!(← retire).isOk && (← held "job-c2-other")) "C2: failed run closure retains the loan"
+      discard <| require (← execParamQuery store.missionsDb "DROP TRIGGER c2_close_fail;" #[])
+      for _ in [:2] do
+        require (← retire)
+        check (!(← held "job-c2-other") && (← held "job-c2-next"))
+          "C2: stale generation closes and releases its own job exactly once"
+      -- A previous process may already have committed a terminal receipt.
+      for phase in #["completed", "failed", "aborted"] do
+        discard <| require (← execParamQuery store.missionsDb
+          "UPDATE mission_runs SET execution_state=?1 WHERE id='c2-other';" #[phase])
+        OrbCore.GoogleAiPlanAccounts.update store.rootDir fun st =>
+          ({ st with leases := st.leases.push (loan "m-c2-busy" "job-c2-other") }, ())
+        require (← retire)
+        check (!(← held "job-c2-other") && (← held "job-c2-next"))
+          s!"C2: exact {phase} receipt releases the orphan loan"
       let repeated ← require (← applyLateRemoteCancelFence store none "m-c2-busy" "job-c2-live" "cancelled" "remote_job_cancelled" "" nowIso 2)
       check (!repeated) "C2: replay of settled cancellation is inert"
+      check (!(← held "job-c2-live") && (← held "job-c2-next"))
+        "C2: replay of settled cancellation preserves the replacement loan"
       check ((← queryCell store.missionsDb
         ("SELECT COUNT(*) FROM mission_events WHERE mission_id='m-c2-busy' AND event_type='mission_status_changed' " ++
          "AND json_extract(payload,'$.metadata.answer_generation')='2' AND json_extract(payload,'$.metadata.answer_job')='job-c2-live' " ++
@@ -2403,8 +2478,98 @@ def testTransferArchiveLostReceipt (root : String) : IO Unit := do
   finally
     closeCoreStore store
 
+/-- The on-device plan grant checks placement and model before consulting
+    any account or available tunnel. Use a fixed time inside the pilot. -/
+private def localPlanAdmission (root : String) : IO Unit := do
+  let .ok store ← openCoreStore root | throw (IO.userError "plan admission test store")
+  try
+    let now : UInt64 := 1797000000
+    let (app, owner, jwt) ← mkTestApp store root (clock? := some now)
+    missionSql store.missionsDb "plan-local" "active" "client" 1
+    missionSql store.missionsDb "plan-remote" "active" "managed" 1
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET owner_user_id=?1,backend='pi' WHERE id IN ('plan-local','plan-remote');" #[owner])
+    let request := fun (id model : String) => sendRest app jwt "POST"
+      s!"/api/control/missions/{id}/google-ai-plan-grant"
+      s!"\{\"harness\":\"pi\",\"model\":\"{model}\"}" (some now)
+    let (remote, why) ← request "plan-remote" "google-ai-ultra/gemini-4-neon"
+    check (remote == 409 && why.contains "not_local_mission") "managed placement cannot receive a local grant"
+    for model in #["google-ai-plan/gemini-4-neon", "google-ai-ultra/gpt-6.3-astra"] do
+      let (status, msg) ← request "plan-local" model
+      check (status == 409 && msg.contains "google_ai_plan_refused") "reject wrong provider or unknown model"
+    let (unavailable, reason) ← request "plan-local" "google-ai-ultra/gemini-4-neon"
+    check (unavailable == 503 && reason.contains "google_ai_plan_unavailable")
+      "a valid route without a supervisor reports service availability"
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET placement_job_id='new-job',run_generation=2 WHERE id='plan-remote';" #[])
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET model_override='google-ai-ultra/gemini-4-neon' WHERE id='plan-remote';" #[])
+    discard <| require (← execParamQuery store.missionsDb
+      "INSERT INTO mission_runs(id,mission_id,generation,execution_state,remote_job_id) VALUES('plan-run','plan-remote',2,'running','new-job');" #[])
+    let verdict := settlePlanFailover store root "plan-remote" "2026-12-11T00:00:00Z" now
+      (some "You've reached your monthly Google AI Ultra allowance in third-party apps.") false true
+    check ((← verdict ⟨1, owner, "new-job"⟩).isNone) "stale generation cannot report plan exhaustion"
+    check ((← verdict ⟨2, owner, "old-job"⟩).isNone) "stale placement cannot report plan exhaustion"
+    check ((← verdict ⟨2, owner, "new-job"⟩).any (·.1 == "failed")) "current owner sees the missing next account"
+    let arm := armPlanFailover store "plan-remote" "retry me" "2026-12-11T00:00:00Z" now
+    check (!(← arm ⟨1, owner, "new-job"⟩)) "late failure cannot adopt a new generation"
+    check (!(← arm ⟨2, owner, "old-job"⟩)) "late failure cannot adopt a replacement job"
+    check (!(← arm ⟨2, owner, ""⟩)) "a local callback cannot arm work for a node"
+    check (!(← arm ⟨2, "previous-owner", "new-job"⟩)) "ownership changed before insertion"
+    check ((← verdict ⟨2, "previous-owner", "new-job"⟩).isNone) "ownership changed before routing"
+    check (← arm ⟨2, owner, "new-job"⟩) "matching failure arms a retry"
+    check (← arm ⟨2, owner, "new-job"⟩) "replayed receipt is still armed"
+    check (!(← armPlanFailover store "plan-remote" "changed" "2026-12-11T00:00:00Z" now
+      ⟨2, owner, "new-job"⟩)) "a conflicting prompt cannot reuse a retry receipt"
+    discard <| require (← execParamQuery store.missionsDb
+      "UPDATE missions SET status='cancelled' WHERE id='plan-remote';" #[])
+    check (!(← arm ⟨2, owner, "new-job"⟩)) "cancellation prevents a retry"
+    let rows ← require (← execParamQuery store.missionsDb
+      "SELECT run_generation FROM mission_continuations WHERE mission_id='plan-remote';" #[])
+    check (rows.size == 2 && rows[1]?.bind (·[0]?) == some "2") "only the current job enqueued work"
+    missionSql store.missionsDb "plan-host" "active" "managed" 3
+    let db := store.missionsDb
+    let host : RetryTurn := ⟨3, "", ""⟩
+    let empty := settleEmptyTurn store none "plan-host" "2026-12-11T00:00:00Z" now host
+    check ((← empty).isNone) "no host retry without a reservation"
+    addRun db "local-plan-host-3" "plan-host" "3" "running"
+    discard <| require (← execParamQuery db
+      "UPDATE mission_runs SET owner_actor_id='local-core' WHERE id='local-plan-host-3';" #[])
+    check ((← empty) == some "awaiting_user") "a reserved host run can arm one retry"
+    let total := count db "SELECT COUNT(*) FROM mission_continuations WHERE mission_id='plan-host';"
+    let notices := count db "SELECT COUNT(*) FROM mission_events WHERE mission_id='plan-host';"
+    check ((← total) == 1 && (← notices) == 1) "retry and notice committed together"
+    check ((← empty) == some "awaiting_user" && (← total) == 1 && (← notices) == 1)
+      "replay preserves verdict without duplicate retry or notice"
+    check (!(← armPlanFailover store "plan-host" "retry me" "2026-12-11T00:00:00Z" now host))
+      "a second source cannot replace an armed retry"
+    check ((← settleEmptyTurn store none "plan-host" "2026-12-11T00:00:00Z" now host false).isNone &&
+      (← notices) == 1) "an armed retry suppresses a competing failure notice"
+    let readReason := withImmediateTx db (committedRetryReasonUnlocked store "plan-host" host)
+    check ((← require (← readReason)) == some "empty_turn_retry") "settlement recovers the committed cause"
+    discard <| require (← execParamQuery db
+      "UPDATE missions SET run_generation=4 WHERE id='plan-host';" #[])
+    check ((← empty).isNone && (← total) == 1 && (← notices) == 1)
+      "an obsolete completion cannot arm or announce a retry"
+    discard <| require (← execParamQuery db
+      "UPDATE missions SET run_generation=3 WHERE id='plan-host';" #[])
+    discard <| require (← execParamQuery db
+      "UPDATE mission_continuations SET phase=4 WHERE mission_id='plan-host';" #[])
+    check ((← empty).isNone && (← require (← readReason)).isNone && (← total) == 1 && (← notices) == 1)
+      "revocation must not be mistaken for an armed replay"
+    discard <| require (← execParamQuery db
+      "DELETE FROM mission_continuations WHERE mission_id='plan-host';" #[])
+    discard <| require (← execParamQuery db
+      ("CREATE TEMP TRIGGER ignore_arm BEFORE INSERT ON mission_continuations " ++
+       "WHEN NEW.mission_id='plan-host' BEGIN SELECT RAISE(IGNORE); END;") #[])
+    check ((← empty).isNone && (← total) == 0 && (← notices) == 1)
+      "an ignored insert is not a successful retry"
+  finally
+    closeCoreStore store
+
 /-- Run the complete R18 runtime liveness deterministic test suite across all 16 items. -/
 def runAll (root : String) : IO Unit := do
+  localPlanAdmission s!"{root}/r18-plan-grant"
   recoveryAndOrphanReaping s!"{root}/r18-recovery"
   lineageMissionBudget s!"{root}/r18-lineage"
   testRemoteFaultsAndFollowupPump s!"{root}/r18-remote"
