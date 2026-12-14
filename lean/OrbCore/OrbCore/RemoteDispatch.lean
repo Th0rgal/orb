@@ -1776,8 +1776,10 @@ private structure RemoteStreamAcc where
 private def retryAnswerWrite {α : Type} (action : IO (Except String α)) : IO (Except String α) := do
   for delay in #[(100 : UInt32), 500, 1500] do
     match ← action with
-    | .error "event_generation_fenced" => return .error "event_generation_fenced"
-    | .error _ => IO.sleep delay
+    | .error e =>
+      if #["event_generation_fenced", "answer_conflict", "answer_incomplete", "answer_reference_missing"].contains e then
+        return .error e
+      IO.sleep delay
     | .ok value => return .ok value
   return ← action
 
@@ -2639,7 +2641,12 @@ private def answerCheckpoint (mid job : String) (gen : UInt64) (offset : Nat)
   renderCompact (.obj #[("mission", .str mid), ("job", .str job),
     ("generation", .str (toString gen)), ("offset", .str (toString offset)),
     ("text", .str acc.text), ("partial", .bool acc.sawPartialDeltas),
-    ("tool", .bool acc.sawTool), ("last_id", .str (acc.lastMessageId?.getD ""))])
+    ("tool", .bool acc.sawTool), ("last_id", .str (acc.lastMessageId?.getD "")),
+    ("activity", .bool acc.sawActivity), ("session", (acc.sessionId?.map JVal.str).getD .null),
+    ("error", (acc.lastError?.map JVal.str).getD .null), ("model", (acc.model?.map JVal.str).getD .null),
+    ("input", (acc.inputTokens?.map fun n => JVal.nat n.toNat).getD .null),
+    ("output", (acc.outputTokens?.map fun n => JVal.nat n.toNat).getD .null),
+    ("cached", (acc.cacheReadTokens?.map fun n => JVal.nat n.toNat).getD .null)])
 
 private def restoreAnswerCheckpoint? (mid job : String) (gen : UInt64) (offset : Nat)
     (raw : String) : Option RemoteStreamAcc := do
@@ -2650,7 +2657,12 @@ private def restoreAnswerCheckpoint? (mid job : String) (gen : UInt64) (offset :
   let sawPartialDeltas ← receipt.fieldBool? "partial"
   let sawTool ← receipt.fieldBool? "tool"
   let lastId ← receipt.fieldStr? "last_id"
-  return { text, sawPartialDeltas, sawTool, sawActivity := sawTool || !text.isEmpty,
+  return { text, sawPartialDeltas, sawTool,
+           sawActivity := (receipt.fieldBool? "activity").getD (sawTool || !text.isEmpty),
+           sessionId? := receipt.fieldStr? "session", lastError? := receipt.fieldStr? "error",
+           model? := receipt.fieldStr? "model", inputTokens? := (receipt.fieldNat? "input").map Nat.toUInt64,
+           outputTokens? := (receipt.fieldNat? "output").map Nat.toUInt64,
+           cacheReadTokens? := (receipt.fieldNat? "cached").map Nat.toUInt64,
            lastMessageId? := if lastId.isEmpty then none else some lastId }
 
 /-- Checkpoint only complete records, so recovery rereads any unfinished record.
@@ -4474,7 +4486,13 @@ def reattachActiveRemoteJobsOnStartup
         let nextStatus := if ojstate == "cancelled" then "cancelled" else "interrupted"
         let reason := if ojstate == "cancelled" then "cancelled" else "managed_worker_lost"
         if ojstate == "cancelled" then
-          discard <| retryAnswerWrite (applyLateRemoteCancelFence store broadcastHub? omid ojid nextStatus reason "" nowIso ogen)
+          match ← retryAnswerWrite (applyLateRemoteCancelFence store broadcastHub? omid ojid nextStatus reason "" nowIso ogen) with
+          | .ok true => pure ()
+          | .ok false =>
+            -- A newer owner fenced this cancellation. Close only the superseded run.
+            discard <| retryAnswerWrite (withImmediateTx store.missionsDb
+              (closeRemoteRunUnlocked store omid ojid ogen.toUInt64 reason nowIso))
+          | .error _ => IO.eprintln "[orb-core] cancellation write failed, run retained for recovery"
         else
           discard <| execParamQuery store.missionsDb
             "UPDATE mission_runs SET execution_state='terminal', terminal_reason=?2, updated_at=?3 WHERE mission_id=?1 AND remote_job_id=?4 AND generation=CAST(?5 AS INTEGER) AND execution_state NOT IN ('terminal','completed','failed','aborted');"
