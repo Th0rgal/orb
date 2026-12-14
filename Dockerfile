@@ -149,6 +149,32 @@ RUN curl -fsSL https://opencode.ai/install | bash -s -- --no-modify-path \
 RUN curl -fsSL https://x.ai/cli/install.sh | GROK_BIN_DIR=/usr/local/bin bash \
     && echo "[docker] Grok Build CLI installed: $(grok --version 2>/dev/null || echo 'unknown')" \
     || echo "[docker] WARNING: Grok Build CLI install failed (will be installed on first mission)"
+
+# Pin Google's Linux release assets independently for each architecture.
+RUN set -eu; \
+    AGY_VERSION=1.5.29; \
+    BUILD_ARCH="$(dpkg --print-architecture)"; \
+    case "$BUILD_ARCH" in \
+      amd64) AGY_PLATFORM=x64; AGY_SHA256=617ab53be8c77ad6c496ca9d3d108f569612b82785d639c69c45b0075b263555 ;; \
+      arm64) AGY_PLATFORM=arm64; AGY_SHA256=b9669b72775e0fe604ae71389b2b4fd34bf4a0dc8ed4edae7806349a677a6a20 ;; \
+      *) echo "Unsupported Antigravity CLI architecture: $BUILD_ARCH" >&2; exit 1 ;; \
+    esac; \
+    agy_tmp="$(mktemp -d)"; \
+    trap 'rm -rf "$agy_tmp"' EXIT; \
+    archive="$agy_tmp/agy.tar.gz"; \
+    curl --retry 5 --retry-all-errors -fsSL \
+      "https://github.com/google-antigravity/antigravity-cli/releases/download/${AGY_VERSION}/agy_cli_linux_${AGY_PLATFORM}.tar.gz" \
+      -o "$archive"; \
+    printf '%s  %s\n' "$AGY_SHA256" "$archive" | sha256sum -c -; \
+    tar -xzf "$archive" -C "$agy_tmp" antigravity; \
+    install -m 0755 "$agy_tmp/antigravity" /usr/local/bin/agy; \
+    mkdir "$agy_tmp/home"; \
+    agy_version="$(HOME="$agy_tmp/home" /usr/local/bin/agy --version)"; \
+    if [ "$agy_version" != "$AGY_VERSION" ]; then \
+      printf '[docker] Expected Antigravity CLI %s, got %s\n' "$AGY_VERSION" "$agy_version" >&2; \
+      exit 1; \
+    fi; \
+    printf '[docker] Antigravity CLI installed: %s\n' "$agy_version"
 # Isolate Python dependencies from the system interpreter. This version is
 # exercised by the native ACP session/tool/resume contract tests.
 RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
@@ -169,7 +195,7 @@ COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 # -- Working directories ------------------------------------------------------
-RUN mkdir -p /root/.sandboxed-sh /root/.claude /root/work/screenshots
+RUN mkdir -p /root/.sandboxed-sh /root/.claude /root/.gemini/antigravity-cli /root/work/screenshots
 
 # -- Environment defaults -----------------------------------------------------
 ENV HOST=127.0.0.1 \
@@ -181,6 +207,6 @@ ENV HOST=127.0.0.1 \
     GIT_TERMINAL_PROMPT=0
 
 EXPOSE 80
-VOLUME ["/root/.sandboxed-sh", "/root/.claude"]
+VOLUME ["/root/.sandboxed-sh", "/root/.claude", "/root/.gemini/antigravity-cli"]
 
 ENTRYPOINT ["/entrypoint.sh"]

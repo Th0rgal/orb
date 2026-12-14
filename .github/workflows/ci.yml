@@ -136,11 +136,15 @@ jobs:
     needs: plan
     if: (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.run_wf_android_apk == 'true'
     uses: ./.github/workflows/android-debug.yml
+    with:
+      use_lean_runners: ${{ github.event_name == 'workflow_dispatch' && inputs.use_lean_runners || false }}
 
   android-lint:
     needs: plan
     if: (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.run_wf_android_apk == 'true'
     uses: ./.github/workflows/android-lint.yml
+    with:
+      use_lean_runners: ${{ github.event_name == 'workflow_dispatch' && inputs.use_lean_runners || false }}
 
   test:
     name: Test
