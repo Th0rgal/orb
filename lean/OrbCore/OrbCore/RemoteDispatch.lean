@@ -3543,7 +3543,7 @@ private def verifiedManagedWorkerLoss (mc? : Option ManagedComputeStore) (node :
 /-- A follow-up accepted after Goal completion must still own that terminal generation,
 including when the first proof of acceptance is a recovery GET. Both callers hold the
 mission transaction, so a refused transfer also rolls back its new mission_runs row. -/
-private def activateRemoteRunUnlocked (store : CoreStore) (mid jid gen nowIso : String)
+private def activateRemoteRunUnlocked (store : CoreStore) (mid jid gen nowIso : String) (nowSec : UInt64)
     (recovering : Bool) : IO (Except String (Array (Array String))) := do
   let .ok changed ← execParamQueryUnlocked store.missionsDb
     ("WITH origin AS (SELECT json_extract(payload_json,'$.completed_goal_generation') AS gen, " ++
@@ -3559,6 +3559,9 @@ private def activateRemoteRunUnlocked (store : CoreStore) (mid jid gen nowIso : 
     #[mid, jid, gen, nowIso, if recovering then "recovery" else "direct"]
     | return .error "remote_run_activation_failed"
   if changed.size ≤ 1 then return .error "remote_goal_dispatch_fenced"
+  if let .error err ← execParamQueryUnlocked store.missionsDb observeRemoteProxySql
+      #[mid, jid, gen, if recovering then "0" else toString nowSec] then
+    return .error err
   return .ok changed
 
 /-- The first-output clock starts with the first confirmed running receipt.
@@ -3686,6 +3689,7 @@ partial def spawnRemoteJobPoller
     -- Only fresh turns are watched: a poller resumed mid-turn may be inside a long tool call.
     let firstEventSecs := ((← IO.getEnv "SANDBOXED_TURN_FIRST_EVENT_SECS").bind String.toNat?).getD 900
     let mut firstOutputDeadline? : Option UInt64 := none
+    let mut nextProxyObservation : UInt64 := 0
     -- While the harness is producing output, poll the log at `remoteLogStreamingPollMs` so a
     -- streamed reply reaches the client in small steps instead of ~0.5 s bursts; idle turns
     -- (tool runs, thinking with no log output) keep the 350 ms cadence.
@@ -3845,6 +3849,7 @@ partial def spawnRemoteJobPoller
               else if rawJState == "completed" || rawJState == "terminal" then "succeeded"
               else rawJState
             let terminal := ["succeeded", "failed", "cancelled", "lost"].contains jState
+            if terminal && !proxyTok.isEmpty then revokeSingleMissionProxyToken store proxyTok
             let mut finalDrained := false
             let ownsNow ← pollerOwnsGeneration
             if terminal && ownsNow then
@@ -3890,6 +3895,7 @@ partial def spawnRemoteJobPoller
             -- Do not overwrite durable `cancel_requested` with `running` while a cancel retry is still pending.
             discard <| execParamQuery store.missionsDb
               ("UPDATE remote_node_jobs SET state=?2, updated_at=?3 WHERE job_id=?1 " ++
+               "AND state NOT IN ('terminal','completed','succeeded','failed','aborted','cancelled','lost') " ++
                "AND (state<>'cancel_requested' OR ?2 IN ('succeeded','failed','cancelled','lost'));")
               #[jobId, jState, nowIso]
             discard <| execParamQuery store.projectsDb
@@ -3898,6 +3904,11 @@ partial def spawnRemoteJobPoller
                "WHERE job_id=?1 AND (state<>'cancel_requested' OR ?2 IN ('succeeded','failed','cancelled','lost'));")
               #[jobId, jState, nowIso]
             let confirmedRunning := jState == "running" && (jv.fieldStr? "state").isSome
+            if confirmedRunning && ownsNow && !proxyTok.isEmpty && nowSec ≥ nextProxyObservation &&
+                jv.fieldStr? "job_id" == some jobId && jv.fieldStr? "mission_id" == some missionId then
+              if let .ok _ ← execParamQuery store.missionsDb observeRemoteProxySql
+                  #[missionId, jobId, toString capturedGen, toString nowSec] then
+                nextProxyObservation := nowSec + 60
             firstOutputDeadline? := firstOutputDeadline firstOutputDeadline? confirmedRunning nowSec firstEventSecs.toUInt64
             if initialOffset == 0 && !acc.sawActivity && firstOutputDeadline?.any (nowSec ≥ ·) then
               -- This is intent only. The ordinary poller retries transport until
@@ -3909,8 +3920,6 @@ partial def spawnRemoteJobPoller
               let nowSec ← nowEpoch
               let nowIso := formatEpochIso8601Utc nowSec
               keepRunning := false
-              if !proxyTok.isEmpty then
-                revokeSingleMissionProxyToken store proxyTok
               -- Older Pi nodes exit zero even when agent_end reports an empty output-limit stop.
               -- The job ledger above records the process receipt; the turn follows the harness outcome.
               let piLimit := backend == "pi" && acc.lastError? == some OrbBin.ClaudeControl.piOutputLimitError
@@ -4539,7 +4548,7 @@ partial def submitRemoteMissionTurn
       if let .error e ← execParamQueryUnlocked store.missionsDb
         "UPDATE remote_node_jobs SET state='running',updated_at=?2 WHERE job_id=?1;" #[jobId, nowIso] then return .error e
       carryArmedWakeupsForward (execParamQueryUnlocked store.missionsDb) spec.missionId nextGen nowIso
-      let result ← activateRemoteRunUnlocked store spec.missionId jobId s!"{nextGen}" nowIso false
+      let result ← activateRemoteRunUnlocked store spec.missionId jobId s!"{nextGen}" nowIso nowSec false
       if let .error e := result then return .error e
       if let some claim := spec.wakeupClaim? then
         if let .error e ← settleWakeupClaimUnlocked store claim jobId true nextGen.toUInt64 nowSec then return .error e
@@ -4770,10 +4779,10 @@ def reconcileUncertainRemoteSubmissions
         if let .error e ← insertMissionRunUnlocked
           store.missionsDb runId mid s!"{nextGen}" "running" "" jid nowIso true
           s!"remote-job:{jid}" s!"remote-node:{node}" then return .error e
-        let result ← activateRemoteRunUnlocked store mid jid s!"{nextGen}" nowIso true
-        if let .error e := result then return .error e
         if let .error e ← execParamQueryUnlocked store.missionsDb
           "UPDATE remote_node_jobs SET state='running',updated_at=?2 WHERE job_id=?1;" #[jid, nowIso] then return .error e
+        let result ← activateRemoteRunUnlocked store mid jid s!"{nextGen}" nowIso nowSec true
+        if let .error e := result then return .error e
         if let some claim := wakeup? then
           if let .error e ← settleWakeupClaimUnlocked store claim jid true nextGen.toUInt64 nowSec then return .error e
         return .ok nextGen.toUInt64
