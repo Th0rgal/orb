@@ -42,6 +42,10 @@ input_file embeddedBitwardenEdit where
   path := "OrbCore/bitwarden_edit.py"
   text := true
 
+input_file embeddedAnswerRecovery where
+  path := "OrbCore/answer_recovery.sql"
+  text := true
+
 input_file embeddedCurrentBubble where
   path := "OrbCore/current_bubble.sql"
   text := true
@@ -74,7 +78,7 @@ input_file embeddedPiOrbExtensionIndex where
 lean_lib «OrbCore» where
   roots := #[`OrbCore]
   precompileModules := false
-  needs := #[embeddedAntigravityGoalSettings, embeddedAntigravityWorkspaceTurn, embeddedBitwardenEdit, embeddedCurrentBubble, embeddedNativeDirectChildIds, embeddedNativeDirectChild, embeddedNativeGoalPlacement, embeddedNativeSharedWorkspace, embeddedResumeRemoteGoal, embeddedPiOrbExtensionIndex]
+  needs := #[embeddedAntigravityGoalSettings, embeddedAntigravityWorkspaceTurn, embeddedBitwardenEdit, embeddedCurrentBubble, embeddedAnswerRecovery, embeddedNativeDirectChildIds, embeddedNativeDirectChild, embeddedNativeGoalPlacement, embeddedNativeSharedWorkspace, embeddedResumeRemoteGoal, embeddedPiOrbExtensionIndex]
 
 /-- Test-only modules, compiled with clang `-O0` instead of `-O3`: the generated C of
     `SelfTest` and the large `*Tests` modules dominated native build time and none of
